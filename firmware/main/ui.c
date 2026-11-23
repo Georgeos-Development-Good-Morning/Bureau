@@ -1,5 +1,5 @@
-// The whole UI: a tab rail on the left and six pages (Home, System, Music,
-// Shortcuts, Shopping, Settings). 800x480, dark theme, English or French.
+// The whole UI: a tab rail on the left and seven pages (Home, System,
+// Music, Shortcuts, Shopping, Transit, Settings). 800x480, dark theme, English or French.
 //
 // Kept cheap to draw on the ESP32-S3: flat fills only (no shadows, gradients,
 // opacity layers or scaled/rotated objects). Animations move or resize small
@@ -83,21 +83,24 @@ typedef struct {
     const char *weather[8];  // indexed by WX_*
     const char *settings, *groups[3], *names[SET_COUNT], *settings_note;
     const char *shop_title, *shop_left, *shop_clear, *shop_empty, *shop_hint;
+    const char *transit, *metro, *buses, *lines[UI_TRANSIT_LINES], *normal, *waiting;
     const char *days[7], *months[12];
 } strings_t;
 
 static const strings_t EN = {
     "Connected", "Waiting for PC", "Nothing playing", "No shortcuts set up",
     "Start the Bureau app on your computer\nto see its stats, music and shortcuts.",
-    {"Home", "System", "Music", "Shortcuts", "Shopping", "Settings"},
+    {"Home", "System", "Music", "Shortcuts", "Shopping", "Transit", "Settings"},
     {"Good morning", "Good afternoon", "Good evening", "Good night"},
     "System", "Shortcuts", "NOW PLAYING", "HISTORY", "NETWORK", "DISK", "GB",
     {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"},
     "Settings", {"HOME", "TABS", "DISPLAY"},
     {"Weather", "PC load", "Now playing", "System", "Music", "Shortcuts",
-     "Animations", "24-hour clock", "Fahrenheit", "Shopping"},
+     "Animations", "24-hour clock", "Fahrenheit", "Shopping", "Transit"},
     "Language and shortcuts are set in the Bureau app on your computer.",
     "Shopping list", "left", "Clear ticked", "Your list is empty", "Add items from your phone at",
+    "Transit", "METRO", "NEXT BUSES", {"Green", "Orange", "Yellow", "Blue"}, "Normal service",
+    "Waiting for transit data",
     {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
     {"January", "February", "March", "April", "May", "June", "July", "August",
      "September", "October", "November", "December"},
@@ -105,15 +108,17 @@ static const strings_t EN = {
 static const strings_t FR = {
     "Connecté", "En attente du PC", "Rien en lecture", "Aucun raccourci configuré",
     "Lancez l'application Bureau sur votre ordinateur\npour voir ses stats, sa musique et ses raccourcis.",
-    {"Accueil", "Système", "Musique", "Raccourcis", "Courses", "Réglages"},
+    {"Accueil", "Système", "Musique", "Raccourcis", "Courses", "Transport", "Réglages"},
     {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"},
     "Système", "Raccourcis", "EN LECTURE", "HISTORIQUE", "RÉSEAU", "DISQUE", "Go",
     {"Dégagé", "Éclaircies", "Nuageux", "Brouillard", "Bruine", "Pluie", "Neige", "Orage"},
     "Réglages", {"ACCUEIL", "ONGLETS", "AFFICHAGE"},
     {"Météo", "Charge du PC", "Lecture", "Système", "Musique", "Raccourcis",
-     "Animations", "Format 24 h", "Fahrenheit", "Courses"},
+     "Animations", "Format 24 h", "Fahrenheit", "Courses", "Transport"},
     "La langue et les raccourcis se règlent dans l'application Bureau sur votre ordinateur.",
     "Liste de courses", "à acheter", "Retirer les cochés", "La liste est vide", "Ajoutez des articles depuis votre téléphone à",
+    "Transport", "MÉTRO", "PROCHAINS BUS", {"Verte", "Orange", "Jaune", "Bleue"}, "Service normal",
+    "En attente des données de transport",
     {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"},
     {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
      "septembre", "octobre", "novembre", "décembre"},
@@ -170,6 +175,18 @@ static eq_t s_eq_big;
 static lv_obj_t *s_shop_title, *s_shop_sub, *s_shop_list, *s_shop_clear, *s_shop_clear_text;
 static lv_obj_t *s_shop_empty, *s_shop_empty_title, *s_shop_empty_hint;
 
+// Transit
+typedef struct {
+    lv_obj_t *name, *status;
+} line_row_t;
+typedef struct {
+    lv_obj_t *row, *route, *label, *next, *later;
+} dep_row_t;
+static lv_obj_t *s_tr_title, *s_tr_metro, *s_tr_metro_title, *s_tr_buses, *s_tr_buses_title, *s_tr_waiting;
+static line_row_t s_tr_line[UI_TRANSIT_LINES];
+static dep_row_t s_tr_dep[UI_TRANSIT_DEPS];
+static ui_transit_t s_transit;
+
 // Settings
 static lv_obj_t *s_set_title, *s_set_group[3], *s_set_name[SET_COUNT], *s_set_switch[SET_COUNT], *s_set_note;
 
@@ -183,6 +200,8 @@ static int s_pos_s, s_dur_s;
 
 static void shop_rebuild(void);
 static void shop_header_refresh(void);
+static void transit_refresh(void);
+static lv_obj_t *card_row(lv_obj_t *page, int y, int h);
 
 // ---- small helpers -------------------------------------------------------------------
 // A plain container: no background, border, padding or scrolling.
@@ -615,6 +634,8 @@ static bool tab_available(int tab)
         return s_set.on[SET_TAB_SHORTCUTS] && (s_caps & CAP_SHORTCUTS);
     case UI_TAB_SHOPPING:
         return s_set.on[SET_TAB_SHOPPING];  // lives on the board: no computer needed
+    case UI_TAB_TRANSIT:
+        return s_set.on[SET_TAB_TRANSIT] && (s_caps & CAP_TRANSIT);
     default:
         return true;
     }
@@ -638,7 +659,7 @@ static void tab_select(int tab, bool animate)
     lv_obj_update_layout(lv_obj_get_parent(s_tab_ind));
     lv_area_t where;
     lv_obj_get_coords(s_tab_btn[tab], &where);  // screen coordinates; the rail starts at y = 0
-    int32_t to = where.y1 + 3;
+    int32_t to = where.y1 + 2;
     lv_anim_delete(s_tab_ind, anim_y_cb);
     if (!animate || old == tab) {
         lv_obj_set_y(s_tab_ind, to);
@@ -871,6 +892,115 @@ static void shopping_make(lv_obj_t *p)
     shop_rebuild();
 }
 
+// ---- transit -------------------------------------------------------------------------
+// The four metro lines, in the order they are listed, with their map colours.
+static const char *const LINE_ID[UI_TRANSIT_LINES] = {"1", "2", "4", "5"};
+static const uint32_t LINE_COLOR[UI_TRANSIT_LINES] = {0x2DBE60, 0xF08A24, 0xFFD91A, 0x2E9BE6};
+
+static void transit_refresh(void)
+{
+    for (int i = 0; i < UI_TRANSIT_LINES; i++) {
+        const ui_transit_line_t *line = NULL;
+        for (int k = 0; k < s_transit.n_lines; k++) {
+            if (strcmp(s_transit.lines[k].id, LINE_ID[i]) == 0) line = &s_transit.lines[k];
+        }
+        lv_label_set_text(s_tr_line[i].name, STR->lines[i]);
+        int status = line ? line->status : UI_LINE_UNKNOWN;
+        lv_label_set_text(s_tr_line[i].status, status == UI_LINE_ALERT    ? line->text
+                                               : status == UI_LINE_NORMAL ? STR->normal
+                                                                          : "--");
+        lv_obj_set_style_text_color(s_tr_line[i].status,
+                                    lv_color_hex(status == UI_LINE_ALERT    ? C_WARN
+                                                 : status == UI_LINE_NORMAL ? C_OK
+                                                                            : C_FAINT), 0);
+    }
+    for (int i = 0; i < UI_TRANSIT_DEPS; i++) {
+        dep_row_t *r = &s_tr_dep[i];
+        set_visible(r->row, i < s_transit.n_deps);
+        if (i >= s_transit.n_deps) continue;
+        const ui_transit_dep_t *d = &s_transit.deps[i];
+        lv_label_set_text(r->route, d->route);
+        lv_label_set_text(r->label, d->label);
+        // Soonest time large; the next one or two small underneath.
+        if (d->n_minutes == 0) lv_label_set_text(r->next, "--");
+        else if (d->minutes[0] < 1) lv_label_set_text(r->next, "<1 min");
+        else lv_label_set_text_fmt(r->next, "%d min", d->minutes[0]);
+        lv_obj_set_style_text_color(r->next, lv_color_hex(d->n_minutes ? C_TEXT : C_FAINT), 0);
+        if (d->n_minutes >= 3) lv_label_set_text_fmt(r->later, "%d · %d", d->minutes[1], d->minutes[2]);
+        else if (d->n_minutes == 2) lv_label_set_text_fmt(r->later, "%d", d->minutes[1]);
+        else lv_label_set_text(r->later, "");
+        lv_obj_align(r->next, LV_ALIGN_RIGHT_MID, 0, d->n_minutes >= 2 ? -11 : 0);
+    }
+    set_visible(s_tr_metro, s_transit.n_lines > 0);
+    set_visible(s_tr_buses, s_transit.n_deps > 0);
+    set_visible(s_tr_waiting, s_transit.n_lines == 0 && s_transit.n_deps == 0);
+}
+
+static void transit_make(lv_obj_t *p)
+{
+    s_tr_title = label(p, f_title, C_TEXT, EN.transit);
+    lv_obj_set_pos(s_tr_title, PAD + 2, 16);
+    s_tr_waiting = label(p, f_text, C_FAINT, EN.waiting);
+    lv_obj_align(s_tr_waiting, LV_ALIGN_CENTER, 0, 10);
+
+    lv_obj_t *row = card_row(p, 62, 402);
+
+    // Metro: one row per line. A disc in the line's colour with its number,
+    // the line's name, and its status (up to two lines of text when disrupted).
+    s_tr_metro = card(row);
+    lv_obj_set_height(s_tr_metro, LV_PCT(100));
+    lv_obj_set_flex_grow(s_tr_metro, 4);
+    s_tr_metro_title = caption(s_tr_metro, EN.metro);
+    for (int i = 0; i < UI_TRANSIT_LINES; i++) {
+        lv_obj_t *line = box(s_tr_metro);
+        lv_obj_set_size(line, LV_PCT(100), 78);
+        lv_obj_set_pos(line, 0, 36 + i * 84);
+        lv_obj_t *disc = dot(line, 40, LINE_COLOR[i]);
+        lv_obj_set_pos(disc, 0, 2);
+        lv_obj_set_style_pad_all(disc, 0, 0);
+        lv_obj_center(label(disc, f_text, C_BG, LINE_ID[i]));
+        s_tr_line[i].name = label(line, f_text, C_TEXT, EN.lines[i]);
+        lv_obj_set_pos(s_tr_line[i].name, 54, 0);
+        s_tr_line[i].status = label(line, f_small, C_FAINT, "--");
+        lv_obj_set_pos(s_tr_line[i].status, 54, 29);
+        lv_obj_set_size(s_tr_line[i].status, lv_pct(100) , 2 * lv_font_get_line_height(f_small));
+        lv_obj_set_style_pad_right(s_tr_line[i].status, 54, 0);  // width is 100% minus the disc
+        lv_obj_set_style_text_line_space(s_tr_line[i].status, 0, 0);
+        lv_label_set_long_mode(s_tr_line[i].status, LV_LABEL_LONG_DOT);
+    }
+
+    // Buses: route badge, where it goes, minutes until the next ones.
+    s_tr_buses = card(row);
+    lv_obj_set_height(s_tr_buses, LV_PCT(100));
+    lv_obj_set_flex_grow(s_tr_buses, 5);
+    s_tr_buses_title = caption(s_tr_buses, EN.buses);
+    for (int i = 0; i < UI_TRANSIT_DEPS; i++) {
+        dep_row_t *r = &s_tr_dep[i];
+        r->row = box(s_tr_buses);
+        lv_obj_set_size(r->row, LV_PCT(100), 52);
+        lv_obj_set_pos(r->row, 0, 34 + i * 56);
+        lv_obj_t *badge = lv_obj_create(r->row);
+        lv_obj_set_size(badge, 62, 36);
+        lv_obj_align(badge, LV_ALIGN_LEFT_MID, 0, 0);
+        lv_obj_set_style_radius(badge, 10, 0);
+        lv_obj_set_style_border_width(badge, 0, 0);
+        lv_obj_set_style_pad_all(badge, 0, 0);
+        lv_obj_set_style_bg_color(badge, tint(C_ACCENT, C_CARD, 24), 0);
+        lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        r->route = label(badge, f_text, C_ACCENT, "");
+        lv_obj_center(r->route);
+        r->label = label(r->row, f_text, C_TEXT, "");
+        lv_obj_set_width(r->label, 176);
+        one_line(r->label, f_text);
+        lv_obj_align(r->label, LV_ALIGN_LEFT_MID, 74, 0);
+        r->next = label(r->row, f_text, C_TEXT, "");
+        lv_obj_align(r->next, LV_ALIGN_RIGHT_MID, 0, 0);
+        r->later = label(r->row, f_small, C_MUTED, "");
+        lv_obj_align(r->later, LV_ALIGN_RIGHT_MID, 0, 14);
+    }
+    transit_refresh();
+}
+
 // ---- text that depends on language or time -------------------------------------------
 static void rate_text(lv_obj_t *l, float kbps)
 {
@@ -903,6 +1033,11 @@ static void refresh_static_text(void)
     lv_label_set_text(s_shop_empty_title, STR->shop_empty);
     lv_label_set_text(s_shop_empty_hint, STR->shop_hint);
     shop_header_refresh();
+    lv_label_set_text(s_tr_title, STR->transit);
+    lv_label_set_text(s_tr_metro_title, STR->metro);
+    lv_label_set_text(s_tr_buses_title, STR->buses);
+    lv_label_set_text(s_tr_waiting, STR->waiting);
+    transit_refresh();
     weather_refresh();
 }
 
@@ -950,6 +1085,7 @@ static void tick_cb(lv_timer_t *t)
         lv_label_set_text(s_net_down, "--");
         lv_label_set_text(s_net_up, "--");
         ui_set_media(NULL);
+        ui_set_transit(NULL);
     }
     if (online != s_was_online || !t) {
         // While waiting for the PC, the dot in the rail breathes.
@@ -1004,7 +1140,7 @@ static void rail_make(lv_obj_t *scr)
 {
     static const char *const icons[UI_TAB_COUNT] = {
         LV_SYMBOL_HOME, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO, LV_SYMBOL_KEYBOARD, LV_SYMBOL_LIST,
-        LV_SYMBOL_SETTINGS,
+        LV_SYMBOL_GPS, LV_SYMBOL_SETTINGS,
     };
     lv_obj_t *rail = box(scr);
     lv_obj_set_size(rail, RAIL_W, SCREEN_H);
@@ -1017,8 +1153,8 @@ static void rail_make(lv_obj_t *scr)
     // Highlight behind the selected tab. It is positioned by hand (and animated).
     s_tab_ind = lv_obj_create(rail);
     lv_obj_remove_flag(s_tab_ind, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(s_tab_ind, RAIL_W - 16, 62);
-    lv_obj_set_pos(s_tab_ind, 8, 11);
+    lv_obj_set_size(s_tab_ind, RAIL_W - 16, 54);
+    lv_obj_set_pos(s_tab_ind, 8, 8);
     lv_obj_set_style_radius(s_tab_ind, 18, 0);
     lv_obj_set_style_border_width(s_tab_ind, 0, 0);
     lv_obj_set_style_bg_color(s_tab_ind, tint(C_ACCENT, C_RAIL, 18), 0);
@@ -1027,18 +1163,18 @@ static void rail_make(lv_obj_t *scr)
     // pinned to the bottom.
     lv_obj_t *tabs = box(rail);
     lv_obj_set_size(tabs, RAIL_W, LV_SIZE_CONTENT);
-    lv_obj_set_pos(tabs, 0, 8);
+    lv_obj_set_pos(tabs, 0, 6);
     lv_obj_set_flex_flow(tabs, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(tabs, 4, 0);
+    lv_obj_set_style_pad_row(tabs, 2, 0);
 
     for (int i = 0; i < UI_TAB_COUNT; i++) {
         lv_obj_t *b = box(i == UI_TAB_SETTINGS ? rail : tabs);
-        lv_obj_set_size(b, RAIL_W, 68);
-        if (i == UI_TAB_SETTINGS) lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -4);
+        lv_obj_set_size(b, RAIL_W, 58);
+        if (i == UI_TAB_SETTINGS) lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -3);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_row(b, 3, 0);
+        lv_obj_set_style_pad_row(b, 1, 0);
         lv_obj_add_event_cb(b, tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_tab_icon[i] = lv_label_create(b);
         lv_obj_set_style_text_font(s_tab_icon[i], &lv_font_montserrat_24, 0);
@@ -1048,7 +1184,7 @@ static void rail_make(lv_obj_t *scr)
     }
 
     s_rail_dot = dot(rail, 10, C_WARN);
-    lv_obj_align(s_rail_dot, LV_ALIGN_BOTTOM_MID, 0, -80);
+    lv_obj_align(s_rail_dot, LV_ALIGN_BOTTOM_MID, 0, -72);
 }
 
 static void home_make(lv_obj_t *p)
@@ -1350,24 +1486,24 @@ static void settings_make(lv_obj_t *p)
     lv_obj_set_pos(s_set_title, PAD + 2, 16);
 
     // Three groups of switches.
-    static const int8_t groups[3][4] = {
-        {SET_HOME_WEATHER, SET_HOME_LOAD, SET_HOME_MEDIA, -1},
-        {SET_TAB_SYSTEM, SET_TAB_MUSIC, SET_TAB_SHORTCUTS, SET_TAB_SHOPPING},
-        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, -1},
+    static const int8_t groups[3][5] = {
+        {SET_HOME_WEATHER, SET_HOME_LOAD, SET_HOME_MEDIA, -1, -1},
+        {SET_TAB_SYSTEM, SET_TAB_MUSIC, SET_TAB_SHORTCUTS, SET_TAB_SHOPPING, SET_TAB_TRANSIT},
+        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, -1, -1},
     };
-    lv_obj_t *row = card_row(p, 62, 288);
+    lv_obj_t *row = card_row(p, 62, 316);
     for (int g = 0; g < 3; g++) {
         lv_obj_t *c = card(row);
         lv_obj_set_height(c, LV_PCT(100));
         lv_obj_set_flex_grow(c, 1);
         lv_obj_set_style_pad_hor(c, 14, 0);
         s_set_group[g] = caption(c, EN.groups[g]);
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < 5; k++) {
             int i = groups[g][k];
             if (i < 0) continue;
             lv_obj_t *line = box(c);
-            lv_obj_set_size(line, LV_PCT(100), 54);
-            lv_obj_set_pos(line, 0, 30 + k * 56);
+            lv_obj_set_size(line, LV_PCT(100), 48);
+            lv_obj_set_pos(line, 0, 30 + k * 50);
             lv_obj_add_flag(line, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(line, setting_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
             s_set_name[i] = label(line, f_small, C_TEXT, EN.names[i]);
@@ -1389,9 +1525,7 @@ static void settings_make(lv_obj_t *p)
 
     s_set_note = label(p, f_small, C_MUTED, EN.settings_note);
     lv_obj_set_width(s_set_note, INNER_W - 8);
-    lv_obj_set_pos(s_set_note, PAD + 4, 366);
-    lv_obj_t *about = label(p, f_small, C_FAINT, CONFIG_BUREAU_HOSTNAME ".local");
-    lv_obj_align(about, LV_ALIGN_BOTTOM_LEFT, PAD + 4, -14);
+    lv_obj_set_pos(s_set_note, PAD + 4, 390);
 }
 
 // ---- public API ------------------------------------------------------------------------
@@ -1417,6 +1551,7 @@ void ui_init(void)
     music_make(s_pages[UI_TAB_MUSIC]);
     shortcuts_make(s_pages[UI_TAB_SHORTCUTS]);
     shopping_make(s_pages[UI_TAB_SHOPPING]);
+    transit_make(s_pages[UI_TAB_TRANSIT]);
     settings_make(s_pages[UI_TAB_SETTINGS]);
     rail_make(scr);  // last, so it stays on top of a page sliding in
 
@@ -1558,6 +1693,13 @@ void ui_set_lang_fr(bool fr)
     s_fr = fr;
     refresh_static_text();
     tick_cb(NULL);
+}
+
+void ui_set_transit(const ui_transit_t *t)
+{
+    if (t) s_transit = *t;
+    else memset(&s_transit, 0, sizeof(s_transit));
+    transit_refresh();
 }
 
 void ui_shopping_changed(void)

@@ -13,11 +13,13 @@ from . import __version__, protocol
 from .config import Config
 from .protocol import Message
 from .providers import Providers
+from .providers.common.transit_stm import StmTransit
 
 log = logging.getLogger(__name__)
 
 STATS_PERIOD_S = 1.0
 MEDIA_PERIOD_S = 1.0
+TRANSIT_PERIOD_S = 60.0
 HELLO_TIMEOUT_S = 5.0
 
 
@@ -30,6 +32,11 @@ class Companion:
         self.config = config
         self.p = providers
         self._last_media: dict[str, Any] | None = None
+        self.transit = StmTransit(config.transit)
+
+    @property
+    def capabilities(self) -> set[str]:
+        return self.p.capabilities | self.transit.capabilities
 
     # ---- payloads ---------------------------------------------------------
     def stats_payload(self) -> dict[str, Any]:
@@ -69,7 +76,7 @@ class Companion:
 
     # ---- session ------------------------------------------------------------
     async def session(self, ws) -> None:
-        hello = protocol.hello(self.config.token, __version__, self.p.os_name, self.p.capabilities)
+        hello = protocol.hello(self.config.token, __version__, self.p.os_name, self.capabilities)
         await ws.send(hello.encode())
 
         reply = protocol.decode(await asyncio.wait_for(ws.recv(), HELLO_TIMEOUT_S))
@@ -94,6 +101,13 @@ class Companion:
                     self._last_media = payload
                 await asyncio.sleep(MEDIA_PERIOD_S)
 
+        async def transit_loop():
+            while True:
+                # Network calls: keep them off the event loop.
+                payload = await asyncio.to_thread(self.transit.read)
+                await ws.send(Message("transit", payload).encode())
+                await asyncio.sleep(TRANSIT_PERIOD_S)
+
         async def recv_loop():
             async for raw in ws:
                 try:
@@ -104,6 +118,8 @@ class Companion:
         tasks = [stats_loop(), recv_loop()]
         if "media" in self.p.capabilities:
             tasks.append(media_loop())
+        if "transit" in self.capabilities:
+            tasks.append(transit_loop())
         async with asyncio.TaskGroup() as tg:
             for t in tasks:
                 tg.create_task(t)

@@ -14,10 +14,12 @@ enum {
     CAP_MEDIA      = 1 << 5,
     CAP_SHORTCUTS  = 1 << 6,
     CAP_CLAUDE     = 1 << 7,
+    CAP_TRANSIT    = 1 << 8,
 };
 
 // The tabs in the rail, top to bottom. Settings is pinned to the bottom.
-enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_SHOPPING, UI_TAB_SETTINGS, UI_TAB_COUNT };
+enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_SHOPPING, UI_TAB_TRANSIT,
+       UI_TAB_SETTINGS, UI_TAB_COUNT };
 
 typedef struct {
     float cpu_load;        // 0-100, <0 = unknown
@@ -44,6 +46,31 @@ typedef struct {
     bool is_day;
 } ui_weather_t;
 
+// Transit: metro line status and next departures. See `transit` in PROTOCOL.md.
+#define UI_TRANSIT_LINES 4
+#define UI_TRANSIT_DEPS  6
+enum { UI_LINE_UNKNOWN, UI_LINE_NORMAL, UI_LINE_ALERT };
+
+typedef struct {
+    char id[4];       // "1", "2", "4" or "5"
+    int status;       // UI_LINE_*
+    char text[256];   // what is wrong, when status is UI_LINE_ALERT
+} ui_transit_line_t;
+
+typedef struct {
+    char route[8];
+    char label[40];
+    int minutes[3];   // soonest first
+    int n_minutes;
+} ui_transit_dep_t;
+
+typedef struct {
+    ui_transit_line_t lines[UI_TRANSIT_LINES];
+    int n_lines;
+    ui_transit_dep_t deps[UI_TRANSIT_DEPS];
+    int n_deps;
+} ui_transit_t;
+
 #define UI_MAX_SHORTCUTS 6
 #define UI_ID_LEN 24
 #define UI_LABEL_LEN 24
@@ -59,6 +86,8 @@ void ui_set_capabilities(uint32_t caps);
 void ui_set_stats(const ui_stats_t *s);
 void ui_set_media(const ui_media_t *m);
 void ui_set_shortcuts(const ui_shortcut_t *items, int n);
+// NULL empties the Transit tab (for example when the computer goes away).
+void ui_set_transit(const ui_transit_t *t);
 // NULL (or valid = false) hides the weather.
 void ui_set_weather(const ui_weather_t *w);
 void ui_set_lang_fr(bool fr);

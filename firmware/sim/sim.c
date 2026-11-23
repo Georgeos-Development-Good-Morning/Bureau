@@ -3,7 +3,7 @@
 // state: "all" = everything on (default), "mac" = no GPU, "idle" = nothing playing,
 // "busy" = high load, "bare" = stats only, "offline" = no PC connected,
 // "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...).
-// tab: home (default), system, music, shortcuts, shopping, settings.
+// tab: home (default), system, music, shortcuts, shopping, transit, settings.
 // BUREAU_SHOP=0 starts with an empty shopping list.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
@@ -60,7 +60,7 @@ int main(int argc,char**argv){
   ui_init();
   bool fr = argc>2 && strcmp(argv[2],"fr")==0;
   const char*st = argc>3 ? argv[3] : "";
-  uint32_t caps=CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_STATS_NET|CAP_STATS_DISK|CAP_MEDIA|CAP_SHORTCUTS;
+  uint32_t caps=CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_STATS_NET|CAP_STATS_DISK|CAP_TRANSIT|CAP_MEDIA|CAP_SHORTCUTS;
   if(!strcmp(st,"mac")) caps&=~CAP_STATS_GPU;
   if(!strcmp(st,"bare")) caps=CAP_STATS_CPU|CAP_STATS_RAM;
   if(!strcmp(st,"offline")){ online=false; caps=CAP_STATS_CPU|CAP_STATS_RAM; }
@@ -77,6 +77,9 @@ int main(int argc,char**argv){
                 .net_down_kbps=2311.9,.net_up_kbps=120.4,.disk_used_gb=412.3,.disk_total_gb=953.8};
   if(!strcmp(st,"busy")){ s.cpu_load=96; s.cpu_temp=88; s.ram_pct=84; s.ram_used_mb=27525; }
   ui_media_t m={.playing=true,.title="Midnight City",.artist="M83",.position_s=73,.duration_s=243};
+  static ui_transit_t tr={.n_lines=4,.lines={{"1",UI_LINE_NORMAL},{"2",UI_LINE_ALERT,"Service disruption between Berri-UQAM and Côte-Vertu. Service is expected to resume around 8:45."},{"4",UI_LINE_NORMAL},{"5",UI_LINE_NORMAL}},
+    .n_deps=4,.deps={{"24","Sherbrooke O",{3,12,25},3},{"105","Sherbrooke O",{0,14},2},{"80","Du Parc N",{7},1},{"165","Côte-des-Neiges",{0},0}}};
+  if(online) ui_set_transit(&tr);
   if(online){
     // A minute of history, so the chart has something to show.
     for(int i=0;i<60;i++){ ui_stats_t h=s; h.cpu_load=fmaxf(2,s.cpu_load+18*sinf(i/5.0f)+7*sinf(i*1.7f));
@@ -84,7 +87,7 @@ int main(int argc,char**argv){
     ui_set_stats(&s);
     ui_set_media(strcmp(st,"idle") ? &m : NULL);
   }
-  static const char*const tabs[]={"home","system","music","shortcuts","shopping","settings"};
+  static const char*const tabs[]={"home","system","music","shortcuts","shopping","transit","settings"};
   for(int i=0;i<UI_TAB_COUNT;i++) if(argc>4 && !strcmp(argv[4],tabs[i])) ui_show_tab(i);
   run(200);
   if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); }

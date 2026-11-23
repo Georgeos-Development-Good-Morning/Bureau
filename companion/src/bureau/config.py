@@ -15,11 +15,13 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .providers.base import Shortcut
+from .providers.common.transit_stm import Stop, TransitConfig
 
 log = logging.getLogger(__name__)
 
 KEYRING_SERVICE = "bureau"
 KEYRING_USER = "board-token"
+KEYRING_STM_USER = "stm-api-key"
 
 EXAMPLE = """\
 # Bureau companion config
@@ -59,6 +61,20 @@ id = "lock"
 label = "Lock"
 kind = "lock"
 icon = "lock"
+
+# Montréal transit (STM) on the board's Transit tab. To turn it on:
+#   1. get a free API key at https://portail.developpeurs.stm.info
+#   2. run: bureau set-stm-key
+#   3. remove the "# " in front of the lines below
+# Bus departures also need: uv sync --extra transit
+#
+# [transit]
+# metro = true              # status of the four metro lines
+#
+# [[transit.stops]]         # up to 6 rows in total
+# stop = "52552"            # the 5-digit code on the bus stop sign
+# route = "24"              # leave out to list every bus at that stop
+# label = "Sherbrooke O"
 """
 
 
@@ -79,6 +95,7 @@ class Config:
     lang: str = "en"
     token: str = ""
     shortcuts: list[Shortcut] = field(default_factory=list)
+    transit: TransitConfig = field(default_factory=TransitConfig)
 
     @property
     def url(self) -> str:
@@ -106,6 +123,24 @@ def set_token(token: str) -> None:
     keyring.set_password(KEYRING_SERVICE, KEYRING_USER, token)
 
 
+def get_stm_key() -> str:
+    if env := os.environ.get("BUREAU_STM_KEY"):
+        return env
+    try:
+        import keyring
+
+        return keyring.get_password(KEYRING_SERVICE, KEYRING_STM_USER) or ""
+    except Exception as e:
+        log.warning("couldn't read the keychain (%s); set BUREAU_STM_KEY instead", e)
+        return ""
+
+
+def set_stm_key(key: str) -> None:
+    import keyring
+
+    keyring.set_password(KEYRING_SERVICE, KEYRING_STM_USER, key)
+
+
 def load(path: Path | None = None) -> Config:
     path = path or config_dir() / "config.toml"
     raw: dict = {}
@@ -126,12 +161,25 @@ def load(path: Path | None = None) -> Config:
     if lang not in ("en", "fr"):
         log.warning("display.lang must be 'en' or 'fr', got %r", lang)
         lang = "en"
+    transit = TransitConfig(lang=lang)
+    if "transit" in raw:  # only look for the key when the section is there
+        t = raw["transit"]
+        transit = TransitConfig(
+            api_key=get_stm_key(),
+            metro=bool(t.get("metro", True)),
+            stops=[Stop(stop=str(s["stop"]), route=str(s.get("route", "")), label=str(s.get("label", "")))
+                   for s in t.get("stops", [])],
+            lang=lang,
+        )
+        if not transit.api_key:
+            log.warning("[transit] is set but there is no STM key; run `bureau set-stm-key`")
     return Config(
         host=board.get("host", "bureau.local"),
         port=int(board.get("port", 80)),
         lang=lang,
         token=get_token(),
         shortcuts=shortcuts,
+        transit=transit,
     )
 
 

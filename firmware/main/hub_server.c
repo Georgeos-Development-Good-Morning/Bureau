@@ -130,7 +130,7 @@ static uint32_t parse_caps(const cJSON *arr)
     static const struct { const char *name; uint32_t bit; } map[] = {
         {"stats.cpu", CAP_STATS_CPU}, {"stats.ram", CAP_STATS_RAM}, {"stats.gpu", CAP_STATS_GPU},
         {"stats.disk", CAP_STATS_DISK}, {"stats.net", CAP_STATS_NET}, {"media", CAP_MEDIA},
-        {"shortcuts", CAP_SHORTCUTS}, {"claude", CAP_CLAUDE},
+        {"shortcuts", CAP_SHORTCUTS}, {"claude", CAP_CLAUDE}, {"transit", CAP_TRANSIT},
     };
     uint32_t caps = 0;
     const cJSON *item;
@@ -224,6 +224,45 @@ static void on_media(const cJSON *data)
     display_unlock();
 }
 
+static void on_transit(const cJSON *data)
+{
+    // Too big for the stack of the web server task.
+    static ui_transit_t t;
+    memset(&t, 0, sizeof(t));
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "lines")) {
+        if (t.n_lines >= UI_TRANSIT_LINES) break;
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(item, "id");
+        const cJSON *status = cJSON_GetObjectItemCaseSensitive(item, "status");
+        const cJSON *text = cJSON_GetObjectItemCaseSensitive(item, "text");
+        if (!cJSON_IsString(id) || !cJSON_IsString(status)) continue;
+        ui_transit_line_t *line = &t.lines[t.n_lines++];
+        strlcpy(line->id, id->valuestring, sizeof(line->id));
+        line->status = strcmp(status->valuestring, "normal") == 0  ? UI_LINE_NORMAL
+                       : strcmp(status->valuestring, "alert") == 0 ? UI_LINE_ALERT
+                                                                   : UI_LINE_UNKNOWN;
+        if (cJSON_IsString(text)) strlcpy(line->text, text->valuestring, sizeof(line->text));
+    }
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "departures")) {
+        if (t.n_deps >= UI_TRANSIT_DEPS) break;
+        const cJSON *route = cJSON_GetObjectItemCaseSensitive(item, "route");
+        const cJSON *label = cJSON_GetObjectItemCaseSensitive(item, "label");
+        if (!cJSON_IsString(route)) continue;
+        ui_transit_dep_t *dep = &t.deps[t.n_deps++];
+        strlcpy(dep->route, route->valuestring, sizeof(dep->route));
+        if (cJSON_IsString(label)) strlcpy(dep->label, label->valuestring, sizeof(dep->label));
+        const cJSON *m;
+        cJSON_ArrayForEach(m, cJSON_GetObjectItemCaseSensitive(item, "minutes")) {
+            if (dep->n_minutes >= 3) break;
+            if (cJSON_IsNumber(m)) dep->minutes[dep->n_minutes++] = (int)m->valuedouble;
+        }
+    }
+
+    display_lock();
+    ui_set_transit(&t);
+    display_unlock();
+}
+
 static void on_config(const cJSON *data)
 {
     ui_shortcut_t items[UI_MAX_SHORTCUTS] = {0};
@@ -268,6 +307,7 @@ static void on_text(int fd, const char *text)
         if (strcmp(t, "stats") == 0) on_stats(data);
         else if (strcmp(t, "media") == 0) on_media(data);
         else if (strcmp(t, "config") == 0) on_config(data);
+        else if (strcmp(t, "transit") == 0) on_transit(data);
         else if (strcmp(t, "hello") == 0) on_hello(fd, v, data);
         // Unknown types are ignored on purpose (forward compatibility).
     }

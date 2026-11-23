@@ -1,4 +1,4 @@
-"""bureau [run] | init | set-token | doctor"""
+"""bureau [run] | init | set-token | set-stm-key | doctor"""
 
 from __future__ import annotations
 
@@ -20,6 +20,7 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("run", help="connect to the board (default)")
     sub.add_parser("init", help="create an example config.toml")
     sub.add_parser("set-token", help="store the board token in the OS keychain")
+    sub.add_parser("set-stm-key", help="store the STM (Montréal transit) API key in the OS keychain")
     sub.add_parser("doctor", help="show what this machine supports")
     args = ap.parse_args(argv)
 
@@ -36,14 +37,21 @@ def main(argv: list[str] | None = None) -> None:
         config.set_token(getpass.getpass("Board token: ").strip())
         print("saved to the OS keychain")
         return
+    if args.cmd == "set-stm-key":
+        config.set_stm_key(getpass.getpass("STM API key: ").strip())
+        print("saved to the OS keychain")
+        return
     if args.cmd == "doctor":
-        p = providers.load()
-        print(f"bureau {__version__} on {p.os_name}")
-        print(f"config dir: {config.config_dir()}")
-        print(f"capabilities: {', '.join(sorted(p.capabilities)) or '(none)'}")
         from .app import Companion
 
-        print("sample stats:", json.dumps(Companion(config.load(), p).stats_payload(), indent=2))
+        p = providers.load()
+        companion = Companion(config.load(), p)
+        print(f"bureau {__version__} on {p.os_name}")
+        print(f"config dir: {config.config_dir()}")
+        print(f"capabilities: {', '.join(sorted(companion.capabilities)) or '(none)'}")
+        print("sample stats:", json.dumps(companion.stats_payload(), indent=2))
+        if "transit" in companion.capabilities:
+            print("transit:", json.dumps(companion.transit.read(), indent=2, ensure_ascii=False))
         return
 
     cfg = config.load()

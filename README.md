@@ -8,8 +8,9 @@ over Wi-Fi, and works with **Windows and macOS**. The UI is in English or French
 
 Four tabs down the left side: **Home** (clock, weather, PC load, what's playing),
 **System** (gauges, a one-minute history chart, network and disk), **Music**
-(big controls), **Shortcuts** (six large buttons) and **Shopping** (a list you
-tick off), plus **Settings** at the bottom. Tap a tab or swipe up and down to move between them. A tab disappears
+(big controls), **Shortcuts** (six large buttons), **Shopping** (a list you
+tick off) and **Transit** (Montréal metro status and next buses), plus
+**Settings** at the bottom. Tap a tab or swipe up and down to move between them. A tab disappears
 when the computer can't feed it.
 
 | Home | System |
@@ -33,12 +34,41 @@ the board, so it works with the PC off and survives a restart. It holds up to
 40 items. There is no password on the page: anyone on your Wi-Fi can edit the
 list.
 
+### Transit (Montréal STM)
+
+![Transit tab](docs/preview-transit.png)
+
+The Transit tab shows whether each metro line is running normally, and the
+minutes until the next buses at stops you choose. The STM publishes live
+predictions for buses only; for the metro it publishes service status, not
+arrival times.
+
+1. Get a free API key from the [STM developer portal](https://portail.developpeurs.stm.info).
+2. `uv sync --extra transit` then `uv run bureau set-stm-key`.
+3. Add a `[transit]` section to `config.toml` (`bureau init` writes an example):
+
+```toml
+[transit]
+metro = true              # status of the four metro lines
+
+[[transit.stops]]         # up to 6 rows in total
+stop = "52552"            # the 5-digit code on the bus stop sign
+route = "24"              # leave out to list every bus at that stop
+label = "Sherbrooke O"
+```
+
+`uv run bureau doctor` then prints what it fetched. The companion does the
+fetching (the bus feed covers the whole network and is too big for the board),
+so this tab needs the computer on. Buses refresh every minute and metro status
+every five.
+
 ### Make it yours
 
 ![Settings](docs/preview-settings.png)
 
 The Settings tab has a switch for each part of the screen: the weather, PC load
-and now-playing strip on Home; the System, Music, Shortcuts and Shopping tabs; and
+and now-playing strip on Home; the System, Music, Shortcuts, Shopping and
+Transit tabs; and
 animations, 24-hour clock and Fahrenheit. Changes apply at once and are saved
 on the board, so they survive a restart. Language and shortcuts are still set
 in the companion's `config.toml`.
@@ -92,6 +122,7 @@ board hides the matching widget, so a Mac with no GPU stats simply has no GPU ti
 | GPU (NVIDIA) | ✅ | — (Apple Silicon: planned) |
 | Now playing + controls | ✅ any app (system media API) | ✅ Spotify & Apple Music |
 | Shortcuts: URL / app / keys / command / lock | ✅ | ✅ |
+| Montréal transit (STM) | ✅ | ✅ |
 | Token in OS keychain | ✅ Credential Manager | ✅ Keychain |
 
 ## Quick start
@@ -146,7 +177,7 @@ layouts before flashing.
 
 - States: `all` (default), `mac` (no GPU), `idle` (nothing playing), `busy`
   (high load), `bare` (stats only), `offline` (first boot, no PC yet), `tour`.
-- Tabs: `home` (default), `system`, `music`, `shortcuts`, `shopping`, `settings`.
+- Tabs: `home` (default), `system`, `music`, `shortcuts`, `shopping`, `transit`, `settings`.
 - `BUREAU_TAP="x,y"` taps a point before the image is written, to test touch
   handling; `BUREAU_OFF="0,3"` starts with those settings flipped.
 
@@ -174,7 +205,7 @@ choppy on your board, turn them off on the Settings tab.
 - [x] Shopping list: tick off on the board, add items from a phone
 - [ ] **Claude Code**: usage limits + "needs your input" alert (via Claude Code hooks)
 - [ ] **GitHub**: contribution chart, open issues on project boards, CI status
-- [ ] **STM**: next bus / metro departures (GTFS-realtime)
+- [x] **STM**: metro line status and next bus departures (GTFS-realtime)
 - [x] Weather from Open-Meteo, fetched by the board so it works with the PC off
 - [ ] Countdowns (deadlines, events) from an ICS calendar feed
 - [ ] Site uptime checks for client projects

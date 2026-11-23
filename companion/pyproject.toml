@@ -14,6 +14,8 @@ dependencies = [
 [project.optional-dependencies]
 # NVIDIA GPU stats (Windows / Linux).
 nvidia = ["nvidia-ml-py>=12"]
+# Montréal bus departures (STM real-time feed).
+transit = ["gtfs-realtime-bindings>=1.0"]
 # Global key-combo shortcuts.
 keys = ["pynput>=1.7"]
 # Windows now-playing + media control.
@@ -27,7 +29,7 @@ bureau = "bureau.__main__:main"
 bureau-mock-board = "bureau.tools.mock_board:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.24"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "gtfs-realtime-bindings>=1.0"]
 
 [build-system]
 requires = ["hatchling"]

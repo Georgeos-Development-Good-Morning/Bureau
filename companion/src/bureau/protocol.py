@@ -11,7 +11,7 @@ VERSION = 1
 # Capabilities the board knows how to show. Providers report a subset of these.
 KNOWN_CAPABILITIES = frozenset({
     "stats.cpu", "stats.ram", "stats.gpu", "stats.disk", "stats.net",
-    "media", "shortcuts", "claude",
+    "media", "shortcuts", "claude", "transit",
 })
 
 

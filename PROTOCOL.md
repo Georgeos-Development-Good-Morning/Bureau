@@ -74,6 +74,7 @@ Known capabilities:
 | `media`       | Now playing + playback control |
 | `shortcuts`   | Can run shortcut actions |
 | `claude`      | Claude Code usage + "needs input" alerts |
+| `transit`     | Metro line status and next departures |
 
 ### `stats`
 
@@ -113,6 +114,32 @@ Percentages are 0–100. Unknown values are `null`.
   "data": { "session_pct": 42, "weekly_pct": 18, "resets_at": "2026-11-23T05:00:00Z" }
 }
 ```
+
+### `transit`
+
+```json
+{
+  "v": 1, "type": "transit",
+  "data": {
+    "lines": [
+      { "id": "1", "status": "normal" },
+      { "id": "2", "status": "alert", "text": "Service disruption between …" }
+    ],
+    "departures": [
+      { "route": "24", "label": "Sherbrooke O", "minutes": [3, 12, 25] }
+    ]
+  }
+}
+```
+
+Sent about once a minute. Both lists are optional; one that is missing or empty
+hides its half of the tab.
+
+- `lines`: `id` is the metro line number (`1`, `2`, `4`, `5` in Montréal).
+  `status` is `normal`, `alert` or `unknown`; `text` says what is wrong, already
+  in the display language.
+- `departures`: at most 6. `minutes` holds up to 3 whole minutes from now,
+  soonest first; an empty list means nothing is coming.
 
 ### `alert`
 
