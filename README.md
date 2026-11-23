@@ -117,7 +117,8 @@ layouts before flashing.
 
 ### Portable mode
 
-Run the board on a battery, away from the desk and the PC.
+Run the board on a battery, away from the desk and the PC. Board choices are
+compared in [docs/HARDWARE.md](docs/HARDWARE.md).
 
 - [ ] Try it first: current 4.3B on a USB power bank (no code changes)
 - [ ] Pick the hardware: an 800×480 ESP32-S3 board with a LiPo connector (cheap,

@@ -1,0 +1,63 @@
+# Hardware options
+
+Notes on which board to run Bureau on, at the desk or on a battery.
+
+> Board specs and prices here are from memory and have not been checked against
+> current listings. Confirm them on the product page before ordering.
+
+## Today
+
+The firmware targets the **Waveshare ESP32-S3-Touch-LCD-4.3B**: 800×480 touch
+panel, 16 MB flash, 8 MB PSRAM, 2.4 GHz Wi-Fi.
+
+It handles the current dashboard fine, since the screen is mostly static and
+updates once a second. Its limits:
+
+- **Internal RAM is tight.** `firmware/sdkconfig.defaults` records two speed-ups
+  that were dropped because they used too much of it. Board-side HTTPS fetches
+  (weather, STM, GitHub) will add pressure.
+- **Animations will be mediocre.** The panel refreshes at about 39 Hz from a
+  single frame buffer, so page swipes and scrolling can be choppy or tear.
+- **No hardware image decoding.** Album art would be decoded in software.
+
+## At the desk
+
+| Option | What you gain | Cost |
+|---|---|---|
+| Stay on the 4.3B | Nothing new, but every roadmap item is feasible | None |
+| Larger ESP32-S3 panel (5" or 7", up to 1024×600) | Bigger screen | Same chip pushing more pixels, so it gets slower |
+| ESP32-P4 board (e.g. Waveshare P4 7" 1024×600, M5Stack Tab5 5" 1280×720) | Much faster CPU, 32 MB PSRAM, hardware JPEG and 2D acceleration, sharper screen | Rewrite of `board.c` and `display.c`, different Wi-Fi setup, UI re-layout |
+| Raspberry Pi Zero 2 W with a screen | Full Linux, easy networking | Different architecture, slower boot, SD card, more power |
+
+**Recommendation:** stay on the 4.3B until album art and multi-page navigation
+are being built. If upgrading, go to an ESP32-P4 board; a larger S3 panel is a
+step back in responsiveness.
+
+## Portable (battery)
+
+| Option | Rough cost | Code changes | Catch |
+|---|---|---|---|
+| Current 4.3B plus a USB power bank | $0–15 | None | Bare board with a cable |
+| 800×480 ESP32-S3 board with a LiPo connector, plus a flat LiPo cell | $30–45 | Small: same chip and resolution, UI unchanged | No case; battery life likely a couple of hours |
+| M5Stack Tab5 (ESP32-P4, 5" 1280×720, removable NP-F550 battery, case) | $55–60+ | Full driver port and UI re-layout | Most expensive |
+| Small boards (Cheap Yellow Display, LilyGO T-Display) | $10–25 | UI redesign for a 2–3" screen | Too small for this dashboard |
+| E-paper board | varies | UI redesign | Can't show a live clock, stats or media controls |
+
+**Recommendation:**
+
+1. Start with the power bank to find out whether the board gets used away from the desk.
+2. Cheapest real build: an 800×480 ESP32-S3 board with a LiPo connector. First
+   candidate is the Waveshare ESP32-S3-Touch-LCD-4.3 (the non-B version), which
+   should share the screen, touch controller and I/O chip with the current
+   board. Its battery header needs confirming.
+3. Best result: the M5Stack Tab5, which is both the ESP32-P4 upgrade and a
+   finished portable device.
+
+## Software needed for portable use, on any board
+
+- On-screen Wi-Fi setup with several saved networks (today the network is set at build time in `menuconfig`).
+- Power management: dim and sleep when idle, wake on touch.
+- Battery level indicator.
+- Board-fetched screens (weather, STM, GitHub, countdowns) for when no companion is connected.
+
+These are tracked under "Portable mode" in the [README roadmap](../README.md#roadmap).
