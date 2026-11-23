@@ -1,10 +1,13 @@
 // Renders the home screen on your PC (no board needed) and writes a .ppm image.
-// Build with ./build.sh, then: ./build/sim preview.ppm [en|fr] [state]
-// state: (none) = everything on, "mac" = no GPU tile, "idle" = nothing playing,
-// "busy" = high load, "bare" = stats only, "offline" = no PC connected.
+// Build with ./build.sh, then: ./build/sim preview.ppm [en|fr] [state] [tab]
+// state: "all" = everything on (default), "mac" = no GPU, "idle" = nothing playing,
+// "busy" = high load, "bare" = stats only, "offline" = no PC connected,
+// "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...).
+// tab: home (default), system, music, shortcuts.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
 #include "lvgl.h"
 #include "ui.h"
@@ -19,7 +22,10 @@ static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*px){
   for(int y=a->y1;y<=a->y2;y++) memcpy(&fb[y*800+a->x1], px+(y-a->y1)*w*4, w*4);
   lv_display_flush_ready(d);
 }
-static void run(int n){for(int i=0;i<n;i++){ms+=10;lv_timer_handler();}}
+static void dump(const char*path);
+static const char*frames; static int frame_no;
+static void run(int n){for(int i=0;i<n;i++){ms+=10;lv_timer_handler();
+  if(frames && i%4==3){char p[512];snprintf(p,sizeof p,"%s-%03d.ppm",frames,frame_no++);dump(p);}}}
 static void dump(const char*path){
   FILE*f=fopen(path,"wb");fprintf(f,"P6\n800 480\n255\n");
   for(int i=0;i<800*480;i++){uint32_t c=fb[i];fputc((c>>16)&255,f);fputc((c>>8)&255,f);fputc(c&255,f);}
@@ -34,7 +40,7 @@ int main(int argc,char**argv){
   ui_init();
   bool fr = argc>2 && strcmp(argv[2],"fr")==0;
   const char*st = argc>3 ? argv[3] : "";
-  uint32_t caps=CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_STATS_NET|CAP_MEDIA|CAP_SHORTCUTS;
+  uint32_t caps=CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_STATS_NET|CAP_STATS_DISK|CAP_MEDIA|CAP_SHORTCUTS;
   if(!strcmp(st,"mac")) caps&=~CAP_STATS_GPU;
   if(!strcmp(st,"bare")) caps=CAP_STATS_CPU|CAP_STATS_RAM;
   if(!strcmp(st,"offline")){ online=false; caps=CAP_STATS_CPU|CAP_STATS_RAM; }
@@ -42,15 +48,29 @@ int main(int argc,char**argv){
   ui_shortcut_t sc[6]={{"github","GitHub"},{"vscode","VS Code"},{"claude","Claude Code"},{"mute","Mic mute"},{"deploy","Deploy"},{"lock","Lock"}}; if(fr) strcpy(sc[5].label,"Verrouiller");
   ui_set_shortcuts(sc,6);
   ui_set_lang_fr(fr);
+  ui_stats_t s={.cpu_load=23.4,.cpu_temp=54,.ram_used_mb=14540,.ram_total_mb=32768,.ram_pct=44.4,
+                .gpu_load=61,.gpu_temp=62,.vram_used_mb=3100,.vram_total_mb=8192,
+                .net_down_kbps=2311.9,.net_up_kbps=120.4,.disk_used_gb=412.3,.disk_total_gb=953.8};
+  if(!strcmp(st,"busy")){ s.cpu_load=96; s.cpu_temp=88; s.ram_pct=84; s.ram_used_mb=27525; }
+  ui_media_t m={.playing=true,.title="Midnight City",.artist="M83",.position_s=73,.duration_s=243};
   if(online){
-    ui_stats_t s={.cpu_load=23.4,.cpu_temp=54,.ram_used_mb=14540,.ram_total_mb=32768,.ram_pct=44.4,
-                  .gpu_load=61,.gpu_temp=62,.vram_used_mb=3100,.vram_total_mb=8192,
-                  .net_down_kbps=2311.9,.net_up_kbps=120.4};
-    if(!strcmp(st,"busy")){ s.cpu_load=96; s.cpu_temp=88; s.ram_pct=84; s.ram_used_mb=27525; }
+    // A minute of history, so the chart has something to show.
+    for(int i=0;i<60;i++){ ui_stats_t h=s; h.cpu_load=fmaxf(2,s.cpu_load+18*sinf(i/5.0f)+7*sinf(i*1.7f));
+      h.gpu_load=s.gpu_load+12*sinf(i/8.0f+1); h.ram_pct=s.ram_pct+i/20.0f-3; ui_set_stats(&h); }
     ui_set_stats(&s);
-    ui_media_t m={.playing=true,.title="Midnight City",.artist="M83",.position_s=73,.duration_s=243};
     ui_set_media(strcmp(st,"idle") ? &m : NULL);
   }
+  static const char*const tabs[]={"home","system","music","shortcuts"};
+  for(int i=0;i<UI_TAB_COUNT;i++) if(argc>4 && !strcmp(argv[4],tabs[i])) ui_show_tab(i);
   run(200);
+  if(!strcmp(st,"tour")){
+    char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
+    run(60);
+    for(int tab=1;tab<=UI_TAB_COUNT;tab++){
+      ui_show_tab(tab%UI_TAB_COUNT);
+      for(int k=0;k<3;k++){ s.cpu_load=20+(tab*37+k*23)%60; s.gpu_load=30+(tab*17+k*41)%60; ui_set_stats(&s); run(50); }
+    }
+    return 0;
+  }
   dump(argv[1]);
   return 0;}

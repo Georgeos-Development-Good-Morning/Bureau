@@ -16,6 +16,9 @@ enum {
     CAP_CLAUDE     = 1 << 7,
 };
 
+// The tabs in the rail, top to bottom.
+enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_COUNT };
+
 typedef struct {
     float cpu_load;        // 0-100, <0 = unknown
     float cpu_temp;        // deg C, <0 = unknown
@@ -25,6 +28,7 @@ typedef struct {
     float gpu_temp;        // deg C, <0 = unknown
     int vram_used_mb, vram_total_mb;
     float net_down_kbps, net_up_kbps;
+    float disk_used_gb, disk_total_gb;  // total <= 0 = unknown
 } ui_stats_t;
 
 typedef struct {
@@ -49,3 +53,5 @@ void ui_set_stats(const ui_stats_t *s);
 void ui_set_media(const ui_media_t *m);
 void ui_set_shortcuts(const ui_shortcut_t *items, int n);
 void ui_set_lang_fr(bool fr);
+// Switch to a tab (UI_TAB_*). Falls back to Home if that tab has nothing to show.
+void ui_show_tab(int tab);

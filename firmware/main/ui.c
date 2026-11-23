@@ -1,8 +1,10 @@
-// Home screen: clock, connection status, PC stats, now playing, shortcuts.
-// 800x480, dark theme, English or French.
+// The whole UI: a tab rail on the left and four pages (Home, System, Music,
+// Shortcuts). 800x480, dark theme, English or French.
 //
-// Kept cheap to draw on the ESP32-S3: flat fills only (no shadows, gradients or
-// opacity layers), and every update touches one small label or bar.
+// Kept cheap to draw on the ESP32-S3: flat fills only (no shadows, gradients,
+// opacity layers or scaled/rotated objects). Animations move or resize small
+// objects; the one full-page animation (the slide when changing tab) is short
+// and can be turned off with CONFIG_BUREAU_ANIMATIONS.
 #include "ui.h"
 
 #include <stdio.h>
@@ -18,10 +20,17 @@ extern const uint8_t inter_med_end[] asm("_binary_Inter_Medium_ttf_end");
 extern const uint8_t inter_semi_start[] asm("_binary_Inter_SemiBold_ttf_start");
 extern const uint8_t inter_semi_end[] asm("_binary_Inter_SemiBold_ttf_end");
 
+#ifdef CONFIG_BUREAU_ANIMATIONS
+#define ANIM 1
+#else
+#define ANIM 0
+#endif
+
 // ---- theme -----------------------------------------------------------------------
 #define C_BG       0x0B0E13
+#define C_RAIL     0x10141B
 #define C_CARD     0x161B23
-#define C_EDGE     0x232A35  // 1 px card outline
+#define C_EDGE     0x232A35  // 1 px outlines
 #define C_TRACK    0x262E3A  // bar tracks, resting buttons
 #define C_PRESS    0x35415A  // button while touched
 #define C_TEXT     0xECEFF4
@@ -33,15 +42,26 @@ extern const uint8_t inter_semi_end[] asm("_binary_Inter_SemiBold_ttf_end");
 #define C_OK       0x3DD68C
 #define C_WARN     0xF5A524
 #define C_HOT      0xF2555A
+#define C_CYAN     0x4CD3E0
 
-#define MARGIN 24
-#define GAP    16
+#define SCREEN_W 800
+#define SCREEN_H 480
+#define RAIL_W   84
+#define PAGE_W   (SCREEN_W - RAIL_W)
+#define PAD      20
+#define INNER_W  (PAGE_W - 2 * PAD)
+#define GAP      16
 
-// A tile's bar turns amber, then red, as the load climbs.
+// A meter turns amber, then red, as the load climbs.
 #define LOAD_WARN 80
 #define LOAD_HOT  92
 
-static const lv_font_t *f_clock, *f_big, *f_text, *f_small;
+enum { M_CPU, M_RAM, M_GPU, M_COUNT };
+static const uint32_t METER_COLOR[M_COUNT] = {C_ACCENT, C_VIOLET, C_OK};
+static const char *const METER_NAME[M_COUNT] = {"CPU", "RAM", "GPU"};
+static const uint32_t PALETTE[] = {C_ACCENT, C_VIOLET, C_OK, C_WARN, C_HOT, C_CYAN};
+
+static const lv_font_t *f_clock, *f_big, *f_title, *f_text, *f_small, *f_tiny;
 
 static lv_font_t *ttf(const uint8_t *start, const uint8_t *end, int px)
 {
@@ -53,45 +73,86 @@ static lv_font_t *ttf(const uint8_t *start, const uint8_t *end, int px)
 static bool s_fr;
 
 typedef struct {
-    const char *online, *offline, *nothing_playing, *shortcuts, *no_shortcuts, *hint;
+    const char *online, *offline, *nothing_playing, *no_shortcuts, *hint;
+    const char *tabs[UI_TAB_COUNT];
+    const char *greetings[4];  // morning, afternoon, evening, night
+    const char *system, *shortcuts, *now_playing, *history, *network, *disk, *gb;
     const char *days[7], *months[12];
 } strings_t;
 
 static const strings_t EN = {
-    "Connected", "Waiting for PC", "Nothing playing", "SHORTCUTS", "No shortcuts set up",
+    "Connected", "Waiting for PC", "Nothing playing", "No shortcuts set up",
     "Start the Bureau app on your computer\nto see its stats, music and shortcuts.",
+    {"Home", "System", "Music", "Shortcuts"},
+    {"Good morning", "Good afternoon", "Good evening", "Good night"},
+    "System", "Shortcuts", "NOW PLAYING", "HISTORY", "NETWORK", "DISK", "GB",
     {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
     {"January", "February", "March", "April", "May", "June", "July", "August",
      "September", "October", "November", "December"},
 };
 static const strings_t FR = {
-    "Connecté", "En attente du PC", "Rien en lecture", "RACCOURCIS", "Aucun raccourci configuré",
+    "Connecté", "En attente du PC", "Rien en lecture", "Aucun raccourci configuré",
     "Lancez l'application Bureau sur votre ordinateur\npour voir ses stats, sa musique et ses raccourcis.",
+    {"Accueil", "Système", "Musique", "Raccourcis"},
+    {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"},
+    "Système", "Raccourcis", "EN LECTURE", "HISTORIQUE", "RÉSEAU", "DISQUE", "Go",
     {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"},
     {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
      "septembre", "octobre", "novembre", "décembre"},
 };
 #define STR (s_fr ? &FR : &EN)
 
-// ---- widgets -----------------------------------------------------------------------
+// ---- state -------------------------------------------------------------------------
+// A percentage shown as a number plus a bar (Home tile) or an arc (System gauge).
 typedef struct {
-    lv_obj_t *card, *value, *unit, *bar, *sub;
+    lv_obj_t *card, *value, *unit, *ind, *sub;
+    bool arc;
     uint32_t color;
-} stat_card_t;
+    int shown;  // value currently on screen, -1 = "--"
+} meter_t;
 
-static lv_obj_t *s_clock, *s_date, *s_status_dot, *s_status_text;
-static lv_obj_t *s_net_row, *s_net_down, *s_net_up;
+// Bouncing bars shown while music plays.
+#define EQ_MAX_BARS 7
+typedef struct {
+    lv_obj_t *bars[EQ_MAX_BARS];
+    int n, min_h, max_h;
+    bool on;
+} eq_t;
+
+static lv_obj_t *s_pages[UI_TAB_COUNT];
+static lv_obj_t *s_tab_btn[UI_TAB_COUNT], *s_tab_icon[UI_TAB_COUNT], *s_tab_text[UI_TAB_COUNT];
+static lv_obj_t *s_tab_ind, *s_rail_dot;
+static int s_tab;
+
+// Home
+static lv_obj_t *s_greeting, *s_clock, *s_date, *s_seconds, *s_status_dot, *s_status_text;
+static lv_obj_t *s_strip, *s_strip_title, *s_strip_artist, *s_strip_play;
 static lv_obj_t *s_hint, *s_hint_text;
-static stat_card_t s_cpu, s_ram, s_gpu;
-static lv_obj_t *s_media_card, *s_media_title, *s_media_artist, *s_play_label;
+static meter_t s_tile[M_COUNT];
+static eq_t s_eq_small;
+
+// System
+static lv_obj_t *s_sys_title, *s_chart, *s_chart_title, *s_side_card;
+static lv_chart_series_t *s_series[M_COUNT];
+static lv_obj_t *s_legend[M_COUNT];
+static lv_obj_t *s_net_box, *s_net_title, *s_net_down, *s_net_up;
+static lv_obj_t *s_disk_box, *s_disk_title, *s_disk_text, *s_disk_bar;
+static meter_t s_gauge[M_COUNT];
+
+// Music
+static lv_obj_t *s_np_caption, *s_media_title, *s_media_artist, *s_media_play;
 static lv_obj_t *s_progress_row, *s_progress, *s_elapsed, *s_total;
-static lv_obj_t *s_shortcut_card, *s_shortcut_title, *s_shortcut_grid, *s_shortcut_empty;
+static eq_t s_eq_big;
+
+// Shortcuts
+static lv_obj_t *s_sc_title, *s_sc_grid, *s_sc_empty;
 static ui_shortcut_t s_shortcuts[UI_MAX_SHORTCUTS];
+
 static uint32_t s_caps;
-static bool s_was_online;
-static bool s_playing;
+static bool s_was_online, s_has_track, s_playing;
 static int s_pos_s, s_dur_s;
 
+// ---- small helpers -------------------------------------------------------------------
 // A plain container: no background, border, padding or scrolling.
 static lv_obj_t *box(lv_obj_t *parent)
 {
@@ -125,10 +186,39 @@ static lv_obj_t *label(lv_obj_t *parent, const lv_font_t *font, uint32_t color, 
     return l;
 }
 
+// Small grey heading in capitals ("NETWORK").
+static lv_obj_t *caption(lv_obj_t *parent, const char *text)
+{
+    lv_obj_t *l = label(parent, f_small, C_MUTED, text);
+    lv_obj_set_style_text_letter_space(l, 1, 0);
+    return l;
+}
+
+static lv_obj_t *dot(lv_obj_t *parent, int size, uint32_t color)
+{
+    lv_obj_t *d = lv_obj_create(parent);
+    lv_obj_set_size(d, size, size);
+    lv_obj_set_style_radius(d, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(d, 0, 0);
+    lv_obj_set_style_bg_color(d, lv_color_hex(color), 0);
+    lv_obj_remove_flag(d, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    return d;
+}
+
+// A row that lays its children out left to right, centred vertically.
+static lv_obj_t *hbox(lv_obj_t *parent, int gap)
+{
+    lv_obj_t *b = box(parent);
+    lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(b, gap, 0);
+    return b;
+}
+
 // One line that ends in "..." when the text is too long.
 static void one_line(lv_obj_t *l, const lv_font_t *font)
 {
-    lv_obj_set_size(l, LV_PCT(100), lv_font_get_line_height(font));
+    lv_obj_set_height(l, lv_font_get_line_height(font));
     lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
 }
 
@@ -143,12 +233,19 @@ static void bar_style(lv_obj_t *bar, uint32_t color)
     lv_obj_set_style_anim_duration(bar, 350, 0);
 }
 
-// Touch feedback: the button lightens while a finger is on it. The default
-// theme's shadow and grow-on-press are turned off (both are slow to redraw).
+// Touch feedback: the button changes colour the moment it is touched and fades
+// back when released. The default theme's shadow and grow-on-press are off
+// (both are slow to redraw).
 static void button_style(lv_obj_t *b, uint32_t color, uint32_t pressed)
 {
+    static const lv_style_prop_t props[] = {LV_STYLE_BG_COLOR, 0};
+    static lv_style_transition_dsc_t fade_back;
+    if (!fade_back.props) {
+        lv_style_transition_dsc_init(&fade_back, props, lv_anim_path_ease_out, 350, 0, NULL);
+    }
     lv_obj_set_style_bg_color(b, lv_color_hex(color), 0);
     lv_obj_set_style_bg_color(b, lv_color_hex(pressed), LV_STATE_PRESSED);
+    lv_obj_set_style_transition(b, &fade_back, 0);
     lv_obj_set_style_shadow_width(b, 0, 0);
     lv_obj_set_style_transform_width(b, 0, LV_STATE_PRESSED);
     lv_obj_set_style_transform_height(b, 0, LV_STATE_PRESSED);
@@ -161,58 +258,278 @@ static void set_visible(lv_obj_t *obj, bool visible)
     else lv_obj_add_flag(obj, LV_OBJ_FLAG_HIDDEN);
 }
 
-// ---- stat tiles ----------------------------------------------------------------------
-static void stat_card_make(stat_card_t *sc, lv_obj_t *row, const char *title, uint32_t color)
+static lv_color_t tint(uint32_t color, uint32_t base, int pct)
 {
-    sc->color = color;
-    sc->card = card(row);
-    lv_obj_set_height(sc->card, LV_PCT(100));
-    lv_obj_set_flex_grow(sc->card, 1);
-
-    // Coloured dot + name, so each tile is recognisable at a glance.
-    lv_obj_t *dot = lv_obj_create(sc->card);
-    lv_obj_set_size(dot, 8, 8);
-    lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(dot, 0, 0);
-    lv_obj_set_style_bg_color(dot, lv_color_hex(color), 0);
-    lv_obj_align(dot, LV_ALIGN_TOP_LEFT, 0, 7);
-    lv_obj_t *t = label(sc->card, f_small, C_MUTED, title);
-    lv_obj_align(t, LV_ALIGN_TOP_LEFT, 16, 0);
-
-    sc->sub = label(sc->card, f_small, C_MUTED, "");
-    lv_obj_align(sc->sub, LV_ALIGN_TOP_RIGHT, 0, 0);
-
-    sc->value = label(sc->card, f_big, C_FAINT, "--");
-    lv_obj_align(sc->value, LV_ALIGN_TOP_LEFT, 0, 24);
-    sc->unit = label(sc->card, f_text, C_MUTED, "%");
-    lv_obj_add_flag(sc->unit, LV_OBJ_FLAG_HIDDEN);
-
-    sc->bar = lv_bar_create(sc->card);
-    lv_obj_set_size(sc->bar, LV_PCT(100), 8);
-    lv_obj_align(sc->bar, LV_ALIGN_BOTTOM_MID, 0, 0);
-    bar_style(sc->bar, color);
+    return lv_color_mix(lv_color_hex(color), lv_color_hex(base), (uint8_t)(255 * pct / 100));
 }
 
-static void stat_card_set(stat_card_t *sc, float pct)
+static void anim_y_cb(void *obj, int32_t v) { lv_obj_set_y(obj, v); }
+static void anim_height_cb(void *obj, int32_t v) { lv_obj_set_height(obj, v); }
+static void anim_translate_y_cb(void *obj, int32_t v) { lv_obj_set_style_translate_y(obj, v, 0); }
+static void anim_bg_opa_cb(void *obj, int32_t v) { lv_obj_set_style_bg_opa(obj, (lv_opa_t)v, 0); }
+
+// ---- meters --------------------------------------------------------------------------
+static void meter_show(void *var, int32_t v)
 {
+    meter_t *m = var;
+    m->shown = v;
+    lv_label_set_text_fmt(m->value, "%d", (int)v);
+    if (m->arc) {
+        lv_arc_set_value(m->ind, v);
+    } else {
+        // The small "%" sits on the number's baseline, right after its last digit.
+        lv_obj_align_to(m->unit, m->value, LV_ALIGN_OUT_RIGHT_BOTTOM, 3, -6);
+        lv_bar_set_value(m->ind, v, LV_ANIM_OFF);
+    }
+}
+
+static void meter_set(meter_t *m, float pct)
+{
+    lv_anim_delete(m, meter_show);
     if (pct < 0) {
-        lv_label_set_text(sc->value, "--");
-        lv_obj_set_style_text_color(sc->value, lv_color_hex(C_FAINT), 0);
-        lv_obj_add_flag(sc->unit, LV_OBJ_FLAG_HIDDEN);
-        lv_bar_set_value(sc->bar, 0, LV_ANIM_OFF);
-        lv_label_set_text(sc->sub, "");
+        m->shown = -1;
+        lv_label_set_text(m->value, "--");
+        lv_obj_set_style_text_color(m->value, lv_color_hex(C_FAINT), 0);
+        lv_obj_add_flag(m->unit, LV_OBJ_FLAG_HIDDEN);
+        if (m->arc) lv_arc_set_value(m->ind, 0);
+        else lv_bar_set_value(m->ind, 0, LV_ANIM_OFF);
+        if (m->sub) lv_label_set_text(m->sub, "");
         return;
     }
-    if (pct > 100) pct = 100;
-    lv_label_set_text_fmt(sc->value, "%d", (int)(pct + 0.5f));
-    lv_obj_set_style_text_color(sc->value, lv_color_hex(C_TEXT), 0);
-    // The small "%" sits on the number's baseline, right after its last digit.
-    lv_obj_remove_flag(sc->unit, LV_OBJ_FLAG_HIDDEN);
-    lv_obj_align_to(sc->unit, sc->value, LV_ALIGN_OUT_RIGHT_BOTTOM, 3, -6);
+    int target = (int)(pct + 0.5f);
+    if (target > 100) target = 100;
 
-    uint32_t color = pct >= LOAD_HOT ? C_HOT : pct >= LOAD_WARN ? C_WARN : sc->color;
-    lv_obj_set_style_bg_color(sc->bar, lv_color_hex(color), LV_PART_INDICATOR);
-    lv_bar_set_value(sc->bar, (int)(pct + 0.5f), LV_ANIM_ON);
+    uint32_t color = target >= LOAD_HOT ? C_HOT : target >= LOAD_WARN ? C_WARN : m->color;
+    if (m->arc) lv_obj_set_style_arc_color(m->ind, lv_color_hex(color), LV_PART_INDICATOR);
+    else lv_obj_set_style_bg_color(m->ind, lv_color_hex(color), LV_PART_INDICATOR);
+    lv_obj_set_style_text_color(m->value, lv_color_hex(C_TEXT), 0);
+    lv_obj_remove_flag(m->unit, LV_OBJ_FLAG_HIDDEN);
+
+    // Count from the number on screen to the new one.
+    int from = m->shown < 0 ? 0 : m->shown;
+    if (from == target) {
+        meter_show(m, target);
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, m);
+    lv_anim_set_exec_cb(&a, meter_show);
+    lv_anim_set_values(&a, from, target);
+    lv_anim_set_duration(&a, 450);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+static void meter_heading(lv_obj_t *parent, const char *name, uint32_t color)
+{
+    lv_obj_t *d = dot(parent, 8, color);
+    lv_obj_align(d, LV_ALIGN_TOP_LEFT, 0, 7);
+    lv_obj_t *t = label(parent, f_small, C_MUTED, name);
+    lv_obj_align(t, LV_ALIGN_TOP_LEFT, 16, 0);
+}
+
+// Home tile: name, number, bar.
+static void tile_make(meter_t *m, lv_obj_t *row, int which)
+{
+    m->arc = false;
+    m->color = METER_COLOR[which];
+    m->shown = -1;
+    m->card = card(row);
+    lv_obj_set_height(m->card, LV_PCT(100));
+    lv_obj_set_flex_grow(m->card, 1);
+    meter_heading(m->card, METER_NAME[which], m->color);
+
+    m->value = label(m->card, f_big, C_FAINT, "--");
+    lv_obj_align(m->value, LV_ALIGN_TOP_LEFT, 0, 22);
+    m->unit = label(m->card, f_text, C_MUTED, "%");
+    lv_obj_add_flag(m->unit, LV_OBJ_FLAG_HIDDEN);
+
+    m->ind = lv_bar_create(m->card);
+    lv_obj_set_size(m->ind, LV_PCT(100), 8);
+    lv_obj_align(m->ind, LV_ALIGN_BOTTOM_MID, 0, 0);
+    bar_style(m->ind, m->color);
+}
+
+// System gauge: name, three-quarter ring with the number inside, a detail line.
+static void gauge_make(meter_t *m, lv_obj_t *row, int which)
+{
+    m->arc = true;
+    m->color = METER_COLOR[which];
+    m->shown = -1;
+    m->card = card(row);
+    lv_obj_set_height(m->card, LV_PCT(100));
+    lv_obj_set_flex_grow(m->card, 1);
+    meter_heading(m->card, METER_NAME[which], m->color);
+
+    m->ind = lv_arc_create(m->card);
+    lv_obj_set_size(m->ind, 122, 122);
+    lv_obj_align(m->ind, LV_ALIGN_TOP_MID, 0, 22);
+    lv_arc_set_rotation(m->ind, 135);
+    lv_arc_set_bg_angles(m->ind, 0, 270);
+    lv_arc_set_range(m->ind, 0, 100);
+    lv_arc_set_value(m->ind, 0);
+    lv_obj_remove_style(m->ind, NULL, LV_PART_KNOB);
+    lv_obj_remove_flag(m->ind, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_width(m->ind, 11, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(m->ind, 11, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(m->ind, lv_color_hex(C_TRACK), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(m->ind, lv_color_hex(m->color), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(m->ind, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(m->ind, true, LV_PART_INDICATOR);
+
+    m->value = label(m->ind, f_big, C_FAINT, "--");
+    lv_obj_align(m->value, LV_ALIGN_CENTER, 0, -6);
+    m->unit = label(m->ind, f_small, C_MUTED, "%");
+    lv_obj_align(m->unit, LV_ALIGN_CENTER, 0, 26);
+    lv_obj_add_flag(m->unit, LV_OBJ_FLAG_HIDDEN);
+
+    m->sub = label(m->card, f_small, C_MUTED, "");
+    lv_obj_align(m->sub, LV_ALIGN_BOTTOM_MID, 0, 2);
+}
+
+// ---- equaliser -----------------------------------------------------------------------
+static void eq_make(eq_t *eq, lv_obj_t *parent, int n, int bar_w, int gap, int min_h, int max_h)
+{
+    eq->n = n;
+    eq->min_h = min_h;
+    eq->max_h = max_h;
+    eq->on = false;
+    lv_obj_set_size(parent, n * bar_w + (n - 1) * gap, max_h);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *b = lv_obj_create(parent);
+        lv_obj_set_size(b, bar_w, min_h);
+        lv_obj_align(b, LV_ALIGN_BOTTOM_LEFT, i * (bar_w + gap), 0);
+        lv_obj_set_style_radius(b, bar_w / 2, 0);
+        lv_obj_set_style_border_width(b, 0, 0);
+        // Blue on the left blending to violet on the right.
+        lv_obj_set_style_bg_color(b, tint(C_VIOLET, C_ACCENT, n > 1 ? 100 * i / (n - 1) : 0), 0);
+        lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        eq->bars[i] = b;
+    }
+}
+
+// Each bar bounces at its own speed and height, so together they look alive.
+static void eq_set(eq_t *eq, bool on)
+{
+    if (!ANIM) on = false;
+    if (on == eq->on) return;
+    eq->on = on;
+    static const uint8_t speed[EQ_MAX_BARS] = {31, 23, 37, 27, 41, 25, 33};  // x10 ms
+    static const uint8_t reach[EQ_MAX_BARS] = {70, 100, 55, 90, 75, 100, 60};  // % of max
+    for (int i = 0; i < eq->n; i++) {
+        lv_obj_t *b = eq->bars[i];
+        lv_anim_delete(b, anim_height_cb);
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, b);
+        lv_anim_set_exec_cb(&a, anim_height_cb);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        if (on) {
+            int top = eq->min_h + (eq->max_h - eq->min_h) * reach[i] / 100;
+            lv_anim_set_values(&a, eq->min_h, top);
+            lv_anim_set_duration(&a, speed[i] * 10);
+            lv_anim_set_playback_duration(&a, speed[i] * 10);
+            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        } else {
+            lv_anim_set_values(&a, lv_obj_get_height(b), eq->min_h);
+            lv_anim_set_duration(&a, 250);
+        }
+        lv_anim_start(&a);
+    }
+}
+
+// Only the equaliser on the visible page runs.
+static void eq_refresh(void)
+{
+    eq_set(&s_eq_small, s_playing && s_tab == UI_TAB_HOME);
+    eq_set(&s_eq_big, s_playing && s_tab == UI_TAB_MUSIC);
+}
+
+// ---- tabs ----------------------------------------------------------------------------
+static bool tab_available(int tab)
+{
+    switch (tab) {
+    case UI_TAB_SYSTEM:
+        return s_caps & (CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU | CAP_STATS_DISK | CAP_STATS_NET);
+    case UI_TAB_MUSIC:
+        return s_caps & CAP_MEDIA;
+    case UI_TAB_SHORTCUTS:
+        return s_caps & CAP_SHORTCUTS;
+    default:
+        return true;
+    }
+}
+
+static void tab_select(int tab, bool animate)
+{
+    if (tab < 0 || tab >= UI_TAB_COUNT || !tab_available(tab)) tab = UI_TAB_HOME;
+    int old = s_tab;
+    s_tab = tab;
+
+    for (int i = 0; i < UI_TAB_COUNT; i++) {
+        set_visible(s_pages[i], i == tab);
+        uint32_t c = i == tab ? C_ACCENT : C_MUTED;
+        lv_obj_set_style_text_color(s_tab_icon[i], lv_color_hex(c), 0);
+        lv_obj_set_style_text_color(s_tab_text[i], lv_color_hex(c), 0);
+    }
+    eq_refresh();
+
+    // The highlight slides to the new tab and overshoots a little.
+    lv_obj_update_layout(lv_obj_get_parent(s_tab_ind));
+    int32_t to = lv_obj_get_y(s_tab_btn[tab]) + 4;
+    lv_anim_delete(s_tab_ind, anim_y_cb);
+    if (!animate || old == tab) {
+        lv_obj_set_y(s_tab_ind, to);
+    } else {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_tab_ind);
+        lv_anim_set_exec_cb(&a, anim_y_cb);
+        lv_anim_set_values(&a, lv_obj_get_y(s_tab_ind), to);
+        lv_anim_set_duration(&a, 320);
+        lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
+        lv_anim_start(&a);
+    }
+
+    // The new page slides in from the side it sits on in the rail.
+    for (int i = 0; i < UI_TAB_COUNT; i++) {
+        lv_anim_delete(s_pages[i], anim_translate_y_cb);
+        lv_obj_set_style_translate_y(s_pages[i], 0, 0);
+    }
+    if (ANIM && animate && old != tab) {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_pages[tab]);
+        lv_anim_set_exec_cb(&a, anim_translate_y_cb);
+        lv_anim_set_values(&a, tab > old ? 36 : -36, 0);
+        lv_anim_set_duration(&a, 260);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+    }
+}
+
+static void tab_step(int dir)
+{
+    for (int t = s_tab + dir; t >= 0 && t < UI_TAB_COUNT; t += dir) {
+        if (tab_available(t)) {
+            tab_select(t, true);
+            return;
+        }
+    }
+}
+
+static void tab_cb(lv_event_t *e)
+{
+    tab_select((int)(intptr_t)lv_event_get_user_data(e), true);
+}
+
+// Swipe up or down anywhere to move to the next or previous tab.
+static void gesture_cb(lv_event_t *e)
+{
+    lv_dir_t dir = lv_indev_get_gesture_dir(lv_indev_active());
+    if (dir == LV_DIR_TOP) tab_step(1);
+    else if (dir == LV_DIR_BOTTOM) tab_step(-1);
 }
 
 // ---- touch handlers (run in the LVGL task) -----------------------------------------
@@ -226,7 +543,8 @@ static void shortcut_cb(lv_event_t *e)
     hub_server_send_action("shortcut", (const char *)lv_event_get_user_data(e));
 }
 
-static lv_obj_t *icon_button(lv_obj_t *parent, const char *symbol, const char *id, int size, bool primary)
+static lv_obj_t *icon_button(lv_obj_t *parent, const char *symbol, const char *id, int size,
+                             bool primary, const lv_font_t *font)
 {
     lv_obj_t *b = lv_button_create(parent);
     lv_obj_set_size(b, size, size);
@@ -234,11 +552,20 @@ static lv_obj_t *icon_button(lv_obj_t *parent, const char *symbol, const char *i
     button_style(b, primary ? C_ACCENT : C_TRACK, primary ? C_ACCENT_P : C_PRESS);
     lv_obj_add_event_cb(b, media_cb, LV_EVENT_CLICKED, (void *)id);
     lv_obj_t *l = lv_label_create(b);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_font(l, font, 0);
     lv_obj_set_style_text_color(l, lv_color_hex(primary ? C_BG : C_TEXT), 0);
     lv_label_set_text(l, symbol);
     lv_obj_center(l);
     return l;
+}
+
+// Previous / play / next. Returns the play button's icon label.
+static lv_obj_t *media_controls(lv_obj_t *row, int side, int middle, const lv_font_t *font)
+{
+    icon_button(row, LV_SYMBOL_PREV, "prev", side, false, font);
+    lv_obj_t *play = icon_button(row, LV_SYMBOL_PLAY, "play_pause", middle, true, font);
+    icon_button(row, LV_SYMBOL_NEXT, "next", side, false, font);
+    return play;
 }
 
 // ---- now playing ---------------------------------------------------------------------
@@ -256,7 +583,7 @@ static void progress_refresh(void)
     lv_bar_set_value(s_progress, (int)(100LL * s_pos_s / s_dur_s), LV_ANIM_OFF);
 }
 
-// ---- network -------------------------------------------------------------------------
+// ---- text that depends on language or time -------------------------------------------
 static void rate_text(lv_obj_t *l, float kbps)
 {
     if (kbps < 0) kbps = 0;
@@ -264,23 +591,21 @@ static void rate_text(lv_obj_t *l, float kbps)
     else lv_label_set_text_fmt(l, "%d kb/s", (int)(kbps + 0.5f));
 }
 
-static void net_arrow(lv_obj_t *parent, const char *symbol)
-{
-    lv_obj_t *l = lv_label_create(parent);
-    lv_obj_set_style_text_font(l, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(l, lv_color_hex(C_FAINT), 0);
-    lv_label_set_text(l, symbol);
-}
-
-// ---- clock + status ------------------------------------------------------------------
 static void refresh_static_text(void)
 {
-    if (lv_obj_has_flag(s_media_artist, LV_OBJ_FLAG_HIDDEN)) {
+    for (int i = 0; i < UI_TAB_COUNT; i++) lv_label_set_text(s_tab_text[i], STR->tabs[i]);
+    if (!s_has_track) {
         lv_label_set_text(s_media_title, STR->nothing_playing);
+        lv_label_set_text(s_strip_title, STR->nothing_playing);
     }
-    lv_label_set_text(s_shortcut_title, STR->shortcuts);
-    lv_label_set_text(s_shortcut_empty, STR->no_shortcuts);
     lv_label_set_text(s_hint_text, STR->hint);
+    lv_label_set_text(s_sys_title, STR->system);
+    lv_label_set_text(s_chart_title, STR->history);
+    lv_label_set_text(s_net_title, STR->network);
+    lv_label_set_text(s_disk_title, STR->disk);
+    lv_label_set_text(s_np_caption, STR->now_playing);
+    lv_label_set_text(s_sc_title, STR->shortcuts);
+    lv_label_set_text(s_sc_empty, STR->no_shortcuts);
 }
 
 static void tick_cb(lv_timer_t *t)
@@ -300,20 +625,45 @@ static void tick_cb(lv_timer_t *t)
         } else {
             lv_label_set_text_fmt(s_date, "%s, %s %d", STR->days[tm.tm_wday], STR->months[tm.tm_mon], tm.tm_mday);
         }
+        int part = tm.tm_hour < 5 ? 3 : tm.tm_hour < 12 ? 0 : tm.tm_hour < 18 ? 1 : tm.tm_hour < 23 ? 2 : 3;
+        lv_label_set_text(s_greeting, STR->greetings[part]);
+        // A thin line under the date fills up as the minute goes by.
+        lv_bar_set_value(s_seconds, tm.tm_sec, tm.tm_sec && ANIM ? LV_ANIM_ON : LV_ANIM_OFF);
     }
 
     bool online = hub_server_pc_online();
-    lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(online ? C_OK : C_WARN), 0);
+    uint32_t status = online ? C_OK : C_WARN;
+    lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(status), 0);
+    lv_obj_set_style_bg_color(s_rail_dot, lv_color_hex(status), 0);
     lv_label_set_text(s_status_text, online ? STR->online : STR->offline);
-    set_visible(s_net_row, online && (s_caps & CAP_STATS_NET));
     // First boot (no companion has connected yet): say what to do next.
-    set_visible(s_hint, !online && !(s_caps & (CAP_MEDIA | CAP_SHORTCUTS)));
+    set_visible(s_hint, !online && !(s_caps & CAP_MEDIA));
     if (s_was_online && !online) {
         // PC went away: don't keep showing stale numbers.
-        stat_card_set(&s_cpu, -1);
-        stat_card_set(&s_ram, -1);
-        stat_card_set(&s_gpu, -1);
+        for (int i = 0; i < M_COUNT; i++) {
+            meter_set(&s_tile[i], -1);
+            meter_set(&s_gauge[i], -1);
+        }
+        lv_label_set_text(s_net_down, "--");
+        lv_label_set_text(s_net_up, "--");
         ui_set_media(NULL);
+    }
+    if (online != s_was_online || !t) {
+        // While waiting for the PC, the dot in the rail breathes.
+        lv_anim_delete(s_rail_dot, anim_bg_opa_cb);
+        lv_obj_set_style_bg_opa(s_rail_dot, LV_OPA_COVER, 0);
+        if (!online && ANIM) {
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, s_rail_dot);
+            lv_anim_set_exec_cb(&a, anim_bg_opa_cb);
+            lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_20);
+            lv_anim_set_duration(&a, 900);
+            lv_anim_set_playback_duration(&a, 900);
+            lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+            lv_anim_start(&a);
+        }
     }
     s_was_online = online;
 
@@ -326,26 +676,93 @@ static void tick_cb(lv_timer_t *t)
     }
 }
 
-// ---- public API ------------------------------------------------------------------------
-void ui_init(void)
+// ---- building the screen ---------------------------------------------------------------
+static lv_obj_t *page_make(lv_obj_t *scr)
 {
-    f_clock = ttf(inter_semi_start, inter_semi_end, 72);
-    f_big = ttf(inter_semi_start, inter_semi_end, 40);
-    f_text = ttf(inter_med_start, inter_med_end, 22);
-    f_small = ttf(inter_med_start, inter_med_end, 18);
+    lv_obj_t *p = box(scr);
+    lv_obj_set_size(p, PAGE_W, SCREEN_H);
+    lv_obj_set_pos(p, RAIL_W, 0);
+    lv_obj_add_flag(p, LV_OBJ_FLAG_HIDDEN);
+    return p;
+}
 
-    lv_obj_t *scr = lv_screen_active();
-    lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
-    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+// A full-width row of cards at a given height; hidden cards collapse.
+static lv_obj_t *card_row(lv_obj_t *page, int y, int h)
+{
+    lv_obj_t *row = box(page);
+    lv_obj_set_size(row, INNER_W, h);
+    lv_obj_set_pos(row, PAD, y);
+    lv_obj_set_style_pad_column(row, GAP, 0);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
+    return row;
+}
 
-    // Header, left: clock and date.
-    s_clock = label(scr, f_clock, C_TEXT, "--:--");
-    lv_obj_align(s_clock, LV_ALIGN_TOP_LEFT, MARGIN, 4);
-    s_date = label(scr, f_text, C_MUTED, "");
-    lv_obj_align(s_date, LV_ALIGN_TOP_LEFT, MARGIN + 3, 88);
+static void rail_make(lv_obj_t *scr)
+{
+    static const char *const icons[UI_TAB_COUNT] = {
+        LV_SYMBOL_HOME, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO, LV_SYMBOL_KEYBOARD,
+    };
+    lv_obj_t *rail = box(scr);
+    lv_obj_set_size(rail, RAIL_W, SCREEN_H);
+    lv_obj_set_style_bg_color(rail, lv_color_hex(C_RAIL), 0);
+    lv_obj_set_style_bg_opa(rail, LV_OPA_COVER, 0);
+    lv_obj_set_style_border_color(rail, lv_color_hex(C_EDGE), 0);
+    lv_obj_set_style_border_width(rail, 1, 0);
+    lv_obj_set_style_border_side(rail, LV_BORDER_SIDE_RIGHT, 0);
 
-    // Header, right: connection pill, with network speed under it.
-    lv_obj_t *pill = card(scr);
+    lv_obj_t *tabs = box(rail);
+    lv_obj_set_size(tabs, RAIL_W, LV_SIZE_CONTENT);
+    lv_obj_set_pos(tabs, 0, 14);
+    lv_obj_set_flex_flow(tabs, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(tabs, 6, 0);
+
+    // Highlight behind the selected tab. It is positioned by hand (and animated).
+    s_tab_ind = lv_obj_create(tabs);
+    lv_obj_add_flag(s_tab_ind, LV_OBJ_FLAG_IGNORE_LAYOUT);
+    lv_obj_remove_flag(s_tab_ind, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(s_tab_ind, RAIL_W - 16, 72);
+    lv_obj_set_pos(s_tab_ind, 8, 4);
+    lv_obj_set_style_radius(s_tab_ind, 18, 0);
+    lv_obj_set_style_border_width(s_tab_ind, 0, 0);
+    lv_obj_set_style_bg_color(s_tab_ind, tint(C_ACCENT, C_RAIL, 18), 0);
+
+    for (int i = 0; i < UI_TAB_COUNT; i++) {
+        lv_obj_t *b = box(tabs);
+        lv_obj_set_size(b, RAIL_W, 80);
+        lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(b, 6, 0);
+        lv_obj_add_event_cb(b, tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        s_tab_icon[i] = lv_label_create(b);
+        lv_obj_set_style_text_font(s_tab_icon[i], &lv_font_montserrat_24, 0);
+        lv_label_set_text(s_tab_icon[i], icons[i]);
+        s_tab_text[i] = label(b, f_tiny, C_MUTED, EN.tabs[i]);
+        s_tab_btn[i] = b;
+    }
+
+    s_rail_dot = dot(rail, 10, C_WARN);
+    lv_obj_align(s_rail_dot, LV_ALIGN_BOTTOM_MID, 0, -22);
+}
+
+static void home_make(lv_obj_t *p)
+{
+    // Top left: greeting, clock, date.
+    s_greeting = label(p, f_text, C_MUTED, "");
+    lv_obj_set_pos(s_greeting, PAD + 4, 16);
+    s_clock = label(p, f_clock, C_TEXT, "--:--");
+    lv_obj_set_pos(s_clock, PAD, 36);
+    s_date = label(p, f_text, C_MUTED, "");
+    lv_obj_set_pos(s_date, PAD + 4, 150);
+    s_seconds = lv_bar_create(p);
+    lv_obj_set_size(s_seconds, INNER_W, 3);
+    lv_obj_set_pos(s_seconds, PAD, 196);
+    bar_style(s_seconds, C_ACCENT);
+    lv_bar_set_range(s_seconds, 0, 59);
+    lv_obj_set_style_anim_duration(s_seconds, 1000, 0);
+
+    // Top right: connection pill.
+    lv_obj_t *pill = card(p);
     lv_obj_set_size(pill, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
     lv_obj_set_style_pad_hor(pill, 14, 0);
     lv_obj_set_style_pad_ver(pill, 8, 0);
@@ -353,108 +770,208 @@ void ui_init(void)
     lv_obj_set_flex_flow(pill, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_column(pill, 8, 0);
-    lv_obj_align(pill, LV_ALIGN_TOP_RIGHT, -MARGIN, 22);
-    s_status_dot = lv_obj_create(pill);
-    lv_obj_set_size(s_status_dot, 10, 10);
-    lv_obj_set_style_radius(s_status_dot, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_border_width(s_status_dot, 0, 0);
-    lv_obj_set_style_bg_color(s_status_dot, lv_color_hex(C_WARN), 0);
+    lv_obj_align(pill, LV_ALIGN_TOP_RIGHT, -PAD, 20);
+    s_status_dot = dot(pill, 10, C_WARN);
     s_status_text = label(pill, f_small, C_TEXT, EN.offline);
 
-    s_net_row = box(scr);
-    lv_obj_set_size(s_net_row, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
-    lv_obj_set_flex_flow(s_net_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(s_net_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(s_net_row, 6, 0);
-    lv_obj_align(s_net_row, LV_ALIGN_TOP_RIGHT, -MARGIN - 4, 88);
-    net_arrow(s_net_row, LV_SYMBOL_DOWN);
-    s_net_down = label(s_net_row, f_small, C_MUTED, "0 kb/s");
-    lv_obj_set_style_margin_right(s_net_down, 10, 0);
-    net_arrow(s_net_row, LV_SYMBOL_UP);
-    s_net_up = label(s_net_row, f_small, C_MUTED, "0 kb/s");
-    lv_obj_add_flag(s_net_row, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *row = card_row(p, 216, 116);
+    for (int i = 0; i < M_COUNT; i++) tile_make(&s_tile[i], row, i);
 
-    // Stats row. Flex layout, so hidden tiles (missing capability) just collapse.
-    lv_obj_t *row = box(scr);
-    lv_obj_set_size(row, 800 - 2 * MARGIN, 116);
-    lv_obj_align(row, LV_ALIGN_TOP_LEFT, MARGIN, 128);
-    lv_obj_set_style_pad_column(row, GAP, 0);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW);
-    stat_card_make(&s_cpu, row, "CPU", C_ACCENT);
-    stat_card_make(&s_ram, row, "RAM", C_VIOLET);
-    stat_card_make(&s_gpu, row, "GPU", C_OK);
+    // Now-playing strip: equaliser, title and artist, controls. Tapping the
+    // text opens the Music tab.
+    s_strip = card(p);
+    lv_obj_set_size(s_strip, INNER_W, 116);
+    lv_obj_set_pos(s_strip, PAD, 348);
+    lv_obj_add_flag(s_strip, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_strip, tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)UI_TAB_MUSIC);
+    lv_obj_t *eq = box(s_strip);
+    eq_make(&s_eq_small, eq, 4, 6, 4, 6, 36);
+    lv_obj_align(eq, LV_ALIGN_LEFT_MID, 4, 0);
+    s_strip_title = label(s_strip, f_text, C_FAINT, EN.nothing_playing);
+    lv_obj_set_width(s_strip_title, 356);
+    one_line(s_strip_title, f_text);
+    lv_obj_align(s_strip_title, LV_ALIGN_LEFT_MID, 58, 0);
+    s_strip_artist = label(s_strip, f_small, C_MUTED, "");
+    lv_obj_set_width(s_strip_artist, 356);
+    one_line(s_strip_artist, f_small);
+    lv_obj_align(s_strip_artist, LV_ALIGN_LEFT_MID, 58, 15);
+    lv_obj_add_flag(s_strip_artist, LV_OBJ_FLAG_HIDDEN);
+    lv_obj_t *controls = hbox(s_strip, 14);
+    lv_obj_set_size(controls, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_align(controls, LV_ALIGN_RIGHT_MID, 0, 0);
+    s_strip_play = media_controls(controls, 56, 68, &lv_font_montserrat_24);
 
-    // Bottom row: now playing + shortcuts. Also flex, so if one card is hidden
-    // the other takes the full width.
-    lv_obj_t *bottom = box(scr);
-    lv_obj_set_size(bottom, 800 - 2 * MARGIN, 204);
-    lv_obj_align(bottom, LV_ALIGN_TOP_LEFT, MARGIN, 128 + 116 + GAP);
-    lv_obj_set_style_pad_column(bottom, GAP, 0);
-    lv_obj_set_flex_flow(bottom, LV_FLEX_FLOW_ROW);
+    // Setup hint, in the strip's place while there is nothing to put there.
+    s_hint = box(p);
+    lv_obj_set_size(s_hint, INNER_W, 116);
+    lv_obj_set_pos(s_hint, PAD, 348);
+    lv_obj_set_flex_flow(s_hint, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_hint, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_hint, 8, 0);
+    s_hint_text = label(s_hint, f_text, C_MUTED, EN.hint);
+    lv_obj_set_style_text_align(s_hint_text, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_line_space(s_hint_text, 4, 0);
+    label(s_hint, f_small, C_FAINT, CONFIG_BUREAU_HOSTNAME ".local");
+    lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
+}
 
-    // Now playing: title, artist, progress, controls.
-    s_media_card = card(bottom);
-    lv_obj_set_height(s_media_card, LV_PCT(100));
-    lv_obj_set_flex_grow(s_media_card, 1);
-    s_media_title = label(s_media_card, f_text, C_FAINT, EN.nothing_playing);
-    one_line(s_media_title, f_text);
-    s_media_artist = label(s_media_card, f_small, C_MUTED, "");
-    one_line(s_media_artist, f_small);
-    lv_obj_align(s_media_artist, LV_ALIGN_TOP_LEFT, 0, 30);
-    lv_obj_add_flag(s_media_artist, LV_OBJ_FLAG_HIDDEN);
+static lv_obj_t *net_line(lv_obj_t *parent, const char *symbol, int y)
+{
+    lv_obj_t *arrow = lv_label_create(parent);
+    lv_obj_set_style_text_font(arrow, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(arrow, lv_color_hex(C_FAINT), 0);
+    lv_label_set_text(arrow, symbol);
+    lv_obj_set_pos(arrow, 0, y + 6);
+    lv_obj_t *l = label(parent, f_text, C_TEXT, "--");
+    lv_obj_set_pos(l, 22, y);
+    return l;
+}
 
-    s_progress_row = box(s_media_card);
-    lv_obj_set_size(s_progress_row, LV_PCT(100), 22);
-    lv_obj_align(s_progress_row, LV_ALIGN_TOP_LEFT, 0, 62);
-    lv_obj_set_flex_flow(s_progress_row, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(s_progress_row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(s_progress_row, 10, 0);
+static void system_make(lv_obj_t *p)
+{
+    s_sys_title = label(p, f_title, C_TEXT, EN.system);
+    lv_obj_set_pos(s_sys_title, PAD + 2, 16);
+
+    lv_obj_t *row = card_row(p, 62, 204);
+    for (int i = 0; i < M_COUNT; i++) gauge_make(&s_gauge[i], row, i);
+
+    lv_obj_t *bottom = card_row(p, 282, 182);
+
+    // History: one line per meter, newest value on the right.
+    lv_obj_t *hist = card(bottom);
+    lv_obj_set_height(hist, LV_PCT(100));
+    lv_obj_set_flex_grow(hist, 3);
+    s_chart_title = caption(hist, EN.history);
+    lv_obj_t *legend = hbox(hist, 6);
+    lv_obj_set_size(legend, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    lv_obj_align(legend, LV_ALIGN_TOP_RIGHT, 0, 0);
+    s_chart = lv_chart_create(hist);
+    lv_obj_set_size(s_chart, LV_PCT(100), 116);
+    lv_obj_align(s_chart, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_chart_set_type(s_chart, LV_CHART_TYPE_LINE);
+    lv_chart_set_point_count(s_chart, 60);
+    lv_chart_set_range(s_chart, LV_CHART_AXIS_PRIMARY_Y, 0, 100);
+    lv_chart_set_div_line_count(s_chart, 3, 0);
+    lv_chart_set_update_mode(s_chart, LV_CHART_UPDATE_MODE_SHIFT);
+    lv_obj_set_style_bg_opa(s_chart, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_chart, 0, 0);
+    lv_obj_set_style_pad_all(s_chart, 0, 0);
+    lv_obj_set_style_line_color(s_chart, lv_color_hex(C_EDGE), LV_PART_MAIN);
+    lv_obj_set_style_line_width(s_chart, 2, LV_PART_ITEMS);
+    lv_obj_set_style_width(s_chart, 0, LV_PART_INDICATOR);  // no dots on the points
+    lv_obj_set_style_height(s_chart, 0, LV_PART_INDICATOR);
+    for (int i = 0; i < M_COUNT; i++) {
+        s_series[i] = lv_chart_add_series(s_chart, lv_color_hex(METER_COLOR[i]), LV_CHART_AXIS_PRIMARY_Y);
+        lv_chart_set_all_value(s_chart, s_series[i], LV_CHART_POINT_NONE);
+        s_legend[i] = hbox(legend, 6);
+        lv_obj_set_size(s_legend[i], LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_left(s_legend[i], 8, 0);
+        dot(s_legend[i], 8, METER_COLOR[i]);
+        label(s_legend[i], f_small, C_MUTED, METER_NAME[i]);
+    }
+
+    // Network speed and disk use.
+    s_side_card = card(bottom);
+    lv_obj_set_height(s_side_card, LV_PCT(100));
+    lv_obj_set_flex_grow(s_side_card, 2);
+    lv_obj_set_flex_flow(s_side_card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_side_card, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
+    s_net_box = box(s_side_card);
+    lv_obj_set_size(s_net_box, LV_PCT(100), 86);
+    s_net_title = caption(s_net_box, EN.network);
+    s_net_down = net_line(s_net_box, LV_SYMBOL_DOWN, 26);
+    s_net_up = net_line(s_net_box, LV_SYMBOL_UP, 56);
+    s_disk_box = box(s_side_card);
+    lv_obj_set_size(s_disk_box, LV_PCT(100), 42);
+    s_disk_title = caption(s_disk_box, EN.disk);
+    s_disk_text = label(s_disk_box, f_small, C_MUTED, "");
+    lv_obj_align(s_disk_text, LV_ALIGN_TOP_RIGHT, 0, 0);
+    s_disk_bar = lv_bar_create(s_disk_box);
+    lv_obj_set_size(s_disk_bar, LV_PCT(100), 8);
+    lv_obj_align(s_disk_bar, LV_ALIGN_BOTTOM_MID, 0, 0);
+    bar_style(s_disk_bar, C_CYAN);
+}
+
+static void music_make(lv_obj_t *p)
+{
+    // Left: a big equaliser where album art will go one day.
+    lv_obj_t *art = card(p);
+    lv_obj_set_size(art, 224, 224);
+    lv_obj_set_pos(art, PAD, 36);
+    lv_obj_t *eq = box(art);
+    eq_make(&s_eq_big, eq, EQ_MAX_BARS, 16, 10, 16, 150);
+    lv_obj_align(eq, LV_ALIGN_BOTTOM_MID, 0, -8);
+
+    // Right: what is playing.
+    const int x = PAD + 224 + 28, w = PAGE_W - PAD - x;
+    s_np_caption = caption(p, EN.now_playing);
+    lv_obj_set_pos(s_np_caption, x, 60);
+    s_media_title = label(p, f_big, C_FAINT, EN.nothing_playing);
+    lv_obj_set_size(s_media_title, w, lv_font_get_line_height(f_big));
+    // A long title scrolls round and round; without animations it ends in "...".
+    lv_label_set_long_mode(s_media_title, ANIM ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
+    lv_obj_set_pos(s_media_title, x, 88);
+    s_media_artist = label(p, f_text, C_MUTED, "");
+    lv_obj_set_width(s_media_artist, w);
+    one_line(s_media_artist, f_text);
+    lv_obj_set_pos(s_media_artist, x, 142);
+
+    s_progress_row = hbox(p, 12);
+    lv_obj_set_size(s_progress_row, w, 24);
+    lv_obj_set_pos(s_progress_row, x, 212);
     s_elapsed = label(s_progress_row, f_small, C_MUTED, "0:00");
     s_progress = lv_bar_create(s_progress_row);
-    lv_obj_set_height(s_progress, 6);
+    lv_obj_set_height(s_progress, 8);
     lv_obj_set_flex_grow(s_progress, 1);
     bar_style(s_progress, C_TEXT);
     s_total = label(s_progress_row, f_small, C_MUTED, "0:00");
     lv_obj_add_flag(s_progress_row, LV_OBJ_FLAG_HIDDEN);
 
-    lv_obj_t *controls = box(s_media_card);
-    lv_obj_set_size(controls, LV_PCT(100), 68);
-    lv_obj_align(controls, LV_ALIGN_BOTTOM_MID, 0, 0);
-    lv_obj_set_flex_flow(controls, LV_FLEX_FLOW_ROW);
+    lv_obj_t *controls = hbox(p, 40);
+    lv_obj_set_size(controls, INNER_W, 132);
+    lv_obj_set_pos(controls, PAD, 308);
     lv_obj_set_flex_align(controls, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(controls, 28, 0);
-    icon_button(controls, LV_SYMBOL_PREV, "prev", 56, false);
-    s_play_label = icon_button(controls, LV_SYMBOL_PLAY, "play_pause", 68, true);
-    icon_button(controls, LV_SYMBOL_NEXT, "next", 56, false);
+    s_media_play = media_controls(controls, 84, 112, &lv_font_montserrat_32);
+}
 
-    // Shortcuts: a 3 x 2 grid that stretches with the card.
-    s_shortcut_card = card(bottom);
-    lv_obj_set_height(s_shortcut_card, LV_PCT(100));
-    lv_obj_set_flex_grow(s_shortcut_card, 1);
-    s_shortcut_title = label(s_shortcut_card, f_small, C_MUTED, EN.shortcuts);
-    lv_obj_set_style_text_letter_space(s_shortcut_title, 1, 0);
-    s_shortcut_grid = box(s_shortcut_card);
-    lv_obj_set_size(s_shortcut_grid, LV_PCT(100), 140);
-    lv_obj_align(s_shortcut_grid, LV_ALIGN_BOTTOM_MID, 0, 0);
+static void shortcuts_make(lv_obj_t *p)
+{
+    s_sc_title = label(p, f_title, C_TEXT, EN.shortcuts);
+    lv_obj_set_pos(s_sc_title, PAD + 2, 16);
+
+    // A 3 x 2 grid of large buttons.
+    s_sc_grid = box(p);
+    lv_obj_set_size(s_sc_grid, INNER_W, 402);
+    lv_obj_set_pos(s_sc_grid, PAD, 62);
     static const int32_t cols[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
     static const int32_t rows[] = {LV_GRID_FR(1), LV_GRID_FR(1), LV_GRID_TEMPLATE_LAST};
-    lv_obj_set_grid_dsc_array(s_shortcut_grid, cols, rows);
-    lv_obj_set_style_pad_gap(s_shortcut_grid, 10, 0);
-    s_shortcut_empty = label(s_shortcut_card, f_small, C_FAINT, EN.no_shortcuts);
-    lv_obj_align(s_shortcut_empty, LV_ALIGN_CENTER, 0, 12);
+    lv_obj_set_grid_dsc_array(s_sc_grid, cols, rows);
+    lv_obj_set_style_pad_gap(s_sc_grid, 14, 0);
+    s_sc_empty = label(p, f_text, C_FAINT, EN.no_shortcuts);
+    lv_obj_align(s_sc_empty, LV_ALIGN_CENTER, 0, 20);
+}
 
-    // Setup hint, in the bottom area while it is still empty.
-    s_hint = box(scr);
-    lv_obj_set_size(s_hint, 800 - 2 * MARGIN, 204);
-    lv_obj_align(s_hint, LV_ALIGN_TOP_LEFT, MARGIN, 128 + 116 + GAP);
-    lv_obj_set_flex_flow(s_hint, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_flex_align(s_hint, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(s_hint, 12, 0);
-    s_hint_text = label(s_hint, f_text, C_MUTED, EN.hint);
-    lv_obj_set_style_text_align(s_hint_text, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_line_space(s_hint_text, 6, 0);
-    label(s_hint, f_small, C_FAINT, CONFIG_BUREAU_HOSTNAME ".local");
-    lv_obj_add_flag(s_hint, LV_OBJ_FLAG_HIDDEN);
+// ---- public API ------------------------------------------------------------------------
+void ui_init(void)
+{
+    f_clock = ttf(inter_semi_start, inter_semi_end, 96);
+    f_big = ttf(inter_semi_start, inter_semi_end, 40);
+    f_title = ttf(inter_semi_start, inter_semi_end, 26);
+    f_text = ttf(inter_med_start, inter_med_end, 22);
+    f_small = ttf(inter_med_start, inter_med_end, 18);
+    f_tiny = ttf(inter_med_start, inter_med_end, 13);
+
+    lv_obj_t *scr = lv_screen_active();
+    lv_obj_set_style_bg_color(scr, lv_color_hex(C_BG), 0);
+    lv_obj_remove_flag(scr, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, NULL);
+
+    for (int i = 0; i < UI_TAB_COUNT; i++) s_pages[i] = page_make(scr);
+    home_make(s_pages[UI_TAB_HOME]);
+    system_make(s_pages[UI_TAB_SYSTEM]);
+    music_make(s_pages[UI_TAB_MUSIC]);
+    shortcuts_make(s_pages[UI_TAB_SHORTCUTS]);
+    rail_make(scr);  // last, so it stays on top of a page sliding in
 
     // Until a companion says what it supports, show the basics.
     ui_set_capabilities(CAP_STATS_CPU | CAP_STATS_RAM);
@@ -465,92 +982,134 @@ void ui_init(void)
 
 void ui_set_capabilities(uint32_t caps)
 {
+    static const uint32_t meter_cap[M_COUNT] = {CAP_STATS_CPU, CAP_STATS_RAM, CAP_STATS_GPU};
     s_caps = caps;
-    set_visible(s_cpu.card, caps & CAP_STATS_CPU);
-    set_visible(s_ram.card, caps & CAP_STATS_RAM);
-    set_visible(s_gpu.card, caps & CAP_STATS_GPU);
-    set_visible(s_media_card, caps & CAP_MEDIA);
-    set_visible(s_shortcut_card, caps & CAP_SHORTCUTS);
-    if (!(caps & CAP_STATS_NET)) lv_obj_add_flag(s_net_row, LV_OBJ_FLAG_HIDDEN);
+    for (int i = 0; i < M_COUNT; i++) {
+        bool on = caps & meter_cap[i];
+        set_visible(s_tile[i].card, on);
+        set_visible(s_gauge[i].card, on);
+        set_visible(s_legend[i], on);
+        lv_chart_hide_series(s_chart, s_series[i], !on);
+    }
+    set_visible(s_strip, caps & CAP_MEDIA);
+    set_visible(s_net_box, caps & CAP_STATS_NET);
+    set_visible(s_disk_box, caps & CAP_STATS_DISK);
+    set_visible(s_side_card, caps & (CAP_STATS_NET | CAP_STATS_DISK));
+
+    // Tabs with nothing to show disappear from the rail.
+    for (int i = 0; i < UI_TAB_COUNT; i++) set_visible(s_tab_btn[i], tab_available(i));
+    tab_select(s_tab, false);
 }
 
 void ui_set_stats(const ui_stats_t *s)
 {
-    stat_card_set(&s_cpu, s->cpu_load);
-    stat_card_set(&s_ram, s->ram_pct);
-    stat_card_set(&s_gpu, s->gpu_load);
+    const float pct[M_COUNT] = {s->cpu_load, s->ram_pct, s->gpu_load};
+    for (int i = 0; i < M_COUNT; i++) {
+        meter_set(&s_tile[i], pct[i]);
+        meter_set(&s_gauge[i], pct[i]);
+        lv_chart_set_next_value(s_chart, s_series[i],
+                                pct[i] < 0 ? LV_CHART_POINT_NONE : (int32_t)(pct[i] + 0.5f));
+    }
 
-    // Top-right detail of each tile: temperature and/or memory in use.
+    // Detail line under each gauge: temperature and/or memory in use.
     if (s->cpu_load >= 0 && s->cpu_temp >= 0) {
-        lv_label_set_text_fmt(s_cpu.sub, "%d °C", (int)(s->cpu_temp + 0.5f));
-    } else {
-        lv_label_set_text(s_cpu.sub, "");
+        lv_label_set_text_fmt(s_gauge[M_CPU].sub, "%d °C", (int)(s->cpu_temp + 0.5f));
     }
     if (s->ram_pct >= 0 && s->ram_total_mb > 0) {
-        lv_label_set_text_fmt(s_ram.sub, "%.1f / %d GB", s->ram_used_mb / 1024.0f,
-                              (s->ram_total_mb + 512) / 1024);
+        lv_label_set_text_fmt(s_gauge[M_RAM].sub, "%.1f / %d %s", s->ram_used_mb / 1024.0f,
+                              (s->ram_total_mb + 512) / 1024, STR->gb);
     }
     if (s->gpu_load >= 0 && s->vram_total_mb > 0 && s->gpu_temp >= 0) {
-        lv_label_set_text_fmt(s_gpu.sub, "%d° · %.1f/%d GB", (int)(s->gpu_temp + 0.5f),
-                              s->vram_used_mb / 1024.0f, (s->vram_total_mb + 512) / 1024);
+        lv_label_set_text_fmt(s_gauge[M_GPU].sub, "%d° · %.1f/%d %s", (int)(s->gpu_temp + 0.5f),
+                              s->vram_used_mb / 1024.0f, (s->vram_total_mb + 512) / 1024, STR->gb);
     } else if (s->gpu_load >= 0 && s->vram_total_mb > 0) {
-        lv_label_set_text_fmt(s_gpu.sub, "%.1f / %d GB", s->vram_used_mb / 1024.0f,
-                              (s->vram_total_mb + 512) / 1024);
+        lv_label_set_text_fmt(s_gauge[M_GPU].sub, "%.1f / %d %s", s->vram_used_mb / 1024.0f,
+                              (s->vram_total_mb + 512) / 1024, STR->gb);
     } else if (s->gpu_load >= 0 && s->gpu_temp >= 0) {
-        lv_label_set_text_fmt(s_gpu.sub, "%d °C", (int)(s->gpu_temp + 0.5f));
-    } else {
-        lv_label_set_text(s_gpu.sub, "");
+        lv_label_set_text_fmt(s_gauge[M_GPU].sub, "%d °C", (int)(s->gpu_temp + 0.5f));
     }
 
     rate_text(s_net_down, s->net_down_kbps);
     rate_text(s_net_up, s->net_up_kbps);
+    if (s->disk_total_gb > 0) {
+        lv_label_set_text_fmt(s_disk_text, "%d / %d %s", (int)(s->disk_used_gb + 0.5f),
+                              (int)(s->disk_total_gb + 0.5f), STR->gb);
+        lv_bar_set_value(s_disk_bar, (int)(100.0f * s->disk_used_gb / s->disk_total_gb), LV_ANIM_ON);
+    }
 }
 
 void ui_set_media(const ui_media_t *m)
 {
-    bool has_track = m && m->title && *m->title;
-    if (!has_track) {
-        lv_label_set_text(s_media_title, STR->nothing_playing);
-        lv_obj_set_style_text_color(s_media_title, lv_color_hex(C_FAINT), 0);
-        lv_obj_add_flag(s_media_artist, LV_OBJ_FLAG_HIDDEN);
-        s_pos_s = s_dur_s = 0;
-    } else {
-        lv_label_set_text(s_media_title, m->title);
-        lv_obj_set_style_text_color(s_media_title, lv_color_hex(C_TEXT), 0);
-        lv_label_set_text(s_media_artist, m->artist ? m->artist : "");
-        set_visible(s_media_artist, m->artist && *m->artist);
-        s_pos_s = m->position_s;
-        s_dur_s = m->duration_s;
+    s_has_track = m && m->title && *m->title;
+    bool has_artist = s_has_track && m->artist && *m->artist;
+    const char *title = s_has_track ? m->title : STR->nothing_playing;
+    uint32_t color = s_has_track ? C_TEXT : C_FAINT;
+
+    // Only touch the labels when the text changes, so a scrolling title
+    // doesn't jump back to the start every second.
+    if (strcmp(lv_label_get_text(s_media_title), title) != 0) {
+        lv_label_set_text(s_media_title, title);
+        lv_label_set_text(s_strip_title, title);
     }
+    lv_obj_set_style_text_color(s_media_title, lv_color_hex(color), 0);
+    lv_obj_set_style_text_color(s_strip_title, lv_color_hex(color), 0);
+    lv_label_set_text(s_media_artist, has_artist ? m->artist : "");
+    lv_label_set_text(s_strip_artist, has_artist ? m->artist : "");
+    set_visible(s_strip_artist, has_artist);
+    // On the Home strip the title is centred alone, or moves up to make room.
+    lv_obj_align(s_strip_title, LV_ALIGN_LEFT_MID, 58, has_artist ? -13 : 0);
+
+    s_pos_s = s_has_track ? m->position_s : 0;
+    s_dur_s = s_has_track ? m->duration_s : 0;
     s_playing = m && m->playing;
-    lv_label_set_text(s_play_label, s_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    lv_label_set_text(s_media_play, s_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    lv_label_set_text(s_strip_play, s_playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     progress_refresh();
+    eq_refresh();
 }
 
 void ui_set_shortcuts(const ui_shortcut_t *items, int n)
 {
-    lv_obj_clean(s_shortcut_grid);
+    lv_obj_clean(s_sc_grid);
     if (n > UI_MAX_SHORTCUTS) n = UI_MAX_SHORTCUTS;
-    set_visible(s_shortcut_empty, n <= 0);
+    set_visible(s_sc_empty, n <= 0);
     for (int i = 0; i < n; i++) {
         s_shortcuts[i] = items[i];  // static copy: the button keeps a pointer to the id
-        lv_obj_t *b = lv_button_create(s_shortcut_grid);
+        uint32_t color = PALETTE[i % (sizeof(PALETTE) / sizeof(PALETTE[0]))];
+
+        lv_obj_t *b = lv_button_create(s_sc_grid);
         lv_obj_set_grid_cell(b, LV_GRID_ALIGN_STRETCH, i % 3, 1, LV_GRID_ALIGN_STRETCH, i / 3, 1);
-        lv_obj_set_style_pad_hor(b, 2, 0);
-        lv_obj_set_style_radius(b, 14, 0);
-        button_style(b, C_TRACK, C_PRESS);
+        lv_obj_set_style_radius(b, 20, 0);
+        lv_obj_set_style_pad_all(b, 8, 0);
+        lv_obj_set_style_border_color(b, lv_color_hex(C_EDGE), 0);
+        lv_obj_set_style_border_width(b, 1, 0);
+        button_style(b, C_CARD, C_PRESS);
+        // Flashes in its own colour when tapped.
+        lv_obj_set_style_bg_color(b, tint(color, C_CARD, 45), LV_STATE_PRESSED);
+        lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
+        lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+        lv_obj_set_style_pad_row(b, 14, 0);
         lv_obj_add_event_cb(b, shortcut_cb, LV_EVENT_CLICKED, s_shortcuts[i].id);
-        // Two words or more wrap onto a second line; a single long word ends
-        // in "..." instead of breaking in the middle.
-        lv_obj_t *l = label(b, f_small, C_TEXT, s_shortcuts[i].label);
-        if (strchr(s_shortcuts[i].label, ' ')) {
-            lv_obj_set_width(l, LV_PCT(100));
-            lv_obj_set_style_text_line_space(l, 0, 0);
-        } else {
-            one_line(l, f_small);
-        }
+
+        // A coloured badge with the label's first letter stands in for an icon.
+        char initial[5] = {0};
+        const char *text = s_shortcuts[i].label;
+        int len = 1;
+        while (len < 4 && ((unsigned char)text[len] & 0xC0) == 0x80) len++;  // whole UTF-8 character
+        memcpy(initial, text, text[0] ? len : 0);
+        if (initial[0] >= 'a' && initial[0] <= 'z') initial[0] -= 'a' - 'A';
+        lv_obj_t *badge = lv_obj_create(b);
+        lv_obj_set_size(badge, 72, 72);
+        lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(badge, 0, 0);
+        lv_obj_set_style_bg_color(badge, tint(color, C_CARD, 22), 0);
+        lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_center(label(badge, f_big, color, initial));
+
+        lv_obj_t *l = label(b, f_text, C_TEXT, text);
+        lv_obj_set_width(l, LV_PCT(100));
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
-        lv_obj_center(l);
+        one_line(l, f_text);
     }
 }
 
@@ -560,4 +1119,9 @@ void ui_set_lang_fr(bool fr)
     s_fr = fr;
     refresh_static_text();
     tick_cb(NULL);
+}
+
+void ui_show_tab(int tab)
+{
+    tab_select(tab, true);
 }

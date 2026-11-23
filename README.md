@@ -4,7 +4,20 @@ A touchscreen desk display that shows what's going on with your PC and your day.
 It runs on a Waveshare ESP32-S3-Touch-LCD-4.3B, talks to a small companion app
 over Wi-Fi, and works with **Windows and macOS**. The UI is in English or French.
 
-![Home screen](docs/preview-en.png)
+![A tour of the four tabs](docs/tour.gif)
+
+Four tabs down the left side: **Home** (clock, PC load, what's playing),
+**System** (gauges, a one-minute history chart, network and disk), **Music**
+(big controls) and **Shortcuts** (six large buttons). Tap a tab or swipe up and
+down to move between them. A tab disappears when the computer can't feed it.
+
+| Home | System |
+|---|---|
+| ![Home](docs/preview-home.png) | ![System](docs/preview-system.png) |
+
+| Music | Shortcuts |
+|---|---|
+| ![Music](docs/preview-music.png) | ![Shortcuts](docs/preview-shortcuts.png) |
 
 <details><summary>En français</summary>
 
@@ -99,19 +112,31 @@ uv run bureau
 
 ```bash
 firmware/sim/build.sh               # Linux / WSL; compiles LVGL once
-firmware/sim/build/sim preview.ppm fr            # en or fr
-firmware/sim/build/sim preview.ppm en offline    # a specific state
+firmware/sim/build/sim preview.ppm fr                 # en or fr
+firmware/sim/build/sim preview.ppm en all system      # a state, then a tab
+firmware/sim/build/sim tour.ppm en tour               # animation frames: tour-000.ppm, ...
 ```
 
 This renders `firmware/main/ui.c` with real LVGL on your PC, so you can check
-layouts before flashing. States: `mac` (no GPU tile), `idle` (nothing playing),
-`busy` (high load), `bare` (stats only), `offline` (first boot, no PC yet).
+layouts before flashing.
+
+- States: `all` (default), `mac` (no GPU), `idle` (nothing playing), `busy`
+  (high load), `bare` (stats only), `offline` (first boot, no PC yet), `tour`.
+- Tabs: `home` (default), `system`, `music`, `shortcuts`.
+
+### Animations
+
+Tabs slide in, numbers count up, the music equaliser bounces and long song
+titles scroll. They are drawn to stay light on the ESP32-S3, but if they look
+choppy on your board, turn them off in `idf.py menuconfig` under
+"Bureau" → "Animations".
 
 ## Roadmap
 
 - [x] Protocol v1, capability-based widgets
 - [x] Cross-platform companion (Windows + macOS), mock board, tests on all 3 OSes in CI
 - [x] Home screen: clock, CPU / RAM / GPU, now playing, shortcuts, EN/FR
+- [x] Tabs (Home, System, Music, Shortcuts) with animations
 - [ ] **Claude Code**: usage limits + "needs your input" alert (via Claude Code hooks)
 - [ ] **GitHub**: contribution chart, open issues on project boards, CI status
 - [ ] **STM**: next bus / metro departures (GTFS-realtime)

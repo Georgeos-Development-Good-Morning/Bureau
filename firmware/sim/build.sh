@@ -16,4 +16,4 @@ fi
 (cd ../main/fonts && ld -r -b binary -o ../../sim/build/fonts.o Inter-Medium.ttf Inter-SemiBold.ttf 2>/dev/null) || {
   echo "ld -b binary not available (macOS): use Linux or WSL for now"; exit 1; }
 gcc $FLAGS -Wall -Wno-unused-parameter sim.c ../main/ui.c build/fonts.o build/liblvgl.a -lm -o build/sim
-echo "built: ./build/sim preview.ppm [en|fr] [state]"
+echo "built: ./build/sim preview.ppm [en|fr] [state] [tab]"

@@ -183,6 +183,7 @@ static void on_stats(const cJSON *data)
     const cJSON *ram = cJSON_GetObjectItemCaseSensitive(data, "ram");
     const cJSON *gpu = cJSON_GetObjectItemCaseSensitive(data, "gpu");
     const cJSON *net = cJSON_GetObjectItemCaseSensitive(data, "net");
+    const cJSON *disk = cJSON_GetObjectItemCaseSensitive(data, "disk");
 
     ui_stats_t s = {
         .cpu_load = num_or(cpu, "load", -1),
@@ -195,6 +196,8 @@ static void on_stats(const cJSON *data)
         .vram_total_mb = (int)num_or(gpu, "vram_total_mb", 0),
         .net_down_kbps = num_or(net, "down_kbps", 0),
         .net_up_kbps = num_or(net, "up_kbps", 0),
+        .disk_used_gb = num_or(disk, "used_gb", 0),
+        .disk_total_gb = num_or(disk, "total_gb", 0),
     };
     s.ram_pct = s.ram_total_mb > 0 ? 100.0f * s.ram_used_mb / s.ram_total_mb : -1;
 
