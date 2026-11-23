@@ -19,6 +19,8 @@ enum {
     SET_FAHRENHEIT,
     SET_TAB_SHOPPING,
     SET_TAB_TRANSIT,
+    SET_TRANSIT_METRO,  // metro lines on the Transit tab
+    SET_TRANSIT_BUSES,  // next buses on the Transit tab
     SET_COUNT
 };
 

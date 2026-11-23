@@ -81,7 +81,7 @@ typedef struct {
     const char *greetings[4];  // morning, afternoon, evening, night
     const char *system, *shortcuts, *now_playing, *history, *network, *disk, *gb;
     const char *weather[8];  // indexed by WX_*
-    const char *settings, *groups[3], *names[SET_COUNT], *settings_note;
+    const char *settings, *groups[4], *names[SET_COUNT], *settings_note;
     const char *shop_title, *shop_left, *shop_clear, *shop_empty, *shop_hint;
     const char *transit, *metro, *buses, *lines[UI_TRANSIT_LINES], *normal, *waiting;
     const char *days[7], *months[12];
@@ -94,9 +94,9 @@ static const strings_t EN = {
     {"Good morning", "Good afternoon", "Good evening", "Good night"},
     "System", "Shortcuts", "NOW PLAYING", "HISTORY", "NETWORK", "DISK", "GB",
     {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"},
-    "Settings", {"HOME", "TABS", "DISPLAY"},
+    "Settings", {"HOME", "TABS", "DISPLAY", "TRANSIT"},
     {"Weather", "PC load", "Now playing", "System", "Music", "Shortcuts",
-     "Animations", "24-hour clock", "Fahrenheit", "Shopping", "Transit"},
+     "Animations", "24-hour clock", "Fahrenheit", "Shopping", "Transit", "Metro", "Buses"},
     "Language and shortcuts are set in the Bureau app on your computer.",
     "Shopping list", "left", "Clear ticked", "Your list is empty", "Add items from your phone at",
     "Transit", "METRO", "NEXT BUSES", {"Green", "Orange", "Yellow", "Blue"}, "Normal service",
@@ -112,9 +112,9 @@ static const strings_t FR = {
     {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"},
     "Système", "Raccourcis", "EN LECTURE", "HISTORIQUE", "RÉSEAU", "DISQUE", "Go",
     {"Dégagé", "Éclaircies", "Nuageux", "Brouillard", "Bruine", "Pluie", "Neige", "Orage"},
-    "Réglages", {"ACCUEIL", "ONGLETS", "AFFICHAGE"},
+    "Réglages", {"ACCUEIL", "ONGLETS", "AFFICHAGE", "TRANSPORT"},
     {"Météo", "Charge du PC", "Lecture", "Système", "Musique", "Raccourcis",
-     "Animations", "Format 24 h", "Fahrenheit", "Courses", "Transport"},
+     "Animations", "Format 24 h", "Fahrenheit", "Courses", "Transport", "Métro", "Bus"},
     "La langue et les raccourcis se règlent dans l'application Bureau sur votre ordinateur.",
     "Liste de courses", "à acheter", "Retirer les cochés", "La liste est vide", "Ajoutez des articles depuis votre téléphone à",
     "Transport", "MÉTRO", "PROCHAINS BUS", {"Verte", "Orange", "Jaune", "Bleue"}, "Service normal",
@@ -177,8 +177,10 @@ static lv_obj_t *s_shop_empty, *s_shop_empty_title, *s_shop_empty_hint;
 
 // Transit
 typedef struct {
-    lv_obj_t *name, *status;
+    lv_obj_t *disc, *name, *status, *track, *train;
+    int anim;  // what is animating now: LINE_ANIM_*
 } line_row_t;
+enum { LINE_ANIM_NONE, LINE_ANIM_TRAIN, LINE_ANIM_PULSE };
 typedef struct {
     lv_obj_t *row, *route, *label, *next, *later;
 } dep_row_t;
@@ -186,9 +188,11 @@ static lv_obj_t *s_tr_title, *s_tr_metro, *s_tr_metro_title, *s_tr_buses, *s_tr_
 static line_row_t s_tr_line[UI_TRANSIT_LINES];
 static dep_row_t s_tr_dep[UI_TRANSIT_DEPS];
 static ui_transit_t s_transit;
+static lv_obj_t *s_tr_road, *s_tr_bus, *s_tr_bus_route;
+static bool s_bus_driving;
 
 // Settings
-static lv_obj_t *s_set_title, *s_set_group[3], *s_set_name[SET_COUNT], *s_set_switch[SET_COUNT], *s_set_note;
+static lv_obj_t *s_set_title, *s_set_group[4], *s_set_name[SET_COUNT], *s_set_switch[SET_COUNT], *s_set_note;
 
 // Shortcuts
 static lv_obj_t *s_sc_title, *s_sc_grid, *s_sc_empty;
@@ -201,6 +205,7 @@ static int s_pos_s, s_dur_s;
 static void shop_rebuild(void);
 static void shop_header_refresh(void);
 static void transit_refresh(void);
+static void transit_anim_refresh(void);
 static lv_obj_t *card_row(lv_obj_t *page, int y, int h);
 
 // ---- small helpers -------------------------------------------------------------------
@@ -314,6 +319,7 @@ static lv_color_t tint(uint32_t color, uint32_t base, int pct)
     return lv_color_mix(lv_color_hex(color), lv_color_hex(base), (uint8_t)(255 * pct / 100));
 }
 
+static void anim_x_cb(void *obj, int32_t v) { lv_obj_set_x(obj, v); }
 static void anim_y_cb(void *obj, int32_t v) { lv_obj_set_y(obj, v); }
 static void anim_height_cb(void *obj, int32_t v) { lv_obj_set_height(obj, v); }
 static void anim_translate_y_cb(void *obj, int32_t v) { lv_obj_set_style_translate_y(obj, v, 0); }
@@ -635,7 +641,8 @@ static bool tab_available(int tab)
     case UI_TAB_SHOPPING:
         return s_set.on[SET_TAB_SHOPPING];  // lives on the board: no computer needed
     case UI_TAB_TRANSIT:
-        return s_set.on[SET_TAB_TRANSIT] && (s_caps & CAP_TRANSIT);
+        return s_set.on[SET_TAB_TRANSIT] && (s_caps & CAP_TRANSIT) &&
+               (s_set.on[SET_TRANSIT_METRO] || s_set.on[SET_TRANSIT_BUSES]);
     default:
         return true;
     }
@@ -654,6 +661,7 @@ static void tab_select(int tab, bool animate)
         lv_obj_set_style_text_color(s_tab_text[i], lv_color_hex(c), 0);
     }
     eq_refresh();
+    transit_anim_refresh();
 
     // The highlight slides to the new tab and overshoots a little.
     lv_obj_update_layout(lv_obj_get_parent(s_tab_ind));
@@ -897,6 +905,124 @@ static void shopping_make(lv_obj_t *p)
 static const char *const LINE_ID[UI_TRANSIT_LINES] = {"1", "2", "4", "5"};
 static const uint32_t LINE_COLOR[UI_TRANSIT_LINES] = {0x2DBE60, 0xF08A24, 0xFFD91A, 0x2E9BE6};
 
+#define ROAD_W   470
+#define BUS_W    70
+#define BUS_STOP (ROAD_W - 40 - BUS_W)  // where the bus waits: just before the sign
+
+static void bus_arrive(lv_anim_t *done);
+
+// The bus pulls away from the stop and drives off to the right...
+static void bus_leave(lv_anim_t *done)
+{
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_tr_bus);
+    lv_anim_set_exec_cb(&a, anim_x_cb);
+    lv_anim_set_values(&a, BUS_STOP, ROAD_W + 10);
+    lv_anim_set_delay(&a, 1800);  // time spent at the stop
+    lv_anim_set_duration(&a, 1700);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in);
+    lv_anim_set_completed_cb(&a, bus_arrive);
+    lv_anim_start(&a);
+}
+
+// ...then the next one comes in from the left and slows down to the stop.
+static void bus_arrive(lv_anim_t *done)
+{
+    lv_obj_set_x(s_tr_bus, -BUS_W - 10);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_tr_bus);
+    lv_anim_set_exec_cb(&a, anim_x_cb);
+    lv_anim_set_values(&a, -BUS_W - 10, BUS_STOP);
+    lv_anim_set_delay(&a, done ? 900 : 0);
+    lv_anim_set_duration(&a, 2600);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_set_completed_cb(&a, bus_leave);
+    lv_anim_start(&a);
+}
+
+// Starts or stops the tab's animations so they match what is on screen: the
+// bus drives while the tab is open; a line running normally has a little
+// train gliding along its track; a disrupted line's disc pulses.
+static void transit_anim_refresh(void)
+{
+    bool active = ANIM && s_tab == UI_TAB_TRANSIT;
+
+    bool drive = active && !lv_obj_has_flag(s_tr_road, LV_OBJ_FLAG_HIDDEN);
+    if (drive != s_bus_driving) {
+        s_bus_driving = drive;
+        lv_anim_delete(s_tr_bus, anim_x_cb);
+        if (drive) bus_arrive(NULL);
+        else lv_obj_set_x(s_tr_bus, BUS_STOP);  // parked at the stop
+    }
+
+    for (int i = 0; i < UI_TRANSIT_LINES; i++) {
+        line_row_t *r = &s_tr_line[i];
+        int status = UI_LINE_UNKNOWN;
+        for (int k = 0; k < s_transit.n_lines; k++) {
+            if (strcmp(s_transit.lines[k].id, LINE_ID[i]) == 0) status = s_transit.lines[k].status;
+        }
+        int32_t travel = lv_obj_get_width(r->track) - lv_obj_get_width(r->train);
+        int want = !active                    ? LINE_ANIM_NONE
+                   : status == UI_LINE_NORMAL ? LINE_ANIM_TRAIN
+                   : status == UI_LINE_ALERT  ? LINE_ANIM_PULSE
+                                              : LINE_ANIM_NONE;
+        set_visible(r->track, status != UI_LINE_UNKNOWN);
+        lv_obj_set_style_bg_color(r->train, lv_color_hex(status == UI_LINE_ALERT ? C_WARN : LINE_COLOR[i]), 0);
+        if (want == r->anim) continue;
+        r->anim = want;
+        lv_anim_delete(r->train, anim_x_cb);
+        lv_anim_delete(r->disc, anim_bg_opa_cb);
+        lv_obj_set_style_bg_opa(r->disc, LV_OPA_COVER, 0);
+        lv_obj_set_x(r->train, travel / 2);  // stopped mid-track
+        if (want == LINE_ANIM_NONE) continue;
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        if (want == LINE_ANIM_TRAIN) {
+            lv_anim_set_var(&a, r->train);
+            lv_anim_set_exec_cb(&a, anim_x_cb);
+            lv_anim_set_values(&a, 0, travel);
+            lv_anim_set_duration(&a, 2400 + i * 450);  // each line at its own pace
+            lv_anim_set_playback_duration(&a, 2400 + i * 450);
+            lv_anim_set_repeat_delay(&a, 500);
+            lv_anim_set_playback_delay(&a, 500);
+        } else {
+            lv_anim_set_var(&a, r->disc);
+            lv_anim_set_exec_cb(&a, anim_bg_opa_cb);
+            lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_30);
+            lv_anim_set_duration(&a, 800);
+            lv_anim_set_playback_duration(&a, 800);
+        }
+        lv_anim_start(&a);
+    }
+}
+
+// A side view of a bus, built from rectangles and circles (72 x 38), facing right.
+static void bus_make(lv_obj_t *road)
+{
+    s_tr_bus = box(road);
+    lv_obj_set_size(s_tr_bus, BUS_W, 38);
+    lv_obj_set_pos(s_tr_bus, BUS_STOP, 6);
+    lv_obj_t *body = shape(s_tr_bus, 0, 0, BUS_W, 31, C_ACCENT);
+    lv_obj_set_style_radius(body, 8, 0);
+    lv_obj_set_style_pad_all(body, 0, 0);
+    for (int i = 0; i < 4; i++) {
+        lv_obj_set_style_radius(shape(body, 6 + i * 12, 5, 9, 9, 0xDDEBFF), 2, 0);  // windows
+    }
+    lv_obj_set_style_radius(shape(body, 56, 5, 9, 13, 0xDDEBFF), 3, 0);  // windscreen
+    shape(body, 65, 22, 4, 4, C_SUN);                                     // headlight
+    s_tr_bus_route = label(body, f_tiny, C_BG, "");                       // route number on the side
+    lv_obj_align(s_tr_bus_route, LV_ALIGN_BOTTOM_LEFT, 8, -1);
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *wheel = shape(s_tr_bus, i ? 49 : 9, 25, 13, 13, C_BG);
+        lv_obj_set_style_border_width(wheel, 3, 0);
+        lv_obj_set_style_border_color(wheel, lv_color_hex(C_MUTED), 0);
+    }
+}
+
 static void transit_refresh(void)
 {
     for (int i = 0; i < UI_TRANSIT_LINES; i++) {
@@ -931,9 +1057,35 @@ static void transit_refresh(void)
         else lv_label_set_text(r->later, "");
         lv_obj_align(r->next, LV_ALIGN_RIGHT_MID, 0, d->n_minutes >= 2 ? -11 : 0);
     }
-    set_visible(s_tr_metro, s_transit.n_lines > 0);
-    set_visible(s_tr_buses, s_transit.n_deps > 0);
-    set_visible(s_tr_waiting, s_transit.n_lines == 0 && s_transit.n_deps == 0);
+    // A bus about to arrive stands out in green.
+    for (int i = 0; i < s_transit.n_deps; i++) {
+        const ui_transit_dep_t *d = &s_transit.deps[i];
+        if (d->n_minutes && d->minutes[0] <= 1) {
+            lv_obj_set_style_text_color(s_tr_dep[i].next, lv_color_hex(C_OK), 0);
+        }
+    }
+
+    // The bus in the header carries the number of the next one to arrive.
+    const ui_transit_dep_t *soonest = NULL;
+    for (int i = 0; i < s_transit.n_deps; i++) {
+        const ui_transit_dep_t *d = &s_transit.deps[i];
+        if (d->n_minutes && (!soonest || d->minutes[0] < soonest->minutes[0])) soonest = d;
+    }
+    lv_label_set_text(s_tr_bus_route, soonest ? soonest->route : "");
+
+    // Each half can be switched off in Settings.
+    bool metro = s_transit.n_lines > 0 && s_set.on[SET_TRANSIT_METRO];
+    bool buses = s_transit.n_deps > 0 && s_set.on[SET_TRANSIT_BUSES];
+    set_visible(s_tr_metro, metro);
+    set_visible(s_tr_buses, buses);
+    set_visible(s_tr_road, buses);
+    set_visible(s_tr_waiting, !metro && !buses);
+    // The destination gets whatever width the card has (more when the metro is hidden).
+    lv_obj_update_layout(s_tr_buses);
+    for (int i = 0; i < s_transit.n_deps; i++) {
+        lv_obj_set_width(s_tr_dep[i].label, lv_obj_get_content_width(s_tr_dep[i].row) - 74 - 88);
+    }
+    transit_anim_refresh();
 }
 
 static void transit_make(lv_obj_t *p)
@@ -942,6 +1094,23 @@ static void transit_make(lv_obj_t *p)
     lv_obj_set_pos(s_tr_title, PAD + 2, 16);
     s_tr_waiting = label(p, f_text, C_FAINT, EN.waiting);
     lv_obj_align(s_tr_waiting, LV_ALIGN_CENTER, 0, 10);
+
+    // Beside the title: a road with a bus stop at its right end. A bus drives
+    // in, waits at the stop, and drives off (see bus_arrive / bus_leave).
+    s_tr_road = box(p);
+    lv_obj_set_size(s_tr_road, ROAD_W, 50);
+    lv_obj_align(s_tr_road, LV_ALIGN_TOP_RIGHT, -PAD, 6);
+    lv_obj_set_style_radius(shape(s_tr_road, 0, 45, ROAD_W, 3, C_EDGE), 0, 0);        // the road
+    lv_obj_set_style_radius(shape(s_tr_road, ROAD_W - 24, 14, 3, 31, C_MUTED), 0, 0);  // sign post
+    lv_obj_t *sign = shape(s_tr_road, ROAD_W - 34, 2, 23, 23, C_ACCENT);
+    lv_obj_set_style_radius(sign, 6, 0);
+    lv_obj_set_style_pad_all(sign, 0, 0);
+    lv_obj_t *sign_icon = lv_label_create(sign);
+    lv_obj_set_style_text_font(sign_icon, &lv_font_montserrat_14, 0);
+    lv_obj_set_style_text_color(sign_icon, lv_color_hex(C_BG), 0);
+    lv_label_set_text(sign_icon, LV_SYMBOL_GPS);
+    lv_obj_center(sign_icon);
+    bus_make(s_tr_road);
 
     lv_obj_t *row = card_row(p, 62, 402);
 
@@ -959,6 +1128,14 @@ static void transit_make(lv_obj_t *p)
         lv_obj_set_pos(disc, 0, 2);
         lv_obj_set_style_pad_all(disc, 0, 0);
         lv_obj_center(label(disc, f_text, C_BG, LINE_ID[i]));
+        s_tr_line[i].disc = disc;
+        // To the right of the name: a short track with a train on it.
+        lv_obj_t *track = box(line);
+        lv_obj_set_size(track, 96, 10);
+        lv_obj_align(track, LV_ALIGN_TOP_RIGHT, 0, 9);
+        lv_obj_set_style_radius(shape(track, 0, 4, 96, 2, C_TRACK), 0, 0);
+        s_tr_line[i].track = track;
+        s_tr_line[i].train = shape(track, 36, 0, 24, 10, LINE_COLOR[i]);
         s_tr_line[i].name = label(line, f_text, C_TEXT, EN.lines[i]);
         lv_obj_set_pos(s_tr_line[i].name, 54, 0);
         s_tr_line[i].status = label(line, f_small, C_FAINT, "--");
@@ -1026,7 +1203,7 @@ static void refresh_static_text(void)
     lv_label_set_text(s_sc_empty, STR->no_shortcuts);
     lv_label_set_text(s_set_title, STR->settings);
     lv_label_set_text(s_set_note, STR->settings_note);
-    for (int i = 0; i < 3; i++) lv_label_set_text(s_set_group[i], STR->groups[i]);
+    for (int i = 0; i < 4; i++) lv_label_set_text(s_set_group[i], STR->groups[i]);
     for (int i = 0; i < SET_COUNT; i++) lv_label_set_text(s_set_name[i], STR->names[i]);
     lv_label_set_text(s_shop_title, STR->shop_title);
     lv_label_set_text(s_shop_clear_text, STR->shop_clear);
@@ -1447,6 +1624,7 @@ static void settings_apply(void)
 {
     visibility_refresh();
     weather_refresh();
+    transit_refresh();  // which halves are shown, and its animations
     tick_cb(NULL);  // clock format, status dot
 
     // Animations that run on their own are started or stopped here.
@@ -1485,25 +1663,34 @@ static void settings_make(lv_obj_t *p)
     s_set_title = label(p, f_title, C_TEXT, EN.settings);
     lv_obj_set_pos(s_set_title, PAD + 2, 16);
 
-    // Three groups of switches.
-    static const int8_t groups[3][5] = {
-        {SET_HOME_WEATHER, SET_HOME_LOAD, SET_HOME_MEDIA, -1, -1},
-        {SET_TAB_SYSTEM, SET_TAB_MUSIC, SET_TAB_SHORTCUTS, SET_TAB_SHOPPING, SET_TAB_TRANSIT},
-        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, -1, -1},
+    // Three cards of switches. The first holds two groups: Home, then Transit.
+    enum { HEADING = -2, NONE = -1 };
+    static const int8_t cards[3][6] = {
+        {SET_HOME_WEATHER, SET_HOME_LOAD, SET_HOME_MEDIA, HEADING, SET_TRANSIT_METRO, SET_TRANSIT_BUSES},
+        {SET_TAB_SYSTEM, SET_TAB_MUSIC, SET_TAB_SHORTCUTS, SET_TAB_SHOPPING, SET_TAB_TRANSIT, NONE},
+        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, NONE, NONE, NONE},
     };
-    lv_obj_t *row = card_row(p, 62, 316);
+    lv_obj_t *row = card_row(p, 62, 340);
     for (int g = 0; g < 3; g++) {
         lv_obj_t *c = card(row);
         lv_obj_set_height(c, LV_PCT(100));
         lv_obj_set_flex_grow(c, 1);
         lv_obj_set_style_pad_hor(c, 14, 0);
         s_set_group[g] = caption(c, EN.groups[g]);
-        for (int k = 0; k < 5; k++) {
-            int i = groups[g][k];
-            if (i < 0) continue;
+        int y = 30;
+        for (int k = 0; k < 6; k++) {
+            int i = cards[g][k];
+            if (i == NONE) continue;
+            if (i == HEADING) {
+                s_set_group[3] = caption(c, EN.groups[3]);
+                lv_obj_set_pos(s_set_group[3], 0, y + 6);
+                y += 34;
+                continue;
+            }
             lv_obj_t *line = box(c);
-            lv_obj_set_size(line, LV_PCT(100), 48);
-            lv_obj_set_pos(line, 0, 30 + k * 50);
+            lv_obj_set_size(line, LV_PCT(100), 46);
+            lv_obj_set_pos(line, 0, y);
+            y += 48;
             lv_obj_add_flag(line, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(line, setting_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
             s_set_name[i] = label(line, f_small, C_TEXT, EN.names[i]);
@@ -1525,7 +1712,7 @@ static void settings_make(lv_obj_t *p)
 
     s_set_note = label(p, f_small, C_MUTED, EN.settings_note);
     lv_obj_set_width(s_set_note, INNER_W - 8);
-    lv_obj_set_pos(s_set_note, PAD + 4, 390);
+    lv_obj_set_pos(s_set_note, PAD + 4, 412);
 }
 
 // ---- public API ------------------------------------------------------------------------

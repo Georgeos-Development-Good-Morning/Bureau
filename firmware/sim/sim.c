@@ -2,7 +2,8 @@
 // Build with ./build.sh, then: ./build/sim preview.ppm [en|fr] [state] [tab]
 // state: "all" = everything on (default), "mac" = no GPU, "idle" = nothing playing,
 // "busy" = high load, "bare" = stats only, "offline" = no PC connected,
-// "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...).
+// "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...),
+// "watch" = stay on the given tab and write 8 seconds of frames.
 // tab: home (default), system, music, shortcuts, shopping, transit, settings.
 // BUREAU_SHOP=0 starts with an empty shopping list.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
@@ -91,6 +92,10 @@ int main(int argc,char**argv){
   for(int i=0;i<UI_TAB_COUNT;i++) if(argc>4 && !strcmp(argv[4],tabs[i])) ui_show_tab(i);
   run(200);
   if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); }
+  if(!strcmp(st,"watch")){  // stay on this tab and record 8 seconds
+    char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
+    run(800); return 0;
+  }
   if(!strcmp(st,"tour")){
     char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
     run(60);

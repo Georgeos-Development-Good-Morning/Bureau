@@ -36,12 +36,17 @@ list.
 
 ### Transit (Montréal STM)
 
-![Transit tab](docs/preview-transit.png)
+![Transit tab](docs/transit.gif)
 
 The Transit tab shows whether each metro line is running normally, and the
 minutes until the next buses at stops you choose. The STM publishes live
 predictions for buses only; for the metro it publishes service status, not
 arrival times.
+
+A bus carrying the number of the next one due drives along the top of the tab
+and waits at the stop; a small train glides beside each metro line that is
+running normally, and a disrupted line's disc pulses. In Settings you can show
+the metro, the buses, or both.
 
 1. Get a free API key from the [STM developer portal](https://portail.developpeurs.stm.info).
 2. `uv sync --extra transit` then `uv run bureau set-stm-key`.
@@ -67,8 +72,8 @@ every five.
 ![Settings](docs/preview-settings.png)
 
 The Settings tab has a switch for each part of the screen: the weather, PC load
-and now-playing strip on Home; the System, Music, Shortcuts, Shopping and
-Transit tabs; and
+and now-playing strip on Home; metro and buses on Transit; the System, Music,
+Shortcuts, Shopping and Transit tabs; and
 animations, 24-hour clock and Fahrenheit. Changes apply at once and are saved
 on the board, so they survive a restart. Language and shortcuts are still set
 in the companion's `config.toml`.
@@ -176,7 +181,8 @@ This renders `firmware/main/ui.c` with real LVGL on your PC, so you can check
 layouts before flashing.
 
 - States: `all` (default), `mac` (no GPU), `idle` (nothing playing), `busy`
-  (high load), `bare` (stats only), `offline` (first boot, no PC yet), `tour`.
+  (high load), `bare` (stats only), `offline` (first boot, no PC yet), `tour`,
+  `watch` (8 seconds of frames on one tab).
 - Tabs: `home` (default), `system`, `music`, `shortcuts`, `shopping`, `transit`, `settings`.
 - `BUREAU_TAP="x,y"` taps a point before the image is written, to test touch
   handling; `BUREAU_OFF="0,3"` starts with those settings flipped.
