@@ -131,6 +131,7 @@ static uint32_t parse_caps(const cJSON *arr)
         {"stats.cpu", CAP_STATS_CPU}, {"stats.ram", CAP_STATS_RAM}, {"stats.gpu", CAP_STATS_GPU},
         {"stats.disk", CAP_STATS_DISK}, {"stats.net", CAP_STATS_NET}, {"media", CAP_MEDIA},
         {"shortcuts", CAP_SHORTCUTS}, {"claude", CAP_CLAUDE}, {"transit", CAP_TRANSIT},
+        {"github", CAP_GITHUB}, {"lights", CAP_LIGHTS},
     };
     uint32_t caps = 0;
     const cJSON *item;
@@ -263,6 +264,73 @@ static void on_transit(const cJSON *data)
     display_unlock();
 }
 
+static void on_github(const cJSON *data)
+{
+    static ui_github_t g;  // too big for the web server task's stack
+    memset(&g, 0, sizeof(g));
+    const cJSON *user = cJSON_GetObjectItemCaseSensitive(data, "user");
+    if (cJSON_IsString(user)) strlcpy(g.user, user->valuestring, sizeof(g.user));
+    g.total = (int)num_or(data, "total", 0);
+    g.streak = (int)num_or(data, "streak", 0);
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "weeks")) {
+        if (g.n_weeks >= UI_GH_WEEKS) break;
+        if (!cJSON_IsString(item)) continue;
+        // One digit per day, e.g. "0123400".
+        const char *s = item->valuestring;
+        int d = 0;
+        for (; d < 7 && s[d] >= '0' && s[d] <= '4'; d++) g.level[g.n_weeks][d] = (uint8_t)(s[d] - '0');
+        g.days[g.n_weeks++] = (uint8_t)d;
+    }
+    const cJSON *counts = cJSON_GetObjectItemCaseSensitive(data, "counts");
+    g.prs = (int)num_or(counts, "prs", -1);
+    g.reviews = (int)num_or(counts, "reviews", -1);
+    g.issues = (int)num_or(counts, "issues", -1);
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "ci")) {
+        if (g.n_ci >= UI_GH_REPOS) break;
+        const cJSON *repo = cJSON_GetObjectItemCaseSensitive(item, "repo");
+        const cJSON *status = cJSON_GetObjectItemCaseSensitive(item, "status");
+        if (!cJSON_IsString(repo)) continue;
+        strlcpy(g.ci[g.n_ci].repo, repo->valuestring, sizeof(g.ci[0].repo));
+        const char *st = cJSON_IsString(status) ? status->valuestring : "";
+        g.ci[g.n_ci].status = strcmp(st, "success") == 0   ? UI_CI_SUCCESS
+                              : strcmp(st, "failure") == 0 ? UI_CI_FAILURE
+                              : strcmp(st, "running") == 0 ? UI_CI_RUNNING
+                                                           : UI_CI_UNKNOWN;
+        g.n_ci++;
+    }
+
+    display_lock();
+    ui_set_github(&g);
+    display_unlock();
+}
+
+static void on_lights(const cJSON *data)
+{
+    ui_light_t lights[UI_MAX_LIGHTS];
+    memset(lights, 0, sizeof(lights));
+    int n = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "lights")) {
+        if (n >= UI_MAX_LIGHTS) break;
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(item, "id");
+        const cJSON *name = cJSON_GetObjectItemCaseSensitive(item, "name");
+        const cJSON *kind = cJSON_GetObjectItemCaseSensitive(item, "kind");
+        const cJSON *on = cJSON_GetObjectItemCaseSensitive(item, "on");
+        if (!cJSON_IsString(id)) continue;
+        ui_light_t *l = &lights[n++];
+        strlcpy(l->id, id->valuestring, sizeof(l->id));
+        strlcpy(l->name, cJSON_IsString(name) ? name->valuestring : id->valuestring, sizeof(l->name));
+        l->scene = cJSON_IsString(kind) && strcmp(kind->valuestring, "scene") == 0;
+        l->on = cJSON_IsBool(on) ? cJSON_IsTrue(on) : -1;  // null or missing = unknown
+        l->brightness = (int)num_or(item, "brightness", -1);
+    }
+
+    display_lock();
+    ui_set_lights(lights, n);
+    display_unlock();
+}
+
 static void on_config(const cJSON *data)
 {
     ui_shortcut_t items[UI_MAX_SHORTCUTS] = {0};
@@ -308,6 +376,8 @@ static void on_text(int fd, const char *text)
         else if (strcmp(t, "media") == 0) on_media(data);
         else if (strcmp(t, "config") == 0) on_config(data);
         else if (strcmp(t, "transit") == 0) on_transit(data);
+        else if (strcmp(t, "github") == 0) on_github(data);
+        else if (strcmp(t, "lights") == 0) on_lights(data);
         else if (strcmp(t, "hello") == 0) on_hello(fd, v, data);
         // Unknown types are ignored on purpose (forward compatibility).
     }

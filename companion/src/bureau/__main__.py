@@ -1,4 +1,4 @@
-"""bureau [run] | init | set-token | set-stm-key | doctor"""
+"""bureau [run] | init | set-token | set-stm-key | set-github-token | govee-scan | doctor"""
 
 from __future__ import annotations
 
@@ -21,6 +21,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("init", help="create an example config.toml")
     sub.add_parser("set-token", help="store the board token in the OS keychain")
     sub.add_parser("set-stm-key", help="store the STM (Montréal transit) API key in the OS keychain")
+    sub.add_parser("set-github-token", help="store a GitHub personal access token in the OS keychain")
+    sub.add_parser("govee-scan", help="find Govee lights on this network (needs LAN Control on)")
     sub.add_parser("doctor", help="show what this machine supports")
     args = ap.parse_args(argv)
 
@@ -41,6 +43,20 @@ def main(argv: list[str] | None = None) -> None:
         config.set_stm_key(getpass.getpass("STM API key: ").strip())
         print("saved to the OS keychain")
         return
+    if args.cmd == "set-github-token":
+        config.set_github_token(getpass.getpass("GitHub token: ").strip())
+        print("saved to the OS keychain")
+        return
+    if args.cmd == "govee-scan":
+        from .providers.common.lights import govee_scan
+
+        found = govee_scan()
+        for light in found:
+            print(f"{light['ip']:<16} model {light['model']:<8} device {light['device']}")
+        if not found:
+            print("no lights answered. In the Govee Home app, open the light's settings and "
+                  "turn on LAN Control; not every model has it.")
+        return
     if args.cmd == "doctor":
         from .app import Companion
 
@@ -52,6 +68,10 @@ def main(argv: list[str] | None = None) -> None:
         print("sample stats:", json.dumps(companion.stats_payload(), indent=2))
         if "transit" in companion.capabilities:
             print("transit:", json.dumps(companion.transit.read(), indent=2, ensure_ascii=False))
+        if "github" in companion.capabilities:
+            print("github:", json.dumps(companion.github.read(), indent=2))
+        if "lights" in companion.capabilities:
+            print("lights:", json.dumps(companion.lights.payload(), indent=2, ensure_ascii=False))
         return
 
     cfg = config.load()

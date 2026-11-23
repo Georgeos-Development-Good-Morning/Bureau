@@ -1,5 +1,5 @@
-// The whole UI: a tab rail on the left and seven pages (Home, System,
-// Music, Shortcuts, Shopping, Transit, Settings). 800x480, dark theme, English or French.
+// The whole UI: a tab rail on the left and nine pages (Home, System,
+// Music, Shortcuts, Lights, Shopping, Transit, GitHub, Settings). 800x480, dark theme, English or French.
 //
 // Kept cheap to draw on the ESP32-S3: flat fills only (no shadows, gradients,
 // opacity layers or scaled/rotated objects). Animations move or resize small
@@ -84,23 +84,28 @@ typedef struct {
     const char *settings, *groups[4], *names[SET_COUNT], *settings_note;
     const char *shop_title, *shop_left, *shop_clear, *shop_empty, *shop_hint;
     const char *transit, *metro, *buses, *lines[UI_TRANSIT_LINES], *normal, *waiting;
+    const char *contributions, *streak, *gh_counts[3], *ci[4];  // ci indexed by UI_CI_*
+    const char *lights, *light_on, *light_off, *scene, *no_lights;
     const char *days[7], *months[12];
 } strings_t;
 
 static const strings_t EN = {
     "Connected", "Waiting for PC", "Nothing playing", "No shortcuts set up",
     "Start the Bureau app on your computer\nto see its stats, music and shortcuts.",
-    {"Home", "System", "Music", "Shortcuts", "Shopping", "Transit", "Settings"},
+    {"Home", "System", "Music", "Shortcuts", "Lights", "Shopping", "Transit", "GitHub", "Settings"},
     {"Good morning", "Good afternoon", "Good evening", "Good night"},
     "System", "Shortcuts", "NOW PLAYING", "HISTORY", "NETWORK", "DISK", "GB",
     {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"},
     "Settings", {"HOME", "TABS", "DISPLAY", "TRANSIT"},
     {"Weather", "PC load", "Now playing", "System", "Music", "Shortcuts",
-     "Animations", "24-hour clock", "Fahrenheit", "Shopping", "Transit", "Metro", "Buses"},
+     "Animations", "24-hour clock", "Fahrenheit", "Shopping", "Transit", "Metro", "Buses", "Lights", "GitHub"},
     "Language and shortcuts are set in the Bureau app on your computer.",
     "Shopping list", "left", "Clear ticked", "Your list is empty", "Add items from your phone at",
     "Transit", "METRO", "NEXT BUSES", {"Green", "Orange", "Yellow", "Blue"}, "Normal service",
     "Waiting for transit data",
+    "contributions this year", "day streak", {"Open pull requests", "Review requests", "Assigned issues"},
+    {"--", "passing", "failing", "running"},
+    "Lights", "On", "Off", "Scene", "Waiting for your lights",
     {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
     {"January", "February", "March", "April", "May", "June", "July", "August",
      "September", "October", "November", "December"},
@@ -108,17 +113,20 @@ static const strings_t EN = {
 static const strings_t FR = {
     "Connecté", "En attente du PC", "Rien en lecture", "Aucun raccourci configuré",
     "Lancez l'application Bureau sur votre ordinateur\npour voir ses stats, sa musique et ses raccourcis.",
-    {"Accueil", "Système", "Musique", "Raccourcis", "Courses", "Transport", "Réglages"},
+    {"Accueil", "Système", "Musique", "Raccourcis", "Lumières", "Courses", "Transport", "GitHub", "Réglages"},
     {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"},
     "Système", "Raccourcis", "EN LECTURE", "HISTORIQUE", "RÉSEAU", "DISQUE", "Go",
     {"Dégagé", "Éclaircies", "Nuageux", "Brouillard", "Bruine", "Pluie", "Neige", "Orage"},
     "Réglages", {"ACCUEIL", "ONGLETS", "AFFICHAGE", "TRANSPORT"},
     {"Météo", "Charge du PC", "Lecture", "Système", "Musique", "Raccourcis",
-     "Animations", "Format 24 h", "Fahrenheit", "Courses", "Transport", "Métro", "Bus"},
+     "Animations", "Format 24 h", "Fahrenheit", "Courses", "Transport", "Métro", "Bus", "Lumières", "GitHub"},
     "La langue et les raccourcis se règlent dans l'application Bureau sur votre ordinateur.",
     "Liste de courses", "à acheter", "Retirer les cochés", "La liste est vide", "Ajoutez des articles depuis votre téléphone à",
     "Transport", "MÉTRO", "PROCHAINS BUS", {"Verte", "Orange", "Jaune", "Bleue"}, "Service normal",
     "En attente des données de transport",
+    "contributions cette année", "jours de suite", {"Pull requests ouvertes", "Revues demandées", "Issues assignées"},
+    {"--", "réussi", "échec", "en cours"},
+    "Lumières", "Allumée", "Éteinte", "Scène", "En attente de vos lumières",
     {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"},
     {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
      "septembre", "octobre", "novembre", "décembre"},
@@ -191,6 +199,25 @@ static ui_transit_t s_transit;
 static lv_obj_t *s_tr_road, *s_tr_bus, *s_tr_bus_route;
 static bool s_bus_driving;
 
+// GitHub
+static lv_obj_t *s_gh_title, *s_gh_user, *s_gh_grid, *s_gh_total, *s_gh_total_text, *s_gh_streak, *s_gh_streak_text;
+static lv_obj_t *s_gh_count_name[3], *s_gh_count[3], *s_gh_ci_card, *s_gh_waiting;
+static struct {
+    lv_obj_t *row, *dot, *repo, *status;
+    bool pulsing;
+} s_gh_ci[UI_GH_REPOS];
+static ui_github_t s_github;
+static int s_gh_cols;  // columns of the chart drawn so far (it sweeps in when the tab opens)
+
+// Lights
+typedef struct {
+    lv_obj_t *card, *halo, *bulb, *name, *state, *slider;
+} light_card_t;
+static lv_obj_t *s_li_title, *s_li_grid, *s_li_waiting;
+static light_card_t s_li_card[UI_MAX_LIGHTS];
+static ui_light_t s_lights[UI_MAX_LIGHTS];
+static int s_n_lights;
+
 // Settings
 static lv_obj_t *s_set_title, *s_set_group[4], *s_set_name[SET_COUNT], *s_set_switch[SET_COUNT], *s_set_note;
 
@@ -206,6 +233,9 @@ static void shop_rebuild(void);
 static void shop_header_refresh(void);
 static void transit_refresh(void);
 static void transit_anim_refresh(void);
+static void github_refresh(void);
+static void github_anim_refresh(bool opened);
+static void lights_refresh(void);
 static lv_obj_t *card_row(lv_obj_t *page, int y, int h);
 
 // ---- small helpers -------------------------------------------------------------------
@@ -640,6 +670,10 @@ static bool tab_available(int tab)
         return s_set.on[SET_TAB_SHORTCUTS] && (s_caps & CAP_SHORTCUTS);
     case UI_TAB_SHOPPING:
         return s_set.on[SET_TAB_SHOPPING];  // lives on the board: no computer needed
+    case UI_TAB_LIGHTS:
+        return s_set.on[SET_TAB_LIGHTS] && (s_caps & CAP_LIGHTS);
+    case UI_TAB_GITHUB:
+        return s_set.on[SET_TAB_GITHUB] && (s_caps & CAP_GITHUB);
     case UI_TAB_TRANSIT:
         return s_set.on[SET_TAB_TRANSIT] && (s_caps & CAP_TRANSIT) &&
                (s_set.on[SET_TRANSIT_METRO] || s_set.on[SET_TRANSIT_BUSES]);
@@ -662,12 +696,13 @@ static void tab_select(int tab, bool animate)
     }
     eq_refresh();
     transit_anim_refresh();
+    github_anim_refresh(old != tab);
 
     // The highlight slides to the new tab and overshoots a little.
     lv_obj_update_layout(lv_obj_get_parent(s_tab_ind));
     lv_area_t where;
     lv_obj_get_coords(s_tab_btn[tab], &where);  // screen coordinates; the rail starts at y = 0
-    int32_t to = where.y1 + 2;
+    int32_t to = where.y1 + 1;
     lv_anim_delete(s_tab_ind, anim_y_cb);
     if (!animate || old == tab) {
         lv_obj_set_y(s_tab_ind, to);
@@ -1178,6 +1213,305 @@ static void transit_make(lv_obj_t *p)
     transit_refresh();
 }
 
+// ---- github --------------------------------------------------------------------------
+#define GH_CELL 18
+#define GH_GAP  4
+
+// The chart is one object that paints its squares itself: 140 separate
+// objects would be far heavier than 140 rectangles.
+static void gh_grid_draw(lv_event_t *e)
+{
+    static const uint32_t shade[5] = {C_TRACK, 0x0E4429, 0x006D32, 0x26A641, 0x39D353};
+    lv_obj_t *obj = lv_event_get_target(e);
+    lv_area_t box_area;
+    lv_obj_get_coords(obj, &box_area);
+    lv_draw_rect_dsc_t dsc;
+    lv_draw_rect_dsc_init(&dsc);
+    dsc.radius = 4;
+    dsc.bg_opa = LV_OPA_COVER;
+    int first = UI_GH_WEEKS - s_github.n_weeks;  // short history sits at the right
+    for (int w = 0; w < s_github.n_weeks && w < s_gh_cols; w++) {
+        for (int d = 0; d < s_github.days[w]; d++) {
+            lv_area_t cell;
+            cell.x1 = box_area.x1 + (first + w) * (GH_CELL + GH_GAP);
+            cell.y1 = box_area.y1 + d * (GH_CELL + GH_GAP);
+            cell.x2 = cell.x1 + GH_CELL - 1;
+            cell.y2 = cell.y1 + GH_CELL - 1;
+            dsc.bg_color = lv_color_hex(shade[s_github.level[w][d] > 4 ? 4 : s_github.level[w][d]]);
+            lv_draw_rect(lv_event_get_layer(e), &dsc, &cell);
+        }
+    }
+}
+
+static void gh_cols_cb(void *obj, int32_t v)
+{
+    s_gh_cols = v;
+    lv_obj_invalidate(obj);
+}
+
+// When the tab opens, the chart sweeps in from the left. A CI run in progress
+// has a pulsing dot while the tab is open.
+static void github_anim_refresh(bool opened)
+{
+    bool active = s_tab == UI_TAB_GITHUB;
+    if (active && opened && ANIM) {
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_gh_grid);
+        lv_anim_set_exec_cb(&a, gh_cols_cb);
+        lv_anim_set_values(&a, 0, UI_GH_WEEKS);
+        lv_anim_set_duration(&a, 700);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+    } else if (!lv_anim_get(s_gh_grid, gh_cols_cb)) {
+        gh_cols_cb(s_gh_grid, UI_GH_WEEKS);
+    }
+    for (int i = 0; i < UI_GH_REPOS; i++) {
+        bool pulse = active && ANIM && i < s_github.n_ci && s_github.ci[i].status == UI_CI_RUNNING;
+        if (pulse == s_gh_ci[i].pulsing) continue;
+        s_gh_ci[i].pulsing = pulse;
+        lv_anim_delete(s_gh_ci[i].dot, anim_bg_opa_cb);
+        lv_obj_set_style_bg_opa(s_gh_ci[i].dot, LV_OPA_COVER, 0);
+        if (!pulse) continue;
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_gh_ci[i].dot);
+        lv_anim_set_exec_cb(&a, anim_bg_opa_cb);
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_20);
+        lv_anim_set_duration(&a, 700);
+        lv_anim_set_playback_duration(&a, 700);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_start(&a);
+    }
+}
+
+static void github_refresh(void)
+{
+    static const uint32_t ci_color[4] = {C_FAINT, C_OK, C_HOT, C_WARN};
+    const ui_github_t *g = &s_github;
+    bool have = g->n_weeks > 0 || g->prs >= 0 || g->n_ci > 0;
+    set_visible(s_gh_waiting, !have);
+    if (g->user[0]) lv_label_set_text_fmt(s_gh_user, "@%s", g->user);
+    else lv_label_set_text(s_gh_user, "");
+    lv_obj_align_to(s_gh_user, s_gh_title, LV_ALIGN_OUT_RIGHT_BOTTOM, 12, -3);
+    lv_label_set_text_fmt(s_gh_total, "%d", g->total);
+    lv_label_set_text_fmt(s_gh_streak, "%d", g->streak);
+    lv_obj_set_style_text_color(s_gh_streak, lv_color_hex(g->streak ? C_WARN : C_FAINT), 0);
+    lv_obj_align_to(s_gh_streak_text, s_gh_streak, LV_ALIGN_OUT_RIGHT_BOTTOM, 8, -5);
+
+    const int counts[3] = {g->prs, g->reviews, g->issues};
+    for (int i = 0; i < 3; i++) {
+        if (counts[i] < 0) lv_label_set_text(s_gh_count[i], "--");
+        else lv_label_set_text_fmt(s_gh_count[i], "%d", counts[i]);
+        // Something waiting on you (a review request) stands out.
+        lv_obj_set_style_text_color(s_gh_count[i], lv_color_hex(counts[i] <= 0 ? C_FAINT
+                                                                : i == 1      ? C_WARN
+                                                                              : C_TEXT), 0);
+    }
+    set_visible(s_gh_ci_card, g->n_ci > 0);
+    for (int i = 0; i < UI_GH_REPOS; i++) {
+        set_visible(s_gh_ci[i].row, i < g->n_ci);
+        if (i >= g->n_ci) continue;
+        int st = g->ci[i].status;
+        lv_label_set_text(s_gh_ci[i].repo, g->ci[i].repo);
+        lv_label_set_text(s_gh_ci[i].status, STR->ci[st]);
+        lv_obj_set_style_text_color(s_gh_ci[i].status, lv_color_hex(ci_color[st]), 0);
+        lv_obj_set_style_bg_color(s_gh_ci[i].dot, lv_color_hex(ci_color[st]), 0);
+    }
+    lv_obj_invalidate(s_gh_grid);
+    github_anim_refresh(false);
+}
+
+static void github_make(lv_obj_t *p)
+{
+    s_gh_title = label(p, f_title, C_TEXT, "GitHub");
+    lv_obj_set_pos(s_gh_title, PAD + 2, 16);
+    s_gh_user = label(p, f_small, C_MUTED, "");
+    s_gh_waiting = label(p, f_small, C_FAINT, "...");
+    lv_obj_align(s_gh_waiting, LV_ALIGN_TOP_RIGHT, -PAD, 22);
+
+    // Contribution chart on the left, the year's total and the streak on the right.
+    lv_obj_t *top = card(p);
+    lv_obj_set_size(top, INNER_W, 190);
+    lv_obj_set_pos(top, PAD, 62);
+    s_gh_grid = box(top);
+    lv_obj_set_size(s_gh_grid, UI_GH_WEEKS * (GH_CELL + GH_GAP), 7 * (GH_CELL + GH_GAP));
+    lv_obj_align(s_gh_grid, LV_ALIGN_LEFT_MID, 0, 2);
+    lv_obj_add_event_cb(s_gh_grid, gh_grid_draw, LV_EVENT_DRAW_MAIN, NULL);
+    s_gh_cols = UI_GH_WEEKS;
+    lv_obj_t *side = box(top);
+    lv_obj_set_size(side, 186, LV_PCT(100));
+    lv_obj_align(side, LV_ALIGN_RIGHT_MID, 0, 0);
+    s_gh_total = label(side, f_big, C_TEXT, "0");
+    lv_obj_set_pos(s_gh_total, 0, 4);
+    s_gh_total_text = label(side, f_small, C_MUTED, EN.contributions);
+    lv_obj_set_width(s_gh_total_text, 186);
+    lv_obj_set_pos(s_gh_total_text, 0, 52);
+    s_gh_streak = label(side, f_title, C_FAINT, "0");
+    lv_obj_align(s_gh_streak, LV_ALIGN_BOTTOM_LEFT, 0, -4);
+    s_gh_streak_text = label(side, f_small, C_MUTED, EN.streak);
+
+    lv_obj_t *row = card_row(p, 268, 196);
+
+    // Open work: three counts.
+    lv_obj_t *work = card(row);
+    lv_obj_set_height(work, LV_PCT(100));
+    lv_obj_set_flex_grow(work, 1);
+    for (int i = 0; i < 3; i++) {
+        lv_obj_t *line = box(work);
+        lv_obj_set_size(line, LV_PCT(100), 50);
+        lv_obj_set_pos(line, 0, 4 + i * 54);
+        s_gh_count_name[i] = label(line, f_text, C_MUTED, EN.gh_counts[i]);
+        lv_obj_align(s_gh_count_name[i], LV_ALIGN_LEFT_MID, 0, 0);
+        s_gh_count[i] = label(line, f_title, C_FAINT, "--");
+        lv_obj_align(s_gh_count[i], LV_ALIGN_RIGHT_MID, 0, 0);
+    }
+
+    // CI: the latest run of each chosen repository.
+    s_gh_ci_card = card(row);
+    lv_obj_set_height(s_gh_ci_card, LV_PCT(100));
+    lv_obj_set_flex_grow(s_gh_ci_card, 1);
+    caption(s_gh_ci_card, "CI");
+    for (int i = 0; i < UI_GH_REPOS; i++) {
+        lv_obj_t *line = box(s_gh_ci_card);
+        lv_obj_set_size(line, LV_PCT(100), 32);
+        lv_obj_set_pos(line, 0, 30 + i * 34);
+        s_gh_ci[i].row = line;
+        s_gh_ci[i].dot = dot(line, 12, C_FAINT);
+        lv_obj_align(s_gh_ci[i].dot, LV_ALIGN_LEFT_MID, 2, 0);
+        s_gh_ci[i].repo = label(line, f_text, C_TEXT, "");
+        lv_obj_set_width(s_gh_ci[i].repo, 170);
+        one_line(s_gh_ci[i].repo, f_text);
+        lv_obj_align(s_gh_ci[i].repo, LV_ALIGN_LEFT_MID, 26, 0);
+        s_gh_ci[i].status = label(line, f_small, C_FAINT, "");
+        lv_obj_align(s_gh_ci[i].status, LV_ALIGN_RIGHT_MID, 0, 0);
+    }
+    github_refresh();
+}
+
+// ---- lights --------------------------------------------------------------------------
+static void light_send(const ui_light_t *l, const char *what)
+{
+    char id[48];
+    snprintf(id, sizeof(id), "%s:%s", l->id, what);
+    hub_server_send_action("light", id);
+}
+
+// Shows one light's state on its card.
+static void light_card_show(int i)
+{
+    const ui_light_t *l = &s_lights[i];
+    light_card_t *c = &s_li_card[i];
+    bool lit = l->scene || l->on == 1;
+    uint32_t color = l->scene ? C_ACCENT : C_SUN;
+    lv_obj_set_style_bg_color(c->bulb, lit ? lv_color_hex(color) : lv_color_hex(C_TRACK), 0);
+    lv_obj_set_style_border_color(c->halo, lit ? tint(color, C_CARD, 35) : lv_color_hex(C_CARD), 0);
+    lv_obj_set_style_border_color(c->card, lit && !l->scene ? tint(C_SUN, C_CARD, 40) : lv_color_hex(C_EDGE), 0);
+    lv_label_set_text(c->name, l->name);
+    if (l->scene) lv_label_set_text(c->state, STR->scene);
+    else if (l->on < 0) lv_label_set_text(c->state, "--");
+    else if (l->on && l->brightness >= 0) lv_label_set_text_fmt(c->state, "%s · %d %%", STR->light_on, l->brightness);
+    else lv_label_set_text(c->state, l->on ? STR->light_on : STR->light_off);
+    lv_obj_set_style_text_color(c->state, lv_color_hex(lit && !l->scene ? C_SUN : C_MUTED), 0);
+
+    bool dimmable = !l->scene && l->brightness >= 0;
+    set_visible(c->slider, dimmable);
+    // Leave the slider alone while a finger is dragging it.
+    if (dimmable && !lv_obj_has_state(c->slider, LV_STATE_PRESSED)) {
+        lv_slider_set_value(c->slider, l->brightness, LV_ANIM_OFF);
+    }
+}
+
+// Tapping a card switches the light (or runs the scene). The card changes at
+// once; the companion's next message confirms or corrects it.
+static void light_tap_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    ui_light_t *l = &s_lights[i];
+    if (l->scene) {
+        light_send(l, "run");
+        return;
+    }
+    l->on = l->on == 1 ? 0 : 1;
+    light_send(l, "toggle");
+    light_card_show(i);
+}
+
+// Letting go of the slider sets the brightness (and turns the light on).
+static void light_slider_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    ui_light_t *l = &s_lights[i];
+    char what[16];
+    l->brightness = (int)lv_slider_get_value(s_li_card[i].slider);
+    l->on = 1;
+    snprintf(what, sizeof(what), "bri:%d", l->brightness);
+    light_send(l, what);
+    light_card_show(i);
+}
+
+static void lights_refresh(void)
+{
+    set_visible(s_li_waiting, s_n_lights == 0);
+    for (int i = 0; i < UI_MAX_LIGHTS; i++) {
+        set_visible(s_li_card[i].card, i < s_n_lights);
+        if (i < s_n_lights) light_card_show(i);
+    }
+}
+
+static void lights_make(lv_obj_t *p)
+{
+    s_li_title = label(p, f_title, C_TEXT, EN.lights);
+    lv_obj_set_pos(s_li_title, PAD + 2, 16);
+    s_li_waiting = label(p, f_text, C_FAINT, EN.no_lights);
+    lv_obj_align(s_li_waiting, LV_ALIGN_CENTER, 0, 10);
+
+    // Up to six cards, three across.
+    s_li_grid = box(p);
+    lv_obj_set_size(s_li_grid, INNER_W, 402);
+    lv_obj_set_pos(s_li_grid, PAD, 62);
+    lv_obj_set_flex_flow(s_li_grid, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_gap(s_li_grid, 14, 0);
+    for (int i = 0; i < UI_MAX_LIGHTS; i++) {
+        light_card_t *c = &s_li_card[i];
+        c->card = card(s_li_grid);
+        lv_obj_set_size(c->card, (INNER_W - 28) / 3, 194);
+        lv_obj_set_style_bg_color(c->card, lv_color_hex(C_PRESS), LV_STATE_PRESSED);
+        lv_obj_add_flag(c->card, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(c->card, light_tap_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+
+        // A bulb: a ring of glow, the glass, and a small base.
+        c->halo = shape(c->card, 0, 0, 60, 60, C_CARD);
+        lv_obj_set_style_bg_opa(c->halo, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(c->halo, 4, 0);
+        c->bulb = shape(c->card, 10, 10, 40, 40, C_TRACK);
+        lv_obj_set_style_radius(shape(c->card, 22, 52, 16, 9, C_MUTED), 3, 0);
+
+        c->name = label(c->card, f_text, C_TEXT, "");
+        lv_obj_set_width(c->name, LV_PCT(100));
+        one_line(c->name, f_text);
+        lv_obj_set_pos(c->name, 0, 72);
+        c->state = label(c->card, f_small, C_MUTED, "");
+        lv_obj_set_pos(c->state, 0, 101);
+
+        c->slider = lv_slider_create(c->card);
+        lv_obj_set_size(c->slider, LV_PCT(88), 8);
+        lv_obj_align(c->slider, LV_ALIGN_BOTTOM_MID, 0, -8);
+        lv_slider_set_range(c->slider, 1, 100);
+        lv_obj_set_ext_click_area(c->slider, 16);  // easier to grab
+        lv_obj_remove_flag(c->slider, LV_OBJ_FLAG_GESTURE_BUBBLE);  // dragging it must not change tab
+        lv_obj_set_style_bg_color(c->slider, lv_color_hex(C_TRACK), LV_PART_MAIN);
+        lv_obj_set_style_bg_opa(c->slider, LV_OPA_COVER, LV_PART_MAIN);
+        lv_obj_set_style_bg_color(c->slider, lv_color_hex(C_SUN), LV_PART_INDICATOR);
+        lv_obj_set_style_bg_color(c->slider, lv_color_hex(C_TEXT), LV_PART_KNOB);
+        lv_obj_set_style_pad_all(c->slider, 7, LV_PART_KNOB);
+        lv_obj_set_style_shadow_width(c->slider, 0, LV_PART_KNOB);
+        lv_obj_add_event_cb(c->slider, light_slider_cb, LV_EVENT_RELEASED, (void *)(intptr_t)i);
+    }
+    lights_refresh();
+}
+
 // ---- text that depends on language or time -------------------------------------------
 static void rate_text(lv_obj_t *l, float kbps)
 {
@@ -1215,6 +1549,13 @@ static void refresh_static_text(void)
     lv_label_set_text(s_tr_buses_title, STR->buses);
     lv_label_set_text(s_tr_waiting, STR->waiting);
     transit_refresh();
+    lv_label_set_text(s_gh_total_text, STR->contributions);
+    lv_label_set_text(s_gh_streak_text, STR->streak);
+    for (int i = 0; i < 3; i++) lv_label_set_text(s_gh_count_name[i], STR->gh_counts[i]);
+    github_refresh();
+    lv_label_set_text(s_li_title, STR->lights);
+    lv_label_set_text(s_li_waiting, STR->no_lights);
+    lights_refresh();
     weather_refresh();
 }
 
@@ -1263,6 +1604,8 @@ static void tick_cb(lv_timer_t *t)
         lv_label_set_text(s_net_up, "--");
         ui_set_media(NULL);
         ui_set_transit(NULL);
+        ui_set_github(NULL);
+        ui_set_lights(NULL, 0);
     }
     if (online != s_was_online || !t) {
         // While waiting for the PC, the dot in the rail breathes.
@@ -1316,8 +1659,8 @@ static lv_obj_t *card_row(lv_obj_t *page, int y, int h)
 static void rail_make(lv_obj_t *scr)
 {
     static const char *const icons[UI_TAB_COUNT] = {
-        LV_SYMBOL_HOME, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO, LV_SYMBOL_KEYBOARD, LV_SYMBOL_LIST,
-        LV_SYMBOL_GPS, LV_SYMBOL_SETTINGS,
+        LV_SYMBOL_HOME, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO, LV_SYMBOL_KEYBOARD, LV_SYMBOL_POWER,
+        LV_SYMBOL_LIST, LV_SYMBOL_GPS, LV_SYMBOL_SHUFFLE, LV_SYMBOL_SETTINGS,
     };
     lv_obj_t *rail = box(scr);
     lv_obj_set_size(rail, RAIL_W, SCREEN_H);
@@ -1330,7 +1673,8 @@ static void rail_make(lv_obj_t *scr)
     // Highlight behind the selected tab. It is positioned by hand (and animated).
     s_tab_ind = lv_obj_create(rail);
     lv_obj_remove_flag(s_tab_ind, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(s_tab_ind, RAIL_W - 16, 54);
+    lv_obj_set_size(s_tab_ind, RAIL_W - 12, 44);
+    lv_obj_set_style_radius(s_tab_ind, 14, 0);
     lv_obj_set_pos(s_tab_ind, 8, 8);
     lv_obj_set_style_radius(s_tab_ind, 18, 0);
     lv_obj_set_style_border_width(s_tab_ind, 0, 0);
@@ -1340,18 +1684,18 @@ static void rail_make(lv_obj_t *scr)
     // pinned to the bottom.
     lv_obj_t *tabs = box(rail);
     lv_obj_set_size(tabs, RAIL_W, LV_SIZE_CONTENT);
-    lv_obj_set_pos(tabs, 0, 6);
+    lv_obj_set_pos(tabs, 0, 4);
     lv_obj_set_flex_flow(tabs, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(tabs, 2, 0);
+    lv_obj_set_style_pad_row(tabs, 1, 0);
 
     for (int i = 0; i < UI_TAB_COUNT; i++) {
         lv_obj_t *b = box(i == UI_TAB_SETTINGS ? rail : tabs);
-        lv_obj_set_size(b, RAIL_W, 58);
-        if (i == UI_TAB_SETTINGS) lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -3);
+        lv_obj_set_size(b, RAIL_W, 46);
+        if (i == UI_TAB_SETTINGS) lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -2);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_row(b, 1, 0);
+        lv_obj_set_style_pad_row(b, -3, 0);
         lv_obj_add_event_cb(b, tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_tab_icon[i] = lv_label_create(b);
         lv_obj_set_style_text_font(s_tab_icon[i], &lv_font_montserrat_24, 0);
@@ -1361,7 +1705,7 @@ static void rail_make(lv_obj_t *scr)
     }
 
     s_rail_dot = dot(rail, 10, C_WARN);
-    lv_obj_align(s_rail_dot, LV_ALIGN_BOTTOM_MID, 0, -72);
+    lv_obj_align(s_rail_dot, LV_ALIGN_BOTTOM_MID, 0, -54);
 }
 
 static void home_make(lv_obj_t *p)
@@ -1665,10 +2009,11 @@ static void settings_make(lv_obj_t *p)
 
     // Three cards of switches. The first holds two groups: Home, then Transit.
     enum { HEADING = -2, NONE = -1 };
-    static const int8_t cards[3][6] = {
-        {SET_HOME_WEATHER, SET_HOME_LOAD, SET_HOME_MEDIA, HEADING, SET_TRANSIT_METRO, SET_TRANSIT_BUSES},
-        {SET_TAB_SYSTEM, SET_TAB_MUSIC, SET_TAB_SHORTCUTS, SET_TAB_SHOPPING, SET_TAB_TRANSIT, NONE},
-        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, NONE, NONE, NONE},
+    static const int8_t cards[3][7] = {
+        {SET_HOME_WEATHER, SET_HOME_LOAD, SET_HOME_MEDIA, HEADING, SET_TRANSIT_METRO, SET_TRANSIT_BUSES, NONE},
+        {SET_TAB_SYSTEM, SET_TAB_MUSIC, SET_TAB_SHORTCUTS, SET_TAB_LIGHTS, SET_TAB_SHOPPING, SET_TAB_TRANSIT,
+         SET_TAB_GITHUB},
+        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, NONE, NONE, NONE, NONE},
     };
     lv_obj_t *row = card_row(p, 62, 340);
     for (int g = 0; g < 3; g++) {
@@ -1678,19 +2023,19 @@ static void settings_make(lv_obj_t *p)
         lv_obj_set_style_pad_hor(c, 14, 0);
         s_set_group[g] = caption(c, EN.groups[g]);
         int y = 30;
-        for (int k = 0; k < 6; k++) {
+        for (int k = 0; k < 7; k++) {
             int i = cards[g][k];
             if (i == NONE) continue;
             if (i == HEADING) {
                 s_set_group[3] = caption(c, EN.groups[3]);
                 lv_obj_set_pos(s_set_group[3], 0, y + 6);
-                y += 34;
+                y += 32;
                 continue;
             }
             lv_obj_t *line = box(c);
-            lv_obj_set_size(line, LV_PCT(100), 46);
+            lv_obj_set_size(line, LV_PCT(100), 40);
             lv_obj_set_pos(line, 0, y);
-            y += 48;
+            y += 40;
             lv_obj_add_flag(line, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(line, setting_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
             s_set_name[i] = label(line, f_small, C_TEXT, EN.names[i]);
@@ -1698,7 +2043,7 @@ static void settings_make(lv_obj_t *p)
 
             // The switch only shows the state; the whole row takes the tap.
             lv_obj_t *sw = lv_switch_create(line);
-            lv_obj_set_size(sw, 50, 28);
+            lv_obj_set_size(sw, 46, 26);
             lv_obj_align(sw, LV_ALIGN_RIGHT_MID, 0, 0);
             lv_obj_remove_flag(sw, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_set_style_bg_color(sw, lv_color_hex(C_TRACK), LV_PART_MAIN);
@@ -1739,6 +2084,8 @@ void ui_init(void)
     shortcuts_make(s_pages[UI_TAB_SHORTCUTS]);
     shopping_make(s_pages[UI_TAB_SHOPPING]);
     transit_make(s_pages[UI_TAB_TRANSIT]);
+    lights_make(s_pages[UI_TAB_LIGHTS]);
+    github_make(s_pages[UI_TAB_GITHUB]);
     settings_make(s_pages[UI_TAB_SETTINGS]);
     rail_make(scr);  // last, so it stays on top of a page sliding in
 
@@ -1880,6 +2227,22 @@ void ui_set_lang_fr(bool fr)
     s_fr = fr;
     refresh_static_text();
     tick_cb(NULL);
+}
+
+void ui_set_github(const ui_github_t *g)
+{
+    if (g) s_github = *g;
+    else memset(&s_github, 0, sizeof(s_github));
+    github_refresh();
+}
+
+void ui_set_lights(const ui_light_t *lights, int n)
+{
+    if (n > UI_MAX_LIGHTS) n = UI_MAX_LIGHTS;
+    if (!lights) n = 0;
+    s_n_lights = n;
+    for (int i = 0; i < n; i++) s_lights[i] = lights[i];
+    lights_refresh();
 }
 
 void ui_set_transit(const ui_transit_t *t)

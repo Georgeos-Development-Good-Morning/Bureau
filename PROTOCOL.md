@@ -75,6 +75,8 @@ Known capabilities:
 | `shortcuts`   | Can run shortcut actions |
 | `claude`      | Claude Code usage + "needs input" alerts |
 | `transit`     | Metro line status and next departures |
+| `github`      | Contribution chart, open work, CI status |
+| `lights`      | Smart lights the board can switch |
 
 ### `stats`
 
@@ -141,6 +143,44 @@ hides its half of the tab.
 - `departures`: at most 6. `minutes` holds up to 3 whole minutes from now,
   soonest first; an empty list means nothing is coming.
 
+### `github`
+
+```json
+{
+  "v": 1, "type": "github",
+  "data": {
+    "user": "octocat", "total": 1284, "streak": 12,
+    "weeks": ["0123400", "1102310", "21"],
+    "counts": { "prs": 3, "reviews": 1, "issues": 5 },
+    "ci": [{ "repo": "bureau", "status": "success" }]
+  }
+}
+```
+
+Sent about every five minutes. Every field is optional.
+
+- `weeks`: up to 20, oldest first. Each is a string with one digit per day,
+  `0` (nothing) to `4` (most). The last one is the current week and is shorter.
+- `counts`: open pull requests by the user, reviews requested from them, issues assigned to them.
+- `ci`: up to 4. `status` is `success`, `failure`, `running` or `unknown`.
+
+### `lights`
+
+```json
+{
+  "v": 1, "type": "lights",
+  "data": { "lights": [
+    { "id": "desk", "name": "Desk lamp", "kind": "light", "on": true, "brightness": 80 },
+    { "id": "bedroom", "name": "Bedroom", "kind": "light", "on": null },
+    { "id": "movie", "name": "Movie time", "kind": "scene" }
+  ] }
+}
+```
+
+Sent when anything changes. Up to 6. `on` is `null` when the state isn't known.
+`brightness` (1–100) is present only for lights that can be dimmed. A `scene`
+is a button with no state.
+
 ### `alert`
 
 ```json
@@ -193,6 +233,7 @@ After sending `error` the board closes the connection. Codes: `bad_token`,
 | `shortcut` | any shortcut id from `config` | Run that shortcut |
 | `media`    | `play_pause`, `next`, `prev` | Media control |
 | `alert`    | `<alert id>:<action id>` | User tapped an alert button |
+| `light`    | `desk:toggle`, `desk:bri:60`, `movie:run` | Switch a light, set its brightness (1–100), run a scene |
 
 ## Shopping list (HTTP)
 

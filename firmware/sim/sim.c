@@ -4,7 +4,7 @@
 // "busy" = high load, "bare" = stats only, "offline" = no PC connected,
 // "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...),
 // "watch" = stay on the given tab and write 8 seconds of frames.
-// tab: home (default), system, music, shortcuts, shopping, transit, settings.
+// tab: home (default), system, music, shortcuts, lights, shopping, transit, github, settings.
 // BUREAU_SHOP=0 starts with an empty shopping list.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
@@ -61,7 +61,7 @@ int main(int argc,char**argv){
   ui_init();
   bool fr = argc>2 && strcmp(argv[2],"fr")==0;
   const char*st = argc>3 ? argv[3] : "";
-  uint32_t caps=CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_STATS_NET|CAP_STATS_DISK|CAP_TRANSIT|CAP_MEDIA|CAP_SHORTCUTS;
+  uint32_t caps=CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_STATS_NET|CAP_STATS_DISK|CAP_TRANSIT|CAP_GITHUB|CAP_LIGHTS|CAP_MEDIA|CAP_SHORTCUTS;
   if(!strcmp(st,"mac")) caps&=~CAP_STATS_GPU;
   if(!strcmp(st,"bare")) caps=CAP_STATS_CPU|CAP_STATS_RAM;
   if(!strcmp(st,"offline")){ online=false; caps=CAP_STATS_CPU|CAP_STATS_RAM; }
@@ -81,6 +81,12 @@ int main(int argc,char**argv){
   static ui_transit_t tr={.n_lines=4,.lines={{"1",UI_LINE_NORMAL},{"2",UI_LINE_ALERT,"Service disruption between Berri-UQAM and Côte-Vertu. Service is expected to resume around 8:45."},{"4",UI_LINE_NORMAL},{"5",UI_LINE_NORMAL}},
     .n_deps=4,.deps={{"24","Sherbrooke O",{3,12,25},3},{"105","Sherbrooke O",{0,14},2},{"80","Du Parc N",{7},1},{"165","Côte-des-Neiges",{0},0}}};
   if(online) ui_set_transit(&tr);
+  static ui_github_t gh={.user="octocat",.total=1284,.streak=12,.n_weeks=20,.prs=3,.reviews=1,.issues=5,
+    .n_ci=3,.ci={{"bureau",UI_CI_SUCCESS},{"website",UI_CI_RUNNING},{"dotfiles",UI_CI_FAILURE}}};
+  for(int w=0;w<20;w++){ gh.days[w]=w==19?2:7; for(int d=0;d<7;d++){ int v=(w*7+d)*2654435761u>>28; gh.level[w][d]=(d==0||d==6)?(v>12):(v<3?0:v<7?1:v<10?2:v<13?3:4); } }
+  static const ui_light_t li[]={{"desk","Desk lamp",false,1,80},{"strip","TV strip",false,0,45},{"bed","Bedroom",false,1,-1},
+    {"hall","Hallway",false,-1,-1},{"movie","Movie time",true,-1,-1}};
+  if(online){ ui_set_github(&gh); ui_set_lights(li,5); }
   if(online){
     // A minute of history, so the chart has something to show.
     for(int i=0;i<60;i++){ ui_stats_t h=s; h.cpu_load=fmaxf(2,s.cpu_load+18*sinf(i/5.0f)+7*sinf(i*1.7f));
@@ -88,7 +94,7 @@ int main(int argc,char**argv){
     ui_set_stats(&s);
     ui_set_media(strcmp(st,"idle") ? &m : NULL);
   }
-  static const char*const tabs[]={"home","system","music","shortcuts","shopping","transit","settings"};
+  static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","github","settings"};
   for(int i=0;i<UI_TAB_COUNT;i++) if(argc>4 && !strcmp(argv[4],tabs[i])) ui_show_tab(i);
   run(200);
   if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); }

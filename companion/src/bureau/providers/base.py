@@ -64,6 +64,13 @@ class ShortcutRunner(Provider):
     @abstractmethod
     def run(self, shortcut: Shortcut) -> None: ...
 
+    # True where `run_apple_shortcut` works (macOS). Used for Apple Home lights.
+    has_apple_shortcuts = False
+
+    def run_apple_shortcut(self, name: str) -> None:
+        """Run a shortcut from Apple's Shortcuts app by name."""
+        raise NotImplementedError
+
 
 class NullMedia(MediaProvider):
     """Used when an OS has no media support yet."""

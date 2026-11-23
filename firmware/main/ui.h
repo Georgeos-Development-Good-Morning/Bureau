@@ -15,11 +15,13 @@ enum {
     CAP_SHORTCUTS  = 1 << 6,
     CAP_CLAUDE     = 1 << 7,
     CAP_TRANSIT    = 1 << 8,
+    CAP_GITHUB     = 1 << 9,
+    CAP_LIGHTS     = 1 << 10,
 };
 
 // The tabs in the rail, top to bottom. Settings is pinned to the bottom.
-enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_SHOPPING, UI_TAB_TRANSIT,
-       UI_TAB_SETTINGS, UI_TAB_COUNT };
+enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_LIGHTS, UI_TAB_SHOPPING,
+       UI_TAB_TRANSIT, UI_TAB_GITHUB, UI_TAB_SETTINGS, UI_TAB_COUNT };
 
 typedef struct {
     float cpu_load;        // 0-100, <0 = unknown
@@ -71,6 +73,36 @@ typedef struct {
     int n_deps;
 } ui_transit_t;
 
+// GitHub: contribution chart, open work, CI. See `github` in PROTOCOL.md.
+#define UI_GH_WEEKS 20
+#define UI_GH_REPOS 4
+enum { UI_CI_UNKNOWN, UI_CI_SUCCESS, UI_CI_FAILURE, UI_CI_RUNNING };
+
+typedef struct {
+    char user[40];
+    int total, streak;
+    uint8_t level[UI_GH_WEEKS][7];  // 0-4: how dark each day's square is
+    uint8_t days[UI_GH_WEEKS];      // days filled in each week (the current week is short)
+    int n_weeks;
+    int prs, reviews, issues;       // -1 = unknown
+    struct {
+        char repo[32];
+        int status;                 // UI_CI_*
+    } ci[UI_GH_REPOS];
+    int n_ci;
+} ui_github_t;
+
+// Lights. See `lights` in PROTOCOL.md.
+#define UI_MAX_LIGHTS 6
+
+typedef struct {
+    char id[24];
+    char name[32];
+    bool scene;      // a button that runs something; no on/off state
+    int on;          // 1, 0, or -1 when unknown
+    int brightness;  // 1-100, or -1 when the light can't be dimmed from here
+} ui_light_t;
+
 #define UI_MAX_SHORTCUTS 6
 #define UI_ID_LEN 24
 #define UI_LABEL_LEN 24
@@ -86,6 +118,9 @@ void ui_set_capabilities(uint32_t caps);
 void ui_set_stats(const ui_stats_t *s);
 void ui_set_media(const ui_media_t *m);
 void ui_set_shortcuts(const ui_shortcut_t *items, int n);
+// NULL empties the GitHub tab.
+void ui_set_github(const ui_github_t *g);
+void ui_set_lights(const ui_light_t *lights, int n);
 // NULL empties the Transit tab (for example when the computer goes away).
 void ui_set_transit(const ui_transit_t *t);
 // NULL (or valid = false) hides the weather.

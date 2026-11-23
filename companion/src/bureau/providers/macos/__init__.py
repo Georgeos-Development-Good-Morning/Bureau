@@ -59,6 +59,12 @@ class MacShortcuts(BaseShortcutRunner):
         # Sleeps the display; locks if "require password after sleep" is set to immediately.
         subprocess.Popen(["pmset", "displaysleepnow"])
 
+    has_apple_shortcuts = True
+
+    def run_apple_shortcut(self, name: str) -> None:
+        # The `shortcuts` command ships with macOS 12 and later.
+        subprocess.Popen(["shortcuts", "run", name])
+
 
 class MacMedia(MediaProvider):
     def __init__(self) -> None:

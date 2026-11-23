@@ -6,12 +6,12 @@ over Wi-Fi, and works with **Windows and macOS**. The UI is in English or French
 
 ![A tour of the four tabs](docs/tour.gif)
 
-Four tabs down the left side: **Home** (clock, weather, PC load, what's playing),
-**System** (gauges, a one-minute history chart, network and disk), **Music**
-(big controls), **Shortcuts** (six large buttons), **Shopping** (a list you
-tick off) and **Transit** (Montréal metro status and next buses), plus
-**Settings** at the bottom. Tap a tab or swipe up and down to move between them. A tab disappears
-when the computer can't feed it.
+Tabs down the left side: **Home** (clock, weather, PC load, what's playing),
+**System** (gauges, history chart, network and disk), **Music**, **Shortcuts**,
+**Lights** (Govee and Apple Home), **Shopping** (a list you tick off),
+**Transit** (Montréal metro and buses) and **GitHub**, plus **Settings** at the
+bottom. Tap a tab or swipe up and down to move between them. A tab only appears
+when there is something to put in it.
 
 | Home | System |
 |---|---|
@@ -67,13 +67,82 @@ fetching (the bus feed covers the whole network and is too big for the board),
 so this tab needs the computer on. Buses refresh every minute and metro status
 every five.
 
+### Lights (Govee and Apple Home)
+
+![Lights tab](docs/preview-lights.png)
+
+Tap a card to switch a light; drag the slider to dim it. Up to six lights.
+
+**Govee** lights are controlled directly over your Wi-Fi, with no account or
+key. In the Govee Home app, open the light's settings and turn on **LAN
+Control** (not every model has it), then:
+
+```bash
+uv run bureau govee-scan     # lists each light's address
+```
+
+```toml
+[[lights]]
+id = "desk"
+name = "Desk lamp"
+kind = "govee"
+ip = "192.168.1.50"
+```
+
+The light reports its own state, so the card stays right when you use the
+Govee app too. Give the light a fixed address in your router, or the entry
+breaks when the address changes.
+
+**Apple Home** has no way in for outside programs, so Bureau goes through the
+Shortcuts app, and only on a Mac. Make shortcuts that control your lights, then
+name them. Two shortcuts make a switch; one makes a scene button:
+
+```toml
+[[lights]]
+id = "bedroom"
+name = "Bedroom"
+kind = "apple"
+on = "Bedroom on"
+off = "Bedroom off"
+
+[[lights]]
+id = "movie"
+name = "Movie time"
+kind = "apple"
+shortcut = "Movie time"
+```
+
+Bureau can't ask Apple Home whether a light is on, so an Apple switch shows
+what Bureau last sent, not what the light is doing. Lights need the companion
+running.
+
+### GitHub
+
+![GitHub tab](docs/preview-github.png)
+
+Your contribution chart for the last 20 weeks, the year's total and your
+current streak; how many pull requests you have open, how many reviews are
+waiting on you and how many issues are assigned to you; and the latest CI run
+of up to four repositories.
+
+1. Create a [personal access token](https://github.com/settings/tokens). Read-only
+   access is enough; private repositories need it granted.
+2. `uv run bureau set-github-token`
+3. Add to `config.toml`:
+
+```toml
+[github]
+repos = ["you/project"]   # optional: repositories whose CI status is shown
+```
+
+It refreshes every five minutes.
+
 ### Make it yours
 
 ![Settings](docs/preview-settings.png)
 
 The Settings tab has a switch for each part of the screen: the weather, PC load
-and now-playing strip on Home; metro and buses on Transit; the System, Music,
-Shortcuts, Shopping and Transit tabs; and
+and now-playing strip on Home; metro and buses on Transit; each tab; and
 animations, 24-hour clock and Fahrenheit. Changes apply at once and are saved
 on the board, so they survive a restart. Language and shortcuts are still set
 in the companion's `config.toml`.
@@ -128,6 +197,9 @@ board hides the matching widget, so a Mac with no GPU stats simply has no GPU ti
 | Now playing + controls | ✅ any app (system media API) | ✅ Spotify & Apple Music |
 | Shortcuts: URL / app / keys / command / lock | ✅ | ✅ |
 | Montréal transit (STM) | ✅ | ✅ |
+| GitHub | ✅ | ✅ |
+| Govee lights | ✅ | ✅ |
+| Apple Home lights | — | ✅ via Shortcuts |
 | Token in OS keychain | ✅ Credential Manager | ✅ Keychain |
 
 ## Quick start
@@ -183,7 +255,7 @@ layouts before flashing.
 - States: `all` (default), `mac` (no GPU), `idle` (nothing playing), `busy`
   (high load), `bare` (stats only), `offline` (first boot, no PC yet), `tour`,
   `watch` (8 seconds of frames on one tab).
-- Tabs: `home` (default), `system`, `music`, `shortcuts`, `shopping`, `transit`, `settings`.
+- Tabs: `home` (default), `system`, `music`, `shortcuts`, `lights`, `shopping`, `transit`, `github`, `settings`.
 - `BUREAU_TAP="x,y"` taps a point before the image is written, to test touch
   handling; `BUREAU_OFF="0,3"` starts with those settings flipped.
 
@@ -210,7 +282,8 @@ choppy on your board, turn them off on the Settings tab.
 - [x] Settings tab: choose what is shown, saved on the board
 - [x] Shopping list: tick off on the board, add items from a phone
 - [ ] **Claude Code**: usage limits + "needs your input" alert (via Claude Code hooks)
-- [ ] **GitHub**: contribution chart, open issues on project boards, CI status
+- [x] **GitHub**: contribution chart, open pull requests and issues, CI status
+- [x] **Lights**: Govee (local network) and Apple Home (through Shortcuts, Mac only)
 - [x] **STM**: metro line status and next bus departures (GTFS-realtime)
 - [x] Weather from Open-Meteo, fetched by the board so it works with the PC off
 - [ ] Countdowns (deadlines, events) from an ICS calendar feed

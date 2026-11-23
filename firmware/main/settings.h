@@ -21,6 +21,8 @@ enum {
     SET_TAB_TRANSIT,
     SET_TRANSIT_METRO,  // metro lines on the Transit tab
     SET_TRANSIT_BUSES,  // next buses on the Transit tab
+    SET_TAB_LIGHTS,
+    SET_TAB_GITHUB,
     SET_COUNT
 };
 

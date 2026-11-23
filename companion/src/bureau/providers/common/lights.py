@@ -1,0 +1,238 @@
+"""Smart lights for the board's Lights tab.
+
+Two kinds, both set up in config.toml:
+
+- govee: Govee lights, controlled directly over the local network (Govee's
+  "LAN Control", which has to be switched on for each light in the Govee Home
+  app). No account or key. The light also reports whether it is on.
+- apple: anything in Apple Home, by running a shortcut from the Shortcuts app.
+  Apple gives outside programs no direct way into Home, so this works on a Mac
+  only, and the companion can't ask whether a light is on: a switch (an `on`
+  and an `off` shortcut) shows what was last sent; a scene (one `shortcut`) is
+  just a button.
+
+Govee LAN protocol: JSON over UDP. Commands go to the light on port 4003; the
+light answers a status request on port 4002. `bureau govee-scan` finds lights
+by asking the multicast group 239.255.255.250:4001.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import socket
+import threading
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+
+log = logging.getLogger(__name__)
+
+GOVEE_SCAN = ("239.255.255.250", 4001)
+GOVEE_LISTEN_PORT = 4002
+GOVEE_CONTROL_PORT = 4003
+MAX_LIGHTS = 6           # cards on the board
+POLL_S = 5.0             # how often lights are asked for their state
+STALE_S = 20.0           # no answer for this long: state unknown
+
+
+@dataclass
+class LightConfig:
+    id: str
+    name: str
+    kind: str             # "govee" | "apple"
+    ip: str = ""          # govee
+    shortcut: str = ""    # apple: a scene
+    on: str = ""          # apple: a switch...
+    off: str = ""         # ...made of two shortcuts
+
+    @property
+    def is_scene(self) -> bool:
+        return self.kind == "apple" and bool(self.shortcut)
+
+
+def govee_message(cmd: str, data: dict[str, Any]) -> bytes:
+    return json.dumps({"msg": {"cmd": cmd, "data": data}}, separators=(",", ":")).encode()
+
+
+def parse_govee_status(raw: bytes) -> dict[str, Any] | None:
+    """A light's status reply -> {"on": bool, "brightness": int}, or None if it isn't one."""
+    try:
+        msg = json.loads(raw)["msg"]
+        if msg["cmd"] != "devStatus":
+            return None
+        data = msg["data"]
+        return {"on": bool(data["onOff"]), "brightness": max(0, min(100, int(data["brightness"])))}
+    except (ValueError, KeyError, TypeError):
+        return None
+
+
+def govee_scan(timeout: float = 3.0) -> list[dict[str, str]]:
+    """Ask every Govee light on the network to identify itself."""
+    found: dict[str, dict[str, str]] = {}
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as listener, \
+            socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sender:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(("", GOVEE_LISTEN_PORT))
+        listener.settimeout(0.5)
+        sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+        sender.sendto(govee_message("scan", {"account_topic": "reserve"}), GOVEE_SCAN)
+        end = time.monotonic() + timeout
+        while time.monotonic() < end:
+            try:
+                raw, addr = listener.recvfrom(4096)
+                data = json.loads(raw)["msg"]["data"]
+                found[addr[0]] = {"ip": str(data.get("ip", addr[0])), "model": str(data.get("sku", "?")),
+                                  "device": str(data.get("device", "?"))}
+            except socket.timeout:
+                continue
+            except (ValueError, KeyError, TypeError):
+                continue
+    return list(found.values())
+
+
+class Lights:
+    """Holds the lights from the config, their last known state, and acts on taps."""
+
+    def __init__(self, configs: list[LightConfig], run_apple_shortcut: Callable[[str], None] | None = None,
+                 control_port: int = GOVEE_CONTROL_PORT, listen_port: int = GOVEE_LISTEN_PORT) -> None:
+        self.run_apple_shortcut = run_apple_shortcut
+        self.control_port = control_port
+        self.listen_port = listen_port
+        self.lights: list[LightConfig] = []
+        for c in configs:
+            if c.kind == "govee" and c.ip:
+                self.lights.append(c)
+            elif c.kind == "apple" and (c.shortcut or (c.on and c.off)):
+                if run_apple_shortcut:
+                    self.lights.append(c)
+                else:
+                    log.warning("light %r: Apple Home shortcuts only work on a Mac", c.id)
+            else:
+                log.warning("light %r is missing settings (govee needs ip; apple needs shortcut, or on + off)", c.id)
+        self.lights = self.lights[:MAX_LIGHTS]
+        self._state: dict[str, dict[str, Any]] = {}   # id -> {"on", "brightness", "at"}
+        self._lock = threading.Lock()
+        self._sock: socket.socket | None = None
+        self._stop = threading.Event()
+
+    @property
+    def capabilities(self) -> set[str]:
+        return {"lights"} if self.lights else set()
+
+    # ---- network ----------------------------------------------------------
+    def start(self) -> None:
+        """Open the socket and start listening for, and asking for, light status."""
+        if self._sock or not any(c.kind == "govee" for c in self.lights):
+            return
+        sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        try:
+            sock.bind(("", self.listen_port))
+        except OSError as e:
+            log.warning("can't listen for Govee status on port %d (%s); lights will show no state",
+                        self.listen_port, e)
+        sock.settimeout(0.5)
+        self._sock = sock
+        threading.Thread(target=self._listen, daemon=True).start()
+        threading.Thread(target=self._poll, daemon=True).start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        if self._sock:
+            self._sock.close()
+            self._sock = None
+
+    def _send(self, light: LightConfig, cmd: str, data: dict[str, Any]) -> None:
+        sock = self._sock
+        try:
+            if sock:
+                sock.sendto(govee_message(cmd, data), (light.ip, self.control_port))
+            else:  # not started (e.g. a one-off command): a throwaway socket will do
+                with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                    s.sendto(govee_message(cmd, data), (light.ip, self.control_port))
+        except OSError as e:
+            log.warning("couldn't reach light %r at %s: %s", light.id, light.ip, e)
+
+    def _listen(self) -> None:
+        while not self._stop.is_set():
+            sock = self._sock
+            if not sock:
+                return
+            try:
+                raw, addr = sock.recvfrom(4096)
+            except socket.timeout:
+                continue
+            except OSError:
+                return
+            status = parse_govee_status(raw)
+            if not status:
+                continue
+            with self._lock:
+                for c in self.lights:
+                    if c.kind == "govee" and c.ip == addr[0]:
+                        self._state[c.id] = {**status, "at": time.monotonic()}
+
+    def _poll(self) -> None:
+        while not self._stop.is_set():
+            for c in self.lights:
+                if c.kind == "govee":
+                    self._send(c, "devStatus", {})
+            self._stop.wait(POLL_S)
+
+    # ---- what the board sees ------------------------------------------------
+    def payload(self) -> dict[str, Any]:
+        out = []
+        now = time.monotonic()
+        with self._lock:
+            for c in self.lights:
+                if c.is_scene:
+                    out.append({"id": c.id, "name": c.name, "kind": "scene"})
+                    continue
+                st = self._state.get(c.id)
+                item: dict[str, Any] = {"id": c.id, "name": c.name, "kind": "light", "on": None}
+                if st and (c.kind == "apple" or now - st["at"] < STALE_S):
+                    item["on"] = st["on"]
+                    if c.kind == "govee":
+                        item["brightness"] = st["brightness"]
+                out.append(item)
+        return {"lights": out}
+
+    # ---- taps from the board --------------------------------------------------
+    def handle(self, action: str) -> None:
+        """action is "<id>:toggle", "<id>:bri:<0-100>" or "<id>:run"."""
+        light_id, _, rest = action.partition(":")
+        light = next((c for c in self.lights if c.id == light_id), None)
+        if not light:
+            log.warning("board asked for unknown light %r", light_id)
+            return
+        verb, _, arg = rest.partition(":")
+        with self._lock:
+            st = dict(self._state.get(light.id) or {"on": False, "brightness": 100})
+
+        if verb == "run" and light.is_scene:
+            self._apple(light.shortcut)
+            return
+        if verb == "toggle" and not light.is_scene:
+            st["on"] = not st["on"]
+            if light.kind == "govee":
+                self._send(light, "turn", {"value": 1 if st["on"] else 0})
+            else:
+                self._apple(light.on if st["on"] else light.off)
+        elif verb == "bri" and light.kind == "govee" and arg.isdigit():
+            st["brightness"] = max(1, min(100, int(arg)))
+            st["on"] = True
+            self._send(light, "brightness", {"value": st["brightness"]})
+        else:
+            log.warning("light %r can't do %r", light.id, rest)
+            return
+        # Show the new state at once; the light's own report confirms it within seconds.
+        with self._lock:
+            self._state[light.id] = {**st, "at": time.monotonic()}
+
+    def _apple(self, shortcut: str) -> None:
+        try:
+            if self.run_apple_shortcut:
+                self.run_apple_shortcut(shortcut)
+        except Exception as e:
+            log.warning("shortcut %r failed: %s", shortcut, e)

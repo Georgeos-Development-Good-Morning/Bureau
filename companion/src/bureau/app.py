@@ -13,6 +13,8 @@ from . import __version__, protocol
 from .config import Config
 from .protocol import Message
 from .providers import Providers
+from .providers.common.github import Github
+from .providers.common.lights import Lights
 from .providers.common.transit_stm import StmTransit
 
 log = logging.getLogger(__name__)
@@ -20,6 +22,8 @@ log = logging.getLogger(__name__)
 STATS_PERIOD_S = 1.0
 MEDIA_PERIOD_S = 1.0
 TRANSIT_PERIOD_S = 60.0
+GITHUB_PERIOD_S = 300.0
+LIGHTS_PERIOD_S = 1.0
 HELLO_TIMEOUT_S = 5.0
 
 
@@ -33,10 +37,16 @@ class Companion:
         self.p = providers
         self._last_media: dict[str, Any] | None = None
         self.transit = StmTransit(config.transit)
+        self.github = Github(config.github)
+        runner = providers.shortcuts
+        self.lights = Lights(config.lights,
+                             runner.run_apple_shortcut if runner.has_apple_shortcuts else None)
+        self._last_lights: dict[str, Any] | None = None
 
     @property
     def capabilities(self) -> set[str]:
-        return self.p.capabilities | self.transit.capabilities
+        return (self.p.capabilities | self.transit.capabilities | self.github.capabilities
+                | self.lights.capabilities)
 
     # ---- payloads ---------------------------------------------------------
     def stats_payload(self) -> dict[str, Any]:
@@ -69,6 +79,9 @@ class Companion:
                 return
             # Shortcuts can block briefly (launching apps), keep the loop free.
             await asyncio.to_thread(self.p.shortcuts.run, s)
+        elif kind == "light":
+            await asyncio.to_thread(self.lights.handle, aid)
+            self._last_lights = None  # send the new state straight away
         elif kind == "alert":
             log.info("alert action %s", aid)
         else:
@@ -108,6 +121,25 @@ class Companion:
                 await ws.send(Message("transit", payload).encode())
                 await asyncio.sleep(TRANSIT_PERIOD_S)
 
+        async def github_loop():
+            while True:
+                payload = await asyncio.to_thread(self.github.read)
+                await ws.send(Message("github", payload).encode())
+                await asyncio.sleep(GITHUB_PERIOD_S)
+
+        async def lights_loop():
+            self.lights.start()
+            while True:
+                payload = self.lights.payload()
+                if payload != self._last_lights:
+                    await ws.send(Message("lights", payload).encode())
+                    self._last_lights = payload
+                # Short naps, so a tap's result goes out without waiting a full second.
+                for _ in range(int(LIGHTS_PERIOD_S / 0.1)):
+                    if self._last_lights is None:
+                        break
+                    await asyncio.sleep(0.1)
+
         async def recv_loop():
             async for raw in ws:
                 try:
@@ -120,6 +152,11 @@ class Companion:
             tasks.append(media_loop())
         if "transit" in self.capabilities:
             tasks.append(transit_loop())
+        if "github" in self.capabilities:
+            tasks.append(github_loop())
+        if "lights" in self.capabilities:
+            self._last_lights = None
+            tasks.append(lights_loop())
         async with asyncio.TaskGroup() as tg:
             for t in tasks:
                 tg.create_task(t)

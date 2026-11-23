@@ -15,6 +15,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .providers.base import Shortcut
+from .providers.common.github import GithubConfig
+from .providers.common.lights import LightConfig
 from .providers.common.transit_stm import Stop, TransitConfig
 
 log = logging.getLogger(__name__)
@@ -22,6 +24,7 @@ log = logging.getLogger(__name__)
 KEYRING_SERVICE = "bureau"
 KEYRING_USER = "board-token"
 KEYRING_STM_USER = "stm-api-key"
+KEYRING_GITHUB_USER = "github-token"
 
 EXAMPLE = """\
 # Bureau companion config
@@ -75,6 +78,39 @@ icon = "lock"
 # stop = "52552"            # the 5-digit code on the bus stop sign
 # route = "24"              # leave out to list every bus at that stop
 # label = "Sherbrooke O"
+
+# GitHub tab: your contribution chart, open pull requests and issues, CI status.
+#   1. create a personal access token at https://github.com/settings/tokens (read-only is enough)
+#   2. run: bureau set-github-token
+#   3. remove the "# " in front of the lines below
+#
+# [github]
+# repos = ["you/project"]   # up to 4 repositories whose latest CI run is shown
+
+# Lights tab, up to 6 lights.
+#
+# Govee: turn on "LAN Control" for the light in the Govee Home app, then run
+# `bureau govee-scan` to find its address.
+# [[lights]]
+# id = "desk"
+# name = "Desk lamp"
+# kind = "govee"
+# ip = "192.168.1.50"
+#
+# Apple Home (Mac only): make shortcuts in the Shortcuts app that control your
+# lights, and name them here. Two shortcuts make a switch; one makes a scene button.
+# [[lights]]
+# id = "bedroom"
+# name = "Bedroom"
+# kind = "apple"
+# on = "Bedroom on"
+# off = "Bedroom off"
+#
+# [[lights]]
+# id = "movie"
+# name = "Movie time"
+# kind = "apple"
+# shortcut = "Movie time"
 """
 
 
@@ -96,6 +132,8 @@ class Config:
     token: str = ""
     shortcuts: list[Shortcut] = field(default_factory=list)
     transit: TransitConfig = field(default_factory=TransitConfig)
+    github: GithubConfig = field(default_factory=GithubConfig)
+    lights: list[LightConfig] = field(default_factory=list)
 
     @property
     def url(self) -> str:
@@ -141,6 +179,24 @@ def set_stm_key(key: str) -> None:
     keyring.set_password(KEYRING_SERVICE, KEYRING_STM_USER, key)
 
 
+def get_github_token() -> str:
+    if env := os.environ.get("BUREAU_GITHUB_TOKEN"):
+        return env
+    try:
+        import keyring
+
+        return keyring.get_password(KEYRING_SERVICE, KEYRING_GITHUB_USER) or ""
+    except Exception as e:
+        log.warning("couldn't read the keychain (%s); set BUREAU_GITHUB_TOKEN instead", e)
+        return ""
+
+
+def set_github_token(token: str) -> None:
+    import keyring
+
+    keyring.set_password(KEYRING_SERVICE, KEYRING_GITHUB_USER, token)
+
+
 def load(path: Path | None = None) -> Config:
     path = path or config_dir() / "config.toml"
     raw: dict = {}
@@ -173,6 +229,18 @@ def load(path: Path | None = None) -> Config:
         )
         if not transit.api_key:
             log.warning("[transit] is set but there is no STM key; run `bureau set-stm-key`")
+    github = GithubConfig()
+    if "github" in raw:  # only look for the token when the section is there
+        github = GithubConfig(token=get_github_token(),
+                              repos=[str(r) for r in raw["github"].get("repos", [])])
+        if not github.token:
+            log.warning("[github] is set but there is no token; run `bureau set-github-token`")
+    lights = [
+        LightConfig(id=str(x["id"]), name=str(x.get("name", x["id"])), kind=str(x.get("kind", "")),
+                    ip=str(x.get("ip", "")), shortcut=str(x.get("shortcut", "")),
+                    on=str(x.get("on", "")), off=str(x.get("off", "")))
+        for x in raw.get("lights", [])
+    ]
     return Config(
         host=board.get("host", "bureau.local"),
         port=int(board.get("port", 80)),
@@ -180,6 +248,8 @@ def load(path: Path | None = None) -> Config:
         token=get_token(),
         shortcuts=shortcuts,
         transit=transit,
+        github=github,
+        lights=lights,
     )
 
 
