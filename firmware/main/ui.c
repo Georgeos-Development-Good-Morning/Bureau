@@ -1,5 +1,5 @@
-// The whole UI: a tab rail on the left and five pages (Home, System, Music,
-// Shortcuts, Settings). 800x480, dark theme, English or French.
+// The whole UI: a tab rail on the left and six pages (Home, System, Music,
+// Shortcuts, Shopping, Settings). 800x480, dark theme, English or French.
 //
 // Kept cheap to draw on the ESP32-S3: flat fills only (no shadows, gradients,
 // opacity layers or scaled/rotated objects). Animations move or resize small
@@ -15,6 +15,7 @@
 #include "lvgl.h"
 #include "sdkconfig.h"
 #include "settings.h"
+#include "shopping.h"
 
 extern const uint8_t inter_med_start[] asm("_binary_Inter_Medium_ttf_start");
 extern const uint8_t inter_med_end[] asm("_binary_Inter_Medium_ttf_end");
@@ -81,20 +82,22 @@ typedef struct {
     const char *system, *shortcuts, *now_playing, *history, *network, *disk, *gb;
     const char *weather[8];  // indexed by WX_*
     const char *settings, *groups[3], *names[SET_COUNT], *settings_note;
+    const char *shop_title, *shop_left, *shop_clear, *shop_empty, *shop_hint;
     const char *days[7], *months[12];
 } strings_t;
 
 static const strings_t EN = {
     "Connected", "Waiting for PC", "Nothing playing", "No shortcuts set up",
     "Start the Bureau app on your computer\nto see its stats, music and shortcuts.",
-    {"Home", "System", "Music", "Shortcuts", "Settings"},
+    {"Home", "System", "Music", "Shortcuts", "Shopping", "Settings"},
     {"Good morning", "Good afternoon", "Good evening", "Good night"},
     "System", "Shortcuts", "NOW PLAYING", "HISTORY", "NETWORK", "DISK", "GB",
     {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"},
     "Settings", {"HOME", "TABS", "DISPLAY"},
     {"Weather", "PC load", "Now playing", "System", "Music", "Shortcuts",
-     "Animations", "24-hour clock", "Fahrenheit"},
+     "Animations", "24-hour clock", "Fahrenheit", "Shopping"},
     "Language and shortcuts are set in the Bureau app on your computer.",
+    "Shopping list", "left", "Clear ticked", "Your list is empty", "Add items from your phone at",
     {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
     {"January", "February", "March", "April", "May", "June", "July", "August",
      "September", "October", "November", "December"},
@@ -102,14 +105,15 @@ static const strings_t EN = {
 static const strings_t FR = {
     "Connecté", "En attente du PC", "Rien en lecture", "Aucun raccourci configuré",
     "Lancez l'application Bureau sur votre ordinateur\npour voir ses stats, sa musique et ses raccourcis.",
-    {"Accueil", "Système", "Musique", "Raccourcis", "Réglages"},
+    {"Accueil", "Système", "Musique", "Raccourcis", "Courses", "Réglages"},
     {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"},
     "Système", "Raccourcis", "EN LECTURE", "HISTORIQUE", "RÉSEAU", "DISQUE", "Go",
     {"Dégagé", "Éclaircies", "Nuageux", "Brouillard", "Bruine", "Pluie", "Neige", "Orage"},
     "Réglages", {"ACCUEIL", "ONGLETS", "AFFICHAGE"},
     {"Météo", "Charge du PC", "Lecture", "Système", "Musique", "Raccourcis",
-     "Animations", "Format 24 h", "Fahrenheit"},
+     "Animations", "Format 24 h", "Fahrenheit", "Courses"},
     "La langue et les raccourcis se règlent dans l'application Bureau sur votre ordinateur.",
+    "Liste de courses", "à acheter", "Retirer les cochés", "La liste est vide", "Ajoutez des articles depuis votre téléphone à",
     {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"},
     {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
      "septembre", "octobre", "novembre", "décembre"},
@@ -162,6 +166,10 @@ static lv_obj_t *s_np_caption, *s_media_title, *s_media_artist, *s_media_play;
 static lv_obj_t *s_progress_row, *s_progress, *s_elapsed, *s_total;
 static eq_t s_eq_big;
 
+// Shopping
+static lv_obj_t *s_shop_title, *s_shop_sub, *s_shop_list, *s_shop_clear, *s_shop_clear_text;
+static lv_obj_t *s_shop_empty, *s_shop_empty_title, *s_shop_empty_hint;
+
 // Settings
 static lv_obj_t *s_set_title, *s_set_group[3], *s_set_name[SET_COUNT], *s_set_switch[SET_COUNT], *s_set_note;
 
@@ -172,6 +180,9 @@ static ui_shortcut_t s_shortcuts[UI_MAX_SHORTCUTS];
 static uint32_t s_caps;
 static bool s_was_online, s_has_track, s_playing;
 static int s_pos_s, s_dur_s;
+
+static void shop_rebuild(void);
+static void shop_header_refresh(void);
 
 // ---- small helpers -------------------------------------------------------------------
 // A plain container: no background, border, padding or scrolling.
@@ -602,6 +613,8 @@ static bool tab_available(int tab)
         return s_set.on[SET_TAB_MUSIC] && (s_caps & CAP_MEDIA);
     case UI_TAB_SHORTCUTS:
         return s_set.on[SET_TAB_SHORTCUTS] && (s_caps & CAP_SHORTCUTS);
+    case UI_TAB_SHOPPING:
+        return s_set.on[SET_TAB_SHOPPING];  // lives on the board: no computer needed
     default:
         return true;
     }
@@ -625,7 +638,7 @@ static void tab_select(int tab, bool animate)
     lv_obj_update_layout(lv_obj_get_parent(s_tab_ind));
     lv_area_t where;
     lv_obj_get_coords(s_tab_btn[tab], &where);  // screen coordinates; the rail starts at y = 0
-    int32_t to = where.y1 + 4;
+    int32_t to = where.y1 + 3;
     lv_anim_delete(s_tab_ind, anim_y_cb);
     if (!animate || old == tab) {
         lv_obj_set_y(s_tab_ind, to);
@@ -731,6 +744,133 @@ static void progress_refresh(void)
     lv_bar_set_value(s_progress, (int)(100LL * s_pos_s / s_dur_s), LV_ANIM_OFF);
 }
 
+// ---- shopping list -------------------------------------------------------------------
+static void shop_header_refresh(void)
+{
+    int total = shopping_count(), left = 0;
+    for (int i = 0; i < total; i++) left += !shopping_item(i)->done;
+    // "3 left · bureau.local": how much is still to buy, and where to add more.
+    if (total) lv_label_set_text_fmt(s_shop_sub, "%d %s  ·  " CONFIG_BUREAU_HOSTNAME ".local", left, STR->shop_left);
+    else lv_label_set_text(s_shop_sub, "");
+    lv_obj_align_to(s_shop_sub, s_shop_title, LV_ALIGN_OUT_RIGHT_BOTTOM, 14, -3);
+    set_visible(s_shop_clear, left < total);
+    set_visible(s_shop_empty, total == 0);
+    set_visible(s_shop_list, total > 0);
+}
+
+// A row is: a circle (with a check mark inside), then the item's text.
+static void shop_row_style(lv_obj_t *row, bool done)
+{
+    lv_obj_t *circle = lv_obj_get_child(row, 0), *text = lv_obj_get_child(row, 1);
+    lv_obj_set_style_bg_opa(circle, done ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_color(circle, lv_color_hex(done ? C_OK : C_FAINT), 0);
+    set_visible(lv_obj_get_child(circle, 0), done);
+    lv_obj_set_style_text_color(text, lv_color_hex(done ? C_FAINT : C_TEXT), 0);
+    lv_obj_set_style_text_decor(text, done ? LV_TEXT_DECOR_STRIKETHROUGH : LV_TEXT_DECOR_NONE, 0);
+}
+
+// Tapping a row ticks or unticks it. Only that row is redrawn.
+static void shop_row_cb(lv_event_t *e)
+{
+    uint16_t id = (uint16_t)(uintptr_t)lv_event_get_user_data(e);
+    if (!shopping_toggle(id)) return;
+    for (int i = 0; i < shopping_count(); i++) {
+        const shop_item_t *it = shopping_item(i);
+        if (it->id == id) shop_row_style(lv_event_get_current_target(e), it->done);
+    }
+    shop_header_refresh();
+}
+
+// Rebuilds every row. Used when items were added or removed.
+static void shop_rebuild(void)
+{
+    lv_obj_clean(s_shop_list);
+    for (int i = 0; i < shopping_count(); i++) {
+        const shop_item_t *it = shopping_item(i);
+        lv_obj_t *row = lv_obj_create(s_shop_list);
+        lv_obj_set_size(row, (INNER_W - 12) / 2, 54);  // two columns
+        lv_obj_set_style_bg_color(row, lv_color_hex(C_CARD), 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(C_PRESS), LV_STATE_PRESSED);
+        lv_obj_set_style_border_color(row, lv_color_hex(C_EDGE), 0);
+        lv_obj_set_style_border_width(row, 1, 0);
+        lv_obj_set_style_radius(row, 16, 0);
+        lv_obj_set_style_pad_hor(row, 14, 0);
+        lv_obj_set_style_pad_ver(row, 0, 0);
+        lv_obj_remove_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_add_event_cb(row, shop_row_cb, LV_EVENT_CLICKED, (void *)(uintptr_t)it->id);
+
+        lv_obj_t *circle = lv_obj_create(row);
+        lv_obj_set_size(circle, 28, 28);
+        lv_obj_align(circle, LV_ALIGN_LEFT_MID, 0, 0);
+        lv_obj_set_style_radius(circle, LV_RADIUS_CIRCLE, 0);
+        lv_obj_set_style_border_width(circle, 2, 0);
+        lv_obj_set_style_bg_color(circle, lv_color_hex(C_OK), 0);
+        lv_obj_set_style_pad_all(circle, 0, 0);
+        lv_obj_remove_flag(circle, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_t *check = lv_label_create(circle);
+        lv_obj_set_style_text_font(check, &lv_font_montserrat_14, 0);
+        lv_obj_set_style_text_color(check, lv_color_hex(C_BG), 0);
+        lv_label_set_text(check, LV_SYMBOL_OK);
+        lv_obj_center(check);
+
+        lv_obj_t *text = label(row, f_text, C_TEXT, it->text);
+        lv_obj_set_width(text, (INNER_W - 12) / 2 - 30 - 42);
+        one_line(text, f_text);
+        lv_obj_align(text, LV_ALIGN_LEFT_MID, 42, 0);
+
+        shop_row_style(row, it->done);
+    }
+    shop_header_refresh();
+}
+
+static void shop_clear_cb(lv_event_t *e)
+{
+    if (shopping_clear_done()) shop_rebuild();
+}
+
+static void shopping_make(lv_obj_t *p)
+{
+    s_shop_title = label(p, f_title, C_TEXT, EN.shop_title);
+    lv_obj_set_pos(s_shop_title, PAD + 2, 16);
+    s_shop_sub = label(p, f_small, C_MUTED, "");
+
+    s_shop_clear = lv_button_create(p);
+    lv_obj_set_size(s_shop_clear, LV_SIZE_CONTENT, 38);
+    lv_obj_align(s_shop_clear, LV_ALIGN_TOP_RIGHT, -PAD, 12);
+    lv_obj_set_style_radius(s_shop_clear, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_pad_hor(s_shop_clear, 16, 0);
+    button_style(s_shop_clear, C_TRACK, C_PRESS);
+    lv_obj_add_event_cb(s_shop_clear, shop_clear_cb, LV_EVENT_CLICKED, NULL);
+    s_shop_clear_text = label(s_shop_clear, f_small, C_TEXT, EN.shop_clear);
+    lv_obj_center(s_shop_clear_text);
+
+    // Two columns of rows; scrolls when there are more than fit.
+    s_shop_list = box(p);
+    lv_obj_set_size(s_shop_list, INNER_W, 406);
+    lv_obj_set_pos(s_shop_list, PAD, 62);
+    lv_obj_add_flag(s_shop_list, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_scroll_dir(s_shop_list, LV_DIR_VER);
+    // Dragging here scrolls the list; it must not also change tab.
+    lv_obj_remove_flag(s_shop_list, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    lv_obj_set_flex_flow(s_shop_list, LV_FLEX_FLOW_ROW_WRAP);
+    lv_obj_set_style_pad_column(s_shop_list, 12, 0);
+    lv_obj_set_style_pad_row(s_shop_list, 10, 0);
+    lv_obj_set_style_pad_bottom(s_shop_list, 12, 0);
+
+    // Empty list: say how to add things.
+    s_shop_empty = box(p);
+    lv_obj_set_size(s_shop_empty, INNER_W, 200);
+    lv_obj_align(s_shop_empty, LV_ALIGN_CENTER, 0, 10);
+    lv_obj_set_flex_flow(s_shop_empty, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_shop_empty, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_shop_empty, 10, 0);
+    s_shop_empty_title = label(s_shop_empty, f_title, C_MUTED, EN.shop_empty);
+    s_shop_empty_hint = label(s_shop_empty, f_text, C_FAINT, EN.shop_hint);
+    label(s_shop_empty, f_title, C_ACCENT, "http://" CONFIG_BUREAU_HOSTNAME ".local");
+
+    shop_rebuild();
+}
+
 // ---- text that depends on language or time -------------------------------------------
 static void rate_text(lv_obj_t *l, float kbps)
 {
@@ -758,6 +898,11 @@ static void refresh_static_text(void)
     lv_label_set_text(s_set_note, STR->settings_note);
     for (int i = 0; i < 3; i++) lv_label_set_text(s_set_group[i], STR->groups[i]);
     for (int i = 0; i < SET_COUNT; i++) lv_label_set_text(s_set_name[i], STR->names[i]);
+    lv_label_set_text(s_shop_title, STR->shop_title);
+    lv_label_set_text(s_shop_clear_text, STR->shop_clear);
+    lv_label_set_text(s_shop_empty_title, STR->shop_empty);
+    lv_label_set_text(s_shop_empty_hint, STR->shop_hint);
+    shop_header_refresh();
     weather_refresh();
 }
 
@@ -858,7 +1003,8 @@ static lv_obj_t *card_row(lv_obj_t *page, int y, int h)
 static void rail_make(lv_obj_t *scr)
 {
     static const char *const icons[UI_TAB_COUNT] = {
-        LV_SYMBOL_HOME, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO, LV_SYMBOL_KEYBOARD, LV_SYMBOL_SETTINGS,
+        LV_SYMBOL_HOME, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO, LV_SYMBOL_KEYBOARD, LV_SYMBOL_LIST,
+        LV_SYMBOL_SETTINGS,
     };
     lv_obj_t *rail = box(scr);
     lv_obj_set_size(rail, RAIL_W, SCREEN_H);
@@ -871,8 +1017,8 @@ static void rail_make(lv_obj_t *scr)
     // Highlight behind the selected tab. It is positioned by hand (and animated).
     s_tab_ind = lv_obj_create(rail);
     lv_obj_remove_flag(s_tab_ind, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(s_tab_ind, RAIL_W - 16, 72);
-    lv_obj_set_pos(s_tab_ind, 8, 18);
+    lv_obj_set_size(s_tab_ind, RAIL_W - 16, 62);
+    lv_obj_set_pos(s_tab_ind, 8, 11);
     lv_obj_set_style_radius(s_tab_ind, 18, 0);
     lv_obj_set_style_border_width(s_tab_ind, 0, 0);
     lv_obj_set_style_bg_color(s_tab_ind, tint(C_ACCENT, C_RAIL, 18), 0);
@@ -881,18 +1027,18 @@ static void rail_make(lv_obj_t *scr)
     // pinned to the bottom.
     lv_obj_t *tabs = box(rail);
     lv_obj_set_size(tabs, RAIL_W, LV_SIZE_CONTENT);
-    lv_obj_set_pos(tabs, 0, 14);
+    lv_obj_set_pos(tabs, 0, 8);
     lv_obj_set_flex_flow(tabs, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(tabs, 6, 0);
+    lv_obj_set_style_pad_row(tabs, 4, 0);
 
     for (int i = 0; i < UI_TAB_COUNT; i++) {
         lv_obj_t *b = box(i == UI_TAB_SETTINGS ? rail : tabs);
-        if (i == UI_TAB_SETTINGS) lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -6);
-        lv_obj_set_size(b, RAIL_W, 80);
+        lv_obj_set_size(b, RAIL_W, 68);
+        if (i == UI_TAB_SETTINGS) lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -4);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
         lv_obj_set_flex_align(b, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-        lv_obj_set_style_pad_row(b, 6, 0);
+        lv_obj_set_style_pad_row(b, 3, 0);
         lv_obj_add_event_cb(b, tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_tab_icon[i] = lv_label_create(b);
         lv_obj_set_style_text_font(s_tab_icon[i], &lv_font_montserrat_24, 0);
@@ -902,7 +1048,7 @@ static void rail_make(lv_obj_t *scr)
     }
 
     s_rail_dot = dot(rail, 10, C_WARN);
-    lv_obj_align(s_rail_dot, LV_ALIGN_BOTTOM_MID, 0, -98);
+    lv_obj_align(s_rail_dot, LV_ALIGN_BOTTOM_MID, 0, -80);
 }
 
 static void home_make(lv_obj_t *p)
@@ -1203,16 +1349,22 @@ static void settings_make(lv_obj_t *p)
     s_set_title = label(p, f_title, C_TEXT, EN.settings);
     lv_obj_set_pos(s_set_title, PAD + 2, 16);
 
-    // Three groups of three switches, in the order of the SET_* list.
-    lv_obj_t *row = card_row(p, 62, 232);
+    // Three groups of switches.
+    static const int8_t groups[3][4] = {
+        {SET_HOME_WEATHER, SET_HOME_LOAD, SET_HOME_MEDIA, -1},
+        {SET_TAB_SYSTEM, SET_TAB_MUSIC, SET_TAB_SHORTCUTS, SET_TAB_SHOPPING},
+        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, -1},
+    };
+    lv_obj_t *row = card_row(p, 62, 288);
     for (int g = 0; g < 3; g++) {
         lv_obj_t *c = card(row);
         lv_obj_set_height(c, LV_PCT(100));
         lv_obj_set_flex_grow(c, 1);
         lv_obj_set_style_pad_hor(c, 14, 0);
         s_set_group[g] = caption(c, EN.groups[g]);
-        for (int k = 0; k < 3; k++) {
-            int i = g * 3 + k;
+        for (int k = 0; k < 4; k++) {
+            int i = groups[g][k];
+            if (i < 0) continue;
             lv_obj_t *line = box(c);
             lv_obj_set_size(line, LV_PCT(100), 54);
             lv_obj_set_pos(line, 0, 30 + k * 56);
@@ -1237,9 +1389,9 @@ static void settings_make(lv_obj_t *p)
 
     s_set_note = label(p, f_small, C_MUTED, EN.settings_note);
     lv_obj_set_width(s_set_note, INNER_W - 8);
-    lv_obj_set_pos(s_set_note, PAD + 4, 314);
+    lv_obj_set_pos(s_set_note, PAD + 4, 366);
     lv_obj_t *about = label(p, f_small, C_FAINT, CONFIG_BUREAU_HOSTNAME ".local");
-    lv_obj_align(about, LV_ALIGN_BOTTOM_LEFT, PAD + 4, -18);
+    lv_obj_align(about, LV_ALIGN_BOTTOM_LEFT, PAD + 4, -14);
 }
 
 // ---- public API ------------------------------------------------------------------------
@@ -1264,6 +1416,7 @@ void ui_init(void)
     system_make(s_pages[UI_TAB_SYSTEM]);
     music_make(s_pages[UI_TAB_MUSIC]);
     shortcuts_make(s_pages[UI_TAB_SHORTCUTS]);
+    shopping_make(s_pages[UI_TAB_SHOPPING]);
     settings_make(s_pages[UI_TAB_SETTINGS]);
     rail_make(scr);  // last, so it stays on top of a page sliding in
 
@@ -1405,6 +1558,11 @@ void ui_set_lang_fr(bool fr)
     s_fr = fr;
     refresh_static_text();
     tick_cb(NULL);
+}
+
+void ui_shopping_changed(void)
+{
+    shop_rebuild();
 }
 
 void ui_show_tab(int tab)

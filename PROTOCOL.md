@@ -167,6 +167,24 @@ After sending `error` the board closes the connection. Codes: `bad_token`,
 | `media`    | `play_pause`, `next`, `prev` | Media control |
 | `alert`    | `<alert id>:<action id>` | User tapped an alert button |
 
+## Shopping list (HTTP)
+
+Separate from the WebSocket protocol above: the board also serves a small page
+and API for its shopping list, so a phone can edit it without the companion.
+
+| Request | Body | Reply |
+|---|---|---|
+| `GET /` | | The page |
+| `GET /api/shopping` | | `{"items":[{"id":1,"text":"Milk","done":false}]}` |
+| `POST /api/shopping` | One command (below) | The list, as above |
+
+Commands are plain text, with a tab between the word and its argument:
+`add<TAB>text`, `toggle<TAB>id`, `remove<TAB>id`, `clear` (removes ticked items).
+An item's `id` never changes; its position can. Text is cut to 47 bytes and the
+list holds 40 items; an `add` beyond that is ignored.
+
+These requests need **no token**. Anyone on the network can read and edit the list.
+
 ## Versioning
 
 - Adding a new message type or a new optional field does **not** bump `v`.

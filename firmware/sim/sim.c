@@ -3,7 +3,8 @@
 // state: "all" = everything on (default), "mac" = no GPU, "idle" = nothing playing,
 // "busy" = high load, "bare" = stats only, "offline" = no PC connected,
 // "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...).
-// tab: home (default), system, music, shortcuts, settings.
+// tab: home (default), system, music, shortcuts, shopping, settings.
+// BUREAU_SHOP=0 starts with an empty shopping list.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
 #include <stdio.h>
@@ -14,6 +15,9 @@
 #include "lvgl.h"
 #include "ui.h"
 #include "settings.h"
+#include "shopping.h"
+size_t shop_store_load(char*buf,size_t cap){ return 0; }
+void shop_store_save(const char*buf,size_t len){ printf("list saved (%d bytes)\n",(int)len); }
 void settings_load(settings_t*s){ settings_defaults(s);
   for(const char*p=getenv("BUREAU_OFF"); p&&*p; p=strchr(p,',')?strchr(p,',')+1:""){ int i=atoi(p); if(i>=0&&i<SET_COUNT) s->on[i]=!s->on[i]; } }
 void settings_save(const settings_t*s){ printf("settings saved\n"); }
@@ -47,6 +51,12 @@ int main(int argc,char**argv){
   lv_display_set_buffers(d,buf,NULL,sizeof(buf),LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(d,flush);
   lv_indev_t*in=lv_indev_create(); lv_indev_set_type(in,LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(in,touch);
+  shopping_init();
+  if(!getenv("BUREAU_SHOP") || atoi(getenv("BUREAU_SHOP"))){
+    static const char*const things[]={"Milk","Eggs","Sourdough bread","Coffee beans","Tomatoes","Olive oil","Dish soap","Bananas","Crème fraîche"};
+    for(int i=0;i<9;i++) shopping_add(things[i]);
+    shopping_toggle(2); shopping_toggle(5);
+  }
   ui_init();
   bool fr = argc>2 && strcmp(argv[2],"fr")==0;
   const char*st = argc>3 ? argv[3] : "";
@@ -74,7 +84,7 @@ int main(int argc,char**argv){
     ui_set_stats(&s);
     ui_set_media(strcmp(st,"idle") ? &m : NULL);
   }
-  static const char*const tabs[]={"home","system","music","shortcuts","settings"};
+  static const char*const tabs[]={"home","system","music","shortcuts","shopping","settings"};
   for(int i=0;i<UI_TAB_COUNT;i++) if(argc>4 && !strcmp(argv[4],tabs[i])) ui_show_tab(i);
   run(200);
   if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); }

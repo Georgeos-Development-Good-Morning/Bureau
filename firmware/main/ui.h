@@ -17,7 +17,7 @@ enum {
 };
 
 // The tabs in the rail, top to bottom. Settings is pinned to the bottom.
-enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_SETTINGS, UI_TAB_COUNT };
+enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_SHOPPING, UI_TAB_SETTINGS, UI_TAB_COUNT };
 
 typedef struct {
     float cpu_load;        // 0-100, <0 = unknown
@@ -62,5 +62,7 @@ void ui_set_shortcuts(const ui_shortcut_t *items, int n);
 // NULL (or valid = false) hides the weather.
 void ui_set_weather(const ui_weather_t *w);
 void ui_set_lang_fr(bool fr);
+// Call after the shopping list (shopping.h) was changed from outside the UI.
+void ui_shopping_changed(void);
 // Switch to a tab (UI_TAB_*). Falls back to Home if that tab has nothing to show.
 void ui_show_tab(int tab);

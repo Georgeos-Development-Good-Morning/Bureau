@@ -8,8 +8,8 @@ over Wi-Fi, and works with **Windows and macOS**. The UI is in English or French
 
 Four tabs down the left side: **Home** (clock, weather, PC load, what's playing),
 **System** (gauges, a one-minute history chart, network and disk), **Music**
-(big controls) and **Shortcuts** (six large buttons), plus **Settings** at the
-bottom. Tap a tab or swipe up and down to move between them. A tab disappears
+(big controls), **Shortcuts** (six large buttons) and **Shopping** (a list you
+tick off), plus **Settings** at the bottom. Tap a tab or swipe up and down to move between them. A tab disappears
 when the computer can't feed it.
 
 | Home | System |
@@ -20,12 +20,25 @@ when the computer can't feed it.
 |---|---|
 | ![Music](docs/preview-music.png) | ![Shortcuts](docs/preview-shortcuts.png) |
 
+### Shopping list
+
+| On the board | On your phone |
+|---|---|
+| ![Shopping tab](docs/preview-shopping.png) | <img src="docs/preview-phone.png" alt="Phone page" width="240"> |
+
+Open `http://bureau.local` on a phone or computer on the same Wi-Fi to add
+items; they appear on the board straight away. Tap an item on either screen to
+tick it, and "Clear ticked" to remove what you've bought. The list is saved on
+the board, so it works with the PC off and survives a restart. It holds up to
+40 items. There is no password on the page: anyone on your Wi-Fi can edit the
+list.
+
 ### Make it yours
 
 ![Settings](docs/preview-settings.png)
 
 The Settings tab has a switch for each part of the screen: the weather, PC load
-and now-playing strip on Home; the System, Music and Shortcuts tabs; and
+and now-playing strip on Home; the System, Music, Shortcuts and Shopping tabs; and
 animations, 24-hour clock and Fahrenheit. Changes apply at once and are saved
 on the board, so they survive a restart. Language and shortcuts are still set
 in the companion's `config.toml`.
@@ -133,7 +146,7 @@ layouts before flashing.
 
 - States: `all` (default), `mac` (no GPU), `idle` (nothing playing), `busy`
   (high load), `bare` (stats only), `offline` (first boot, no PC yet), `tour`.
-- Tabs: `home` (default), `system`, `music`, `shortcuts`, `settings`.
+- Tabs: `home` (default), `system`, `music`, `shortcuts`, `shopping`, `settings`.
 - `BUREAU_TAP="x,y"` taps a point before the image is written, to test touch
   handling; `BUREAU_OFF="0,3"` starts with those settings flipped.
 
@@ -158,6 +171,7 @@ choppy on your board, turn them off on the Settings tab.
 - [x] Home screen: clock, CPU / RAM / GPU, now playing, shortcuts, EN/FR
 - [x] Tabs (Home, System, Music, Shortcuts) with animations
 - [x] Settings tab: choose what is shown, saved on the board
+- [x] Shopping list: tick off on the board, add items from a phone
 - [ ] **Claude Code**: usage limits + "needs your input" alert (via Claude Code hooks)
 - [ ] **GitHub**: contribution chart, open issues on project boards, CI status
 - [ ] **STM**: next bus / metro departures (GTFS-realtime)

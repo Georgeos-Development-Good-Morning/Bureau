@@ -17,6 +17,7 @@ enum {
     SET_ANIMATIONS,
     SET_CLOCK_24H,
     SET_FAHRENHEIT,
+    SET_TAB_SHOPPING,
     SET_COUNT
 };
 

@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Bureau</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0b0e13; color: #eceff4;
+         font: 17px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  main { max-width: 520px; margin: 0 auto; padding: 20px 16px 40px; }
+  h1 { font-size: 24px; margin: 4px 0 2px; }
+  #count { color: #8791a1; margin: 0 0 16px; min-height: 1.4em; }
+  form { display: flex; gap: 8px; margin-bottom: 16px; }
+  input { flex: 1; min-width: 0; padding: 12px 14px; font: inherit; color: inherit;
+          background: #161b23; border: 1px solid #232a35; border-radius: 14px; }
+  input:focus { outline: 2px solid #5b9cff; outline-offset: 1px; }
+  button { font: inherit; color: inherit; border: 0; border-radius: 14px; cursor: pointer; }
+  button:focus-visible { outline: 2px solid #5b9cff; outline-offset: 2px; }
+  #add { padding: 0 18px; background: #5b9cff; color: #0b0e13; font-weight: 600; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { display: flex; align-items: center; margin-bottom: 8px;
+       background: #161b23; border: 1px solid #232a35; border-radius: 14px; }
+  .item { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px;
+          padding: 12px 14px; background: none; text-align: left; }
+  .tick { flex: none; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #566070;
+          display: grid; place-items: center; color: #0b0e13; font-size: 15px; font-weight: 700; }
+  .text { overflow-wrap: anywhere; }
+  .done .tick { background: #3dd68c; border-color: #3dd68c; }
+  .done .text { color: #566070; text-decoration: line-through; }
+  .remove { flex: none; width: 48px; align-self: stretch; background: none; color: #8791a1; font-size: 22px; }
+  #clear { display: block; margin: 16px auto 0; padding: 10px 18px; background: #262e3a; }
+  #empty, #error { color: #8791a1; text-align: center; margin: 32px 0; }
+  #error { color: #f5a524; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<main>
+  <h1 id="title">Shopping list</h1>
+  <p id="count"></p>
+  <form id="form">
+    <input id="new" maxlength="40" autocomplete="off" enterkeyhint="done" aria-label="Item">
+    <button id="add" type="submit">Add</button>
+  </form>
+  <p id="error" hidden></p>
+  <p id="empty" hidden></p>
+  <ul id="list"></ul>
+  <button id="clear" type="button" hidden></button>
+</main>
+<script>
+const FR = (navigator.language || "").toLowerCase().startsWith("fr");
+const T = FR
+  ? { title: "Liste de courses", add: "Ajouter", item: "Ajouter un article", empty: "La liste est vide.",
+      left: n => n + " à acheter", clear: "Retirer les articles cochés", remove: "Retirer",
+      error: "Impossible de joindre l'écran. Nouvel essai…" }
+  : { title: "Shopping list", add: "Add", item: "Add an item", empty: "Your list is empty.",
+      left: n => n + " left to get", clear: "Remove ticked items", remove: "Remove",
+      error: "Can't reach the display. Retrying…" };
+const $ = id => document.getElementById(id);
+document.documentElement.lang = FR ? "fr" : "en";
+$("title").textContent = T.title;
+$("add").textContent = T.add;
+$("new").placeholder = T.item;
+$("new").setAttribute("aria-label", T.item);
+$("empty").textContent = T.empty;
+$("clear").textContent = T.clear;
+$("error").textContent = T.error;
+
+function show(items) {
+  $("error").hidden = true;
+  const list = $("list");
+  list.textContent = "";
+  for (const it of items) {
+    const li = document.createElement("li");
+    if (it.done) li.className = "done";
+    const item = document.createElement("button");
+    item.className = "item";
+    item.type = "button";
+    item.setAttribute("aria-pressed", it.done);
+    const tick = document.createElement("span");
+    tick.className = "tick";
+    tick.textContent = it.done ? "✓" : "";
+    const text = document.createElement("span");
+    text.className = "text";
+    text.textContent = it.text;
+    item.append(tick, text);
+    item.onclick = () => send("toggle\t" + it.id);
+    const remove = document.createElement("button");
+    remove.className = "remove";
+    remove.type = "button";
+    remove.textContent = "×";
+    remove.setAttribute("aria-label", T.remove + " " + it.text);
+    remove.onclick = () => send("remove\t" + it.id);
+    li.append(item, remove);
+    list.append(li);
+  }
+  const left = items.filter(it => !it.done).length;
+  $("count").textContent = items.length ? T.left(left) : "";
+  $("empty").hidden = items.length > 0;
+  $("clear").hidden = left === items.length;
+}
+
+async function call(options) {
+  try {
+    const r = await fetch("api/shopping", options);
+    if (!r.ok) throw new Error(r.status);
+    show((await r.json()).items);
+    return true;
+  } catch (e) {
+    $("error").hidden = false;
+    return false;
+  }
+}
+const send = command => call({ method: "POST", body: command });
+const refresh = () => call({ cache: "no-store" });
+
+$("form").onsubmit = async e => {
+  e.preventDefault();
+  const text = $("new").value.trim();
+  if (text && await send("add\t" + text)) $("new").value = "";
+  $("new").focus();
+};
+$("clear").onclick = () => send("clear");
+
+refresh();
+setInterval(() => { if (!document.hidden) refresh(); }, 5000);  // picks up ticks made on the display
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+</script>
+</body>
+</html>

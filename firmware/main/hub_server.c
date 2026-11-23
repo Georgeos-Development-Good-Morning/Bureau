@@ -15,6 +15,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#include "shopping_web.h"
 #include "ui.h"
 
 static const char *TAG = "hub";
@@ -300,13 +301,6 @@ static esp_err_t ws_handler(httpd_req_t *req)
     return err;
 }
 
-static esp_err_t root_handler(httpd_req_t *req)
-{
-    httpd_resp_set_type(req, "text/plain");
-    return httpd_resp_sendstr(req, hub_server_pc_online() ? "Bureau: companion online\n"
-                                                         : "Bureau: waiting for companion\n");
-}
-
 static void on_close(httpd_handle_t hd, int fd)
 {
     if (fd == s_client) {
@@ -327,7 +321,7 @@ void hub_server_start(void)
     cfg.stack_size = 8192;
     cfg.close_fn = on_close;
     cfg.lru_purge_enable = true;
-    cfg.max_open_sockets = 4;
+    cfg.max_open_sockets = 6;  // the companion, plus a phone browser on the shopping page
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "http server failed to start");
         return;
@@ -335,8 +329,7 @@ void hub_server_start(void)
     static const httpd_uri_t ws = {
         .uri = "/ws", .method = HTTP_GET, .handler = ws_handler, .is_websocket = true,
     };
-    static const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = root_handler};
     httpd_register_uri_handler(s_server, &ws);
-    httpd_register_uri_handler(s_server, &root);
+    shopping_web_register(s_server);  // the page at / and its API
     ESP_LOGI(TAG, "listening on :80");
 }

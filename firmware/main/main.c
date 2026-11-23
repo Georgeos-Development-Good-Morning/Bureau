@@ -5,6 +5,7 @@
 #include "hub_server.h"
 #include "net.h"
 #include "nvs_flash.h"
+#include "shopping.h"
 #include "ui.h"
 #include "weather.h"
 
@@ -23,6 +24,7 @@ void app_main(void)
     ESP_ERROR_CHECK(display_start());
 
     display_lock();
+    shopping_init();
     ui_init();
     display_unlock();
 
