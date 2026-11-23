@@ -115,6 +115,20 @@ layouts before flashing.
 - [ ] Packaged installers (PyInstaller) for Windows and macOS on each release
 - [ ] Apple Silicon GPU stats
 
+### Portable mode
+
+Run the board on a battery, away from the desk and the PC.
+
+- [ ] Try it first: current 4.3B on a USB power bank (no code changes)
+- [ ] Pick the hardware: an 800×480 ESP32-S3 board with a LiPo connector (cheap,
+      UI unchanged) or an ESP32-P4 tablet such as the M5Stack Tab5 (faster and
+      sharper, but needs a driver port and a new layout)
+- [ ] On-screen Wi-Fi setup with several saved networks (today the network is set at build time)
+- [ ] Power management: dim and sleep when idle, wake on touch
+- [ ] Battery level indicator
+- [ ] Useful with the PC out of reach: board-fetched screens (weather, STM, GitHub,
+      countdowns) take over when no companion is connected
+
 ## Credits
 
 Inspired by [Desk Hub](https://github.com/zacharyinserra/deskhub) and
