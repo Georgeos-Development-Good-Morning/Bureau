@@ -13,7 +13,10 @@ jobs:
       matrix:
         # Blacksmith runners (https://blacksmith.sh). They only pick up jobs in an
         # organisation that has the Blacksmith GitHub app installed.
-        os: [blacksmith-2vcpu-windows-2025, blacksmith-6vcpu-macos-latest, blacksmith-2vcpu-ubuntu-2404]
+        # macOS minutes cost about 20x Linux ones, so macOS runs on main only.
+        os: ${{ fromJSON(github.ref == 'refs/heads/main'
+          && '["blacksmith-2vcpu-windows-2025", "blacksmith-2vcpu-ubuntu-2404", "blacksmith-6vcpu-macos-latest"]'
+          || '["blacksmith-2vcpu-windows-2025", "blacksmith-2vcpu-ubuntu-2404"]') }}
     defaults:
       run:
         working-directory: companion
