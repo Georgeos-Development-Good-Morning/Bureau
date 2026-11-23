@@ -43,6 +43,9 @@ extern const uint8_t inter_semi_end[] asm("_binary_Inter_SemiBold_ttf_end");
 #define C_WARN     0xF5A524
 #define C_HOT      0xF2555A
 #define C_CYAN     0x4CD3E0
+#define C_SUN      0xFFC83D
+#define C_MOON     0xD9DEE8
+#define C_CLOUD    0xA9B3C2
 
 #define SCREEN_W 800
 #define SCREEN_H 480
@@ -77,6 +80,7 @@ typedef struct {
     const char *tabs[UI_TAB_COUNT];
     const char *greetings[4];  // morning, afternoon, evening, night
     const char *system, *shortcuts, *now_playing, *history, *network, *disk, *gb;
+    const char *weather[8];  // indexed by WX_*
     const char *days[7], *months[12];
 } strings_t;
 
@@ -86,6 +90,7 @@ static const strings_t EN = {
     {"Home", "System", "Music", "Shortcuts"},
     {"Good morning", "Good afternoon", "Good evening", "Good night"},
     "System", "Shortcuts", "NOW PLAYING", "HISTORY", "NETWORK", "DISK", "GB",
+    {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"},
     {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
     {"January", "February", "March", "April", "May", "June", "July", "August",
      "September", "October", "November", "December"},
@@ -96,6 +101,7 @@ static const strings_t FR = {
     {"Accueil", "Système", "Musique", "Raccourcis"},
     {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"},
     "Système", "Raccourcis", "EN LECTURE", "HISTORIQUE", "RÉSEAU", "DISQUE", "Go",
+    {"Dégagé", "Éclaircies", "Nuageux", "Brouillard", "Bruine", "Pluie", "Neige", "Orage"},
     {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"},
     {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
      "septembre", "octobre", "novembre", "décembre"},
@@ -128,6 +134,9 @@ static int s_tab;
 static lv_obj_t *s_greeting, *s_clock, *s_date, *s_seconds, *s_status_dot, *s_status_text;
 static lv_obj_t *s_strip, *s_strip_title, *s_strip_artist, *s_strip_play;
 static lv_obj_t *s_hint, *s_hint_text;
+static lv_obj_t *s_wx, *s_wx_icon, *s_wx_temp, *s_wx_text, *s_wx_range;
+static ui_weather_t s_weather;
+static int s_wx_drawn = -1;  // icon currently drawn: kind * 2 + is_day
 static meter_t s_tile[M_COUNT];
 static eq_t s_eq_small;
 
@@ -388,6 +397,127 @@ static void gauge_make(meter_t *m, lv_obj_t *row, int which)
     lv_obj_align(m->sub, LV_ALIGN_BOTTOM_MID, 0, 2);
 }
 
+// ---- weather -------------------------------------------------------------------------
+enum { WX_CLEAR, WX_PARTLY, WX_CLOUDY, WX_FOG, WX_DRIZZLE, WX_RAIN, WX_SNOW, WX_STORM };
+
+// WMO weather code -> one of our eight kinds.
+static int wx_kind(int code)
+{
+    if (code <= 1) return WX_CLEAR;
+    if (code == 2) return WX_PARTLY;
+    if (code == 3) return WX_CLOUDY;
+    if (code <= 48) return WX_FOG;
+    if (code <= 57) return WX_DRIZZLE;
+    if (code <= 67) return WX_RAIN;
+    if (code <= 77) return WX_SNOW;
+    if (code <= 82) return WX_RAIN;   // rain showers
+    if (code <= 86) return WX_SNOW;   // snow showers
+    return WX_STORM;
+}
+
+// A filled circle or pill: the building block of the weather icons.
+static lv_obj_t *shape(lv_obj_t *parent, int x, int y, int w, int h, uint32_t color)
+{
+    lv_obj_t *o = lv_obj_create(parent);
+    lv_obj_set_size(o, w, h);
+    lv_obj_set_pos(o, x, y);
+    lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(o, 0, 0);
+    lv_obj_set_style_bg_color(o, lv_color_hex(color), 0);
+    lv_obj_remove_flag(o, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    return o;
+}
+
+static void wx_cloud(lv_obj_t *box, int dy)
+{
+    shape(box, 8, 36 + dy, 56, 22, C_CLOUD);
+    shape(box, 14, 24 + dy, 28, 28, C_CLOUD);
+    shape(box, 28, 14 + dy, 34, 34, C_CLOUD);
+}
+
+// Draws the icon into a 72 x 72 box out of circles and pills (the fonts have
+// no weather symbols). A moon is a light disc with a background-coloured disc
+// over it.
+static void wx_icon(lv_obj_t *box, int kind, bool day)
+{
+    lv_obj_clean(box);
+    if (kind == WX_CLEAR && day) {
+        lv_obj_t *halo = shape(box, 8, 8, 56, 56, C_BG);
+        lv_obj_set_style_bg_opa(halo, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(halo, 3, 0);
+        lv_obj_set_style_border_color(halo, tint(C_SUN, C_BG, 35), 0);
+        shape(box, 18, 18, 36, 36, C_SUN);
+        return;
+    }
+    if (kind == WX_CLEAR) {
+        shape(box, 14, 14, 44, 44, C_MOON);
+        shape(box, 30, 8, 36, 36, C_BG);
+        return;
+    }
+    if (kind == WX_PARTLY) {
+        if (day) {
+            shape(box, 34, 4, 32, 32, C_SUN);
+        } else {
+            shape(box, 36, 4, 28, 28, C_MOON);
+            shape(box, 46, 0, 24, 24, C_BG);
+        }
+        wx_cloud(box, 6);
+        return;
+    }
+    if (kind == WX_CLOUDY) {
+        wx_cloud(box, 0);
+        return;
+    }
+    wx_cloud(box, -8);  // room underneath for what is falling
+    switch (kind) {
+    case WX_FOG:
+        shape(box, 12, 55, 48, 4, C_MUTED);
+        shape(box, 20, 64, 32, 4, C_MUTED);
+        break;
+    case WX_DRIZZLE:
+        shape(box, 25, 56, 4, 8, C_ACCENT);
+        shape(box, 43, 56, 4, 8, C_ACCENT);
+        break;
+    case WX_RAIN:
+        shape(box, 20, 55, 4, 13, C_ACCENT);
+        shape(box, 34, 55, 4, 13, C_ACCENT);
+        shape(box, 48, 55, 4, 13, C_ACCENT);
+        break;
+    case WX_SNOW:
+        shape(box, 19, 55, 7, 7, C_TEXT);
+        shape(box, 33, 61, 7, 7, C_TEXT);
+        shape(box, 47, 55, 7, 7, C_TEXT);
+        break;
+    default: {  // storm
+        lv_obj_t *bolt = lv_label_create(box);
+        lv_obj_set_style_text_font(bolt, &lv_font_montserrat_24, 0);
+        lv_obj_set_style_text_color(bolt, lv_color_hex(C_SUN), 0);
+        lv_label_set_text(bolt, LV_SYMBOL_CHARGE);
+        lv_obj_set_pos(bolt, 28, 44);
+        break;
+    }
+    }
+}
+
+static int degrees(float t)
+{
+    return (int)(t + (t < 0 ? -0.5f : 0.5f));
+}
+
+static void weather_refresh(void)
+{
+    set_visible(s_wx, s_weather.valid);
+    if (!s_weather.valid) return;
+    int kind = wx_kind(s_weather.code);
+    if (s_wx_drawn != kind * 2 + s_weather.is_day) {
+        s_wx_drawn = kind * 2 + s_weather.is_day;
+        wx_icon(s_wx_icon, kind, s_weather.is_day);
+    }
+    lv_label_set_text_fmt(s_wx_temp, "%d°", degrees(s_weather.temp));
+    lv_label_set_text(s_wx_text, STR->weather[kind]);
+    lv_label_set_text_fmt(s_wx_range, "%d° / %d°", degrees(s_weather.high), degrees(s_weather.low));
+}
+
 // ---- equaliser -----------------------------------------------------------------------
 static void eq_make(eq_t *eq, lv_obj_t *parent, int n, int bar_w, int gap, int min_h, int max_h)
 {
@@ -606,6 +736,7 @@ static void refresh_static_text(void)
     lv_label_set_text(s_np_caption, STR->now_playing);
     lv_label_set_text(s_sc_title, STR->shortcuts);
     lv_label_set_text(s_sc_empty, STR->no_shortcuts);
+    weather_refresh();
 }
 
 static void tick_cb(lv_timer_t *t)
@@ -773,6 +904,35 @@ static void home_make(lv_obj_t *p)
     lv_obj_align(pill, LV_ALIGN_TOP_RIGHT, -PAD, 20);
     s_status_dot = dot(pill, 10, C_WARN);
     s_status_text = label(pill, f_small, C_TEXT, EN.offline);
+
+    // Under the pill: weather. Temperature, conditions and today's high / low
+    // on the left, a drawn icon on the right. Hidden until the first fetch.
+    s_wx = box(p);
+    lv_obj_set_size(s_wx, 300, 100);
+    lv_obj_align(s_wx, LV_ALIGN_TOP_RIGHT, -PAD, 78);
+    s_wx_icon = box(s_wx);
+    lv_obj_set_size(s_wx_icon, 72, 72);
+    lv_obj_align(s_wx_icon, LV_ALIGN_TOP_RIGHT, 0, 4);
+    s_wx_temp = label(s_wx, f_big, C_TEXT, "");
+    lv_obj_align(s_wx_temp, LV_ALIGN_TOP_RIGHT, -88, 0);
+    s_wx_text = label(s_wx, f_small, C_MUTED, "");
+    lv_obj_align(s_wx_text, LV_ALIGN_TOP_RIGHT, -88, 48);
+    s_wx_range = label(s_wx, f_small, C_FAINT, "");
+    lv_obj_align(s_wx_range, LV_ALIGN_TOP_RIGHT, -88, 72);
+    lv_obj_add_flag(s_wx, LV_OBJ_FLAG_HIDDEN);
+    if (ANIM) {
+        // The icon floats gently up and down.
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_wx_icon);
+        lv_anim_set_exec_cb(&a, anim_translate_y_cb);
+        lv_anim_set_values(&a, 0, -5);
+        lv_anim_set_duration(&a, 2200);
+        lv_anim_set_playback_duration(&a, 2200);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_start(&a);
+    }
 
     lv_obj_t *row = card_row(p, 216, 116);
     for (int i = 0; i < M_COUNT; i++) tile_make(&s_tile[i], row, i);
@@ -1111,6 +1271,13 @@ void ui_set_shortcuts(const ui_shortcut_t *items, int n)
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         one_line(l, f_text);
     }
+}
+
+void ui_set_weather(const ui_weather_t *w)
+{
+    if (w) s_weather = *w;
+    else s_weather.valid = false;
+    weather_refresh();
 }
 
 void ui_set_lang_fr(bool fr)

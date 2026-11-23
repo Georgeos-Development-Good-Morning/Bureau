@@ -30,6 +30,27 @@ menu "Bureau"
         bool "24-hour clock"
         default y
 
+    config BUREAU_WEATHER
+        bool "Show the weather"
+        default y
+        help
+            The board fetches the weather from open-meteo.com every 15 minutes
+            (no account or key needed) and shows it on the Home tab.
+
+    config BUREAU_LATITUDE
+        string "Weather latitude"
+        default "45.5019"
+        depends on BUREAU_WEATHER
+        help
+            Decimal degrees, north positive. Default is Montréal.
+
+    config BUREAU_LONGITUDE
+        string "Weather longitude"
+        default "-73.5674"
+        depends on BUREAU_WEATHER
+        help
+            Decimal degrees, east positive (so negative in the Americas).
+
     config BUREAU_ANIMATIONS
         bool "Animations"
         default y

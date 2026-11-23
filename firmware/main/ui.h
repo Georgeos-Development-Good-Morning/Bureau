@@ -37,6 +37,13 @@ typedef struct {
     int position_s, duration_s;  // <=0 duration = unknown, progress bar hidden
 } ui_media_t;
 
+typedef struct {
+    bool valid;
+    float temp, high, low;  // deg C: now, today's maximum and minimum
+    int code;               // WMO weather code, as Open-Meteo reports it
+    bool is_day;
+} ui_weather_t;
+
 #define UI_MAX_SHORTCUTS 6
 #define UI_ID_LEN 24
 #define UI_LABEL_LEN 24
@@ -52,6 +59,8 @@ void ui_set_capabilities(uint32_t caps);
 void ui_set_stats(const ui_stats_t *s);
 void ui_set_media(const ui_media_t *m);
 void ui_set_shortcuts(const ui_shortcut_t *items, int n);
+// NULL (or valid = false) hides the weather.
+void ui_set_weather(const ui_weather_t *w);
 void ui_set_lang_fr(bool fr);
 // Switch to a tab (UI_TAB_*). Falls back to Home if that tab has nothing to show.
 void ui_show_tab(int tab);

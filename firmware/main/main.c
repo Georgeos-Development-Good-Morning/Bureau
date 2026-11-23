@@ -6,6 +6,7 @@
 #include "net.h"
 #include "nvs_flash.h"
 #include "ui.h"
+#include "weather.h"
 
 void app_main(void)
 {
@@ -26,6 +27,9 @@ void app_main(void)
     display_unlock();
 
     hub_server_start();
+#ifdef CONFIG_BUREAU_WEATHER
+    weather_start();
+#endif
     ESP_LOGI("main", "free internal %u, psram %u",
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
              (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));

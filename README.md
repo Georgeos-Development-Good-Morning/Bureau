@@ -6,7 +6,7 @@ over Wi-Fi, and works with **Windows and macOS**. The UI is in English or French
 
 ![A tour of the four tabs](docs/tour.gif)
 
-Four tabs down the left side: **Home** (clock, PC load, what's playing),
+Four tabs down the left side: **Home** (clock, weather, PC load, what's playing),
 **System** (gauges, a one-minute history chart, network and disk), **Music**
 (big controls) and **Shortcuts** (six large buttons). Tap a tab or swipe up and
 down to move between them. A tab disappears when the computer can't feed it.
@@ -93,7 +93,7 @@ Needs [ESP-IDF 5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/
 ```bash
 cd firmware
 idf.py set-target esp32s3
-idf.py menuconfig        # "Bureau" menu: Wi-Fi (2.4 GHz), token, hostname, time zone
+idf.py menuconfig        # "Bureau" menu: Wi-Fi (2.4 GHz), token, hostname, time zone, weather location
 idf.py build flash monitor
 ```
 
@@ -124,6 +124,14 @@ layouts before flashing.
   (high load), `bare` (stats only), `offline` (first boot, no PC yet), `tour`.
 - Tabs: `home` (default), `system`, `music`, `shortcuts`.
 
+### Weather
+
+The board fetches the weather itself every 15 minutes from
+[Open-Meteo](https://open-meteo.com) (free, no account or key), so it shows even
+when no computer is connected. Set your latitude and longitude in
+`idf.py menuconfig` under "Bureau"; the default is Montréal. Temperatures are in
+°C. Weather data by Open-Meteo.com, licensed CC BY 4.0.
+
 ### Animations
 
 Tabs slide in, numbers count up, the music equaliser bounces and long song
@@ -140,7 +148,7 @@ choppy on your board, turn them off in `idf.py menuconfig` under
 - [ ] **Claude Code**: usage limits + "needs your input" alert (via Claude Code hooks)
 - [ ] **GitHub**: contribution chart, open issues on project boards, CI status
 - [ ] **STM**: next bus / metro departures (GTFS-realtime)
-- [ ] Weather from Open-Meteo, fetched by the board so it works with the PC off
+- [x] Weather from Open-Meteo, fetched by the board so it works with the PC off
 - [ ] Countdowns (deadlines, events) from an ICS calendar feed
 - [ ] Site uptime checks for client projects
 - [ ] Album art (binary frames)

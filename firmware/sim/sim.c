@@ -48,6 +48,10 @@ int main(int argc,char**argv){
   ui_shortcut_t sc[6]={{"github","GitHub"},{"vscode","VS Code"},{"claude","Claude Code"},{"mute","Mic mute"},{"deploy","Deploy"},{"lock","Lock"}}; if(fr) strcpy(sc[5].label,"Verrouiller");
   ui_set_shortcuts(sc,6);
   ui_set_lang_fr(fr);
+  // BUREAU_WX="code,is_day" picks another weather icon, e.g. BUREAU_WX=95,1 for a storm.
+  ui_weather_t wx={.valid=true,.temp=-3.4,.high=1.2,.low=-6.8,.code=73,.is_day=false};
+  if(getenv("BUREAU_WX")){ int d=1; sscanf(getenv("BUREAU_WX"),"%d,%d",&wx.code,&d); wx.is_day=d; }
+  ui_set_weather(&wx);
   ui_stats_t s={.cpu_load=23.4,.cpu_temp=54,.ram_used_mb=14540,.ram_total_mb=32768,.ram_pct=44.4,
                 .gpu_load=61,.gpu_temp=62,.vram_used_mb=3100,.vram_total_mb=8192,
                 .net_down_kbps=2311.9,.net_up_kbps=120.4,.disk_used_gb=412.3,.disk_total_gb=953.8};
