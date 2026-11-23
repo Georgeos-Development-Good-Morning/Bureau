@@ -4,6 +4,7 @@
 // else; after that its `stats`, `media` and `config` messages update the UI.
 #include "hub_server.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -15,6 +16,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "sdkconfig.h"
+#include "ota.h"
 #include "shopping_web.h"
 #include "ui.h"
 
@@ -23,6 +25,7 @@ static const char *TAG = "hub";
 #define PROTOCOL_VERSION   1
 #define FIRMWARE_VERSION   "0.1.0"
 #define MAX_FRAME          (16 * 1024)
+#define MAX_BINARY         (8 + 240 * 240 * 2)   // an album cover: header + RGB565 pixels
 #define PREAUTH_MAX        2048      // a hello is small; don't buffer more before auth
 #define ONLINE_TIMEOUT_MS  5000
 
@@ -110,6 +113,13 @@ void hub_server_send_action(const char *kind, const char *id)
 // ---- receiving -----------------------------------------------------------------
 
 // Compare without leaking how many leading characters matched.
+static bool token_ok(const char *got);
+
+bool hub_server_token_ok(const char *token)
+{
+    return token && token_ok(token);
+}
+
 static bool token_ok(const char *got)
 {
     const char *want = CONFIG_BUREAU_TOKEN;
@@ -132,6 +142,7 @@ static uint32_t parse_caps(const cJSON *arr)
         {"stats.disk", CAP_STATS_DISK}, {"stats.net", CAP_STATS_NET}, {"media", CAP_MEDIA},
         {"shortcuts", CAP_SHORTCUTS}, {"claude", CAP_CLAUDE}, {"transit", CAP_TRANSIT},
         {"github", CAP_GITHUB}, {"lights", CAP_LIGHTS},
+        {"countdowns", CAP_COUNTDOWNS}, {"uptime", CAP_UPTIME},
     };
     uint32_t caps = 0;
     const cJSON *item;
@@ -331,6 +342,67 @@ static void on_lights(const cJSON *data)
     display_unlock();
 }
 
+static void on_countdowns(const cJSON *data)
+{
+    ui_countdown_t events[UI_MAX_COUNTDOWNS];
+    memset(events, 0, sizeof(events));
+    int n = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "events")) {
+        if (n >= UI_MAX_COUNTDOWNS) break;
+        const cJSON *title = cJSON_GetObjectItemCaseSensitive(item, "title");
+        const cJSON *date = cJSON_GetObjectItemCaseSensitive(item, "date");
+        if (!cJSON_IsString(title)) continue;
+        ui_countdown_t *e = &events[n++];
+        strlcpy(e->title, title->valuestring, sizeof(e->title));
+        e->days = (int)num_or(item, "days", 0);
+        // "2026-12-15": only the month and day are shown.
+        if (cJSON_IsString(date) && strlen(date->valuestring) >= 10) {
+            e->month = atoi(date->valuestring + 5);
+            e->day = atoi(date->valuestring + 8);
+        }
+    }
+    display_lock();
+    ui_set_countdowns(events, n);
+    display_unlock();
+}
+
+static void on_uptime(const cJSON *data)
+{
+    ui_site_t sites[UI_MAX_SITES];
+    memset(sites, 0, sizeof(sites));
+    int n = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "sites")) {
+        if (n >= UI_MAX_SITES) break;
+        const cJSON *name = cJSON_GetObjectItemCaseSensitive(item, "name");
+        if (!cJSON_IsString(name)) continue;
+        strlcpy(sites[n].name, name->valuestring, sizeof(sites[n].name));
+        sites[n].up = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "up"));
+        sites[n].ms = (int)num_or(item, "ms", 0);
+        n++;
+    }
+    display_lock();
+    ui_set_sites(sites, n);
+    display_unlock();
+}
+
+// Binary frames carry images. See "Binary frames" in PROTOCOL.md.
+static void on_binary(const uint8_t *buf, size_t len)
+{
+    if (len < 8 || buf[0] != 'B' || buf[1] != 'A') return;
+    int kind = buf[2], format = buf[3];
+    int w = buf[4] | (buf[5] << 8), h = buf[6] | (buf[7] << 8);
+    if (kind != 1 || format != 1) return;  // only album art in RGB565 so far
+    display_lock();
+    if (w > 0 && h > 0 && w <= 240 && h <= 240 && len == 8 + (size_t)w * h * 2) {
+        ui_set_album_art(buf + 8, w, h);
+    } else {
+        ui_set_album_art(NULL, 0, 0);  // 0 x 0 means "no cover"
+    }
+    display_unlock();
+}
+
 static void on_config(const cJSON *data)
 {
     ui_shortcut_t items[UI_MAX_SHORTCUTS] = {0};
@@ -378,6 +450,8 @@ static void on_text(int fd, const char *text)
         else if (strcmp(t, "transit") == 0) on_transit(data);
         else if (strcmp(t, "github") == 0) on_github(data);
         else if (strcmp(t, "lights") == 0) on_lights(data);
+        else if (strcmp(t, "countdowns") == 0) on_countdowns(data);
+        else if (strcmp(t, "uptime") == 0) on_uptime(data);
         else if (strcmp(t, "hello") == 0) on_hello(fd, v, data);
         // Unknown types are ignored on purpose (forward compatibility).
     }
@@ -396,7 +470,9 @@ static esp_err_t ws_handler(httpd_req_t *req)
     if (err != ESP_OK) return err;
     int fd = httpd_req_to_sockfd(req);
     if (frame.len == 0) return ESP_OK;
-    if (frame.len > MAX_FRAME) return ESP_FAIL;
+    bool binary = frame.type == HTTPD_WS_TYPE_BINARY;
+    if (binary && fd != s_client) return ESP_FAIL;  // images only from the signed-in companion
+    if (frame.len > (binary ? MAX_BINARY : MAX_FRAME)) return ESP_FAIL;
     if (fd != s_client && frame.len > PREAUTH_MAX) return ESP_FAIL;
 
     uint8_t *buf = heap_caps_malloc(frame.len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
@@ -406,6 +482,9 @@ static esp_err_t ws_handler(httpd_req_t *req)
     if (err == ESP_OK && frame.type == HTTPD_WS_TYPE_TEXT) {
         buf[frame.len] = 0;
         on_text(fd, (char *)buf);
+    } else if (err == ESP_OK && binary) {
+        s_last_rx_ms = now_ms();
+        on_binary(buf, frame.len);
     }
     free(buf);
     return err;
@@ -441,5 +520,6 @@ void hub_server_start(void)
     };
     httpd_register_uri_handler(s_server, &ws);
     shopping_web_register(s_server);  // the page at / and its API
+    ota_register(s_server);           // POST /update
     ESP_LOGI(TAG, "listening on :80");
 }

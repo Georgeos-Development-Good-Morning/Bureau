@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import subprocess
+import urllib.request
 
 from ..base import MediaProvider, NowPlaying
 from ..common.shortcuts import BaseShortcutRunner
@@ -98,6 +99,27 @@ class MacMedia(MediaProvider):
             self._last_app = paused.app
             return paused
         return NowPlaying(playing=False)
+
+    async def artwork(self) -> bytes | None:
+        """Spotify gives a web address for the cover; Music hands over the image itself."""
+        app = self._last_app
+        try:
+            if app == "Spotify":
+                url = await _osascript('tell application "Spotify" to return artwork url of current track')
+                if not url.startswith("http"):
+                    return None
+                return await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=10).read())
+            if app == "Music":
+                # Printed as «data tdta FFD8...»: four letters of type, then the file in hex.
+                raw = await _osascript(
+                    'tell application "Music" to return raw data of artwork 1 of current track')
+                start, end = raw.find("«data "), raw.rfind("»")
+                if start < 0 or end < 0:
+                    return None
+                return bytes.fromhex(raw[start + 10:end])
+        except Exception as e:
+            log.debug("cover read failed: %s", e)
+        return None
 
     async def control(self, command: str) -> None:
         verb = _COMMANDS.get(command)

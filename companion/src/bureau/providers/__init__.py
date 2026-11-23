@@ -52,7 +52,9 @@ def load(platform: str | None = None) -> Providers:
     if name == "macos":
         from .macos import MacMedia, MacShortcuts
 
-        # TODO: Apple Silicon GPU stats (needs a helper; powermetrics requires sudo).
+        from .macos.gpu import AppleGpu
+
+        stats.append(AppleGpu())
         return Providers(name, stats, MacMedia(), MacShortcuts())
 
     from .linux import LinuxShortcuts

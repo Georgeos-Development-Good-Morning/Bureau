@@ -53,6 +53,20 @@ menu "Bureau"
         help
             Decimal degrees, east positive (so negative in the Americas).
 
+    config BUREAU_NIGHT_START
+        int "Night starts at (hour, 0-23)"
+        range 0 23
+        default 23
+        help
+            With "Off at night" switched on in the board's Settings tab, the
+            screen turns off from this hour until the hour below. A touch
+            wakes it for a minute.
+
+    config BUREAU_NIGHT_END
+        int "Night ends at (hour, 0-23)"
+        range 0 23
+        default 7
+
     config BUREAU_ANIMATIONS
         bool "Animations"
         default y

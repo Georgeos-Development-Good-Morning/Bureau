@@ -17,11 +17,13 @@ enum {
     CAP_TRANSIT    = 1 << 8,
     CAP_GITHUB     = 1 << 9,
     CAP_LIGHTS     = 1 << 10,
+    CAP_COUNTDOWNS = 1 << 11,
+    CAP_UPTIME     = 1 << 12,
 };
 
 // The tabs in the rail, top to bottom. Settings is pinned to the bottom.
 enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_LIGHTS, UI_TAB_SHOPPING,
-       UI_TAB_TRANSIT, UI_TAB_GITHUB, UI_TAB_SETTINGS, UI_TAB_COUNT };
+       UI_TAB_TRANSIT, UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_SETTINGS, UI_TAB_COUNT };
 
 typedef struct {
     float cpu_load;        // 0-100, <0 = unknown
@@ -103,6 +105,22 @@ typedef struct {
     int brightness;  // 1-100, or -1 when the light can't be dimmed from here
 } ui_light_t;
 
+// Agenda: days until events, and whether websites are up.
+#define UI_MAX_COUNTDOWNS 6
+#define UI_MAX_SITES      6
+
+typedef struct {
+    char title[64];
+    int days;        // 0 = today
+    int month, day;  // 1-12, 1-31
+} ui_countdown_t;
+
+typedef struct {
+    char name[32];
+    bool up;
+    int ms;          // how long it took to answer
+} ui_site_t;
+
 #define UI_MAX_SHORTCUTS 6
 #define UI_ID_LEN 24
 #define UI_LABEL_LEN 24
@@ -118,6 +136,14 @@ void ui_set_capabilities(uint32_t caps);
 void ui_set_stats(const ui_stats_t *s);
 void ui_set_media(const ui_media_t *m);
 void ui_set_shortcuts(const ui_shortcut_t *items, int n);
+void ui_set_countdowns(const ui_countdown_t *events, int n);
+void ui_set_sites(const ui_site_t *sites, int n);
+// The cover of the current track: w x h pixels of RGB565, copied. NULL removes it.
+void ui_set_album_art(const uint8_t *rgb565, int w, int h);
+// Covers the screen with "Updating... 42 %" during a firmware update; a negative value removes it.
+void ui_show_update(int percent);
+// Provided by the platform (display.c on the board): turns the screen's light on or off.
+void ui_platform_backlight(bool on);
 // NULL empties the GitHub tab.
 void ui_set_github(const ui_github_t *g);
 void ui_set_lights(const ui_light_t *lights, int n);

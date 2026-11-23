@@ -26,6 +26,7 @@ class MockBoard:
         self.tap_every = tap_every
         self.quiet = quiet
         self.received: list[Message] = []
+        self.binary: list[bytes] = []
         self.hello: Message | None = None
 
     def log(self, *a) -> None:
@@ -58,6 +59,10 @@ class MockBoard:
         tapper = asyncio.create_task(self._tap(ws)) if self.tap_every else None
         try:
             async for raw in ws:
+                if isinstance(raw, bytes):   # a binary frame: album art
+                    self.binary.append(raw)
+                    self.log(f"binary  {len(raw)} bytes, starts {raw[:8].hex()}")
+                    continue
                 msg = protocol.decode(raw)
                 self.received.append(msg)
                 self.log(f"{msg.type:7s}", json.dumps(msg.data, ensure_ascii=False))

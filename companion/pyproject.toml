@@ -16,12 +16,15 @@ dependencies = [
 nvidia = ["nvidia-ml-py>=12"]
 # Montréal bus departures (STM real-time feed).
 transit = ["gtfs-realtime-bindings>=1.0"]
+# Album art on the Music tab.
+art = ["pillow>=10"]
 # Global key-combo shortcuts.
 keys = ["pynput>=1.7"]
 # Windows now-playing + media control.
 windows-media = [
     "winrt-Windows.Media.Control>=2.0; sys_platform == 'win32'",
     "winrt-Windows.Foundation>=2.0; sys_platform == 'win32'",
+    "winrt-Windows.Storage.Streams>=2.0; sys_platform == 'win32'",
 ]
 
 [project.scripts]
@@ -29,7 +32,7 @@ bureau = "bureau.__main__:main"
 bureau-mock-board = "bureau.tools.mock_board:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "gtfs-realtime-bindings>=1.0"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "gtfs-realtime-bindings>=1.0", "pillow>=10"]
 
 [build-system]
 requires = ["hatchling"]

@@ -23,6 +23,9 @@ enum {
     SET_TRANSIT_BUSES,  // next buses on the Transit tab
     SET_TAB_LIGHTS,
     SET_TAB_GITHUB,
+    SET_TAB_AGENDA,
+    SET_SLEEP_WITH_PC,  // screen off once the computer has been away 5 minutes
+    SET_NIGHT_OFF,      // screen off during the night hours set in menuconfig
     SET_COUNT
 };
 
@@ -30,11 +33,13 @@ typedef struct {
     bool on[SET_COUNT];
 } settings_t;
 
-// Everything on, in Celsius; the clock format and animations start from menuconfig.
+// Everything shown, in Celsius, screen always on; the clock format and animations start from menuconfig.
 static inline void settings_defaults(settings_t *s)
 {
     for (int i = 0; i < SET_COUNT; i++) s->on[i] = true;
     s->on[SET_FAHRENHEIT] = false;
+    s->on[SET_SLEEP_WITH_PC] = false;
+    s->on[SET_NIGHT_OFF] = false;
 #ifndef CONFIG_BUREAU_ANIMATIONS
     s->on[SET_ANIMATIONS] = false;
 #endif

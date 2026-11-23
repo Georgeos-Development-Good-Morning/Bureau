@@ -1,5 +1,5 @@
-// The whole UI: a tab rail on the left and nine pages (Home, System,
-// Music, Shortcuts, Lights, Shopping, Transit, GitHub, Settings). 800x480, dark theme, English or French.
+// The whole UI: a tab rail on the left and ten pages (Home, System,
+// Music, Shortcuts, Lights, Shopping, Transit, Agenda, GitHub, Settings). 800x480, dark theme, English or French.
 //
 // Kept cheap to draw on the ESP32-S3: flat fills only (no shadows, gradients,
 // opacity layers or scaled/rotated objects). Animations move or resize small
@@ -86,19 +86,21 @@ typedef struct {
     const char *transit, *metro, *buses, *lines[UI_TRANSIT_LINES], *normal, *waiting;
     const char *contributions, *streak, *gh_counts[3], *ci[4];  // ci indexed by UI_CI_*
     const char *lights, *light_on, *light_off, *scene, *no_lights;
+    const char *days_left, *sites, *today, *tomorrow, *down, *updating;
     const char *days[7], *months[12];
 } strings_t;
 
 static const strings_t EN = {
     "Connected", "Waiting for PC", "Nothing playing", "No shortcuts set up",
     "Start the Bureau app on your computer\nto see its stats, music and shortcuts.",
-    {"Home", "System", "Music", "Shortcuts", "Lights", "Shopping", "Transit", "GitHub", "Settings"},
+    {"Home", "System", "Music", "Shortcuts", "Lights", "Shopping", "Transit", "Agenda", "GitHub", "Settings"},
     {"Good morning", "Good afternoon", "Good evening", "Good night"},
     "System", "Shortcuts", "NOW PLAYING", "HISTORY", "NETWORK", "DISK", "GB",
     {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"},
     "Settings", {"HOME", "TABS", "DISPLAY", "TRANSIT"},
     {"Weather", "PC load", "Now playing", "System", "Music", "Shortcuts",
-     "Animations", "24-hour clock", "Fahrenheit", "Shopping", "Transit", "Metro", "Buses", "Lights", "GitHub"},
+     "Animations", "24-hour clock", "Fahrenheit", "Shopping", "Transit", "Metro", "Buses", "Lights", "GitHub", "Agenda",
+     "Sleep with PC", "Off at night"},
     "Language and shortcuts are set in the Bureau app on your computer.",
     "Shopping list", "left", "Clear ticked", "Your list is empty", "Add items from your phone at",
     "Transit", "METRO", "NEXT BUSES", {"Green", "Orange", "Yellow", "Blue"}, "Normal service",
@@ -106,6 +108,7 @@ static const strings_t EN = {
     "contributions this year", "day streak", {"Open pull requests", "Review requests", "Assigned issues"},
     {"--", "passing", "failing", "running"},
     "Lights", "On", "Off", "Scene", "Waiting for your lights",
+    "DAYS LEFT", "SITES", "Today", "Tomorrow", "down", "Updating",
     {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
     {"January", "February", "March", "April", "May", "June", "July", "August",
      "September", "October", "November", "December"},
@@ -113,13 +116,14 @@ static const strings_t EN = {
 static const strings_t FR = {
     "Connecté", "En attente du PC", "Rien en lecture", "Aucun raccourci configuré",
     "Lancez l'application Bureau sur votre ordinateur\npour voir ses stats, sa musique et ses raccourcis.",
-    {"Accueil", "Système", "Musique", "Raccourcis", "Lumières", "Courses", "Transport", "GitHub", "Réglages"},
+    {"Accueil", "Système", "Musique", "Raccourcis", "Lumières", "Courses", "Transport", "Agenda", "GitHub", "Réglages"},
     {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"},
     "Système", "Raccourcis", "EN LECTURE", "HISTORIQUE", "RÉSEAU", "DISQUE", "Go",
     {"Dégagé", "Éclaircies", "Nuageux", "Brouillard", "Bruine", "Pluie", "Neige", "Orage"},
     "Réglages", {"ACCUEIL", "ONGLETS", "AFFICHAGE", "TRANSPORT"},
     {"Météo", "Charge du PC", "Lecture", "Système", "Musique", "Raccourcis",
-     "Animations", "Format 24 h", "Fahrenheit", "Courses", "Transport", "Métro", "Bus", "Lumières", "GitHub"},
+     "Animations", "Format 24 h", "Fahrenheit", "Courses", "Transport", "Métro", "Bus", "Lumières", "GitHub", "Agenda",
+     "Veille avec le PC", "Éteint la nuit"},
     "La langue et les raccourcis se règlent dans l'application Bureau sur votre ordinateur.",
     "Liste de courses", "à acheter", "Retirer les cochés", "La liste est vide", "Ajoutez des articles depuis votre téléphone à",
     "Transport", "MÉTRO", "PROCHAINS BUS", {"Verte", "Orange", "Jaune", "Bleue"}, "Service normal",
@@ -127,6 +131,7 @@ static const strings_t FR = {
     "contributions cette année", "jours de suite", {"Pull requests ouvertes", "Revues demandées", "Issues assignées"},
     {"--", "réussi", "échec", "en cours"},
     "Lumières", "Allumée", "Éteinte", "Scène", "En attente de vos lumières",
+    "JOURS RESTANTS", "SITES", "Aujourd'hui", "Demain", "hors ligne", "Mise à jour",
     {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"},
     {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
      "septembre", "octobre", "novembre", "décembre"},
@@ -218,6 +223,27 @@ static light_card_t s_li_card[UI_MAX_LIGHTS];
 static ui_light_t s_lights[UI_MAX_LIGHTS];
 static int s_n_lights;
 
+// Agenda
+static lv_obj_t *s_ag_title, *s_ag_events_card, *s_ag_events_title, *s_ag_sites_card, *s_ag_sites_title;
+static struct {
+    lv_obj_t *row, *number, *title, *date;
+} s_ag_event[UI_MAX_COUNTDOWNS];
+static struct {
+    lv_obj_t *row, *dot, *name, *status;
+    bool pulsing;
+} s_ag_site[UI_MAX_SITES];
+static ui_countdown_t s_countdowns[UI_MAX_COUNTDOWNS];
+static ui_site_t s_sites[UI_MAX_SITES];
+static int s_n_countdowns, s_n_sites;
+
+// Album art, screen sleep, firmware update
+static lv_obj_t *s_art_img, *s_art_eq;
+static lv_image_dsc_t s_art_dsc;
+static uint8_t *s_art_px;
+static lv_obj_t *s_wake_catcher, *s_update, *s_update_text, *s_update_bar;
+static bool s_asleep;
+static uint32_t s_offline_since;
+
 // Settings
 static lv_obj_t *s_set_title, *s_set_group[4], *s_set_name[SET_COUNT], *s_set_switch[SET_COUNT], *s_set_note;
 
@@ -236,6 +262,10 @@ static void transit_anim_refresh(void);
 static void github_refresh(void);
 static void github_anim_refresh(bool opened);
 static void lights_refresh(void);
+static void tab_colors(void);
+static void sleep_cb(lv_timer_t *t);
+static void agenda_refresh(void);
+static void agenda_anim_refresh(void);
 static lv_obj_t *card_row(lv_obj_t *page, int y, int h);
 
 // ---- small helpers -------------------------------------------------------------------
@@ -654,7 +684,7 @@ static void eq_set(eq_t *eq, bool on)
 static void eq_refresh(void)
 {
     eq_set(&s_eq_small, s_playing && s_tab == UI_TAB_HOME);
-    eq_set(&s_eq_big, s_playing && s_tab == UI_TAB_MUSIC);
+    eq_set(&s_eq_big, s_playing && s_tab == UI_TAB_MUSIC && lv_obj_has_flag(s_art_img, LV_OBJ_FLAG_HIDDEN));
 }
 
 // ---- tabs ----------------------------------------------------------------------------
@@ -674,11 +704,26 @@ static bool tab_available(int tab)
         return s_set.on[SET_TAB_LIGHTS] && (s_caps & CAP_LIGHTS);
     case UI_TAB_GITHUB:
         return s_set.on[SET_TAB_GITHUB] && (s_caps & CAP_GITHUB);
+    case UI_TAB_AGENDA:
+        return s_set.on[SET_TAB_AGENDA] && (s_caps & (CAP_COUNTDOWNS | CAP_UPTIME));
     case UI_TAB_TRANSIT:
         return s_set.on[SET_TAB_TRANSIT] && (s_caps & CAP_TRANSIT) &&
                (s_set.on[SET_TRANSIT_METRO] || s_set.on[SET_TRANSIT_BUSES]);
     default:
         return true;
+    }
+}
+
+// The open tab is blue. The Agenda tab turns red while a watched site is down,
+// so it can be seen from any tab.
+static void tab_colors(void)
+{
+    bool site_down = false;
+    for (int i = 0; i < s_n_sites; i++) site_down |= !s_sites[i].up;
+    for (int i = 0; i < UI_TAB_COUNT; i++) {
+        uint32_t c = i == UI_TAB_AGENDA && site_down ? C_HOT : i == s_tab ? C_ACCENT : C_MUTED;
+        lv_obj_set_style_text_color(s_tab_icon[i], lv_color_hex(c), 0);
+        lv_obj_set_style_text_color(s_tab_text[i], lv_color_hex(c), 0);
     }
 }
 
@@ -688,13 +733,10 @@ static void tab_select(int tab, bool animate)
     int old = s_tab;
     s_tab = tab;
 
-    for (int i = 0; i < UI_TAB_COUNT; i++) {
-        set_visible(s_pages[i], i == tab);
-        uint32_t c = i == tab ? C_ACCENT : C_MUTED;
-        lv_obj_set_style_text_color(s_tab_icon[i], lv_color_hex(c), 0);
-        lv_obj_set_style_text_color(s_tab_text[i], lv_color_hex(c), 0);
-    }
+    for (int i = 0; i < UI_TAB_COUNT; i++) set_visible(s_pages[i], i == tab);
+    tab_colors();
     eq_refresh();
+    agenda_anim_refresh();
     transit_anim_refresh();
     github_anim_refresh(old != tab);
 
@@ -1512,6 +1554,143 @@ static void lights_make(lv_obj_t *p)
     lights_refresh();
 }
 
+// ---- agenda --------------------------------------------------------------------------
+// A site that is down has a pulsing dot while the tab is open.
+static void agenda_anim_refresh(void)
+{
+    for (int i = 0; i < UI_MAX_SITES; i++) {
+        bool pulse = ANIM && s_tab == UI_TAB_AGENDA && i < s_n_sites && !s_sites[i].up;
+        if (pulse == s_ag_site[i].pulsing) continue;
+        s_ag_site[i].pulsing = pulse;
+        lv_anim_delete(s_ag_site[i].dot, anim_bg_opa_cb);
+        lv_obj_set_style_bg_opa(s_ag_site[i].dot, LV_OPA_COVER, 0);
+        if (!pulse) continue;
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_ag_site[i].dot);
+        lv_anim_set_exec_cb(&a, anim_bg_opa_cb);
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_20);
+        lv_anim_set_duration(&a, 600);
+        lv_anim_set_playback_duration(&a, 600);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_start(&a);
+    }
+}
+
+static void agenda_refresh(void)
+{
+    for (int i = 0; i < UI_MAX_COUNTDOWNS; i++) {
+        set_visible(s_ag_event[i].row, i < s_n_countdowns);
+        if (i >= s_n_countdowns) continue;
+        const ui_countdown_t *e = &s_countdowns[i];
+        // The nearer the date, the warmer the number.
+        uint32_t color = e->days <= 0 ? C_HOT : e->days <= 3 ? C_WARN : e->days <= 14 ? C_TEXT : C_MUTED;
+        lv_label_set_text_fmt(s_ag_event[i].number, "%d", e->days < 0 ? 0 : e->days);
+        lv_obj_set_style_text_color(s_ag_event[i].number, lv_color_hex(color), 0);
+        lv_label_set_text(s_ag_event[i].title, e->title);
+        const char *month = e->month >= 1 && e->month <= 12 ? STR->months[e->month - 1] : "";
+        if (e->days <= 0) lv_label_set_text(s_ag_event[i].date, STR->today);
+        else if (e->days == 1) lv_label_set_text(s_ag_event[i].date, STR->tomorrow);
+        else if (s_fr) lv_label_set_text_fmt(s_ag_event[i].date, "%d %s", e->day, month);
+        else lv_label_set_text_fmt(s_ag_event[i].date, "%s %d", month, e->day);
+    }
+    for (int i = 0; i < UI_MAX_SITES; i++) {
+        set_visible(s_ag_site[i].row, i < s_n_sites);
+        if (i >= s_n_sites) continue;
+        const ui_site_t *site = &s_sites[i];
+        lv_label_set_text(s_ag_site[i].name, site->name);
+        lv_obj_set_style_bg_color(s_ag_site[i].dot, lv_color_hex(site->up ? C_OK : C_HOT), 0);
+        if (site->up) lv_label_set_text_fmt(s_ag_site[i].status, "%d ms", site->ms);
+        else lv_label_set_text(s_ag_site[i].status, STR->down);
+        lv_obj_set_style_text_color(s_ag_site[i].status, lv_color_hex(site->up ? C_MUTED : C_HOT), 0);
+    }
+    // Each half shows only when the computer sends it; the other takes the room.
+    set_visible(s_ag_events_card, s_n_countdowns > 0);
+    set_visible(s_ag_sites_card, s_n_sites > 0);
+    agenda_anim_refresh();
+}
+
+static void agenda_make(lv_obj_t *p)
+{
+    s_ag_title = label(p, f_title, C_TEXT, "Agenda");
+    lv_obj_set_pos(s_ag_title, PAD + 2, 16);
+    lv_obj_t *row = card_row(p, 62, 402);
+
+    // Countdowns: days left as a big number, then what it is and when.
+    s_ag_events_card = card(row);
+    lv_obj_set_height(s_ag_events_card, LV_PCT(100));
+    lv_obj_set_flex_grow(s_ag_events_card, 1);
+    s_ag_events_title = caption(s_ag_events_card, EN.days_left);
+    for (int i = 0; i < UI_MAX_COUNTDOWNS; i++) {
+        lv_obj_t *line = box(s_ag_events_card);
+        lv_obj_set_size(line, LV_PCT(100), 52);
+        lv_obj_set_pos(line, 0, 34 + i * 56);
+        s_ag_event[i].row = line;
+        s_ag_event[i].number = label(line, f_title, C_TEXT, "");
+        lv_obj_set_width(s_ag_event[i].number, 52);
+        lv_obj_set_style_text_align(s_ag_event[i].number, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_align(s_ag_event[i].number, LV_ALIGN_LEFT_MID, 0, 0);
+        s_ag_event[i].title = label(line, f_text, C_TEXT, "");
+        lv_obj_set_width(s_ag_event[i].title, LV_PCT(100));
+        lv_obj_set_style_pad_right(s_ag_event[i].title, 68, 0);  // leaves room for the number column
+        one_line(s_ag_event[i].title, f_text);
+        lv_obj_set_pos(s_ag_event[i].title, 68, 0);
+        s_ag_event[i].date = label(line, f_small, C_MUTED, "");
+        lv_obj_set_pos(s_ag_event[i].date, 68, 28);
+    }
+
+    // Sites: a dot, the name, and how fast it answered (or that it didn't).
+    s_ag_sites_card = card(row);
+    lv_obj_set_height(s_ag_sites_card, LV_PCT(100));
+    lv_obj_set_flex_grow(s_ag_sites_card, 1);
+    s_ag_sites_title = caption(s_ag_sites_card, EN.sites);
+    for (int i = 0; i < UI_MAX_SITES; i++) {
+        lv_obj_t *line = box(s_ag_sites_card);
+        lv_obj_set_size(line, LV_PCT(100), 52);
+        lv_obj_set_pos(line, 0, 34 + i * 56);
+        s_ag_site[i].row = line;
+        s_ag_site[i].dot = dot(line, 12, C_OK);
+        lv_obj_align(s_ag_site[i].dot, LV_ALIGN_LEFT_MID, 2, 0);
+        s_ag_site[i].name = label(line, f_text, C_TEXT, "");
+        lv_obj_set_width(s_ag_site[i].name, LV_PCT(100));
+        lv_obj_set_style_pad_right(s_ag_site[i].name, 116, 0);  // dot on the left, status on the right
+        one_line(s_ag_site[i].name, f_text);
+        lv_obj_align(s_ag_site[i].name, LV_ALIGN_LEFT_MID, 26, 0);
+        s_ag_site[i].status = label(line, f_small, C_MUTED, "");
+        lv_obj_align(s_ag_site[i].status, LV_ALIGN_RIGHT_MID, 0, 0);
+    }
+    agenda_refresh();
+}
+
+// ---- screen sleep --------------------------------------------------------------------
+#define SLEEP_AFTER_MS (5 * 60 * 1000)  // "Sleep with PC": this long after the computer went away
+#define WAKE_HOLD_MS   (60 * 1000)      // a touch keeps the screen on this long
+
+static bool night_now(void)
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (tm.tm_year < 120) return false;  // clock not set yet
+    int h = tm.tm_hour, start = CONFIG_BUREAU_NIGHT_START, end = CONFIG_BUREAU_NIGHT_END;
+    return start > end ? (h >= start || h < end) : (h >= start && h < end);  // usually spans midnight
+}
+
+// Decides four times a second whether the screen should be lit.
+static void sleep_cb(lv_timer_t *t)
+{
+    if (hub_server_pc_online()) s_offline_since = lv_tick_get();
+    bool sleep = (s_set.on[SET_SLEEP_WITH_PC] && lv_tick_elaps(s_offline_since) > SLEEP_AFTER_MS) ||
+                 (s_set.on[SET_NIGHT_OFF] && night_now());
+    if (lv_display_get_inactive_time(NULL) < WAKE_HOLD_MS) sleep = false;       // someone just touched it
+    if (s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN)) sleep = false;  // show update progress
+    if (sleep == s_asleep) return;
+    s_asleep = sleep;
+    ui_platform_backlight(!sleep);
+    set_visible(s_wake_catcher, sleep);
+}
+
 // ---- text that depends on language or time -------------------------------------------
 static void rate_text(lv_obj_t *l, float kbps)
 {
@@ -1556,6 +1735,9 @@ static void refresh_static_text(void)
     lv_label_set_text(s_li_title, STR->lights);
     lv_label_set_text(s_li_waiting, STR->no_lights);
     lights_refresh();
+    lv_label_set_text(s_ag_events_title, STR->days_left);
+    lv_label_set_text(s_ag_sites_title, STR->sites);
+    agenda_refresh();
     weather_refresh();
 }
 
@@ -1606,6 +1788,9 @@ static void tick_cb(lv_timer_t *t)
         ui_set_transit(NULL);
         ui_set_github(NULL);
         ui_set_lights(NULL, 0);
+        ui_set_countdowns(NULL, 0);
+        ui_set_sites(NULL, 0);
+        ui_set_album_art(NULL, 0, 0);
     }
     if (online != s_was_online || !t) {
         // While waiting for the PC, the dot in the rail breathes.
@@ -1660,7 +1845,7 @@ static void rail_make(lv_obj_t *scr)
 {
     static const char *const icons[UI_TAB_COUNT] = {
         LV_SYMBOL_HOME, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO, LV_SYMBOL_KEYBOARD, LV_SYMBOL_POWER,
-        LV_SYMBOL_LIST, LV_SYMBOL_GPS, LV_SYMBOL_SHUFFLE, LV_SYMBOL_SETTINGS,
+        LV_SYMBOL_LIST, LV_SYMBOL_GPS, LV_SYMBOL_BELL, LV_SYMBOL_SHUFFLE, LV_SYMBOL_SETTINGS,
     };
     lv_obj_t *rail = box(scr);
     lv_obj_set_size(rail, RAIL_W, SCREEN_H);
@@ -1684,7 +1869,7 @@ static void rail_make(lv_obj_t *scr)
     // pinned to the bottom.
     lv_obj_t *tabs = box(rail);
     lv_obj_set_size(tabs, RAIL_W, LV_SIZE_CONTENT);
-    lv_obj_set_pos(tabs, 0, 4);
+    lv_obj_set_pos(tabs, 0, 2);
     lv_obj_set_flex_flow(tabs, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(tabs, 1, 0);
 
@@ -1704,8 +1889,9 @@ static void rail_make(lv_obj_t *scr)
         s_tab_btn[i] = b;
     }
 
-    s_rail_dot = dot(rail, 10, C_WARN);
-    lv_obj_align(s_rail_dot, LV_ALIGN_BOTTOM_MID, 0, -54);
+    // Connection status, in the rail's top corner so it shows on every tab.
+    s_rail_dot = dot(rail, 8, C_WARN);
+    lv_obj_align(s_rail_dot, LV_ALIGN_TOP_RIGHT, -9, 7);
 }
 
 static void home_make(lv_obj_t *p)
@@ -1888,6 +2074,12 @@ static void music_make(lv_obj_t *p)
     lv_obj_t *eq = box(art);
     eq_make(&s_eq_big, eq, EQ_MAX_BARS, 16, 10, 16, 150);
     lv_obj_align(eq, LV_ALIGN_BOTTOM_MID, 0, -8);
+    s_art_eq = eq;
+    // The track's cover, when the companion sends one, takes the equaliser's place.
+    lv_obj_set_style_pad_all(art, 0, 0);
+    s_art_img = lv_image_create(art);
+    lv_obj_center(s_art_img);
+    lv_obj_add_flag(s_art_img, LV_OBJ_FLAG_HIDDEN);
 
     // Right: what is playing.
     const int x = PAD + 224 + 28, w = PAGE_W - PAD - x;
@@ -2009,13 +2201,13 @@ static void settings_make(lv_obj_t *p)
 
     // Three cards of switches. The first holds two groups: Home, then Transit.
     enum { HEADING = -2, NONE = -1 };
-    static const int8_t cards[3][7] = {
-        {SET_HOME_WEATHER, SET_HOME_LOAD, SET_HOME_MEDIA, HEADING, SET_TRANSIT_METRO, SET_TRANSIT_BUSES, NONE},
+    static const int8_t cards[3][8] = {
+        {SET_HOME_WEATHER, SET_HOME_LOAD, SET_HOME_MEDIA, HEADING, SET_TRANSIT_METRO, SET_TRANSIT_BUSES, NONE, NONE},
         {SET_TAB_SYSTEM, SET_TAB_MUSIC, SET_TAB_SHORTCUTS, SET_TAB_LIGHTS, SET_TAB_SHOPPING, SET_TAB_TRANSIT,
-         SET_TAB_GITHUB},
-        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, NONE, NONE, NONE, NONE},
+         SET_TAB_AGENDA, SET_TAB_GITHUB},
+        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, SET_SLEEP_WITH_PC, SET_NIGHT_OFF, NONE, NONE, NONE},
     };
-    lv_obj_t *row = card_row(p, 62, 340);
+    lv_obj_t *row = card_row(p, 62, 352);
     for (int g = 0; g < 3; g++) {
         lv_obj_t *c = card(row);
         lv_obj_set_height(c, LV_PCT(100));
@@ -2023,7 +2215,7 @@ static void settings_make(lv_obj_t *p)
         lv_obj_set_style_pad_hor(c, 14, 0);
         s_set_group[g] = caption(c, EN.groups[g]);
         int y = 30;
-        for (int k = 0; k < 7; k++) {
+        for (int k = 0; k < 8; k++) {
             int i = cards[g][k];
             if (i == NONE) continue;
             if (i == HEADING) {
@@ -2033,9 +2225,9 @@ static void settings_make(lv_obj_t *p)
                 continue;
             }
             lv_obj_t *line = box(c);
-            lv_obj_set_size(line, LV_PCT(100), 40);
+            lv_obj_set_size(line, LV_PCT(100), 36);
             lv_obj_set_pos(line, 0, y);
-            y += 40;
+            y += 36;
             lv_obj_add_flag(line, LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(line, setting_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
             s_set_name[i] = label(line, f_small, C_TEXT, EN.names[i]);
@@ -2057,7 +2249,7 @@ static void settings_make(lv_obj_t *p)
 
     s_set_note = label(p, f_small, C_MUTED, EN.settings_note);
     lv_obj_set_width(s_set_note, INNER_W - 8);
-    lv_obj_set_pos(s_set_note, PAD + 4, 412);
+    lv_obj_set_pos(s_set_note, PAD + 4, 422);
 }
 
 // ---- public API ------------------------------------------------------------------------
@@ -2086,6 +2278,7 @@ void ui_init(void)
     transit_make(s_pages[UI_TAB_TRANSIT]);
     lights_make(s_pages[UI_TAB_LIGHTS]);
     github_make(s_pages[UI_TAB_GITHUB]);
+    agenda_make(s_pages[UI_TAB_AGENDA]);
     settings_make(s_pages[UI_TAB_SETTINGS]);
     rail_make(scr);  // last, so it stays on top of a page sliding in
 
@@ -2094,6 +2287,14 @@ void ui_init(void)
     settings_apply();
 
     lv_timer_create(tick_cb, 1000, NULL);
+
+    // Screen sleep: an invisible sheet over everything while the screen is off,
+    // so the touch that wakes it doesn't also press whatever is underneath.
+    s_wake_catcher = box(lv_layer_top());
+    lv_obj_set_size(s_wake_catcher, SCREEN_W, SCREEN_H);
+    lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    s_offline_since = lv_tick_get();
+    lv_timer_create(sleep_cb, 250, NULL);
 }
 
 void ui_set_capabilities(uint32_t caps)
@@ -2227,6 +2428,73 @@ void ui_set_lang_fr(bool fr)
     s_fr = fr;
     refresh_static_text();
     tick_cb(NULL);
+}
+
+void ui_set_countdowns(const ui_countdown_t *events, int n)
+{
+    if (n > UI_MAX_COUNTDOWNS) n = UI_MAX_COUNTDOWNS;
+    if (!events) n = 0;
+    s_n_countdowns = n;
+    for (int i = 0; i < n; i++) s_countdowns[i] = events[i];
+    agenda_refresh();
+}
+
+void ui_set_sites(const ui_site_t *sites, int n)
+{
+    if (n > UI_MAX_SITES) n = UI_MAX_SITES;
+    if (!sites) n = 0;
+    s_n_sites = n;
+    for (int i = 0; i < n; i++) s_sites[i] = sites[i];
+    agenda_refresh();
+    tab_colors();
+}
+
+void ui_set_album_art(const uint8_t *rgb565, int w, int h)
+{
+    uint8_t *old = s_art_px;
+    size_t bytes = (size_t)w * h * 2;
+    uint8_t *copy = rgb565 && w > 0 && h > 0 ? lv_malloc(bytes) : NULL;
+    if (copy) {
+        memcpy(copy, rgb565, bytes);
+        memset(&s_art_dsc, 0, sizeof(s_art_dsc));
+        s_art_dsc.header.magic = LV_IMAGE_HEADER_MAGIC;
+        s_art_dsc.header.cf = LV_COLOR_FORMAT_RGB565;
+        s_art_dsc.header.w = w;
+        s_art_dsc.header.h = h;
+        s_art_dsc.header.stride = w * 2;
+        s_art_dsc.data_size = bytes;
+        s_art_dsc.data = copy;
+        lv_image_cache_drop(&s_art_dsc);  // same address as the last cover: forget the old one
+        lv_image_set_src(s_art_img, &s_art_dsc);
+    }
+    s_art_px = copy;
+    set_visible(s_art_img, copy != NULL);
+    set_visible(s_art_eq, copy == NULL);
+    if (old) lv_free(old);
+    eq_refresh();
+}
+
+void ui_show_update(int percent)
+{
+    if (!s_update) {
+        // Built on first use: a plain sheet over everything.
+        s_update = box(lv_layer_top());
+        lv_obj_set_size(s_update, SCREEN_W, SCREEN_H);
+        lv_obj_set_style_bg_color(s_update, lv_color_hex(C_BG), 0);
+        lv_obj_set_style_bg_opa(s_update, LV_OPA_COVER, 0);
+        lv_obj_add_flag(s_update, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
+        s_update_text = label(s_update, f_title, C_TEXT, "");
+        lv_obj_align(s_update_text, LV_ALIGN_CENTER, 0, -24);
+        s_update_bar = lv_bar_create(s_update);
+        lv_obj_set_size(s_update_bar, 420, 10);
+        lv_obj_align(s_update_bar, LV_ALIGN_CENTER, 0, 24);
+        bar_style(s_update_bar, C_ACCENT);
+    }
+    set_visible(s_update, percent >= 0);
+    if (percent < 0) return;
+    if (percent > 100) percent = 100;
+    lv_label_set_text_fmt(s_update_text, "%s  %d %%", STR->updating, percent);
+    lv_bar_set_value(s_update_bar, percent, LV_ANIM_OFF);
 }
 
 void ui_set_github(const ui_github_t *g)

@@ -9,8 +9,8 @@ over Wi-Fi, and works with **Windows and macOS**. The UI is in English or French
 Tabs down the left side: **Home** (clock, weather, PC load, what's playing),
 **System** (gauges, history chart, network and disk), **Music**, **Shortcuts**,
 **Lights** (Govee and Apple Home), **Shopping** (a list you tick off),
-**Transit** (Montréal metro and buses) and **GitHub**, plus **Settings** at the
-bottom. Tap a tab or swipe up and down to move between them. A tab only appears
+**Transit** (Montréal metro and buses), **Agenda** (countdowns and site
+uptime) and **GitHub**, plus **Settings** at the bottom. Tap a tab or swipe up and down to move between them. A tab only appears
 when there is something to put in it.
 
 | Home | System |
@@ -137,12 +137,79 @@ repos = ["you/project"]   # optional: repositories whose CI status is shown
 
 It refreshes every five minutes.
 
+### Agenda: countdowns and site uptime
+
+![Agenda tab](docs/preview-agenda.png)
+
+**Countdowns** show the days left until deadlines and events, soonest first,
+with the number turning amber and then red as the date nears. Events come from
+calendar feeds (the "secret address in iCal format" of a Google calendar, an
+iCloud or Outlook ICS link), from dates in the config, or both:
+
+```toml
+[countdowns]
+urls = ["https://calendar.google.com/calendar/ical/.../basic.ics"]
+days = 90                 # how far ahead to look
+
+[[countdowns.events]]
+title = "Client launch"
+date = 2026-12-15
+```
+
+Yearly repeats such as birthdays roll forward to their next date; other
+repeating events (a weekly meeting) are counted once, from their first date. A
+calendar's secret address lets anyone who has it read the calendar, and it is
+stored in `config.toml` as plain text.
+
+**Site uptime** checks up to six websites every minute:
+
+```toml
+[[sites]]
+name = "Client A"
+url = "https://example.com"
+```
+
+A site counts as up when it answers with a normal page within 10 seconds; an
+error page counts as down. While any site is down, the Agenda tab's icon turns
+red on every tab.
+
+### Album art
+
+`uv sync --extra art` puts the current track's cover on the Music tab in place
+of the equaliser. On Windows it comes from the system media controls; on a Mac,
+from Spotify or Music.
+
+### Screen sleep and night mode
+
+Two switches in Settings, both off to begin with:
+
+- **Sleep with PC**: the screen turns off five minutes after the computer goes away.
+- **Off at night**: the screen is off from 23:00 to 07:00 (change the hours in
+  `idf.py menuconfig`).
+
+A touch wakes the screen for a minute, and that first touch doesn't press
+anything. This board's backlight can only be on or off, so there is no dimming.
+
+### Updating the firmware over Wi-Fi
+
+After the first flash over USB, new firmware can be sent over Wi-Fi:
+
+```bash
+uv run bureau update path/to/bureau.bin
+```
+
+`bureau.bin` is in `firmware/build/` after `idf.py build`, or in the `firmware`
+artifact of a CI run. The screen shows progress, then the board restarts. If
+the new firmware can't get back onto Wi-Fi, the board returns to the previous
+one at its next restart.
+
 ### Make it yours
 
 ![Settings](docs/preview-settings.png)
 
 The Settings tab has a switch for each part of the screen: the weather, PC load
-and now-playing strip on Home; metro and buses on Transit; each tab; and
+and now-playing strip on Home; metro and buses on Transit; each tab; screen
+sleep; and
 animations, 24-hour clock and Fahrenheit. Changes apply at once and are saved
 on the board, so they survive a restart. Language and shortcuts are still set
 in the companion's `config.toml`.
@@ -193,10 +260,12 @@ board hides the matching widget, so a Mac with no GPU stats simply has no GPU ti
 | Feature | Windows | macOS |
 |---|---|---|
 | CPU / RAM / disk / network | ✅ | ✅ |
-| GPU (NVIDIA) | ✅ | — (Apple Silicon: planned) |
+| GPU | ✅ NVIDIA | ✅ Apple Silicon (load and memory in use) |
 | Now playing + controls | ✅ any app (system media API) | ✅ Spotify & Apple Music |
 | Shortcuts: URL / app / keys / command / lock | ✅ | ✅ |
 | Montréal transit (STM) | ✅ | ✅ |
+| Album art | ✅ | ✅ Spotify & Apple Music |
+| Countdowns, site uptime | ✅ | ✅ |
 | GitHub | ✅ | ✅ |
 | Govee lights | ✅ | ✅ |
 | Apple Home lights | — | ✅ via Shortcuts |
@@ -255,7 +324,7 @@ layouts before flashing.
 - States: `all` (default), `mac` (no GPU), `idle` (nothing playing), `busy`
   (high load), `bare` (stats only), `offline` (first boot, no PC yet), `tour`,
   `watch` (8 seconds of frames on one tab).
-- Tabs: `home` (default), `system`, `music`, `shortcuts`, `lights`, `shopping`, `transit`, `github`, `settings`.
+- Tabs: `home` (default), `system`, `music`, `shortcuts`, `lights`, `shopping`, `transit`, `agenda`, `github`, `settings`.
 - `BUREAU_TAP="x,y"` taps a point before the image is written, to test touch
   handling; `BUREAU_OFF="0,3"` starts with those settings flipped.
 
@@ -286,12 +355,12 @@ choppy on your board, turn them off on the Settings tab.
 - [x] **Lights**: Govee (local network) and Apple Home (through Shortcuts, Mac only)
 - [x] **STM**: metro line status and next bus departures (GTFS-realtime)
 - [x] Weather from Open-Meteo, fetched by the board so it works with the PC off
-- [ ] Countdowns (deadlines, events) from an ICS calendar feed
-- [ ] Site uptime checks for client projects
-- [ ] Album art (binary frames)
-- [ ] Screen sleep / night mode, Wi-Fi firmware updates
+- [x] Countdowns (deadlines, events) from an ICS calendar feed
+- [x] Site uptime checks for client projects
+- [x] Album art (binary frames)
+- [x] Screen sleep / night mode, Wi-Fi firmware updates
 - [ ] Packaged installers (PyInstaller) for Windows and macOS on each release
-- [ ] Apple Silicon GPU stats
+- [x] Apple Silicon GPU stats
 
 ### Portable mode
 

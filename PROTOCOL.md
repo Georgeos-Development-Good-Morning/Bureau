@@ -8,7 +8,7 @@ that speaks this protocol can drive it.
 
 - The board runs a WebSocket server at `ws://<hostname>.local/ws` (default hostname: `bureau`).
 - It also advertises the mDNS service `_bureau._tcp` on port 80.
-- Every frame is a UTF-8 JSON text frame. Binary frames are reserved for images (album art) in a later version.
+- Messages are UTF-8 JSON text frames. Images (album art) travel as binary frames; see "Binary frames".
 - Traffic is **not encrypted**. Keep the board on a network you trust.
 
 ## Envelope
@@ -77,6 +77,9 @@ Known capabilities:
 | `transit`     | Metro line status and next departures |
 | `github`      | Contribution chart, open work, CI status |
 | `lights`      | Smart lights the board can switch |
+| `countdowns`  | Days until upcoming events |
+| `uptime`      | Whether watched websites are up |
+| `media.art`   | Sends album art as binary frames (the board needs no flag for it) |
 
 ### `stats`
 
@@ -181,6 +184,24 @@ Sent when anything changes. Up to 6. `on` is `null` when the state isn't known.
 `brightness` (1–100) is present only for lights that can be dimmed. A `scene`
 is a button with no state.
 
+### `countdowns`
+
+```json
+{ "v": 1, "type": "countdowns",
+  "data": { "events": [{ "title": "Client launch", "days": 22, "date": "2026-12-15" }] } }
+```
+
+Up to 6, soonest first. `days` is whole days from today (`0` = today).
+
+### `uptime`
+
+```json
+{ "v": 1, "type": "uptime",
+  "data": { "sites": [{ "name": "Client A", "up": true, "ms": 182 }] } }
+```
+
+Up to 6. `ms` is how long the site took to answer.
+
 ### `alert`
 
 ```json
@@ -203,6 +224,23 @@ Board-side settings the companion pushes (screen layout, language, etc.).
 ```
 
 `lang` is `en` or `fr`.
+
+## Binary frames
+
+A binary WebSocket frame from the companion carries an image. It starts with an
+8-byte header (numbers little-endian), then the pixels:
+
+| Bytes | Meaning |
+|-------|---------|
+| 0–1   | `BA` |
+| 2     | Kind. `1` = album art for the current track |
+| 3     | Pixel format. `1` = RGB565, two bytes per pixel, little-endian, row by row |
+| 4–5   | Width |
+| 6–7   | Height |
+
+Width and height are at most 240. A frame with width and height 0 and no pixels
+means "no image": the board removes the cover. The board accepts binary frames
+only after a valid `hello`, and ignores kinds and formats it doesn't know.
 
 ## Board → companion
 
@@ -252,6 +290,13 @@ An item's `id` never changes; its position can. Text is cut to 47 bytes and the
 list holds 40 items; an `add` beyond that is ignored.
 
 These requests need **no token**. Anyone on the network can read and edit the list.
+
+## Firmware update (HTTP)
+
+`POST /update` with a firmware image as the body and the companion token in an
+`X-Bureau-Token` header. The board writes the image to its spare firmware slot,
+checks it, replies, and restarts. A wrong token gets `401`; a body that isn't
+firmware for this board gets `400`. Like everything else here, it is not encrypted.
 
 ## Versioning
 

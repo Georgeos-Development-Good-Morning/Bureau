@@ -12,6 +12,7 @@ VERSION = 1
 KNOWN_CAPABILITIES = frozenset({
     "stats.cpu", "stats.ram", "stats.gpu", "stats.disk", "stats.net",
     "media", "shortcuts", "claude", "transit", "github", "lights",
+    "countdowns", "uptime", "media.art",
 })
 
 

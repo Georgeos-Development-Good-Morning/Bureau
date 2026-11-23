@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 import os
 import sys
@@ -15,9 +16,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .providers.base import Shortcut
+from .providers.common.countdowns import CountdownConfig
 from .providers.common.github import GithubConfig
 from .providers.common.lights import LightConfig
 from .providers.common.transit_stm import Stop, TransitConfig
+from .providers.common.uptime import Site
 
 log = logging.getLogger(__name__)
 
@@ -111,6 +114,22 @@ icon = "lock"
 # name = "Movie time"
 # kind = "apple"
 # shortcut = "Movie time"
+
+# Agenda tab: days until deadlines and events.
+#
+# [countdowns]
+# urls = ["https://calendar.google.com/calendar/ical/.../basic.ics"]   # calendar feeds (ICS)
+# days = 90                 # how far ahead to look
+#
+# [[countdowns.events]]     # or write dates here
+# title = "Client launch"
+# date = 2026-12-15
+
+# Agenda tab: are these websites up? Checked every minute, up to 6.
+#
+# [[sites]]
+# name = "Client A"
+# url = "https://example.com"
 """
 
 
@@ -134,6 +153,8 @@ class Config:
     transit: TransitConfig = field(default_factory=TransitConfig)
     github: GithubConfig = field(default_factory=GithubConfig)
     lights: list[LightConfig] = field(default_factory=list)
+    countdowns: CountdownConfig = field(default_factory=CountdownConfig)
+    sites: list[Site] = field(default_factory=list)
 
     @property
     def url(self) -> str:
@@ -241,6 +262,24 @@ def load(path: Path | None = None) -> Config:
                     on=str(x.get("on", "")), off=str(x.get("off", "")))
         for x in raw.get("lights", [])
     ]
+    cd = raw.get("countdowns", {})
+    events = []
+    for e in cd.get("events", []):
+        when = e.get("date")
+        if isinstance(when, datetime.datetime):
+            when = when.date()
+        if isinstance(when, str):
+            try:
+                when = datetime.date.fromisoformat(when)
+            except ValueError:
+                when = None
+        if isinstance(when, datetime.date):
+            events.append((str(e.get("title", "?")), when))
+        else:
+            log.warning("countdown %r needs a date like 2026-12-15", e.get("title"))
+    countdowns = CountdownConfig(urls=[str(u) for u in cd.get("urls", [])], events=events,
+                                 days=int(cd.get("days", 90)))
+    sites = [Site(name=str(s.get("name", s["url"])), url=str(s["url"])) for s in raw.get("sites", [])]
     return Config(
         host=board.get("host", "bureau.local"),
         port=int(board.get("port", 80)),
@@ -250,6 +289,8 @@ def load(path: Path | None = None) -> Config:
         transit=transit,
         github=github,
         lights=lights,
+        countdowns=countdowns,
+        sites=sites,
     )
 
 

@@ -50,6 +50,10 @@ class MediaProvider(Provider):
     async def control(self, command: str) -> None:
         """command is one of: play_pause, next, prev."""
 
+    async def artwork(self) -> bytes | None:
+        """The current track's cover as an image file (JPEG, PNG...), if the OS offers one."""
+        return None
+
 
 @dataclass
 class Shortcut:

@@ -1,10 +1,10 @@
 idf_component_register(
-    SRCS "main.c" "board.c" "display.c" "net.c" "hub_server.c" "ui.c" "settings.c" "shopping.c" "shopping_web.c" "weather.c" "lv_mem_psram.c"
+    SRCS "main.c" "board.c" "display.c" "net.c" "hub_server.c" "ui.c" "settings.c" "shopping.c" "shopping_web.c" "weather.c" "ota.c" "lv_mem_psram.c"
     INCLUDE_DIRS "."
     EMBED_FILES "fonts/Inter-Medium.ttf" "fonts/Inter-SemiBold.ttf"
     EMBED_TXTFILES "web/shopping.html"
     REQUIRES esp_lcd esp_driver_i2c esp_driver_gpio esp_wifi esp_netif esp_event nvs_flash
-             esp_http_server esp_http_client mbedtls json esp_timer
+             esp_http_server esp_http_client mbedtls json esp_timer app_update
 )
 
 # LVGL calls lv_malloc_core() & co. from lv_mem_psram.c; nothing in main refers

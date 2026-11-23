@@ -5,6 +5,7 @@
 #include "hub_server.h"
 #include "net.h"
 #include "nvs_flash.h"
+#include "ota.h"
 #include "shopping.h"
 #include "ui.h"
 #include "weather.h"
@@ -29,6 +30,7 @@ void app_main(void)
     display_unlock();
 
     hub_server_start();
+    ota_confirm_when_healthy();
 #ifdef CONFIG_BUREAU_WEATHER
     weather_start();
 #endif

@@ -9,13 +9,15 @@ from typing import Any
 import websockets
 from websockets.exceptions import ConnectionClosed
 
-from . import __version__, protocol
+from . import __version__, art, protocol
 from .config import Config
 from .protocol import Message
 from .providers import Providers
+from .providers.common.countdowns import Countdowns
 from .providers.common.github import Github
 from .providers.common.lights import Lights
 from .providers.common.transit_stm import StmTransit
+from .providers.common.uptime import Uptime
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +26,8 @@ MEDIA_PERIOD_S = 1.0
 TRANSIT_PERIOD_S = 60.0
 GITHUB_PERIOD_S = 300.0
 LIGHTS_PERIOD_S = 1.0
+COUNTDOWNS_PERIOD_S = 600.0
+UPTIME_PERIOD_S = 60.0
 HELLO_TIMEOUT_S = 5.0
 
 
@@ -42,11 +46,27 @@ class Companion:
         self.lights = Lights(config.lights,
                              runner.run_apple_shortcut if runner.has_apple_shortcuts else None)
         self._last_lights: dict[str, Any] | None = None
+        self.countdowns = Countdowns(config.countdowns)
+        self.uptime = Uptime(config.sites)
+        self._art_for: tuple | None = None   # the track whose cover the board has
 
     @property
     def capabilities(self) -> set[str]:
-        return (self.p.capabilities | self.transit.capabilities | self.github.capabilities
-                | self.lights.capabilities)
+        caps = (self.p.capabilities | self.transit.capabilities | self.github.capabilities
+                | self.lights.capabilities | self.countdowns.capabilities | self.uptime.capabilities)
+        if "media" in caps and art.available():
+            caps.add("media.art")
+        return caps
+
+    async def art_frame(self, payload: dict[str, Any]) -> bytes | None:
+        """The cover to send when the track changes; None when the board already has it."""
+        track = (payload.get("title"), payload.get("artist"))
+        if track == self._art_for:
+            return None
+        self._art_for = track
+        image = await self.p.media.artwork() if payload.get("title") else None
+        encoded = await asyncio.to_thread(art.encode, image) if image else None
+        return encoded or art.clear_frame()
 
     # ---- payloads ---------------------------------------------------------
     def stats_payload(self) -> dict[str, Any]:
@@ -106,12 +126,23 @@ class Companion:
                 await ws.send(Message("stats", self.stats_payload()).encode())
                 await asyncio.sleep(STATS_PERIOD_S)
 
+        async def periodic(kind: str, read, period: float):
+            while True:
+                payload = await asyncio.to_thread(read)   # network: keep it off the event loop
+                await ws.send(Message(kind, payload).encode())
+                await asyncio.sleep(period)
+
+        with_art = "media.art" in self.capabilities
+        self._art_for = None   # a new connection: the board has no cover yet
+
         async def media_loop():
             while True:
                 payload = (await self.p.media.now_playing()).to_payload()
                 if payload != self._last_media:
                     await ws.send(Message("media", payload).encode())
                     self._last_media = payload
+                if with_art and (cover := await self.art_frame(payload)) is not None:
+                    await ws.send(cover)   # bytes: goes out as a binary frame
                 await asyncio.sleep(MEDIA_PERIOD_S)
 
         async def transit_loop():
@@ -154,6 +185,10 @@ class Companion:
             tasks.append(transit_loop())
         if "github" in self.capabilities:
             tasks.append(github_loop())
+        if "countdowns" in self.capabilities:
+            tasks.append(periodic("countdowns", self.countdowns.read, COUNTDOWNS_PERIOD_S))
+        if "uptime" in self.capabilities:
+            tasks.append(periodic("uptime", self.uptime.read, UPTIME_PERIOD_S))
         if "lights" in self.capabilities:
             self._last_lights = None
             tasks.append(lights_loop())

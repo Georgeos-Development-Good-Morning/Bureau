@@ -15,6 +15,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "lvgl.h"
+#include "ui.h"
 
 static const char *TAG = "display";
 
@@ -53,6 +54,12 @@ static void lvgl_task(void *arg)
         if (wait > 30) wait = 30;
         vTaskDelay(pdMS_TO_TICKS(wait));
     }
+}
+
+// Called by the UI to turn the screen off (sleep) and back on.
+void ui_platform_backlight(bool on)
+{
+    board_backlight(on);
 }
 
 void display_lock(void)

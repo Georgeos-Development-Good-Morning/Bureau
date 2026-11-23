@@ -80,6 +80,27 @@ class WindowsMedia(MediaProvider):
             log.debug("media read failed: %s", e)
             return NowPlaying(playing=False)
 
+    async def artwork(self) -> bytes | None:
+        # Windows hands the cover over as a stream; copy it into memory.
+        if not self._manager_cls:
+            return None
+        try:
+            from winrt.windows.storage.streams import Buffer, InputStreamOptions
+
+            s = await self._session()
+            if s is None:
+                return None
+            props = await s.try_get_media_properties_async()
+            if props.thumbnail is None:
+                return None
+            stream = await props.thumbnail.open_read_async()
+            buf = Buffer(stream.size)
+            await stream.read_async(buf, buf.capacity, InputStreamOptions.READ_AHEAD)
+            return bytes(memoryview(buf)[: buf.length])
+        except Exception as e:
+            log.debug("cover read failed: %s", e)
+            return None
+
     async def control(self, command: str) -> None:
         if not self._manager_cls:
             return
