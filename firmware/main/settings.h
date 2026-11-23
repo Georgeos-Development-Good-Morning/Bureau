@@ -26,6 +26,8 @@ enum {
     SET_TAB_AGENDA,
     SET_SLEEP_WITH_PC,  // screen off once the computer has been away 5 minutes
     SET_NIGHT_OFF,      // screen off during the night hours set in menuconfig
+    SET_TAB_CLAUDE,
+    SET_CLAUDE_ALERTS,  // a banner on every tab when a Claude Code session needs you
     SET_COUNT
 };
 

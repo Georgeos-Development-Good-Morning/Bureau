@@ -116,9 +116,28 @@ Percentages are 0–100. Unknown values are `null`.
 ```json
 {
   "v": 1, "type": "claude",
-  "data": { "session_pct": 42, "weekly_pct": 18, "resets_at": "2026-11-23T05:00:00Z" }
+  "data": {
+    "session": { "pct": 42, "resets_in_min": 133 },
+    "week":    { "pct": 18, "resets_in_min": 4580 },
+    "waiting": [{ "project": "bureau", "reason": "permission", "since_min": 3 }]
+  }
 }
 ```
+
+Claude Code usage and the sessions waiting for the user. Sent when anything
+changes, and at least once a minute while a time in it moves on.
+
+- `session` and `week`: how much of the plan's 5-hour and weekly limits is used
+  (0–100), and in how many whole minutes each starts over. A limit that isn't
+  known (Claude Code hasn't reported one yet) is left out; `resets_in_min` can
+  be missing too.
+- `waiting`: up to 5 sessions, oldest first. `project` is the name of the
+  session's folder. `reason` is `permission` (a tool needs approval), `input`
+  (Claude has finished and waits for a reply) or `question` (Claude asked
+  something). An empty list means no one is waiting.
+
+The board shows a banner on its other tabs while a session waits, and wakes
+the screen when a new one starts waiting.
 
 ### `transit`
 

@@ -387,6 +387,35 @@ static void on_uptime(const cJSON *data)
     display_unlock();
 }
 
+static void on_claude(const cJSON *data)
+{
+    ui_claude_t c;
+    memset(&c, 0, sizeof(c));
+    const cJSON *session = cJSON_GetObjectItemCaseSensitive(data, "session");
+    const cJSON *week = cJSON_GetObjectItemCaseSensitive(data, "week");
+    c.session_pct = cJSON_IsObject(session) ? (int)num_or(session, "pct", -1) : -1;
+    c.session_reset_min = cJSON_IsObject(session) ? (int)num_or(session, "resets_in_min", -1) : -1;
+    c.week_pct = cJSON_IsObject(week) ? (int)num_or(week, "pct", -1) : -1;
+    c.week_reset_min = cJSON_IsObject(week) ? (int)num_or(week, "resets_in_min", -1) : -1;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "waiting")) {
+        if (c.n_waiting >= UI_CLAUDE_WAITING) break;
+        const cJSON *project = cJSON_GetObjectItemCaseSensitive(item, "project");
+        const cJSON *reason = cJSON_GetObjectItemCaseSensitive(item, "reason");
+        if (!cJSON_IsString(project)) continue;
+        const char *r = cJSON_IsString(reason) ? reason->valuestring : "";
+        strlcpy(c.waiting[c.n_waiting].project, project->valuestring, sizeof(c.waiting[0].project));
+        c.waiting[c.n_waiting].reason = strcmp(r, "permission") == 0 ? UI_WAIT_PERMISSION
+                                        : strcmp(r, "question") == 0 ? UI_WAIT_QUESTION
+                                                                     : UI_WAIT_INPUT;
+        c.waiting[c.n_waiting].since_min = (int)num_or(item, "since_min", 0);
+        c.n_waiting++;
+    }
+    display_lock();
+    ui_set_claude(&c);
+    display_unlock();
+}
+
 // Binary frames carry images. See "Binary frames" in PROTOCOL.md.
 static void on_binary(const uint8_t *buf, size_t len)
 {
@@ -452,6 +481,7 @@ static void on_text(int fd, const char *text)
         else if (strcmp(t, "lights") == 0) on_lights(data);
         else if (strcmp(t, "countdowns") == 0) on_countdowns(data);
         else if (strcmp(t, "uptime") == 0) on_uptime(data);
+        else if (strcmp(t, "claude") == 0) on_claude(data);
         else if (strcmp(t, "hello") == 0) on_hello(fd, v, data);
         // Unknown types are ignored on purpose (forward compatibility).
     }

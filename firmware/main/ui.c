@@ -1,5 +1,5 @@
-// The whole UI: a tab rail on the left and ten pages (Home, System,
-// Music, Shortcuts, Lights, Shopping, Transit, Agenda, GitHub, Settings). 800x480, dark theme, English or French.
+// The whole UI: a tab rail on the left and eleven pages (Home, System,
+// Music, Shortcuts, Lights, Shopping, Transit, Agenda, GitHub, Claude, Settings). 800x480, dark theme, English or French.
 //
 // Kept cheap to draw on the ESP32-S3: flat fills only (no shadows, gradients,
 // opacity layers or scaled/rotated objects). Animations move or resize small
@@ -81,26 +81,28 @@ typedef struct {
     const char *greetings[4];  // morning, afternoon, evening, night
     const char *system, *shortcuts, *now_playing, *history, *network, *disk, *gb;
     const char *weather[8];  // indexed by WX_*
-    const char *settings, *groups[4], *names[SET_COUNT], *settings_note;
+    const char *settings, *groups[5], *names[SET_COUNT], *settings_note;
     const char *shop_title, *shop_left, *shop_clear, *shop_empty, *shop_hint;
     const char *transit, *metro, *buses, *lines[UI_TRANSIT_LINES], *normal, *waiting;
     const char *contributions, *streak, *gh_counts[3], *ci[4];  // ci indexed by UI_CI_*
     const char *lights, *light_on, *light_off, *scene, *no_lights;
     const char *days_left, *sites, *today, *tomorrow, *down, *updating;
+    const char *cl_limits[2], *resets_in, *cl_unknown, *cl_waiting, *cl_reasons[3], *cl_none, *cl_none_hint;
+    const char *cl_needs_you, *day_letter;
     const char *days[7], *months[12];
 } strings_t;
 
 static const strings_t EN = {
     "Connected", "Waiting for PC", "Nothing playing", "No shortcuts set up",
     "Start the Bureau app on your computer\nto see its stats, music and shortcuts.",
-    {"Home", "System", "Music", "Shortcuts", "Lights", "Shopping", "Transit", "Agenda", "GitHub", "Settings"},
+    {"Home", "System", "Music", "Shortcuts", "Lights", "Shopping", "Transit", "Agenda", "GitHub", "Claude", "Settings"},
     {"Good morning", "Good afternoon", "Good evening", "Good night"},
     "System", "Shortcuts", "NOW PLAYING", "HISTORY", "NETWORK", "DISK", "GB",
     {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"},
-    "Settings", {"HOME", "TABS", "DISPLAY", "TRANSIT"},
+    "Settings", {"HOME", "TABS", "DISPLAY", "TRANSIT", "CLAUDE CODE"},
     {"Weather", "PC load", "Now playing", "System", "Music", "Shortcuts",
      "Animations", "24-hour clock", "Fahrenheit", "Shopping", "Transit", "Metro", "Buses", "Lights", "GitHub", "Agenda",
-     "Sleep with PC", "Off at night"},
+     "Sleep with PC", "Off at night", "Usage tab", "Input alerts"},
     "Language and shortcuts are set in the Bureau app on your computer.",
     "Shopping list", "left", "Clear ticked", "Your list is empty", "Add items from your phone at",
     "Transit", "METRO", "NEXT BUSES", {"Green", "Orange", "Yellow", "Blue"}, "Normal service",
@@ -109,6 +111,10 @@ static const strings_t EN = {
     {"--", "passing", "failing", "running"},
     "Lights", "On", "Off", "Scene", "Waiting for your lights",
     "DAYS LEFT", "SITES", "Today", "Tomorrow", "down", "Updating",
+    {"5-HOUR SESSION", "THIS WEEK"}, "Resets in", "Shows after Claude Code's next reply", "WAITING FOR YOU",
+    {"Waiting for your reply", "Permission needed", "Has a question"}, "No session needs you",
+    "When Claude Code asks for permission or waits for your reply, it shows up here.",
+    "needs you", "d",
     {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
     {"January", "February", "March", "April", "May", "June", "July", "August",
      "September", "October", "November", "December"},
@@ -116,14 +122,14 @@ static const strings_t EN = {
 static const strings_t FR = {
     "Connecté", "En attente du PC", "Rien en lecture", "Aucun raccourci configuré",
     "Lancez l'application Bureau sur votre ordinateur\npour voir ses stats, sa musique et ses raccourcis.",
-    {"Accueil", "Système", "Musique", "Raccourcis", "Lumières", "Courses", "Transport", "Agenda", "GitHub", "Réglages"},
+    {"Accueil", "Système", "Musique", "Raccourcis", "Lumières", "Courses", "Transport", "Agenda", "GitHub", "Claude", "Réglages"},
     {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"},
     "Système", "Raccourcis", "EN LECTURE", "HISTORIQUE", "RÉSEAU", "DISQUE", "Go",
     {"Dégagé", "Éclaircies", "Nuageux", "Brouillard", "Bruine", "Pluie", "Neige", "Orage"},
-    "Réglages", {"ACCUEIL", "ONGLETS", "AFFICHAGE", "TRANSPORT"},
+    "Réglages", {"ACCUEIL", "ONGLETS", "AFFICHAGE", "TRANSPORT", "CLAUDE CODE"},
     {"Météo", "Charge du PC", "Lecture", "Système", "Musique", "Raccourcis",
      "Animations", "Format 24 h", "Fahrenheit", "Courses", "Transport", "Métro", "Bus", "Lumières", "GitHub", "Agenda",
-     "Veille avec le PC", "Éteint la nuit"},
+     "Veille avec le PC", "Éteint la nuit", "Onglet d'usage", "Alertes d'attente"},
     "La langue et les raccourcis se règlent dans l'application Bureau sur votre ordinateur.",
     "Liste de courses", "à acheter", "Retirer les cochés", "La liste est vide", "Ajoutez des articles depuis votre téléphone à",
     "Transport", "MÉTRO", "PROCHAINS BUS", {"Verte", "Orange", "Jaune", "Bleue"}, "Service normal",
@@ -132,6 +138,11 @@ static const strings_t FR = {
     {"--", "réussi", "échec", "en cours"},
     "Lumières", "Allumée", "Éteinte", "Scène", "En attente de vos lumières",
     "JOURS RESTANTS", "SITES", "Aujourd'hui", "Demain", "hors ligne", "Mise à jour",
+    {"SESSION DE 5 H", "CETTE SEMAINE"}, "Réinitialisé dans", "Après la prochaine réponse de Claude Code",
+    "EN ATTENTE DE VOUS", {"Attend votre réponse", "Autorisation requise", "A une question"},
+    "Aucune session en attente",
+    "Quand Claude Code demande une autorisation ou attend votre réponse, la session s'affiche ici.",
+    "a besoin de vous", "j",
     {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"},
     {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
      "septembre", "octobre", "novembre", "décembre"},
@@ -237,6 +248,22 @@ static ui_site_t s_sites[UI_MAX_SITES];
 static int s_n_countdowns, s_n_sites;
 
 // Album art, screen sleep, firmware update
+// Claude Code tab: two usage rings, and the sessions waiting for you.
+static struct {
+    meter_t ring;
+    lv_obj_t *name, *resets, *when;
+} s_cl_limit[2];
+static lv_obj_t *s_cl_title, *s_cl_wait_card, *s_cl_wait_title, *s_cl_none, *s_cl_none_title, *s_cl_none_hint;
+static struct {
+    lv_obj_t *row, *dot, *project, *reason, *since;
+    bool pulsing;
+} s_cl_row[UI_CLAUDE_WAITING];
+static ui_claude_t s_claude = {.session_pct = -1, .week_pct = -1, .session_reset_min = -1, .week_reset_min = -1};
+// The alert across the top of every other tab. Tapping it opens the Claude tab;
+// it stays down until another session starts waiting.
+static lv_obj_t *s_cl_banner, *s_cl_banner_dot, *s_cl_banner_text, *s_cl_banner_more;
+static bool s_cl_dismissed;
+
 static lv_obj_t *s_art_img, *s_art_eq;
 static lv_image_dsc_t s_art_dsc;
 static uint8_t *s_art_px;
@@ -245,7 +272,7 @@ static bool s_asleep;
 static uint32_t s_offline_since;
 
 // Settings
-static lv_obj_t *s_set_title, *s_set_group[4], *s_set_name[SET_COUNT], *s_set_switch[SET_COUNT], *s_set_note;
+static lv_obj_t *s_set_title, *s_set_group[5], *s_set_name[SET_COUNT], *s_set_switch[SET_COUNT], *s_set_note;
 
 // Shortcuts
 static lv_obj_t *s_sc_title, *s_sc_grid, *s_sc_empty;
@@ -266,6 +293,9 @@ static void tab_colors(void);
 static void sleep_cb(lv_timer_t *t);
 static void agenda_refresh(void);
 static void agenda_anim_refresh(void);
+static void claude_refresh(void);
+static void claude_anim_refresh(void);
+static void banner_refresh(void);
 static lv_obj_t *card_row(lv_obj_t *page, int y, int h);
 
 // ---- small helpers -------------------------------------------------------------------
@@ -704,6 +734,8 @@ static bool tab_available(int tab)
         return s_set.on[SET_TAB_LIGHTS] && (s_caps & CAP_LIGHTS);
     case UI_TAB_GITHUB:
         return s_set.on[SET_TAB_GITHUB] && (s_caps & CAP_GITHUB);
+    case UI_TAB_CLAUDE:
+        return s_set.on[SET_TAB_CLAUDE] && (s_caps & CAP_CLAUDE);
     case UI_TAB_AGENDA:
         return s_set.on[SET_TAB_AGENDA] && (s_caps & (CAP_COUNTDOWNS | CAP_UPTIME));
     case UI_TAB_TRANSIT:
@@ -715,13 +747,17 @@ static bool tab_available(int tab)
 }
 
 // The open tab is blue. The Agenda tab turns red while a watched site is down,
-// so it can be seen from any tab.
+// and the Claude tab amber while a session waits for you, so both can be seen
+// from any tab.
 static void tab_colors(void)
 {
     bool site_down = false;
     for (int i = 0; i < s_n_sites; i++) site_down |= !s_sites[i].up;
     for (int i = 0; i < UI_TAB_COUNT; i++) {
-        uint32_t c = i == UI_TAB_AGENDA && site_down ? C_HOT : i == s_tab ? C_ACCENT : C_MUTED;
+        uint32_t c = i == UI_TAB_AGENDA && site_down              ? C_HOT
+                     : i == UI_TAB_CLAUDE && s_claude.n_waiting > 0 ? C_WARN
+                     : i == s_tab                                   ? C_ACCENT
+                                                                    : C_MUTED;
         lv_obj_set_style_text_color(s_tab_icon[i], lv_color_hex(c), 0);
         lv_obj_set_style_text_color(s_tab_text[i], lv_color_hex(c), 0);
     }
@@ -739,6 +775,9 @@ static void tab_select(int tab, bool animate)
     agenda_anim_refresh();
     transit_anim_refresh();
     github_anim_refresh(old != tab);
+    if (tab == UI_TAB_CLAUDE) s_cl_dismissed = true;  // seen: the banner can go
+    claude_anim_refresh();
+    banner_refresh();
 
     // The highlight slides to the new tab and overshoots a little.
     lv_obj_update_layout(lv_obj_get_parent(s_tab_ind));
@@ -1663,6 +1702,263 @@ static void agenda_make(lv_obj_t *p)
     agenda_refresh();
 }
 
+// ---- claude code ---------------------------------------------------------------------
+static const uint32_t WAIT_COLOR[3] = {C_ACCENT, C_WARN, C_VIOLET};  // by UI_WAIT_*
+
+// "45 min", "2 h 05", "3 d 4 h" (French: "3 j 4 h").
+static void duration_text(lv_obj_t *l, int min)
+{
+    if (min < 60) lv_label_set_text_fmt(l, "%d min", min);
+    else if (min < 24 * 60) lv_label_set_text_fmt(l, "%d h %02d", min / 60, min % 60);
+    else lv_label_set_text_fmt(l, "%d %s %d h", min / 1440, STR->day_letter, min % 1440 / 60);
+}
+
+// The dot of each waiting session pulses while the tab is open.
+static void claude_anim_refresh(void)
+{
+    if (!s_cl_row[0].dot) return;
+    for (int i = 0; i < UI_CLAUDE_WAITING; i++) {
+        bool pulse = ANIM && s_tab == UI_TAB_CLAUDE && i < s_claude.n_waiting;
+        if (pulse == s_cl_row[i].pulsing) continue;
+        s_cl_row[i].pulsing = pulse;
+        lv_anim_delete(s_cl_row[i].dot, anim_bg_opa_cb);
+        lv_obj_set_style_bg_opa(s_cl_row[i].dot, LV_OPA_COVER, 0);
+        if (!pulse) continue;
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_cl_row[i].dot);
+        lv_anim_set_exec_cb(&a, anim_bg_opa_cb);
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_20);
+        lv_anim_set_duration(&a, 700);
+        lv_anim_set_playback_duration(&a, 700);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_start(&a);
+    }
+}
+
+static void claude_refresh(void)
+{
+    const ui_claude_t *c = &s_claude;
+    const int pct[2] = {c->session_pct, c->week_pct};
+    const int reset[2] = {c->session_reset_min, c->week_reset_min};
+    for (int i = 0; i < 2; i++) {
+        lv_label_set_text(s_cl_limit[i].name, STR->cl_limits[i]);
+        meter_set(&s_cl_limit[i].ring, pct[i] > 100 ? 100 : pct[i]);
+        if (pct[i] < 0) {
+            lv_label_set_text(s_cl_limit[i].resets, STR->cl_unknown);
+            lv_label_set_text(s_cl_limit[i].when, "");
+        } else {
+            lv_label_set_text(s_cl_limit[i].resets, reset[i] >= 0 ? STR->resets_in : "");
+            if (reset[i] >= 0) duration_text(s_cl_limit[i].when, reset[i]);
+            else lv_label_set_text(s_cl_limit[i].when, "");
+        }
+    }
+    for (int i = 0; i < UI_CLAUDE_WAITING; i++) {
+        set_visible(s_cl_row[i].row, i < c->n_waiting);
+        if (i >= c->n_waiting) continue;
+        int r = c->waiting[i].reason;
+        if (r < 0 || r > 2) r = UI_WAIT_INPUT;
+        lv_label_set_text(s_cl_row[i].project, c->waiting[i].project);
+        lv_label_set_text(s_cl_row[i].reason, STR->cl_reasons[r]);
+        lv_obj_set_style_text_color(s_cl_row[i].reason, lv_color_hex(WAIT_COLOR[r]), 0);
+        lv_obj_set_style_bg_color(s_cl_row[i].dot, lv_color_hex(WAIT_COLOR[r]), 0);
+        duration_text(s_cl_row[i].since, c->waiting[i].since_min);
+    }
+    set_visible(s_cl_none, c->n_waiting == 0);
+    claude_anim_refresh();
+}
+
+static void claude_limit_make(lv_obj_t *col, int i)
+{
+    lv_obj_t *c = card(col);
+    lv_obj_set_width(c, LV_PCT(100));
+    lv_obj_set_flex_grow(c, 1);
+    s_cl_limit[i].name = caption(c, EN.cl_limits[i]);
+
+    // A ring like the System tab's gauges: amber past 80 %, red past 92 %.
+    meter_t *m = &s_cl_limit[i].ring;
+    m->arc = true;
+    m->color = i == 0 ? C_ACCENT : C_VIOLET;
+    m->shown = -1;
+    m->ind = lv_arc_create(c);
+    lv_obj_set_size(m->ind, 128, 128);
+    lv_obj_align(m->ind, LV_ALIGN_BOTTOM_LEFT, 0, 4);
+    lv_arc_set_rotation(m->ind, 135);
+    lv_arc_set_bg_angles(m->ind, 0, 270);
+    lv_arc_set_range(m->ind, 0, 100);
+    lv_arc_set_value(m->ind, 0);
+    lv_obj_remove_style(m->ind, NULL, LV_PART_KNOB);
+    lv_obj_remove_flag(m->ind, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_style_arc_width(m->ind, 11, LV_PART_MAIN);
+    lv_obj_set_style_arc_width(m->ind, 11, LV_PART_INDICATOR);
+    lv_obj_set_style_arc_color(m->ind, lv_color_hex(C_TRACK), LV_PART_MAIN);
+    lv_obj_set_style_arc_color(m->ind, lv_color_hex(m->color), LV_PART_INDICATOR);
+    lv_obj_set_style_arc_rounded(m->ind, true, LV_PART_MAIN);
+    lv_obj_set_style_arc_rounded(m->ind, true, LV_PART_INDICATOR);
+    m->value = label(m->ind, f_big, C_FAINT, "--");
+    lv_obj_align(m->value, LV_ALIGN_CENTER, 0, -6);
+    m->unit = label(m->ind, f_small, C_MUTED, "%");
+    lv_obj_align(m->unit, LV_ALIGN_CENTER, 0, 26);
+    lv_obj_add_flag(m->unit, LV_OBJ_FLAG_HIDDEN);
+
+    // Beside it: when the limit starts over.
+    lv_obj_t *side = box(c);
+    lv_obj_set_size(side, 150, 128);
+    lv_obj_align(side, LV_ALIGN_BOTTOM_RIGHT, 0, 4);
+    s_cl_limit[i].resets = label(side, f_small, C_MUTED, "");
+    lv_obj_set_width(s_cl_limit[i].resets, 150);
+    lv_label_set_long_mode(s_cl_limit[i].resets, LV_LABEL_LONG_WRAP);
+    lv_obj_align(s_cl_limit[i].resets, LV_ALIGN_LEFT_MID, 0, -16);
+    s_cl_limit[i].when = label(side, f_title, C_TEXT, "");
+    lv_obj_align(s_cl_limit[i].when, LV_ALIGN_LEFT_MID, 0, 16);
+}
+
+static void claude_make(lv_obj_t *p)
+{
+    s_cl_title = label(p, f_title, C_TEXT, "Claude Code");
+    lv_obj_set_pos(s_cl_title, PAD + 2, 16);
+
+    // Left: the 5-hour and weekly limits, one above the other.
+    lv_obj_t *col = box(p);
+    lv_obj_set_size(col, 316, 402);
+    lv_obj_set_pos(col, PAD, 62);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(col, GAP, 0);
+    claude_limit_make(col, 0);
+    claude_limit_make(col, 1);
+
+    // Right: the sessions waiting for you, oldest first.
+    s_cl_wait_card = card(p);
+    lv_obj_set_size(s_cl_wait_card, INNER_W - 316 - GAP, 402);
+    lv_obj_set_pos(s_cl_wait_card, PAD + 316 + GAP, 62);
+    s_cl_wait_title = caption(s_cl_wait_card, EN.cl_waiting);
+    for (int i = 0; i < UI_CLAUDE_WAITING; i++) {
+        lv_obj_t *line = box(s_cl_wait_card);
+        lv_obj_set_size(line, LV_PCT(100), 60);
+        lv_obj_set_pos(line, 0, 34 + i * 66);
+        s_cl_row[i].row = line;
+        s_cl_row[i].dot = dot(line, 12, C_WARN);
+        lv_obj_align(s_cl_row[i].dot, LV_ALIGN_LEFT_MID, 2, -12);
+        s_cl_row[i].project = label(line, f_text, C_TEXT, "");
+        lv_obj_set_width(s_cl_row[i].project, LV_PCT(100));
+        lv_obj_set_style_pad_right(s_cl_row[i].project, 100, 0);  // dot on the left, minutes on the right
+        one_line(s_cl_row[i].project, f_text);
+        lv_obj_set_pos(s_cl_row[i].project, 26, 2);
+        s_cl_row[i].reason = label(line, f_small, C_WARN, "");
+        lv_obj_set_pos(s_cl_row[i].reason, 26, 32);
+        s_cl_row[i].since = label(line, f_small, C_MUTED, "");
+        lv_obj_align(s_cl_row[i].since, LV_ALIGN_TOP_RIGHT, 0, 6);
+    }
+
+    // Nobody waiting: a calm tick in the middle of the card.
+    s_cl_none = box(s_cl_wait_card);
+    lv_obj_set_size(s_cl_none, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_align(s_cl_none, LV_ALIGN_CENTER, 0, 10);
+    lv_obj_set_flex_flow(s_cl_none, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(s_cl_none, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(s_cl_none, 14, 0);
+    lv_obj_t *badge = lv_obj_create(s_cl_none);
+    lv_obj_set_size(badge, 72, 72);
+    lv_obj_set_style_radius(badge, LV_RADIUS_CIRCLE, 0);
+    lv_obj_set_style_border_width(badge, 0, 0);
+    lv_obj_set_style_bg_color(badge, tint(C_OK, C_CARD, 18), 0);
+    lv_obj_remove_flag(badge, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_t *tick = lv_label_create(badge);
+    lv_obj_set_style_text_font(tick, &lv_font_montserrat_24, 0);
+    lv_obj_set_style_text_color(tick, lv_color_hex(C_OK), 0);
+    lv_label_set_text(tick, LV_SYMBOL_OK);
+    lv_obj_center(tick);
+    s_cl_none_title = label(s_cl_none, f_text, C_TEXT, EN.cl_none);
+    s_cl_none_hint = label(s_cl_none, f_small, C_MUTED, EN.cl_none_hint);
+    for (int i = 0; i < 2; i++) {
+        lv_obj_t *l = i ? s_cl_none_hint : s_cl_none_title;
+        lv_obj_set_width(l, LV_PCT(100));
+        lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP);
+        lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    claude_refresh();
+}
+
+// The banner: shown on every tab but the Claude tab while a session waits,
+// unless it was tapped away or switched off in Settings.
+static void banner_refresh(void)
+{
+    if (!s_cl_banner) return;
+    const ui_claude_t *c = &s_claude;
+    bool show = c->n_waiting > 0 && s_set.on[SET_CLAUDE_ALERTS] && (s_caps & CAP_CLAUDE) &&
+                s_tab != UI_TAB_CLAUDE && !s_cl_dismissed;
+    bool was = !lv_obj_has_flag(s_cl_banner, LV_OBJ_FLAG_HIDDEN);
+    if (show) {
+        // The newest one, with a count of the others.
+        int i = c->n_waiting - 1, r = c->waiting[i].reason;
+        if (r < 0 || r > 2) r = UI_WAIT_INPUT;
+        lv_label_set_text_fmt(s_cl_banner_text, "%s %s  ·  %s", c->waiting[i].project, STR->cl_needs_you,
+                              STR->cl_reasons[r]);
+        lv_obj_set_style_bg_color(s_cl_banner_dot, lv_color_hex(WAIT_COLOR[r]), 0);
+        lv_obj_set_style_border_color(s_cl_banner, tint(WAIT_COLOR[r], C_CARD, 55), 0);
+        lv_label_set_text_fmt(s_cl_banner_more, "+%d", c->n_waiting - 1);
+        set_visible(s_cl_banner_more, c->n_waiting > 1);
+    }
+    if (show == was) return;
+    set_visible(s_cl_banner, show);
+    lv_anim_delete(s_cl_banner, anim_translate_y_cb);
+    lv_anim_delete(s_cl_banner_dot, anim_bg_opa_cb);
+    lv_obj_set_style_translate_y(s_cl_banner, 0, 0);
+    lv_obj_set_style_bg_opa(s_cl_banner_dot, LV_OPA_COVER, 0);
+    if (!show || !ANIM) return;
+    // Drops in from above, and its dot keeps pulsing.
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_cl_banner);
+    lv_anim_set_exec_cb(&a, anim_translate_y_cb);
+    lv_anim_set_values(&a, -80, 0);
+    lv_anim_set_duration(&a, 380);
+    lv_anim_set_path_cb(&a, lv_anim_path_overshoot);
+    lv_anim_start(&a);
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_cl_banner_dot);
+    lv_anim_set_exec_cb(&a, anim_bg_opa_cb);
+    lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_20);
+    lv_anim_set_duration(&a, 700);
+    lv_anim_set_playback_duration(&a, 700);
+    lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+    lv_anim_start(&a);
+}
+
+static void banner_cb(lv_event_t *e)
+{
+    s_cl_dismissed = true;
+    if (tab_available(UI_TAB_CLAUDE)) tab_select(UI_TAB_CLAUDE, true);
+    banner_refresh();
+}
+
+static void banner_make(void)
+{
+    s_cl_banner = lv_obj_create(lv_layer_top());
+    lv_obj_set_size(s_cl_banner, INNER_W, 56);
+    lv_obj_set_pos(s_cl_banner, RAIL_W + PAD, 8);
+    lv_obj_set_style_radius(s_cl_banner, 18, 0);
+    lv_obj_set_style_border_width(s_cl_banner, 2, 0);
+    lv_obj_set_style_pad_hor(s_cl_banner, 18, 0);
+    lv_obj_set_style_pad_ver(s_cl_banner, 0, 0);
+    lv_obj_remove_flag(s_cl_banner, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(s_cl_banner, LV_OBJ_FLAG_HIDDEN);
+    button_style(s_cl_banner, C_CARD, C_PRESS);
+    lv_obj_add_event_cb(s_cl_banner, banner_cb, LV_EVENT_CLICKED, NULL);
+    s_cl_banner_dot = dot(s_cl_banner, 14, C_WARN);
+    lv_obj_align(s_cl_banner_dot, LV_ALIGN_LEFT_MID, 0, 0);
+    s_cl_banner_text = label(s_cl_banner, f_text, C_TEXT, "");
+    lv_obj_set_width(s_cl_banner_text, INNER_W - 36 - 30 - 70);
+    one_line(s_cl_banner_text, f_text);
+    lv_obj_align(s_cl_banner_text, LV_ALIGN_LEFT_MID, 28, 0);
+    s_cl_banner_more = label(s_cl_banner, f_small, C_MUTED, "");
+    lv_obj_align(s_cl_banner_more, LV_ALIGN_RIGHT_MID, -28, 0);
+    lv_obj_t *arrow = label(s_cl_banner, &lv_font_montserrat_24, C_MUTED, LV_SYMBOL_RIGHT);
+    lv_obj_align(arrow, LV_ALIGN_RIGHT_MID, 4, 0);
+}
+
 // ---- screen sleep --------------------------------------------------------------------
 #define SLEEP_AFTER_MS (5 * 60 * 1000)  // "Sleep with PC": this long after the computer went away
 #define WAKE_HOLD_MS   (60 * 1000)      // a touch keeps the screen on this long
@@ -1716,7 +2012,7 @@ static void refresh_static_text(void)
     lv_label_set_text(s_sc_empty, STR->no_shortcuts);
     lv_label_set_text(s_set_title, STR->settings);
     lv_label_set_text(s_set_note, STR->settings_note);
-    for (int i = 0; i < 4; i++) lv_label_set_text(s_set_group[i], STR->groups[i]);
+    for (int i = 0; i < 5; i++) lv_label_set_text(s_set_group[i], STR->groups[i]);
     for (int i = 0; i < SET_COUNT; i++) lv_label_set_text(s_set_name[i], STR->names[i]);
     lv_label_set_text(s_shop_title, STR->shop_title);
     lv_label_set_text(s_shop_clear_text, STR->shop_clear);
@@ -1738,6 +2034,11 @@ static void refresh_static_text(void)
     lv_label_set_text(s_ag_events_title, STR->days_left);
     lv_label_set_text(s_ag_sites_title, STR->sites);
     agenda_refresh();
+    lv_label_set_text(s_cl_wait_title, STR->cl_waiting);
+    lv_label_set_text(s_cl_none_title, STR->cl_none);
+    lv_label_set_text(s_cl_none_hint, STR->cl_none_hint);
+    claude_refresh();
+    banner_refresh();
     weather_refresh();
 }
 
@@ -1790,6 +2091,7 @@ static void tick_cb(lv_timer_t *t)
         ui_set_lights(NULL, 0);
         ui_set_countdowns(NULL, 0);
         ui_set_sites(NULL, 0);
+        ui_set_claude(NULL);
         ui_set_album_art(NULL, 0, 0);
     }
     if (online != s_was_online || !t) {
@@ -1841,11 +2143,14 @@ static lv_obj_t *card_row(lv_obj_t *page, int y, int h)
     return row;
 }
 
+// Ten content tabs and Settings must fit down the 480 px rail.
+#define TAB_H 42
+
 static void rail_make(lv_obj_t *scr)
 {
     static const char *const icons[UI_TAB_COUNT] = {
         LV_SYMBOL_HOME, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO, LV_SYMBOL_KEYBOARD, LV_SYMBOL_POWER,
-        LV_SYMBOL_LIST, LV_SYMBOL_GPS, LV_SYMBOL_BELL, LV_SYMBOL_SHUFFLE, LV_SYMBOL_SETTINGS,
+        LV_SYMBOL_LIST, LV_SYMBOL_GPS, LV_SYMBOL_BELL, LV_SYMBOL_SHUFFLE, LV_SYMBOL_EDIT, LV_SYMBOL_SETTINGS,
     };
     lv_obj_t *rail = box(scr);
     lv_obj_set_size(rail, RAIL_W, SCREEN_H);
@@ -1858,7 +2163,7 @@ static void rail_make(lv_obj_t *scr)
     // Highlight behind the selected tab. It is positioned by hand (and animated).
     s_tab_ind = lv_obj_create(rail);
     lv_obj_remove_flag(s_tab_ind, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(s_tab_ind, RAIL_W - 12, 44);
+    lv_obj_set_size(s_tab_ind, RAIL_W - 12, TAB_H - 2);
     lv_obj_set_style_radius(s_tab_ind, 14, 0);
     lv_obj_set_pos(s_tab_ind, 8, 8);
     lv_obj_set_style_radius(s_tab_ind, 18, 0);
@@ -1875,7 +2180,7 @@ static void rail_make(lv_obj_t *scr)
 
     for (int i = 0; i < UI_TAB_COUNT; i++) {
         lv_obj_t *b = box(i == UI_TAB_SETTINGS ? rail : tabs);
-        lv_obj_set_size(b, RAIL_W, 46);
+        lv_obj_set_size(b, RAIL_W, TAB_H);
         if (i == UI_TAB_SETTINGS) lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -2);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
@@ -2199,15 +2504,18 @@ static void settings_make(lv_obj_t *p)
     s_set_title = label(p, f_title, C_TEXT, EN.settings);
     lv_obj_set_pos(s_set_title, PAD + 2, 16);
 
-    // Three cards of switches. The first holds two groups: Home, then Transit.
+    // Three cards of switches. The first holds Home, then Transit; the last
+    // Display, then Claude Code.
     enum { HEADING = -2, NONE = -1 };
     static const int8_t cards[3][8] = {
         {SET_HOME_WEATHER, SET_HOME_LOAD, SET_HOME_MEDIA, HEADING, SET_TRANSIT_METRO, SET_TRANSIT_BUSES, NONE, NONE},
         {SET_TAB_SYSTEM, SET_TAB_MUSIC, SET_TAB_SHORTCUTS, SET_TAB_LIGHTS, SET_TAB_SHOPPING, SET_TAB_TRANSIT,
          SET_TAB_AGENDA, SET_TAB_GITHUB},
-        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, SET_SLEEP_WITH_PC, SET_NIGHT_OFF, NONE, NONE, NONE},
+        {SET_ANIMATIONS, SET_CLOCK_24H, SET_FAHRENHEIT, SET_SLEEP_WITH_PC, SET_NIGHT_OFF, HEADING, SET_TAB_CLAUDE,
+         SET_CLAUDE_ALERTS},
     };
     lv_obj_t *row = card_row(p, 62, 352);
+    int heading = 3;  // the next of s_set_group to use for a group inside a card
     for (int g = 0; g < 3; g++) {
         lv_obj_t *c = card(row);
         lv_obj_set_height(c, LV_PCT(100));
@@ -2219,8 +2527,9 @@ static void settings_make(lv_obj_t *p)
             int i = cards[g][k];
             if (i == NONE) continue;
             if (i == HEADING) {
-                s_set_group[3] = caption(c, EN.groups[3]);
-                lv_obj_set_pos(s_set_group[3], 0, y + 6);
+                s_set_group[heading] = caption(c, EN.groups[heading]);
+                lv_obj_set_pos(s_set_group[heading], 0, y + 6);
+                heading++;
                 y += 32;
                 continue;
             }
@@ -2279,8 +2588,10 @@ void ui_init(void)
     lights_make(s_pages[UI_TAB_LIGHTS]);
     github_make(s_pages[UI_TAB_GITHUB]);
     agenda_make(s_pages[UI_TAB_AGENDA]);
+    claude_make(s_pages[UI_TAB_CLAUDE]);
     settings_make(s_pages[UI_TAB_SETTINGS]);
     rail_make(scr);  // last, so it stays on top of a page sliding in
+    banner_make();   // on the top layer, over every page
 
     // Until a companion says what it supports, show the basics.
     s_caps = CAP_STATS_CPU | CAP_STATS_RAM;
@@ -2518,6 +2829,35 @@ void ui_set_transit(const ui_transit_t *t)
     if (t) s_transit = *t;
     else memset(&s_transit, 0, sizeof(s_transit));
     transit_refresh();
+}
+
+void ui_set_claude(const ui_claude_t *c)
+{
+    static const ui_claude_t none = {.session_pct = -1, .week_pct = -1, .session_reset_min = -1,
+                                     .week_reset_min = -1};
+    if (!c) c = &none;
+    // A session that wasn't waiting before brings the banner back, and wakes
+    // the screen (not at night).
+    bool fresh = false;
+    for (int i = 0; i < c->n_waiting && i < UI_CLAUDE_WAITING; i++) {
+        bool known = false;
+        for (int j = 0; j < s_claude.n_waiting; j++) {
+            known |= strcmp(c->waiting[i].project, s_claude.waiting[j].project) == 0 &&
+                     c->waiting[i].reason == s_claude.waiting[j].reason;
+        }
+        fresh |= !known;
+    }
+    s_claude = *c;
+    if (s_claude.n_waiting > UI_CLAUDE_WAITING) s_claude.n_waiting = UI_CLAUDE_WAITING;
+    if (fresh) {
+        s_cl_dismissed = s_tab == UI_TAB_CLAUDE;
+        if (s_set.on[SET_CLAUDE_ALERTS] && !(s_set.on[SET_NIGHT_OFF] && night_now())) {
+            lv_display_trigger_activity(NULL);
+        }
+    }
+    claude_refresh();
+    tab_colors();
+    banner_refresh();
 }
 
 void ui_shopping_changed(void)

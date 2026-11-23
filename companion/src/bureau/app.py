@@ -13,6 +13,7 @@ from . import __version__, art, protocol
 from .config import Config
 from .protocol import Message
 from .providers import Providers
+from .providers.common.claude_code import ClaudeCode
 from .providers.common.countdowns import Countdowns
 from .providers.common.github import Github
 from .providers.common.lights import Lights
@@ -28,6 +29,7 @@ GITHUB_PERIOD_S = 300.0
 LIGHTS_PERIOD_S = 1.0
 COUNTDOWNS_PERIOD_S = 600.0
 UPTIME_PERIOD_S = 60.0
+CLAUDE_PERIOD_S = 1.0
 HELLO_TIMEOUT_S = 5.0
 
 
@@ -48,12 +50,14 @@ class Companion:
         self._last_lights: dict[str, Any] | None = None
         self.countdowns = Countdowns(config.countdowns)
         self.uptime = Uptime(config.sites)
+        self.claude = ClaudeCode(config.claude)
         self._art_for: tuple | None = None   # the track whose cover the board has
 
     @property
     def capabilities(self) -> set[str]:
         caps = (self.p.capabilities | self.transit.capabilities | self.github.capabilities
-                | self.lights.capabilities | self.countdowns.capabilities | self.uptime.capabilities)
+                | self.lights.capabilities | self.countdowns.capabilities | self.uptime.capabilities
+                | self.claude.capabilities)
         if "media" in caps and art.available():
             caps.add("media.art")
         return caps
@@ -171,6 +175,17 @@ class Companion:
                         break
                     await asyncio.sleep(0.1)
 
+        async def claude_loop():
+            # Hooks arrive at any time; the board hears about a change within a second.
+            # The minutes in the payload also make it change, so it stays fresh.
+            last = None
+            while True:
+                payload = self.claude.payload()
+                if payload != last:
+                    await ws.send(Message("claude", payload).encode())
+                    last = payload
+                await asyncio.sleep(CLAUDE_PERIOD_S)
+
         async def recv_loop():
             async for raw in ws:
                 try:
@@ -189,6 +204,8 @@ class Companion:
             tasks.append(periodic("countdowns", self.countdowns.read, COUNTDOWNS_PERIOD_S))
         if "uptime" in self.capabilities:
             tasks.append(periodic("uptime", self.uptime.read, UPTIME_PERIOD_S))
+        if "claude" in self.capabilities:
+            tasks.append(claude_loop())
         if "lights" in self.capabilities:
             self._last_lights = None
             tasks.append(lights_loop())
@@ -198,6 +215,8 @@ class Companion:
 
     async def run(self, once: bool = False) -> None:
         """Connect, and keep reconnecting with backoff. `once` is for tests."""
+        # Listens for Claude Code even while the board is away, so nothing is missed.
+        await self.claude.start()
         delay = 1.0
         while True:
             auth_failed: AuthError | None = None

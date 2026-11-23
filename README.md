@@ -10,7 +10,8 @@ Tabs down the left side: **Home** (clock, weather, PC load, what's playing),
 **System** (gauges, history chart, network and disk), **Music**, **Shortcuts**,
 **Lights** (Govee and Apple Home), **Shopping** (a list you tick off),
 **Transit** (Montréal metro and buses), **Agenda** (countdowns and site
-uptime) and **GitHub**, plus **Settings** at the bottom. Tap a tab or swipe up and down to move between them. A tab only appears
+uptime), **GitHub** and **Claude** (Claude Code usage, and sessions waiting
+for you), plus **Settings** at the bottom. Tap a tab or swipe up and down to move between them. A tab only appears
 when there is something to put in it.
 
 | Home | System |
@@ -137,6 +138,43 @@ repos = ["you/project"]   # optional: repositories whose CI status is shown
 
 It refreshes every five minutes.
 
+### Claude Code
+
+| Usage and sessions waiting | The alert, on any tab |
+|---|---|
+| ![Claude tab](docs/preview-claude.png) | ![Alert banner](docs/preview-claude-alert.png) |
+
+How much of your plan's 5-hour and weekly limits you have used, and when
+each starts over; and every Claude Code session that is waiting for you,
+because it needs permission for a tool, has asked a question, or has finished
+and waits for your reply. When a session starts waiting, a banner drops in on
+whatever tab is open and the screen wakes up (not during night hours). Tap the
+banner to open the Claude tab. It goes away once the session moves on, and
+both the tab and the banner can be switched off in Settings.
+
+```bash
+uv run bureau claude-setup
+```
+
+Then restart the companion and any open Claude Code sessions. This adds
+[hooks](https://code.claude.com/docs/en/hooks) and a status line to Claude
+Code's `~/.claude/settings.json` (the old file is kept as `settings.json.bak`),
+and a `[claude]` section to `config.toml`. Claude Code then tells the
+companion what it is doing through a small web server on `127.0.0.1:8766`,
+which only this computer can reach. `bureau claude-setup --remove` takes the
+hooks out again.
+
+- **Usage** comes from Claude Code's status line, so it updates while Claude
+  Code is open, and appears after its first reply. It needs a Claude
+  subscription (Pro or Max); with an API key there are no plan limits to show.
+  The status line itself reads, for example, `Opus · bureau · session 42% · week 18%`.
+- **If you already have a status line**, it is left alone; `claude-setup`
+  prints two lines to add to your script so the board still gets the numbers.
+- The status line uses `curl`, which macOS has, and which Claude Code on Windows
+  finds through Git Bash.
+- While the companion isn't running, the hooks simply fail to connect; Claude
+  Code carries on as usual.
+
 ### Agenda: countdowns and site uptime
 
 ![Agenda tab](docs/preview-agenda.png)
@@ -208,9 +246,9 @@ one at its next restart.
 ![Settings](docs/preview-settings.png)
 
 The Settings tab has a switch for each part of the screen: the weather, PC load
-and now-playing strip on Home; metro and buses on Transit; each tab; screen
-sleep; and
-animations, 24-hour clock and Fahrenheit. Changes apply at once and are saved
+and now-playing strip on Home; metro and buses on Transit; each tab; the
+Claude Code alert; screen sleep; and animations, 24-hour clock and
+Fahrenheit. Changes apply at once and are saved
 on the board, so they survive a restart. Language and shortcuts are still set
 in the companion's `config.toml`.
 
@@ -267,6 +305,7 @@ board hides the matching widget, so a Mac with no GPU stats simply has no GPU ti
 | Album art | ✅ | ✅ Spotify & Apple Music |
 | Countdowns, site uptime | ✅ | ✅ |
 | GitHub | ✅ | ✅ |
+| Claude Code usage and alerts | ✅ | ✅ |
 | Govee lights | ✅ | ✅ |
 | Apple Home lights | — | ✅ via Shortcuts |
 | Token in OS keychain | ✅ Credential Manager | ✅ Keychain |
@@ -324,7 +363,7 @@ layouts before flashing.
 - States: `all` (default), `mac` (no GPU), `idle` (nothing playing), `busy`
   (high load), `bare` (stats only), `offline` (first boot, no PC yet), `tour`,
   `watch` (8 seconds of frames on one tab).
-- Tabs: `home` (default), `system`, `music`, `shortcuts`, `lights`, `shopping`, `transit`, `agenda`, `github`, `settings`.
+- Tabs: `home` (default), `system`, `music`, `shortcuts`, `lights`, `shopping`, `transit`, `agenda`, `github`, `claude`, `settings`.
 - `BUREAU_TAP="x,y"` taps a point before the image is written, to test touch
   handling; `BUREAU_OFF="0,3"` starts with those settings flipped.
 
@@ -350,7 +389,7 @@ choppy on your board, turn them off on the Settings tab.
 - [x] Tabs (Home, System, Music, Shortcuts) with animations
 - [x] Settings tab: choose what is shown, saved on the board
 - [x] Shopping list: tick off on the board, add items from a phone
-- [ ] **Claude Code**: usage limits + "needs your input" alert (via Claude Code hooks)
+- [x] **Claude Code**: usage limits + "needs your input" alert (via Claude Code hooks)
 - [x] **GitHub**: contribution chart, open pull requests and issues, CI status
 - [x] **Lights**: Govee (local network) and Apple Home (through Shortcuts, Mac only)
 - [x] **STM**: metro line status and next bus departures (GTFS-realtime)

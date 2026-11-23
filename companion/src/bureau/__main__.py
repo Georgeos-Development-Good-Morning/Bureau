@@ -1,4 +1,4 @@
-"""bureau [run] | init | set-token | set-stm-key | set-github-token | govee-scan | update | doctor"""
+"""bureau [run] | init | set-token | set-stm-key | set-github-token | govee-scan | claude-setup | update | doctor"""
 
 from __future__ import annotations
 
@@ -23,6 +23,8 @@ def main(argv: list[str] | None = None) -> None:
     sub.add_parser("set-stm-key", help="store the STM (Montréal transit) API key in the OS keychain")
     sub.add_parser("set-github-token", help="store a GitHub personal access token in the OS keychain")
     sub.add_parser("govee-scan", help="find Govee lights on this network (needs LAN Control on)")
+    cs = sub.add_parser("claude-setup", help="send Claude Code's usage and alerts to the board (hooks)")
+    cs.add_argument("--remove", action="store_true", help="take Bureau's hooks out of Claude Code")
     up = sub.add_parser("update", help="send new firmware to the board over Wi-Fi")
     up.add_argument("file", help="the firmware file (bureau.bin)")
     sub.add_parser("doctor", help="show what this machine supports")
@@ -59,6 +61,9 @@ def main(argv: list[str] | None = None) -> None:
             print("no lights answered. In the Govee Home app, open the light's settings and "
                   "turn on LAN Control; not every model has it.")
         return
+    if args.cmd == "claude-setup":
+        claude_setup(args.remove)
+        return
     if args.cmd == "update":
         from .ota import send_update
 
@@ -81,6 +86,16 @@ def main(argv: list[str] | None = None) -> None:
             print("countdowns:", json.dumps(companion.countdowns.read(), indent=2, ensure_ascii=False))
         if "uptime" in companion.capabilities:
             print("uptime:", json.dumps(companion.uptime.read(), indent=2, ensure_ascii=False))
+        if "claude" in companion.capabilities:
+            from .providers.common import claude_code
+
+            path = claude_code.settings_path()
+            try:
+                ok = claude_code.is_installed(json.loads(path.read_text(encoding="utf-8")),
+                                              companion.config.claude.port)
+            except (OSError, ValueError):
+                ok = False
+            print(f"claude: hooks {'set up' if ok else 'missing (run `bureau claude-setup`)'} in {path}")
         if "lights" in companion.capabilities:
             print("lights:", json.dumps(companion.lights.payload(), indent=2, ensure_ascii=False))
         return
@@ -99,6 +114,52 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(Companion(cfg, providers.load()).run())
     except KeyboardInterrupt:
         pass
+
+
+def claude_setup(remove: bool) -> None:
+    """Adds (or removes) Bureau's hooks and status line in Claude Code's settings,
+    and the [claude] section in config.toml."""
+    import shutil
+
+    from .providers.common import claude_code
+
+    port = config.load().claude.port
+    path = claude_code.settings_path()
+    settings: dict = {}
+    if path.exists():
+        try:
+            settings = json.loads(path.read_text(encoding="utf-8") or "{}")
+        except ValueError as e:
+            raise SystemExit(f"{path} isn't valid JSON ({e}); fix it and try again")
+        if not isinstance(settings, dict):
+            raise SystemExit(f"{path} should hold a JSON object")
+        shutil.copyfile(path, path.with_name(path.name + ".bak"))
+
+    if remove:
+        settings = claude_code.remove(settings, port)
+    else:
+        settings, line_added = claude_code.install(settings, port)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(settings, indent=2) + "\n", encoding="utf-8")
+    if remove:
+        print(f"removed Bureau's hooks from {path}")
+        print("the [claude] section of config.toml is still there: delete it to hide the tab")
+        return
+
+    print(f"Claude Code hooks added to {path} (old file kept as {path.name}.bak)")
+    if not line_added:
+        print("\nYou already have a status line, so it was left alone. The usage numbers come")
+        print("from the status line: add this at the top of your status line script, and use")
+        print("\"$input\" where it read standard input:\n")
+        print("  input=$(cat)")
+        print(f"  printf '%s' \"$input\" | {claude_code.status_command(port)} >/dev/null 2>&1 &\n")
+
+    cfg_path = config.write_example()
+    text = cfg_path.read_text(encoding="utf-8")
+    if not any(line.strip() == "[claude]" for line in text.splitlines()):
+        cfg_path.write_text(text.rstrip("\n") + f"\n\n[claude]\nport = {port}\n", encoding="utf-8")
+        print(f"turned on the Claude tab in {cfg_path}")
+    print("Restart the companion and any open Claude Code sessions.")
 
 
 if __name__ == "__main__":

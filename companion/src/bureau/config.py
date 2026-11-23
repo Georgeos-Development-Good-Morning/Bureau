@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .providers.base import Shortcut
+from .providers.common.claude_code import DEFAULT_PORT, ClaudeConfig
 from .providers.common.countdowns import CountdownConfig
 from .providers.common.github import GithubConfig
 from .providers.common.lights import LightConfig
@@ -125,6 +126,13 @@ icon = "lock"
 # title = "Client launch"
 # date = 2026-12-15
 
+# Claude Code tab: how much of your plan's limits is used, and an alert on the
+# board when a session needs your input. `bureau claude-setup` adds this section
+# and sets up Claude Code's hooks and status line.
+#
+# [claude]
+# port = 8766               # the companion listens here, on this computer only
+
 # Agenda tab: are these websites up? Checked every minute, up to 6.
 #
 # [[sites]]
@@ -155,6 +163,7 @@ class Config:
     lights: list[LightConfig] = field(default_factory=list)
     countdowns: CountdownConfig = field(default_factory=CountdownConfig)
     sites: list[Site] = field(default_factory=list)
+    claude: ClaudeConfig = field(default_factory=ClaudeConfig)
 
     @property
     def url(self) -> str:
@@ -280,6 +289,10 @@ def load(path: Path | None = None) -> Config:
     countdowns = CountdownConfig(urls=[str(u) for u in cd.get("urls", [])], events=events,
                                  days=int(cd.get("days", 90)))
     sites = [Site(name=str(s.get("name", s["url"])), url=str(s["url"])) for s in raw.get("sites", [])]
+    claude = ClaudeConfig()
+    if isinstance(raw.get("claude"), dict):
+        c = raw["claude"]
+        claude = ClaudeConfig(enabled=bool(c.get("enabled", True)), port=int(c.get("port", DEFAULT_PORT)))
     return Config(
         host=board.get("host", "bureau.local"),
         port=int(board.get("port", 80)),
@@ -291,6 +304,7 @@ def load(path: Path | None = None) -> Config:
         lights=lights,
         countdowns=countdowns,
         sites=sites,
+        claude=claude,
     )
 
 

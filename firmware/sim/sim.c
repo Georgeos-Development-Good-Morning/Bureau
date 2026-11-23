@@ -4,10 +4,10 @@
 // "busy" = high load, "bare" = stats only, "offline" = no PC connected,
 // "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...),
 // "watch" = stay on the given tab and write 8 seconds of frames.
-// tab: home (default), system, music, shortcuts, lights, shopping, transit, agenda, github, settings.
+// tab: home (default), system, music, shortcuts, lights, shopping, transit, agenda, github, claude, settings.
 // BUREAU_ART=0 shows no album cover. BUREAU_WAIT=400 lets 400 more seconds pass before the image.
 // BUREAU_UPDATE=42 shows the firmware update screen at 42 %.
-// BUREAU_SHOP=0 starts with an empty shopping list.
+// BUREAU_SHOP=0 starts with an empty shopping list. BUREAU_CLAUDE=0: no Claude Code session waiting.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
 #include <stdio.h>
@@ -64,7 +64,7 @@ int main(int argc,char**argv){
   ui_init();
   bool fr = argc>2 && strcmp(argv[2],"fr")==0;
   const char*st = argc>3 ? argv[3] : "";
-  uint32_t caps=CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_STATS_NET|CAP_STATS_DISK|CAP_TRANSIT|CAP_GITHUB|CAP_LIGHTS|CAP_COUNTDOWNS|CAP_UPTIME|CAP_MEDIA|CAP_SHORTCUTS;
+  uint32_t caps=CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_STATS_NET|CAP_STATS_DISK|CAP_TRANSIT|CAP_GITHUB|CAP_LIGHTS|CAP_COUNTDOWNS|CAP_UPTIME|CAP_MEDIA|CAP_SHORTCUTS|CAP_CLAUDE;
   if(!strcmp(st,"mac")) caps&=~CAP_STATS_GPU;
   if(!strcmp(st,"bare")) caps=CAP_STATS_CPU|CAP_STATS_RAM;
   if(!strcmp(st,"offline")){ online=false; caps=CAP_STATS_CPU|CAP_STATS_RAM; }
@@ -94,6 +94,11 @@ int main(int argc,char**argv){
     {"Portfolio review",12,12,5},{"Mum's birthday",43,1,5},{"Conference talk",67,1,29}};
   static const ui_site_t si[]={{"Client A",true,182},{"Client B shop",true,640},{"Portfolio",false,10004},{"Staging",true,95}};
   if(online){ ui_set_countdowns(cd,6); ui_set_sites(si,4); }
+  // BUREAU_CLAUDE=0 shows nobody waiting.
+  static ui_claude_t cl={.session_pct=42,.session_reset_min=133,.week_pct=86,.week_reset_min=3*1440+260,.n_waiting=2,
+    .waiting={{"bureau",UI_WAIT_PERMISSION,3},{"client-site",UI_WAIT_INPUT,0}}};
+  if(getenv("BUREAU_CLAUDE") && !atoi(getenv("BUREAU_CLAUDE"))) cl.n_waiting=0;
+  if(online) ui_set_claude(&cl);
   if(online && (!getenv("BUREAU_ART") || atoi(getenv("BUREAU_ART")))){
     // A made-up cover: a sunset gradient with a sun.
     static uint16_t art[200*200];
@@ -111,7 +116,7 @@ int main(int argc,char**argv){
     ui_set_stats(&s);
     ui_set_media(strcmp(st,"idle") ? &m : NULL);
   }
-  static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","settings"};
+  static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","claude","settings"};
   for(int i=0;i<UI_TAB_COUNT;i++) if(argc>4 && !strcmp(argv[4],tabs[i])) ui_show_tab(i);
   run(200);
   if(getenv("BUREAU_WAIT")) run(atoi(getenv("BUREAU_WAIT"))*100);

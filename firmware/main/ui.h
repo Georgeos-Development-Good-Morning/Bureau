@@ -23,7 +23,7 @@ enum {
 
 // The tabs in the rail, top to bottom. Settings is pinned to the bottom.
 enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_LIGHTS, UI_TAB_SHOPPING,
-       UI_TAB_TRANSIT, UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_SETTINGS, UI_TAB_COUNT };
+       UI_TAB_TRANSIT, UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_CLAUDE, UI_TAB_SETTINGS, UI_TAB_COUNT };
 
 typedef struct {
     float cpu_load;        // 0-100, <0 = unknown
@@ -121,6 +121,21 @@ typedef struct {
     int ms;          // how long it took to answer
 } ui_site_t;
 
+// Claude Code: plan usage and sessions waiting for you. See `claude` in PROTOCOL.md.
+#define UI_CLAUDE_WAITING 5
+enum { UI_WAIT_INPUT, UI_WAIT_PERMISSION, UI_WAIT_QUESTION };
+
+typedef struct {
+    int session_pct, week_pct;            // 0-100, -1 = unknown
+    int session_reset_min, week_reset_min;  // minutes until the limit resets, -1 = unknown
+    struct {
+        char project[32];
+        int reason;                       // UI_WAIT_*
+        int since_min;
+    } waiting[UI_CLAUDE_WAITING];         // oldest first
+    int n_waiting;
+} ui_claude_t;
+
 #define UI_MAX_SHORTCUTS 6
 #define UI_ID_LEN 24
 #define UI_LABEL_LEN 24
@@ -147,6 +162,8 @@ void ui_platform_backlight(bool on);
 // NULL empties the GitHub tab.
 void ui_set_github(const ui_github_t *g);
 void ui_set_lights(const ui_light_t *lights, int n);
+// NULL empties the Claude tab and takes down its alert.
+void ui_set_claude(const ui_claude_t *c);
 // NULL empties the Transit tab (for example when the computer goes away).
 void ui_set_transit(const ui_transit_t *t);
 // NULL (or valid = false) hides the weather.
