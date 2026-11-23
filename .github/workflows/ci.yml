@@ -11,7 +11,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
+        # Blacksmith runners (https://blacksmith.sh). They only pick up jobs in an
+        # organisation that has the Blacksmith GitHub app installed.
+        os: [blacksmith-2vcpu-windows-2025, blacksmith-6vcpu-macos-latest, blacksmith-2vcpu-ubuntu-2404]
     defaults:
       run:
         working-directory: companion
@@ -23,7 +25,7 @@ jobs:
       - run: uv run bureau doctor
 
   firmware:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
       - name: Build firmware
@@ -38,7 +40,7 @@ jobs:
           path: firmware/build/bureau.bin
 
   ui-preview:
-    runs-on: ubuntu-latest
+    runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
       - run: firmware/sim/build.sh
