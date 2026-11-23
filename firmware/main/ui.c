@@ -1,10 +1,10 @@
-// The whole UI: a tab rail on the left and four pages (Home, System, Music,
-// Shortcuts). 800x480, dark theme, English or French.
+// The whole UI: a tab rail on the left and five pages (Home, System, Music,
+// Shortcuts, Settings). 800x480, dark theme, English or French.
 //
 // Kept cheap to draw on the ESP32-S3: flat fills only (no shadows, gradients,
 // opacity layers or scaled/rotated objects). Animations move or resize small
 // objects; the one full-page animation (the slide when changing tab) is short
-// and can be turned off with CONFIG_BUREAU_ANIMATIONS.
+// and can be turned off on the Settings tab.
 #include "ui.h"
 
 #include <stdio.h>
@@ -14,17 +14,16 @@
 #include "hub_server.h"
 #include "lvgl.h"
 #include "sdkconfig.h"
+#include "settings.h"
 
 extern const uint8_t inter_med_start[] asm("_binary_Inter_Medium_ttf_start");
 extern const uint8_t inter_med_end[] asm("_binary_Inter_Medium_ttf_end");
 extern const uint8_t inter_semi_start[] asm("_binary_Inter_SemiBold_ttf_start");
 extern const uint8_t inter_semi_end[] asm("_binary_Inter_SemiBold_ttf_end");
 
-#ifdef CONFIG_BUREAU_ANIMATIONS
-#define ANIM 1
-#else
-#define ANIM 0
-#endif
+static settings_t s_set;
+#define ANIM (s_set.on[SET_ANIMATIONS])
+#define TEMP_UNIT (s_set.on[SET_FAHRENHEIT] ? "°F" : "°C")
 
 // ---- theme -----------------------------------------------------------------------
 #define C_BG       0x0B0E13
@@ -81,16 +80,21 @@ typedef struct {
     const char *greetings[4];  // morning, afternoon, evening, night
     const char *system, *shortcuts, *now_playing, *history, *network, *disk, *gb;
     const char *weather[8];  // indexed by WX_*
+    const char *settings, *groups[3], *names[SET_COUNT], *settings_note;
     const char *days[7], *months[12];
 } strings_t;
 
 static const strings_t EN = {
     "Connected", "Waiting for PC", "Nothing playing", "No shortcuts set up",
     "Start the Bureau app on your computer\nto see its stats, music and shortcuts.",
-    {"Home", "System", "Music", "Shortcuts"},
+    {"Home", "System", "Music", "Shortcuts", "Settings"},
     {"Good morning", "Good afternoon", "Good evening", "Good night"},
     "System", "Shortcuts", "NOW PLAYING", "HISTORY", "NETWORK", "DISK", "GB",
     {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"},
+    "Settings", {"HOME", "TABS", "DISPLAY"},
+    {"Weather", "PC load", "Now playing", "System", "Music", "Shortcuts",
+     "Animations", "24-hour clock", "Fahrenheit"},
+    "Language and shortcuts are set in the Bureau app on your computer.",
     {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"},
     {"January", "February", "March", "April", "May", "June", "July", "August",
      "September", "October", "November", "December"},
@@ -98,10 +102,14 @@ static const strings_t EN = {
 static const strings_t FR = {
     "Connecté", "En attente du PC", "Rien en lecture", "Aucun raccourci configuré",
     "Lancez l'application Bureau sur votre ordinateur\npour voir ses stats, sa musique et ses raccourcis.",
-    {"Accueil", "Système", "Musique", "Raccourcis"},
+    {"Accueil", "Système", "Musique", "Raccourcis", "Réglages"},
     {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"},
     "Système", "Raccourcis", "EN LECTURE", "HISTORIQUE", "RÉSEAU", "DISQUE", "Go",
     {"Dégagé", "Éclaircies", "Nuageux", "Brouillard", "Bruine", "Pluie", "Neige", "Orage"},
+    "Réglages", {"ACCUEIL", "ONGLETS", "AFFICHAGE"},
+    {"Météo", "Charge du PC", "Lecture", "Système", "Musique", "Raccourcis",
+     "Animations", "Format 24 h", "Fahrenheit"},
+    "La langue et les raccourcis se règlent dans l'application Bureau sur votre ordinateur.",
     {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"},
     {"janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août",
      "septembre", "octobre", "novembre", "décembre"},
@@ -131,6 +139,7 @@ static lv_obj_t *s_tab_ind, *s_rail_dot;
 static int s_tab;
 
 // Home
+static lv_obj_t *s_home_row, *s_ampm;
 static lv_obj_t *s_greeting, *s_clock, *s_date, *s_seconds, *s_status_dot, *s_status_text;
 static lv_obj_t *s_strip, *s_strip_title, *s_strip_artist, *s_strip_play;
 static lv_obj_t *s_hint, *s_hint_text;
@@ -152,6 +161,9 @@ static meter_t s_gauge[M_COUNT];
 static lv_obj_t *s_np_caption, *s_media_title, *s_media_artist, *s_media_play;
 static lv_obj_t *s_progress_row, *s_progress, *s_elapsed, *s_total;
 static eq_t s_eq_big;
+
+// Settings
+static lv_obj_t *s_set_title, *s_set_group[3], *s_set_name[SET_COUNT], *s_set_switch[SET_COUNT], *s_set_note;
 
 // Shortcuts
 static lv_obj_t *s_sc_title, *s_sc_grid, *s_sc_empty;
@@ -499,15 +511,18 @@ static void wx_icon(lv_obj_t *box, int kind, bool day)
     }
 }
 
-static int degrees(float t)
+// A temperature in whole degrees, in the unit chosen in Settings.
+static int degrees(float c)
 {
+    float t = s_set.on[SET_FAHRENHEIT] ? c * 9 / 5 + 32 : c;
     return (int)(t + (t < 0 ? -0.5f : 0.5f));
 }
 
 static void weather_refresh(void)
 {
-    set_visible(s_wx, s_weather.valid);
-    if (!s_weather.valid) return;
+    bool show = s_weather.valid && s_set.on[SET_HOME_WEATHER];
+    set_visible(s_wx, show);
+    if (!show) return;
     int kind = wx_kind(s_weather.code);
     if (s_wx_drawn != kind * 2 + s_weather.is_day) {
         s_wx_drawn = kind * 2 + s_weather.is_day;
@@ -581,11 +596,12 @@ static bool tab_available(int tab)
 {
     switch (tab) {
     case UI_TAB_SYSTEM:
-        return s_caps & (CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU | CAP_STATS_DISK | CAP_STATS_NET);
+        return s_set.on[SET_TAB_SYSTEM] &&
+               (s_caps & (CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU | CAP_STATS_DISK | CAP_STATS_NET));
     case UI_TAB_MUSIC:
-        return s_caps & CAP_MEDIA;
+        return s_set.on[SET_TAB_MUSIC] && (s_caps & CAP_MEDIA);
     case UI_TAB_SHORTCUTS:
-        return s_caps & CAP_SHORTCUTS;
+        return s_set.on[SET_TAB_SHORTCUTS] && (s_caps & CAP_SHORTCUTS);
     default:
         return true;
     }
@@ -607,7 +623,9 @@ static void tab_select(int tab, bool animate)
 
     // The highlight slides to the new tab and overshoots a little.
     lv_obj_update_layout(lv_obj_get_parent(s_tab_ind));
-    int32_t to = lv_obj_get_y(s_tab_btn[tab]) + 4;
+    lv_area_t where;
+    lv_obj_get_coords(s_tab_btn[tab], &where);  // screen coordinates; the rail starts at y = 0
+    int32_t to = where.y1 + 4;
     lv_anim_delete(s_tab_ind, anim_y_cb);
     if (!animate || old == tab) {
         lv_obj_set_y(s_tab_ind, to);
@@ -736,6 +754,10 @@ static void refresh_static_text(void)
     lv_label_set_text(s_np_caption, STR->now_playing);
     lv_label_set_text(s_sc_title, STR->shortcuts);
     lv_label_set_text(s_sc_empty, STR->no_shortcuts);
+    lv_label_set_text(s_set_title, STR->settings);
+    lv_label_set_text(s_set_note, STR->settings_note);
+    for (int i = 0; i < 3; i++) lv_label_set_text(s_set_group[i], STR->groups[i]);
+    for (int i = 0; i < SET_COUNT; i++) lv_label_set_text(s_set_name[i], STR->names[i]);
     weather_refresh();
 }
 
@@ -745,12 +767,17 @@ static void tick_cb(lv_timer_t *t)
     struct tm tm;
     localtime_r(&now, &tm);
     if (tm.tm_year >= 120) {  // clock is set (SNTP done)
-#if CONFIG_BUREAU_24H
-        lv_label_set_text_fmt(s_clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
-#else
-        int h = tm.tm_hour % 12;
-        lv_label_set_text_fmt(s_clock, "%d:%02d %s", h ? h : 12, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
-#endif
+        if (s_set.on[SET_CLOCK_24H]) {
+            lv_label_set_text_fmt(s_clock, "%02d:%02d", tm.tm_hour, tm.tm_min);
+            lv_obj_add_flag(s_ampm, LV_OBJ_FLAG_HIDDEN);
+        } else {
+            // 12-hour: big digits, with a small AM / PM beside them.
+            int h = tm.tm_hour % 12;
+            lv_label_set_text_fmt(s_clock, "%d:%02d", h ? h : 12, tm.tm_min);
+            lv_label_set_text(s_ampm, tm.tm_hour < 12 ? "AM" : "PM");
+            lv_obj_remove_flag(s_ampm, LV_OBJ_FLAG_HIDDEN);
+            lv_obj_align_to(s_ampm, s_clock, LV_ALIGN_OUT_RIGHT_BOTTOM, 10, -24);
+        }
         if (s_fr) {
             lv_label_set_text_fmt(s_date, "%s %d %s", STR->days[tm.tm_wday], tm.tm_mday, STR->months[tm.tm_mon]);
         } else {
@@ -831,7 +858,7 @@ static lv_obj_t *card_row(lv_obj_t *page, int y, int h)
 static void rail_make(lv_obj_t *scr)
 {
     static const char *const icons[UI_TAB_COUNT] = {
-        LV_SYMBOL_HOME, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO, LV_SYMBOL_KEYBOARD,
+        LV_SYMBOL_HOME, LV_SYMBOL_CHARGE, LV_SYMBOL_AUDIO, LV_SYMBOL_KEYBOARD, LV_SYMBOL_SETTINGS,
     };
     lv_obj_t *rail = box(scr);
     lv_obj_set_size(rail, RAIL_W, SCREEN_H);
@@ -841,24 +868,26 @@ static void rail_make(lv_obj_t *scr)
     lv_obj_set_style_border_width(rail, 1, 0);
     lv_obj_set_style_border_side(rail, LV_BORDER_SIDE_RIGHT, 0);
 
+    // Highlight behind the selected tab. It is positioned by hand (and animated).
+    s_tab_ind = lv_obj_create(rail);
+    lv_obj_remove_flag(s_tab_ind, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(s_tab_ind, RAIL_W - 16, 72);
+    lv_obj_set_pos(s_tab_ind, 8, 18);
+    lv_obj_set_style_radius(s_tab_ind, 18, 0);
+    lv_obj_set_style_border_width(s_tab_ind, 0, 0);
+    lv_obj_set_style_bg_color(s_tab_ind, tint(C_ACCENT, C_RAIL, 18), 0);
+
+    // The content tabs stack from the top (hidden ones collapse); Settings is
+    // pinned to the bottom.
     lv_obj_t *tabs = box(rail);
     lv_obj_set_size(tabs, RAIL_W, LV_SIZE_CONTENT);
     lv_obj_set_pos(tabs, 0, 14);
     lv_obj_set_flex_flow(tabs, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(tabs, 6, 0);
 
-    // Highlight behind the selected tab. It is positioned by hand (and animated).
-    s_tab_ind = lv_obj_create(tabs);
-    lv_obj_add_flag(s_tab_ind, LV_OBJ_FLAG_IGNORE_LAYOUT);
-    lv_obj_remove_flag(s_tab_ind, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_size(s_tab_ind, RAIL_W - 16, 72);
-    lv_obj_set_pos(s_tab_ind, 8, 4);
-    lv_obj_set_style_radius(s_tab_ind, 18, 0);
-    lv_obj_set_style_border_width(s_tab_ind, 0, 0);
-    lv_obj_set_style_bg_color(s_tab_ind, tint(C_ACCENT, C_RAIL, 18), 0);
-
     for (int i = 0; i < UI_TAB_COUNT; i++) {
-        lv_obj_t *b = box(tabs);
+        lv_obj_t *b = box(i == UI_TAB_SETTINGS ? rail : tabs);
+        if (i == UI_TAB_SETTINGS) lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -6);
         lv_obj_set_size(b, RAIL_W, 80);
         lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_flex_flow(b, LV_FLEX_FLOW_COLUMN);
@@ -873,7 +902,7 @@ static void rail_make(lv_obj_t *scr)
     }
 
     s_rail_dot = dot(rail, 10, C_WARN);
-    lv_obj_align(s_rail_dot, LV_ALIGN_BOTTOM_MID, 0, -22);
+    lv_obj_align(s_rail_dot, LV_ALIGN_BOTTOM_MID, 0, -98);
 }
 
 static void home_make(lv_obj_t *p)
@@ -883,6 +912,8 @@ static void home_make(lv_obj_t *p)
     lv_obj_set_pos(s_greeting, PAD + 4, 16);
     s_clock = label(p, f_clock, C_TEXT, "--:--");
     lv_obj_set_pos(s_clock, PAD, 36);
+    s_ampm = label(p, f_title, C_MUTED, "");
+    lv_obj_add_flag(s_ampm, LV_OBJ_FLAG_HIDDEN);
     s_date = label(p, f_text, C_MUTED, "");
     lv_obj_set_pos(s_date, PAD + 4, 150);
     s_seconds = lv_bar_create(p);
@@ -920,28 +951,22 @@ static void home_make(lv_obj_t *p)
     s_wx_range = label(s_wx, f_small, C_FAINT, "");
     lv_obj_align(s_wx_range, LV_ALIGN_TOP_RIGHT, -88, 72);
     lv_obj_add_flag(s_wx, LV_OBJ_FLAG_HIDDEN);
-    if (ANIM) {
-        // The icon floats gently up and down.
-        lv_anim_t a;
-        lv_anim_init(&a);
-        lv_anim_set_var(&a, s_wx_icon);
-        lv_anim_set_exec_cb(&a, anim_translate_y_cb);
-        lv_anim_set_values(&a, 0, -5);
-        lv_anim_set_duration(&a, 2200);
-        lv_anim_set_playback_duration(&a, 2200);
-        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
-        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
-        lv_anim_start(&a);
-    }
 
-    lv_obj_t *row = card_row(p, 216, 116);
-    for (int i = 0; i < M_COUNT; i++) tile_make(&s_tile[i], row, i);
+    // Lower half: a column, so when the load tiles are switched off the
+    // now-playing strip moves up into their place.
+    lv_obj_t *col = box(p);
+    lv_obj_set_size(col, INNER_W, 248);
+    lv_obj_set_pos(col, PAD, 216);
+    lv_obj_set_flex_flow(col, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(col, GAP, 0);
+
+    s_home_row = card_row(col, 0, 116);
+    for (int i = 0; i < M_COUNT; i++) tile_make(&s_tile[i], s_home_row, i);
 
     // Now-playing strip: equaliser, title and artist, controls. Tapping the
     // text opens the Music tab.
-    s_strip = card(p);
+    s_strip = card(col);
     lv_obj_set_size(s_strip, INNER_W, 116);
-    lv_obj_set_pos(s_strip, PAD, 348);
     lv_obj_add_flag(s_strip, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_add_event_cb(s_strip, tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)UI_TAB_MUSIC);
     lv_obj_t *eq = box(s_strip);
@@ -962,9 +987,8 @@ static void home_make(lv_obj_t *p)
     s_strip_play = media_controls(controls, 56, 68, &lv_font_montserrat_24);
 
     // Setup hint, in the strip's place while there is nothing to put there.
-    s_hint = box(p);
+    s_hint = box(col);
     lv_obj_set_size(s_hint, INNER_W, 116);
-    lv_obj_set_pos(s_hint, PAD, 348);
     lv_obj_set_flex_flow(s_hint, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(s_hint, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(s_hint, 8, 0);
@@ -1069,7 +1093,7 @@ static void music_make(lv_obj_t *p)
     s_media_title = label(p, f_big, C_FAINT, EN.nothing_playing);
     lv_obj_set_size(s_media_title, w, lv_font_get_line_height(f_big));
     // A long title scrolls round and round; without animations it ends in "...".
-    lv_label_set_long_mode(s_media_title, ANIM ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
+    lv_label_set_long_mode(s_media_title, LV_LABEL_LONG_DOT);  // settings_apply() picks the mode
     lv_obj_set_pos(s_media_title, x, 88);
     s_media_artist = label(p, f_text, C_MUTED, "");
     lv_obj_set_width(s_media_artist, w);
@@ -1111,9 +1135,118 @@ static void shortcuts_make(lv_obj_t *p)
     lv_obj_align(s_sc_empty, LV_ALIGN_CENTER, 0, 20);
 }
 
+// ---- settings --------------------------------------------------------------------------
+// Shows or hides everything according to what the computer can provide
+// (capabilities) and what the user switched on (settings).
+static void visibility_refresh(void)
+{
+    static const uint32_t meter_cap[M_COUNT] = {CAP_STATS_CPU, CAP_STATS_RAM, CAP_STATS_GPU};
+    for (int i = 0; i < M_COUNT; i++) {
+        bool on = s_caps & meter_cap[i];
+        set_visible(s_tile[i].card, on);
+        set_visible(s_gauge[i].card, on);
+        set_visible(s_legend[i], on);
+        lv_chart_hide_series(s_chart, s_series[i], !on);
+    }
+    set_visible(s_home_row, s_set.on[SET_HOME_LOAD] &&
+                                (s_caps & (CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU)));
+    set_visible(s_strip, s_set.on[SET_HOME_MEDIA] && (s_caps & CAP_MEDIA));
+    set_visible(s_net_box, s_caps & CAP_STATS_NET);
+    set_visible(s_disk_box, s_caps & CAP_STATS_DISK);
+    set_visible(s_side_card, s_caps & (CAP_STATS_NET | CAP_STATS_DISK));
+
+    // Tabs with nothing to show, or switched off, disappear from the rail.
+    for (int i = 0; i < UI_TAB_COUNT; i++) set_visible(s_tab_btn[i], tab_available(i));
+    tab_select(s_tab, false);
+}
+
+// Puts the current settings on screen. Called at start-up and after each change.
+static void settings_apply(void)
+{
+    visibility_refresh();
+    weather_refresh();
+    tick_cb(NULL);  // clock format, status dot
+
+    // Animations that run on their own are started or stopped here.
+    lv_label_set_long_mode(s_media_title, ANIM ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
+    eq_refresh();
+    lv_anim_delete(s_wx_icon, anim_translate_y_cb);
+    lv_obj_set_style_translate_y(s_wx_icon, 0, 0);
+    if (ANIM) {
+        // The weather icon floats gently up and down.
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_wx_icon);
+        lv_anim_set_exec_cb(&a, anim_translate_y_cb);
+        lv_anim_set_values(&a, 0, -5);
+        lv_anim_set_duration(&a, 2200);
+        lv_anim_set_playback_duration(&a, 2200);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_start(&a);
+    }
+}
+
+// Tapping anywhere on a row flips its switch, saves, and applies it at once.
+static void setting_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    s_set.on[i] = !s_set.on[i];
+    if (s_set.on[i]) lv_obj_add_state(s_set_switch[i], LV_STATE_CHECKED);
+    else lv_obj_remove_state(s_set_switch[i], LV_STATE_CHECKED);
+    settings_save(&s_set);
+    settings_apply();
+}
+
+static void settings_make(lv_obj_t *p)
+{
+    s_set_title = label(p, f_title, C_TEXT, EN.settings);
+    lv_obj_set_pos(s_set_title, PAD + 2, 16);
+
+    // Three groups of three switches, in the order of the SET_* list.
+    lv_obj_t *row = card_row(p, 62, 232);
+    for (int g = 0; g < 3; g++) {
+        lv_obj_t *c = card(row);
+        lv_obj_set_height(c, LV_PCT(100));
+        lv_obj_set_flex_grow(c, 1);
+        lv_obj_set_style_pad_hor(c, 14, 0);
+        s_set_group[g] = caption(c, EN.groups[g]);
+        for (int k = 0; k < 3; k++) {
+            int i = g * 3 + k;
+            lv_obj_t *line = box(c);
+            lv_obj_set_size(line, LV_PCT(100), 54);
+            lv_obj_set_pos(line, 0, 30 + k * 56);
+            lv_obj_add_flag(line, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_add_event_cb(line, setting_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+            s_set_name[i] = label(line, f_small, C_TEXT, EN.names[i]);
+            lv_obj_align(s_set_name[i], LV_ALIGN_LEFT_MID, 0, 0);
+
+            // The switch only shows the state; the whole row takes the tap.
+            lv_obj_t *sw = lv_switch_create(line);
+            lv_obj_set_size(sw, 50, 28);
+            lv_obj_align(sw, LV_ALIGN_RIGHT_MID, 0, 0);
+            lv_obj_remove_flag(sw, LV_OBJ_FLAG_CLICKABLE);
+            lv_obj_set_style_bg_color(sw, lv_color_hex(C_TRACK), LV_PART_MAIN);
+            lv_obj_set_style_bg_color(sw, lv_color_hex(C_ACCENT), LV_PART_INDICATOR | LV_STATE_CHECKED);
+            lv_obj_set_style_bg_color(sw, lv_color_hex(C_TEXT), LV_PART_KNOB);
+            lv_obj_set_style_shadow_width(sw, 0, LV_PART_KNOB);
+            if (s_set.on[i]) lv_obj_add_state(sw, LV_STATE_CHECKED);
+            s_set_switch[i] = sw;
+        }
+    }
+
+    s_set_note = label(p, f_small, C_MUTED, EN.settings_note);
+    lv_obj_set_width(s_set_note, INNER_W - 8);
+    lv_obj_set_pos(s_set_note, PAD + 4, 314);
+    lv_obj_t *about = label(p, f_small, C_FAINT, CONFIG_BUREAU_HOSTNAME ".local");
+    lv_obj_align(about, LV_ALIGN_BOTTOM_LEFT, PAD + 4, -18);
+}
+
 // ---- public API ------------------------------------------------------------------------
 void ui_init(void)
 {
+    settings_load(&s_set);
+
     f_clock = ttf(inter_semi_start, inter_semi_end, 96);
     f_big = ttf(inter_semi_start, inter_semi_end, 40);
     f_title = ttf(inter_semi_start, inter_semi_end, 26);
@@ -1131,34 +1264,20 @@ void ui_init(void)
     system_make(s_pages[UI_TAB_SYSTEM]);
     music_make(s_pages[UI_TAB_MUSIC]);
     shortcuts_make(s_pages[UI_TAB_SHORTCUTS]);
+    settings_make(s_pages[UI_TAB_SETTINGS]);
     rail_make(scr);  // last, so it stays on top of a page sliding in
 
     // Until a companion says what it supports, show the basics.
-    ui_set_capabilities(CAP_STATS_CPU | CAP_STATS_RAM);
+    s_caps = CAP_STATS_CPU | CAP_STATS_RAM;
+    settings_apply();
 
     lv_timer_create(tick_cb, 1000, NULL);
-    tick_cb(NULL);
 }
 
 void ui_set_capabilities(uint32_t caps)
 {
-    static const uint32_t meter_cap[M_COUNT] = {CAP_STATS_CPU, CAP_STATS_RAM, CAP_STATS_GPU};
     s_caps = caps;
-    for (int i = 0; i < M_COUNT; i++) {
-        bool on = caps & meter_cap[i];
-        set_visible(s_tile[i].card, on);
-        set_visible(s_gauge[i].card, on);
-        set_visible(s_legend[i], on);
-        lv_chart_hide_series(s_chart, s_series[i], !on);
-    }
-    set_visible(s_strip, caps & CAP_MEDIA);
-    set_visible(s_net_box, caps & CAP_STATS_NET);
-    set_visible(s_disk_box, caps & CAP_STATS_DISK);
-    set_visible(s_side_card, caps & (CAP_STATS_NET | CAP_STATS_DISK));
-
-    // Tabs with nothing to show disappear from the rail.
-    for (int i = 0; i < UI_TAB_COUNT; i++) set_visible(s_tab_btn[i], tab_available(i));
-    tab_select(s_tab, false);
+    visibility_refresh();
 }
 
 void ui_set_stats(const ui_stats_t *s)
@@ -1173,20 +1292,20 @@ void ui_set_stats(const ui_stats_t *s)
 
     // Detail line under each gauge: temperature and/or memory in use.
     if (s->cpu_load >= 0 && s->cpu_temp >= 0) {
-        lv_label_set_text_fmt(s_gauge[M_CPU].sub, "%d °C", (int)(s->cpu_temp + 0.5f));
+        lv_label_set_text_fmt(s_gauge[M_CPU].sub, "%d %s", degrees(s->cpu_temp), TEMP_UNIT);
     }
     if (s->ram_pct >= 0 && s->ram_total_mb > 0) {
         lv_label_set_text_fmt(s_gauge[M_RAM].sub, "%.1f / %d %s", s->ram_used_mb / 1024.0f,
                               (s->ram_total_mb + 512) / 1024, STR->gb);
     }
     if (s->gpu_load >= 0 && s->vram_total_mb > 0 && s->gpu_temp >= 0) {
-        lv_label_set_text_fmt(s_gauge[M_GPU].sub, "%d° · %.1f/%d %s", (int)(s->gpu_temp + 0.5f),
+        lv_label_set_text_fmt(s_gauge[M_GPU].sub, "%d° · %.1f/%d %s", degrees(s->gpu_temp),
                               s->vram_used_mb / 1024.0f, (s->vram_total_mb + 512) / 1024, STR->gb);
     } else if (s->gpu_load >= 0 && s->vram_total_mb > 0) {
         lv_label_set_text_fmt(s_gauge[M_GPU].sub, "%.1f / %d %s", s->vram_used_mb / 1024.0f,
                               (s->vram_total_mb + 512) / 1024, STR->gb);
     } else if (s->gpu_load >= 0 && s->gpu_temp >= 0) {
-        lv_label_set_text_fmt(s_gauge[M_GPU].sub, "%d °C", (int)(s->gpu_temp + 0.5f));
+        lv_label_set_text_fmt(s_gauge[M_GPU].sub, "%d %s", degrees(s->gpu_temp), TEMP_UNIT);
     }
 
     rate_text(s_net_down, s->net_down_kbps);

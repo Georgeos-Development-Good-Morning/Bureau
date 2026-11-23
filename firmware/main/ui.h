@@ -16,8 +16,8 @@ enum {
     CAP_CLAUDE     = 1 << 7,
 };
 
-// The tabs in the rail, top to bottom.
-enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_COUNT };
+// The tabs in the rail, top to bottom. Settings is pinned to the bottom.
+enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_SETTINGS, UI_TAB_COUNT };
 
 typedef struct {
     float cpu_load;        // 0-100, <0 = unknown

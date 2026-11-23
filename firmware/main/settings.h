@@ -1,0 +1,42 @@
+// What the user chose on the Settings tab. Saved on the board, so it survives
+// a restart and does not depend on the computer.
+#pragma once
+
+#include <stdbool.h>
+
+#include "sdkconfig.h"
+
+// Append new settings at the end only: saved values are matched by position.
+enum {
+    SET_HOME_WEATHER,   // weather on the Home tab
+    SET_HOME_LOAD,      // CPU / RAM / GPU tiles on the Home tab
+    SET_HOME_MEDIA,     // now-playing strip on the Home tab
+    SET_TAB_SYSTEM,
+    SET_TAB_MUSIC,
+    SET_TAB_SHORTCUTS,
+    SET_ANIMATIONS,
+    SET_CLOCK_24H,
+    SET_FAHRENHEIT,
+    SET_COUNT
+};
+
+typedef struct {
+    bool on[SET_COUNT];
+} settings_t;
+
+// Everything on, in Celsius; the clock format and animations start from menuconfig.
+static inline void settings_defaults(settings_t *s)
+{
+    for (int i = 0; i < SET_COUNT; i++) s->on[i] = true;
+    s->on[SET_FAHRENHEIT] = false;
+#ifndef CONFIG_BUREAU_ANIMATIONS
+    s->on[SET_ANIMATIONS] = false;
+#endif
+#ifndef CONFIG_BUREAU_24H
+    s->on[SET_CLOCK_24H] = false;
+#endif
+}
+
+// Defaults, then whatever was saved.
+void settings_load(settings_t *s);
+void settings_save(const settings_t *s);

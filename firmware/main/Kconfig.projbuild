@@ -29,6 +29,8 @@ menu "Bureau"
     config BUREAU_24H
         bool "24-hour clock"
         default y
+        help
+            Starting value only: it can be changed on the board's Settings tab.
 
     config BUREAU_WEATHER
         bool "Show the weather"
@@ -56,6 +58,7 @@ menu "Bureau"
         default y
         help
             Page slide when changing tab, the music equaliser and scrolling
-            song titles. Turn off if they look choppy on your board.
+            song titles. Starting value only: it can be changed on the
+            board's Settings tab.
 
 endmenu

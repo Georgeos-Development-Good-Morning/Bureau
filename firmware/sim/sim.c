@@ -3,7 +3,9 @@
 // state: "all" = everything on (default), "mac" = no GPU, "idle" = nothing playing,
 // "busy" = high load, "bare" = stats only, "offline" = no PC connected,
 // "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...).
-// tab: home (default), system, music, shortcuts.
+// tab: home (default), system, music, shortcuts, settings.
+// BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
+// BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +13,10 @@
 #include <time.h>
 #include "lvgl.h"
 #include "ui.h"
+#include "settings.h"
+void settings_load(settings_t*s){ settings_defaults(s);
+  for(const char*p=getenv("BUREAU_OFF"); p&&*p; p=strchr(p,',')?strchr(p,',')+1:""){ int i=atoi(p); if(i>=0&&i<SET_COUNT) s->on[i]=!s->on[i]; } }
+void settings_save(const settings_t*s){ printf("settings saved\n"); }
 static uint32_t fb[800*480];
 static uint32_t ms;
 static uint32_t tick(void){return ms;}
@@ -22,6 +28,9 @@ static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*px){
   for(int y=a->y1;y<=a->y2;y++) memcpy(&fb[y*800+a->x1], px+(y-a->y1)*w*4, w*4);
   lv_display_flush_ready(d);
 }
+// A scripted finger, so taps can be tested: BUREAU_TAP="x,y" taps that point before the image is written.
+static int tap_x,tap_y; static bool tap_down;
+static void touch(lv_indev_t*i,lv_indev_data_t*d){d->point.x=tap_x;d->point.y=tap_y;d->state=tap_down?LV_INDEV_STATE_PRESSED:LV_INDEV_STATE_RELEASED;}
 static void dump(const char*path);
 static const char*frames; static int frame_no;
 static void run(int n){for(int i=0;i<n;i++){ms+=10;lv_timer_handler();
@@ -37,6 +46,7 @@ int main(int argc,char**argv){
   static uint32_t buf[800*480];
   lv_display_set_buffers(d,buf,NULL,sizeof(buf),LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(d,flush);
+  lv_indev_t*in=lv_indev_create(); lv_indev_set_type(in,LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(in,touch);
   ui_init();
   bool fr = argc>2 && strcmp(argv[2],"fr")==0;
   const char*st = argc>3 ? argv[3] : "";
@@ -64,9 +74,10 @@ int main(int argc,char**argv){
     ui_set_stats(&s);
     ui_set_media(strcmp(st,"idle") ? &m : NULL);
   }
-  static const char*const tabs[]={"home","system","music","shortcuts"};
+  static const char*const tabs[]={"home","system","music","shortcuts","settings"};
   for(int i=0;i<UI_TAB_COUNT;i++) if(argc>4 && !strcmp(argv[4],tabs[i])) ui_show_tab(i);
   run(200);
+  if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); }
   if(!strcmp(st,"tour")){
     char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
     run(60);
