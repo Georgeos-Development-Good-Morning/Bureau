@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Builds a desktop preview of the firmware UI against real LVGL 9.2.2.
+# Needs gcc and git (Linux, macOS, or WSL on Windows).
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p build
+[ -d build/lvgl ] || git clone -q --depth 1 --branch v9.2.2 https://github.com/lvgl/lvgl.git build/lvgl
+FLAGS="-O1 -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -I../main"
+if [ ! -f build/liblvgl.a ]; then
+  echo "compiling LVGL (once, ~1 min)..."
+  (cd build && mkdir -p obj && cd obj && \
+    for f in $(find ../lvgl/src -name '*.c'); do gcc $FLAGS -I../.. -I../../stub -I../lvgl -w -c "$f" -o "$(echo "$f" | tr '/.' '__').o"; done && \
+    ar rcs ../liblvgl.a *.o)
+fi
+# Embed the fonts the same way ESP-IDF's EMBED_FILES does.
+(cd ../main/fonts && ld -r -b binary -o ../../sim/build/fonts.o Inter-Medium.ttf Inter-SemiBold.ttf 2>/dev/null) || {
+  echo "ld -b binary not available (macOS): use Linux or WSL for now"; exit 1; }
+gcc $FLAGS -Wall -Wno-unused-parameter sim.c ../main/ui.c build/fonts.o build/liblvgl.a -lm -o build/sim
+echo "built: ./build/sim preview.ppm [fr]"

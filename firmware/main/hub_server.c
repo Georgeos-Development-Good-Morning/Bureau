@@ -1,0 +1,330 @@
+// Bureau protocol v1 over WebSocket. See PROTOCOL.md at the repo root.
+//
+// One companion at a time. A socket must send a valid `hello` before anything
+// else; after that its `stats`, `media` and `config` messages update the UI.
+#include "hub_server.h"
+
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include "cJSON.h"
+#include "display.h"
+#include "esp_heap_caps.h"
+#include "esp_http_server.h"
+#include "esp_log.h"
+#include "esp_timer.h"
+#include "sdkconfig.h"
+#include "ui.h"
+
+static const char *TAG = "hub";
+
+#define PROTOCOL_VERSION   1
+#define FIRMWARE_VERSION   "0.1.0"
+#define MAX_FRAME          (16 * 1024)
+#define PREAUTH_MAX        2048      // a hello is small; don't buffer more before auth
+#define ONLINE_TIMEOUT_MS  5000
+
+static httpd_handle_t s_server;
+static volatile int s_client = -1;
+static volatile uint32_t s_last_rx_ms;
+
+static uint32_t now_ms(void)
+{
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+// ---- sending -----------------------------------------------------------------
+// httpd sockets must be written from the httpd task, so every send is queued.
+
+typedef struct {
+    int fd;
+    bool close_after;
+    size_t len;
+    char data[];
+} send_job_t;
+
+static void send_work(void *arg)
+{
+    send_job_t *job = arg;
+    httpd_ws_frame_t f = {
+        .type = HTTPD_WS_TYPE_TEXT,
+        .payload = (uint8_t *)job->data,
+        .len = job->len,
+        .final = true,
+    };
+    httpd_ws_send_frame_async(s_server, job->fd, &f);
+    if (job->close_after) {
+        httpd_sess_trigger_close(s_server, job->fd);
+    }
+    free(job);
+}
+
+static void send_to(int fd, cJSON *msg, bool close_after)
+{
+    char *json = cJSON_PrintUnformatted(msg);
+    cJSON_Delete(msg);
+    if (!json || !s_server || fd < 0) {
+        free(json);
+        return;
+    }
+    size_t len = strlen(json);
+    send_job_t *job = malloc(sizeof(send_job_t) + len + 1);
+    if (job) {
+        job->fd = fd;
+        job->close_after = close_after;
+        job->len = len;
+        memcpy(job->data, json, len + 1);
+        if (httpd_queue_work(s_server, send_work, job) != ESP_OK) free(job);
+    }
+    free(json);
+}
+
+static cJSON *envelope(const char *type, cJSON **data_out)
+{
+    cJSON *msg = cJSON_CreateObject();
+    cJSON_AddNumberToObject(msg, "v", PROTOCOL_VERSION);
+    cJSON_AddStringToObject(msg, "type", type);
+    *data_out = cJSON_AddObjectToObject(msg, "data");
+    return msg;
+}
+
+static void send_error(int fd, const char *code)
+{
+    cJSON *data;
+    cJSON *msg = envelope("error", &data);
+    cJSON_AddStringToObject(data, "code", code);
+    send_to(fd, msg, true);
+}
+
+void hub_server_send_action(const char *kind, const char *id)
+{
+    cJSON *data;
+    cJSON *msg = envelope("action", &data);
+    cJSON_AddStringToObject(data, "kind", kind);
+    cJSON_AddStringToObject(data, "id", id);
+    send_to(s_client, msg, false);
+}
+
+// ---- receiving -----------------------------------------------------------------
+
+// Compare without leaking how many leading characters matched.
+static bool token_ok(const char *got)
+{
+    const char *want = CONFIG_BUREAU_TOKEN;
+    size_t a = strlen(got), b = strlen(want);
+    unsigned diff = a ^ b;
+    for (size_t i = 0; i < a && i < b; i++) diff |= (unsigned char)got[i] ^ (unsigned char)want[i];
+    return diff == 0;
+}
+
+static float num_or(const cJSON *obj, const char *key, float fallback)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsNumber(v) ? (float)v->valuedouble : fallback;
+}
+
+static uint32_t parse_caps(const cJSON *arr)
+{
+    static const struct { const char *name; uint32_t bit; } map[] = {
+        {"stats.cpu", CAP_STATS_CPU}, {"stats.ram", CAP_STATS_RAM}, {"stats.gpu", CAP_STATS_GPU},
+        {"stats.disk", CAP_STATS_DISK}, {"stats.net", CAP_STATS_NET}, {"media", CAP_MEDIA},
+        {"shortcuts", CAP_SHORTCUTS}, {"claude", CAP_CLAUDE},
+    };
+    uint32_t caps = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, arr) {
+        if (!cJSON_IsString(item)) continue;
+        for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+            if (strcmp(item->valuestring, map[i].name) == 0) caps |= map[i].bit;
+        }
+    }
+    return caps;
+}
+
+static void on_hello(int fd, int v, const cJSON *data)
+{
+    if (v != PROTOCOL_VERSION) {
+        send_error(fd, "bad_version");
+        return;
+    }
+    const cJSON *token = cJSON_GetObjectItemCaseSensitive(data, "token");
+    if (!cJSON_IsString(token) || !token_ok(token->valuestring)) {
+        ESP_LOGW(TAG, "hello with bad token from fd %d", fd);
+        send_error(fd, "bad_token");
+        return;
+    }
+
+    int old = s_client;
+    s_client = fd;
+    s_last_rx_ms = now_ms();
+    if (old >= 0 && old != fd) httpd_sess_trigger_close(s_server, old);
+
+    const cJSON *comp = cJSON_GetObjectItemCaseSensitive(data, "companion");
+    const cJSON *os = cJSON_GetObjectItemCaseSensitive(comp, "os");
+    ESP_LOGI(TAG, "companion connected (%s)", cJSON_IsString(os) ? os->valuestring : "?");
+
+    display_lock();
+    ui_set_capabilities(parse_caps(cJSON_GetObjectItemCaseSensitive(data, "capabilities")));
+    display_unlock();
+
+    cJSON *wdata;
+    cJSON *msg = envelope("welcome", &wdata);
+    cJSON_AddStringToObject(wdata, "firmware", FIRMWARE_VERSION);
+    cJSON *screen = cJSON_AddObjectToObject(wdata, "screen");
+    cJSON_AddNumberToObject(screen, "w", 800);
+    cJSON_AddNumberToObject(screen, "h", 480);
+    send_to(fd, msg, false);
+}
+
+static void on_stats(const cJSON *data)
+{
+    const cJSON *cpu = cJSON_GetObjectItemCaseSensitive(data, "cpu");
+    const cJSON *ram = cJSON_GetObjectItemCaseSensitive(data, "ram");
+    const cJSON *gpu = cJSON_GetObjectItemCaseSensitive(data, "gpu");
+    const cJSON *net = cJSON_GetObjectItemCaseSensitive(data, "net");
+
+    ui_stats_t s = {
+        .cpu_load = num_or(cpu, "load", -1),
+        .ram_used_mb = (int)num_or(ram, "used_mb", 0),
+        .ram_total_mb = (int)num_or(ram, "total_mb", 0),
+        .gpu_load = num_or(gpu, "load", -1),
+        .net_down_kbps = num_or(net, "down_kbps", 0),
+        .net_up_kbps = num_or(net, "up_kbps", 0),
+    };
+    s.ram_pct = s.ram_total_mb > 0 ? 100.0f * s.ram_used_mb / s.ram_total_mb : -1;
+
+    display_lock();
+    ui_set_stats(&s);
+    display_unlock();
+}
+
+static void on_media(const cJSON *data)
+{
+    const cJSON *playing = cJSON_GetObjectItemCaseSensitive(data, "playing");
+    const cJSON *title = cJSON_GetObjectItemCaseSensitive(data, "title");
+    const cJSON *artist = cJSON_GetObjectItemCaseSensitive(data, "artist");
+    display_lock();
+    ui_set_media(cJSON_IsTrue(playing),
+                 cJSON_IsString(title) ? title->valuestring : NULL,
+                 cJSON_IsString(artist) ? artist->valuestring : NULL);
+    display_unlock();
+}
+
+static void on_config(const cJSON *data)
+{
+    ui_shortcut_t items[UI_MAX_SHORTCUTS] = {0};
+    int n = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "shortcuts")) {
+        if (n >= UI_MAX_SHORTCUTS) break;
+        const cJSON *id = cJSON_GetObjectItemCaseSensitive(item, "id");
+        const cJSON *label = cJSON_GetObjectItemCaseSensitive(item, "label");
+        if (!cJSON_IsString(id)) continue;
+        strlcpy(items[n].id, id->valuestring, UI_ID_LEN);
+        strlcpy(items[n].label, cJSON_IsString(label) ? label->valuestring : id->valuestring, UI_LABEL_LEN);
+        n++;
+    }
+    const cJSON *lang = cJSON_GetObjectItemCaseSensitive(data, "lang");
+
+    display_lock();
+    ui_set_shortcuts(items, n);
+    if (cJSON_IsString(lang)) ui_set_lang_fr(strcmp(lang->valuestring, "fr") == 0);
+    display_unlock();
+}
+
+static void on_text(int fd, const char *text)
+{
+    cJSON *msg = cJSON_Parse(text);
+    if (!msg) {
+        ESP_LOGW(TAG, "bad JSON from fd %d", fd);
+        return;
+    }
+    const cJSON *type = cJSON_GetObjectItemCaseSensitive(msg, "type");
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(msg, "data");
+    int v = (int)num_or(msg, "v", PROTOCOL_VERSION);
+
+    if (!cJSON_IsString(type)) {
+        // ignore
+    } else if (fd != s_client) {
+        if (strcmp(type->valuestring, "hello") == 0) on_hello(fd, v, data);
+        else send_error(fd, "hello_required");
+    } else {
+        s_last_rx_ms = now_ms();
+        const char *t = type->valuestring;
+        if (strcmp(t, "stats") == 0) on_stats(data);
+        else if (strcmp(t, "media") == 0) on_media(data);
+        else if (strcmp(t, "config") == 0) on_config(data);
+        else if (strcmp(t, "hello") == 0) on_hello(fd, v, data);
+        // Unknown types are ignored on purpose (forward compatibility).
+    }
+    cJSON_Delete(msg);
+}
+
+// ---- http / ws plumbing ----------------------------------------------------------
+
+static esp_err_t ws_handler(httpd_req_t *req)
+{
+    if (req->method == HTTP_GET) {
+        return ESP_OK;  // handshake done
+    }
+    httpd_ws_frame_t frame = {0};
+    esp_err_t err = httpd_ws_recv_frame(req, &frame, 0);
+    if (err != ESP_OK) return err;
+    int fd = httpd_req_to_sockfd(req);
+    if (frame.len == 0) return ESP_OK;
+    if (frame.len > MAX_FRAME) return ESP_FAIL;
+    if (fd != s_client && frame.len > PREAUTH_MAX) return ESP_FAIL;
+
+    uint8_t *buf = heap_caps_malloc(frame.len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+    if (!buf) return ESP_ERR_NO_MEM;
+    frame.payload = buf;
+    err = httpd_ws_recv_frame(req, &frame, frame.len);
+    if (err == ESP_OK && frame.type == HTTPD_WS_TYPE_TEXT) {
+        buf[frame.len] = 0;
+        on_text(fd, (char *)buf);
+    }
+    free(buf);
+    return err;
+}
+
+static esp_err_t root_handler(httpd_req_t *req)
+{
+    httpd_resp_set_type(req, "text/plain");
+    return httpd_resp_sendstr(req, hub_server_pc_online() ? "Bureau: companion online\n"
+                                                         : "Bureau: waiting for companion\n");
+}
+
+static void on_close(httpd_handle_t hd, int fd)
+{
+    if (fd == s_client) {
+        s_client = -1;
+        ESP_LOGI(TAG, "companion disconnected");
+    }
+    close(fd);
+}
+
+bool hub_server_pc_online(void)
+{
+    return s_client >= 0 && (uint32_t)(now_ms() - s_last_rx_ms) < ONLINE_TIMEOUT_MS;
+}
+
+void hub_server_start(void)
+{
+    httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+    cfg.stack_size = 8192;
+    cfg.close_fn = on_close;
+    cfg.lru_purge_enable = true;
+    cfg.max_open_sockets = 4;
+    if (httpd_start(&s_server, &cfg) != ESP_OK) {
+        ESP_LOGE(TAG, "http server failed to start");
+        return;
+    }
+    static const httpd_uri_t ws = {
+        .uri = "/ws", .method = HTTP_GET, .handler = ws_handler, .is_websocket = true,
+    };
+    static const httpd_uri_t root = {.uri = "/", .method = HTTP_GET, .handler = root_handler};
+    httpd_register_uri_handler(s_server, &ws);
+    httpd_register_uri_handler(s_server, &root);
+    ESP_LOGI(TAG, "listening on :80");
+}

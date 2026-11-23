@@ -1,0 +1,1 @@
+#define CONFIG_BUREAU_24H 1

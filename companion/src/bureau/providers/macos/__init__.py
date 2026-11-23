@@ -1,0 +1,101 @@
+"""macOS providers.
+
+Apple restricts the system-wide "now playing" API for third-party apps, so
+media goes through AppleScript and talks to Spotify and Apple Music directly.
+The first time it runs, macOS asks permission to control those apps.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import subprocess
+
+from ..base import MediaProvider, NowPlaying
+from ..common.shortcuts import BaseShortcutRunner
+
+log = logging.getLogger(__name__)
+
+PLAYERS = ("Spotify", "Music")
+SEP = "|~|"
+
+# Checks "is running" first so asking for the track never launches the app.
+_NOW_PLAYING = """
+if application "{app}" is running then
+  tell application "{app}"
+    if player state is stopped then return "stopped"
+    set t to current track
+    set d to duration of t
+    if "{app}" is "Spotify" then set d to d / 1000
+    return (player state as text) & "{sep}" & (name of t) & "{sep}" & (artist of t) & "{sep}" & (player position as integer) & "{sep}" & (d as integer)
+  end tell
+end if
+return "off"
+"""
+
+_COMMANDS = {"play_pause": "playpause", "next": "next track", "prev": "previous track"}
+
+
+async def _osascript(script: str) -> str:
+    proc = await asyncio.create_subprocess_exec(
+        "osascript", "-e", script,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+    )
+    out, err = await proc.communicate()
+    if proc.returncode != 0:
+        raise RuntimeError(err.decode(errors="replace").strip())
+    return out.decode(errors="replace").strip()
+
+
+class MacShortcuts(BaseShortcutRunner):
+    def open_app(self, target: str) -> None:
+        # "Visual Studio Code", a path to a .app, or a bundle id like com.spotify.client
+        if "." in target and "/" not in target and " " not in target:
+            subprocess.Popen(["open", "-b", target])
+        else:
+            subprocess.Popen(["open", "-a", target])
+
+    def lock(self) -> None:
+        # Sleeps the display; locks if "require password after sleep" is set to immediately.
+        subprocess.Popen(["pmset", "displaysleepnow"])
+
+
+class MacMedia(MediaProvider):
+    def __init__(self) -> None:
+        self._last_app: str | None = None
+
+    @property
+    def capabilities(self) -> set[str]:
+        return {"media"}
+
+    async def now_playing(self) -> NowPlaying:
+        paused: NowPlaying | None = None
+        for app in PLAYERS:
+            try:
+                raw = await _osascript(_NOW_PLAYING.format(app=app, sep=SEP))
+            except Exception as e:
+                log.debug("%s: %s", app, e)
+                continue
+            parts = raw.split(SEP)
+            if len(parts) != 5:
+                continue
+            state, title, artist, pos, dur = parts
+            np = NowPlaying(
+                playing=state == "playing", title=title, artist=artist, app=app,
+                position_s=int(pos), duration_s=int(dur),
+            )
+            if np.playing:
+                self._last_app = app
+                return np
+            paused = paused or np
+        if paused:
+            self._last_app = paused.app
+            return paused
+        return NowPlaying(playing=False)
+
+    async def control(self, command: str) -> None:
+        verb = _COMMANDS.get(command)
+        app = self._last_app
+        if not verb or not app:
+            return
+        await _osascript(f'tell application "{app}" to {verb}')

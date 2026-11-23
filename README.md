@@ -1,0 +1,127 @@
+# Bureau
+
+A touchscreen desk display that shows what's going on with your PC and your day.
+It runs on a Waveshare ESP32-S3-Touch-LCD-4.3B, talks to a small companion app
+over Wi-Fi, and works with **Windows and macOS**. The UI is in English or French.
+
+![Home screen](docs/preview-en.png)
+
+<details><summary>En français</summary>
+
+![Écran d'accueil](docs/preview-fr.png)
+
+</details>
+
+## How it works
+
+```
+┌──────────────┐   WebSocket (JSON)   ┌────────────────────┐
+│  Companion   │ ───────────────────▶ │  Board (ESP32-S3)  │
+│  Win / Mac   │ ◀─────────────────── │  LVGL touchscreen  │
+└──────────────┘   taps → actions     └────────────────────┘
+```
+
+- **`firmware/`**: C on ESP-IDF 5.5 + LVGL 9. Draws the UI and runs a WebSocket server.
+- **`companion/`**: Python. Reads PC stats and media, runs shortcuts, streams it all to the board.
+- **[`PROTOCOL.md`](PROTOCOL.md)**: the contract between them. The board never knows
+  what OS it's talking to; anything that speaks the protocol can drive it.
+
+### Cross-platform design
+
+All OS-specific code lives behind small interfaces in `companion/src/bureau/providers/`:
+
+```
+providers/
+  base.py      StatsProvider, MediaProvider, ShortcutRunner
+  common/      psutil stats, NVIDIA GPU, generic shortcuts (work everywhere)
+  windows/     media sessions API, LockWorkStation, os.startfile
+  macos/       AppleScript (Spotify / Music), open -a, pmset
+  linux/       basic support so CI and contributors can run it
+```
+
+`providers/__init__.py` is the only place that checks the OS. When a provider
+can't do something on a given machine, it leaves out that **capability**, and the
+board hides the matching widget, so a Mac with no GPU stats simply has no GPU tile.
+
+| Feature | Windows | macOS |
+|---|---|---|
+| CPU / RAM / disk / network | ✅ | ✅ |
+| GPU (NVIDIA) | ✅ | — (Apple Silicon: planned) |
+| Now playing + controls | ✅ any app (system media API) | ✅ Spotify & Apple Music |
+| Shortcuts: URL / app / keys / command / lock | ✅ | ✅ |
+| Token in OS keychain | ✅ Credential Manager | ✅ Keychain |
+
+## Quick start
+
+### 1. Try the companion without hardware
+
+```bash
+cd companion
+uv sync
+uv run bureau-mock-board --token dev           # terminal 1: a fake board
+BUREAU_TOKEN=dev uv run bureau --host localhost --port 8765   # terminal 2
+```
+
+(On Windows PowerShell: `$env:BUREAU_TOKEN="dev"; uv run bureau --host localhost --port 8765`)
+
+The mock board prints every message it gets. `uv run bureau doctor` shows what
+your machine supports.
+
+### 2. Flash the board
+
+Needs [ESP-IDF 5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/get-started/).
+
+```bash
+cd firmware
+idf.py set-target esp32s3
+idf.py menuconfig        # "Bureau" menu: Wi-Fi (2.4 GHz), token, hostname, time zone
+idf.py build flash monitor
+```
+
+### 3. Connect for real
+
+```bash
+cd companion
+uv sync --extra windows-media --extra nvidia --extra keys   # Windows
+uv sync --extra keys                                        # macOS
+uv run bureau init        # creates config.toml with example shortcuts
+uv run bureau set-token   # same token you set in menuconfig
+uv run bureau
+```
+
+### Preview the UI without the board
+
+```bash
+firmware/sim/build.sh               # Linux / WSL; compiles LVGL once
+firmware/sim/build/sim preview.ppm fr
+```
+
+This renders `firmware/main/ui.c` with real LVGL on your PC, so you can check
+layouts before flashing.
+
+## Roadmap
+
+- [x] Protocol v1, capability-based widgets
+- [x] Cross-platform companion (Windows + macOS), mock board, tests on all 3 OSes in CI
+- [x] Home screen: clock, CPU / RAM / GPU, now playing, shortcuts, EN/FR
+- [ ] **Claude Code**: usage limits + "needs your input" alert (via Claude Code hooks)
+- [ ] **GitHub**: contribution chart, open issues on project boards, CI status
+- [ ] **STM**: next bus / metro departures (GTFS-realtime)
+- [ ] Weather from Open-Meteo, fetched by the board so it works with the PC off
+- [ ] Countdowns (deadlines, events) from an ICS calendar feed
+- [ ] Site uptime checks for client projects
+- [ ] Album art (binary frames)
+- [ ] Screen sleep / night mode, Wi-Fi firmware updates
+- [ ] Packaged installers (PyInstaller) for Windows and macOS on each release
+- [ ] Apple Silicon GPU stats
+
+## Credits
+
+Inspired by [Desk Hub](https://github.com/zacharyinserra/deskhub) and
+[ClawPal](https://github.com/Kaayoos/ClawPal). The board setup code (display,
+touch and Wi-Fi drivers) comes from Desk Hub under the MIT License; see
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+MIT © George Vogas

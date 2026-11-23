@@ -1,0 +1,33 @@
+menu "Bureau"
+
+    config BUREAU_WIFI_SSID
+        string "Wi-Fi SSID (2.4 GHz only)"
+        default ""
+
+    config BUREAU_WIFI_PASSWORD
+        string "Wi-Fi password"
+        default ""
+
+    config BUREAU_TOKEN
+        string "Companion token"
+        default "change-me"
+        help
+            Shared secret. Store the same value on the PC with `bureau set-token`.
+
+    config BUREAU_HOSTNAME
+        string "mDNS hostname"
+        default "bureau"
+        help
+            The board answers at <hostname>.local on your network.
+
+    config BUREAU_TZ
+        string "POSIX time zone"
+        default "EST5EDT,M3.2.0,M11.1.0"
+        help
+            Default is Montréal / Toronto / New York.
+
+    config BUREAU_24H
+        bool "24-hour clock"
+        default y
+
+endmenu

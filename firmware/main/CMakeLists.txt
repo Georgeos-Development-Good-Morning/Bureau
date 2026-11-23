@@ -1,0 +1,11 @@
+idf_component_register(
+    SRCS "main.c" "board.c" "display.c" "net.c" "hub_server.c" "ui.c" "lv_mem_psram.c"
+    INCLUDE_DIRS "."
+    EMBED_FILES "fonts/Inter-Medium.ttf" "fonts/Inter-SemiBold.ttf"
+    REQUIRES esp_lcd esp_driver_i2c esp_driver_gpio esp_wifi esp_netif esp_event nvs_flash
+             esp_http_server json esp_timer
+)
+
+# LVGL calls lv_malloc_core() & co. from lv_mem_psram.c; nothing in main refers
+# to them, so make the linker keep that object.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-u lv_malloc_core")

@@ -1,0 +1,174 @@
+# Bureau protocol, v1
+
+How the companion app (on a PC) and the board (the ESP32 display) talk.
+The board doesn't know or care which OS the companion runs on. Anything
+that speaks this protocol can drive it.
+
+## Transport
+
+- The board runs a WebSocket server at `ws://<hostname>.local/ws` (default hostname: `bureau`).
+- It also advertises the mDNS service `_bureau._tcp` on port 80.
+- Every frame is a UTF-8 JSON text frame. Binary frames are reserved for images (album art) in a later version.
+- Traffic is **not encrypted**. Keep the board on a network you trust.
+
+## Envelope
+
+Every message has the same shape:
+
+```json
+{ "v": 1, "type": "stats", "data": { ... } }
+```
+
+| Field  | Type   | Notes |
+|--------|--------|-------|
+| `v`    | int    | Protocol version. Currently `1`. |
+| `type` | string | Message type (see below). |
+| `data` | object | Payload. Can be `{}`. |
+
+If a message has an unknown `type`, the receiver ignores it. This lets
+older firmware keep working with a newer companion.
+
+## Connection lifecycle
+
+```
+companion                         board
+    |  ---- hello ---------------->  |   must be the first message
+    |  <--- welcome ---------------  |   or: error + close
+    |  ---- stats (every 1 s) ---->  |
+    |  ---- media / claude / ... ->  |   whenever something changes
+    |  <--- action ----------------  |   user tapped something
+```
+
+- The board treats the companion as **offline** after 5 s without any message.
+  The companion sends `stats` every second, which doubles as a heartbeat.
+- Only one companion at a time. A new successful `hello` replaces the old connection.
+
+## Companion → board
+
+### `hello`
+
+```json
+{
+  "v": 1, "type": "hello",
+  "data": {
+    "token": "shared-secret",
+    "companion": { "name": "bureau", "version": "0.1.0", "os": "windows" },
+    "capabilities": ["stats.cpu", "stats.ram", "stats.gpu", "media", "shortcuts"]
+  }
+}
+```
+
+`capabilities` lists what this machine can provide. **The board hides any
+widget whose capability is missing.** For example, a Mac without GPU stats
+just doesn't show the GPU tile.
+
+Known capabilities:
+
+| Capability    | Meaning |
+|---------------|---------|
+| `stats.cpu`   | CPU load and temperature (temp may be null) |
+| `stats.ram`   | Memory use |
+| `stats.gpu`   | GPU load / VRAM |
+| `stats.disk`  | Disk use |
+| `stats.net`   | Network throughput |
+| `media`       | Now playing + playback control |
+| `shortcuts`   | Can run shortcut actions |
+| `claude`      | Claude Code usage + "needs input" alerts |
+
+### `stats`
+
+```json
+{
+  "v": 1, "type": "stats",
+  "data": {
+    "cpu":  { "load": 23.5, "temp": null },
+    "ram":  { "used_mb": 11234, "total_mb": 32768 },
+    "gpu":  { "load": 41.0, "vram_used_mb": 3100, "vram_total_mb": 8192, "temp": 62 },
+    "disk": { "used_gb": 412.3, "total_gb": 953.8 },
+    "net":  { "up_kbps": 120.4, "down_kbps": 2311.9 }
+  }
+}
+```
+
+Each section is optional. Send only the sections in your capabilities.
+Percentages are 0–100. Unknown values are `null`.
+
+### `media`
+
+```json
+{
+  "v": 1, "type": "media",
+  "data": { "playing": true, "title": "…", "artist": "…", "app": "Spotify",
+            "position_s": 73, "duration_s": 214 }
+}
+```
+
+`{"playing": false}` with no other fields means nothing is playing.
+
+### `claude`
+
+```json
+{
+  "v": 1, "type": "claude",
+  "data": { "session_pct": 42, "weekly_pct": 18, "resets_at": "2026-11-23T05:00:00Z" }
+}
+```
+
+### `alert`
+
+```json
+{
+  "v": 1, "type": "alert",
+  "data": { "id": "a1", "title": "Claude Code", "body": "Waiting for your input",
+            "level": "info", "actions": [{ "id": "focus", "label": "Show" }] }
+}
+```
+
+`level` is `info`, `warn` or `error`. If the user taps an action, the board sends it back as an `action`.
+
+### `config`
+
+Board-side settings the companion pushes (screen layout, language, etc.).
+
+```json
+{ "v": 1, "type": "config",
+  "data": { "lang": "fr", "shortcuts": [{ "id": "vscode", "label": "VS Code", "icon": "code" }] } }
+```
+
+`lang` is `en` or `fr`.
+
+## Board → companion
+
+### `welcome`
+
+```json
+{ "v": 1, "type": "welcome",
+  "data": { "firmware": "0.1.0", "screen": { "w": 800, "h": 480 } } }
+```
+
+### `error`
+
+```json
+{ "v": 1, "type": "error", "data": { "code": "bad_token", "message": "…" } }
+```
+
+After sending `error` the board closes the connection. Codes: `bad_token`,
+`bad_version`, `hello_required`.
+
+### `action`
+
+```json
+{ "v": 1, "type": "action", "data": { "kind": "shortcut", "id": "vscode" } }
+```
+
+| `kind`     | `id` examples | Meaning |
+|------------|---------------|---------|
+| `shortcut` | any shortcut id from `config` | Run that shortcut |
+| `media`    | `play_pause`, `next`, `prev` | Media control |
+| `alert`    | `<alert id>:<action id>` | User tapped an alert button |
+
+## Versioning
+
+- Adding a new message type or a new optional field does **not** bump `v`.
+- Removing or changing the meaning of a field **does** bump `v`.
+- If the board gets a `hello` with a `v` it can't handle, it replies `error` `bad_version`.
