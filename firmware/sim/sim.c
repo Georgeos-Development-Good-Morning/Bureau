@@ -1,5 +1,7 @@
 // Renders the home screen on your PC (no board needed) and writes a .ppm image.
-// Build with ./build.sh, then: ./build/sim preview.ppm [fr]
+// Build with ./build.sh, then: ./build/sim preview.ppm [en|fr] [state]
+// state: (none) = everything on, "mac" = no GPU tile, "idle" = nothing playing,
+// "busy" = high load, "bare" = stats only, "offline" = no PC connected.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -9,7 +11,8 @@
 static uint32_t fb[800*480];
 static uint32_t ms;
 static uint32_t tick(void){return ms;}
-bool hub_server_pc_online(void){return true;}
+static bool online=true;
+bool hub_server_pc_online(void){return online;}
 void hub_server_send_action(const char*k,const char*i){printf("action %s %s\n",k,i);}
 static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*px){
   int w=lv_area_get_width(a);
@@ -30,13 +33,24 @@ int main(int argc,char**argv){
   lv_display_set_flush_cb(d,flush);
   ui_init();
   bool fr = argc>2 && strcmp(argv[2],"fr")==0;
-  ui_set_capabilities(CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_MEDIA|CAP_SHORTCUTS);
+  const char*st = argc>3 ? argv[3] : "";
+  uint32_t caps=CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_STATS_NET|CAP_MEDIA|CAP_SHORTCUTS;
+  if(!strcmp(st,"mac")) caps&=~CAP_STATS_GPU;
+  if(!strcmp(st,"bare")) caps=CAP_STATS_CPU|CAP_STATS_RAM;
+  if(!strcmp(st,"offline")){ online=false; caps=CAP_STATS_CPU|CAP_STATS_RAM; }
+  ui_set_capabilities(caps);
   ui_shortcut_t sc[6]={{"github","GitHub"},{"vscode","VS Code"},{"claude","Claude Code"},{"mute","Mic mute"},{"deploy","Deploy"},{"lock","Lock"}}; if(fr) strcpy(sc[5].label,"Verrouiller");
   ui_set_shortcuts(sc,6);
   ui_set_lang_fr(fr);
-  ui_stats_t s={.cpu_load=23.4,.ram_used_mb=14540,.ram_total_mb=32768,.ram_pct=44.4,.gpu_load=61,.net_down_kbps=0};
-  ui_set_stats(&s);
-  ui_set_media(true,"Midnight City","M83");
+  if(online){
+    ui_stats_t s={.cpu_load=23.4,.cpu_temp=54,.ram_used_mb=14540,.ram_total_mb=32768,.ram_pct=44.4,
+                  .gpu_load=61,.gpu_temp=62,.vram_used_mb=3100,.vram_total_mb=8192,
+                  .net_down_kbps=2311.9,.net_up_kbps=120.4};
+    if(!strcmp(st,"busy")){ s.cpu_load=96; s.cpu_temp=88; s.ram_pct=84; s.ram_used_mb=27525; }
+    ui_set_stats(&s);
+    ui_media_t m={.playing=true,.title="Midnight City",.artist="M83",.position_s=73,.duration_s=243};
+    ui_set_media(strcmp(st,"idle") ? &m : NULL);
+  }
   run(200);
   dump(argv[1]);
   return 0;}

@@ -186,9 +186,13 @@ static void on_stats(const cJSON *data)
 
     ui_stats_t s = {
         .cpu_load = num_or(cpu, "load", -1),
+        .cpu_temp = num_or(cpu, "temp", -1),
         .ram_used_mb = (int)num_or(ram, "used_mb", 0),
         .ram_total_mb = (int)num_or(ram, "total_mb", 0),
         .gpu_load = num_or(gpu, "load", -1),
+        .gpu_temp = num_or(gpu, "temp", -1),
+        .vram_used_mb = (int)num_or(gpu, "vram_used_mb", 0),
+        .vram_total_mb = (int)num_or(gpu, "vram_total_mb", 0),
         .net_down_kbps = num_or(net, "down_kbps", 0),
         .net_up_kbps = num_or(net, "up_kbps", 0),
     };
@@ -204,10 +208,15 @@ static void on_media(const cJSON *data)
     const cJSON *playing = cJSON_GetObjectItemCaseSensitive(data, "playing");
     const cJSON *title = cJSON_GetObjectItemCaseSensitive(data, "title");
     const cJSON *artist = cJSON_GetObjectItemCaseSensitive(data, "artist");
+    ui_media_t m = {
+        .playing = cJSON_IsTrue(playing),
+        .title = cJSON_IsString(title) ? title->valuestring : NULL,
+        .artist = cJSON_IsString(artist) ? artist->valuestring : NULL,
+        .position_s = (int)num_or(data, "position_s", 0),
+        .duration_s = (int)num_or(data, "duration_s", 0),
+    };
     display_lock();
-    ui_set_media(cJSON_IsTrue(playing),
-                 cJSON_IsString(title) ? title->valuestring : NULL,
-                 cJSON_IsString(artist) ? artist->valuestring : NULL);
+    ui_set_media(&m);
     display_unlock();
 }
 

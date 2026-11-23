@@ -18,11 +18,20 @@ enum {
 
 typedef struct {
     float cpu_load;        // 0-100, <0 = unknown
+    float cpu_temp;        // deg C, <0 = unknown
     float ram_pct;         // 0-100, <0 = unknown
     int ram_used_mb, ram_total_mb;
     float gpu_load;        // 0-100, <0 = unknown
+    float gpu_temp;        // deg C, <0 = unknown
+    int vram_used_mb, vram_total_mb;
     float net_down_kbps, net_up_kbps;
 } ui_stats_t;
+
+typedef struct {
+    bool playing;
+    const char *title, *artist;  // NULL or "" = nothing playing
+    int position_s, duration_s;  // <=0 duration = unknown, progress bar hidden
+} ui_media_t;
 
 #define UI_MAX_SHORTCUTS 6
 #define UI_ID_LEN 24
@@ -37,6 +46,6 @@ typedef struct {
 void ui_init(void);
 void ui_set_capabilities(uint32_t caps);
 void ui_set_stats(const ui_stats_t *s);
-void ui_set_media(bool playing, const char *title, const char *artist);
+void ui_set_media(const ui_media_t *m);
 void ui_set_shortcuts(const ui_shortcut_t *items, int n);
 void ui_set_lang_fr(bool fr);

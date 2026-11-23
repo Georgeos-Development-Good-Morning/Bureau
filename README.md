@@ -12,6 +12,12 @@ over Wi-Fi, and works with **Windows and macOS**. The UI is in English or French
 
 </details>
 
+<details><summary>First boot, before the companion connects</summary>
+
+![Setup hint](docs/preview-setup.png)
+
+</details>
+
 ## How it works
 
 ```
@@ -93,11 +99,13 @@ uv run bureau
 
 ```bash
 firmware/sim/build.sh               # Linux / WSL; compiles LVGL once
-firmware/sim/build/sim preview.ppm fr
+firmware/sim/build/sim preview.ppm fr            # en or fr
+firmware/sim/build/sim preview.ppm en offline    # a specific state
 ```
 
 This renders `firmware/main/ui.c` with real LVGL on your PC, so you can check
-layouts before flashing.
+layouts before flashing. States: `mac` (no GPU tile), `idle` (nothing playing),
+`busy` (high load), `bare` (stats only), `offline` (first boot, no PC yet).
 
 ## Roadmap
 

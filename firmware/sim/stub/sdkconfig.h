@@ -1,1 +1,2 @@
 #define CONFIG_BUREAU_24H 1
+#define CONFIG_BUREAU_HOSTNAME "bureau"
