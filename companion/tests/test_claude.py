@@ -208,7 +208,9 @@ def test_setup_refuses_odd_shapes():
 
 def test_windows_command_quoting():
     hook, _ = claude_setup.commands(r"C:\Users\Me\bureau\.venv\Scripts\python.exe", windows=True)
-    assert hook == '"C:/Users/Me/bureau/.venv/Scripts/python.exe" -m bureau claude-hook'
+    assert hook == 'C:/Users/Me/bureau/.venv/Scripts/python.exe -m bureau claude-hook'
+    hook, _ = claude_setup.commands(r"C:\Users\Me Too\py\python.exe", windows=True)
+    assert hook == '"C:/Users/Me Too/py/python.exe" -m bureau claude-hook'
 
 
 def test_setup_main_writes_only_with_write(tmp_path, capsys):
@@ -477,3 +479,25 @@ def test_setup_refreshes_moved_interpreter():
     assert any("updated" in n for n in notes)
     again, notes2 = cs.merge(out, new_hook, new_status)
     assert again == out and any("already installed" in n for n in notes2)
+
+
+def test_windows_command_is_plain_when_safe():
+    """PowerShell can't run a quoted path without `&`; plain forward-slash paths run in every shell."""
+    from bureau import claude_setup as cs
+    plain = cs.python_command(r"C:\Users\alex\Bureau\.venv\Scripts\python.exe", windows=True)
+    assert plain == "C:/Users/alex/Bureau/.venv/Scripts/python.exe"
+    assert not cs.windows_needs_git_bash(plain)
+    spaced = cs.python_command(r"C:\Program Files\Python313\python.exe", windows=True)
+    assert spaced == '"C:/Program Files/Python313/python.exe"' and cs.windows_needs_git_bash(spaced)
+
+
+def test_git_bash_ignores_wsl(monkeypatch, tmp_path):
+    """--then must not pick WSL's System32 bash just because it is first on PATH."""
+    from bureau import claude_hook
+    git_root = tmp_path / "Git"
+    (git_root / "cmd").mkdir(parents=True)
+    (git_root / "bin").mkdir()
+    (git_root / "bin" / "bash.exe").write_text("")
+    monkeypatch.setattr("shutil.which", lambda name: str(git_root / "cmd" / "git.exe") if name == "git" else r"C:\Windows\System32\bash.exe")
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "nope"))
+    assert claude_hook.git_bash() == str(git_root / "bin" / "bash.exe")

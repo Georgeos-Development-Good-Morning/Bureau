@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import shlex
 import shutil
 import sys
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 HOOK_MARK = "bureau claude-hook"
+WINDOWS_PLAIN_PATH = re.compile(r"[A-Za-z0-9_./:-]+")
 STATUS_MARK = "bureau claude-statusline"
 EVENTS = ("SessionStart", "SessionEnd", "UserPromptSubmit", "PermissionRequest",
           "PostToolUse", "Notification", "Stop")
@@ -40,8 +42,19 @@ def python_command(executable: str | None = None, windows: bool | None = None) -
     Git Bash on Windows), so the hooks work without bureau on PATH."""
     exe = executable or sys.executable
     if windows if windows is not None else sys.platform == "win32":
-        return '"' + exe.replace("\\", "/") + '"'
+        path = exe.replace("\\", "/")
+        # Claude Code runs hooks with Git Bash, or PowerShell when Git Bash is missing. No quoted
+        # form works in both (PowerShell needs `& "..."`, which bash rejects), but a plain
+        # forward-slash path does, so leave it unquoted whenever that is safe.
+        if WINDOWS_PLAIN_PATH.fullmatch(path):
+            return path
+        return '"' + path + '"'
     return shlex.quote(exe)
+
+
+def windows_needs_git_bash(command: str) -> bool:
+    """True when a generated Windows command is quoted and so only runs under Git Bash."""
+    return command.startswith('"')
 
 
 def commands(executable: str | None = None, windows: bool | None = None) -> tuple[str, str]:
@@ -258,6 +271,9 @@ def main(write: bool = False, undo: bool = False, path: Path | None = None,
     print(f"Claude Code settings: {path}")
     for n in notes:
         print(f"  {n}")
+    if sys.platform == "win32" and not undo and windows_needs_git_bash(hook_cmd):
+        print("  note: Python's path has characters that need quoting, so these hooks only run "
+              "where Claude Code uses Git Bash (not PowerShell). Installing Git for Windows fixes it.")
     if not write:
         if undo:
             print("\nNothing written. Run `bureau claude-setup --remove --write` to apply.")

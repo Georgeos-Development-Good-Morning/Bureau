@@ -23,9 +23,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
-      - run: uv sync
-      - run: uv run pytest -q
-      - run: uv run bureau doctor
+        with:
+          enable-cache: true
+          cache-dependency-glob: companion/uv.lock
+      # windows-media only installs anything on Windows (sys_platform markers); there it lets
+      # tests/test_smoke_windows.py reach the real media session API.
+      - run: uv sync --extra windows-media
+      # Includes the real per-OS smoke tests (tests/test_smoke_*.py: windows_only, macos_only,
+      # linux_only, posix_only markers, skipped on other OSes) and an end-to-end run of
+      # `bureau run` against `bureau-mock-board` as separate processes. -rsxX lists skips/xfails.
+      - run: uv run --extra windows-media pytest -q -rsxX
+      - run: uv run --extra windows-media bureau doctor
 
   firmware:
     runs-on: blacksmith-2vcpu-ubuntu-2404
@@ -54,6 +62,13 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@v4
+      - name: Cache the simulator's LVGL build
+        uses: actions/cache@v4
+        with:
+          path: |
+            firmware/sim/build/lvgl
+            firmware/sim/build/liblvgl.a
+          key: sim-lvgl-9.2.2-${{ hashFiles('firmware/sim/lv_conf.h', 'firmware/sim/stub/**', 'firmware/sim/build.sh') }}
       - run: firmware/sim/build.sh
       - run: |
           firmware/sim/build/sim preview-en.ppm
@@ -62,6 +77,22 @@ jobs:
         with:
           name: ui-preview
           path: preview-*.ppm
+
+  ui-asan-sweep:
+    # The UI sources under AddressSanitizer + UBSan: every view x {all, offline, bare} x {en, fr}.
+    # Fails on any sanitizer report or crash (firmware/sim/asan_sweep.sh).
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache the simulator's LVGL build
+        uses: actions/cache@v4
+        with:
+          path: |
+            firmware/sim/build/lvgl
+            firmware/sim/build/liblvgl.a
+          key: sim-lvgl-9.2.2-${{ hashFiles('firmware/sim/lv_conf.h', 'firmware/sim/stub/**', 'firmware/sim/build.sh') }}
+      - run: SIM_ASAN=1 firmware/sim/build.sh
+      - run: firmware/sim/asan_sweep.sh
 
   firmware-signed:
     # The opt-in signed-update profile (firmware/sdkconfig.signed, docs/SECURITY.md).

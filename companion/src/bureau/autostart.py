@@ -131,29 +131,35 @@ class Registry(Protocol):
 
 
 class WinRunKey:
-    """HKCU ...\\Run value, through winreg (Windows only)."""
+    """HKCU ...\\Run value, through winreg (Windows only).
+
+    `key` and `name` are only changed by the Windows CI smoke test, which writes
+    under a scratch key instead of the real Run key."""
+
+    def __init__(self, key: str = RUN_KEY, name: str = RUN_VALUE) -> None:
+        self.key, self.name = key, name
 
     def get(self) -> str | None:
         import winreg  # type: ignore[import-not-found]
 
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
-                return str(winreg.QueryValueEx(k, RUN_VALUE)[0])
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.key) as k:
+                return str(winreg.QueryValueEx(k, self.name)[0])
         except OSError:
             return None
 
     def set(self, value: str) -> None:
         import winreg  # type: ignore[import-not-found]
 
-        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-            winreg.SetValueEx(k, RUN_VALUE, 0, winreg.REG_SZ, value)
+        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, self.key, 0, winreg.KEY_SET_VALUE) as k:
+            winreg.SetValueEx(k, self.name, 0, winreg.REG_SZ, value)
 
     def delete(self) -> bool:
         import winreg  # type: ignore[import-not-found]
 
         try:
-            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
-                winreg.DeleteValue(k, RUN_VALUE)
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, self.key, 0, winreg.KEY_SET_VALUE) as k:
+                winreg.DeleteValue(k, self.name)
             return True
         except OSError:
             return False

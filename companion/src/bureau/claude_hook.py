@@ -242,6 +242,21 @@ def default_line(obj: Any) -> str:
     return " · ".join(parts)
 
 
+def git_bash() -> str | None:
+    """Git for Windows' bash.exe. Not shutil.which("bash"): on a machine with WSL that can be
+    C:\\Windows\\System32\\bash.exe, which Claude Code does not use."""
+    import os
+    import shutil
+
+    found = []
+    git = shutil.which("git")
+    if git:
+        for up in list(Path(git).resolve().parents)[:3]:
+            found.append(up / "bin" / "bash.exe")
+    found.append(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe")
+    return next((str(p) for p in found if p.is_file()), None)
+
+
 def _run_then(command: str, raw: bytes) -> bytes | None:
     """Runs the user's previous status-line command (copied from their own
     settings.json, which Claude Code already runs through a shell) with the
@@ -250,10 +265,8 @@ def _run_then(command: str, raw: bytes) -> bytes | None:
 
     try:
         if sys.platform == "win32":
-            import shutil
-
             # Claude Code runs status lines with Git Bash on Windows when it has one.
-            bash = shutil.which("bash")
+            bash = git_bash()
             args: Any = [bash, "-c", command] if bash else command
             shell = bash is None
         else:
