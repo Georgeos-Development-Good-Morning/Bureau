@@ -1,0 +1,165 @@
+// Shared state between the UI modules. Not part of the public API (ui.h).
+//
+// How the UI is put together:
+//   ui.c          public API: stores what the board is told in g_ui, then tells the pages
+//                 (ui_nav_broadcast). Clock tick, screen sleep, update overlay, rebuild.
+//   ui_theme.c/h  design tokens (TK colours, FT fonts, spacing, motion) and the three themes.
+//   ui_comp.c/h   shared components: tiles, cards, buttons, toggles, rows, gauges, toasts...
+//   ui_nav.c      page registry, page frame (header), dock, "All apps" sheet, transitions, swipes.
+//   ui_<page>.c   one file per page. A page builds its objects from g_ui and updates them
+//                 when it receives an event (UI_EV_*).
+//
+// Rebuilds: a change of language or theme deletes every object and builds the
+// pages again from g_ui (ui_rebuild). So a page never needs to re-translate or
+// re-colour what it built; it must only keep no LVGL pointer, timer or
+// animation alive across UI_EV_DESTROY.
+#pragma once
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#include "lvgl.h"
+#include "sdkconfig.h"
+#include "settings.h"
+#include "ui.h"
+#include "ui_comp.h"
+#include "ui_theme.h"
+
+// ---- the model: everything the board was told --------------------------------------------
+#define UI_TITLE_LEN 96
+#define UI_THUMB     72   // Home's copy of the album cover, pre-scaled once (never scaled at draw time)
+#define UI_ART       280  // the Music page's copy, scaled once from what the companion sends (200)
+
+typedef struct {
+    settings_t set;
+    bool fr;
+    uint32_t caps;
+    bool online;       // the companion is connected (refreshed every second)
+    bool ever_online;  // since boot: decides between "start the app" and "reconnecting"
+
+    ui_stats_t stats;
+    bool have_stats;  // false until the first stats message, and again once the PC goes away
+    // The last UI_CHART_POINTS samples of CPU, RAM, GPU load (0-100, 255 = none), oldest first.
+    uint8_t hist[3][UI_CHART_POINTS];
+
+    struct {
+        bool has_track, playing;
+        char title[UI_TITLE_LEN], artist[UI_TITLE_LEN];
+        int pos_s, dur_s;
+        bool has_accent;
+        uint32_t accent;
+    } media;
+
+    // Album art, scaled once when it arrives: UI_ART square (Music page) and UI_THUMB (Home). NULL data = none.
+    lv_image_dsc_t art, thumb;
+
+    ui_weather_t weather;
+    ui_shortcut_t shortcuts[UI_MAX_SHORTCUTS];
+    int n_shortcuts;
+    ui_countdown_t countdowns[UI_MAX_COUNTDOWNS];
+    int n_countdowns;
+    ui_site_t sites[UI_MAX_SITES];
+    int n_sites;
+    ui_github_t github;
+    ui_light_t lights[UI_MAX_LIGHTS];
+    int n_lights;
+    uint8_t lights_pending;  // bit per light: tapped here, not yet confirmed by the companion
+    ui_transit_t transit;
+} ui_model_t;
+
+extern ui_model_t g_ui;
+
+#define ANIM (g_ui.set.on[SET_ANIMATIONS])
+// A string in the current language: TR("Lights", "Lumières").
+#define TR(en_, fr_) (g_ui.fr ? (fr_) : (en_))
+
+// ---- events sent to every page ------------------------------------------------------------
+enum {
+    UI_EV_STATS,      // g_ui.stats / hist changed
+    UI_EV_MEDIA,      // g_ui.media changed (track, play state, position)
+    UI_EV_ART,        // g_ui.art / thumb changed
+    UI_EV_ACCENT,     // the music accent colour moved (ui_music_accent()); may come every frame of a fade
+    UI_EV_WEATHER,
+    UI_EV_SHORTCUTS,
+    UI_EV_AGENDA,     // countdowns or sites
+    UI_EV_GITHUB,
+    UI_EV_LIGHTS,
+    UI_EV_TRANSIT,
+    UI_EV_SHOPPING,
+    UI_EV_LAYOUT,     // capabilities or settings changed: show / hide parts
+    UI_EV_TICK,       // once a second (clock, media position)
+    UI_EV_ONLINE,     // g_ui.online flipped
+    UI_EV_SHOW,       // this page was just opened (only sent to that page)
+    UI_EV_HIDE,       // this page was just left (only sent to that page)
+    UI_EV_DESTROY,    // about to delete every object: stop timers, forget pointers
+};
+
+// ---- pages ---------------------------------------------------------------------------------
+typedef struct {
+    const char *name_en, *name_fr;
+    int glyph;         // UI_GLYPH_* (ui_icon)
+    int identity;      // UI_ID_*
+    // Builds the page. `body` is the area under the header (UI_BODY_W x UI_BODY_H at
+    // UI_BODY_X, UI_BODY_Y); Home gets the whole screen. Read g_ui to fill it in.
+    void (*build)(lv_obj_t *body);
+    void (*event)(int ev);   // optional
+    bool (*available)(void); // optional; NULL = always. Settings switches and capabilities.
+} ui_page_t;
+
+extern const ui_page_t ui_page_home, ui_page_system, ui_page_music, ui_page_shortcuts, ui_page_lights,
+    ui_page_shopping, ui_page_transit, ui_page_agenda, ui_page_github, ui_page_settings;
+
+// Home's grid (ui_home.c) and the dock under it (ui_nav.c).
+#define UI_HOME_ROW1_Y 16
+#define UI_HOME_ROW1_H 196
+#define UI_HOME_ROW2_Y (UI_HOME_ROW1_Y + UI_HOME_ROW1_H + UI_GAP)  // 224
+#define UI_HOME_ROW2_H 164
+#define UI_HOME_DOCK_Y 400
+#define UI_HOME_DOCK_H 64
+
+// ---- navigation (ui_nav.c) -----------------------------------------------------------------
+void ui_nav_build(lv_obj_t *scr);  // every page, header, dock, sheet
+void ui_nav_show(int tab, bool animate);
+int ui_nav_tab(void);
+bool ui_tab_available(int tab);
+const char *ui_tab_name(int tab);
+void ui_nav_broadcast(int ev);       // to every page
+void ui_nav_layout(void);            // availability changed: dock, sheet, current page
+void ui_nav_launcher(bool open);
+// The right-hand side of a page's header, for page actions (a button, a status).
+lv_obj_t *ui_nav_header_actions(int tab);
+// The header's title label, e.g. to put a subtitle after it.
+lv_obj_t *ui_nav_header_title(int tab);
+// Something needs attention in an app (e.g. a site is down): a dot on its launcher icon.
+void ui_nav_badges(void);
+
+// Opens a page from a tile or button: lv_obj_add_event_cb(obj, ui_open_tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)tab).
+void ui_open_tab_cb(lv_event_t *e);
+
+// ---- core (ui.c) ---------------------------------------------------------------------------
+// Deletes everything and builds it again from g_ui (after a theme or language change).
+// Safe to call from an event handler: the work is done right after it returns.
+void ui_rebuild(void);
+// Saves g_ui.set and applies it (visibility, animations).
+void ui_settings_changed(void);
+// Theme from the saved settings.
+int ui_settings_theme(void);
+void ui_settings_set_theme(int theme);
+// The colour of the music widgets: the artwork's accent when the companion sent one,
+// faded in over UI_DUR_SLOW (instantly without animations); else the theme's music colour.
+uint32_t ui_music_accent(void);
+// A temperature in whole degrees in the unit chosen in Settings, and that unit.
+int ui_degrees(float celsius);
+const char *ui_temp_unit(void);
+// Shared strings.
+const char *ui_weekday(int wday);
+const char *ui_month(int mon);  // 0-11
+// Something in an app the user should see from anywhere: a watched website down
+// (Agenda), a failing CI run (GitHub), a metro disruption (Transit). Shown as a
+// dot on the app's dock button / "All apps" icon and in Home's status line.
+bool ui_attention(int tab);
+// The most important of those as one short line ("Portfolio is down"), and its
+// page; NULL when all is well.
+const char *ui_attention_text(int *tab);
+// Pages that only have something to show while the computer is connected.
+bool ui_tab_needs_pc(int tab);

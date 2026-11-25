@@ -21,7 +21,8 @@ enum {
     CAP_UPTIME     = 1 << 12,
 };
 
-// The tabs in the rail, top to bottom. Settings is pinned to the bottom.
+// The pages. Home has the dock; every other page opens full-screen from it, from a Home
+// tile or from the "All apps" sheet.
 enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_LIGHTS, UI_TAB_SHOPPING,
        UI_TAB_TRANSIT, UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_SETTINGS, UI_TAB_COUNT };
 
@@ -158,3 +159,7 @@ void ui_set_lang_fr(bool fr);
 void ui_shopping_changed(void);
 // Switch to a tab (UI_TAB_*). Falls back to Home if that tab has nothing to show.
 void ui_show_tab(int tab);
+// Opens (or closes) the "All apps" sheet over Home.
+void ui_show_launcher(bool open);
+// Switches theme (0 Midnight, 1 Aurora, 2 Frost) and saves it, as the Settings page does.
+void ui_set_theme(int theme);

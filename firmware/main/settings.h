@@ -26,6 +26,8 @@ enum {
     SET_TAB_AGENDA,
     SET_SLEEP_WITH_PC,  // screen off once the computer has been away 5 minutes
     SET_NIGHT_OFF,      // screen off during the night hours set in menuconfig
+    SET_THEME_AURORA,   // theme: Aurora (colourful tiles); neither theme bit = Midnight
+    SET_THEME_FROST,    // theme: Frost (light); wins over Aurora if both are set
     SET_COUNT
 };
 
@@ -33,13 +35,15 @@ typedef struct {
     bool on[SET_COUNT];
 } settings_t;
 
-// Everything shown, in Celsius, screen always on; the clock format and animations start from menuconfig.
+// Everything shown, in Celsius, screen always on, Midnight theme; the clock format and animations start from menuconfig.
 static inline void settings_defaults(settings_t *s)
 {
     for (int i = 0; i < SET_COUNT; i++) s->on[i] = true;
     s->on[SET_FAHRENHEIT] = false;
     s->on[SET_SLEEP_WITH_PC] = false;
     s->on[SET_NIGHT_OFF] = false;
+    s->on[SET_THEME_AURORA] = false;  // Midnight
+    s->on[SET_THEME_FROST] = false;
 #ifndef CONFIG_BUREAU_ANIMATIONS
     s->on[SET_ANIMATIONS] = false;
 #endif

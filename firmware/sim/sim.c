@@ -1,10 +1,15 @@
+#define _GNU_SOURCE
 // Renders the home screen on your PC (no board needed) and writes a .ppm image.
 // Build with ./build.sh, then: ./build/sim preview.ppm [en|fr] [state] [tab]
 // state: "all" = everything on (default), "mac" = no GPU, "idle" = nothing playing,
 // "busy" = high load, "bare" = stats only, "offline" = no PC connected,
 // "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...),
 // "watch" = stay on the given tab and write 8 seconds of frames.
-// tab: home (default), system, music, shortcuts, lights, shopping, transit, agenda, github, settings.
+// tab: home (default), system, music, shortcuts, lights, shopping, transit, agenda, github, settings,
+//      or "apps" for Home with the "All apps" sheet open.
+// BUREAU_THEME=midnight|aurora|frost picks the theme (as if chosen in Settings).
+// BUREAU_CLOCK="9:41" freezes the clock at that time (today's date), for repeatable screenshots.
+// BUREAU_ACCENT=E0603A gives the track an artwork accent colour (RRGGBB); BUREAU_ACCENT=0 none.
 // BUREAU_ART=0 shows no album cover. BUREAU_WAIT=400 lets 400 more seconds pass before the image.
 // BUREAU_UPDATE=42 shows the firmware update screen at 42 %.
 // BUREAU_SHOP=0 starts with an empty shopping list.
@@ -22,9 +27,19 @@
 size_t shop_store_load(char*buf,size_t cap){ return 0; }
 void shop_store_save(const char*buf,size_t len){ printf("list saved (%d bytes)\n",(int)len); }
 void settings_load(settings_t*s){ settings_defaults(s);
+  const char*th=getenv("BUREAU_THEME");
+  if(th){ s->on[SET_THEME_AURORA]=!strcmp(th,"aurora"); s->on[SET_THEME_FROST]=!strcmp(th,"frost"); }
   for(const char*p=getenv("BUREAU_OFF"); p&&*p; p=strchr(p,',')?strchr(p,',')+1:""){ int i=atoi(p); if(i>=0&&i<SET_COUNT) s->on[i]=!s->on[i]; } }
 void ui_platform_backlight(bool on){ printf("backlight %s\n", on?"on":"off"); }
 void settings_save(const settings_t*s){ printf("settings saved\n"); }
+// BUREAU_CLOCK: the program's own time() wins over the C library's.
+time_t time(time_t*t){
+  struct timespec ts; clock_gettime(CLOCK_REALTIME,&ts); time_t now=ts.tv_sec;
+  const char*c=getenv("BUREAU_CLOCK"); int h,m;
+  if(c && sscanf(c,"%d:%d",&h,&m)==2){ struct tm tm; localtime_r(&now,&tm); tm.tm_hour=h; tm.tm_min=m; tm.tm_sec=0; now=mktime(&tm); }
+  if(t) *t=now;
+  return now; }
+static int count_objs(lv_obj_t*o){ int n=1; for(uint32_t i=0;i<lv_obj_get_child_count(o);i++) n+=count_objs(lv_obj_get_child(o,i)); return n; }
 static uint32_t fb[800*480];
 static uint32_t ms;
 static uint32_t tick(void){return ms;}
@@ -80,7 +95,8 @@ int main(int argc,char**argv){
                 .gpu_load=61,.gpu_temp=62,.vram_used_mb=3100,.vram_total_mb=8192,
                 .net_down_kbps=2311.9,.net_up_kbps=120.4,.disk_used_gb=412.3,.disk_total_gb=953.8};
   if(!strcmp(st,"busy")){ s.cpu_load=96; s.cpu_temp=88; s.ram_pct=84; s.ram_used_mb=27525; }
-  ui_media_t m={.playing=true,.title="Midnight City",.artist="M83",.position_s=73,.duration_s=243};
+  ui_media_t m={.playing=true,.title="Midnight City",.artist="M83",.position_s=73,.duration_s=243,.has_accent=true,.accent=0xE0603A};
+  if(getenv("BUREAU_ACCENT")){ m.accent=strtoul(getenv("BUREAU_ACCENT"),NULL,16); m.has_accent=m.accent!=0; }
   static ui_transit_t tr={.n_lines=4,.lines={{"1",UI_LINE_NORMAL},{"2",UI_LINE_ALERT,"Service disruption between Berri-UQAM and Côte-Vertu. Service is expected to resume around 8:45."},{"4",UI_LINE_NORMAL},{"5",UI_LINE_NORMAL}},
     .n_deps=4,.deps={{"24","Sherbrooke O",{3,12,25},3},{"105","Sherbrooke O",{0,14},2},{"80","Du Parc N",{7},1},{"165","Côte-des-Neiges",{0},0}}};
   if(online) ui_set_transit(&tr);
@@ -90,8 +106,10 @@ int main(int argc,char**argv){
   static const ui_light_t li[]={{"desk","Desk lamp",false,1,80},{"strip","TV strip",false,0,45},{"bed","Bedroom",false,1,-1},
     {"hall","Hallway",false,-1,-1},{"movie","Movie time",true,-1,-1}};
   if(online){ ui_set_github(&gh); ui_set_lights(li,5); }
-  static const ui_countdown_t cd[]={{"Invoice due",0,11,23},{"Dentist",1,11,24},{"Client launch, phase 2",3,11,26},
-    {"Portfolio review",12,12,5},{"Mum's birthday",43,1,5},{"Conference talk",67,1,29}};
+  // Dates line up with the days left, counted from today.
+  static ui_countdown_t cd[]={{"Invoice due",0},{"Dentist",1},{"Client launch, phase 2",3},
+    {"Portfolio review",12},{"Mum's birthday",43},{"Conference talk",67}};
+  for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; }
   static const ui_site_t si[]={{"Client A",true,182},{"Client B shop",true,640},{"Portfolio",false,10004},{"Staging",true,95}};
   if(online){ ui_set_countdowns(cd,6); ui_set_sites(si,4); }
   if(online && (!getenv("BUREAU_ART") || atoi(getenv("BUREAU_ART")))){
@@ -114,6 +132,8 @@ int main(int argc,char**argv){
   static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","settings"};
   for(int i=0;i<UI_TAB_COUNT;i++) if(argc>4 && !strcmp(argv[4],tabs[i])) ui_show_tab(i);
   run(200);
+  if(argc>4 && !strcmp(argv[4],"apps")){ ui_show_launcher(true); run(60); }
+  { lv_obj_t*scr=lv_screen_active(); printf("objects: home page %d, whole screen %d\n",count_objs(lv_obj_get_child(scr,0)),count_objs(scr)); }
   if(getenv("BUREAU_WAIT")) run(atoi(getenv("BUREAU_WAIT"))*100);
   if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); }
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }

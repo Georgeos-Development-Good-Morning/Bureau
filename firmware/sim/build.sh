@@ -15,6 +15,9 @@ fi
 # Embed the fonts the same way ESP-IDF's EMBED_FILES does.
 (cd ../main/fonts && ld -r -b binary -o ../../sim/build/fonts.o Inter-Medium.ttf Inter-SemiBold.ttf 2>/dev/null) || {
   echo "ld -b binary not available (macOS): use Linux or WSL for now"; exit 1; }
-gcc $FLAGS -Wall -Wno-unused-parameter sim.c ../main/ui.c ../main/shopping.c build/fonts.o build/liblvgl.a -lm -o build/sim
+UI_SRCS="../main/ui.c ../main/ui_theme.c ../main/ui_comp.c ../main/ui_nav.c ../main/ui_home.c ../main/ui_system.c
+  ../main/ui_music.c ../main/ui_shortcuts.c ../main/ui_lights.c ../main/ui_shopping.c ../main/ui_transit.c
+  ../main/ui_agenda.c ../main/ui_github.c ../main/ui_settings.c"
+gcc $FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c $UI_SRCS ../main/shopping.c build/fonts.o build/liblvgl.a -lm -o build/sim
 gcc -Wall -I../main test_shopping.c ../main/shopping.c -o build/test_shopping && build/test_shopping
-echo "built: ./build/sim preview.ppm [en|fr] [state] [tab]"
+echo "built: ./build/sim preview.ppm [en|fr] [state] [tab|apps]"

@@ -1,0 +1,920 @@
+// Home: a bento board of widget tiles over a floating dock (the dock is ui_nav.c's).
+//
+//   row 1  [ clock ][ weather ][ music          ]
+//   row 2  [ system ][ agenda ][ transit ][ lights ]      (or shopping / "connect")
+//
+// Every tile is a door to its app. Tiles whose data is missing or switched off
+// leave the board and the others share the room by weight, so the board stays
+// balanced from "everything" down to a clock and the weather. While the
+// computer is away, its tiles step aside for one that says so.
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "hub_server.h"
+#include "shopping.h"
+#include "ui_internal.h"
+
+enum { T_CLOCK, T_WEATHER, T_MUSIC, T_CONNECT, T_SYSTEM, T_AGENDA, T_TRANSIT, T_LIGHTS, T_SHOPPING, T_COUNT };
+
+static const int TILE_ID[T_COUNT] = {UI_ID_CLOCK,   UI_ID_WEATHER, UI_ID_MUSIC,  UI_ID_CONNECT, UI_ID_SYSTEM,
+                                     UI_ID_AGENDA, UI_ID_TRANSIT, UI_ID_LIGHTS, UI_ID_SHOPPING};
+static const int TILE_TAB[T_COUNT] = {-1,
+                                      -1,
+                                      UI_TAB_MUSIC,
+                                      -1,
+                                      UI_TAB_SYSTEM,
+                                      UI_TAB_AGENDA,
+                                      UI_TAB_TRANSIT,
+                                      UI_TAB_LIGHTS,
+                                      UI_TAB_SHOPPING};
+// Share of the row each tile takes (they are scaled to fill it).
+static const int TILE_WEIGHT[T_COUNT] = {300, 176, 268, 380, 176, 168, 152, 236, 220};
+// Row 2's tiles are narrower: a little less padding gives their content the room.
+#define PAD_ROW2 14
+// Row 2 holds at most four tiles; when more want in, the last of these stay out.
+static const int ROW2_PRIORITY[] = {T_CONNECT, T_SYSTEM, T_LIGHTS, T_TRANSIT, T_AGENDA, T_SHOPPING};
+
+static struct {
+    lv_obj_t *obj;
+    ui_pal_t pal;
+    int w, h;
+    bool on;
+} s_tile[T_COUNT];
+
+// clock
+static lv_obj_t *s_greet_dot, *s_greet, *s_time, *s_ampm, *s_date;
+// weather
+static lv_obj_t *s_wx_icon, *s_wx_temp, *s_wx_text, *s_wx_hi;
+static int s_wx_drawn = -1;
+// music
+static lv_obj_t *s_art, *s_art_ph, *s_art_ph_icon, *s_mu_title, *s_mu_artist, *s_mu_bar;
+static lv_obj_t *s_mu_controls, *s_mu_prev, *s_mu_play, *s_mu_next;
+// connect
+static lv_obj_t *s_cn_icon, *s_cn_title, *s_cn_hint, *s_cn_host;
+// system
+static lv_obj_t *s_sys_group, *s_ring[3], *s_ring_val[3], *s_ring_name[3], *s_spark, *s_spark_cap;
+static lv_chart_series_t *s_spark_ser;
+// agenda
+static lv_obj_t *s_ag_caption, *s_ag_title;
+static ui_metric_t s_ag_num;
+// transit
+static lv_obj_t *s_tr_glyph, *s_tr_chip, *s_tr_route, *s_tr_dest, *s_tr_then;
+static ui_metric_t s_tr_min;
+// lights
+#define HOME_LIGHTS 4
+static lv_obj_t *s_li_caption, *s_li_chip[HOME_LIGHTS], *s_li_name[HOME_LIGHTS];
+// shopping
+#define HOME_SHOP 6
+static lv_obj_t *s_sh_caption, *s_sh_row[HOME_SHOP], *s_sh_more, *s_sh_empty;
+// status, under the board
+static lv_obj_t *s_status, *s_status_dot, *s_status_text;
+
+static bool s_shown;
+
+// ---- helpers --------------------------------------------------------------------------------
+static lv_obj_t *text(lv_obj_t *parent, const lv_font_t *f, uint32_t c, const char *s, int x, int y)
+{
+    lv_obj_t *l = ui_label(parent, f, c, s);
+    lv_obj_set_pos(l, x, y);
+    return l;
+}
+
+static void set_text(lv_obj_t *l, const char *s)
+{
+    if (strcmp(lv_label_get_text(l), s) != 0) lv_label_set_text(l, s);
+}
+
+static int tile_pad(int t) { return t >= T_CONNECT ? PAD_ROW2 : UI_PAD_TILE; }
+static int content_w(int t) { return s_tile[t].w - 2 * tile_pad(t); }
+static int content_h(int t) { return s_tile[t].h - 2 * tile_pad(t); }
+
+// ---- clock ----------------------------------------------------------------------------------
+static void clock_build(lv_obj_t *t, ui_pal_t p)
+{
+    s_greet_dot = ui_dot(t, 10, TK.sun);
+    lv_obj_set_pos(s_greet_dot, 2, 7);
+    s_greet = text(t, FT.label, p.fg2, "", 20, 0);
+    s_time = text(t, FT.display, p.fg, "--:--", -4, 10);
+    lv_obj_set_style_text_letter_space(s_time, -2, 0);
+    s_ampm = ui_label(t, FT.title, p.fg2, "");
+    s_date = ui_label(t, FT.body, p.fg, "");
+    lv_obj_align(s_date, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+}
+
+static void clock_refresh(void)
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (tm.tm_year < 120) {  // the clock is not set yet (no SNTP)
+        set_text(s_time, "--:--");
+        ui_text_color(s_time, TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.text3);
+        set_text(s_greet, TR("Setting the clock...", "Réglage de l'heure..."));
+        set_text(s_date, "");
+        ui_show(s_ampm, false);
+        return;
+    }
+    ui_text_color(s_time, s_tile[T_CLOCK].pal.fg);
+    char buf[48];
+    if (g_ui.set.on[SET_CLOCK_24H]) {
+        snprintf(buf, sizeof(buf), "%02d:%02d", tm.tm_hour, tm.tm_min);
+        ui_show(s_ampm, false);
+    } else {
+        int h = tm.tm_hour % 12;
+        snprintf(buf, sizeof(buf), "%d:%02d", h ? h : 12, tm.tm_min);
+        set_text(s_ampm, tm.tm_hour < 12 ? "AM" : "PM");
+        ui_show(s_ampm, true);
+    }
+    set_text(s_time, buf);
+    // A wide clock tile (bare boards) centres the block instead of leaving the right half empty.
+    int x0 = 0;
+    if (content_w(T_CLOCK) > 400) {
+        lv_obj_update_layout(s_time);
+        int block = lv_obj_get_width(s_time) + (g_ui.set.on[SET_CLOCK_24H] ? 0 : 60);
+        x0 = (content_w(T_CLOCK) - block) / 2;
+    }
+    lv_obj_set_x(s_time, x0 - 4);
+    lv_obj_set_x(s_greet_dot, x0 + 2);
+    lv_obj_set_x(s_greet, x0 + 20);
+    lv_obj_align(s_date, LV_ALIGN_BOTTOM_LEFT, x0, 2);
+    if (!lv_obj_has_flag(s_ampm, LV_OBJ_FLAG_HIDDEN)) lv_obj_align_to(s_ampm, s_time, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -20);
+    if (g_ui.fr) snprintf(buf, sizeof(buf), "%s %d %s", ui_weekday(tm.tm_wday), tm.tm_mday, ui_month(tm.tm_mon));
+    else snprintf(buf, sizeof(buf), "%s, %s %d", ui_weekday(tm.tm_wday), ui_month(tm.tm_mon), tm.tm_mday);
+    if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';  // "Mercredi 25 novembre"
+    set_text(s_date, buf);
+    int part = tm.tm_hour < 5 ? 3 : tm.tm_hour < 12 ? 0 : tm.tm_hour < 18 ? 1 : tm.tm_hour < 22 ? 2 : 3;
+    static const char *const en[4] = {"Good morning", "Good afternoon", "Good evening", "Good night"};
+    static const char *const fr[4] = {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"};
+    set_text(s_greet, g_ui.fr ? fr[part] : en[part]);
+    bool day = tm.tm_hour >= 6 && tm.tm_hour < 19;
+    ui_bg(s_greet_dot, day ? TK.sun : (TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.moon));
+}
+
+// ---- weather --------------------------------------------------------------------------------
+static void weather_build(lv_obj_t *t, ui_pal_t p)
+{
+    // Icon, then the temperature, then conditions and today's range underneath.
+    s_wx_icon = ui_box(t);
+    lv_obj_set_pos(s_wx_icon, -4, -6);
+    s_wx_temp = ui_label(t, FT.hero, p.fg, "");
+    lv_obj_align(s_wx_temp, LV_ALIGN_BOTTOM_LEFT, -2, -38);
+    s_wx_text = ui_label(t, FT.label, p.fg, "");
+    lv_obj_align(s_wx_text, LV_ALIGN_BOTTOM_LEFT, 0, -18);
+    s_wx_hi = ui_label(t, FT.caption, p.fg2, "");
+    lv_obj_align(s_wx_hi, LV_ALIGN_BOTTOM_LEFT, 0, 3);
+}
+
+static void weather_refresh(void)
+{
+    if (!g_ui.weather.valid) return;
+    const ui_weather_t *w = &g_ui.weather;
+    int kind = ui_wx_kind(w->code);
+    if (s_wx_drawn != kind * 2 + w->is_day) {
+        s_wx_drawn = kind * 2 + w->is_day;
+        ui_wx_icon(s_wx_icon, 60, kind, w->is_day, s_tile[T_WEATHER].pal.bg);
+    }
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
+    set_text(s_wx_temp, buf);
+    snprintf(buf, sizeof(buf), "%s %d°   %s %d°", TR("High", "Max"), ui_degrees(w->high), TR("Low", "Min"),
+             ui_degrees(w->low));
+    set_text(s_wx_hi, buf);
+    set_text(s_wx_text, ui_wx_text(kind));
+}
+
+static void weather_place(void)
+{
+    ui_one_line(s_wx_text, content_w(T_WEATHER));
+    ui_one_line(s_wx_hi, content_w(T_WEATHER));
+}
+
+// ---- music ----------------------------------------------------------------------------------
+static void media_cb(lv_event_t *e)
+{
+    hub_server_send_action("media", (const char *)lv_event_get_user_data(e));
+}
+
+static void music_build(lv_obj_t *t, ui_pal_t p)
+{
+    s_art_ph = ui_rect(t, 0, 0, UI_THUMB, UI_THUMB, p.track, 16);
+    s_art_ph_icon = ui_label(s_art_ph, FT.icon, p.hi, LV_SYMBOL_AUDIO);
+    lv_obj_center(s_art_ph_icon);
+    s_art = lv_image_create(t);
+    lv_obj_set_pos(s_art, 0, 0);
+    lv_obj_set_size(s_art, UI_THUMB, UI_THUMB);
+    lv_obj_set_style_radius(s_art, 16, 0);
+    lv_obj_set_style_clip_corner(s_art, true, 0);
+    lv_obj_add_flag(s_art, LV_OBJ_FLAG_HIDDEN);
+
+    s_mu_title = text(t, FT.heading, p.fg, "", UI_THUMB + 14, 6);
+    s_mu_artist = text(t, FT.label, p.fg2, "", UI_THUMB + 14, 33);
+
+    s_mu_bar = ui_bar(t, p.hi, p.track);
+    lv_obj_set_height(s_mu_bar, 4);
+    lv_obj_set_pos(s_mu_bar, 0, UI_THUMB + 14);
+    lv_obj_set_style_anim_duration(s_mu_bar, 0, 0);
+
+    s_mu_controls = ui_box(t);
+    lv_obj_set_flex_flow(s_mu_controls, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(s_mu_controls, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_height(s_mu_controls, UI_TAP_L);
+    lv_obj_align(s_mu_controls, LV_ALIGN_BOTTOM_MID, 0, 4);
+    s_mu_prev = ui_icon_btn(s_mu_controls, LV_SYMBOL_PREV, UI_TAP, UI_BTN_SECONDARY, media_cb, "prev");
+    s_mu_play = ui_icon_btn(s_mu_controls, LV_SYMBOL_PLAY, UI_TAP_L, UI_BTN_PRIMARY, media_cb, "play_pause");
+    s_mu_next = ui_icon_btn(s_mu_controls, LV_SYMBOL_NEXT, UI_TAP, UI_BTN_SECONDARY, media_cb, "next");
+    // The buttons sit on a tile that is itself a door: a near miss must not open Music.
+    lv_obj_add_flag(s_mu_controls, LV_OBJ_FLAG_CLICKABLE);
+}
+
+// Colours that follow the music accent (the artwork's colour when there is one).
+static void music_paint(void)
+{
+    uint32_t acc = ui_music_accent();
+    ui_pal_t *p = &s_tile[T_MUSIC].pal;
+    if (TK.fill_tiles) {
+        // Aurora: the whole tile takes the colour; controls in white.
+        p->bg = p->bg2 = acc;
+        p->fg = 0xFFFFFF;
+        p->fg2 = ui_mix(0xFFFFFF, acc, 74);
+        p->track = ui_mix(0xFFFFFF, acc, 22);
+        p->btn = ui_mix(0xFFFFFF, acc, 16);
+        p->press = ui_mix(0x000000, acc, 16);
+        ui_press_style(s_tile[T_MUSIC].obj, p->bg, p->press);
+        ui_text_color(s_mu_title, p->fg);
+        ui_text_color(s_mu_artist, p->fg2);
+        ui_bg(s_art_ph, p->track);
+        ui_text_color(s_art_ph_icon, p->fg);
+        lv_obj_set_style_bg_color(s_mu_bar, UI_HEX(p->track), LV_PART_MAIN);
+        lv_obj_set_style_bg_color(s_mu_bar, UI_HEX(p->fg), LV_PART_INDICATOR);
+        ui_btn_colors(s_mu_prev, p->btn, p->fg, p->press);
+        ui_btn_colors(s_mu_next, p->btn, p->fg, p->press);
+        ui_btn_colors(s_mu_play, 0xFFFFFF, acc, ui_mix(acc, 0xFFFFFF, 20));
+    } else {
+        ui_text_color(s_art_ph_icon, acc);
+        lv_obj_set_style_bg_color(s_mu_bar, UI_HEX(acc), LV_PART_INDICATOR);
+        ui_btn_colors(s_mu_play, acc, ui_ink_on(acc), ui_mix(TK.dark ? 0xFFFFFF : 0x000000, acc, 25));
+    }
+    ui_text_color(s_mu_title, g_ui.media.has_track ? p->fg : p->fg2);
+}
+
+static void music_place(void)
+{
+    int w = content_w(T_MUSIC);
+    lv_obj_set_width(s_mu_bar, w);
+    lv_obj_set_width(s_mu_controls, w > 300 ? 300 : w);
+}
+
+static void music_refresh(void)
+{
+    const bool track = g_ui.media.has_track;
+    set_text(s_mu_title, track ? g_ui.media.title : TR("Nothing playing", "Rien en lecture"));
+    set_text(s_mu_artist, track ? g_ui.media.artist : TR("Play something on your computer", "Lancez une musique sur votre ordinateur"));
+    ui_text_color(s_mu_title, track ? s_tile[T_MUSIC].pal.fg : s_tile[T_MUSIC].pal.fg2);
+    // Idle: a smaller placeholder, so "Nothing playing" and a hint fit beside it.
+    int ph = track ? UI_THUMB : 56, tx = ph + 14, tw = content_w(T_MUSIC) - tx;
+    lv_obj_set_size(s_art_ph, ph, ph);
+    lv_obj_set_pos(s_art_ph, 0, track ? 0 : 6);
+    lv_obj_set_pos(s_mu_title, tx, 6);
+    ui_one_line(s_mu_title, tw);
+    lv_obj_set_pos(s_mu_artist, tx, track ? 33 : 34);
+    lv_obj_set_style_text_font(s_mu_artist, track ? FT.label : FT.caption, 0);
+    lv_obj_set_width(s_mu_artist, tw);
+    lv_label_set_long_mode(s_mu_artist, track ? LV_LABEL_LONG_DOT : LV_LABEL_LONG_WRAP);
+    lv_obj_set_height(s_mu_artist, track ? lv_font_get_line_height(FT.label) : 2 * lv_font_get_line_height(FT.caption));
+    ui_text_color(s_mu_artist, track ? s_tile[T_MUSIC].pal.fg2 : (TK.fill_tiles ? s_tile[T_MUSIC].pal.fg2 : TK.text3));
+    bool art = track && g_ui.thumb.data;
+    if (art) lv_image_set_src(s_art, &g_ui.thumb);
+    ui_show(s_art, art);
+    ui_show(s_art_ph, !art);
+    bool progress = track && g_ui.media.dur_s > 0;
+    ui_show(s_mu_bar, progress);
+    if (progress) lv_bar_set_value(s_mu_bar, (int)(100LL * g_ui.media.pos_s / g_ui.media.dur_s), LV_ANIM_OFF);
+    lv_label_set_text(ui_btn_label(s_mu_play), g_ui.media.playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    // Nothing to skip without a track; play stays, to resume the last player.
+    ui_enable(s_mu_prev, track);
+    ui_enable(s_mu_next, track);
+}
+
+// ---- connect --------------------------------------------------------------------------------
+static void connect_build(lv_obj_t *t, ui_pal_t p)
+{
+    uint32_t warn = TK.warn;
+    s_cn_icon = ui_rect(t, 0, 0, 52, 52, TK.fill_tiles ? p.track : ui_mix(warn, p.bg, 16), UI_R_FULL);
+    lv_obj_center(ui_label(s_cn_icon, FT.icon, warn, LV_SYMBOL_WIFI));
+    s_cn_title = text(t, FT.heading, p.fg, "", 68, 2);
+    s_cn_hint = text(t, FT.label, p.fg2, "", 68, 32);
+    s_cn_host = ui_label(t, FT.caption, p.fg2, "http://" CONFIG_BUREAU_HOSTNAME ".local");
+    lv_obj_align(s_cn_host, LV_ALIGN_BOTTOM_LEFT, 68, 2);
+}
+
+static void connect_refresh(void)
+{
+    if (g_ui.ever_online) {
+        set_text(s_cn_title, TR("Computer away", "Ordinateur absent"));
+        set_text(s_cn_hint, TR("Its stats, music and lights come back when the Bureau app reconnects.",
+                               "Stats, musique et lumières reviennent dès que l'app Bureau se reconnecte."));
+    } else {
+        set_text(s_cn_title, TR("Connect your computer", "Connectez votre ordinateur"));
+        set_text(s_cn_hint, TR("Start the Bureau app on your computer to see its stats, music and shortcuts.",
+                               "Lancez l'app Bureau sur votre ordinateur pour voir ses stats, sa musique et ses raccourcis."));
+    }
+    ui_pulse(s_cn_icon, s_tile[T_CONNECT].on && s_shown, UI_DUR_PULSE);
+}
+
+static void connect_place(void)
+{
+    int w = content_w(T_CONNECT) - 68;
+    ui_one_line(s_cn_title, w);
+    lv_obj_set_width(s_cn_hint, w);
+    lv_obj_set_height(s_cn_hint, 3 * lv_font_get_line_height(FT.label));
+    lv_label_set_long_mode(s_cn_hint, LV_LABEL_LONG_DOT);
+}
+
+// ---- system ---------------------------------------------------------------------------------
+#define RING     92
+#define RING_W   9
+#define RING_GAP 3
+#define SYS_GROUP_W (RING + 10 + 52)  // rings, gap, legend
+
+static void system_build(lv_obj_t *t, ui_pal_t p)
+{
+    s_sys_group = ui_box(t);
+    lv_obj_set_size(s_sys_group, SYS_GROUP_W, 3 * 44);
+    for (int i = 0; i < 3; i++) {
+        int sz = RING - i * 2 * (RING_W + RING_GAP);
+        s_ring[i] = ui_arc(s_sys_group, sz, RING_W, 270, 360, TK.metric[i], p.track);
+        lv_obj_set_pos(s_ring[i], (RING - sz) / 2, (3 * 44 - RING) / 2 + (RING - sz) / 2);
+        s_ring_val[i] = text(s_sys_group, FT.heading, TK.text3, UI_DASH, RING + 10, 0);
+        s_ring_name[i] = text(s_sys_group, FT.caption, p.fg2, "", RING + 10, 0);
+    }
+    s_spark = ui_sparkline(t, 100, 60, UI_CHART_POINTS, TK.metric[0]);
+    s_spark_ser = lv_chart_get_series_next(s_spark, NULL);
+    lv_obj_add_flag(s_spark, LV_OBJ_FLAG_HIDDEN);
+    s_spark_cap = ui_label(t, FT.caption, p.fg2, TR("CPU · 1 min", "CPU · 1 min"));
+    lv_obj_add_flag(s_spark_cap, LV_OBJ_FLAG_HIDDEN);
+}
+
+// Which metrics the tile shows: CPU, RAM, then GPU, or the disk when there is no GPU.
+static int system_slots(int which[3], float pct[3], const char *name[3])
+{
+    const ui_stats_t *s = &g_ui.stats;
+    int n = 0;
+    bool have = g_ui.have_stats;
+    if (g_ui.caps & CAP_STATS_CPU) { which[n] = 0; pct[n] = have ? s->cpu_load : -1; name[n++] = "CPU"; }
+    if (g_ui.caps & CAP_STATS_RAM) { which[n] = 1; pct[n] = have ? s->ram_pct : -1; name[n++] = "RAM"; }
+    if (g_ui.caps & CAP_STATS_GPU) {
+        which[n] = 2; pct[n] = have ? s->gpu_load : -1; name[n++] = "GPU";
+    } else if (g_ui.caps & CAP_STATS_DISK) {
+        which[n] = 2;
+        pct[n] = have && s->disk_total_gb > 0 ? 100.0f * s->disk_used_gb / s->disk_total_gb : -1;
+        name[n++] = TR("Disk", "Disque");
+    }
+    return n;
+}
+
+static void system_refresh(void)
+{
+    int which[3];
+    float pct[3];
+    const char *name[3];
+    int n = system_slots(which, pct, name);
+    int step = 44, top = (3 * 44 - n * step) / 2;
+    for (int i = 0; i < 3; i++) {
+        bool on = i < n;
+        ui_show(s_ring[i], on);
+        ui_show(s_ring_val[i], on);
+        ui_show(s_ring_name[i], on);
+        if (!on) continue;
+        uint32_t c = ui_load_color(pct[i], TK.metric[which[i]]);
+        lv_obj_set_style_arc_color(s_ring[i], UI_HEX(c), LV_PART_INDICATOR);
+        ui_arc_set(s_ring[i], pct[i] < 0 ? 0 : (int)(pct[i] + 0.5f));
+        char buf[16];
+        if (pct[i] >= 0) snprintf(buf, sizeof(buf), "%d%%", (int)(pct[i] + 0.5f) > 100 ? 100 : (int)(pct[i] + 0.5f));
+        ui_value_text(s_ring_val[i], pct[i] >= 0 ? buf : NULL, TK.fill_tiles ? c : c);
+        set_text(s_ring_name[i], name[i]);
+        lv_obj_set_y(s_ring_val[i], top + i * step);
+        lv_obj_set_y(s_ring_name[i], top + i * step + 23);
+    }
+    // Wide tile: the last minute of CPU load beside the rings.
+    if (!lv_obj_has_flag(s_spark, LV_OBJ_FLAG_HIDDEN)) {
+        ui_chart_history(s_spark, s_spark_ser, g_ui.hist[0]);
+        float cpu = g_ui.have_stats ? g_ui.stats.cpu_load : -1;
+        lv_chart_set_series_color(s_spark, s_spark_ser, UI_HEX(ui_load_color(cpu, TK.metric[0])));
+        lv_chart_refresh(s_spark);
+    }
+}
+
+static void system_place(void)
+{
+    int w = content_w(T_SYSTEM), h = content_h(T_SYSTEM);
+    bool wide = w >= 290;
+    ui_show(s_spark, wide);
+    ui_show(s_spark_cap, wide);
+    lv_obj_set_pos(s_sys_group, wide ? 0 : (w - SYS_GROUP_W) / 2, (h - 3 * 44) / 2);
+    if (wide) {
+        int x = SYS_GROUP_W + 32;
+        lv_obj_set_pos(s_spark_cap, x, 0);
+        ui_one_line(s_spark_cap, w - x);
+        lv_obj_set_size(s_spark, w - x, h - 36);
+        lv_obj_set_pos(s_spark, x, 32);
+    }
+}
+
+// ---- agenda ---------------------------------------------------------------------------------
+static void agenda_build(lv_obj_t *t, ui_pal_t p)
+{
+    s_ag_caption = text(t, FT.caption, p.hi, "", 0, 0);
+    ui_metric_make(&s_ag_num, t, FT.hero, FT.label, p.fg);
+    ui_metric_pos(&s_ag_num, -2, 16);
+    s_ag_title = ui_label(t, FT.label, p.fg, "");
+    lv_label_set_long_mode(s_ag_title, LV_LABEL_LONG_DOT);
+}
+
+static void agenda_refresh(void)
+{
+    ui_pal_t p = s_tile[T_AGENDA].pal;
+    int w = content_w(T_AGENDA);
+    int down = 0, first_down = -1;
+    for (int i = 0; i < g_ui.n_sites; i++) {
+        if (!g_ui.sites[i].up && down++ == 0) first_down = i;
+    }
+    char buf[64];
+    if (g_ui.n_countdowns > 0) {
+        const ui_countdown_t *e = &g_ui.countdowns[0];
+        for (int i = 1; i < g_ui.n_countdowns; i++) {
+            if (g_ui.countdowns[i].days < e->days) e = &g_ui.countdowns[i];
+        }
+        int days = e->days < 0 ? 0 : e->days;
+        set_text(s_ag_title, e->title);
+        if (days == 0) {
+            // Today: the word is the hero, in the largest size that fits.
+            set_text(s_ag_caption, TR("Up next", "À venir"));
+            ui_text_color(s_ag_caption, p.hi);
+            ui_show(s_ag_num.value, true);
+            const char *word = TR("Today", "Aujourd'hui");
+            static const lv_font_t *fonts[3];
+            fonts[0] = FT.hero;
+            fonts[1] = FT.metric;
+            fonts[2] = FT.title;
+            const lv_font_t *f = ui_fit_font(word, fonts, 3, w + 4);
+            lv_obj_set_style_text_font(s_ag_num.value, f, 0);
+            ui_metric_pos(&s_ag_num, f == FT.hero ? -2 : 0, f == FT.hero ? 16 : f == FT.metric ? 26 : 32);
+            ui_metric_set(&s_ag_num, word, NULL);
+            ui_metric_color(&s_ag_num, TK.fill_tiles ? p.fg : TK.hot);
+            lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
+            lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
+            lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+        } else {
+            set_text(s_ag_caption, TR("Up next", "À venir"));
+            ui_text_color(s_ag_caption, p.hi);
+            ui_show(s_ag_num.value, true);
+            lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
+            ui_metric_pos(&s_ag_num, -2, 16);
+            snprintf(buf, sizeof(buf), "%d", days);
+            ui_metric_set(&s_ag_num, buf, days == 1 ? TR("day", "jour") : TR("days", "jours"));
+            ui_metric_color(&s_ag_num, days <= 3 && !TK.fill_tiles ? TK.id[UI_ID_AGENDA] : p.fg);
+            lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
+            lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
+            lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+        }
+    } else {
+        // Only websites: how many answer.
+        set_text(s_ag_caption, TR("Websites", "Sites web"));
+        ui_text_color(s_ag_caption, p.hi);
+        ui_show(s_ag_num.value, true);
+        lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
+        ui_metric_pos(&s_ag_num, -2, 16);
+        snprintf(buf, sizeof(buf), "%d", down ? down : g_ui.n_sites);
+        ui_metric_set(&s_ag_num, buf, down ? TR("down", "en panne") : TR("up", "en ligne"));
+        ui_metric_color(&s_ag_num, down ? (TK.fill_tiles ? p.fg : TK.hot) : p.fg);
+        set_text(s_ag_title, down ? g_ui.sites[first_down].name : TR("All answering", "Tous répondent"));
+        lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
+        lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
+        lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+    }
+}
+
+// ---- transit --------------------------------------------------------------------------------
+// A little bus, from rectangles: 24 x 22.
+static lv_obj_t *bus_glyph(lv_obj_t *parent, uint32_t c, uint32_t hole)
+{
+    lv_obj_t *g = ui_box(parent);
+    lv_obj_set_size(g, 24, 24);
+    ui_rect(g, 0, 0, 24, 19, c, 5);
+    ui_rect(g, 4, 4, 16, 6, hole, 2);
+    ui_rect(g, 3, 17, 6, 6, c, 3);
+    ui_rect(g, 15, 17, 6, 6, c, 3);
+    return g;
+}
+
+static const ui_transit_dep_t *transit_next(void)
+{
+    if (!g_ui.set.on[SET_TRANSIT_BUSES]) return NULL;
+    const ui_transit_dep_t *best = NULL;
+    for (int i = 0; i < g_ui.transit.n_deps; i++) {
+        const ui_transit_dep_t *d = &g_ui.transit.deps[i];
+        if (d->n_minutes && (!best || d->minutes[0] < best->minutes[0])) best = d;
+    }
+    return best;
+}
+
+static void transit_build(lv_obj_t *t, ui_pal_t p)
+{
+    s_tr_glyph = bus_glyph(t, p.hi, p.bg);
+    lv_obj_set_pos(s_tr_glyph, 0, 1);
+    s_tr_chip = ui_rect(t, 32, -1, 44, 26, TK.fill_tiles ? p.fg : ui_mix(p.hi, p.bg, 20), 8);
+    lv_obj_set_width(s_tr_chip, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_hor(s_tr_chip, 8, 0);
+    s_tr_route = ui_label(s_tr_chip, FT.caption, TK.fill_tiles ? p.bg : p.hi, "");
+    lv_obj_center(s_tr_route);
+    ui_metric_make(&s_tr_min, t, FT.hero, FT.label, p.fg);
+    ui_metric_pos(&s_tr_min, -2, 16);
+    s_tr_dest = ui_label(t, FT.label, p.fg, "");
+    lv_obj_align(s_tr_dest, LV_ALIGN_BOTTOM_LEFT, 0, -20);
+    s_tr_then = ui_label(t, FT.caption, p.fg2, "");
+    lv_obj_align(s_tr_then, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+}
+
+static void transit_refresh(void)
+{
+    const ui_transit_dep_t *d = transit_next();
+    if (!d) return;
+    char buf[48];
+    set_text(s_tr_route, d->route);
+    lv_obj_set_style_text_font(s_tr_min.value, d->minutes[0] < 1 ? FT.metric : FT.hero, 0);
+    if (d->minutes[0] < 1) {
+        // Arriving: a word, not "<1".
+        ui_metric_set(&s_tr_min, TR("Now", "Maint."), NULL);
+        ui_metric_pos(&s_tr_min, 0, 28);
+    } else {
+        ui_metric_pos(&s_tr_min, -2, 16);
+        snprintf(buf, sizeof(buf), "%d", d->minutes[0]);
+        ui_metric_set(&s_tr_min, buf, "min");
+    }
+    ui_metric_color(&s_tr_min, d->minutes[0] <= 1 && !TK.fill_tiles ? TK.ok : s_tile[T_TRANSIT].pal.fg);
+    set_text(s_tr_dest, d->label);
+    if (d->n_minutes >= 3) snprintf(buf, sizeof(buf), "%s %d, %d min", TR("then", "puis"), d->minutes[1], d->minutes[2]);
+    else if (d->n_minutes == 2) snprintf(buf, sizeof(buf), "%s %d min", TR("then", "puis"), d->minutes[1]);
+    else buf[0] = 0;
+    set_text(s_tr_then, buf);
+}
+
+static void transit_place(void)
+{
+    ui_one_line(s_tr_dest, content_w(T_TRANSIT));
+    ui_one_line(s_tr_then, content_w(T_TRANSIT));
+    lv_obj_align(s_tr_dest, LV_ALIGN_BOTTOM_LEFT, 0, -20);
+    lv_obj_align(s_tr_then, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+}
+
+// ---- lights ---------------------------------------------------------------------------------
+#define LI_PAD PAD_ROW2
+
+static void light_send(const ui_light_t *l, const char *what)
+{
+    char id[48];
+    snprintf(id, sizeof(id), "%s:%s", l->id, what);
+    hub_server_send_action("light", id);
+}
+
+static void lights_refresh(void);
+
+static void chip_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i >= g_ui.n_lights) return;
+    ui_light_t *l = &g_ui.lights[i];
+    if (l->scene) {
+        light_send(l, "run");
+        ui_toast(l->name, TK.id[UI_ID_LIGHTS]);
+        return;
+    }
+    // Changes at once; the companion's next message confirms or corrects it.
+    l->on = l->on == 1 ? 0 : 1;
+    g_ui.lights_pending |= 1u << i;
+    light_send(l, "toggle");
+    ui_nav_broadcast(UI_EV_LIGHTS);
+}
+
+static void lights_build(lv_obj_t *t, ui_pal_t p)
+{
+    s_li_caption = text(t, FT.caption, p.hi, "", 4, 2);
+    for (int i = 0; i < HOME_LIGHTS; i++) {
+        lv_obj_t *c = ui_box(t);
+        lv_obj_set_style_radius(c, UI_R_CHIP, 0);
+        lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(c, chip_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        s_li_chip[i] = c;
+        s_li_name[i] = ui_label(c, FT.label, p.fg, "");
+        lv_obj_set_style_text_align(s_li_name[i], LV_TEXT_ALIGN_CENTER, 0);
+    }
+}
+
+static void lights_place(void)
+{
+    int w = s_tile[T_LIGHTS].w - 2 * LI_PAD, h = s_tile[T_LIGHTS].h - 2 * LI_PAD;
+    int top = 30, g = 6, cw = (w - g) / 2, ch = (h - top - g) / 2;
+    for (int i = 0; i < HOME_LIGHTS; i++) {
+        lv_obj_set_size(s_li_chip[i], cw, ch);
+        lv_obj_set_pos(s_li_chip[i], (i % 2) * (cw + g), top + (i / 2) * (ch + g));
+        ui_one_line(s_li_name[i], cw - 8);
+        lv_obj_center(s_li_name[i]);
+    }
+}
+
+static void lights_refresh(void)
+{
+    ui_pal_t p = s_tile[T_LIGHTS].pal;
+    int on = 0;
+    for (int i = 0; i < g_ui.n_lights; i++) on += !g_ui.lights[i].scene && g_ui.lights[i].on == 1;
+    char buf[48];
+    snprintf(buf, sizeof(buf), "%s · %d %s", TR("Lights", "Lumières"), on, TR("on", on > 1 ? "allumées" : "allumée"));
+    set_text(s_li_caption, buf);
+    uint32_t ident = TK.id[UI_ID_LIGHTS];
+    for (int i = 0; i < HOME_LIGHTS; i++) {
+        bool shown = i < g_ui.n_lights;
+        ui_show(s_li_chip[i], shown);
+        if (!shown) continue;
+        const ui_light_t *l = &g_ui.lights[i];
+        bool lit = !l->scene && l->on == 1;
+        uint32_t bg, fg;
+        if (TK.fill_tiles) {
+            bg = lit ? 0xFFFFFF : p.btn;
+            fg = lit ? 0x17162A : p.fg2;
+        } else if (TK.dark) {
+            bg = lit ? ui_mix(ident, TK.surface, 22) : TK.surface2;
+            fg = lit ? ident : l->on < 0 && !l->scene ? TK.text3 : TK.text2;
+        } else {
+            bg = lit ? ui_mix(ident, 0xFFFFFF, 18) : TK.surface2;
+            fg = lit ? ui_mix(ident, 0x000000, 80) : l->on < 0 && !l->scene ? TK.text3 : TK.text2;
+        }
+        ui_press_style(s_li_chip[i], bg, TK.fill_tiles ? ui_mix(0x000000, bg, 12) : TK.press);
+        ui_text_color(s_li_name[i], fg);
+        set_text(s_li_name[i], l->name);
+        // Tapped but not confirmed yet: the chip breathes.
+        ui_pulse(s_li_chip[i], (g_ui.lights_pending >> i) & 1, 500);
+    }
+}
+
+// ---- shopping -------------------------------------------------------------------------------
+static void shopping_build(lv_obj_t *t, ui_pal_t p)
+{
+    s_sh_caption = text(t, FT.caption, p.hi, "", 0, 0);
+    for (int i = 0; i < HOME_SHOP; i++) {
+        lv_obj_t *row = ui_box(t);
+        lv_obj_set_height(row, 26);
+        lv_obj_t *c = ui_dot(row, 14, p.bg);
+        lv_obj_set_style_border_width(c, 2, 0);
+        lv_obj_set_style_border_color(c, UI_HEX(TK.fill_tiles ? p.fg2 : p.hi), 0);
+        lv_obj_align(c, LV_ALIGN_LEFT_MID, 0, 0);
+        lv_obj_t *l = ui_label(row, FT.label, p.fg, "");
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 24, 0);
+        s_sh_row[i] = row;
+    }
+    s_sh_more = ui_label(t, FT.caption, p.fg2, "");
+    s_sh_empty = ui_label(t, FT.label, p.fg2, "");
+    lv_obj_set_pos(s_sh_empty, 0, 30);
+}
+
+static int s_sh_cols, s_sh_per_col;
+
+// Three rows a column; a wide tile gets two columns.
+static void shopping_place(void)
+{
+    int w = content_w(T_SHOPPING);
+    s_sh_cols = w >= 330 ? 2 : 1;
+    s_sh_per_col = (content_h(T_SHOPPING) - 30) / 30;
+    if (s_sh_per_col * s_sh_cols > HOME_SHOP) s_sh_per_col = HOME_SHOP / s_sh_cols;
+    int cw = (w - (s_sh_cols - 1) * 16) / s_sh_cols;
+    for (int i = 0; i < HOME_SHOP; i++) {
+        lv_obj_set_width(s_sh_row[i], cw);
+        lv_obj_set_pos(s_sh_row[i], (i / s_sh_per_col) * (cw + 16), 30 + (i % s_sh_per_col) * 30);
+        ui_one_line(lv_obj_get_child(s_sh_row[i], 1), cw - 24);
+    }
+    lv_obj_set_width(s_sh_empty, w);
+}
+
+static void shopping_refresh(void)
+{
+    int total = shopping_count(), left = 0;
+    for (int i = 0; i < total; i++) left += !shopping_item(i)->done;
+    char buf[48];
+    if (left) snprintf(buf, sizeof(buf), "%s · %d %s", TR("Shopping", "Courses"), left, TR("left", "à acheter"));
+    else snprintf(buf, sizeof(buf), "%s", TR("Shopping", "Courses"));
+    set_text(s_sh_caption, buf);
+    int rows = s_sh_cols * s_sh_per_col;
+    int shown = 0;
+    for (int i = 0; i < total && shown < rows; i++) {
+        const shop_item_t *it = shopping_item(i);
+        if (it->done) continue;
+        set_text(lv_obj_get_child(s_sh_row[shown], 1), it->text);
+        shown++;
+    }
+    // With more to buy than fits, the last row says how many more.
+    bool more = left > shown;
+    if (more && shown == rows) shown--;
+    for (int i = 0; i < HOME_SHOP; i++) ui_show(s_sh_row[i], i < shown);
+    ui_show(s_sh_more, more);
+    if (more) {
+        snprintf(buf, sizeof(buf), TR("+ %d more", "+ %d autres"), left - shown);
+        set_text(s_sh_more, buf);
+        lv_obj_align_to(s_sh_more, s_sh_row[shown], LV_ALIGN_TOP_LEFT, 24, 3);
+    }
+    ui_show(s_sh_empty, left == 0);
+    set_text(s_sh_empty, total ? TR("All done. Add more from your phone.", "Tout est acheté. Ajoutez-en depuis votre téléphone.")
+                               : TR("Your list is empty. Add items from your phone.", "La liste est vide. Ajoutez des articles depuis votre téléphone."));
+}
+
+// ---- status under the board -----------------------------------------------------------------
+static int s_status_tab = -1;
+
+static void status_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_status_tab >= 0) ui_nav_show(s_status_tab, true);
+}
+
+// One line left of the dock: the connection, or the one thing that needs
+// attention (a website down, CI failing, a metro disruption), which opens its
+// page when tapped.
+static void status_build(lv_obj_t *page)
+{
+    int cy = UI_HOME_DOCK_Y + UI_HOME_DOCK_H / 2;
+    s_status = ui_box(page);
+    lv_obj_set_pos(s_status, UI_MARGIN - 6, cy - UI_TAP / 2);
+    lv_obj_set_size(s_status, 216, UI_TAP);
+    lv_obj_set_style_radius(s_status, UI_R_FULL, 0);
+    lv_obj_add_event_cb(s_status, status_cb, LV_EVENT_CLICKED, NULL);
+    s_status_dot = ui_dot(s_status, 10, TK.ok);
+    lv_obj_align(s_status_dot, LV_ALIGN_LEFT_MID, 12, 0);
+    s_status_text = ui_label(s_status, FT.label, TK.text2, "");
+    ui_one_line(s_status_text, 216 - 30 - 8);
+    lv_obj_align(s_status_text, LV_ALIGN_LEFT_MID, 30, 0);
+}
+
+static void status_refresh(void)
+{
+    bool on = g_ui.online;
+    const char *msg = ui_attention_text(&s_status_tab);
+    bool alert = msg != NULL;
+    if (!alert) s_status_tab = -1;
+    ui_bg(s_status_dot, alert ? TK.hot : on ? TK.ok : TK.warn);
+    set_text(s_status_text, alert ? msg : on ? TR("Connected", "Connecté") : TR("Waiting for PC", "En attente du PC"));
+    ui_text_color(s_status_text, alert ? TK.hot : TK.text2);
+    ui_pulse(s_status_dot, (alert || !on) && s_shown, UI_DUR_PULSE);
+    if (alert) {
+        lv_obj_add_flag(s_status, LV_OBJ_FLAG_CLICKABLE);
+        ui_press_style(s_status, TK.bg, TK.surface);
+    } else {
+        lv_obj_remove_flag(s_status, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_opa(s_status, LV_OPA_TRANSP, 0);
+    }
+}
+
+// ---- layout ---------------------------------------------------------------------------------
+static bool transit_has(void)
+{
+    return ui_tab_available(UI_TAB_TRANSIT) && transit_next() != NULL;
+}
+
+static void place_row(const int *tiles, int n, int y, int h)
+{
+    int total = 0, gaps = (n - 1) * UI_GAP, x = UI_MARGIN;
+    for (int i = 0; i < n; i++) total += TILE_WEIGHT[tiles[i]];
+    int room = UI_SCREEN_W - 2 * UI_MARGIN - gaps;
+    for (int i = 0; i < n; i++) {
+        int t = tiles[i];
+        int w = i == n - 1 ? UI_SCREEN_W - UI_MARGIN - x : room * TILE_WEIGHT[t] / total;
+        s_tile[t].w = w;
+        s_tile[t].h = h;
+        lv_obj_set_pos(s_tile[t].obj, x, y);
+        lv_obj_set_size(s_tile[t].obj, w, h);
+        x += w + UI_GAP;
+    }
+}
+
+static void layout(void)
+{
+    bool want[T_COUNT] = {0};
+    const bool online = g_ui.online;
+    want[T_CLOCK] = true;
+    want[T_WEATHER] = g_ui.weather.valid && g_ui.set.on[SET_HOME_WEATHER];
+    want[T_MUSIC] = online && (g_ui.caps & CAP_MEDIA) && g_ui.set.on[SET_HOME_MEDIA];
+    want[T_CONNECT] = !online;
+    want[T_SYSTEM] = online && g_ui.set.on[SET_HOME_LOAD] &&
+                     (g_ui.caps & (CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU));
+    want[T_AGENDA] = ui_tab_available(UI_TAB_AGENDA) && (g_ui.n_countdowns > 0 || g_ui.n_sites > 0);
+    want[T_TRANSIT] = transit_has();
+    want[T_LIGHTS] = ui_tab_available(UI_TAB_LIGHTS) && g_ui.n_lights > 0;
+    want[T_SHOPPING] = ui_tab_available(UI_TAB_SHOPPING);
+
+    // Row 2: up to four, by priority, then shown in a fixed order so tiles don't jump around.
+    bool in2[T_COUNT] = {0};
+    int count = 0;
+    for (size_t i = 0; i < sizeof(ROW2_PRIORITY) / sizeof(ROW2_PRIORITY[0]); i++) {
+        int t = ROW2_PRIORITY[i];
+        if (want[t] && count < 4) {
+            in2[t] = true;
+            count++;
+        }
+    }
+    int row1[3], n1 = 0, row2[4], n2 = 0;
+    for (int t = T_CLOCK; t <= T_MUSIC; t++) {
+        if (want[t]) row1[n1++] = t;
+    }
+    for (int t = T_CONNECT; t < T_COUNT; t++) {
+        if (in2[t]) row2[n2++] = t;
+    }
+    int h1 = n2 ? UI_HOME_ROW1_H : UI_HOME_DOCK_Y - UI_HOME_ROW1_Y - UI_GAP;
+    place_row(row1, n1, UI_HOME_ROW1_Y, h1);
+    if (n2) place_row(row2, n2, UI_HOME_ROW2_Y, UI_HOME_ROW2_H);
+    for (int t = 0; t < T_COUNT; t++) {
+        s_tile[t].on = t <= T_MUSIC ? want[t] : in2[t];
+        ui_show(s_tile[t].obj, s_tile[t].on);
+    }
+    weather_place();
+    music_place();
+    connect_place();
+    system_place();
+    transit_place();
+    lights_place();
+    shopping_place();
+}
+
+static void refresh_all(void)
+{
+    layout();
+    clock_refresh();
+    weather_refresh();
+    music_paint();
+    music_refresh();
+    connect_refresh();
+    system_refresh();
+    agenda_refresh();
+    transit_refresh();
+    lights_refresh();
+    shopping_refresh();
+    status_refresh();
+}
+
+// ---- page -----------------------------------------------------------------------------------
+static void home_build(lv_obj_t *page)
+{
+    static void (*const build[T_COUNT])(lv_obj_t *, ui_pal_t) = {
+        clock_build,  weather_build, music_build,  connect_build, system_build,
+        agenda_build, transit_build, lights_build, shopping_build,
+    };
+    s_wx_drawn = -1;
+    s_shown = false;
+    for (int t = 0; t < T_COUNT; t++) {
+        s_tile[t].pal = ui_pal(TILE_ID[t]);
+        s_tile[t].obj = ui_tile(page, TILE_ID[t], TILE_TAB[t]);
+        lv_obj_set_style_pad_all(s_tile[t].obj, tile_pad(t), 0);
+        s_tile[t].w = TILE_WEIGHT[t];
+        s_tile[t].h = UI_HOME_ROW2_H;
+        build[t](s_tile[t].obj, s_tile[t].pal);
+    }
+    status_build(page);
+    refresh_all();
+}
+
+static void home_event(int ev)
+{
+    switch (ev) {
+    case UI_EV_STATS: system_refresh(); break;
+    case UI_EV_MEDIA:
+    case UI_EV_ART: music_refresh(); break;
+    case UI_EV_ACCENT: music_paint(); break;
+    case UI_EV_TICK:
+        clock_refresh();
+        if (g_ui.media.playing) music_refresh();
+        break;
+    case UI_EV_SHOW:
+    case UI_EV_HIDE:
+        s_shown = ev == UI_EV_SHOW;
+        music_refresh();
+        connect_refresh();
+        status_refresh();
+        break;
+    case UI_EV_SHOPPING:
+        shopping_refresh();
+        break;
+    case UI_EV_GITHUB: status_refresh(); break;
+    case UI_EV_DESTROY: s_shown = false; break;
+    case UI_EV_AGENDA:
+        refresh_all();
+        break;
+    case UI_EV_WEATHER:
+    case UI_EV_TRANSIT:
+    case UI_EV_LIGHTS:
+    case UI_EV_LAYOUT:
+    case UI_EV_ONLINE: refresh_all(); break;
+    default: break;
+    }
+}
+
+const ui_page_t ui_page_home = {
+    .name_en = "Home", .name_fr = "Accueil", .glyph = UI_GLYPH_HOME, .identity = UI_ID_HOME,
+    .build = home_build, .event = home_event,
+};
