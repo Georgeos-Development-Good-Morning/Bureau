@@ -42,6 +42,14 @@ jobs:
           name: firmware
           path: firmware/build/bureau.bin
 
+  firmware-host-tests:
+    # Protocol parsers and shopping commands, compiled for the host with
+    # ASan/UBSan and fuzzed. No board or ESP-IDF needed.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v4
+      - run: firmware/tests/build.sh
+
   ui-preview:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:

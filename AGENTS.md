@@ -1,0 +1,91 @@
+# AGENTS.md — working on Bureau
+
+Short rules for anyone (human or agent) changing this repository. The
+repository is the source of truth; `PROTOCOL.md` is the wire contract;
+`docs/ENGINEERING_STATUS.md` tracks what is done, known bugs and baselines.
+
+## Architecture
+
+```
+PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 5.5, LVGL 9.2)
+  companion/src/bureau/                                                firmware/main/
+    app.py        session loop, pollers, reconnect                      hub_server.c  ws server, auth, parsers (pure hub_parse_*)
+    providers/    OS-specific stats/media (windows, macos, linux)       ui*.c         LVGL UI (design system + pages)
+      common/     integrations (github, stm, calendar, uptime, lights)  net.c         Wi-Fi + mDNS (_bureau._tcp)
+    art.py        album art → RGB565 + accent colour                    ota.c         HTTP OTA with rollback
+    tools/mock_board.py  protocol-level fake board                      shopping*.c   list stored in NVS + phone web page
+                                                                        weather.c     board-side Open-Meteo fetch
+```
+
+- The board owns: shopping list, weather, settings, clock. These work with the PC off.
+- The companion owns everything that needs the PC or heavy parsing (STM feed, GitHub, calendars).
+- Capabilities in `hello` decide which widgets/pages exist. Missing capability → hidden, never zero.
+
+## Build and test
+
+```bash
+# Companion
+cd companion && uv sync && uv run pytest -q && uv run bureau doctor
+
+# Firmware host tests (parsers, fuzzing, ASan/UBSan)
+firmware/tests/build.sh
+
+# UI simulator (same ui*.c as the firmware) → PPM screenshots
+firmware/sim/build.sh
+firmware/sim/build/sim out.ppm [en|fr] [state] [tab]   # see sim.c header for states/env vars
+
+# Firmware (needs ESP-IDF v5.5)
+cd firmware && idf.py set-target esp32s3 && idf.py build && idf.py size
+```
+
+On a network that blocks `dl.espressif.com` / the component registry, install
+the IDF Python env with `idf_tools.py install-python-env --no-constraints`,
+export with `IDF_PYTHON_CHECK_CONSTRAINTS=no`, and point `lvgl/lvgl` and
+`espressif/mdns` at local clones with `override_path` in a scratch copy of
+`main/idf_component.yml` (do not commit that).
+
+Never flash hardware, touch eFuses, publish releases or push to other branches
+without explicit approval.
+
+## Hardware constraints (Waveshare ESP32-S3-Touch-LCD-4.3B)
+
+- 800×480 RGB565 panel, single frame buffer, ~39 Hz; GT911 touch.
+- 16 MB flash (two 7 MB OTA slots), 8 MB PSRAM.
+- **IRAM is 100% used** — do not add `IRAM_ATTR` code.
+- Internal DIRAM ~200 KB free at boot (static); LVGL heap lives in PSRAM (`lv_mem_psram.c`).
+- Software rendering only: no blur, no per-frame full-screen redraws, avoid transform-scale
+  animations, keep gradients small and static, prefer reusing objects to rebuilding.
+- NVS is 24 KB: coalesce writes, never write on every UI event.
+
+## Protocol conventions
+
+- Envelope `{"v":1,"type":...,"data":{...}}`; unknown types and fields are ignored.
+- New fields must be optional and backward compatible; bump `v` only for breaking changes.
+- Every incoming message is validated in a pure `hub_parse_*()` with host tests:
+  finite numbers clamped, strings via `hub_utf8_copy()`, JSON depth ≤ 16.
+- When changing the protocol: update PROTOCOL.md, firmware parser + tests, companion,
+  mock board, and compatibility tests together.
+- The board can only *name* configured things in `action`; the companion looks the id up
+  in its own config. Never execute anything supplied by the board.
+
+## UI guidelines
+
+- All colours, fonts, spacing, radii and durations come from the design system
+  (`ui_theme.*`) and shared components (`ui_comp.*`). Pages do not define their own styles.
+- Themes change tokens only, never duplicate screens.
+- Body text ≥ 18 px, captions ≥ 15 px, touch targets ≥ 48 px.
+- Unknown → "—" with the stale/unavailable style. Never show unavailable data as 0.
+  Requested-but-unconfirmed device states must look pending, not done.
+- Every string exists in EN and FR; check French renders for overflow.
+- Respect the Animations setting. A wake-up touch must not activate a control.
+- UI changes are not done until rendered in the simulator and inspected (EN + FR,
+  minimal caps, offline, empty and extreme data).
+
+## Security requirements
+
+- No secrets in logs, commits or screenshots (token, Wi-Fi password, API keys, calendar URLs).
+- Default/empty token disables sign-in and OTA.
+- Origin must match Host for browser-reachable endpoints (shopping API, WebSocket).
+- No TLS verification bypasses. No `shell=True` with any externally influenced string.
+- Known open trade-offs (plaintext ws/OTA, unsigned images) are listed in
+  `docs/ENGINEERING_STATUS.md`.
