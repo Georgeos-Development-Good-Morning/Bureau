@@ -8,8 +8,26 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 **Security and reliability (firmware)**
 - JSON nesting depth bounded before parsing (an unauthenticated client could overflow
   the server task's stack and reboot the board).
-- Default/empty token disables sign-in and OTA. Constant-time token compare, 1 s lockout
-  after a wrong token.
+- Default/empty token disables sign-in and OTA (now enforced: before, `change-me` still
+  signed in). Constant-time token compare, 1 s lockout after a wrong token or pairing code.
+- Pairing (`pair.c`, `bureau pair`): the board shows a 6-digit code (Settings > Computer,
+  or by itself when nothing can sign in); a right code gets a fresh 32-byte token from the
+  hardware RNG, stored in NVS (≤ 4 computers, Unpair in Settings) and in the OS keychain.
+  Code only while on screen, 2 min, single use, 5 wrong codes → burned + 60 s lock.
+  The menuconfig token keeps working. Protocol: `pair` / `paired`, errors `bad_code`,
+  `pair_closed`, `pair_locked`.
+- DNS rebinding: every shopping request, and every browser WebSocket handshake, must carry
+  a Host of `<hostname>.local`, `<hostname>` or the board's IP (421 otherwise);
+  `/update` refuses any request with an `Origin` header.
+- Signed OTA updates as an **opt-in** profile (`firmware/sdkconfig.signed`: RSA-3072,
+  no Secure Boot, no eFuses; build unsigned, sign with `tools/signing.sh` or the
+  `firmware-signed` CI job when a `BUREAU_SIGNING_KEY` secret exists). Shipped defaults stay
+  unsigned. See docs/SECURITY.md.
+- On-screen Wi-Fi: up to 5 saved networks (`wifi_store.c`, NVS, never logged), tried in
+  range by last success then RSSI, menuconfig network last; set-up screen (scan, keyboard,
+  connecting/failure states) from Settings > Wi-Fi and by itself after 30 s without a network.
+- Companion `bureau autostart --enable/--disable/--status` (LaunchAgent / HKCU Run with
+  pythonw / systemd user unit; no admin). A tray icon is future work.
 - OTA: Bureau project-name check, streamed erase, stall abort, image confirmed only after
   Wi-Fi + server up for 30 s (rollback enabled).
 - Origin must match Host for shopping POSTs and the WebSocket handshake; shopping API
@@ -71,9 +89,14 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 
 ## Known issues and technical debt
 
-- No transport encryption: the token travels in clear in `hello` and the OTA header. Proposed:
-  `CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT` (no eFuses) with the signing key in CI.
-- DNS rebinding can still reach the shopping list (Host header not checked).
+- No transport encryption: the token travels in clear in `hello`, `paired` and the OTA header.
+  The opt-in signed-update profile stops a sniffed token from installing foreign firmware;
+  it is off by default and untested on hardware (docs/SECURITY.md lists the bench test).
+- Physical access: NVS (Wi-Fi passwords, tokens) is not encrypted; no Secure Boot.
+- Hidden-SSID networks can't be added on screen (only via the menuconfig network).
+  The keyboard is QWERTY with digits on the first layer (no AZERTY layout).
+- Wi-Fi auto-connect, pairing over a real socket and the set-up screens on the panel are
+  verified in host tests / simulator only.
 - Calendar URLs stored in plain text in `config.toml` (mode 600, warning if readable).
 - Protocol has no seek/volume, no action results, and uptime can't distinguish "check failed"
   from "down"; the UI does not pretend otherwise.

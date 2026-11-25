@@ -2,10 +2,13 @@
 // computer.
 //
 // A key has a lip along its bottom edge; pressing it sinks the key onto its lip.
-// After a tap the key says "Sending…" for a moment and then "Sent" — the
-// protocol has no reply for shortcuts, so the board never claims they ran. With
-// the computer away the tap sends nothing and the key says so.
+// After a tap the key says "Sending…" for a moment and then "Sent". A companion that
+// sends `action_result` answers within RESULT_WAIT_MS: the key then says "Started"
+// (the app or command was launched; the board never claims it finished) or
+// "Failed · reason". Older companions never answer, so the key just says "Sent".
+// With the computer away the tap sends nothing and the key says so.
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "hub_server.h"
@@ -15,8 +18,11 @@
 #define SENDING_MS 350  // "Sending…" (the message is gone by then: this is only for the eye)
 #define SENT_MS   1600  // "Sent"
 #define FAILED_MS 2400  // "Not sent"
+#define STARTED_MS 1800  // "Started"
+#define ERROR_MS  4500   // "Failed · reason": long enough to read
+#define RESULT_WAIT_MS 5000  // an answer later than this is ignored (the key already said "Sent")
 
-enum { FB_NONE, FB_SENDING, FB_SENT, FB_OFFLINE };
+enum { FB_NONE, FB_SENDING, FB_SENT, FB_OFFLINE, FB_STARTED, FB_FAILED };
 
 typedef struct {
     lv_obj_t *key, *badge, *glyph, *label, *chip, *chip_dot, *chip_text;
@@ -24,6 +30,9 @@ typedef struct {
     uint32_t color;
     int fb;        // FB_*
     uint32_t fb_at;
+    bool waiting;      // sent, and an action_result may still come
+    uint32_t sent_at;
+    char reason[UI_ACT_ERROR_LEN];  // why it failed, from the companion
 } key_t;
 
 static key_t s_key[UI_MAX_SHORTCUTS];
@@ -60,18 +69,30 @@ static void key_feedback(key_t *k)
 {
     int fb = k->fb;
     ui_show(k->chip, fb != FB_NONE);
-    // The chip in the key's corner: a breathing dot while sending, a check once sent.
-    uint32_t c = fb == FB_OFFLINE ? TK.hot : fb == FB_SENT ? TK.ok : TK.accent;
+    // The chip in the key's corner: a breathing dot while sending, then what became of it.
+    // "Sent" only says the message left; "Started" is the companion's word that it launched.
+    bool bad = fb == FB_OFFLINE || fb == FB_FAILED;
+    uint32_t c = bad ? TK.hot : fb == FB_SENT ? TK.ok : fb == FB_STARTED ? TK.ok : TK.accent;
     ui_bg(k->chip_dot, c);
     ui_pulse(k->chip_dot, fb == FB_SENDING, 300);
-    lv_label_set_text(k->chip_text, fb == FB_SENDING ? TR("Sending…", "Envoi…")
-                                    : fb == FB_SENT  ? TR("Sent", "Envoyé")
-                                                     : TR("Not sent", "Non envoyé"));
+    char text[96];
+    const char *why = ui_reason_text(k->reason);
+    if (fb == FB_FAILED && why[0]) snprintf(text, sizeof(text), "%s · %s", TR("Failed", "Échec"), why);
+    else snprintf(text, sizeof(text), "%s", fb == FB_SENDING   ? TR("Sending…", "Envoi…")
+                                            : fb == FB_SENT    ? TR("Sent", "Envoyé")
+                                            : fb == FB_STARTED ? TR("Started", "Lancé")
+                                            : fb == FB_FAILED  ? TR("Failed", "Échec")
+                                                               : TR("Not sent", "Non envoyé"));
+    lv_label_set_text(k->chip_text, text);
+    // As wide as the text, but never wider than the key (a long reason ends in "...").
+    int tw = (int)lv_text_get_width(text, strlen(text), FT.caption, 0) + 1;
+    int max_w = (int)lv_obj_get_style_width(k->key, 0) - 24 - 2 * 10 - 8 - 6;
+    lv_obj_set_width(k->chip_text, tw < max_w ? tw : max_w > 40 ? max_w : 40);
     ui_text_color(k->chip_text, fb == FB_SENDING ? TK.text : c);
-    // Sent: the key's lip turns green for a moment; not sent: red.
-    lv_obj_set_style_border_color(k->key, UI_HEX(fb == FB_SENT       ? TK.ok
-                                                 : fb == FB_OFFLINE ? TK.hot
-                                                                    : ui_mix(k->color, TK.surface, TK.dark ? 30 : 45)),
+    // Sent / started: the key's lip turns green for a moment; not sent or failed: red.
+    lv_obj_set_style_border_color(k->key, UI_HEX(fb == FB_SENT || fb == FB_STARTED ? TK.ok
+                                                 : bad                             ? TK.hot
+                                                 : ui_mix(k->color, TK.surface, TK.dark ? 30 : 45)),
                                   0);
 }
 
@@ -86,8 +107,11 @@ static void timer_cb(lv_timer_t *t)
         if (k->fb == FB_SENDING && age >= SENDING_MS) k->fb = FB_SENT, k->fb_at = now;
         else if (k->fb == FB_SENT && age >= SENT_MS) k->fb = FB_NONE;
         else if (k->fb == FB_OFFLINE && age >= FAILED_MS) k->fb = FB_NONE;
+        else if (k->fb == FB_STARTED && age >= STARTED_MS) k->fb = FB_NONE;
+        else if (k->fb == FB_FAILED && age >= ERROR_MS) k->fb = FB_NONE;
+        if (k->waiting && now - k->sent_at >= RESULT_WAIT_MS) k->waiting = false;
         if (k->fb != was) key_feedback(k);
-        busy |= k->fb != FB_NONE;
+        busy |= k->fb != FB_NONE || k->waiting;
     }
     if (!busy) lv_timer_pause(t);
 }
@@ -99,15 +123,36 @@ static void key_cb(lv_event_t *e)
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (i >= g_ui.n_shortcuts) return;
     key_t *k = &s_key[i];
+    k->reason[0] = 0;
     if (g_ui.online) {
         hub_server_send_action("shortcut", g_ui.shortcuts[i].id);
         k->fb = FB_SENDING;
+        k->waiting = true;
+        k->sent_at = lv_tick_get();
     } else {
         k->fb = FB_OFFLINE;
+        k->waiting = false;
     }
     k->fb_at = lv_tick_get();
     key_feedback(k);
     if (s_timer) lv_timer_resume(s_timer);
+}
+
+// The companion's answer for a shortcut: shown on the key that sent it, if it came in time.
+static void on_result(void)
+{
+    const ui_action_result_t *r = &g_ui.result;
+    if (r->kind != UI_ACT_SHORTCUT) return;
+    for (int i = 0; i < s_built && i < g_ui.n_shortcuts; i++) {
+        key_t *k = &s_key[i];
+        if (!k->waiting || strcmp(g_ui.shortcuts[i].id, r->id) != 0) continue;
+        k->waiting = false;
+        k->fb = r->ok ? FB_STARTED : FB_FAILED;
+        snprintf(k->reason, sizeof(k->reason), "%s", r->ok ? "" : r->error);
+        k->fb_at = lv_tick_get();
+        key_feedback(k);
+        if (s_timer) lv_timer_resume(s_timer);
+    }
 }
 
 // ---- keys -----------------------------------------------------------------------------------
@@ -140,6 +185,7 @@ static key_t *key_get(int i)
     lv_obj_align(k->chip, LV_ALIGN_TOP_RIGHT, -12, 12);
     k->chip_dot = ui_dot(k->chip, 8, TK.accent);
     k->chip_text = ui_label(k->chip, FT.caption, TK.text, "");
+    lv_label_set_long_mode(k->chip_text, LV_LABEL_LONG_DOT);  // a long failure reason ends in "..."
     ui_show(k->chip, false);
     return k;
 }
@@ -254,6 +300,7 @@ static void event(int ev)
 {
     switch (ev) {
     case UI_EV_SHORTCUTS: refresh(); break;
+    case UI_EV_RESULT: on_result(); break;
     case UI_EV_ONLINE: status_refresh(); break;
     case UI_EV_DESTROY:
         if (s_timer) lv_timer_delete(s_timer);

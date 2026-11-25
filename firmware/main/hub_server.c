@@ -160,6 +160,40 @@ bool hub_same_origin(const char *origin, const char *host)
     return true;
 }
 
+static bool same_name(const char *a, size_t an, const char *b)
+{
+    size_t bn = b ? strlen(b) : 0;
+    if (an != bn || an == 0) return false;
+    for (size_t i = 0; i < an; i++) {
+        if (tolower((unsigned char)a[i]) != tolower((unsigned char)b[i])) return false;
+    }
+    return true;
+}
+
+bool hub_host_allowed(const char *host, const char *hostname, const char *ip)
+{
+    if (!host || !host[0]) return true;  // no Host header: not a browser
+    size_t n = strnlen(host, 256);
+    if (n >= 256 || host[0] == '[') return false;  // too long, or an IPv6 literal (the board has none)
+    // Drop ":port" (any port: the board may sit behind a port forward).
+    const char *colon = memchr(host, ':', n);
+    if (colon) {
+        size_t digits = n - (size_t)(colon - host) - 1;
+        if (digits == 0 || digits > 5) return false;
+        for (size_t i = 1; i <= digits; i++) {
+            if (!isdigit((unsigned char)colon[i])) return false;
+        }
+        n = (size_t)(colon - host);
+    }
+    if (n > 0 && host[n - 1] == '.') n--;  // "bureau.local." is the same name
+    if (n == 0) return false;
+    if (ip && ip[0] && strcmp(ip, "0.0.0.0") != 0 && same_name(host, n, ip)) return true;
+    if (!hostname || !hostname[0]) return false;
+    if (same_name(host, n, hostname)) return true;
+    size_t hn = strlen(hostname);
+    return n == hn + 6 && same_name(host, hn, hostname) && same_name(host + hn, 6, ".local");
+}
+
 // A finite number, clamped to [lo, hi]; `fallback` if missing or not a number.
 static double clamp_num(const cJSON *v, double fallback, double lo, double hi)
 {
@@ -250,6 +284,10 @@ void hub_parse_media(const cJSON *data, ui_media_t *m, char *title, char *artist
         .duration_s = int_or(data, "duration_s", 0, 0, BIG),
     };
     m->has_accent = hub_parse_accent(cJSON_GetObjectItemCaseSensitive(data, "accent"), &m->accent);
+    m->can_seek = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(data, "can_seek"));
+    m->can_volume = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(data, "can_volume"));
+    const cJSON *vol = cJSON_GetObjectItemCaseSensitive(data, "volume");
+    m->volume = cJSON_IsNumber(vol) && isfinite(vol->valuedouble) ? (int)(clamp_num(vol, 0, 0, 100) + 0.5) : -1;
 }
 
 void hub_parse_transit(const cJSON *data, ui_transit_t *t)
@@ -380,7 +418,14 @@ int hub_parse_sites(const cJSON *data, ui_site_t *sites)
         const char *name = str_of(item, "name");
         if (!name) continue;
         hub_utf8_copy(sites[n].name, sizeof(sites[n].name), name);
-        sites[n].up = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "up"));
+        const char *state = str_of(item, "state");
+        bool up = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "up"));
+        sites[n].state = !state                       ? (up ? UI_SITE_UP : UI_SITE_DOWN)
+                         : strcmp(state, "up") == 0   ? UI_SITE_UP
+                         : strcmp(state, "down") == 0 ? UI_SITE_DOWN
+                         : strcmp(state, "error") == 0 ? UI_SITE_ERROR
+                                                       : (up ? UI_SITE_UP : UI_SITE_DOWN);  // a newer state
+        sites[n].up = sites[n].state == UI_SITE_UP;
         sites[n].ms = int_or(item, "ms", 0, 0, BIG);
         n++;
     }
@@ -443,6 +488,55 @@ void hub_parse_claude(const cJSON *data, ui_claude_t *c)
     }
 }
 
+bool hub_parse_action_result(const cJSON *data, ui_action_result_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    const char *kind = str_of(data, "kind"), *id = str_of(data, "id"), *error = str_of(data, "error");
+    const cJSON *ok = cJSON_GetObjectItemCaseSensitive(data, "ok");
+    if (!kind || !id || !id[0] || !cJSON_IsBool(ok)) return false;
+    if (strcmp(kind, "shortcut") == 0) r->kind = UI_ACT_SHORTCUT;
+    else if (strcmp(kind, "light") == 0) r->kind = UI_ACT_LIGHT;
+    else if (strcmp(kind, "media") == 0) r->kind = UI_ACT_MEDIA;
+    else return false;  // a kind from a newer companion
+    // An id longer than the buffer could only match by accident once cut: drop it.
+    if (strlen(id) >= sizeof(r->id)) {
+        memset(r, 0, sizeof(*r));
+        return false;
+    }
+    hub_utf8_copy(r->id, sizeof(r->id), id);
+    r->ok = cJSON_IsTrue(ok);
+    if (!r->ok && error) hub_utf8_copy(r->error, sizeof(r->error), error);
+    return true;
+}
+
+const char *hub_reset_reason_name(int reason)
+{
+    // esp_reset_reason_t, in its order (checked against esp_system.h on the board).
+    static const char *const NAMES[] = {"unknown", "poweron", "external", "software", "panic", "int_wdt",
+                                        "task_wdt", "wdt", "deepsleep", "brownout", "sdio", "usb",
+                                        "jtag", "efuse", "power_glitch", "cpu_lockup"};
+    if (reason < 0 || reason >= (int)(sizeof(NAMES) / sizeof(NAMES[0]))) return "unknown";
+    return NAMES[reason];
+}
+
+void hub_diag_fill(cJSON *data, const hub_diag_t *d)
+{
+    char fw[32];
+    hub_utf8_copy(fw, sizeof(fw), d->firmware ? d->firmware : "");
+    cJSON_AddStringToObject(data, "firmware", fw);
+    cJSON_AddNumberToObject(data, "uptime_s", d->uptime_s);
+    cJSON *heap = cJSON_AddObjectToObject(data, "heap");
+    cJSON_AddNumberToObject(heap, "internal_free", d->internal_free);
+    cJSON_AddNumberToObject(heap, "internal_min_free", d->internal_min_free);
+    cJSON_AddNumberToObject(heap, "internal_largest", d->internal_largest);
+    cJSON_AddNumberToObject(heap, "psram_free", d->psram_free);
+    cJSON_AddNumberToObject(heap, "psram_min_free", d->psram_min_free);
+    if (d->stack_free >= 0) cJSON_AddNumberToObject(data, "httpd_stack_free", d->stack_free);
+    if (d->lv_objects >= 0) cJSON_AddNumberToObject(data, "lv_objects", d->lv_objects);
+    if (d->rssi != 0) cJSON_AddNumberToObject(data, "rssi", d->rssi);
+    cJSON_AddStringToObject(data, "reset_reason", hub_reset_reason_name(d->reset_reason));
+}
+
 #ifndef HUB_HOST_TEST
 // ---- everything below runs on the board only -----------------------------------------
 
@@ -453,9 +547,15 @@ void hub_parse_claude(const cJSON *data, ui_claude_t *c)
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
+#include "esp_system.h"
 #include "esp_timer.h"
+#include "esp_wifi.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 #include "sdkconfig.h"
+#include "net.h"
 #include "ota.h"
+#include "pair.h"
 #include "shopping_web.h"
 
 static const char *TAG = "hub";
@@ -557,14 +657,34 @@ void hub_server_send_action(const char *kind, const char *id)
 
 typedef enum { TOKEN_OK, TOKEN_BAD, TOKEN_PAUSED } token_result_t;
 
-// Runs in the httpd task only (WebSocket hello and POST /update), so the
-// rate-limit state needs no lock.
-static token_result_t check_token(const char *got)
+static bool kconfig_token_is_default(void)
 {
-    if (s_had_bad && (uint32_t)(now_ms() - s_last_bad_ms) < BAD_TOKEN_PAUSE_MS) return TOKEN_PAUSED;
-    if (hub_token_equal(got, CONFIG_BUREAU_TOKEN)) return TOKEN_OK;
+    return CONFIG_BUREAU_TOKEN[0] == 0 || strcmp(CONFIG_BUREAU_TOKEN, "change-me") == 0;
+}
+
+// Runs in the httpd task only (WebSocket hello / pair and POST /update), so the
+// rate-limit state needs no lock.
+static bool paused(void)
+{
+    return s_had_bad && (uint32_t)(now_ms() - s_last_bad_ms) < BAD_TOKEN_PAUSE_MS;
+}
+
+static void note_bad(void)
+{
     s_had_bad = true;
     s_last_bad_ms = now_ms();
+}
+
+// Two kinds of token sign in: the one set in menuconfig (unless it is empty or
+// "change-me", which anyone could guess) and those handed out by pairing.
+// Both are always checked, each in constant time.
+static token_result_t check_token(const char *got)
+{
+    if (paused()) return TOKEN_PAUSED;
+    bool ok = hub_token_equal(got, CONFIG_BUREAU_TOKEN) & !kconfig_token_is_default();
+    ok |= pair_token_ok(got);
+    if (ok) return TOKEN_OK;
+    note_bad();
     return TOKEN_BAD;
 }
 
@@ -575,7 +695,39 @@ bool hub_server_token_ok(const char *token)
 
 bool hub_server_token_is_default(void)
 {
-    return CONFIG_BUREAU_TOKEN[0] == 0 || strcmp(CONFIG_BUREAU_TOKEN, "change-me") == 0;
+    return pair_no_credentials();
+}
+
+// `pair`: a computer sends the code shown on the screen and gets a token of its
+// own back in `paired`. See PROTOCOL.md and pair.h. The socket closes either
+// way; the companion then signs in with `hello` as usual.
+static void on_pair(int fd, int v, const cJSON *data)
+{
+    if (v != PROTOCOL_VERSION) {
+        send_error(fd, "bad_version");
+        return;
+    }
+    if (paused()) {
+        httpd_sess_trigger_close(s_server, fd);  // as for a wrong token: no answer
+        return;
+    }
+    char code[PAIR_CODE_LEN + 2], name[PAIR_NAME_LEN];
+    hub_utf8_copy(code, sizeof(code), str_of(data, "code"));
+    hub_utf8_copy(name, sizeof(name), str_of(cJSON_GetObjectItemCaseSensitive(data, "companion"), "name"));
+    static char token[PAIR_TOKEN_HEX + 1];  // httpd task only
+    pair_result_t r = pair_attempt(code, name, token);
+    if (r != PAIR_OK) {
+        if (r == PAIR_WRONG || r == PAIR_LOCKED) note_bad();
+        send_error(fd, r == PAIR_WRONG ? "bad_code" : r == PAIR_LOCKED ? "pair_locked" : "pair_closed");
+        return;
+    }
+    cJSON *pdata;
+    cJSON *msg = envelope("paired", &pdata);
+    cJSON_AddStringToObject(pdata, "token", token);
+    cJSON *board = cJSON_AddObjectToObject(pdata, "board");
+    cJSON_AddStringToObject(board, "name", CONFIG_BUREAU_HOSTNAME);
+    send_to(fd, msg, true);
+    memset(token, 0, sizeof(token));
 }
 
 static void on_hello(int fd, int v, const cJSON *data)
@@ -618,6 +770,7 @@ static void on_hello(int fd, int v, const cJSON *data)
     cJSON *screen = cJSON_AddObjectToObject(wdata, "screen");
     cJSON_AddNumberToObject(screen, "w", 800);
     cJSON_AddNumberToObject(screen, "h", 480);
+    cJSON_AddNumberToObject(wdata, "art_max", HUB_ART_MAX_SIDE);  // covers up to this side are drawn 1:1
     send_to(fd, msg, false);
 }
 
@@ -695,6 +848,15 @@ static void on_uptime(const cJSON *data)
     display_unlock();
 }
 
+static void on_action_result(const cJSON *data)
+{
+    ui_action_result_t r;
+    if (!hub_parse_action_result(data, &r)) return;
+    display_lock();
+    ui_action_result(&r);
+    display_unlock();
+}
+
 // Binary frames carry images. See "Binary frames" in PROTOCOL.md.
 static void on_binary(const uint8_t *buf, size_t len)
 {
@@ -738,6 +900,7 @@ static void on_text(int fd, const char *text, size_t len)
         // ignore
     } else if (fd != s_client) {
         if (strcmp(type->valuestring, "hello") == 0) on_hello(fd, v, data);
+        else if (strcmp(type->valuestring, "pair") == 0) on_pair(fd, v, data);
         else send_error(fd, "hello_required");
     } else {
         s_last_rx_ms = now_ms();
@@ -751,6 +914,7 @@ static void on_text(int fd, const char *text, size_t len)
         else if (strcmp(t, "countdowns") == 0) on_countdowns(data);
         else if (strcmp(t, "uptime") == 0) on_uptime(data);
         else if (strcmp(t, "claude") == 0) on_claude(data);
+        else if (strcmp(t, "action_result") == 0) on_action_result(data);
         else if (strcmp(t, "hello") == 0) on_hello(fd, v, data);
         // Unknown types are ignored on purpose (forward compatibility).
     }
@@ -764,11 +928,14 @@ static esp_err_t ws_handler(httpd_req_t *req)
     if (req->method == HTTP_GET) {
         // Handshake done. Browsers let any web page open a WebSocket to any
         // host but always say which page did it; the companion sends no
-        // Origin. Hang up on other sites' pages (they could guess tokens).
+        // Origin. Hang up on other sites' pages (they could guess tokens),
+        // including one that re-pointed its own name at the board (DNS
+        // rebinding: Origin and Host then match, but Host isn't the board's).
         char origin[96] = "", host[96] = "";
         size_t olen = httpd_req_get_hdr_value_len(req, "Origin");
         if (olen == 0) return ESP_OK;
         if (olen < sizeof(origin) && httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) == ESP_OK &&
+            hub_server_host_ok(req) &&
             httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK && hub_same_origin(origin, host)) {
             return ESP_OK;
         }
@@ -812,6 +979,58 @@ static void on_close(httpd_handle_t hd, int fd)
     close(fd);
 }
 
+// ---- diagnostics -------------------------------------------------------------------
+// `diag` to the companion a few seconds after it signs in, then every minute. Collected in the
+// web server task (queued from a timer) so counting LVGL objects can take the display lock
+// the way the message handlers do.
+#define DIAG_EVERY_MS (60 * 1000)
+#define DIAG_POLL_US  (5 * 1000 * 1000)
+static int s_diag_fd = -1;
+static uint32_t s_diag_ms;
+
+static void diag_work(void *arg)
+{
+    (void)arg;
+    int fd = s_client;
+    if (fd < 0) return;
+    uint32_t now = now_ms();
+    if (fd == s_diag_fd && (uint32_t)(now - s_diag_ms) < DIAG_EVERY_MS) return;
+    s_diag_fd = fd;
+    s_diag_ms = now;
+
+    hub_diag_t d = {
+        .firmware = FIRMWARE_VERSION,
+        .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
+        .internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
+        .internal_min_free = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
+        .internal_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
+        .psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
+        .psram_min_free = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
+        .reset_reason = (int)esp_reset_reason(),
+        .stack_free = (int)uxTaskGetStackHighWaterMark(NULL),  // bytes on ESP-IDF
+    };
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) d.rssi = ap.rssi;
+    display_lock();
+    d.lv_objects = ui_obj_count();
+    display_unlock();
+
+    cJSON *data;
+    cJSON *msg = envelope("diag", &data);
+    hub_diag_fill(data, &d);
+    send_to(fd, msg, false);
+}
+
+static void diag_timer_cb(void *arg)
+{
+    (void)arg;
+    if (s_server && s_client >= 0) httpd_queue_work(s_server, diag_work, NULL);
+}
+
+// hub_reset_reason_name() lists esp_reset_reason_t in order.
+_Static_assert(ESP_RST_POWERON == 1 && ESP_RST_PANIC == 4 && ESP_RST_BROWNOUT == 9 && ESP_RST_CPU_LOCKUP == 15,
+               "esp_reset_reason_t changed: update hub_reset_reason_name()");
+
 bool hub_server_pc_online(void)
 {
     return s_client >= 0 && (uint32_t)(now_ms() - s_last_rx_ms) < ONLINE_TIMEOUT_MS;
@@ -822,10 +1041,19 @@ bool hub_server_running(void)
     return s_running;
 }
 
+bool hub_server_host_ok(struct httpd_req *req)
+{
+    char host[96];
+    size_t n = httpd_req_get_hdr_value_len(req, "Host");
+    if (n == 0) return true;
+    if (n >= sizeof(host) || httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) return false;
+    return hub_host_allowed(host, CONFIG_BUREAU_HOSTNAME, net_ip());
+}
+
 void hub_server_start(void)
 {
     if (hub_server_token_is_default()) {
-        ESP_LOGW(TAG, "the companion token is empty or the default: set CONFIG_BUREAU_TOKEN "
+        ESP_LOGW(TAG, "no companion can sign in yet: pair a computer (Settings > Computer) "
                       "(firmware updates over Wi-Fi are refused until then)");
     }
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
@@ -843,6 +1071,9 @@ void hub_server_start(void)
     httpd_register_uri_handler(s_server, &ws);
     shopping_web_register(s_server);  // the page at / and its API
     ota_register(s_server);           // POST /update
+    static const esp_timer_create_args_t diag_args = {.callback = diag_timer_cb, .name = "hub_diag"};
+    esp_timer_handle_t diag_timer;
+    if (esp_timer_create(&diag_args, &diag_timer) == ESP_OK) esp_timer_start_periodic(diag_timer, DIAG_POLL_US);
     s_running = true;
     ESP_LOGI(TAG, "listening on :80");
 }

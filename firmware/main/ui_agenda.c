@@ -2,9 +2,10 @@
 //
 // Events: a little calendar leaf (month, day), the title, the weekday, and the
 // days left. Today and tomorrow stand out (the leaf filled, the row tinted).
-// Websites: up with how fast they answered (slow in amber), or down: the row
-// turns red and says so. The companion reports only up / down, so "down" covers
-// "didn't answer" too.
+// Websites: up with how fast they answered (slow in amber), down (the site answered
+// with an error or refused: the row turns red and says so), or "Check failed" (the
+// companion couldn't find out: DNS or a timeout on its side) in a neutral amber with
+// no alarm. Older companions only say up / down, so there "down" covers both.
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -81,37 +82,42 @@ static void events_refresh(void)
 
 static void sites_refresh(void)
 {
-    int down = 0;
+    int down = 0, failed = 0;
     for (int i = 0; i < UI_MAX_SITES; i++) {
         ui_show(s_site[i].row, i < g_ui.n_sites);
         if (i >= g_ui.n_sites) continue;
         const ui_site_t *site = &g_ui.sites[i];
-        bool up = site->up, slow = up && site->ms >= SLOW_MS;
-        down += !up;
+        bool up = site->state == UI_SITE_UP, is_down = site->state == UI_SITE_DOWN;
+        bool unknown = site->state == UI_SITE_ERROR, slow = up && site->ms >= SLOW_MS;
+        down += is_down;
+        failed += unknown;
         lv_label_set_text(s_site[i].name, site->name);
-        ui_bg(s_site[i].dot, up ? (slow ? TK.warn : TK.ok) : TK.hot);
+        ui_bg(s_site[i].dot, up ? (slow ? TK.warn : TK.ok) : is_down ? TK.hot : TK.warn);
         // Down: the row goes red and says it in a pill; the dot pulses while the page is open.
-        lv_obj_set_style_bg_opa(s_site[i].row, up ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
+        // Check failed: no alarm, an amber dot and "—" where the time would be.
+        lv_obj_set_style_bg_opa(s_site[i].row, is_down ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
         ui_bg(s_site[i].row, ui_mix(TK.hot, TK.surface, TK.dark ? 14 : 10));
-        ui_show(s_site[i].pill, !up);
-        ui_show(s_site[i].ms, up);
+        ui_show(s_site[i].pill, is_down);
+        ui_show(s_site[i].ms, !is_down);
         if (up && site->ms > 0) lv_label_set_text_fmt(s_site[i].ms, "%d ms", site->ms);
-        else if (up) lv_label_set_text(s_site[i].ms, UI_DASH);
-        ui_text_color(s_site[i].ms, slow ? TK.warn : TK.text2);
-        lv_label_set_text(s_site[i].detail, !up   ? TR("Not answering", "Ne répond pas")
-                                            : slow ? TR("Up · slow", "En ligne · lent")
-                                                   : TR("Up", "En ligne"));
-        ui_text_color(s_site[i].detail, !up ? TK.hot : slow ? TK.warn : TK.text2);
-        ui_pulse(s_site[i].dot, s_shown && !up, 600);
+        else lv_label_set_text(s_site[i].ms, UI_DASH);
+        ui_text_color(s_site[i].ms, slow ? TK.warn : unknown ? TK.text3 : TK.text2);
+        lv_label_set_text(s_site[i].detail, is_down   ? TR("Not answering", "Ne répond pas")
+                                            : unknown ? TR("Check failed", "Vérification impossible")
+                                            : slow    ? TR("Up · slow", "En ligne · lent")
+                                                      : TR("Up", "En ligne"));
+        ui_text_color(s_site[i].detail, is_down ? TK.hot : slow || unknown ? TK.warn : TK.text2);
+        ui_pulse(s_site[i].dot, s_shown && is_down, 600);
     }
-    // Card heading: everything fine, or how many are down.
+    // Card heading: everything fine, how many are down, or how many couldn't be checked.
     char buf[48];
-    if (down == 0) snprintf(buf, sizeof(buf), TR("All %d up", "Les %d en ligne"), g_ui.n_sites);
-    else snprintf(buf, sizeof(buf), TR("%d down", "%d hors ligne"), down);
-    if (g_ui.n_sites == 1 && down == 0) snprintf(buf, sizeof(buf), "%s", TR("Up", "En ligne"));
+    if (down) snprintf(buf, sizeof(buf), TR("%d down", "%d hors ligne"), down);
+    else if (failed) snprintf(buf, sizeof(buf), g_ui.fr ? (failed > 1 ? "%d non vérifiés" : "%d non vérifié") : "%d not checked", failed);
+    else if (g_ui.n_sites == 1) snprintf(buf, sizeof(buf), "%s", TR("Up", "En ligne"));
+    else snprintf(buf, sizeof(buf), TR("All %d up", "Les %d en ligne"), g_ui.n_sites);
     lv_label_set_text(s_site_sum_text, buf);
-    ui_bg(s_site_sum_dot, down ? TK.hot : TK.ok);
-    ui_text_color(s_site_sum_text, down ? TK.hot : TK.text2);
+    ui_bg(s_site_sum_dot, down ? TK.hot : failed ? TK.warn : TK.ok);
+    ui_text_color(s_site_sum_text, down ? TK.hot : failed ? TK.warn : TK.text2);
 }
 
 static void refresh(void)

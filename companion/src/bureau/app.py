@@ -3,7 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
+import re
+import time
+from pathlib import Path
 from typing import Any, Callable
 
 import websockets
@@ -13,7 +18,7 @@ from . import __version__, art, protocol
 from .config import Config
 from .protocol import Message
 from .providers import Providers
-from .providers.base import StatsProvider
+from .providers.base import ActionError, StatsProvider
 from .providers.common.claude import ClaudeTracker
 from .providers.common.countdowns import Countdowns
 from .providers.common.github import Github
@@ -24,6 +29,10 @@ from .providers.common.uptime import Uptime
 log = logging.getLogger(__name__)
 
 MEDIA_COMMANDS = frozenset({"play_pause", "next", "prev"})
+# "seek:<seconds>" and "volume:<0-100>": ASCII digits only (str.isdigit() accepts "²").
+MEDIA_VALUE = re.compile(r"^(seek|volume):([0-9]{1,6})$", re.ASCII)
+ERROR_MAX_BYTES = 40     # `action_result.error`
+RESULT_ID_MAX = 64       # longer ids get no result (the board never sends them)
 
 STATS_PERIOD_S = 1.0
 MEDIA_PERIOD_S = 1.0
@@ -76,6 +85,59 @@ def _short(value: Any, n: int = 64) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
+def clip_utf8(text: str, max_bytes: int) -> str:
+    """At most `max_bytes` of UTF-8, cut between characters."""
+    return text.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")
+
+
+def action_error(e: BaseException) -> str:
+    """A short, standard reason for the board (PROTOCOL.md, `action_result`).
+
+    Never the exception's own text: that can hold a path or a command line from the
+    config (a token in a URL, say). ActionError messages are written for the board.
+    """
+    if isinstance(e, ActionError):
+        return clip_utf8(str(e) or "failed", ERROR_MAX_BYTES)
+    if isinstance(e, (TimeoutError, asyncio.TimeoutError)):
+        return "timed out"
+    if isinstance(e, FileNotFoundError):
+        return "not found"
+    if isinstance(e, PermissionError):
+        return "permission denied"
+    if isinstance(e, NotImplementedError):
+        return "not supported"
+    return "failed"
+
+
+def _diag_number(value: Any, low: int, high: int) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != value:
+        return None
+    if not low <= value <= high:
+        return None
+    return int(value)
+
+
+def clean_diag(data: dict[str, Any]) -> dict[str, Any]:
+    """The known fields of a board's `diag`, checked; anything else is dropped."""
+    out: dict[str, Any] = {}
+    for key in ("firmware", "reset_reason"):
+        if isinstance(data.get(key), str):
+            out[key] = clip_utf8(data[key], 32)
+    for key, low, high in (("uptime_s", 0, 2**32), ("lv_objects", 0, 10**6),
+                           ("rssi", -127, 0), ("httpd_stack_free", 0, 10**6)):
+        n = _diag_number(data.get(key), low, high)
+        if n is not None:
+            out[key] = n
+    heap = data.get("heap")
+    if isinstance(heap, dict):
+        clean = {k: n for k in ("internal_free", "internal_min_free", "internal_largest",
+                                "psram_free", "psram_min_free")
+                 if (n := _diag_number(heap.get(k), 0, 2**32)) is not None}
+        if clean:
+            out["heap"] = clean
+    return out
+
+
 class Companion:
     def __init__(self, config: Config, providers: Providers) -> None:
         self.config = config
@@ -92,6 +154,9 @@ class Companion:
         self.claude = ClaudeTracker(config.claude)
         self._art_for: tuple | None = None   # the track whose cover the board has
         self._accent: str | None = None      # that cover's accent colour
+        self._art_size = art.ART_SIZE        # what this board takes (its `welcome` art_max)
+        self._media_now: dict[str, Any] = {}  # the player's last state, for checking seek / volume
+        self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
         self._failing: dict[str, str] = {}   # what last went wrong per part, to log changes only
         # Kept across reconnects, so a read still stuck from the last session isn't doubled.
         self._stat_pollers: list[tuple[StatsProvider, Poller]] | None = None
@@ -143,8 +208,8 @@ class Companion:
         encoded = None
         if image:
             try:
-                encoded, self._accent = await asyncio.wait_for(asyncio.to_thread(art.process, image),
-                                                               ART_TIMEOUT_S)
+                encoded, self._accent = await asyncio.wait_for(
+                    asyncio.to_thread(art.process, image, self._art_size), ART_TIMEOUT_S)
             except Exception as e:
                 log.debug("cover decode failed: %s", e)
         return encoded or art.clear_frame()
@@ -195,38 +260,111 @@ class Companion:
         }
 
     # ---- actions from the board -------------------------------------------
-    async def handle(self, msg: Message) -> None:
-        """Acts on a message from the board. The board only ever names things: a
-        shortcut or light by its id from the local config, or one of three media
-        commands. Nothing it sends is run, opened or passed to a shell."""
+    async def handle(self, msg: Message) -> Message | None:
+        """Acts on a message from the board; returns the reply to send, if any.
+
+        The board only ever names things: a shortcut or light by its id from the local
+        config, a media command, or a number to seek / set the volume to (checked here).
+        Nothing it sends is run, opened or passed to a shell.
+
+        Shortcut, light and media actions get an `action_result` back. For shortcuts
+        ok means "started" (the launch didn't fail), never "finished".
+        """
+        if msg.type == "diag":
+            self.on_diag(msg.data)
+            return None
         if msg.type != "action":
             log.debug("ignoring %s", msg.type)
-            return
+            return None
         kind, raw_id = msg.data.get("kind"), msg.data.get("id", "")
-        if not isinstance(kind, str) or not isinstance(raw_id, (str, int)):
+        if not isinstance(kind, str) or not isinstance(raw_id, (str, int)) or isinstance(raw_id, bool):
             log.warning("malformed action %s", _short(msg.data))
-            return
+            return None
         aid = str(raw_id)
+        if kind not in ("media", "shortcut", "light"):
+            if kind == "alert":
+                log.info("alert action %s", _short(aid))
+            else:
+                log.warning("unknown action kind %s", _short(kind))
+            return None
+        try:
+            await self._act(kind, aid)
+        except Exception as e:      # a failed action is reported; it never drops the connection
+            reason = action_error(e)
+            log.warning("%s action %s failed: %s (%s)", kind, _short(aid), reason, type(e).__name__)
+            ok, error = False, reason
+        else:
+            ok, error = True, None
+        if len(aid) > RESULT_ID_MAX:
+            return None             # not something this board sent; don't echo it back
+        data: dict[str, Any] = {"id": aid, "kind": kind, "ok": ok}
+        if error:
+            data["error"] = error
+        return Message("action_result", data)
+
+    async def _act(self, kind: str, aid: str) -> None:
         if kind == "media":
-            if aid not in MEDIA_COMMANDS:
-                log.warning("unknown media command %s", _short(aid))
-                return
-            await asyncio.wait_for(self.p.media.control(aid), ACTION_TIMEOUT_S)
+            await self._media_action(aid)
             self._last_media = None  # force a fresh media message
         elif kind == "shortcut":
             s = self.config.shortcut(aid)
             if s is None:
                 log.warning("board asked for unknown shortcut %s", _short(aid))
-                return
+                raise ActionError("unknown id")
             # Shortcuts can block briefly (launching apps), keep the loop free.
             await asyncio.wait_for(asyncio.to_thread(self.p.shortcuts.run, s), ACTION_TIMEOUT_S)
         elif kind == "light":
-            await asyncio.wait_for(asyncio.to_thread(self.lights.handle, aid), ACTION_TIMEOUT_S)
+            done = await asyncio.wait_for(asyncio.to_thread(self.lights.handle, aid), ACTION_TIMEOUT_S)
             self._last_lights = None  # send the new state straight away
-        elif kind == "alert":
-            log.info("alert action %s", _short(aid))
+            if done is False:
+                raise ActionError("unknown id")
+
+    async def _media_action(self, aid: str) -> None:
+        if aid in MEDIA_COMMANDS:
+            await asyncio.wait_for(self.p.media.control(aid), ACTION_TIMEOUT_S)
+            return
+        m = MEDIA_VALUE.match(aid)
+        if not m:
+            log.warning("unknown media command %s", _short(aid))
+            raise ActionError("unknown id")
+        verb, value = m.group(1), int(m.group(2))
+        now = self._media_now
+        if verb == "seek":
+            duration = now.get("duration_s")
+            if not now.get("can_seek") or not isinstance(duration, int) or duration <= 0:
+                raise ActionError("not supported")
+            if value > duration:
+                raise ActionError("out of range")
+            await asyncio.wait_for(self.p.media.seek(value), ACTION_TIMEOUT_S)
         else:
-            log.warning("unknown action kind %s", _short(kind))
+            if not now.get("can_volume"):
+                raise ActionError("not supported")
+            if value > 100:
+                raise ActionError("out of range")
+            await asyncio.wait_for(self.p.media.set_volume(value), ACTION_TIMEOUT_S)
+
+    # ---- diagnostics from the board ------------------------------------------
+    def diag_path(self) -> Path:
+        from .board_info import diag_path
+
+        return diag_path()
+
+    def on_diag(self, data: dict[str, Any]) -> None:
+        """Keeps the board's last `diag` and writes it where `bureau board-info` reads it."""
+        diag = clean_diag(data)
+        if not diag:
+            return
+        diag["received_at"] = int(time.time())
+        self.last_diag = diag
+        log.debug("board diag %s", json.dumps(diag, separators=(",", ":")))
+        path = self.diag_path()
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(diag, indent=2) + "\n", encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError as e:
+            self._trouble("board diag", e)
 
     # ---- session ------------------------------------------------------------
     async def session(self, ws) -> None:
@@ -245,6 +383,8 @@ class Companion:
         self._last_lights = None
         self._art_for = None
         self._accent = None
+        # Covers at the Music page's size if the board says it takes them, else the old size.
+        self._art_size = art.size_for(reply.data.get("art_max"))
 
         await ws.send(Message("config", self.config_payload()).encode())
 
@@ -287,6 +427,7 @@ class Companion:
                     self._trouble("media", e)
                     payload = None
                 if payload is not None:
+                    self._media_now = dict(payload)
                     cover = await self.art_frame(payload) if with_art else None
                     if self._accent and payload.get("title"):
                         payload["accent"] = self._accent
@@ -334,11 +475,15 @@ class Companion:
         async def recv_loop():
             async for raw in ws:
                 try:
-                    await self.handle(protocol.decode(raw))
+                    reply = await self.handle(protocol.decode(raw))
                 except protocol.ProtocolError as e:
                     log.warning("bad message from board: %s", e)
-                except Exception as e:     # an action that failed must not drop the connection
+                    continue
+                except Exception as e:     # a bug in handling must not drop the connection
                     log.warning("action failed: %s: %s", type(e).__name__, e)
+                    continue
+                if reply is not None:
+                    await ws.send(reply.encode())
 
         tasks = [stats_loop(), recv_loop()]
         if "media" in self.p.capabilities:
@@ -371,7 +516,7 @@ class Companion:
                     await self.session(ws)
             except* AuthError as eg:
                 auth_failed = eg.exceptions[0]
-                log.error("board rejected us (%s). Check the token: `bureau set-token`",
+                log.error("board rejected us (%s). Pair again with `bureau pair` (or check `bureau set-token`)",
                           auth_failed)
                 delay = 30.0
             except* (OSError, ConnectionClosed, TimeoutError, protocol.ProtocolError) as eg:

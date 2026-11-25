@@ -6,6 +6,7 @@
 #include "net.h"
 #include "nvs_flash.h"
 #include "ota.h"
+#include "pair.h"
 #include "shopping.h"
 #include "ui.h"
 #include "weather.h"
@@ -20,6 +21,7 @@ void app_main(void)
     ESP_ERROR_CHECK(err);
 
     ESP_ERROR_CHECK(board_init());
+    pair_init();  // paired computers, before the UI or the server ask about them
     // Wi-Fi first, so its internal-RAM buffers are allocated before the UI grows.
     net_start();
     ESP_ERROR_CHECK(display_start());
@@ -28,6 +30,7 @@ void app_main(void)
     shopping_init();
     ui_init();
     display_unlock();
+    net_ui_ready();  // from now on Wi-Fi may open its set-up screen
 
     hub_server_start();
     ota_confirm_when_healthy();

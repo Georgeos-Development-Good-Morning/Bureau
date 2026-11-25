@@ -24,7 +24,7 @@ bool hub_server_token_ok(const char *token);
 // True if the companion token is empty or still the default "change-me".
 bool hub_server_token_is_default(void);
 
-// Send an `action` to the companion (kind: "shortcut" | "media" | "alert"). Safe from any task.
+// Send an `action` to the companion (kind: "shortcut" | "media" | "light" | "alert"). Safe from any task.
 void hub_server_send_action(const char *kind, const char *id);
 
 // ---- pure helpers -------------------------------------------------------------------
@@ -55,7 +55,10 @@ typedef enum {
     HUB_ART_CLEAR,   // 0 x 0: remove the cover
     HUB_ART_SET,     // *w x *h RGB565 pixels follow the 8-byte header
 } hub_art_t;
-#define HUB_ART_MAX_SIDE 240
+// Largest cover side accepted, and advertised to the companion as `art_max` in `welcome`.
+// 352 is the Music page's artwork size, so a cover that big is drawn 1:1 (247,808 bytes of
+// pixels, received into PSRAM). Older firmware accepted 240.
+#define HUB_ART_MAX_SIDE 352
 #define HUB_ART_HEADER   8
 #define HUB_ART_MAX_FRAME (HUB_ART_HEADER + HUB_ART_MAX_SIDE * HUB_ART_MAX_SIDE * 2)
 hub_art_t hub_art_check(const uint8_t *buf, size_t len, int *w, int *h);
@@ -67,6 +70,19 @@ bool hub_parse_accent(const struct cJSON *v, uint32_t *out);
 // (or there is no Origin, as with curl). Used against cross-site POSTs.
 bool hub_same_origin(const char *origin, const char *host);
 
+// DNS rebinding guard. True if a Host header names this board: "<hostname>.local",
+// the bare "<hostname>", or `ip` (its current address), each with or without a
+// trailing dot and a ":port"; or if there is no Host header at all (NULL or "").
+// Anything else (an attacker's domain re-pointed at the board) is refused.
+bool hub_host_allowed(const char *host, const char *hostname, const char *ip);
+
+#ifndef HUB_HOST_TEST
+// The same check on a request to the board's web server (its Host header, the
+// configured hostname and the current IP address). Web server task only.
+struct httpd_req;
+bool hub_server_host_ok(struct httpd_req *req);
+#endif
+
 // Message parsers: `data` may be NULL or of the wrong type; missing or
 // invalid fields get the "unknown" defaults documented in ui.h.
 uint32_t hub_parse_caps(const struct cJSON *arr);
@@ -77,7 +93,27 @@ void hub_parse_transit(const struct cJSON *data, ui_transit_t *t);
 void hub_parse_github(const struct cJSON *data, ui_github_t *g);
 int hub_parse_lights(const struct cJSON *data, ui_light_t *lights);           // UI_MAX_LIGHTS
 int hub_parse_countdowns(const struct cJSON *data, ui_countdown_t *events);   // UI_MAX_COUNTDOWNS
+// `state` ("up" | "down" | "error") wins; without it, `up` decides between up and down.
 int hub_parse_sites(const struct cJSON *data, ui_site_t *sites);              // UI_MAX_SITES
 int hub_parse_shortcuts(const struct cJSON *data, ui_shortcut_t *items);      // UI_MAX_SHORTCUTS
 // Missing usage windows stay unknown (never 0 %); sessions with an unknown state are skipped.
 void hub_parse_claude(const struct cJSON *data, ui_claude_t *c);
+// `action_result`: false (and *r zeroed) without a string id, a boolean ok and a known kind.
+bool hub_parse_action_result(const struct cJSON *data, ui_action_result_t *r);
+
+// Board diagnostics, sent as `diag` every 60 s while a companion is connected.
+// Unknown values: lv_objects < 0, rssi == 0, stack_free < 0; those fields are left out.
+typedef struct {
+    const char *firmware;
+    uint32_t uptime_s;
+    uint32_t internal_free, internal_min_free, internal_largest;  // bytes, internal RAM
+    uint32_t psram_free, psram_min_free;                          // bytes
+    int lv_objects;     // LVGL objects on screen
+    int rssi;           // dBm of the access point
+    int reset_reason;   // esp_reset_reason_t
+    int stack_free;     // bytes never used on the web server task's stack (high-water mark)
+} hub_diag_t;
+// Name of an esp_reset_reason_t value ("poweron", "panic", ...); "unknown" for anything else.
+const char *hub_reset_reason_name(int reason);
+// Fills a `diag` message's data object.
+void hub_diag_fill(struct cJSON *data, const hub_diag_t *d);

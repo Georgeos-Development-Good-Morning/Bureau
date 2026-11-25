@@ -4,9 +4,11 @@
 
 // Firmware updates over Wi-Fi. Adds POST /update to the board's web server:
 // the body is a new firmware image (bureau.bin), and the X-Bureau-Token
-// header must carry the companion token. Sent with `bureau update bureau.bin`.
-// Refused while the token is empty or the default "change-me". The image must
-// be a Bureau build (same ESP-IDF project name) for this chip.
+// header must carry a companion token (paired, or set in menuconfig). Sent with
+// `bureau update bureau.bin`. Refused while no token exists, and for any request
+// with an Origin header (web pages). The image must be a Bureau build (same
+// ESP-IDF project name) for this chip; with the sdkconfig.signed profile it must
+// also be signed with the running firmware's key.
 void ota_register(httpd_handle_t server);
 
 // Call once at start-up. After an update, the new firmware is only kept for

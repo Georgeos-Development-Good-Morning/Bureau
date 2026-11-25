@@ -199,20 +199,23 @@ class Lights:
         return {"lights": out}
 
     # ---- taps from the board --------------------------------------------------
-    def handle(self, action: str) -> None:
-        """action is "<id>:toggle", "<id>:bri:<0-100>" or "<id>:run"."""
+    def handle(self, action: str) -> bool:
+        """action is "<id>:toggle", "<id>:bri:<0-100>" or "<id>:run".
+
+        Returns False when there is no such light or it can't do that (nothing sent).
+        """
         light_id, _, rest = action.partition(":")
         light = next((c for c in self.lights if c.id == light_id), None)
         if not light:
             log.warning("board asked for unknown light %r", light_id)
-            return
+            return False
         verb, _, arg = rest.partition(":")
         with self._lock:
             st = dict(self._state.get(light.id) or {"on": False, "brightness": 100})
 
         if verb == "run" and light.is_scene:
             self._apple(light.shortcut)
-            return
+            return True
         if verb == "toggle" and not light.is_scene:
             st["on"] = not st["on"]
             if light.kind == "govee":
@@ -227,10 +230,11 @@ class Lights:
             self._send(light, "brightness", {"value": st["brightness"]})
         else:
             log.warning("light %r can't do %r", light.id, rest)
-            return
+            return False
         # Show the new state at once; the light's own report confirms it within seconds.
         with self._lock:
             self._state[light.id] = {**st, "at": time.monotonic()}
+        return True
 
     def _apple(self, shortcut: str) -> None:
         try:

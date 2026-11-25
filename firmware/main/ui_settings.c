@@ -7,7 +7,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "net.h"
+#include "pair.h"
 #include "ui_internal.h"
+#include "ui_setup.h"
+#include "wifi_store.h"
 
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
@@ -15,18 +19,21 @@
 #endif
 
 #define RAIL_W   232
-#define RAIL_ROW 60
+#define RAIL_ROW 52  // seven sections fit the rail
 #define PANE_X   (RAIL_W + UI_GAP)
 #define PANE_W   (UI_BODY_W - PANE_X)
 #define ROW_H    UI_TAP_L  // 56: a plain row
 #define ROW_H2   64        // a row with a subtitle
 
-enum { SEC_LOOK, SEC_HOME, SEC_APPS, SEC_DISPLAY, SEC_ABOUT, SEC_COUNT };
+enum { SEC_LOOK, SEC_HOME, SEC_APPS, SEC_DISPLAY, SEC_WIFI, SEC_PC, SEC_ABOUT, SEC_COUNT };
 
 static int s_sec;  // survives rebuilds on purpose
 static lv_obj_t *s_rail_row[SEC_COUNT], *s_pane, *s_page[SEC_COUNT];
 static lv_obj_t *s_switch[SET_COUNT], *s_row[SET_COUNT];
 static lv_obj_t *s_about_ip, *s_about_pc, *s_about_pc_dot;
+static lv_obj_t *s_wifi_cur, *s_wifi_saved, *s_pc_list, *s_pc_state, *s_pc_dot;
+static char s_forget[NET_SSID_LEN];  // what the open "Forget?" dialog is about
+static int s_unpair = -1;
 
 static const char *sec_name(int s)
 {
@@ -35,6 +42,8 @@ static const char *sec_name(int s)
     case SEC_HOME: return TR("Home", "Accueil");
     case SEC_APPS: return TR("Apps", "Apps");
     case SEC_DISPLAY: return TR("Screen & clock", "Écran et heure");
+    case SEC_WIFI: return TR("Wi-Fi", "Wi-Fi");
+    case SEC_PC: return TR("Computer", "Ordinateur");
     default: return TR("About", "À propos");
     }
 }
@@ -219,6 +228,139 @@ static void about_refresh(void)
     ui_bg(s_about_pc_dot, g_ui.online ? TK.ok : TK.text3);
 }
 
+// ---- Wi-Fi ------------------------------------------------------------------------------------
+static const char *signal_words(int rssi)
+{
+    return rssi >= -55 ? TR("Excellent signal", "Excellent signal")
+           : rssi >= -67 ? TR("Good signal", "Bon signal")
+           : rssi >= -77 ? TR("Fair signal", "Signal moyen")
+                         : TR("Weak signal", "Signal faible");
+}
+
+static void wifi_refresh(void);
+
+static void add_network_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_setup_wifi_open(false);
+}
+
+// The last row of a list: "+ Add ..." in the accent colour.
+static void add_row(lv_obj_t *parent, const char *text, lv_event_cb_t cb)
+{
+    lv_obj_t *r = ui_list_row(parent, text, cb, NULL);
+    lv_obj_t *t = ui_row_title(r);
+    ui_text_color(t, TK.accent);
+    lv_obj_align(t, LV_ALIGN_LEFT_MID, 32, 0);
+    lv_obj_t *plus = ui_label(r, FT.icon, TK.accent, LV_SYMBOL_PLUS);
+    lv_obj_align(plus, LV_ALIGN_LEFT_MID, 0, 0);
+}
+
+static void forget_ok(void *user)
+{
+    (void)user;
+    net_forget(s_forget);
+    wifi_refresh();
+}
+
+static void forget_cb(lv_event_t *e)
+{
+    lv_obj_t *row = lv_obj_get_parent(lv_event_get_current_target(e));
+    strlcpy(s_forget, lv_label_get_text(ui_row_title(row)), sizeof(s_forget));
+    char t[NET_SSID_LEN + 24];
+    snprintf(t, sizeof(t), TR("Forget \xE2\x80\x9C%s\xE2\x80\x9D?", "Oublier \xE2\x80\x9C%s\xE2\x80\x9D ?"), s_forget);
+    ui_dialog(t, TR("Bureau won't join it again until you type its password.",
+                    "Bureau ne le rejoindra plus avant que vous saisissiez son mot de passe."),
+              TR("Forget", "Oublier"), TR("Cancel", "Annuler"), forget_ok, NULL);
+}
+
+// A row with a name and a quiet button on the right.
+static lv_obj_t *button_row(lv_obj_t *parent, const char *name, const char *btn, lv_event_cb_t cb, void *user)
+{
+    lv_obj_t *r = ui_list_row(parent, name, NULL, NULL);
+    lv_obj_t *b = ui_button(r, btn, UI_BTN_SECONDARY, cb, user);
+    lv_obj_align(b, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_obj_update_layout(b);
+    ui_one_line(ui_row_title(r), PANE_W - 2 * UI_SP_S - 2 * UI_SP_M - 10 - lv_obj_get_width(b) - UI_SP_L);
+    return r;
+}
+
+static void wifi_refresh(void)
+{
+    if (!s_wifi_cur) return;
+    char ssid[NET_SSID_LEN];
+    net_ssid(ssid, sizeof(ssid));
+    bool on = net_connected() && ssid[0];
+    lv_obj_t *t = ui_row_title(s_wifi_cur);
+    lv_label_set_text(t, on ? ssid : TR("Not connected", "Non connecté"));
+    ui_text_color(t, on ? TK.text : TK.text3);
+    const char *ip = net_ip();
+    char detail[64];
+    snprintf(detail, sizeof(detail), "%s · %s", signal_words(net_rssi()), ip && ip[0] ? ip : UI_DASH);
+    ui_value_text(ui_row_detail(s_wifi_cur), on ? detail : NULL, TK.text2);
+
+    lv_obj_clean(s_wifi_saved);
+    char names[WIFI_STORE_MAX][NET_SSID_LEN];
+    int n = net_saved(names, WIFI_STORE_MAX);
+    for (int i = 0; i < n; i++) button_row(s_wifi_saved, names[i], TR("Forget", "Oublier"), forget_cb, NULL);
+    if (n == 0) {
+        lv_obj_t *r = ui_list_row(s_wifi_saved, TR("None yet", "Aucun pour l'instant"), NULL, NULL);
+        ui_text_color(ui_row_title(r), TK.text3);
+    }
+    if (n < WIFI_STORE_MAX) add_row(s_wifi_saved, TR("Add a network", "Ajouter un réseau"), add_network_cb);
+}
+
+
+// ---- computer (pairing) --------------------------------------------------------------------------
+static void pc_refresh(void);
+
+static void pair_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_setup_pair_open();
+}
+
+static void unpair_ok(void *user)
+{
+    (void)user;
+    if (s_unpair >= 0) pair_forget(s_unpair);
+    s_unpair = -1;
+    pc_refresh();
+}
+
+static void unpair_cb(lv_event_t *e)
+{
+    s_unpair = (int)(intptr_t)lv_event_get_user_data(e);
+    ui_dialog(TR("Unpair this computer?", "Dissocier cet ordinateur ?"),
+              TR("It won't be able to connect until it is paired again.",
+                 "Il ne pourra plus se connecter avant une nouvelle association."),
+              TR("Unpair", "Dissocier"), TR("Cancel", "Annuler"), unpair_ok, NULL);
+}
+
+static void pc_refresh(void)
+{
+    if (!s_pc_list) return;
+    lv_obj_clean(s_pc_list);
+    char names[PAIR_MAX_COMPANIONS][PAIR_NAME_LEN];
+    int n = pair_names(names, PAIR_MAX_COMPANIONS);
+    for (int i = 0; i < n; i++) button_row(s_pc_list, names[i], TR("Unpair", "Dissocier"), unpair_cb, (void *)(intptr_t)i);
+    if (n == 0) {
+        lv_obj_t *r = ui_list_row(s_pc_list, TR("None yet", "Aucun pour l'instant"), NULL, NULL);
+        ui_text_color(ui_row_title(r), TK.text3);
+    }
+    add_row(s_pc_list, TR("Pair a computer", "Associer un ordinateur"), pair_cb);
+    lv_label_set_text(s_pc_state, g_ui.online ? TR("Connected", "Connecté") : TR("Not connected", "Non connecté"));
+    ui_bg(s_pc_dot, g_ui.online ? TK.ok : TK.text3);
+}
+
+
+void ui_settings_net_changed(void)
+{
+    wifi_refresh();
+    pc_refresh();
+    about_refresh();
+}
+
 // ---- sections -------------------------------------------------------------------------------
 static lv_obj_t *page_make(void)
 {
@@ -283,6 +425,34 @@ static lv_obj_t *section_build(int sec)
                    "Un toucher rallume l'écran sans rien activer."));
         break;
     }
+    case SEC_WIFI: {
+        lv_obj_t *g = group(p, TR("CURRENT NETWORK", "RÉSEAU ACTUEL"));
+        s_wifi_cur = ui_list_row(g, "", NULL, NULL);
+        ui_one_line(ui_row_title(s_wifi_cur), PANE_W - 2 * UI_SP_S - 2 * UI_SP_M - 10 - 300);
+        lv_obj_set_style_text_font(ui_row_detail(s_wifi_cur), FT.body, 0);
+        lv_obj_t *g2 = group(p, TR("SAVED NETWORKS (UP TO 5)", "RÉSEAUX ENREGISTRÉS (5 AU PLUS)"));
+        s_wifi_saved = ui_vbox(g2, 0);
+        lv_obj_set_width(s_wifi_saved, LV_PCT(100));
+        note(p, TR("In range, the network used last is joined first.",
+                   "À portée, le dernier réseau utilisé passe en premier."));
+        wifi_refresh();
+        break;
+    }
+    case SEC_PC: {
+        lv_obj_t *g = group(p, TR("PAIRED COMPUTERS", "ORDINATEURS ASSOCIÉS"));
+        s_pc_list = ui_vbox(g, 0);
+        lv_obj_set_width(s_pc_list, LV_PCT(100));
+        lv_obj_t *g2 = group(p, NULL);
+        lv_obj_t *r = ui_list_row(g2, TR("Companion app", "App compagnon"), NULL, NULL);
+        lv_obj_t *pill = ui_hbox(r, UI_SP_S);
+        lv_obj_align(pill, LV_ALIGN_RIGHT_MID, 0, 0);
+        s_pc_dot = ui_dot(pill, 10, TK.text3);
+        s_pc_state = ui_label(pill, FT.body, TK.text2, "");
+        note(p, TR("Run \"bureau pair\" on the computer, then type the code shown here.",
+                   "Lancez \"bureau pair\" sur l'ordinateur, puis tapez le code affiché ici."));
+        pc_refresh();
+        break;
+    }
     default: {
         lv_obj_t *g = group(p, TR("THIS DISPLAY", "CET ÉCRAN"));
         const char *ver = NULL;
@@ -291,6 +461,11 @@ static lv_obj_t *section_build(int sec)
 #endif
         info_row(g, TR("Firmware", "Micrologiciel"), ver);
         s_about_ip = info_row(g, TR("IP address", "Adresse IP"), NULL);
+#ifdef CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
+        info_row(g, TR("Updates over Wi-Fi", "Mises à jour Wi-Fi"), TR("Signed only", "Signées seulement"));
+#else
+        info_row(g, TR("Updates over Wi-Fi", "Mises à jour Wi-Fi"), TR("Unsigned allowed", "Non signées admises"));
+#endif
         lv_obj_t *r = ui_list_row(g, TR("Computer", "Ordinateur"), NULL, NULL);
         lv_obj_t *pill = ui_hbox(r, UI_SP_S);
         lv_obj_align(pill, LV_ALIGN_RIGHT_MID, 0, 0);
@@ -328,6 +503,8 @@ static void select_section(int sec)
     for (int s = 0; s < SEC_COUNT; s++) ui_show(s_page[s], s == sec);
     lv_obj_scroll_to_y(s_pane, 0, LV_ANIM_OFF);
     if (sec == SEC_ABOUT) about_refresh();
+    if (sec == SEC_WIFI) wifi_refresh();
+    if (sec == SEC_PC) pc_refresh();
 }
 
 static void rail_cb(lv_event_t *e) { select_section((int)(intptr_t)lv_event_get_user_data(e)); }
@@ -335,7 +512,8 @@ static void rail_cb(lv_event_t *e) { select_section((int)(intptr_t)lv_event_get_
 // The rail's icons: a glyph on a small tile in a colour of its own, like a phone's settings.
 static void rail_icon(lv_obj_t *row, int sec)
 {
-    static const int IDS[SEC_COUNT] = {UI_ID_MUSIC, UI_ID_WEATHER, UI_ID_SHORTCUTS, UI_ID_LIGHTS, UI_ID_SETTINGS};
+    static const int IDS[SEC_COUNT] = {UI_ID_MUSIC,   UI_ID_WEATHER, UI_ID_SHORTCUTS, UI_ID_LIGHTS,
+                                       UI_ID_TRANSIT, UI_ID_CLAUDE,  UI_ID_SETTINGS};
     uint32_t c = TK.id[IDS[sec]];
     uint32_t bg = TK.fill_tiles ? c : ui_mix(c, TK.dark ? TK.surface : 0xFFFFFF, TK.dark ? 20 : 16);
     uint32_t fg = TK.fill_tiles ? ui_ink_on(c) : c;
@@ -352,6 +530,14 @@ static void rail_icon(lv_obj_t *row, int sec)
         lv_obj_center(ui_label(tile, FT.heading, fg, "i"));
         return;
     }
+    if (sec == SEC_PC) {
+        lv_obj_center(ui_icon(tile, UI_GLYPH_TERMINAL, 22, fg));
+        return;
+    }
+    if (sec == SEC_WIFI) {
+        lv_obj_center(ui_label(tile, FT.icon, fg, LV_SYMBOL_WIFI));
+        return;
+    }
     const char *sym = sec == SEC_LOOK ? LV_SYMBOL_TINT : sec == SEC_HOME ? LV_SYMBOL_HOME : LV_SYMBOL_EYE_OPEN;
     lv_obj_center(ui_label(tile, FT.icon, fg, sym));
 }
@@ -362,12 +548,13 @@ static void build(lv_obj_t *body)
     memset(s_row, 0, sizeof(s_row));
     memset(s_page, 0, sizeof(s_page));
     s_about_ip = s_about_pc = s_about_pc_dot = NULL;
+    s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;
 
     lv_obj_t *rail = ui_card(body);
     lv_obj_set_size(rail, RAIL_W, UI_BODY_H);
     lv_obj_set_style_pad_all(rail, UI_SP_S, 0);
     lv_obj_set_flex_flow(rail, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(rail, UI_SP_XS, 0);
+    lv_obj_set_style_pad_row(rail, 2, 0);
     for (int s = 0; s < SEC_COUNT; s++) {
         lv_obj_t *r = ui_box(rail);
         lv_obj_set_size(r, LV_PCT(100), RAIL_ROW);
@@ -381,11 +568,6 @@ static void build(lv_obj_t *body)
         lv_obj_align(l, LV_ALIGN_LEFT_MID, 36 + UI_SP_M, 0);
         s_rail_row[s] = r;
     }
-    // Bottom of the rail: the theme and language at a glance.
-    lv_obj_t *foot = ui_label(rail, FT.caption, TK.text3, "");
-    lv_label_set_text_fmt(foot, "Bureau · %s · %s", ui_theme_name(ui_theme_current()), g_ui.fr ? "FR" : "EN");
-    lv_obj_set_style_margin_top(foot, UI_SP_S, 0);
-    lv_obj_set_style_pad_left(foot, UI_SP_M, 0);
 
     // The pane scrolls when a section is taller than the screen; the bar says so.
     s_pane = ui_box(body);
@@ -413,8 +595,11 @@ static void event(int ev)
         dependent_rows_enable();
         break;
     case UI_EV_ONLINE:
-    case UI_EV_SHOW: about_refresh(); break;
-    case UI_EV_DESTROY: s_about_ip = s_about_pc = s_about_pc_dot = NULL; break;
+    case UI_EV_SHOW: ui_settings_net_changed(); break;
+    case UI_EV_DESTROY:
+        s_about_ip = s_about_pc = s_about_pc_dot = NULL;
+        s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;
+        break;
     default: break;
     }
 }

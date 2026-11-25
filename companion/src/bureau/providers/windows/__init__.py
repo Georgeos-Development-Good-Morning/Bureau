@@ -7,7 +7,7 @@ import logging
 import os
 import subprocess
 
-from ..base import MediaProvider, NowPlaying
+from ..base import ActionError, MediaProvider, NowPlaying
 from ..common.shortcuts import BaseShortcutRunner
 
 log = logging.getLogger(__name__)
@@ -29,11 +29,14 @@ class WindowsShortcuts(BaseShortcutRunner):
             # the local config, but refuse rather than rely on that.
             if any(c in target for c in CMD_METACHARS):
                 log.warning("app target contains characters cmd.exe would interpret; not starting it")
-                return
+                raise ActionError("not configured")
             subprocess.Popen(["cmd", "/c", "start", "", target], shell=False)
 
     def lock(self) -> None:
         ctypes.windll.user32.LockWorkStation()  # type: ignore[attr-defined]
+
+
+TICKS_PER_S = 10_000_000   # WinRT TimeSpan / position unit: 100 ns
 
 
 class WindowsMedia(MediaProvider):
@@ -41,6 +44,11 @@ class WindowsMedia(MediaProvider):
 
     Covers Spotify, browsers, the Media Player app, and anything else that
     shows up in the Windows volume flyout. Needs the `windows-media` extra.
+
+    Seeking: only when the session says it takes a new position
+    (PlaybackInfo.Controls.IsPlaybackPositionEnabled); many browser players and some apps
+    don't. Volume: not supported here (setting the endpoint volume needs the Core Audio COM
+    interfaces, i.e. pycaw/comtypes, which Bureau doesn't depend on), so can_volume is never sent.
     """
 
     def __init__(self) -> None:
@@ -76,6 +84,10 @@ class WindowsMedia(MediaProvider):
             info = s.get_playback_info()
             tl = s.get_timeline_properties()
             app = (s.source_app_user_model_id or "").split("!")[0].removesuffix(".exe")
+            try:
+                can_seek = bool(info.controls.is_playback_position_enabled)
+            except Exception:                 # an older winrt projection: don't claim it
+                can_seek = False
             return NowPlaying(
                 playing=info.playback_status == self._status.PLAYING,
                 title=props.title or None,
@@ -83,6 +95,7 @@ class WindowsMedia(MediaProvider):
                 app=app or None,
                 position_s=int(tl.position.total_seconds()) if tl.position else None,
                 duration_s=int(tl.end_time.total_seconds()) if tl.end_time else None,
+                can_seek=can_seek,
             )
         except Exception as e:
             log.debug("media read failed: %s", e)
@@ -111,13 +124,31 @@ class WindowsMedia(MediaProvider):
 
     async def control(self, command: str) -> None:
         if not self._manager_cls:
-            return
+            raise ActionError("no player")
         s = await self._session()
         if s is None:
-            return
+            raise ActionError("no player")
         if command == "play_pause":
-            await s.try_toggle_play_pause_async()
+            ok = await s.try_toggle_play_pause_async()
         elif command == "next":
-            await s.try_skip_next_async()
+            ok = await s.try_skip_next_async()
         elif command == "prev":
-            await s.try_skip_previous_async()
+            ok = await s.try_skip_previous_async()
+        else:
+            raise ActionError("unknown id")
+        if ok is False:                     # the Try* calls say whether the app took it
+            raise ActionError("player refused")
+
+    async def seek(self, seconds: int) -> None:
+        if not self._manager_cls:
+            raise ActionError("no player")
+        s = await self._session()
+        if s is None:
+            raise ActionError("no player")
+        if not s.get_playback_info().controls.is_playback_position_enabled:
+            raise ActionError("not supported")
+        # Positions are on the session's timeline, which may not start at 0.
+        start = s.get_timeline_properties().start_time
+        base = start.total_seconds() if start else 0.0
+        if not await s.try_change_playback_position_async(int((base + seconds) * TICKS_PER_S)):
+            raise ActionError("player refused")

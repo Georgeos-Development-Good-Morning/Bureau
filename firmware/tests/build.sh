@@ -9,6 +9,10 @@ mkdir -p build
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -I../main -Ibuild/cJSON $SAN"
 gcc $FLAGS -DHUB_HOST_TEST test_hub.c ../main/hub_server.c build/cJSON/cJSON.c -lm -o build/test_hub
+# Pairing, the Host check and saved Wi-Fi networks (main/pair.c, hub_server.c, wifi_store.c).
+gcc $FLAGS -DHUB_HOST_TEST -DPAIR_HOST_TEST -DWIFI_STORE_HOST_TEST test_security.c ../main/pair.c ../main/wifi_store.c \
+    ../main/hub_server.c build/cJSON/cJSON.c -lm -o build/test_security
 gcc $FLAGS test_shopping_cmd.c ../main/shopping.c -o build/test_shopping_cmd
 build/test_hub
+build/test_security
 build/test_shopping_cmd

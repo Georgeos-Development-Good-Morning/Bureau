@@ -569,9 +569,11 @@ static void agenda_refresh(void)
 {
     ui_pal_t p = s_tile[T_AGENDA].pal;
     int w = content_w(T_AGENDA);
-    int down = 0, first_down = -1;
+    int down = 0, first_down = -1, up = 0, failed = 0;
     for (int i = 0; i < g_ui.n_sites; i++) {
-        if (!g_ui.sites[i].up && down++ == 0) first_down = i;
+        if (g_ui.sites[i].state == UI_SITE_DOWN && down++ == 0) first_down = i;
+        up += g_ui.sites[i].state == UI_SITE_UP;
+        failed += g_ui.sites[i].state == UI_SITE_ERROR;
     }
     char buf[64];
     if (g_ui.n_countdowns > 0) {
@@ -619,10 +621,15 @@ static void agenda_refresh(void)
         ui_show(s_ag_num.value, true);
         lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
         ui_metric_pos(&s_ag_num, -2, 16);
-        snprintf(buf, sizeof(buf), "%d", down ? down : g_ui.n_sites);
+        snprintf(buf, sizeof(buf), "%d", down ? down : up);
         ui_metric_set(&s_ag_num, buf, down ? TR("down", "en panne") : TR("up", "en ligne"));
         ui_metric_color(&s_ag_num, down ? (TK.fill_tiles ? p.fg : TK.hot) : p.fg);
-        set_text(s_ag_title, down ? g_ui.sites[first_down].name : TR("All answering", "Tous répondent"));
+        // A failed check is not "down" and not "answering" either.
+        char sub[48];
+        if (down) snprintf(sub, sizeof(sub), "%s", g_ui.sites[first_down].name);
+        else if (failed) snprintf(sub, sizeof(sub), g_ui.fr ? (failed > 1 ? "%d non vérifiés" : "%d non vérifié") : "%d not checked", failed);
+        else snprintf(sub, sizeof(sub), "%s", TR("All answering", "Tous répondent"));
+        set_text(s_ag_title, sub);
         lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
         lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
         lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);

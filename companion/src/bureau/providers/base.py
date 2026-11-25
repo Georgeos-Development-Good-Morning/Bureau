@@ -14,6 +14,15 @@ from dataclasses import dataclass
 from typing import Any
 
 
+class ActionError(RuntimeError):
+    """An action from the board that couldn't be done, with a short reason for the board.
+
+    The message is shown on the board ("Failed · not found"), so keep it to one of the
+    standard reasons in PROTOCOL.md (`action_result`) and never put a path, a command line
+    or anything else from the config in it.
+    """
+
+
 class Provider(ABC):
     @property
     @abstractmethod
@@ -35,11 +44,23 @@ class NowPlaying:
     app: str | None = None
     position_s: int | None = None
     duration_s: int | None = None
+    # Only set where the provider really can (see PROTOCOL.md, `media`); None = not sent.
+    can_seek: bool | None = None       # the player takes a new position (needs duration_s)
+    can_volume: bool | None = None     # the system output volume can be set (needs volume)
+    volume: int | None = None          # system output volume, 0-100
 
     def to_payload(self) -> dict[str, Any]:
+        # The computer's volume is known with or without a track.
+        sound: dict[str, Any] = {}
+        if self.volume is not None and self.can_volume:
+            sound = {"can_volume": True, "volume": max(0, min(100, int(self.volume)))}
         if not self.playing and not self.title:
-            return {"playing": False}
-        return {k: v for k, v in self.__dict__.items() if v is not None}
+            return {"playing": False, **sound}
+        out = {k: v for k, v in self.__dict__.items()
+               if v is not None and k not in ("can_seek", "can_volume", "volume")}
+        if self.can_seek and self.duration_s:
+            out["can_seek"] = True
+        return {**out, **sound}
 
 
 class MediaProvider(Provider):
@@ -49,6 +70,14 @@ class MediaProvider(Provider):
     @abstractmethod
     async def control(self, command: str) -> None:
         """command is one of: play_pause, next, prev."""
+
+    async def seek(self, seconds: int) -> None:
+        """Move the current track to `seconds` (already checked against its duration)."""
+        raise ActionError("not supported")
+
+    async def set_volume(self, percent: int) -> None:
+        """Set the system output volume, 0-100."""
+        raise ActionError("not supported")
 
     async def artwork(self) -> bytes | None:
         """The current track's cover as an image file (JPEG, PNG...), if the OS offers one."""
@@ -66,7 +95,9 @@ class Shortcut:
 
 class ShortcutRunner(Provider):
     @abstractmethod
-    def run(self, shortcut: Shortcut) -> None: ...
+    def run(self, shortcut: Shortcut) -> None:
+        """Start the shortcut. Returning means it started (not that it finished);
+        raise ActionError (or OSError) when it couldn't be started."""
 
     # True where `run_apple_shortcut` works (macOS). Used for Apple Home lights.
     has_apple_shortcuts = False

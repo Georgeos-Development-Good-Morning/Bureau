@@ -6,7 +6,7 @@ See the repo README.
 
 | Secret | Stored in | Override |
 |---|---|---|
-| Board token | OS keychain (`bureau set-token`) | `BUREAU_TOKEN` |
+| Board token | OS keychain (`bureau pair`, or `bureau set-token`) | `BUREAU_TOKEN` |
 | STM API key | OS keychain (`bureau set-stm-key`) | `BUREAU_STM_KEY` |
 | GitHub token | OS keychain (`bureau set-github-token`) | `BUREAU_GITHUB_TOKEN` |
 | Calendar feed URLs | `config.toml` (`[countdowns] urls`) | none |

@@ -1,0 +1,158 @@
+# Security
+
+Bureau is a desk display on a home or office LAN. This page says what it
+protects, what it doesn't, and how to use the two features that matter most:
+pairing and (optional) signed firmware updates.
+
+## Threat model
+
+**Assets.** The companion token (it signs a computer in and authorises firmware
+updates over Wi-Fi), the Wi-Fi passwords saved on the board, the firmware
+itself, and whatever the companion sends (system stats, now playing, calendar
+countdown titles, Claude Code project names). The companion's own secrets
+(STM key, GitHub token, calendar feed URLs) never leave the computer.
+
+**Who we defend against.**
+
+| Attacker | Can they… | Defence |
+|---|---|---|
+| A web page in a browser on the LAN (cross-site) | read or edit the shopping list, open the WebSocket, try tokens, post firmware | `Origin` must match `Host` (POSTs, WebSocket); `/update` refuses any request with `Origin`; JSON depth and size limits |
+| A web page using **DNS rebinding** (its domain re-pointed at the board) | the same, "same-origin" | `Host` must be the board's own name or IP (`hub_host_allowed`, 421 otherwise) |
+| Another device on the LAN, not in the browser | guess the token | 32-byte random tokens from pairing; constant-time compare; 1 s lockout after each wrong token |
+| …during pairing | guess the 6-digit code | only while the code is on screen (someone is at the desk), 2 min, single use, 5 wrong codes burn it and lock pairing for 60 s; 1 s pause after each wrong code. A guesser has ≤ 5 tries per code: 5 in 1,000,000 |
+| …sniffing traffic | read the token, the data | **not defended**: see "Not protected" |
+| …holding a sniffed token | push firmware over Wi-Fi | with the **signed-update profile**: only images signed with your key are accepted |
+| Someone with the board in their hands | anything | **not defended**: USB flashing, flash read-out |
+
+**Not protected (known, accepted trade-offs).**
+
+- **No transport encryption.** WebSocket, shopping page and OTA are plain
+  HTTP/ws. Anyone who can sniff the LAN (open Wi-Fi, a compromised device on the
+  same segment) sees the companion's data and the token in `hello` and in the
+  `X-Bureau-Token` header, and the token once more when `paired` hands it out.
+  Keep the board on a network you trust. TLS on the ESP32-S3 costs RAM and
+  certificate management; it is listed as future work.
+- **The shopping list has no password**, by design (a phone on the Wi-Fi edits
+  it). Anyone on the LAN can read and change it.
+- **Physical access wins.** Flash encryption and hardware Secure Boot are off
+  (they burn eFuses and are irreversible). Someone with the board and a USB
+  cable can read the saved Wi-Fi passwords and tokens from NVS, or flash any
+  firmware.
+- **Without the signed-update profile**, a valid token is enough to install any
+  firmware built from the Bureau project (the board checks the chip, integrity
+  and project name, not who built it).
+- An attacker on the LAN can stop a pairing in progress by sending 5 wrong
+  codes (denial of service); the user waits a minute and opens a new code.
+- mDNS answers can be spoofed on the LAN; `bureau pair` could talk to an
+  impostor, which would then receive the companion's data. The code typed by the
+  user proves presence to the board, not the board's identity to the user.
+
+## Pairing
+
+The board makes the token; nobody types or copies a secret.
+
+1. On the board: Settings > Computer > Pair a computer. (A board that nobody can
+   sign in to shows the code by itself once Wi-Fi works, once per start.)
+2. On the computer: `bureau pair`. It finds the board over mDNS (`_bureau._tcp`;
+   `--host` to name one), asks for the code, and stores the new token in the OS
+   keychain (Windows Credential Manager, macOS Keychain, Secret Service).
+3. `bureau run` (or `bureau autostart --enable`).
+
+Details: [PROTOCOL.md](../PROTOCOL.md) (`pair`, `paired`). The board keeps up to
+4 computers (Settings > Computer lists them, with Unpair). The menuconfig token
+(`CONFIG_BUREAU_TOKEN`) still works alongside, unless it is empty or
+`change-me`, which never sign anyone in. While no computer is paired and no
+menuconfig token is set, updates over Wi-Fi are refused (flash over USB).
+
+Code: `firmware/main/pair.c` (pure state machine, host-tested in
+`firmware/tests/test_security.c`), `hub_server.c` (`on_pair`, `check_token`),
+`companion/src/bureau/pairing.py`.
+
+## Signed firmware updates (opt-in, off by default)
+
+The shipped `sdkconfig.defaults` builds **unsigned** firmware, and updates over
+Wi-Fi only need a token. The `sdkconfig.signed` profile turns on ESP-IDF's
+"Require signed app images" **without** hardware Secure Boot:
+
+```
+CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y
+CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y
+CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y          # RSA-3072 / RSA-PSS (Secure Boot V2 format); the S3's scheme
+# CONFIG_SECURE_BOOT_BUILD_SIGNED_BINARIES is not set   (sign as a separate step)
+```
+
+What it does: `esp_ota_end()` verifies the new image's signature block, and only
+trusts the public key found in the signature block of the firmware **currently
+running**. No eFuses are read for keys or burned, the bootloader is unchanged,
+and USB flashing (`esptool`) always works: **a board can always be recovered over
+USB**, with any firmware, signed or not.
+
+Consequences to know before turning it on:
+
+- Once a board runs signed-update firmware, updates over Wi-Fi are accepted
+  **only if signed with that same key**. Lose the key and you can update that
+  board over USB only.
+- The firmware you flash over USB the first time **must itself be signed**. An
+  unsigned build of this profile has no trusted key and refuses every update
+  over Wi-Fi (until reflashed over USB with a signed image).
+- To change keys: flash, over USB, an image signed with the new key.
+- It protects against someone who has the token (e.g. sniffed it) pushing their
+  own firmware. It does not protect against physical access (no Secure Boot).
+
+Why "build unsigned, sign separately" rather than signing during the build:
+the key never has to be in the source tree, in a developer's build directory or
+on every machine; ordinary developer builds of the profile still work without
+any key; and CI can sign with a secret in one place.
+
+### How to
+
+```bash
+. $IDF_PATH/export.sh
+cd firmware
+tools/signing.sh keygen ~/secure/bureau-signing.pem     # once; refuses paths inside a git repo
+tools/signing.sh build  ~/secure/bureau-signing.pem     # build-signed/bureau-signed.bin
+# First time, over USB (writes bootloader, partition table and the SIGNED app):
+cd build-signed && esptool.py --chip esp32s3 -p PORT write_flash @flash_args_signed
+# Afterwards, over Wi-Fi:
+bureau update build-signed/bureau-signed.bin
+```
+
+`tools/signing.sh sign|verify|pubkey` sign an existing `bureau.bin`, check a
+signature, or export the public key (safe to share; `verify` accepts it).
+`bureau update` warns when an image carries no signature. Settings > About on
+the board says "Updates over Wi-Fi: Signed only" with this profile.
+
+Keep the key out of the repository (`.gitignore` covers `*.pem`, `firmware/keys/`),
+back it up offline, and treat it like a password.
+
+### CI
+
+The `firmware-signed` job in `.github/workflows/ci.yml` always builds the
+profile. If the repository has a `BUREAU_SIGNING_KEY` secret (the PEM's
+contents) and the run is a push, it signs `bureau.bin`, verifies it and uploads
+`bureau-signed.bin`; otherwise it only prints a notice. Normal CI never needs
+the secret.
+
+### Verified so far (2026-11-25, in a container, no hardware)
+
+- Both profiles build with ESP-IDF v5.5 (`idf.py build`, 0 warnings).
+- `espsecure` signs the profile's image, and `verify_signature` accepts it with
+  the right key or its public half, and rejects another key, a one-bit change
+  and an unsigned image.
+- The on-board check (`esp_secure_boot_verify_signature` against the running
+  app's key) is ESP-IDF's code path for this option, read but **not yet run on a
+  board**. Test on hardware before relying on it: flash a signed image, then try
+  `bureau update` with an unsigned image (expect 400), one signed with another
+  key (400), and one signed with the right key (accepted).
+
+## Wi-Fi credentials
+
+Networks entered on the screen are kept in NVS (`wifi_store.c`, up to 5, SSID
+≤ 32 bytes, password ≤ 64), never logged (not even the SSID), and wiped from the
+blob when forgotten. The Wi-Fi driver's own copy is kept in RAM only
+(`WIFI_STORAGE_RAM`). NVS is not encrypted (see "Physical access").
+
+## Reporting
+
+Open a private security advisory on the GitHub repository rather than a public
+issue.

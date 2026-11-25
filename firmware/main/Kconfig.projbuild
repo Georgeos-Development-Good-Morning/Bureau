@@ -3,20 +3,35 @@ menu "Bureau"
     config BUREAU_WIFI_SSID
         string "Wi-Fi SSID (2.4 GHz only)"
         default ""
+        help
+            Optional. Networks are normally set up on the screen (Settings >
+            Wi-Fi), which keeps up to five. This one is tried after those.
 
     config BUREAU_WIFI_PASSWORD
         string "Wi-Fi password"
         default ""
 
+    config BUREAU_WIFI_SETUP_AFTER_S
+        int "Offer Wi-Fi set-up after (seconds)"
+        range 10 600
+        default 30
+        help
+            If no network has connected this long after start-up, the board
+            opens its Wi-Fi set-up screen by itself (at once when it knows no
+            network at all).
+
     config BUREAU_TOKEN
-        string "Companion token"
+        string "Companion token (optional; pairing is easier)"
         default "change-me"
         help
-            Shared secret. Store the same value on the PC with `bureau set-token`.
-            Use a long random value (e.g. `openssl rand -hex 16`): it is all that
-            protects firmware updates over Wi-Fi. An empty token signs nobody
-            in, and while it is empty or "change-me" the board refuses
-            firmware updates over Wi-Fi (flash over USB instead).
+            Optional shared secret. Normally you pair a computer instead:
+            Settings > Computer > Pair a computer on the board, then
+            `bureau pair` on the computer. A token set here keeps working
+            alongside paired computers: store the same value on the PC with
+            `bureau set-token`. Use a long random value (e.g.
+            `openssl rand -hex 16`). Empty or "change-me" signs nobody in, and
+            while no computer is paired either, the board refuses firmware
+            updates over Wi-Fi (flash over USB instead).
 
     config BUREAU_HOSTNAME
         string "mDNS hostname"

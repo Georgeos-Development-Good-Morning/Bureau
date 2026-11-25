@@ -90,12 +90,23 @@ static void test_art(void)
     CHECK(hub_art_check(hdr, 8, &w, &h) == HUB_ART_IGNORE);  // unknown format
 
     memcpy(buf, "BA\x01\x01", 4);
-    buf[4] = 240; buf[5] = 0; buf[6] = 240; buf[7] = 0;
-    CHECK(hub_art_check(buf, HUB_ART_MAX_FRAME, &w, &h) == HUB_ART_SET && w == 240 && h == 240);
+    // 352 x 352 (the Music page's size, advertised as art_max) is the largest accepted.
+    CHECK(HUB_ART_MAX_SIDE == 352 && HUB_ART_MAX_FRAME == 8 + 352 * 352 * 2);
+    buf[4] = 352 & 0xFF; buf[5] = 352 >> 8; buf[6] = 352 & 0xFF; buf[7] = 352 >> 8;
+    CHECK(hub_art_check(buf, HUB_ART_MAX_FRAME, &w, &h) == HUB_ART_SET && w == 352 && h == 352);
     CHECK(hub_art_check(buf, HUB_ART_MAX_FRAME - 1, &w, &h) == HUB_ART_CLEAR && w == 0);
     CHECK(hub_art_check(buf, HUB_ART_MAX_FRAME + 1, &w, &h) == HUB_ART_CLEAR);
-    buf[4] = 241;
-    CHECK(hub_art_check(buf, 8 + 241 * 240 * 2, &w, &h) == HUB_ART_CLEAR);
+    buf[4] = 353 & 0xFF; buf[5] = 353 >> 8;           // 353 x 352: one too wide
+    CHECK(hub_art_check(buf, 8 + 353 * 352 * 2, &w, &h) == HUB_ART_CLEAR);
+    buf[4] = 352 & 0xFF; buf[5] = 352 >> 8; buf[6] = 353 & 0xFF; buf[7] = 353 >> 8;
+    CHECK(hub_art_check(buf, 8 + 352 * 353 * 2, &w, &h) == HUB_ART_CLEAR);
+    // What older companions send (200, and the old 240 limit) still works.
+    buf[4] = 240; buf[5] = 0; buf[6] = 240; buf[7] = 0;
+    CHECK(hub_art_check(buf, 8 + 240 * 240 * 2, &w, &h) == HUB_ART_SET && w == 240 && h == 240);
+    buf[4] = 200; buf[6] = 200;
+    CHECK(hub_art_check(buf, 8 + 200 * 200 * 2, &w, &h) == HUB_ART_SET && w == 200 && h == 200);
+    buf[4] = 241; buf[6] = 240;
+    CHECK(hub_art_check(buf, 8 + 241 * 240 * 2, &w, &h) == HUB_ART_SET && w == 241);
     buf[4] = 0xFF; buf[5] = 0xFF; buf[6] = 0xFF; buf[7] = 0xFF;  // no overflow on 65535 x 65535
     CHECK(hub_art_check(buf, 8, &w, &h) == HUB_ART_CLEAR);
     buf[4] = 0; buf[5] = 0; buf[6] = 10; buf[7] = 0;  // 0 x 10
@@ -103,7 +114,9 @@ static void test_art(void)
     buf[4] = 3; buf[5] = 0; buf[6] = 2; buf[7] = 0;   // 3 x 2, little-endian
     CHECK(hub_art_check(buf, 8 + 12, &w, &h) == HUB_ART_SET && w == 3 && h == 2);
     buf[5] = 1;                                       // 259 wide
-    CHECK(hub_art_check(buf, 8 + 259 * 2 * 2, &w, &h) == HUB_ART_CLEAR);
+    CHECK(hub_art_check(buf, 8 + 259 * 2 * 2, &w, &h) == HUB_ART_SET && w == 259 && h == 2);
+    buf[5] = 2;                                       // 515 wide
+    CHECK(hub_art_check(buf, 8 + 515 * 2 * 2, &w, &h) == HUB_ART_CLEAR);
 }
 
 static void test_accent(void)
@@ -157,7 +170,37 @@ static void test_media(void)
     cJSON_Delete(j);
 
     hub_parse_media(NULL, &m, title, artist);
-    CHECK(!m.playing && !m.title);
+    CHECK(!m.playing && !m.title && !m.can_seek && !m.can_volume && m.volume == -1);
+
+    // Seek / volume (optional): absent means "can't" and "unknown", never 0.
+    j = parse("{\"playing\":true,\"title\":\"S\",\"duration_s\":200,\"can_seek\":true,\"can_volume\":true,\"volume\":62}");
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.can_seek && m.can_volume && m.volume == 62);
+    cJSON_Delete(j);
+    j = parse("{\"playing\":true,\"title\":\"S\"}");
+    hub_parse_media(j, &m, title, artist);
+    CHECK(!m.can_seek && !m.can_volume && m.volume == -1);
+    cJSON_Delete(j);
+    j = parse("{\"can_seek\":1,\"can_volume\":\"true\",\"volume\":\"50\"}");  // wrong types
+    hub_parse_media(j, &m, title, artist);
+    CHECK(!m.can_seek && !m.can_volume && m.volume == -1);
+    cJSON_Delete(j);
+    j = parse("{\"volume\":150.7,\"can_volume\":false,\"can_seek\":null}");      // clamped
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.volume == 100 && !m.can_volume && !m.can_seek);
+    cJSON_Delete(j);
+    j = parse("{\"volume\":-3}");
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.volume == 0);
+    cJSON_Delete(j);
+    j = parse("{\"volume\":49.5}");
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.volume == 50);
+    cJSON_Delete(j);
+    j = parse("{\"volume\":0}");  // a real 0 (muted) is known
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.volume == 0);
+    cJSON_Delete(j);
 
     // A long title is cut between characters.
     char big[1200] = "{\"title\":\"";
@@ -368,7 +411,9 @@ static void fuzz(void)
                                  "\"brightness\"", "2147483648", "-2147483649", "\"ci\"", "\"sites\"", "\"shortcuts\"",
                                  "\"usage\"", "\"five_hour\"", "\"seven_day\"", "\"pct\"", "\"resets_in_s\"",
                                  "\"sessions\"", "\"state\"", "\"permission\"", "\"working\"", "\"project\"",
-                                 "\"detail\"", "\"age_s\""};
+                                 "\"detail\"", "\"age_s\"", "\"can_seek\"", "\"can_volume\"", "\"volume\"",
+                                 "\"ok\"", "\"kind\"", "\"error\"", "\"media\"", "\"shortcut\"", "\"up\"",
+                                 "\"down\"", "\"error\"", "false"};
     char text[512];
     srand(1);
     int parsed = 0;
@@ -403,7 +448,13 @@ static void fuzz(void)
         CHECK(cl.usage_known == (cl.five_hour.known || cl.seven_day.known));
         CHECK(hub_parse_lights(j, l) <= UI_MAX_LIGHTS);
         CHECK(hub_parse_countdowns(j, e) <= UI_MAX_COUNTDOWNS);
-        CHECK(hub_parse_sites(j, s) <= UI_MAX_SITES);
+        int ns = hub_parse_sites(j, s);
+        CHECK(ns <= UI_MAX_SITES);
+        for (int k = 0; k < ns; k++) CHECK(s[k].state >= UI_SITE_UP && s[k].state <= UI_SITE_ERROR && s[k].up == (s[k].state == UI_SITE_UP));
+        CHECK(m.volume >= -1 && m.volume <= 100);
+        ui_action_result_t ar;
+        if (hub_parse_action_result(j, &ar)) CHECK(ar.id[0] && ar.kind >= UI_ACT_SHORTCUT && ar.kind <= UI_ACT_MEDIA && (!ar.ok || !ar.error[0]));
+        else CHECK(ar.id[0] == 0);
         CHECK(hub_parse_shortcuts(j, sc) <= UI_MAX_SHORTCUTS);
         hub_parse_caps(j);
         cJSON_Delete(j);
@@ -418,8 +469,114 @@ static void fuzz(void)
         if (rand() & 1) memcpy(art, "BA\x01\x01", len < 4 ? len : 4);
         int w, h;
         hub_art_t r = hub_art_check(art, len, &w, &h);
-        if (r == HUB_ART_SET) CHECK(w > 0 && h > 0 && w <= 240 && h <= 240 && len == 8 + (size_t)w * h * 2);
+        if (r == HUB_ART_SET) CHECK(w > 0 && h > 0 && w <= HUB_ART_MAX_SIDE && h <= HUB_ART_MAX_SIDE && len == 8 + (size_t)w * h * 2);
     }
+}
+
+static void test_sites_state(void)
+{
+    ui_site_t s[UI_MAX_SITES];
+    // The PROTOCOL.md example: state wins, `up` kept for old boards.
+    cJSON *j = parse("{\"sites\":[{\"name\":\"A\",\"up\":true,\"state\":\"up\",\"ms\":182},"
+                     "{\"name\":\"B\",\"up\":false,\"state\":\"down\",\"ms\":40},"
+                     "{\"name\":\"C\",\"up\":false,\"state\":\"error\",\"ms\":10004},"
+                     "{\"name\":\"D\",\"up\":true},{\"name\":\"E\",\"up\":false},"
+                     "{\"name\":\"F\",\"up\":false,\"state\":\"maintenance\"}]}");
+    int n = hub_parse_sites(j, s);
+    CHECK(n == 6);
+    CHECK(s[0].state == UI_SITE_UP && s[0].up && s[0].ms == 182);
+    CHECK(s[1].state == UI_SITE_DOWN && !s[1].up);
+    CHECK(s[2].state == UI_SITE_ERROR && !s[2].up && s[2].ms == 10004);
+    CHECK(s[3].state == UI_SITE_UP && s[3].up);       // an older companion: from `up`
+    CHECK(s[4].state == UI_SITE_DOWN && !s[4].up);
+    CHECK(s[5].state == UI_SITE_DOWN);                 // an unknown state falls back to `up`
+    cJSON_Delete(j);
+    // `state` contradicting `up`: state wins (and `up` follows it).
+    j = parse("{\"sites\":[{\"name\":\"A\",\"up\":true,\"state\":\"error\"},{\"name\":\"B\",\"state\":\"up\"},"
+              "{\"name\":\"C\",\"state\":5,\"up\":true}]}");
+    n = hub_parse_sites(j, s);
+    CHECK(n == 3 && s[0].state == UI_SITE_ERROR && !s[0].up && s[1].state == UI_SITE_UP && s[1].up);
+    CHECK(s[2].state == UI_SITE_UP);  // state of the wrong type: ignored
+    cJSON_Delete(j);
+}
+
+static void test_action_result(void)
+{
+    ui_action_result_t r;
+    cJSON *j = parse("{\"id\":\"vscode\",\"kind\":\"shortcut\",\"ok\":true}");
+    CHECK(hub_parse_action_result(j, &r) && r.kind == UI_ACT_SHORTCUT && r.ok && !strcmp(r.id, "vscode") && !r.error[0]);
+    cJSON_Delete(j);
+    j = parse("{\"id\":\"seek:73\",\"kind\":\"media\",\"ok\":false,\"error\":\"not supported\"}");
+    CHECK(hub_parse_action_result(j, &r) && r.kind == UI_ACT_MEDIA && !r.ok && !strcmp(r.id, "seek:73"));
+    CHECK(!strcmp(r.error, "not supported"));
+    cJSON_Delete(j);
+    j = parse("{\"id\":\"desk:toggle\",\"kind\":\"light\",\"ok\":true,\"error\":\"ignored when ok\"}");
+    CHECK(hub_parse_action_result(j, &r) && r.kind == UI_ACT_LIGHT && r.ok && !r.error[0]);
+    cJSON_Delete(j);
+    // Rejected: no id, empty id, ok not a boolean, unknown kind, wrong types, not an object.
+    const char *bad[] = {"{\"kind\":\"shortcut\",\"ok\":true}", "{\"id\":\"\",\"kind\":\"shortcut\",\"ok\":true}",
+                         "{\"id\":\"x\",\"kind\":\"shortcut\",\"ok\":1}", "{\"id\":\"x\",\"kind\":\"shortcut\"}",
+                         "{\"id\":\"x\",\"kind\":\"alert\",\"ok\":true}", "{\"id\":7,\"kind\":\"shortcut\",\"ok\":true}",
+                         "{\"id\":\"x\",\"kind\":[],\"ok\":true}", "[]", "{}"};
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); i++) {
+        j = parse(bad[i]);
+        CHECK(!hub_parse_action_result(j, &r) && r.id[0] == 0);
+        cJSON_Delete(j);
+    }
+    CHECK(!hub_parse_action_result(NULL, &r));
+    // An id that doesn't fit could only match a different, shorter id: dropped.
+    char big[200];
+    snprintf(big, sizeof(big), "{\"id\":\"%0*d\",\"kind\":\"shortcut\",\"ok\":true}", UI_ACT_ID_LEN, 7);
+    j = parse(big);
+    CHECK(!hub_parse_action_result(j, &r));
+    cJSON_Delete(j);
+    snprintf(big, sizeof(big), "{\"id\":\"%0*d\",\"kind\":\"shortcut\",\"ok\":true}", UI_ACT_ID_LEN - 1, 7);
+    j = parse(big);
+    CHECK(hub_parse_action_result(j, &r) && strlen(r.id) == UI_ACT_ID_LEN - 1);
+    cJSON_Delete(j);
+    // A long or broken error is cut to 40 bytes between characters; control characters go.
+    j = parse("{\"id\":\"x\",\"kind\":\"shortcut\",\"ok\":false,"
+              "\"error\":\"ééééééééééééééééééééééééé\\u0007\"}");
+    CHECK(hub_parse_action_result(j, &r) && !r.ok && strlen(r.error) == 40);
+    cJSON_Delete(j);
+    j = parse("{\"id\":\"x\",\"kind\":\"media\",\"ok\":false,\"error\":\"a\\tb\"}");
+    CHECK(hub_parse_action_result(j, &r) && !strcmp(r.error, "a b"));
+    cJSON_Delete(j);
+    j = parse("{\"id\":\"x\",\"kind\":\"media\",\"ok\":false,\"error\":3}");
+    CHECK(hub_parse_action_result(j, &r) && !r.error[0]);
+    cJSON_Delete(j);
+}
+
+static void test_diag(void)
+{
+    CHECK(!strcmp(hub_reset_reason_name(1), "poweron") && !strcmp(hub_reset_reason_name(4), "panic"));
+    CHECK(!strcmp(hub_reset_reason_name(15), "cpu_lockup") && !strcmp(hub_reset_reason_name(0), "unknown"));
+    CHECK(!strcmp(hub_reset_reason_name(16), "unknown") && !strcmp(hub_reset_reason_name(-1), "unknown"));
+    hub_diag_t d = {.firmware = "0.1.0", .uptime_s = 3600, .internal_free = 61234, .internal_min_free = 40000,
+                    .internal_largest = 30000, .psram_free = 7000000, .psram_min_free = 6500000,
+                    .lv_objects = 812, .rssi = -58, .reset_reason = 1, .stack_free = 2100};
+    cJSON *data = cJSON_CreateObject();
+    hub_diag_fill(data, &d);
+    char *text = cJSON_PrintUnformatted(data);
+    CHECK(!strcmp(text, "{\"firmware\":\"0.1.0\",\"uptime_s\":3600,\"heap\":{\"internal_free\":61234,"
+                        "\"internal_min_free\":40000,\"internal_largest\":30000,\"psram_free\":7000000,"
+                        "\"psram_min_free\":6500000},\"httpd_stack_free\":2100,\"lv_objects\":812,\"rssi\":-58,"
+                        "\"reset_reason\":\"poweron\"}"));
+    CHECK(hub_json_depth_ok(text, strlen(text), HUB_JSON_MAX_DEPTH));
+    free(text);
+    cJSON_Delete(data);
+    // Unknowns are left out, never sent as 0; big numbers stay exact.
+    d = (hub_diag_t){.firmware = NULL, .uptime_s = 4000000000u, .psram_free = 8388608, .lv_objects = -1,
+                     .rssi = 0, .reset_reason = 99, .stack_free = -1};
+    data = cJSON_CreateObject();
+    hub_diag_fill(data, &d);
+    CHECK(!cJSON_GetObjectItem(data, "lv_objects") && !cJSON_GetObjectItem(data, "rssi"));
+    CHECK(!cJSON_GetObjectItem(data, "httpd_stack_free"));
+    CHECK(!strcmp(cJSON_GetObjectItem(data, "firmware")->valuestring, ""));
+    CHECK(cJSON_GetObjectItem(data, "uptime_s")->valuedouble == 4000000000.0);
+    CHECK(cJSON_GetObjectItem(cJSON_GetObjectItem(data, "heap"), "psram_free")->valuedouble == 8388608.0);
+    CHECK(!strcmp(cJSON_GetObjectItem(data, "reset_reason")->valuestring, "unknown"));
+    cJSON_Delete(data);
 }
 
 int main(void)
@@ -434,6 +591,9 @@ int main(void)
     test_stats();
     test_lists();
     test_claude();
+    test_sites_state();
+    test_action_result();
+    test_diag();
     fuzz();
     printf("hub tests passed (%d checks)\n", checks);
     return 0;

@@ -1,0 +1,66 @@
+// Saved Wi-Fi networks: up to WIFI_STORE_MAX, kept in NVS as one blob.
+//
+// Passwords never leave this module except to esp_wifi_set_config(), and are
+// never logged. The first half (the list itself) is pure C, built on the host
+// by firmware/tests with WIFI_STORE_HOST_TEST.
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define WIFI_STORE_MAX 5
+#define WIFI_SSID_MAX  32  // bytes
+#define WIFI_PASS_MAX  64  // bytes (64 = a raw hex PSK)
+
+typedef struct {
+    char ssid[WIFI_SSID_MAX + 1];
+    char pass[WIFI_PASS_MAX + 1];  // "" = open network
+    uint32_t last_ok;              // when it last connected, as a sequence number; 0 = never
+} wifi_net_t;
+
+typedef struct {
+    uint8_t version;               // WIFI_STORE_VERSION once loaded or saved
+    uint8_t n;
+    uint32_t seq;                  // the last last_ok handed out
+    wifi_net_t net[WIFI_STORE_MAX];
+} wifi_list_t;
+
+#define WIFI_STORE_VERSION 1
+
+// 1-32 bytes, no control characters.
+bool wifi_ssid_valid(const char *ssid);
+// "" (open), 8-63 printable ASCII characters (WPA passphrase), 5 or 13 (WEP), or 64 hex digits.
+bool wifi_pass_valid(const char *pass);
+
+int wifi_list_find(const wifi_list_t *l, const char *ssid);
+// Adds a network or changes its password. When the list is full, the network
+// that connected least recently (never-connected ones first) makes room.
+// False if the SSID or password is not valid.
+bool wifi_list_put(wifi_list_t *l, const char *ssid, const char *pass);
+bool wifi_list_forget(wifi_list_t *l, const char *ssid);
+// `ssid` just connected. True if that changed the list (it was not already the
+// most recent), i.e. it needs saving: a board that reconnects to the same
+// network every day doesn't write flash every time.
+bool wifi_list_mark_ok(wifi_list_t *l, const char *ssid);
+// Checks a list read back from flash. False: discard it.
+bool wifi_list_valid(const wifi_list_t *l);
+
+// A network seen in a scan.
+typedef struct {
+    char ssid[WIFI_SSID_MAX + 1];
+    int rssi;  // dBm
+} wifi_seen_t;
+
+// The order in which to try the saved networks: those seen in the scan first,
+// the one that connected most recently first, then by signal strength; then
+// those not seen (they may hide their name), most recent first. Writes up to
+// WIFI_STORE_MAX indices into `order`; returns how many.
+int wifi_list_order(const wifi_list_t *l, const wifi_seen_t *seen, int n_seen, int *order);
+
+#ifndef WIFI_STORE_HOST_TEST
+// ---- on the board (NVS) ------------------------------------------------------------------
+// Empty list when nothing (valid) is saved.
+void wifi_store_load(wifi_list_t *l);
+void wifi_store_save(const wifi_list_t *l);
+#endif

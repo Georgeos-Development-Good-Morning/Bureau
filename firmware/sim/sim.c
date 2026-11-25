@@ -9,6 +9,8 @@
 // "extreme" = 100 % everywhere, 105 °C, 9999 Mb/s, an empty disk, an 80-character title,
 // "notemp" = no temperatures reported, "paused" = the track is paused.
 // tab: home (default), system, music, shortcuts, lights, shopping, transit, agenda, github, settings,
+//      the set-up screens (sim_net.c: wifi, wifi-scanning, wifi-empty, wifi-pass, wifi-pass-shown,
+//      wifi-connecting, wifi-fail, wifi-fail-notfound, wifi-fail-timeout, pair, settings-wifi, settings-pc),
 //      "apps" for Home with the "All apps" sheet open, "ambient" for Standby (a long press on the
 //      clock), or "perf" for System's performance mode.
 // BUREAU_FACE=digital|analog picks Standby's clock face. BUREAU_IDLE=1 lets Standby open by itself
@@ -30,6 +32,16 @@
 //   nousage: sessions but no plan usage; stale: usage read 25 min ago, weekly window missing;
 //   four: four sessions with long project names, usage at 87 % and 97 %.
 // BUREAU_CLAUDE_SEQ=repeat|new|away: what happens 3 s after that first message (see below).
+// BUREAU_SEEK=1: the player can seek (`can_seek`). BUREAU_VOLUME=62: the computer can set its
+// volume and it is at 62 (`can_volume`, `volume`).
+// BUREAU_DRAG="x0,y0,x1,y1": a finger presses at x0,y0, slides to x1,y1 and stays down while the
+// image is written (BUREAU_DRAG_UP=1: it lifts first, so the image shows what was sent, pending).
+// BUREAU_AFTER=5: then 5 s pass with no message from the companion (an unconfirmed seek reverts).
+// BUREAU_RESULT="kind,id,ok[,error]": after the tap, the companion answers with an action_result,
+// e.g. BUREAU_RESULT="shortcut,vscode,1" or "shortcut,deploy,0,not found" or "media,seek:120,0,timed out".
+// BUREAU_SITES=failed: one site down and one whose check failed; "checkfailed": none down, two
+// checks failed (DNS / timeout on the companion's side).
+// BUREAU_ART=352: the cover arrives at 352 x 352 (art_max), drawn 1:1 on the Music page.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -127,6 +139,9 @@ int main(int argc,char**argv){
     m.position_s=3601; m.duration_s=4500;
   }
   if(getenv("BUREAU_ACCENT")){ m.accent=strtoul(getenv("BUREAU_ACCENT"),NULL,16); m.has_accent=m.accent!=0; }
+  m.volume=-1;
+  if(getenv("BUREAU_SEEK")) m.can_seek=atoi(getenv("BUREAU_SEEK"))!=0;
+  if(getenv("BUREAU_VOLUME")){ m.can_volume=true; m.volume=atoi(getenv("BUREAU_VOLUME")); }
   static ui_transit_t tr={.n_lines=4,.lines={{"1",UI_LINE_NORMAL},{"2",UI_LINE_ALERT,"Service disruption between Berri-UQAM and Côte-Vertu. Service is expected to resume around 8:45."},{"4",UI_LINE_NORMAL},{"5",UI_LINE_NORMAL}},
     .n_deps=4,.deps={{"24","Sherbrooke O",{3,12,25},3},{"105","Sherbrooke O",{0,14},2},{"80","Du Parc N",{7},1},{"165","Côte-des-Neiges",{0},0}}};
   if(online) ui_set_transit(&tr);
@@ -140,24 +155,30 @@ int main(int argc,char**argv){
   static ui_countdown_t cd[]={{"Invoice due",0},{"Dentist",1},{"Client launch, phase 2",3},
     {"Portfolio review",12},{"Mum's birthday",43},{"Conference talk",67}};
   for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; }
-  static const ui_site_t si[]={{"Client A",true,182},{"Client B shop",true,640},{"Portfolio",false,10004},{"Staging",true,95}};
+  static ui_site_t si[]={{"Client A",true,UI_SITE_UP,182},{"Client B shop",true,UI_SITE_UP,640},{"Portfolio",false,UI_SITE_DOWN,10004},{"Staging",true,UI_SITE_UP,95}};
+  const char*sites=getenv("BUREAU_SITES");
+  if(sites && !strcmp(sites,"failed")) si[3]=(ui_site_t){"Staging",false,UI_SITE_ERROR,10002};
+  if(sites && !strcmp(sites,"checkfailed")){ si[2]=(ui_site_t){"Portfolio",false,UI_SITE_ERROR,10004}; si[3]=(ui_site_t){"Staging",false,UI_SITE_ERROR,31}; }
   if(online){ ui_set_countdowns(cd,6); ui_set_sites(si,4); }
   if(online && (!getenv("BUREAU_ART") || atoi(getenv("BUREAU_ART")))){
-    // A made-up cover: a sunset gradient with a sun.
-    static uint16_t art[200*200];
-    for(int y=0;y<200;y++) for(int x=0;x<200;x++){
-      int r=40+y*215/200, g=20+y*110/200, b=120-y*60/200;
-      int dx=x-100, dy=y-118; if(dx*dx+dy*dy<38*38){ r=255; g=215; b=120; }
-      if(y>150){ r=20+(x*7+y*13)%24; g=18; b=44; }
-      art[y*200+x]=(uint16_t)(((r>>3)<<11)|((g>>2)<<5)|(b>>3)); }
-    ui_set_album_art((const uint8_t*)art,200,200);
+    // A made-up cover: a sunset gradient with a sun (200 px, or 352 with BUREAU_ART=352).
+    static uint16_t art[352*352];
+    int A=getenv("BUREAU_ART") && atoi(getenv("BUREAU_ART"))==352 ? 352 : 200;
+    for(int y=0;y<A;y++) for(int x=0;x<A;x++){
+      int r=40+y*215/A, g=20+y*110/A, b=120-y*60/A;
+      int dx=x-A/2, dy=y-A*118/200; if(dx*dx+dy*dy<(A*38/200)*(A*38/200)){ r=255; g=215; b=120; }
+      if(y>A*150/200){ r=20+(x*7+y*13)%24; g=18; b=44; }
+      art[y*A+x]=(uint16_t)(((r>>3)<<11)|((g>>2)<<5)|(b>>3)); }
+    ui_set_album_art((const uint8_t*)art,A,A);
   }
   if(online){
     // A minute of history, so the chart has something to show.
     for(int i=0;i<60;i++){ ui_stats_t h=s; h.cpu_load=fmaxf(2,s.cpu_load+18*sinf(i/5.0f)+7*sinf(i*1.7f));
       h.gpu_load=s.gpu_load+12*sinf(i/8.0f+1); h.ram_pct=s.ram_pct+i/20.0f-3; ui_set_stats(&h); }
     ui_set_stats(&s);
-    ui_set_media(strcmp(st,"idle") ? &m : NULL);
+    // Idle: nothing playing (with BUREAU_VOLUME, the computer's volume is still known).
+    ui_media_t none={.playing=false,.volume=m.volume,.can_volume=m.can_volume};
+    ui_set_media(strcmp(st,"idle") ? &m : m.can_volume ? &none : NULL);
   }
   if(!strcmp(st,"stale")){ online=false; run(150); run(24000); }
   static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","claude","settings"};
@@ -191,6 +212,8 @@ int main(int argc,char**argv){
       if(!strcmp(seq,"away")) online=false; else ui_set_claude(&c); }
   }
   run(200);
+  { int sx,sy; extern int sim_setup_tab(const char*,int*,int*);  // Wi-Fi / pairing screens (sim_net.c)
+    if(sim_setup_tab(tabarg,&sx,&sy)){ run(80); if(sx>=0){ tap_x=sx; tap_y=sy; tap_down=true; run(10); tap_down=false; run(60); } } }
   if(!strcmp(tabarg,"perf")){ tap_x=800-16-60; tap_y=32; tap_down=true; run(10); tap_down=false; run(60); }
   if(!strcmp(tabarg,"apps")){ ui_show_launcher(true); run(60); }
   if(!strcmp(tabarg,"ambient")){ tap_x=120; tap_y=120; tap_down=true; run(90); tap_down=false; run(30); }
@@ -199,7 +222,20 @@ int main(int argc,char**argv){
            tabs[shown_tab],count_objs(lv_obj_get_child(scr,shown_tab)),count_objs(lv_layer_top())-1,count_objs(scr)); }
   if(getenv("BUREAU_WAIT")) run(atoi(getenv("BUREAU_WAIT"))*100);
   if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); }
+  if(getenv("BUREAU_RESULT")){
+    char kind[16]="",id[48]="",err[41]=""; int ok=1;
+    if(sscanf(getenv("BUREAU_RESULT"),"%15[^,],%47[^,],%d,%40[^\n]",kind,id,&ok,err)>=3){
+      ui_action_result_t r={.kind=!strcmp(kind,"media")?UI_ACT_MEDIA:!strcmp(kind,"light")?UI_ACT_LIGHT:UI_ACT_SHORTCUT,.ok=ok!=0};
+      snprintf(r.id,sizeof r.id,"%s",id); snprintf(r.error,sizeof r.error,"%s",err);
+      ui_action_result(&r); run(30); } }
   if(getenv("BUREAU_PRESS") && sscanf(getenv("BUREAU_PRESS"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(15); }
+  { int x0,y0,x1,y1;
+    if(getenv("BUREAU_DRAG") && sscanf(getenv("BUREAU_DRAG"),"%d,%d,%d,%d",&x0,&y0,&x1,&y1)==4){
+      tap_x=x0; tap_y=y0; tap_down=true; run(5);
+      for(int k=1;k<=12;k++){ tap_x=x0+(x1-x0)*k/12; tap_y=y0+(y1-y0)*k/12; run(3); }
+      run(10);
+      if(getenv("BUREAU_DRAG_UP") && atoi(getenv("BUREAU_DRAG_UP"))){ tap_down=false; run(30); } } }
+  if(getenv("BUREAU_AFTER")) run(atoi(getenv("BUREAU_AFTER"))*100);  // seconds after the drag, no new messages
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }
   if(!strcmp(st,"watch")){  // stay on this tab and record 8 seconds
     char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;

@@ -28,12 +28,70 @@ def check_media(data: dict) -> list[str]:
     problems = []
     if not isinstance(data.get("playing"), bool):
         problems.append("'playing' must be true or false")
+    for flag in ("can_seek", "can_volume"):
+        if flag in data and not isinstance(data[flag], bool):
+            problems.append(f"'{flag}' must be true or false")
+    if data.get("can_seek") is True and not (data.get("title") and _count(data.get("duration_s"), 1)):
+        problems.append("'can_seek' needs a track with a known 'duration_s'")
+    if "volume" in data and not (isinstance(data["volume"], int) and not isinstance(data["volume"], bool)
+                                 and 0 <= data["volume"] <= 100):
+        problems.append(f"'volume' must be an integer 0-100, got {data['volume']!r}")
+    if data.get("can_volume") is True and "volume" not in data:
+        problems.append("'can_volume' sent without 'volume'")
     if "accent" in data:
         accent = data["accent"]
         if not isinstance(accent, str) or not ACCENT.match(accent):
             problems.append(f"'accent' must be \"#RRGGBB\", got {accent!r}")
         elif not data.get("title"):
             problems.append("'accent' sent without a track")
+    return problems
+
+
+SITE_STATES = ("up", "down", "error")
+
+
+def check_uptime(data: dict) -> list[str]:
+    """What's wrong with an `uptime` payload, per PROTOCOL.md (empty list: nothing)."""
+    problems = []
+    sites = data.get("sites")
+    if not isinstance(sites, list):
+        return ["'sites' must be a list"]
+    if len(sites) > 6:
+        problems.append(f"at most 6 sites, got {len(sites)}")
+    for n, site in enumerate(sites):
+        where = f"sites[{n}]"
+        if not isinstance(site, dict) or not isinstance(site.get("name"), str):
+            problems.append(f"{where} needs a 'name'")
+            continue
+        if not isinstance(site.get("up"), bool):
+            problems.append(f"{where}.up must be true or false (older boards read only that)")
+        state = site.get("state")
+        if state is not None:
+            if state not in SITE_STATES:
+                problems.append(f"{where}.state unknown: {state!r}")
+            elif site.get("up") is not (state == "up"):
+                problems.append(f"{where}.up must be true exactly when state is 'up'")
+    return problems
+
+
+ACTION_KINDS = ("shortcut", "light", "media")
+
+
+def check_action_result(data: dict) -> list[str]:
+    """What's wrong with an `action_result` payload, per PROTOCOL.md (empty list: nothing)."""
+    problems = []
+    if not isinstance(data.get("id"), str) or not data["id"]:
+        problems.append("'id' must be the action id the board sent")
+    if data.get("kind") not in ACTION_KINDS:
+        problems.append(f"'kind' must be one of {ACTION_KINDS}, got {data.get('kind')!r}")
+    if not isinstance(data.get("ok"), bool):
+        problems.append("'ok' must be true or false")
+    if "error" in data:
+        err = data["error"]
+        if not isinstance(err, str) or len(err.encode("utf-8")) > 40:
+            problems.append("'error' must be a string of at most 40 bytes")
+        if data.get("ok") is True:
+            problems.append("'error' only goes with ok: false")
     return problems
 
 
@@ -105,16 +163,64 @@ def swatch(accent: str) -> str:
     return f"\x1b[48;2;{r};{g};{b}m    \x1b[0m {accent}"
 
 
+# What a board sends as `diag` (numbers from the simulator; a real board measures them).
+SAMPLE_DIAG = {"firmware": "mock", "uptime_s": 3600,
+               "heap": {"internal_free": 61234, "internal_min_free": 40112, "internal_largest": 30720,
+                        "psram_free": 6815744, "psram_min_free": 6291456},
+               "httpd_stack_free": 2100, "lv_objects": 1075, "rssi": -58, "reset_reason": "poweron"}
+
+
 class MockBoard:
-    def __init__(self, token: str, tap_every: float = 0, quiet: bool = False) -> None:
+    def __init__(self, token: str, tap_every: float = 0, quiet: bool = False,
+                 art_max: int | None = 352, diag: dict | None = None) -> None:
         self.token = token
         self.tap_every = tap_every
         self.quiet = quiet
+        self.art_max = art_max            # advertised in `welcome`; None = an older board
+        self.diag = diag                  # sent once right after `welcome`, when given
+        self.ws = None                    # the companion's connection, for tests that send actions
+        self.results: list[dict] = []     # `action_result` payloads received
         self.received: list[Message] = []
         self.binary: list[bytes] = []
         self.hello: Message | None = None
         self.problems: list[str] = []     # protocol violations seen (tests check this is empty)
         self.accent: str | None = None    # the Music tab's current tint; None = default
+
+    # Pairing, as the firmware does it (pair.c): a code is "on screen" while pair_code is set,
+    # works once, and five wrong codes burn it. A successful pairing replaces `token`.
+    pair_code: str | None = None
+    pair_fails: int = 0
+    paired: list[str] = []
+
+    async def _pair(self, ws, msg: Message) -> None:
+        import secrets
+
+        def error(code: str):
+            return ws.send(Message("error", {"code": code}).encode())
+
+        if msg.v != protocol.VERSION:
+            await error("bad_version")
+            return
+        if self.pair_fails >= 5:
+            await error("pair_locked")
+            return
+        if not self.pair_code:
+            await error("pair_closed")
+            return
+        code = msg.data.get("code")
+        if not isinstance(code, str) or not secrets.compare_digest(code.encode(), self.pair_code.encode()):
+            self.pair_fails += 1
+            if self.pair_fails >= 5:
+                self.pair_code = None
+            await error("pair_locked" if self.pair_fails >= 5 else "bad_code")
+            self.log("pairing refused: wrong code")
+            return
+        self.pair_code = None                       # single use
+        self.token = secrets.token_hex(32)
+        name = (msg.data.get("companion") or {}).get("name", "computer")
+        self.paired = [*self.paired, str(name)]
+        self.log(f"paired with {name}")
+        await ws.send(Message("paired", {"token": self.token, "board": {"name": "mock"}}).encode())
 
     def log(self, *a) -> None:
         if not self.quiet:
@@ -125,6 +231,9 @@ class MockBoard:
             first = protocol.decode(await ws.recv())
         except Exception as e:
             self.log("bad first message:", e)
+            return
+        if first.type == "pair":
+            await self._pair(ws, first)
             return
         if first.type != "hello":
             await ws.send(Message("error", {"code": "hello_required"}).encode())
@@ -141,7 +250,13 @@ class MockBoard:
         c = first.data.get("companion", {})
         self.log(f"hello from {c.get('name')} {c.get('version')} on {c.get('os')}")
         self.log("capabilities:", ", ".join(first.data.get("capabilities", [])))
-        await ws.send(Message("welcome", {"firmware": "mock", "screen": {"w": 800, "h": 480}}).encode())
+        welcome = {"firmware": "mock", "screen": {"w": 800, "h": 480}}
+        if self.art_max is not None:
+            welcome["art_max"] = self.art_max
+        await ws.send(Message("welcome", welcome).encode())
+        self.ws = ws
+        if self.diag is not None:
+            await ws.send(Message("diag", self.diag).encode())
 
         tapper = asyncio.create_task(self._tap(ws)) if self.tap_every else None
         try:
@@ -149,6 +264,7 @@ class MockBoard:
                 if isinstance(raw, bytes):   # a binary frame: album art
                     self.binary.append(raw)
                     self.log(f"binary  {len(raw)} bytes, starts {raw[:8].hex()}")
+                    self._art(raw)
                     continue
                 msg = protocol.decode(raw)
                 self.received.append(msg)
@@ -157,12 +273,35 @@ class MockBoard:
                     self._media(msg.data)
                 elif msg.type == "claude":
                     self._claude(msg.data)
+                elif msg.type == "uptime":
+                    self._check("uptime", check_uptime(msg.data))
+                elif msg.type == "action_result":
+                    self.results.append(msg.data)
+                    self._check("action_result", check_action_result(msg.data))
         except websockets.ConnectionClosed:
             pass
         finally:
             if tapper:
                 tapper.cancel()
             self.log("companion disconnected")
+
+    def _check(self, what: str, problems: list[str]) -> None:
+        for p in problems:
+            self.log(f"PROTOCOL VIOLATION ({what}):", p)
+        self.problems += problems
+
+    def _art(self, raw: bytes) -> None:
+        """Covers must fit what this board advertised (240 for boards without art_max)."""
+        if len(raw) < 8 or raw[:2] != b"BA":
+            return self._check("binary", ["binary frame without the BA header"])
+        w, h = int.from_bytes(raw[4:6], "little"), int.from_bytes(raw[6:8], "little")
+        limit = self.art_max if self.art_max is not None else 240
+        problems = []
+        if w > limit or h > limit:
+            problems.append(f"cover {w}x{h} is bigger than this board takes ({limit})")
+        if len(raw) != 8 + w * h * 2:
+            problems.append(f"cover {w}x{h} with {len(raw) - 8} bytes of pixels")
+        self._check("binary", problems)
 
     def _media(self, data: dict) -> None:
         problems = check_media(data)
@@ -201,10 +340,15 @@ def main() -> None:
     ap.add_argument("--port", type=int, default=8765)
     ap.add_argument("--token", default="dev")
     ap.add_argument("--tap-every", type=float, default=0, help="send a fake media tap every N seconds")
+    ap.add_argument("--art-max", type=int, default=352, help="art_max in welcome (0: leave it out, like old firmware)")
+    ap.add_argument("--diag", action="store_true", help="send a sample `diag` after welcome")
+    ap.add_argument("--pair-code", help="show this 6-digit pairing code (try `bureau pair --host localhost --port 8765`)")
     args = ap.parse_args()
 
     async def serve() -> None:
-        board = MockBoard(args.token, args.tap_every)
+        board = MockBoard(args.token, args.tap_every, art_max=args.art_max or None,
+                          diag=SAMPLE_DIAG if args.diag else None)
+        board.pair_code = args.pair_code
         async with websockets.serve(board.handler, "0.0.0.0", args.port):
             print(f"mock board on ws://localhost:{args.port}/ws  (token: {args.token})")
             await asyncio.Future()

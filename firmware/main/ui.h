@@ -44,6 +44,9 @@ typedef struct {
     int position_s, duration_s;  // <=0 duration = unknown, progress bar hidden
     bool has_accent;             // false = companion sent no accent colour
     uint32_t accent;             // 0xRRGGBB dominant artwork colour (optional `accent` field)
+    bool can_seek;               // the player accepts `seek:<s>` (optional field; absent = false)
+    bool can_volume;             // the computer accepts `volume:<0-100>` (absent = false)
+    int volume;                  // system output volume 0-100; -1 = unknown
 } ui_media_t;
 
 typedef struct {
@@ -118,9 +121,12 @@ typedef struct {
     int month, day;  // 1-12, 1-31
 } ui_countdown_t;
 
+enum { UI_SITE_UP, UI_SITE_DOWN, UI_SITE_ERROR };  // error: the check itself failed (DNS, timeout)
+
 typedef struct {
     char name[32];
     bool up;
+    int state;       // UI_SITE_*; from `state`, or from `up` for companions that don't send it
     int ms;          // how long it took to answer
 } ui_site_t;
 
@@ -150,6 +156,18 @@ typedef struct {
     int n_sessions;    // most urgent first, as the companion sends them
 } ui_claude_t;
 
+// The companion's answer to an `action` the board sent. See `action_result` in PROTOCOL.md.
+enum { UI_ACT_SHORTCUT, UI_ACT_LIGHT, UI_ACT_MEDIA };
+#define UI_ACT_ID_LEN    48
+#define UI_ACT_ERROR_LEN 41  // 40 bytes and the final 0
+
+typedef struct {
+    int kind;                    // UI_ACT_*
+    char id[UI_ACT_ID_LEN];      // the action id the board sent ("vscode", "seek:73")
+    bool ok;                     // shortcuts: started (not "finished"); media: the player took it
+    char error[UI_ACT_ERROR_LEN];  // short reason when !ok; may be ""
+} ui_action_result_t;
+
 #define UI_MAX_SHORTCUTS 6
 #define UI_ID_LEN 24
 #define UI_LABEL_LEN 24
@@ -167,6 +185,10 @@ void ui_set_media(const ui_media_t *m);
 void ui_set_shortcuts(const ui_shortcut_t *items, int n);
 void ui_set_countdowns(const ui_countdown_t *events, int n);
 void ui_set_sites(const ui_site_t *sites, int n);
+// The companion's result for an action this board sent (shortcut keys, media controls).
+void ui_action_result(const ui_action_result_t *r);
+// Number of LVGL objects on the screen and the top layer (diagnostics).
+int ui_obj_count(void);
 // The cover of the current track: w x h pixels of RGB565, copied. NULL removes it.
 void ui_set_album_art(const uint8_t *rgb565, int w, int h);
 // Covers the screen with "Updating... 42 %" during a firmware update; a negative value removes it.

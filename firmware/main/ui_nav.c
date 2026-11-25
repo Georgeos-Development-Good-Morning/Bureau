@@ -4,6 +4,7 @@
 #include <string.h>
 
 #include "ui_internal.h"
+#include "ui_setup.h"
 
 static const ui_page_t *const PAGES[UI_TAB_COUNT] = {
     [UI_TAB_HOME] = &ui_page_home,           [UI_TAB_SYSTEM] = &ui_page_system,
@@ -53,6 +54,7 @@ void ui_nav_broadcast(int ev)
         if (s_root[i] && PAGES[i]->event) PAGES[i]->event(ev);
     }
     ui_ambient_event(ev);
+    ui_setup_event(ev);
     if (ev == UI_EV_MEDIA || ev == UI_EV_ACCENT) dock_media();
     if (ev == UI_EV_DESTROY) s_dock = s_dock_playing = NULL;
 }
@@ -407,6 +409,7 @@ void ui_nav_build(lv_obj_t *scr)
     static lv_obj_t *s_gesture_scr;
     if (s_gesture_scr != scr) lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, NULL);
     s_gesture_scr = scr;
+    ui_setup_rebuilt();  // a Wi-Fi or pairing step that was open before a rebuild comes back
 }
 
 void ui_nav_layout(void)

@@ -16,7 +16,7 @@ from bureau import art, config, providers, redact
 from bureau.app import Companion, Poller
 from bureau.config import Config
 from bureau.protocol import Message
-from bureau.providers.base import MediaProvider, NowPlaying, Shortcut, ShortcutRunner, StatsProvider
+from bureau.providers.base import ActionError, MediaProvider, NowPlaying, Shortcut, ShortcutRunner, StatsProvider
 from bureau.providers.common import shortcuts as shortcuts_mod
 from bureau.providers.common import stats as stats_mod
 from bureau.providers.common.github import Github, GithubConfig
@@ -351,7 +351,8 @@ def test_command_shortcut_never_uses_a_shell(monkeypatch):
     # Windows: the line goes to CreateProcess as-is (no cmd.exe), quoted paths intact.
     WindowsShortcuts().run(Shortcut("x", "x", "command", '"C:\\Program Files\\App\\app.exe" --x'))
     assert seen[-1] == (('"C:\\Program Files\\App\\app.exe" --x',), {})
-    LinuxShortcuts().run(Shortcut("x", "x", "command", "   "))    # nothing to run: no crash
+    with pytest.raises(ActionError, match="not configured"):        # nothing to run: reported, no crash
+        LinuxShortcuts().run(Shortcut("x", "x", "command", "   "))
     assert len(seen) == 2
 
 
@@ -364,7 +365,8 @@ def test_windows_app_fallback_refuses_cmd_metacharacters(monkeypatch):
     monkeypatch.setattr(windows.os, "startfile", nope, raising=False)
     seen = []
     monkeypatch.setattr(windows.subprocess, "Popen", lambda *a, **k: seen.append(a))
-    windows.WindowsShortcuts().open_app("spotify: & calc.exe")
+    with pytest.raises(ActionError):      # refused, and the board is told it failed
+        windows.WindowsShortcuts().open_app("spotify: & calc.exe")
     assert seen == []
     windows.WindowsShortcuts().open_app("spotify:")
     assert seen == [(["cmd", "/c", "start", "", "spotify:"],)]

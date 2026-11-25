@@ -1,13 +1,26 @@
 """Site uptime: is each website answering, and how fast.
 
-A site is "up" when it answers with a normal page (HTTP 200-399, after
-following redirects) within 10 seconds. Anything else, including an error
-page, counts as down.
+Each site gets a `state` (PROTOCOL.md, `uptime`):
+
+- "up": it answered with a normal page (HTTP 200-399, after following redirects)
+  within 10 seconds.
+- "down": the site itself said no: an HTTP error status (400-599), the connection
+  refused or reset, or a TLS handshake / certificate failure. Visitors would get an
+  error too.
+- "error": the check couldn't tell: the name didn't resolve (DNS), no answer within
+  10 seconds (timeout), this computer's network is unreachable, or something else
+  went wrong on our side. Shown as "Check failed", not as an outage.
+
+`up` (true only for "up") is still sent for boards that don't know `state`.
 """
 
 from __future__ import annotations
 
+import errno
+import http.client
 import logging
+import socket
+import ssl
 import time
 import urllib.error
 import urllib.request
@@ -29,19 +42,46 @@ class Site:
     url: str
 
 
+# Our side can't reach anything: the answer says nothing about the site.
+_LOCAL_ERRNOS = {errno.ENETUNREACH, errno.ENETDOWN, errno.EHOSTUNREACH, errno.EADDRNOTAVAIL}
+
+
+def classify(exc: BaseException) -> str:
+    """"down" or "error" for an exception from urlopen (see the module docstring)."""
+    if isinstance(exc, urllib.error.HTTPError):
+        return "down"
+    reason = exc.reason if isinstance(exc, urllib.error.URLError) else exc
+    if isinstance(reason, (socket.gaierror, socket.herror)):
+        return "error"                        # DNS
+    if isinstance(reason, (TimeoutError, socket.timeout)):
+        return "error"                        # no answer in time: can't say whose fault
+    if isinstance(reason, ssl.SSLError):      # includes certificate failures
+        return "down"
+    if isinstance(reason, (ConnectionRefusedError, ConnectionResetError, ConnectionAbortedError)):
+        return "down"
+    if isinstance(reason, OSError) and reason.errno in _LOCAL_ERRNOS:
+        return "error"
+    if isinstance(reason, (http.client.HTTPException,)):
+        return "down"                         # it answered, but not with HTTP that makes sense
+    return "error"
+
+
 def check(site: Site) -> dict[str, Any]:
     start = time.monotonic()
-    up = False
+    state = "error"
     try:
         req = urllib.request.Request(site.url, headers={"User-Agent": "bureau-uptime"})
         with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
             resp.read(1)                      # wait for the first byte of the page
-            up = 200 <= resp.status < 400
+            state = "up" if 200 <= resp.status < 400 else "down"
     except urllib.error.HTTPError as e:
         log.debug("%s answered %s", redact_url(site.url), e.code)
+        state = "down"
     except Exception as e:                    # DNS, refused, timeout, bad certificate
-        log.debug("%s unreachable: %s", redact_url(site.url), type(e).__name__)
-    return {"name": site.name, "up": up, "ms": int((time.monotonic() - start) * 1000)}
+        state = classify(e)
+        log.debug("%s unreachable (%s): %s", redact_url(site.url), state, type(e).__name__)
+    return {"name": site.name, "up": state == "up", "state": state,
+            "ms": int((time.monotonic() - start) * 1000)}
 
 
 class Uptime:

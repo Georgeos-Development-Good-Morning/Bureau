@@ -3,8 +3,9 @@
 //   [ artwork 352 x 352 ]  NOW PLAYING ▮▮▮
 //                          Title (one line at 48 px, else two at 32 px, then "...")
 //                          Artist
-//                          ━━━━━━━━━━━━━━━━━━━━  1:15            -2:48
+//                          ━━━━━━━●━━━━━━━━━━━━  1:15            -2:48
 //                             ⏮     ⏯     ⏭
+//                          🔈 ━━━━━━━━━●━━━━━━━  62      (only when the computer can set it)
 //
 // The whole page is tinted with the artwork's accent colour (ui_music_accent),
 // which fades with the track. The position advances on the board between
@@ -15,7 +16,14 @@
 //
 // Without artwork: a tinted square with a note and an equaliser. With nothing
 // playing: a record, an invitation, and the play button (it resumes the last player).
-// The protocol has no source app, queue, seeking or volume, so none is shown.
+//
+// Seeking: when the companion says the player can (`can_seek`), the bar has a knob and
+// can be dragged (a 48 px tall grab area that never starts a page swipe). While the
+// finger is down the times show where it would go; on release the board sends
+// `seek:<s>` and shows that position, dimmed, until the player reports it (ui.c).
+// Volume: the computer's output volume, a slider under the controls, only when the
+// companion can set it (`can_volume`). Sent at most 4 times a second while dragging
+// and once more on release. Without either flag the page looks as before.
 #include <stdio.h>
 #include <string.h>
 
@@ -29,12 +37,19 @@
 #define COL_W (UI_BODY_W - COL_X - 16)
 #define PLAY  88
 #define SKIP  64
-#define CTRL_Y (ART_Y + ART - PLAY)
-#define BAR_Y  (CTRL_Y - 64)
+#define VOL_H  48                         // the volume row (the slider's grab area)
+#define SEEK_GRAB 20                      // grab area above and below the 8 px bar
+#define VOL_EVERY_MS 250                  // at most 4 volume messages a second while dragging
 
 static lv_obj_t *s_root, *s_frame, *s_art, *s_ph, *s_ph_note, *s_ph_eq_box, *s_disc;
 static lv_obj_t *s_caption_row, *s_caption, *s_title, *s_artist, *s_hint;
 static lv_obj_t *s_progress, *s_bar, *s_elapsed, *s_left;
+static lv_obj_t *s_volrow, *s_vol, *s_vol_icon, *s_vol_text;
+static int s_ctrl_y, s_bar_y;           // where the controls and the bar are (moved up for the volume row)
+static bool s_vol_on;                   // the layout has the volume row
+static bool s_seek_drag, s_vol_drag;    // a finger is on the bar / the volume slider
+static int s_vol_sent = -1;
+static uint32_t s_vol_sent_tick;
 static lv_obj_t *s_prev, *s_play, *s_next, *s_ripple;
 static ui_eq_t s_eq, s_mini;
 static bool s_shown, s_playing_drawn;
@@ -67,7 +82,10 @@ static void paint(void)
     ui_eq_color(&s_eq, acc);
     ui_eq_color(&s_mini, acc);
     lv_obj_set_style_bg_color(s_bar, UI_HEX(ui_mix(ink(), bg, 14)), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_bar, UI_HEX(acc), LV_PART_INDICATOR);
+    // A seek still on its way: the bar's fill dimmed until the player confirms it.
+    lv_obj_set_style_bg_color(s_bar, UI_HEX(g_ui.media.seek_pending ? ui_mix(acc, bg, 55) : acc), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s_vol, UI_HEX(ui_mix(ink(), bg, 14)), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_vol, UI_HEX(g_ui.media.vol_pending ? ui_mix(acc, bg, 55) : acc), LV_PART_INDICATOR);
     uint32_t skip = ui_mix(ink(), bg, 9), skip_pr = ui_mix(ink(), bg, 20);
     ui_btn_colors(s_prev, skip, TK.text, skip_pr);
     ui_btn_colors(s_next, skip, TK.text, skip_pr);
@@ -95,7 +113,7 @@ static void ripple_step(void *obj, int32_t v)
     lv_obj_t *r = obj;
     int sz = PLAY + v * 36 / 256;
     lv_obj_set_size(r, sz, sz);
-    lv_obj_set_pos(r, COL_X + (COL_W - sz) / 2, CTRL_Y + (PLAY - sz) / 2);
+    lv_obj_set_pos(r, COL_X + (COL_W - sz) / 2, s_ctrl_y + (PLAY - sz) / 2);
     lv_obj_set_style_border_opa(r, (lv_opa_t)(180 - v * 180 / 256), 0);
     if (v >= 256) ui_show(r, false);
 }
@@ -176,19 +194,149 @@ static int title_place(const char *title)
     return h;
 }
 
+static bool seekable(void) { return g_ui.media.has_track && g_ui.media.can_seek && g_ui.media.dur_s > 0 && g_ui.online; }
+
+// The knob shows only where the bar can be dragged.
+static void knob_show(lv_obj_t *slider, bool on)
+{
+    lv_obj_set_style_bg_opa(slider, on ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_KNOB);
+    lv_obj_set_style_border_opa(slider, on ? LV_OPA_COVER : LV_OPA_TRANSP, LV_PART_KNOB);
+}
+
+static void times_show(int pos, int dur, bool dragging)
+{
+    char buf[16];
+    if (pos > dur) pos = dur;
+    time_text(buf, sizeof(buf), pos, "");
+    set_text(s_elapsed, buf);
+    time_text(buf, sizeof(buf), dur - pos, "-");
+    set_text(s_left, buf);
+    // Dragging: the time it would jump to, bigger and in the accent. Pending: dimmed.
+    lv_obj_set_style_text_font(s_elapsed, dragging ? FT.heading : FT.caption, 0);
+    ui_text_color(s_elapsed, dragging                   ? ui_music_accent()
+                             : g_ui.media.seek_pending ? TK.text3
+                                                       : TK.text2);
+}
+
 static void progress_refresh(void)
 {
     int pos = g_ui.media.pos_s, dur = g_ui.media.dur_s;
     bool on = g_ui.media.has_track && dur > 0;
     ui_show(s_progress, on);
-    if (!on) return;
+    bool seek = on && seekable();
+    if (seek) lv_obj_add_flag(s_bar, LV_OBJ_FLAG_CLICKABLE);
+    else lv_obj_remove_flag(s_bar, LV_OBJ_FLAG_CLICKABLE);
+    knob_show(s_bar, seek);
+    if (!seek && s_seek_drag) {
+        s_seek_drag = false;  // the track went away under the finger: drop the drag
+        lv_indev_t *in = lv_indev_active();
+        if (in) lv_indev_reset(in, s_bar);
+    }
+    if (!on || s_seek_drag) return;  // the finger decides what the bar shows
     if (pos > dur) pos = dur;
-    char buf[16];
-    time_text(buf, sizeof(buf), pos, "");
-    set_text(s_elapsed, buf);
-    time_text(buf, sizeof(buf), dur - pos, "-");
-    set_text(s_left, buf);
-    lv_bar_set_value(s_bar, (int)(1000LL * pos / dur), LV_ANIM_OFF);
+    times_show(pos, dur, false);
+    lv_slider_set_value(s_bar, (int)(1000LL * pos / dur), LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(s_bar, UI_HEX(g_ui.media.seek_pending ? ui_mix(ui_music_accent(), page_bg(), 55)
+                                                                    : ui_music_accent()),
+                              LV_PART_INDICATOR);
+}
+
+static int bar_seconds(void) { return (int)(((int64_t)lv_slider_get_value(s_bar) * g_ui.media.dur_s + 500) / 1000); }
+
+static void seek_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (!seekable()) return;
+    if (code == LV_EVENT_PRESSED || code == LV_EVENT_VALUE_CHANGED) {
+        s_seek_drag = true;
+        times_show(bar_seconds(), g_ui.media.dur_s, true);
+    } else if (code == LV_EVENT_RELEASED && s_seek_drag) {
+        s_seek_drag = false;
+        ui_media_seek(bar_seconds());  // sends seek:<s>, shows it pending, refreshes the page
+    } else if (code == LV_EVENT_PRESS_LOST) {
+        s_seek_drag = false;
+        progress_refresh();
+    }
+}
+
+// ---- volume ---------------------------------------------------------------------------------
+static void vol_text(int v)
+{
+    if (v < 0) {
+        set_text(s_vol_text, UI_DASH);
+        ui_text_color(s_vol_text, TK.text3);
+    } else {
+        char buf[12];
+        snprintf(buf, sizeof(buf), "%d", v);
+        set_text(s_vol_text, buf);
+        ui_text_color(s_vol_text, s_vol_drag ? ui_music_accent() : g_ui.media.vol_pending ? TK.text3 : TK.text2);
+    }
+    set_text(s_vol_icon, v == 0 ? LV_SYMBOL_MUTE : v > 0 && v < 50 ? LV_SYMBOL_VOLUME_MID : LV_SYMBOL_VOLUME_MAX);
+}
+
+static void volume_refresh(void)
+{
+    if (!s_vol_on) return;
+    bool can = g_ui.online && g_ui.media.volume >= 0;
+    if (can) lv_obj_add_flag(s_vol, LV_OBJ_FLAG_CLICKABLE);
+    else lv_obj_remove_flag(s_vol, LV_OBJ_FLAG_CLICKABLE);
+    knob_show(s_vol, can);
+    if (s_vol_drag) return;
+    lv_slider_set_value(s_vol, g_ui.media.volume > 0 ? g_ui.media.volume : 0, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(s_vol, UI_HEX(g_ui.media.vol_pending ? ui_mix(ui_music_accent(), page_bg(), 55)
+                                                                   : ui_music_accent()),
+                              LV_PART_INDICATOR);
+    vol_text(g_ui.media.volume);
+}
+
+static void vol_send(int v)
+{
+    s_vol_sent = v;
+    s_vol_sent_tick = lv_tick_get();
+    ui_media_volume(v);
+}
+
+static void vol_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (!g_ui.media.can_volume || !g_ui.online) return;
+    int v = (int)lv_slider_get_value(s_vol);
+    if (code == LV_EVENT_PRESSED) {
+        s_vol_drag = true;
+        s_vol_sent = g_ui.media.volume;
+    } else if (code == LV_EVENT_VALUE_CHANGED) {
+        s_vol_drag = true;
+        // While dragging: at most one message every VOL_EVERY_MS, so the computer follows the finger.
+        if (v != s_vol_sent && lv_tick_elaps(s_vol_sent_tick) >= VOL_EVERY_MS) vol_send(v);
+    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
+        if (s_vol_drag && v != s_vol_sent) vol_send(v);
+        s_vol_drag = false;
+        volume_refresh();
+        return;
+    } else {
+        return;
+    }
+    vol_text(v);
+}
+
+// Moves the bar and the controls up when the volume row is shown under them.
+static void layout(void)
+{
+    s_vol_on = g_ui.media.can_volume;
+    s_ctrl_y = s_vol_on ? ART_Y + ART - VOL_H - 12 - PLAY : ART_Y + ART - PLAY;
+    s_bar_y = s_ctrl_y - (s_vol_on ? 60 : 64);
+    int cx = COL_X + COL_W / 2;
+    lv_obj_set_y(s_progress, s_bar_y - SEEK_GRAB);
+    lv_obj_set_pos(s_prev, cx - PLAY / 2 - 32 - SKIP, s_ctrl_y + (PLAY - SKIP) / 2);
+    lv_obj_set_pos(s_play, cx - PLAY / 2, s_ctrl_y);
+    lv_obj_set_pos(s_next, cx + PLAY / 2 + 32, s_ctrl_y + (PLAY - SKIP) / 2);
+    lv_obj_set_pos(s_ripple, COL_X + (COL_W - PLAY) / 2, s_ctrl_y);
+    ui_show(s_volrow, s_vol_on);
+    if (!s_vol_on && s_vol_drag) {
+        s_vol_drag = false;
+        lv_indev_t *in = lv_indev_active();
+        if (in) lv_indev_reset(in, s_vol);
+    }
 }
 
 static void image_opa_cb(void *obj, int32_t v) { lv_obj_set_style_image_opa(obj, (lv_opa_t)v, 0); }
@@ -224,8 +372,10 @@ static void refresh(bool animate)
     bool new_track = strcmp(key, s_track) != 0;
     bool was_track = s_track[0] != 0 && s_track[0] != '\n';
     snprintf(s_track, sizeof(s_track), "%s", key);
+    bool moved = g_ui.media.can_volume != s_vol_on;
+    if (moved) layout();
 
-    if (new_track) {
+    if (new_track || moved) {
         const char *title = track ? g_ui.media.title : TR("Nothing playing", "Rien en lecture");
         int th = title_place(title);
         set_text(s_title, title);
@@ -238,15 +388,15 @@ static void refresh(bool animate)
         int cap = track ? 30 : 0;
         int below = track ? (artist ? 4 + lv_font_get_line_height(FT.title) : 0) : 10 + lv_obj_get_height(s_hint);
         int block = cap + th + below;
-        int top = track ? ART_Y : ART_Y + 16, room = (track ? BAR_Y - 12 : CTRL_Y - 24) - top;
+        int top = track ? ART_Y : ART_Y + 16, room = (track ? s_bar_y - 12 : s_ctrl_y - 24) - top;
         int y = top + (room - block) / 2;
         if (y < top) y = top;
         lv_obj_set_y(s_caption_row, y);
         lv_obj_set_pos(s_title, COL_X - 2, y + cap);
         lv_obj_set_pos(s_artist, COL_X, y + cap + th + 4);
         lv_obj_set_pos(s_hint, COL_X, y + cap + th + 10);
-        if (animate && track && was_track && ANIM && s_shown) track_transition();
-        art_refresh(false);
+        if (new_track && animate && track && was_track && ANIM && s_shown) track_transition();
+        if (new_track) art_refresh(false);
     }
     ui_text_color(s_title, TK.text);
     ui_show(s_caption_row, track);
@@ -258,6 +408,7 @@ static void refresh(bool animate)
     ui_eq_run(&s_eq, playing && s_shown && track && !g_ui.art.data);
 
     progress_refresh();
+    volume_refresh();
     if (playing != s_playing_drawn || !s_play_sym) play_state(playing, animate && s_play_sym != NULL);
     s_playing_drawn = playing;
     ui_enable(s_prev, track);
@@ -291,6 +442,8 @@ static void build(lv_obj_t *body)
     s_playing_drawn = false;
     s_track[0] = 0;
     s_play_sym = NULL;
+    s_seek_drag = s_vol_drag = false;
+    s_vol_sent = -1;
     s_root = lv_obj_get_parent(body);
 
     // Artwork, clipped to rounded corners (redrawn only when it changes).
@@ -330,37 +483,73 @@ static void build(lv_obj_t *body)
                          "Lancez une musique sur l'ordinateur : elle s'affiche ici, pochette comprise."));
     lv_obj_set_width(s_hint, COL_W);
 
-    // Progress.
+    // Progress: the bar is a slider, draggable only when the player can seek. Its box is
+    // tall enough for the slider's whole grab area (taps outside a parent don't reach it).
     s_progress = ui_box(body);
-    lv_obj_set_pos(s_progress, COL_X, BAR_Y);
-    lv_obj_set_size(s_progress, COL_W, 40);
-    s_bar = ui_bar(s_progress, TK.accent, TK.surface2);
-    lv_bar_set_range(s_bar, 0, 1000);
-    lv_obj_set_size(s_bar, COL_W, 8);
+    lv_obj_set_pos(s_progress, COL_X, 0);
+    lv_obj_set_size(s_progress, COL_W, SEEK_GRAB + 40);
+    s_bar = ui_slider(s_progress, TK.accent, 0, 1000);
+    lv_obj_set_width(s_bar, COL_W);
+    lv_obj_set_pos(s_bar, 0, SEEK_GRAB);
     lv_obj_set_style_anim_duration(s_bar, 0, 0);
+    static const lv_event_code_t SLIDER_EVENTS[] = {LV_EVENT_PRESSED, LV_EVENT_VALUE_CHANGED, LV_EVENT_RELEASED,
+                                                    LV_EVENT_PRESS_LOST};
+    for (size_t i = 0; i < sizeof(SLIDER_EVENTS) / sizeof(SLIDER_EVENTS[0]); i++) {
+        lv_obj_add_event_cb(s_bar, seek_cb, SLIDER_EVENTS[i], NULL);
+    }
     s_elapsed = ui_label(s_progress, FT.caption, TK.text2, "0:00");
     lv_obj_align(s_elapsed, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     s_left = ui_label(s_progress, FT.caption, TK.text2, "0:00");
     lv_obj_align(s_left, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+
+    // Volume: icon, slider, level. Only when the computer can set it.
+    s_volrow = ui_box(body);
+    lv_obj_set_pos(s_volrow, COL_X, ART_Y + ART - VOL_H);
+    lv_obj_set_size(s_volrow, COL_W, VOL_H);
+    s_vol_icon = ui_label(s_volrow, FT.icon, TK.text2, LV_SYMBOL_VOLUME_MAX);
+    lv_obj_align(s_vol_icon, LV_ALIGN_LEFT_MID, 0, 0);
+    s_vol = ui_slider(s_volrow, TK.accent, 0, 100);
+    lv_obj_set_width(s_vol, COL_W - 40 - 56);
+    lv_obj_align(s_vol, LV_ALIGN_LEFT_MID, 40, 0);
+    lv_obj_set_style_anim_duration(s_vol, 0, 0);
+    for (size_t i = 0; i < sizeof(SLIDER_EVENTS) / sizeof(SLIDER_EVENTS[0]); i++) {
+        lv_obj_add_event_cb(s_vol, vol_cb, SLIDER_EVENTS[i], NULL);
+    }
+    s_vol_text = ui_label(s_volrow, FT.label, TK.text2, UI_DASH);
+    lv_obj_align(s_vol_text, LV_ALIGN_RIGHT_MID, 0, 0);
 
     // Controls, centred under the column; the ring spreads from behind play.
     s_ripple = ui_dot(body, PLAY, TK.accent);
     lv_obj_set_style_bg_opa(s_ripple, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_width(s_ripple, 3, 0);
     ui_show(s_ripple, false);
-    int cx = COL_X + COL_W / 2;
     s_prev = ui_icon_btn(body, LV_SYMBOL_PREV, SKIP, UI_BTN_SECONDARY, media_cb, "prev");
-    lv_obj_set_pos(s_prev, cx - PLAY / 2 - 32 - SKIP, CTRL_Y + (PLAY - SKIP) / 2);
     s_play = ui_icon_btn(body, LV_SYMBOL_PLAY, PLAY, UI_BTN_PRIMARY, media_cb, "play_pause");
-    lv_obj_set_pos(s_play, cx - PLAY / 2, CTRL_Y);
     lv_obj_set_style_text_font(ui_btn_label(s_play), FT.icon_lg, 0);
     s_next = ui_icon_btn(body, LV_SYMBOL_NEXT, SKIP, UI_BTN_SECONDARY, media_cb, "next");
-    lv_obj_set_pos(s_next, cx + PLAY / 2 + 32, CTRL_Y + (PLAY - SKIP) / 2);
     lv_obj_set_ext_click_area(s_prev, 10);
     lv_obj_set_ext_click_area(s_next, 10);
+    layout();
 
     paint();
     refresh(false);
+}
+
+// A media control the player didn't take (seek, volume, play / pause...): say so once.
+static void result_toast(void)
+{
+    const ui_action_result_t *r = &g_ui.result;
+    if (r->kind != UI_ACT_MEDIA || r->ok) return;
+    const char *what = strncmp(r->id, "seek:", 5) == 0     ? TR("Couldn't seek", "Impossible de changer de position")
+                       : strncmp(r->id, "volume:", 7) == 0 ? TR("Volume not changed", "Volume inchangé")
+                                                           : TR("The player didn't respond", "Le lecteur n'a pas répondu");
+    char msg[112];
+    const char *why = ui_reason_text(r->error);
+    if (why[0]) snprintf(msg, sizeof(msg), "%s · %s", what, why);
+    else snprintf(msg, sizeof(msg), "%s", what);
+    ui_toast(msg, TK.warn);
+    progress_refresh();
+    volume_refresh();
 }
 
 static void event(int ev)
@@ -368,10 +557,19 @@ static void event(int ev)
     switch (ev) {
     case UI_EV_MEDIA: refresh(true); break;
     case UI_EV_ART: art_refresh(true); break;
-    case UI_EV_ACCENT: paint(); break;
+    case UI_EV_ACCENT:
+        paint();
+        progress_refresh();
+        volume_refresh();
+        break;
     case UI_EV_TICK:
         if (g_ui.media.playing && s_shown) progress_refresh();
         break;
+    case UI_EV_ONLINE:
+        progress_refresh();
+        volume_refresh();
+        break;
+    case UI_EV_RESULT: result_toast(); break;
     case UI_EV_SHOW:
     case UI_EV_HIDE:
         s_shown = ev == UI_EV_SHOW;
@@ -382,6 +580,7 @@ static void event(int ev)
     case UI_EV_DESTROY:
         s_shown = false;
         s_eq.on = s_mini.on = false;
+        s_seek_drag = s_vol_drag = false;
         break;
     default: break;
     }

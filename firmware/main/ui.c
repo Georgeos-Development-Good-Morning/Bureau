@@ -96,10 +96,11 @@ void ui_rate_text(float kbps, char *num, int n, const char **unit)
     }
 }
 
+// A site that answered badly. A failed check (UI_SITE_ERROR) is not news worth a dot.
 static int site_down(void)
 {
     for (int i = 0; i < g_ui.n_sites; i++) {
-        if (!g_ui.sites[i].up) return i;
+        if (g_ui.sites[i].state == UI_SITE_DOWN) return i;
     }
     return -1;
 }
@@ -364,6 +365,9 @@ static void forget_pc_data(void)
     g_ui.media.title[0] = g_ui.media.artist[0] = 0;
     g_ui.media.pos_s = g_ui.media.dur_s = 0;
     g_ui.media.has_accent = false;
+    g_ui.media.can_seek = g_ui.media.can_volume = false;
+    g_ui.media.volume = -1;
+    g_ui.media.seek_pending = g_ui.media.vol_pending = false;
     memset(&g_ui.transit, 0, sizeof(g_ui.transit));
     memset(&g_ui.github, 0, sizeof(g_ui.github));
     memset(&g_ui.claude, 0, sizeof(g_ui.claude));
@@ -398,6 +402,22 @@ static void tick_cb(lv_timer_t *t)
     if (t && g_ui.media.playing && g_ui.media.dur_s > 0 && g_ui.media.pos_s < g_ui.media.dur_s) {
         g_ui.media.pos_s++;
     }
+    // A seek or volume change the computer never confirmed (a paused player that ignored
+    // it sends nothing new): back to what it last reported.
+    bool reverted = false;
+    if (g_ui.media.seek_pending && lv_tick_elaps(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
+        int pos = g_ui.media.reported_pos;
+        if (g_ui.media.playing) pos += (int)(lv_tick_elaps(g_ui.media.reported_tick) / 1000);
+        g_ui.media.pos_s = pos > g_ui.media.dur_s ? g_ui.media.dur_s : pos;
+        g_ui.media.seek_pending = false;
+        reverted = true;
+    }
+    if (g_ui.media.vol_pending && lv_tick_elaps(g_ui.media.vol_tick) > UI_VOL_PENDING_MS) {
+        g_ui.media.volume = g_ui.media.reported_vol;
+        g_ui.media.vol_pending = false;
+        reverted = true;
+    }
+    if (reverted) ui_nav_broadcast(UI_EV_MEDIA);
     ui_nav_broadcast(UI_EV_TICK);
 }
 
@@ -453,6 +473,7 @@ void ui_init(void)
     for (int i = 0; i < UI_CHART_POINTS; i++) g_ui.net_hist[0][i] = g_ui.net_hist[1][i] = -1;
     // Until a companion says what it supports, show the basics.
     g_ui.caps = CAP_STATS_CPU | CAP_STATS_RAM;
+    g_ui.media.volume = g_ui.media.reported_vol = -1;
     g_ui.online = hub_server_pc_online();
     g_ui.ever_online = g_ui.online;
     ui_theme_init(ui_settings_theme());
@@ -501,18 +522,117 @@ void ui_set_stats(const ui_stats_t *s)
 void ui_set_media(const ui_media_t *m)
 {
     bool has_track = m && m->title && *m->title;
+    char title[UI_TITLE_LEN];
+    snprintf(title, sizeof(title), "%s", has_track ? m->title : "");
+    bool same_track = has_track && g_ui.media.has_track && strcmp(title, g_ui.media.title) == 0;
+    int pos = has_track ? m->position_s : 0;
+    if (pos < 0) pos = 0;
+    g_ui.media.reported_pos = pos;
+    g_ui.media.reported_tick = lv_tick_get();
+    g_ui.media.reported_vol = m && m->can_volume ? m->volume : -1;
+    // A seek asked for here: keep showing it until the player reports a position near it
+    // (a message already on its way still has the old one), or until it's clearly not coming.
+    if (g_ui.media.seek_pending) {
+        int diff = pos - g_ui.media.pos_s;
+        if (!same_track || (diff >= -3 && diff <= 3) || lv_tick_elaps(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
+            g_ui.media.seek_pending = false;
+        } else {
+            pos = g_ui.media.pos_s;
+        }
+    }
     g_ui.media.has_track = has_track;
-    snprintf(g_ui.media.title, sizeof(g_ui.media.title), "%s", has_track ? m->title : "");
+    snprintf(g_ui.media.title, sizeof(g_ui.media.title), "%s", title);
     snprintf(g_ui.media.artist, sizeof(g_ui.media.artist), "%s", has_track && m->artist ? m->artist : "");
-    g_ui.media.pos_s = has_track ? m->position_s : 0;
+    g_ui.media.pos_s = pos;
     g_ui.media.dur_s = has_track ? m->duration_s : 0;
-    if (g_ui.media.pos_s < 0) g_ui.media.pos_s = 0;
+    // Volume is the computer's, so it is known with or without a track.
+    g_ui.media.can_seek = has_track && m->can_seek;
+    g_ui.media.can_volume = m && m->can_volume;
+    int vol = m && m->can_volume ? m->volume : -1;
+    if (g_ui.media.vol_pending) {
+        int diff = vol - g_ui.media.vol_target;
+        if (!g_ui.media.can_volume || (vol >= 0 && diff >= -1 && diff <= 1) ||
+            lv_tick_elaps(g_ui.media.vol_tick) > UI_VOL_PENDING_MS) {
+            g_ui.media.vol_pending = false;
+        } else {
+            vol = g_ui.media.vol_target;
+        }
+    }
+    g_ui.media.volume = vol;
+    if (!g_ui.media.can_seek) g_ui.media.seek_pending = false;
     g_ui.media.playing = m && m->playing;
     g_ui.media.has_accent = has_track && m->has_accent;
     g_ui.media.accent = has_track ? m->accent : 0;
     ui_nav_broadcast(UI_EV_MEDIA);
     accent_retarget(true);
 }
+
+void ui_media_seek(int seconds)
+{
+    if (!g_ui.media.can_seek || g_ui.media.dur_s <= 0) return;
+    if (seconds < 0) seconds = 0;
+    if (seconds > g_ui.media.dur_s) seconds = g_ui.media.dur_s;
+    char id[24];
+    snprintf(id, sizeof(id), "seek:%d", seconds);
+    hub_server_send_action("media", id);
+    g_ui.media.pos_s = seconds;
+    g_ui.media.seek_pending = true;
+    g_ui.media.seek_tick = lv_tick_get();
+    ui_nav_broadcast(UI_EV_MEDIA);
+}
+
+void ui_media_volume(int pct)
+{
+    if (!g_ui.media.can_volume) return;
+    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    char id[24];
+    snprintf(id, sizeof(id), "volume:%d", pct);
+    hub_server_send_action("media", id);
+    g_ui.media.volume = g_ui.media.vol_target = pct;
+    g_ui.media.vol_pending = true;
+    g_ui.media.vol_tick = lv_tick_get();
+}
+
+const char *ui_reason_text(const char *error)
+{
+    // The standard reasons in PROTOCOL.md ("action_result").
+    static const char *const MAP[][2] = {
+        {"unknown id", "inconnu"},          {"not found", "introuvable"},
+        {"permission denied", "accès refusé"}, {"timed out", "délai dépassé"},
+        {"not supported", "non pris en charge"}, {"no player", "aucun lecteur"},
+        {"player refused", "refusé par le lecteur"}, {"out of range", "hors limites"},
+        {"missing dependency", "module manquant"}, {"not configured", "non configuré"},
+        {"failed", "échec"},
+    };
+    if (!error) return "";
+    if (!g_ui.fr) return error;
+    for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++) {
+        if (strcmp(error, MAP[i][0]) == 0) return MAP[i][1];
+    }
+    return error;
+}
+
+void ui_action_result(const ui_action_result_t *r)
+{
+    if (!r || !r->id[0]) return;
+    g_ui.result = *r;
+    if (r->kind == UI_ACT_MEDIA && !r->ok) {
+        // The player didn't take it: stop pretending, the next `media` message is the truth.
+        if (strncmp(r->id, "seek:", 5) == 0) g_ui.media.seek_pending = false;
+        if (strncmp(r->id, "volume:", 7) == 0) g_ui.media.vol_pending = false;
+    }
+    ui_nav_broadcast(UI_EV_RESULT);
+}
+
+static int count_objs(lv_obj_t *o)
+{
+    int n = 1;
+    uint32_t k = lv_obj_get_child_count(o);
+    for (uint32_t i = 0; i < k; i++) n += count_objs(lv_obj_get_child(o, i));
+    return n;
+}
+
+int ui_obj_count(void) { return count_objs(lv_screen_active()) + count_objs(lv_layer_top()); }
 
 void ui_set_shortcuts(const ui_shortcut_t *items, int n)
 {
@@ -610,9 +730,13 @@ void ui_set_album_art(const uint8_t *rgb565, int w, int h)
         uint16_t *src = lv_malloc(bytes);
         if (src) {
             memcpy(src, rgb565, bytes);
-            big = scale_square(src, w, h, UI_ART);
             thumb = scale_square(src, w, h, UI_THUMB);
-            lv_free(src);
+            if (w == UI_ART && h == UI_ART) {
+                big = (uint8_t *)src;  // already the Music page's size (art_max): drawn 1:1, no copy
+            } else {
+                big = scale_square(src, w, h, UI_ART);
+                lv_free(src);
+            }
         }
         if (!big || !thumb) {
             lv_free(big);

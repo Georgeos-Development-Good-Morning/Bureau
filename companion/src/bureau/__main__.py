@@ -1,4 +1,4 @@
-"""bureau [run] | init | set-token | set-stm-key | set-github-token | govee-scan | update | doctor
+"""bureau [run] | init | pair | autostart | set-token | set-stm-key | set-github-token | govee-scan | update | doctor | board-info
 | claude-hook | claude-statusline | claude-setup"""
 
 from __future__ import annotations
@@ -38,13 +38,21 @@ def _main(argv: list[str]) -> None:
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("run", help="connect to the board (default)")
     sub.add_parser("init", help="create an example config.toml")
-    sub.add_parser("set-token", help="store the board token in the OS keychain")
+    pr = sub.add_parser("pair", help="pair this computer with the board (type the code it shows)")
+    pr.add_argument("--name", help="what the board calls this computer (default: its host name)")
+    au = sub.add_parser("autostart", help="start the companion when you log in (per user, no admin)")
+    au_mode = au.add_mutually_exclusive_group()
+    au_mode.add_argument("--enable", action="store_true", help="install the login item")
+    au_mode.add_argument("--disable", action="store_true", help="remove it")
+    au_mode.add_argument("--status", action="store_true", help="say whether it is on (the default)")
+    sub.add_parser("set-token", help="store a board token by hand in the OS keychain (pairing is easier)")
     sub.add_parser("set-stm-key", help="store the STM (Montréal transit) API key in the OS keychain")
     sub.add_parser("set-github-token", help="store a GitHub personal access token in the OS keychain")
     sub.add_parser("govee-scan", help="find Govee lights on this network (needs LAN Control on)")
     up = sub.add_parser("update", help="send new firmware to the board over Wi-Fi")
     up.add_argument("file", help="the firmware file (bureau.bin)")
     sub.add_parser("doctor", help="show what this machine supports")
+    sub.add_parser("board-info", help="the board's memory, uptime and Wi-Fi, from its last report")
     sub.add_parser("claude-hook", help="(run by Claude Code's hooks) record a session event")
     sl = sub.add_parser("claude-statusline", help="(run by Claude Code's status line) record usage, print a line")
     sl.add_argument("--then", help="your own status-line command, whose output is shown instead")
@@ -66,6 +74,15 @@ def _main(argv: list[str]) -> None:
     if args.cmd == "init":
         print(f"config: {config.write_example()}")
         return
+    if args.cmd == "pair":
+        from .pairing import run as pair
+
+        cfg = config.load()
+        raise SystemExit(pair(args.host, args.port, cfg.host, cfg.port, args.name))
+    if args.cmd == "autostart":
+        from .autostart import main as autostart
+
+        raise SystemExit(autostart(enable=args.enable, disable=args.disable))
     if args.cmd == "set-token":
         config.set_token(getpass.getpass("Board token: ").strip())
         print("saved to the OS keychain")
@@ -96,6 +113,10 @@ def _main(argv: list[str]) -> None:
     if args.cmd == "doctor":
         doctor()
         return
+    if args.cmd == "board-info":
+        from .board_info import main as board_info
+
+        raise SystemExit(board_info())
     if args.cmd == "claude-hook":
         from .claude_hook import hook_main
 
@@ -119,7 +140,7 @@ def _main(argv: list[str]) -> None:
     if args.port:
         cfg.port = args.port
     if not cfg.token:
-        logging.warning("no board token set; run `bureau set-token` (or set BUREAU_TOKEN)")
+        logging.warning("no board token set; run `bureau pair` (or `bureau set-token`, or set BUREAU_TOKEN)")
 
     from .app import Companion
 
@@ -165,6 +186,21 @@ def doctor() -> None:
         if cap in caps:
             show(cap, read)
     claude_doctor(companion)
+    board_doctor()
+
+
+def board_doctor() -> None:
+    """The board's last health report, if the running companion saved one (`bureau board-info`)."""
+    from . import board_info
+
+    diag = board_info.read()
+    if diag is None:
+        print("board: no report yet (the companion saves one each minute while connected; "
+              "see `bureau board-info`)")
+        return
+    print("board (last report; `bureau board-info` for details):")
+    for line in board_info.describe(diag)[:3]:
+        print(f"  {line}")
 
 
 def claude_doctor(companion) -> None:

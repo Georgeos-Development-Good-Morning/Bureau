@@ -6,7 +6,9 @@
 //                          add<TAB>text    toggle<TAB>id    remove<TAB>id    clear
 //
 // There is no password: anyone on the network can edit the list. See PROTOCOL.md.
-// What is refused: POSTs sent by a page from another site (a browser's Origin
+// What is refused: any request whose Host header isn't the board's own name
+// or address (421: a site that re-pointed its domain at the board, "DNS
+// rebinding"), POSTs sent by a page from another site (a browser's Origin
 // header must match the Host), more than a few commands a second, and long
 // bodies. Saving to flash is put off a few seconds and skipped when nothing
 // changed, so a burst of edits wears the flash once.
@@ -24,6 +26,7 @@
 #include "freertos/task.h"
 #include "hub_server.h"
 #include "nvs.h"
+#include "sdkconfig.h"
 #include "shopping.h"
 #include "ui.h"
 
@@ -138,8 +141,22 @@ static esp_err_t send_json(httpd_req_t *req, char *json)
     return err;
 }
 
+// Every handler starts here. A page on evil.example can make the browser
+// resolve evil.example to the board and then read the list "same-origin"; the
+// Host header still says evil.example, so it is refused.
+static bool host_refused(httpd_req_t *req)
+{
+    if (hub_server_host_ok(req)) return false;
+    ESP_LOGW(TAG, "request for another host name refused");
+    httpd_resp_set_status(req, "421 Misdirected Request");
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_sendstr(req, "unknown host name; use http://" CONFIG_BUREAU_HOSTNAME ".local\n");
+    return true;
+}
+
 static esp_err_t page_handler(httpd_req_t *req)
 {
+    if (host_refused(req)) return ESP_OK;
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");  // no framing by other sites' pages
     return httpd_resp_send(req, page_start, page_end - page_start - 1);  // without the final 0
@@ -147,6 +164,7 @@ static esp_err_t page_handler(httpd_req_t *req)
 
 static esp_err_t list_handler(httpd_req_t *req)
 {
+    if (host_refused(req)) return ESP_OK;
     display_lock();
     char *json = list_json();
     display_unlock();
@@ -185,6 +203,7 @@ static bool rate_ok(void)
 
 static esp_err_t command_handler(httpd_req_t *req)
 {
+    if (host_refused(req)) return ESP_OK;
     if (!same_origin(req)) {
         ESP_LOGW(TAG, "command from another site refused");
         return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "cross-site request");

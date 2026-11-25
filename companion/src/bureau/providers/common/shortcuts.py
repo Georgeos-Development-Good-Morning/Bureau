@@ -8,7 +8,7 @@ import shlex
 import subprocess
 import webbrowser
 
-from ..base import Shortcut, ShortcutRunner
+from ..base import ActionError, Shortcut, ShortcutRunner
 
 log = logging.getLogger(__name__)
 
@@ -44,23 +44,32 @@ class BaseShortcutRunner(ShortcutRunner):
         return {"shortcuts"}
 
     def run(self, s: Shortcut) -> None:
+        """Starts the shortcut; raises ActionError / OSError when it can't be started.
+
+        Returning only means it started (the browser was asked, the process launched):
+        nothing here waits for it to finish, and the board says "Started", not "Done".
+        """
         # The target can hold a token (a URL with a key, a command line): debug level only.
         log.info("shortcut %s (%s)", s.id, s.kind)
         if s.kind == "url":
-            webbrowser.open(s.target)
+            if not webbrowser.open(s.target):
+                raise ActionError("not found")      # no browser to hand it to
         elif s.kind == "keys":
             if not _has_pynput():
                 log.warning("key shortcuts need: uv sync --extra keys")
-                return
+                raise ActionError("missing dependency")
             press_keys(s.target)
         elif s.kind == "command":
             # Never through a shell: the line is split into a program and its arguments.
             # Windows takes a command line string natively (CreateProcess, no cmd.exe);
             # splitting it with shlex(posix=False) kept the quotes and broke quoted paths.
-            argv = s.target if self.is_windows else shlex.split(s.target)
+            try:
+                argv = s.target if self.is_windows else shlex.split(s.target)
+            except ValueError:                      # an unclosed quote
+                raise ActionError("not configured") from None
             if not argv or not str(argv).strip():
                 log.warning("shortcut %s has no command", s.id)
-                return
+                raise ActionError("not configured")
             subprocess.Popen(argv)
         elif s.kind == "app":
             self.open_app(s.target)
@@ -68,6 +77,7 @@ class BaseShortcutRunner(ShortcutRunner):
             self.lock()
         else:
             log.warning("unknown shortcut kind %r", s.kind)
+            raise ActionError("not supported")
 
     is_windows = False
 

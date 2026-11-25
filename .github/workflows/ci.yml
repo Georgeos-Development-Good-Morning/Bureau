@@ -62,3 +62,44 @@ jobs:
         with:
           name: ui-preview
           path: preview-*.ppm
+
+  firmware-signed:
+    # The opt-in signed-update profile (firmware/sdkconfig.signed, docs/SECURITY.md).
+    # Always built, so it keeps compiling. Signed only on a push in a repository
+    # that has a BUREAU_SIGNING_KEY secret (an RSA-3072 PEM from
+    # `firmware/tools/signing.sh keygen`); everyone else just gets a notice.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    env:
+      HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build (signed-update profile)
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5
+          target: esp32s3
+          path: firmware
+          command: 'idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build'
+      - name: Sign
+        if: env.HAS_KEY == 'true' && github.event_name == 'push'
+        env:
+          SIGNING_KEY: ${{ secrets.BUREAU_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          key="$(mktemp -p "$RUNNER_TEMP")"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          python3 -m pip install --quiet esptool==4.8.1
+          mkdir -p "$RUNNER_TEMP/out"
+          espsecure.py sign_data --version 2 --keyfile "$key" \
+            --output "$RUNNER_TEMP/out/bureau-signed.bin" firmware/build/bureau.bin
+          espsecure.py verify_signature --version 2 --keyfile "$key" "$RUNNER_TEMP/out/bureau-signed.bin"
+      - name: Not signed
+        if: env.HAS_KEY != 'true' || github.event_name != 'push'
+        run: |
+          echo "::notice::No BUREAU_SIGNING_KEY secret (or not a push) - the signed-update profile was built, not signed."
+      - uses: actions/upload-artifact@v4
+        if: env.HAS_KEY == 'true' && github.event_name == 'push'
+        with:
+          name: firmware-signed
+          path: ${{ runner.temp }}/out/bureau-signed.bin

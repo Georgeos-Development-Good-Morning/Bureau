@@ -28,7 +28,7 @@
 // ---- the model: everything the board was told --------------------------------------------
 #define UI_TITLE_LEN 96
 #define UI_THUMB     72   // Home's copy of the album cover, pre-scaled once (never scaled at draw time)
-#define UI_ART       352  // the Music page's copy, scaled once from what the companion sends (200)
+#define UI_ART       352  // the Music page's copy: drawn 1:1 when the companion sends 352 (art_max), else scaled once
 
 typedef struct {
     settings_t set;
@@ -52,7 +52,19 @@ typedef struct {
         int pos_s, dur_s;
         bool has_accent;
         uint32_t accent;
+        bool can_seek, can_volume;
+        int volume;           // 0-100, -1 = unknown
+        // A seek / volume change asked for here and not yet seen in a `media` message: the
+        // board shows what was asked for (marked pending) until the companion agrees or
+        // UI_SEEK_PENDING_MS / UI_VOL_PENDING_MS pass, then takes the companion's word.
+        bool seek_pending, vol_pending;
+        int vol_target;
+        uint32_t seek_tick, vol_tick;
+        // What the companion last said, to fall back on if a request never shows up.
+        int reported_pos, reported_vol;
+        uint32_t reported_tick;
     } media;
+    ui_action_result_t result;  // the last `action_result` (UI_EV_RESULT)
 
     // Album art, scaled once when it arrives: UI_ART square (Music page) and UI_THUMB (Home). NULL data = none.
     lv_image_dsc_t art, thumb;
@@ -94,6 +106,7 @@ enum {
     UI_EV_LIGHTS,
     UI_EV_TRANSIT,
     UI_EV_CLAUDE,     // g_ui.claude changed
+    UI_EV_RESULT,     // g_ui.result: the companion answered an action
     UI_EV_SHOPPING,
     UI_EV_LAYOUT,     // capabilities or settings changed: show / hide parts
     UI_EV_TICK,       // once a second (clock, media position)
@@ -157,6 +170,15 @@ void ui_settings_set_theme(int theme);
 // The colour of the music widgets: the artwork's accent when the companion sent one,
 // faded in over UI_DUR_SLOW (instantly without animations); else the theme's music colour.
 uint32_t ui_music_accent(void);
+// Music: ask the companion to seek / set the volume (only call when can_seek / can_volume).
+// The board shows the new value at once, marked pending (g_ui.media.*_pending).
+#define UI_SEEK_PENDING_MS 4000
+#define UI_VOL_PENDING_MS  3000
+void ui_media_seek(int seconds);
+void ui_media_volume(int pct);
+// A failure reason from `action_result` in the current language: the standard ones in
+// PROTOCOL.md are translated, anything else is shown as sent. "" stays "".
+const char *ui_reason_text(const char *error);
 // A temperature in whole degrees in the unit chosen in Settings, and that unit.
 int ui_degrees(float celsius);
 const char *ui_temp_unit(void);

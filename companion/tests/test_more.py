@@ -175,6 +175,8 @@ def test_uptime_checks():
     assert [(s["name"], s["up"]) for s in out["sites"]] == [
         ("Good", True), ("Redirects", True), ("Broken", False), ("Gone", False)]
     assert all(isinstance(s["ms"], int) and s["ms"] >= 0 for s in out["sites"])
+    # The site said no (503, connection refused): "down", not "check failed".
+    assert [s["state"] for s in out["sites"]] == ["up", "up", "down", "down"]
     assert Uptime([]).capabilities == set()
 
 

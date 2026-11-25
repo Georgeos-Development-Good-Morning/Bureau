@@ -16,7 +16,8 @@ import colorsys
 import io
 import struct
 
-ART_SIZE = 200               # pixels, square; fits the card on the Music tab
+ART_SIZE = 200               # pixels, square: for boards that don't say how big they take
+ART_SIZE_LARGE = 352         # the Music page's artwork size, sent when the board's `art_max` allows it
 MAGIC = b"BA"                # "Bureau Art"
 KIND_ART = 1
 FORMAT_RGB565 = 1
@@ -51,13 +52,25 @@ def clear_frame() -> bytes:
     return frame(0, 0, b"")
 
 
+def size_for(art_max: object) -> int:
+    """The cover size to send to a board whose `welcome` said `art_max` (None: it didn't)."""
+    if isinstance(art_max, int) and not isinstance(art_max, bool) and art_max >= ART_SIZE_LARGE:
+        return ART_SIZE_LARGE
+    return ART_SIZE
+
+
 def _rgb565(img, size: int) -> bytes:
-    rgb = img.tobytes()   # r, g, b, r, g, b, ...
-    pixels = bytearray(size * size * 2)
-    for i in range(size * size):
-        r, g, b = rgb[i * 3], rgb[i * 3 + 1], rgb[i * 3 + 2]
-        struct.pack_into("<H", pixels, i * 2, ((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3))
-    return frame(size, size, bytes(pixels))
+    """RGB565 little-endian, done by Pillow a channel at a time (no Python loop per pixel).
+
+    high byte = RRRRRGGG, low byte = GGGBBBBB. Each part is a lookup on one channel; the
+    parts of a byte use different bits, so adding them (ImageChops.add) is an OR.
+    """
+    from PIL import Image, ImageChops
+
+    r, g, b = img.split()
+    high = ImageChops.add(r.point(lambda v: v & 0xF8), g.point(lambda v: v >> 5))
+    low = ImageChops.add(g.point(lambda v: (v << 3) & 0xE0), b.point(lambda v: v >> 3))
+    return frame(size, size, Image.merge("LA", (low, high)).tobytes())   # low, high per pixel
 
 
 def _luminance(rgb: tuple[int, int, int]) -> float:

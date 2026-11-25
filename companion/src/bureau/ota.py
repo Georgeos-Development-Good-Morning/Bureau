@@ -12,6 +12,15 @@ import urllib.request
 from pathlib import Path
 
 ESP_IMAGE_MAGIC = 0xE9   # first byte of every ESP32 application image
+SIG_SECTOR = 4096        # a signed image ends with one sector of signature blocks
+SIG_MAGIC, SIG_RSA = 0xE7, 0x02
+
+
+def is_signed(image: bytes) -> bool:
+    """True if the image carries an ESP-IDF Secure Boot V2 (RSA) signature sector, as
+    `firmware/tools/signing.sh sign` appends. Only the board can tell whether the key is right."""
+    return (len(image) >= 2 * SIG_SECTOR and len(image) % SIG_SECTOR == 0
+            and image[-SIG_SECTOR] == SIG_MAGIC and image[-SIG_SECTOR + 1] == SIG_RSA)
 
 
 def send_update(host: str, port: int, token: str, path: str) -> bool:
@@ -24,8 +33,11 @@ def send_update(host: str, port: int, token: str, path: str) -> bool:
         print(f"{path} doesn't look like ESP32 firmware (expected bureau.bin from the firmware build)")
         return False
     if not token:
-        print("no board token set; run `bureau set-token` first")
+        print("no board token set; run `bureau pair` first")
         return False
+    if not is_signed(image):
+        print("note: this image is not signed. Boards running signed-update firmware refuse it "
+              "(see docs/SECURITY.md); others accept it.")
     print(f"sending {len(image) / 1024:.0f} KB to {host}; the screen shows progress...")
     req = urllib.request.Request(
         f"http://{host}:{port}/update", data=image, method="POST",

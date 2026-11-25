@@ -2,6 +2,11 @@
 // to the one not in use, checked, and made the slot to start from; then the
 // board restarts. The bootloader's rollback (CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE)
 // brings the old slot back if the new firmware never confirms itself.
+//
+// Built with the sdkconfig.signed profile (CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT),
+// esp_ota_end() also checks an RSA-3072 signature: only images signed with the
+// key that signed the running firmware are accepted. No eFuses are involved, so
+// USB flashing always recovers. See docs/SECURITY.md.
 #include "ota.h"
 
 #include <stdlib.h>
@@ -19,6 +24,7 @@
 #include "freertos/task.h"
 #include "hub_server.h"
 #include "net.h"
+#include "sdkconfig.h"
 #include "ui.h"
 
 static const char *TAG = "ota";
@@ -55,12 +61,24 @@ static bool same_project(const char *img, size_t len)
            strncmp(desc.project_name, mine->project_name, sizeof(desc.project_name)) == 0;
 }
 
+#ifdef CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
+#define INVALID_IMAGE "not signed with this board's key (or damaged)"
+#else
+#define INVALID_IMAGE "not valid firmware"
+#endif
+
 static esp_err_t update_handler(httpd_req_t *req)
 {
     char token[80] = "";
+    // No web page ever needs this, and browsers always send Origin with a POST:
+    // refuse them all, so a page re-pointing its domain at the board (DNS
+    // rebinding) can't even try tokens here.
+    if (httpd_req_get_hdr_value_len(req, "Origin") != 0) {
+        return fail(req, HTTPD_403_FORBIDDEN, "not from a web page");
+    }
     if (hub_server_token_is_default()) {
         // Anyone on the network knows "change-me".
-        return fail(req, HTTPD_403_FORBIDDEN, "set a companion token first (CONFIG_BUREAU_TOKEN)");
+        return fail(req, HTTPD_403_FORBIDDEN, "pair a computer first (bureau pair)");
     }
     if (httpd_req_get_hdr_value_str(req, "X-Bureau-Token", token, sizeof(token)) != ESP_OK ||
         !hub_server_token_ok(token)) {
@@ -116,11 +134,12 @@ static esp_err_t update_handler(httpd_req_t *req)
         if (handle) esp_ota_abort(handle);
         return fail(req, err == ESP_ERR_INVALID_ARG || err == ESP_ERR_OTA_VALIDATE_FAILED
                              ? HTTPD_400_BAD_REQUEST : HTTPD_500_INTERNAL_SERVER_ERROR,
-                    err == ESP_ERR_OTA_VALIDATE_FAILED ? "not valid firmware" : why);
+                    err == ESP_ERR_OTA_VALIDATE_FAILED ? INVALID_IMAGE : why);
     }
     // esp_ota_end checks that what arrived really is firmware for this chip,
     // complete and undamaged (checksum and SHA-256). It frees the handle.
-    if (esp_ota_end(handle) != ESP_OK) return fail(req, HTTPD_400_BAD_REQUEST, "not valid firmware");
+    // With the signed profile it also checks the signature against the running firmware's key.
+    if (esp_ota_end(handle) != ESP_OK) return fail(req, HTTPD_400_BAD_REQUEST, INVALID_IMAGE);
     if (esp_ota_set_boot_partition(slot) != ESP_OK) {
         return fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't switch firmware slot");
     }

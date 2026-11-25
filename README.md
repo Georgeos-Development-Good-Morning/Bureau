@@ -328,7 +328,7 @@ Needs [ESP-IDF 5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/
 ```bash
 cd firmware
 idf.py set-target esp32s3
-idf.py menuconfig        # "Bureau" menu: Wi-Fi (2.4 GHz), token, hostname, time zone, weather location
+idf.py menuconfig        # "Bureau" menu: hostname, time zone, weather location (Wi-Fi and token optional)
 idf.py build flash monitor
 ```
 
@@ -339,8 +339,8 @@ cd companion
 uv sync --extra windows-media --extra nvidia --extra keys   # Windows
 uv sync --extra keys                                        # macOS
 uv run bureau init        # creates config.toml with example shortcuts
-uv run bureau set-token   # same token you set in menuconfig
-uv run bureau
+uv run bureau pair        # type the code the board shows (it picks Wi-Fi on screen first)
+uv run bureau             # or: uv run bureau autostart --enable
 ```
 
 ### Preview the UI without the board

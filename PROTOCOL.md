@@ -37,6 +37,8 @@ companion                         board
     |  ---- stats (every 1 s) ---->  |
     |  ---- media / claude / ... ->  |   whenever something changes
     |  <--- action ----------------  |   user tapped something
+    |  ---- action_result -------->  |   what became of it (optional)
+    |  <--- diag ------------------  |   board health, every 60 s
 ```
 
 - The board treats the companion as **offline** after 5 s without any message.
@@ -57,6 +59,13 @@ companion                         board
   }
 }
 ```
+
+`token` is either a token handed out by pairing (see "Pairing" below) or the
+optional shared token set in the firmware's menuconfig (`CONFIG_BUREAU_TOKEN`).
+The board accepts both, each compared in constant time. The menuconfig token
+counts only when it is neither empty nor the default `change-me`; a board with
+neither kind of token signs nobody in. After a wrong token the board refuses
+every token (and pairing attempt) for 1 s, hanging up without an answer.
 
 `capabilities` lists what this machine can provide. **The board hides any
 widget whose capability is missing.** For example, a Mac without GPU stats
@@ -109,7 +118,22 @@ Percentages are 0–100. Unknown values are `null`.
 }
 ```
 
-`{"playing": false}` with no other fields means nothing is playing.
+`{"playing": false}` with no track fields means nothing is playing (it may still carry
+`can_volume` and `volume`, which belong to the computer, not the track).
+
+Seeking and volume (optional, backward compatible; absent means "can't" / "unknown"):
+
+| Field        | Type      | Meaning |
+|--------------|-----------|---------|
+| `can_seek`   | bool      | The player takes a new position: the board may send `seek:<s>` (see `action`). Only sent with a track and a known `duration_s`. |
+| `can_volume` | bool      | The computer's output volume can be set: the board may send `volume:<0-100>`. Only sent together with `volume`. |
+| `volume`     | int 0–100 | The computer's output volume (system-wide, not the player's). `0` while muted. |
+
+A companion sends `true` only where the OS really supports it: today `can_seek` for
+Spotify and Apple Music on macOS (AppleScript `player position`) and for Windows media
+sessions that report `IsPlaybackPositionEnabled`; `can_volume` on macOS when the output
+device has a volume. The board shows the seek knob and the volume slider only when the
+matching flag is `true`; without them the Music page looks as it always did.
 
 `accent` (optional, string) is a colour taken from the current track's album
 art, for tinting the Music tab, so the board never has to look at pixels:
@@ -251,10 +275,55 @@ Up to 6, soonest first. `days` is whole days from today (`0` = today).
 
 ```json
 { "v": 1, "type": "uptime",
-  "data": { "sites": [{ "name": "Client A", "up": true, "ms": 182 }] } }
+  "data": { "sites": [{ "name": "Client A", "up": true, "state": "up", "ms": 182 },
+                      { "name": "Staging", "up": false, "state": "error", "ms": 10004 }] } }
 ```
 
-Up to 6. `ms` is how long the site took to answer.
+Up to 6. `ms` is how long the check took.
+
+`state` (optional, string) says what the check found:
+
+- `up`: the site answered with a normal page (HTTP 200–399, after redirects) within 10 s.
+- `down`: the site itself failed: an HTTP error status (400–599), the connection was
+  refused or reset, or the TLS handshake / certificate check failed. Visitors would get
+  an error too.
+- `error`: the check could not tell: the name did not resolve (DNS), nothing answered
+  within 10 s (timeout), the computer's own network was unreachable, or another failure
+  on the companion's side. The board shows "Check failed" in a neutral colour, without
+  the "down" alarm.
+
+`up` is still sent, `true` exactly when `state` is `up`, for boards that predate `state`
+(they show `error` as down). A board that gets no `state`, or one it doesn't know, goes
+by `up`.
+
+### `action_result`
+
+What became of an `action` the board sent. Optional: a companion that doesn't send it
+leaves the board as it was (shortcuts say "Sent").
+
+```json
+{ "v": 1, "type": "action_result",
+  "data": { "id": "vscode", "kind": "shortcut", "ok": true } }
+{ "v": 1, "type": "action_result",
+  "data": { "id": "seek:73", "kind": "media", "ok": false, "error": "timed out" } }
+```
+
+| Field   | Type   | Notes |
+|---------|--------|-------|
+| `id`    | string | The `id` of the action, exactly as the board sent it. |
+| `kind`  | string | `shortcut`, `light` or `media` (no results for `alert`). |
+| `ok`    | bool   | `shortcut`: the app, URL, key press or command was **started** (it did not fail to launch; nothing waits for it to finish, so the board says "Started", never "Done"). `media` / `light`: the player or light integration took the request. |
+| `error` | string | Only with `"ok": false`, optional. A short reason, at most 40 bytes of UTF-8. |
+
+Use one of these reasons when it fits (the board translates them; anything else is
+shown as sent): `unknown id`, `not found`, `permission denied`, `timed out`,
+`not supported`, `no player`, `player refused`, `out of range`, `missing dependency`,
+`not configured`, `failed`. A reason never contains a path, command line, URL or
+anything else from the companion's config.
+
+Sent once per action, normally within a second; the board ignores a result that comes
+more than 5 s after the tap, and ids it didn't send. Unknown action kinds and malformed
+actions get no result.
 
 ### `alert`
 
@@ -279,6 +348,33 @@ Board-side settings the companion pushes (screen layout, language, etc.).
 
 `lang` is `en` or `fr`.
 
+### `pair`
+
+Instead of a `hello`, as the first message on a new connection, to pair this
+computer with the board:
+
+```json
+{ "v": 1, "type": "pair",
+  "data": { "code": "482913", "companion": { "name": "Alex's MacBook Pro", "version": "0.1.0", "os": "macos" } } }
+```
+
+- `code`: the six digits the board is showing (Settings > Computer > Pair a
+  computer; the board also shows it by itself while nothing can sign in).
+- `companion.name`: what the board lists this computer as (≤ 31 bytes kept).
+  Pairing again under the same name replaces that computer's token.
+
+The board answers `paired` or `error`, then closes the connection either way;
+the companion reconnects with a `hello` carrying the new token. Rules:
+
+- A code works only while it is on the board's screen, for 2 minutes, once.
+  Closing the screen ends it.
+- After 5 wrong codes the code is burned and no new one can be shown for 60 s
+  (`pair_locked`). Wrong codes also trigger the 1 s pause described under `hello`.
+- The board keeps up to 4 paired computers; a fifth replaces the oldest. A
+  computer can be unpaired on the board (Settings > Computer).
+- `bureau pair` finds the board with an mDNS query for `_bureau._tcp`, asks for
+  the code and stores the token in the OS keychain (as `bureau set-token` does).
+
 ## Binary frames
 
 A binary WebSocket frame from the companion carries an image. It starts with an
@@ -292,8 +388,12 @@ A binary WebSocket frame from the companion carries an image. It starts with an
 | 4–5   | Width |
 | 6–7   | Height |
 
-Width and height are at most 240. A frame with width and height 0 and no pixels
-means "no image": the board removes the cover. The board accepts binary frames
+Width and height are at most the board's `art_max` from `welcome` (352 on current
+firmware: the Music page's artwork size, so a 352 x 352 cover is drawn 1:1; that frame is
+8 + 247,808 bytes). A board that sends no `art_max` takes at most 240, so companions send
+their default size (200) to it. A larger or malformed frame is dropped (the cover is
+removed). A frame with width and height 0 and no pixels means "no image": the board
+removes the cover. The board accepts binary frames
 only after a valid `hello`, and ignores kinds and formats it doesn't know.
 
 ## Board → companion
@@ -302,8 +402,24 @@ only after a valid `hello`, and ignores kinds and formats it doesn't know.
 
 ```json
 { "v": 1, "type": "welcome",
-  "data": { "firmware": "0.1.0", "screen": { "w": 800, "h": 480 } } }
+  "data": { "firmware": "0.1.0", "screen": { "w": 800, "h": 480 }, "art_max": 352 } }
 ```
+
+`art_max` (optional): the largest album-art side this board accepts (see "Binary frames").
+
+### `paired`
+
+The answer to a right `pair` code:
+
+```json
+{ "v": 1, "type": "paired", "data": { "token": "9f2c…(64 hex digits)…", "board": { "name": "bureau" } } }
+```
+
+- `token`: 32 random bytes from the board's hardware RNG (`esp_fill_random`), as
+  64 lower-case hex digits. The board keeps it in its flash (NVS); the companion
+  keeps it in the OS keychain. It is sent once, in the clear, like every message
+  here (see docs/SECURITY.md).
+- `board.name`: the board's mDNS hostname.
 
 ### `error`
 
@@ -312,7 +428,9 @@ only after a valid `hello`, and ignores kinds and formats it doesn't know.
 ```
 
 After sending `error` the board closes the connection. Codes: `bad_token`,
-`bad_version`, `hello_required`.
+`bad_version`, `hello_required`, and for `pair`: `bad_code` (wrong code),
+`pair_closed` (no code on screen, or it expired or was used), `pair_locked`
+(too many wrong codes; wait a minute and show a new code).
 
 ### `action`
 
@@ -323,14 +441,46 @@ After sending `error` the board closes the connection. Codes: `bad_token`,
 | `kind`     | `id` examples | Meaning |
 |------------|---------------|---------|
 | `shortcut` | any shortcut id from `config` | Run that shortcut |
-| `media`    | `play_pause`, `next`, `prev` | Media control |
+| `media`    | `play_pause`, `next`, `prev`, `seek:73`, `volume:40` | Media control. `seek:<s>`: jump to that second of the track (only sent when `media` said `can_seek` and the duration is known); `volume:<n>`: set the output volume, 0–100 (only when `can_volume`). |
 | `alert`    | `<alert id>:<action id>` | User tapped an alert button |
 | `light`    | `desk:toggle`, `desk:bri:60`, `movie:run` | Switch a light, set its brightness (1–100), run a scene |
 
 The board only ever *names* something: an `id` is looked up in the companion's
-own config (or, for `media`, must be one of the three commands). The companion
-never runs, opens or passes to a shell anything the board sends, and ignores
-ids it doesn't know. A failed action is logged; it doesn't drop the connection.
+own config (or, for `media`, must be one of the three commands, or `seek:` / `volume:`
+followed by 1–6 ASCII digits, which the companion checks: a seek within the current
+track's duration, a volume of at most 100, and only where the matching `can_*` flag
+holds). The companion never runs, opens or passes to a shell anything the board sends,
+and ignores ids it doesn't know. A failed action is logged and reported in
+`action_result`; it doesn't drop the connection.
+
+While a volume slider is dragged the board sends at most 4 `volume:` actions a second,
+and one more on release. After a seek or volume change it shows the new value as
+pending until a `media` message agrees (or 3–4 s pass).
+
+### `diag`
+
+Board health, for `bureau board-info`. Sent a few seconds after `welcome`, then every
+60 s while the companion is connected. Every field is optional; missing means unknown.
+
+```json
+{ "v": 1, "type": "diag",
+  "data": { "firmware": "0.1.0", "uptime_s": 3600,
+            "heap": { "internal_free": 61234, "internal_min_free": 40112, "internal_largest": 30720,
+                      "psram_free": 6815744, "psram_min_free": 6291456 },
+            "httpd_stack_free": 2100, "lv_objects": 1075, "rssi": -58, "reset_reason": "poweron" } }
+```
+
+- `heap`: bytes. `internal_*` is the ESP32's internal RAM (free now, lowest since boot,
+  largest free block); `psram_*` the external PSRAM (free now, lowest since boot).
+- `httpd_stack_free`: bytes of the web server task's stack never used (high-water mark).
+- `lv_objects`: LVGL objects on the screen and its top layer.
+- `rssi`: Wi-Fi signal of the access point, dBm.
+- `reset_reason`: why the board last restarted: `poweron`, `external`, `software`, `panic`,
+  `int_wdt`, `task_wdt`, `wdt`, `deepsleep`, `brownout`, `sdio`, `usb`, `jtag`, `efuse`,
+  `power_glitch`, `cpu_lockup` or `unknown`.
+
+The companion keeps the last one (in `board-diag.json` in its config folder) and
+otherwise ignores it; nothing in it is secret.
 
 ## Shopping list (HTTP)
 
@@ -350,12 +500,32 @@ list holds 40 items; an `add` beyond that is ignored.
 
 These requests need **no token**. Anyone on the network can read and edit the list.
 
+### Host header (DNS rebinding)
+
+Every request to the board's web server (the page, the API, the WebSocket
+handshake) is checked against its `Host` header, so a web page on another site
+that re-points its own domain at the board's address ("DNS rebinding") gets
+nothing. Accepted: `<hostname>.local` (default `bureau.local`), the bare
+`<hostname>`, and the board's current IP address, each with or without a
+trailing dot and a `:port`; also no `Host` header at all (non-browser tools).
+Anything else gets `421 Misdirected Request`. For the WebSocket the check
+applies when the handshake carries an `Origin` header (a browser); the
+companion sends none and may use any name. Browser POSTs must also have an
+`Origin` that matches `Host`.
+
 ## Firmware update (HTTP)
 
-`POST /update` with a firmware image as the body and the companion token in an
-`X-Bureau-Token` header. The board writes the image to its spare firmware slot,
-checks it, replies, and restarts. A wrong token gets `401`; a body that isn't
-firmware for this board gets `400`. Like everything else here, it is not encrypted.
+`POST /update` with a firmware image as the body and a companion token (paired
+or menuconfig) in an `X-Bureau-Token` header. The board writes the image to its
+spare firmware slot, checks it, replies, and restarts. A wrong token gets `401`;
+a board with no token at all `403`; a request with an `Origin` header (any web
+page) `403`; a body that isn't firmware for this board gets `400`. Like
+everything else here, it is not encrypted.
+
+Firmware built with the opt-in signed-update profile (`firmware/sdkconfig.signed`)
+also refuses, with `400`, any image not signed (RSA-3072, ESP-IDF Secure Boot V2
+signature format) with the same key as the firmware it is running. See
+docs/SECURITY.md.
 
 ## Versioning
 
