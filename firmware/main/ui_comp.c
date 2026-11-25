@@ -311,6 +311,37 @@ void ui_chart_history(lv_obj_t *chart, lv_chart_series_t *ser, const uint8_t *hi
     lv_chart_set_x_start_point(chart, ser, 0);
 }
 
+static void ui_line_free(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
+
+lv_obj_t *ui_line(lv_obj_t *parent, int width, uint32_t color)
+{
+    lv_obj_t *l = lv_line_create(parent);
+    lv_point_precise_t *pts = lv_malloc_zeroed(2 * sizeof(*pts));
+    lv_obj_add_event_cb(l, ui_line_free, LV_EVENT_DELETE, pts);
+    lv_obj_set_user_data(l, pts);
+    lv_obj_set_style_line_width(l, width, 0);
+    lv_obj_set_style_line_color(l, UI_HEX(color), 0);
+    lv_obj_set_style_line_rounded(l, true, 0);
+    if (pts) lv_line_set_points_mutable(l, pts, 2);
+    return l;
+}
+
+void ui_line_set(lv_obj_t *l, int x1, int y1, int x2, int y2)
+{
+    lv_point_precise_t *pts = lv_obj_get_user_data(l);
+    if (!pts) return;
+    // Round ends stick out by half the width: keep them inside the box.
+    int pad = lv_obj_get_style_line_width(l, 0) / 2 + 1;
+    int x0 = (x1 < x2 ? x1 : x2) - pad, y0 = (y1 < y2 ? y1 : y2) - pad;
+    pts[0].x = x1 - x0;
+    pts[0].y = y1 - y0;
+    pts[1].x = x2 - x0;
+    pts[1].y = y2 - y0;
+    lv_obj_set_pos(l, x0, y0);
+    lv_obj_set_size(l, (x1 > x2 ? x1 - x2 : x2 - x1) + 2 * pad, (y1 > y2 ? y1 - y2 : y2 - y1) + 2 * pad);
+    lv_line_set_points_mutable(l, pts, 2);
+}
+
 // ---- controls -------------------------------------------------------------------------------
 void ui_btn_colors(lv_obj_t *btn, uint32_t bg, uint32_t fg, uint32_t pressed)
 {
@@ -762,8 +793,7 @@ void ui_wx_icon(lv_obj_t *box, int size, int kind, bool day, uint32_t bg)
 
 // ---- icons ----------------------------------------------------------------------------------
 // Strokes: points on a 24 x 24 grid, scaled to the icon's size. lv_line keeps a
-// pointer to its points, so each line owns a scaled copy, freed with it.
-static void line_free(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
+// pointer to its points, so each line owns a scaled copy, freed with it (ui_line_free).
 
 static lv_obj_t *stroke(lv_obj_t *box, int size, uint32_t c, const int8_t *xy, int n)
 {
@@ -778,7 +808,7 @@ static lv_obj_t *stroke(lv_obj_t *box, int size, uint32_t c, const int8_t *xy, i
     lv_obj_set_style_line_width(l, size >= 28 ? 3 : 2, 0);
     lv_obj_set_style_line_color(l, UI_HEX(c), 0);
     lv_obj_set_style_line_rounded(l, true, 0);
-    lv_obj_add_event_cb(l, line_free, LV_EVENT_DELETE, pts);
+    lv_obj_add_event_cb(l, ui_line_free, LV_EVENT_DELETE, pts);
     return l;
 }
 

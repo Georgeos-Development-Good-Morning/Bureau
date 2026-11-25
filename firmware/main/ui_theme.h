@@ -168,3 +168,15 @@ uint32_t ui_ink_on(uint32_t fill);
 uint32_t ui_load_color(float pct, uint32_t normal);
 // A colour (e.g. album artwork's) nudged until it reads on the theme's surfaces.
 uint32_t ui_readable_accent(uint32_t c);
+// A component temperature (deg C): TK.text2 while cool, TK.warn from 80, TK.hot from 90; < 0 (unknown): TK.text3.
+uint32_t ui_temp_color(float celsius);
+
+// Standby (ui_ambient.c) is always dark, whatever the theme; at night it turns a dim red.
+typedef struct {
+    uint32_t bg, fg, fg2, fg3;  // background, then text from loud to quiet
+    uint32_t accent;            // the second hand, the playing dot
+    uint32_t dial, tick;        // the analog face's ring and hour marks
+} ui_ambient_pal_t;
+ui_ambient_pal_t ui_ambient_pal(bool night);
+// The Standby clock's figures (184 px), created on first use and kept.
+const lv_font_t *ui_font_clock(void);

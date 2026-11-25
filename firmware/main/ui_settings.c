@@ -1,11 +1,43 @@
-// Settings: theme, then switches grouped in cards. Saved on the board, so they
-// survive a restart and do not depend on the computer. Scrolls vertically.
+// Settings: a rail of sections on the left, the chosen section on the right.
+//
+// Saved on the board, so they survive a restart and do not depend on the
+// computer. Each section's rows are built the first time it is opened; the
+// chosen section is remembered across rebuilds (a theme change rebuilds every
+// screen and must land back on Appearance, not on the first section).
+#include <stdio.h>
+#include <string.h>
+
 #include "ui_internal.h"
 
-#define COL_W ((UI_BODY_W - 10 - UI_GAP) / 2)
-#define ROW_H 52
+#ifdef ESP_PLATFORM
+#include "esp_app_desc.h"
+#include "net.h"
+#endif
 
-static lv_obj_t *s_switch[SET_COUNT];
+#define RAIL_W   232
+#define RAIL_ROW 60
+#define PANE_X   (RAIL_W + UI_GAP)
+#define PANE_W   (UI_BODY_W - PANE_X)
+#define ROW_H    UI_TAP_L  // 56: a plain row
+#define ROW_H2   64        // a row with a subtitle
+
+enum { SEC_LOOK, SEC_HOME, SEC_APPS, SEC_DISPLAY, SEC_ABOUT, SEC_COUNT };
+
+static int s_sec;  // survives rebuilds on purpose
+static lv_obj_t *s_rail_row[SEC_COUNT], *s_pane, *s_page[SEC_COUNT];
+static lv_obj_t *s_switch[SET_COUNT], *s_row[SET_COUNT];
+static lv_obj_t *s_about_ip, *s_about_pc, *s_about_pc_dot;
+
+static const char *sec_name(int s)
+{
+    switch (s) {
+    case SEC_LOOK: return TR("Appearance", "Apparence");
+    case SEC_HOME: return TR("Home", "Accueil");
+    case SEC_APPS: return TR("Apps", "Apps");
+    case SEC_DISPLAY: return TR("Screen & clock", "Écran et heure");
+    default: return TR("About", "À propos");
+    }
+}
 
 static const char *name_of(int i)
 {
@@ -26,10 +58,42 @@ static const char *name_of(int i)
     case SET_TAB_LIGHTS: return TR("Lights", "Lumières");
     case SET_TAB_GITHUB: return "GitHub";
     case SET_TAB_AGENDA: return TR("Agenda", "Agenda");
-    case SET_SLEEP_WITH_PC: return TR("Sleep with PC", "Veille avec le PC");
+    case SET_SLEEP_WITH_PC: return TR("Sleep with the computer", "Veille avec l'ordinateur");
     case SET_NIGHT_OFF: return TR("Off at night", "Éteint la nuit");
+    case SET_AMBIENT: return TR("Standby when idle", "Veille après inactivité");
+    case SET_AMBIENT_ANALOG: return TR("Analog clock face", "Horloge analogique");
     default: return "";
     }
+}
+
+// The line under a row's name, or NULL.
+static const char *hint_of(int i)
+{
+    static char night[64];
+    switch (i) {
+    case SET_ANIMATIONS: return TR("Page transitions and live motion", "Transitions et animations des pages");
+    case SET_FAHRENHEIT: return TR("Temperatures in °F instead of °C", "Températures en °F au lieu de °C");
+    case SET_SLEEP_WITH_PC: return TR("Screen off 5 min after it goes away", "Écran éteint 5 min après son départ");
+    case SET_NIGHT_OFF:
+        snprintf(night, sizeof(night), TR("Screen off from %d:00 to %d:00", "Écran éteint de %d h à %d h"),
+                 CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
+        return night;
+    case SET_AMBIENT: return TR("A full-screen clock after 2 idle minutes", "Horloge plein écran après 2 min sans toucher");
+    case SET_HOME_LOAD: return TR("CPU, memory and graphics rings", "Anneaux processeur, mémoire, graphique");
+    case SET_TRANSIT_METRO:
+    case SET_TRANSIT_BUSES: return NULL;
+    default: return NULL;
+    }
+}
+
+// ---- rows -----------------------------------------------------------------------------------
+static void dependent_rows_enable(void)
+{
+    // Rows that only matter while the row above them is on.
+    if (s_row[SET_AMBIENT_ANALOG]) ui_enable(s_row[SET_AMBIENT_ANALOG], g_ui.set.on[SET_AMBIENT]);
+    bool on = g_ui.set.on[SET_TAB_TRANSIT];
+    if (s_row[SET_TRANSIT_METRO]) ui_enable(s_row[SET_TRANSIT_METRO], on);
+    if (s_row[SET_TRANSIT_BUSES]) ui_enable(s_row[SET_TRANSIT_BUSES], on);
 }
 
 // Tapping anywhere on a row flips its switch, saves, and applies it at once.
@@ -41,100 +105,315 @@ static void row_cb(lv_event_t *e)
     ui_settings_changed();
 }
 
-static void theme_cb(lv_event_t *e)
+// A card holding rows, with a small heading above them.
+static lv_obj_t *group(lv_obj_t *parent, const char *title)
 {
-    ui_settings_set_theme((int)(intptr_t)lv_event_get_user_data(e));
-}
-
-static lv_obj_t *group(lv_obj_t *col, const char *title)
-{
-    lv_obj_t *c = ui_card(col);
+    lv_obj_t *c = ui_card(parent);
     lv_obj_set_size(c, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_style_pad_hor(c, UI_SP_S, 0);
     lv_obj_set_style_pad_ver(c, UI_SP_M, 0);
     lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN);
-    lv_obj_t *t = ui_section(c, title, TK.text2);
-    lv_obj_set_style_margin_left(t, UI_SP_M, 0);
-    lv_obj_set_style_margin_bottom(t, UI_SP_XS, 0);
+    if (title) {
+        lv_obj_t *t = ui_section(c, title, TK.text2);
+        lv_obj_set_style_margin_left(t, UI_SP_M, 0);
+        lv_obj_set_style_margin_bottom(t, UI_SP_XS, 0);
+    }
     return c;
 }
 
-static void row(lv_obj_t *card, int i)
+// A switch row: name (and hint) on the left, the switch on the right. `indent`
+// nests it under the row before (Transit's metro / buses).
+static void row(lv_obj_t *card, int i, bool indent)
 {
+    const char *hint = hint_of(i);
     lv_obj_t *r = ui_list_row(card, name_of(i), row_cb, (void *)(intptr_t)i);
-    lv_obj_set_height(r, ROW_H);
+    lv_obj_set_height(r, hint ? ROW_H2 : ROW_H);
+    lv_obj_t *t = ui_row_title(r);
+    int text_w = PANE_W - 2 * UI_SP_S - 2 * UI_SP_M - 10 - 52 - UI_SP_L - (indent ? 28 : 0);
+    ui_one_line(t, text_w);
+    if (indent) lv_obj_set_style_pad_left(r, UI_SP_M + 28, 0);
+    if (hint) {
+        lv_obj_align(t, LV_ALIGN_LEFT_MID, 0, -11);
+        lv_obj_t *h = ui_label(r, FT.caption, TK.text2, hint);
+        ui_one_line(h, text_w);
+        lv_obj_align(h, LV_ALIGN_LEFT_MID, 0, 14);
+    }
     s_switch[i] = ui_toggle(r, g_ui.set.on[i]);
     lv_obj_align(s_switch[i], LV_ALIGN_RIGHT_MID, 0, 0);
+    s_row[i] = r;
 }
 
-static lv_obj_t *column(lv_obj_t *parent)
+// A read-only row: name on the left, value on the right.
+static lv_obj_t *info_row(lv_obj_t *card, const char *name, const char *value)
 {
-    lv_obj_t *c = ui_vbox(parent, UI_GAP);
-    lv_obj_set_width(c, COL_W);
-    return c;
+    lv_obj_t *r = ui_list_row(card, name, NULL, NULL);
+    lv_obj_t *v = ui_row_detail(r);
+    lv_obj_set_style_text_font(v, FT.body, 0);
+    ui_value_text(v, value, TK.text2);
+    return v;
+}
+
+static lv_obj_t *note(lv_obj_t *parent, const char *text)
+{
+    lv_obj_t *n = ui_label(parent, FT.caption, TK.text2, text);
+    lv_obj_set_width(n, LV_PCT(100));
+    lv_obj_set_style_pad_hor(n, UI_SP_M, 0);
+    return n;
+}
+
+// ---- appearance: theme previews -------------------------------------------------------------
+static void theme_cb(lv_event_t *e) { ui_settings_set_theme((int)(intptr_t)lv_event_get_user_data(e)); }
+
+// A thumbnail of Home in a theme: the background, two tiles, a dock. (A candidate for ui_comp.)
+static void swatch(lv_obj_t *parent, int theme, int w)
+{
+    int cur = ui_theme_current();
+    ui_theme_load(theme);  // read the other theme's tokens...
+    ui_theme_t t = TK;
+    ui_theme_load(cur);    // ...and put the active ones back at once
+    bool sel = theme == cur;
+
+    lv_obj_t *item = ui_box(parent);
+    lv_obj_set_size(item, w, LV_SIZE_CONTENT);
+    lv_obj_add_flag(item, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(item, theme_cb, LV_EVENT_CLICKED, (void *)(intptr_t)theme);
+    lv_obj_set_flex_flow(item, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_flex_align(item, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(item, UI_SP_S, 0);
+
+    int pw = w, ph = 96;
+    lv_obj_t *p = ui_rect(item, 0, 0, pw, ph, t.bg, UI_R_CHIP);
+    lv_obj_set_style_border_width(p, sel ? 3 : 1, 0);
+    lv_obj_set_style_border_color(p, UI_HEX(sel ? TK.accent : TK.line), 0);
+    lv_obj_set_style_pad_all(p, 0, 0);
+    int tw = (pw - 24) / 2;
+    uint32_t a = t.fill_tiles ? t.id[UI_ID_WEATHER] : t.surface, b = t.fill_tiles ? t.id[UI_ID_MUSIC] : t.surface;
+    lv_obj_t *ta = ui_rect(p, 8, 8, tw, 44, a, 8);
+    lv_obj_t *tb = ui_rect(p, 16 + tw, 8, tw, 44, b, 8);
+    // A headline and a line of text in each tile.
+    uint32_t ink_a = t.fill_tiles ? ui_ink_on(a) : t.text, ink_b = t.fill_tiles ? ui_ink_on(b) : t.text;
+    ui_rect(ta, 7, 8, tw / 2, 8, ink_a, 3);
+    ui_rect(ta, 7, 24, tw - 22, 5, t.fill_tiles ? ui_mix(ink_a, a, 60) : t.text3, 3);
+    ui_rect(tb, 7, 8, tw / 3, 8, t.fill_tiles ? ink_b : t.id[UI_ID_MUSIC], 3);
+    ui_rect(tb, 7, 24, tw - 26, 5, t.fill_tiles ? ui_mix(ink_b, b, 60) : t.text3, 3);
+    lv_obj_t *dock = ui_rect(p, (pw - 70) / 2, ph - 30, 70, 18, t.surface, 9);
+    for (int k = 0; k < 4; k++) ui_rect(dock, 8 + k * 15, 5, 8, 8, k ? t.id[UI_ID_LIGHTS + k - 1] : t.accent, 4);
+
+    lv_obj_t *name = ui_hbox(item, UI_SP_XS);
+    if (sel) ui_label(name, FT.icon_sm, TK.accent, LV_SYMBOL_OK);
+    ui_label(name, sel ? FT.heading : FT.body, sel ? TK.text : TK.text2, t.name);
+}
+
+// ---- about ----------------------------------------------------------------------------------
+static void about_refresh(void)
+{
+    if (!s_about_ip) return;
+    const char *ip = NULL;
+#ifdef ESP_PLATFORM
+    ip = net_ip();
+    if (ip && (!*ip || !strcmp(ip, "0.0.0.0"))) ip = NULL;
+#endif
+    ui_value_text(s_about_ip, ip, TK.text2);
+    lv_label_set_text(s_about_pc, g_ui.online ? TR("Connected", "Connecté") : TR("Not connected", "Non connecté"));
+    ui_bg(s_about_pc_dot, g_ui.online ? TK.ok : TK.text3);
+}
+
+// ---- sections -------------------------------------------------------------------------------
+static lv_obj_t *page_make(void)
+{
+    lv_obj_t *p = ui_vbox(s_pane, UI_GAP);
+    lv_obj_set_width(p, LV_PCT(100));
+    lv_obj_set_style_pad_bottom(p, UI_SP_S, 0);
+    return p;
+}
+
+static lv_obj_t *section_build(int sec)
+{
+    lv_obj_t *p = page_make();
+    switch (sec) {
+    case SEC_LOOK: {
+        lv_obj_t *g = group(p, TR("THEME", "THÈME"));
+        lv_obj_t *row_box = ui_box(g);
+        lv_obj_set_size(row_box, LV_PCT(100), LV_SIZE_CONTENT);
+        lv_obj_set_style_pad_all(row_box, UI_SP_M, 0);
+        lv_obj_set_style_pad_top(row_box, UI_SP_S, 0);
+        lv_obj_set_flex_flow(row_box, LV_FLEX_FLOW_ROW);
+        lv_obj_set_style_pad_column(row_box, UI_SP_M, 0);
+        int w = (PANE_W - 10 - 2 * UI_SP_S - 2 * UI_SP_M - 2 * UI_SP_M) / 3;
+        for (int t = 0; t < UI_THEME_COUNT; t++) swatch(row_box, t, w);
+        lv_obj_t *m = group(p, TR("MOTION", "MOUVEMENT"));
+        row(m, SET_ANIMATIONS, false);
+        break;
+    }
+    case SEC_HOME: {
+        lv_obj_t *g = group(p, TR("HOME WIDGETS", "WIDGETS DE L'ACCUEIL"));
+        row(g, SET_HOME_WEATHER, false);
+        row(g, SET_HOME_LOAD, false);
+        row(g, SET_HOME_MEDIA, false);
+        note(p, TR("A widget also hides itself while it has nothing to show.",
+                   "Un widget se masque aussi tant qu'il n'a rien à afficher."));
+        break;
+    }
+    case SEC_APPS: {
+        lv_obj_t *g = group(p, TR("SHOW IN THE DOCK AND ALL APPS", "AFFICHER DANS LE DOCK ET LES APPS"));
+        static const int APPS[] = {SET_TAB_MUSIC, SET_TAB_LIGHTS, SET_TAB_SHOPPING, SET_TAB_SYSTEM,
+                                   SET_TAB_SHORTCUTS, SET_TAB_AGENDA, SET_TAB_GITHUB, SET_TAB_TRANSIT};
+        for (size_t k = 0; k < sizeof(APPS) / sizeof(APPS[0]); k++) row(g, APPS[k], false);
+        row(g, SET_TRANSIT_METRO, true);
+        row(g, SET_TRANSIT_BUSES, true);
+        dependent_rows_enable();
+        note(p, TR("Apps that need the computer appear once it sends their data.",
+                   "Les apps qui dépendent de l'ordinateur apparaissent quand il envoie leurs données."));
+        break;
+    }
+    case SEC_DISPLAY: {
+        lv_obj_t *g = group(p, TR("CLOCK AND UNITS", "HEURE ET UNITÉS"));
+        row(g, SET_CLOCK_24H, false);
+        row(g, SET_FAHRENHEIT, false);
+        lv_obj_t *s = group(p, TR("SCREEN", "ÉCRAN"));
+        row(s, SET_SLEEP_WITH_PC, false);
+        row(s, SET_NIGHT_OFF, false);
+        lv_obj_t *sb = group(p, TR("STANDBY", "VEILLE"));
+        row(sb, SET_AMBIENT, false);
+        row(sb, SET_AMBIENT_ANALOG, true);
+        dependent_rows_enable();
+        note(p, TR("A touch wakes the screen without pressing anything.",
+                   "Un toucher rallume l'écran sans rien activer."));
+        break;
+    }
+    default: {
+        lv_obj_t *g = group(p, TR("THIS DISPLAY", "CET ÉCRAN"));
+        const char *ver = NULL;
+#ifdef ESP_PLATFORM
+        ver = esp_app_get_description()->version;
+#endif
+        info_row(g, TR("Firmware", "Micrologiciel"), ver);
+        s_about_ip = info_row(g, TR("IP address", "Adresse IP"), NULL);
+        lv_obj_t *r = ui_list_row(g, TR("Computer", "Ordinateur"), NULL, NULL);
+        lv_obj_t *pill = ui_hbox(r, UI_SP_S);
+        lv_obj_align(pill, LV_ALIGN_RIGHT_MID, 0, 0);
+        s_about_pc_dot = ui_dot(pill, 10, TK.text3);
+        s_about_pc = ui_label(pill, FT.body, TK.text2, "");
+        lv_obj_t *g2 = group(p, TR("FROM A PHONE", "DEPUIS UN TÉLÉPHONE"));
+        lv_obj_t *url = info_row(g2, TR("Shopping list", "Liste de courses"), "http://" CONFIG_BUREAU_HOSTNAME ".local");
+        ui_text_color(url, TK.accent);
+        note(p, TR("Language and shortcuts are set in the Bureau app on your computer.",
+                   "La langue et les raccourcis se règlent dans l'app Bureau sur votre ordinateur."));
+        about_refresh();
+        break;
+    }
+    }
+    return p;
+}
+
+static void rail_paint(void)
+{
+    for (int s = 0; s < SEC_COUNT; s++) {
+        bool sel = s == s_sec;
+        uint32_t bg = sel ? (TK.fill_tiles ? ui_mix(TK.accent, TK.surface, 30) : TK.surface2) : TK.surface;
+        ui_press_style(s_rail_row[s], bg, TK.press);
+        lv_obj_t *l = lv_obj_get_child(s_rail_row[s], 1);
+        ui_text_color(l, sel ? TK.text : TK.text2);
+        lv_obj_set_style_text_font(l, sel ? FT.heading : FT.body, 0);
+    }
+}
+
+static void select_section(int sec)
+{
+    s_sec = sec;
+    rail_paint();
+    if (!s_page[sec]) s_page[sec] = section_build(sec);
+    for (int s = 0; s < SEC_COUNT; s++) ui_show(s_page[s], s == sec);
+    lv_obj_scroll_to_y(s_pane, 0, LV_ANIM_OFF);
+    if (sec == SEC_ABOUT) about_refresh();
+}
+
+static void rail_cb(lv_event_t *e) { select_section((int)(intptr_t)lv_event_get_user_data(e)); }
+
+// The rail's icons: a glyph on a small tile in a colour of its own, like a phone's settings.
+static void rail_icon(lv_obj_t *row, int sec)
+{
+    static const int IDS[SEC_COUNT] = {UI_ID_MUSIC, UI_ID_WEATHER, UI_ID_SHORTCUTS, UI_ID_LIGHTS, UI_ID_SETTINGS};
+    uint32_t c = TK.id[IDS[sec]];
+    uint32_t bg = TK.fill_tiles ? c : ui_mix(c, TK.dark ? TK.surface : 0xFFFFFF, TK.dark ? 20 : 16);
+    uint32_t fg = TK.fill_tiles ? ui_ink_on(c) : c;
+    lv_obj_t *tile = ui_rect(row, 0, 0, 36, 36, bg, 10);
+    lv_obj_align(tile, LV_ALIGN_LEFT_MID, 0, 0);
+    if (sec == SEC_APPS) {
+        lv_obj_t *g = ui_box(tile);
+        lv_obj_set_size(g, 18, 18);
+        lv_obj_center(g);
+        for (int k = 0; k < 4; k++) ui_rect(g, (k % 2) * 11, (k / 2) * 11, 7, 7, fg, 2);
+        return;
+    }
+    if (sec == SEC_ABOUT) {
+        lv_obj_center(ui_label(tile, FT.heading, fg, "i"));
+        return;
+    }
+    const char *sym = sec == SEC_LOOK ? LV_SYMBOL_TINT : sec == SEC_HOME ? LV_SYMBOL_HOME : LV_SYMBOL_EYE_OPEN;
+    lv_obj_center(ui_label(tile, FT.icon, fg, sym));
 }
 
 static void build(lv_obj_t *body)
 {
-    lv_obj_t *scroll = ui_box(body);
-    lv_obj_set_size(scroll, LV_PCT(100), LV_PCT(100));
-    lv_obj_add_flag(scroll, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_scroll_dir(scroll, LV_DIR_VER);
-    // A visible scroll bar says there is more below.
-    lv_obj_set_scrollbar_mode(scroll, LV_SCROLLBAR_MODE_ON);
-    lv_obj_set_style_width(scroll, 4, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(scroll, 2, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(scroll, LV_OPA_COVER, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(scroll, UI_HEX(TK.text3), LV_PART_SCROLLBAR);
-    lv_obj_set_style_pad_right(scroll, 10, 0);
-    lv_obj_set_flex_flow(scroll, LV_FLEX_FLOW_ROW_WRAP);
-    lv_obj_set_style_pad_column(scroll, UI_GAP, 0);
-    lv_obj_set_style_pad_row(scroll, UI_GAP, 0);
+    memset(s_switch, 0, sizeof(s_switch));
+    memset(s_row, 0, sizeof(s_row));
+    memset(s_page, 0, sizeof(s_page));
+    s_about_ip = s_about_pc = s_about_pc_dot = NULL;
 
-    lv_obj_t *left = column(scroll), *right = column(scroll);
+    lv_obj_t *rail = ui_card(body);
+    lv_obj_set_size(rail, RAIL_W, UI_BODY_H);
+    lv_obj_set_style_pad_all(rail, UI_SP_S, 0);
+    lv_obj_set_flex_flow(rail, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(rail, UI_SP_XS, 0);
+    for (int s = 0; s < SEC_COUNT; s++) {
+        lv_obj_t *r = ui_box(rail);
+        lv_obj_set_size(r, LV_PCT(100), RAIL_ROW);
+        lv_obj_set_style_radius(r, UI_R_CHIP, 0);
+        lv_obj_set_style_pad_hor(r, UI_SP_M, 0);
+        lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(r, rail_cb, LV_EVENT_CLICKED, (void *)(intptr_t)s);
+        rail_icon(r, s);
+        lv_obj_t *l = ui_label(r, FT.body, TK.text2, sec_name(s));
+        ui_one_line(l, RAIL_W - 2 * UI_SP_S - 2 * UI_SP_M - 36 - UI_SP_M);
+        lv_obj_align(l, LV_ALIGN_LEFT_MID, 36 + UI_SP_M, 0);
+        s_rail_row[s] = r;
+    }
+    // Bottom of the rail: the theme and language at a glance.
+    lv_obj_t *foot = ui_label(rail, FT.caption, TK.text3, "");
+    lv_label_set_text_fmt(foot, "Bureau · %s · %s", ui_theme_name(ui_theme_current()), g_ui.fr ? "FR" : "EN");
+    lv_obj_set_style_margin_top(foot, UI_SP_S, 0);
+    lv_obj_set_style_pad_left(foot, UI_SP_M, 0);
 
-    lv_obj_t *look = group(left, TR("APPEARANCE", "APPARENCE"));
-    lv_obj_t *seg_box = ui_box(look);
-    lv_obj_set_size(seg_box, LV_PCT(100), UI_TAP + 8);
-    lv_obj_set_style_pad_hor(seg_box, UI_SP_S, 0);
-    lv_obj_set_style_pad_top(seg_box, UI_SP_XS, 0);
-    static const char *const THEMES[UI_THEME_COUNT] = {"Midnight", "Aurora", "Frost"};
-    ui_segmented(seg_box, THEMES, UI_THEME_COUNT, ui_settings_theme(), theme_cb);
-    row(look, SET_ANIMATIONS);
-    row(look, SET_CLOCK_24H);
-    row(look, SET_FAHRENHEIT);
-
-    lv_obj_t *home = group(left, TR("HOME", "ACCUEIL"));
-    row(home, SET_HOME_WEATHER);
-    row(home, SET_HOME_LOAD);
-    row(home, SET_HOME_MEDIA);
-
-    lv_obj_t *screen = group(left, TR("SCREEN", "ÉCRAN"));
-    row(screen, SET_SLEEP_WITH_PC);
-    row(screen, SET_NIGHT_OFF);
-
-    lv_obj_t *apps = group(right, TR("APPS", "APPS"));
-    static const int APPS[] = {SET_TAB_SYSTEM, SET_TAB_MUSIC, SET_TAB_SHORTCUTS, SET_TAB_LIGHTS,
-                               SET_TAB_SHOPPING, SET_TAB_TRANSIT, SET_TAB_AGENDA, SET_TAB_GITHUB};
-    for (size_t k = 0; k < sizeof(APPS) / sizeof(APPS[0]); k++) row(apps, APPS[k]);
-
-    lv_obj_t *transit = group(right, TR("TRANSIT", "TRANSPORT"));
-    row(transit, SET_TRANSIT_METRO);
-    row(transit, SET_TRANSIT_BUSES);
-
-    lv_obj_t *note = ui_label(scroll, FT.caption, TK.text3,
-                              TR("Language and shortcuts are set in the Bureau app on your computer.",
-                                 "La langue et les raccourcis se règlent dans l'application Bureau sur votre ordinateur."));
-    lv_obj_set_width(note, LV_PCT(100));
-    lv_obj_set_style_pad_hor(note, UI_SP_S, 0);
-    lv_obj_set_style_pad_bottom(note, UI_SP_L, 0);
+    // The pane scrolls when a section is taller than the screen; the bar says so.
+    s_pane = ui_box(body);
+    lv_obj_set_pos(s_pane, PANE_X, 0);
+    lv_obj_set_size(s_pane, PANE_W, UI_BODY_H);
+    lv_obj_add_flag(s_pane, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_scroll_dir(s_pane, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(s_pane, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_width(s_pane, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(s_pane, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(s_pane, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(s_pane, UI_HEX(TK.text3), LV_PART_SCROLLBAR);
+    lv_obj_set_style_pad_right(s_pane, 10, 0);
+    lv_obj_remove_flag(s_pane, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    select_section(s_sec);
 }
 
 static void event(int ev)
 {
-    if (ev != UI_EV_LAYOUT) return;
-    for (int i = 0; i < SET_COUNT; i++) {
-        if (s_switch[i]) ui_toggle_set(s_switch[i], g_ui.set.on[i]);
+    switch (ev) {
+    case UI_EV_LAYOUT:
+        for (int i = 0; i < SET_COUNT; i++) {
+            if (s_switch[i]) ui_toggle_set(s_switch[i], g_ui.set.on[i]);
+        }
+        dependent_rows_enable();
+        break;
+    case UI_EV_ONLINE:
+    case UI_EV_SHOW: about_refresh(); break;
+    case UI_EV_DESTROY: s_about_ip = s_about_pc = s_about_pc_dot = NULL; break;
+    default: break;
     }
 }
 

@@ -28,7 +28,7 @@
 // ---- the model: everything the board was told --------------------------------------------
 #define UI_TITLE_LEN 96
 #define UI_THUMB     72   // Home's copy of the album cover, pre-scaled once (never scaled at draw time)
-#define UI_ART       280  // the Music page's copy, scaled once from what the companion sends (200)
+#define UI_ART       352  // the Music page's copy, scaled once from what the companion sends (200)
 
 typedef struct {
     settings_t set;
@@ -41,6 +41,10 @@ typedef struct {
     bool have_stats;  // false until the first stats message, and again once the PC goes away
     // The last UI_CHART_POINTS samples of CPU, RAM, GPU load (0-100, 255 = none), oldest first.
     uint8_t hist[3][UI_CHART_POINTS];
+    // Network down / up (kb/s) for the same samples, oldest first; < 0 = none.
+    float net_hist[2][UI_CHART_POINTS];
+    bool stats_ever;      // at least one stats message since boot (g_ui.stats keeps the last one)
+    uint32_t stats_tick;  // lv_tick of the last stats message: "last seen 4 min ago"
 
     struct {
         bool has_track, playing;
@@ -64,7 +68,9 @@ typedef struct {
     ui_light_t lights[UI_MAX_LIGHTS];
     int n_lights;
     uint8_t lights_pending;  // bit per light: tapped here, not yet confirmed by the companion
+    uint8_t lights_want;     // bit per light: the on/off state a pending Home toggle asked for
     ui_transit_t transit;
+    bool hold_ambient;  // something full-screen is up (System's performance mode): no Standby on idle
 } ui_model_t;
 
 extern ui_model_t g_ui;
@@ -163,3 +169,17 @@ bool ui_attention(int tab);
 const char *ui_attention_text(int *tab);
 // Pages that only have something to show while the computer is connected.
 bool ui_tab_needs_pc(int tab);
+// The night hours from menuconfig (CONFIG_BUREAU_NIGHT_START..END) and the clock is set.
+bool ui_night_now(void);
+// "9:41" / "21:41" in the format chosen in Settings (no AM/PM); false while the clock is not set.
+bool ui_clock_text(char *buf, int n, int *hour24);
+// Formats a network rate: the number and its unit ("2.3", "Mb/s").
+void ui_rate_text(float kbps, char *num, int n, const char **unit);
+
+// ---- Standby (ui_ambient.c) ------------------------------------------------------------------
+// A full-screen clock with the weather, what is playing and what is next, on the top
+// layer. Opens after a few idle minutes (SET_AMBIENT) or from a long press on Home's
+// clock; any touch closes it without reaching what is underneath.
+void ui_ambient_show(bool on);
+bool ui_ambient_active(void);
+void ui_ambient_event(int ev);  // forwarded by ui_nav_broadcast

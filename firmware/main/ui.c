@@ -59,6 +59,43 @@ bool ui_tab_needs_pc(int tab)
     return tab != UI_TAB_HOME && tab != UI_TAB_SHOPPING && tab != UI_TAB_SETTINGS;
 }
 
+bool ui_clock_text(char *buf, int n, int *hour24)
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (hour24) *hour24 = tm.tm_hour;
+    if (tm.tm_year < 120) {  // the clock is not set yet (no SNTP)
+        snprintf(buf, n, "--:--");
+        return false;
+    }
+    if (g_ui.set.on[SET_CLOCK_24H]) {
+        snprintf(buf, n, "%02d:%02d", tm.tm_hour, tm.tm_min);
+    } else {
+        int h = tm.tm_hour % 12;
+        snprintf(buf, n, "%d:%02d", h ? h : 12, tm.tm_min);
+    }
+    return true;
+}
+
+void ui_rate_text(float kbps, char *num, int n, const char **unit)
+{
+    if (!(kbps > 0)) kbps = 0;  // also NaN
+    if (kbps < 1000) {
+        snprintf(num, n, "%d", (int)(kbps + 0.5f));
+        *unit = "kb/s";
+    } else if (kbps < 100000) {
+        snprintf(num, n, "%.1f", kbps / 1000.0f);
+        *unit = "Mb/s";
+    } else if (kbps < 999500) {
+        snprintf(num, n, "%d", (int)(kbps / 1000.0f + 0.5f));
+        *unit = "Mb/s";
+    } else {
+        snprintf(num, n, "%.1f", kbps / 1e6f > 999 ? 999.0f : kbps / 1e6f);
+        *unit = "Gb/s";
+    }
+}
+
 static int site_down(void)
 {
     for (int i = 0; i < g_ui.n_sites; i++) {
@@ -197,8 +234,9 @@ static void accent_retarget(bool animate)
 // ---- screen sleep ---------------------------------------------------------------------------
 #define SLEEP_AFTER_MS (5 * 60 * 1000)  // "Sleep with PC": this long after the computer went away
 #define WAKE_HOLD_MS   (60 * 1000)      // a touch keeps the screen on this long
+#define AMBIENT_AFTER_MS (2 * 60 * 1000)  // Standby: this long without a touch
 
-static bool night_now(void)
+bool ui_night_now(void)
 {
     time_t now = time(NULL);
     struct tm tm;
@@ -214,16 +252,26 @@ static void sleep_cb(lv_timer_t *t)
     (void)t;
     if (hub_server_pc_online()) s_offline_since = lv_tick_get();
     bool sleep = (g_ui.set.on[SET_SLEEP_WITH_PC] && lv_tick_elaps(s_offline_since) > SLEEP_AFTER_MS) ||
-                 (g_ui.set.on[SET_NIGHT_OFF] && night_now());
+                 (g_ui.set.on[SET_NIGHT_OFF] && ui_night_now());
     if (lv_display_get_inactive_time(NULL) < WAKE_HOLD_MS) sleep = false;           // someone just touched it
-    if (s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN)) sleep = false;  // show update progress
+    bool updating = s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN);
+    if (updating) sleep = false;  // show update progress
+    // Standby after a while without a touch, unless the screen is about to go dark anyway
+    // (sleep wins) or something full-screen is up.
+    if (g_ui.set.on[SET_AMBIENT] && !sleep && !s_asleep && !updating && !g_ui.hold_ambient && !ui_ambient_active() &&
+        lv_display_get_inactive_time(NULL) > AMBIENT_AFTER_MS) {
+        ui_ambient_show(true);
+    }
     if (sleep == s_asleep) return;
     s_asleep = sleep;
     ui_platform_backlight(!sleep);
     // An invisible sheet over everything while the screen is off, so the touch
     // that wakes it doesn't also press whatever is underneath.
     ui_show(s_wake_catcher, sleep);
-    if (sleep) ui_nav_launcher(false);
+    if (sleep) {
+        ui_nav_launcher(false);
+        ui_ambient_show(false);  // the screen wakes up where it was, not on Standby
+    }
 }
 
 // ---- clock tick -----------------------------------------------------------------------------
@@ -318,6 +366,7 @@ void ui_init(void)
 {
     settings_load(&g_ui.set);
     memset(g_ui.hist, 255, sizeof(g_ui.hist));
+    for (int i = 0; i < UI_CHART_POINTS; i++) g_ui.net_hist[0][i] = g_ui.net_hist[1][i] = -1;
     // Until a companion says what it supports, show the basics.
     g_ui.caps = CAP_STATS_CPU | CAP_STATS_RAM;
     g_ui.online = hub_server_pc_online();
@@ -349,6 +398,13 @@ void ui_set_stats(const ui_stats_t *s)
 {
     g_ui.stats = *s;
     g_ui.have_stats = true;
+    g_ui.stats_ever = true;
+    g_ui.stats_tick = lv_tick_get();
+    const float net[2] = {s->net_down_kbps, s->net_up_kbps};
+    for (int i = 0; i < 2; i++) {
+        memmove(g_ui.net_hist[i], g_ui.net_hist[i] + 1, (UI_CHART_POINTS - 1) * sizeof(float));
+        g_ui.net_hist[i][UI_CHART_POINTS - 1] = net[i] >= 0 ? net[i] : -1;
+    }
     const float pct[3] = {s->cpu_load, s->ram_pct, s->gpu_load};
     for (int i = 0; i < 3; i++) {
         memmove(g_ui.hist[i], g_ui.hist[i] + 1, UI_CHART_POINTS - 1);
@@ -492,6 +548,7 @@ void ui_set_album_art(const uint8_t *rgb565, int w, int h)
 
 void ui_show_update(int percent)
 {
+    if (percent >= 0) ui_ambient_show(false);  // the progress must be seen
     if (!s_update) {
         // Built on first use: a plain sheet over everything.
         s_update = ui_box(lv_layer_top());

@@ -22,7 +22,8 @@ static const int DOCK_PRIORITY[] = {UI_TAB_MUSIC,   UI_TAB_LIGHTS, UI_TAB_SHOPPI
 #define DOCK_PAD  6
 
 static lv_obj_t *s_root[UI_TAB_COUNT], *s_title[UI_TAB_COUNT], *s_actions[UI_TAB_COUNT];
-static lv_obj_t *s_dock, *s_dock_btn[DOCK_APPS + 2], *s_dock_badge[DOCK_APPS + 2];
+static lv_obj_t *s_dock, *s_dock_btn[DOCK_APPS + 2], *s_dock_badge[DOCK_APPS + 2], *s_dock_icon[DOCK_APPS + 2];
+static lv_obj_t *s_dock_playing;  // a small dot under Music's button while something plays
 static int s_dock_tab[DOCK_APPS + 2];  // tab per dock button; -1 = "All apps"
 static lv_obj_t *s_sheet, *s_panel, *s_app[UI_TAB_COUNT], *s_app_badge[UI_TAB_COUNT];
 static int s_tab;
@@ -43,11 +44,16 @@ const char *ui_tab_name(int tab)
 
 int ui_nav_tab(void) { return s_tab; }
 
+static void dock_media(void);
+
 void ui_nav_broadcast(int ev)
 {
     for (int i = 0; i < UI_TAB_COUNT; i++) {
         if (s_root[i] && PAGES[i]->event) PAGES[i]->event(ev);
     }
+    ui_ambient_event(ev);
+    if (ev == UI_EV_MEDIA || ev == UI_EV_ACCENT) dock_media();
+    if (ev == UI_EV_DESTROY) s_dock = s_dock_playing = NULL;
 }
 
 lv_obj_t *ui_nav_header_actions(int tab) { return tab >= 0 && tab < UI_TAB_COUNT ? s_actions[tab] : NULL; }
@@ -211,6 +217,8 @@ static void dock_build(lv_obj_t *home)
         s_dock_btn[i] = b;
         s_dock_tab[i] = i == 0 ? UI_TAB_HOME : i == n - 1 ? -1 : UI_TAB_SETTINGS;
     }
+    s_dock_playing = ui_dot(s_dock, 6, TK.id[UI_ID_MUSIC]);
+    lv_obj_add_flag(s_dock_playing, LV_OBJ_FLAG_HIDDEN);
 }
 
 // Fills the dock's middle buttons with the first available apps, and paints it.
@@ -231,9 +239,10 @@ static void dock_refresh(void)
         bool sel = tab == UI_TAB_HOME;
         uint32_t sel_bg = TK.fill_tiles ? TK.id[UI_ID_HOME] : TK.surface2;
         ui_press_style(b, sel ? sel_bg : TK.surface, TK.press);
-        uint32_t fg = tab == -1 ? TK.text2 : sel ? (TK.fill_tiles ? ui_ink_on(sel_bg) : TK.text) : TK.id[PAGES[tab]->identity];
+        uint32_t fg = tab < 0 ? TK.text2 : sel ? (TK.fill_tiles ? ui_ink_on(sel_bg) : TK.text) : TK.id[PAGES[tab]->identity];
+        s_dock_icon[i] = NULL;
         if (tab == -1) grid_glyph(b, fg);
-        else if (tab >= 0) lv_obj_center(ui_icon(b, PAGES[tab]->glyph, 26, fg));
+        else if (tab >= 0) lv_obj_center(s_dock_icon[i] = ui_icon(b, PAGES[tab]->glyph, 26, fg));
         s_dock_badge[i] = badge(b, 14);
     }
     // Shrink the dock to the buttons it shows.
@@ -246,6 +255,23 @@ static void dock_refresh(void)
     int w = shown * DOCK_BTN + (shown - 1) * DOCK_GAP + 2 * DOCK_PAD;
     lv_obj_set_width(s_dock, w);
     lv_obj_set_x(s_dock, (UI_SCREEN_W - w) / 2);
+    dock_media();
+}
+
+// While music plays, Music's dock icon takes the track's colour and a small dot sits under it.
+static void dock_media(void)
+{
+    if (!s_dock) return;
+    int i = dock_index(UI_TAB_MUSIC);
+    bool playing = g_ui.media.playing && g_ui.media.has_track;
+    ui_show(s_dock_playing, playing && i >= 0);
+    if (i < 0 || !s_dock_icon[i]) return;
+    uint32_t acc = ui_music_accent();
+    ui_icon_color(s_dock_icon[i], playing ? acc : TK.id[UI_ID_MUSIC]);
+    if (playing) {
+        ui_bg(s_dock_playing, acc);
+        lv_obj_set_pos(s_dock_playing, lv_obj_get_x(s_dock_btn[i]) + (DOCK_BTN - 6) / 2, DOCK_PAD + DOCK_BTN - 2);
+    }
 }
 
 // ---- "All apps" sheet ----------------------------------------------------------------------

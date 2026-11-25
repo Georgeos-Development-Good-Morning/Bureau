@@ -103,6 +103,11 @@ lv_obj_t *ui_list_row(lv_obj_t *parent, const char *title, lv_event_cb_t cb, voi
 lv_obj_t *ui_row_title(lv_obj_t *row);
 lv_obj_t *ui_row_detail(lv_obj_t *row);  // created on first use, right-aligned
 
+// A straight stroke with round ends (clock hands, dial marks). The object only covers the
+// stroke's bounding box, so moving it redraws just that box. Coordinates are the parent's.
+lv_obj_t *ui_line(lv_obj_t *parent, int width, uint32_t color);
+void ui_line_set(lv_obj_t *line, int x1, int y1, int x2, int y2);
+
 // ---- states ---------------------------------------------------------------------------------
 // Centred icon, title and hint for "nothing here" or "waiting for...". Returns the column.
 lv_obj_t *ui_empty(lv_obj_t *parent, const char *symbol, const char *title, const char *hint);

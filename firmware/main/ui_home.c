@@ -90,8 +90,25 @@ static int content_w(int t) { return s_tile[t].w - 2 * tile_pad(t); }
 static int content_h(int t) { return s_tile[t].h - 2 * tile_pad(t); }
 
 // ---- clock ----------------------------------------------------------------------------------
+// Holding the clock opens Standby; a plain tap says so.
+static void clock_hold_cb(lv_event_t *e)
+{
+    lv_indev_t *in = lv_indev_active();
+    if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;
+    if (lv_event_get_code(e) == LV_EVENT_LONG_PRESSED) {
+        if (in) lv_indev_wait_release(in);
+        ui_ambient_show(true);
+    } else {
+        ui_toast(TR("Touch and hold the clock for Standby", "Maintenez l'horloge pour la veille"), TK.id[UI_ID_CLOCK]);
+    }
+}
+
 static void clock_build(lv_obj_t *t, ui_pal_t p)
 {
+    lv_obj_add_flag(t, LV_OBJ_FLAG_CLICKABLE);
+    ui_press_style(t, p.bg, p.press);
+    lv_obj_add_event_cb(t, clock_hold_cb, LV_EVENT_LONG_PRESSED, NULL);
+    lv_obj_add_event_cb(t, clock_hold_cb, LV_EVENT_SHORT_CLICKED, NULL);
     s_greet_dot = ui_dot(t, 10, TK.sun);
     lv_obj_set_pos(s_greet_dot, 2, 7);
     s_greet = text(t, FT.label, p.fg2, "", 20, 0);
@@ -165,6 +182,26 @@ static void weather_build(lv_obj_t *t, ui_pal_t p)
     lv_obj_align(s_wx_hi, LV_ALIGN_BOTTOM_LEFT, 0, 3);
 }
 
+// Midnight and Frost tint the weather tile, faintly, with the sky outside: warm in the sun,
+// blue in the rain, cool in snow or fog. Aurora's tile already is a sky.
+static uint32_t weather_tint(int kind, bool day)
+{
+    uint32_t base = ui_pal(UI_ID_WEATHER).bg;
+    if (TK.fill_tiles) return base;
+    uint32_t c;
+    int pct;
+    switch (kind) {
+    case UI_WX_CLEAR: c = day ? TK.sun : TK.id[UI_ID_WEATHER]; pct = day ? 8 : 5; break;
+    case UI_WX_PARTLY: c = day ? TK.sun : TK.id[UI_ID_WEATHER]; pct = 5; break;
+    case UI_WX_DRIZZLE:
+    case UI_WX_RAIN:
+    case UI_WX_STORM: c = TK.rain; pct = TK.dark ? 9 : 7; break;
+    case UI_WX_SNOW: c = TK.dark ? 0xCFE3FF : 0x7FA6D9; pct = TK.dark ? 7 : 9; break;
+    default: c = TK.cloud; pct = 6; break;
+    }
+    return ui_mix(c, base, pct);
+}
+
 static void weather_refresh(void)
 {
     if (!g_ui.weather.valid) return;
@@ -172,7 +209,10 @@ static void weather_refresh(void)
     int kind = ui_wx_kind(w->code);
     if (s_wx_drawn != kind * 2 + w->is_day) {
         s_wx_drawn = kind * 2 + w->is_day;
-        ui_wx_icon(s_wx_icon, 60, kind, w->is_day, s_tile[T_WEATHER].pal.bg);
+        uint32_t bg = weather_tint(kind, w->is_day);
+        s_tile[T_WEATHER].pal.bg = bg;
+        if (!TK.fill_tiles) ui_bg(s_tile[T_WEATHER].obj, bg);
+        ui_wx_icon(s_wx_icon, 60, kind, w->is_day, bg);
     }
     char buf[32];
     snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
@@ -332,19 +372,18 @@ static void connect_place(void)
 }
 
 // ---- system ---------------------------------------------------------------------------------
-#define RING     92
+#define RING     92  // largest; a narrow tile gets smaller rings so the legend keeps its room
 #define RING_W   9
 #define RING_GAP 3
-#define SYS_GROUP_W (RING + 10 + 52)  // rings, gap, legend
+#define SYS_LEGEND_GAP 10
+static int s_sys_group_w = RING + SYS_LEGEND_GAP + 52;
 
 static void system_build(lv_obj_t *t, ui_pal_t p)
 {
     s_sys_group = ui_box(t);
-    lv_obj_set_size(s_sys_group, SYS_GROUP_W, 3 * 44);
+    lv_obj_set_size(s_sys_group, s_sys_group_w, 3 * 44);
     for (int i = 0; i < 3; i++) {
-        int sz = RING - i * 2 * (RING_W + RING_GAP);
-        s_ring[i] = ui_arc(s_sys_group, sz, RING_W, 270, 360, TK.metric[i], p.track);
-        lv_obj_set_pos(s_ring[i], (RING - sz) / 2, (3 * 44 - RING) / 2 + (RING - sz) / 2);
+        s_ring[i] = ui_arc(s_sys_group, RING, RING_W, 270, 360, TK.metric[i], p.track);
         s_ring_val[i] = text(s_sys_group, FT.heading, TK.text3, UI_DASH, RING + 10, 0);
         s_ring_name[i] = text(s_sys_group, FT.caption, p.fg2, "", RING + 10, 0);
     }
@@ -353,6 +392,33 @@ static void system_build(lv_obj_t *t, ui_pal_t p)
     lv_obj_add_flag(s_spark, LV_OBJ_FLAG_HIDDEN);
     s_spark_cap = ui_label(t, FT.caption, p.fg2, TR("CPU · 1 min", "CPU · 1 min"));
     lv_obj_add_flag(s_spark_cap, LV_OBJ_FLAG_HIDDEN);
+}
+
+// Sizes the rings to what the legend leaves ("Disque" and "100%" must not touch the edge).
+static void system_rings_fit(int w)
+{
+    int legend = lv_text_get_width("100%", 4, FT.heading, 0);
+    const char *names[2] = {"CPU", TR("Disk", "Disque")};
+    for (int i = 0; i < 2; i++) {
+        int nw = lv_text_get_width(names[i], strlen(names[i]), FT.caption, 0);
+        if (nw > legend) legend = nw;
+    }
+    int ring = w - SYS_LEGEND_GAP - legend - 4;
+    if (ring > RING) ring = RING;
+    if (ring < 64) ring = 64;
+    s_sys_group_w = ring + SYS_LEGEND_GAP + legend + 4;
+    int step = (ring / 2 - RING_W - 6) / 2;  // three rings fill the radius, a hole stays in the middle
+    if (step > RING_W + RING_GAP) step = RING_W + RING_GAP;
+    lv_obj_set_width(s_sys_group, s_sys_group_w);
+    for (int i = 0; i < 3; i++) {
+        int sz = ring - i * 2 * step;
+        lv_obj_set_size(s_ring[i], sz, sz);
+        lv_obj_set_style_arc_width(s_ring[i], step - RING_GAP, LV_PART_MAIN);
+        lv_obj_set_style_arc_width(s_ring[i], step - RING_GAP, LV_PART_INDICATOR);
+        lv_obj_set_pos(s_ring[i], (ring - sz) / 2, (3 * 44 - ring) / 2 + (ring - sz) / 2);
+        lv_obj_set_x(s_ring_val[i], ring + SYS_LEGEND_GAP);
+        lv_obj_set_x(s_ring_name[i], ring + SYS_LEGEND_GAP);
+    }
 }
 
 // Which metrics the tile shows: CPU, RAM, then GPU, or the disk when there is no GPU.
@@ -411,9 +477,10 @@ static void system_place(void)
     bool wide = w >= 290;
     ui_show(s_spark, wide);
     ui_show(s_spark_cap, wide);
-    lv_obj_set_pos(s_sys_group, wide ? 0 : (w - SYS_GROUP_W) / 2, (h - 3 * 44) / 2);
+    system_rings_fit(w);
+    lv_obj_set_pos(s_sys_group, wide ? 0 : (w - s_sys_group_w) / 2, (h - 3 * 44) / 2);
     if (wide) {
-        int x = SYS_GROUP_W + 32;
+        int x = s_sys_group_w + 32;
         lv_obj_set_pos(s_spark_cap, x, 0);
         ui_one_line(s_spark_cap, w - x);
         lv_obj_set_size(s_spark, w - x, h - 36);
@@ -590,8 +657,10 @@ static void chip_cb(lv_event_t *e)
         ui_toast(l->name, TK.id[UI_ID_LIGHTS]);
         return;
     }
-    // Changes at once; the companion's next message confirms or corrects it.
-    l->on = l->on == 1 ? 0 : 1;
+    // The chip keeps showing the reported state and pulses until the companion confirms the
+    // change (the Lights page times the request out); it never claims the light switched.
+    if (l->on == 1) g_ui.lights_want &= (uint8_t)~(1u << i);
+    else g_ui.lights_want |= (uint8_t)(1u << i);
     g_ui.lights_pending |= 1u << i;
     light_send(l, "toggle");
     ui_nav_broadcast(UI_EV_LIGHTS);

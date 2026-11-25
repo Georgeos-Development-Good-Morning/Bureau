@@ -1,5 +1,21 @@
-// Music: the cover (or a big equaliser when there is none), what is playing,
-// its progress and the controls. Tinted with the artwork's accent colour.
+// Music: a dedicated now-playing screen.
+//
+//   [ artwork 352 x 352 ]  NOW PLAYING ▮▮▮
+//                          Title (one line at 48 px, else two at 32 px, then "...")
+//                          Artist
+//                          ━━━━━━━━━━━━━━━━━━━━  1:15            -2:48
+//                             ⏮     ⏯     ⏭
+//
+// The whole page is tinted with the artwork's accent colour (ui_music_accent),
+// which fades with the track. The position advances on the board between
+// messages (ui.c) and the bar has 1000 steps, so it creeps instead of jumping.
+// Play / pause swaps its icon with a quick fade and a ring that spreads from the
+// button; a new track slides its title in. All of that follows the Animations
+// setting and only moves small objects (no transforms, no opacity layers).
+//
+// Without artwork: a tinted square with a note and an equaliser. With nothing
+// playing: a record, an invitation, and the play button (it resumes the last player).
+// The protocol has no source app, queue, seeking or volume, so none is shown.
 #include <stdio.h>
 #include <string.h>
 
@@ -7,139 +23,365 @@
 #include "ui_internal.h"
 
 #define ART   UI_ART  // scaled once when it arrives (ui.c), drawn 1:1
-#define PAD   24
-#define COL_X (PAD + ART + 36)
+#define ART_X 16
+#define ART_Y ((UI_BODY_H - ART) / 2)
+#define COL_X (ART_X + ART + 40)
+#define COL_W (UI_BODY_W - COL_X - 16)
+#define PLAY  88
+#define SKIP  64
+#define CTRL_Y (ART_Y + ART - PLAY)
+#define BAR_Y  (CTRL_Y - 64)
 
-static lv_obj_t *s_band, *s_art, *s_art_ph, *s_caption, *s_title, *s_artist;
-static lv_obj_t *s_progress_row, *s_bar, *s_elapsed, *s_total;
-static lv_obj_t *s_prev, *s_play, *s_next;
-static ui_eq_t s_eq;
-static bool s_shown;
+static lv_obj_t *s_root, *s_frame, *s_art, *s_ph, *s_ph_note, *s_ph_eq_box, *s_disc;
+static lv_obj_t *s_caption_row, *s_caption, *s_title, *s_artist, *s_hint;
+static lv_obj_t *s_progress, *s_bar, *s_elapsed, *s_left;
+static lv_obj_t *s_prev, *s_play, *s_next, *s_ripple;
+static ui_eq_t s_eq, s_mini;
+static bool s_shown, s_playing_drawn;
+static char s_track[2 * UI_TITLE_LEN];  // title + artist on screen, to notice a new track
+static const char *s_play_sym;
 
 static void media_cb(lv_event_t *e)
 {
     hub_server_send_action("media", (const char *)lv_event_get_user_data(e));
 }
 
-static void paint(void)
+static void set_text(lv_obj_t *l, const char *s)
 {
-    uint32_t acc = ui_music_accent();
-    // The page sits on a band tinted with the track's colour.
-    uint32_t band = ui_mix(acc, TK.surface, TK.dark ? 14 : 10);
-    ui_bg(s_band, band);
-    ui_bg(s_art_ph, ui_mix(acc, TK.surface, TK.dark ? 22 : 16));
-    lv_obj_set_style_bg_color(s_bar, UI_HEX(ui_mix(TK.dark ? 0xFFFFFF : 0x000000, band, 12)), LV_PART_MAIN);
-    ui_btn_colors(s_prev, ui_mix(TK.dark ? 0xFFFFFF : 0x000000, band, 10), TK.text, ui_mix(TK.dark ? 0xFFFFFF : 0x000000, band, 22));
-    ui_btn_colors(s_next, ui_mix(TK.dark ? 0xFFFFFF : 0x000000, band, 10), TK.text, ui_mix(TK.dark ? 0xFFFFFF : 0x000000, band, 22));
-    ui_text_color(s_caption, acc);
-    lv_obj_set_style_bg_color(s_bar, UI_HEX(acc), LV_PART_INDICATOR);
-    ui_btn_colors(s_play, acc, ui_ink_on(acc), ui_mix(TK.dark ? 0xFFFFFF : 0x000000, acc, 25));
-    ui_eq_color(&s_eq, acc);
+    if (strcmp(lv_label_get_text(l), s) != 0) lv_label_set_text(l, s);
 }
 
-static void refresh(void)
+static uint32_t ink(void) { return TK.dark ? 0xFFFFFF : 0x000000; }
+
+static uint32_t page_bg(void) { return ui_mix(ui_music_accent(), TK.bg, TK.dark ? 16 : 12); }
+
+// ---- colours --------------------------------------------------------------------------------
+static void paint(void)
+{
+    uint32_t acc = ui_music_accent(), bg = page_bg();
+    // The page, header included, sits on the track's colour.
+    lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
+    ui_bg(s_root, bg);
+    ui_bg(s_ph, ui_mix(acc, TK.surface, TK.dark ? 26 : 18));
+    ui_icon_color(s_ph_note, ui_mix(acc, ink(), 80));
+    ui_eq_color(&s_eq, acc);
+    ui_eq_color(&s_mini, acc);
+    lv_obj_set_style_bg_color(s_bar, UI_HEX(ui_mix(ink(), bg, 14)), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s_bar, UI_HEX(acc), LV_PART_INDICATOR);
+    uint32_t skip = ui_mix(ink(), bg, 9), skip_pr = ui_mix(ink(), bg, 20);
+    ui_btn_colors(s_prev, skip, TK.text, skip_pr);
+    ui_btn_colors(s_next, skip, TK.text, skip_pr);
+    ui_btn_colors(s_play, acc, ui_ink_on(acc), ui_mix(ink(), acc, 25));
+    lv_obj_set_style_border_color(s_ripple, UI_HEX(acc), 0);
+    // The record (nothing playing): a dark disc with an accent label.
+    lv_obj_t *label = lv_obj_get_child(s_disc, 2);
+    ui_bg(label, acc);
+    ui_bg(lv_obj_get_child(label, 0), ui_mix(acc, TK.surface, TK.dark ? 26 : 18));
+    ui_text_color(s_caption, g_ui.media.playing ? acc : TK.text2);
+}
+
+// ---- motion ---------------------------------------------------------------------------------
+// Play <-> pause: the icon fades out, swaps, fades back in.
+static void play_icon_step(void *obj, int32_t v)
+{
+    lv_obj_t *l = obj;
+    if (v >= 100 && strcmp(lv_label_get_text(l), s_play_sym) != 0) lv_label_set_text(l, s_play_sym);
+    lv_obj_set_style_text_opa(l, (lv_opa_t)(v < 100 ? 255 * (100 - v) / 100 : 255 * (v - 100) / 100), 0);
+}
+
+// A ring spreads from the button and fades.
+static void ripple_step(void *obj, int32_t v)
+{
+    lv_obj_t *r = obj;
+    int sz = PLAY + v * 36 / 256;
+    lv_obj_set_size(r, sz, sz);
+    lv_obj_set_pos(r, COL_X + (COL_W - sz) / 2, CTRL_Y + (PLAY - sz) / 2);
+    lv_obj_set_style_border_opa(r, (lv_opa_t)(180 - v * 180 / 256), 0);
+    if (v >= 256) ui_show(r, false);
+}
+
+static void play_state(bool playing, bool animate)
+{
+    const char *sym = playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY;
+    lv_obj_t *l = ui_btn_label(s_play);
+    s_play_sym = sym;
+    lv_anim_delete(l, play_icon_step);
+    lv_anim_delete(s_ripple, ripple_step);
+    if (!animate || !ANIM || !s_shown) {
+        set_text(l, sym);
+        lv_obj_set_style_text_opa(l, LV_OPA_COVER, 0);
+        ui_show(s_ripple, false);
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, l);
+    lv_anim_set_exec_cb(&a, play_icon_step);
+    lv_anim_set_values(&a, 0, 200);
+    lv_anim_set_duration(&a, 220);
+    lv_anim_start(&a);
+    ui_show(s_ripple, true);
+    lv_anim_set_var(&a, s_ripple);
+    lv_anim_set_exec_cb(&a, ripple_step);
+    lv_anim_set_values(&a, 0, 256);
+    lv_anim_set_duration(&a, 420);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+// A new track: title and artist slide in from the right as they fade in.
+static void slide_step(void *obj, int32_t v)
+{
+    (void)obj;
+    lv_obj_set_style_translate_x(s_title, 28 * (256 - v) / 256, 0);
+    lv_obj_set_style_translate_x(s_artist, 40 * (256 - v) / 256, 0);
+    lv_obj_set_style_text_opa(s_title, (lv_opa_t)(v > 255 ? 255 : v), 0);
+    lv_obj_set_style_text_opa(s_artist, (lv_opa_t)(v > 255 ? 255 : v), 0);
+}
+
+static void track_transition(void)
+{
+    lv_anim_delete(s_title, slide_step);
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, s_title);
+    lv_anim_set_exec_cb(&a, slide_step);
+    lv_anim_set_values(&a, 0, 256);
+    lv_anim_set_duration(&a, UI_DUR + 60);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+// ---- content --------------------------------------------------------------------------------
+static void time_text(char *buf, int n, int s, const char *sign)
+{
+    if (s < 0) s = 0;
+    if (s >= 3600) snprintf(buf, n, "%s%d:%02d:%02d", sign, s / 3600, s / 60 % 60, s % 60);
+    else snprintf(buf, n, "%s%d:%02d", sign, s / 60, s % 60);
+}
+
+// The title in the largest size that fits: one line at 48 px, else two at 32 px ending in "...".
+static int title_place(const char *title)
+{
+    bool big = lv_text_get_width(title, strlen(title), FT.hero, 0) <= COL_W;
+    const lv_font_t *f = big ? FT.hero : FT.metric;
+    lv_obj_set_style_text_font(s_title, f, 0);
+    int lh = lv_font_get_line_height(f), lines = 1;
+    if (!big) {
+        lv_obj_set_style_text_line_space(s_title, -2, 0);
+        lines = lv_text_get_width(title, strlen(title), f, 0) > COL_W ? 2 : 1;
+    }
+    int h = lines * lh - (lines - 1) * 2;
+    lv_obj_set_size(s_title, COL_W, h);
+    return h;
+}
+
+static void progress_refresh(void)
+{
+    int pos = g_ui.media.pos_s, dur = g_ui.media.dur_s;
+    bool on = g_ui.media.has_track && dur > 0;
+    ui_show(s_progress, on);
+    if (!on) return;
+    if (pos > dur) pos = dur;
+    char buf[16];
+    time_text(buf, sizeof(buf), pos, "");
+    set_text(s_elapsed, buf);
+    time_text(buf, sizeof(buf), dur - pos, "-");
+    set_text(s_left, buf);
+    lv_bar_set_value(s_bar, (int)(1000LL * pos / dur), LV_ANIM_OFF);
+}
+
+static void image_opa_cb(void *obj, int32_t v) { lv_obj_set_style_image_opa(obj, (lv_opa_t)v, 0); }
+
+static void art_refresh(bool animate)
 {
     const bool track = g_ui.media.has_track;
-    const char *title = track ? g_ui.media.title : TR("Nothing playing", "Rien en lecture");
-    // Only touch the label when the text changes, so a scrolling title doesn't jump back.
-    if (strcmp(lv_label_get_text(s_title), title) != 0) lv_label_set_text(s_title, title);
-    ui_text_color(s_title, track ? TK.text : TK.text3);
-    lv_label_set_text(s_artist, track ? g_ui.media.artist : TR("Play something on your computer", "Lancez une musique sur l'ordinateur"));
     bool art = track && g_ui.art.data;
     if (art) lv_image_set_src(s_art, &g_ui.art);
-    ui_show(s_art, art);
-    ui_show(s_art_ph, !art);
-
-    int pos = g_ui.media.pos_s, dur = g_ui.media.dur_s;
-    bool progress = track && dur > 0;
-    ui_show(s_progress_row, progress);
-    if (progress) {
-        if (pos > dur) pos = dur;
-        lv_label_set_text_fmt(s_elapsed, "%d:%02d", pos / 60, pos % 60);
-        lv_label_set_text_fmt(s_total, "%d:%02d", dur / 60, dur % 60);
-        lv_bar_set_value(s_bar, (int)(100LL * pos / dur), LV_ANIM_OFF);
+    ui_show(s_frame, art);
+    ui_show(s_ph, track && !art);
+    ui_show(s_disc, !track);
+    lv_anim_delete(s_art, image_opa_cb);
+    lv_obj_set_style_image_opa(s_art, LV_OPA_COVER, 0);
+    if (art && animate && ANIM && s_shown) {
+        // A new cover fades in over the tint (image opacity: no layer).
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, s_art);
+        lv_anim_set_exec_cb(&a, image_opa_cb);
+        lv_anim_set_values(&a, 0, 255);
+        lv_anim_set_duration(&a, UI_DUR);
+        lv_anim_start(&a);
     }
-    lv_label_set_text(ui_btn_label(s_play), g_ui.media.playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
+    ui_eq_run(&s_eq, g_ui.media.playing && s_shown && track && !art);
+}
+
+static void refresh(bool animate)
+{
+    const bool track = g_ui.media.has_track, playing = g_ui.media.playing;
+    char key[sizeof(s_track)];
+    snprintf(key, sizeof(key), "%s\n%s", track ? g_ui.media.title : "", track ? g_ui.media.artist : "");
+    bool new_track = strcmp(key, s_track) != 0;
+    bool was_track = s_track[0] != 0 && s_track[0] != '\n';
+    snprintf(s_track, sizeof(s_track), "%s", key);
+
+    if (new_track) {
+        const char *title = track ? g_ui.media.title : TR("Nothing playing", "Rien en lecture");
+        int th = title_place(title);
+        set_text(s_title, title);
+        set_text(s_artist, track ? g_ui.media.artist : "");
+        bool artist = track && g_ui.media.artist[0];
+        ui_show(s_artist, artist);
+        ui_show(s_hint, !track);
+        // Caption, title and artist (or the hint) sit together, centred in the room above the bar.
+        lv_obj_update_layout(s_hint);
+        int cap = track ? 30 : 0;
+        int below = track ? (artist ? 4 + lv_font_get_line_height(FT.title) : 0) : 10 + lv_obj_get_height(s_hint);
+        int block = cap + th + below;
+        int top = track ? ART_Y : ART_Y + 16, room = (track ? BAR_Y - 12 : CTRL_Y - 24) - top;
+        int y = top + (room - block) / 2;
+        if (y < top) y = top;
+        lv_obj_set_y(s_caption_row, y);
+        lv_obj_set_pos(s_title, COL_X - 2, y + cap);
+        lv_obj_set_pos(s_artist, COL_X, y + cap + th + 4);
+        lv_obj_set_pos(s_hint, COL_X, y + cap + th + 10);
+        if (animate && track && was_track && ANIM && s_shown) track_transition();
+        art_refresh(false);
+    }
+    ui_text_color(s_title, TK.text);
+    ui_show(s_caption_row, track);
+    set_text(s_caption, playing ? TR("NOW PLAYING", "EN LECTURE") : TR("PAUSED", "EN PAUSE"));
+    ui_text_color(s_caption, playing ? ui_music_accent() : TK.text2);
+    ui_show(s_mini.bars[0] ? lv_obj_get_parent(s_mini.bars[0]) : NULL, playing);
+    lv_obj_set_x(s_caption, playing ? 26 : 0);
+    ui_eq_run(&s_mini, playing && s_shown);
+    ui_eq_run(&s_eq, playing && s_shown && track && !g_ui.art.data);
+
+    progress_refresh();
+    if (playing != s_playing_drawn || !s_play_sym) play_state(playing, animate && s_play_sym != NULL);
+    s_playing_drawn = playing;
     ui_enable(s_prev, track);
     ui_enable(s_next, track);
-    ui_eq_run(&s_eq, g_ui.media.playing && s_shown && !art);
+}
+
+// ---- building -------------------------------------------------------------------------------
+// Nothing playing: a record, from circles.
+static lv_obj_t *disc_build(lv_obj_t *body)
+{
+    uint32_t vinyl = TK.dark ? ui_mix(0x000000, TK.surface, 55) : ui_mix(0x000000, TK.surface, 82);
+    lv_obj_t *d = ui_rect(body, ART_X + 16, ART_Y + 16, ART - 32, ART - 32, vinyl, UI_R_FULL);
+    for (int i = 0; i < 2; i++) {
+        int sz = (ART - 32) - 48 - i * 44;
+        lv_obj_t *g = ui_rect(d, 0, 0, sz, sz, vinyl, UI_R_FULL);
+        lv_obj_set_style_bg_opa(g, LV_OPA_TRANSP, 0);
+        lv_obj_set_style_border_width(g, 2, 0);
+        lv_obj_set_style_border_color(g, UI_HEX(ui_mix(TK.dark ? 0xFFFFFF : 0x000000, vinyl, TK.dark ? 7 : 10)), 0);
+        lv_obj_center(g);
+    }
+    lv_obj_t *label = ui_rect(d, 0, 0, 104, 104, TK.accent, UI_R_FULL);
+    lv_obj_center(label);
+    lv_obj_t *hole = ui_dot(label, 16, TK.surface);
+    lv_obj_center(hole);
+    return d;
 }
 
 static void build(lv_obj_t *body)
 {
     s_shown = false;
-    s_band = ui_rect(body, 0, 0, UI_BODY_W, UI_BODY_H, TK.surface, UI_R_TILE);
-    const int art_y = (UI_BODY_H - ART) / 2;
-    // The cover, or a big equaliser in its place.
-    s_art_ph = ui_rect(s_band, PAD, art_y, ART, ART, TK.surface2, UI_R_CARD);
-    lv_obj_t *eq = ui_box(s_art_ph);
-    ui_eq_make(&s_eq, eq, UI_EQ_MAX, 18, 12, 18, 170, TK.id[UI_ID_MUSIC]);
-    lv_obj_align(eq, LV_ALIGN_BOTTOM_MID, 0, -40);
-    // Rounded corners: a clipping frame (only redrawn when the cover changes).
-    lv_obj_t *frame = ui_box(s_band);
-    lv_obj_set_pos(frame, PAD, art_y);
-    lv_obj_set_size(frame, ART, ART);
-    lv_obj_set_style_radius(frame, UI_R_CARD, 0);
-    lv_obj_set_style_clip_corner(frame, true, 0);
-    s_art = lv_image_create(frame);
+    s_playing_drawn = false;
+    s_track[0] = 0;
+    s_play_sym = NULL;
+    s_root = lv_obj_get_parent(body);
+
+    // Artwork, clipped to rounded corners (redrawn only when it changes).
+    s_frame = ui_box(body);
+    lv_obj_set_pos(s_frame, ART_X, ART_Y);
+    lv_obj_set_size(s_frame, ART, ART);
+    lv_obj_set_style_radius(s_frame, 28, 0);
+    lv_obj_set_style_clip_corner(s_frame, true, 0);
+    s_art = lv_image_create(s_frame);
     lv_obj_set_size(s_art, ART, ART);
-    lv_obj_add_flag(s_art, LV_OBJ_FLAG_HIDDEN);
 
-    const int w = UI_BODY_W - COL_X - PAD;
-    const int y0 = art_y + 14;
-    s_caption = ui_section(s_band, TR("NOW PLAYING", "EN LECTURE"), TK.accent);
-    lv_obj_set_pos(s_caption, COL_X, y0);
-    s_title = ui_label(s_band, FT.hero, TK.text, "");
-    lv_obj_set_pos(s_title, COL_X - 2, y0 + 22);
-    lv_obj_set_size(s_title, w, lv_font_get_line_height(FT.hero));
-    // A long title scrolls round and round; without animations it ends in "...".
-    lv_label_set_long_mode(s_title, ANIM ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
-    s_artist = ui_label(s_band, FT.title, TK.text2, "");
-    lv_obj_set_pos(s_artist, COL_X, y0 + 84);
-    ui_one_line(s_artist, w);
+    // No artwork: a tinted square with a note and an equaliser.
+    s_ph = ui_rect(body, ART_X, ART_Y, ART, ART, TK.surface2, 28);
+    s_ph_note = ui_icon(s_ph, UI_GLYPH_MUSIC, 72, TK.text2);
+    lv_obj_align(s_ph_note, LV_ALIGN_TOP_MID, 0, 56);
+    s_ph_eq_box = ui_box(s_ph);
+    ui_eq_make(&s_eq, s_ph_eq_box, UI_EQ_MAX, 16, 12, 12, 120, TK.id[UI_ID_MUSIC]);
+    lv_obj_align(s_ph_eq_box, LV_ALIGN_BOTTOM_MID, 0, -48);
+    s_disc = disc_build(body);
 
-    s_progress_row = ui_box(s_band);
-    lv_obj_set_size(s_progress_row, w, 40);
-    lv_obj_set_pos(s_progress_row, COL_X, y0 + 132);
-    s_bar = ui_bar(s_progress_row, TK.accent, TK.surface2);
-    lv_obj_set_size(s_bar, w, 6);
+    // What is playing.
+    s_caption_row = ui_box(body);
+    lv_obj_set_pos(s_caption_row, COL_X, ART_Y + 8);
+    lv_obj_set_size(s_caption_row, COL_W, 22);
+    lv_obj_t *mini = ui_box(s_caption_row);
+    ui_eq_make(&s_mini, mini, 3, 4, 3, 4, 16, TK.id[UI_ID_MUSIC]);
+    lv_obj_align(mini, LV_ALIGN_LEFT_MID, 0, -1);
+    s_caption = ui_section(s_caption_row, "", TK.accent);
+    lv_obj_align(s_caption, LV_ALIGN_LEFT_MID, 26, 0);
+
+    s_title = ui_label(body, FT.hero, TK.text, "");
+    lv_label_set_long_mode(s_title, LV_LABEL_LONG_DOT);
+    s_artist = ui_label(body, FT.title, TK.text2, "");
+    ui_one_line(s_artist, COL_W);
+    s_hint = ui_label(body, FT.body, TK.text2,
+                      TR("Play something on your computer and it shows up here, artwork and all.",
+                         "Lancez une musique sur l'ordinateur : elle s'affiche ici, pochette comprise."));
+    lv_obj_set_width(s_hint, COL_W);
+
+    // Progress.
+    s_progress = ui_box(body);
+    lv_obj_set_pos(s_progress, COL_X, BAR_Y);
+    lv_obj_set_size(s_progress, COL_W, 40);
+    s_bar = ui_bar(s_progress, TK.accent, TK.surface2);
+    lv_bar_set_range(s_bar, 0, 1000);
+    lv_obj_set_size(s_bar, COL_W, 8);
     lv_obj_set_style_anim_duration(s_bar, 0, 0);
-    s_elapsed = ui_label(s_progress_row, FT.caption, TK.text2, "0:00");
+    s_elapsed = ui_label(s_progress, FT.caption, TK.text2, "0:00");
     lv_obj_align(s_elapsed, LV_ALIGN_BOTTOM_LEFT, 0, 0);
-    s_total = ui_label(s_progress_row, FT.caption, TK.text2, "0:00");
-    lv_obj_align(s_total, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
+    s_left = ui_label(s_progress, FT.caption, TK.text2, "0:00");
+    lv_obj_align(s_left, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
 
-    lv_obj_t *controls = ui_box(s_band);
-    lv_obj_set_size(controls, w, 88);
-    lv_obj_set_pos(controls, COL_X, art_y + ART - 88);
-    lv_obj_set_flex_flow(controls, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(controls, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_column(controls, 24, 0);
-    s_prev = ui_icon_btn(controls, LV_SYMBOL_PREV, 68, UI_BTN_SECONDARY, media_cb, "prev");
-    s_play = ui_icon_btn(controls, LV_SYMBOL_PLAY, 88, UI_BTN_PRIMARY, media_cb, "play_pause");
-    s_next = ui_icon_btn(controls, LV_SYMBOL_NEXT, 68, UI_BTN_SECONDARY, media_cb, "next");
+    // Controls, centred under the column; the ring spreads from behind play.
+    s_ripple = ui_dot(body, PLAY, TK.accent);
+    lv_obj_set_style_bg_opa(s_ripple, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_ripple, 3, 0);
+    ui_show(s_ripple, false);
+    int cx = COL_X + COL_W / 2;
+    s_prev = ui_icon_btn(body, LV_SYMBOL_PREV, SKIP, UI_BTN_SECONDARY, media_cb, "prev");
+    lv_obj_set_pos(s_prev, cx - PLAY / 2 - 32 - SKIP, CTRL_Y + (PLAY - SKIP) / 2);
+    s_play = ui_icon_btn(body, LV_SYMBOL_PLAY, PLAY, UI_BTN_PRIMARY, media_cb, "play_pause");
+    lv_obj_set_pos(s_play, cx - PLAY / 2, CTRL_Y);
     lv_obj_set_style_text_font(ui_btn_label(s_play), FT.icon_lg, 0);
+    s_next = ui_icon_btn(body, LV_SYMBOL_NEXT, SKIP, UI_BTN_SECONDARY, media_cb, "next");
+    lv_obj_set_pos(s_next, cx + PLAY / 2 + 32, CTRL_Y + (PLAY - SKIP) / 2);
+    lv_obj_set_ext_click_area(s_prev, 10);
+    lv_obj_set_ext_click_area(s_next, 10);
+
     paint();
-    refresh();
+    refresh(false);
 }
 
 static void event(int ev)
 {
     switch (ev) {
-    case UI_EV_MEDIA:
-    case UI_EV_ART: refresh(); break;
+    case UI_EV_MEDIA: refresh(true); break;
+    case UI_EV_ART: art_refresh(true); break;
     case UI_EV_ACCENT: paint(); break;
     case UI_EV_TICK:
-        if (g_ui.media.playing) refresh();
+        if (g_ui.media.playing && s_shown) progress_refresh();
         break;
     case UI_EV_SHOW:
     case UI_EV_HIDE:
         s_shown = ev == UI_EV_SHOW;
-        refresh();
+        refresh(false);
+        art_refresh(false);
         break;
-    case UI_EV_LAYOUT:
-        lv_label_set_long_mode(s_title, ANIM ? LV_LABEL_LONG_SCROLL_CIRCULAR : LV_LABEL_LONG_DOT);
-        refresh();
+    case UI_EV_LAYOUT: refresh(false); break;
+    case UI_EV_DESTROY:
+        s_shown = false;
+        s_eq.on = s_mini.on = false;
         break;
     default: break;
     }

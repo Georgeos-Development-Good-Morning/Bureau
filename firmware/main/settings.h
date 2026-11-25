@@ -28,6 +28,8 @@ enum {
     SET_NIGHT_OFF,      // screen off during the night hours set in menuconfig
     SET_THEME_AURORA,   // theme: Aurora (colourful tiles); neither theme bit = Midnight
     SET_THEME_FROST,    // theme: Frost (light); wins over Aurora if both are set
+    SET_AMBIENT,        // Standby: a full-screen clock after two idle minutes
+    SET_AMBIENT_ANALOG, // Standby shows an analog clock face (off: digital)
     SET_COUNT
 };
 
@@ -44,6 +46,7 @@ static inline void settings_defaults(settings_t *s)
     s->on[SET_NIGHT_OFF] = false;
     s->on[SET_THEME_AURORA] = false;  // Midnight
     s->on[SET_THEME_FROST] = false;
+    s->on[SET_AMBIENT_ANALOG] = false;  // digital face
 #ifndef CONFIG_BUREAU_ANIMATIONS
     s->on[SET_ANIMATIONS] = false;
 #endif

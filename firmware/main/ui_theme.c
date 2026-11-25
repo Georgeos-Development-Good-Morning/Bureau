@@ -187,3 +187,42 @@ ui_pal_t ui_pal(int id)
     }
     return p;
 }
+
+uint32_t ui_temp_color(float c)
+{
+    if (c < 0) return TK.text3;
+    return c >= 90 ? TK.hot : c >= 80 ? TK.warn : TK.text2;
+}
+
+ui_ambient_pal_t ui_ambient_pal(bool night)
+{
+    ui_ambient_pal_t p;
+    if (night) {
+        // Dim red on black: easy on dark-adapted eyes, nothing bright on screen.
+        p.bg = 0x000000;
+        p.fg = 0xA8321B;
+        p.fg2 = 0x7A2614;
+        p.fg3 = 0x4A170C;
+        p.accent = 0xC9501E;
+        p.dial = 0x1E0905;
+        p.tick = 0x5A1C0E;
+        return p;
+    }
+    // Midnight's ink on pure black; the accent follows the theme's (Frost's is too dark there).
+    p.bg = 0x000000;
+    p.fg = 0xF2F3F5;
+    p.fg2 = 0x9BA2AE;
+    p.fg3 = 0x5C636E;
+    p.accent = TK.dark ? TK.accent : 0x6EA2FF;
+    p.dial = 0x16191F;
+    p.tick = 0x5C636E;
+    return p;
+}
+
+const lv_font_t *ui_font_clock(void)
+{
+    static lv_font_t *f;
+    // Only the digits and ':' are ever drawn, so the glyph cache stays small.
+    if (!f) f = ttf(true, 184);
+    return f ? f : FT.display;
+}

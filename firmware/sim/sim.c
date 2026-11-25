@@ -4,9 +4,16 @@
 // state: "all" = everything on (default), "mac" = no GPU, "idle" = nothing playing,
 // "busy" = high load, "bare" = stats only, "offline" = no PC connected,
 // "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...),
-// "watch" = stay on the given tab and write 8 seconds of frames.
+// "watch" = stay on the given tab and write 8 seconds of frames,
+// "stale" = stats arrive, then the PC goes away for 4 minutes ("last seen"),
+// "extreme" = 100 % everywhere, 105 °C, 9999 Mb/s, an empty disk, an 80-character title,
+// "notemp" = no temperatures reported, "paused" = the track is paused.
 // tab: home (default), system, music, shortcuts, lights, shopping, transit, agenda, github, settings,
-//      or "apps" for Home with the "All apps" sheet open.
+//      "apps" for Home with the "All apps" sheet open, "ambient" for Standby (a long press on the
+//      clock), or "perf" for System's performance mode.
+// BUREAU_FACE=digital|analog picks Standby's clock face. BUREAU_IDLE=1 lets Standby open by itself
+// after two idle minutes (off otherwise, so BUREAU_WAIT doesn't end on Standby).
+// BUREAU_PRESS="x,y" holds a finger there while the image is written (press feedback).
 // BUREAU_THEME=midnight|aurora|frost picks the theme (as if chosen in Settings).
 // BUREAU_CLOCK="9:41" freezes the clock at that time (today's date), for repeatable screenshots.
 // BUREAU_ACCENT=E0603A gives the track an artwork accent colour (RRGGBB); BUREAU_ACCENT=0 none.
@@ -26,7 +33,10 @@
 #include "shopping.h"
 size_t shop_store_load(char*buf,size_t cap){ return 0; }
 void shop_store_save(const char*buf,size_t len){ printf("list saved (%d bytes)\n",(int)len); }
+static bool sim_ambient_idle;
 void settings_load(settings_t*s){ settings_defaults(s);
+  s->on[SET_AMBIENT]=sim_ambient_idle;
+  if(getenv("BUREAU_FACE")) s->on[SET_AMBIENT_ANALOG]=!strcmp(getenv("BUREAU_FACE"),"analog");
   const char*th=getenv("BUREAU_THEME");
   if(th){ s->on[SET_THEME_AURORA]=!strcmp(th,"aurora"); s->on[SET_THEME_FROST]=!strcmp(th,"frost"); }
   for(const char*p=getenv("BUREAU_OFF"); p&&*p; p=strchr(p,',')?strchr(p,',')+1:""){ int i=atoi(p); if(i>=0&&i<SET_COUNT) s->on[i]=!s->on[i]; } }
@@ -70,6 +80,8 @@ int main(int argc,char**argv){
   lv_display_set_buffers(d,buf,NULL,sizeof(buf),LV_DISPLAY_RENDER_MODE_PARTIAL);
   lv_display_set_flush_cb(d,flush);
   lv_indev_t*in=lv_indev_create(); lv_indev_set_type(in,LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(in,touch);
+  const char*tabarg = argc>4 ? argv[4] : "";
+  sim_ambient_idle = getenv("BUREAU_IDLE") && atoi(getenv("BUREAU_IDLE"));
   shopping_init();
   if(!getenv("BUREAU_SHOP") || atoi(getenv("BUREAU_SHOP"))){
     static const char*const things[]={"Milk","Eggs","Sourdough bread","Coffee beans","Tomatoes","Olive oil","Dish soap","Bananas","Crème fraîche"};
@@ -95,7 +107,17 @@ int main(int argc,char**argv){
                 .gpu_load=61,.gpu_temp=62,.vram_used_mb=3100,.vram_total_mb=8192,
                 .net_down_kbps=2311.9,.net_up_kbps=120.4,.disk_used_gb=412.3,.disk_total_gb=953.8};
   if(!strcmp(st,"busy")){ s.cpu_load=96; s.cpu_temp=88; s.ram_pct=84; s.ram_used_mb=27525; }
+  if(!strcmp(st,"notemp")){ s.cpu_temp=-1; s.gpu_temp=-1; }
   ui_media_t m={.playing=true,.title="Midnight City",.artist="M83",.position_s=73,.duration_s=243,.has_accent=true,.accent=0xE0603A};
+  if(!strcmp(st,"paused")) m.playing=false;
+  if(!strcmp(st,"extreme")){
+    s=(ui_stats_t){.cpu_load=100,.cpu_temp=105,.ram_used_mb=32768,.ram_total_mb=32768,.ram_pct=100,.gpu_load=100,.gpu_temp=105,
+      .vram_used_mb=24576,.vram_total_mb=24576,.net_down_kbps=9999000,.net_up_kbps=0,.disk_used_gb=0,.disk_total_gb=953.8};
+    m.title = fr ? "Une chanson au titre vraiment extraordinairement long qui n'en finit pas (en direct)"
+                 : "A Really Quite Extraordinarily Long Song Title That Goes On And On (Live at Wembley)";
+    m.artist = fr ? "L'Orchestre philharmonique de Radio France et le Chœur de chambre" : "The London Symphony Orchestra and the Choir of King's College";
+    m.position_s=3601; m.duration_s=4500;
+  }
   if(getenv("BUREAU_ACCENT")){ m.accent=strtoul(getenv("BUREAU_ACCENT"),NULL,16); m.has_accent=m.accent!=0; }
   static ui_transit_t tr={.n_lines=4,.lines={{"1",UI_LINE_NORMAL},{"2",UI_LINE_ALERT,"Service disruption between Berri-UQAM and Côte-Vertu. Service is expected to resume around 8:45."},{"4",UI_LINE_NORMAL},{"5",UI_LINE_NORMAL}},
     .n_deps=4,.deps={{"24","Sherbrooke O",{3,12,25},3},{"105","Sherbrooke O",{0,14},2},{"80","Du Parc N",{7},1},{"165","Côte-des-Neiges",{0},0}}};
@@ -129,16 +151,27 @@ int main(int argc,char**argv){
     ui_set_stats(&s);
     ui_set_media(strcmp(st,"idle") ? &m : NULL);
   }
+  if(!strcmp(st,"stale")){ online=false; run(150); run(24000); }
   static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","settings"};
-  for(int i=0;i<UI_TAB_COUNT;i++) if(argc>4 && !strcmp(argv[4],tabs[i])) ui_show_tab(i);
+  int shown_tab=0;
+  for(int i=0;i<UI_TAB_COUNT;i++) if(!strcmp(tabarg,tabs[i])){ ui_show_tab(i); shown_tab=i; }
+  if(!strcmp(tabarg,"perf")){ ui_show_tab(UI_TAB_SYSTEM); shown_tab=UI_TAB_SYSTEM; }
   run(200);
-  if(argc>4 && !strcmp(argv[4],"apps")){ ui_show_launcher(true); run(60); }
-  { lv_obj_t*scr=lv_screen_active(); printf("objects: home page %d, whole screen %d\n",count_objs(lv_obj_get_child(scr,0)),count_objs(scr)); }
+  if(!strcmp(tabarg,"perf")){ tap_x=800-16-60; tap_y=32; tap_down=true; run(10); tap_down=false; run(60); }
+  if(!strcmp(tabarg,"apps")){ ui_show_launcher(true); run(60); }
+  if(!strcmp(tabarg,"ambient")){ tap_x=120; tap_y=120; tap_down=true; run(90); tap_down=false; run(30); }
+  { lv_obj_t*scr=lv_screen_active();
+    printf("objects: home page %d, %s page %d, top layer %d, whole screen %d\n",count_objs(lv_obj_get_child(scr,0)),
+           tabs[shown_tab],count_objs(lv_obj_get_child(scr,shown_tab)),count_objs(lv_layer_top())-1,count_objs(scr)); }
   if(getenv("BUREAU_WAIT")) run(atoi(getenv("BUREAU_WAIT"))*100);
   if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); }
+  if(getenv("BUREAU_PRESS") && sscanf(getenv("BUREAU_PRESS"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(15); }
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }
   if(!strcmp(st,"watch")){  // stay on this tab and record 8 seconds
     char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
+    if(getenv("BUREAU_NEXT")){  // a new track after 2 s, then pause after 5 s
+      run(200); ui_media_t n2={.playing=true,.title="Wait",.artist="M83",.position_s=0,.duration_s=341,.has_accent=true,.accent=0x3A9BD9};
+      ui_set_media(&n2); run(300); n2.playing=false; n2.position_s=5; ui_set_media(&n2); run(300); return 0; }
     run(800); return 0;
   }
   if(!strcmp(st,"tour")){
