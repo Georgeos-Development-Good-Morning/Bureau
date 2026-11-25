@@ -1001,6 +1001,9 @@ lv_obj_t *ui_icon(lv_obj_t *parent, int glyph, int size, uint32_t c)
         for (int k = 0; k < 3; k++) fill(box, size, c, 5 + 5 * k, 8, 4, 4, 99);
         break;
     }
+    case UI_GLYPH_MOON:  // a crescent outline (strokes only: it reads on any fill)
+        stroke(box, size, c, PTS(11, 3, 6, 5, 3, 9, 3, 14, 5, 19, 9, 22, 14, 22, 19, 19, 21, 15, 17, 16, 13, 15, 10, 12, 9, 7, 11, 3));
+        break;
     case UI_GLYPH_GLOBE:
         ring(box, size, c, 2, 2, 20);
         stroke(box, size, c, PTS(3, 12, 21, 12));

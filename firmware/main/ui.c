@@ -183,9 +183,10 @@ static void claude_track_permission(void)
     }
     memcpy(s_claude_perm, now, sizeof(now));
     s_claude_n_perm = n;
-    // Standby shows its own line; the Claude page already shows it.
+    // Standby shows its own line; the Claude page already shows it; do not disturb means no pop-up
+    // (the dot, Home's tile and the page still say it).
     if (fresh < 0 || !s_built || ui_ambient_active() || ui_nav_tab() == UI_TAB_CLAUDE ||
-        !ui_tab_available(UI_TAB_CLAUDE)) {
+        !ui_tab_available(UI_TAB_CLAUDE) || ui_dnd_active()) {
         return;
     }
     char msg[96];
@@ -266,6 +267,57 @@ void ui_settings_changed(void)
     ui_nav_layout();
 }
 
+// ---- do not disturb ------------------------------------------------------------------------
+int ui_dnd_mode(void)
+{
+    if (g_ui.set.on[SET_DND]) return UI_DND_ON;
+    return g_ui.set.on[SET_DND_NIGHT] ? UI_DND_NIGHT : UI_DND_OFF;
+}
+
+static bool dnd_compute(void)
+{
+    switch (ui_dnd_mode()) {
+    case UI_DND_ON: return true;
+    case UI_DND_NIGHT: return g_ui.dnd_override >= 0 ? g_ui.dnd_override : ui_night_now();
+    default: return false;
+    }
+}
+
+// Every second and after a change: tells everyone when do not disturb starts or ends.
+static void dnd_check(void)
+{
+    static bool s_night_was;
+    bool night = ui_night_now();
+    if (night != s_night_was) g_ui.dnd_override = -1;  // the schedule takes over again
+    s_night_was = night;
+    bool on = dnd_compute();
+    if (on == g_ui.dnd) return;
+    g_ui.dnd = on;
+    if (!s_built) return;
+    ui_nav_broadcast(UI_EV_DND);
+    ui_nav_badges();
+}
+
+void ui_dnd_set_mode(int mode)
+{
+    g_ui.set.on[SET_DND] = mode == UI_DND_ON;
+    g_ui.set.on[SET_DND_NIGHT] = mode == UI_DND_NIGHT;
+    g_ui.dnd_override = -1;
+    settings_save(&g_ui.set);
+    dnd_check();
+}
+
+void ui_dnd_toggle(void)
+{
+    if (ui_dnd_mode() == UI_DND_NIGHT) {
+        // Keeps the schedule: just this night (or this day) the other way.
+        g_ui.dnd_override = !g_ui.dnd;
+        dnd_check();
+        return;
+    }
+    ui_dnd_set_mode(g_ui.dnd ? UI_DND_OFF : UI_DND_ON);
+}
+
 // ---- music accent ---------------------------------------------------------------------------
 // What the music widgets are tinted with in this theme.
 static uint32_t accent_target(void)
@@ -319,6 +371,15 @@ static void accent_retarget(bool animate)
 #define SLEEP_AFTER_MS (5 * 60 * 1000)  // "Sleep with PC": this long after the computer went away
 #define WAKE_HOLD_MS   (60 * 1000)      // a touch keeps the screen on this long
 #define AMBIENT_AFTER_MS (2 * 60 * 1000)  // Standby: this long without a touch
+
+bool ui_morning_now(void)
+{
+    if (!g_ui.set.on[SET_MORNING] || ui_night_now()) return false;
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    return tm.tm_year >= 120 && tm.tm_hour >= UI_MORNING_START && tm.tm_hour < UI_MORNING_END;
+}
 
 bool ui_night_now(void)
 {
@@ -437,6 +498,7 @@ static void tick_cb(lv_timer_t *t)
     }
     if (reverted) ui_nav_broadcast(UI_EV_MEDIA);
     power_poll();
+    dnd_check();
     ui_nav_broadcast(UI_EV_TICK);
 }
 
@@ -493,6 +555,8 @@ void ui_init(void)
     // Until a companion says what it supports, show the basics.
     g_ui.caps = CAP_STATS_CPU | CAP_STATS_RAM;
     g_ui.media.volume = g_ui.media.reported_vol = -1;
+    g_ui.dnd_override = -1;
+    g_ui.dnd = dnd_compute();
     g_ui.online = hub_server_pc_online();
     g_ui.ever_online = g_ui.online;
     ui_theme_init(ui_settings_theme());

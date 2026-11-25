@@ -37,5 +37,35 @@ for view in $VIEWS; do
     done
   done
 done
+# Standby's morning summary (both faces, stale bus data, long titles) and do not disturb
+# (always on, and the night schedule overridden by a tap on Home's moon).
+extra() {  # name, then env assignments, then: lang state view
+  local name=$1; shift
+  runs=$((runs + 1))
+  log="$out/extra-$name.log"
+  env "$@" >"$log" 2>&1
+  rc=$?
+  if [ "$rc" -ne 0 ] || grep -qE "ERROR: (Address|Leak)Sanitizer|runtime error:|SUMMARY: UndefinedBehaviorSanitizer" "$log"; then
+    failed=$((failed + 1))
+    echo "FAIL: $name (exit $rc)"
+    grep -E -A30 "Sanitizer|runtime error:" "$log" | head -60
+  fi
+}
+for state in $STATES; do
+  for lang in $LANGS; do
+    for face in digital analog; do
+      extra "morning-$face-$state-$lang" BUREAU_CLOCK=7:30 BUREAU_FACE=$face "$SIM" "$out/shot.ppm" "$lang" "$state" ambient
+      extra "morning-age-$face-$state-$lang" BUREAU_CLOCK=7:30 BUREAU_AGE=200 BUREAU_AGENDA=long BUREAU_FACE=$face "$SIM" "$out/shot.ppm" "$lang" "$state" ambient
+    done
+    extra "morning-empty-$state-$lang" BUREAU_CLOCK=7:30 BUREAU_SHOP=0 BUREAU_OFF=0 "$SIM" "$out/shot.ppm" "$lang" "$state" ambient
+    for view in home settings apps claude ambient; do
+      extra "dnd-$view-$state-$lang" BUREAU_DND=1 BUREAU_CLAUDE=permission "$SIM" "$out/shot.ppm" "$lang" "$state" "$view"
+    done
+    extra "dnd-tap-$state-$lang" BUREAU_CLOCK=23:30 BUREAU_DND=night BUREAU_TAP=760,432 "$SIM" "$out/shot.ppm" "$lang" "$state" home
+    extra "dnd-settings-$state-$lang" BUREAU_TAP=100,260 BUREAU_DRAG=500,420,500,120 "$SIM" "$out/shot.ppm" "$lang" "$state" settings
+    # Morning summary open while the computer leaves, comes back and the language and theme change.
+    extra "morning-seq-$state-$lang" BUREAU_CLOCK=7:30 BUREAU_SEQ=off,wait:3,on,fr,frost,en,midnight "$SIM" "$out/shot.ppm" "$lang" "$state" ambient
+  done
+done
 echo "asan sweep: $runs renders, $failed failed"
 [ "$failed" -eq 0 ]

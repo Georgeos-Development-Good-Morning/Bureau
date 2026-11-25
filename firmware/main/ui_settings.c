@@ -31,6 +31,7 @@ static int s_sec;  // survives rebuilds on purpose
 static lv_obj_t *s_rail_row[SEC_COUNT], *s_pane, *s_page[SEC_COUNT];
 static lv_obj_t *s_switch[SET_COUNT], *s_row[SET_COUNT];
 static lv_obj_t *s_about_ip, *s_about_pc, *s_about_pc_dot;
+static lv_obj_t *s_dnd_seg;  // Off / On / At night
 static lv_obj_t *s_wifi_cur, *s_wifi_saved, *s_pc_list, *s_pc_state, *s_pc_dot;
 static char s_forget[NET_SSID_LEN];  // what the open "Forget?" dialog is about
 static int s_unpair = -1;
@@ -72,6 +73,7 @@ static const char *name_of(int i)
     case SET_NIGHT_OFF: return TR("Off at night", "Éteint la nuit");
     case SET_AMBIENT: return TR("Standby when idle", "Veille après inactivité");
     case SET_AMBIENT_ANALOG: return TR("Analog clock face", "Horloge analogique");
+    case SET_MORNING: return TR("Morning summary", "Résumé du matin");
     default: return "";
     }
 }
@@ -89,6 +91,10 @@ static const char *hint_of(int i)
                  CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
         return night;
     case SET_AMBIENT: return TR("A full-screen clock after 2 idle minutes", "Horloge plein écran après 2 min sans toucher");
+    case SET_MORNING:
+        snprintf(night, sizeof(night), TR("%d:00 to %d:00: weather, agenda, bus, list", "De %d h à %d h : météo, agenda, bus, courses"),
+                 UI_MORNING_START, UI_MORNING_END);
+        return night;
     case SET_HOME_LOAD: return TR("CPU, memory and graphics rings", "Anneaux processeur, mémoire, graphique");
     case SET_TRANSIT_METRO:
     case SET_TRANSIT_BUSES: return NULL;
@@ -151,6 +157,29 @@ static void row(lv_obj_t *card, int i, bool indent)
     s_switch[i] = ui_toggle(r, g_ui.set.on[i]);
     lv_obj_align(s_switch[i], LV_ALIGN_RIGHT_MID, 0, 0);
     s_row[i] = r;
+}
+
+// Do not disturb: Off / On / During the night hours.
+static void dnd_seg_cb(lv_event_t *e) { ui_dnd_set_mode((int)(intptr_t)lv_event_get_user_data(e)); }
+
+static void dnd_group(lv_obj_t *p)
+{
+    static char hint[160];
+    lv_obj_t *g = group(p, TR("DO NOT DISTURB", "NE PAS DÉRANGER"));
+    lv_obj_t *box = ui_box(g);
+    lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_hor(box, UI_SP_M, 0);
+    lv_obj_set_style_pad_ver(box, UI_SP_XS, 0);
+    const char *items[3] = {TR("Off", "Désactivé"), TR("On", "Activé"), TR("At night", "La nuit")};
+    s_dnd_seg = ui_segmented(box, items, 3, ui_dnd_mode(), dnd_seg_cb);
+    snprintf(hint, sizeof(hint),
+             TR("No pop-ups; alert dots turn grey. Night: %d:00 to %d:00. Or tap the moon on Home.",
+                "Aucune alerte surgissante, points en gris. Nuit : de %d h à %d h. Ou touchez la lune de l'accueil."),
+             CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
+    lv_obj_t *h = ui_label(g, FT.caption, TK.text2, hint);
+    lv_obj_set_width(h, LV_PCT(100));
+    lv_obj_set_style_pad_hor(h, UI_SP_M, 0);
+    lv_obj_set_style_pad_top(h, UI_SP_S, 0);
 }
 
 // A read-only row: name on the left, value on the right.
@@ -417,9 +446,11 @@ static lv_obj_t *section_build(int sec)
         lv_obj_t *s = group(p, TR("SCREEN", "ÉCRAN"));
         row(s, SET_SLEEP_WITH_PC, false);
         row(s, SET_NIGHT_OFF, false);
+        dnd_group(p);
         lv_obj_t *sb = group(p, TR("STANDBY", "VEILLE"));
         row(sb, SET_AMBIENT, false);
         row(sb, SET_AMBIENT_ANALOG, true);
+        row(sb, SET_MORNING, false);
         dependent_rows_enable();
         note(p, TR("A touch wakes the screen without pressing anything.",
                    "Un toucher rallume l'écran sans rien activer."));
@@ -547,6 +578,7 @@ static void build(lv_obj_t *body)
     memset(s_switch, 0, sizeof(s_switch));
     memset(s_row, 0, sizeof(s_row));
     memset(s_page, 0, sizeof(s_page));
+    s_dnd_seg = NULL;
     s_about_ip = s_about_pc = s_about_pc_dot = NULL;
     s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;
 
@@ -586,9 +618,13 @@ static void event(int ev)
         }
         dependent_rows_enable();
         break;
+    case UI_EV_DND:
+        if (s_dnd_seg) ui_segmented_set(s_dnd_seg, ui_dnd_mode());
+        break;
     case UI_EV_ONLINE:
     case UI_EV_SHOW: ui_settings_net_changed(); break;
     case UI_EV_DESTROY:
+        s_dnd_seg = NULL;
         s_about_ip = s_about_pc = s_about_pc_dot = NULL;
         s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;
         break;

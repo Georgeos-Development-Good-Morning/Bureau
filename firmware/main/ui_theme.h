@@ -183,6 +183,7 @@ typedef struct {
     uint32_t bg, fg, fg2, fg3;  // background, then text from loud to quiet
     uint32_t accent;            // the second hand, the playing dot
     uint32_t alert;             // something waits on the user (a Claude permission prompt)
+    uint32_t hot;               // due today (an agenda event)
     uint32_t dial, tick;        // the analog face's ring and hour marks
 } ui_ambient_pal_t;
 ui_ambient_pal_t ui_ambient_pal(bool night);

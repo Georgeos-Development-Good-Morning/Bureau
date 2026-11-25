@@ -21,7 +21,7 @@ static const char *const LINE_FR[UI_TRANSIT_LINES] = {"Verte", "Orange", "Jaune"
 #define ROAD_X   (UI_SCREEN_W - UI_MARGIN - ROAD_W)  // where the header puts the road
 #define BUS_W    70
 #define BUS_STOP (ROAD_W - 46 - BUS_W)  // where the bus waits: just before the sign
-#define STALE_MS (150 * 1000)           // sent about once a minute: older than this is out of date
+#define STALE_MS (UI_TRANSIT_STALE_S * 1000)  // sent about once a minute: older than this is out of date
 #define DEP_H    56
 
 typedef struct {
@@ -381,6 +381,8 @@ static void model(int ev)
     // What comes after reconnecting is "waiting", not "unavailable".
     if (ev == UI_EV_ONLINE && !g_ui.online) s_rx_at = 0;
 }
+
+int ui_transit_age_s(void) { return s_rx_at ? (int)(lv_tick_elaps(s_rx_at) / 1000) : -1; }
 
 static void event(int ev)
 {

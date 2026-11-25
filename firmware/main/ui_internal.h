@@ -97,6 +97,8 @@ typedef struct {
         bool charging;
     } power;
     bool hold_ambient;  // something full-screen is up (System's performance mode): no Standby on idle
+    bool dnd;           // do not disturb is in effect now (ui_dnd_active(); UI_EV_DND when it flips)
+    int8_t dnd_override;  // night schedule only: -1 none, 0 / 1 forced off / on until the night starts or ends
 } ui_model_t;
 
 extern ui_model_t g_ui;
@@ -127,6 +129,7 @@ enum {
     UI_EV_SHOW,       // this page was just opened (only sent to that page)
     UI_EV_HIDE,       // this page was just left (only sent to that page)
     UI_EV_DESTROY,    // about to delete every object: stop timers, forget pointers
+    UI_EV_DND,        // do not disturb started or ended (g_ui.dnd)
 };
 
 // ---- pages ---------------------------------------------------------------------------------
@@ -227,6 +230,25 @@ bool ui_tab_needs_pc(int tab);
 bool ui_night_now(void);
 // "9:41" / "21:41" in the format chosen in Settings (no AM/PM); false while the clock is not set.
 bool ui_clock_text(char *buf, int n, int *hour24);
+// Do not disturb: no pop-ups (a new Claude permission request, a failed media action), the
+// attention dots muted, Home's status line and Standby's alert line replaced by a quiet
+// "Do not disturb". Nothing is hidden: pages and dots still say what needs attention.
+// Settings picks Off / On / During the night hours (SET_DND, SET_DND_NIGHT); Home's moon
+// button toggles it. Under the night schedule that toggle lasts until the night starts or
+// ends (not saved); otherwise it switches between Off and On (saved).
+enum { UI_DND_OFF, UI_DND_ON, UI_DND_NIGHT };
+int ui_dnd_mode(void);
+void ui_dnd_set_mode(int mode);
+void ui_dnd_toggle(void);
+static inline bool ui_dnd_active(void) { return g_ui.dnd; }
+// Standby's morning summary is due: SET_MORNING, the clock is set, between UI_MORNING_START
+// and UI_MORNING_END, and not during the night hours (the night face wins).
+#define UI_MORNING_START 6
+#define UI_MORNING_END   10
+bool ui_morning_now(void);
+// Seconds since the last transit message (kept by ui_transit.c's model); -1 when none.
+int ui_transit_age_s(void);
+#define UI_TRANSIT_STALE_S 150
 // Formats a network rate: the number and its unit ("2.3", "Mb/s").
 void ui_rate_text(float kbps, char *num, int n, const char **unit);
 

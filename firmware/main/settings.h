@@ -31,6 +31,9 @@ enum {
     SET_AMBIENT,        // Standby: a full-screen clock after two idle minutes
     SET_AMBIENT_ANALOG, // Standby shows an analog clock face (off: digital)
     SET_TAB_CLAUDE,
+    SET_DND,            // do not disturb, always (no pop-ups, muted attention dots)
+    SET_DND_NIGHT,      // do not disturb during the night hours (SET_DND wins when both are set)
+    SET_MORNING,        // Standby shows a morning summary from 6:00 to 10:00
     SET_COUNT
 };
 
@@ -38,7 +41,7 @@ typedef struct {
     bool on[SET_COUNT];
 } settings_t;
 
-// Everything shown, in Celsius, screen always on, Midnight theme; the clock format and animations start from menuconfig.
+// Everything shown, in Celsius, screen always on, Midnight theme, do not disturb off; the clock format and animations start from menuconfig.
 static inline void settings_defaults(settings_t *s)
 {
     for (int i = 0; i < SET_COUNT; i++) s->on[i] = true;
@@ -48,6 +51,8 @@ static inline void settings_defaults(settings_t *s)
     s->on[SET_THEME_AURORA] = false;  // Midnight
     s->on[SET_THEME_FROST] = false;
     s->on[SET_AMBIENT_ANALOG] = false;  // digital face
+    s->on[SET_DND] = false;
+    s->on[SET_DND_NIGHT] = false;
 #ifndef CONFIG_BUREAU_ANIMATIONS
     s->on[SET_ANIMATIONS] = false;
 #endif

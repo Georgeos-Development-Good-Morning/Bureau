@@ -86,6 +86,29 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   Home shows level / charging right of the dock only when a battery is reported
   (simulator: `BUREAU_BATTERY=57,charging`). The 4.3B backlight is on/off only (docs/HARDWARE.md).
 
+**Do not disturb and morning summary (firmware, board-side, no protocol change)**
+- Do not disturb: Settings > Screen & clock > Do not disturb (Off / On / At night, reusing
+  `CONFIG_BUREAU_NIGHT_*`; two new append-only setting bits `SET_DND`, `SET_DND_NIGHT`,
+  `SET_COUNT` 26 ≤ 32), plus a 48 px moon button right of Home's dock (lit in the accent
+  while on). Under the night schedule the moon overrides only until the night starts or ends
+  (not saved); otherwise it switches Off ↔ On (saved). While active: no Claude-permission or
+  media-failure toasts (toasts that answer a tap stay), attention dots grey (`TK.text3`),
+  Home's status line reads "Do not disturb" with a moon, the Claude tile's dot stops pulsing,
+  Standby hides its approval line and shows a small moon. The Claude page, tile and dots
+  still show everything.
+- Morning summary on Standby (`SET_MORNING`, default on, 6:00–10:00, never during the night
+  hours): greeting + date on top; cards for weather (now, high/low), today's / tomorrow's
+  events (up to 3, "TODAY" / "TOMORROW" headings), the next bus (route, minutes, grey with
+  "N min old" after 150 s without a transit message), shopping ("7 to buy" and the first
+  items). Cards with nothing to say leave and the others close up; with none, the usual row
+  returns. Analog face: the same as rows beside the dial. Built when Standby opens, deleted
+  when it closes, refilled once a minute with the clock (data in between waits).
+  Standby: 35 → 79 objects (digital, morning), 52 → 89 (analog).
+- Simulator: `BUREAU_DND=1|night`, `BUREAU_CLOCK=7:30` for the summary, `BUREAU_AGE=200`
+  (stale bus), `BUREAU_AGENDA=long`; shots `firmware/sim/shots/dnd-*`,
+  `ambient-morning-*`. Note: Standby renders at the usual `BUREAU_CLOCK=9:41` now show the
+  morning summary; add `BUREAU_OFF=25` (or use 10:41) for the classic Standby.
+
 ## Test results (2026-11-25, this container)
 
 | Check | Result |
@@ -94,6 +117,8 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 | `firmware/tests/build.sh` (ASan/UBSan, fuzzing) | 1,935,415 hub + 227,030 security + 66 shopping + 139,629 layout checks pass |
 | `firmware/sim/build.sh` (incl. `test_shopping`) | builds with `-Wall -Wextra`, tests pass |
 | ASan simulator sweep: 14 views × {all, offline, bare}, FR; 83-render reference set | clean |
+| ASan sweep with morning summary (both faces, stale, long titles, empty, offline/online/theme/language sequence) and do not disturb (5 views, night override tap, settings): 162 renders | clean |
+| Pixel diff before/after do not disturb + morning summary (130 renders: Home ×3 themes × 4 states, every page, Settings, Standby ×2 faces ×3 themes, night, Claude) | only the moon button (48×48 at 736,408) on Home, and Standby inside 6:00–10:00 (morning summary); Standby with `SET_MORNING` off: 0 px |
 | ASan random sweep (`BUREAU_SEQ`: 1,100 runs of random page orders, theme / language switches with some pages built, offline / online, taps) | clean |
 | Pixel diff before/after the UI refactor + lazy pages (83 renders, `compare -metric AE`) | 0 px (the battery render differs on purpose) |
 | ESP-IDF v5.5 `idf.py build` (esp32s3) | 0 warnings |
@@ -104,13 +129,14 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 |---|---|---|
 | Before this work (f0b8463) | 1,622,923 B | 133,231 / 208,529 |
 | Before lazy pages (10c7685) | 1,724,495 B | 147,487 / 194,273 |
-| Now | 1,726,599 B (+2 KB) | 147,503 / 194,257 |
+| Lazy pages (c64ed8e) | 1,726,599 B (+2 KB) | 147,503 / 194,257 |
+| Now (do not disturb + morning summary) | 1,733,731 B (+7.1 KB) | 147,935 / 193,825 |
 
 OTA slot is 7 MB, so ~76% headroom. LVGL object counts (simulator, everything connected):
-232 on screen at boot (Home 146 + dock/sheet; was 1,085 with every page built), 1,087 with
+237 on screen at boot (Home 151 incl. the moon button + dock/sheet; was 1,085 with every page built), 1,087 with
 every page opened. Per page: System 62 (112 in Performance mode), Music 50, Shortcuts 74,
 Lights 97, Shopping 68 (192 with 40 items), Transit 123, Agenda 116, GitHub 74, Claude 88,
-Settings 101, Standby 24–47 (top layer, only while shown). Offline boot: 227.
+Settings 101, Standby 24–47, 79–89 with the morning summary (top layer, only while shown). Offline boot: 227.
 
 Not measured (needs hardware): frame time of page/sheet transitions, touch latency,
 heap/PSRAM at runtime, largest free block, task stack high-water marks, boot and
@@ -127,7 +153,10 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 - Wi-Fi auto-connect, pairing over a real socket and the set-up screens on the panel are
   verified in host tests / simulator only.
 - Calendar URLs stored in plain text in `config.toml` (mode 600, warning if readable).
-- Standby idle delay fixed at 2 min.
+- Standby idle delay fixed at 2 min. Morning window fixed at 6:00–10:00 (on/off only).
+- Do not disturb's night override is not saved: a restart during the night goes back to the
+  schedule. The morning agenda card shows at most 3 events and drops the third when it has
+  to fit a "TOMORROW" heading (digital face).
 - Pages, once opened, stay built until the next theme / language change (no idle eviction).
   Worst case is the old all-built count (~1,090 objects).
 - The battery indicator and the lazy first-open of a page are unmeasured on hardware

@@ -541,7 +541,8 @@ static void model(int ev)
 {
     if (ev != UI_EV_RESULT) return;
     const ui_action_result_t *r = &g_ui.result;
-    if (r->kind != UI_ACT_MEDIA || r->ok) return;
+    // Do not disturb: no pop-up (the controls already went back to what the player reports).
+    if (r->kind != UI_ACT_MEDIA || r->ok || ui_dnd_active()) return;
     const char *what = strncmp(r->id, "seek:", 5) == 0     ? TR("Couldn't seek", "Impossible de changer de position")
                        : strncmp(r->id, "volume:", 7) == 0 ? TR("Volume not changed", "Volume inchangé")
                                                            : TR("The player didn't respond", "Le lecteur n'a pas répondu");

@@ -76,7 +76,9 @@ static lv_obj_t *s_li_caption, *s_li_chip[HOME_LIGHTS], *s_li_name[HOME_LIGHTS];
 #define HOME_SHOP 6
 static lv_obj_t *s_sh_caption, *s_sh_row[HOME_SHOP], *s_sh_more, *s_sh_empty;
 // status, under the board
-static lv_obj_t *s_status, *s_status_dot, *s_status_text;
+static lv_obj_t *s_status, *s_status_dot, *s_status_moon, *s_status_text;
+// do not disturb, right of the dock
+static lv_obj_t *s_dnd, *s_dnd_icon;
 // battery, right of the dock (boards with one only)
 static lv_obj_t *s_batt, *s_batt_icon, *s_batt_text;
 
@@ -555,7 +557,7 @@ static void claude_refresh(void)
     else if (d[0]) snprintf(buf, sizeof(buf), TR("for %s", "depuis %s"), d);
     else buf[0] = 0;
     set_text(s_cl_detail, buf);
-    ui_pulse(s_cl_dot, perm && s_shown, UI_DUR_PULSE);
+    ui_pulse(s_cl_dot, perm && s_shown && !ui_dnd_active(), UI_DUR_PULSE);
 }
 
 // ---- agenda ---------------------------------------------------------------------------------
@@ -894,6 +896,9 @@ static void status_build(lv_obj_t *page)
     lv_obj_add_event_cb(s_status, status_cb, LV_EVENT_CLICKED, NULL);
     s_status_dot = ui_dot(s_status, 10, TK.ok);
     lv_obj_align(s_status_dot, LV_ALIGN_LEFT_MID, 12, 0);
+    s_status_moon = ui_icon(s_status, UI_GLYPH_MOON, 20, TK.text2);
+    lv_obj_align(s_status_moon, LV_ALIGN_LEFT_MID, 5, 0);
+    lv_obj_add_flag(s_status_moon, LV_OBJ_FLAG_HIDDEN);
     s_status_text = ui_label(s_status, FT.label, TK.text2, "");
     ui_one_line(s_status_text, 216 - 30 - 8);
     lv_obj_align(s_status_text, LV_ALIGN_LEFT_MID, 30, 0);
@@ -905,6 +910,21 @@ static void status_refresh(void)
     const char *msg = ui_attention_text(&s_status_tab);
     bool alert = msg != NULL;
     if (!alert) s_status_tab = -1;
+    // Do not disturb: one quiet line instead (the dots and pages still show what is wrong).
+    bool dnd = ui_dnd_active();
+    ui_show(s_status_moon, dnd);
+    ui_show(s_status_dot, !dnd);
+    if (dnd) {
+        s_status_tab = -1;
+        set_text(s_status_text, TR("Do not disturb", "Ne pas déranger"));
+        ui_text_color(s_status_text, TK.text2);
+        lv_obj_set_height(s_status_text, lv_font_get_line_height(FT.label));
+        lv_obj_align(s_status_text, LV_ALIGN_LEFT_MID, 30, 0);
+        ui_pulse(s_status_dot, false, UI_DUR_PULSE);
+        lv_obj_remove_flag(s_status, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_style_bg_opa(s_status, LV_OPA_TRANSP, 0);
+        return;
+    }
     // Claude waiting on you is amber (nothing is broken); failures are red.
     uint32_t ac = s_status_tab == UI_TAB_CLAUDE ? (ui_claude_waiting(false) >= 0 ? TK.warn : TK.id[UI_ID_CLAUDE]) : TK.hot;
     ui_bg(s_status_dot, alert ? ac : on ? TK.ok : TK.warn);
@@ -924,6 +944,34 @@ static void status_refresh(void)
         lv_obj_remove_flag(s_status, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_set_style_bg_opa(s_status, LV_OPA_TRANSP, 0);
     }
+}
+
+// ---- do not disturb, right of the dock -------------------------------------------------------
+// A moon button: tap to turn do not disturb on or off. Lit (accent) while it is on.
+static void dnd_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_dnd_toggle();
+}
+
+static void dnd_build(lv_obj_t *page)
+{
+    s_dnd = ui_box(page);
+    lv_obj_set_size(s_dnd, UI_TAP, UI_TAP);
+    lv_obj_set_pos(s_dnd, UI_SCREEN_W - UI_MARGIN - UI_TAP, UI_HOME_DOCK_Y + (UI_HOME_DOCK_H - UI_TAP) / 2);
+    lv_obj_set_style_radius(s_dnd, UI_R_FULL, 0);
+    lv_obj_add_flag(s_dnd, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_ext_click_area(s_dnd, UI_SP_S);
+    lv_obj_add_event_cb(s_dnd, dnd_cb, LV_EVENT_CLICKED, NULL);
+    s_dnd_icon = ui_icon(s_dnd, UI_GLYPH_MOON, 24, TK.text2);
+    lv_obj_center(s_dnd_icon);
+}
+
+static void dnd_refresh(void)
+{
+    bool on = ui_dnd_active();
+    ui_press_style(s_dnd, on ? TK.accent : TK.surface, on ? TK.accent_press : TK.press);
+    ui_icon_color(s_dnd_icon, on ? TK.on_accent : TK.text2);
 }
 
 // ---- battery, right of the dock ------------------------------------------------------------
@@ -960,7 +1008,7 @@ static void battery_refresh(void)
     snprintf(buf, sizeof(buf), "%d %%", p);
     set_text(s_batt_text, buf);
     ui_text_color(s_batt_text, p < 25 && !g_ui.power.charging ? c : TK.text2);
-    lv_obj_align(s_batt, LV_ALIGN_TOP_RIGHT, -UI_MARGIN, UI_HOME_DOCK_Y + UI_HOME_DOCK_H / 2 - UI_TAP / 2);
+    lv_obj_align(s_batt, LV_ALIGN_TOP_RIGHT, -(UI_MARGIN + UI_TAP + UI_SP_M), UI_HOME_DOCK_Y + UI_HOME_DOCK_H / 2 - UI_TAP / 2);
 }
 
 // ---- layout ---------------------------------------------------------------------------------
@@ -1030,6 +1078,7 @@ static void refresh_all(void)
     lights_refresh();
     shopping_refresh();
     status_refresh();
+    dnd_refresh();
     battery_refresh();
 }
 
@@ -1051,6 +1100,7 @@ static void home_build(lv_obj_t *page)
         build[t](s_tile[t].obj, s_tile[t].pal);
     }
     status_build(page);
+    dnd_build(page);
     s_page = page;
     s_batt = NULL;
     refresh_all();
@@ -1090,6 +1140,11 @@ static void home_event(int ev)
         shopping_refresh();
         break;
     case UI_EV_GITHUB: status_refresh(); break;
+    case UI_EV_DND:
+        status_refresh();
+        dnd_refresh();
+        claude_refresh();
+        break;
     case UI_EV_POWER: battery_refresh(); break;
     case UI_EV_DESTROY:
         s_shown = false;

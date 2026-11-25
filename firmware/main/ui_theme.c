@@ -259,6 +259,7 @@ ui_ambient_pal_t ui_ambient_pal(bool night)
         p.fg3 = 0x4A170C;
         p.accent = 0xC9501E;
         p.alert = 0xC9501E;
+        p.hot = 0xA8321B;
         p.dial = 0x1E0905;
         p.tick = 0x5A1C0E;
         return p;
@@ -270,6 +271,7 @@ ui_ambient_pal_t ui_ambient_pal(bool night)
     p.fg3 = 0x5C636E;
     p.accent = TK.dark ? TK.accent : 0x6EA2FF;
     p.alert = 0xF5A524;  // Midnight's warn
+    p.hot = 0xF2555A;    // Midnight's hot
     p.dial = 0x16191F;
     p.tick = 0x5C636E;
     return p;

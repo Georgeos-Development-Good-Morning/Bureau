@@ -395,13 +395,18 @@ void ui_nav_badges(void)
     if (!s_dock) return;
     // A dot on the app's icon in the sheet, and on its dock button, or on
     // "All apps" when the app isn't in the dock.
+    // Do not disturb keeps the dots, in a quiet grey.
+    uint32_t c = ui_dnd_active() ? TK.text3 : TK.hot;
     for (int k = 0; k < DOCK_APPS + 2; k++) ui_show(s_dock_badge[k], false);
     for (int tab = 1; tab < UI_TAB_COUNT; tab++) {
         bool on = ui_attention(tab);
         ui_show(s_app_badge[tab], on);
         if (!on) continue;
+        ui_bg(s_app_badge[tab], c);
         int i = dock_index(tab);
-        ui_show(s_dock_badge[i >= 0 ? i : DOCK_APPS + 1], true);
+        lv_obj_t *b = s_dock_badge[i >= 0 ? i : DOCK_APPS + 1];
+        ui_show(b, true);
+        ui_bg(b, c);
     }
 }
 

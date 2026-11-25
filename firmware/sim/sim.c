@@ -18,6 +18,10 @@
 // BUREAU_PRESS="x,y" holds a finger there while the image is written (press feedback).
 // BUREAU_THEME=midnight|aurora|frost picks the theme (as if chosen in Settings).
 // BUREAU_CLOCK="9:41" freezes the clock at that time (today's date), for repeatable screenshots.
+// Standby shows its morning summary from 6:00 to 10:00 (e.g. BUREAU_CLOCK=7:30); BUREAU_OFF=25 turns it off.
+// BUREAU_AGE=200: 200 s pass with no message before the image (before Standby opens with "ambient":
+// its morning bus card then shows stale data).
+// BUREAU_DND=1|night: do not disturb on, or during the night hours (23:00-7:00 here).
 // BUREAU_ACCENT=E0603A gives the track an artwork accent colour (RRGGBB); BUREAU_ACCENT=0 none.
 // BUREAU_ART=0 shows no album cover. BUREAU_WAIT=400 lets 400 more seconds pass before the image.
 // BUREAU_UPDATE=42 shows the firmware update screen at 42 %.
@@ -60,6 +64,8 @@ void settings_load(settings_t*s){ settings_defaults(s);
   if(getenv("BUREAU_FACE")) s->on[SET_AMBIENT_ANALOG]=!strcmp(getenv("BUREAU_FACE"),"analog");
   const char*th=getenv("BUREAU_THEME");
   if(th){ s->on[SET_THEME_AURORA]=!strcmp(th,"aurora"); s->on[SET_THEME_FROST]=!strcmp(th,"frost"); }
+  const char*dnd=getenv("BUREAU_DND");
+  if(dnd){ s->on[SET_DND]=!strcmp(dnd,"1")||!strcmp(dnd,"on"); s->on[SET_DND_NIGHT]=!strcmp(dnd,"night"); }
   for(const char*p=getenv("BUREAU_OFF"); p&&*p; p=strchr(p,',')?strchr(p,',')+1:""){ int i=atoi(p); if(i>=0&&i<SET_COUNT) s->on[i]=!s->on[i]; } }
 // BUREAU_BATTERY="57" or "57,charging": the board has a battery at that level (the 4.3B has none).
 #include "board_power.h"
@@ -159,6 +165,11 @@ int main(int argc,char**argv){
   // Dates line up with the days left, counted from today.
   static ui_countdown_t cd[]={{"Invoice due",0},{"Dentist",1},{"Client launch, phase 2",3},
     {"Portfolio review",12},{"Mum's birthday",43},{"Conference talk",67}};
+  // BUREAU_AGENDA=long: three events today and tomorrow with very long titles (Standby's morning card).
+  if(getenv("BUREAU_AGENDA") && !strcmp(getenv("BUREAU_AGENDA"),"long")){
+    strcpy(cd[0].title,"Quarterly business review with the whole regional team"); cd[0].days=0;
+    strcpy(cd[1].title,"Rendez-vous chez l'ostéopathe et la kinésithérapeute"); cd[1].days=0;
+    strcpy(cd[2].title,"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"); cd[2].days=1; }
   for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; }
   static ui_site_t si[]={{"Client A",true,UI_SITE_UP,182},{"Client B shop",true,UI_SITE_UP,640},{"Portfolio",false,UI_SITE_DOWN,10004},{"Staging",true,UI_SITE_UP,95}};
   const char*sites=getenv("BUREAU_SITES");
@@ -222,6 +233,7 @@ int main(int argc,char**argv){
     if(sim_setup_tab(tabarg,&sx,&sy)){ run(80); if(sx>=0){ tap_x=sx; tap_y=sy; tap_down=true; run(10); tap_down=false; run(60); } } }
   if(!strcmp(tabarg,"perf")){ tap_x=800-16-60; tap_y=32; tap_down=true; run(10); tap_down=false; run(60); }
   if(!strcmp(tabarg,"apps")){ ui_show_launcher(true); run(60); }
+  if(getenv("BUREAU_AGE")) run(atoi(getenv("BUREAU_AGE"))*100);  // seconds with no message before Standby opens
   if(!strcmp(tabarg,"ambient")){ tap_x=120; tap_y=120; tap_down=true; run(90); tap_down=false; run(30); }
   { lv_obj_t*scr=lv_screen_active();
     printf("objects: at boot %d, home page %d, %s page %d, top layer %d, whole screen %d\n",boot_objs,ui_page_obj_count(UI_TAB_HOME),
