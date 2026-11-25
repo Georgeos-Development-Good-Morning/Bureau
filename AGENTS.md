@@ -51,8 +51,10 @@ without explicit approval.
 
 - 800×480 RGB565 panel, single frame buffer, ~39 Hz; GT911 touch.
 - 16 MB flash (two 7 MB OTA slots), 8 MB PSRAM.
-- **IRAM is 100% used** — do not add `IRAM_ATTR` code.
-- Internal DIRAM ~200 KB free at boot (static); LVGL heap lives in PSRAM (`lv_mem_psram.c`).
+- `idf.py size` always shows the 16 KB IRAM row at 100%: overflow IRAM code spills into
+  DIRAM. The real internal-RAM budget is DIRAM (~202 KB static free). Avoid new `IRAM_ATTR`
+  code; it costs DIRAM. (`CONFIG_ESP_WIFI_RX_IRAM_OPT=n` would free ~10 KB, unmeasured on hardware.)
+- LVGL heap lives in PSRAM (`lv_mem_psram.c`).
 - Software rendering only: no blur, no per-frame full-screen redraws, avoid transform-scale
   animations, keep gradients small and static, prefer reusing objects to rebuilding.
 - NVS is 24 KB: coalesce writes, never write on every UI event.
