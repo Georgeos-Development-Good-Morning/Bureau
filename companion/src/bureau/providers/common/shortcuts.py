@@ -44,7 +44,8 @@ class BaseShortcutRunner(ShortcutRunner):
         return {"shortcuts"}
 
     def run(self, s: Shortcut) -> None:
-        log.info("shortcut %s (%s: %s)", s.id, s.kind, s.target)
+        # The target can hold a token (a URL with a key, a command line): debug level only.
+        log.info("shortcut %s (%s)", s.id, s.kind)
         if s.kind == "url":
             webbrowser.open(s.target)
         elif s.kind == "keys":
@@ -53,7 +54,14 @@ class BaseShortcutRunner(ShortcutRunner):
                 return
             press_keys(s.target)
         elif s.kind == "command":
-            subprocess.Popen(shlex.split(s.target, posix=not self.is_windows))
+            # Never through a shell: the line is split into a program and its arguments.
+            # Windows takes a command line string natively (CreateProcess, no cmd.exe);
+            # splitting it with shlex(posix=False) kept the quotes and broke quoted paths.
+            argv = s.target if self.is_windows else shlex.split(s.target)
+            if not argv or not str(argv).strip():
+                log.warning("shortcut %s has no command", s.id)
+                return
+            subprocess.Popen(argv)
         elif s.kind == "app":
             self.open_app(s.target)
         elif s.kind == "lock":

@@ -12,6 +12,7 @@
 
 #define SHOP_MAX_ITEMS 40
 #define SHOP_TEXT_LEN  48  // bytes, including the final 0
+#define SHOP_STORE_MAX (SHOP_MAX_ITEMS * (SHOP_TEXT_LEN + 1))  // largest saved list, in bytes
 
 typedef struct {
     uint16_t id;  // stays the same for the item's life, unlike its position
@@ -28,6 +29,9 @@ bool shopping_add(const char *text);  // false if empty or the list is full
 bool shopping_toggle(uint16_t id);
 bool shopping_remove(uint16_t id);
 bool shopping_clear_done(void);
+// One command from the web page, modified in place: "add\ttext", "toggle\tid",
+// "remove\tid" or "clear" (see shopping_web.c). Anything else changes nothing.
+bool shopping_command(char *cmd);
 
 // Storage, provided by the platform (flash on the board, memory in the simulator).
 // The list is saved as text, one item per line: '1' or '0' (ticked or not), then the item.

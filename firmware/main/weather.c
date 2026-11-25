@@ -1,6 +1,7 @@
 // Weather from Open-Meteo, fetched by the board over HTTPS every 15 minutes.
 #include "weather.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -33,7 +34,9 @@ static float number(const cJSON *obj, const char *key, float fallback)
 {
     const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
     if (cJSON_IsArray(v)) v = cJSON_GetArrayItem(v, 0);  // daily values come as lists
-    return cJSON_IsNumber(v) ? (float)v->valuedouble : fallback;
+    // Finite and in a sane range, so the casts to int below are defined.
+    return cJSON_IsNumber(v) && isfinite(v->valuedouble) && fabs(v->valuedouble) < 10000 ? (float)v->valuedouble
+                                                                                           : fallback;
 }
 
 static bool fetch(ui_weather_t *out)

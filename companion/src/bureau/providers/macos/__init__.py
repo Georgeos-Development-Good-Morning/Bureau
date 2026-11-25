@@ -10,9 +10,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import subprocess
-import urllib.request
 
 from ..base import MediaProvider, NowPlaying
+from ..common.net import http_get
 from ..common.shortcuts import BaseShortcutRunner
 
 log = logging.getLogger(__name__)
@@ -37,12 +37,25 @@ return "off"
 _COMMANDS = {"play_pause": "playpause", "next": "next track", "prev": "previous track"}
 
 
-async def _osascript(script: str) -> str:
+OSASCRIPT_TIMEOUT_S = 5.0
+
+
+async def _osascript(script: str, timeout: float = OSASCRIPT_TIMEOUT_S) -> str:
     proc = await asyncio.create_subprocess_exec(
         "osascript", "-e", script,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
-    out, err = await proc.communicate()
+    try:
+        # osascript can hang (an app that doesn't answer, a pending permission
+        # prompt); without a limit it would stall the media loop for good.
+        out, err = await asyncio.wait_for(proc.communicate(), timeout)
+    except (asyncio.TimeoutError, asyncio.CancelledError):
+        try:
+            proc.kill()
+        except ProcessLookupError:
+            pass
+        await proc.wait()
+        raise
     if proc.returncode != 0:
         raise RuntimeError(err.decode(errors="replace").strip())
     return out.decode(errors="replace").strip()
@@ -108,7 +121,7 @@ class MacMedia(MediaProvider):
                 url = await _osascript('tell application "Spotify" to return artwork url of current track')
                 if not url.startswith("http"):
                     return None
-                return await asyncio.to_thread(lambda: urllib.request.urlopen(url, timeout=10).read())
+                return await asyncio.to_thread(http_get, url, None, 10, 5 * 2**20)
             if app == "Music":
                 # Printed as «data tdta FFD8...»: four letters of type, then the file in hex.
                 raw = await _osascript(

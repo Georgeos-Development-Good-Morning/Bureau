@@ -17,15 +17,19 @@ from __future__ import annotations
 
 import logging
 import time
-import urllib.request
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
+
+from ...redact import redact_url
+from .net import Backoff, http_get, safe_error
 
 log = logging.getLogger(__name__)
 
 MAX_EVENTS = 6            # rows on the board
 FETCH_PERIOD_S = 30 * 60
+RETRY_S = 60              # first retry after a failed fetch, doubling...
+RETRY_CAP_S = FETCH_PERIOD_S   # ...up to the normal period
 
 
 @dataclass
@@ -128,34 +132,42 @@ def upcoming(events: list[tuple[str, date]], today: date, days: int) -> list[dic
     return rows[:MAX_EVENTS]
 
 
+@dataclass
+class _Feed:
+    backoff: Backoff
+    events: list[tuple[str, date]] = field(default_factory=list)
+
+
 class Countdowns:
-    def __init__(self, config: CountdownConfig) -> None:
+    def __init__(self, config: CountdownConfig, clock: Callable[[], float] = time.monotonic) -> None:
         self.config = config
-        self._feed_events: list[tuple[str, date]] = []
-        self._fetched_at = 0.0
+        # One cache and one retry timer per feed: a broken feed keeps its last good
+        # events and doesn't throw away the others'. Every feed starts "due", so the
+        # first read fetches straight away (monotonic time starts near 0 at boot, so
+        # "last fetched at 0.0" used to mean "fresh" for the first half hour).
+        self._feeds = {url: _Feed(Backoff(FETCH_PERIOD_S, RETRY_S, RETRY_CAP_S, clock))
+                       for url in dict.fromkeys(config.urls)}
 
     @property
     def capabilities(self) -> set[str]:
         return {"countdowns"} if self.config.urls or self.config.events else set()
 
     def _get(self, url: str) -> str:
-        req = urllib.request.Request(url, headers={"User-Agent": "bureau-companion"})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return resp.read().decode("utf-8", errors="replace")
+        return http_get(url, timeout=20).decode("utf-8", errors="replace")
 
     def read(self, today: date | None = None) -> dict[str, Any]:
-        """Blocking (network, every half hour). Returns the `countdowns` payload."""
+        """Blocking (network, every half hour per feed). Returns the `countdowns` payload."""
         today = today or date.today()
-        if self.config.urls and time.monotonic() - self._fetched_at > FETCH_PERIOD_S:
-            fetched: list[tuple[str, date]] = []
-            ok = False
-            for url in self.config.urls:
+        events: list[tuple[str, date]] = []
+        for n, (url, feed) in enumerate(self._feeds.items(), 1):
+            if feed.backoff.ready():
                 try:
-                    fetched += parse_ics(self._get(url), today)
-                    ok = True
+                    feed.events = parse_ics(self._get(url), today)
+                    feed.backoff.success()
                 except Exception as e:   # network, 404, not a calendar: keep what we had
-                    log.warning("calendar feed failed: %s", e)
-            if ok:
-                self._feed_events = fetched
-                self._fetched_at = time.monotonic()
-        return {"events": upcoming(self._feed_events + self.config.events, today, self.config.days)}
+                    delay = feed.backoff.failure()
+                    # The address is a secret; only its host goes in the log.
+                    log.warning("calendar feed %d (%s) failed: %s; retrying in %ds",
+                                n, redact_url(url), safe_error(e, url), delay)
+            events += feed.events
+        return {"events": upcoming(events + self.config.events, today, self.config.days)}

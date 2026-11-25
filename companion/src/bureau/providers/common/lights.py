@@ -219,7 +219,9 @@ class Lights:
                 self._send(light, "turn", {"value": 1 if st["on"] else 0})
             else:
                 self._apple(light.on if st["on"] else light.off)
-        elif verb == "bri" and light.kind == "govee" and arg.isdigit():
+        # isascii: str.isdigit() accepts "²" and other digits int() rejects, which used
+        # to raise out of here and take the whole connection down.
+        elif verb == "bri" and light.kind == "govee" and arg.isascii() and arg.isdigit() and len(arg) <= 3:
             st["brightness"] = max(1, min(100, int(arg)))
             st["on"] = True
             self._send(light, "brightness", {"value": st["brightness"]})

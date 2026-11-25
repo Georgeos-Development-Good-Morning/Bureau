@@ -8,7 +8,7 @@ import getpass
 import json
 import logging
 
-from . import __version__, config, providers
+from . import __version__, config, providers, redact
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -33,6 +33,9 @@ def main(argv: list[str] | None = None) -> None:
         format="%(asctime)s %(levelname)-7s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+    # websockets' debug log prints the start of every frame, which for `hello`
+    # is the board token. Keep it at INFO even with -v.
+    logging.getLogger("websockets").setLevel(logging.INFO)
 
     if args.cmd == "init":
         print(f"config: {config.write_example()}")
@@ -65,27 +68,11 @@ def main(argv: list[str] | None = None) -> None:
         cfg = config.load()
         raise SystemExit(0 if send_update(args.host or cfg.host, args.port or cfg.port, cfg.token, args.file) else 1)
     if args.cmd == "doctor":
-        from .app import Companion
-
-        p = providers.load()
-        companion = Companion(config.load(), p)
-        print(f"bureau {__version__} on {p.os_name}")
-        print(f"config dir: {config.config_dir()}")
-        print(f"capabilities: {', '.join(sorted(companion.capabilities)) or '(none)'}")
-        print("sample stats:", json.dumps(companion.stats_payload(), indent=2))
-        if "transit" in companion.capabilities:
-            print("transit:", json.dumps(companion.transit.read(), indent=2, ensure_ascii=False))
-        if "github" in companion.capabilities:
-            print("github:", json.dumps(companion.github.read(), indent=2))
-        if "countdowns" in companion.capabilities:
-            print("countdowns:", json.dumps(companion.countdowns.read(), indent=2, ensure_ascii=False))
-        if "uptime" in companion.capabilities:
-            print("uptime:", json.dumps(companion.uptime.read(), indent=2, ensure_ascii=False))
-        if "lights" in companion.capabilities:
-            print("lights:", json.dumps(companion.lights.payload(), indent=2, ensure_ascii=False))
+        doctor()
         return
 
     cfg = config.load()
+    redact.install(config.secrets(cfg))
     if args.host:
         cfg.host = args.host
     if args.port:
@@ -99,6 +86,40 @@ def main(argv: list[str] | None = None) -> None:
         asyncio.run(Companion(cfg, providers.load()).run())
     except KeyboardInterrupt:
         pass
+
+
+def doctor() -> None:
+    """What this machine supports, with a sample of each payload. Never prints a secret."""
+    from .app import Companion
+
+    p = providers.load()
+    cfg = config.load()
+    redact.install(config.secrets(cfg))
+    companion = Companion(cfg, p)
+    print(f"bureau {__version__} on {p.os_name}")
+    print(f"config dir: {config.config_dir()}")
+    print("secrets:")
+    for name, (value, source) in config.secret_sources(cfg).items():
+        print(f"  {name:<14} {redact.describe_secret(value)}{f', from {source}' if value else ''}")
+    for n, url in enumerate(cfg.countdowns.urls, 1):
+        print(f"  calendar feed {n}: {redact.redact_url(url)}")
+    print(f"capabilities: {', '.join(sorted(companion.capabilities)) or '(none)'}")
+
+    def show(label: str, read) -> None:
+        try:
+            out = read()
+        except Exception as e:     # one broken integration shouldn't hide the rest
+            print(f"{label}: failed ({type(e).__name__}: {e})")
+            return
+        print(f"{label}:", json.dumps(out, indent=2, ensure_ascii=False))
+
+    show("sample stats", companion.stats_payload)
+    caps = companion.capabilities
+    for cap, read in (("transit", companion.transit.read), ("github", companion.github.read),
+                      ("countdowns", companion.countdowns.read), ("uptime", companion.uptime.read),
+                      ("lights", companion.lights.payload)):
+        if cap in caps:
+            show(cap, read)
 
 
 if __name__ == "__main__":

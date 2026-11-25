@@ -224,6 +224,7 @@ def load(path: Path | None = None) -> Config:
     if path.exists():
         with path.open("rb") as f:
             raw = tomllib.load(f)
+        _check_permissions(path, raw)
     else:
         log.info("no config at %s, using defaults (run `bureau init` to create one)", path)
 
@@ -299,4 +300,35 @@ def write_example(path: Path | None = None) -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
     if not path.exists():
         path.write_text(EXAMPLE, encoding="utf-8")
+        if os.name == "posix":
+            # Calendar feed addresses in here are secrets: owner-only, like ~/.ssh files.
+            path.chmod(0o600)
     return path
+
+
+def secrets(cfg: Config) -> list[str]:
+    """Every secret value in a loaded config, for the log filter."""
+    return [cfg.token, cfg.transit.api_key, cfg.github.token, *cfg.countdowns.urls]
+
+
+def secret_sources(cfg: Config) -> dict[str, tuple[str, str]]:
+    """name -> (value, where it came from). For `bureau doctor`; callers must not print values."""
+    def src(env: str) -> str:
+        return f"${env}" if os.environ.get(env) else "OS keychain"
+    return {
+        "board token": (cfg.token, src("BUREAU_TOKEN")),
+        "STM key": (cfg.transit.api_key, src("BUREAU_STM_KEY")),
+        "GitHub token": (cfg.github.token, src("BUREAU_GITHUB_TOKEN")),
+    }
+
+
+def _check_permissions(path: Path, raw: dict) -> None:
+    if os.name != "posix" or not raw.get("countdowns", {}).get("urls"):
+        return
+    try:
+        mode = path.stat().st_mode
+    except OSError:
+        return
+    if mode & 0o077:
+        log.warning("%s holds calendar feed addresses (secrets) but other users can read it; "
+                    "run: chmod 600 \"%s\"", path.name, path)

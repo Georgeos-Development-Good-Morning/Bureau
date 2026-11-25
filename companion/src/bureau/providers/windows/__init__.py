@@ -12,6 +12,8 @@ from ..common.shortcuts import BaseShortcutRunner
 
 log = logging.getLogger(__name__)
 
+CMD_METACHARS = set('&|<>^%"\r\n')
+
 
 class WindowsShortcuts(BaseShortcutRunner):
     is_windows = True
@@ -22,6 +24,12 @@ class WindowsShortcuts(BaseShortcutRunner):
         try:
             os.startfile(target)  # type: ignore[attr-defined]
         except OSError:
+            # cmd.exe re-parses its whole command line even with shell=False, so `&`, `|`
+            # and friends in the target would run extra commands. The target comes from
+            # the local config, but refuse rather than rely on that.
+            if any(c in target for c in CMD_METACHARS):
+                log.warning("app target contains characters cmd.exe would interpret; not starting it")
+                return
             subprocess.Popen(["cmd", "/c", "start", "", target], shell=False)
 
     def lock(self) -> None:

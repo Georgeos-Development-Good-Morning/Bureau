@@ -9,6 +9,7 @@ from __future__ import annotations
 from typing import Any
 
 from ..base import StatsProvider
+from .stats import plausible_temp
 
 
 class NvidiaGpu(StatsProvider):
@@ -32,15 +33,20 @@ class NvidiaGpu(StatsProvider):
         if not self._nv:
             return {}
         nv, h = self._nv, self._handle
+        # Each reading on its own: a card that won't report its temperature
+        # (some laptops, vGPUs) still shows its load, and the missing one is null.
+        out: dict[str, Any] = {"load": None, "vram_used_mb": None, "vram_total_mb": None, "temp": None}
         try:
-            util = nv.nvmlDeviceGetUtilizationRates(h)
-            mem = nv.nvmlDeviceGetMemoryInfo(h)
-            temp = nv.nvmlDeviceGetTemperature(h, nv.NVML_TEMPERATURE_GPU)
+            out["load"] = float(nv.nvmlDeviceGetUtilizationRates(h).gpu)
         except Exception:
-            return {"gpu": {"load": None, "vram_used_mb": None, "vram_total_mb": None, "temp": None}}
-        return {"gpu": {
-            "load": float(util.gpu),
-            "vram_used_mb": mem.used // 2**20,
-            "vram_total_mb": mem.total // 2**20,
-            "temp": temp,
-        }}
+            pass
+        try:
+            mem = nv.nvmlDeviceGetMemoryInfo(h)
+            out["vram_used_mb"], out["vram_total_mb"] = mem.used // 2**20, mem.total // 2**20
+        except Exception:
+            pass
+        try:
+            out["temp"] = plausible_temp(nv.nvmlDeviceGetTemperature(h, nv.NVML_TEMPERATURE_GPU))
+        except Exception:
+            pass
+        return {"gpu": out}

@@ -15,6 +15,8 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
+from ...redact import redact_url
+
 log = logging.getLogger(__name__)
 
 MAX_SITES = 6      # rows on the board
@@ -36,9 +38,9 @@ def check(site: Site) -> dict[str, Any]:
             resp.read(1)                      # wait for the first byte of the page
             up = 200 <= resp.status < 400
     except urllib.error.HTTPError as e:
-        log.debug("%s answered %s", site.url, e.code)
+        log.debug("%s answered %s", redact_url(site.url), e.code)
     except Exception as e:                    # DNS, refused, timeout, bad certificate
-        log.debug("%s unreachable: %s", site.url, e)
+        log.debug("%s unreachable: %s", redact_url(site.url), type(e).__name__)
     return {"name": site.name, "up": up, "ms": int((time.monotonic() - start) * 1000)}
 
 

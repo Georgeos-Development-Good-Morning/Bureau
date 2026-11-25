@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Host-side unit tests for the firmware's parsing and validation code.
+# Needs gcc and git (Linux, macOS, or WSL). Run: firmware/tests/build.sh
+set -euo pipefail
+cd "$(dirname "$0")"
+mkdir -p build
+# Same cJSON release as ESP-IDF 5.5's json component.
+[ -d build/cJSON ] || git clone -q --depth 1 --branch v1.7.18 https://github.com/DaveGamble/cJSON.git build/cJSON
+SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
+FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -I../main -Ibuild/cJSON $SAN"
+gcc $FLAGS -DHUB_HOST_TEST test_hub.c ../main/hub_server.c build/cJSON/cJSON.c -lm -o build/test_hub
+gcc $FLAGS test_shopping_cmd.c ../main/shopping.c -o build/test_shopping_cmd
+build/test_hub
+build/test_shopping_cmd

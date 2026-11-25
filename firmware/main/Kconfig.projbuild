@@ -13,6 +13,10 @@ menu "Bureau"
         default "change-me"
         help
             Shared secret. Store the same value on the PC with `bureau set-token`.
+            Use a long random value (e.g. `openssl rand -hex 16`): it is all that
+            protects firmware updates over Wi-Fi. An empty token signs nobody
+            in, and while it is empty or "change-me" the board refuses
+            firmware updates over Wi-Fi (flash over USB instead).
 
     config BUREAU_HOSTNAME
         string "mDNS hostname"

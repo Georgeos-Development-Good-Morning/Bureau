@@ -105,11 +105,30 @@ Percentages are 0–100. Unknown values are `null`.
 {
   "v": 1, "type": "media",
   "data": { "playing": true, "title": "…", "artist": "…", "app": "Spotify",
-            "position_s": 73, "duration_s": 214 }
+            "position_s": 73, "duration_s": 214, "accent": "#1EBF57" }
 }
 ```
 
 `{"playing": false}` with no other fields means nothing is playing.
+
+`accent` (optional, string) is a colour taken from the current track's album
+art, for tinting the Music tab, so the board never has to look at pixels:
+
+- Format: `#` followed by exactly six hex digits, `#RRGGBB` (sRGB). The
+  companion sends upper case; receivers must accept either case and treat any
+  other shape as absent.
+- It is the most prominent *vivid* hue of the cover (greys, near-black and
+  near-white are ignored), adjusted so that it reads on a near-black UI: a
+  contrast ratio of at least 3:1 against `#121212` (WCAG relative luminance)
+  and an HSV saturation of at least 0.30.
+- Absent when there is no track, no cover, or no colour in the cover that meets
+  the above (a black-and-white cover, say). The board then uses its default
+  accent. Absent also means "back to the default" when a previous track had one.
+- It only changes with the track. It comes in the same `media` message as the
+  new title, before that track's album-art binary frame.
+
+It is a new optional field, so it is backward compatible (no change to `v`):
+older firmware ignores fields it doesn't know.
 
 ### `claude`
 
@@ -272,6 +291,11 @@ After sending `error` the board closes the connection. Codes: `bad_token`,
 | `media`    | `play_pause`, `next`, `prev` | Media control |
 | `alert`    | `<alert id>:<action id>` | User tapped an alert button |
 | `light`    | `desk:toggle`, `desk:bri:60`, `movie:run` | Switch a light, set its brightness (1–100), run a scene |
+
+The board only ever *names* something: an `id` is looked up in the companion's
+own config (or, for `media`, must be one of the three commands). The companion
+never runs, opens or passes to a shell anything the board sends, and ignores
+ids it doesn't know. A failed action is logged; it doesn't drop the connection.
 
 ## Shopping list (HTTP)
 

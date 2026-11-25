@@ -41,6 +41,8 @@ typedef struct {
     bool playing;
     const char *title, *artist;  // NULL or "" = nothing playing
     int position_s, duration_s;  // <=0 duration = unknown, progress bar hidden
+    bool has_accent;             // false = companion sent no accent colour
+    uint32_t accent;             // 0xRRGGBB dominant artwork colour (optional `accent` field)
 } ui_media_t;
 
 typedef struct {

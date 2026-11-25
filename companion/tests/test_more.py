@@ -77,16 +77,75 @@ def test_upcoming_sorts_limits_and_counts_days():
     assert len(upcoming(many, TODAY, 90)) == 6
 
 
+class FakeClock:
+    """Stands in for time.monotonic, which starts near 0 at boot and so differs per machine."""
+
+    def __init__(self, t=0.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
 def test_countdowns_feed_and_config(monkeypatch):
     monkeypatch.setattr(Countdowns, "_get", lambda self, url: ICS)
-    c = Countdowns(CountdownConfig(urls=["https://x/cal.ics"], events=[("Invoice due", D(2026, 11, 30))]))
+    clock = FakeClock()
+    c = Countdowns(CountdownConfig(urls=["https://x/cal.ics"], events=[("Invoice due", D(2026, 11, 30))]),
+                   clock=clock)
     titles = [e["title"] for e in c.read(TODAY)["events"]]
     assert titles[0] == "Today's deadline" and "Invoice due" in titles
     # A feed that fails keeps the last good copy.
     monkeypatch.setattr(Countdowns, "_get", lambda self, url: (_ for _ in ()).throw(OSError("offline")))
-    c._fetched_at = 0
+    clock.t += 31 * 60
     assert [e["title"] for e in c.read(TODAY)["events"]] == titles
     assert Countdowns(CountdownConfig()).capabilities == set()
+
+
+@pytest.mark.parametrize("boot_time", [0.0, 5.0, 1799.0, 10**6])
+def test_countdowns_fetch_on_first_read_whatever_the_uptime(monkeypatch, boot_time):
+    # Regression: the cache started at "fetched at monotonic 0.0", so a machine
+    # booted less than 30 minutes ago showed no calendar events for half an hour.
+    calls = []
+    monkeypatch.setattr(Countdowns, "_get", lambda self, url: calls.append(url) or ICS)
+    clock = FakeClock(boot_time)
+    c = Countdowns(CountdownConfig(urls=["https://x/cal.ics"]), clock=clock)
+    assert "Today's deadline" in [e["title"] for e in c.read(TODAY)["events"]]
+    assert calls == ["https://x/cal.ics"]
+    c.read(TODAY)                       # cached: no second fetch
+    clock.t += 30 * 60 + 1
+    c.read(TODAY)
+    assert len(calls) == 2
+
+
+def test_countdowns_feeds_fail_independently_with_backoff(monkeypatch, caplog):
+    secret = "https://calendar.google.com/calendar/ical/me%40x/private-abc123/basic.ics"
+    good = "https://good.example/cal.ics"
+    state = {"secret_ok": True, "calls": []}
+
+    def get(self, url):
+        state["calls"].append(url)
+        if url == secret and not state["secret_ok"]:
+            raise ValueError(f"unknown url type: {url!r}")
+        return ICS if url == good else ICS.replace("Today's deadline", "Private thing")
+
+    monkeypatch.setattr(Countdowns, "_get", get)
+    clock = FakeClock()
+    c = Countdowns(CountdownConfig(urls=[secret, good]), clock=clock)
+    first = {e["title"] for e in c.read(TODAY)["events"]}
+    assert {"Private thing", "Today's deadline"} <= first
+    state["secret_ok"] = False
+    clock.t += 31 * 60
+    state["calls"].clear()
+    with caplog.at_level("WARNING"):
+        assert {e["title"] for e in c.read(TODAY)["events"]} == first   # last good copy kept
+    assert "private-abc123" not in caplog.text and "calendar.google.com" in caplog.text
+    clock.t += 30                       # retry is backed off: not yet
+    state["calls"].clear()
+    c.read(TODAY)
+    assert state["calls"] == []
+    clock.t += 31                       # 60 s after the failure: retried; the good feed is not due
+    c.read(TODAY)
+    assert state["calls"] == [secret]
 
 
 class Pages(http.server.BaseHTTPRequestHandler):

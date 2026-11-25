@@ -2,14 +2,413 @@
 //
 // One companion at a time. A socket must send a valid `hello` before anything
 // else; after that its `stats`, `media` and `config` messages update the UI.
+//
+// The first half of this file (parsing and validation) has no ESP-IDF
+// dependencies and is also built on the host by firmware/tests (HUB_HOST_TEST).
 #include "hub_server.h"
 
+#include <ctype.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+#include "cJSON.h"
+
+// ---- pure helpers ---------------------------------------------------------------
+
+bool hub_token_equal(const char *got, const char *want)
+{
+    if (!got || !want) return false;
+    size_t a = strlen(got), b = strlen(want);
+    // Walk the whole of `want` whatever `got` is, so the time taken says
+    // nothing about how much of the guess was right, or how long it was.
+    unsigned diff = (a != b) | (b == 0);
+    for (size_t i = 0; i < b; i++) {
+        unsigned char g = i < a ? (unsigned char)got[i] : 0;
+        diff |= g ^ (unsigned char)want[i];
+    }
+    return diff == 0;
+}
+
+// Length of the valid UTF-8 character at s, or 0 if it isn't one.
+static size_t utf8_char_len(const unsigned char *s)
+{
+    unsigned char c = s[0];
+    if (c < 0x80) return 1;
+    size_t k;
+    unsigned char lo = 0x80, hi = 0xBF;  // allowed range of the second byte
+    if (c >= 0xC2 && c <= 0xDF) k = 2;
+    else if (c >= 0xE0 && c <= 0xEF) {
+        k = 3;
+        if (c == 0xE0) lo = 0xA0;        // overlong
+        if (c == 0xED) hi = 0x9F;        // UTF-16 surrogates
+    } else if (c >= 0xF0 && c <= 0xF4) {
+        k = 4;
+        if (c == 0xF0) lo = 0x90;        // overlong
+        if (c == 0xF4) hi = 0x8F;        // above U+10FFFF
+    } else {
+        return 0;
+    }
+    if (s[1] < lo || s[1] > hi) return 0;
+    for (size_t i = 2; i < k; i++) {
+        if ((s[i] & 0xC0) != 0x80) return 0;  // also stops at the final 0
+    }
+    return k;
+}
+
+size_t hub_utf8_copy(char *dst, size_t cap, const char *src)
+{
+    if (!dst || cap == 0) return 0;
+    size_t n = 0;
+    const unsigned char *s = (const unsigned char *)(src ? src : "");
+    while (*s) {
+        size_t k = utf8_char_len(s);
+        if (n + (k ? k : 1) > cap - 1) break;
+        if (k == 0) {
+            dst[n++] = '?';
+            s++;
+        } else if (k == 1) {
+            unsigned char c = *s++;
+            dst[n++] = (c < ' ' && c != '\n') || c == 0x7F ? ' ' : (char)c;
+        } else {
+            memcpy(dst + n, s, k);
+            n += k;
+            s += k;
+        }
+    }
+    dst[n] = 0;
+    return n;
+}
+
+bool hub_json_depth_ok(const char *text, size_t len, int max_depth)
+{
+    int depth = 0;
+    bool in_string = false, escaped = false;
+    for (size_t i = 0; i < len && text[i]; i++) {
+        char c = text[i];
+        if (in_string) {
+            if (escaped) escaped = false;
+            else if (c == '\\') escaped = true;
+            else if (c == '"') in_string = false;
+        } else if (c == '"') {
+            in_string = true;
+        } else if (c == '[' || c == '{') {
+            if (++depth > max_depth) return false;
+        } else if (c == ']' || c == '}') {
+            depth--;
+        }
+    }
+    return true;
+}
+
+hub_art_t hub_art_check(const uint8_t *buf, size_t len, int *w, int *h)
+{
+    *w = *h = 0;
+    if (!buf || len < HUB_ART_HEADER || buf[0] != 'B' || buf[1] != 'A') return HUB_ART_IGNORE;
+    if (buf[2] != 1 || buf[3] != 1) return HUB_ART_IGNORE;  // only album art in RGB565 so far
+    // Both are at most 0xFFFF, so w * h * 2 fits easily in size_t.
+    size_t ww = (size_t)buf[4] | ((size_t)buf[5] << 8);
+    size_t hh = (size_t)buf[6] | ((size_t)buf[7] << 8);
+    if (ww == 0 || hh == 0 || ww > HUB_ART_MAX_SIDE || hh > HUB_ART_MAX_SIDE ||
+        len != HUB_ART_HEADER + ww * hh * 2) {
+        return HUB_ART_CLEAR;  // 0 x 0 means "no cover"; a broken frame shows none either
+    }
+    *w = (int)ww;
+    *h = (int)hh;
+    return HUB_ART_SET;
+}
+
+bool hub_parse_accent(const cJSON *v, uint32_t *out)
+{
+    if (!cJSON_IsString(v) || !v->valuestring) return false;
+    const char *s = v->valuestring;
+    if (s[0] != '#' || strlen(s) != 7) return false;
+    uint32_t rgb = 0;
+    for (int i = 1; i < 7; i++) {
+        char c = s[i];
+        int d = c >= '0' && c <= '9'   ? c - '0'
+                : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                       : -1;
+        if (d < 0) return false;
+        rgb = (rgb << 4) | (uint32_t)d;
+    }
+    *out = rgb;
+    return true;
+}
+
+// Host header value without a trailing ":80".
+static size_t host_len(const char *s)
+{
+    size_t n = strlen(s);
+    if (n > 3 && strcmp(s + n - 3, ":80") == 0) n -= 3;
+    return n;
+}
+
+bool hub_same_origin(const char *origin, const char *host)
+{
+    if (!origin || !origin[0]) return true;  // not from a browser page
+    if (!host || !host[0]) return false;
+    static const char scheme[] = "http://";
+    if (strncmp(origin, scheme, sizeof(scheme) - 1) != 0) return false;  // also "null"
+    origin += sizeof(scheme) - 1;
+    size_t a = host_len(origin), b = host_len(host);
+    if (a != b || a == 0) return false;
+    for (size_t i = 0; i < a; i++) {
+        if (tolower((unsigned char)origin[i]) != tolower((unsigned char)host[i])) return false;
+    }
+    return true;
+}
+
+// A finite number, clamped to [lo, hi]; `fallback` if missing or not a number.
+static double clamp_num(const cJSON *v, double fallback, double lo, double hi)
+{
+    if (!cJSON_IsNumber(v) || !isfinite(v->valuedouble)) return fallback;
+    double d = v->valuedouble;
+    return d < lo ? lo : d > hi ? hi : d;
+}
+
+static float num_or(const cJSON *obj, const char *key, float fallback, float lo, float hi)
+{
+    return (float)clamp_num(cJSON_GetObjectItemCaseSensitive(obj, key), fallback, lo, hi);
+}
+
+static int int_or(const cJSON *obj, const char *key, int fallback, int lo, int hi)
+{
+    return (int)clamp_num(cJSON_GetObjectItemCaseSensitive(obj, key), fallback, lo, hi);
+}
+
+static const char *str_of(const cJSON *obj, const char *key)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+#define BIG 1000000000  // bigger than any real count, small enough for an int
+
+uint32_t hub_parse_caps(const cJSON *arr)
+{
+    static const struct { const char *name; uint32_t bit; } map[] = {
+        {"stats.cpu", CAP_STATS_CPU}, {"stats.ram", CAP_STATS_RAM}, {"stats.gpu", CAP_STATS_GPU},
+        {"stats.disk", CAP_STATS_DISK}, {"stats.net", CAP_STATS_NET}, {"media", CAP_MEDIA},
+        {"shortcuts", CAP_SHORTCUTS}, {"claude", CAP_CLAUDE}, {"transit", CAP_TRANSIT},
+        {"github", CAP_GITHUB}, {"lights", CAP_LIGHTS},
+        {"countdowns", CAP_COUNTDOWNS}, {"uptime", CAP_UPTIME},
+    };
+    uint32_t caps = 0;
+    if (!cJSON_IsArray(arr)) return 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, arr) {
+        if (!cJSON_IsString(item)) continue;
+        for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
+            if (strcmp(item->valuestring, map[i].name) == 0) caps |= map[i].bit;
+        }
+    }
+    return caps;
+}
+
+void hub_parse_stats(const cJSON *data, ui_stats_t *s)
+{
+    const cJSON *cpu = cJSON_GetObjectItemCaseSensitive(data, "cpu");
+    const cJSON *ram = cJSON_GetObjectItemCaseSensitive(data, "ram");
+    const cJSON *gpu = cJSON_GetObjectItemCaseSensitive(data, "gpu");
+    const cJSON *net = cJSON_GetObjectItemCaseSensitive(data, "net");
+    const cJSON *disk = cJSON_GetObjectItemCaseSensitive(data, "disk");
+
+    *s = (ui_stats_t){
+        .cpu_load = num_or(cpu, "load", -1, -1, 100),
+        .cpu_temp = num_or(cpu, "temp", -1, -1, 1000),
+        .ram_used_mb = int_or(ram, "used_mb", 0, 0, BIG),
+        .ram_total_mb = int_or(ram, "total_mb", 0, 0, BIG),
+        .gpu_load = num_or(gpu, "load", -1, -1, 100),
+        .gpu_temp = num_or(gpu, "temp", -1, -1, 1000),
+        .vram_used_mb = int_or(gpu, "vram_used_mb", 0, 0, BIG),
+        .vram_total_mb = int_or(gpu, "vram_total_mb", 0, 0, BIG),
+        .net_down_kbps = num_or(net, "down_kbps", 0, 0, 1e9f),
+        .net_up_kbps = num_or(net, "up_kbps", 0, 0, 1e9f),
+        .disk_used_gb = num_or(disk, "used_gb", 0, 0, 1e9f),
+        .disk_total_gb = num_or(disk, "total_gb", 0, 0, 1e9f),
+    };
+    if (s->ram_total_mb > 0) {
+        float pct = 100.0f * (float)s->ram_used_mb / (float)s->ram_total_mb;
+        s->ram_pct = pct > 100 ? 100 : pct;
+    } else {
+        s->ram_pct = -1;
+    }
+}
+
+void hub_parse_media(const cJSON *data, ui_media_t *m, char *title, char *artist)
+{
+    const char *t = str_of(data, "title"), *a = str_of(data, "artist");
+    if (t) hub_utf8_copy(title, HUB_MEDIA_TEXT_LEN, t);
+    if (a) hub_utf8_copy(artist, HUB_MEDIA_TEXT_LEN, a);
+    *m = (ui_media_t){
+        .playing = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(data, "playing")),
+        .title = t ? title : NULL,
+        .artist = a ? artist : NULL,
+        .position_s = int_or(data, "position_s", 0, 0, BIG),
+        .duration_s = int_or(data, "duration_s", 0, 0, BIG),
+    };
+    m->has_accent = hub_parse_accent(cJSON_GetObjectItemCaseSensitive(data, "accent"), &m->accent);
+}
+
+void hub_parse_transit(const cJSON *data, ui_transit_t *t)
+{
+    memset(t, 0, sizeof(*t));
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "lines")) {
+        if (t->n_lines >= UI_TRANSIT_LINES) break;
+        const char *id = str_of(item, "id"), *status = str_of(item, "status"), *text = str_of(item, "text");
+        if (!id || !status) continue;
+        ui_transit_line_t *line = &t->lines[t->n_lines++];
+        hub_utf8_copy(line->id, sizeof(line->id), id);
+        line->status = strcmp(status, "normal") == 0  ? UI_LINE_NORMAL
+                       : strcmp(status, "alert") == 0 ? UI_LINE_ALERT
+                                                      : UI_LINE_UNKNOWN;
+        if (text) hub_utf8_copy(line->text, sizeof(line->text), text);
+    }
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "departures")) {
+        if (t->n_deps >= UI_TRANSIT_DEPS) break;
+        const char *route = str_of(item, "route"), *label = str_of(item, "label");
+        if (!route) continue;
+        ui_transit_dep_t *dep = &t->deps[t->n_deps++];
+        hub_utf8_copy(dep->route, sizeof(dep->route), route);
+        if (label) hub_utf8_copy(dep->label, sizeof(dep->label), label);
+        const cJSON *m;
+        cJSON_ArrayForEach(m, cJSON_GetObjectItemCaseSensitive(item, "minutes")) {
+            if (dep->n_minutes >= 3) break;
+            if (cJSON_IsNumber(m) && isfinite(m->valuedouble)) {
+                dep->minutes[dep->n_minutes++] = (int)clamp_num(m, 0, -10000, 10000);
+            }
+        }
+    }
+}
+
+void hub_parse_github(const cJSON *data, ui_github_t *g)
+{
+    memset(g, 0, sizeof(*g));
+    const char *user = str_of(data, "user");
+    if (user) hub_utf8_copy(g->user, sizeof(g->user), user);
+    g->total = int_or(data, "total", 0, 0, BIG);
+    g->streak = int_or(data, "streak", 0, 0, BIG);
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "weeks")) {
+        if (g->n_weeks >= UI_GH_WEEKS) break;
+        if (!cJSON_IsString(item)) continue;
+        // One digit per day, e.g. "0123400".
+        const char *s = item->valuestring;
+        int d = 0;
+        for (; d < 7 && s[d] >= '0' && s[d] <= '4'; d++) g->level[g->n_weeks][d] = (uint8_t)(s[d] - '0');
+        g->days[g->n_weeks++] = (uint8_t)d;
+    }
+    const cJSON *counts = cJSON_GetObjectItemCaseSensitive(data, "counts");
+    g->prs = int_or(counts, "prs", -1, -1, BIG);
+    g->reviews = int_or(counts, "reviews", -1, -1, BIG);
+    g->issues = int_or(counts, "issues", -1, -1, BIG);
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "ci")) {
+        if (g->n_ci >= UI_GH_REPOS) break;
+        const char *repo = str_of(item, "repo"), *st = str_of(item, "status");
+        if (!repo) continue;
+        hub_utf8_copy(g->ci[g->n_ci].repo, sizeof(g->ci[0].repo), repo);
+        if (!st) st = "";
+        g->ci[g->n_ci].status = strcmp(st, "success") == 0   ? UI_CI_SUCCESS
+                                : strcmp(st, "failure") == 0 ? UI_CI_FAILURE
+                                : strcmp(st, "running") == 0 ? UI_CI_RUNNING
+                                                             : UI_CI_UNKNOWN;
+        g->n_ci++;
+    }
+}
+
+int hub_parse_lights(const cJSON *data, ui_light_t *lights)
+{
+    memset(lights, 0, sizeof(ui_light_t) * UI_MAX_LIGHTS);
+    int n = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "lights")) {
+        if (n >= UI_MAX_LIGHTS) break;
+        const char *id = str_of(item, "id"), *name = str_of(item, "name"), *kind = str_of(item, "kind");
+        const cJSON *on = cJSON_GetObjectItemCaseSensitive(item, "on");
+        if (!id) continue;
+        ui_light_t *l = &lights[n++];
+        hub_utf8_copy(l->id, sizeof(l->id), id);
+        hub_utf8_copy(l->name, sizeof(l->name), name ? name : id);
+        l->scene = kind && strcmp(kind, "scene") == 0;
+        l->on = cJSON_IsBool(on) ? cJSON_IsTrue(on) : -1;  // null or missing = unknown
+        l->brightness = int_or(item, "brightness", -1, -1, 100);
+    }
+    return n;
+}
+
+// Two ASCII digits at s, or -1.
+static int two_digits(const char *s)
+{
+    if (s[0] < '0' || s[0] > '9' || s[1] < '0' || s[1] > '9') return -1;
+    return (s[0] - '0') * 10 + (s[1] - '0');
+}
+
+int hub_parse_countdowns(const cJSON *data, ui_countdown_t *events)
+{
+    memset(events, 0, sizeof(ui_countdown_t) * UI_MAX_COUNTDOWNS);
+    int n = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "events")) {
+        if (n >= UI_MAX_COUNTDOWNS) break;
+        const char *title = str_of(item, "title"), *date = str_of(item, "date");
+        if (!title) continue;
+        ui_countdown_t *e = &events[n++];
+        hub_utf8_copy(e->title, sizeof(e->title), title);
+        e->days = int_or(item, "days", 0, -100000, 100000);
+        // "2026-12-15": only the month and day are shown.
+        if (date && strlen(date) >= 10 && date[4] == '-' && date[7] == '-') {
+            int month = two_digits(date + 5), day = two_digits(date + 8);
+            if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+                e->month = month;
+                e->day = day;
+            }
+        }
+    }
+    return n;
+}
+
+int hub_parse_sites(const cJSON *data, ui_site_t *sites)
+{
+    memset(sites, 0, sizeof(ui_site_t) * UI_MAX_SITES);
+    int n = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "sites")) {
+        if (n >= UI_MAX_SITES) break;
+        const char *name = str_of(item, "name");
+        if (!name) continue;
+        hub_utf8_copy(sites[n].name, sizeof(sites[n].name), name);
+        sites[n].up = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "up"));
+        sites[n].ms = int_or(item, "ms", 0, 0, BIG);
+        n++;
+    }
+    return n;
+}
+
+int hub_parse_shortcuts(const cJSON *data, ui_shortcut_t *items)
+{
+    memset(items, 0, sizeof(ui_shortcut_t) * UI_MAX_SHORTCUTS);
+    int n = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "shortcuts")) {
+        if (n >= UI_MAX_SHORTCUTS) break;
+        const char *id = str_of(item, "id"), *label = str_of(item, "label");
+        if (!id) continue;
+        hub_utf8_copy(items[n].id, UI_ID_LEN, id);
+        hub_utf8_copy(items[n].label, UI_LABEL_LEN, label ? label : id);
+        n++;
+    }
+    return n;
+}
+
+#ifndef HUB_HOST_TEST
+// ---- everything below runs on the board only -----------------------------------------
+
 #include <sys/socket.h>
 #include <unistd.h>
 
-#include "cJSON.h"
 #include "display.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
@@ -18,20 +417,22 @@
 #include "sdkconfig.h"
 #include "ota.h"
 #include "shopping_web.h"
-#include "ui.h"
 
 static const char *TAG = "hub";
 
 #define PROTOCOL_VERSION   1
 #define FIRMWARE_VERSION   "0.1.0"
 #define MAX_FRAME          (16 * 1024)
-#define MAX_BINARY         (8 + 240 * 240 * 2)   // an album cover: header + RGB565 pixels
 #define PREAUTH_MAX        2048      // a hello is small; don't buffer more before auth
 #define ONLINE_TIMEOUT_MS  5000
+#define BAD_TOKEN_PAUSE_MS 1000      // after a wrong token, refuse every token this long
 
 static httpd_handle_t s_server;
+static volatile bool s_running;
 static volatile int s_client = -1;
 static volatile uint32_t s_last_rx_ms;
+static uint32_t s_last_bad_ms;
+static bool s_had_bad;
 
 static uint32_t now_ms(void)
 {
@@ -51,15 +452,17 @@ typedef struct {
 static void send_work(void *arg)
 {
     send_job_t *job = arg;
-    httpd_ws_frame_t f = {
-        .type = HTTPD_WS_TYPE_TEXT,
-        .payload = (uint8_t *)job->data,
-        .len = job->len,
-        .final = true,
-    };
-    httpd_ws_send_frame_async(s_server, job->fd, &f);
-    if (job->close_after) {
-        httpd_sess_trigger_close(s_server, job->fd);
+    // The socket may have closed, and its number been reused by a plain HTTP
+    // request (the shopping page), since this job was queued.
+    if (httpd_ws_get_fd_info(s_server, job->fd) == HTTPD_WS_CLIENT_WEBSOCKET) {
+        httpd_ws_frame_t f = {
+            .type = HTTPD_WS_TYPE_TEXT,
+            .payload = (uint8_t *)job->data,
+            .len = job->len,
+            .final = true,
+        };
+        httpd_ws_send_frame_async(s_server, job->fd, &f);
+        if (job->close_after) httpd_sess_trigger_close(s_server, job->fd);
     }
     free(job);
 }
@@ -112,47 +515,27 @@ void hub_server_send_action(const char *kind, const char *id)
 
 // ---- receiving -----------------------------------------------------------------
 
-// Compare without leaking how many leading characters matched.
-static bool token_ok(const char *got);
+typedef enum { TOKEN_OK, TOKEN_BAD, TOKEN_PAUSED } token_result_t;
+
+// Runs in the httpd task only (WebSocket hello and POST /update), so the
+// rate-limit state needs no lock.
+static token_result_t check_token(const char *got)
+{
+    if (s_had_bad && (uint32_t)(now_ms() - s_last_bad_ms) < BAD_TOKEN_PAUSE_MS) return TOKEN_PAUSED;
+    if (hub_token_equal(got, CONFIG_BUREAU_TOKEN)) return TOKEN_OK;
+    s_had_bad = true;
+    s_last_bad_ms = now_ms();
+    return TOKEN_BAD;
+}
 
 bool hub_server_token_ok(const char *token)
 {
-    return token && token_ok(token);
+    return token && check_token(token) == TOKEN_OK;
 }
 
-static bool token_ok(const char *got)
+bool hub_server_token_is_default(void)
 {
-    const char *want = CONFIG_BUREAU_TOKEN;
-    size_t a = strlen(got), b = strlen(want);
-    unsigned diff = a ^ b;
-    for (size_t i = 0; i < a && i < b; i++) diff |= (unsigned char)got[i] ^ (unsigned char)want[i];
-    return diff == 0;
-}
-
-static float num_or(const cJSON *obj, const char *key, float fallback)
-{
-    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
-    return cJSON_IsNumber(v) ? (float)v->valuedouble : fallback;
-}
-
-static uint32_t parse_caps(const cJSON *arr)
-{
-    static const struct { const char *name; uint32_t bit; } map[] = {
-        {"stats.cpu", CAP_STATS_CPU}, {"stats.ram", CAP_STATS_RAM}, {"stats.gpu", CAP_STATS_GPU},
-        {"stats.disk", CAP_STATS_DISK}, {"stats.net", CAP_STATS_NET}, {"media", CAP_MEDIA},
-        {"shortcuts", CAP_SHORTCUTS}, {"claude", CAP_CLAUDE}, {"transit", CAP_TRANSIT},
-        {"github", CAP_GITHUB}, {"lights", CAP_LIGHTS},
-        {"countdowns", CAP_COUNTDOWNS}, {"uptime", CAP_UPTIME},
-    };
-    uint32_t caps = 0;
-    const cJSON *item;
-    cJSON_ArrayForEach(item, arr) {
-        if (!cJSON_IsString(item)) continue;
-        for (size_t i = 0; i < sizeof(map) / sizeof(map[0]); i++) {
-            if (strcmp(item->valuestring, map[i].name) == 0) caps |= map[i].bit;
-        }
-    }
-    return caps;
+    return CONFIG_BUREAU_TOKEN[0] == 0 || strcmp(CONFIG_BUREAU_TOKEN, "change-me") == 0;
 }
 
 static void on_hello(int fd, int v, const cJSON *data)
@@ -162,7 +545,14 @@ static void on_hello(int fd, int v, const cJSON *data)
         return;
     }
     const cJSON *token = cJSON_GetObjectItemCaseSensitive(data, "token");
-    if (!cJSON_IsString(token) || !token_ok(token->valuestring)) {
+    token_result_t r = cJSON_IsString(token) ? check_token(token->valuestring) : TOKEN_BAD;
+    if (r == TOKEN_PAUSED) {
+        // Someone guessed wrong a moment ago. Hang up without an answer, so a
+        // guesser learns nothing; the companion just reconnects.
+        httpd_sess_trigger_close(s_server, fd);
+        return;
+    }
+    if (r != TOKEN_OK) {
         ESP_LOGW(TAG, "hello with bad token from fd %d", fd);
         send_error(fd, "bad_token");
         return;
@@ -173,12 +563,13 @@ static void on_hello(int fd, int v, const cJSON *data)
     s_last_rx_ms = now_ms();
     if (old >= 0 && old != fd) httpd_sess_trigger_close(s_server, old);
 
-    const cJSON *comp = cJSON_GetObjectItemCaseSensitive(data, "companion");
-    const cJSON *os = cJSON_GetObjectItemCaseSensitive(comp, "os");
-    ESP_LOGI(TAG, "companion connected (%s)", cJSON_IsString(os) ? os->valuestring : "?");
+    char os[24];
+    hub_utf8_copy(os, sizeof(os), str_of(cJSON_GetObjectItemCaseSensitive(data, "companion"), "os"));
+    ESP_LOGI(TAG, "companion connected (%s)", os[0] ? os : "?");
 
+    uint32_t caps = hub_parse_caps(cJSON_GetObjectItemCaseSensitive(data, "capabilities"));
     display_lock();
-    ui_set_capabilities(parse_caps(cJSON_GetObjectItemCaseSensitive(data, "capabilities")));
+    ui_set_capabilities(caps);
     display_unlock();
 
     cJSON *wdata;
@@ -192,28 +583,8 @@ static void on_hello(int fd, int v, const cJSON *data)
 
 static void on_stats(const cJSON *data)
 {
-    const cJSON *cpu = cJSON_GetObjectItemCaseSensitive(data, "cpu");
-    const cJSON *ram = cJSON_GetObjectItemCaseSensitive(data, "ram");
-    const cJSON *gpu = cJSON_GetObjectItemCaseSensitive(data, "gpu");
-    const cJSON *net = cJSON_GetObjectItemCaseSensitive(data, "net");
-    const cJSON *disk = cJSON_GetObjectItemCaseSensitive(data, "disk");
-
-    ui_stats_t s = {
-        .cpu_load = num_or(cpu, "load", -1),
-        .cpu_temp = num_or(cpu, "temp", -1),
-        .ram_used_mb = (int)num_or(ram, "used_mb", 0),
-        .ram_total_mb = (int)num_or(ram, "total_mb", 0),
-        .gpu_load = num_or(gpu, "load", -1),
-        .gpu_temp = num_or(gpu, "temp", -1),
-        .vram_used_mb = (int)num_or(gpu, "vram_used_mb", 0),
-        .vram_total_mb = (int)num_or(gpu, "vram_total_mb", 0),
-        .net_down_kbps = num_or(net, "down_kbps", 0),
-        .net_up_kbps = num_or(net, "up_kbps", 0),
-        .disk_used_gb = num_or(disk, "used_gb", 0),
-        .disk_total_gb = num_or(disk, "total_gb", 0),
-    };
-    s.ram_pct = s.ram_total_mb > 0 ? 100.0f * s.ram_used_mb / s.ram_total_mb : -1;
-
+    ui_stats_t s;
+    hub_parse_stats(data, &s);
     display_lock();
     ui_set_stats(&s);
     display_unlock();
@@ -221,16 +592,10 @@ static void on_stats(const cJSON *data)
 
 static void on_media(const cJSON *data)
 {
-    const cJSON *playing = cJSON_GetObjectItemCaseSensitive(data, "playing");
-    const cJSON *title = cJSON_GetObjectItemCaseSensitive(data, "title");
-    const cJSON *artist = cJSON_GetObjectItemCaseSensitive(data, "artist");
-    ui_media_t m = {
-        .playing = cJSON_IsTrue(playing),
-        .title = cJSON_IsString(title) ? title->valuestring : NULL,
-        .artist = cJSON_IsString(artist) ? artist->valuestring : NULL,
-        .position_s = (int)num_or(data, "position_s", 0),
-        .duration_s = (int)num_or(data, "duration_s", 0),
-    };
+    // Too big for the stack of the web server task.
+    static char title[HUB_MEDIA_TEXT_LEN], artist[HUB_MEDIA_TEXT_LEN];
+    ui_media_t m;
+    hub_parse_media(data, &m, title, artist);
     display_lock();
     ui_set_media(&m);
     display_unlock();
@@ -238,38 +603,8 @@ static void on_media(const cJSON *data)
 
 static void on_transit(const cJSON *data)
 {
-    // Too big for the stack of the web server task.
-    static ui_transit_t t;
-    memset(&t, 0, sizeof(t));
-    const cJSON *item;
-    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "lines")) {
-        if (t.n_lines >= UI_TRANSIT_LINES) break;
-        const cJSON *id = cJSON_GetObjectItemCaseSensitive(item, "id");
-        const cJSON *status = cJSON_GetObjectItemCaseSensitive(item, "status");
-        const cJSON *text = cJSON_GetObjectItemCaseSensitive(item, "text");
-        if (!cJSON_IsString(id) || !cJSON_IsString(status)) continue;
-        ui_transit_line_t *line = &t.lines[t.n_lines++];
-        strlcpy(line->id, id->valuestring, sizeof(line->id));
-        line->status = strcmp(status->valuestring, "normal") == 0  ? UI_LINE_NORMAL
-                       : strcmp(status->valuestring, "alert") == 0 ? UI_LINE_ALERT
-                                                                   : UI_LINE_UNKNOWN;
-        if (cJSON_IsString(text)) strlcpy(line->text, text->valuestring, sizeof(line->text));
-    }
-    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "departures")) {
-        if (t.n_deps >= UI_TRANSIT_DEPS) break;
-        const cJSON *route = cJSON_GetObjectItemCaseSensitive(item, "route");
-        const cJSON *label = cJSON_GetObjectItemCaseSensitive(item, "label");
-        if (!cJSON_IsString(route)) continue;
-        ui_transit_dep_t *dep = &t.deps[t.n_deps++];
-        strlcpy(dep->route, route->valuestring, sizeof(dep->route));
-        if (cJSON_IsString(label)) strlcpy(dep->label, label->valuestring, sizeof(dep->label));
-        const cJSON *m;
-        cJSON_ArrayForEach(m, cJSON_GetObjectItemCaseSensitive(item, "minutes")) {
-            if (dep->n_minutes >= 3) break;
-            if (cJSON_IsNumber(m)) dep->minutes[dep->n_minutes++] = (int)m->valuedouble;
-        }
-    }
-
+    static ui_transit_t t;  // too big for the web server task's stack
+    hub_parse_transit(data, &t);
     display_lock();
     ui_set_transit(&t);
     display_unlock();
@@ -278,39 +613,7 @@ static void on_transit(const cJSON *data)
 static void on_github(const cJSON *data)
 {
     static ui_github_t g;  // too big for the web server task's stack
-    memset(&g, 0, sizeof(g));
-    const cJSON *user = cJSON_GetObjectItemCaseSensitive(data, "user");
-    if (cJSON_IsString(user)) strlcpy(g.user, user->valuestring, sizeof(g.user));
-    g.total = (int)num_or(data, "total", 0);
-    g.streak = (int)num_or(data, "streak", 0);
-    const cJSON *item;
-    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "weeks")) {
-        if (g.n_weeks >= UI_GH_WEEKS) break;
-        if (!cJSON_IsString(item)) continue;
-        // One digit per day, e.g. "0123400".
-        const char *s = item->valuestring;
-        int d = 0;
-        for (; d < 7 && s[d] >= '0' && s[d] <= '4'; d++) g.level[g.n_weeks][d] = (uint8_t)(s[d] - '0');
-        g.days[g.n_weeks++] = (uint8_t)d;
-    }
-    const cJSON *counts = cJSON_GetObjectItemCaseSensitive(data, "counts");
-    g.prs = (int)num_or(counts, "prs", -1);
-    g.reviews = (int)num_or(counts, "reviews", -1);
-    g.issues = (int)num_or(counts, "issues", -1);
-    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "ci")) {
-        if (g.n_ci >= UI_GH_REPOS) break;
-        const cJSON *repo = cJSON_GetObjectItemCaseSensitive(item, "repo");
-        const cJSON *status = cJSON_GetObjectItemCaseSensitive(item, "status");
-        if (!cJSON_IsString(repo)) continue;
-        strlcpy(g.ci[g.n_ci].repo, repo->valuestring, sizeof(g.ci[0].repo));
-        const char *st = cJSON_IsString(status) ? status->valuestring : "";
-        g.ci[g.n_ci].status = strcmp(st, "success") == 0   ? UI_CI_SUCCESS
-                              : strcmp(st, "failure") == 0 ? UI_CI_FAILURE
-                              : strcmp(st, "running") == 0 ? UI_CI_RUNNING
-                                                           : UI_CI_UNKNOWN;
-        g.n_ci++;
-    }
-
+    hub_parse_github(data, &g);
     display_lock();
     ui_set_github(&g);
     display_unlock();
@@ -319,24 +622,7 @@ static void on_github(const cJSON *data)
 static void on_lights(const cJSON *data)
 {
     ui_light_t lights[UI_MAX_LIGHTS];
-    memset(lights, 0, sizeof(lights));
-    int n = 0;
-    const cJSON *item;
-    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "lights")) {
-        if (n >= UI_MAX_LIGHTS) break;
-        const cJSON *id = cJSON_GetObjectItemCaseSensitive(item, "id");
-        const cJSON *name = cJSON_GetObjectItemCaseSensitive(item, "name");
-        const cJSON *kind = cJSON_GetObjectItemCaseSensitive(item, "kind");
-        const cJSON *on = cJSON_GetObjectItemCaseSensitive(item, "on");
-        if (!cJSON_IsString(id)) continue;
-        ui_light_t *l = &lights[n++];
-        strlcpy(l->id, id->valuestring, sizeof(l->id));
-        strlcpy(l->name, cJSON_IsString(name) ? name->valuestring : id->valuestring, sizeof(l->name));
-        l->scene = cJSON_IsString(kind) && strcmp(kind->valuestring, "scene") == 0;
-        l->on = cJSON_IsBool(on) ? cJSON_IsTrue(on) : -1;  // null or missing = unknown
-        l->brightness = (int)num_or(item, "brightness", -1);
-    }
-
+    int n = hub_parse_lights(data, lights);
     display_lock();
     ui_set_lights(lights, n);
     display_unlock();
@@ -345,23 +631,7 @@ static void on_lights(const cJSON *data)
 static void on_countdowns(const cJSON *data)
 {
     ui_countdown_t events[UI_MAX_COUNTDOWNS];
-    memset(events, 0, sizeof(events));
-    int n = 0;
-    const cJSON *item;
-    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "events")) {
-        if (n >= UI_MAX_COUNTDOWNS) break;
-        const cJSON *title = cJSON_GetObjectItemCaseSensitive(item, "title");
-        const cJSON *date = cJSON_GetObjectItemCaseSensitive(item, "date");
-        if (!cJSON_IsString(title)) continue;
-        ui_countdown_t *e = &events[n++];
-        strlcpy(e->title, title->valuestring, sizeof(e->title));
-        e->days = (int)num_or(item, "days", 0);
-        // "2026-12-15": only the month and day are shown.
-        if (cJSON_IsString(date) && strlen(date->valuestring) >= 10) {
-            e->month = atoi(date->valuestring + 5);
-            e->day = atoi(date->valuestring + 8);
-        }
-    }
+    int n = hub_parse_countdowns(data, events);
     display_lock();
     ui_set_countdowns(events, n);
     display_unlock();
@@ -370,18 +640,7 @@ static void on_countdowns(const cJSON *data)
 static void on_uptime(const cJSON *data)
 {
     ui_site_t sites[UI_MAX_SITES];
-    memset(sites, 0, sizeof(sites));
-    int n = 0;
-    const cJSON *item;
-    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "sites")) {
-        if (n >= UI_MAX_SITES) break;
-        const cJSON *name = cJSON_GetObjectItemCaseSensitive(item, "name");
-        if (!cJSON_IsString(name)) continue;
-        strlcpy(sites[n].name, name->valuestring, sizeof(sites[n].name));
-        sites[n].up = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "up"));
-        sites[n].ms = (int)num_or(item, "ms", 0);
-        n++;
-    }
+    int n = hub_parse_sites(data, sites);
     display_lock();
     ui_set_sites(sites, n);
     display_unlock();
@@ -390,51 +649,41 @@ static void on_uptime(const cJSON *data)
 // Binary frames carry images. See "Binary frames" in PROTOCOL.md.
 static void on_binary(const uint8_t *buf, size_t len)
 {
-    if (len < 8 || buf[0] != 'B' || buf[1] != 'A') return;
-    int kind = buf[2], format = buf[3];
-    int w = buf[4] | (buf[5] << 8), h = buf[6] | (buf[7] << 8);
-    if (kind != 1 || format != 1) return;  // only album art in RGB565 so far
+    int w, h;
+    hub_art_t what = hub_art_check(buf, len, &w, &h);
+    if (what == HUB_ART_IGNORE) return;
     display_lock();
-    if (w > 0 && h > 0 && w <= 240 && h <= 240 && len == 8 + (size_t)w * h * 2) {
-        ui_set_album_art(buf + 8, w, h);
-    } else {
-        ui_set_album_art(NULL, 0, 0);  // 0 x 0 means "no cover"
-    }
+    if (what == HUB_ART_SET) ui_set_album_art(buf + HUB_ART_HEADER, w, h);
+    else ui_set_album_art(NULL, 0, 0);
     display_unlock();
 }
 
 static void on_config(const cJSON *data)
 {
-    ui_shortcut_t items[UI_MAX_SHORTCUTS] = {0};
-    int n = 0;
-    const cJSON *item;
-    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "shortcuts")) {
-        if (n >= UI_MAX_SHORTCUTS) break;
-        const cJSON *id = cJSON_GetObjectItemCaseSensitive(item, "id");
-        const cJSON *label = cJSON_GetObjectItemCaseSensitive(item, "label");
-        if (!cJSON_IsString(id)) continue;
-        strlcpy(items[n].id, id->valuestring, UI_ID_LEN);
-        strlcpy(items[n].label, cJSON_IsString(label) ? label->valuestring : id->valuestring, UI_LABEL_LEN);
-        n++;
-    }
-    const cJSON *lang = cJSON_GetObjectItemCaseSensitive(data, "lang");
+    ui_shortcut_t items[UI_MAX_SHORTCUTS];
+    int n = hub_parse_shortcuts(data, items);
+    const char *lang = str_of(data, "lang");
 
     display_lock();
     ui_set_shortcuts(items, n);
-    if (cJSON_IsString(lang)) ui_set_lang_fr(strcmp(lang->valuestring, "fr") == 0);
+    if (lang) ui_set_lang_fr(strcmp(lang, "fr") == 0);
     display_unlock();
 }
 
-static void on_text(int fd, const char *text)
+static void on_text(int fd, const char *text, size_t len)
 {
-    cJSON *msg = cJSON_Parse(text);
+    if (!hub_json_depth_ok(text, len, HUB_JSON_MAX_DEPTH)) {
+        ESP_LOGW(TAG, "JSON nested too deep from fd %d", fd);
+        return;
+    }
+    cJSON *msg = cJSON_ParseWithLength(text, len);
     if (!msg) {
         ESP_LOGW(TAG, "bad JSON from fd %d", fd);
         return;
     }
     const cJSON *type = cJSON_GetObjectItemCaseSensitive(msg, "type");
     const cJSON *data = cJSON_GetObjectItemCaseSensitive(msg, "data");
-    int v = (int)num_or(msg, "v", PROTOCOL_VERSION);
+    int v = int_or(msg, "v", PROTOCOL_VERSION, -1, 1000);
 
     if (!cJSON_IsString(type)) {
         // ignore
@@ -463,7 +712,18 @@ static void on_text(int fd, const char *text)
 static esp_err_t ws_handler(httpd_req_t *req)
 {
     if (req->method == HTTP_GET) {
-        return ESP_OK;  // handshake done
+        // Handshake done. Browsers let any web page open a WebSocket to any
+        // host but always say which page did it; the companion sends no
+        // Origin. Hang up on other sites' pages (they could guess tokens).
+        char origin[96] = "", host[96] = "";
+        size_t olen = httpd_req_get_hdr_value_len(req, "Origin");
+        if (olen == 0) return ESP_OK;
+        if (olen < sizeof(origin) && httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) == ESP_OK &&
+            httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK && hub_same_origin(origin, host)) {
+            return ESP_OK;
+        }
+        ESP_LOGW(TAG, "WebSocket from a web page on another site refused");
+        return ESP_FAIL;
     }
     httpd_ws_frame_t frame = {0};
     esp_err_t err = httpd_ws_recv_frame(req, &frame, 0);
@@ -472,16 +732,19 @@ static esp_err_t ws_handler(httpd_req_t *req)
     if (frame.len == 0) return ESP_OK;
     bool binary = frame.type == HTTPD_WS_TYPE_BINARY;
     if (binary && fd != s_client) return ESP_FAIL;  // images only from the signed-in companion
-    if (frame.len > (binary ? MAX_BINARY : MAX_FRAME)) return ESP_FAIL;
+    if (frame.len > (binary ? HUB_ART_MAX_FRAME : MAX_FRAME)) return ESP_FAIL;
     if (fd != s_client && frame.len > PREAUTH_MAX) return ESP_FAIL;
 
     uint8_t *buf = heap_caps_malloc(frame.len + 1, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) return ESP_ERR_NO_MEM;
     frame.payload = buf;
     err = httpd_ws_recv_frame(req, &frame, frame.len);
-    if (err == ESP_OK && frame.type == HTTPD_WS_TYPE_TEXT) {
+    if (err == ESP_OK && !frame.final) {
+        // Fragmented messages aren't reassembled; the companion never sends them.
+        ESP_LOGW(TAG, "fragmented frame ignored");
+    } else if (err == ESP_OK && frame.type == HTTPD_WS_TYPE_TEXT) {
         buf[frame.len] = 0;
-        on_text(fd, (char *)buf);
+        on_text(fd, (char *)buf, frame.len);
     } else if (err == ESP_OK && binary) {
         s_last_rx_ms = now_ms();
         on_binary(buf, frame.len);
@@ -504,8 +767,17 @@ bool hub_server_pc_online(void)
     return s_client >= 0 && (uint32_t)(now_ms() - s_last_rx_ms) < ONLINE_TIMEOUT_MS;
 }
 
+bool hub_server_running(void)
+{
+    return s_running;
+}
+
 void hub_server_start(void)
 {
+    if (hub_server_token_is_default()) {
+        ESP_LOGW(TAG, "the companion token is empty or the default: set CONFIG_BUREAU_TOKEN "
+                      "(firmware updates over Wi-Fi are refused until then)");
+    }
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
     cfg.close_fn = on_close;
@@ -521,5 +793,7 @@ void hub_server_start(void)
     httpd_register_uri_handler(s_server, &ws);
     shopping_web_register(s_server);  // the page at / and its API
     ota_register(s_server);           // POST /update
+    s_running = true;
     ESP_LOGI(TAG, "listening on :80");
 }
+#endif  // HUB_HOST_TEST

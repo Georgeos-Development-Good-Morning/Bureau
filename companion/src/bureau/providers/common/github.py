@@ -10,16 +10,21 @@ from __future__ import annotations
 
 import json
 import logging
+import re
+import time
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
 
 log = logging.getLogger(__name__)
 
 API = "https://api.github.com"
 WEEKS = 20          # columns in the board's chart
 MAX_REPOS = 4       # CI rows on the board
+STALE_S = 60 * 60   # a part that fails keeps its last good value this long
+MAX_BYTES = 4 * 2**20
+_REPO = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 _LEVELS = {"NONE": 0, "FIRST_QUARTILE": 1, "SECOND_QUARTILE": 2, "THIRD_QUARTILE": 3,
            "FOURTH_QUARTILE": 4}
@@ -100,8 +105,18 @@ def parse_ci(data: Any) -> str:
 
 
 class Github:
-    def __init__(self, config: GithubConfig) -> None:
+    def __init__(self, config: GithubConfig, clock: Callable[[], float] = time.monotonic) -> None:
         self.config = config
+        self.clock = clock
+        self._cache: dict[str, tuple[Any, float]] = {}   # part -> (last good value, when)
+        self.repos: list[str] = []
+        for repo in config.repos:
+            # "owner/name" only: anything else would send the token to some other API path.
+            if _REPO.match(repo) and ".." not in repo:
+                self.repos.append(repo)
+            else:
+                log.warning("github: ignoring repo %r (expected owner/name)", repo)
+        self.repos = self.repos[:MAX_REPOS]
 
     @property
     def capabilities(self) -> set[str]:
@@ -119,32 +134,46 @@ class Github:
             },
         )
         with urllib.request.urlopen(req, timeout=20) as resp:
-            return json.load(resp)
+            raw = resp.read(MAX_BYTES + 1)
+        if len(raw) > MAX_BYTES:
+            raise ValueError("GitHub reply too large")
+        return json.loads(raw)
+
+    def _part(self, key: str, fetch: Callable[[], Any], what: str) -> Any:
+        """fetch(), remembered; on failure the last good value while it is fresh, else None."""
+        try:
+            value = fetch()
+        except Exception as e:  # network, bad token, rate limit: try again next time
+            log.warning("GitHub %s failed: %s", what, e)
+            cached = self._cache.get(key)
+            if cached and self.clock() - cached[1] <= STALE_S:
+                return cached[0]
+            return None
+        self._cache[key] = (value, self.clock())
+        return value
 
     def read(self) -> dict[str, Any]:
-        """Blocking (network). Returns the `github` payload; a part that fails is left out."""
+        """Blocking (network). Returns the `github` payload; a part that fails is left out
+        (once its last good value is more than an hour old)."""
         payload: dict[str, Any] = {}
-        try:
-            payload.update(parse_contributions(self._call("/graphql", {"query": _QUERY})))
-        except Exception as e:  # network, bad token, rate limit: try again next time
-            log.warning("GitHub contributions failed: %s", e)
+        contrib = self._part("contrib", lambda: parse_contributions(self._call("/graphql", {"query": _QUERY})),
+                             "contributions")
+        if contrib:
+            payload.update(contrib)
         counts: dict[str, int] = {}
         for key, query in SEARCHES.items():
-            try:
-                found = self._call("/search/issues?per_page=1&q=" + urllib.parse.quote(query))
-                counts[key] = int(found.get("total_count", 0))
-            except Exception as e:
-                log.warning("GitHub search (%s) failed: %s", key, e)
+            n = self._part("count:" + key, lambda q=query: int(
+                self._call("/search/issues?per_page=1&q=" + urllib.parse.quote(q)).get("total_count", 0)),
+                f"search ({key})")
+            if n is not None:
+                counts[key] = n
         if counts:
             payload["counts"] = counts
         ci = []
-        for repo in self.config.repos[:MAX_REPOS]:
-            try:
-                status = parse_ci(self._call(f"/repos/{repo}/actions/runs?per_page=1"))
-            except Exception as e:
-                log.warning("GitHub CI status for %s failed: %s", repo, e)
-                status = "unknown"
-            ci.append({"repo": repo.split("/")[-1], "status": status})
+        for repo in self.repos:
+            status = self._part("ci:" + repo, lambda r=repo: parse_ci(self._call(f"/repos/{r}/actions/runs?per_page=1")),
+                                f"CI status for {repo}")
+            ci.append({"repo": repo.split("/")[-1], "status": status or "unknown"})
         if ci:
             payload["ci"] = ci
         return payload

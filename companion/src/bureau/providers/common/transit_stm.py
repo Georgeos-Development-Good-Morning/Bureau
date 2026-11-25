@@ -17,9 +17,10 @@ import json
 import logging
 import re
 import time
-import urllib.request
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, Callable
+
+from .net import Backoff, http_get
 
 log = logging.getLogger(__name__)
 
@@ -31,6 +32,9 @@ STATUS_PERIOD_S = 300               # metro status changes rarely
 MAX_DEPARTURES = 6                  # rows on the board
 MAX_MINUTES = 3                     # upcoming times per row
 MAX_TEXT = 120
+LINES_STALE_S = 30 * 60             # keep showing the last good metro status this long
+DEPARTURES_STALE_S = 3 * 60         # bus predictions go stale fast
+RETRY_CAP_S = 15 * 60
 
 
 @dataclass
@@ -121,10 +125,14 @@ def parse_departures(feed: Any, stops: list[Stop], now: float) -> list[dict[str,
 
 
 class StmTransit:
-    def __init__(self, config: TransitConfig) -> None:
+    def __init__(self, config: TransitConfig, clock: Callable[[], float] = time.monotonic) -> None:
         self.config = config
         self._lines: list[dict[str, Any]] = []
-        self._lines_at = 0.0
+        self._lines_at: float | None = None          # time.time() of the last good status
+        self._departures: list[dict[str, Any]] = []
+        self._departures_at: float | None = None
+        self._status_backoff = Backoff(STATUS_PERIOD_S, 60, RETRY_CAP_S, clock)
+        self._trips_backoff = Backoff(0, 60, RETRY_CAP_S, clock)
         self._pb2 = None
         if config.api_key and config.stops:
             try:
@@ -140,29 +148,39 @@ class StmTransit:
         return {"transit"} if c.api_key and (c.metro or self._pb2) else set()
 
     def _get(self, url: str) -> bytes:
-        req = urllib.request.Request(url, headers={"apiKey": self.config.api_key})
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            return resp.read()
+        # The key travels in a header, never in the URL, so it can't end up in a log line.
+        return http_get(url, headers={"apiKey": self.config.api_key}, timeout=20, max_bytes=32 * 2**20)
 
     def read(self) -> dict[str, Any]:
-        """Blocking (network). Returns the `transit` payload; a part that fails is left out."""
+        """Blocking (network). Returns the `transit` payload; a part that fails is left out
+        once its last good copy is too old."""
         payload: dict[str, Any] = {}
         now = time.time()
         if self.config.metro:
-            if now - self._lines_at > STATUS_PERIOD_S:
+            if self._status_backoff.ready():
                 try:
                     self._lines = parse_status(json.loads(self._get(STATUS_URL)), self.config.lang)
                     self._lines_at = now
-                except Exception as e:  # network, HTTP 401/429, bad JSON: try again next time
-                    log.warning("STM service status failed: %s", e)
-                    self._lines = []
-            if self._lines:
+                    self._status_backoff.success()
+                except Exception as e:  # network, HTTP 401/429, bad JSON: back off, keep the last copy
+                    delay = self._status_backoff.failure()
+                    log.warning("STM service status failed: %s; retrying in %ds", e, delay)
+            if self._lines and self._lines_at is not None and now - self._lines_at <= LINES_STALE_S:
                 payload["lines"] = self._lines
         if self._pb2:
-            try:
-                feed = self._pb2.FeedMessage()
-                feed.ParseFromString(self._get(TRIPS_URL))
-                payload["departures"] = parse_departures(feed, self.config.stops, now)
-            except Exception as e:
-                log.warning("STM departures failed: %s", e)
+            if self._trips_backoff.ready():
+                try:
+                    feed = self._pb2.FeedMessage()
+                    feed.ParseFromString(self._get(TRIPS_URL))
+                    self._departures = parse_departures(feed, self.config.stops, now)
+                    self._departures_at = now
+                    self._trips_backoff.success()
+                except Exception as e:
+                    delay = self._trips_backoff.failure()
+                    log.warning("STM departures failed: %s; retrying in %ds", e, delay)
+            if self._departures_at is not None and now - self._departures_at <= DEPARTURES_STALE_S:
+                gone = int((now - self._departures_at) // 60)   # count a cached copy down
+                payload["departures"] = [
+                    {**row, "minutes": [m - gone for m in row["minutes"] if m - gone >= 0]}
+                    for row in self._departures]
         return payload
