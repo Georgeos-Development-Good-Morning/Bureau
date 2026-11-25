@@ -60,6 +60,11 @@ def _main(argv: list[str]) -> None:
     cs.add_argument("--write", action="store_true", help="change settings.json (a backup is made)")
     cs.add_argument("--remove", action="store_true", help="take Bureau's hooks out again")
     cs.add_argument("--settings", help="settings.json to edit (default: ~/.claude/settings.json)")
+    # --host/--port also work after the command (`bureau pair --host x`); SUPPRESS keeps a
+    # value given before the command when the subcommand doesn't repeat it.
+    for sp in sub.choices.values():
+        sp.add_argument("--host", default=argparse.SUPPRESS, help="override board host")
+        sp.add_argument("--port", type=int, default=argparse.SUPPRESS, help="override board port")
     args = ap.parse_args(argv)
 
     logging.basicConfig(

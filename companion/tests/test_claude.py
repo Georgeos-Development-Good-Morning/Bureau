@@ -501,3 +501,18 @@ def test_git_bash_ignores_wsl(monkeypatch, tmp_path):
     monkeypatch.setattr("shutil.which", lambda name: str(git_root / "cmd" / "git.exe") if name == "git" else r"C:\Windows\System32\bash.exe")
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "nope"))
     assert claude_hook.git_bash() == str(git_root / "bin" / "bash.exe")
+
+
+def test_host_port_accepted_after_the_command(monkeypatch, tmp_path, capsys):
+    """`bureau pair --host x` used to fail with "unrecognized arguments"."""
+    import pytest
+    from bureau import __main__ as m, pairing
+    monkeypatch.setenv("BUREAU_CONFIG_DIR", str(tmp_path))
+    for argv in (["pair", "--host", "board.local", "--port", "81"],
+                 ["--host", "board.local", "--port", "81", "pair"]):
+        seen = {}
+        monkeypatch.setattr(pairing, "run", lambda host, port, *rest: seen.update(host=host, port=port) or 0)
+        with pytest.raises(SystemExit) as e:
+            m.main(argv)
+        assert e.value.code == 0, capsys.readouterr().err
+        assert seen == {"host": "board.local", "port": 81}

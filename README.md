@@ -1,56 +1,339 @@
 # Bureau
 
-A touchscreen desk display that shows what's going on with your PC and your day.
-It runs on a Waveshare ESP32-S3-Touch-LCD-4.3B, talks to a small companion app
-over Wi-Fi, and works with **Windows and macOS**. The UI is in English or French.
+A touchscreen desk display for your computer and your day. Bureau runs on a
+Waveshare ESP32-S3-Touch-LCD-4.3B (800×480) and gets its data from a small
+Python companion app on Windows or macOS over your Wi-Fi. The UI is in English
+and French.
 
-![A tour of the four tabs](docs/tour.gif)
+![Bureau's Home screen in the Midnight theme](docs/preview-home.png)
 
-Tabs down the left side: **Home** (clock, weather, PC load, what's playing),
-**System** (gauges, history chart, network and disk), **Music**, **Shortcuts**,
-**Lights** (Govee and Apple Home), **Shopping** (a list you tick off),
-**Transit** (Montréal metro and buses), **Agenda** (countdowns and site
-uptime) and **GitHub**, plus **Settings** at the bottom. Tap a tab or swipe up and down to move between them. A tab only appears
-when there is something to put in it.
+The Home screen is a grid of tiles: clock, weather, now playing, PC load, the
+next countdown, the next bus, lights, and what Claude Code needs from you.
+A dock below it holds your favourite apps, and **All apps** opens the rest.
+Tiles and apps only appear when there is something to put in them: if the
+computer can't report GPU load, there is no GPU ring instead of a "0 %".
 
-| Home | System |
+> **Status:** everything here builds and passes its tests in CI, and every
+> screenshot comes from the real UI code running in the LVGL simulator.
+> It has **not yet been validated on the physical board** (touch feel, frame
+> rate, OTA rollback, long-run stability). See
+> [docs/ENGINEERING_STATUS.md](docs/ENGINEERING_STATUS.md) for what was
+> verified and how.
+
+![A tour of every page](docs/tour.gif)
+
+## Contents
+
+- [Feature tour](#feature-tour)
+- [Claude Code](#claude-code)
+- [Getting started](#getting-started)
+- [Configuration](#configuration)
+- [Command reference](#command-reference)
+- [Security](#security)
+- [Development](#development)
+- [Roadmap](#roadmap)
+- [Limitations](#limitations)
+
+## Feature tour
+
+### Three themes
+
+![Midnight, Aurora and Frost](docs/preview-themes.png)
+
+**Midnight** (dark, the default), **Aurora** (colourful tiles) and **Frost**
+(light). Pick one in Settings > Appearance. Themes change colours only, so
+every page works the same in all three.
+
+### Home, dock and All apps
+
+![All apps sheet](docs/preview-apps.png)
+
+Tap a dock icon or open **All apps** to reach a page; the back arrow returns
+Home. A dot on an app means something needs a look (a disrupted metro line, a
+site that is down, failing CI, a Claude Code session waiting for you).
+
+### Standby
+
+![Standby: digital, analog and night faces](docs/preview-standby.png)
+
+**Standby** is a full-screen clock with the weather, the next countdown and the
+current track. Long-press the clock on Home to open it, or let it open by
+itself after two idle minutes (Settings > Screen & clock). It has a digital and
+an analog face, and turns dim red on black during the night hours. Tapping it
+returns to Home without pressing anything underneath.
+
+### System
+
+| System | Performance mode |
 |---|---|
-| ![Home](docs/preview-home.png) | ![System](docs/preview-system.png) |
+| ![System page](docs/preview-system.png) | ![Performance mode](docs/preview-performance.png) |
 
-| Music | Shortcuts |
+CPU, RAM and GPU gauges with temperatures and short history lines, network
+throughput and disk space. The gauges change colour with load. **Performance**
+switches to big numbers you can read from across the room while a game or a
+build is running.
+
+### Music
+
+![Music page](docs/preview-music.png)
+
+The page takes its colour from the album art. Play/pause, previous and next
+work everywhere media is supported; the seek bar and the volume slider appear
+only when the computer can do them. A drag shows as pending until the computer
+confirms it, and springs back if it doesn't.
+
+| | Windows | macOS |
+|---|---|---|
+| Now playing, play/pause, next, previous | any app using the system media controls | Spotify and Apple Music |
+| Seek | when the player allows it | yes |
+| Volume | not supported | yes (system output volume) |
+| Album art (`--extra art`) | yes | yes |
+
+### Shortcuts
+
+![Shortcuts page with a "Started" result](docs/preview-shortcuts.png)
+
+Up to 16 buttons that open a URL or app, press a key combo, run a command or
+lock the computer. The board only sends the shortcut's id; the companion looks
+it up in its own config. Each button reports back: **Started**, **Sent** (no
+answer from the companion), or **Failed** with a reason.
+
+### Lights (Govee and Apple Home)
+
+| Waiting for the light | No answer |
 |---|---|
-| ![Music](docs/preview-music.png) | ![Shortcuts](docs/preview-shortcuts.png) |
+| ![Light turning off](docs/preview-lights.png) | ![Light that did not respond](docs/preview-lights-failed.png) |
+
+Tap to switch, drag to dim, up to six lights plus scene buttons. A request
+looks pending ("Turning off…") until the light confirms it, and says **No
+response** after 5 seconds. Govee lights report their state over the LAN.
+Apple Home lights go through the Shortcuts app on a Mac, so Bureau can't read
+them back and marks them **Unverifiable**.
 
 ### Shopping list
 
 | On the board | On your phone |
 |---|---|
-| ![Shopping tab](docs/preview-shopping.png) | <img src="docs/preview-phone.png" alt="Phone page" width="240"> |
+| ![Shopping list](docs/preview-shopping.png) | <img src="docs/preview-phone.png" alt="Shopping list on a phone" width="240"> |
 
-Open `http://bureau.local` on a phone or computer on the same Wi-Fi to add
-items; they appear on the board straight away. Tap an item on either screen to
-tick it, and "Clear ticked" to remove what you've bought. The list is saved on
-the board, so it works with the PC off and survives a restart. It holds up to
-40 items. There is no password on the page: anyone on your Wi-Fi can edit the
-list.
+Open `http://bureau.local` on a phone on the same Wi-Fi to add items. Tap an
+item to put it in the basket, and **Clear basket** when you're done. The list
+(up to 40 items) is stored on the board, so it works with the computer off.
+Anyone on your Wi-Fi can edit it: there is no password.
 
 ### Transit (Montréal STM)
 
-![Transit tab](docs/transit.gif)
+![Transit page, animated](docs/transit.gif)
 
-The Transit tab shows whether each metro line is running normally, and the
-minutes until the next buses at stops you choose. The STM publishes live
-predictions for buses only; for the metro it publishes service status, not
-arrival times.
+Metro line status and the next buses at stops you choose. The STM publishes
+live predictions for buses only; for the metro it publishes service status.
+Tap a disrupted line for details. In Settings you can show metro, buses or
+both. Needs the computer on (the bus feed is too big for the board).
 
-A bus carrying the number of the next one due drives along the top of the tab
-and waits at the stop; a small train glides beside each metro line that is
-running normally, and a disrupted line's disc pulses. In Settings you can show
-the metro, the buses, or both.
+### Agenda
 
-1. Get a free API key from the [STM developer portal](https://portail.developpeurs.stm.info).
-2. `uv sync --extra transit` then `uv run bureau set-stm-key`.
-3. Add a `[transit]` section to `config.toml` (`bureau init` writes an example):
+![Agenda page](docs/preview-agenda.png)
+
+Days left until deadlines and events from calendar feeds (ICS) or your
+config, and up to six websites checked every minute. A site that answers with
+an error is **Down**; a check that couldn't run on the computer's side (DNS,
+timeout) says **Check failed**, so a flaky laptop connection isn't reported as
+an outage.
+
+### GitHub
+
+![GitHub page](docs/preview-github.png)
+
+Contribution chart for the last 20 weeks, the year's total and your streak;
+open pull requests, reviews waiting on you and assigned issues; and the latest
+CI run of up to four repositories. Refreshes every five minutes.
+
+### Settings
+
+| Sections | Computer |
+|---|---|
+| ![Settings, Appearance](docs/preview-settings.png) | ![Settings, Computer](docs/preview-settings-computer.png) |
+
+Appearance (theme, animations), Home (which tiles), Apps (which pages), Screen
+& clock (24-hour clock, °F, sleep with the computer, off at night, Standby),
+Wi-Fi, Computer (paired computers, pairing, connection) and About (firmware,
+IP address, update mode, the phone page address). Changes apply at once and
+are saved on the board. Language and shortcuts come from the companion's
+`config.toml`.
+
+### Wi-Fi and pairing, on the screen
+
+| Choose a network | Password |
+|---|---|
+| ![Wi-Fi set-up](docs/preview-wifi.png) | ![Wi-Fi password keyboard](docs/preview-wifi-password.png) |
+
+| Pair a computer | En français |
+|---|---|
+| ![Pairing code](docs/preview-pair.png) | ![Home in French, Frost theme](docs/preview-fr.png) |
+
+The board remembers up to five networks and joins whichever is in range. With
+no network it opens the set-up screen by itself. Pairing shows a 6-digit code;
+type it into `bureau pair` on the computer and the board hands it a fresh
+random token. Every screen exists in English and French.
+
+## Claude Code
+
+| On Home | Claude Code page |
+|---|---|
+| ![Approval toast and tile on Home](docs/preview-claude-home.png) | ![Claude Code page](docs/preview-claude.png) |
+
+The board shows your Claude Code plan usage (5-hour and weekly windows, with
+reset times) and up to four sessions: **Needs approval**, **Waiting for you**,
+**Working** or **Done**. A new permission request pops up once as a toast and
+puts a tile and a status line on Home, and a line on Standby. The board only
+shows state: it can't approve anything.
+
+```bash
+uv run bureau claude-setup            # shows what it would add to ~/.claude/settings.json
+uv run bureau claude-setup --write    # adds it (backs up settings.json first)
+```
+
+then in `config.toml`:
+
+```toml
+[claude]
+enabled = true
+```
+
+`claude-setup` adds a hook (`bureau claude-hook`) for a few session events and
+a status line (`bureau claude-statusline`). Your own hooks stay, and an
+existing status line keeps showing: it is wrapped with `--then`, and Bureau
+only reads the usage numbers on the way. `bureau claude-setup --remove --write`
+undoes it all; `bureau doctor` shows what is installed.
+
+Privacy: the hooks write small files into a private folder next to
+`config.toml`; nothing listens on the network. Only the event name, a short
+session id, the project folder's name, the tool name of a permission request
+and the usage numbers are kept. Prompts, commands, file contents and
+transcripts are never stored or sent. Plan usage only appears on Pro/Max
+plans, after a session's first reply; until then it shows "—".
+
+On Windows, Claude Code runs hooks with Git Bash, or PowerShell when Git Bash
+is missing. `claude-setup` writes a command both can run, and warns when your
+Python path forces Git Bash. If you run the companion with
+`BUREAU_CONFIG_DIR`, set it for Claude Code too.
+
+## Getting started
+
+### 1. Hardware
+
+A Waveshare ESP32-S3-Touch-LCD-4.3B (800×480 touch panel, 16 MB flash, 8 MB PSRAM) and a USB-C cable. No soldering.
+Other boards are compared in [docs/HARDWARE.md](docs/HARDWARE.md).
+
+### 2. Flash the firmware
+
+Needs [ESP-IDF 5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/get-started/).
+
+```bash
+cd firmware
+idf.py set-target esp32s3
+idf.py menuconfig        # optional: "Bureau" menu (hostname, time zone, weather location, night hours)
+idf.py build flash monitor
+```
+
+Wi-Fi and the token don't have to be set in menuconfig any more. A prebuilt
+`bureau.bin` is also in the `firmware` artifact of each CI run (the first
+flash must still go over USB).
+
+### 3. First boot: Wi-Fi on the screen
+
+With no known network, the board opens the Wi-Fi screen after 30 seconds (or
+now, from Settings > Wi-Fi). Pick a 2.4 GHz network and type the password.
+Weather, the clock and the shopping list work from here on, with no computer.
+
+### 4. Install the companion
+
+Needs [uv](https://docs.astral.sh/uv/).
+
+```bash
+cd companion
+uv sync --extra windows-media --extra nvidia --extra keys --extra art   # Windows
+uv sync --extra keys --extra art                                        # macOS
+uv run bureau init        # writes an example config.toml
+uv run bureau doctor      # shows what this machine supports
+```
+
+Extras: `windows-media` (now playing on Windows), `nvidia` (NVIDIA GPU stats),
+`keys` (key-combo shortcuts), `art` (album art), `transit` (STM bus times).
+
+### 5. Pair
+
+```bash
+uv run bureau pair        # finds the board over mDNS and asks for the code it shows
+```
+
+A board that nobody can sign in to shows the code by itself once Wi-Fi works;
+otherwise open Settings > Computer > Pair a computer. The token goes into the
+OS keychain. `bureau --host 192.168.1.50 pair` names the board if mDNS doesn't find
+it (global options go before the command); `--name`
+changes what the board calls this computer.
+
+### 6. Run it
+
+```bash
+uv run bureau                      # connect and stream (Ctrl+C to stop)
+uv run bureau autostart --enable   # or start it at every login (no admin)
+```
+
+`autostart` installs a LaunchAgent on macOS, a per-user Run entry on Windows
+and a systemd user unit on Linux. `--status` says whether it is on, `--disable`
+removes it.
+
+### Try it without hardware
+
+```bash
+cd companion
+uv run bureau-mock-board --token dev                        # terminal 1: a fake board
+BUREAU_TOKEN=dev uv run bureau --host localhost --port 8765 # terminal 2
+```
+
+(PowerShell: `$env:BUREAU_TOKEN="dev"; uv run bureau --host localhost --port 8765`.)
+The mock board prints every message. `--pair-code 123456` lets you try
+`bureau --host localhost --port 8765 pair`.
+
+## Configuration
+
+`bureau init` writes `config.toml` to the OS's app-config folder (`bureau
+doctor` prints the path) with commented examples. Every section is optional;
+pages without configuration stay hidden.
+
+```toml
+[board]
+host = "bureau.local"   # or the board's IP address
+port = 80
+
+[display]
+lang = "en"             # "en" or "fr"
+
+# Up to 16. kind: url | app | keys | command | lock
+[[shortcuts]]
+id = "vscode"
+label = "VS Code"
+kind = "app"
+target = "code"         # Mac: "Visual Studio Code"
+icon = "code"
+
+[[shortcuts]]
+id = "mute"
+label = "Mic mute"
+kind = "keys"
+target = "ctrl+shift+m" # needs --extra keys
+```
+
+The board picks each button's icon from words in its `id` (`github`, `code`,
+`terminal`, `lock`, `mic`, `web`, `claude`, `music`, `deploy`, ...). `command`
+shortcuts run the configured command line split into arguments, never through
+a shell.
+
+### Transit (STM)
+
+Get a free key at the [STM developer portal](https://portail.developpeurs.stm.info),
+then `uv sync --extra transit` and `uv run bureau set-stm-key`.
 
 ```toml
 [transit]
@@ -62,24 +345,22 @@ route = "24"              # leave out to list every bus at that stop
 label = "Sherbrooke O"
 ```
 
-`uv run bureau doctor` then prints what it fetched. The companion does the
-fetching (the bus feed covers the whole network and is too big for the board),
-so this tab needs the computer on. Buses refresh every minute and metro status
-every five.
+### GitHub
 
-### Lights (Govee and Apple Home)
+Create a read-only [personal access token](https://github.com/settings/tokens)
+(grant private repositories if you want their CI), then `uv run bureau set-github-token`.
 
-![Lights tab](docs/preview-lights.png)
-
-Tap a card to switch a light; drag the slider to dim it. Up to six lights.
-
-**Govee** lights are controlled directly over your Wi-Fi, with no account or
-key. In the Govee Home app, open the light's settings and turn on **LAN
-Control** (not every model has it), then:
-
-```bash
-uv run bureau govee-scan     # lists each light's address
+```toml
+[github]
+repos = ["you/project"]   # up to 4 repositories whose latest CI run is shown
 ```
+
+### Lights
+
+Govee: turn on **LAN Control** for the light in the Govee Home app, then
+`uv run bureau govee-scan` to find its address (give it a fixed address in your
+router). Apple Home (Mac only): make shortcuts in the Shortcuts app and name
+them. Two shortcuts make a switch; one makes a scene button.
 
 ```toml
 [[lights]]
@@ -87,17 +368,7 @@ id = "desk"
 name = "Desk lamp"
 kind = "govee"
 ip = "192.168.1.50"
-```
 
-The light reports its own state, so the card stays right when you use the
-Govee app too. Give the light a fixed address in your router, or the entry
-breaks when the address changes.
-
-**Apple Home** has no way in for outside programs, so Bureau goes through the
-Shortcuts app, and only on a Mac. Make shortcuts that control your lights, then
-name them. Two shortcuts make a switch; one makes a scene button:
-
-```toml
 [[lights]]
 id = "bedroom"
 name = "Bedroom"
@@ -112,304 +383,203 @@ kind = "apple"
 shortcut = "Movie time"
 ```
 
-Bureau can't ask Apple Home whether a light is on, so an Apple switch shows
-what Bureau last sent, not what the light is doing. Lights need the companion
-running.
-
-### GitHub
-
-![GitHub tab](docs/preview-github.png)
-
-Your contribution chart for the last 20 weeks, the year's total and your
-current streak; how many pull requests you have open, how many reviews are
-waiting on you and how many issues are assigned to you; and the latest CI run
-of up to four repositories.
-
-1. Create a [personal access token](https://github.com/settings/tokens). Read-only
-   access is enough; private repositories need it granted.
-2. `uv run bureau set-github-token`
-3. Add to `config.toml`:
-
-```toml
-[github]
-repos = ["you/project"]   # optional: repositories whose CI status is shown
-```
-
-It refreshes every five minutes.
-
-### Agenda: countdowns and site uptime
-
-![Agenda tab](docs/preview-agenda.png)
-
-**Countdowns** show the days left until deadlines and events, soonest first,
-with the number turning amber and then red as the date nears. Events come from
-calendar feeds (the "secret address in iCal format" of a Google calendar, an
-iCloud or Outlook ICS link), from dates in the config, or both:
+### Agenda: countdowns and site checks
 
 ```toml
 [countdowns]
-urls = ["https://calendar.google.com/calendar/ical/.../basic.ics"]
+urls = ["https://calendar.google.com/calendar/ical/.../basic.ics"]   # secret ICS addresses
 days = 90                 # how far ahead to look
 
 [[countdowns.events]]
 title = "Client launch"
 date = 2026-12-15
-```
 
-Yearly repeats such as birthdays roll forward to their next date; other
-repeating events (a weekly meeting) are counted once, from their first date. A
-calendar's secret address lets anyone who has it read the calendar, and it is
-stored in `config.toml` as plain text.
-
-**Site uptime** checks up to six websites every minute:
-
-```toml
-[[sites]]
+[[sites]]                 # up to 6, checked every minute
 name = "Client A"
 url = "https://example.com"
 ```
 
-A site counts as up when it answers with a normal page within 10 seconds; an
-error page counts as down. While any site is down, the Agenda tab's icon turns
-red on every tab.
+Yearly repeats (birthdays) roll forward; other repeating events count once. A
+calendar's secret address lets anyone read the calendar, so `config.toml` is
+created readable by you only, and the companion warns if that changes.
 
 ### Claude Code
 
-The board can show your Claude Code plan usage (5-hour and weekly limits) and
-which sessions need you: waiting for a permission, waiting for your next
-prompt, working, or just finished.
-
-```bash
-bureau claude-setup            # shows what it would add to ~/.claude/settings.json
-bureau claude-setup --write    # adds it (backs up settings.json first)
-```
-
-then in `config.toml`:
-
 ```toml
 [claude]
-enabled = true
+enabled = true            # after `bureau claude-setup --write`
 ```
 
-`claude-setup` adds a hook (`bureau claude-hook`) for a few session events and
-a status line (`bureau claude-statusline`). Your own hooks are kept, and an
-existing status line keeps showing: it is wrapped with `--then`, and Bureau only
-reads the usage numbers on the way. `bureau claude-setup --remove --write` undoes
-it all. Usage only appears on Pro/Max plans, after a session's first reply.
+### Secrets
 
-The hooks write tiny files into a private folder next to `config.toml`; nothing
-listens on the network. Only the event name, a short session id, the project
-folder's name, the tool name of a permission request and the usage numbers are
-kept. Prompts, commands, file contents and transcripts are never stored or sent.
-The board only shows state: it can't answer a permission prompt.
-
-On Windows, Claude Code needs Git Bash for the generated hook command (not yet
-tested there). If you run the companion with `BUREAU_CONFIG_DIR`, set it for
-Claude Code too.
-
-### Album art
-
-`uv sync --extra art` puts the current track's cover on the Music tab in place
-of the equaliser. On Windows it comes from the system media controls; on a Mac,
-from Spotify or Music.
-
-### Screen sleep and night mode
-
-Two switches in Settings, both off to begin with:
-
-- **Sleep with PC**: the screen turns off five minutes after the computer goes away.
-- **Off at night**: the screen is off from 23:00 to 07:00 (change the hours in
-  `idf.py menuconfig`).
-
-A touch wakes the screen for a minute, and that first touch doesn't press
-anything. This board's backlight can only be on or off, so there is no dimming.
-
-### Updating the firmware over Wi-Fi
-
-After the first flash over USB, new firmware can be sent over Wi-Fi:
-
-```bash
-uv run bureau update path/to/bureau.bin
-```
-
-`bureau.bin` is in `firmware/build/` after `idf.py build`, or in the `firmware`
-artifact of a CI run. The screen shows progress, then the board restarts. If
-the new firmware can't get back onto Wi-Fi, the board returns to the previous
-one at its next restart.
-
-### Make it yours
-
-![Settings](docs/preview-settings.png)
-
-The Settings tab has a switch for each part of the screen: the weather, PC load
-and now-playing strip on Home; metro and buses on Transit; each tab; screen
-sleep; and
-animations, 24-hour clock and Fahrenheit. Changes apply at once and are saved
-on the board, so they survive a restart. Language and shortcuts are still set
-in the companion's `config.toml`.
-
-<details><summary>En français</summary>
-
-![Écran d'accueil](docs/preview-fr.png)
-
-</details>
-
-<details><summary>First boot, before the companion connects</summary>
-
-![Setup hint](docs/preview-setup.png)
-
-</details>
-
-## How it works
-
-```
-┌──────────────┐   WebSocket (JSON)   ┌────────────────────┐
-│  Companion   │ ───────────────────▶ │  Board (ESP32-S3)  │
-│  Win / Mac   │ ◀─────────────────── │  LVGL touchscreen  │
-└──────────────┘   taps → actions     └────────────────────┘
-```
-
-- **`firmware/`**: C on ESP-IDF 5.5 + LVGL 9. Draws the UI and runs a WebSocket server.
-- **`companion/`**: Python. Reads PC stats and media, runs shortcuts, streams it all to the board.
-- **[`PROTOCOL.md`](PROTOCOL.md)**: the contract between them. The board never knows
-  what OS it's talking to; anything that speaks the protocol can drive it.
-
-### Cross-platform design
-
-All OS-specific code lives behind small interfaces in `companion/src/bureau/providers/`:
-
-```
-providers/
-  base.py      StatsProvider, MediaProvider, ShortcutRunner
-  common/      psutil stats, NVIDIA GPU, generic shortcuts (work everywhere)
-  windows/     media sessions API, LockWorkStation, os.startfile
-  macos/       AppleScript (Spotify / Music), open -a, pmset
-  linux/       basic support so CI and contributors can run it
-```
-
-`providers/__init__.py` is the only place that checks the OS. When a provider
-can't do something on a given machine, it leaves out that **capability**, and the
-board hides the matching widget, so a Mac with no GPU stats simply has no GPU tile.
-
-| Feature | Windows | macOS |
+| Secret | Stored in | Environment override |
 |---|---|---|
-| CPU / RAM / disk / network | ✅ | ✅ |
-| GPU | ✅ NVIDIA | ✅ Apple Silicon (load and memory in use) |
-| Now playing + controls | ✅ any app (system media API) | ✅ Spotify & Apple Music |
-| Shortcuts: URL / app / keys / command / lock | ✅ | ✅ |
-| Montréal transit (STM) | ✅ | ✅ |
-| Album art | ✅ | ✅ Spotify & Apple Music |
-| Countdowns, site uptime | ✅ | ✅ |
-| GitHub | ✅ | ✅ |
-| Govee lights | ✅ | ✅ |
-| Apple Home lights | — | ✅ via Shortcuts |
-| Token in OS keychain | ✅ Credential Manager | ✅ Keychain |
+| Board token | OS keychain (`bureau pair` or `bureau set-token`) | `BUREAU_TOKEN` |
+| STM key | OS keychain (`bureau set-stm-key`) | `BUREAU_STM_KEY` |
+| GitHub token | OS keychain (`bureau set-github-token`) | `BUREAU_GITHUB_TOKEN` |
+| Calendar feeds | `config.toml` (mode 600) | none |
 
-## Quick start
+### On the board
 
-### 1. Try the companion without hardware
+Hostname, time zone, weather location (default Montréal), night hours
+(default 23:00–07:00), default clock format and animations are set in
+`idf.py menuconfig` under "Bureau". The board fetches the weather itself from
+[Open-Meteo](https://open-meteo.com) every 15 minutes (no key; data CC BY 4.0).
+Everything else is in Settings on the screen.
 
-```bash
-cd companion
-uv sync
-uv run bureau-mock-board --token dev           # terminal 1: a fake board
-BUREAU_TOKEN=dev uv run bureau --host localhost --port 8765   # terminal 2
-```
+## Command reference
 
-(On Windows PowerShell: `$env:BUREAU_TOKEN="dev"; uv run bureau --host localhost --port 8765`)
+Run as `uv run bureau <command>` from `companion/` (or `bureau <command>` if
+installed). Global options: `--host`, `--port`, `-v`.
 
-The mock board prints every message it gets. `uv run bureau doctor` shows what
-your machine supports.
+| Command | What it does |
+|---|---|
+| `bureau` / `bureau run` | Connect to the board and stream stats, media and integrations |
+| `bureau init` | Create an example `config.toml` |
+| `bureau pair [--name NAME]` | Pair with the board using the code on its screen |
+| `bureau autostart [--enable \| --disable \| --status]` | Start at login (per user, no admin) |
+| `bureau doctor` | What this machine supports, sample payloads, Claude hooks, board health; never prints secrets |
+| `bureau board-info` | The board's firmware, uptime, reset reason, memory and Wi-Fi from its last report |
+| `bureau update FILE` | Send firmware to the board over Wi-Fi |
+| `bureau set-token` | Store a board token by hand (pairing is easier) |
+| `bureau set-stm-key` | Store the STM API key |
+| `bureau set-github-token` | Store a GitHub token |
+| `bureau govee-scan` | Find Govee lights with LAN Control on |
+| `bureau claude-setup [--write] [--remove] [--settings PATH]` | Add or remove Bureau's Claude Code hooks |
+| `bureau claude-hook`, `bureau claude-statusline [--then CMD]` | Run by Claude Code, not by you |
+| `bureau-mock-board [--token T] [--port P] [--pair-code CODE] [--diag]` | A fake board for testing |
 
-### 2. Flash the board
-
-Needs [ESP-IDF 5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/get-started/).
-
-```bash
-cd firmware
-idf.py set-target esp32s3
-idf.py menuconfig        # "Bureau" menu: hostname, time zone, weather location (Wi-Fi and token optional)
-idf.py build flash monitor
-```
-
-### 3. Connect for real
+### Firmware updates over Wi-Fi
 
 ```bash
-cd companion
-uv sync --extra windows-media --extra nvidia --extra keys   # Windows
-uv sync --extra keys                                        # macOS
-uv run bureau init        # creates config.toml with example shortcuts
-uv run bureau pair        # type the code the board shows (it picks Wi-Fi on screen first)
-uv run bureau             # or: uv run bureau autostart --enable
+uv run bureau update firmware/build/bureau.bin
 ```
 
-### Preview the UI without the board
+The screen shows progress and the board restarts. The new image is only
+confirmed after it gets back on Wi-Fi and runs for 30 seconds; otherwise the
+board returns to the previous one at its next restart. Updates need a paired
+computer or a menuconfig token.
+
+## Security
+
+Bureau is built for a home or office LAN you trust. In short (details and the
+threat model in [docs/SECURITY.md](docs/SECURITY.md)):
+
+- **Plain `ws://` and HTTP on the LAN.** Anyone who can sniff your network can
+  read the data and the token. TLS is future work.
+- **Pairing** replaces typed tokens: a 6-digit code shown on the board (2
+  minutes, single use, locks after 5 wrong tries) gets a 32-byte random token
+  from the board's hardware RNG, stored in the OS keychain. A default or empty
+  menuconfig token disables sign-in and OTA.
+- **Browser attacks** (cross-site requests, DNS rebinding) are blocked by
+  Origin and Host checks on the WebSocket, the shopping API and `/update`.
+- **Signed firmware updates (opt-in).** The `sdkconfig.signed` profile makes
+  the board accept Wi-Fi updates only when signed with your key (no Secure
+  Boot, no eFuses, USB flashing always works). Off by default and not yet
+  tested on a board.
+- The board can only *name* things in your config; nothing it sends is
+  executed. Secrets never appear in logs or `bureau doctor`.
+- Not protected: physical access (NVS is not encrypted), sniffing, and the
+  unpassworded shopping list.
+
+## Development
+
+```
+PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 5.5, LVGL 9.2)
+```
+
+- **[`firmware/`](firmware)**: C on ESP-IDF 5.5 and LVGL 9. UI (`ui*.c`,
+  design system in `ui_theme.*` / `ui_comp.*`), WebSocket server and parsers
+  (`hub_server.c`), Wi-Fi and mDNS, OTA, shopping list, weather, pairing.
+- **[`companion/`](companion)**: Python. OS-specific stats and media live
+  behind small interfaces in `providers/` (`windows/`, `macos/`, `linux/`,
+  `common/` for integrations); a missing capability hides the widget.
+- **[`PROTOCOL.md`](PROTOCOL.md)**: the contract between them. Anything that
+  speaks it can drive the board.
+- **[`AGENTS.md`](AGENTS.md)**: rules for changing the repository (design
+  system, protocol, security, hardware budgets).
 
 ```bash
-firmware/sim/build.sh               # Linux / WSL; compiles LVGL once
-firmware/sim/build/sim preview.ppm fr                 # en or fr
-firmware/sim/build/sim preview.ppm en all system      # a state, then a tab
-firmware/sim/build/sim tour.ppm en tour               # animation frames: tour-000.ppm, ...
+# Companion tests
+cd companion && uv sync && uv run pytest -q
+
+# Firmware host tests: parsers, pairing, layout, fuzzing under ASan/UBSan
+firmware/tests/build.sh
+
+# UI simulator: the same ui*.c with real LVGL, written to a PPM image
+firmware/sim/build.sh
+firmware/sim/build/sim out.ppm en all home                       # language, state, page
+BUREAU_THEME=frost firmware/sim/build/sim out.ppm fr all music
+BUREAU_CLAUDE=mixed firmware/sim/build/sim out.ppm en all claude
+firmware/sim/build/sim tour.ppm en tour                          # frames of every page
+
+# Firmware
+cd firmware && idf.py set-target esp32s3 && idf.py build && idf.py size
 ```
 
-This renders `firmware/main/ui.c` with real LVGL on your PC, so you can check
-layouts before flashing.
+Simulator states: `all`, `mac`, `idle`, `busy`, `bare`, `offline`, `stale`,
+`extreme`, `notemp`, `paused`, `tour`, `watch`. Pages: `home`, `system`,
+`music`, `shortcuts`, `lights`, `shopping`, `transit`, `agenda`, `github`,
+`claude`, `settings`, plus `apps`, `ambient` (Standby), `perf` and the set-up
+screens (`wifi`, `wifi-pass`, `pair`, `settings-wifi`, `settings-pc`, ...).
+The header of [`firmware/sim/sim.c`](firmware/sim/sim.c) lists every option
+(`BUREAU_CLOCK`, `BUREAU_TAP`, `BUREAU_FACE`, ...). Reference renders are in
+`firmware/sim/shots/`.
 
-- States: `all` (default), `mac` (no GPU), `idle` (nothing playing), `busy`
-  (high load), `bare` (stats only), `offline` (first boot, no PC yet), `tour`,
-  `watch` (8 seconds of frames on one tab).
-- Tabs: `home` (default), `system`, `music`, `shortcuts`, `lights`, `shopping`, `transit`, `agenda`, `github`, `settings`.
-- `BUREAU_TAP="x,y"` taps a point before the image is written, to test touch
-  handling; `BUREAU_OFF="0,3"` starts with those settings flipped.
-
-### Weather
-
-The board fetches the weather itself every 15 minutes from
-[Open-Meteo](https://open-meteo.com) (free, no account or key), so it shows even
-when no computer is connected. Set your latitude and longitude in
-`idf.py menuconfig` under "Bureau"; the default is Montréal. Temperatures are in
-°C. Weather data by Open-Meteo.com, licensed CC BY 4.0.
-
-### Animations
-
-Tabs slide in, numbers count up, the music equaliser bounces and long song
-titles scroll. They are drawn to stay light on the ESP32-S3, but if they look
-choppy on your board, turn them off on the Settings tab.
+**CI** (`.github/workflows/ci.yml`) runs the companion tests and smoke tests on
+Windows and Linux (macOS on `main`), builds the firmware, runs the firmware host
+tests, renders UI previews, sweeps the simulator under ASan/UBSan, and builds
+the signed-update profile (signing only when a `BUREAU_SIGNING_KEY` secret
+exists).
 
 ## Roadmap
 
-- [x] Protocol v1, capability-based widgets
-- [x] Cross-platform companion (Windows + macOS), mock board, tests on all 3 OSes in CI
-- [x] Home screen: clock, CPU / RAM / GPU, now playing, shortcuts, EN/FR
-- [x] Tabs (Home, System, Music, Shortcuts) with animations
-- [x] Settings tab: choose what is shown, saved on the board
-- [x] Shopping list: tick off on the board, add items from a phone
-- [ ] **Claude Code**: usage limits + "needs your input" alert (via Claude Code hooks)
-- [x] **GitHub**: contribution chart, open pull requests and issues, CI status
-- [x] **Lights**: Govee (local network) and Apple Home (through Shortcuts, Mac only)
-- [x] **STM**: metro line status and next bus departures (GTFS-realtime)
-- [x] Weather from Open-Meteo, fetched by the board so it works with the PC off
-- [x] Countdowns (deadlines, events) from an ICS calendar feed
-- [x] Site uptime checks for client projects
-- [x] Album art (binary frames)
-- [x] Screen sleep / night mode, Wi-Fi firmware updates
-- [ ] Packaged installers (PyInstaller) for Windows and macOS on each release
-- [x] Apple Silicon GPU stats
+- [x] Protocol v1 with capability-based widgets
+- [x] Cross-platform companion (Windows, macOS), mock board, CI on all three OSes
+- [x] Redesigned UI: design system, bento Home, dock and All apps, three themes, EN/FR
+- [x] Standby clock (digital, analog, night) and System Performance mode
+- [x] Music with artwork colour, seek and volume; action results for shortcuts and media
+- [x] Lights (Govee, Apple Home) with honest pending / failed / unverifiable states
+- [x] Shopping list edited from a phone, stored on the board
+- [x] STM transit, GitHub, countdowns, site checks (down vs check failed)
+- [x] Claude Code: plan usage, session states, approval alerts
+- [x] Weather fetched by the board; screen sleep and night mode; OTA with rollback
+- [x] Pairing, on-screen Wi-Fi, `bureau autostart`, `bureau board-info`
+- [x] Signed OTA updates as an opt-in profile
+- [ ] Validation on real hardware (performance, touch, OTA rollback, long runs)
+- [ ] Encrypted transport (TLS)
+- [ ] Packaged installers and a tray icon for Windows and macOS
 
 ### Portable mode
 
-Run the board on a battery, away from the desk and the PC. Board choices are
-compared in [docs/HARDWARE.md](docs/HARDWARE.md).
+Run the board on a battery, away from the desk. Options are compared in
+[docs/HARDWARE.md](docs/HARDWARE.md).
 
-- [ ] Try it first: current 4.3B on a USB power bank (no code changes)
-- [ ] Pick the hardware: an 800×480 ESP32-S3 board with a LiPo connector (cheap,
-      UI unchanged) or an ESP32-P4 tablet such as the M5Stack Tab5 (faster and
-      sharper, but needs a driver port and a new layout)
-- [ ] On-screen Wi-Fi setup with several saved networks (today the network is set at build time)
-- [ ] Power management: dim and sleep when idle, wake on touch
-- [ ] Battery level indicator
-- [ ] Useful with the PC out of reach: board-fetched screens (weather, STM, GitHub,
-      countdowns) take over when no companion is connected
+- [x] On-screen Wi-Fi setup with several saved networks
+- [ ] Power management: partly done (screen off with the PC away or at night,
+      wake on touch, Standby); no dimming, as the 4.3B backlight is on/off only
+- [ ] Battery level: groundwork only (Home shows it when a board reports one;
+      the 4.3B has no battery)
+- [ ] Try it on a USB power bank
+- [ ] Pick the hardware: an 800×480 ESP32-S3 board with a LiPo connector, or an
+      ESP32-P4 tablet such as the M5Stack Tab5
+- [ ] More board-fetched screens for when no computer is around (today: clock,
+      weather, shopping list, settings)
+
+## Limitations
+
+- **Not yet validated on the physical board.** Rendering, touch handling, Wi-Fi
+  set-up, pairing and OTA are verified in host tests, the simulator and ESP-IDF
+  builds only. Frame rate, touch accuracy, heap behaviour over days and OTA
+  rollback need a bench test.
+- **Windows:** no volume control (the companion would need the Core Audio COM
+  interfaces). Claude Code hooks are covered by CI smoke tests, not by daily use.
+- **Linux:** a development target. Stats and shortcuts work; there is no now
+  playing or media control.
+- **Backlight is on/off only** on the 4.3B, so there is no dimming.
+- Hidden Wi-Fi networks can't be added on screen, and the keyboard is QWERTY.
+- Album art, transit, GitHub, lights, Agenda and Claude Code need the computer
+  on and the companion running.
 
 ## Credits
 

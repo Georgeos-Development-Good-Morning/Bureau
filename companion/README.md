@@ -1,6 +1,21 @@
 # Bureau companion
 
-See the repo README.
+The Python app that feeds the Bureau board: PC stats, now playing, shortcuts
+and the integrations (STM, GitHub, lights, calendars, site checks, Claude Code).
+Setup, configuration and screenshots are in the [repo README](../README.md).
+
+```bash
+uv sync --extra keys --extra art     # add windows-media / nvidia on Windows, transit for STM buses
+uv run bureau init                   # example config.toml
+uv run bureau pair                   # type the code the board shows
+uv run bureau                        # or: uv run bureau autostart --enable
+uv run bureau doctor                 # what this machine supports (never prints secrets)
+uv run bureau board-info             # the board's memory, uptime and Wi-Fi from its last report
+uv run pytest -q                     # tests
+```
+
+Every command: `uv run bureau --help`. A fake board for testing without
+hardware: `uv run bureau-mock-board --help`.
 
 ## Secrets: where they live, and the trade-offs
 
@@ -41,6 +56,8 @@ What the companion does to keep them out of sight:
 
 Only what your config lists. Incoming `action` messages carry an id that is
 looked up in the local config (shortcuts, lights) or must be `play_pause`,
-`next` or `prev`; nothing from the board is executed or passed to a shell.
+`next`, `prev`, or `seek:<seconds>` / `volume:<0-100>` (digits only, and only
+when the player reported it can seek or set the volume); nothing from the board
+is executed or passed to a shell.
 `command` shortcuts run the configured command line split into arguments, with
 no shell.
