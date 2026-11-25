@@ -132,12 +132,47 @@ older firmware ignores fields it doesn't know.
 
 ### `claude`
 
+Claude Code activity on the computer: plan usage and what each running session
+is doing. Sent when anything changes and at least every 60 s while the
+capability is on. Every field is optional; a missing field means "unknown".
+
 ```json
 {
   "v": 1, "type": "claude",
-  "data": { "session_pct": 42, "weekly_pct": 18, "resets_at": "2026-11-23T05:00:00Z" }
+  "data": {
+    "usage": {
+      "five_hour": { "pct": 42, "resets_in_s": 7200 },
+      "seven_day": { "pct": 18, "resets_in_s": 401000 },
+      "age_s": 35
+    },
+    "sessions": [
+      { "id": "3f2a91c0", "project": "bureau", "state": "permission", "detail": "Bash", "age_s": 4 },
+      { "id": "77b0e1d2", "project": "website", "state": "working", "age_s": 81 }
+    ]
+  }
 }
 ```
+
+- `usage` comes only from Claude Code's status line `rate_limits`, which Claude Code
+  provides for Pro/Max subscriptions after a session's first reply. It is omitted
+  (or `null`) when unknown; each window may be missing on its own. `pct` is 0–100,
+  `resets_in_s` is seconds until that window resets, `age_s` is how old the
+  reading is. The board never shows a missing window as 0 %.
+- `sessions`: up to 4, most urgent first (`permission`, `input`, `working`, `done`).
+  - `id`: first 8 hex characters of Claude Code's session id (opaque, for tracking only).
+  - `project`: last path component of the session's working directory, ≤ 31 bytes.
+  - `state`: `working` (a prompt is being handled), `permission` (Claude is waiting
+    for a permission decision), `input` (Claude finished and is waiting for the user),
+    `done` (finished recently). Unknown states are ignored by the board.
+  - `detail`: optional. For `permission`, the tool name only (e.g. `Bash`); tool
+    arguments and prompt text are never sent.
+  - `age_s`: seconds since the session entered this state.
+- An empty `sessions` array means no active session. Sessions are dropped after
+  they end or after 30 minutes without any event.
+- The board cannot answer a permission prompt or focus a terminal; it only shows state.
+
+(Earlier drafts of this section had `session_pct`, `weekly_pct` and `resets_at`;
+no released firmware or companion implemented them.)
 
 ### `transit`
 
