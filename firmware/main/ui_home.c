@@ -18,6 +18,7 @@
 #include "hub_server.h"
 #include "shopping.h"
 #include "ui_internal.h"
+#include "ui_layout.h"
 
 enum { T_CLOCK, T_WEATHER, T_MUSIC, T_CONNECT, T_SYSTEM, T_CLAUDE, T_AGENDA, T_TRANSIT, T_LIGHTS, T_SHOPPING, T_COUNT };
 
@@ -37,7 +38,7 @@ static const int TILE_TAB[T_COUNT] = {-1,
 static const int TILE_WEIGHT[T_COUNT] = {300, 176, 268, 380, 176, 168, 168, 152, 236, 220};
 // Row 2's tiles are narrower: a little less padding gives their content the room.
 #define PAD_ROW2 14
-// Row 2 holds at most four tiles; when more want in, the last of these stay out.
+// Row 2 holds at most four tiles; when more want in, the last of these stay out (ui_layout.c).
 static const int ROW2_PRIORITY[] = {T_CONNECT, T_CLAUDE, T_SYSTEM, T_LIGHTS, T_TRANSIT, T_AGENDA, T_SHOPPING};
 
 static struct {
@@ -76,6 +77,8 @@ static lv_obj_t *s_li_caption, *s_li_chip[HOME_LIGHTS], *s_li_name[HOME_LIGHTS];
 static lv_obj_t *s_sh_caption, *s_sh_row[HOME_SHOP], *s_sh_more, *s_sh_empty;
 // status, under the board
 static lv_obj_t *s_status, *s_status_dot, *s_status_text;
+// battery, right of the dock (boards with one only)
+static lv_obj_t *s_batt, *s_batt_icon, *s_batt_text;
 
 static bool s_shown;
 
@@ -923,26 +926,47 @@ static void status_refresh(void)
     }
 }
 
+// ---- battery, right of the dock ------------------------------------------------------------
+// Only on boards that have one (g_ui.power.present); the 4.3B has none, so it is never built.
+static lv_obj_t *s_page;
+
+static void battery_build(void)
+{
+    s_batt = ui_hbox(s_page, UI_SP_XS);
+    lv_obj_set_height(s_batt, UI_TAP);
+    s_batt_icon = ui_label(s_batt, FT.icon, TK.text2, LV_SYMBOL_BATTERY_FULL);
+    s_batt_text = ui_label(s_batt, FT.label, TK.text2, "");
+}
+
+static void battery_refresh(void)
+{
+    if (!g_ui.power.present) {
+        if (s_batt) ui_show(s_batt, false);
+        return;
+    }
+    if (!s_batt) battery_build();
+    ui_show(s_batt, true);
+    int p = g_ui.power.pct;
+    const char *sym = g_ui.power.charging ? LV_SYMBOL_CHARGE
+                      : p >= 88           ? LV_SYMBOL_BATTERY_FULL
+                      : p >= 63           ? LV_SYMBOL_BATTERY_3
+                      : p >= 38           ? LV_SYMBOL_BATTERY_2
+                      : p >= 13           ? LV_SYMBOL_BATTERY_1
+                                          : LV_SYMBOL_BATTERY_EMPTY;
+    uint32_t c = g_ui.power.charging ? TK.ok : p < 13 ? TK.hot : p < 25 ? TK.warn : TK.text2;
+    set_text(s_batt_icon, sym);
+    ui_text_color(s_batt_icon, c);
+    char buf[16];
+    snprintf(buf, sizeof(buf), "%d %%", p);
+    set_text(s_batt_text, buf);
+    ui_text_color(s_batt_text, p < 25 && !g_ui.power.charging ? c : TK.text2);
+    lv_obj_align(s_batt, LV_ALIGN_TOP_RIGHT, -UI_MARGIN, UI_HOME_DOCK_Y + UI_HOME_DOCK_H / 2 - UI_TAP / 2);
+}
+
 // ---- layout ---------------------------------------------------------------------------------
 static bool transit_has(void)
 {
     return ui_tab_available(UI_TAB_TRANSIT) && transit_next() != NULL;
-}
-
-static void place_row(const int *tiles, int n, int y, int h)
-{
-    int total = 0, gaps = (n - 1) * UI_GAP, x = UI_MARGIN;
-    for (int i = 0; i < n; i++) total += TILE_WEIGHT[tiles[i]];
-    int room = UI_SCREEN_W - 2 * UI_MARGIN - gaps;
-    for (int i = 0; i < n; i++) {
-        int t = tiles[i];
-        int w = i == n - 1 ? UI_SCREEN_W - UI_MARGIN - x : room * TILE_WEIGHT[t] / total;
-        s_tile[t].w = w;
-        s_tile[t].h = h;
-        lv_obj_set_pos(s_tile[t].obj, x, y);
-        lv_obj_set_size(s_tile[t].obj, w, h);
-        x += w + UI_GAP;
-    }
 }
 
 static void layout(void)
@@ -961,29 +985,25 @@ static void layout(void)
     want[T_LIGHTS] = ui_tab_available(UI_TAB_LIGHTS) && g_ui.n_lights > 0;
     want[T_SHOPPING] = ui_tab_available(UI_TAB_SHOPPING);
 
-    // Row 2: up to four, by priority, then shown in a fixed order so tiles don't jump around.
-    bool in2[T_COUNT] = {0};
-    int count = 0;
-    for (size_t i = 0; i < sizeof(ROW2_PRIORITY) / sizeof(ROW2_PRIORITY[0]); i++) {
-        int t = ROW2_PRIORITY[i];
-        if (want[t] && count < 4) {
-            in2[t] = true;
-            count++;
-        }
-    }
-    int row1[3], n1 = 0, row2[4], n2 = 0;
-    for (int t = T_CLOCK; t <= T_MUSIC; t++) {
-        if (want[t]) row1[n1++] = t;
-    }
-    for (int t = T_CONNECT; t < T_COUNT; t++) {
-        if (in2[t]) row2[n2++] = t;
-    }
-    int h1 = n2 ? UI_HOME_ROW1_H : UI_HOME_DOCK_Y - UI_HOME_ROW1_Y - UI_GAP;
-    place_row(row1, n1, UI_HOME_ROW1_Y, h1);
-    if (n2) place_row(row2, n2, UI_HOME_ROW2_Y, UI_HOME_ROW2_H);
+    // Which tiles make it and where: ui_layout.c (pure, host-tested).
+    static const ui_home_spec_t SPEC = {
+        .n = T_COUNT, .row1_count = T_CONNECT, .weight = TILE_WEIGHT,
+        .row2_priority = ROW2_PRIORITY, .n_priority = sizeof(ROW2_PRIORITY) / sizeof(ROW2_PRIORITY[0]),
+        .row2_max = 4, .screen_w = UI_SCREEN_W, .margin = UI_MARGIN, .gap = UI_GAP,
+        .row1_y = UI_HOME_ROW1_Y, .row1_h = UI_HOME_ROW1_H,
+        .row1_h_alone = UI_HOME_DOCK_Y - UI_HOME_ROW1_Y - UI_GAP,
+        .row2_y = UI_HOME_ROW2_Y, .row2_h = UI_HOME_ROW2_H,
+    };
+    ui_home_tile_t at[T_COUNT];
+    ui_home_layout(&SPEC, want, at);
     for (int t = 0; t < T_COUNT; t++) {
-        s_tile[t].on = t <= T_MUSIC ? want[t] : in2[t];
-        ui_show(s_tile[t].obj, s_tile[t].on);
+        s_tile[t].on = at[t].on;
+        ui_show(s_tile[t].obj, at[t].on);
+        if (!at[t].on) continue;  // a hidden tile keeps its last size (its parts stay placed for it)
+        s_tile[t].w = at[t].at.w;
+        s_tile[t].h = at[t].at.h;
+        lv_obj_set_pos(s_tile[t].obj, at[t].at.x, at[t].at.y);
+        lv_obj_set_size(s_tile[t].obj, at[t].at.w, at[t].at.h);
     }
     weather_place();
     music_place();
@@ -1010,6 +1030,7 @@ static void refresh_all(void)
     lights_refresh();
     shopping_refresh();
     status_refresh();
+    battery_refresh();
 }
 
 // ---- page -----------------------------------------------------------------------------------
@@ -1030,6 +1051,8 @@ static void home_build(lv_obj_t *page)
         build[t](s_tile[t].obj, s_tile[t].pal);
     }
     status_build(page);
+    s_page = page;
+    s_batt = NULL;
     refresh_all();
 }
 
@@ -1067,7 +1090,11 @@ static void home_event(int ev)
         shopping_refresh();
         break;
     case UI_EV_GITHUB: status_refresh(); break;
-    case UI_EV_DESTROY: s_shown = false; break;
+    case UI_EV_POWER: battery_refresh(); break;
+    case UI_EV_DESTROY:
+        s_shown = false;
+        s_batt = NULL;
+        break;
     case UI_EV_AGENDA:
         refresh_all();
         break;

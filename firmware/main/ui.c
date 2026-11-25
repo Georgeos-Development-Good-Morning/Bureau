@@ -15,6 +15,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "board_power.h"
 #include "hub_server.h"
 #include "shopping.h"
 #include "ui_internal.h"
@@ -286,7 +287,8 @@ static void accent_step(void *var, int32_t v)
 {
     (void)var;
     s_accent_mix = v;
-    s_accent_now = ui_mix(s_accent_to, s_accent_from, v * 100 / 256);
+    // Around the colour wheel, not straight through RGB: opposite hues would meet in grey.
+    s_accent_now = ui_mix_hue(s_accent_from, s_accent_to, v);
     ui_nav_broadcast(UI_EV_ACCENT);
 }
 
@@ -356,6 +358,22 @@ static void sleep_cb(lv_timer_t *t)
     }
 }
 
+// ---- battery --------------------------------------------------------------------------------
+// Boards without one (the 4.3B) never report anything, and nothing is shown.
+static void power_poll(void)
+{
+    int pct = 0;
+    bool charging = false;
+    bool present = board_power_get(&pct, &charging);
+    if (!present) pct = 0, charging = false;
+    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    if (present == g_ui.power.present && pct == g_ui.power.pct && charging == g_ui.power.charging) return;
+    g_ui.power.present = present;
+    g_ui.power.pct = pct;
+    g_ui.power.charging = charging;
+    ui_nav_broadcast(UI_EV_POWER);
+}
+
 // ---- clock tick -----------------------------------------------------------------------------
 static void forget_pc_data(void)
 {
@@ -418,6 +436,7 @@ static void tick_cb(lv_timer_t *t)
         reverted = true;
     }
     if (reverted) ui_nav_broadcast(UI_EV_MEDIA);
+    power_poll();
     ui_nav_broadcast(UI_EV_TICK);
 }
 
@@ -633,6 +652,12 @@ static int count_objs(lv_obj_t *o)
 }
 
 int ui_obj_count(void) { return count_objs(lv_screen_active()) + count_objs(lv_layer_top()); }
+
+int ui_page_obj_count(int tab)
+{
+    lv_obj_t *root = ui_nav_root(tab);
+    return root ? count_objs(root) : -1;
+}
 
 void ui_set_shortcuts(const ui_shortcut_t *items, int n)
 {

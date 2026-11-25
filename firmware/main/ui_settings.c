@@ -570,18 +570,10 @@ static void build(lv_obj_t *body)
     }
 
     // The pane scrolls when a section is taller than the screen; the bar says so.
-    s_pane = ui_box(body);
+    s_pane = ui_scroller(body);
     lv_obj_set_pos(s_pane, PANE_X, 0);
     lv_obj_set_size(s_pane, PANE_W, UI_BODY_H);
-    lv_obj_add_flag(s_pane, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_scroll_dir(s_pane, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(s_pane, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(s_pane, 4, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(s_pane, 2, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(s_pane, LV_OPA_COVER, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(s_pane, UI_HEX(TK.text3), LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_right(s_pane, 10, 0);
-    lv_obj_remove_flag(s_pane, LV_OBJ_FLAG_GESTURE_BUBBLE);
     select_section(s_sec);
 }
 

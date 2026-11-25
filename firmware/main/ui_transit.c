@@ -33,12 +33,12 @@ typedef struct {
     lv_obj_t *row, *badge, *route, *label, *next, *later;
 } dep_row_t;
 
-static lv_obj_t *s_metro, *s_buses, *s_waiting, *s_offline, *s_nodata, *s_road, *s_bus, *s_fresh, *s_fresh_dot,
-    *s_fresh_text;
+static lv_obj_t *s_metro, *s_buses, *s_waiting, *s_offline, *s_nodata, *s_road, *s_bus;
+static ui_chip_t s_fresh;  // "Live" / "4 min old"
 static line_row_t s_line[UI_TRANSIT_LINES];
 static dep_row_t s_dep[UI_TRANSIT_DEPS];
 static bool s_bus_driving, s_shown, s_stale;
-static uint32_t s_rx_at;  // when the last transit message came (0: none since this page was built)
+static uint32_t s_rx_at;  // when the last transit message came (0: none since going offline / boot)
 
 static void bus_arrive(lv_anim_t *done);
 static void opa_cb(void *obj, int32_t v) { lv_obj_set_style_opa(obj, (lv_opa_t)v, 0); }
@@ -189,16 +189,10 @@ static void fresh_refresh(void)
 {
     uint32_t age = s_rx_at ? lv_tick_elaps(s_rx_at) : 0;
     bool stale = s_rx_at && age >= STALE_MS;
-    if (stale) {
-        char buf[48];
-        int min = (int)(age / 60000);
-        snprintf(buf, sizeof(buf), TR("%d min old", "il y a %d min"), min);
-        lv_label_set_text(s_fresh_text, buf);
-    } else {
-        lv_label_set_text(s_fresh_text, TR("Live", "En direct"));
-    }
-    ui_bg(s_fresh_dot, stale ? TK.warn : TK.ok);
-    ui_text_color(s_fresh_text, stale ? TK.warn : TK.text2);
+    char buf[48];
+    if (stale) snprintf(buf, sizeof(buf), TR("%d min old", "il y a %d min"), (int)(age / 60000));
+    else snprintf(buf, sizeof(buf), "%s", TR("Live", "En direct"));
+    ui_chip_set(&s_fresh, stale ? TK.warn : TK.ok, buf, stale ? TK.warn : TK.text2);
     if (stale != s_stale) {
         s_stale = stale;
         // Out-of-date times are greyed out (the rows repaint below).
@@ -357,10 +351,8 @@ static void build(lv_obj_t *body)
     lv_obj_set_height(s_buses, LV_PCT(100));
     lv_obj_set_flex_grow(s_buses, 5);
     ui_section(s_buses, TR("NEXT BUSES", "PROCHAINS BUS"), TK.text2);
-    s_fresh = ui_hbox(s_buses, 6);
-    lv_obj_align(s_fresh, LV_ALIGN_TOP_RIGHT, 0, 0);
-    s_fresh_dot = ui_dot(s_fresh, 8, TK.ok);
-    s_fresh_text = ui_label(s_fresh, FT.caption, TK.text2, "");
+    ui_chip_make(&s_fresh, s_buses, -1);
+    lv_obj_align(s_fresh.obj, LV_ALIGN_TOP_RIGHT, 0, 0);
     uint32_t ident = TK.id[UI_ID_TRANSIT];
     for (int i = 0; i < UI_TRANSIT_DEPS; i++) {
         dep_row_t *r = &s_dep[i];
@@ -382,18 +374,22 @@ static void build(lv_obj_t *body)
     refresh();
 }
 
+// When the data came, kept whether or not the page is built (and across rebuilds).
+static void model(int ev)
+{
+    if (ev == UI_EV_TRANSIT) s_rx_at = lv_tick_get() | 1;  // 0 means "nothing yet"
+    // What comes after reconnecting is "waiting", not "unavailable".
+    if (ev == UI_EV_ONLINE && !g_ui.online) s_rx_at = 0;
+}
+
 static void event(int ev)
 {
     switch (ev) {
     case UI_EV_TRANSIT:
-        s_rx_at = lv_tick_get() | 1;  // 0 means "nothing yet"
         s_stale = false;
         refresh();
         break;
-    case UI_EV_ONLINE:
-        if (!g_ui.online) s_rx_at = 0;  // what comes after reconnecting is "waiting", not "unavailable"
-        refresh();
-        break;
+    case UI_EV_ONLINE: refresh(); break;
     case UI_EV_LAYOUT: refresh(); break;
     case UI_EV_TICK:
         if (g_ui.transit.n_deps) fresh_refresh();
@@ -415,5 +411,5 @@ static bool available(void)
 
 const ui_page_t ui_page_transit = {
     .name_en = "Transit", .name_fr = "Transport", .glyph = UI_GLYPH_BUS, .identity = UI_ID_TRANSIT,
-    .build = build, .event = event, .available = available,
+    .build = build, .event = event, .model = model, .available = available,
 };

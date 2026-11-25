@@ -4,7 +4,7 @@
 // (or the power button) asks for a toggle, the brightness bar asks for a level;
 // neither changes the model. The request is "pending" (the bulb breathes and the
 // card says "Turning on…") until a `lights` message shows the light in the asked
-// state. No confirmation within PENDING_MS: the card says "No response" and keeps
+// state. No confirmation within 5 s: the card says "No response" and keeps
 // showing what the companion last said. A light that can't report its state
 // (on == -1, e.g. Apple Home through Shortcuts) is labelled "Unverifiable" and a
 // request to it only ever reads "Sent", never "On".
@@ -23,25 +23,26 @@
 #define CTRL_H     56   // brightness bar / power button
 #define CARD_PAD   18
 #define TALL_H     220  // cards at least this tall get the big bulb
-#define PENDING_MS 5000 // no confirmation by then: "No response"
-#define FAILED_MS  6000 // how long "No response" stays
-#define SENT_MS    2500 // how long "Sent" stays
-
-enum { RQ_NONE, RQ_PENDING, RQ_FAILED, RQ_SENT };
+// A request's life (ui_req_t): pending until confirmed, "No response" after 5 s (shown for
+// 6 s), "Sent" for 2.5 s when nothing can confirm it.
+static const ui_req_rule_t RULES[UI_REQ_STATES] = {
+    [UI_REQ_PENDING] = {5000, UI_REQ_FAILED},
+    [UI_REQ_FAILED] = {6000, UI_REQ_NONE},
+    [UI_REQ_SENT] = {2500, UI_REQ_NONE},
+};
 enum { V_TOGGLE, V_BRI, V_RUN };
 
 typedef struct {
     char id[24];
-    int state;   // RQ_*
+    ui_req_t rq;
     int verb;    // V_*
     int on;      // asked-for state: 0 / 1, or -1 when it can't be told (any answer will do)
     int bri;     // asked-for brightness (V_BRI)
-    uint32_t at; // when `state` began
 } req_t;
 
 typedef struct {
     lv_obj_t *card, *halo2, *halo, *disc, *icon, *name, *sub;
-    lv_obj_t *slider, *slider_text, *power, *power_text;
+    lv_obj_t *slider, *power, *power_text;
     int light;  // index in g_ui.lights
     int icon_size, cw;  // cw: content width
     bool tall;
@@ -76,7 +77,7 @@ static uint8_t pending_mask(void)
 {
     uint8_t m = 0;
     for (int i = 0; i < UI_MAX_LIGHTS; i++) {
-        if (s_req[i].state == RQ_PENDING) m |= 1u << i;
+        if (s_req[i].rq.state == UI_REQ_PENDING) m |= 1u << i;
     }
     return m;
 }
@@ -92,11 +93,17 @@ static void publish_pending(void)
     s_quiet = false;
 }
 
+static void timer_cb(lv_timer_t *t);
+
+// Requests are timed whether or not the page is built (a Home tile can start one), so the
+// timer belongs to the model: made on first need, paused while idle, never deleted.
 static void timer_wake(void)
 {
-    if (s_timer) lv_timer_resume(s_timer);
+    if (!s_timer) s_timer = lv_timer_create(timer_cb, 250, NULL);
+    lv_timer_resume(s_timer);
 }
 
+// Repaints light i's card or scene button. Nothing while the page isn't built (the pools are empty).
 static void show_light(int i)
 {
     for (int k = 0; k < s_cards_built; k++) {
@@ -115,18 +122,18 @@ static void request(int i, int verb, int on, int bri)
     r->verb = verb;
     r->on = on;
     r->bri = bri;
-    r->at = lv_tick_get();
+    uint32_t now = lv_tick_get();
     if (verb == V_RUN) {
         light_send(l, "run");
-        r->state = RQ_SENT;  // a scene reports nothing back: say it was sent, never "done"
+        ui_req_set(&r->rq, UI_REQ_SENT, now);  // a scene reports nothing back: say it was sent, never "done"
     } else if (verb == V_BRI) {
         char what[16];
         snprintf(what, sizeof(what), "bri:%d", bri);
         light_send(l, what);
-        r->state = RQ_PENDING;
+        ui_req_set(&r->rq, UI_REQ_PENDING, now);
     } else {
         light_send(l, "toggle");
-        r->state = RQ_PENDING;
+        ui_req_set(&r->rq, UI_REQ_PENDING, now);
     }
     timer_wake();
     show_light(i);
@@ -146,28 +153,24 @@ static void reconcile(void)
 {
     for (int i = 0; i < UI_MAX_LIGHTS; i++) {
         req_t *r = &s_req[i];
-        if (r->state == RQ_NONE) continue;
+        if (!ui_req_busy(&r->rq)) continue;
         if (i >= g_ui.n_lights || strcmp(r->id, g_ui.lights[i].id) != 0) {
-            r->state = RQ_NONE;  // the list changed under us
+            r->rq.state = UI_REQ_NONE;  // the list changed under us
             continue;
         }
-        if (r->state != RQ_PENDING) continue;
+        if (r->rq.state != UI_REQ_PENDING) continue;
         const ui_light_t *l = &g_ui.lights[i];
-        if (satisfied(r, l)) {
-            // Confirmed. A light that can't report its state only gets "Sent".
-            r->state = l->on < 0 ? RQ_SENT : RQ_NONE;
-            r->at = lv_tick_get();
-        }
+        // Confirmed. A light that can't report its state only gets "Sent".
+        if (satisfied(r, l)) ui_req_set(&r->rq, l->on < 0 ? UI_REQ_SENT : UI_REQ_NONE, lv_tick_get());
     }
     // Home's lights tile toggled one: follow it here too, with the same timeout.
     for (int i = 0; i < g_ui.n_lights; i++) {
-        if (!((g_ui.lights_pending >> i) & 1) || s_req[i].state == RQ_PENDING) continue;
+        if (!((g_ui.lights_pending >> i) & 1) || s_req[i].rq.state == UI_REQ_PENDING) continue;
         req_t *r = &s_req[i];
         snprintf(r->id, sizeof(r->id), "%s", g_ui.lights[i].id);
-        r->state = RQ_PENDING;
+        ui_req_set(&r->rq, UI_REQ_PENDING, lv_tick_get());
         r->verb = V_TOGGLE;
         r->on = (g_ui.lights_want >> i) & 1;  // the state Home's tap asked for
-        r->at = lv_tick_get();
         timer_wake();
     }
 }
@@ -178,13 +181,8 @@ static void timer_cb(lv_timer_t *t)
     bool busy = false;
     for (int i = 0; i < UI_MAX_LIGHTS; i++) {
         req_t *r = &s_req[i];
-        uint32_t age = now - r->at;
-        int was = r->state;
-        if (r->state == RQ_PENDING && age >= PENDING_MS) r->state = RQ_FAILED, r->at = now;
-        else if (r->state == RQ_FAILED && age >= FAILED_MS) r->state = RQ_NONE;
-        else if (r->state == RQ_SENT && age >= SENT_MS) r->state = RQ_NONE;
-        if (r->state != was && i < g_ui.n_lights) show_light(i);
-        busy |= r->state != RQ_NONE;
+        if (ui_req_step(&r->rq, RULES, now) && i < g_ui.n_lights) show_light(i);
+        busy |= ui_req_busy(&r->rq);
     }
     publish_pending();
     if (!busy) lv_timer_pause(t);
@@ -252,7 +250,7 @@ static void toggle_cb(lv_event_t *e)
     int i = ((card_t *)lv_event_get_user_data(e))->light;
     if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
     const ui_light_t *l = &g_ui.lights[i];
-    if (s_req[i].state == RQ_PENDING && s_req[i].verb == V_TOGGLE) return;  // a double tap is one request
+    if (s_req[i].rq.state == UI_REQ_PENDING && s_req[i].verb == V_TOGGLE) return;  // a double tap is one request
     request(i, V_TOGGLE, l->on < 0 ? -1 : !l->on, 0);
 }
 
@@ -260,11 +258,7 @@ static void toggle_cb(lv_event_t *e)
 static void slider_text_set(card_t *c, int v, bool lit)
 {
     lpal_t p = lpal(lit);
-    lv_label_set_text_fmt(c->slider_text, "%d %%", v);
-    int fill_w = v * c->cw / 100;
-    bool on_fill = fill_w > 84;
-    ui_text_color(c->slider_text, on_fill ? p.fill_fg : p.text2);
-    lv_obj_align(c->slider_text, LV_ALIGN_LEFT_MID, on_fill ? 18 : fill_w + 14, 0);
+    ui_fill_slider_text(c->slider, v, c->cw, p.fill_fg, p.text2);
 }
 
 static void slider_cb(lv_event_t *e)
@@ -296,35 +290,15 @@ static void all_off_cb(lv_event_t *e)
     (void)e;
     for (int i = 0; i < g_ui.n_lights; i++) {
         const ui_light_t *l = &g_ui.lights[i];
-        if (!l->scene && l->on == 1 && s_req[i].state != RQ_PENDING) request(i, V_TOGGLE, 0, 0);
+        if (!l->scene && l->on == 1 && s_req[i].rq.state != UI_REQ_PENDING) request(i, V_TOGGLE, 0, 0);
     }
 }
 
 // ---- building blocks ------------------------------------------------------------------------
-// A brightness bar: a CTRL_H tall track that fills with the light's colour, the
-// level written inside, a thin grip at the end of the fill. Dragging it never
-// changes page. (A candidate for ui_comp: "fill slider".)
+// A brightness bar (ui_fill_slider): a CTRL_H tall track that fills with the light's colour.
 static lv_obj_t *fill_slider(lv_obj_t *parent, card_t *c)
 {
-    lv_obj_t *s = lv_slider_create(parent);
-    lv_obj_remove_style_all(s);
-    lv_slider_set_range(s, 1, 100);
-    lv_obj_set_height(s, CTRL_H);
-    lv_obj_add_flag(s, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_remove_flag(s, LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN | LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s, UI_HEX(TK.surface2), LV_PART_MAIN);
-    lv_obj_set_style_radius(s, UI_R_CHIP, LV_PART_MAIN);
-    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_INDICATOR);
-    lv_obj_set_style_radius(s, UI_R_CHIP, LV_PART_INDICATOR);
-    // The knob is a 4 x 24 grip centred on the end of the fill.
-    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_KNOB);
-    lv_obj_set_style_radius(s, 2, LV_PART_KNOB);
-    lv_obj_set_style_pad_hor(s, -(CTRL_H / 2 - 2), LV_PART_KNOB);
-    lv_obj_set_style_pad_ver(s, -16, LV_PART_KNOB);
-    lv_obj_set_style_translate_x(s, -8, LV_PART_KNOB);
-    c->slider_text = ui_label(s, FT.heading, TK.text2, "");
-    lv_obj_align(c->slider_text, LV_ALIGN_LEFT_MID, 18, 0);
+    lv_obj_t *s = ui_fill_slider(parent, CTRL_H);
     lv_obj_add_event_cb(s, slider_cb, LV_EVENT_VALUE_CHANGED, c);
     lv_obj_add_event_cb(s, slider_cb, LV_EVENT_RELEASED, c);
     return s;
@@ -437,27 +411,26 @@ static void layout(int nl, int ns)
     s_layout_lights = nl;
     s_layout_scenes = ns;
     int area_h = nl > 0 && ns > 0 ? UI_BODY_H - SCENE_H - UI_GAP : UI_BODY_H;
-    int rows = nl <= 3 ? 1 : 2;
-    int first = nl <= 3 ? nl : (nl + 1) / 2;  // 4: 2 + 2, 5: 3 + 2, 6: 3 + 3
-    int h = rows == 1 ? area_h : (area_h - UI_GAP) / 2;
     for (int k = 0; k < nl; k++) {
-        int row = k < first ? 0 : 1;
-        int n_in_row = row == 0 ? first : nl - first;
-        int col = row == 0 ? k : k - first;
-        int w = (UI_BODY_W - (n_in_row - 1) * UI_GAP) / n_in_row;
-        card_place(card_get(k), col * (w + UI_GAP), row * (h + UI_GAP), w, h);
+        ui_cell_t c = ui_grid_cell(nl, k, UI_BODY_W, area_h, UI_GAP);  // 4: 2 + 2, 5: 3 + 2, 6: 3 + 3
+        card_place(card_get(k), c.x, c.y, c.w, c.h);
     }
     // Scenes: one row of pills; with no lights at all they become big buttons.
     if (ns > 0) {
         int sh = nl > 0 ? SCENE_H : (ns <= 3 ? 120 : 96);
-        int per_row = nl > 0 ? ns : (ns <= 3 ? ns : (ns + 1) / 2);
+        // Under lights: all in one row. Alone: the balanced grid, centred.
+        int rows = nl > 0 ? 1 : ui_grid_rows(ns), total_h = rows * sh + (rows - 1) * UI_GAP;
+        int y0 = nl > 0 ? UI_BODY_H - SCENE_H : (UI_BODY_H - total_h) / 2;
         for (int k = 0; k < ns; k++) {
             scene_t *s = scene_get(k);
-            int row = k / per_row, col = k % per_row;
-            int n_in_row = row == 0 ? per_row : ns - per_row;
-            int w = (UI_BODY_W - (n_in_row - 1) * UI_GAP) / n_in_row;
-            int y = nl > 0 ? UI_BODY_H - SCENE_H : (UI_BODY_H - (ns > per_row ? 2 * sh + UI_GAP : sh)) / 2 + row * (sh + UI_GAP);
-            lv_obj_set_pos(s->btn, col * (w + UI_GAP), y);
+            ui_cell_t c = ui_grid_cell(ns, k, UI_BODY_W, total_h, UI_GAP);
+            if (nl > 0) {
+                c.w = (UI_BODY_W - (ns - 1) * UI_GAP) / ns;
+                c.x = k * (c.w + UI_GAP);
+                c.y = 0;
+            }
+            int w = c.w;
+            lv_obj_set_pos(s->btn, c.x, y0 + c.y);
             lv_obj_set_size(s->btn, w, sh);
             lv_obj_set_style_radius(s->btn, nl > 0 ? UI_R_FULL : UI_R_CARD, 0);
             s->name_w = w - 2 * UI_SP_L - 24 - UI_SP_S;
@@ -472,7 +445,7 @@ static void card_show(card_t *c)
     if (i < 0 || i >= g_ui.n_lights) return;
     const ui_light_t *l = &g_ui.lights[i];
     const req_t *r = &s_req[i];
-    bool lit = l->on == 1, unknown = l->on < 0, pending = r->state == RQ_PENDING;
+    bool lit = l->on == 1, unknown = l->on < 0, pending = r->rq.state == UI_REQ_PENDING;
     bool dimmable = l->brightness >= 0;
 
     lpal_t p = lpal(lit);
@@ -500,10 +473,10 @@ static void card_show(card_t *c)
                                               : r->on == 0 ? TR("Turning off…", "Extinction…")
                                                            : TR("Sending…", "Envoi…"));
         sub_c = lit && TK.fill_tiles ? p.text : TK.accent;
-    } else if (r->state == RQ_FAILED) {
+    } else if (r->rq.state == UI_REQ_FAILED) {
         snprintf(sub, sizeof(sub), "%s", TR("No response", "Pas de réponse"));
         sub_c = lit && TK.fill_tiles ? p.text : TK.hot;
-    } else if (r->state == RQ_SENT) {
+    } else if (r->rq.state == UI_REQ_SENT) {
         snprintf(sub, sizeof(sub), "%s", TR("Sent", "Envoyé"));
     } else if (unknown) {
         snprintf(sub, sizeof(sub), "%s", TR("Unverifiable", "Non vérifiable"));
@@ -549,7 +522,7 @@ static void scene_show(scene_t *s)
 {
     int i = s->light;
     if (i < 0 || i >= g_ui.n_lights) return;
-    bool sent = s_req[i].state == RQ_SENT;
+    bool sent = s_req[i].rq.state == UI_REQ_SENT;
     uint32_t bg = TK.fill_tiles ? ui_mix(TK.accent, TK.surface, 22) : TK.surface;
     ui_press_style(s->btn, sent ? ui_mix(TK.ok, TK.surface, 18) : bg, ui_mix(TK.accent, TK.surface, 40));
     ui_icon_color(s->icon, sent ? TK.ok : TK.accent);
@@ -618,28 +591,28 @@ static void build(lv_obj_t *body)
     s_offline = ui_empty(body, LV_SYMBOL_POWER, TR("Computer offline", "Ordinateur hors ligne"),
                          TR("Lights are switched through the Bureau app on your computer.",
                             "Les lumières passent par l'app Bureau sur votre ordinateur."));
-    // Requests outlive a rebuild (theme or language change): keep timing them.
-    s_timer = lv_timer_create(timer_cb, 250, NULL);
-    bool busy = false;
-    for (int i = 0; i < UI_MAX_LIGHTS; i++) busy |= s_req[i].state != RQ_NONE;
-    if (!busy) lv_timer_pause(s_timer);
-    reconcile();
+    // Requests (s_req) are the model's: they outlive a rebuild and run while the page is not built.
     refresh();
+}
+
+// Every `lights` message (or a Home tile's toggle), built or not: settle what it answers.
+static void model(int ev)
+{
+    if (ev != UI_EV_LIGHTS || s_quiet) return;
+    reconcile();
+    publish_pending();
 }
 
 static void event(int ev)
 {
     switch (ev) {
     case UI_EV_LIGHTS:
-        if (s_quiet) break;
-        reconcile();
-        refresh();
-        publish_pending();
+        if (!s_quiet) refresh();
         break;
     case UI_EV_ONLINE: refresh(); break;
     case UI_EV_DESTROY:
-        if (s_timer) lv_timer_delete(s_timer);
-        s_timer = NULL;
+        s_cards_built = s_scenes_built = 0;  // the objects go; the timer and requests stay
+        s_body = NULL;
         break;
     default: break;
     }
@@ -649,5 +622,5 @@ static bool available(void) { return g_ui.set.on[SET_TAB_LIGHTS] && (g_ui.caps &
 
 const ui_page_t ui_page_lights = {
     .name_en = "Lights", .name_fr = "Lumières", .glyph = UI_GLYPH_BULB, .identity = UI_ID_LIGHTS,
-    .build = build, .event = event, .available = available,
+    .build = build, .event = event, .model = model, .available = available,
 };

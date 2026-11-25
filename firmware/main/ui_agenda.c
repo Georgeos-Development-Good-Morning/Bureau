@@ -17,7 +17,8 @@
 #define LEAF   46
 #define SLOW_MS 1000
 
-static lv_obj_t *s_events, *s_sites, *s_waiting, *s_offline, *s_site_sum, *s_site_sum_dot, *s_site_sum_text;
+static lv_obj_t *s_events, *s_sites, *s_waiting, *s_offline;
+static ui_chip_t s_site_sum;
 static struct {
     lv_obj_t *row, *leaf, *mon, *day, *title, *when, *num, *unit;
 } s_ev[UI_MAX_COUNTDOWNS];
@@ -115,9 +116,7 @@ static void sites_refresh(void)
     else if (failed) snprintf(buf, sizeof(buf), g_ui.fr ? (failed > 1 ? "%d non vérifiés" : "%d non vérifié") : "%d not checked", failed);
     else if (g_ui.n_sites == 1) snprintf(buf, sizeof(buf), "%s", TR("Up", "En ligne"));
     else snprintf(buf, sizeof(buf), TR("All %d up", "Les %d en ligne"), g_ui.n_sites);
-    lv_label_set_text(s_site_sum_text, buf);
-    ui_bg(s_site_sum_dot, down ? TK.hot : failed ? TK.warn : TK.ok);
-    ui_text_color(s_site_sum_text, down ? TK.hot : failed ? TK.warn : TK.text2);
+    ui_chip_set(&s_site_sum, down ? TK.hot : failed ? TK.warn : TK.ok, buf, down ? TK.hot : failed ? TK.warn : TK.text2);
 }
 
 static void refresh(void)
@@ -186,10 +185,8 @@ static void build(lv_obj_t *body)
 
     // Websites.
     s_sites = half(row, 9, TR("WEBSITES", "SITES WEB"));
-    s_site_sum = ui_hbox(s_sites, 6);
-    lv_obj_align(s_site_sum, LV_ALIGN_TOP_RIGHT, -UI_SP_S, 0);
-    s_site_sum_dot = ui_dot(s_site_sum, 8, TK.ok);
-    s_site_sum_text = ui_label(s_site_sum, FT.caption, TK.text2, "");
+    ui_chip_make(&s_site_sum, s_sites, -1);
+    lv_obj_align(s_site_sum.obj, LV_ALIGN_TOP_RIGHT, -UI_SP_S, 0);
     for (int i = 0; i < UI_MAX_SITES; i++) {
         lv_obj_t *line = ui_box(s_sites);
         lv_obj_set_size(line, LV_PCT(100), SITE_H);

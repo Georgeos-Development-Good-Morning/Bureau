@@ -160,23 +160,6 @@ static void refresh(void)
     ui_show(s_basket_card, total > 0);
 }
 
-static lv_obj_t *pile(lv_obj_t *parent, int gap)
-{
-    lv_obj_t *p = ui_box(parent);
-    lv_obj_add_flag(p, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_scroll_dir(p, LV_DIR_VER);
-    lv_obj_set_scrollbar_mode(p, LV_SCROLLBAR_MODE_AUTO);
-    lv_obj_set_style_width(p, 4, LV_PART_SCROLLBAR);
-    lv_obj_set_style_radius(p, 2, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_opa(p, LV_OPA_COVER, LV_PART_SCROLLBAR);
-    lv_obj_set_style_bg_color(p, UI_HEX(TK.text3), LV_PART_SCROLLBAR);
-    // Dragging here scrolls the list; it must not also change page.
-    lv_obj_remove_flag(p, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(p, gap, 0);
-    return p;
-}
-
 static void build(lv_obj_t *body)
 {
     s_built = 0;
@@ -189,7 +172,7 @@ static void build(lv_obj_t *body)
     // Left: what is still to buy, as big tap rows.
     s_left = ui_box(body);
     lv_obj_set_size(s_left, LEFT_W, UI_BODY_H);
-    s_buy = pile(s_left, UI_SP_S);
+    s_buy = ui_scroll_pile(s_left, UI_SP_S);
     lv_obj_set_size(s_buy, LEFT_W, UI_BODY_H);
     lv_obj_set_style_pad_right(s_buy, 10, 0);
     lv_obj_set_style_pad_bottom(s_buy, UI_SP_S, 0);
@@ -204,7 +187,7 @@ static void build(lv_obj_t *body)
     lv_obj_set_size(s_basket_card, RIGHT_W, UI_BODY_H);
     lv_obj_set_pos(s_basket_card, LEFT_W + UI_GAP, 0);
     lv_obj_set_style_pad_all(s_basket_card, UI_SP_S, 0);
-    s_basket = pile(s_basket_card, 0);
+    s_basket = ui_scroll_pile(s_basket_card, 0);
     lv_obj_set_size(s_basket, LV_PCT(100), LV_PCT(100));
     s_basket_title = ui_section(s_basket, "", TK.text2);
     lv_obj_set_style_pad_all(s_basket_title, UI_SP_S, 0);

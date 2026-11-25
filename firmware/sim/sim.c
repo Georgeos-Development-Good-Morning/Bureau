@@ -32,6 +32,7 @@
 //   nousage: sessions but no plan usage; stale: usage read 25 min ago, weekly window missing;
 //   four: four sessions with long project names, usage at 87 % and 97 %.
 // BUREAU_CLAUDE_SEQ=repeat|new|away: what happens 3 s after that first message (see below).
+// BUREAU_NEXT=1 with "watch": a new track after 2 s (accent 3A9BD9, or BUREAU_NEXT_ACCENT), paused after 5 s.
 // BUREAU_SEEK=1: the player can seek (`can_seek`). BUREAU_VOLUME=62: the computer can set its
 // volume and it is at 62 (`can_volume`, `volume`).
 // BUREAU_DRAG="x0,y0,x1,y1": a finger presses at x0,y0, slides to x1,y1 and stays down while the
@@ -60,6 +61,10 @@ void settings_load(settings_t*s){ settings_defaults(s);
   const char*th=getenv("BUREAU_THEME");
   if(th){ s->on[SET_THEME_AURORA]=!strcmp(th,"aurora"); s->on[SET_THEME_FROST]=!strcmp(th,"frost"); }
   for(const char*p=getenv("BUREAU_OFF"); p&&*p; p=strchr(p,',')?strchr(p,',')+1:""){ int i=atoi(p); if(i>=0&&i<SET_COUNT) s->on[i]=!s->on[i]; } }
+// BUREAU_BATTERY="57" or "57,charging": the board has a battery at that level (the 4.3B has none).
+#include "board_power.h"
+bool board_power_get(int*pct,bool*charging){ const char*b=getenv("BUREAU_BATTERY"); if(!b||!*b) return false;
+  *pct=atoi(b); *charging=strstr(b,"charging")!=NULL; return true; }
 void ui_platform_backlight(bool on){ printf("backlight %s\n", on?"on":"off"); }
 void settings_save(const settings_t*s){ printf("settings saved\n"); }
 // BUREAU_CLOCK: the program's own time() wins over the C library's.
@@ -184,6 +189,7 @@ int main(int argc,char**argv){
   static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","claude","settings"};
   const char*cl=getenv("BUREAU_CLAUDE"); if(!cl && !strcmp(tabarg,"claude")) cl="mixed";
   if(cl) ui_set_capabilities(caps|CAP_CLAUDE);
+  int boot_objs=ui_obj_count();  // pages are built when first opened: only Home so far
   int shown_tab=0;
   for(int i=0;i<UI_TAB_COUNT;i++) if(!strcmp(tabarg,tabs[i])){ ui_show_tab(i); shown_tab=i; }
   if(!strcmp(tabarg,"perf")){ ui_show_tab(UI_TAB_SYSTEM); shown_tab=UI_TAB_SYSTEM; }
@@ -218,8 +224,35 @@ int main(int argc,char**argv){
   if(!strcmp(tabarg,"apps")){ ui_show_launcher(true); run(60); }
   if(!strcmp(tabarg,"ambient")){ tap_x=120; tap_y=120; tap_down=true; run(90); tap_down=false; run(30); }
   { lv_obj_t*scr=lv_screen_active();
-    printf("objects: home page %d, %s page %d, top layer %d, whole screen %d\n",count_objs(lv_obj_get_child(scr,0)),
-           tabs[shown_tab],count_objs(lv_obj_get_child(scr,shown_tab)),count_objs(lv_layer_top())-1,count_objs(scr)); }
+    printf("objects: at boot %d, home page %d, %s page %d, top layer %d, whole screen %d\n",boot_objs,ui_page_obj_count(UI_TAB_HOME),
+           tabs[shown_tab],ui_page_obj_count(shown_tab),count_objs(lv_layer_top())-1,count_objs(scr)); }
+  // BUREAU_SEQ="music,fr,lights,off,aurora,on,home": then do these in order, 0.6 s apart: open a tab
+  // (its name), "apps" / "close" (the sheet), "en" / "fr", a theme name, "off" / "on" (the computer
+  // leaves / comes back and sends everything again), "tap:x:y", "wait:s". Then prints every page's
+  // object count ("-" = not built). For memory checks (SIM_ASAN=1) and object counts.
+  if(getenv("BUREAU_SEQ")){
+    char seq[512]; snprintf(seq,sizeof seq,"%s",getenv("BUREAU_SEQ"));
+    for(char*tk=strtok(seq,","); tk; tk=strtok(NULL,",")){
+      int x,y;
+      for(int i=0;i<UI_TAB_COUNT;i++) if(!strcmp(tk,tabs[i])){ ui_show_tab(i); shown_tab=i; }
+      if(!strcmp(tk,"apps")) ui_show_launcher(true);
+      if(!strcmp(tk,"close")) ui_show_launcher(false);
+      if(!strcmp(tk,"fr")||!strcmp(tk,"en")) ui_set_lang_fr(!strcmp(tk,"fr"));
+      if(!strcmp(tk,"midnight")) ui_set_theme(0);
+      if(!strcmp(tk,"aurora")) ui_set_theme(1);
+      if(!strcmp(tk,"frost")) ui_set_theme(2);
+      if(!strcmp(tk,"off")) online=false;
+      if(!strcmp(tk,"on")){ online=true; run(110);  // the 1 s tick notices, then the companion says hello
+        ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); ui_set_shortcuts(sc,6); ui_set_transit(&tr); ui_set_github(&gh);
+        ui_set_lights(li,5); ui_set_countdowns(cd,6); ui_set_sites(si,4); ui_set_stats(&s); ui_set_media(&m); }
+      if(sscanf(tk,"tap:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; }
+      if(sscanf(tk,"wait:%d",&x)==1) run(x*100);
+      run(60);
+    }
+    printf("pages:");
+    for(int i=0;i<UI_TAB_COUNT;i++){ int n=ui_page_obj_count(i); if(n<0) printf(" %s -",tabs[i]); else printf(" %s %d",tabs[i],n); }
+    printf(", whole screen %d\n",ui_obj_count());
+  }
   if(getenv("BUREAU_WAIT")) run(atoi(getenv("BUREAU_WAIT"))*100);
   if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); }
   if(getenv("BUREAU_RESULT")){
@@ -241,6 +274,7 @@ int main(int argc,char**argv){
     char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
     if(getenv("BUREAU_NEXT")){  // a new track after 2 s, then pause after 5 s
       run(200); ui_media_t n2={.playing=true,.title="Wait",.artist="M83",.position_s=0,.duration_s=341,.has_accent=true,.accent=0x3A9BD9};
+      if(getenv("BUREAU_NEXT_ACCENT")) n2.accent=strtoul(getenv("BUREAU_NEXT_ACCENT"),NULL,16);  // the new track's colour
       ui_set_media(&n2); run(300); n2.playing=false; n2.position_s=5; ui_set_media(&n2); run(300); return 0; }
     run(800); return 0;
   }

@@ -336,6 +336,12 @@ static void build(lv_obj_t *body)
     refresh();
 }
 
+// Whether any session was ever seen (the empty state's hint changes), built or not.
+static void model(int ev)
+{
+    if (ev == UI_EV_CLAUDE && g_ui.claude.n_sessions > 0) s_ever_sessions = true;
+}
+
 static void event(int ev)
 {
     switch (ev) {
@@ -362,5 +368,5 @@ static bool available(void) { return g_ui.set.on[SET_TAB_CLAUDE] && (g_ui.caps &
 
 const ui_page_t ui_page_claude = {
     .name_en = "Claude Code", .name_fr = "Claude Code", .glyph = UI_GLYPH_AGENT, .identity = UI_ID_CLAUDE,
-    .build = build, .event = event, .available = available,
+    .build = build, .event = event, .model = model, .available = available,
 };

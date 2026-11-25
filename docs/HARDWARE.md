@@ -20,6 +20,19 @@ updates once a second. Its limits:
   single frame buffer, so page swipes and scrolling can be choppy or tear.
 - **No hardware image decoding.** Album art would be decoded in software.
 
+### Backlight and battery on the 4.3B
+
+- **The backlight is on/off only.** It hangs off bit EXIO2 of the CH422G I/O expander
+  (`EXIO_BL` in `firmware/main/board.c:25`), a plain digital output with no PWM, so the
+  firmware can light the panel or turn it off, nothing in between. Dimming (night
+  brightness, fade-to-dark) is not possible on this board without a hardware change; the
+  "Screen" settings switch it off instead.
+- **No battery.** The board is USB powered with no fuel gauge. `board_power_get()`
+  (`firmware/main/board_power.c`) reports "not present", and the UI shows no battery.
+  A board with a LiPo only needs that function filled in: Home then shows the level and
+  charging state right of the dock (try it in the simulator with
+  `BUREAU_BATTERY=57,charging`).
+
 ## At the desk
 
 | Option | What you gain | Cost |
@@ -57,7 +70,8 @@ step back in responsiveness.
 
 - On-screen Wi-Fi setup with several saved networks (today the network is set at build time in `menuconfig`).
 - Power management: dim and sleep when idle, wake on touch.
-- Battery level indicator.
+- Battery level indicator (done in the UI: Home shows it when `board_power_get()` reports a battery).
+- Dimming: needs a board whose backlight is PWM-driven (the 4.3B's is on/off only, see above).
 - Board-fetched screens (weather, STM, GitHub, countdowns) for when no companion is connected.
 
 These are tracked under "Portable mode" in the [README roadmap](../README.md#roadmap).

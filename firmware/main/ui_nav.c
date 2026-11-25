@@ -30,6 +30,8 @@ static int s_dock_tab[DOCK_APPS + 2];  // tab per dock button; -1 = "All apps"
 static lv_obj_t *s_sheet, *s_panel, *s_app[UI_TAB_COUNT], *s_app_badge[UI_TAB_COUNT];
 static int s_tab;
 static bool s_sheet_open;
+static bool s_ready[UI_TAB_COUNT];  // built (and done building): it gets `event` calls
+static lv_obj_t *s_scr;
 
 // ---- registry ---------------------------------------------------------------------------
 bool ui_tab_available(int tab)
@@ -51,15 +53,23 @@ static void dock_media(void);
 void ui_nav_broadcast(int ev)
 {
     for (int i = 0; i < UI_TAB_COUNT; i++) {
-        if (s_root[i] && PAGES[i]->event) PAGES[i]->event(ev);
+        if (PAGES[i]->model) PAGES[i]->model(ev);
+        if (s_ready[i] && PAGES[i]->event) PAGES[i]->event(ev);
     }
     ui_ambient_event(ev);
     ui_setup_event(ev);
     if (ev == UI_EV_MEDIA || ev == UI_EV_ACCENT) dock_media();
-    if (ev == UI_EV_DESTROY) s_dock = s_dock_playing = NULL;
+    if (ev == UI_EV_DESTROY) {
+        // Every object is about to go: no page gets events until it is built again.
+        s_dock = s_dock_playing = s_sheet = NULL;
+        memset(s_ready, 0, sizeof(s_ready));
+        memset(s_root, 0, sizeof(s_root));
+    }
 }
 
 lv_obj_t *ui_nav_header_actions(int tab) { return tab >= 0 && tab < UI_TAB_COUNT ? s_actions[tab] : NULL; }
+bool ui_nav_built(int tab) { return tab >= 0 && tab < UI_TAB_COUNT && s_ready[tab]; }
+lv_obj_t *ui_nav_root(int tab) { return ui_nav_built(tab) ? s_root[tab] : NULL; }
 lv_obj_t *ui_nav_header_title(int tab) { return tab >= 0 && tab < UI_TAB_COUNT ? s_title[tab] : NULL; }
 
 // ---- showing a page -----------------------------------------------------------------------
@@ -74,6 +84,8 @@ static int dock_index(int tab)
 static void show(int tab, bool animate, int from_side)
 {
     if (!ui_tab_available(tab)) tab = UI_TAB_HOME;
+    ui_nav_ensure(tab);
+    if (!s_ready[tab]) tab = UI_TAB_HOME;  // nothing to build on (not expected)
     int old = s_tab;
     bool was_shown = s_root[tab] && !lv_obj_has_flag(s_root[tab], LV_OBJ_FLAG_HIDDEN);
     if (tab != UI_TAB_HOME || old != UI_TAB_HOME) ui_nav_launcher(false);
@@ -84,7 +96,7 @@ static void show(int tab, bool animate, int from_side)
         lv_obj_set_style_translate_x(s_root[i], 0, 0);
         ui_show(s_root[i], i == tab);
     }
-    if (old != tab && PAGES[old]->event) PAGES[old]->event(UI_EV_HIDE);
+    if (old != tab && s_ready[old] && PAGES[old]->event) PAGES[old]->event(UI_EV_HIDE);
     if (!was_shown && PAGES[tab]->event) PAGES[tab]->event(UI_EV_SHOW);
     // The new page slides in a little from the side it comes from.
     if (ANIM && animate && old != tab && from_side) {
@@ -273,7 +285,9 @@ static void dock_media(void)
     ui_icon_color(s_dock_icon[i], playing ? acc : TK.id[UI_ID_MUSIC]);
     if (playing) {
         ui_bg(s_dock_playing, acc);
-        lv_obj_set_pos(s_dock_playing, lv_obj_get_x(s_dock_btn[i]) + (DOCK_BTN - 6) / 2, DOCK_PAD + DOCK_BTN - 2);
+        // The style's x: the button may not have been laid out yet (just built or moved).
+        lv_obj_set_pos(s_dock_playing, (int32_t)lv_obj_get_style_x(s_dock_btn[i], 0) + (DOCK_BTN - 6) / 2,
+                       DOCK_PAD + DOCK_BTN - 2);
     }
 }
 
@@ -392,18 +406,29 @@ void ui_nav_badges(void)
 }
 
 // ---- building ------------------------------------------------------------------------------
+void ui_nav_ensure(int tab)
+{
+    if (!s_scr || tab < 0 || tab >= UI_TAB_COUNT || s_ready[tab]) return;
+    lv_obj_t *body = page_frame(s_scr, tab);
+    // Under the "All apps" sheet, which must stay on top of every page.
+    if (s_sheet) lv_obj_move_to_index(s_root[tab], (int32_t)lv_obj_get_index(s_sheet));
+    PAGES[tab]->build(body);
+    if (tab == UI_TAB_HOME) dock_build(body);
+    s_ready[tab] = true;
+}
+
 void ui_nav_build(lv_obj_t *scr)
 {
     s_dock = NULL;
+    s_sheet = NULL;
     memset(s_root, 0, sizeof(s_root));
     memset(s_title, 0, sizeof(s_title));
     memset(s_actions, 0, sizeof(s_actions));
+    memset(s_ready, 0, sizeof(s_ready));
+    memset(s_app_badge, 0, sizeof(s_app_badge));
     s_sheet_open = false;
-    for (int tab = 0; tab < UI_TAB_COUNT; tab++) {
-        lv_obj_t *body = page_frame(scr, tab);
-        PAGES[tab]->build(body);
-        if (tab == UI_TAB_HOME) dock_build(body);
-    }
+    s_scr = scr;
+    ui_nav_ensure(UI_TAB_HOME);  // the other pages wait until they are first opened
     sheet_build(scr);
     // A rebuild keeps the screen object (only its children go): one handler is enough.
     static lv_obj_t *s_gesture_scr;

@@ -13,6 +13,7 @@
 #include <stdint.h>
 
 #include "lvgl.h"
+#include "ui_layout.h"  // ui_grid_cell(): the balanced 1-6 grid (pure, host-tested)
 #include "ui_theme.h"
 
 // ---- primitives -----------------------------------------------------------------------------
@@ -64,6 +65,16 @@ void ui_value_text(lv_obj_t *label, const char *text_or_null, uint32_t color);
 lv_obj_t *ui_pill(lv_obj_t *parent, uint32_t dot_color, const char *text);
 void ui_pill_set(lv_obj_t *pill, uint32_t dot_color, const char *text);
 
+// A small status chip: an 8 px dot and a caption, 6 px apart ("Live", "Sent", "2 down").
+// pad_ver >= 0: on a pill (10 px either side, pad_ver above and below, TK.bg until
+// ui_chip_bg); < 0: bare, on whatever is behind it.
+typedef struct {
+    lv_obj_t *obj, *dot, *text;
+} ui_chip_t;
+void ui_chip_make(ui_chip_t *c, lv_obj_t *parent, int pad_ver);
+void ui_chip_set(ui_chip_t *c, uint32_t dot_color, const char *text, uint32_t text_color);
+void ui_chip_bg(ui_chip_t *c, uint32_t bg);
+
 // A 0-100 bar on a track.
 lv_obj_t *ui_bar(lv_obj_t *parent, uint32_t color, uint32_t track);
 // A ring gauge (no knob, not clickable), 0-100, starting at `rotation` degrees, spanning `sweep`.
@@ -92,6 +103,14 @@ lv_obj_t *ui_toggle(lv_obj_t *parent, bool on);
 void ui_toggle_set(lv_obj_t *sw, bool on);
 // A slider with a big grab area; it never starts a page swipe.
 lv_obj_t *ui_slider(lv_obj_t *parent, uint32_t color, int min, int max);
+// A thick bar that fills from the left (a brightness level, 1-100): h tall, the level
+// written inside the fill once it is wide enough (ui_fill_slider_text), a thin grip at the
+// end of the fill. Colour it with LV_PART_MAIN (track), _INDICATOR (fill), _KNOB (grip).
+// Dragging it never changes page.
+lv_obj_t *ui_fill_slider(lv_obj_t *parent, int h);
+// Writes "v %" in the fill (in `on_fill`) or just after its end (in `off_fill`); `w` is the
+// bar's width.
+void ui_fill_slider_text(lv_obj_t *slider, int v, int w, uint32_t on_fill, uint32_t off_fill);
 // A row of mutually exclusive choices. `cb` gets the index as user data (intptr_t)
 // and the row repaints itself; call ui_segmented_set to change it from outside.
 lv_obj_t *ui_segmented(lv_obj_t *parent, const char *const *items, int n, int selected, lv_event_cb_t cb);
@@ -107,6 +126,30 @@ lv_obj_t *ui_row_detail(lv_obj_t *row);  // created on first use, right-aligned
 // stroke's bounding box, so moving it redraws just that box. Coordinates are the parent's.
 lv_obj_t *ui_line(lv_obj_t *parent, int width, uint32_t color);
 void ui_line_set(lv_obj_t *line, int x1, int y1, int x2, int y2);
+
+// A vertical scroll area with the thin scrollbar every list uses; dragging in it scrolls and
+// never changes page. ui_scroll_pile() also stacks its children top to bottom, `gap` apart.
+lv_obj_t *ui_scroller(lv_obj_t *parent);
+lv_obj_t *ui_scroll_pile(lv_obj_t *parent, int gap);
+
+// ---- requests -------------------------------------------------------------------------------
+// The life of something asked of the computer (a light toggle, a shortcut): pending until
+// the companion confirms it, then a short-lived outcome, then nothing. Each state turns into
+// rules[state].next after rules[state].ms (0: stays until set). The board never says "done"
+// for what it can't verify: such requests end as UI_REQ_SENT.
+enum { UI_REQ_NONE, UI_REQ_PENDING, UI_REQ_SENT, UI_REQ_CONFIRMED, UI_REQ_FAILED, UI_REQ_OFFLINE, UI_REQ_STATES };
+typedef struct {
+    uint16_t ms;
+    uint8_t next;
+} ui_req_rule_t;
+typedef struct {
+    uint8_t state;  // UI_REQ_*
+    uint32_t at;    // lv_tick when it entered that state
+} ui_req_t;
+void ui_req_set(ui_req_t *r, int state, uint32_t now);
+// Moves r on if its state has run out; true when it changed. Call it from a timer.
+bool ui_req_step(ui_req_t *r, const ui_req_rule_t rules[UI_REQ_STATES], uint32_t now);
+static inline bool ui_req_busy(const ui_req_t *r) { return r->state != UI_REQ_NONE; }
 
 // ---- states ---------------------------------------------------------------------------------
 // Centred icon, title and hint for "nothing here" or "waiting for...". Returns the column.

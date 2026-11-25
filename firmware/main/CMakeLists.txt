@@ -1,5 +1,5 @@
 idf_component_register(
-    SRCS "main.c" "board.c" "display.c" "net.c" "hub_server.c" "ui.c" "ui_theme.c" "ui_comp.c" "ui_nav.c" "ui_home.c" "ui_system.c" "ui_music.c" "ui_shortcuts.c" "ui_lights.c" "ui_shopping.c" "ui_transit.c" "ui_agenda.c" "ui_github.c" "ui_claude.c" "ui_settings.c" "ui_ambient.c" "settings.c" "shopping.c" "shopping_web.c" "weather.c" "ota.c" "lv_mem_psram.c" "wifi_store.c" "pair.c" "ui_setup.c"
+    SRCS "main.c" "board.c" "board_power.c" "display.c" "net.c" "hub_server.c" "ui.c" "ui_theme.c" "ui_comp.c" "ui_nav.c" "ui_home.c" "ui_system.c" "ui_music.c" "ui_shortcuts.c" "ui_lights.c" "ui_shopping.c" "ui_transit.c" "ui_agenda.c" "ui_github.c" "ui_claude.c" "ui_settings.c" "ui_ambient.c" "settings.c" "shopping.c" "shopping_web.c" "weather.c" "ota.c" "lv_mem_psram.c" "wifi_store.c" "pair.c" "ui_setup.c" "ui_layout.c"
     INCLUDE_DIRS "."
     EMBED_FILES "fonts/Inter-Medium.ttf" "fonts/Inter-SemiBold.ttf"
     EMBED_TXTFILES "web/shopping.html"

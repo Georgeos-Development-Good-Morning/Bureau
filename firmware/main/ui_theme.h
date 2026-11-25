@@ -163,6 +163,10 @@ ui_pal_t ui_pal(int identity);
 
 // pct_a percent of a, the rest b.
 uint32_t ui_mix(uint32_t a, uint32_t b, int pct_a);
+// From `from` to `to` as t goes 0..256, around the colour wheel the short way, with
+// saturation and lightness in step: orange to blue passes through violet, not grey.
+// A grey end (no hue) takes the other end's hue. Integer maths only.
+uint32_t ui_mix_hue(uint32_t from, uint32_t to, int t);
 // Perceived brightness 0-255.
 int ui_luma(uint32_t c);
 // Readable text colour (dark ink or white) on the given fill.

@@ -231,6 +231,29 @@ void ui_pill_set(lv_obj_t *pill, uint32_t dot_color, const char *text)
     lv_label_set_text(lv_obj_get_child(pill, 1), text);
 }
 
+void ui_chip_make(ui_chip_t *c, lv_obj_t *parent, int pad_ver)
+{
+    c->obj = ui_hbox(parent, 6);
+    if (pad_ver >= 0) {
+        lv_obj_set_style_bg_opa(c->obj, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_color(c->obj, UI_HEX(TK.bg), 0);
+        lv_obj_set_style_radius(c->obj, UI_R_FULL, 0);
+        lv_obj_set_style_pad_hor(c->obj, 10, 0);
+        lv_obj_set_style_pad_ver(c->obj, pad_ver, 0);
+    }
+    c->dot = ui_dot(c->obj, 8, TK.ok);
+    c->text = ui_label(c->obj, FT.caption, TK.text2, "");
+}
+
+void ui_chip_set(ui_chip_t *c, uint32_t dot_color, const char *text, uint32_t text_color)
+{
+    ui_bg(c->dot, dot_color);
+    if (strcmp(lv_label_get_text(c->text), text) != 0) lv_label_set_text(c->text, text);
+    ui_text_color(c->text, text_color);
+}
+
+void ui_chip_bg(ui_chip_t *c, uint32_t bg) { ui_bg(c->obj, bg); }
+
 lv_obj_t *ui_bar(lv_obj_t *parent, uint32_t color, uint32_t track)
 {
     lv_obj_t *bar = lv_bar_create(parent);
@@ -433,6 +456,40 @@ lv_obj_t *ui_slider(lv_obj_t *parent, uint32_t color, int min, int max)
     return s;
 }
 
+lv_obj_t *ui_fill_slider(lv_obj_t *parent, int h)
+{
+    lv_obj_t *s = lv_slider_create(parent);
+    lv_obj_remove_style_all(s);
+    lv_slider_set_range(s, 1, 100);
+    lv_obj_set_height(s, h);
+    lv_obj_add_flag(s, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s, LV_OBJ_FLAG_GESTURE_BUBBLE | LV_OBJ_FLAG_SCROLL_CHAIN | LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s, UI_HEX(TK.surface2), LV_PART_MAIN);
+    lv_obj_set_style_radius(s, UI_R_CHIP, LV_PART_MAIN);
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_INDICATOR);
+    lv_obj_set_style_radius(s, UI_R_CHIP, LV_PART_INDICATOR);
+    // The knob is a 4 x 24 grip centred on the end of the fill.
+    lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_KNOB);
+    lv_obj_set_style_radius(s, 2, LV_PART_KNOB);
+    lv_obj_set_style_pad_hor(s, -(h / 2 - 2), LV_PART_KNOB);
+    lv_obj_set_style_pad_ver(s, -(h / 2 - 12), LV_PART_KNOB);
+    lv_obj_set_style_translate_x(s, -8, LV_PART_KNOB);
+    lv_obj_t *t = ui_label(s, FT.heading, TK.text2, "");
+    lv_obj_align(t, LV_ALIGN_LEFT_MID, 18, 0);
+    return s;
+}
+
+void ui_fill_slider_text(lv_obj_t *slider, int v, int w, uint32_t on_fill, uint32_t off_fill)
+{
+    lv_obj_t *t = lv_obj_get_child(slider, 0);
+    lv_label_set_text_fmt(t, "%d %%", v);
+    int fill_w = v * w / 100;
+    bool inside = fill_w > 84;
+    ui_text_color(t, inside ? on_fill : off_fill);
+    lv_obj_align(t, LV_ALIGN_LEFT_MID, inside ? 18 : fill_w + 14, 0);
+}
+
 static void seg_paint(lv_obj_t *seg, int selected)
 {
     uint32_t n = lv_obj_get_child_count(seg);
@@ -498,6 +555,44 @@ lv_obj_t *ui_row_detail(lv_obj_t *row)
     lv_obj_t *d = ui_label(row, FT.label, TK.text2, "");
     lv_obj_align(d, LV_ALIGN_RIGHT_MID, 0, 0);
     return d;
+}
+
+lv_obj_t *ui_scroller(lv_obj_t *parent)
+{
+    lv_obj_t *p = ui_box(parent);
+    lv_obj_add_flag(p, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_scroll_dir(p, LV_DIR_VER);
+    lv_obj_set_scrollbar_mode(p, LV_SCROLLBAR_MODE_AUTO);
+    lv_obj_set_style_width(p, 4, LV_PART_SCROLLBAR);
+    lv_obj_set_style_radius(p, 2, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_opa(p, LV_OPA_COVER, LV_PART_SCROLLBAR);
+    lv_obj_set_style_bg_color(p, UI_HEX(TK.text3), LV_PART_SCROLLBAR);
+    lv_obj_remove_flag(p, LV_OBJ_FLAG_GESTURE_BUBBLE);  // scrolling must not also change page
+    return p;
+}
+
+lv_obj_t *ui_scroll_pile(lv_obj_t *parent, int gap)
+{
+    lv_obj_t *p = ui_scroller(parent);
+    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(p, gap, 0);
+    return p;
+}
+
+// ---- requests -------------------------------------------------------------------------------
+void ui_req_set(ui_req_t *r, int state, uint32_t now)
+{
+    r->state = (uint8_t)(state >= 0 && state < UI_REQ_STATES ? state : UI_REQ_NONE);
+    r->at = now;
+}
+
+bool ui_req_step(ui_req_t *r, const ui_req_rule_t rules[UI_REQ_STATES], uint32_t now)
+{
+    if (r->state >= UI_REQ_STATES) r->state = UI_REQ_NONE;
+    const ui_req_rule_t *rule = &rules[r->state];
+    if (r->state == UI_REQ_NONE || rule->ms == 0 || now - r->at < rule->ms) return false;
+    ui_req_set(r, rule->next, now);
+    return true;
 }
 
 // ---- states ---------------------------------------------------------------------------------

@@ -8,11 +8,18 @@
 //   ui_nav.c      page registry, page frame (header), dock, "All apps" sheet, transitions, swipes.
 //   ui_<page>.c   one file per page. A page builds its objects from g_ui and updates them
 //                 when it receives an event (UI_EV_*).
+//   ui_layout.c/h layout maths with no LVGL (Home's board, the balanced grid): host-tested.
 //
-// Rebuilds: a change of language or theme deletes every object and builds the
-// pages again from g_ui (ui_rebuild). So a page never needs to re-translate or
-// re-colour what it built; it must only keep no LVGL pointer, timer or
-// animation alive across UI_EV_DESTROY.
+// Pages are built when first opened (ui_nav_ensure), not at boot: only Home is built at
+// start-up. Until then a page gets no `event` calls, so its build must draw everything
+// from g_ui. State a page keeps for itself that must stay current while it is not built
+// (a request timing out, when data last came) lives behind its `model` hook, which sees
+// every event and never touches LVGL objects.
+//
+// Rebuilds: a change of language or theme deletes every object and builds Home and the
+// open page again from g_ui (ui_rebuild); other pages are built again when next opened.
+// So a page never needs to re-translate or re-colour what it built; it must only keep no
+// LVGL pointer, timer or animation alive across UI_EV_DESTROY.
 #pragma once
 
 #include <stdbool.h>
@@ -84,6 +91,11 @@ typedef struct {
     ui_transit_t transit;
     ui_claude_t claude;
     uint32_t claude_tick;  // lv_tick when g_ui.claude arrived: ages advance from there
+    struct {
+        bool present;   // the board has a battery (board_power_get); false on the 4.3B
+        int pct;        // 0-100
+        bool charging;
+    } power;
     bool hold_ambient;  // something full-screen is up (System's performance mode): no Standby on idle
 } ui_model_t;
 
@@ -111,6 +123,7 @@ enum {
     UI_EV_LAYOUT,     // capabilities or settings changed: show / hide parts
     UI_EV_TICK,       // once a second (clock, media position)
     UI_EV_ONLINE,     // g_ui.online flipped
+    UI_EV_POWER,      // g_ui.power changed (only on boards with a battery)
     UI_EV_SHOW,       // this page was just opened (only sent to that page)
     UI_EV_HIDE,       // this page was just left (only sent to that page)
     UI_EV_DESTROY,    // about to delete every object: stop timers, forget pointers
@@ -124,7 +137,10 @@ typedef struct {
     // Builds the page. `body` is the area under the header (UI_BODY_W x UI_BODY_H at
     // UI_BODY_X, UI_BODY_Y); Home gets the whole screen. Read g_ui to fill it in.
     void (*build)(lv_obj_t *body);
-    void (*event)(int ev);   // optional
+    void (*event)(int ev);   // optional; only while the page is built (UI_EV_DESTROY ends that)
+    // Optional; every event, built or not, before `event`. For state the page keeps that
+    // must stay current while it is not built. Must not touch LVGL objects.
+    void (*model)(int ev);
     bool (*available)(void); // optional; NULL = always. Settings switches and capabilities.
 } ui_page_t;
 
@@ -140,7 +156,11 @@ extern const ui_page_t ui_page_home, ui_page_system, ui_page_music, ui_page_shor
 #define UI_HOME_DOCK_H 64
 
 // ---- navigation (ui_nav.c) -----------------------------------------------------------------
-void ui_nav_build(lv_obj_t *scr);  // every page, header, dock, sheet
+void ui_nav_build(lv_obj_t *scr);  // Home, its dock, the sheet (other pages: ui_nav_ensure)
+// Builds a page if it isn't yet (ui_nav_show does this). Safe from an event handler.
+void ui_nav_ensure(int tab);
+bool ui_nav_built(int tab);
+lv_obj_t *ui_nav_root(int tab);    // the page's full-screen root; NULL while not built
 void ui_nav_show(int tab, bool animate);
 int ui_nav_tab(void);
 bool ui_tab_available(int tab);

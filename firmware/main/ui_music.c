@@ -535,9 +535,11 @@ static void build(lv_obj_t *body)
     refresh(false);
 }
 
-// A media control the player didn't take (seek, volume, play / pause...): say so once.
-static void result_toast(void)
+// A media control the player didn't take (seek, volume, play / pause...): say so once,
+// whether it came from here or from Home's tile, built or not.
+static void model(int ev)
 {
+    if (ev != UI_EV_RESULT) return;
     const ui_action_result_t *r = &g_ui.result;
     if (r->kind != UI_ACT_MEDIA || r->ok) return;
     const char *what = strncmp(r->id, "seek:", 5) == 0     ? TR("Couldn't seek", "Impossible de changer de position")
@@ -548,8 +550,6 @@ static void result_toast(void)
     if (why[0]) snprintf(msg, sizeof(msg), "%s · %s", what, why);
     else snprintf(msg, sizeof(msg), "%s", what);
     ui_toast(msg, TK.warn);
-    progress_refresh();
-    volume_refresh();
 }
 
 static void event(int ev)
@@ -569,7 +569,10 @@ static void event(int ev)
         progress_refresh();
         volume_refresh();
         break;
-    case UI_EV_RESULT: result_toast(); break;
+    case UI_EV_RESULT:  // the toast is the model's; a refused seek / volume springs back here
+        progress_refresh();
+        volume_refresh();
+        break;
     case UI_EV_SHOW:
     case UI_EV_HIDE:
         s_shown = ev == UI_EV_SHOW;
@@ -590,5 +593,5 @@ static bool available(void) { return g_ui.set.on[SET_TAB_MUSIC] && (g_ui.caps & 
 
 const ui_page_t ui_page_music = {
     .name_en = "Music", .name_fr = "Musique", .glyph = UI_GLYPH_MUSIC, .identity = UI_ID_MUSIC,
-    .build = build, .event = event, .available = available,
+    .build = build, .event = event, .model = model, .available = available,
 };

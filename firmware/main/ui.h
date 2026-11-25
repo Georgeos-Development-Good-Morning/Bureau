@@ -189,6 +189,8 @@ void ui_set_sites(const ui_site_t *sites, int n);
 void ui_action_result(const ui_action_result_t *r);
 // Number of LVGL objects on the screen and the top layer (diagnostics).
 int ui_obj_count(void);
+// Objects in one page (diagnostics); -1 while it isn't built (pages are built when first opened).
+int ui_page_obj_count(int tab);
 // The cover of the current track: w x h pixels of RGB565, copied. NULL removes it.
 void ui_set_album_art(const uint8_t *rgb565, int w, int h);
 // Covers the screen with "Updating... 42 %" during a firmware update; a negative value removes it.

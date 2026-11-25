@@ -13,6 +13,9 @@ gcc $FLAGS -DHUB_HOST_TEST test_hub.c ../main/hub_server.c build/cJSON/cJSON.c -
 gcc $FLAGS -DHUB_HOST_TEST -DPAIR_HOST_TEST -DWIFI_STORE_HOST_TEST test_security.c ../main/pair.c ../main/wifi_store.c \
     ../main/hub_server.c build/cJSON/cJSON.c -lm -o build/test_security
 gcc $FLAGS test_shopping_cmd.c ../main/shopping.c -o build/test_shopping_cmd
+# Home's board and the balanced grid (main/ui_layout.c: no LVGL).
+gcc $FLAGS test_layout.c ../main/ui_layout.c -o build/test_layout
 build/test_hub
 build/test_security
 build/test_shopping_cmd
+build/test_layout

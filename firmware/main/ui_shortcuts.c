@@ -15,23 +15,25 @@
 #include "ui_internal.h"
 
 #define LIP       5     // the key's bottom edge, px
-#define SENDING_MS 350  // "Sending…" (the message is gone by then: this is only for the eye)
-#define SENT_MS   1600  // "Sent"
-#define FAILED_MS 2400  // "Not sent"
-#define STARTED_MS 1800  // "Started"
-#define ERROR_MS  4500   // "Failed · reason": long enough to read
-#define RESULT_WAIT_MS 5000  // an answer later than this is ignored (the key already said "Sent")
 
-enum { FB_NONE, FB_SENDING, FB_SENT, FB_OFFLINE, FB_STARTED, FB_FAILED };
+// What the key's chip says (ui_req_t): "Sending…" (350 ms, the message is gone by then: this
+// is only for the eye), "Sent" (1.6 s), "Not sent" (offline, 2.4 s), "Started" (1.8 s),
+// "Failed · reason" (4.5 s: long enough to read).
+static const ui_req_rule_t FEEDBACK[UI_REQ_STATES] = {
+    [UI_REQ_PENDING] = {350, UI_REQ_SENT},       [UI_REQ_SENT] = {1600, UI_REQ_NONE},
+    [UI_REQ_OFFLINE] = {2400, UI_REQ_NONE},      [UI_REQ_CONFIRMED] = {1800, UI_REQ_NONE},
+    [UI_REQ_FAILED] = {4500, UI_REQ_NONE},
+};
+// How long an action_result may take: later answers are ignored (the key already said "Sent").
+static const ui_req_rule_t WAIT[UI_REQ_STATES] = {[UI_REQ_PENDING] = {5000, UI_REQ_NONE}};
 
 typedef struct {
-    lv_obj_t *key, *badge, *glyph, *label, *chip, *chip_dot, *chip_text;
+    lv_obj_t *key, *badge, *glyph, *label;
+    ui_chip_t chip;
     int glyph_id;  // what `glyph` shows: a UI_GLYPH_* or -1 for a letter
     uint32_t color;
-    int fb;        // FB_*
-    uint32_t fb_at;
-    bool waiting;      // sent, and an action_result may still come
-    uint32_t sent_at;
+    ui_req_t fb;    // what the chip says
+    ui_req_t wait;  // pending while an action_result may still come
     char reason[UI_ACT_ERROR_LEN];  // why it failed, from the companion
 } key_t;
 
@@ -67,30 +69,29 @@ static int glyph_for(const ui_shortcut_t *sc)
 // ---- feedback -------------------------------------------------------------------------------
 static void key_feedback(key_t *k)
 {
-    int fb = k->fb;
-    ui_show(k->chip, fb != FB_NONE);
+    int fb = k->fb.state;
+    ui_show(k->chip.obj, fb != UI_REQ_NONE);
     // The chip in the key's corner: a breathing dot while sending, then what became of it.
     // "Sent" only says the message left; "Started" is the companion's word that it launched.
-    bool bad = fb == FB_OFFLINE || fb == FB_FAILED;
-    uint32_t c = bad ? TK.hot : fb == FB_SENT ? TK.ok : fb == FB_STARTED ? TK.ok : TK.accent;
-    ui_bg(k->chip_dot, c);
-    ui_pulse(k->chip_dot, fb == FB_SENDING, 300);
+    bool bad = fb == UI_REQ_OFFLINE || fb == UI_REQ_FAILED;
+    bool good = fb == UI_REQ_SENT || fb == UI_REQ_CONFIRMED;
+    uint32_t c = bad ? TK.hot : good ? TK.ok : TK.accent;
     char text[96];
     const char *why = ui_reason_text(k->reason);
-    if (fb == FB_FAILED && why[0]) snprintf(text, sizeof(text), "%s · %s", TR("Failed", "Échec"), why);
-    else snprintf(text, sizeof(text), "%s", fb == FB_SENDING   ? TR("Sending…", "Envoi…")
-                                            : fb == FB_SENT    ? TR("Sent", "Envoyé")
-                                            : fb == FB_STARTED ? TR("Started", "Lancé")
-                                            : fb == FB_FAILED  ? TR("Failed", "Échec")
-                                                               : TR("Not sent", "Non envoyé"));
-    lv_label_set_text(k->chip_text, text);
+    if (fb == UI_REQ_FAILED && why[0]) snprintf(text, sizeof(text), "%s · %s", TR("Failed", "Échec"), why);
+    else snprintf(text, sizeof(text), "%s", fb == UI_REQ_PENDING     ? TR("Sending…", "Envoi…")
+                                            : fb == UI_REQ_SENT      ? TR("Sent", "Envoyé")
+                                            : fb == UI_REQ_CONFIRMED ? TR("Started", "Lancé")
+                                            : fb == UI_REQ_FAILED    ? TR("Failed", "Échec")
+                                                                     : TR("Not sent", "Non envoyé"));
+    ui_chip_set(&k->chip, c, text, fb == UI_REQ_PENDING ? TK.text : c);
+    ui_pulse(k->chip.dot, fb == UI_REQ_PENDING, 300);
     // As wide as the text, but never wider than the key (a long reason ends in "...").
     int tw = (int)lv_text_get_width(text, strlen(text), FT.caption, 0) + 1;
     int max_w = (int)lv_obj_get_style_width(k->key, 0) - 24 - 2 * 10 - 8 - 6;
-    lv_obj_set_width(k->chip_text, tw < max_w ? tw : max_w > 40 ? max_w : 40);
-    ui_text_color(k->chip_text, fb == FB_SENDING ? TK.text : c);
+    lv_obj_set_width(k->chip.text, tw < max_w ? tw : max_w > 40 ? max_w : 40);
     // Sent / started: the key's lip turns green for a moment; not sent or failed: red.
-    lv_obj_set_style_border_color(k->key, UI_HEX(fb == FB_SENT || fb == FB_STARTED ? TK.ok
+    lv_obj_set_style_border_color(k->key, UI_HEX(good ? TK.ok
                                                  : bad                             ? TK.hot
                                                  : ui_mix(k->color, TK.surface, TK.dark ? 30 : 45)),
                                   0);
@@ -102,16 +103,9 @@ static void timer_cb(lv_timer_t *t)
     bool busy = false;
     for (int i = 0; i < s_built; i++) {
         key_t *k = &s_key[i];
-        uint32_t age = now - k->fb_at;
-        int was = k->fb;
-        if (k->fb == FB_SENDING && age >= SENDING_MS) k->fb = FB_SENT, k->fb_at = now;
-        else if (k->fb == FB_SENT && age >= SENT_MS) k->fb = FB_NONE;
-        else if (k->fb == FB_OFFLINE && age >= FAILED_MS) k->fb = FB_NONE;
-        else if (k->fb == FB_STARTED && age >= STARTED_MS) k->fb = FB_NONE;
-        else if (k->fb == FB_FAILED && age >= ERROR_MS) k->fb = FB_NONE;
-        if (k->waiting && now - k->sent_at >= RESULT_WAIT_MS) k->waiting = false;
-        if (k->fb != was) key_feedback(k);
-        busy |= k->fb != FB_NONE || k->waiting;
+        ui_req_step(&k->wait, WAIT, now);
+        if (ui_req_step(&k->fb, FEEDBACK, now)) key_feedback(k);
+        busy |= ui_req_busy(&k->fb) || ui_req_busy(&k->wait);
     }
     if (!busy) lv_timer_pause(t);
 }
@@ -124,16 +118,15 @@ static void key_cb(lv_event_t *e)
     if (i >= g_ui.n_shortcuts) return;
     key_t *k = &s_key[i];
     k->reason[0] = 0;
+    uint32_t now = lv_tick_get();
     if (g_ui.online) {
         hub_server_send_action("shortcut", g_ui.shortcuts[i].id);
-        k->fb = FB_SENDING;
-        k->waiting = true;
-        k->sent_at = lv_tick_get();
+        ui_req_set(&k->fb, UI_REQ_PENDING, now);
+        ui_req_set(&k->wait, UI_REQ_PENDING, now);
     } else {
-        k->fb = FB_OFFLINE;
-        k->waiting = false;
+        ui_req_set(&k->fb, UI_REQ_OFFLINE, now);
+        ui_req_set(&k->wait, UI_REQ_NONE, now);
     }
-    k->fb_at = lv_tick_get();
     key_feedback(k);
     if (s_timer) lv_timer_resume(s_timer);
 }
@@ -145,11 +138,11 @@ static void on_result(void)
     if (r->kind != UI_ACT_SHORTCUT) return;
     for (int i = 0; i < s_built && i < g_ui.n_shortcuts; i++) {
         key_t *k = &s_key[i];
-        if (!k->waiting || strcmp(g_ui.shortcuts[i].id, r->id) != 0) continue;
-        k->waiting = false;
-        k->fb = r->ok ? FB_STARTED : FB_FAILED;
+        if (!ui_req_busy(&k->wait) || strcmp(g_ui.shortcuts[i].id, r->id) != 0) continue;
+        uint32_t now = lv_tick_get();
+        ui_req_set(&k->wait, UI_REQ_NONE, now);
+        ui_req_set(&k->fb, r->ok ? UI_REQ_CONFIRMED : UI_REQ_FAILED, now);
         snprintf(k->reason, sizeof(k->reason), "%s", r->ok ? "" : r->error);
-        k->fb_at = lv_tick_get();
         key_feedback(k);
         if (s_timer) lv_timer_resume(s_timer);
     }
@@ -176,17 +169,10 @@ static key_t *key_get(int i)
     k->label = ui_label(k->key, FT.heading, TK.text, "");
     lv_obj_set_style_text_align(k->label, LV_TEXT_ALIGN_CENTER, 0);
     lv_label_set_long_mode(k->label, LV_LABEL_LONG_DOT);
-    k->chip = ui_hbox(k->key, 6);
-    lv_obj_set_style_bg_opa(k->chip, LV_OPA_COVER, 0);
-    lv_obj_set_style_bg_color(k->chip, UI_HEX(TK.bg), 0);
-    lv_obj_set_style_radius(k->chip, UI_R_FULL, 0);
-    lv_obj_set_style_pad_hor(k->chip, 10, 0);
-    lv_obj_set_style_pad_ver(k->chip, 5, 0);
-    lv_obj_align(k->chip, LV_ALIGN_TOP_RIGHT, -12, 12);
-    k->chip_dot = ui_dot(k->chip, 8, TK.accent);
-    k->chip_text = ui_label(k->chip, FT.caption, TK.text, "");
-    lv_label_set_long_mode(k->chip_text, LV_LABEL_LONG_DOT);  // a long failure reason ends in "..."
-    ui_show(k->chip, false);
+    ui_chip_make(&k->chip, k->key, 5);
+    lv_obj_align(k->chip.obj, LV_ALIGN_TOP_RIGHT, -12, 12);
+    lv_label_set_long_mode(k->chip.text, LV_LABEL_LONG_DOT);  // a long failure reason ends in "..."
+    ui_show(k->chip.obj, false);
     return k;
 }
 
@@ -195,16 +181,17 @@ static void layout(int n)
 {
     if (n == s_layout_n) return;
     s_layout_n = n;
-    int rows = n <= 3 ? 1 : 2, first = n <= 3 ? n : (n + 1) / 2;
-    int h = rows == 1 ? (n == 1 ? 260 : UI_BODY_H - 40) : (UI_BODY_H - UI_GAP) / 2;
-    int y0 = rows == 1 ? (UI_BODY_H - h) / 2 : 0;
+    // The balanced grid (ui_grid_cell); one row is a little shorter than the body, centred,
+    // and a single key is a big square-ish key in the middle.
+    int rows = ui_grid_rows(n);
+    int area_h = rows == 1 ? (n == 1 ? 260 : UI_BODY_H - 40) : UI_BODY_H;
+    int y0 = (UI_BODY_H - area_h) / 2;
     for (int i = 0; i < n; i++) {
         key_t *k = key_get(i);
-        int row = i < first ? 0 : 1, in_row = row ? n - first : first, col = row ? i - first : i;
-        int w = (UI_BODY_W - (in_row - 1) * UI_GAP) / in_row;
-        if (n == 1) w = 360;
-        int x = n == 1 ? (UI_BODY_W - w) / 2 : col * (w + UI_GAP);
-        lv_obj_set_pos(k->key, x, y0 + row * (h + UI_GAP));
+        ui_cell_t c = ui_grid_cell(n, i, UI_BODY_W, area_h, UI_GAP);
+        if (n == 1) c.w = 360, c.x = (UI_BODY_W - c.w) / 2;
+        int w = c.w, h = c.h;
+        lv_obj_set_pos(k->key, c.x, y0 + c.y);
         lv_obj_set_size(k->key, w, h - LIP);
         int badge = h >= 220 ? 96 : 76;
         lv_obj_set_size(k->badge, badge, badge);

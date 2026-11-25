@@ -20,7 +20,8 @@
 static lv_obj_t *s_user, *s_grid, *s_total, *s_total_text, *s_streak, *s_streak_text, *s_count[3], *s_count_sub[3],
     *s_ci_card, *s_waiting, *s_nodata, *s_offline, *s_top, *s_row, *s_ci_none;
 static struct {
-    lv_obj_t *row, *repo, *chip, *chip_dot, *chip_text;
+    lv_obj_t *row, *repo;
+    ui_chip_t chip;
 } s_ci[UI_GH_REPOS];
 static int s_cols;  // columns of the chart drawn so far (it sweeps in when the page opens)
 static bool s_shown;
@@ -118,7 +119,7 @@ static void anim_refresh(bool opened)
     }
     for (int i = 0; i < UI_GH_REPOS; i++) {
         bool pulse = s_shown && i < g_ui.github.n_ci && g_ui.github.ci[i].status == UI_CI_RUNNING;
-        ui_pulse(s_ci[i].chip_dot, pulse, 700);
+        ui_pulse(s_ci[i].chip.dot, pulse, 700);
     }
 }
 
@@ -178,10 +179,8 @@ static void refresh(void)
         int st = g->ci[i].status;
         if (st < 0 || st > 3) st = UI_CI_UNKNOWN;
         lv_label_set_text(s_ci[i].repo, g->ci[i].repo);
-        lv_label_set_text(s_ci[i].chip_text, ci_text[st]);
-        ui_text_color(s_ci[i].chip_text, st == UI_CI_UNKNOWN ? TK.text2 : ci_color[st]);
-        ui_bg(s_ci[i].chip_dot, ci_color[st]);
-        ui_bg(s_ci[i].chip, st == UI_CI_UNKNOWN ? TK.surface2 : ui_mix(ci_color[st], TK.surface, TK.dark ? 16 : 12));
+        ui_chip_set(&s_ci[i].chip, ci_color[st], ci_text[st], st == UI_CI_UNKNOWN ? TK.text2 : ci_color[st]);
+        ui_chip_bg(&s_ci[i].chip, st == UI_CI_UNKNOWN ? TK.surface2 : ui_mix(ci_color[st], TK.surface, TK.dark ? 16 : 12));
     }
     lv_obj_invalidate(s_grid);
     anim_refresh(false);
@@ -194,7 +193,7 @@ static void build(lv_obj_t *body)
     static const char *const EN2[3] = {"opened by you", "", "assigned to you"};
     static const char *const FR2[3] = {"ouvertes par vous", "", "qui vous sont assignées"};
     s_shown = false;
-    s_wait_from = lv_tick_get() | 1;
+    if (!s_wait_from) s_wait_from = lv_tick_get() | 1;
     s_user = ui_label(ui_nav_header_actions(UI_TAB_GITHUB), FT.label, TK.text2, "");
     ui_one_line(s_user, 300);
     lv_obj_set_style_text_align(s_user, LV_TEXT_ALIGN_RIGHT, 0);
@@ -270,26 +269,24 @@ static void build(lv_obj_t *body)
         s_ci[i].repo = ui_label(line, FT.body, TK.text, "");
         ui_one_line(s_ci[i].repo, 148);
         lv_obj_align(s_ci[i].repo, LV_ALIGN_LEFT_MID, 0, 0);
-        s_ci[i].chip = ui_hbox(line, 6);
-        lv_obj_set_style_bg_opa(s_ci[i].chip, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(s_ci[i].chip, UI_R_FULL, 0);
-        lv_obj_set_style_pad_hor(s_ci[i].chip, 10, 0);
-        lv_obj_set_style_pad_ver(s_ci[i].chip, 4, 0);
-        lv_obj_align(s_ci[i].chip, LV_ALIGN_RIGHT_MID, 0, 0);
-        s_ci[i].chip_dot = ui_dot(s_ci[i].chip, 8, TK.text3);
-        s_ci[i].chip_text = ui_label(s_ci[i].chip, FT.caption, TK.text2, "");
+        ui_chip_make(&s_ci[i].chip, line, 4);
+        lv_obj_align(s_ci[i].chip.obj, LV_ALIGN_RIGHT_MID, 0, 0);
     }
     refresh();
+}
+
+// How long the computer has been there without sending anything, timed whether or not the
+// page is built: from the first event after boot, and again from each (re)connection.
+static void model(int ev)
+{
+    if (ev == UI_EV_ONLINE || !s_wait_from) s_wait_from = lv_tick_get() | 1;
 }
 
 static void event(int ev)
 {
     switch (ev) {
     case UI_EV_GITHUB: refresh(); break;
-    case UI_EV_ONLINE:
-        s_wait_from = lv_tick_get() | 1;  // the wait for data starts again
-        refresh();
-        break;
+    case UI_EV_ONLINE: refresh(); break;
     case UI_EV_TICK:
         if (!have_data()) empty_refresh();
         break;
@@ -306,5 +303,5 @@ static bool available(void) { return g_ui.set.on[SET_TAB_GITHUB] && (g_ui.caps &
 
 const ui_page_t ui_page_github = {
     .name_en = "GitHub", .name_fr = "GitHub", .glyph = UI_GLYPH_BRANCH, .identity = UI_ID_GITHUB,
-    .build = build, .event = event, .available = available,
+    .build = build, .event = event, .model = model, .available = available,
 };

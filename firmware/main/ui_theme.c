@@ -121,6 +121,60 @@ uint32_t ui_mix(uint32_t a, uint32_t b, int pct_a)
     return out;
 }
 
+// HSL with integers: hue 0-1535 (six sectors of 256; -1 for a grey), saturation and lightness 0-255.
+static void rgb_hsl(uint32_t c, int *h, int *s, int *l)
+{
+    int r = (c >> 16) & 0xFF, g = (c >> 8) & 0xFF, b = c & 0xFF;
+    int mx = r > g ? (r > b ? r : b) : (g > b ? g : b), mn = r < g ? (r < b ? r : b) : (g < b ? g : b);
+    int d = mx - mn;
+    *l = (mx + mn) / 2;
+    if (d == 0) {
+        *h = -1;
+        *s = 0;
+        return;
+    }
+    *s = d * 255 / (mx + mn <= 255 ? mx + mn : 510 - mx - mn);
+    int hh = mx == r ? (g - b) * 256 / d : mx == g ? 512 + (b - r) * 256 / d : 1024 + (r - g) * 256 / d;
+    *h = hh < 0 ? hh + 1536 : hh;
+}
+
+static uint32_t hsl_rgb(int h, int s, int l)
+{
+    int c = (255 - (2 * l > 255 ? 2 * l - 255 : 255 - 2 * l)) * s / 255;  // chroma
+    int hp = h % 512, x = c * (256 - (hp > 256 ? hp - 256 : 256 - hp)) / 256, m = l - c / 2;
+    int r, g, b;
+    switch (h / 256) {
+    case 0: r = c, g = x, b = 0; break;
+    case 1: r = x, g = c, b = 0; break;
+    case 2: r = 0, g = c, b = x; break;
+    case 3: r = 0, g = x, b = c; break;
+    case 4: r = x, g = 0, b = c; break;
+    default: r = c, g = 0, b = x; break;
+    }
+    r += m, g += m, b += m;
+    r = r < 0 ? 0 : r > 255 ? 255 : r;
+    g = g < 0 ? 0 : g > 255 ? 255 : g;
+    b = b < 0 ? 0 : b > 255 ? 255 : b;
+    return (uint32_t)(r << 16 | g << 8 | b);
+}
+
+uint32_t ui_mix_hue(uint32_t from, uint32_t to, int t)
+{
+    if (t <= 0) return from;
+    if (t >= 256) return to;
+    int h1, s1, l1, h2, s2, l2;
+    rgb_hsl(from, &h1, &s1, &l1);
+    rgb_hsl(to, &h2, &s2, &l2);
+    if (h1 < 0 && h2 < 0) return ui_mix(to, from, t * 100 / 256);  // grey to grey
+    if (h1 < 0) h1 = h2;
+    if (h2 < 0) h2 = h1;
+    int dh = h2 - h1;
+    if (dh > 768) dh -= 1536;
+    if (dh < -768) dh += 1536;
+    int h = (h1 + dh * t / 256 + 1536) % 1536;
+    return hsl_rgb(h, s1 + (s2 - s1) * t / 256, l1 + (l2 - l1) * t / 256);
+}
+
 int ui_luma(uint32_t c)
 {
     return (int)((((c >> 16) & 0xFF) * 299 + ((c >> 8) & 0xFF) * 587 + (c & 0xFF) * 114) / 1000);
