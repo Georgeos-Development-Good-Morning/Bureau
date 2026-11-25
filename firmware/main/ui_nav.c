@@ -10,12 +10,13 @@ static const ui_page_t *const PAGES[UI_TAB_COUNT] = {
     [UI_TAB_MUSIC] = &ui_page_music,         [UI_TAB_SHORTCUTS] = &ui_page_shortcuts,
     [UI_TAB_LIGHTS] = &ui_page_lights,       [UI_TAB_SHOPPING] = &ui_page_shopping,
     [UI_TAB_TRANSIT] = &ui_page_transit,     [UI_TAB_AGENDA] = &ui_page_agenda,
-    [UI_TAB_GITHUB] = &ui_page_github,       [UI_TAB_SETTINGS] = &ui_page_settings,
+    [UI_TAB_GITHUB] = &ui_page_github,       [UI_TAB_CLAUDE] = &ui_page_claude,
+    [UI_TAB_SETTINGS] = &ui_page_settings,
 };
 
 // The dock: Home, then the first three available apps in this order, then "All apps".
 static const int DOCK_PRIORITY[] = {UI_TAB_MUSIC,   UI_TAB_LIGHTS, UI_TAB_SHOPPING,  UI_TAB_SYSTEM, UI_TAB_TRANSIT,
-                                    UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_SHORTCUTS, UI_TAB_SETTINGS};
+                                    UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_CLAUDE, UI_TAB_SHORTCUTS, UI_TAB_SETTINGS};
 #define DOCK_APPS 3
 #define DOCK_BTN  52
 #define DOCK_GAP  10

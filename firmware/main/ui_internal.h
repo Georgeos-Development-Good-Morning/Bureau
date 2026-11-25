@@ -70,6 +70,8 @@ typedef struct {
     uint8_t lights_pending;  // bit per light: tapped here, not yet confirmed by the companion
     uint8_t lights_want;     // bit per light: the on/off state a pending Home toggle asked for
     ui_transit_t transit;
+    ui_claude_t claude;
+    uint32_t claude_tick;  // lv_tick when g_ui.claude arrived: ages advance from there
     bool hold_ambient;  // something full-screen is up (System's performance mode): no Standby on idle
 } ui_model_t;
 
@@ -91,6 +93,7 @@ enum {
     UI_EV_GITHUB,
     UI_EV_LIGHTS,
     UI_EV_TRANSIT,
+    UI_EV_CLAUDE,     // g_ui.claude changed
     UI_EV_SHOPPING,
     UI_EV_LAYOUT,     // capabilities or settings changed: show / hide parts
     UI_EV_TICK,       // once a second (clock, media position)
@@ -113,7 +116,7 @@ typedef struct {
 } ui_page_t;
 
 extern const ui_page_t ui_page_home, ui_page_system, ui_page_music, ui_page_shortcuts, ui_page_lights,
-    ui_page_shopping, ui_page_transit, ui_page_agenda, ui_page_github, ui_page_settings;
+    ui_page_shopping, ui_page_transit, ui_page_agenda, ui_page_github, ui_page_claude, ui_page_settings;
 
 // Home's grid (ui_home.c) and the dock under it (ui_nav.c).
 #define UI_HOME_ROW1_Y 16
@@ -167,6 +170,15 @@ bool ui_attention(int tab);
 // The most important of those as one short line ("Portfolio is down"), and its
 // page; NULL when all is well.
 const char *ui_attention_text(int *tab);
+// Claude Code (ui.c): the first session waiting on the user, preferring a permission
+// prompt; -1 when none. `with_input` also counts sessions that finished and wait for a reply.
+int ui_claude_waiting(bool with_input);
+// Seconds since a Claude session entered its state, or the usage reading's age, advanced
+// locally since the message arrived; -1 when unknown.
+int ui_claude_age(int age_s);
+// "2 h 10 min" / "3 min" / "12 s" (EN and FR read the same). `short_form` drops the minutes
+// after hours ("2 h") and days show as "3 d" / "3 j".
+void ui_duration_text(char *buf, int n, int seconds, bool short_form);
 // Pages that only have something to show while the computer is connected.
 bool ui_tab_needs_pc(int tab);
 // The night hours from menuconfig (CONFIG_BUREAU_NIGHT_START..END) and the clock is set.

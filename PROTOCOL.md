@@ -156,7 +156,7 @@ capability is on. Every field is optional; a missing field means "unknown".
 - `usage` comes only from Claude Code's status line `rate_limits`, which Claude Code
   provides for Pro/Max subscriptions after a session's first reply. It is omitted
   (or `null`) when unknown; each window may be missing on its own. `pct` is 0–100,
-  `resets_in_s` is seconds until that window resets, `age_s` is how old the
+  `resets_in_s` is seconds until that window resets, counted from when the message is sent; `age_s` is how old the
   reading is. The board never shows a missing window as 0 %.
 - `sessions`: up to 4, most urgent first (`permission`, `input`, `working`, `done`).
   - `id`: first 8 hex characters of Claude Code's session id (opaque, for tracking only).

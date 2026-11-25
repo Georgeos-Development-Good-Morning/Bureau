@@ -898,6 +898,14 @@ lv_obj_t *ui_icon(lv_obj_t *parent, int glyph, int size, uint32_t c)
         stroke(box, size, c, PTS(6, 8, 10, 12, 6, 16));
         stroke(box, size, c, PTS(12, 16, 17, 16));
         break;
+    case UI_GLYPH_AGENT: {  // a speech bubble with three dots: a coding agent at work
+        lv_obj_t *b = ring(box, size, c, 2, 3, 20);
+        lv_obj_set_style_radius(b, 6 * size / 24, 0);
+        lv_obj_set_height(b, 15 * size / 24);
+        stroke(box, size, c, PTS(8, 18, 6, 22, 13, 18));
+        for (int k = 0; k < 3; k++) fill(box, size, c, 5 + 5 * k, 8, 4, 4, 99);
+        break;
+    }
     case UI_GLYPH_GLOBE:
         ring(box, size, c, 2, 2, 20);
         stroke(box, size, c, PTS(3, 12, 21, 12));

@@ -13,6 +13,9 @@
 // During the night hours (CONFIG_BUREAU_NIGHT_*) it turns dim red on black,
 // without artwork, colourful weather icons or a second hand.
 //
+// A Claude Code session waiting for a permission decision adds one quiet line at the top
+// ("bureau needs approval · Bash"), in amber (dim red at night), and nothing else changes.
+//
 // Cheap on purpose: built when opened and deleted when closed; it changes at
 // most once a second (the analog second hand, whose object only covers the
 // hand) and otherwise once a minute (the time label). Nothing animates.
@@ -44,6 +47,7 @@ static struct {
     lv_obj_t *date, *date2;
     comp_t c[C_COUNT];
     lv_obj_t *div[2];
+    lv_obj_t *alert, *alert_text;
 } A;
 
 static void close_cb(lv_event_t *e);
@@ -276,6 +280,25 @@ static void comp_layout(void)
     }
 }
 
+// ---- alert: a Claude session waits for approval ---------------------------------------------
+static void alert_refresh(void)
+{
+    int i = g_ui.online && ui_tab_available(UI_TAB_CLAUDE) ? ui_claude_waiting(false) : -1;
+    ui_show(A.alert, i >= 0);
+    if (i < 0) return;
+    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
+    const char *name = s->project[0] ? s->project : "Claude Code";
+    char buf[96];
+    if (s->detail[0]) snprintf(buf, sizeof(buf), TR("%s needs approval · %s", "%s attend votre accord · %s"), name, s->detail);
+    else snprintf(buf, sizeof(buf), TR("%s needs approval", "%s attend votre accord"), name);
+    set_text(A.alert_text, buf);
+    // A very long project name ends in "..." rather than running off the screen.
+    int room = UI_SCREEN_W - 2 * 48 - 18;
+    bool fits = lv_text_get_width(buf, strlen(buf), FT.label, 0) <= room;
+    lv_label_set_long_mode(A.alert_text, fits ? LV_LABEL_LONG_WRAP : LV_LABEL_LONG_DOT);
+    lv_obj_set_width(A.alert_text, fits ? LV_SIZE_CONTENT : room);
+}
+
 // ---- building -------------------------------------------------------------------------------
 static void build_digital(void)
 {
@@ -339,8 +362,13 @@ static void build(void)
     }
     for (int i = 0; i < C_COUNT; i++) comp_make(&A.c[i], i);
     if (A.night) ui_show(A.c[C_WEATHER].icon, false);
+    A.alert = ui_hbox(A.root, UI_SP_S);
+    lv_obj_align(A.alert, LV_ALIGN_TOP_MID, 0, 10);
+    ui_dot(A.alert, 10, A.pal.alert);
+    A.alert_text = ui_label(A.alert, FT.label, A.pal.alert, "");
     clock_refresh();
     comp_layout();
+    alert_refresh();
 }
 
 static void destroy(void)
@@ -389,7 +417,11 @@ void ui_ambient_event(int ev)
     case UI_EV_WEATHER:
     case UI_EV_AGENDA:
     case UI_EV_LAYOUT:
-    case UI_EV_ONLINE: comp_layout(); break;
+    case UI_EV_ONLINE:
+        comp_layout();
+        alert_refresh();
+        break;
+    case UI_EV_CLAUDE: alert_refresh(); break;
     case UI_EV_DESTROY: destroy(); break;
     default: break;
     }

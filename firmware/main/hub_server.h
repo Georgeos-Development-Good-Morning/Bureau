@@ -79,3 +79,5 @@ int hub_parse_lights(const struct cJSON *data, ui_light_t *lights);           //
 int hub_parse_countdowns(const struct cJSON *data, ui_countdown_t *events);   // UI_MAX_COUNTDOWNS
 int hub_parse_sites(const struct cJSON *data, ui_site_t *sites);              // UI_MAX_SITES
 int hub_parse_shortcuts(const struct cJSON *data, ui_shortcut_t *items);      // UI_MAX_SHORTCUTS
+// Missing usage windows stay unknown (never 0 %); sessions with an unknown state are skipped.
+void hub_parse_claude(const struct cJSON *data, ui_claude_t *c);

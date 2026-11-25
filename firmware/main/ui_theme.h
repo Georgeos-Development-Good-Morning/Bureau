@@ -28,7 +28,7 @@ enum {
 enum {
     UI_ID_HOME, UI_ID_CLOCK, UI_ID_WEATHER, UI_ID_MUSIC, UI_ID_SYSTEM, UI_ID_SHORTCUTS,
     UI_ID_LIGHTS, UI_ID_SHOPPING, UI_ID_TRANSIT, UI_ID_AGENDA, UI_ID_GITHUB, UI_ID_SETTINGS,
-    UI_ID_CONNECT, UI_ID_COUNT
+    UI_ID_CONNECT, UI_ID_CLAUDE, UI_ID_COUNT
 };
 
 typedef struct {
@@ -144,6 +144,9 @@ extern ui_fonts_t FT;  // the type scale
 // ---- load thresholds ------------------------------------------------------------------------
 #define UI_LOAD_WARN 80
 #define UI_LOAD_HOT  92
+// Plan usage (Claude): a window nearly used up is a warning, not yet an emergency at 92.
+#define UI_USAGE_WARN 80
+#define UI_USAGE_HOT  95
 
 // The em dash shown for a value that is unknown or unavailable (never "0").
 #define UI_DASH "\xE2\x80\x94"
@@ -175,6 +178,7 @@ uint32_t ui_temp_color(float celsius);
 typedef struct {
     uint32_t bg, fg, fg2, fg3;  // background, then text from loud to quiet
     uint32_t accent;            // the second hand, the playing dot
+    uint32_t alert;             // something waits on the user (a Claude permission prompt)
     uint32_t dial, tick;        // the analog face's ring and hour marks
 } ui_ambient_pal_t;
 ui_ambient_pal_t ui_ambient_pal(bool night);

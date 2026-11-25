@@ -30,6 +30,7 @@ enum {
     SET_THEME_FROST,    // theme: Frost (light); wins over Aurora if both are set
     SET_AMBIENT,        // Standby: a full-screen clock after two idle minutes
     SET_AMBIENT_ANALOG, // Standby shows an analog clock face (off: digital)
+    SET_TAB_CLAUDE,
     SET_COUNT
 };
 

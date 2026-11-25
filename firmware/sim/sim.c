@@ -22,6 +22,14 @@
 // BUREAU_SHOP=0 starts with an empty shopping list.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
+// BUREAU_CLAUDE=none|working|permission|input|mixed|nousage|stale|four announces the `claude`
+// capability and sends that Claude Code state (after the tab is shown, so a new permission
+// prompt toasts unless the Claude tab is open). The "claude" tab alone means "mixed".
+//   none: nothing yet (setup hint); working: one session working; permission: one waiting for
+//   approval and one working; input: one waiting for a reply; mixed: one of each state;
+//   nousage: sessions but no plan usage; stale: usage read 25 min ago, weekly window missing;
+//   four: four sessions with long project names, usage at 87 % and 97 %.
+// BUREAU_CLAUDE_SEQ=repeat|new|away: what happens 3 s after that first message (see below).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -152,10 +160,36 @@ int main(int argc,char**argv){
     ui_set_media(strcmp(st,"idle") ? &m : NULL);
   }
   if(!strcmp(st,"stale")){ online=false; run(150); run(24000); }
-  static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","settings"};
+  static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","claude","settings"};
+  const char*cl=getenv("BUREAU_CLAUDE"); if(!cl && !strcmp(tabarg,"claude")) cl="mixed";
+  if(cl) ui_set_capabilities(caps|CAP_CLAUDE);
   int shown_tab=0;
   for(int i=0;i<UI_TAB_COUNT;i++) if(!strcmp(tabarg,tabs[i])){ ui_show_tab(i); shown_tab=i; }
   if(!strcmp(tabarg,"perf")){ ui_show_tab(UI_TAB_SYSTEM); shown_tab=UI_TAB_SYSTEM; }
+  if(cl && online){
+    static ui_claude_t c; memset(&c,0,sizeof c);
+    ui_claude_window_t w5={true,42,2*3600+10*60}, w7={true,18,4*86400+15*3600};
+    if(strcmp(cl,"none") && strcmp(cl,"nousage")){ c.five_hour=w5; c.seven_day=w7; c.usage_known=true; c.age_s=35; }
+    #define SES(i_,id_,pr_,st_,de_,age_) do{ ui_claude_session_t*x=&c.sessions[i_]; strcpy(x->id,id_); strcpy(x->project,pr_); x->state=st_; strcpy(x->detail,de_); x->age_s=age_; }while(0)
+    if(!strcmp(cl,"working")){ SES(0,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=1; }
+    if(!strcmp(cl,"permission")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
+    if(!strcmp(cl,"input")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_INPUT,"",95); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
+    if(!strcmp(cl,"mixed")||!strcmp(cl,"nousage")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"a0c4e9f1","dotfiles",UI_CLAUDE_INPUT,"",192);
+      SES(2,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); SES(3,"5d6e7f80","notes",UI_CLAUDE_DONE,"",420); c.n_sessions=4; }
+    if(!strcmp(cl,"stale")){ c.age_s=25*60; c.seven_day.known=false; c.seven_day.resets_in_s=-1; SES(0,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=1; }
+    if(!strcmp(cl,"four")){ c.five_hour.pct=87; c.seven_day.pct=97; c.five_hour.resets_in_s=40*60;
+      SES(0,"3f2a91c0","infrastructure-terraform-modu",UI_CLAUDE_PERMISSION,"mcp__github__create_pul",4000);
+      SES(1,"a0c4e9f1","une-application-tres-longue-x",UI_CLAUDE_INPUT,"",7300);
+      SES(2,"77b0e1d2","WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",UI_CLAUDE_WORKING,"",100000);
+      SES(3,"5d6e7f80","",UI_CLAUDE_DONE,"",-1); c.n_sessions=4; }
+    ui_set_claude(&c);
+    // BUREAU_CLAUDE_SEQ: 3 s later the same message again (no second toast), "new" a second
+    // session that starts waiting for approval (a toast for it), "away" the computer leaves.
+    const char*seq=getenv("BUREAU_CLAUDE_SEQ");
+    if(seq){ run(300);
+      if(!strcmp(seq,"new")){ c.sessions[c.n_sessions-1]=(ui_claude_session_t){"99aa88bb","api",UI_CLAUDE_PERMISSION,"Edit",1}; }
+      if(!strcmp(seq,"away")) online=false; else ui_set_claude(&c); }
+  }
   run(200);
   if(!strcmp(tabarg,"perf")){ tap_x=800-16-60; tap_y=32; tap_down=true; run(10); tap_down=false; run(60); }
   if(!strcmp(tabarg,"apps")){ ui_show_launcher(true); run(60); }

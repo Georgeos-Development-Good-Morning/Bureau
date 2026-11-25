@@ -3,6 +3,10 @@
 //   row 1  [ clock ][ weather ][ music          ]
 //   row 2  [ system ][ agenda ][ transit ][ lights ]      (or shopping / "connect")
 //
+// While a Claude Code session waits on the user (a permission prompt, or a reply),
+// a Claude tile joins row 2 with the highest priority after "connect", so the least
+// urgent tile (agenda, then shopping) makes room for it until nobody is waiting.
+//
 // Every tile is a door to its app. Tiles whose data is missing or switched off
 // leave the board and the others share the room by weight, so the board stays
 // balanced from "everything" down to a clock and the weather. While the
@@ -15,25 +19,26 @@
 #include "shopping.h"
 #include "ui_internal.h"
 
-enum { T_CLOCK, T_WEATHER, T_MUSIC, T_CONNECT, T_SYSTEM, T_AGENDA, T_TRANSIT, T_LIGHTS, T_SHOPPING, T_COUNT };
+enum { T_CLOCK, T_WEATHER, T_MUSIC, T_CONNECT, T_SYSTEM, T_CLAUDE, T_AGENDA, T_TRANSIT, T_LIGHTS, T_SHOPPING, T_COUNT };
 
-static const int TILE_ID[T_COUNT] = {UI_ID_CLOCK,   UI_ID_WEATHER, UI_ID_MUSIC,  UI_ID_CONNECT, UI_ID_SYSTEM,
-                                     UI_ID_AGENDA, UI_ID_TRANSIT, UI_ID_LIGHTS, UI_ID_SHOPPING};
+static const int TILE_ID[T_COUNT] = {UI_ID_CLOCK,  UI_ID_WEATHER, UI_ID_MUSIC,   UI_ID_CONNECT, UI_ID_SYSTEM,
+                                     UI_ID_CLAUDE, UI_ID_AGENDA,  UI_ID_TRANSIT, UI_ID_LIGHTS,  UI_ID_SHOPPING};
 static const int TILE_TAB[T_COUNT] = {-1,
                                       -1,
                                       UI_TAB_MUSIC,
                                       -1,
                                       UI_TAB_SYSTEM,
+                                      UI_TAB_CLAUDE,
                                       UI_TAB_AGENDA,
                                       UI_TAB_TRANSIT,
                                       UI_TAB_LIGHTS,
                                       UI_TAB_SHOPPING};
 // Share of the row each tile takes (they are scaled to fill it).
-static const int TILE_WEIGHT[T_COUNT] = {300, 176, 268, 380, 176, 168, 152, 236, 220};
+static const int TILE_WEIGHT[T_COUNT] = {300, 176, 268, 380, 176, 168, 168, 152, 236, 220};
 // Row 2's tiles are narrower: a little less padding gives their content the room.
 #define PAD_ROW2 14
 // Row 2 holds at most four tiles; when more want in, the last of these stay out.
-static const int ROW2_PRIORITY[] = {T_CONNECT, T_SYSTEM, T_LIGHTS, T_TRANSIT, T_AGENDA, T_SHOPPING};
+static const int ROW2_PRIORITY[] = {T_CONNECT, T_CLAUDE, T_SYSTEM, T_LIGHTS, T_TRANSIT, T_AGENDA, T_SHOPPING};
 
 static struct {
     lv_obj_t *obj;
@@ -55,6 +60,8 @@ static lv_obj_t *s_cn_icon, *s_cn_title, *s_cn_hint, *s_cn_host;
 // system
 static lv_obj_t *s_sys_group, *s_ring[3], *s_ring_val[3], *s_ring_name[3], *s_spark, *s_spark_cap;
 static lv_chart_series_t *s_spark_ser;
+// claude
+static lv_obj_t *s_cl_icon, *s_cl_caption, *s_cl_dot, *s_cl_state, *s_cl_project, *s_cl_detail;
 // agenda
 static lv_obj_t *s_ag_caption, *s_ag_title;
 static ui_metric_t s_ag_num;
@@ -488,6 +495,66 @@ static void system_place(void)
     }
 }
 
+// ---- claude ---------------------------------------------------------------------------------
+// Only on the board while a session waits on the user: what it waits for, in which project.
+static void claude_build(lv_obj_t *t, ui_pal_t p)
+{
+    s_cl_icon = ui_icon(t, UI_GLYPH_AGENT, 22, p.hi);
+    lv_obj_set_pos(s_cl_icon, 0, -2);
+    s_cl_caption = text(t, FT.caption, p.hi, "Claude", 30, 0);
+    s_cl_dot = ui_dot(t, 10, TK.warn);
+    lv_obj_align(s_cl_dot, LV_ALIGN_TOP_RIGHT, 0, 3);
+    s_cl_state = text(t, FT.heading, p.fg, "", 0, 32);
+    s_cl_project = ui_label(t, FT.title, p.fg, "");
+    lv_obj_align(s_cl_project, LV_ALIGN_BOTTOM_LEFT, 0, -24);
+    s_cl_detail = ui_label(t, FT.caption, p.fg2, "");
+    lv_obj_align(s_cl_detail, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+}
+
+static void claude_place(void)
+{
+    int w = content_w(T_CLAUDE);
+    ui_one_line(s_cl_caption, w - 30 - 16);
+    ui_one_line(s_cl_state, w);
+    ui_one_line(s_cl_project, w);
+    ui_one_line(s_cl_detail, w);
+    lv_obj_align(s_cl_project, LV_ALIGN_BOTTOM_LEFT, 0, -24);
+    lv_obj_align(s_cl_detail, LV_ALIGN_BOTTOM_LEFT, 0, 2);
+}
+
+static void claude_refresh(void)
+{
+    int i = ui_claude_waiting(true);
+    if (i < 0 || !s_tile[T_CLAUDE].on) {
+        ui_pulse(s_cl_dot, false, UI_DUR_PULSE);
+        return;
+    }
+    ui_pal_t p = s_tile[T_CLAUDE].pal;
+    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
+    bool perm = s->state == UI_CLAUDE_PERMISSION;
+    // Aurora's tile is the identity colour already: the words stay white, the dot says it.
+    uint32_t c = TK.fill_tiles ? p.fg : perm ? TK.warn : TK.id[UI_ID_CLAUDE];
+    set_text(s_cl_state, perm ? TR("Approve?", "Accord ?") : TR("Your turn", "Vous attend"));
+    ui_text_color(s_cl_state, c);
+    ui_bg(s_cl_dot, TK.fill_tiles ? (perm ? TK.warn : p.fg) : c);
+    if (TK.fill_tiles) {
+        lv_obj_set_style_border_width(s_cl_dot, perm ? 2 : 0, 0);
+        lv_obj_set_style_border_color(s_cl_dot, UI_HEX(p.fg), 0);
+    }
+    if (s->project[0]) ui_value_text(s_cl_project, s->project, p.fg);
+    else ui_value_text(s_cl_project, NULL, p.fg);
+    char d[24], buf[64];
+    int age = ui_claude_age(s->age_s);
+    d[0] = 0;
+    if (age >= 0) ui_duration_text(d, sizeof(d), age, true);
+    if (perm && s->detail[0] && d[0]) snprintf(buf, sizeof(buf), "%s · %s", s->detail, d);
+    else if (perm && s->detail[0]) snprintf(buf, sizeof(buf), "%s", s->detail);
+    else if (d[0]) snprintf(buf, sizeof(buf), TR("for %s", "depuis %s"), d);
+    else buf[0] = 0;
+    set_text(s_cl_detail, buf);
+    ui_pulse(s_cl_dot, perm && s_shown, UI_DUR_PULSE);
+}
+
 // ---- agenda ---------------------------------------------------------------------------------
 static void agenda_build(lv_obj_t *t, ui_pal_t p)
 {
@@ -828,9 +895,17 @@ static void status_refresh(void)
     const char *msg = ui_attention_text(&s_status_tab);
     bool alert = msg != NULL;
     if (!alert) s_status_tab = -1;
-    ui_bg(s_status_dot, alert ? TK.hot : on ? TK.ok : TK.warn);
-    set_text(s_status_text, alert ? msg : on ? TR("Connected", "Connecté") : TR("Waiting for PC", "En attente du PC"));
-    ui_text_color(s_status_text, alert ? TK.hot : TK.text2);
+    // Claude waiting on you is amber (nothing is broken); failures are red.
+    uint32_t ac = s_status_tab == UI_TAB_CLAUDE ? (ui_claude_waiting(false) >= 0 ? TK.warn : TK.id[UI_ID_CLAUDE]) : TK.hot;
+    ui_bg(s_status_dot, alert ? ac : on ? TK.ok : TK.warn);
+    const char *line = alert ? msg : on ? TR("Connected", "Connecté") : TR("Waiting for PC", "En attente du PC");
+    set_text(s_status_text, line);
+    ui_text_color(s_status_text, alert ? ac : TK.text2);
+    // A long alert ("bureau attend votre accord") takes two lines rather than losing its end.
+    int lh = lv_font_get_line_height(FT.label);
+    bool two = lv_text_get_width(line, strlen(line), FT.label, 0) > lv_obj_get_width(s_status_text);
+    lv_obj_set_height(s_status_text, two ? 2 * lh : lh);
+    lv_obj_align(s_status_text, LV_ALIGN_LEFT_MID, 30, 0);
     ui_pulse(s_status_dot, (alert || !on) && s_shown, UI_DUR_PULSE);
     if (alert) {
         lv_obj_add_flag(s_status, LV_OBJ_FLAG_CLICKABLE);
@@ -873,6 +948,7 @@ static void layout(void)
     want[T_CONNECT] = !online;
     want[T_SYSTEM] = online && g_ui.set.on[SET_HOME_LOAD] &&
                      (g_ui.caps & (CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU));
+    want[T_CLAUDE] = online && ui_tab_available(UI_TAB_CLAUDE) && ui_claude_waiting(true) >= 0;
     want[T_AGENDA] = ui_tab_available(UI_TAB_AGENDA) && (g_ui.n_countdowns > 0 || g_ui.n_sites > 0);
     want[T_TRANSIT] = transit_has();
     want[T_LIGHTS] = ui_tab_available(UI_TAB_LIGHTS) && g_ui.n_lights > 0;
@@ -906,6 +982,7 @@ static void layout(void)
     music_place();
     connect_place();
     system_place();
+    claude_place();
     transit_place();
     lights_place();
     shopping_place();
@@ -920,6 +997,7 @@ static void refresh_all(void)
     music_refresh();
     connect_refresh();
     system_refresh();
+    claude_refresh();
     agenda_refresh();
     transit_refresh();
     lights_refresh();
@@ -932,7 +1010,7 @@ static void home_build(lv_obj_t *page)
 {
     static void (*const build[T_COUNT])(lv_obj_t *, ui_pal_t) = {
         clock_build,  weather_build, music_build,  connect_build, system_build,
-        agenda_build, transit_build, lights_build, shopping_build,
+        claude_build, agenda_build,  transit_build, lights_build, shopping_build,
     };
     s_wx_drawn = -1;
     s_shown = false;
@@ -958,14 +1036,26 @@ static void home_event(int ev)
     case UI_EV_TICK:
         clock_refresh();
         if (g_ui.media.playing) music_refresh();
+        if (s_tile[T_CLAUDE].on) claude_refresh();
         break;
     case UI_EV_SHOW:
     case UI_EV_HIDE:
         s_shown = ev == UI_EV_SHOW;
         music_refresh();
         connect_refresh();
+        claude_refresh();
         status_refresh();
         break;
+    case UI_EV_CLAUDE: {
+        // The tile comes and goes with a waiting session; otherwise only its texts change.
+        bool want = g_ui.online && ui_tab_available(UI_TAB_CLAUDE) && ui_claude_waiting(true) >= 0;
+        if (want != s_tile[T_CLAUDE].on) refresh_all();
+        else {
+            claude_refresh();
+            status_refresh();
+        }
+        break;
+    }
     case UI_EV_SHOPPING:
         shopping_refresh();
         break;

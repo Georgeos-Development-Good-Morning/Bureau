@@ -403,6 +403,46 @@ int hub_parse_shortcuts(const cJSON *data, ui_shortcut_t *items)
     return n;
 }
 
+// One usage window: {"pct": 42, "resets_in_s": 7200}. Without a usable pct it stays unknown.
+static void claude_window(const cJSON *w, ui_claude_window_t *out)
+{
+    const cJSON *pct = cJSON_GetObjectItemCaseSensitive(w, "pct");
+    out->known = cJSON_IsObject(w) && cJSON_IsNumber(pct) && isfinite(pct->valuedouble);
+    out->pct = out->known ? (int)(clamp_num(pct, 0, 0, 100) + 0.5) : 0;
+    out->resets_in_s = out->known ? int_or(w, "resets_in_s", -1, 0, BIG) : -1;
+}
+
+void hub_parse_claude(const cJSON *data, ui_claude_t *c)
+{
+    memset(c, 0, sizeof(*c));
+    const cJSON *usage = cJSON_GetObjectItemCaseSensitive(data, "usage");
+    claude_window(cJSON_GetObjectItemCaseSensitive(usage, "five_hour"), &c->five_hour);
+    claude_window(cJSON_GetObjectItemCaseSensitive(usage, "seven_day"), &c->seven_day);
+    c->usage_known = c->five_hour.known || c->seven_day.known;
+    c->age_s = c->usage_known ? int_or(usage, "age_s", -1, 0, BIG) : -1;
+
+    static const char *const STATES[] = {[UI_CLAUDE_WORKING] = "working", [UI_CLAUDE_PERMISSION] = "permission",
+                                         [UI_CLAUDE_INPUT] = "input", [UI_CLAUDE_DONE] = "done"};
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "sessions")) {
+        if (c->n_sessions >= UI_CLAUDE_SESSIONS) break;
+        const char *state = str_of(item, "state");
+        if (!state) continue;
+        int st = -1;
+        for (int k = 0; k < 4; k++) {
+            if (strcmp(state, STATES[k]) == 0) st = k;
+        }
+        if (st < 0) continue;  // a state from a newer companion: ignored
+        const char *id = str_of(item, "id"), *project = str_of(item, "project"), *detail = str_of(item, "detail");
+        ui_claude_session_t *s = &c->sessions[c->n_sessions++];
+        s->state = st;
+        if (id) hub_utf8_copy(s->id, sizeof(s->id), id);
+        if (project) hub_utf8_copy(s->project, sizeof(s->project), project);
+        if (detail) hub_utf8_copy(s->detail, sizeof(s->detail), detail);
+        s->age_s = int_or(item, "age_s", -1, 0, BIG);
+    }
+}
+
 #ifndef HUB_HOST_TEST
 // ---- everything below runs on the board only -----------------------------------------
 
@@ -637,6 +677,15 @@ static void on_countdowns(const cJSON *data)
     display_unlock();
 }
 
+static void on_claude(const cJSON *data)
+{
+    static ui_claude_t c;  // kept off the web server task's stack
+    hub_parse_claude(data, &c);
+    display_lock();
+    ui_set_claude(&c);
+    display_unlock();
+}
+
 static void on_uptime(const cJSON *data)
 {
     ui_site_t sites[UI_MAX_SITES];
@@ -701,6 +750,7 @@ static void on_text(int fd, const char *text, size_t len)
         else if (strcmp(t, "lights") == 0) on_lights(data);
         else if (strcmp(t, "countdowns") == 0) on_countdowns(data);
         else if (strcmp(t, "uptime") == 0) on_uptime(data);
+        else if (strcmp(t, "claude") == 0) on_claude(data);
         else if (strcmp(t, "hello") == 0) on_hello(fd, v, data);
         // Unknown types are ignored on purpose (forward compatibility).
     }

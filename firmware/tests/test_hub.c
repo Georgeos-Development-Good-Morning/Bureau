@@ -249,13 +249,126 @@ static void test_lists(void)
     cJSON_Delete(j);
 }
 
+static void test_claude(void)
+{
+    static ui_claude_t c;
+    // The example from PROTOCOL.md.
+    cJSON *j = parse("{\"usage\":{\"five_hour\":{\"pct\":42,\"resets_in_s\":7200},"
+                     "\"seven_day\":{\"pct\":18,\"resets_in_s\":401000},\"age_s\":35},"
+                     "\"sessions\":[{\"id\":\"3f2a91c0\",\"project\":\"bureau\",\"state\":\"permission\",\"detail\":\"Bash\",\"age_s\":4},"
+                     "{\"id\":\"77b0e1d2\",\"project\":\"website\",\"state\":\"working\",\"age_s\":81}]}");
+    hub_parse_claude(j, &c);
+    CHECK(c.usage_known && c.age_s == 35);
+    CHECK(c.five_hour.known && c.five_hour.pct == 42 && c.five_hour.resets_in_s == 7200);
+    CHECK(c.seven_day.known && c.seven_day.pct == 18 && c.seven_day.resets_in_s == 401000);
+    CHECK(c.n_sessions == 2 && c.sessions[0].state == UI_CLAUDE_PERMISSION && !strcmp(c.sessions[0].id, "3f2a91c0"));
+    CHECK(!strcmp(c.sessions[0].project, "bureau") && !strcmp(c.sessions[0].detail, "Bash") && c.sessions[0].age_s == 4);
+    CHECK(c.sessions[1].state == UI_CLAUDE_WORKING && c.sessions[1].detail[0] == 0 && c.sessions[1].age_s == 81);
+    cJSON_Delete(j);
+
+    // No usage at all, null usage, an empty object: unknown, never 0 %.
+    const char *none[] = {"{\"sessions\":[]}", "{\"usage\":null}", "{\"usage\":{}}", "{\"usage\":5}", "[]", "{}"};
+    for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); i++) {
+        j = parse(none[i]);
+        hub_parse_claude(j, &c);
+        CHECK(!c.usage_known && !c.five_hour.known && !c.seven_day.known && c.age_s == -1 && c.n_sessions == 0);
+        CHECK(c.five_hour.resets_in_s == -1 && c.seven_day.resets_in_s == -1);
+        cJSON_Delete(j);
+    }
+    hub_parse_claude(NULL, &c);
+    CHECK(!c.usage_known && c.n_sessions == 0);
+
+    // One window alone; the other is not 0. Clamping, rounding, wrong types.
+    j = parse("{\"usage\":{\"seven_day\":{\"pct\":150.2,\"resets_in_s\":-9},\"five_hour\":{\"pct\":\"42\"},\"age_s\":1e300}}");
+    hub_parse_claude(j, &c);
+    CHECK(c.usage_known && !c.five_hour.known && c.five_hour.pct == 0 && c.five_hour.resets_in_s == -1);
+    CHECK(c.seven_day.known && c.seven_day.pct == 100 && c.seven_day.resets_in_s == 0 && c.age_s == 1000000000);
+    cJSON_Delete(j);
+    j = parse("{\"usage\":{\"five_hour\":{\"pct\":-3,\"resets_in_s\":null},\"seven_day\":{\"pct\":49.6},\"age_s\":\"x\"}}");
+    hub_parse_claude(j, &c);
+    CHECK(c.five_hour.known && c.five_hour.pct == 0 && c.five_hour.resets_in_s == -1);
+    CHECK(c.seven_day.known && c.seven_day.pct == 50 && c.age_s == -1);
+    cJSON_Delete(j);
+    j = parse("{\"usage\":{\"five_hour\":{\"pct\":0}}}");  // a real 0 % is known
+    hub_parse_claude(j, &c);
+    CHECK(c.usage_known && c.five_hour.known && c.five_hour.pct == 0 && !c.seven_day.known);
+    cJSON_Delete(j);
+
+    // Sessions: unknown or missing states skipped, at most four, long strings cut, bad numbers.
+    j = parse("{\"sessions\":[{\"id\":\"a\",\"state\":\"thinking\"},{\"id\":\"b\"},{\"state\":7},"
+              "{\"id\":\"0123456789abcdef\",\"project\":\"a-really-long-project-directory-name-here\",\"state\":\"input\","
+              "\"detail\":\"mcp__server__a_very_long_tool_name\",\"age_s\":-5},"
+              "{\"state\":\"done\",\"age_s\":1e400},{\"state\":\"working\",\"project\":5},{\"state\":\"permission\"},"
+              "{\"state\":\"working\",\"id\":\"fifth\"}]}");
+    hub_parse_claude(j, &c);
+    CHECK(c.n_sessions == UI_CLAUDE_SESSIONS);
+    CHECK(c.sessions[0].state == UI_CLAUDE_INPUT && !strcmp(c.sessions[0].id, "01234567") && c.sessions[0].age_s == 0);
+    CHECK(strlen(c.sessions[0].project) == 31 && strlen(c.sessions[0].detail) == 23);
+    CHECK(c.sessions[1].state == UI_CLAUDE_DONE && c.sessions[1].id[0] == 0 && c.sessions[1].age_s == -1);  // 1e400 is inf
+    CHECK(c.sessions[2].state == UI_CLAUDE_WORKING && c.sessions[2].project[0] == 0);
+    CHECK(c.sessions[3].state == UI_CLAUDE_PERMISSION && c.sessions[3].detail[0] == 0);
+    cJSON_Delete(j);
+    j = parse("{\"sessions\":{\"state\":\"working\"}}");  // not an array
+    hub_parse_claude(j, &c);
+    CHECK(c.n_sessions == 0);
+    cJSON_Delete(j);
+    // Control characters and invalid UTF-8 in a project name.
+    j = parse("{\"sessions\":[{\"state\":\"working\",\"project\":\"a\\u0007b\xff\"}]}");
+    hub_parse_claude(j, &c);
+    CHECK(c.n_sessions == 1 && !strcmp(c.sessions[0].project, "a b?"));
+    cJSON_Delete(j);
+
+    j = parse("[\"claude\",\"github\"]");
+    CHECK(hub_parse_caps(j) == (CAP_CLAUDE | CAP_GITHUB));
+    cJSON_Delete(j);
+}
+
+// A valid claude message with random values swapped in, so the parser sees deep, well-formed
+// structures (the fragment fuzz above rarely builds usage.five_hour.pct).
+static void claude_fuzz(void)
+{
+    static const char *val[] = {"0", "42", "100", "101", "-1", "1e400", "-1e400", "2147483648", "null", "true",
+                                "\"x\"", "[]", "{}", "\"\\u0000\"", "\"\xff\xfe\"", "\"permission\"", "\"input\"",
+                                "\"done\"", "\"working\"", "\"0123456789abcdef0123456789abcdef0123456789\"", "{\"pct\":5}"};
+    const int nv = (int)(sizeof(val) / sizeof(val[0]));
+    char text[1024];
+    static ui_claude_t c;
+    int parsed = 0;
+    for (int iter = 0; iter < 50000; iter++) {
+        const char *v[12];
+        for (int k = 0; k < 12; k++) v[k] = val[rand() % nv];
+        int n = snprintf(text, sizeof(text),
+                         "{\"usage\":{\"five_hour\":{\"pct\":%s,\"resets_in_s\":%s},\"seven_day\":%s,\"age_s\":%s},"
+                         "\"sessions\":[{\"id\":%s,\"project\":%s,\"state\":%s,\"detail\":%s,\"age_s\":%s},"
+                         "{\"state\":%s},%s,{\"state\":\"working\",\"age_s\":%s}]}",
+                         v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9], v[10], v[11]);
+        cJSON *j = cJSON_ParseWithLength(text, (size_t)n);
+        if (!j) continue;
+        parsed++;
+        hub_parse_claude(j, &c);
+        CHECK(c.n_sessions >= 1 && c.n_sessions <= UI_CLAUDE_SESSIONS);  // the last one is always valid
+        for (int i = 0; i < c.n_sessions; i++) {
+            CHECK(c.sessions[i].state >= UI_CLAUDE_WORKING && c.sessions[i].state <= UI_CLAUDE_DONE);
+            CHECK(c.sessions[i].age_s >= -1 && strlen(c.sessions[i].id) < 9 && strlen(c.sessions[i].project) < 32);
+        }
+        CHECK(!c.five_hour.known || (c.five_hour.pct >= 0 && c.five_hour.pct <= 100 && c.five_hour.resets_in_s >= -1));
+        CHECK(!c.seven_day.known || (c.seven_day.pct >= 0 && c.seven_day.pct <= 100));
+        CHECK(c.five_hour.known || c.five_hour.resets_in_s == -1);
+        cJSON_Delete(j);
+    }
+    CHECK(parsed > 1000);
+}
+
 // Random JSON-ish input through every parser, under ASan/UBSan.
 static void fuzz(void)
 {
     static const char *frag[] = {"{", "}", "[", "]", ",", ":", "\"title\"", "\"lines\"", "\"id\"", "\"minutes\"",
                                  "\"weeks\"", "\"events\"", "\"date\"", "\"accent\"", "\"#12ab3F\"", "1e400", "-1e400",
                                  "null", "true", "\"\\u0000\"", "\"\xff\xfe\"", "\"2026-12-1\"", "\"lights\"",
-                                 "\"brightness\"", "2147483648", "-2147483649", "\"ci\"", "\"sites\"", "\"shortcuts\""};
+                                 "\"brightness\"", "2147483648", "-2147483649", "\"ci\"", "\"sites\"", "\"shortcuts\"",
+                                 "\"usage\"", "\"five_hour\"", "\"seven_day\"", "\"pct\"", "\"resets_in_s\"",
+                                 "\"sessions\"", "\"state\"", "\"permission\"", "\"working\"", "\"project\"",
+                                 "\"detail\"", "\"age_s\""};
     char text[512];
     srand(1);
     int parsed = 0;
@@ -277,12 +390,17 @@ static void fuzz(void)
         static char t1[HUB_MEDIA_TEXT_LEN], t2[HUB_MEDIA_TEXT_LEN];
         static ui_transit_t tr;
         static ui_github_t gh;
+        static ui_claude_t cl;
         ui_media_t m; ui_stats_t st; ui_light_t l[UI_MAX_LIGHTS]; ui_countdown_t e[UI_MAX_COUNTDOWNS];
         ui_site_t s[UI_MAX_SITES]; ui_shortcut_t sc[UI_MAX_SHORTCUTS];
         hub_parse_media(j, &m, t1, t2);
         hub_parse_stats(j, &st);
         hub_parse_transit(j, &tr);
         hub_parse_github(j, &gh);
+        hub_parse_claude(j, &cl);
+        CHECK(cl.n_sessions >= 0 && cl.n_sessions <= UI_CLAUDE_SESSIONS);
+        CHECK(!cl.five_hour.known || (cl.five_hour.pct >= 0 && cl.five_hour.pct <= 100));
+        CHECK(cl.usage_known == (cl.five_hour.known || cl.seven_day.known));
         CHECK(hub_parse_lights(j, l) <= UI_MAX_LIGHTS);
         CHECK(hub_parse_countdowns(j, e) <= UI_MAX_COUNTDOWNS);
         CHECK(hub_parse_sites(j, s) <= UI_MAX_SITES);
@@ -291,6 +409,7 @@ static void fuzz(void)
         cJSON_Delete(j);
     }
     CHECK(parsed > 100);
+    claude_fuzz();
     // Random bytes as art frames.
     static uint8_t art[64];
     for (int iter = 0; iter < 100000; iter++) {
@@ -314,6 +433,7 @@ int main(void)
     test_media();
     test_stats();
     test_lists();
+    test_claude();
     fuzz();
     printf("hub tests passed (%d checks)\n", checks);
     return 0;

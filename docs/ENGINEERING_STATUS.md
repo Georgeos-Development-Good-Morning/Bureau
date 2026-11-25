@@ -25,6 +25,14 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   download size caps; media re-sent after reconnect.
 - New optional `media.accent` (`#RRGGBB` from album art), parsed by the board.
 
+**Claude Code integration**
+- Hooks + status line → `bureau claude-hook` / `claude-statusline` → private spool folder
+  → companion tracker → `claude` message. Only session id prefix, project folder name,
+  tool name and rate-limit numbers leave Claude Code; never prompts, tool input or replies.
+- Board: Claude page (usage rings, up to 4 sessions), attention dot, Home status line and
+  tile while a session needs approval or is waiting, one toast per new permission request,
+  a line on Standby. Plan usage shows "—" unless Claude Code reports it (Pro/Max only).
+
 **UI redesign**
 - Design system: `ui_theme` (tokens, Midnight/Aurora/Frost themes), `ui_comp` (shared
   components), `ui_nav` (dock, All apps sheet, headers, attention dots), one file per page.
@@ -40,8 +48,8 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
 | Check | Result |
 |---|---|
-| `companion: uv run pytest -q` | 98 passed |
-| `firmware/tests/build.sh` (ASan/UBSan, fuzzing) | 637,339 hub checks + 66 shopping checks pass |
+| `companion: uv run pytest -q` | 136 passed |
+| `firmware/tests/build.sh` (ASan/UBSan, fuzzing) | 1,533,110 hub checks + 66 shopping checks pass |
 | `firmware/sim/build.sh` (incl. `test_shopping`) | builds with `-Wall -Wextra`, tests pass |
 | ASan simulator sweep: 13 views × {all, offline, bare}, FR | clean |
 | ESP-IDF v5.5 `idf.py build` (esp32s3) | 0 warnings |
@@ -51,7 +59,7 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 | Build | Image | DIRAM used / free |
 |---|---|---|
 | Before this work (f0b8463) | 1,622,923 B | 133,231 / 208,529 |
-| Now | 1,680,935 B (+58 KB) | 144,251 / 197,509 |
+| Now | 1,690,399 B (+66 KB) | 145,395 / 196,365 |
 
 OTA slot is 7 MB, so ~76% headroom. LVGL object counts (simulator): Home 134,
 System 62 (112 in Performance mode), Music 46, Standby 24–47, Lights ~114,

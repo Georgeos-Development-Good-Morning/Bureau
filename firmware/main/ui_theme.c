@@ -25,7 +25,7 @@ static const ui_theme_t MIDNIGHT = {
         [UI_ID_MUSIC] = 0xA48BFF, [UI_ID_SYSTEM] = 0x4FD1C5, [UI_ID_SHORTCUTS] = 0x8EC5FF,
         [UI_ID_LIGHTS] = 0xFFC24B, [UI_ID_SHOPPING] = 0xFF8FC7, [UI_ID_TRANSIT] = 0x5FDB9E,
         [UI_ID_AGENDA] = 0xFF7A66, [UI_ID_GITHUB] = 0x9BE15D, [UI_ID_SETTINGS] = 0xA9AFBB,
-        [UI_ID_CONNECT] = 0xF5A524,
+        [UI_ID_CONNECT] = 0xF5A524, [UI_ID_CLAUDE] = 0xE8916A,
     },
 };
 
@@ -44,7 +44,7 @@ static const ui_theme_t AURORA = {
         [UI_ID_MUSIC] = 0x6B4CFF, [UI_ID_SYSTEM] = 0x4CC6FF, [UI_ID_SHORTCUTS] = 0x8FA8FF,
         [UI_ID_LIGHTS] = 0xFFBB45, [UI_ID_SHOPPING] = 0xFF8FC7, [UI_ID_TRANSIT] = 0x62E3A6,
         [UI_ID_AGENDA] = 0xFF6F5B, [UI_ID_GITHUB] = 0x9BE15D, [UI_ID_SETTINGS] = 0xA4A7C4,
-        [UI_ID_CONNECT] = 0xFFB23F,
+        [UI_ID_CONNECT] = 0xFFB23F, [UI_ID_CLAUDE] = 0xD9774E,
     },
 };
 
@@ -63,7 +63,7 @@ static const ui_theme_t FROST = {
         [UI_ID_MUSIC] = 0x7351E8, [UI_ID_SYSTEM] = 0x0E9C93, [UI_ID_SHORTCUTS] = 0x2F6BEA,
         [UI_ID_LIGHTS] = 0xC98300, [UI_ID_SHOPPING] = 0xCC3F86, [UI_ID_TRANSIT] = 0x168C57,
         [UI_ID_AGENDA] = 0xDE4E37, [UI_ID_GITHUB] = 0x3E8E1F, [UI_ID_SETTINGS] = 0x5B6370,
-        [UI_ID_CONNECT] = 0xC77A00,
+        [UI_ID_CONNECT] = 0xC77A00, [UI_ID_CLAUDE] = 0xB9562F,
     },
 };
 
@@ -204,6 +204,7 @@ ui_ambient_pal_t ui_ambient_pal(bool night)
         p.fg2 = 0x7A2614;
         p.fg3 = 0x4A170C;
         p.accent = 0xC9501E;
+        p.alert = 0xC9501E;
         p.dial = 0x1E0905;
         p.tick = 0x5A1C0E;
         return p;
@@ -214,6 +215,7 @@ ui_ambient_pal_t ui_ambient_pal(bool night)
     p.fg2 = 0x9BA2AE;
     p.fg3 = 0x5C636E;
     p.accent = TK.dark ? TK.accent : 0x6EA2FF;
+    p.alert = 0xF5A524;  // Midnight's warn
     p.dial = 0x16191F;
     p.tick = 0x5C636E;
     return p;

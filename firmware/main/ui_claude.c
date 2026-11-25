@@ -1,0 +1,366 @@
+// Claude Code: plan usage and what each Claude Code session on the computer is doing.
+//
+//   [ PLAN USAGE        ][ SESSIONS                                   ]
+//   [ (42%) 5-hour      ][ bureau            Bash · for 12 s  [Needs approval] ]
+//   [       Resets in   ][ website           for 3 min        [... Working]    ]
+//   [ (18%) Weekly      ][                                                     ]
+//   [ Updated 1 min ago ][                                                     ]
+//
+// Usage comes from Claude Code's status line, which only reports it for Pro / Max
+// plans after a reply: until then the rings say "—" and why, never 0 %. A reading
+// older than STALE_S turns grey and says how old it is. Ages (in a state, since the
+// reading, until a reset) advance on the board between messages.
+//
+// The board only shows state: it cannot answer a permission prompt. A session that
+// waits for one is tinted amber here, gets a dot on the app, a line on Home and on
+// Standby, and a toast when it starts waiting (ui.c).
+//
+// Every object is built once; messages only change texts, colours and visibility.
+#include <stdio.h>
+#include <string.h>
+
+#include "ui_internal.h"
+
+#define USAGE_W  320
+#define RING     120
+#define RING_W   10
+#define ROW_H    80
+#define ROW_GAP  6
+#define CHIP_DOT 6
+#define STALE_S  (15 * 60)
+
+static lv_obj_t *s_offline, *s_main, *s_count, *s_usage_footer, *s_usage_note, *s_list_title, *s_empty,
+    *s_empty_hint;
+static struct {
+    lv_obj_t *ring, *pct, *name, *l1, *l2;
+} s_win[2];
+static struct {
+    lv_obj_t *row, *name, *detail, *chip, *dot[3], *chip_text;
+    int anim_state;  // what the chip's dots are doing: -1 still, else the state they animate for
+} s_row[UI_CLAUDE_SESSIONS];
+static bool s_shown, s_ever_sessions;
+
+// ---- usage ---------------------------------------------------------------------------------
+static void window_texts(int k, const char *l1, const char *l2)
+{
+    lv_label_set_text(s_win[k].l1, l1);
+    lv_label_set_text(s_win[k].l2, l2);
+    // With nothing under it, the window's name sits level with the ring's centre.
+    lv_obj_set_y(s_win[k].name, l1[0] || l2[0] ? 18 : (RING - lv_font_get_line_height(FT.heading)) / 2);
+}
+
+static void window_refresh(int k, const ui_claude_window_t *w, bool stale, int since_msg)
+{
+    char buf[48];
+    if (!w->known) {
+        ui_arc_set(s_win[k].ring, 0);
+        ui_value_text(s_win[k].pct, NULL, TK.text3);
+        window_texts(k, g_ui.claude.usage_known ? TR("Not reported", "Non communiqué") : "", "");
+        return;
+    }
+    uint32_t c = stale ? TK.stale
+                       : w->pct >= UI_USAGE_HOT ? TK.hot : w->pct >= UI_USAGE_WARN ? TK.warn : TK.accent;
+    lv_obj_set_style_arc_color(s_win[k].ring, UI_HEX(c), LV_PART_INDICATOR);
+    ui_arc_set(s_win[k].ring, w->pct);
+    snprintf(buf, sizeof(buf), "%d%%", w->pct);
+    ui_value_text(s_win[k].pct, buf, stale ? TK.text3 : TK.text);
+    if (w->resets_in_s < 0) {
+        window_texts(k, "", "");
+        return;
+    }
+    int left = w->resets_in_s - since_msg;
+    if (left > 0) {
+        char d[24];
+        ui_duration_text(d, sizeof(d), left, false);
+        snprintf(buf, sizeof(buf), TR("%s", "dans %s"), d);
+    } else {
+        snprintf(buf, sizeof(buf), "%s", TR("about now", "imminente"));
+    }
+    window_texts(k, left > 0 ? TR("Resets in", "Remise à zéro") : TR("Resets", "Remise à zéro"), buf);
+    ui_text_color(s_win[k].l2, stale ? TK.text3 : TK.text);
+}
+
+static void usage_refresh(void)
+{
+    const ui_claude_t *c = &g_ui.claude;
+    int age = c->usage_known ? ui_claude_age(c->age_s) : -1;
+    bool stale = age > STALE_S;
+    int since_msg = (int)(lv_tick_elaps(g_ui.claude_tick) / 1000);
+    window_refresh(0, &c->five_hour, stale, since_msg);
+    window_refresh(1, &c->seven_day, stale, since_msg);
+
+    // Under the rings: why there is nothing, or how old the reading is.
+    ui_show(s_usage_note, !c->usage_known);
+    ui_show(s_usage_footer, c->usage_known && age >= 0);
+    if (c->usage_known && age >= 0) {
+        char d[24], buf[64];
+        if (age < 60) snprintf(buf, sizeof(buf), "%s", TR("Updated just now", "Mis à jour à l'instant"));
+        else {
+            ui_duration_text(d, sizeof(d), age, true);
+            snprintf(buf, sizeof(buf), TR("Updated %s ago", "Mis à jour il y a %s"), d);
+        }
+        lv_label_set_text(s_usage_footer, buf);
+        ui_text_color(s_usage_footer, stale ? TK.warn : TK.text3);
+    }
+}
+
+// ---- sessions ------------------------------------------------------------------------------
+// The working chip's three dots take turns brightening while the page is open.
+static void dots_run(int i, int state)
+{
+    bool run = s_shown && ANIM && state == UI_CLAUDE_WORKING;
+    int want = run ? state : -1;
+    if (s_row[i].anim_state == want) return;
+    s_row[i].anim_state = want;
+    for (int k = 0; k < 3; k++) {
+        lv_obj_t *d = s_row[i].dot[k];
+        lv_anim_delete(d, ui_anim_bg_opa_cb);
+        lv_obj_set_style_bg_opa(d, LV_OPA_COVER, 0);
+        if (!run) continue;
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, d);
+        lv_anim_set_exec_cb(&a, ui_anim_bg_opa_cb);
+        lv_anim_set_values(&a, LV_OPA_30, LV_OPA_COVER);
+        lv_anim_set_duration(&a, 420);
+        lv_anim_set_playback_duration(&a, 420);
+        lv_anim_set_repeat_delay(&a, 420);  // one full cycle is 3 x 420 ms: the dots go one after another
+        lv_anim_set_delay(&a, k * 280);
+        lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
+        lv_anim_set_early_apply(&a, true);
+        lv_anim_start(&a);
+    }
+}
+
+static void row_refresh(int i)
+{
+    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
+    int st = s->state;
+    static const char *const EN[4] = {"Working", "Needs approval", "Waiting for you", "Done"};
+    static const char *const FR[4] = {"En cours", "Accord requis", "Vous attend", "Terminé"};
+    const uint32_t col[4] = {TK.accent, TK.warn, TK.id[UI_ID_CLAUDE], TK.ok};
+    uint32_t c = col[st];
+    bool perm = st == UI_CLAUDE_PERMISSION;
+
+    // Waiting on a decision: the whole row turns amber and the chip is filled.
+    lv_obj_set_style_bg_opa(s_row[i].row, perm ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    ui_bg(s_row[i].row, ui_mix(TK.warn, TK.surface, TK.dark ? 14 : 11));
+    ui_bg(s_row[i].chip, perm ? c : st == UI_CLAUDE_DONE ? TK.surface2 : ui_mix(c, TK.surface, TK.dark ? 18 : 13));
+    uint32_t chip_fg = perm ? ui_ink_on(c) : st == UI_CLAUDE_DONE ? TK.text2 : c;
+    ui_text_color(s_row[i].chip_text, chip_fg);
+    lv_label_set_text(s_row[i].chip_text, g_ui.fr ? FR[st] : EN[st]);
+    // Working: three dots; anything else: one.
+    for (int k = 0; k < 3; k++) {
+        ui_bg(s_row[i].dot[k], perm ? chip_fg : c);
+        ui_show(s_row[i].dot[k], k == 0 || st == UI_CLAUDE_WORKING);
+    }
+
+    if (s->project[0]) ui_value_text(s_row[i].name, s->project, TK.text);
+    else ui_value_text(s_row[i].name, NULL, TK.text);
+
+    // The detail line: the tool asked for, and how long it has been.
+    char d[24], when[48], buf[80];
+    int age = ui_claude_age(s->age_s);
+    when[0] = 0;
+    if (age >= 0) {
+        ui_duration_text(d, sizeof(d), age, true);
+        if (st == UI_CLAUDE_DONE) snprintf(when, sizeof(when), TR("%s ago", "il y a %s"), d);
+        else snprintf(when, sizeof(when), TR("for %s", "depuis %s"), d);
+    }
+    if (perm && s->detail[0]) snprintf(buf, sizeof(buf), when[0] ? "%s · %s" : "%s%s", s->detail, when);
+    else snprintf(buf, sizeof(buf), "%s", when);
+    // Nothing known for the line: leave it out and centre the name, rather than a second "—".
+    lv_label_set_text(s_row[i].detail, buf);
+    ui_text_color(s_row[i].detail, perm ? TK.warn : TK.text2);
+    lv_obj_set_y(s_row[i].name, buf[0] ? 12 : (ROW_H - lv_font_get_line_height(FT.heading)) / 2);
+    // The texts take the room the chip leaves.
+    const char *label = g_ui.fr ? FR[st] : EN[st];
+    int chip_w = 2 * 12 + UI_SP_S + (st == UI_CLAUDE_WORKING ? 3 * CHIP_DOT + 2 * 3 : CHIP_DOT) +
+                 lv_text_get_width(label, strlen(label), FT.caption, 0);
+    lv_obj_set_style_pad_right(s_row[i].name, chip_w + UI_SP_L, 0);
+    lv_obj_set_style_pad_right(s_row[i].detail, chip_w + UI_SP_L, 0);
+    dots_run(i, st);
+}
+
+static void sessions_refresh(void)
+{
+    const ui_claude_t *c = &g_ui.claude;
+    if (c->n_sessions > 0) s_ever_sessions = true;
+    for (int i = 0; i < UI_CLAUDE_SESSIONS; i++) {
+        bool on = i < c->n_sessions;
+        ui_show(s_row[i].row, on);
+        if (on) row_refresh(i);
+        else dots_run(i, -1);
+    }
+    ui_show(s_empty, c->n_sessions == 0);
+    // Before anything was ever seen, the likely reason is that the hooks aren't installed.
+    lv_label_set_text(s_empty_hint, s_ever_sessions || c->usage_known
+                                        ? TR("Sessions appear here while Claude Code runs on your computer.",
+                                             "Les sessions s'affichent ici pendant que Claude Code tourne sur votre ordinateur.")
+                                        : TR("Run bureau claude-setup on your computer.",
+                                             "Lancez bureau claude-setup sur votre ordinateur."));
+    // Header: how many sessions, and how many wait on you.
+    int waiting = 0;
+    for (int i = 0; i < c->n_sessions; i++) waiting += c->sessions[i].state == UI_CLAUDE_PERMISSION;
+    char buf[48];
+    if (waiting) snprintf(buf, sizeof(buf), TR("%d waiting for approval", "%d en attente d'accord"), waiting);
+    else if (c->n_sessions) snprintf(buf, sizeof(buf), "%d %s", c->n_sessions, c->n_sessions > 1 ? TR("active", "actives") : "active");
+    else buf[0] = 0;
+    lv_label_set_text(s_count, g_ui.online ? buf : "");
+    ui_text_color(s_count, waiting ? TK.warn : TK.text2);
+}
+
+static void refresh(void)
+{
+    ui_show(s_offline, !g_ui.online);
+    ui_show(s_main, g_ui.online);
+    usage_refresh();
+    sessions_refresh();
+}
+
+// Ages only: once a second while the page is open.
+static void tick(void)
+{
+    usage_refresh();
+    for (int i = 0; i < g_ui.claude.n_sessions; i++) row_refresh(i);
+}
+
+// ---- building -------------------------------------------------------------------------------
+static void window_build(lv_obj_t *card, int k, int y)
+{
+    lv_obj_t *box = ui_box(card);
+    lv_obj_set_size(box, LV_PCT(100), RING);
+    lv_obj_set_pos(box, 0, y);
+    s_win[k].ring = ui_arc(box, RING, RING_W, 270, 360, TK.accent, TK.surface2);
+    lv_obj_align(s_win[k].ring, LV_ALIGN_LEFT_MID, 0, 0);
+    s_win[k].pct = ui_label(s_win[k].ring, FT.title, TK.text3, UI_DASH);
+    lv_obj_center(s_win[k].pct);
+    int x = RING + 16;
+    s_win[k].name = ui_label(box, FT.heading, TK.text, k == 0 ? TR("5-hour", "5 heures") : TR("Weekly", "Semaine"));
+    lv_obj_set_pos(s_win[k].name, x, 18);
+    s_win[k].l1 = ui_label(box, FT.caption, TK.text2, "");
+    lv_obj_set_pos(s_win[k].l1, x, 50);
+    ui_one_line(s_win[k].l1, USAGE_W - 2 * UI_PAD_CARD - x);
+    s_win[k].l2 = ui_label(box, FT.heading, TK.text, "");
+    lv_obj_set_pos(s_win[k].l2, x, 72);
+    ui_one_line(s_win[k].l2, USAGE_W - 2 * UI_PAD_CARD - x);
+}
+
+static void row_build(lv_obj_t *card, int i)
+{
+    lv_obj_t *row = ui_box(card);
+    lv_obj_set_size(row, LV_PCT(100), ROW_H);
+    lv_obj_set_pos(row, 0, 30 + i * (ROW_H + ROW_GAP));
+    lv_obj_set_style_radius(row, UI_R_CHIP, 0);
+    lv_obj_set_style_pad_hor(row, UI_SP_M, 0);
+    s_row[i].row = row;
+    s_row[i].anim_state = -1;
+
+    lv_obj_t *chip = ui_hbox(row, UI_SP_S);
+    lv_obj_set_style_bg_opa(chip, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(chip, UI_R_FULL, 0);
+    lv_obj_set_style_pad_hor(chip, 12, 0);
+    lv_obj_set_height(chip, 34);
+    lv_obj_align(chip, LV_ALIGN_RIGHT_MID, 0, 0);
+    s_row[i].chip = chip;
+    lv_obj_t *dots = ui_hbox(chip, 3);
+    for (int k = 0; k < 3; k++) s_row[i].dot[k] = ui_dot(dots, CHIP_DOT, TK.accent);
+    s_row[i].chip_text = ui_label(chip, FT.caption, TK.text2, "");
+
+    // Name and detail on the left; row_refresh leaves the chip its room.
+    s_row[i].name = ui_label(row, FT.heading, TK.text, "");
+    lv_obj_set_pos(s_row[i].name, 0, 12);
+    ui_one_line(s_row[i].name, LV_PCT(100));
+    s_row[i].detail = ui_label(row, FT.label, TK.text2, "");
+    lv_obj_set_pos(s_row[i].detail, 0, 42);
+    ui_one_line(s_row[i].detail, LV_PCT(100));
+}
+
+static void build(lv_obj_t *body)
+{
+    s_shown = false;
+    s_count = ui_label(ui_nav_header_actions(UI_TAB_CLAUDE), FT.label, TK.text2, "");
+
+    // Offline: the whole page says so.
+    s_offline = ui_vbox(body, UI_SP_S);
+    lv_obj_set_size(s_offline, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_align(s_offline, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *ring = ui_rect(s_offline, 0, 0, 72, 72, TK.surface, UI_R_FULL);
+    lv_obj_set_style_margin_bottom(ring, UI_SP_S, 0);
+    lv_obj_center(ui_icon(ring, UI_GLYPH_AGENT, 34, TK.text3));
+    ui_label(s_offline, FT.title, TK.text2, TR("Computer offline", "Ordinateur hors ligne"));
+    lv_obj_t *h = ui_label(s_offline, FT.label, TK.text3,
+                           TR("Claude Code activity comes from the Bureau app on your computer.",
+                              "L'activité de Claude Code vient de l'app Bureau sur votre ordinateur."));
+    lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(s_offline);
+
+    s_main = ui_card_row(body, 0, UI_BODY_H);
+
+    // Usage: two rings.
+    lv_obj_t *u = ui_card(s_main);
+    lv_obj_set_size(u, USAGE_W, LV_PCT(100));
+    ui_section(u, TR("PLAN USAGE", "UTILISATION DU FORFAIT"), TK.text2);
+    window_build(u, 0, 36);
+    window_build(u, 1, 36 + RING + 28);
+    s_usage_footer = ui_label(u, FT.caption, TK.text3, "");
+    ui_one_line(s_usage_footer, LV_PCT(100));
+    lv_obj_align(s_usage_footer, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    s_usage_note = ui_label(u, FT.label, TK.text3,
+                            TR("Shows with a Pro or Max plan after Claude replies.",
+                               "S'affiche avec un forfait Pro ou Max, après une réponse de Claude."));
+    lv_obj_set_width(s_usage_note, LV_PCT(100));
+    lv_obj_align(s_usage_note, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+
+    // Sessions: up to four rows, most urgent first.
+    lv_obj_t *l = ui_card(s_main);
+    lv_obj_set_height(l, LV_PCT(100));
+    lv_obj_set_flex_grow(l, 1);
+    lv_obj_set_style_pad_hor(l, UI_SP_S, 0);
+    s_list_title = ui_section(l, TR("SESSIONS", "SESSIONS"), TK.text2);
+    lv_obj_set_pos(s_list_title, UI_SP_S, 0);
+    for (int i = 0; i < UI_CLAUDE_SESSIONS; i++) row_build(l, i);
+
+    s_empty = ui_vbox(l, UI_SP_S);
+    lv_obj_set_size(s_empty, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_flex_align(s_empty, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_t *er = ui_rect(s_empty, 0, 0, 72, 72, TK.surface2, UI_R_FULL);
+    lv_obj_set_style_margin_bottom(er, UI_SP_S, 0);
+    lv_obj_center(ui_icon(er, UI_GLYPH_AGENT, 34, TK.id[UI_ID_CLAUDE]));
+    ui_label(s_empty, FT.title, TK.text2, TR("No Claude Code sessions", "Aucune session Claude Code"));
+    s_empty_hint = ui_label(s_empty, FT.label, TK.text3, "");
+    lv_obj_set_width(s_empty_hint, 360);
+    lv_obj_set_style_text_align(s_empty_hint, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_center(s_empty);
+    refresh();
+}
+
+static void event(int ev)
+{
+    switch (ev) {
+    case UI_EV_CLAUDE:
+    case UI_EV_ONLINE:
+    case UI_EV_LAYOUT: refresh(); break;
+    case UI_EV_TICK:
+        if (s_shown && g_ui.online) tick();
+        break;
+    case UI_EV_SHOW:
+    case UI_EV_HIDE:
+        s_shown = ev == UI_EV_SHOW;
+        refresh();
+        break;
+    case UI_EV_DESTROY:
+        s_shown = false;
+        for (int i = 0; i < UI_CLAUDE_SESSIONS; i++) dots_run(i, -1);
+        break;
+    default: break;
+    }
+}
+
+static bool available(void) { return g_ui.set.on[SET_TAB_CLAUDE] && (g_ui.caps & CAP_CLAUDE); }
+
+const ui_page_t ui_page_claude = {
+    .name_en = "Claude Code", .name_fr = "Claude Code", .glyph = UI_GLYPH_AGENT, .identity = UI_ID_CLAUDE,
+    .build = build, .event = event, .available = available,
+};

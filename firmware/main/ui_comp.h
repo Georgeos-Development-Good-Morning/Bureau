@@ -152,7 +152,7 @@ enum {
     UI_GLYPH_HOME, UI_GLYPH_MUSIC, UI_GLYPH_BOLT, UI_GLYPH_KEYBOARD, UI_GLYPH_BULB, UI_GLYPH_BASKET,
     UI_GLYPH_BUS, UI_GLYPH_BELL, UI_GLYPH_BRANCH, UI_GLYPH_GEAR, UI_GLYPH_SPARKLE, UI_GLYPH_CODE,
     UI_GLYPH_LOCK, UI_GLYPH_MIC, UI_GLYPH_TERMINAL, UI_GLYPH_GLOBE, UI_GLYPH_WIFI, UI_GLYPH_DOWN,
-    UI_GLYPH_UP, UI_GLYPH_COUNT
+    UI_GLYPH_UP, UI_GLYPH_AGENT, UI_GLYPH_COUNT
 };
 // An icon centred in a size x size box (size 24 or 32 look best; any size works).
 lv_obj_t *ui_icon(lv_obj_t *parent, int glyph, int size, uint32_t color);

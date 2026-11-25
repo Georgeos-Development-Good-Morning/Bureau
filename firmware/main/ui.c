@@ -121,6 +121,78 @@ static int metro_alert(void)
     return -1;
 }
 
+// ---- Claude Code ----------------------------------------------------------------------------
+int ui_claude_waiting(bool with_input)
+{
+    int input = -1;
+    for (int i = 0; i < g_ui.claude.n_sessions; i++) {
+        int st = g_ui.claude.sessions[i].state;
+        if (st == UI_CLAUDE_PERMISSION) return i;
+        if (st == UI_CLAUDE_INPUT && input < 0) input = i;
+    }
+    return with_input ? input : -1;
+}
+
+int ui_claude_age(int age_s)
+{
+    if (age_s < 0) return -1;
+    uint32_t more = lv_tick_elaps(g_ui.claude_tick) / 1000;
+    return age_s > 1000000000 - (int)more ? 1000000000 : age_s + (int)more;
+}
+
+void ui_duration_text(char *buf, int n, int sec, bool short_form)
+{
+    if (sec < 0) sec = 0;
+    int d = sec / 86400, h = sec / 3600 % 24, m = sec / 60 % 60;
+    if (sec < 60) snprintf(buf, n, "%d s", sec);
+    else if (sec < 3600) snprintf(buf, n, "%d min", sec / 60);
+    else if (d == 0 && (short_form || m == 0)) snprintf(buf, n, "%d h", sec / 3600);
+    else if (d == 0) snprintf(buf, n, g_ui.fr ? "%d h %02d" : "%d h %d min", h, m);  // "2 h 10" in French
+    else if (short_form || h == 0) snprintf(buf, n, TR("%d d", "%d j"), d);
+    else snprintf(buf, n, TR("%d d %d h", "%d j %d h"), d, h);
+}
+
+// The name Home and Standby give a session: its project, or "Claude Code" when unknown.
+static const char *claude_name(int i)
+{
+    const char *p = g_ui.claude.sessions[i].project;
+    return p[0] ? p : "Claude Code";
+}
+
+// Sessions that were waiting for a permission decision in the last message, so the
+// toast comes once when a session starts waiting, not with every message.
+static char s_claude_perm[UI_CLAUDE_SESSIONS][32];
+static int s_claude_n_perm;
+
+static const char *claude_key(const ui_claude_session_t *s) { return s->id[0] ? s->id : s->project; }
+
+static void claude_track_permission(void)
+{
+    char now[UI_CLAUDE_SESSIONS][32];
+    int n = 0, fresh = -1;
+    for (int i = 0; i < g_ui.claude.n_sessions; i++) {
+        const ui_claude_session_t *s = &g_ui.claude.sessions[i];
+        if (s->state != UI_CLAUDE_PERMISSION) continue;
+        snprintf(now[n], sizeof(now[n]), "%s", claude_key(s));
+        bool seen = false;
+        for (int k = 0; k < s_claude_n_perm; k++) seen |= strcmp(s_claude_perm[k], now[n]) == 0;
+        if (!seen && fresh < 0) fresh = i;
+        n++;
+    }
+    memcpy(s_claude_perm, now, sizeof(now));
+    s_claude_n_perm = n;
+    // Standby shows its own line; the Claude page already shows it.
+    if (fresh < 0 || !s_built || ui_ambient_active() || ui_nav_tab() == UI_TAB_CLAUDE ||
+        !ui_tab_available(UI_TAB_CLAUDE)) {
+        return;
+    }
+    char msg[96];
+    const ui_claude_session_t *s = &g_ui.claude.sessions[fresh];
+    if (s->detail[0]) snprintf(msg, sizeof(msg), TR("%s needs approval · %s", "%s attend votre accord · %s"), claude_name(fresh), s->detail);
+    else snprintf(msg, sizeof(msg), TR("%s needs approval", "%s attend votre accord"), claude_name(fresh));
+    ui_toast(msg, TK.warn);
+}
+
 bool ui_attention(int tab)
 {
     if (!g_ui.online || !ui_tab_available(tab)) return false;
@@ -128,6 +200,7 @@ bool ui_attention(int tab)
     case UI_TAB_AGENDA: return site_down() >= 0;
     case UI_TAB_GITHUB: return ci_failing() >= 0;
     case UI_TAB_TRANSIT: return metro_alert() >= 0;
+    case UI_TAB_CLAUDE: return ui_claude_waiting(false) >= 0;
     default: return false;
     }
 }
@@ -139,7 +212,11 @@ const char *ui_attention_text(int *tab)
     static const char *const LINE_FR[] = {"verte", "orange", "jaune", "bleue"};
     static const char *const IDS[] = {"1", "2", "4", "5"};
     int i;
-    if (ui_attention(UI_TAB_AGENDA) && (i = site_down()) >= 0) {
+    // A Claude session blocked on a permission prompt comes first: someone has to answer it.
+    if (ui_attention(UI_TAB_CLAUDE) && (i = ui_claude_waiting(false)) >= 0) {
+        snprintf(buf, sizeof(buf), TR("%s needs approval", "%s attend votre accord"), claude_name(i));
+        *tab = UI_TAB_CLAUDE;
+    } else if (ui_attention(UI_TAB_AGENDA) && (i = site_down()) >= 0) {
         snprintf(buf, sizeof(buf), TR("%s is down", "%s en panne"), g_ui.sites[i].name);
         *tab = UI_TAB_AGENDA;
     } else if (ui_attention(UI_TAB_GITHUB) && (i = ci_failing()) >= 0) {
@@ -151,6 +228,10 @@ const char *ui_attention_text(int *tab)
         if (k < 4) snprintf(buf, sizeof(buf), TR("%s line disrupted", "Ligne %s perturbée"), g_ui.fr ? LINE_FR[k] : LINE_EN[k]);
         else snprintf(buf, sizeof(buf), TR("Metro disrupted", "Métro perturbé"));
         *tab = UI_TAB_TRANSIT;
+    } else if (g_ui.online && ui_tab_available(UI_TAB_CLAUDE) && (i = ui_claude_waiting(true)) >= 0) {
+        // Finished and waiting for a reply: worth a line, not a dot.
+        snprintf(buf, sizeof(buf), TR("%s is waiting for you", "%s vous attend"), claude_name(i));
+        *tab = UI_TAB_CLAUDE;
     } else {
         return NULL;
     }
@@ -285,6 +366,8 @@ static void forget_pc_data(void)
     g_ui.media.has_accent = false;
     memset(&g_ui.transit, 0, sizeof(g_ui.transit));
     memset(&g_ui.github, 0, sizeof(g_ui.github));
+    memset(&g_ui.claude, 0, sizeof(g_ui.claude));
+    s_claude_n_perm = 0;
     g_ui.n_lights = g_ui.n_countdowns = g_ui.n_sites = 0;
     g_ui.lights_pending = 0;
     ui_set_album_art(NULL, 0, 0);
@@ -292,6 +375,7 @@ static void forget_pc_data(void)
     ui_nav_broadcast(UI_EV_MEDIA);
     ui_nav_broadcast(UI_EV_TRANSIT);
     ui_nav_broadcast(UI_EV_GITHUB);
+    ui_nav_broadcast(UI_EV_CLAUDE);
     ui_nav_broadcast(UI_EV_LIGHTS);
     ui_nav_broadcast(UI_EV_AGENDA);
     accent_retarget(true);
@@ -596,6 +680,17 @@ void ui_set_transit(const ui_transit_t *t)
     else memset(&g_ui.transit, 0, sizeof(g_ui.transit));
     ui_nav_broadcast(UI_EV_TRANSIT);
     ui_nav_badges();
+}
+
+void ui_set_claude(const ui_claude_t *c)
+{
+    if (c) g_ui.claude = *c;
+    else memset(&g_ui.claude, 0, sizeof(g_ui.claude));
+    if (g_ui.claude.n_sessions < 0 || g_ui.claude.n_sessions > UI_CLAUDE_SESSIONS) g_ui.claude.n_sessions = 0;
+    g_ui.claude_tick = lv_tick_get();
+    ui_nav_broadcast(UI_EV_CLAUDE);
+    ui_nav_badges();
+    claude_track_permission();
 }
 
 void ui_set_weather(const ui_weather_t *w)

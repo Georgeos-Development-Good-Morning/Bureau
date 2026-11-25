@@ -58,6 +58,7 @@ static const char *name_of(int i)
     case SET_TAB_LIGHTS: return TR("Lights", "Lumières");
     case SET_TAB_GITHUB: return "GitHub";
     case SET_TAB_AGENDA: return TR("Agenda", "Agenda");
+    case SET_TAB_CLAUDE: return "Claude Code";
     case SET_SLEEP_WITH_PC: return TR("Sleep with the computer", "Veille avec l'ordinateur");
     case SET_NIGHT_OFF: return TR("Off at night", "Éteint la nuit");
     case SET_AMBIENT: return TR("Standby when idle", "Veille après inactivité");
@@ -257,7 +258,8 @@ static lv_obj_t *section_build(int sec)
     case SEC_APPS: {
         lv_obj_t *g = group(p, TR("SHOW IN THE DOCK AND ALL APPS", "AFFICHER DANS LE DOCK ET LES APPS"));
         static const int APPS[] = {SET_TAB_MUSIC, SET_TAB_LIGHTS, SET_TAB_SHOPPING, SET_TAB_SYSTEM,
-                                   SET_TAB_SHORTCUTS, SET_TAB_AGENDA, SET_TAB_GITHUB, SET_TAB_TRANSIT};
+                                   SET_TAB_SHORTCUTS, SET_TAB_AGENDA, SET_TAB_GITHUB, SET_TAB_CLAUDE,
+                                   SET_TAB_TRANSIT};
         for (size_t k = 0; k < sizeof(APPS) / sizeof(APPS[0]); k++) row(g, APPS[k], false);
         row(g, SET_TRANSIT_METRO, true);
         row(g, SET_TRANSIT_BUSES, true);

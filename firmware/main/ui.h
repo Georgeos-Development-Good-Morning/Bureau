@@ -24,7 +24,7 @@ enum {
 // The pages. Home has the dock; every other page opens full-screen from it, from a Home
 // tile or from the "All apps" sheet.
 enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_LIGHTS, UI_TAB_SHOPPING,
-       UI_TAB_TRANSIT, UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_SETTINGS, UI_TAB_COUNT };
+       UI_TAB_TRANSIT, UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_CLAUDE, UI_TAB_SETTINGS, UI_TAB_COUNT };
 
 typedef struct {
     float cpu_load;        // 0-100, <0 = unknown
@@ -124,6 +124,32 @@ typedef struct {
     int ms;          // how long it took to answer
 } ui_site_t;
 
+// Claude Code: plan usage and what each session is doing. See `claude` in PROTOCOL.md.
+#define UI_CLAUDE_SESSIONS 4
+enum { UI_CLAUDE_WORKING, UI_CLAUDE_PERMISSION, UI_CLAUDE_INPUT, UI_CLAUDE_DONE };
+
+typedef struct {
+    bool known;       // false: the companion didn't send this window (never shown as 0 %)
+    int pct;          // 0-100
+    int resets_in_s;  // seconds until the window resets; -1 = unknown
+} ui_claude_window_t;
+
+typedef struct {
+    char id[9];        // first 8 hex characters of the session id (tracking only)
+    char project[32];  // "" = unknown
+    int state;         // UI_CLAUDE_*
+    char detail[24];   // the tool name, for UI_CLAUDE_PERMISSION; may be ""
+    int age_s;         // seconds in this state when sent; -1 = unknown
+} ui_claude_session_t;
+
+typedef struct {
+    ui_claude_window_t five_hour, seven_day;
+    bool usage_known;  // at least one window is known
+    int age_s;         // how old the usage reading was when sent; -1 = unknown
+    ui_claude_session_t sessions[UI_CLAUDE_SESSIONS];
+    int n_sessions;    // most urgent first, as the companion sends them
+} ui_claude_t;
+
 #define UI_MAX_SHORTCUTS 6
 #define UI_ID_LEN 24
 #define UI_LABEL_LEN 24
@@ -152,6 +178,8 @@ void ui_set_github(const ui_github_t *g);
 void ui_set_lights(const ui_light_t *lights, int n);
 // NULL empties the Transit tab (for example when the computer goes away).
 void ui_set_transit(const ui_transit_t *t);
+// NULL clears it (no usage, no sessions). Ages keep advancing on the board between messages.
+void ui_set_claude(const ui_claude_t *c);
 // NULL (or valid = false) hides the weather.
 void ui_set_weather(const ui_weather_t *w);
 void ui_set_lang_fr(bool fr);
