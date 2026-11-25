@@ -22,3 +22,4 @@ config.toml
 
 .DS_Store
 firmware/tests/build/
+firmware/sim/concepts/build/
