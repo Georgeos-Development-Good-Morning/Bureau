@@ -1,0 +1,296 @@
+"""The Claude Code side of the `claude` integration: `bureau claude-hook` and
+`bureau claude-statusline`.
+
+Claude Code runs these on every prompt, tool call and status-line refresh, so
+this module uses the standard library only and imports as little as it can.
+
+Each run writes at most one small JSON file into the spool directory (see
+paths.claude_spool_dir); the companion drains it (providers/common/claude.py).
+There is no network listener. Only a whitelist of fields is ever written: the
+event name, the first 8 hex characters of the session id, the last component
+of the working directory, the notification type, the tool name and the
+rate-limit numbers. Prompt text, tool arguments, tool output, transcript paths
+and messages are never written, whatever Claude Code sends.
+
+Spool file (one event per file, at most MAX_FILE_BYTES):
+
+    {"v": 1, "ts": 1764000000.5, "event": "PermissionRequest",
+     "session": "3f2a91c0", "project": "bureau", "tool": "Bash"}
+    {"v": 1, "ts": 1764000000.5, "event": "StatusLine", "session": "3f2a91c0",
+     "project": "bureau",
+     "rate_limits": {"five_hour": {"pct": 42.0, "resets_at": 1764007200},
+                     "seven_day": {"pct": 18.0, "resets_at": 1764400000}}}
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import random
+import sys
+import time
+from pathlib import Path
+from typing import Any, BinaryIO
+
+SPOOL_VERSION = 1
+MAX_FILE_BYTES = 4096          # the companion ignores bigger files
+MAX_AGE_S = 30 * 60            # ...and older ones
+MAX_STDIN_BYTES = 8 << 20      # a hook's stdin can carry a whole tool output; bigger is dropped
+PROJECT_MAX_BYTES = 31
+TOOL_MAX_BYTES = 23             # the board keeps 23 bytes (detail[24])
+PRUNE_ONE_IN = 50              # hooks also clear stale files now and then (companion not running)
+
+HOOK_EVENTS = frozenset({
+    "SessionStart", "SessionEnd", "UserPromptSubmit", "PermissionRequest",
+    "PostToolUse", "Notification", "Stop", "SubagentStop",
+})
+STATUS_EVENT = "StatusLine"
+WINDOWS = ("five_hour", "seven_day")
+_HEX = frozenset("0123456789abcdef")
+
+
+# ---- field cleaning ---------------------------------------------------------
+def clip_utf8(text: str, max_bytes: int) -> str:
+    """Printable text, at most max_bytes of UTF-8, never cut inside a character."""
+    text = "".join(c for c in text if c.isprintable()).strip()
+    data = text.encode("utf-8", errors="ignore")
+    if len(data) <= max_bytes:
+        return data.decode("utf-8")
+    return data[:max_bytes].decode("utf-8", errors="ignore").rstrip()
+
+
+def session_id8(value: Any) -> str | None:
+    """First 8 hex characters of a session id (a UUID), or None."""
+    if not isinstance(value, str):
+        return None
+    head = value.strip().lower()[:8]
+    return head if len(head) == 8 and set(head) <= _HEX else None
+
+
+def project_name(cwd: Any) -> str | None:
+    """Last path component of a working directory (POSIX or Windows), ≤ 31 bytes."""
+    if not isinstance(cwd, str):
+        return None
+    last = cwd.replace("\\", "/").rstrip("/").rsplit("/", 1)[-1]
+    return clip_utf8(last, PROJECT_MAX_BYTES) or None
+
+
+def _token(value: Any, max_bytes: int) -> str | None:
+    if not isinstance(value, str):
+        return None
+    return clip_utf8(value, max_bytes) or None
+
+
+def _number(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    value = float(value)
+    return value if math.isfinite(value) else None
+
+
+def rate_limits(raw: Any) -> dict[str, dict[str, float]] | None:
+    """The status line's rate_limits, reduced to {window: {pct, resets_at}}; None if no window."""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for window in WINDOWS:
+        w = raw.get(window)
+        if not isinstance(w, dict):
+            continue
+        pct, resets = _number(w.get("used_percentage")), _number(w.get("resets_at"))
+        if pct is None or resets is None or resets <= 0:
+            continue
+        if resets > 1e11:                   # milliseconds, not seconds
+            resets /= 1000.0
+        out[window] = {"pct": min(100.0, max(0.0, pct)), "resets_at": resets}
+    return out or None
+
+
+def hook_event(obj: Any, now: float) -> dict[str, Any] | None:
+    """A hook's stdin JSON -> the spool event to write (whitelisted fields only), or None."""
+    if not isinstance(obj, dict):
+        return None
+    name = obj.get("hook_event_name")
+    sid = session_id8(obj.get("session_id"))
+    if name not in HOOK_EVENTS or sid is None:
+        return None
+    ev: dict[str, Any] = {"v": SPOOL_VERSION, "ts": now, "event": name, "session": sid}
+    if project := project_name(obj.get("cwd")):
+        ev["project"] = project
+    if name in ("PermissionRequest", "PostToolUse"):
+        if tool := _token(obj.get("tool_name"), TOOL_MAX_BYTES):
+            ev["tool"] = tool
+    elif name == "Notification":
+        nt = obj.get("notification_type")
+        if isinstance(nt, str) and 0 < len(nt) <= 32 and all(c.isalnum() or c == "_" for c in nt):
+            ev["notification_type"] = nt
+    return ev
+
+
+def status_event(obj: Any, now: float) -> dict[str, Any] | None:
+    """A status line's stdin JSON -> a usage spool event, or None when it has no rate limits."""
+    if not isinstance(obj, dict):
+        return None
+    limits = rate_limits(obj.get("rate_limits"))
+    if limits is None:
+        return None
+    ev: dict[str, Any] = {"v": SPOOL_VERSION, "ts": now, "event": STATUS_EVENT, "rate_limits": limits}
+    if sid := session_id8(obj.get("session_id")):
+        ev["session"] = sid
+    if project := project_name(obj.get("cwd")):
+        ev["project"] = project
+    return ev
+
+
+# ---- spool ----------------------------------------------------------------
+def write_event(event: dict[str, Any], spool: Path | None = None) -> Path | None:
+    """Atomically drop one event file into the spool. Does nothing if the spool
+    directory doesn't exist (that is the off switch: `claude-setup --remove`)."""
+    if spool is None:
+        from .paths import claude_spool_dir
+
+        spool = claude_spool_dir()
+    if not spool.is_dir():
+        return None
+    data = json.dumps(event, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    if len(data) > MAX_FILE_BYTES:
+        return None
+    name = f"{time.time_ns():020d}-{os.urandom(4).hex()}.json"
+    tmp = spool / f".{name}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
+    try:
+        os.write(fd, data)
+    finally:
+        os.close(fd)
+    final = spool / name
+    os.replace(tmp, final)
+    if random.randrange(PRUNE_ONE_IN) == 0:
+        prune(spool, time.time())
+    return final
+
+
+def prune(spool: Path, now: float, max_age: float = MAX_AGE_S, temp_only: bool = False) -> int:
+    """Delete spool files (and stray temp files) older than max_age. Returns how many."""
+    removed = 0
+    try:
+        entries = list(os.scandir(spool))
+    except OSError:
+        return 0
+    for entry in entries:
+        if not (entry.name.endswith(".tmp") or (entry.name.endswith(".json") and not temp_only)):
+            continue
+        try:
+            if now - entry.stat(follow_symlinks=False).st_mtime > max_age:
+                os.unlink(entry.path)
+                removed += 1
+        except OSError:
+            pass
+    return removed
+
+
+def read_stdin(stream: BinaryIO, limit: int | None = None) -> bytes | None:
+    """All of stdin (so Claude Code never sees a broken pipe), or None if over limit."""
+    limit = MAX_STDIN_BYTES if limit is None else limit
+    chunks, size = [], 0
+    while True:
+        chunk = stream.read(1 << 20)
+        if not chunk:
+            break
+        size += len(chunk)
+        if size <= limit:
+            chunks.append(chunk)
+    return b"".join(chunks) if size <= limit else None
+
+
+def _parse(raw: bytes | None) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw.decode("utf-8", errors="replace"))
+    except ValueError:
+        return None
+
+
+# ---- entry points -----------------------------------------------------------
+def hook_main(stdin: BinaryIO | None = None, spool: Path | None = None,
+              clock=time.time) -> int:
+    """`bureau claude-hook`: never prints, never fails, always exits 0."""
+    try:
+        obj = _parse(read_stdin(stdin or sys.stdin.buffer))
+        if (ev := hook_event(obj, clock())) is not None:
+            write_event(ev, spool)
+    except BaseException:       # noqa: BLE001 - a hook must never get in Claude's way
+        pass
+    return 0
+
+
+def default_line(obj: Any) -> str:
+    """`Opus 4.5 · 5h 42% · 7d 18%`, with whatever parts are known."""
+    name = None
+    if isinstance(obj, dict):
+        model = obj.get("model")
+        if isinstance(model, dict):
+            name = _token(model.get("display_name"), 40) or _token(model.get("id"), 40)
+        elif isinstance(model, str):
+            name = _token(model, 40)
+    parts = [name or "Claude"]
+    limits = rate_limits(obj.get("rate_limits")) if isinstance(obj, dict) else None
+    for window, label in (("five_hour", "5h"), ("seven_day", "7d")):
+        if limits and window in limits:
+            parts.append(f"{label} {round(limits[window]['pct'])}%")
+    return " · ".join(parts)
+
+
+def _run_then(command: str, raw: bytes) -> bytes | None:
+    """Runs the user's previous status-line command (copied from their own
+    settings.json, which Claude Code already runs through a shell) with the
+    same stdin, and returns its stdout."""
+    import subprocess
+
+    try:
+        if sys.platform == "win32":
+            import shutil
+
+            # Claude Code runs status lines with Git Bash on Windows when it has one.
+            bash = shutil.which("bash")
+            args: Any = [bash, "-c", command] if bash else command
+            shell = bash is None
+        else:
+            args, shell = command, True
+        done = subprocess.run(args, shell=shell, input=raw, stdout=subprocess.PIPE,
+                              stderr=subprocess.DEVNULL, timeout=10)
+        return done.stdout
+    except Exception:
+        return None
+
+
+def statusline_main(argv: list[str], stdin: BinaryIO | None = None,
+                    stdout: BinaryIO | None = None, spool: Path | None = None,
+                    clock=time.time) -> int:
+    """`bureau claude-statusline [--then CMD]`: record usage, print a status line."""
+    out = stdout or sys.stdout.buffer
+    then = None
+    for i, arg in enumerate(argv):
+        if arg == "--then" and i + 1 < len(argv):
+            then = argv[i + 1]
+        elif arg.startswith("--then="):
+            then = arg[len("--then="):]
+    raw: bytes | None = None
+    obj = None
+    try:
+        raw = read_stdin(stdin or sys.stdin.buffer, 1 << 20)
+        obj = _parse(raw)
+        if (ev := status_event(obj, clock())) is not None:
+            write_event(ev, spool)
+    except BaseException:       # noqa: BLE001
+        pass
+    try:
+        text = _run_then(then, raw or b"") if then else None
+        if text is None:
+            text = (default_line(obj) + "\n").encode("utf-8")
+        out.write(text)
+        out.flush()
+    except BaseException:       # noqa: BLE001
+        pass
+    return 0

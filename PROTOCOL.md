@@ -164,8 +164,8 @@ capability is on. Every field is optional; a missing field means "unknown".
   - `state`: `working` (a prompt is being handled), `permission` (Claude is waiting
     for a permission decision), `input` (Claude finished and is waiting for the user),
     `done` (finished recently). Unknown states are ignored by the board.
-  - `detail`: optional. For `permission`, the tool name only (e.g. `Bash`); tool
-    arguments and prompt text are never sent.
+  - `detail`: optional, ≤ 23 bytes. For `permission`, the tool name only (e.g. `Bash`);
+    tool arguments and prompt text are never sent.
   - `age_s`: seconds since the session entered this state.
 - An empty `sessions` array means no active session. Sessions are dropped after
   they end or after 30 minutes without any event.

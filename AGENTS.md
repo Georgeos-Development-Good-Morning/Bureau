@@ -89,5 +89,8 @@ without explicit approval.
 - Default/empty token disables sign-in and OTA.
 - Origin must match Host for browser-reachable endpoints (shopping API, WebSocket).
 - No TLS verification bypasses. No `shell=True` with any externally influenced string.
+  (One documented exception: `bureau claude-statusline --then` runs the user's own
+  status-line command, copied from their `~/.claude/settings.json`, through a shell —
+  exactly as Claude Code itself would.)
 - Known open trade-offs (plaintext ws/OTA, unsigned images) are listed in
   `docs/ENGINEERING_STATUS.md`.

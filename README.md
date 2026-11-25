@@ -173,6 +173,40 @@ A site counts as up when it answers with a normal page within 10 seconds; an
 error page counts as down. While any site is down, the Agenda tab's icon turns
 red on every tab.
 
+### Claude Code
+
+The board can show your Claude Code plan usage (5-hour and weekly limits) and
+which sessions need you: waiting for a permission, waiting for your next
+prompt, working, or just finished.
+
+```bash
+bureau claude-setup            # shows what it would add to ~/.claude/settings.json
+bureau claude-setup --write    # adds it (backs up settings.json first)
+```
+
+then in `config.toml`:
+
+```toml
+[claude]
+enabled = true
+```
+
+`claude-setup` adds a hook (`bureau claude-hook`) for a few session events and
+a status line (`bureau claude-statusline`). Your own hooks are kept, and an
+existing status line keeps showing: it is wrapped with `--then`, and Bureau only
+reads the usage numbers on the way. `bureau claude-setup --remove --write` undoes
+it all. Usage only appears on Pro/Max plans, after a session's first reply.
+
+The hooks write tiny files into a private folder next to `config.toml`; nothing
+listens on the network. Only the event name, a short session id, the project
+folder's name, the tool name of a permission request and the usage numbers are
+kept. Prompts, commands, file contents and transcripts are never stored or sent.
+The board only shows state: it can't answer a permission prompt.
+
+On Windows, Claude Code needs Git Bash for the generated hook command (not yet
+tested there). If you run the companion with `BUREAU_CONFIG_DIR`, set it for
+Claude Code too.
+
 ### Album art
 
 `uv sync --extra art` puts the current track's cover on the Music tab in place

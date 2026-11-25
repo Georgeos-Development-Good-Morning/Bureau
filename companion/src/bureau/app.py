@@ -14,6 +14,7 @@ from .config import Config
 from .protocol import Message
 from .providers import Providers
 from .providers.base import StatsProvider
+from .providers.common.claude import ClaudeTracker
 from .providers.common.countdowns import Countdowns
 from .providers.common.github import Github
 from .providers.common.lights import Lights
@@ -31,6 +32,8 @@ GITHUB_PERIOD_S = 300.0
 LIGHTS_PERIOD_S = 1.0
 COUNTDOWNS_PERIOD_S = 600.0
 UPTIME_PERIOD_S = 60.0
+CLAUDE_PERIOD_S = 1.0
+CLAUDE_TIMEOUT_S = 5.0
 HELLO_TIMEOUT_S = 5.0
 
 # Time limits. A read that takes longer is abandoned for this round (its worker
@@ -86,6 +89,7 @@ class Companion:
         self._last_lights: dict[str, Any] | None = None
         self.countdowns = Countdowns(config.countdowns)
         self.uptime = Uptime(config.sites)
+        self.claude = ClaudeTracker(config.claude)
         self._art_for: tuple | None = None   # the track whose cover the board has
         self._accent: str | None = None      # that cover's accent colour
         self._failing: dict[str, str] = {}   # what last went wrong per part, to log changes only
@@ -97,12 +101,14 @@ class Companion:
             "github": Poller("github", self.github.read, PROVIDER_TIMEOUT_S),
             "countdowns": Poller("countdowns", self.countdowns.read, PROVIDER_TIMEOUT_S),
             "uptime": Poller("uptime", self.uptime.read, PROVIDER_TIMEOUT_S),
+            "claude": Poller("claude", self.claude.update, CLAUDE_TIMEOUT_S),
         }
 
     @property
     def capabilities(self) -> set[str]:
         caps = (self.p.capabilities | self.transit.capabilities | self.github.capabilities
-                | self.lights.capabilities | self.countdowns.capabilities | self.uptime.capabilities)
+                | self.lights.capabilities | self.countdowns.capabilities | self.uptime.capabilities
+                | self.claude.capabilities)
         if "media" in caps and art.available():
             caps.add("media.art")
         return caps
@@ -311,6 +317,20 @@ class Companion:
                         break
                     await asyncio.sleep(0.1)
 
+        async def claude_loop():
+            # Local files only, so every second; update() returns None when there's nothing new.
+            self.claude.resend()
+            while True:
+                try:
+                    payload = await self._pollers["claude"].poll()
+                    self._trouble("claude", None)
+                except Exception as e:
+                    self._trouble("claude", e)
+                    payload = None
+                if payload is not None:
+                    await ws.send(Message("claude", payload).encode())
+                await asyncio.sleep(CLAUDE_PERIOD_S)
+
         async def recv_loop():
             async for raw in ws:
                 try:
@@ -333,6 +353,8 @@ class Companion:
             tasks.append(periodic("uptime", UPTIME_PERIOD_S))
         if "lights" in self.capabilities:
             tasks.append(lights_loop())
+        if "claude" in self.capabilities:
+            tasks.append(claude_loop())
         async with asyncio.TaskGroup() as tg:
             for t in tasks:
                 tg.create_task(t)

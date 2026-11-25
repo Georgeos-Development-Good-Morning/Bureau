@@ -10,12 +10,13 @@ from __future__ import annotations
 import datetime
 import logging
 import os
-import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from .paths import config_dir  # noqa: F401  (re-exported: config.config_dir())
 from .providers.base import Shortcut
+from .providers.common.claude import ClaudeConfig
 from .providers.common.countdowns import CountdownConfig
 from .providers.common.github import GithubConfig
 from .providers.common.lights import LightConfig
@@ -125,22 +126,20 @@ icon = "lock"
 # title = "Client launch"
 # date = 2026-12-15
 
+# Claude Code: plan usage and which sessions need you (permission, input).
+#   1. run: bureau claude-setup          (shows what it adds to ~/.claude/settings.json)
+#   2. run: bureau claude-setup --write  (adds it, keeping your hooks and status line)
+#   3. remove the "# " in front of the lines below
+#
+# [claude]
+# enabled = true
+
 # Agenda tab: are these websites up? Checked every minute, up to 6.
 #
 # [[sites]]
 # name = "Client A"
 # url = "https://example.com"
 """
-
-
-def config_dir() -> Path:
-    if env := os.environ.get("BUREAU_CONFIG_DIR"):
-        return Path(env)
-    if sys.platform == "win32":
-        return Path(os.environ.get("APPDATA", Path.home() / "AppData" / "Roaming")) / "bureau"
-    if sys.platform == "darwin":
-        return Path.home() / "Library" / "Application Support" / "bureau"
-    return Path(os.environ.get("XDG_CONFIG_HOME", Path.home() / ".config")) / "bureau"
 
 
 @dataclass
@@ -155,6 +154,7 @@ class Config:
     lights: list[LightConfig] = field(default_factory=list)
     countdowns: CountdownConfig = field(default_factory=CountdownConfig)
     sites: list[Site] = field(default_factory=list)
+    claude: ClaudeConfig = field(default_factory=ClaudeConfig)
 
     @property
     def url(self) -> str:
@@ -280,6 +280,8 @@ def load(path: Path | None = None) -> Config:
             log.warning("countdown %r needs a date like 2026-12-15", e.get("title"))
     countdowns = CountdownConfig(urls=[str(u) for u in cd.get("urls", [])], events=events,
                                  days=int(cd.get("days", 90)))
+    cl = raw.get("claude", {})
+    claude = ClaudeConfig(enabled=isinstance(cl, dict) and cl.get("enabled") is True)
     sites = [Site(name=str(s.get("name", s["url"])), url=str(s["url"])) for s in raw.get("sites", [])]
     return Config(
         host=board.get("host", "bureau.local"),
@@ -292,6 +294,7 @@ def load(path: Path | None = None) -> Config:
         lights=lights,
         countdowns=countdowns,
         sites=sites,
+        claude=claude,
     )
 
 
