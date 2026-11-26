@@ -663,7 +663,7 @@ static void summary_build(void)
     summary_refresh();
 }
 
-// ---- alert: a Claude session waits for approval ---------------------------------------------
+// ---- alert: a Claude session waits for an answer -------------------------------------------
 static void alert_refresh(void)
 {
     // Do not disturb: no alert line, a moon in the corner instead (the Claude page still says it).
@@ -671,11 +671,8 @@ static void alert_refresh(void)
     int i = g_ui.online && ui_tab_available(UI_TAB_CLAUDE) && !ui_dnd_active() ? ui_claude_waiting(false) : -1;
     ui_show(A.alert, i >= 0);
     if (i < 0) return;
-    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-    const char *name = s->project[0] ? s->project : "Claude Code";
     char buf[96];
-    if (s->detail[0]) snprintf(buf, sizeof(buf), TR("%s needs approval · %s", "%s attend votre accord · %s"), name, s->detail);
-    else snprintf(buf, sizeof(buf), TR("%s needs approval", "%s attend votre accord"), name);
+    ui_claude_alert_text(buf, sizeof(buf), i, true);
     set_text(A.alert_text, buf);
     // A very long project name ends in "..." rather than running off the screen.
     int room = UI_SCREEN_W - 2 * 48 - 18;

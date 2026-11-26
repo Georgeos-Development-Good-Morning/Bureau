@@ -199,10 +199,11 @@ random token. Every screen exists in English and French.
 | ![Approval toast and tile on Home](docs/preview-claude-home.png) | ![Claude Code page](docs/preview-claude.png) |
 
 The board shows your Claude Code plan usage (5-hour and weekly windows, with
-reset times) and up to four sessions: **Needs approval**, **Waiting for you**,
-**Working** or **Done**. A new permission request pops up once as a toast and
+reset times) and up to four sessions: **Needs approval**, **Has a question**,
+**Waiting for you**, **Working** or **Done**. A new permission request or question
+pops up once as a toast (Settings > Apps > Claude Code > Alerts turns that off) and
 puts a tile and a status line on Home, and a line on Standby. The board only
-shows state: it can't approve anything.
+shows state: it can't approve or answer anything.
 
 ```bash
 uv run bureau claude-setup            # shows what it would add to ~/.claude/settings.json

@@ -130,7 +130,7 @@ int ui_claude_waiting(bool with_input)
     int input = -1;
     for (int i = 0; i < g_ui.claude.n_sessions; i++) {
         int st = g_ui.claude.sessions[i].state;
-        if (st == UI_CLAUDE_PERMISSION) return i;
+        if (ui_claude_blocked(st)) return i;  // sent most urgent first: a permission prompt wins
         if (st == UI_CLAUDE_INPUT && input < 0) input = i;
     }
     return with_input ? input : -1;
@@ -162,8 +162,16 @@ static const char *claude_name(int i)
     return p[0] ? p : "Claude Code";
 }
 
-// Sessions that were waiting for a permission decision in the last message, so the
-// toast comes once when a session starts waiting, not with every message.
+void ui_claude_alert_text(char *buf, int n, int i, bool detail)
+{
+    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
+    if (s->state == UI_CLAUDE_QUESTION) snprintf(buf, n, TR("%s has a question", "%s a une question"), claude_name(i));
+    else if (detail && s->detail[0]) snprintf(buf, n, TR("%s needs approval · %s", "%s attend votre accord · %s"), claude_name(i), s->detail);
+    else snprintf(buf, n, TR("%s needs approval", "%s attend votre accord"), claude_name(i));
+}
+
+// Sessions that were waiting on an answer (permission or question) in the last message, so
+// the toast and chime come once when a session starts waiting, not with every message.
 static char s_claude_perm[UI_CLAUDE_SESSIONS][32];
 static int s_claude_n_perm;
 
@@ -175,7 +183,7 @@ static void claude_track_permission(void)
     int n = 0, fresh = -1;
     for (int i = 0; i < g_ui.claude.n_sessions; i++) {
         const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-        if (s->state != UI_CLAUDE_PERMISSION) continue;
+        if (!ui_claude_blocked(s->state)) continue;
         snprintf(now[n], sizeof(now[n]), "%s", claude_key(s));
         bool seen = false;
         for (int k = 0; k < s_claude_n_perm; k++) seen |= strcmp(s_claude_perm[k], now[n]) == 0;
@@ -187,16 +195,14 @@ static void claude_track_permission(void)
     // The chime rings wherever the board is (Standby, the Claude page): it is the one thing a
     // sound is for. ui_sound_event stays quiet under do not disturb or with sounds off.
     if (fresh >= 0 && s_built && ui_tab_available(UI_TAB_CLAUDE)) ui_sound_event(UI_SOUND_ATTENTION);
-    // Standby shows its own line; the Claude page already shows it; do not disturb means no pop-up
-    // (the dot, Home's tile and the page still say it).
-    if (fresh < 0 || !s_built || ui_ambient_active() || ui_nav_tab() == UI_TAB_CLAUDE ||
-        !ui_tab_available(UI_TAB_CLAUDE) || ui_dnd_active()) {
+    // The pop-up: the "Alerts" setting. Standby shows its own line; the Claude page already
+    // shows it; do not disturb means no pop-up (the dot, Home's tile and the page still say it).
+    if (fresh < 0 || !s_built || !g_ui.set.on[SET_CLAUDE_ALERTS] || ui_ambient_active() ||
+        ui_nav_tab() == UI_TAB_CLAUDE || !ui_tab_available(UI_TAB_CLAUDE) || ui_dnd_active()) {
         return;
     }
     char msg[96];
-    const ui_claude_session_t *s = &g_ui.claude.sessions[fresh];
-    if (s->detail[0]) snprintf(msg, sizeof(msg), TR("%s needs approval · %s", "%s attend votre accord · %s"), claude_name(fresh), s->detail);
-    else snprintf(msg, sizeof(msg), TR("%s needs approval", "%s attend votre accord"), claude_name(fresh));
+    ui_claude_alert_text(msg, sizeof(msg), fresh, true);
     ui_toast(msg, TK.warn);
 }
 
@@ -219,9 +225,10 @@ const char *ui_attention_text(int *tab)
     static const char *const LINE_FR[] = {"verte", "orange", "jaune", "bleue"};
     static const char *const IDS[] = {"1", "2", "4", "5"};
     int i;
-    // A Claude session blocked on a permission prompt comes first: someone has to answer it.
+    // A Claude session blocked on a permission prompt or a question comes first: someone has
+    // to answer it.
     if (ui_attention(UI_TAB_CLAUDE) && (i = ui_claude_waiting(false)) >= 0) {
-        snprintf(buf, sizeof(buf), TR("%s needs approval", "%s attend votre accord"), claude_name(i));
+        ui_claude_alert_text(buf, sizeof(buf), i, false);
         *tab = UI_TAB_CLAUDE;
     } else if (ui_attention(UI_TAB_AGENDA) && (i = site_down()) >= 0) {
         snprintf(buf, sizeof(buf), TR("%s is down", "%s en panne"), g_ui.sites[i].name);

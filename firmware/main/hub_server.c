@@ -467,14 +467,15 @@ void hub_parse_claude(const cJSON *data, ui_claude_t *c)
     c->age_s = c->usage_known ? int_or(usage, "age_s", -1, 0, BIG) : -1;
 
     static const char *const STATES[] = {[UI_CLAUDE_WORKING] = "working", [UI_CLAUDE_PERMISSION] = "permission",
-                                         [UI_CLAUDE_INPUT] = "input", [UI_CLAUDE_DONE] = "done"};
+                                         [UI_CLAUDE_INPUT] = "input", [UI_CLAUDE_DONE] = "done",
+                                         [UI_CLAUDE_QUESTION] = "question"};
     const cJSON *item;
     cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "sessions")) {
         if (c->n_sessions >= UI_CLAUDE_SESSIONS) break;
         const char *state = str_of(item, "state");
         if (!state) continue;
         int st = -1;
-        for (int k = 0; k < 4; k++) {
+        for (int k = 0; k < UI_CLAUDE_STATE_COUNT; k++) {
             if (strcmp(state, STATES[k]) == 0) st = k;
         }
         if (st < 0) continue;  // a state from a newer companion: ignored

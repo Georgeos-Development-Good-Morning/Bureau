@@ -536,10 +536,12 @@ static void claude_refresh(void)
     }
     ui_pal_t p = s_tile[T_CLAUDE].pal;
     const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-    bool perm = s->state == UI_CLAUDE_PERMISSION;
+    bool perm = ui_claude_blocked(s->state);
     // Aurora's tile is the identity colour already: the words stay white, the dot says it.
     uint32_t c = TK.fill_tiles ? p.fg : perm ? TK.warn : TK.id[UI_ID_CLAUDE];
-    set_text(s_cl_state, perm ? TR("Approve?", "Accord ?") : TR("Your turn", "Vous attend"));
+    set_text(s_cl_state, s->state == UI_CLAUDE_QUESTION ? TR("Question", "Question")
+                         : perm                         ? TR("Approve?", "Accord ?")
+                                                        : TR("Your turn", "Vous attend"));
     ui_text_color(s_cl_state, c);
     ui_bg(s_cl_dot, TK.fill_tiles ? (perm ? TK.warn : p.fg) : c);
     if (TK.fill_tiles) {

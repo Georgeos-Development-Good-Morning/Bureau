@@ -351,6 +351,12 @@ static void test_claude(void)
     CHECK(c.sessions[2].state == UI_CLAUDE_WORKING && c.sessions[2].project[0] == 0);
     CHECK(c.sessions[3].state == UI_CLAUDE_PERMISSION && c.sessions[3].detail[0] == 0);
     cJSON_Delete(j);
+    // A question (newer state, appended): parsed; its detail is kept as sent, the UI ignores it.
+    j = parse("{\"sessions\":[{\"id\":\"3f2a91c0\",\"project\":\"bureau\",\"state\":\"question\",\"age_s\":4},"
+              "{\"state\":\"Question\"}]}");
+    hub_parse_claude(j, &c);
+    CHECK(c.n_sessions == 1 && c.sessions[0].state == UI_CLAUDE_QUESTION && c.sessions[0].age_s == 4);
+    cJSON_Delete(j);
     j = parse("{\"sessions\":{\"state\":\"working\"}}");  // not an array
     hub_parse_claude(j, &c);
     CHECK(c.n_sessions == 0);
@@ -372,7 +378,7 @@ static void claude_fuzz(void)
 {
     static const char *val[] = {"0", "42", "100", "101", "-1", "1e400", "-1e400", "2147483648", "null", "true",
                                 "\"x\"", "[]", "{}", "\"\\u0000\"", "\"\xff\xfe\"", "\"permission\"", "\"input\"",
-                                "\"done\"", "\"working\"", "\"0123456789abcdef0123456789abcdef0123456789\"", "{\"pct\":5}"};
+                                "\"done\"", "\"working\"", "\"question\"", "\"0123456789abcdef0123456789abcdef0123456789\"", "{\"pct\":5}"};
     const int nv = (int)(sizeof(val) / sizeof(val[0]));
     char text[1024];
     static ui_claude_t c;
@@ -391,7 +397,7 @@ static void claude_fuzz(void)
         hub_parse_claude(j, &c);
         CHECK(c.n_sessions >= 1 && c.n_sessions <= UI_CLAUDE_SESSIONS);  // the last one is always valid
         for (int i = 0; i < c.n_sessions; i++) {
-            CHECK(c.sessions[i].state >= UI_CLAUDE_WORKING && c.sessions[i].state <= UI_CLAUDE_DONE);
+            CHECK(c.sessions[i].state >= UI_CLAUDE_WORKING && c.sessions[i].state < UI_CLAUDE_STATE_COUNT);
             CHECK(c.sessions[i].age_s >= -1 && strlen(c.sessions[i].id) < 9 && strlen(c.sessions[i].project) < 32);
         }
         CHECK(!c.five_hour.known || (c.five_hour.pct >= 0 && c.five_hour.pct <= 100 && c.five_hour.resets_in_s >= -1));

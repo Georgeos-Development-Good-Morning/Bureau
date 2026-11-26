@@ -6,7 +6,8 @@ directory; this drains it once a second and keeps a state per session:
 
     UserPromptSubmit                      -> working
     PermissionRequest / Notification(permission_prompt) -> permission (detail: tool name)
-    PostToolUse (after a permission)      -> working
+    PermissionRequest(AskUserQuestion) / Notification(elicitation_dialog) -> question
+    PostToolUse (after a permission or question) -> working
     Notification(idle_prompt)             -> input
     Stop                                  -> done (dropped after 10 min)
     SessionEnd                            -> removed
@@ -44,7 +45,10 @@ DONE_TTL_S = 10 * 60
 RESEND_S = 60.0
 FUTURE_SLACK_S = 300.0         # clock skew allowed for an event's timestamp
 PRUNE_EVERY_S = 60.0
-RANK = {"permission": 0, "input": 1, "working": 2, "done": 3}
+RANK = {"permission": 0, "question": 1, "input": 2, "working": 3, "done": 4}
+WAITING = ("permission", "question")   # someone has to answer
+QUESTION_TOOLS = frozenset({"AskUserQuestion"})
+QUESTION_NOTIFICATIONS = frozenset({"elicitation_dialog", "elicitation_url_dialog"})
 
 
 @dataclass
@@ -226,15 +230,20 @@ class ClaudeTracker:
         if name == "UserPromptSubmit":
             enter("working")
         elif name == "PermissionRequest":
-            enter("permission", ev.get("tool"))
+            if ev.get("tool") in QUESTION_TOOLS:
+                enter("question")
+            else:
+                enter("permission", ev.get("tool"))
         elif name == "Notification":
             nt = ev.get("notification_type")
-            if nt == "permission_prompt":
+            if nt == "permission_prompt" and s.state != "question":
                 enter("permission")
-            elif nt == "idle_prompt" and s.state != "permission":
+            elif nt in QUESTION_NOTIFICATIONS:
+                enter("question")
+            elif nt == "idle_prompt" and s.state not in WAITING:
                 enter("input")
         elif name == "PostToolUse":
-            if s.state in (None, "permission"):
+            if s.state in (None, *WAITING):
                 enter("working")
         elif name == "Stop":
             enter("done")
@@ -250,7 +259,7 @@ class ClaudeTracker:
         """The `claude` message's data, per PROTOCOL.md."""
         shown = [s for s in self.sessions.values() if s.state in RANK]
         # Most urgent state first; waiting ones longest-waiting first, the others newest first.
-        shown.sort(key=lambda s: (RANK[s.state], s.since if RANK[s.state] < 2 else -s.since, s.id))
+        shown.sort(key=lambda s: (RANK[s.state], s.since if RANK[s.state] <= RANK["input"] else -s.since, s.id))
         sessions = []
         for s in shown[:MAX_SESSIONS]:
             row: dict[str, Any] = {"id": s.id}

@@ -28,9 +28,10 @@
 // BUREAU_SHOP=0 starts with an empty shopping list.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
-// BUREAU_CLAUDE=none|working|permission|input|mixed|nousage|stale|four announces the `claude`
+// BUREAU_CLAUDE=none|working|permission|question|input|mixed|nousage|stale|four announces the `claude`
 // capability and sends that Claude Code state (after the tab is shown, so a new permission
 // prompt toasts unless the Claude tab is open). The "claude" tab alone means "mixed".
+// "question": a permission, a question and a reply waiting; "question1": only a question.
 //   none: nothing yet (setup hint); working: one session working; permission: one waiting for
 //   approval and one working; input: one waiting for a reply; mixed: one of each state;
 //   nousage: sessions but no plan usage; stale: usage read 25 min ago, weekly window missing;
@@ -230,6 +231,9 @@ int main(int argc,char**argv){
     #define SES(i_,id_,pr_,st_,de_,age_) do{ ui_claude_session_t*x=&c.sessions[i_]; strcpy(x->id,id_); strcpy(x->project,pr_); x->state=st_; strcpy(x->detail,de_); x->age_s=age_; }while(0)
     if(!strcmp(cl,"working")){ SES(0,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=1; }
     if(!strcmp(cl,"permission")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
+    if(!strcmp(cl,"question")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"a0c4e9f1","dotfiles",UI_CLAUDE_QUESTION,"",37);
+      SES(2,"77b0e1d2","website",UI_CLAUDE_INPUT,"",81); c.n_sessions=3; }
+    if(!strcmp(cl,"question1")){ SES(0,"a0c4e9f1","dotfiles",UI_CLAUDE_QUESTION,"",37); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
     if(!strcmp(cl,"input")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_INPUT,"",95); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
     if(!strcmp(cl,"mixed")||!strcmp(cl,"nousage")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"a0c4e9f1","dotfiles",UI_CLAUDE_INPUT,"",192);
       SES(2,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); SES(3,"5d6e7f80","notes",UI_CLAUDE_DONE,"",420); c.n_sessions=4; }

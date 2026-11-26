@@ -11,8 +11,8 @@
 // older than STALE_S turns grey and says how old it is. Ages (in a state, since the
 // reading, until a reset) advance on the board between messages.
 //
-// The board only shows state: it cannot answer a permission prompt. A session that
-// waits for one is tinted amber here, gets a dot on the app, a line on Home and on
+// The board only shows state: it cannot answer a permission prompt or a question. A
+// session that waits for one is tinted amber here, gets a dot on the app, a line on Home and on
 // Standby, and a toast when it starts waiting (ui.c).
 //
 // Every object is built once; messages only change texts, colours and visibility.
@@ -137,11 +137,13 @@ static void row_refresh(int i)
 {
     const ui_claude_session_t *s = &g_ui.claude.sessions[i];
     int st = s->state;
-    static const char *const EN[4] = {"Working", "Needs approval", "Waiting for you", "Done"};
-    static const char *const FR[4] = {"En cours", "Accord requis", "Vous attend", "Terminé"};
-    const uint32_t col[4] = {TK.accent, TK.warn, TK.id[UI_ID_CLAUDE], TK.ok};
+    static const char *const EN[UI_CLAUDE_STATE_COUNT] = {"Working", "Needs approval", "Waiting for you", "Done",
+                                                          "Has a question"};
+    static const char *const FR[UI_CLAUDE_STATE_COUNT] = {"En cours", "Accord requis", "Vous attend", "Terminé",
+                                                          "Une question"};
+    const uint32_t col[UI_CLAUDE_STATE_COUNT] = {TK.accent, TK.warn, TK.id[UI_ID_CLAUDE], TK.ok, TK.warn};
     uint32_t c = col[st];
-    bool perm = st == UI_CLAUDE_PERMISSION;
+    bool perm = ui_claude_blocked(st);
 
     // Waiting on a decision: the whole row turns amber and the chip is filled.
     lv_obj_set_style_bg_opa(s_row[i].row, perm ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
@@ -168,7 +170,7 @@ static void row_refresh(int i)
         if (st == UI_CLAUDE_DONE) snprintf(when, sizeof(when), TR("%s ago", "il y a %s"), d);
         else snprintf(when, sizeof(when), TR("for %s", "depuis %s"), d);
     }
-    if (perm && s->detail[0]) snprintf(buf, sizeof(buf), when[0] ? "%s · %s" : "%s%s", s->detail, when);
+    if (st == UI_CLAUDE_PERMISSION && s->detail[0]) snprintf(buf, sizeof(buf), when[0] ? "%s · %s" : "%s%s", s->detail, when);
     else snprintf(buf, sizeof(buf), "%s", when);
     // Nothing known for the line: leave it out and centre the name, rather than a second "—".
     lv_label_set_text(s_row[i].detail, buf);
@@ -201,10 +203,14 @@ static void sessions_refresh(void)
                                         : TR("Run bureau claude-setup on your computer.",
                                              "Lancez bureau claude-setup sur votre ordinateur."));
     // Header: how many sessions, and how many wait on you.
-    int waiting = 0;
-    for (int i = 0; i < c->n_sessions; i++) waiting += c->sessions[i].state == UI_CLAUDE_PERMISSION;
+    int waiting = 0, questions = 0;
+    for (int i = 0; i < c->n_sessions; i++) {
+        waiting += ui_claude_blocked(c->sessions[i].state);
+        questions += c->sessions[i].state == UI_CLAUDE_QUESTION;
+    }
     char buf[48];
-    if (waiting) snprintf(buf, sizeof(buf), TR("%d waiting for approval", "%d en attente d'accord"), waiting);
+    if (waiting && !questions) snprintf(buf, sizeof(buf), TR("%d waiting for approval", "%d en attente d'accord"), waiting);
+    else if (waiting) snprintf(buf, sizeof(buf), TR("%d waiting for an answer", "%d en attente de réponse"), waiting);
     else if (c->n_sessions) snprintf(buf, sizeof(buf), "%d %s", c->n_sessions, c->n_sessions > 1 ? TR("active", "actives") : "active");
     else buf[0] = 0;
     lv_label_set_text(s_count, g_ui.online ? buf : "");

@@ -95,7 +95,7 @@ def check_action_result(data: dict) -> list[str]:
     return problems
 
 
-CLAUDE_STATES = ("permission", "input", "working", "done")   # most urgent first
+CLAUDE_STATES = ("permission", "question", "input", "working", "done")   # most urgent first
 SESSION_ID = re.compile(r"^[0-9a-f]{8}$")
 
 
@@ -153,7 +153,7 @@ def check_claude(data: dict) -> list[str]:
         if "age_s" in s and not _count(s["age_s"]):
             problems.append(f"{where}.age_s must be >= 0, got {s['age_s']!r}")
     if ranks != sorted(ranks):
-        problems.append("sessions must be most urgent first (permission, input, working, done)")
+        problems.append("sessions must be most urgent first (permission, question, input, working, done)")
     return problems
 
 

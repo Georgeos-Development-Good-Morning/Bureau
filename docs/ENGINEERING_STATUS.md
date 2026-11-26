@@ -52,8 +52,8 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   → companion tracker → `claude` message. Only session id prefix, project folder name,
   tool name and rate-limit numbers leave Claude Code; never prompts, tool input or replies.
 - Board: Claude page (usage rings, up to 4 sessions), attention dot, Home status line and
-  tile while a session needs approval or is waiting, one toast per new permission request,
-  a line on Standby. Plan usage shows "—" unless Claude Code reports it (Pro/Max only).
+  tile while a session needs approval, has a question or is waiting, one toast per new
+  permission request or question (Settings > Apps > Claude Code > Alerts), a line on Standby. Plan usage shows "—" unless Claude Code reports it (Pro/Max only).
 
 **Second board: Waveshare ESP32-S3-Touch-LCD-4.3C** (ordered, not yet tested)
 - Build with `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_43c" build`;

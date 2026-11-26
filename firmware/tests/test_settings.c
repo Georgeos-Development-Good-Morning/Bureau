@@ -16,6 +16,7 @@ int main(void)
     CHECK(s.num[SETN_BRIGHTNESS] == 100 && s.num[SETN_NIGHT_BRIGHTNESS] == 20 && s.num[SETN_VOLUME] == 60);
     CHECK(s.on[SET_SOUND] && s.on[SET_SOUND_CLAUDE] && !s.on[SET_SOUND_TOUCH]);
     CHECK(SET_COUNT <= 32 && SET_SOUND == 26);  // appended after the 26 older bits, in order
+    CHECK(s.on[SET_CLAUDE_ALERTS] && SET_CLAUDE_ALERTS == 29);  // on by default, appended
 
     // Nothing saved (a firmware from before number settings): defaults stay.
     settings_nums_apply(&s, NULL, 0);

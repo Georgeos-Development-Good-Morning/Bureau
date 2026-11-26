@@ -287,6 +287,38 @@ def test_state_machine(spool):
     assert t.payload(T0 + 200)["sessions"] == [] and t.sessions == {}
 
 
+def test_question_state(spool):
+    t = tracker(spool)
+    emit(spool, "UserPromptSubmit", T0)
+    emit(spool, "PermissionRequest", T0 + 5, tool_name="AskUserQuestion", tool_input={"q": "SECRET"})
+    emit(spool, "Notification", T0 + 6, notification_type="permission_prompt")   # still a question
+    emit(spool, "Notification", T0 + 7, notification_type="idle_prompt")         # not "input"
+    t.drain(T0 + 7)
+    [row] = t.payload(T0 + 9)["sessions"]
+    assert row == {"id": "3f2a91c0", "project": "bureau", "state": "question", "age_s": 4}  # no detail
+    emit(spool, "PostToolUse", T0 + 20, tool_name="AskUserQuestion")
+    t.drain(T0 + 20)
+    assert t.payload(T0 + 20)["sessions"][0]["state"] == "working"
+    # An MCP server asking for input is a question too.
+    emit(spool, "Notification", T0 + 30, notification_type="elicitation_dialog")
+    t.drain(T0 + 30)
+    assert t.payload(T0 + 30)["sessions"][0]["state"] == "question"
+
+
+def test_question_ranks_after_permission_before_input(spool):
+    t = tracker(spool)
+    states = [("aaaaaaa1", "Notification", {"notification_type": "idle_prompt"}),
+              ("aaaaaaa2", "PermissionRequest", {"tool_name": "AskUserQuestion"}),
+              ("aaaaaaa3", "PermissionRequest", {"tool_name": "Bash"})]
+    for n, (sid, ev, extra) in enumerate(states):
+        emit(spool, "UserPromptSubmit", T0 + n, sid=sid)
+        emit(spool, ev, T0 + 10 + n, sid=sid, **extra)
+    t.drain(T0 + 20)
+    data = t.payload(T0 + 20)
+    assert [s["state"] for s in data["sessions"]] == ["permission", "question", "input"]
+    assert check_claude(data) == []
+
+
 def test_done_decays_and_idle_sessions_expire(spool):
     t = tracker(spool)
     emit(spool, "UserPromptSubmit", T0, sid="aaaaaaaa")

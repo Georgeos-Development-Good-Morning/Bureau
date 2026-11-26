@@ -132,7 +132,10 @@ typedef struct {
 
 // Claude Code: plan usage and what each session is doing. See `claude` in PROTOCOL.md.
 #define UI_CLAUDE_SESSIONS 4
-enum { UI_CLAUDE_WORKING, UI_CLAUDE_PERMISSION, UI_CLAUDE_INPUT, UI_CLAUDE_DONE };
+// QUESTION: Claude asked something (AskUserQuestion, an MCP prompt); waits on the user like
+// PERMISSION. Appended last so the older values keep their numbers.
+enum { UI_CLAUDE_WORKING, UI_CLAUDE_PERMISSION, UI_CLAUDE_INPUT, UI_CLAUDE_DONE, UI_CLAUDE_QUESTION,
+       UI_CLAUDE_STATE_COUNT };
 
 typedef struct {
     bool known;       // false: the companion didn't send this window (never shown as 0 %)

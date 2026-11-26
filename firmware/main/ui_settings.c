@@ -81,8 +81,9 @@ static const char *name_of(int i)
     case SET_AMBIENT_ANALOG: return TR("Analog clock face", "Horloge analogique");
     case SET_MORNING: return TR("Morning summary", "Résumé du matin");
     case SET_SOUND: return TR("Sounds", "Sons");
-    case SET_SOUND_CLAUDE: return TR("Claude Code approval chime", "Carillon d'accord Claude Code");
+    case SET_SOUND_CLAUDE: return TR("Claude Code chime", "Carillon Claude Code");
     case SET_SOUND_TOUCH: return TR("Touch clicks", "Clics au toucher");
+    case SET_CLAUDE_ALERTS: return TR("Alerts", "Alertes");
     default: return "";
     }
 }
@@ -106,8 +107,9 @@ static const char *hint_of(int i)
         return night;
     case SET_HOME_LOAD: return TR("CPU, memory and graphics rings", "Anneaux processeur, mémoire, graphique");
     case SET_SOUND: return TR("Chimes from the board's speaker", "Carillons du haut-parleur de l'écran");
-    case SET_SOUND_CLAUDE: return TR("When a session waits for your OK", "Quand une session attend votre accord");
+    case SET_SOUND_CLAUDE: return TR("When a session waits for your answer", "Quand une session attend votre réponse");
     case SET_SOUND_TOUCH: return TR("A short click on each tap", "Un petit clic à chaque toucher");
+    case SET_CLAUDE_ALERTS: return TR("A pop-up when a session needs you", "Un message quand une session vous attend");
     case SET_TRANSIT_METRO:
     case SET_TRANSIT_BUSES: return NULL;
     default: return NULL;
@@ -121,6 +123,7 @@ static void dependent_rows_enable(void)
 {
     // Rows that only matter while the row above them is on.
     if (s_row[SET_AMBIENT_ANALOG]) ui_enable(s_row[SET_AMBIENT_ANALOG], g_ui.set.on[SET_AMBIENT]);
+    if (s_row[SET_CLAUDE_ALERTS]) ui_enable(s_row[SET_CLAUDE_ALERTS], g_ui.set.on[SET_TAB_CLAUDE]);
     bool on = g_ui.set.on[SET_TAB_TRANSIT];
     if (s_row[SET_TRANSIT_METRO]) ui_enable(s_row[SET_TRANSIT_METRO], on);
     if (s_row[SET_TRANSIT_BUSES]) ui_enable(s_row[SET_TRANSIT_BUSES], on);
@@ -521,7 +524,10 @@ static lv_obj_t *section_build(int sec)
         static const int APPS[] = {SET_TAB_MUSIC, SET_TAB_LIGHTS, SET_TAB_SHOPPING, SET_TAB_SYSTEM,
                                    SET_TAB_SHORTCUTS, SET_TAB_AGENDA, SET_TAB_GITHUB, SET_TAB_CLAUDE,
                                    SET_TAB_TRANSIT};
-        for (size_t k = 0; k < sizeof(APPS) / sizeof(APPS[0]); k++) row(g, APPS[k], false);
+        for (size_t k = 0; k < sizeof(APPS) / sizeof(APPS[0]); k++) {
+            row(g, APPS[k], false);
+            if (APPS[k] == SET_TAB_CLAUDE) row(g, SET_CLAUDE_ALERTS, true);
+        }
         row(g, SET_TRANSIT_METRO, true);
         row(g, SET_TRANSIT_BUSES, true);
         dependent_rows_enable();

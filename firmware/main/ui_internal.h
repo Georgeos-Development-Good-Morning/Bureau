@@ -215,9 +215,17 @@ bool ui_attention(int tab);
 // The most important of those as one short line ("Portfolio is down"), and its
 // page; NULL when all is well.
 const char *ui_attention_text(int *tab);
-// Claude Code (ui.c): the first session waiting on the user, preferring a permission
-// prompt; -1 when none. `with_input` also counts sessions that finished and wait for a reply.
+// Claude Code (ui.c): the first session waiting on the user's answer (a permission prompt or
+// a question); -1 when none. `with_input` also counts sessions that finished and wait for a reply.
 int ui_claude_waiting(bool with_input);
+// A state someone has to answer before Claude can go on: a permission prompt or a question.
+static inline bool ui_claude_blocked(int state)
+{
+    return state == UI_CLAUDE_PERMISSION || state == UI_CLAUDE_QUESTION;
+}
+// "bureau needs approval · Bash" / "bureau has a question" for session i (EN or FR);
+// `detail` adds the tool name of a permission prompt.
+void ui_claude_alert_text(char *buf, int n, int i, bool detail);
 // Seconds since a Claude session entered its state, or the usage reading's age, advanced
 // locally since the message arrived; -1 when unknown.
 int ui_claude_age(int age_s);

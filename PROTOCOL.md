@@ -182,18 +182,21 @@ capability is on. Every field is optional; a missing field means "unknown".
   (or `null`) when unknown; each window may be missing on its own. `pct` is 0–100,
   `resets_in_s` is seconds until that window resets, counted from when the message is sent; `age_s` is how old the
   reading is. The board never shows a missing window as 0 %.
-- `sessions`: up to 4, most urgent first (`permission`, `input`, `working`, `done`).
+- `sessions`: up to 4, most urgent first (`permission`, `question`, `input`, `working`, `done`).
   - `id`: first 8 hex characters of Claude Code's session id (opaque, for tracking only).
   - `project`: last path component of the session's working directory, ≤ 31 bytes.
   - `state`: `working` (a prompt is being handled), `permission` (Claude is waiting
-    for a permission decision), `input` (Claude finished and is waiting for the user),
-    `done` (finished recently). Unknown states are ignored by the board.
+    for a permission decision), `question` (Claude asked the user something: the
+    AskUserQuestion tool, or an MCP server asking for input), `input` (Claude finished
+    and is waiting for the user), `done` (finished recently). Unknown states are
+    ignored by the board. `question` was added later: a board from before it leaves
+    such a session out.
   - `detail`: optional, ≤ 23 bytes. For `permission`, the tool name only (e.g. `Bash`);
     tool arguments and prompt text are never sent.
   - `age_s`: seconds since the session entered this state.
 - An empty `sessions` array means no active session. Sessions are dropped after
   they end or after 30 minutes without any event.
-- The board cannot answer a permission prompt or focus a terminal; it only shows state.
+- The board cannot answer a permission prompt or a question, or focus a terminal; it only shows state.
 
 (Earlier drafts of this section had `session_pct`, `weekly_pct` and `resets_at`;
 no released firmware or companion implemented them.)

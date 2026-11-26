@@ -39,6 +39,7 @@ enum {
     SET_SOUND,          // sounds from the speaker at all (boards with BOARD_CAP_SPEAKER)
     SET_SOUND_CLAUDE,   // a chime when a Claude Code session needs approval
     SET_SOUND_TOUCH,    // a short click on each tap
+    SET_CLAUDE_ALERTS,  // a pop-up when a Claude Code session needs approval or has a question
     SET_COUNT
 };
 
