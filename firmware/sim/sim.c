@@ -47,6 +47,12 @@
 // BUREAU_SITES=failed: one site down and one whose check failed; "checkfailed": none down, two
 // checks failed (DNS / timeout on the companion's side).
 // BUREAU_ART=352: the cover arrives at 352 x 352 (art_max), drawn 1:1 on the Music page.
+// BUREAU_CAPS=43b|43c|all: which board (sim_board.c; 43c adds backlight level, speaker, mic,
+// battery level and microSD). With a dimming backlight the image is darkened by its level.
+// BUREAU_BRIGHT="80,20": the saved brightness and night brightness; BUREAU_VOL=40: the volume.
+// BUREAU_SCROLL=9999 scrolls the first list with more below that far down before the image.
+// Extra tabs: "selftest" (Settings > About > Hardware test), "settings-look|home|apps|display|
+// sound|about" (that Settings section; "sound" only with a speaker).
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -66,13 +72,25 @@ void settings_load(settings_t*s){ settings_defaults(s);
   if(th){ s->on[SET_THEME_AURORA]=!strcmp(th,"aurora"); s->on[SET_THEME_FROST]=!strcmp(th,"frost"); }
   const char*dnd=getenv("BUREAU_DND");
   if(dnd){ s->on[SET_DND]=!strcmp(dnd,"1")||!strcmp(dnd,"on"); s->on[SET_DND_NIGHT]=!strcmp(dnd,"night"); }
-  for(const char*p=getenv("BUREAU_OFF"); p&&*p; p=strchr(p,',')?strchr(p,',')+1:""){ int i=atoi(p); if(i>=0&&i<SET_COUNT) s->on[i]=!s->on[i]; } }
+  for(const char*p=getenv("BUREAU_OFF"); p&&*p; p=strchr(p,',')?strchr(p,',')+1:""){ int i=atoi(p); if(i>=0&&i<SET_COUNT) s->on[i]=!s->on[i]; }
+  int day,night; if(getenv("BUREAU_BRIGHT")){ int n=sscanf(getenv("BUREAU_BRIGHT"),"%d,%d",&day,&night);
+    if(n>=1){ s->num[SETN_BRIGHTNESS]=settings_num_clamp(SETN_BRIGHTNESS,day); }
+    if(n==2) s->num[SETN_NIGHT_BRIGHTNESS]=settings_num_clamp(SETN_NIGHT_BRIGHTNESS,night); }
+  if(getenv("BUREAU_VOL")) s->num[SETN_VOLUME]=settings_num_clamp(SETN_VOLUME,atoi(getenv("BUREAU_VOL"))); }
 // BUREAU_BATTERY="57" or "57,charging": the board has a battery at that level (the 4.3B has none).
 #include "board_power.h"
 bool board_power_get(int*pct,bool*charging){ const char*b=getenv("BUREAU_BATTERY"); if(!b||!*b) return false;
   *pct=atoi(b); *charging=strstr(b,"charging")!=NULL; return true; }
 void ui_platform_backlight(bool on){ printf("backlight %s\n", on?"on":"off"); }
-void settings_save(const settings_t*s){ printf("settings saved\n"); }
+void settings_save(const settings_t*s){ printf("settings saved (brightness %d, night %d, volume %d)\n",s->num[SETN_BRIGHTNESS],s->num[SETN_NIGHT_BRIGHTNESS],s->num[SETN_VOLUME]); }
+// Settings' rail: where a section's row is (ui_settings.c: 52 px rows 2 apart, or 48 with no
+// gap when a speaker adds Sound; 8 px padding; the body starts at 64).
+#include "board_caps.h"
+int sim_rail_y(const char*sec){ static const char*const order[]={"look","home","apps","display","sound","wifi","pc","about"};
+  bool snd=board_caps()&BOARD_CAP_SPEAKER; int h=snd?48:52,gap=snd?0:2,pos=0;
+  for(int i=0;i<8;i++){ if(i==4&&!snd) continue; if(!strcmp(order[i],sec)) return 64+8+pos*(h+gap)+h/2; pos++; }
+  return -1; }
+extern int sim_backlight_pct(void);
 // BUREAU_CLOCK: the program's own time() wins over the C library's.
 time_t time(time_t*t){
   struct timespec ts; clock_gettime(CLOCK_REALTIME,&ts); time_t now=ts.tv_sec;
@@ -101,7 +119,8 @@ static void run(int n){for(int i=0;i<n;i++){ms+=10;lv_timer_handler();
   if(frames && i%4==3){char p[512];snprintf(p,sizeof p,"%s-%03d.ppm",frames,frame_no++);dump(p);}}}
 static void dump(const char*path){
   FILE*f=fopen(path,"wb");fprintf(f,"P6\n800 480\n255\n");
-  for(int i=0;i<800*480;i++){uint32_t c=fb[i];fputc((c>>16)&255,f);fputc((c>>8)&255,f);fputc(c&255,f);}
+  int bl=sim_backlight_pct();  // a dimming backlight, as the eye would see it
+  for(int i=0;i<800*480;i++){uint32_t c=fb[i];fputc(((c>>16)&255)*bl/100,f);fputc(((c>>8)&255)*bl/100,f);fputc((c&255)*bl/100,f);}
   fclose(f);}
 int main(int argc,char**argv){
   setenv("TZ","EST5EDT,M3.2.0,M11.1.0",1);tzset();
@@ -231,6 +250,9 @@ int main(int argc,char**argv){
   run(200);
   { int sx,sy; extern int sim_setup_tab(const char*,int*,int*);  // Wi-Fi / pairing screens (sim_net.c)
     if(sim_setup_tab(tabarg,&sx,&sy)){ run(80); if(sx>=0){ tap_x=sx; tap_y=sy; tap_down=true; run(10); tap_down=false; run(60); } } }
+  if(!strncmp(tabarg,"settings-",9) && sim_rail_y(tabarg+9)>=0 && strcmp(tabarg,"settings-wifi") && strcmp(tabarg,"settings-pc")){
+    ui_show_tab(UI_TAB_SETTINGS); run(60); tap_x=120; tap_y=sim_rail_y(tabarg+9); tap_down=true; run(10); tap_down=false; run(60); }
+  if(!strcmp(tabarg,"selftest")){ extern void ui_selftest_open(void); ui_show_tab(UI_TAB_SETTINGS); run(60); ui_selftest_open(); run(60); }
   if(!strcmp(tabarg,"perf")){ tap_x=800-16-60; tap_y=32; tap_down=true; run(10); tap_down=false; run(60); }
   if(!strcmp(tabarg,"apps")){ ui_show_launcher(true); run(60); }
   if(getenv("BUREAU_AGE")) run(atoi(getenv("BUREAU_AGE"))*100);  // seconds with no message before Standby opens
@@ -266,6 +288,14 @@ int main(int argc,char**argv){
     printf(", whole screen %d\n",ui_obj_count());
   }
   if(getenv("BUREAU_WAIT")) run(atoi(getenv("BUREAU_WAIT"))*100);
+  // BUREAU_SCROLL=9999: the first scrolling list that has more below (top layer first, then the
+  // screen) jumps that far down (clamped), e.g. to see the end of a Settings section.
+  if(getenv("BUREAU_SCROLL")){ lv_obj_t*found=NULL; lv_obj_t*roots[2]={lv_layer_top(),lv_screen_active()};
+    for(int r=0;r<2&&!found;r++){ lv_obj_t*stack[512]; int n=0; stack[n++]=roots[r];
+      while(n&&!found){ lv_obj_t*o=stack[--n]; if(lv_obj_is_visible(o)&&lv_obj_has_flag(o,LV_OBJ_FLAG_SCROLLABLE)&&lv_obj_get_scroll_bottom(o)>0&&o!=roots[r]) found=o;
+        for(int i=(int)lv_obj_get_child_count(o)-1;i>=0&&n<512;i--) stack[n++]=lv_obj_get_child(o,i); } }
+    if(found){ int32_t y=atoi(getenv("BUREAU_SCROLL")), max=lv_obj_get_scroll_y(found)+lv_obj_get_scroll_bottom(found);
+      lv_obj_scroll_to_y(found,y<max?y:max,LV_ANIM_OFF); run(30); } }
   if(getenv("BUREAU_TAP") && sscanf(getenv("BUREAU_TAP"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(10); tap_down=false; run(80); }
   if(getenv("BUREAU_RESULT")){
     char kind[16]="",id[48]="",err[41]=""; int ok=1;

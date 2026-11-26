@@ -15,6 +15,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "board_caps.h"
 #include "board_power.h"
 #include "hub_server.h"
 #include "shopping.h"
@@ -183,6 +184,9 @@ static void claude_track_permission(void)
     }
     memcpy(s_claude_perm, now, sizeof(now));
     s_claude_n_perm = n;
+    // The chime rings wherever the board is (Standby, the Claude page): it is the one thing a
+    // sound is for. ui_sound_event stays quiet under do not disturb or with sounds off.
+    if (fresh >= 0 && s_built && ui_tab_available(UI_TAB_CLAUDE)) ui_sound_event(UI_SOUND_ATTENTION);
     // Standby shows its own line; the Claude page already shows it; do not disturb means no pop-up
     // (the dot, Home's tile and the page still say it).
     if (fresh < 0 || !s_built || ui_ambient_active() || ui_nav_tab() == UI_TAB_CLAUDE ||
@@ -391,6 +395,74 @@ bool ui_night_now(void)
     return start > end ? (h >= start || h < end) : (h >= start && h < end);  // usually spans midnight
 }
 
+// ---- backlight ------------------------------------------------------------------------------
+bool ui_board_has(uint32_t cap) { return (board_caps() & cap) != 0; }
+
+static int s_bl_target = -1;    // the level last aimed at (dimming boards)
+static int s_bl_sent = -1;      // the level the board was last given
+static int s_bl_preview = -1;   // ui_backlight_preview(); -1 none
+static int32_t s_bl_anim;       // the fade's variable
+
+static bool bl_dims(void) { return ui_board_has(BOARD_CAP_BACKLIGHT_LEVEL); }
+
+static void bl_send(int v)
+{
+    if (v == s_bl_sent) return;  // the board is only called when the level changes
+    s_bl_sent = v;
+    board_backlight_level(v);
+}
+
+static void bl_step(void *var, int32_t v)
+{
+    (void)var;
+    bl_send((int)v);
+}
+
+// What the screen should be lit at now (dimming boards).
+static int bl_wanted(void)
+{
+    if (s_asleep) return 0;
+    if (s_bl_preview >= 0) return s_bl_preview;
+    return g_ui.set.num[ui_night_now() ? SETN_NIGHT_BRIGHTNESS : SETN_BRIGHTNESS];
+}
+
+static void bl_apply(bool animate)
+{
+    if (!bl_dims()) return;
+    int target = bl_wanted();
+    if (target == s_bl_target) return;
+    s_bl_target = target;
+    lv_anim_delete(&s_bl_anim, bl_step);
+    if (!animate || !ANIM || s_bl_sent < 0 || s_bl_sent == target) {
+        bl_send(target);
+        return;
+    }
+    lv_anim_t a;
+    lv_anim_init(&a);
+    lv_anim_set_var(&a, &s_bl_anim);
+    lv_anim_set_exec_cb(&a, bl_step);
+    lv_anim_set_values(&a, s_bl_sent, target);
+    lv_anim_set_duration(&a, UI_BL_FADE_MS);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+    lv_anim_start(&a);
+}
+
+void ui_backlight_preview(int pct)
+{
+    if (pct > 100) pct = 100;
+    if (!bl_dims()) {
+        // On / off only: 0 turns it off for now, anything else puts it back as it should be.
+        s_bl_preview = pct;
+        ui_platform_backlight(pct != 0 && !s_asleep);
+        if (pct > 0) s_bl_preview = -1;
+        return;
+    }
+    s_bl_preview = pct < 0 ? -1 : pct;
+    bl_apply(pct < 0);  // a slider being dragged follows the finger; letting go fades back
+}
+
+void ui_backlight_refresh(void) { bl_apply(true); }
+
 // Decides four times a second whether the screen should be lit.
 static void sleep_cb(lv_timer_t *t)
 {
@@ -407,17 +479,21 @@ static void sleep_cb(lv_timer_t *t)
         lv_display_get_inactive_time(NULL) > AMBIENT_AFTER_MS) {
         ui_ambient_show(true);
     }
-    if (sleep == s_asleep) return;
-    s_asleep = sleep;
-    ui_platform_backlight(!sleep);
-    // An invisible sheet over everything while the screen is off, so the touch
-    // that wakes it doesn't also press whatever is underneath.
-    ui_show(s_wake_catcher, sleep);
-    if (sleep) {
-        ui_nav_launcher(false);
-        ui_ambient_show(false);  // the screen wakes up where it was, not on Standby
+    if (sleep != s_asleep) {
+        s_asleep = sleep;
+        if (!bl_dims()) ui_platform_backlight(!sleep);
+        // An invisible sheet over everything while the screen is off, so the touch
+        // that wakes it doesn't also press whatever is underneath.
+        ui_show(s_wake_catcher, sleep);
+        if (sleep) {
+            ui_nav_launcher(false);
+            ui_ambient_show(false);  // the screen wakes up where it was, not on Standby
+        }
     }
+    bl_apply(true);  // wake, sleep, night starting or ending: fade (nothing when unchanged)
 }
+
+bool ui_screen_asleep(void) { return s_asleep; }
 
 // ---- battery --------------------------------------------------------------------------------
 // Boards without one (the 4.3B) never report anything, and nothing is shown.
@@ -572,6 +648,8 @@ void ui_init(void)
     lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
     s_offline_since = lv_tick_get();
     lv_timer_create(sleep_cb, 250, NULL);
+    bl_apply(false);  // the saved brightness from the start
+    ui_sound_init();
 }
 
 void ui_set_capabilities(uint32_t caps)

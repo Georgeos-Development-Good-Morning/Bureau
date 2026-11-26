@@ -17,13 +17,14 @@ fi
   echo "ld -b binary not available (macOS): use Linux or WSL for now"; exit 1; }
 UI_SRCS="../main/ui.c ../main/ui_theme.c ../main/ui_comp.c ../main/ui_nav.c ../main/ui_home.c ../main/ui_system.c
   ../main/ui_music.c ../main/ui_shortcuts.c ../main/ui_lights.c ../main/ui_shopping.c ../main/ui_transit.c
-  ../main/ui_agenda.c ../main/ui_github.c ../main/ui_claude.c ../main/ui_settings.c ../main/ui_ambient.c ../main/ui_setup.c ../main/ui_layout.c"
-gcc $FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c $UI_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim
+  ../main/ui_agenda.c ../main/ui_github.c ../main/ui_claude.c ../main/ui_settings.c ../main/ui_ambient.c ../main/ui_setup.c ../main/ui_layout.c
+  ../main/ui_sound.c ../main/ui_selftest.c"
+gcc $FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim
 gcc -Wall -I../main test_shopping.c ../main/shopping.c -o build/test_shopping && build/test_shopping
 echo "built: ./build/sim preview.ppm [en|fr] [state] [tab|apps]"
 # SIM_ASAN=1: also build build/sim_asan with AddressSanitizer + UBSan (the UI sources only).
 if [ "${SIM_ASAN:-0}" = 1 ]; then
   gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -I../main \
-    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c $UI_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim_asan
+    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim_asan
   echo "built: ./build/sim_asan (ASan + UBSan)"
 fi

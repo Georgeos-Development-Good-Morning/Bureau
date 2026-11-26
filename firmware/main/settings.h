@@ -3,6 +3,8 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
 #include "sdkconfig.h"
 
@@ -34,14 +36,53 @@ enum {
     SET_DND,            // do not disturb, always (no pop-ups, muted attention dots)
     SET_DND_NIGHT,      // do not disturb during the night hours (SET_DND wins when both are set)
     SET_MORNING,        // Standby shows a morning summary from 6:00 to 10:00
+    SET_SOUND,          // sounds from the speaker at all (boards with BOARD_CAP_SPEAKER)
+    SET_SOUND_CLAUDE,   // a chime when a Claude Code session needs approval
+    SET_SOUND_TOUCH,    // a short click on each tap
     SET_COUNT
+};
+
+// Settings that are numbers (0-255), saved apart from the bits. Append only, like SET_*.
+enum {
+    SETN_BRIGHTNESS,        // backlight, percent (boards with BOARD_CAP_BACKLIGHT_LEVEL)
+    SETN_NIGHT_BRIGHTNESS,  // backlight during the night hours when "Off at night" is not set
+    SETN_VOLUME,            // speaker volume, percent
+    SETN_COUNT
 };
 
 typedef struct {
     bool on[SET_COUNT];
+    uint8_t num[SETN_COUNT];
 } settings_t;
 
-// Everything shown, in Celsius, screen always on, Midnight theme, do not disturb off; the clock format and animations start from menuconfig.
+// Each number's range and default.
+typedef struct {
+    uint8_t min, max, def;
+} settings_num_range_t;
+
+static const settings_num_range_t SETTINGS_NUM_RANGE[SETN_COUNT] = {
+    [SETN_BRIGHTNESS] = {10, 100, 100},
+    [SETN_NIGHT_BRIGHTNESS] = {10, 100, 20},
+    [SETN_VOLUME] = {0, 100, 60},
+};
+
+static inline uint8_t settings_num_clamp(int k, int v)
+{
+    if (k < 0 || k >= SETN_COUNT) return 0;
+    const settings_num_range_t *r = &SETTINGS_NUM_RANGE[k];
+    return (uint8_t)(v < r->min ? r->min : v > r->max ? r->max : v);
+}
+
+// Takes the numbers saved by any firmware: the first `n` bytes of `saved` (fewer than
+// SETN_COUNT from an older firmware, more from a newer one); each is clamped to its range,
+// and numbers not in `saved` keep what *s has.
+static inline void settings_nums_apply(settings_t *s, const uint8_t *saved, size_t n)
+{
+    for (size_t i = 0; saved && i < n && i < SETN_COUNT; i++) s->num[i] = settings_num_clamp((int)i, saved[i]);
+}
+
+// Everything shown, in Celsius, screen always on, Midnight theme, do not disturb off, sounds on
+// but no touch clicks, full brightness; the clock format and animations start from menuconfig.
 static inline void settings_defaults(settings_t *s)
 {
     for (int i = 0; i < SET_COUNT; i++) s->on[i] = true;
@@ -53,6 +94,8 @@ static inline void settings_defaults(settings_t *s)
     s->on[SET_AMBIENT_ANALOG] = false;  // digital face
     s->on[SET_DND] = false;
     s->on[SET_DND_NIGHT] = false;
+    s->on[SET_SOUND_TOUCH] = false;
+    for (int i = 0; i < SETN_COUNT; i++) s->num[i] = SETTINGS_NUM_RANGE[i].def;
 #ifndef CONFIG_BUREAU_ANIMATIONS
     s->on[SET_ANIMATIONS] = false;
 #endif

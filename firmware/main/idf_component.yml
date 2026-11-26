@@ -2,3 +2,8 @@ dependencies:
   idf: ">=5.4"
   lvgl/lvgl: "~9.2.2"
   espressif/mdns: "^1.4.0"
+  # Audio codecs (ES8311 + ES7210) on the ESP32-S3-Touch-LCD-4.3C only.
+  espressif/esp_codec_dev:
+    version: "^1.5.0"
+    rules:
+      - if: "$CONFIG{BUREAU_BOARD_43C} == True"

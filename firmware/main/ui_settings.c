@@ -7,6 +7,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "board_caps.h"
 #include "net.h"
 #include "pair.h"
 #include "ui_internal.h"
@@ -19,19 +20,23 @@
 #endif
 
 #define RAIL_W   232
-#define RAIL_ROW 52  // seven sections fit the rail
+#define RAIL_ROW 52  // seven sections fit the rail...
+#define RAIL_ROW_TIGHT 48  // ...eight (a board with a speaker adds Sound) fit at 48, no gap
 #define PANE_X   (RAIL_W + UI_GAP)
 #define PANE_W   (UI_BODY_W - PANE_X)
 #define ROW_H    UI_TAP_L  // 56: a plain row
 #define ROW_H2   64        // a row with a subtitle
+#define LEVEL_W  240       // a level slider (brightness, volume) at the right of its row
+#define LEVEL_H  44
 
-enum { SEC_LOOK, SEC_HOME, SEC_APPS, SEC_DISPLAY, SEC_WIFI, SEC_PC, SEC_ABOUT, SEC_COUNT };
+enum { SEC_LOOK, SEC_HOME, SEC_APPS, SEC_DISPLAY, SEC_SOUND, SEC_WIFI, SEC_PC, SEC_ABOUT, SEC_COUNT };
 
 static int s_sec;  // survives rebuilds on purpose
 static lv_obj_t *s_rail_row[SEC_COUNT], *s_pane, *s_page[SEC_COUNT];
 static lv_obj_t *s_switch[SET_COUNT], *s_row[SET_COUNT];
 static lv_obj_t *s_about_ip, *s_about_pc, *s_about_pc_dot;
 static lv_obj_t *s_dnd_seg;  // Off / On / At night
+static lv_obj_t *s_level[SETN_COUNT], *s_level_row[SETN_COUNT], *s_sound_test;
 static lv_obj_t *s_wifi_cur, *s_wifi_saved, *s_pc_list, *s_pc_state, *s_pc_dot;
 static char s_forget[NET_SSID_LEN];  // what the open "Forget?" dialog is about
 static int s_unpair = -1;
@@ -43,6 +48,7 @@ static const char *sec_name(int s)
     case SEC_HOME: return TR("Home", "Accueil");
     case SEC_APPS: return TR("Apps", "Apps");
     case SEC_DISPLAY: return TR("Screen & clock", "Écran et heure");
+    case SEC_SOUND: return TR("Sound", "Son");
     case SEC_WIFI: return TR("Wi-Fi", "Wi-Fi");
     case SEC_PC: return TR("Computer", "Ordinateur");
     default: return TR("About", "À propos");
@@ -74,6 +80,9 @@ static const char *name_of(int i)
     case SET_AMBIENT: return TR("Standby when idle", "Veille après inactivité");
     case SET_AMBIENT_ANALOG: return TR("Analog clock face", "Horloge analogique");
     case SET_MORNING: return TR("Morning summary", "Résumé du matin");
+    case SET_SOUND: return TR("Sounds", "Sons");
+    case SET_SOUND_CLAUDE: return TR("Claude Code approval chime", "Carillon d'accord Claude Code");
+    case SET_SOUND_TOUCH: return TR("Touch clicks", "Clics au toucher");
     default: return "";
     }
 }
@@ -96,11 +105,16 @@ static const char *hint_of(int i)
                  UI_MORNING_START, UI_MORNING_END);
         return night;
     case SET_HOME_LOAD: return TR("CPU, memory and graphics rings", "Anneaux processeur, mémoire, graphique");
+    case SET_SOUND: return TR("Chimes from the board's speaker", "Carillons du haut-parleur de l'écran");
+    case SET_SOUND_CLAUDE: return TR("When a session waits for your OK", "Quand une session attend votre accord");
+    case SET_SOUND_TOUCH: return TR("A short click on each tap", "Un petit clic à chaque toucher");
     case SET_TRANSIT_METRO:
     case SET_TRANSIT_BUSES: return NULL;
     default: return NULL;
     }
 }
+
+static lv_obj_t *button_row(lv_obj_t *parent, const char *name, const char *btn, lv_event_cb_t cb, void *user);
 
 // ---- rows -----------------------------------------------------------------------------------
 static void dependent_rows_enable(void)
@@ -110,6 +124,13 @@ static void dependent_rows_enable(void)
     bool on = g_ui.set.on[SET_TAB_TRANSIT];
     if (s_row[SET_TRANSIT_METRO]) ui_enable(s_row[SET_TRANSIT_METRO], on);
     if (s_row[SET_TRANSIT_BUSES]) ui_enable(s_row[SET_TRANSIT_BUSES], on);
+    // Night brightness is used when the screen stays on at night.
+    if (s_level_row[SETN_NIGHT_BRIGHTNESS]) ui_enable(s_level_row[SETN_NIGHT_BRIGHTNESS], !g_ui.set.on[SET_NIGHT_OFF]);
+    bool snd = g_ui.set.on[SET_SOUND];
+    if (s_level_row[SETN_VOLUME]) ui_enable(s_level_row[SETN_VOLUME], snd);
+    if (s_row[SET_SOUND_CLAUDE]) ui_enable(s_row[SET_SOUND_CLAUDE], snd);
+    if (s_row[SET_SOUND_TOUCH]) ui_enable(s_row[SET_SOUND_TOUCH], snd);
+    if (s_sound_test) ui_enable(s_sound_test, snd);
 }
 
 // Tapping anywhere on a row flips its switch, saves, and applies it at once.
@@ -157,6 +178,60 @@ static void row(lv_obj_t *card, int i, bool indent)
     s_switch[i] = ui_toggle(r, g_ui.set.on[i]);
     lv_obj_align(s_switch[i], LV_ALIGN_RIGHT_MID, 0, 0);
     s_row[i] = r;
+}
+
+// ---- level rows (brightness, volume) ------------------------------------------------------------
+static void level_paint(int k)
+{
+    if (k < 0 || k >= SETN_COUNT || !s_level[k]) return;
+    lv_obj_t *sl = s_level[k];
+    ui_fill_slider_text(sl, g_ui.set.num[k], LEVEL_W, TK.on_accent, TK.text2);
+}
+
+static void level_cb(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (k < 0 || k >= SETN_COUNT || !s_level[k]) return;
+    g_ui.set.num[k] = settings_num_clamp(k, (int)lv_slider_get_value(s_level[k]));
+    level_paint(k);
+    bool released = lv_event_get_code(e) == LV_EVENT_RELEASED;
+    if (k == SETN_BRIGHTNESS || k == SETN_NIGHT_BRIGHTNESS) {
+        // The screen shows the level while it is dragged (the night one too, by day), then
+        // fades back to what the hour asks for.
+        ui_backlight_preview(released ? -1 : g_ui.set.num[k]);
+    }
+    if (!released) return;
+    settings_save(&g_ui.set);  // once, when the finger lifts
+    if (k == SETN_VOLUME) ui_sound_play(UI_SOUND_DONE, g_ui.set.num[k]);
+}
+
+// A row with a name (and hint) on the left and a level slider on the right.
+static lv_obj_t *level_row(lv_obj_t *card, int k, const char *name, const char *hint)
+{
+    lv_obj_t *r = ui_list_row(card, name, NULL, NULL);
+    lv_obj_set_height(r, hint ? ROW_H2 : ROW_H);
+    lv_obj_t *t = ui_row_title(r);
+    int text_w = PANE_W - 2 * UI_SP_S - 2 * UI_SP_M - 10 - LEVEL_W - UI_SP_L;
+    ui_one_line(t, text_w);
+    if (hint) {
+        lv_obj_align(t, LV_ALIGN_LEFT_MID, 0, -11);
+        lv_obj_t *h = ui_label(r, FT.caption, TK.text2, hint);
+        ui_one_line(h, text_w);
+        lv_obj_align(h, LV_ALIGN_LEFT_MID, 0, 14);
+    }
+    lv_obj_t *sl = ui_fill_slider(r, LEVEL_H);
+    lv_obj_set_width(sl, LEVEL_W);
+    lv_obj_align(sl, LV_ALIGN_RIGHT_MID, 0, 0);
+    lv_slider_set_range(sl, SETTINGS_NUM_RANGE[k].min, SETTINGS_NUM_RANGE[k].max);
+    lv_slider_set_value(sl, g_ui.set.num[k], LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(sl, UI_HEX(TK.accent), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(sl, UI_HEX(TK.on_accent), LV_PART_KNOB);
+    lv_obj_add_event_cb(sl, level_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)k);
+    lv_obj_add_event_cb(sl, level_cb, LV_EVENT_RELEASED, (void *)(intptr_t)k);
+    s_level[k] = sl;
+    s_level_row[k] = r;
+    level_paint(k);
+    return r;
 }
 
 // Do not disturb: Off / On / During the night hours.
@@ -390,7 +465,22 @@ void ui_settings_net_changed(void)
     about_refresh();
 }
 
+// ---- sound and the hardware test --------------------------------------------------------------
+static void sound_test_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_sound_play(UI_SOUND_ATTENTION, g_ui.set.num[SETN_VOLUME]);
+}
+
+static void selftest_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_selftest_open();
+}
+
 // ---- sections -------------------------------------------------------------------------------
+static bool sec_shown(int sec) { return sec != SEC_SOUND || ui_sound_available(); }
+
 static lv_obj_t *page_make(void)
 {
     lv_obj_t *p = ui_vbox(s_pane, UI_GAP);
@@ -444,8 +534,16 @@ static lv_obj_t *section_build(int sec)
         row(g, SET_CLOCK_24H, false);
         row(g, SET_FAHRENHEIT, false);
         lv_obj_t *s = group(p, TR("SCREEN", "ÉCRAN"));
+        bool dims = ui_board_has(BOARD_CAP_BACKLIGHT_LEVEL);
+        if (dims) level_row(s, SETN_BRIGHTNESS, TR("Brightness", "Luminosité"), NULL);
         row(s, SET_SLEEP_WITH_PC, false);
         row(s, SET_NIGHT_OFF, false);
+        if (dims) {
+            static char night[64];
+            snprintf(night, sizeof(night), TR("From %d:00 to %d:00", "De %d h à %d h"),
+                     CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
+            level_row(s, SETN_NIGHT_BRIGHTNESS, TR("Night brightness", "Luminosité de nuit"), night);
+        }
         dnd_group(p);
         lv_obj_t *sb = group(p, TR("STANDBY", "VEILLE"));
         row(sb, SET_AMBIENT, false);
@@ -454,6 +552,20 @@ static lv_obj_t *section_build(int sec)
         dependent_rows_enable();
         note(p, TR("A touch wakes the screen without pressing anything.",
                    "Un toucher rallume l'écran sans rien activer."));
+        break;
+    }
+    case SEC_SOUND: {
+        lv_obj_t *g = group(p, TR("SPEAKER", "HAUT-PARLEUR"));
+        row(g, SET_SOUND, false);
+        level_row(g, SETN_VOLUME, TR("Volume", "Volume"), NULL);
+        lv_obj_t *w = group(p, TR("PLAY A SOUND FOR", "JOUER UN SON POUR"));
+        row(w, SET_SOUND_CLAUDE, false);
+        row(w, SET_SOUND_TOUCH, false);
+        lv_obj_t *t = group(p, NULL);
+        s_sound_test = button_row(t, TR("Test sound", "Tester le son"), TR("Play", "Écouter"), sound_test_cb, NULL);
+        dependent_rows_enable();
+        note(p, TR("Do not disturb silences every sound. Nothing plays when an action fails.",
+                   "Ne pas déranger coupe tous les sons. Rien ne sonne quand une action échoue."));
         break;
     }
     case SEC_WIFI: {
@@ -502,6 +614,7 @@ static lv_obj_t *section_build(int sec)
         lv_obj_align(pill, LV_ALIGN_RIGHT_MID, 0, 0);
         s_about_pc_dot = ui_dot(pill, 10, TK.text3);
         s_about_pc = ui_label(pill, FT.body, TK.text2, "");
+        button_row(g, TR("Hardware test", "Test du matériel"), TR("Open", "Ouvrir"), selftest_cb, NULL);
         lv_obj_t *g2 = group(p, TR("FROM A PHONE", "DEPUIS UN TÉLÉPHONE"));
         lv_obj_t *url = info_row(g2, TR("Shopping list", "Liste de courses"), "http://" CONFIG_BUREAU_HOSTNAME ".local");
         ui_text_color(url, TK.accent);
@@ -517,6 +630,7 @@ static lv_obj_t *section_build(int sec)
 static void rail_paint(void)
 {
     for (int s = 0; s < SEC_COUNT; s++) {
+        if (!s_rail_row[s]) continue;
         bool sel = s == s_sec;
         uint32_t bg = sel ? (TK.fill_tiles ? ui_mix(TK.accent, TK.surface, 30) : TK.surface2) : TK.surface;
         ui_press_style(s_rail_row[s], bg, TK.press);
@@ -531,7 +645,9 @@ static void select_section(int sec)
     s_sec = sec;
     rail_paint();
     if (!s_page[sec]) s_page[sec] = section_build(sec);
-    for (int s = 0; s < SEC_COUNT; s++) ui_show(s_page[s], s == sec);
+    for (int s = 0; s < SEC_COUNT; s++) {
+        if (s_page[s]) ui_show(s_page[s], s == sec);
+    }
     lv_obj_scroll_to_y(s_pane, 0, LV_ANIM_OFF);
     if (sec == SEC_ABOUT) about_refresh();
     if (sec == SEC_WIFI) wifi_refresh();
@@ -543,8 +659,8 @@ static void rail_cb(lv_event_t *e) { select_section((int)(intptr_t)lv_event_get_
 // The rail's icons: a glyph on a small tile in a colour of its own, like a phone's settings.
 static void rail_icon(lv_obj_t *row, int sec)
 {
-    static const int IDS[SEC_COUNT] = {UI_ID_MUSIC,   UI_ID_WEATHER, UI_ID_SHORTCUTS, UI_ID_LIGHTS,
-                                       UI_ID_TRANSIT, UI_ID_CLAUDE,  UI_ID_SETTINGS};
+    static const int IDS[SEC_COUNT] = {UI_ID_MUSIC,  UI_ID_WEATHER, UI_ID_SHORTCUTS, UI_ID_LIGHTS,
+                                       UI_ID_AGENDA, UI_ID_TRANSIT, UI_ID_CLAUDE,    UI_ID_SETTINGS};
     uint32_t c = TK.id[IDS[sec]];
     uint32_t bg = TK.fill_tiles ? c : ui_mix(c, TK.dark ? TK.surface : 0xFFFFFF, TK.dark ? 20 : 16);
     uint32_t fg = TK.fill_tiles ? ui_ink_on(c) : c;
@@ -569,7 +685,10 @@ static void rail_icon(lv_obj_t *row, int sec)
         lv_obj_center(ui_label(tile, FT.icon, fg, LV_SYMBOL_WIFI));
         return;
     }
-    const char *sym = sec == SEC_LOOK ? LV_SYMBOL_TINT : sec == SEC_HOME ? LV_SYMBOL_HOME : LV_SYMBOL_EYE_OPEN;
+    const char *sym = sec == SEC_LOOK    ? LV_SYMBOL_TINT
+                      : sec == SEC_HOME  ? LV_SYMBOL_HOME
+                      : sec == SEC_SOUND ? LV_SYMBOL_VOLUME_MAX
+                                         : LV_SYMBOL_EYE_OPEN;
     lv_obj_center(ui_label(tile, FT.icon, fg, sym));
 }
 
@@ -578,6 +697,10 @@ static void build(lv_obj_t *body)
     memset(s_switch, 0, sizeof(s_switch));
     memset(s_row, 0, sizeof(s_row));
     memset(s_page, 0, sizeof(s_page));
+    memset(s_rail_row, 0, sizeof(s_rail_row));
+    memset(s_level, 0, sizeof(s_level));
+    memset(s_level_row, 0, sizeof(s_level_row));
+    s_sound_test = NULL;
     s_dnd_seg = NULL;
     s_about_ip = s_about_pc = s_about_pc_dot = NULL;
     s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;
@@ -586,10 +709,15 @@ static void build(lv_obj_t *body)
     lv_obj_set_size(rail, RAIL_W, UI_BODY_H);
     lv_obj_set_style_pad_all(rail, UI_SP_S, 0);
     lv_obj_set_flex_flow(rail, LV_FLEX_FLOW_COLUMN);
-    lv_obj_set_style_pad_row(rail, 2, 0);
+    int shown = 0;
+    for (int s = 0; s < SEC_COUNT; s++) shown += sec_shown(s);
+    bool tight = shown > 7;
+    lv_obj_set_style_pad_row(rail, tight ? 0 : 2, 0);
+    if (!sec_shown(s_sec)) s_sec = SEC_LOOK;
     for (int s = 0; s < SEC_COUNT; s++) {
+        if (!sec_shown(s)) continue;
         lv_obj_t *r = ui_box(rail);
-        lv_obj_set_size(r, LV_PCT(100), RAIL_ROW);
+        lv_obj_set_size(r, LV_PCT(100), tight ? RAIL_ROW_TIGHT : RAIL_ROW);
         lv_obj_set_style_radius(r, UI_R_CHIP, 0);
         lv_obj_set_style_pad_hor(r, UI_SP_M, 0);
         lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
@@ -624,6 +752,9 @@ static void event(int ev)
     case UI_EV_ONLINE:
     case UI_EV_SHOW: ui_settings_net_changed(); break;
     case UI_EV_DESTROY:
+        memset(s_level, 0, sizeof(s_level));
+        memset(s_level_row, 0, sizeof(s_level_row));
+        s_sound_test = NULL;
         s_dnd_seg = NULL;
         s_about_ip = s_about_pc = s_about_pc_dot = NULL;
         s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;

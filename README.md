@@ -252,6 +252,17 @@ idf.py menuconfig        # optional: "Bureau" menu (hostname, time zone, weather
 idf.py build flash monitor
 ```
 
+That builds for the ESP32-S3-Touch-LCD-4.3B. For the **ESP32-S3-Touch-LCD-4.3C**, add
+its overlay and keep its build in a separate folder (details and the first-flash checklist
+in [docs/BOARD_4.3C.md](docs/BOARD_4.3C.md)):
+
+```bash
+idf.py -B build-43c -D SDKCONFIG=build-43c/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_43c" build flash monitor
+```
+
+An image built for one board does not drive the other's touch or backlight.
+
 Wi-Fi and the token don't have to be set in menuconfig any more. A prebuilt
 `bureau.bin` is also in the `firmware` artifact of each CI run (the first
 flash must still go over USB).

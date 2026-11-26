@@ -1,15 +1,27 @@
 // Copied from Desk Hub (https://github.com/zacharyinserra/deskhub), MIT License,
 // Copyright (c) 2026 Desk Hub contributors. See THIRD_PARTY_NOTICES.md.
+//
+// Shared by the Waveshare ESP32-S3-Touch-LCD-4.3B and -4.3C, which have the same RGB panel
+// wiring, GT911 touch, PCF85063A clock and microSD wiring (docs/BOARD_4.3C.md). What differs
+// (I/O expander chip, backlight, audio, battery) lives in board_43b.c / board_43c.c.
 #include "board.h"
 
+#include <stdlib.h>
+#include <sys/time.h>
+#include "board_caps.h"
+#include "board_logic.h"
+#include "board_priv.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
+#include "driver/sdmmc_host.h"
 #include "esp_check.h"
 #include "esp_lcd_panel_ops.h"
 #include "esp_lcd_panel_rgb.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "sdmmc_cmd.h"
 
 static const char *TAG = "board";
 
@@ -17,13 +29,10 @@ static const char *TAG = "board";
 #define PIN_I2C_SCL   9
 #define PIN_TOUCH_INT 4
 
-// The CH422G is driven by writing single bytes to fixed "addresses":
-// 0x24 sets the mode register, 0x38 sets the EXIO0-7 output levels.
-#define CH422G_MODE   0x24
-#define CH422G_OUT    0x38
-#define EXIO_TP_RST   (1u << 1)
-#define EXIO_BL       (1u << 2)
-#define EXIO_LCD_RST  (1u << 3)
+// microSD, 1-bit SD bus: CLK/CMD/D0 here, D3 (card select) on the I/O expander.
+#define PIN_SD_CLK 12
+#define PIN_SD_CMD 11
+#define PIN_SD_D0  13
 
 #define GT911_ADDR    0x5D
 #define GT911_ADDR_ALT 0x14
@@ -31,20 +40,17 @@ static const char *TAG = "board";
 #define GT911_POINT1  0x814F
 
 static i2c_master_bus_handle_t s_bus;
-static i2c_master_dev_handle_t s_exp_mode, s_exp_out, s_touch;
+static i2c_master_dev_handle_t s_touch, s_rtc;
 static esp_lcd_panel_handle_t s_panel;
-static uint8_t s_exio;
 static bool s_touch_down;
 static uint16_t s_tx, s_ty;
 
-static esp_err_t exio_set(uint8_t value)
+i2c_master_bus_handle_t board_i2c_bus(void)
 {
-    esp_err_t err = i2c_master_transmit(s_exp_out, &value, 1, 100);
-    if (err == ESP_OK) s_exio = value;
-    return err;
+    return s_bus;
 }
 
-static esp_err_t add_dev(uint8_t addr, i2c_master_dev_handle_t *out)
+esp_err_t board_i2c_add(uint8_t addr, i2c_master_dev_handle_t *out)
 {
     i2c_device_config_t cfg = {
         .dev_addr_length = I2C_ADDR_BIT_LEN_7,
@@ -65,19 +71,15 @@ static esp_err_t io_init(void)
         .flags.enable_internal_pullup = true,
     };
     ESP_RETURN_ON_ERROR(i2c_new_master_bus(&bus, &s_bus), TAG, "i2c bus");
-    ESP_RETURN_ON_ERROR(add_dev(CH422G_MODE, &s_exp_mode), TAG, "ch422g mode");
-    ESP_RETURN_ON_ERROR(add_dev(CH422G_OUT, &s_exp_out), TAG, "ch422g out");
-
-    uint8_t mode = 0x01; // push-pull outputs on EXIO0-7
-    ESP_RETURN_ON_ERROR(i2c_master_transmit(s_exp_mode, &mode, 1, 100), TAG, "ch422g mode write");
+    ESP_RETURN_ON_ERROR(board_exp_init(), TAG, "io expander");
 
     // GT911 latches its I2C address from INT during reset: INT low -> 0x5D.
     gpio_config_t intcfg = {.pin_bit_mask = 1ULL << PIN_TOUCH_INT, .mode = GPIO_MODE_OUTPUT};
     ESP_RETURN_ON_ERROR(gpio_config(&intcfg), TAG, "touch int");
     gpio_set_level(PIN_TOUCH_INT, 0);
-    ESP_RETURN_ON_ERROR(exio_set(EXIO_LCD_RST), TAG, "reset low");
+    ESP_RETURN_ON_ERROR(board_exp_touch_reset(true), TAG, "reset low");
     vTaskDelay(pdMS_TO_TICKS(20));
-    ESP_RETURN_ON_ERROR(exio_set(EXIO_LCD_RST | EXIO_TP_RST), TAG, "reset high");
+    ESP_RETURN_ON_ERROR(board_exp_touch_reset(false), TAG, "reset high");
     vTaskDelay(pdMS_TO_TICKS(100));
     gpio_reset_pin(PIN_TOUCH_INT);
     gpio_set_direction(PIN_TOUCH_INT, GPIO_MODE_INPUT);
@@ -90,7 +92,7 @@ static esp_err_t io_init(void)
         addr = GT911_ADDR_ALT;
     }
     ESP_LOGI(TAG, "GT911 at 0x%02x", addr);
-    return add_dev(addr, &s_touch);
+    return board_i2c_add(addr, &s_touch);
 }
 
 static esp_err_t panel_init(void)
@@ -130,26 +132,37 @@ static esp_err_t panel_init(void)
     return esp_lcd_panel_init(s_panel);
 }
 
+// Set the system clock from the RTC before Wi-Fi and SNTP start, so the clock is right at
+// once (and with no network at all). net.c writes the RTC back after each SNTP sync.
+static void rtc_to_system_clock(void)
+{
+    if (board_i2c_add(PCF85063_ADDR, &s_rtc) != ESP_OK) {
+        s_rtc = NULL;
+        return;
+    }
+    time_t t;
+    if (board_rtc_get(&t)) {
+        struct timeval tv = {.tv_sec = t};
+        settimeofday(&tv, NULL);
+        ESP_LOGI(TAG, "clock set from RTC");
+    } else {
+        ESP_LOGI(TAG, "RTC time not valid; waiting for SNTP");
+    }
+}
+
 esp_err_t board_init(void)
 {
     ESP_RETURN_ON_ERROR(io_init(), TAG, "io");
     ESP_RETURN_ON_ERROR(panel_init(), TAG, "panel");
     board_backlight(true);
-    ESP_LOGI(TAG, "board ready");
+    rtc_to_system_clock();
+    ESP_LOGI(TAG, "%s ready", board_name());
     return ESP_OK;
 }
 
 esp_lcd_panel_handle_t board_panel(void)
 {
     return s_panel;
-}
-
-void board_backlight(bool on)
-{
-    uint8_t v = on ? (s_exio | EXIO_BL) : (s_exio & ~EXIO_BL);
-    if (exio_set(v) != ESP_OK) {
-        ESP_LOGW(TAG, "backlight write failed");
-    }
 }
 
 static esp_err_t gt911_read(uint16_t reg, uint8_t *buf, size_t len)
@@ -184,4 +197,74 @@ bool board_touch_read(uint16_t *x, uint16_t *y)
     *x = s_tx;
     *y = s_ty;
     return s_touch_down;
+}
+
+// ---- PCF85063A real-time clock ----------------------------------------------------------------
+bool board_rtc_get(time_t *utc)
+{
+    if (!s_rtc || !(board_caps() & BOARD_CAP_RTC)) return false;
+    uint8_t reg = PCF85063_REG_CTRL1, r[11];  // Control_1 .. Years
+    if (i2c_master_transmit_receive(s_rtc, &reg, 1, r, sizeof(r), 100) != ESP_OK) return false;
+    return pcf85063_decode(r[0], &r[PCF85063_REG_SECONDS], utc);
+}
+
+bool board_rtc_set(time_t utc)
+{
+    if (!s_rtc || !(board_caps() & BOARD_CAP_RTC)) return false;
+    uint8_t buf[8] = {PCF85063_REG_SECONDS};
+    if (!pcf85063_encode(utc, &buf[1])) return false;
+    uint8_t reg = PCF85063_REG_CTRL1, ctrl1;
+    if (i2c_master_transmit_receive(s_rtc, &reg, 1, &ctrl1, 1, 100) != ESP_OK) return false;
+    if (ctrl1 & (PCF85063_CTRL1_STOP | PCF85063_CTRL1_12H)) {
+        // Run the clock in 24-hour mode; leave the other bits (e.g. CAP_SEL) as they are.
+        uint8_t w[2] = {PCF85063_REG_CTRL1, ctrl1 & ~(PCF85063_CTRL1_STOP | PCF85063_CTRL1_12H)};
+        if (i2c_master_transmit(s_rtc, w, sizeof(w), 100) != ESP_OK) return false;
+    }
+    // One burst write; writing the seconds register also clears the oscillator-stop flag.
+    return i2c_master_transmit(s_rtc, buf, sizeof(buf), 100) == ESP_OK;
+}
+
+// ---- microSD presence ---------------------------------------------------------------------------
+// There is no card-detect line (the slot's CD pin is grounded on both boards), so the only way
+// to know is to talk to the card. That can take a second without a card, so it runs in a
+// short-lived task and board_sd_present() returns the last answer (false until the first).
+static volatile bool s_sd_present, s_sd_probing;
+static int64_t s_sd_probed_us;
+
+static void sd_probe_task(void *arg)
+{
+    bool found = false;
+    sdmmc_card_t *card = calloc(1, sizeof(*card));
+    if (card && board_exp_sd_select() == ESP_OK && sdmmc_host_init() == ESP_OK) {
+        sdmmc_slot_config_t slot = {
+            .clk = PIN_SD_CLK, .cmd = PIN_SD_CMD, .d0 = PIN_SD_D0,
+            .d1 = GPIO_NUM_NC, .d2 = GPIO_NUM_NC, .d3 = GPIO_NUM_NC,
+            .d4 = GPIO_NUM_NC, .d5 = GPIO_NUM_NC, .d6 = GPIO_NUM_NC, .d7 = GPIO_NUM_NC,
+            .cd = SDMMC_SLOT_NO_CD, .wp = SDMMC_SLOT_NO_WP, .width = 1,
+        };
+        sdmmc_host_t host = SDMMC_HOST_DEFAULT();
+        host.slot = SDMMC_HOST_SLOT_1;
+        host.flags = SDMMC_HOST_FLAG_1BIT | SDMMC_HOST_FLAG_DEINIT_ARG;
+        if (sdmmc_host_init_slot(SDMMC_HOST_SLOT_1, &slot) == ESP_OK) {
+            found = sdmmc_card_init(&host, card) == ESP_OK;
+        }
+        sdmmc_host_deinit();
+    }
+    free(card);
+    s_sd_present = found;
+    s_sd_probed_us = esp_timer_get_time();
+    s_sd_probing = false;
+    vTaskDelete(NULL);
+}
+
+bool board_sd_present(void)
+{
+    if (!(board_caps() & BOARD_CAP_SD)) return false;
+    int64_t now = esp_timer_get_time();
+    if (!s_sd_probing && (s_sd_probed_us == 0 || now - s_sd_probed_us > 3000000)) {
+        s_sd_probing = true;
+        s_sd_probed_us = now;
+        if (xTaskCreate(sd_probe_task, "sd_probe", 3072, NULL, 2, NULL) != pdPASS) s_sd_probing = false;
+    }
+    return s_sd_present;
 }

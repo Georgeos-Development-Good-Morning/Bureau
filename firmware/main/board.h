@@ -1,7 +1,8 @@
 // Copied from Desk Hub (https://github.com/zacharyinserra/deskhub), MIT License,
 // Copyright (c) 2026 Desk Hub contributors. See THIRD_PARTY_NOTICES.md.
-// Waveshare ESP32-S3-Touch-LCD-4.3B: 800x480 RGB panel, GT911 touch,
-// CH422G I/O expander for touch reset, LCD reset and backlight.
+// Waveshare ESP32-S3-Touch-LCD-4.3B / 4.3C: 800x480 RGB panel, GT911 touch, and an I/O
+// expander for touch reset and backlight (CH422G on the 4.3B, CH32V003 on the 4.3C).
+// Optional hardware (backlight level, RTC, audio, SD) is in board_caps.h.
 #pragma once
 
 #include <stdbool.h>

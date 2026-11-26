@@ -196,9 +196,9 @@ int sim_setup_tab(const char *tab, int *tx, int *ty)
     }
     if (!strcmp(tab, "settings-wifi") || !strcmp(tab, "settings-pc")) {
         ui_show_tab(UI_TAB_SETTINGS);
-        int sec = !strcmp(tab, "settings-wifi") ? 4 : 5;
+        extern int sim_rail_y(const char *sec);  // sim.c: the rail row, for this board's sections
         *tx = 120;
-        *ty = 64 + 8 + sec * (52 + 2) + 26;  // the rail row (ui_settings.c: RAIL_ROW 52, gap 2, padding 8)
+        *ty = sim_rail_y(tab + 9);
         return 1;
     }
     return 0;

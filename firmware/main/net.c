@@ -12,6 +12,7 @@
 #include <string.h>
 #include <time.h>
 
+#include "board_caps.h"
 #include "display.h"
 #include "esp_event.h"
 #include "esp_heap_caps.h"
@@ -60,6 +61,12 @@ static void lock(void) { xSemaphoreTake(s_mx, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mx); }
 
 // ---- events ----------------------------------------------------------------------------------
+// Each SNTP sync also sets the battery-backed clock, which board_init() reads at the next boot.
+static void on_time_sync(struct timeval *tv)
+{
+    if (tv && board_rtc_set(tv->tv_sec)) ESP_LOGI(TAG, "RTC set from SNTP");
+}
+
 static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
 {
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -397,6 +404,7 @@ void net_start(void)
     // Set up SNTP now but start it from the GOT_IP handler, once the network exists.
     esp_sntp_config_t sntp = ESP_NETIF_SNTP_DEFAULT_CONFIG_MULTIPLE(2, ESP_SNTP_SERVER_LIST("time.google.com", "pool.ntp.org"));
     sntp.start = false;
+    sntp.sync_cb = on_time_sync;
     esp_netif_sntp_init(&sntp);
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));

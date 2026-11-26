@@ -58,6 +58,7 @@ void ui_nav_broadcast(int ev)
     }
     ui_ambient_event(ev);
     ui_setup_event(ev);
+    ui_selftest_event(ev);
     if (ev == UI_EV_MEDIA || ev == UI_EV_ACCENT) dock_media();
     if (ev == UI_EV_DESTROY) {
         // Every object is about to go: no page gets events until it is built again.
@@ -440,6 +441,7 @@ void ui_nav_build(lv_obj_t *scr)
     if (s_gesture_scr != scr) lv_obj_add_event_cb(scr, gesture_cb, LV_EVENT_GESTURE, NULL);
     s_gesture_scr = scr;
     ui_setup_rebuilt();  // a Wi-Fi or pairing step that was open before a rebuild comes back
+    ui_selftest_rebuilt();
 }
 
 void ui_nav_layout(void)

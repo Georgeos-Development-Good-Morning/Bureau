@@ -55,6 +55,23 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   tile while a session needs approval or is waiting, one toast per new permission request,
   a line on Standby. Plan usage shows "—" unless Claude Code reports it (Pro/Max only).
 
+**Second board: Waveshare ESP32-S3-Touch-LCD-4.3C** (ordered, not yet tested)
+- Build with `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_43c" build`;
+  the default build stays the 4.3B. Pins and chips come from Waveshare's V1.1 schematic and
+  BSP (sources in docs/BOARD_4.3C.md). Its I/O expander is a CH32V003 at 0x24, not the
+  4.3B's CH422G, so one image cannot drive both boards.
+- Optional hardware behind `board_caps.h`: backlight level (4.3C), PCF85063A clock (both
+  boards; sets the time at boot, written after each SNTP sync), ES8311/ES7210 audio (4.3C),
+  battery level (4.3C, opt-in `CONFIG_BUREAU_BATTERY`), microSD presence (both).
+- UI: brightness and night-brightness sliders with fades, a Sound section (synthesised
+  chimes; the Claude Code approval chime respects do-not-disturb), and Settings > About >
+  Hardware test for bring-up. Controls appear only when the board has the hardware.
+- Sizes: 4.3B 1,781,563 B image / DIRAM 148,503 (the SD probe adds ~30 KB);
+  4.3C 1,836,695 B / DIRAM 150,575. Both build with 0 warnings.
+- To verify on the board: see the bring-up checklist in docs/BOARD_4.3C.md (PWM direction
+  and darkest usable level, ES8311 output level, which microphone the mono capture hears,
+  battery reading under load, RTC accuracy, SD probe on both boards).
+
 **UI redesign**
 - Design system: `ui_theme` (tokens, Midnight/Aurora/Frost themes), `ui_comp` (shared
   components), `ui_nav` (dock, All apps sheet, headers, attention dots), one file per page.

@@ -8,7 +8,12 @@ Notes on which board to run Bureau on, at the desk or on a battery.
 ## Today
 
 The firmware targets the **Waveshare ESP32-S3-Touch-LCD-4.3B**: 800×480 touch
-panel, 16 MB flash, 8 MB PSRAM, 2.4 GHz Wi-Fi.
+panel, 16 MB flash, 8 MB PSRAM, 2.4 GHz Wi-Fi. It also builds for the
+**ESP32-S3-Touch-LCD-4.3C** (same panel and chip, plus dimmable backlight, speaker
+output, microphones and battery sense), chosen at build time; see
+[BOARD_4.3C.md](BOARD_4.3C.md) for its pins, sources, build command and bring-up
+checklist. Both boards have a PCF85063A clock with a coin-cell holder, which the
+firmware now uses to keep the time across power cuts.
 
 It handles the current dashboard fine, since the screen is mostly static and
 updates once a second. Its limits:
@@ -23,15 +28,16 @@ updates once a second. Its limits:
 ### Backlight and battery on the 4.3B
 
 - **The backlight is on/off only.** It hangs off bit EXIO2 of the CH422G I/O expander
-  (`EXIO_BL` in `firmware/main/board.c:25`), a plain digital output with no PWM, so the
-  firmware can light the panel or turn it off, nothing in between. Dimming (night
-  brightness, fade-to-dark) is not possible on this board without a hardware change; the
-  "Screen" settings switch it off instead.
-- **No battery.** The board is USB powered with no fuel gauge. `board_power_get()`
-  (`firmware/main/board_power.c`) reports "not present", and the UI shows no battery.
-  A board with a LiPo only needs that function filled in: Home then shows the level and
-  charging state right of the dock (try it in the simulator with
-  `BUREAU_BATTERY=57,charging`).
+  (`EXIO_BL` in `firmware/main/board_43b.c`), a plain digital output. The LED driver's
+  dimming input goes to an unpopulated test pad (4.3B schematic), so the firmware can
+  light the panel or turn it off, nothing in between. Dimming is not possible on this
+  board without a hardware change; the "Screen" settings switch it off instead. The 4.3C
+  wires that input to its expander's PWM output and does dim.
+- **No battery level.** The 4.3B schematic does have a Li-ion header and charger, but
+  nothing reports the cell voltage to the ESP32, so `board_power_get()` reports "not
+  present" and the UI shows no battery. The 4.3C reads its cell through a divider on the
+  expander's ADC (charging state still unknown). Try the UI in the simulator with
+  `BUREAU_BATTERY=57,charging`.
 
 ## At the desk
 
@@ -60,9 +66,9 @@ step back in responsiveness.
 
 1. Start with the power bank to find out whether the board gets used away from the desk.
 2. Cheapest real build: an 800×480 ESP32-S3 board with a LiPo connector. First
-   candidate is the Waveshare ESP32-S3-Touch-LCD-4.3 (the non-B version), which
-   should share the screen, touch controller and I/O chip with the current
-   board. Its battery header needs confirming.
+   candidate was the Waveshare ESP32-S3-Touch-LCD-4.3 (the non-B version); the
+   firmware now supports the **ESP32-S3-Touch-LCD-4.3C**, which has a battery
+   header with voltage sense (see [BOARD_4.3C.md](BOARD_4.3C.md)).
 3. Best result: the M5Stack Tab5, which is both the ESP32-P4 upgrade and a
    finished portable device.
 
@@ -71,7 +77,7 @@ step back in responsiveness.
 - On-screen Wi-Fi setup with several saved networks (today the network is set at build time in `menuconfig`).
 - Power management: dim and sleep when idle, wake on touch.
 - Battery level indicator (done in the UI: Home shows it when `board_power_get()` reports a battery).
-- Dimming: needs a board whose backlight is PWM-driven (the 4.3B's is on/off only, see above).
+- Dimming: needs a board whose backlight is PWM-driven (the 4.3C's is; the 4.3B's is on/off only, see above).
 - Board-fetched screens (weather, STM, GitHub, countdowns) for when no companion is connected.
 
 These are tracked under "Portable mode" in the [README roadmap](../README.md#roadmap).

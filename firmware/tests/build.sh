@@ -15,7 +15,13 @@ gcc $FLAGS -DHUB_HOST_TEST -DPAIR_HOST_TEST -DWIFI_STORE_HOST_TEST test_security
 gcc $FLAGS test_shopping_cmd.c ../main/shopping.c -o build/test_shopping_cmd
 # Home's board and the balanced grid (main/ui_layout.c: no LVGL).
 gcc $FLAGS test_layout.c ../main/ui_layout.c -o build/test_layout
+# Board helpers: PCF85063A clock registers, 4.3C battery and backlight (main/board_logic.c).
+gcc $FLAGS test_board.c ../main/board_logic.c -o build/test_board
+# Number settings read back from any firmware's saved blob (main/settings.h; sdkconfig from the sim).
+gcc $FLAGS -I../sim/stub test_settings.c -o build/test_settings
 build/test_hub
 build/test_security
 build/test_shopping_cmd
 build/test_layout
+build/test_board
+build/test_settings

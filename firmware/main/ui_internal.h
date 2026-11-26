@@ -252,6 +252,43 @@ int ui_transit_age_s(void);
 // Formats a network rate: the number and its unit ("2.3", "Mb/s").
 void ui_rate_text(float kbps, char *num, int n, const char **unit);
 
+// ---- board hardware (board_caps.h) ---------------------------------------------------------
+// The board's optional hardware (BOARD_CAP_*): controls for what it lacks are not shown.
+bool ui_board_has(uint32_t cap);
+// Backlight (ui.c). On boards that dim (BOARD_CAP_BACKLIGHT_LEVEL) the screen is lit at
+// SETN_BRIGHTNESS, at SETN_NIGHT_BRIGHTNESS during the night hours (when "Off at night" is not
+// set, or after a touch woke it), and fades over UI_BL_FADE_MS between levels (instantly
+// without animations). Other boards only switch it on and off, as before.
+#define UI_BL_FADE_MS 250
+// Shows `pct` (0-100) now, e.g. while a brightness slider is dragged; -1 goes back to the
+// level the settings ask for (with a fade). On boards that don't dim, 0 is off and anything
+// else is on.
+void ui_backlight_preview(int pct);
+// The brightness settings changed: fade to the new level.
+void ui_backlight_refresh(void);
+// The screen is off (sleep with the computer, off at night): the next touch only wakes it.
+bool ui_screen_asleep(void);
+
+// ---- sound (ui_sound.c) ------------------------------------------------------------------------
+// Short chimes synthesised once at start-up (boards with BOARD_CAP_SPEAKER only).
+enum { UI_SOUND_ATTENTION, UI_SOUND_TAP, UI_SOUND_ALARM, UI_SOUND_DONE, UI_SOUND_TEST, UI_SOUND_COUNT };
+void ui_sound_init(void);
+bool ui_sound_available(void);  // a speaker and the sounds were made
+// Plays it when the settings allow: Sounds on (SET_SOUND), its own switch on (attention:
+// SET_SOUND_CLAUDE, tap: SET_SOUND_TOUCH), and do not disturb off. Never queues: a tap click
+// is dropped while something else plays; anything else cuts in.
+void ui_sound_event(int id);
+// Plays it whatever the settings say (Settings' "Test sound", the hardware test). volume 0-100.
+void ui_sound_play(int id, int volume);
+
+// ---- hardware self-test (ui_selftest.c) -------------------------------------------------------
+// Full-screen, on the top layer, opened from Settings > About; back returns to Settings.
+void ui_selftest_open(void);
+void ui_selftest_close(void);
+bool ui_selftest_is_open(void);
+void ui_selftest_event(int ev);  // forwarded by ui_nav_broadcast
+void ui_selftest_rebuilt(void);  // end of ui_nav_build: open again after a rebuild
+
 // ---- Standby (ui_ambient.c) ------------------------------------------------------------------
 // A full-screen clock with the weather, what is playing and what is next, on the top
 // layer. Opens after a few idle minutes (SET_AMBIENT) or from a long press on Home's
