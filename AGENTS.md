@@ -51,6 +51,9 @@ without explicit approval.
 
 - 800×480 RGB565 panel, single frame buffer, ~39 Hz; GT911 touch.
 - 16 MB flash (two 7 MB OTA slots), 8 MB PSRAM.
+- Also built for the 4.3C (`sdkconfig.board_43c`) and the 7 inch ESP32-S3-Touch-LCD-7
+  (`sdkconfig.board_7`: 8 MB flash, two ~3.9 MB slots in `partitions_8mb.csv`, no RTC).
+  Keep the image well under 3.9 MB, and hide RTC-dependent UI behind `BOARD_CAP_RTC`.
 - `idf.py size` always shows the 16 KB IRAM row at 100%: overflow IRAM code spills into
   DIRAM. The real internal-RAM budget is DIRAM (~202 KB static free). Avoid new `IRAM_ATTR`
   code; it costs DIRAM. (`CONFIG_ESP_WIFI_RX_IRAM_OPT=n` would free ~10 KB, unmeasured on hardware.)

@@ -1,0 +1,9 @@
+# 8 MB flash (Waveshare ESP32-S3-Touch-LCD-7), selected by sdkconfig.board_7.
+# Same nvs, otadata and phy_init as partitions.csv, so the layouts only differ in slot size.
+# Two ~3.9 MB slots keep OTA with rollback; the image is ~1.8 MB (docs/BOARD_7.md).
+# Name,   Type, SubType, Offset,   Size
+nvs,      data, nvs,     0x9000,   0x6000,
+otadata,  data, ota,     0xf000,   0x2000,
+phy_init, data, phy,     0x11000,  0x1000,
+ota_0,    app,  ota_0,   0x20000,  0x3F0000,
+ota_1,    app,  ota_1,   0x410000, 0x3F0000,

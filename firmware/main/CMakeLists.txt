@@ -1,4 +1,5 @@
-# Board files: board.c is shared, one board_43*.c per board (Kconfig: BUREAU_BOARD).
+# Board files: board.c is shared, plus one expander file per board (Kconfig: BUREAU_BOARD).
+# board_43b.c drives the CH422G, which the 4.3B and the 7 inch share; board_43c.c the 4.3C.
 set(board_srcs "board.c" "board_logic.c")
 set(board_requires esp_driver_sdmmc sdmmc)
 if(CONFIG_BUREAU_BOARD_43C)

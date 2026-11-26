@@ -5,6 +5,7 @@
 //
 // Boards: Waveshare ESP32-S3-Touch-LCD-4.3B (backlight on/off only, RTC, no audio)
 //         Waveshare ESP32-S3-Touch-LCD-4.3C (adds audio; backlight PWM if the board has it)
+//         Waveshare ESP32-S3-Touch-LCD-7    (as the 4.3B but no RTC)
 // Selected at build time with CONFIG_BUREAU_BOARD_* (Kconfig.projbuild).
 #pragma once
 

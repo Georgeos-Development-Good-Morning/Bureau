@@ -51,6 +51,24 @@ jobs:
           name: firmware
           path: firmware/build/bureau.bin
 
+  firmware-7in:
+    # Waveshare ESP32-S3-Touch-LCD-7 (8 MB flash, docs/BOARD_7.md). Its own build folder and
+    # sdkconfig, since defaults only apply when the sdkconfig is created.
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build firmware (7 inch)
+        uses: espressif/esp-idf-ci-action@v1
+        with:
+          esp_idf_version: v5.5
+          target: esp32s3
+          path: firmware
+          command: 'idf.py -B build-7 -D SDKCONFIG=build-7/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_7" build'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: firmware-7in
+          path: firmware/build-7/bureau.bin
+
   firmware-host-tests:
     # Protocol parsers and shopping commands, compiled for the host with
     # ASan/UBSan and fuzzed. No board or ESP-IDF needed.

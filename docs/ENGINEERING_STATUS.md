@@ -72,6 +72,21 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   and darkest usable level, ES8311 output level, which microphone the mono capture hears,
   battery reading under load, RTC accuracy, SD probe on both boards).
 
+**Third board: Waveshare ESP32-S3-Touch-LCD-7, 800×480** (written from the schematic, not yet tested)
+- Build with `idf.py -B build-7 -D SDKCONFIG=build-7/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_7" build`.
+  Same panel pins and timing, GT911 and CH422G bits as the 4.3B, so `board_43b.c` serves both
+  (`CONFIG_BUREAU_BOARD_7` changes only caps and name). Sources: schematic V1.2 and Waveshare's
+  examples (docs/BOARD_7.md).
+- 8 MB flash: `partitions_8mb.csv` with two 0x3F0000 slots (OTA rollback kept; image uses 43 %).
+  No RTC: `board_init()` skips the clock chip and the UI hides it via `BOARD_CAP_RTC`.
+- EXIO5 (USB_SEL: USB port vs CAN) and EXIO6 (LCD_VDD_EN: panel bias regulator) are kept low, as
+  Waveshare's examples do. Whether the panel needs EXIO6 high is the main thing to check on the
+  first flash (bring-up checklist step 2).
+- Sizes: 1,782,528 B image / DIRAM 148,511, 0 warnings; the 4.3B build at the same commit is the
+  same size. Simulator: `BUREAU_CAPS=7`. CI: `firmware-7in` job (manual, like the rest).
+- 4.3C not rebuilt in this change (its esp_codec_dev comes from the component registry, which
+  the build machine could not reach); its code path is unchanged.
+
 **UI redesign**
 - Design system: `ui_theme` (tokens, Midnight/Aurora/Frost themes), `ui_comp` (shared
   components), `ui_nav` (dock, All apps sheet, headers, attention dots), one file per page.

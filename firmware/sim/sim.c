@@ -48,8 +48,9 @@
 // BUREAU_SITES=failed: one site down and one whose check failed; "checkfailed": none down, two
 // checks failed (DNS / timeout on the companion's side).
 // BUREAU_ART=352: the cover arrives at 352 x 352 (art_max), drawn 1:1 on the Music page.
-// BUREAU_CAPS=43b|43c|all: which board (sim_board.c; 43c adds backlight level, speaker, mic,
-// battery level and microSD). With a dimming backlight the image is darkened by its level.
+// BUREAU_CAPS=43b|43c|7|all: which board (sim_board.c; 43c adds backlight level, speaker, mic,
+// battery level and microSD; 7 has microSD but no clock chip). With a dimming backlight the
+// image is darkened by its level.
 // BUREAU_BRIGHT="80,20": the saved brightness and night brightness; BUREAU_VOL=40: the volume.
 // BUREAU_SCROLL=9999 scrolls the first list with more below that far down before the image.
 // Extra tabs: "selftest" (Settings > About > Hardware test), "settings-look|home|apps|display|

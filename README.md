@@ -240,6 +240,7 @@ Python path forces Git Bash. If you run the companion with
 ### 1. Hardware
 
 A Waveshare ESP32-S3-Touch-LCD-4.3B (800×480 touch panel, 16 MB flash, 8 MB PSRAM) and a USB-C cable. No soldering.
+The firmware also builds for the ESP32-S3-Touch-LCD-4.3C and the 7 inch ESP32-S3-Touch-LCD-7 (800×480, 8 MB flash).
 Other boards are compared in [docs/HARDWARE.md](docs/HARDWARE.md).
 
 ### 2. Flash the firmware
@@ -262,7 +263,16 @@ idf.py -B build-43c -D SDKCONFIG=build-43c/sdkconfig \
        -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_43c" build flash monitor
 ```
 
-An image built for one board does not drive the other's touch or backlight.
+For the **ESP32-S3-Touch-LCD-7** (800×480, 8 MB flash), use its overlay, which also picks the
+8 MB partition table (details and the first-flash checklist in [docs/BOARD_7.md](docs/BOARD_7.md)):
+
+```bash
+idf.py -B build-7 -D SDKCONFIG=build-7/sdkconfig \
+       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_7" build flash monitor
+```
+
+An image built for one board does not run properly on another: the 4.3B and 4.3C have
+different expanders, and a 16 MB image does not fit the 7 inch's 8 MB flash.
 
 Wi-Fi and the token don't have to be set in menuconfig any more. A prebuilt
 `bureau.bin` is also in the `firmware` artifact of each CI run (the first

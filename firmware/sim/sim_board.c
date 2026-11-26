@@ -1,8 +1,9 @@
 // Simulator stand-in for the board's optional hardware (board_caps.h), scripted with
 // environment variables:
 //
-//   BUREAU_CAPS=43b|43c|all  which board (default 43b: RTC only, backlight on/off;
+//   BUREAU_CAPS=43b|43c|7|all which board (default 43b: RTC only, backlight on/off;
 //                            43c: backlight level, RTC, speaker, microphones, battery, microSD;
+//                            7: microSD only, no clock chip, backlight on/off;
 //                            all: the same as 43c today)
 //   BUREAU_MIC=1200          the microphone's peak level (0-32767; default 900)
 //   BUREAU_RTC=off           the clock chip doesn't answer; BUREAU_RTC=+3 runs 3 s ahead
@@ -30,11 +31,13 @@ uint32_t board_caps(void)
         return BOARD_CAP_BACKLIGHT_LEVEL | BOARD_CAP_RTC | BOARD_CAP_SPEAKER | BOARD_CAP_MIC |
                BOARD_CAP_BATTERY_LEVEL | BOARD_CAP_SD;
     }
+    if (!strcmp(c, "7")) return BOARD_CAP_SD;
     return BOARD_CAP_RTC;
 }
 
 const char *board_name(void)
 {
+    if (!strcmp(env("BUREAU_CAPS", "43b"), "7")) return "ESP32-S3-Touch-LCD-7";
     return board_caps() & BOARD_CAP_SPEAKER ? "ESP32-S3-Touch-LCD-4.3C" : "ESP32-S3-Touch-LCD-4.3B";
 }
 

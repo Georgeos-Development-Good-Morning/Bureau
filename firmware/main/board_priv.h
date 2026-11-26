@@ -1,6 +1,7 @@
 // Between the shared board code (board.c: I2C bus, GT911 touch, RGB panel, RTC, SD probe)
 // and the per-board files (board_43b.c, board_43c.c: I/O expander, backlight, caps, power).
-// Exactly one board_43*.c is built, chosen by CONFIG_BUREAU_BOARD_* (Kconfig.projbuild).
+// Exactly one board_43*.c is built, chosen by CONFIG_BUREAU_BOARD_* (Kconfig.projbuild);
+// board_43b.c (CH422G) serves both the 4.3B and the 7 inch.
 #pragma once
 
 #include <stdbool.h>

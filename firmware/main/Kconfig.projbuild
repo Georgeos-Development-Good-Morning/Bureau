@@ -5,10 +5,11 @@ menu "Bureau"
         default BUREAU_BOARD_43B
         help
             Which Waveshare 800x480 board the firmware is built for. They share the
-            panel, touch, clock and microSD wiring but not the I/O expander, so an
-            image for one board does not drive the other's backlight or touch.
+            panel, touch and microSD wiring but not the I/O expander, clock chip or
+            flash size, so an image for one board does not run properly on another.
             For the 4.3C, build with the sdkconfig.board_43c overlay
-            (docs/BOARD_4.3C.md).
+            (docs/BOARD_4.3C.md); for the 7 inch, with sdkconfig.board_7
+            (docs/BOARD_7.md), which also selects its 8 MB flash layout.
 
         config BUREAU_BOARD_43B
             bool "ESP32-S3-Touch-LCD-4.3B"
@@ -20,6 +21,14 @@ menu "Bureau"
             help
                 CH32V003 expander with backlight dimming, PCF85063A clock, microSD,
                 ES8311 speaker output and ES7210 microphones, battery sense.
+
+        config BUREAU_BOARD_7
+            bool "ESP32-S3-Touch-LCD-7 (800x480)"
+            help
+                Same CH422G expander and wiring as the 4.3B, backlight on/off only,
+                microSD, but no clock chip and 8 MB flash (build with the
+                sdkconfig.board_7 overlay for the matching partition table).
+                Not the 1024x600 ESP32-S3-Touch-LCD-7B.
     endchoice
 
     config BUREAU_BATTERY

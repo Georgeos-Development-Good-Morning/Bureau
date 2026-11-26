@@ -15,6 +15,10 @@ output, microphones and battery sense), chosen at build time; see
 checklist. Both boards have a PCF85063A clock with a coin-cell holder, which the
 firmware now uses to keep the time across power cuts.
 
+The **ESP32-S3-Touch-LCD-7** (800×480) is a third build target: the 4.3B's wiring and
+CH422G expander on a 7 inch panel, but with 8 MB flash (its own partition table) and no
+clock chip, so the time waits for Wi-Fi. See [BOARD_7.md](BOARD_7.md).
+
 It handles the current dashboard fine, since the screen is mostly static and
 updates once a second. Its limits:
 

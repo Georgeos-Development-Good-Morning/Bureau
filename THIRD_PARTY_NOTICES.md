@@ -56,4 +56,5 @@ The ESP32-S3-Touch-LCD-4.3C build uses Espressif's esp_codec_dev
 Apache License 2.0, pulled in by the ESP-IDF component manager for that board only.
 Pin and register facts for that board were read from Waveshare's published
 schematic and examples (https://github.com/waveshareteam/ESP32-S3-Touch-LCD-4.3C);
-no Waveshare code is copied.
+no Waveshare code is copied. The same applies to the ESP32-S3-Touch-LCD-7 build
+(https://github.com/waveshareteam/ESP32-S3-Touch-LCD-7, docs/BOARD_7.md).

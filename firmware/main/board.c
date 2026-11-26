@@ -1,9 +1,11 @@
 // Copied from Desk Hub (https://github.com/zacharyinserra/deskhub), MIT License,
 // Copyright (c) 2026 Desk Hub contributors. See THIRD_PARTY_NOTICES.md.
 //
-// Shared by the Waveshare ESP32-S3-Touch-LCD-4.3B and -4.3C, which have the same RGB panel
-// wiring, GT911 touch, PCF85063A clock and microSD wiring (docs/BOARD_4.3C.md). What differs
-// (I/O expander chip, backlight, audio, battery) lives in board_43b.c / board_43c.c.
+// Shared by the Waveshare ESP32-S3-Touch-LCD-4.3B, -4.3C and -7 (800x480), which have the same
+// RGB panel wiring and timing, GT911 touch and microSD wiring (docs/BOARD_4.3C.md,
+// docs/BOARD_7.md). The 4.3B and 4.3C also share a PCF85063A clock; the 7 inch has none.
+// What differs (I/O expander chip, backlight, audio, battery, clock) lives in board_43b.c
+// (CH422G: 4.3B and 7 inch) / board_43c.c and is reported by board_caps().
 #include "board.h"
 
 #include <stdlib.h>
@@ -136,6 +138,10 @@ static esp_err_t panel_init(void)
 // once (and with no network at all). net.c writes the RTC back after each SNTP sync.
 static void rtc_to_system_clock(void)
 {
+    if (!(board_caps() & BOARD_CAP_RTC)) {
+        ESP_LOGI(TAG, "no clock chip; waiting for SNTP");
+        return;
+    }
     if (board_i2c_add(PCF85063_ADDR, &s_rtc) != ESP_OK) {
         s_rtc = NULL;
         return;
