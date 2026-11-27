@@ -269,6 +269,12 @@ static const char *str_of(const cJSON *obj, const char *key)
     return cJSON_IsString(v) ? v->valuestring : NULL;
 }
 
+const char *hub_hello_token(const cJSON *data)
+{
+    const char *token = str_of(data, "token");
+    return token ? token : "";
+}
+
 #define BIG 1000000000  // bigger than any real count, small enough for an int
 
 uint32_t hub_parse_caps(const cJSON *arr)
@@ -847,8 +853,9 @@ static void on_hello(int fd, int v, const cJSON *data)
         send_error(fd, "bad_version");
         return;
     }
-    const cJSON *token = cJSON_GetObjectItemCaseSensitive(data, "token");
-    hub_token_result_t r = cJSON_IsString(token) ? check_token(peer_addr(fd), token->valuestring) : HUB_TOKEN_BAD;
+    // A hello with no token, or one that isn't a string, is a wrong guess like any other:
+    // it starts its sender's pause, and gets no answer during one.
+    hub_token_result_t r = check_token(peer_addr(fd), hub_hello_token(data));
     if (r == HUB_TOKEN_PAUSED) {
         // This computer guessed wrong a moment ago. Hang up without an answer, so a
         // guesser learns nothing; a companion just reconnects.

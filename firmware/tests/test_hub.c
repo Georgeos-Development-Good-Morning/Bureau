@@ -31,6 +31,34 @@ static void test_token(void)
     CHECK(!hub_token_equal("secret", NULL));
 }
 
+// A hello with no usable token is a wrong guess like any other: it used to be answered
+// `bad_token` without starting the pause, and even during one.
+static void test_hello_token(void)
+{
+    cJSON *j = parse("{\"token\":\"s3cret\",\"companion\":{\"os\":\"linux\"}}");
+    CHECK(!strcmp(hub_hello_token(j), "s3cret"));
+    cJSON_Delete(j);
+    CHECK(hub_hello_token(NULL)[0] == 0);
+
+    const char *none[] = {"{}", "{\"token\":null}", "{\"token\":5}", "{\"token\":true}", "{\"token\":[\"s3cret\"]}",
+                          "{\"token\":{\"token\":\"s3cret\"}}", "{\"Token\":\"s3cret\"}", "[\"s3cret\"]", "\"s3cret\""};
+    hub_auth_t a;
+    memset(&a, 0, sizeof(a));
+    uint32_t t = 1000;
+    for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); i++, t += 2 * HUB_AUTH_PAUSE_MS) {
+        j = parse(none[i]);
+        const char *token = hub_hello_token(j);
+        CHECK(token && token[0] == 0);
+        // "" matches no token, not even an empty one...
+        CHECK(!hub_token_equal(token, "s3cret") && !hub_token_equal(token, ""));
+        // ...so the hello takes the path of a wrong token: refused, and its sender paused.
+        CHECK(hub_auth_attempt(&a, 7, t, hub_token_equal(token, "s3cret")) == HUB_TOKEN_BAD);
+        CHECK(hub_auth_attempt(&a, 7, t + 1, hub_token_equal(token, "s3cret")) == HUB_TOKEN_PAUSED);
+        CHECK(hub_auth_attempt(&a, 7, t + 2, true) == HUB_TOKEN_PAUSED);
+        cJSON_Delete(j);
+    }
+}
+
 static void test_utf8(void)
 {
     char b[8];
@@ -822,6 +850,7 @@ static void test_hello(void)
 int main(void)
 {
     test_token();
+    test_hello_token();
     test_utf8();
     test_depth();
     test_art();

@@ -82,7 +82,8 @@ neither kind of token signs nobody in.
 
 After a wrong token the board refuses every token and pairing attempt **from
 the address that sent it** for 1 s, hanging up without an answer (even to the
-right token: wait a second and reconnect). Other computers are not affected, so
+right token: wait a second and reconnect). A `hello` with no `token`, or one
+that is not a string, counts as a wrong token. Other computers are not affected, so
 a host that keeps guessing does not lock the real companion out. The board
 remembers 8 paused addresses; a wrong token from one more while all 8 are
 paused makes everybody wait 1 s, so that guessing from many addresses is still

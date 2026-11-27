@@ -121,6 +121,10 @@ typedef enum { HUB_TOKEN_OK, HUB_TOKEN_BAD, HUB_TOKEN_PAUSED } hub_token_result_
 // wrong token gets BAD and starts the peer's pause.
 hub_token_result_t hub_auth_attempt(hub_auth_t *a, uint32_t addr, uint32_t now_ms, bool ok);
 
+// The token of a `hello` (its `data`): "" when there is none or it isn't a string. "" signs
+// nobody in, so such a hello goes the way of one with a wrong token, pause included.
+const char *hub_hello_token(const struct cJSON *data);
+
 // Message parsers: `data` may be NULL or of the wrong type; missing or
 // invalid fields get the "unknown" defaults documented in ui.h.
 uint32_t hub_parse_caps(const struct cJSON *arr);
