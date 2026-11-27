@@ -72,6 +72,7 @@ static ui_metric_t s_tr_min;
 // lights
 #define HOME_LIGHTS 4
 static lv_obj_t *s_li_caption, *s_li_chip[HOME_LIGHTS], *s_li_name[HOME_LIGHTS];
+static lv_obj_t *s_li_mark[HOME_LIGHTS];  // a light that isn't responding: a warning dot in the corner
 // shopping
 #define HOME_SHOP 6
 static lv_obj_t *s_sh_caption, *s_sh_row[HOME_SHOP], *s_sh_more, *s_sh_empty;
@@ -738,6 +739,7 @@ static void chip_cb(lv_event_t *e)
         ui_toast(l->name, TK.id[UI_ID_LIGHTS]);
         return;
     }
+    if (ui_lights_explain(l)) return;  // being looked for / not responding: say so, send nothing
     // The chip keeps showing the reported state and pulses until the companion confirms the
     // change (the Lights page times the request out); it never claims the light switched.
     if (l->on == 1) g_ui.lights_want &= (uint8_t)~(1u << i);
@@ -758,6 +760,8 @@ static void lights_build(lv_obj_t *t, ui_pal_t p)
         s_li_chip[i] = c;
         s_li_name[i] = ui_label(c, FT.label, p.fg, "");
         lv_obj_set_style_text_align(s_li_name[i], LV_TEXT_ALIGN_CENTER, 0);
+        s_li_mark[i] = ui_dot(c, 8, TK.warn);
+        ui_show(s_li_mark[i], false);
     }
 }
 
@@ -770,6 +774,7 @@ static void lights_place(void)
         lv_obj_set_pos(s_li_chip[i], (i % 2) * (cw + g), top + (i / 2) * (ch + g));
         ui_one_line(s_li_name[i], cw - 8);
         lv_obj_center(s_li_name[i]);
+        lv_obj_align(s_li_mark[i], LV_ALIGN_TOP_RIGHT, -6, 6);
     }
 }
 
@@ -802,6 +807,7 @@ static void lights_refresh(void)
         ui_press_style(s_li_chip[i], bg, TK.fill_tiles ? ui_mix(0x000000, bg, 12) : TK.press);
         ui_text_color(s_li_name[i], fg);
         set_text(s_li_name[i], l->name);
+        ui_show(s_li_mark[i], !l->scene && l->on < 0 && l->link == UI_LINK_UNREACHABLE);
         // Tapped but not confirmed yet: the chip breathes.
         ui_pulse(s_li_chip[i], (g_ui.lights_pending >> i) & 1, 500);
     }

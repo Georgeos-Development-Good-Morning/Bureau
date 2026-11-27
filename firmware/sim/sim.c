@@ -27,7 +27,8 @@
 // BUREAU_UPDATE=42 shows the firmware update screen at 42 %.
 // BUREAU_SHOP=0 starts with an empty shopping list.
 // BUREAU_LIGHTS=link: two lights whose state is unknown because the companion is still looking for
-// one and can't reach the other (`link` in PROTOCOL.md).
+// one and can't reach the other (`link` in PROTOCOL.md). "link3": only the first three lights (tall
+// cards); "none": no lights at all (the empty page).
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
 // BUREAU_CLAUDE=none|working|permission|question|input|mixed|nousage|stale|four announces the `claude`
@@ -185,10 +186,13 @@ int main(int argc,char**argv){
     {"hall","Hallway",false,-1,-1},{"movie","Movie time",true,-1,-1}};
   // BUREAU_LIGHTS=link: the TV strip isn't responding, the bedroom light is being looked for; the
   // hallway stays an Apple light ("Unverifiable").
-  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"link")){
+  int n_li=5;
+  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"none")) n_li=0;
+  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"link3")) n_li=3;
+  if(getenv("BUREAU_LIGHTS") && !strncmp(getenv("BUREAU_LIGHTS"),"link",4)){
     li[1]=(ui_light_t){"strip","TV strip",false,-1,-1,UI_LINK_UNREACHABLE};
     li[2]=(ui_light_t){"bed","Bedroom",false,-1,-1,UI_LINK_SEARCHING}; }
-  if(online){ ui_set_github(&gh); ui_set_lights(li,5); }
+  if(online){ ui_set_github(&gh); ui_set_lights(li,n_li); }
   // Dates line up with the days left, counted from today.
   static ui_countdown_t cd[]={{"Invoice due",0},{"Dentist",1},{"Client launch, phase 2",3},
     {"Portfolio review",12},{"Mum's birthday",43},{"Conference talk",67}};
@@ -289,7 +293,7 @@ int main(int argc,char**argv){
       if(!strcmp(tk,"off")) online=false;
       if(!strcmp(tk,"on")){ online=true; run(110);  // the 1 s tick notices, then the companion says hello
         ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); ui_set_shortcuts(sc,6); ui_set_transit(&tr); ui_set_github(&gh);
-        ui_set_lights(li,5); ui_set_countdowns(cd,6); ui_set_sites(si,4); ui_set_stats(&s); ui_set_media(&m); }
+        ui_set_lights(li,n_li); ui_set_countdowns(cd,6); ui_set_sites(si,4); ui_set_stats(&s); ui_set_media(&m); }
       if(sscanf(tk,"tap:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; }
       if(sscanf(tk,"wait:%d",&x)==1) run(x*100);
       run(60);

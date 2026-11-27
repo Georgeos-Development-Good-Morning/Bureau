@@ -61,6 +61,14 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   Govee light a fresh made-up state. Simulator: `BUREAU_LIGHTS=link`. Host tests, mock
   board check (`check_lights`), simulator renders (EN/FR, three themes, tap, re-send) and
   an ASan sweep with it on (208 renders) pass; no `idf.py build` in this container.
+- Lights page for those states (board only): a light being looked for or not responding
+  has no controls; the bar/button gives way to what to check ("Check it's plugged in and
+  LAN Control is on in the Govee app"), a light that isn't responding gets a warning dot
+  on its bulb (and on its Home chip), and a tap there shows a toast instead of sending.
+  The header counts only lights that can report ("1 of 2 on · 1 not responding"). The
+  empty page names `bureau govee-scan --add`. `ui_empty` hints now wrap at 560 px
+  (0 px change on 30 renders of the other pages' empty/offline screens). Simulator:
+  `BUREAU_LIGHTS=link|link3|none`; ASan sweeps with each (3 × 208 renders) clean.
 
 **Claude Code integration**
 - Hooks + status line → `bureau claude-hook` / `claude-statusline` → private spool folder

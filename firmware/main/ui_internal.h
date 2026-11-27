@@ -178,6 +178,10 @@ lv_obj_t *ui_nav_header_title(int tab);
 // Something needs attention in an app (e.g. a site is down): a dot on its launcher icon.
 void ui_nav_badges(void);
 
+// Lights (ui_lights.c): a light the companion is still looking for or can't reach gets no
+// request, only a toast saying why. Returns true when it did that (the caller sends nothing).
+bool ui_lights_explain(const ui_light_t *l);
+
 // Opens a page from a tile or button: lv_obj_add_event_cb(obj, ui_open_tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)tab).
 void ui_open_tab_cb(lv_event_t *e);
 

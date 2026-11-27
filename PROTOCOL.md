@@ -274,8 +274,9 @@ light that does report its state (Govee):
 
 Without `link`, a `null` state means the light can't report one (Apple Home through
 Shortcuts). The board ignores `link` on a light with a known state and ignores
-values it doesn't know. A request to a light with a `link` is only settled by the
-light reporting the asked state; otherwise it times out as "No response".
+values it doesn't know. The board sends no actions for a light with a `link` (it
+shows what to check instead); if one arrives anyway, it is only settled by the
+light reporting the asked state, otherwise it times out as "No response".
 
 ### `countdowns`
 

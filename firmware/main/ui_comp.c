@@ -610,6 +610,7 @@ lv_obj_t *ui_empty(lv_obj_t *parent, const char *symbol, const char *title, cons
     if (hint) {
         lv_obj_t *h = ui_label(col, FT.label, TK.text3, hint);
         lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_max_width(h, 560, 0);  // a long hint wraps instead of running off the screen
     }
     lv_obj_center(col);
     return col;
