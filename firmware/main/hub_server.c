@@ -269,6 +269,20 @@ static const char *str_of(const cJSON *obj, const char *key)
     return cJSON_IsString(v) ? v->valuestring : NULL;
 }
 
+// Copies the id of something the board names back in `action` (a shortcut, a light). False,
+// with dst left empty, unless the copy is the id byte for byte: one that is too long, isn't
+// UTF-8 or has control characters would be cut or altered, and every tap on it would then
+// name something the companion has never heard of.
+static bool id_copy(char *dst, size_t cap, const char *id)
+{
+    if (id && strlen(id) < cap) {
+        hub_utf8_copy(dst, cap, id);
+        if (strcmp(dst, id) == 0) return true;
+    }
+    memset(dst, 0, cap);
+    return false;
+}
+
 const char *hub_hello_token(const cJSON *data)
 {
     const char *token = str_of(data, "token");
@@ -423,9 +437,9 @@ int hub_parse_lights(const cJSON *data, ui_light_t *lights)
         if (n >= UI_MAX_LIGHTS) break;
         const char *id = str_of(item, "id"), *name = str_of(item, "name"), *kind = str_of(item, "kind");
         const cJSON *on = cJSON_GetObjectItemCaseSensitive(item, "on");
-        if (!id) continue;
-        ui_light_t *l = &lights[n++];
-        hub_utf8_copy(l->id, sizeof(l->id), id);
+        ui_light_t *l = &lights[n];
+        if (!id_copy(l->id, sizeof(l->id), id)) continue;  // no id, or one the board can't send back: not shown
+        n++;
         hub_utf8_copy(l->name, sizeof(l->name), name ? name : id);
         l->scene = kind && strcmp(kind, "scene") == 0;
         l->on = cJSON_IsBool(on) ? cJSON_IsTrue(on) : -1;  // null or missing = unknown
@@ -505,8 +519,7 @@ int hub_parse_shortcuts(const cJSON *data, ui_shortcut_t *items)
     cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "shortcuts")) {
         if (n >= UI_MAX_SHORTCUTS) break;
         const char *id = str_of(item, "id"), *label = str_of(item, "label");
-        if (!id) continue;
-        hub_utf8_copy(items[n].id, UI_ID_LEN, id);
+        if (!id_copy(items[n].id, UI_ID_LEN, id)) continue;  // as for a light
         hub_utf8_copy(items[n].label, UI_LABEL_LEN, label ? label : id);
         n++;
     }

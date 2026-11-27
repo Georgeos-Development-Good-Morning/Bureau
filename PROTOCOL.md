@@ -284,9 +284,15 @@ Sent about every five minutes. Every field is optional.
 }
 ```
 
-Sent when anything changes. Up to 6. `on` is `null` when the state isn't known.
-`brightness` (1–100) is present only for lights that can be dimmed. A `scene`
-is a button with no state.
+Sent when anything changes. The board keeps the first 6. `on` is `null` when the
+state isn't known. `brightness` (1–100) is present only for lights that can be
+dimmed. A `scene` is a button with no state.
+
+`id` is what the board sends back in `action`, so the board has to keep it
+exactly: **at most 23 bytes of UTF-8, no control characters**. A light whose id
+is longer (or isn't valid UTF-8) is not shown at all, and doesn't count towards
+the 6: cut to fit, it would be shown, and every tap would name a light the
+companion doesn't have. `name` is only shown; it is cut to 31 bytes.
 
 `can_on_off` (optional, lights only): the companion takes `<id>:on` and `<id>:off`
 actions as well as `<id>:toggle`. The board then shows a light whose state isn't
@@ -392,6 +398,12 @@ Board-side settings the companion pushes.
 ```
 
 `lang` (`en` / `fr`) was sent by older companions and is ignored: the board is English only.
+
+`shortcuts`: the board keeps the first 6. `id` is what the board sends back in
+`action`: **at most 23 bytes of UTF-8, no control characters**. A shortcut whose
+id is longer (or isn't valid UTF-8) is not shown at all, and doesn't count
+towards the 6, for the reason given under `lights`. `label` is optional (the id
+is shown without one) and cut to 23 bytes.
 
 ### `pair`
 

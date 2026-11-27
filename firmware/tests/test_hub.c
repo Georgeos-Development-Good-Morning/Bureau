@@ -498,9 +498,12 @@ static void test_lists(void)
     cJSON_Delete(j);
 
     ui_shortcut_t sc[UI_MAX_SHORTCUTS];
-    j = parse("{\"shortcuts\":[{\"id\":\"vscode\",\"label\":\"VS Code\"},{\"id\":\"a-very-long-shortcut-identifier\"},{\"label\":\"x\"}]}");
+    j = parse("{\"shortcuts\":[{\"id\":\"vscode\",\"label\":\"VS Code\"},{\"id\":\"terminal\"},{\"label\":\"x\"},"
+              "{\"id\":\"mute\",\"label\":\"A label that is much too long to fit\"}]}");
     n = hub_parse_shortcuts(j, sc);
-    CHECK(n == 2 && !strcmp(sc[0].label, "VS Code") && strlen(sc[1].id) == UI_ID_LEN - 1 && !strcmp(sc[1].label, sc[1].id));
+    CHECK(n == 3 && !strcmp(sc[0].id, "vscode") && !strcmp(sc[0].label, "VS Code"));
+    CHECK(!strcmp(sc[1].id, "terminal") && !strcmp(sc[1].label, "terminal"));       // no label: the id
+    CHECK(!strcmp(sc[2].id, "mute") && strlen(sc[2].label) == UI_LABEL_LEN - 1);    // a label is only shown: cut
     cJSON_Delete(j);
 
     j = parse("[\"stats.cpu\",\"media\",\"bogus\",7,\"uptime\"]");
@@ -509,6 +512,74 @@ static void test_lists(void)
     j = parse("{\"stats.cpu\":1}");
     CHECK(hub_parse_caps(j) == 0 && hub_parse_caps(NULL) == 0);
     cJSON_Delete(j);
+}
+
+// The board sends a shortcut's or a light's id back in `action`, and the companion looks it
+// up: an id the board can't keep byte for byte is not shown at all. (It used to be cut to
+// fit, and shown; every tap then named something the companion had never heard of.)
+static void test_ids(void)
+{
+    _Static_assert(UI_ID_LEN == 24 && sizeof(((ui_light_t *)0)->id) == 24, "PROTOCOL.md says ids are at most 23 bytes");
+    const char *fits = "id-of-23-bytes-exactly0", *too_long = "id-of-24-bytes-exactly01";
+    const char *fits_utf8 = "ééééééééééé1", *long_utf8 = "éééééééééééé";  // 11 x 2 + 1 = 23, 12 x 2 = 24
+    CHECK(strlen(fits) == 23 && strlen(too_long) == 24 && strlen(fits_utf8) == 23 && strlen(long_utf8) == 24);
+    char text[1024];
+    ui_shortcut_t sc[UI_MAX_SHORTCUTS];
+    ui_light_t l[UI_MAX_LIGHTS];
+
+    snprintf(text, sizeof(text),
+             "{\"shortcuts\":[{\"id\":\"%s\",\"label\":\"Cut\"},{\"id\":\"%s\",\"label\":\"Fits\"},"
+             "{\"id\":\"%s\",\"label\":\"Cut too\"},{\"id\":\"%s\"},{\"id\":\"a-very-long-shortcut-identifier\"},"
+             "{\"id\":\"tab\\there\",\"label\":\"Control character\"},{\"id\":\"bad\xff\",\"label\":\"Not UTF-8\"},"
+             "{\"id\":\"ok\",\"label\":\"OK\"}]}",
+             too_long, fits, long_utf8, fits_utf8);
+    cJSON *j = parse(text);
+    int n = hub_parse_shortcuts(j, sc);
+    CHECK(n == 3);
+    CHECK(!strcmp(sc[0].id, fits) && !strcmp(sc[0].label, "Fits"));
+    CHECK(!strcmp(sc[1].id, fits_utf8) && !strcmp(sc[1].label, fits_utf8));
+    CHECK(!strcmp(sc[2].id, "ok") && !strcmp(sc[2].label, "OK"));
+    for (int i = n; i < UI_MAX_SHORTCUTS; i++) {  // nothing of a skipped one is left behind
+        for (size_t k = 0; k < sizeof(sc[i]); k++) CHECK(((const unsigned char *)&sc[i])[k] == 0);
+    }
+    cJSON_Delete(j);
+    // The ones left out don't count towards the six that are kept.
+    snprintf(text, sizeof(text),
+             "{\"shortcuts\":[{\"id\":\"%s\"},{\"id\":\"1\"},{\"id\":\"2\"},{\"id\":\"%s\"},{\"id\":\"3\"},{\"id\":\"4\"},"
+             "{\"id\":\"5\"},{\"id\":\"%s\"},{\"id\":\"6\"},{\"id\":\"7\"}]}",
+             too_long, too_long, long_utf8);
+    j = parse(text);
+    n = hub_parse_shortcuts(j, sc);
+    CHECK(n == UI_MAX_SHORTCUTS && !strcmp(sc[0].id, "1") && !strcmp(sc[3].id, "4") && !strcmp(sc[5].id, "6"));
+    cJSON_Delete(j);
+
+    // Lights: the same, and a skipped light leaves none of its state to the next one.
+    snprintf(text, sizeof(text),
+             "{\"lights\":[{\"id\":\"%s\",\"name\":\"Cut\",\"on\":true,\"brightness\":50,\"can_on_off\":true},"
+             "{\"id\":\"%s\",\"name\":\"Fits\"},{\"id\":\"%s\",\"kind\":\"scene\"},{\"id\":\"%s\",\"on\":false},"
+             "{\"id\":\"a\\u0001b\",\"on\":true},{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true}]}",
+             too_long, fits, long_utf8, fits_utf8);
+    j = parse(text);
+    n = hub_parse_lights(j, l);
+    CHECK(n == 3);
+    CHECK(!strcmp(l[0].id, fits) && !strcmp(l[0].name, "Fits") && l[0].on == -1 && l[0].brightness == -1);
+    CHECK(!l[0].can_on_off && !l[0].scene);
+    CHECK(!strcmp(l[1].id, fits_utf8) && !strcmp(l[1].name, fits_utf8) && l[1].on == 0 && !l[1].scene);
+    CHECK(!strcmp(l[2].id, "desk") && !strcmp(l[2].name, "Desk") && l[2].on == 1);
+    for (int i = n; i < UI_MAX_LIGHTS; i++) {
+        for (size_t k = 0; k < sizeof(l[i]); k++) CHECK(((const unsigned char *)&l[i])[k] == 0);
+    }
+    cJSON_Delete(j);
+    snprintf(text, sizeof(text),
+             "{\"lights\":[{\"id\":\"%s\"},{\"id\":\"1\"},{\"id\":\"2\"},{\"id\":\"3\"},{\"id\":\"%s\"},{\"id\":\"4\"},"
+             "{\"id\":\"5\"},{\"id\":\"6\"},{\"id\":\"7\"}]}",
+             too_long, long_utf8);
+    j = parse(text);
+    n = hub_parse_lights(j, l);
+    CHECK(n == UI_MAX_LIGHTS && !strcmp(l[0].id, "1") && !strcmp(l[5].id, "6"));
+    cJSON_Delete(j);
+    // The longest id still fits in the action built from it and in the result that comes back.
+    CHECK(strlen(fits) + strlen(":bri:100") < UI_ACT_ID_LEN);
 }
 
 static void test_claude(void)
@@ -859,6 +930,7 @@ int main(void)
     test_media();
     test_stats();
     test_lists();
+    test_ids();
     test_claude();
     test_sites_state();
     test_action_result();

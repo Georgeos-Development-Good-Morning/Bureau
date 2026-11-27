@@ -127,6 +127,10 @@ const char *hub_hello_token(const struct cJSON *data);
 
 // Message parsers: `data` may be NULL or of the wrong type; missing or
 // invalid fields get the "unknown" defaults documented in ui.h.
+// Lights and shortcuts are named back to the companion by id (`action`), so one whose id
+// can't be kept byte for byte (24 bytes or more, not UTF-8, control characters) is left
+// out rather than shown with an id the companion wouldn't know. Text that is only shown
+// (names, labels, titles) is cut to fit.
 uint32_t hub_parse_caps(const struct cJSON *arr);
 void hub_parse_stats(const struct cJSON *data, ui_stats_t *s);
 // title / artist point into the caller's buffers (HUB_MEDIA_TEXT_LEN each).
