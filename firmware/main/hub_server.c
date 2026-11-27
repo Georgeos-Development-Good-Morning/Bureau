@@ -443,7 +443,7 @@ int hub_parse_lights(const cJSON *data, ui_light_t *lights)
         hub_utf8_copy(l->name, sizeof(l->name), name ? name : id);
         l->scene = kind && strcmp(kind, "scene") == 0;
         l->on = cJSON_IsBool(on) ? cJSON_IsTrue(on) : -1;  // null or missing = unknown
-        l->brightness = int_or(item, "brightness", -1, -1, 100);
+        l->brightness = int_or(item, "brightness", -1, 1, 100);  // 1-100; -1 (unknown) only without a number
         l->can_on_off = !l->scene && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "can_on_off"));
         // Only says why a state is unknown; ignored with a known state, and unknown values are OK.
         const char *link = str_of(item, "link");

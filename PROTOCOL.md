@@ -286,7 +286,8 @@ Sent about every five minutes. Every field is optional.
 
 Sent when anything changes. The board keeps the first 6. `on` is `null` when the
 state isn't known. `brightness` (1–100) is present only for lights that can be
-dimmed. A `scene` is a button with no state.
+dimmed; the board clamps a number outside that range into it (`0` is shown as
+1, never as "off": that is what `on` says). A `scene` is a button with no state.
 
 `id` is what the board sends back in `action`, so the board has to keep it
 exactly: **at most 23 bytes of UTF-8, no control characters**. A light whose id

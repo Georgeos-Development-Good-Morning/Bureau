@@ -482,6 +482,21 @@ static void test_lists(void)
     n = hub_parse_lights(j, l);
     CHECK(n == 4 && l[0].can_on_off && !l[1].can_on_off && !l[2].can_on_off && !l[3].can_on_off);
     cJSON_Delete(j);
+    // `brightness` is 1-100: a number outside is clamped into that range (0 used to be
+    // kept, and a negative one became "can't be dimmed")...
+    j = parse("{\"lights\":[{\"id\":\"a\",\"brightness\":0},{\"id\":\"b\",\"brightness\":-20},{\"id\":\"c\",\"brightness\":1},"
+              "{\"id\":\"d\",\"brightness\":100},{\"id\":\"e\",\"brightness\":101},{\"id\":\"f\",\"brightness\":1e300}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 6 && l[0].brightness == 1 && l[1].brightness == 1 && l[2].brightness == 1);
+    CHECK(l[3].brightness == 100 && l[4].brightness == 100 && l[5].brightness == 100);
+    cJSON_Delete(j);
+    // ...and only a missing or unusable one is unknown.
+    j = parse("{\"lights\":[{\"id\":\"a\"},{\"id\":\"b\",\"brightness\":null},{\"id\":\"c\",\"brightness\":\"80\"},"
+              "{\"id\":\"d\",\"brightness\":1e999},{\"id\":\"e\",\"brightness\":-1e999},{\"id\":\"f\",\"brightness\":57.9}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 6 && l[0].brightness == -1 && l[1].brightness == -1 && l[2].brightness == -1);
+    CHECK(l[3].brightness == -1 && l[4].brightness == -1 && l[5].brightness == 57);
+    cJSON_Delete(j);
 
     ui_countdown_t e[UI_MAX_COUNTDOWNS];
     j = parse("{\"events\":[{\"title\":\"Launch\",\"days\":22,\"date\":\"2026-12-15\"},{\"title\":\"Bad\",\"date\":\"2026-99-15\"},"
@@ -747,7 +762,9 @@ static void fuzz(void)
         CHECK(cl.n_sessions >= 0 && cl.n_sessions <= UI_CLAUDE_SESSIONS);
         CHECK(!cl.five_hour.known || (cl.five_hour.pct >= 0 && cl.five_hour.pct <= 100));
         CHECK(cl.usage_known == (cl.five_hour.known || cl.seven_day.known));
-        CHECK(hub_parse_lights(j, l) <= UI_MAX_LIGHTS);
+        int nl = hub_parse_lights(j, l);
+        CHECK(nl <= UI_MAX_LIGHTS);
+        for (int k = 0; k < nl; k++) CHECK(l[k].brightness == -1 || (l[k].brightness >= 1 && l[k].brightness <= 100));
         CHECK(hub_parse_countdowns(j, e) <= UI_MAX_COUNTDOWNS);
         int ns = hub_parse_sites(j, s);
         CHECK(ns <= UI_MAX_SITES);
