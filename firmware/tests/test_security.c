@@ -223,6 +223,31 @@ static void test_auth(void)
     CHECK(refused > 1000 && everybody > 100 && everybody < refused);
 }
 
+// What is queued for the companion (an `action` from the UI task, `welcome`, `diag`) is only
+// sent while the session it was queued for is the one signed in. The check used to be "this
+// socket number is some WebSocket", which a new, unauthenticated one could be by then.
+static void test_session(void)
+{
+    // The companion is socket 54, session 3; the user taps a shortcut.
+    CHECK(hub_session_current(54, 3, 54, 3));
+    // It drops before the send runs (nobody signed in, the session number moved on): whoever
+    // connects next and is given number 54 gets nothing.
+    CHECK(!hub_session_current(54, 3, -1, 4));
+    // A companion signs in on that very number meanwhile: not its action either.
+    CHECK(!hub_session_current(54, 3, 54, 5));
+    // Or on another number.
+    CHECK(!hub_session_current(54, 3, 55, 5));
+    // Tapped while nobody was signed in.
+    CHECK(!hub_session_current(-1, 4, -1, 4));
+    // The UI task read the two halves on either side of a change: an old socket with the
+    // new session number, a new socket with the old one.
+    CHECK(!hub_session_current(54, 4, -1, 4));
+    CHECK(!hub_session_current(55, 3, 55, 5));
+    CHECK(hub_session_current(55, 5, 55, 5));
+    // The session number wrapping around.
+    CHECK(hub_session_current(54, 0xFFFFFFFFu, 54, 0xFFFFFFFFu) && !hub_session_current(54, 0xFFFFFFFFu, 54, 0));
+}
+
 static void test_pair_sm(void)
 {
     pair_sm_t s;
@@ -473,6 +498,7 @@ int main(void)
 {
     test_host();
     test_auth();
+    test_session();
     test_pair_sm();
     test_pair_code();
     test_pair_list();

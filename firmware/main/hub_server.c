@@ -79,6 +79,11 @@ hub_token_result_t hub_auth_attempt(hub_auth_t *a, uint32_t addr, uint32_t now_m
     return HUB_TOKEN_BAD;
 }
 
+bool hub_session_current(int fd, uint32_t session, int client_fd, uint32_t client_session)
+{
+    return fd >= 0 && fd == client_fd && session == client_session;
+}
+
 // Length of the valid UTF-8 character at s, or 0 if it isn't one.
 static size_t utf8_char_len(const unsigned char *s)
 {
@@ -663,7 +668,8 @@ static const char *TAG = "hub";
 
 static httpd_handle_t s_server;
 static volatile bool s_running;
-static volatile int s_client = -1;
+static volatile int s_client = -1;   // the signed-in companion's socket; set by the web server task only
+static volatile uint32_t s_session;  // goes up each time s_client changes (same task)
 static char s_client_computer[HUB_COMPUTER_LEN];  // its `hello`'s computer name; httpd task only
 static volatile uint32_t s_last_rx_ms;
 static hub_auth_t s_auth;            // who is paused after a wrong token; web server task only
@@ -679,6 +685,8 @@ static uint32_t now_ms(void)
 typedef struct {
     int fd;
     bool close_after;
+    bool companion;    // meant for the signed-in companion, in the session `session`
+    uint32_t session;
     size_t len;
     char data[];
 } send_job_t;
@@ -688,7 +696,12 @@ static void send_work(void *arg)
     send_job_t *job = arg;
     // The socket may have closed, and its number been reused by a plain HTTP
     // request (the shopping page), since this job was queued.
-    if (httpd_ws_get_fd_info(s_server, job->fd) == HTTPD_WS_CLIENT_WEBSOCKET) {
+    bool deliver = httpd_ws_get_fd_info(s_server, job->fd) == HTTPD_WS_CLIENT_WEBSOCKET;
+    // Or by another WebSocket, which may not have signed in: what was queued for the
+    // companion goes out only if that session is still the one signed in. (This is the
+    // task that changes s_client and s_session, so they hold while this runs.)
+    if (job->companion && !hub_session_current(job->fd, job->session, s_client, s_session)) deliver = false;
+    if (deliver) {
         httpd_ws_frame_t f = {
             .type = HTTPD_WS_TYPE_TEXT,
             .payload = (uint8_t *)job->data,
@@ -701,7 +714,7 @@ static void send_work(void *arg)
     free(job);
 }
 
-static void send_to(int fd, cJSON *msg, bool close_after)
+static void queue_send(int fd, cJSON *msg, bool close_after, bool companion, uint32_t session)
 {
     char *json = cJSON_PrintUnformatted(msg);
     cJSON_Delete(msg);
@@ -715,6 +728,8 @@ static void send_to(int fd, cJSON *msg, bool close_after)
     if (job) {
         job->fd = fd;
         job->close_after = close_after;
+        job->companion = companion;
+        job->session = session;
         job->len = len;
         memcpy(job->data, json, len + 1);
         queued = httpd_queue_work(s_server, send_work, job) == ESP_OK;
@@ -723,6 +738,19 @@ static void send_to(int fd, cJSON *msg, bool close_after)
     free(json);
     // Out of memory: the message is lost, but a socket meant to close still closes.
     if (!queued && close_after) httpd_sess_trigger_close(s_server, fd);
+}
+
+// An answer to the socket a message just came from, signed in or not (`error`, `paired`).
+static void send_to(int fd, cJSON *msg, bool close_after)
+{
+    queue_send(fd, msg, close_after, false, 0);
+}
+
+// To the signed-in companion: `fd` and `session` are s_client and s_session as the caller
+// read them. Dropped if the companion has gone or changed by the time it would be sent.
+static void send_to_companion(int fd, uint32_t session, cJSON *msg)
+{
+    queue_send(fd, msg, false, true, session);
 }
 
 static cJSON *envelope(const char *type, cJSON **data_out)
@@ -758,7 +786,11 @@ void hub_server_send_action(const char *kind, const char *id)
     cJSON *msg = envelope("action", &data);
     cJSON_AddStringToObject(data, "kind", kind);
     cJSON_AddStringToObject(data, "id", id);
-    send_to(s_client, msg, false);
+    // Read here in the UI task, while the web server task may be changing them. Whatever
+    // pair comes out, send_work() checks it against the companion signed in when it runs.
+    uint32_t session = s_session;
+    int fd = s_client;
+    send_to_companion(fd, session, msg);
 }
 
 // ---- receiving -----------------------------------------------------------------
@@ -891,7 +923,10 @@ static void on_hello(int fd, int v, const cJSON *data)
         send_error_by(fd, "busy", s_client_computer);
         return;
     }
-    s_client = fd;
+    if (old != fd) {
+        s_client = fd;
+        s_session = s_session + 1;  // a new session: what is still queued for the last one is dropped
+    }
     s_last_rx_ms = now_ms();
     if (old >= 0 && old != fd) send_error_by(old, "replaced", hello.computer);
     memcpy(s_client_computer, hello.computer, sizeof(s_client_computer));
@@ -912,7 +947,7 @@ static void on_hello(int fd, int v, const cJSON *data)
     cJSON_AddNumberToObject(screen, "w", 800);
     cJSON_AddNumberToObject(screen, "h", 480);
     cJSON_AddNumberToObject(wdata, "art_max", HUB_ART_MAX_SIDE);  // covers up to this side are drawn 1:1
-    send_to(fd, msg, false);
+    send_to_companion(fd, s_session, msg);
 }
 
 static void on_stats(const cJSON *data)
@@ -1115,6 +1150,7 @@ static void on_close(httpd_handle_t hd, int fd)
     if (fd == s_client) {
         s_client = -1;
         s_client_computer[0] = 0;
+        s_session = s_session + 1;  // nothing queued for it goes to whoever gets this socket number next
         ESP_LOGI(TAG, "companion disconnected");
     }
     close(fd);
@@ -1159,7 +1195,7 @@ static void diag_work(void *arg)
     cJSON *data;
     cJSON *msg = envelope("diag", &data);
     hub_diag_fill(data, &d);
-    send_to(fd, msg, false);
+    send_to_companion(fd, s_session, msg);
 }
 
 static void diag_timer_cb(void *arg)

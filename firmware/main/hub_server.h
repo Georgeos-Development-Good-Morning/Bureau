@@ -125,6 +125,13 @@ hub_token_result_t hub_auth_attempt(hub_auth_t *a, uint32_t addr, uint32_t now_m
 // nobody in, so such a hello goes the way of one with a wrong token, pause included.
 const char *hub_hello_token(const struct cJSON *data);
 
+// Sends to the companion are queued for the web server task with the socket and the
+// session number they were meant for; the session number goes up each time the signed-in
+// socket changes (a companion signs in, or leaves). True if a queued send may still go
+// out: `fd` is the signed-in socket (`client_fd`, -1 for none) and the session is the same.
+// So it never reaches a socket that merely got the old one's number, signed in or not.
+bool hub_session_current(int fd, uint32_t session, int client_fd, uint32_t client_session);
+
 // Message parsers: `data` may be NULL or of the wrong type; missing or
 // invalid fields get the "unknown" defaults documented in ui.h.
 // Lights and shortcuts are named back to the companion by id (`action`), so one whose id
