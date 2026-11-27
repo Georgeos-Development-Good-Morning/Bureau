@@ -385,17 +385,22 @@ repos = ["you/project"]   # up to 4 repositories whose latest CI run is shown
 
 ### Lights
 
-Govee: turn on **LAN Control** for the light in the Govee Home app, then
-`uv run bureau govee-scan` to find its address (give it a fixed address in your
-router). Apple Home (Mac only): make shortcuts in the Shortcuts app and name
-them. Two shortcuts make a switch; one makes a scene button.
+Govee: turn on **LAN Control** for each light in the Govee Home app, stop the
+companion if it is running, then run `uv run bureau govee-scan --add`. It finds
+your lights, asks you to name each one and adds them to `config.toml`. Lights
+are saved by their device id, so the companion finds them again when your router
+gives them a new address; no fixed address needed. (`ip = "..."` instead of
+`device` still works, for a light that keeps one address.)
+
+Apple Home (Mac only): make shortcuts in the Shortcuts app and name them. Two
+shortcuts make a switch; one makes a scene button.
 
 ```toml
 [[lights]]
 id = "desk"
 name = "Desk lamp"
 kind = "govee"
-ip = "192.168.1.50"
+device = "1F:80:C5:32:32:36:72:4E"   # written by `bureau govee-scan --add`
 
 [[lights]]
 id = "bedroom"
@@ -472,7 +477,7 @@ installed). Global options: `--host`, `--port`, `-v`.
 | `bureau set-token` | Store a board token by hand (pairing is easier) |
 | `bureau set-stm-key` | Store the STM API key |
 | `bureau set-github-token` | Store a GitHub token |
-| `bureau govee-scan` | Find Govee lights with LAN Control on |
+| `bureau govee-scan [--add]` | Find Govee lights with LAN Control on; `--add` names them and adds them to the config |
 | `bureau claude-setup [--write] [--remove] [--settings PATH]` | Add or remove Bureau's Claude Code hooks |
 | `bureau claude-hook`, `bureau claude-statusline [--then CMD]` | Run by Claude Code, not by you |
 | `bureau-mock-board [--token T] [--port P] [--pair-code CODE] [--diag]` | A fake board for testing |

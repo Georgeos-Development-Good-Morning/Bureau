@@ -46,6 +46,13 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   the board shows a request as pending until confirmed), `action_result` for shortcuts and
   media controls ("Started" / "Failed · reason"), site `state` separating "check failed"
   from "down", and `art_max` so covers arrive at 352 px and are drawn 1:1 on Music.
+- Govee lights by device id (2026-11-27, host tests only, not tried with real lights):
+  `bureau govee-scan --add` names the lights it finds and appends them to config.toml
+  with `device = "..."`; the companion scans (every 15 s while a light is missing or
+  silent, else every 5 min) and follows the address each scan answer comes from (the
+  address inside the answer is ignored). `ip = "..."` entries work as before. The
+  one-off scan still binds UDP 4002, which the running companion also holds, so it
+  says to stop the companion if nothing answers.
 
 **Claude Code integration**
 - Hooks + status line → `bureau claude-hook` / `claude-statusline` → private spool folder

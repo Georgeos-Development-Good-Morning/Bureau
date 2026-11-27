@@ -225,6 +225,10 @@ async def test_light_results_and_what_gets_no_result():
     assert (await act(c, "light", "nope:toggle")).data == {"id": "nope:toggle", "kind": "light", "ok": False,
                                                            "error": "unknown id"}
     assert (await act(c, "light", "desk:dance")).data["ok"] is False
+    # A Govee light set up by device id that hasn't answered a scan yet.
+    c = companion(lights=[LightConfig("tv", "TV", "govee", device="AA:BB")])
+    assert (await act(c, "light", "tv:toggle")).data == {"id": "tv:toggle", "kind": "light", "ok": False,
+                                                         "error": "not found"}
     assert await act(c, "alert", "a1:focus") is None                 # alerts: no result
     assert await act(c, "weird", "x") is None
     assert await c.handle(Message("action", {"kind": "shortcut", "id": ["x"]})) is None

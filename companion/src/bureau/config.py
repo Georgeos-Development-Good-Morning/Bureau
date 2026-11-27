@@ -94,12 +94,13 @@ icon = "lock"
 # Lights tab, up to 6 lights.
 #
 # Govee: turn on "LAN Control" for the light in the Govee Home app, then run
-# `bureau govee-scan` to find its address.
+# `bureau govee-scan --add`: it finds your lights, asks you to name them and
+# adds them here. Lights are found by device id, so their address can change.
 # [[lights]]
 # id = "desk"
 # name = "Desk lamp"
 # kind = "govee"
-# ip = "192.168.1.50"
+# device = "1F:80:C5:32:32:36:72:4E"   # or ip = "192.168.1.50" for a fixed address
 #
 # Apple Home (Mac only): make shortcuts in the Shortcuts app that control your
 # lights, and name them here. Two shortcuts make a switch; one makes a scene button.
@@ -259,7 +260,7 @@ def load(path: Path | None = None) -> Config:
             log.warning("[github] is set but there is no token; run `bureau set-github-token`")
     lights = [
         LightConfig(id=str(x["id"]), name=str(x.get("name", x["id"])), kind=str(x.get("kind", "")),
-                    ip=str(x.get("ip", "")), shortcut=str(x.get("shortcut", "")),
+                    ip=str(x.get("ip", "")), device=str(x.get("device", "")), shortcut=str(x.get("shortcut", "")),
                     on=str(x.get("on", "")), off=str(x.get("off", "")))
         for x in raw.get("lights", [])
     ]
