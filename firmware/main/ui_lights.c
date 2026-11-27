@@ -15,6 +15,10 @@
 // isn't responding gets a warning dot on its bulb, and a tap explains instead of
 // sending something that can only fail.
 //
+// A light whose state can't be known (an Apple Home switch) gets two buttons, On and
+// Off, when the companion takes those (`can_on_off`): a single "Switch" would be a
+// guess. The card itself does nothing then; the buttons are the controls.
+//
 // Layout: 1-3 lights in one row of tall cards, 4-6 in two rows (3 + 2 for five,
 // the second row's cards wider, so there is never a hole). Scenes sit in their own
 // row of pill buttons at the bottom.
@@ -36,7 +40,7 @@ static const ui_req_rule_t RULES[UI_REQ_STATES] = {
     [UI_REQ_FAILED] = {6000, UI_REQ_NONE},
     [UI_REQ_SENT] = {2500, UI_REQ_NONE},
 };
-enum { V_TOGGLE, V_BRI, V_RUN };
+enum { V_TOGGLE, V_BRI, V_RUN, V_SET };  // V_SET: "on" / "off" (req_t.on)
 
 typedef struct {
     char id[24];
@@ -50,6 +54,7 @@ typedef struct {
     lv_obj_t *card, *halo2, *halo, *disc, *icon, *name, *sub;
     lv_obj_t *slider, *power, *power_text;
     lv_obj_t *mark, *hint;  // not responding: a dot on the bulb; searching / not responding: what to do
+    lv_obj_t *set[2];       // state unknown: [0] Off, [1] On
     int light;  // index in g_ui.lights
     int icon_size, cw;  // cw: content width
     bool tall;
@@ -133,6 +138,9 @@ static void request(int i, int verb, int on, int bri)
     if (verb == V_RUN) {
         light_send(l, "run");
         ui_req_set(&r->rq, UI_REQ_SENT, now);  // a scene reports nothing back: say it was sent, never "done"
+    } else if (verb == V_SET) {
+        light_send(l, on ? "on" : "off");
+        ui_req_set(&r->rq, UI_REQ_PENDING, now);
     } else if (verb == V_BRI) {
         char what[16];
         snprintf(what, sizeof(what), "bri:%d", bri);
@@ -153,7 +161,8 @@ static bool satisfied(const req_t *r, const ui_light_t *l)
     // Searching for it / not responding: only the light's own report can settle this,
     // so a request to it ends as "No response", never "Sent".
     if (l->link != UI_LINK_OK) return false;
-    if (r->verb == V_TOGGLE) return r->on < 0 || l->on == r->on;
+    // A light that can't report (an Apple switch): any answer from the companion settles it, as "Sent".
+    if (r->verb == V_TOGGLE || r->verb == V_SET) return r->on < 0 || l->on < 0 || l->on == r->on;
     if (r->verb == V_BRI) return l->on != 0 && (l->brightness < 0 || abs(l->brightness - r->bri) <= 2);
     return true;
 }
@@ -273,6 +282,7 @@ static void toggle_cb(lv_event_t *e)
     if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
     const ui_light_t *l = &g_ui.lights[i];
     if (ui_lights_explain(l)) return;
+    if (l->on < 0 && l->can_on_off) return;  // On / Off buttons instead: a tap on the card would be a guess
     if (s_req[i].rq.state == UI_REQ_PENDING && s_req[i].verb == V_TOGGLE) return;  // a double tap is one request
     request(i, V_TOGGLE, l->on < 0 ? -1 : !l->on, 0);
 }
@@ -301,6 +311,17 @@ static void slider_cb(lv_event_t *e)
     request(i, V_BRI, 1, v);  // released: ask for that level (it also turns the light on)
 }
 
+// The On / Off buttons (user data: the card; the button's own flag says which).
+static void set_cb(lv_event_t *e)
+{
+    card_t *c = lv_event_get_user_data(e);
+    int i = c->light;
+    if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
+    int on = lv_event_get_current_target(e) == c->set[1];
+    if (s_req[i].rq.state == UI_REQ_PENDING && s_req[i].verb == V_SET && s_req[i].on == on) return;  // double tap
+    request(i, V_SET, on, 0);
+}
+
 static void scene_cb(lv_event_t *e)
 {
     int i = ((scene_t *)lv_event_get_user_data(e))->light;
@@ -313,7 +334,11 @@ static void all_off_cb(lv_event_t *e)
     (void)e;
     for (int i = 0; i < g_ui.n_lights; i++) {
         const ui_light_t *l = &g_ui.lights[i];
-        if (!l->scene && l->on == 1 && s_req[i].rq.state != UI_REQ_PENDING) request(i, V_TOGGLE, 0, 0);
+        if (l->scene || s_req[i].rq.state == UI_REQ_PENDING) continue;
+        // "off" where the companion takes it: never flips a light that turned off meanwhile,
+        // and reaches switches whose state isn't known.
+        if (l->can_on_off && (l->on == 1 || (l->on < 0 && l->link == UI_LINK_OK))) request(i, V_SET, 0, 0);
+        else if (l->on == 1) request(i, V_TOGGLE, 0, 0);
     }
 }
 
@@ -362,6 +387,15 @@ static card_t *card_get(int k)
     lv_obj_center(row);
     ui_label(row, FT.icon_sm, TK.text, LV_SYMBOL_POWER);
     c->power_text = ui_label(row, FT.heading, TK.text, "");
+    for (int k = 0; k < 2; k++) {
+        c->set[k] = ui_box(c->card);
+        lv_obj_set_height(c->set[k], CTRL_H);
+        lv_obj_set_style_radius(c->set[k], UI_R_CHIP, 0);
+        lv_obj_add_flag(c->set[k], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(c->set[k], set_cb, LV_EVENT_CLICKED, c);
+        lv_obj_center(ui_label(c->set[k], FT.heading, TK.text, k ? TR("On", "Allumer") : TR("Off", "Éteindre")));
+        ui_show(c->set[k], false);
+    }
     c->hint = ui_label(c->card, FT.caption, TK.text2, "");
     lv_label_set_long_mode(c->hint, LV_LABEL_LONG_WRAP);
     c->mark = ui_dot(c->card, 16, TK.warn);
@@ -403,6 +437,11 @@ static void card_place(card_t *c, int x, int y, int w, int h)
     lv_obj_set_pos(c->slider, 0, ch - CTRL_H);
     lv_obj_set_size(c->power, cw, CTRL_H);
     lv_obj_set_pos(c->power, 0, ch - CTRL_H);
+    int half = (cw - UI_SP_S) / 2;  // Off on the left, On on the right
+    for (int k = 0; k < 2; k++) {
+        lv_obj_set_size(c->set[k], half, CTRL_H);
+        lv_obj_set_pos(c->set[k], k ? cw - half : 0, ch - CTRL_H);
+    }
     // In the control's place, growing upwards when it needs more lines than the control is tall.
     lv_obj_set_width(c->hint, cw);
     lv_obj_align(c->hint, LV_ALIGN_BOTTOM_LEFT, 0, 0);
@@ -545,8 +584,17 @@ static void card_show(card_t *c)
                                     "Vérifiez qu'elle est branchée et que le contrôle LAN est activé dans l'app Govee.");
         if (strcmp(lv_label_get_text(c->hint), hint) != 0) lv_label_set_text(c->hint, hint);
     }
-    ui_show(c->slider, dimmable && !away);
-    ui_show(c->power, !dimmable && !away);
+    bool two = unknown && !away && l->can_on_off;  // On / Off rather than a guess
+    ui_show(c->slider, dimmable && !away && !two);
+    ui_show(c->power, !dimmable && !away && !two);
+    for (int k = 0; k < 2; k++) {
+        ui_show(c->set[k], two);
+        if (!two) continue;
+        // The one just asked for stands out while its request is out.
+        bool asked = (pending || r->rq.state == UI_REQ_SENT) && r->verb == V_SET && r->on == k;
+        ui_press_style(c->set[k], asked ? TK.accent : p.btn, asked ? TK.accent_press : p.btn_press);
+        ui_text_color(lv_obj_get_child(c->set[k], 0), asked ? TK.on_accent : p.btn_fg);
+    }
     if (dimmable) {
         // Off: the bar keeps the level the light will come back at, in grey.
         bool fill_lit = lit || (pending && r->verb == V_BRI);

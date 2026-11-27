@@ -91,14 +91,16 @@ def check_lights(data: dict) -> list[str]:
             problems.append(f"{where} needs an 'id'")
             continue
         if light.get("kind") == "scene":
-            if "on" in light or "link" in light:
-                problems.append(f"{where} is a scene: no 'on' or 'link'")
+            if "on" in light or "link" in light or "can_on_off" in light:
+                problems.append(f"{where} is a scene: no 'on', 'link' or 'can_on_off'")
             continue
         on = light.get("on")
         if on is not None and not isinstance(on, bool):
             problems.append(f"{where}.on must be true, false or null")
         if "brightness" in light and not (_count(light["brightness"], 1, 100) and isinstance(light["brightness"], int)):
             problems.append(f"{where}.brightness must be an integer 1-100")
+        if "can_on_off" in light and not isinstance(light["can_on_off"], bool):
+            problems.append(f"{where}.can_on_off must be true or false")
         if "link" in light:
             if light["link"] not in LIGHT_LINKS:
                 problems.append(f"{where}.link unknown: {light['link']!r}")

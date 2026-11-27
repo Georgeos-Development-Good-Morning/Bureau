@@ -136,7 +136,7 @@ def test_govee_light_end_to_end():
                     control_port=fake.port, listen_port=listen_port)
     assert lights.capabilities == {"lights"}
     assert lights.payload() == {"lights": [{"id": "desk", "name": "Desk lamp", "kind": "light", "on": None,
-                                            "link": "searching"}]}
+                                            "can_on_off": True, "link": "searching"}]}
     lights.start()
     try:
         # The light's own report arrives.
@@ -153,6 +153,12 @@ def test_govee_light_end_to_end():
 
         lights.handle("desk:toggle")
         assert wait_for(lambda: not fake.on)
+        assert lights.handle("desk:on") is True
+        assert wait_for(lambda: fake.on)
+        assert lights.handle("desk:on") is True            # on means on, not "switch"
+        assert lights.handle("desk:off") is True
+        assert wait_for(lambda: not fake.on)
+        assert lights.handle("desk:off:now") is False      # no arguments
         lights.handle("desk:run")          # not a scene: ignored
         lights.handle("nope:toggle")       # unknown light: ignored
         assert not fake.on
@@ -324,17 +330,25 @@ def test_apple_lights_run_shortcuts():
             LightConfig("movie", "Movie time", "apple", shortcut="Movie time"),
             LightConfig("bad", "Bad", "apple")]                          # nothing to run: dropped
     lights = Lights(cfgs, ran.append)
-    assert lights.payload() == {"lights": [
-        {"id": "bed", "name": "Bedroom", "kind": "light", "on": None},
+    expected = {"lights": [
+        {"id": "bed", "name": "Bedroom", "kind": "light", "on": None, "can_on_off": True},
         {"id": "movie", "name": "Movie time", "kind": "scene"},
     ]}
+    assert lights.payload() == expected
     lights.handle("bed:toggle")
     lights.handle("bed:toggle")
     lights.handle("movie:run")
     lights.handle("movie:toggle")      # a scene has no on/off: ignored
+    assert lights.handle("movie:on") is False
     lights.handle("bed:bri:50")        # Apple switches aren't dimmable here: ignored
-    assert ran == ["Bed on", "Bed off", "Movie time"]
-    assert lights.payload()["lights"][0]["on"] is False
+    lights.handle("bed:off")
+    lights.handle("bed:off")           # off twice is off twice, not off then on
+    lights.handle("bed:on")
+    assert ran == ["Bed on", "Bed off", "Movie time", "Bed off", "Bed off", "Bed on"]
+    # What was last sent is never shown as the light's state: Bureau can't know it.
+    assert lights.payload() == expected
+    lights.handle("bed:toggle")        # an older board's toggle runs the other shortcut
+    assert ran[-1] == "Bed off"
 
     # Not on a Mac: Apple lights are left out, and with nothing left there is no Lights tab.
     assert Lights(cfgs, None).capabilities == set()

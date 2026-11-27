@@ -8,8 +8,8 @@ Two kinds, both set up in config.toml:
 - apple: anything in Apple Home, by running a shortcut from the Shortcuts app.
   Apple gives outside programs no direct way into Home, so this works on a Mac
   only, and the companion can't ask whether a light is on: a switch (an `on`
-  and an `off` shortcut) shows what was last sent; a scene (one `shortcut`) is
-  just a button.
+  and an `off` shortcut) is always reported with an unknown state, so the board
+  offers On and Off rather than guessing; a scene (one `shortcut`) is just a button.
 
 Govee LAN protocol: JSON over UDP. Commands go to the light on port 4003; the
 light answers a status request on port 4002. A "scan" sent to the multicast
@@ -284,8 +284,11 @@ class Lights:
                     out.append({"id": c.id, "name": c.name, "kind": "scene"})
                     continue
                 st = self._state.get(c.id)
-                item: dict[str, Any] = {"id": c.id, "name": c.name, "kind": "light", "on": None}
-                if st and (c.kind == "apple" or now - st["at"] < STALE_S):
+                item: dict[str, Any] = {"id": c.id, "name": c.name, "kind": "light", "on": None,
+                                        "can_on_off": True}
+                if c.kind == "apple":
+                    pass  # what was last sent isn't the light's state: it stays unknown
+                elif st and now - st["at"] < STALE_S:
                     item["on"] = st["on"]
                     if c.kind == "govee":
                         item["brightness"] = st["brightness"]
@@ -304,7 +307,7 @@ class Lights:
         return bool(light and light.kind == "govee" and not self.ip(light.id))
 
     def handle(self, action: str) -> bool:
-        """action is "<id>:toggle", "<id>:bri:<0-100>" or "<id>:run".
+        """action is "<id>:toggle", "<id>:on", "<id>:off", "<id>:bri:<0-100>" or "<id>:run".
 
         Returns False when there is no such light or it can't do that (nothing sent).
         """
@@ -323,8 +326,8 @@ class Lights:
         if verb == "run" and light.is_scene:
             self._apple(light.shortcut)
             return True
-        if verb == "toggle" and not light.is_scene:
-            st["on"] = not st["on"]
+        if verb in ("toggle", "on", "off") and not arg and not light.is_scene:
+            st["on"] = (not st["on"]) if verb == "toggle" else verb == "on"
             if light.kind == "govee":
                 self._send(light, "turn", {"value": 1 if st["on"] else 0})
             else:
@@ -338,9 +341,10 @@ class Lights:
         else:
             log.warning("light %r can't do %r", light.id, rest)
             return False
-        # Show the new state at once; the light's own report confirms it within seconds.
-        # A Govee light keeps the time of its last report, so tapping a light that has
+        # Govee: show the new state at once; the light's own report confirms it within
+        # seconds. It keeps the time of its last report, so tapping a light that has
         # stopped answering doesn't make it look reachable (or switched).
+        # Apple: remembered only so the next "toggle" (older boards) runs the other shortcut.
         now = time.monotonic()
         with self._lock:
             prev = self._state.get(light.id)

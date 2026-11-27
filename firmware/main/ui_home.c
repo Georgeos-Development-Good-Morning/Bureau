@@ -740,6 +740,12 @@ static void chip_cb(lv_event_t *e)
         return;
     }
     if (ui_lights_explain(l)) return;  // being looked for / not responding: say so, send nothing
+    // State unknown with On / Off on the Lights page (an Apple switch): a toggle here would be a
+    // guess, so open the page where the choice is explicit.
+    if (l->on < 0 && l->can_on_off) {
+        ui_nav_show(UI_TAB_LIGHTS, true);
+        return;
+    }
     // The chip keeps showing the reported state and pulses until the companion confirms the
     // change (the Lights page times the request out); it never claims the light switched.
     if (l->on == 1) g_ui.lights_want &= (uint8_t)~(1u << i);

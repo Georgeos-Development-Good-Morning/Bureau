@@ -427,6 +427,9 @@ def test_mock_board_checks_lights():
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": None, "link": "lost"}]})
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": True, "link": "unreachable"}]})
     assert check_lights({"lights": [{"id": "m", "kind": "scene", "link": "searching"}]})
+    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": None, "can_on_off": True}]}) == []
+    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": None, "can_on_off": 1}]})
+    assert check_lights({"lights": [{"id": "m", "kind": "scene", "can_on_off": True}]})
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": "yes"}]})
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": True, "brightness": 0}]})
     assert check_lights({"lights": [{"id": str(i), "kind": "scene"} for i in range(7)]})

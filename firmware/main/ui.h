@@ -113,6 +113,7 @@ typedef struct {
     int on;          // 1, 0, or -1 when unknown
     int brightness;  // 1-100, or -1 when the light can't be dimmed from here
     int link;        // UI_LINK_*: OK unless the companion is looking for the light or can't reach it
+    bool can_on_off; // takes "on" / "off" actions as well as "toggle" (`can_on_off` in PROTOCOL.md)
 } ui_light_t;
 
 // Agenda: days until events, and whether websites are up.

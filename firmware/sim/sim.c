@@ -28,7 +28,8 @@
 // BUREAU_SHOP=0 starts with an empty shopping list.
 // BUREAU_LIGHTS=link: two lights whose state is unknown because the companion is still looking for
 // one and can't reach the other (`link` in PROTOCOL.md). "link3": only the first three lights (tall
-// cards); "none": no lights at all (the empty page).
+// cards); "none": no lights at all (the empty page); "onoff3": three tall cards, the third an
+// Apple switch with On / Off buttons.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
 // BUREAU_CLAUDE=none|working|permission|question|input|mixed|nousage|stale|four announces the `claude`
@@ -183,12 +184,13 @@ int main(int argc,char**argv){
     .n_ci=3,.ci={{"bureau",UI_CI_SUCCESS},{"website",UI_CI_RUNNING},{"dotfiles",UI_CI_FAILURE}}};
   for(int w=0;w<20;w++){ gh.days[w]=w==19?2:7; for(int d=0;d<7;d++){ int v=(w*7+d)*2654435761u>>28; gh.level[w][d]=(d==0||d==6)?(v>12):(v<3?0:v<7?1:v<10?2:v<13?3:4); } }
   static ui_light_t li[]={{"desk","Desk lamp",false,1,80},{"strip","TV strip",false,0,45},{"bed","Bedroom",false,1,-1},
-    {"hall","Hallway",false,-1,-1},{"movie","Movie time",true,-1,-1}};
+    {"hall","Hallway",false,-1,-1,UI_LINK_OK,true},{"movie","Movie time",true,-1,-1}};
   // BUREAU_LIGHTS=link: the TV strip isn't responding, the bedroom light is being looked for; the
   // hallway stays an Apple light ("Unverifiable").
   int n_li=5;
   if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"none")) n_li=0;
   if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"link3")) n_li=3;
+  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"onoff3")){ n_li=3; li[2]=li[3]; }
   if(getenv("BUREAU_LIGHTS") && !strncmp(getenv("BUREAU_LIGHTS"),"link",4)){
     li[1]=(ui_light_t){"strip","TV strip",false,-1,-1,UI_LINK_UNREACHABLE};
     li[2]=(ui_light_t){"bed","Bedroom",false,-1,-1,UI_LINK_SEARCHING}; }

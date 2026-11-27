@@ -271,6 +271,13 @@ static void test_lists(void)
     n = hub_parse_lights(j, l);
     CHECK(n == 6 && l[0].link == UI_LINK_SEARCHING && l[1].link == UI_LINK_UNREACHABLE && l[2].link == UI_LINK_OK);
     CHECK(l[2].on == 1 && l[3].link == UI_LINK_OK && l[4].link == UI_LINK_OK && l[5].link == UI_LINK_OK);
+    CHECK(!l[0].can_on_off);  // older companions: toggle only
+    cJSON_Delete(j);
+    // `can_on_off`: only `true` counts, and never on a scene.
+    j = parse("{\"lights\":[{\"id\":\"a\",\"on\":null,\"can_on_off\":true},{\"id\":\"b\",\"can_on_off\":1},"
+              "{\"id\":\"c\",\"can_on_off\":\"true\"},{\"id\":\"d\",\"kind\":\"scene\",\"can_on_off\":true}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 4 && l[0].can_on_off && !l[1].can_on_off && !l[2].can_on_off && !l[3].can_on_off);
     cJSON_Delete(j);
 
     ui_countdown_t e[UI_MAX_COUNTDOWNS];

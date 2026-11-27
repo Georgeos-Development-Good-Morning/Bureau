@@ -126,7 +126,8 @@ response** after 5 seconds. Govee lights report their state over the LAN; one th
 companion can't find or that stops answering says **Not responding**, gets a
 warning dot, and shows what to check instead of controls until it answers.
 Apple Home lights go through the Shortcuts app on a Mac, so Bureau can't read
-them back and marks them **Unverifiable**.
+them back: they're marked **Unverifiable** and get separate **On** and **Off**
+buttons instead of a toggle that would have to guess.
 
 ### Shopping list
 

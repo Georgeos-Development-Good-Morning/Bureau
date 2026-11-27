@@ -69,6 +69,14 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   empty page names `bureau govee-scan --add`. `ui_empty` hints now wrap at 560 px
   (0 px change on 30 renders of the other pages' empty/offline screens). Simulator:
   `BUREAU_LIGHTS=link|link3|none`; ASan sweeps with each (3 × 208 renders) clean.
+- Lights On / Off (optional `can_on_off`, actions `<id>:on` / `<id>:off`): a light whose
+  state can't be known (Apple switch) shows Off / On buttons instead of "Switch"; the card
+  body does nothing then, and its Home chip opens the Lights page rather than guessing.
+  "All off" sends `off` where it can, reaching switches with an unknown state. The
+  companion no longer reports an Apple light's last-sent command as its state (it was
+  shown as "On" after a tap as if confirmed). Older companions (no flag) keep "Switch";
+  older boards keep sending `toggle`. Simulator: `BUREAU_LIGHTS=onoff3` for tall cards;
+  ASan sweeps (default, onoff3, link) clean.
 
 **Claude Code integration**
 - Hooks + status line → `bureau claude-hook` / `claude-statusline` → private spool folder
