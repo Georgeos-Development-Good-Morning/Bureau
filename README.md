@@ -78,6 +78,13 @@ nothing pops up (no Claude Code approval toast, no media errors) and the dots on
 apps turn grey, but nothing is hidden: a session waiting for approval still shows
 on its tile and on the Claude page.
 
+### Focus
+
+Tap the clock on Home and pick 15, 25 or 50 minutes. Do not disturb stays on
+for the session, the clock and Standby count down, and when it ends there is a
+little celebration. Tap the clock (or the moon) again to stop early. Sessions
+are not kept over a restart.
+
 ### System
 
 | System | Performance mode |

@@ -99,6 +99,8 @@ typedef struct {
     bool hold_ambient;  // something full-screen is up (System's performance mode): no Standby on idle
     bool dnd;           // do not disturb is in effect now (ui_dnd_active(); UI_EV_DND when it flips)
     int8_t dnd_override;  // night schedule only: -1 none, 0 / 1 forced off / on until the night starts or ends
+    bool focus_on;        // a focus session is running (ui_focus_*): do not disturb until it ends
+    uint32_t focus_end;   // lv_tick when it ends
 } ui_model_t;
 
 extern ui_model_t g_ui;
@@ -130,6 +132,7 @@ enum {
     UI_EV_HIDE,       // this page was just left (only sent to that page)
     UI_EV_DESTROY,    // about to delete every object: stop timers, forget pointers
     UI_EV_DND,        // do not disturb started or ended (g_ui.dnd)
+    UI_EV_FOCUS,      // a focus session started, ended or was stopped (g_ui.focus_on)
 };
 
 // ---- pages ---------------------------------------------------------------------------------
@@ -252,6 +255,13 @@ enum { UI_DND_OFF, UI_DND_ON, UI_DND_NIGHT };
 int ui_dnd_mode(void);
 void ui_dnd_set_mode(int mode);
 void ui_dnd_toggle(void);
+// Focus sessions: do not disturb for `minutes`, then a toast, confetti and the "done" chime.
+// Not kept over a restart. The minutes are clamped to 1-180.
+void ui_focus_start(int minutes);
+void ui_focus_stop(void);
+int ui_focus_left_s(void);  // seconds left, -1 when no session
+// "Focus · 18 min left" (short: "Focus · 18 min"), "" when no session.
+void ui_focus_text(char *buf, int n, bool short_form);
 static inline bool ui_dnd_active(void) { return g_ui.dnd; }
 // Standby's morning summary is due: SET_MORNING, the clock is set, between UI_MORNING_START
 // and UI_MORNING_END, and not during the night hours (the night face wins).

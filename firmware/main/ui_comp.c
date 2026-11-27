@@ -661,6 +661,7 @@ void ui_toast(const char *text, uint32_t dot_color)
 typedef struct {
     ui_dialog_cb_t on_ok;
     void *user;
+    void (*on_choice)(int index);  // ui_choice
 } dialog_ctx_t;
 
 static void dialog_close(lv_obj_t *root)
@@ -704,6 +705,7 @@ lv_obj_t *ui_dialog(const char *title, const char *text, const char *ok, const c
     if (ctx) {
         ctx->on_ok = on_ok;
         ctx->user = user;
+        ctx->on_choice = NULL;
     }
     lv_obj_set_user_data(root, ctx);
 
@@ -729,6 +731,63 @@ lv_obj_t *ui_dialog(const char *title, const char *text, const char *ok, const c
         lv_obj_add_event_cb(c, dialog_cancel_cb, LV_EVENT_CLICKED, NULL);
     }
     ui_button(buttons, ok, UI_BTN_PRIMARY, dialog_ok_cb, NULL);
+    return root;
+}
+
+static void choice_cb(lv_event_t *e)
+{
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    lv_obj_t *root = dialog_root(btn);
+    dialog_ctx_t *ctx = lv_obj_get_user_data(root);
+    int index = (int)(intptr_t)lv_event_get_user_data(e);
+    if (ctx && ctx->on_choice) ctx->on_choice(index);
+    dialog_close(root);
+}
+
+lv_obj_t *ui_choice(const char *title, const char *text, const char *const *labels, int n, int primary,
+                    const char *footnote, ui_choice_cb_t cb)
+{
+    if (n > 4) n = 4;
+    lv_obj_t *root = ui_box(lv_layer_top());
+    lv_obj_set_size(root, UI_SCREEN_W, UI_SCREEN_H);
+    lv_obj_set_style_bg_color(root, UI_HEX(TK.scrim), 0);
+    lv_obj_set_style_bg_opa(root, TK.scrim_opa, 0);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(root, dialog_cancel_cb, LV_EVENT_CLICKED, NULL);
+    dialog_ctx_t *ctx = lv_malloc(sizeof(*ctx));
+    if (ctx) {
+        ctx->on_ok = NULL;
+        ctx->user = NULL;
+        ctx->on_choice = cb;
+    }
+    lv_obj_set_user_data(root, ctx);
+
+    lv_obj_t *card = ui_card(root);
+    lv_obj_set_size(card, 520, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(card, UI_SP_XL, 0);
+    lv_obj_set_style_radius(card, UI_R_TILE, 0);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(card, UI_SP_M, 0);
+    lv_obj_center(card);
+    ui_label(card, FT.title, TK.text, title);
+    if (text) {
+        lv_obj_t *t = ui_label(card, FT.body, TK.text2, text);
+        lv_obj_set_width(t, LV_PCT(100));
+    }
+    lv_obj_t *row = ui_hbox(card, UI_SP_M);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_style_pad_top(row, UI_SP_S, 0);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *b = ui_button(row, labels[i], i == primary ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, choice_cb,
+                                (void *)(intptr_t)i);
+        lv_obj_set_flex_grow(b, 1);
+        lv_obj_set_height(b, UI_TAP + UI_SP_S);
+    }
+    if (footnote) {
+        lv_obj_t *f = ui_label(card, FT.caption, TK.text3, footnote);
+        lv_obj_set_width(f, LV_PCT(100));
+    }
     return root;
 }
 

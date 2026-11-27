@@ -102,6 +102,13 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 - Home greeting with a little personality (`ui_greeting`): "Still up?" before 5:00,
   "New week, let's go" Monday morning, "Happy Friday" Friday afternoon, "Happy weekend"
   weekend daytime (and French); otherwise the time of day as before.
+- Focus sessions (`ui_focus_*` in ui.c): tap the Home clock, pick 15 / 25 / 50 min
+  (`ui_choice`, a new choice dialog in ui_comp). Do not disturb is forced on while one runs
+  (`dnd_compute`); the clock greeting, the Home status line and Standby count down
+  (`ui_focus_text`, a short form where room is tight); at the end a toast, confetti and
+  the "done" chime. Tapping the clock or the moon offers to stop. Not persisted (lv_tick).
+  Simulator step `focus:N`. ASan sequences (language / theme switches with the picker
+  open, a session ending in Standby) clean.
 - Simulator: `BUREAU_DAYS=N` (another date) and sequence steps `lit`, `ms:N`, `tapq:x:y`.
   Checked: renders mid-motion and with Animations off, EN/FR, three themes; ASan sweep
   and sequences that rebuild the UI mid-confetti are clean.

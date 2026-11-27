@@ -103,7 +103,38 @@ static int content_w(int t) { return s_tile[t].w - 2 * tile_pad(t); }
 static int content_h(int t) { return s_tile[t].h - 2 * tile_pad(t); }
 
 // ---- clock ----------------------------------------------------------------------------------
-// Holding the clock opens Standby; a plain tap says so.
+// Holding the clock opens Standby; a tap starts a focus session (or offers to stop one).
+static const int FOCUS_MIN[] = {15, 25, 50};
+
+static void focus_pick_cb(int index)
+{
+    if (index >= 0 && index < 3) ui_focus_start(FOCUS_MIN[index]);
+}
+
+static void focus_stop_ok(void *user)
+{
+    (void)user;
+    ui_focus_stop();
+}
+
+// Also from the moon button: during a session, do not disturb is the session's.
+static void focus_open(void)
+{
+    if (g_ui.focus_on) {
+        char left[40];
+        ui_focus_text(left, sizeof(left), false);
+        ui_dialog(TR("Stop focusing?", "Arrêter la session ?"), left, TR("Stop", "Arrêter"),
+                  TR("Keep going", "Continuer"), focus_stop_ok, NULL);
+        return;
+    }
+    static const char *const labels[] = {"15 min", "25 min", "50 min"};
+    ui_choice(TR("Focus", "Concentration"),
+              TR("Do not disturb until the timer ends. A little celebration when it does.",
+                 "Ne pas déranger jusqu'à la fin du minuteur, puis une petite fête."),
+              labels, 3, 1, TR("Touch and hold the clock for Standby.", "Maintenez l'horloge pour la veille."),
+              focus_pick_cb);
+}
+
 static void clock_hold_cb(lv_event_t *e)
 {
     lv_indev_t *in = lv_indev_active();
@@ -112,7 +143,7 @@ static void clock_hold_cb(lv_event_t *e)
         if (in) lv_indev_wait_release(in);
         ui_ambient_show(true);
     } else {
-        ui_toast(TR("Touch and hold the clock for Standby", "Maintenez l'horloge pour la veille"), TK.id[UI_ID_CLOCK]);
+        focus_open();
     }
 }
 
@@ -173,9 +204,12 @@ static void clock_refresh(void)
     else snprintf(buf, sizeof(buf), "%s, %s %d", ui_weekday(tm.tm_wday), ui_month(tm.tm_mon), tm.tm_mday);
     if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';  // "Mercredi 25 novembre"
     set_text(s_date, buf);
-    set_text(s_greet, ui_greeting(&tm));
     bool day = tm.tm_hour >= 6 && tm.tm_hour < 19;
-    ui_bg(s_greet_dot, day ? TK.sun : (TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.moon));
+    char focus[40];
+    ui_focus_text(focus, sizeof(focus), false);
+    // Focusing: the greeting line counts down instead, in the accent colour.
+    set_text(s_greet, focus[0] ? focus : ui_greeting(&tm));
+    ui_bg(s_greet_dot, focus[0] ? TK.accent : day ? TK.sun : (TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.moon));
 }
 
 // The clock's greeting: the time of day, with a little personality at a few moments of the
@@ -945,7 +979,9 @@ static void status_refresh(void)
     ui_show(s_status_dot, !dnd);
     if (dnd) {
         s_status_tab = -1;
-        set_text(s_status_text, TR("Do not disturb", "Ne pas déranger"));
+        char focus[40];
+        ui_focus_text(focus, sizeof(focus), true);
+        set_text(s_status_text, focus[0] ? focus : TR("Do not disturb", "Ne pas déranger"));
         ui_text_color(s_status_text, TK.text2);
         lv_obj_set_height(s_status_text, lv_font_get_line_height(FT.label));
         lv_obj_align(s_status_text, LV_ALIGN_LEFT_MID, 30, 0);
@@ -985,7 +1021,8 @@ static void status_refresh(void)
 static void dnd_cb(lv_event_t *e)
 {
     (void)e;
-    ui_dnd_toggle();
+    if (g_ui.focus_on) focus_open();  // the session holds do not disturb: offer to end it
+    else ui_dnd_toggle();
 }
 
 static void dnd_build(lv_obj_t *page)
@@ -1149,6 +1186,7 @@ static void home_event(int ev)
     case UI_EV_ACCENT: music_paint(); break;
     case UI_EV_TICK:
         clock_refresh();
+        if (g_ui.focus_on) status_refresh();  // its minutes count down (the text only changes once a minute)
         if (g_ui.media.playing) music_refresh();
         if (s_tile[T_CLAUDE].on) claude_refresh();
         break;
@@ -1178,6 +1216,10 @@ static void home_event(int ev)
         status_refresh();
         dnd_refresh();
         claude_refresh();
+        break;
+    case UI_EV_FOCUS:
+        clock_refresh();
+        status_refresh();
         break;
     case UI_EV_POWER: battery_refresh(); break;
     case UI_EV_DESTROY:

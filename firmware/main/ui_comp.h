@@ -167,6 +167,11 @@ void ui_toast(const char *text, uint32_t dot_color);
 typedef void (*ui_dialog_cb_t)(void *user);
 lv_obj_t *ui_dialog(const char *title, const char *text, const char *ok, const char *cancel,
                     ui_dialog_cb_t on_ok, void *user);
+// Like ui_dialog, with a row of up to 4 choices (labels[primary] stands out) and an optional
+// footnote; tapping outside cancels. `cb` gets the index of the choice.
+typedef void (*ui_choice_cb_t)(int index);
+lv_obj_t *ui_choice(const char *title, const char *text, const char *const *labels, int n, int primary,
+                    const char *footnote, ui_choice_cb_t cb);
 // Deletes toasts and dialogs (before a rebuild).
 void ui_overlays_clear(void);
 

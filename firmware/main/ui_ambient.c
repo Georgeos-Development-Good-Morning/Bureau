@@ -101,15 +101,18 @@ static void hand(lv_obj_t *h, int deg, int len, int tail)
 
 static void date_refresh(const struct tm *tm)
 {
-    char buf[48];
+    char buf[96];
     if (tm->tm_year < 120) {
         set_text(A.date, TR("Setting the clock...", "Réglage de l'heure..."));
         if (A.date2) set_text(A.date2, "");
         return;
     }
+    char focus[40];
+    // A focus session counts down where the greeting goes (short beside the dial: a big font).
+    ui_focus_text(focus, sizeof(focus), A.analog);
     if (A.morning && A.analog) {
         // Beside the dial: the greeting, then the whole date.
-        set_text(A.date, TR("Good morning", "Bonjour"));
+        set_text(A.date, focus[0] ? focus : TR("Good morning", "Bonjour"));
         if (g_ui.fr) snprintf(buf, sizeof(buf), "%s %d %s", ui_weekday(tm->tm_wday), tm->tm_mday, ui_month(tm->tm_mon));
         else snprintf(buf, sizeof(buf), "%s, %s %d", ui_weekday(tm->tm_wday), ui_month(tm->tm_mon), tm->tm_mday);
         if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';
@@ -117,8 +120,8 @@ static void date_refresh(const struct tm *tm)
         return;
     }
     if (A.analog) {
-        // Two lines beside the dial: the weekday, then the date.
-        snprintf(buf, sizeof(buf), "%s", ui_weekday(tm->tm_wday));
+        // Two lines beside the dial: the weekday (or the focus session), then the date.
+        snprintf(buf, sizeof(buf), "%s", focus[0] ? focus : ui_weekday(tm->tm_wday));
         if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';
         set_text(A.date, buf);
         if (g_ui.fr) snprintf(buf, sizeof(buf), "%d %s", tm->tm_mday, ui_month(tm->tm_mon));
@@ -126,7 +129,9 @@ static void date_refresh(const struct tm *tm)
         set_text(A.date2, buf);
         return;
     }
-    const char *hi = A.morning ? TR("Good morning · ", "Bonjour · ") : "";
+    char hi[48];
+    if (focus[0]) snprintf(hi, sizeof(hi), "%s · ", focus);
+    else snprintf(hi, sizeof(hi), "%s", A.morning ? TR("Good morning · ", "Bonjour · ") : "");
     if (g_ui.fr) snprintf(buf, sizeof(buf), "%s%s %d %s", hi, ui_weekday(tm->tm_wday), tm->tm_mday, ui_month(tm->tm_mon));
     else snprintf(buf, sizeof(buf), "%s%s, %s %d", hi, ui_weekday(tm->tm_wday), ui_month(tm->tm_mon), tm->tm_mday);
     if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';
@@ -822,6 +827,10 @@ void ui_ambient_event(int ev)
         break;
     case UI_EV_CLAUDE:
     case UI_EV_DND: alert_refresh(); break;
+    case UI_EV_FOCUS:
+        A.last_min = -1;  // redraw the date line now (it shows the session)
+        clock_refresh();
+        break;
     case UI_EV_DESTROY: destroy(); break;
     default: break;
     }
