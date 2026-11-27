@@ -81,7 +81,7 @@ static esp_err_t update_handler(httpd_req_t *req)
         return fail(req, HTTPD_403_FORBIDDEN, "pair a computer first (bureau pair)");
     }
     if (httpd_req_get_hdr_value_str(req, "X-Bureau-Token", token, sizeof(token)) != ESP_OK ||
-        !hub_server_token_ok(token)) {
+        !hub_server_req_token_ok(req, token)) {  // a wrong token pauses this sender only
         return fail(req, HTTPD_401_UNAUTHORIZED, "bad token");
     }
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
