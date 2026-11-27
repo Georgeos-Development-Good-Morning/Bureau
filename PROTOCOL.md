@@ -11,6 +11,23 @@ that speaks this protocol can drive it.
 - Messages are UTF-8 JSON text frames. Images (album art) travel as binary frames; see "Binary frames".
 - Traffic is **not encrypted**. Keep the board on a network you trust.
 
+### Frame limits
+
+What the board accepts. Where it says "closes", the board drops the TCP
+connection without an `error` message or a WebSocket close frame.
+
+| Frame | Limit | Beyond it |
+|-------|-------|-----------|
+| Text frame (one JSON message) | 16 KiB (16,384 bytes) | The board closes the connection |
+| Any frame before a successful `hello` | 2,048 bytes | The board closes the connection |
+| Binary frame before a successful `hello` | none are accepted | The board closes the connection |
+| Binary frame after `hello` | the largest album-art frame: 8 + `art_max` × `art_max` × 2 bytes (247,816 on current firmware) | The board closes the connection |
+| Nesting of arrays and objects in a message | 16 levels | The message is ignored |
+
+- Each message is one unfragmented frame. The board does not reassemble
+  continuation frames: a fragmented message is ignored.
+- Text that is not valid JSON is ignored, as are empty frames.
+
 ## Envelope
 
 Every message has the same shape:
@@ -104,7 +121,7 @@ Known capabilities:
 | `stats.net`   | Network throughput |
 | `media`       | Now playing + playback control |
 | `shortcuts`   | Can run shortcut actions |
-| `claude`      | Claude Code usage + "needs input" alerts |
+| `claude`      | Claude Code usage and what each session is doing. The board's own pop-up for a session that needs input comes from the `claude` message, not from the reserved `alert` message |
 | `transit`     | Metro line status and next departures |
 | `github`      | Contribution chart, open work, CI status |
 | `lights`      | Smart lights the board can switch |
@@ -363,7 +380,7 @@ leaves the board as it was (shortcuts say "Sent").
 | Field   | Type   | Notes |
 |---------|--------|-------|
 | `id`    | string | The `id` of the action, exactly as the board sent it. |
-| `kind`  | string | `shortcut`, `light` or `media` (no results for `alert`). |
+| `kind`  | string | `shortcut`, `light` or `media`. (`alert` is reserved and gets no result.) |
 | `ok`    | bool   | `shortcut`: the app, URL, key press or command was **started** (it did not fail to launch; nothing waits for it to finish, so the board says "Started", never "Done"). `media` / `light`: the player or light integration took the request. |
 | `error` | string | Only with `"ok": false`, optional. A short reason, at most 40 bytes of UTF-8. |
 
@@ -377,7 +394,13 @@ Sent once per action, normally within a second; the board ignores a result that 
 more than 5 s after the tap, and ids it didn't send. Unknown action kinds and malformed
 actions get no result.
 
-### `alert`
+### `alert` (reserved, not implemented)
+
+**Nothing implements this message.** No companion sends it, and the firmware
+ignores it like any other type it doesn't know: it shows nothing and never
+sends an `action` of kind `alert`. The shape below is only reserved for a
+possible later version; do not build on it. (What the board shows when a
+Claude Code session needs input comes from the `claude` message.)
 
 ```json
 {
@@ -387,7 +410,8 @@ actions get no result.
 }
 ```
 
-`level` is `info`, `warn` or `error`. If the user taps an action, the board sends it back as an `action`.
+As drafted: `level` is `info`, `warn` or `error`, and a tap on an action would
+come back as an `action` of kind `alert`.
 
 ### `config`
 
@@ -405,6 +429,10 @@ Board-side settings the companion pushes.
 id is longer (or isn't valid UTF-8) is not shown at all, and doesn't count
 towards the 6, for the reason given under `lights`. `label` is optional (the id
 is shown without one) and cut to 23 bytes.
+
+`icon` is accepted but **currently ignored** by the board: it draws an icon
+when the `id` contains a word it knows (`code`, `terminal`, `lock`, `mute`,
+`git`, `browser`, `music`, …) and the label's initial otherwise.
 
 ### `pair`
 
@@ -450,10 +478,18 @@ A binary WebSocket frame from the companion carries an image. It starts with an
 Width and height are at most the board's `art_max` from `welcome` (352 on current
 firmware: the Music page's artwork size, so a 352 x 352 cover is drawn 1:1; that frame is
 8 + 247,808 bytes). A board that sends no `art_max` takes at most 240, so companions send
-their default size (200) to it. A larger or malformed frame is dropped (the cover is
-removed). A frame with width and height 0 and no pixels means "no image": the board
-removes the cover. The board accepts binary frames
-only after a valid `hello`, and ignores kinds and formats it doesn't know.
+their default size (200) to it. A frame with width and height 0 and no pixels means
+"no image": the board removes the cover.
+
+What the board does with a frame that isn't a cover it can show:
+
+- Width or height 0 or above `art_max`, or a length that isn't 8 + width × height × 2:
+  the cover is removed (as for "no image").
+- A kind or pixel format it doesn't know, fewer than 8 bytes, or no `BA` at the start:
+  ignored; the cover stays as it was.
+- Longer than the largest album-art frame (8 + `art_max` × `art_max` × 2 bytes), or sent
+  before a valid `hello`: the frame is not read and the board closes the connection (see
+  "Frame limits").
 
 ## Board → companion
 
@@ -483,8 +519,12 @@ The answer to a right `pair` code:
 ### `error`
 
 ```json
-{ "v": 1, "type": "error", "data": { "code": "bad_token", "message": "…" } }
+{ "v": 1, "type": "error", "data": { "code": "bad_token" } }
 ```
+
+`code` is always present. `message` (optional, string) may carry a
+human-readable detail; the firmware sends only `code`, so a receiver must not
+count on `message`.
 
 After sending `error` the board closes the connection. Codes: `bad_token`,
 `bad_version`, `hello_required`, `replaced` (another companion signed in; sent to
@@ -503,7 +543,7 @@ is online), and for `pair`: `bad_code` (wrong code),
 |------------|---------------|---------|
 | `shortcut` | any shortcut id from `config` | Run that shortcut |
 | `media`    | `play_pause`, `next`, `prev`, `seek:73`, `volume:40` | Media control. `seek:<s>`: jump to that second of the track (only sent when `media` said `can_seek` and the duration is known); `volume:<n>`: set the output volume, 0–100 (only when `can_volume`). |
-| `alert`    | `<alert id>:<action id>` | User tapped an alert button |
+| `alert`    | `<alert id>:<action id>` | Reserved, never sent: see `alert` (not implemented) |
 | `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), run a scene |
 
 The board only ever *names* something: an `id` is looked up in the companion's
@@ -585,8 +625,10 @@ everything else here, it is not encrypted.
 
 A wrong token here is followed by a 1 s pause like the one under `hello`: any
 token sent to `/update` during it gets `401` too. For now all update requests
-share that one pause, whatever address they come from; it is separate from the
-pauses of WebSocket sign-ins, so neither can keep the other out.
+share that one pause, whatever address they come from. It counts as one of the
+8 paused addresses described under `hello` and is otherwise separate from
+WebSocket sign-ins: a wrong update token doesn't pause a `hello`, nor the
+other way round.
 
 Firmware built with the opt-in signed-update profile (`firmware/sdkconfig.signed`)
 also refuses, with `400`, any image not signed (RSA-3072, ESP-IDF Secure Boot V2

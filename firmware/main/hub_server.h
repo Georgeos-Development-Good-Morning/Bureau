@@ -26,7 +26,7 @@ bool hub_server_token_ok(const char *token);
 // True if the companion token is empty or still the default "change-me".
 bool hub_server_token_is_default(void);
 
-// Send an `action` to the companion (kind: "shortcut" | "media" | "light" | "alert"). Safe from any task.
+// Send an `action` to the companion (kind: "shortcut" | "media" | "light"). Safe from any task.
 void hub_server_send_action(const char *kind, const char *id);
 
 // ---- pure helpers -------------------------------------------------------------------
