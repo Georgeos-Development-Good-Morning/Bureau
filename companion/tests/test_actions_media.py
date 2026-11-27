@@ -20,8 +20,8 @@ from bureau.config import Config
 from bureau.protocol import Message
 from bureau.providers.base import ActionError, MediaProvider, NowPlaying, Shortcut, ShortcutRunner
 from bureau.providers.common import uptime as uptime_mod
-from bureau.providers.common.lights import LightConfig
-from bureau.tools.mock_board import (SAMPLE_DIAG, MockBoard, check_action_result, check_media,
+from bureau.providers.common.lights import SEARCH_S, LightConfig, Lights
+from bureau.tools.mock_board import (SAMPLE_DIAG, MockBoard, check_action_result, check_lights, check_media,
                                      check_uptime)
 
 
@@ -412,6 +412,25 @@ def test_mock_board_checks_uptime():
     assert check_uptime({"sites": [{"name": "a", "up": True, "state": "error"}]})
     assert check_uptime({"sites": [{"name": "a", "up": False, "state": "maybe"}]})
     assert check_uptime({"sites": [{"name": "a", "state": "up"}]})                     # `up` still required
+
+
+def test_mock_board_checks_lights():
+    lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5"),
+                     LightConfig("tv", "TV", "govee", device="AA:BB"),
+                     LightConfig("bed", "Bed", "apple", on="a", off="b"),
+                     LightConfig("m", "Movie", "apple", shortcut="m")], lambda _: None, control_port=9)
+    assert check_lights(lights.payload()) == []                                       # searching
+    lights._started -= SEARCH_S + 1
+    assert check_lights(lights.payload()) == []                                       # unreachable
+    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": True, "brightness": 50}]}) == []
+    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": None}]}) == []   # old companion
+    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": None, "link": "lost"}]})
+    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": True, "link": "unreachable"}]})
+    assert check_lights({"lights": [{"id": "m", "kind": "scene", "link": "searching"}]})
+    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": "yes"}]})
+    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": True, "brightness": 0}]})
+    assert check_lights({"lights": [{"id": str(i), "kind": "scene"} for i in range(7)]})
+    assert check_lights({"lights": None})
 
 
 # ---- OS providers (no macOS / Windows here: the scripts and calls are checked) ----------

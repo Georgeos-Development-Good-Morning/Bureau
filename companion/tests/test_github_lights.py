@@ -10,8 +10,8 @@ import tomllib
 from bureau import config
 from bureau.providers.common.github import Github, GithubConfig, parse_ci, parse_contributions
 from bureau.govee_setup import add_lights, make_id
-from bureau.providers.common.lights import (LightConfig, Lights, govee_message, govee_scan, parse_govee_scan,
-                                            parse_govee_status)
+from bureau.providers.common.lights import (SEARCH_S, STALE_S, LightConfig, Lights, govee_message, govee_scan,
+                                            parse_govee_scan, parse_govee_status)
 
 LEVELS = ["NONE", "FIRST_QUARTILE", "SECOND_QUARTILE", "THIRD_QUARTILE", "FOURTH_QUARTILE"]
 
@@ -135,7 +135,8 @@ def test_govee_light_end_to_end():
     lights = Lights([LightConfig("desk", "Desk lamp", "govee", ip="127.0.0.1")],
                     control_port=fake.port, listen_port=listen_port)
     assert lights.capabilities == {"lights"}
-    assert lights.payload() == {"lights": [{"id": "desk", "name": "Desk lamp", "kind": "light", "on": None}]}
+    assert lights.payload() == {"lights": [{"id": "desk", "name": "Desk lamp", "kind": "light", "on": None,
+                                            "link": "searching"}]}
     lights.start()
     try:
         # The light's own report arrives.
@@ -213,6 +214,30 @@ def test_govee_light_follows_a_new_address():
     # A light set up by address only never moves.
     lights._received(govee_message("scan", {"device": "CC:DD"}), "10.0.0.99")
     assert lights.ip("fixed") == "10.0.0.6"
+
+
+def test_govee_link_searching_then_unreachable():
+    lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5"),
+                     LightConfig("tv", "TV", "govee", device="AA:BB"),
+                     LightConfig("bed", "Bed", "apple", on="a", off="b")], lambda _: None, control_port=9)
+    def links():
+        return [x.get("link") for x in lights.payload()["lights"]]
+    assert links() == ["searching", "searching", None]       # just started; Apple lights never have one
+    lights._started -= SEARCH_S + 1
+    assert links() == ["unreachable", "unreachable", None]
+    # It answers: back to normal, with its state.
+    lights._received(govee_message("devStatus", {"onOff": 1, "brightness": 60}), "10.0.0.5")
+    item = lights.payload()["lights"][0]
+    assert "link" not in item and item["on"] is True and item["brightness"] == 60
+    # It goes quiet: unreachable, and a tap doesn't make it look reachable again.
+    with lights._lock:
+        lights._state["desk"]["at"] -= STALE_S + 1
+    assert links()[0] == "unreachable"
+    assert lights.handle("desk:toggle") is True              # still sent, in case it hears it
+    assert links()[0] == "unreachable" and lights.payload()["lights"][0]["on"] is None
+    # A light that has only just gone quiet is never "searching" again.
+    lights._started = time.monotonic()
+    assert links()[0] == "unreachable"
 
 
 def test_govee_scans_often_only_while_a_light_is_missing():

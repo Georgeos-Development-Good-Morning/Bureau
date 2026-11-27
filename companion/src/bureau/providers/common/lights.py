@@ -41,6 +41,7 @@ POLL_S = 5.0             # how often lights are asked for their state
 STALE_S = 20.0           # no answer for this long: state unknown
 SCAN_S = 300.0           # how often to look for lights' addresses when all are answering
 LOST_SCAN_S = 15.0       # ...and while one is missing or silent
+SEARCH_S = 10.0          # after starting, a light that hasn't answered yet is "searching", then "unreachable"
 
 
 @dataclass
@@ -158,6 +159,7 @@ class Lights:
         # given, and follows whatever address its scan answers come from.
         self._ip: dict[str, str] = {c.id: c.ip for c in self.lights if c.kind == "govee" and c.ip}
         self._last_scan = float("-inf")
+        self._started = time.monotonic()
         self._lock = threading.Lock()
         self._sock: socket.socket | None = None
         self._stop = threading.Event()
@@ -171,6 +173,7 @@ class Lights:
         """Open the socket and start listening for, and asking for, light status."""
         if self._sock or not any(c.kind == "govee" for c in self.lights):
             return
+        self._started = time.monotonic()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
@@ -286,6 +289,10 @@ class Lights:
                     item["on"] = st["on"]
                     if c.kind == "govee":
                         item["brightness"] = st["brightness"]
+                elif c.kind == "govee":
+                    # Not "unverifiable" like an Apple light: this one would answer if it could.
+                    searching = st is None and now - self._started < SEARCH_S
+                    item["link"] = "searching" if searching else "unreachable"
                 out.append(item)
         return {"lights": out}
 
@@ -332,8 +339,15 @@ class Lights:
             log.warning("light %r can't do %r", light.id, rest)
             return False
         # Show the new state at once; the light's own report confirms it within seconds.
+        # A Govee light keeps the time of its last report, so tapping a light that has
+        # stopped answering doesn't make it look reachable (or switched).
+        now = time.monotonic()
         with self._lock:
-            self._state[light.id] = {**st, "at": time.monotonic()}
+            prev = self._state.get(light.id)
+            if light.kind == "apple":
+                self._state[light.id] = {**st, "at": now}
+            elif prev and now - prev["at"] < STALE_S:
+                self._state[light.id] = {**st, "at": prev["at"]}
         return True
 
     def _apple(self, shortcut: str) -> None:

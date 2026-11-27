@@ -26,6 +26,8 @@
 // BUREAU_ART=0 shows no album cover. BUREAU_WAIT=400 lets 400 more seconds pass before the image.
 // BUREAU_UPDATE=42 shows the firmware update screen at 42 %.
 // BUREAU_SHOP=0 starts with an empty shopping list.
+// BUREAU_LIGHTS=link: two lights whose state is unknown because the companion is still looking for
+// one and can't reach the other (`link` in PROTOCOL.md).
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
 // BUREAU_CLAUDE=none|working|permission|question|input|mixed|nousage|stale|four announces the `claude`
@@ -179,8 +181,13 @@ int main(int argc,char**argv){
   static ui_github_t gh={.user="octocat",.total=1284,.streak=12,.n_weeks=20,.prs=3,.reviews=1,.issues=5,
     .n_ci=3,.ci={{"bureau",UI_CI_SUCCESS},{"website",UI_CI_RUNNING},{"dotfiles",UI_CI_FAILURE}}};
   for(int w=0;w<20;w++){ gh.days[w]=w==19?2:7; for(int d=0;d<7;d++){ int v=(w*7+d)*2654435761u>>28; gh.level[w][d]=(d==0||d==6)?(v>12):(v<3?0:v<7?1:v<10?2:v<13?3:4); } }
-  static const ui_light_t li[]={{"desk","Desk lamp",false,1,80},{"strip","TV strip",false,0,45},{"bed","Bedroom",false,1,-1},
+  static ui_light_t li[]={{"desk","Desk lamp",false,1,80},{"strip","TV strip",false,0,45},{"bed","Bedroom",false,1,-1},
     {"hall","Hallway",false,-1,-1},{"movie","Movie time",true,-1,-1}};
+  // BUREAU_LIGHTS=link: the TV strip isn't responding, the bedroom light is being looked for; the
+  // hallway stays an Apple light ("Unverifiable").
+  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"link")){
+    li[1]=(ui_light_t){"strip","TV strip",false,-1,-1,UI_LINK_UNREACHABLE};
+    li[2]=(ui_light_t){"bed","Bedroom",false,-1,-1,UI_LINK_SEARCHING}; }
   if(online){ ui_set_github(&gh); ui_set_lights(li,5); }
   // Dates line up with the days left, counted from today.
   static ui_countdown_t cd[]={{"Invoice due",0},{"Dentist",1},{"Client launch, phase 2",3},

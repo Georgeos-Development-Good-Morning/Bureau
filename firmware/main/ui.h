@@ -103,12 +103,16 @@ typedef struct {
 // Lights. See `lights` in PROTOCOL.md.
 #define UI_MAX_LIGHTS 6
 
+// Why a light's state is unknown (on == -1), when the companion says.
+enum { UI_LINK_OK, UI_LINK_SEARCHING, UI_LINK_UNREACHABLE };
+
 typedef struct {
     char id[24];
     char name[32];
     bool scene;      // a button that runs something; no on/off state
     int on;          // 1, 0, or -1 when unknown
     int brightness;  // 1-100, or -1 when the light can't be dimmed from here
+    int link;        // UI_LINK_*: OK unless the companion is looking for the light or can't reach it
 } ui_light_t;
 
 // Agenda: days until events, and whether websites are up.

@@ -122,7 +122,8 @@ answer from the companion), or **Failed** with a reason.
 
 Tap to switch, drag to dim, up to six lights plus scene buttons. A request
 looks pending ("Turning off…") until the light confirms it, and says **No
-response** after 5 seconds. Govee lights report their state over the LAN.
+response** after 5 seconds. Govee lights report their state over the LAN; one the
+companion can't find or that stops answering says **Not responding**.
 Apple Home lights go through the Shortcuts app on a Mac, so Bureau can't read
 them back and marks them **Unverifiable**.
 

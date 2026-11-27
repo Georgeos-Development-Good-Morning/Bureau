@@ -53,6 +53,14 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   address inside the answer is ignored). `ip = "..."` entries work as before. The
   one-off scan still binds UDP 4002, which the running companion also holds, so it
   says to stop the companion if nothing answers.
+- Lights `link` (optional, protocol-compatible): a Govee light with no fresh report is
+  sent as `"link": "searching"` (first 10 s after start) or `"unreachable"`, instead of
+  looking like an Apple light ("Unverifiable"). The board shows "Searching…" /
+  "Not responding" (FR "Recherche…" / "Ne répond pas") in the stale colour, and a request
+  to such a light ends as "No response", never "Sent". A tap no longer gives a silent
+  Govee light a fresh made-up state. Simulator: `BUREAU_LIGHTS=link`. Host tests, mock
+  board check (`check_lights`), simulator renders (EN/FR, three themes, tap, re-send) and
+  an ASan sweep with it on (208 renders) pass; no `idf.py build` in this container.
 
 **Claude Code integration**
 - Hooks + status line → `bureau claude-hook` / `claude-statusline` → private spool folder

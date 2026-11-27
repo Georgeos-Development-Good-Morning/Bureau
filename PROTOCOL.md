@@ -256,6 +256,7 @@ Sent about every five minutes. Every field is optional.
   "data": { "lights": [
     { "id": "desk", "name": "Desk lamp", "kind": "light", "on": true, "brightness": 80 },
     { "id": "bedroom", "name": "Bedroom", "kind": "light", "on": null },
+    { "id": "tv", "name": "TV strip", "kind": "light", "on": null, "link": "unreachable" },
     { "id": "movie", "name": "Movie time", "kind": "scene" }
   ] }
 }
@@ -264,6 +265,17 @@ Sent about every five minutes. Every field is optional.
 Sent when anything changes. Up to 6. `on` is `null` when the state isn't known.
 `brightness` (1–100) is present only for lights that can be dimmed. A `scene`
 is a button with no state.
+
+`link` (optional, only with `"on": null`) says why the state isn't known, for a
+light that does report its state (Govee):
+
+- `"searching"`: the companion has just started and hasn't heard from the light yet.
+- `"unreachable"`: the light hasn't been found on the network, or has stopped answering.
+
+Without `link`, a `null` state means the light can't report one (Apple Home through
+Shortcuts). The board ignores `link` on a light with a known state and ignores
+values it doesn't know. A request to a light with a `link` is only settled by the
+light reporting the asked state; otherwise it times out as "No response".
 
 ### `countdowns`
 

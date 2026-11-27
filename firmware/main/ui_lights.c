@@ -7,7 +7,10 @@
 // state. No confirmation within 5 s: the card says "No response" and keeps
 // showing what the companion last said. A light that can't report its state
 // (on == -1, e.g. Apple Home through Shortcuts) is labelled "Unverifiable" and a
-// request to it only ever reads "Sent", never "On".
+// request to it only ever reads "Sent", never "On". A light that could report but
+// hasn't (`link` in PROTOCOL.md: a Govee light the companion is still looking for,
+// or one that stopped answering) reads "Searching…" or "Not responding" instead,
+// in the stale colour, with the same outline bulb.
 //
 // Layout: 1-3 lights in one row of tall cards, 4-6 in two rows (3 + 2 for five,
 // the second row's cards wider, so there is never a hole). Scenes sit in their own
@@ -143,6 +146,9 @@ static void request(int i, int verb, int on, int bri)
 // Does the light now look the way the request asked?
 static bool satisfied(const req_t *r, const ui_light_t *l)
 {
+    // Searching for it / not responding: only the light's own report can settle this,
+    // so a request to it ends as "No response", never "Sent".
+    if (l->link != UI_LINK_OK) return false;
     if (r->verb == V_TOGGLE) return r->on < 0 || l->on == r->on;
     if (r->verb == V_BRI) return l->on != 0 && (l->brightness < 0 || abs(l->brightness - r->bri) <= 2);
     return true;
@@ -478,6 +484,12 @@ static void card_show(card_t *c)
         sub_c = lit && TK.fill_tiles ? p.text : TK.hot;
     } else if (r->rq.state == UI_REQ_SENT) {
         snprintf(sub, sizeof(sub), "%s", TR("Sent", "Envoyé"));
+    } else if (unknown && l->link == UI_LINK_SEARCHING) {
+        snprintf(sub, sizeof(sub), "%s", TR("Searching…", "Recherche…"));
+        sub_c = TK.stale;
+    } else if (unknown && l->link == UI_LINK_UNREACHABLE) {
+        snprintf(sub, sizeof(sub), "%s", TR("Not responding", "Ne répond pas"));
+        sub_c = TK.stale;
     } else if (unknown) {
         snprintf(sub, sizeof(sub), "%s", TR("Unverifiable", "Non vérifiable"));
         sub_c = TK.text3;
