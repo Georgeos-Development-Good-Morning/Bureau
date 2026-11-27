@@ -80,6 +80,27 @@ bool ui_clock_text(char *buf, int n, int *hour24)
     return true;
 }
 
+void ui_decimal(char *num)
+{
+    if (!g_ui.fr) return;
+    for (char *p = num; *p; p++) {
+        if (*p == '.') *p = ',';
+    }
+}
+
+void ui_thousands(int v, char *buf, int n)
+{
+    char digits[16];
+    snprintf(digits, sizeof(digits), "%d", v < 0 ? -v : v);
+    int len = (int)strlen(digits), o = 0;
+    if (v < 0 && o < n - 1) buf[o++] = '-';
+    for (int i = 0; i < len && o < n - 1; i++) {
+        if (i > 0 && (len - i) % 3 == 0 && o < n - 1) buf[o++] = g_ui.fr ? ' ' : ',';
+        if (o < n - 1) buf[o++] = digits[i];
+    }
+    if (n > 0) buf[o] = '\0';
+}
+
 void ui_rate_text(float kbps, char *num, int n, const char **unit)
 {
     if (!(kbps > 0)) kbps = 0;  // also NaN
@@ -96,6 +117,7 @@ void ui_rate_text(float kbps, char *num, int n, const char **unit)
         snprintf(num, n, "%.1f", kbps / 1e6f > 999 ? 999.0f : kbps / 1e6f);
         *unit = "Gb/s";
     }
+    ui_decimal(num);
 }
 
 // A site that answered badly. A failed check (UI_SITE_ERROR) is not news worth a dot.
@@ -287,6 +309,7 @@ int ui_dnd_mode(void)
 
 static bool dnd_compute(void)
 {
+    if (g_ui.focus_on) return true;  // a focus session is quiet whatever the setting
     switch (ui_dnd_mode()) {
     case UI_DND_ON: return true;
     case UI_DND_NIGHT: return g_ui.dnd_override >= 0 ? g_ui.dnd_override : ui_night_now();
@@ -327,6 +350,54 @@ void ui_dnd_toggle(void)
         return;
     }
     ui_dnd_set_mode(g_ui.dnd ? UI_DND_OFF : UI_DND_ON);
+}
+
+// ---- focus sessions ------------------------------------------------------------------------
+static void focus_finish(bool done)
+{
+    g_ui.focus_on = false;
+    dnd_check();
+    ui_nav_broadcast(UI_EV_FOCUS);
+    if (!done) return;
+    // Do not disturb just ended (unless it is on anyway): a little celebration.
+    ui_toast(TR("Focus done. Nice work!", "Session terminée. Bravo !"), TK.ok);
+    ui_confetti(0, 0, UI_SCREEN_W, UI_SCREEN_H);
+    ui_sound_event(UI_SOUND_DONE);
+}
+
+void ui_focus_start(int minutes)
+{
+    if (minutes < 1) minutes = 1;
+    if (minutes > 180) minutes = 180;
+    g_ui.focus_on = true;
+    g_ui.focus_end = lv_tick_get() + (uint32_t)minutes * 60000u;
+    dnd_check();
+    ui_nav_broadcast(UI_EV_FOCUS);
+}
+
+void ui_focus_stop(void)
+{
+    if (g_ui.focus_on) focus_finish(false);
+}
+
+int ui_focus_left_s(void)
+{
+    if (!g_ui.focus_on) return -1;
+    int32_t left = (int32_t)(g_ui.focus_end - lv_tick_get());  // wraps safely
+    return left > 0 ? (int)((left + 999) / 1000) : 0;
+}
+
+void ui_focus_text(char *buf, int n, bool short_form)
+{
+    int s = ui_focus_left_s();
+    if (s < 0) {
+        buf[0] = '\0';
+        return;
+    }
+    int m = (s + 59) / 60;
+    if (s < 60) snprintf(buf, n, "%s", short_form ? "Focus · <1 min" : TR("Focus · under a minute", "Focus · moins d'une min"));
+    else if (short_form) snprintf(buf, n, "Focus · %d min", m);
+    else snprintf(buf, n, TR("Focus · %d min left", "Focus · encore %d min"), m);
 }
 
 // ---- music accent ---------------------------------------------------------------------------
@@ -581,6 +652,7 @@ static void tick_cb(lv_timer_t *t)
     }
     if (reverted) ui_nav_broadcast(UI_EV_MEDIA);
     power_poll();
+    if (g_ui.focus_on && ui_focus_left_s() == 0) focus_finish(true);
     dnd_check();
     ui_nav_broadcast(UI_EV_TICK);
 }

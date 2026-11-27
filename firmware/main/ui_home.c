@@ -72,6 +72,7 @@ static ui_metric_t s_tr_min;
 // lights
 #define HOME_LIGHTS 4
 static lv_obj_t *s_li_caption, *s_li_chip[HOME_LIGHTS], *s_li_name[HOME_LIGHTS];
+static lv_obj_t *s_li_mark[HOME_LIGHTS];  // a light that isn't responding: a warning dot in the corner
 // shopping
 #define HOME_SHOP 6
 static lv_obj_t *s_sh_caption, *s_sh_row[HOME_SHOP], *s_sh_more, *s_sh_empty;
@@ -102,7 +103,38 @@ static int content_w(int t) { return s_tile[t].w - 2 * tile_pad(t); }
 static int content_h(int t) { return s_tile[t].h - 2 * tile_pad(t); }
 
 // ---- clock ----------------------------------------------------------------------------------
-// Holding the clock opens Standby; a plain tap says so.
+// Holding the clock opens Standby; a tap starts a focus session (or offers to stop one).
+static const int FOCUS_MIN[] = {15, 25, 50};
+
+static void focus_pick_cb(int index)
+{
+    if (index >= 0 && index < 3) ui_focus_start(FOCUS_MIN[index]);
+}
+
+static void focus_stop_ok(void *user)
+{
+    (void)user;
+    ui_focus_stop();
+}
+
+// Also from the moon button: during a session, do not disturb is the session's.
+static void focus_open(void)
+{
+    if (g_ui.focus_on) {
+        char left[40];
+        ui_focus_text(left, sizeof(left), false);
+        ui_dialog(TR("Stop focusing?", "Arrêter la session ?"), left, TR("Stop", "Arrêter"),
+                  TR("Keep going", "Continuer"), focus_stop_ok, NULL);
+        return;
+    }
+    static const char *const labels[] = {"15 min", "25 min", "50 min"};
+    ui_choice(TR("Focus", "Concentration"),
+              TR("Do not disturb until the timer ends. A little celebration when it does.",
+                 "Ne pas déranger jusqu'à la fin du minuteur, puis une petite fête."),
+              labels, 3, 1, TR("Touch and hold the clock for Standby.", "Maintenez l'horloge pour la veille."),
+              focus_pick_cb);
+}
+
 static void clock_hold_cb(lv_event_t *e)
 {
     lv_indev_t *in = lv_indev_active();
@@ -111,7 +143,7 @@ static void clock_hold_cb(lv_event_t *e)
         if (in) lv_indev_wait_release(in);
         ui_ambient_show(true);
     } else {
-        ui_toast(TR("Touch and hold the clock for Standby", "Maintenez l'horloge pour la veille"), TK.id[UI_ID_CLOCK]);
+        focus_open();
     }
 }
 
@@ -172,12 +204,27 @@ static void clock_refresh(void)
     else snprintf(buf, sizeof(buf), "%s, %s %d", ui_weekday(tm.tm_wday), ui_month(tm.tm_mon), tm.tm_mday);
     if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';  // "Mercredi 25 novembre"
     set_text(s_date, buf);
-    int part = tm.tm_hour < 5 ? 3 : tm.tm_hour < 12 ? 0 : tm.tm_hour < 18 ? 1 : tm.tm_hour < 22 ? 2 : 3;
+    bool day = tm.tm_hour >= 6 && tm.tm_hour < 19;
+    char focus[40];
+    ui_focus_text(focus, sizeof(focus), false);
+    // Focusing: the greeting line counts down instead, in the accent colour.
+    set_text(s_greet, focus[0] ? focus : ui_greeting(&tm));
+    ui_bg(s_greet_dot, focus[0] ? TK.accent : day ? TK.sun : (TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.moon));
+}
+
+// The clock's greeting: the time of day, with a little personality at a few moments of the
+// week. Short enough for the clock tile in both languages.
+const char *ui_greeting(const struct tm *tm)
+{
+    int h = tm->tm_hour, wd = tm->tm_wday;  // 0 = Sunday
+    if (h < 5) return TR("Still up?", "Encore debout ?");
+    if (wd == 1 && h < 12) return TR("New week, let's go", "Bonne semaine !");
+    if (wd == 5 && h >= 12 && h < 18) return TR("Happy Friday", "Bon vendredi");
+    if ((wd == 6 || wd == 0) && h >= 8 && h < 18) return TR("Happy weekend", "Bon week-end");
+    int part = h < 12 ? 0 : h < 18 ? 1 : h < 22 ? 2 : 3;
     static const char *const en[4] = {"Good morning", "Good afternoon", "Good evening", "Good night"};
     static const char *const fr[4] = {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"};
-    set_text(s_greet, g_ui.fr ? fr[part] : en[part]);
-    bool day = tm.tm_hour >= 6 && tm.tm_hour < 19;
-    ui_bg(s_greet_dot, day ? TK.sun : (TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.moon));
+    return g_ui.fr ? fr[part] : en[part];
 }
 
 // ---- weather --------------------------------------------------------------------------------
@@ -356,7 +403,10 @@ static void connect_build(lv_obj_t *t, ui_pal_t p)
     lv_obj_center(ui_label(s_cn_icon, FT.icon, warn, LV_SYMBOL_WIFI));
     s_cn_title = text(t, FT.heading, p.fg, "", 68, 2);
     s_cn_hint = text(t, FT.label, p.fg2, "", 68, 32);
-    s_cn_host = ui_label(t, FT.caption, p.fg2, "http://" CONFIG_BUREAU_HOSTNAME ".local");
+    // Works without the computer: say what the address is for.
+    s_cn_host = ui_label(t, FT.caption, p.fg2,
+                         TR("Shopping list from your phone: http://" CONFIG_BUREAU_HOSTNAME ".local",
+                            "Courses depuis un téléphone : http://" CONFIG_BUREAU_HOSTNAME ".local"));
     lv_obj_align(s_cn_host, LV_ALIGN_BOTTOM_LEFT, 68, 2);
 }
 
@@ -693,7 +743,7 @@ static void transit_refresh(void)
     lv_obj_set_style_text_font(s_tr_min.value, d->minutes[0] < 1 ? FT.metric : FT.hero, 0);
     if (d->minutes[0] < 1) {
         // Arriving: a word, not "<1".
-        ui_metric_set(&s_tr_min, TR("Now", "Maint."), NULL);
+        ui_metric_set(&s_tr_min, TR("Now", "Arrive"), NULL);
         ui_metric_pos(&s_tr_min, 0, 28);
     } else {
         ui_metric_pos(&s_tr_min, -2, 16);
@@ -738,6 +788,13 @@ static void chip_cb(lv_event_t *e)
         ui_toast(l->name, TK.id[UI_ID_LIGHTS]);
         return;
     }
+    if (ui_lights_explain(l)) return;  // being looked for / not responding: say so, send nothing
+    // State unknown with On / Off on the Lights page (an Apple switch): a toggle here would be a
+    // guess, so open the page where the choice is explicit.
+    if (l->on < 0 && l->can_on_off) {
+        ui_nav_show(UI_TAB_LIGHTS, true);
+        return;
+    }
     // The chip keeps showing the reported state and pulses until the companion confirms the
     // change (the Lights page times the request out); it never claims the light switched.
     if (l->on == 1) g_ui.lights_want &= (uint8_t)~(1u << i);
@@ -758,6 +815,8 @@ static void lights_build(lv_obj_t *t, ui_pal_t p)
         s_li_chip[i] = c;
         s_li_name[i] = ui_label(c, FT.label, p.fg, "");
         lv_obj_set_style_text_align(s_li_name[i], LV_TEXT_ALIGN_CENTER, 0);
+        s_li_mark[i] = ui_dot(c, 8, TK.warn);
+        ui_show(s_li_mark[i], false);
     }
 }
 
@@ -770,6 +829,7 @@ static void lights_place(void)
         lv_obj_set_pos(s_li_chip[i], (i % 2) * (cw + g), top + (i / 2) * (ch + g));
         ui_one_line(s_li_name[i], cw - 8);
         lv_obj_center(s_li_name[i]);
+        lv_obj_align(s_li_mark[i], LV_ALIGN_TOP_RIGHT, -6, 6);
     }
 }
 
@@ -802,6 +862,7 @@ static void lights_refresh(void)
         ui_press_style(s_li_chip[i], bg, TK.fill_tiles ? ui_mix(0x000000, bg, 12) : TK.press);
         ui_text_color(s_li_name[i], fg);
         set_text(s_li_name[i], l->name);
+        ui_show(s_li_mark[i], !l->scene && l->on < 0 && l->link == UI_LINK_UNREACHABLE);
         // Tapped but not confirmed yet: the chip breathes.
         ui_pulse(s_li_chip[i], (g_ui.lights_pending >> i) & 1, 500);
     }
@@ -918,7 +979,9 @@ static void status_refresh(void)
     ui_show(s_status_dot, !dnd);
     if (dnd) {
         s_status_tab = -1;
-        set_text(s_status_text, TR("Do not disturb", "Ne pas déranger"));
+        char focus[40];
+        ui_focus_text(focus, sizeof(focus), true);
+        set_text(s_status_text, focus[0] ? focus : TR("Do not disturb", "Ne pas déranger"));
         ui_text_color(s_status_text, TK.text2);
         lv_obj_set_height(s_status_text, lv_font_get_line_height(FT.label));
         lv_obj_align(s_status_text, LV_ALIGN_LEFT_MID, 30, 0);
@@ -930,7 +993,12 @@ static void status_refresh(void)
     // Claude waiting on you is amber (nothing is broken); failures are red.
     uint32_t ac = s_status_tab == UI_TAB_CLAUDE ? (ui_claude_waiting(false) >= 0 ? TK.warn : TK.id[UI_ID_CLAUDE]) : TK.hot;
     ui_bg(s_status_dot, alert ? ac : on ? TK.ok : TK.warn);
-    const char *line = alert ? msg : on ? TR("Connected", "Connecté") : TR("Waiting for PC", "En attente du PC");
+    // Short (one line beside the dock); the Home card says the rest. Like that card, "offline"
+    // only once a computer has been here since boot.
+    const char *line = alert ? msg
+                       : on  ? TR("Connected", "Connecté")
+                       : g_ui.ever_online ? TR("Offline", "Hors ligne")
+                                          : TR("Not connected", "Non connecté");
     set_text(s_status_text, line);
     ui_text_color(s_status_text, alert ? ac : TK.text2);
     // A long alert ("bureau attend votre accord") takes two lines rather than losing its end.
@@ -953,7 +1021,8 @@ static void status_refresh(void)
 static void dnd_cb(lv_event_t *e)
 {
     (void)e;
-    ui_dnd_toggle();
+    if (g_ui.focus_on) focus_open();  // the session holds do not disturb: offer to end it
+    else ui_dnd_toggle();
 }
 
 static void dnd_build(lv_obj_t *page)
@@ -1117,6 +1186,7 @@ static void home_event(int ev)
     case UI_EV_ACCENT: music_paint(); break;
     case UI_EV_TICK:
         clock_refresh();
+        if (g_ui.focus_on) status_refresh();  // its minutes count down (the text only changes once a minute)
         if (g_ui.media.playing) music_refresh();
         if (s_tile[T_CLAUDE].on) claude_refresh();
         break;
@@ -1146,6 +1216,10 @@ static void home_event(int ev)
         status_refresh();
         dnd_refresh();
         claude_refresh();
+        break;
+    case UI_EV_FOCUS:
+        clock_refresh();
+        status_refresh();
         break;
     case UI_EV_POWER: battery_refresh(); break;
     case UI_EV_DESTROY:

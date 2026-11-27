@@ -254,8 +254,9 @@ Sent about every five minutes. Every field is optional.
 {
   "v": 1, "type": "lights",
   "data": { "lights": [
-    { "id": "desk", "name": "Desk lamp", "kind": "light", "on": true, "brightness": 80 },
-    { "id": "bedroom", "name": "Bedroom", "kind": "light", "on": null },
+    { "id": "desk", "name": "Desk lamp", "kind": "light", "on": true, "brightness": 80, "can_on_off": true },
+    { "id": "bedroom", "name": "Bedroom", "kind": "light", "on": null, "can_on_off": true },
+    { "id": "tv", "name": "TV strip", "kind": "light", "on": null, "link": "unreachable" },
     { "id": "movie", "name": "Movie time", "kind": "scene" }
   ] }
 }
@@ -264,6 +265,25 @@ Sent about every five minutes. Every field is optional.
 Sent when anything changes. Up to 6. `on` is `null` when the state isn't known.
 `brightness` (1–100) is present only for lights that can be dimmed. A `scene`
 is a button with no state.
+
+`can_on_off` (optional, lights only): the companion takes `<id>:on` and `<id>:off`
+actions as well as `<id>:toggle`. The board then shows a light whose state isn't
+known as two buttons, On and Off, instead of a toggle that would be a guess. Older
+companions leave it out and only ever get `toggle`. A light that can't report its
+state (Apple Home) is always sent with `"on": null`: what was last sent is not its
+state.
+
+`link` (optional, only with `"on": null`) says why the state isn't known, for a
+light that does report its state (Govee):
+
+- `"searching"`: the companion has just started and hasn't heard from the light yet.
+- `"unreachable"`: the light hasn't been found on the network, or has stopped answering.
+
+Without `link`, a `null` state means the light can't report one (Apple Home through
+Shortcuts). The board ignores `link` on a light with a known state and ignores
+values it doesn't know. The board sends no actions for a light with a `link` (it
+shows what to check instead); if one arrives anyway, it is only settled by the
+light reporting the asked state, otherwise it times out as "No response".
 
 ### `countdowns`
 
@@ -446,7 +466,7 @@ After sending `error` the board closes the connection. Codes: `bad_token`,
 | `shortcut` | any shortcut id from `config` | Run that shortcut |
 | `media`    | `play_pause`, `next`, `prev`, `seek:73`, `volume:40` | Media control. `seek:<s>`: jump to that second of the track (only sent when `media` said `can_seek` and the duration is known); `volume:<n>`: set the output volume, 0–100 (only when `can_volume`). |
 | `alert`    | `<alert id>:<action id>` | User tapped an alert button |
-| `light`    | `desk:toggle`, `desk:bri:60`, `movie:run` | Switch a light, set its brightness (1–100), run a scene |
+| `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), run a scene |
 
 The board only ever *names* something: an `id` is looked up in the companion's
 own config (or, for `media`, must be one of the three commands, or `seek:` / `volume:`

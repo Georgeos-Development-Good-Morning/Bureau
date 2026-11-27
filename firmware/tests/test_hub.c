@@ -262,6 +262,22 @@ static void test_lists(void)
     int n = hub_parse_lights(j, l);
     CHECK(n == UI_MAX_LIGHTS && l[0].on == 1 && l[0].brightness == 100 && !l[0].scene);
     CHECK(l[1].on == -1 && !strcmp(l[1].name, "b") && l[1].brightness == -1 && l[2].scene && !strcmp(l[5].id, "6"));
+    CHECK(l[0].link == UI_LINK_OK && l[1].link == UI_LINK_OK);
+    cJSON_Delete(j);
+    // `link` says why a state is unknown: only read with "on": null, and not for scenes.
+    j = parse("{\"lights\":[{\"id\":\"a\",\"on\":null,\"link\":\"searching\"},{\"id\":\"b\",\"link\":\"unreachable\"},"
+              "{\"id\":\"c\",\"on\":true,\"link\":\"unreachable\"},{\"id\":\"d\",\"on\":null,\"link\":\"later\"},"
+              "{\"id\":\"e\",\"on\":null,\"link\":7},{\"id\":\"f\",\"kind\":\"scene\",\"link\":\"unreachable\"}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 6 && l[0].link == UI_LINK_SEARCHING && l[1].link == UI_LINK_UNREACHABLE && l[2].link == UI_LINK_OK);
+    CHECK(l[2].on == 1 && l[3].link == UI_LINK_OK && l[4].link == UI_LINK_OK && l[5].link == UI_LINK_OK);
+    CHECK(!l[0].can_on_off);  // older companions: toggle only
+    cJSON_Delete(j);
+    // `can_on_off`: only `true` counts, and never on a scene.
+    j = parse("{\"lights\":[{\"id\":\"a\",\"on\":null,\"can_on_off\":true},{\"id\":\"b\",\"can_on_off\":1},"
+              "{\"id\":\"c\",\"can_on_off\":\"true\"},{\"id\":\"d\",\"kind\":\"scene\",\"can_on_off\":true}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 4 && l[0].can_on_off && !l[1].can_on_off && !l[2].can_on_off && !l[3].can_on_off);
     cJSON_Delete(j);
 
     ui_countdown_t e[UI_MAX_COUNTDOWNS];

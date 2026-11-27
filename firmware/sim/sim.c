@@ -18,6 +18,7 @@
 // BUREAU_PRESS="x,y" holds a finger there while the image is written (press feedback).
 // BUREAU_THEME=midnight|aurora|frost picks the theme (as if chosen in Settings).
 // BUREAU_CLOCK="9:41" freezes the clock at that time (today's date), for repeatable screenshots.
+// BUREAU_DAYS=3 moves the date 3 days on (e.g. to see Monday's greeting).
 // Standby shows its morning summary from 6:00 to 10:00 (e.g. BUREAU_CLOCK=7:30); BUREAU_OFF=25 turns it off.
 // BUREAU_AGE=200: 200 s pass with no message before the image (before Standby opens with "ambient":
 // its morning bus card then shows stale data).
@@ -26,6 +27,10 @@
 // BUREAU_ART=0 shows no album cover. BUREAU_WAIT=400 lets 400 more seconds pass before the image.
 // BUREAU_UPDATE=42 shows the firmware update screen at 42 %.
 // BUREAU_SHOP=0 starts with an empty shopping list.
+// BUREAU_LIGHTS=link: two lights whose state is unknown because the companion is still looking for
+// one and can't reach the other (`link` in PROTOCOL.md). "link3": only the first three lights (tall
+// cards); "none": no lights at all (the empty page); "onoff3": three tall cards, the third an
+// Apple switch with On / Off buttons.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
 // BUREAU_CLAUDE=none|working|permission|question|input|mixed|nousage|stale|four announces the `claude`
@@ -97,6 +102,7 @@ extern int sim_backlight_pct(void);
 time_t time(time_t*t){
   struct timespec ts; clock_gettime(CLOCK_REALTIME,&ts); time_t now=ts.tv_sec;
   const char*c=getenv("BUREAU_CLOCK"); int h,m;
+  if(getenv("BUREAU_DAYS")) now+=(time_t)atoi(getenv("BUREAU_DAYS"))*86400;  // another day (Home's greetings)
   if(c && sscanf(c,"%d:%d",&h,&m)==2){ struct tm tm; localtime_r(&now,&tm); tm.tm_hour=h; tm.tm_min=m; tm.tm_sec=0; now=mktime(&tm); }
   if(t) *t=now;
   return now; }
@@ -180,9 +186,18 @@ int main(int argc,char**argv){
   static ui_github_t gh={.user="octocat",.total=1284,.streak=12,.n_weeks=20,.prs=3,.reviews=1,.issues=5,
     .n_ci=3,.ci={{"bureau",UI_CI_SUCCESS},{"website",UI_CI_RUNNING},{"dotfiles",UI_CI_FAILURE}}};
   for(int w=0;w<20;w++){ gh.days[w]=w==19?2:7; for(int d=0;d<7;d++){ int v=(w*7+d)*2654435761u>>28; gh.level[w][d]=(d==0||d==6)?(v>12):(v<3?0:v<7?1:v<10?2:v<13?3:4); } }
-  static const ui_light_t li[]={{"desk","Desk lamp",false,1,80},{"strip","TV strip",false,0,45},{"bed","Bedroom",false,1,-1},
-    {"hall","Hallway",false,-1,-1},{"movie","Movie time",true,-1,-1}};
-  if(online){ ui_set_github(&gh); ui_set_lights(li,5); }
+  static ui_light_t li[]={{"desk","Desk lamp",false,1,80},{"strip","TV strip",false,0,45},{"bed","Bedroom",false,1,-1},
+    {"hall","Hallway",false,-1,-1,UI_LINK_OK,true},{"movie","Movie time",true,-1,-1}};
+  // BUREAU_LIGHTS=link: the TV strip isn't responding, the bedroom light is being looked for; the
+  // hallway stays an Apple light ("Unverifiable").
+  int n_li=5;
+  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"none")) n_li=0;
+  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"link3")) n_li=3;
+  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"onoff3")){ n_li=3; li[2]=li[3]; }
+  if(getenv("BUREAU_LIGHTS") && !strncmp(getenv("BUREAU_LIGHTS"),"link",4)){
+    li[1]=(ui_light_t){"strip","TV strip",false,-1,-1,UI_LINK_UNREACHABLE};
+    li[2]=(ui_light_t){"bed","Bedroom",false,-1,-1,UI_LINK_SEARCHING}; }
+  if(online){ ui_set_github(&gh); ui_set_lights(li,n_li); }
   // Dates line up with the days left, counted from today.
   static ui_countdown_t cd[]={{"Invoice due",0},{"Dentist",1},{"Client launch, phase 2",3},
     {"Portfolio review",12},{"Mum's birthday",43},{"Conference talk",67}};
@@ -267,7 +282,8 @@ int main(int argc,char**argv){
            tabs[shown_tab],ui_page_obj_count(shown_tab),count_objs(lv_layer_top())-1,count_objs(scr)); }
   // BUREAU_SEQ="music,fr,lights,off,aurora,on,home": then do these in order, 0.6 s apart: open a tab
   // (its name), "apps" / "close" (the sheet), "en" / "fr", a theme name, "off" / "on" (the computer
-  // leaves / comes back and sends everything again), "tap:x:y", "wait:s". Then prints every page's
+  // leaves / comes back and sends everything again), "tap:x:y", "wait:s", "lit", "ms:N", "focus:N", "tapq:x:y" (a tap,
+// no wait after; see the loop). Then prints every page's
   // object count ("-" = not built). For memory checks (SIM_ASAN=1) and object counts.
   if(getenv("BUREAU_SEQ")){
     char seq[512]; snprintf(seq,sizeof seq,"%s",getenv("BUREAU_SEQ"));
@@ -283,9 +299,15 @@ int main(int argc,char**argv){
       if(!strcmp(tk,"off")) online=false;
       if(!strcmp(tk,"on")){ online=true; run(110);  // the 1 s tick notices, then the companion says hello
         ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); ui_set_shortcuts(sc,6); ui_set_transit(&tr); ui_set_github(&gh);
-        ui_set_lights(li,5); ui_set_countdowns(cd,6); ui_set_sites(si,4); ui_set_stats(&s); ui_set_media(&m); }
+        ui_set_lights(li,n_li); ui_set_countdowns(cd,6); ui_set_sites(si,4); ui_set_stats(&s); ui_set_media(&m); }
       if(sscanf(tk,"tap:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; }
       if(sscanf(tk,"wait:%d",&x)==1) run(x*100);
+      // "lit": the companion reports the TV strip on (80 %), and the image is taken 250 ms later,
+      // mid warm-up. "ms:N": N ms pass. Neither waits the usual 0.6 s afterwards.
+      if(!strcmp(tk,"lit")){ li[1]=(ui_light_t){"strip","TV strip",false,1,80}; ui_set_lights(li,n_li); run(25); continue; }
+      if(sscanf(tk,"ms:%d",&x)==1){ run(x/10); continue; }
+      if(sscanf(tk,"focus:%d",&x)==1){ extern void ui_focus_start(int); ui_focus_start(x); run(5); continue; }  // a focus session of x min
+      if(sscanf(tk,"tapq:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; run(1); continue; }
       run(60);
     }
     printf("pages:");

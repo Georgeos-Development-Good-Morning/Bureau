@@ -1,14 +1,17 @@
 """GitHub parsing and light control, with samples and a fake light (no real network)."""
 
 import json
+import os
 import socket
 import threading
 import time
+import tomllib
 
 from bureau import config
 from bureau.providers.common.github import Github, GithubConfig, parse_ci, parse_contributions
-from bureau.providers.common.lights import (LightConfig, Lights, govee_message,
-                                            parse_govee_status)
+from bureau.govee_setup import add_lights, make_id
+from bureau.providers.common.lights import (SEARCH_S, STALE_S, LightConfig, Lights, govee_message, govee_scan,
+                                            parse_govee_scan, parse_govee_status)
 
 LEVELS = ["NONE", "FIRST_QUARTILE", "SECOND_QUARTILE", "THIRD_QUARTILE", "FOURTH_QUARTILE"]
 
@@ -81,7 +84,8 @@ def test_govee_messages():
 class FakeGovee:
     """A pretend Govee light on localhost: obeys turn / brightness, answers devStatus."""
 
-    def __init__(self):
+    def __init__(self, device="1F:80:C5:32:32:36:72:4E"):
+        self.device = device
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(("127.0.0.1", 0))
         self.sock.settimeout(0.2)
@@ -105,6 +109,10 @@ class FakeGovee:
             elif msg["cmd"] == "devStatus":
                 reply = govee_message("devStatus", {"onOff": int(self.on), "brightness": self.brightness})
                 self.sock.sendto(reply, ("127.0.0.1", self.reply_port))
+            elif msg["cmd"] == "scan":
+                # Real lights report their own address; the companion must ignore it.
+                reply = govee_message("scan", {"ip": "203.0.113.9", "device": self.device, "sku": "H6008"})
+                self.sock.sendto(reply, ("127.0.0.1", self.reply_port))
 
 
 def wait_for(check, timeout=3.0):
@@ -127,7 +135,8 @@ def test_govee_light_end_to_end():
     lights = Lights([LightConfig("desk", "Desk lamp", "govee", ip="127.0.0.1")],
                     control_port=fake.port, listen_port=listen_port)
     assert lights.capabilities == {"lights"}
-    assert lights.payload() == {"lights": [{"id": "desk", "name": "Desk lamp", "kind": "light", "on": None}]}
+    assert lights.payload() == {"lights": [{"id": "desk", "name": "Desk lamp", "kind": "light", "on": None,
+                                            "can_on_off": True, "link": "searching"}]}
     lights.start()
     try:
         # The light's own report arrives.
@@ -144,6 +153,12 @@ def test_govee_light_end_to_end():
 
         lights.handle("desk:toggle")
         assert wait_for(lambda: not fake.on)
+        assert lights.handle("desk:on") is True
+        assert wait_for(lambda: fake.on)
+        assert lights.handle("desk:on") is True            # on means on, not "switch"
+        assert lights.handle("desk:off") is True
+        assert wait_for(lambda: not fake.on)
+        assert lights.handle("desk:off:now") is False      # no arguments
         lights.handle("desk:run")          # not a scene: ignored
         lights.handle("nope:toggle")       # unknown light: ignored
         assert not fake.on
@@ -152,23 +167,188 @@ def test_govee_light_end_to_end():
         fake.running = False
 
 
+def free_udp_port():
+    free = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    free.bind(("127.0.0.1", 0))
+    port = free.getsockname()[1]
+    free.close()
+    return port
+
+
+def test_govee_scan_replies():
+    raw = govee_message("scan", {"ip": "10.0.0.7", "device": " 1f:80:c5:32:32:36:72:4e ", "sku": "H6008"})
+    assert parse_govee_scan(raw) == {"device": "1F:80:C5:32:32:36:72:4E", "model": "H6008"}
+    assert parse_govee_scan(govee_message("devStatus", {"onOff": 1})) is None
+    assert parse_govee_scan(govee_message("scan", {"ip": "10.0.0.7"})) is None      # no device id
+    assert parse_govee_scan(govee_message("scan", {"device": "x" * 100})) is None
+    assert parse_govee_scan(b'{"msg": {"cmd": "scan", "data": []}}') is None
+    assert parse_govee_scan(b"\xff") is None
+
+
+def test_govee_light_found_by_device_id():
+    fake = FakeGovee()
+    fake.reply_port = listen_port = free_udp_port()
+    # Set up by device id in another spelling, with no address: the companion finds it.
+    lights = Lights([LightConfig("desk", "Desk lamp", "govee", device="1f-80-c5-32-32-36-72-4e")],
+                    control_port=fake.port, listen_port=listen_port, scan_addr=("127.0.0.1", fake.port))
+    assert lights.capabilities == {"lights"}
+    assert lights.handle("desk:toggle") is False            # not found yet: nothing sent
+    assert lights.not_found("desk:toggle") and not lights.not_found("nope:toggle")
+    assert lights.payload()["lights"][0]["on"] is None
+    lights.start()
+    try:
+        assert wait_for(lambda: lights.ip("desk") == "127.0.0.1")   # where the answer came from
+        assert wait_for(lambda: lights.payload()["lights"][0]["on"] is False)
+        assert lights.handle("desk:toggle") is True
+        assert wait_for(lambda: fake.on)
+        assert "scan" in fake.seen
+    finally:
+        lights.stop()
+        fake.running = False
+
+
+def test_govee_light_follows_a_new_address():
+    lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5", device="AA:BB"),
+                     LightConfig("fixed", "Fixed", "govee", ip="10.0.0.6")], control_port=9)
+    assert lights.ip("desk") == "10.0.0.5"                   # the given address is the first guess
+    lights._received(govee_message("scan", {"device": "aa:bb", "ip": "1.2.3.4"}), "10.0.0.42")
+    assert lights.ip("desk") == "10.0.0.42"
+    lights._received(govee_message("devStatus", {"onOff": 1, "brightness": 30}), "10.0.0.42")
+    assert lights.payload()["lights"][0]["on"] is True
+    lights._received(govee_message("devStatus", {"onOff": 1, "brightness": 30}), "10.0.0.5")
+    assert lights.payload()["lights"][1]["on"] is None       # an old address means nothing now
+    # A light set up by address only never moves.
+    lights._received(govee_message("scan", {"device": "CC:DD"}), "10.0.0.99")
+    assert lights.ip("fixed") == "10.0.0.6"
+
+
+def test_govee_link_searching_then_unreachable():
+    lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5"),
+                     LightConfig("tv", "TV", "govee", device="AA:BB"),
+                     LightConfig("bed", "Bed", "apple", on="a", off="b")], lambda _: None, control_port=9)
+    def links():
+        return [x.get("link") for x in lights.payload()["lights"]]
+    assert links() == ["searching", "searching", None]       # just started; Apple lights never have one
+    lights._started -= SEARCH_S + 1
+    assert links() == ["unreachable", "unreachable", None]
+    # It answers: back to normal, with its state.
+    lights._received(govee_message("devStatus", {"onOff": 1, "brightness": 60}), "10.0.0.5")
+    item = lights.payload()["lights"][0]
+    assert "link" not in item and item["on"] is True and item["brightness"] == 60
+    # It goes quiet: unreachable, and a tap doesn't make it look reachable again.
+    with lights._lock:
+        lights._state["desk"]["at"] -= STALE_S + 1
+    assert links()[0] == "unreachable"
+    assert lights.handle("desk:toggle") is True              # still sent, in case it hears it
+    assert links()[0] == "unreachable" and lights.payload()["lights"][0]["on"] is None
+    # A light that has only just gone quiet is never "searching" again.
+    lights._started = time.monotonic()
+    assert links()[0] == "unreachable"
+
+
+def test_govee_scans_often_only_while_a_light_is_missing():
+    lights = Lights([LightConfig("desk", "Desk", "govee", device="AA:BB")], control_port=9)
+    assert lights._needs_scan(1000.0)
+    lights._last_scan = 1000.0
+    assert not lights._needs_scan(1005.0) and lights._needs_scan(1016.0)      # missing: every 15 s
+    lights._received(govee_message("scan", {"device": "AA:BB"}), "10.0.0.2")
+    lights._received(govee_message("devStatus", {"onOff": 0, "brightness": 5}), "10.0.0.2")
+    now = time.monotonic()
+    lights._last_scan = now
+    assert not lights._needs_scan(now + 16) and lights._needs_scan(now + 301)  # answering: every 5 min
+    # Lights set up by address only: no scanning at all.
+    assert not Lights([LightConfig("d", "D", "govee", ip="10.0.0.3")], control_port=9)._needs_scan(1e9)
+
+
+def test_govee_scan_command_finds_lights():
+    fake = FakeGovee(device="AA:BB:CC")
+    fake.reply_port = listen_port = free_udp_port()
+    try:
+        found = govee_scan(timeout=1.0, scan_addr=("127.0.0.1", fake.port), listen_port=listen_port)
+    finally:
+        fake.running = False
+    assert found == [{"ip": "127.0.0.1", "device": "AA:BB:CC", "model": "H6008"}]
+
+
+def test_govee_add_writes_config(tmp_path):
+    path = tmp_path / "sub" / "config.toml"
+    found = [{"ip": "10.0.0.2", "device": "AA:01", "model": "H6008"},
+             {"ip": "10.0.0.3", "device": "AA:02", "model": "H6159"},
+             {"ip": "10.0.0.4", "device": "AA:03", "model": "H6008"}]
+    names = iter(["Desk lamp", "", 'Shelf "strip"\nTV'])
+    out = []
+    assert add_lights(found, path, ask=lambda _: next(names), out=out.append) == 2
+    if os.name == "posix":
+        assert path.stat().st_mode & 0o077 == 0                  # owner-only, like `bureau init`
+    cfg = tomllib.loads(path.read_text(encoding="utf-8"))
+    assert cfg["lights"] == [
+        {"id": "desk-lamp", "name": "Desk lamp", "kind": "govee", "device": "AA:01"},
+        {"id": "shelf-strip-tv", "name": 'Shelf "strip"\nTV', "kind": "govee", "device": "AA:03"},
+    ]
+    # Run again: known lights are skipped, a light set up by address gets a hint,
+    # and what was there is kept as it was.
+    before = path.read_text(encoding="utf-8")
+    path.write_text("[board]\nhost = \"x\"   # mine\n\n" + before
+                    + '\n[[lights]]\nid = "old"\nkind = "govee"\nip = "10.0.0.3"\n', encoding="utf-8")
+    kept = path.read_text(encoding="utf-8")
+    out.clear()
+    asked = []
+    found.append({"ip": "10.0.0.5", "device": "AA:04", "model": "H7000"})
+    assert add_lights(found, path, ask=lambda q: asked.append(q) or "Desk lamp", out=out.append) == 1
+    assert len(asked) == 1 and "10.0.0.5" in asked[0]
+    assert any("already set up as 'desk-lamp'" in line for line in out)
+    assert any("'old' by address" in line and 'device = "AA:02"' in line for line in out)
+    text = path.read_text(encoding="utf-8")
+    assert text.startswith(kept)
+    assert tomllib.loads(text)["lights"][-1] == {"id": "desk-lamp-2", "name": "Desk lamp",
+                                                 "kind": "govee", "device": "AA:04"}
+    assert config.load(path).lights[-1].device == "AA:04"
+
+
+def test_govee_add_limits_and_bad_files(tmp_path):
+    path = tmp_path / "config.toml"
+    out = []
+    assert add_lights([], path, out=out.append) == 0 and "LAN Control" in out[0]
+    assert not path.exists()
+    path.write_text("[[lights]\n", encoding="utf-8")
+    assert add_lights([{"ip": "1", "device": "A", "model": "M"}], path, ask=lambda _: "x", out=out.append) == 0
+    assert path.read_text(encoding="utf-8") == "[[lights]\n"            # broken file left alone
+    path.write_text("".join(f'[[lights]]\nid = "a{i}"\nkind = "apple"\nshortcut = "s"\n' for i in range(6)),
+                    encoding="utf-8")
+    assert add_lights([{"ip": "1", "device": "A", "model": "M"}], path, ask=lambda _: "x", out=out.append) == 0
+    assert "up to 6 lights" in out[-2]
+    # A long name is cut to what the board keeps (31 bytes), never mid-character.
+    path.write_text("", encoding="utf-8")
+    add_lights([{"ip": "1", "device": "A", "model": "M"}], path, ask=lambda _: "é" * 40, out=out.append)
+    assert tomllib.loads(path.read_text(encoding="utf-8"))["lights"][0]["name"] == "é" * 15
+    assert make_id("!!!", set()) == "light" and make_id("Desk", {"desk"}) == "desk-2"
+
+
 def test_apple_lights_run_shortcuts():
     ran = []
     cfgs = [LightConfig("bed", "Bedroom", "apple", on="Bed on", off="Bed off"),
             LightConfig("movie", "Movie time", "apple", shortcut="Movie time"),
             LightConfig("bad", "Bad", "apple")]                          # nothing to run: dropped
     lights = Lights(cfgs, ran.append)
-    assert lights.payload() == {"lights": [
-        {"id": "bed", "name": "Bedroom", "kind": "light", "on": None},
+    expected = {"lights": [
+        {"id": "bed", "name": "Bedroom", "kind": "light", "on": None, "can_on_off": True},
         {"id": "movie", "name": "Movie time", "kind": "scene"},
     ]}
+    assert lights.payload() == expected
     lights.handle("bed:toggle")
     lights.handle("bed:toggle")
     lights.handle("movie:run")
     lights.handle("movie:toggle")      # a scene has no on/off: ignored
+    assert lights.handle("movie:on") is False
     lights.handle("bed:bri:50")        # Apple switches aren't dimmable here: ignored
-    assert ran == ["Bed on", "Bed off", "Movie time"]
-    assert lights.payload()["lights"][0]["on"] is False
+    lights.handle("bed:off")
+    lights.handle("bed:off")           # off twice is off twice, not off then on
+    lights.handle("bed:on")
+    assert ran == ["Bed on", "Bed off", "Movie time", "Bed off", "Bed off", "Bed on"]
+    # What was last sent is never shown as the light's state: Bureau can't know it.
+    assert lights.payload() == expected
+    lights.handle("bed:toggle")        # an older board's toggle runs the other shortcut
+    assert ran[-1] == "Bed off"
 
     # Not on a Mac: Apple lights are left out, and with nothing left there is no Lights tab.
     assert Lights(cfgs, None).capabilities == set()
@@ -180,9 +360,12 @@ def test_config_sections(tmp_path, monkeypatch):
     path = tmp_path / "config.toml"
     path.write_text('[github]\nrepos = ["me/app"]\n'
                     '[[lights]]\nid = "desk"\nname = "Desk"\nkind = "govee"\nip = "10.0.0.5"\n'
+                    '[[lights]]\nid = "tv"\nkind = "govee"\ndevice = "AA:BB"\n'
                     '[[lights]]\nid = "m"\nkind = "apple"\nshortcut = "Movie"\n', encoding="utf-8")
     cfg = config.load(path)
     assert cfg.github == GithubConfig(token="ghp_x", repos=["me/app"])
-    assert [(x.id, x.name, x.kind) for x in cfg.lights] == [("desk", "Desk", "govee"), ("m", "m", "apple")]
+    assert [(x.id, x.name, x.kind) for x in cfg.lights] == [("desk", "Desk", "govee"), ("tv", "tv", "govee"),
+                                                             ("m", "m", "apple")]
+    assert (cfg.lights[0].ip, cfg.lights[1].device) == ("10.0.0.5", "AA:BB")
     path.write_text("", encoding="utf-8")
     assert config.load(path).github.token == "" and config.load(path).lights == []

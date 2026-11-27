@@ -1,4 +1,4 @@
-// Set-up screens: Wi-Fi and pairing a computer. See ui_setup.h.
+// Set-up screens: Wi-Fi and pairing a computer, and typing a shopping item. See ui_setup.h.
 //
 // One full-screen overlay on the top layer, rebuilt for each step. Wi-Fi scan
 // and join results arrive from the net task (net.c) through ui_wifi_*(), with
@@ -10,6 +10,7 @@
 
 #include "net.h"
 #include "pair.h"
+#include "shopping.h"
 #include "ui_internal.h"
 #include "wifi_store.h"
 
@@ -20,7 +21,7 @@
 #define KB_Y    72                          // the keyboard, in body coordinates
 #define KB_H    (UI_BODY_H - KB_Y)          // 328: five rows of ~58 px keys
 
-enum { MODE_NONE, MODE_WIFI, MODE_PAIR };
+enum { MODE_NONE, MODE_WIFI, MODE_PAIR, MODE_SHOP };
 
 static lv_obj_t *s_root, *s_body, *s_actions;
 static int s_mode, s_screen, s_reopen;
@@ -36,6 +37,7 @@ static int s_fail;
 static lv_obj_t *s_list, *s_status, *s_ta, *s_kb, *s_eye, *s_connect;
 static bool s_show_pass;
 static lv_font_t s_key_font;  // Inter for letters, Montserrat for the keyboard's symbols
+static lv_obj_t *s_add;       // shopping: the Add button
 
 // Pairing
 static char s_code[PAIR_CODE_LEN + 1];
@@ -46,6 +48,8 @@ static int s_pair_shown;  // what pair_refresh last drew, to rebuild only on a c
 
 static void wifi_screen(int screen);
 static void pair_build(void);
+static void shop_build(void);
+static int s_ident = UI_ID_SETTINGS;  // the header icon's colour: whose screen this is
 
 // ---- frame ----------------------------------------------------------------------------------
 static void back_cb(lv_event_t *e)
@@ -65,7 +69,7 @@ static lv_obj_t *frame(const char *title, int glyph, bool closes)
         g_ui.hold_ambient = true;
     }
     lv_obj_clean(s_root);
-    s_list = s_status = s_ta = s_kb = s_eye = s_connect = NULL;
+    s_list = s_status = s_ta = s_kb = s_eye = s_connect = s_add = NULL;
     s_code_row = s_pair_bar = s_pair_left = s_pair_title = s_pair_text = s_pair_dot = s_pair_btn = NULL;
     memset(s_digits, 0, sizeof(s_digits));
     lv_obj_set_style_bg_color(s_root, UI_HEX(TK.bg), 0);
@@ -75,7 +79,7 @@ static lv_obj_t *frame(const char *title, int glyph, bool closes)
     lv_obj_set_pos(back, UI_MARGIN, (UI_HEADER_H - UI_TAP) / 2);
     lv_obj_set_ext_click_area(back, 8);
     lv_obj_set_style_bg_color(back, UI_HEX(TK.surface), 0);
-    lv_obj_t *icon = ui_icon(s_root, glyph, 26, TK.id[UI_ID_SETTINGS]);
+    lv_obj_t *icon = ui_icon(s_root, glyph, 26, TK.id[s_ident]);
     lv_obj_set_pos(icon, UI_MARGIN + UI_TAP + 16, (UI_HEADER_H - 26) / 2);
     lv_obj_t *t = ui_label(s_root, FT.title, TK.text, title);
     ui_one_line(t, 460);
@@ -315,6 +319,28 @@ static const lv_buttonmatrix_ctrl_t KB_CTRL_SYMBOLS[] = {
     KS(6), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
     KS(6), K(14), KS(8)};
 
+// Shopping items: letters, then a layer of accents and punctuation (French lists need them).
+static const char *const SHOP_LOWER[] = {
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n",
+    "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n",
+    "a", "s", "d", "f", "g", "h", "j", "k", "l", "\n",
+    "ABC", "z", "x", "c", "v", "b", "n", "m", "'", "-", "\n",
+    "1#", "\xC3\xA9", " ", ",", LV_SYMBOL_OK, ""};
+static const char *const SHOP_UPPER[] = {
+    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n",
+    "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
+    "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
+    "abc", "Z", "X", "C", "V", "B", "N", "M", "'", "-", "\n",
+    "1#", "\xC3\x89", " ", ",", LV_SYMBOL_OK, ""};
+static const char *const SHOP_ACCENTS[] = {
+    "\xC3\xA0", "\xC3\xA2", "\xC3\xA4", "\xC3\xA7", "\xC3\xA8", "\xC3\xA9", "\xC3\xAA", "\xC3\xAB", "\xC3\xAE",
+    "\xC3\xAF", LV_SYMBOL_BACKSPACE, "\n",  // à â ä ç è é ê ë î ï
+    "\xC3\xB4", "\xC3\xB6", "\xC3\xB9", "\xC3\xBB", "\xC3\xBC", "\xC5\x93", "\xC3\xA6", "\xC3\xB1", "(", ")",
+    "\n",  // ô ö ù û ü œ æ ñ
+    "!", "?", "&", "/", "+", "%", "\xE2\x82\xAC", "\xC2\xB0", "\"", "\n",  // ... € ° "
+    "abc", ".", ",", ":", ";", "'", "-", "\xC3\x97", "\n",  // × for "2 × lait"
+    "ABC", " ", LV_SYMBOL_OK, ""};
+
 static void connect_enable(void)
 {
     if (s_connect && s_ta) ui_enable(s_connect, wifi_pass_valid(lv_textarea_get_text(s_ta)) && lv_textarea_get_text(s_ta)[0]);
@@ -427,6 +453,118 @@ static void build_password(void)
     lv_keyboard_set_textarea(s_kb, s_ta);
     lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_GESTURE_BUBBLE);  // typing fast must not swipe pages
     style_keyboard(s_kb);
+}
+
+// ---- shopping: type an item ---------------------------------------------------------------------
+
+static void shop_enable(void)
+{
+    if (!s_add || !s_ta) return;
+    const char *t = lv_textarea_get_text(s_ta);
+    while (*t == ' ') t++;
+    ui_enable(s_add, *t != '\0');
+}
+
+static void shop_add(void)
+{
+    char text[SHOP_TEXT_LEN];
+    strlcpy(text, lv_textarea_get_text(s_ta), sizeof(text));
+    // Trim the ends; nothing left: nothing to add.
+    char *a = text;
+    while (*a == ' ') a++;
+    size_t n = strlen(a);
+    while (n > 0 && a[n - 1] == ' ') a[--n] = '\0';
+    if (!*a) return;
+    char msg[SHOP_TEXT_LEN + 32];
+    if (shopping_add(a)) {
+        ui_nav_broadcast(UI_EV_SHOPPING);
+        snprintf(msg, sizeof(msg), TR("Added \xE2\x80\x9C%s\xE2\x80\x9D", "\xE2\x80\x9C%s\xE2\x80\x9D ajouté"), a);
+        ui_toast(msg, TK.id[UI_ID_SHOPPING]);
+        // Ready for the next one: empty, and a capital to start with.
+        lv_textarea_set_text(s_ta, "");
+        lv_keyboard_set_mode(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER);
+    } else {
+        snprintf(msg, sizeof(msg), TR("The list is full (%d items)", "La liste est pleine (%d articles)"), SHOP_MAX_ITEMS);
+        ui_toast(msg, TK.warn);
+    }
+    shop_enable();
+}
+
+static void shop_add_cb(lv_event_t *e)
+{
+    (void)e;
+    shop_add();
+}
+
+static void shop_ta_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_READY) {
+        shop_add();
+        return;
+    }
+    if (code != LV_EVENT_VALUE_CHANGED) return;
+    // A capital for the first letter, then back to small letters, like a phone.
+    const char *t = lv_textarea_get_text(s_ta);
+    if (strlen(t) == 1 && lv_keyboard_get_mode(s_kb) == LV_KEYBOARD_MODE_TEXT_UPPER)
+        lv_keyboard_set_mode(s_kb, LV_KEYBOARD_MODE_TEXT_LOWER);
+    shop_enable();
+}
+
+static void shop_build(void)
+{
+    s_ident = UI_ID_SHOPPING;
+    lv_obj_t *body = frame(TR("Add to the list", "Ajouter à la liste"), UI_GLYPH_BASKET, true);
+    s_ident = UI_ID_SETTINGS;
+
+    int btn_w = 200;
+    int ta_w = UI_BODY_W - btn_w - UI_SP_M;
+    s_ta = lv_textarea_create(body);
+    lv_obj_set_pos(s_ta, 0, 4);
+    lv_obj_set_size(s_ta, ta_w, UI_TAP_L);
+    lv_textarea_set_one_line(s_ta, true);
+    lv_textarea_set_max_length(s_ta, SHOP_TEXT_LEN - 1);
+    lv_textarea_set_placeholder_text(s_ta, TR("Milk, bread, coffee...", "Lait, pain, café..."));
+    lv_obj_set_style_text_font(s_ta, FT.heading, 0);
+    lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text), 0);
+    lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text3), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_bg_color(s_ta, UI_HEX(TK.surface), 0);
+    lv_obj_set_style_bg_opa(s_ta, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_ta, UI_R_CHIP, 0);
+    lv_obj_set_style_border_width(s_ta, 2, 0);
+    lv_obj_set_style_border_color(s_ta, UI_HEX(TK.id[UI_ID_SHOPPING]), 0);
+    lv_obj_set_style_pad_hor(s_ta, UI_SP_L, 0);
+    lv_obj_set_style_pad_ver(s_ta, 14, 0);
+    lv_obj_set_style_shadow_width(s_ta, 0, 0);
+    lv_obj_set_style_border_color(s_ta, UI_HEX(TK.id[UI_ID_SHOPPING]), LV_PART_CURSOR);
+    lv_obj_set_style_anim_duration(s_ta, ANIM ? 500 : 0, LV_PART_CURSOR);
+    lv_obj_add_state(s_ta, LV_STATE_FOCUSED);
+    lv_obj_remove_flag(s_ta, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_add_event_cb(s_ta, shop_ta_cb, LV_EVENT_ALL, NULL);
+
+    s_add = ui_button(body, TR("Add", "Ajouter"), UI_BTN_PRIMARY, shop_add_cb, NULL);
+    lv_obj_set_size(s_add, btn_w, UI_TAP_L);
+    lv_obj_set_pos(s_add, UI_BODY_W - btn_w, 4);
+
+    s_kb = lv_keyboard_create(body);
+    lv_obj_set_size(s_kb, UI_BODY_W, KB_H);
+    lv_obj_align(s_kb, LV_ALIGN_TOP_LEFT, 0, KB_Y);
+    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_TEXT_LOWER, SHOP_LOWER, KB_CTRL_LETTERS);
+    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER, SHOP_UPPER, KB_CTRL_LETTERS);
+    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_SPECIAL, SHOP_ACCENTS, KB_CTRL_SYMBOLS);
+    lv_keyboard_set_mode(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER);  // a capital to start with
+    lv_keyboard_set_textarea(s_kb, s_ta);
+    lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_GESTURE_BUBBLE);
+    style_keyboard(s_kb);
+    shop_enable();
+}
+
+void ui_setup_shop_open(void)
+{
+    if (s_mode == MODE_PAIR) pair_close();
+    if (s_mode == MODE_WIFI) net_setup_active(false);
+    s_mode = MODE_SHOP;
+    shop_build();
 }
 
 // ---- Wi-Fi: connecting / failed ----------------------------------------------------------------
@@ -693,7 +831,7 @@ static void delete_root(void)
     if (!s_root) return;
     lv_obj_delete(s_root);
     s_root = NULL;
-    s_list = s_status = s_ta = s_kb = s_eye = s_connect = NULL;
+    s_list = s_status = s_ta = s_kb = s_eye = s_connect = s_add = NULL;
     s_code_row = s_pair_bar = s_pair_left = s_pair_title = s_pair_text = s_pair_dot = s_pair_btn = NULL;
     g_ui.hold_ambient = false;
 }
@@ -748,6 +886,9 @@ void ui_setup_rebuilt(void)
     } else if (m == MODE_PAIR) {
         s_pair_shown = -1;
         pair_build();
+    } else if (m == MODE_SHOP) {
+        g_ui.hold_ambient = true;
+        shop_build();  // what was typed is lost with a theme or language change; rare while typing
     }
 }
 

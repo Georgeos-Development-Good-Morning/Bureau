@@ -180,7 +180,7 @@ static void line_cb(lv_event_t *e)
 // ---- refresh --------------------------------------------------------------------------------
 static void when_text(char *buf, size_t n, int m)
 {
-    if (m < 1) snprintf(buf, n, "%s", TR("Now", "Maint."));
+    if (m < 1) snprintf(buf, n, "%s", TR("Now", "Arrive"));
     else snprintf(buf, n, "%d min", m);
 }
 

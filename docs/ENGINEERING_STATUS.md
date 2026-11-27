@@ -46,6 +46,76 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   the board shows a request as pending until confirmed), `action_result` for shortcuts and
   media controls ("Started" / "Failed · reason"), site `state` separating "check failed"
   from "down", and `art_max` so covers arrive at 352 px and are drawn 1:1 on Music.
+- Govee lights by device id (2026-11-27, host tests only, not tried with real lights):
+  `bureau govee-scan --add` names the lights it finds and appends them to config.toml
+  with `device = "..."`; the companion scans (every 15 s while a light is missing or
+  silent, else every 5 min) and follows the address each scan answer comes from (the
+  address inside the answer is ignored). `ip = "..."` entries work as before. The
+  one-off scan still binds UDP 4002, which the running companion also holds, so it
+  says to stop the companion if nothing answers.
+- Lights `link` (optional, protocol-compatible): a Govee light with no fresh report is
+  sent as `"link": "searching"` (first 10 s after start) or `"unreachable"`, instead of
+  looking like an Apple light ("Unverifiable"). The board shows "Searching…" /
+  "Not responding" (FR "Recherche…" / "Ne répond pas") in the stale colour, and a request
+  to such a light ends as "No response", never "Sent". A tap no longer gives a silent
+  Govee light a fresh made-up state. Simulator: `BUREAU_LIGHTS=link`. Host tests, mock
+  board check (`check_lights`), simulator renders (EN/FR, three themes, tap, re-send) and
+  an ASan sweep with it on (208 renders) pass; no `idf.py build` in this container.
+- Lights page for those states (board only): a light being looked for or not responding
+  has no controls; the bar/button gives way to what to check ("Check it's plugged in and
+  LAN Control is on in the Govee app"), a light that isn't responding gets a warning dot
+  on its bulb (and on its Home chip), and a tap there shows a toast instead of sending.
+  The header counts only lights that can report ("1 of 2 on · 1 not responding"). The
+  empty page names `bureau govee-scan --add`. `ui_empty` hints now wrap at 560 px
+  (0 px change on 30 renders of the other pages' empty/offline screens). Simulator:
+  `BUREAU_LIGHTS=link|link3|none`; ASan sweeps with each (3 × 208 renders) clean.
+- Lights On / Off (optional `can_on_off`, actions `<id>:on` / `<id>:off`): a light whose
+  state can't be known (Apple switch) shows Off / On buttons instead of "Switch"; the card
+  body does nothing then, and its Home chip opens the Lights page rather than guessing.
+  "All off" sends `off` where it can, reaching switches with an unknown state. The
+  companion no longer reports an Apple light's last-sent command as its state (it was
+  shown as "On" after a tap as if confirmed). Older companions (no flag) keep "Switch";
+  older boards keep sending `toggle`. Simulator: `BUREAU_LIGHTS=onoff3` for tall cards;
+  ASan sweeps (default, onoff3, link) clean.
+
+**UI review pass (2026-11-27, board only, simulator-verified)**
+- Shopping: the basket card ends with a QR code for `http://<hostname>.local` ("Scan to
+  add items") and the empty list shows it large (`ui_qr` in ui_comp: black on a white tile
+  with a quiet zone; NULL without `CONFIG_LV_USE_QRCODE`, now on in sdkconfig.defaults,
+  ~12 KB of code). Every drawn code was checked module by module against LVGL's encoder
+  (v2, 4–5 px modules, 3–4 module quiet zone). Basket items use `text2`, not `text3`.
+- System: with no stats since boot, "Computer offline" / "Waiting for stats" instead of
+  empty gauges.
+- Wording: French decimals with a comma (`ui_decimal`), thousands grouped (`ui_thousands`:
+  GitHub total, disk), "Arrive" instead of "Maint.", "1 en panne", "computer" instead of
+  "PC", Home status line "Offline" / "Not connected", the offline Home card labels the
+  phone address, About says "Firmware updates: Signature (not) checked", no "1 day" next
+  to "Tomorrow". `ui_empty` hints wrap (see above).
+- Simulator: `sim/build.sh` rebuilds LVGL when `lv_conf.h` changes.
+
+**Delight pass (2026-11-27, board only, all behind the Animations setting)**
+- Shopping: a tick shows in place (filled ring, struck-through text) for 320 ms before the
+  row moves to the basket; ticking the last item by a tap throws confetti (`ui_confetti`:
+  28 pieces on the top layer, position + bg opacity only, self-deleting after ~1.5 s).
+- Lights: a light switched on while you watch warms up: its halo rings fade in (inner,
+  then outer). Opening the page or reusing a card for another light doesn't replay it.
+- Home greeting with a little personality (`ui_greeting`): "Still up?" before 5:00,
+  "New week, let's go" Monday morning, "Happy Friday" Friday afternoon, "Happy weekend"
+  weekend daytime (and French); otherwise the time of day as before.
+- Focus sessions (`ui_focus_*` in ui.c): tap the Home clock, pick 15 / 25 / 50 min
+  (`ui_choice`, a new choice dialog in ui_comp). Do not disturb is forced on while one runs
+  (`dnd_compute`); the clock greeting, the Home status line and Standby count down
+  (`ui_focus_text`, a short form where room is tight); at the end a toast, confetti and
+  the "done" chime. Tapping the clock or the moon offers to stop. Not persisted (lv_tick).
+  Simulator step `focus:N`. ASan sequences (language / theme switches with the picker
+  open, a session ending in Standby) clean.
+- Shopping items typed on the board: an Add button (header, and on the empty list) opens
+  a keyboard screen in ui_setup.c (`ui_setup_shop_open`) with an accents layer; it starts
+  on a capital, stays open for the next item and toasts each one. Checked in the
+  simulator (typing, adding, list updated); the ASan pass for it was not run yet.
+- Simulator: `BUREAU_DAYS=N` (another date) and sequence steps `lit`, `ms:N`, `tapq:x:y`.
+  Checked: renders mid-motion and with Animations off, EN/FR, three themes; ASan sweep
+  and sequences that rebuild the UI mid-confetti are clean.
 
 **Claude Code integration**
 - Hooks + status line → `bureau claude-hook` / `claude-statusline` → private spool folder

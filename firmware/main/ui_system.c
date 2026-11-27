@@ -38,6 +38,9 @@ static lv_obj_t *s_down_icon, *s_up_icon;
 static lv_obj_t *s_disk, *s_disk_pct, *s_disk_used, *s_disk_bar, *s_disk_free;
 static lv_chart_series_t *s_net_ser[2];
 static lv_obj_t *s_pill, *s_perf_btn;
+// No stats yet since boot: a message instead of empty gauges (offline / connected, waiting).
+static lv_obj_t *s_row1, *s_none_offline, *s_none_waiting;
+static bool s_none, s_none_online;  // as last laid out
 static bool s_shown, s_dirty;
 
 // ---- performance mode (built on demand) -----------------------------------------------------
@@ -134,8 +137,10 @@ static void kind_sub(int k, const ui_stats_t *s, char *buf, int n)
         if (avg >= 0) snprintf(buf, n, TR("avg %d %%", "moy. %d %%"), avg);
     } else if (k == K_RAM && s->ram_total_mb > 0) {
         snprintf(buf, n, "%.1f / %d %s", s->ram_used_mb / 1024.0f, (s->ram_total_mb + 512) / 1024, gb);
+        ui_decimal(buf);
     } else if (k == K_GPU && s->vram_total_mb > 0) {
         snprintf(buf, n, "%.1f / %d %s", s->vram_used_mb / 1024.0f, (s->vram_total_mb + 512) / 1024, gb);
+        ui_decimal(buf);
     } else if (k == K_DISK && s->disk_total_gb > 0) {
         snprintf(buf, n, "%d / %d %s", (int)(s->disk_used_gb + 0.5f), (int)(s->disk_total_gb + 0.5f), gb);
     }
@@ -425,7 +430,10 @@ static void disk_refresh(const ui_stats_t *s, bool stale)
     }
     snprintf(buf, sizeof(buf), "%d %%", clamp_pct(pct));
     set_text(s_disk_pct, buf);
-    snprintf(buf, sizeof(buf), "%d / %d %s", (int)(s->disk_used_gb + 0.5f), (int)(s->disk_total_gb + 0.5f), gb);
+    char used[16], total[16];
+    ui_thousands((int)(s->disk_used_gb + 0.5f), used, sizeof(used));
+    ui_thousands((int)(s->disk_total_gb + 0.5f), total, sizeof(total));
+    snprintf(buf, sizeof(buf), "%s / %s %s", used, total, gb);
     ui_value_text(s_disk_used, buf, stale ? TK.text3 : TK.text);
     float free_gb = s->disk_total_gb - s->disk_used_gb;
     snprintf(buf, sizeof(buf), TR("%d GB free", "%d Go libres"), (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
@@ -497,7 +505,14 @@ static void layout_refresh(void)
     ui_show(s_net, net);
     ui_show(s_disk, disk);
     bool bottom = net || disk;
-    ui_show(s_bottom, bottom);
+    // Never had any stats: nothing to draw, say why instead.
+    bool stale;
+    s_none = stats(&stale) == NULL;
+    s_none_online = g_ui.online;
+    ui_show(s_row1, !s_none);
+    ui_show(s_none_offline, s_none && !g_ui.online);
+    ui_show(s_none_waiting, s_none && g_ui.online);
+    ui_show(s_bottom, bottom && !s_none);
     int h1 = bottom ? ROW1_H : UI_BODY_H;
     lv_obj_set_height(lv_obj_get_parent(s_g[0].card), h1);
     lv_obj_set_y(s_bottom, ROW1_H + UI_GAP);
@@ -525,6 +540,8 @@ static void refresh(void)
     s_dirty = false;
     bool stale;
     const ui_stats_t *s = stats(&stale);
+    // The first stats arrived, or the computer came or went before any did.
+    if ((s == NULL) != s_none || (s_none && g_ui.online != s_none_online)) layout_refresh();
     for (int i = 0; i < SLOTS; i++) gauge_refresh(&s_g[i], s, stale);
     net_refresh(s, stale);
     disk_refresh(s, stale);
@@ -764,8 +781,14 @@ static void build(lv_obj_t *body)
     s_dirty = true;
     s_body = body;
     s_root = lv_obj_get_parent(body);
-    lv_obj_t *row = ui_card_row(body, 0, ROW1_H);
+    lv_obj_t *row = s_row1 = ui_card_row(body, 0, ROW1_H);
     for (int i = 0; i < SLOTS; i++) gauge_make(&s_g[i], row);
+    s_none_offline = ui_empty(body, LV_SYMBOL_CHARGE, TR("Computer offline", "Ordinateur hors ligne"),
+                              TR("System stats come from the Bureau app on your computer.",
+                                 "Les stats système viennent de l'app Bureau sur votre ordinateur."));
+    s_none_waiting = ui_empty(body, LV_SYMBOL_CHARGE, TR("Waiting for stats", "En attente des stats"),
+                              TR("They arrive a few seconds after the Bureau app connects.",
+                                 "Elles arrivent quelques secondes après la connexion de l'app Bureau."));
     s_bottom = ui_card_row(body, ROW1_H + UI_GAP, UI_BODY_H - ROW1_H - UI_GAP);
     s_net = net_build(s_bottom);
     s_disk = disk_build(s_bottom);

@@ -99,6 +99,8 @@ typedef struct {
     bool hold_ambient;  // something full-screen is up (System's performance mode): no Standby on idle
     bool dnd;           // do not disturb is in effect now (ui_dnd_active(); UI_EV_DND when it flips)
     int8_t dnd_override;  // night schedule only: -1 none, 0 / 1 forced off / on until the night starts or ends
+    bool focus_on;        // a focus session is running (ui_focus_*): do not disturb until it ends
+    uint32_t focus_end;   // lv_tick when it ends
 } ui_model_t;
 
 extern ui_model_t g_ui;
@@ -130,6 +132,7 @@ enum {
     UI_EV_HIDE,       // this page was just left (only sent to that page)
     UI_EV_DESTROY,    // about to delete every object: stop timers, forget pointers
     UI_EV_DND,        // do not disturb started or ended (g_ui.dnd)
+    UI_EV_FOCUS,      // a focus session started, ended or was stopped (g_ui.focus_on)
 };
 
 // ---- pages ---------------------------------------------------------------------------------
@@ -177,6 +180,10 @@ lv_obj_t *ui_nav_header_actions(int tab);
 lv_obj_t *ui_nav_header_title(int tab);
 // Something needs attention in an app (e.g. a site is down): a dot on its launcher icon.
 void ui_nav_badges(void);
+
+// Lights (ui_lights.c): a light the companion is still looking for or can't reach gets no
+// request, only a toast saying why. Returns true when it did that (the caller sends nothing).
+bool ui_lights_explain(const ui_light_t *l);
 
 // Opens a page from a tile or button: lv_obj_add_event_cb(obj, ui_open_tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)tab).
 void ui_open_tab_cb(lv_event_t *e);
@@ -248,17 +255,31 @@ enum { UI_DND_OFF, UI_DND_ON, UI_DND_NIGHT };
 int ui_dnd_mode(void);
 void ui_dnd_set_mode(int mode);
 void ui_dnd_toggle(void);
+// Focus sessions: do not disturb for `minutes`, then a toast, confetti and the "done" chime.
+// Not kept over a restart. The minutes are clamped to 1-180.
+void ui_focus_start(int minutes);
+void ui_focus_stop(void);
+int ui_focus_left_s(void);  // seconds left, -1 when no session
+// "Focus · 18 min left" (short: "Focus · 18 min"), "" when no session.
+void ui_focus_text(char *buf, int n, bool short_form);
 static inline bool ui_dnd_active(void) { return g_ui.dnd; }
 // Standby's morning summary is due: SET_MORNING, the clock is set, between UI_MORNING_START
 // and UI_MORNING_END, and not during the night hours (the night face wins).
 #define UI_MORNING_START 6
 #define UI_MORNING_END   10
 bool ui_morning_now(void);
+// The Home clock's greeting for that local time ("Good morning", "Happy Friday", ...).
+struct tm;
+const char *ui_greeting(const struct tm *tm);
 // Seconds since the last transit message (kept by ui_transit.c's model); -1 when none.
 int ui_transit_age_s(void);
 #define UI_TRANSIT_STALE_S 150
-// Formats a network rate: the number and its unit ("2.3", "Mb/s").
+// Formats a network rate: the number and its unit ("2.3", "Mb/s"; "2,3" in French).
 void ui_rate_text(float kbps, char *num, int n, const char **unit);
+// French writes decimals with a comma: turns the '.' in a formatted number into ',' when French.
+void ui_decimal(char *num);
+// A whole number with thousands grouped: "1,284" (English), "1 284" (French).
+void ui_thousands(int v, char *buf, int n);
 
 // ---- board hardware (board_caps.h) ---------------------------------------------------------
 // The board's optional hardware (BOARD_CAP_*): controls for what it lacks are not shown.

@@ -78,6 +78,13 @@ nothing pops up (no Claude Code approval toast, no media errors) and the dots on
 apps turn grey, but nothing is hidden: a session waiting for approval still shows
 on its tile and on the Claude page.
 
+### Focus
+
+Tap the clock on Home and pick 15, 25 or 50 minutes. Do not disturb stays on
+for the session, the clock and Standby count down, and when it ends there is a
+little celebration. Tap the clock (or the moon) again to stop early. Sessions
+are not kept over a restart.
+
 ### System
 
 | System | Performance mode |
@@ -122,9 +129,12 @@ answer from the companion), or **Failed** with a reason.
 
 Tap to switch, drag to dim, up to six lights plus scene buttons. A request
 looks pending ("Turning off…") until the light confirms it, and says **No
-response** after 5 seconds. Govee lights report their state over the LAN.
+response** after 5 seconds. Govee lights report their state over the LAN; one the
+companion can't find or that stops answering says **Not responding**, gets a
+warning dot, and shows what to check instead of controls until it answers.
 Apple Home lights go through the Shortcuts app on a Mac, so Bureau can't read
-them back and marks them **Unverifiable**.
+them back: they're marked **Unverifiable** and get separate **On** and **Off**
+buttons instead of a toggle that would have to guess.
 
 ### Shopping list
 
@@ -132,7 +142,9 @@ them back and marks them **Unverifiable**.
 |---|---|
 | ![Shopping list](docs/preview-shopping.png) | <img src="docs/preview-phone.png" alt="Shopping list on a phone" width="240"> |
 
-Open `http://bureau.local` on a phone on the same Wi-Fi to add items. Tap an
+Tap **Add** on the Shopping page to type items on the board (with accents), or
+open `http://bureau.local` on a phone on the same Wi-Fi (or scan the QR code on
+the Shopping page). Tap an
 item to put it in the basket, and **Clear basket** when you're done. The list
 (up to 40 items) is stored on the board, so it works with the computer off.
 Anyone on your Wi-Fi can edit it: there is no password.
@@ -395,17 +407,22 @@ repos = ["you/project"]   # up to 4 repositories whose latest CI run is shown
 
 ### Lights
 
-Govee: turn on **LAN Control** for the light in the Govee Home app, then
-`uv run bureau govee-scan` to find its address (give it a fixed address in your
-router). Apple Home (Mac only): make shortcuts in the Shortcuts app and name
-them. Two shortcuts make a switch; one makes a scene button.
+Govee: turn on **LAN Control** for each light in the Govee Home app, stop the
+companion if it is running, then run `uv run bureau govee-scan --add`. It finds
+your lights, asks you to name each one and adds them to `config.toml`. Lights
+are saved by their device id, so the companion finds them again when your router
+gives them a new address; no fixed address needed. (`ip = "..."` instead of
+`device` still works, for a light that keeps one address.)
+
+Apple Home (Mac only): make shortcuts in the Shortcuts app and name them. Two
+shortcuts make a switch; one makes a scene button.
 
 ```toml
 [[lights]]
 id = "desk"
 name = "Desk lamp"
 kind = "govee"
-ip = "192.168.1.50"
+device = "1F:80:C5:32:32:36:72:4E"   # written by `bureau govee-scan --add`
 
 [[lights]]
 id = "bedroom"
@@ -482,7 +499,7 @@ installed). Global options: `--host`, `--port`, `-v`.
 | `bureau set-token` | Store a board token by hand (pairing is easier) |
 | `bureau set-stm-key` | Store the STM API key |
 | `bureau set-github-token` | Store a GitHub token |
-| `bureau govee-scan` | Find Govee lights with LAN Control on |
+| `bureau govee-scan [--add]` | Find Govee lights with LAN Control on; `--add` names them and adds them to the config |
 | `bureau claude-setup [--write] [--remove] [--settings PATH]` | Add or remove Bureau's Claude Code hooks |
 | `bureau claude-hook`, `bureau claude-statusline [--then CMD]` | Run by Claude Code, not by you |
 | `bureau-mock-board [--token T] [--port P] [--pair-code CODE] [--diag]` | A fake board for testing |

@@ -74,6 +74,41 @@ def check_uptime(data: dict) -> list[str]:
     return problems
 
 
+LIGHT_LINKS = ("searching", "unreachable")
+
+
+def check_lights(data: dict) -> list[str]:
+    """What's wrong with a `lights` payload, per PROTOCOL.md (empty list: nothing)."""
+    lights = data.get("lights")
+    if not isinstance(lights, list):
+        return ["'lights' must be a list"]
+    problems = []
+    if len(lights) > 6:
+        problems.append(f"at most 6 lights, got {len(lights)}")
+    for n, light in enumerate(lights):
+        where = f"lights[{n}]"
+        if not isinstance(light, dict) or not isinstance(light.get("id"), str) or not light["id"]:
+            problems.append(f"{where} needs an 'id'")
+            continue
+        if light.get("kind") == "scene":
+            if "on" in light or "link" in light or "can_on_off" in light:
+                problems.append(f"{where} is a scene: no 'on', 'link' or 'can_on_off'")
+            continue
+        on = light.get("on")
+        if on is not None and not isinstance(on, bool):
+            problems.append(f"{where}.on must be true, false or null")
+        if "brightness" in light and not (_count(light["brightness"], 1, 100) and isinstance(light["brightness"], int)):
+            problems.append(f"{where}.brightness must be an integer 1-100")
+        if "can_on_off" in light and not isinstance(light["can_on_off"], bool):
+            problems.append(f"{where}.can_on_off must be true or false")
+        if "link" in light:
+            if light["link"] not in LIGHT_LINKS:
+                problems.append(f"{where}.link unknown: {light['link']!r}")
+            elif on is not None:
+                problems.append(f"{where}.link goes with on: null (no state known)")
+    return problems
+
+
 ACTION_KINDS = ("shortcut", "light", "media")
 
 
@@ -275,6 +310,8 @@ class MockBoard:
                     self._claude(msg.data)
                 elif msg.type == "uptime":
                     self._check("uptime", check_uptime(msg.data))
+                elif msg.type == "lights":
+                    self._check("lights", check_lights(msg.data))
                 elif msg.type == "action_result":
                     self.results.append(msg.data)
                     self._check("action_result", check_action_result(msg.data))

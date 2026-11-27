@@ -59,7 +59,7 @@ static const char *name_of(int i)
 {
     switch (i) {
     case SET_HOME_WEATHER: return TR("Weather", "Météo");
-    case SET_HOME_LOAD: return TR("PC load", "Charge du PC");
+    case SET_HOME_LOAD: return TR("Computer load", "Charge de l'ordinateur");
     case SET_HOME_MEDIA: return TR("Now playing", "Lecture en cours");
     case SET_TAB_SYSTEM: return TR("System", "Système");
     case SET_TAB_MUSIC: return TR("Music", "Musique");
@@ -611,9 +611,9 @@ static lv_obj_t *section_build(int sec)
         info_row(g, TR("Firmware", "Micrologiciel"), ver);
         s_about_ip = info_row(g, TR("IP address", "Adresse IP"), NULL);
 #ifdef CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
-        info_row(g, TR("Updates over Wi-Fi", "Mises à jour Wi-Fi"), TR("Signed only", "Signées seulement"));
+        info_row(g, TR("Firmware updates", "Mises à jour"), TR("Signature checked", "Signature vérifiée"));
 #else
-        info_row(g, TR("Updates over Wi-Fi", "Mises à jour Wi-Fi"), TR("Unsigned allowed", "Non signées admises"));
+        info_row(g, TR("Firmware updates", "Mises à jour"), TR("Signature not checked", "Signature non vérifiée"));
 #endif
         lv_obj_t *r = ui_list_row(g, TR("Computer", "Ordinateur"), NULL, NULL);
         lv_obj_t *pill = ui_hbox(r, UI_SP_S);

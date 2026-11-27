@@ -48,7 +48,8 @@ def _main(argv: list[str]) -> None:
     sub.add_parser("set-token", help="store a board token by hand in the OS keychain (pairing is easier)")
     sub.add_parser("set-stm-key", help="store the STM (Montréal transit) API key in the OS keychain")
     sub.add_parser("set-github-token", help="store a GitHub personal access token in the OS keychain")
-    sub.add_parser("govee-scan", help="find Govee lights on this network (needs LAN Control on)")
+    gs = sub.add_parser("govee-scan", help="find Govee lights on this network (needs LAN Control on)")
+    gs.add_argument("--add", action="store_true", help="name the lights found and add them to config.toml")
     up = sub.add_parser("update", help="send new firmware to the board over Wi-Fi")
     up.add_argument("file", help="the firmware file (bureau.bin)")
     sub.add_parser("doctor", help="show what this machine supports")
@@ -101,14 +102,19 @@ def _main(argv: list[str]) -> None:
         print("saved to the OS keychain")
         return
     if args.cmd == "govee-scan":
+        from .govee_setup import add_lights, print_found
         from .providers.common.lights import govee_scan
 
-        found = govee_scan()
-        for light in found:
-            print(f"{light['ip']:<16} model {light['model']:<8} device {light['device']}")
-        if not found:
-            print("no lights answered. In the Govee Home app, open the light's settings and "
-                  "turn on LAN Control; not every model has it.")
+        try:
+            found = govee_scan()
+        except OSError as e:
+            raise SystemExit(f"couldn't scan for lights: {e}")
+        if args.add:
+            add_lights(found, config.config_dir() / "config.toml")
+        else:
+            print_found(found)
+            if found:
+                print("run `bureau govee-scan --add` to name them and add them to config.toml")
         return
     if args.cmd == "update":
         from .ota import send_update

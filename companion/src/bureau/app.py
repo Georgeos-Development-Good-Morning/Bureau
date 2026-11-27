@@ -317,7 +317,7 @@ class Companion:
             done = await asyncio.wait_for(asyncio.to_thread(self.lights.handle, aid), ACTION_TIMEOUT_S)
             self._last_lights = None  # send the new state straight away
             if done is False:
-                raise ActionError("unknown id")
+                raise ActionError("not found" if self.lights.not_found(aid) else "unknown id")
 
     async def _media_action(self, aid: str) -> None:
         if aid in MEDIA_COMMANDS:

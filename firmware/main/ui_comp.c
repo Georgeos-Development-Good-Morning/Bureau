@@ -610,9 +610,30 @@ lv_obj_t *ui_empty(lv_obj_t *parent, const char *symbol, const char *title, cons
     if (hint) {
         lv_obj_t *h = ui_label(col, FT.label, TK.text3, hint);
         lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_style_max_width(h, 560, 0);  // a long hint wraps instead of running off the screen
     }
     lv_obj_center(col);
     return col;
+}
+
+lv_obj_t *ui_qr(lv_obj_t *parent, const char *text, int size)
+{
+#if LV_USE_QRCODE
+    // The white margin scanners need around the code. LVGL draws whole pixels per module and
+    // picks the version to fill the rest, so a size like 124 gives 4 px modules, 3 of margin.
+    int quiet = size / 10;
+    lv_obj_t *tile = ui_rect(parent, 0, 0, size, size, 0xFFFFFF, UI_R_CHIP / 2);
+    lv_obj_t *qr = lv_qrcode_create(tile);
+    lv_qrcode_set_size(qr, size - 2 * quiet);
+    lv_qrcode_set_dark_color(qr, lv_color_hex(0x000000));
+    lv_qrcode_set_light_color(qr, lv_color_hex(0xFFFFFF));
+    lv_qrcode_update(qr, text, (uint32_t)strlen(text));
+    lv_obj_center(qr);
+    return tile;
+#else
+    (void)parent, (void)text, (void)size;
+    return NULL;
+#endif
 }
 
 // ---- overlays -------------------------------------------------------------------------------
@@ -640,6 +661,7 @@ void ui_toast(const char *text, uint32_t dot_color)
 typedef struct {
     ui_dialog_cb_t on_ok;
     void *user;
+    void (*on_choice)(int index);  // ui_choice
 } dialog_ctx_t;
 
 static void dialog_close(lv_obj_t *root)
@@ -683,6 +705,7 @@ lv_obj_t *ui_dialog(const char *title, const char *text, const char *ok, const c
     if (ctx) {
         ctx->on_ok = on_ok;
         ctx->user = user;
+        ctx->on_choice = NULL;
     }
     lv_obj_set_user_data(root, ctx);
 
@@ -708,6 +731,63 @@ lv_obj_t *ui_dialog(const char *title, const char *text, const char *ok, const c
         lv_obj_add_event_cb(c, dialog_cancel_cb, LV_EVENT_CLICKED, NULL);
     }
     ui_button(buttons, ok, UI_BTN_PRIMARY, dialog_ok_cb, NULL);
+    return root;
+}
+
+static void choice_cb(lv_event_t *e)
+{
+    lv_obj_t *btn = lv_event_get_current_target(e);
+    lv_obj_t *root = dialog_root(btn);
+    dialog_ctx_t *ctx = lv_obj_get_user_data(root);
+    int index = (int)(intptr_t)lv_event_get_user_data(e);
+    if (ctx && ctx->on_choice) ctx->on_choice(index);
+    dialog_close(root);
+}
+
+lv_obj_t *ui_choice(const char *title, const char *text, const char *const *labels, int n, int primary,
+                    const char *footnote, ui_choice_cb_t cb)
+{
+    if (n > 4) n = 4;
+    lv_obj_t *root = ui_box(lv_layer_top());
+    lv_obj_set_size(root, UI_SCREEN_W, UI_SCREEN_H);
+    lv_obj_set_style_bg_color(root, UI_HEX(TK.scrim), 0);
+    lv_obj_set_style_bg_opa(root, TK.scrim_opa, 0);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(root, dialog_cancel_cb, LV_EVENT_CLICKED, NULL);
+    dialog_ctx_t *ctx = lv_malloc(sizeof(*ctx));
+    if (ctx) {
+        ctx->on_ok = NULL;
+        ctx->user = NULL;
+        ctx->on_choice = cb;
+    }
+    lv_obj_set_user_data(root, ctx);
+
+    lv_obj_t *card = ui_card(root);
+    lv_obj_set_size(card, 520, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(card, UI_SP_XL, 0);
+    lv_obj_set_style_radius(card, UI_R_TILE, 0);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(card, UI_SP_M, 0);
+    lv_obj_center(card);
+    ui_label(card, FT.title, TK.text, title);
+    if (text) {
+        lv_obj_t *t = ui_label(card, FT.body, TK.text2, text);
+        lv_obj_set_width(t, LV_PCT(100));
+    }
+    lv_obj_t *row = ui_hbox(card, UI_SP_M);
+    lv_obj_set_width(row, LV_PCT(100));
+    lv_obj_set_style_pad_top(row, UI_SP_S, 0);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *b = ui_button(row, labels[i], i == primary ? UI_BTN_PRIMARY : UI_BTN_SECONDARY, choice_cb,
+                                (void *)(intptr_t)i);
+        lv_obj_set_flex_grow(b, 1);
+        lv_obj_set_height(b, UI_TAP + UI_SP_S);
+    }
+    if (footnote) {
+        lv_obj_t *f = ui_label(card, FT.caption, TK.text3, footnote);
+        lv_obj_set_width(f, LV_PCT(100));
+    }
     return root;
 }
 
@@ -740,6 +820,53 @@ void ui_pulse(lv_obj_t *obj, bool on, int period_ms)
     lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
     lv_anim_start(&a);
+}
+
+// ---- confetti -------------------------------------------------------------------------------
+#define CONFETTI_N 28
+
+static void confetti_done(lv_anim_t *a) { lv_obj_delete(a->var); }
+
+void ui_confetti(int x, int y, int w, int h)
+{
+    if (!ANIM || w <= 0 || h <= 0) return;
+    // The app colours: it looks like the whole board is cheering.
+    static const int ids[] = {UI_ID_SHOPPING, UI_ID_MUSIC, UI_ID_LIGHTS, UI_ID_SYSTEM, UI_ID_TRANSIT, UI_ID_CLAUDE};
+    for (int i = 0; i < CONFETTI_N; i++) {
+        int shape = (int)lv_rand(0, 2);  // a dot, a tall strip or a wide strip
+        int pw = shape == 0 ? 9 : shape == 1 ? 6 : 13, ph = shape == 0 ? 9 : shape == 1 ? 13 : 6;
+        lv_obj_t *p = ui_rect(lv_layer_top(), 0, 0, pw, ph, TK.id[ids[i % 6]], shape == 0 ? UI_R_FULL : 2);
+        lv_obj_remove_flag(p, LV_OBJ_FLAG_CLICKABLE);
+        int x0 = x + (int)lv_rand(0, (uint32_t)(w - pw));
+        int drift = (int)lv_rand(0, 80) - 40;
+        int fall = h / 2 + (int)lv_rand(0, (uint32_t)(h / 2));
+        uint32_t delay = lv_rand(0, 280), dur = lv_rand(950, 1400);
+        lv_obj_set_pos(p, x0, y - ph);
+
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, p);
+        lv_anim_set_delay(&a, delay);
+        lv_anim_set_duration(&a, dur);
+        lv_anim_set_exec_cb(&a, ui_anim_y_cb);
+        lv_anim_set_values(&a, y - ph, y + fall);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in);  // falls faster and faster, like it should
+        lv_anim_start(&a);
+
+        lv_anim_set_exec_cb(&a, ui_anim_x_cb);
+        lv_anim_set_values(&a, x0, x0 + drift);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+
+        // Fades out over the last third; deleting the piece ends its other animations too.
+        lv_anim_set_exec_cb(&a, ui_anim_bg_opa_cb);
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+        lv_anim_set_delay(&a, delay + dur * 2 / 3);
+        lv_anim_set_duration(&a, dur / 3);
+        lv_anim_set_path_cb(&a, lv_anim_path_linear);
+        lv_anim_set_completed_cb(&a, confetti_done);
+        lv_anim_start(&a);
+    }
 }
 
 // ---- equaliser ------------------------------------------------------------------------------

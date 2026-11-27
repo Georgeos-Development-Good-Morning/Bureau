@@ -7,7 +7,17 @@
 // state. No confirmation within 5 s: the card says "No response" and keeps
 // showing what the companion last said. A light that can't report its state
 // (on == -1, e.g. Apple Home through Shortcuts) is labelled "Unverifiable" and a
-// request to it only ever reads "Sent", never "On".
+// request to it only ever reads "Sent", never "On". A light that could report but
+// hasn't (`link` in PROTOCOL.md: a Govee light the companion is still looking for,
+// or one that stopped answering) reads "Searching…" or "Not responding" instead,
+// in the stale colour, with the same outline bulb. It has no controls until it
+// answers: the bar or button gives way to a line saying what to do, a light that
+// isn't responding gets a warning dot on its bulb, and a tap explains instead of
+// sending something that can only fail.
+//
+// A light whose state can't be known (an Apple Home switch) gets two buttons, On and
+// Off, when the companion takes those (`can_on_off`): a single "Switch" would be a
+// guess. The card itself does nothing then; the buttons are the controls.
 //
 // Layout: 1-3 lights in one row of tall cards, 4-6 in two rows (3 + 2 for five,
 // the second row's cards wider, so there is never a hole). Scenes sit in their own
@@ -30,7 +40,7 @@ static const ui_req_rule_t RULES[UI_REQ_STATES] = {
     [UI_REQ_FAILED] = {6000, UI_REQ_NONE},
     [UI_REQ_SENT] = {2500, UI_REQ_NONE},
 };
-enum { V_TOGGLE, V_BRI, V_RUN };
+enum { V_TOGGLE, V_BRI, V_RUN, V_SET };  // V_SET: "on" / "off" (req_t.on)
 
 typedef struct {
     char id[24];
@@ -43,9 +53,12 @@ typedef struct {
 typedef struct {
     lv_obj_t *card, *halo2, *halo, *disc, *icon, *name, *sub;
     lv_obj_t *slider, *power, *power_text;
+    lv_obj_t *mark, *hint;  // not responding: a dot on the bulb; searching / not responding: what to do
+    lv_obj_t *set[2];       // state unknown: [0] Off, [1] On
     int light;  // index in g_ui.lights
     int icon_size, cw;  // cw: content width
     bool tall;
+    int8_t was_lit;  // lit at the last paint (-1: not painted yet), to warm up only on a change
 } card_t;
 
 typedef struct {
@@ -126,6 +139,9 @@ static void request(int i, int verb, int on, int bri)
     if (verb == V_RUN) {
         light_send(l, "run");
         ui_req_set(&r->rq, UI_REQ_SENT, now);  // a scene reports nothing back: say it was sent, never "done"
+    } else if (verb == V_SET) {
+        light_send(l, on ? "on" : "off");
+        ui_req_set(&r->rq, UI_REQ_PENDING, now);
     } else if (verb == V_BRI) {
         char what[16];
         snprintf(what, sizeof(what), "bri:%d", bri);
@@ -143,7 +159,11 @@ static void request(int i, int verb, int on, int bri)
 // Does the light now look the way the request asked?
 static bool satisfied(const req_t *r, const ui_light_t *l)
 {
-    if (r->verb == V_TOGGLE) return r->on < 0 || l->on == r->on;
+    // Searching for it / not responding: only the light's own report can settle this,
+    // so a request to it ends as "No response", never "Sent".
+    if (l->link != UI_LINK_OK) return false;
+    // A light that can't report (an Apple switch): any answer from the companion settles it, as "Sent".
+    if (r->verb == V_TOGGLE || r->verb == V_SET) return r->on < 0 || l->on < 0 || l->on == r->on;
     if (r->verb == V_BRI) return l->on != 0 && (l->brightness < 0 || abs(l->brightness - r->bri) <= 2);
     return true;
 }
@@ -245,11 +265,25 @@ static bool was_swipe(void)
     return in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE;
 }
 
+// A light the companion is looking for or can't reach: no request (it could only
+// fail), just say why. Returns true when it said so. Home's tile uses it too.
+bool ui_lights_explain(const ui_light_t *l)
+{
+    if (l->on >= 0 || l->link == UI_LINK_OK) return false;
+    char msg[96];
+    if (l->link == UI_LINK_SEARCHING) snprintf(msg, sizeof(msg), TR("Still looking for %s", "Recherche de %s…"), l->name);
+    else snprintf(msg, sizeof(msg), TR("%s isn't responding", "%s ne répond pas"), l->name);
+    ui_toast(msg, l->link == UI_LINK_SEARCHING ? TK.stale : TK.warn);
+    return true;
+}
+
 static void toggle_cb(lv_event_t *e)
 {
     int i = ((card_t *)lv_event_get_user_data(e))->light;
     if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
     const ui_light_t *l = &g_ui.lights[i];
+    if (ui_lights_explain(l)) return;
+    if (l->on < 0 && l->can_on_off) return;  // On / Off buttons instead: a tap on the card would be a guess
     if (s_req[i].rq.state == UI_REQ_PENDING && s_req[i].verb == V_TOGGLE) return;  // a double tap is one request
     request(i, V_TOGGLE, l->on < 0 ? -1 : !l->on, 0);
 }
@@ -278,6 +312,17 @@ static void slider_cb(lv_event_t *e)
     request(i, V_BRI, 1, v);  // released: ask for that level (it also turns the light on)
 }
 
+// The On / Off buttons (user data: the card; the button's own flag says which).
+static void set_cb(lv_event_t *e)
+{
+    card_t *c = lv_event_get_user_data(e);
+    int i = c->light;
+    if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
+    int on = lv_event_get_current_target(e) == c->set[1];
+    if (s_req[i].rq.state == UI_REQ_PENDING && s_req[i].verb == V_SET && s_req[i].on == on) return;  // double tap
+    request(i, V_SET, on, 0);
+}
+
 static void scene_cb(lv_event_t *e)
 {
     int i = ((scene_t *)lv_event_get_user_data(e))->light;
@@ -290,7 +335,11 @@ static void all_off_cb(lv_event_t *e)
     (void)e;
     for (int i = 0; i < g_ui.n_lights; i++) {
         const ui_light_t *l = &g_ui.lights[i];
-        if (!l->scene && l->on == 1 && s_req[i].rq.state != UI_REQ_PENDING) request(i, V_TOGGLE, 0, 0);
+        if (l->scene || s_req[i].rq.state == UI_REQ_PENDING) continue;
+        // "off" where the companion takes it: never flips a light that turned off meanwhile,
+        // and reaches switches whose state isn't known.
+        if (l->can_on_off && (l->on == 1 || (l->on < 0 && l->link == UI_LINK_OK))) request(i, V_SET, 0, 0);
+        else if (l->on == 1) request(i, V_TOGGLE, 0, 0);
     }
 }
 
@@ -319,6 +368,7 @@ static card_t *card_get(int k)
     if (k < s_cards_built) return c;
     s_cards_built = k + 1;
     memset(c, 0, sizeof(*c));
+    c->was_lit = -1;
     c->card = ui_card(s_body);
     lv_obj_set_style_pad_all(c->card, CARD_PAD, 0);
     lv_obj_add_flag(c->card, LV_OBJ_FLAG_CLICKABLE);
@@ -339,6 +389,21 @@ static card_t *card_get(int k)
     lv_obj_center(row);
     ui_label(row, FT.icon_sm, TK.text, LV_SYMBOL_POWER);
     c->power_text = ui_label(row, FT.heading, TK.text, "");
+    for (int k = 0; k < 2; k++) {
+        c->set[k] = ui_box(c->card);
+        lv_obj_set_height(c->set[k], CTRL_H);
+        lv_obj_set_style_radius(c->set[k], UI_R_CHIP, 0);
+        lv_obj_add_flag(c->set[k], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(c->set[k], set_cb, LV_EVENT_CLICKED, c);
+        lv_obj_center(ui_label(c->set[k], FT.heading, TK.text, k ? TR("On", "Allumer") : TR("Off", "Éteindre")));
+        ui_show(c->set[k], false);
+    }
+    c->hint = ui_label(c->card, FT.caption, TK.text2, "");
+    lv_label_set_long_mode(c->hint, LV_LABEL_LONG_WRAP);
+    c->mark = ui_dot(c->card, 16, TK.warn);
+    lv_obj_set_style_border_width(c->mark, 3, 0);
+    ui_show(c->hint, false);
+    ui_show(c->mark, false);
     return c;
 }
 
@@ -374,6 +439,14 @@ static void card_place(card_t *c, int x, int y, int w, int h)
     lv_obj_set_pos(c->slider, 0, ch - CTRL_H);
     lv_obj_set_size(c->power, cw, CTRL_H);
     lv_obj_set_pos(c->power, 0, ch - CTRL_H);
+    int half = (cw - UI_SP_S) / 2;  // Off on the left, On on the right
+    for (int k = 0; k < 2; k++) {
+        lv_obj_set_size(c->set[k], half, CTRL_H);
+        lv_obj_set_pos(c->set[k], k ? cw - half : 0, ch - CTRL_H);
+    }
+    // In the control's place, growing upwards when it needs more lines than the control is tall.
+    lv_obj_set_width(c->hint, cw);
+    lv_obj_align(c->hint, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     if (c->tall) {
         lv_obj_set_style_text_font(c->name, FT.title, 0);
         ui_one_line(c->name, cw);
@@ -392,6 +465,9 @@ static void card_place(card_t *c, int x, int y, int w, int h)
         lv_obj_set_size(c->halo2, h2, h2);
         lv_obj_set_pos(c->halo2, cx - h2 / 2, cy - h2 / 2);
         card_icon(c, d >= 96 ? 44 : 36);
+        // On the bulb's rim, at about 1:30 (d/2 · 0.7 from the centre).
+        lv_obj_set_size(c->mark, 22, 22);
+        lv_obj_set_pos(c->mark, cx + d * 35 / 100 - 11, cy - d * 35 / 100 - 11);
     } else {
         lv_obj_set_size(c->disc, 48, 48);
         lv_obj_set_pos(c->disc, 0, 0);
@@ -401,6 +477,8 @@ static void card_place(card_t *c, int x, int y, int w, int h)
         ui_one_line(c->sub, cw - 62);
         lv_obj_set_pos(c->sub, 62, 26);
         card_icon(c, 26);
+        lv_obj_set_size(c->mark, 16, 16);
+        lv_obj_set_pos(c->mark, 34, -2);
     }
 }
 
@@ -447,6 +525,7 @@ static void card_show(card_t *c)
     const req_t *r = &s_req[i];
     bool lit = l->on == 1, unknown = l->on < 0, pending = r->rq.state == UI_REQ_PENDING;
     bool dimmable = l->brightness >= 0;
+    bool away = unknown && l->link != UI_LINK_OK;  // searching for it, or it isn't responding
 
     lpal_t p = lpal(lit);
     ui_press_style(c->card, p.bg, p.press);
@@ -460,6 +539,29 @@ static void card_show(card_t *c)
     ui_show(c->halo2, c->tall && lit);
     ui_bg(c->halo, p.halo);
     ui_bg(c->halo2, p.halo2);
+    // Switched on while you watch: the glow fades in, the outer ring a little after the inner.
+    if (c->tall && lit && c->was_lit == 0 && ANIM) {
+        lv_obj_t *rings[2] = {c->halo, c->halo2};
+        for (int k = 0; k < 2; k++) {
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, rings[k]);
+            lv_anim_set_exec_cb(&a, ui_anim_bg_opa_cb);
+            lv_anim_set_values(&a, LV_OPA_TRANSP, LV_OPA_COVER);
+            lv_anim_set_delay(&a, k * 120);
+            lv_anim_set_duration(&a, UI_DUR_SLOW);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_obj_set_style_bg_opa(rings[k], LV_OPA_TRANSP, 0);
+            lv_anim_start(&a);
+        }
+    } else if (!lit || !lv_anim_get(c->halo2, ui_anim_bg_opa_cb)) {
+        // Not warming up (any more): the rings at full strength, ready for next time.
+        lv_anim_delete(c->halo, ui_anim_bg_opa_cb);
+        lv_anim_delete(c->halo2, ui_anim_bg_opa_cb);
+        lv_obj_set_style_bg_opa(c->halo, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(c->halo2, LV_OPA_COVER, 0);
+    }
+    c->was_lit = lit;
     // Waiting for the companion: the bulb breathes.
     ui_pulse(c->disc, pending, 500);
 
@@ -478,6 +580,12 @@ static void card_show(card_t *c)
         sub_c = lit && TK.fill_tiles ? p.text : TK.hot;
     } else if (r->rq.state == UI_REQ_SENT) {
         snprintf(sub, sizeof(sub), "%s", TR("Sent", "Envoyé"));
+    } else if (unknown && l->link == UI_LINK_SEARCHING) {
+        snprintf(sub, sizeof(sub), "%s", TR("Searching…", "Recherche…"));
+        sub_c = TK.stale;
+    } else if (unknown && l->link == UI_LINK_UNREACHABLE) {
+        snprintf(sub, sizeof(sub), "%s", TR("Not responding", "Ne répond pas"));
+        sub_c = TK.stale;
     } else if (unknown) {
         snprintf(sub, sizeof(sub), "%s", TR("Unverifiable", "Non vérifiable"));
         sub_c = TK.text3;
@@ -491,8 +599,27 @@ static void card_show(card_t *c)
     lv_label_set_text(c->sub, sub);
     ui_text_color(c->sub, sub_c);
 
-    ui_show(c->slider, dimmable);
-    ui_show(c->power, !dimmable);
+    ui_show(c->mark, unknown && l->link == UI_LINK_UNREACHABLE);
+    lv_obj_set_style_border_color(c->mark, UI_HEX(p.bg), 0);  // a ring of card around the dot
+    ui_show(c->hint, away);
+    if (away) {
+        const char *hint = l->link == UI_LINK_SEARCHING
+                               ? TR("Looking for it on your network.", "Recherche sur votre réseau.")
+                               : TR("Check it's plugged in and LAN Control is on in the Govee app.",
+                                    "Vérifiez qu'elle est branchée et que le contrôle LAN est activé dans l'app Govee.");
+        if (strcmp(lv_label_get_text(c->hint), hint) != 0) lv_label_set_text(c->hint, hint);
+    }
+    bool two = unknown && !away && l->can_on_off;  // On / Off rather than a guess
+    ui_show(c->slider, dimmable && !away && !two);
+    ui_show(c->power, !dimmable && !away && !two);
+    for (int k = 0; k < 2; k++) {
+        ui_show(c->set[k], two);
+        if (!two) continue;
+        // The one just asked for stands out while its request is out.
+        bool asked = (pending || r->rq.state == UI_REQ_SENT) && r->verb == V_SET && r->on == k;
+        ui_press_style(c->set[k], asked ? TK.accent : p.btn, asked ? TK.accent_press : p.btn_press);
+        ui_text_color(lv_obj_get_child(c->set[k], 0), asked ? TK.on_accent : p.btn_fg);
+    }
     if (dimmable) {
         // Off: the bar keeps the level the light will come back at, in grey.
         bool fill_lit = lit || (pending && r->verb == V_BRI);
@@ -542,10 +669,18 @@ static void scene_show(scene_t *s)
 
 static void refresh(void)
 {
-    int nl = 0, ns = 0, on = 0;
+    int nl = 0, ns = 0, on = 0, known = 0, lost = 0;  // known: not being looked for or out of reach
     for (int i = 0; i < g_ui.n_lights; i++) {
-        if (g_ui.lights[i].scene) ns++;
-        else nl++, on += g_ui.lights[i].on == 1;
+        const ui_light_t *l = &g_ui.lights[i];
+        if (l->scene) {
+            ns++;
+            continue;
+        }
+        nl++;
+        on += l->on == 1;
+        bool away = l->on < 0 && l->link != UI_LINK_OK;
+        known += !away;
+        lost += away && l->link == UI_LINK_UNREACHABLE;
     }
     bool none = g_ui.n_lights == 0;
     ui_show(s_empty, none && g_ui.online);
@@ -554,7 +689,10 @@ static void refresh(void)
     int kl = 0, ks = 0;
     for (int i = 0; i < g_ui.n_lights; i++) {
         if (g_ui.lights[i].scene) s_scene[ks++].light = i;
-        else s_card[kl++].light = i;
+        else {
+            if (s_card[kl].light != i) s_card[kl].was_lit = -1;  // another light now: no warm-up from its state
+            s_card[kl++].light = i;
+        }
     }
     for (int k = 0; k < s_cards_built; k++) {
         ui_show(s_card[k].card, k < nl);
@@ -566,10 +704,18 @@ static void refresh(void)
         if (k < ns) scene_show(&s_scene[k]);
         else s_scene[k].light = -1;
     }
-    // Header: how many are on, and a way to switch them all off.
-    if (nl == 0) lv_label_set_text(s_summary, "");
-    else if (g_ui.fr) lv_label_set_text_fmt(s_summary, "%d sur %d allumée%s", on, nl, on > 1 ? "s" : "");
-    else lv_label_set_text_fmt(s_summary, "%d of %d on", on, nl);
+    // Header: how many are on (of those that can say), how many aren't responding, and a
+    // way to switch them all off.
+    char head[64] = "", tail[40] = "";
+    if (known > 0) {
+        if (g_ui.fr) snprintf(head, sizeof(head), "%d sur %d allumée%s", on, known, on > 1 ? "s" : "");
+        else snprintf(head, sizeof(head), "%d of %d on", on, known);
+    }
+    if (lost > 0) {
+        if (g_ui.fr) snprintf(tail, sizeof(tail), "%d ne répond%s pas", lost, lost > 1 ? "ent" : "");
+        else snprintf(tail, sizeof(tail), "%d not responding", lost);
+    }
+    lv_label_set_text_fmt(s_summary, "%s%s%s", head, head[0] && tail[0] ? " · " : "", tail);
     ui_show(s_all_off, on > 0);
 }
 
@@ -586,8 +732,11 @@ static void build(lv_obj_t *body)
     lv_obj_set_style_bg_color(s_all_off, UI_HEX(TK.surface), 0);
 
     s_empty = ui_empty(body, LV_SYMBOL_POWER, TR("No lights yet", "Aucune lumière"),
-                       TR("Add lights and scenes in the Bureau app on your computer.",
-                          "Ajoutez lumières et scènes dans l'app Bureau sur votre ordinateur."));
+                       // The command on a line of its own: LVGL may break a line at any hyphen.
+                       TR("To add Govee lights, run this on your computer:\nbureau govee-scan --add\n"
+                          "Apple Home lights and scenes go in its config.toml.",
+                          "Pour ajouter des lumières Govee, lancez sur l'ordinateur :\nbureau govee-scan --add\n"
+                          "Lumières Apple Home et scènes : dans son config.toml."));
     s_offline = ui_empty(body, LV_SYMBOL_POWER, TR("Computer offline", "Ordinateur hors ligne"),
                          TR("Lights are switched through the Bureau app on your computer.",
                             "Les lumières passent par l'app Bureau sur votre ordinateur."));

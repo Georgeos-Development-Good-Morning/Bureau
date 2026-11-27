@@ -6,9 +6,11 @@ cd "$(dirname "$0")"
 mkdir -p build
 [ -d build/lvgl ] || git clone -q --depth 1 --branch v9.2.2 https://github.com/lvgl/lvgl.git build/lvgl
 FLAGS="-O1 -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -I../main"
-if [ ! -f build/liblvgl.a ]; then
+# Again whenever lv_conf.h changes (a feature switched on needs its sources compiled in).
+if [ ! -f build/liblvgl.a ] || [ lv_conf.h -nt build/liblvgl.a ]; then
   echo "compiling LVGL (once, ~1 min)..."
-  (cd build && mkdir -p obj && cd obj && \
+  rm -f build/liblvgl.a
+  (cd build && rm -rf obj && mkdir -p obj && cd obj && \
     for f in $(find ../lvgl/src -name '*.c'); do gcc $FLAGS -I../.. -I../../stub -I../lvgl -w -c "$f" -o "$(echo "$f" | tr '/.' '__').o"; done && \
     ar rcs ../liblvgl.a *.o)
 fi

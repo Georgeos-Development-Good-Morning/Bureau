@@ -62,3 +62,5 @@ CONFIG_COMPILER_OPTIMIZATION_PERF=y
 # used up internal RAM entirely.
 CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_LV_USE_TINY_TTF=y
+# QR code on the Shopping page (opens the phone page). Code only; its canvas lives in PSRAM.
+CONFIG_LV_USE_QRCODE=y

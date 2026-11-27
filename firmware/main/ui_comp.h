@@ -154,6 +154,10 @@ static inline bool ui_req_busy(const ui_req_t *r) { return r->state != UI_REQ_NO
 // ---- states ---------------------------------------------------------------------------------
 // Centred icon, title and hint for "nothing here" or "waiting for...". Returns the column.
 lv_obj_t *ui_empty(lv_obj_t *parent, const char *symbol, const char *title, const char *hint);
+// A QR code for a phone to scan: black on a white tile with a quiet zone (scannable on
+// every theme), `size` px across in all. NULL when the firmware is built without LVGL's
+// QR code support (CONFIG_LV_USE_QRCODE); callers then just show the address.
+lv_obj_t *ui_qr(lv_obj_t *parent, const char *text, int size);
 
 // ---- overlays (on the top layer) -----------------------------------------------------------
 // A short message at the top of the screen that goes away by itself.
@@ -163,12 +167,21 @@ void ui_toast(const char *text, uint32_t dot_color);
 typedef void (*ui_dialog_cb_t)(void *user);
 lv_obj_t *ui_dialog(const char *title, const char *text, const char *ok, const char *cancel,
                     ui_dialog_cb_t on_ok, void *user);
+// Like ui_dialog, with a row of up to 4 choices (labels[primary] stands out) and an optional
+// footnote; tapping outside cancels. `cb` gets the index of the choice.
+typedef void (*ui_choice_cb_t)(int index);
+lv_obj_t *ui_choice(const char *title, const char *text, const char *const *labels, int n, int primary,
+                    const char *footnote, ui_choice_cb_t cb);
 // Deletes toasts and dialogs (before a rebuild).
 void ui_overlays_clear(void);
 
 // ---- motion ---------------------------------------------------------------------------------
 // Background opacity breathing (status dots). Stops and restores full opacity when off.
 void ui_pulse(lv_obj_t *obj, bool on, int period_ms);
+// A short burst of confetti falling over the screen area x, y, w, h (screen coordinates), for
+// a moment worth celebrating. Small pieces on the top layer that ignore touches and delete
+// themselves after ~1.5 s; only position and opacity move. Nothing without Animations.
+void ui_confetti(int x, int y, int w, int h);
 void ui_anim_x_cb(void *obj, int32_t v);
 void ui_anim_y_cb(void *obj, int32_t v);
 void ui_anim_height_cb(void *obj, int32_t v);
