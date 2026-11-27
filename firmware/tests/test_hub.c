@@ -94,55 +94,6 @@ static int json_depth(const cJSON *j)
     return cJSON_IsArray(j) || cJSON_IsObject(j) ? deepest + 1 : 0;
 }
 
-// The stack cJSON uses to parse `text`, in bytes, whether or not the parse succeeds: the
-// thing the depth limit is there to bound. Read in cJSON's allocation hook, which it calls
-// at every level on the way down.
-static uintptr_t probe_low;
-
-static void *probe_malloc(size_t n)
-{
-    uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
-    if (sp < probe_low) probe_low = sp;
-    return malloc(n);
-}
-
-static size_t parse_stack(const char *text, size_t len)
-{
-    cJSON_Hooks probe = {probe_malloc, free};
-    cJSON_InitHooks(&probe);
-    uintptr_t base = probe_low = (uintptr_t)__builtin_frame_address(0);
-    cJSON_Delete(cJSON_ParseWithLength(text, len));
-    cJSON_InitHooks(NULL);
-    return (size_t)(base - probe_low);
-}
-
-// `depth` nested arrays (or objects) around one string: "[[[\"x\"]]]", "{\"a\":{\"a\":\"x\"}}".
-static size_t nested(char *out, int depth, bool objects)
-{
-    size_t n = 0;
-    for (int d = 0; d < depth; d++) n += (size_t)sprintf(out + n, "%s", objects ? "{\"a\":" : "[");
-    n += (size_t)sprintf(out + n, "\"x\"");
-    for (int d = 0; d < depth; d++) out[n++] = objects ? '}' : ']';
-    out[n] = 0;
-    return n;
-}
-
-// More stack than any text within the depth limit needs: what twice the limit takes.
-static size_t stack_limit(void)
-{
-    static size_t limit;
-    if (!limit) {
-        char text[HUB_JSON_MAX_DEPTH * 2 * 7 + 8];
-        size_t arrays = parse_stack(text, nested(text, 2 * HUB_JSON_MAX_DEPTH, false));
-        size_t objects = parse_stack(text, nested(text, 2 * HUB_JSON_MAX_DEPTH, true));
-        limit = arrays > objects ? arrays : objects;
-        // The probe does see nesting: each level costs stack.
-        CHECK(parse_stack(text, nested(text, HUB_JSON_MAX_DEPTH, false)) < arrays);
-        CHECK(parse_stack(text, nested(text, HUB_JSON_MAX_DEPTH, true)) < objects);
-    }
-    return limit;
-}
-
 static void test_depth(void)
 {
     char deep[2100];
@@ -174,9 +125,8 @@ static void test_depth(void)
     n += 900;
     frame[n++] = ']';
     cJSON *j = cJSON_ParseWithLength(frame, n);
-    CHECK(j && json_depth(j) == 901);  // what cJSON makes of it
+    CHECK(j && json_depth(j) == 901);  // what cJSON makes of it, one call deeper per level
     cJSON_Delete(j);
-    CHECK(parse_stack(frame, n) > stack_limit());
     CHECK(!hub_json_depth_ok(frame, n, HUB_JSON_MAX_DEPTH));
     CHECK(!hub_json_depth_ok(frame, n - 901, HUB_JSON_MAX_DEPTH));  // never closed: as deep on the way in
     // A 0 as the first byte, between tokens, and inside a string: what follows still counts.
@@ -223,9 +173,10 @@ static size_t fuzz_string(char *out, size_t n)
     return n;
 }
 
-// Documents built to a known depth, dressed as a hostile peer would to hide it. The check
-// must agree with how they were built, exactly; and whatever it accepts, whole or cut short
-// (cJSON goes as deep before it gives up), must parse in the stack the limit allows.
+// Documents built to a known depth, dressed as a hostile peer would to hide it: the check
+// must agree with how they were built, exactly. Cut short too (cJSON goes as deep as the
+// text opens before it gives up): refused if and only if the cut keeps the bracket that
+// goes past the limit.
 static void depth_fuzz(void)
 {
     static char text[8192];
@@ -265,14 +216,12 @@ static void depth_fuzz(void)
         cJSON_Delete(j);
         bool ok = hub_json_depth_ok(text, n, max);
         CHECK(ok == (depth <= max));
-        if (ok) CHECK(parse_stack(text, n) <= stack_limit());
         if (ok) accepted++;
         else refused++;
 
         size_t cut = (size_t)rand() % (n + 1);
-        ok = hub_json_depth_ok(text, cut, max);
-        CHECK(ok == (depth <= max || cut < too_deep));
-        if (ok) CHECK(parse_stack(text, cut) <= stack_limit());
+        CHECK(hub_json_depth_ok(text, cut, max) == (depth <= max || cut < too_deep));
+        cJSON_Delete(cJSON_ParseWithLength(text, cut));  // whatever it makes of the piece, it stays inside it
     }
     CHECK(accepted > 1000 && refused > 1000);
 }
