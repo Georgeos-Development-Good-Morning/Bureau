@@ -78,8 +78,15 @@ ignore them.
 optional shared token set in the firmware's menuconfig (`CONFIG_BUREAU_TOKEN`).
 The board accepts both, each compared in constant time. The menuconfig token
 counts only when it is neither empty nor the default `change-me`; a board with
-neither kind of token signs nobody in. After a wrong token the board refuses
-every token (and pairing attempt) for 1 s, hanging up without an answer.
+neither kind of token signs nobody in.
+
+After a wrong token the board refuses every token and pairing attempt **from
+the address that sent it** for 1 s, hanging up without an answer (even to the
+right token: wait a second and reconnect). Other computers are not affected, so
+a host that keeps guessing does not lock the real companion out. The board
+remembers 8 paused addresses; a wrong token from one more while all 8 are
+paused makes everybody wait 1 s, so that guessing from many addresses is still
+limited to 9 guesses a second in all.
 
 `capabilities` lists what this machine can provide. **The board hides any
 widget whose capability is missing.** For example, a Mac without GPU stats
@@ -406,7 +413,8 @@ the companion reconnects with a `hello` carrying the new token. Rules:
 - A code works only while it is on the board's screen, for 2 minutes, once.
   Closing the screen ends it.
 - After 5 wrong codes the code is burned and no new one can be shown for 60 s
-  (`pair_locked`). Wrong codes also trigger the 1 s pause described under `hello`.
+  (`pair_locked`). A wrong code also starts its sender's 1 s pause described
+  under `hello`, and a `pair` sent during that pause is closed without an answer.
 - The board keeps up to 4 paired computers; a fifth replaces the oldest. A
   computer can be unpaired on the board (Settings > Computer).
 - `bureau pair` finds the board with an mDNS query for `_bureau._tcp`, asks for
@@ -560,6 +568,11 @@ spare firmware slot, checks it, replies, and restarts. A wrong token gets `401`;
 a board with no token at all `403`; a request with an `Origin` header (any web
 page) `403`; a body that isn't firmware for this board gets `400`. Like
 everything else here, it is not encrypted.
+
+A wrong token here is followed by a 1 s pause like the one under `hello`: any
+token sent to `/update` during it gets `401` too. For now all update requests
+share that one pause, whatever address they come from; it is separate from the
+pauses of WebSocket sign-ins, so neither can keep the other out.
 
 Firmware built with the opt-in signed-update profile (`firmware/sdkconfig.signed`)
 also refuses, with `400`, any image not signed (RSA-3072, ESP-IDF Secure Boot V2

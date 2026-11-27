@@ -30,6 +30,55 @@ bool hub_token_equal(const char *got, const char *want)
     return diff == 0;
 }
 
+// ---- the pause after a wrong token ----------------------------------------------------
+// See hub_server.h. A slot is in use only while its peer is paused.
+
+bool hub_auth_paused(hub_auth_t *a, uint32_t addr, uint32_t now_ms)
+{
+    if (a->all && (uint32_t)(now_ms - a->all_ms) >= HUB_AUTH_PAUSE_MS) a->all = false;
+    bool paused = a->all;
+    for (int i = 0; i < HUB_AUTH_PEERS; i++) {
+        if (!a->peer[i].used) continue;
+        if ((uint32_t)(now_ms - a->peer[i].bad_ms) >= HUB_AUTH_PAUSE_MS) a->peer[i].used = false;  // served
+        else if (a->peer[i].addr == addr) paused = true;
+    }
+    return paused;
+}
+
+void hub_auth_note_bad(hub_auth_t *a, uint32_t addr, uint32_t now_ms)
+{
+    hub_auth_paused(a, addr, now_ms);  // frees the slots of pauses that are over
+    int slot = -1;
+    for (int i = 0; i < HUB_AUTH_PEERS && slot < 0; i++) {
+        if (a->peer[i].used && a->peer[i].addr == addr) slot = i;  // already paused: starts again
+    }
+    for (int i = 0; i < HUB_AUTH_PEERS && slot < 0; i++) {
+        if (!a->peer[i].used) slot = i;
+    }
+    if (slot < 0) {
+        // Every slot holds another peer that is paused right now: more guessers than
+        // slots. Pause everybody, as a single shared pause would, so that a guesser
+        // gains nothing by using many addresses; this one replaces the oldest.
+        a->all = true;
+        a->all_ms = now_ms;
+        slot = 0;
+        for (int i = 1; i < HUB_AUTH_PEERS; i++) {
+            if ((uint32_t)(now_ms - a->peer[i].bad_ms) > (uint32_t)(now_ms - a->peer[slot].bad_ms)) slot = i;
+        }
+    }
+    a->peer[slot].used = true;
+    a->peer[slot].addr = addr;
+    a->peer[slot].bad_ms = now_ms;
+}
+
+hub_token_result_t hub_auth_attempt(hub_auth_t *a, uint32_t addr, uint32_t now_ms, bool ok)
+{
+    if (hub_auth_paused(a, addr, now_ms)) return HUB_TOKEN_PAUSED;
+    if (ok) return HUB_TOKEN_OK;
+    hub_auth_note_bad(a, addr, now_ms);
+    return HUB_TOKEN_BAD;
+}
+
 // Length of the valid UTF-8 character at s, or 0 if it isn't one.
 static size_t utf8_char_len(const unsigned char *s)
 {
@@ -592,15 +641,13 @@ static const char *TAG = "hub";
 #define MAX_FRAME          (16 * 1024)
 #define PREAUTH_MAX        2048      // a hello is small; don't buffer more before auth
 #define ONLINE_TIMEOUT_MS  5000
-#define BAD_TOKEN_PAUSE_MS 1000      // after a wrong token, refuse every token this long
 
 static httpd_handle_t s_server;
 static volatile bool s_running;
 static volatile int s_client = -1;
 static char s_client_computer[HUB_COMPUTER_LEN];  // its `hello`'s computer name; httpd task only
 static volatile uint32_t s_last_rx_ms;
-static uint32_t s_last_bad_ms;
-static bool s_had_bad;
+static hub_auth_t s_auth;            // who is paused after a wrong token; web server task only
 
 static uint32_t now_ms(void)
 {
@@ -697,42 +744,63 @@ void hub_server_send_action(const char *kind, const char *id)
 
 // ---- receiving -----------------------------------------------------------------
 
-typedef enum { TOKEN_OK, TOKEN_BAD, TOKEN_PAUSED } token_result_t;
-
 static bool kconfig_token_is_default(void)
 {
     return CONFIG_BUREAU_TOKEN[0] == 0 || strcmp(CONFIG_BUREAU_TOKEN, "change-me") == 0;
 }
 
-// Runs in the httpd task only (WebSocket hello / pair and POST /update), so the
-// rate-limit state needs no lock.
-static bool paused(void)
+// The peer's IPv4 address, as the key of its wrong-token pause (network byte order; it is
+// only compared). 0 when it can't be told (or isn't IPv4): those peers share one pause.
+static uint32_t peer_addr(int fd)
 {
-    return s_had_bad && (uint32_t)(now_ms() - s_last_bad_ms) < BAD_TOKEN_PAUSE_MS;
-}
-
-static void note_bad(void)
-{
-    s_had_bad = true;
-    s_last_bad_ms = now_ms();
+    struct sockaddr_storage ss;
+    socklen_t len = sizeof(ss);
+    memset(&ss, 0, sizeof(ss));
+    if (fd < 0 || getpeername(fd, (struct sockaddr *)&ss, &len) != 0) return 0;
+    if (ss.ss_family == AF_INET) {
+        struct sockaddr_in in;
+        memcpy(&in, &ss, sizeof(in));
+        return in.sin_addr.s_addr;
+    }
+#if CONFIG_LWIP_IPV6
+    if (ss.ss_family == AF_INET6) {
+        // With IPv6 in lwIP the server's socket is an IPv6 one, and a computer on IPv4
+        // shows up as ::ffff:a.b.c.d.
+        static const uint8_t mapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+        struct sockaddr_in6 in6;
+        memcpy(&in6, &ss, sizeof(in6));
+        if (memcmp(in6.sin6_addr.s6_addr, mapped, sizeof(mapped)) == 0) {
+            uint32_t v4;
+            memcpy(&v4, in6.sin6_addr.s6_addr + sizeof(mapped), sizeof(v4));
+            return v4;
+        }
+    }
+#endif
+    return 0;
 }
 
 // Two kinds of token sign in: the one set in menuconfig (unless it is empty or
 // "change-me", which anyone could guess) and those handed out by pairing.
-// Both are always checked, each in constant time.
-static token_result_t check_token(const char *got)
+// Both are always checked, each in constant time. After a wrong one, the peer that
+// sent it is paused: see hub_auth_attempt().
+// Runs in the httpd task only (WebSocket hello and POST /update; `pair` uses the same
+// pauses), so s_auth needs no lock.
+static hub_token_result_t check_token(uint32_t peer, const char *got)
 {
-    if (paused()) return TOKEN_PAUSED;
+    if (!got) got = "";  // no token is a wrong token
     bool ok = hub_token_equal(got, CONFIG_BUREAU_TOKEN) & !kconfig_token_is_default();
     ok |= pair_token_ok(got);
-    if (ok) return TOKEN_OK;
-    note_bad();
-    return TOKEN_BAD;
+    return hub_auth_attempt(&s_auth, peer, now_ms(), ok);
+}
+
+bool hub_server_req_token_ok(struct httpd_req *req, const char *token)
+{
+    return check_token(peer_addr(httpd_req_to_sockfd(req)), token) == HUB_TOKEN_OK;
 }
 
 bool hub_server_token_ok(const char *token)
 {
-    return token && check_token(token) == TOKEN_OK;
+    return check_token(0, token) == HUB_TOKEN_OK;  // whose request this is isn't known here
 }
 
 bool hub_server_token_is_default(void)
@@ -749,7 +817,8 @@ static void on_pair(int fd, int v, const cJSON *data)
         send_error(fd, "bad_version");
         return;
     }
-    if (paused()) {
+    uint32_t peer = peer_addr(fd);
+    if (hub_auth_paused(&s_auth, peer, now_ms())) {
         httpd_sess_trigger_close(s_server, fd);  // as for a wrong token: no answer
         return;
     }
@@ -759,7 +828,7 @@ static void on_pair(int fd, int v, const cJSON *data)
     static char token[PAIR_TOKEN_HEX + 1];  // httpd task only
     pair_result_t r = pair_attempt(code, name, token);
     if (r != PAIR_OK) {
-        if (r == PAIR_WRONG || r == PAIR_LOCKED) note_bad();
+        if (r == PAIR_WRONG || r == PAIR_LOCKED) hub_auth_note_bad(&s_auth, peer, now_ms());
         send_error(fd, r == PAIR_WRONG ? "bad_code" : r == PAIR_LOCKED ? "pair_locked" : "pair_closed");
         return;
     }
@@ -779,14 +848,14 @@ static void on_hello(int fd, int v, const cJSON *data)
         return;
     }
     const cJSON *token = cJSON_GetObjectItemCaseSensitive(data, "token");
-    token_result_t r = cJSON_IsString(token) ? check_token(token->valuestring) : TOKEN_BAD;
-    if (r == TOKEN_PAUSED) {
-        // Someone guessed wrong a moment ago. Hang up without an answer, so a
-        // guesser learns nothing; the companion just reconnects.
+    hub_token_result_t r = cJSON_IsString(token) ? check_token(peer_addr(fd), token->valuestring) : HUB_TOKEN_BAD;
+    if (r == HUB_TOKEN_PAUSED) {
+        // This computer guessed wrong a moment ago. Hang up without an answer, so a
+        // guesser learns nothing; a companion just reconnects.
         httpd_sess_trigger_close(s_server, fd);
         return;
     }
-    if (r != TOKEN_OK) {
+    if (r != HUB_TOKEN_OK) {
         ESP_LOGW(TAG, "hello with bad token from fd %d", fd);
         send_error(fd, "bad_token");
         return;

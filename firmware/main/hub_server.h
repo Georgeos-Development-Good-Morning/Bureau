@@ -16,9 +16,11 @@ bool hub_server_running(void);
 // True while an authenticated companion has sent something in the last 5 s.
 bool hub_server_pc_online(void);
 
-// True if `token` is the companion token (compared in constant time). Failed
-// checks are rate limited: within a second of a failure every check fails.
-// Call from the web server task only.
+// True if `token` signs a companion in (the menuconfig token or a paired one, compared in
+// constant time). Failed checks are rate limited per peer address: within a second of a
+// wrong token, every check from the peer that sent it fails (see hub_auth_t below). This
+// one can't tell whose request it is checking, so all its callers share one pause: use
+// hub_server_req_token_ok() where there is a request. Call from the web server task only.
 bool hub_server_token_ok(const char *token);
 
 // True if the companion token is empty or still the default "change-me".
@@ -82,7 +84,42 @@ bool hub_host_allowed(const char *host, const char *hostname, const char *ip);
 // configured hostname and the current IP address). Web server task only.
 struct httpd_req;
 bool hub_server_host_ok(struct httpd_req *req);
+// hub_server_token_ok() for a request to the board's web server: a wrong token pauses the
+// address the request came from, and nobody else. Web server task only.
+bool hub_server_req_token_ok(struct httpd_req *req, const char *token);
 #endif
+
+// ---- the pause after a wrong token -----------------------------------------------------
+// A peer that sends a wrong token (or pairing code) is refused for HUB_AUTH_PAUSE_MS,
+// whatever it sends next: one guess a second. The pause belongs to the peer's address, so
+// a host that guesses in a loop doesn't keep the real companion out. Up to HUB_AUTH_PEERS
+// peers can be paused at once; a wrong guess from one more pauses everybody, as a single
+// shared pause would, so using many addresses buys at most HUB_AUTH_PEERS + 1 guesses a
+// second in all.
+#define HUB_AUTH_PAUSE_MS 1000
+#define HUB_AUTH_PEERS    8
+
+typedef struct {
+    struct {
+        bool used;         // paused, when last looked at
+        uint32_t addr;     // the peer's IPv4 address, only ever compared; 0 = unknown
+        uint32_t bad_ms;   // when its last wrong token came
+    } peer[HUB_AUTH_PEERS];
+    bool all;              // everybody is paused...
+    uint32_t all_ms;       // ...since then
+} hub_auth_t;              // all zero: nobody is paused
+
+// Times come from a millisecond clock that may wrap around.
+// True while `addr` is paused. (Also forgets the pauses that are over.)
+bool hub_auth_paused(hub_auth_t *a, uint32_t addr, uint32_t now_ms);
+// A wrong token or pairing code came from `addr`: its pause starts (or starts again).
+void hub_auth_note_bad(hub_auth_t *a, uint32_t addr, uint32_t now_ms);
+
+typedef enum { HUB_TOKEN_OK, HUB_TOKEN_BAD, HUB_TOKEN_PAUSED } hub_token_result_t;
+// One sign-in attempt from `addr`, with a token that was right (`ok`) or not. A paused
+// peer gets PAUSED even with the right token, and the attempt changes nothing; otherwise a
+// wrong token gets BAD and starts the peer's pause.
+hub_token_result_t hub_auth_attempt(hub_auth_t *a, uint32_t addr, uint32_t now_ms, bool ok);
 
 // Message parsers: `data` may be NULL or of the wrong type; missing or
 // invalid fields get the "unknown" defaults documented in ui.h.

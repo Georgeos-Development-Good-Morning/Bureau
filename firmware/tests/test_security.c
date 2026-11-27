@@ -1,7 +1,8 @@
-// Host tests for the security pieces: the DNS-rebinding Host check
-// (hub_host_allowed in main/hub_server.c), the pairing state machine and the
-// paired-computer list (main/pair.c), and the saved Wi-Fi networks
-// (main/wifi_store.c). Built by build.sh with ASan/UBSan.
+// Host tests for the security pieces: the DNS-rebinding Host check and the
+// per-peer pause after a wrong token (hub_host_allowed and hub_auth_* in
+// main/hub_server.c), the pairing state machine and the paired-computer list
+// (main/pair.c), and the saved Wi-Fi networks (main/wifi_store.c). Built by
+// build.sh with ASan/UBSan.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -91,6 +92,135 @@ static void test_host(void)
         }
         checks++;
     }
+}
+
+// The pause after a wrong token belongs to the peer that sent it (hub_auth_* in hub_server.c).
+static void test_auth(void)
+{
+    hub_auth_t a;
+    const uint32_t companion = 0x0A00000Au, guesser = 0x0A000063u;
+    const uint32_t t = 5000, pause = HUB_AUTH_PAUSE_MS;
+    const int slots = HUB_AUTH_PEERS;
+
+    // A right token signs in; a wrong one is refused and starts its sender's pause.
+    memset(&a, 0, sizeof(a));
+    CHECK(hub_auth_attempt(&a, companion, t, true) == HUB_TOKEN_OK);
+    CHECK(hub_auth_attempt(&a, guesser, t, false) == HUB_TOKEN_BAD);
+    // During the pause the guesser gets no other guess, right or wrong, and can't prolong it...
+    CHECK(hub_auth_attempt(&a, guesser, t + 1, false) == HUB_TOKEN_PAUSED);
+    CHECK(hub_auth_attempt(&a, guesser, t + 500, true) == HUB_TOKEN_PAUSED);
+    CHECK(hub_auth_attempt(&a, guesser, t + pause - 1, false) == HUB_TOKEN_PAUSED);
+    // ...while everybody else signs in as usual. (This used to be one pause for all: a host
+    // sending wrong tokens in a loop kept the real companion, pairing and updates out.)
+    CHECK(!hub_auth_paused(&a, companion, t + 1));
+    CHECK(hub_auth_attempt(&a, companion, t + 1, true) == HUB_TOKEN_OK);
+    CHECK(hub_auth_attempt(&a, companion, t + pause - 1, true) == HUB_TOKEN_OK);
+    CHECK(hub_auth_attempt(&a, guesser, t + pause, true) == HUB_TOKEN_OK);  // over, on time
+
+    // A host guessing every millisecond for a minute: one guess a second is looked at, and
+    // the companion (and a check that can't tell its peer, address 0) is never refused.
+    memset(&a, 0, sizeof(a));
+    int looked_at = 0;
+    for (uint32_t ms = 0; ms < 60000; ms++) {
+        if (hub_auth_attempt(&a, guesser, t + ms, false) == HUB_TOKEN_BAD) looked_at++;
+        if (ms % 7 == 0) CHECK(hub_auth_attempt(&a, companion, t + ms, true) == HUB_TOKEN_OK);
+        if (ms % 13 == 0) CHECK(!hub_auth_paused(&a, 0, t + ms));
+    }
+    CHECK(looked_at == 60);
+
+    // Peers whose address isn't known (0) share one pause, apart from everyone else's.
+    memset(&a, 0, sizeof(a));
+    CHECK(hub_auth_attempt(&a, 0, t, false) == HUB_TOKEN_BAD);
+    CHECK(hub_auth_attempt(&a, 0, t + 10, true) == HUB_TOKEN_PAUSED);
+    CHECK(hub_auth_attempt(&a, companion, t + 10, true) == HUB_TOKEN_OK);
+    CHECK(hub_auth_attempt(&a, 0, t + pause, true) == HUB_TOKEN_OK);
+
+    // A wrong pairing code is noted directly; noted again during a pause, the pause restarts.
+    memset(&a, 0, sizeof(a));
+    hub_auth_note_bad(&a, guesser, t);
+    CHECK(hub_auth_paused(&a, guesser, t) && hub_auth_paused(&a, guesser, t + pause - 1));
+    CHECK(!hub_auth_paused(&a, guesser, t + pause));
+    hub_auth_note_bad(&a, guesser, t + 2000);
+    hub_auth_note_bad(&a, guesser, t + 2600);
+    CHECK(hub_auth_paused(&a, guesser, t + 2600 + pause - 1) && !hub_auth_paused(&a, guesser, t + 2600 + pause));
+    CHECK(!hub_auth_paused(&a, companion, t + 2601));
+
+    // The millisecond clock wrapping around changes nothing.
+    memset(&a, 0, sizeof(a));
+    uint32_t w = 0xFFFFFF00u;
+    CHECK(hub_auth_attempt(&a, guesser, w, false) == HUB_TOKEN_BAD);
+    CHECK(hub_auth_attempt(&a, guesser, w + pause - 1, true) == HUB_TOKEN_PAUSED);  // wraps
+    CHECK(hub_auth_attempt(&a, companion, w + pause - 1, true) == HUB_TOKEN_OK);
+    CHECK(hub_auth_attempt(&a, guesser, w + pause, true) == HUB_TOKEN_OK);
+
+    // As many guessers as there are slots: each has its own pause, nobody else is affected.
+    memset(&a, 0, sizeof(a));
+    for (int i = 0; i < slots; i++) CHECK(hub_auth_attempt(&a, 100 + (uint32_t)i, t + (uint32_t)i, false) == HUB_TOKEN_BAD);
+    for (int i = 0; i < slots; i++) CHECK(hub_auth_paused(&a, 100 + (uint32_t)i, t + 10));
+    CHECK(hub_auth_attempt(&a, companion, t + 10, true) == HUB_TOKEN_OK);
+    // One guesser more: its guess is looked at, then everybody waits, as with one shared
+    // pause, so that many addresses don't buy many guesses.
+    CHECK(hub_auth_attempt(&a, 200, t + 20, false) == HUB_TOKEN_BAD);
+    CHECK(hub_auth_attempt(&a, companion, t + 21, true) == HUB_TOKEN_PAUSED);
+    CHECK(hub_auth_attempt(&a, 201, t + 21, false) == HUB_TOKEN_PAUSED);  // an address never seen
+    CHECK(hub_auth_paused(&a, 0, t + 500) && hub_auth_paused(&a, 100, t + 500));
+    CHECK(hub_auth_paused(&a, companion, t + 20 + pause - 1));
+    CHECK(hub_auth_attempt(&a, companion, t + 20 + pause, true) == HUB_TOKEN_OK);
+    CHECK(hub_auth_attempt(&a, 201, t + 20 + pause, true) == HUB_TOKEN_OK);
+
+    // Slots come back when their pauses are over: the next eight guessers fit again.
+    memset(&a, 0, sizeof(a));
+    for (int i = 0; i < slots; i++) CHECK(hub_auth_attempt(&a, 100 + (uint32_t)i, t, false) == HUB_TOKEN_BAD);
+    for (int i = 0; i < slots; i++) CHECK(hub_auth_attempt(&a, 300 + (uint32_t)i, t + pause, false) == HUB_TOKEN_BAD);
+    CHECK(hub_auth_attempt(&a, companion, t + pause + 1, true) == HUB_TOKEN_OK);
+    // And one peer guessing again and again only ever holds one of them.
+    memset(&a, 0, sizeof(a));
+    for (uint32_t k = 0; k < 50; k++) CHECK(hub_auth_attempt(&a, guesser, t + k * pause, false) == HUB_TOKEN_BAD);
+    for (int i = 0; i < slots - 1; i++) CHECK(hub_auth_attempt(&a, 100 + (uint32_t)i, t + 49 * pause + 1, false) == HUB_TOKEN_BAD);
+    CHECK(hub_auth_attempt(&a, companion, t + 49 * pause + 2, true) == HUB_TOKEN_OK);
+
+    // A guesser with hundreds of addresses, four tries every millisecond for half a minute:
+    // slots + 1 guesses a second are looked at in all, however it spreads them.
+    memset(&a, 0, sizeof(a));
+    srand(5);
+    looked_at = 0;
+    for (uint32_t ms = 0; ms < 30000; ms++) {
+        for (int k = 0; k < 4; k++) {
+            if (hub_auth_attempt(&a, 1000 + (uint32_t)(rand() % 500), t + ms, false) == HUB_TOKEN_BAD) looked_at++;
+        }
+    }
+    CHECK(looked_at > 30 && looked_at <= (slots + 1) * 30);
+
+    // Random peers, times and tokens (starting just before the clock wraps). Whatever
+    // happens: no address gets a second guess within its pause, slot or no slot; and a peer
+    // is refused only for its own wrong guess, or when more addresses than there are slots
+    // guessed wrong within the last two pauses.
+    enum { PEERS = 12 };
+    uint32_t last_bad[PEERS] = {0};
+    bool had_bad[PEERS] = {false};
+    memset(&a, 0, sizeof(a));
+    uint32_t now = 0xFFFF0000u;
+    int refused = 0, everybody = 0;
+    for (int n = 0; n < 400000; n++) {
+        now += (uint32_t)(rand() % 3 ? rand() % 40 : rand() % 1500);
+        int p = rand() % (n % 5000 < 2500 ? PEERS : 4);  // crowded, then calm
+        bool own = had_bad[p] && (uint32_t)(now - last_bad[p]) < pause;
+        hub_token_result_t r = hub_auth_attempt(&a, 50 + (uint32_t)p, now, rand() % 4 == 0);
+        if (own) CHECK(r == HUB_TOKEN_PAUSED);
+        if (r == HUB_TOKEN_PAUSED) {
+            refused++;
+            int recent = 0;
+            for (int k = 0; k < PEERS; k++) recent += had_bad[k] && (uint32_t)(now - last_bad[k]) < 2 * pause;
+            if (!own) {
+                CHECK(recent > slots);
+                everybody++;
+            }
+        } else if (r == HUB_TOKEN_BAD) {
+            had_bad[p] = true;
+            last_bad[p] = now;
+        }
+    }
+    CHECK(refused > 1000 && everybody > 100 && everybody < refused);
 }
 
 static void test_pair_sm(void)
@@ -342,6 +472,7 @@ static void test_wifi(void)
 int main(void)
 {
     test_host();
+    test_auth();
     test_pair_sm();
     test_pair_code();
     test_pair_list();
