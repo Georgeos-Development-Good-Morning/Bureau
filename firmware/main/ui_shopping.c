@@ -4,6 +4,9 @@
 // Items are added from a phone at http://<hostname>.local: the basket card ends with
 // that address and a QR code that opens it, and the empty list shows them big.
 //
+// Ticking shows the tick where you tapped (the ring fills, the text is struck through) and
+// moves the row a beat later; ticking the last item throws confetti. Both only with Animations.
+//
 // Rows are a pool: built the first time they are needed, then moved between the
 // two piles and re-labelled, never rebuilt (the list holds up to 40 items).
 #include <string.h>
@@ -31,6 +34,10 @@ static int s_built;
 static lv_obj_t *s_sub, *s_clear, *s_left, *s_buy, *s_buy_title, *s_done, *s_basket_card, *s_basket, *s_basket_title,
     *s_basket_hint, *s_empty;
 static bool s_async;
+#define TICK_HOLD_MS 320          // the tick shows in place this long before the row moves
+static lv_timer_t *s_hold;        // that wait
+static bool s_tapped_tick;        // the next refresh follows a tap that ticked an item off
+static int s_left_before = -1;    // items to buy at the last refresh (-1: not built yet)
 
 static void refresh(void);
 
@@ -47,8 +54,29 @@ static void row_cb(lv_event_t *e)
     lv_indev_t *in = lv_indev_active();
     if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;
     row_t *r = lv_event_get_user_data(e);
+    bool ticking = lv_obj_get_parent(r->row) == s_buy;
     if (!shopping_toggle(r->id)) return;
+    if (ticking) {
+        s_tapped_tick = true;
+        if (ANIM) {
+            // The tick lands here first: a filled ring with its check, the text struck through.
+            uint32_t ident = TK.id[UI_ID_SHOPPING];
+            lv_obj_set_style_bg_opa(r->circle, LV_OPA_COVER, 0);
+            ui_bg(r->circle, ident);
+            ui_show(r->check, true);
+            ui_text_color(r->check, ui_ink_on(ident));
+            ui_text_color(r->text, TK.text2);
+            lv_obj_set_style_text_decor(r->text, LV_TEXT_DECOR_STRIKETHROUGH, 0);
+        }
+    }
     ui_nav_broadcast(UI_EV_SHOPPING);  // Home's tile; our own refresh runs once this event is over
+}
+
+static void hold_done(lv_timer_t *t)
+{
+    (void)t;
+    s_hold = NULL;  // a one-shot timer deletes itself
+    refresh();
 }
 
 static void clear_ok(void *user)
@@ -159,6 +187,11 @@ static void refresh(void)
     else if (g_ui.fr) lv_label_set_text_fmt(s_sub, "%d sur %d à acheter", left, total);
     else lv_label_set_text_fmt(s_sub, "%d of %d to buy", left, total);
     ui_show(s_clear, ticked > 0);
+    // The last item ticked off, by a tap here (not a phone emptying the list): celebrate.
+    if (s_tapped_tick && s_left_before > 0 && left == 0 && total > 0)
+        ui_confetti(UI_BODY_X, UI_BODY_Y, UI_BODY_W, UI_BODY_H);
+    s_tapped_tick = false;
+    s_left_before = left;
     ui_show(s_empty, total == 0);
     ui_show(s_left, total > 0);
     ui_show(s_basket_card, total > 0);
@@ -167,6 +200,8 @@ static void refresh(void)
 static void build(lv_obj_t *body)
 {
     s_built = 0;
+    s_left_before = -1;
+    s_tapped_tick = false;
     lv_obj_t *actions = ui_nav_header_actions(UI_TAB_SHOPPING);
     s_sub = ui_label(actions, FT.label, TK.text2, "");
     s_clear = ui_button(actions, TR("Clear basket", "Vider le panier"), UI_BTN_SECONDARY, clear_cb, NULL);
@@ -232,6 +267,12 @@ static void event(int ev)
 {
     switch (ev) {
     case UI_EV_SHOPPING:
+        if (s_hold) break;  // already waiting to move the row just ticked
+        if (s_tapped_tick && ANIM) {
+            s_hold = lv_timer_create(hold_done, TICK_HOLD_MS, NULL);
+            lv_timer_set_repeat_count(s_hold, 1);
+            break;
+        }
         // Often sent from inside a row's own tap: move rows once that event is over.
         if (!s_async) {
             s_async = true;
@@ -241,6 +282,8 @@ static void event(int ev)
     case UI_EV_DESTROY:
         if (s_async) lv_async_call_cancel(refresh_async, NULL);
         s_async = false;
+        if (s_hold) lv_timer_delete(s_hold);
+        s_hold = NULL;
         break;
     default: break;
     }

@@ -173,12 +173,24 @@ static void clock_refresh(void)
     else snprintf(buf, sizeof(buf), "%s, %s %d", ui_weekday(tm.tm_wday), ui_month(tm.tm_mon), tm.tm_mday);
     if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';  // "Mercredi 25 novembre"
     set_text(s_date, buf);
-    int part = tm.tm_hour < 5 ? 3 : tm.tm_hour < 12 ? 0 : tm.tm_hour < 18 ? 1 : tm.tm_hour < 22 ? 2 : 3;
-    static const char *const en[4] = {"Good morning", "Good afternoon", "Good evening", "Good night"};
-    static const char *const fr[4] = {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"};
-    set_text(s_greet, g_ui.fr ? fr[part] : en[part]);
+    set_text(s_greet, ui_greeting(&tm));
     bool day = tm.tm_hour >= 6 && tm.tm_hour < 19;
     ui_bg(s_greet_dot, day ? TK.sun : (TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.moon));
+}
+
+// The clock's greeting: the time of day, with a little personality at a few moments of the
+// week. Short enough for the clock tile in both languages.
+const char *ui_greeting(const struct tm *tm)
+{
+    int h = tm->tm_hour, wd = tm->tm_wday;  // 0 = Sunday
+    if (h < 5) return TR("Still up?", "Encore debout ?");
+    if (wd == 1 && h < 12) return TR("New week, let's go", "Bonne semaine !");
+    if (wd == 5 && h >= 12 && h < 18) return TR("Happy Friday", "Bon vendredi");
+    if ((wd == 6 || wd == 0) && h >= 8 && h < 18) return TR("Happy weekend", "Bon week-end");
+    int part = h < 12 ? 0 : h < 18 ? 1 : h < 22 ? 2 : 3;
+    static const char *const en[4] = {"Good morning", "Good afternoon", "Good evening", "Good night"};
+    static const char *const fr[4] = {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"};
+    return g_ui.fr ? fr[part] : en[part];
 }
 
 // ---- weather --------------------------------------------------------------------------------

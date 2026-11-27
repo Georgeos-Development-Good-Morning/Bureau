@@ -93,6 +93,19 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   to "Tomorrow". `ui_empty` hints wrap (see above).
 - Simulator: `sim/build.sh` rebuilds LVGL when `lv_conf.h` changes.
 
+**Delight pass (2026-11-27, board only, all behind the Animations setting)**
+- Shopping: a tick shows in place (filled ring, struck-through text) for 320 ms before the
+  row moves to the basket; ticking the last item by a tap throws confetti (`ui_confetti`:
+  28 pieces on the top layer, position + bg opacity only, self-deleting after ~1.5 s).
+- Lights: a light switched on while you watch warms up: its halo rings fade in (inner,
+  then outer). Opening the page or reusing a card for another light doesn't replay it.
+- Home greeting with a little personality (`ui_greeting`): "Still up?" before 5:00,
+  "New week, let's go" Monday morning, "Happy Friday" Friday afternoon, "Happy weekend"
+  weekend daytime (and French); otherwise the time of day as before.
+- Simulator: `BUREAU_DAYS=N` (another date) and sequence steps `lit`, `ms:N`, `tapq:x:y`.
+  Checked: renders mid-motion and with Animations off, EN/FR, three themes; ASan sweep
+  and sequences that rebuild the UI mid-confetti are clean.
+
 **Claude Code integration**
 - Hooks + status line → `bureau claude-hook` / `claude-statusline` → private spool folder
   → companion tracker → `claude` message. Only session id prefix, project folder name,

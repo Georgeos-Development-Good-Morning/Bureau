@@ -58,6 +58,7 @@ typedef struct {
     int light;  // index in g_ui.lights
     int icon_size, cw;  // cw: content width
     bool tall;
+    int8_t was_lit;  // lit at the last paint (-1: not painted yet), to warm up only on a change
 } card_t;
 
 typedef struct {
@@ -367,6 +368,7 @@ static card_t *card_get(int k)
     if (k < s_cards_built) return c;
     s_cards_built = k + 1;
     memset(c, 0, sizeof(*c));
+    c->was_lit = -1;
     c->card = ui_card(s_body);
     lv_obj_set_style_pad_all(c->card, CARD_PAD, 0);
     lv_obj_add_flag(c->card, LV_OBJ_FLAG_CLICKABLE);
@@ -537,6 +539,29 @@ static void card_show(card_t *c)
     ui_show(c->halo2, c->tall && lit);
     ui_bg(c->halo, p.halo);
     ui_bg(c->halo2, p.halo2);
+    // Switched on while you watch: the glow fades in, the outer ring a little after the inner.
+    if (c->tall && lit && c->was_lit == 0 && ANIM) {
+        lv_obj_t *rings[2] = {c->halo, c->halo2};
+        for (int k = 0; k < 2; k++) {
+            lv_anim_t a;
+            lv_anim_init(&a);
+            lv_anim_set_var(&a, rings[k]);
+            lv_anim_set_exec_cb(&a, ui_anim_bg_opa_cb);
+            lv_anim_set_values(&a, LV_OPA_TRANSP, LV_OPA_COVER);
+            lv_anim_set_delay(&a, k * 120);
+            lv_anim_set_duration(&a, UI_DUR_SLOW);
+            lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+            lv_obj_set_style_bg_opa(rings[k], LV_OPA_TRANSP, 0);
+            lv_anim_start(&a);
+        }
+    } else if (!lit || !lv_anim_get(c->halo2, ui_anim_bg_opa_cb)) {
+        // Not warming up (any more): the rings at full strength, ready for next time.
+        lv_anim_delete(c->halo, ui_anim_bg_opa_cb);
+        lv_anim_delete(c->halo2, ui_anim_bg_opa_cb);
+        lv_obj_set_style_bg_opa(c->halo, LV_OPA_COVER, 0);
+        lv_obj_set_style_bg_opa(c->halo2, LV_OPA_COVER, 0);
+    }
+    c->was_lit = lit;
     // Waiting for the companion: the bulb breathes.
     ui_pulse(c->disc, pending, 500);
 
@@ -664,7 +689,10 @@ static void refresh(void)
     int kl = 0, ks = 0;
     for (int i = 0; i < g_ui.n_lights; i++) {
         if (g_ui.lights[i].scene) s_scene[ks++].light = i;
-        else s_card[kl++].light = i;
+        else {
+            if (s_card[kl].light != i) s_card[kl].was_lit = -1;  // another light now: no warm-up from its state
+            s_card[kl++].light = i;
+        }
     }
     for (int k = 0; k < s_cards_built; k++) {
         ui_show(s_card[k].card, k < nl);

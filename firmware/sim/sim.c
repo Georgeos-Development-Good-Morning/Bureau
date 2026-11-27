@@ -18,6 +18,7 @@
 // BUREAU_PRESS="x,y" holds a finger there while the image is written (press feedback).
 // BUREAU_THEME=midnight|aurora|frost picks the theme (as if chosen in Settings).
 // BUREAU_CLOCK="9:41" freezes the clock at that time (today's date), for repeatable screenshots.
+// BUREAU_DAYS=3 moves the date 3 days on (e.g. to see Monday's greeting).
 // Standby shows its morning summary from 6:00 to 10:00 (e.g. BUREAU_CLOCK=7:30); BUREAU_OFF=25 turns it off.
 // BUREAU_AGE=200: 200 s pass with no message before the image (before Standby opens with "ambient":
 // its morning bus card then shows stale data).
@@ -100,6 +101,7 @@ extern int sim_backlight_pct(void);
 time_t time(time_t*t){
   struct timespec ts; clock_gettime(CLOCK_REALTIME,&ts); time_t now=ts.tv_sec;
   const char*c=getenv("BUREAU_CLOCK"); int h,m;
+  if(getenv("BUREAU_DAYS")) now+=(time_t)atoi(getenv("BUREAU_DAYS"))*86400;  // another day (Home's greetings)
   if(c && sscanf(c,"%d:%d",&h,&m)==2){ struct tm tm; localtime_r(&now,&tm); tm.tm_hour=h; tm.tm_min=m; tm.tm_sec=0; now=mktime(&tm); }
   if(t) *t=now;
   return now; }
@@ -279,7 +281,8 @@ int main(int argc,char**argv){
            tabs[shown_tab],ui_page_obj_count(shown_tab),count_objs(lv_layer_top())-1,count_objs(scr)); }
   // BUREAU_SEQ="music,fr,lights,off,aurora,on,home": then do these in order, 0.6 s apart: open a tab
   // (its name), "apps" / "close" (the sheet), "en" / "fr", a theme name, "off" / "on" (the computer
-  // leaves / comes back and sends everything again), "tap:x:y", "wait:s". Then prints every page's
+  // leaves / comes back and sends everything again), "tap:x:y", "wait:s", "lit", "ms:N", "tapq:x:y" (a tap,
+// no wait after; see the loop). Then prints every page's
   // object count ("-" = not built). For memory checks (SIM_ASAN=1) and object counts.
   if(getenv("BUREAU_SEQ")){
     char seq[512]; snprintf(seq,sizeof seq,"%s",getenv("BUREAU_SEQ"));
@@ -298,6 +301,11 @@ int main(int argc,char**argv){
         ui_set_lights(li,n_li); ui_set_countdowns(cd,6); ui_set_sites(si,4); ui_set_stats(&s); ui_set_media(&m); }
       if(sscanf(tk,"tap:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; }
       if(sscanf(tk,"wait:%d",&x)==1) run(x*100);
+      // "lit": the companion reports the TV strip on (80 %), and the image is taken 250 ms later,
+      // mid warm-up. "ms:N": N ms pass. Neither waits the usual 0.6 s afterwards.
+      if(!strcmp(tk,"lit")){ li[1]=(ui_light_t){"strip","TV strip",false,1,80}; ui_set_lights(li,n_li); run(25); continue; }
+      if(sscanf(tk,"ms:%d",&x)==1){ run(x/10); continue; }
+      if(sscanf(tk,"tapq:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; run(1); continue; }
       run(60);
     }
     printf("pages:");

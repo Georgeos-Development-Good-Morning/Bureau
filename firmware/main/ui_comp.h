@@ -173,6 +173,10 @@ void ui_overlays_clear(void);
 // ---- motion ---------------------------------------------------------------------------------
 // Background opacity breathing (status dots). Stops and restores full opacity when off.
 void ui_pulse(lv_obj_t *obj, bool on, int period_ms);
+// A short burst of confetti falling over the screen area x, y, w, h (screen coordinates), for
+// a moment worth celebrating. Small pieces on the top layer that ignore touches and delete
+// themselves after ~1.5 s; only position and opacity move. Nothing without Animations.
+void ui_confetti(int x, int y, int w, int h);
 void ui_anim_x_cb(void *obj, int32_t v);
 void ui_anim_y_cb(void *obj, int32_t v);
 void ui_anim_height_cb(void *obj, int32_t v);

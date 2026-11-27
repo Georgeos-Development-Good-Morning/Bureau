@@ -763,6 +763,53 @@ void ui_pulse(lv_obj_t *obj, bool on, int period_ms)
     lv_anim_start(&a);
 }
 
+// ---- confetti -------------------------------------------------------------------------------
+#define CONFETTI_N 28
+
+static void confetti_done(lv_anim_t *a) { lv_obj_delete(a->var); }
+
+void ui_confetti(int x, int y, int w, int h)
+{
+    if (!ANIM || w <= 0 || h <= 0) return;
+    // The app colours: it looks like the whole board is cheering.
+    static const int ids[] = {UI_ID_SHOPPING, UI_ID_MUSIC, UI_ID_LIGHTS, UI_ID_SYSTEM, UI_ID_TRANSIT, UI_ID_CLAUDE};
+    for (int i = 0; i < CONFETTI_N; i++) {
+        int shape = (int)lv_rand(0, 2);  // a dot, a tall strip or a wide strip
+        int pw = shape == 0 ? 9 : shape == 1 ? 6 : 13, ph = shape == 0 ? 9 : shape == 1 ? 13 : 6;
+        lv_obj_t *p = ui_rect(lv_layer_top(), 0, 0, pw, ph, TK.id[ids[i % 6]], shape == 0 ? UI_R_FULL : 2);
+        lv_obj_remove_flag(p, LV_OBJ_FLAG_CLICKABLE);
+        int x0 = x + (int)lv_rand(0, (uint32_t)(w - pw));
+        int drift = (int)lv_rand(0, 80) - 40;
+        int fall = h / 2 + (int)lv_rand(0, (uint32_t)(h / 2));
+        uint32_t delay = lv_rand(0, 280), dur = lv_rand(950, 1400);
+        lv_obj_set_pos(p, x0, y - ph);
+
+        lv_anim_t a;
+        lv_anim_init(&a);
+        lv_anim_set_var(&a, p);
+        lv_anim_set_delay(&a, delay);
+        lv_anim_set_duration(&a, dur);
+        lv_anim_set_exec_cb(&a, ui_anim_y_cb);
+        lv_anim_set_values(&a, y - ph, y + fall);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_in);  // falls faster and faster, like it should
+        lv_anim_start(&a);
+
+        lv_anim_set_exec_cb(&a, ui_anim_x_cb);
+        lv_anim_set_values(&a, x0, x0 + drift);
+        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
+        lv_anim_start(&a);
+
+        // Fades out over the last third; deleting the piece ends its other animations too.
+        lv_anim_set_exec_cb(&a, ui_anim_bg_opa_cb);
+        lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
+        lv_anim_set_delay(&a, delay + dur * 2 / 3);
+        lv_anim_set_duration(&a, dur / 3);
+        lv_anim_set_path_cb(&a, lv_anim_path_linear);
+        lv_anim_set_completed_cb(&a, confetti_done);
+        lv_anim_start(&a);
+    }
+}
+
 // ---- equaliser ------------------------------------------------------------------------------
 void ui_eq_make(ui_eq_t *eq, lv_obj_t *box, int n, int bar_w, int gap, int min_h, int max_h, uint32_t color)
 {

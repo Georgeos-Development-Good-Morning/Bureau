@@ -258,6 +258,9 @@ static inline bool ui_dnd_active(void) { return g_ui.dnd; }
 #define UI_MORNING_START 6
 #define UI_MORNING_END   10
 bool ui_morning_now(void);
+// The Home clock's greeting for that local time ("Good morning", "Happy Friday", ...).
+struct tm;
+const char *ui_greeting(const struct tm *tm);
 // Seconds since the last transit message (kept by ui_transit.c's model); -1 when none.
 int ui_transit_age_s(void);
 #define UI_TRANSIT_STALE_S 150
