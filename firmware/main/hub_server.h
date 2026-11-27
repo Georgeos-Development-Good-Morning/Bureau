@@ -46,7 +46,8 @@ bool hub_token_equal(const char *got, const char *want);
 // Always 0-terminates when cap > 0. Returns the length written.
 size_t hub_utf8_copy(char *dst, size_t cap, const char *src);
 
-// False if the JSON text nests arrays/objects deeper than max_depth.
+// False if the JSON text nests arrays/objects deeper than max_depth anywhere in its
+// `len` bytes (a 0 byte doesn't end it: it doesn't end cJSON_ParseWithLength() either).
 bool hub_json_depth_ok(const char *text, size_t len, int max_depth);
 
 // Album-art frame header check. See "Binary frames" in PROTOCOL.md.

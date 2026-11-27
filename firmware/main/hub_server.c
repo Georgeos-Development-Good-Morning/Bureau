@@ -84,7 +84,9 @@ bool hub_json_depth_ok(const char *text, size_t len, int max_depth)
 {
     int depth = 0;
     bool in_string = false, escaped = false;
-    for (size_t i = 0; i < len && text[i]; i++) {
+    // All `len` bytes, 0 bytes included: cJSON_ParseWithLength() doesn't stop at one (it
+    // skips it as white space, or keeps it inside a string) and parses what follows.
+    for (size_t i = 0; i < len; i++) {
         char c = text[i];
         if (in_string) {
             if (escaped) escaped = false;

@@ -54,6 +54,67 @@ static void test_utf8(void)
     CHECK(!strcmp((hub_utf8_copy(b, sizeof(b), "a\tb\nc\x7f"), b), "a b\nc "));
 }
 
+// Deepest nesting of arrays and objects in a parsed tree: 0 for a number or a string, 1 for [].
+// Measured on what cJSON built, so it owes nothing to hub_json_depth_ok().
+static int json_depth(const cJSON *j)
+{
+    int deepest = 0;
+    for (const cJSON *c = j ? j->child : NULL; c; c = c->next) {
+        int d = json_depth(c);
+        if (d > deepest) deepest = d;
+    }
+    return cJSON_IsArray(j) || cJSON_IsObject(j) ? deepest + 1 : 0;
+}
+
+// The stack cJSON uses to parse `text`, in bytes, whether or not the parse succeeds: the
+// thing the depth limit is there to bound. Read in cJSON's allocation hook, which it calls
+// at every level on the way down.
+static uintptr_t probe_low;
+
+static void *probe_malloc(size_t n)
+{
+    uintptr_t sp = (uintptr_t)__builtin_frame_address(0);
+    if (sp < probe_low) probe_low = sp;
+    return malloc(n);
+}
+
+static size_t parse_stack(const char *text, size_t len)
+{
+    cJSON_Hooks probe = {probe_malloc, free};
+    cJSON_InitHooks(&probe);
+    uintptr_t base = probe_low = (uintptr_t)__builtin_frame_address(0);
+    cJSON_Delete(cJSON_ParseWithLength(text, len));
+    cJSON_InitHooks(NULL);
+    return (size_t)(base - probe_low);
+}
+
+// `depth` nested arrays (or objects) around one string: "[[[\"x\"]]]", "{\"a\":{\"a\":\"x\"}}".
+static size_t nested(char *out, int depth, bool objects)
+{
+    size_t n = 0;
+    for (int d = 0; d < depth; d++) n += (size_t)sprintf(out + n, "%s", objects ? "{\"a\":" : "[");
+    n += (size_t)sprintf(out + n, "\"x\"");
+    for (int d = 0; d < depth; d++) out[n++] = objects ? '}' : ']';
+    out[n] = 0;
+    return n;
+}
+
+// More stack than any text within the depth limit needs: what twice the limit takes.
+static size_t stack_limit(void)
+{
+    static size_t limit;
+    if (!limit) {
+        char text[HUB_JSON_MAX_DEPTH * 2 * 7 + 8];
+        size_t arrays = parse_stack(text, nested(text, 2 * HUB_JSON_MAX_DEPTH, false));
+        size_t objects = parse_stack(text, nested(text, 2 * HUB_JSON_MAX_DEPTH, true));
+        limit = arrays > objects ? arrays : objects;
+        // The probe does see nesting: each level costs stack.
+        CHECK(parse_stack(text, nested(text, HUB_JSON_MAX_DEPTH, false)) < arrays);
+        CHECK(parse_stack(text, nested(text, HUB_JSON_MAX_DEPTH, true)) < objects);
+    }
+    return limit;
+}
+
 static void test_depth(void)
 {
     char deep[2100];
@@ -72,6 +133,120 @@ static void test_depth(void)
     CHECK(hub_json_depth_ok(s, strlen(s), 2));
     // The length limit is honoured.
     CHECK(hub_json_depth_ok(deep, 16, 16));
+
+    // A 0 byte ends nothing: cJSON is given the frame's length, takes the 0 for white space
+    // and parses on. "[", 0, then 900 more levels fits in a frame sent before signing in.
+    static char frame[2048];
+    size_t n = 0;
+    frame[n++] = '[';
+    frame[n++] = 0;
+    memset(frame + n, '[', 900);
+    n += 900;
+    memset(frame + n, ']', 900);
+    n += 900;
+    frame[n++] = ']';
+    cJSON *j = cJSON_ParseWithLength(frame, n);
+    CHECK(j && json_depth(j) == 901);  // what cJSON makes of it
+    cJSON_Delete(j);
+    CHECK(parse_stack(frame, n) > stack_limit());
+    CHECK(!hub_json_depth_ok(frame, n, HUB_JSON_MAX_DEPTH));
+    CHECK(!hub_json_depth_ok(frame, n - 901, HUB_JSON_MAX_DEPTH));  // never closed: as deep on the way in
+    // A 0 as the first byte, between tokens, and inside a string: what follows still counts.
+    static const char first[] = "\0[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]";                        // 17
+    static const char between[] = "{\"a\":1,\0\"b\":[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]}";        // 1 + 16
+    static const char in_string[] = "{\"a\":\"x\0y\",\"b\":[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]}";  // 1 + 16
+    const struct { const char *text; size_t len; } hidden[] = {
+        {first, sizeof(first) - 1}, {between, sizeof(between) - 1}, {in_string, sizeof(in_string) - 1}};
+    for (size_t i = 0; i < sizeof(hidden) / sizeof(hidden[0]); i++) {
+        j = cJSON_ParseWithLength(hidden[i].text, hidden[i].len);
+        CHECK(j && json_depth(j) == 17);
+        cJSON_Delete(j);
+        CHECK(!hub_json_depth_ok(hidden[i].text, hidden[i].len, HUB_JSON_MAX_DEPTH));
+        CHECK(hub_json_depth_ok(hidden[i].text, hidden[i].len, 17));
+    }
+    // Nor does a 0 inside a string end the string: these brackets are text.
+    static const char text[] = "{\"a\":\"[[[[\0[[[[[[[[[[[[[[[[[[[[\",\"b\":[1]}";
+    j = cJSON_ParseWithLength(text, sizeof(text) - 1);
+    CHECK(j && json_depth(j) == 2);
+    cJSON_Delete(j);
+    CHECK(hub_json_depth_ok(text, sizeof(text) - 1, 2));
+    CHECK(!hub_json_depth_ok(text, sizeof(text) - 1, 1));
+}
+
+// A 0 byte and other bytes cJSON skips as white space (anything up to 32).
+static size_t fuzz_pad(char *out, size_t n)
+{
+    static const char pad[] = {0, 0, ' ', '\n', '\t', 1};
+    for (int k = rand() % 3; k > 0; k--) out[n++] = pad[rand() % (int)sizeof(pad)];
+    return n;
+}
+
+// A string of brackets, 0 bytes and escaped quotes: none of it is structure.
+static size_t fuzz_string(char *out, size_t n)
+{
+    static const char *const bit[] = {"[", "]", "{", "}", "\\\"", "\\\\", "a", ",", ":", ""};
+    out[n++] = '"';
+    for (int k = rand() % 8; k > 0; k--) {
+        int b = rand() % (int)(sizeof(bit) / sizeof(bit[0]));
+        if (bit[b][0]) n += (size_t)sprintf(out + n, "%s", bit[b]);
+        else out[n++] = 0;
+    }
+    out[n++] = '"';
+    return n;
+}
+
+// Documents built to a known depth, dressed as a hostile peer would to hide it. The check
+// must agree with how they were built, exactly; and whatever it accepts, whole or cut short
+// (cJSON goes as deep before it gives up), must parse in the stack the limit allows.
+static void depth_fuzz(void)
+{
+    static char text[8192];
+    const int max = HUB_JSON_MAX_DEPTH;
+    int accepted = 0, refused = 0;
+    for (int iter = 0; iter < 20000; iter++) {
+        int depth = 1 + rand() % (2 * max + 8);
+        char closer[2 * HUB_JSON_MAX_DEPTH + 8];
+        size_t n = 0, too_deep = 0;  // too_deep: the text up to and including the bracket that goes past the limit
+        for (int d = 0; d < depth; d++) {
+            n = fuzz_pad(text, n);
+            bool object = rand() & 1;
+            text[n++] = object ? '{' : '[';
+            closer[d] = object ? '}' : ']';
+            if (d == max) too_deep = n;
+            n = fuzz_pad(text, n);
+            if (object) {
+                n = fuzz_string(text, n);
+                n = fuzz_pad(text, n);
+                text[n++] = ':';
+            } else if (rand() % 3 == 0) {
+                n = fuzz_string(text, n);
+                n = fuzz_pad(text, n);
+                text[n++] = ',';
+            }
+        }
+        n = fuzz_pad(text, n);
+        n = fuzz_string(text, n);
+        for (int d = depth - 1; d >= 0; d--) {
+            n = fuzz_pad(text, n);
+            text[n++] = closer[d];
+        }
+        CHECK(n < sizeof(text));
+
+        cJSON *j = cJSON_ParseWithLength(text, n);
+        CHECK(j && json_depth(j) == depth);  // the generator makes what it says
+        cJSON_Delete(j);
+        bool ok = hub_json_depth_ok(text, n, max);
+        CHECK(ok == (depth <= max));
+        if (ok) CHECK(parse_stack(text, n) <= stack_limit());
+        if (ok) accepted++;
+        else refused++;
+
+        size_t cut = (size_t)rand() % (n + 1);
+        ok = hub_json_depth_ok(text, cut, max);
+        CHECK(ok == (depth <= max || cut < too_deep));
+        if (ok) CHECK(parse_stack(text, cut) <= stack_limit());
+    }
+    CHECK(accepted > 1000 && refused > 1000);
 }
 
 static void test_art(void)
@@ -445,15 +620,20 @@ static void fuzz(void)
         for (int p = 0; p < parts; p++) {
             const char *f = frag[rand() % (sizeof(frag) / sizeof(frag[0]))];
             size_t k = strlen(f);
-            if (n + k + 1 >= sizeof(text)) break;
+            if (n + k + 8 >= sizeof(text)) break;
             memcpy(text + n, f, k);
             n += k;
+            // 0 bytes too, between tokens and inside strings: a frame is bytes with a length.
+            int zero = rand() % 12;
+            if (zero == 0) text[n++] = 0;
+            else if (zero == 1) n += (size_t)sprintf(text + n, "\"a%c[\"", 0);
         }
         text[n] = 0;
         if (!hub_json_depth_ok(text, n, HUB_JSON_MAX_DEPTH)) continue;
         cJSON *j = cJSON_ParseWithLength(text, n);
         if (!j) continue;
         parsed++;
+        CHECK(json_depth(j) <= HUB_JSON_MAX_DEPTH);  // measured on the tree, not by the check that let it in
         static char t1[HUB_MEDIA_TEXT_LEN], t2[HUB_MEDIA_TEXT_LEN];
         static ui_transit_t tr;
         static ui_github_t gh;
@@ -485,6 +665,7 @@ static void fuzz(void)
         cJSON_Delete(j);
     }
     CHECK(parsed > 100);
+    depth_fuzz();
     claude_fuzz();
     // Random bytes as art frames.
     static uint8_t art[64];
