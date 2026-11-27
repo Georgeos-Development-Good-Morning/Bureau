@@ -1,7 +1,8 @@
 // Shopping: the list kept on the board (shopping.c), as two piles. Tap an item
 // in "To buy" and it drops into "In the basket" (dimmed, struck through); tap it
 // there to put it back. "Clear basket" asks first, then removes the ticked items.
-// Items are added from a phone at http://<hostname>.local.
+// Items are added from a phone at http://<hostname>.local: the basket card ends with
+// that address and a QR code that opens it, and the empty list shows them big.
 //
 // Rows are a pool: built the first time they are needed, then moved between the
 // two piles and re-labelled, never rebuilt (the list holds up to 40 items).
@@ -16,6 +17,9 @@
 #define CIRCLE   28
 #define BUY_H    60   // a one-line row in "To buy"
 #define BASKET_H 48   // a one-line row in the basket
+#define PHONE_H  144  // the "add from your phone" footer under the basket
+#define PHONE_QR 124  // ~14 mm on this panel, 4 px modules: a phone reads it from a hand's width away
+#define PHONE_URL "http://" CONFIG_BUREAU_HOSTNAME ".local"
 
 typedef struct {
     lv_obj_t *row, *circle, *check, *text;
@@ -122,7 +126,7 @@ static void row_set(row_t *r, const shop_item_t *it, lv_obj_t *pile, int index)
     lv_obj_set_style_border_color(r->circle, UI_HEX(done ? check_c : ident), 0);
     ui_show(r->check, done);
     ui_text_color(r->check, ui_ink_on(check_c));
-    ui_text_color(r->text, done ? TK.text3 : TK.text);
+    ui_text_color(r->text, done ? TK.text2 : TK.text);  // dimmed, still readable across the room
     lv_obj_set_style_text_decor(r->text, done ? LV_TEXT_DECOR_STRIKETHROUGH : LV_TEXT_DECOR_NONE, 0);
 }
 
@@ -188,7 +192,7 @@ static void build(lv_obj_t *body)
     lv_obj_set_pos(s_basket_card, LEFT_W + UI_GAP, 0);
     lv_obj_set_style_pad_all(s_basket_card, UI_SP_S, 0);
     s_basket = ui_scroll_pile(s_basket_card, 0);
-    lv_obj_set_size(s_basket, LV_PCT(100), LV_PCT(100));
+    lv_obj_set_size(s_basket, LV_PCT(100), UI_BODY_H - 2 * UI_SP_S - PHONE_H);
     s_basket_title = ui_section(s_basket, "", TK.text2);
     lv_obj_set_style_pad_all(s_basket_title, UI_SP_S, 0);
     s_basket_hint = ui_label(s_basket, FT.label, TK.text3, TR("Tap an item to tick it off. It lands here.",
@@ -198,10 +202,29 @@ static void build(lv_obj_t *body)
     lv_obj_add_flag(s_basket_hint, LV_OBJ_FLAG_FLOATING);
     lv_obj_align(s_basket_hint, LV_ALIGN_TOP_LEFT, 0, 40);
 
+    // Under the basket: how items get onto the list.
+    lv_obj_t *phone = ui_box(s_basket_card);
+    lv_obj_set_size(phone, LV_PCT(100), PHONE_H);
+    lv_obj_align(phone, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    lv_obj_set_style_border_side(phone, LV_BORDER_SIDE_TOP, 0);
+    lv_obj_set_style_border_width(phone, 1, 0);
+    lv_obj_set_style_border_color(phone, UI_HEX(TK.line), 0);
+    lv_obj_t *qr = ui_qr(phone, PHONE_URL, PHONE_QR);
+    int tx = qr ? PHONE_QR + UI_SP_M : UI_SP_S;
+    if (qr) lv_obj_align(qr, LV_ALIGN_LEFT_MID, UI_SP_S, 4);
+    lv_obj_t *how = ui_label(phone, FT.label, TK.text2, TR("Scan to add items", "Scannez pour ajouter"));
+    lv_label_set_long_mode(how, LV_LABEL_LONG_WRAP);
+    lv_obj_set_width(how, RIGHT_W - 2 * UI_SP_S - tx - UI_SP_S);
+    lv_obj_align(how, LV_ALIGN_TOP_LEFT, tx, 34);
+    lv_obj_t *url = ui_label(phone, FT.caption, TK.accent, CONFIG_BUREAU_HOSTNAME ".local");
+    lv_obj_align_to(url, how, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
+
     // Empty list: say how to add things.
     s_empty = ui_empty(body, LV_SYMBOL_LIST, TR("Your list is empty", "La liste est vide"),
                        TR("Add items from your phone at", "Ajoutez des articles depuis votre téléphone sur"));
-    ui_label(s_empty, FT.title, TK.accent, "http://" CONFIG_BUREAU_HOSTNAME ".local");
+    ui_label(s_empty, FT.title, TK.accent, PHONE_URL);
+    lv_obj_t *big_qr = ui_qr(s_empty, PHONE_URL, 168);
+    if (big_qr) lv_obj_set_style_margin_top(big_qr, UI_SP_M, 0);
     refresh();
 }
 

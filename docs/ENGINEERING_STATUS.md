@@ -78,6 +78,21 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   older boards keep sending `toggle`. Simulator: `BUREAU_LIGHTS=onoff3` for tall cards;
   ASan sweeps (default, onoff3, link) clean.
 
+**UI review pass (2026-11-27, board only, simulator-verified)**
+- Shopping: the basket card ends with a QR code for `http://<hostname>.local` ("Scan to
+  add items") and the empty list shows it large (`ui_qr` in ui_comp: black on a white tile
+  with a quiet zone; NULL without `CONFIG_LV_USE_QRCODE`, now on in sdkconfig.defaults,
+  ~12 KB of code). Every drawn code was checked module by module against LVGL's encoder
+  (v2, 4–5 px modules, 3–4 module quiet zone). Basket items use `text2`, not `text3`.
+- System: with no stats since boot, "Computer offline" / "Waiting for stats" instead of
+  empty gauges.
+- Wording: French decimals with a comma (`ui_decimal`), thousands grouped (`ui_thousands`:
+  GitHub total, disk), "Arrive" instead of "Maint.", "1 en panne", "computer" instead of
+  "PC", Home status line "Offline" / "Not connected", the offline Home card labels the
+  phone address, About says "Firmware updates: Signature (not) checked", no "1 day" next
+  to "Tomorrow". `ui_empty` hints wrap (see above).
+- Simulator: `sim/build.sh` rebuilds LVGL when `lv_conf.h` changes.
+
 **Claude Code integration**
 - Hooks + status line → `bureau claude-hook` / `claude-statusline` → private spool folder
   → companion tracker → `claude` message. Only session id prefix, project folder name,

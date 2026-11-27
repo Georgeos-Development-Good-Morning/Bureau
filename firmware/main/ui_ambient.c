@@ -468,7 +468,7 @@ static bool card_fill(int i)
         }
         bool now = d->minutes[0] < 1;
         char mins[16];
-        if (now) snprintf(mins, sizeof(mins), "%s", TR("Now", "Maint."));
+        if (now) snprintf(mins, sizeof(mins), "%s", TR("Now", "Arrive"));
         else snprintf(mins, sizeof(mins), "%d", d->minutes[0]);
         if (A.analog) {
             if (now) snprintf(buf, sizeof(buf), "%s · %s", d->route, mins);

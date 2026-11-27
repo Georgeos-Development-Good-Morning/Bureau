@@ -8,6 +8,7 @@
 #define LV_FONT_MONTSERRAT_24 1
 #define LV_FONT_MONTSERRAT_32 1
 #define LV_USE_TINY_TTF 1
+#define LV_USE_QRCODE 1   /* the Shopping page's "add from your phone" code */
 #define LV_USE_OS LV_OS_NONE
 #define LV_BUILD_EXAMPLES 0
 #endif

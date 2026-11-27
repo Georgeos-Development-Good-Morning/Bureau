@@ -154,6 +154,10 @@ static inline bool ui_req_busy(const ui_req_t *r) { return r->state != UI_REQ_NO
 // ---- states ---------------------------------------------------------------------------------
 // Centred icon, title and hint for "nothing here" or "waiting for...". Returns the column.
 lv_obj_t *ui_empty(lv_obj_t *parent, const char *symbol, const char *title, const char *hint);
+// A QR code for a phone to scan: black on a white tile with a quiet zone (scannable on
+// every theme), `size` px across in all. NULL when the firmware is built without LVGL's
+// QR code support (CONFIG_LV_USE_QRCODE); callers then just show the address.
+lv_obj_t *ui_qr(lv_obj_t *parent, const char *text, int size);
 
 // ---- overlays (on the top layer) -----------------------------------------------------------
 // A short message at the top of the screen that goes away by itself.

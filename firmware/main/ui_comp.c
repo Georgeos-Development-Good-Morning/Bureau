@@ -616,6 +616,26 @@ lv_obj_t *ui_empty(lv_obj_t *parent, const char *symbol, const char *title, cons
     return col;
 }
 
+lv_obj_t *ui_qr(lv_obj_t *parent, const char *text, int size)
+{
+#if LV_USE_QRCODE
+    // The white margin scanners need around the code. LVGL draws whole pixels per module and
+    // picks the version to fill the rest, so a size like 124 gives 4 px modules, 3 of margin.
+    int quiet = size / 10;
+    lv_obj_t *tile = ui_rect(parent, 0, 0, size, size, 0xFFFFFF, UI_R_CHIP / 2);
+    lv_obj_t *qr = lv_qrcode_create(tile);
+    lv_qrcode_set_size(qr, size - 2 * quiet);
+    lv_qrcode_set_dark_color(qr, lv_color_hex(0x000000));
+    lv_qrcode_set_light_color(qr, lv_color_hex(0xFFFFFF));
+    lv_qrcode_update(qr, text, (uint32_t)strlen(text));
+    lv_obj_center(qr);
+    return tile;
+#else
+    (void)parent, (void)text, (void)size;
+    return NULL;
+#endif
+}
+
 // ---- overlays -------------------------------------------------------------------------------
 static lv_obj_t *s_toast;
 

@@ -152,7 +152,7 @@ static void refresh(void)
     ui_show(s_grid, g->n_weeks > 0);
 
     char buf[24];
-    snprintf(buf, sizeof(buf), "%d", g->total);
+    ui_thousands(g->total, buf, sizeof(buf));
     ui_value_text(s_total, g->n_weeks > 0 || g->total > 0 ? buf : NULL, TK.text);
     lv_label_set_text_fmt(s_streak, "%d", g->streak);
     ui_text_color(s_streak, g->streak ? TK.warn : TK.text3);

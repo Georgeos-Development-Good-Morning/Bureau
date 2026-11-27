@@ -80,6 +80,27 @@ bool ui_clock_text(char *buf, int n, int *hour24)
     return true;
 }
 
+void ui_decimal(char *num)
+{
+    if (!g_ui.fr) return;
+    for (char *p = num; *p; p++) {
+        if (*p == '.') *p = ',';
+    }
+}
+
+void ui_thousands(int v, char *buf, int n)
+{
+    char digits[16];
+    snprintf(digits, sizeof(digits), "%d", v < 0 ? -v : v);
+    int len = (int)strlen(digits), o = 0;
+    if (v < 0 && o < n - 1) buf[o++] = '-';
+    for (int i = 0; i < len && o < n - 1; i++) {
+        if (i > 0 && (len - i) % 3 == 0 && o < n - 1) buf[o++] = g_ui.fr ? ' ' : ',';
+        if (o < n - 1) buf[o++] = digits[i];
+    }
+    if (n > 0) buf[o] = '\0';
+}
+
 void ui_rate_text(float kbps, char *num, int n, const char **unit)
 {
     if (!(kbps > 0)) kbps = 0;  // also NaN
@@ -96,6 +117,7 @@ void ui_rate_text(float kbps, char *num, int n, const char **unit)
         snprintf(num, n, "%.1f", kbps / 1e6f > 999 ? 999.0f : kbps / 1e6f);
         *unit = "Gb/s";
     }
+    ui_decimal(num);
 }
 
 // A site that answered badly. A failed check (UI_SITE_ERROR) is not news worth a dot.

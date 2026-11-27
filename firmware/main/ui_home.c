@@ -357,7 +357,10 @@ static void connect_build(lv_obj_t *t, ui_pal_t p)
     lv_obj_center(ui_label(s_cn_icon, FT.icon, warn, LV_SYMBOL_WIFI));
     s_cn_title = text(t, FT.heading, p.fg, "", 68, 2);
     s_cn_hint = text(t, FT.label, p.fg2, "", 68, 32);
-    s_cn_host = ui_label(t, FT.caption, p.fg2, "http://" CONFIG_BUREAU_HOSTNAME ".local");
+    // Works without the computer: say what the address is for.
+    s_cn_host = ui_label(t, FT.caption, p.fg2,
+                         TR("Shopping list from your phone: http://" CONFIG_BUREAU_HOSTNAME ".local",
+                            "Courses depuis un téléphone : http://" CONFIG_BUREAU_HOSTNAME ".local"));
     lv_obj_align(s_cn_host, LV_ALIGN_BOTTOM_LEFT, 68, 2);
 }
 
@@ -694,7 +697,7 @@ static void transit_refresh(void)
     lv_obj_set_style_text_font(s_tr_min.value, d->minutes[0] < 1 ? FT.metric : FT.hero, 0);
     if (d->minutes[0] < 1) {
         // Arriving: a word, not "<1".
-        ui_metric_set(&s_tr_min, TR("Now", "Maint."), NULL);
+        ui_metric_set(&s_tr_min, TR("Now", "Arrive"), NULL);
         ui_metric_pos(&s_tr_min, 0, 28);
     } else {
         ui_metric_pos(&s_tr_min, -2, 16);
@@ -942,7 +945,12 @@ static void status_refresh(void)
     // Claude waiting on you is amber (nothing is broken); failures are red.
     uint32_t ac = s_status_tab == UI_TAB_CLAUDE ? (ui_claude_waiting(false) >= 0 ? TK.warn : TK.id[UI_ID_CLAUDE]) : TK.hot;
     ui_bg(s_status_dot, alert ? ac : on ? TK.ok : TK.warn);
-    const char *line = alert ? msg : on ? TR("Connected", "Connecté") : TR("Waiting for PC", "En attente du PC");
+    // Short (one line beside the dock); the Home card says the rest. Like that card, "offline"
+    // only once a computer has been here since boot.
+    const char *line = alert ? msg
+                       : on  ? TR("Connected", "Connecté")
+                       : g_ui.ever_online ? TR("Offline", "Hors ligne")
+                                          : TR("Not connected", "Non connecté");
     set_text(s_status_text, line);
     ui_text_color(s_status_text, alert ? ac : TK.text2);
     // A long alert ("bureau attend votre accord") takes two lines rather than losing its end.

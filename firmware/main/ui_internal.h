@@ -261,8 +261,12 @@ bool ui_morning_now(void);
 // Seconds since the last transit message (kept by ui_transit.c's model); -1 when none.
 int ui_transit_age_s(void);
 #define UI_TRANSIT_STALE_S 150
-// Formats a network rate: the number and its unit ("2.3", "Mb/s").
+// Formats a network rate: the number and its unit ("2.3", "Mb/s"; "2,3" in French).
 void ui_rate_text(float kbps, char *num, int n, const char **unit);
+// French writes decimals with a comma: turns the '.' in a formatted number into ',' when French.
+void ui_decimal(char *num);
+// A whole number with thousands grouped: "1,284" (English), "1 284" (French).
+void ui_thousands(int v, char *buf, int n);
 
 // ---- board hardware (board_caps.h) ---------------------------------------------------------
 // The board's optional hardware (BOARD_CAP_*): controls for what it lacks are not shown.

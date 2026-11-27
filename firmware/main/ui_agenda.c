@@ -72,9 +72,9 @@ static void events_refresh(void)
         ui_text_color(s_ev[i].when, hi ? hi : TK.text2);
         lv_obj_set_style_text_font(s_ev[i].when, hi ? FT.heading : FT.caption, 0);
 
-        // Days left on the right; not for today (the row already says it).
-        ui_show(s_ev[i].num, !today);
-        ui_show(s_ev[i].unit, !today);
+        // Days left on the right; not for today or tomorrow (the row already says it).
+        ui_show(s_ev[i].num, !today && !tomorrow);
+        ui_show(s_ev[i].unit, !today && !tomorrow);
         lv_label_set_text_fmt(s_ev[i].num, "%d", days);
         ui_text_color(s_ev[i].num, tomorrow ? TK.warn : days <= 7 ? TK.text : TK.text2);
         lv_label_set_text(s_ev[i].unit, days == 1 ? TR("day", "jour") : TR("days", "jours"));
@@ -112,7 +112,7 @@ static void sites_refresh(void)
     }
     // Card heading: everything fine, how many are down, or how many couldn't be checked.
     char buf[48];
-    if (down) snprintf(buf, sizeof(buf), TR("%d down", "%d hors ligne"), down);
+    if (down) snprintf(buf, sizeof(buf), TR("%d down", "%d en panne"), down);
     else if (failed) snprintf(buf, sizeof(buf), g_ui.fr ? (failed > 1 ? "%d non vérifiés" : "%d non vérifié") : "%d not checked", failed);
     else if (g_ui.n_sites == 1) snprintf(buf, sizeof(buf), "%s", TR("Up", "En ligne"));
     else snprintf(buf, sizeof(buf), TR("All %d up", "Les %d en ligne"), g_ui.n_sites);
