@@ -142,8 +142,9 @@ buttons instead of a toggle that would have to guess.
 |---|---|
 | ![Shopping list](docs/preview-shopping.png) | <img src="docs/preview-phone.png" alt="Shopping list on a phone" width="240"> |
 
-Open `http://bureau.local` on a phone on the same Wi-Fi to add items, or scan
-the QR code on the board's Shopping page. Tap an
+Tap **Add** on the Shopping page to type items on the board (with accents), or
+open `http://bureau.local` on a phone on the same Wi-Fi (or scan the QR code on
+the Shopping page). Tap an
 item to put it in the basket, and **Clear basket** when you're done. The list
 (up to 40 items) is stored on the board, so it works with the computer off.
 Anyone on your Wi-Fi can edit it: there is no password.

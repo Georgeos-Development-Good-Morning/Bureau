@@ -1,8 +1,9 @@
 // Shopping: the list kept on the board (shopping.c), as two piles. Tap an item
 // in "To buy" and it drops into "In the basket" (dimmed, struck through); tap it
 // there to put it back. "Clear basket" asks first, then removes the ticked items.
-// Items are added from a phone at http://<hostname>.local: the basket card ends with
-// that address and a QR code that opens it, and the empty list shows them big.
+// Items are added on the board (the Add button: a keyboard) or from a phone at
+// http://<hostname>.local: the basket card ends with that address and a QR code that opens
+// it, and the empty list shows them big.
 //
 // Ticking shows the tick where you tapped (the ring fills, the text is struck through) and
 // moves the row a beat later; ticking the last item throws confetti. Both only with Animations.
@@ -13,6 +14,7 @@
 
 #include "shopping.h"
 #include "ui_internal.h"
+#include "ui_setup.h"
 
 #define LEFT_W   480
 #define RIGHT_W  (UI_BODY_W - LEFT_W - UI_GAP)
@@ -83,6 +85,12 @@ static void clear_ok(void *user)
 {
     (void)user;
     if (shopping_clear_done()) ui_nav_broadcast(UI_EV_SHOPPING);
+}
+
+static void add_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_setup_shop_open();
 }
 
 static void clear_cb(lv_event_t *e)
@@ -207,6 +215,8 @@ static void build(lv_obj_t *body)
     s_clear = ui_button(actions, TR("Clear basket", "Vider le panier"), UI_BTN_SECONDARY, clear_cb, NULL);
     lv_obj_set_style_text_font(ui_btn_label(s_clear), FT.label, 0);
     lv_obj_set_style_bg_color(s_clear, UI_HEX(TK.surface), 0);
+    lv_obj_t *add = ui_button(actions, TR("Add", "Ajouter"), UI_BTN_PRIMARY, add_cb, NULL);
+    lv_obj_set_style_text_font(ui_btn_label(add), FT.label, 0);
 
     // Left: what is still to buy, as big tap rows.
     s_left = ui_box(body);
@@ -258,8 +268,10 @@ static void build(lv_obj_t *body)
     s_empty = ui_empty(body, LV_SYMBOL_LIST, TR("Your list is empty", "La liste est vide"),
                        TR("Add items from your phone at", "Ajoutez des articles depuis votre téléphone sur"));
     ui_label(s_empty, FT.title, TK.accent, PHONE_URL);
-    lv_obj_t *big_qr = ui_qr(s_empty, PHONE_URL, 168);
-    if (big_qr) lv_obj_set_style_margin_top(big_qr, UI_SP_M, 0);
+    lv_obj_t *big_qr = ui_qr(s_empty, PHONE_URL, 140);
+    if (big_qr) lv_obj_set_style_margin_top(big_qr, UI_SP_S, 0);
+    lv_obj_t *type = ui_button(s_empty, TR("Or type it here", "Ou tapez-le ici"), UI_BTN_SECONDARY, add_cb, NULL);
+    lv_obj_set_style_margin_top(type, UI_SP_S, 0);
     refresh();
 }
 

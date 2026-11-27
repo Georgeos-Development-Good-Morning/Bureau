@@ -109,6 +109,10 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   the "done" chime. Tapping the clock or the moon offers to stop. Not persisted (lv_tick).
   Simulator step `focus:N`. ASan sequences (language / theme switches with the picker
   open, a session ending in Standby) clean.
+- Shopping items typed on the board: an Add button (header, and on the empty list) opens
+  a keyboard screen in ui_setup.c (`ui_setup_shop_open`) with an accents layer; it starts
+  on a capital, stays open for the next item and toasts each one. Checked in the
+  simulator (typing, adding, list updated); the ASan pass for it was not run yet.
 - Simulator: `BUREAU_DAYS=N` (another date) and sequence steps `lit`, `ms:N`, `tapq:x:y`.
   Checked: renders mid-motion and with Animations off, EN/FR, three themes; ASan sweep
   and sequences that rebuild the UI mid-confetti are clean.

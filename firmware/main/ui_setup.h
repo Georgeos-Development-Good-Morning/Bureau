@@ -8,6 +8,8 @@
 
 void ui_setup_wifi_open(bool first_run);
 void ui_setup_pair_open(void);
+// Type a shopping item on the board (from the Shopping page). Stays open for the next one.
+void ui_setup_shop_open(void);
 void ui_setup_close(void);
 bool ui_setup_is_open(void);
 // Forwarded by ui_nav_broadcast (UI_EV_TICK, UI_EV_DESTROY, ...).
