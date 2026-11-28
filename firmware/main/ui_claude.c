@@ -207,7 +207,7 @@ static void sessions_refresh(void)
     char buf[48];
     if (waiting && !questions) snprintf(buf, sizeof(buf), "%d waiting for approval", waiting);
     else if (waiting) snprintf(buf, sizeof(buf), "%d waiting for an answer", waiting);
-    else if (c->n_sessions) snprintf(buf, sizeof(buf), "%d %s", c->n_sessions, c->n_sessions > 1 ? "active" : "active");
+    else if (c->n_sessions) snprintf(buf, sizeof(buf), "%d %s", c->n_sessions, "active");
     else buf[0] = 0;
     lv_label_set_text(s_count, g_ui.online ? buf : "");
     ui_text_color(s_count, waiting ? TK.warn : TK.text2);
@@ -367,6 +367,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_CLAUDE] && (g_ui.caps & CAP_CLAUDE); }
 
 const ui_page_t ui_page_claude = {
-    .name_en = "Claude Code", .glyph = UI_GLYPH_AGENT, .identity = UI_ID_CLAUDE,
+    .name = "Claude Code", .glyph = UI_GLYPH_AGENT, .identity = UI_ID_CLAUDE,
     .build = build, .event = event, .model = model, .available = available,
 };

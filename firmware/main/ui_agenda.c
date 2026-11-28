@@ -37,6 +37,9 @@ static const char *mon_short(int m)
 static void events_refresh(void)
 {
     time_t now = time(NULL);
+    struct tm now_tm;
+    localtime_r(&now, &now_tm);
+    bool clock_set = now_tm.tm_year >= 120;
     for (int i = 0; i < UI_MAX_COUNTDOWNS; i++) {
         ui_show(s_ev[i].row, i < g_ui.n_countdowns);
         if (i >= g_ui.n_countdowns) continue;
@@ -56,10 +59,12 @@ static void events_refresh(void)
         lv_label_set_text_fmt(s_ev[i].day, "%d", e->day);
         lv_label_set_text(s_ev[i].title, e->title);
 
-        // The weekday, from today's date and the days left.
+        // The weekday, from today's date and the days left (before the clock is set the date
+        // is 1970: say how far off it is instead of naming a wrong day).
         char when[48];
         if (today) snprintf(when, sizeof(when), "%s", "Today");
         else if (tomorrow) snprintf(when, sizeof(when), "%s", "Tomorrow");
+        else if (!clock_set) snprintf(when, sizeof(when), "In %d days", days);
         else {
             time_t t = now + (time_t)days * 86400;
             struct tm tm;
@@ -84,7 +89,10 @@ static void sites_refresh(void)
     int down = 0, failed = 0;
     for (int i = 0; i < UI_MAX_SITES; i++) {
         ui_show(s_site[i].row, i < g_ui.n_sites);
-        if (i >= g_ui.n_sites) continue;
+        if (i >= g_ui.n_sites) {
+            ui_pulse(s_site[i].dot, false, 0);  // a hidden row (the list got shorter) stops breathing
+            continue;
+        }
         const ui_site_t *site = &g_ui.sites[i];
         bool up = site->state == UI_SITE_UP, is_down = site->state == UI_SITE_DOWN;
         bool unknown = site->state == UI_SITE_ERROR, slow = up && site->ms >= SLOW_MS;
@@ -228,6 +236,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_AGENDA] && (g_ui.caps & (CAP_COUNTDOWNS | CAP_UPTIME)); }
 
 const ui_page_t ui_page_agenda = {
-    .name_en = "Agenda", .glyph = UI_GLYPH_BELL, .identity = UI_ID_AGENDA,
+    .name = "Agenda", .glyph = UI_GLYPH_BELL, .identity = UI_ID_AGENDA,
     .build = build, .event = event, .available = available,
 };

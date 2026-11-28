@@ -244,15 +244,20 @@ def default_line(obj: Any) -> str:
 
 def git_bash() -> str | None:
     """Git for Windows' bash.exe. Not shutil.which("bash"): on a machine with WSL that can be
-    C:\\Windows\\System32\\bash.exe, which Claude Code does not use."""
+    C:\\Windows\\System32\\bash.exe, which Claude Code does not use.
+
+    Not shutil.which("git") either: on Windows it looks in the current directory first, and
+    for git.bat / git.cmd too, so a repository with its own git.bat (and bin\\bash.exe) would
+    pick the shell that runs `--then`. Only git.exe in an absolute PATH directory counts."""
     import os
-    import shutil
 
     found = []
-    git = shutil.which("git")
-    if git:
-        for up in list(Path(git).resolve().parents)[:3]:
-            found.append(up / "bin" / "bash.exe")
+    for d in os.environ.get("PATH", "").split(os.pathsep):
+        d = d.strip().strip('"')
+        if d and os.path.isabs(d) and (git := Path(d) / "git.exe").is_file():
+            for up in list(git.resolve().parents)[:3]:
+                found.append(up / "bin" / "bash.exe")
+            break
     found.append(Path(os.environ.get("ProgramFiles", r"C:\Program Files")) / "Git" / "bin" / "bash.exe")
     return next((str(p) for p in found if p.is_file()), None)
 

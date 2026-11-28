@@ -48,14 +48,30 @@ class SecretFilter(logging.Filter):
         try:
             msg = record.getMessage()
         except Exception:
-            return True
-        clean = msg
-        for s in self.secrets:
-            if s in clean:
-                clean = clean.replace(s, "***")
-        if clean != msg:
-            record.msg, record.args = clean, None
+            msg = None
+        if msg is not None:
+            clean = self._scrub(msg)
+            if clean != msg:
+                record.msg, record.args = clean, None
+        # Tracebacks and stack dumps hold exception texts (a URL with a token, say):
+        # format the exception now, scrub it, and keep only the scrubbed text.
+        if record.exc_info:
+            try:
+                record.exc_text = logging.Formatter().formatException(record.exc_info)
+            except Exception:
+                record.exc_text = "<traceback unavailable>"
+            record.exc_info = None
+        if record.exc_text:
+            record.exc_text = self._scrub(record.exc_text)
+        if record.stack_info:
+            record.stack_info = self._scrub(record.stack_info)
         return True
+
+    def _scrub(self, text: str) -> str:
+        for s in self.secrets:
+            if s in text:
+                text = text.replace(s, "***")
+        return text
 
 
 def install(secrets: Iterable[str]) -> SecretFilter:

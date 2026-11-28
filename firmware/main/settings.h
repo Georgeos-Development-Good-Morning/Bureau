@@ -30,7 +30,7 @@ enum {
     SET_NIGHT_OFF,      // screen off during the night hours set in menuconfig
     SET_THEME_AURORA,   // theme: Aurora (colourful tiles); neither theme bit = Midnight
     SET_THEME_FROST,    // theme: Frost (light); wins over Aurora if both are set
-    SET_AMBIENT,        // Standby: a full-screen clock after two idle minutes
+    SET_AMBIENT,        // Standby: a full-screen clock after SETN_STANDBY_MIN idle minutes
     SET_AMBIENT_ANALOG, // Standby shows an analog clock face (off: digital)
     SET_TAB_CLAUDE,
     SET_DND,            // do not disturb, always (no pop-ups, muted attention dots)
@@ -48,6 +48,8 @@ enum {
     SETN_BRIGHTNESS,        // backlight, percent (boards with BOARD_CAP_BACKLIGHT_LEVEL)
     SETN_NIGHT_BRIGHTNESS,  // backlight during the night hours when "Off at night" is not set
     SETN_VOLUME,            // speaker volume, percent
+    SETN_IDLE_OFF_MIN,      // screen off after this many minutes without a touch; 0 = never
+    SETN_STANDBY_MIN,       // Standby opens after this many minutes without a touch
     SETN_COUNT
 };
 
@@ -65,6 +67,8 @@ static const settings_num_range_t SETTINGS_NUM_RANGE[SETN_COUNT] = {
     [SETN_BRIGHTNESS] = {10, 100, 100},
     [SETN_NIGHT_BRIGHTNESS] = {10, 100, 20},
     [SETN_VOLUME] = {0, 100, 60},
+    [SETN_IDLE_OFF_MIN] = {0, 240, 0},
+    [SETN_STANDBY_MIN] = {1, 60, 2},
 };
 
 static inline uint8_t settings_num_clamp(int k, int v)

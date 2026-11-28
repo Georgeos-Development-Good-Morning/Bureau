@@ -20,6 +20,17 @@ class ProtocolError(ValueError):
     pass
 
 
+def clip_utf8(text: str, max_bytes: int) -> str:
+    """At most `max_bytes` of UTF-8, cut between characters."""
+    return text.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")
+
+
+def printable(text: Any, max_bytes: int) -> str:
+    """Text that came over the network (a board, an mDNS answer), made safe to print or log:
+    printable characters only (no ESC sequences, no CR/LF to forge log lines), clipped."""
+    return clip_utf8("".join(c for c in str(text) if c.isprintable()), max_bytes)
+
+
 @dataclass(frozen=True)
 class Message:
     type: str

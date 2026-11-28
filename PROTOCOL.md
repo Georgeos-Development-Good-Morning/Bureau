@@ -384,10 +384,10 @@ leaves the board as it was (shortcuts say "Sent").
 | `ok`    | bool   | `shortcut`: the app, URL, key press or command was **started** (it did not fail to launch; nothing waits for it to finish, so the board says "Started", never "Done"). `media` / `light`: the player or light integration took the request. |
 | `error` | string | Only with `"ok": false`, optional. A short reason, at most 40 bytes of UTF-8. |
 
-Use one of these reasons when it fits (the board translates them; anything else is
-shown as sent): `unknown id`, `not found`, `permission denied`, `timed out`,
-`not supported`, `no player`, `player refused`, `out of range`, `missing dependency`,
-`not configured`, `failed`. A reason never contains a path, command line, URL or
+Use one of these reasons when it fits (anything else is shown as sent): `unknown id`,
+`not found`, `permission denied`, `timed out`, `not supported`, `no player`,
+`player refused`, `out of range`, `missing dependency`, `not configured`, `too soon`,
+`failed`. A reason never contains a path, command line, URL or
 anything else from the companion's config.
 
 Sent once per action, normally within a second; the board ignores a result that comes
@@ -552,7 +552,8 @@ followed by 1–6 ASCII digits, which the companion checks: a seek within the cu
 track's duration, a volume of at most 100, and only where the matching `can_*` flag
 holds). The companion never runs, opens or passes to a shell anything the board sends,
 and ignores ids it doesn't know. A failed action is logged and reported in
-`action_result`; it doesn't drop the connection.
+`action_result`; it doesn't drop the connection. A shortcut runs at most once a second,
+whoever asks; a repeat within that second gets `ok: false`, `error: "too soon"`.
 
 While a volume slider is dragged the board sends at most 4 `volume:` actions a second,
 and one more on release. After a seek or volume change it shows the new value as

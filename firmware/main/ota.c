@@ -30,7 +30,7 @@
 static const char *TAG = "ota";
 
 #define CHUNK 4096
-#define MAX_TIMEOUTS 6        // x the server's 5 s receive timeout: give up after ~30 s of silence
+#define MAX_TIMEOUTS 6        // x the signed-in socket's 12 s receive timeout (hub_server.c): ~72 s of silence
 #define CONFIRM_AFTER_S 30    // a new firmware must run this long, on Wi-Fi, before it is kept
 // Enough of the image to read its app description (esp_app_desc_t).
 #define DESC_END (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t))
@@ -84,6 +84,7 @@ static esp_err_t update_handler(httpd_req_t *req)
         !hub_server_req_token_ok(req, token)) {  // a wrong token pauses this sender only
         return fail(req, HTTPD_401_UNAUTHORIZED, "bad token");
     }
+    hub_server_trust_socket(httpd_req_to_sockfd(req));  // the image may stall over weak Wi-Fi
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     if (!slot) return fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no spare firmware slot");
     if (req->content_len < DESC_END || req->content_len > slot->size) {

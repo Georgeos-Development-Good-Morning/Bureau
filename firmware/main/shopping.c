@@ -67,24 +67,34 @@ static bool set_text(shop_item_t *item, const char *text, size_t len)
     return n > 0;
 }
 
-static bool append(const char *text, size_t len, bool done)
-{
-    if (s_count >= SHOP_MAX_ITEMS) return false;
-    shop_item_t *item = &s_items[s_count];
-    if (!set_text(item, text, len)) return false;
-    item->done = done;
-    item->id = s_next_id++;
-    if (s_next_id == 0) s_next_id = 1;
-    s_count++;
-    return true;
-}
-
 static int find(uint16_t id)
 {
     for (int i = 0; i < s_count; i++) {
         if (s_items[i].id == id) return i;
     }
     return -1;
+}
+
+// The next id no item has (0 is never used). After 65,535 adds the counter wraps, and an
+// old item may still hold the number it comes back to: a tap must never reach two items.
+static uint16_t next_free_id(void)
+{
+    for (;;) {
+        uint16_t id = s_next_id++;
+        if (s_next_id == 0) s_next_id = 1;
+        if (id != 0 && find(id) < 0) return id;
+    }
+}
+
+static bool append(const char *text, size_t len, bool done)
+{
+    if (s_count >= SHOP_MAX_ITEMS) return false;
+    shop_item_t *item = &s_items[s_count];
+    if (!set_text(item, text, len)) return false;
+    item->done = done;
+    item->id = next_free_id();  // before s_count++: the new slot isn't searched
+    s_count++;
+    return true;
 }
 
 void shopping_init(void)

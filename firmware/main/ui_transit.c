@@ -408,6 +408,6 @@ static bool available(void)
 }
 
 const ui_page_t ui_page_transit = {
-    .name_en = "Transit", .glyph = UI_GLYPH_BUS, .identity = UI_ID_TRANSIT,
+    .name = "Transit", .glyph = UI_GLYPH_BUS, .identity = UI_ID_TRANSIT,
     .build = build, .event = event, .model = model, .available = available,
 };

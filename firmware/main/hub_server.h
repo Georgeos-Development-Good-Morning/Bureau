@@ -26,6 +26,14 @@ bool hub_server_token_ok(const char *token);
 // True if the companion token is empty or still the default "change-me".
 bool hub_server_token_is_default(void);
 
+// After pair_forget(): ends the signed-in session if its token no longer signs in. Safe from
+// any task (the check runs in the web server task).
+void hub_server_revalidate(void);
+
+// A socket that has shown a valid token gets the long receive timeout (big frames and OTA
+// over weak Wi-Fi); until then it has a short one. Web server task only.
+void hub_server_trust_socket(int fd);
+
 // Send an `action` to the companion (kind: "shortcut" | "media" | "light"). Safe from any task.
 void hub_server_send_action(const char *kind, const char *id);
 

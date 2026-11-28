@@ -134,7 +134,7 @@ enum {
 
 // ---- pages ---------------------------------------------------------------------------------
 typedef struct {
-    const char *name_en;
+    const char *name;
     int glyph;         // UI_GLYPH_* (ui_icon)
     int identity;      // UI_ID_*
     // Builds the page. `body` is the area under the header (UI_BODY_W x UI_BODY_H at
@@ -233,7 +233,7 @@ void ui_claude_alert_text(char *buf, int n, int i, bool detail);
 // locally since the message arrived; -1 when unknown.
 int ui_claude_age(int age_s);
 // "2 h 10 min" / "3 min" / "12 s". `short_form` drops the minutes
-// after hours ("2 h") and days show as "3 d" / "3 j".
+// after hours ("2 h") and days show as "3 d".
 void ui_duration_text(char *buf, int n, int seconds, bool short_form);
 // Pages that only have something to show while the computer is connected.
 bool ui_tab_needs_pc(int tab);

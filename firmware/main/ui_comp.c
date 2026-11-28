@@ -664,10 +664,35 @@ typedef struct {
     void (*on_choice)(int index);  // ui_choice
 } dialog_ctx_t;
 
-static void dialog_close(lv_obj_t *root)
+// Dialog roots carry this flag, so a rebuild can find and close them (ui_overlays_clear).
+#define DIALOG_FLAG LV_OBJ_FLAG_USER_1
+
+// However the root goes (a button, a tap outside, a rebuild), its context goes with it.
+static void dialog_deleted(lv_event_t *e)
 {
+    lv_obj_t *root = lv_event_get_current_target(e);
     lv_free(lv_obj_get_user_data(root));
     lv_obj_set_user_data(root, NULL);
+}
+
+static lv_obj_t *dialog_new_root(void *ctx)
+{
+    lv_obj_t *root = ui_box(lv_layer_top());
+    lv_obj_set_size(root, UI_SCREEN_W, UI_SCREEN_H);
+    lv_obj_set_style_bg_color(root, UI_HEX(TK.scrim), 0);
+    lv_obj_set_style_bg_opa(root, TK.scrim_opa, 0);
+    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE | DIALOG_FLAG);  // nothing underneath can be pressed
+    lv_obj_set_user_data(root, ctx);
+    lv_obj_add_event_cb(root, dialog_deleted, LV_EVENT_DELETE, NULL);
+    return root;
+}
+
+static void dialog_close(lv_obj_t *root)
+{
+    // The context is freed now so a second tap before the async delete does nothing.
+    lv_free(lv_obj_get_user_data(root));
+    lv_obj_set_user_data(root, NULL);
+    lv_obj_remove_flag(root, DIALOG_FLAG);  // already going: a rebuild must not delete it twice
     lv_obj_delete_async(root);
 }
 
@@ -695,19 +720,14 @@ static void dialog_ok_cb(lv_event_t *e)
 lv_obj_t *ui_dialog(const char *title, const char *text, const char *ok, const char *cancel,
                     ui_dialog_cb_t on_ok, void *user)
 {
-    lv_obj_t *root = ui_box(lv_layer_top());
-    lv_obj_set_size(root, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_set_style_bg_color(root, UI_HEX(TK.scrim), 0);
-    lv_obj_set_style_bg_opa(root, TK.scrim_opa, 0);
-    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
-    lv_obj_add_event_cb(root, dialog_cancel_cb, LV_EVENT_CLICKED, NULL);
     dialog_ctx_t *ctx = lv_malloc(sizeof(*ctx));
     if (ctx) {
         ctx->on_ok = on_ok;
         ctx->user = user;
         ctx->on_choice = NULL;
     }
-    lv_obj_set_user_data(root, ctx);
+    lv_obj_t *root = dialog_new_root(ctx);
+    lv_obj_add_event_cb(root, dialog_cancel_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *card = ui_card(root);
     lv_obj_set_size(card, 460, LV_SIZE_CONTENT);
@@ -748,19 +768,14 @@ lv_obj_t *ui_choice(const char *title, const char *text, const char *const *labe
                     const char *footnote, ui_choice_cb_t cb)
 {
     if (n > 4) n = 4;
-    lv_obj_t *root = ui_box(lv_layer_top());
-    lv_obj_set_size(root, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_set_style_bg_color(root, UI_HEX(TK.scrim), 0);
-    lv_obj_set_style_bg_opa(root, TK.scrim_opa, 0);
-    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_add_event_cb(root, dialog_cancel_cb, LV_EVENT_CLICKED, NULL);
     dialog_ctx_t *ctx = lv_malloc(sizeof(*ctx));
     if (ctx) {
         ctx->on_ok = NULL;
         ctx->user = NULL;
         ctx->on_choice = cb;
     }
-    lv_obj_set_user_data(root, ctx);
+    lv_obj_t *root = dialog_new_root(ctx);
+    lv_obj_add_event_cb(root, dialog_cancel_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *card = ui_card(root);
     lv_obj_set_size(card, 520, LV_SIZE_CONTENT);
@@ -795,6 +810,12 @@ void ui_overlays_clear(void)
 {
     if (s_toast) lv_obj_delete(s_toast);
     s_toast = NULL;
+    // Open dialogs belong to the screen being rebuilt (old theme colours, callers' state).
+    lv_obj_t *top = lv_layer_top();
+    for (int i = (int)lv_obj_get_child_count(top) - 1; i >= 0; i--) {
+        lv_obj_t *c = lv_obj_get_child(top, i);
+        if (lv_obj_has_flag(c, DIALOG_FLAG)) lv_obj_delete(c);
+    }
 }
 
 // ---- motion ---------------------------------------------------------------------------------
@@ -820,6 +841,12 @@ void ui_pulse(lv_obj_t *obj, bool on, int period_ms)
     lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
     lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
     lv_anim_start(&a);
+}
+
+void ui_pending(lv_obj_t *obj, bool on)
+{
+    ui_pulse(obj, on, UI_DUR_PENDING);
+    if (on && !ANIM) lv_obj_set_style_bg_opa(obj, LV_OPA_50, 0);
 }
 
 // ---- confetti -------------------------------------------------------------------------------

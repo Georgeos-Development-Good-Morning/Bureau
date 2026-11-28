@@ -299,6 +299,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_SHORTCUTS] && (g_ui.caps & CAP_SHORTCUTS); }
 
 const ui_page_t ui_page_shortcuts = {
-    .name_en = "Shortcuts", .glyph = UI_GLYPH_KEYBOARD, .identity = UI_ID_SHORTCUTS,
+    .name = "Shortcuts", .glyph = UI_GLYPH_KEYBOARD, .identity = UI_ID_SHORTCUTS,
     .build = build, .event = event, .available = available,
 };

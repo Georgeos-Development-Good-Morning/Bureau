@@ -26,6 +26,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import logging
+import math
 import socket
 import threading
 import time
@@ -96,8 +97,11 @@ def parse_govee_status(raw: bytes) -> dict[str, Any] | None:
         if msg["cmd"] != "devStatus":
             return None
         data = msg["data"]
-        return {"on": bool(data["onOff"]), "brightness": max(0, min(100, int(data["brightness"])))}
-    except (ValueError, KeyError, TypeError):
+        bri = data["brightness"]
+        if isinstance(bri, float) and not math.isfinite(bri):   # json.loads accepts Infinity / NaN
+            return None
+        return {"on": bool(data["onOff"]), "brightness": max(0, min(100, int(bri)))}
+    except (ValueError, KeyError, TypeError, OverflowError):
         return None
 
 
@@ -253,6 +257,14 @@ class Lights:
         self._started = time.monotonic()
         sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # Windows reports an ICMP "port unreachable" (after a send to a light that is off)
+        # as an error on the next recvfrom; switch that off.
+        sio = getattr(socket, "SIO_UDP_CONNRESET", None)
+        if sio is not None and hasattr(sock, "ioctl"):
+            try:
+                sock.ioctl(sio, False)
+            except (OSError, ValueError):
+                pass
         try:
             sock.bind(("", self.listen_port))
         except OSError as e:
@@ -318,9 +330,14 @@ class Lights:
                 raw, addr = sock.recvfrom(4096)
             except socket.timeout:
                 continue
+            except ConnectionResetError:
+                continue        # Windows: an earlier send got "port unreachable"
             except OSError:
                 return
-            self._received(raw, addr[0])
+            try:
+                self._received(raw, addr[0])
+            except Exception as e:      # one odd packet from the LAN must not end the listener
+                log.debug("ignoring a bad Govee packet: %s", e)
 
     def _received(self, raw: bytes, ip: str) -> None:
         if found := parse_govee_scan(raw):
@@ -398,7 +415,8 @@ class Lights:
     def handle(self, action: str) -> bool:
         """action is "<id>:toggle", "<id>:on", "<id>:off", "<id>:bri:<0-100>" or "<id>:run".
 
-        Returns False when there is no such light or it can't do that (nothing sent).
+        Returns False when there is no such light, it can't do that (nothing sent),
+        or sending / running it failed.
         """
         light_id, _, rest = action.partition(":")
         light = next((c for c in self.lights if c.id == light_id), None)
@@ -413,20 +431,22 @@ class Lights:
             log.warning("light %r hasn't been found on the network yet (is LAN Control on?)", light.id)
             return False
         if verb == "run" and light.is_scene:
-            self._apple(light.shortcut)
-            return True
+            return self._apple(light.shortcut)
         if verb in ("toggle", "on", "off") and not arg and not light.is_scene:
             st["on"] = (not st["on"]) if verb == "toggle" else verb == "on"
             if light.kind == "govee":
-                self._send(light, "turn", {"value": 1 if st["on"] else 0})
+                sent = self._send(light, "turn", {"value": 1 if st["on"] else 0})
             else:
-                self._apple(light.on if st["on"] else light.off)
+                sent = self._apple(light.on if st["on"] else light.off)
+            if not sent:
+                return False
         # isascii: str.isdigit() accepts "²" and other digits int() rejects, which used
         # to raise out of here and take the whole connection down.
         elif verb == "bri" and light.kind == "govee" and arg.isascii() and arg.isdigit() and len(arg) <= 3:
             st["brightness"] = max(1, min(100, int(arg)))
             st["on"] = True
-            self._send(light, "brightness", {"value": st["brightness"]})
+            if not self._send(light, "brightness", {"value": st["brightness"]}):
+                return False
         else:
             log.warning("light %r can't do %r", light.id, rest)
             return False
@@ -443,9 +463,12 @@ class Lights:
                 self._state[light.id] = {**st, "at": prev["at"]}
         return True
 
-    def _apple(self, shortcut: str) -> None:
+    def _apple(self, shortcut: str) -> bool:
+        """Start the shortcut; False (logged) when it couldn't be started."""
         try:
             if self.run_apple_shortcut:
                 self.run_apple_shortcut(shortcut)
+            return True
         except Exception as e:
             log.warning("shortcut %r failed: %s", shortcut, e)
+            return False

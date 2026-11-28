@@ -563,7 +563,7 @@ static void card_show(card_t *c)
     }
     c->was_lit = lit;
     // Waiting for the companion: the bulb breathes.
-    ui_pulse(c->disc, pending, 500);
+    ui_pending(c->disc, pending);
 
     if (strcmp(lv_label_get_text(c->name), l->name) != 0) lv_label_set_text(c->name, l->name);
 
@@ -764,6 +764,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_LIGHTS] && (g_ui.caps & CAP_LIGHTS); }
 
 const ui_page_t ui_page_lights = {
-    .name_en = "Lights", .glyph = UI_GLYPH_BULB, .identity = UI_ID_LIGHTS,
+    .name = "Lights", .glyph = UI_GLYPH_BULB, .identity = UI_ID_LIGHTS,
     .build = build, .event = event, .model = model, .available = available,
 };

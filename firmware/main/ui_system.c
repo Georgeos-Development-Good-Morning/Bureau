@@ -842,6 +842,6 @@ static bool available(void)
 }
 
 const ui_page_t ui_page_system = {
-    .name_en = "System", .glyph = UI_GLYPH_BOLT, .identity = UI_ID_SYSTEM,
+    .name = "System", .glyph = UI_GLYPH_BOLT, .identity = UI_ID_SYSTEM,
     .build = build, .event = event, .available = available,
 };

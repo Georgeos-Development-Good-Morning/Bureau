@@ -5,9 +5,11 @@
 // chosen section is remembered across rebuilds (a theme change rebuilds every
 // screen and must land back on Appearance, not on the first section).
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "board_caps.h"
+#include "hub_server.h"
 #include "net.h"
 #include "pair.h"
 #include "ui_internal.h"
@@ -36,6 +38,7 @@ static lv_obj_t *s_rail_row[SEC_COUNT], *s_pane, *s_page[SEC_COUNT];
 static lv_obj_t *s_switch[SET_COUNT], *s_row[SET_COUNT];
 static lv_obj_t *s_about_ip, *s_about_pc, *s_about_pc_dot;
 static lv_obj_t *s_dnd_seg;  // Off / On / At night
+static lv_obj_t *s_standby_after;  // Standby's delay row (greyed while Standby is off)
 static lv_obj_t *s_level[SETN_COUNT], *s_level_row[SETN_COUNT], *s_sound_test;
 static lv_obj_t *s_wifi_cur, *s_wifi_saved, *s_pc_list, *s_pc_state, *s_pc_dot;
 static char s_forget[NET_SSID_LEN];  // what the open "Forget?" dialog is about
@@ -100,7 +103,7 @@ static const char *hint_of(int i)
         snprintf(night, sizeof(night), "Screen off from %d:00 to %d:00",
                  CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
         return night;
-    case SET_AMBIENT: return "A full-screen clock after 2 idle minutes";
+    case SET_AMBIENT: return "A full-screen clock when nobody touches it";
     case SET_MORNING:
         snprintf(night, sizeof(night), "%d:00 to %d:00: weather, agenda, bus, list",
                  UI_MORNING_START, UI_MORNING_END);
@@ -121,8 +124,9 @@ static lv_obj_t *button_row(lv_obj_t *parent, const char *name, const char *btn,
 // ---- rows -----------------------------------------------------------------------------------
 static void dependent_rows_enable(void)
 {
-    // Rows that only matter while the row above them is on.
-    if (s_row[SET_AMBIENT_ANALOG]) ui_enable(s_row[SET_AMBIENT_ANALOG], g_ui.set.on[SET_AMBIENT]);
+    // Rows that only matter while the row above them is on. (The clock face doesn't wait for
+    // Standby when idle: holding Home's clock opens Standby either way.)
+    if (s_standby_after) ui_enable(s_standby_after, g_ui.set.on[SET_AMBIENT]);
     if (s_row[SET_CLAUDE_ALERTS]) ui_enable(s_row[SET_CLAUDE_ALERTS], g_ui.set.on[SET_TAB_CLAUDE]);
     bool on = g_ui.set.on[SET_TAB_TRANSIT];
     if (s_row[SET_TRANSIT_METRO]) ui_enable(s_row[SET_TRANSIT_METRO], on);
@@ -257,6 +261,50 @@ static void dnd_group(lv_obj_t *p)
     lv_obj_set_width(h, LV_PCT(100));
     lv_obj_set_style_pad_hor(h, UI_SP_M, 0);
     lv_obj_set_style_pad_top(h, UI_SP_S, 0);
+}
+
+// ---- minute choices (screen off when idle, Standby delay) --------------------------------
+static const uint8_t IDLE_OFF_MIN[] = {0, 10, 30, 60};
+static const char *const IDLE_OFF_TXT[] = {"Never", "10 min", "30 min", "1 hour"};
+static const uint8_t STANDBY_MIN[] = {1, 2, 5, 10};
+static const char *const STANDBY_TXT[] = {"1 min", "2 min", "5 min", "10 min"};
+
+// The choice closest to the saved number (a newer firmware may have saved another value).
+static int minutes_index(const uint8_t *vals, int n, int v)
+{
+    int best = 0;
+    for (int i = 1; i < n; i++) {
+        if (abs(vals[i] - v) < abs(vals[best] - v)) best = i;
+    }
+    return best;
+}
+
+static void minutes_set(int k, const uint8_t *vals, int i)
+{
+    g_ui.set.num[k] = settings_num_clamp(k, vals[i]);
+    settings_save(&g_ui.set);  // one tap, one write (unchanged values are skipped)
+}
+
+static void idle_off_cb(lv_event_t *e) { minutes_set(SETN_IDLE_OFF_MIN, IDLE_OFF_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
+static void standby_cb(lv_event_t *e) { minutes_set(SETN_STANDBY_MIN, STANDBY_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
+
+// A name (and hint) above a row of choices; the four choices are each a full-height tap target.
+// `indent` nests it under the row before, as row() does.
+static lv_obj_t *minutes_row(lv_obj_t *card, const char *name, const char *hint, int k, const uint8_t *vals,
+                             const char *const *txt, int n, lv_event_cb_t cb, bool indent)
+{
+    lv_obj_t *box = ui_box(card);
+    lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_hor(box, UI_SP_M, 0);
+    if (indent) lv_obj_set_style_pad_left(box, UI_SP_M + 28, 0);
+    lv_obj_set_style_pad_ver(box, UI_SP_S, 0);
+    lv_obj_set_flex_flow(box, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(box, UI_SP_XS, 0);
+    ui_label(box, FT.body, TK.text, name);
+    if (hint) ui_label(box, FT.caption, TK.text2, hint);
+    lv_obj_t *seg = ui_segmented(box, txt, n, minutes_index(vals, n, g_ui.set.num[k]), cb);
+    lv_obj_set_style_margin_top(seg, UI_SP_XS, 0);
+    return box;
 }
 
 // A read-only row: name on the left, value on the right.
@@ -435,7 +483,7 @@ static void pair_cb(lv_event_t *e)
 static void unpair_ok(void *user)
 {
     (void)user;
-    if (s_unpair >= 0) pair_forget(s_unpair);
+    if (s_unpair >= 0 && pair_forget(s_unpair)) hub_server_revalidate();  // a forgotten computer is signed out now
     s_unpair = -1;
     pc_refresh();
 }
@@ -555,13 +603,16 @@ static lv_obj_t *section_build(int sec)
                      CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
             level_row(s, SETN_NIGHT_BRIGHTNESS, "Night brightness", night);
         }
+        minutes_row(s, "Turn off when idle", "A touch or a Claude Code alert turns it back on", SETN_IDLE_OFF_MIN,
+                    IDLE_OFF_MIN, IDLE_OFF_TXT, 4, idle_off_cb, false);
         dnd_group(p);
         lv_obj_t *sb = group(p, "STANDBY");
         row(sb, SET_AMBIENT, false);
-        row(sb, SET_AMBIENT_ANALOG, true);
+        s_standby_after = minutes_row(sb, "Opens after", NULL, SETN_STANDBY_MIN, STANDBY_MIN, STANDBY_TXT, 4, standby_cb, true);
+        row(sb, SET_AMBIENT_ANALOG, false);
         row(sb, SET_MORNING, false);
         dependent_rows_enable();
-        note(p, "A touch wakes the screen without pressing anything.");
+        note(p, "A touch wakes the screen without pressing anything. Hold the clock on Home for Standby.");
         break;
     }
     case SEC_SOUND: {
@@ -710,6 +761,7 @@ static void build(lv_obj_t *body)
     memset(s_level_row, 0, sizeof(s_level_row));
     s_sound_test = NULL;
     s_dnd_seg = NULL;
+    s_standby_after = NULL;
     s_about_ip = s_about_pc = s_about_pc_dot = NULL;
     s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;
 
@@ -764,6 +816,7 @@ static void event(int ev)
         memset(s_level_row, 0, sizeof(s_level_row));
         s_sound_test = NULL;
         s_dnd_seg = NULL;
+    s_standby_after = NULL;
         s_about_ip = s_about_pc = s_about_pc_dot = NULL;
         s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;
         break;
@@ -772,6 +825,6 @@ static void event(int ev)
 }
 
 const ui_page_t ui_page_settings = {
-    .name_en = "Settings", .glyph = UI_GLYPH_GEAR, .identity = UI_ID_SETTINGS,
+    .name = "Settings", .glyph = UI_GLYPH_GEAR, .identity = UI_ID_SETTINGS,
     .build = build, .event = event,
 };

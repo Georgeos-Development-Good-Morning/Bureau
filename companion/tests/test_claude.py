@@ -525,14 +525,37 @@ def test_windows_command_is_plain_when_safe():
 
 def test_git_bash_ignores_wsl(monkeypatch, tmp_path):
     """--then must not pick WSL's System32 bash just because it is first on PATH."""
+    import os
     from bureau import claude_hook
     git_root = tmp_path / "Git"
     (git_root / "cmd").mkdir(parents=True)
+    (git_root / "cmd" / "git.exe").write_text("")
     (git_root / "bin").mkdir()
     (git_root / "bin" / "bash.exe").write_text("")
-    monkeypatch.setattr("shutil.which", lambda name: str(git_root / "cmd" / "git.exe") if name == "git" else r"C:\Windows\System32\bash.exe")
+    wsl = tmp_path / "System32"
+    wsl.mkdir()
+    (wsl / "bash.exe").write_text("")
+    monkeypatch.setenv("PATH", os.pathsep.join([str(wsl), str(git_root / "cmd")]))
     monkeypatch.setenv("ProgramFiles", str(tmp_path / "nope"))
     assert claude_hook.git_bash() == str(git_root / "bin" / "bash.exe")
+
+
+def test_git_bash_ignores_the_current_directory(monkeypatch, tmp_path):
+    """A repository opened in Claude Code must not choose the shell that runs --then: its own
+    git.exe / git.bat and bin/bash.exe are not used, whether found through "." on PATH or the
+    current directory (which shutil.which searches first on Windows)."""
+    import os
+    from bureau import claude_hook
+    repo = tmp_path / "repo"
+    (repo / "bin").mkdir(parents=True)
+    for name in ("git.exe", "git.bat", "git.cmd"):
+        (repo / name).write_text("@echo off\n")
+    (repo / "bin" / "bash.exe").write_bytes(b"MZ")
+    monkeypatch.chdir(repo)
+    monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+    monkeypatch.setenv("PATH", os.pathsep.join([".", "bin", str(tmp_path / "empty")]))
+    monkeypatch.setenv("ProgramFiles", str(tmp_path / "nope"))
+    assert claude_hook.git_bash() is None
 
 
 def test_host_port_accepted_after_the_command(monkeypatch, tmp_path, capsys):

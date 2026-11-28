@@ -13,6 +13,7 @@ from pathlib import Path
 from typing import Any
 
 from .paths import config_dir
+from .protocol import printable
 
 DIAG_FILE = "board-diag.json"
 STALE_S = 180          # three missed messages: the companion is probably not connected
@@ -55,9 +56,9 @@ def describe(diag: dict[str, Any], now: float | None = None) -> list[str]:
     if age is not None and age > STALE_S:
         when += " (old: is the companion connected to the board?)"
     lines.append(f"received:              {when}")
-    lines.append(f"firmware:              {diag.get('firmware', '—')}")
+    lines.append(f"firmware:              {printable(diag.get('firmware', '—'), 32)}")
     lines.append(f"uptime:                {_duration(diag.get('uptime_s'))}")
-    lines.append(f"last reset:            {diag.get('reset_reason', '—')}")
+    lines.append(f"last reset:            {printable(diag.get('reset_reason', '—'), 32)}")
     rssi = diag.get("rssi")
     lines.append(f"Wi-Fi signal:          {f'{rssi} dBm' if isinstance(rssi, int) else '—'}")
     lines.append(f"internal RAM free:     {_kib(heap.get('internal_free'))}"

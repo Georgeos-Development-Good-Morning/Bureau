@@ -13,6 +13,7 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hub_server.h"
 #include "net.h"
 #include "sdkconfig.h"
 #include "ui.h"
@@ -56,7 +57,9 @@ static bool fetch(ui_weather_t *out)
         int status = esp_http_client_get_status_code(client);
         if (len > 0 && status == 200) {
             body[len] = 0;
-            cJSON *root = cJSON_Parse(body);
+            // cJSON recurses once per nesting level; this task's stack holds far fewer than
+            // the 1,000 it allows. The same bound as messages from the companion.
+            cJSON *root = hub_json_depth_ok(body, (size_t)len, HUB_JSON_MAX_DEPTH) ? cJSON_Parse(body) : NULL;
             const cJSON *current = cJSON_GetObjectItemCaseSensitive(root, "current");
             const cJSON *daily = cJSON_GetObjectItemCaseSensitive(root, "daily");
             float temp = number(current, "temperature_2m", -1000);

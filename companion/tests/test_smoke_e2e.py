@@ -7,21 +7,45 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 
 from conftest import free_port
 
-RUN_S = 5.0
+WANT_STATS = 4         # the board must have seen this many `stats` (~1 per second once connected)
+DEADLINE_S = 60.0      # generous: interpreter start-up alone can take several seconds on a slow PC
+
+_output: dict[int, list[bytes]] = {}
+
+
+def _collect(proc: subprocess.Popen) -> None:
+    """Read the process's output in the background, so it can be inspected while it runs."""
+    chunks = _output.setdefault(proc.pid, [])
+
+    def pump() -> None:
+        for line in iter(proc.stdout.readline, b""):
+            chunks.append(line)
+
+    t = threading.Thread(target=pump, daemon=True)
+    t.start()
+    proc._pump = t   # type: ignore[attr-defined]
+
+
+def _text(proc: subprocess.Popen) -> str:
+    return b"".join(_output.get(proc.pid, [])).decode("utf-8", errors="replace")
 
 
 def _stop(proc: subprocess.Popen) -> str:
     proc.terminate()
     try:
-        out, _ = proc.communicate(timeout=10)
+        proc.wait(timeout=10)
     except subprocess.TimeoutExpired:
         proc.kill()
-        out, _ = proc.communicate()
-    return out.decode("utf-8", errors="replace")
+        proc.wait()
+    pump = getattr(proc, "_pump", None)
+    if pump:
+        pump.join(timeout=5)
+    return _text(proc)
 
 
 def test_companion_process_against_mock_board_process(tmp_path):
@@ -38,15 +62,18 @@ def test_companion_process_against_mock_board_process(tmp_path):
     board = subprocess.Popen(
         [sys.executable, "-m", "bureau.tools.mock_board", "--port", str(port), "--token", "smoke-token", "--diag"],
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    _collect(board)
     companion = None
     try:
         time.sleep(1.5)                              # let the board listen
         assert board.poll() is None, _stop(board)
         companion = subprocess.Popen([sys.executable, "-m", "bureau", "run"],
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
-        deadline = time.monotonic() + RUN_S
+        _collect(companion)
+        deadline = time.monotonic() + DEADLINE_S
         diag = tmp_path / "board-diag.json"
-        while time.monotonic() < deadline and companion.poll() is None:
+        while (time.monotonic() < deadline and companion.poll() is None
+               and _text(board).count("stats ") < WANT_STATS):
             time.sleep(0.25)
         assert companion.poll() is None, "companion exited early:\n" + _stop(companion)
     finally:

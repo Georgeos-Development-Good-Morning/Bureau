@@ -43,7 +43,7 @@ bool ui_tab_available(int tab)
 const char *ui_tab_name(int tab)
 {
     if (tab < 0 || tab >= UI_TAB_COUNT) return "";
-    return PAGES[tab]->name_en;
+    return PAGES[tab]->name;
 }
 
 int ui_nav_tab(void) { return s_tab; }

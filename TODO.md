@@ -1,0 +1,47 @@
+# Plan
+
+What is done and verified is in `docs/ENGINEERING_STATUS.md`; the security findings are in
+`docs/SECURITY_REVIEW_2026-11-28.md`. Issues: https://github.com/gvogas/Bureau/issues
+(labels: `P1`/`P2`/`P3` priority, `effort:S|M|L`, `hardware-test` = needs the board).
+
+Order inside each step: quickest wins first.
+
+## 1. Land what is built (now)
+
+- [ ] Commit the `review-2026-11-28` branch (35+ files of verified work are still uncommitted)
+      and merge it to `main`.
+- [ ] #3 CI never runs: swap the Blacksmith runners for GitHub-hosted ones. (S)
+
+## 2. Prove it on the board (P1, mostly waiting time)
+
+- [ ] #6 Sleep / Standby / wake on the real panel. (S)
+- [ ] #5 OTA rollback with a deliberately crashing image. (S)
+- [ ] #4 Overnight stability run (baseline in the issue). (M)
+
+## 3. Security (P1–P2)
+
+- [ ] #2 OTA refuses older firmware unless forced. (S)
+- [ ] #1 Challenge-response sign-in, so the token never travels (protocol change). (L)
+      Until then: build with `sdkconfig.signed` if the LAN isn't fully trusted.
+
+## 4. Companion and sleep (P2)
+
+- [ ] #10 `bureau doctor` warns: two companions, weak signal, VPN multicast. (M)
+- [ ] #7 `screen` message: no covers and slower stats while the screen is dark. (M)
+- [ ] #12 Wi-Fi recovery after a router restart. (S)
+- [ ] #11 Touch accuracy and frame times. (M)
+
+## 5. Later (P3)
+
+- [ ] #14 Morning window choice, persistent DND override, page eviction. (S)
+- [ ] #9 Wi-Fi power save while dark, measured. (S)
+- [ ] #8 Lower panel pixel clock while dark, bench-tested. (M)
+- [ ] #13 Hidden SSIDs, AZERTY keyboard. (M)
+- [ ] #15 Encrypted transport. (L)
+
+## Home network chores (no code)
+
+- [ ] Give the Govee lights fixed `ip = "..."` entries in `config.toml`, and reserve their
+      addresses in the router's DHCP settings.
+- [ ] Set the PC's Ethernet network to **Private** in Windows (it is Public).
+- [ ] Find a spot for the board with a steadier signal (-51 to -76 dBm where it is).

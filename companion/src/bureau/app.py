@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import collections
 import json
 import logging
 import os
@@ -17,13 +18,14 @@ from websockets.exceptions import ConnectionClosed
 from . import __version__, art, protocol
 from .config import Config
 from .pairing import computer_name
-from .protocol import Message
+from .protocol import Message, clip_utf8, printable
 from .providers import Providers
 from .providers.base import ActionError, StatsProvider
 from .providers.common.claude import ClaudeTracker
 from .providers.common.countdowns import Countdowns
 from .providers.common.github import Github
 from .providers.common.lights import Lights
+from .providers.common.stats import NULL_SECTIONS
 from .providers.common.transit_stm import StmTransit
 from .providers.common.uptime import Uptime
 
@@ -34,6 +36,9 @@ MEDIA_COMMANDS = frozenset({"play_pause", "next", "prev"})
 MEDIA_VALUE = re.compile(r"^(seek|volume):([0-9]{1,6})$", re.ASCII)
 ERROR_MAX_BYTES = 40     # `action_result.error`
 RESULT_ID_MAX = 64       # longer ids get no result (the board never sends them)
+SHORTCUT_GAP_S = 1.0     # one launch per shortcut per second, whoever asks (a real tap never needs more)
+SHORTCUT_BURST = 5       # and at most this many launches, all shortcuts together...
+SHORTCUT_BURST_S = 10.0  # ...in this many seconds (something cycling through every id is no person)
 
 STATS_PERIOD_S = 1.0
 MEDIA_PERIOD_S = 1.0
@@ -50,6 +55,10 @@ HELLO_TIMEOUT_S = 5.0
 # thread finishes in the background; a new one isn't started until it has), so
 # a hung DNS lookup or a stuck osascript can never hold up anything else.
 STATS_READ_TIMEOUT_S = 0.8          # the heartbeat still goes out on time
+STATS_STALE_S = 10.0                # a source silent this long is sent as unknown (null), not as its last numbers
+ART_RETRIES = 2                     # more tries for a cover that failed to load...
+ART_RETRY_S = 10.0                  # ...at least this far apart
+STABLE_SESSION_S = 30.0             # a session this long counts as a good connection (backoff resets)
 MEDIA_TIMEOUT_S = 6.0
 ART_TIMEOUT_S = 12.0
 ACTION_TIMEOUT_S = 10.0
@@ -114,9 +123,17 @@ def _short(value: Any, n: int = 64) -> str:
     return text if len(text) <= n else text[:n] + "…"
 
 
-def clip_utf8(text: str, max_bytes: int) -> str:
-    """At most `max_bytes` of UTF-8, cut between characters."""
-    return text.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")
+def _null_like(section: dict[str, Any]) -> dict[str, Any]:
+    """The same keys as a stats reading, every value unknown (null)."""
+    out: dict[str, Any] = {}
+    for key, value in section.items():
+        if key in NULL_SECTIONS:
+            out[key] = dict(NULL_SECTIONS[key])
+        elif isinstance(value, dict):
+            out[key] = {k: None for k in value}
+        else:
+            out[key] = None
+    return out
 
 
 def action_error(e: BaseException) -> str:
@@ -151,7 +168,7 @@ def clean_diag(data: dict[str, Any]) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key in ("firmware", "reset_reason"):
         if isinstance(data.get(key), str):
-            out[key] = clip_utf8(data[key], 32)
+            out[key] = printable(data[key], 32)
     for key, low, high in (("uptime_s", 0, 2**32), ("lv_objects", 0, 10**6),
                            ("rssi", -127, 0), ("httpd_stack_free", 0, 10**6)):
         n = _diag_number(data.get(key), low, high)
@@ -168,8 +185,12 @@ def clean_diag(data: dict[str, Any]) -> dict[str, Any]:
 
 
 class Companion:
-    def __init__(self, config: Config, providers: Providers) -> None:
+    def __init__(self, config: Config, providers: Providers,
+                 token_source: Callable[[], str] | None = None) -> None:
         self.config = config
+        # Where a new token can be read after the board refuses ours (`bureau run`: the
+        # keychain, so `bureau pair` run meanwhile takes effect without a restart).
+        self._token_source = token_source
         self.p = providers
         self._last_media: dict[str, Any] | None = None
         self.transit = StmTransit(config.transit)
@@ -192,6 +213,11 @@ class Companion:
         # Kept across reconnects, so a read still stuck from the last session isn't doubled.
         self._stat_pollers: list[tuple[StatsProvider, Poller]] | None = None
         self._stat_last: dict[int, dict[str, Any]] = {}
+        self._stat_ok: dict[int, float] = {}   # when each source last gave a fresh value
+        self._art_tries = 0                  # failed cover loads for the current track
+        self._art_retry_at = 0.0
+        self._shortcut_at: dict[str, float] = {}   # when each shortcut was last launched
+        self._launches: collections.deque[float] = collections.deque()   # every launch in the last window
         self._pollers = {
             "transit": Poller("transit", self.transit.read, PROVIDER_TIMEOUT_S),
             "github": Poller("github", self.github.read, PROVIDER_TIMEOUT_S),
@@ -226,10 +252,17 @@ class Companion:
         Also works out the cover's accent colour (self._accent) from the same decode.
         """
         track = (payload.get("title"), payload.get("artist"))
+        retry = False
         if track == self._art_for:
-            return None
+            # The cover failed to load: a few more tries for this track, spaced out.
+            if not (0 < self._art_tries <= ART_RETRIES and time.monotonic() >= self._art_retry_at):
+                return None
+            retry = True
+        else:
+            self._art_tries = 0
         self._art_for = track
-        self._accent = None
+        if not retry:
+            self._accent = None
         image = None
         if payload.get("title"):
             try:
@@ -243,7 +276,14 @@ class Companion:
                     asyncio.to_thread(art.process, image, self._art_size), ART_TIMEOUT_S)
             except Exception as e:
                 log.debug("cover decode failed: %s", e)
-        return encoded or art.clear_frame()
+        if encoded:
+            self._art_tries = 0
+            return encoded
+        if payload.get("title") and self._art_tries <= ART_RETRIES:
+            self._art_tries += 1
+            self._art_retry_at = time.monotonic() + ART_RETRY_S
+        # The board already shows the blank cover on a retry: do not resend it.
+        return None if retry else art.clear_frame()
 
     # ---- payloads ---------------------------------------------------------
     def stats_payload(self) -> dict[str, Any]:
@@ -264,7 +304,7 @@ class Companion:
         """Every stats source at once, each in its own thread with its own time limit.
 
         A source that is slow (ioreg, a wedged driver) or broken contributes its
-        last good numbers, or nothing; the others are unaffected.
+        last good numbers for STATS_STALE_S, then unknown (null); the others are unaffected.
         """
         if self._stat_pollers is None:
             self._stat_pollers = [(sp, Poller(f"stats ({type(sp).__name__})", sp.read, STATS_READ_TIMEOUT_S))
@@ -273,10 +313,14 @@ class Companion:
         async def one(i: int, poller: Poller) -> dict[str, Any]:
             try:
                 self._stat_last[i] = await poller.poll()
+                self._stat_ok[i] = time.monotonic()
                 self._trouble(poller.name, None)
             except Exception as e:
                 self._trouble(poller.name, e)
-            return self._stat_last.get(i, {})
+            last = self._stat_last.get(i, {})
+            if last and time.monotonic() - self._stat_ok.get(i, 0.0) > STATS_STALE_S:
+                return _null_like(last)
+            return last
 
         data: dict[str, Any] = {}
         for part in await asyncio.gather(*(one(i, p) for i, (_, p) in enumerate(self._stat_pollers))):
@@ -341,13 +385,25 @@ class Companion:
             if s is None:
                 log.warning("board asked for unknown shortcut %s", _short(aid))
                 raise ActionError("unknown id")
+            now = time.monotonic()
+            if now - self._shortcut_at.get(aid, -SHORTCUT_GAP_S) < SHORTCUT_GAP_S:
+                raise ActionError("too soon")
+            while self._launches and now - self._launches[0] >= SHORTCUT_BURST_S:
+                self._launches.popleft()
+            if len(self._launches) >= SHORTCUT_BURST:   # many ids in turn: not someone tapping
+                raise ActionError("too soon")
+            self._shortcut_at[aid] = now
+            self._launches.append(now)
             # Shortcuts can block briefly (launching apps), keep the loop free.
             await asyncio.wait_for(asyncio.to_thread(self.p.shortcuts.run, s), ACTION_TIMEOUT_S)
         elif kind == "light":
             done = await asyncio.wait_for(asyncio.to_thread(self.lights.handle, aid), ACTION_TIMEOUT_S)
             self._last_lights = None  # send the new state straight away
             if done is False:
-                raise ActionError("not found" if self.lights.not_found(aid) else "unknown id")
+                if self.lights.not_found(aid):
+                    raise ActionError("not found")
+                known = any(c.id == aid.partition(":")[0] for c in self.lights.lights)
+                raise ActionError("failed" if known else "unknown id")
 
     async def _media_action(self, aid: str) -> None:
         if aid in MEDIA_COMMANDS:
@@ -419,13 +475,13 @@ class Companion:
         if busy := _board_busy(reply):
             raise busy
         if reply.type == "error":
-            raise AuthError(f"{reply.data.get('code')}: {reply.data.get('message', '')}")
+            raise AuthError(f"{printable(reply.data.get('code'), 40)}: {printable(reply.data.get('message', ''), 120)}")
         if reply.type != "welcome":
-            raise protocol.ProtocolError(f"expected welcome, got {reply.type}")
+            raise protocol.ProtocolError(f"expected welcome, got {printable(reply.type, 32)}")
         if self._yielding:
             log.info("the other companion stopped; this one has the board again")
             self._yielding = None
-        log.info("connected to board (firmware %s)", reply.data.get("firmware", "?"))
+        log.info("connected to board (firmware %s)", printable(reply.data.get("firmware", "?"), 32))
 
         # A new connection: the board (maybe just restarted) has nothing yet.
         self._last_media = None
@@ -562,17 +618,36 @@ class Companion:
             for t in tasks:
                 tg.create_task(t)
 
+    def _reload_token(self) -> bool:
+        """After the board refused our token: True if the token source now has another one
+        (`bureau pair` ran while this companion was running), which is used from now on."""
+        if self._token_source is None:
+            return False
+        try:
+            fresh = self._token_source()
+        except Exception as e:
+            log.debug("couldn't read the token again: %s", e)
+            return False
+        if not fresh or fresh == self.config.token:
+            return False
+        from . import redact
+
+        redact.install([fresh])   # kept out of the logs like the first one
+        self.config.token = fresh
+        return True
+
     async def run(self, once: bool = False) -> None:
         """Connect, and keep reconnecting with backoff. `once` is for tests."""
         delay = 1.0
         while True:
             auth_failed: AuthError | None = None
             busy_now = False
+            up_since: float | None = None
             try:
                 # Quiet while waiting for another companion: one line when it starts, one when it ends.
                 log.log(logging.DEBUG if self._yielding else logging.INFO, "connecting to %s", self.config.url)
                 async with websockets.connect(self.config.url, open_timeout=5) as ws:
-                    delay = 1.0
+                    up_since = time.monotonic()
                     await self.session(ws)
             except* BoardBusy as eg:
                 busy = eg.exceptions[0]
@@ -584,10 +659,14 @@ class Companion:
                 busy_now = True
             except* AuthError as eg:
                 auth_failed = eg.exceptions[0]
-                log.error("board rejected us (%s). Pair again with `bureau pair` (or check `bureau set-token`)",
-                          auth_failed)
-                delay = 30.0
                 self._yielding = None   # a different problem now: stop deferring to another companion
+                if self._reload_token():
+                    log.info("board rejected the old token; the keychain has a new one (paired again?): retrying")
+                    delay = 1.0
+                else:
+                    log.error("board rejected us (%s). Pair again with `bureau pair` (or check `bureau set-token`)",
+                              auth_failed)
+                    delay = 30.0
             except* (OSError, ConnectionClosed, TimeoutError, protocol.ProtocolError) as eg:
                 if not busy_now:   # the close that follows `replaced` is already explained
                     # While waiting for another companion, a failed retry is expected: keep quiet.
@@ -596,6 +675,8 @@ class Companion:
             except* Exception as eg:
                 # A bug somewhere: log it and reconnect instead of exiting.
                 log.error("session crashed, reconnecting", exc_info=eg.exceptions[0])
+            if up_since is not None and time.monotonic() - up_since >= STABLE_SESSION_S:
+                delay = 1.0     # it was a real connection; a board that accepts and drops keeps backing off
             if once:
                 if auth_failed:
                     raise auth_failed

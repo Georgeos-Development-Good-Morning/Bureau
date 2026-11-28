@@ -31,6 +31,101 @@ First sessions with the real board and a Windows companion. Verified on hardware
 Not yet on hardware: OTA rollback, touch accuracy, frame times, long runs. A Wi-Fi OTA that reports "timed out" did not install: check
 `diag` (`reset_reason` "software" after an OTA, "usb" after a USB flash, and the uptime).
 
+## Review pass (2026-11-28, branch review-2026-11-28)
+
+Not run on the board yet; host tests, simulator renders and an ESP-IDF build only.
+
+**Sleep**
+- Settings > Screen & clock > "Turn off when idle": Never (default) / 10 min / 30 min / 1 hour
+  without a touch. System's performance mode keeps the screen on. New number setting
+  `SETN_IDLE_OFF_MIN` (append-only, 0 = never).
+- Standby's delay is a choice now (1 / 2 / 5 / 10 min, default 2; `SETN_STANDBY_MIN`), greyed
+  while Standby is off. Was fixed at 2 min.
+- Nothing is drawn while the screen is dark: invalidation is switched off
+  (`lv_display_enable_invalidation`), so LVGL's refresh timer stays parked; objects still
+  update. On wake the whole screen is redrawn once before the backlight comes on (no flash of
+  the old frame). The RGB panel itself keeps scanning: IDF's `disp_on_off` needs a DISP GPIO
+  this board doesn't have.
+- A new Claude Code permission request or question lights a dark screen for 60 s (the
+  "Alerts" setting), except under do not disturb or during "Off at night" hours.
+
+**Security (firmware)**
+- Forgetting a paired computer signs it out at once: the session remembers which credential it
+  signed in with, and `hub_server_revalidate()` sends `bad_token` and closes it (before, a live
+  session kept working until it reconnected).
+- A socket gets the short 5 s receive timeout until it signs in (`hello`, or the OTA token);
+  only then the 12 s one. An unauthenticated peer could announce a 2 KB frame and stall httpd's
+  single task for 12 s at a time.
+- Shopping ids: after the 16-bit counter wraps, an id still in use is skipped.
+
+**UI fixes**
+- Home light chips: a second tap while the first is pending no longer sends another toggle (it
+  undid the first). Pending is visible with Animations off too (`ui_pending`: dimmed, not
+  breathing).
+- Agenda says "In N days" instead of a weekday, and GitHub leaves out month names, before the
+  clock is set (1970 dates). GitHub's streak shows "—" when no contribution weeks came.
+- A site row hidden after the list got shorter stops pulsing.
+- Dialogs free their context when deleted in any way and are closed by a theme rebuild.
+- Cleanup: French leftovers (dead ternaries, `name_en` → `name`), `send_error` folded into
+  `send_error_by`.
+
+Known, left as is: `net_ip()` returns a buffer the event task rewrites (a torn read can only
+give one 421 or a garbled IP label); `pair_forget` writes NVS while holding the pairing lock;
+the shopping rate limit is global, not per peer; anyone on the LAN can burn a shown pairing code
+with 5 wrong guesses (then a 60 s lock).
+
+## Security review and board check (2026-11-28, same branch)
+
+Full report: `docs/SECURITY_REVIEW_2026-11-28.md`. Plan and issues: `TODO.md`, GitHub #1–#15.
+
+**On the board** (USB flash, NVS kept): boots, "firmware confirmed" after 31 s, the companion
+(new code) signs in, finds the 5 Govee lights, sends covers; `diag` steady over two minutes
+(internal free 139 KB, lowest 81 KB, largest block 46 KB; PSRAM 5.47 MB; 237 LVGL objects;
+httpd stack left 4,556 B; -63 dBm). Probed from the PC: foreign `Host` → 421, cross-site
+shopping POST → 403, `/update` from a page → 403, without a token → 401.
+Then the WebSocket fix went in by Wi-Fi OTA (`bureau update`, 1,773 KB, `reset_reason`
+"software"): a cross-site WebSocket now gets 403, a same-origin or Origin-less one opens, a plain
+GET on `/ws` gets 400; no panic on serial over the next 5 minutes. Before that, about 3 minutes
+after the OTA, the board reset with reason "poweron" (a power cycle; a panic or watchdog reports
+its own reason); in the minutes before it, HTTP probes timed out at times and no `diag` arrived.
+Cause unknown (supply, USB/hub, or someone at the board); serial wasn't open. Watch for it in
+the overnight run (#4).
+
+Checks after the last edit: companion `pytest` 280 passed, 16 skipped; `firmware/tests/build.sh`
+2,376,679 hub + 376,687 security + 66 shopping + 139,629 layout + 16 settings checks; simulator
+builds (`-Wall -Wextra`); ESP-IDF build 0 warnings, image 1,815,408 B (7 MB slot, 75 % free).
+
+**Firmware**
+- The WebSocket's Origin/Host check never ran: ESP-IDF doesn't call a WebSocket URI handler for
+  the handshake, so a cross-site page could open `/ws` (reproduced on the board). The check is
+  now the `/ws` pre-handshake callback (`CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT=y`, `#error`
+  without it); a plain GET on `/ws` gets 400. Verified on the board.
+- A pairing that pushes an older computer off the list signs that computer out (as Unpair does).
+- Weather JSON gets the same depth bound as companion messages.
+
+**Companion**
+- A shortcut runs at most once a second, and at most 5 launches in 10 s overall (`too soon`).
+- After the board refuses the token, `bureau run` reads the keychain again, so pairing again
+  takes effect without a restart.
+- Text from the network (mDNS names, board errors, `diag`, OTA replies) is printed / logged as
+  printable characters only (`protocol.printable`); mDNS names ≤ 255 bytes, ≤ 64 records a packet.
+- ICS unfolding is linear (a 1.2 MB folded feed: 8.2 s → 0.8 s).
+- `git_bash()` (status line `--then` on Windows) ignores the current directory and relative PATH.
+- Covers only through JPEG/PNG/WebP/GIF/BMP/TIFF, at most 16 MB.
+
+**UI and tooling**
+- The simulator had lost the Shopping page and its Home tile (its sdkconfig stub lacked
+  `CONFIG_BUREAU_SHOPPING`, so CI's previews skipped them); back.
+- Settings > Standby: the clock face is no longer greyed while "Standby when idle" is off (holding
+  the clock still opens Standby); "Opens after" is indented under the switch it depends on; the
+  note says how to open Standby.
+- `.gitattributes` keeps `*.sh` LF (a Windows checkout broke `tests/build.sh` and `sim/build.sh`
+  under WSL).
+- CI has not run since 2026-11-25: its Blacksmith runners need an organisation (#3).
+
+Not done on purpose, hardware-gated: panel pixel clock while dark (#8), a `screen` message so
+the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
+
 ## Completed
 
 **Security and reliability (firmware)**
@@ -281,7 +376,7 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 - Wi-Fi auto-connect, pairing over a real socket and the set-up screens on the panel are
   verified in host tests / simulator only.
 - Calendar URLs stored in plain text in `config.toml` (mode 600, warning if readable).
-- Standby idle delay fixed at 2 min. Morning window fixed at 6:00–10:00 (on/off only).
+- Morning window fixed at 6:00–10:00 (on/off only).
 - Do not disturb's night override is not saved: a restart during the night goes back to the
   schedule. The morning agenda card shows at most 3 events and drops the third when it has
   to fit a "TOMORROW" heading (digital face).

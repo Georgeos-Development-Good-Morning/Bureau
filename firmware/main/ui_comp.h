@@ -178,6 +178,9 @@ void ui_overlays_clear(void);
 // ---- motion ---------------------------------------------------------------------------------
 // Background opacity breathing (status dots). Stops and restores full opacity when off.
 void ui_pulse(lv_obj_t *obj, bool on, int period_ms);
+// A request waiting for its answer: breathes (UI_DUR_PENDING), or with Animations off stays
+// half-transparent, so pending never looks the same as done.
+void ui_pending(lv_obj_t *obj, bool on);
 // A short burst of confetti falling over the screen area x, y, w, h (screen coordinates), for
 // a moment worth celebrating. Small pieces on the top layer that ignore touches and delete
 // themselves after ~1.5 s; only position and opacity move. Nothing without Animations.

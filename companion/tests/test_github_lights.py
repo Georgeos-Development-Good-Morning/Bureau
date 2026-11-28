@@ -7,6 +7,8 @@ import threading
 import time
 import tomllib
 
+import pytest
+
 from bureau import config
 from bureau.providers.common.github import Github, GithubConfig, parse_ci, parse_contributions
 from bureau.govee_setup import add_lights, make_id
@@ -40,7 +42,8 @@ def test_streak_is_not_zero_before_todays_first_commit():
 def test_contributions_keeps_only_the_last_20_weeks_and_survives_junk():
     assert len(parse_contributions(calendar([1] * 7 * 53))["weeks"]) == 20
     for junk in (None, {}, {"data": None}, {"data": {"viewer": None}}):
-        assert parse_contributions(junk) == {"user": "", "total": 0, "streak": 0, "weeks": []}
+        with pytest.raises(ValueError):        # unknown is not zero contributions (see test_review_fixes)
+            parse_contributions(junk)
 
 
 def test_ci_status():

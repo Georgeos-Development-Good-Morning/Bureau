@@ -11,6 +11,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
+from .protocol import printable
+
 ESP_IMAGE_MAGIC = 0xE9   # first byte of every ESP32 application image
 SIG_SECTOR = 4096        # a signed image ends with one sector of signature blocks
 SIG_MAGIC, SIG_RSA = 0xE7, 0x02
@@ -45,10 +47,10 @@ def send_update(host: str, port: int, token: str, path: str) -> bool:
     )
     try:
         with urllib.request.urlopen(req, timeout=180) as resp:
-            print(resp.read().decode(errors="replace").strip() or "done")
+            print(printable(resp.read(2048).decode(errors="replace"), 400).strip() or "done")
             return True
     except urllib.error.HTTPError as e:
-        print(f"the board refused the update: {e.code} {e.read().decode(errors='replace').strip()}")
+        print(f"the board refused the update: {e.code} {printable(e.read(2048).decode(errors='replace'), 400).strip()}")
     except Exception as e:
         print(f"update failed: {e}")
     return False

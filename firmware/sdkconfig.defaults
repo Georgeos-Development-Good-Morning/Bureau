@@ -27,6 +27,8 @@ CONFIG_LCD_RGB_RESTART_IN_VSYNC=y
 
 # Web socket server for the PC companion.
 CONFIG_HTTPD_WS_SUPPORT=y
+# Browser pages from other sites are refused before the WebSocket handshake (hub_server.c).
+CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT=y
 CONFIG_HTTPD_MAX_REQ_HDR_LEN=1024
 
 CONFIG_MBEDTLS_CERTIFICATE_BUNDLE=y

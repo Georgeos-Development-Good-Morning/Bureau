@@ -20,7 +20,12 @@ def main(argv: list[str] | None = None) -> None:
         from .claude_hook import statusline_main
 
         raise SystemExit(statusline_main(args_in[1:]))
-    _main(args_in)
+    from .config import ConfigError
+
+    try:
+        _main(args_in)
+    except ConfigError as e:
+        raise SystemExit(f"bureau: {e}") from None
 
 
 def _main(argv: list[str]) -> None:
@@ -156,7 +161,7 @@ def _main(argv: list[str]) -> None:
     from .app import Companion
 
     try:
-        asyncio.run(Companion(cfg, providers.load()).run())
+        asyncio.run(Companion(cfg, providers.load(), token_source=config.get_token).run())
     except KeyboardInterrupt:
         pass
 

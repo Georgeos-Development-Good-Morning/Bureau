@@ -22,6 +22,10 @@ MAGIC = b"BA"                # "Bureau Art"
 KIND_ART = 1
 FORMAT_RGB565 = 1
 MAX_PIXELS = 25_000_000      # 5000 x 5000; real covers are far smaller
+MAX_COVER_BYTES = 16 << 20   # a cover file bigger than this is not read at all
+# Decoders a cover may go through. Not every format Pillow knows (EPS hands the bytes to
+# Ghostscript, and the rarer decoders are the likelier to have bugs).
+COVER_FORMATS = ("JPEG", "PNG", "WEBP", "GIF", "BMP", "TIFF")
 
 # Accent colour. The board's background is near-black (#121212 is the reference).
 ACCENT_SAMPLE = 48           # the cover is shrunk to this many pixels a side first: cheap
@@ -134,7 +138,9 @@ def process(image: bytes, size: int = ART_SIZE, want_frame: bool = True) -> tupl
     try:
         from PIL import Image, ImageOps
 
-        with Image.open(io.BytesIO(image)) as img:
+        if len(image) > MAX_COVER_BYTES:
+            return None, None
+        with Image.open(io.BytesIO(image), formats=COVER_FORMATS) as img:
             if img.width * img.height > MAX_PIXELS:   # a "decompression bomb": don't decode it
                 return None, None
             img.draft("RGB", (size, size))    # JPEG: decode at reduced scale, much faster

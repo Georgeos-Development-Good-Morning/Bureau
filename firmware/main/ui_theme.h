@@ -136,6 +136,7 @@ extern ui_fonts_t FT;  // the type scale
 #define UI_DUR       240  // page and sheet transitions
 #define UI_DUR_SLOW  450  // numbers counting, colour changes
 #define UI_DUR_PULSE 900  // breathing dots (one way)
+#define UI_DUR_PENDING 500  // a request waiting for its answer breathes faster (one way)
 
 // ---- charts ---------------------------------------------------------------------------------
 #define UI_CHART_LINE_W 2

@@ -58,6 +58,9 @@
 // cap (sim_board.c: adds backlight level, clock chip, speaker, mic and battery level, to exercise
 // the UI hidden on the real board). With a dimming backlight the image is darkened by its level.
 // BUREAU_BRIGHT="80,20": the saved brightness and night brightness; BUREAU_VOL=40: the volume.
+// BUREAU_IDLE_OFF=10: the screen turns off after 10 minutes without a touch (Settings > Screen);
+// with BUREAU_WAIT the number of areas drawn during the wait is printed ("drawn while waiting").
+// BUREAU_STANDBY=5: Standby opens after 5 idle minutes (with BUREAU_IDLE=1).
 // BUREAU_SCROLL=9999 scrolls the first list with more below that far down before the image.
 // Extra tabs: "selftest" (Settings > About > Hardware test), "settings-look|home|apps|display|
 // sound|about" (that Settings section; "sound" only with a speaker).
@@ -84,7 +87,9 @@ void settings_load(settings_t*s){ settings_defaults(s);
   int day,night; if(getenv("BUREAU_BRIGHT")){ int n=sscanf(getenv("BUREAU_BRIGHT"),"%d,%d",&day,&night);
     if(n>=1){ s->num[SETN_BRIGHTNESS]=settings_num_clamp(SETN_BRIGHTNESS,day); }
     if(n==2) s->num[SETN_NIGHT_BRIGHTNESS]=settings_num_clamp(SETN_NIGHT_BRIGHTNESS,night); }
-  if(getenv("BUREAU_VOL")) s->num[SETN_VOLUME]=settings_num_clamp(SETN_VOLUME,atoi(getenv("BUREAU_VOL"))); }
+  if(getenv("BUREAU_VOL")) s->num[SETN_VOLUME]=settings_num_clamp(SETN_VOLUME,atoi(getenv("BUREAU_VOL")));
+  if(getenv("BUREAU_IDLE_OFF")) s->num[SETN_IDLE_OFF_MIN]=settings_num_clamp(SETN_IDLE_OFF_MIN,atoi(getenv("BUREAU_IDLE_OFF")));
+  if(getenv("BUREAU_STANDBY")) s->num[SETN_STANDBY_MIN]=settings_num_clamp(SETN_STANDBY_MIN,atoi(getenv("BUREAU_STANDBY"))); }
 // BUREAU_BATTERY="57" or "57,charging": the board has a battery at that level (the 7 inch has none).
 #include "board_power.h"
 bool board_power_get(int*pct,bool*charging){ const char*b=getenv("BUREAU_BATTERY"); if(!b||!*b) return false;
@@ -114,7 +119,10 @@ static uint32_t tick(void){return ms;}
 static bool online=true;
 bool hub_server_pc_online(void){return online;}
 void hub_server_send_action(const char*k,const char*i){printf("action %s %s\n",k,i);}
+void hub_server_revalidate(void){printf("revalidate\n");}
+static long sim_flushes;  // areas drawn (BUREAU_IDLE_OFF: shows that nothing is drawn while dark)
 static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*px){
+  sim_flushes++;
   int w=lv_area_get_width(a);
   for(int y=a->y1;y<=a->y2;y++) memcpy(&fb[y*800+a->x1], px+(y-a->y1)*w*4, w*4);
   lv_display_flush_ready(d);
@@ -311,7 +319,8 @@ int main(int argc,char**argv){
     for(int i=0;i<UI_TAB_COUNT;i++){ int n=ui_page_obj_count(i); if(n<0) printf(" %s -",tabs[i]); else printf(" %s %d",tabs[i],n); }
     printf(", whole screen %d\n",ui_obj_count());
   }
-  if(getenv("BUREAU_WAIT")) run(atoi(getenv("BUREAU_WAIT"))*100);
+  if(getenv("BUREAU_WAIT")){ long f0=sim_flushes; run(atoi(getenv("BUREAU_WAIT"))*100);
+    if(getenv("BUREAU_IDLE_OFF")) printf("drawn while waiting: %ld areas\n",sim_flushes-f0); }
   // BUREAU_SCROLL=9999: the first scrolling list that has more below (top layer first, then the
   // screen) jumps that far down (clamped), e.g. to see the end of a Settings section.
   if(getenv("BUREAU_SCROLL")){ lv_obj_t*found=NULL; lv_obj_t*roots[2]={lv_layer_top(),lv_screen_active()};

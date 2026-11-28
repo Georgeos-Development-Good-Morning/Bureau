@@ -60,7 +60,8 @@ static void grid_draw(lv_event_t *e)
     localtime_r(&now, &tm);
     time_t week0 = now - (time_t)tm.tm_wday * 86400;  // this week's Sunday
     int last_mon = -1, last_x = -1000;
-    for (int w = 0; w < gh->n_weeks; w++) {
+    // Before the clock is set the date is 1970: no month names rather than wrong ones.
+    for (int w = 0; tm.tm_year >= 120 && w < gh->n_weeks; w++) {
         time_t t = week0 - (time_t)(gh->n_weeks - 1 - w) * 7 * 86400;
         struct tm wt;
         localtime_r(&t, &wt);
@@ -152,9 +153,10 @@ static void refresh(void)
     char buf[24];
     ui_thousands(g->total, buf, sizeof(buf));
     ui_value_text(s_total, g->n_weeks > 0 || g->total > 0 ? buf : NULL, TK.text);
-    lv_label_set_text_fmt(s_streak, "%d", g->streak);
-    ui_text_color(s_streak, g->streak ? TK.warn : TK.text3);
-    lv_label_set_text(s_streak_text, g->streak == 1 ? "day streak" : "day streak");
+    // The streak comes with the contribution weeks: without them it is unknown, not 0.
+    snprintf(buf, sizeof(buf), "%d", g->streak);
+    ui_value_text(s_streak, g->n_weeks > 0 ? buf : NULL, g->streak ? TK.warn : TK.text3);
+    lv_label_set_text(s_streak_text, "day streak");
     lv_obj_align_to(s_streak_text, s_streak, LV_ALIGN_OUT_RIGHT_BOTTOM, 8, -5);
 
     const int counts[3] = {g->prs, g->reviews, g->issues};
@@ -295,6 +297,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_GITHUB] && (g_ui.caps & CAP_GITHUB); }
 
 const ui_page_t ui_page_github = {
-    .name_en = "GitHub", .glyph = UI_GLYPH_BRANCH, .identity = UI_ID_GITHUB,
+    .name = "GitHub", .glyph = UI_GLYPH_BRANCH, .identity = UI_ID_GITHUB,
     .build = build, .event = event, .model = model, .available = available,
 };

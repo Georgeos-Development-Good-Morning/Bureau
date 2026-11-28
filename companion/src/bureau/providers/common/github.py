@@ -62,9 +62,18 @@ def parse_contributions(data: Any) -> dict[str, Any]:
 
     `weeks` is the last 20 weeks, oldest first, one string per week with a
     digit 0-4 per day (how dark the square is). The current week is shorter.
+
+    Raises ValueError when the reply has no calendar (a 200 with an `errors` body:
+    rate limit, SAML): unknown must not turn into zeros.
     """
-    viewer = ((data or {}).get("data") or {}).get("viewer") or {}
-    cal = (viewer.get("contributionsCollection") or {}).get("contributionCalendar") or {}
+    viewer = ((data or {}).get("data") or {}).get("viewer") if isinstance(data, dict) else None
+    if not isinstance(viewer, dict):
+        errors = data.get("errors") if isinstance(data, dict) else None
+        first = errors[0] if isinstance(errors, list) and errors and isinstance(errors[0], dict) else {}
+        raise ValueError("GitHub sent no contributions" + (f" ({str(first.get('message', ''))[:80]})" if first else ""))
+    cal = (viewer.get("contributionsCollection") or {}).get("contributionCalendar")
+    if not isinstance(cal, dict) or "totalContributions" not in cal:
+        raise ValueError("GitHub sent no contribution calendar")
     days = [d for w in cal.get("weeks") or [] for d in w.get("contributionDays") or []]
 
     # Streak: days in a row with a contribution, ending today (or yesterday,
@@ -86,6 +95,14 @@ def parse_contributions(data: Any) -> dict[str, Any]:
         "streak": streak,
         "weeks": weeks,
     }
+
+
+def _total_count(data: Any) -> int:
+    """A search reply's total_count; ValueError when it has none (never 0 for unknown)."""
+    n = data.get("total_count") if isinstance(data, dict) else None
+    if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+        raise ValueError("GitHub search sent no total_count")
+    return n
 
 
 def parse_ci(data: Any) -> str:
@@ -162,8 +179,8 @@ class Github:
             payload.update(contrib)
         counts: dict[str, int] = {}
         for key, query in SEARCHES.items():
-            n = self._part("count:" + key, lambda q=query: int(
-                self._call("/search/issues?per_page=1&q=" + urllib.parse.quote(q)).get("total_count", 0)),
+            n = self._part("count:" + key, lambda q=query: _total_count(
+                self._call("/search/issues?per_page=1&q=" + urllib.parse.quote(q))),
                 f"search ({key})")
             if n is not None:
                 counts[key] = n

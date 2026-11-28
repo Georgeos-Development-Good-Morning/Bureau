@@ -7,6 +7,7 @@ import logging
 import os
 import subprocess
 
+from ... import art
 from ..base import ActionError, MediaProvider, NowPlaying
 from ..common.shortcuts import BaseShortcutRunner
 
@@ -115,6 +116,8 @@ class WindowsMedia(MediaProvider):
             if props.thumbnail is None:
                 return None
             stream = await props.thumbnail.open_read_async()
+            if stream.size > art.MAX_COVER_BYTES:   # the app says how big; don't allocate whatever it says
+                return None
             buf = Buffer(stream.size)
             await stream.read_async(buf, buf.capacity, InputStreamOptions.READ_AHEAD)
             return bytes(memoryview(buf)[: buf.length])

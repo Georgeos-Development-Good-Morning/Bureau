@@ -813,6 +813,8 @@ static void chip_cb(lv_event_t *e)
     }
     // The chip keeps showing the reported state and pulses until the companion confirms the
     // change (the Lights page times the request out); it never claims the light switched.
+    // A second tap while that is pending would send another toggle and undo the first.
+    if ((g_ui.lights_pending >> i) & 1) return;
     if (l->on == 1) g_ui.lights_want &= (uint8_t)~(1u << i);
     else g_ui.lights_want |= (uint8_t)(1u << i);
     g_ui.lights_pending |= 1u << i;
@@ -879,8 +881,8 @@ static void lights_refresh(void)
         ui_text_color(s_li_name[i], fg);
         set_text(s_li_name[i], l->name);
         ui_show(s_li_mark[i], !l->scene && l->on < 0 && l->link == UI_LINK_UNREACHABLE);
-        // Tapped but not confirmed yet: the chip breathes.
-        ui_pulse(s_li_chip[i], (g_ui.lights_pending >> i) & 1, 500);
+        // Tapped but not confirmed yet: the chip breathes (or stays dimmed without animations).
+        ui_pending(s_li_chip[i], (g_ui.lights_pending >> i) & 1);
     }
 }
 
@@ -1262,6 +1264,6 @@ static void home_event(int ev)
 }
 
 const ui_page_t ui_page_home = {
-    .name_en = "Home", .glyph = UI_GLYPH_HOME, .identity = UI_ID_HOME,
+    .name = "Home", .glyph = UI_GLYPH_HOME, .identity = UI_ID_HOME,
     .build = home_build, .event = home_event,
 };

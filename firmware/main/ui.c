@@ -187,9 +187,11 @@ static int s_claude_n_perm;
 
 static const char *claude_key(const ui_claude_session_t *s) { return s->id[0] ? s->id : s->project; }
 
+static void wake_for_alert(void);
+
 static void claude_track_permission(void)
 {
-    char now[UI_CLAUDE_SESSIONS][32];
+    char now[UI_CLAUDE_SESSIONS][32] = {{0}};  // rows past n are copied too
     int n = 0, fresh = -1;
     for (int i = 0; i < g_ui.claude.n_sessions; i++) {
         const ui_claude_session_t *s = &g_ui.claude.sessions[i];
@@ -205,6 +207,8 @@ static void claude_track_permission(void)
     // The chime rings wherever the board is (Standby, the Claude page): it is the one thing a
     // sound is for. ui_sound_event stays quiet under do not disturb or with sounds off.
     if (fresh >= 0 && s_built && ui_tab_available(UI_TAB_CLAUDE)) ui_sound_event(UI_SOUND_ATTENTION);
+    // A dark screen lights up for it (the "Alerts" setting), so the question can be seen.
+    if (fresh >= 0 && s_built && g_ui.set.on[SET_CLAUDE_ALERTS] && ui_tab_available(UI_TAB_CLAUDE)) wake_for_alert();
     // The pop-up: the "Alerts" setting. Standby shows its own line; the Claude page already
     // shows it; do not disturb means no pop-up (the dot, Home's tile and the page still say it).
     if (fresh < 0 || !s_built || !g_ui.set.on[SET_CLAUDE_ALERTS] || ui_ambient_active() ||
@@ -438,8 +442,8 @@ static void accent_retarget(bool animate)
 
 // ---- screen sleep ---------------------------------------------------------------------------
 #define SLEEP_AFTER_MS (5 * 60 * 1000)  // "Sleep with PC": this long after the computer went away
-#define WAKE_HOLD_MS   (60 * 1000)      // a touch keeps the screen on this long
-#define AMBIENT_AFTER_MS (2 * 60 * 1000)  // Standby: this long without a touch
+#define WAKE_HOLD_MS   (60 * 1000)      // a touch (or a Claude alert) keeps the screen on this long
+#define MIN_MS         (60u * 1000u)
 
 bool ui_morning_now(void)
 {
@@ -528,31 +532,63 @@ void ui_backlight_preview(int pct)
 
 void ui_backlight_refresh(void) { bl_apply(true); }
 
+// While the screen is dark nothing is drawn: stats, covers and the clock still update the
+// objects, but with invalidation off nothing becomes dirty, so LVGL's refresh timer stays
+// parked and the CPU and the PSRAM frame buffer rest. Touch is still read (its own timer).
+// On wake the whole screen is redrawn once before the backlight comes back, so the frame
+// from before the sleep never flashes. Called only on a change, so the counts stay paired.
+static void render_pause(bool pause)
+{
+    lv_display_t *d = lv_display_get_default();
+    if (!d) return;
+    lv_display_enable_invalidation(d, !pause);
+    if (pause) return;
+    lv_obj_invalidate(lv_screen_active());
+    lv_obj_invalidate(lv_layer_top());
+    lv_refr_now(d);
+}
+
+// Lights the screen for WAKE_HOLD_MS as if it had been touched (a dark screen wakes, Standby
+// stays). Not under do not disturb, and not in the hours the user asked for it to be off.
+static void wake_for_alert(void)
+{
+    if (ui_dnd_active() || (g_ui.set.on[SET_NIGHT_OFF] && ui_night_now())) return;
+    lv_display_trigger_activity(NULL);
+}
+
 // Decides four times a second whether the screen should be lit.
 static void sleep_cb(lv_timer_t *t)
 {
     (void)t;
     if (hub_server_pc_online()) s_offline_since = lv_tick_get();
+    uint32_t idle = lv_display_get_inactive_time(NULL);
+    uint32_t idle_off = g_ui.set.num[SETN_IDLE_OFF_MIN] * MIN_MS;  // 0: never
     bool sleep = (g_ui.set.on[SET_SLEEP_WITH_PC] && lv_tick_elaps(s_offline_since) > SLEEP_AFTER_MS) ||
-                 (g_ui.set.on[SET_NIGHT_OFF] && ui_night_now());
-    if (lv_display_get_inactive_time(NULL) < WAKE_HOLD_MS) sleep = false;           // someone just touched it
+                 (g_ui.set.on[SET_NIGHT_OFF] && ui_night_now()) ||
+                 // Performance mode is watched without touching it: it keeps the screen on.
+                 (idle_off && !g_ui.hold_ambient && idle > idle_off);
+    if (idle < WAKE_HOLD_MS) sleep = false;  // someone just touched it (or ui_wake_screen)
     bool updating = s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN);
     if (updating) sleep = false;  // show update progress
     // Standby after a while without a touch, unless the screen is about to go dark anyway
     // (sleep wins) or something full-screen is up.
     if (g_ui.set.on[SET_AMBIENT] && !sleep && !s_asleep && !updating && !g_ui.hold_ambient && !ui_ambient_active() &&
-        lv_display_get_inactive_time(NULL) > AMBIENT_AFTER_MS) {
+        idle > g_ui.set.num[SETN_STANDBY_MIN] * MIN_MS) {
         ui_ambient_show(true);
     }
     if (sleep != s_asleep) {
         s_asleep = sleep;
-        if (!bl_dims()) ui_platform_backlight(!sleep);
         // An invisible sheet over everything while the screen is off, so the touch
         // that wakes it doesn't also press whatever is underneath.
         ui_show(s_wake_catcher, sleep);
         if (sleep) {
             ui_nav_launcher(false);
             ui_ambient_show(false);  // the screen wakes up where it was, not on Standby
+            if (!bl_dims()) ui_platform_backlight(false);
+            render_pause(true);
+        } else {
+            render_pause(false);
+            if (!bl_dims()) ui_platform_backlight(true);
         }
     }
     bl_apply(true);  // wake, sleep, night starting or ending: fade (nothing when unchanged)

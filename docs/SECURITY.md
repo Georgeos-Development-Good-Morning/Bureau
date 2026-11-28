@@ -43,9 +43,14 @@ countdown titles, Claude Code project names). The companion's own secrets
   and project name, not who built it).
 - An attacker on the LAN can stop a pairing in progress by sending 5 wrong
   codes (denial of service); the user waits a minute and opens a new code.
-- mDNS answers can be spoofed on the LAN; `bureau pair` could talk to an
-  impostor, which would then receive the companion's data. The code typed by the
-  user proves presence to the board, not the board's identity to the user.
+- mDNS answers can be spoofed on the LAN, and the companion sends its token to whatever
+  answers `bureau.local` (in `hello`, and in `X-Bureau-Token` for `bureau update`). So the
+  token does not need sniffing: any host on the LAN can collect it by impersonating the
+  board, then sign in or (without the signed-update profile) install firmware. During
+  `bureau pair` an impostor also sees the code and could relay it to the real board. Fixing
+  this needs challenge-response sign-in; see `docs/SECURITY_REVIEW_2026-11-28.md` (C1a).
+  Until then, reserve the board's address in the router and set `[board] host = "<its IP>"` in
+  `config.toml`: `bureau run` and `bureau update` then don't use mDNS at all.
 
 ## Pairing
 

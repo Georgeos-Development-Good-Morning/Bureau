@@ -641,6 +641,7 @@ void hub_diag_fill(cJSON *data, const hub_diag_t *d)
 // ---- everything below runs on the board only -----------------------------------------
 
 #include <sys/socket.h>
+#include <sys/time.h>
 #include <unistd.h>
 
 #include "display.h"
@@ -671,6 +672,10 @@ static volatile bool s_running;
 static volatile int s_client = -1;   // the signed-in companion's socket; set by the web server task only
 static volatile uint32_t s_session;  // goes up each time s_client changes (same task)
 static char s_client_computer[HUB_COMPUTER_LEN];  // its `hello`'s computer name; httpd task only
+// What it signed in with, so forgetting a paired computer can end its session (httpd task only):
+// the menuconfig token, or a paired token (kept to look it up again; never logged).
+static bool s_client_kconfig;
+static char s_client_token[PAIR_TOKEN_HEX + 1];
 static volatile uint32_t s_last_rx_ms;
 static hub_auth_t s_auth;            // who is paused after a wrong token; web server task only
 
@@ -762,15 +767,7 @@ static cJSON *envelope(const char *type, cJSON **data_out)
     return msg;
 }
 
-static void send_error(int fd, const char *code)
-{
-    cJSON *data;
-    cJSON *msg = envelope("error", &data);
-    cJSON_AddStringToObject(data, "code", code);
-    send_to(fd, msg, true);
-}
-
-// `replaced` / `busy`: also names the other computer, when its companion said.
+// `replaced` / `busy` also name the other computer (`by`), when its companion said.
 static void send_error_by(int fd, const char *code, const char *by)
 {
     cJSON *data;
@@ -779,6 +776,8 @@ static void send_error_by(int fd, const char *code, const char *by)
     if (by && by[0]) cJSON_AddStringToObject(data, "by", by);
     send_to(fd, msg, true);
 }
+
+static void send_error(int fd, const char *code) { send_error_by(fd, code, NULL); }
 
 void hub_server_send_action(const char *kind, const char *id)
 {
@@ -890,6 +889,9 @@ static void on_pair(int fd, int v, const cJSON *data)
     cJSON_AddStringToObject(board, "name", CONFIG_BUREAU_HOSTNAME);
     send_to(fd, msg, true);
     memset(token, 0, sizeof(token));
+    // A pairing under a name already on the list, or a fifth computer, pushes an older entry
+    // off it: if that computer is signed in now, it is signed out, as Unpair does.
+    hub_server_revalidate();
 }
 
 static void on_hello(int fd, int v, const cJSON *data)
@@ -930,6 +932,10 @@ static void on_hello(int fd, int v, const cJSON *data)
     s_last_rx_ms = now_ms();
     if (old >= 0 && old != fd) send_error_by(old, "replaced", hello.computer);
     memcpy(s_client_computer, hello.computer, sizeof(s_client_computer));
+    const char *tok = hub_hello_token(data);
+    s_client_kconfig = !kconfig_token_is_default() && hub_token_equal(tok ? tok : "", CONFIG_BUREAU_TOKEN);
+    hub_utf8_copy(s_client_token, sizeof(s_client_token), s_client_kconfig || !tok ? "" : tok);
+    hub_server_trust_socket(fd);  // signed in: big frames may take longer over weak Wi-Fi
 
     char os[24];
     hub_utf8_copy(os, sizeof(os), str_of(cJSON_GetObjectItemCaseSensitive(data, "companion"), "os"));
@@ -1098,25 +1104,34 @@ static void on_text(int fd, const char *text, size_t len)
 
 // ---- http / ws plumbing ----------------------------------------------------------
 
+// Browsers let any web page open a WebSocket to any host but always say which page did it; the
+// companion sends no Origin. Other sites' pages are refused here, before the handshake is
+// answered (they could guess tokens and pairing codes, and hold the server's one task), and so
+// is a page that re-pointed its own name at the board (DNS rebinding: Origin and Host then
+// match, but Host isn't the board's). ESP-IDF never calls the URI handler for the handshake
+// itself, so this check can only live in the pre-handshake callback.
+#ifndef CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT
+#error "CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT must be on: browser pages are refused in that callback"
+#endif
+static esp_err_t ws_origin_check(httpd_req_t *req)
+{
+    char origin[96] = "", host[96] = "";
+    size_t olen = httpd_req_get_hdr_value_len(req, "Origin");
+    if (olen == 0) return ESP_OK;
+    if (olen < sizeof(origin) && httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) == ESP_OK &&
+        hub_server_host_ok(req) &&
+        httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK && hub_same_origin(origin, host)) {
+        return ESP_OK;
+    }
+    ESP_LOGW(TAG, "WebSocket from a web page on another site refused");
+    httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "cross-site WebSocket");
+    return ESP_FAIL;
+}
+
 static esp_err_t ws_handler(httpd_req_t *req)
 {
-    if (req->method == HTTP_GET) {
-        // Handshake done. Browsers let any web page open a WebSocket to any
-        // host but always say which page did it; the companion sends no
-        // Origin. Hang up on other sites' pages (they could guess tokens),
-        // including one that re-pointed its own name at the board (DNS
-        // rebinding: Origin and Host then match, but Host isn't the board's).
-        char origin[96] = "", host[96] = "";
-        size_t olen = httpd_req_get_hdr_value_len(req, "Origin");
-        if (olen == 0) return ESP_OK;
-        if (olen < sizeof(origin) && httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) == ESP_OK &&
-            hub_server_host_ok(req) &&
-            httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) == ESP_OK && hub_same_origin(origin, host)) {
-            return ESP_OK;
-        }
-        ESP_LOGW(TAG, "WebSocket from a web page on another site refused");
-        return ESP_FAIL;
-    }
+    // A plain GET without the WebSocket upgrade (handshakes never reach this handler).
+    if (req->method == HTTP_GET) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "WebSocket only");
     httpd_ws_frame_t frame = {0};
     esp_err_t err = httpd_ws_recv_frame(req, &frame, 0);
     if (err != ESP_OK) return err;
@@ -1150,10 +1165,29 @@ static void on_close(httpd_handle_t hd, int fd)
     if (fd == s_client) {
         s_client = -1;
         s_client_computer[0] = 0;
+        s_client_kconfig = false;
+        memset(s_client_token, 0, sizeof(s_client_token));
         s_session = s_session + 1;  // nothing queued for it goes to whoever gets this socket number next
         ESP_LOGI(TAG, "companion disconnected");
     }
     close(fd);
+}
+
+// After a paired computer was forgotten: a session signed in with a token that no longer
+// signs in is told so and hung up on (it would otherwise keep sending until it reconnected).
+static void revalidate_work(void *arg)
+{
+    (void)arg;
+    int fd = s_client;
+    if (fd < 0 || s_client_kconfig || pair_token_ok(s_client_token)) return;
+    ESP_LOGI(TAG, "signed-in computer was forgotten: closing its session");
+    send_error(fd, "bad_token");
+    httpd_sess_trigger_close(s_server, fd);
+}
+
+void hub_server_revalidate(void)
+{
+    if (s_server) httpd_queue_work(s_server, revalidate_work, NULL);
 }
 
 // ---- diagnostics -------------------------------------------------------------------
@@ -1227,6 +1261,29 @@ bool hub_server_host_ok(struct httpd_req *req)
     return hub_host_allowed(host, CONFIG_BUREAU_HOSTNAME, net_ip());
 }
 
+// Receive timeouts. A 248 KB album cover over a weak link (seen at -72 dBm) can stall for more
+// than 5 s mid-frame, which dropped the companion ("error in recv : 11"); a Wi-Fi OTA upload
+// at -76 dBm needed the same. But httpd has one task: a peer that announces a frame and then
+// sends nothing holds every other socket for the whole timeout. So a socket starts on the short
+// one and gets the long one only once it has signed in (hello, or the OTA token).
+#define RECV_WAIT_S    12
+#define PREAUTH_WAIT_S 5
+
+static void sock_recv_timeout(int fd, int s)
+{
+    struct timeval tv = {.tv_sec = s};
+    if (fd >= 0) setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+}
+
+static esp_err_t on_open(httpd_handle_t hd, int fd)
+{
+    (void)hd;
+    sock_recv_timeout(fd, PREAUTH_WAIT_S);  // after httpd set cfg.recv_wait_timeout at accept
+    return ESP_OK;
+}
+
+void hub_server_trust_socket(int fd) { sock_recv_timeout(fd, RECV_WAIT_S); }
+
 void hub_server_start(void)
 {
     if (hub_server_token_is_default()) {
@@ -1235,19 +1292,19 @@ void hub_server_start(void)
     }
     httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
     cfg.stack_size = 8192;
+    cfg.open_fn = on_open;
     cfg.close_fn = on_close;
     cfg.lru_purge_enable = true;
     cfg.max_open_sockets = 6;  // the companion, plus a phone browser on the shopping page
-    // A 248 KB album cover over a weak link (seen at -72 dBm) can stall for more than
-    // the default 5 s mid-frame; that dropped the companion ("error in recv : 11").
-    cfg.recv_wait_timeout = 12;
-    cfg.send_wait_timeout = 12;
+    cfg.recv_wait_timeout = RECV_WAIT_S;  // on_open shortens it until the socket signs in
+    cfg.send_wait_timeout = RECV_WAIT_S;
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "http server failed to start");
         return;
     }
     static const httpd_uri_t ws = {
         .uri = "/ws", .method = HTTP_GET, .handler = ws_handler, .is_websocket = true,
+        .ws_pre_handshake_cb = ws_origin_check,
     };
     httpd_register_uri_handler(s_server, &ws);
 #ifdef CONFIG_BUREAU_SHOPPING

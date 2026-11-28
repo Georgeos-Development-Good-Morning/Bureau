@@ -24,11 +24,16 @@ import struct
 import time
 from dataclasses import dataclass
 
+from .protocol import printable
+
 CODE = re.compile(r"^\d{6}$")
 TOKEN = re.compile(r"^[0-9a-f]{64}$")
 SERVICE = "_bureau._tcp.local"
 MDNS_GROUP = ("224.0.0.251", 5353)
 PAIR_TIMEOUT_S = 10.0
+MAX_NAME = 255            # bytes in a DNS name (RFC 1035)
+MAX_RECORDS = 64          # records read from one mDNS answer...
+MAX_ALL_RECORDS = 512     # ...and from every answer to one query
 
 # Errors the board can answer `pair` with, and what to tell the user.
 ERRORS = {
@@ -78,6 +83,7 @@ def _read_name(buf: bytes, pos: int) -> tuple[str, int]:
     labels: list[str] = []
     end = None
     jumps = 0
+    size = 0
     while True:
         if pos >= len(buf):
             raise ValueError("name runs past the packet")
@@ -97,6 +103,9 @@ def _read_name(buf: bytes, pos: int) -> tuple[str, int]:
         pos += 1
         if n == 0:
             break
+        size += n + 1
+        if size > MAX_NAME:   # pointers could otherwise build a name of kilobytes for every record
+            raise ValueError("name too long")
         if pos + n > len(buf):
             raise ValueError("label runs past the packet")
         labels.append(buf[pos:pos + n].decode("utf-8", "replace"))
@@ -118,7 +127,7 @@ def parse_records(packet: bytes) -> list[tuple[str, int, object]]:
             _, pos = _read_name(packet, pos)
             pos += 4
         out: list[tuple[str, int, object]] = []
-        for _ in range(an + ns + ar):
+        for _ in range(min(an + ns + ar, MAX_RECORDS)):
             name, pos = _read_name(packet, pos)
             if pos + 10 > len(packet):
                 break
@@ -150,7 +159,9 @@ def boards_from(records: list[tuple[str, int, object]]) -> list[Board]:
         port, target = srv.get(inst.lower(), (80, ""))
         host = str(target).rstrip(".") or inst.split(".")[0].lower() + ".local"
         name = inst[: -len(SERVICE) - 1] if inst.lower().endswith("." + SERVICE.lower()) else inst
-        found[host] = Board(name=name, host=host, port=int(port), address=str(addr.get(host.lower(), "")))
+        # Names from any host on the LAN: printable only before they are shown.
+        found[host] = Board(name=printable(name, 63), host=printable(host, 255), port=int(port),
+                            address=printable(addr.get(host.lower(), ""), 15))
     return list(found.values())
 
 
@@ -178,6 +189,8 @@ def discover(timeout: float = 2.0) -> list[Board]:
             except OSError:
                 break
             records += parse_records(packet)
+            if len(records) >= MAX_ALL_RECORDS:   # someone on the LAN flooding answers
+                break
     return boards_from(records)
 
 
@@ -207,10 +220,10 @@ async def request_token(host: str, port: int, code: str, name: str, version: str
             raise PairError("busy", "the board hung up: wait a second and try again") from None
     reply = protocol.decode(raw)
     if reply.type == "error":
-        raise PairError(str(reply.data.get("code", "error")), str(reply.data.get("message", "")))
+        raise PairError(printable(reply.data.get("code", "error"), 40), printable(reply.data.get("message", ""), 120))
     token = reply.data.get("token")
     if reply.type != "paired" or not isinstance(token, str) or not TOKEN.match(token):
-        raise PairError("bad_reply", f"unexpected answer from the board ({reply.type})")
+        raise PairError("bad_reply", f"unexpected answer from the board ({printable(reply.type, 32)})")
     return token
 
 

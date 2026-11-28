@@ -16,6 +16,7 @@ The parsing functions take plain text and do no I/O, so tests can feed them samp
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
@@ -77,13 +78,11 @@ def _start_date(params: dict[str, str], value: str) -> date | None:
 
 def parse_ics(text: str, today: date) -> list[tuple[str, date]]:
     """ICS text -> (title, next date) for every event that has one today or later."""
-    # A long line is folded onto following lines that start with a space or tab.
-    lines: list[str] = []
-    for raw in text.replace("\r\n", "\n").replace("\r", "\n").split("\n"):
-        if raw[:1] in (" ", "\t") and lines:
-            lines[-1] += raw[1:]
-        else:
-            lines.append(raw)
+    # A long line is folded onto following lines that start with a space or tab. Unfolded in
+    # one pass: appending to the last line again and again copies it every time, and a hostile
+    # feed of a few MB of folded lines would keep a CPU busy for minutes.
+    text = text.replace("\r\n", "\n").replace("\r", "\n")
+    lines = re.sub(r"\n[ \t]", "", text).split("\n")
 
     events: list[tuple[str, date]] = []
     current: dict[str, Any] | None = None

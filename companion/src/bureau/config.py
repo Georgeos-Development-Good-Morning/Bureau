@@ -140,6 +140,10 @@ icon = "lock"
 """
 
 
+class ConfigError(ValueError):
+    """config.toml has something the companion can't use; the text says where."""
+
+
 @dataclass
 class Config:
     host: str = "bureau.local"
@@ -161,70 +165,72 @@ class Config:
         return next((s for s in self.shortcuts if s.id == sid), None)
 
 
-def get_token() -> str:
-    if env := os.environ.get("BUREAU_TOKEN"):
+def _get_secret(env_var: str, user: str) -> str:
+    if env := os.environ.get(env_var):
         return env
     try:
         import keyring
 
-        return keyring.get_password(KEYRING_SERVICE, KEYRING_USER) or ""
+        return keyring.get_password(KEYRING_SERVICE, user) or ""
     except Exception as e:
-        log.warning("couldn't read the keychain (%s); set BUREAU_TOKEN instead", e)
+        log.warning("couldn't read the keychain (%s); set %s instead", e, env_var)
         return ""
+
+
+def _set_secret(user: str, value: str) -> None:
+    import keyring
+
+    keyring.set_password(KEYRING_SERVICE, user, value)
+
+
+def get_token() -> str:
+    return _get_secret("BUREAU_TOKEN", KEYRING_USER)
 
 
 def set_token(token: str) -> None:
-    import keyring
-
-    keyring.set_password(KEYRING_SERVICE, KEYRING_USER, token)
+    _set_secret(KEYRING_USER, token)
 
 
 def get_stm_key() -> str:
-    if env := os.environ.get("BUREAU_STM_KEY"):
-        return env
-    try:
-        import keyring
-
-        return keyring.get_password(KEYRING_SERVICE, KEYRING_STM_USER) or ""
-    except Exception as e:
-        log.warning("couldn't read the keychain (%s); set BUREAU_STM_KEY instead", e)
-        return ""
+    return _get_secret("BUREAU_STM_KEY", KEYRING_STM_USER)
 
 
 def set_stm_key(key: str) -> None:
-    import keyring
-
-    keyring.set_password(KEYRING_SERVICE, KEYRING_STM_USER, key)
+    _set_secret(KEYRING_STM_USER, key)
 
 
 def get_github_token() -> str:
-    if env := os.environ.get("BUREAU_GITHUB_TOKEN"):
-        return env
-    try:
-        import keyring
-
-        return keyring.get_password(KEYRING_SERVICE, KEYRING_GITHUB_USER) or ""
-    except Exception as e:
-        log.warning("couldn't read the keychain (%s); set BUREAU_GITHUB_TOKEN instead", e)
-        return ""
+    return _get_secret("BUREAU_GITHUB_TOKEN", KEYRING_GITHUB_USER)
 
 
 def set_github_token(token: str) -> None:
-    import keyring
-
-    keyring.set_password(KEYRING_SERVICE, KEYRING_GITHUB_USER, token)
+    _set_secret(KEYRING_GITHUB_USER, token)
 
 
 def load(path: Path | None = None) -> Config:
     path = path or config_dir() / "config.toml"
     raw: dict = {}
     if path.exists():
-        with path.open("rb") as f:
-            raw = tomllib.load(f)
+        try:
+            with path.open("rb") as f:
+                raw = tomllib.load(f)
+        except tomllib.TOMLDecodeError as e:
+            raise ConfigError(f"{path.name}: not valid TOML ({e})") from None
         _check_permissions(path, raw)
     else:
         log.info("no config at %s, using defaults (run `bureau init` to create one)", path)
 
+    try:
+        return _build(raw)
+    except ConfigError:
+        raise
+    except KeyError as e:
+        raise ConfigError(f"config.toml: a section is missing the required setting {e.args[0]!r}") from None
+    except (ValueError, TypeError, AttributeError) as e:
+        raise ConfigError(f"config.toml: a setting has the wrong kind of value ({type(e).__name__}: {e})") from None
+
+
+def _build(raw: dict) -> Config:
     board = raw.get("board", {})
     shortcuts = [
         Shortcut(id=s["id"], label=s.get("label", s["id"]), kind=s["kind"],

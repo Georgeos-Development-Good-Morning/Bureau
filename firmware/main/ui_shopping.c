@@ -152,7 +152,7 @@ static void row_set(row_t *r, const shop_item_t *it, lv_obj_t *pile, int index)
     lv_obj_align(r->text, LV_ALIGN_LEFT_MID, circle + UI_SP_M, 0);
 
     // To buy: a card with an empty ring. In the basket: flat, a filled check, dim and struck through.
-    ui_press_style(r->row, done ? TK.surface : TK.surface, TK.press);
+    ui_press_style(r->row, TK.surface, TK.press);
     lv_obj_set_style_bg_opa(r->row, done ? LV_OPA_TRANSP : LV_OPA_COVER, 0);
     lv_obj_set_style_bg_opa(r->circle, done ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
     uint32_t check_c = done ? ui_mix(ident, TK.surface, 55) : ident;
@@ -307,6 +307,6 @@ static bool available(void)  // lives on the board: no computer needed
 }
 
 const ui_page_t ui_page_shopping = {
-    .name_en = "Shopping", .glyph = UI_GLYPH_BASKET, .identity = UI_ID_SHOPPING,
+    .name = "Shopping", .glyph = UI_GLYPH_BASKET, .identity = UI_ID_SHOPPING,
     .build = build, .event = event, .available = available,
 };
