@@ -100,11 +100,9 @@ static void clear_cb(lv_event_t *e)
     for (int i = 0; i < shopping_count(); i++) done += shopping_item(i)->done;
     if (!done) return;
     char text[96];
-    if (done == 1) lv_snprintf(text, sizeof(text), "%s", TR("1 ticked item will be removed from the list.",
-                                                         "1 article coché sera retiré de la liste."));
-    else if (g_ui.fr) lv_snprintf(text, sizeof(text), "%d articles cochés seront retirés de la liste.", done);
+    if (done == 1) lv_snprintf(text, sizeof(text), "%s", "1 ticked item will be removed from the list.");
     else lv_snprintf(text, sizeof(text), "%d ticked items will be removed from the list.", done);
-    ui_dialog(TR("Clear the basket?", "Vider le panier ?"), text, TR("Clear", "Vider"), TR("Cancel", "Annuler"),
+    ui_dialog("Clear the basket?", text, "Clear", "Cancel",
               clear_ok, NULL);
 }
 
@@ -184,15 +182,14 @@ static void refresh(void)
     }
     for (int k = total; k < s_built; k++) ui_show(s_row[k].row, false);
 
-    lv_label_set_text_fmt(s_buy_title, "%s · %d", TR("TO BUY", "À ACHETER"), left);
-    lv_label_set_text_fmt(s_basket_title, "%s · %d", TR("IN THE BASKET", "DANS LE PANIER"), ticked);
+    lv_label_set_text_fmt(s_buy_title, "%s · %d", "TO BUY", left);
+    lv_label_set_text_fmt(s_basket_title, "%s · %d", "IN THE BASKET", ticked);
     ui_show(s_done, total > 0 && left == 0);
     ui_show(s_buy_title, left > 0);
     ui_show(s_basket_hint, ticked == 0);
 
     // Header: what is left, and the way to empty the basket.
     if (total == 0) lv_label_set_text(s_sub, "");
-    else if (g_ui.fr) lv_label_set_text_fmt(s_sub, "%d sur %d à acheter", left, total);
     else lv_label_set_text_fmt(s_sub, "%d of %d to buy", left, total);
     ui_show(s_clear, ticked > 0);
     // The last item ticked off, by a tap here (not a phone emptying the list): celebrate.
@@ -212,10 +209,10 @@ static void build(lv_obj_t *body)
     s_tapped_tick = false;
     lv_obj_t *actions = ui_nav_header_actions(UI_TAB_SHOPPING);
     s_sub = ui_label(actions, FT.label, TK.text2, "");
-    s_clear = ui_button(actions, TR("Clear basket", "Vider le panier"), UI_BTN_SECONDARY, clear_cb, NULL);
+    s_clear = ui_button(actions, "Clear basket", UI_BTN_SECONDARY, clear_cb, NULL);
     lv_obj_set_style_text_font(ui_btn_label(s_clear), FT.label, 0);
     lv_obj_set_style_bg_color(s_clear, UI_HEX(TK.surface), 0);
-    lv_obj_t *add = ui_button(actions, TR("Add", "Ajouter"), UI_BTN_PRIMARY, add_cb, NULL);
+    lv_obj_t *add = ui_button(actions, "Add", UI_BTN_PRIMARY, add_cb, NULL);
     lv_obj_set_style_text_font(ui_btn_label(add), FT.label, 0);
 
     // Left: what is still to buy, as big tap rows.
@@ -228,8 +225,8 @@ static void build(lv_obj_t *body)
     s_buy_title = ui_section(s_buy, "", TK.text2);
     lv_obj_set_style_pad_left(s_buy_title, UI_SP_XS, 0);
     // Nothing left to buy: say so where the rows were.
-    s_done = ui_empty(s_left, LV_SYMBOL_OK, TR("All in the basket", "Tout est dans le panier"),
-                      TR("Clear the basket when you are back.", "Videz le panier à votre retour."));
+    s_done = ui_empty(s_left, LV_SYMBOL_OK, "All in the basket",
+                      "Clear the basket when you are back.");
 
     // Right: the basket, a card of small dimmed rows.
     s_basket_card = ui_card(body);
@@ -240,8 +237,7 @@ static void build(lv_obj_t *body)
     lv_obj_set_size(s_basket, LV_PCT(100), UI_BODY_H - 2 * UI_SP_S - PHONE_H);
     s_basket_title = ui_section(s_basket, "", TK.text2);
     lv_obj_set_style_pad_all(s_basket_title, UI_SP_S, 0);
-    s_basket_hint = ui_label(s_basket, FT.label, TK.text3, TR("Tap an item to tick it off. It lands here.",
-                                                            "Touchez un article pour le cocher. Il arrive ici."));
+    s_basket_hint = ui_label(s_basket, FT.label, TK.text3, "Tap an item to tick it off. It lands here.");
     lv_obj_set_width(s_basket_hint, LV_PCT(100));
     lv_obj_set_style_pad_hor(s_basket_hint, UI_SP_S, 0);
     lv_obj_add_flag(s_basket_hint, LV_OBJ_FLAG_FLOATING);
@@ -257,7 +253,7 @@ static void build(lv_obj_t *body)
     lv_obj_t *qr = ui_qr(phone, PHONE_URL, PHONE_QR);
     int tx = qr ? PHONE_QR + UI_SP_M : UI_SP_S;
     if (qr) lv_obj_align(qr, LV_ALIGN_LEFT_MID, UI_SP_S, 4);
-    lv_obj_t *how = ui_label(phone, FT.label, TK.text2, TR("Scan to add items", "Scannez pour ajouter"));
+    lv_obj_t *how = ui_label(phone, FT.label, TK.text2, "Scan to add items");
     lv_label_set_long_mode(how, LV_LABEL_LONG_WRAP);
     lv_obj_set_width(how, RIGHT_W - 2 * UI_SP_S - tx - UI_SP_S);
     lv_obj_align(how, LV_ALIGN_TOP_LEFT, tx, 34);
@@ -265,12 +261,12 @@ static void build(lv_obj_t *body)
     lv_obj_align_to(url, how, LV_ALIGN_OUT_BOTTOM_LEFT, 0, 4);
 
     // Empty list: say how to add things.
-    s_empty = ui_empty(body, LV_SYMBOL_LIST, TR("Your list is empty", "La liste est vide"),
-                       TR("Add items from your phone at", "Ajoutez des articles depuis votre téléphone sur"));
+    s_empty = ui_empty(body, LV_SYMBOL_LIST, "Your list is empty",
+                       "Add items from your phone at");
     ui_label(s_empty, FT.title, TK.accent, PHONE_URL);
     lv_obj_t *big_qr = ui_qr(s_empty, PHONE_URL, 140);
     if (big_qr) lv_obj_set_style_margin_top(big_qr, UI_SP_S, 0);
-    lv_obj_t *type = ui_button(s_empty, TR("Or type it here", "Ou tapez-le ici"), UI_BTN_SECONDARY, add_cb, NULL);
+    lv_obj_t *type = ui_button(s_empty, "Or type it here", UI_BTN_SECONDARY, add_cb, NULL);
     lv_obj_set_style_margin_top(type, UI_SP_S, 0);
     refresh();
 }
@@ -304,6 +300,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_SHOPPING]; }  // lives on the board: no computer needed
 
 const ui_page_t ui_page_shopping = {
-    .name_en = "Shopping", .name_fr = "Courses", .glyph = UI_GLYPH_BASKET, .identity = UI_ID_SHOPPING,
+    .name_en = "Shopping", .glyph = UI_GLYPH_BASKET, .identity = UI_ID_SHOPPING,
     .build = build, .event = event, .available = available,
 };

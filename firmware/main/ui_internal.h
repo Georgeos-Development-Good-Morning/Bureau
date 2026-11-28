@@ -16,7 +16,7 @@
 // (a request timing out, when data last came) lives behind its `model` hook, which sees
 // every event and never touches LVGL objects.
 //
-// Rebuilds: a change of language or theme deletes every object and builds Home and the
+// Rebuilds: a change of theme deletes every object and builds Home and the
 // open page again from g_ui (ui_rebuild); other pages are built again when next opened.
 // So a page never needs to re-translate or re-colour what it built; it must only keep no
 // LVGL pointer, timer or animation alive across UI_EV_DESTROY.
@@ -39,7 +39,6 @@
 
 typedef struct {
     settings_t set;
-    bool fr;
     uint32_t caps;
     bool online;       // the companion is connected (refreshed every second)
     bool ever_online;  // since boot: decides between "start the app" and "reconnecting"
@@ -92,7 +91,7 @@ typedef struct {
     ui_claude_t claude;
     uint32_t claude_tick;  // lv_tick when g_ui.claude arrived: ages advance from there
     struct {
-        bool present;   // the board has a battery (board_power_get); false on the 4.3B
+        bool present;   // the board has a battery (board_power_get); false on the 7 inch
         int pct;        // 0-100
         bool charging;
     } power;
@@ -106,8 +105,6 @@ typedef struct {
 extern ui_model_t g_ui;
 
 #define ANIM (g_ui.set.on[SET_ANIMATIONS])
-// A string in the current language: TR("Lights", "Lumières").
-#define TR(en_, fr_) (g_ui.fr ? (fr_) : (en_))
 
 // ---- events sent to every page ------------------------------------------------------------
 enum {
@@ -137,7 +134,7 @@ enum {
 
 // ---- pages ---------------------------------------------------------------------------------
 typedef struct {
-    const char *name_en, *name_fr;
+    const char *name_en;
     int glyph;         // UI_GLYPH_* (ui_icon)
     int identity;      // UI_ID_*
     // Builds the page. `body` is the area under the header (UI_BODY_W x UI_BODY_H at
@@ -189,7 +186,7 @@ bool ui_lights_explain(const ui_light_t *l);
 void ui_open_tab_cb(lv_event_t *e);
 
 // ---- core (ui.c) ---------------------------------------------------------------------------
-// Deletes everything and builds it again from g_ui (after a theme or language change).
+// Deletes everything and builds it again from g_ui (after a theme change).
 // Safe to call from an event handler: the work is done right after it returns.
 void ui_rebuild(void);
 // Saves g_ui.set and applies it (visibility, animations).
@@ -206,8 +203,7 @@ uint32_t ui_music_accent(void);
 #define UI_VOL_PENDING_MS  3000
 void ui_media_seek(int seconds);
 void ui_media_volume(int pct);
-// A failure reason from `action_result` in the current language: the standard ones in
-// PROTOCOL.md are translated, anything else is shown as sent. "" stays "".
+// A failure reason from `action_result`, shown as sent. NULL becomes "".
 const char *ui_reason_text(const char *error);
 // A temperature in whole degrees in the unit chosen in Settings, and that unit.
 int ui_degrees(float celsius);
@@ -230,13 +226,13 @@ static inline bool ui_claude_blocked(int state)
 {
     return state == UI_CLAUDE_PERMISSION || state == UI_CLAUDE_QUESTION;
 }
-// "bureau needs approval · Bash" / "bureau has a question" for session i (EN or FR);
+// "bureau needs approval · Bash" / "bureau has a question" for session i;
 // `detail` adds the tool name of a permission prompt.
 void ui_claude_alert_text(char *buf, int n, int i, bool detail);
 // Seconds since a Claude session entered its state, or the usage reading's age, advanced
 // locally since the message arrived; -1 when unknown.
 int ui_claude_age(int age_s);
-// "2 h 10 min" / "3 min" / "12 s" (EN and FR read the same). `short_form` drops the minutes
+// "2 h 10 min" / "3 min" / "12 s". `short_form` drops the minutes
 // after hours ("2 h") and days show as "3 d" / "3 j".
 void ui_duration_text(char *buf, int n, int seconds, bool short_form);
 // Pages that only have something to show while the computer is connected.
@@ -274,11 +270,9 @@ const char *ui_greeting(const struct tm *tm);
 // Seconds since the last transit message (kept by ui_transit.c's model); -1 when none.
 int ui_transit_age_s(void);
 #define UI_TRANSIT_STALE_S 150
-// Formats a network rate: the number and its unit ("2.3", "Mb/s"; "2,3" in French).
+// Formats a network rate: the number and its unit ("2.3", "Mb/s").
 void ui_rate_text(float kbps, char *num, int n, const char **unit);
-// French writes decimals with a comma: turns the '.' in a formatted number into ',' when French.
-void ui_decimal(char *num);
-// A whole number with thousands grouped: "1,284" (English), "1 284" (French).
+// A whole number with thousands grouped: "1,284".
 void ui_thousands(int v, char *buf, int n);
 
 // ---- board hardware (board_caps.h) ---------------------------------------------------------

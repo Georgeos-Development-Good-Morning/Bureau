@@ -135,7 +135,7 @@ the secret.
 
 ### Verified so far (2026-11-25, in a container, no hardware)
 
-- Both profiles build with ESP-IDF v5.5 (`idf.py build`, 0 warnings).
+- Both profiles build with ESP-IDF v6.1 (the signed profile not re-checked since the move from v5.5) (`idf.py build`, 0 warnings).
 - `espsecure` signs the profile's image, and `verify_signature` accepts it with
   the right key or its public half, and rejects another key, a one-bit change
   and an unsigned image.

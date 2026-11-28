@@ -14,7 +14,7 @@ void ui_setup_close(void);
 bool ui_setup_is_open(void);
 // Forwarded by ui_nav_broadcast (UI_EV_TICK, UI_EV_DESTROY, ...).
 void ui_setup_event(int ev);
-// Called at the end of ui_nav_build: after a theme or language rebuild, the
+// Called at the end of ui_nav_build: after a theme rebuild, the
 // step that was open is built again.
 void ui_setup_rebuilt(void);
 

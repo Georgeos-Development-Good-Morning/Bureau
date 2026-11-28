@@ -7,7 +7,7 @@ repository is the source of truth; `PROTOCOL.md` is the wire contract;
 ## Architecture
 
 ```
-PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 5.5, LVGL 9.2)
+PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 6.1, LVGL 9.2)
   companion/src/bureau/                                                firmware/main/
     app.py        session loop, pollers, reconnect                      hub_server.c  ws server, auth, parsers (pure hub_parse_*)
     providers/    OS-specific stats/media (windows, macos, linux)       ui*.c         LVGL UI (design system + pages)
@@ -32,28 +32,27 @@ firmware/tests/build.sh
 
 # UI simulator (same ui*.c as the firmware) → PPM screenshots
 firmware/sim/build.sh
-firmware/sim/build/sim out.ppm [en|fr] [state] [tab]   # see sim.c header for states/env vars
+firmware/sim/build/sim out.ppm en [state] [tab]      # see sim.c header for states/env vars
 
-# Firmware (needs ESP-IDF v5.5)
+# Firmware (needs ESP-IDF v6.1)
 cd firmware && idf.py set-target esp32s3 && idf.py build && idf.py size
 ```
 
 On a network that blocks `dl.espressif.com` / the component registry, install
 the IDF Python env with `idf_tools.py install-python-env --no-constraints`,
 export with `IDF_PYTHON_CHECK_CONSTRAINTS=no`, and point `lvgl/lvgl` and
-`espressif/mdns` at local clones with `override_path` in a scratch copy of
+`espressif/mdns` (and `espressif/cjson`) at local clones with `override_path` in a scratch copy of
 `main/idf_component.yml` (do not commit that).
 
 Never flash hardware, touch eFuses, publish releases or push to other branches
 without explicit approval.
 
-## Hardware constraints (Waveshare ESP32-S3-Touch-LCD-4.3B)
+## Hardware constraints (Waveshare ESP32-S3-Touch-LCD-7, docs/BOARD.md)
 
-- 800×480 RGB565 panel, single frame buffer, ~39 Hz; GT911 touch.
-- 16 MB flash (two 7 MB OTA slots), 8 MB PSRAM.
-- Also built for the 4.3C (`sdkconfig.board_43c`) and the 7 inch ESP32-S3-Touch-LCD-7
-  (`sdkconfig.board_7`: 8 MB flash, two ~3.9 MB slots in `partitions_8mb.csv`, no RTC).
-  Keep the image well under 3.9 MB, and hide RTC-dependent UI behind `BOARD_CAP_RTC`.
+- 800×480 RGB565 panel, single frame buffer, ~39 Hz; GT911 touch; CH422G I/O expander.
+- 16 MB flash (ESP32-S3N16R8, two 7 MB OTA slots in `partitions.csv`), 8 MB PSRAM.
+- No clock chip, audio, backlight dimming or battery sense: `board_caps()` reports only
+  `BOARD_CAP_SD`. Keep UI for the other caps hidden behind them (`BUREAU_CAPS=all` in the sim).
 - `idf.py size` always shows the 16 KB IRAM row at 100%: overflow IRAM code spills into
   DIRAM. The real internal-RAM budget is DIRAM (~202 KB static free). Avoid new `IRAM_ATTR`
   code; it costs DIRAM. (`CONFIG_ESP_WIFI_RX_IRAM_OPT=n` would free ~10 KB, unmeasured on hardware.)
@@ -81,10 +80,9 @@ without explicit approval.
 - Body text ≥ 18 px, captions ≥ 15 px, touch targets ≥ 48 px.
 - Unknown → "—" with the stale/unavailable style. Never show unavailable data as 0.
   Requested-but-unconfirmed device states must look pending, not done.
-- Every string exists in EN and FR; check French renders for overflow.
+- The UI is English only (French was removed 2026-11-27); write strings as plain literals.
 - Respect the Animations setting. A wake-up touch must not activate a control.
-- UI changes are not done until rendered in the simulator and inspected (EN + FR,
-  minimal caps, offline, empty and extreme data).
+- UI changes are not done until rendered in the simulator and inspected (minimal caps, offline, empty and extreme data).
 
 ## Security requirements
 

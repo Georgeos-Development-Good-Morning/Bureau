@@ -15,7 +15,6 @@
 static const char *const LINE_ID[UI_TRANSIT_LINES] = {"1", "2", "4", "5"};
 static const uint32_t LINE_COLOR[UI_TRANSIT_LINES] = {0x2DBE60, 0xF08A24, 0xFFD91A, 0x2E9BE6};
 static const char *const LINE_EN[UI_TRANSIT_LINES] = {"Green", "Orange", "Yellow", "Blue"};
-static const char *const LINE_FR[UI_TRANSIT_LINES] = {"Verte", "Orange", "Jaune", "Bleue"};
 
 #define ROAD_W   400
 #define ROAD_X   (UI_SCREEN_W - UI_MARGIN - ROAD_W)  // where the header puts the road
@@ -171,16 +170,15 @@ static void line_cb(lv_event_t *e)
     const ui_transit_line_t *l = line_of(i);
     if (!l || l->status != UI_LINE_ALERT) return;
     char title[48];
-    if (g_ui.fr) snprintf(title, sizeof(title), "Ligne %s", LINE_FR[i]);
-    else snprintf(title, sizeof(title), "%s line", LINE_EN[i]);
-    ui_dialog(title, l->text[0] ? l->text : TR("Service disrupted.", "Service perturbé."), TR("Close", "Fermer"), NULL,
+    snprintf(title, sizeof(title), "%s line", LINE_EN[i]);
+    ui_dialog(title, l->text[0] ? l->text : "Service disrupted.", "Close", NULL,
               NULL, NULL);
 }
 
 // ---- refresh --------------------------------------------------------------------------------
 static void when_text(char *buf, size_t n, int m)
 {
-    if (m < 1) snprintf(buf, n, "%s", TR("Now", "Arrive"));
+    if (m < 1) snprintf(buf, n, "%s", "Now");
     else snprintf(buf, n, "%d min", m);
 }
 
@@ -190,8 +188,8 @@ static void fresh_refresh(void)
     uint32_t age = s_rx_at ? lv_tick_elaps(s_rx_at) : 0;
     bool stale = s_rx_at && age >= STALE_MS;
     char buf[48];
-    if (stale) snprintf(buf, sizeof(buf), TR("%d min old", "il y a %d min"), (int)(age / 60000));
-    else snprintf(buf, sizeof(buf), "%s", TR("Live", "En direct"));
+    if (stale) snprintf(buf, sizeof(buf), "%d min old", (int)(age / 60000));
+    else snprintf(buf, sizeof(buf), "%s", "Live");
     ui_chip_set(&s_fresh, stale ? TK.warn : TK.ok, buf, stale ? TK.warn : TK.text2);
     if (stale != s_stale) {
         s_stale = stale;
@@ -212,9 +210,9 @@ static void refresh(void)
         const ui_transit_line_t *line = line_of(i);
         int status = line ? line->status : UI_LINE_UNKNOWN;
         bool alert = status == UI_LINE_ALERT;
-        lv_label_set_text(r->status, alert                      ? (line->text[0] ? line->text : TR("Disrupted", "Perturbée"))
-                                     : status == UI_LINE_NORMAL ? TR("Normal service", "Service normal")
-                                                                : TR("Status unavailable", "État indisponible"));
+        lv_label_set_text(r->status, alert                      ? (line->text[0] ? line->text : "Disrupted")
+                                     : status == UI_LINE_NORMAL ? "Normal service"
+                                                                : "Status unavailable");
         ui_text_color(r->status, alert ? TK.warn : status == UI_LINE_NORMAL ? TK.ok : TK.text3);
         // A disruption gets two lines and a way to read the rest.
         int lh = lv_font_get_line_height(FT.caption);
@@ -242,9 +240,9 @@ static void refresh(void)
             when_text(buf, sizeof(buf), d->minutes[0]);
             lv_label_set_text(r->next, buf);
         }
-        if (d->n_minutes >= 3) snprintf(buf, sizeof(buf), "%s %d, %d min", TR("then", "puis"), d->minutes[1], d->minutes[2]);
-        else if (d->n_minutes == 2) snprintf(buf, sizeof(buf), "%s %d min", TR("then", "puis"), d->minutes[1]);
-        else if (d->n_minutes == 0) snprintf(buf, sizeof(buf), "%s", TR("none coming", "aucun prévu"));
+        if (d->n_minutes >= 3) snprintf(buf, sizeof(buf), "%s %d, %d min", "then", d->minutes[1], d->minutes[2]);
+        else if (d->n_minutes == 2) snprintf(buf, sizeof(buf), "%s %d min", "then", d->minutes[1]);
+        else if (d->n_minutes == 0) snprintf(buf, sizeof(buf), "%s", "none coming");
         else buf[0] = 0;
         lv_label_set_text(r->later, buf);
         bool two = buf[0] != 0;
@@ -281,14 +279,12 @@ static void build(lv_obj_t *body)
     s_bus_driving = s_shown = s_stale = false;
     if (!s_rx_at && (g_ui.transit.n_lines || g_ui.transit.n_deps)) s_rx_at = lv_tick_get() | 1;
     for (int i = 0; i < UI_TRANSIT_LINES; i++) s_line[i].anim = LINE_ANIM_NONE;
-    s_waiting = ui_empty(body, LV_SYMBOL_GPS, TR("Waiting for transit data", "En attente des données de transport"),
-                         TR("The computer sends it about once a minute.", "L'ordinateur l'envoie environ chaque minute."));
-    s_nodata = ui_empty(body, LV_SYMBOL_WARNING, TR("Transit feed unavailable", "Données de transport indisponibles"),
-                        TR("The computer got nothing from the STM. It will try again.",
-                           "L'ordinateur n'a rien reçu de la STM. Il réessaiera."));
-    s_offline = ui_empty(body, LV_SYMBOL_GPS, TR("Computer offline", "Ordinateur hors ligne"),
-                         TR("Transit times come from the Bureau app on your computer.",
-                            "Les horaires viennent de l'app Bureau sur votre ordinateur."));
+    s_waiting = ui_empty(body, LV_SYMBOL_GPS, "Waiting for transit data",
+                         "The computer sends it about once a minute.");
+    s_nodata = ui_empty(body, LV_SYMBOL_WARNING, "Transit feed unavailable",
+                        "The computer got nothing from the STM. It will try again.");
+    s_offline = ui_empty(body, LV_SYMBOL_GPS, "Computer offline",
+                         "Transit times come from the Bureau app on your computer.");
 
     // In the header: a road with a bus stop near its right end, running to the
     // screen's edge so the bus drives off the screen rather than into a wall. It
@@ -313,7 +309,7 @@ static void build(lv_obj_t *body)
     lv_obj_set_height(s_metro, LV_PCT(100));
     lv_obj_set_flex_grow(s_metro, 4);
     lv_obj_set_style_pad_hor(s_metro, UI_SP_S, 0);
-    lv_obj_t *mt = ui_section(s_metro, TR("METRO", "MÉTRO"), TK.text2);
+    lv_obj_t *mt = ui_section(s_metro, "METRO", TK.text2);
     lv_obj_set_style_pad_left(mt, UI_SP_S, 0);
     lv_obj_set_flex_flow(s_metro, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(s_metro, 6, 0);
@@ -334,10 +330,10 @@ static void build(lv_obj_t *body)
         lv_obj_align(r->track, LV_ALIGN_TOP_RIGHT, 0, 8);
         ui_rect(r->track, 0, 4, 80, 2, TK.surface2, 0);
         r->train = ui_rect(r->track, 28, 0, 24, 10, LINE_COLOR[i], UI_R_FULL);
-        r->name = ui_label(r->row, FT.heading, TK.text, g_ui.fr ? LINE_FR[i] : LINE_EN[i]);
+        r->name = ui_label(r->row, FT.heading, TK.text, LINE_EN[i]);
         lv_obj_set_pos(r->name, 54, -1);
         // "Details ›" where the train would be.
-        r->more = ui_label(r->row, FT.caption, TK.text2, TR("Details \xE2\x80\xBA", "Détails \xE2\x80\xBA"));
+        r->more = ui_label(r->row, FT.caption, TK.text2, "Details \xE2\x80\xBA");
         lv_obj_align(r->more, LV_ALIGN_TOP_RIGHT, 0, 2);
         r->status = ui_label(r->row, FT.caption, TK.text3, UI_DASH);
         lv_obj_set_pos(r->status, 54, 26);
@@ -350,7 +346,7 @@ static void build(lv_obj_t *body)
     s_buses = ui_card(row);
     lv_obj_set_height(s_buses, LV_PCT(100));
     lv_obj_set_flex_grow(s_buses, 5);
-    ui_section(s_buses, TR("NEXT BUSES", "PROCHAINS BUS"), TK.text2);
+    ui_section(s_buses, "NEXT BUSES", TK.text2);
     ui_chip_make(&s_fresh, s_buses, -1);
     lv_obj_align(s_fresh.obj, LV_ALIGN_TOP_RIGHT, 0, 0);
     uint32_t ident = TK.id[UI_ID_TRANSIT];
@@ -412,6 +408,6 @@ static bool available(void)
 }
 
 const ui_page_t ui_page_transit = {
-    .name_en = "Transit", .name_fr = "Transport", .glyph = UI_GLYPH_BUS, .identity = UI_ID_TRANSIT,
+    .name_en = "Transit", .glyph = UI_GLYPH_BUS, .identity = UI_ID_TRANSIT,
     .build = build, .event = event, .model = model, .available = available,
 };

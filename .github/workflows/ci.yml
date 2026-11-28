@@ -43,31 +43,13 @@ jobs:
       - name: Build firmware
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v5.5
+          esp_idf_version: v6.1
           target: esp32s3
           path: firmware
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
           path: firmware/build/bureau.bin
-
-  firmware-7in:
-    # Waveshare ESP32-S3-Touch-LCD-7 (8 MB flash, docs/BOARD_7.md). Its own build folder and
-    # sdkconfig, since defaults only apply when the sdkconfig is created.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    steps:
-      - uses: actions/checkout@v4
-      - name: Build firmware (7 inch)
-        uses: espressif/esp-idf-ci-action@v1
-        with:
-          esp_idf_version: v5.5
-          target: esp32s3
-          path: firmware
-          command: 'idf.py -B build-7 -D SDKCONFIG=build-7/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_7" build'
-      - uses: actions/upload-artifact@v4
-        with:
-          name: firmware-7in
-          path: firmware/build-7/bureau.bin
 
   firmware-host-tests:
     # Protocol parsers and shopping commands, compiled for the host with
@@ -91,14 +73,13 @@ jobs:
       - run: firmware/sim/build.sh
       - run: |
           firmware/sim/build/sim preview-en.ppm
-          firmware/sim/build/sim preview-fr.ppm fr
       - uses: actions/upload-artifact@v4
         with:
           name: ui-preview
           path: preview-*.ppm
 
   ui-asan-sweep:
-    # The UI sources under AddressSanitizer + UBSan: every view x {all, offline, bare} x {en, fr}.
+    # The UI sources under AddressSanitizer + UBSan: every view x {all, offline, bare}.
     # Fails on any sanitizer report or crash (firmware/sim/asan_sweep.sh).
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
@@ -126,7 +107,7 @@ jobs:
       - name: Build (signed-update profile)
         uses: espressif/esp-idf-ci-action@v1
         with:
-          esp_idf_version: v5.5
+          esp_idf_version: v6.1
           target: esp32s3
           path: firmware
           command: 'idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build'

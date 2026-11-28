@@ -214,7 +214,6 @@ void ui_set_transit(const ui_transit_t *t);
 void ui_set_claude(const ui_claude_t *c);
 // NULL (or valid = false) hides the weather.
 void ui_set_weather(const ui_weather_t *w);
-void ui_set_lang_fr(bool fr);
 // Call after the shopping list (shopping.h) was changed from outside the UI.
 void ui_shopping_changed(void);
 // Switch to a tab (UI_TAB_*). Falls back to Home if that tab has nothing to show.

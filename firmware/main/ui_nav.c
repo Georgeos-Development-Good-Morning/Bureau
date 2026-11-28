@@ -43,7 +43,7 @@ bool ui_tab_available(int tab)
 const char *ui_tab_name(int tab)
 {
     if (tab < 0 || tab >= UI_TAB_COUNT) return "";
-    return TR(PAGES[tab]->name_en, PAGES[tab]->name_fr);
+    return PAGES[tab]->name_en;
 }
 
 int ui_nav_tab(void) { return s_tab; }
@@ -99,17 +99,11 @@ static void show(int tab, bool animate, int from_side)
     }
     if (old != tab && s_ready[old] && PAGES[old]->event) PAGES[old]->event(UI_EV_HIDE);
     if (!was_shown && PAGES[tab]->event) PAGES[tab]->event(UI_EV_SHOW);
-    // The new page slides in a little from the side it comes from.
-    if (ANIM && animate && old != tab && from_side) {
-        lv_anim_t a;
-        lv_anim_init(&a);
-        lv_anim_set_var(&a, s_root[tab]);
-        lv_anim_set_exec_cb(&a, ui_anim_translate_x_cb);
-        lv_anim_set_values(&a, from_side * 40, 0);
-        lv_anim_set_duration(&a, UI_DUR);
-        lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
-        lv_anim_start(&a);
-    }
+    // No slide: moving the whole page redraws all 800x480 pixels in software every frame, which
+    // only managed a few frames in 240 ms on the board and looked choppy (2026-11-27). An instant
+    // switch looks crisp. `animate` and `from_side` are kept for callers.
+    (void)animate;
+    (void)from_side;
 }
 
 void ui_nav_show(int tab, bool animate)
@@ -328,7 +322,7 @@ static void sheet_build(lv_obj_t *scr)
     s_panel = ui_rect(s_sheet, 0, SHEET_Y, UI_SCREEN_W, UI_SCREEN_H - SHEET_Y + 40, TK.surface, 32);
     lv_obj_add_flag(s_panel, LV_OBJ_FLAG_CLICKABLE);  // taps on the sheet don't close it
     ui_rect(s_panel, (UI_SCREEN_W - 48) / 2, 10, 48, 5, TK.surface2, 3);  // grab handle
-    lv_obj_t *title = ui_label(s_panel, FT.title, TK.text, TR("All apps", "Toutes les apps"));
+    lv_obj_t *title = ui_label(s_panel, FT.title, TK.text, "All apps");
     lv_obj_set_pos(title, 32, 30);
     lv_obj_t *x = ui_icon_btn(s_panel, LV_SYMBOL_CLOSE, UI_TAP, UI_BTN_SECONDARY, close_cb, NULL);
     lv_obj_set_pos(x, UI_SCREEN_W - 24 - UI_TAP, 20);

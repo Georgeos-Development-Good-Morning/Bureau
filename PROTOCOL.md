@@ -223,7 +223,7 @@ hides its half of the tab.
 
 - `lines`: `id` is the metro line number (`1`, `2`, `4`, `5` in Montréal).
   `status` is `normal`, `alert` or `unknown`; `text` says what is wrong, already
-  in the display language.
+  in English (French when STM has no English text).
 - `departures`: at most 6. `minutes` holds up to 3 whole minutes from now,
   soonest first; an empty list means nothing is coming.
 
@@ -362,14 +362,14 @@ actions get no result.
 
 ### `config`
 
-Board-side settings the companion pushes (screen layout, language, etc.).
+Board-side settings the companion pushes.
 
 ```json
 { "v": 1, "type": "config",
-  "data": { "lang": "fr", "shortcuts": [{ "id": "vscode", "label": "VS Code", "icon": "code" }] } }
+  "data": { "shortcuts": [{ "id": "vscode", "label": "VS Code", "icon": "code" }] } }
 ```
 
-`lang` is `en` or `fr`.
+`lang` (`en` / `fr`) was sent by older companions and is ignored: the board is English only.
 
 ### `pair`
 

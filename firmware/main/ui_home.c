@@ -123,15 +123,14 @@ static void focus_open(void)
     if (g_ui.focus_on) {
         char left[40];
         ui_focus_text(left, sizeof(left), false);
-        ui_dialog(TR("Stop focusing?", "Arrêter la session ?"), left, TR("Stop", "Arrêter"),
-                  TR("Keep going", "Continuer"), focus_stop_ok, NULL);
+        ui_dialog("Stop focusing?", left, "Stop",
+                  "Keep going", focus_stop_ok, NULL);
         return;
     }
     static const char *const labels[] = {"15 min", "25 min", "50 min"};
-    ui_choice(TR("Focus", "Concentration"),
-              TR("Do not disturb until the timer ends. A little celebration when it does.",
-                 "Ne pas déranger jusqu'à la fin du minuteur, puis une petite fête."),
-              labels, 3, 1, TR("Touch and hold the clock for Standby.", "Maintenez l'horloge pour la veille."),
+    ui_choice("Focus",
+              "Do not disturb until the timer ends. A little celebration when it does.",
+              labels, 3, 1, "Touch and hold the clock for Standby.",
               focus_pick_cb);
 }
 
@@ -171,7 +170,7 @@ static void clock_refresh(void)
     if (tm.tm_year < 120) {  // the clock is not set yet (no SNTP)
         set_text(s_time, "--:--");
         ui_text_color(s_time, TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.text3);
-        set_text(s_greet, TR("Setting the clock...", "Réglage de l'heure..."));
+        set_text(s_greet, "Setting the clock...");
         set_text(s_date, "");
         ui_show(s_ampm, false);
         return;
@@ -200,9 +199,7 @@ static void clock_refresh(void)
     lv_obj_set_x(s_greet, x0 + 20);
     lv_obj_align(s_date, LV_ALIGN_BOTTOM_LEFT, x0, 2);
     if (!lv_obj_has_flag(s_ampm, LV_OBJ_FLAG_HIDDEN)) lv_obj_align_to(s_ampm, s_time, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -20);
-    if (g_ui.fr) snprintf(buf, sizeof(buf), "%s %d %s", ui_weekday(tm.tm_wday), tm.tm_mday, ui_month(tm.tm_mon));
-    else snprintf(buf, sizeof(buf), "%s, %s %d", ui_weekday(tm.tm_wday), ui_month(tm.tm_mon), tm.tm_mday);
-    if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';  // "Mercredi 25 novembre"
+    snprintf(buf, sizeof(buf), "%s, %s %d", ui_weekday(tm.tm_wday), ui_month(tm.tm_mon), tm.tm_mday);
     set_text(s_date, buf);
     bool day = tm.tm_hour >= 6 && tm.tm_hour < 19;
     char focus[40];
@@ -213,18 +210,17 @@ static void clock_refresh(void)
 }
 
 // The clock's greeting: the time of day, with a little personality at a few moments of the
-// week. Short enough for the clock tile in both languages.
+// week. Short enough for the clock tile.
 const char *ui_greeting(const struct tm *tm)
 {
     int h = tm->tm_hour, wd = tm->tm_wday;  // 0 = Sunday
-    if (h < 5) return TR("Still up?", "Encore debout ?");
-    if (wd == 1 && h < 12) return TR("New week, let's go", "Bonne semaine !");
-    if (wd == 5 && h >= 12 && h < 18) return TR("Happy Friday", "Bon vendredi");
-    if ((wd == 6 || wd == 0) && h >= 8 && h < 18) return TR("Happy weekend", "Bon week-end");
+    if (h < 5) return "Still up?";
+    if (wd == 1 && h < 12) return "New week, let's go";
+    if (wd == 5 && h >= 12 && h < 18) return "Happy Friday";
+    if ((wd == 6 || wd == 0) && h >= 8 && h < 18) return "Happy weekend";
     int part = h < 12 ? 0 : h < 18 ? 1 : h < 22 ? 2 : 3;
     static const char *const en[4] = {"Good morning", "Good afternoon", "Good evening", "Good night"};
-    static const char *const fr[4] = {"Bonjour", "Bon après-midi", "Bonsoir", "Bonne nuit"};
-    return g_ui.fr ? fr[part] : en[part];
+    return en[part];
 }
 
 // ---- weather --------------------------------------------------------------------------------
@@ -276,7 +272,7 @@ static void weather_refresh(void)
     char buf[32];
     snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
     set_text(s_wx_temp, buf);
-    snprintf(buf, sizeof(buf), "%s %d°   %s %d°", TR("High", "Max"), ui_degrees(w->high), TR("Low", "Min"),
+    snprintf(buf, sizeof(buf), "%s %d°   %s %d°", "High", ui_degrees(w->high), "Low",
              ui_degrees(w->low));
     set_text(s_wx_hi, buf);
     set_text(s_wx_text, ui_wx_text(kind));
@@ -367,8 +363,8 @@ static void music_place(void)
 static void music_refresh(void)
 {
     const bool track = g_ui.media.has_track;
-    set_text(s_mu_title, track ? g_ui.media.title : TR("Nothing playing", "Rien en lecture"));
-    set_text(s_mu_artist, track ? g_ui.media.artist : TR("Play something on your computer", "Lancez une musique sur votre ordinateur"));
+    set_text(s_mu_title, track ? g_ui.media.title : "Nothing playing");
+    set_text(s_mu_artist, track ? g_ui.media.artist : "Play something on your computer");
     ui_text_color(s_mu_title, track ? s_tile[T_MUSIC].pal.fg : s_tile[T_MUSIC].pal.fg2);
     // Idle: a smaller placeholder, so "Nothing playing" and a hint fit beside it.
     int ph = track ? UI_THUMB : 56, tx = ph + 14, tw = content_w(T_MUSIC) - tx;
@@ -405,21 +401,18 @@ static void connect_build(lv_obj_t *t, ui_pal_t p)
     s_cn_hint = text(t, FT.label, p.fg2, "", 68, 32);
     // Works without the computer: say what the address is for.
     s_cn_host = ui_label(t, FT.caption, p.fg2,
-                         TR("Shopping list from your phone: http://" CONFIG_BUREAU_HOSTNAME ".local",
-                            "Courses depuis un téléphone : http://" CONFIG_BUREAU_HOSTNAME ".local"));
+                         "Shopping list from your phone: http://" CONFIG_BUREAU_HOSTNAME ".local");
     lv_obj_align(s_cn_host, LV_ALIGN_BOTTOM_LEFT, 68, 2);
 }
 
 static void connect_refresh(void)
 {
     if (g_ui.ever_online) {
-        set_text(s_cn_title, TR("Computer away", "Ordinateur absent"));
-        set_text(s_cn_hint, TR("Its stats, music and lights come back when the Bureau app reconnects.",
-                               "Stats, musique et lumières reviennent dès que l'app Bureau se reconnecte."));
+        set_text(s_cn_title, "Computer away");
+        set_text(s_cn_hint, "Its stats, music and lights come back when the Bureau app reconnects.");
     } else {
-        set_text(s_cn_title, TR("Connect your computer", "Connectez votre ordinateur"));
-        set_text(s_cn_hint, TR("Start the Bureau app on your computer to see its stats, music and shortcuts.",
-                               "Lancez l'app Bureau sur votre ordinateur pour voir ses stats, sa musique et ses raccourcis."));
+        set_text(s_cn_title, "Connect your computer");
+        set_text(s_cn_hint, "Start the Bureau app on your computer to see its stats, music and shortcuts.");
     }
     ui_pulse(s_cn_icon, s_tile[T_CONNECT].on && s_shown, UI_DUR_PULSE);
 }
@@ -452,7 +445,7 @@ static void system_build(lv_obj_t *t, ui_pal_t p)
     s_spark = ui_sparkline(t, 100, 60, UI_CHART_POINTS, TK.metric[0]);
     s_spark_ser = lv_chart_get_series_next(s_spark, NULL);
     lv_obj_add_flag(s_spark, LV_OBJ_FLAG_HIDDEN);
-    s_spark_cap = ui_label(t, FT.caption, p.fg2, TR("CPU · 1 min", "CPU · 1 min"));
+    s_spark_cap = ui_label(t, FT.caption, p.fg2, "CPU · 1 min");
     lv_obj_add_flag(s_spark_cap, LV_OBJ_FLAG_HIDDEN);
 }
 
@@ -460,7 +453,7 @@ static void system_build(lv_obj_t *t, ui_pal_t p)
 static void system_rings_fit(int w)
 {
     int legend = lv_text_get_width("100%", 4, FT.heading, 0);
-    const char *names[2] = {"CPU", TR("Disk", "Disque")};
+    const char *names[2] = {"CPU", "Disk"};
     for (int i = 0; i < 2; i++) {
         int nw = lv_text_get_width(names[i], strlen(names[i]), FT.caption, 0);
         if (nw > legend) legend = nw;
@@ -496,7 +489,7 @@ static int system_slots(int which[3], float pct[3], const char *name[3])
     } else if (g_ui.caps & CAP_STATS_DISK) {
         which[n] = 2;
         pct[n] = have && s->disk_total_gb > 0 ? 100.0f * s->disk_used_gb / s->disk_total_gb : -1;
-        name[n++] = TR("Disk", "Disque");
+        name[n++] = "Disk";
     }
     return n;
 }
@@ -589,9 +582,9 @@ static void claude_refresh(void)
     bool perm = ui_claude_blocked(s->state);
     // Aurora's tile is the identity colour already: the words stay white, the dot says it.
     uint32_t c = TK.fill_tiles ? p.fg : perm ? TK.warn : TK.id[UI_ID_CLAUDE];
-    set_text(s_cl_state, s->state == UI_CLAUDE_QUESTION ? TR("Question", "Question")
-                         : perm                         ? TR("Approve?", "Accord ?")
-                                                        : TR("Your turn", "Vous attend"));
+    set_text(s_cl_state, s->state == UI_CLAUDE_QUESTION ? "Question"
+                         : perm                         ? "Approve?"
+                                                        : "Your turn");
     ui_text_color(s_cl_state, c);
     ui_bg(s_cl_dot, TK.fill_tiles ? (perm ? TK.warn : p.fg) : c);
     if (TK.fill_tiles) {
@@ -606,7 +599,7 @@ static void claude_refresh(void)
     if (age >= 0) ui_duration_text(d, sizeof(d), age, true);
     if (perm && s->detail[0] && d[0]) snprintf(buf, sizeof(buf), "%s · %s", s->detail, d);
     else if (perm && s->detail[0]) snprintf(buf, sizeof(buf), "%s", s->detail);
-    else if (d[0]) snprintf(buf, sizeof(buf), TR("for %s", "depuis %s"), d);
+    else if (d[0]) snprintf(buf, sizeof(buf), "for %s", d);
     else buf[0] = 0;
     set_text(s_cl_detail, buf);
     ui_pulse(s_cl_dot, perm && s_shown && !ui_dnd_active(), UI_DUR_PULSE);
@@ -642,10 +635,10 @@ static void agenda_refresh(void)
         set_text(s_ag_title, e->title);
         if (days == 0) {
             // Today: the word is the hero, in the largest size that fits.
-            set_text(s_ag_caption, TR("Up next", "À venir"));
+            set_text(s_ag_caption, "Up next");
             ui_text_color(s_ag_caption, p.hi);
             ui_show(s_ag_num.value, true);
-            const char *word = TR("Today", "Aujourd'hui");
+            const char *word = "Today";
             static const lv_font_t *fonts[3];
             fonts[0] = FT.hero;
             fonts[1] = FT.metric;
@@ -659,13 +652,13 @@ static void agenda_refresh(void)
             lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
             lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);
         } else {
-            set_text(s_ag_caption, TR("Up next", "À venir"));
+            set_text(s_ag_caption, "Up next");
             ui_text_color(s_ag_caption, p.hi);
             ui_show(s_ag_num.value, true);
             lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
             ui_metric_pos(&s_ag_num, -2, 16);
             snprintf(buf, sizeof(buf), "%d", days);
-            ui_metric_set(&s_ag_num, buf, days == 1 ? TR("day", "jour") : TR("days", "jours"));
+            ui_metric_set(&s_ag_num, buf, days == 1 ? "day" : "days");
             ui_metric_color(&s_ag_num, days <= 3 && !TK.fill_tiles ? TK.id[UI_ID_AGENDA] : p.fg);
             lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
             lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
@@ -673,19 +666,19 @@ static void agenda_refresh(void)
         }
     } else {
         // Only websites: how many answer.
-        set_text(s_ag_caption, TR("Websites", "Sites web"));
+        set_text(s_ag_caption, "Websites");
         ui_text_color(s_ag_caption, p.hi);
         ui_show(s_ag_num.value, true);
         lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
         ui_metric_pos(&s_ag_num, -2, 16);
         snprintf(buf, sizeof(buf), "%d", down ? down : up);
-        ui_metric_set(&s_ag_num, buf, down ? TR("down", "en panne") : TR("up", "en ligne"));
+        ui_metric_set(&s_ag_num, buf, down ? "down" : "up");
         ui_metric_color(&s_ag_num, down ? (TK.fill_tiles ? p.fg : TK.hot) : p.fg);
         // A failed check is not "down" and not "answering" either.
         char sub[48];
         if (down) snprintf(sub, sizeof(sub), "%s", g_ui.sites[first_down].name);
-        else if (failed) snprintf(sub, sizeof(sub), g_ui.fr ? (failed > 1 ? "%d non vérifiés" : "%d non vérifié") : "%d not checked", failed);
-        else snprintf(sub, sizeof(sub), "%s", TR("All answering", "Tous répondent"));
+        else if (failed) snprintf(sub, sizeof(sub), "%d not checked", failed);
+        else snprintf(sub, sizeof(sub), "%s", "All answering");
         set_text(s_ag_title, sub);
         lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
         lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
@@ -743,7 +736,7 @@ static void transit_refresh(void)
     lv_obj_set_style_text_font(s_tr_min.value, d->minutes[0] < 1 ? FT.metric : FT.hero, 0);
     if (d->minutes[0] < 1) {
         // Arriving: a word, not "<1".
-        ui_metric_set(&s_tr_min, TR("Now", "Arrive"), NULL);
+        ui_metric_set(&s_tr_min, "Now", NULL);
         ui_metric_pos(&s_tr_min, 0, 28);
     } else {
         ui_metric_pos(&s_tr_min, -2, 16);
@@ -752,8 +745,8 @@ static void transit_refresh(void)
     }
     ui_metric_color(&s_tr_min, d->minutes[0] <= 1 && !TK.fill_tiles ? TK.ok : s_tile[T_TRANSIT].pal.fg);
     set_text(s_tr_dest, d->label);
-    if (d->n_minutes >= 3) snprintf(buf, sizeof(buf), "%s %d, %d min", TR("then", "puis"), d->minutes[1], d->minutes[2]);
-    else if (d->n_minutes == 2) snprintf(buf, sizeof(buf), "%s %d min", TR("then", "puis"), d->minutes[1]);
+    if (d->n_minutes >= 3) snprintf(buf, sizeof(buf), "%s %d, %d min", "then", d->minutes[1], d->minutes[2]);
+    else if (d->n_minutes == 2) snprintf(buf, sizeof(buf), "%s %d min", "then", d->minutes[1]);
     else buf[0] = 0;
     set_text(s_tr_then, buf);
 }
@@ -839,7 +832,7 @@ static void lights_refresh(void)
     int on = 0;
     for (int i = 0; i < g_ui.n_lights; i++) on += !g_ui.lights[i].scene && g_ui.lights[i].on == 1;
     char buf[48];
-    snprintf(buf, sizeof(buf), "%s · %d %s", TR("Lights", "Lumières"), on, TR("on", on > 1 ? "allumées" : "allumée"));
+    snprintf(buf, sizeof(buf), "%s · %d %s", "Lights", on, "on");
     set_text(s_li_caption, buf);
     uint32_t ident = TK.id[UI_ID_LIGHTS];
     for (int i = 0; i < HOME_LIGHTS; i++) {
@@ -911,8 +904,8 @@ static void shopping_refresh(void)
     int total = shopping_count(), left = 0;
     for (int i = 0; i < total; i++) left += !shopping_item(i)->done;
     char buf[48];
-    if (left) snprintf(buf, sizeof(buf), "%s · %d %s", TR("Shopping", "Courses"), left, TR("left", "à acheter"));
-    else snprintf(buf, sizeof(buf), "%s", TR("Shopping", "Courses"));
+    if (left) snprintf(buf, sizeof(buf), "%s · %d %s", "Shopping", left, "left");
+    else snprintf(buf, sizeof(buf), "%s", "Shopping");
     set_text(s_sh_caption, buf);
     int rows = s_sh_cols * s_sh_per_col;
     int shown = 0;
@@ -928,13 +921,13 @@ static void shopping_refresh(void)
     for (int i = 0; i < HOME_SHOP; i++) ui_show(s_sh_row[i], i < shown);
     ui_show(s_sh_more, more);
     if (more) {
-        snprintf(buf, sizeof(buf), TR("+ %d more", "+ %d autres"), left - shown);
+        snprintf(buf, sizeof(buf), "+ %d more", left - shown);
         set_text(s_sh_more, buf);
         lv_obj_align_to(s_sh_more, s_sh_row[shown], LV_ALIGN_TOP_LEFT, 24, 3);
     }
     ui_show(s_sh_empty, left == 0);
-    set_text(s_sh_empty, total ? TR("All done. Add more from your phone.", "Tout est acheté. Ajoutez-en depuis votre téléphone.")
-                               : TR("Your list is empty. Add items from your phone.", "La liste est vide. Ajoutez des articles depuis votre téléphone."));
+    set_text(s_sh_empty, total ? "All done. Add more from your phone."
+                               : "Your list is empty. Add items from your phone.");
 }
 
 // ---- status under the board -----------------------------------------------------------------
@@ -981,7 +974,7 @@ static void status_refresh(void)
         s_status_tab = -1;
         char focus[40];
         ui_focus_text(focus, sizeof(focus), true);
-        set_text(s_status_text, focus[0] ? focus : TR("Do not disturb", "Ne pas déranger"));
+        set_text(s_status_text, focus[0] ? focus : "Do not disturb");
         ui_text_color(s_status_text, TK.text2);
         lv_obj_set_height(s_status_text, lv_font_get_line_height(FT.label));
         lv_obj_align(s_status_text, LV_ALIGN_LEFT_MID, 30, 0);
@@ -996,9 +989,9 @@ static void status_refresh(void)
     // Short (one line beside the dock); the Home card says the rest. Like that card, "offline"
     // only once a computer has been here since boot.
     const char *line = alert ? msg
-                       : on  ? TR("Connected", "Connecté")
-                       : g_ui.ever_online ? TR("Offline", "Hors ligne")
-                                          : TR("Not connected", "Non connecté");
+                       : on  ? "Connected"
+                       : g_ui.ever_online ? "Offline"
+                                          : "Not connected";
     set_text(s_status_text, line);
     ui_text_color(s_status_text, alert ? ac : TK.text2);
     // A long alert ("bureau attend votre accord") takes two lines rather than losing its end.
@@ -1046,7 +1039,7 @@ static void dnd_refresh(void)
 }
 
 // ---- battery, right of the dock ------------------------------------------------------------
-// Only on boards that have one (g_ui.power.present); the 4.3B has none, so it is never built.
+// Only on boards that have one (g_ui.power.present); the 7 inch has none, so it is never built.
 static lv_obj_t *s_page;
 
 static void battery_build(void)
@@ -1239,6 +1232,6 @@ static void home_event(int ev)
 }
 
 const ui_page_t ui_page_home = {
-    .name_en = "Home", .name_fr = "Accueil", .glyph = UI_GLYPH_HOME, .identity = UI_ID_HOME,
+    .name_en = "Home", .glyph = UI_GLYPH_HOME, .identity = UI_ID_HOME,
     .build = home_build, .event = home_event,
 };

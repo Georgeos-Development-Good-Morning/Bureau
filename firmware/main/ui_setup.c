@@ -142,10 +142,10 @@ static void status_refresh(void)
     char ssid[NET_SSID_LEN], text[NET_SSID_LEN + 40];
     net_ssid(ssid, sizeof(ssid));
     if (net_connected() && ssid[0]) {
-        snprintf(text, sizeof(text), TR("Connected to %s", "Connecté à %s"), ssid);
+        snprintf(text, sizeof(text), "Connected to %s", ssid);
         ui_pill_set(s_status, TK.ok, text);
     } else {
-        ui_pill_set(s_status, TK.text3, TR("Not connected", "Non connecté"));
+        ui_pill_set(s_status, TK.text3, "Not connected");
     }
     lv_obj_t *l = lv_obj_get_child(s_status, 1);
     lv_obj_set_width(l, LEFT_W - 2 * UI_PAD_CARD - 20);
@@ -161,7 +161,7 @@ static void row_cb(lv_event_t *e)
     char cur[NET_SSID_LEN];
     net_ssid(cur, sizeof(cur));
     if (net_connected() && strcmp(cur, s_ssid) == 0) {
-        ui_toast(TR("Already connected", "Déjà connecté"), TK.ok);
+        ui_toast("Already connected", TK.ok);
         return;
     }
     if (s_aps[i].secure && !s_aps[i].saved) {
@@ -176,7 +176,7 @@ static void list_fill(void)
 {
     if (!s_list) return;
     lv_obj_clean(s_list);
-    lv_obj_t *head = ui_section(s_list, TR("NETWORKS IN RANGE", "RÉSEAUX À PORTÉE"), TK.text2);
+    lv_obj_t *head = ui_section(s_list, "NETWORKS IN RANGE", TK.text2);
     lv_obj_set_style_margin_left(head, UI_SP_M, 0);
     lv_obj_set_style_margin_bottom(head, UI_SP_XS, 0);
     if (!s_scanned) {
@@ -184,14 +184,14 @@ static void list_fill(void)
         lv_obj_set_size(col, LV_PCT(100), 300);
         lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         busy(col, 56);
-        ui_label(col, FT.body, TK.text2, TR("Looking for networks…", "Recherche des réseaux…"));
+        ui_label(col, FT.body, TK.text2, "Looking for networks…");
         return;
     }
     if (s_n_aps == 0) {
         lv_obj_t *box = ui_box(s_list);
         lv_obj_set_size(box, LV_PCT(100), 300);
-        ui_empty(box, LV_SYMBOL_WIFI, TR("No networks found", "Aucun réseau trouvé"),
-                 TR("Move closer, or check it is 2.4 GHz", "Rapprochez-vous, ou vérifiez qu'il est en 2,4 GHz"));
+        ui_empty(box, LV_SYMBOL_WIFI, "No networks found",
+                 "Move closer, or check it is 2.4 GHz");
         return;
     }
     char cur[NET_SSID_LEN];
@@ -215,7 +215,7 @@ static void list_fill(void)
         lv_obj_align(right_box, LV_ALIGN_RIGHT_MID, 0, 0);
         if (here || a->saved) {
             ui_label(right_box, FT.caption, here ? TK.ok : TK.text2,
-                     here ? TR("Connected", "Connecté") : TR("Saved", "Enregistré"));
+                     here ? "Connected" : "Saved");
         }
         if (a->secure) ui_icon(right_box, UI_GLYPH_LOCK, 20, TK.text2);
     }
@@ -238,7 +238,7 @@ static void later_cb(lv_event_t *e)
 
 static void build_list(void)
 {
-    lv_obj_t *body = frame(TR("Wi-Fi", "Wi-Fi"), UI_GLYPH_WIFI, true);
+    lv_obj_t *body = frame("Wi-Fi", UI_GLYPH_WIFI, true);
     lv_obj_t *rb = ui_icon_btn(s_actions, LV_SYMBOL_REFRESH, UI_TAP, UI_BTN_SECONDARY, rescan_cb, NULL);
     lv_obj_set_style_bg_color(rb, UI_HEX(TK.surface), 0);
 
@@ -250,11 +250,10 @@ static void build_list(void)
     lv_obj_t *tile = ui_rect(left, 0, 0, 56, 56, TK.fill_tiles ? id : ui_mix(id, TK.dark ? TK.surface : 0xFFFFFF, 18), 16);
     lv_obj_center(ui_icon(tile, UI_GLYPH_WIFI, 30, TK.fill_tiles ? ui_ink_on(id) : id));
     wrap_label(left, FT.title, TK.text,
-               s_first_run ? TR("Connect to Wi-Fi", "Connexion au Wi-Fi") : TR("Choose a network", "Choisir un réseau"),
+               s_first_run ? "Connect to Wi-Fi" : "Choose a network",
                LEFT_W - 2 * UI_PAD_CARD);
     wrap_label(left, FT.label, TK.text2,
-               TR("Bureau needs a 2.4 GHz network. It remembers up to five and joins the one in range.",
-                  "Bureau a besoin d'un réseau 2,4 GHz. Il en retient cinq et rejoint celui à portée."),
+               "Bureau needs a 2.4 GHz network. It remembers up to five and joins the one in range.",
                LEFT_W - 2 * UI_PAD_CARD);
     lv_obj_t *grow = ui_box(left);
     lv_obj_set_flex_grow(grow, 1);
@@ -263,7 +262,7 @@ static void build_list(void)
     lv_obj_set_style_bg_opa(s_status, LV_OPA_TRANSP, 0);
     lv_obj_set_style_pad_hor(s_status, 0, 0);
     status_refresh();
-    if (s_first_run) ui_button(left, TR("Set up later", "Plus tard"), UI_BTN_SECONDARY, later_cb, NULL);
+    if (s_first_run) ui_button(left, "Set up later", UI_BTN_SECONDARY, later_cb, NULL);
 
     s_list = ui_card(body);
     lv_obj_set_pos(s_list, RIGHT_X, 0);
@@ -319,7 +318,7 @@ static const lv_buttonmatrix_ctrl_t KB_CTRL_SYMBOLS[] = {
     KS(6), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
     KS(6), K(14), KS(8)};
 
-// Shopping items: letters, then a layer of accents and punctuation (French lists need them).
+// Shopping items: letters, then a layer of accents and punctuation (for names like "café").
 static const char *const SHOP_LOWER[] = {
     "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n",
     "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n",
@@ -416,7 +415,7 @@ static void build_password(void)
     lv_textarea_set_one_line(s_ta, true);
     lv_textarea_set_password_mode(s_ta, true);
     lv_textarea_set_max_length(s_ta, WIFI_PASS_MAX);
-    lv_textarea_set_placeholder_text(s_ta, TR("Password", "Mot de passe"));
+    lv_textarea_set_placeholder_text(s_ta, "Password");
     lv_obj_set_style_text_font(s_ta, FT.heading, 0);
     lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text), 0);
     lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text3), LV_PART_TEXTAREA_PLACEHOLDER);
@@ -438,7 +437,7 @@ static void build_password(void)
     lv_obj_set_pos(s_eye, ta_w + UI_SP_M, 4);
     lv_obj_set_style_bg_color(s_eye, UI_HEX(TK.surface), 0);
 
-    s_connect = ui_button(body, TR("Connect", "Connecter"), UI_BTN_PRIMARY, connect_cb, NULL);
+    s_connect = ui_button(body, "Connect", UI_BTN_PRIMARY, connect_cb, NULL);
     lv_obj_set_size(s_connect, btn_w, UI_TAP_L);
     lv_obj_set_pos(s_connect, UI_BODY_W - btn_w, 4);
     connect_enable();
@@ -478,13 +477,13 @@ static void shop_add(void)
     char msg[SHOP_TEXT_LEN + 32];
     if (shopping_add(a)) {
         ui_nav_broadcast(UI_EV_SHOPPING);
-        snprintf(msg, sizeof(msg), TR("Added \xE2\x80\x9C%s\xE2\x80\x9D", "\xE2\x80\x9C%s\xE2\x80\x9D ajouté"), a);
+        snprintf(msg, sizeof(msg), "Added \xE2\x80\x9C%s\xE2\x80\x9D", a);
         ui_toast(msg, TK.id[UI_ID_SHOPPING]);
         // Ready for the next one: empty, and a capital to start with.
         lv_textarea_set_text(s_ta, "");
         lv_keyboard_set_mode(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER);
     } else {
-        snprintf(msg, sizeof(msg), TR("The list is full (%d items)", "La liste est pleine (%d articles)"), SHOP_MAX_ITEMS);
+        snprintf(msg, sizeof(msg), "The list is full (%d items)", SHOP_MAX_ITEMS);
         ui_toast(msg, TK.warn);
     }
     shop_enable();
@@ -514,7 +513,7 @@ static void shop_ta_cb(lv_event_t *e)
 static void shop_build(void)
 {
     s_ident = UI_ID_SHOPPING;
-    lv_obj_t *body = frame(TR("Add to the list", "Ajouter à la liste"), UI_GLYPH_BASKET, true);
+    lv_obj_t *body = frame("Add to the list", UI_GLYPH_BASKET, true);
     s_ident = UI_ID_SETTINGS;
 
     int btn_w = 200;
@@ -524,7 +523,7 @@ static void shop_build(void)
     lv_obj_set_size(s_ta, ta_w, UI_TAP_L);
     lv_textarea_set_one_line(s_ta, true);
     lv_textarea_set_max_length(s_ta, SHOP_TEXT_LEN - 1);
-    lv_textarea_set_placeholder_text(s_ta, TR("Milk, bread, coffee...", "Lait, pain, café..."));
+    lv_textarea_set_placeholder_text(s_ta, "Milk, bread, coffee...");
     lv_obj_set_style_text_font(s_ta, FT.heading, 0);
     lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text), 0);
     lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text3), LV_PART_TEXTAREA_PLACEHOLDER);
@@ -542,7 +541,7 @@ static void shop_build(void)
     lv_obj_remove_flag(s_ta, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
     lv_obj_add_event_cb(s_ta, shop_ta_cb, LV_EVENT_ALL, NULL);
 
-    s_add = ui_button(body, TR("Add", "Ajouter"), UI_BTN_PRIMARY, shop_add_cb, NULL);
+    s_add = ui_button(body, "Add", UI_BTN_PRIMARY, shop_add_cb, NULL);
     lv_obj_set_size(s_add, btn_w, UI_TAP_L);
     lv_obj_set_pos(s_add, UI_BODY_W - btn_w, 4);
 
@@ -578,15 +577,15 @@ static lv_obj_t *centre_column(lv_obj_t *body)
 
 static void build_connecting(void)
 {
-    lv_obj_t *col = centre_column(frame(TR("Wi-Fi", "Wi-Fi"), UI_GLYPH_WIFI, true));
+    lv_obj_t *col = centre_column(frame("Wi-Fi", UI_GLYPH_WIFI, true));
     lv_obj_t *sp = busy(col, 72);
     lv_obj_set_style_margin_bottom(sp, UI_SP_S, 0);
     char text[NET_SSID_LEN + 40];
-    snprintf(text, sizeof(text), TR("Connecting to \xE2\x80\x9C%s\xE2\x80\x9D…", "Connexion à \xE2\x80\x9C%s\xE2\x80\x9D…"), s_ssid);
+    snprintf(text, sizeof(text), "Connecting to \xE2\x80\x9C%s\xE2\x80\x9D…", s_ssid);
     lv_obj_t *t = ui_label(col, FT.title, TK.text, text);
     ui_one_line(t, 700);
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
-    ui_label(col, FT.label, TK.text2, TR("This can take up to 15 seconds", "Cela peut prendre jusqu'à 15 secondes"));
+    ui_label(col, FT.label, TK.text2, "This can take up to 15 seconds");
 }
 
 static void other_cb(lv_event_t *e)
@@ -608,29 +607,26 @@ static void retry_cb(lv_event_t *e)
 
 static void build_failed(void)
 {
-    lv_obj_t *col = centre_column(frame(TR("Wi-Fi", "Wi-Fi"), UI_GLYPH_WIFI, false));
+    lv_obj_t *col = centre_column(frame("Wi-Fi", UI_GLYPH_WIFI, false));
     lv_obj_t *ring = ui_rect(col, 0, 0, 80, 80, ui_mix(TK.hot, TK.bg, 18), UI_R_FULL);
     lv_obj_center(ui_label(ring, FT.icon_lg, TK.hot, LV_SYMBOL_WARNING));
     lv_obj_set_style_margin_bottom(ring, UI_SP_S, 0);
     char text[NET_SSID_LEN + 48];
-    snprintf(text, sizeof(text), TR("Couldn't join \xE2\x80\x9C%s\xE2\x80\x9D", "Impossible de rejoindre \xE2\x80\x9C%s\xE2\x80\x9D"), s_ssid);
+    snprintf(text, sizeof(text), "Couldn't join \xE2\x80\x9C%s\xE2\x80\x9D", s_ssid);
     lv_obj_t *t = ui_label(col, FT.title, TK.text, text);
     ui_one_line(t, 700);
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
     const char *why = s_fail == NET_JOIN_BAD_PASSWORD
-                          ? TR("The password was not accepted. Check it and try again.",
-                               "Le mot de passe a été refusé. Vérifiez-le et réessayez.")
+                          ? "The password was not accepted. Check it and try again."
                       : s_fail == NET_JOIN_NOT_FOUND
-                          ? TR("The network is out of range, or not a 2.4 GHz network.",
-                               "Le réseau est hors de portée, ou n'est pas en 2,4 GHz.")
-                          : TR("The network didn't answer. Try again in a moment.",
-                               "Le réseau n'a pas répondu. Réessayez dans un instant.");
+                          ? "The network is out of range, or not a 2.4 GHz network."
+                          : "The network didn't answer. Try again in a moment.";
     lv_obj_t *w = wrap_label(col, FT.body, TK.text2, why, 560);
     lv_obj_set_style_text_align(w, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_t *btns = ui_hbox(col, UI_SP_M);
     lv_obj_set_style_margin_top(btns, UI_SP_L, 0);
-    ui_button(btns, TR("Other network", "Autre réseau"), UI_BTN_SECONDARY, other_cb, NULL);
-    ui_button(btns, TR("Try again", "Réessayer"), UI_BTN_PRIMARY, retry_cb, NULL);
+    ui_button(btns, "Other network", UI_BTN_SECONDARY, other_cb, NULL);
+    ui_button(btns, "Try again", UI_BTN_PRIMARY, retry_cb, NULL);
 }
 
 static void wifi_screen(int screen)
@@ -690,7 +686,7 @@ static void pair_refresh(void)
         pair_build();
         if (show == PAIR_SHOW_DONE) {
             char t[PAIR_NAME_LEN + 32];
-            snprintf(t, sizeof(t), TR("Paired with %s", "Associé à %s"), st.paired_name);
+            snprintf(t, sizeof(t), "Paired with %s", st.paired_name);
             ui_toast(t, TK.ok);
         }
         return;
@@ -698,17 +694,17 @@ static void pair_refresh(void)
     char buf[64];
     if (show == PAIR_SHOW_CODE && s_pair_bar) {
         lv_bar_set_value(s_pair_bar, st.code_left_s * 100 / (PAIR_VALID_MS / 1000), LV_ANIM_OFF);
-        snprintf(buf, sizeof(buf), TR("Valid for %d:%02d", "Valable %d:%02d"), st.code_left_s / 60, st.code_left_s % 60);
+        snprintf(buf, sizeof(buf), "Valid for %d:%02d", st.code_left_s / 60, st.code_left_s % 60);
         lv_label_set_text(s_pair_left, buf);
     } else if (show == PAIR_SHOW_LOCKED && s_pair_text) {
-        snprintf(buf, sizeof(buf), TR("Try again in %d:%02d", "Réessayez dans %d:%02d"), st.lock_left_s / 60, st.lock_left_s % 60);
+        snprintf(buf, sizeof(buf), "Try again in %d:%02d", st.lock_left_s / 60, st.lock_left_s % 60);
         lv_label_set_text(s_pair_text, buf);
     }
 }
 
 static void pair_build(void)
 {
-    lv_obj_t *body = frame(TR("Pair a computer", "Associer un ordinateur"), UI_GLYPH_TERMINAL, true);
+    lv_obj_t *body = frame("Pair a computer", UI_GLYPH_TERMINAL, true);
     pair_status_t st;
     pair_status(&st);
     if (s_pair_shown < 0) {
@@ -721,19 +717,18 @@ static void pair_build(void)
     lv_obj_set_size(left, lw, UI_BODY_H);
     lv_obj_set_flex_flow(left, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(left, UI_SP_L, 0);
-    ui_section(left, TR("ON YOUR COMPUTER", "SUR VOTRE ORDINATEUR"), TK.text2);
-    step(left, 1, TR("Install the Bureau app", "Installez l'app Bureau"));
-    lv_obj_t *s2 = step(left, 2, TR("In a terminal, run", "Dans un terminal, lancez"));
+    ui_section(left, "ON YOUR COMPUTER", TK.text2);
+    step(left, 1, "Install the Bureau app");
+    lv_obj_t *s2 = step(left, 2, "In a terminal, run");
     lv_obj_t *chip = ui_rect(s2, 44, 34, 180, 40, TK.surface2, UI_R_CHIP);
     lv_obj_center(ui_label(chip, FT.heading, TK.accent, "bureau pair"));
     lv_obj_set_height(s2, 78);
-    step(left, 3, TR("Type the code shown here", "Tapez le code affiché ici"));
+    step(left, 3, "Type the code shown here");
     lv_obj_t *grow = ui_box(left);
     lv_obj_set_flex_grow(grow, 1);
     lv_obj_set_width(grow, 1);
     wrap_label(left, FT.caption, TK.text2,
-               TR("The code works once, only while this screen is open.",
-                  "Le code ne sert qu'une fois, tant que cet écran est ouvert."),
+               "The code works once, only while this screen is open.",
                lw - 2 * UI_PAD_CARD);
 
     int rx = lw + UI_GAP, rw = UI_BODY_W - rx;
@@ -743,7 +738,7 @@ static void pair_build(void)
     lv_obj_set_flex_flow(right, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(right, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(right, UI_SP_L, 0);
-    lv_obj_t *sec = ui_section(right, TR("PAIRING CODE", "CODE D'ASSOCIATION"), TK.text2);
+    lv_obj_t *sec = ui_section(right, "PAIRING CODE", TK.text2);
     lv_obj_set_width(sec, LV_PCT(100));
 
     if (s_pair_shown == PAIR_SHOW_DONE) {
@@ -754,15 +749,15 @@ static void pair_build(void)
         lv_obj_t *ring = ui_rect(col, 0, 0, 80, 80, ui_mix(TK.ok, TK.surface, 20), UI_R_FULL);
         lv_obj_center(ui_label(ring, FT.icon_lg, TK.ok, LV_SYMBOL_OK));
         char t[PAIR_NAME_LEN + 32];
-        snprintf(t, sizeof(t), TR("Paired with %s", "Associé à %s"), st.paired_name);
+        snprintf(t, sizeof(t), "Paired with %s", st.paired_name);
         lv_obj_t *tl = ui_label(col, FT.title, TK.text, t);
         ui_one_line(tl, rw - 2 * UI_PAD_CARD);
         lv_obj_set_style_text_align(tl, LV_TEXT_ALIGN_CENTER, 0);
         lv_obj_t *h = wrap_label(col, FT.label, TK.text2,
-                                 TR("It connects by itself from now on.", "Il se connectera tout seul désormais."),
+                                 "It connects by itself from now on.",
                                  rw - 2 * UI_PAD_CARD);
         lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, 0);
-        s_pair_btn = ui_button(right, TR("Done", "Terminé"), UI_BTN_PRIMARY, done_cb, NULL);
+        s_pair_btn = ui_button(right, "Done", UI_BTN_PRIMARY, done_cb, NULL);
         return;
     }
 
@@ -786,19 +781,18 @@ static void pair_build(void)
         lv_obj_t *wait = ui_hbox(right, UI_SP_S);
         s_pair_dot = ui_dot(wait, 10, TK.accent);
         ui_pulse(s_pair_dot, true, UI_DUR_PULSE);
-        ui_label(wait, FT.body, TK.text, TR("Waiting for your computer…", "En attente de l'ordinateur…"));
+        ui_label(wait, FT.body, TK.text, "Waiting for your computer…");
     } else {
         bool locked = s_pair_shown == PAIR_SHOW_LOCKED;
         s_pair_title = ui_label(right, FT.heading, locked ? TK.hot : TK.text,
-                                locked ? TR("Too many wrong codes", "Trop de codes erronés")
-                                       : TR("This code has expired", "Ce code a expiré"));
+                                locked ? "Too many wrong codes"
+                                       : "This code has expired");
         s_pair_text = ui_label(right, FT.label, TK.text2,
-                               locked ? "" : TR("Make a new one when your computer is ready.",
-                                                "Créez-en un autre quand l'ordinateur est prêt."));
+                               locked ? "" : "Make a new one when your computer is ready.");
         lv_obj_set_width(s_pair_text, rw - 2 * UI_PAD_CARD);
         lv_obj_set_style_text_align(s_pair_text, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(s_pair_text, LV_LABEL_LONG_WRAP);
-        s_pair_btn = ui_button(right, TR("New code", "Nouveau code"), UI_BTN_PRIMARY, new_code_cb, NULL);
+        s_pair_btn = ui_button(right, "New code", UI_BTN_PRIMARY, new_code_cb, NULL);
         ui_enable(s_pair_btn, !locked);
     }
     pair_refresh();
@@ -867,7 +861,7 @@ void ui_setup_event(int ev)
         }
         break;
     case UI_EV_DESTROY:
-        // A theme or language change rebuilds everything: keep the state, drop the objects,
+        // A theme change rebuilds everything: keep the state, drop the objects,
         // and build the same step again afterwards (ui_setup_rebuilt).
         s_reopen = s_mode;
         delete_root();
@@ -888,7 +882,7 @@ void ui_setup_rebuilt(void)
         pair_build();
     } else if (m == MODE_SHOP) {
         g_ui.hold_ambient = true;
-        shop_build();  // what was typed is lost with a theme or language change; rare while typing
+        shop_build();  // what was typed is lost with a theme change; rare while typing
     }
 }
 
@@ -913,7 +907,7 @@ void ui_wifi_join_done(int result, const char *ssid)
         bool first = s_first_run;
         ui_setup_close();
         char t[NET_SSID_LEN + 32];
-        snprintf(t, sizeof(t), TR("Connected to %s", "Connecté à %s"), ssid);
+        snprintf(t, sizeof(t), "Connected to %s", ssid);
         ui_toast(t, TK.ok);
         if (first && pair_no_credentials()) ui_setup_pair_open();
         return;

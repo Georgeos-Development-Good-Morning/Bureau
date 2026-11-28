@@ -37,9 +37,6 @@ EXAMPLE = """\
 host = "bureau.local"   # or the board's IP address
 port = 80
 
-[display]
-lang = "en"             # "en" or "fr"
-
 # Up to 16 buttons on the board's shortcuts page.
 # kind: url | app | keys | command | lock
 [[shortcuts]]
@@ -147,7 +144,6 @@ icon = "lock"
 class Config:
     host: str = "bureau.local"
     port: int = 80
-    lang: str = "en"
     token: str = ""
     shortcuts: list[Shortcut] = field(default_factory=list)
     transit: TransitConfig = field(default_factory=TransitConfig)
@@ -230,17 +226,13 @@ def load(path: Path | None = None) -> Config:
         log.info("no config at %s, using defaults (run `bureau init` to create one)", path)
 
     board = raw.get("board", {})
-    display = raw.get("display", {})
     shortcuts = [
         Shortcut(id=s["id"], label=s.get("label", s["id"]), kind=s["kind"],
                  target=s.get("target", ""), icon=s.get("icon", ""))
         for s in raw.get("shortcuts", [])[:16]
     ]
-    lang = display.get("lang", "en")
-    if lang not in ("en", "fr"):
-        log.warning("display.lang must be 'en' or 'fr', got %r", lang)
-        lang = "en"
-    transit = TransitConfig(lang=lang)
+    # The board is English only; an old [display] lang setting is ignored.
+    transit = TransitConfig()
     if "transit" in raw:  # only look for the key when the section is there
         t = raw["transit"]
         transit = TransitConfig(
@@ -248,7 +240,6 @@ def load(path: Path | None = None) -> Config:
             metro=bool(t.get("metro", True)),
             stops=[Stop(stop=str(s["stop"]), route=str(s.get("route", "")), label=str(s.get("label", "")))
                    for s in t.get("stops", [])],
-            lang=lang,
         )
         if not transit.api_key:
             log.warning("[transit] is set but there is no STM key; run `bureau set-stm-key`")
@@ -287,7 +278,6 @@ def load(path: Path | None = None) -> Config:
     return Config(
         host=board.get("host", "bureau.local"),
         port=int(board.get("port", 80)),
-        lang=lang,
         token=get_token(),
         shortcuts=shortcuts,
         transit=transit,

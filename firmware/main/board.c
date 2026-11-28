@@ -1,17 +1,12 @@
 // Copied from Desk Hub (https://github.com/zacharyinserra/deskhub), MIT License,
 // Copyright (c) 2026 Desk Hub contributors. See THIRD_PARTY_NOTICES.md.
 //
-// Shared by the Waveshare ESP32-S3-Touch-LCD-4.3B, -4.3C and -7 (800x480), which have the same
-// RGB panel wiring and timing, GT911 touch and microSD wiring (docs/BOARD_4.3C.md,
-// docs/BOARD_7.md). The 4.3B and 4.3C also share a PCF85063A clock; the 7 inch has none.
-// What differs (I/O expander chip, backlight, audio, battery, clock) lives in board_43b.c
-// (CH422G: 4.3B and 7 inch) / board_43c.c and is reported by board_caps().
+// Waveshare ESP32-S3-Touch-LCD-7 (800x480): I2C bus, RGB panel, GT911 touch and the microSD
+// probe (docs/BOARD.md). The CH422G I/O expander, backlight and board_caps() are in board_7.c.
 #include "board.h"
 
 #include <stdlib.h>
-#include <sys/time.h>
 #include "board_caps.h"
-#include "board_logic.h"
 #include "board_priv.h"
 #include "driver/gpio.h"
 #include "driver/i2c_master.h"
@@ -42,7 +37,7 @@ static const char *TAG = "board";
 #define GT911_POINT1  0x814F
 
 static i2c_master_bus_handle_t s_bus;
-static i2c_master_dev_handle_t s_touch, s_rtc;
+static i2c_master_dev_handle_t s_touch;
 static esp_lcd_panel_handle_t s_panel;
 static bool s_touch_down;
 static uint16_t s_tx, s_ty;
@@ -114,7 +109,8 @@ static esp_err_t panel_init(void)
             .flags.pclk_active_neg = 1,
         },
         .data_width = 16,
-        .bits_per_pixel = 16,
+        .in_color_format = LCD_COLOR_FMT_RGB565,
+        .out_color_format = LCD_COLOR_FMT_RGB565,
         .num_fbs = 1,
         // Bounce buffers keep the panel fed from internal RAM while Wi-Fi
         // and flash access compete for PSRAM bandwidth.
@@ -134,35 +130,13 @@ static esp_err_t panel_init(void)
     return esp_lcd_panel_init(s_panel);
 }
 
-// Set the system clock from the RTC before Wi-Fi and SNTP start, so the clock is right at
-// once (and with no network at all). net.c writes the RTC back after each SNTP sync.
-static void rtc_to_system_clock(void)
-{
-    if (!(board_caps() & BOARD_CAP_RTC)) {
-        ESP_LOGI(TAG, "no clock chip; waiting for SNTP");
-        return;
-    }
-    if (board_i2c_add(PCF85063_ADDR, &s_rtc) != ESP_OK) {
-        s_rtc = NULL;
-        return;
-    }
-    time_t t;
-    if (board_rtc_get(&t)) {
-        struct timeval tv = {.tv_sec = t};
-        settimeofday(&tv, NULL);
-        ESP_LOGI(TAG, "clock set from RTC");
-    } else {
-        ESP_LOGI(TAG, "RTC time not valid; waiting for SNTP");
-    }
-}
-
 esp_err_t board_init(void)
 {
     ESP_RETURN_ON_ERROR(io_init(), TAG, "io");
     ESP_RETURN_ON_ERROR(panel_init(), TAG, "panel");
     board_backlight(true);
-    rtc_to_system_clock();
     ESP_LOGI(TAG, "%s ready", board_name());
+    ESP_LOGI(TAG, "no clock chip; waiting for SNTP");
     return ESP_OK;
 }
 
@@ -205,33 +179,8 @@ bool board_touch_read(uint16_t *x, uint16_t *y)
     return s_touch_down;
 }
 
-// ---- PCF85063A real-time clock ----------------------------------------------------------------
-bool board_rtc_get(time_t *utc)
-{
-    if (!s_rtc || !(board_caps() & BOARD_CAP_RTC)) return false;
-    uint8_t reg = PCF85063_REG_CTRL1, r[11];  // Control_1 .. Years
-    if (i2c_master_transmit_receive(s_rtc, &reg, 1, r, sizeof(r), 100) != ESP_OK) return false;
-    return pcf85063_decode(r[0], &r[PCF85063_REG_SECONDS], utc);
-}
-
-bool board_rtc_set(time_t utc)
-{
-    if (!s_rtc || !(board_caps() & BOARD_CAP_RTC)) return false;
-    uint8_t buf[8] = {PCF85063_REG_SECONDS};
-    if (!pcf85063_encode(utc, &buf[1])) return false;
-    uint8_t reg = PCF85063_REG_CTRL1, ctrl1;
-    if (i2c_master_transmit_receive(s_rtc, &reg, 1, &ctrl1, 1, 100) != ESP_OK) return false;
-    if (ctrl1 & (PCF85063_CTRL1_STOP | PCF85063_CTRL1_12H)) {
-        // Run the clock in 24-hour mode; leave the other bits (e.g. CAP_SEL) as they are.
-        uint8_t w[2] = {PCF85063_REG_CTRL1, ctrl1 & ~(PCF85063_CTRL1_STOP | PCF85063_CTRL1_12H)};
-        if (i2c_master_transmit(s_rtc, w, sizeof(w), 100) != ESP_OK) return false;
-    }
-    // One burst write; writing the seconds register also clears the oscillator-stop flag.
-    return i2c_master_transmit(s_rtc, buf, sizeof(buf), 100) == ESP_OK;
-}
-
 // ---- microSD presence ---------------------------------------------------------------------------
-// There is no card-detect line (the slot's CD pin is grounded on both boards), so the only way
+// There is no card-detect line (the slot's CD pin is grounded), so the only way
 // to know is to talk to the card. That can take a second without a card, so it runs in a
 // short-lived task and board_sd_present() returns the last answer (false until the first).
 static volatile bool s_sd_present, s_sd_probing;

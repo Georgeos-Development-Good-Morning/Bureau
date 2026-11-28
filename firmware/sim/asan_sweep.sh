@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Renders every simulator view x {all, offline, bare} x {en, fr} with the ASan + UBSan build
+# Renders every simulator view x {all, offline, bare} (English) with the ASan + UBSan build
 # and fails on any sanitizer report (or a crash). Used by CI (ui-asan-sweep).
 #
 #   SIM_ASAN=1 firmware/sim/build.sh && firmware/sim/asan_sweep.sh
@@ -13,7 +13,7 @@ SIM=build/sim_asan
 
 VIEWS="home system music shortcuts lights shopping transit agenda github claude settings apps ambient perf selftest"
 STATES="all offline bare"
-LANGS="en fr"
+LANGS="en"
 
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
@@ -64,28 +64,28 @@ for state in $STATES; do
     extra "dnd-tap-$state-$lang" BUREAU_CLOCK=23:30 BUREAU_DND=night BUREAU_TAP=760,432 "$SIM" "$out/shot.ppm" "$lang" "$state" home
     extra "dnd-settings-$state-$lang" BUREAU_TAP=100,260 BUREAU_DRAG=500,420,500,120 "$SIM" "$out/shot.ppm" "$lang" "$state" settings
     # Morning summary open while the computer leaves, comes back and the language and theme change.
-    extra "morning-seq-$state-$lang" BUREAU_CLOCK=7:30 BUREAU_SEQ=off,wait:3,on,fr,frost,en,midnight "$SIM" "$out/shot.ppm" "$lang" "$state" ambient
+    extra "morning-seq-$state-$lang" BUREAU_CLOCK=7:30 BUREAU_SEQ=off,wait:3,on,frost,midnight "$SIM" "$out/shot.ppm" "$lang" "$state" ambient
   done
 done
 # Board hardware (sim_board.c): Settings' brightness and Sound sections, the hardware test on
-# both boards (each cap, a touch, the backlight sweep and blink, writing the clock, the test
+# the 7 inch and with every cap (each cap, a touch, the backlight sweep and blink, writing the clock, the test
 # tone, closing it, a rebuild while it is open), the Claude chime and a night-dimmed Standby.
 for lang in $LANGS; do
-  for caps in 43b 43c; do
+  for caps in 7 all; do
     for view in settings-display settings-about selftest; do
       extra "board-$caps-$view-$lang" BUREAU_CAPS=$caps BUREAU_SCROLL=9999 "$SIM" "$out/shot.ppm" "$lang" all "$view"
     done
     extra "board-$caps-selftest-touch-$lang" BUREAU_CAPS=$caps BUREAU_BATTERY=57,charging BUREAU_PRESS=150,250 "$SIM" "$out/shot.ppm" "$lang" all selftest
     extra "board-$caps-selftest-backlight-$lang" BUREAU_CAPS=$caps BUREAU_TAP=710,298 BUREAU_WAIT=1 "$SIM" "$out/shot.ppm" "$lang" all selftest
-    extra "board-$caps-selftest-seq-$lang" BUREAU_CAPS=$caps BUREAU_SEQ=tap:710:298,fr,frost,en,midnight,tap:40:32,wait:3 "$SIM" "$out/shot.ppm" "$lang" all selftest
+    extra "board-$caps-selftest-seq-$lang" BUREAU_CAPS=$caps BUREAU_SEQ=tap:710:298,frost,midnight,tap:40:32,wait:3 "$SIM" "$out/shot.ppm" "$lang" all selftest
     extra "board-$caps-claude-$lang" BUREAU_CAPS=$caps BUREAU_CLAUDE=permission "$SIM" "$out/shot.ppm" "$lang" all home
   done
-  extra "board-43c-sound-$lang" BUREAU_CAPS=43c BUREAU_SCROLL=9999 BUREAU_TAP=690,366 "$SIM" "$out/shot.ppm" "$lang" all settings-sound
-  extra "board-43c-sound-off-$lang" BUREAU_CAPS=43c BUREAU_OFF=26 BUREAU_DRAG=640,190,520,190 "$SIM" "$out/shot.ppm" "$lang" all settings-sound
-  extra "board-43c-bright-drag-$lang" BUREAU_CAPS=43c BUREAU_DRAG=740,305,560,305 BUREAU_DRAG_UP=1 "$SIM" "$out/shot.ppm" "$lang" all settings-display
-  extra "board-43c-selftest-clock-$lang" BUREAU_CAPS=43c BUREAU_RTC=off BUREAU_SCROLL=200 BUREAU_TAP=705,325 "$SIM" "$out/shot.ppm" "$lang" all selftest
-  extra "board-43c-selftest-tone-$lang" BUREAU_CAPS=43c BUREAU_MIC=0 BUREAU_SCROLL=9999 BUREAU_TAP=700,72 "$SIM" "$out/shot.ppm" "$lang" all selftest
-  extra "board-43c-night-$lang" BUREAU_CAPS=43c BUREAU_CLOCK=23:30 BUREAU_OFF=17 BUREAU_WAIT=70 "$SIM" "$out/shot.ppm" "$lang" all ambient
+  extra "board-all-sound-$lang" BUREAU_CAPS=all BUREAU_SCROLL=9999 BUREAU_TAP=690,366 "$SIM" "$out/shot.ppm" "$lang" all settings-sound
+  extra "board-all-sound-off-$lang" BUREAU_CAPS=all BUREAU_OFF=26 BUREAU_DRAG=640,190,520,190 "$SIM" "$out/shot.ppm" "$lang" all settings-sound
+  extra "board-all-bright-drag-$lang" BUREAU_CAPS=all BUREAU_DRAG=740,305,560,305 BUREAU_DRAG_UP=1 "$SIM" "$out/shot.ppm" "$lang" all settings-display
+  extra "board-all-selftest-clock-$lang" BUREAU_CAPS=all BUREAU_RTC=off BUREAU_SCROLL=200 BUREAU_TAP=705,325 "$SIM" "$out/shot.ppm" "$lang" all selftest
+  extra "board-all-selftest-tone-$lang" BUREAU_CAPS=all BUREAU_MIC=0 BUREAU_SCROLL=9999 BUREAU_TAP=700,72 "$SIM" "$out/shot.ppm" "$lang" all selftest
+  extra "board-all-night-$lang" BUREAU_CAPS=all BUREAU_CLOCK=23:30 BUREAU_OFF=17 BUREAU_WAIT=70 "$SIM" "$out/shot.ppm" "$lang" all ambient
 done
 echo "asan sweep: $runs renders, $failed failed"
 [ "$failed" -eq 0 ]

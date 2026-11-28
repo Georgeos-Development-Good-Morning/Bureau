@@ -1,9 +1,0 @@
-# Overlay for the Waveshare ESP32-S3-Touch-LCD-7 (800x480), applied on top of sdkconfig.defaults:
-#   idf.py -B build-7 -D SDKCONFIG=build-7/sdkconfig \
-#          -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_7" build
-# See docs/BOARD_7.md.
-CONFIG_BUREAU_BOARD_7=y
-
-# 8 MB flash (ESP32-S3-WROOM-1-N8R8) instead of the 4.3B's 16 MB: two ~3.9 MB OTA slots.
-CONFIG_ESPTOOLPY_FLASHSIZE_8MB=y
-CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="partitions_8mb.csv"

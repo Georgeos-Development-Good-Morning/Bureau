@@ -50,16 +50,10 @@
   <button id="clear" type="button" hidden></button>
 </main>
 <script>
-const FR = (navigator.language || "").toLowerCase().startsWith("fr");
-const T = FR
-  ? { title: "Liste de courses", add: "Ajouter", item: "Ajouter un article", empty: "La liste est vide.",
-      left: n => n + " à acheter", clear: "Retirer les articles cochés", remove: "Retirer",
-      error: "Impossible de joindre l'écran. Nouvel essai…" }
-  : { title: "Shopping list", add: "Add", item: "Add an item", empty: "Your list is empty.",
-      left: n => n + " left to get", clear: "Remove ticked items", remove: "Remove",
-      error: "Can't reach the display. Retrying…" };
+const T = { title: "Shopping list", add: "Add", item: "Add an item", empty: "Your list is empty.",
+            left: n => n + " left to get", clear: "Remove ticked items", remove: "Remove",
+            error: "Can't reach the display. Retrying…" };
 const $ = id => document.getElementById(id);
-document.documentElement.lang = FR ? "fr" : "en";
 $("title").textContent = T.title;
 $("add").textContent = T.add;
 $("new").placeholder = T.item;

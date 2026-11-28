@@ -30,9 +30,8 @@ static bool s_shown;
 static const char *mon_short(int m)
 {
     static const char *const EN[12] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
-    static const char *const FR[12] = {"JANV", "FÉVR", "MARS", "AVR", "MAI", "JUIN", "JUIL", "AOÛT", "SEPT", "OCT", "NOV", "DÉC"};
     if (m < 1 || m > 12) return "";
-    return g_ui.fr ? FR[m - 1] : EN[m - 1];
+    return EN[m - 1];
 }
 
 static void events_refresh(void)
@@ -59,14 +58,13 @@ static void events_refresh(void)
 
         // The weekday, from today's date and the days left.
         char when[48];
-        if (today) snprintf(when, sizeof(when), "%s", TR("Today", "Aujourd'hui"));
-        else if (tomorrow) snprintf(when, sizeof(when), "%s", TR("Tomorrow", "Demain"));
+        if (today) snprintf(when, sizeof(when), "%s", "Today");
+        else if (tomorrow) snprintf(when, sizeof(when), "%s", "Tomorrow");
         else {
             time_t t = now + (time_t)days * 86400;
             struct tm tm;
             localtime_r(&t, &tm);
             snprintf(when, sizeof(when), "%s", ui_weekday(tm.tm_wday));
-            if (g_ui.fr && when[0] >= 'a' && when[0] <= 'z') when[0] -= 'a' - 'A';
         }
         lv_label_set_text(s_ev[i].when, when);
         ui_text_color(s_ev[i].when, hi ? hi : TK.text2);
@@ -77,7 +75,7 @@ static void events_refresh(void)
         ui_show(s_ev[i].unit, !today && !tomorrow);
         lv_label_set_text_fmt(s_ev[i].num, "%d", days);
         ui_text_color(s_ev[i].num, tomorrow ? TK.warn : days <= 7 ? TK.text : TK.text2);
-        lv_label_set_text(s_ev[i].unit, days == 1 ? TR("day", "jour") : TR("days", "jours"));
+        lv_label_set_text(s_ev[i].unit, days == 1 ? "day" : "days");
     }
 }
 
@@ -103,19 +101,19 @@ static void sites_refresh(void)
         if (up && site->ms > 0) lv_label_set_text_fmt(s_site[i].ms, "%d ms", site->ms);
         else lv_label_set_text(s_site[i].ms, UI_DASH);
         ui_text_color(s_site[i].ms, slow ? TK.warn : unknown ? TK.text3 : TK.text2);
-        lv_label_set_text(s_site[i].detail, is_down   ? TR("Not answering", "Ne répond pas")
-                                            : unknown ? TR("Check failed", "Vérification impossible")
-                                            : slow    ? TR("Up · slow", "En ligne · lent")
-                                                      : TR("Up", "En ligne"));
+        lv_label_set_text(s_site[i].detail, is_down   ? "Not answering"
+                                            : unknown ? "Check failed"
+                                            : slow    ? "Up · slow"
+                                                      : "Up");
         ui_text_color(s_site[i].detail, is_down ? TK.hot : slow || unknown ? TK.warn : TK.text2);
         ui_pulse(s_site[i].dot, s_shown && is_down, 600);
     }
     // Card heading: everything fine, how many are down, or how many couldn't be checked.
     char buf[48];
-    if (down) snprintf(buf, sizeof(buf), TR("%d down", "%d en panne"), down);
-    else if (failed) snprintf(buf, sizeof(buf), g_ui.fr ? (failed > 1 ? "%d non vérifiés" : "%d non vérifié") : "%d not checked", failed);
-    else if (g_ui.n_sites == 1) snprintf(buf, sizeof(buf), "%s", TR("Up", "En ligne"));
-    else snprintf(buf, sizeof(buf), TR("All %d up", "Les %d en ligne"), g_ui.n_sites);
+    if (down) snprintf(buf, sizeof(buf), "%d down", down);
+    else if (failed) snprintf(buf, sizeof(buf), "%d not checked", failed);
+    else if (g_ui.n_sites == 1) snprintf(buf, sizeof(buf), "%s", "Up");
+    else snprintf(buf, sizeof(buf), "All %d up", g_ui.n_sites);
     ui_chip_set(&s_site_sum, down ? TK.hot : failed ? TK.warn : TK.ok, buf, down ? TK.hot : failed ? TK.warn : TK.text2);
 }
 
@@ -145,16 +143,14 @@ static lv_obj_t *half(lv_obj_t *row, int grow, const char *title)
 static void build(lv_obj_t *body)
 {
     s_shown = false;
-    s_waiting = ui_empty(body, LV_SYMBOL_BELL, TR("Nothing coming up", "Rien de prévu"),
-                         TR("Add countdowns and websites to watch in the Bureau app.",
-                            "Ajoutez des comptes à rebours et des sites à surveiller dans l'app Bureau."));
-    s_offline = ui_empty(body, LV_SYMBOL_BELL, TR("Computer offline", "Ordinateur hors ligne"),
-                         TR("Countdowns and website checks come from the Bureau app.",
-                            "Comptes à rebours et sites viennent de l'app Bureau."));
+    s_waiting = ui_empty(body, LV_SYMBOL_BELL, "Nothing coming up",
+                         "Add countdowns and websites to watch in the Bureau app.");
+    s_offline = ui_empty(body, LV_SYMBOL_BELL, "Computer offline",
+                         "Countdowns and website checks come from the Bureau app.");
     lv_obj_t *row = ui_card_row(body, 0, UI_BODY_H);
 
     // Countdowns.
-    s_events = half(row, 11, TR("COMING UP", "À VENIR"));
+    s_events = half(row, 11, "COMING UP");
     for (int i = 0; i < UI_MAX_COUNTDOWNS; i++) {
         lv_obj_t *line = ui_box(s_events);
         lv_obj_set_size(line, LV_PCT(100), EV_H);
@@ -184,7 +180,7 @@ static void build(lv_obj_t *body)
     }
 
     // Websites.
-    s_sites = half(row, 9, TR("WEBSITES", "SITES WEB"));
+    s_sites = half(row, 9, "WEBSITES");
     ui_chip_make(&s_site_sum, s_sites, -1);
     lv_obj_align(s_site_sum.obj, LV_ALIGN_TOP_RIGHT, -UI_SP_S, 0);
     for (int i = 0; i < UI_MAX_SITES; i++) {
@@ -208,7 +204,7 @@ static void build(lv_obj_t *body)
         lv_obj_set_size(s_site[i].pill, LV_SIZE_CONTENT, 28);
         lv_obj_set_style_pad_hor(s_site[i].pill, 12, 0);
         lv_obj_align(s_site[i].pill, LV_ALIGN_RIGHT_MID, 0, 0);
-        s_site[i].pill_text = ui_label(s_site[i].pill, FT.caption, ui_ink_on(TK.hot), TR("DOWN", "EN PANNE"));
+        s_site[i].pill_text = ui_label(s_site[i].pill, FT.caption, ui_ink_on(TK.hot), "DOWN");
         lv_obj_set_style_text_letter_space(s_site[i].pill_text, 1, 0);
         lv_obj_center(s_site[i].pill_text);
     }
@@ -232,6 +228,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_AGENDA] && (g_ui.caps & (CAP_COUNTDOWNS | CAP_UPTIME)); }
 
 const ui_page_t ui_page_agenda = {
-    .name_en = "Agenda", .name_fr = "Agenda", .glyph = UI_GLYPH_BELL, .identity = UI_ID_AGENDA,
+    .name_en = "Agenda", .glyph = UI_GLYPH_BELL, .identity = UI_ID_AGENDA,
     .build = build, .event = event, .available = available,
 };

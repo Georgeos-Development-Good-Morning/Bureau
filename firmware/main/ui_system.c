@@ -64,7 +64,7 @@ static const char *kind_name(int k)
     case K_CPU: return "CPU";
     case K_RAM: return "RAM";
     case K_GPU: return "GPU";
-    case K_DISK: return TR("Disk", "Disque");
+    case K_DISK: return "Disk";
     default: return "";
     }
 }
@@ -129,18 +129,16 @@ static int hist_avg(const uint8_t *h)
 // "14.2 / 32 GB", "avg 31 %"... what goes under a gauge's number.
 static void kind_sub(int k, const ui_stats_t *s, char *buf, int n)
 {
-    const char *gb = TR("GB", "Go");
+    const char *gb = "GB";
     buf[0] = 0;
     if (!s) return;
     if (k == K_CPU) {
         int avg = hist_avg(g_ui.hist[0]);
-        if (avg >= 0) snprintf(buf, n, TR("avg %d %%", "moy. %d %%"), avg);
+        if (avg >= 0) snprintf(buf, n, "avg %d %%", avg);
     } else if (k == K_RAM && s->ram_total_mb > 0) {
         snprintf(buf, n, "%.1f / %d %s", s->ram_used_mb / 1024.0f, (s->ram_total_mb + 512) / 1024, gb);
-        ui_decimal(buf);
     } else if (k == K_GPU && s->vram_total_mb > 0) {
         snprintf(buf, n, "%.1f / %d %s", s->vram_used_mb / 1024.0f, (s->vram_total_mb + 512) / 1024, gb);
-        ui_decimal(buf);
     } else if (k == K_DISK && s->disk_total_gb > 0) {
         snprintf(buf, n, "%d / %d %s", (int)(s->disk_used_gb + 0.5f), (int)(s->disk_total_gb + 0.5f), gb);
     }
@@ -170,19 +168,18 @@ static void pill_text(char *buf, int n, uint32_t *color)
     bool stale;
     const ui_stats_t *s = stats(&stale);
     if (!s) {
-        snprintf(buf, n, "%s", TR("Waiting for the computer", "En attente de l'ordinateur"));
+        snprintf(buf, n, "%s", "Waiting for the computer");
         *color = TK.warn;
     } else if (stale) {
         uint32_t min = lv_tick_elaps(g_ui.stats_tick) / 60000;
-        if (min < 1) snprintf(buf, n, "%s", TR("Last seen just now", "Vu à l'instant"));
-        else if (min < 60) snprintf(buf, n, TR("Last seen %d min ago", "Vu il y a %d min"), (int)min);
-        else snprintf(buf, n, TR("Last seen %d h ago", "Vu il y a %d h"), (int)(min / 60));
+        if (min < 1) snprintf(buf, n, "%s", "Last seen just now");
+        else if (min < 60) snprintf(buf, n, "Last seen %d min ago", (int)min);
+        else snprintf(buf, n, "Last seen %d h ago", (int)(min / 60));
         *color = TK.stale;
     } else {
         static const char *const EN[3] = {"Calm", "Busy", "High load"};
-        static const char *const FR[3] = {"Calme", "Chargé", "Forte charge"};
         int m = mood(s);
-        snprintf(buf, n, "%s", g_ui.fr ? FR[m] : EN[m]);
+        snprintf(buf, n, "%s", EN[m]);
         *color = m == 2 ? TK.hot : m == 1 ? TK.warn : TK.ok;
     }
 }
@@ -309,7 +306,7 @@ static void gauge_refresh(gauge_t *g, const ui_stats_t *s, bool stale)
         lv_chart_refresh(g->spark);
     } else if (s && s->disk_total_gb > 0) {
         float free_gb = s->disk_total_gb - s->disk_used_gb;
-        snprintf(buf, sizeof(buf), TR("%d GB free", "%d Go libres"), (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
+        snprintf(buf, sizeof(buf), "%d GB free", (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
         set_text(g->foot, buf);
         ui_text_color(g->foot, stale ? TK.text3 : TK.text);
     } else {
@@ -400,7 +397,7 @@ static void net_refresh(const ui_stats_t *s, bool stale)
     if (s && peak > 0) {
         char buf[40];
         ui_rate_text(peak, num, sizeof(num), &unit);
-        snprintf(buf, sizeof(buf), TR("peak %s %s", "pic %s %s"), num, unit);
+        snprintf(buf, sizeof(buf), "peak %s %s", num, unit);
         set_text(s_peak, buf);
     }
     float scale = peak < 100 ? 100 : peak;
@@ -418,7 +415,7 @@ static void net_refresh(const ui_stats_t *s, bool stale)
 
 static void disk_refresh(const ui_stats_t *s, bool stale)
 {
-    const char *gb = TR("GB", "Go");
+    const char *gb = "GB";
     char buf[40];
     float pct = disk_pct(s);
     if (pct < 0) {
@@ -436,7 +433,7 @@ static void disk_refresh(const ui_stats_t *s, bool stale)
     snprintf(buf, sizeof(buf), "%s / %s %s", used, total, gb);
     ui_value_text(s_disk_used, buf, stale ? TK.text3 : TK.text);
     float free_gb = s->disk_total_gb - s->disk_used_gb;
-    snprintf(buf, sizeof(buf), TR("%d GB free", "%d Go libres"), (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
+    snprintf(buf, sizeof(buf), "%d GB free", (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
     set_text(s_disk_free, buf);
     uint32_t c = stale ? TK.stale : pct >= 95 ? TK.hot : pct >= 85 ? TK.warn : TK.id[UI_ID_SYSTEM];
     lv_obj_set_style_bg_color(s_disk_bar, UI_HEX(c), LV_PART_INDICATOR);
@@ -448,7 +445,7 @@ static lv_obj_t *net_build(lv_obj_t *row)
     lv_obj_t *c = ui_card(row);
     lv_obj_set_height(c, LV_PCT(100));
     lv_obj_set_flex_grow(c, 3);
-    ui_section(c, TR("NETWORK", "RÉSEAU"), TK.text2);
+    ui_section(c, "NETWORK", TK.text2);
     s_peak = ui_label(c, FT.caption, TK.text3, "");
     lv_obj_align(s_peak, LV_ALIGN_TOP_RIGHT, 0, 0);
     lv_obj_t *d = s_down_icon = ui_icon(c, UI_GLYPH_DOWN, 24, TK.ok);
@@ -473,7 +470,7 @@ static lv_obj_t *disk_build(lv_obj_t *row)
     lv_obj_t *c = ui_card(row);
     lv_obj_set_height(c, LV_PCT(100));
     lv_obj_set_flex_grow(c, 2);
-    ui_section(c, TR("DISK", "DISQUE"), TK.text2);
+    ui_section(c, "DISK", TK.text2);
     s_disk_pct = ui_label(c, FT.heading, TK.text2, "");
     lv_obj_align(s_disk_pct, LV_ALIGN_TOP_RIGHT, 0, -2);
     s_disk_used = ui_label(c, FT.title, TK.text, UI_DASH);
@@ -641,7 +638,7 @@ static void perf_col_refresh(perf_col_t *c, const ui_stats_t *s, bool stale)
     set_text(c->sub, buf);
     if (c->extra && s && s->disk_total_gb > 0) {
         float free_gb = s->disk_total_gb - s->disk_used_gb;
-        snprintf(buf, sizeof(buf), TR("%d GB free", "%d Go libres"), (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
+        snprintf(buf, sizeof(buf), "%d GB free", (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
         set_text(c->extra, buf);
         ui_text_color(c->extra, stale ? TK.text3 : TK.text);
     }
@@ -723,7 +720,7 @@ static void perf_open_cb(lv_event_t *e)
     // Top bar: name and mood on the left, the time and a close button on the right.
     lv_obj_t *ic = ui_icon(r, UI_GLYPH_BOLT, 26, TK.id[UI_ID_SYSTEM]);
     lv_obj_set_pos(ic, UI_MARGIN + 4, (PERF_TOP - 26) / 2);
-    lv_obj_t *t = ui_section(r, TR("PERFORMANCE", "PERFORMANCES"), TK.text2);
+    lv_obj_t *t = ui_section(r, "PERFORMANCE", TK.text2);
     lv_obj_set_style_text_font(t, FT.heading, 0);
     lv_obj_set_style_text_letter_space(t, 2, 0);
     lv_obj_align(t, LV_ALIGN_TOP_LEFT, UI_MARGIN + 40, (PERF_TOP - lv_font_get_line_height(FT.heading)) / 2);
@@ -756,10 +753,10 @@ static void perf_open_cb(lv_event_t *e)
         lv_obj_set_style_pad_hor(P.strip, UI_PAD_CARD + 8, 0);
         int cells = (net ? 2 : 0) + (disk ? 1 : 0), cw = (UI_SCREEN_W - 2 * UI_MARGIN - 2 * (UI_PAD_CARD + 8)) / cells, k = 0;
         if (net) {
-            perf_cell(P.strip, 0, cw * k++, cw, UI_GLYPH_DOWN, TK.ok, TR("Download", "Réception"));
-            perf_cell(P.strip, 1, cw * k++, cw, UI_GLYPH_UP, TK.info, TR("Upload", "Envoi"));
+            perf_cell(P.strip, 0, cw * k++, cw, UI_GLYPH_DOWN, TK.ok, "Download");
+            perf_cell(P.strip, 1, cw * k++, cw, UI_GLYPH_UP, TK.info, "Upload");
         }
-        if (disk) perf_cell(P.strip, 2, cw * k++, cw, -1, TK.id[UI_ID_SYSTEM], TR("Disk", "Disque"));
+        if (disk) perf_cell(P.strip, 2, cw * k++, cw, -1, TK.id[UI_ID_SYSTEM], "Disk");
     }
     perf_clock();
     perf_refresh();
@@ -783,12 +780,10 @@ static void build(lv_obj_t *body)
     s_root = lv_obj_get_parent(body);
     lv_obj_t *row = s_row1 = ui_card_row(body, 0, ROW1_H);
     for (int i = 0; i < SLOTS; i++) gauge_make(&s_g[i], row);
-    s_none_offline = ui_empty(body, LV_SYMBOL_CHARGE, TR("Computer offline", "Ordinateur hors ligne"),
-                              TR("System stats come from the Bureau app on your computer.",
-                                 "Les stats système viennent de l'app Bureau sur votre ordinateur."));
-    s_none_waiting = ui_empty(body, LV_SYMBOL_CHARGE, TR("Waiting for stats", "En attente des stats"),
-                              TR("They arrive a few seconds after the Bureau app connects.",
-                                 "Elles arrivent quelques secondes après la connexion de l'app Bureau."));
+    s_none_offline = ui_empty(body, LV_SYMBOL_CHARGE, "Computer offline",
+                              "System stats come from the Bureau app on your computer.");
+    s_none_waiting = ui_empty(body, LV_SYMBOL_CHARGE, "Waiting for stats",
+                              "They arrive a few seconds after the Bureau app connects.");
     s_bottom = ui_card_row(body, ROW1_H + UI_GAP, UI_BODY_H - ROW1_H - UI_GAP);
     s_net = net_build(s_bottom);
     s_disk = disk_build(s_bottom);
@@ -796,7 +791,7 @@ static void build(lv_obj_t *body)
     // Header: the mood (or "last seen"), and the way into performance mode.
     lv_obj_t *actions = ui_nav_header_actions(UI_TAB_SYSTEM);
     s_pill = ui_pill(actions, TK.ok, "");
-    s_perf_btn = ui_button(actions, TR("Performance", "Performances"), UI_BTN_SECONDARY, perf_open_cb, NULL);
+    s_perf_btn = ui_button(actions, "Performance", UI_BTN_SECONDARY, perf_open_cb, NULL);
     lv_obj_set_style_bg_color(s_perf_btn, UI_HEX(TK.surface), 0);
     layout_refresh();
 }
@@ -847,6 +842,6 @@ static bool available(void)
 }
 
 const ui_page_t ui_page_system = {
-    .name_en = "System", .name_fr = "Système", .glyph = UI_GLYPH_BOLT, .identity = UI_ID_SYSTEM,
+    .name_en = "System", .glyph = UI_GLYPH_BOLT, .identity = UI_ID_SYSTEM,
     .build = build, .event = event, .available = available,
 };

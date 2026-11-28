@@ -129,7 +129,8 @@ def test_config_section(tmp_path, monkeypatch):
     path.write_text('[display]\nlang = "fr"\n[transit]\n[[transit.stops]]\nstop = 52552\nroute = 24\n',
                     encoding="utf-8")
     cfg = config.load(path)
-    assert cfg.transit.api_key == "secret" and cfg.transit.lang == "fr" and cfg.transit.metro
+    # An old [display] lang = "fr" is ignored: alerts are always in English (French as fallback).
+    assert cfg.transit.api_key == "secret" and cfg.transit.lang == "en" and cfg.transit.metro
     assert cfg.transit.stops == [Stop("52552", "24", "")]
     assert "transit" in Companion(cfg, load_providers()).capabilities
 

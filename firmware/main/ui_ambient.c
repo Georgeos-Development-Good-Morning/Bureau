@@ -103,7 +103,7 @@ static void date_refresh(const struct tm *tm)
 {
     char buf[96];
     if (tm->tm_year < 120) {
-        set_text(A.date, TR("Setting the clock...", "Réglage de l'heure..."));
+        set_text(A.date, "Setting the clock...");
         if (A.date2) set_text(A.date2, "");
         return;
     }
@@ -112,29 +112,23 @@ static void date_refresh(const struct tm *tm)
     ui_focus_text(focus, sizeof(focus), A.analog);
     if (A.morning && A.analog) {
         // Beside the dial: the greeting, then the whole date.
-        set_text(A.date, focus[0] ? focus : TR("Good morning", "Bonjour"));
-        if (g_ui.fr) snprintf(buf, sizeof(buf), "%s %d %s", ui_weekday(tm->tm_wday), tm->tm_mday, ui_month(tm->tm_mon));
-        else snprintf(buf, sizeof(buf), "%s, %s %d", ui_weekday(tm->tm_wday), ui_month(tm->tm_mon), tm->tm_mday);
-        if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';
+        set_text(A.date, focus[0] ? focus : "Good morning");
+        snprintf(buf, sizeof(buf), "%s, %s %d", ui_weekday(tm->tm_wday), ui_month(tm->tm_mon), tm->tm_mday);
         set_text(A.date2, buf);
         return;
     }
     if (A.analog) {
         // Two lines beside the dial: the weekday (or the focus session), then the date.
         snprintf(buf, sizeof(buf), "%s", focus[0] ? focus : ui_weekday(tm->tm_wday));
-        if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';
         set_text(A.date, buf);
-        if (g_ui.fr) snprintf(buf, sizeof(buf), "%d %s", tm->tm_mday, ui_month(tm->tm_mon));
-        else snprintf(buf, sizeof(buf), "%s %d", ui_month(tm->tm_mon), tm->tm_mday);
+        snprintf(buf, sizeof(buf), "%s %d", ui_month(tm->tm_mon), tm->tm_mday);
         set_text(A.date2, buf);
         return;
     }
     char hi[48];
     if (focus[0]) snprintf(hi, sizeof(hi), "%s · ", focus);
-    else snprintf(hi, sizeof(hi), "%s", A.morning ? TR("Good morning · ", "Bonjour · ") : "");
-    if (g_ui.fr) snprintf(buf, sizeof(buf), "%s%s %d %s", hi, ui_weekday(tm->tm_wday), tm->tm_mday, ui_month(tm->tm_mon));
-    else snprintf(buf, sizeof(buf), "%s%s, %s %d", hi, ui_weekday(tm->tm_wday), ui_month(tm->tm_mon), tm->tm_mday);
-    if (g_ui.fr && buf[0] >= 'a' && buf[0] <= 'z') buf[0] -= 'a' - 'A';
+    else snprintf(hi, sizeof(hi), "%s", A.morning ? "Good morning · " : "");
+    snprintf(buf, sizeof(buf), "%s%s, %s %d", hi, ui_weekday(tm->tm_wday), ui_month(tm->tm_mon), tm->tm_mday);
     set_text(A.date, buf);
 }
 
@@ -240,9 +234,9 @@ static void comp_refresh(int i)
             if (g_ui.countdowns[k].days < e->days) e = &g_ui.countdowns[k];
         }
         set_text(c->line1, e->title);
-        if (e->days <= 0) snprintf(buf, sizeof(buf), "%s", TR("Today", "Aujourd'hui"));
-        else if (e->days == 1) snprintf(buf, sizeof(buf), "%s", TR("Tomorrow", "Demain"));
-        else snprintf(buf, sizeof(buf), TR("In %d days", "Dans %d jours"), e->days);
+        if (e->days <= 0) snprintf(buf, sizeof(buf), "%s", "Today");
+        else if (e->days == 1) snprintf(buf, sizeof(buf), "%s", "Tomorrow");
+        else snprintf(buf, sizeof(buf), "In %d days", e->days);
         set_text(c->line2, buf);
         lv_obj_set_style_text_color(c->line2, UI_HEX(e->days <= 0 && !A.night ? A.pal.hot : A.pal.fg2), 0);
     } else {
@@ -416,8 +410,8 @@ static bool card_fill(int i)
             lv_obj_clean(c->icon);
             ui_wx_icon(c->icon, A.analog ? 44 : 36, kind, w->is_day, A.analog ? p->bg : p->dial);
         }
-        if (c->cap) set_text(c->cap, TR("WEATHER", "MÉTÉO"));
-        snprintf(b2, sizeof(b2), "%s %d° · %s %d°", TR("High", "Max"), ui_degrees(w->high), TR("Low", "Min"), ui_degrees(w->low));
+        if (c->cap) set_text(c->cap, "WEATHER");
+        snprintf(b2, sizeof(b2), "%s %d° · %s %d°", "High", ui_degrees(w->high), "Low", ui_degrees(w->low));
         if (A.analog) {
             snprintf(buf, sizeof(buf), "%d° · %s", ui_degrees(w->temp), ui_wx_text(kind));
             set_text(c->main, buf);
@@ -439,7 +433,7 @@ static bool card_fill(int i)
         // today's (the titles keep the card's width). Analog: the day right of each title.
         bool today = e[0]->days <= 0;
         if (c->cap) {
-            set_text(c->cap, today ? TR("TODAY", "AUJOURD'HUI") : TR("TOMORROW", "DEMAIN"));
+            set_text(c->cap, today ? "TODAY" : "TOMORROW");
             ui_text_color(c->cap, today ? p->hot : p->fg2);
         }
         for (int k = 0; k < M_ROWS; k++) {
@@ -454,10 +448,10 @@ static bool card_fill(int i)
             bool heading = !A.analog && k > 0 && t != (e[k - 1]->days <= 0);
             ui_show(c->when[k], A.analog || heading);
             if (A.analog) {
-                set_text(c->when[k], t ? TR("Today", "Aujourd'hui") : TR("Tomorrow", "Demain"));
+                set_text(c->when[k], t ? "Today" : "Tomorrow");
                 ui_text_color(c->when[k], t ? p->hot : p->fg2);
             } else if (heading) {
-                set_text(c->when[k], TR("TOMORROW", "DEMAIN"));
+                set_text(c->when[k], "TOMORROW");
             }
         }
         return true;
@@ -473,7 +467,7 @@ static bool card_fill(int i)
         }
         bool now = d->minutes[0] < 1;
         char mins[16];
-        if (now) snprintf(mins, sizeof(mins), "%s", TR("Now", "Arrive"));
+        if (now) snprintf(mins, sizeof(mins), "%s", "Now");
         else snprintf(mins, sizeof(mins), "%d", d->minutes[0]);
         if (A.analog) {
             if (now) snprintf(buf, sizeof(buf), "%s · %s", d->route, mins);
@@ -486,8 +480,8 @@ static bool card_fill(int i)
         }
         // Old data: the minutes go grey and the card says how old they are.
         ui_text_color(c->main, stale ? p->fg3 : p->fg);
-        if (stale) snprintf(buf, sizeof(buf), TR("%d min old", "il y a %d min"), age / 60);
-        else if (d->n_minutes >= 2) snprintf(buf, sizeof(buf), "%s %d min", TR("then", "puis"), d->minutes[1]);
+        if (stale) snprintf(buf, sizeof(buf), "%d min old", age / 60);
+        else if (d->n_minutes >= 2) snprintf(buf, sizeof(buf), "%s %d min", "then", d->minutes[1]);
         else buf[0] = 0;
         if (A.analog) {
             snprintf(b2, sizeof(b2), "%s%s%s", d->label, buf[0] ? " · " : "", buf);
@@ -502,7 +496,7 @@ static bool card_fill(int i)
     default: {
         int left = shop_left();
         if (!left) return false;
-        if (c->cap) set_text(c->cap, TR("SHOPPING", "COURSES"));
+        if (c->cap) set_text(c->cap, "SHOPPING");
         // A peek at the list: the first things on it.
         int len = 0;
         b2[0] = 0;
@@ -514,7 +508,7 @@ static bool card_fill(int i)
             shown++;
         }
         if (A.analog) {
-            snprintf(buf, sizeof(buf), TR("%d to buy", "%d à acheter"), left);
+            snprintf(buf, sizeof(buf), "%d to buy", left);
             set_text(c->main, buf);
             set_text(c->unit, "");
             set_text(c->sub, b2);
@@ -522,7 +516,7 @@ static bool card_fill(int i)
             snprintf(buf, sizeof(buf), "%d", left);
             set_text(c->main, buf);
             set_text(c->unit, "");
-            set_text(c->sub, TR("to buy", "à acheter"));
+            set_text(c->sub, "to buy");
             ui_text_color(c->sub, p->fg2);
             set_text(c->sub2, b2);
         }

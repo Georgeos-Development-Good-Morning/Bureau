@@ -32,9 +32,7 @@ static uint32_t s_wait_from;
 static void grid_draw(lv_event_t *e)
 {
     static const char *const MON_EN[12] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
-    static const char *const MON_FR[12] = {"janv.", "févr.", "mars", "avr.", "mai", "juin", "juil.", "août", "sept.", "oct.", "nov.", "déc."};
     static const char *const DAY_EN[3] = {"Mon", "Wed", "Fri"};
-    static const char *const DAY_FR[3] = {"lun.", "mer.", "ven."};
     uint32_t g = TK.id[UI_ID_GITHUB];
     uint32_t base = TK.surface2;
     const uint32_t shade[5] = {base, ui_mix(g, base, 30), ui_mix(g, base, 55), ui_mix(g, base, 78), g};
@@ -51,7 +49,7 @@ static void grid_draw(lv_event_t *e)
     ld.color = UI_HEX(TK.text3);
     for (int k = 0; k < 3; k++) {  // Monday, Wednesday, Friday rows
         lv_area_t a = {area.x1, y0 + (1 + 2 * k) * GH_STEP - 2, area.x1 + DAYS_W - 4, y0 + (2 + 2 * k) * GH_STEP};
-        ld.text = g_ui.fr ? DAY_FR[k] : DAY_EN[k];
+        ld.text = DAY_EN[k];
         lv_draw_label(layer, &ld, &a);
     }
 
@@ -71,7 +69,7 @@ static void grid_draw(lv_event_t *e)
         bool starts = last_mon < 0 ? wt.tm_mday <= 7 : wt.tm_mon != last_mon;
         if (starts && x - last_x >= 3 * GH_STEP) {
             lv_area_t a = {x, area.y1, x + 60, area.y1 + MONTHS_H};
-            ld.text = g_ui.fr ? MON_FR[wt.tm_mon] : MON_EN[wt.tm_mon];
+            ld.text = MON_EN[wt.tm_mon];
             lv_draw_label(layer, &ld, &a);
             last_x = x;
         }
@@ -156,7 +154,7 @@ static void refresh(void)
     ui_value_text(s_total, g->n_weeks > 0 || g->total > 0 ? buf : NULL, TK.text);
     lv_label_set_text_fmt(s_streak, "%d", g->streak);
     ui_text_color(s_streak, g->streak ? TK.warn : TK.text3);
-    lv_label_set_text(s_streak_text, g->streak == 1 ? TR("day streak", "jour de suite") : TR("day streak", "jours de suite"));
+    lv_label_set_text(s_streak_text, g->streak == 1 ? "day streak" : "day streak");
     lv_obj_align_to(s_streak_text, s_streak, LV_ALIGN_OUT_RIGHT_BOTTOM, 8, -5);
 
     const int counts[3] = {g->prs, g->reviews, g->issues};
@@ -166,12 +164,12 @@ static void refresh(void)
         ui_value_text(s_count[i], counts[i] < 0 ? NULL : buf,
                       counts[i] == 0 ? TK.text2 : i == 1 ? TK.warn : TK.text);
     }
-    lv_label_set_text(s_count_sub[1], g->reviews > 0 ? TR("waiting on you", "vous attendent") : "");
+    lv_label_set_text(s_count_sub[1], g->reviews > 0 ? "waiting on you" : "");
 
     // CI: a chip per repository. Unknown is said plainly, in grey.
     const uint32_t ci_color[4] = {TK.text3, TK.ok, TK.hot, TK.warn};
-    const char *ci_text[4] = {TR("Unknown", "Inconnu"), TR("Passing", "Réussi"), TR("Failing", "Échec"),
-                              TR("Running", "En cours")};
+    const char *ci_text[4] = {"Unknown", "Passing", "Failing",
+                              "Running"};
     ui_show(s_ci_none, g->n_ci == 0);
     for (int i = 0; i < UI_GH_REPOS; i++) {
         ui_show(s_ci[i].row, i < g->n_ci);
@@ -189,22 +187,18 @@ static void refresh(void)
 static void build(lv_obj_t *body)
 {
     static const char *const EN[3] = {"Pull requests", "Reviews", "Issues"};
-    static const char *const FR[3] = {"Pull requests", "Revues", "Issues"};
     static const char *const EN2[3] = {"opened by you", "", "assigned to you"};
-    static const char *const FR2[3] = {"ouvertes par vous", "", "qui vous sont assignées"};
     s_shown = false;
     if (!s_wait_from) s_wait_from = lv_tick_get() | 1;
     s_user = ui_label(ui_nav_header_actions(UI_TAB_GITHUB), FT.label, TK.text2, "");
     ui_one_line(s_user, 300);
     lv_obj_set_style_text_align(s_user, LV_TEXT_ALIGN_RIGHT, 0);
-    s_waiting = ui_empty(body, LV_SYMBOL_REFRESH, TR("Waiting for GitHub", "En attente de GitHub"),
-                         TR("The computer sends it every few minutes.", "L'ordinateur l'envoie toutes les quelques minutes."));
-    s_nodata = ui_empty(body, LV_SYMBOL_WARNING, TR("Nothing from GitHub", "Rien de GitHub"),
-                        TR("If this lasts, the GitHub token in the Bureau app may have expired.",
-                           "Si cela dure, le jeton GitHub de l'app Bureau a peut-être expiré."));
-    s_offline = ui_empty(body, LV_SYMBOL_REFRESH, TR("Computer offline", "Ordinateur hors ligne"),
-                         TR("GitHub activity comes from the Bureau app on your computer.",
-                            "L'activité GitHub vient de l'app Bureau sur votre ordinateur."));
+    s_waiting = ui_empty(body, LV_SYMBOL_REFRESH, "Waiting for GitHub",
+                         "The computer sends it every few minutes.");
+    s_nodata = ui_empty(body, LV_SYMBOL_WARNING, "Nothing from GitHub",
+                        "If this lasts, the GitHub token in the Bureau app may have expired.");
+    s_offline = ui_empty(body, LV_SYMBOL_REFRESH, "Computer offline",
+                         "GitHub activity comes from the Bureau app on your computer.");
 
     // Contribution chart on the left, the year's total and the streak on the right.
     s_top = ui_card(body);
@@ -221,7 +215,7 @@ static void build(lv_obj_t *body)
     lv_obj_align(side, LV_ALIGN_RIGHT_MID, 0, 0);
     s_total = ui_label(side, FT.hero, TK.text, "");
     lv_obj_set_pos(s_total, 0, 4);
-    s_total_text = ui_label(side, FT.label, TK.text2, TR("contributions this year", "contributions cette année"));
+    s_total_text = ui_label(side, FT.label, TK.text2, "contributions this year");
     lv_obj_set_width(s_total_text, 250);
     lv_obj_set_pos(s_total_text, 0, 62);
     s_streak = ui_label(side, FT.metric, TK.text3, "0");
@@ -234,7 +228,7 @@ static void build(lv_obj_t *body)
     lv_obj_t *work = ui_card(s_row);
     lv_obj_set_height(work, LV_PCT(100));
     lv_obj_set_flex_grow(work, 1);
-    ui_section(work, TR("OPEN WORK", "EN COURS"), TK.text2);
+    ui_section(work, "OPEN WORK", TK.text2);
     lv_obj_t *cols = ui_box(work);
     lv_obj_set_size(cols, LV_PCT(100), LV_PCT(100));
     lv_obj_set_style_pad_top(cols, 26, 0);
@@ -245,9 +239,9 @@ static void build(lv_obj_t *body)
         lv_obj_set_flex_grow(c, 1);
         s_count[i] = ui_label(c, FT.hero, TK.text3, UI_DASH);
         lv_obj_set_pos(s_count[i], 0, 0);
-        lv_obj_t *name = ui_label(c, FT.heading, TK.text, g_ui.fr ? FR[i] : EN[i]);
+        lv_obj_t *name = ui_label(c, FT.heading, TK.text, EN[i]);
         lv_obj_set_pos(name, 0, 60);
-        s_count_sub[i] = ui_label(c, FT.caption, TK.text2, g_ui.fr ? FR2[i] : EN2[i]);
+        s_count_sub[i] = ui_label(c, FT.caption, TK.text2, EN2[i]);
         lv_obj_set_width(s_count_sub[i], LV_PCT(96));
         lv_obj_set_pos(s_count_sub[i], 0, 86);
     }
@@ -256,9 +250,8 @@ static void build(lv_obj_t *body)
     s_ci_card = ui_card(s_row);
     lv_obj_set_height(s_ci_card, LV_PCT(100));
     lv_obj_set_width(s_ci_card, 300);
-    ui_section(s_ci_card, TR("CI · LATEST RUN", "CI · DERNIÈRE EXÉCUTION"), TK.text2);
-    s_ci_none = ui_label(s_ci_card, FT.label, TK.text3, TR("No repositories chosen in the Bureau app.",
-                                                           "Aucun dépôt choisi dans l'app Bureau."));
+    ui_section(s_ci_card, "CI · LATEST RUN", TK.text2);
+    s_ci_none = ui_label(s_ci_card, FT.label, TK.text3, "No repositories chosen in the Bureau app.");
     lv_obj_set_width(s_ci_none, LV_PCT(100));
     lv_obj_set_pos(s_ci_none, 0, 34);
     for (int i = 0; i < UI_GH_REPOS; i++) {
@@ -302,6 +295,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_GITHUB] && (g_ui.caps & CAP_GITHUB); }
 
 const ui_page_t ui_page_github = {
-    .name_en = "GitHub", .name_fr = "GitHub", .glyph = UI_GLYPH_BRANCH, .identity = UI_ID_GITHUB,
+    .name_en = "GitHub", .glyph = UI_GLYPH_BRANCH, .identity = UI_ID_GITHUB,
     .build = build, .event = event, .model = model, .available = available,
 };

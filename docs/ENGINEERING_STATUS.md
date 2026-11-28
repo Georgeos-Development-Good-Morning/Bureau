@@ -125,37 +125,31 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   tile while a session needs approval, has a question or is waiting, one toast per new
   permission request or question (Settings > Apps > Claude Code > Alerts), a line on Standby. Plan usage shows "—" unless Claude Code reports it (Pro/Max only).
 
-**Second board: Waveshare ESP32-S3-Touch-LCD-4.3C** (ordered, not yet tested)
-- Build with `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_43c" build`;
-  the default build stays the 4.3B. Pins and chips come from Waveshare's V1.1 schematic and
-  BSP (sources in docs/BOARD_4.3C.md). Its I/O expander is a CH32V003 at 0x24, not the
-  4.3B's CH422G, so one image cannot drive both boards.
-- Optional hardware behind `board_caps.h`: backlight level (4.3C), PCF85063A clock (both
-  boards; sets the time at boot, written after each SNTP sync), ES8311/ES7210 audio (4.3C),
-  battery level (4.3C, opt-in `CONFIG_BUREAU_BATTERY`), microSD presence (both).
-- UI: brightness and night-brightness sliders with fades, a Sound section (synthesised
-  chimes; the Claude Code approval chime respects do-not-disturb), and Settings > About >
-  Hardware test for bring-up. Controls appear only when the board has the hardware.
-- Sizes: 4.3B 1,781,563 B image / DIRAM 148,503 (the SD probe adds ~30 KB);
-  4.3C 1,836,695 B / DIRAM 150,575. Both build with 0 warnings.
-- To verify on the board: see the bring-up checklist in docs/BOARD_4.3C.md (PWM direction
-  and darkest usable level, ES8311 output level, which microphone the mono capture hears,
-  battery reading under load, RTC accuracy, SD probe on both boards).
-
-**Third board: Waveshare ESP32-S3-Touch-LCD-7, 800×480** (written from the schematic, not yet tested)
-- Build with `idf.py -B build-7 -D SDKCONFIG=build-7/sdkconfig -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_7" build`.
-  Same panel pins and timing, GT911 and CH422G bits as the 4.3B, so `board_43b.c` serves both
-  (`CONFIG_BUREAU_BOARD_7` changes only caps and name). Sources: schematic V1.2 and Waveshare's
-  examples (docs/BOARD_7.md).
-- 8 MB flash: `partitions_8mb.csv` with two 0x3F0000 slots (OTA rollback kept; image uses 43 %).
-  No RTC: `board_init()` skips the clock chip and the UI hides it via `BOARD_CAP_RTC`.
+**Board: Waveshare ESP32-S3-Touch-LCD-7, 800×480** (written from the schematic, not yet tested)
+- The only supported board; the 4.3B and 4.3C targets were removed (2026-11-27). Plain
+  `idf.py build` builds it; there is no board choice in Kconfig and no overlay.
+  Sources: schematic V1.2 and Waveshare's examples (docs/BOARD.md).
+- `board.c` (bus, panel, GT911, SD probe) + `board_7.c` (CH422G expander, backlight, caps).
+- 16 MB flash (ESP32-S3N16R8 detected on the board; schematic V1.2 shows N8R8, docs/BOARD.md
+  covers 8 MB units): two 7 MB OTA slots in `partitions.csv`.
+- ESP-IDF 6.1: cJSON comes from `espressif/cjson`; the RGB panel config uses
+  `in/out_color_format` instead of `bits_per_pixel`. 0 warnings, image 1,830,816 B.
+- First flash on the board (2026-11-27): boots, GT911 at 0x5d, Wi-Fi up. The demo firmware had
+  USB_SEL high (USB port dead); after one flash over UART1 the USB port enumerates.
+- No RTC: the PCF85063A driver and its host tests were removed; `board_rtc_get/set()` return
+  false and the UI hides the clock chip via `BOARD_CAP_RTC`. Audio, backlight level and battery
+  drivers (4.3C only) were removed too; their UI stays behind caps (simulator: `BUREAU_CAPS=all`).
 - EXIO5 (USB_SEL: USB port vs CAN) and EXIO6 (LCD_VDD_EN: panel bias regulator) are kept low, as
   Waveshare's examples do. Whether the panel needs EXIO6 high is the main thing to check on the
   first flash (bring-up checklist step 2).
-- Sizes: 1,782,528 B image / DIRAM 148,511, 0 warnings; the 4.3B build at the same commit is the
-  same size. Simulator: `BUREAU_CAPS=7`. CI: `firmware-7in` job (manual, like the rest).
-- 4.3C not rebuilt in this change (its esp_codec_dev comes from the component registry, which
-  the build machine could not reach); its code path is unchanged.
+
+**English only; instant page switches (2026-11-27)**
+- French removed: `TR()`, `g_ui.fr`, `ui_set_lang_fr`, `ui_decimal`, the translated reason map and
+  every French string; the companion no longer has `[display] lang` or sends `lang` (the board
+  ignores it from older companions). The phone shopping page is English only. Entries below that
+  mention FR / language switches are history.
+- Page changes no longer slide: a full-page translate redraws 800x480 in software every frame and
+  looked choppy on the board. Sheet and small animations are unchanged.
 
 **UI redesign**
 - Design system: `ui_theme` (tokens, Midnight/Aurora/Frost themes), `ui_comp` (shared
@@ -184,9 +178,9 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   (`ui_chip_*`), brightness fill slider (`ui_fill_slider*`), request tracker with timeouts
   (`ui_req_*`, used by Lights and Shortcuts), scroll pile (`ui_scroller`, `ui_scroll_pile`);
   the page-local copies are gone. Verified pixel-identical on 83 simulator renders.
-- Battery groundwork: `board_power_get()` (`board_power.c`, "not present" on the 4.3B);
+- Battery groundwork: `board_power_get()` (`board_7.c`, "not present" on this board);
   Home shows level / charging right of the dock only when a battery is reported
-  (simulator: `BUREAU_BATTERY=57,charging`). The 4.3B backlight is on/off only (docs/HARDWARE.md).
+  (simulator: `BUREAU_BATTERY=57,charging`). The backlight is on/off only (docs/HARDWARE.md).
 
 **Do not disturb and morning summary (firmware, board-side, no protocol change)**
 - Do not disturb: Settings > Screen & clock > Do not disturb (Off / On / At night, reusing
@@ -223,7 +217,7 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 | Pixel diff before/after do not disturb + morning summary (130 renders: Home ×3 themes × 4 states, every page, Settings, Standby ×2 faces ×3 themes, night, Claude) | only the moon button (48×48 at 736,408) on Home, and Standby inside 6:00–10:00 (morning summary); Standby with `SET_MORNING` off: 0 px |
 | ASan random sweep (`BUREAU_SEQ`: 1,100 runs of random page orders, theme / language switches with some pages built, offline / online, taps) | clean |
 | Pixel diff before/after the UI refactor + lazy pages (83 renders, `compare -metric AE`) | 0 px (the battery render differs on purpose) |
-| ESP-IDF v5.5 `idf.py build` (esp32s3) | 0 warnings |
+| ESP-IDF v6.1 `idf.py build` (esp32s3) | 0 warnings |
 
 ## Performance baselines (static, from `idf.py size`)
 
@@ -234,7 +228,7 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 | Lazy pages (c64ed8e) | 1,726,599 B (+2 KB) | 147,503 / 194,257 |
 | Now (do not disturb + morning summary) | 1,733,731 B (+7.1 KB) | 147,935 / 193,825 |
 
-OTA slot is 7 MB, so ~76% headroom. LVGL object counts (simulator, everything connected):
+OTA slot is 7 MB. LVGL object counts (simulator, everything connected):
 237 on screen at boot (Home 151 incl. the moon button + dock/sheet; was 1,085 with every page built), 1,087 with
 every page opened. Per page: System 62 (112 in Performance mode), Music 50, Shortcuts 74,
 Lights 97, Shopping 68 (192 with 40 items), Transit 123, Agenda 116, GitHub 74, Claude 88,

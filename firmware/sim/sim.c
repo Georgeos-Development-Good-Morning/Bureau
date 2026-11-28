@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 // Renders the home screen on your PC (no board needed) and writes a .ppm image.
-// Build with ./build.sh, then: ./build/sim preview.ppm [en|fr] [state] [tab]
+// Build with ./build.sh, then: ./build/sim preview.ppm [en] [state] [tab]  (the UI is English only;
+// the second argument is kept so old command lines still work)
 // state: "all" = everything on (default), "mac" = no GPU, "idle" = nothing playing,
 // "busy" = high load, "bare" = stats only, "offline" = no PC connected,
 // "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...),
@@ -53,9 +54,9 @@
 // BUREAU_SITES=failed: one site down and one whose check failed; "checkfailed": none down, two
 // checks failed (DNS / timeout on the companion's side).
 // BUREAU_ART=352: the cover arrives at 352 x 352 (art_max), drawn 1:1 on the Music page.
-// BUREAU_CAPS=43b|43c|7|all: which board (sim_board.c; 43c adds backlight level, speaker, mic,
-// battery level and microSD; 7 has microSD but no clock chip). With a dimming backlight the
-// image is darkened by its level.
+// BUREAU_CAPS=7|all: the ESP32-S3-Touch-LCD-7 (default: microSD, no clock chip) or every optional
+// cap (sim_board.c: adds backlight level, clock chip, speaker, mic and battery level, to exercise
+// the UI hidden on the real board). With a dimming backlight the image is darkened by its level.
 // BUREAU_BRIGHT="80,20": the saved brightness and night brightness; BUREAU_VOL=40: the volume.
 // BUREAU_SCROLL=9999 scrolls the first list with more below that far down before the image.
 // Extra tabs: "selftest" (Settings > About > Hardware test), "settings-look|home|apps|display|
@@ -84,7 +85,7 @@ void settings_load(settings_t*s){ settings_defaults(s);
     if(n>=1){ s->num[SETN_BRIGHTNESS]=settings_num_clamp(SETN_BRIGHTNESS,day); }
     if(n==2) s->num[SETN_NIGHT_BRIGHTNESS]=settings_num_clamp(SETN_NIGHT_BRIGHTNESS,night); }
   if(getenv("BUREAU_VOL")) s->num[SETN_VOLUME]=settings_num_clamp(SETN_VOLUME,atoi(getenv("BUREAU_VOL"))); }
-// BUREAU_BATTERY="57" or "57,charging": the board has a battery at that level (the 4.3B has none).
+// BUREAU_BATTERY="57" or "57,charging": the board has a battery at that level (the 7 inch has none).
 #include "board_power.h"
 bool board_power_get(int*pct,bool*charging){ const char*b=getenv("BUREAU_BATTERY"); if(!b||!*b) return false;
   *pct=atoi(b); *charging=strstr(b,"charging")!=NULL; return true; }
@@ -147,16 +148,14 @@ int main(int argc,char**argv){
     shopping_toggle(2); shopping_toggle(5);
   }
   ui_init();
-  bool fr = argc>2 && strcmp(argv[2],"fr")==0;
   const char*st = argc>3 ? argv[3] : "";
   uint32_t caps=CAP_STATS_CPU|CAP_STATS_RAM|CAP_STATS_GPU|CAP_STATS_NET|CAP_STATS_DISK|CAP_TRANSIT|CAP_GITHUB|CAP_LIGHTS|CAP_COUNTDOWNS|CAP_UPTIME|CAP_MEDIA|CAP_SHORTCUTS;
   if(!strcmp(st,"mac")) caps&=~CAP_STATS_GPU;
   if(!strcmp(st,"bare")) caps=CAP_STATS_CPU|CAP_STATS_RAM;
   if(!strcmp(st,"offline")){ online=false; caps=CAP_STATS_CPU|CAP_STATS_RAM; }
   ui_set_capabilities(caps);
-  ui_shortcut_t sc[6]={{"github","GitHub"},{"vscode","VS Code"},{"claude","Claude Code"},{"mute","Mic mute"},{"deploy","Deploy"},{"lock","Lock"}}; if(fr) strcpy(sc[5].label,"Verrouiller");
+  ui_shortcut_t sc[6]={{"github","GitHub"},{"vscode","VS Code"},{"claude","Claude Code"},{"mute","Mic mute"},{"deploy","Deploy"},{"lock","Lock"}};
   ui_set_shortcuts(sc,6);
-  ui_set_lang_fr(fr);
   // BUREAU_WX="code,is_day" picks another weather icon, e.g. BUREAU_WX=95,1 for a storm.
   ui_weather_t wx={.valid=true,.temp=-3.4,.high=1.2,.low=-6.8,.code=73,.is_day=false};
   if(getenv("BUREAU_WX")){ int d=1; sscanf(getenv("BUREAU_WX"),"%d,%d",&wx.code,&d); wx.is_day=d; }
@@ -171,9 +170,8 @@ int main(int argc,char**argv){
   if(!strcmp(st,"extreme")){
     s=(ui_stats_t){.cpu_load=100,.cpu_temp=105,.ram_used_mb=32768,.ram_total_mb=32768,.ram_pct=100,.gpu_load=100,.gpu_temp=105,
       .vram_used_mb=24576,.vram_total_mb=24576,.net_down_kbps=9999000,.net_up_kbps=0,.disk_used_gb=0,.disk_total_gb=953.8};
-    m.title = fr ? "Une chanson au titre vraiment extraordinairement long qui n'en finit pas (en direct)"
-                 : "A Really Quite Extraordinarily Long Song Title That Goes On And On (Live at Wembley)";
-    m.artist = fr ? "L'Orchestre philharmonique de Radio France et le Chœur de chambre" : "The London Symphony Orchestra and the Choir of King's College";
+    m.title = "A Really Quite Extraordinarily Long Song Title That Goes On And On (Live at Wembley)";
+    m.artist = "The London Symphony Orchestra and the Choir of King's College";
     m.position_s=3601; m.duration_s=4500;
   }
   if(getenv("BUREAU_ACCENT")){ m.accent=strtoul(getenv("BUREAU_ACCENT"),NULL,16); m.has_accent=m.accent!=0; }
@@ -280,8 +278,8 @@ int main(int argc,char**argv){
   { lv_obj_t*scr=lv_screen_active();
     printf("objects: at boot %d, home page %d, %s page %d, top layer %d, whole screen %d\n",boot_objs,ui_page_obj_count(UI_TAB_HOME),
            tabs[shown_tab],ui_page_obj_count(shown_tab),count_objs(lv_layer_top())-1,count_objs(scr)); }
-  // BUREAU_SEQ="music,fr,lights,off,aurora,on,home": then do these in order, 0.6 s apart: open a tab
-  // (its name), "apps" / "close" (the sheet), "en" / "fr", a theme name, "off" / "on" (the computer
+  // BUREAU_SEQ="music,lights,off,aurora,on,home": then do these in order, 0.6 s apart: open a tab
+  // (its name), "apps" / "close" (the sheet), a theme name, "off" / "on" (the computer
   // leaves / comes back and sends everything again), "tap:x:y", "wait:s", "lit", "ms:N", "focus:N", "tapq:x:y" (a tap,
 // no wait after; see the loop). Then prints every page's
   // object count ("-" = not built). For memory checks (SIM_ASAN=1) and object counts.
@@ -292,7 +290,6 @@ int main(int argc,char**argv){
       for(int i=0;i<UI_TAB_COUNT;i++) if(!strcmp(tk,tabs[i])){ ui_show_tab(i); shown_tab=i; }
       if(!strcmp(tk,"apps")) ui_show_launcher(true);
       if(!strcmp(tk,"close")) ui_show_launcher(false);
-      if(!strcmp(tk,"fr")||!strcmp(tk,"en")) ui_set_lang_fr(!strcmp(tk,"fr"));
       if(!strcmp(tk,"midnight")) ui_set_theme(0);
       if(!strcmp(tk,"aurora")) ui_set_theme(1);
       if(!strcmp(tk,"frost")) ui_set_theme(2);

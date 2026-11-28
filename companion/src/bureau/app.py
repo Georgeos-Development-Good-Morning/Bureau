@@ -254,7 +254,6 @@ class Companion:
 
     def config_payload(self) -> dict[str, Any]:
         return {
-            "lang": self.config.lang,
             "shortcuts": [{"id": s.id, "label": s.label, "icon": s.icon}
                           for s in self.config.shortcuts],
         }

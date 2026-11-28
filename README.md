@@ -1,9 +1,8 @@
 # Bureau
 
 A touchscreen desk display for your computer and your day. Bureau runs on a
-Waveshare ESP32-S3-Touch-LCD-4.3B (800×480) and gets its data from a small
-Python companion app on Windows or macOS over your Wi-Fi. The UI is in English
-and French.
+Waveshare ESP32-S3-Touch-LCD-7 (7 inch, 800×480) and gets its data from a small
+Python companion app on Windows or macOS over your Wi-Fi. The UI is in English.
 
 ![Bureau's Home screen in the Midnight theme](docs/preview-home.png)
 
@@ -186,8 +185,7 @@ Appearance (theme, animations), Home (which tiles), Apps (which pages), Screen
 & clock (24-hour clock, °F, sleep with the computer, off at night, Standby),
 Wi-Fi, Computer (paired computers, pairing, connection) and About (firmware,
 IP address, update mode, the phone page address). Changes apply at once and
-are saved on the board. Language and shortcuts come from the companion's
-`config.toml`.
+are saved on the board. Shortcuts come from the companion's `config.toml`.
 
 ### Wi-Fi and pairing, on the screen
 
@@ -195,14 +193,14 @@ are saved on the board. Language and shortcuts come from the companion's
 |---|---|
 | ![Wi-Fi set-up](docs/preview-wifi.png) | ![Wi-Fi password keyboard](docs/preview-wifi-password.png) |
 
-| Pair a computer | En français |
-|---|---|
-| ![Pairing code](docs/preview-pair.png) | ![Home in French, Frost theme](docs/preview-fr.png) |
+| Pair a computer |
+|---|
+| ![Pairing code](docs/preview-pair.png) |
 
 The board remembers up to five networks and joins whichever is in range. With
 no network it opens the set-up screen by itself. Pairing shows a 6-digit code;
 type it into `bureau pair` on the computer and the board hands it a fresh
-random token. Every screen exists in English and French.
+random token.
 
 ## Claude Code
 
@@ -251,13 +249,14 @@ Python path forces Git Bash. If you run the companion with
 
 ### 1. Hardware
 
-A Waveshare ESP32-S3-Touch-LCD-4.3B (800×480 touch panel, 16 MB flash, 8 MB PSRAM) and a USB-C cable. No soldering.
-The firmware also builds for the ESP32-S3-Touch-LCD-4.3C and the 7 inch ESP32-S3-Touch-LCD-7 (800×480, 8 MB flash).
+A Waveshare ESP32-S3-Touch-LCD-7 (7 inch 800×480 touch panel, 16 MB flash, 8 MB PSRAM) and a USB-C cable. No soldering.
+Pins, sources and the first-flash checklist are in [docs/BOARD.md](docs/BOARD.md). It is not the
+1024×600 ESP32-S3-Touch-LCD-7B.
 Other boards are compared in [docs/HARDWARE.md](docs/HARDWARE.md).
 
 ### 2. Flash the firmware
 
-Needs [ESP-IDF 5.5](https://docs.espressif.com/projects/esp-idf/en/v5.5/esp32s3/get-started/).
+Needs [ESP-IDF 6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/get-started/).
 
 ```bash
 cd firmware
@@ -266,25 +265,10 @@ idf.py menuconfig        # optional: "Bureau" menu (hostname, time zone, weather
 idf.py build flash monitor
 ```
 
-That builds for the ESP32-S3-Touch-LCD-4.3B. For the **ESP32-S3-Touch-LCD-4.3C**, add
-its overlay and keep its build in a separate folder (details and the first-flash checklist
-in [docs/BOARD_4.3C.md](docs/BOARD_4.3C.md)):
-
-```bash
-idf.py -B build-43c -D SDKCONFIG=build-43c/sdkconfig \
-       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_43c" build flash monitor
-```
-
-For the **ESP32-S3-Touch-LCD-7** (800×480, 8 MB flash), use its overlay, which also picks the
-8 MB partition table (details and the first-flash checklist in [docs/BOARD_7.md](docs/BOARD_7.md)):
-
-```bash
-idf.py -B build-7 -D SDKCONFIG=build-7/sdkconfig \
-       -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.board_7" build flash monitor
-```
-
-An image built for one board does not run properly on another: the 4.3B and 4.3C have
-different expanders, and a 16 MB image does not fit the 7 inch's 8 MB flash.
+Flash over the USB-C port marked **USB**. On a board fresh from Waveshare that port may not
+show up yet (the demo firmware switches it to CAN): flash once over the **UART1** port, after
+which Bureau keeps the USB port on the ESP32. The CH343 on UART1 sometimes fails the final
+reset with "Access is denied"; the image is already written, so press RESET.
 
 Wi-Fi and the token don't have to be set in menuconfig any more. A prebuilt
 `bureau.bin` is also in the `firmware` artifact of each CI run (the first
@@ -356,9 +340,6 @@ pages without configuration stay hidden.
 [board]
 host = "bureau.local"   # or the board's IP address
 port = 80
-
-[display]
-lang = "en"             # "en" or "fr"
 
 # Up to 16. kind: url | app | keys | command | lock
 [[shortcuts]]
@@ -563,8 +544,8 @@ firmware/tests/build.sh
 
 # UI simulator: the same ui*.c with real LVGL, written to a PPM image
 firmware/sim/build.sh
-firmware/sim/build/sim out.ppm en all home                       # language, state, page
-BUREAU_THEME=frost firmware/sim/build/sim out.ppm fr all music
+firmware/sim/build/sim out.ppm en all home                       # (en), state, page
+BUREAU_THEME=frost firmware/sim/build/sim out.ppm en all music
 BUREAU_CLAUDE=mixed firmware/sim/build/sim out.ppm en all claude
 firmware/sim/build/sim tour.ppm en tour                          # frames of every page
 
@@ -591,7 +572,7 @@ exists).
 
 - [x] Protocol v1 with capability-based widgets
 - [x] Cross-platform companion (Windows, macOS), mock board, CI on all three OSes
-- [x] Redesigned UI: design system, bento Home, dock and All apps, three themes, EN/FR
+- [x] Redesigned UI: design system, bento Home, dock and All apps, three themes
 - [x] Standby clock (digital, analog, night, morning summary), do not disturb, System Performance mode
 - [x] Music with artwork colour, seek and volume; action results for shortcuts and media
 - [x] Lights (Govee, Apple Home) with honest pending / failed / unverifiable states
@@ -612,9 +593,9 @@ Run the board on a battery, away from the desk. Options are compared in
 
 - [x] On-screen Wi-Fi setup with several saved networks
 - [ ] Power management: partly done (screen off with the PC away or at night,
-      wake on touch, Standby); no dimming, as the 4.3B backlight is on/off only
+      wake on touch, Standby); no dimming, as the board's backlight is on/off only
 - [ ] Battery level: groundwork only (Home shows it when a board reports one;
-      the 4.3B has no battery)
+      the ESP32-S3-Touch-LCD-7 has no battery sense)
 - [ ] Try it on a USB power bank
 - [ ] Pick the hardware: an 800×480 ESP32-S3 board with a LiPo connector, or an
       ESP32-P4 tablet such as the M5Stack Tab5
@@ -631,7 +612,8 @@ Run the board on a battery, away from the desk. Options are compared in
   interfaces). Claude Code hooks are covered by CI smoke tests, not by daily use.
 - **Linux:** a development target. Stats and shortcuts work; there is no now
   playing or media control.
-- **Backlight is on/off only** on the 4.3B, so there is no dimming.
+- **Backlight is on/off only** on the ESP32-S3-Touch-LCD-7, so there is no dimming.
+- **No clock chip:** after a power cut the time is unknown until Wi-Fi is back.
 - Hidden Wi-Fi networks can't be added on screen, and the keyboard is QWERTY.
 - Album art, transit, GitHub, lights, Agenda and Claude Code need the computer
   on and the companion running.

@@ -1,12 +1,9 @@
 // Optional board hardware beyond the screen and touch: backlight level, real-time clock,
-// audio and the hardware self-test. Each board implements these in its own board_*.c;
-// a feature the board lacks reports so through board_caps() and its calls are no-ops,
-// so the UI can hide controls instead of offering ones that do nothing.
-//
-// Boards: Waveshare ESP32-S3-Touch-LCD-4.3B (backlight on/off only, RTC, no audio)
-//         Waveshare ESP32-S3-Touch-LCD-4.3C (adds audio; backlight PWM if the board has it)
-//         Waveshare ESP32-S3-Touch-LCD-7    (as the 4.3B but no RTC)
-// Selected at build time with CONFIG_BUREAU_BOARD_* (Kconfig.projbuild).
+// audio and the hardware self-test, implemented in board_7.c. A feature the board lacks
+// reports so through board_caps() and its calls are no-ops, so the UI hides controls
+// instead of offering ones that do nothing. The Waveshare ESP32-S3-Touch-LCD-7 has only
+// microSD (backlight on/off only, no clock chip, audio or battery sense); the other caps
+// stay so the simulator (BUREAU_CAPS=all) can still exercise the UI behind them.
 #pragma once
 
 #include <stdbool.h>
@@ -25,7 +22,7 @@ enum {
 
 // Which of the above this board has. Constant after board_init().
 uint32_t board_caps(void);
-// Human-readable board name for Settings > About, e.g. "ESP32-S3-Touch-LCD-4.3C".
+// Human-readable board name for Settings > About, e.g. "ESP32-S3-Touch-LCD-7".
 const char *board_name(void);
 
 // Backlight 0-100 (0 = off). Boards without BOARD_CAP_BACKLIGHT_LEVEL treat any value

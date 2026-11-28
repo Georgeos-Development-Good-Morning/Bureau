@@ -78,12 +78,12 @@ static void key_feedback(key_t *k)
     uint32_t c = bad ? TK.hot : good ? TK.ok : TK.accent;
     char text[96];
     const char *why = ui_reason_text(k->reason);
-    if (fb == UI_REQ_FAILED && why[0]) snprintf(text, sizeof(text), "%s · %s", TR("Failed", "Échec"), why);
-    else snprintf(text, sizeof(text), "%s", fb == UI_REQ_PENDING     ? TR("Sending…", "Envoi…")
-                                            : fb == UI_REQ_SENT      ? TR("Sent", "Envoyé")
-                                            : fb == UI_REQ_CONFIRMED ? TR("Started", "Lancé")
-                                            : fb == UI_REQ_FAILED    ? TR("Failed", "Échec")
-                                                                     : TR("Not sent", "Non envoyé"));
+    if (fb == UI_REQ_FAILED && why[0]) snprintf(text, sizeof(text), "%s · %s", "Failed", why);
+    else snprintf(text, sizeof(text), "%s", fb == UI_REQ_PENDING     ? "Sending…"
+                                            : fb == UI_REQ_SENT      ? "Sent"
+                                            : fb == UI_REQ_CONFIRMED ? "Started"
+                                            : fb == UI_REQ_FAILED    ? "Failed"
+                                                                     : "Not sent");
     ui_chip_set(&k->chip, c, text, fb == UI_REQ_PENDING ? TK.text : c);
     ui_pulse(k->chip.dot, fb == UI_REQ_PENDING, 300);
     // As wide as the text, but never wider than the key (a long reason ends in "...").
@@ -253,8 +253,8 @@ static void status_refresh(void)
 {
     ui_show(s_status, g_ui.n_shortcuts > 0);
     ui_pill_set(s_status, g_ui.online ? TK.ok : TK.hot,
-                g_ui.online ? TR("Runs on your computer", "S'exécute sur l'ordinateur")
-                            : TR("Computer offline", "Ordinateur hors ligne"));
+                g_ui.online ? "Runs on your computer"
+                            : "Computer offline");
 }
 
 static void refresh(void)
@@ -275,9 +275,8 @@ static void build(lv_obj_t *body)
     s_built = 0;
     s_layout_n = -1;
     s_status = ui_pill(ui_nav_header_actions(UI_TAB_SHORTCUTS), TK.ok, "");
-    s_empty = ui_empty(body, LV_SYMBOL_KEYBOARD, TR("No shortcuts yet", "Aucun raccourci"),
-                       TR("Add up to six in the Bureau app on your computer.",
-                          "Ajoutez-en jusqu'à six dans l'app Bureau sur votre ordinateur."));
+    s_empty = ui_empty(body, LV_SYMBOL_KEYBOARD, "No shortcuts yet",
+                       "Add up to six in the Bureau app on your computer.");
     s_timer = lv_timer_create(timer_cb, 100, NULL);
     lv_timer_pause(s_timer);
     refresh();
@@ -300,6 +299,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_SHORTCUTS] && (g_ui.caps & CAP_SHORTCUTS); }
 
 const ui_page_t ui_page_shortcuts = {
-    .name_en = "Shortcuts", .name_fr = "Raccourcis", .glyph = UI_GLYPH_KEYBOARD, .identity = UI_ID_SHORTCUTS,
+    .name_en = "Shortcuts", .glyph = UI_GLYPH_KEYBOARD, .identity = UI_ID_SHORTCUTS,
     .build = build, .event = event, .available = available,
 };

@@ -99,7 +99,7 @@ static void slow_refresh(void)
             snprintf(buf, sizeof(buf), "%d dBm · %s", net_rssi(), ip);
             ui_value_text(s_wifi, buf, TK.text2);
         } else {
-            ui_value_text(s_wifi, TR("Not connected", "Non connecté"), TK.warn);
+            ui_value_text(s_wifi, "Not connected", TK.warn);
         }
     }
     if (s_mem) {
@@ -115,7 +115,7 @@ static void slow_refresh(void)
     bool sys_ok = system_time_set(now);
     if (s_sys) {
         if (sys_ok) hms(buf, sizeof(buf), now);
-        ui_value_text(s_sys, sys_ok ? buf : TR("Not set", "Pas réglée"), sys_ok ? TK.text2 : TK.warn);
+        ui_value_text(s_sys, sys_ok ? buf : "Not set", sys_ok ? TK.text2 : TK.warn);
     }
     if (s_rtc) {
         time_t rtc;
@@ -127,13 +127,13 @@ static void slow_refresh(void)
             else snprintf(buf, sizeof(buf), "%s", t);
             ui_value_text(s_rtc, buf, TK.text2);
         } else {
-            ui_value_text(s_rtc, TR("No answer", "Pas de réponse"), TK.warn);
+            ui_value_text(s_rtc, "No answer", TK.warn);
         }
     }
     if (s_write) ui_enable(s_write, sys_ok);
     if (s_batt) {
         if (g_ui.power.present) {
-            snprintf(buf, sizeof(buf), "%d %%%s", g_ui.power.pct, g_ui.power.charging ? TR(" · charging", " · en charge") : "");
+            snprintf(buf, sizeof(buf), "%d %%%s", g_ui.power.pct, g_ui.power.charging ? " · charging" : "");
             ui_value_text(s_batt, buf, TK.text2);
         } else {
             ui_value_text(s_batt, NULL, TK.text2);
@@ -141,7 +141,7 @@ static void slow_refresh(void)
     }
     if (s_sd) {
         bool in = board_sd_present();
-        ui_value_text(s_sd, in ? TR("Card mounted", "Carte montée") : TR("No card", "Aucune carte"), in ? TK.ok : TK.text2);
+        ui_value_text(s_sd, in ? "Card mounted" : "No card", in ? TK.ok : TK.text2);
     }
 }
 
@@ -152,7 +152,7 @@ static void mic_refresh(lv_timer_t *t)
     int peak = 0;
     if (!board_mic_level(&peak)) {
         lv_bar_set_value(s_mic_bar, 0, LV_ANIM_OFF);
-        ui_value_text(s_mic_val, TR("No capture", "Pas de capture"), TK.warn);
+        ui_value_text(s_mic_val, "No capture", TK.warn);
         return;
     }
     // -60 dBFS (silence) .. 0 dBFS (full scale) across the bar.
@@ -240,8 +240,8 @@ static void write_clock_cb(lv_event_t *e)
     time_t now = time(NULL);
     if (!system_time_set(now)) return;
     bool ok = board_rtc_set(now);
-    ui_toast(ok ? TR("Clock chip set to the system time", "Puce d'horloge réglée sur l'heure système")
-                : TR("The clock chip did not answer", "La puce d'horloge ne répond pas"),
+    ui_toast(ok ? "Clock chip set to the system time"
+                : "The clock chip did not answer",
              ok ? TK.ok : TK.warn);
     slow_refresh();
 }
@@ -275,7 +275,7 @@ static void touch_card(lv_obj_t *body)
 {
     lv_obj_t *c = ui_card(body);
     lv_obj_set_size(c, TOUCH_W, UI_BODY_H);
-    lv_obj_t *t = ui_section(c, TR("TOUCH", "TOUCHER"), TK.text2);
+    lv_obj_t *t = ui_section(c, "TOUCH", TK.text2);
     lv_obj_set_pos(t, 0, 0);
     int aw = TOUCH_W - 2 * UI_PAD_CARD, ah = UI_BODY_H - 2 * UI_PAD_CARD - 28 - 84;
     s_area = ui_rect(c, 0, 28, aw, ah, TK.surface2, UI_R_CHIP);
@@ -291,12 +291,11 @@ static void touch_card(lv_obj_t *body)
     ui_show(s_vline, false);
     ui_show(s_hline, false);
     ui_show(s_dot, false);
-    s_xy = ui_label(c, FT.body, TK.text3, TR("Touch the box", "Touchez la zone"));
+    s_xy = ui_label(c, FT.body, TK.text3, "Touch the box");
     ui_one_line(s_xy, aw);
     lv_obj_set_pos(s_xy, 0, 28 + ah + UI_SP_M);
     lv_obj_t *n = ui_label(c, FT.caption, TK.text2,
-                           TR("One point at a time: the touch driver reports the first finger.",
-                              "Un point à la fois : le pilote tactile ne donne que le premier doigt."));
+                           "One point at a time: the touch driver reports the first finger.");
     lv_obj_set_width(n, aw);
     lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
     lv_obj_set_pos(n, 0, 28 + ah + UI_SP_M + 30);
@@ -318,7 +317,7 @@ static void build(void)
     lv_obj_set_style_bg_color(back, UI_HEX(TK.surface), 0);
     lv_obj_t *icon = ui_icon(s_root, UI_GLYPH_GEAR, 26, TK.id[UI_ID_SETTINGS]);
     lv_obj_set_pos(icon, UI_MARGIN + UI_TAP + 16, (UI_HEADER_H - 26) / 2);
-    lv_obj_t *t = ui_label(s_root, FT.title, TK.text, TR("Hardware test", "Test du matériel"));
+    lv_obj_t *t = ui_label(s_root, FT.title, TK.text, "Hardware test");
     lv_obj_align(t, LV_ALIGN_TOP_LEFT, UI_MARGIN + UI_TAP + 16 + 26 + 12, (UI_HEADER_H - lv_font_get_line_height(FT.title)) / 2);
 
     lv_obj_t *body = ui_box(s_root);
@@ -332,30 +331,30 @@ static void build(void)
     lv_obj_set_style_pad_right(list, 10, 0);
     lv_obj_set_style_pad_bottom(list, UI_SP_S, 0);
 
-    lv_obj_t *g = group(list, TR("BOARD", "CARTE"));
-    lv_obj_t *model = info_row(g, TR("Model", "Modèle"));
+    lv_obj_t *g = group(list, "BOARD");
+    lv_obj_t *model = info_row(g, "Model");
     ui_value_text(model, board_name(), TK.text2);
     ui_one_line(model, ROW_TXT - 120);
     lv_obj_set_style_text_align(model, LV_TEXT_ALIGN_RIGHT, 0);
     s_wifi = info_row(g, "Wi-Fi");
 #ifdef ESP_PLATFORM
-    s_mem = info_row(g, TR("Free RAM · PSRAM", "RAM libre · PSRAM"));
+    s_mem = info_row(g, "Free RAM · PSRAM");
 #endif
 
-    lv_obj_t *sc = group(list, TR("SCREEN", "ÉCRAN"));
-    if (ui_board_has(BOARD_CAP_BACKLIGHT_LEVEL)) button_row(sc, TR("Backlight sweep", "Balayage de luminosité"), TR("Run", "Lancer"), backlight_cb);
-    else button_row(sc, TR("Backlight blink", "Clignotement de l'écran"), TR("Run", "Lancer"), backlight_cb);
+    lv_obj_t *sc = group(list, "SCREEN");
+    if (ui_board_has(BOARD_CAP_BACKLIGHT_LEVEL)) button_row(sc, "Backlight sweep", "Run", backlight_cb);
+    else button_row(sc, "Backlight blink", "Run", backlight_cb);
 
     if (ui_board_has(BOARD_CAP_RTC)) {
-        lv_obj_t *c = group(list, TR("CLOCK CHIP (RTC)", "PUCE D'HORLOGE (RTC)"));
-        s_rtc = info_row(c, TR("Clock chip", "Puce d'horloge"));
-        s_sys = info_row(c, TR("System clock", "Horloge système"));
-        s_write = button_row(c, TR("Write the system time", "Écrire l'heure système"), TR("Write", "Écrire"), write_clock_cb);
+        lv_obj_t *c = group(list, "CLOCK CHIP (RTC)");
+        s_rtc = info_row(c, "Clock chip");
+        s_sys = info_row(c, "System clock");
+        s_write = button_row(c, "Write the system time", "Write", write_clock_cb);
     }
     if (ui_board_has(BOARD_CAP_SPEAKER)) {
-        lv_obj_t *c = group(list, TR("SPEAKER", "HAUT-PARLEUR"));
+        lv_obj_t *c = group(list, "SPEAKER");
         if (s_test_vol < 0) s_test_vol = g_ui.set.num[SETN_VOLUME];
-        lv_obj_t *r = ui_list_row(c, TR("Volume", "Volume"), NULL, NULL);
+        lv_obj_t *r = ui_list_row(c, "Volume", NULL, NULL);
         int sw = ROW_TXT - 150;
         s_vol = ui_fill_slider(r, 44);
         lv_obj_set_width(s_vol, sw);
@@ -366,12 +365,12 @@ static void build(void)
         lv_obj_set_style_bg_color(s_vol, UI_HEX(TK.on_accent), LV_PART_KNOB);
         lv_obj_add_event_cb(s_vol, vol_cb, LV_EVENT_VALUE_CHANGED, NULL);
         vol_paint();
-        lv_obj_t *b = button_row(c, TR("Test tone", "Tonalité d'essai"), TR("Play", "Écouter"), tone_cb);
+        lv_obj_t *b = button_row(c, "Test tone", "Play", tone_cb);
         if (!ui_sound_available()) ui_enable(b, false);  // the sounds could not be made
     }
     if (ui_board_has(BOARD_CAP_MIC)) {
-        lv_obj_t *c = group(list, TR("MICROPHONE", "MICROPHONE"));
-        lv_obj_t *r = ui_list_row(c, TR("Level", "Niveau"), NULL, NULL);
+        lv_obj_t *c = group(list, "MICROPHONE");
+        lv_obj_t *r = ui_list_row(c, "Level", NULL, NULL);
         s_mic_val = ui_row_detail(r);
         lv_obj_set_style_text_font(s_mic_val, FT.body, 0);
         s_mic_bar = ui_bar(r, TK.ok, TK.surface2);
@@ -381,12 +380,12 @@ static void build(void)
         mic_refresh(NULL);
     }
     if (ui_board_has(BOARD_CAP_BATTERY_LEVEL)) {
-        lv_obj_t *c = group(list, TR("BATTERY", "BATTERIE"));
-        s_batt = info_row(c, TR("Level", "Niveau"));
+        lv_obj_t *c = group(list, "BATTERY");
+        s_batt = info_row(c, "Level");
     }
     if (ui_board_has(BOARD_CAP_SD)) {
         lv_obj_t *c = group(list, "MICROSD");
-        s_sd = info_row(c, TR("Card", "Carte"));
+        s_sd = info_row(c, "Card");
     }
     slow_refresh();
 }
@@ -429,7 +428,7 @@ void ui_selftest_event(int ev)
     case UI_EV_TICK:
     case UI_EV_POWER: slow_refresh(); break;
     case UI_EV_DESTROY:
-        // A language change rebuilds everything: open again afterwards (ui_selftest_rebuilt).
+        // A theme change rebuilds everything: open again afterwards (ui_selftest_rebuilt).
         s_reopen = true;
         forget();
         break;

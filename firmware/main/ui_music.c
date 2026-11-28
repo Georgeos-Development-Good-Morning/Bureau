@@ -376,7 +376,7 @@ static void refresh(bool animate)
     if (moved) layout();
 
     if (new_track || moved) {
-        const char *title = track ? g_ui.media.title : TR("Nothing playing", "Rien en lecture");
+        const char *title = track ? g_ui.media.title : "Nothing playing";
         int th = title_place(title);
         set_text(s_title, title);
         set_text(s_artist, track ? g_ui.media.artist : "");
@@ -400,7 +400,7 @@ static void refresh(bool animate)
     }
     ui_text_color(s_title, TK.text);
     ui_show(s_caption_row, track);
-    set_text(s_caption, playing ? TR("NOW PLAYING", "EN LECTURE") : TR("PAUSED", "EN PAUSE"));
+    set_text(s_caption, playing ? "NOW PLAYING" : "PAUSED");
     ui_text_color(s_caption, playing ? ui_music_accent() : TK.text2);
     ui_show(s_mini.bars[0] ? lv_obj_get_parent(s_mini.bars[0]) : NULL, playing);
     lv_obj_set_x(s_caption, playing ? 26 : 0);
@@ -479,8 +479,7 @@ static void build(lv_obj_t *body)
     s_artist = ui_label(body, FT.title, TK.text2, "");
     ui_one_line(s_artist, COL_W);
     s_hint = ui_label(body, FT.body, TK.text2,
-                      TR("Play something on your computer and it shows up here, artwork and all.",
-                         "Lancez une musique sur l'ordinateur : elle s'affiche ici, pochette comprise."));
+                      "Play something on your computer and it shows up here, artwork and all.");
     lv_obj_set_width(s_hint, COL_W);
 
     // Progress: the bar is a slider, draggable only when the player can seek. Its box is
@@ -543,9 +542,9 @@ static void model(int ev)
     const ui_action_result_t *r = &g_ui.result;
     // Do not disturb: no pop-up (the controls already went back to what the player reports).
     if (r->kind != UI_ACT_MEDIA || r->ok || ui_dnd_active()) return;
-    const char *what = strncmp(r->id, "seek:", 5) == 0     ? TR("Couldn't seek", "Impossible de changer de position")
-                       : strncmp(r->id, "volume:", 7) == 0 ? TR("Volume not changed", "Volume inchangé")
-                                                           : TR("The player didn't respond", "Le lecteur n'a pas répondu");
+    const char *what = strncmp(r->id, "seek:", 5) == 0     ? "Couldn't seek"
+                       : strncmp(r->id, "volume:", 7) == 0 ? "Volume not changed"
+                                                           : "The player didn't respond";
     char msg[112];
     const char *why = ui_reason_text(r->error);
     if (why[0]) snprintf(msg, sizeof(msg), "%s · %s", what, why);
@@ -593,6 +592,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_MUSIC] && (g_ui.caps & CAP_MEDIA); }
 
 const ui_page_t ui_page_music = {
-    .name_en = "Music", .name_fr = "Musique", .glyph = UI_GLYPH_MUSIC, .identity = UI_ID_MUSIC,
+    .name_en = "Music", .glyph = UI_GLYPH_MUSIC, .identity = UI_ID_MUSIC,
     .build = build, .event = event, .model = model, .available = available,
 };

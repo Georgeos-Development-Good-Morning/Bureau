@@ -49,12 +49,8 @@ full license is in `firmware/main/fonts/OFL-Inter.txt`.
 The firmware uses LVGL (https://lvgl.io), MIT License, pulled in by the ESP-IDF
 component manager (and by `firmware/sim/build.sh` for the desktop preview).
 
-## esp_codec_dev
+## Waveshare board facts
 
-The ESP32-S3-Touch-LCD-4.3C build uses Espressif's esp_codec_dev
-(https://github.com/espressif/esp-adf/tree/master/components/esp_codec_dev),
-Apache License 2.0, pulled in by the ESP-IDF component manager for that board only.
-Pin and register facts for that board were read from Waveshare's published
-schematic and examples (https://github.com/waveshareteam/ESP32-S3-Touch-LCD-4.3C);
-no Waveshare code is copied. The same applies to the ESP32-S3-Touch-LCD-7 build
-(https://github.com/waveshareteam/ESP32-S3-Touch-LCD-7, docs/BOARD_7.md).
+Pin and register facts for the ESP32-S3-Touch-LCD-7 were read from Waveshare's published
+schematic and examples (https://github.com/waveshareteam/ESP32-S3-Touch-LCD-7, docs/BOARD.md);
+no Waveshare code is copied.

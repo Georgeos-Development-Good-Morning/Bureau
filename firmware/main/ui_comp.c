@@ -938,9 +938,8 @@ int ui_wx_kind(int code)
 const char *ui_wx_text(int kind)
 {
     static const char *const en[8] = {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"};
-    static const char *const fr[8] = {"Dégagé", "Éclaircies", "Nuageux", "Brouillard", "Bruine", "Pluie", "Neige", "Orage"};
     if (kind < 0 || kind > 7) return "";
-    return g_ui.fr ? fr[kind] : en[kind];
+    return en[kind];
 }
 
 // Positions and sizes are designed for a 72 px box and scaled to `size`.

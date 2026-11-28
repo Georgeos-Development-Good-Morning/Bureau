@@ -41,19 +41,16 @@ const char *ui_temp_unit(void) { return g_ui.set.on[SET_FAHRENHEIT] ? "°F" : "�
 const char *ui_weekday(int wday)
 {
     static const char *const en[7] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-    static const char *const fr[7] = {"dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"};
     if (wday < 0 || wday > 6) return "";
-    return g_ui.fr ? fr[wday] : en[wday];
+    return en[wday];
 }
 
 const char *ui_month(int mon)
 {
     static const char *const en[12] = {"January", "February", "March", "April", "May", "June", "July",
                                        "August", "September", "October", "November", "December"};
-    static const char *const fr[12] = {"janvier", "février", "mars", "avril", "mai", "juin", "juillet",
-                                       "août", "septembre", "octobre", "novembre", "décembre"};
     if (mon < 0 || mon > 11) return "";
-    return g_ui.fr ? fr[mon] : en[mon];
+    return en[mon];
 }
 
 bool ui_tab_needs_pc(int tab)
@@ -80,14 +77,6 @@ bool ui_clock_text(char *buf, int n, int *hour24)
     return true;
 }
 
-void ui_decimal(char *num)
-{
-    if (!g_ui.fr) return;
-    for (char *p = num; *p; p++) {
-        if (*p == '.') *p = ',';
-    }
-}
-
 void ui_thousands(int v, char *buf, int n)
 {
     char digits[16];
@@ -95,7 +84,7 @@ void ui_thousands(int v, char *buf, int n)
     int len = (int)strlen(digits), o = 0;
     if (v < 0 && o < n - 1) buf[o++] = '-';
     for (int i = 0; i < len && o < n - 1; i++) {
-        if (i > 0 && (len - i) % 3 == 0 && o < n - 1) buf[o++] = g_ui.fr ? ' ' : ',';
+        if (i > 0 && (len - i) % 3 == 0 && o < n - 1) buf[o++] = ',';
         if (o < n - 1) buf[o++] = digits[i];
     }
     if (n > 0) buf[o] = '\0';
@@ -117,7 +106,6 @@ void ui_rate_text(float kbps, char *num, int n, const char **unit)
         snprintf(num, n, "%.1f", kbps / 1e6f > 999 ? 999.0f : kbps / 1e6f);
         *unit = "Gb/s";
     }
-    ui_decimal(num);
 }
 
 // A site that answered badly. A failed check (UI_SITE_ERROR) is not news worth a dot.
@@ -172,9 +160,9 @@ void ui_duration_text(char *buf, int n, int sec, bool short_form)
     if (sec < 60) snprintf(buf, n, "%d s", sec);
     else if (sec < 3600) snprintf(buf, n, "%d min", sec / 60);
     else if (d == 0 && (short_form || m == 0)) snprintf(buf, n, "%d h", sec / 3600);
-    else if (d == 0) snprintf(buf, n, g_ui.fr ? "%d h %02d" : "%d h %d min", h, m);  // "2 h 10" in French
-    else if (short_form || h == 0) snprintf(buf, n, TR("%d d", "%d j"), d);
-    else snprintf(buf, n, TR("%d d %d h", "%d j %d h"), d, h);
+    else if (d == 0) snprintf(buf, n, "%d h %d min", h, m);
+    else if (short_form || h == 0) snprintf(buf, n, "%d d", d);
+    else snprintf(buf, n, "%d d %d h", d, h);
 }
 
 // The name Home and Standby give a session: its project, or "Claude Code" when unknown.
@@ -187,9 +175,9 @@ static const char *claude_name(int i)
 void ui_claude_alert_text(char *buf, int n, int i, bool detail)
 {
     const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-    if (s->state == UI_CLAUDE_QUESTION) snprintf(buf, n, TR("%s has a question", "%s a une question"), claude_name(i));
-    else if (detail && s->detail[0]) snprintf(buf, n, TR("%s needs approval · %s", "%s attend votre accord · %s"), claude_name(i), s->detail);
-    else snprintf(buf, n, TR("%s needs approval", "%s attend votre accord"), claude_name(i));
+    if (s->state == UI_CLAUDE_QUESTION) snprintf(buf, n, "%s has a question", claude_name(i));
+    else if (detail && s->detail[0]) snprintf(buf, n, "%s needs approval · %s", claude_name(i), s->detail);
+    else snprintf(buf, n, "%s needs approval", claude_name(i));
 }
 
 // Sessions that were waiting on an answer (permission or question) in the last message, so
@@ -244,7 +232,6 @@ const char *ui_attention_text(int *tab)
 {
     static char buf[80];
     static const char *const LINE_EN[] = {"Green", "Orange", "Yellow", "Blue"};
-    static const char *const LINE_FR[] = {"verte", "orange", "jaune", "bleue"};
     static const char *const IDS[] = {"1", "2", "4", "5"};
     int i;
     // A Claude session blocked on a permission prompt or a question comes first: someone has
@@ -253,20 +240,20 @@ const char *ui_attention_text(int *tab)
         ui_claude_alert_text(buf, sizeof(buf), i, false);
         *tab = UI_TAB_CLAUDE;
     } else if (ui_attention(UI_TAB_AGENDA) && (i = site_down()) >= 0) {
-        snprintf(buf, sizeof(buf), TR("%s is down", "%s en panne"), g_ui.sites[i].name);
+        snprintf(buf, sizeof(buf), "%s is down", g_ui.sites[i].name);
         *tab = UI_TAB_AGENDA;
     } else if (ui_attention(UI_TAB_GITHUB) && (i = ci_failing()) >= 0) {
-        snprintf(buf, sizeof(buf), TR("CI failing: %s", "CI en échec : %s"), g_ui.github.ci[i].repo);
+        snprintf(buf, sizeof(buf), "CI failing: %s", g_ui.github.ci[i].repo);
         *tab = UI_TAB_GITHUB;
     } else if (ui_attention(UI_TAB_TRANSIT) && (i = metro_alert()) >= 0) {
         int k = 0;
         while (k < 4 && strcmp(IDS[k], g_ui.transit.lines[i].id) != 0) k++;
-        if (k < 4) snprintf(buf, sizeof(buf), TR("%s line disrupted", "Ligne %s perturbée"), g_ui.fr ? LINE_FR[k] : LINE_EN[k]);
-        else snprintf(buf, sizeof(buf), TR("Metro disrupted", "Métro perturbé"));
+        if (k < 4) snprintf(buf, sizeof(buf), "%s line disrupted", LINE_EN[k]);
+        else snprintf(buf, sizeof(buf), "Metro disrupted");
         *tab = UI_TAB_TRANSIT;
     } else if (g_ui.online && ui_tab_available(UI_TAB_CLAUDE) && (i = ui_claude_waiting(true)) >= 0) {
         // Finished and waiting for a reply: worth a line, not a dot.
-        snprintf(buf, sizeof(buf), TR("%s is waiting for you", "%s vous attend"), claude_name(i));
+        snprintf(buf, sizeof(buf), "%s is waiting for you", claude_name(i));
         *tab = UI_TAB_CLAUDE;
     } else {
         return NULL;
@@ -360,7 +347,7 @@ static void focus_finish(bool done)
     ui_nav_broadcast(UI_EV_FOCUS);
     if (!done) return;
     // Do not disturb just ended (unless it is on anyway): a little celebration.
-    ui_toast(TR("Focus done. Nice work!", "Session terminée. Bravo !"), TK.ok);
+    ui_toast("Focus done. Nice work!", TK.ok);
     ui_confetti(0, 0, UI_SCREEN_W, UI_SCREEN_H);
     ui_sound_event(UI_SOUND_DONE);
 }
@@ -395,9 +382,9 @@ void ui_focus_text(char *buf, int n, bool short_form)
         return;
     }
     int m = (s + 59) / 60;
-    if (s < 60) snprintf(buf, n, "%s", short_form ? "Focus · <1 min" : TR("Focus · under a minute", "Focus · moins d'une min"));
+    if (s < 60) snprintf(buf, n, "%s", short_form ? "Focus · <1 min" : "Focus · under a minute");
     else if (short_form) snprintf(buf, n, "Focus · %d min", m);
-    else snprintf(buf, n, TR("Focus · %d min left", "Focus · encore %d min"), m);
+    else snprintf(buf, n, "Focus · %d min left", m);
 }
 
 // ---- music accent ---------------------------------------------------------------------------
@@ -574,7 +561,7 @@ static void sleep_cb(lv_timer_t *t)
 bool ui_screen_asleep(void) { return s_asleep; }
 
 // ---- battery --------------------------------------------------------------------------------
-// Boards without one (the 4.3B) never report anything, and nothing is shown.
+// Boards without one (the ESP32-S3-Touch-LCD-7) never report anything, and nothing is shown.
 static void power_poll(void)
 {
     int pct = 0;
@@ -835,21 +822,8 @@ void ui_media_volume(int pct)
 
 const char *ui_reason_text(const char *error)
 {
-    // The standard reasons in PROTOCOL.md ("action_result").
-    static const char *const MAP[][2] = {
-        {"unknown id", "inconnu"},          {"not found", "introuvable"},
-        {"permission denied", "accès refusé"}, {"timed out", "délai dépassé"},
-        {"not supported", "non pris en charge"}, {"no player", "aucun lecteur"},
-        {"player refused", "refusé par le lecteur"}, {"out of range", "hors limites"},
-        {"missing dependency", "module manquant"}, {"not configured", "non configuré"},
-        {"failed", "échec"},
-    };
-    if (!error) return "";
-    if (!g_ui.fr) return error;
-    for (size_t i = 0; i < sizeof(MAP) / sizeof(MAP[0]); i++) {
-        if (strcmp(error, MAP[i][0]) == 0) return MAP[i][1];
-    }
-    return error;
+    // The standard reasons in PROTOCOL.md ("action_result") are already readable English.
+    return error ? error : "";
 }
 
 void ui_action_result(const ui_action_result_t *r)
@@ -1016,13 +990,13 @@ void ui_show_update(int percent)
         lv_obj_set_size(s_update_bar, 420, 8);
         lv_obj_align(s_update_bar, LV_ALIGN_CENTER, 0, 20);
         lv_obj_t *hint = ui_label(s_update, FT.label, TK.text3,
-                                  TR("Keep the board plugged in", "Laissez l'écran branché"));
+                                  "Keep the board plugged in");
         lv_obj_align(hint, LV_ALIGN_CENTER, 0, 64);
     }
     ui_show(s_update, percent >= 0);
     if (percent < 0) return;
     if (percent > 100) percent = 100;
-    lv_label_set_text_fmt(s_update_text, "%s  %d %%", TR("Updating", "Mise à jour"), percent);
+    lv_label_set_text_fmt(s_update_text, "%s  %d %%", "Updating", percent);
     lv_bar_set_value(s_update_bar, percent, LV_ANIM_OFF);
 }
 
@@ -1068,13 +1042,6 @@ void ui_set_weather(const ui_weather_t *w)
     if (w) g_ui.weather = *w;
     else g_ui.weather.valid = false;
     ui_nav_broadcast(UI_EV_WEATHER);
-}
-
-void ui_set_lang_fr(bool fr)
-{
-    if (fr == g_ui.fr) return;
-    g_ui.fr = fr;
-    ui_rebuild();
 }
 
 void ui_shopping_changed(void) { ui_nav_broadcast(UI_EV_SHOPPING); }

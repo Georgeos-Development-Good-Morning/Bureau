@@ -44,46 +44,46 @@ static int s_unpair = -1;
 static const char *sec_name(int s)
 {
     switch (s) {
-    case SEC_LOOK: return TR("Appearance", "Apparence");
-    case SEC_HOME: return TR("Home", "Accueil");
-    case SEC_APPS: return TR("Apps", "Apps");
-    case SEC_DISPLAY: return TR("Screen & clock", "Écran et heure");
-    case SEC_SOUND: return TR("Sound", "Son");
-    case SEC_WIFI: return TR("Wi-Fi", "Wi-Fi");
-    case SEC_PC: return TR("Computer", "Ordinateur");
-    default: return TR("About", "À propos");
+    case SEC_LOOK: return "Appearance";
+    case SEC_HOME: return "Home";
+    case SEC_APPS: return "Apps";
+    case SEC_DISPLAY: return "Screen & clock";
+    case SEC_SOUND: return "Sound";
+    case SEC_WIFI: return "Wi-Fi";
+    case SEC_PC: return "Computer";
+    default: return "About";
     }
 }
 
 static const char *name_of(int i)
 {
     switch (i) {
-    case SET_HOME_WEATHER: return TR("Weather", "Météo");
-    case SET_HOME_LOAD: return TR("Computer load", "Charge de l'ordinateur");
-    case SET_HOME_MEDIA: return TR("Now playing", "Lecture en cours");
-    case SET_TAB_SYSTEM: return TR("System", "Système");
-    case SET_TAB_MUSIC: return TR("Music", "Musique");
-    case SET_TAB_SHORTCUTS: return TR("Shortcuts", "Raccourcis");
-    case SET_ANIMATIONS: return TR("Animations", "Animations");
-    case SET_CLOCK_24H: return TR("24-hour clock", "Format 24 h");
-    case SET_FAHRENHEIT: return TR("Fahrenheit", "Fahrenheit");
-    case SET_TAB_SHOPPING: return TR("Shopping", "Courses");
-    case SET_TAB_TRANSIT: return TR("Transit", "Transport");
-    case SET_TRANSIT_METRO: return TR("Metro lines", "Lignes de métro");
-    case SET_TRANSIT_BUSES: return TR("Next buses", "Prochains bus");
-    case SET_TAB_LIGHTS: return TR("Lights", "Lumières");
+    case SET_HOME_WEATHER: return "Weather";
+    case SET_HOME_LOAD: return "Computer load";
+    case SET_HOME_MEDIA: return "Now playing";
+    case SET_TAB_SYSTEM: return "System";
+    case SET_TAB_MUSIC: return "Music";
+    case SET_TAB_SHORTCUTS: return "Shortcuts";
+    case SET_ANIMATIONS: return "Animations";
+    case SET_CLOCK_24H: return "24-hour clock";
+    case SET_FAHRENHEIT: return "Fahrenheit";
+    case SET_TAB_SHOPPING: return "Shopping";
+    case SET_TAB_TRANSIT: return "Transit";
+    case SET_TRANSIT_METRO: return "Metro lines";
+    case SET_TRANSIT_BUSES: return "Next buses";
+    case SET_TAB_LIGHTS: return "Lights";
     case SET_TAB_GITHUB: return "GitHub";
-    case SET_TAB_AGENDA: return TR("Agenda", "Agenda");
+    case SET_TAB_AGENDA: return "Agenda";
     case SET_TAB_CLAUDE: return "Claude Code";
-    case SET_SLEEP_WITH_PC: return TR("Sleep with the computer", "Veille avec l'ordinateur");
-    case SET_NIGHT_OFF: return TR("Off at night", "Éteint la nuit");
-    case SET_AMBIENT: return TR("Standby when idle", "Veille après inactivité");
-    case SET_AMBIENT_ANALOG: return TR("Analog clock face", "Horloge analogique");
-    case SET_MORNING: return TR("Morning summary", "Résumé du matin");
-    case SET_SOUND: return TR("Sounds", "Sons");
-    case SET_SOUND_CLAUDE: return TR("Claude Code chime", "Carillon Claude Code");
-    case SET_SOUND_TOUCH: return TR("Touch clicks", "Clics au toucher");
-    case SET_CLAUDE_ALERTS: return TR("Alerts", "Alertes");
+    case SET_SLEEP_WITH_PC: return "Sleep with the computer";
+    case SET_NIGHT_OFF: return "Off at night";
+    case SET_AMBIENT: return "Standby when idle";
+    case SET_AMBIENT_ANALOG: return "Analog clock face";
+    case SET_MORNING: return "Morning summary";
+    case SET_SOUND: return "Sounds";
+    case SET_SOUND_CLAUDE: return "Claude Code chime";
+    case SET_SOUND_TOUCH: return "Touch clicks";
+    case SET_CLAUDE_ALERTS: return "Alerts";
     default: return "";
     }
 }
@@ -93,23 +93,23 @@ static const char *hint_of(int i)
 {
     static char night[64];
     switch (i) {
-    case SET_ANIMATIONS: return TR("Page transitions and live motion", "Transitions et animations des pages");
-    case SET_FAHRENHEIT: return TR("Temperatures in °F instead of °C", "Températures en °F au lieu de °C");
-    case SET_SLEEP_WITH_PC: return TR("Screen off 5 min after it goes away", "Écran éteint 5 min après son départ");
+    case SET_ANIMATIONS: return "Page transitions and live motion";
+    case SET_FAHRENHEIT: return "Temperatures in °F instead of °C";
+    case SET_SLEEP_WITH_PC: return "Screen off 5 min after it goes away";
     case SET_NIGHT_OFF:
-        snprintf(night, sizeof(night), TR("Screen off from %d:00 to %d:00", "Écran éteint de %d h à %d h"),
+        snprintf(night, sizeof(night), "Screen off from %d:00 to %d:00",
                  CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
         return night;
-    case SET_AMBIENT: return TR("A full-screen clock after 2 idle minutes", "Horloge plein écran après 2 min sans toucher");
+    case SET_AMBIENT: return "A full-screen clock after 2 idle minutes";
     case SET_MORNING:
-        snprintf(night, sizeof(night), TR("%d:00 to %d:00: weather, agenda, bus, list", "De %d h à %d h : météo, agenda, bus, courses"),
+        snprintf(night, sizeof(night), "%d:00 to %d:00: weather, agenda, bus, list",
                  UI_MORNING_START, UI_MORNING_END);
         return night;
-    case SET_HOME_LOAD: return TR("CPU, memory and graphics rings", "Anneaux processeur, mémoire, graphique");
-    case SET_SOUND: return TR("Chimes from the board's speaker", "Carillons du haut-parleur de l'écran");
-    case SET_SOUND_CLAUDE: return TR("When a session waits for your answer", "Quand une session attend votre réponse");
-    case SET_SOUND_TOUCH: return TR("A short click on each tap", "Un petit clic à chaque toucher");
-    case SET_CLAUDE_ALERTS: return TR("A pop-up when a session needs you", "Un message quand une session vous attend");
+    case SET_HOME_LOAD: return "CPU, memory and graphics rings";
+    case SET_SOUND: return "Chimes from the board's speaker";
+    case SET_SOUND_CLAUDE: return "When a session waits for your answer";
+    case SET_SOUND_TOUCH: return "A short click on each tap";
+    case SET_CLAUDE_ALERTS: return "A pop-up when a session needs you";
     case SET_TRANSIT_METRO:
     case SET_TRANSIT_BUSES: return NULL;
     default: return NULL;
@@ -243,16 +243,15 @@ static void dnd_seg_cb(lv_event_t *e) { ui_dnd_set_mode((int)(intptr_t)lv_event_
 static void dnd_group(lv_obj_t *p)
 {
     static char hint[160];
-    lv_obj_t *g = group(p, TR("DO NOT DISTURB", "NE PAS DÉRANGER"));
+    lv_obj_t *g = group(p, "DO NOT DISTURB");
     lv_obj_t *box = ui_box(g);
     lv_obj_set_size(box, LV_PCT(100), LV_SIZE_CONTENT);
     lv_obj_set_style_pad_hor(box, UI_SP_M, 0);
     lv_obj_set_style_pad_ver(box, UI_SP_XS, 0);
-    const char *items[3] = {TR("Off", "Désactivé"), TR("On", "Activé"), TR("At night", "La nuit")};
+    const char *items[3] = {"Off", "On", "At night"};
     s_dnd_seg = ui_segmented(box, items, 3, ui_dnd_mode(), dnd_seg_cb);
     snprintf(hint, sizeof(hint),
-             TR("No pop-ups; alert dots turn grey. Night: %d:00 to %d:00. Or tap the moon on Home.",
-                "Aucune alerte surgissante, points en gris. Nuit : de %d h à %d h. Ou touchez la lune de l'accueil."),
+             "No pop-ups; alert dots turn grey. Night: %d:00 to %d:00. Or tap the moon on Home.",
              CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
     lv_obj_t *h = ui_label(g, FT.caption, TK.text2, hint);
     lv_obj_set_width(h, LV_PCT(100));
@@ -331,17 +330,17 @@ static void about_refresh(void)
     if (ip && (!*ip || !strcmp(ip, "0.0.0.0"))) ip = NULL;
 #endif
     ui_value_text(s_about_ip, ip, TK.text2);
-    lv_label_set_text(s_about_pc, g_ui.online ? TR("Connected", "Connecté") : TR("Not connected", "Non connecté"));
+    lv_label_set_text(s_about_pc, g_ui.online ? "Connected" : "Not connected");
     ui_bg(s_about_pc_dot, g_ui.online ? TK.ok : TK.text3);
 }
 
 // ---- Wi-Fi ------------------------------------------------------------------------------------
 static const char *signal_words(int rssi)
 {
-    return rssi >= -55 ? TR("Excellent signal", "Excellent signal")
-           : rssi >= -67 ? TR("Good signal", "Bon signal")
-           : rssi >= -77 ? TR("Fair signal", "Signal moyen")
-                         : TR("Weak signal", "Signal faible");
+    return rssi >= -55 ? "Excellent signal"
+           : rssi >= -67 ? "Good signal"
+           : rssi >= -77 ? "Fair signal"
+                         : "Weak signal";
 }
 
 static void wifi_refresh(void);
@@ -375,10 +374,9 @@ static void forget_cb(lv_event_t *e)
     lv_obj_t *row = lv_obj_get_parent(lv_event_get_current_target(e));
     strlcpy(s_forget, lv_label_get_text(ui_row_title(row)), sizeof(s_forget));
     char t[NET_SSID_LEN + 24];
-    snprintf(t, sizeof(t), TR("Forget \xE2\x80\x9C%s\xE2\x80\x9D?", "Oublier \xE2\x80\x9C%s\xE2\x80\x9D ?"), s_forget);
-    ui_dialog(t, TR("Bureau won't join it again until you type its password.",
-                    "Bureau ne le rejoindra plus avant que vous saisissiez son mot de passe."),
-              TR("Forget", "Oublier"), TR("Cancel", "Annuler"), forget_ok, NULL);
+    snprintf(t, sizeof(t), "Forget \xE2\x80\x9C%s\xE2\x80\x9D?", s_forget);
+    ui_dialog(t, "Bureau won't join it again until you type its password.",
+              "Forget", "Cancel", forget_ok, NULL);
 }
 
 // A row with a name and a quiet button on the right.
@@ -399,7 +397,7 @@ static void wifi_refresh(void)
     net_ssid(ssid, sizeof(ssid));
     bool on = net_connected() && ssid[0];
     lv_obj_t *t = ui_row_title(s_wifi_cur);
-    lv_label_set_text(t, on ? ssid : TR("Not connected", "Non connecté"));
+    lv_label_set_text(t, on ? ssid : "Not connected");
     ui_text_color(t, on ? TK.text : TK.text3);
     const char *ip = net_ip();
     char detail[64];
@@ -409,12 +407,12 @@ static void wifi_refresh(void)
     lv_obj_clean(s_wifi_saved);
     char names[WIFI_STORE_MAX][NET_SSID_LEN];
     int n = net_saved(names, WIFI_STORE_MAX);
-    for (int i = 0; i < n; i++) button_row(s_wifi_saved, names[i], TR("Forget", "Oublier"), forget_cb, NULL);
+    for (int i = 0; i < n; i++) button_row(s_wifi_saved, names[i], "Forget", forget_cb, NULL);
     if (n == 0) {
-        lv_obj_t *r = ui_list_row(s_wifi_saved, TR("None yet", "Aucun pour l'instant"), NULL, NULL);
+        lv_obj_t *r = ui_list_row(s_wifi_saved, "None yet", NULL, NULL);
         ui_text_color(ui_row_title(r), TK.text3);
     }
-    if (n < WIFI_STORE_MAX) add_row(s_wifi_saved, TR("Add a network", "Ajouter un réseau"), add_network_cb);
+    if (n < WIFI_STORE_MAX) add_row(s_wifi_saved, "Add a network", add_network_cb);
 }
 
 
@@ -438,10 +436,9 @@ static void unpair_ok(void *user)
 static void unpair_cb(lv_event_t *e)
 {
     s_unpair = (int)(intptr_t)lv_event_get_user_data(e);
-    ui_dialog(TR("Unpair this computer?", "Dissocier cet ordinateur ?"),
-              TR("It won't be able to connect until it is paired again.",
-                 "Il ne pourra plus se connecter avant une nouvelle association."),
-              TR("Unpair", "Dissocier"), TR("Cancel", "Annuler"), unpair_ok, NULL);
+    ui_dialog("Unpair this computer?",
+              "It won't be able to connect until it is paired again.",
+              "Unpair", "Cancel", unpair_ok, NULL);
 }
 
 static void pc_refresh(void)
@@ -450,13 +447,13 @@ static void pc_refresh(void)
     lv_obj_clean(s_pc_list);
     char names[PAIR_MAX_COMPANIONS][PAIR_NAME_LEN];
     int n = pair_names(names, PAIR_MAX_COMPANIONS);
-    for (int i = 0; i < n; i++) button_row(s_pc_list, names[i], TR("Unpair", "Dissocier"), unpair_cb, (void *)(intptr_t)i);
+    for (int i = 0; i < n; i++) button_row(s_pc_list, names[i], "Unpair", unpair_cb, (void *)(intptr_t)i);
     if (n == 0) {
-        lv_obj_t *r = ui_list_row(s_pc_list, TR("None yet", "Aucun pour l'instant"), NULL, NULL);
+        lv_obj_t *r = ui_list_row(s_pc_list, "None yet", NULL, NULL);
         ui_text_color(ui_row_title(r), TK.text3);
     }
-    add_row(s_pc_list, TR("Pair a computer", "Associer un ordinateur"), pair_cb);
-    lv_label_set_text(s_pc_state, g_ui.online ? TR("Connected", "Connecté") : TR("Not connected", "Non connecté"));
+    add_row(s_pc_list, "Pair a computer", pair_cb);
+    lv_label_set_text(s_pc_state, g_ui.online ? "Connected" : "Not connected");
     ui_bg(s_pc_dot, g_ui.online ? TK.ok : TK.text3);
 }
 
@@ -497,7 +494,7 @@ static lv_obj_t *section_build(int sec)
     lv_obj_t *p = page_make();
     switch (sec) {
     case SEC_LOOK: {
-        lv_obj_t *g = group(p, TR("THEME", "THÈME"));
+        lv_obj_t *g = group(p, "THEME");
         lv_obj_t *row_box = ui_box(g);
         lv_obj_set_size(row_box, LV_PCT(100), LV_SIZE_CONTENT);
         lv_obj_set_style_pad_all(row_box, UI_SP_M, 0);
@@ -506,21 +503,20 @@ static lv_obj_t *section_build(int sec)
         lv_obj_set_style_pad_column(row_box, UI_SP_M, 0);
         int w = (PANE_W - 10 - 2 * UI_SP_S - 2 * UI_SP_M - 2 * UI_SP_M) / 3;
         for (int t = 0; t < UI_THEME_COUNT; t++) swatch(row_box, t, w);
-        lv_obj_t *m = group(p, TR("MOTION", "MOUVEMENT"));
+        lv_obj_t *m = group(p, "MOTION");
         row(m, SET_ANIMATIONS, false);
         break;
     }
     case SEC_HOME: {
-        lv_obj_t *g = group(p, TR("HOME WIDGETS", "WIDGETS DE L'ACCUEIL"));
+        lv_obj_t *g = group(p, "HOME WIDGETS");
         row(g, SET_HOME_WEATHER, false);
         row(g, SET_HOME_LOAD, false);
         row(g, SET_HOME_MEDIA, false);
-        note(p, TR("A widget also hides itself while it has nothing to show.",
-                   "Un widget se masque aussi tant qu'il n'a rien à afficher."));
+        note(p, "A widget also hides itself while it has nothing to show.");
         break;
     }
     case SEC_APPS: {
-        lv_obj_t *g = group(p, TR("SHOW IN THE DOCK AND ALL APPS", "AFFICHER DANS LE DOCK ET LES APPS"));
+        lv_obj_t *g = group(p, "SHOW IN THE DOCK AND ALL APPS");
         static const int APPS[] = {SET_TAB_MUSIC, SET_TAB_LIGHTS, SET_TAB_SHOPPING, SET_TAB_SYSTEM,
                                    SET_TAB_SHORTCUTS, SET_TAB_AGENDA, SET_TAB_GITHUB, SET_TAB_CLAUDE,
                                    SET_TAB_TRANSIT};
@@ -531,101 +527,95 @@ static lv_obj_t *section_build(int sec)
         row(g, SET_TRANSIT_METRO, true);
         row(g, SET_TRANSIT_BUSES, true);
         dependent_rows_enable();
-        note(p, TR("Apps that need the computer appear once it sends their data.",
-                   "Les apps qui dépendent de l'ordinateur apparaissent quand il envoie leurs données."));
+        note(p, "Apps that need the computer appear once it sends their data.");
         break;
     }
     case SEC_DISPLAY: {
-        lv_obj_t *g = group(p, TR("CLOCK AND UNITS", "HEURE ET UNITÉS"));
+        lv_obj_t *g = group(p, "CLOCK AND UNITS");
         row(g, SET_CLOCK_24H, false);
         row(g, SET_FAHRENHEIT, false);
-        lv_obj_t *s = group(p, TR("SCREEN", "ÉCRAN"));
+        lv_obj_t *s = group(p, "SCREEN");
         bool dims = ui_board_has(BOARD_CAP_BACKLIGHT_LEVEL);
-        if (dims) level_row(s, SETN_BRIGHTNESS, TR("Brightness", "Luminosité"), NULL);
+        if (dims) level_row(s, SETN_BRIGHTNESS, "Brightness", NULL);
         row(s, SET_SLEEP_WITH_PC, false);
         row(s, SET_NIGHT_OFF, false);
         if (dims) {
             static char night[64];
-            snprintf(night, sizeof(night), TR("From %d:00 to %d:00", "De %d h à %d h"),
+            snprintf(night, sizeof(night), "From %d:00 to %d:00",
                      CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
-            level_row(s, SETN_NIGHT_BRIGHTNESS, TR("Night brightness", "Luminosité de nuit"), night);
+            level_row(s, SETN_NIGHT_BRIGHTNESS, "Night brightness", night);
         }
         dnd_group(p);
-        lv_obj_t *sb = group(p, TR("STANDBY", "VEILLE"));
+        lv_obj_t *sb = group(p, "STANDBY");
         row(sb, SET_AMBIENT, false);
         row(sb, SET_AMBIENT_ANALOG, true);
         row(sb, SET_MORNING, false);
         dependent_rows_enable();
-        note(p, TR("A touch wakes the screen without pressing anything.",
-                   "Un toucher rallume l'écran sans rien activer."));
+        note(p, "A touch wakes the screen without pressing anything.");
         break;
     }
     case SEC_SOUND: {
-        lv_obj_t *g = group(p, TR("SPEAKER", "HAUT-PARLEUR"));
+        lv_obj_t *g = group(p, "SPEAKER");
         row(g, SET_SOUND, false);
-        level_row(g, SETN_VOLUME, TR("Volume", "Volume"), NULL);
-        lv_obj_t *w = group(p, TR("PLAY A SOUND FOR", "JOUER UN SON POUR"));
+        level_row(g, SETN_VOLUME, "Volume", NULL);
+        lv_obj_t *w = group(p, "PLAY A SOUND FOR");
         row(w, SET_SOUND_CLAUDE, false);
         row(w, SET_SOUND_TOUCH, false);
         lv_obj_t *t = group(p, NULL);
-        s_sound_test = button_row(t, TR("Test sound", "Tester le son"), TR("Play", "Écouter"), sound_test_cb, NULL);
+        s_sound_test = button_row(t, "Test sound", "Play", sound_test_cb, NULL);
         dependent_rows_enable();
-        note(p, TR("Do not disturb silences every sound. Nothing plays when an action fails.",
-                   "Ne pas déranger coupe tous les sons. Rien ne sonne quand une action échoue."));
+        note(p, "Do not disturb silences every sound. Nothing plays when an action fails.");
         break;
     }
     case SEC_WIFI: {
-        lv_obj_t *g = group(p, TR("CURRENT NETWORK", "RÉSEAU ACTUEL"));
+        lv_obj_t *g = group(p, "CURRENT NETWORK");
         s_wifi_cur = ui_list_row(g, "", NULL, NULL);
         ui_one_line(ui_row_title(s_wifi_cur), PANE_W - 2 * UI_SP_S - 2 * UI_SP_M - 10 - 300);
         lv_obj_set_style_text_font(ui_row_detail(s_wifi_cur), FT.body, 0);
-        lv_obj_t *g2 = group(p, TR("SAVED NETWORKS (UP TO 5)", "RÉSEAUX ENREGISTRÉS (5 AU PLUS)"));
+        lv_obj_t *g2 = group(p, "SAVED NETWORKS (UP TO 5)");
         s_wifi_saved = ui_vbox(g2, 0);
         lv_obj_set_width(s_wifi_saved, LV_PCT(100));
-        note(p, TR("In range, the network used last is joined first.",
-                   "À portée, le dernier réseau utilisé passe en premier."));
+        note(p, "In range, the network used last is joined first.");
         wifi_refresh();
         break;
     }
     case SEC_PC: {
-        lv_obj_t *g = group(p, TR("PAIRED COMPUTERS", "ORDINATEURS ASSOCIÉS"));
+        lv_obj_t *g = group(p, "PAIRED COMPUTERS");
         s_pc_list = ui_vbox(g, 0);
         lv_obj_set_width(s_pc_list, LV_PCT(100));
         lv_obj_t *g2 = group(p, NULL);
-        lv_obj_t *r = ui_list_row(g2, TR("Companion app", "App compagnon"), NULL, NULL);
+        lv_obj_t *r = ui_list_row(g2, "Companion app", NULL, NULL);
         lv_obj_t *pill = ui_hbox(r, UI_SP_S);
         lv_obj_align(pill, LV_ALIGN_RIGHT_MID, 0, 0);
         s_pc_dot = ui_dot(pill, 10, TK.text3);
         s_pc_state = ui_label(pill, FT.body, TK.text2, "");
-        note(p, TR("Run \"bureau pair\" on the computer, then type the code shown here.",
-                   "Lancez \"bureau pair\" sur l'ordinateur, puis tapez le code affiché ici."));
+        note(p, "Run \"bureau pair\" on the computer, then type the code shown here.");
         pc_refresh();
         break;
     }
     default: {
-        lv_obj_t *g = group(p, TR("THIS DISPLAY", "CET ÉCRAN"));
+        lv_obj_t *g = group(p, "THIS DISPLAY");
         const char *ver = NULL;
 #ifdef ESP_PLATFORM
         ver = esp_app_get_description()->version;
 #endif
-        info_row(g, TR("Firmware", "Micrologiciel"), ver);
-        s_about_ip = info_row(g, TR("IP address", "Adresse IP"), NULL);
+        info_row(g, "Firmware", ver);
+        s_about_ip = info_row(g, "IP address", NULL);
 #ifdef CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
-        info_row(g, TR("Firmware updates", "Mises à jour"), TR("Signature checked", "Signature vérifiée"));
+        info_row(g, "Firmware updates", "Signature checked");
 #else
-        info_row(g, TR("Firmware updates", "Mises à jour"), TR("Signature not checked", "Signature non vérifiée"));
+        info_row(g, "Firmware updates", "Signature not checked");
 #endif
-        lv_obj_t *r = ui_list_row(g, TR("Computer", "Ordinateur"), NULL, NULL);
+        lv_obj_t *r = ui_list_row(g, "Computer", NULL, NULL);
         lv_obj_t *pill = ui_hbox(r, UI_SP_S);
         lv_obj_align(pill, LV_ALIGN_RIGHT_MID, 0, 0);
         s_about_pc_dot = ui_dot(pill, 10, TK.text3);
         s_about_pc = ui_label(pill, FT.body, TK.text2, "");
-        button_row(g, TR("Hardware test", "Test du matériel"), TR("Open", "Ouvrir"), selftest_cb, NULL);
-        lv_obj_t *g2 = group(p, TR("FROM A PHONE", "DEPUIS UN TÉLÉPHONE"));
-        lv_obj_t *url = info_row(g2, TR("Shopping list", "Liste de courses"), "http://" CONFIG_BUREAU_HOSTNAME ".local");
+        button_row(g, "Hardware test", "Open", selftest_cb, NULL);
+        lv_obj_t *g2 = group(p, "FROM A PHONE");
+        lv_obj_t *url = info_row(g2, "Shopping list", "http://" CONFIG_BUREAU_HOSTNAME ".local");
         ui_text_color(url, TK.accent);
-        note(p, TR("Language and shortcuts are set in the Bureau app on your computer.",
-                   "La langue et les raccourcis se règlent dans l'app Bureau sur votre ordinateur."));
+        note(p, "Language and shortcuts are set in the Bureau app on your computer.");
         about_refresh();
         break;
     }
@@ -770,6 +760,6 @@ static void event(int ev)
 }
 
 const ui_page_t ui_page_settings = {
-    .name_en = "Settings", .name_fr = "Réglages", .glyph = UI_GLYPH_GEAR, .identity = UI_ID_SETTINGS,
+    .name_en = "Settings", .glyph = UI_GLYPH_GEAR, .identity = UI_ID_SETTINGS,
     .build = build, .event = event,
 };

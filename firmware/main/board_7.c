@@ -1,11 +1,10 @@
 // Copied from Desk Hub (https://github.com/zacharyinserra/deskhub), MIT License,
 // Copyright (c) 2026 Desk Hub contributors. See THIRD_PARTY_NOTICES.md.
 //
-// Waveshare ESP32-S3-Touch-LCD-4.3B and ESP32-S3-Touch-LCD-7 (800x480): CH422G I/O expander for
-// touch reset, LCD reset, backlight enable (on/off only: on both boards the LED driver's dimming
-// input is a test pad) and the SD card select. microSD; no audio; the battery header has no
-// voltage sense. The 4.3B has a PCF85063A RTC; the 7 inch has no clock chip.
-// Sources: docs/BOARD_4.3C.md ("4.3B" column), docs/BOARD_7.md.
+// Waveshare ESP32-S3-Touch-LCD-7 (800x480): CH422G I/O expander for touch reset, LCD reset,
+// backlight enable (on/off only: the LED driver's dimming input is a test pad) and the SD card
+// select. microSD; no audio; no clock chip; the battery header has no voltage sense.
+// Sources: docs/BOARD.md.
 #include "board.h"
 #include "board_caps.h"
 #include "board_power.h"
@@ -14,7 +13,6 @@
 #include "esp_log.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "sdkconfig.h"
 
 static const char *TAG = "board_ch422g";
 
@@ -26,7 +24,7 @@ static const char *TAG = "board_ch422g";
 #define EXIO_BL       (1u << 2)
 #define EXIO_LCD_RST  (1u << 3)
 #define EXIO_SD_CS    (1u << 4)
-// 7 inch only, and deliberately never set, as in Waveshare's own 7 inch code (docs/BOARD_7.md):
+// Deliberately never set, as in Waveshare's own code for this board (docs/BOARD.md):
 // USB_SEL high switches the USB-C port's D+/D- (the USB-Serial-JTAG console) over to the CAN
 // transceiver. LCD_VDD_EN is the shutdown pin of the panel's AP3012 bias regulator. Both have
 // 10k pull-downs. The first expander write (board_exp_touch_reset) sets the whole output byte,
@@ -66,8 +64,11 @@ esp_err_t board_exp_init(void)
 
 esp_err_t board_exp_touch_reset(bool hold)
 {
-    // LCD_RST stays high (panel out of reset) throughout.
-    return hold ? exio_update(EXIO_LCD_RST, EXIO_TP_RST) : exio_update(EXIO_LCD_RST | EXIO_TP_RST, 0);
+    // LCD_RST stays high (panel out of reset) throughout. EXPERIMENT (2026-11-27): LCD_VDD_EN
+    // high, enabling the panel's AP3012 bias regulator as the schematic suggests, to see whether
+    // the picture gets brighter / less washed out (docs/BOARD.md, open questions).
+    const uint8_t on = EXIO_LCD_RST | EXIO_LCD_VDD_EN;
+    return hold ? exio_update(on, EXIO_TP_RST) : exio_update(on | EXIO_TP_RST, 0);
 }
 
 esp_err_t board_exp_sd_select(void)
@@ -89,20 +90,25 @@ void board_backlight_level(int pct)
 
 uint32_t board_caps(void)
 {
-#if CONFIG_BUREAU_BOARD_7
-    return BOARD_CAP_SD;  // no clock chip on the 7 inch (schematic V1.2)
-#else
-    return BOARD_CAP_RTC | BOARD_CAP_SD;
-#endif
+    return BOARD_CAP_SD;  // no clock chip, audio, dimming or battery sense (schematic V1.2)
 }
 
 const char *board_name(void)
 {
-#if CONFIG_BUREAU_BOARD_7
     return "ESP32-S3-Touch-LCD-7";
-#else
-    return "ESP32-S3-Touch-LCD-4.3B";
-#endif
+}
+
+// No clock chip: the time comes from SNTP once Wi-Fi is up.
+bool board_rtc_get(time_t *utc)
+{
+    (void)utc;
+    return false;
+}
+
+bool board_rtc_set(time_t utc)
+{
+    (void)utc;
+    return false;
 }
 
 // USB powered as far as the firmware knows: the board has a Li-ion header and charger, but

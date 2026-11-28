@@ -882,11 +882,10 @@ static void on_config(const cJSON *data)
 {
     ui_shortcut_t items[UI_MAX_SHORTCUTS];
     int n = hub_parse_shortcuts(data, items);
-    const char *lang = str_of(data, "lang");
+    // "lang" is no longer used: the UI is English only.
 
     display_lock();
     ui_set_shortcuts(items, n);
-    if (lang) ui_set_lang_fr(strcmp(lang, "fr") == 0);
     display_unlock();
 }
 
