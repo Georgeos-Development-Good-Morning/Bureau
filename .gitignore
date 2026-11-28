@@ -31,3 +31,6 @@ firmware/sim/concepts/build/
 secure_boot_signing_key*
 firmware/keys/
 firmware/build-signed/
+
+# Editor settings (machine-specific paths)
+.vscode/
