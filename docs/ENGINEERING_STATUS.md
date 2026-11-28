@@ -25,8 +25,10 @@ First sessions with the real board and a Windows companion. Verified on hardware
   adapter; the companion now scans from every RFC 1918 address.
 - EXIO6 (LCD_VDD_EN) high makes the picture brighter; kept low by choice (docs/BOARD.md).
 
-Not yet on hardware: a Wi-Fi OTA with the 12 s timeouts, OTA rollback, touch accuracy,
-frame times, long runs. A Wi-Fi OTA that reports "timed out" did not install: check
+- Wi-Fi OTA (`bureau update`) installs with the 12 s timeouts, even at -76 dBm
+  (`reset_reason` "software" afterwards).
+
+Not yet on hardware: OTA rollback, touch accuracy, frame times, long runs. A Wi-Fi OTA that reports "timed out" did not install: check
 `diag` (`reset_reason` "software" after an OTA, "usb" after a USB flash, and the uptime).
 
 ## Completed
@@ -301,5 +303,5 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 Display performance and tearing during transitions, touch accuracy and gesture conflicts
 (sliders vs page swipes), Standby/sleep/wake behaviour, OTA update + rollback end to end,
 long-running heap stability, Wi-Fi reconnection after router restart, night-mode legibility.
-Done on 2026-11-27: USB flashing, boot, sign-in, two companions, weak-Wi-Fi recovery (see
+Done on 2026-11-27: USB flashing, Wi-Fi OTA, boot, sign-in, two companions, weak-Wi-Fi recovery (see
 "On the board" above).
