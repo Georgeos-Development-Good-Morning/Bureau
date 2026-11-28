@@ -262,7 +262,7 @@ def test_state_machine(spool):
     emit(spool, "UserPromptSubmit", T0 + 1)
     t.drain(T0 + 1)
     assert t.payload(T0 + 5)["sessions"] == [
-        {"id": "3f2a91c0", "project": "bureau", "state": "working", "age_s": 4}]
+        {"id": "3f2a91c0", "agent": "Claude", "project": "bureau", "state": "working", "age_s": 4}]
 
     emit(spool, "PermissionRequest", T0 + 10, tool_name="Bash", tool_input={"command": "ls"})
     emit(spool, "Notification", T0 + 16, notification_type="permission_prompt", message="Claude needs…")
@@ -295,7 +295,8 @@ def test_question_state(spool):
     emit(spool, "Notification", T0 + 7, notification_type="idle_prompt")         # not "input"
     t.drain(T0 + 7)
     [row] = t.payload(T0 + 9)["sessions"]
-    assert row == {"id": "3f2a91c0", "project": "bureau", "state": "question", "age_s": 4}  # no detail
+    assert row == {"id": "3f2a91c0", "agent": "Claude", "project": "bureau", "state": "question",
+                   "age_s": 4}  # no detail
     emit(spool, "PostToolUse", T0 + 20, tool_name="AskUserQuestion")
     t.drain(T0 + 20)
     assert t.payload(T0 + 20)["sessions"][0]["state"] == "working"
@@ -488,8 +489,8 @@ async def test_claude_end_to_end(tmp_path):
     msgs = [m.data for m in board.received if m.type == "claude"]
     assert msgs[0] == {"sessions": []}
     last = msgs[-1]
-    assert last["sessions"][0] | {"age_s": 0} == {"id": "3f2a91c0", "project": "bureau", "state": "permission",
-                                                  "detail": "Bash", "age_s": 0}
+    assert last["sessions"][0] | {"age_s": 0} == {"id": "3f2a91c0", "agent": "Claude", "project": "bureau",
+                                                  "state": "permission", "detail": "Bash", "age_s": 0}
     assert last["usage"]["five_hour"]["pct"] == 7 and "seven_day" not in last["usage"]
     assert board.problems == []
     assert all("SECRET" not in json.dumps(m) for m in msgs)

@@ -135,7 +135,8 @@ typedef struct {
     int ms;          // how long it took to answer
 } ui_site_t;
 
-// Claude Code: plan usage and what each session is doing. See `claude` in PROTOCOL.md.
+// AI agents (Claude Code, omp, ...): plan usage and what each session is doing. See `claude` in
+// PROTOCOL.md (the message keeps its first name).
 #define UI_CLAUDE_SESSIONS 4
 // QUESTION: Claude asked something (AskUserQuestion, an MCP prompt); waits on the user like
 // PERMISSION. Appended last so the older values keep their numbers.
@@ -151,6 +152,7 @@ typedef struct {
 typedef struct {
     char id[9];        // first 8 hex characters of the session id (tracking only)
     char project[32];  // "" = unknown
+    char agent[16];    // which AI tool ("Claude Code", "omp"); "" = not sent (older companion)
     int state;         // UI_CLAUDE_*
     char detail[24];   // the tool name, for UI_CLAUDE_PERMISSION; may be ""
     int age_s;         // seconds in this state when sent; -1 = unknown
@@ -158,6 +160,8 @@ typedef struct {
 
 typedef struct {
     ui_claude_window_t five_hour, seven_day;
+    ui_claude_window_t model_week;  // a weekly limit on one model (`seven_day_model`); often unknown
+    char model_label[16];           // that model's name ("Fable"); "" when model_week is unknown
     bool usage_known;  // at least one window is known
     int age_s;         // how old the usage reading was when sent; -1 = unknown
     ui_claude_session_t sessions[UI_CLAUDE_SESSIONS];

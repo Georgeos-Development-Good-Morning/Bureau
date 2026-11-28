@@ -1,15 +1,17 @@
-// Claude Code: plan usage and what each Claude Code session on the computer is doing.
+// Agents: AI coding agents on the computer (Claude Code, omp, ...): Claude's plan usage and what
+// each session is doing, with the agent it belongs to.
 //
-//   [ PLAN USAGE        ][ SESSIONS                                   ]
-//   [ (42%) 5-hour      ][ bureau            Bash · for 12 s  [Needs approval] ]
-//   [       Resets in   ][ website           for 3 min        [... Working]    ]
-//   [ (18%) Weekly      ][                                                     ]
-//   [ Updated 1 min ago ][                                                     ]
+//   [ CLAUDE PLAN                ][ SESSIONS                                                ]
+//   [ • Current session 69% left ][ bureau    Bash · for 12 s · Claude       [Needs approval] ]
+//   [ Resets in 2 h 9 min 31% used ][ website   for 3 min · omp                [... Working]    ]
+//   [ ██████░░░░░░░░░░░░░░░░░░░░ ][                                                     ]
+//   [ WEEKLY LIMITS              ][                                                     ]
+//   [ • All models / • Fable ... ][                                                     ]
+//   [ Updated 1 min ago          ][                                                     ]
 //
-// Usage comes from Claude Code's status line, which only reports it for Pro / Max
-// plans after a reply: until then the rings say "—" and why, never 0 %. A reading
-// older than STALE_S turns grey and says how old it is. Ages (in a state, since the
-// reading, until a reset) advance on the board between messages.
+// Usage comes from omp or Claude Code's status line (Pro / Max plans): until either reports
+// it the meters say "—" and why, never 0 %. A reading older than STALE_S turns grey and says
+// how old it is. Ages (in a state, since the reading, until a reset) advance between messages.
 //
 // The board only shows state: it cannot answer a permission prompt or a question. A
 // session that waits for one is tinted amber here, gets a dot on the app, a line on Home and on
@@ -18,12 +20,14 @@
 // Every object is built once; messages only change texts, colours and visibility.
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include "ui_internal.h"
 
-#define USAGE_W  320
-#define RING     120
-#define RING_W   10
+#define USAGE_W    320
+#define METER_H    60   // name and what is left / when it resets and what is used / the bar
+#define METER_PAD  6    // around a meter, for its warm background when the window runs low
+#define BAR_H      10
 #define ROW_H    80
 #define ROW_GAP  6
 #define CHIP_DOT 6
@@ -32,8 +36,9 @@
 static lv_obj_t *s_offline, *s_main, *s_count, *s_usage_footer, *s_usage_note, *s_list_title, *s_empty,
     *s_empty_hint;
 static struct {
-    lv_obj_t *ring, *pct, *name, *l1, *l2;
-} s_win[2];
+    lv_obj_t *box, *dot, *name, *left, *when, *used, *bar;
+} s_win[3];  // current session (5 h), weekly (all models), weekly (one model)
+static lv_obj_t *s_week_title;
 static struct {
     lv_obj_t *row, *name, *detail, *chip, *dot[3], *chip_text;
     int anim_state;  // what the chip's dots are doing: -1 still, else the state they animate for
@@ -41,43 +46,72 @@ static struct {
 static bool s_shown, s_ever_sessions;
 
 // ---- usage ---------------------------------------------------------------------------------
-static void window_texts(int k, const char *l1, const char *l2)
+// Laid out like Claude's own usage screen: "Current session", then the weekly limits for all
+// models and, when the plan has one, a model's own; each with what is used and when it resets,
+// plus what is left. Coloured like System's gauges: each meter its own colour, amber / red and a
+// warm background as it runs low.
+static const ui_claude_window_t *window_of(const ui_claude_t *c, int k)
 {
-    lv_label_set_text(s_win[k].l1, l1);
-    lv_label_set_text(s_win[k].l2, l2);
-    // With nothing under it, the window's name sits level with the ring's centre.
-    lv_obj_set_y(s_win[k].name, l1[0] || l2[0] ? 18 : (RING - lv_font_get_line_height(FT.heading)) / 2);
+    return k == 0 ? &c->five_hour : k == 1 ? &c->seven_day : &c->model_week;
+}
+
+// "Resets in 2 h 9 min"; more than a day away and with the clock set, "Resets Wed 09:00".
+static void reset_text(char *buf, int n, int until)
+{
+    if (until <= 0) {
+        snprintf(buf, n, "%s", "Resets about now");
+        return;
+    }
+    time_t at = time(NULL) + until;
+    struct tm tm;
+    localtime_r(&at, &tm);
+    if (until > 24 * 3600 && tm.tm_year >= 120) {
+        char wd[4];
+        snprintf(wd, sizeof(wd), "%s", ui_weekday(tm.tm_wday));  // "Wed"
+        if (g_ui.set.on[SET_CLOCK_24H]) {
+            snprintf(buf, n, "Resets %s %02d:%02d", wd, tm.tm_hour, tm.tm_min);
+        } else {
+            int h = tm.tm_hour % 12;
+            snprintf(buf, n, "Resets %s %d:%02d %s", wd, h ? h : 12, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
+        }
+        return;
+    }
+    char d[24];
+    ui_duration_text(d, sizeof(d), until, false);
+    snprintf(buf, n, "Resets in %s", d);
 }
 
 static void window_refresh(int k, const ui_claude_window_t *w, bool stale, int since_msg)
 {
     char buf[48];
+    uint32_t base = TK.metric[k];
     if (!w->known) {
-        ui_arc_set(s_win[k].ring, 0);
-        ui_value_text(s_win[k].pct, NULL, TK.text3);
-        window_texts(k, g_ui.claude.usage_known ? "Not reported" : "", "");
+        lv_bar_set_value(s_win[k].bar, 0, LV_ANIM_OFF);
+        lv_obj_set_style_bg_color(s_win[k].bar, UI_HEX(TK.surface2), LV_PART_MAIN);
+        ui_bg(s_win[k].dot, TK.text3);
+        lv_obj_set_style_bg_opa(s_win[k].box, LV_OPA_TRANSP, 0);
+        ui_value_text(s_win[k].left, NULL, TK.text3);
+        lv_label_set_text(s_win[k].when, g_ui.claude.usage_known ? "Not reported" : "");
+        lv_label_set_text(s_win[k].used, "");
         return;
     }
-    uint32_t c = stale ? TK.stale
-                       : w->pct >= UI_USAGE_HOT ? TK.hot : w->pct >= UI_USAGE_WARN ? TK.warn : TK.accent;
-    lv_obj_set_style_arc_color(s_win[k].ring, UI_HEX(c), LV_PART_INDICATOR);
-    ui_arc_set(s_win[k].ring, w->pct);
-    snprintf(buf, sizeof(buf), "%d%%", w->pct);
-    ui_value_text(s_win[k].pct, buf, stale ? TK.text3 : TK.text);
-    if (w->resets_in_s < 0) {
-        window_texts(k, "", "");
-        return;
-    }
-    int left = w->resets_in_s - since_msg;
-    if (left > 0) {
-        char d[24];
-        ui_duration_text(d, sizeof(d), left, false);
-        snprintf(buf, sizeof(buf), "%s", d);
-    } else {
-        snprintf(buf, sizeof(buf), "%s", "about now");
-    }
-    window_texts(k, left > 0 ? "Resets in" : "Resets", buf);
-    ui_text_color(s_win[k].l2, stale ? TK.text3 : TK.text);
+    bool warm = !stale && w->pct >= UI_USAGE_WARN, hot = !stale && w->pct >= UI_USAGE_HOT;
+    uint32_t c = stale ? TK.stale : hot ? TK.hot : warm ? TK.warn : base;
+    ui_bg(s_win[k].dot, stale ? TK.stale : base);
+    lv_obj_set_style_bg_opa(s_win[k].box, warm ? LV_OPA_COVER : LV_OPA_TRANSP, 0);
+    if (warm) ui_bg(s_win[k].box, ui_mix(hot ? TK.hot : TK.warn, TK.surface, TK.dark ? 10 : 7));
+    lv_obj_set_style_bg_color(s_win[k].bar, UI_HEX(c), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s_win[k].bar, UI_HEX(stale ? TK.surface2 : ui_mix(c, TK.surface, TK.dark ? 22 : 16)),
+                              LV_PART_MAIN);
+    lv_bar_set_value(s_win[k].bar, w->pct, ANIM ? LV_ANIM_ON : LV_ANIM_OFF);
+    snprintf(buf, sizeof(buf), "%d%% left", 100 - w->pct);
+    ui_value_text(s_win[k].left, buf, stale ? TK.text3 : c);
+    snprintf(buf, sizeof(buf), "%d%% used", w->pct);
+    lv_label_set_text(s_win[k].used, buf);
+    ui_text_color(s_win[k].used, stale ? TK.text3 : TK.text);
+    if (w->resets_in_s < 0) buf[0] = 0;
+    else reset_text(buf, sizeof(buf), w->resets_in_s - since_msg);
+    lv_label_set_text(s_win[k].when, buf);
 }
 
 static void usage_refresh(void)
@@ -86,10 +120,13 @@ static void usage_refresh(void)
     int age = c->usage_known ? ui_claude_age(c->age_s) : -1;
     bool stale = age > STALE_S;
     int since_msg = (int)(lv_tick_elaps(g_ui.claude_tick) / 1000);
-    window_refresh(0, &c->five_hour, stale, since_msg);
-    window_refresh(1, &c->seven_day, stale, since_msg);
+    for (int k = 0; k < 3; k++) window_refresh(k, window_of(c, k), stale, since_msg);
+    // The one-model limit only when the plan has one (omp reports it; Claude Code doesn't).
+    bool model = c->model_week.known && c->model_label[0];
+    ui_show(s_win[2].box, model);
+    if (model) lv_label_set_text(s_win[2].name, c->model_label);
 
-    // Under the rings: why there is nothing, or how old the reading is.
+    // At the bottom: why there is nothing, or how old the reading is.
     ui_show(s_usage_note, !c->usage_known);
     ui_show(s_usage_footer, c->usage_known && age >= 0);
     if (c->usage_known && age >= 0) {
@@ -159,8 +196,9 @@ static void row_refresh(int i)
     if (s->project[0]) ui_value_text(s_row[i].name, s->project, TK.text);
     else ui_value_text(s_row[i].name, NULL, TK.text);
 
-    // The detail line: the tool asked for, and how long it has been.
-    char d[24], when[48], buf[80];
+    // The detail line: the tool asked for, how long it has been, and which agent (last: it is
+    // the first thing a long line gives up).
+    char d[24], when[48], buf[80], line[112];
     int age = ui_claude_age(s->age_s);
     when[0] = 0;
     if (age >= 0) {
@@ -170,10 +208,12 @@ static void row_refresh(int i)
     }
     if (st == UI_CLAUDE_PERMISSION && s->detail[0]) snprintf(buf, sizeof(buf), when[0] ? "%s · %s" : "%s%s", s->detail, when);
     else snprintf(buf, sizeof(buf), "%s", when);
+    if (s->agent[0]) snprintf(line, sizeof(line), buf[0] ? "%s · %s" : "%s%s", buf, s->agent);
+    else snprintf(line, sizeof(line), "%s", buf);
     // Nothing known for the line: leave it out and centre the name, rather than a second "—".
-    lv_label_set_text(s_row[i].detail, buf);
+    lv_label_set_text(s_row[i].detail, line);
     ui_text_color(s_row[i].detail, perm ? TK.warn : TK.text2);
-    lv_obj_set_y(s_row[i].name, buf[0] ? 12 : (ROW_H - lv_font_get_line_height(FT.heading)) / 2);
+    lv_obj_set_y(s_row[i].name, line[0] ? 12 : (ROW_H - lv_font_get_line_height(FT.heading)) / 2);
     // The texts take the room the chip leaves.
     const char *label = EN[st];
     int chip_w = 2 * 12 + UI_SP_S + (st == UI_CLAUDE_WORKING ? 3 * CHIP_DOT + 2 * 3 : CHIP_DOT) +
@@ -196,8 +236,8 @@ static void sessions_refresh(void)
     ui_show(s_empty, c->n_sessions == 0);
     // Before anything was ever seen, the likely reason is that the hooks aren't installed.
     lv_label_set_text(s_empty_hint, s_ever_sessions || c->usage_known
-                                        ? "Sessions appear here while Claude Code runs on your computer."
-                                        : "Run bureau claude-setup on your computer.");
+                                        ? "Sessions appear here while Claude Code or omp runs on your computer."
+                                        : "Run bureau claude-setup or bureau omp-setup on your computer.");
     // Header: how many sessions, and how many wait on you.
     int waiting = 0, questions = 0;
     for (int i = 0; i < c->n_sessions; i++) {
@@ -231,22 +271,28 @@ static void tick(void)
 // ---- building -------------------------------------------------------------------------------
 static void window_build(lv_obj_t *card, int k, int y)
 {
+    int w = USAGE_W - 2 * UI_PAD_CARD;
     lv_obj_t *box = ui_box(card);
-    lv_obj_set_size(box, LV_PCT(100), RING);
-    lv_obj_set_pos(box, 0, y);
-    s_win[k].ring = ui_arc(box, RING, RING_W, 270, 360, TK.accent, TK.surface2);
-    lv_obj_align(s_win[k].ring, LV_ALIGN_LEFT_MID, 0, 0);
-    s_win[k].pct = ui_label(s_win[k].ring, FT.title, TK.text3, UI_DASH);
-    lv_obj_center(s_win[k].pct);
-    int x = RING + 16;
-    s_win[k].name = ui_label(box, FT.heading, TK.text, k == 0 ? "5-hour" : "Weekly");
-    lv_obj_set_pos(s_win[k].name, x, 18);
-    s_win[k].l1 = ui_label(box, FT.caption, TK.text2, "");
-    lv_obj_set_pos(s_win[k].l1, x, 50);
-    ui_one_line(s_win[k].l1, USAGE_W - 2 * UI_PAD_CARD - x);
-    s_win[k].l2 = ui_label(box, FT.heading, TK.text, "");
-    lv_obj_set_pos(s_win[k].l2, x, 72);
-    ui_one_line(s_win[k].l2, USAGE_W - 2 * UI_PAD_CARD - x);
+    s_win[k].box = box;
+    lv_obj_set_size(box, w + 2 * METER_PAD, METER_H + 2 * METER_PAD);
+    lv_obj_set_pos(box, -METER_PAD, y - METER_PAD);
+    lv_obj_set_style_pad_all(box, METER_PAD, 0);
+    lv_obj_set_style_radius(box, UI_R_CHIP, 0);
+    s_win[k].name = ui_label(box, FT.heading, TK.text, k == 0 ? "Current session" : k == 1 ? "All models" : "");
+    lv_obj_set_pos(s_win[k].name, 18, 0);
+    ui_one_line(s_win[k].name, w - 18 - 90);
+    s_win[k].dot = ui_dot(box, 10, TK.metric[k]);
+    lv_obj_align_to(s_win[k].dot, s_win[k].name, LV_ALIGN_OUT_LEFT_MID, -8, 0);
+    s_win[k].left = ui_label(box, FT.label, TK.text3, UI_DASH);
+    lv_obj_align(s_win[k].left, LV_ALIGN_TOP_RIGHT, 0, 3);
+    s_win[k].when = ui_label(box, FT.caption, TK.text2, "");
+    lv_obj_set_pos(s_win[k].when, 0, 28);
+    ui_one_line(s_win[k].when, w - 84);
+    s_win[k].used = ui_label(box, FT.caption, TK.text, "");
+    lv_obj_align(s_win[k].used, LV_ALIGN_TOP_RIGHT, 0, 28);
+    s_win[k].bar = ui_bar(box, TK.metric[k], TK.surface2);
+    lv_obj_set_size(s_win[k].bar, LV_PCT(100), BAR_H);
+    lv_obj_set_pos(s_win[k].bar, 0, METER_H - BAR_H);
 }
 
 static void row_build(lv_obj_t *card, int i)
@@ -293,23 +339,26 @@ static void build(lv_obj_t *body)
     lv_obj_center(ui_icon(ring, UI_GLYPH_AGENT, 34, TK.text3));
     ui_label(s_offline, FT.title, TK.text2, "Computer offline");
     lv_obj_t *h = ui_label(s_offline, FT.label, TK.text3,
-                           "Claude Code activity comes from the Bureau app on your computer.");
+                           "Agent activity comes from the Bureau app on your computer.");
     lv_obj_set_style_text_align(h, LV_TEXT_ALIGN_CENTER, 0);
     lv_obj_center(s_offline);
 
     s_main = ui_card_row(body, 0, UI_BODY_H);
 
-    // Usage: two rings.
+    // Usage: Claude's own usage screen in a column (see "usage" above).
     lv_obj_t *u = ui_card(s_main);
     lv_obj_set_size(u, USAGE_W, LV_PCT(100));
-    ui_section(u, "PLAN USAGE", TK.text2);
-    window_build(u, 0, 36);
-    window_build(u, 1, 36 + RING + 28);
+    ui_section(u, "CLAUDE PLAN", TK.text2);
+    window_build(u, 0, 38);
+    s_week_title = ui_section(u, "WEEKLY LIMITS", TK.text2);
+    lv_obj_set_pos(s_week_title, 0, 122);
+    window_build(u, 1, 154);
+    window_build(u, 2, 236);
     s_usage_footer = ui_label(u, FT.caption, TK.text3, "");
     ui_one_line(s_usage_footer, LV_PCT(100));
     lv_obj_align(s_usage_footer, LV_ALIGN_BOTTOM_LEFT, 0, 0);
     s_usage_note = ui_label(u, FT.label, TK.text3,
-                            "Shows with a Pro or Max plan after Claude replies.");
+                            "Shows once omp or Claude Code reports your plan.");
     lv_obj_set_width(s_usage_note, LV_PCT(100));
     lv_obj_align(s_usage_note, LV_ALIGN_BOTTOM_LEFT, 0, 0);
 
@@ -328,7 +377,7 @@ static void build(lv_obj_t *body)
     lv_obj_t *er = ui_rect(s_empty, 0, 0, 72, 72, TK.surface2, UI_R_FULL);
     lv_obj_set_style_margin_bottom(er, UI_SP_S, 0);
     lv_obj_center(ui_icon(er, UI_GLYPH_AGENT, 34, TK.id[UI_ID_CLAUDE]));
-    ui_label(s_empty, FT.title, TK.text2, "No Claude Code sessions");
+    ui_label(s_empty, FT.title, TK.text2, "No agent sessions");
     s_empty_hint = ui_label(s_empty, FT.label, TK.text3, "");
     lv_obj_set_width(s_empty_hint, 360);
     lv_obj_set_style_text_align(s_empty_hint, LV_TEXT_ALIGN_CENTER, 0);
@@ -367,6 +416,6 @@ static void event(int ev)
 static bool available(void) { return g_ui.set.on[SET_TAB_CLAUDE] && (g_ui.caps & CAP_CLAUDE); }
 
 const ui_page_t ui_page_claude = {
-    .name = "Claude Code", .glyph = UI_GLYPH_AGENT, .identity = UI_ID_CLAUDE,
+    .name = "Agents", .glyph = UI_GLYPH_AGENT, .identity = UI_ID_CLAUDE,
     .build = build, .event = event, .model = model, .available = available,
 };

@@ -25,7 +25,7 @@ computer can't report GPU load, there is no GPU ring instead of a "0 %".
 ## Contents
 
 - [Feature tour](#feature-tour)
-- [Claude Code](#claude-code)
+- [AI agents (Claude Code, omp)](#ai-agents-claude-code-omp)
 - [Getting started](#getting-started)
 - [Configuration](#configuration)
 - [Command reference](#command-reference)
@@ -74,9 +74,9 @@ shopping). Turn it off in Settings > Standby.
 
 The moon button right of the dock turns **do not disturb** on and off; Settings >
 Screen & clock can also turn it on during the night hours. While it is on,
-nothing pops up (no Claude Code approval toast, no media errors) and the dots on
+nothing pops up (no agent approval toast, no media errors) and the dots on
 apps turn grey, but nothing is hidden: a session waiting for approval still shows
-on its tile and on the Claude page.
+on its tile and on the Agents page.
 
 ### Focus
 
@@ -203,18 +203,31 @@ no network it opens the set-up screen by itself. Pairing shows a 6-digit code;
 type it into `bureau pair` on the computer and the board hands it a fresh
 random token.
 
-## Claude Code
+## AI agents (Claude Code, omp)
 
-| On Home | Claude Code page |
+| On Home | Agents page |
 |---|---|
-| ![Approval toast and tile on Home](docs/preview-claude-home.png) | ![Claude Code page](docs/preview-claude.png) |
+| ![Approval toast and tile on Home](docs/preview-claude-home.png) | ![Agents page](docs/preview-claude.png) |
 
-The board shows your Claude Code plan usage (5-hour and weekly windows, with
-reset times) and up to four sessions: **Needs approval**, **Has a question**,
+The board's **Agents** page shows your AI coding agents: your Claude plan's usage laid out
+like Claude's own usage screen (current session, then the weekly limits for all models and for
+one model when your plan has one; each with what is used, what is left and when it resets,
+coloured like System's gauges and warming up when you run low) and up to four sessions from any connected agent,
+each marked with its tool (Claude, omp): **Needs approval**, **Has a question**,
 **Waiting for you**, **Working** or **Done**. A new permission request or question
-pops up once as a toast (Settings > Apps > Claude Code > Alerts turns that off) and
+pops up once as a toast (Settings > Apps > Agents > Alerts turns that off) and
 puts a tile and a status line on Home, and a line on Standby. The board only
-shows state: it can't approve or answer anything.
+shows state: it can't approve or answer anything. The config section, capability and
+message are still called `claude`. Usage comes from omp when it is installed and signed in to
+a Claude plan (`omp usage`, read every 2 minutes; only the percentages and reset times, never
+the account), or from Claude Code's status line; `[claude] omp_usage = false` turns omp's off.
+
+**Desk light alerts.** With `flash_lights = ["desk"]` under `[claude]` (ids from your `[[lights]]`),
+those Govee lights turn **orange for 5 seconds** when a session starts needing you (a permission
+prompt, a question, or its turn ended; `flash_on` narrows that), and **red for 5 seconds** when
+the Claude current session reaches `usage_alert_pct` (90 by default, once per 5-hour window).
+Each light then goes back to its own colour, and off again if it was off. At most one orange
+every 20 s however many sessions ask; the red is never dropped.
 
 ```bash
 uv run bureau claude-setup            # shows what it would add to ~/.claude/settings.json
@@ -245,6 +258,27 @@ On Windows, Claude Code runs hooks with Git Bash, or PowerShell when Git Bash
 is missing. `claude-setup` writes a command both can run, and warns when your
 Python path forces Git Bash. If you run the companion with
 `BUREAU_CONFIG_DIR`, set it for Claude Code too.
+
+### omp (oh-my-pi) agents
+
+omp sessions show on the same page, marked `omp`: **Working** during a turn,
+**Has a question** while the `ask` tool waits for you, **Waiting for you** between turns. An
+open session stays on the board (the extension repeats its state every 5 minutes), and the
+companion keeps sessions in `claude-state.json` next to `config.toml`, so restarting it doesn't
+drop them. A Claude Code session waiting for you stays up to 8 hours without an event.
+
+```bash
+uv run bureau omp-setup --write    # writes ~/.omp/agent/extensions/bureau.ts
+```
+
+with `[claude] enabled = true` as above; new omp sessions pick it up. The extension runs
+`bureau claude-hook` on those events with the same whitelisted fields (a hash of the session
+id, the folder name, the tool name, `agent: "omp"`). Subagents are left out, and omp's tool
+approval prompts have no extension event, so they don't show. `bureau omp-setup --remove --write`
+deletes it. Another AI tool can join the same way: pipe Claude-shaped hook events with its own
+`agent` name into `bureau claude-hook`. Note that `bureau claude-setup --remove --write` deletes
+the folder these events go through, so it stops omp reporting too (`omp-setup --write` makes it
+again).
 
 ## Getting started
 
@@ -484,6 +518,7 @@ installed). Global options: `--host`, `--port`, `-v`.
 | `bureau govee-scan [--add]` | Find Govee lights with LAN Control on; `--add` names them and adds them to the config |
 | `bureau claude-setup [--write] [--remove] [--settings PATH]` | Add or remove Bureau's Claude Code hooks |
 | `bureau claude-hook`, `bureau claude-statusline [--then CMD]` | Run by Claude Code, not by you |
+| `bureau omp-setup [--write] [--remove]` | Add or remove the omp extension that reports omp sessions |
 | `bureau-mock-board [--token T] [--port P] [--pair-code CODE] [--diag]` | A fake board for testing |
 
 ### Firmware updates over Wi-Fi

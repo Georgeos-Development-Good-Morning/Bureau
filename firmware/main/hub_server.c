@@ -546,7 +546,14 @@ void hub_parse_claude(const cJSON *data, ui_claude_t *c)
     const cJSON *usage = cJSON_GetObjectItemCaseSensitive(data, "usage");
     claude_window(cJSON_GetObjectItemCaseSensitive(usage, "five_hour"), &c->five_hour);
     claude_window(cJSON_GetObjectItemCaseSensitive(usage, "seven_day"), &c->seven_day);
-    c->usage_known = c->five_hour.known || c->seven_day.known;
+    // A weekly limit on one model: only with a name to show it under.
+    const cJSON *model = cJSON_GetObjectItemCaseSensitive(usage, "seven_day_model");
+    const char *label = str_of(model, "label");
+    if (label) hub_utf8_copy(c->model_label, sizeof(c->model_label), label);
+    if (c->model_label[0]) claude_window(model, &c->model_week);
+    else c->model_week.resets_in_s = -1;
+    if (!c->model_week.known) c->model_label[0] = 0;  // a name with nothing to show under it
+    c->usage_known = c->five_hour.known || c->seven_day.known || c->model_week.known;
     c->age_s = c->usage_known ? int_or(usage, "age_s", -1, 0, BIG) : -1;
 
     static const char *const STATES[] = {[UI_CLAUDE_WORKING] = "working", [UI_CLAUDE_PERMISSION] = "permission",
@@ -562,12 +569,14 @@ void hub_parse_claude(const cJSON *data, ui_claude_t *c)
             if (strcmp(state, STATES[k]) == 0) st = k;
         }
         if (st < 0) continue;  // a state from a newer companion: ignored
-        const char *id = str_of(item, "id"), *project = str_of(item, "project"), *detail = str_of(item, "detail");
+        const char *id = str_of(item, "id"), *project = str_of(item, "project"), *detail = str_of(item, "detail"),
+                   *agent = str_of(item, "agent");
         ui_claude_session_t *s = &c->sessions[c->n_sessions++];
         s->state = st;
         if (id) hub_utf8_copy(s->id, sizeof(s->id), id);
         if (project) hub_utf8_copy(s->project, sizeof(s->project), project);
         if (detail) hub_utf8_copy(s->detail, sizeof(s->detail), detail);
+        if (agent) hub_utf8_copy(s->agent, sizeof(s->agent), agent);
         s->age_s = int_or(item, "age_s", -1, 0, BIG);
     }
 }

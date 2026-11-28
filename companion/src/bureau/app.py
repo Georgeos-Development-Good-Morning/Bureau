@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import collections
+import functools
 import json
 import logging
 import os
@@ -21,9 +22,11 @@ from .pairing import computer_name
 from .protocol import Message, clip_utf8, printable
 from .providers import Providers
 from .providers.base import ActionError, StatsProvider
+from .providers.common import omp_usage
 from .providers.common.claude import ClaudeTracker
 from .providers.common.countdowns import Countdowns
 from .providers.common.github import Github
+from .providers.common import lights as lights_mod
 from .providers.common.lights import Lights
 from .providers.common.stats import NULL_SECTIONS
 from .providers.common.transit_stm import StmTransit
@@ -64,6 +67,7 @@ ART_TIMEOUT_S = 12.0
 ACTION_TIMEOUT_S = 10.0
 PROVIDER_TIMEOUT_S = 90.0           # network integrations (each request has its own 10-20 s limit)
 MAX_BACKOFF_S = 15 * 60.0
+ALERT_GAP_S = 20.0                  # lights turn red at most this often, however many sessions ask
 
 
 class AuthError(RuntimeError):
@@ -201,7 +205,9 @@ class Companion:
         self._last_lights: dict[str, Any] | None = None
         self.countdowns = Countdowns(config.countdowns)
         self.uptime = Uptime(config.sites)
-        self.claude = ClaudeTracker(config.claude)
+        omp = omp_usage.find_omp() if config.claude.omp_usage else None
+        self.claude = ClaudeTracker(config.claude,
+                                    usage_source=functools.partial(omp_usage.read_usage, omp) if omp else None)
         self._art_for: tuple | None = None   # the track whose cover the board has
         self._accent: str | None = None      # that cover's accent colour
         self._art_size = art.ART_SIZE        # what is sent now (smaller while the board's Wi-Fi is weak)
@@ -216,6 +222,9 @@ class Companion:
         self._stat_ok: dict[int, float] = {}   # when each source last gave a fresh value
         self._art_tries = 0                  # failed cover loads for the current track
         self._art_retry_at = 0.0
+        self._alert_at = float("-inf")     # when the lights last changed colour for a session
+        self._alerting: asyncio.Future | None = None
+        self._usage_pending = False        # the 90 % red is still to show (the lights were busy)
         self._shortcut_at: dict[str, float] = {}   # when each shortcut was last launched
         self._launches: collections.deque[float] = collections.deque()   # every launch in the last window
         self._pollers = {
@@ -577,6 +586,7 @@ class Companion:
                     payload = None
                 if payload is not None:
                     await ws.send(Message("claude", payload).encode())
+                self._light_alert(self.claude.take_alerts(), self.claude.take_usage_alert())
                 await asyncio.sleep(CLAUDE_PERIOD_S)
 
         async def recv_loop():
@@ -617,6 +627,36 @@ class Companion:
         async with asyncio.TaskGroup() as tg:
             for t in tasks:
                 tg.create_task(t)
+
+    def _light_alert(self, alerts: list[tuple[str, str]], usage_hit: bool = False) -> None:
+        """The `flash_lights` turn a colour for a few seconds, then back to their own (Lights.alert,
+        in a worker thread so nothing else waits): orange when a session starts needing you, red
+        when the current session's usage reaches `usage_alert_pct` (that one waits its turn
+        rather than being dropped: it comes once per 5-hour window)."""
+        ids = list(self.config.claude.flash_lights)
+        if not ids or not self.lights.lights:
+            return
+        self._usage_pending = self._usage_pending or usage_hit
+        if self._alerting and not self._alerting.done():
+            return
+        now = time.monotonic()
+        if self._usage_pending:
+            self._usage_pending = False
+            rgb, why = lights_mod.USAGE_RGB, f"the current session is at {self.config.claude.usage_alert_pct} %"
+        elif alerts and now - self._alert_at >= ALERT_GAP_S:
+            rgb, why = lights_mod.ALERT_RGB, "an agent session needs you"
+        else:
+            return
+        self._alert_at = now
+
+        async def go() -> None:
+            try:
+                done = await asyncio.to_thread(self.lights.alert, ids, rgb)
+                log.info("lights %s changed colour: %s", ", ".join(done) or "(none could)", why)
+            except Exception as e:      # the lights are a nicety: never let them hurt the session
+                self._trouble("light alert", e)
+
+        self._alerting = asyncio.ensure_future(go())
 
     def _reload_token(self) -> bool:
         """After the board refused our token: True if the token source now has another one

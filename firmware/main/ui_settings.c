@@ -77,14 +77,14 @@ static const char *name_of(int i)
     case SET_TAB_LIGHTS: return "Lights";
     case SET_TAB_GITHUB: return "GitHub";
     case SET_TAB_AGENDA: return "Agenda";
-    case SET_TAB_CLAUDE: return "Claude Code";
+    case SET_TAB_CLAUDE: return "Agents";
     case SET_SLEEP_WITH_PC: return "Sleep with the computer";
     case SET_NIGHT_OFF: return "Off at night";
     case SET_AMBIENT: return "Standby when idle";
     case SET_AMBIENT_ANALOG: return "Analog clock face";
     case SET_MORNING: return "Morning summary";
     case SET_SOUND: return "Sounds";
-    case SET_SOUND_CLAUDE: return "Claude Code chime";
+    case SET_SOUND_CLAUDE: return "Agent chime";
     case SET_SOUND_TOUCH: return "Touch clicks";
     case SET_CLAUDE_ALERTS: return "Alerts";
     default: return "";
@@ -603,7 +603,7 @@ static lv_obj_t *section_build(int sec)
                      CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
             level_row(s, SETN_NIGHT_BRIGHTNESS, "Night brightness", night);
         }
-        minutes_row(s, "Turn off when idle", "A touch or a Claude Code alert turns it back on", SETN_IDLE_OFF_MIN,
+        minutes_row(s, "Turn off when idle", "A touch or an agent alert turns it back on", SETN_IDLE_OFF_MIN,
                     IDLE_OFF_MIN, IDLE_OFF_TXT, 4, idle_off_cb, false);
         dnd_group(p);
         lv_obj_t *sb = group(p, "STANDBY");

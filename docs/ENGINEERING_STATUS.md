@@ -112,6 +112,43 @@ builds (`-Wall -Wextra`); ESP-IDF build 0 warnings, image 1,815,408 B (7 MB slot
 - ICS unfolding is linear (a 1.2 MB folded feed: 8.2 s → 0.8 s).
 - `git_bash()` (status line `--then` on Windows) ignores the current directory and relative PATH.
 - Covers only through JPEG/PNG/WebP/GIF/BMP/TIFF, at most 16 MB.
+- The Claude Code page is now **Agents** (page, Settings > Apps, "Agent chime", Home tile caption):
+  sessions carry an optional `agent` (`Claude`, `omp`; ≤ 15 bytes, PROTOCOL.md) shown on
+  each row and on Home's tile; usage is labelled CLAUDE PLAN. The message, capability and
+  `[claude]` config keep their name (older boards and companions keep working). Installed on the
+  board by Wi-Fi OTA and confirmed running (otadata: ota_0 VALID, its app description matches the
+  build). That OTA restart reported `reset_reason` "wdt", not "software" (noted on #5).
+- Claude plan usage also from omp (`omp usage --json`, every 2 min in its own thread; only the
+  Anthropic 5-hour / 7-day percentages and reset times, never the account fields; `[claude]
+  omp_usage = false` turns it off). The newest of omp's and Claude Code's readings wins.
+  `bureau doctor` shows it. On the board the usage card is laid out like Claude's own usage
+  screen: "Current session", then WEEKLY LIMITS "All models" and the plan's per-model weekly
+  limit (new optional `usage.seven_day_model` with a `label`, e.g. "Fable"; only omp reports it),
+  each with "N% left", "Resets in 2 h 9 min" / "Resets Thu 01:40", "N% used" and a bar; colours
+  like System's gauges (teal / purple / blue, amber / red and a warm background at 80 / 95 %).
+- Sessions survive a companion restart (`claude-state.json` next to config.toml, written when
+  the payload changes); a session waiting for you stays 8 h without an event (Claude Code sends
+  none while idle); omp sessions go to "Waiting for you" when a turn ends and their extension
+  repeats the last state every 5 min. The per-model limit is kept apart from the plan windows,
+  so a newer Claude Code status line doesn't drop omp's "Fable". Seen live: a Claude Code CLI
+  session in another project reported through the hooks and survived a companion restart.
+  `claude-state.json` sits next to the loaded config.toml (not always %APPDATA%), and bad
+  entries in it are dropped on load. Home's "Your turn" tile and status line point at a session
+  only in its first 15 min of waiting (the Agents page keeps listing it): an idle window no
+  longer occupies Home all day.
+- Desk light alerts (`[claude] flash_lights`): orange for 5 s when a session starts needing you
+  (`flash_on`: permission / question / turn ended; at most one per 20 s), red for 5 s when the
+  current session reaches `usage_alert_pct` (90; once per 5-hour window, remembered across
+  restarts); then each light's own colour or white temperature back (and off if it was off),
+  sent twice. Govee status now keeps `color` / `kelvin`. On the real desk light: orange and red,
+  then back to (255, 84, 245) by a fresh status reading; end to end from a hook event, the
+  companion logged the alert.
+- omp agent sessions on the Agents page (`bureau omp-setup --write`: an omp extension that
+  feeds `bureau claude-hook` on turn start, `ask`, answer, turn end, session start/end; main
+  agent only). Checked by driving the generated extension under Bun with a stand-in omp API:
+  it wrote UserPromptSubmit, PermissionRequest(AskUserQuestion), PostToolUse, Stop, and nothing
+  for other tools or subagents. A live `omp -p` run wrote SessionStart, UserPromptSubmit and
+  Stop (print mode sent no SessionEnd; a done row leaves after 10 min). `ask` not yet seen live.
 
 **UI and tooling**
 - The simulator had lost the Shopping page and its Home tile (its sdkconfig stub lacked

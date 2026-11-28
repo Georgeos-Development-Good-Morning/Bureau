@@ -147,7 +147,7 @@ def check_claude(data: dict) -> list[str]:
         if not isinstance(usage, dict):
             problems.append("'usage' must be an object or null")
         else:
-            for window in ("five_hour", "seven_day"):
+            for window in ("five_hour", "seven_day", "seven_day_model"):
                 w = usage.get(window)
                 if w is None:
                     continue
@@ -158,6 +158,9 @@ def check_claude(data: dict) -> list[str]:
                     problems.append(f"'usage.{window}.pct' must be 0-100, got {w['pct']!r}")
                 if "resets_in_s" in w and not _count(w["resets_in_s"]):
                     problems.append(f"'usage.{window}.resets_in_s' must be >= 0, got {w['resets_in_s']!r}")
+                if window == "seven_day_model" and (not isinstance(w.get("label"), str) or not w["label"]
+                                                    or len(w["label"].encode("utf-8")) > 15):
+                    problems.append("'usage.seven_day_model.label' must be a model name of 1-15 bytes")
             if "age_s" in usage and not _count(usage["age_s"]):
                 problems.append(f"'usage.age_s' must be >= 0, got {usage['age_s']!r}")
     sessions = data.get("sessions")
@@ -178,6 +181,9 @@ def check_claude(data: dict) -> list[str]:
         if "project" in s and (not isinstance(s["project"], str)
                                or len(s["project"].encode("utf-8")) > 31):
             problems.append(f"{where}.project must be a string of at most 31 bytes")
+        if "agent" in s and (not isinstance(s["agent"], str) or not s["agent"]
+                             or len(s["agent"].encode("utf-8")) > 15):
+            problems.append(f"{where}.agent must be a non-empty string of at most 15 bytes")
         state = s.get("state")
         if state not in CLAUDE_STATES:
             problems.append(f"{where}.state unknown: {state!r}")

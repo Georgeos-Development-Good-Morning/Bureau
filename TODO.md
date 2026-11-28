@@ -30,6 +30,7 @@ Order inside each step: quickest wins first.
 - [ ] #7 `screen` message: no covers and slower stats while the screen is dark. (M)
 - [ ] #12 Wi-Fi recovery after a router restart. (S)
 - [ ] #11 Touch accuracy and frame times. (M)
+- [ ] #16 Agents page: usage from every AI tool (omp providers, Codex, ...), not only Claude. (M)
 
 ## 5. Later (P3)
 

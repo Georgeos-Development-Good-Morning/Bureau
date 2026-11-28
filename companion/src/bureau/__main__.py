@@ -1,5 +1,5 @@
 """bureau [run] | init | pair | autostart | set-token | set-stm-key | set-github-token | govee-scan | update | doctor | board-info
-| claude-hook | claude-statusline | claude-setup"""
+| claude-hook | claude-statusline | claude-setup | omp-setup"""
 
 from __future__ import annotations
 
@@ -66,6 +66,9 @@ def _main(argv: list[str]) -> None:
     cs.add_argument("--write", action="store_true", help="change settings.json (a backup is made)")
     cs.add_argument("--remove", action="store_true", help="take Bureau's hooks out again")
     cs.add_argument("--settings", help="settings.json to edit (default: ~/.claude/settings.json)")
+    om = sub.add_parser("omp-setup", help="show omp agent sessions on the board's Claude Code page")
+    om.add_argument("--write", action="store_true", help="write the omp extension")
+    om.add_argument("--remove", action="store_true", help="delete it again")
     # --host/--port also work after the command (`bureau pair --host x`); SUPPRESS keeps a
     # value given before the command when the subcommand doesn't repeat it.
     for sp in sub.choices.values():
@@ -148,6 +151,11 @@ def _main(argv: list[str]) -> None:
 
         raise SystemExit(setup(write=args.write, undo=args.remove,
                                path=Path(args.settings).expanduser() if args.settings else None))
+
+    if args.cmd == "omp-setup":
+        from .omp_setup import main as omp_setup
+
+        raise SystemExit(omp_setup(write=args.write, undo=args.remove))
 
     cfg = config.load()
     redact.install(config.secrets(cfg))

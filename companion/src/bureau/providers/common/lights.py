@@ -44,6 +44,9 @@ STALE_S = 20.0           # no answer for this long: state unknown
 SCAN_S = 300.0           # how often to look for lights' addresses when all are answering
 LOST_SCAN_S = 15.0       # ...and while one is missing or silent
 SEARCH_S = 10.0          # after starting, a light that hasn't answered yet is "searching", then "unreachable"
+ALERT_RGB = (255, 110, 0)  # alert(): orange by default (an agent session needs you)...
+ALERT_HOLD_S = 5.0         # ...for this long, before the light goes back to its own colour
+USAGE_RGB = (255, 0, 0)    # red: the Claude plan's current session is nearly used up
 
 
 @dataclass
@@ -91,7 +94,8 @@ def parse_govee_scan(raw: bytes) -> dict[str, str] | None:
 
 
 def parse_govee_status(raw: bytes) -> dict[str, Any] | None:
-    """A light's status reply -> {"on": bool, "brightness": int}, or None if it isn't one."""
+    """A light's status reply -> {"on": bool, "brightness": int} plus, when it says, its colour
+    ("color": (r, g, b)) or white temperature ("kelvin": int); None if it isn't a status reply."""
     try:
         msg = json.loads(raw)["msg"]
         if msg["cmd"] != "devStatus":
@@ -100,9 +104,16 @@ def parse_govee_status(raw: bytes) -> dict[str, Any] | None:
         bri = data["brightness"]
         if isinstance(bri, float) and not math.isfinite(bri):   # json.loads accepts Infinity / NaN
             return None
-        return {"on": bool(data["onOff"]), "brightness": max(0, min(100, int(bri)))}
+        out: dict[str, Any] = {"on": bool(data["onOff"]), "brightness": max(0, min(100, int(bri)))}
     except (ValueError, KeyError, TypeError, OverflowError):
         return None
+    color, kelvin = data.get("color"), data.get("colorTemInKelvin")
+    if isinstance(kelvin, int) and not isinstance(kelvin, bool) and 1000 <= kelvin <= 10000:
+        out["kelvin"] = kelvin          # white light: Govee reports 0 here when it shows a colour
+    elif isinstance(color, dict) and all(isinstance(color.get(k), int) and not isinstance(color.get(k), bool)
+                                         and 0 <= color[k] <= 255 for k in "rgb"):
+        out["color"] = (color["r"], color["g"], color["b"])
+    return out
 
 
 SCAN_MESSAGE = govee_message("scan", {"account_topic": "reserve"})
@@ -472,3 +483,42 @@ class Lights:
         except Exception as e:
             log.warning("shortcut %r failed: %s", shortcut, e)
             return False
+
+    # ---- getting someone's attention ----------------------------------------------
+    def alert(self, light_ids: list[str], rgb: tuple[int, int, int] = ALERT_RGB, hold_s: float = ALERT_HOLD_S,
+              sleep: Callable[[float], None] = time.sleep) -> list[str]:
+        """Turns these Govee lights `rgb` (orange) for `hold_s` seconds, then puts each back: its
+        own colour or white temperature, and off again if it was off (brightness untouched).
+        Blocking, `hold_s` and a bit. A light whose state or colour isn't known (not answering,
+        an Apple light) is left alone: it couldn't be put back. Returns the ids that changed."""
+        now = time.monotonic()
+        go: list[tuple[LightConfig, dict[str, Any]]] = []
+        with self._lock:
+            for lid in light_ids:
+                light = next((c for c in self.lights if c.id == lid and c.kind == "govee" and not c.is_scene), None)
+                st = self._state.get(lid)
+                if (light and st and now - st["at"] < STALE_S and self._ip.get(lid)   # (ip() takes the lock)
+                        and ("color" in st or "kelvin" in st)):
+                    go.append((light, dict(st)))
+
+        def colour_of(st: dict[str, Any]) -> dict[str, Any]:
+            if "kelvin" in st:
+                return {"color": {"r": 0, "g": 0, "b": 0}, "colorTemInKelvin": st["kelvin"]}
+            r, g, b = st["color"]
+            return {"color": {"r": r, "g": g, "b": b}, "colorTemInKelvin": 0}
+
+        def put_back() -> None:
+            for light, st in go:
+                self._send(light, "colorwc", colour_of(st))
+                if not st["on"]:
+                    self._send(light, "turn", {"value": 0})
+
+        for light, st in go:
+            if not st["on"]:
+                self._send(light, "turn", {"value": 1})
+            self._send(light, "colorwc", colour_of({"color": rgb}))
+        sleep(hold_s)
+        put_back()
+        sleep(1.0)
+        put_back()   # once more: Govee drops a UDP command now and then
+        return [light.id for light, _ in go]

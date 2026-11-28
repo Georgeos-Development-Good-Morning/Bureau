@@ -572,7 +572,7 @@ static void claude_build(lv_obj_t *t, ui_pal_t p)
 {
     s_cl_icon = ui_icon(t, UI_GLYPH_AGENT, 22, p.hi);
     lv_obj_set_pos(s_cl_icon, 0, -2);
-    s_cl_caption = text(t, FT.caption, p.hi, "Claude", 30, 0);
+    s_cl_caption = text(t, FT.caption, p.hi, "Agent", 30, 0);
     s_cl_dot = ui_dot(t, 10, TK.warn);
     lv_obj_align(s_cl_dot, LV_ALIGN_TOP_RIGHT, 0, 3);
     s_cl_state = text(t, FT.heading, p.fg, "", 0, 32);
@@ -605,6 +605,7 @@ static void claude_refresh(void)
     bool perm = ui_claude_blocked(s->state);
     // Aurora's tile is the identity colour already: the words stay white, the dot says it.
     uint32_t c = TK.fill_tiles ? p.fg : perm ? TK.warn : TK.id[UI_ID_CLAUDE];
+    set_text(s_cl_caption, s->agent[0] ? s->agent : "Agent");  // which AI tool is waiting
     set_text(s_cl_state, s->state == UI_CLAUDE_QUESTION ? "Question"
                          : perm                         ? "Approve?"
                                                         : "Your turn");
@@ -1206,7 +1207,11 @@ static void home_event(int ev)
         clock_refresh();
         if (g_ui.focus_on) status_refresh();  // its minutes count down (the text only changes once a minute)
         if (g_ui.media.playing) music_refresh();
-        if (s_tile[T_CLAUDE].on) claude_refresh();
+        if (s_tile[T_CLAUDE].on) {
+            // A finished turn leaves Home after 15 minutes (ui_claude_waiting), without a message.
+            if (ui_claude_waiting(true) < 0) refresh_all();
+            else claude_refresh();
+        }
         if (s_tile[T_CONNECT].on && s_shown) {  // the signal moves: look again every 10 s
             static int ticks;
             if (++ticks >= 10) {

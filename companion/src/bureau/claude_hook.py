@@ -8,9 +8,10 @@ Each run writes at most one small JSON file into the spool directory (see
 paths.claude_spool_dir); the companion drains it (providers/common/claude.py).
 There is no network listener. Only a whitelist of fields is ever written: the
 event name, the first 8 hex characters of the session id, the last component
-of the working directory, the notification type, the tool name and the
-rate-limit numbers. Prompt text, tool arguments, tool output, transcript paths
-and messages are never written, whatever Claude Code sends.
+of the working directory, the notification type, the tool name, the agent's
+name (sent by other AI tools that feed this hook, e.g. omp; Claude Code sends
+none) and the rate-limit numbers. Prompt text, tool arguments, tool output,
+transcript paths and messages are never written, whatever the caller sends.
 
 Spool file (one event per file, at most MAX_FILE_BYTES):
 
@@ -39,6 +40,7 @@ MAX_AGE_S = 30 * 60            # ...and older ones
 MAX_STDIN_BYTES = 8 << 20      # a hook's stdin can carry a whole tool output; bigger is dropped
 PROJECT_MAX_BYTES = 31
 TOOL_MAX_BYTES = 23             # the board keeps 23 bytes (detail[24])
+AGENT_MAX_BYTES = 15            # which AI tool the session belongs to; the board keeps 15 (agent[16])
 PRUNE_ONE_IN = 50              # hooks also clear stale files now and then (companion not running)
 
 HOOK_EVENTS = frozenset({
@@ -118,6 +120,10 @@ def hook_event(obj: Any, now: float) -> dict[str, Any] | None:
     ev: dict[str, Any] = {"v": SPOOL_VERSION, "ts": now, "event": name, "session": sid}
     if project := project_name(obj.get("cwd")):
         ev["project"] = project
+    # Not sent by Claude Code (its sessions are named "Claude" by the companion); other AI
+    # tools feeding this hook name themselves ("omp").
+    if agent := _token(obj.get("agent"), AGENT_MAX_BYTES):
+        ev["agent"] = agent
     if name in ("PermissionRequest", "PostToolUse"):
         if tool := _token(obj.get("tool_name"), TOOL_MAX_BYTES):
             ev["tool"] = tool

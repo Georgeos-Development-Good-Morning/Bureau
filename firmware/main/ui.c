@@ -134,14 +134,19 @@ static int metro_alert(void)
     return -1;
 }
 
-// ---- Claude Code ----------------------------------------------------------------------------
+// ---- agents ---------------------------------------------------------------------------------
+// A session that finished its turn shows on Home ("Your turn") only for this long: an open
+// Claude Code or omp window can wait for hours, and the Agents page lists it all the while.
+#define INPUT_FRESH_S (15 * 60)
+
 int ui_claude_waiting(bool with_input)
 {
     int input = -1;
     for (int i = 0; i < g_ui.claude.n_sessions; i++) {
-        int st = g_ui.claude.sessions[i].state;
-        if (ui_claude_blocked(st)) return i;  // sent most urgent first: a permission prompt wins
-        if (st == UI_CLAUDE_INPUT && input < 0) input = i;
+        const ui_claude_session_t *s = &g_ui.claude.sessions[i];
+        if (ui_claude_blocked(s->state)) return i;  // sent most urgent first: a permission prompt wins
+        int age = ui_claude_age(s->age_s);
+        if (s->state == UI_CLAUDE_INPUT && input < 0 && age <= INPUT_FRESH_S) input = i;  // -1: unknown, counts
     }
     return with_input ? input : -1;
 }
@@ -165,11 +170,11 @@ void ui_duration_text(char *buf, int n, int sec, bool short_form)
     else snprintf(buf, n, "%d d %d h", d, h);
 }
 
-// The name Home and Standby give a session: its project, or "Claude Code" when unknown.
+// The name Home and Standby give a session: its project, else its agent ("omp"), else "An agent".
 static const char *claude_name(int i)
 {
-    const char *p = g_ui.claude.sessions[i].project;
-    return p[0] ? p : "Claude Code";
+    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
+    return s->project[0] ? s->project : s->agent[0] ? s->agent : "An agent";
 }
 
 void ui_claude_alert_text(char *buf, int n, int i, bool detail)

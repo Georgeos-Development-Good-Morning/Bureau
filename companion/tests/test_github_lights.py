@@ -79,7 +79,10 @@ def test_github_read(monkeypatch):
 def test_govee_messages():
     assert json.loads(govee_message("turn", {"value": 1})) == {"msg": {"cmd": "turn", "data": {"value": 1}}}
     status = govee_message("devStatus", {"onOff": 1, "brightness": 80, "color": {"r": 1, "g": 2, "b": 3}})
-    assert parse_govee_status(status) == {"on": True, "brightness": 80}
+    assert parse_govee_status(status) == {"on": True, "brightness": 80, "color": (1, 2, 3)}
+    white = govee_message("devStatus", {"onOff": 0, "brightness": 5, "color": {"r": 0, "g": 0, "b": 0},
+                                        "colorTemInKelvin": 2700})
+    assert parse_govee_status(white) == {"on": False, "brightness": 5, "kelvin": 2700}
     assert parse_govee_status(govee_message("scan", {})) is None
     assert parse_govee_status(b"not json") is None
     assert parse_govee_status(b'{"msg": {"cmd": "devStatus", "data": {}}}') is None

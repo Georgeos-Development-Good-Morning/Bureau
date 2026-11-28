@@ -249,28 +249,36 @@ int main(int argc,char**argv){
   if(cl && online){
     static ui_claude_t c; memset(&c,0,sizeof c);
     ui_claude_window_t w5={true,42,2*3600+10*60}, w7={true,18,4*86400+15*3600};
-    if(strcmp(cl,"none") && strcmp(cl,"nousage")){ c.five_hour=w5; c.seven_day=w7; c.usage_known=true; c.age_s=35; }
-    #define SES(i_,id_,pr_,st_,de_,age_) do{ ui_claude_session_t*x=&c.sessions[i_]; strcpy(x->id,id_); strcpy(x->project,pr_); x->state=st_; strcpy(x->detail,de_); x->age_s=age_; }while(0)
-    if(!strcmp(cl,"working")){ SES(0,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=1; }
+    if(strcmp(cl,"none") && strcmp(cl,"nousage")){ c.five_hour=w5; c.seven_day=w7; c.usage_known=true; c.age_s=35;
+      c.model_week=(ui_claude_window_t){true,3,4*86400+15*3600}; strcpy(c.model_label,"Fable"); }  // as omp reports it
+    // Sessions are Claude Code's unless named otherwise; "mixed" and "question" have omp ones too.
+    #define SES(i_,id_,pr_,st_,de_,age_) do{ ui_claude_session_t*x=&c.sessions[i_]; strcpy(x->id,id_); strcpy(x->project,pr_); strcpy(x->agent,"Claude"); x->state=st_; strcpy(x->detail,de_); x->age_s=age_; }while(0)
+    // "working": usage as Claude Code's status line gives it (no per-model limit: two meters).
+    if(!strcmp(cl,"working")){ SES(0,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=1;
+      c.model_week=(ui_claude_window_t){false,0,-1}; c.model_label[0]=0; }
     if(!strcmp(cl,"permission")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
     if(!strcmp(cl,"question")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"a0c4e9f1","dotfiles",UI_CLAUDE_QUESTION,"",37);
-      SES(2,"77b0e1d2","website",UI_CLAUDE_INPUT,"",81); c.n_sessions=3; }
+      SES(2,"77b0e1d2","website",UI_CLAUDE_INPUT,"",81); c.n_sessions=3; strcpy(c.sessions[1].agent,"omp"); }
     if(!strcmp(cl,"question1")){ SES(0,"a0c4e9f1","dotfiles",UI_CLAUDE_QUESTION,"",37); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
     if(!strcmp(cl,"input")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_INPUT,"",95); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
     if(!strcmp(cl,"mixed")||!strcmp(cl,"nousage")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"a0c4e9f1","dotfiles",UI_CLAUDE_INPUT,"",192);
-      SES(2,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); SES(3,"5d6e7f80","notes",UI_CLAUDE_DONE,"",420); c.n_sessions=4; }
+      SES(2,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); SES(3,"5d6e7f80","notes",UI_CLAUDE_DONE,"",420); c.n_sessions=4;
+      strcpy(c.sessions[1].agent,"omp"); strcpy(c.sessions[3].agent,"omp"); }
     if(!strcmp(cl,"stale")){ c.age_s=25*60; c.seven_day.known=false; c.seven_day.resets_in_s=-1; SES(0,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=1; }
-    if(!strcmp(cl,"four")){ c.five_hour.pct=87; c.seven_day.pct=97; c.five_hour.resets_in_s=40*60;
+    if(!strcmp(cl,"four")){ c.five_hour.pct=87; c.seven_day.pct=97; c.five_hour.resets_in_s=40*60; c.model_week.pct=100;
+      strcpy(c.model_label,"WWWWWWWWWWWWWWW");
       SES(0,"3f2a91c0","infrastructure-terraform-modu",UI_CLAUDE_PERMISSION,"mcp__github__create_pul",4000);
       SES(1,"a0c4e9f1","une-application-tres-longue-x",UI_CLAUDE_INPUT,"",7300);
       SES(2,"77b0e1d2","WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",UI_CLAUDE_WORKING,"",100000);
-      SES(3,"5d6e7f80","",UI_CLAUDE_DONE,"",-1); c.n_sessions=4; }
+      SES(3,"5d6e7f80","",UI_CLAUDE_DONE,"",-1); c.n_sessions=4;
+      strcpy(c.sessions[0].agent,"WWWWWWWWWWWWWWW");  // the longest agent name (15 bytes)...
+      c.sessions[3].agent[0]=0; }                     // ...and none (an older companion)
     ui_set_claude(&c);
     // BUREAU_CLAUDE_SEQ: 3 s later the same message again (no second toast), "new" a second
     // session that starts waiting for approval (a toast for it), "away" the computer leaves.
     const char*seq=getenv("BUREAU_CLAUDE_SEQ");
     if(seq){ run(300);
-      if(!strcmp(seq,"new")){ c.sessions[c.n_sessions-1]=(ui_claude_session_t){"99aa88bb","api",UI_CLAUDE_PERMISSION,"Edit",1}; }
+      if(!strcmp(seq,"new")){ c.sessions[c.n_sessions-1]=(ui_claude_session_t){.id="99aa88bb",.project="api",.agent="Claude",.state=UI_CLAUDE_PERMISSION,.detail="Edit",.age_s=1}; }
       if(!strcmp(seq,"away")) online=false; else ui_set_claude(&c); }
   }
   run(200);

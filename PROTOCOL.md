@@ -193,11 +193,12 @@ art, for tinting the Music tab, so the board never has to look at pixels:
 It is a new optional field, so it is backward compatible (no change to `v`):
 older firmware ignores fields it doesn't know.
 
-### `claude`
+### `claude` (AI agents)
 
-Claude Code activity on the computer: plan usage and what each running session
-is doing. Sent when anything changes and at least every 60 s while the
-capability is on. Every field is optional; a missing field means "unknown".
+AI coding agents on the computer (Claude Code, omp, ...): Claude Code's plan usage and
+what each running session is doing. The board calls the page **Agents**; the message and
+capability keep their first name, `claude`. Sent when anything changes and at least every
+60 s while the capability is on. Every field is optional; a missing field means "unknown".
 
 ```json
 {
@@ -206,23 +207,32 @@ capability is on. Every field is optional; a missing field means "unknown".
     "usage": {
       "five_hour": { "pct": 42, "resets_in_s": 7200 },
       "seven_day": { "pct": 18, "resets_in_s": 401000 },
+      "seven_day_model": { "label": "Fable", "pct": 3, "resets_in_s": 401000 },
       "age_s": 35
     },
     "sessions": [
-      { "id": "3f2a91c0", "project": "bureau", "state": "permission", "detail": "Bash", "age_s": 4 },
-      { "id": "77b0e1d2", "project": "website", "state": "working", "age_s": 81 }
+      { "id": "3f2a91c0", "agent": "Claude", "project": "bureau", "state": "permission", "detail": "Bash", "age_s": 4 },
+      { "id": "77b0e1d2", "agent": "omp", "project": "website", "state": "working", "age_s": 81 }
     ]
   }
 }
 ```
 
-- `usage` comes only from Claude Code's status line `rate_limits`, which Claude Code
-  provides for Pro/Max subscriptions after a session's first reply. It is omitted
-  (or `null`) when unknown; each window may be missing on its own. `pct` is 0–100,
-  `resets_in_s` is seconds until that window resets, counted from when the message is sent; `age_s` is how old the
-  reading is. The board never shows a missing window as 0 %.
+- `usage` is the Claude plan's usage: from Claude Code's status line `rate_limits` (Pro/Max
+  subscriptions, after a session's first reply) or from the plan usage omp keeps (`omp usage
+  --json`, its Anthropic 5-hour and 7-day windows), whichever reading is newer. It is omitted
+  (or `null`) when unknown; each window may be missing on its own. `pct` is 0–100 (used; the
+  board also shows what is left), `resets_in_s` is seconds until that window resets, counted
+  from when the message is sent; `age_s` is how old the reading is. The board never shows a
+  missing window as 0 %.
+  - `seven_day_model`: optional, a weekly limit on one model (Claude's usage screen lists it
+    under the plan-wide weekly limit), with `label` (≤ 15 bytes, the model's name). Only omp
+    reports it today; without a `label` the board leaves it out. Older boards ignore it.
 - `sessions`: up to 4, most urgent first (`permission`, `question`, `input`, `working`, `done`).
-  - `id`: first 8 hex characters of Claude Code's session id (opaque, for tracking only).
+  - `id`: first 8 hex characters of the session id (opaque, for tracking only).
+  - `agent`: optional, ≤ 15 bytes: which AI tool the session belongs to (`Claude` for
+    Claude Code, `omp`). Shown next to the session; older boards ignore it, older companions
+    don't send it.
   - `project`: last path component of the session's working directory, ≤ 31 bytes.
   - `state`: `working` (a prompt is being handled), `permission` (Claude is waiting
     for a permission decision), `question` (Claude asked the user something: the

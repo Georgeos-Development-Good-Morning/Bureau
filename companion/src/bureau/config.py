@@ -221,7 +221,7 @@ def load(path: Path | None = None) -> Config:
         log.info("no config at %s, using defaults (run `bureau init` to create one)", path)
 
     try:
-        return _build(raw)
+        return _build(raw, path.parent)
     except ConfigError:
         raise
     except KeyError as e:
@@ -230,7 +230,8 @@ def load(path: Path | None = None) -> Config:
         raise ConfigError(f"config.toml: a setting has the wrong kind of value ({type(e).__name__}: {e})") from None
 
 
-def _build(raw: dict) -> Config:
+def _build(raw: dict, folder: Path) -> Config:
+    """`folder`: where config.toml was looked for; files the companion keeps go next to it."""
     board = raw.get("board", {})
     shortcuts = [
         Shortcut(id=s["id"], label=s.get("label", s["id"]), kind=s["kind"],
@@ -279,7 +280,21 @@ def _build(raw: dict) -> Config:
     countdowns = CountdownConfig(urls=[str(u) for u in cd.get("urls", [])], events=events,
                                  days=int(cd.get("days", 90)))
     cl = raw.get("claude", {})
-    claude = ClaudeConfig(enabled=isinstance(cl, dict) and cl.get("enabled") is True)
+    enabled = isinstance(cl, dict) and cl.get("enabled") is True
+    # The plan usage omp keeps (`omp usage`) is read too unless `omp_usage = false`. Sessions
+    # and usage are kept next to config.toml so a companion restart doesn't forget them.
+    # `flash_lights = ["desk"]`: those lights turn orange for 5 s when a session starts needing
+    # you (`flash_on` narrows when: a permission prompt, a question, a finished turn), and red
+    # when the current session's usage reaches `usage_alert_pct` (90; 0 turns that off).
+    raw_lights = cl.get("flash_lights", []) if enabled else []
+    raw_lights = [raw_lights] if isinstance(raw_lights, str) else raw_lights   # "desk" means ["desk"]
+    flash_lights = tuple(str(x) for x in raw_lights if isinstance(x, str) and x) if isinstance(raw_lights, list) else ()
+    flash_on = tuple(s for s in (cl.get("flash_on", ClaudeConfig.flash_on) if enabled else ())
+                     if s in ("permission", "question", "input"))
+    usage_alert_pct = max(0, min(100, int(cl.get("usage_alert_pct", 90)))) if flash_lights else 0
+    claude = ClaudeConfig(enabled=enabled, omp_usage=enabled and cl.get("omp_usage", True) is not False,
+                          state=folder / "claude-state.json" if enabled else None,
+                          flash_lights=flash_lights, flash_on=flash_on, usage_alert_pct=usage_alert_pct)
     sites = [Site(name=str(s.get("name", s["url"])), url=str(s["url"])) for s in raw.get("sites", [])]
     return Config(
         host=board.get("host", "bureau.local"),

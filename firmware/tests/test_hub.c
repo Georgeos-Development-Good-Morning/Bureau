@@ -561,6 +561,18 @@ static void test_claude(void)
     CHECK(c.n_sessions == 2 && c.sessions[0].state == UI_CLAUDE_PERMISSION && !strcmp(c.sessions[0].id, "3f2a91c0"));
     CHECK(!strcmp(c.sessions[0].project, "bureau") && !strcmp(c.sessions[0].detail, "Bash") && c.sessions[0].age_s == 4);
     CHECK(c.sessions[1].state == UI_CLAUDE_WORKING && c.sessions[1].detail[0] == 0 && c.sessions[1].age_s == 81);
+    CHECK(c.sessions[0].agent[0] == 0);  // no `agent` (older companion): empty, the page names none
+    cJSON_Delete(j);
+
+    // `agent`: which AI tool. Kept to 15 bytes, cut between characters; not a string: ignored.
+    j = parse("{\"sessions\":[{\"id\":\"aaaaaaa1\",\"agent\":\"omp\",\"state\":\"question\"},"
+              "{\"id\":\"aaaaaaa2\",\"agent\":\"Agent \\u00e9\\u00e9\\u00e9\\u00e9\\u00e9\",\"state\":\"working\"},"
+              "{\"id\":\"aaaaaaa3\",\"agent\":7,\"state\":\"done\"}]}");
+    hub_parse_claude(j, &c);
+    CHECK(c.n_sessions == 3 && !strcmp(c.sessions[0].agent, "omp") && c.sessions[0].state == UI_CLAUDE_QUESTION);
+    // "Agent " + five 2-byte "é" is 16 bytes: four fit in 15, the fifth isn't cut in half.
+    CHECK(strlen(c.sessions[1].agent) == 14 && !strncmp(c.sessions[1].agent, "Agent \xc3\xa9", 8));
+    CHECK(c.sessions[2].agent[0] == 0);
     cJSON_Delete(j);
 
     // No usage at all, null usage, an empty object: unknown, never 0 %.
@@ -589,6 +601,28 @@ static void test_claude(void)
     j = parse("{\"usage\":{\"five_hour\":{\"pct\":0}}}");  // a real 0 % is known
     hub_parse_claude(j, &c);
     CHECK(c.usage_known && c.five_hour.known && c.five_hour.pct == 0 && !c.seven_day.known);
+    CHECK(!c.model_week.known && c.model_label[0] == 0 && c.model_week.resets_in_s == -1);
+    cJSON_Delete(j);
+
+    // `seven_day_model`: a weekly limit on one model, shown under its label.
+    j = parse("{\"usage\":{\"seven_day_model\":{\"label\":\"Fable\",\"pct\":12.6,\"resets_in_s\":3600}}}");
+    hub_parse_claude(j, &c);
+    CHECK(c.usage_known && c.model_week.known && c.model_week.pct == 13 && c.model_week.resets_in_s == 3600);
+    CHECK(!strcmp(c.model_label, "Fable") && !c.five_hour.known);
+    cJSON_Delete(j);
+    // Without a label it isn't shown (nothing to call it); a label cut to 15 bytes.
+    j = parse("{\"usage\":{\"seven_day_model\":{\"pct\":50}}}");
+    hub_parse_claude(j, &c);
+    CHECK(!c.usage_known && !c.model_week.known && c.model_label[0] == 0);
+    cJSON_Delete(j);
+    // A label but no usable pct: nothing to show, and no stray name left behind.
+    j = parse("{\"usage\":{\"seven_day_model\":{\"label\":\"Fable\",\"pct\":\"3\"}}}");
+    hub_parse_claude(j, &c);
+    CHECK(!c.usage_known && !c.model_week.known && c.model_label[0] == 0);
+    cJSON_Delete(j);
+    j = parse("{\"usage\":{\"seven_day_model\":{\"label\":\"A-very-long-model-name\",\"pct\":200}}}");
+    hub_parse_claude(j, &c);
+    CHECK(strlen(c.model_label) == 15 && c.model_week.pct == 100 && c.model_week.resets_in_s == -1);
     cJSON_Delete(j);
 
     // Sessions: unknown or missing states skipped, at most four, long strings cut, bad numbers.

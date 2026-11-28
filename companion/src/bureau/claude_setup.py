@@ -241,7 +241,8 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
         raise
 
 
-def _spool_on(spool: Path) -> None:
+def spool_on(spool: Path) -> None:
+    """Creates the private spool folder: hooks (Claude Code's and omp's) write only into an existing one."""
     spool.mkdir(parents=True, exist_ok=True, mode=0o700)
     if os.name == "posix":
         spool.chmod(0o700)
@@ -310,7 +311,7 @@ def main(write: bool = False, undo: bool = False, path: Path | None = None,
     if undo:
         _spool_off(spool)
     else:
-        _spool_on(spool)
+        spool_on(spool)
         print("\nNew Claude Code sessions pick this up. Turn it on in Bureau's config.toml:"
               "\n\n[claude]\nenabled = true")
     return 0

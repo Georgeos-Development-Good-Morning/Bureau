@@ -1,4 +1,8 @@
-"""Claude Code: plan usage and what each running session is doing.
+"""AI agents (the `claude` integration): plan usage and what each running session is doing.
+
+Sessions come from Claude Code and from other AI tools that feed the same hook (omp, via
+`bureau omp-setup`); each is sent with its `agent` name ("Claude" when the hook names none).
+Plan usage is Claude Code's.
 
 Claude Code's hooks and status line (`bureau claude-hook`, `bureau
 claude-statusline`, see claude_hook.py) drop small JSON files into a spool
@@ -27,12 +31,13 @@ import logging
 import math
 import os
 import stat
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from ...claude_hook import (HOOK_EVENTS, MAX_AGE_S, MAX_FILE_BYTES, PROJECT_MAX_BYTES,
+from ...claude_hook import (AGENT_MAX_BYTES, HOOK_EVENTS, MAX_AGE_S, MAX_FILE_BYTES, PROJECT_MAX_BYTES,
                             STATUS_EVENT, TOOL_MAX_BYTES, WINDOWS, clip_utf8, prune,
                             session_id8)
 
@@ -42,6 +47,8 @@ MAX_SESSIONS = 4               # rows on the board
 MAX_PER_TICK = 200             # spool files read per drain
 MAX_SPOOL_FILES = 2000         # beyond this, the oldest are deleted unread
 DONE_TTL_S = 10 * 60
+IDLE_MAX_AGE_S = 8 * 3600      # a session waiting for you stays this long without an event
+ALERT_FRESH_S = 60.0           # a light alert for a wait older than this (replayed) is skipped
 RESEND_S = 60.0
 FUTURE_SLACK_S = 300.0         # clock skew allowed for an event's timestamp
 PRUNE_EVERY_S = 60.0
@@ -49,12 +56,30 @@ RANK = {"permission": 0, "question": 1, "input": 2, "working": 3, "done": 4}
 WAITING = ("permission", "question")   # someone has to answer
 QUESTION_TOOLS = frozenset({"AskUserQuestion"})
 QUESTION_NOTIFICATIONS = frozenset({"elicitation_dialog", "elicitation_url_dialog"})
+DEFAULT_AGENT = "Claude"  # sessions whose hook doesn't name its tool (Claude Code's own hooks)
+USAGE_SOURCE_PERIOD_S = 120.0  # how often another usage source (omp) is asked
+MODEL_WINDOW = "seven_day_model"   # a weekly limit on one model (Claude's "Fable"); only omp reports it
+
+# (when read, {window: {pct, resets_at[, label]}})
+UsageReading = tuple[float, dict[str, dict[str, Any]]]
 
 
 @dataclass
 class ClaudeConfig:
     enabled: bool = False
     spool: Path | None = None   # None: paths.claude_spool_dir()
+    omp_usage: bool = False     # also read the plan usage omp keeps (config.toml: on unless false)
+    # Where sessions and usage are kept between companion restarts (config.toml loading sets
+    # it next to the spool); None: in memory only.
+    state: Path | None = None
+    # When a session starts needing you, these Govee lights turn red for 5 s, then back to their
+    # own colour (config.toml `flash_lights`), for these states (`flash_on`: "permission",
+    # "question", "input" = its turn ended).
+    flash_lights: tuple[str, ...] = ()
+    flash_on: tuple[str, ...] = ("permission", "question", "input")
+    # The current session (5-hour window) reaching this % turns the same lights red, once per
+    # window (config.toml `usage_alert_pct`, 90 by default with flash_lights); 0: never.
+    usage_alert_pct: int = 0
 
 
 @dataclass
@@ -65,6 +90,7 @@ class _Session:
     detail: str | None
     since: float                # when it entered `state`
     last: float                 # last event of any kind
+    agent: str | None = None    # which AI tool ("omp"); None: Claude Code
 
 
 def _num(value: Any) -> float | None:
@@ -72,6 +98,11 @@ def _num(value: Any) -> float | None:
         return None
     value = float(value)
     return value if math.isfinite(value) else None
+
+
+def _window_ok(w: Any) -> bool:
+    """A saved usage window the payload can use: finite pct and reset time."""
+    return isinstance(w, dict) and _num(w.get("pct")) is not None and _num(w.get("resets_at")) is not None
 
 
 def parse_event(raw: bytes) -> dict[str, Any] | None:
@@ -97,6 +128,8 @@ def parse_event(raw: bytes) -> dict[str, Any] | None:
         ev["project"] = clip_utf8(obj["project"], PROJECT_MAX_BYTES) or None
     if isinstance(obj.get("tool"), str):
         ev["tool"] = clip_utf8(obj["tool"], TOOL_MAX_BYTES) or None
+    if isinstance(obj.get("agent"), str):
+        ev["agent"] = clip_utf8(obj["agent"], AGENT_MAX_BYTES) or None
     if isinstance(obj.get("notification_type"), str):
         ev["notification_type"] = obj["notification_type"][:32]
     limits = obj.get("rate_limits")
@@ -114,17 +147,31 @@ def parse_event(raw: bytes) -> dict[str, Any] | None:
 
 
 class ClaudeTracker:
-    def __init__(self, config: ClaudeConfig, clock: Callable[[], float] = time.time) -> None:
+    def __init__(self, config: ClaudeConfig, clock: Callable[[], float] = time.time,
+                 usage_source: Callable[[], UsageReading | None] | None = None) -> None:
         self.config = config
         self.clock = clock      # wall clock: hook timestamps are wall-clock times
         self.sessions: dict[str, _Session] = {}
-        self.usage: dict[str, dict[str, float]] | None = None
+        self.usage: dict[str, dict[str, float]] | None = None   # the plan-wide windows
         self.usage_ts = 0.0
+        # The per-model weekly limit, kept on its own: only omp reports it, and a newer Claude
+        # Code status line (which has none) must not throw an older omp reading's away.
+        self.model_usage: dict[str, Any] | None = None
+        self.model_ts = 0.0
         self.last_event: float | None = None
         self._started = False
         self._last_sig: str | None = None
         self._last_sent = 0.0
         self._last_prune = float("-inf")
+        self._alerts: list[tuple[str, str, float]] = []   # (session, state, when) that started needing you
+        self._usage_alert = False                  # the current session just reached usage_alert_pct
+        self._usage_alerted_for: float | None = None   # resets_at of the 5-hour window it did for
+        # Plan usage from somewhere other than Claude Code's status line (omp_usage.read_usage).
+        # It can take seconds, so it runs in its own thread; the newest reading of either wins.
+        self.usage_source = usage_source
+        self._source_result: UsageReading | None = None
+        self._source_thread: threading.Thread | None = None
+        self._source_next = float("-inf")
 
     @property
     def capabilities(self) -> set[str]:
@@ -139,12 +186,59 @@ class ClaudeTracker:
         return claude_spool_dir()
 
     def start(self) -> None:
-        """Makes the spool directory (owner-only) so the hooks start writing."""
+        """Makes the spool directory (owner-only) so the hooks start writing, and picks up the
+        sessions and usage the companion knew before it restarted."""
         self._started = True
         spool = self.spool
         spool.mkdir(parents=True, exist_ok=True, mode=0o700)
         if os.name == "posix" and stat.S_IMODE(spool.stat().st_mode) & 0o077:
             spool.chmod(0o700)
+        self._load_state()
+
+    # ---- kept between restarts --------------------------------------------
+    # A Claude Code session waiting for you sends nothing, so one the companion forgot when it
+    # restarted would stay off the board until its next prompt.
+    def _load_state(self) -> None:
+        path = self.config.state
+        if path is None or not path.is_file():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            for row in raw.get("sessions", []):
+                s = _Session(**{k: row.get(k) for k in _Session.__dataclass_fields__})
+                if (isinstance(s.id, str) and session_id8(s.id) == s.id and s.state in (*RANK, None)
+                        and isinstance(s.since, (int, float)) and isinstance(s.last, (int, float))
+                        and all(v is None or isinstance(v, str) for v in (s.project, s.detail, s.agent))):
+                    self.sessions.setdefault(s.id, s)
+            usage, ts = raw.get("usage"), raw.get("usage_ts")
+            if isinstance(usage, dict) and isinstance(ts, (int, float)) and ts > self.usage_ts:
+                usage = {k: w for k, w in usage.items() if k in WINDOWS and _window_ok(w)}
+                if usage:
+                    self.usage, self.usage_ts = usage, float(ts)
+            model, mts = raw.get("model_usage"), raw.get("model_ts")
+            if (_window_ok(model) and isinstance(model.get("label"), str) and isinstance(mts, (int, float))
+                    and mts > self.model_ts):
+                self.model_usage, self.model_ts = model, float(mts)
+            alerted = raw.get("usage_alerted_for")
+            if isinstance(alerted, (int, float)) and not isinstance(alerted, bool):
+                self._usage_alerted_for = float(alerted)
+        except (OSError, ValueError, TypeError, AttributeError) as e:
+            log.debug("ignoring the saved claude state: %s", type(e).__name__)
+
+    def _save_state(self) -> None:
+        path = self.config.state
+        if path is None:
+            return
+        data = {"sessions": [vars(s) for s in self.sessions.values()],
+                "usage": self.usage, "usage_ts": self.usage_ts,
+                "model_usage": self.model_usage, "model_ts": self.model_ts,
+                "usage_alerted_for": self._usage_alerted_for}
+        try:
+            tmp = path.with_name(path.name + ".tmp")
+            tmp.write_text(json.dumps(data), encoding="utf-8")
+            os.replace(tmp, path)
+        except OSError as e:
+            log.debug("couldn't save the claude state: %s", type(e).__name__)
 
     # ---- spool ----------------------------------------------------------
     def drain(self, now: float, delete: bool = True) -> int:
@@ -206,8 +300,13 @@ class ClaudeTracker:
         self.last_event = max(self.last_event or ts, ts)
         sid = ev.get("session")
         if name == STATUS_EVENT:
-            if ev.get("rate_limits") and ts >= self.usage_ts:
-                self.usage, self.usage_ts = ev["rate_limits"], ts
+            limits = ev.get("rate_limits") or {}
+            plan = {k: v for k, v in limits.items() if k != MODEL_WINDOW}
+            if plan and ts >= self.usage_ts:
+                self._check_usage_alert(plan)
+                self.usage, self.usage_ts = plan, ts
+            if limits.get(MODEL_WINDOW) and ts >= self.model_ts:
+                self.model_usage, self.model_ts = limits[MODEL_WINDOW], ts
             if sid in self.sessions:
                 self.sessions[sid].last = max(self.sessions[sid].last, ts)
             return
@@ -219,11 +318,15 @@ class ClaudeTracker:
             s = self.sessions[sid] = _Session(sid, None, None, None, ts, ts)
         if ev.get("project"):
             s.project = ev["project"]
+        if ev.get("agent"):
+            s.agent = ev["agent"]
         s.last = max(s.last, ts)
 
         def enter(state: str, detail: str | None = None) -> None:
             if s.state != state:
                 s.state, s.since, s.detail = state, ts, None
+                if state in self.config.flash_on:
+                    self._alerts.append((sid, state, ts))   # it starts needing you: see take_alerts()
             if state == "permission" and detail:
                 s.detail = detail
 
@@ -251,7 +354,10 @@ class ClaudeTracker:
 
     def expire(self, now: float) -> None:
         for sid, s in list(self.sessions.items()):
-            if now - s.last > MAX_AGE_S or (s.state == "done" and now - s.since > DONE_TTL_S):
+            # A session waiting for you can sit untouched for hours (Claude Code sends nothing
+            # meanwhile); anything else that falls silent that long has ended without saying so.
+            max_age = IDLE_MAX_AGE_S if s.state == "input" else MAX_AGE_S
+            if now - s.last > max_age or (s.state == "done" and now - s.since > DONE_TTL_S):
                 del self.sessions[sid]
 
     # ---- payload ---------------------------------------------------------
@@ -262,7 +368,7 @@ class ClaudeTracker:
         shown.sort(key=lambda s: (RANK[s.state], s.since if RANK[s.state] <= RANK["input"] else -s.since, s.id))
         sessions = []
         for s in shown[:MAX_SESSIONS]:
-            row: dict[str, Any] = {"id": s.id}
+            row: dict[str, Any] = {"id": s.id, "agent": s.agent or DEFAULT_AGENT}
             if s.project:
                 row["project"] = s.project
             row["state"] = s.state
@@ -276,8 +382,13 @@ class ClaudeTracker:
             w = (self.usage or {}).get(window)
             if w and w["resets_at"] > now:
                 usage[window] = {"pct": int(round(w["pct"])), "resets_in_s": int(w["resets_at"] - now)}
+        plan_known = bool(usage)
+        m = self.model_usage
+        if m and m["resets_at"] > now and m.get("label"):
+            usage[MODEL_WINDOW] = {"label": m["label"], "pct": int(round(m["pct"])),
+                                   "resets_in_s": int(m["resets_at"] - now)}
         if usage:
-            usage["age_s"] = max(0, int(now - self.usage_ts))
+            usage["age_s"] = max(0, int(now - (self.usage_ts if plan_known else self.model_ts)))
             data["usage"] = usage
         data["sessions"] = sessions
         return data
@@ -297,13 +408,61 @@ class ClaudeTracker:
         if not self._started:
             self.start()
         self.drain(now)
+        self._poll_usage_source(now)
         self.expire(now)
         data = self.payload(now)
         sig = self._signature(data)
         if sig == self._last_sig and now - self._last_sent < RESEND_S:
             return None
         self._last_sig, self._last_sent = sig, now
+        self._save_state()   # something changed: a restart picks up from here
         return data
+
+    def take_alerts(self, now: float | None = None) -> list[tuple[str, str]]:
+        """(session, state) for each session that started needing you (a state in `flash_on`)
+        in the last ALERT_FRESH_S, since the last call. A state sent again (omp's heartbeat) or
+        restored after a restart isn't new; one replayed from the spool after the companion was
+        down (a question answered long ago) is too old: neither is here."""
+        now = self.clock() if now is None else now
+        alerts, self._alerts = self._alerts, []
+        return [(sid, state) for sid, state, ts in alerts if now - ts <= ALERT_FRESH_S]
+
+    def take_usage_alert(self) -> bool:
+        """True once when the current session (5-hour window) reached `usage_alert_pct`."""
+        hit, self._usage_alert = self._usage_alert, False
+        return hit
+
+    def _check_usage_alert(self, plan: dict[str, Any]) -> None:
+        """Did the 5-hour window reach the line? Once per window (by its reset time), whatever
+        readings come after, even across companion restarts (kept in the state file)."""
+        limit = self.config.usage_alert_pct
+        new = plan.get("five_hour")
+        if not limit or not isinstance(new, dict) or (_num(new.get("pct")) or 0) < limit:
+            return
+        reset = _num(new.get("resets_at")) or 0.0
+        if self._usage_alerted_for is not None and abs(self._usage_alerted_for - reset) < 600:
+            return
+        self._usage_alerted_for, self._usage_alert = reset, True
+
+    def _poll_usage_source(self, now: float) -> None:
+        """Applies the last reading of the extra usage source, and asks it again when due."""
+        if self.usage_source is None:
+            return
+        got, self._source_result = self._source_result, None
+        if got is not None:
+            ts, limits = got
+            self.apply({"ts": ts, "event": STATUS_EVENT, "rate_limits": limits})
+        busy = self._source_thread is not None and self._source_thread.is_alive()
+        if now >= self._source_next and not busy:
+            self._source_next = now + USAGE_SOURCE_PERIOD_S
+            self._source_thread = threading.Thread(target=self._read_source, name="usage-source", daemon=True)
+            self._source_thread.start()
+
+    def _read_source(self) -> None:
+        try:
+            self._source_result = self.usage_source() if self.usage_source else None
+        except Exception as e:      # a broken source must not stop the tracker
+            log.debug("usage source failed: %s", type(e).__name__)
 
     def resend(self) -> None:
         """A new connection: the next update() sends whatever the state is."""
@@ -314,6 +473,15 @@ class ClaudeTracker:
         now = self.clock()
         spool = self.spool
         info: dict[str, Any] = {"spool": str(spool), "spool exists": spool.is_dir()}
+        if self.usage_source is not None:
+            try:
+                reading = self.usage_source()
+            except Exception:
+                reading = None
+            names = {"five_hour": "5-hour", "seven_day": "weekly"}
+            info["plan usage from omp"] = (", ".join(f"{names[k]} {round(v['pct'])} % used"
+                                                     for k, v in reading[1].items() if k in names)
+                                           if reading else "none (is omp signed in to a Claude plan?)")
         if not spool.is_dir():
             return info
         peek = ClaudeTracker(ClaudeConfig(True, spool), self.clock)
