@@ -96,11 +96,11 @@ menu "Bureau"
 
     config BUREAU_SHOPPING
         bool "Shopping list (tab and phone page)"
-        default n
+        default y
         help
             The Shopping tab and its phone page at http://<hostname>.local
-            (page and /api/shopping). Off for now, while the companion
-            connection is being sorted out. A list already saved on the
-            board is kept and comes back when this is turned on again.
+            (page and /api/shopping). Turn off to build without them; a list
+            already saved on the board is kept and comes back when this is
+            turned on again.
 
 endmenu
