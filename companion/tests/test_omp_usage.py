@@ -28,7 +28,7 @@ REPORT = {
                  "amount": {"used": 0, "limit": 100, "usedFraction": 0, "unit": "percent"}},
             ],
             "metadata": {"email": "someone@example.com", "orgName": "Someone's Organization",
-                         "accountId": "f372876b", "subscriptionPlan": "Max 5x"},
+                         "accountId": "00000000", "subscriptionPlan": "Max 5x"},
         },
     ],
 }
