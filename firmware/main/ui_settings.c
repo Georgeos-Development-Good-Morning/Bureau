@@ -517,9 +517,12 @@ static lv_obj_t *section_build(int sec)
     }
     case SEC_APPS: {
         lv_obj_t *g = group(p, "SHOW IN THE DOCK AND ALL APPS");
-        static const int APPS[] = {SET_TAB_MUSIC, SET_TAB_LIGHTS, SET_TAB_SHOPPING, SET_TAB_SYSTEM,
-                                   SET_TAB_SHORTCUTS, SET_TAB_AGENDA, SET_TAB_GITHUB, SET_TAB_CLAUDE,
-                                   SET_TAB_TRANSIT};
+        static const int APPS[] = {SET_TAB_MUSIC, SET_TAB_LIGHTS,
+#ifdef CONFIG_BUREAU_SHOPPING
+                                   SET_TAB_SHOPPING,
+#endif
+                                   SET_TAB_SYSTEM, SET_TAB_SHORTCUTS, SET_TAB_AGENDA, SET_TAB_GITHUB,
+                                   SET_TAB_CLAUDE, SET_TAB_TRANSIT};
         for (size_t k = 0; k < sizeof(APPS) / sizeof(APPS[0]); k++) {
             row(g, APPS[k], false);
             if (APPS[k] == SET_TAB_CLAUDE) row(g, SET_CLAUDE_ALERTS, true);
@@ -612,9 +615,11 @@ static lv_obj_t *section_build(int sec)
         s_about_pc_dot = ui_dot(pill, 10, TK.text3);
         s_about_pc = ui_label(pill, FT.body, TK.text2, "");
         button_row(g, "Hardware test", "Open", selftest_cb, NULL);
+#ifdef CONFIG_BUREAU_SHOPPING
         lv_obj_t *g2 = group(p, "FROM A PHONE");
         lv_obj_t *url = info_row(g2, "Shopping list", "http://" CONFIG_BUREAU_HOSTNAME ".local");
         ui_text_color(url, TK.accent);
+#endif
         note(p, "Language and shortcuts are set in the Bureau app on your computer.");
         about_refresh();
         break;

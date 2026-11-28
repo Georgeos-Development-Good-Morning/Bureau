@@ -400,8 +400,12 @@ static void connect_build(lv_obj_t *t, ui_pal_t p)
     s_cn_title = text(t, FT.heading, p.fg, "", 68, 2);
     s_cn_hint = text(t, FT.label, p.fg2, "", 68, 32);
     // Works without the computer: say what the address is for.
+#ifdef CONFIG_BUREAU_SHOPPING
     s_cn_host = ui_label(t, FT.caption, p.fg2,
                          "Shopping list from your phone: http://" CONFIG_BUREAU_HOSTNAME ".local");
+#else
+    s_cn_host = ui_label(t, FT.caption, p.fg2, "Board address: " CONFIG_BUREAU_HOSTNAME ".local");
+#endif
     lv_obj_align(s_cn_host, LV_ALIGN_BOTTOM_LEFT, 68, 2);
 }
 

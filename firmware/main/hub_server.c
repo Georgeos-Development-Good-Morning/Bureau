@@ -1123,7 +1123,9 @@ void hub_server_start(void)
         .uri = "/ws", .method = HTTP_GET, .handler = ws_handler, .is_websocket = true,
     };
     httpd_register_uri_handler(s_server, &ws);
+#ifdef CONFIG_BUREAU_SHOPPING
     shopping_web_register(s_server);  // the page at / and its API
+#endif
     ota_register(s_server);           // POST /update
     static const esp_timer_create_args_t diag_args = {.callback = diag_timer_cb, .name = "hub_diag"};
     esp_timer_handle_t diag_timer;

@@ -297,7 +297,14 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_SHOPPING]; }  // lives on the board: no computer needed
+static bool available(void)  // lives on the board: no computer needed
+{
+#ifdef CONFIG_BUREAU_SHOPPING
+    return g_ui.set.on[SET_TAB_SHOPPING];
+#else
+    return false;  // built without the shopping list (Kconfig BUREAU_SHOPPING)
+#endif
+}
 
 const ui_page_t ui_page_shopping = {
     .name_en = "Shopping", .glyph = UI_GLYPH_BASKET, .identity = UI_ID_SHOPPING,
