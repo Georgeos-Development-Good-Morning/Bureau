@@ -107,12 +107,28 @@ SCAN_MESSAGE = govee_message("scan", {"account_topic": "reserve"})
 _HOME_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
 
 
-def local_ipv4s() -> list[str]:
+_addr_cache: tuple[float, list[str]] = (float("-inf"), [])
+_addr_lock = threading.Lock()
+
+
+def local_ipv4s(max_age: float = 60.0) -> list[str]:
     """This computer's home-network (RFC 1918) IPv4 addresses.
 
     Lights are only ever on a home network: VPN (Tailscale's 100.64/10), public,
     loopback and link-local addresses are left out, so the scan never goes there.
+    Kept for `max_age` seconds: looking up the host name can block on a broken DNS.
     """
+    global _addr_cache
+    with _addr_lock:
+        at, cached = _addr_cache
+        if time.monotonic() - at < max_age:
+            return list(cached)
+        found = _find_local_ipv4s()
+        _addr_cache = (time.monotonic(), found)
+        return list(found)
+
+
+def _find_local_ipv4s() -> list[str]:
     addrs: set[str] = set()
     try:
         addrs.update(info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET))
@@ -282,11 +298,14 @@ class Lights:
             return False
 
     def _scan(self) -> None:
-        sock = self._sock
-        if not sock:
+        # From a socket of its own: send_scan changes the multicast adapter, which must
+        # not touch the listening socket. Lights answer on port 4002 whatever the source port.
+        if not self._sock:
             return
         try:
-            send_scan(sock, self.scan_addr)
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
+                send_scan(s, self.scan_addr)
         except OSError as e:
             log.warning("couldn't send the Govee scan: %s", e)
 

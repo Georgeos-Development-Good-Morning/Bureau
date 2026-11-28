@@ -52,9 +52,18 @@ def decode(raw: str | bytes) -> Message:
     return Message(type=t, data=data, v=v)
 
 
-def hello(token: str, version: str, os_name: str, capabilities: set[str]) -> Message:
-    return Message("hello", {
+def hello(token: str, version: str, os_name: str, capabilities: set[str],
+          computer: str = "", yield_: bool = False) -> Message:
+    """`computer` names this machine to another companion the board turns away;
+    `yield_` (after being replaced) asks the board not to take over from one still talking."""
+    companion = {"name": "bureau", "version": version, "os": os_name}
+    if computer:
+        companion["computer"] = computer
+    data: dict[str, Any] = {
         "token": token,
-        "companion": {"name": "bureau", "version": version, "os": os_name},
+        "companion": companion,
         "capabilities": sorted(capabilities & KNOWN_CAPABILITIES),
-    })
+    }
+    if yield_:
+        data["yield"] = True
+    return Message("hello", data)

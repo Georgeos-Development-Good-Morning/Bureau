@@ -16,6 +16,7 @@ from websockets.exceptions import ConnectionClosed
 
 from . import __version__, art, protocol
 from .config import Config
+from .pairing import computer_name
 from .protocol import Message
 from .providers import Providers
 from .providers.base import ActionError, StatsProvider
@@ -58,6 +59,34 @@ MAX_BACKOFF_S = 15 * 60.0
 
 class AuthError(RuntimeError):
     pass
+
+
+WEAK_RSSI_DBM = -67     # below this, send small album art...
+STRONG_RSSI_DBM = -62   # ...until the board's signal is back above this
+BUSY_RETRY_S = 10.0   # while another companion has the board: how often to look again
+
+
+class BoardBusy(RuntimeError):
+    """Another companion has the board: it took over (`replaced`) or keeps it (`busy`)."""
+
+    def __init__(self, code: str, by: str) -> None:
+        super().__init__(code)
+        self.code = code
+        self.by = by
+
+    def describe(self) -> str:
+        who = f"another companion (on {self.by})" if self.by else "another companion"
+        verb = "took over" if self.code == "replaced" else "is using"
+        return f"{who} {verb} the board"
+
+
+def _board_busy(msg: Message) -> BoardBusy | None:
+    if msg.type == "error" and msg.data.get("code") in ("replaced", "busy"):
+        by = msg.data.get("by")
+        # The name comes from another machine's companion: printable and short only.
+        by = re.sub(r"[^\w .\-']", "", by)[:31] if isinstance(by, str) else ""
+        return BoardBusy(str(msg.data["code"]), by)
+    return None
 
 
 class Poller:
@@ -154,10 +183,12 @@ class Companion:
         self.claude = ClaudeTracker(config.claude)
         self._art_for: tuple | None = None   # the track whose cover the board has
         self._accent: str | None = None      # that cover's accent colour
-        self._art_size = art.ART_SIZE        # what this board takes (its `welcome` art_max)
+        self._art_size = art.ART_SIZE        # what is sent now (smaller while the board's Wi-Fi is weak)
+        self._art_size_board = art.ART_SIZE  # what this board takes (its `welcome` art_max)
         self._media_now: dict[str, Any] = {}  # the player's last state, for checking seek / volume
         self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
         self._failing: dict[str, str] = {}   # what last went wrong per part, to log changes only
+        self._yielding: BoardBusy | None = None   # set while another companion has the board
         # Kept across reconnects, so a read still stuck from the last session isn't doubled.
         self._stat_pollers: list[tuple[StatsProvider, Poller]] | None = None
         self._stat_last: dict[int, dict[str, Any]] = {}
@@ -348,6 +379,18 @@ class Companion:
 
         return diag_path()
 
+    def _adapt_art_to_signal(self, rssi: Any) -> None:
+        """Smaller covers while the board's Wi-Fi is weak: 248 KB frames over a poor link
+        stalled the board's web server long enough to drop the connection (seen at -72 dBm)."""
+        if not isinstance(rssi, int) or isinstance(rssi, bool):
+            return
+        if rssi < WEAK_RSSI_DBM and self._art_size > art.ART_SIZE:
+            log.info("board Wi-Fi is weak (%d dBm): sending smaller album art", rssi)
+            self._art_size = art.ART_SIZE
+        elif rssi >= STRONG_RSSI_DBM and self._art_size < self._art_size_board:
+            log.info("board Wi-Fi is good again (%d dBm): full-size album art", rssi)
+            self._art_size = self._art_size_board
+
     def on_diag(self, data: dict[str, Any]) -> None:
         """Keeps the board's last `diag` and writes it where `bureau board-info` reads it."""
         diag = clean_diag(data)
@@ -356,6 +399,7 @@ class Companion:
         diag["received_at"] = int(time.time())
         self.last_diag = diag
         log.debug("board diag %s", json.dumps(diag, separators=(",", ":")))
+        self._adapt_art_to_signal(diag.get("rssi"))
         path = self.diag_path()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -367,14 +411,20 @@ class Companion:
 
     # ---- session ------------------------------------------------------------
     async def session(self, ws) -> None:
-        hello = protocol.hello(self.config.token, __version__, self.p.os_name, self.capabilities)
+        hello = protocol.hello(self.config.token, __version__, self.p.os_name, self.capabilities,
+                               computer=clip_utf8(computer_name(), 31), yield_=self._yielding is not None)
         await ws.send(hello.encode())
 
         reply = protocol.decode(await asyncio.wait_for(ws.recv(), HELLO_TIMEOUT_S))
+        if busy := _board_busy(reply):
+            raise busy
         if reply.type == "error":
             raise AuthError(f"{reply.data.get('code')}: {reply.data.get('message', '')}")
         if reply.type != "welcome":
             raise protocol.ProtocolError(f"expected welcome, got {reply.type}")
+        if self._yielding:
+            log.info("the other companion stopped; this one has the board again")
+            self._yielding = None
         log.info("connected to board (firmware %s)", reply.data.get("firmware", "?"))
 
         # A new connection: the board (maybe just restarted) has nothing yet.
@@ -383,7 +433,9 @@ class Companion:
         self._art_for = None
         self._accent = None
         # Covers at the Music page's size if the board says it takes them, else the old size.
-        self._art_size = art.size_for(reply.data.get("art_max"))
+        self._art_size_board = art.size_for(reply.data.get("art_max"))
+        weak = isinstance((self.last_diag or {}).get("rssi"), int) and self.last_diag["rssi"] < WEAK_RSSI_DBM
+        self._art_size = art.ART_SIZE if weak else self._art_size_board
 
         await ws.send(Message("config", self.config_payload()).encode())
 
@@ -474,7 +526,14 @@ class Companion:
         async def recv_loop():
             async for raw in ws:
                 try:
-                    reply = await self.handle(protocol.decode(raw))
+                    msg = protocol.decode(raw)
+                except protocol.ProtocolError as e:
+                    log.warning("bad message from board: %s", e)
+                    continue
+                if busy := _board_busy(msg):
+                    raise busy                 # the board closes the connection next
+                try:
+                    reply = await self.handle(msg)
                 except protocol.ProtocolError as e:
                     log.warning("bad message from board: %s", e)
                     continue
@@ -508,24 +567,44 @@ class Companion:
         delay = 1.0
         while True:
             auth_failed: AuthError | None = None
+            busy_now = False
             try:
-                log.info("connecting to %s", self.config.url)
+                # Quiet while waiting for another companion: one line when it starts, one when it ends.
+                log.log(logging.DEBUG if self._yielding else logging.INFO, "connecting to %s", self.config.url)
                 async with websockets.connect(self.config.url, open_timeout=5) as ws:
                     delay = 1.0
                     await self.session(ws)
+            except* BoardBusy as eg:
+                busy = eg.exceptions[0]
+                if not self._yielding or self._yielding.by != busy.by:
+                    log.warning("%s; waiting, and trying again every %g s. Two companions on one board "
+                                "keep replacing each other: stop one (`bureau autostart --status`).",
+                                busy.describe(), BUSY_RETRY_S)
+                self._yielding = busy
+                busy_now = True
             except* AuthError as eg:
                 auth_failed = eg.exceptions[0]
                 log.error("board rejected us (%s). Pair again with `bureau pair` (or check `bureau set-token`)",
                           auth_failed)
                 delay = 30.0
+                self._yielding = None   # a different problem now: stop deferring to another companion
             except* (OSError, ConnectionClosed, TimeoutError, protocol.ProtocolError) as eg:
-                log.warning("connection lost: %s", eg.exceptions[0])
+                if not busy_now:   # the close that follows `replaced` is already explained
+                    # While waiting for another companion, a failed retry is expected: keep quiet.
+                    log.log(logging.DEBUG if self._yielding else logging.WARNING,
+                            "connection lost: %s", eg.exceptions[0])
             except* Exception as eg:
                 # A bug somewhere: log it and reconnect instead of exiting.
                 log.error("session crashed, reconnecting", exc_info=eg.exceptions[0])
             if once:
                 if auth_failed:
                     raise auth_failed
+                if busy_now and self._yielding:
+                    raise self._yielding   # the board was never ours: not a success
                 return
+            if busy_now:
+                await asyncio.sleep(BUSY_RETRY_S)   # steady: be back soon after the other one stops
+                delay = 1.0
+                continue
             await asyncio.sleep(delay)
             delay = min(delay * 2, 30.0)

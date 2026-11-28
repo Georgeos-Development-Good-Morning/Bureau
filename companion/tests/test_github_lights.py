@@ -387,15 +387,15 @@ class _RecordingSocket:
 
 def test_govee_scan_goes_out_every_adapter(monkeypatch):
     # A VPN adapter (e.g. Tailscale) can win the OS's multicast choice; ask through each address.
-    monkeypatch.setattr(lights_mod, "local_ipv4s", lambda: ["100.66.1.2", "192.168.2.110"])
+    monkeypatch.setattr(lights_mod, "local_ipv4s", lambda: ["100.64.0.9", "192.168.1.20"])
     sock = _RecordingSocket()
     assert send_scan(sock, ("239.255.255.250", 4001)) == 2
-    assert sock.sent == [("100.66.1.2", ("239.255.255.250", 4001)), ("192.168.2.110", ("239.255.255.250", 4001))]
+    assert sock.sent == [("100.64.0.9", ("239.255.255.250", 4001)), ("192.168.1.20", ("239.255.255.250", 4001))]
     assert sock.iface == "0.0.0.0"                      # left on the OS's choice afterwards
     # No usable address: one plain send. A unicast scan address: one plain send, no adapter loop.
     monkeypatch.setattr(lights_mod, "local_ipv4s", lambda: [])
     assert send_scan(_RecordingSocket(), ("239.255.255.250", 4001)) == 1
-    monkeypatch.setattr(lights_mod, "local_ipv4s", lambda: ["192.168.2.110"])
+    monkeypatch.setattr(lights_mod, "local_ipv4s", lambda: ["192.168.1.20"])
     sock = _RecordingSocket()
     assert send_scan(sock, ("127.0.0.1", 4001)) == 1 and sock.sent == [(None, ("127.0.0.1", 4001))]
 
@@ -403,8 +403,16 @@ def test_govee_scan_goes_out_every_adapter(monkeypatch):
 def test_local_ipv4s_keeps_only_home_network_addresses(monkeypatch):
     # The scan must never go out a VPN (Tailscale 100.64/10), public, loopback or link-local address.
     infos = [(socket.AF_INET, 0, 0, "", (a, 0)) for a in
-             ("127.0.0.1", "169.254.3.4", "100.66.101.73", "8.8.8.8", "192.168.2.110", "10.1.2.3", "172.20.0.5")]
+             ("127.0.0.1", "169.254.3.4", "100.64.0.7", "8.8.8.8", "192.168.1.20", "10.1.2.3", "172.20.0.5")]
     monkeypatch.setattr(lights_mod.socket, "getaddrinfo", lambda *a, **k: infos)
-    found = set(local_ipv4s())
-    assert {"192.168.2.110", "10.1.2.3", "172.20.0.5"} <= found
-    assert not {"127.0.0.1", "169.254.3.4", "100.66.101.73", "8.8.8.8"} & found
+    found = set(local_ipv4s(max_age=0))
+    assert {"192.168.1.20", "10.1.2.3", "172.20.0.5"} <= found
+    assert not {"127.0.0.1", "169.254.3.4", "100.64.0.7", "8.8.8.8"} & found
+
+
+def test_local_ipv4s_is_cached(monkeypatch):
+    calls = []
+    monkeypatch.setattr(lights_mod, "_find_local_ipv4s", lambda: calls.append(1) or ["192.168.1.20"])
+    local_ipv4s(max_age=0)
+    assert local_ipv4s() == ["192.168.1.20"] and local_ipv4s() == ["192.168.1.20"]
+    assert len(calls) == 1                     # one lookup a minute, not one per scan

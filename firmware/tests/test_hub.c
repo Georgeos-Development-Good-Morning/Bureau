@@ -477,6 +477,9 @@ static void fuzz(void)
         ui_action_result_t ar;
         if (hub_parse_action_result(j, &ar)) CHECK(ar.id[0] && ar.kind >= UI_ACT_SHORTCUT && ar.kind <= UI_ACT_MEDIA && (!ar.ok || !ar.error[0]));
         else CHECK(ar.id[0] == 0);
+        hub_hello_t hh;
+        hub_parse_hello(j, &hh);
+        CHECK(strlen(hh.computer) < HUB_COMPUTER_LEN);
         CHECK(hub_parse_shortcuts(j, sc) <= UI_MAX_SHORTCUTS);
         hub_parse_caps(j);
         cJSON_Delete(j);
@@ -601,6 +604,40 @@ static void test_diag(void)
     cJSON_Delete(data);
 }
 
+static void test_hello(void)
+{
+    hub_hello_t h;
+    cJSON *j = parse("{\"token\":\"t\",\"companion\":{\"name\":\"bureau\",\"computer\":\"DESKTOP-1\"},\"yield\":true}");
+    hub_parse_hello(j, &h);
+    CHECK(!strcmp(h.computer, "DESKTOP-1") && h.yield);
+    cJSON_Delete(j);
+
+    // Older companions: no computer, no yield. Junk types are ignored.
+    j = parse("{\"token\":\"t\",\"companion\":{\"name\":\"bureau\"}}");
+    hub_parse_hello(j, &h);
+    CHECK(h.computer[0] == 0 && !h.yield);
+    cJSON_Delete(j);
+    j = parse("{\"companion\":{\"computer\":42},\"yield\":1}");
+    hub_parse_hello(j, &h);
+    CHECK(h.computer[0] == 0 && !h.yield);  // only a real true yields
+    cJSON_Delete(j);
+    hub_parse_hello(NULL, &h);
+    CHECK(h.computer[0] == 0 && !h.yield);
+
+    // A long name is cut on a UTF-8 boundary and always terminated.
+    j = parse("{\"companion\":{\"computer\":\"ééééééééééééééééééééééééééééééé\"}}");
+    hub_parse_hello(j, &h);
+    CHECK(strlen(h.computer) < HUB_COMPUTER_LEN && strlen(h.computer) % 2 == 0);
+    cJSON_Delete(j);
+
+    // Newest wins, except a yielding newcomer while the one in place still talks.
+    hub_hello_t fresh = {0}, yielding = {.yield = true};
+    CHECK(!hub_hello_must_wait(&fresh, false, true));
+    CHECK(hub_hello_must_wait(&yielding, false, true));
+    CHECK(!hub_hello_must_wait(&yielding, false, false));  // the other went quiet: take over
+    CHECK(!hub_hello_must_wait(&yielding, true, true));    // its own socket says hello again
+}
+
 int main(void)
 {
     test_token();
@@ -615,6 +652,7 @@ int main(void)
     test_claude();
     test_sites_state();
     test_action_result();
+    test_hello();
     test_diag();
     fuzz();
     printf("hub tests passed (%d checks)\n", checks);

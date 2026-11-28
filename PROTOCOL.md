@@ -43,7 +43,15 @@ companion                         board
 
 - The board treats the companion as **offline** after 5 s without any message.
   The companion sends `stats` every second, which doubles as a heartbeat.
-- Only one companion at a time. A new successful `hello` replaces the old connection.
+- Only one companion at a time. A new successful `hello` replaces the old connection,
+  and the board tells the old one with `error` `replaced` (naming the new computer in
+  `by`, when it sent `companion.computer`) before closing it.
+- A replaced companion reconnects with `"yield": true` in its `hello`. While the
+  companion in place is online (a message within 5 s), the board answers that `hello`
+  with `error` `busy` (naming the computer in place in `by`) and keeps the one it has.
+  The waiting companion tries again every 10 s, so it takes the board back soon after
+  the other one stops. A `hello` without `yield` always takes over (a restarted
+  companion must not wait for a dead connection).
 
 ## Companion → board
 
@@ -54,11 +62,17 @@ companion                         board
   "v": 1, "type": "hello",
   "data": {
     "token": "shared-secret",
-    "companion": { "name": "bureau", "version": "0.1.0", "os": "windows" },
+    "companion": { "name": "bureau", "version": "0.1.0", "os": "windows", "computer": "DESKTOP-1" },
     "capabilities": ["stats.cpu", "stats.ram", "stats.gpu", "media", "shortcuts"]
   }
 }
 ```
+
+`companion.computer` (optional, ≤ 31 bytes): this computer's name. The board only
+repeats it, in `by`, to another signed-in companion it replaces or turns away.
+`yield` (optional, `true` only): this companion was just replaced and will wait for
+the one in place; see "Connection lifecycle". Boards that predate these fields
+ignore them.
 
 `token` is either a token handed out by pairing (see "Pairing" below) or the
 optional shared token set in the firmware's menuconfig (`CONFIG_BUREAU_TOKEN`).
@@ -451,7 +465,9 @@ The answer to a right `pair` code:
 ```
 
 After sending `error` the board closes the connection. Codes: `bad_token`,
-`bad_version`, `hello_required`, and for `pair`: `bad_code` (wrong code),
+`bad_version`, `hello_required`, `replaced` (another companion signed in; sent to
+the old connection), `busy` (answer to a `hello` with `yield` while another companion
+is online), and for `pair`: `bad_code` (wrong code),
 `pair_closed` (no code on screen, or it expired or was used), `pair_locked`
 (too many wrong codes; wait a minute and show a new code).
 

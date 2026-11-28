@@ -220,6 +220,9 @@ class MockBoard:
         self.hello: Message | None = None
         self.problems: list[str] = []     # protocol violations seen (tests check this is empty)
         self.accent: str | None = None    # the Music tab's current tint; None = default
+        self.computer = ""                # the connected companion's `companion.computer`
+        self.last_rx = 0.0                # when it last sent anything (monotonic)
+        self.turned_away: list[str] = []  # `busy` / `replaced` sent, in order
 
     # Pairing, as the firmware does it (pair.c): a code is "on screen" while pair_code is set,
     # works once, and five wrong codes burn it. A successful pairing replaces `token`.
@@ -281,8 +284,32 @@ class MockBoard:
             self.log("rejected: bad token")
             return
 
+        # One companion at a time, as hub_server.c: newest wins, unless it offers to `yield`
+        # while the one in place still talks (anything within 5 s). The replaced one is told.
+        c = first.data.get("companion") or {}
+        computer = c.get("computer") if isinstance(c.get("computer"), str) else ""
+        old = self.ws
+        if old is not None and first.data.get("yield") is True and time.monotonic() - self.last_rx < 5.0:
+            busy = {"code": "busy", **({"by": self.computer} if self.computer else {})}
+            await ws.send(Message("error", busy).encode())
+            self.turned_away.append("busy")
+            self.log(f"busy: {computer or '?'} waits for {self.computer or '?'}")
+            return
+        # Take the place before any await, as the firmware sets s_client before sending:
+        # a second hello arriving meanwhile then sees this one, not the old one.
+        old_computer = self.computer
+        self.ws, self.computer, self.last_rx = ws, computer, time.monotonic()
+        if old is not None:
+            replaced = {"code": "replaced", **({"by": computer} if computer else {})}
+            try:
+                await old.send(Message("error", replaced).encode())
+                await old.close()
+            except websockets.ConnectionClosed:
+                pass
+            self.turned_away.append("replaced")
+            self.log(f"replaced {old_computer or '?'} with {computer or '?'}")
+
         self.hello = first
-        c = first.data.get("companion", {})
         self.log(f"hello from {c.get('name')} {c.get('version')} on {c.get('os')}")
         self.log("capabilities:", ", ".join(first.data.get("capabilities", [])))
         welcome = {"firmware": "mock", "screen": {"w": 800, "h": 480}}
@@ -296,6 +323,9 @@ class MockBoard:
         tapper = asyncio.create_task(self._tap(ws)) if self.tap_every else None
         try:
             async for raw in ws:
+                if ws is not self.ws:        # replaced: the board no longer listens to it
+                    break
+                self.last_rx = time.monotonic()
                 if isinstance(raw, bytes):   # a binary frame: album art
                     self.binary.append(raw)
                     self.log(f"binary  {len(raw)} bytes, starts {raw[:8].hex()}")
@@ -320,6 +350,8 @@ class MockBoard:
         finally:
             if tapper:
                 tapper.cancel()
+            if ws is self.ws:
+                self.ws, self.computer = None, ""
             self.log("companion disconnected")
 
     def _check(self, what: str, problems: list[str]) -> None:

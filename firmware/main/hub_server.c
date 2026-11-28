@@ -518,6 +518,22 @@ bool hub_parse_action_result(const cJSON *data, ui_action_result_t *r)
     return true;
 }
 
+void hub_parse_hello(const cJSON *data, hub_hello_t *h)
+{
+    memset(h, 0, sizeof(*h));
+    const char *computer = str_of(cJSON_GetObjectItemCaseSensitive(data, "companion"), "computer");
+    if (computer) hub_utf8_copy(h->computer, sizeof(h->computer), computer);
+    h->yield = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(data, "yield"));
+}
+
+bool hub_hello_must_wait(const hub_hello_t *h, bool same_socket, bool other_online)
+{
+    // Newest wins, unless the newcomer offered to wait (it was just replaced) and
+    // the companion in place is still talking. A silent one (a dead socket after
+    // a sleep or a crash) is always replaced.
+    return h->yield && !same_socket && other_online;
+}
+
 const char *hub_reset_reason_name(int reason)
 {
     // esp_reset_reason_t, in its order (checked against esp_system.h on the board).
@@ -579,6 +595,7 @@ static const char *TAG = "hub";
 static httpd_handle_t s_server;
 static volatile bool s_running;
 static volatile int s_client = -1;
+static char s_client_computer[HUB_COMPUTER_LEN];  // its `hello`'s computer name; httpd task only
 static volatile uint32_t s_last_rx_ms;
 static uint32_t s_last_bad_ms;
 static bool s_had_bad;
@@ -620,20 +637,24 @@ static void send_to(int fd, cJSON *msg, bool close_after)
 {
     char *json = cJSON_PrintUnformatted(msg);
     cJSON_Delete(msg);
-    if (!json || !s_server || fd < 0) {
+    if (!s_server || fd < 0) {
         free(json);
         return;
     }
-    size_t len = strlen(json);
-    send_job_t *job = malloc(sizeof(send_job_t) + len + 1);
+    bool queued = false;
+    size_t len = json ? strlen(json) : 0;
+    send_job_t *job = json ? malloc(sizeof(send_job_t) + len + 1) : NULL;
     if (job) {
         job->fd = fd;
         job->close_after = close_after;
         job->len = len;
         memcpy(job->data, json, len + 1);
-        if (httpd_queue_work(s_server, send_work, job) != ESP_OK) free(job);
+        queued = httpd_queue_work(s_server, send_work, job) == ESP_OK;
+        if (!queued) free(job);
     }
     free(json);
+    // Out of memory: the message is lost, but a socket meant to close still closes.
+    if (!queued && close_after) httpd_sess_trigger_close(s_server, fd);
 }
 
 static cJSON *envelope(const char *type, cJSON **data_out)
@@ -650,6 +671,16 @@ static void send_error(int fd, const char *code)
     cJSON *data;
     cJSON *msg = envelope("error", &data);
     cJSON_AddStringToObject(data, "code", code);
+    send_to(fd, msg, true);
+}
+
+// `replaced` / `busy`: also names the other computer, when its companion said.
+static void send_error_by(int fd, const char *code, const char *by)
+{
+    cJSON *data;
+    cJSON *msg = envelope("error", &data);
+    cJSON_AddStringToObject(data, "code", code);
+    if (by && by[0]) cJSON_AddStringToObject(data, "by", by);
     send_to(fd, msg, true);
 }
 
@@ -759,10 +790,20 @@ static void on_hello(int fd, int v, const cJSON *data)
         return;
     }
 
+    // Two companions (say autostart plus one started by hand) would otherwise
+    // keep replacing each other. The replaced one is told so, and comes back
+    // with `yield`; it then waits until the one in place goes quiet.
+    static hub_hello_t hello;  // httpd task only
+    hub_parse_hello(data, &hello);
     int old = s_client;
+    if (hub_hello_must_wait(&hello, old == fd, hub_server_pc_online())) {
+        send_error_by(fd, "busy", s_client_computer);
+        return;
+    }
     s_client = fd;
     s_last_rx_ms = now_ms();
-    if (old >= 0 && old != fd) httpd_sess_trigger_close(s_server, old);
+    if (old >= 0 && old != fd) send_error_by(old, "replaced", hello.computer);
+    memcpy(s_client_computer, hello.computer, sizeof(s_client_computer));
 
     char os[24];
     hub_utf8_copy(os, sizeof(os), str_of(cJSON_GetObjectItemCaseSensitive(data, "companion"), "os"));
@@ -982,6 +1023,7 @@ static void on_close(httpd_handle_t hd, int fd)
 {
     if (fd == s_client) {
         s_client = -1;
+        s_client_computer[0] = 0;
         ESP_LOGI(TAG, "companion disconnected");
     }
     close(fd);
@@ -1069,6 +1111,10 @@ void hub_server_start(void)
     cfg.close_fn = on_close;
     cfg.lru_purge_enable = true;
     cfg.max_open_sockets = 6;  // the companion, plus a phone browser on the shopping page
+    // A 248 KB album cover over a weak link (seen at -72 dBm) can stall for more than
+    // the default 5 s mid-frame; that dropped the companion ("error in recv : 11").
+    cfg.recv_wait_timeout = 12;
+    cfg.send_wait_timeout = 12;
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "http server failed to start");
         return;

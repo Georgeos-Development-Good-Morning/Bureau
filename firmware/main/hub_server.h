@@ -101,6 +101,17 @@ void hub_parse_claude(const struct cJSON *data, ui_claude_t *c);
 // `action_result`: false (and *r zeroed) without a string id, a boolean ok and a known kind.
 bool hub_parse_action_result(const struct cJSON *data, ui_action_result_t *r);
 
+// The parts of `hello` used to decide between two companions (the token is checked
+// separately). `computer` is "" when not sent (older companions).
+#define HUB_COMPUTER_LEN 32
+typedef struct {
+    char computer[HUB_COMPUTER_LEN];
+    bool yield;  // "I was just replaced: don't take over from a companion that is still talking"
+} hub_hello_t;
+void hub_parse_hello(const struct cJSON *data, hub_hello_t *h);
+// True: answer `busy` and keep the companion in place.
+bool hub_hello_must_wait(const hub_hello_t *h, bool same_socket, bool other_online);
+
 // Board diagnostics, sent as `diag` every 60 s while a companion is connected.
 // Unknown values: lv_objects < 0, rssi == 0, stack_free < 0; those fields are left out.
 typedef struct {
