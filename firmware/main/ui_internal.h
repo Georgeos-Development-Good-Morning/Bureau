@@ -148,7 +148,8 @@ typedef struct {
 } ui_page_t;
 
 extern const ui_page_t ui_page_home, ui_page_system, ui_page_music, ui_page_shortcuts, ui_page_lights,
-    ui_page_shopping, ui_page_transit, ui_page_agenda, ui_page_github, ui_page_claude, ui_page_settings;
+    ui_page_shopping, ui_page_transit, ui_page_agenda, ui_page_github, ui_page_claude, ui_page_weather,
+    ui_page_settings;
 
 // Home's grid (ui_home.c) and the dock under it (ui_nav.c).
 #define UI_HOME_ROW1_Y 16

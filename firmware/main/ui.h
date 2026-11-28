@@ -24,7 +24,7 @@ enum {
 // The pages. Home has the dock; every other page opens full-screen from it, from a Home
 // tile or from the "All apps" sheet.
 enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_LIGHTS, UI_TAB_SHOPPING,
-       UI_TAB_TRANSIT, UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_CLAUDE, UI_TAB_SETTINGS, UI_TAB_COUNT };
+       UI_TAB_TRANSIT, UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_CLAUDE, UI_TAB_WEATHER, UI_TAB_SETTINGS, UI_TAB_COUNT };
 
 typedef struct {
     float cpu_load;        // 0-100, <0 = unknown
@@ -49,11 +49,45 @@ typedef struct {
     int volume;                  // system output volume 0-100; -1 = unknown
 } ui_media_t;
 
+// Weather from Open-Meteo, fetched by the board (weather.c). Temperatures in deg C.
+#define UI_WX_NONE  (-1000.0f)  // a temperature the forecast left out
+#define UI_WX_HOURS 8           // every 3 hours over the next day, from this hour
+#define UI_WX_DAYS  7           // from today
+
+typedef struct {
+    int8_t hour;      // local hour 0-23
+    int8_t rain_pct;  // chance of precipitation 0-100, -1 = unknown
+    bool is_day;
+    int code;         // WMO weather code
+    float temp;
+} ui_weather_hour_t;
+
+typedef struct {
+    int8_t wday;      // 0 = Sunday ... 6; -1 = unknown
+    int8_t rain_pct;  // the day's highest chance of precipitation, -1 = unknown
+    int code;
+    float high, low;
+} ui_weather_day_t;
+
 typedef struct {
     bool valid;
     float temp, high, low;  // deg C: now, today's maximum and minimum
     int code;               // WMO weather code, as Open-Meteo reports it
     bool is_day;
+    // Details; each may be missing from the forecast.
+    float feels;            // apparent temperature, UI_WX_NONE = unknown
+    int humidity;           // relative humidity %, -1 = unknown
+    float wind_kmh;         // < 0 = unknown
+    int wind_dir;           // degrees the wind comes from (0 = north), -1 = unknown
+    float uv;               // today's maximum UV index, < 0 = unknown
+    float rain_mm;          // today's total precipitation, < 0 = unknown
+    int rain_pct;           // today's highest chance of precipitation, -1 = unknown
+    // Local times in minutes after midnight, -1 = unknown.
+    int sunrise, sunset, sunrise_next;  // today's, and tomorrow's sunrise
+    int updated;                        // when the reading was taken
+    int n_hours, n_days;
+    ui_weather_hour_t hours[UI_WX_HOURS];
+    ui_weather_day_t days[UI_WX_DAYS];
 } ui_weather_t;
 
 // Transit: metro line status and next departures. See `transit` in PROTOCOL.md.

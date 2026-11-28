@@ -55,7 +55,7 @@ const char *ui_month(int mon)
 
 bool ui_tab_needs_pc(int tab)
 {
-    return tab != UI_TAB_HOME && tab != UI_TAB_SHOPPING && tab != UI_TAB_SETTINGS;
+    return tab != UI_TAB_HOME && tab != UI_TAB_SHOPPING && tab != UI_TAB_WEATHER && tab != UI_TAB_SETTINGS;
 }
 
 bool ui_clock_text(char *buf, int n, int *hour24)
@@ -1080,9 +1080,11 @@ void ui_set_claude(const ui_claude_t *c)
 
 void ui_set_weather(const ui_weather_t *w)
 {
+    bool was = g_ui.weather.valid;
     if (w) g_ui.weather = *w;
     else g_ui.weather.valid = false;
     ui_nav_broadcast(UI_EV_WEATHER);
+    if (was != g_ui.weather.valid) ui_nav_layout();  // the Weather app comes or goes
 }
 
 void ui_shopping_changed(void) { ui_nav_broadcast(UI_EV_SHOPPING); }

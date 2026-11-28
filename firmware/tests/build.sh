@@ -17,8 +17,12 @@ gcc $FLAGS test_shopping_cmd.c ../main/shopping.c -o build/test_shopping_cmd
 gcc $FLAGS test_layout.c ../main/ui_layout.c -o build/test_layout
 # Number settings read back from any firmware's saved blob (main/settings.h; sdkconfig from the sim).
 gcc $FLAGS -I../sim/stub test_settings.c -o build/test_settings
+# The Open-Meteo forecast the board fetches (main/weather.c, its pure part).
+gcc $FLAGS -DHUB_HOST_TEST -DWEATHER_HOST_TEST test_weather.c ../main/weather.c ../main/hub_server.c \
+    build/cJSON/cJSON.c -lm -o build/test_weather
 build/test_hub
 build/test_security
 build/test_shopping_cmd
 build/test_layout
 build/test_settings
+build/test_weather

@@ -11,7 +11,7 @@ cd "$(dirname "$0")"
 SIM=build/sim_asan
 [ -x "$SIM" ] || { echo "no $SIM: run SIM_ASAN=1 ./build.sh first" >&2; exit 2; }
 
-VIEWS="home system music shortcuts lights shopping transit agenda github claude settings apps ambient perf selftest"
+VIEWS="home system music shortcuts lights shopping transit agenda github claude weather settings apps ambient perf selftest"
 STATES="all offline bare"
 LANGS="en"
 

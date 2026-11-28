@@ -9,7 +9,7 @@
 // "stale" = stats arrive, then the PC goes away for 4 minutes ("last seen"),
 // "extreme" = 100 % everywhere, 105 °C, 9999 Mb/s, an empty disk, an 80-character title,
 // "notemp" = no temperatures reported, "paused" = the track is paused.
-// tab: home (default), system, music, shortcuts, lights, shopping, transit, agenda, github, settings,
+// tab: home (default), system, music, shortcuts, lights, shopping, transit, agenda, github, weather, settings,
 //      the set-up screens (sim_net.c: wifi, wifi-scanning, wifi-empty, wifi-pass, wifi-pass-shown,
 //      wifi-connecting, wifi-fail, wifi-fail-notfound, wifi-fail-timeout, pair, settings-wifi, settings-pc),
 //      "apps" for Home with the "All apps" sheet open, "ambient" for Standby (a long press on the
@@ -165,9 +165,34 @@ int main(int argc,char**argv){
   ui_shortcut_t sc[6]={{"github","GitHub"},{"vscode","VS Code"},{"claude","Claude Code"},{"mute","Mic mute"},{"deploy","Deploy"},{"lock","Lock"}};
   ui_set_shortcuts(sc,6);
   // BUREAU_WX="code,is_day" picks another weather icon, e.g. BUREAU_WX=95,1 for a storm.
-  ui_weather_t wx={.valid=true,.temp=-3.4,.high=1.2,.low=-6.8,.code=73,.is_day=false};
+  // BUREAU_WXDATA=none: no weather at all; current: only now / high / low (no details, no
+  // forecast); extreme: 46 °C next to -39 °C, a gale, UV 12 and a downpour, every day a storm.
+  // The forecast starts at the clock's hour (BUREAU_CLOCK), read 5 minutes ago.
+  const char*wxd=getenv("BUREAU_WXDATA"); if(!wxd) wxd="";
+  ui_weather_t wx={.valid=true,.temp=-3.4,.high=1.2,.low=-6.8,.code=73,.is_day=false,
+    .feels=-9.6,.humidity=86,.wind_kmh=23,.wind_dir=300,.uv=1.2,.rain_mm=4.6,.rain_pct=80,
+    .sunrise=7*60+10,.sunset=16*60+13,.sunrise_next=7*60+11,.n_hours=UI_WX_HOURS,.n_days=UI_WX_DAYS};
+  { time_t now=time(NULL); struct tm tm; localtime_r(&now,&tm);
+    int mins=tm.tm_hour*60+tm.tm_min; wx.updated=mins>=5?mins-5:0;
+    static const int hc[UI_WX_HOURS]={73,73,71,3,2,1,0,61}, hr[UI_WX_HOURS]={80,70,40,10,0,0,5,55};
+    for(int i=0;i<UI_WX_HOURS;i++){ int h=(tm.tm_hour+3*i)%24;
+      wx.hours[i]=(ui_weather_hour_t){.hour=h,.rain_pct=hr[i],.is_day=h>=7&&h<16,.code=hc[i],.temp=-3.4f+(i<4?i:7-i)*1.6f}; }
+    static const int dc[UI_WX_DAYS]={73,3,2,61,95,0,45}, dr[UI_WX_DAYS]={80,5,0,65,90,0,20};
+    static const float dh[UI_WX_DAYS]={1.2f,-2,0.5f,4,6.5f,-1,2}, dl[UI_WX_DAYS]={-6.8f,-9,-7.5f,-1,2,-8,-4};
+    for(int i=0;i<UI_WX_DAYS;i++) wx.days[i]=(ui_weather_day_t){.wday=(tm.tm_wday+i)%7,.rain_pct=dr[i],.code=dc[i],.high=dh[i],.low=dl[i]};
+    if(!strcmp(wxd,"extreme")){
+      wx.temp=46.4f; wx.high=48.9f; wx.low=-38.6f; wx.code=95; wx.is_day=true; wx.feels=52.3f; wx.humidity=100;
+      wx.wind_kmh=128; wx.wind_dir=45; wx.uv=12.4f; wx.rain_mm=85.3f; wx.rain_pct=100;
+      for(int i=0;i<UI_WX_HOURS;i++){ wx.hours[i].temp=i%2?-38.6f:46.4f; wx.hours[i].code=95; wx.hours[i].rain_pct=100; }
+      for(int i=0;i<UI_WX_DAYS;i++){ wx.days[i].high=48.9f; wx.days[i].low=-38.6f; wx.days[i].code=95; wx.days[i].rain_pct=100; }
+    }
+    if(!strcmp(wxd,"current")){
+      wx.feels=UI_WX_NONE; wx.humidity=-1; wx.wind_kmh=-1; wx.wind_dir=-1; wx.uv=-1; wx.rain_mm=-1; wx.rain_pct=-1;
+      wx.sunrise=wx.sunset=wx.sunrise_next=wx.updated=-1; wx.n_hours=wx.n_days=0;
+    }
+  }
   if(getenv("BUREAU_WX")){ int d=1; sscanf(getenv("BUREAU_WX"),"%d,%d",&wx.code,&d); wx.is_day=d; }
-  ui_set_weather(&wx);
+  if(strcmp(wxd,"none")) ui_set_weather(&wx);
   ui_stats_t s={.cpu_load=23.4,.cpu_temp=54,.ram_used_mb=14540,.ram_total_mb=32768,.ram_pct=44.4,
                 .gpu_load=61,.gpu_temp=62,.vram_used_mb=3100,.vram_total_mb=8192,
                 .net_down_kbps=2311.9,.net_up_kbps=120.4,.disk_used_gb=412.3,.disk_total_gb=953.8};
@@ -239,7 +264,7 @@ int main(int argc,char**argv){
     ui_set_media(strcmp(st,"idle") ? &m : m.can_volume ? &none : NULL);
   }
   if(!strcmp(st,"stale")){ online=false; run(150); run(24000); }
-  static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","claude","settings"};
+  static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","claude","weather","settings"};
   const char*cl=getenv("BUREAU_CLAUDE"); if(!cl && !strcmp(tabarg,"claude")) cl="mixed";
   if(cl) ui_set_capabilities(caps|CAP_CLAUDE);
   int boot_objs=ui_obj_count();  // pages are built when first opened: only Home so far

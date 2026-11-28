@@ -149,6 +149,17 @@ item to put it in the basket, and **Clear basket** when you're done. The list
 (up to 40 items) is stored on the board, so it works with the computer off.
 Anyone on your Wi-Fi can edit it: there is no password.
 
+### Weather
+
+![Weather page](docs/preview-weather.png)
+
+Tap the weather tile on Home (or Weather in All apps) for the full forecast:
+now, feels like, humidity, wind, today's chance and amount of rain, the UV
+index and the next sunrise or sunset, then every 3 hours over the next day and
+the next seven days. The board fetches it from Open-Meteo itself, so it works
+with the computer off. The header says when the reading was taken. The
+Fahrenheit setting also switches wind to mph and rain to inches.
+
 ### Transit (Montréal STM)
 
 ![Transit page, animated](docs/transit.gif)

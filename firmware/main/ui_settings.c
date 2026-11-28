@@ -87,6 +87,7 @@ static const char *name_of(int i)
     case SET_SOUND_CLAUDE: return "Agent chime";
     case SET_SOUND_TOUCH: return "Touch clicks";
     case SET_CLAUDE_ALERTS: return "Alerts";
+    case SET_TAB_WEATHER: return "Weather";
     default: return "";
     }
 }
@@ -97,7 +98,7 @@ static const char *hint_of(int i)
     static char night[64];
     switch (i) {
     case SET_ANIMATIONS: return "Page transitions and live motion";
-    case SET_FAHRENHEIT: return "Temperatures in °F instead of °C";
+    case SET_FAHRENHEIT: return "°F and mph instead of °C and km/h";
     case SET_SLEEP_WITH_PC: return "Screen off 5 min after it goes away";
     case SET_NIGHT_OFF:
         snprintf(night, sizeof(night), "Screen off from %d:00 to %d:00",
@@ -575,6 +576,9 @@ static lv_obj_t *section_build(int sec)
         static const int APPS[] = {SET_TAB_MUSIC, SET_TAB_LIGHTS,
 #ifdef CONFIG_BUREAU_SHOPPING
                                    SET_TAB_SHOPPING,
+#endif
+#ifdef CONFIG_BUREAU_WEATHER
+                                   SET_TAB_WEATHER,
 #endif
                                    SET_TAB_SYSTEM, SET_TAB_SHORTCUTS, SET_TAB_AGENDA, SET_TAB_GITHUB,
                                    SET_TAB_CLAUDE, SET_TAB_TRANSIT};

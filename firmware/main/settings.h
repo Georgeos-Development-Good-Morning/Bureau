@@ -40,6 +40,7 @@ enum {
     SET_SOUND_CLAUDE,   // a chime when a Claude Code session needs approval
     SET_SOUND_TOUCH,    // a short click on each tap
     SET_CLAUDE_ALERTS,  // a pop-up when a Claude Code session needs approval or has a question
+    SET_TAB_WEATHER,    // the Weather app (forecast) in the dock and "All apps"
     SET_COUNT
 };
 

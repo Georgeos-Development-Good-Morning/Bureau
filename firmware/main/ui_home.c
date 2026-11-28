@@ -26,7 +26,7 @@ enum { T_CLOCK, T_WEATHER, T_MUSIC, T_CONNECT, T_SYSTEM, T_CLAUDE, T_AGENDA, T_T
 static const int TILE_ID[T_COUNT] = {UI_ID_CLOCK,  UI_ID_WEATHER, UI_ID_MUSIC,   UI_ID_CONNECT, UI_ID_SYSTEM,
                                      UI_ID_CLAUDE, UI_ID_AGENDA,  UI_ID_TRANSIT, UI_ID_LIGHTS,  UI_ID_SHOPPING};
 static const int TILE_TAB[T_COUNT] = {-1,
-                                      -1,
+                                      UI_TAB_WEATHER,
                                       UI_TAB_MUSIC,
                                       -1,
                                       UI_TAB_SYSTEM,

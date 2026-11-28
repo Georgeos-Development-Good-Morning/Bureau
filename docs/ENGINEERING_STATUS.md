@@ -369,6 +369,23 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
   `ambient-morning-*`. Note: Standby renders at the usual `BUREAU_CLOCK=9:41` now show the
   morning summary; add `BUREAU_OFF=25` (or use 10:41) for the classic Standby.
 
+**Weather page (2026-11-28, board-side, no protocol change)**
+- `ui_weather.c`: now (icon, temperature, conditions, today's high/low), details (feels like,
+  humidity, wind with direction, today's chance and amount of rain, UV index with level,
+  the next sunrise or sunset), every 3 hours over the next day, the next seven days. A chance
+  of rain from 10 % shows beside each icon; the header says when the reading was taken.
+  Opens from Home's weather tile (now a door) and "All apps"; in the dock after the
+  computer's apps, so it fills a slot while the computer is away. `SET_TAB_WEATHER` (bit 30,
+  default on) under Settings > Apps. Fahrenheit also switches wind to mph and rain to inches.
+- `weather.c` asks Open-Meteo for the details, `forecast_hours=24` and `forecast_days=7`
+  (about 2.5 KB; buffer 4 → 8 KB in PSRAM). Parsing moved to a pure `weather_parse()`,
+  host-tested in `tests/test_weather.c` (missing fields unknown, clamping, gaps, depth bound,
+  length-bounded input).
+- Page: 228 objects (the small weather icons are most of them), built when first opened.
+  Simulator: tab `weather`, `BUREAU_WXDATA=none|current|extreme`.
+- ESP-IDF 6.1.1 build: image 1,822,650 B, DIRAM 145,438 used / 196,322 free. Not run on
+  the board yet.
+
 ## Test results (2026-11-25, this container)
 
 | Check | Result |

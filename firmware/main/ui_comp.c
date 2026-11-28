@@ -1162,6 +1162,17 @@ lv_obj_t *ui_icon(lv_obj_t *parent, int glyph, int size, uint32_t c)
         stroke(box, size, c, PTS(3, 12, 21, 12));
         stroke(box, size, c, PTS(12, 3, 8, 8, 8, 16, 12, 21, 16, 16, 16, 8, 12, 3));
         break;
+    case UI_GLYPH_SUN:  // a disc and eight rays
+        fill(box, size, c, 7, 7, 10, 10, 99);
+        stroke(box, size, c, PTS(12, 1, 12, 4));
+        stroke(box, size, c, PTS(12, 20, 12, 23));
+        stroke(box, size, c, PTS(1, 12, 4, 12));
+        stroke(box, size, c, PTS(20, 12, 23, 12));
+        stroke(box, size, c, PTS(4, 4, 6, 6));
+        stroke(box, size, c, PTS(18, 18, 20, 20));
+        stroke(box, size, c, PTS(20, 4, 18, 6));
+        stroke(box, size, c, PTS(4, 20, 6, 18));
+        break;
     default: break;
     }
     return box;
