@@ -155,10 +155,12 @@ Anyone on your Wi-Fi can edit it: there is no password.
 
 Tap the weather tile on Home (or Weather in All apps) for the full forecast:
 now, feels like, humidity, wind, today's chance and amount of rain, the UV
-index and the next sunrise or sunset, then every 3 hours over the next day and
-the next seven days. The board fetches it from Open-Meteo itself, so it works
-with the computer off. The header says when the reading was taken. The
-Fahrenheit setting also switches wind to mph and rain to inches.
+index and the next sunrise or sunset. Below, switch between **Hourly** (every
+3 hours over the next day: the temperature as a line chart, the chance of rain
+as bars) and **7 days** (each day's low to high as a bar on the week's scale).
+The board fetches it from Open-Meteo itself, so it works with the computer off.
+The header says when the reading was taken. The Fahrenheit setting also
+switches wind to mph and rain to inches.
 
 ### Transit (Montréal STM)
 

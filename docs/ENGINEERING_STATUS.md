@@ -372,8 +372,11 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
 **Weather page (2026-11-28, board-side, no protocol change)**
 - `ui_weather.c`: now (icon, temperature, conditions, today's high/low), details (feels like,
   humidity, wind with direction, today's chance and amount of rain, UV index with level,
-  the next sunrise or sunset), every 3 hours over the next day, the next seven days. A chance
-  of rain from 10 % shows beside each icon; the header says when the reading was taken.
+  the next sunrise or sunset), then one forecast card switched from the header (Hourly /
+  7 days, kept over theme rebuilds). Hourly: 44 px icons, the temperature as a line chart
+  (a dot and value per entry), the chance of rain as bars on tracks. 7 days: icons with the
+  chance of rain from 10 %, each day's low to high as a bar on the week's scale (high above,
+  low under). The header says when the reading was taken.
   Opens from Home's weather tile (now a door) and "All apps"; in the dock after the
   computer's apps, so it fills a slot while the computer is away. `SET_TAB_WEATHER` (bit 30,
   default on) under Settings > Apps. Fahrenheit also switches wind to mph and rain to inches.
@@ -381,10 +384,11 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
   (about 2.5 KB; buffer 4 → 8 KB in PSRAM). Parsing moved to a pure `weather_parse()`,
   host-tested in `tests/test_weather.c` (missing fields unknown, clamping, gaps, depth bound,
   length-bounded input).
-- Page: 228 objects (the small weather icons are most of them), built when first opened.
-  Simulator: tab `weather`, `BUREAU_WXDATA=none|current|extreme`.
-- ESP-IDF 6.1.1 build: image 1,822,650 B, DIRAM 145,438 used / 196,322 free. Not run on
-  the board yet.
+- Page: 243 objects (both forecast views are built; the weather icons are most of it),
+  built when first opened. Simulator: tab `weather`, `BUREAU_WXDATA=none|current|extreme`;
+  `BUREAU_TAP=726,32` picks 7 days.
+- ESP-IDF 6.1.1 build: image 1,823,934 B, DIRAM 145,614 used / 196,146 free. The first
+  version (two strips) ran on the board 2026-11-28; the charts haven't yet.
 
 ## Test results (2026-11-25, this container)
 

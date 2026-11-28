@@ -1,15 +1,21 @@
 // Weather: the forecast the board fetches itself from Open-Meteo (weather.c), so the
 // page works with the computer off. Opened from Home's weather tile or "All apps".
 //
+//   header: Weather                          Updated 09:36  [ Hourly | 7 days ]
 //   [ icon  -3°         ][ FEELS LIKE   HUMIDITY   WIND     ]
 //   [ Snow              ][ RAIN TODAY   UV INDEX   SUNSET   ]
 //   [ High 1°  Low -7°  ][                                  ]
-//   [ Now   19:00   22:00   ...  every 3 hours, next day    ]
-//   [ Today   Sun   Mon     ...  the next seven days        ]
+//   [ Now     12:00     15:00   ...   every 3 hours, next day ]   Hourly: icons, the
+//   [ icon    icon      icon                                  ]   temperature as a line
+//   [  -3°      -2°                                           ]   with its values, the
+//   [   •────────•────────•  ...                              ]   chance of rain as bars.
+//   [  ▮ 80%    ▮ 70%     ▯ 0%                                ]
 //
-// A chance of rain from RAIN_MIN shows beside its icon in the rain colour. Details the
-// forecast left out show as a dash; a strip with no entries leaves the page. The header
-// says when the reading was taken, so an old one (the fetch keeps failing) is plain.
+// 7 days: icons (a chance of rain from RAIN_MIN beside them) and each day's low to high
+// as a bar on the week's scale, the high above it and the low under it. The switch is
+// kept over theme rebuilds, not restarts. Details the forecast left out show as a dash;
+// a forecast with no entries leaves the page (and the switch, when only one has some).
+// The header says when the reading was taken, so an old one (the fetch keeps failing) is plain.
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -19,22 +25,44 @@
 #define HERO_W   292
 #define HERO_ICON 64
 #define ROW1_H   150
-#define STRIP_H  113
 #define CELL_H   59
-#define WX_SMALL 32
-#define RAIN_MIN 10  // % from which a chance of rain is worth showing
+#define RAIN_MIN 10  // % from which a chance of rain is worth pointing out
+
+// The forecast card; positions are in its content box (FC_W wide, from its top padding).
+#define FC_H      (UI_BODY_H - ROW1_H - UI_GAP)  // 238
+#define FC_W      (UI_BODY_W - 2 * UI_PAD_CARD)  // 736
+#define FC_ICON   44
+#define ICON_Y    24
+#define LINE_TOP  100  // hourly: the warmest point
+#define LINE_BOT  146  //         the coldest
+#define RAIN_BASE 192  // hourly: the bottom of the rain bars
+#define RAIN_MAX  36   //         a 100 % bar
+#define RANGE_TOP 96   // daily: the week's warmest
+#define RANGE_BOT 176  //        the week's coldest
+#define BAR_W     12
+#define DOT       10
 
 enum { D_FEELS, D_HUMIDITY, D_WIND, D_RAIN, D_UV, D_SUN, D_COUNT };
+enum { V_HOURS, V_DAYS, V_COUNT };
 
 typedef struct {
-    lv_obj_t *col, *label, *icon, *rain, *temp, *low;
+    lv_obj_t *col, *label, *icon, *temp, *dot, *track, *bar, *rain;
     int drawn;  // kind * 2 + day of the icon drawn, -1 none
-} column_t;
+} hour_t;
 
-static lv_obj_t *s_hero, *s_hero_icon, *s_temp, *s_cond, *s_range, *s_updated, *s_details, *s_hours, *s_days;
+typedef struct {
+    lv_obj_t *col, *label, *icon, *rain, *bar, *hi, *lo;
+    int drawn;
+} day_t;
+
+static lv_obj_t *s_hero, *s_hero_icon, *s_temp, *s_cond, *s_range, *s_updated, *s_details;
 static lv_obj_t *s_cap[D_COUNT];
 static ui_metric_t s_val[D_COUNT];
-static column_t s_hour[UI_WX_HOURS], s_day[UI_WX_DAYS];
+static lv_obj_t *s_fc, *s_view[V_COUNT], *s_seg, *s_line;
+static lv_point_precise_t s_pts[UI_WX_HOURS];  // the temperature line (lv_line keeps a pointer)
+static hour_t s_hour[UI_WX_HOURS];
+static day_t s_day[UI_WX_DAYS];
+static int s_view_sel;  // V_*: what the switch asks for
 static int s_hero_drawn;
 static int s_minute;  // the local minute last drawn for (labels and the next sun event follow the clock)
 static bool s_shown;
@@ -204,35 +232,50 @@ static void details_refresh(void)
     lv_obj_set_flex_grow(s_hero, any ? 0 : 1);
 }
 
-// ---- strips ---------------------------------------------------------------------------------
-static void column_icon(column_t *c, int code, bool day)
+// ---- forecast -------------------------------------------------------------------------------
+static void draw_icon(lv_obj_t *icon, int *drawn, int code, bool day)
 {
     int kind = ui_wx_kind(code);
-    if (c->drawn == kind * 2 + day) return;
-    c->drawn = kind * 2 + day;
-    ui_wx_icon(c->icon, WX_SMALL, kind, day, TK.surface);
+    if (*drawn == kind * 2 + day) return;
+    *drawn = kind * 2 + day;
+    ui_wx_icon(icon, FC_ICON, kind, day, TK.surface);
 }
 
-static void column_rain(column_t *c, int pct)
+// The y of `t` from `bot` (at lo) up to `top` (at hi); the middle when they are equal.
+static int scale_y(float t, float lo, float hi, int top, int bot)
 {
-    bool show = pct >= RAIN_MIN;
-    ui_show(c->rain, show);
-    if (!show) return;
-    char buf[16];
-    snprintf(buf, sizeof(buf), "%d%%", pct);
-    set_text(c->rain, buf);
+    if (hi - lo < 0.1f) return (top + bot) / 2;
+    return bot - (int)((t - lo) * (bot - top) / (hi - lo) + 0.5f);
+}
+
+static void place(lv_obj_t *o, int y) { lv_obj_align(o, LV_ALIGN_TOP_MID, 0, y); }
+
+// Columns share the width; with fewer entries they widen, so the chart keeps its span.
+static void place_column(lv_obj_t *col, int i, int n)
+{
+    lv_obj_set_pos(col, i * (FC_W / n), 0);
+    lv_obj_set_width(col, FC_W / n);
 }
 
 static void hours_refresh(void)
 {
     const ui_weather_t *w = &g_ui.weather;
+    const int n = w->n_hours;
     struct tm tm;
-    int now_h = local_now(&tm) ? tm.tm_hour : -1;
+    const int now_h = local_now(&tm) ? tm.tm_hour : -1;
+    const int lh = lv_font_get_line_height(FT.heading);
+    float lo = 0, hi = 0;
+    for (int i = 0; i < n; i++) {
+        float t = w->hours[i].temp;
+        if (i == 0 || t < lo) lo = t;
+        if (i == 0 || t > hi) hi = t;
+    }
     for (int i = 0; i < UI_WX_HOURS; i++) {
-        column_t *c = &s_hour[i];
-        ui_show(c->col, i < w->n_hours);
-        if (i >= w->n_hours) continue;
+        hour_t *c = &s_hour[i];
+        ui_show(c->col, i < n);
+        if (i >= n) continue;
         const ui_weather_hour_t *h = &w->hours[i];
+        place_column(c->col, i, n);
         // "Now" for this hour (the first entry while the clock is not set).
         bool now = now_h >= 0 ? h->hour == now_h : i == 0;
         char buf[16];
@@ -241,38 +284,107 @@ static void hours_refresh(void)
         else snprintf(buf, sizeof(buf), "%d %s", h->hour % 12 ? h->hour % 12 : 12, h->hour < 12 ? "AM" : "PM");
         set_text(c->label, buf);
         ui_text_color(c->label, now ? TK.text : TK.text2);
-        column_icon(c, h->code, h->is_day);
-        column_rain(c, h->rain_pct);
+        draw_icon(c->icon, &c->drawn, h->code, h->is_day);
+
+        // The temperature line: a dot per entry, its value above it.
+        int y = scale_y(h->temp, lo, hi, LINE_TOP, LINE_BOT);
+        s_pts[i].x = i * (FC_W / n) + FC_W / n / 2;
+        s_pts[i].y = y;
+        place(c->dot, y - DOT / 2);
         degrees(buf, sizeof(buf), h->temp);
         set_text(c->temp, buf);
+        place(c->temp, y - DOT / 2 - lh);
+
+        // The chance of rain: a bar on its track, the number under it.
+        bool rain = h->rain_pct >= 0;
+        ui_show(c->track, rain);
+        ui_show(c->rain, rain);
+        int bh = rain ? h->rain_pct * RAIN_MAX / 100 : 0;
+        if (rain && h->rain_pct > 0 && bh < 3) bh = 3;  // a little rain still shows
+        ui_show(c->bar, bh > 0);
+        if (bh > 0) {
+            lv_obj_set_height(c->bar, bh);
+            place(c->bar, RAIN_BASE - bh);
+        }
+        if (rain) {
+            snprintf(buf, sizeof(buf), "%d%%", h->rain_pct);
+            set_text(c->rain, buf);
+            // text3 is for unknown values; a known low chance is only quieter.
+            ui_text_color(c->rain, h->rain_pct >= RAIN_MIN ? TK.rain : TK.text2);
+        }
     }
-    ui_show(s_hours, w->n_hours > 0);
+    ui_show(s_line, n > 1);
+    if (n > 1) lv_line_set_points(s_line, s_pts, (uint32_t)n);
 }
 
 static void days_refresh(void)
 {
     const ui_weather_t *w = &g_ui.weather;
+    const int n = w->n_days;
     struct tm tm;
-    int today = local_now(&tm) ? tm.tm_wday : -1;
+    const int today = local_now(&tm) ? tm.tm_wday : -1;
+    const int lh = lv_font_get_line_height(FT.heading);
+    // The week's scale: its coldest night to its warmest afternoon.
+    float lo = 0, hi = 0;
+    for (int i = 0; i < n; i++) {
+        if (i == 0 || w->days[i].low < lo) lo = w->days[i].low;
+        if (i == 0 || w->days[i].high > hi) hi = w->days[i].high;
+    }
     for (int i = 0; i < UI_WX_DAYS; i++) {
-        column_t *c = &s_day[i];
-        ui_show(c->col, i < w->n_days);
-        if (i >= w->n_days) continue;
+        day_t *c = &s_day[i];
+        ui_show(c->col, i < n);
+        if (i >= n) continue;
         const ui_weather_day_t *d = &w->days[i];
+        place_column(c->col, i, n);
         bool is_today = today >= 0 ? d->wday == today : i == 0;
         char buf[16];
         if (is_today) snprintf(buf, sizeof(buf), "Today");
         else snprintf(buf, sizeof(buf), "%.3s", ui_weekday(d->wday));
         set_text(c->label, buf);
         ui_text_color(c->label, is_today ? TK.text : TK.text2);
-        column_icon(c, d->code, true);
-        column_rain(c, d->rain_pct);
+        draw_icon(c->icon, &c->drawn, d->code, true);
+        bool rain = d->rain_pct >= RAIN_MIN;
+        ui_show(c->rain, rain);
+        if (rain) {
+            snprintf(buf, sizeof(buf), "%d%%", d->rain_pct);
+            set_text(c->rain, buf);
+        }
+
+        // Low to high on the week's scale; a day that barely changes is still a round bar.
+        int top = scale_y(d->high, lo, hi, RANGE_TOP, RANGE_BOT);
+        int bot = scale_y(d->low, lo, hi, RANGE_TOP, RANGE_BOT);
+        if (bot - top < BAR_W) {
+            top = (top + bot) / 2 - BAR_W / 2;
+            bot = top + BAR_W;
+        }
+        lv_obj_set_height(c->bar, bot - top);
+        place(c->bar, top);
         degrees(buf, sizeof(buf), d->high);
-        set_text(c->temp, buf);
+        set_text(c->hi, buf);
+        place(c->hi, top - 2 - lh);
         degrees(buf, sizeof(buf), d->low);
-        set_text(c->low, buf);
+        set_text(c->lo, buf);
+        place(c->lo, bot + 2);
     }
-    ui_show(s_days, w->n_days > 0);
+}
+
+// Shows the view the switch asks for, or the one that has entries.
+static void views_refresh(void)
+{
+    const ui_weather_t *w = &g_ui.weather;
+    const bool has[V_COUNT] = {w->n_hours > 0, w->n_days > 0};
+    int v = s_view_sel;
+    if (!has[v] && has[!v]) v = !v;
+    for (int k = 0; k < V_COUNT; k++) ui_show(s_view[k], k == v);
+    ui_show(s_fc, has[V_HOURS] || has[V_DAYS]);
+    ui_show(s_seg, has[V_HOURS] && has[V_DAYS]);
+    ui_segmented_set(s_seg, v);
+}
+
+static void view_cb(lv_event_t *e)
+{
+    s_view_sel = (int)(intptr_t)lv_event_get_user_data(e);
+    views_refresh();
 }
 
 static void refresh(void)
@@ -283,36 +395,72 @@ static void refresh(void)
     details_refresh();
     hours_refresh();
     days_refresh();
+    views_refresh();
 }
 
 // ---- page -----------------------------------------------------------------------------------
-// A strip of equal columns: label on top, icon (and chance of rain) in the middle, then the
-// temperature (days: high and low).
-static lv_obj_t *strip(lv_obj_t *body, column_t *cols, int n, bool days)
+static lv_obj_t *column(lv_obj_t *view)
 {
-    lv_obj_t *card = ui_card(body);
-    lv_obj_set_size(card, LV_PCT(100), STRIP_H);
-    lv_obj_set_style_pad_ver(card, UI_SP_M, 0);
-    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_ROW);
-    for (int i = 0; i < n; i++) {
-        column_t *c = &cols[i];
-        c->drawn = -1;
-        c->col = ui_box(card);
-        lv_obj_set_height(c->col, LV_PCT(100));
-        lv_obj_set_flex_grow(c->col, 1);
-        c->label = ui_label(c->col, FT.label, TK.text2, "");
-        lv_obj_align(c->label, LV_ALIGN_TOP_MID, 0, 0);
-        lv_obj_t *mid = ui_hbox(c->col, UI_SP_XS);
-        lv_obj_align(mid, LV_ALIGN_CENTER, 0, 0);
-        c->icon = ui_box(mid);
-        lv_obj_set_size(c->icon, WX_SMALL, WX_SMALL);
-        c->rain = ui_label(mid, FT.caption, TK.rain, "");
-        lv_obj_t *temps = ui_hbox(c->col, UI_SP_S);
-        lv_obj_align(temps, LV_ALIGN_BOTTOM_MID, 0, 0);
-        c->temp = ui_label(temps, FT.heading, TK.text, "");
-        c->low = days ? ui_label(temps, FT.heading, TK.text2, "") : NULL;
+    lv_obj_t *col = ui_box(view);
+    lv_obj_set_height(col, LV_PCT(100));
+    return col;
+}
+
+static lv_obj_t *icon_box(lv_obj_t *parent)
+{
+    lv_obj_t *b = ui_box(parent);
+    lv_obj_set_size(b, FC_ICON, FC_ICON);
+    return b;
+}
+
+static void forecast_build(lv_obj_t *body)
+{
+    s_fc = ui_card(body);
+    lv_obj_set_size(s_fc, LV_PCT(100), FC_H);
+    lv_obj_set_style_pad_ver(s_fc, UI_SP_M, 0);
+    for (int v = 0; v < V_COUNT; v++) {
+        s_view[v] = ui_box(s_fc);
+        lv_obj_set_size(s_view[v], LV_PCT(100), LV_PCT(100));
     }
-    return card;
+
+    // Hourly. The line first, so the dots sit on it.
+    s_line = lv_line_create(s_view[V_HOURS]);
+    lv_obj_set_style_line_width(s_line, 3, 0);
+    lv_obj_set_style_line_color(s_line, UI_HEX(TK.sun), 0);
+    lv_obj_set_style_line_rounded(s_line, true, 0);
+    for (int i = 0; i < UI_WX_HOURS; i++) {
+        hour_t *c = &s_hour[i];
+        c->drawn = -1;
+        c->col = column(s_view[V_HOURS]);
+        c->label = ui_label(c->col, FT.label, TK.text2, "");
+        place(c->label, 0);
+        c->icon = icon_box(c->col);
+        place(c->icon, ICON_Y);
+        c->temp = ui_label(c->col, FT.heading, TK.text, "");
+        c->dot = ui_dot(c->col, DOT, TK.sun);
+        c->track = ui_rect(c->col, 0, 0, BAR_W, RAIN_MAX, TK.surface2, 4);
+        place(c->track, RAIN_BASE - RAIN_MAX);
+        c->bar = ui_rect(c->col, 0, 0, BAR_W, RAIN_MAX, TK.rain, 4);
+        c->rain = ui_label(c->col, FT.caption, TK.text2, "");
+        place(c->rain, RAIN_BASE + 2);
+    }
+
+    // 7 days.
+    for (int i = 0; i < UI_WX_DAYS; i++) {
+        day_t *c = &s_day[i];
+        c->drawn = -1;
+        c->col = column(s_view[V_DAYS]);
+        c->label = ui_label(c->col, FT.label, TK.text2, "");
+        place(c->label, 0);
+        lv_obj_t *mid = ui_hbox(c->col, UI_SP_XS);
+        place(mid, ICON_Y);
+        c->icon = icon_box(mid);
+        c->rain = ui_label(mid, FT.caption, TK.rain, "");
+        // No track behind it: the low under the bar would sit on one.
+        c->bar = ui_rect(c->col, 0, 0, BAR_W, BAR_W, TK.sun, UI_R_FULL);
+        c->hi = ui_label(c->col, FT.heading, TK.text, "");
+        c->lo = ui_label(c->col, FT.heading, TK.text2, "");
+    }
 }
 
 static void build(lv_obj_t *body)
@@ -322,7 +470,11 @@ static void build(lv_obj_t *body)
     lv_obj_set_flex_flow(body, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(body, UI_GAP, 0);
 
-    s_updated = ui_label(ui_nav_header_actions(UI_TAB_WEATHER), FT.label, TK.text2, "");
+    lv_obj_t *actions = ui_nav_header_actions(UI_TAB_WEATHER);
+    s_updated = ui_label(actions, FT.label, TK.text2, "");
+    static const char *const VIEWS[V_COUNT] = {"Hourly", "7 days"};
+    s_seg = ui_segmented(actions, VIEWS, V_COUNT, s_view_sel, view_cb);
+    lv_obj_set_width(s_seg, 232);
 
     lv_obj_t *row = ui_card_row(body, 0, ROW1_H);
 
@@ -355,8 +507,7 @@ static void build(lv_obj_t *body)
         ui_metric_pos(&s_val[i], x, y + 22);
     }
 
-    s_hours = strip(body, s_hour, UI_WX_HOURS, false);
-    s_days = strip(body, s_day, UI_WX_DAYS, true);
+    forecast_build(body);
     refresh();
 }
 
