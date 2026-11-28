@@ -1,7 +1,33 @@
 # Engineering status
 
-Last updated 2026-11-25. Nothing below has been run on a physical board unless it
+Last updated 2026-11-27. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
+
+## On the board (2026-11-27, ESP32-S3-Touch-LCD-7, one unit)
+
+First sessions with the real board and a Windows companion. Verified on hardware:
+- USB flashing (`idf.py -p COMx flash`, native USB port) and boot; the rollback
+  confirmation ("firmware confirmed" about 30 s after Wi-Fi) runs.
+- Companion sign-in, stats, media, lights and `diag` over Wi-Fi; one companion stayed
+  connected through every check (90 s and longer) once the fixes below were in.
+- **Weak Wi-Fi dropped the companion every 15-25 s.** At about -70 dBm a 248 KB album-art
+  frame stalled httpd's single task past its 5 s receive timeout ("httpd_sock_err: error in
+  recv : 11", then "ctrl socket queue full"): the companion dropped, `diag` never went out,
+  new handshakes timed out, and a Wi-Fi OTA upload timed out (and did not install). Fixed by
+  `recv_wait_timeout` / `send_wait_timeout` = 12 s, 200 px covers from the companion while
+  the board reports less than -67 dBm (full size again at -62), and a "Weak Wi-Fi here"
+  hint on Home's connect tile. The same spot measured -51 to -72 dBm over the evening.
+- **Two companions** (autostart plus one by hand) used to replace each other every few
+  seconds. The board now sends `error` `replaced` / `busy` (with the other computer's name)
+  and the companion waits (`yield`); on the board, one was replaced once and the other kept
+  the board until it stopped, then the first took it back within a second.
+- Govee lights from a PC with Tailscale: Windows sent the multicast scan out the VPN
+  adapter; the companion now scans from every RFC 1918 address.
+- EXIO6 (LCD_VDD_EN) high makes the picture brighter; kept low by choice (docs/BOARD.md).
+
+Not yet on hardware: a Wi-Fi OTA with the 12 s timeouts, OTA rollback, touch accuracy,
+frame times, long runs. A Wi-Fi OTA that reports "timed out" did not install: check
+`diag` (`reset_reason` "software" after an OTA, "usb" after a USB flash, and the uptime).
 
 ## Completed
 
@@ -9,7 +35,8 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 - JSON nesting depth bounded before parsing (an unauthenticated client could overflow
   the server task's stack and reboot the board).
 - Default/empty token disables sign-in and OTA (now enforced: before, `change-me` still
-  signed in). Constant-time token compare, 1 s lockout after a wrong token or pairing code.
+  signed in). Constant-time token compare, 1 s pause after a wrong token or pairing code, for the
+  sender's address only (8 tracked; everybody waits when more guess at once).
 - Pairing (`pair.c`, `bureau pair`): the board shows a 6-digit code (Settings > Computer,
   or by itself when nothing can sign in); a right code gets a fresh 32-byte token from the
   hardware RNG, stored in NVS (≤ 4 computers, Unpair in Settings) and in the OS keychain.
@@ -274,3 +301,5 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 Display performance and tearing during transitions, touch accuracy and gesture conflicts
 (sliders vs page swipes), Standby/sleep/wake behaviour, OTA update + rollback end to end,
 long-running heap stability, Wi-Fi reconnection after router restart, night-mode legibility.
+Done on 2026-11-27: USB flashing, boot, sign-in, two companions, weak-Wi-Fi recovery (see
+"On the board" above).
