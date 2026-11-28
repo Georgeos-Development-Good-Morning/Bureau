@@ -34,7 +34,8 @@ bool net_connected(void) { return on(); }
 bool net_time_valid(void) { return true; }
 const char *net_ip(void) { return on() ? "192.168.1.42" : ""; }
 void net_ssid(char *out, int cap) { snprintf(out, (size_t)cap, "%s", on() ? "Maison Tremblay" : ""); }
-int net_rssi(void) { return on() ? -58 : 0; }
+// BUREAU_RSSI=-72 pretends a weak signal (Home's connect tile, Settings > Wi-Fi).
+int net_rssi(void) { return on() ? atoi(env("BUREAU_RSSI", "-58")) : 0; }
 void net_setup_active(bool active) { printf("wifi setup %s\n", active ? "open" : "closed"); }
 void net_ui_ready(void) {}
 

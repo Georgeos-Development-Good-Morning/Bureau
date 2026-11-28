@@ -16,6 +16,7 @@
 #include <time.h>
 
 #include "hub_server.h"
+#include "net.h"
 #include "shopping.h"
 #include "ui_internal.h"
 #include "ui_layout.h"
@@ -409,11 +410,29 @@ static void connect_build(lv_obj_t *t, ui_pal_t p)
     lv_obj_align(s_cn_host, LV_ALIGN_BOTTOM_LEFT, 68, 2);
 }
 
+// Below this the board's own Wi-Fi is the likely reason the computer keeps dropping
+// (large messages stall; seen at -72 dBm). Same line as the companion's smaller album art.
+#define WEAK_RSSI_DBM -67
+
+static void connect_hint(void)
+{
+    if (!g_ui.ever_online) return;
+    int rssi = net_rssi();  // 0: not connected
+    if (rssi != 0 && rssi < WEAK_RSSI_DBM) {
+        char buf[112];
+        snprintf(buf, sizeof(buf), "Weak Wi-Fi here (%d dBm): the connection may drop. "
+                                   "Move the board closer to the router.", rssi);
+        set_text(s_cn_hint, buf);
+    } else {
+        set_text(s_cn_hint, "Its stats, music and lights come back when the Bureau app reconnects.");
+    }
+}
+
 static void connect_refresh(void)
 {
     if (g_ui.ever_online) {
         set_text(s_cn_title, "Computer away");
-        set_text(s_cn_hint, "Its stats, music and lights come back when the Bureau app reconnects.");
+        connect_hint();
     } else {
         set_text(s_cn_title, "Connect your computer");
         set_text(s_cn_hint, "Start the Bureau app on your computer to see its stats, music and shortcuts.");
@@ -1186,6 +1205,13 @@ static void home_event(int ev)
         if (g_ui.focus_on) status_refresh();  // its minutes count down (the text only changes once a minute)
         if (g_ui.media.playing) music_refresh();
         if (s_tile[T_CLAUDE].on) claude_refresh();
+        if (s_tile[T_CONNECT].on && s_shown) {  // the signal moves: look again every 10 s
+            static int ticks;
+            if (++ticks >= 10) {
+                ticks = 0;
+                connect_hint();
+            }
+        }
         break;
     case UI_EV_SHOW:
     case UI_EV_HIDE:

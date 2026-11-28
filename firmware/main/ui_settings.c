@@ -401,7 +401,14 @@ static void wifi_refresh(void)
     ui_text_color(t, on ? TK.text : TK.text3);
     const char *ip = net_ip();
     char detail[64];
-    snprintf(detail, sizeof(detail), "%s · %s", signal_words(net_rssi()), ip && ip[0] ? ip : UI_DASH);
+    // The number says how close to "weak" it is. The IP address stays under About: with it,
+    // the line ran into the network name. 0 = can't tell right now: never "0 dBm".
+    int rssi = net_rssi();
+    if (rssi != 0) {
+        snprintf(detail, sizeof(detail), "%s · %d dBm", signal_words(rssi), rssi);
+    } else {
+        snprintf(detail, sizeof(detail), "%s", ip && ip[0] ? ip : UI_DASH);
+    }
     ui_value_text(ui_row_detail(s_wifi_cur), on ? detail : NULL, TK.text2);
 
     lv_obj_clean(s_wifi_saved);
