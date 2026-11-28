@@ -29,6 +29,8 @@ static const char *TAG = "board_ch422g";
 // transceiver. LCD_VDD_EN is the shutdown pin of the panel's AP3012 bias regulator. Both have
 // 10k pull-downs. The first expander write (board_exp_touch_reset) sets the whole output byte,
 // so both are driven low within milliseconds of boot even if earlier firmware left them high.
+// Tried on the board (2026-11-27): LCD_VDD_EN high makes the picture visibly brighter, but the
+// lower brightness was preferred, so it stays low (docs/BOARD.md).
 #define EXIO_USB_SEL     (1u << 5)
 #define EXIO_LCD_VDD_EN  (1u << 6)
 
@@ -64,11 +66,8 @@ esp_err_t board_exp_init(void)
 
 esp_err_t board_exp_touch_reset(bool hold)
 {
-    // LCD_RST stays high (panel out of reset) throughout. EXPERIMENT (2026-11-27): LCD_VDD_EN
-    // high, enabling the panel's AP3012 bias regulator as the schematic suggests, to see whether
-    // the picture gets brighter / less washed out (docs/BOARD.md, open questions).
-    const uint8_t on = EXIO_LCD_RST | EXIO_LCD_VDD_EN;
-    return hold ? exio_update(on, EXIO_TP_RST) : exio_update(on | EXIO_TP_RST, 0);
+    // LCD_RST stays high (panel out of reset) throughout. LCD_VDD_EN stays low (see above).
+    return hold ? exio_update(EXIO_LCD_RST, EXIO_TP_RST) : exio_update(EXIO_LCD_RST | EXIO_TP_RST, 0);
 }
 
 esp_err_t board_exp_sd_select(void)

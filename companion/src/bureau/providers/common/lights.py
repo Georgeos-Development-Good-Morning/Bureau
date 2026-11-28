@@ -23,6 +23,7 @@ router hands out a new one. A light set up with only an `ip` keeps that address.
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import logging
 import socket
@@ -103,6 +104,66 @@ def parse_govee_status(raw: bytes) -> dict[str, Any] | None:
 SCAN_MESSAGE = govee_message("scan", {"account_topic": "reserve"})
 
 
+_HOME_NETS = tuple(ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))
+
+
+def local_ipv4s() -> list[str]:
+    """This computer's home-network (RFC 1918) IPv4 addresses.
+
+    Lights are only ever on a home network: VPN (Tailscale's 100.64/10), public,
+    loopback and link-local addresses are left out, so the scan never goes there.
+    """
+    addrs: set[str] = set()
+    try:
+        addrs.update(info[4][0] for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET))
+    except OSError:
+        pass
+    try:  # the address used for the default route (connect on UDP sends nothing)
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("192.0.2.1", 9))
+            addrs.add(s.getsockname()[0])
+    except OSError:
+        pass
+    out = []
+    for a in addrs:
+        try:
+            if any(ipaddress.ip_address(a) in net for net in _HOME_NETS):
+                out.append(a)
+        except ValueError:
+            pass
+    return sorted(out)
+
+
+def send_scan(sock: socket.socket, scan_addr: tuple[str, int]) -> int:
+    """Send the scan on every network adapter; -> how many sends went out.
+
+    The OS sends multicast through one adapter of its choosing. With a VPN
+    (Tailscale, WireGuard…), Hyper-V or WSL adapters around, that is often not
+    the one the lights are on, so ask through each address in turn.
+    """
+    try:
+        multicast = socket.inet_aton(scan_addr[0])[0] >> 4 == 0xE
+    except OSError:
+        multicast = False
+    sent = 0
+    for local in (local_ipv4s() if multicast else []):
+        try:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton(local))
+            sock.sendto(SCAN_MESSAGE, scan_addr)
+            sent += 1
+        except OSError:
+            pass  # that adapter can't send multicast; the others still can
+    if multicast:
+        try:  # back to the OS's choice for anything sent later
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, socket.inet_aton("0.0.0.0"))
+        except OSError:
+            pass
+    if not sent:
+        sock.sendto(SCAN_MESSAGE, scan_addr)
+        sent = 1
+    return sent
+
+
 def govee_scan(timeout: float = 3.0, scan_addr: tuple[str, int] = GOVEE_SCAN,
                listen_port: int = GOVEE_LISTEN_PORT) -> list[dict[str, str]]:
     """Ask every Govee light on the network to identify itself.
@@ -117,7 +178,7 @@ def govee_scan(timeout: float = 3.0, scan_addr: tuple[str, int] = GOVEE_SCAN,
         listener.bind(("", listen_port))
         listener.settimeout(0.5)
         sender.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, 2)
-        sender.sendto(SCAN_MESSAGE, scan_addr)
+        send_scan(sender, scan_addr)
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             try:
@@ -220,6 +281,15 @@ class Lights:
             log.warning("couldn't reach %s at %s: %s", what, addr[0], e)
             return False
 
+    def _scan(self) -> None:
+        sock = self._sock
+        if not sock:
+            return
+        try:
+            send_scan(sock, self.scan_addr)
+        except OSError as e:
+            log.warning("couldn't send the Govee scan: %s", e)
+
     def _listen(self) -> None:
         while not self._stop.is_set():
             sock = self._sock
@@ -268,7 +338,7 @@ class Lights:
             now = time.monotonic()
             if self._needs_scan(now):
                 self._last_scan = now
-                self._sendto(SCAN_MESSAGE, self.scan_addr, "the Govee scan address")
+                self._scan()
             for c in self.lights:
                 if c.kind == "govee":
                     self._send(c, "devStatus", {})

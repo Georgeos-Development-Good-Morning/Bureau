@@ -158,8 +158,10 @@ Do these in order; each step assumes the ones before it work. The serial monitor
 ## Open questions (to check on the board)
 
 - **EXIO6 / LCD_VDD_EN.** SCH-7 shows it driving the AP3012's active-low SHDN pin with a 10k
-  pull-down, which suggests the panel bias is off while it is low. Yet every Waveshare example
-  for this board (EX-7, AR-7) drives it low and never sets it, and those examples are what the
-  board ships with. Bureau follows the examples. Step 2 says what to change if the panel needs it.
+  pull-down, while every Waveshare example (EX-7, AR-7) drives it low. Tried on the board
+  (2026-11-27): with it high the picture is visibly brighter; the lower brightness was preferred,
+  so Bureau keeps it low, as the examples do. To get the brighter picture, add `EXIO_LCD_VDD_EN`
+  to the masks in `board_exp_touch_reset()` (`board_7.c`). Not yet known whether the regulator
+  it switches on affects Wi-Fi (one beacon-timeout drop was seen while it was being toggled).
 - **Board revision.** Written from schematic V1.2. The silkscreen says "VER1.2" next to the
   board name; check yours.

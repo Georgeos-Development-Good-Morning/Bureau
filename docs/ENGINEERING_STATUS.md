@@ -140,8 +140,11 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
   false and the UI hides the clock chip via `BOARD_CAP_RTC`. Audio, backlight level and battery
   drivers (4.3C only) were removed too; their UI stays behind caps (simulator: `BUREAU_CAPS=all`).
 - EXIO5 (USB_SEL: USB port vs CAN) and EXIO6 (LCD_VDD_EN: panel bias regulator) are kept low, as
-  Waveshare's examples do. Whether the panel needs EXIO6 high is the main thing to check on the
-  first flash (bring-up checklist step 2).
+  Waveshare's examples do. EXIO6 high was tried: brighter picture, but the lower brightness was
+  preferred (docs/BOARD.md).
+- Wi-Fi: one drop seen on the board (beacon timeout, reason 200, at -68 dBm), reconnected in
+  ~6 s; the companion followed. Opening the USB serial port resets the board, which also drops
+  the companion. Cause of the beacon loss not yet known (signal/placement or panel regulator noise).
 
 **English only; instant page switches (2026-11-27)**
 - French removed: `TR()`, `g_ui.fr`, `ui_set_lang_fr`, `ui_decimal`, the translated reason map and

@@ -10,8 +10,9 @@ import tomllib
 from bureau import config
 from bureau.providers.common.github import Github, GithubConfig, parse_ci, parse_contributions
 from bureau.govee_setup import add_lights, make_id
+from bureau.providers.common import lights as lights_mod
 from bureau.providers.common.lights import (SEARCH_S, STALE_S, LightConfig, Lights, govee_message, govee_scan,
-                                            parse_govee_scan, parse_govee_status)
+                                            local_ipv4s, parse_govee_scan, parse_govee_status, send_scan)
 
 LEVELS = ["NONE", "FIRST_QUARTILE", "SECOND_QUARTILE", "THIRD_QUARTILE", "FOURTH_QUARTILE"]
 
@@ -369,3 +370,41 @@ def test_config_sections(tmp_path, monkeypatch):
     assert (cfg.lights[0].ip, cfg.lights[1].device) == ("10.0.0.5", "AA:BB")
     path.write_text("", encoding="utf-8")
     assert config.load(path).github.token == "" and config.load(path).lights == []
+
+
+class _RecordingSocket:
+    def __init__(self):
+        self.iface = None
+        self.sent = []
+
+    def setsockopt(self, level, opt, value):
+        if opt == socket.IP_MULTICAST_IF:
+            self.iface = socket.inet_ntoa(value)
+
+    def sendto(self, payload, addr):
+        self.sent.append((self.iface, addr))
+
+
+def test_govee_scan_goes_out_every_adapter(monkeypatch):
+    # A VPN adapter (e.g. Tailscale) can win the OS's multicast choice; ask through each address.
+    monkeypatch.setattr(lights_mod, "local_ipv4s", lambda: ["100.66.1.2", "192.168.2.110"])
+    sock = _RecordingSocket()
+    assert send_scan(sock, ("239.255.255.250", 4001)) == 2
+    assert sock.sent == [("100.66.1.2", ("239.255.255.250", 4001)), ("192.168.2.110", ("239.255.255.250", 4001))]
+    assert sock.iface == "0.0.0.0"                      # left on the OS's choice afterwards
+    # No usable address: one plain send. A unicast scan address: one plain send, no adapter loop.
+    monkeypatch.setattr(lights_mod, "local_ipv4s", lambda: [])
+    assert send_scan(_RecordingSocket(), ("239.255.255.250", 4001)) == 1
+    monkeypatch.setattr(lights_mod, "local_ipv4s", lambda: ["192.168.2.110"])
+    sock = _RecordingSocket()
+    assert send_scan(sock, ("127.0.0.1", 4001)) == 1 and sock.sent == [(None, ("127.0.0.1", 4001))]
+
+
+def test_local_ipv4s_keeps_only_home_network_addresses(monkeypatch):
+    # The scan must never go out a VPN (Tailscale 100.64/10), public, loopback or link-local address.
+    infos = [(socket.AF_INET, 0, 0, "", (a, 0)) for a in
+             ("127.0.0.1", "169.254.3.4", "100.66.101.73", "8.8.8.8", "192.168.2.110", "10.1.2.3", "172.20.0.5")]
+    monkeypatch.setattr(lights_mod.socket, "getaddrinfo", lambda *a, **k: infos)
+    found = set(local_ipv4s())
+    assert {"192.168.2.110", "10.1.2.3", "172.20.0.5"} <= found
+    assert not {"127.0.0.1", "169.254.3.4", "100.66.101.73", "8.8.8.8"} & found
