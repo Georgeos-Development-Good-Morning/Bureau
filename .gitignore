@@ -20,6 +20,8 @@ firmware/sim/build/
 # Local secrets
 config.toml
 .env
+.env.*
+*.log
 
 .DS_Store
 firmware/tests/build/
@@ -34,3 +36,7 @@ firmware/build-signed/
 
 # Editor settings (machine-specific paths)
 .vscode/
+
+# Local tooling state
+.claude/worktrees/
+.coverage

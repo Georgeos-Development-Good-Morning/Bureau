@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Builds a desktop preview of the firmware UI against real LVGL 9.2.2.
-# Needs gcc and git (Linux, macOS, or WSL on Windows).
+# Needs gcc and git. Runs on Linux and on WSL on Windows; not on macOS yet
+# (its ld cannot embed the fonts with -b binary, see below).
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build

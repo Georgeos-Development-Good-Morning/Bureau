@@ -12,7 +12,8 @@ A dock below it holds your favourite apps, and **All apps** opens the rest.
 Tiles and apps only appear when there is something to put in them: if the
 computer can't report GPU load, there is no GPU ring instead of a "0 %".
 
-> **Status:** everything here builds and passes its tests in CI, and every
+> **Status:** everything here builds and passes its tests (CI is run by hand
+> from the Actions tab, not on every push), and every
 > screenshot comes from the real UI code running in the LVGL simulator.
 > It has **not yet been validated on the physical board** (touch feel, frame
 > rate, OTA rollback, long-run stability). See
@@ -271,8 +272,8 @@ which Bureau keeps the USB port on the ESP32. The CH343 on UART1 sometimes fails
 reset with "Access is denied"; the image is already written, so press RESET.
 
 Wi-Fi and the token don't have to be set in menuconfig any more. A prebuilt
-`bureau.bin` is also in the `firmware` artifact of each CI run (the first
-flash must still go over USB).
+`bureau.bin` is also in the `firmware` artifact of a CI run (CI is started by
+hand from the Actions tab; the first flash must still go over USB).
 
 ### 3. First boot: Wi-Fi on the screen
 
@@ -562,8 +563,9 @@ The header of [`firmware/sim/sim.c`](firmware/sim/sim.c) lists every option
 (`BUREAU_CLOCK`, `BUREAU_TAP`, `BUREAU_FACE`, ...). Reference renders are in
 `firmware/sim/shots/`.
 
-**CI** (`.github/workflows/ci.yml`) runs the companion tests and smoke tests on
-Windows and Linux (macOS on `main`), builds the firmware, runs the firmware host
+**CI** (`.github/workflows/ci.yml`, started by hand: Actions tab > CI > Run
+workflow) runs the companion tests and smoke tests on Windows and Linux (macOS
+only when run on `main`), builds the firmware, runs the firmware host
 tests, renders UI previews, sweeps the simulator under ASan/UBSan, and builds
 the signed-update profile (signing only when a `BUREAU_SIGNING_KEY` secret
 exists).

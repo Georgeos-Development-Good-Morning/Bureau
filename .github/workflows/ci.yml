@@ -5,6 +5,10 @@ name: CI
 on:
   workflow_dispatch:
 
+# No job pushes, comments or releases: the token only reads.
+permissions:
+  contents: read
+
 jobs:
   companion:
     name: companion (${{ matrix.os }})
@@ -22,8 +26,8 @@ jobs:
       run:
         working-directory: companion
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
           cache-dependency-glob: companion/uv.lock
@@ -39,14 +43,14 @@ jobs:
   firmware:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Build firmware
-        uses: espressif/esp-idf-ci-action@v1
+        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
         with:
           esp_idf_version: v6.1
           target: esp32s3
           path: firmware
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: firmware
           path: firmware/build/bureau.bin
@@ -56,15 +60,15 @@ jobs:
     # ASan/UBSan and fuzzed. No board or ESP-IDF needed.
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - run: firmware/tests/build.sh
 
   ui-preview:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Cache the simulator's LVGL build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
         with:
           path: |
             firmware/sim/build/lvgl
@@ -73,7 +77,7 @@ jobs:
       - run: firmware/sim/build.sh
       - run: |
           firmware/sim/build/sim preview-en.ppm
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: ui-preview
           path: preview-*.ppm
@@ -83,9 +87,9 @@ jobs:
     # Fails on any sanitizer report or crash (firmware/sim/asan_sweep.sh).
     runs-on: blacksmith-2vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Cache the simulator's LVGL build
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
         with:
           path: |
             firmware/sim/build/lvgl
@@ -103,16 +107,16 @@ jobs:
     env:
       HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Build (signed-update profile)
-        uses: espressif/esp-idf-ci-action@v1
+        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
         with:
           esp_idf_version: v6.1
           target: esp32s3
           path: firmware
           command: 'idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build'
       - name: Sign
-        if: env.HAS_KEY == 'true' && github.event_name == 'push'
+        if: env.HAS_KEY == 'true' && github.event_name != 'pull_request'
         env:
           SIGNING_KEY: ${{ secrets.BUREAU_SIGNING_KEY }}
         run: |
@@ -126,11 +130,11 @@ jobs:
             --output "$RUNNER_TEMP/out/bureau-signed.bin" firmware/build/bureau.bin
           espsecure.py verify_signature --version 2 --keyfile "$key" "$RUNNER_TEMP/out/bureau-signed.bin"
       - name: Not signed
-        if: env.HAS_KEY != 'true' || github.event_name != 'push'
+        if: env.HAS_KEY != 'true' || github.event_name == 'pull_request'
         run: |
           echo "::notice::No BUREAU_SIGNING_KEY secret (or not a push) - the signed-update profile was built, not signed."
-      - uses: actions/upload-artifact@v4
-        if: env.HAS_KEY == 'true' && github.event_name == 'push'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        if: env.HAS_KEY == 'true' && github.event_name != 'pull_request'
         with:
           name: firmware-signed
           path: ${{ runner.temp }}/out/bureau-signed.bin
