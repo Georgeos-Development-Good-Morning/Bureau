@@ -5,8 +5,36 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
 ## Architecture pass (2026-11-29, branch refactor/deepening)
 
-Seven refactors with no intended change in behaviour. **Not run on the board**: sign-in,
-takeover, pairing and OTA go through moved code and need checking there (#17). Names are in `GLOSSARY.md`, the two decisions in `docs/adr/`.
+Seven refactors with no intended change in behaviour. Names are in `GLOSSARY.md`, the two
+decisions in `docs/adr/`.
+
+**On the board (2026-11-29, one unit, Wi-Fi at -55 to -66 dBm), checklist in #17:**
+- Installed by Wi-Fi OTA from 0.2.1, then once more from itself (so the new firmware's own
+  `/update` path took a correct token): each time written to the other slot, restarted in
+  about a second, companion signed in 8 s after boot, "firmware confirmed" at 31 s.
+- Sign-in rules over a raw WebSocket: `hello_required`, `bad_version`, `bad_token` for a
+  wrong or missing token, no answer during the 1 s pause and an answer again after it,
+  `pair_closed` with no code shown, a 3 KB frame and an image refused before sign-in, JSON
+  nested 40 deep ignored, a cross-site WebSocket 403 and a same-origin one opened.
+- `/update` with a wrong token or none: 401; from a web page: 403. The shopping page with
+  another site's Host: 421.
+- Two companions on one computer: the newcomer was welcomed, the one in place was told who
+  replaced it, waited, and had the board back 7 s after the newcomer stopped.
+- 11 minutes on one connection with the branch companion: no reconnect, `diag` every 60 s,
+  no warning in the board's serial log. Internal RAM free 135.7 KiB (130.1 on 0.2.1 before
+  the update), lowest since boot 67.4 KiB (64.3), web server stack left 5068 B (4880).
+- Seen by the user on the screen: every page's data, the dock and Settings > Apps, Music's
+  position and volume, a shortcut and a light tap.
+- Still to do on the board: pair then unpair a computer, the pages clearing when the
+  companion stops (the board logged the disconnect; nobody watched the screen), and memory
+  after some hours.
+
+Seen during that run, not caused by the pass:
+- The restart after a Wi-Fi OTA again reported `reset_reason` "wdt", not "software" (as on #5).
+- A companion's first connection after it starts times out: the first lookup of
+  `bureau.local` takes 5.6 s on this PC and `open_timeout` is 5 s, so the second try signs in.
+- Govee's cloud answers "devices not belong you" for four of the five lights (the API key's
+  account holds only the desk light), so their scene lists are never fetched.
 
 Firmware:
 - **Message table** (`hub_messages.c`) and a model with no LVGL in it (`ui_model.c`): the nine
