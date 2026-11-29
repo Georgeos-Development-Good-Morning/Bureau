@@ -21,7 +21,7 @@ from bureau.providers.common import shortcuts as shortcuts_mod
 from bureau.providers.common import stats as stats_mod
 from bureau.providers.common.github import Github, GithubConfig
 from bureau.providers.common.lights import LightConfig, Lights
-from bureau.providers.common.net import Backoff
+from bureau.providers.common.net import Backoff, http_get
 from bureau.providers.common.transit_stm import StmTransit, Stop, TransitConfig
 from bureau.tools.mock_board import MockBoard, check_media
 
@@ -590,3 +590,12 @@ def test_world_readable_config_with_feeds_warns(tmp_path, monkeypatch, caplog):
     with caplog.at_level("WARNING"):
         config.load(path)
     assert "chmod 600" in caplog.text and "secret.ics" not in caplog.text
+
+
+def test_http_get_refuses_schemes_other_than_http_and_https(tmp_path):
+    # urllib would happily read file:// (or ftp:); a fetch must never do that.
+    secret = tmp_path / "secret.txt"
+    secret.write_text("nope")
+    for url in (secret.as_uri(), "ftp://example.invalid/x", "relative/path"):
+        with pytest.raises(ValueError, match="only http and https"):
+            http_get(url, timeout=1)

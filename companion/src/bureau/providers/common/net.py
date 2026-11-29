@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import time
+import urllib.parse
 import urllib.request
 from typing import Callable
 
@@ -18,7 +19,13 @@ class TooLarge(ValueError):
 
 def http_get(url: str, headers: dict[str, str] | None = None, timeout: float = 20,
              max_bytes: int = MAX_BYTES) -> bytes:
-    """GET with a socket timeout and a size cap. TLS is verified (urllib's default context)."""
+    """GET with a socket timeout and a size cap. TLS is verified (urllib's default context).
+
+    Only http and https: urllib also opens file: and other schemes, which no integration needs.
+    """
+    scheme = urllib.parse.urlsplit(url).scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError(f"only http and https are fetched, not {scheme or 'a URL with no scheme'!r}")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         body = resp.read(max_bytes + 1)
