@@ -1269,6 +1269,7 @@ static void home_event(int ev)
 }
 
 const ui_page_t ui_page_home = {
-    .name = "Home", .glyph = UI_GLYPH_HOME, .identity = UI_ID_HOME,
+    .name = "Home", .key = "home", .glyph = UI_GLYPH_HOME, .identity = UI_ID_HOME,
+    .setting = UI_PAGE_NO_SWITCH,
     .build = home_build, .event = home_event,
 };

@@ -1086,9 +1086,8 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_LIGHTS] && (g_ui.caps & CAP_LIGHTS); }
-
 const ui_page_t ui_page_lights = {
-    .name = "Lights", .glyph = UI_GLYPH_BULB, .identity = UI_ID_LIGHTS,
-    .build = build, .event = event, .model = model, .available = available,
+    .name = "Lights", .key = "lights", .glyph = UI_GLYPH_BULB, .identity = UI_ID_LIGHTS,
+    .setting = SET_TAB_LIGHTS, .caps = CAP_LIGHTS, .dock_rank = 2,
+    .build = build, .event = event, .model = model,
 };

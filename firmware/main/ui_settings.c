@@ -64,20 +64,11 @@ static const char *name_of(int i)
     case SET_HOME_WEATHER: return "Weather";
     case SET_HOME_LOAD: return "Computer load";
     case SET_HOME_MEDIA: return "Now playing";
-    case SET_TAB_SYSTEM: return "System";
-    case SET_TAB_MUSIC: return "Music";
-    case SET_TAB_SHORTCUTS: return "Shortcuts";
     case SET_ANIMATIONS: return "Animations";
     case SET_CLOCK_24H: return "24-hour clock";
     case SET_FAHRENHEIT: return "Fahrenheit";
-    case SET_TAB_SHOPPING: return "Shopping";
-    case SET_TAB_TRANSIT: return "Transit";
     case SET_TRANSIT_METRO: return "Metro lines";
     case SET_TRANSIT_BUSES: return "Next buses";
-    case SET_TAB_LIGHTS: return "Lights";
-    case SET_TAB_GITHUB: return "GitHub";
-    case SET_TAB_AGENDA: return "Agenda";
-    case SET_TAB_CLAUDE: return "Agents";
     case SET_SLEEP_WITH_PC: return "Sleep with the computer";
     case SET_NIGHT_OFF: return "Off at night";
     case SET_AMBIENT: return "Standby when idle";
@@ -87,8 +78,11 @@ static const char *name_of(int i)
     case SET_SOUND_CLAUDE: return "Agent chime";
     case SET_SOUND_TOUCH: return "Touch clicks";
     case SET_CLAUDE_ALERTS: return "Alerts";
-    case SET_TAB_WEATHER: return "Weather";
-    default: return "";
+    default: {
+        // A page's switch carries the page's name (ui_page_t.name).
+        const char *page = ui_tab_name_for_setting(i);
+        return page ? page : "";
+    }
     }
 }
 
@@ -829,6 +823,7 @@ static void event(int ev)
 }
 
 const ui_page_t ui_page_settings = {
-    .name = "Settings", .glyph = UI_GLYPH_GEAR, .identity = UI_ID_SETTINGS,
+    .name = "Settings", .key = "settings", .glyph = UI_GLYPH_GEAR, .identity = UI_ID_SETTINGS,
+    .setting = UI_PAGE_NO_SWITCH, .dock_rank = 11,
     .build = build, .event = event,
 };

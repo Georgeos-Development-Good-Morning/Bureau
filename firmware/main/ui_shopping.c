@@ -300,13 +300,14 @@ static void event(int ev)
 static bool available(void)  // lives on the board: no computer needed
 {
 #ifdef CONFIG_BUREAU_SHOPPING
-    return g_ui.set.on[SET_TAB_SHOPPING];
+    return true;
 #else
     return false;  // built without the shopping list (Kconfig BUREAU_SHOPPING)
 #endif
 }
 
 const ui_page_t ui_page_shopping = {
-    .name = "Shopping", .glyph = UI_GLYPH_BASKET, .identity = UI_ID_SHOPPING,
+    .name = "Shopping", .key = "shopping", .glyph = UI_GLYPH_BASKET, .identity = UI_ID_SHOPPING,
+    .setting = SET_TAB_SHOPPING, .dock_rank = 3,
     .build = build, .event = event, .available = available,
 };

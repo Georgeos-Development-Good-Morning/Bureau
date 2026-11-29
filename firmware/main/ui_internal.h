@@ -48,10 +48,23 @@ extern ui_art_t g_art;
 #define ANIM (g_ui.set.on[SET_ANIMATIONS])
 
 // ---- pages ---------------------------------------------------------------------------------
+// Everything the rest of the UI needs to know about a page is in its descriptor: the dock,
+// "All apps", Settings' list of apps and the simulator read it from here (ui_nav.c), so a new
+// page is its ui_<page>.c, a UI_TAB_* and a line in PAGES[].
+#define UI_PAGE_NO_SWITCH (-1)
 typedef struct {
-    const char *name;
+    const char *name;  // as shown: "Agents"
+    const char *key;   // short and lower-case, for tools: the simulator's tab argument ("claude")
     int glyph;         // UI_GLYPH_* (ui_icon)
     int identity;      // UI_ID_*
+    // The Settings switch (SET_TAB_*) that shows it in the dock and "All apps";
+    // UI_PAGE_NO_SWITCH = always (Home, Settings).
+    int setting;
+    // Capabilities from the computer (CAP_*): shown once it announced any of them, hidden
+    // without. 0 = the page lives on the board and works with the computer away.
+    uint32_t caps;
+    // Order for a place in the dock, lowest first; 0 = never (Home has its own button).
+    int dock_rank;
     // Builds the page. `body` is the area under the header (UI_BODY_W x UI_BODY_H at
     // UI_BODY_X, UI_BODY_Y); Home gets the whole screen. Read g_ui to fill it in.
     void (*build)(lv_obj_t *body);
@@ -59,7 +72,8 @@ typedef struct {
     // Optional; every event, built or not, before `event`. For state the page keeps that
     // must stay current while it is not built. Must not touch LVGL objects.
     void (*model)(int ev);
-    bool (*available)(void); // optional; NULL = always. Settings switches and capabilities.
+    // Optional; one more condition on top of `setting` and `caps` (Transit: a section is on).
+    bool (*available)(void);
 } ui_page_t;
 
 extern const ui_page_t ui_page_home, ui_page_system, ui_page_music, ui_page_shortcuts, ui_page_lights,
@@ -82,8 +96,12 @@ bool ui_nav_built(int tab);
 lv_obj_t *ui_nav_root(int tab);    // the page's full-screen root; NULL while not built
 void ui_nav_show(int tab, bool animate);
 int ui_nav_tab(void);
+// Shown: its switch is on, the computer announced a capability it needs, and its own
+// condition holds. A missing capability hides a page; it never shows it empty.
 bool ui_tab_available(int tab);
 const char *ui_tab_name(int tab);
+// The name of the page a SET_TAB_* switch shows; NULL when it is not a page's switch.
+const char *ui_tab_name_for_setting(int setting);
 void ui_nav_broadcast(int ev);       // to every page
 void ui_nav_layout(void);            // availability changed: dock, sheet, current page
 void ui_nav_launcher(bool open);
@@ -150,7 +168,8 @@ int ui_claude_age(int age_s);
 // "2 h 10 min" / "3 min" / "12 s". `short_form` drops the minutes
 // after hours ("2 h") and days show as "3 d".
 void ui_duration_text(char *buf, int n, int seconds, bool short_form);
-// Pages that only have something to show while the computer is connected.
+// Pages that only have something to show while the computer is connected: those that
+// need a capability from it (ui_nav.c).
 bool ui_tab_needs_pc(int tab);
 // The night hours from menuconfig (CONFIG_BUREAU_NIGHT_START..END) and the clock is set.
 bool ui_night_now(void);

@@ -302,12 +302,12 @@ int main(int argc,char**argv){
     ui_set_media(strcmp(st,"idle") ? &m : m.can_volume ? &none : NULL);
   }
   if(!strcmp(st,"stale")){ online=false; run(150); run(24000); }
-  static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","claude","weather","settings"};
   const char*cl=getenv("BUREAU_CLAUDE"); if(!cl && !strcmp(tabarg,"claude")) cl="mixed";
   if(cl) ui_set_capabilities(caps|CAP_CLAUDE);
   int boot_objs=ui_obj_count();  // pages are built when first opened: only Home so far
   int shown_tab=0;
-  for(int i=0;i<UI_TAB_COUNT;i++) if(!strcmp(tabarg,tabs[i])){ ui_show_tab(i); shown_tab=i; }
+  // A page by its short name (ui_page_t.key: "music", "claude", ...).
+  if(ui_tab_by_key(tabarg)>=0){ shown_tab=ui_tab_by_key(tabarg); ui_show_tab(shown_tab); }
   if(!strcmp(tabarg,"perf")){ ui_show_tab(UI_TAB_SYSTEM); shown_tab=UI_TAB_SYSTEM; }
   if(cl && online){
     static ui_claude_t c; memset(&c,0,sizeof c);
@@ -356,7 +356,7 @@ int main(int argc,char**argv){
   if(!strcmp(tabarg,"ambient")){ tap_x=120; tap_y=120; tap_down=true; run(90); tap_down=false; run(30); }
   { lv_obj_t*scr=lv_screen_active();
     printf("objects: at boot %d, home page %d, %s page %d, top layer %d, whole screen %d\n",boot_objs,ui_page_obj_count(UI_TAB_HOME),
-           tabs[shown_tab],ui_page_obj_count(shown_tab),count_objs(lv_layer_top())-1,count_objs(scr)); }
+           ui_tab_key(shown_tab),ui_page_obj_count(shown_tab),count_objs(lv_layer_top())-1,count_objs(scr)); }
   // BUREAU_SEQ="music,lights,off,aurora,on,home": then do these in order, 0.6 s apart: open a tab
   // (its name), "apps" / "close" (the sheet), a theme name, "off" / "on" (the computer
   // leaves / comes back and sends everything again), "tap:x:y", "wait:s", "lit", "ms:N", "focus:N", "tapq:x:y" (a tap,
@@ -368,7 +368,7 @@ int main(int argc,char**argv){
     char seq[512]; snprintf(seq,sizeof seq,"%s",getenv("BUREAU_SEQ"));
     for(char*tk=strtok(seq,","); tk; tk=strtok(NULL,",")){
       int x,y;
-      for(int i=0;i<UI_TAB_COUNT;i++) if(!strcmp(tk,tabs[i])){ ui_show_tab(i); shown_tab=i; }
+      if(ui_tab_by_key(tk)>=0){ shown_tab=ui_tab_by_key(tk); ui_show_tab(shown_tab); }
       if(!strcmp(tk,"apps")) ui_show_launcher(true);
       if(!strcmp(tk,"close")) ui_show_launcher(false);
       if(!strcmp(tk,"midnight")) ui_set_theme(0);
@@ -392,7 +392,7 @@ int main(int argc,char**argv){
       run(60);
     }
     printf("pages:");
-    for(int i=0;i<UI_TAB_COUNT;i++){ int n=ui_page_obj_count(i); if(n<0) printf(" %s -",tabs[i]); else printf(" %s %d",tabs[i],n); }
+    for(int i=0;i<UI_TAB_COUNT;i++){ int n=ui_page_obj_count(i); if(n<0) printf(" %s -",ui_tab_key(i)); else printf(" %s %d",ui_tab_key(i),n); }
     printf(", whole screen %d\n",ui_obj_count());
   }
   if(getenv("BUREAU_WAIT")){ long f0=sim_flushes; run(atoi(getenv("BUREAU_WAIT"))*100);

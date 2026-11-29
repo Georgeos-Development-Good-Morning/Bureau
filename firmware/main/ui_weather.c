@@ -529,9 +529,11 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_WEATHER] && g_ui.weather.valid; }
+// The board fetches the forecast itself (no capability): shown once there is one.
+static bool available(void) { return g_ui.weather.valid; }
 
 const ui_page_t ui_page_weather = {
-    .name = "Weather", .glyph = UI_GLYPH_SUN, .identity = UI_ID_WEATHER,
+    .name = "Weather", .key = "weather", .glyph = UI_GLYPH_SUN, .identity = UI_ID_WEATHER,
+    .setting = SET_TAB_WEATHER, .dock_rank = 10,
     .build = build, .event = event, .available = available,
 };

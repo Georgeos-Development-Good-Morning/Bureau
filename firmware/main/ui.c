@@ -54,11 +54,6 @@ const char *ui_month(int mon)
     return en[mon];
 }
 
-bool ui_tab_needs_pc(int tab)
-{
-    return tab != UI_TAB_HOME && tab != UI_TAB_SHOPPING && tab != UI_TAB_WEATHER && tab != UI_TAB_SETTINGS;
-}
-
 bool ui_clock_text(char *buf, int n, int *hour24)
 {
     time_t now = time(NULL);

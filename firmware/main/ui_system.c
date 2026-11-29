@@ -835,13 +835,9 @@ static void event(int ev)
     }
 }
 
-static bool available(void)
-{
-    return g_ui.set.on[SET_TAB_SYSTEM] &&
-           (g_ui.caps & (CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU | CAP_STATS_DISK | CAP_STATS_NET));
-}
-
 const ui_page_t ui_page_system = {
-    .name = "System", .glyph = UI_GLYPH_BOLT, .identity = UI_ID_SYSTEM,
-    .build = build, .event = event, .available = available,
+    .name = "System", .key = "system", .glyph = UI_GLYPH_BOLT, .identity = UI_ID_SYSTEM,
+    .setting = SET_TAB_SYSTEM,
+    .caps = CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU | CAP_STATS_DISK | CAP_STATS_NET, .dock_rank = 4,
+    .build = build, .event = event,
 };

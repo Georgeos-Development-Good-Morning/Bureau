@@ -296,9 +296,8 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_SHORTCUTS] && (g_ui.caps & CAP_SHORTCUTS); }
-
 const ui_page_t ui_page_shortcuts = {
-    .name = "Shortcuts", .glyph = UI_GLYPH_KEYBOARD, .identity = UI_ID_SHORTCUTS,
-    .build = build, .event = event, .available = available,
+    .name = "Shortcuts", .key = "shortcuts", .glyph = UI_GLYPH_KEYBOARD, .identity = UI_ID_SHORTCUTS,
+    .setting = SET_TAB_SHORTCUTS, .caps = CAP_SHORTCUTS, .dock_rank = 9,
+    .build = build, .event = event,
 };

@@ -589,9 +589,8 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_MUSIC] && (g_ui.caps & CAP_MEDIA); }
-
 const ui_page_t ui_page_music = {
-    .name = "Music", .glyph = UI_GLYPH_MUSIC, .identity = UI_ID_MUSIC,
-    .build = build, .event = event, .model = model, .available = available,
+    .name = "Music", .key = "music", .glyph = UI_GLYPH_MUSIC, .identity = UI_ID_MUSIC,
+    .setting = SET_TAB_MUSIC, .caps = CAP_MEDIA, .dock_rank = 1,
+    .build = build, .event = event, .model = model,
 };

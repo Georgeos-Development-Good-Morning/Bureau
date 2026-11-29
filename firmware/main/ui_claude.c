@@ -413,9 +413,8 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_CLAUDE] && (g_ui.caps & CAP_CLAUDE); }
-
 const ui_page_t ui_page_claude = {
-    .name = "Agents", .glyph = UI_GLYPH_AGENT, .identity = UI_ID_CLAUDE,
-    .build = build, .event = event, .model = model, .available = available,
+    .name = "Agents", .key = "claude", .glyph = UI_GLYPH_AGENT, .identity = UI_ID_CLAUDE,
+    .setting = SET_TAB_CLAUDE, .caps = CAP_CLAUDE, .dock_rank = 8,
+    .build = build, .event = event, .model = model,
 };
