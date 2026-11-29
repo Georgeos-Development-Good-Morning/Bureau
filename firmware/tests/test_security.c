@@ -1,13 +1,13 @@
 // Host tests for the security pieces: the DNS-rebinding Host check and the
 // per-peer pause after a wrong token (hub_host_allowed and hub_auth_* in
-// main/hub_server.c), the pairing state machine and the paired-computer list
+// main/hub_proto.c), the pairing state machine and the paired-computer list
 // (main/pair.c), and the saved Wi-Fi networks (main/wifi_store.c). Built by
 // build.sh with ASan/UBSan.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "hub_server.h"
+#include "hub_proto.h"
 #include "pair.h"
 #include "wifi_store.h"
 
@@ -94,7 +94,7 @@ static void test_host(void)
     }
 }
 
-// The pause after a wrong token belongs to the peer that sent it (hub_auth_* in hub_server.c).
+// The pause after a wrong token belongs to the peer that sent it (hub_auth_* in hub_proto.c).
 static void test_auth(void)
 {
     hub_auth_t a;

@@ -22,7 +22,9 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "hub_proto.h"
 #include "hub_server.h"
+#include "pair.h"
 #include "net.h"
 #include "sdkconfig.h"
 #include "ui.h"
@@ -89,7 +91,7 @@ static esp_err_t update_handler(httpd_req_t *req)
     if (httpd_req_get_hdr_value_len(req, "Origin") != 0) {
         return fail(req, HTTPD_403_FORBIDDEN, "not from a web page");
     }
-    if (hub_server_token_is_default()) {
+    if (pair_no_credentials()) {
         // Anyone on the network knows "change-me".
         return fail(req, HTTPD_403_FORBIDDEN, "pair a computer first (bureau pair)");
     }

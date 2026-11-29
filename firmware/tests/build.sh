@@ -8,22 +8,26 @@ mkdir -p build
 [ -d build/cJSON ] || git clone -q --depth 1 --branch v1.7.18 https://github.com/DaveGamble/cJSON.git build/cJSON
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -I../main -Ibuild/cJSON $SAN"
-gcc $FLAGS -DHUB_HOST_TEST test_hub.c ../main/hub_server.c build/cJSON/cJSON.c -lm -o build/test_hub
-# Pairing, the Host check and saved Wi-Fi networks (main/pair.c, hub_server.c, wifi_store.c).
+gcc $FLAGS -DHUB_HOST_TEST test_hub.c ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_hub
+# Pairing, the Host check and saved Wi-Fi networks (main/pair.c, hub_proto.c, wifi_store.c).
 gcc $FLAGS -DHUB_HOST_TEST -DPAIR_HOST_TEST -DWIFI_STORE_HOST_TEST test_security.c ../main/pair.c ../main/wifi_store.c \
-    ../main/hub_server.c build/cJSON/cJSON.c -lm -o build/test_security
+    ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_security
 gcc $FLAGS test_shopping_cmd.c ../main/shopping.c -o build/test_shopping_cmd
 # Home's board and the balanced grid (main/ui_layout.c: no LVGL).
 gcc $FLAGS test_layout.c ../main/ui_layout.c -o build/test_layout
 # Number settings read back from any firmware's saved blob (main/settings.h; sdkconfig from the sim).
 gcc $FLAGS -I../sim/stub test_settings.c -o build/test_settings
 # The Open-Meteo forecast the board fetches (main/weather.c, its pure part).
-gcc $FLAGS -DHUB_HOST_TEST -DWEATHER_HOST_TEST test_weather.c ../main/weather.c ../main/hub_server.c \
+gcc $FLAGS -DHUB_HOST_TEST -DWEATHER_HOST_TEST test_weather.c ../main/weather.c ../main/hub_proto.c \
     build/cJSON/cJSON.c -lm -o build/test_weather
 # What the computer's messages do to the model, sent the way the board gets them
 # (main/hub_messages.c, ui_model.c: no LVGL; sdkconfig from the sim).
-gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main/hub_messages.c ../main/hub_server.c \
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main/hub_messages.c ../main/hub_proto.c \
     build/cJSON/cJSON.c -lm -o build/test_model
+# The hub session: sign-in, pauses, pairing, takeover, stale sends (main/hub_session.c), with the
+# transport, pairing storage and the UI held in memory by the test.
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST -DPAIR_HOST_TEST test_session.c ../main/hub_session.c ../main/hub_messages.c \
+    ../main/hub_proto.c ../main/ui_model.c ../main/pair.c build/cJSON/cJSON.c -lm -o build/test_session
 build/test_hub
 build/test_security
 build/test_shopping_cmd
@@ -31,3 +35,4 @@ build/test_layout
 build/test_settings
 build/test_weather
 build/test_model
+build/test_session

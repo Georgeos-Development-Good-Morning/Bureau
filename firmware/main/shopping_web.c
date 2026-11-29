@@ -24,6 +24,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hub_proto.h"
 #include "hub_server.h"
 #include "nvs.h"
 #include "sdkconfig.h"

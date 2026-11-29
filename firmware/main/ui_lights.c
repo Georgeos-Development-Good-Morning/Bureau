@@ -34,7 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "hub_server.h"
+#include "hub_session.h"
 #include "ui_internal.h"
 
 #define SCENE_H    64   // the scene row
@@ -156,7 +156,7 @@ static bool look_ok(const ui_light_t *l)
 static void light_send(req_t *r, const ui_light_t *l, const char *what)
 {
     snprintf(r->sent, sizeof(r->sent), "%s:%s", l->id, what);
-    hub_server_send_action("light", r->sent);
+    hub_session_send_action("light", r->sent);
 }
 
 static uint8_t pending_mask(void)

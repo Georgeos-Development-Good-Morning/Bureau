@@ -1,0 +1,352 @@
+// The hub session. See hub_session.h. No ESP-IDF in here apart from the log lines: this file
+// is also built by firmware/tests (test_session.c, with HUB_HOST_TEST).
+#include "hub_session.h"
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "hub_messages.h"
+#include "pair.h"
+#include "ui.h"
+
+#ifdef HUB_HOST_TEST
+#define LOGI(...) ((void)0)
+#define LOGW(...) ((void)0)
+#else
+#include "esp_log.h"
+static const char *TAG = "hub";
+#define LOGI(...) ESP_LOGI(TAG, __VA_ARGS__)
+#define LOGW(...) ESP_LOGW(TAG, __VA_ARGS__)
+#endif
+
+// display.h, which needs ESP-IDF headers; the host tests supply their own.
+void display_lock(void);
+void display_unlock(void);
+
+#define PROTOCOL_VERSION   1
+#define MAX_FRAME          (16 * 1024)
+#define PREAUTH_MAX        2048      // a hello is small; don't buffer more before auth
+#define ONLINE_TIMEOUT_MS  5000
+
+static hub_session_config_t s_cfg = {"", "", ""};  // until hub_session_init(): no token signs in
+static volatile int s_client = -1;   // the signed-in companion's socket; set by the web server task only
+static volatile uint32_t s_session;  // goes up each time s_client changes (same task)
+static char s_client_computer[HUB_COMPUTER_LEN];  // its `hello`'s computer name; web server task only
+// What it signed in with, so forgetting a paired computer can end its session (web server task
+// only): the menuconfig token, or a paired token (kept to look it up again; never logged).
+static bool s_client_kconfig;
+static char s_client_token[PAIR_TOKEN_HEX + 1];
+static volatile uint32_t s_last_rx_ms;
+static hub_auth_t s_auth;            // who is paused after a wrong token; web server task only
+
+#define DIAG_EVERY_MS (60 * 1000)
+static int s_diag_fd = -1;
+static uint32_t s_diag_ms;
+
+void hub_session_init(const hub_session_config_t *cfg)
+{
+    s_cfg = *cfg;
+    s_client = -1;
+    s_session = 0;
+    s_client_computer[0] = 0;
+    s_client_kconfig = false;
+    memset(s_client_token, 0, sizeof(s_client_token));
+    s_last_rx_ms = 0;
+    memset(&s_auth, 0, sizeof(s_auth));
+    s_diag_fd = -1;
+    s_diag_ms = 0;
+}
+
+// ---- sending -----------------------------------------------------------------
+// Every send is queued through the transport: sockets are written by the web server task.
+
+static void queue_send(int fd, cJSON *msg, bool close_after, bool companion, uint32_t session)
+{
+    char *json = cJSON_PrintUnformatted(msg);
+    cJSON_Delete(msg);
+    if (fd >= 0) hub_port_send(fd, json, json ? strlen(json) : 0, close_after, companion, session);
+    free(json);
+}
+
+// An answer to the socket a message just came from, signed in or not (`error`, `paired`).
+static void send_to(int fd, cJSON *msg, bool close_after)
+{
+    queue_send(fd, msg, close_after, false, 0);
+}
+
+// To the signed-in companion: `fd` and `session` are s_client and s_session as the caller
+// read them. Dropped if the companion has gone or changed by the time it would be sent.
+static void send_to_companion(int fd, uint32_t session, cJSON *msg)
+{
+    queue_send(fd, msg, false, true, session);
+}
+
+bool hub_session_send_ok(int fd, bool companion, uint32_t session)
+{
+    // A socket number can be reused by another WebSocket, which may not have signed in: what
+    // was queued for the companion goes out only if that session is still the one signed in.
+    // (The web server task is the one that changes s_client and s_session, so they hold
+    // while it asks.)
+    return !companion || hub_session_current(fd, session, s_client, s_session);
+}
+
+static cJSON *envelope(const char *type, cJSON **data_out)
+{
+    cJSON *msg = cJSON_CreateObject();
+    cJSON_AddNumberToObject(msg, "v", PROTOCOL_VERSION);
+    cJSON_AddStringToObject(msg, "type", type);
+    *data_out = cJSON_AddObjectToObject(msg, "data");
+    return msg;
+}
+
+// `replaced` / `busy` also name the other computer (`by`), when its companion said.
+static void send_error_by(int fd, const char *code, const char *by)
+{
+    cJSON *data;
+    cJSON *msg = envelope("error", &data);
+    cJSON_AddStringToObject(data, "code", code);
+    if (by && by[0]) cJSON_AddStringToObject(data, "by", by);
+    send_to(fd, msg, true);
+}
+
+static void send_error(int fd, const char *code) { send_error_by(fd, code, NULL); }
+
+void hub_session_send_action(const char *kind, const char *id)
+{
+    cJSON *data;
+    cJSON *msg = envelope("action", &data);
+    cJSON_AddStringToObject(data, "kind", kind);
+    cJSON_AddStringToObject(data, "id", id);
+    // Read here in the UI task, while the web server task may be changing them. Whatever
+    // pair comes out, hub_session_send_ok() checks it against the companion signed in when
+    // the frame is written.
+    uint32_t session = s_session;
+    int fd = s_client;
+    send_to_companion(fd, session, msg);
+}
+
+// ---- receiving -----------------------------------------------------------------
+
+static bool kconfig_token_is_default(void)
+{
+    return s_cfg.token[0] == 0 || strcmp(s_cfg.token, "change-me") == 0;
+}
+
+// Two kinds of token sign in: the one set in menuconfig (unless it is empty or
+// "change-me", which anyone could guess) and those handed out by pairing.
+// Both are always checked, each in constant time. After a wrong one, the peer that
+// sent it is paused: see hub_auth_attempt().
+// Runs in the web server task only (WebSocket hello and POST /update; `pair` uses the same
+// pauses), so s_auth needs no lock.
+static hub_token_result_t check_token(uint32_t peer, const char *got)
+{
+    if (!got) got = "";  // no token is a wrong token
+    bool ok = hub_token_equal(got, s_cfg.token) & !kconfig_token_is_default();
+    ok |= pair_token_ok(got);
+    return hub_auth_attempt(&s_auth, peer, hub_port_now_ms(), ok);
+}
+
+bool hub_session_token_ok(uint32_t peer, const char *token)
+{
+    return check_token(peer, token) == HUB_TOKEN_OK;
+}
+
+// `pair`: a computer sends the code shown on the screen and gets a token of its
+// own back in `paired`. See PROTOCOL.md and pair.h. The socket closes either
+// way; the companion then signs in with `hello` as usual.
+static void on_pair(int fd, int v, const cJSON *data)
+{
+    if (v != PROTOCOL_VERSION) {
+        send_error(fd, "bad_version");
+        return;
+    }
+    uint32_t peer = hub_port_peer(fd);
+    if (hub_auth_paused(&s_auth, peer, hub_port_now_ms())) {
+        hub_port_close(fd);  // as for a wrong token: no answer
+        return;
+    }
+    char code[PAIR_CODE_LEN + 2], name[PAIR_NAME_LEN];
+    hub_utf8_copy(code, sizeof(code), hub_json_str(data, "code"));
+    hub_utf8_copy(name, sizeof(name), hub_json_str(cJSON_GetObjectItemCaseSensitive(data, "companion"), "name"));
+    static char token[PAIR_TOKEN_HEX + 1];  // web server task only
+    pair_result_t r = pair_attempt(code, name, token);
+    if (r != PAIR_OK) {
+        if (r == PAIR_WRONG || r == PAIR_LOCKED) hub_auth_note_bad(&s_auth, peer, hub_port_now_ms());
+        send_error(fd, r == PAIR_WRONG ? "bad_code" : r == PAIR_LOCKED ? "pair_locked" : "pair_closed");
+        return;
+    }
+    cJSON *pdata;
+    cJSON *msg = envelope("paired", &pdata);
+    cJSON_AddStringToObject(pdata, "token", token);
+    cJSON *board = cJSON_AddObjectToObject(pdata, "board");
+    cJSON_AddStringToObject(board, "name", s_cfg.hostname);
+    send_to(fd, msg, true);
+    memset(token, 0, sizeof(token));
+    // A pairing under a name already on the list, or a fifth computer, pushes an older entry
+    // off it: if that computer is signed in now, it is signed out, as Unpair does.
+    hub_port_revalidate_soon();
+}
+
+static void on_hello(int fd, int v, const cJSON *data)
+{
+    if (v != PROTOCOL_VERSION) {
+        send_error(fd, "bad_version");
+        return;
+    }
+    // A hello with no token, or one that isn't a string, is a wrong guess like any other:
+    // it starts its sender's pause, and gets no answer during one.
+    hub_token_result_t r = check_token(hub_port_peer(fd), hub_hello_token(data));
+    if (r == HUB_TOKEN_PAUSED) {
+        // This computer guessed wrong a moment ago. Hang up without an answer, so a
+        // guesser learns nothing; a companion just reconnects.
+        hub_port_close(fd);
+        return;
+    }
+    if (r != HUB_TOKEN_OK) {
+        LOGW("hello with bad token from fd %d", fd);
+        send_error(fd, "bad_token");
+        return;
+    }
+
+    // Two companions (say autostart plus one started by hand) would otherwise
+    // keep replacing each other. The replaced one is told so, and comes back
+    // with `yield`; it then waits until the one in place goes quiet.
+    static hub_hello_t hello;  // web server task only
+    hub_parse_hello(data, &hello);
+    int old = s_client;
+    if (hub_hello_must_wait(&hello, old == fd, hub_session_online())) {
+        send_error_by(fd, "busy", s_client_computer);
+        return;
+    }
+    if (old != fd) {
+        s_client = fd;
+        s_session = s_session + 1;  // a new session: what is still queued for the last one is dropped
+    }
+    s_last_rx_ms = hub_port_now_ms();
+    if (old >= 0 && old != fd) send_error_by(old, "replaced", hello.computer);
+    memcpy(s_client_computer, hello.computer, sizeof(s_client_computer));
+    const char *tok = hub_hello_token(data);
+    s_client_kconfig = !kconfig_token_is_default() && hub_token_equal(tok ? tok : "", s_cfg.token);
+    hub_utf8_copy(s_client_token, sizeof(s_client_token), s_client_kconfig || !tok ? "" : tok);
+    hub_port_trust(fd);  // signed in: big frames may take longer over weak Wi-Fi
+
+    char os[24];
+    hub_utf8_copy(os, sizeof(os), hub_json_str(cJSON_GetObjectItemCaseSensitive(data, "companion"), "os"));
+    LOGI("companion connected (%s)", os[0] ? os : "?");
+
+    uint32_t caps = hub_parse_caps(cJSON_GetObjectItemCaseSensitive(data, "capabilities"));
+    display_lock();
+    ui_set_capabilities(caps);
+    display_unlock();
+
+    cJSON *wdata;
+    cJSON *msg = envelope("welcome", &wdata);
+    cJSON_AddStringToObject(wdata, "firmware", s_cfg.firmware);
+    cJSON *screen = cJSON_AddObjectToObject(wdata, "screen");
+    cJSON_AddNumberToObject(screen, "w", 800);
+    cJSON_AddNumberToObject(screen, "h", 480);
+    cJSON_AddNumberToObject(wdata, "art_max", HUB_ART_MAX_SIDE);  // covers up to this side are drawn 1:1
+    send_to_companion(fd, s_session, msg);
+}
+
+bool hub_session_frame_ok(int fd, bool binary, size_t len)
+{
+    if (binary && fd != s_client) return false;  // images only from the signed-in companion
+    if (len > (binary ? HUB_ART_MAX_FRAME : MAX_FRAME)) return false;
+    if (fd != s_client && len > PREAUTH_MAX) return false;
+    return true;
+}
+
+// Binary frames carry images. See "Binary frames" in PROTOCOL.md.
+void hub_session_binary(int fd, const uint8_t *buf, size_t len)
+{
+    if (fd != s_client) return;  // hub_session_frame_ok() said so already
+    s_last_rx_ms = hub_port_now_ms();
+    int w, h;
+    hub_art_t what = hub_art_check(buf, len, &w, &h);
+    if (what == HUB_ART_IGNORE) return;
+    display_lock();
+    if (what == HUB_ART_SET) ui_set_album_art(buf + HUB_ART_HEADER, w, h);
+    else ui_set_album_art(NULL, 0, 0);
+    display_unlock();
+}
+
+void hub_session_text(int fd, const char *text, size_t len)
+{
+    if (!hub_json_depth_ok(text, len, HUB_JSON_MAX_DEPTH)) {
+        LOGW("JSON nested too deep from fd %d", fd);
+        return;
+    }
+    cJSON *msg = cJSON_ParseWithLength(text, len);
+    if (!msg) {
+        LOGW("bad JSON from fd %d", fd);
+        return;
+    }
+    const cJSON *type = cJSON_GetObjectItemCaseSensitive(msg, "type");
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(msg, "data");
+    int v = hub_json_int(msg, "v", PROTOCOL_VERSION, -1, 1000);
+
+    if (!cJSON_IsString(type)) {
+        // ignore
+    } else if (fd != s_client) {
+        if (strcmp(type->valuestring, "hello") == 0) on_hello(fd, v, data);
+        else if (strcmp(type->valuestring, "pair") == 0) on_pair(fd, v, data);
+        else send_error(fd, "hello_required");
+    } else {
+        s_last_rx_ms = hub_port_now_ms();
+        // A new `hello` signs in again; the rest is one row each in hub_messages.c. Unknown
+        // types are ignored on purpose (forward compatibility).
+        if (strcmp(type->valuestring, "hello") == 0) on_hello(fd, v, data);
+        else hub_message_apply(type->valuestring, data);
+    }
+    cJSON_Delete(msg);
+}
+
+void hub_session_closed(int fd)
+{
+    if (fd != s_client) return;
+    s_client = -1;
+    s_client_computer[0] = 0;
+    s_client_kconfig = false;
+    memset(s_client_token, 0, sizeof(s_client_token));
+    s_session = s_session + 1;  // nothing queued for it goes to whoever gets this socket number next
+    LOGI("companion disconnected");
+}
+
+void hub_session_revalidate(void)
+{
+    int fd = s_client;
+    if (fd < 0 || s_client_kconfig || pair_token_ok(s_client_token)) return;
+    LOGI("signed-in computer was forgotten: closing its session");
+    send_error(fd, "bad_token");
+    hub_port_close(fd);
+}
+
+// ---- diagnostics -------------------------------------------------------------------
+// `diag` to the companion a few seconds after it signs in, then every minute.
+bool hub_session_signed_in(void) { return s_client >= 0; }
+
+bool hub_session_diag_due(void)
+{
+    int fd = s_client;
+    if (fd < 0) return false;
+    uint32_t now = hub_port_now_ms();
+    if (fd == s_diag_fd && (uint32_t)(now - s_diag_ms) < DIAG_EVERY_MS) return false;
+    s_diag_fd = fd;
+    s_diag_ms = now;
+    return true;
+}
+
+void hub_session_send_diag(const hub_diag_t *d)
+{
+    cJSON *data;
+    cJSON *msg = envelope("diag", &data);
+    hub_diag_fill(data, d);
+    send_to_companion(s_client, s_session, msg);
+}
+
+bool hub_session_online(void)
+{
+    return s_client >= 0 && (uint32_t)(hub_port_now_ms() - s_last_rx_ms) < ONLINE_TIMEOUT_MS;
+}

@@ -18,7 +18,7 @@
 
 #include "board_caps.h"
 #include "board_power.h"
-#include "hub_server.h"
+#include "hub_session.h"
 #include "shopping.h"
 #include "ui_internal.h"
 
@@ -561,7 +561,7 @@ static void wake_for_alert(void)
 static void sleep_cb(lv_timer_t *t)
 {
     (void)t;
-    if (hub_server_pc_online()) s_offline_since = lv_tick_get();
+    if (hub_session_online()) s_offline_since = lv_tick_get();
     uint32_t idle = lv_display_get_inactive_time(NULL);
     uint32_t idle_off = g_ui.set.num[SETN_IDLE_OFF_MIN] * MIN_MS;  // 0: never
     bool sleep = (g_ui.set.on[SET_SLEEP_WITH_PC] && lv_tick_elaps(s_offline_since) > SLEEP_AFTER_MS) ||
@@ -632,7 +632,7 @@ static void forget_pc_data(void)
 
 static void tick_cb(lv_timer_t *t)
 {
-    bool online = hub_server_pc_online();
+    bool online = hub_session_online();
     if (online != g_ui.online) {
         bool was = g_ui.online;
         g_ui.online = online;
@@ -706,7 +706,7 @@ void ui_init(void)
     g_ui.media.volume = g_ui.media.reported_vol = -1;
     g_ui.dnd_override = -1;
     g_ui.dnd = dnd_compute();
-    g_ui.online = hub_server_pc_online();
+    g_ui.online = hub_session_online();
     g_ui.ever_online = g_ui.online;
     ui_theme_init(ui_settings_theme());
     s_accent_now = s_accent_to = s_accent_from = accent_target();
@@ -763,7 +763,7 @@ void ui_media_seek(int seconds)
     if (!ui_model_seek(&seconds)) return;
     char id[24];
     snprintf(id, sizeof(id), "seek:%d", seconds);
-    hub_server_send_action("media", id);
+    hub_session_send_action("media", id);
     ui_nav_broadcast(UI_EV_MEDIA);
 }
 
@@ -772,7 +772,7 @@ void ui_media_volume(int pct)
     if (!ui_model_volume(&pct)) return;
     char id[24];
     snprintf(id, sizeof(id), "volume:%d", pct);
-    hub_server_send_action("media", id);
+    hub_session_send_action("media", id);
 }
 
 const char *ui_reason_text(const char *error)

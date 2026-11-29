@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "hub_server.h"
+#include "hub_session.h"
 #include "ui_internal.h"
 
 #define LIP       5     // the key's bottom edge, px
@@ -120,7 +120,7 @@ static void key_cb(lv_event_t *e)
     k->reason[0] = 0;
     uint32_t now = lv_tick_get();
     if (g_ui.online) {
-        hub_server_send_action("shortcut", g_ui.shortcuts[i].id);
+        hub_session_send_action("shortcut", g_ui.shortcuts[i].id);
         ui_req_set(&k->fb, UI_REQ_PENDING, now);
         ui_req_set(&k->wait, UI_REQ_PENDING, now);
     } else {

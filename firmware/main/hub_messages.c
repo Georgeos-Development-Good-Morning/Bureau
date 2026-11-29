@@ -1,6 +1,6 @@
 // One row per message type the computer sends once signed in. See hub_messages.h.
 //
-// Adding a message: its hub_parse_*() (hub_server.c, with host tests), its ui_set_*()
+// Adding a message: its hub_parse_*() (hub_proto.c, with host tests), its ui_set_*()
 // (ui_model.c: the UI_PC_* row there says how it is cleared when the computer goes away),
 // and a row here.
 #include "hub_messages.h"
@@ -8,7 +8,7 @@
 #include <string.h>
 
 #include "cJSON.h"
-#include "hub_server.h"
+#include "hub_proto.h"
 #include "ui.h"
 
 // display.h, which needs ESP-IDF headers; the host tests supply their own.

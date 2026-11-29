@@ -27,7 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "hub_server.h"
+#include "hub_session.h"
 #include "ui_internal.h"
 
 #define ART   UI_ART  // scaled once when it arrives (ui.c), drawn 1:1
@@ -58,7 +58,7 @@ static const char *s_play_sym;
 
 static void media_cb(lv_event_t *e)
 {
-    hub_server_send_action("media", (const char *)lv_event_get_user_data(e));
+    hub_session_send_action("media", (const char *)lv_event_get_user_data(e));
 }
 
 static void set_text(lv_obj_t *l, const char *s)

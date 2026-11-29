@@ -15,7 +15,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "hub_server.h"
+#include "hub_session.h"
 #include "net.h"
 #include "shopping.h"
 #include "ui_internal.h"
@@ -288,7 +288,7 @@ static void weather_place(void)
 // ---- music ----------------------------------------------------------------------------------
 static void media_cb(lv_event_t *e)
 {
-    hub_server_send_action("media", (const char *)lv_event_get_user_data(e));
+    hub_session_send_action("media", (const char *)lv_event_get_user_data(e));
 }
 
 static void music_build(lv_obj_t *t, ui_pal_t p)
@@ -790,7 +790,7 @@ static void light_send(const ui_light_t *l, const char *what)
 {
     char id[48];
     snprintf(id, sizeof(id), "%s:%s", l->id, what);
-    hub_server_send_action("light", id);
+    hub_session_send_action("light", id);
 }
 
 static void lights_refresh(void);

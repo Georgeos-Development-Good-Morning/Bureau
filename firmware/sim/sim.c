@@ -124,8 +124,8 @@ static uint32_t fb[800*480];
 static uint32_t ms;
 static uint32_t tick(void){return ms;}
 static bool online=true;
-bool hub_server_pc_online(void){return online;}
-void hub_server_send_action(const char*k,const char*i){printf("action %s %s\n",k,i);}
+bool hub_session_online(void){return online;}
+void hub_session_send_action(const char*k,const char*i){printf("action %s %s\n",k,i);}
 void hub_server_revalidate(void){printf("revalidate\n");}
 static long sim_flushes;  // areas drawn (BUREAU_IDLE_OFF: shows that nothing is drawn while dark)
 static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*px){

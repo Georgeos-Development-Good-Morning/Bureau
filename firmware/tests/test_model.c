@@ -8,7 +8,7 @@
 
 #include "cJSON.h"
 #include "hub_messages.h"
-#include "hub_server.h"
+#include "hub_proto.h"
 #include "ui_model.h"
 
 static int checks;
@@ -123,7 +123,7 @@ static void test_unknown_and_rejected_messages_change_nothing(void)
     reset();
     ui_model_t before = g_ui;
     CHECK(!send("from_the_future", "{\"x\":1}"));
-    CHECK(!send("hello", "{\"token\":\"x\"}"));  // sign-in is not a row: hub_server.c handles it
+    CHECK(!send("hello", "{\"token\":\"x\"}"));  // sign-in is not a row: hub_session.c handles it
     CHECK(!send("action_result", "{\"kind\":\"teleport\",\"id\":\"a\",\"ok\":true}"));  // a kind from a newer companion
     CHECK(!send("action_result", "{\"kind\":\"media\",\"ok\":true}"));  // no id
     CHECK(memcmp(&before, &g_ui, sizeof(g_ui)) == 0);

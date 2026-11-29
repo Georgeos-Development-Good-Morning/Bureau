@@ -107,10 +107,12 @@ bool pair_forget(int i);
 // True when nothing can sign in: no companion token in menuconfig (empty or
 // "change-me") and no paired computer.
 bool pair_no_credentials(void);
+#endif
 
+// ---- what the hub session uses (hub_session.c) -------------------------------------------
+// On the board these are pair.c's; the session's host tests keep the list in memory.
 // From the web server task: a `pair` message. On PAIR_OK the new token is in
 // token_out (and saved).
 pair_result_t pair_attempt(const char *code, const char *name, char token_out[PAIR_TOKEN_HEX + 1]);
 // True if `token` belongs to a paired computer (constant time).
 bool pair_token_ok(const char *token);
-#endif
