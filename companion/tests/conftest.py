@@ -39,6 +39,58 @@ def pytest_collection_modifyitems(config, items):
                 item.add_marker(pytest.mark.skip(reason=why))
 
 
+# ---- every payload made in a test follows the protocol ---------------------------------------
+# (integration, method, message type): what each one produces is checked with the mock
+# board's check for that type (bureau.tools.mock_board.CHECKS), the same checks the example
+# messages in protocol/fixtures/ pass. So a test that makes a real payload, with whatever
+# canned input it uses, is also a test that the board would take it.
+_PRODUCERS = (
+    ("bureau.providers.common.transit_stm", "StmTransit", "read", "transit"),
+    ("bureau.providers.common.github", "Github", "read", "github"),
+    ("bureau.providers.common.countdowns", "Countdowns", "read", "countdowns"),
+    ("bureau.providers.common.uptime", "Uptime", "read", "uptime"),
+    ("bureau.providers.common.lights", "Lights", "payload", "lights"),
+    ("bureau.providers.common.claude", "ClaudeTracker", "payload", "claude"),
+    ("bureau.app", "Companion", "config_payload", "config"),
+    ("bureau.feeds", "StatsFeed", "read", "stats"),
+    ("bureau.feeds", "MediaFeed", "read", "media"),
+)
+
+
+@pytest.fixture(autouse=True)
+def payloads_follow_the_protocol(monkeypatch):
+    import inspect
+    import functools
+    import importlib
+
+    from bureau.tools.mock_board import CHECKS
+
+    problems: list[str] = []
+
+    def note(kind: str, payload) -> None:
+        if isinstance(payload, dict):
+            problems.extend(f"{kind}: {p} in {json.dumps(payload, default=str)[:300]}" for p in CHECKS[kind](payload))
+
+    for module, cls_name, method, kind in _PRODUCERS:
+        cls = getattr(importlib.import_module(module), cls_name)
+        real = getattr(cls, method)
+        if inspect.iscoroutinefunction(real):
+            @functools.wraps(real)
+            async def watched(*args, _real=real, _kind=kind, **kwargs):
+                payload = await _real(*args, **kwargs)
+                note(_kind, payload)
+                return payload
+        else:
+            @functools.wraps(real)
+            def watched(*args, _real=real, _kind=kind, **kwargs):
+                payload = _real(*args, **kwargs)
+                note(_kind, payload)
+                return payload
+        monkeypatch.setattr(cls, method, watched)
+    yield
+    assert not problems, "a payload the board would not take as PROTOCOL.md describes it:\n" + "\n".join(problems[:5])
+
+
 # ---- shared checks ----------------------------------------------------------------------------
 def _num_or_none(v, low, high):
     if v is None:

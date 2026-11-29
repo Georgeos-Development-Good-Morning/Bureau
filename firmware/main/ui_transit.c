@@ -401,13 +401,11 @@ static void event(int ev)
     }
 }
 
-static bool available(void)
-{
-    return g_ui.set.on[SET_TAB_TRANSIT] && (g_ui.caps & CAP_TRANSIT) &&
-           (g_ui.set.on[SET_TRANSIT_METRO] || g_ui.set.on[SET_TRANSIT_BUSES]);
-}
+// With both of its sections switched off there is nothing to show.
+static bool available(void) { return g_ui.set.on[SET_TRANSIT_METRO] || g_ui.set.on[SET_TRANSIT_BUSES]; }
 
 const ui_page_t ui_page_transit = {
-    .name = "Transit", .glyph = UI_GLYPH_BUS, .identity = UI_ID_TRANSIT,
+    .name = "Transit", .key = "transit", .glyph = UI_GLYPH_BUS, .identity = UI_ID_TRANSIT,
+    .setting = SET_TAB_TRANSIT, .caps = CAP_TRANSIT, .dock_rank = 5,
     .build = build, .event = event, .model = model, .available = available,
 };

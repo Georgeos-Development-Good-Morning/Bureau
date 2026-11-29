@@ -1,0 +1,104 @@
+# Bureau
+
+A desk display (the board) that a program on the user's computer (the companion) keeps
+supplied with what to show. These are the words the code, the protocol and the issues use.
+
+## Language
+
+### The two halves
+
+**Board**:
+The desk display itself: the screen, its firmware and what it keeps for itself (shopping list, weather, settings, clock).
+_Avoid_: device, hub, display
+
+**Companion**:
+The program on the user's computer that sends the board what only the computer knows.
+_Avoid_: client, agent, daemon, PC app
+
+**Computer**:
+The machine the companion runs on, as the board sees it: present or away.
+_Avoid_: PC, host
+
+**Capability**:
+A kind of data the companion announces it can send; the board shows a page or widget only for capabilities it was told about.
+_Avoid_: feature flag, permission
+
+### Messages
+
+**Message**:
+One unit of the protocol with a type and data, sent in either direction.
+_Avoid_: packet, event, frame (a frame is how a message travels)
+
+**Example message**:
+A message written down as the companion would send it, kept where both halves test against it.
+_Avoid_: fixture, sample, golden file
+
+**Message table**:
+The board's list of the message types the companion may send once signed in, one row per type.
+_Avoid_: dispatcher, handler map, router
+
+**Action**:
+A message from the board naming something the user tapped, which the companion looks up in its own configuration.
+_Avoid_: command, request
+
+**Tap**:
+An action on a light: which light, and what to do with it.
+_Avoid_: light command, light action
+
+### Signing in
+
+**Hub session**:
+The board's rules for which companion is signed in and what each message from a socket does.
+_Avoid_: connection, server, hub
+
+**Pairing**:
+Giving a computer a token of its own by typing the code the board shows.
+_Avoid_: registration, enrolment, linking
+
+**Pause**:
+The second during which a peer that sent a wrong token or code is refused, whatever it sends.
+_Avoid_: lockout, rate limit, ban
+
+**Takeover**:
+A newly signed-in companion replacing the one in place, which is told so.
+_Avoid_: preemption, kick
+
+### On the board
+
+**Model**:
+Everything the board was told and currently believes, which the pages draw from.
+_Avoid_: state, store, cache
+
+**Page**:
+One full-screen view of the board's UI, opened from Home, the dock or "All apps".
+_Avoid_: tab, screen, app
+
+**Page registry**:
+The board's list of pages, where each page states when it is shown and where it appears.
+_Avoid_: tab list, router, navigation table
+
+**Pending**:
+Asked for on the board and not yet confirmed by the companion; shown as such, never as done.
+_Avoid_: optimistic, loading
+
+### In the companion
+
+**Feed**:
+One kind of message the companion keeps sending the board, with its own rhythm.
+_Avoid_: poller, loop, integration, provider
+
+**Feed runner**:
+What runs every feed the same way during a session: when to read, when to send, what to do after a failure.
+_Avoid_: scheduler, session loop
+
+**Provider**:
+The part that reads something from the computer's operating system (stats, media, shortcuts), one per OS.
+_Avoid_: driver, backend, adapter
+
+**Cover**:
+The album art for the current track as the board will show it, including its accent colour.
+_Avoid_: artwork, thumbnail, image
+
+**Light kind**:
+A family of lights reached in the same way (Govee over the network, Govee over Bluetooth, an Apple Home shortcut).
+_Avoid_: light type, vendor, backend

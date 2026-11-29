@@ -1,0 +1,261 @@
+// The model and the rules for what the computer sends. See ui_model.h. No LVGL here: this
+// file is also built by firmware/tests (test_model.c).
+#include "ui_model.h"
+
+#include <stdio.h>
+#include <string.h>
+
+ui_model_t g_ui;
+
+static uint32_t elapsed(uint32_t since) { return ui_model_now() - since; }
+
+// ---- stats ------------------------------------------------------------------------------------
+void ui_set_stats(const ui_stats_t *s)
+{
+    g_ui.stats = *s;
+    g_ui.have_stats = true;
+    g_ui.stats_ever = true;
+    g_ui.stats_tick = ui_model_now();
+    const float net[2] = {s->net_down_kbps, s->net_up_kbps};
+    for (int i = 0; i < 2; i++) {
+        memmove(g_ui.net_hist[i], g_ui.net_hist[i] + 1, (UI_CHART_POINTS - 1) * sizeof(float));
+        g_ui.net_hist[i][UI_CHART_POINTS - 1] = net[i] >= 0 ? net[i] : -1;
+    }
+    const float pct[3] = {s->cpu_load, s->ram_pct, s->gpu_load};
+    for (int i = 0; i < 3; i++) {
+        memmove(g_ui.hist[i], g_ui.hist[i] + 1, UI_CHART_POINTS - 1);
+        int v = pct[i] < 0 ? 255 : (int)(pct[i] + 0.5f);
+        g_ui.hist[i][UI_CHART_POINTS - 1] = (uint8_t)(v > 100 && v != 255 ? 100 : v);
+    }
+    ui_model_stored(UI_PC_STATS);
+}
+
+static void clear_stats(void) { g_ui.have_stats = false; }  // the last numbers stay: "last seen"
+
+// ---- media ------------------------------------------------------------------------------------
+void ui_set_media(const ui_media_t *m)
+{
+    bool has_track = m && m->title && *m->title;
+    char title[UI_TITLE_LEN];
+    snprintf(title, sizeof(title), "%s", has_track ? m->title : "");
+    bool same_track = has_track && g_ui.media.has_track && strcmp(title, g_ui.media.title) == 0;
+    int pos = has_track ? m->position_s : 0;
+    if (pos < 0) pos = 0;
+    g_ui.media.reported_pos = pos;
+    g_ui.media.reported_tick = ui_model_now();
+    g_ui.media.reported_vol = m && m->can_volume ? m->volume : -1;
+    // A seek asked for here: keep showing it until the player reports a position near it
+    // (a message already on its way still has the old one), or until it's clearly not coming.
+    if (g_ui.media.seek_pending) {
+        int diff = pos - g_ui.media.pos_s;
+        if (!same_track || (diff >= -3 && diff <= 3) || elapsed(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
+            g_ui.media.seek_pending = false;
+        } else {
+            pos = g_ui.media.pos_s;
+        }
+    }
+    g_ui.media.has_track = has_track;
+    snprintf(g_ui.media.title, sizeof(g_ui.media.title), "%s", title);
+    snprintf(g_ui.media.artist, sizeof(g_ui.media.artist), "%s", has_track && m->artist ? m->artist : "");
+    g_ui.media.pos_s = pos;
+    g_ui.media.dur_s = has_track ? m->duration_s : 0;
+    // Volume is the computer's, so it is known with or without a track.
+    g_ui.media.can_seek = has_track && m->can_seek;
+    g_ui.media.can_volume = m && m->can_volume;
+    int vol = m && m->can_volume ? m->volume : -1;
+    if (g_ui.media.vol_pending) {
+        int diff = vol - g_ui.media.vol_target;
+        if (!g_ui.media.can_volume || (vol >= 0 && diff >= -1 && diff <= 1) ||
+            elapsed(g_ui.media.vol_tick) > UI_VOL_PENDING_MS) {
+            g_ui.media.vol_pending = false;
+        } else {
+            vol = g_ui.media.vol_target;
+        }
+    }
+    g_ui.media.volume = vol;
+    if (!g_ui.media.can_seek) g_ui.media.seek_pending = false;
+    g_ui.media.playing = m && m->playing;
+    g_ui.media.has_accent = has_track && m->has_accent;
+    g_ui.media.accent = has_track ? m->accent : 0;
+    ui_model_stored(UI_PC_MEDIA);
+}
+
+static void clear_media(void)
+{
+    g_ui.media.has_track = g_ui.media.playing = false;
+    g_ui.media.title[0] = g_ui.media.artist[0] = 0;
+    g_ui.media.pos_s = g_ui.media.dur_s = 0;
+    g_ui.media.has_accent = false;
+    g_ui.media.can_seek = g_ui.media.can_volume = false;
+    g_ui.media.volume = -1;
+    g_ui.media.seek_pending = g_ui.media.vol_pending = false;
+}
+
+bool ui_model_seek(int *seconds)
+{
+    if (!g_ui.media.can_seek || g_ui.media.dur_s <= 0) return false;
+    if (*seconds < 0) *seconds = 0;
+    if (*seconds > g_ui.media.dur_s) *seconds = g_ui.media.dur_s;
+    g_ui.media.pos_s = *seconds;
+    g_ui.media.seek_pending = true;
+    g_ui.media.seek_tick = ui_model_now();
+    return true;
+}
+
+bool ui_model_volume(int *pct)
+{
+    if (!g_ui.media.can_volume) return false;
+    *pct = *pct < 0 ? 0 : *pct > 100 ? 100 : *pct;
+    g_ui.media.volume = g_ui.media.vol_target = *pct;
+    g_ui.media.vol_pending = true;
+    g_ui.media.vol_tick = ui_model_now();
+    return true;
+}
+
+bool ui_model_tick(bool second)
+{
+    // The companion only sends `media` when something changes, so the board
+    // advances the position itself between messages.
+    if (second && g_ui.media.playing && g_ui.media.dur_s > 0 && g_ui.media.pos_s < g_ui.media.dur_s) {
+        g_ui.media.pos_s++;
+    }
+    // A seek or volume change the computer never confirmed (a paused player that ignored
+    // it sends nothing new): back to what it last reported.
+    bool reverted = false;
+    if (g_ui.media.seek_pending && elapsed(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
+        int pos = g_ui.media.reported_pos;
+        if (g_ui.media.playing) pos += (int)(elapsed(g_ui.media.reported_tick) / 1000);
+        g_ui.media.pos_s = pos > g_ui.media.dur_s ? g_ui.media.dur_s : pos;
+        g_ui.media.seek_pending = false;
+        reverted = true;
+    }
+    if (g_ui.media.vol_pending && elapsed(g_ui.media.vol_tick) > UI_VOL_PENDING_MS) {
+        g_ui.media.volume = g_ui.media.reported_vol;
+        g_ui.media.vol_pending = false;
+        reverted = true;
+    }
+    return reverted;
+}
+
+// ---- the answer to an action ------------------------------------------------------------------
+void ui_action_result(const ui_action_result_t *r)
+{
+    if (!r || !r->id[0]) return;
+    g_ui.result = *r;
+    if (r->kind == UI_ACT_MEDIA && !r->ok) {
+        // The player didn't take it: stop pretending, the next `media` message is the truth.
+        if (strncmp(r->id, "seek:", 5) == 0) g_ui.media.seek_pending = false;
+        if (strncmp(r->id, "volume:", 7) == 0) g_ui.media.vol_pending = false;
+    }
+    ui_model_stored(UI_PC_RESULT);
+}
+
+// ---- lists ------------------------------------------------------------------------------------
+void ui_set_shortcuts(const ui_shortcut_t *items, int n)
+{
+    if (n > UI_MAX_SHORTCUTS) n = UI_MAX_SHORTCUTS;
+    if (!items || n < 0) n = 0;
+    for (int i = 0; i < n; i++) g_ui.shortcuts[i] = items[i];
+    g_ui.n_shortcuts = n;
+    ui_model_stored(UI_PC_SHORTCUTS);
+}
+
+void ui_set_countdowns(const ui_countdown_t *events, int n)
+{
+    if (n > UI_MAX_COUNTDOWNS) n = UI_MAX_COUNTDOWNS;
+    if (!events || n < 0) n = 0;
+    for (int i = 0; i < n; i++) g_ui.countdowns[i] = events[i];
+    g_ui.n_countdowns = n;
+    ui_model_stored(UI_PC_COUNTDOWNS);
+}
+
+static void clear_countdowns(void) { g_ui.n_countdowns = 0; }
+
+void ui_set_sites(const ui_site_t *sites, int n)
+{
+    if (n > UI_MAX_SITES) n = UI_MAX_SITES;
+    if (!sites || n < 0) n = 0;
+    for (int i = 0; i < n; i++) g_ui.sites[i] = sites[i];
+    g_ui.n_sites = n;
+    ui_model_stored(UI_PC_SITES);
+}
+
+static void clear_sites(void) { g_ui.n_sites = 0; }
+
+void ui_set_lights(const ui_light_t *lights, int n)
+{
+    if (n > UI_MAX_LIGHTS) n = UI_MAX_LIGHTS;
+    if (!lights || n < 0) n = 0;
+    for (int i = 0; i < n; i++) g_ui.lights[i] = lights[i];
+    g_ui.n_lights = n;
+    g_ui.lights_pending = 0;  // the companion's word is final
+    ui_model_stored(UI_PC_LIGHTS);
+}
+
+static void clear_lights(void)
+{
+    g_ui.n_lights = 0;
+    g_ui.lights_pending = 0;
+}
+
+// ---- GitHub, transit, AI agents ---------------------------------------------------------------
+static void clear_github(void) { memset(&g_ui.github, 0, sizeof(g_ui.github)); }
+
+void ui_set_github(const ui_github_t *g)
+{
+    if (g) g_ui.github = *g;
+    else clear_github();
+    ui_model_stored(UI_PC_GITHUB);
+}
+
+static void clear_transit(void) { memset(&g_ui.transit, 0, sizeof(g_ui.transit)); }
+
+void ui_set_transit(const ui_transit_t *t)
+{
+    if (t) g_ui.transit = *t;
+    else clear_transit();
+    ui_model_stored(UI_PC_TRANSIT);
+}
+
+static void clear_claude(void) { memset(&g_ui.claude, 0, sizeof(g_ui.claude)); }
+
+void ui_set_claude(const ui_claude_t *c)
+{
+    if (c) g_ui.claude = *c;
+    else clear_claude();
+    if (g_ui.claude.n_sessions < 0 || g_ui.claude.n_sessions > UI_CLAUDE_SESSIONS) g_ui.claude.n_sessions = 0;
+    g_ui.claude_tick = ui_model_now();
+    ui_model_stored(UI_PC_CLAUDE);
+}
+
+// ---- one row per kind of data the computer sends ----------------------------------------------
+// A new kind needs its row here: the event that tells the pages, and how it is cleared when
+// the computer goes away (NULL = kept on purpose).
+static const struct {
+    uint8_t ev;
+    void (*clear)(void);
+} KINDS[UI_PC_COUNT] = {
+    [UI_PC_STATS]      = {UI_EV_STATS, clear_stats},
+    [UI_PC_MEDIA]      = {UI_EV_MEDIA, clear_media},
+    [UI_PC_SHORTCUTS]  = {UI_EV_SHORTCUTS, NULL},
+    [UI_PC_RESULT]     = {UI_EV_RESULT, NULL},
+    [UI_PC_TRANSIT]    = {UI_EV_TRANSIT, clear_transit},
+    [UI_PC_GITHUB]     = {UI_EV_GITHUB, clear_github},
+    [UI_PC_CLAUDE]     = {UI_EV_CLAUDE, clear_claude},
+    [UI_PC_LIGHTS]     = {UI_EV_LIGHTS, clear_lights},
+    [UI_PC_COUNTDOWNS] = {UI_EV_AGENDA, clear_countdowns},
+    [UI_PC_SITES]      = {UI_EV_AGENDA, clear_sites},
+};
+
+int ui_pc_event(int kind) { return KINDS[kind].ev; }
+
+uint32_t ui_model_forget_pc(void)
+{
+    uint32_t cleared = 0;
+    for (int k = 0; k < UI_PC_COUNT; k++) {
+        if (!KINDS[k].clear) continue;
+        KINDS[k].clear();
+        cleared |= 1u << k;
+    }
+    return cleared;
+}

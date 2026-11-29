@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "type": "claude",
+  "data": {
+    "usage": {
+      "five_hour": {
+        "pct": 87,
+        "resets_in_s": 2400
+      },
+      "seven_day": {
+        "pct": 97,
+        "resets_in_s": 399600
+      },
+      "seven_day_model": {
+        "label": "WWWWWWWWWWWWWWW",
+        "pct": 100,
+        "resets_in_s": 399600
+      },
+      "age_s": 35
+    },
+    "sessions": [
+      {
+        "id": "3f2a91c0",
+        "state": "permission",
+        "project": "infrastructure-terraform-modu",
+        "agent": "WWWWWWWWWWWWWWW",
+        "detail": "mcp__github__create_pul",
+        "age_s": 4000
+      },
+      {
+        "id": "a0c4e9f1",
+        "state": "input",
+        "project": "une-application-tres-longue-x",
+        "agent": "Claude",
+        "age_s": 7300
+      },
+      {
+        "id": "77b0e1d2",
+        "state": "working",
+        "project": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        "agent": "Claude",
+        "age_s": 100000
+      },
+      {
+        "id": "5d6e7f80",
+        "state": "done"
+      }
+    ]
+  }
+}

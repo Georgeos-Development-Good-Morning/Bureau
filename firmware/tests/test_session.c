@@ -1,0 +1,561 @@
+// Tests for the hub session (main/hub_session.c): sign-in, the pause after a wrong token,
+// pairing, which of two companions keeps the board, and that nothing queued for one session
+// reaches another. Frames go in as JSON text, the way the board gets them, and what the
+// session would send comes out of an in-memory transport: this file stands in for
+// hub_server.c at the transport seam (hub_port_*), for pair.c's board half, for display.c's
+// lock and for the LVGL side of the UI. Run by build.sh.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "hub_session.h"
+#include "pair.h"
+#include "ui_model.h"
+
+static int checks;
+#define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+
+// ---- the transport, in memory ---------------------------------------------------------------
+#define MAX_Q 32
+#define MAX_FD 16
+typedef struct {
+    int fd;
+    char *json;
+    bool close_after, companion;
+    uint32_t session;
+} out_t;
+
+static uint32_t s_now;
+static uint32_t s_peer[MAX_FD];     // address per socket
+static out_t s_queue[MAX_Q];        // sends queued, not yet written
+static int s_queued;
+static bool s_closing[MAX_FD];      // hang-ups asked for, not yet done
+static bool s_revalidate;           // hub_port_revalidate_soon() was called
+static int s_trusted[MAX_FD];
+
+// What reached each socket once the "web server task" ran, oldest first.
+static cJSON *s_got[MAX_FD][8];
+static int s_n_got[MAX_FD];
+static bool s_closed[MAX_FD];
+
+uint32_t hub_port_now_ms(void) { return s_now; }
+uint32_t hub_port_peer(int fd) { return fd >= 0 && fd < MAX_FD ? s_peer[fd] : 0; }
+void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
+{
+    CHECK(fd >= 0 && fd < MAX_FD && s_queued < MAX_Q && json && strlen(json) == len);
+    s_queue[s_queued++] = (out_t){fd, strdup(json), close_after, companion, session};
+}
+void hub_port_close(int fd) { s_closing[fd] = true; }
+void hub_port_trust(int fd) { s_trusted[fd]++; }
+void hub_port_revalidate_soon(void) { s_revalidate = true; }
+
+static void sock_close(int fd)
+{
+    s_closed[fd] = true;
+    hub_session_closed(fd);
+}
+
+// The web server task gets to its queue: writes what is still wanted, then hangs up.
+static void run(void)
+{
+    int n = s_queued;
+    s_queued = 0;
+    for (int i = 0; i < n; i++) {
+        out_t *o = &s_queue[i];
+        if (!s_closed[o->fd] && hub_session_send_ok(o->fd, o->companion, o->session)) {
+            CHECK(s_n_got[o->fd] < 8);
+            s_got[o->fd][s_n_got[o->fd]++] = cJSON_Parse(o->json);
+            if (o->close_after) sock_close(o->fd);
+        }
+        free(o->json);
+    }
+    for (int fd = 0; fd < MAX_FD; fd++) {
+        if (s_closing[fd]) {
+            s_closing[fd] = false;
+            sock_close(fd);
+        }
+    }
+    if (s_revalidate) {
+        s_revalidate = false;
+        hub_session_revalidate();
+        if (s_queued || memchr(s_closing, true, sizeof(s_closing))) run();
+    }
+}
+
+// A socket number is free again (a new connection may get it).
+static void sock_reopen(int fd)
+{
+    for (int i = 0; i < s_n_got[fd]; i++) cJSON_Delete(s_got[fd][i]);
+    s_n_got[fd] = 0;
+    s_closed[fd] = false;
+}
+
+// ---- pair.c's board half, in memory -----------------------------------------------------------
+static pair_sm_t s_sm;
+static pair_list_t s_list;
+static int s_tokens;
+
+pair_result_t pair_attempt(const char *code, const char *name, char token_out[PAIR_TOKEN_HEX + 1])
+{
+    pair_result_t r = pair_sm_try(&s_sm, code, s_now);
+    if (r == PAIR_OK) {
+        uint8_t raw[PAIR_TOKEN_BYTES];
+        memset(raw, 0x10 + ++s_tokens, sizeof(raw));
+        pair_token_hex(raw, token_out);
+        pair_list_add(&s_list, name, token_out);
+    }
+    return r;
+}
+bool pair_token_ok(const char *token) { return pair_list_match(&s_list, token); }
+
+// ---- the UI, without LVGL -------------------------------------------------------------------
+static int s_lock, s_caps_sets, s_art_sets, s_art_w, s_art_h;
+static uint32_t s_caps;
+static bool s_unlocked_ui_call;
+void display_lock(void) { s_lock++; }
+void display_unlock(void) { s_lock--; }
+uint32_t ui_model_now(void) { return s_now; }
+void ui_model_stored(int kind) { (void)kind; if (!s_lock) s_unlocked_ui_call = true; }
+void ui_set_capabilities(uint32_t caps) { s_caps = caps; s_caps_sets++; if (!s_lock) s_unlocked_ui_call = true; }
+void ui_set_album_art(const uint8_t *rgb565, int w, int h)
+{
+    (void)rgb565;
+    s_art_sets++;
+    s_art_w = w;
+    s_art_h = h;
+    if (!s_lock) s_unlocked_ui_call = true;
+}
+
+// ---- helpers ----------------------------------------------------------------------------------
+static const hub_session_config_t CFG = {.token = "secret-token", .hostname = "bureau", .firmware = "9.9.9"};
+
+static void reset_with(const hub_session_config_t *cfg)
+{
+    for (int i = 0; i < s_queued; i++) free(s_queue[i].json);
+    s_queued = 0;
+    for (int fd = 0; fd < MAX_FD; fd++) {
+        sock_reopen(fd);
+        s_peer[fd] = 0x0A000000u + (uint32_t)fd;  // every socket from its own address, unless a test says otherwise
+        s_closing[fd] = false;
+        s_trusted[fd] = 0;
+    }
+    s_revalidate = false;
+    s_now = 100000;
+    memset(&s_sm, 0, sizeof(s_sm));
+    memset(&s_list, 0, sizeof(s_list));
+    s_tokens = 0;
+    memset(&g_ui, 0, sizeof(g_ui));
+    s_caps = 0;
+    s_caps_sets = s_art_sets = 0;
+    s_unlocked_ui_call = false;
+    hub_session_init(cfg);
+}
+static void reset(void) { reset_with(&CFG); }
+
+// A text frame from `fd`, as the web server hands it over. What it queues is not written yet.
+static void frame_only(int fd, const char *json)
+{
+    CHECK(hub_session_frame_ok(fd, false, strlen(json)));
+    hub_session_text(fd, json, strlen(json));
+    CHECK(s_lock == 0);
+}
+
+// The same, and then the web server task runs its queue.
+static void frame(int fd, const char *json)
+{
+    frame_only(fd, json);
+    run();
+}
+
+static void hello_as(int fd, const char *token, const char *computer, bool yield)
+{
+    char buf[512];
+    snprintf(buf, sizeof(buf),
+             "{\"v\":1,\"type\":\"hello\",\"data\":{\"token\":\"%s\",\"capabilities\":[\"stats.cpu\",\"media\"],"
+             "\"companion\":{\"os\":\"test\",\"computer\":\"%s\"}%s}}",
+             token, computer, yield ? ",\"yield\":true" : "");
+    frame(fd, buf);
+}
+static void hello(int fd) { hello_as(fd, "secret-token", "desk", false); }
+
+// The i-th message that reached `fd`: its type, and a string from its data.
+static const char *type_of(int fd, int i)
+{
+    if (i >= s_n_got[fd]) return "";
+    const cJSON *t = cJSON_GetObjectItemCaseSensitive(s_got[fd][i], "type");
+    return cJSON_IsString(t) ? t->valuestring : "";
+}
+static const char *data_str(int fd, int i, const char *key)
+{
+    if (i >= s_n_got[fd]) return "";
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(s_got[fd][i], "data"), key);
+    return cJSON_IsString(v) ? v->valuestring : "";
+}
+static bool got_error(int fd, int i, const char *code)
+{
+    return strcmp(type_of(fd, i), "error") == 0 && strcmp(data_str(fd, i, "code"), code) == 0;
+}
+
+// ---- sign-in ----------------------------------------------------------------------------------
+static void test_hello_signs_in(void)
+{
+    reset();
+    CHECK(!hub_session_online() && !hub_session_signed_in());
+    // Anything before `hello` is refused and the socket closed.
+    frame(4, "{\"v\":1,\"type\":\"stats\",\"data\":{\"cpu\":{\"load\":50}}}");
+    CHECK(s_n_got[4] == 1 && got_error(4, 0, "hello_required") && s_closed[4]);
+    CHECK(!g_ui.have_stats && !hub_session_signed_in());
+
+    hello(5);
+    CHECK(s_n_got[5] == 1 && strcmp(type_of(5, 0), "welcome") == 0 && !s_closed[5]);
+    CHECK(strcmp(data_str(5, 0, "firmware"), "9.9.9") == 0);
+    const cJSON *wd = cJSON_GetObjectItemCaseSensitive(s_got[5][0], "data");
+    CHECK(cJSON_GetObjectItemCaseSensitive(wd, "art_max")->valueint == HUB_ART_MAX_SIDE);
+    CHECK(cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(wd, "screen"), "w")->valueint == 800);
+    CHECK(hub_session_online() && hub_session_signed_in());
+    CHECK(s_caps == (CAP_STATS_CPU | CAP_MEDIA) && s_caps_sets == 1);
+    CHECK(s_trusted[5] == 1);  // signed in: the long receive timeout
+
+    // Now its messages reach the model, under the display lock.
+    frame(5, "{\"v\":1,\"type\":\"stats\",\"data\":{\"cpu\":{\"load\":50}}}");
+    CHECK(g_ui.have_stats && g_ui.stats.cpu_load == 50 && s_n_got[5] == 1);
+    CHECK(!s_unlocked_ui_call);
+    // Unknown types and broken frames are ignored without an answer.
+    frame(5, "{\"v\":1,\"type\":\"from_the_future\",\"data\":{}}");
+    frame(5, "not json");
+    frame(5, "{\"v\":1,\"type\":7}");
+    frame(5, "[[[[[[[[[[[[[[[[[[[[1]]]]]]]]]]]]]]]]]]]]");  // nested too deep: not even parsed
+    CHECK(s_n_got[5] == 1 && !s_closed[5]);
+}
+
+static void test_wrong_token_pauses_its_sender_only(void)
+{
+    reset();
+    hello_as(5, "guess", "x", false);
+    CHECK(got_error(5, 0, "bad_token") && s_closed[5] && !hub_session_signed_in());
+
+    // The same address again within the pause, now with the right token: hung up on without
+    // an answer, so a guesser learns nothing.
+    s_now += HUB_AUTH_PAUSE_MS - 1;
+    s_peer[6] = s_peer[5];
+    hello(6);
+    CHECK(s_n_got[6] == 0 && s_closed[6] && !hub_session_signed_in());
+
+    // Another computer is not kept out by that.
+    hello(7);
+    CHECK(strcmp(type_of(7, 0), "welcome") == 0 && hub_session_signed_in());
+
+    // And the first one gets in once its pause is over.
+    s_now += HUB_AUTH_PAUSE_MS;
+    s_peer[8] = s_peer[5];
+    hello(8);
+    CHECK(strcmp(type_of(8, 0), "welcome") == 0);
+}
+
+static void test_no_token_is_a_wrong_token(void)
+{
+    reset();
+    frame(5, "{\"v\":1,\"type\":\"hello\",\"data\":{}}");
+    CHECK(got_error(5, 0, "bad_token") && s_closed[5]);
+    // It started the pause like any wrong guess.
+    s_peer[6] = s_peer[5];
+    hello(6);
+    CHECK(s_n_got[6] == 0 && s_closed[6]);
+    // A token that isn't a string, from someone else.
+    frame(7, "{\"v\":1,\"type\":\"hello\",\"data\":{\"token\":12345}}");
+    CHECK(got_error(7, 0, "bad_token"));
+    frame(9, "{\"v\":1,\"type\":\"hello\"}");
+    CHECK(got_error(9, 0, "bad_token"));
+    CHECK(!hub_session_signed_in());
+}
+
+static void test_guessable_tokens_sign_nobody_in(void)
+{
+    static const hub_session_config_t EMPTY = {.token = "", .hostname = "bureau", .firmware = "1"};
+    static const hub_session_config_t DEFAULT = {.token = "change-me", .hostname = "bureau", .firmware = "1"};
+    reset_with(&EMPTY);
+    hello_as(5, "", "x", false);
+    CHECK(got_error(5, 0, "bad_token") && !hub_session_signed_in());
+    CHECK(!hub_session_token_ok(0x01020304, ""));
+    reset_with(&DEFAULT);
+    hello_as(5, "change-me", "x", false);
+    CHECK(got_error(5, 0, "bad_token") && !hub_session_signed_in());
+}
+
+static void test_other_protocol_versions_are_refused(void)
+{
+    reset();
+    frame(5, "{\"v\":2,\"type\":\"hello\",\"data\":{\"token\":\"secret-token\"}}");
+    CHECK(got_error(5, 0, "bad_version") && s_closed[5] && !hub_session_signed_in());
+    frame(6, "{\"v\":2,\"type\":\"pair\",\"data\":{\"code\":\"123456\"}}");
+    CHECK(got_error(6, 0, "bad_version"));
+    // No `v` at all means version 1 (as older companions sent it).
+    frame(7, "{\"type\":\"hello\",\"data\":{\"token\":\"secret-token\"}}");
+    CHECK(strcmp(type_of(7, 0), "welcome") == 0);
+}
+
+// ---- two companions ---------------------------------------------------------------------------
+static void test_newest_companion_takes_over(void)
+{
+    reset();
+    hello_as(5, "secret-token", "desk", false);
+    hello_as(6, "secret-token", "laptop", false);
+    // The newcomer is in; the one in place is told who replaced it, and hung up on.
+    CHECK(strcmp(type_of(6, 0), "welcome") == 0 && s_trusted[6] == 1);
+    CHECK(s_n_got[5] == 2 && got_error(5, 1, "replaced") && strcmp(data_str(5, 1, "by"), "laptop") == 0 && s_closed[5]);
+    CHECK(hub_session_signed_in() && hub_session_online());
+
+    // The replaced one comes back offering to wait: it is told the board is busy, and with
+    // whom, while the one in place is still talking...
+    sock_reopen(5);
+    s_now += 2000;
+    frame(6, "{\"v\":1,\"type\":\"stats\",\"data\":{}}");
+    hello_as(5, "secret-token", "desk", true);
+    CHECK(s_n_got[5] == 1 && got_error(5, 0, "busy") && strcmp(data_str(5, 0, "by"), "laptop") == 0 && s_closed[5]);
+    CHECK(s_n_got[6] == 1 && !s_closed[6]);  // the one in place heard nothing of it
+
+    // ...and takes over once that one has gone quiet (a dead socket after a sleep or a crash).
+    sock_reopen(5);
+    s_now += 5000;
+    CHECK(!hub_session_online());
+    hello_as(5, "secret-token", "desk", true);
+    CHECK(strcmp(type_of(5, 0), "welcome") == 0 && got_error(6, 1, "replaced") && strcmp(data_str(6, 1, "by"), "desk") == 0);
+}
+
+static void test_hello_again_on_the_same_socket(void)
+{
+    reset();
+    hello(5);
+    frame(5, "{\"v\":1,\"type\":\"hello\",\"data\":{\"token\":\"secret-token\",\"capabilities\":[\"lights\"],\"yield\":true}}");
+    // Not replaced by itself, not kept waiting for itself: welcomed again with its new list.
+    CHECK(s_n_got[5] == 2 && strcmp(type_of(5, 1), "welcome") == 0 && !s_closed[5]);
+    CHECK(s_caps == CAP_LIGHTS && s_caps_sets == 2);
+    // A wrong token on a signed-in socket does not sign it out, but is answered and closes it.
+    frame(5, "{\"v\":1,\"type\":\"hello\",\"data\":{\"token\":\"nope\"}}");
+    CHECK(got_error(5, 2, "bad_token") && s_closed[5] && !hub_session_signed_in());
+}
+
+// ---- what is queued for one session never reaches another -----------------------------------
+static void test_queued_sends_go_only_to_their_session(void)
+{
+    reset();
+    hello(5);
+    CHECK(s_n_got[5] == 1);
+    // A tap on the board: delivered to the companion.
+    hub_session_send_action("shortcut", "vscode");
+    run();
+    CHECK(s_n_got[5] == 2 && strcmp(type_of(5, 1), "action") == 0 && strcmp(data_str(5, 1, "id"), "vscode") == 0);
+
+    // A tap queued, then the companion drops and another one signs in on the same socket
+    // number before the web server task gets to the queue: not its action.
+    hub_session_send_action("light", "desk:toggle");
+    sock_close(5);
+    sock_reopen(5);
+    frame_only(5, "{\"v\":1,\"type\":\"hello\",\"data\":{\"token\":\"secret-token\"}}");
+    run();
+    CHECK(s_n_got[5] == 1 && strcmp(type_of(5, 0), "welcome") == 0);
+
+    // The same socket number taken by someone who has not signed in: nothing either.
+    hub_session_send_action("media", "next");
+    sock_close(5);
+    sock_reopen(5);
+    run();
+    CHECK(s_n_got[5] == 0);
+
+    // Tapped while nobody is signed in: nothing is queued at all.
+    hub_session_send_action("media", "next");
+    CHECK(s_queued == 0);
+
+    // A `replaced` for the old socket still goes out although that session is over: it is an
+    // answer to a socket, not a message for the companion.
+    hello_as(5, "secret-token", "desk", false);
+    hub_session_send_action("media", "play");  // queued for desk...
+    frame_only(6, "{\"v\":1,\"type\":\"hello\",\"data\":{\"token\":\"secret-token\",\"companion\":{\"computer\":\"laptop\"}}}");
+    run();                                      // ...which was replaced before it was written
+    CHECK(s_n_got[5] == 2 && got_error(5, 1, "replaced"));
+    CHECK(s_n_got[6] == 1 && strcmp(type_of(6, 0), "welcome") == 0);
+}
+
+// ---- frames ---------------------------------------------------------------------------------
+static void test_frame_limits(void)
+{
+    reset();
+    // Before sign-in: small text frames only.
+    CHECK(hub_session_frame_ok(5, false, 2048) && !hub_session_frame_ok(5, false, 2049));
+    CHECK(!hub_session_frame_ok(5, true, 100));
+    hello(5);
+    CHECK(hub_session_frame_ok(5, false, 16 * 1024) && !hub_session_frame_ok(5, false, 16 * 1024 + 1));
+    CHECK(hub_session_frame_ok(5, true, HUB_ART_MAX_FRAME) && !hub_session_frame_ok(5, true, HUB_ART_MAX_FRAME + 1));
+    // Still nothing big from anyone else.
+    CHECK(!hub_session_frame_ok(6, false, 2049) && !hub_session_frame_ok(6, true, 8));
+}
+
+static void test_images_and_staying_online(void)
+{
+    reset();
+    hello(5);
+    static uint8_t art[HUB_ART_HEADER + 2 * 2 * 2] = {'B', 'A', 1, 1, 2, 0, 2, 0};
+    s_now += 4000;
+    CHECK(hub_session_frame_ok(5, true, sizeof(art)));
+    hub_session_binary(5, art, sizeof(art));
+    CHECK(s_art_sets == 1 && s_art_w == 2 && s_art_h == 2 && !s_unlocked_ui_call && s_lock == 0);
+    // An image counts as a sign of life, like any message.
+    s_now += 4000;
+    CHECK(hub_session_online());
+    s_now += 1000;
+    CHECK(!hub_session_online() && hub_session_signed_in());  // quiet for 5 s: away, though still connected
+    frame(5, "{\"v\":1,\"type\":\"stats\",\"data\":{}}");
+    CHECK(hub_session_online());
+    // 0 x 0 removes the cover; a frame that is not an image is ignored.
+    static const uint8_t none[HUB_ART_HEADER] = {'B', 'A', 1, 1, 0, 0, 0, 0};
+    hub_session_binary(5, none, sizeof(none));
+    CHECK(s_art_sets == 2 && s_art_w == 0);
+    static const uint8_t junk[HUB_ART_HEADER] = {'X', 'Y', 1, 1, 0, 0, 0, 0};
+    hub_session_binary(5, junk, sizeof(junk));
+    CHECK(s_art_sets == 2);
+    // Never from a socket that is not the companion's.
+    hub_session_binary(6, art, sizeof(art));
+    CHECK(s_art_sets == 2);
+}
+
+// ---- pairing ----------------------------------------------------------------------------------
+static const char *pair_frame(const char *code)
+{
+    static char buf[160];
+    snprintf(buf, sizeof(buf), "{\"v\":1,\"type\":\"pair\",\"data\":{\"code\":\"%s\",\"companion\":{\"name\":\"Laptop\"}}}", code);
+    return buf;
+}
+
+static void test_pairing(void)
+{
+    static const hub_session_config_t NO_TOKEN = {.token = "", .hostname = "bureau", .firmware = "1"};
+    reset_with(&NO_TOKEN);
+    // No code on the screen.
+    frame(5, pair_frame("123456"));
+    CHECK(got_error(5, 0, "pair_closed") && s_closed[5]);
+
+    CHECK(pair_sm_open(&s_sm, "424242", s_now));
+    // A wrong code is answered, and pauses its sender like a wrong token: the next try from
+    // that address gets no answer at all.
+    frame(6, pair_frame("000000"));
+    CHECK(got_error(6, 0, "bad_code") && s_closed[6]);
+    s_peer[7] = s_peer[6];
+    frame(7, pair_frame("424242"));
+    CHECK(s_n_got[7] == 0 && s_closed[7] && s_list.n == 0);
+
+    // The right code from a computer that has not guessed: a token of its own, and goodbye.
+    frame(8, pair_frame("424242"));
+    CHECK(strcmp(type_of(8, 0), "paired") == 0 && s_closed[8] && s_list.n == 1);
+    char token[PAIR_TOKEN_HEX + 1];
+    snprintf(token, sizeof(token), "%s", data_str(8, 0, "token"));
+    CHECK(strlen(token) == PAIR_TOKEN_HEX && strcmp(s_list.c[0].name, "Laptop") == 0);
+    const cJSON *board = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(s_got[8][0], "data"), "board");
+    CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(board, "name")->valuestring, "bureau") == 0);
+    // The code is used up.
+    frame(9, pair_frame("424242"));
+    CHECK(got_error(9, 0, "pair_closed"));
+
+    // That token signs in.
+    hello_as(10, token, "laptop", false);
+    CHECK(strcmp(type_of(10, 0), "welcome") == 0 && hub_session_signed_in());
+
+    // The computer is forgotten (Settings > Computer > Unpair): its session is told and ended.
+    CHECK(pair_list_remove(&s_list, 0));
+    hub_session_revalidate();
+    run();
+    CHECK(got_error(10, 1, "bad_token") && s_closed[10] && !hub_session_signed_in());
+    // Nobody signed in: nothing to do.
+    hub_session_revalidate();
+    CHECK(s_queued == 0);
+}
+
+static void test_pairing_again_signs_out_the_computer_it_pushes_off(void)
+{
+    reset();
+    // Signed in with the menuconfig token: forgetting paired computers never ends that.
+    hello(5);
+    hub_session_revalidate();
+    run();
+    CHECK(s_n_got[5] == 1 && !s_closed[5]);
+
+    // Signed in with a paired token; then the same computer name pairs again, which replaces
+    // its entry: the session using the old token is ended once `paired` is on its way.
+    CHECK(pair_sm_open(&s_sm, "111111", s_now));
+    frame(6, pair_frame("111111"));
+    char old_token[PAIR_TOKEN_HEX + 1];
+    snprintf(old_token, sizeof(old_token), "%s", data_str(6, 0, "token"));
+    hello_as(7, old_token, "laptop", false);
+    CHECK(strcmp(type_of(7, 0), "welcome") == 0 && s_closed[5]);  // (it replaced the first one)
+    CHECK(pair_sm_open(&s_sm, "222222", s_now));
+    frame(8, pair_frame("222222"));
+    CHECK(strcmp(type_of(8, 0), "paired") == 0 && strcmp(data_str(8, 0, "token"), old_token) != 0);
+    CHECK(got_error(7, 1, "bad_token") && s_closed[7] && !hub_session_signed_in());
+}
+
+// ---- POST /update's token ---------------------------------------------------------------------
+static void test_request_tokens_pause_their_own_sender(void)
+{
+    reset();
+    const uint32_t updater = 0x0A000050, other = 0x0A000051;
+    CHECK(hub_session_token_ok(updater, "secret-token"));
+    CHECK(!hub_session_token_ok(other, "wrong"));
+    // The one that guessed is paused, even with the right token; the updater is not.
+    CHECK(!hub_session_token_ok(other, "secret-token"));
+    CHECK(hub_session_token_ok(updater, "secret-token"));
+    CHECK(!hub_session_token_ok(updater, NULL));
+    s_now += HUB_AUTH_PAUSE_MS;
+    CHECK(hub_session_token_ok(other, "secret-token"));
+    // And a companion at the paused address can't sign in over the WebSocket meanwhile.
+    CHECK(!hub_session_token_ok(other, "wrong"));
+    s_peer[5] = other;
+    hello(5);
+    CHECK(s_n_got[5] == 0 && s_closed[5]);
+}
+
+// ---- diag -------------------------------------------------------------------------------------
+static void test_diag_once_a_minute(void)
+{
+    reset();
+    CHECK(!hub_session_diag_due());
+    hello(5);
+    CHECK(hub_session_diag_due());   // soon after sign-in
+    CHECK(!hub_session_diag_due());
+    s_now += 59999;
+    CHECK(!hub_session_diag_due());
+    s_now += 1;
+    CHECK(hub_session_diag_due());
+    hub_diag_t d = {.firmware = "9.9.9", .uptime_s = 42, .lv_objects = -1, .stack_free = -1};
+    hub_session_send_diag(&d);
+    run();
+    CHECK(s_n_got[5] == 2 && strcmp(type_of(5, 1), "diag") == 0 && strcmp(data_str(5, 1, "firmware"), "9.9.9") == 0);
+    // Another companion gets one straight away.
+    hello_as(6, "secret-token", "laptop", false);
+    CHECK(hub_session_diag_due() && !hub_session_diag_due());
+    // Collected, then the companion left before it was written: dropped.
+    hub_session_send_diag(&d);
+    sock_close(6);
+    run();
+    CHECK(s_n_got[6] == 1 && !hub_session_diag_due());
+}
+
+int main(void)
+{
+    test_hello_signs_in();
+    test_wrong_token_pauses_its_sender_only();
+    test_no_token_is_a_wrong_token();
+    test_guessable_tokens_sign_nobody_in();
+    test_other_protocol_versions_are_refused();
+    test_newest_companion_takes_over();
+    test_hello_again_on_the_same_socket();
+    test_queued_sends_go_only_to_their_session();
+    test_frame_limits();
+    test_images_and_staying_online();
+    test_pairing();
+    test_pairing_again_signs_out_the_computer_it_pushes_off();
+    test_request_tokens_pause_their_own_sender();
+    test_diag_once_a_minute();
+    reset();  // frees what the last test left queued or received
+    printf("session tests passed (%d checks)\n", checks);
+    return 0;
+}

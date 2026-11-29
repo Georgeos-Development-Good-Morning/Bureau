@@ -1,0 +1,369 @@
+// Tests for what the computer's messages do to the model (main/ui_model.c), sent the way
+// the board gets them: JSON text -> hub_message_apply (main/hub_messages.c) -> ui_set_* ->
+// g_ui. No LVGL: this file stands in for ui.c at the model's seam (ui_model_now,
+// ui_model_stored) and for display.c's lock. Run by build.sh.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "hub_messages.h"
+#include "hub_proto.h"
+#include "ui_model.h"
+
+static int checks;
+#define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+
+// ---- the seam -------------------------------------------------------------------------------
+static uint32_t s_now = 1000;
+static int s_lock;                 // depth of display_lock()
+static int s_stored[UI_PC_COUNT];  // ui_model_stored() calls per kind
+static int s_stored_unlocked;      // ... made without the lock (must stay 0 for messages)
+
+uint32_t ui_model_now(void) { return s_now; }
+void ui_model_stored(int kind)
+{
+    CHECK(kind >= 0 && kind < UI_PC_COUNT);
+    s_stored[kind]++;
+    if (!s_lock) s_stored_unlocked++;
+}
+void display_lock(void) { s_lock++; }
+void display_unlock(void) { s_lock--; }
+
+static void reset(void)
+{
+    memset(&g_ui, 0, sizeof(g_ui));
+    memset(s_stored, 0, sizeof(s_stored));
+    s_stored_unlocked = 0;
+    s_now = 1000;
+    g_ui.media.volume = g_ui.media.reported_vol = -1;  // as ui_init leaves it
+}
+
+// A message as the web server gets it: {"type":..., "data":{...}}.
+static bool send(const char *type, const char *data_json)
+{
+    cJSON *data = cJSON_Parse(data_json);
+    CHECK(data != NULL);
+    bool known = hub_message_apply(type, data);
+    cJSON_Delete(data);
+    CHECK(s_lock == 0);
+    return known;
+}
+
+static const char *MEDIA_PLAYING =
+    "{\"playing\":true,\"title\":\"Song\",\"artist\":\"Band\",\"position_s\":10,\"duration_s\":200,"
+    "\"can_seek\":true,\"can_volume\":true,\"volume\":40}";
+
+static void media_at(int pos, int volume)
+{
+    char buf[256];
+    snprintf(buf, sizeof(buf),
+             "{\"playing\":true,\"title\":\"Song\",\"artist\":\"Band\",\"position_s\":%d,\"duration_s\":200,"
+             "\"can_seek\":true,\"can_volume\":true,\"volume\":%d}", pos, volume);
+    CHECK(send("media", buf));
+}
+
+// ---- every message type reaches the model, under the lock ----------------------------------
+static void test_messages_reach_the_model(void)
+{
+    reset();
+    CHECK(send("stats", "{\"cpu\":{\"load\":42,\"temp\":55},\"ram\":{\"used_mb\":8000,\"total_mb\":16000}}"));
+    CHECK(g_ui.have_stats && g_ui.stats_ever && g_ui.stats.cpu_load == 42 && g_ui.stats_tick == 1000);
+    CHECK(g_ui.hist[0][UI_CHART_POINTS - 1] == 42 && g_ui.hist[1][UI_CHART_POINTS - 1] == 50);
+    CHECK(g_ui.hist[2][UI_CHART_POINTS - 1] == 255);  // no GPU sent: "none", never 0
+    CHECK(s_stored[UI_PC_STATS] == 1);
+
+    CHECK(send("media", MEDIA_PLAYING));
+    CHECK(g_ui.media.has_track && g_ui.media.playing && strcmp(g_ui.media.title, "Song") == 0);
+    CHECK(strcmp(g_ui.media.artist, "Band") == 0 && g_ui.media.pos_s == 10 && g_ui.media.dur_s == 200);
+    CHECK(g_ui.media.can_seek && g_ui.media.can_volume && g_ui.media.volume == 40);
+    CHECK(s_stored[UI_PC_MEDIA] == 1);
+
+    CHECK(send("config", "{\"shortcuts\":[{\"id\":\"vscode\",\"label\":\"Code\"},{\"id\":\"lock\"}]}"));
+    CHECK(g_ui.n_shortcuts == 2 && strcmp(g_ui.shortcuts[0].label, "Code") == 0);
+    CHECK(strcmp(g_ui.shortcuts[1].label, "lock") == 0 && s_stored[UI_PC_SHORTCUTS] == 1);
+
+    CHECK(send("transit", "{\"lines\":[{\"id\":\"1\",\"status\":\"normal\"}],"
+                          "\"departures\":[{\"route\":\"51\",\"label\":\"West\",\"minutes\":[3,12]}]}"));
+    CHECK(g_ui.transit.n_lines == 1 && g_ui.transit.n_deps == 1 && g_ui.transit.deps[0].minutes[0] == 3);
+    CHECK(s_stored[UI_PC_TRANSIT] == 1);
+
+    CHECK(send("github", "{\"user\":\"octo\",\"total\":120,\"streak\":4,\"counts\":{\"prs\":2}}"));
+    CHECK(strcmp(g_ui.github.user, "octo") == 0 && g_ui.github.total == 120 && g_ui.github.prs == 2);
+    CHECK(s_stored[UI_PC_GITHUB] == 1);
+
+    g_ui.lights_pending = 0x3;  // two taps waiting: the companion's word ends that
+    CHECK(send("lights", "{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80}]}"));
+    CHECK(g_ui.n_lights == 1 && g_ui.lights[0].on == 1 && g_ui.lights[0].brightness == 80);
+    CHECK(g_ui.lights_pending == 0 && s_stored[UI_PC_LIGHTS] == 1);
+
+    CHECK(send("countdowns", "{\"events\":[{\"title\":\"Trip\",\"days\":3,\"date\":\"2026-12-02\"}]}"));
+    CHECK(g_ui.n_countdowns == 1 && g_ui.countdowns[0].days == 3 && s_stored[UI_PC_COUNTDOWNS] == 1);
+
+    CHECK(send("uptime", "{\"sites\":[{\"name\":\"Blog\",\"up\":false,\"ms\":0}]}"));
+    CHECK(g_ui.n_sites == 1 && !g_ui.sites[0].up && s_stored[UI_PC_SITES] == 1);
+
+    s_now = 5000;
+    CHECK(send("claude", "{\"usage\":{\"five_hour\":{\"pct\":42,\"resets_in_s\":60}},"
+                         "\"sessions\":[{\"id\":\"abcdef12\",\"project\":\"bureau\",\"state\":\"permission\",\"detail\":\"Bash\"}]}"));
+    CHECK(g_ui.claude.five_hour.known && g_ui.claude.five_hour.pct == 42 && g_ui.claude.n_sessions == 1);
+    CHECK(g_ui.claude.sessions[0].state == UI_CLAUDE_PERMISSION && g_ui.claude_tick == 5000);
+    CHECK(s_stored[UI_PC_CLAUDE] == 1);
+
+    CHECK(send("action_result", "{\"kind\":\"shortcut\",\"id\":\"vscode\",\"ok\":true}"));
+    CHECK(g_ui.result.kind == UI_ACT_SHORTCUT && g_ui.result.ok && strcmp(g_ui.result.id, "vscode") == 0);
+    CHECK(s_stored[UI_PC_RESULT] == 1);
+
+    // Every store happened with the display lock held.
+    CHECK(s_stored_unlocked == 0);
+}
+
+static void test_unknown_and_rejected_messages_change_nothing(void)
+{
+    reset();
+    ui_model_t before = g_ui;
+    CHECK(!send("from_the_future", "{\"x\":1}"));
+    CHECK(!send("hello", "{\"token\":\"x\"}"));  // sign-in is not a row: hub_session.c handles it
+    CHECK(!send("action_result", "{\"kind\":\"teleport\",\"id\":\"a\",\"ok\":true}"));  // a kind from a newer companion
+    CHECK(!send("action_result", "{\"kind\":\"media\",\"ok\":true}"));  // no id
+    CHECK(memcmp(&before, &g_ui, sizeof(g_ui)) == 0);
+    for (int k = 0; k < UI_PC_COUNT; k++) CHECK(s_stored[k] == 0);
+}
+
+// ---- lists are capped, NULL empties -----------------------------------------------------------
+static void test_lists_are_capped(void)
+{
+    reset();
+    ui_shortcut_t many[UI_MAX_SHORTCUTS + 2] = {0};
+    ui_set_shortcuts(many, UI_MAX_SHORTCUTS + 2);
+    CHECK(g_ui.n_shortcuts == UI_MAX_SHORTCUTS);
+    ui_set_shortcuts(NULL, 3);
+    CHECK(g_ui.n_shortcuts == 0);
+    ui_light_t lights[UI_MAX_LIGHTS] = {0};
+    ui_set_lights(lights, 99);
+    CHECK(g_ui.n_lights == UI_MAX_LIGHTS);
+    ui_set_lights(lights, -1);
+    CHECK(g_ui.n_lights == 0);
+    ui_site_t sites[UI_MAX_SITES] = {0};
+    ui_set_sites(sites, 99);
+    CHECK(g_ui.n_sites == UI_MAX_SITES);
+    ui_countdown_t events[UI_MAX_COUNTDOWNS] = {0};
+    ui_set_countdowns(events, 99);
+    CHECK(g_ui.n_countdowns == UI_MAX_COUNTDOWNS);
+    // A session count outside the array never gets through.
+    ui_claude_t c = {.n_sessions = UI_CLAUDE_SESSIONS + 1};
+    ui_set_claude(&c);
+    CHECK(g_ui.claude.n_sessions == 0);
+    c.n_sessions = -1;
+    ui_set_claude(&c);
+    CHECK(g_ui.claude.n_sessions == 0);
+    ui_set_claude(NULL);
+    ui_set_github(NULL);
+    ui_set_transit(NULL);
+    CHECK(g_ui.claude.n_sessions == 0 && g_ui.github.total == 0 && g_ui.transit.n_lines == 0);
+}
+
+static void test_stats_history(void)
+{
+    reset();
+    memset(g_ui.hist, 255, sizeof(g_ui.hist));
+    for (int i = 0; i < UI_CHART_POINTS; i++) g_ui.net_hist[0][i] = g_ui.net_hist[1][i] = -1;
+    for (int i = 1; i <= UI_CHART_POINTS + 5; i++) {
+        ui_stats_t s = {.cpu_load = (float)(i % 100), .ram_pct = 250, .gpu_load = -1, .net_down_kbps = (float)i, .net_up_kbps = -1};
+        ui_set_stats(&s);
+    }
+    // Oldest first: the last sample is at the end, the first five have fallen off.
+    CHECK(g_ui.hist[0][UI_CHART_POINTS - 1] == (UI_CHART_POINTS + 5) % 100 && g_ui.hist[0][0] == 6);
+    CHECK(g_ui.hist[1][UI_CHART_POINTS - 1] == 100);  // over 100 % is drawn as 100
+    CHECK(g_ui.hist[2][0] == 255);                    // unknown stays "none"
+    CHECK(g_ui.net_hist[0][0] == 6 && g_ui.net_hist[1][UI_CHART_POINTS - 1] == -1);
+}
+
+// ---- a seek asked for on the board stays shown until the computer agrees --------------------
+static void test_seek_pending(void)
+{
+    reset();
+    media_at(10, 40);
+    int want = 120;
+    CHECK(ui_model_seek(&want) && want == 120);
+    CHECK(g_ui.media.pos_s == 120 && g_ui.media.seek_pending);
+
+    // A message already on its way still has the old position: keep showing what was asked.
+    s_now += 500;
+    media_at(11, 40);
+    CHECK(g_ui.media.pos_s == 120 && g_ui.media.seek_pending && g_ui.media.reported_pos == 11);
+
+    // The player reports a position near it: the computer's word again.
+    s_now += 500;
+    media_at(122, 40);
+    CHECK(g_ui.media.pos_s == 122 && !g_ui.media.seek_pending);
+
+    // Clamped to the track; refused when the player can't seek.
+    want = 9999;
+    CHECK(ui_model_seek(&want) && want == 200);
+    want = -5;
+    CHECK(ui_model_seek(&want) && want == 0);
+    CHECK(send("media", "{\"playing\":true,\"title\":\"Song\",\"position_s\":5,\"duration_s\":200}"));
+    CHECK(!g_ui.media.can_seek && !g_ui.media.seek_pending);
+    int shown = g_ui.media.pos_s;
+    want = 50;
+    CHECK(!ui_model_seek(&want) && want == 50 && g_ui.media.pos_s == shown);
+}
+
+static void test_seek_never_confirmed(void)
+{
+    reset();
+    media_at(10, 40);
+    int want = 120;
+    CHECK(ui_model_seek(&want));
+    // Nothing new from a player that ignored it: within the wait nothing changes...
+    s_now += UI_SEEK_PENDING_MS;
+    CHECK(!ui_model_tick(false) && g_ui.media.seek_pending && g_ui.media.pos_s == 120);
+    // ...then back to what it last reported, moved on by the time since (it is playing).
+    s_now += 1;
+    CHECK(ui_model_tick(false));
+    CHECK(!g_ui.media.seek_pending && g_ui.media.pos_s == 10 + (UI_SEEK_PENDING_MS + 1) / 1000);
+
+    // A late `media` after the wait also ends it, whatever position it carries.
+    CHECK(ui_model_seek(&want));
+    s_now += UI_SEEK_PENDING_MS + 1;
+    media_at(30, 40);
+    CHECK(!g_ui.media.seek_pending && g_ui.media.pos_s == 30);
+}
+
+static void test_seek_ends_with_the_track_or_a_refusal(void)
+{
+    reset();
+    media_at(10, 40);
+    int want = 120;
+    CHECK(ui_model_seek(&want));
+    CHECK(send("media", "{\"playing\":true,\"title\":\"Next song\",\"position_s\":0,\"duration_s\":180,\"can_seek\":true}"));
+    CHECK(!g_ui.media.seek_pending && g_ui.media.pos_s == 0);
+
+    // The player said no: stop pretending. Only the request it refused.
+    media_at(10, 40);
+    CHECK(ui_model_seek(&want));
+    int vol = 70;
+    CHECK(ui_model_volume(&vol));
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:120\",\"ok\":false,\"error\":\"no player\"}"));
+    CHECK(!g_ui.media.seek_pending && g_ui.media.vol_pending);
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"volume:70\",\"ok\":false}"));
+    CHECK(!g_ui.media.vol_pending);
+    // A success leaves a pending request to the next `media` message.
+    CHECK(ui_model_seek(&want));
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:120\",\"ok\":true}"));
+    CHECK(g_ui.media.seek_pending);
+}
+
+static void test_volume_pending(void)
+{
+    reset();
+    media_at(10, 40);
+    int want = 130;
+    CHECK(ui_model_volume(&want) && want == 100);
+    want = 70;
+    CHECK(ui_model_volume(&want));
+    CHECK(g_ui.media.volume == 70 && g_ui.media.vol_pending && g_ui.media.vol_target == 70);
+    // The old volume is still on its way: keep showing 70.
+    media_at(11, 40);
+    CHECK(g_ui.media.volume == 70 && g_ui.media.vol_pending && g_ui.media.reported_vol == 40);
+    // Within one step of what was asked: agreed.
+    media_at(12, 69);
+    CHECK(g_ui.media.volume == 69 && !g_ui.media.vol_pending);
+
+    // Never confirmed: back to what the computer last said.
+    want = 20;
+    CHECK(ui_model_volume(&want));
+    s_now += UI_VOL_PENDING_MS + 1;
+    CHECK(ui_model_tick(false) && g_ui.media.volume == 69 && !g_ui.media.vol_pending);
+
+    // A computer that can't set the volume: refused, and unknown is -1, never 0.
+    CHECK(send("media", "{\"playing\":true,\"title\":\"Song\",\"position_s\":5,\"duration_s\":200}"));
+    CHECK(g_ui.media.volume == -1 && !g_ui.media.can_volume);
+    CHECK(!ui_model_volume(&want));
+}
+
+static void test_tick_advances_a_playing_track(void)
+{
+    reset();
+    media_at(198, 40);
+    CHECK(!ui_model_tick(true) && g_ui.media.pos_s == 199);
+    CHECK(!ui_model_tick(false) && g_ui.media.pos_s == 199);  // not the 1 s timer: no second added
+    ui_model_tick(true);
+    ui_model_tick(true);
+    CHECK(g_ui.media.pos_s == 200);  // never past the end
+    CHECK(send("media", "{\"playing\":false,\"title\":\"Song\",\"position_s\":50,\"duration_s\":200}"));
+    ui_model_tick(true);
+    CHECK(g_ui.media.pos_s == 50);  // paused
+    // No track: nothing is playing, whatever the message said.
+    CHECK(send("media", "{\"playing\":false}"));
+    CHECK(!g_ui.media.has_track && g_ui.media.title[0] == 0 && g_ui.media.dur_s == 0);
+}
+
+// ---- the computer goes away -------------------------------------------------------------------
+static void test_forget_pc(void)
+{
+    test_messages_reach_the_model();  // one of everything
+    int want = 120, vol = 70;
+    CHECK(ui_model_seek(&want) && ui_model_volume(&vol));
+    g_ui.lights_pending = 1;
+    uint8_t last_cpu = g_ui.hist[0][UI_CHART_POINTS - 1];
+    int stored_before[UI_PC_COUNT];
+    memcpy(stored_before, s_stored, sizeof(s_stored));
+
+    uint32_t cleared = ui_model_forget_pc();
+
+    // Nothing stale is left...
+    CHECK(!g_ui.have_stats);
+    CHECK(!g_ui.media.has_track && !g_ui.media.playing && g_ui.media.title[0] == 0 && g_ui.media.artist[0] == 0);
+    CHECK(g_ui.media.pos_s == 0 && g_ui.media.dur_s == 0 && !g_ui.media.has_accent);
+    CHECK(!g_ui.media.can_seek && !g_ui.media.can_volume && g_ui.media.volume == -1);
+    CHECK(!g_ui.media.seek_pending && !g_ui.media.vol_pending);
+    CHECK(g_ui.transit.n_lines == 0 && g_ui.transit.n_deps == 0);
+    CHECK(g_ui.github.user[0] == 0 && g_ui.github.total == 0);
+    CHECK(g_ui.claude.n_sessions == 0 && !g_ui.claude.five_hour.known);
+    CHECK(g_ui.n_lights == 0 && g_ui.lights_pending == 0 && g_ui.n_countdowns == 0 && g_ui.n_sites == 0);
+    // ...but the last numbers stay for "last seen 4 min ago", and so do the shortcuts and the
+    // last answer to an action.
+    CHECK(g_ui.stats_ever && g_ui.stats.cpu_load == 42 && g_ui.hist[0][UI_CHART_POINTS - 1] == last_cpu);
+    CHECK(g_ui.n_shortcuts == 2 && g_ui.result.id[0] != 0);
+
+    // The pages are told by the caller, not here.
+    CHECK(memcmp(stored_before, s_stored, sizeof(s_stored)) == 0);
+    // Every kind of data a message stored is either cleared or kept on purpose. A new kind
+    // that is neither fails here: add its row in ui_model.c.
+    const uint32_t kept = (1u << UI_PC_SHORTCUTS) | (1u << UI_PC_RESULT);
+    for (int k = 0; k < UI_PC_COUNT; k++) {
+        CHECK(s_stored[k] > 0);  // test_messages_reach_the_model sends one of each kind
+        CHECK(((cleared | kept) >> k) & 1u);
+        CHECK(!((cleared & kept) >> k & 1u));
+    }
+    // The order the pages hear about it, with countdowns and sites sharing one event.
+    static const int ORDER[] = {UI_EV_STATS, UI_EV_MEDIA, UI_EV_TRANSIT, UI_EV_GITHUB, UI_EV_CLAUDE, UI_EV_LIGHTS, UI_EV_AGENDA};
+    int n = 0;
+    uint32_t told = 0;
+    for (int k = 0; k < UI_PC_COUNT; k++) {
+        int ev = ui_pc_event(k);
+        if (!(cleared & (1u << k)) || (told & (1u << ev))) continue;
+        told |= 1u << ev;
+        CHECK(n < (int)(sizeof(ORDER) / sizeof(ORDER[0])) && ORDER[n] == ev);
+        n++;
+    }
+    CHECK(n == (int)(sizeof(ORDER) / sizeof(ORDER[0])));
+}
+
+int main(void)
+{
+    test_messages_reach_the_model();
+    test_unknown_and_rejected_messages_change_nothing();
+    test_lists_are_capped();
+    test_stats_history();
+    test_seek_pending();
+    test_seek_never_confirmed();
+    test_seek_ends_with_the_track_or_a_refusal();
+    test_volume_pending();
+    test_tick_advances_a_playing_track();
+    test_forget_pc();
+    printf("model tests passed (%d checks)\n", checks);
+    return 0;
+}

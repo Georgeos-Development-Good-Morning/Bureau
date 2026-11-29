@@ -1,8 +1,10 @@
 // Shared state between the UI modules. Not part of the public API (ui.h).
 //
 // How the UI is put together:
-//   ui.c          public API: stores what the board is told in g_ui, then tells the pages
-//                 (ui_nav_broadcast). Clock tick, screen sleep, update overlay, rebuild.
+//   ui_model.c/h  the model (g_ui): what the board was told, and the rules for what the
+//                 computer sends (ui_set_* for its messages). No LVGL: host-tested.
+//   ui.c          shows the model: tells the pages when it changes (ui_nav_broadcast), and the
+//                 rest of the public API. Clock tick, screen sleep, update overlay, rebuild.
 //   ui_theme.c/h  design tokens (TK colours, FT fonts, spacing, motion) and the three themes.
 //   ui_comp.c/h   shared components: tiles, cards, buttons, toggles, rows, gauges, toasts...
 //   ui_nav.c      page registry, page frame (header), dock, "All apps" sheet, transitions, swipes.
@@ -30,113 +32,39 @@
 #include "settings.h"
 #include "ui.h"
 #include "ui_comp.h"
+#include "ui_model.h"
 #include "ui_theme.h"
 
-// ---- the model: everything the board was told --------------------------------------------
-#define UI_TITLE_LEN 96
+// ---- the model (ui_model.h): everything the board was told, and the UI_EV_* events ---------
+// Album art, scaled once when it arrives: UI_ART square (Music page) and UI_THUMB (Home). NULL
+// data = none. These are LVGL images, so they sit beside the model, which has no LVGL in it.
 #define UI_THUMB     72   // Home's copy of the album cover, pre-scaled once (never scaled at draw time)
 #define UI_ART       352  // the Music page's copy: drawn 1:1 when the companion sends 352 (art_max), else scaled once
-
 typedef struct {
-    settings_t set;
-    uint32_t caps;
-    bool online;       // the companion is connected (refreshed every second)
-    bool ever_online;  // since boot: decides between "start the app" and "reconnecting"
-
-    ui_stats_t stats;
-    bool have_stats;  // false until the first stats message, and again once the PC goes away
-    // The last UI_CHART_POINTS samples of CPU, RAM, GPU load (0-100, 255 = none), oldest first.
-    uint8_t hist[3][UI_CHART_POINTS];
-    // Network down / up (kb/s) for the same samples, oldest first; < 0 = none.
-    float net_hist[2][UI_CHART_POINTS];
-    bool stats_ever;      // at least one stats message since boot (g_ui.stats keeps the last one)
-    uint32_t stats_tick;  // lv_tick of the last stats message: "last seen 4 min ago"
-
-    struct {
-        bool has_track, playing;
-        char title[UI_TITLE_LEN], artist[UI_TITLE_LEN];
-        int pos_s, dur_s;
-        bool has_accent;
-        uint32_t accent;
-        bool can_seek, can_volume;
-        int volume;           // 0-100, -1 = unknown
-        // A seek / volume change asked for here and not yet seen in a `media` message: the
-        // board shows what was asked for (marked pending) until the companion agrees or
-        // UI_SEEK_PENDING_MS / UI_VOL_PENDING_MS pass, then takes the companion's word.
-        bool seek_pending, vol_pending;
-        int vol_target;
-        uint32_t seek_tick, vol_tick;
-        // What the companion last said, to fall back on if a request never shows up.
-        int reported_pos, reported_vol;
-        uint32_t reported_tick;
-    } media;
-    ui_action_result_t result;  // the last `action_result` (UI_EV_RESULT)
-
-    // Album art, scaled once when it arrives: UI_ART square (Music page) and UI_THUMB (Home). NULL data = none.
     lv_image_dsc_t art, thumb;
-
-    ui_weather_t weather;
-    ui_shortcut_t shortcuts[UI_MAX_SHORTCUTS];
-    int n_shortcuts;
-    ui_countdown_t countdowns[UI_MAX_COUNTDOWNS];
-    int n_countdowns;
-    ui_site_t sites[UI_MAX_SITES];
-    int n_sites;
-    ui_github_t github;
-    ui_light_t lights[UI_MAX_LIGHTS];
-    int n_lights;
-    uint8_t lights_pending;  // bit per light: tapped here, not yet confirmed by the companion
-    uint8_t lights_want;     // bit per light: the on/off state a pending Home toggle asked for
-    ui_transit_t transit;
-    ui_claude_t claude;
-    uint32_t claude_tick;  // lv_tick when g_ui.claude arrived: ages advance from there
-    struct {
-        bool present;   // the board has a battery (board_power_get); false on the 7 inch
-        int pct;        // 0-100
-        bool charging;
-    } power;
-    bool hold_ambient;  // something full-screen is up (System's performance mode): no Standby on idle
-    bool dnd;           // do not disturb is in effect now (ui_dnd_active(); UI_EV_DND when it flips)
-    int8_t dnd_override;  // night schedule only: -1 none, 0 / 1 forced off / on until the night starts or ends
-    bool focus_on;        // a focus session is running (ui_focus_*): do not disturb until it ends
-    uint32_t focus_end;   // lv_tick when it ends
-} ui_model_t;
-
-extern ui_model_t g_ui;
+} ui_art_t;
+extern ui_art_t g_art;
 
 #define ANIM (g_ui.set.on[SET_ANIMATIONS])
 
-// ---- events sent to every page ------------------------------------------------------------
-enum {
-    UI_EV_STATS,      // g_ui.stats / hist changed
-    UI_EV_MEDIA,      // g_ui.media changed (track, play state, position)
-    UI_EV_ART,        // g_ui.art / thumb changed
-    UI_EV_ACCENT,     // the music accent colour moved (ui_music_accent()); may come every frame of a fade
-    UI_EV_WEATHER,
-    UI_EV_SHORTCUTS,
-    UI_EV_AGENDA,     // countdowns or sites
-    UI_EV_GITHUB,
-    UI_EV_LIGHTS,
-    UI_EV_TRANSIT,
-    UI_EV_CLAUDE,     // g_ui.claude changed
-    UI_EV_RESULT,     // g_ui.result: the companion answered an action
-    UI_EV_SHOPPING,
-    UI_EV_LAYOUT,     // capabilities or settings changed: show / hide parts
-    UI_EV_TICK,       // once a second (clock, media position)
-    UI_EV_ONLINE,     // g_ui.online flipped
-    UI_EV_POWER,      // g_ui.power changed (only on boards with a battery)
-    UI_EV_SHOW,       // this page was just opened (only sent to that page)
-    UI_EV_HIDE,       // this page was just left (only sent to that page)
-    UI_EV_DESTROY,    // about to delete every object: stop timers, forget pointers
-    UI_EV_DND,        // do not disturb started or ended (g_ui.dnd)
-    UI_EV_FOCUS,      // a focus session started, ended or was stopped (g_ui.focus_on)
-};
-
 // ---- pages ---------------------------------------------------------------------------------
+// Everything the rest of the UI needs to know about a page is in its descriptor: the dock,
+// "All apps", Settings' list of apps and the simulator read it from here (ui_nav.c), so a new
+// page is its ui_<page>.c, a UI_TAB_* and a line in PAGES[].
+#define UI_PAGE_NO_SWITCH (-1)
 typedef struct {
-    const char *name;
+    const char *name;  // as shown: "Agents"
+    const char *key;   // short and lower-case, for tools: the simulator's tab argument ("claude")
     int glyph;         // UI_GLYPH_* (ui_icon)
     int identity;      // UI_ID_*
+    // The Settings switch (SET_TAB_*) that shows it in the dock and "All apps";
+    // UI_PAGE_NO_SWITCH = always (Home, Settings).
+    int setting;
+    // Capabilities from the computer (CAP_*): shown once it announced any of them, hidden
+    // without. 0 = the page lives on the board and works with the computer away.
+    uint32_t caps;
+    // Order for a place in the dock, lowest first; 0 = never (Home has its own button).
+    int dock_rank;
     // Builds the page. `body` is the area under the header (UI_BODY_W x UI_BODY_H at
     // UI_BODY_X, UI_BODY_Y); Home gets the whole screen. Read g_ui to fill it in.
     void (*build)(lv_obj_t *body);
@@ -144,7 +72,8 @@ typedef struct {
     // Optional; every event, built or not, before `event`. For state the page keeps that
     // must stay current while it is not built. Must not touch LVGL objects.
     void (*model)(int ev);
-    bool (*available)(void); // optional; NULL = always. Settings switches and capabilities.
+    // Optional; one more condition on top of `setting` and `caps` (Transit: a section is on).
+    bool (*available)(void);
 } ui_page_t;
 
 extern const ui_page_t ui_page_home, ui_page_system, ui_page_music, ui_page_shortcuts, ui_page_lights,
@@ -167,8 +96,12 @@ bool ui_nav_built(int tab);
 lv_obj_t *ui_nav_root(int tab);    // the page's full-screen root; NULL while not built
 void ui_nav_show(int tab, bool animate);
 int ui_nav_tab(void);
+// Shown: its switch is on, the computer announced a capability it needs, and its own
+// condition holds. A missing capability hides a page; it never shows it empty.
 bool ui_tab_available(int tab);
 const char *ui_tab_name(int tab);
+// The name of the page a SET_TAB_* switch shows; NULL when it is not a page's switch.
+const char *ui_tab_name_for_setting(int setting);
 void ui_nav_broadcast(int ev);       // to every page
 void ui_nav_layout(void);            // availability changed: dock, sheet, current page
 void ui_nav_launcher(bool open);
@@ -199,9 +132,7 @@ void ui_settings_set_theme(int theme);
 // faded in over UI_DUR_SLOW (instantly without animations); else the theme's music colour.
 uint32_t ui_music_accent(void);
 // Music: ask the companion to seek / set the volume (only call when can_seek / can_volume).
-// The board shows the new value at once, marked pending (g_ui.media.*_pending).
-#define UI_SEEK_PENDING_MS 4000
-#define UI_VOL_PENDING_MS  3000
+// The board shows the new value at once, marked pending (g_ui.media.*_pending; ui_model.h).
 void ui_media_seek(int seconds);
 void ui_media_volume(int pct);
 // A failure reason from `action_result`, shown as sent. NULL becomes "".
@@ -237,7 +168,8 @@ int ui_claude_age(int age_s);
 // "2 h 10 min" / "3 min" / "12 s". `short_form` drops the minutes
 // after hours ("2 h") and days show as "3 d".
 void ui_duration_text(char *buf, int n, int seconds, bool short_form);
-// Pages that only have something to show while the computer is connected.
+// Pages that only have something to show while the computer is connected: those that
+// need a capability from it (ui_nav.c).
 bool ui_tab_needs_pc(int tab);
 // The night hours from menuconfig (CONFIG_BUREAU_NIGHT_START..END) and the clock is set.
 bool ui_night_now(void);

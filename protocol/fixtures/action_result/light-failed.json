@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "action_result",
+  "data": {
+    "kind": "light",
+    "id": "desk:toggle",
+    "ok": false,
+    "error": "not responding"
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "v": 1,
+  "type": "action_result",
+  "data": {
+    "kind": "media",
+    "id": "seek:73",
+    "ok": false,
+    "error": "no player"
+  }
+}

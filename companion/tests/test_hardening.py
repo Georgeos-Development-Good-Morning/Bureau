@@ -11,10 +11,10 @@ from types import SimpleNamespace
 import pytest
 import websockets
 
-from bureau import app as app_mod
 from bureau import art, config, providers, redact
-from bureau.app import Companion, Poller
+from bureau.app import Companion
 from bureau.config import Config
+from bureau.feeds import PolledFeed, Poller
 from bureau.protocol import Message
 from bureau.providers.base import ActionError, MediaProvider, NowPlaying, Shortcut, ShortcutRunner, StatsProvider
 from bureau.providers.common import shortcuts as shortcuts_mod
@@ -216,8 +216,7 @@ async def test_heartbeat_survives_a_broken_or_slow_stats_source(bad):
     assert "cpu" in stats[-1]                     # the healthy source still reports
 
 
-async def test_failing_and_hanging_integrations_dont_block_or_disconnect(monkeypatch):
-    monkeypatch.setattr(app_mod, "PROVIDER_TIMEOUT_S", 0.3)
+async def test_failing_and_hanging_integrations_dont_block_or_disconnect():
     release = threading.Event()
 
     def hang():
@@ -232,10 +231,10 @@ async def test_failing_and_hanging_integrations_dont_block_or_disconnect(monkeyp
     p = providers.load()
     p.media = FakeMedia(None)
     c = Companion(Config(host="127.0.0.1", port=port, token="t"), p)
-    c._pollers["transit"] = Poller("transit", hang, 0.3)
-    c._pollers["github"] = Poller("github", boom, 0.3)
-    monkeypatch.setattr(Companion, "capabilities", property(
-        lambda self: {"stats.cpu", "media", "transit", "github"}))
+    # Two integrations that are switched on (they have their capability) and broken.
+    c.feeds += [PolledFeed("transit", 60.0, SimpleNamespace(capabilities={"transit"}, read=hang), timeout=0.3),
+                PolledFeed("github", 300.0, SimpleNamespace(capabilities={"github"}, read=boom), timeout=0.3)]
+    assert {"transit", "github"} <= c.capabilities and len(c.active_feeds()) == 4
     finished = await _run_for(c, 2.5)
     release.set()
     server.close()
@@ -333,10 +332,10 @@ async def test_untrusted_actions_do_nothing(data):
 def test_light_brightness_with_unicode_digits_is_ignored():
     # Regression: "²".isdigit() is True but int("²") raises ValueError.
     lights = Lights([LightConfig("desk", "Desk", "govee", ip="127.0.0.1")], control_port=9)
-    assert lights.handle("desk:bri:²") is False
-    assert lights.handle("desk:bri:٣") is False
+    assert lights.handle("desk:bri:²") == "failed"
+    assert lights.handle("desk:bri:٣") == "failed"
     assert lights.payload()["lights"][0]["on"] is None
-    assert lights.handle("desk:bri:40") is True
+    assert lights.handle("desk:bri:40") is None
 
 
 def test_command_shortcut_never_uses_a_shell(monkeypatch):

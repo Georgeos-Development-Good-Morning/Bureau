@@ -3,7 +3,7 @@
 
 #include <string.h>
 
-#include "hub_server.h"  // hub_token_equal()
+#include "hub_proto.h"  // hub_token_equal()
 
 // ---- the code state machine -----------------------------------------------------------------
 static bool lock_over(const pair_sm_t *s, uint32_t now_ms)

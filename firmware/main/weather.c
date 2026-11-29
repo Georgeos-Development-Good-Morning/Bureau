@@ -9,7 +9,7 @@
 #include <string.h>
 
 #include "cJSON.h"
-#include "hub_server.h"
+#include "hub_proto.h"
 
 #define HOUR_STEP 3  // the Weather page shows every third hour of the 24 fetched
 

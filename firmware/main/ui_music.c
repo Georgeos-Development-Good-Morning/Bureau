@@ -27,7 +27,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "hub_server.h"
+#include "hub_session.h"
 #include "ui_internal.h"
 
 #define ART   UI_ART  // scaled once when it arrives (ui.c), drawn 1:1
@@ -58,7 +58,7 @@ static const char *s_play_sym;
 
 static void media_cb(lv_event_t *e)
 {
-    hub_server_send_action("media", (const char *)lv_event_get_user_data(e));
+    hub_session_send_action("media", (const char *)lv_event_get_user_data(e));
 }
 
 static void set_text(lv_obj_t *l, const char *s)
@@ -344,8 +344,8 @@ static void image_opa_cb(void *obj, int32_t v) { lv_obj_set_style_image_opa(obj,
 static void art_refresh(bool animate)
 {
     const bool track = g_ui.media.has_track;
-    bool art = track && g_ui.art.data;
-    if (art) lv_image_set_src(s_art, &g_ui.art);
+    bool art = track && g_art.art.data;
+    if (art) lv_image_set_src(s_art, &g_art.art);
     ui_show(s_frame, art);
     ui_show(s_ph, track && !art);
     ui_show(s_disc, !track);
@@ -405,7 +405,7 @@ static void refresh(bool animate)
     ui_show(s_mini.bars[0] ? lv_obj_get_parent(s_mini.bars[0]) : NULL, playing);
     lv_obj_set_x(s_caption, playing ? 26 : 0);
     ui_eq_run(&s_mini, playing && s_shown);
-    ui_eq_run(&s_eq, playing && s_shown && track && !g_ui.art.data);
+    ui_eq_run(&s_eq, playing && s_shown && track && !g_art.art.data);
 
     progress_refresh();
     volume_refresh();
@@ -589,9 +589,8 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_MUSIC] && (g_ui.caps & CAP_MEDIA); }
-
 const ui_page_t ui_page_music = {
-    .name = "Music", .glyph = UI_GLYPH_MUSIC, .identity = UI_ID_MUSIC,
-    .build = build, .event = event, .model = model, .available = available,
+    .name = "Music", .key = "music", .glyph = UI_GLYPH_MUSIC, .identity = UI_ID_MUSIC,
+    .setting = SET_TAB_MUSIC, .caps = CAP_MEDIA, .dock_rank = 1,
+    .build = build, .event = event, .model = model,
 };

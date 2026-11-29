@@ -221,13 +221,9 @@ def doctor() -> None:
             return
         print(f"{label}:", json.dumps(out, indent=2, ensure_ascii=False))
 
-    show("sample stats", companion.stats_payload)
-    caps = companion.capabilities
-    for cap, read in (("transit", companion.transit.read), ("github", companion.github.read),
-                      ("countdowns", companion.countdowns.read), ("uptime", companion.uptime.read),
-                      ("lights", companion.lights.payload)):
-        if cap in caps:
-            show(cap, read)
+    for feed in companion.active_feeds():      # the same list a session sends from
+        if feed.sample_label:
+            show(feed.sample_label, feed.sample)
     claude_doctor(companion)
     board_doctor()
 

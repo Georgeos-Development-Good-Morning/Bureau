@@ -15,11 +15,7 @@ static const ui_page_t *const PAGES[UI_TAB_COUNT] = {
     [UI_TAB_WEATHER] = &ui_page_weather,     [UI_TAB_SETTINGS] = &ui_page_settings,
 };
 
-// The dock: Home, then the first three available apps in this order, then "All apps".
-// Weather comes after the computer's apps: with the computer away it still fills a slot.
-static const int DOCK_PRIORITY[] = {UI_TAB_MUSIC,   UI_TAB_LIGHTS, UI_TAB_SHOPPING,  UI_TAB_SYSTEM, UI_TAB_TRANSIT,
-                                    UI_TAB_AGENDA, UI_TAB_GITHUB, UI_TAB_CLAUDE, UI_TAB_SHORTCUTS, UI_TAB_WEATHER,
-                                    UI_TAB_SETTINGS};
+// The dock: Home, then the first three available apps by dock_rank, then "All apps".
 #define DOCK_APPS 3
 #define DOCK_BTN  52
 #define DOCK_GAP  10
@@ -39,7 +35,44 @@ static lv_obj_t *s_scr;
 bool ui_tab_available(int tab)
 {
     if (tab < 0 || tab >= UI_TAB_COUNT) return false;
-    return !PAGES[tab]->available || PAGES[tab]->available();
+    const ui_page_t *pg = PAGES[tab];
+    if (pg->setting != UI_PAGE_NO_SWITCH && !g_ui.set.on[pg->setting]) return false;
+    if (pg->caps && !(g_ui.caps & pg->caps)) return false;
+    return !pg->available || pg->available();
+}
+
+bool ui_tab_needs_pc(int tab) { return tab >= 0 && tab < UI_TAB_COUNT && PAGES[tab]->caps != 0; }
+
+const char *ui_tab_name_for_setting(int setting)
+{
+    for (int i = 0; i < UI_TAB_COUNT; i++) {
+        if (PAGES[i]->setting == setting) return PAGES[i]->name;
+    }
+    return NULL;
+}
+
+const char *ui_tab_key(int tab) { return tab >= 0 && tab < UI_TAB_COUNT ? PAGES[tab]->key : ""; }
+
+int ui_tab_by_key(const char *key)
+{
+    for (int i = 0; i < UI_TAB_COUNT; i++) {
+        if (key && strcmp(key, PAGES[i]->key) == 0) return i;
+    }
+    return -1;
+}
+
+// The pages that may take a place in the dock, best first (two with the same rank: the
+// lower tab first, so neither is lost). Returns how many.
+static int dock_order(int *tabs)
+{
+    int n = 0;
+    for (int i = 0; i < UI_TAB_COUNT; i++) {
+        if (PAGES[i]->dock_rank <= 0) continue;
+        int k = n++;
+        for (; k > 0 && PAGES[tabs[k - 1]]->dock_rank > PAGES[i]->dock_rank; k--) tabs[k] = tabs[k - 1];
+        tabs[k] = i;
+    }
+    return n;
 }
 
 const char *ui_tab_name(int tab)
@@ -237,8 +270,10 @@ static void dock_build(lv_obj_t *home)
 static void dock_refresh(void)
 {
     int n = DOCK_APPS + 2, k = 1;
-    for (size_t p = 0; p < sizeof(DOCK_PRIORITY) / sizeof(DOCK_PRIORITY[0]) && k <= DOCK_APPS; p++) {
-        int tab = DOCK_PRIORITY[p];
+    int order[UI_TAB_COUNT];
+    int n_order = dock_order(order);
+    for (int p = 0; p < n_order && k <= DOCK_APPS; p++) {
+        int tab = order[p];
         // While the computer is away, the dock only offers what still works.
         if (ui_tab_available(tab) && (g_ui.online || !ui_tab_needs_pc(tab))) s_dock_tab[k++] = tab;
     }

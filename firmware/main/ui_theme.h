@@ -139,8 +139,7 @@ extern ui_fonts_t FT;  // the type scale
 #define UI_DUR_PENDING 500  // a request waiting for its answer breathes faster (one way)
 
 // ---- charts ---------------------------------------------------------------------------------
-#define UI_CHART_LINE_W 2
-#define UI_CHART_POINTS 60
+#define UI_CHART_LINE_W 2  // (UI_CHART_POINTS, how many samples are kept, is the model's: ui_model.h)
 
 // ---- load thresholds ------------------------------------------------------------------------
 #define UI_LOAD_WARN 80

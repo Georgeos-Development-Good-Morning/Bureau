@@ -34,7 +34,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "hub_server.h"
+#include "hub_session.h"
 #include "ui_internal.h"
 
 #define SCENE_H    64   // the scene row
@@ -156,7 +156,7 @@ static bool look_ok(const ui_light_t *l)
 static void light_send(req_t *r, const ui_light_t *l, const char *what)
 {
     snprintf(r->sent, sizeof(r->sent), "%s:%s", l->id, what);
-    hub_server_send_action("light", r->sent);
+    hub_session_send_action("light", r->sent);
 }
 
 static uint8_t pending_mask(void)
@@ -1086,9 +1086,8 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_LIGHTS] && (g_ui.caps & CAP_LIGHTS); }
-
 const ui_page_t ui_page_lights = {
-    .name = "Lights", .glyph = UI_GLYPH_BULB, .identity = UI_ID_LIGHTS,
-    .build = build, .event = event, .model = model, .available = available,
+    .name = "Lights", .key = "lights", .glyph = UI_GLYPH_BULB, .identity = UI_ID_LIGHTS,
+    .setting = SET_TAB_LIGHTS, .caps = CAP_LIGHTS, .dock_rank = 2,
+    .build = build, .event = event, .model = model,
 };

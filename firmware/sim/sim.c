@@ -80,6 +80,9 @@
 #include "ui.h"
 #include "settings.h"
 #include "shopping.h"
+#include <unistd.h>
+#include "cJSON.h"
+#include "hub_messages.h"
 size_t shop_store_load(char*buf,size_t cap){ return 0; }
 void shop_store_save(const char*buf,size_t len){ printf("list saved (%d bytes)\n",(int)len); }
 static bool sim_ambient_idle;
@@ -124,8 +127,8 @@ static uint32_t fb[800*480];
 static uint32_t ms;
 static uint32_t tick(void){return ms;}
 static bool online=true;
-bool hub_server_pc_online(void){return online;}
-void hub_server_send_action(const char*k,const char*i){printf("action %s %s\n",k,i);}
+bool hub_session_online(void){return online;}
+void hub_session_send_action(const char*k,const char*i){printf("action %s %s\n",k,i);}
 void hub_server_revalidate(void){printf("revalidate\n");}
 static long sim_flushes;  // areas drawn (BUREAU_IDLE_OFF: shows that nothing is drawn while dark)
 static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*px){
@@ -146,12 +149,34 @@ static void dump(const char*path){
   int bl=sim_backlight_pct();  // a dimming backlight, as the eye would see it
   for(int i=0;i<800*480;i++){uint32_t c=fb[i];fputc(((c>>16)&255)*bl/100,f);fputc(((c>>8)&255)*bl/100,f);fputc((c&255)*bl/100,f);}
   fclose(f);}
-// A light as the parser leaves it: colour and white unknown (-1), no scenes.
-static ui_light_t LT(const char*id,const char*name,bool scene,int on,int bri,int link,bool onoff){
-  ui_light_t l; memset(&l,0,sizeof l); snprintf(l.id,sizeof l.id,"%s",id); snprintf(l.name,sizeof l.name,"%s",name);
-  l.scene=scene; l.on=on; l.brightness=bri; l.link=link; l.can_on_off=onoff; l.color=-1; l.kelvin=-1; return l; }
-static void LS(ui_light_t*l,const char*id,const char*name){ if(l->n_scenes>=UI_LIGHT_SCENES) return;
-  ui_light_scene_t*s=&l->scenes[l->n_scenes++]; snprintf(s->id,sizeof s->id,"%s",id); snprintf(s->name,sizeof s->name,"%s",name); }
+// ---- what the computer sends ------------------------------------------------------------------
+// Example messages from protocol/fixtures/<type>/<case>.json (the same files the companion's
+// tests and the firmware's host tests read), sent through the board's own path:
+// hub_message_apply() parses them and stores the result. BUREAU_FIXTURES names another folder.
+// Stats history, the countdowns' dates, the weather and the album cover are still made here.
+void display_lock(void){}    // one thread here
+void display_unlock(void){}
+static char fx_dir[600];
+static void fx_init(void){
+  const char*e=getenv("BUREAU_FIXTURES");
+  if(e){ snprintf(fx_dir,sizeof fx_dir,"%s",e); return; }
+  char exe[400]; ssize_t n=readlink("/proc/self/exe",exe,sizeof exe-1);  // .../firmware/sim/build/sim
+  if(n<0) n=0;
+  exe[n]=0; char*slash=strrchr(exe,'/'); if(slash) *slash=0;
+  snprintf(fx_dir,sizeof fx_dir,"%s/../../../protocol/fixtures",exe); }
+static cJSON*fx(const char*type,const char*name){
+  char p[800]; snprintf(p,sizeof p,"%s/%s/%s.json",fx_dir,type,name);
+  FILE*f=fopen(p,"rb"); if(!f){ fprintf(stderr,"no fixture %s\n",p); exit(2); }
+  static char text[64*1024]; size_t n=fread(text,1,sizeof text-1,f); fclose(f); text[n]=0;
+  cJSON*msg=cJSON_Parse(text); if(!msg){ fprintf(stderr,"%s is not JSON\n",p); exit(2); }
+  return msg; }
+static cJSON*fx_data(cJSON*msg){ return cJSON_GetObjectItemCaseSensitive(msg,"data"); }
+static void fx_apply(cJSON*msg){
+  const cJSON*t=cJSON_GetObjectItemCaseSensitive(msg,"type");
+  if(!cJSON_IsString(t) || !hub_message_apply(t->valuestring,fx_data(msg))){ fprintf(stderr,"fixture not applied\n"); exit(2); } }
+static void fx_once(const char*type,const char*name){ cJSON*m=fx(type,name); fx_apply(m); cJSON_Delete(m); }
+// An option changes a message before it is sent, as if the companion had sent it that way.
+static void fx_set(cJSON*o,const char*k,cJSON*v){ if(cJSON_HasObjectItem(o,k)) cJSON_ReplaceItemInObjectCaseSensitive(o,k,v); else cJSON_AddItemToObject(o,k,v); }
 int main(int argc,char**argv){
   setenv("TZ","EST5EDT,M3.2.0,M11.1.0",1);tzset();
   lv_init(); lv_tick_set_cb(tick);
@@ -175,8 +200,8 @@ int main(int argc,char**argv){
   if(!strcmp(st,"bare")) caps=CAP_STATS_CPU|CAP_STATS_RAM;
   if(!strcmp(st,"offline")){ online=false; caps=CAP_STATS_CPU|CAP_STATS_RAM; }
   ui_set_capabilities(caps);
-  ui_shortcut_t sc[6]={{"github","GitHub"},{"vscode","VS Code"},{"claude","Claude Code"},{"mute","Mic mute"},{"deploy","Deploy"},{"lock","Lock"}};
-  ui_set_shortcuts(sc,6);
+  fx_init();
+  fx_once("config","shortcuts");
   // BUREAU_WX="code,is_day" picks another weather icon, e.g. BUREAU_WX=95,1 for a storm.
   // BUREAU_WXDATA=none: no weather at all; current: only now / high / low (no details, no
   // forecast); extreme: 46 °C next to -39 °C, a gale, UV 12 and a downpour, every day a storm.
@@ -211,62 +236,25 @@ int main(int argc,char**argv){
                 .net_down_kbps=2311.9,.net_up_kbps=120.4,.disk_used_gb=412.3,.disk_total_gb=953.8};
   if(!strcmp(st,"busy")){ s.cpu_load=96; s.cpu_temp=88; s.ram_pct=84; s.ram_used_mb=27525; }
   if(!strcmp(st,"notemp")){ s.cpu_temp=-1; s.gpu_temp=-1; }
-  ui_media_t m={.playing=true,.title="Midnight City",.artist="M83",.position_s=73,.duration_s=243,.has_accent=true,.accent=0xE0603A};
-  if(!strcmp(st,"paused")) m.playing=false;
+  cJSON*med=fx("media",!strcmp(st,"extreme")?"long-titles":"playing"); cJSON*md=fx_data(med);
+  if(!strcmp(st,"paused")) fx_set(md,"playing",cJSON_CreateFalse());
   if(!strcmp(st,"extreme")){
     s=(ui_stats_t){.cpu_load=100,.cpu_temp=105,.ram_used_mb=32768,.ram_total_mb=32768,.ram_pct=100,.gpu_load=100,.gpu_temp=105,
       .vram_used_mb=24576,.vram_total_mb=24576,.net_down_kbps=9999000,.net_up_kbps=0,.disk_used_gb=0,.disk_total_gb=953.8};
-    m.title = "A Really Quite Extraordinarily Long Song Title That Goes On And On (Live at Wembley)";
-    m.artist = "The London Symphony Orchestra and the Choir of King's College";
-    m.position_s=3601; m.duration_s=4500;
   }
-  if(getenv("BUREAU_ACCENT")){ m.accent=strtoul(getenv("BUREAU_ACCENT"),NULL,16); m.has_accent=m.accent!=0; }
-  m.volume=-1;
-  if(getenv("BUREAU_SEEK")) m.can_seek=atoi(getenv("BUREAU_SEEK"))!=0;
-  if(getenv("BUREAU_VOLUME")){ m.can_volume=true; m.volume=atoi(getenv("BUREAU_VOLUME")); }
-  static ui_transit_t tr={.n_lines=4,.lines={{"1",UI_LINE_NORMAL},{"2",UI_LINE_ALERT,"Service disruption between Berri-UQAM and Côte-Vertu. Service is expected to resume around 8:45."},{"4",UI_LINE_NORMAL},{"5",UI_LINE_NORMAL}},
-    .n_deps=4,.deps={{"24","Sherbrooke O",{3,12,25},3},{"105","Sherbrooke O",{0,14},2},{"80","Du Parc N",{7},1},{"165","Côte-des-Neiges",{0},0}}};
-  if(online) ui_set_transit(&tr);
-  static ui_github_t gh={.user="octocat",.total=1284,.streak=12,.n_weeks=20,.prs=3,.reviews=1,.issues=5,
-    .n_ci=3,.ci={{"bureau",UI_CI_SUCCESS},{"website",UI_CI_RUNNING},{"dotfiles",UI_CI_FAILURE}}};
-  for(int w=0;w<20;w++){ gh.days[w]=w==19?2:7; for(int d=0;d<7;d++){ int v=(w*7+d)*2654435761u>>28; gh.level[w][d]=(d==0||d==6)?(v>12):(v<3?0:v<7?1:v<10?2:v<13?3:4); } }
-  static ui_light_t li[UI_MAX_LIGHTS];
-  li[0]=LT("desk","Desk lamp",false,1,80,UI_LINK_OK,false); li[1]=LT("strip","TV strip",false,0,45,UI_LINK_OK,false);
-  li[2]=LT("bed","Bedroom",false,1,-1,UI_LINK_OK,false); li[3]=LT("hall","Hallway",false,-1,-1,UI_LINK_OK,true);
-  li[4]=LT("movie","Movie time",true,-1,-1,UI_LINK_OK,false);
-  // BUREAU_LIGHTS=link: the TV strip isn't responding, the bedroom light is being looked for; the
-  // hallway stays an Apple light ("Unverifiable").
-  int n_li=5;
-  const char*lv=getenv("BUREAU_LIGHTS"); if(!lv) lv="";
-  if(!strcmp(lv,"none")) n_li=0;
-  if(!strcmp(lv,"link3")) n_li=3;
-  if(!strcmp(lv,"onoff3")){ n_li=3; li[2]=li[3]; }
-  if(!strncmp(lv,"color",5)){
-    li[0].can_color=true; li[0].color=0xFF7A00;
-    LS(&li[0],"s1a2b3c","Sunrise"); LS(&li[0],"s2b3c4d","Reading"); LS(&li[0],"s3c4d5e","Candlelight");
-    LS(&li[0],"s4d5e6f","Aurora"); LS(&li[0],"s5e6f70","Slow sunset by the lake"); LS(&li[0],"s6f7081","Party");
-    li[1].can_color=true; li[1].kelvin=2700; li[1].on=1;
-    li[3]=li[4]; n_li=4;  // desk, strip, bedroom and an Apple scene
-  }
-  if(!strncmp(lv,"color6",6)){  // "color6link": the same with the TV strip and bedroom light away
-    li[1].on=0;
-    li[3]=LT("ceiling","Ceiling",false,1,60,UI_LINK_OK,false); li[3].can_color=true; li[3].color=0x2457FF;
-    li[4]=LT("shelf","Shelf",false,0,30,UI_LINK_OK,false); li[4].can_color=true;  // colour not reported yet
-    li[5]=LT("hall","Hallway",false,-1,-1,UI_LINK_OK,true); n_li=6;
-  }
-  if(!strcmp(lv,"color8")){
-    static const char*const long8[8]={"Northern lights dancing","Slow sunset by the lake","Rainbow over the meadow",
-      "Deep ocean blue current","Forest morning sunbeams","Cosy fireplace evenings","Midnight city neon glow","WWWWWWWWWWWWWWWWWWWWWWW"};
-    li[0].n_scenes=0; li[0].color=0x8C3CFF;
-    for(int k=0;k<8;k++){ char id[3]={'s',(char)('1'+k),0}; LS(&li[0],id,long8[k]); }
-  }
-  if(strstr(lv,"link")){
-    li[1].on=li[1].brightness=-1; li[1].link=UI_LINK_UNREACHABLE;
-    li[2].on=li[2].brightness=-1; li[2].link=UI_LINK_SEARCHING; }
+  if(getenv("BUREAU_ACCENT")){ unsigned long a=strtoul(getenv("BUREAU_ACCENT"),NULL,16)&0xFFFFFF; char hex[8]; snprintf(hex,sizeof hex,"#%06lX",a);
+    if(a) fx_set(md,"accent",cJSON_CreateString(hex)); else cJSON_DeleteItemFromObjectCaseSensitive(md,"accent"); }
+  if(getenv("BUREAU_SEEK")) fx_set(md,"can_seek",cJSON_CreateBool(atoi(getenv("BUREAU_SEEK"))!=0));
+  if(getenv("BUREAU_VOLUME")){ fx_set(md,"can_volume",cJSON_CreateTrue()); fx_set(md,"volume",cJSON_CreateNumber(atoi(getenv("BUREAU_VOLUME")))); }
+  if(online) fx_once("transit","disruption");
+  // BUREAU_LIGHTS names one of protocol/fixtures/lights (see the top of this file); none: "home".
+  const char*lv=getenv("BUREAU_LIGHTS"); if(!lv||!*lv) lv="home";
+  cJSON*lights=fx("lights",lv);
   // BUREAU_BLE=1: the TV strip and the bedroom light are reached over the computer's Bluetooth
   // (`via`), so a light that isn't responding names Bluetooth, not LAN Control.
-  if(getenv("BUREAU_BLE")){ li[1].bluetooth=li[2].bluetooth=true; }
-  if(online){ ui_set_github(&gh); ui_set_lights(li,n_li); }
+  if(getenv("BUREAU_BLE")){ cJSON*arr=cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights");
+    for(int i=1;i<=2;i++){ cJSON*l=cJSON_GetArrayItem(arr,i); if(l) fx_set(l,"via",cJSON_CreateString("bluetooth")); } }
+  if(online){ fx_once("github","typical"); fx_apply(lights); }
   // Dates line up with the days left, counted from today.
   static ui_countdown_t cd[]={{"Invoice due",0},{"Dentist",1},{"Client launch, phase 2",3},
     {"Portfolio review",12},{"Mum's birthday",43},{"Conference talk",67}};
@@ -276,11 +264,10 @@ int main(int argc,char**argv){
     strcpy(cd[1].title,"Rendez-vous chez l'ostéopathe et la kinésithérapeute"); cd[1].days=0;
     strcpy(cd[2].title,"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"); cd[2].days=1; }
   for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; }
-  static ui_site_t si[]={{"Client A",true,UI_SITE_UP,182},{"Client B shop",true,UI_SITE_UP,640},{"Portfolio",false,UI_SITE_DOWN,10004},{"Staging",true,UI_SITE_UP,95}};
+  // BUREAU_SITES=failed: one check itself failed; checkfailed: two (protocol/fixtures/uptime).
   const char*sites=getenv("BUREAU_SITES");
-  if(sites && !strcmp(sites,"failed")) si[3]=(ui_site_t){"Staging",false,UI_SITE_ERROR,10002};
-  if(sites && !strcmp(sites,"checkfailed")){ si[2]=(ui_site_t){"Portfolio",false,UI_SITE_ERROR,10004}; si[3]=(ui_site_t){"Staging",false,UI_SITE_ERROR,31}; }
-  if(online){ ui_set_countdowns(cd,6); ui_set_sites(si,4); }
+  const char*up=sites && !strcmp(sites,"failed") ? "check-failed" : sites && !strcmp(sites,"checkfailed") ? "checks-failed" : "one-down";
+  if(online){ ui_set_countdowns(cd,6); fx_once("uptime",up); }
   if(online && (!getenv("BUREAU_ART") || atoi(getenv("BUREAU_ART")))){
     // A made-up cover: a sunset gradient with a sun (200 px, or 352 with BUREAU_ART=352).
     static uint16_t art[352*352];
@@ -298,51 +285,34 @@ int main(int argc,char**argv){
       h.gpu_load=s.gpu_load+12*sinf(i/8.0f+1); h.ram_pct=s.ram_pct+i/20.0f-3; ui_set_stats(&h); }
     ui_set_stats(&s);
     // Idle: nothing playing (with BUREAU_VOLUME, the computer's volume is still known).
-    ui_media_t none={.playing=false,.volume=m.volume,.can_volume=m.can_volume};
-    ui_set_media(strcmp(st,"idle") ? &m : m.can_volume ? &none : NULL);
+    if(!strcmp(st,"idle")){ cJSON*none=fx("media","nothing");
+      if(getenv("BUREAU_VOLUME")){ fx_set(fx_data(none),"can_volume",cJSON_CreateTrue()); fx_set(fx_data(none),"volume",cJSON_CreateNumber(atoi(getenv("BUREAU_VOLUME")))); }
+      fx_apply(none); cJSON_Delete(none); }
+    else fx_apply(med);
   }
   if(!strcmp(st,"stale")){ online=false; run(150); run(24000); }
-  static const char*const tabs[]={"home","system","music","shortcuts","lights","shopping","transit","agenda","github","claude","weather","settings"};
   const char*cl=getenv("BUREAU_CLAUDE"); if(!cl && !strcmp(tabarg,"claude")) cl="mixed";
   if(cl) ui_set_capabilities(caps|CAP_CLAUDE);
   int boot_objs=ui_obj_count();  // pages are built when first opened: only Home so far
   int shown_tab=0;
-  for(int i=0;i<UI_TAB_COUNT;i++) if(!strcmp(tabarg,tabs[i])){ ui_show_tab(i); shown_tab=i; }
+  // A page by its short name (ui_page_t.key: "music", "claude", ...).
+  if(ui_tab_by_key(tabarg)>=0){ shown_tab=ui_tab_by_key(tabarg); ui_show_tab(shown_tab); }
   if(!strcmp(tabarg,"perf")){ ui_show_tab(UI_TAB_SYSTEM); shown_tab=UI_TAB_SYSTEM; }
   if(cl && online){
-    static ui_claude_t c; memset(&c,0,sizeof c);
-    ui_claude_window_t w5={true,42,2*3600+10*60}, w7={true,18,4*86400+15*3600};
-    if(strcmp(cl,"none") && strcmp(cl,"nousage")){ c.five_hour=w5; c.seven_day=w7; c.usage_known=true; c.age_s=35;
-      c.model_week=(ui_claude_window_t){true,3,4*86400+15*3600}; strcpy(c.model_label,"Fable"); }  // as omp reports it
-    // Sessions are Claude Code's unless named otherwise; "mixed" and "question" have omp ones too.
-    #define SES(i_,id_,pr_,st_,de_,age_) do{ ui_claude_session_t*x=&c.sessions[i_]; strcpy(x->id,id_); strcpy(x->project,pr_); strcpy(x->agent,"Claude"); x->state=st_; strcpy(x->detail,de_); x->age_s=age_; }while(0)
-    // "working": usage as Claude Code's status line gives it (no per-model limit: two meters).
-    if(!strcmp(cl,"working")){ SES(0,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=1;
-      c.model_week=(ui_claude_window_t){false,0,-1}; c.model_label[0]=0; }
-    if(!strcmp(cl,"permission")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
-    if(!strcmp(cl,"question")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"a0c4e9f1","dotfiles",UI_CLAUDE_QUESTION,"",37);
-      SES(2,"77b0e1d2","website",UI_CLAUDE_INPUT,"",81); c.n_sessions=3; strcpy(c.sessions[1].agent,"omp"); }
-    if(!strcmp(cl,"question1")){ SES(0,"a0c4e9f1","dotfiles",UI_CLAUDE_QUESTION,"",37); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
-    if(!strcmp(cl,"input")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_INPUT,"",95); SES(1,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=2; }
-    if(!strcmp(cl,"mixed")||!strcmp(cl,"nousage")){ SES(0,"3f2a91c0","bureau",UI_CLAUDE_PERMISSION,"Bash",4); SES(1,"a0c4e9f1","dotfiles",UI_CLAUDE_INPUT,"",192);
-      SES(2,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); SES(3,"5d6e7f80","notes",UI_CLAUDE_DONE,"",420); c.n_sessions=4;
-      strcpy(c.sessions[1].agent,"omp"); strcpy(c.sessions[3].agent,"omp"); }
-    if(!strcmp(cl,"stale")){ c.age_s=25*60; c.seven_day.known=false; c.seven_day.resets_in_s=-1; SES(0,"77b0e1d2","website",UI_CLAUDE_WORKING,"",81); c.n_sessions=1; }
-    if(!strcmp(cl,"four")){ c.five_hour.pct=87; c.seven_day.pct=97; c.five_hour.resets_in_s=40*60; c.model_week.pct=100;
-      strcpy(c.model_label,"WWWWWWWWWWWWWWW");
-      SES(0,"3f2a91c0","infrastructure-terraform-modu",UI_CLAUDE_PERMISSION,"mcp__github__create_pul",4000);
-      SES(1,"a0c4e9f1","une-application-tres-longue-x",UI_CLAUDE_INPUT,"",7300);
-      SES(2,"77b0e1d2","WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",UI_CLAUDE_WORKING,"",100000);
-      SES(3,"5d6e7f80","",UI_CLAUDE_DONE,"",-1); c.n_sessions=4;
-      strcpy(c.sessions[0].agent,"WWWWWWWWWWWWWWW");  // the longest agent name (15 bytes)...
-      c.sessions[3].agent[0]=0; }                     // ...and none (an older companion)
-    ui_set_claude(&c);
+    // BUREAU_CLAUDE names one of protocol/fixtures/claude; any other word: usage and no sessions.
+    static const char*const known[]={"working","permission","question","question1","input","mixed","nousage","none","stale","four"};
+    const char*cf="usage-only";
+    for(size_t i=0;i<sizeof known/sizeof*known;i++) if(!strcmp(cl,known[i])) cf=known[i];
+    cJSON*c=fx("claude",cf);
+    fx_apply(c);
     // BUREAU_CLAUDE_SEQ: 3 s later the same message again (no second toast), "new" a second
     // session that starts waiting for approval (a toast for it), "away" the computer leaves.
     const char*seq=getenv("BUREAU_CLAUDE_SEQ");
     if(seq){ run(300);
-      if(!strcmp(seq,"new")){ c.sessions[c.n_sessions-1]=(ui_claude_session_t){.id="99aa88bb",.project="api",.agent="Claude",.state=UI_CLAUDE_PERMISSION,.detail="Edit",.age_s=1}; }
-      if(!strcmp(seq,"away")) online=false; else ui_set_claude(&c); }
+      if(!strcmp(seq,"new")){ cJSON*ss=cJSON_GetObjectItemCaseSensitive(fx_data(c),"sessions"); int n=cJSON_GetArraySize(ss);
+        if(n>0) cJSON_ReplaceItemInArray(ss,n-1,cJSON_Parse("{\"id\":\"99aa88bb\",\"project\":\"api\",\"agent\":\"Claude\",\"state\":\"permission\",\"detail\":\"Edit\",\"age_s\":1}")); }
+      if(!strcmp(seq,"away")) online=false; else fx_apply(c); }
+    cJSON_Delete(c);
   }
   run(200);
   { int sx,sy; extern int sim_setup_tab(const char*,int*,int*);  // Wi-Fi / pairing screens (sim_net.c)
@@ -356,7 +326,7 @@ int main(int argc,char**argv){
   if(!strcmp(tabarg,"ambient")){ tap_x=120; tap_y=120; tap_down=true; run(90); tap_down=false; run(30); }
   { lv_obj_t*scr=lv_screen_active();
     printf("objects: at boot %d, home page %d, %s page %d, top layer %d, whole screen %d\n",boot_objs,ui_page_obj_count(UI_TAB_HOME),
-           tabs[shown_tab],ui_page_obj_count(shown_tab),count_objs(lv_layer_top())-1,count_objs(scr)); }
+           ui_tab_key(shown_tab),ui_page_obj_count(shown_tab),count_objs(lv_layer_top())-1,count_objs(scr)); }
   // BUREAU_SEQ="music,lights,off,aurora,on,home": then do these in order, 0.6 s apart: open a tab
   // (its name), "apps" / "close" (the sheet), a theme name, "off" / "on" (the computer
   // leaves / comes back and sends everything again), "tap:x:y", "wait:s", "lit", "ms:N", "focus:N", "tapq:x:y" (a tap,
@@ -368,7 +338,7 @@ int main(int argc,char**argv){
     char seq[512]; snprintf(seq,sizeof seq,"%s",getenv("BUREAU_SEQ"));
     for(char*tk=strtok(seq,","); tk; tk=strtok(NULL,",")){
       int x,y;
-      for(int i=0;i<UI_TAB_COUNT;i++) if(!strcmp(tk,tabs[i])){ ui_show_tab(i); shown_tab=i; }
+      if(ui_tab_by_key(tk)>=0){ shown_tab=ui_tab_by_key(tk); ui_show_tab(shown_tab); }
       if(!strcmp(tk,"apps")) ui_show_launcher(true);
       if(!strcmp(tk,"close")) ui_show_launcher(false);
       if(!strcmp(tk,"midnight")) ui_set_theme(0);
@@ -376,23 +346,28 @@ int main(int argc,char**argv){
       if(!strcmp(tk,"frost")) ui_set_theme(2);
       if(!strcmp(tk,"off")) online=false;
       if(!strcmp(tk,"on")){ online=true; run(110);  // the 1 s tick notices, then the companion says hello
-        ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); ui_set_shortcuts(sc,6); ui_set_transit(&tr); ui_set_github(&gh);
-        ui_set_lights(li,n_li); ui_set_countdowns(cd,6); ui_set_sites(si,4); ui_set_stats(&s); ui_set_media(&m); }
+        ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); fx_once("config","shortcuts"); fx_once("transit","disruption"); fx_once("github","typical");
+        fx_apply(lights); ui_set_countdowns(cd,6); fx_once("uptime",up); ui_set_stats(&s); fx_apply(med); }
       if(sscanf(tk,"tap:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; }
       if(sscanf(tk,"wait:%d",&x)==1) run(x*100);
       // "lit": the companion reports the TV strip on (80 %), and the image is taken 250 ms later,
       // mid warm-up. "ms:N": N ms pass. Neither waits the usual 0.6 s afterwards.
-      if(!strcmp(tk,"lit")){ li[1].on=1; li[1].brightness=80; li[1].link=UI_LINK_OK; ui_set_lights(li,n_li); run(25); continue; }
+      if(!strcmp(tk,"lit")){ cJSON*l=cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights"),1);
+        if(l){ fx_set(l,"on",cJSON_CreateTrue()); fx_set(l,"brightness",cJSON_CreateNumber(80)); cJSON_DeleteItemFromObjectCaseSensitive(l,"link"); }
+        fx_apply(lights); run(25); continue; }
       if(sscanf(tk,"colors:%d",&x)==1){ extern void ui_lights_colors(int); ui_lights_colors(x); }
-      { unsigned u; if(sscanf(tk,"shows:%x",&u)==1){ li[0].on=1; li[0].color=(int32_t)(u&0xFFFFFF); li[0].kelvin=-1; ui_set_lights(li,n_li); } }
-      if(sscanf(tk,"white:%d",&x)==1){ li[0].on=1; li[0].color=-1; li[0].kelvin=x; ui_set_lights(li,n_li); }
+      { cJSON*l0=cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights"),0); unsigned u;
+        if(l0 && sscanf(tk,"shows:%x",&u)==1){ char hex[8]; snprintf(hex,sizeof hex,"#%06X",u&0xFFFFFF);
+          fx_set(l0,"on",cJSON_CreateTrue()); fx_set(l0,"color",cJSON_CreateString(hex)); cJSON_DeleteItemFromObjectCaseSensitive(l0,"kelvin"); fx_apply(lights); }
+        if(l0 && sscanf(tk,"white:%d",&x)==1){ fx_set(l0,"on",cJSON_CreateTrue()); cJSON_DeleteItemFromObjectCaseSensitive(l0,"color");
+          fx_set(l0,"kelvin",cJSON_CreateNumber(x)); fx_apply(lights); } }
       if(sscanf(tk,"ms:%d",&x)==1){ run(x/10); continue; }
       if(sscanf(tk,"focus:%d",&x)==1){ extern void ui_focus_start(int); ui_focus_start(x); run(5); continue; }  // a focus session of x min
       if(sscanf(tk,"tapq:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; run(1); continue; }
       run(60);
     }
     printf("pages:");
-    for(int i=0;i<UI_TAB_COUNT;i++){ int n=ui_page_obj_count(i); if(n<0) printf(" %s -",tabs[i]); else printf(" %s %d",tabs[i],n); }
+    for(int i=0;i<UI_TAB_COUNT;i++){ int n=ui_page_obj_count(i); if(n<0) printf(" %s -",ui_tab_key(i)); else printf(" %s %d",ui_tab_key(i),n); }
     printf(", whole screen %d\n",ui_obj_count());
   }
   if(getenv("BUREAU_WAIT")){ long f0=sim_flushes; run(atoi(getenv("BUREAU_WAIT"))*100);

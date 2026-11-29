@@ -1,22 +1,30 @@
 """Desk lights turn red when an agent session needs you, then go back to their own colour."""
 
 import json
-import time
 
 from bureau.providers.common.claude import ClaudeConfig, ClaudeTracker
-from bureau.providers.common.lights import LightConfig, Lights
+from bureau.providers.common.lights import LightConfig, Lights, govee_message
 
 T0 = 1_800_000_000.0
 
 
-def lights_with(states):
-    lights = Lights([LightConfig(lid, lid, "govee", ip=f"10.0.0.{n}") for n, lid in enumerate(states, 1)])
+def lights_with(states, more=()):
+    """Govee lights that have each reported `states` (None: never answered), plus `more`.
+    -> (lights, [(light id, command)] for everything sent to them)."""
+    at = {f"10.0.0.{n}": lid for n, lid in enumerate(states, 1)}
     sent = []
-    lights._sendto = lambda payload, addr, what: sent.append((what, json.loads(payload)["msg"])) or True
-    now = time.monotonic()
-    for lid, st in states.items():
+    lights = Lights([LightConfig(lid, lid, "govee", ip=ip) for ip, lid in at.items()] + list(more),
+                    lambda shortcut: sent.append(("apple", shortcut)),
+                    sendto=lambda payload, addr: sent.append((at[addr[0]], json.loads(payload)["msg"])))
+    for ip, lid in at.items():
+        st = states[lid]
         if st is not None:
-            lights._state[lid] = {**st, "at": now}
+            report = {"onOff": int(st["on"]), "brightness": st["brightness"]}
+            if "color" in st:
+                report["color"] = dict(zip("rgb", st["color"]))
+            if "kelvin" in st:
+                report["colorTemInKelvin"] = st["kelvin"]
+            lights.govee.received(govee_message("devStatus", report), ip)
     return lights, sent
 
 
@@ -43,9 +51,9 @@ def test_lights_that_couldnt_be_put_back_are_left_alone():
     lights, sent = lights_with({
         "silent": None,                                          # never answered
         "nocolour": {"on": True, "brightness": 50},              # its colour isn't known
-    })
-    lights.lights.append(LightConfig("hue", "Hue", "apple", on="On", off="Off"))
-    assert lights.alert(["silent", "nocolour", "hue", "nope"], sleep=lambda s: None) == []
+    }, more=[LightConfig("hue", "Hue", "apple", on="On", off="Off"),
+             LightConfig("movie", "Movie", "apple", shortcut="Movie")])
+    assert lights.alert(["silent", "nocolour", "hue", "movie", "nope"], sleep=lambda s: None) == []
     assert sent == []
 
 

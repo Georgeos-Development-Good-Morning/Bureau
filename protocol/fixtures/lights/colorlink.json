@@ -1,0 +1,64 @@
+{
+  "v": 1,
+  "type": "lights",
+  "data": {
+    "lights": [
+      {
+        "id": "desk",
+        "name": "Desk lamp",
+        "kind": "light",
+        "on": true,
+        "brightness": 80,
+        "can_color": true,
+        "color": "#FF7A00",
+        "scenes": [
+          {
+            "id": "s1a2b3c",
+            "name": "Sunrise"
+          },
+          {
+            "id": "s2b3c4d",
+            "name": "Reading"
+          },
+          {
+            "id": "s3c4d5e",
+            "name": "Candlelight"
+          },
+          {
+            "id": "s4d5e6f",
+            "name": "Aurora"
+          },
+          {
+            "id": "s5e6f70",
+            "name": "Slow sunset by the lake"
+          },
+          {
+            "id": "s6f7081",
+            "name": "Party"
+          }
+        ]
+      },
+      {
+        "id": "strip",
+        "name": "TV strip",
+        "kind": "light",
+        "on": null,
+        "can_color": true,
+        "kelvin": 2700,
+        "link": "unreachable"
+      },
+      {
+        "id": "bed",
+        "name": "Bedroom",
+        "kind": "light",
+        "on": null,
+        "link": "searching"
+      },
+      {
+        "id": "movie",
+        "name": "Movie time",
+        "kind": "scene"
+      }
+    ]
+  }
+}

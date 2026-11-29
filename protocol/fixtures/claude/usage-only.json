@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "type": "claude",
+  "data": {
+    "usage": {
+      "five_hour": {
+        "pct": 42,
+        "resets_in_s": 7800
+      },
+      "seven_day": {
+        "pct": 18,
+        "resets_in_s": 399600
+      },
+      "seven_day_model": {
+        "label": "Fable",
+        "pct": 3,
+        "resets_in_s": 399600
+      },
+      "age_s": 35
+    },
+    "sessions": []
+  }
+}

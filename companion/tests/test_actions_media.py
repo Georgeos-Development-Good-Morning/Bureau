@@ -93,7 +93,7 @@ async def act(c, kind, aid):
 async def primed(media=None, **kw):
     """A companion that has read the player once (as the media loop does)."""
     c = companion(media, **kw)
-    c._media_now = (await c.p.media.now_playing()).to_payload()
+    await c.media_feed.read()
     return c
 
 
@@ -136,7 +136,7 @@ async def test_seek_and_volume_reach_the_provider_with_results():
     assert (await act(c, "media", "seek:0")).data["ok"] and (await act(c, "media", "seek:214")).data["ok"]
     assert (await act(c, "media", "volume:0")).data["ok"] and (await act(c, "media", "volume:100")).data["ok"]
     assert c.p.media.calls == [("seek", 120), ("seek", 0), ("seek", 214), ("volume", 0), ("volume", 100)]
-    assert c._last_media is None                 # a fresh media message goes out at once
+    assert c.media_feed.last is None             # a fresh media message goes out at once
 
 
 @pytest.mark.parametrize("aid,error", [
@@ -414,14 +414,17 @@ def test_mock_board_checks_uptime():
     assert check_uptime({"sites": [{"name": "a", "state": "up"}]})                     # `up` still required
 
 
-def test_mock_board_checks_lights():
+def test_mock_board_checks_lights(monkeypatch):
+    import time
+
     lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5"),
                      LightConfig("tv", "TV", "govee", device="AA:BB"),
                      LightConfig("bed", "Bed", "apple", on="a", off="b"),
                      LightConfig("m", "Movie", "apple", shortcut="m")], lambda _: None, control_port=9)
-    assert check_lights(lights.payload()) == []                                       # searching
-    lights._started -= SEARCH_S + 1
-    assert check_lights(lights.payload()) == []                                       # unreachable
+    assert lights.payload()["lights"][0]["link"] == "searching" and check_lights(lights.payload()) == []
+    later = time.monotonic() + SEARCH_S + 1
+    monkeypatch.setattr(time, "monotonic", lambda: later)
+    assert lights.payload()["lights"][0]["link"] == "unreachable" and check_lights(lights.payload()) == []
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": True, "brightness": 50}]}) == []
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": None}]}) == []   # old companion
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": None, "link": "lost"}]})

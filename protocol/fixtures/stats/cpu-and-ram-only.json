@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "stats",
+  "data": {
+    "cpu": {
+      "load": 12.5
+    },
+    "ram": {
+      "used_mb": 6200,
+      "total_mb": 16384
+    }
+  }
+}

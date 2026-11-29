@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "media",
+  "data": {
+    "playing": true,
+    "title": "A Really Quite Extraordinarily Long Song Title That Goes On And On (Live at Wembley)",
+    "artist": "The London Symphony Orchestra and the Choir of King's College",
+    "position_s": 3601,
+    "duration_s": 4500,
+    "accent": "#E0603A"
+  }
+}

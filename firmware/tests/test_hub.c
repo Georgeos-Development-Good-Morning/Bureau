@@ -1,4 +1,4 @@
-// Tests for the protocol parsing and validation in main/hub_server.c, built
+// Tests for the protocol parsing and validation in main/hub_proto.c, built
 // on the host with HUB_HOST_TEST (no ESP-IDF). Run by build.sh.
 #include <assert.h>
 #include <stdio.h>
@@ -6,7 +6,7 @@
 #include <string.h>
 
 #include "cJSON.h"
-#include "hub_server.h"
+#include "hub_proto.h"
 
 static int checks;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #x); exit(1); } } while (0)

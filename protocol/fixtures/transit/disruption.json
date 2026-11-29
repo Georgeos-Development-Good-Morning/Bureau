@@ -1,0 +1,56 @@
+{
+  "v": 1,
+  "type": "transit",
+  "data": {
+    "lines": [
+      {
+        "id": "1",
+        "status": "normal"
+      },
+      {
+        "id": "2",
+        "status": "alert",
+        "text": "Service disruption between Berri-UQAM and Côte-Vertu. Service is expected to resume around 8:45."
+      },
+      {
+        "id": "4",
+        "status": "normal"
+      },
+      {
+        "id": "5",
+        "status": "normal"
+      }
+    ],
+    "departures": [
+      {
+        "route": "24",
+        "label": "Sherbrooke O",
+        "minutes": [
+          3,
+          12,
+          25
+        ]
+      },
+      {
+        "route": "105",
+        "label": "Sherbrooke O",
+        "minutes": [
+          0,
+          14
+        ]
+      },
+      {
+        "route": "80",
+        "label": "Du Parc N",
+        "minutes": [
+          7
+        ]
+      },
+      {
+        "route": "165",
+        "label": "Côte-des-Neiges",
+        "minutes": []
+      }
+    ]
+  }
+}

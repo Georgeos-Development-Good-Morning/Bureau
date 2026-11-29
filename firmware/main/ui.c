@@ -1,5 +1,6 @@
-// The UI's core: the public API (ui.h), the model every page reads (g_ui),
-// the clock tick, screen sleep, the firmware-update overlay and rebuilds.
+// The UI's core: the public API (ui.h) apart from what the computer sends (ui_model.c
+// stores that in g_ui; this file tells the pages), the clock tick, screen sleep, the
+// firmware-update overlay and rebuilds.
 //
 // The look lives in ui_theme.c (tokens) and ui_comp.c (components), the
 // navigation in ui_nav.c, and each page in its own ui_<page>.c. See
@@ -17,11 +18,11 @@
 
 #include "board_caps.h"
 #include "board_power.h"
-#include "hub_server.h"
+#include "hub_session.h"
 #include "shopping.h"
 #include "ui_internal.h"
 
-ui_model_t g_ui;
+ui_art_t g_art;
 
 static lv_obj_t *s_wake_catcher, *s_update, *s_update_text, *s_update_bar;
 static bool s_asleep, s_rebuild_pending, s_built;
@@ -51,11 +52,6 @@ const char *ui_month(int mon)
                                        "August", "September", "October", "November", "December"};
     if (mon < 0 || mon > 11) return "";
     return en[mon];
-}
-
-bool ui_tab_needs_pc(int tab)
-{
-    return tab != UI_TAB_HOME && tab != UI_TAB_SHOPPING && tab != UI_TAB_WEATHER && tab != UI_TAB_SETTINGS;
 }
 
 bool ui_clock_text(char *buf, int n, int *hour24)
@@ -565,7 +561,7 @@ static void wake_for_alert(void)
 static void sleep_cb(lv_timer_t *t)
 {
     (void)t;
-    if (hub_server_pc_online()) s_offline_since = lv_tick_get();
+    if (hub_session_online()) s_offline_since = lv_tick_get();
     uint32_t idle = lv_display_get_inactive_time(NULL);
     uint32_t idle_off = g_ui.set.num[SETN_IDLE_OFF_MIN] * MIN_MS;  // 0: never
     bool sleep = (g_ui.set.on[SET_SLEEP_WITH_PC] && lv_tick_elaps(s_offline_since) > SLEEP_AFTER_MS) ||
@@ -621,34 +617,22 @@ static void power_poll(void)
 static void forget_pc_data(void)
 {
     // The PC went away: don't keep showing stale numbers.
-    g_ui.have_stats = false;
-    g_ui.media.has_track = g_ui.media.playing = false;
-    g_ui.media.title[0] = g_ui.media.artist[0] = 0;
-    g_ui.media.pos_s = g_ui.media.dur_s = 0;
-    g_ui.media.has_accent = false;
-    g_ui.media.can_seek = g_ui.media.can_volume = false;
-    g_ui.media.volume = -1;
-    g_ui.media.seek_pending = g_ui.media.vol_pending = false;
-    memset(&g_ui.transit, 0, sizeof(g_ui.transit));
-    memset(&g_ui.github, 0, sizeof(g_ui.github));
-    memset(&g_ui.claude, 0, sizeof(g_ui.claude));
+    uint32_t cleared = ui_model_forget_pc();
     s_claude_n_perm = 0;
-    g_ui.n_lights = g_ui.n_countdowns = g_ui.n_sites = 0;
-    g_ui.lights_pending = 0;
     ui_set_album_art(NULL, 0, 0);
-    ui_nav_broadcast(UI_EV_STATS);
-    ui_nav_broadcast(UI_EV_MEDIA);
-    ui_nav_broadcast(UI_EV_TRANSIT);
-    ui_nav_broadcast(UI_EV_GITHUB);
-    ui_nav_broadcast(UI_EV_CLAUDE);
-    ui_nav_broadcast(UI_EV_LIGHTS);
-    ui_nav_broadcast(UI_EV_AGENDA);
+    uint32_t told = 0;  // countdowns and sites share an event: once is enough
+    for (int k = 0; k < UI_PC_COUNT; k++) {
+        int ev = ui_pc_event(k);
+        if (!(cleared & (1u << k)) || (told & (1u << ev))) continue;
+        told |= 1u << ev;
+        ui_nav_broadcast(ev);
+    }
     accent_retarget(true);
 }
 
 static void tick_cb(lv_timer_t *t)
 {
-    bool online = hub_server_pc_online();
+    bool online = hub_session_online();
     if (online != g_ui.online) {
         bool was = g_ui.online;
         g_ui.online = online;
@@ -657,28 +641,10 @@ static void tick_cb(lv_timer_t *t)
         ui_nav_broadcast(UI_EV_ONLINE);
         ui_nav_layout();
     }
-    // The companion only sends `media` when something changes, so the board
-    // advances the position itself between messages. `t` is NULL when this is
-    // called directly (not by the 1 s timer), which must not add a second.
-    if (t && g_ui.media.playing && g_ui.media.dur_s > 0 && g_ui.media.pos_s < g_ui.media.dur_s) {
-        g_ui.media.pos_s++;
-    }
-    // A seek or volume change the computer never confirmed (a paused player that ignored
-    // it sends nothing new): back to what it last reported.
-    bool reverted = false;
-    if (g_ui.media.seek_pending && lv_tick_elaps(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
-        int pos = g_ui.media.reported_pos;
-        if (g_ui.media.playing) pos += (int)(lv_tick_elaps(g_ui.media.reported_tick) / 1000);
-        g_ui.media.pos_s = pos > g_ui.media.dur_s ? g_ui.media.dur_s : pos;
-        g_ui.media.seek_pending = false;
-        reverted = true;
-    }
-    if (g_ui.media.vol_pending && lv_tick_elaps(g_ui.media.vol_tick) > UI_VOL_PENDING_MS) {
-        g_ui.media.volume = g_ui.media.reported_vol;
-        g_ui.media.vol_pending = false;
-        reverted = true;
-    }
-    if (reverted) ui_nav_broadcast(UI_EV_MEDIA);
+    // The media position between messages, and a seek or volume change the computer never
+    // confirmed. `t` is NULL when this is called directly (not by the 1 s timer), which must
+    // not add a second.
+    if (ui_model_tick(t != NULL)) ui_nav_broadcast(UI_EV_MEDIA);
     power_poll();
     if (g_ui.focus_on && ui_focus_left_s() == 0) focus_finish(true);
     dnd_check();
@@ -740,7 +706,7 @@ void ui_init(void)
     g_ui.media.volume = g_ui.media.reported_vol = -1;
     g_ui.dnd_override = -1;
     g_ui.dnd = dnd_compute();
-    g_ui.online = hub_server_pc_online();
+    g_ui.online = hub_session_online();
     g_ui.ever_online = g_ui.online;
     ui_theme_init(ui_settings_theme());
     s_accent_now = s_accent_to = s_accent_from = accent_target();
@@ -767,116 +733,52 @@ void ui_set_capabilities(uint32_t caps)
     ui_nav_layout();
 }
 
-void ui_set_stats(const ui_stats_t *s)
-{
-    g_ui.stats = *s;
-    g_ui.have_stats = true;
-    g_ui.stats_ever = true;
-    g_ui.stats_tick = lv_tick_get();
-    const float net[2] = {s->net_down_kbps, s->net_up_kbps};
-    for (int i = 0; i < 2; i++) {
-        memmove(g_ui.net_hist[i], g_ui.net_hist[i] + 1, (UI_CHART_POINTS - 1) * sizeof(float));
-        g_ui.net_hist[i][UI_CHART_POINTS - 1] = net[i] >= 0 ? net[i] : -1;
-    }
-    const float pct[3] = {s->cpu_load, s->ram_pct, s->gpu_load};
-    for (int i = 0; i < 3; i++) {
-        memmove(g_ui.hist[i], g_ui.hist[i] + 1, UI_CHART_POINTS - 1);
-        int v = pct[i] < 0 ? 255 : (int)(pct[i] + 0.5f);
-        g_ui.hist[i][UI_CHART_POINTS - 1] = (uint8_t)(v > 100 && v != 255 ? 100 : v);
-    }
-    ui_nav_broadcast(UI_EV_STATS);
-}
+// ---- the model's seam (ui_model.h) -------------------------------------------------------------
+uint32_t ui_model_now(void) { return lv_tick_get(); }
 
-void ui_set_media(const ui_media_t *m)
+// The computer's data of this kind was stored: the pages hear about it, then what hangs off it.
+void ui_model_stored(int kind)
 {
-    bool has_track = m && m->title && *m->title;
-    char title[UI_TITLE_LEN];
-    snprintf(title, sizeof(title), "%s", has_track ? m->title : "");
-    bool same_track = has_track && g_ui.media.has_track && strcmp(title, g_ui.media.title) == 0;
-    int pos = has_track ? m->position_s : 0;
-    if (pos < 0) pos = 0;
-    g_ui.media.reported_pos = pos;
-    g_ui.media.reported_tick = lv_tick_get();
-    g_ui.media.reported_vol = m && m->can_volume ? m->volume : -1;
-    // A seek asked for here: keep showing it until the player reports a position near it
-    // (a message already on its way still has the old one), or until it's clearly not coming.
-    if (g_ui.media.seek_pending) {
-        int diff = pos - g_ui.media.pos_s;
-        if (!same_track || (diff >= -3 && diff <= 3) || lv_tick_elaps(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
-            g_ui.media.seek_pending = false;
-        } else {
-            pos = g_ui.media.pos_s;
-        }
+    ui_nav_broadcast(ui_pc_event(kind));
+    switch (kind) {
+    case UI_PC_MEDIA:
+        accent_retarget(true);
+        break;
+    case UI_PC_SITES:
+    case UI_PC_GITHUB:
+    case UI_PC_TRANSIT:
+        ui_nav_badges();
+        break;
+    case UI_PC_CLAUDE:
+        ui_nav_badges();
+        claude_track_permission();
+        break;
+    default:
+        break;
     }
-    g_ui.media.has_track = has_track;
-    snprintf(g_ui.media.title, sizeof(g_ui.media.title), "%s", title);
-    snprintf(g_ui.media.artist, sizeof(g_ui.media.artist), "%s", has_track && m->artist ? m->artist : "");
-    g_ui.media.pos_s = pos;
-    g_ui.media.dur_s = has_track ? m->duration_s : 0;
-    // Volume is the computer's, so it is known with or without a track.
-    g_ui.media.can_seek = has_track && m->can_seek;
-    g_ui.media.can_volume = m && m->can_volume;
-    int vol = m && m->can_volume ? m->volume : -1;
-    if (g_ui.media.vol_pending) {
-        int diff = vol - g_ui.media.vol_target;
-        if (!g_ui.media.can_volume || (vol >= 0 && diff >= -1 && diff <= 1) ||
-            lv_tick_elaps(g_ui.media.vol_tick) > UI_VOL_PENDING_MS) {
-            g_ui.media.vol_pending = false;
-        } else {
-            vol = g_ui.media.vol_target;
-        }
-    }
-    g_ui.media.volume = vol;
-    if (!g_ui.media.can_seek) g_ui.media.seek_pending = false;
-    g_ui.media.playing = m && m->playing;
-    g_ui.media.has_accent = has_track && m->has_accent;
-    g_ui.media.accent = has_track ? m->accent : 0;
-    ui_nav_broadcast(UI_EV_MEDIA);
-    accent_retarget(true);
 }
 
 void ui_media_seek(int seconds)
 {
-    if (!g_ui.media.can_seek || g_ui.media.dur_s <= 0) return;
-    if (seconds < 0) seconds = 0;
-    if (seconds > g_ui.media.dur_s) seconds = g_ui.media.dur_s;
+    if (!ui_model_seek(&seconds)) return;
     char id[24];
     snprintf(id, sizeof(id), "seek:%d", seconds);
-    hub_server_send_action("media", id);
-    g_ui.media.pos_s = seconds;
-    g_ui.media.seek_pending = true;
-    g_ui.media.seek_tick = lv_tick_get();
+    hub_session_send_action("media", id);
     ui_nav_broadcast(UI_EV_MEDIA);
 }
 
 void ui_media_volume(int pct)
 {
-    if (!g_ui.media.can_volume) return;
-    pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+    if (!ui_model_volume(&pct)) return;
     char id[24];
     snprintf(id, sizeof(id), "volume:%d", pct);
-    hub_server_send_action("media", id);
-    g_ui.media.volume = g_ui.media.vol_target = pct;
-    g_ui.media.vol_pending = true;
-    g_ui.media.vol_tick = lv_tick_get();
+    hub_session_send_action("media", id);
 }
 
 const char *ui_reason_text(const char *error)
 {
     // The standard reasons in PROTOCOL.md ("action_result") are already readable English.
     return error ? error : "";
-}
-
-void ui_action_result(const ui_action_result_t *r)
-{
-    if (!r || !r->id[0]) return;
-    g_ui.result = *r;
-    if (r->kind == UI_ACT_MEDIA && !r->ok) {
-        // The player didn't take it: stop pretending, the next `media` message is the truth.
-        if (strncmp(r->id, "seek:", 5) == 0) g_ui.media.seek_pending = false;
-        if (strncmp(r->id, "volume:", 7) == 0) g_ui.media.vol_pending = false;
-    }
-    ui_nav_broadcast(UI_EV_RESULT);
 }
 
 static int count_objs(lv_obj_t *o)
@@ -893,34 +795,6 @@ int ui_page_obj_count(int tab)
 {
     lv_obj_t *root = ui_nav_root(tab);
     return root ? count_objs(root) : -1;
-}
-
-void ui_set_shortcuts(const ui_shortcut_t *items, int n)
-{
-    if (n > UI_MAX_SHORTCUTS) n = UI_MAX_SHORTCUTS;
-    if (!items || n < 0) n = 0;
-    for (int i = 0; i < n; i++) g_ui.shortcuts[i] = items[i];
-    g_ui.n_shortcuts = n;
-    ui_nav_broadcast(UI_EV_SHORTCUTS);
-}
-
-void ui_set_countdowns(const ui_countdown_t *events, int n)
-{
-    if (n > UI_MAX_COUNTDOWNS) n = UI_MAX_COUNTDOWNS;
-    if (!events || n < 0) n = 0;
-    for (int i = 0; i < n; i++) g_ui.countdowns[i] = events[i];
-    g_ui.n_countdowns = n;
-    ui_nav_broadcast(UI_EV_AGENDA);
-}
-
-void ui_set_sites(const ui_site_t *sites, int n)
-{
-    if (n > UI_MAX_SITES) n = UI_MAX_SITES;
-    if (!sites || n < 0) n = 0;
-    for (int i = 0; i < n; i++) g_ui.sites[i] = sites[i];
-    g_ui.n_sites = n;
-    ui_nav_broadcast(UI_EV_AGENDA);
-    ui_nav_badges();
 }
 
 // Scales the centre square of the cover to n x n once, so nothing is scaled
@@ -983,7 +857,7 @@ static void image_dsc(lv_image_dsc_t *d, uint8_t *px, int w, int h)
 
 void ui_set_album_art(const uint8_t *rgb565, int w, int h)
 {
-    uint8_t *old = (uint8_t *)g_ui.art.data, *old_thumb = (uint8_t *)g_ui.thumb.data;
+    uint8_t *old = (uint8_t *)g_art.art.data, *old_thumb = (uint8_t *)g_art.thumb.data;
     uint8_t *big = NULL, *thumb = NULL;
     if (rgb565 && w > 0 && h > 0) {
         // The frame buffer from the network may not be aligned for 16-bit reads.
@@ -1006,10 +880,10 @@ void ui_set_album_art(const uint8_t *rgb565, int w, int h)
         }
     }
     // Pages drop their reference before the old pixels go.
-    if (old) lv_image_cache_drop(&g_ui.art);
-    if (old_thumb) lv_image_cache_drop(&g_ui.thumb);
-    image_dsc(&g_ui.art, big, UI_ART, UI_ART);
-    image_dsc(&g_ui.thumb, thumb, UI_THUMB, UI_THUMB);
+    if (old) lv_image_cache_drop(&g_art.art);
+    if (old_thumb) lv_image_cache_drop(&g_art.thumb);
+    image_dsc(&g_art.art, big, UI_ART, UI_ART);
+    image_dsc(&g_art.thumb, thumb, UI_THUMB, UI_THUMB);
     if (s_built) ui_nav_broadcast(UI_EV_ART);
     if (old) lv_free(old);
     if (old_thumb) lv_free(old_thumb);
@@ -1039,43 +913,6 @@ void ui_show_update(int percent)
     if (percent > 100) percent = 100;
     lv_label_set_text_fmt(s_update_text, "%s  %d %%", "Updating", percent);
     lv_bar_set_value(s_update_bar, percent, LV_ANIM_OFF);
-}
-
-void ui_set_github(const ui_github_t *g)
-{
-    if (g) g_ui.github = *g;
-    else memset(&g_ui.github, 0, sizeof(g_ui.github));
-    ui_nav_broadcast(UI_EV_GITHUB);
-    ui_nav_badges();
-}
-
-void ui_set_lights(const ui_light_t *lights, int n)
-{
-    if (n > UI_MAX_LIGHTS) n = UI_MAX_LIGHTS;
-    if (!lights || n < 0) n = 0;
-    for (int i = 0; i < n; i++) g_ui.lights[i] = lights[i];
-    g_ui.n_lights = n;
-    g_ui.lights_pending = 0;  // the companion's word is final
-    ui_nav_broadcast(UI_EV_LIGHTS);
-}
-
-void ui_set_transit(const ui_transit_t *t)
-{
-    if (t) g_ui.transit = *t;
-    else memset(&g_ui.transit, 0, sizeof(g_ui.transit));
-    ui_nav_broadcast(UI_EV_TRANSIT);
-    ui_nav_badges();
-}
-
-void ui_set_claude(const ui_claude_t *c)
-{
-    if (c) g_ui.claude = *c;
-    else memset(&g_ui.claude, 0, sizeof(g_ui.claude));
-    if (g_ui.claude.n_sessions < 0 || g_ui.claude.n_sessions > UI_CLAUDE_SESSIONS) g_ui.claude.n_sessions = 0;
-    g_ui.claude_tick = lv_tick_get();
-    ui_nav_broadcast(UI_EV_CLAUDE);
-    ui_nav_badges();
-    claude_track_permission();
 }
 
 void ui_set_weather(const ui_weather_t *w)

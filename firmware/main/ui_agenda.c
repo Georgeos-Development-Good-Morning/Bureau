@@ -233,9 +233,8 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_AGENDA] && (g_ui.caps & (CAP_COUNTDOWNS | CAP_UPTIME)); }
-
 const ui_page_t ui_page_agenda = {
-    .name = "Agenda", .glyph = UI_GLYPH_BELL, .identity = UI_ID_AGENDA,
-    .build = build, .event = event, .available = available,
+    .name = "Agenda", .key = "agenda", .glyph = UI_GLYPH_BELL, .identity = UI_ID_AGENDA,
+    .setting = SET_TAB_AGENDA, .caps = CAP_COUNTDOWNS | CAP_UPTIME, .dock_rank = 6,
+    .build = build, .event = event,
 };

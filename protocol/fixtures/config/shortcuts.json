@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "type": "config",
+  "data": {
+    "shortcuts": [
+      {
+        "id": "github",
+        "label": "GitHub"
+      },
+      {
+        "id": "vscode",
+        "label": "VS Code"
+      },
+      {
+        "id": "claude",
+        "label": "Claude Code"
+      },
+      {
+        "id": "mute",
+        "label": "Mic mute"
+      },
+      {
+        "id": "deploy",
+        "label": "Deploy"
+      },
+      {
+        "id": "lock",
+        "label": "Lock"
+      }
+    ]
+  }
+}

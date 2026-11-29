@@ -294,9 +294,8 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_GITHUB] && (g_ui.caps & CAP_GITHUB); }
-
 const ui_page_t ui_page_github = {
-    .name = "GitHub", .glyph = UI_GLYPH_BRANCH, .identity = UI_ID_GITHUB,
-    .build = build, .event = event, .model = model, .available = available,
+    .name = "GitHub", .key = "github", .glyph = UI_GLYPH_BRANCH, .identity = UI_ID_GITHUB,
+    .setting = SET_TAB_GITHUB, .caps = CAP_GITHUB, .dock_rank = 7,
+    .build = build, .event = event, .model = model,
 };

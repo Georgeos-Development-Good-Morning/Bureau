@@ -114,27 +114,27 @@ def test_taps_are_confirmed_by_the_lights_acks():
     assert item()["link"] == "searching" and item()["can_color"] is True and "scenes" not in item()
     assert item()["via"] == "bluetooth"
 
-    assert lights.handle("strip:rgb:ff7a00") is True
+    assert lights.handle("strip:rgb:ff7a00") is None
     address, frames = link.sent[-1]
     assert address == "A4:C1:38:12:34:56"
     assert frames == [gb.power_frame(True), gb.color_frame((255, 122, 0), gb.profile_for("H6102"))]  # off: on first
     assert item()["on"] is True and item()["color"] == "#FF7A00" and "link" not in item()
 
-    assert lights.handle("strip:ct:2700") is True
+    assert lights.handle("strip:ct:2700") is None
     assert link.sent[-1][1] == [gb.white_frame(2700, gb.profile_for("H6102"))]   # already on: no power frame
     assert item()["kelvin"] == 2700 and "color" not in item()
-    assert lights.handle("strip:bri:40") is True and item()["brightness"] == 40
-    assert lights.handle("strip:off") is True and item()["on"] is False
+    assert lights.handle("strip:bri:40") is None and item()["brightness"] == 40
+    assert lights.handle("strip:off") is None and item()["on"] is False
     assert check_lights(lights.payload()) == []
 
     link.ack = False
-    assert lights.handle("strip:on") is False and item()["on"] is False   # not acknowledged: not shown as done
+    assert lights.handle("strip:on") == "failed" and item()["on"] is False   # not acknowledged: not shown as done
     link.reachable = False
     with pytest.raises(ActionError, match="not found"):
         lights.handle("strip:on")
     sent = len(link.sent)
     for bad in ("strip:rgb:GG0000", "strip:ct:1999", "strip:bri:²", "strip:run", "strip:dance"):
-        assert lights.handle(bad) is False, bad
+        assert lights.handle(bad) == "failed", bad
     with pytest.raises(ActionError, match="unknown id"):
         lights.handle("strip:scene:b0009")                # the H6102's scene codes aren't known here
     assert len(link.sent) == sent
@@ -145,17 +145,17 @@ def test_rgbww_scenes_and_status_reads(monkeypatch):
     item = lambda: lights.payload()["lights"][0]
     assert [s["name"] for s in item()["scenes"]][:2] == ["Sunrise", "Sunset"] and len(item()["scenes"]) == 8
     assert item()["scenes"][6] == {"id": ble_scene_id(0x09), "name": "Candlelight"}
-    assert lights.handle("strip:scene:b0009") is True
+    assert lights.handle("strip:scene:b0009") is None
     assert link.sent[-1][1][-1] == gb.scene_frame(0x09)
 
     link.status = [gb.frame(0xAA, 0x01, 1), gb.frame(0xAA, 0x04, 55), gb.frame(0xAA, 0x05, 0x0D, 0xFF, 0xFF, 0xFF, 0x0B, 0xB8)]
-    lights.read_ble(lights.lights[0])
+    lights.govee_ble.read(lights.lights[0])
     assert link.sent[-1][1] == list(gb.QUERIES)
     assert item()["on"] is True and item()["brightness"] == 55 and item()["kelvin"] == 3000
 
     # No answer: what it said goes stale, then the light reads as unreachable.
     link.reachable = False
-    lights.read_ble(lights.lights[0])
+    lights.govee_ble.read(lights.lights[0])
     assert item()["on"] is True
     import bureau.providers.common.lights as lights_mod
     now = lights_mod.time.monotonic()
@@ -165,16 +165,16 @@ def test_rgbww_scenes_and_status_reads(monkeypatch):
 
 def test_rgbic_keeps_the_colour_or_white_it_acknowledged():
     lights, link = ble_lights()
-    assert lights.handle("strip:rgb:00ff00") is True
+    assert lights.handle("strip:rgb:00ff00") is None
     link.status = [H6102_POWER_ON, H6102_BRIGHTNESS, H6102_RGBIC]   # "a colour or a white", not which
-    lights.read_ble(lights.lights[0])
+    lights.govee_ble.read(lights.lights[0])
     item = lights.payload()["lights"][0]
     assert item["color"] == "#00FF00" and item["brightness"] == 30
-    assert lights.handle("strip:ct:3000") is True
-    lights.read_ble(lights.lights[0])                               # the H6102 reads back 15 01 00 00 again
+    assert lights.handle("strip:ct:3000") is None
+    lights.govee_ble.read(lights.lights[0])                               # the H6102 reads back 15 01 00 00 again
     assert lights.payload()["lights"][0]["kelvin"] == 3000
     link.status = [H6102_POWER_ON, H6102_BRIGHTNESS, H6102_SCENE]   # someone picked a scene in the app
-    lights.read_ble(lights.lights[0])
+    lights.govee_ble.read(lights.lights[0])
     assert "color" not in lights.payload()["lights"][0]
 
 
@@ -189,19 +189,16 @@ def test_reconnects_start_one_poller_and_silent_lights_are_asked_less(monkeypatc
     assert started.count("_ble_poll") == 1
 
     link.reachable = False
-    waits = []
-    for _ in range(7):
-        lights.read_ble(lights.lights[0])
-        waits.append(lights._ble_wait["strip"])
-    assert waits == [30, 60, 120, 120, 120, 120, 120]
+    read = lambda: lights.govee_ble.read(lights.lights[0])          # -> how long it is left alone for now
+    assert [read() for _ in range(7)] == [30, 60, 120, 120, 120, 120, 120]
     link.reachable = True
-    assert lights.handle("strip:on") is True                       # a tap that gets through...
-    assert "strip" not in lights._ble_wait and "strip" not in lights._ble_next   # ...ends the backoff too
+    assert lights.handle("strip:on") is None                       # a tap that gets through...
     link.reachable = False
-    lights.read_ble(lights.lights[0])
+    assert read() == 30                                            # ...ends the backoff too: it starts over
     link.reachable, link.status = True, [H6102_POWER_ON, H6102_BRIGHTNESS]
-    lights.read_ble(lights.lights[0])
-    assert "strip" not in lights._ble_wait and lights.payload()["lights"][0]["on"] is True
+    assert read() == 0 and lights.payload()["lights"][0]["on"] is True
+    link.reachable = False
+    assert read() == 30                                            # and an answer ends it as well
 
 
 def test_a_slow_status_read_does_not_undo_a_newer_tap():
@@ -211,12 +208,12 @@ def test_a_slow_status_read_does_not_undo_a_newer_tap():
     def exchange(address, frames):
         if frames[0][0] == gb.READ:            # while the read is out, the board's tap lands
             link.exchange = real
-            assert lights.handle("strip:rgb:0000ff") is True
+            assert lights.handle("strip:rgb:0000ff") is None
             return [gb.frame(0xAA, 0x01, 0), H6102_BRIGHTNESS]
         return real(address, frames)
 
     link.exchange = exchange
-    lights.read_ble(lights.lights[0])
+    lights.govee_ble.read(lights.lights[0])
     item = lights.payload()["lights"][0]
     assert item["on"] is True and item["color"] == "#0000FF"
 

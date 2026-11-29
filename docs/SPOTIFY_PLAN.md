@@ -140,7 +140,8 @@ Board → companion, new `action` kind:
 
 ### Phase 3: firmware parser
 
-- [ ] `hub_server.c`: pure `hub_parse_library()` with limits, UTF-8 copy and clamping.
+- [ ] `hub_proto.c`: pure `hub_parse_library()` with limits, UTF-8 copy and clamping; a row in
+      `hub_messages.c`, and examples in `protocol/fixtures/library/`.
       Depth ≤ 16.
 - [ ] Host tests and a fuzz corpus in `firmware/tests/`: too many items, long names,
       invalid UTF-8, wrong types, missing fields.

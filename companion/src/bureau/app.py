@@ -18,10 +18,13 @@ from websockets.exceptions import ConnectionClosed
 
 from . import __version__, art, protocol
 from .config import Config
+from .cover import Cover
+from .feeds import (COUNTDOWNS_PERIOD_S, GITHUB_PERIOD_S, TRANSIT_PERIOD_S, UPTIME_PERIOD_S, ClaudeFeed, Feed,
+                    FeedRunner, LightsFeed, MediaFeed, PolledFeed, StatsFeed, Troubles)
 from .pairing import computer_name
 from .protocol import Message, clip_utf8, printable
 from .providers import Providers
-from .providers.base import ActionError, StatsProvider
+from .providers.base import ActionError
 from .providers.common import omp_usage
 from .providers.common.claude import ClaudeTracker
 from .providers.common.countdowns import Countdowns
@@ -29,7 +32,6 @@ from .providers.common.github import Github
 from .providers.common import lights as lights_mod
 from .providers.common.govee_cloud import GoveeCloud
 from .providers.common.lights import Lights
-from .providers.common.stats import NULL_SECTIONS
 from .providers.common.transit_stm import StmTransit
 from .providers.common.uptime import Uptime
 
@@ -44,30 +46,10 @@ SHORTCUT_GAP_S = 1.0     # one launch per shortcut per second, whoever asks (a r
 SHORTCUT_BURST = 5       # and at most this many launches, all shortcuts together...
 SHORTCUT_BURST_S = 10.0  # ...in this many seconds (something cycling through every id is no person)
 
-STATS_PERIOD_S = 1.0
-MEDIA_PERIOD_S = 1.0
-TRANSIT_PERIOD_S = 60.0
-GITHUB_PERIOD_S = 300.0
-LIGHTS_PERIOD_S = 1.0
-COUNTDOWNS_PERIOD_S = 600.0
-UPTIME_PERIOD_S = 60.0
-CLAUDE_PERIOD_S = 1.0
-CLAUDE_TIMEOUT_S = 5.0
 HELLO_TIMEOUT_S = 5.0
 
-# Time limits. A read that takes longer is abandoned for this round (its worker
-# thread finishes in the background; a new one isn't started until it has), so
-# a hung DNS lookup or a stuck osascript can never hold up anything else.
-STATS_READ_TIMEOUT_S = 0.8          # the heartbeat still goes out on time
-STATS_STALE_S = 10.0                # a source silent this long is sent as unknown (null), not as its last numbers
-ART_RETRIES = 2                     # more tries for a cover that failed to load...
-ART_RETRY_S = 10.0                  # ...at least this far apart
 STABLE_SESSION_S = 30.0             # a session this long counts as a good connection (backoff resets)
-MEDIA_TIMEOUT_S = 6.0
-ART_TIMEOUT_S = 12.0
 ACTION_TIMEOUT_S = 10.0
-PROVIDER_TIMEOUT_S = 90.0           # network integrations (each request has its own 10-20 s limit)
-MAX_BACKOFF_S = 15 * 60.0
 ALERT_GAP_S = 20.0                  # lights turn red at most this often, however many sessions ask
 
 
@@ -75,8 +57,6 @@ class AuthError(RuntimeError):
     pass
 
 
-WEAK_RSSI_DBM = -67     # below this, send small album art...
-STRONG_RSSI_DBM = -62   # ...until the board's signal is back above this
 BUSY_RETRY_S = 10.0   # while another companion has the board: how often to look again
 
 
@@ -103,42 +83,9 @@ def _board_busy(msg: Message) -> BoardBusy | None:
     return None
 
 
-class Poller:
-    """Runs a blocking read in a worker thread: one at a time, with a time limit."""
-
-    def __init__(self, name: str, read: Callable[[], Any], timeout: float) -> None:
-        self.name, self.read, self.timeout = name, read, timeout
-        self._pending: asyncio.Future | None = None
-
-    async def poll(self) -> Any:
-        loop = asyncio.get_running_loop()
-        if self._pending is not None and self._pending.get_loop() is not loop:
-            self._pending = None          # left over from another event loop (tests)
-        if self._pending is None:
-            self._pending = asyncio.ensure_future(asyncio.to_thread(self.read))
-        done, _ = await asyncio.wait({self._pending}, timeout=self.timeout)
-        if not done:
-            raise TimeoutError(f"{self.name} took longer than {self.timeout:g} s")
-        fut, self._pending = self._pending, None
-        return fut.result()
-
-
 def _short(value: Any, n: int = 64) -> str:
     text = repr(value)
     return text if len(text) <= n else text[:n] + "…"
-
-
-def _null_like(section: dict[str, Any]) -> dict[str, Any]:
-    """The same keys as a stats reading, every value unknown (null)."""
-    out: dict[str, Any] = {}
-    for key, value in section.items():
-        if key in NULL_SECTIONS:
-            out[key] = dict(NULL_SECTIONS[key])
-        elif isinstance(value, dict):
-            out[key] = {k: None for k in value}
-        else:
-            out[key] = None
-    return out
 
 
 def action_error(e: BaseException) -> str:
@@ -197,147 +144,55 @@ class Companion:
         # keychain, so `bureau pair` run meanwhile takes effect without a restart).
         self._token_source = token_source
         self.p = providers
-        self._last_media: dict[str, Any] | None = None
+        self._trouble = Troubles(log)        # what last went wrong per part, to log changes only
         self.transit = StmTransit(config.transit)
         self.github = Github(config.github)
         runner = providers.shortcuts
         self.lights = Lights(config.lights,
                              runner.run_apple_shortcut if runner.has_apple_shortcuts else None,
                              cloud=GoveeCloud(config.govee_api_key) if config.govee_api_key else None)
-        self._last_lights: dict[str, Any] | None = None
         self.countdowns = Countdowns(config.countdowns)
         self.uptime = Uptime(config.sites)
         omp = omp_usage.find_omp() if config.claude.omp_usage else None
         self.claude = ClaudeTracker(config.claude,
                                     usage_source=functools.partial(omp_usage.read_usage, omp) if omp else None)
-        self._art_for: tuple | None = None   # the track whose cover the board has
-        self._accent: str | None = None      # that cover's accent colour
-        self._art_size = art.ART_SIZE        # what is sent now (smaller while the board's Wi-Fi is weak)
-        self._art_size_board = art.ART_SIZE  # what this board takes (its `welcome` art_max)
-        self._media_now: dict[str, Any] = {}  # the player's last state, for checking seek / volume
+        self.cover = Cover(lambda: self.p.media.artwork())   # the album cover the board has
         self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
-        self._failing: dict[str, str] = {}   # what last went wrong per part, to log changes only
         self._yielding: BoardBusy | None = None   # set while another companion has the board
-        # Kept across reconnects, so a read still stuck from the last session isn't doubled.
-        self._stat_pollers: list[tuple[StatsProvider, Poller]] | None = None
-        self._stat_last: dict[int, dict[str, Any]] = {}
-        self._stat_ok: dict[int, float] = {}   # when each source last gave a fresh value
-        self._art_tries = 0                  # failed cover loads for the current track
-        self._art_retry_at = 0.0
         self._alert_at = float("-inf")     # when the lights last changed colour for a session
         self._alerting: asyncio.Future | None = None
         self._usage_pending = False        # the 90 % red is still to show (the lights were busy)
         self._shortcut_at: dict[str, float] = {}   # when each shortcut was last launched
         self._launches: collections.deque[float] = collections.deque()   # every launch in the last window
-        self._pollers = {
-            "transit": Poller("transit", self.transit.read, PROVIDER_TIMEOUT_S),
-            "github": Poller("github", self.github.read, PROVIDER_TIMEOUT_S),
-            "countdowns": Poller("countdowns", self.countdowns.read, PROVIDER_TIMEOUT_S),
-            "uptime": Poller("uptime", self.uptime.read, PROVIDER_TIMEOUT_S),
-            "claude": Poller("claude", self.claude.update, CLAUDE_TIMEOUT_S),
-        }
+        # Everything sent to the board, in the order the session starts it (feeds.py). A feed
+        # runs when it has its capability; `bureau doctor` shows a sample of each.
+        self.media_feed = MediaFeed(providers.media, self.cover)
+        self.lights_feed = LightsFeed(self.lights)
+        self.feeds: list[Feed] = [
+            StatsFeed(providers.stats, self._trouble),
+            self.media_feed,
+            PolledFeed("transit", TRANSIT_PERIOD_S, self.transit),
+            PolledFeed("github", GITHUB_PERIOD_S, self.github),
+            PolledFeed("countdowns", COUNTDOWNS_PERIOD_S, self.countdowns),
+            PolledFeed("uptime", UPTIME_PERIOD_S, self.uptime),
+            self.lights_feed,
+            ClaudeFeed(self.claude, self._light_alert),
+        ]
 
     @property
     def capabilities(self) -> set[str]:
-        caps = (self.p.capabilities | self.transit.capabilities | self.github.capabilities
-                | self.lights.capabilities | self.countdowns.capabilities | self.uptime.capabilities
-                | self.claude.capabilities)
+        caps = self.p.capabilities
+        for feed in self.feeds:
+            caps |= feed.capabilities
         if "media" in caps and art.available():
             caps.add("media.art")
         return caps
 
-    def _trouble(self, part: str, error: BaseException | str | None) -> None:
-        """Log a part going wrong (or recovering) once, not every second."""
-        if error is None:
-            if self._failing.pop(part, None) is not None:
-                log.info("%s is working again", part)
-            return
-        text = error if isinstance(error, str) else f"{type(error).__name__}: {error}"
-        if self._failing.get(part) != text:
-            self._failing[part] = text
-            log.warning("%s failed: %s", part, text)
-
-    async def art_frame(self, payload: dict[str, Any]) -> bytes | None:
-        """The cover to send when the track changes; None when the board already has it.
-
-        Also works out the cover's accent colour (self._accent) from the same decode.
-        """
-        track = (payload.get("title"), payload.get("artist"))
-        retry = False
-        if track == self._art_for:
-            # The cover failed to load: a few more tries for this track, spaced out.
-            if not (0 < self._art_tries <= ART_RETRIES and time.monotonic() >= self._art_retry_at):
-                return None
-            retry = True
-        else:
-            self._art_tries = 0
-        self._art_for = track
-        if not retry:
-            self._accent = None
-        image = None
-        if payload.get("title"):
-            try:
-                image = await asyncio.wait_for(self.p.media.artwork(), ART_TIMEOUT_S)
-            except Exception as e:
-                log.debug("cover unavailable: %s", e)
-        encoded = None
-        if image:
-            try:
-                encoded, self._accent = await asyncio.wait_for(
-                    asyncio.to_thread(art.process, image, self._art_size), ART_TIMEOUT_S)
-            except Exception as e:
-                log.debug("cover decode failed: %s", e)
-        if encoded:
-            self._art_tries = 0
-            return encoded
-        if payload.get("title") and self._art_tries <= ART_RETRIES:
-            self._art_tries += 1
-            self._art_retry_at = time.monotonic() + ART_RETRY_S
-        # The board already shows the blank cover on a retry: do not resend it.
-        return None if retry else art.clear_frame()
+    def active_feeds(self) -> list[Feed]:
+        """The feeds this machine and config switch on: what a session runs."""
+        return [f for f in self.feeds if f.active]
 
     # ---- payloads ---------------------------------------------------------
-    def stats_payload(self) -> dict[str, Any]:
-        """Blocking: every stats source in turn (used by `bureau doctor`)."""
-        data: dict[str, Any] = {}
-        for sp in self.p.stats:
-            if not sp.capabilities:
-                continue
-            part = f"stats ({type(sp).__name__})"
-            try:
-                data.update(sp.read())
-                self._trouble(part, None)
-            except Exception as e:     # one sensor source failing leaves the others alone
-                self._trouble(part, e)
-        return data
-
-    async def stats_payload_async(self) -> dict[str, Any]:
-        """Every stats source at once, each in its own thread with its own time limit.
-
-        A source that is slow (ioreg, a wedged driver) or broken contributes its
-        last good numbers for STATS_STALE_S, then unknown (null); the others are unaffected.
-        """
-        if self._stat_pollers is None:
-            self._stat_pollers = [(sp, Poller(f"stats ({type(sp).__name__})", sp.read, STATS_READ_TIMEOUT_S))
-                                  for sp in self.p.stats if sp.capabilities]
-
-        async def one(i: int, poller: Poller) -> dict[str, Any]:
-            try:
-                self._stat_last[i] = await poller.poll()
-                self._stat_ok[i] = time.monotonic()
-                self._trouble(poller.name, None)
-            except Exception as e:
-                self._trouble(poller.name, e)
-            last = self._stat_last.get(i, {})
-            if last and time.monotonic() - self._stat_ok.get(i, 0.0) > STATS_STALE_S:
-                return _null_like(last)
-            return last
-
-        data: dict[str, Any] = {}
-        for part in await asyncio.gather(*(one(i, p) for i, (_, p) in enumerate(self._stat_pollers))):
-            data.update(part)
-        return data
-
     def config_payload(self) -> dict[str, Any]:
         return {
             "shortcuts": [{"id": s.id, "label": s.label, "icon": s.icon}
@@ -390,7 +245,7 @@ class Companion:
     async def _act(self, kind: str, aid: str) -> None:
         if kind == "media":
             await self._media_action(aid)
-            self._last_media = None  # force a fresh media message
+            self.media_feed.refresh()  # force a fresh media message
         elif kind == "shortcut":
             s = self.config.shortcut(aid)
             if s is None:
@@ -408,13 +263,10 @@ class Companion:
             # Shortcuts can block briefly (launching apps), keep the loop free.
             await asyncio.wait_for(asyncio.to_thread(self.p.shortcuts.run, s), ACTION_TIMEOUT_S)
         elif kind == "light":
-            done = await asyncio.wait_for(asyncio.to_thread(self.lights.handle, aid), ACTION_TIMEOUT_S)
-            self._last_lights = None  # send the new state straight away
-            if done is False:
-                if self.lights.not_found(aid):
-                    raise ActionError("not found")
-                known = any(c.id == aid.partition(":")[0] for c in self.lights.lights)
-                raise ActionError("failed" if known else "unknown id")
+            reason = await asyncio.wait_for(asyncio.to_thread(self.lights.handle, aid), ACTION_TIMEOUT_S)
+            self.lights_feed.refresh()  # send the new state straight away
+            if reason:
+                raise ActionError(reason)
 
     async def _media_action(self, aid: str) -> None:
         if aid in MEDIA_COMMANDS:
@@ -425,7 +277,7 @@ class Companion:
             log.warning("unknown media command %s", _short(aid))
             raise ActionError("unknown id")
         verb, value = m.group(1), int(m.group(2))
-        now = self._media_now
+        now = self.media_feed.now
         if verb == "seek":
             duration = now.get("duration_s")
             if not now.get("can_seek") or not isinstance(duration, int) or duration <= 0:
@@ -446,18 +298,6 @@ class Companion:
 
         return diag_path()
 
-    def _adapt_art_to_signal(self, rssi: Any) -> None:
-        """Smaller covers while the board's Wi-Fi is weak: 248 KB frames over a poor link
-        stalled the board's web server long enough to drop the connection (seen at -72 dBm)."""
-        if not isinstance(rssi, int) or isinstance(rssi, bool):
-            return
-        if rssi < WEAK_RSSI_DBM and self._art_size > art.ART_SIZE:
-            log.info("board Wi-Fi is weak (%d dBm): sending smaller album art", rssi)
-            self._art_size = art.ART_SIZE
-        elif rssi >= STRONG_RSSI_DBM and self._art_size < self._art_size_board:
-            log.info("board Wi-Fi is good again (%d dBm): full-size album art", rssi)
-            self._art_size = self._art_size_board
-
     def on_diag(self, data: dict[str, Any]) -> None:
         """Keeps the board's last `diag` and writes it where `bureau board-info` reads it."""
         diag = clean_diag(data)
@@ -466,7 +306,7 @@ class Companion:
         diag["received_at"] = int(time.time())
         self.last_diag = diag
         log.debug("board diag %s", json.dumps(diag, separators=(",", ":")))
-        self._adapt_art_to_signal(diag.get("rssi"))
+        self.cover.signal(diag.get("rssi"))
         path = self.diag_path()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -493,103 +333,9 @@ class Companion:
             log.info("the other companion stopped; this one has the board again")
             self._yielding = None
         log.info("connected to board (firmware %s)", printable(reply.data.get("firmware", "?"), 32))
-
-        # A new connection: the board (maybe just restarted) has nothing yet.
-        self._last_media = None
-        self._last_lights = None
-        self._art_for = None
-        self._accent = None
-        # Covers at the Music page's size if the board says it takes them, else the old size.
-        self._art_size_board = art.size_for(reply.data.get("art_max"))
-        weak = isinstance((self.last_diag or {}).get("rssi"), int) and self.last_diag["rssi"] < WEAK_RSSI_DBM
-        self._art_size = art.ART_SIZE if weak else self._art_size_board
+        welcome = reply.data
 
         await ws.send(Message("config", self.config_payload()).encode())
-
-        # Every loop below catches its own failures: only a dead connection
-        # (ws.send raising) ends the session. That keeps the heartbeat, media
-        # and the other tabs going whatever one integration does.
-
-        async def stats_loop():
-            loop = asyncio.get_running_loop()
-            while True:
-                started = loop.time()
-                # Never raises, and returns within STATS_READ_TIMEOUT_S: the heartbeat is never late.
-                await ws.send(Message("stats", await self.stats_payload_async()).encode())
-                await asyncio.sleep(max(0.0, STATS_PERIOD_S - (loop.time() - started)))
-
-        async def periodic(kind: str, period: float):
-            failures = 0
-            while True:
-                try:
-                    payload = await self._pollers[kind].poll()
-                except Exception as e:      # timeout or a bug in the provider: back off, keep going
-                    failures += 1
-                    delay = min(period * 2 ** failures, max(period, MAX_BACKOFF_S))
-                    self._trouble(kind, f"{type(e).__name__}: {e} (next try in {delay:.0f} s)")
-                else:
-                    failures, delay = 0, period
-                    self._trouble(kind, None)
-                    await ws.send(Message(kind, payload).encode())
-                await asyncio.sleep(delay)
-
-        with_art = "media.art" in self.capabilities
-
-        async def media_loop():
-            while True:
-                try:
-                    np = await asyncio.wait_for(self.p.media.now_playing(), MEDIA_TIMEOUT_S)
-                    payload: dict[str, Any] | None = np.to_payload()
-                    self._trouble("media", None)
-                except Exception as e:
-                    self._trouble("media", e)
-                    payload = None
-                if payload is not None:
-                    self._media_now = dict(payload)
-                    cover = await self.art_frame(payload) if with_art else None
-                    if self._accent and payload.get("title"):
-                        payload["accent"] = self._accent
-                    if payload != self._last_media:
-                        await ws.send(Message("media", payload).encode())
-                        self._last_media = payload
-                    if cover is not None:
-                        await ws.send(cover)   # bytes: goes out as a binary frame
-                await asyncio.sleep(MEDIA_PERIOD_S)
-
-        async def lights_loop():
-            try:
-                self.lights.start()
-            except Exception as e:
-                self._trouble("lights", e)
-            while True:
-                try:
-                    payload = self.lights.payload()
-                except Exception as e:
-                    self._trouble("lights", e)
-                    payload = self._last_lights
-                if payload is not None and payload != self._last_lights:
-                    await ws.send(Message("lights", payload).encode())
-                    self._last_lights = payload
-                # Short naps, so a tap's result goes out without waiting a full second.
-                for _ in range(int(LIGHTS_PERIOD_S / 0.1)):
-                    if self._last_lights is None:
-                        break
-                    await asyncio.sleep(0.1)
-
-        async def claude_loop():
-            # Local files only, so every second; update() returns None when there's nothing new.
-            self.claude.resend()
-            while True:
-                try:
-                    payload = await self._pollers["claude"].poll()
-                    self._trouble("claude", None)
-                except Exception as e:
-                    self._trouble("claude", e)
-                    payload = None
-                if payload is not None:
-                    await ws.send(Message("claude", payload).encode())
-                self._light_alert(self.claude.take_alerts(), self.claude.take_usage_alert())
-                await asyncio.sleep(CLAUDE_PERIOD_S)
 
         async def recv_loop():
             async for raw in ws:
@@ -611,24 +357,13 @@ class Companion:
                 if reply is not None:
                     await ws.send(reply.encode())
 
-        tasks = [stats_loop(), recv_loop()]
-        if "media" in self.p.capabilities:
-            tasks.append(media_loop())
-        if "transit" in self.capabilities:
-            tasks.append(periodic("transit", TRANSIT_PERIOD_S))
-        if "github" in self.capabilities:
-            tasks.append(periodic("github", GITHUB_PERIOD_S))
-        if "countdowns" in self.capabilities:
-            tasks.append(periodic("countdowns", COUNTDOWNS_PERIOD_S))
-        if "uptime" in self.capabilities:
-            tasks.append(periodic("uptime", UPTIME_PERIOD_S))
-        if "lights" in self.capabilities:
-            tasks.append(lights_loop())
-        if "claude" in self.capabilities:
-            tasks.append(claude_loop())
+        # Each feed keeps its own failures to itself (FeedRunner): only a dead connection
+        # (ws.send raising) ends the session.
+        runner = FeedRunner(ws.send, self._trouble)
         async with asyncio.TaskGroup() as tg:
-            for t in tasks:
-                tg.create_task(t)
+            tg.create_task(recv_loop())
+            for feed in self.active_feeds():
+                tg.create_task(runner.run(feed, welcome))
 
     def _light_alert(self, alerts: list[tuple[str, str]], usage_hit: bool = False) -> None:
         """The `flash_lights` turn a colour for a few seconds, then back to their own (Lights.alert,

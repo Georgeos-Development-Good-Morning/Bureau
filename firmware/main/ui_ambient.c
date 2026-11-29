@@ -242,8 +242,8 @@ static void comp_refresh(int i)
     } else {
         set_text(c->line1, g_ui.media.title);
         set_text(c->line2, g_ui.media.artist);
-        bool art = !A.night && g_ui.thumb.data;
-        if (art) lv_image_set_src(lv_obj_get_child(c->art, 0), &g_ui.thumb);
+        bool art = !A.night && g_art.thumb.data;
+        if (art) lv_image_set_src(lv_obj_get_child(c->art, 0), &g_art.thumb);
         ui_show(c->art, art);
         ui_show(c->icon, !art);
     }

@@ -11,11 +11,11 @@ import socket
 import pytest
 
 from bureau import app as app_mod
-from bureau import art, claude_setup, config, providers, redact
+from bureau import claude_setup, config, feeds, providers, redact
 from bureau.app import AuthError, Companion
 from bureau.config import Config
 from bureau.protocol import Message
-from bureau.providers.base import MediaProvider, NowPlaying, StatsProvider
+from bureau.providers.base import StatsProvider
 from bureau.providers.common.github import Github, GithubConfig, parse_contributions
 from bureau.providers.common.lights import LightConfig, Lights, parse_govee_status
 
@@ -30,7 +30,7 @@ class ScriptedSocket:
 
     def recvfrom(self, n):
         if not self.script:
-            self.lights._stop.set()
+            self.lights.stop()
             raise socket.timeout()
         step = self.script.pop(0)
         if isinstance(step, BaseException):
@@ -41,11 +41,11 @@ class ScriptedSocket:
 def test_listener_survives_connection_reset_and_bad_packets():
     lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5")])
     good = b'{"msg":{"cmd":"devStatus","data":{"onOff":1,"brightness":55}}}'
-    lights._sock = ScriptedSocket(lights, [ConnectionResetError(10054, "reset"),
-                                           b'{"msg":{"cmd":"devStatus","data":{"onOff":1,"brightness":Infinity}}}',
-                                           good])
-    lights._listen()                                     # returns only when the script is over
-    assert lights._state["desk"]["brightness"] == 55     # the packet after the reset still arrived
+    sock = ScriptedSocket(lights, [ConnectionResetError(10054, "reset"),
+                                   b'{"msg":{"cmd":"devStatus","data":{"onOff":1,"brightness":Infinity}}}',
+                                   good])
+    lights.govee.listen(sock)                            # returns only when the script is over
+    assert lights.payload()["lights"][0]["brightness"] == 55     # the packet after the reset still arrived
 
 
 def test_listener_survives_a_handler_bug():
@@ -56,9 +56,8 @@ def test_listener_survives_a_handler_bug():
         calls.append(raw)
         raise RuntimeError("boom")
 
-    lights._received = boom
-    lights._sock = ScriptedSocket(lights, [b"x", b"y"])
-    lights._listen()
+    lights.govee.received = boom
+    lights.govee.listen(ScriptedSocket(lights, [b"x", b"y"]))
     assert calls == [b"x", b"y"]                         # kept listening after the first failure
 
 
@@ -70,11 +69,14 @@ def test_govee_status_rejects_non_finite_numbers(brightness):
 
 # ---- lights: failures are reported -----------------------------------------------------------
 
-def test_failed_send_is_not_ok(monkeypatch):
-    lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5")])
-    monkeypatch.setattr(lights, "_sendto", lambda *a, **k: False)
-    assert lights.handle("desk:toggle") is False
-    assert lights.handle("desk:bri:50") is False
+def unreachable(payload, addr):
+    raise OSError(10051, "network is unreachable")
+
+
+def test_failed_send_is_not_ok():
+    lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5")], sendto=unreachable)
+    assert lights.handle("desk:toggle") == "failed"
+    assert lights.handle("desk:bri:50") == "failed"
 
 
 def test_failed_apple_shortcut_is_not_ok():
@@ -83,16 +85,22 @@ def test_failed_apple_shortcut_is_not_ok():
 
     lights = Lights([LightConfig("bed", "Bed", "apple", on="a", off="b"),
                      LightConfig("movie", "Movie", "apple", shortcut="m")], missing)
-    assert lights.handle("bed:on") is False
-    assert lights.handle("movie:run") is False
+    assert lights.handle("bed:on") == "failed"
+    assert lights.handle("movie:run") == "failed"
 
 
-async def test_failed_light_action_reports_failure(monkeypatch):
+async def test_failed_light_action_reports_failure():
     c = Companion(Config(), providers.load())
-    c.lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5")])
-    monkeypatch.setattr(c.lights, "_sendto", lambda *a, **k: False)
-    reply = await c.handle(Message("action", {"kind": "light", "id": "desk:toggle"}))
-    assert reply.data["ok"] is False and reply.data["error"] == "failed"
+    c.lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5"),
+                       LightConfig("tv", "TV", "govee", device="AA:BB")], sendto=unreachable)
+
+    async def error(aid):
+        return (await c.handle(Message("action", {"kind": "light", "id": aid}))).data.get("error")
+
+    assert await error("desk:toggle") == "failed"            # it couldn't be sent
+    assert await error("desk:dance") == "failed"             # it can't do that
+    assert await error("tv:toggle") == "not found"           # its address isn't known yet
+    assert await error("nope:toggle") == "unknown id"        # no such light
 
 
 # ---- github: unknown is not zero ---------------------------------------------------------------
@@ -130,16 +138,14 @@ class FlakyStats(StatsProvider):
 
 
 async def test_stale_stats_become_null(monkeypatch):
-    p = providers.load()
     flaky = FlakyStats()
-    p.stats = [flaky]
-    c = Companion(Config(), p)
-    assert (await c.stats_payload_async())["gpu"] == {"load": 42.0}
+    stats = feeds.StatsFeed([flaky], lambda part, error: None)
+    assert (await stats.read())["gpu"] == {"load": 42.0}
     flaky.fail = True
-    assert (await c.stats_payload_async())["gpu"] == {"load": 42.0}      # briefly: the last numbers
-    monkeypatch.setattr(app_mod, "STATS_STALE_S", 0.0)
+    assert (await stats.read())["gpu"] == {"load": 42.0}      # briefly: the last numbers
+    monkeypatch.setattr(feeds, "STATS_STALE_S", 0.0)
     await asyncio.sleep(0.01)
-    out = await c.stats_payload_async()
+    out = await stats.read()
     assert out["gpu"] == {"load": None} and out["ram"] == {"used_mb": None, "total_mb": None}
 
 
@@ -163,57 +169,7 @@ def test_secret_filter_scrubs_tracebacks_and_stack_info():
     assert "OSError" in out and "***" in out and "SUPERSECRETTOKEN" not in out
 
 
-# ---- art: bounded retry ------------------------------------------------------------------------
-
-class FlakyCover(MediaProvider):
-    capabilities = {"media"}
-
-    def __init__(self):
-        self.calls = 0
-        self.fail = True
-
-    async def now_playing(self):
-        return NowPlaying(playing=True, title="Song", artist="Band")
-
-    async def control(self, command):
-        pass
-
-    async def artwork(self):
-        self.calls += 1
-        if self.fail:
-            raise OSError("not yet")
-        from test_hardening import png
-        return png((0, 0, 255))
-
-
-async def test_cover_is_retried_a_bounded_number_of_times():
-    p = providers.load()
-    p.media = FlakyCover()
-    c = Companion(Config(), p)
-    track = {"title": "Song", "artist": "Band"}
-    assert await c.art_frame(track) == art.clear_frame()   # failed: blank for now
-    assert await c.art_frame(track) is None                 # too soon to try again
-    assert p.media.calls == 1
-    for expected in (2, 3):                                 # two more tries, spaced out
-        c._art_retry_at = 0.0
-        assert await c.art_frame(track) is None             # still failing: board keeps the blank cover
-        assert p.media.calls == expected
-    c._art_retry_at = 0.0
-    assert await c.art_frame(track) is None and p.media.calls == 3      # then it stops
-
-
-async def test_cover_retry_that_works_is_sent():
-    p = providers.load()
-    p.media = FlakyCover()
-    c = Companion(Config(), p)
-    track = {"title": "Song", "artist": "Band"}
-    await c.art_frame(track)
-    p.media.fail = False
-    c._art_retry_at = 0.0
-    frame = await c.art_frame(track)
-    assert frame[:2] == b"BA" and c._accent
-    assert await c.art_frame(track) is None
-
+# (art: bounded retry -> tests/test_cover.py, through Cover's interface.)
 
 # ---- auth message, backoff ---------------------------------------------------------------------
 

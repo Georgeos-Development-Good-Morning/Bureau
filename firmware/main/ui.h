@@ -270,6 +270,10 @@ void ui_set_weather(const ui_weather_t *w);
 void ui_shopping_changed(void);
 // Switch to a tab (UI_TAB_*). Falls back to Home if that tab has nothing to show.
 void ui_show_tab(int tab);
+// The tab with this short name ("music", "claude"); -1 when there is none.
+int ui_tab_by_key(const char *key);
+// That short name for a tab; "" for a tab that does not exist.
+const char *ui_tab_key(int tab);
 // Opens (or closes) the "All apps" sheet over Home.
 void ui_show_launcher(bool open);
 // Switches theme (0 Midnight, 1 Aurora, 2 Frost) and saves it, as the Settings page does.

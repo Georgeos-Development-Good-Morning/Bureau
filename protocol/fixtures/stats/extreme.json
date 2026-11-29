@@ -1,0 +1,28 @@
+{
+  "v": 1,
+  "type": "stats",
+  "data": {
+    "cpu": {
+      "load": 100,
+      "temp": 105
+    },
+    "ram": {
+      "used_mb": 32768,
+      "total_mb": 32768
+    },
+    "gpu": {
+      "load": 100,
+      "temp": 105,
+      "vram_used_mb": 24576,
+      "vram_total_mb": 24576
+    },
+    "net": {
+      "down_kbps": 9999000,
+      "up_kbps": 0
+    },
+    "disk": {
+      "used_gb": 0,
+      "total_gb": 953.8
+    }
+  }
+}

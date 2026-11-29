@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "media",
+  "data": {
+    "playing": true,
+    "title": "Midnight City",
+    "artist": "M83",
+    "position_s": 73,
+    "duration_s": 243,
+    "accent": "#E0603A"
+  }
+}

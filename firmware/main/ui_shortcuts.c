@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "hub_server.h"
+#include "hub_session.h"
 #include "ui_internal.h"
 
 #define LIP       5     // the key's bottom edge, px
@@ -120,7 +120,7 @@ static void key_cb(lv_event_t *e)
     k->reason[0] = 0;
     uint32_t now = lv_tick_get();
     if (g_ui.online) {
-        hub_server_send_action("shortcut", g_ui.shortcuts[i].id);
+        hub_session_send_action("shortcut", g_ui.shortcuts[i].id);
         ui_req_set(&k->fb, UI_REQ_PENDING, now);
         ui_req_set(&k->wait, UI_REQ_PENDING, now);
     } else {
@@ -296,9 +296,8 @@ static void event(int ev)
     }
 }
 
-static bool available(void) { return g_ui.set.on[SET_TAB_SHORTCUTS] && (g_ui.caps & CAP_SHORTCUTS); }
-
 const ui_page_t ui_page_shortcuts = {
-    .name = "Shortcuts", .glyph = UI_GLYPH_KEYBOARD, .identity = UI_ID_SHORTCUTS,
-    .build = build, .event = event, .available = available,
+    .name = "Shortcuts", .key = "shortcuts", .glyph = UI_GLYPH_KEYBOARD, .identity = UI_ID_SHORTCUTS,
+    .setting = SET_TAB_SHORTCUTS, .caps = CAP_SHORTCUTS, .dock_rank = 9,
+    .build = build, .event = event,
 };

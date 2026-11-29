@@ -5,6 +5,11 @@
 
 It speaks the same protocol as the firmware: checks `hello`, replies
 `welcome`, prints everything it receives, and can send fake taps.
+
+Every message type the companion sends has a check here (`CHECKS`, one row per type), which
+says what is wrong with a payload per PROTOCOL.md. The example messages in
+`protocol/fixtures/` at the repo root pass these checks (tests/test_fixtures.py), and the
+firmware's parsers and simulator read the same files, so the two halves agree on each shape.
 """
 
 from __future__ import annotations
@@ -12,6 +17,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import math
 import re
 import time
 
@@ -220,6 +226,187 @@ def check_claude(data: dict) -> list[str]:
     return problems
 
 
+def _number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _whole(value, low: int | None = None, high: int | None = None) -> bool:
+    return (isinstance(value, int) and not isinstance(value, bool)
+            and (low is None or value >= low) and (high is None or value <= high))
+
+
+# `stats`: each section's values, and the range a known one must be in (None: unknown, always fine).
+STATS_SECTIONS = {
+    "cpu": {"load": (0, 100), "temp": (-100, 1000)},
+    "ram": {"used_mb": (0, None), "total_mb": (0, None)},
+    "gpu": {"load": (0, 100), "temp": (-100, 1000), "vram_used_mb": (0, None), "vram_total_mb": (0, None)},
+    "disk": {"used_gb": (0, None), "total_gb": (0, None)},
+    "net": {"up_kbps": (0, None), "down_kbps": (0, None)},
+}
+
+
+def check_stats(data: dict) -> list[str]:
+    """What's wrong with a `stats` payload, per PROTOCOL.md (empty list: nothing)."""
+    problems = []
+    for name, fields in STATS_SECTIONS.items():
+        section = data.get(name)
+        if section is None:
+            continue            # not in this computer's capabilities, or unknown as a whole
+        if not isinstance(section, dict):
+            problems.append(f"'{name}' must be an object or null")
+            continue
+        for key, (low, high) in fields.items():
+            value = section.get(key)
+            if value is None:
+                continue        # unknown: null, never 0
+            if not _number(value) or value < low or (high is not None and value > high):
+                problems.append(f"'{name}.{key}' must be a number in range or null, got {value!r}")
+    return problems
+
+
+LINE_STATES = ("normal", "alert", "unknown")
+
+
+def check_transit(data: dict) -> list[str]:
+    """What's wrong with a `transit` payload, per PROTOCOL.md (empty list: nothing)."""
+    problems = []
+    lines = data.get("lines", [])
+    if not isinstance(lines, list):
+        problems.append("'lines' must be a list")
+        lines = []
+    for n, line in enumerate(lines):
+        where = f"lines[{n}]"
+        if not isinstance(line, dict) or not isinstance(line.get("id"), str) or not line["id"]:
+            problems.append(f"{where} needs an 'id'")
+            continue
+        if line.get("status") not in LINE_STATES:
+            problems.append(f"{where}.status unknown: {line.get('status')!r}")
+        if "text" in line and not isinstance(line["text"], str):
+            problems.append(f"{where}.text must be a string")
+    deps = data.get("departures", [])
+    if not isinstance(deps, list):
+        return problems + ["'departures' must be a list"]
+    if len(deps) > 6:
+        problems.append(f"at most 6 departures, got {len(deps)}")
+    for n, dep in enumerate(deps):
+        where = f"departures[{n}]"
+        if not isinstance(dep, dict) or not isinstance(dep.get("route"), str) or not dep["route"]:
+            problems.append(f"{where} needs a 'route'")
+            continue
+        if "label" in dep and not isinstance(dep["label"], str):
+            problems.append(f"{where}.label must be a string")
+        minutes = dep.get("minutes", [])
+        if not isinstance(minutes, list) or len(minutes) > 3 or not all(_whole(m) for m in minutes):
+            problems.append(f"{where}.minutes must be up to 3 whole minutes")
+        elif minutes != sorted(minutes):
+            problems.append(f"{where}.minutes must be soonest first")
+    return problems
+
+
+WEEK = re.compile(r"[0-4]{0,7}")                # one digit per day; the current week is shorter
+CI_STATES = ("success", "failure", "running", "unknown")
+
+
+def check_github(data: dict) -> list[str]:
+    """What's wrong with a `github` payload, per PROTOCOL.md (empty list: nothing)."""
+    problems = []
+    if "user" in data and not isinstance(data["user"], str):
+        problems.append("'user' must be a string")
+    for key in ("total", "streak"):
+        if key in data and not _whole(data[key], 0):
+            problems.append(f"'{key}' must be a whole number >= 0, got {data[key]!r}")
+    weeks = data.get("weeks", [])
+    if not isinstance(weeks, list) or len(weeks) > 20:
+        problems.append("'weeks' must be a list of at most 20")
+    else:
+        for n, week in enumerate(weeks):
+            if not isinstance(week, str) or not WEEK.fullmatch(week):
+                problems.append(f"weeks[{n}] must be up to 7 digits 0-4, got {week!r}")
+    counts = data.get("counts")
+    if counts is not None:
+        if not isinstance(counts, dict):
+            problems.append("'counts' must be an object")
+        else:
+            for key in ("prs", "reviews", "issues"):
+                if counts.get(key) is not None and not _whole(counts[key], 0):
+                    problems.append(f"'counts.{key}' must be a whole number >= 0 or null, got {counts[key]!r}")
+    ci = data.get("ci", [])
+    if not isinstance(ci, list) or len(ci) > 4:
+        return problems + ["'ci' must be a list of at most 4"]
+    for n, run in enumerate(ci):
+        if not isinstance(run, dict) or not isinstance(run.get("repo"), str) or not run["repo"]:
+            problems.append(f"ci[{n}] needs a 'repo'")
+        elif run.get("status") not in CI_STATES:
+            problems.append(f"ci[{n}].status unknown: {run.get('status')!r}")
+    return problems
+
+
+DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def check_countdowns(data: dict) -> list[str]:
+    """What's wrong with a `countdowns` payload, per PROTOCOL.md (empty list: nothing)."""
+    events = data.get("events")
+    if not isinstance(events, list):
+        return ["'events' must be a list"]
+    problems = []
+    if len(events) > 6:
+        problems.append(f"at most 6 events, got {len(events)}")
+    days = []
+    for n, event in enumerate(events):
+        where = f"events[{n}]"
+        if not isinstance(event, dict) or not isinstance(event.get("title"), str) or not event["title"]:
+            problems.append(f"{where} needs a 'title'")
+            continue
+        if not _whole(event.get("days")):
+            problems.append(f"{where}.days must be whole days from today, got {event.get('days')!r}")
+        else:
+            days.append(event["days"])
+        if not isinstance(event.get("date"), str) or not DATE.fullmatch(event["date"]):
+            problems.append(f"{where}.date must be 'YYYY-MM-DD', got {event.get('date')!r}")
+    if days != sorted(days):
+        problems.append("events must be soonest first")
+    return problems
+
+
+ID_MAX_BYTES = 23       # what the board can send back in `action` (PROTOCOL.md, `config`)
+
+
+def check_config(data: dict) -> list[str]:
+    """What's wrong with a `config` payload, per PROTOCOL.md (empty list: nothing)."""
+    shortcuts = data.get("shortcuts", [])
+    if not isinstance(shortcuts, list):
+        return ["'shortcuts' must be a list"]
+    problems = []
+    for n, sc in enumerate(shortcuts):
+        where = f"shortcuts[{n}]"
+        sid = sc.get("id") if isinstance(sc, dict) else None
+        if not isinstance(sid, str) or not sid:
+            problems.append(f"{where} needs an 'id'")
+            continue
+        if len(sid.encode("utf-8")) > ID_MAX_BYTES or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in sid):
+            problems.append(f"{where}.id is one the board can't send back (over {ID_MAX_BYTES} bytes, or control characters)")
+        for key in ("label", "icon"):
+            if key in sc and not isinstance(sc[key], str):
+                problems.append(f"{where}.{key} must be a string")
+    return problems
+
+
+# One row per message type the companion sends once signed in: what is wrong with its payload.
+CHECKS = {
+    "stats": check_stats,
+    "media": check_media,
+    "config": check_config,
+    "transit": check_transit,
+    "github": check_github,
+    "lights": check_lights,
+    "countdowns": check_countdowns,
+    "uptime": check_uptime,
+    "claude": check_claude,
+    "action_result": check_action_result,
+}
+
+
 def swatch(accent: str) -> str:
     """A coloured block for terminals that do 24-bit colour."""
     r, g, b = (int(accent[i:i + 2], 16) for i in (1, 3, 5))
@@ -312,7 +499,7 @@ class MockBoard:
             self.log("rejected: bad token")
             return
 
-        # One companion at a time, as hub_server.c: newest wins, unless it offers to `yield`
+        # One companion at a time, as hub_session.c: newest wins, unless it offers to `yield`
         # while the one in place still talks (anything within 5 s). The replaced one is told.
         c = first.data.get("companion") or {}
         computer = c.get("computer") if isinstance(c.get("computer"), str) else ""
@@ -362,17 +549,15 @@ class MockBoard:
                 msg = protocol.decode(raw)
                 self.received.append(msg)
                 self.log(f"{msg.type:7s}", json.dumps(msg.data, ensure_ascii=False))
+                check = CHECKS.get(msg.type)    # an unknown type is ignored, as the board does
+                if check is not None:
+                    self._check(msg.type, check(msg.data))
                 if msg.type == "media":
                     self._media(msg.data)
                 elif msg.type == "claude":
                     self._claude(msg.data)
-                elif msg.type == "uptime":
-                    self._check("uptime", check_uptime(msg.data))
-                elif msg.type == "lights":
-                    self._check("lights", check_lights(msg.data))
                 elif msg.type == "action_result":
                     self.results.append(msg.data)
-                    self._check("action_result", check_action_result(msg.data))
         except websockets.ConnectionClosed:
             pass
         finally:
@@ -401,10 +586,6 @@ class MockBoard:
         self._check("binary", problems)
 
     def _media(self, data: dict) -> None:
-        problems = check_media(data)
-        for p in problems:
-            self.log("PROTOCOL VIOLATION (media):", p)
-        self.problems += problems
         accent = data.get("accent")
         # Like the firmware: a valid accent tints the tab; absent or bad, back to the default.
         self.accent = accent if isinstance(accent, str) and ACCENT.match(accent) else None
@@ -412,10 +593,6 @@ class MockBoard:
             self.log("        accent", swatch(self.accent))
 
     def _claude(self, data: dict) -> None:
-        problems = check_claude(data)
-        for p in problems:
-            self.log("PROTOCOL VIOLATION (claude):", p)
-        self.problems += problems
         usage = data.get("usage") or {}
         parts = [f"{label} {usage[w]['pct']}%" for w, label in (("five_hour", "5h"), ("seven_day", "7d"))
                  if isinstance(usage.get(w), dict) and "pct" in usage[w]]

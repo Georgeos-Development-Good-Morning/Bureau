@@ -72,6 +72,10 @@ companion                         board
 
 ## Companion → board
 
+Every message below except `hello` and `pair` has example files in [`protocol/fixtures/<type>/`](protocol/fixtures/README.md).
+The firmware's parsers, the simulator and the companion's mock board all read them, so an
+example that one side does not understand fails that side's tests.
+
 ### `hello`
 
 ```json

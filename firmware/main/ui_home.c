@@ -15,7 +15,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "hub_server.h"
+#include "hub_session.h"
 #include "net.h"
 #include "shopping.h"
 #include "ui_internal.h"
@@ -288,7 +288,7 @@ static void weather_place(void)
 // ---- music ----------------------------------------------------------------------------------
 static void media_cb(lv_event_t *e)
 {
-    hub_server_send_action("media", (const char *)lv_event_get_user_data(e));
+    hub_session_send_action("media", (const char *)lv_event_get_user_data(e));
 }
 
 static void music_build(lv_obj_t *t, ui_pal_t p)
@@ -379,8 +379,8 @@ static void music_refresh(void)
     lv_label_set_long_mode(s_mu_artist, track ? LV_LABEL_LONG_DOT : LV_LABEL_LONG_WRAP);
     lv_obj_set_height(s_mu_artist, track ? lv_font_get_line_height(FT.label) : 2 * lv_font_get_line_height(FT.caption));
     ui_text_color(s_mu_artist, track ? s_tile[T_MUSIC].pal.fg2 : (TK.fill_tiles ? s_tile[T_MUSIC].pal.fg2 : TK.text3));
-    bool art = track && g_ui.thumb.data;
-    if (art) lv_image_set_src(s_art, &g_ui.thumb);
+    bool art = track && g_art.thumb.data;
+    if (art) lv_image_set_src(s_art, &g_art.thumb);
     ui_show(s_art, art);
     ui_show(s_art_ph, !art);
     bool progress = track && g_ui.media.dur_s > 0;
@@ -790,7 +790,7 @@ static void light_send(const ui_light_t *l, const char *what)
 {
     char id[48];
     snprintf(id, sizeof(id), "%s:%s", l->id, what);
-    hub_server_send_action("light", id);
+    hub_session_send_action("light", id);
 }
 
 static void lights_refresh(void);
@@ -1269,6 +1269,7 @@ static void home_event(int ev)
 }
 
 const ui_page_t ui_page_home = {
-    .name = "Home", .glyph = UI_GLYPH_HOME, .identity = UI_ID_HOME,
+    .name = "Home", .key = "home", .glyph = UI_GLYPH_HOME, .identity = UI_ID_HOME,
+    .setting = UI_PAGE_NO_SWITCH,
     .build = home_build, .event = home_event,
 };

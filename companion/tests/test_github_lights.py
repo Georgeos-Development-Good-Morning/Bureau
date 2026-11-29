@@ -168,12 +168,12 @@ def test_govee_light_end_to_end():
 
         lights.handle("desk:toggle")
         assert wait_for(lambda: not fake.on)
-        assert lights.handle("desk:on") is True
+        assert lights.handle("desk:on") is None
         assert wait_for(lambda: fake.on)
-        assert lights.handle("desk:on") is True            # on means on, not "switch"
-        assert lights.handle("desk:off") is True
+        assert lights.handle("desk:on") is None            # on means on, not "switch"
+        assert lights.handle("desk:off") is None
         assert wait_for(lambda: not fake.on)
-        assert lights.handle("desk:off:now") is False      # no arguments
+        assert lights.handle("desk:off:now") == "failed"      # no arguments
         lights.handle("desk:run")          # not a scene: ignored
         lights.handle("nope:toggle")       # unknown light: ignored
         assert not fake.on
@@ -194,12 +194,12 @@ def test_govee_colour_and_white_end_to_end():
         assert item()["color"] == "#FFFFFF" and "kelvin" not in item()
 
         # A colour sent to a light that is off turns it on first (Govee ignores colours while off).
-        assert lights.handle("desk:rgb:ff7a00") is True
+        assert lights.handle("desk:rgb:ff7a00") is None
         assert wait_for(lambda: fake.color == (255, 122, 0) and fake.kelvin == 0)
         assert fake.on and fake.seen.index("turn") < fake.seen.index("colorwc")
         assert item()["color"] == "#FF7A00" and item()["on"] is True        # shown at once, in upper case
 
-        assert lights.handle("desk:ct:2700") is True
+        assert lights.handle("desk:ct:2700") is None
         assert wait_for(lambda: fake.kelvin == 2700)
         assert item()["kelvin"] == 2700 and "color" not in item()           # a white, not both
         assert wait_for(lambda: item().get("kelvin") == 2700)               # and the light's report agrees
@@ -207,7 +207,7 @@ def test_govee_colour_and_white_end_to_end():
         sent = len(fake.seen)
         for bad in ("desk:rgb:GG0000", "desk:rgb:FF7A0", "desk:rgb:#FF7A00", "desk:ct:1999", "desk:ct:9001",
                     "desk:ct:²⁷⁰⁰", "desk:ct:"):
-            assert lights.handle(bad) is False, bad
+            assert lights.handle(bad) == "failed", bad
         with pytest.raises(ActionError, match="not configured"):   # no scenes without a Govee key
             lights.handle("desk:scene:s1a2b3c")
         time.sleep(0.1)
@@ -242,14 +242,14 @@ def test_govee_light_found_by_device_id():
     lights = Lights([LightConfig("desk", "Desk lamp", "govee", device="1f-80-c5-32-32-36-72-4e")],
                     control_port=fake.port, listen_port=listen_port, scan_addr=("127.0.0.1", fake.port))
     assert lights.capabilities == {"lights"}
-    assert lights.handle("desk:toggle") is False            # not found yet: nothing sent
-    assert lights.not_found("desk:toggle") and not lights.not_found("nope:toggle")
+    assert lights.handle("desk:toggle") == "not found"       # not found yet: nothing sent
+    assert lights.handle("nope:toggle") == "unknown id"
     assert lights.payload()["lights"][0]["on"] is None
     lights.start()
     try:
-        assert wait_for(lambda: lights.ip("desk") == "127.0.0.1")   # where the answer came from
+        assert wait_for(lambda: lights.govee.ip("desk") == "127.0.0.1")   # where the answer came from
         assert wait_for(lambda: lights.payload()["lights"][0]["on"] is False)
-        assert lights.handle("desk:toggle") is True
+        assert lights.handle("desk:toggle") is None
         assert wait_for(lambda: fake.on)
         assert "scan" in fake.seen
     finally:
@@ -260,54 +260,72 @@ def test_govee_light_found_by_device_id():
 def test_govee_light_follows_a_new_address():
     lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5", device="AA:BB"),
                      LightConfig("fixed", "Fixed", "govee", ip="10.0.0.6")], control_port=9)
-    assert lights.ip("desk") == "10.0.0.5"                   # the given address is the first guess
-    lights._received(govee_message("scan", {"device": "aa:bb", "ip": "1.2.3.4"}), "10.0.0.42")
-    assert lights.ip("desk") == "10.0.0.42"
-    lights._received(govee_message("devStatus", {"onOff": 1, "brightness": 30}), "10.0.0.42")
+    assert lights.govee.ip("desk") == "10.0.0.5"                   # the given address is the first guess
+    lights.govee.received(govee_message("scan", {"device": "aa:bb", "ip": "1.2.3.4"}), "10.0.0.42")
+    assert lights.govee.ip("desk") == "10.0.0.42"
+    lights.govee.received(govee_message("devStatus", {"onOff": 1, "brightness": 30}), "10.0.0.42")
     assert lights.payload()["lights"][0]["on"] is True
-    lights._received(govee_message("devStatus", {"onOff": 1, "brightness": 30}), "10.0.0.5")
+    lights.govee.received(govee_message("devStatus", {"onOff": 1, "brightness": 30}), "10.0.0.5")
     assert lights.payload()["lights"][1]["on"] is None       # an old address means nothing now
     # A light set up by address only never moves.
-    lights._received(govee_message("scan", {"device": "CC:DD"}), "10.0.0.99")
-    assert lights.ip("fixed") == "10.0.0.6"
+    lights.govee.received(govee_message("scan", {"device": "CC:DD"}), "10.0.0.99")
+    assert lights.govee.ip("fixed") == "10.0.0.6"
 
 
-def test_govee_link_searching_then_unreachable():
+class Clock:
+    """Stands in for time.monotonic, so a test can let time pass."""
+
+    def __init__(self, t=1000.0):
+        self.t = t
+
+    def __call__(self):
+        return self.t
+
+
+def test_govee_link_searching_then_unreachable(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(lights_mod.time, "monotonic", clock)
+    sent = []
     lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5"),
                      LightConfig("tv", "TV", "govee", device="AA:BB"),
-                     LightConfig("bed", "Bed", "apple", on="a", off="b")], lambda _: None, control_port=9)
+                     LightConfig("bed", "Bed", "apple", on="a", off="b")], lambda _: None, listen_port=0,
+                    sendto=lambda payload, addr: sent.append((addr[0], json.loads(payload)["msg"]["cmd"])))
     def links():
         return [x.get("link") for x in lights.payload()["lights"]]
     assert links() == ["searching", "searching", None]       # just started; Apple lights never have one
-    lights._started -= SEARCH_S + 1
+    clock.t += SEARCH_S + 1
     assert links() == ["unreachable", "unreachable", None]
     # It answers: back to normal, with its state.
-    lights._received(govee_message("devStatus", {"onOff": 1, "brightness": 60}), "10.0.0.5")
+    lights.govee.received(govee_message("devStatus", {"onOff": 1, "brightness": 60}), "10.0.0.5")
     item = lights.payload()["lights"][0]
     assert "link" not in item and item["on"] is True and item["brightness"] == 60
     # It goes quiet: unreachable, and a tap doesn't make it look reachable again.
-    with lights._lock:
-        lights._state["desk"]["at"] -= STALE_S + 1
+    clock.t += STALE_S + 1
     assert links()[0] == "unreachable"
-    assert lights.handle("desk:toggle") is True              # still sent, in case it hears it
+    assert lights.handle("desk:toggle") is None              # still sent, in case it hears it
+    assert sent == [("10.0.0.5", "turn")]
     assert links()[0] == "unreachable" and lights.payload()["lights"][0]["on"] is None
-    # A light that has only just gone quiet is never "searching" again.
-    lights._started = time.monotonic()
-    assert links()[0] == "unreachable"
+    # A light that has only just gone quiet is never "searching" again, even right after a (re)start.
+    monkeypatch.setattr(lights_mod.threading, "Thread", lambda target, daemon: type(
+        "T", (), {"start": lambda self: None})())
+    lights.start()
+    lights.stop()
+    assert links()[:2] == ["unreachable", "searching"]       # the one never heard from is looked for again
 
 
-def test_govee_scans_often_only_while_a_light_is_missing():
-    lights = Lights([LightConfig("desk", "Desk", "govee", device="AA:BB")], control_port=9)
-    assert lights._needs_scan(1000.0)
-    lights._last_scan = 1000.0
-    assert not lights._needs_scan(1005.0) and lights._needs_scan(1016.0)      # missing: every 15 s
-    lights._received(govee_message("scan", {"device": "AA:BB"}), "10.0.0.2")
-    lights._received(govee_message("devStatus", {"onOff": 0, "brightness": 5}), "10.0.0.2")
-    now = time.monotonic()
-    lights._last_scan = now
-    assert not lights._needs_scan(now + 16) and lights._needs_scan(now + 301)  # answering: every 5 min
+def test_govee_scans_often_only_while_a_light_is_missing(monkeypatch):
+    clock = Clock()
+    monkeypatch.setattr(lights_mod.time, "monotonic", clock)
+    lan = Lights([LightConfig("desk", "Desk", "govee", device="AA:BB")], sendto=lambda payload, addr: None).govee
+    assert lan.scan_if_due(1000.0)
+    assert not lan.scan_if_due(1005.0) and lan.scan_if_due(1016.0)             # missing: every 15 s
+    clock.t = 2000.0
+    lan.received(govee_message("scan", {"device": "AA:BB"}), "10.0.0.2")
+    lan.received(govee_message("devStatus", {"onOff": 0, "brightness": 5}), "10.0.0.2")
+    assert lan.scan_if_due(2000.0)
+    assert not lan.scan_if_due(2016.0) and lan.scan_if_due(2301.0)             # answering: every 5 min
     # Lights set up by address only: no scanning at all.
-    assert not Lights([LightConfig("d", "D", "govee", ip="10.0.0.3")], control_port=9)._needs_scan(1e9)
+    assert not Lights([LightConfig("d", "D", "govee", ip="10.0.0.3")]).govee.scan_if_due(1e9)
 
 
 def test_govee_scan_command_finds_lights():
@@ -389,7 +407,7 @@ def test_apple_lights_run_shortcuts():
     lights.handle("bed:toggle")
     lights.handle("movie:run")
     lights.handle("movie:toggle")      # a scene has no on/off: ignored
-    assert lights.handle("movie:on") is False
+    assert lights.handle("movie:on") == "failed"
     lights.handle("bed:bri:50")        # Apple switches aren't dimmable here: ignored
     lights.handle("bed:off")
     lights.handle("bed:off")           # off twice is off twice, not off then on
