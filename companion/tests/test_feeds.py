@@ -305,6 +305,19 @@ async def test_lights_that_cannot_start_are_reported_and_still_polled():
     assert log.lines == ["lights (start) failed: OSError: port in use"]
 
 
+async def test_lights_that_cannot_be_read_yet_still_rest_between_tries():
+    # Regression: with nothing sent yet, a failing read skipped every nap, and the loop
+    # (which then never awaits) held the whole event loop: no heartbeat, no reconnect.
+    class Unreadable(FakeLights):
+        def payload(self):
+            raise RuntimeError("no state yet")
+
+    log = Log()
+    sent, slept = await drive(LightsFeed(Unreadable()), sleeps=20, trouble=Troubles(log))
+    assert sent == [] and slept == [0.1] * 20
+    assert log.lines == ["lights failed: RuntimeError: no state yet"]
+
+
 async def test_the_real_lights_payload_reaches_the_board_through_the_runner():
     lights = Lights([LightConfig("movie", "Movie time", "apple", shortcut="Movie")], lambda name: None)
     c = companion()

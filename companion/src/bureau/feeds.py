@@ -95,6 +95,7 @@ class Feed:
     sample_label: str | None = None    # `bureau doctor` shows sample() under this label
 
     last: dict[str, Any] | None = None  # what the board last got from this feed (the runner keeps it)
+    refreshed = False                   # refresh() was called since this round began
 
     @property
     def capabilities(self) -> set[str]:
@@ -120,6 +121,7 @@ class Feed:
     def refresh(self) -> None:
         """Send the next reading even if it equals the last one (after an action from the board)."""
         self.last = None
+        self.refreshed = True
 
     def sample(self) -> Any:
         """Blocking: one reading for `bureau doctor`."""
@@ -148,6 +150,7 @@ class FeedRunner:
             self.trouble(f"{feed.name} (start)", e)
         failures = 0
         while True:
+            feed.refreshed = False
             started = self.clock()
             delay = feed.period
             try:
@@ -176,8 +179,10 @@ class FeedRunner:
             await self.sleep(delay)
             return
         # Short naps, so a tap's result goes out without waiting a full period.
+        # Only a refresh ends the rest early: a feed with nothing sent yet (its reads are
+        # failing) still rests, or the loop would spin without ever yielding.
         for _ in range(int(delay / feed.nap)):
-            if feed.last is None:
+            if feed.refreshed:
                 break
             await self.sleep(feed.nap)
 
