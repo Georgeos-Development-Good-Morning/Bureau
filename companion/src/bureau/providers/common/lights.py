@@ -1,10 +1,12 @@
 """Smart lights for the board's Lights tab.
 
-Two kinds, both set up in config.toml:
+Three kinds, all set up in config.toml:
 
 - govee: Govee lights, controlled directly over the local network (Govee's
   "LAN Control", which has to be switched on for each light in the Govee Home
-  app). No account or key. The light also reports whether it is on.
+  app). No account or key, except for scenes (below). The light also reports whether it is on.
+- govee-ble: Govee lights without LAN Control, over this computer's Bluetooth (govee_ble.py).
+  Only while the light is in range of the computer; the light answers status questions too.
 - apple: anything in Apple Home, by running a shortcut from the Shortcuts app.
   Apple gives outside programs no direct way into Home, so this works on a Mac
   only, and the companion can't ask whether a light is on: a switch (an `on`
@@ -19,6 +21,10 @@ its address and its device id (which never changes).
 A Govee light is set up by its `device` id (`bureau govee-scan --add` writes
 these), so the companion finds its address itself and follows it when the
 router hands out a new one. A light set up with only an `ip` keeps that address.
+
+Colours and whites go over the LAN too (`colorwc`). Scenes don't exist in the LAN
+protocol: they come from Govee's cloud API (govee_cloud.py), only for lights set up
+by device id and only with a Govee API key in the keychain.
 """
 
 from __future__ import annotations
@@ -32,6 +38,10 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import Any, Callable
+
+from ..base import ActionError
+from . import govee_ble
+from .govee_cloud import GoveeCloud, Scene, pick_scenes
 
 log = logging.getLogger(__name__)
 
@@ -47,18 +57,31 @@ SEARCH_S = 10.0          # after starting, a light that hasn't answered yet is "
 ALERT_RGB = (255, 110, 0)  # alert(): orange by default (an agent session needs you)...
 ALERT_HOLD_S = 5.0         # ...for this long, before the light goes back to its own colour
 USAGE_RGB = (255, 0, 0)    # red: the Claude plan's current session is nearly used up
+KELVIN_MIN, KELVIN_MAX = 2000, 9000   # the whites the board can ask for (Govee's LAN range)
+SCENES_CHECK_S = 30.0      # how often the scene fetcher looks for work
+SCENES_REFRESH_S = 6 * 3600.0   # a light's scene list, fetched again after this long...
+SCENES_RETRY_S = 600.0          # ...or after this long when fetching it failed
+_HEX6 = frozenset("0123456789abcdefABCDEF")
+BLE_POLL_S = 30.0          # Bluetooth lights: how often they are asked for their state...
+BLE_STALE_S = 100.0        # ...state unknown after this long without an answer...
+BLE_SEARCH_S = 45.0        # ..."searching" this long after starting
+BLE_BACKOFF_MAX_S = 120.0  # one that doesn't answer is asked less often, down to this (back within 2 min)
 
 
 @dataclass
 class LightConfig:
     id: str
     name: str
-    kind: str             # "govee" | "apple"
+    kind: str             # "govee" | "govee-ble" | "apple"
     ip: str = ""          # govee: a fixed address...
     device: str = ""      # ...or its device id, and the address is found on the network
     shortcut: str = ""    # apple: a scene
     on: str = ""          # apple: a switch...
     off: str = ""         # ...made of two shortcuts
+    sku: str = ""         # govee: the model ("H6008"); found by the scan when not given. govee-ble: its model
+    scenes: tuple[str, ...] = ()   # govee: the scenes to offer, by name; empty: the first ones Govee lists
+    address: str = ""     # govee-ble: the Bluetooth address
+    dialect: str = ""     # govee-ble: "legacy" | "rgbic" | "rgbww" when the model table guesses wrong
 
     @property
     def is_scene(self) -> bool:
@@ -67,6 +90,19 @@ class LightConfig:
 
 def govee_message(cmd: str, data: dict[str, Any]) -> bytes:
     return json.dumps({"msg": {"cmd": cmd, "data": data}}, separators=(",", ":")).encode()
+
+
+def colorwc_data(st: dict[str, Any]) -> dict[str, Any]:
+    """The `colorwc` data for a state holding "kelvin" (a white) or "color" (r, g, b)."""
+    if "kelvin" in st:
+        return {"color": {"r": 0, "g": 0, "b": 0}, "colorTemInKelvin": st["kelvin"]}
+    r, g, b = st["color"]
+    return {"color": {"r": r, "g": g, "b": b}, "colorTemInKelvin": 0}
+
+
+def ble_scene_id(code: int) -> str:
+    """A Bluetooth light's built-in scene, as the board names it ("b0009")."""
+    return f"b{code:04x}"
 
 
 def normalize_device(device: str) -> str:
@@ -226,8 +262,11 @@ class Lights:
 
     def __init__(self, configs: list[LightConfig], run_apple_shortcut: Callable[[str], None] | None = None,
                  control_port: int = GOVEE_CONTROL_PORT, listen_port: int = GOVEE_LISTEN_PORT,
-                 scan_addr: tuple[str, int] = GOVEE_SCAN) -> None:
+                 scan_addr: tuple[str, int] = GOVEE_SCAN, cloud: GoveeCloud | None = None,
+                 ble: govee_ble.BleLink | None = None) -> None:
         self.run_apple_shortcut = run_apple_shortcut
+        self.cloud = cloud
+        self.ble = ble
         self.control_port = control_port
         self.listen_port = listen_port
         self.scan_addr = scan_addr
@@ -237,19 +276,33 @@ class Lights:
                 if c.device:
                     c.device = normalize_device(c.device)
                 self.lights.append(c)
+            elif c.kind == "govee-ble" and c.address:
+                c.address = normalize_device(c.address)
+                self.lights.append(c)
             elif c.kind == "apple" and (c.shortcut or (c.on and c.off)):
                 if run_apple_shortcut:
                     self.lights.append(c)
                 else:
                     log.warning("light %r: Apple Home shortcuts only work on a Mac", c.id)
             else:
-                log.warning("light %r is missing settings (govee needs device or ip; "
-                            "apple needs shortcut, or on + off)", c.id)
+                log.warning("light %r is missing settings (govee needs device or ip; govee-ble needs "
+                            "address; apple needs shortcut, or on + off)", c.id)
+        if len(self.lights) > MAX_LIGHTS:
+            log.warning("the board shows %d lights; leaving out %s (the first ones in config.toml are kept)",
+                        MAX_LIGHTS, ", ".join(repr(c.id) for c in self.lights[MAX_LIGHTS:]))
         self.lights = self.lights[:MAX_LIGHTS]
         self._state: dict[str, dict[str, Any]] = {}   # id -> {"on", "brightness", "at"}
         # id -> current address. A light set up by device id starts at its `ip`, if
         # given, and follows whatever address its scan answers come from.
         self._ip: dict[str, str] = {c.id: c.ip for c in self.lights if c.kind == "govee" and c.ip}
+        # Scenes (cloud): id -> model, id -> what the board is offered, id -> when to fetch again.
+        self._sku: dict[str, str] = {c.id: c.sku for c in self.lights if c.kind == "govee" and c.sku}
+        self._scenes: dict[str, list[Scene]] = {}
+        self._scenes_due: dict[str, float] = {}
+        # Bluetooth: polling started (once), and per light the wait after failed reads.
+        self._ble_polling = False
+        self._ble_wait: dict[str, float] = {}
+        self._ble_next: dict[str, float] = {}
         self._last_scan = float("-inf")
         self._started = time.monotonic()
         self._lock = threading.Lock()
@@ -263,6 +316,8 @@ class Lights:
     # ---- network ----------------------------------------------------------
     def start(self) -> None:
         """Open the socket and start listening for, and asking for, light status."""
+        if any(c.kind == "govee-ble" for c in self.lights) and not self._stop.is_set():
+            self._start_ble()
         if self._sock or not any(c.kind == "govee" for c in self.lights):
             return
         self._started = time.monotonic()
@@ -289,12 +344,120 @@ class Lights:
         self._sock = sock
         threading.Thread(target=self._listen, daemon=True).start()
         threading.Thread(target=self._poll, daemon=True).start()
+        if self.cloud and any(c.kind == "govee" and c.device for c in self.lights):
+            threading.Thread(target=self._scene_loop, daemon=True).start()
 
     def stop(self) -> None:
         self._stop.set()
         if self._sock:
             self._sock.close()
             self._sock = None
+        if self.ble:
+            self.ble.stop()
+
+    # ---- Bluetooth ----------------------------------------------------------
+    def _start_ble(self) -> None:
+        """Once: start() runs again every time the board reconnects."""
+        if self._ble_polling:
+            return
+        self._ble_polling = True
+        if self.ble is None:
+            if not govee_ble.bluetooth_available():
+                log.warning("Bluetooth lights need the bluetooth extra: add --extra bluetooth to "
+                            "your usual `uv sync` (it removes extras it isn't given)")
+                return
+            self.ble = govee_ble.BleLink()
+        self.ble.start()
+        threading.Thread(target=self._ble_poll, daemon=True).start()
+
+    def _ble_poll(self) -> None:
+        while not self._stop.is_set():
+            now = time.monotonic()
+            for c in self.lights:
+                if c.kind == "govee-ble" and not self._stop.is_set() and now >= self._ble_next.get(c.id, 0.0):
+                    self.read_ble(c)
+            self._stop.wait(BLE_POLL_S)
+
+    def read_ble(self, c: LightConfig) -> None:
+        """Blocking (Bluetooth). Asks one light for its power, brightness and colour. One that doesn't
+        answer is asked less and less often (up to every BLE_BACKOFF_MAX_S), so it can't keep the
+        radio busy for the lights that are in range."""
+        if not self.ble:
+            return
+        p = govee_ble.profile_for(c.sku, c.dialect)
+        asked = time.monotonic()
+        replies = self.ble.exchange(c.address, govee_ble.QUERIES)
+        status = govee_ble.parse_status(replies or [], p)
+        if "on" not in status:
+            # Not answering: its state goes stale on its own.
+            wait = min(BLE_BACKOFF_MAX_S, max(BLE_POLL_S, self._ble_wait.get(c.id, BLE_POLL_S / 2) * 2))
+            self._ble_wait[c.id] = wait
+            self._ble_next[c.id] = time.monotonic() + wait
+            return
+        self._ble_wait.pop(c.id, None)
+        self._ble_next.pop(c.id, None)
+        with self._lock:
+            prev = self._state.get(c.id, {})
+            if prev.get("at", float("-inf")) >= asked:
+                return   # a tap was acknowledged while this was on its way: that is newer
+            st: dict[str, Any] = {"on": status["on"], "brightness": status.get("brightness", prev.get("brightness", 100)),
+                                  "mode": status.get("mode"), "at": time.monotonic()}
+            if "color" in status or "kelvin" in status:
+                st.update({k: status[k] for k in ("color", "kelvin") if k in status})
+            elif status.get("mode") == govee_ble.RGBIC and prev.get("mode") == govee_ble.RGBIC:
+                # An RGBIC light only says it shows one colour or white (an H6102 reads back
+                # `15 01 00 00` for both), not which: the one it last acknowledged is still it.
+                st.update({k: prev[k] for k in ("color", "kelvin") if k in prev})
+            self._state[c.id] = st
+
+    def _handle_ble(self, light: LightConfig, verb: str, arg: str, st: dict[str, Any]) -> bool:
+        """A tap on a Bluetooth light: the frames, then the light's acks are its answer."""
+        if not self.ble:
+            raise ActionError("missing dependency")
+        p = govee_ble.profile_for(light.sku, light.dialect)
+        frames: list[bytes] = []
+        if verb in ("toggle", "on", "off") and not arg:
+            st["on"] = (not st["on"]) if verb == "toggle" else verb == "on"
+            frames.append(govee_ble.power_frame(st["on"]))
+        elif verb == "bri" and arg.isascii() and arg.isdigit() and len(arg) <= 3:
+            st["brightness"] = max(1, min(100, int(arg)))
+            frames.append(govee_ble.brightness_frame(st["brightness"], p))
+        elif verb == "rgb" and len(arg) == 6 and set(arg) <= _HEX6:
+            st.pop("kelvin", None)
+            st["color"] = (int(arg[0:2], 16), int(arg[2:4], 16), int(arg[4:6], 16))
+            st["mode"] = p.dialect
+            frames.append(govee_ble.color_frame(st["color"], p))
+        elif verb == "ct" and arg.isascii() and arg.isdigit() and len(arg) <= 5 and KELVIN_MIN <= int(arg) <= KELVIN_MAX:
+            st.pop("color", None)
+            st["kelvin"] = int(arg)
+            st["mode"] = p.dialect
+            frames.append(govee_ble.white_frame(st["kelvin"], p))
+        elif verb == "scene":
+            code = next((code for code in p.scenes.values() if ble_scene_id(code) == arg), None)
+            if code is None:
+                raise ActionError("unknown id")
+            st.pop("color", None)
+            st.pop("kelvin", None)
+            st["mode"] = govee_ble.SCENE_MODE
+            frames.append(govee_ble.scene_frame(code))
+        else:
+            log.warning("light %r can't do %r", light.id, f"{verb}:{arg}")
+            return False
+        if verb not in ("toggle", "on", "off") and not st["on"]:
+            frames.insert(0, govee_ble.power_frame(True))   # brightness, colours and scenes light it up
+            st["on"] = True
+        replies = self.ble.exchange(light.address, frames)
+        if replies is None:
+            raise ActionError("not found")   # out of range, switched off at the wall, Bluetooth off
+        if not all(govee_ble.acked(replies, f) for f in frames):
+            return False
+        # Every frame acknowledged by the light itself: that is its answer. It is reachable again,
+        # so it goes back to the normal status reads.
+        self._ble_wait.pop(light.id, None)
+        self._ble_next.pop(light.id, None)
+        with self._lock:
+            self._state[light.id] = {**st, "at": time.monotonic()}
+        return True
 
     def ip(self, light_id: str) -> str:
         """The light's current address, or "" while it hasn't been found."""
@@ -355,7 +518,11 @@ class Lights:
             moved = []
             with self._lock:
                 for c in self.lights:
-                    if c.kind == "govee" and c.device == found["device"] and self._ip.get(c.id) != ip:
+                    if c.kind != "govee" or c.device != found["device"]:
+                        continue
+                    if not c.sku and found["model"] != "?":
+                        self._sku[c.id] = found["model"]
+                    if self._ip.get(c.id) != ip:
                         log.info("light %r is at %s", c.id, ip)
                         self._ip[c.id] = ip
                         moved.append(c)
@@ -391,6 +558,36 @@ class Lights:
                     self._send(c, "devStatus", {})
             self._stop.wait(POLL_S)
 
+    def _scene_loop(self) -> None:
+        while not self._stop.is_set():
+            self.fetch_scenes(time.monotonic())
+            self._stop.wait(SCENES_CHECK_S)
+
+    def fetch_scenes(self, now: float) -> None:
+        """Blocking (network). Fetches the scene list of each light that is due and whose model is
+        known; a failure is logged and tried again later, keeping the list the board already has."""
+        if not self.cloud:
+            return
+        for c in self.lights:
+            with self._lock:
+                sku = self._sku.get(c.id, "")
+                due = self._scenes_due.get(c.id, float("-inf"))
+            if c.kind != "govee" or not c.device or not sku or now < due:
+                continue
+            try:
+                picked = pick_scenes(self.cloud.scenes(sku, c.device), list(c.scenes))
+            except Exception as e:   # network, bad key, rate limit: keep what we had
+                log.warning("couldn't get the scenes of light %r from Govee: %s", c.id, e)
+                with self._lock:
+                    self._scenes_due[c.id] = now + SCENES_RETRY_S
+                continue
+            if c.scenes and len(picked) < len(c.scenes):
+                log.warning("light %r: only %d of its %d configured scenes exist in Govee",
+                            c.id, len(picked), len(c.scenes))
+            with self._lock:
+                self._scenes[c.id] = picked
+                self._scenes_due[c.id] = now + SCENES_REFRESH_S
+
     # ---- what the board sees ------------------------------------------------
     def payload(self) -> dict[str, Any]:
         out = []
@@ -403,16 +600,32 @@ class Lights:
                 st = self._state.get(c.id)
                 item: dict[str, Any] = {"id": c.id, "name": c.name, "kind": "light", "on": None,
                                         "can_on_off": True}
+                govee = c.kind in ("govee", "govee-ble")
+                stale_s, search_s = (BLE_STALE_S, BLE_SEARCH_S) if c.kind == "govee-ble" else (STALE_S, SEARCH_S)
+                if govee:
+                    item["can_color"] = True
+                if c.kind == "govee-ble":
+                    item["via"] = "bluetooth"   # the board then suggests checking Bluetooth, not LAN Control
                 if c.kind == "apple":
                     pass  # what was last sent isn't the light's state: it stays unknown
-                elif st and now - st["at"] < STALE_S:
+                elif st and now - st["at"] < stale_s:
                     item["on"] = st["on"]
-                    if c.kind == "govee":
-                        item["brightness"] = st["brightness"]
-                elif c.kind == "govee":
+                    item["brightness"] = st["brightness"]
+                    if "kelvin" in st:
+                        item["kelvin"] = max(KELVIN_MIN, min(KELVIN_MAX, st["kelvin"]))
+                    elif "color" in st:
+                        item["color"] = "#{:02X}{:02X}{:02X}".format(*st["color"])
+                elif govee:
                     # Not "unverifiable" like an Apple light: this one would answer if it could.
-                    searching = st is None and now - self._started < SEARCH_S
+                    searching = st is None and now - self._started < search_s
                     item["link"] = "searching" if searching else "unreachable"
+                if c.kind == "govee-ble":
+                    ble_scenes = govee_ble.profile_for(c.sku, c.dialect).scenes
+                    if ble_scenes:
+                        item["scenes"] = [{"id": ble_scene_id(code), "name": name}
+                                          for name, code in ble_scenes.items()]
+                elif scenes := self._scenes.get(c.id):
+                    item["scenes"] = [{"id": s.sid, "name": s.name} for s in scenes]
                 out.append(item)
         return {"lights": out}
 
@@ -424,10 +637,11 @@ class Lights:
         return bool(light and light.kind == "govee" and not self.ip(light.id))
 
     def handle(self, action: str) -> bool:
-        """action is "<id>:toggle", "<id>:on", "<id>:off", "<id>:bri:<0-100>" or "<id>:run".
+        """action is "<id>:toggle", "<id>:on", "<id>:off", "<id>:bri:<0-100>", "<id>:run",
+        "<id>:rgb:RRGGBB", "<id>:ct:<kelvin>" or "<id>:scene:<scene id>".
 
         Returns False when there is no such light, it can't do that (nothing sent),
-        or sending / running it failed.
+        or sending / running it failed. A scene that can't be started raises ActionError.
         """
         light_id, _, rest = action.partition(":")
         light = next((c for c in self.lights if c.id == light_id), None)
@@ -438,6 +652,8 @@ class Lights:
         with self._lock:
             st = dict(self._state.get(light.id) or {"on": False, "brightness": 100})
 
+        if light.kind == "govee-ble":
+            return self._handle_ble(light, verb, arg, st)
         if light.kind == "govee" and not self.ip(light.id):
             log.warning("light %r hasn't been found on the network yet (is LAN Control on?)", light.id)
             return False
@@ -458,6 +674,33 @@ class Lights:
             st["on"] = True
             if not self._send(light, "brightness", {"value": st["brightness"]}):
                 return False
+        elif verb in ("rgb", "ct") and light.kind == "govee":
+            if verb == "rgb" and len(arg) == 6 and set(arg) <= _HEX6:
+                st.pop("kelvin", None)
+                st["color"] = (int(arg[0:2], 16), int(arg[2:4], 16), int(arg[4:6], 16))
+            elif (verb == "ct" and arg.isascii() and arg.isdigit() and len(arg) <= 5
+                  and KELVIN_MIN <= int(arg) <= KELVIN_MAX):
+                st.pop("color", None)
+                st["kelvin"] = int(arg)
+            else:
+                log.warning("light %r can't do %r", light.id, rest)
+                return False
+            # A colour sent to a light that is off isn't seen: switch it on first.
+            if not st["on"] and not self._send(light, "turn", {"value": 1}):
+                return False
+            st["on"] = True
+            if not self._send(light, "colorwc", colorwc_data(st)):
+                return False
+        elif verb == "scene" and light.kind == "govee":
+            with self._lock:
+                scenes, sku = self._scenes.get(light.id, []), self._sku.get(light.id, "")
+            scene = next((s for s in scenes if s.sid == arg), None)
+            if not self.cloud or not scene:
+                log.warning("light %r has no scene %r", light.id, arg)
+                # A list the board showed before a refresh, or no Govee key: say which.
+                raise ActionError("unknown id" if self.cloud else "not configured")
+            self.cloud.run_scene(sku, light.device, scene)
+            return True   # the light reports no scene: its next status says the rest
         else:
             log.warning("light %r can't do %r", light.id, rest)
             return False
@@ -501,11 +744,7 @@ class Lights:
                         and ("color" in st or "kelvin" in st)):
                     go.append((light, dict(st)))
 
-        def colour_of(st: dict[str, Any]) -> dict[str, Any]:
-            if "kelvin" in st:
-                return {"color": {"r": 0, "g": 0, "b": 0}, "colorTemInKelvin": st["kelvin"]}
-            r, g, b = st["color"]
-            return {"color": {"r": r, "g": g, "b": b}, "colorTemInKelvin": 0}
+        colour_of = colorwc_data
 
         def put_back() -> None:
             for light, st in go:

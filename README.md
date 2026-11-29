@@ -136,6 +136,12 @@ Apple Home lights go through the Shortcuts app on a Mac, so Bureau can't read
 them back: they're marked **Unverifiable** and get separate **On** and **Off**
 buttons instead of a toggle that would have to guess.
 
+Govee lights also get a colour button next to the brightness bar: it opens eight
+colours, three whites (warm, neutral, cool) and, with a Govee API key, up to eight of
+the light's own scenes. A colour or white is pending until the light reports it. A
+scene can't be read back over the LAN, so it says **Sent**, or **Failed · reason**
+when the companion reports that Govee refused it.
+
 ### Shopping list
 
 | On the board | On your phone |
@@ -443,6 +449,26 @@ are saved by their device id, so the companion finds them again when your router
 gives them a new address; no fixed address needed. (`ip = "..."` instead of
 `device` still works, for a light that keeps one address.)
 
+Colours and whites work over the LAN with nothing else to set up. Scenes (Govee's
+own and your DIY ones) only exist in Govee's cloud: get an API key in the Govee Home
+app (Profile > Settings > Apply for API Key), run `uv run bureau set-govee-key`, and
+the companion fetches the scene list of each light set up by device id (its model comes
+from the scan, or `sku = "H6008"`). The board offers the scenes you name, or else your
+DIY scenes and then Govee's, up to eight.
+
+Govee lights without LAN Control (many strips) work over the computer's Bluetooth: add
+`--extra bluetooth` to your usual `uv sync` (it removes extras you don't list, e.g.
+`uv sync --extra art --extra windows-media --extra bluetooth`), then run
+`uv run bureau govee-scan --ble --add`. Lights you
+already have over the LAN are skipped. They show and behave like the others (on/off,
+brightness, colours, whites; built-in scenes on the models whose codes are known) as
+long as the light is within Bluetooth range of the computer. The first tap after a
+while takes a few seconds while the computer connects; the connection is dropped after
+15 s idle so the Govee app can still reach the light. Govee's Bluetooth protocol is
+unofficial: it was checked on an H6102 strip, other models follow community captures,
+and `dialect = "legacy" | "rgbic" | "rgbww"` overrides the guess for a model that
+ignores colours.
+
 Apple Home (Mac only): make shortcuts in the Shortcuts app and name them. Two
 shortcuts make a switch; one makes a scene button.
 
@@ -452,6 +478,7 @@ id = "desk"
 name = "Desk lamp"
 kind = "govee"
 device = "1F:80:C5:32:32:36:72:4E"   # written by `bureau govee-scan --add`
+scenes = ["Sunrise", "Aurora", "Movie night"]   # optional; needs `bureau set-govee-key`
 
 [[lights]]
 id = "bedroom"
@@ -528,7 +555,8 @@ installed). Global options: `--host`, `--port`, `-v`.
 | `bureau set-token` | Store a board token by hand (pairing is easier) |
 | `bureau set-stm-key` | Store the STM API key |
 | `bureau set-github-token` | Store a GitHub token |
-| `bureau govee-scan [--add]` | Find Govee lights with LAN Control on; `--add` names them and adds them to the config |
+| `bureau set-govee-key` | Store a Govee API key (for light scenes; colours don't need it) |
+| `bureau govee-scan [--ble] [--add]` | Find Govee lights with LAN Control on (`--ble`: over Bluetooth, for lights without it); `--add` names them and adds them to the config |
 | `bureau claude-setup [--write] [--remove] [--settings PATH]` | Add or remove Bureau's Claude Code hooks |
 | `bureau claude-hook`, `bureau claude-statusline [--then CMD]` | Run by Claude Code, not by you |
 | `bureau omp-setup [--write] [--remove]` | Add or remove the omp extension that reports omp sessions |
@@ -635,6 +663,7 @@ exists).
 - [ ] Validation on real hardware (performance, touch, OTA rollback, long runs)
 - [ ] Encrypted transport (TLS)
 - [ ] Packaged installers and a tray icon for Windows and macOS
+- [ ] Pick Spotify playlists and devices from the board ([plan](docs/SPOTIFY_PLAN.md))
 
 ### Portable mode
 

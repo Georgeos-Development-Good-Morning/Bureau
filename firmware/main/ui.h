@@ -140,6 +140,14 @@ typedef struct {
 // Why a light's state is unknown (on == -1), when the companion says.
 enum { UI_LINK_OK, UI_LINK_SEARCHING, UI_LINK_UNREACHABLE };
 
+// A light's own scenes (Govee's, through the companion), named back as "<light id>:scene:<id>".
+#define UI_LIGHT_SCENES 8
+
+typedef struct {
+    char id[8];      // the companion's short id ("s3"): ASCII letters, digits, '-' and '_'
+    char name[24];
+} ui_light_scene_t;
+
 typedef struct {
     char id[24];
     char name[32];
@@ -148,6 +156,12 @@ typedef struct {
     int brightness;  // 1-100, or -1 when the light can't be dimmed from here
     int link;        // UI_LINK_*: OK unless the companion is looking for the light or can't reach it
     bool can_on_off; // takes "on" / "off" actions as well as "toggle" (`can_on_off` in PROTOCOL.md)
+    bool can_color;  // takes "rgb:RRGGBB" and "ct:<kelvin>" (`can_color` in PROTOCOL.md)
+    int32_t color;   // the colour it shows, 0xRRGGBB; -1 when unknown or showing white
+    int kelvin;      // the white it shows, 2000-9000 K; -1 when unknown or showing a colour
+    ui_light_scene_t scenes[UI_LIGHT_SCENES];
+    int n_scenes;
+    bool bluetooth;  // reached through the computer's Bluetooth (`via` in PROTOCOL.md): different hints
 } ui_light_t;
 
 // Agenda: days until events, and whether websites are up.

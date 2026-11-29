@@ -87,5 +87,19 @@ for lang in $LANGS; do
   extra "board-all-selftest-tone-$lang" BUREAU_CAPS=all BUREAU_MIC=0 BUREAU_SCROLL=9999 BUREAU_TAP=700,72 "$SIM" "$out/shot.ppm" "$lang" all selftest
   extra "board-all-night-$lang" BUREAU_CAPS=all BUREAU_CLOCK=23:30 BUREAU_OFF=17 BUREAU_WAIT=70 "$SIM" "$out/shot.ppm" "$lang" all ambient
 done
+# Lights with colours and Govee scenes: the colour sheet (extreme scene names, colours only),
+# unreachable lights, a colour tap confirmed, a refused scene, and the computer leaving with the sheet open.
+for lang in $LANGS; do
+  for lights in color color6 color8 colorlink; do
+    extra "lights-$lights-$lang" BUREAU_LIGHTS=$lights "$SIM" "$out/shot.ppm" "$lang" all lights
+    extra "lights-$lights-sheet-$lang" BUREAU_LIGHTS=$lights BUREAU_SEQ=colors:0,frost,midnight "$SIM" "$out/shot.ppm" "$lang" all lights
+  done
+  extra "lights-color-shelf-$lang" BUREAU_LIGHTS=color6 BUREAU_SEQ=colors:4 "$SIM" "$out/shot.ppm" "$lang" all lights
+  extra "lights-color-red-$lang" BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,tap:92:170,shows:FD2C20 "$SIM" "$out/shot.ppm" "$lang" all lights
+  extra "lights-scene-refused-$lang" BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,tap:122:308 \
+    BUREAU_RESULT="light,desk:scene:s1a2b3c,0,unknown id" "$SIM" "$out/shot.ppm" "$lang" all lights
+  extra "lights-color-offline-$lang" BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,off,wait:20 "$SIM" "$out/shot.ppm" "$lang" all lights
+  extra "lights-none-$lang" BUREAU_LIGHTS=none "$SIM" "$out/shot.ppm" "$lang" all lights
+done
 echo "asan sweep: $runs renders, $failed failed"
 [ "$failed" -eq 0 ]

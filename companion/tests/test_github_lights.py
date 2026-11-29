@@ -10,6 +10,7 @@ import tomllib
 import pytest
 
 from bureau import config
+from bureau.providers.base import ActionError
 from bureau.providers.common.github import Github, GithubConfig, parse_ci, parse_contributions
 from bureau.govee_setup import add_lights, make_id
 from bureau.providers.common import lights as lights_mod
@@ -89,7 +90,7 @@ def test_govee_messages():
 
 
 class FakeGovee:
-    """A pretend Govee light on localhost: obeys turn / brightness, answers devStatus."""
+    """A pretend Govee light on localhost: obeys turn / brightness / colorwc, answers devStatus."""
 
     def __init__(self, device="1F:80:C5:32:32:36:72:4E"):
         self.device = device
@@ -98,6 +99,7 @@ class FakeGovee:
         self.sock.settimeout(0.2)
         self.port = self.sock.getsockname()[1]
         self.on, self.brightness, self.reply_port, self.seen = False, 40, 0, []
+        self.color, self.kelvin = (255, 255, 255), 0
         self.running = True
         threading.Thread(target=self.loop, daemon=True).start()
 
@@ -113,8 +115,14 @@ class FakeGovee:
                 self.on = bool(msg["data"]["value"])
             elif msg["cmd"] == "brightness":
                 self.brightness = msg["data"]["value"]
+            elif msg["cmd"] == "colorwc":
+                c = msg["data"]["color"]
+                self.color, self.kelvin = (c["r"], c["g"], c["b"]), msg["data"]["colorTemInKelvin"]
             elif msg["cmd"] == "devStatus":
-                reply = govee_message("devStatus", {"onOff": int(self.on), "brightness": self.brightness})
+                r, g, b = self.color
+                reply = govee_message("devStatus", {"onOff": int(self.on), "brightness": self.brightness,
+                                                    "color": {"r": r, "g": g, "b": b},
+                                                    "colorTemInKelvin": self.kelvin})
                 self.sock.sendto(reply, ("127.0.0.1", self.reply_port))
             elif msg["cmd"] == "scan":
                 # Real lights report their own address; the companion must ignore it.
@@ -143,7 +151,7 @@ def test_govee_light_end_to_end():
                     control_port=fake.port, listen_port=listen_port)
     assert lights.capabilities == {"lights"}
     assert lights.payload() == {"lights": [{"id": "desk", "name": "Desk lamp", "kind": "light", "on": None,
-                                            "can_on_off": True, "link": "searching"}]}
+                                            "can_on_off": True, "can_color": True, "link": "searching"}]}
     lights.start()
     try:
         # The light's own report arrives.
@@ -169,6 +177,41 @@ def test_govee_light_end_to_end():
         lights.handle("desk:run")          # not a scene: ignored
         lights.handle("nope:toggle")       # unknown light: ignored
         assert not fake.on
+    finally:
+        lights.stop()
+        fake.running = False
+
+
+def test_govee_colour_and_white_end_to_end():
+    fake = FakeGovee()
+    fake.reply_port = free_udp_port()
+    lights = Lights([LightConfig("desk", "Desk lamp", "govee", ip="127.0.0.1")],
+                    control_port=fake.port, listen_port=fake.reply_port)
+    lights.start()
+    try:
+        item = lambda: lights.payload()["lights"][0]
+        assert wait_for(lambda: item()["on"] is False)
+        assert item()["color"] == "#FFFFFF" and "kelvin" not in item()
+
+        # A colour sent to a light that is off turns it on first (Govee ignores colours while off).
+        assert lights.handle("desk:rgb:ff7a00") is True
+        assert wait_for(lambda: fake.color == (255, 122, 0) and fake.kelvin == 0)
+        assert fake.on and fake.seen.index("turn") < fake.seen.index("colorwc")
+        assert item()["color"] == "#FF7A00" and item()["on"] is True        # shown at once, in upper case
+
+        assert lights.handle("desk:ct:2700") is True
+        assert wait_for(lambda: fake.kelvin == 2700)
+        assert item()["kelvin"] == 2700 and "color" not in item()           # a white, not both
+        assert wait_for(lambda: item().get("kelvin") == 2700)               # and the light's report agrees
+
+        sent = len(fake.seen)
+        for bad in ("desk:rgb:GG0000", "desk:rgb:FF7A0", "desk:rgb:#FF7A00", "desk:ct:1999", "desk:ct:9001",
+                    "desk:ct:²⁷⁰⁰", "desk:ct:"):
+            assert lights.handle(bad) is False, bad
+        with pytest.raises(ActionError, match="not configured"):   # no scenes without a Govee key
+            lights.handle("desk:scene:s1a2b3c")
+        time.sleep(0.1)
+        assert all(cmd == "devStatus" for cmd in fake.seen[sent:])         # none of them sent anything
     finally:
         lights.stop()
         fake.running = False

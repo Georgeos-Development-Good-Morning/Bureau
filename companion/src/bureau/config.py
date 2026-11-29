@@ -29,6 +29,7 @@ KEYRING_SERVICE = "bureau"
 KEYRING_USER = "board-token"
 KEYRING_STM_USER = "stm-api-key"
 KEYRING_GITHUB_USER = "github-token"
+KEYRING_GOVEE_USER = "govee-api-key"
 
 EXAMPLE = """\
 # Bureau companion config
@@ -98,6 +99,20 @@ icon = "lock"
 # name = "Desk lamp"
 # kind = "govee"
 # device = "1F:80:C5:32:32:36:72:4E"   # or ip = "192.168.1.50" for a fixed address
+# The board can also set a Govee light's colour. For its scenes as well, get an API
+# key (Govee Home app > Profile > Settings > Apply for API Key), run
+# `bureau set-govee-key`, and optionally pick which scenes the board offers (up to 8):
+# scenes = ["Sunrise", "Aurora", "Movie night"]   # leave out for the first ones Govee lists
+#
+# Govee lights without LAN Control, over this computer's Bluetooth (in range of it, and
+# with --extra bluetooth added to your usual `uv sync`): `bureau govee-scan --ble --add`
+# writes these.
+# [[lights]]
+# id = "tv-strip"
+# name = "TV strip"
+# kind = "govee-ble"
+# address = "A4:C1:38:12:34:56"
+# sku = "H6102"
 #
 # Apple Home (Mac only): make shortcuts in the Shortcuts app that control your
 # lights, and name them here. Two shortcuts make a switch; one makes a scene button.
@@ -153,6 +168,7 @@ class Config:
     transit: TransitConfig = field(default_factory=TransitConfig)
     github: GithubConfig = field(default_factory=GithubConfig)
     lights: list[LightConfig] = field(default_factory=list)
+    govee_api_key: str = ""   # scenes for Govee lights (cloud); colours work without it
     countdowns: CountdownConfig = field(default_factory=CountdownConfig)
     sites: list[Site] = field(default_factory=list)
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
@@ -207,6 +223,14 @@ def set_github_token(token: str) -> None:
     _set_secret(KEYRING_GITHUB_USER, token)
 
 
+def get_govee_key() -> str:
+    return _get_secret("BUREAU_GOVEE_KEY", KEYRING_GOVEE_USER)
+
+
+def set_govee_key(key: str) -> None:
+    _set_secret(KEYRING_GOVEE_USER, key)
+
+
 def load(path: Path | None = None) -> Config:
     path = path or config_dir() / "config.toml"
     raw: dict = {}
@@ -256,12 +280,20 @@ def _build(raw: dict, folder: Path) -> Config:
                               repos=[str(r) for r in raw["github"].get("repos", [])])
         if not github.token:
             log.warning("[github] is set but there is no token; run `bureau set-github-token`")
+
+    def scene_names(x: dict) -> tuple[str, ...]:
+        names = x.get("scenes", [])
+        return tuple(str(n) for n in ([names] if isinstance(names, str) else names))
+
     lights = [
         LightConfig(id=str(x["id"]), name=str(x.get("name", x["id"])), kind=str(x.get("kind", "")),
                     ip=str(x.get("ip", "")), device=str(x.get("device", "")), shortcut=str(x.get("shortcut", "")),
-                    on=str(x.get("on", "")), off=str(x.get("off", "")))
+                    on=str(x.get("on", "")), off=str(x.get("off", "")), sku=str(x.get("sku", "")),
+                    scenes=scene_names(x), address=str(x.get("address", "")), dialect=str(x.get("dialect", "")))
         for x in raw.get("lights", [])
     ]
+    # Only look for the key when there is a Govee light to use it for.
+    govee_api_key = get_govee_key() if any(c.kind == "govee" for c in lights) else ""
     cd = raw.get("countdowns", {})
     events = []
     for e in cd.get("events", []):
@@ -304,6 +336,7 @@ def _build(raw: dict, folder: Path) -> Config:
         transit=transit,
         github=github,
         lights=lights,
+        govee_api_key=govee_api_key,
         countdowns=countdowns,
         sites=sites,
         claude=claude,
@@ -323,7 +356,7 @@ def write_example(path: Path | None = None) -> Path:
 
 def secrets(cfg: Config) -> list[str]:
     """Every secret value in a loaded config, for the log filter."""
-    return [cfg.token, cfg.transit.api_key, cfg.github.token, *cfg.countdowns.urls]
+    return [cfg.token, cfg.transit.api_key, cfg.github.token, cfg.govee_api_key, *cfg.countdowns.urls]
 
 
 def secret_sources(cfg: Config) -> dict[str, tuple[str, str]]:
@@ -334,6 +367,7 @@ def secret_sources(cfg: Config) -> dict[str, tuple[str, str]]:
         "board token": (cfg.token, src("BUREAU_TOKEN")),
         "STM key": (cfg.transit.api_key, src("BUREAU_STM_KEY")),
         "GitHub token": (cfg.github.token, src("BUREAU_GITHUB_TOKEN")),
+        "Govee API key": (cfg.govee_api_key, src("BUREAU_GOVEE_KEY")),
     }
 
 

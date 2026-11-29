@@ -1,8 +1,9 @@
-"""`bureau govee-scan [--add]`: find Govee lights and add them to config.toml.
+"""`bureau govee-scan [--ble] [--add]`: find Govee lights and add them to config.toml.
 
-Lights are written with their device id, not their address, so the companion
-keeps finding them when the router hands out a new address. Entries are only
-ever appended; nothing already in the file is changed.
+LAN lights are written with their device id, not their address, so the companion
+keeps finding them when the router hands out a new address. Bluetooth lights are
+written with their Bluetooth address and model. Entries are only ever appended;
+nothing already in the file is changed.
 """
 
 from __future__ import annotations
@@ -11,13 +12,16 @@ import json
 import re
 import tomllib
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from .providers.common.lights import MAX_LIGHTS, normalize_device
 
 NO_LIGHTS = ("no lights answered. In the Govee Home app, open each light's settings and turn on "
              "LAN Control (not every model has it). If the companion is running, stop it and try "
-             "again: the lights answer on a port it also listens on.")
+             "again: the lights answer on a port it also listens on. Lights without LAN Control: "
+             "try `bureau govee-scan --ble`.")
+NO_BLE_LIGHTS = ("no Govee lights heard over Bluetooth. Is Bluetooth on, and the light powered and "
+                 "within a few metres?")
 NAME_BYTES = 31   # the board keeps names up to 31 bytes of UTF-8
 
 
@@ -34,16 +38,20 @@ def make_id(name: str, taken: set[str]) -> str:
     return light_id
 
 
-def print_found(found: list[dict[str, str]], out: Callable[[str], None] = print) -> None:
+def print_found(found: list[dict[str, Any]], out: Callable[[str], None] = print) -> None:
     for light in found:
-        out(f"{light['ip']:<16} model {light['model']:<8} device {light['device']}")
+        if "address" in light:
+            out(f"{light['address']}  model {light['model']:<8} signal {light['rssi']} dBm  ({light['name']})")
+        else:
+            out(f"{light['ip']:<16} model {light['model']:<8} device {light['device']}")
     if not found:
         out(NO_LIGHTS)
 
 
-def add_lights(found: list[dict[str, str]], path: Path,
+def add_lights(found: list[dict[str, Any]], path: Path,
                ask: Callable[[str], str] = input, out: Callable[[str], None] = print) -> int:
-    """Ask for a name for each new light and append it to config.toml. -> how many were added."""
+    """Ask for a name for each new light and append it to config.toml. -> how many were added.
+    `found` holds LAN lights ({"ip", "device", "model"}) or Bluetooth ones ({"address", "model"})."""
     if not found:
         out(NO_LIGHTS)
         return 0
@@ -59,23 +67,37 @@ def add_lights(found: list[dict[str, str]], path: Path,
                  for x in existing if x.get("kind") == "govee" and x.get("device")}
     by_ip = {str(x["ip"]): str(x.get("id", "?"))
              for x in existing if x.get("kind") == "govee" and x.get("ip") and not x.get("device")}
+    by_address = {normalize_device(str(x["address"])): str(x.get("id", "?"))
+                  for x in existing if x.get("kind") == "govee-ble" and x.get("address")}
     count = len(existing)
 
     blocks: list[str] = []
     for light in found:
-        if light["device"] in by_device:
-            out(f"{light['model']} at {light['ip']} is already set up as {by_device[light['device']]!r}")
+        ble = "address" in light
+        label = f"{light['model']} {light['address']}" if ble else f"{light['model']} at {light['ip']}"
+        if ble:
+            address = normalize_device(light["address"])
+            if address in by_address:
+                out(f"{label} is already set up as {by_address[address]!r}")
+                continue
+            # A LAN light's device id is two bytes and then its Bluetooth address.
+            lan = next((lid for dev, lid in by_device.items() if dev.endswith(address)), None)
+            if lan:
+                out(f"{label} is already set up as {lan!r} over the LAN (better: no Bluetooth needed)")
+                continue
+        elif light["device"] in by_device:
+            out(f"{label} is already set up as {by_device[light['device']]!r}")
             continue
-        if light["ip"] in by_ip:
-            out(f"{light['model']} at {light['ip']} is set up as {by_ip[light['ip']]!r} by address. Add\n"
+        elif light["ip"] in by_ip:
+            out(f"{label} is set up as {by_ip[light['ip']]!r} by address. Add\n"
                 f"    device = {toml_str(light['device'])}\n"
                 f"  to it in {path.name} so it keeps working if the address changes.")
             continue
         if count >= MAX_LIGHTS:
-            out(f"the board shows up to {MAX_LIGHTS} lights; {light['model']} at {light['ip']} was left out")
+            out(f"the board shows up to {MAX_LIGHTS} lights; {label} was left out")
             continue
         try:
-            name = ask(f"Name for {light['model']} at {light['ip']} (Enter to skip): ").strip()
+            name = ask(f"Name for {label} (Enter to skip): ").strip()
         except EOFError:
             break
         if not name:
@@ -86,8 +108,12 @@ def add_lights(found: list[dict[str, str]], path: Path,
         light_id = make_id(name, taken)
         taken.add(light_id)
         count += 1
-        blocks.append(f'[[lights]]\nid = {toml_str(light_id)}\nname = {toml_str(name)}\n'
-                      f'kind = "govee"\ndevice = {toml_str(light["device"])}\n')
+        head = f'[[lights]]\nid = {toml_str(light_id)}\nname = {toml_str(name)}\n'
+        if ble:
+            blocks.append(head + f'kind = "govee-ble"\naddress = {toml_str(address)}\n'
+                                 f'sku = {toml_str(light["model"])}\n')
+        else:
+            blocks.append(head + f'kind = "govee"\ndevice = {toml_str(light["device"])}\n')
 
     if not blocks:
         out("nothing added")

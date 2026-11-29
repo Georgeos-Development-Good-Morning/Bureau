@@ -26,6 +26,8 @@ windows-media = [
     "winrt-Windows.Foundation>=2.0; sys_platform == 'win32'",
     "winrt-Windows.Storage.Streams>=2.0; sys_platform == 'win32'",
 ]
+# Govee lights without LAN Control, over this computer's Bluetooth.
+bluetooth = ["bleak>=0.22"]
 
 [project.scripts]
 bureau = "bureau.__main__:main"

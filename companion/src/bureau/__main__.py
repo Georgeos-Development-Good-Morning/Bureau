@@ -1,4 +1,5 @@
-"""bureau [run] | init | pair | autostart | set-token | set-stm-key | set-github-token | govee-scan | update | doctor | board-info
+"""bureau [run] | init | pair | autostart | set-token | set-stm-key | set-github-token | set-govee-key | govee-scan
+| update | doctor | board-info
 | claude-hook | claude-statusline | claude-setup | omp-setup"""
 
 from __future__ import annotations
@@ -53,8 +54,11 @@ def _main(argv: list[str]) -> None:
     sub.add_parser("set-token", help="store a board token by hand in the OS keychain (pairing is easier)")
     sub.add_parser("set-stm-key", help="store the STM (Montréal transit) API key in the OS keychain")
     sub.add_parser("set-github-token", help="store a GitHub personal access token in the OS keychain")
+    sub.add_parser("set-govee-key", help="store a Govee API key in the OS keychain (for light scenes)")
     gs = sub.add_parser("govee-scan", help="find Govee lights on this network (needs LAN Control on)")
     gs.add_argument("--add", action="store_true", help="name the lights found and add them to config.toml")
+    gs.add_argument("--ble", action="store_true",
+                    help="look over Bluetooth instead, for lights without LAN Control (needs the bluetooth extra)")
     up = sub.add_parser("update", help="send new firmware to the board over Wi-Fi")
     up.add_argument("file", help="the firmware file (bureau.bin)")
     sub.add_parser("doctor", help="show what this machine supports")
@@ -109,12 +113,26 @@ def _main(argv: list[str]) -> None:
         config.set_github_token(getpass.getpass("GitHub token: ").strip())
         print("saved to the OS keychain")
         return
+    if args.cmd == "set-govee-key":
+        config.set_govee_key(getpass.getpass("Govee API key: ").strip())
+        print("saved to the OS keychain")
+        return
     if args.cmd == "govee-scan":
-        from .govee_setup import add_lights, print_found
+        from .govee_setup import NO_BLE_LIGHTS, add_lights, print_found
+        from .providers.common import govee_ble
         from .providers.common.lights import govee_scan
 
+        again = "bureau govee-scan --ble --add" if args.ble else "bureau govee-scan --add"
         try:
-            found = govee_scan()
+            if args.ble:
+                if not govee_ble.bluetooth_available():
+                    raise SystemExit("Bluetooth needs the bluetooth extra: add --extra bluetooth to your usual "
+                                     "`uv sync` (it removes extras it isn't given)")
+                found = asyncio.run(govee_ble.discover())
+                if not found:
+                    raise SystemExit(NO_BLE_LIGHTS)
+            else:
+                found = govee_scan()
         except OSError as e:
             raise SystemExit(f"couldn't scan for lights: {e}")
         if args.add:
@@ -122,7 +140,7 @@ def _main(argv: list[str]) -> None:
         else:
             print_found(found)
             if found:
-                print("run `bureau govee-scan --add` to name them and add them to config.toml")
+                print(f"run `{again}` to name them and add them to config.toml")
         return
     if args.cmd == "update":
         from .ota import send_update

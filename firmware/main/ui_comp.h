@@ -172,6 +172,12 @@ lv_obj_t *ui_dialog(const char *title, const char *text, const char *ok, const c
 typedef void (*ui_choice_cb_t)(int index);
 lv_obj_t *ui_choice(const char *title, const char *text, const char *const *labels, int n, int primary,
                     const char *footnote, ui_choice_cb_t cb);
+// A sheet for a page's own controls: a card `width` px wide (as tall as its content) centred
+// over the scrim, its title and a close button at the top. Tapping outside, the close button
+// or ui_sheet_close() closes it. Add the controls to *body (a column, UI_SP_M apart). Returns
+// the root, deleted on close (LV_EVENT_DELETE on it says when) and by ui_overlays_clear().
+lv_obj_t *ui_sheet(const char *title, int width, lv_obj_t **body);
+void ui_sheet_close(lv_obj_t *root);
 // Deletes toasts and dialogs (before a rebuild).
 void ui_overlays_clear(void);
 

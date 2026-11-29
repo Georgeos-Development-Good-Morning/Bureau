@@ -303,7 +303,9 @@ Sent about every five minutes. Every field is optional.
 {
   "v": 1, "type": "lights",
   "data": { "lights": [
-    { "id": "desk", "name": "Desk lamp", "kind": "light", "on": true, "brightness": 80, "can_on_off": true },
+    { "id": "desk", "name": "Desk lamp", "kind": "light", "on": true, "brightness": 80, "can_on_off": true,
+      "can_color": true, "color": "#FF7A00",
+      "scenes": [{ "id": "s0", "name": "Sunrise" }, { "id": "s1", "name": "Aurora" }] },
     { "id": "bedroom", "name": "Bedroom", "kind": "light", "on": null, "can_on_off": true },
     { "id": "tv", "name": "TV strip", "kind": "light", "on": null, "link": "unreachable" },
     { "id": "movie", "name": "Movie time", "kind": "scene" }
@@ -340,6 +342,27 @@ Shortcuts). The board ignores `link` on a light with a known state and ignores
 values it doesn't know. The board sends no actions for a light with a `link` (it
 shows what to check instead); if one arrives anyway, it is only settled by the
 light reporting the asked state, otherwise it times out as "No response".
+
+Colour and scenes (optional, lights only, never on a `scene`; older boards ignore them):
+
+| Field       | Type   | Meaning |
+|-------------|--------|---------|
+| `can_color` | bool   | The companion takes `<id>:rgb:RRGGBB` and `<id>:ct:<kelvin>` (see `action`). Sent for Govee lights. |
+| `color`     | string | The colour the light shows, `#RRGGBB` (receivers accept either case). Only with a known state, and only while it shows a colour. |
+| `kelvin`    | int    | The white the light shows, 2000–9000 K. Only with a known state, and only while it shows a white. Never together with `color`; a board that gets both keeps `color`. |
+| `scenes`    | array  | Up to 8 of the light's own scenes, `{ "id", "name" }`. `id` is the companion's short name for it (1–7 ASCII letters, digits, `-` or `_`; a scene with any other id is not shown) and is what the board sends back as `<id>:scene:<scene id>`. The companion derives it from the scene itself, so it stays the same when the list is fetched again, and an id from an older list names the same scene or none (`action_result` `unknown id`), never another one. `name` is only shown and is cut to 23 bytes. |
+| `via`       | string | How the companion reaches the light. `"bluetooth"`: through the computer's Bluetooth, so a light that isn't answering is out of range, off, or held by the Govee app, and the board says so instead of pointing at LAN Control. Other values are ignored. |
+
+Absent `color` and `kelvin` mean "unknown" (the light is off the network, or shows a scene
+the LAN status can't describe), never black. A Govee light reports its colour or white over
+the LAN, so a colour change is confirmed like any other: the board shows it pending until
+`color` (within a few steps per channel) or `kelvin` (within 100 K) agrees. A scene can't be
+confirmed that way; the board shows it as sent, and `action_result` says whether Govee took it.
+
+Govee scenes come from Govee's cloud (developer API), so a companion only sends `scenes`
+for lights set up by device id, once their model is known, and with a Govee API key. Which
+scenes: the ones named in the light's `scenes` setting in config.toml, else the user's DIY
+scenes and then Govee's, up to 8.
 
 ### `countdowns`
 
@@ -554,7 +577,7 @@ is online), and for `pair`: `bad_code` (wrong code),
 | `shortcut` | any shortcut id from `config` | Run that shortcut |
 | `media`    | `play_pause`, `next`, `prev`, `seek:73`, `volume:40` | Media control. `seek:<s>`: jump to that second of the track (only sent when `media` said `can_seek` and the duration is known); `volume:<n>`: set the output volume, 0–100 (only when `can_volume`). |
 | `alert`    | `<alert id>:<action id>` | Reserved, never sent: see `alert` (not implemented) |
-| `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), run a scene |
+| `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `desk:rgb:FF7A00`, `desk:ct:2700`, `desk:scene:s0`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), set its colour (exactly 6 hex digits) or white (2000–9000 K; both only when `can_color`, and both turn the light on), start one of its `scenes`, run a scene button |
 
 The board only ever *names* something: an `id` is looked up in the companion's
 own config (or, for `media`, must be one of the three commands, or `seek:` / `volume:`

@@ -433,6 +433,17 @@ void hub_parse_github(const cJSON *data, ui_github_t *g)
     }
 }
 
+// A light scene's id: 1-7 ASCII letters, digits, '-' or '_'. Anything else is not shown.
+static bool scene_id_ok(const char *s)
+{
+    size_t n = s ? strlen(s) : 0;
+    if (n == 0 || n >= sizeof(((ui_light_scene_t *)0)->id)) return false;
+    for (size_t i = 0; i < n; i++) {
+        if (!isalnum((unsigned char)s[i]) && s[i] != '-' && s[i] != '_') return false;
+    }
+    return true;
+}
+
 int hub_parse_lights(const cJSON *data, ui_light_t *lights)
 {
     memset(lights, 0, sizeof(ui_light_t) * UI_MAX_LIGHTS);
@@ -450,12 +461,33 @@ int hub_parse_lights(const cJSON *data, ui_light_t *lights)
         l->on = cJSON_IsBool(on) ? cJSON_IsTrue(on) : -1;  // null or missing = unknown
         l->brightness = int_or(item, "brightness", -1, 1, 100);  // 1-100; -1 (unknown) only without a number
         l->can_on_off = !l->scene && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "can_on_off"));
+        l->color = l->kelvin = -1;
         // Only says why a state is unknown; ignored with a known state, and unknown values are OK.
         const char *link = str_of(item, "link");
         if (l->on < 0 && !l->scene && link) {
             l->link = strcmp(link, "searching") == 0     ? UI_LINK_SEARCHING
                       : strcmp(link, "unreachable") == 0 ? UI_LINK_UNREACHABLE
                                                          : UI_LINK_OK;
+        }
+        if (l->scene) continue;
+        l->can_color = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "can_color"));
+        const char *via = str_of(item, "via");  // only changes what the board suggests checking
+        l->bluetooth = via && strcmp(via, "bluetooth") == 0;
+        // A colour or a white, never both: a colour wins (a light shows one or the other).
+        uint32_t rgb;
+        if (hub_parse_accent(cJSON_GetObjectItemCaseSensitive(item, "color"), &rgb)) {
+            l->color = (int32_t)rgb;
+        } else {
+            l->kelvin = int_or(item, "kelvin", -1, 2000, 9000);
+        }
+        const cJSON *sc;
+        cJSON_ArrayForEach(sc, cJSON_GetObjectItemCaseSensitive(item, "scenes")) {
+            if (l->n_scenes >= UI_LIGHT_SCENES) break;
+            const char *sid = str_of(sc, "id"), *sname = str_of(sc, "name");
+            if (!scene_id_ok(sid)) continue;  // it is sent back: only an id that survives the copy
+            ui_light_scene_t *s = &l->scenes[l->n_scenes++];
+            memcpy(s->id, sid, strlen(sid) + 1);
+            hub_utf8_copy(s->name, sizeof(s->name), sname ? sname : sid);
         }
     }
     return n;
@@ -1005,7 +1037,7 @@ static void on_github(const cJSON *data)
 
 static void on_lights(const cJSON *data)
 {
-    ui_light_t lights[UI_MAX_LIGHTS];
+    static ui_light_t lights[UI_MAX_LIGHTS];  // with their scenes, too big for the web server task's stack
     int n = hub_parse_lights(data, lights);
     display_lock();
     ui_set_lights(lights, n);

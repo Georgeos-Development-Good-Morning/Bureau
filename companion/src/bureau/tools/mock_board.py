@@ -75,6 +75,9 @@ def check_uptime(data: dict) -> list[str]:
 
 
 LIGHT_LINKS = ("searching", "unreachable")
+COLOR = re.compile(r"#[0-9A-Fa-f]{6}")          # whole string: fullmatch
+SCENE_ID = re.compile(r"[A-Za-z0-9_-]{1,7}")
+LIGHT_SCENES = 8
 
 
 def check_lights(data: dict) -> list[str]:
@@ -91,8 +94,8 @@ def check_lights(data: dict) -> list[str]:
             problems.append(f"{where} needs an 'id'")
             continue
         if light.get("kind") == "scene":
-            if "on" in light or "link" in light or "can_on_off" in light:
-                problems.append(f"{where} is a scene: no 'on', 'link' or 'can_on_off'")
+            if any(k in light for k in ("on", "link", "can_on_off", "can_color", "color", "kelvin", "scenes", "via")):
+                problems.append(f"{where} is a scene: no 'on', 'link', 'can_on_off', colour or scenes")
             continue
         on = light.get("on")
         if on is not None and not isinstance(on, bool):
@@ -101,6 +104,25 @@ def check_lights(data: dict) -> list[str]:
             problems.append(f"{where}.brightness must be an integer 1-100")
         if "can_on_off" in light and not isinstance(light["can_on_off"], bool):
             problems.append(f"{where}.can_on_off must be true or false")
+        if "can_color" in light and not isinstance(light["can_color"], bool):
+            problems.append(f"{where}.can_color must be true or false")
+        if "via" in light and not isinstance(light["via"], str):
+            problems.append(f"{where}.via must be a string (\"bluetooth\" is the one boards know)")
+        if "color" in light and not (isinstance(light["color"], str) and COLOR.fullmatch(light["color"])):
+            problems.append(f"{where}.color must be '#RRGGBB'")
+        if "kelvin" in light and not (_count(light["kelvin"], 2000, 9000) and isinstance(light["kelvin"], int)):
+            problems.append(f"{where}.kelvin must be an integer 2000-9000")
+        if "color" in light and "kelvin" in light:
+            problems.append(f"{where}: a light shows a colour or a white, not both")
+        if "scenes" in light:
+            scenes = light["scenes"]
+            if not isinstance(scenes, list) or len(scenes) > LIGHT_SCENES:
+                problems.append(f"{where}.scenes must be a list of at most {LIGHT_SCENES}")
+            else:
+                for k, s in enumerate(scenes):
+                    if (not isinstance(s, dict) or not isinstance(s.get("id"), str) or not SCENE_ID.fullmatch(s["id"])
+                            or not isinstance(s.get("name"), str) or not s["name"]):
+                        problems.append(f"{where}.scenes[{k}] needs an 'id' (1-7 of A-Z a-z 0-9 - _) and a 'name'")
         if "link" in light:
             if light["link"] not in LIGHT_LINKS:
                 problems.append(f"{where}.link unknown: {light['link']!r}")

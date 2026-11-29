@@ -32,6 +32,13 @@
 // one and can't reach the other (`link` in PROTOCOL.md). "link3": only the first three lights (tall
 // cards); "none": no lights at all (the empty page); "onoff3": three tall cards, the third an
 // Apple switch with On / Off buttons.
+// BUREAU_LIGHTS=color: the desk lamp takes colours (orange, 0xFF7A00) and has 6 scenes (one with a
+// 23-byte name), the TV strip takes colours and shows a warm white (2700 K), no scenes; the bedroom
+// light can't change colour; plus an Apple scene button (3 tall cards). "color6": six short cards
+// ("color6link": with the two lights of "link" away),
+// four with a colour button (one whose colour is unknown). "color8": the desk lamp has 8 scenes,
+// all 23-byte names. "colorlink": "color" with the TV strip not responding and the bedroom light
+// being looked for (no colour button on either). BUREAU_BLE=1: those two are Bluetooth lights.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
 // BUREAU_CLAUDE=none|working|permission|question|input|mixed|nousage|stale|four announces the `claude`
@@ -139,6 +146,12 @@ static void dump(const char*path){
   int bl=sim_backlight_pct();  // a dimming backlight, as the eye would see it
   for(int i=0;i<800*480;i++){uint32_t c=fb[i];fputc(((c>>16)&255)*bl/100,f);fputc(((c>>8)&255)*bl/100,f);fputc((c&255)*bl/100,f);}
   fclose(f);}
+// A light as the parser leaves it: colour and white unknown (-1), no scenes.
+static ui_light_t LT(const char*id,const char*name,bool scene,int on,int bri,int link,bool onoff){
+  ui_light_t l; memset(&l,0,sizeof l); snprintf(l.id,sizeof l.id,"%s",id); snprintf(l.name,sizeof l.name,"%s",name);
+  l.scene=scene; l.on=on; l.brightness=bri; l.link=link; l.can_on_off=onoff; l.color=-1; l.kelvin=-1; return l; }
+static void LS(ui_light_t*l,const char*id,const char*name){ if(l->n_scenes>=UI_LIGHT_SCENES) return;
+  ui_light_scene_t*s=&l->scenes[l->n_scenes++]; snprintf(s->id,sizeof s->id,"%s",id); snprintf(s->name,sizeof s->name,"%s",name); }
 int main(int argc,char**argv){
   setenv("TZ","EST5EDT,M3.2.0,M11.1.0",1);tzset();
   lv_init(); lv_tick_set_cb(tick);
@@ -217,17 +230,42 @@ int main(int argc,char**argv){
   static ui_github_t gh={.user="octocat",.total=1284,.streak=12,.n_weeks=20,.prs=3,.reviews=1,.issues=5,
     .n_ci=3,.ci={{"bureau",UI_CI_SUCCESS},{"website",UI_CI_RUNNING},{"dotfiles",UI_CI_FAILURE}}};
   for(int w=0;w<20;w++){ gh.days[w]=w==19?2:7; for(int d=0;d<7;d++){ int v=(w*7+d)*2654435761u>>28; gh.level[w][d]=(d==0||d==6)?(v>12):(v<3?0:v<7?1:v<10?2:v<13?3:4); } }
-  static ui_light_t li[]={{"desk","Desk lamp",false,1,80},{"strip","TV strip",false,0,45},{"bed","Bedroom",false,1,-1},
-    {"hall","Hallway",false,-1,-1,UI_LINK_OK,true},{"movie","Movie time",true,-1,-1}};
+  static ui_light_t li[UI_MAX_LIGHTS];
+  li[0]=LT("desk","Desk lamp",false,1,80,UI_LINK_OK,false); li[1]=LT("strip","TV strip",false,0,45,UI_LINK_OK,false);
+  li[2]=LT("bed","Bedroom",false,1,-1,UI_LINK_OK,false); li[3]=LT("hall","Hallway",false,-1,-1,UI_LINK_OK,true);
+  li[4]=LT("movie","Movie time",true,-1,-1,UI_LINK_OK,false);
   // BUREAU_LIGHTS=link: the TV strip isn't responding, the bedroom light is being looked for; the
   // hallway stays an Apple light ("Unverifiable").
   int n_li=5;
-  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"none")) n_li=0;
-  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"link3")) n_li=3;
-  if(getenv("BUREAU_LIGHTS") && !strcmp(getenv("BUREAU_LIGHTS"),"onoff3")){ n_li=3; li[2]=li[3]; }
-  if(getenv("BUREAU_LIGHTS") && !strncmp(getenv("BUREAU_LIGHTS"),"link",4)){
-    li[1]=(ui_light_t){"strip","TV strip",false,-1,-1,UI_LINK_UNREACHABLE};
-    li[2]=(ui_light_t){"bed","Bedroom",false,-1,-1,UI_LINK_SEARCHING}; }
+  const char*lv=getenv("BUREAU_LIGHTS"); if(!lv) lv="";
+  if(!strcmp(lv,"none")) n_li=0;
+  if(!strcmp(lv,"link3")) n_li=3;
+  if(!strcmp(lv,"onoff3")){ n_li=3; li[2]=li[3]; }
+  if(!strncmp(lv,"color",5)){
+    li[0].can_color=true; li[0].color=0xFF7A00;
+    LS(&li[0],"s1a2b3c","Sunrise"); LS(&li[0],"s2b3c4d","Reading"); LS(&li[0],"s3c4d5e","Candlelight");
+    LS(&li[0],"s4d5e6f","Aurora"); LS(&li[0],"s5e6f70","Slow sunset by the lake"); LS(&li[0],"s6f7081","Party");
+    li[1].can_color=true; li[1].kelvin=2700; li[1].on=1;
+    li[3]=li[4]; n_li=4;  // desk, strip, bedroom and an Apple scene
+  }
+  if(!strncmp(lv,"color6",6)){  // "color6link": the same with the TV strip and bedroom light away
+    li[1].on=0;
+    li[3]=LT("ceiling","Ceiling",false,1,60,UI_LINK_OK,false); li[3].can_color=true; li[3].color=0x2457FF;
+    li[4]=LT("shelf","Shelf",false,0,30,UI_LINK_OK,false); li[4].can_color=true;  // colour not reported yet
+    li[5]=LT("hall","Hallway",false,-1,-1,UI_LINK_OK,true); n_li=6;
+  }
+  if(!strcmp(lv,"color8")){
+    static const char*const long8[8]={"Northern lights dancing","Slow sunset by the lake","Rainbow over the meadow",
+      "Deep ocean blue current","Forest morning sunbeams","Cosy fireplace evenings","Midnight city neon glow","WWWWWWWWWWWWWWWWWWWWWWW"};
+    li[0].n_scenes=0; li[0].color=0x8C3CFF;
+    for(int k=0;k<8;k++){ char id[3]={'s',(char)('1'+k),0}; LS(&li[0],id,long8[k]); }
+  }
+  if(strstr(lv,"link")){
+    li[1].on=li[1].brightness=-1; li[1].link=UI_LINK_UNREACHABLE;
+    li[2].on=li[2].brightness=-1; li[2].link=UI_LINK_SEARCHING; }
+  // BUREAU_BLE=1: the TV strip and the bedroom light are reached over the computer's Bluetooth
+  // (`via`), so a light that isn't responding names Bluetooth, not LAN Control.
+  if(getenv("BUREAU_BLE")){ li[1].bluetooth=li[2].bluetooth=true; }
   if(online){ ui_set_github(&gh); ui_set_lights(li,n_li); }
   // Dates line up with the days left, counted from today.
   static ui_countdown_t cd[]={{"Invoice due",0},{"Dentist",1},{"Client launch, phase 2",3},
@@ -322,7 +360,9 @@ int main(int argc,char**argv){
   // BUREAU_SEQ="music,lights,off,aurora,on,home": then do these in order, 0.6 s apart: open a tab
   // (its name), "apps" / "close" (the sheet), a theme name, "off" / "on" (the computer
   // leaves / comes back and sends everything again), "tap:x:y", "wait:s", "lit", "ms:N", "focus:N", "tapq:x:y" (a tap,
-// no wait after; see the loop). Then prints every page's
+  // no wait after; see the loop), "colors:N" (light N's colour sheet, as if its colour button were tapped),
+  // "shows:RRGGBB" / "white:K" (the companion reports the first light showing that colour / white).
+  // Then prints every page's
   // object count ("-" = not built). For memory checks (SIM_ASAN=1) and object counts.
   if(getenv("BUREAU_SEQ")){
     char seq[512]; snprintf(seq,sizeof seq,"%s",getenv("BUREAU_SEQ"));
@@ -342,7 +382,10 @@ int main(int argc,char**argv){
       if(sscanf(tk,"wait:%d",&x)==1) run(x*100);
       // "lit": the companion reports the TV strip on (80 %), and the image is taken 250 ms later,
       // mid warm-up. "ms:N": N ms pass. Neither waits the usual 0.6 s afterwards.
-      if(!strcmp(tk,"lit")){ li[1]=(ui_light_t){"strip","TV strip",false,1,80}; ui_set_lights(li,n_li); run(25); continue; }
+      if(!strcmp(tk,"lit")){ li[1].on=1; li[1].brightness=80; li[1].link=UI_LINK_OK; ui_set_lights(li,n_li); run(25); continue; }
+      if(sscanf(tk,"colors:%d",&x)==1){ extern void ui_lights_colors(int); ui_lights_colors(x); }
+      { unsigned u; if(sscanf(tk,"shows:%x",&u)==1){ li[0].on=1; li[0].color=(int32_t)(u&0xFFFFFF); li[0].kelvin=-1; ui_set_lights(li,n_li); } }
+      if(sscanf(tk,"white:%d",&x)==1){ li[0].on=1; li[0].color=-1; li[0].kelvin=x; ui_set_lights(li,n_li); }
       if(sscanf(tk,"ms:%d",&x)==1){ run(x/10); continue; }
       if(sscanf(tk,"focus:%d",&x)==1){ extern void ui_focus_start(int); ui_focus_start(x); run(5); continue; }  // a focus session of x min
       if(sscanf(tk,"tapq:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; run(1); continue; }

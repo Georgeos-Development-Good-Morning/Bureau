@@ -806,6 +806,37 @@ lv_obj_t *ui_choice(const char *title, const char *text, const char *const *labe
     return root;
 }
 
+static void sheet_close_cb(lv_event_t *e) { dialog_close(dialog_root(lv_event_get_current_target(e))); }
+
+lv_obj_t *ui_sheet(const char *title, int width, lv_obj_t **body)
+{
+    lv_obj_t *root = dialog_new_root(NULL);
+    lv_obj_add_event_cb(root, dialog_cancel_cb, LV_EVENT_CLICKED, NULL);
+
+    lv_obj_t *card = ui_card(root);
+    lv_obj_set_size(card, width, LV_SIZE_CONTENT);
+    lv_obj_set_style_pad_all(card, UI_SP_XL, 0);
+    lv_obj_set_style_pad_top(card, UI_SP_M, 0);  // the close button brings its own margin
+    lv_obj_set_style_radius(card, UI_R_TILE, 0);
+    lv_obj_add_flag(card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(card, LV_FLEX_FLOW_COLUMN);
+    lv_obj_set_style_pad_row(card, UI_SP_M, 0);
+    lv_obj_center(card);
+    lv_obj_t *head = ui_hbox(card, UI_SP_M);
+    lv_obj_set_width(head, LV_PCT(100));
+    lv_obj_t *t = ui_label(head, FT.title, TK.text, title);
+    lv_obj_set_flex_grow(t, 1);
+    lv_label_set_long_mode(t, LV_LABEL_LONG_DOT);
+    ui_icon_btn(head, LV_SYMBOL_CLOSE, UI_TAP, UI_BTN_SECONDARY, sheet_close_cb, NULL);
+    if (body) *body = card;
+    return root;
+}
+
+void ui_sheet_close(lv_obj_t *root)
+{
+    if (root && lv_obj_has_flag(root, DIALOG_FLAG)) dialog_close(root);
+}
+
 void ui_overlays_clear(void)
 {
     if (s_toast) lv_obj_delete(s_toast);

@@ -27,6 +27,7 @@ from .providers.common.claude import ClaudeTracker
 from .providers.common.countdowns import Countdowns
 from .providers.common.github import Github
 from .providers.common import lights as lights_mod
+from .providers.common.govee_cloud import GoveeCloud
 from .providers.common.lights import Lights
 from .providers.common.stats import NULL_SECTIONS
 from .providers.common.transit_stm import StmTransit
@@ -201,7 +202,8 @@ class Companion:
         self.github = Github(config.github)
         runner = providers.shortcuts
         self.lights = Lights(config.lights,
-                             runner.run_apple_shortcut if runner.has_apple_shortcuts else None)
+                             runner.run_apple_shortcut if runner.has_apple_shortcuts else None,
+                             cloud=GoveeCloud(config.govee_api_key) if config.govee_api_key else None)
         self._last_lights: dict[str, Any] | None = None
         self.countdowns = Countdowns(config.countdowns)
         self.uptime = Uptime(config.sites)

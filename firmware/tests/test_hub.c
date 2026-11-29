@@ -446,6 +446,38 @@ static void test_lists(void)
     CHECK(n == 6 && l[0].brightness == -1 && l[1].brightness == -1 && l[2].brightness == -1);
     CHECK(l[3].brightness == -1 && l[4].brightness == -1 && l[5].brightness == 57);
     cJSON_Delete(j);
+    // `can_color`, `color` / `kelvin` and `scenes`: lights only, and every value checked.
+    j = parse("{\"lights\":[{\"id\":\"a\",\"on\":true,\"can_color\":true,\"color\":\"#ff7A00\",\"kelvin\":2700},"
+              "{\"id\":\"b\",\"can_color\":1,\"kelvin\":12000},{\"id\":\"c\",\"kelvin\":1e999,\"color\":\"#12345\"},"
+              "{\"id\":\"d\",\"color\":\"ff7a00\",\"kelvin\":4000.6},"
+              "{\"id\":\"e\",\"kind\":\"scene\",\"can_color\":true,\"color\":\"#FFFFFF\",\"scenes\":[{\"id\":\"s0\"}]},{\"id\":\"f\"}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 6 && l[0].can_color && l[0].color == 0xFF7A00 && l[0].kelvin == -1);  // a colour wins over a white
+    CHECK(!l[1].can_color && l[1].color == -1 && l[1].kelvin == 9000);               // only `true`; clamped
+    CHECK(l[2].color == -1 && l[2].kelvin == -1 && l[3].color == -1 && l[3].kelvin == 4000);
+    CHECK(l[4].scene && !l[4].can_color && l[4].color == -1 && l[4].n_scenes == 0);  // a scene button has none
+    CHECK(l[5].color == -1 && l[5].kelvin == -1 && l[5].n_scenes == 0 && !l[5].can_color);  // older companions
+    cJSON_Delete(j);
+    j = parse("{\"lights\":[{\"id\":\"a\",\"scenes\":[{\"id\":\"s0\",\"name\":\"Sunrise\"},{\"id\":\"s1\"},"
+              "{\"id\":\"toolong1\",\"name\":\"x\"},{\"id\":\"s 2\"},{\"id\":\"s:3\"},{\"id\":\"\"},{\"id\":7},{\"name\":\"no id\"},"
+              "{\"id\":\"s-4_\",\"name\":\"A scene name that is much too long for the board\"},"
+              "{\"id\":\"s5\"},{\"id\":\"s6\"},{\"id\":\"s7\"},{\"id\":\"s8\"},{\"id\":\"s9\"},{\"id\":\"s10\"}]},"
+              "{\"id\":\"b\",\"scenes\":{\"id\":\"s0\"}}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 2 && l[0].n_scenes == UI_LIGHT_SCENES);
+    CHECK(!strcmp(l[0].scenes[0].id, "s0") && !strcmp(l[0].scenes[0].name, "Sunrise"));
+    CHECK(!strcmp(l[0].scenes[1].name, "s1"));  // no name: the id
+    CHECK(!strcmp(l[0].scenes[2].id, "s-4_") && strlen(l[0].scenes[2].name) == sizeof(l[0].scenes[2].name) - 1);
+    CHECK(!strcmp(l[0].scenes[7].id, "s9"));    // the first 8 that can be sent back
+    CHECK(l[1].n_scenes == 0);                  // not an array
+    cJSON_Delete(j);
+    // `via`: only "bluetooth" counts, and never on a scene button.
+    j = parse("{\"lights\":[{\"id\":\"a\",\"via\":\"bluetooth\",\"on\":null,\"link\":\"unreachable\"},{\"id\":\"b\",\"via\":\"lan\"},"
+              "{\"id\":\"c\",\"via\":1},{\"id\":\"d\",\"kind\":\"scene\",\"via\":\"bluetooth\"},{\"id\":\"e\"}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 5 && l[0].bluetooth && l[0].link == UI_LINK_UNREACHABLE);
+    CHECK(!l[1].bluetooth && !l[2].bluetooth && !l[3].bluetooth && !l[4].bluetooth);
+    cJSON_Delete(j);
 
     ui_countdown_t e[UI_MAX_COUNTDOWNS];
     j = parse("{\"events\":[{\"title\":\"Launch\",\"days\":22,\"date\":\"2026-12-15\"},{\"title\":\"Bad\",\"date\":\"2026-99-15\"},"

@@ -238,6 +238,58 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
   shown as "On" after a tap as if confirmed). Older companions (no flag) keep "Switch";
   older boards keep sending `toggle`. Simulator: `BUREAU_LIGHTS=onoff3` for tall cards;
   ASan sweeps (default, onoff3, link) clean.
+- Govee colour, white and scenes (2026-11-28; flashed to the board, on-screen look and real-light behaviour not checked yet).
+  Protocol (all optional): per light `can_color`, `color` (`#RRGGBB`), `kelvin`
+  (2000–9000) and `scenes` (≤ 8, `{id, name}`); actions `<id>:rgb:RRGGBB`, `<id>:ct:<K>`,
+  `<id>:scene:<sid>`. Colours and whites go over the LAN (`colorwc`, after `turn` when the
+  light is off) and are confirmed by its status. Scenes only exist in Govee's cloud:
+  `govee_cloud.py` (developer API, `Govee-API-Key`; key in the keychain via
+  `bureau set-govee-key`, in `secrets()`, read only when a Govee light is configured) lists
+  DIY then Govee scenes every 6 h (retry after 10 min) for lights set up by device id, with
+  the model from the scan or `sku`. The `scenes = [...]` setting picks which. Scene ids are
+  derived from the scene (`s` + 6 hex of a hash), so a tap on a list from before a refresh
+  can never start a different scene ("unknown id"). Firmware: `hub_parse_lights` reads the
+  new fields (scene ids 1–7 of `[A-Za-z0-9_-]`, else dropped); `on_lights` keeps its array
+  static (it grew to ~2 KB with scenes, too much for the web server task's stack);
+  `g_ui.lights` grows by about as much: ~3.3 KB of DIRAM in all (`g_ui` is now 6812 B in
+  the map file). Host tests (parser, companion,
+  mock board `check_lights`) pass. Board: a reachable light with `can_color` or scenes gets
+  a 56 px colour button beside its brightness bar / power button (its current colour, a
+  white tint, or a sparkle when unknown); it opens a sheet (`ui_sheet` in ui_comp) with 8
+  colours, Warm/Neutral/Cool and up to 8 scene pills, built on open and closed on pick,
+  offline, unreachable or a changed list. Colour/white requests are pending until `color`
+  (±8 per channel) / `kelvin` (±100) agree, else "No response"; a scene says "Sent", and a
+  refusal arriving within those 2.5 s reads "Failed · reason". A lit light's bulb takes its
+  real colour. Simulator: `BUREAU_LIGHTS=color|color6|color8|colorlink`, `BUREAU_SEQ`
+  tokens `colors:N`, `shows:RRGGBB`, `white:K`; renders checked in all three themes
+  (sheet, 8 scenes of 23 bytes, colours only, unknown colour, unreachable, offline, empty).
+  `asan_sweep.sh` now covers these (120 renders, 0 failed). `idf.py build` OK (DIRAM
+  191.5 KB free). On the board 2026-11-28: Wi-Fi OTA failed at -65 dBm (connection reset,
+  not installed); USB flash (COM8, NVS kept) boots, `reset_reason` "usb", companion
+  reconnects. Of the 5 configured Govee lights only `desk` (H6046) is in the account behind
+  the API key, so only it gets scenes; the others get colours only.
+- Govee lights over Bluetooth (2026-11-28). Protocol: optional per-light `via: "bluetooth"`, so
+  a Bluetooth light that isn't answering says "Check it's on, near the computer, and not in
+  use by the Govee app" / "Looking for it over Bluetooth" instead of the LAN Control hint
+  (sim `BUREAU_BLE=1`, `BUREAU_LIGHTS=color6link`; parser test; ASan sweep with it 120/0).
+  Companion:
+  `kind = "govee-ble"` with `address` and `sku`, `bureau govee-scan --ble [--add]` (skips
+  lights already set up over the LAN: their device id is two bytes plus the Bluetooth
+  address), optional `bluetooth` extra (bleak). `govee_ble.py`: 20-byte XOR-checksummed
+  frames, three colour dialects (0x02 classic, 0x15 RGBIC, 0x0D RGBWW) picked by model,
+  0-255 or 0-100 brightness, built-in scene codes for classic/RGBWW models. One asyncio loop
+  in a thread, one light at a time, connection closed after 15 s idle; status read every
+  30 s (stale after 100 s → `link: unreachable`), and a light that doesn't answer is read
+  less often (30 s doubling to 2 min) so it can't keep the radio busy. One poll thread
+  however often the board reconnects; a status read that left before a tap never
+  overwrites the tap's acknowledged state; only answers to the frames sent are counted.
+  More than 6 lights in config.toml: the extra ones are logged as left out. A tap is confirmed by the light's own ack
+  of every frame; an RGBIC light reads back only "colour or white" (`15 01 00 00`), so the
+  one it last acknowledged is kept while it stays in that mode. On a real H6102 (fw 3.02.02,
+  through `Lights` + `BleLink`): connect + status read 5 s, colour / white / brightness taps
+  0.1 s each once connected, all acknowledged; 0x02 and 0x0D colours are acked but ignored
+  there, a brightness byte of 200 is kept (0-255). An H6181 at -82 dBm didn't connect (out
+  of range). Host tests with a fake radio and the H6102's captured replies.
 
 **UI review pass (2026-11-27, board only, simulator-verified)**
 - Shopping: the basket card ends with a QR code for `http://<hostname>.local` ("Scan to
