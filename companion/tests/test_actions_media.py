@@ -414,14 +414,17 @@ def test_mock_board_checks_uptime():
     assert check_uptime({"sites": [{"name": "a", "state": "up"}]})                     # `up` still required
 
 
-def test_mock_board_checks_lights():
+def test_mock_board_checks_lights(monkeypatch):
+    import time
+
     lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5"),
                      LightConfig("tv", "TV", "govee", device="AA:BB"),
                      LightConfig("bed", "Bed", "apple", on="a", off="b"),
                      LightConfig("m", "Movie", "apple", shortcut="m")], lambda _: None, control_port=9)
-    assert check_lights(lights.payload()) == []                                       # searching
-    lights._started -= SEARCH_S + 1
-    assert check_lights(lights.payload()) == []                                       # unreachable
+    assert lights.payload()["lights"][0]["link"] == "searching" and check_lights(lights.payload()) == []
+    later = time.monotonic() + SEARCH_S + 1
+    monkeypatch.setattr(time, "monotonic", lambda: later)
+    assert lights.payload()["lights"][0]["link"] == "unreachable" and check_lights(lights.payload()) == []
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": True, "brightness": 50}]}) == []
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": None}]}) == []   # old companion
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": None, "link": "lost"}]})

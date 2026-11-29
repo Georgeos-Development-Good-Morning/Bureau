@@ -30,7 +30,7 @@ class ScriptedSocket:
 
     def recvfrom(self, n):
         if not self.script:
-            self.lights._stop.set()
+            self.lights.stop()
             raise socket.timeout()
         step = self.script.pop(0)
         if isinstance(step, BaseException):
@@ -41,11 +41,11 @@ class ScriptedSocket:
 def test_listener_survives_connection_reset_and_bad_packets():
     lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5")])
     good = b'{"msg":{"cmd":"devStatus","data":{"onOff":1,"brightness":55}}}'
-    lights._sock = ScriptedSocket(lights, [ConnectionResetError(10054, "reset"),
-                                           b'{"msg":{"cmd":"devStatus","data":{"onOff":1,"brightness":Infinity}}}',
-                                           good])
-    lights._listen()                                     # returns only when the script is over
-    assert lights._state["desk"]["brightness"] == 55     # the packet after the reset still arrived
+    sock = ScriptedSocket(lights, [ConnectionResetError(10054, "reset"),
+                                   b'{"msg":{"cmd":"devStatus","data":{"onOff":1,"brightness":Infinity}}}',
+                                   good])
+    lights.govee.listen(sock)                            # returns only when the script is over
+    assert lights.payload()["lights"][0]["brightness"] == 55     # the packet after the reset still arrived
 
 
 def test_listener_survives_a_handler_bug():
@@ -56,9 +56,8 @@ def test_listener_survives_a_handler_bug():
         calls.append(raw)
         raise RuntimeError("boom")
 
-    lights._received = boom
-    lights._sock = ScriptedSocket(lights, [b"x", b"y"])
-    lights._listen()
+    lights.govee.received = boom
+    lights.govee.listen(ScriptedSocket(lights, [b"x", b"y"]))
     assert calls == [b"x", b"y"]                         # kept listening after the first failure
 
 
@@ -70,11 +69,14 @@ def test_govee_status_rejects_non_finite_numbers(brightness):
 
 # ---- lights: failures are reported -----------------------------------------------------------
 
-def test_failed_send_is_not_ok(monkeypatch):
-    lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5")])
-    monkeypatch.setattr(lights, "_sendto", lambda *a, **k: False)
-    assert lights.handle("desk:toggle") is False
-    assert lights.handle("desk:bri:50") is False
+def unreachable(payload, addr):
+    raise OSError(10051, "network is unreachable")
+
+
+def test_failed_send_is_not_ok():
+    lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5")], sendto=unreachable)
+    assert lights.handle("desk:toggle") == "failed"
+    assert lights.handle("desk:bri:50") == "failed"
 
 
 def test_failed_apple_shortcut_is_not_ok():
@@ -83,16 +85,22 @@ def test_failed_apple_shortcut_is_not_ok():
 
     lights = Lights([LightConfig("bed", "Bed", "apple", on="a", off="b"),
                      LightConfig("movie", "Movie", "apple", shortcut="m")], missing)
-    assert lights.handle("bed:on") is False
-    assert lights.handle("movie:run") is False
+    assert lights.handle("bed:on") == "failed"
+    assert lights.handle("movie:run") == "failed"
 
 
-async def test_failed_light_action_reports_failure(monkeypatch):
+async def test_failed_light_action_reports_failure():
     c = Companion(Config(), providers.load())
-    c.lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5")])
-    monkeypatch.setattr(c.lights, "_sendto", lambda *a, **k: False)
-    reply = await c.handle(Message("action", {"kind": "light", "id": "desk:toggle"}))
-    assert reply.data["ok"] is False and reply.data["error"] == "failed"
+    c.lights = Lights([LightConfig("desk", "Desk", "govee", ip="10.0.0.5"),
+                       LightConfig("tv", "TV", "govee", device="AA:BB")], sendto=unreachable)
+
+    async def error(aid):
+        return (await c.handle(Message("action", {"kind": "light", "id": aid}))).data.get("error")
+
+    assert await error("desk:toggle") == "failed"            # it couldn't be sent
+    assert await error("desk:dance") == "failed"             # it can't do that
+    assert await error("tv:toggle") == "not found"           # its address isn't known yet
+    assert await error("nope:toggle") == "unknown id"        # no such light
 
 
 # ---- github: unknown is not zero ---------------------------------------------------------------

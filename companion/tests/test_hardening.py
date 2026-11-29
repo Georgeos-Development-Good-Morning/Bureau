@@ -332,10 +332,10 @@ async def test_untrusted_actions_do_nothing(data):
 def test_light_brightness_with_unicode_digits_is_ignored():
     # Regression: "²".isdigit() is True but int("²") raises ValueError.
     lights = Lights([LightConfig("desk", "Desk", "govee", ip="127.0.0.1")], control_port=9)
-    assert lights.handle("desk:bri:²") is False
-    assert lights.handle("desk:bri:٣") is False
+    assert lights.handle("desk:bri:²") == "failed"
+    assert lights.handle("desk:bri:٣") == "failed"
     assert lights.payload()["lights"][0]["on"] is None
-    assert lights.handle("desk:bri:40") is True
+    assert lights.handle("desk:bri:40") is None
 
 
 def test_command_shortcut_never_uses_a_shell(monkeypatch):

@@ -263,13 +263,10 @@ class Companion:
             # Shortcuts can block briefly (launching apps), keep the loop free.
             await asyncio.wait_for(asyncio.to_thread(self.p.shortcuts.run, s), ACTION_TIMEOUT_S)
         elif kind == "light":
-            done = await asyncio.wait_for(asyncio.to_thread(self.lights.handle, aid), ACTION_TIMEOUT_S)
+            reason = await asyncio.wait_for(asyncio.to_thread(self.lights.handle, aid), ACTION_TIMEOUT_S)
             self.lights_feed.refresh()  # send the new state straight away
-            if done is False:
-                if self.lights.not_found(aid):
-                    raise ActionError("not found")
-                known = any(c.id == aid.partition(":")[0] for c in self.lights.lights)
-                raise ActionError("failed" if known else "unknown id")
+            if reason:
+                raise ActionError(reason)
 
     async def _media_action(self, aid: str) -> None:
         if aid in MEDIA_COMMANDS:

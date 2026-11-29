@@ -106,21 +106,20 @@ class FakeCloud:
 
 
 def make_lights(cloud, **cfg):
-    lights = Lights([LightConfig("desk", "Desk", "govee", device="AA:BB", **cfg),
-                     LightConfig("strip", "Strip", "govee", ip="10.0.0.6")], control_port=9, cloud=cloud)
-    lights._ip["desk"] = "10.0.0.5"
-    return lights
+    # The desk light's address is known (given with its device id): scenes are about its model.
+    return Lights([LightConfig("desk", "Desk", "govee", device="AA:BB", ip="10.0.0.5", **cfg),
+                   LightConfig("strip", "Strip", "govee", ip="10.0.0.6")], control_port=9, cloud=cloud)
 
 
 def test_scenes_need_the_model_then_reach_the_board():
     available = [Scene("Sunrise", "lightScene", {"id": 1, "paramId": 2}), Scene("Mine", "diyScene", 7)]
     cloud = FakeCloud(available)
     lights = make_lights(cloud)
-    lights.fetch_scenes(0.0)
+    lights.govee.fetch_scenes(0.0)
     assert cloud.calls == []                       # the model isn't known yet: nothing to ask for
     # The scan answer names the model.
-    lights._received(govee_message("scan", {"device": "aa:bb", "sku": "H6008"}), "10.0.0.5")
-    lights.fetch_scenes(0.0)
+    lights.govee.received(govee_message("scan", {"device": "aa:bb", "sku": "H6008"}), "10.0.0.5")
+    lights.govee.fetch_scenes(0.0)
     assert cloud.calls == [("H6008", "AA:BB")]     # the strip (no device id) is never asked about
     desk = lights.payload()["lights"][0]
     sunrise, mine = available
@@ -128,7 +127,7 @@ def test_scenes_need_the_model_then_reach_the_board():
     assert "scenes" not in lights.payload()["lights"][1]
     assert check_lights(lights.payload()) == []
 
-    assert lights.handle(f"desk:scene:{sunrise.sid}") is True
+    assert lights.handle(f"desk:scene:{sunrise.sid}") is None
     assert cloud.ran == [("H6008", "AA:BB", sunrise)]
     for bad in ("desk:scene:s0", "desk:scene:x1", "desk:scene:", f"desk:scene:{sunrise.sid}x",
                 f"strip:scene:{sunrise.sid}"):
@@ -139,23 +138,23 @@ def test_scenes_need_the_model_then_reach_the_board():
     # A refresh that reorders or replaces the list: the board's old ids name the same scenes,
     # and an id for a scene that is gone is refused rather than starting another one.
     cloud.available = [Scene("Aurora", "lightScene", {"id": 5, "paramId": 6}), sunrise]
-    lights.fetch_scenes(SCENES_REFRESH_S)
-    assert lights.handle(f"desk:scene:{sunrise.sid}") is True and cloud.ran[-1][2] == sunrise
+    lights.govee.fetch_scenes(SCENES_REFRESH_S)
+    assert lights.handle(f"desk:scene:{sunrise.sid}") is None and cloud.ran[-1][2] == sunrise
     with pytest.raises(ActionError, match="unknown id"):
         lights.handle(f"desk:scene:{mine.sid}")
     cloud.available = available
-    lights.fetch_scenes(2 * SCENES_REFRESH_S)
+    lights.govee.fetch_scenes(2 * SCENES_REFRESH_S)
     calls = len(cloud.calls)
 
-    lights.fetch_scenes(3 * SCENES_REFRESH_S - 1)
+    lights.govee.fetch_scenes(3 * SCENES_REFRESH_S - 1)
     assert len(cloud.calls) == calls               # not due yet
     cloud.fail = True
-    lights.fetch_scenes(3 * SCENES_REFRESH_S)
+    lights.govee.fetch_scenes(3 * SCENES_REFRESH_S)
     assert len(cloud.calls) == calls + 1 and lights.payload()["lights"][0]["scenes"]   # a failure keeps the list
-    lights.fetch_scenes(3 * SCENES_REFRESH_S + SCENES_RETRY_S - 1)
+    lights.govee.fetch_scenes(3 * SCENES_REFRESH_S + SCENES_RETRY_S - 1)
     assert len(cloud.calls) == calls + 1           # and waits before trying again
     cloud.fail = False
-    lights.fetch_scenes(3 * SCENES_REFRESH_S + SCENES_RETRY_S)
+    lights.govee.fetch_scenes(3 * SCENES_REFRESH_S + SCENES_RETRY_S)
     assert len(cloud.calls) == calls + 2
 
 
@@ -163,7 +162,7 @@ def test_configured_model_and_scene_names():
     available = [Scene(n, "lightScene", k) for k, n in enumerate(("Sunrise", "Aurora", "Movie"))]
     cloud = FakeCloud(available)
     lights = make_lights(cloud, sku="H6076", scenes=("movie", "Sunrise", "Gone"))
-    lights.fetch_scenes(0.0)
+    lights.govee.fetch_scenes(0.0)
     assert cloud.calls == [("H6076", "AA:BB")]
     assert [s["name"] for s in lights.payload()["lights"][0]["scenes"]] == ["Movie", "Sunrise"]
 
@@ -176,7 +175,7 @@ def test_a_scene_govee_refuses_is_reported():
 
     cloud.run_scene = refuse
     lights = make_lights(cloud, sku="H6008")
-    lights.fetch_scenes(0.0)
+    lights.govee.fetch_scenes(0.0)
     with pytest.raises(ActionError, match="too soon"):
         lights.handle(f"desk:scene:{Scene('Sunrise', 'lightScene', 1).sid}")
 
