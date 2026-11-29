@@ -14,6 +14,7 @@
 
 #include "lvgl.h"
 #include "ui_layout.h"  // ui_grid_cell(): the balanced 1-6 grid (pure, host-tested)
+#include "ui_model.h"   // UI_CHART_POINTS
 #include "ui_theme.h"
 
 // ---- primitives -----------------------------------------------------------------------------

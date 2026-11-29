@@ -721,6 +721,7 @@ void hub_diag_fill(cJSON *data, const hub_diag_t *d)
 #include <unistd.h>
 
 #include "display.h"
+#include "hub_messages.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
@@ -1032,89 +1033,6 @@ static void on_hello(int fd, int v, const cJSON *data)
     send_to_companion(fd, s_session, msg);
 }
 
-static void on_stats(const cJSON *data)
-{
-    ui_stats_t s;
-    hub_parse_stats(data, &s);
-    display_lock();
-    ui_set_stats(&s);
-    display_unlock();
-}
-
-static void on_media(const cJSON *data)
-{
-    // Too big for the stack of the web server task.
-    static char title[HUB_MEDIA_TEXT_LEN], artist[HUB_MEDIA_TEXT_LEN];
-    ui_media_t m;
-    hub_parse_media(data, &m, title, artist);
-    display_lock();
-    ui_set_media(&m);
-    display_unlock();
-}
-
-static void on_transit(const cJSON *data)
-{
-    static ui_transit_t t;  // too big for the web server task's stack
-    hub_parse_transit(data, &t);
-    display_lock();
-    ui_set_transit(&t);
-    display_unlock();
-}
-
-static void on_github(const cJSON *data)
-{
-    static ui_github_t g;  // too big for the web server task's stack
-    hub_parse_github(data, &g);
-    display_lock();
-    ui_set_github(&g);
-    display_unlock();
-}
-
-static void on_lights(const cJSON *data)
-{
-    static ui_light_t lights[UI_MAX_LIGHTS];  // with their scenes, too big for the web server task's stack
-    int n = hub_parse_lights(data, lights);
-    display_lock();
-    ui_set_lights(lights, n);
-    display_unlock();
-}
-
-static void on_countdowns(const cJSON *data)
-{
-    ui_countdown_t events[UI_MAX_COUNTDOWNS];
-    int n = hub_parse_countdowns(data, events);
-    display_lock();
-    ui_set_countdowns(events, n);
-    display_unlock();
-}
-
-static void on_claude(const cJSON *data)
-{
-    static ui_claude_t c;  // kept off the web server task's stack
-    hub_parse_claude(data, &c);
-    display_lock();
-    ui_set_claude(&c);
-    display_unlock();
-}
-
-static void on_uptime(const cJSON *data)
-{
-    ui_site_t sites[UI_MAX_SITES];
-    int n = hub_parse_sites(data, sites);
-    display_lock();
-    ui_set_sites(sites, n);
-    display_unlock();
-}
-
-static void on_action_result(const cJSON *data)
-{
-    ui_action_result_t r;
-    if (!hub_parse_action_result(data, &r)) return;
-    display_lock();
-    ui_action_result(&r);
-    display_unlock();
-}
-
 // Binary frames carry images. See "Binary frames" in PROTOCOL.md.
 static void on_binary(const uint8_t *buf, size_t len)
 {
@@ -1124,17 +1042,6 @@ static void on_binary(const uint8_t *buf, size_t len)
     display_lock();
     if (what == HUB_ART_SET) ui_set_album_art(buf + HUB_ART_HEADER, w, h);
     else ui_set_album_art(NULL, 0, 0);
-    display_unlock();
-}
-
-static void on_config(const cJSON *data)
-{
-    ui_shortcut_t items[UI_MAX_SHORTCUTS];
-    int n = hub_parse_shortcuts(data, items);
-    // "lang" is no longer used: the UI is English only.
-
-    display_lock();
-    ui_set_shortcuts(items, n);
     display_unlock();
 }
 
@@ -1161,19 +1068,10 @@ static void on_text(int fd, const char *text, size_t len)
         else send_error(fd, "hello_required");
     } else {
         s_last_rx_ms = now_ms();
-        const char *t = type->valuestring;
-        if (strcmp(t, "stats") == 0) on_stats(data);
-        else if (strcmp(t, "media") == 0) on_media(data);
-        else if (strcmp(t, "config") == 0) on_config(data);
-        else if (strcmp(t, "transit") == 0) on_transit(data);
-        else if (strcmp(t, "github") == 0) on_github(data);
-        else if (strcmp(t, "lights") == 0) on_lights(data);
-        else if (strcmp(t, "countdowns") == 0) on_countdowns(data);
-        else if (strcmp(t, "uptime") == 0) on_uptime(data);
-        else if (strcmp(t, "claude") == 0) on_claude(data);
-        else if (strcmp(t, "action_result") == 0) on_action_result(data);
-        else if (strcmp(t, "hello") == 0) on_hello(fd, v, data);
-        // Unknown types are ignored on purpose (forward compatibility).
+        // A new `hello` signs in again; the rest is one row each in hub_messages.c. Unknown
+        // types are ignored on purpose (forward compatibility).
+        if (strcmp(type->valuestring, "hello") == 0) on_hello(fd, v, data);
+        else hub_message_apply(type->valuestring, data);
     }
     cJSON_Delete(msg);
 }

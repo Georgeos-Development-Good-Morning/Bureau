@@ -344,8 +344,8 @@ static void image_opa_cb(void *obj, int32_t v) { lv_obj_set_style_image_opa(obj,
 static void art_refresh(bool animate)
 {
     const bool track = g_ui.media.has_track;
-    bool art = track && g_ui.art.data;
-    if (art) lv_image_set_src(s_art, &g_ui.art);
+    bool art = track && g_art.art.data;
+    if (art) lv_image_set_src(s_art, &g_art.art);
     ui_show(s_frame, art);
     ui_show(s_ph, track && !art);
     ui_show(s_disc, !track);
@@ -405,7 +405,7 @@ static void refresh(bool animate)
     ui_show(s_mini.bars[0] ? lv_obj_get_parent(s_mini.bars[0]) : NULL, playing);
     lv_obj_set_x(s_caption, playing ? 26 : 0);
     ui_eq_run(&s_mini, playing && s_shown);
-    ui_eq_run(&s_eq, playing && s_shown && track && !g_ui.art.data);
+    ui_eq_run(&s_eq, playing && s_shown && track && !g_art.art.data);
 
     progress_refresh();
     volume_refresh();

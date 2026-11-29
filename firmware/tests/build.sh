@@ -20,9 +20,14 @@ gcc $FLAGS -I../sim/stub test_settings.c -o build/test_settings
 # The Open-Meteo forecast the board fetches (main/weather.c, its pure part).
 gcc $FLAGS -DHUB_HOST_TEST -DWEATHER_HOST_TEST test_weather.c ../main/weather.c ../main/hub_server.c \
     build/cJSON/cJSON.c -lm -o build/test_weather
+# What the computer's messages do to the model, sent the way the board gets them
+# (main/hub_messages.c, ui_model.c: no LVGL; sdkconfig from the sim).
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main/hub_messages.c ../main/hub_server.c \
+    build/cJSON/cJSON.c -lm -o build/test_model
 build/test_hub
 build/test_security
 build/test_shopping_cmd
 build/test_layout
 build/test_settings
 build/test_weather
+build/test_model

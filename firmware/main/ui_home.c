@@ -379,8 +379,8 @@ static void music_refresh(void)
     lv_label_set_long_mode(s_mu_artist, track ? LV_LABEL_LONG_DOT : LV_LABEL_LONG_WRAP);
     lv_obj_set_height(s_mu_artist, track ? lv_font_get_line_height(FT.label) : 2 * lv_font_get_line_height(FT.caption));
     ui_text_color(s_mu_artist, track ? s_tile[T_MUSIC].pal.fg2 : (TK.fill_tiles ? s_tile[T_MUSIC].pal.fg2 : TK.text3));
-    bool art = track && g_ui.thumb.data;
-    if (art) lv_image_set_src(s_art, &g_ui.thumb);
+    bool art = track && g_art.thumb.data;
+    if (art) lv_image_set_src(s_art, &g_art.thumb);
     ui_show(s_art, art);
     ui_show(s_art_ph, !art);
     bool progress = track && g_ui.media.dur_s > 0;
