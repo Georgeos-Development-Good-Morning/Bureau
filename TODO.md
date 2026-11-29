@@ -13,6 +13,7 @@ Order inside each step: quickest wins first.
 
 ## 2. Prove it on the board (P1, mostly waiting time)
 
+- [ ] #17 Board check for the architecture pass, before `refactor/deepening` is merged. (S)
 - [ ] #6 Sleep / Standby / wake on the real panel. (S)
 - [ ] #5 OTA rollback with a deliberately crashing image. (S)
 - [ ] #4 Overnight stability run (baseline in the issue). (M)

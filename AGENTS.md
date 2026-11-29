@@ -9,17 +9,32 @@ repository is the source of truth; `PROTOCOL.md` is the wire contract;
 ```
 PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 6.1, LVGL 9.2)
   companion/src/bureau/                                                firmware/main/
-    app.py        session loop, pollers, reconnect                      hub_server.c  ws server, auth, parsers (pure hub_parse_*)
-    providers/    OS-specific stats/media (windows, macos, linux)       ui*.c         LVGL UI (design system + pages)
-      common/     integrations (github, stm, calendar, uptime, lights)  net.c         Wi-Fi + mDNS (_bureau._tcp)
-    art.py        album art → RGB565 + accent colour                    ota.c         HTTP OTA with rollback
-    tools/mock_board.py  protocol-level fake board                      shopping*.c   list stored in NVS + phone web page
-                                                                        weather.c     board-side Open-Meteo fetch
+    app.py        session: handshake, receive loop, reconnect           hub_server.c    web server: sockets, send queue (esp_http_server)
+    feeds.py      one Feed per outbound message, and the FeedRunner     hub_session.c   who is signed in, what each frame does
+    cover.py      album cover state (retries, size for the signal)      hub_proto.c     parsers and checks (pure hub_parse_*)
+    providers/    OS-specific stats/media (windows, macos, linux)       hub_messages.c  one row per message type: parse, then store
+      common/     integrations (github, stm, calendar, uptime, lights)  ui_model.c      what the computer sent (g_ui); no LVGL
+    art.py        album art → RGB565 + accent colour                    ui*.c           LVGL UI (design system + pages; registry in ui_nav.c)
+    tools/mock_board.py  protocol-level fake board (CHECKS per type)    net.c           Wi-Fi + mDNS (_bureau._tcp)
+                                                                        ota.c           HTTP OTA with rollback
+                                                                        shopping*.c     list stored in NVS + phone web page
+                                                                        weather.c       board-side Open-Meteo fetch
+protocol/fixtures/  example messages read by both halves' tests and the simulator
 ```
 
 - The board owns: shopping list, weather, settings, clock. These work with the PC off.
 - The companion owns everything that needs the PC or heavy parsing (STM feed, GitHub, calendars).
 - Capabilities in `hello` decide which widgets/pages exist. Missing capability → hidden, never zero.
+
+Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
+
+- A new message: PROTOCOL.md, an example in `protocol/fixtures/<type>/`, its `hub_parse_*`
+  (`hub_proto.c`), its `ui_set_*` and `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
+  a Feed (`feeds.py`) and a check in `mock_board.CHECKS`.
+- A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
+  `UI_TAB_*`, a line in `PAGES[]` (`ui_nav.c`), and the three build source lists.
+- A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
+  `hub_server.c`. A new kind of light: a `LightKind` in `lights.py`.
 
 ## Build and test
 
@@ -27,7 +42,7 @@ PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  bo
 # Companion
 cd companion && uv sync && uv run pytest -q && uv run bureau doctor
 
-# Firmware host tests (parsers, fuzzing, ASan/UBSan)
+# Firmware host tests (parsers, the hub session, the model, example messages; fuzzing, ASan/UBSan)
 firmware/tests/build.sh
 
 # UI simulator (same ui*.c as the firmware) → PPM screenshots
@@ -67,8 +82,8 @@ without explicit approval.
 - New fields must be optional and backward compatible; bump `v` only for breaking changes.
 - Every incoming message is validated in a pure `hub_parse_*()` with host tests:
   finite numbers clamped, strings via `hub_utf8_copy()`, JSON depth ≤ 16.
-- When changing the protocol: update PROTOCOL.md, firmware parser + tests, companion,
-  mock board, and compatibility tests together.
+- When changing the protocol: update PROTOCOL.md, an example message in `protocol/fixtures/`,
+  firmware parser + tests, companion, mock board, and compatibility tests together.
 - The board can only *name* configured things in `action`; the companion looks the id up
   in its own config. Never execute anything supplied by the board.
 

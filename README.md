@@ -602,8 +602,9 @@ PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  bo
 ```
 
 - **[`firmware/`](firmware)**: C on ESP-IDF 5.5 and LVGL 9. UI (`ui*.c`,
-  design system in `ui_theme.*` / `ui_comp.*`), WebSocket server and parsers
-  (`hub_server.c`), Wi-Fi and mDNS, OTA, shopping list, weather, pairing.
+  design system in `ui_theme.*` / `ui_comp.*`), WebSocket server (`hub_server.c`),
+  sign-in rules (`hub_session.c`) and parsers (`hub_proto.c`), Wi-Fi and mDNS, OTA,
+  shopping list, weather, pairing.
 - **[`companion/`](companion)**: Python. OS-specific stats and media live
   behind small interfaces in `providers/` (`windows/`, `macos/`, `linux/`,
   `common/` for integrations); a missing capability hides the widget.

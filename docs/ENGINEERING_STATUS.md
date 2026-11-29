@@ -1,7 +1,49 @@
 # Engineering status
 
-Last updated 2026-11-27. Nothing below has been run on a physical board unless it
+Last updated 2026-11-29. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
+
+## Architecture pass (2026-11-29, branch refactor/deepening)
+
+Seven refactors with no intended change in behaviour. **Not run on the board**: sign-in,
+takeover, pairing and OTA go through moved code and need checking there (#17). Names are in `GLOSSARY.md`, the two decisions in `docs/adr/`.
+
+Firmware:
+- **Message table** (`hub_messages.c`) and a model with no LVGL in it (`ui_model.c`): the nine
+  `on_<type>` handlers and the hand-kept `forget_pc_data` list are gone. The messages share one
+  parse buffer, which freed 2.5 KB of DIRAM.
+- **Page registry**: a page's descriptor states its switch, capabilities and dock rank;
+  `ui_nav.c` derives availability, "needs the computer", the dock order and Settings' names.
+- **Hub session** (`hub_session.c`) behind a transport seam; `hub_server.c` is the
+  `esp_http_server` adapter and `hub_proto.c` the parsers. `hub_server_token_ok()` and
+  `hub_server_token_is_default()` are gone.
+
+Companion:
+- **Feeds** (`feeds.py`): one Feed per outbound message and one FeedRunner; `app.py` went from
+  733 to 468 lines. Periods, send-every-time versus send-on-change and back-off are unchanged.
+- **Cover** (`cover.py`) out of `Companion`; **light kinds** (`GoveeLan`, `GoveeBle`,
+  `AppleHome`) behind one interface in `lights.py`, with the action grammar parsed once.
+- One bug fixed on the way, with a test: a lights read that failed before anything had been
+  sent made the lights loop spin without ever yielding to the event loop.
+
+Both: **example messages** in `protocol/fixtures/` (45 files), read by the firmware's host
+tests, the simulator and the mock board's checks; the mock board now checks all ten message
+types.
+
+Checks after the last edit: companion `pytest` 433 passed, 16 skipped;
+`firmware/tests/build.sh` nine programs pass (new: model 403, session 286, fixtures 805
+checks); 431 simulator renders byte-identical to the build before the pass (every view and
+state, the light / agent / site / music options, scripted sequences); `asan_sweep.sh` 120
+renders, 0 failed; `idf.py build` with no warnings.
+
+| Build | Image | Flash code | DIRAM used / free |
+| --- | --- | --- | --- |
+| Before (0.2.1, `cb73591`) | 1,829,690 B | 1,225,336 B | 150,254 / 191,506 |
+| After the pass | 1,830,450 B | 1,225,696 B | 147,710 / 194,050 |
+
+Known and left alone (found by the new model test, not caused by the pass): if the player
+stops accepting seeks while a seek is pending, the position shown stays at the asked-for
+value until the next `media` message.
 
 ## On the board (2026-11-27, ESP32-S3-Touch-LCD-7, one unit)
 
