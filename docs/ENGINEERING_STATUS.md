@@ -3,7 +3,7 @@
 Last updated 2026-11-29. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
-## Architecture pass (2026-11-29, branch refactor/deepening)
+## Architecture pass (2026-11-29, merged as PR #18)
 
 Seven refactors with no intended change in behaviour. Names are in `GLOSSARY.md`, the two
 decisions in `docs/adr/`.
@@ -24,10 +24,12 @@ decisions in `docs/adr/`.
   no warning in the board's serial log. Internal RAM free 135.7 KiB (130.1 on 0.2.1 before
   the update), lowest since boot 67.4 KiB (64.3), web server stack left 5068 B (4880).
 - Seen by the user on the screen: every page's data, the dock and Settings > Apps, Music's
-  position and volume, a shortcut and a light tap.
-- Still to do on the board: pair then unpair a computer, the pages clearing when the
-  companion stops (the board logged the disconnect; nobody watched the screen), and memory
-  after some hours.
+  position and volume, a shortcut and a light tap, and the pages clearing while no companion
+  was signed in and filling again afterwards.
+- Unpair, then pair again (after the merge): with the computer unpaired the companion had no
+  connection and its next `hello` was refused ("hello with bad token"); 4 s after "paired a
+  computer" the running companion had picked up its new token and signed in.
+- Still to do on the board: memory after some hours.
 
 Seen during that run, not caused by the pass:
 - The restart after a Wi-Fi OTA again reported `reset_reason` "wdt", not "software" (as on #5).
