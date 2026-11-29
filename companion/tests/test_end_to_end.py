@@ -140,19 +140,13 @@ def test_auth_error_ends_yielding(monkeypatch):
     assert c._yielding is None
 
 
-def test_album_art_shrinks_while_the_board_signal_is_weak(tmp_path, monkeypatch):
-    from bureau import app, art
+def test_the_boards_signal_reaches_the_cover(tmp_path, monkeypatch):
+    # (How the cover size follows the signal is tests/test_cover.py.)
+    from bureau import art
     c = Companion(Config(host="127.0.0.1", port=1, token="t"), providers.load())
     monkeypatch.setattr(c, "diag_path", lambda: tmp_path / "board-diag.json")
-    c._art_size = c._art_size_board = art.ART_SIZE_LARGE        # a board that takes 352
+    c.cover.begin(art.ART_SIZE_LARGE)                           # a board that takes 352
     c.on_diag({"rssi": -72})
-    assert c._art_size == art.ART_SIZE
-    c.on_diag({"rssi": -65})                                    # in between: stays small
-    assert c._art_size == art.ART_SIZE
+    assert c.cover.size == art.ART_SIZE
     c.on_diag({"rssi": -55})
-    assert c._art_size == art.ART_SIZE_LARGE
-    c.on_diag({"rssi": -66})                                    # in between: stays large
-    assert c._art_size == art.ART_SIZE_LARGE
-    c._art_size = c._art_size_board = art.ART_SIZE              # an older board: never above its size
-    c.on_diag({"rssi": -40})
-    assert c._art_size == art.ART_SIZE
+    assert c.cover.size == art.ART_SIZE_LARGE

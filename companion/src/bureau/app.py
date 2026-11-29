@@ -18,6 +18,7 @@ from websockets.exceptions import ConnectionClosed
 
 from . import __version__, art, protocol
 from .config import Config
+from .cover import Cover
 from .feeds import (COUNTDOWNS_PERIOD_S, GITHUB_PERIOD_S, TRANSIT_PERIOD_S, UPTIME_PERIOD_S, ClaudeFeed, Feed,
                     FeedRunner, LightsFeed, MediaFeed, PolledFeed, StatsFeed, Troubles)
 from .pairing import computer_name
@@ -47,10 +48,7 @@ SHORTCUT_BURST_S = 10.0  # ...in this many seconds (something cycling through ev
 
 HELLO_TIMEOUT_S = 5.0
 
-ART_RETRIES = 2                     # more tries for a cover that failed to load...
-ART_RETRY_S = 10.0                  # ...at least this far apart
 STABLE_SESSION_S = 30.0             # a session this long counts as a good connection (backoff resets)
-ART_TIMEOUT_S = 12.0
 ACTION_TIMEOUT_S = 10.0
 ALERT_GAP_S = 20.0                  # lights turn red at most this often, however many sessions ask
 
@@ -59,8 +57,6 @@ class AuthError(RuntimeError):
     pass
 
 
-WEAK_RSSI_DBM = -67     # below this, send small album art...
-STRONG_RSSI_DBM = -62   # ...until the board's signal is back above this
 BUSY_RETRY_S = 10.0   # while another companion has the board: how often to look again
 
 
@@ -160,14 +156,9 @@ class Companion:
         omp = omp_usage.find_omp() if config.claude.omp_usage else None
         self.claude = ClaudeTracker(config.claude,
                                     usage_source=functools.partial(omp_usage.read_usage, omp) if omp else None)
-        self._art_for: tuple | None = None   # the track whose cover the board has
-        self._accent: str | None = None      # that cover's accent colour
-        self._art_size = art.ART_SIZE        # what is sent now (smaller while the board's Wi-Fi is weak)
-        self._art_size_board = art.ART_SIZE  # what this board takes (its `welcome` art_max)
+        self.cover = Cover(lambda: self.p.media.artwork())   # the album cover the board has
         self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
         self._yielding: BoardBusy | None = None   # set while another companion has the board
-        self._art_tries = 0                  # failed cover loads for the current track
-        self._art_retry_at = 0.0
         self._alert_at = float("-inf")     # when the lights last changed colour for a session
         self._alerting: asyncio.Future | None = None
         self._usage_pending = False        # the 90 % red is still to show (the lights were busy)
@@ -175,7 +166,7 @@ class Companion:
         self._launches: collections.deque[float] = collections.deque()   # every launch in the last window
         # Everything sent to the board, in the order the session starts it (feeds.py). A feed
         # runs when it has its capability; `bureau doctor` shows a sample of each.
-        self.media_feed = MediaFeed(providers.media, self)
+        self.media_feed = MediaFeed(providers.media, self.cover)
         self.lights_feed = LightsFeed(self.lights)
         self.feeds: list[Feed] = [
             StatsFeed(providers.stats, self._trouble),
@@ -200,59 +191,6 @@ class Companion:
     def active_feeds(self) -> list[Feed]:
         """The feeds this machine and config switch on: what a session runs."""
         return [f for f in self.feeds if f.active]
-
-    @property
-    def accent(self) -> str | None:
-        """The accent colour of the cover the board has."""
-        return self._accent
-
-    def new_cover_session(self, welcome: dict[str, Any]) -> None:
-        """A new connection: the board has no cover yet, and says what size it takes."""
-        self._art_for = None
-        self._accent = None
-        # Covers at the Music page's size if the board says it takes them, else the old size.
-        self._art_size_board = art.size_for(welcome.get("art_max"))
-        weak = isinstance((self.last_diag or {}).get("rssi"), int) and self.last_diag["rssi"] < WEAK_RSSI_DBM
-        self._art_size = art.ART_SIZE if weak else self._art_size_board
-
-    async def art_frame(self, payload: dict[str, Any]) -> bytes | None:
-        """The cover to send when the track changes; None when the board already has it.
-
-        Also works out the cover's accent colour (self._accent) from the same decode.
-        """
-        track = (payload.get("title"), payload.get("artist"))
-        retry = False
-        if track == self._art_for:
-            # The cover failed to load: a few more tries for this track, spaced out.
-            if not (0 < self._art_tries <= ART_RETRIES and time.monotonic() >= self._art_retry_at):
-                return None
-            retry = True
-        else:
-            self._art_tries = 0
-        self._art_for = track
-        if not retry:
-            self._accent = None
-        image = None
-        if payload.get("title"):
-            try:
-                image = await asyncio.wait_for(self.p.media.artwork(), ART_TIMEOUT_S)
-            except Exception as e:
-                log.debug("cover unavailable: %s", e)
-        encoded = None
-        if image:
-            try:
-                encoded, self._accent = await asyncio.wait_for(
-                    asyncio.to_thread(art.process, image, self._art_size), ART_TIMEOUT_S)
-            except Exception as e:
-                log.debug("cover decode failed: %s", e)
-        if encoded:
-            self._art_tries = 0
-            return encoded
-        if payload.get("title") and self._art_tries <= ART_RETRIES:
-            self._art_tries += 1
-            self._art_retry_at = time.monotonic() + ART_RETRY_S
-        # The board already shows the blank cover on a retry: do not resend it.
-        return None if retry else art.clear_frame()
 
     # ---- payloads ---------------------------------------------------------
     def config_payload(self) -> dict[str, Any]:
@@ -363,18 +301,6 @@ class Companion:
 
         return diag_path()
 
-    def _adapt_art_to_signal(self, rssi: Any) -> None:
-        """Smaller covers while the board's Wi-Fi is weak: 248 KB frames over a poor link
-        stalled the board's web server long enough to drop the connection (seen at -72 dBm)."""
-        if not isinstance(rssi, int) or isinstance(rssi, bool):
-            return
-        if rssi < WEAK_RSSI_DBM and self._art_size > art.ART_SIZE:
-            log.info("board Wi-Fi is weak (%d dBm): sending smaller album art", rssi)
-            self._art_size = art.ART_SIZE
-        elif rssi >= STRONG_RSSI_DBM and self._art_size < self._art_size_board:
-            log.info("board Wi-Fi is good again (%d dBm): full-size album art", rssi)
-            self._art_size = self._art_size_board
-
     def on_diag(self, data: dict[str, Any]) -> None:
         """Keeps the board's last `diag` and writes it where `bureau board-info` reads it."""
         diag = clean_diag(data)
@@ -383,7 +309,7 @@ class Companion:
         diag["received_at"] = int(time.time())
         self.last_diag = diag
         log.debug("board diag %s", json.dumps(diag, separators=(",", ":")))
-        self._adapt_art_to_signal(diag.get("rssi"))
+        self.cover.signal(diag.get("rssi"))
         path = self.diag_path()
         try:
             path.parent.mkdir(parents=True, exist_ok=True)

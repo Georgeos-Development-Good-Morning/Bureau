@@ -16,6 +16,7 @@ import time
 from typing import Any, Awaitable, Callable
 
 from . import art
+from .cover import Cover
 from .protocol import Message
 from .providers.base import MediaProvider, StatsProvider
 from .providers.common.stats import NULL_SECTIONS
@@ -267,11 +268,11 @@ class MediaFeed(Feed):
     name = capability = "media"
     period = MEDIA_PERIOD_S
 
-    def __init__(self, media: MediaProvider, covers: Any) -> None:
-        self.media, self.covers = media, covers
+    def __init__(self, media: MediaProvider, cover: Cover) -> None:
+        self.media, self.cover = media, cover
         self.now: dict[str, Any] = {}       # the player's last state, for checking seek / volume
         self.with_art = False
-        self._cover: bytes | None = None    # the frame that follows this round's message
+        self._frame: bytes | None = None    # the cover frame that follows this round's message
 
     @property
     def capabilities(self) -> set[str]:
@@ -279,23 +280,22 @@ class MediaFeed(Feed):
 
     def begin(self, welcome: dict[str, Any]) -> None:
         self.with_art = art.available()
-        self._cover = None
-        self.covers.new_cover_session(welcome)
+        self._frame = None
+        self.cover.begin(welcome.get("art_max"))
 
     async def read(self) -> dict[str, Any]:
         np = await asyncio.wait_for(self.media.now_playing(), MEDIA_TIMEOUT_S)
         payload = np.to_payload()
         self.now = dict(payload)
-        self._cover = await self.covers.art_frame(payload) if self.with_art else None
-        accent = self.covers.accent
-        if accent and payload.get("title"):
-            payload["accent"] = accent
+        self._frame = await self.cover.frame(payload) if self.with_art else None
+        if self.cover.accent and payload.get("title"):
+            payload["accent"] = self.cover.accent
         return payload
 
     async def after(self, send: Send) -> None:
-        cover, self._cover = self._cover, None
-        if cover is not None:
-            await send(cover)       # bytes: goes out as a binary frame
+        frame, self._frame = self._frame, None
+        if frame is not None:
+            await send(frame)       # bytes: goes out as a binary frame
 
 
 class PolledFeed(Feed):

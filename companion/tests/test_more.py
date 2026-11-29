@@ -201,10 +201,6 @@ def test_art_frame_format():
 
 
 class FakeMedia(MediaProvider):
-    def __init__(self):
-        self.cover = png((0, 0, 255))
-        self.asked = 0
-
     capabilities = {"media"}
 
     async def now_playing(self):
@@ -213,24 +209,13 @@ class FakeMedia(MediaProvider):
     async def control(self, command):
         pass
 
-    async def artwork(self):
-        self.asked += 1
-        return self.cover
 
-
-async def test_art_is_sent_once_per_track(monkeypatch):
+def test_a_media_player_adds_the_art_capability(monkeypatch):
+    # (What is sent, and when, is tests/test_cover.py and tests/test_feeds.py.)
     monkeypatch.setenv("BUREAU_TOKEN", "t")
     p = load_providers()
     p.media = FakeMedia()
-    c = Companion(config.Config(), p)
-    assert "media.art" in c.capabilities
-    first = await c.art_frame({"title": "Song", "artist": "Band"})
-    assert first[:2] == b"BA" and len(first) == 8 + 200 * 200 * 2
-    assert await c.art_frame({"title": "Song", "artist": "Band"}) is None      # same track: nothing
-    p.media.cover = None
-    assert await c.art_frame({"title": "Other", "artist": "Band"}) == art.clear_frame()
-    assert await c.art_frame({"playing": False}) == art.clear_frame()           # stopped
-    assert p.media.asked == 2
+    assert {"media", "media.art"} <= Companion(config.Config(), p).capabilities
 
 
 IOREG = '''+-o AGXAcceleratorG13G  <class AGXAcceleratorG13G, id 0x100000456, registered, matched, active>

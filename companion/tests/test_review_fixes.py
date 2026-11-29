@@ -11,11 +11,11 @@ import socket
 import pytest
 
 from bureau import app as app_mod
-from bureau import art, claude_setup, config, feeds, providers, redact
+from bureau import claude_setup, config, feeds, providers, redact
 from bureau.app import AuthError, Companion
 from bureau.config import Config
 from bureau.protocol import Message
-from bureau.providers.base import MediaProvider, NowPlaying, StatsProvider
+from bureau.providers.base import StatsProvider
 from bureau.providers.common.github import Github, GithubConfig, parse_contributions
 from bureau.providers.common.lights import LightConfig, Lights, parse_govee_status
 
@@ -161,57 +161,7 @@ def test_secret_filter_scrubs_tracebacks_and_stack_info():
     assert "OSError" in out and "***" in out and "SUPERSECRETTOKEN" not in out
 
 
-# ---- art: bounded retry ------------------------------------------------------------------------
-
-class FlakyCover(MediaProvider):
-    capabilities = {"media"}
-
-    def __init__(self):
-        self.calls = 0
-        self.fail = True
-
-    async def now_playing(self):
-        return NowPlaying(playing=True, title="Song", artist="Band")
-
-    async def control(self, command):
-        pass
-
-    async def artwork(self):
-        self.calls += 1
-        if self.fail:
-            raise OSError("not yet")
-        from test_hardening import png
-        return png((0, 0, 255))
-
-
-async def test_cover_is_retried_a_bounded_number_of_times():
-    p = providers.load()
-    p.media = FlakyCover()
-    c = Companion(Config(), p)
-    track = {"title": "Song", "artist": "Band"}
-    assert await c.art_frame(track) == art.clear_frame()   # failed: blank for now
-    assert await c.art_frame(track) is None                 # too soon to try again
-    assert p.media.calls == 1
-    for expected in (2, 3):                                 # two more tries, spaced out
-        c._art_retry_at = 0.0
-        assert await c.art_frame(track) is None             # still failing: board keeps the blank cover
-        assert p.media.calls == expected
-    c._art_retry_at = 0.0
-    assert await c.art_frame(track) is None and p.media.calls == 3      # then it stops
-
-
-async def test_cover_retry_that_works_is_sent():
-    p = providers.load()
-    p.media = FlakyCover()
-    c = Companion(Config(), p)
-    track = {"title": "Song", "artist": "Band"}
-    await c.art_frame(track)
-    p.media.fail = False
-    c._art_retry_at = 0.0
-    frame = await c.art_frame(track)
-    assert frame[:2] == b"BA" and c._accent
-    assert await c.art_frame(track) is None
-
+# (art: bounded retry -> tests/test_cover.py, through Cover's interface.)
 
 # ---- auth message, backoff ---------------------------------------------------------------------
 
