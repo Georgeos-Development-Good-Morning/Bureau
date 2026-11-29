@@ -494,6 +494,25 @@ static void test_wifi(void)
     }
 }
 
+static void test_version(void)
+{
+    CHECK(hub_version_not_older("0.1.0", "0.1.0"));
+    CHECK(hub_version_not_older("0.2.0", "0.1.9"));
+    CHECK(hub_version_not_older("1.0", "0.9.9"));
+    CHECK(hub_version_not_older("0.1.10", "0.1.9"));      // numeric, not text
+    CHECK(!hub_version_not_older("0.0.9", "0.1.0"));
+    CHECK(!hub_version_not_older("0.1", "0.1.1"));
+    CHECK(!hub_version_not_older("0.1.0", "0.1.0.1"));    // four parts
+    CHECK(!hub_version_not_older("0.1.0.", "0.1.0"));
+    CHECK(!hub_version_not_older(".1.0", "0.1.0"));
+    CHECK(!hub_version_not_older("v0.2.0", "0.1.0"));
+    CHECK(!hub_version_not_older("1.0.0-dirty", "0.1.0")); // git-describe style: can't be ordered
+    CHECK(!hub_version_not_older("100000.0.0", "0.1.0")); // more than 5 digits in a part
+    CHECK(!hub_version_not_older("", "0.1.0"));
+    CHECK(!hub_version_not_older(NULL, "0.1.0"));
+    CHECK(!hub_version_not_older("0.1.0", "x"));
+}
+
 int main(void)
 {
     test_host();
@@ -503,6 +522,7 @@ int main(void)
     test_pair_code();
     test_pair_list();
     test_wifi();
+    test_version();
     printf("security tests: %d checks passed\n", checks);
     return 0;
 }

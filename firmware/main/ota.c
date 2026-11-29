@@ -61,6 +61,19 @@ static bool same_project(const char *img, size_t len)
            strncmp(desc.project_name, mine->project_name, sizeof(desc.project_name)) == 0;
 }
 
+// The image's version against this firmware's (both from their app descriptors). An older
+// image is refused, so a token holder can't quietly install a release with a known bug.
+static bool version_ok(const char *img, size_t len)
+{
+    if (len < DESC_END) return false;
+    esp_app_desc_t desc;
+    memcpy(&desc, img + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), sizeof(desc));
+    char theirs[sizeof(desc.version) + 1] = "", ours[sizeof(desc.version) + 1] = "";
+    memcpy(theirs, desc.version, sizeof(desc.version));
+    memcpy(ours, esp_app_get_description()->version, sizeof(desc.version));
+    return hub_version_not_older(theirs, ours);
+}
+
 #ifdef CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
 #define INVALID_IMAGE "not signed with this board's key (or damaged)"
 #else
@@ -84,6 +97,10 @@ static esp_err_t update_handler(httpd_req_t *req)
         !hub_server_req_token_ok(req, token)) {  // a wrong token pauses this sender only
         return fail(req, HTTPD_401_UNAUTHORIZED, "bad token");
     }
+    // X-Bureau-Force: 1 installs an older image on purpose (see version_ok()).
+    char force[4] = "";
+    bool forced = httpd_req_get_hdr_value_str(req, "X-Bureau-Force", force, sizeof(force)) == ESP_OK &&
+                  strcmp(force, "1") == 0;
     hub_server_trust_socket(httpd_req_to_sockfd(req));  // the image may stall over weak Wi-Fi
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     if (!slot) return fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no spare firmware slot");
@@ -120,6 +137,11 @@ static esp_err_t update_handler(httpd_req_t *req)
         if (done == 0 && have < DESC_END) continue;
         if (done == 0 && !same_project(buf, have)) {
             why = "not Bureau firmware";
+            err = ESP_ERR_INVALID_ARG;
+            break;
+        }
+        if (done == 0 && !forced && !version_ok(buf, have)) {
+            why = "older than this firmware: install it anyway with bureau update --force";
             err = ESP_ERR_INVALID_ARG;
             break;
         }

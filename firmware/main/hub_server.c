@@ -134,6 +134,41 @@ size_t hub_utf8_copy(char *dst, size_t cap, const char *src)
     return n;
 }
 
+// "MAJOR[.MINOR[.PATCH]]": digits only, at most 5 per part, at most 3 parts.
+static bool version_parse(const char *s, unsigned long out[3])
+{
+    if (!s || strnlen(s, 33) > 32) return false;
+    unsigned long v[3] = {0, 0, 0};
+    int part = 0;
+    const char *p = s;
+    for (;;) {
+        int digits = 0;
+        unsigned long n = 0;
+        while (*p >= '0' && *p <= '9') {
+            if (++digits > 5) return false;
+            n = n * 10 + (unsigned long)(*p - '0');
+            p++;
+        }
+        if (digits == 0) return false;
+        v[part] = n;
+        if (*p == 0) break;
+        if (*p != '.' || ++part == 3) return false;
+        p++;
+    }
+    memcpy(out, v, sizeof(v));
+    return true;
+}
+
+bool hub_version_not_older(const char *got, const char *want)
+{
+    unsigned long a[3], b[3];
+    if (!version_parse(got, a) || !version_parse(want, b)) return false;
+    for (int i = 0; i < 3; i++) {
+        if (a[i] != b[i]) return a[i] > b[i];
+    }
+    return true;
+}
+
 bool hub_json_depth_ok(const char *text, size_t len, int max_depth)
 {
     int depth = 0;
@@ -686,6 +721,7 @@ void hub_diag_fill(cJSON *data, const hub_diag_t *d)
 #include <unistd.h>
 
 #include "display.h"
+#include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
 #include "esp_log.h"
@@ -703,7 +739,6 @@ void hub_diag_fill(cJSON *data, const hub_diag_t *d)
 static const char *TAG = "hub";
 
 #define PROTOCOL_VERSION   1
-#define FIRMWARE_VERSION   "0.1.0"
 #define MAX_FRAME          (16 * 1024)
 #define PREAUTH_MAX        2048      // a hello is small; don't buffer more before auth
 #define ONLINE_TIMEOUT_MS  5000
@@ -989,7 +1024,7 @@ static void on_hello(int fd, int v, const cJSON *data)
 
     cJSON *wdata;
     cJSON *msg = envelope("welcome", &wdata);
-    cJSON_AddStringToObject(wdata, "firmware", FIRMWARE_VERSION);
+    cJSON_AddStringToObject(wdata, "firmware", esp_app_get_description()->version);
     cJSON *screen = cJSON_AddObjectToObject(wdata, "screen");
     cJSON_AddNumberToObject(screen, "w", 800);
     cJSON_AddNumberToObject(screen, "h", 480);
@@ -1251,7 +1286,7 @@ static void diag_work(void *arg)
     s_diag_ms = now;
 
     hub_diag_t d = {
-        .firmware = FIRMWARE_VERSION,
+        .firmware = esp_app_get_description()->version,
         .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
         .internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
         .internal_min_free = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),

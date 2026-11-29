@@ -8,8 +8,7 @@ Order inside each step: quickest wins first.
 
 ## 1. Land what is built (now)
 
-- [ ] Commit the `review-2026-11-28` branch (35+ files of verified work are still uncommitted)
-      and merge it to `main`.
+- [x] Commit the `review-2026-11-28` branch and merge it to `main` (done: the branch is already an ancestor of `main`).
 - [ ] #3 CI never runs: swap the Blacksmith runners for GitHub-hosted ones. (S)
 
 ## 2. Prove it on the board (P1, mostly waiting time)
@@ -20,7 +19,10 @@ Order inside each step: quickest wins first.
 
 ## 3. Security (P1–P2)
 
-- [ ] #2 OTA refuses older firmware unless forced. (S)
+- [x] #2 OTA refuses lower-version firmware unless forced. (S) Mechanism built; host test and
+  ESP-IDF build pass; not flashed. Protects nothing until #2b.
+- [ ] #2b Bump `PROJECT_VER` on every release, or derive it from the release tag and fail the
+  build when it is unchanged. Every build is `0.1.0` today. (S)
 - [ ] #1 Challenge-response sign-in, so the token never travels (protocol change). (L)
       Until then: build with `sdkconfig.signed` if the LAN isn't fully trusted.
 

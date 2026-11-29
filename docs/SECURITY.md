@@ -41,6 +41,14 @@ countdown titles, Claude Code project names). The companion's own secrets
 - **Without the signed-update profile**, a valid token is enough to install any
   firmware built from the Bureau project (the board checks the chip, integrity
   and project name, not who built it).
+- **Older firmware is refused only when the version has been bumped.** An image whose
+  version (`MAJOR.MINOR.PATCH` in its app description) is lower than the running firmware's
+  gets `400`, unless the request has `X-Bureau-Force: 1` (`bureau update --force`). The
+  version is `PROJECT_VER` in `firmware/CMakeLists.txt`, pinned to `0.1.0`: until someone
+  bumps it on each release, every build is the same version, so any of them is accepted,
+  including an old one. The image declares its own version, so a token holder who sends
+  `--force` still installs an older image. Only eFuse anti-rollback (`secure_version`) would
+  stop that, and it is not enabled.
 - An attacker on the LAN can stop a pairing in progress by sending 5 wrong
   codes (denial of service); the user waits a minute and opens a new code.
 - mDNS answers can be spoofed on the LAN, and the companion sends its token to whatever
@@ -125,7 +133,8 @@ bureau update build-signed/bureau-signed.bin
 `tools/signing.sh sign|verify|pubkey` sign an existing `bureau.bin`, check a
 signature, or export the public key (safe to share; `verify` accepts it).
 `bureau update` warns when an image carries no signature. Settings > About on
-the board says "Updates over Wi-Fi: Signed only" with this profile.
+the board shows "Firmware updates: Signature checked" with this profile, and
+"Signature not checked" without it.
 
 Keep the key out of the repository (`.gitignore` covers `*.pem`, `firmware/keys/`),
 back it up offline, and treat it like a password.

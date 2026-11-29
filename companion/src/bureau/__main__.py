@@ -61,6 +61,7 @@ def _main(argv: list[str]) -> None:
                     help="look over Bluetooth instead, for lights without LAN Control (needs the bluetooth extra)")
     up = sub.add_parser("update", help="send new firmware to the board over Wi-Fi")
     up.add_argument("file", help="the firmware file (bureau.bin)")
+    up.add_argument("--force", action="store_true", help="install even if the image is older than the board's firmware")
     sub.add_parser("doctor", help="show what this machine supports")
     sub.add_parser("board-info", help="the board's memory, uptime and Wi-Fi, from its last report")
     sub.add_parser("claude-hook", help="(run by Claude Code's hooks) record a session event")
@@ -146,7 +147,7 @@ def _main(argv: list[str]) -> None:
         from .ota import send_update
 
         cfg = config.load()
-        raise SystemExit(0 if send_update(args.host or cfg.host, args.port or cfg.port, cfg.token, args.file) else 1)
+        raise SystemExit(0 if send_update(args.host or cfg.host, args.port or cfg.port, cfg.token, args.file, force=args.force) else 1)
     if args.cmd == "doctor":
         doctor()
         return

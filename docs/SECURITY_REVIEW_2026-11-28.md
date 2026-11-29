@@ -29,7 +29,7 @@ How each fix was checked:
 | C7 | Low | companion `art.py`, Windows provider | a crafted cover in a media file | **fixed**: decoder allow-list, 16 MB cap |
 | W1 | Low | firmware `weather.c` | Open-Meteo or a CA-trusted MITM | **fixed**: JSON depth bound |
 | W2 | Low | firmware `hub_server.c` `on_pair` | someone at the desk pairing over a name | **fixed**: evicted computer signed out |
-| W3 | Low | firmware `ota.c` | holder of a token (see C1a) | open: #2 |
+| W3 | Low | firmware `ota.c` | holder of a token (see C1a) | **fixed** (unsigned builds, verified on the board 2026-11-29): lower-version image refused (400) unless `X-Bureau-Force: 1`; `PROJECT_VER` pinned at 0.2.1, bump it every release (TODO #2b) |
 | C5 | Info | companion `lights.py` | LAN host spoofing Govee scan replies | accepted: Govee's LAN API has no authentication |
 
 No memory-safety bug was found in the firmware's parsers; they are fuzzed under ASan/UBSan by
@@ -164,12 +164,23 @@ connected: that session now gets `bad_token` at once. So it doesn't sit in the 3
 until restarted, `bureau run` reads the keychain again after a refusal and retries with the new
 token (`Companion._reload_token`, tested in `test_a_new_token_in_the_keychain_is_picked_up_after_a_refusal`).
 
-## W3. OTA accepts older firmware — open
+## W3. OTA refuses lower versions — fixed, verified on the board 2026-11-29
 
-`/update` checks the project name and integrity (and, with the signed profile, the signature),
-not the version: a token holder can downgrade to a release with a known bug, signed images
-included. Fix (issue): refuse an image whose `esp_app_desc_t.version` is older unless the
-request says `force`, or use ESP-IDF's `secure_version` anti-rollback in the signed profile.
+`/update` used to check the project name and integrity (and, with the signed profile, the
+signature), not the version. Now an image whose `esp_app_desc_t.version` is lower than the
+running firmware's gets `400`, unless the request carries `X-Bureau-Force: 1` (`bureau update
+--force`). An image with no readable version is refused unless forced. Checked: `version_ok()`
+is on the update path, `hub_version_not_older()` is covered by `test_version` in
+`test_security.c`, and the ESP-IDF build (`firmware/build-verify`, ESP-IDF 6.1.1) compiles
+`ota.c` into the image. On hardware, 2026-11-29 (unsigned build): a 0.2.0 image was refused with 400 without `--force`, accepted with it, and the board ended on 0.2.1. The signed profile (`sdkconfig.signed`) has not been run on a board.
+
+Not yet a protection: `PROJECT_VER` is pinned at `0.1.0` in `firmware/CMakeLists.txt`, so
+every build from this tree declares the same version and is accepted, including an older
+commit. The check protects a release only after the version is bumped for it (TODO #2b).
+
+Limit even then: the image declares its own version. A token holder who sends `--force`
+still installs an older image. A hard limit needs eFuse anti-rollback (`secure_version`),
+which is not enabled; neither firmware profile provides it.
 
 ## Not reported again
 

@@ -669,6 +669,13 @@ also refuses, with `400`, any image not signed (RSA-3072, ESP-IDF Secure Boot V2
 signature format) with the same key as the firmware it is running. See
 docs/SECURITY.md.
 
+An image older than the running firmware (by the `MAJOR.MINOR.PATCH` version in its app
+description) gets `400`, unless the request has an `X-Bureau-Force: 1` header (`bureau update
+--force`). Both versions must read as numbers: a firmware built without a pinned version is
+refused unless forced. The version is `PROJECT_VER` in `firmware/CMakeLists.txt`, which is
+pinned at `0.1.0`; the refusal protects a release only once that version is bumped for it
+(see docs/SECURITY.md).
+
 ## Versioning
 
 - Adding a new message type or a new optional field does **not** bump `v`.

@@ -25,7 +25,7 @@ def is_signed(image: bytes) -> bool:
             and image[-SIG_SECTOR] == SIG_MAGIC and image[-SIG_SECTOR + 1] == SIG_RSA)
 
 
-def send_update(host: str, port: int, token: str, path: str) -> bool:
+def send_update(host: str, port: int, token: str, path: str, force: bool = False) -> bool:
     try:
         image = Path(path).read_bytes()
     except OSError as e:
@@ -41,10 +41,10 @@ def send_update(host: str, port: int, token: str, path: str) -> bool:
         print("note: this image is not signed. Boards running signed-update firmware refuse it "
               "(see docs/SECURITY.md); others accept it.")
     print(f"sending {len(image) / 1024:.0f} KB to {host}; the screen shows progress...")
-    req = urllib.request.Request(
-        f"http://{host}:{port}/update", data=image, method="POST",
-        headers={"X-Bureau-Token": token, "Content-Type": "application/octet-stream"},
-    )
+    headers = {"X-Bureau-Token": token, "Content-Type": "application/octet-stream"}
+    if force:
+        headers["X-Bureau-Force"] = "1"   # install even if older than the board's firmware
+    req = urllib.request.Request(f"http://{host}:{port}/update", data=image, method="POST", headers=headers)
     try:
         with urllib.request.urlopen(req, timeout=180) as resp:
             print(printable(resp.read(2048).decode(errors="replace"), 400).strip() or "done")

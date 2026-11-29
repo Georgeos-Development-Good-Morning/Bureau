@@ -257,7 +257,7 @@ def test_firmware_upload(tmp_path, capsys):
         def do_POST(self):
             body = self.rfile.read(int(self.headers["Content-Length"]))
             ok = self.headers.get("X-Bureau-Token") == "secret"
-            got.update(path=self.path, size=len(body))
+            got.update(path=self.path, size=len(body), force=self.headers.get("X-Bureau-Force"))
             self.send_response(200 if ok else 401)
             self.end_headers()
             self.wfile.write(b"updated, restarting" if ok else b"bad token")
@@ -271,7 +271,9 @@ def test_firmware_upload(tmp_path, capsys):
     bad.write_bytes(b"hello")
     try:
         assert ota.send_update("127.0.0.1", port, "secret", str(good))
-        assert got == {"path": "/update", "size": 5001}
+        assert got == {"path": "/update", "size": 5001, "force": None}
+        assert ota.send_update("127.0.0.1", port, "secret", str(good), force=True)
+        assert got["force"] == "1"
         assert not ota.send_update("127.0.0.1", port, "wrong", str(good))      # board says no
         assert not ota.send_update("127.0.0.1", port, "secret", str(bad))      # not firmware
         assert not ota.send_update("127.0.0.1", port, "secret", str(tmp_path / "missing.bin"))

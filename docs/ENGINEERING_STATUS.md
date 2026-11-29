@@ -190,7 +190,11 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
 - Companion `bureau autostart --enable/--disable/--status` (LaunchAgent / HKCU Run with
   pythonw / systemd user unit; no admin). A tray icon is future work.
 - OTA: Bureau project-name check, streamed erase, stall abort, image confirmed only after
-  Wi-Fi + server up for 30 s (rollback enabled).
+  Wi-Fi + server up for 30 s (rollback enabled). Refuses an image with a lower version than
+  the running firmware (400) unless `bureau update --force`. This only protects releases once
+  `PROJECT_VER` is bumped per release; it is pinned at 0.2.1. Run on the board 2026-11-29 (unsigned build):
+  a 0.2.0 image was refused without `--force` and accepted with it, and the board ended on 0.2.1.
+  The signed profile has not been run on hardware.
 - Origin must match Host for shopping POSTs and the WebSocket handshake; shopping API
   rate-limited; NVS writes coalesced (≤ 1 per 3 s, skipped when unchanged).
 - Every parser is a pure `hub_parse_*()`: finite-number clamping, UTF-8-safe truncation,

@@ -60,6 +60,11 @@ size_t hub_utf8_copy(char *dst, size_t cap, const char *src);
 // `len` bytes (a 0 byte doesn't end it: it doesn't end cJSON_ParseWithLength() either).
 bool hub_json_depth_ok(const char *text, size_t len, int max_depth);
 
+// True if version `got` is at least `want`. Both read as "MAJOR[.MINOR[.PATCH]]" (digits only,
+// up to 5 per part, 32 bytes at most). False if either can't be read, so a version nobody can
+// order (a git revision, say) never counts as new enough.
+bool hub_version_not_older(const char *got, const char *want);
+
 // Album-art frame header check. See "Binary frames" in PROTOCOL.md.
 typedef enum {
     HUB_ART_IGNORE,  // malformed, or a kind / format this firmware doesn't know
