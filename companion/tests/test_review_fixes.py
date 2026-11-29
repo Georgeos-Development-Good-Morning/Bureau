@@ -11,7 +11,7 @@ import socket
 import pytest
 
 from bureau import app as app_mod
-from bureau import art, claude_setup, config, providers, redact
+from bureau import art, claude_setup, config, feeds, providers, redact
 from bureau.app import AuthError, Companion
 from bureau.config import Config
 from bureau.protocol import Message
@@ -130,16 +130,14 @@ class FlakyStats(StatsProvider):
 
 
 async def test_stale_stats_become_null(monkeypatch):
-    p = providers.load()
     flaky = FlakyStats()
-    p.stats = [flaky]
-    c = Companion(Config(), p)
-    assert (await c.stats_payload_async())["gpu"] == {"load": 42.0}
+    stats = feeds.StatsFeed([flaky], lambda part, error: None)
+    assert (await stats.read())["gpu"] == {"load": 42.0}
     flaky.fail = True
-    assert (await c.stats_payload_async())["gpu"] == {"load": 42.0}      # briefly: the last numbers
-    monkeypatch.setattr(app_mod, "STATS_STALE_S", 0.0)
+    assert (await stats.read())["gpu"] == {"load": 42.0}      # briefly: the last numbers
+    monkeypatch.setattr(feeds, "STATS_STALE_S", 0.0)
     await asyncio.sleep(0.01)
-    out = await c.stats_payload_async()
+    out = await stats.read()
     assert out["gpu"] == {"load": None} and out["ram"] == {"used_mb": None, "total_mb": None}
 
 

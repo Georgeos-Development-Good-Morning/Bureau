@@ -93,7 +93,7 @@ async def act(c, kind, aid):
 async def primed(media=None, **kw):
     """A companion that has read the player once (as the media loop does)."""
     c = companion(media, **kw)
-    c._media_now = (await c.p.media.now_playing()).to_payload()
+    await c.media_feed.read()
     return c
 
 
@@ -136,7 +136,7 @@ async def test_seek_and_volume_reach_the_provider_with_results():
     assert (await act(c, "media", "seek:0")).data["ok"] and (await act(c, "media", "seek:214")).data["ok"]
     assert (await act(c, "media", "volume:0")).data["ok"] and (await act(c, "media", "volume:100")).data["ok"]
     assert c.p.media.calls == [("seek", 120), ("seek", 0), ("seek", 214), ("volume", 0), ("volume", 100)]
-    assert c._last_media is None                 # a fresh media message goes out at once
+    assert c.media_feed.last is None             # a fresh media message goes out at once
 
 
 @pytest.mark.parametrize("aid,error", [
