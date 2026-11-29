@@ -1,0 +1,9 @@
+{
+  "v": 1,
+  "type": "action_result",
+  "data": {
+    "kind": "shortcut",
+    "id": "vscode",
+    "ok": true
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "v": 1,
+  "type": "uptime",
+  "data": {
+    "sites": [
+      {
+        "name": "Client A",
+        "up": true,
+        "state": "up",
+        "ms": 182
+      },
+      {
+        "name": "Client B shop",
+        "up": true,
+        "state": "up",
+        "ms": 640
+      },
+      {
+        "name": "Portfolio",
+        "up": false,
+        "state": "down",
+        "ms": 10004
+      },
+      {
+        "name": "Staging",
+        "up": false,
+        "state": "error",
+        "ms": 10002
+      }
+    ]
+  }
+}

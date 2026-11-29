@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "github",
+  "data": {
+    "user": "octocat",
+    "total": 0,
+    "streak": 0,
+    "weeks": [],
+    "ci": []
+  }
+}

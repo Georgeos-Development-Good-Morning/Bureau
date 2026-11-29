@@ -1,0 +1,28 @@
+{
+  "v": 1,
+  "type": "stats",
+  "data": {
+    "cpu": {
+      "load": null,
+      "temp": null
+    },
+    "ram": {
+      "used_mb": null,
+      "total_mb": null
+    },
+    "gpu": {
+      "load": null,
+      "temp": null,
+      "vram_used_mb": null,
+      "vram_total_mb": null
+    },
+    "net": {
+      "down_kbps": null,
+      "up_kbps": null
+    },
+    "disk": {
+      "used_gb": null,
+      "total_gb": null
+    }
+  }
+}

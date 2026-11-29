@@ -1,0 +1,38 @@
+{
+  "v": 1,
+  "type": "countdowns",
+  "data": {
+    "events": [
+      {
+        "title": "Invoice due",
+        "days": 0,
+        "date": "2026-11-29"
+      },
+      {
+        "title": "Dentist",
+        "days": 1,
+        "date": "2026-11-30"
+      },
+      {
+        "title": "Client launch, phase 2",
+        "days": 3,
+        "date": "2026-12-02"
+      },
+      {
+        "title": "Portfolio review",
+        "days": 12,
+        "date": "2026-12-11"
+      },
+      {
+        "title": "Mum's birthday",
+        "days": 43,
+        "date": "2027-01-11"
+      },
+      {
+        "title": "Conference talk",
+        "days": 67,
+        "date": "2027-02-04"
+      }
+    ]
+  }
+}

@@ -6,7 +6,11 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build
 [ -d build/lvgl ] || git clone -q --depth 1 --branch v9.2.2 https://github.com/lvgl/lvgl.git build/lvgl
-FLAGS="-O1 -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -I../main"
+# cJSON, for the example messages (protocol/fixtures): the same release as the firmware uses
+# (main/idf_component.yml), taken from the host tests' copy when they have one.
+[ -d build/cJSON ] || cp -r ../tests/build/cJSON build/cJSON 2>/dev/null ||
+  git clone -q --depth 1 --branch v1.7.18 https://github.com/DaveGamble/cJSON.git build/cJSON
+FLAGS="-O1 -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -Ibuild/cJSON -I../main"
 # Again whenever lv_conf.h changes (a feature switched on needs its sources compiled in).
 if [ ! -f build/liblvgl.a ] || [ lv_conf.h -nt build/liblvgl.a ]; then
   echo "compiling LVGL (once, ~1 min)..."
@@ -22,12 +26,14 @@ UI_SRCS="../main/ui.c ../main/ui_model.c ../main/ui_theme.c ../main/ui_comp.c ..
   ../main/ui_music.c ../main/ui_shortcuts.c ../main/ui_lights.c ../main/ui_shopping.c ../main/ui_transit.c
   ../main/ui_agenda.c ../main/ui_github.c ../main/ui_claude.c ../main/ui_settings.c ../main/ui_ambient.c ../main/ui_setup.c ../main/ui_layout.c
   ../main/ui_sound.c ../main/ui_selftest.c ../main/ui_weather.c"
-gcc $FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim
+# What the computer sends goes through the board's own parsers and message table.
+MSG_SRCS="../main/hub_messages.c ../main/hub_proto.c build/cJSON/cJSON.c"
+gcc $FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS $MSG_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim
 gcc -Wall -I../main test_shopping.c ../main/shopping.c -o build/test_shopping && build/test_shopping
 echo "built: ./build/sim preview.ppm [en|fr] [state] [tab|apps]"
 # SIM_ASAN=1: also build build/sim_asan with AddressSanitizer + UBSan (the UI sources only).
 if [ "${SIM_ASAN:-0}" = 1 ]; then
-  gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -I../main \
-    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim_asan
+  gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -Ibuild/cJSON -I../main \
+    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS $MSG_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim_asan
   echo "built: ./build/sim_asan (ASan + UBSan)"
 fi

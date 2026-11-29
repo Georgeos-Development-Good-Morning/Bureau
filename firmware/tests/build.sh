@@ -28,6 +28,9 @@ gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main
 # transport, pairing storage and the UI held in memory by the test.
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST -DPAIR_HOST_TEST test_session.c ../main/hub_session.c ../main/hub_messages.c \
     ../main/hub_proto.c ../main/ui_model.c ../main/pair.c build/cJSON/cJSON.c -lm -o build/test_session
+# Every example message in protocol/fixtures through the board's message path (hub_messages.c).
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_fixtures.c ../main/ui_model.c ../main/hub_messages.c ../main/hub_proto.c \
+    build/cJSON/cJSON.c -lm -o build/test_fixtures
 build/test_hub
 build/test_security
 build/test_shopping_cmd
@@ -36,3 +39,4 @@ build/test_settings
 build/test_weather
 build/test_model
 build/test_session
+build/test_fixtures

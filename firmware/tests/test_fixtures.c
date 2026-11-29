@@ -1,0 +1,167 @@
+// Every example message in protocol/fixtures/<type>/<case>.json goes through the board's
+// own path (hub_message_apply: parse, then store) and must be taken whole: a known type, and
+// nothing in it dropped. The same files are read by the companion's tests (its mock board
+// accepts exactly these shapes) and by the simulator, so a change to a message's shape on
+// one side shows up here. Run by build.sh from firmware/tests.
+#include <dirent.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "cJSON.h"
+#include "hub_messages.h"
+#include "hub_proto.h"
+#include "ui_model.h"
+
+static int checks;
+static const char *s_file = "";
+#define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed for %s\n", __FILE__, __LINE__, #x, s_file); exit(1); } } while (0)
+
+#define FIXTURES "../../protocol/fixtures"
+
+// ---- the model's seam and the display lock, as in test_model.c --------------------------------
+static int s_lock, s_stored[UI_PC_COUNT];
+uint32_t ui_model_now(void) { return 1000; }
+void ui_model_stored(int kind) { CHECK(s_lock == 1); s_stored[kind]++; }
+void display_lock(void) { s_lock++; }
+void display_unlock(void) { s_lock--; }
+
+static int len_of(const cJSON *data, const char *key, int cap)
+{
+    int n = cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(data, key));
+    return n > cap ? cap : n;
+}
+
+// Nothing the example carries was left out by the parser (an id it can't send back, a state
+// it doesn't know, a list longer than the board keeps).
+static void check_taken_whole(const char *type, const cJSON *data)
+{
+    if (strcmp(type, "stats") == 0) {
+        CHECK(g_ui.have_stats && s_stored[UI_PC_STATS] == 1);
+    } else if (strcmp(type, "media") == 0) {
+        const cJSON *title = cJSON_GetObjectItemCaseSensitive(data, "title");
+        CHECK(g_ui.media.has_track == (cJSON_IsString(title) && title->valuestring[0]));
+        if (g_ui.media.has_track) CHECK(strcmp(g_ui.media.title, title->valuestring) == 0);  // not cut
+        CHECK(g_ui.media.has_accent == (cJSON_HasObjectItem(data, "accent") && g_ui.media.has_track));
+        CHECK(s_stored[UI_PC_MEDIA] == 1);
+    } else if (strcmp(type, "config") == 0) {
+        CHECK(g_ui.n_shortcuts == len_of(data, "shortcuts", UI_MAX_SHORTCUTS) && s_stored[UI_PC_SHORTCUTS] == 1);
+    } else if (strcmp(type, "transit") == 0) {
+        CHECK(g_ui.transit.n_lines == len_of(data, "lines", UI_TRANSIT_LINES));
+        CHECK(g_ui.transit.n_deps == len_of(data, "departures", UI_TRANSIT_DEPS));
+        for (int i = 0; i < g_ui.transit.n_lines; i++) CHECK(g_ui.transit.lines[i].status != UI_LINE_UNKNOWN);
+        CHECK(s_stored[UI_PC_TRANSIT] == 1);
+    } else if (strcmp(type, "github") == 0) {
+        CHECK(g_ui.github.n_weeks == len_of(data, "weeks", UI_GH_WEEKS));
+        CHECK(g_ui.github.n_ci == len_of(data, "ci", UI_GH_REPOS));
+        for (int i = 0; i < g_ui.github.n_ci; i++) CHECK(g_ui.github.ci[i].status != UI_CI_UNKNOWN);
+        CHECK(s_stored[UI_PC_GITHUB] == 1);
+    } else if (strcmp(type, "lights") == 0) {
+        const cJSON *lights = cJSON_GetObjectItemCaseSensitive(data, "lights");
+        CHECK(g_ui.n_lights == len_of(data, "lights", UI_MAX_LIGHTS));
+        for (int i = 0; i < g_ui.n_lights; i++) {
+            const cJSON *l = cJSON_GetArrayItem(lights, i);
+            CHECK(strcmp(g_ui.lights[i].id, cJSON_GetObjectItemCaseSensitive(l, "id")->valuestring) == 0);
+            CHECK(g_ui.lights[i].n_scenes == len_of(l, "scenes", UI_LIGHT_SCENES));
+            // A state the companion gave a reason for is unknown, and the reason was understood.
+            if (cJSON_HasObjectItem(l, "link")) CHECK(g_ui.lights[i].on == -1 && g_ui.lights[i].link != UI_LINK_OK);
+        }
+        CHECK(s_stored[UI_PC_LIGHTS] == 1);
+    } else if (strcmp(type, "countdowns") == 0) {
+        CHECK(g_ui.n_countdowns == len_of(data, "events", UI_MAX_COUNTDOWNS));
+        for (int i = 0; i < g_ui.n_countdowns; i++) CHECK(g_ui.countdowns[i].month >= 1 && g_ui.countdowns[i].day >= 1);
+        CHECK(s_stored[UI_PC_COUNTDOWNS] == 1);
+    } else if (strcmp(type, "uptime") == 0) {
+        CHECK(g_ui.n_sites == len_of(data, "sites", UI_MAX_SITES) && s_stored[UI_PC_SITES] == 1);
+    } else if (strcmp(type, "claude") == 0) {
+        const cJSON *usage = cJSON_GetObjectItemCaseSensitive(data, "usage");
+        CHECK(g_ui.claude.n_sessions == len_of(data, "sessions", UI_CLAUDE_SESSIONS));
+        CHECK(g_ui.claude.five_hour.known == cJSON_HasObjectItem(usage, "five_hour"));
+        CHECK(g_ui.claude.seven_day.known == cJSON_HasObjectItem(usage, "seven_day"));
+        CHECK(g_ui.claude.model_week.known == cJSON_HasObjectItem(usage, "seven_day_model"));
+        CHECK(s_stored[UI_PC_CLAUDE] == 1);
+    } else if (strcmp(type, "action_result") == 0) {
+        CHECK(strcmp(g_ui.result.id, cJSON_GetObjectItemCaseSensitive(data, "id")->valuestring) == 0);
+        CHECK(s_stored[UI_PC_RESULT] == 1);
+    } else {
+        CHECK(!"a fixture type this test knows nothing about: add its check");
+    }
+}
+
+static int one_fixture(const char *type, const char *path)
+{
+    static char text[64 * 1024];
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    CHECK(n > 0 && n < sizeof(text) - 1);  // small enough for the board's 16 KB frame, with room
+    text[n] = 0;
+    CHECK(n <= 16 * 1024);
+    CHECK(hub_json_depth_ok(text, n, HUB_JSON_MAX_DEPTH));
+    cJSON *msg = cJSON_ParseWithLength(text, n);
+    CHECK(msg != NULL);
+    // The envelope: {"v": 1, "type": <the folder's name>, "data": {...}}.
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(msg, "v"), *t = cJSON_GetObjectItemCaseSensitive(msg, "type");
+    const cJSON *data = cJSON_GetObjectItemCaseSensitive(msg, "data");
+    CHECK(cJSON_IsNumber(v) && v->valueint == 1);
+    CHECK(cJSON_IsString(t) && strcmp(t->valuestring, type) == 0);
+    CHECK(cJSON_IsObject(data));
+
+    memset(&g_ui, 0, sizeof(g_ui));
+    memset(s_stored, 0, sizeof(s_stored));
+    CHECK(hub_message_apply(type, data));
+    CHECK(s_lock == 0);
+    check_taken_whole(type, data);
+    // And gone again with the computer, unless it is kept on purpose.
+    uint32_t cleared = ui_model_forget_pc();
+    for (int k = 0; k < UI_PC_COUNT; k++) {
+        if (s_stored[k]) CHECK((cleared >> k & 1u) || k == UI_PC_SHORTCUTS || k == UI_PC_RESULT);
+    }
+    cJSON_Delete(msg);
+    return 1;
+}
+
+int main(void)
+{
+    static const char *const TYPES[] = {"stats", "media", "config", "transit", "github", "lights",
+                                        "countdowns", "uptime", "claude", "action_result"};
+    int files = 0;
+    DIR *root = opendir(FIXTURES);
+    CHECK(root != NULL);
+    // Every folder is a message type the board has a row for, and every type has examples.
+    struct dirent *e;
+    int folders = 0;
+    while ((e = readdir(root)) != NULL) {
+        if (strchr(e->d_name, '.')) continue;  // README.md, and . and ..: not a message type's folder
+        bool known = false;
+        for (size_t i = 0; i < sizeof(TYPES) / sizeof(TYPES[0]); i++) known |= strcmp(e->d_name, TYPES[i]) == 0;
+        s_file = e->d_name;
+        CHECK(known);
+        folders++;
+    }
+    closedir(root);
+    CHECK(folders == (int)(sizeof(TYPES) / sizeof(TYPES[0])));
+    for (size_t i = 0; i < sizeof(TYPES) / sizeof(TYPES[0]); i++) {
+        char dir[256];
+        snprintf(dir, sizeof(dir), FIXTURES "/%s", TYPES[i]);
+        DIR *d = opendir(dir);
+        s_file = dir;
+        CHECK(d != NULL);
+        int here = 0;
+        while ((e = readdir(d)) != NULL) {
+            size_t len = strlen(e->d_name);
+            if (len < 6 || strcmp(e->d_name + len - 5, ".json") != 0) continue;
+            static char path[512];
+            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+            s_file = path;
+            here += one_fixture(TYPES[i], path);
+        }
+        closedir(d);
+        s_file = dir;
+        CHECK(here > 0);
+        files += here;
+    }
+    printf("fixture tests passed (%d files, %d checks)\n", files, checks);
+    return 0;
+}

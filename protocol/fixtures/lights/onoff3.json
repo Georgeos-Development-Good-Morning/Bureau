@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "type": "lights",
+  "data": {
+    "lights": [
+      {
+        "id": "desk",
+        "name": "Desk lamp",
+        "kind": "light",
+        "on": true,
+        "brightness": 80
+      },
+      {
+        "id": "strip",
+        "name": "TV strip",
+        "kind": "light",
+        "on": false,
+        "brightness": 45
+      },
+      {
+        "id": "hall",
+        "name": "Hallway",
+        "kind": "light",
+        "on": null,
+        "can_on_off": true
+      }
+    ]
+  }
+}
