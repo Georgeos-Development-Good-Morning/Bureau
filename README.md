@@ -12,11 +12,12 @@ A dock below it holds your favourite apps, and **All apps** opens the rest.
 Tiles and apps only appear when there is something to put in them: if the
 computer can't report GPU load, there is no GPU ring instead of a "0 %".
 
-> **Status:** everything here builds and passes its tests (CI is run by hand
-> from the Actions tab, not on every push), and every
-> screenshot comes from the real UI code running in the LVGL simulator.
-> It has **not yet been validated on the physical board** (touch feel, frame
-> rate, OTA rollback, long-run stability). See
+> **Status:** everything here builds and passes its tests (CI is started by hand
+> from the Actions tab, not on every push), and every screenshot comes from the
+> real UI code running in the LVGL simulator. One board runs it: flashing, Wi-Fi
+> updates, pairing, sign-in and the pages have been checked on it. Touch
+> accuracy, frame rate, sleep and wake, OTA rollback and long-run stability
+> have **not** been measured on hardware yet. See
 > [docs/ENGINEERING_STATUS.md](docs/ENGINEERING_STATUS.md) for what was
 > verified and how.
 
@@ -310,7 +311,9 @@ Other boards are compared in [docs/HARDWARE.md](docs/HARDWARE.md).
 
 ### 2. Flash the firmware
 
-Needs [ESP-IDF 6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/get-started/).
+Needs [ESP-IDF 6.1](https://docs.espressif.com/projects/esp-idf/en/v6.1/esp32s3/get-started/)
+(built and checked with 6.1.1) and a git checkout: the firmware's version is `0.2.<build>`,
+where the build number follows the commit you build (`firmware/version.cmake`).
 
 ```bash
 cd firmware
@@ -325,8 +328,8 @@ which Bureau keeps the USB port on the ESP32. The CH343 on UART1 sometimes fails
 reset with "Access is denied"; the image is already written, so press RESET.
 
 Wi-Fi and the token don't have to be set in menuconfig any more. A prebuilt
-`bureau.bin` is also in the `firmware` artifact of a CI run (CI is started by
-hand from the Actions tab; the first flash must still go over USB).
+`bureau.bin` is also in the `firmware` artifact of a CI run that built the
+firmware (the first flash must still go over USB).
 
 ### 3. First boot: Wi-Fi on the screen
 
@@ -598,10 +601,10 @@ threat model in [docs/SECURITY.md](docs/SECURITY.md)):
 ## Development
 
 ```
-PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 5.5, LVGL 9.2)
+PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 6.1, LVGL 9.2)
 ```
 
-- **[`firmware/`](firmware)**: C on ESP-IDF 5.5 and LVGL 9. UI (`ui*.c`,
+- **[`firmware/`](firmware)**: C on ESP-IDF 6.1 and LVGL 9. UI (`ui*.c`,
   design system in `ui_theme.*` / `ui_comp.*`), WebSocket server (`hub_server.c`),
   sign-in rules (`hub_session.c`) and parsers (`hub_proto.c`), Wi-Fi and mDNS, OTA,
   shopping list, weather, pairing.
@@ -640,12 +643,13 @@ The header of [`firmware/sim/sim.c`](firmware/sim/sim.c) lists every option
 (`BUREAU_CLOCK`, `BUREAU_TAP`, `BUREAU_FACE`, ...). Reference renders are in
 `firmware/sim/shots/`.
 
-**CI** (`.github/workflows/ci.yml`, started by hand: Actions tab > CI > Run
-workflow) runs the companion tests and smoke tests on Windows and Linux (macOS
-only when run on `main`), builds the firmware, runs the firmware host
-tests, renders UI previews, sweeps the simulator under ASan/UBSan, and builds
-the signed-update profile (signing only when a `BUREAU_SIGNING_KEY` secret
-exists).
+**CI** (`.github/workflows/ci.yml`, started by hand on any branch: Actions tab >
+CI > Run workflow) runs on GitHub's own runners. Tick the half that changed: for
+the companion, its tests and smoke tests on Windows and Linux (macOS on request:
+its minutes count tenfold); for the firmware, the ESP-IDF build, the host tests,
+a UI preview, the simulator under ASan/UBSan, and the signed-update profile
+(signed only when a `BUREAU_SIGNING_KEY` secret exists). It is not run on every
+push because a private repository's minutes are counted.
 
 ## Roadmap
 
@@ -684,10 +688,10 @@ Run the board on a battery, away from the desk. Options are compared in
 
 ## Limitations
 
-- **Not yet validated on the physical board.** Rendering, touch handling, Wi-Fi
-  set-up, pairing and OTA are verified in host tests, the simulator and ESP-IDF
-  builds only. Frame rate, touch accuracy, heap behaviour over days and OTA
-  rollback need a bench test.
+- **Only partly measured on the physical board.** Flashing, Wi-Fi updates, sign-in,
+  pairing and the pages have run on one board. Frame rate, touch accuracy, sleep and
+  wake, heap behaviour over days and OTA rollback still need a bench test; the on-screen
+  Wi-Fi set-up is verified in the simulator and host tests only.
 - **Windows:** no volume control (the companion would need the Core Audio COM
   interfaces). Claude Code hooks are covered by CI smoke tests, not by daily use.
 - **Linux:** a development target. Stats and shortcuts work; there is no now

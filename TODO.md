@@ -9,7 +9,10 @@ Order inside each step: quickest wins first.
 ## 1. Land what is built (now)
 
 - [x] Commit the `review-2026-11-28` branch and merge it to `main` (done: the branch is already an ancestor of `main`).
-- [ ] #3 CI never runs: swap the Blacksmith runners for GitHub-hosted ones. (S)
+- [ ] #3 CI never runs. The workflow is on GitHub's own runners now and is started by hand
+  (per branch, a tick box per half), but GitHub refuses the jobs: "recent account payments
+  have failed or your spending limit needs to be increased". Needs the account's owner
+  (Settings > Billing & plans); then start one run and fix what a first real run shows. (S)
 
 ## 2. Prove it on the board (P1, mostly waiting time)
 
@@ -21,9 +24,11 @@ Order inside each step: quickest wins first.
 ## 3. Security (P1–P2)
 
 - [x] #2 OTA refuses lower-version firmware unless forced. (S) Mechanism built; host test and
-  ESP-IDF build pass; not flashed. Protects nothing until #2b.
-- [ ] #2b Bump `PROJECT_VER` on every release, or derive it from the release tag and fail the
-  build when it is unchanged. Every build is `0.1.0` today. (S)
+  ESP-IDF build pass; run on the board 2026-11-29. Only meaningful with #2b.
+- [x] #2b The version's third part follows the commit (`firmware/version.cmake`: hours since
+  2026-01-01 UTC), so an older commit is an older version with nothing to bump. ESP-IDF build
+  and host test pass; not flashed. The next image on the board reports `0.2.8005` or later;
+  older images then need `--force`. (S)
 - [ ] #1 Challenge-response sign-in, so the token never travels (protocol change). (L)
       Until then: build with `sdkconfig.signed` if the LAN isn't fully trusted.
 

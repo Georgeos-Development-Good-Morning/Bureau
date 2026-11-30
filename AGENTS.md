@@ -49,9 +49,20 @@ firmware/tests/build.sh
 firmware/sim/build.sh
 firmware/sim/build/sim out.ppm en [state] [tab]      # see sim.c header for states/env vars
 
-# Firmware (needs ESP-IDF v6.1)
+# Firmware (needs ESP-IDF v6.1; built with 6.1.1)
 cd firmware && idf.py set-target esp32s3 && idf.py build && idf.py size
 ```
+
+The firmware's version is `MAJOR.MINOR.BUILD`: `BUREAU_VERSION` in `firmware/CMakeLists.txt`
+by hand, the build number from the commit (`firmware/version.cmake`). Nothing to bump per
+change; `-DBUREAU_BUILD=N` for a test image.
+
+CI (`.github/workflows/ci.yml`) does not run by itself: the repository's Actions minutes are
+counted. Run the checks above first, then start it on the branch before it is merged, with
+the half that changed:
+`gh api -X POST repos/gvogas/Bureau/actions/workflows/ci.yml/dispatches -f ref=<branch> -f 'inputs[companion]=false'`
+(inputs: `companion`, `firmware`, `signed`, `macos`). Jobs that fail within seconds with no
+steps were refused by the account's billing, not by the code: say so, don't retry.
 
 On a network that blocks `dl.espressif.com` / the component registry, install
 the IDF Python env with `idf_tools.py install-python-env --no-constraints`,
@@ -104,6 +115,8 @@ without explicit approval.
 - No secrets in logs, commits or screenshots (token, Wi-Fi password, API keys, calendar URLs).
 - Default/empty token disables sign-in and OTA.
 - Origin must match Host for browser-reachable endpoints (shopping API, WebSocket).
+- The companion reaches the board directly, never through the system's proxy (`proxy=None`,
+  an opener without proxies): `hello`, `pair` and the update's header carry the token in clear.
 - No TLS verification bypasses. No `shell=True` with any externally influenced string.
   (One documented exception: `bureau claude-statusline --then` runs the user's own
   status-line command, copied from their `~/.claude/settings.json`, through a shell —
