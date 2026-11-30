@@ -1,9 +1,8 @@
 cmake_minimum_required(VERSION 3.16)
 include($ENV{IDF_PATH}/tools/cmake/project.cmake)
-# The one firmware version: the OTA check compares it (firmware/main/ota.c) and hello/diag
-# report it (hub_server.c, via esp_app_get_description()). Bump it on EVERY release. The OTA
-# check refuses only images with a LOWER version, so an old build that still says this
-# version is accepted (docs/SECURITY.md, "Older firmware"). Pinned: IDF would otherwise take
-# it from git, which doesn't order.
-set(PROJECT_VER "0.2.1")
+# The firmware version is MAJOR.MINOR.BUILD. This is MAJOR.MINOR, changed by hand when a
+# release deserves it; BUILD follows the commit being built (version.cmake), so an older
+# build is always a lower version and the OTA check (main/ota.c) can refuse it.
+set(BUREAU_VERSION "0.2")
+include(${CMAKE_CURRENT_LIST_DIR}/version.cmake)
 project(bureau)

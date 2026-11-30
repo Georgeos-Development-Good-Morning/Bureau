@@ -508,6 +508,15 @@ static void test_version(void)
     CHECK(!hub_version_not_older("v0.2.0", "0.1.0"));
     CHECK(!hub_version_not_older("1.0.0-dirty", "0.1.0")); // git-describe style: can't be ordered
     CHECK(!hub_version_not_older("100000.0.0", "0.1.0")); // more than 5 digits in a part
+    // Versions as version.cmake makes them: the third part is hours since 2026-01-01 at the
+    // commit. The first of those is newer than the last hand-numbered firmware (0.2.1), a
+    // later commit beats an earlier one, and the largest it can give (99999) still parses.
+    CHECK(hub_version_not_older("0.2.8005", "0.2.1"));
+    CHECK(hub_version_not_older("0.2.8006", "0.2.8005"));
+    CHECK(!hub_version_not_older("0.2.8004", "0.2.8005"));
+    CHECK(hub_version_not_older("0.3.8005", "0.2.99999"));
+    CHECK(!hub_version_not_older("0.2.100000", "0.2.8005"));
+    CHECK(!hub_version_not_older("0.2.0", "0.2.8005"));    // a source archive's build 0
     CHECK(!hub_version_not_older("", "0.1.0"));
     CHECK(!hub_version_not_older(NULL, "0.1.0"));
     CHECK(!hub_version_not_older("0.1.0", "x"));
