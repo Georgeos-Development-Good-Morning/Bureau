@@ -1,27 +1,83 @@
 name: CI
 
-# Manual only for now (Actions tab > CI > Run workflow): automatic runs are off
-# to save CI minutes. Restore `push:` and `pull_request:` to turn them back on.
+# GitHub's own runners. This is a private repository, so minutes are counted (Linux x1,
+# Windows x2, macOS x10) and the workflow is careful with them:
+#   - a pull request or a push to main runs only the half that changed (the `changes` job),
+#     and nothing at all for docs alone;
+#   - a newer push cancels the run before it;
+#   - macOS runs once a week with the scheduled run, and on request (Run workflow > macos).
+# A full run is about 30 minutes of quota; the weekly one about 40.
 on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Mondays: the companion on Linux, Windows and macOS. Nothing here changes without a
+    # commit (uv.lock, pinned actions and IDF), but the runners' systems do.
+    - cron: "17 5 * * 1"
   workflow_dispatch:
+    inputs:
+      macos:
+        description: Also test the companion on macOS (10x minutes)
+        type: boolean
+        default: false
 
 # No job pushes, comments or releases: the token only reads.
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
+  changes:
+    # Which half this run is about. protocol/ (the messages both halves test against) and
+    # .github/ count for both. A manual run does everything; the weekly one the companion.
+    runs-on: ubuntu-24.04
+    outputs:
+      companion: ${{ steps.diff.outputs.companion }}
+      firmware: ${{ steps.diff.outputs.firmware }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          companion=true
+          firmware=true
+          case "$EVENT" in
+            schedule)
+              firmware=false ;;
+            push|pull_request)
+              # From where this branch left BASE to HEAD. If that can't be worked out (a
+              # first push, a rewritten history), everything runs.
+              if files=$(git diff --name-only "$BASE...HEAD" 2>/dev/null); then
+                echo "$files"
+                grep -qE '^(companion/|protocol/|\.github/)' <<<"$files" || companion=false
+                grep -qE '^(firmware/|protocol/|\.github/)' <<<"$files" || firmware=false
+              else
+                echo "::notice::can't compare with '$BASE': running everything"
+              fi ;;
+          esac
+          echo "companion=$companion" >> "$GITHUB_OUTPUT"
+          echo "firmware=$firmware" >> "$GITHUB_OUTPUT"
+          echo "companion: $companion, firmware: $firmware"
+
   companion:
     name: companion (${{ matrix.os }})
+    needs: changes
+    if: needs.changes.outputs.companion == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # Blacksmith runners (https://blacksmith.sh). They only pick up jobs in an
-        # organisation that has the Blacksmith GitHub app installed.
-        # macOS minutes cost about 20x Linux ones, so macOS runs on main only.
-        os: ${{ fromJSON(github.ref == 'refs/heads/main'
-          && '["blacksmith-2vcpu-windows-2025", "blacksmith-2vcpu-ubuntu-2404", "blacksmith-6vcpu-macos-latest"]'
-          || '["blacksmith-2vcpu-windows-2025", "blacksmith-2vcpu-ubuntu-2404"]') }}
+        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos)
+          && '["ubuntu-24.04", "windows-2025", "macos-latest"]'
+          || '["ubuntu-24.04", "windows-2025"]') }}
     defaults:
       run:
         working-directory: companion
@@ -33,7 +89,7 @@ jobs:
           cache-dependency-glob: companion/uv.lock
       # windows-media only installs anything on Windows (sys_platform markers); there it lets
       # tests/test_smoke_windows.py reach the real media session API.
-      - run: uv sync --extra windows-media
+      - run: uv sync --locked --extra windows-media
       # Includes the real per-OS smoke tests (tests/test_smoke_*.py: windows_only, macos_only,
       # linux_only, posix_only markers, skipped on other OSes) and an end-to-end run of
       # `bureau run` against `bureau-mock-board` as separate processes. -rsxX lists skips/xfails.
@@ -41,30 +97,44 @@ jobs:
       - run: uv run --extra windows-media bureau doctor
 
   firmware:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Build firmware
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32s3
           path: firmware
+          command: idf.py build size
+      - name: The image's version follows the commit
+        # firmware/version.cmake: MAJOR.MINOR.<hours from 2026-01-01 UTC to the commit>.
+        run: |
+          got=$(python3 -c 'import json; print(json.load(open("firmware/build/project_description.json"))["project_version"])')
+          build=$(( ($(git log -1 --format=%ct HEAD) - 1767225600) / 3600 ))
+          echo "image version $got, this commit's build number $build"
+          [[ "$got" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.$build$ ]]
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: firmware
           path: firmware/build/bureau.bin
 
   firmware-host-tests:
-    # Protocol parsers and shopping commands, compiled for the host with
-    # ASan/UBSan and fuzzed. No board or ESP-IDF needed.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # Parsers, the hub session, the model and the example messages, compiled for the host
+    # with ASan/UBSan and fuzzed. No board or ESP-IDF needed.
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - run: firmware/tests/build.sh
 
   ui-preview:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Cache the simulator's LVGL build
@@ -85,7 +155,9 @@ jobs:
   ui-asan-sweep:
     # The UI sources under AddressSanitizer + UBSan: every view x {all, offline, bare}.
     # Fails on any sanitizer report or crash (firmware/sim/asan_sweep.sh).
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Cache the simulator's LVGL build
@@ -100,10 +172,12 @@ jobs:
 
   firmware-signed:
     # The opt-in signed-update profile (firmware/sdkconfig.signed, docs/SECURITY.md).
-    # Always built, so it keeps compiling. Signed only on a push in a repository
-    # that has a BUREAU_SIGNING_KEY secret (an RSA-3072 PEM from
+    # Built whenever the firmware is, so it keeps compiling. Signed only on a push in a
+    # repository that has a BUREAU_SIGNING_KEY secret (an RSA-3072 PEM from
     # `firmware/tools/signing.sh keygen`); everyone else just gets a notice.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    needs: changes
+    if: needs.changes.outputs.firmware == 'true'
+    runs-on: ubuntu-24.04
     env:
       HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
     steps:
@@ -111,7 +185,7 @@ jobs:
       - name: Build (signed-update profile)
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32s3
           path: firmware
           command: 'idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build'
