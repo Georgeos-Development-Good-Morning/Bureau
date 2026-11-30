@@ -1,22 +1,32 @@
 name: CI
 
-# GitHub's own runners. This is a private repository, so minutes are counted (Linux x1,
-# Windows x2, macOS x10) and the workflow is careful with them:
-#   - a pull request or a push to main runs only the half that changed (the `changes` job),
-#     and nothing at all for docs alone;
-#   - a newer push cancels the run before it;
-#   - macOS runs once a week with the scheduled run, and on request (Run workflow > macos).
-# A full run is about 30 minutes of quota; the weekly one about 40.
+# Started by hand, on any branch: Actions tab > CI > Run workflow, or
+#   gh api -X POST repos/OWNER/REPO/actions/workflows/ci.yml/dispatches -f ref=BRANCH
+# (add e.g. -f 'inputs[firmware]=false' to leave a half out).
+#
+# Not on every push: this is a private repository on GitHub's own runners, so minutes are
+# counted (Linux x1, Windows x2, macOS x10), and the account has run out of them before.
+# A run with the defaults is about 22 minutes of quota: companion 8 (Linux 2, Windows 3 x2),
+# firmware 5, the signed profile 5, host tests 1, the simulator 3. macOS adds about 30.
+# Start one before a branch is merged, with the half that changed.
+#
+# To run it automatically as well, add `push: {branches: [main]}` (and `pull_request:`)
+# below: every job then runs for each push, since a push has no inputs.
 on:
-  push:
-    branches: [main]
-  pull_request:
-  schedule:
-    # Mondays: the companion on Linux, Windows and macOS. Nothing here changes without a
-    # commit (uv.lock, pinned actions and IDF), but the runners' systems do.
-    - cron: "17 5 * * 1"
   workflow_dispatch:
     inputs:
+      companion:
+        description: Companion tests (Linux and Windows)
+        type: boolean
+        default: true
+      firmware:
+        description: Firmware build, host tests and the simulator
+        type: boolean
+        default: true
+      signed:
+        description: Also build the signed-update firmware profile
+        type: boolean
+        default: true
       macos:
         description: Also test the companion on macOS (10x minutes)
         type: boolean
@@ -31,51 +41,14 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  changes:
-    # Which half this run is about. protocol/ (the messages both halves test against) and
-    # .github/ count for both. A manual run does everything; the weekly one the companion.
-    runs-on: ubuntu-24.04
-    outputs:
-      companion: ${{ steps.diff.outputs.companion }}
-      firmware: ${{ steps.diff.outputs.firmware }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-        with:
-          fetch-depth: 0
-      - id: diff
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
-        run: |
-          companion=true
-          firmware=true
-          case "$EVENT" in
-            schedule)
-              firmware=false ;;
-            push|pull_request)
-              # From where this branch left BASE to HEAD. If that can't be worked out (a
-              # first push, a rewritten history), everything runs.
-              if files=$(git diff --name-only "$BASE...HEAD" 2>/dev/null); then
-                echo "$files"
-                grep -qE '^(companion/|protocol/|\.github/)' <<<"$files" || companion=false
-                grep -qE '^(firmware/|protocol/|\.github/)' <<<"$files" || firmware=false
-              else
-                echo "::notice::can't compare with '$BASE': running everything"
-              fi ;;
-          esac
-          echo "companion=$companion" >> "$GITHUB_OUTPUT"
-          echo "firmware=$firmware" >> "$GITHUB_OUTPUT"
-          echo "companion: $companion, firmware: $firmware"
-
   companion:
     name: companion (${{ matrix.os }})
-    needs: changes
-    if: needs.changes.outputs.companion == 'true'
+    if: github.event_name != 'workflow_dispatch' || inputs.companion
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON((github.event_name == 'schedule' || inputs.macos)
+        os: ${{ fromJSON(inputs.macos
           && '["ubuntu-24.04", "windows-2025", "macos-latest"]'
           || '["ubuntu-24.04", "windows-2025"]') }}
     defaults:
@@ -89,6 +62,7 @@ jobs:
           cache-dependency-glob: companion/uv.lock
       # windows-media only installs anything on Windows (sys_platform markers); there it lets
       # tests/test_smoke_windows.py reach the real media session API.
+      # --locked: a uv.lock that no longer matches pyproject.toml fails here.
       - run: uv sync --locked --extra windows-media
       # Includes the real per-OS smoke tests (tests/test_smoke_*.py: windows_only, macos_only,
       # linux_only, posix_only markers, skipped on other OSes) and an end-to-end run of
@@ -97,8 +71,7 @@ jobs:
       - run: uv run --extra windows-media bureau doctor
 
   firmware:
-    needs: changes
-    if: needs.changes.outputs.firmware == 'true'
+    if: github.event_name != 'workflow_dispatch' || inputs.firmware
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -124,39 +97,17 @@ jobs:
   firmware-host-tests:
     # Parsers, the hub session, the model and the example messages, compiled for the host
     # with ASan/UBSan and fuzzed. No board or ESP-IDF needed.
-    needs: changes
-    if: needs.changes.outputs.firmware == 'true'
+    if: github.event_name != 'workflow_dispatch' || inputs.firmware
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - run: firmware/tests/build.sh
 
-  ui-preview:
-    needs: changes
-    if: needs.changes.outputs.firmware == 'true'
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-      - name: Cache the simulator's LVGL build
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
-        with:
-          path: |
-            firmware/sim/build/lvgl
-            firmware/sim/build/liblvgl.a
-          key: sim-lvgl-9.2.2-${{ hashFiles('firmware/sim/lv_conf.h', 'firmware/sim/stub/**', 'firmware/sim/build.sh') }}
-      - run: firmware/sim/build.sh
-      - run: |
-          firmware/sim/build/sim preview-en.ppm
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: ui-preview
-          path: preview-*.ppm
-
-  ui-asan-sweep:
-    # The UI sources under AddressSanitizer + UBSan: every view x {all, offline, bare}.
-    # Fails on any sanitizer report or crash (firmware/sim/asan_sweep.sh).
-    needs: changes
-    if: needs.changes.outputs.firmware == 'true'
+  ui:
+    # The UI sources in the simulator: a preview image, then every view x {all, offline,
+    # bare} under AddressSanitizer + UBSan. Fails on any sanitizer report or crash
+    # (firmware/sim/asan_sweep.sh).
+    if: github.event_name != 'workflow_dispatch' || inputs.firmware
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -168,15 +119,19 @@ jobs:
             firmware/sim/build/liblvgl.a
           key: sim-lvgl-9.2.2-${{ hashFiles('firmware/sim/lv_conf.h', 'firmware/sim/stub/**', 'firmware/sim/build.sh') }}
       - run: SIM_ASAN=1 firmware/sim/build.sh
+      - run: firmware/sim/build/sim preview-en.ppm
       - run: firmware/sim/asan_sweep.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: ui-preview
+          path: preview-*.ppm
 
   firmware-signed:
-    # The opt-in signed-update profile (firmware/sdkconfig.signed, docs/SECURITY.md).
-    # Built whenever the firmware is, so it keeps compiling. Signed only on a push in a
-    # repository that has a BUREAU_SIGNING_KEY secret (an RSA-3072 PEM from
-    # `firmware/tools/signing.sh keygen`); everyone else just gets a notice.
-    needs: changes
-    if: needs.changes.outputs.firmware == 'true'
+    # The opt-in signed-update profile (firmware/sdkconfig.signed, docs/SECURITY.md), built
+    # so it keeps compiling. Signed only in a repository that has a BUREAU_SIGNING_KEY
+    # secret (an RSA-3072 PEM from `firmware/tools/signing.sh keygen`); everyone else just
+    # gets a notice.
+    if: github.event_name != 'workflow_dispatch' || (inputs.firmware && inputs.signed)
     runs-on: ubuntu-24.04
     env:
       HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
@@ -206,7 +161,7 @@ jobs:
       - name: Not signed
         if: env.HAS_KEY != 'true' || github.event_name == 'pull_request'
         run: |
-          echo "::notice::No BUREAU_SIGNING_KEY secret (or not a push) - the signed-update profile was built, not signed."
+          echo "::notice::No BUREAU_SIGNING_KEY secret (or a pull request) - the signed-update profile was built, not signed."
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: env.HAS_KEY == 'true' && github.event_name != 'pull_request'
         with:
