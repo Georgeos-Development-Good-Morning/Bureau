@@ -240,19 +240,44 @@ static void test_seek_ends_with_the_track_or_a_refusal(void)
     CHECK(send("media", "{\"playing\":true,\"title\":\"Next song\",\"position_s\":0,\"duration_s\":180,\"can_seek\":true}"));
     CHECK(!g_ui.media.seek_pending && g_ui.media.pos_s == 0);
 
-    // The player said no: stop pretending. Only the request it refused.
+    // The player said no: stop pretending, and show what it last reported again (a paused
+    // player sends no `media` message after a refusal). Only the request it refused.
     media_at(10, 40);
     CHECK(ui_model_seek(&want));
     int vol = 70;
     CHECK(ui_model_volume(&vol));
+    s_now += 2000;
     CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:120\",\"ok\":false,\"error\":\"no player\"}"));
-    CHECK(!g_ui.media.seek_pending && g_ui.media.vol_pending);
+    CHECK(!g_ui.media.seek_pending && g_ui.media.pos_s == 12);  // 10, and the 2 s it kept playing
+    CHECK(g_ui.media.vol_pending && g_ui.media.volume == 70);
     CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"volume:70\",\"ok\":false}"));
-    CHECK(!g_ui.media.vol_pending);
+    CHECK(!g_ui.media.vol_pending && g_ui.media.volume == 40);
+    // A refusal that comes after the player's own word changes nothing.
+    media_at(50, 55);
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:120\",\"ok\":false}"));
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"volume:70\",\"ok\":false}"));
+    CHECK(g_ui.media.pos_s == 50 && g_ui.media.volume == 55);
     // A success leaves a pending request to the next `media` message.
     CHECK(ui_model_seek(&want));
     CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:120\",\"ok\":true}"));
-    CHECK(g_ui.media.seek_pending);
+    CHECK(g_ui.media.seek_pending && g_ui.media.pos_s == 120);
+}
+
+// The player stops taking seeks (or volume changes) while one is on its way: the asked-for
+// value must not stay on screen as if it had been confirmed.
+static void test_pending_ends_when_the_player_can_no_longer_do_it(void)
+{
+    reset();
+    media_at(10, 40);
+    int want = 120, vol = 70;
+    CHECK(ui_model_seek(&want) && ui_model_volume(&vol));
+    s_now += 500;
+    CHECK(send("media", "{\"playing\":true,\"title\":\"Song\",\"artist\":\"Band\",\"position_s\":11,\"duration_s\":200}"));
+    CHECK(!g_ui.media.can_seek && !g_ui.media.seek_pending && g_ui.media.pos_s == 11);
+    CHECK(!g_ui.media.can_volume && !g_ui.media.vol_pending && g_ui.media.volume == -1);
+    // Nothing left for the timer to drop later.
+    s_now += UI_SEEK_PENDING_MS + 1;
+    CHECK(!ui_model_tick(false) && g_ui.media.pos_s == 11);
 }
 
 static void test_volume_pending(void)
@@ -361,6 +386,7 @@ int main(void)
     test_seek_pending();
     test_seek_never_confirmed();
     test_seek_ends_with_the_track_or_a_refusal();
+    test_pending_ends_when_the_player_can_no_longer_do_it();
     test_volume_pending();
     test_tick_advances_a_playing_track();
     test_forget_pc();
