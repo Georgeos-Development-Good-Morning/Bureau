@@ -13,6 +13,10 @@ from pathlib import Path
 
 from .protocol import printable
 
+# The board is on the LAN: straight to it, never through the system's proxy (urlopen would
+# use one, and hand it the token and the image).
+_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
 ESP_IMAGE_MAGIC = 0xE9   # first byte of every ESP32 application image
 SIG_SECTOR = 4096        # a signed image ends with one sector of signature blocks
 SIG_MAGIC, SIG_RSA = 0xE7, 0x02
@@ -46,7 +50,7 @@ def send_update(host: str, port: int, token: str, path: str, force: bool = False
         headers["X-Bureau-Force"] = "1"   # install even if older than the board's firmware
     req = urllib.request.Request(f"http://{host}:{port}/update", data=image, method="POST", headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=180) as resp:
+        with _direct.open(req, timeout=180) as resp:
             print(printable(resp.read(2048).decode(errors="replace"), 400).strip() or "done")
             return True
     except urllib.error.HTTPError as e:

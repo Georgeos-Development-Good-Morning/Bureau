@@ -46,6 +46,10 @@ SHORTCUT_GAP_S = 1.0     # one launch per shortcut per second, whoever asks (a r
 SHORTCUT_BURST = 5       # and at most this many launches, all shortcuts together...
 SHORTCUT_BURST_S = 10.0  # ...in this many seconds (something cycling through every id is no person)
 
+# Name lookup, connection and WebSocket handshake together. The first lookup of bureau.local
+# after a start has taken 5.6 s on Windows (mDNS after DNS gave up): a 5 s limit lost every
+# first try to it.
+CONNECT_TIMEOUT_S = 10.0
 HELLO_TIMEOUT_S = 5.0
 
 STABLE_SESSION_S = 30.0             # a session this long counts as a good connection (backoff resets)
@@ -423,7 +427,10 @@ class Companion:
             try:
                 # Quiet while waiting for another companion: one line when it starts, one when it ends.
                 log.log(logging.DEBUG if self._yielding else logging.INFO, "connecting to %s", self.config.url)
-                async with websockets.connect(self.config.url, open_timeout=5) as ws:
+                # proxy=None: the board is on the LAN, and `hello` carries its token in clear.
+                # The system's proxy must never be handed that (websockets uses one by default).
+                async with websockets.connect(self.config.url, open_timeout=CONNECT_TIMEOUT_S,
+                                              proxy=None) as ws:
                     up_since = time.monotonic()
                     await self.session(ws)
             except* BoardBusy as eg:
