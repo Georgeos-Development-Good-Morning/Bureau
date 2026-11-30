@@ -33,6 +33,23 @@ void ui_set_stats(const ui_stats_t *s)
 static void clear_stats(void) { g_ui.have_stats = false; }  // the last numbers stay: "last seen"
 
 // ---- media ------------------------------------------------------------------------------------
+// A seek or volume change asked for here that isn't coming (never confirmed, refused, or the
+// player can't do it any more): show what the player last reported again. The position has
+// moved on by the time since if it is playing.
+static void seek_revert(void)
+{
+    int pos = g_ui.media.reported_pos;
+    if (g_ui.media.playing) pos += (int)(elapsed(g_ui.media.reported_tick) / 1000);
+    g_ui.media.pos_s = pos > g_ui.media.dur_s ? g_ui.media.dur_s : pos;
+    g_ui.media.seek_pending = false;
+}
+
+static void volume_revert(void)
+{
+    g_ui.media.volume = g_ui.media.reported_vol;
+    g_ui.media.vol_pending = false;
+}
+
 void ui_set_media(const ui_media_t *m)
 {
     bool has_track = m && m->title && *m->title;
@@ -44,11 +61,14 @@ void ui_set_media(const ui_media_t *m)
     g_ui.media.reported_pos = pos;
     g_ui.media.reported_tick = ui_model_now();
     g_ui.media.reported_vol = m && m->can_volume ? m->volume : -1;
+    bool can_seek = has_track && m->can_seek;
     // A seek asked for here: keep showing it until the player reports a position near it
-    // (a message already on its way still has the old one), or until it's clearly not coming.
+    // (a message already on its way still has the old one), or until it's clearly not coming
+    // (another track, a player that no longer seeks, or the wait is over).
     if (g_ui.media.seek_pending) {
         int diff = pos - g_ui.media.pos_s;
-        if (!same_track || (diff >= -3 && diff <= 3) || elapsed(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
+        if (!same_track || !can_seek || (diff >= -3 && diff <= 3) ||
+            elapsed(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
             g_ui.media.seek_pending = false;
         } else {
             pos = g_ui.media.pos_s;
@@ -60,7 +80,7 @@ void ui_set_media(const ui_media_t *m)
     g_ui.media.pos_s = pos;
     g_ui.media.dur_s = has_track ? m->duration_s : 0;
     // Volume is the computer's, so it is known with or without a track.
-    g_ui.media.can_seek = has_track && m->can_seek;
+    g_ui.media.can_seek = can_seek;
     g_ui.media.can_volume = m && m->can_volume;
     int vol = m && m->can_volume ? m->volume : -1;
     if (g_ui.media.vol_pending) {
@@ -73,7 +93,6 @@ void ui_set_media(const ui_media_t *m)
         }
     }
     g_ui.media.volume = vol;
-    if (!g_ui.media.can_seek) g_ui.media.seek_pending = false;
     g_ui.media.playing = m && m->playing;
     g_ui.media.has_accent = has_track && m->has_accent;
     g_ui.media.accent = has_track ? m->accent : 0;
@@ -123,15 +142,11 @@ bool ui_model_tick(bool second)
     // it sends nothing new): back to what it last reported.
     bool reverted = false;
     if (g_ui.media.seek_pending && elapsed(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
-        int pos = g_ui.media.reported_pos;
-        if (g_ui.media.playing) pos += (int)(elapsed(g_ui.media.reported_tick) / 1000);
-        g_ui.media.pos_s = pos > g_ui.media.dur_s ? g_ui.media.dur_s : pos;
-        g_ui.media.seek_pending = false;
+        seek_revert();
         reverted = true;
     }
     if (g_ui.media.vol_pending && elapsed(g_ui.media.vol_tick) > UI_VOL_PENDING_MS) {
-        g_ui.media.volume = g_ui.media.reported_vol;
-        g_ui.media.vol_pending = false;
+        volume_revert();
         reverted = true;
     }
     return reverted;
@@ -143,9 +158,10 @@ void ui_action_result(const ui_action_result_t *r)
     if (!r || !r->id[0]) return;
     g_ui.result = *r;
     if (r->kind == UI_ACT_MEDIA && !r->ok) {
-        // The player didn't take it: stop pretending, the next `media` message is the truth.
-        if (strncmp(r->id, "seek:", 5) == 0) g_ui.media.seek_pending = false;
-        if (strncmp(r->id, "volume:", 7) == 0) g_ui.media.vol_pending = false;
+        // The player didn't take it: stop pretending and go back to its last word. Waiting
+        // for the next `media` message isn't enough: a paused player sends none.
+        if (strncmp(r->id, "seek:", 5) == 0 && g_ui.media.seek_pending) seek_revert();
+        if (strncmp(r->id, "volume:", 7) == 0 && g_ui.media.vol_pending) volume_revert();
     }
     ui_model_stored(UI_PC_RESULT);
 }

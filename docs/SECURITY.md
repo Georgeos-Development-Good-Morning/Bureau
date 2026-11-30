@@ -41,14 +41,15 @@ countdown titles, Claude Code project names). The companion's own secrets
 - **Without the signed-update profile**, a valid token is enough to install any
   firmware built from the Bureau project (the board checks the chip, integrity
   and project name, not who built it).
-- **Older firmware is refused only when the version has been bumped.** An image whose
-  version (`MAJOR.MINOR.PATCH` in its app description) is lower than the running firmware's
-  gets `400`, unless the request has `X-Bureau-Force: 1` (`bureau update --force`). The
-  version is `PROJECT_VER` in `firmware/CMakeLists.txt`, pinned to `0.1.0`: until someone
-  bumps it on each release, every build is the same version, so any of them is accepted,
-  including an old one. The image declares its own version, so a token holder who sends
-  `--force` still installs an older image. Only eFuse anti-rollback (`secure_version`) would
-  stop that, and it is not enabled.
+- **Older firmware is refused by mistake-proofing, not by force.** An image whose version
+  (`MAJOR.MINOR.BUILD` in its app description) is lower than the running firmware's gets
+  `400`, unless the request has `X-Bureau-Force: 1` (`bureau update --force`). `BUILD` is
+  the hours from 2026-01-01 UTC to the commit the image was built from
+  (`firmware/version.cmake`), so a build of an older commit is a lower version without
+  anyone bumping a number; two builds of commits from the same hour compare equal and are
+  accepted. The image declares its own version, so a token holder who sends `--force` still
+  installs an older image. Only eFuse anti-rollback (`secure_version`) would stop that, and
+  it is not enabled.
 - An attacker on the LAN can stop a pairing in progress by sending 5 wrong
   codes (denial of service); the user waits a minute and opens a new code.
 - mDNS answers can be spoofed on the LAN, and the companion sends its token to whatever

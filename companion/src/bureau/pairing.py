@@ -211,7 +211,8 @@ async def request_token(host: str, port: int, code: str, name: str, version: str
     if not CODE.match(code):
         raise PairError("bad_code", "the code is six digits")
     url = f"ws://{host}:{port}/ws"
-    async with websockets.connect(url, open_timeout=timeout) as ws:
+    # proxy=None: straight to the board, never through the system's proxy (the token comes back in clear).
+    async with websockets.connect(url, open_timeout=timeout, proxy=None) as ws:
         await ws.send(pair_message(code, name, version, os_name))
         try:
             raw = await asyncio.wait_for(ws.recv(), timeout)

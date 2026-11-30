@@ -85,7 +85,7 @@ requires-dist = [
     { name = "pillow", marker = "extra == 'art'", specifier = ">=10" },
     { name = "psutil", specifier = ">=6" },
     { name = "pynput", marker = "extra == 'keys'", specifier = ">=1.7" },
-    { name = "websockets", specifier = ">=13" },
+    { name = "websockets", specifier = ">=15" },
     { name = "winrt-windows-foundation", marker = "sys_platform == 'win32' and extra == 'windows-media'", specifier = ">=2.0" },
     { name = "winrt-windows-media-control", marker = "sys_platform == 'win32' and extra == 'windows-media'", specifier = ">=2.0" },
     { name = "winrt-windows-storage-streams", marker = "sys_platform == 'win32' and extra == 'windows-media'", specifier = ">=2.0" },

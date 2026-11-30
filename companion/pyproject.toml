@@ -6,7 +6,7 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.11"
 dependencies = [
-    "websockets>=13",
+    "websockets>=15",   # 15: connect(proxy=None), so the board is never reached through a proxy
     "psutil>=6",
     "keyring>=25",
 ]

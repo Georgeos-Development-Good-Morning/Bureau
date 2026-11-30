@@ -1,7 +1,67 @@
 # Engineering status
 
-Last updated 2026-11-29. Nothing below has been run on a physical board unless it
+Last updated 2026-11-30. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
+
+## Maintenance pass (2026-11-30)
+
+Not run on the board: host tests, simulator renders and ESP-IDF 6.1.1 builds only.
+
+**Fixed**
+- Music: a seek the player refused ended as "not pending" with the asked-for position still
+  on the bar, in full colour, as if confirmed; a paused track kept it (a playing one was
+  corrected a second later). The same for the volume, and for a player that stops accepting
+  seeks while one is on its way (the case noted on 2026-11-29). Every such ending now goes
+  back to what the player last reported (`ui_model.c`). Model test first, then the Music
+  page in the simulator (`BUREAU_SEEK=1 BUREAU_TAP=680,236 BUREAU_RESULT="media,seek:160,0,timed out"`
+  on a paused track: the bar springs back).
+- Companion: sign-in, pairing and `bureau update` went through the system's proxy when the
+  computer had one (websockets 15+ and urllib both use it by default): the proxy was asked
+  for a tunnel to the board, and an update posted the image and its `X-Bureau-Token` header
+  to the proxy itself. All three now go straight to the board (`websockets >= 15` for the
+  argument). Tests with a recording proxy set through the environment.
+- Companion: 10 s for name lookup, connection and handshake together (was 5 s, and the
+  first lookup of `bureau.local` alone took 5.6 s on the Windows PC, so every start lost its
+  first try). Test with a lookup that slow, at a tenth of real time.
+
+**The firmware's version follows the commit (TODO #2b)**
+- `MAJOR.MINOR.BUILD`: `MAJOR.MINOR` by hand in `firmware/CMakeLists.txt` (0.2), `BUILD` the
+  hours from 2026-01-01 UTC to the commit being built (`firmware/version.cmake`). A build of
+  an older commit is a lower version, so the OTA check refuses it without anyone bumping a
+  number. Shallow clones give the same number; CMake configures again when HEAD moves;
+  `-DBUREAU_BUILD=N` sets it by hand (test images); no git checkout: build 0 and a warning.
+- The firmware on the board (0.2.1) reads at most 5 digits per part, which the build number
+  keeps to (until 2037); `test_version` checks that 0.2.1 takes these versions as newer.
+- For the board: the next image installed reports `0.2.8005` or later. After that, an image
+  built before this change (0.2.0, 0.2.1) is refused without `bureau update --force`.
+
+**CI (#3): rewritten, and refused by the account**
+- `ci.yml` uses GitHub's own runners, is started by hand on any branch with a tick box per
+  half (companion, firmware, signed profile, macOS), builds with the ESP-IDF 6.1.1 image,
+  checks the image's version against the commit, and installs with `uv sync --locked`. The
+  preview and the sanitizer sweep share one job.
+- It has still never completed a run. Run 46427226296 (on `claude/codebase-setup-qbl660`) ended in two seconds
+  with GitHub's own message: "The job was not started because recent account payments have
+  failed or your spending limit needs to be increased" (Settings > Billing & plans). That
+  is for the account's owner to sort out; nothing in the repository can.
+- Until then, what CI would run was run here instead: from a clean clone, the companion's
+  steps, `firmware/tests/build.sh`, the simulator build, the preview and `asan_sweep.sh`;
+  and both firmware builds with a native ESP-IDF 6.1.1 (the image's version). Not run:
+  Windows and macOS, and the builds inside the Docker image itself.
+
+**Tooling**
+- The cloud environment's setup script installed ESP-IDF 5.5, which cannot build this
+  firmware (`idf: ">=6.1"`). It now installs 6.1.1 (`. idf-env`, then `idf.py build`).
+  Saved 2026-11-30; proven by running it here, not yet by a fresh session.
+
+Checks after the last edit: companion `pytest` 436 passed, 18 skipped (Linux);
+`firmware/tests/build.sh` nine programs pass (model 429, security 376,708 checks);
+`asan_sweep.sh` 120 renders, 0 failed; `idf.py build` with no warnings.
+
+| Build (ESP-IDF 6.1.1) | Image | Flash code | DIRAM used / free |
+| --- | --- | --- | --- |
+| After the pass (0.2.8005) | 1,830,544 B | 1,225,796 B | 147,710 / 194,050 |
+| Signed-update profile | 1,900,544 B | | |
 
 ## Architecture pass (2026-11-29, merged as PR #18)
 
@@ -35,6 +95,7 @@ Seen during that run, not caused by the pass:
 - The restart after a Wi-Fi OTA again reported `reset_reason` "wdt", not "software" (as on #5).
 - A companion's first connection after it starts times out: the first lookup of
   `bureau.local` takes 5.6 s on this PC and `open_timeout` is 5 s, so the second try signs in.
+  (Fixed 2026-11-30: 10 s.)
 - Govee's cloud answers "devices not belong you" for four of the five lights (the API key's
   account holds only the desk light), so their scene lists are never fetched.
 
@@ -71,9 +132,9 @@ renders, 0 failed; `idf.py build` with no warnings.
 | Before (0.2.1, `cb73591`) | 1,829,690 B | 1,225,336 B | 150,254 / 191,506 |
 | After the pass | 1,830,450 B | 1,225,696 B | 147,710 / 194,050 |
 
-Known and left alone (found by the new model test, not caused by the pass): if the player
-stops accepting seeks while a seek is pending, the position shown stays at the asked-for
-value until the next `media` message.
+Found by the new model test, not caused by the pass: if the player stops accepting seeks
+while a seek is pending, the position shown stays at the asked-for value until the next
+`media` message. (Fixed 2026-11-30, with the refused seek that had the same fault.)
 
 ## On the board (2026-11-27, ESP32-S3-Touch-LCD-7, one unit)
 
@@ -231,6 +292,7 @@ builds (`-Wall -Wextra`); ESP-IDF build 0 warnings, image 1,815,408 B (7 MB slot
 - `.gitattributes` keeps `*.sh` LF (a Windows checkout broke `tests/build.sh` and `sim/build.sh`
   under WSL).
 - CI has not run since 2026-11-25: its Blacksmith runners need an organisation (#3).
+  (2026-11-30: on GitHub's runners now, but the account refuses the jobs; see the top.)
 
 Not done on purpose, hardware-gated: panel pixel clock while dark (#8), a `screen` message so
 the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
@@ -263,8 +325,8 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
   pythonw / systemd user unit; no admin). A tray icon is future work.
 - OTA: Bureau project-name check, streamed erase, stall abort, image confirmed only after
   Wi-Fi + server up for 30 s (rollback enabled). Refuses an image with a lower version than
-  the running firmware (400) unless `bureau update --force`. This only protects releases once
-  `PROJECT_VER` is bumped per release; it is pinned at 0.2.1. Run on the board 2026-11-29 (unsigned build):
+  the running firmware (400) unless `bureau update --force`. Since 2026-11-30 the version's
+  build number follows the commit (`version.cmake`), so an older commit is older. Run on the board 2026-11-29 (unsigned build, hand-numbered versions):
   a 0.2.0 image was refused without `--force` and accepted with it, and the board ended on 0.2.1.
   The signed profile has not been run on hardware.
 - Origin must match Host for shopping POSTs and the WebSocket handshake; shopping API
@@ -553,6 +615,8 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 
 ## Known issues and technical debt
 
+- CI has never completed a run: GitHub refuses the account's Actions jobs (billing). The
+  checks are run by hand until that is sorted out (see "Maintenance pass" above).
 - No transport encryption: the token travels in clear in `hello`, `paired` and the OTA header.
   The opt-in signed-update profile stops a sniffed token from installing foreign firmware;
   it is off by default and untested on hardware (docs/SECURITY.md lists the bench test).

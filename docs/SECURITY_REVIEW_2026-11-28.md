@@ -29,7 +29,7 @@ How each fix was checked:
 | C7 | Low | companion `art.py`, Windows provider | a crafted cover in a media file | **fixed**: decoder allow-list, 16 MB cap |
 | W1 | Low | firmware `weather.c` | Open-Meteo or a CA-trusted MITM | **fixed**: JSON depth bound |
 | W2 | Low | firmware `hub_server.c` `on_pair` | someone at the desk pairing over a name | **fixed**: evicted computer signed out |
-| W3 | Low | firmware `ota.c` | holder of a token (see C1a) | **fixed** (unsigned builds, verified on the board 2026-11-29): lower-version image refused (400) unless `X-Bureau-Force: 1`; `PROJECT_VER` pinned at 0.2.1, bump it every release (TODO #2b) |
+| W3 | Low | firmware `ota.c` | holder of a token (see C1a) | **fixed** (unsigned builds, verified on the board 2026-11-29): lower-version image refused (400) unless `X-Bureau-Force: 1`; since 2026-11-30 the version's third part follows the commit (`firmware/version.cmake`), so an older commit is a lower version |
 | C5 | Info | companion `lights.py` | LAN host spoofing Govee scan replies | accepted: Govee's LAN API has no authentication |
 
 No memory-safety bug was found in the firmware's parsers; they are fuzzed under ASan/UBSan by
@@ -174,9 +174,10 @@ is on the update path, `hub_version_not_older()` is covered by `test_version` in
 `test_security.c`, and the ESP-IDF build (`firmware/build-verify`, ESP-IDF 6.1.1) compiles
 `ota.c` into the image. On hardware, 2026-11-29 (unsigned build): a 0.2.0 image was refused with 400 without `--force`, accepted with it, and the board ended on 0.2.1. The signed profile (`sdkconfig.signed`) has not been run on a board.
 
-Not yet a protection: `PROJECT_VER` is pinned at `0.1.0` in `firmware/CMakeLists.txt`, so
-every build from this tree declares the same version and is accepted, including an older
-commit. The check protects a release only after the version is bumped for it (TODO #2b).
+At the time of the review `PROJECT_VER` was pinned in `firmware/CMakeLists.txt`, so every
+build declared the same version and was accepted, including an older commit. Since
+2026-11-30 the third part of the version is derived from the commit's date
+(`firmware/version.cmake`, TODO #2b): a build of an older commit is a lower version.
 
 Limit even then: the image declares its own version. A token holder who sends `--force`
 still installs an older image. A hard limit needs eFuse anti-rollback (`secure_version`),

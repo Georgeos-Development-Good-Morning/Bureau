@@ -1,27 +1,56 @@
 name: CI
 
-# Manual only for now (Actions tab > CI > Run workflow): automatic runs are off
-# to save CI minutes. Restore `push:` and `pull_request:` to turn them back on.
+# Started by hand, on any branch: Actions tab > CI > Run workflow, or
+#   gh api -X POST repos/OWNER/REPO/actions/workflows/ci.yml/dispatches -f ref=BRANCH
+# (add e.g. -f 'inputs[firmware]=false' to leave a half out).
+#
+# Not on every push: this is a private repository on GitHub's own runners, so minutes are
+# counted (Linux x1, Windows x2, macOS x10), and the account has run out of them before.
+# A run with the defaults is about 22 minutes of quota: companion 8 (Linux 2, Windows 3 x2),
+# firmware 5, the signed profile 5, host tests 1, the simulator 3. macOS adds about 30.
+# Start one before a branch is merged, with the half that changed.
+#
+# To run it automatically as well, add `push: {branches: [main]}` (and `pull_request:`)
+# below: every job then runs for each push, since a push has no inputs.
 on:
   workflow_dispatch:
+    inputs:
+      companion:
+        description: Companion tests (Linux and Windows)
+        type: boolean
+        default: true
+      firmware:
+        description: Firmware build, host tests and the simulator
+        type: boolean
+        default: true
+      signed:
+        description: Also build the signed-update firmware profile
+        type: boolean
+        default: true
+      macos:
+        description: Also test the companion on macOS (10x minutes)
+        type: boolean
+        default: false
 
 # No job pushes, comments or releases: the token only reads.
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   companion:
     name: companion (${{ matrix.os }})
+    if: github.event_name != 'workflow_dispatch' || inputs.companion
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        # Blacksmith runners (https://blacksmith.sh). They only pick up jobs in an
-        # organisation that has the Blacksmith GitHub app installed.
-        # macOS minutes cost about 20x Linux ones, so macOS runs on main only.
-        os: ${{ fromJSON(github.ref == 'refs/heads/main'
-          && '["blacksmith-2vcpu-windows-2025", "blacksmith-2vcpu-ubuntu-2404", "blacksmith-6vcpu-macos-latest"]'
-          || '["blacksmith-2vcpu-windows-2025", "blacksmith-2vcpu-ubuntu-2404"]') }}
+        os: ${{ fromJSON(inputs.macos
+          && '["ubuntu-24.04", "windows-2025", "macos-latest"]'
+          || '["ubuntu-24.04", "windows-2025"]') }}
     defaults:
       run:
         working-directory: companion
@@ -33,7 +62,8 @@ jobs:
           cache-dependency-glob: companion/uv.lock
       # windows-media only installs anything on Windows (sys_platform markers); there it lets
       # tests/test_smoke_windows.py reach the real media session API.
-      - run: uv sync --extra windows-media
+      # --locked: a uv.lock that no longer matches pyproject.toml fails here.
+      - run: uv sync --locked --extra windows-media
       # Includes the real per-OS smoke tests (tests/test_smoke_*.py: windows_only, macos_only,
       # linux_only, posix_only markers, skipped on other OSes) and an end-to-end run of
       # `bureau run` against `bureau-mock-board` as separate processes. -rsxX lists skips/xfails.
@@ -41,51 +71,44 @@ jobs:
       - run: uv run --extra windows-media bureau doctor
 
   firmware:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    if: github.event_name != 'workflow_dispatch' || inputs.firmware
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Build firmware
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32s3
           path: firmware
+          command: idf.py build size
+      - name: The image's version follows the commit
+        # firmware/version.cmake: MAJOR.MINOR.<hours from 2026-01-01 UTC to the commit>.
+        run: |
+          got=$(python3 -c 'import json; print(json.load(open("firmware/build/project_description.json"))["project_version"])')
+          build=$(( ($(git log -1 --format=%ct HEAD) - 1767225600) / 3600 ))
+          echo "image version $got, this commit's build number $build"
+          [[ "$got" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.$build$ ]]
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: firmware
           path: firmware/build/bureau.bin
 
   firmware-host-tests:
-    # Protocol parsers and shopping commands, compiled for the host with
-    # ASan/UBSan and fuzzed. No board or ESP-IDF needed.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # Parsers, the hub session, the model and the example messages, compiled for the host
+    # with ASan/UBSan and fuzzed. No board or ESP-IDF needed.
+    if: github.event_name != 'workflow_dispatch' || inputs.firmware
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - run: firmware/tests/build.sh
 
-  ui-preview:
-    runs-on: blacksmith-2vcpu-ubuntu-2404
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
-      - name: Cache the simulator's LVGL build
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
-        with:
-          path: |
-            firmware/sim/build/lvgl
-            firmware/sim/build/liblvgl.a
-          key: sim-lvgl-9.2.2-${{ hashFiles('firmware/sim/lv_conf.h', 'firmware/sim/stub/**', 'firmware/sim/build.sh') }}
-      - run: firmware/sim/build.sh
-      - run: |
-          firmware/sim/build/sim preview-en.ppm
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        with:
-          name: ui-preview
-          path: preview-*.ppm
-
-  ui-asan-sweep:
-    # The UI sources under AddressSanitizer + UBSan: every view x {all, offline, bare}.
-    # Fails on any sanitizer report or crash (firmware/sim/asan_sweep.sh).
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+  ui:
+    # The UI sources in the simulator: a preview image, then every view x {all, offline,
+    # bare} under AddressSanitizer + UBSan. Fails on any sanitizer report or crash
+    # (firmware/sim/asan_sweep.sh).
+    if: github.event_name != 'workflow_dispatch' || inputs.firmware
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Cache the simulator's LVGL build
@@ -96,14 +119,20 @@ jobs:
             firmware/sim/build/liblvgl.a
           key: sim-lvgl-9.2.2-${{ hashFiles('firmware/sim/lv_conf.h', 'firmware/sim/stub/**', 'firmware/sim/build.sh') }}
       - run: SIM_ASAN=1 firmware/sim/build.sh
+      - run: firmware/sim/build/sim preview-en.ppm
       - run: firmware/sim/asan_sweep.sh
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: ui-preview
+          path: preview-*.ppm
 
   firmware-signed:
-    # The opt-in signed-update profile (firmware/sdkconfig.signed, docs/SECURITY.md).
-    # Always built, so it keeps compiling. Signed only on a push in a repository
-    # that has a BUREAU_SIGNING_KEY secret (an RSA-3072 PEM from
-    # `firmware/tools/signing.sh keygen`); everyone else just gets a notice.
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    # The opt-in signed-update profile (firmware/sdkconfig.signed, docs/SECURITY.md), built
+    # so it keeps compiling. Signed only in a repository that has a BUREAU_SIGNING_KEY
+    # secret (an RSA-3072 PEM from `firmware/tools/signing.sh keygen`); everyone else just
+    # gets a notice.
+    if: github.event_name != 'workflow_dispatch' || (inputs.firmware && inputs.signed)
+    runs-on: ubuntu-24.04
     env:
       HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
     steps:
@@ -111,7 +140,7 @@ jobs:
       - name: Build (signed-update profile)
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
         with:
-          esp_idf_version: v6.1
+          esp_idf_version: v6.1.1
           target: esp32s3
           path: firmware
           command: 'idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build'
@@ -132,7 +161,7 @@ jobs:
       - name: Not signed
         if: env.HAS_KEY != 'true' || github.event_name == 'pull_request'
         run: |
-          echo "::notice::No BUREAU_SIGNING_KEY secret (or not a push) - the signed-update profile was built, not signed."
+          echo "::notice::No BUREAU_SIGNING_KEY secret (or a pull request) - the signed-update profile was built, not signed."
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: env.HAS_KEY == 'true' && github.event_name != 'pull_request'
         with:
