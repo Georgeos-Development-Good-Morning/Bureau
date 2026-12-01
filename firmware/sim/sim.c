@@ -26,7 +26,7 @@
 // BUREAU_DND=1|night: do not disturb on, or during the night hours (23:00-7:00 here).
 // BUREAU_ACCENT=E0603A gives the track an artwork accent colour (RRGGBB); BUREAU_ACCENT=0 none.
 // BUREAU_ART=0 shows no album cover. BUREAU_WAIT=400 lets 400 more seconds pass before the image.
-// BUREAU_UPDATE=42 shows the firmware update screen at 42 %.
+// BUREAU_UPDATE=42 shows the firmware update screen at 42 %. BUREAU_ASK=plain|older|github shows the "Allow?" question.
 // BUREAU_SHOP=0 starts with an empty shopping list.
 // BUREAU_LIGHTS=link: two lights whose state is unknown because the companion is still looking for
 // one and can't reach the other (`link` in PROTOCOL.md). "link3": only the first three lights (tall
@@ -396,6 +396,9 @@ int main(int argc,char**argv){
       if(getenv("BUREAU_DRAG_UP") && atoi(getenv("BUREAU_DRAG_UP"))){ tap_down=false; run(30); } } }
   if(getenv("BUREAU_AFTER")) run(atoi(getenv("BUREAU_AFTER"))*100);  // seconds after the drag, no new messages
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }
+  // BUREAU_ASK=plain|older|github shows the "Allow?" question for a firmware update (BUREAU_ASK_WAIT=ms lets time pass).
+  if(getenv("BUREAU_ASK")){ const char *a=getenv("BUREAU_ASK"); bool gh=!strcmp(a,"github");
+    ui_update_ask("DESKTOP-GEORGE", gh?"1.4.0":"1.4.0", !strcmp(a,"older"), gh, NULL); run(getenv("BUREAU_ASK_WAIT")?atoi(getenv("BUREAU_ASK_WAIT")):20); }
   if(!strcmp(st,"watch")){  // stay on this tab and record 8 seconds
     char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
     if(getenv("BUREAU_NEXT")){  // a new track after 2 s, then pause after 5 s

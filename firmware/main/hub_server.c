@@ -134,6 +134,11 @@ bool hub_server_req_token_ok(struct httpd_req *req, const char *token)
     return hub_session_token_ok(peer_addr(httpd_req_to_sockfd(req)), token);
 }
 
+uint32_t hub_server_req_peer(struct httpd_req *req)
+{
+    return peer_addr(httpd_req_to_sockfd(req));
+}
+
 bool hub_server_host_ok(struct httpd_req *req)
 {
     char host[96];

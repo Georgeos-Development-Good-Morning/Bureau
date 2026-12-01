@@ -557,6 +557,116 @@ static void wake_for_alert(void)
     lv_display_trigger_activity(NULL);
 }
 
+// ---- "Allow?" before a firmware update ------------------------------------------------------
+// Built on first use, like the update sheet. Allow is ignored for ASK_ARM_MS after the question
+// appears and after the screen wakes: the touch that wakes a dark screen (or lands as the sheet
+// appears) must not answer it.
+#define ASK_ARM_MS 800
+
+static lv_obj_t *s_ask, *s_ask_count, *s_ask_allow;
+static lv_timer_t *s_ask_timer;
+static uint32_t s_ask_armed;  // lv tick from which Allow counts
+static char s_ask_computer[40], s_ask_version[40];
+static bool s_ask_older, s_ask_github;
+static ui_update_ask_cb_t s_ask_cb;
+
+static bool ask_visible(void) { return s_ask && !lv_obj_has_flag(s_ask, LV_OBJ_FLAG_HIDDEN); }
+
+static void ask_answer(bool allow)
+{
+    if (allow && (s_asleep || lv_tick_elaps(s_ask_armed) < ASK_ARM_MS)) return;  // not a deliberate tap
+    ui_update_ask_hide();
+    if (s_ask_cb.answer) s_ask_cb.answer(allow);
+}
+
+static void ask_allow_cb(lv_event_t *e) { (void)e; ask_answer(true); }
+static void ask_deny_cb(lv_event_t *e) { (void)e; ask_answer(false); }
+
+static void ask_tick(lv_timer_t *t)
+{
+    (void)t;
+    if (!ask_visible()) return;
+    if (s_ask_cb.still_open && !s_ask_cb.still_open()) ui_update_ask_hide();  // timed out, or answered elsewhere
+}
+
+bool ui_confirm_updates(void) { return g_ui.set.on[SET_CONFIRM_UPDATES]; }
+
+void ui_update_ask_hide(void)
+{
+    if (s_ask_timer) {
+        lv_timer_delete(s_ask_timer);
+        s_ask_timer = NULL;
+    }
+    if (s_ask) {
+        lv_obj_delete(s_ask);
+        s_ask = s_ask_count = s_ask_allow = NULL;
+    }
+}
+
+static void ask_build(void)
+{
+    s_ask = ui_box(lv_layer_top());
+    lv_obj_set_size(s_ask, UI_SCREEN_W, UI_SCREEN_H);
+    lv_obj_set_style_bg_color(s_ask, UI_HEX(TK.bg), 0);
+    lv_obj_set_style_bg_opa(s_ask, LV_OPA_COVER, 0);
+    lv_obj_add_flag(s_ask, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
+
+    lv_obj_t *col = ui_vbox(s_ask, UI_SP_M);
+    lv_obj_set_width(col, 560);
+    lv_obj_set_flex_align(col, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_center(col);
+
+    char line[160];
+    const char *title = s_ask_github ? "Update available" : "Install new firmware?";
+    const char *ver = s_ask_version[0] ? s_ask_version : "";
+    if (s_ask_github) {
+        snprintf(line, sizeof(line), "%s%s%s (from GitHub). Install now?", "Version ", ver[0] ? "v" : "", ver[0] ? ver : "?");
+        if (!ver[0]) snprintf(line, sizeof(line), "A new version (from GitHub). Install now?");
+    } else if (ver[0]) {
+        snprintf(line, sizeof(line), "Firmware v%s from %s.%s", ver, s_ask_computer[0] ? s_ask_computer : "a computer",
+                 s_ask_older ? " This is an OLDER version." : "");
+    } else {
+        snprintf(line, sizeof(line), "New firmware from %s.%s", s_ask_computer[0] ? s_ask_computer : "a computer",
+                 s_ask_older ? " This is an OLDER version." : "");
+    }
+    lv_obj_t *t = ui_label(col, FT.title, TK.text, title);
+    lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_t *b = ui_label(col, FT.body, TK.text2, line);
+    lv_obj_set_width(b, LV_PCT(100));
+    lv_obj_set_style_text_align(b, LV_TEXT_ALIGN_CENTER, 0);
+    if (s_ask_github && s_ask_computer[0]) {
+        snprintf(line, sizeof(line), "Asked by %s", s_ask_computer);
+        lv_obj_t *by = ui_label(col, FT.label, TK.text3, line);
+        lv_obj_set_style_text_align(by, LV_TEXT_ALIGN_CENTER, 0);
+    }
+    lv_obj_t *hint = ui_label(col, FT.label, TK.text3, "Restarts when done. No answer within a minute counts as Deny.");
+    lv_obj_set_width(hint, LV_PCT(100));
+    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
+
+    lv_obj_t *row = ui_hbox(col, UI_SP_L);
+    lv_obj_set_style_pad_top(row, UI_SP_L, 0);
+    lv_obj_t *deny = ui_button(row, s_ask_github ? "Not now" : "Deny", UI_BTN_SECONDARY, ask_deny_cb, NULL);
+    lv_obj_set_width(deny, 200);
+    s_ask_allow = ui_button(row, s_ask_github ? "Install" : "Allow", UI_BTN_PRIMARY, ask_allow_cb, NULL);
+    lv_obj_set_width(s_ask_allow, 200);
+}
+
+void ui_update_ask(const char *computer, const char *version, bool older, bool github, const ui_update_ask_cb_t *cb)
+{
+    snprintf(s_ask_computer, sizeof(s_ask_computer), "%s", computer ? computer : "");
+    snprintf(s_ask_version, sizeof(s_ask_version), "%s", version ? version : "");
+    s_ask_older = older;
+    s_ask_github = github;
+    memset(&s_ask_cb, 0, sizeof(s_ask_cb));
+    if (cb) s_ask_cb = *cb;
+    ui_update_ask_hide();
+    ui_ambient_show(false);   // the question must be seen
+    ask_build();
+    s_ask_armed = lv_tick_get();
+    if (!s_ask_timer) s_ask_timer = lv_timer_create(ask_tick, 500, NULL);
+    lv_display_trigger_activity(NULL);  // wake a dark screen: this is why someone should look
+}
+
 // Decides four times a second whether the screen should be lit.
 static void sleep_cb(lv_timer_t *t)
 {
@@ -571,6 +681,10 @@ static void sleep_cb(lv_timer_t *t)
     if (idle < WAKE_HOLD_MS) sleep = false;  // someone just touched it (or ui_wake_screen)
     bool updating = s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN);
     if (updating) sleep = false;  // show update progress
+    if (ask_visible()) {          // someone must see the "Allow?" question
+        sleep = false;
+        updating = true;          // and Standby must not cover it
+    }
     // Standby after a while without a touch, unless the screen is about to go dark anyway
     // (sleep wins) or something full-screen is up.
     if (g_ui.set.on[SET_AMBIENT] && !sleep && !s_asleep && !updating && !g_ui.hold_ambient && !ui_ambient_active() &&
@@ -589,6 +703,7 @@ static void sleep_cb(lv_timer_t *t)
             render_pause(true);
         } else {
             render_pause(false);
+            s_ask_armed = lv_tick_get();  // the touch that woke it must not answer
             if (!bl_dims()) ui_platform_backlight(true);
         }
     }
@@ -670,6 +785,7 @@ static void rebuild_now(void *unused)
     s_rebuild_pending = false;
     int tab = ui_nav_tab();
     bool update_shown = s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN);
+    bool ask_shown = ask_visible();
 
     ui_nav_broadcast(UI_EV_DESTROY);
     s_built = false;
@@ -679,6 +795,7 @@ static void rebuild_now(void *unused)
         lv_obj_delete(s_update);
         s_update = NULL;
     }
+    if (s_ask) ui_update_ask_hide();
     ui_theme_load(ui_settings_theme());
     lv_anim_delete(&s_accent_mix, accent_step);
     s_accent_mix = 256;
@@ -686,6 +803,13 @@ static void rebuild_now(void *unused)
     build_all();
     ui_nav_show(tab, false);
     if (update_shown) ui_show_update(0);
+    if (ask_shown) {  // a theme change: the same question, in the new colours
+        ui_update_ask_cb_t cb = s_ask_cb;
+        char who[sizeof(s_ask_computer)], ver[sizeof(s_ask_version)];
+        memcpy(who, s_ask_computer, sizeof(who));
+        memcpy(ver, s_ask_version, sizeof(ver));
+        ui_update_ask(who, ver, s_ask_older, s_ask_github, &cb);
+    }
 }
 
 void ui_rebuild(void)

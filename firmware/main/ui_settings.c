@@ -78,6 +78,7 @@ static const char *name_of(int i)
     case SET_SOUND_CLAUDE: return "Agent chime";
     case SET_SOUND_TOUCH: return "Touch clicks";
     case SET_CLAUDE_ALERTS: return "Alerts";
+    case SET_CONFIRM_UPDATES: return "Confirm updates here";
     default: {
         // A page's switch carries the page's name (ui_page_t.name).
         const char *page = ui_tab_name_for_setting(i);
@@ -108,6 +109,7 @@ static const char *hint_of(int i)
     case SET_SOUND_CLAUDE: return "When a session waits for your answer";
     case SET_SOUND_TOUCH: return "A short click on each tap";
     case SET_CLAUDE_ALERTS: return "A pop-up when a session needs you";
+    case SET_CONFIRM_UPDATES: return "Ask here before a computer installs firmware";
     case SET_TRANSIT_METRO:
     case SET_TRANSIT_BUSES: return NULL;
     default: return NULL;
@@ -648,6 +650,8 @@ static lv_obj_t *section_build(int sec)
         lv_obj_align(pill, LV_ALIGN_RIGHT_MID, 0, 0);
         s_pc_dot = ui_dot(pill, 10, TK.text3);
         s_pc_state = ui_label(pill, FT.body, TK.text2, "");
+        lv_obj_t *g3 = group(p, "FIRMWARE UPDATES");
+        row(g3, SET_CONFIRM_UPDATES, false);
         note(p, "Run \"bureau pair\" on the computer, then type the code shown here.");
         pc_refresh();
         break;

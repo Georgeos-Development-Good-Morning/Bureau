@@ -18,6 +18,7 @@ int main(void)
     CHECK(SET_COUNT <= 32 && SET_SOUND == 26);  // appended after the 26 older bits, in order
     CHECK(s.on[SET_CLAUDE_ALERTS] && SET_CLAUDE_ALERTS == 29);  // on by default, appended
     CHECK(s.on[SET_TAB_WEATHER] && SET_TAB_WEATHER == 30);  // on by default, appended
+    CHECK(s.on[SET_CONFIRM_UPDATES] && SET_CONFIRM_UPDATES == 31 && SET_COUNT == 32);  // firmware needs a tap by default
 
     // Nothing saved (a firmware from before number settings): defaults stay.
     settings_nums_apply(&s, NULL, 0);
