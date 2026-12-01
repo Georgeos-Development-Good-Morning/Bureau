@@ -1,18 +1,32 @@
 name: CI
 
-# Started by hand, on any branch: Actions tab > CI > Run workflow, or
+# Runs by itself for every pull request and every push to main, and by hand on any branch:
+# Actions tab > CI > Run workflow, or
 #   gh api -X POST repos/OWNER/REPO/actions/workflows/ci.yml/dispatches -f ref=BRANCH
 # (add e.g. -f 'inputs[firmware]=false' to leave a half out).
 #
-# Not on every push: this is a private repository on GitHub's own runners, so minutes are
-# counted (Linux x1, Windows x2, macOS x10), and the account has run out of them before.
-# A run with the defaults is about 22 minutes of quota: companion 8 (Linux 2, Windows 3 x2),
-# firmware 5, the signed profile 5, host tests 1, the simulator 3. macOS adds about 30.
-# Start one before a branch is merged, with the half that changed.
-#
-# To run it automatically as well, add `push: {branches: [main]}` (and `pull_request:`)
-# below: every job then runs for each push, since a push has no inputs.
+# Minutes are counted: Linux and macOS run on Blacksmith (macOS is an M4, 6 vCPU, billed at
+# 20x a Linux minute), Windows on GitHub's own runners (x2). So an automatic run only does the
+# half that changed (the `changes` job below):
+# companion/ -> the companion jobs, firmware/ -> the firmware jobs, protocol/ or this file ->
+# both. A push that touches none of them (docs, README) starts nothing. With both halves a
+# run is about 22 minutes of quota: companion 8 (Linux 2, Windows 3 x2), firmware 5, the
+# signed profile 5, host tests 1, the simulator 3. macOS (Blacksmith) and the Windows
+# installer only run when started by hand with their box ticked.
 on:
+  pull_request:
+    paths:
+      - companion/**
+      - firmware/**
+      - protocol/**
+      - .github/workflows/ci.yml
+  push:
+    branches: [main]
+    paths:  # the same list as pull_request's
+      - companion/**
+      - firmware/**
+      - protocol/**
+      - .github/workflows/ci.yml
   workflow_dispatch:
     inputs:
       companion:
@@ -28,7 +42,7 @@ on:
         type: boolean
         default: true
       macos:
-        description: Also test the companion on macOS (10x minutes)
+        description: Also test the companion on macOS (Blacksmith M4, 20x Linux minutes)
         type: boolean
         default: false
       installer:
@@ -49,15 +63,47 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  changes:
+    # Which half an automatic run tests. Not run when started by hand: the boxes decide then.
+    # When the diff can't be worked out (a new branch, a force push), both halves run.
+    if: github.event_name != 'workflow_dispatch'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    outputs:
+      companion: ${{ steps.diff.outputs.companion }}
+      firmware: ${{ steps.diff.outputs.firmware }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+          HEAD: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
+        run: |
+          set -euo pipefail
+          if files=$(git diff --name-only "$BASE...$HEAD" 2>/dev/null); then
+            echo "changed files:"; echo "$files"
+          else
+            echo "no diff for $BASE...$HEAD: testing both halves"
+            files=".github/workflows/ci.yml"
+          fi
+          both=false; grep -qE '^(protocol/|\.github/workflows/ci\.yml$)' <<<"$files" && both=true
+          companion=$both; grep -q '^companion/' <<<"$files" && companion=true
+          firmware=$both;  grep -q '^firmware/'  <<<"$files" && firmware=true
+          echo "companion=$companion firmware=$firmware"
+          echo "companion=$companion" >> "$GITHUB_OUTPUT"
+          echo "firmware=$firmware" >> "$GITHUB_OUTPUT"
+
   companion:
     name: companion (${{ matrix.os }})
-    if: github.event_name != 'workflow_dispatch' || inputs.companion
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.companion || needs.changes.outputs.companion == 'true') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(inputs.macos
-          && '["blacksmith-4vcpu-ubuntu-2404", "windows-2025", "macos-latest"]'
+          && '["blacksmith-4vcpu-ubuntu-2404", "windows-2025", "blacksmith-6vcpu-macos-latest"]'
           || '["blacksmith-4vcpu-ubuntu-2404", "windows-2025"]') }}
     defaults:
       run:
@@ -79,7 +125,8 @@ jobs:
       - run: uv run --extra windows-media bureau doctor
 
   firmware:
-    if: github.event_name != 'workflow_dispatch' || inputs.firmware
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -105,7 +152,8 @@ jobs:
   firmware-host-tests:
     # Parsers, the hub session, the model and the example messages, compiled for the host
     # with ASan/UBSan and fuzzed. No board or ESP-IDF needed.
-    if: github.event_name != 'workflow_dispatch' || inputs.firmware
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -115,7 +163,8 @@ jobs:
     # The UI sources in the simulator: a preview image, then every view x {all, offline,
     # bare} under AddressSanitizer + UBSan. Fails on any sanitizer report or crash
     # (firmware/sim/asan_sweep.sh).
-    if: github.event_name != 'workflow_dispatch' || inputs.firmware
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
@@ -139,7 +188,8 @@ jobs:
     # so it keeps compiling. Signed only in a repository that has a BUREAU_SIGNING_KEY
     # secret (an RSA-3072 PEM from `firmware/tools/signing.sh keygen`); everyone else just
     # gets a notice.
-    if: github.event_name != 'workflow_dispatch' || (inputs.firmware && inputs.signed)
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.signed || needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     env:
       HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}

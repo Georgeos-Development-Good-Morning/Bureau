@@ -9,8 +9,8 @@ Order inside each step: quickest wins first.
 ## 1. Land what is built (now)
 
 - [x] Commit the `review-2026-11-28` branch and merge it to `main` (done: the branch is already an ancestor of `main`).
-- [ ] #3 CI never runs. The workflow is on GitHub's own runners now and is started by hand
-  (per branch, a tick box per half), but GitHub refuses the jobs: "recent account payments
+- [ ] #3 CI never runs. The workflow is on GitHub's own runners now and starts by itself on
+  pull requests and pushes to `main` (or by hand, a tick box per half), but GitHub refuses the jobs: "recent account payments
   have failed or your spending limit needs to be increased". Needs the account's owner
   (Settings > Billing & plans); then start one run and fix what a first real run shows. (S)
 

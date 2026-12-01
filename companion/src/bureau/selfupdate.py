@@ -29,12 +29,13 @@ from pathlib import Path
 from typing import Callable
 
 from . import __version__
+from .config import RELEASES_REPO
 from .paths import config_dir
-from .updates import RELEASES_REPO
 
 log = logging.getLogger(__name__)
 
-# Where releases come from: the firmware updater's constant, so a repository move is one edit.
+# Where releases come from: config.RELEASES_REPO, shared with the firmware updater, so a
+# repository move is one edit.
 # `[updates] repo = "owner/name"` in config.toml overrides it for both. urllib follows
 # GitHub's 301 redirects when a repository moves.
 DEFAULT_REPO = RELEASES_REPO

@@ -24,9 +24,14 @@ from .providers.common.lyrics import LyricsConfig
 from .providers.common.transit_app import AppStop, TransitAppConfig, parse_window
 from .providers.common.transit_stm import Stop, TransitConfig
 from .providers.common.uptime import Site
-from .updates import RELEASES_REPO
 
 log = logging.getLogger(__name__)
+
+# The one place that says where releases come from (updates.py, selfupdate.py).
+# `[updates] repo = "owner/name"` overrides it. Kept here, not in updates.py, so that
+# config.py doesn't import updates.py (which imports ota.py, which imports pairing.py,
+# which imports config.py).
+RELEASES_REPO = "Georgeos-Development-Good-Morning/Bureau"
 
 KEYRING_SERVICE = "bureau"
 KEYRING_USER = "board-token"
