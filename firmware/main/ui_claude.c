@@ -154,7 +154,7 @@ static void pace_text(char *buf, int n, const ui_claude_window_t *w, int since_m
 
 static void window_refresh(int k, const ui_claude_window_t *w, bool stale, int since_msg)
 {
-    char buf[48];
+    char buf[80];
     uint32_t base = TK.metric[k];
     if (!w->known) {
         lv_label_set_text(s_win[k].pace, "");
