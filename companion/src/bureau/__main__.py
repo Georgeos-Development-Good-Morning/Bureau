@@ -1,5 +1,5 @@
 """bureau [run] | init | pair | autostart | set-token | set-stm-key | set-github-token | set-govee-key | govee-scan
-| update | doctor | board-info
+| update | doctor | board-info | screenshot | perf
 | claude-hook | claude-statusline | claude-setup | omp-setup"""
 
 from __future__ import annotations
@@ -64,6 +64,10 @@ def _main(argv: list[str]) -> None:
     up.add_argument("--force", action="store_true", help="install even if the image is older than the board's firmware")
     sub.add_parser("doctor", help="show what this machine supports")
     sub.add_parser("board-info", help="the board's memory, uptime and Wi-Fi, from its last report")
+    ss = sub.add_parser("screenshot", help="save what the board's screen shows (needs Debug pages on, in its Settings)")
+    ss.add_argument("out", nargs="?", help="where to save it (default bureau-screenshot-<time>.png)")
+    pf = sub.add_parser("perf", help="the board's frame timing, touch, memory and stack numbers (needs Debug pages on)")
+    pf.add_argument("--json", action="store_true", help="print the board's JSON as it is")
     sub.add_parser("claude-hook", help="(run by Claude Code's hooks) record a session event")
     sl = sub.add_parser("claude-statusline", help="(run by Claude Code's status line) record usage, print a line")
     sl.add_argument("--then", help="your own status-line command, whose output is shown instead")
@@ -148,6 +152,16 @@ def _main(argv: list[str]) -> None:
 
         cfg = config.load()
         raise SystemExit(0 if send_update(args.host or cfg.host, args.port or cfg.port, cfg.token, args.file, force=args.force) else 1)
+    if args.cmd in ("screenshot", "perf"):
+        from . import debug
+
+        cfg = config.load()
+        host, port = args.host or cfg.host, args.port or cfg.port
+        if args.cmd == "screenshot":
+            ok = debug.screenshot(host, port, cfg.token, args.out)
+        else:
+            ok = debug.perf(host, port, cfg.token, as_json=args.json)
+        raise SystemExit(0 if ok else 1)
     if args.cmd == "doctor":
         doctor()
         return
