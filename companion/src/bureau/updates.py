@@ -34,14 +34,13 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import ota
+from .config import RELEASES_REPO  # re-exported: updates.RELEASES_REPO
 from .paths import config_dir
 from .protocol import printable
 from .providers.common.net import USER_AGENT, Backoff
 
 log = logging.getLogger(__name__)
 
-# The one place that says where releases come from. `[updates] repo = "owner/name"` overrides it.
-RELEASES_REPO = "Georgeos-Development-Good-Morning/Bureau"
 API = "https://api.github.com"
 ASSET_NAME = "bureau.bin"
 STATE_FILE = "updates-state.json"
