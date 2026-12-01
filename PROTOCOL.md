@@ -680,6 +680,41 @@ is refused unless forced. `BUILD` follows the commit the image was built from
 (`firmware/version.cmake`: hours since 2026-01-01 UTC), so an older commit is an older
 version (see docs/SECURITY.md).
 
+## Debug pages (HTTP)
+
+Two read-only pages for a paired computer, **off by default**: the "Debug pages" switch in the
+board's Settings > Computer turns them on (saved on the board like the other settings). Both
+are `GET`s with the companion token in `X-Bureau-Token`, as for `/update`. Fetched with
+`bureau screenshot [out.png]` and `bureau perf [--json]`. The idea comes from Desk Hub's
+`/debug/screenshot` and `/debug/perf` (https://github.com/zacharyinserra/deskhub, MIT).
+
+| Answer | When |
+|---|---|
+| `403 debug pages are off` | the switch is off (checked first: nothing else is revealed) |
+| `403 not from a web page` | `Host` isn't the board's (as under "Host header"), or the request has an `Origin` that isn't its own `Host` |
+| `403 pair a computer first` | no computer is paired (the menuconfig default token doesn't count) |
+| `401 bad token` | missing or wrong token; a wrong one starts the same 1 s pause as under `/update` |
+
+`GET /debug/screenshot` answers `image/bmp`, chunked: 800 x 480, 16 bits per pixel RGB565
+(`BI_BITFIELDS`, masks `F800 07E0 001F`), top-down rows (negative height), 66 bytes of header
+and then the 768,000 bytes of the panel's frame buffer, 8 rows at a time, each chunk copied
+under the display lock. Nothing is copied to a second full-size buffer. A screen that is
+animating can show a seam between chunks. It shows everything on the screen.
+
+`GET /debug/perf` answers `application/json`: the numbers of `diag` (`firmware`, `uptime_s`,
+`heap`, `reset_reason`, `httpd_stack_free`, `lv_objects`, `rssi`) plus
+
+- `frames`: over the last `window_s` (at most 10) seconds, `count` and `fps` of LVGL refreshes,
+  `refresh_avg_us` / `refresh_max_us` (start of a refresh to its end: render + flush),
+  `flushes`, `flush_avg_us` / `flush_max_us` (the copy into the panel's frame buffer),
+  `flush_kb`, and since boot `handler_max_us_since_boot` and `total_since_boot`. LVGL redraws only
+  what changed, so a still screen has no frames: `fps` is how often the screen was redrawn.
+- `touch`: `count` of presses since boot and, once there was one, `last_x`, `last_y` and
+  `last_age_s` (absent before the first press, never 0).
+- `lvgl_stack_free`: bytes never used on the LVGL task's stack.
+
+Not encrypted, like everything else here: the token and a screenshot cross the LAN in clear.
+
 ## Versioning
 
 - Adding a new message type or a new optional field does **not** bump `v`.

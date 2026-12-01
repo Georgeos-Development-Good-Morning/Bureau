@@ -3,6 +3,28 @@
 Last updated 2026-11-30. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Board debug pages (2026-11-30, branch feat/board-debug)
+
+`GET /debug/screenshot` (BMP streamed from the panel's frame buffer, 8 rows per chunk under the
+display lock, one 12.5 KB PSRAM buffer) and `GET /debug/perf` (frame timing, touch, heap, stacks),
+off by default behind Settings > Computer > "Debug pages" (`SET_DEBUG`, bit 31, saved with the
+other bits in the existing coalesced write), token + paired + Origin/Host checked
+(`hub_debug_gate`, pure, tested). Companion: `bureau screenshot [out.png]`, `bureau perf [--json]`.
+PROTOCOL.md "Debug pages", docs/SECURITY.md. Idea from Desk Hub (MIT), code written new.
+
+Verified: host tests (`test_hub` gate / BMP header / perf JSON, new `test_perf`, `test_settings`),
+companion tests against a fake board (BMP to PNG checked pixel by pixel), simulator render of
+Settings > Computer with the switch off and on, `idf.py build` with the new files. Size: image
+1,835,186 B (+4.6 KB), DIRAM 148,318 used / 193,442 free (+608 B, all `.bss`/`.data`; no new
+`IRAM_ATTR`).
+
+**Not verified on the board:** that the frame buffer pointer from `esp_lcd_rgb_panel_get_frame_buffer`
+holds the picture as LVGL wrote it (byte order, no bounce-buffer surprise), that streaming 768 KB
+over Wi-Fi inside the httpd task (one task: other sockets wait about a second, send timeout 12 s)
+doesn't disturb the companion's WebSocket, the chunk seams on an animating screen, the real
+frame numbers (and what they say about TODO #11), and that LVGL's `REFR_START`/`REFR_READY`
+events bracket a whole refresh as assumed.
+
 ## Maintenance pass (2026-11-30)
 
 Not run on the board: host tests, simulator renders and ESP-IDF 6.1.1 builds only.
