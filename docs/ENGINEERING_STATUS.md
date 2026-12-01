@@ -322,7 +322,13 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
   range by last success then RSSI, menuconfig network last; set-up screen (scan, keyboard,
   connecting/failure states) from Settings > Wi-Fi and by itself after 30 s without a network.
 - Companion `bureau autostart --enable/--disable/--status` (LaunchAgent / HKCU Run with
-  pythonw / systemd user unit; no admin). A tray icon is future work.
+  pythonw / systemd user unit; no admin; `--tray` starts the tray).
+- Companion tray icon (`bureau tray`, pystray; asyncio in a worker thread), one-companion lock
+  (`single_instance.py`, also taken by `bureau run`), ask-first self-update from GitHub Releases
+  (`selfupdate.py`, `bureau self-update`), Windows installer (`companion/release`: PyInstaller +
+  Inno Setup). Verified: unit tests, PyInstaller build and `bureau-cli.exe doctor`. Not verified:
+  the setup .exe itself (needs Inno Setup), a real tray session, an update against a real release
+  (none exist yet), macOS packaging. Unsigned exe: SmartScreen will warn.
 - OTA: Bureau project-name check, streamed erase, stall abort, image confirmed only after
   Wi-Fi + server up for 30 s (rollback enabled). Refuses an image with a lower version than
   the running firmware (400) unless `bureau update --force`. Since 2026-11-30 the version's
