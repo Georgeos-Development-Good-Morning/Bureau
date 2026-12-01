@@ -433,6 +433,27 @@ route = "24"              # leave out to list every bus at that stop
 label = "Sherbrooke O"
 ```
 
+**Or with a Transit app key** ([transitapp.com](https://transitapp.com) API, free keys allow
+1,500 calls a month): `uv run bureau set-transit-key`, then
+`uv run bureau transit-find 45.5017,-73.5673` (latitude,longitude; uses 2 calls) to list the
+stops near you with their ids. One call covers every stop and returns up to 10 departures per
+route, and the companion counts the minutes down between calls. Calls happen only in `hours`,
+spread evenly over what is left of the month (never more often than every 3 minutes). The
+month's count is kept in `transit-app-state.json` next to `config.toml`, so restarts don't
+spend it again. A metro station among the stops also gives that line's status, from the
+alerts in the same reply. When `[transit_app]` has a key and stops, it replaces the STM source.
+
+```toml
+[transit_app]
+hours = ["mon-fri 06:30-09:30", "mon-fri 15:30-18:30"]   # leave out for all day, every day
+monthly_calls = 1500
+
+[[transit_app.stops]]
+stop = "STM:101878"       # the id `bureau transit-find` shows
+route = "117"             # leave out to list every route at that stop
+label = "O'Brien / Salaberry"
+```
+
 ### GitHub
 
 Create a read-only [personal access token](https://github.com/settings/tokens)
@@ -530,6 +551,7 @@ enabled = true            # after `bureau claude-setup --write`
 |---|---|---|
 | Board token | OS keychain (`bureau pair` or `bureau set-token`) | `BUREAU_TOKEN` |
 | STM key | OS keychain (`bureau set-stm-key`) | `BUREAU_STM_KEY` |
+| Transit app key | OS keychain (`bureau set-transit-key`) | `BUREAU_TRANSIT_KEY` |
 | GitHub token | OS keychain (`bureau set-github-token`) | `BUREAU_GITHUB_TOKEN` |
 | Calendar feeds | `config.toml` (mode 600) | none |
 
@@ -557,6 +579,8 @@ installed). Global options: `--host`, `--port`, `-v`.
 | `bureau update FILE` | Send firmware to the board over Wi-Fi |
 | `bureau set-token` | Store a board token by hand (pairing is easier) |
 | `bureau set-stm-key` | Store the STM API key |
+| `bureau set-transit-key` | Store a Transit app API key |
+| `bureau transit-find LAT,LON` | List Transit stops near a place, with their ids (2 API calls) |
 | `bureau set-github-token` | Store a GitHub token |
 | `bureau set-govee-key` | Store a Govee API key (for light scenes; colours don't need it) |
 | `bureau govee-scan [--ble] [--add]` | Find Govee lights with LAN Control on (`--ble`: over Bluetooth, for lights without it); `--add` names them and adds them to the config |

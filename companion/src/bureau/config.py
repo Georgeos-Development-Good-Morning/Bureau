@@ -20,6 +20,7 @@ from .providers.common.claude import ClaudeConfig
 from .providers.common.countdowns import CountdownConfig
 from .providers.common.github import GithubConfig
 from .providers.common.lights import LightConfig
+from .providers.common.transit_app import AppStop, TransitAppConfig, parse_window
 from .providers.common.transit_stm import Stop, TransitConfig
 from .providers.common.uptime import Site
 
@@ -28,6 +29,7 @@ log = logging.getLogger(__name__)
 KEYRING_SERVICE = "bureau"
 KEYRING_USER = "board-token"
 KEYRING_STM_USER = "stm-api-key"
+KEYRING_TRANSIT_APP_USER = "transit-app-api-key"
 KEYRING_GITHUB_USER = "github-token"
 KEYRING_GOVEE_USER = "govee-api-key"
 
@@ -79,6 +81,23 @@ icon = "lock"
 # [[transit.stops]]         # up to 6 rows in total
 # stop = "52552"            # the 5-digit code on the bus stop sign
 # route = "24"              # leave out to list every bus at that stop
+# label = "Sherbrooke O"
+
+# Or, with a Transit app API key (transitapp.com) instead of an STM one. Free keys allow
+# 1,500 calls a month, so departures are fetched only in the hours below, spread evenly
+# over the month (one call covers every stop), and counted down in between.
+#   1. run: bureau set-transit-key
+#   2. run: bureau transit-find 45.5017,-73.5673   (your latitude,longitude: lists nearby
+#      stops with their ids; uses 2 calls)
+#   3. remove the "# " in front of the lines below
+#
+# [transit_app]
+# hours = ["mon-fri 06:30-09:30", "mon-fri 15:30-18:30"]   # leave out for all day, every day
+# monthly_calls = 1500
+#
+# [[transit_app.stops]]     # up to 6 rows in total; a metro station also gives that line's status
+# stop = "STM:52552"        # the id `bureau transit-find` shows
+# route = "24"              # leave out to list every route at that stop
 # label = "Sherbrooke O"
 
 # GitHub tab: your contribution chart, open pull requests and issues, CI status.
@@ -166,6 +185,7 @@ class Config:
     token: str = ""
     shortcuts: list[Shortcut] = field(default_factory=list)
     transit: TransitConfig = field(default_factory=TransitConfig)
+    transit_app: TransitAppConfig = field(default_factory=TransitAppConfig)
     github: GithubConfig = field(default_factory=GithubConfig)
     lights: list[LightConfig] = field(default_factory=list)
     govee_api_key: str = ""   # scenes for Govee lights (cloud); colours work without it
@@ -213,6 +233,14 @@ def get_stm_key() -> str:
 
 def set_stm_key(key: str) -> None:
     _set_secret(KEYRING_STM_USER, key)
+
+
+def get_transit_app_key() -> str:
+    return _get_secret("BUREAU_TRANSIT_KEY", KEYRING_TRANSIT_APP_USER)
+
+
+def set_transit_app_key(key: str) -> None:
+    _set_secret(KEYRING_TRANSIT_APP_USER, key)
 
 
 def get_github_token() -> str:
@@ -274,6 +302,23 @@ def _build(raw: dict, folder: Path) -> Config:
         )
         if not transit.api_key:
             log.warning("[transit] is set but there is no STM key; run `bureau set-stm-key`")
+    transit_app = TransitAppConfig()
+    if "transit_app" in raw:  # only look for the key when the section is there
+        t = raw["transit_app"]
+        hours = t.get("hours", [])
+        transit_app = TransitAppConfig(
+            api_key=get_transit_app_key(),
+            stops=[AppStop(stop=str(s["stop"]), route=str(s.get("route", "")), label=str(s.get("label", "")))
+                   for s in t.get("stops", [])],
+            windows=[parse_window(str(h)) for h in ([hours] if isinstance(hours, str) else hours)],
+            monthly_calls=max(1, int(t.get("monthly_calls", 1500))),
+            reserve=max(0, int(t.get("reserve", 50))),
+            min_interval_s=max(60.0, float(t.get("min_interval_s", 180))),
+            metro=bool(t.get("metro", True)),
+            state=folder / "transit-app-state.json",
+        )
+        if not transit_app.api_key:
+            log.warning("[transit_app] is set but there is no key; run `bureau set-transit-key`")
     github = GithubConfig()
     if "github" in raw:  # only look for the token when the section is there
         github = GithubConfig(token=get_github_token(),
@@ -334,6 +379,7 @@ def _build(raw: dict, folder: Path) -> Config:
         token=get_token(),
         shortcuts=shortcuts,
         transit=transit,
+        transit_app=transit_app,
         github=github,
         lights=lights,
         govee_api_key=govee_api_key,
@@ -356,7 +402,7 @@ def write_example(path: Path | None = None) -> Path:
 
 def secrets(cfg: Config) -> list[str]:
     """Every secret value in a loaded config, for the log filter."""
-    return [cfg.token, cfg.transit.api_key, cfg.github.token, cfg.govee_api_key, *cfg.countdowns.urls]
+    return [cfg.token, cfg.transit.api_key, cfg.transit_app.api_key, cfg.github.token, cfg.govee_api_key, *cfg.countdowns.urls]
 
 
 def secret_sources(cfg: Config) -> dict[str, tuple[str, str]]:
@@ -366,6 +412,7 @@ def secret_sources(cfg: Config) -> dict[str, tuple[str, str]]:
     return {
         "board token": (cfg.token, src("BUREAU_TOKEN")),
         "STM key": (cfg.transit.api_key, src("BUREAU_STM_KEY")),
+        "Transit key": (cfg.transit_app.api_key, src("BUREAU_TRANSIT_KEY")),
         "GitHub token": (cfg.github.token, src("BUREAU_GITHUB_TOKEN")),
         "Govee API key": (cfg.govee_api_key, src("BUREAU_GOVEE_KEY")),
     }

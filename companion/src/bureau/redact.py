@@ -1,6 +1,6 @@
 """Keeping secrets out of logs and `bureau doctor` output.
 
-Secrets here are the board token, the STM key, the GitHub token and calendar
+Secrets here are the board token, the STM and Transit app keys, the GitHub token and calendar
 feed addresses (a Google/iCloud "secret address" is a password in a URL).
 """
 

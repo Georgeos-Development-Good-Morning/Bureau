@@ -32,6 +32,7 @@ from .providers.common.github import Github
 from .providers.common import lights as lights_mod
 from .providers.common.govee_cloud import GoveeCloud
 from .providers.common.lights import Lights
+from .providers.common.transit_app import TransitApp
 from .providers.common.transit_stm import StmTransit
 from .providers.common.uptime import Uptime
 
@@ -149,7 +150,9 @@ class Companion:
         self._token_source = token_source
         self.p = providers
         self._trouble = Troubles(log)        # what last went wrong per part, to log changes only
-        self.transit = StmTransit(config.transit)
+        # One source for the Transit tab: the Transit app's API when it is set up, else the STM's.
+        ta = config.transit_app
+        self.transit = TransitApp(ta) if ta.api_key and ta.stops else StmTransit(config.transit)
         self.github = Github(config.github)
         runner = providers.shortcuts
         self.lights = Lights(config.lights,
