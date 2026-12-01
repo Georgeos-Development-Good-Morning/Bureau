@@ -1,0 +1,537 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Bureau system overview",
+    "output": ".archify/architecture-bureau-20261201-052125/bureau.html",
+    "quality_profile": "showcase",
+    "locale": "en",
+    "repository": {
+      "url": "https://github.com/Georgeos-Development-Good-Morning/Bureau",
+      "provider": "github",
+      "link_mode": "web",
+      "revision": "6feff6d1c0810bea280255e037ce5cbdff7a895d"
+    }
+  },
+  "components": [
+    {
+      "id": "ext",
+      "type": "external",
+      "label": "Outside sources",
+      "sublabel": "GitHub · STM · Govee · Claude Code",
+      "explanation": "GitHub REST API, the STM's open-data endpoints, Govee lights (LAN UDP, optional cloud key) and the spool files Claude Code's hooks write via `bureau claude-hook`. All are reached by the companion, never by the board.",
+      "sources": [
+        {
+          "path": "companion/src/bureau/providers/common/github.py",
+          "line": 22,
+          "end_line": 22,
+          "label": "GitHub API"
+        },
+        {
+          "path": "companion/src/bureau/providers/common/transit_stm.py",
+          "line": 27,
+          "end_line": 28,
+          "label": "STM endpoints"
+        },
+        {
+          "path": "companion/src/bureau/claude_hook.py",
+          "line": 1,
+          "end_line": 20,
+          "label": "Claude hook spool"
+        }
+      ],
+      "pos": [
+        40,
+        60
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "integrations",
+      "type": "backend",
+      "label": "Integrations",
+      "sublabel": "transit · github · lights · claude",
+      "explanation": "Built once per Companion from the user's config: transit, GitHub, lights, countdowns, uptime and the Claude session tracker. Each one is polled by its own feed.",
+      "sources": [
+        {
+          "path": "companion/src/bureau/app.py",
+          "line": 157,
+          "end_line": 170,
+          "label": "built from config"
+        }
+      ],
+      "pos": [
+        340,
+        60
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "providers",
+      "type": "backend",
+      "label": "OS providers",
+      "sublabel": "stats · media · shortcuts",
+      "explanation": "The only place that checks sys.platform: psutil stats plus GPU, and Windows/macOS media and shortcut runners (Linux has no media).",
+      "sources": [
+        {
+          "path": "companion/src/bureau/providers/__init__.py",
+          "line": 39,
+          "end_line": 63,
+          "label": "per-OS selection"
+        }
+      ],
+      "pos": [
+        340,
+        220
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "feeds",
+      "type": "backend",
+      "label": "FeedRunner",
+      "sublabel": "one Feed per message type",
+      "explanation": "Each active feed reads its source and sends a message only when the payload changed (stats always, every second, as the heartbeat). A feed's failure is logged and backed off; only a dead socket ends the session.",
+      "sources": [
+        {
+          "path": "companion/src/bureau/feeds.py",
+          "line": 135,
+          "end_line": 180,
+          "label": "FeedRunner.run"
+        },
+        {
+          "path": "companion/src/bureau/app.py",
+          "line": 188,
+          "end_line": 202,
+          "label": "feed list"
+        }
+      ],
+      "pos": [
+        640,
+        140
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "csession",
+      "type": "backend",
+      "label": "Companion session",
+      "sublabel": "app.py · reconnect + backoff",
+      "explanation": "Connects with proxy=None, sends hello (token + capabilities), waits for welcome, sends config, then runs the feeds and a receive loop. Board actions only name configured ids; nothing the board sends is executed.",
+      "sources": [
+        {
+          "path": "companion/src/bureau/app.py",
+          "line": 364,
+          "end_line": 416,
+          "label": "hello → welcome → feeds"
+        },
+        {
+          "path": "companion/src/bureau/app.py",
+          "line": 236,
+          "end_line": 262,
+          "label": "handle action"
+        },
+        {
+          "path": "companion/src/bureau/app.py",
+          "line": 477,
+          "end_line": 494,
+          "label": "connect loop"
+        }
+      ],
+      "pos": [
+        940,
+        140
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "server",
+      "type": "cloud",
+      "label": "Web server :80",
+      "sublabel": "esp_http_server · /ws",
+      "explanation": "One httpd serves /ws (Origin must match Host), the phone shopping page at /, POST /update for OTA, and a 60 s diag timer. Sends go through a queued work item.",
+      "sources": [
+        {
+          "path": "firmware/main/hub_server.c",
+          "line": 298,
+          "end_line": 337,
+          "label": "start + routes"
+        },
+        {
+          "path": "firmware/main/hub_server.c",
+          "line": 178,
+          "end_line": 206,
+          "label": "ws_handler"
+        }
+      ],
+      "pos": [
+        940,
+        420
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "hsession",
+      "type": "security",
+      "label": "Hub session",
+      "sublabel": "sign-in · token · caps",
+      "explanation": "Checks the token in constant time (paired or menuconfig), pauses a wrong-guessing address, handles busy/replaced between companions, records capabilities and replies welcome. Signed-in text frames go to the message table.",
+      "sources": [
+        {
+          "path": "firmware/main/hub_session.c",
+          "line": 191,
+          "end_line": 251,
+          "label": "on_hello"
+        },
+        {
+          "path": "firmware/main/hub_session.c",
+          "line": 275,
+          "end_line": 304,
+          "label": "text dispatch"
+        }
+      ],
+      "pos": [
+        640,
+        420
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "messages",
+      "type": "backend",
+      "label": "Parsers + dispatch",
+      "sublabel": "hub_parse_* · MESSAGES[]",
+      "explanation": "One row per message type: a pure hub_parse_* (clamped numbers, hub_utf8_copy strings, depth ≤ 16) then a ui_set_* store under the display lock.",
+      "sources": [
+        {
+          "path": "firmware/main/hub_messages.c",
+          "line": 95,
+          "end_line": 124,
+          "label": "MESSAGES[] table"
+        },
+        {
+          "path": "firmware/main/hub_proto.c",
+          "line": 360,
+          "end_line": 360,
+          "label": "hub_parse_stats"
+        }
+      ],
+      "pos": [
+        340,
+        420
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "model",
+      "type": "database",
+      "label": "UI model g_ui",
+      "sublabel": "in RAM · no LVGL",
+      "explanation": "What the computer last sent, plus capabilities. Cleared when the companion goes offline (no message for 5 s).",
+      "sources": [
+        {
+          "path": "firmware/main/ui_model.c",
+          "line": 8,
+          "end_line": 18,
+          "label": "g_ui + ui_set_stats"
+        },
+        {
+          "path": "firmware/main/ui.c",
+          "line": 748,
+          "end_line": 767,
+          "label": "1 s tick, offline"
+        }
+      ],
+      "pos": [
+        340,
+        580
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "weather",
+      "type": "backend",
+      "label": "Weather task",
+      "sublabel": "Open-Meteo · board-owned",
+      "explanation": "A board task fetches Open-Meteo for the configured latitude/longitude and stores it with ui_set_weather. Works with the PC off.",
+      "sources": [
+        {
+          "path": "firmware/main/weather.c",
+          "line": 155,
+          "end_line": 160,
+          "label": "Open-Meteo URL"
+        },
+        {
+          "path": "firmware/main/weather.c",
+          "line": 206,
+          "end_line": 224,
+          "label": "store + task"
+        }
+      ],
+      "pos": [
+        40,
+        580
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "pages",
+      "type": "frontend",
+      "label": "LVGL pages",
+      "sublabel": "PAGES[] · 12 apps",
+      "explanation": "Home, System, Music, Shortcuts, Lights, Shopping, Transit, Agenda, GitHub, Claude, Weather, Settings. A page whose capability is missing is hidden.",
+      "sources": [
+        {
+          "path": "firmware/main/ui_nav.c",
+          "line": 9,
+          "end_line": 16,
+          "label": "page registry"
+        },
+        {
+          "path": "firmware/main/ui_shortcuts.c",
+          "line": 123,
+          "end_line": 123,
+          "label": "tap → action"
+        }
+      ],
+      "pos": [
+        640,
+        580
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "panel",
+      "type": "frontend",
+      "label": "7\" panel 800×480",
+      "sublabel": "RGB565 · GT911 touch",
+      "explanation": "The LVGL task flushes rendered areas to the RGB panel; touch input comes back from the GT911.",
+      "sources": [
+        {
+          "path": "firmware/main/display.c",
+          "line": 40,
+          "end_line": 44,
+          "label": "flush_cb"
+        },
+        {
+          "path": "firmware/main/display.c",
+          "line": 133,
+          "end_line": 156,
+          "label": "LVGL task"
+        }
+      ],
+      "pos": [
+        940,
+        580
+      ],
+      "size": [
+        190,
+        64
+      ]
+    },
+    {
+      "id": "user",
+      "type": "external",
+      "label": "You at the desk",
+      "sublabel": "reads · taps",
+      "pos": [
+        940,
+        740
+      ],
+      "size": [
+        190,
+        64
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "PC · companion (Python)",
+      "wraps": [
+        "integrations",
+        "providers",
+        "feeds",
+        "csession"
+      ]
+    },
+    {
+      "kind": "region",
+      "label": "Board · ESP32-S3 firmware",
+      "wraps": [
+        "server",
+        "hsession",
+        "messages",
+        "model",
+        "weather",
+        "pages",
+        "panel"
+      ]
+    }
+  ],
+  "connections": [
+    {
+      "id": "ext-int",
+      "from": "ext",
+      "to": "integrations",
+      "label": "HTTPS · UDP · spool"
+    },
+    {
+      "id": "int-feeds",
+      "from": "integrations",
+      "to": "feeds",
+      "label": "polled"
+    },
+    {
+      "id": "prov-feeds",
+      "from": "providers",
+      "to": "feeds",
+      "label": "stats · now playing",
+      "variant": "emphasis"
+    },
+    {
+      "id": "feeds-sess",
+      "from": "feeds",
+      "to": "csession",
+      "label": "messages",
+      "variant": "emphasis"
+    },
+    {
+      "id": "ws",
+      "from": "csession",
+      "to": "server",
+      "label": "WebSocket v1 · JSON + RGB565",
+      "variant": "emphasis"
+    },
+    {
+      "id": "srv-hs",
+      "from": "server",
+      "to": "hsession",
+      "label": "frames",
+      "variant": "emphasis"
+    },
+    {
+      "id": "hs-msg",
+      "from": "hsession",
+      "to": "messages",
+      "label": "signed in only",
+      "variant": "security"
+    },
+    {
+      "id": "msg-model",
+      "from": "messages",
+      "to": "model",
+      "label": "ui_set_*",
+      "variant": "emphasis"
+    },
+    {
+      "id": "wx-model",
+      "from": "weather",
+      "to": "model",
+      "label": "ui_set_weather"
+    },
+    {
+      "id": "model-pages",
+      "from": "model",
+      "to": "pages",
+      "label": "rendered from",
+      "variant": "emphasis"
+    },
+    {
+      "id": "pages-panel",
+      "from": "pages",
+      "to": "panel",
+      "label": "flush",
+      "variant": "emphasis"
+    },
+    {
+      "id": "panel-user",
+      "from": "panel",
+      "to": "user",
+      "label": "shows"
+    },
+    {
+      "id": "act",
+      "from": "pages",
+      "to": "hsession",
+      "label": "tap → action {kind, id}",
+      "variant": "dashed"
+    },
+    {
+      "id": "act-back",
+      "from": "server",
+      "to": "csession",
+      "label": "action · diag",
+      "variant": "dashed"
+    },
+    {
+      "id": "run",
+      "from": "csession",
+      "to": "providers",
+      "label": "run configured id",
+      "variant": "dashed"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "Who owns what",
+      "items": [
+        "Board: clock, weather, shopping list (NVS), settings: work with the PC off",
+        "Companion: anything needing the PC or heavy parsing",
+        "Missing capability in hello → page hidden, never zero"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "Trust",
+      "items": [
+        "Token in hello; wrong guess pauses that address 1 s",
+        "Plaintext ws and OTA on the LAN (known trade-off)",
+        "Board only names ids; companion never executes board input"
+      ]
+    },
+    {
+      "dot": "amber",
+      "title": "Not drawn",
+      "items": [
+        "Phone shopping page at / on the same web server",
+        "OTA: companion asks, board shows Allow?, then POST /update",
+        "Pairing finds the board via mDNS _bureau._tcp"
+      ]
+    }
+  ]
+}
