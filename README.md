@@ -454,6 +454,12 @@ interval_h = 6        # hours between checks
 # repo = "owner/name" # where releases come from (default Georgeos-Development-Good-Morning/Bureau)
 ```
 
+**Private repository:** GitHub only shows a private repository's releases to someone signed
+in. Store a token that can read the repository's contents (`bureau set-github-token`; a
+fine-grained token with *Contents: read-only* on this repository is enough). The firmware and
+companion updaters then read releases through the API with it. The token goes to
+`api.github.com` only and is dropped on the redirect to GitHub's file host.
+
 ### Try it without hardware
 
 ```bash

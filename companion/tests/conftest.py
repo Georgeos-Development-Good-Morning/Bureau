@@ -176,3 +176,11 @@ def free_port() -> int:
 
 
 REPO_COMPANION = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def no_real_github_token(monkeypatch):
+    """The self-updater reads the GitHub token from the keychain; tests never see the real one."""
+    from bureau import selfupdate
+
+    monkeypatch.setattr(selfupdate, "_github_token", lambda: "")

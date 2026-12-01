@@ -65,6 +65,7 @@ class Offer:
     asset_url: str
     sha256: str | None
     page: str = ""
+    api_url: str = ""       # the installer through the API: what a token can read in a private repository
 
 
 @dataclass
@@ -128,11 +129,28 @@ def skip_version(version: str, path: Path | None = None) -> None:
 
 
 # ---- asking GitHub --------------------------------------------------------------------------
+def _github_token() -> str:
+    """The GitHub token from `bureau set-github-token` (or $BUREAU_GITHUB_TOKEN), if any: it lets
+    the check read releases of a private repository. Never logged."""
+    try:
+        from .config import get_github_token
+        return get_github_token()
+    except Exception:
+        return ""
+
+
+def _auth(url: str) -> dict[str, str]:
+    """The token goes to api.github.com only; the redirect guard drops it on the way to a file host."""
+    token = _github_token() if urllib.parse.urlsplit(url).hostname == "api.github.com" else ""
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def _http_get(url: str, limit: int = 1024 * 1024) -> bytes:
     # System proxy allowed (this is an internet download, unlike the board); TLS verified.
+    from .updates import _opener   # GitHub hosts only, and the token never follows a redirect elsewhere
     req = urllib.request.Request(url, headers={"Accept": "application/vnd.github+json",
-                                               "User-Agent": f"bureau-companion/{__version__}"})
-    with urllib.request.urlopen(req, timeout=20) as r:
+                                               "User-Agent": f"bureau-companion/{__version__}", **_auth(url)})
+    with _opener.open(req, timeout=20) as r:
         data = r.read(limit + 1)
     if len(data) > limit:
         raise UpdateError("response too large")
@@ -167,8 +185,10 @@ def latest(fetch: Callable[[str], bytes] = _http_get, repo: str = DEFAULT_REPO) 
     for asset in release.get("assets") or []:
         if isinstance(asset, dict) and ASSET_RE.match(str(asset.get("name", ""))) \
                 and isinstance(asset.get("browser_download_url"), str):
+            api = asset.get("url")
+            api = api if isinstance(api, str) and api.startswith("https://api.github.com/") else ""
             return Offer(tag.lstrip("v"), asset["name"], asset["browser_download_url"],
-                         _sha_for(release, asset), str(release.get("html_url", "")))
+                         _sha_for(release, asset), str(release.get("html_url", "")), api)
     return None
 
 
@@ -189,12 +209,16 @@ def can_self_update() -> bool:
 
 
 def _download(url: str, dest: Path) -> None:
+    from .updates import _opener   # GitHub hosts only, and the token never follows a redirect elsewhere
     parts = urllib.parse.urlsplit(url)
-    if parts.scheme != "https" or (parts.hostname or "") not in ALLOWED_HOSTS:
+    if parts.scheme != "https" or (parts.hostname or "") not in (*ALLOWED_HOSTS, "api.github.com"):
         raise UpdateError("the download is not on GitHub")
-    req = urllib.request.Request(url, headers={"User-Agent": f"bureau-companion/{__version__}"})
+    headers = {"User-Agent": f"bureau-companion/{__version__}", **_auth(url)}
+    if parts.hostname == "api.github.com":
+        headers["Accept"] = "application/octet-stream"   # the asset itself, not its description
+    req = urllib.request.Request(url, headers=headers)
     got = 0
-    with urllib.request.urlopen(req, timeout=60) as r, dest.open("wb") as out:
+    with _opener.open(req, timeout=60) as r, dest.open("wb") as out:
         while chunk := r.read(1 << 16):
             got += len(chunk)
             if got > MAX_BYTES:
@@ -224,7 +248,8 @@ def install(offer: Offer, download: Callable[[str, Path], None] = _download,
     dest = folder / offer.asset_name        # asset_name already matched ASSET_RE: no path parts
     if Path(offer.asset_name).name != offer.asset_name:
         raise UpdateError("bad asset name")
-    download(offer.asset_url, dest)
+    # Through the API when a token is set (works for a private repository), else the public link.
+    download(offer.api_url if offer.api_url and _github_token() else offer.asset_url, dest)
     if offer.sha256 and sha256_of(dest) != offer.sha256:
         dest.unlink(missing_ok=True)
         raise UpdateError("the download's checksum doesn't match; not installing")

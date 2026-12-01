@@ -90,6 +90,8 @@ class Release:
     size: int
     sha256: str | None = None       # lower case hex; None when the release gives none
     sha_url: str | None = None      # a checksum file to read it from, when it isn't in the API reply
+    api_url: str = ""               # the asset through the API: what a token can read in a private repository
+    sha_api_url: str = ""           # the same for the checksum file
 
 
 def _allowed_host(url: str) -> bool:
@@ -161,17 +163,35 @@ def parse_release(obj: Any, repo: str = RELEASES_REPO) -> Release:
     digest = asset.get("digest")
     if isinstance(digest, str) and digest.lower().startswith("sha256:") and HEX64.match(digest[7:]):
         sha = digest[7:].lower()
-    sha_url = None
+    sha_url, sha_api_url = None, ""
     if sha is None:
         for a in assets:
             name = str(a.get("name", ""))
             u = a.get("browser_download_url")
             if name.lower().endswith(".sha256") and isinstance(u, str) and _allowed_host(u):
-                sha_url = u
+                sha_url, sha_api_url = u, _api_asset(a)
                 break
     if sha is None and sha_url is None and isinstance(obj.get("body"), str):
         sha = _sha_from(obj["body"])
-    return Release(tag=tag, version=tag.lstrip("vV"), asset_url=url, size=size, sha256=sha, sha_url=sha_url)
+    return Release(tag=tag, version=tag.lstrip("vV"), asset_url=url, size=size, sha256=sha, sha_url=sha_url,
+                   api_url=_api_asset(asset), sha_api_url=sha_api_url)
+
+
+def _api_asset(asset: dict) -> str:
+    """The asset's API address (`url`), only on api.github.com."""
+    u = asset.get("url")
+    return u if isinstance(u, str) and urllib.parse.urlsplit(u).hostname in HOSTS_API \
+        and urllib.parse.urlsplit(u).scheme == "https" else ""
+
+
+def _asset_get(get: Get, public_url: str, api_url: str, token: str, **kw: Any) -> bytes:
+    """A release file. With a token, through the API (`Accept: application/octet-stream`), which is
+    what works in a private repository; GitHub then redirects to its file host and the redirect
+    guard leaves the token behind. Without one, the public download link."""
+    if token and api_url:
+        return get(api_url, headers={"Accept": "application/octet-stream",
+                                     "Authorization": f"Bearer {token}"}, **kw)
+    return get(public_url, **kw)
 
 
 def fetch_latest(repo: str = RELEASES_REPO, token: str = "", get: Get = http_get) -> Release:
@@ -194,16 +214,17 @@ def fetch_latest(repo: str = RELEASES_REPO, token: str = "", get: Get = http_get
         raise UpdateError("GitHub's answer wasn't JSON") from None
     if rel.sha256 is None and rel.sha_url:
         try:
-            rel = replace(rel, sha256=_sha_from(get(rel.sha_url, max_bytes=MAX_SMALL_BYTES).decode(errors="replace")))
+            text = _asset_get(get, rel.sha_url, rel.sha_api_url, token, max_bytes=MAX_SMALL_BYTES)
+            rel = replace(rel, sha256=_sha_from(text.decode(errors="replace")))
         except (OSError, UpdateError) as e:
             log.info("couldn't read the release's checksum file (%s)", printable(e, 80))
     return rel
 
 
-def download(rel: Release, get: Get = http_get) -> bytes:
+def download(rel: Release, get: Get = http_get, token: str = "") -> bytes:
     """The release's image, checked: size cap, an ESP32 image, and its SHA-256 when one is published."""
     cap = min(MAX_IMAGE_BYTES, rel.size + 4096) if rel.size else MAX_IMAGE_BYTES
-    image = get(rel.asset_url, max_bytes=cap, timeout=120)
+    image = _asset_get(get, rel.asset_url, rel.api_url, token, max_bytes=cap, timeout=120)
     if not image or image[0] != ota.ESP_IMAGE_MAGIC:
         raise UpdateError(f"{ASSET_NAME} in release {rel.tag} isn't ESP32 firmware")
     if rel.size and len(image) != rel.size:
@@ -317,7 +338,7 @@ class Updater:
             return Outcome("failed", asked.message or "the board couldn't be asked", rel)
         # Someone tapped Install. Only now does anything come down from the internet.
         try:
-            image = download(rel, self.get)
+            image = download(rel, self.get, self.github_token)
         except (UpdateError, OSError) as e:
             return Outcome("failed", f"couldn't download {rel.tag}: {printable(getattr(e, 'reason', e), 160)}", rel)
         theirs = ota.image_version(image)
