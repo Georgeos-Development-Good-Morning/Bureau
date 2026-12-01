@@ -30,13 +30,14 @@ from typing import Callable
 
 from . import __version__
 from .paths import config_dir
+from .updates import RELEASES_REPO
 
 log = logging.getLogger(__name__)
 
-# The one place the release source is named. `[updates] repo = "owner/name"` in config.toml
-# overrides it (the firmware updater shares the key). urllib follows GitHub's 301 redirects
-# when a repository moves.
-DEFAULT_REPO = "gvogas/Bureau"
+# Where releases come from: the firmware updater's constant, so a repository move is one edit.
+# `[updates] repo = "owner/name"` in config.toml overrides it for both. urllib follows
+# GitHub's 301 redirects when a repository moves.
+DEFAULT_REPO = RELEASES_REPO
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
 
 
