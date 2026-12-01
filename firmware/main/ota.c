@@ -204,10 +204,18 @@ static oc_req_t open_question(httpd_req_t *req, const char *computer, const char
     return r;
 }
 
+// esp_http_server has no enum for 409 / 429: set the status line by hand.
+static esp_err_t fail_status(httpd_req_t *req, const char *status, const char *why)
+{
+    ESP_LOGW(TAG, "update request refused: %s", why);
+    httpd_resp_set_status(req, status);
+    return httpd_resp_sendstr(req, why);
+}
+
 static esp_err_t refuse_request(httpd_req_t *req, oc_req_t r)
 {
-    if (r == OC_REQ_BUSY) return fail(req, HTTPD_409_CONFLICT, "another update is waiting for an answer on the board");
-    return fail(req, HTTPD_429_TOO_MANY_REQUESTS, "refused a moment ago; wait a little before asking again");
+    if (r == OC_REQ_BUSY) return fail_status(req, "409 Conflict", "another update is waiting for an answer on the board");
+    return fail_status(req, "429 Too Many Requests", "refused a moment ago; wait a little before asking again");
 }
 
 // POST /update/request: "may I install firmware?" No body. Headers: X-Bureau-Computer (who asks),
