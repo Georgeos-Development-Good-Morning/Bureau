@@ -18,6 +18,8 @@ nvidia = ["nvidia-ml-py>=12"]
 transit = ["gtfs-realtime-bindings>=1.0"]
 # Album art on the Music tab.
 art = ["pillow>=10"]
+# Tray icon (`bureau tray`).
+tray = ["pystray>=0.19", "pillow>=10"]
 # Global key-combo shortcuts.
 keys = ["pynput>=1.7"]
 # Windows now-playing + media control.

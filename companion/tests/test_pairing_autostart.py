@@ -293,7 +293,7 @@ def test_cli_wiring(tmp_path, monkeypatch, capsys):
     from bureau.__main__ import main
 
     monkeypatch.setattr(autostart, "for_this_os",
-                        lambda platform=None: autostart.SystemdUser(config_home=tmp_path, run=Calls(), python="/py"))
+                        lambda platform=None, tray=False: autostart.SystemdUser(config_home=tmp_path, run=Calls(), python="/py"))
     with pytest.raises(SystemExit) as e:
         main(["autostart", "--status"])
     assert e.value.code == 0 and "autostart is off" in capsys.readouterr().out

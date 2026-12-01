@@ -1,4 +1,4 @@
-"""bureau [run] | init | pair | autostart | set-token | set-stm-key | set-github-token | set-govee-key | govee-scan
+"""bureau [run] | tray | self-update | init | pair | autostart | set-token | set-stm-key | set-github-token | set-govee-key | govee-scan
 | update | doctor | board-info
 | claude-hook | claude-statusline | claude-setup | omp-setup"""
 
@@ -43,6 +43,9 @@ def _main(argv: list[str]) -> None:
     ap.add_argument("--port", type=int, help="override board port")
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("run", help="connect to the board (default)")
+    sub.add_parser("tray", help="run the companion with a tray icon (needs the tray extra)")
+    su = sub.add_parser("self-update", help="check GitHub Releases for a newer installer (asks before installing)")
+    su.add_argument("--check", action="store_true", help="only say whether one is available")
     sub.add_parser("init", help="create an example config.toml")
     pr = sub.add_parser("pair", help="pair this computer with the board (type the code it shows)")
     pr.add_argument("--name", help="what the board calls this computer (default: its host name)")
@@ -51,6 +54,10 @@ def _main(argv: list[str]) -> None:
     au_mode.add_argument("--enable", action="store_true", help="install the login item")
     au_mode.add_argument("--disable", action="store_true", help="remove it")
     au_mode.add_argument("--status", action="store_true", help="say whether it is on (the default)")
+    au_tray = au.add_mutually_exclusive_group()
+    au_tray.add_argument("--tray", dest="tray", action="store_true", default=None,
+                         help="start the tray icon instead of the plain companion (default on Windows with the tray extra)")
+    au_tray.add_argument("--no-tray", dest="tray", action="store_false", help="start the plain companion")
     sub.add_parser("set-token", help="store a board token by hand in the OS keychain (pairing is easier)")
     sub.add_parser("set-stm-key", help="store the STM (Montréal transit) API key in the OS keychain")
     sub.add_parser("set-github-token", help="store a GitHub personal access token in the OS keychain")
@@ -101,7 +108,15 @@ def _main(argv: list[str]) -> None:
     if args.cmd == "autostart":
         from .autostart import main as autostart
 
-        raise SystemExit(autostart(enable=args.enable, disable=args.disable))
+        raise SystemExit(autostart(enable=args.enable, disable=args.disable, tray=args.tray))
+    if args.cmd == "tray":
+        from .tray import main as tray_main
+
+        raise SystemExit(tray_main(args.host, args.port, args.verbose))
+    if args.cmd == "self-update":
+        from .selfupdate import main as self_update
+
+        raise SystemExit(self_update(check_only=args.check))
     if args.cmd == "set-token":
         config.set_token(getpass.getpass("Board token: ").strip())
         print("saved to the OS keychain")
@@ -186,11 +201,15 @@ def _main(argv: list[str]) -> None:
         logging.warning("no board token set; run `bureau pair` (or `bureau set-token`, or set BUREAU_TOKEN)")
 
     from .app import Companion
+    from .single_instance import ALREADY_RUNNING, InstanceLock
 
-    try:
-        asyncio.run(Companion(cfg, providers.load(), token_source=config.get_token).run())
-    except KeyboardInterrupt:
-        pass
+    with InstanceLock() as lock:
+        if not lock.acquire():
+            raise SystemExit(f"bureau: {ALREADY_RUNNING}")
+        try:
+            asyncio.run(Companion(cfg, providers.load(), token_source=config.get_token).run())
+        except KeyboardInterrupt:
+            pass
 
 
 def doctor() -> None:

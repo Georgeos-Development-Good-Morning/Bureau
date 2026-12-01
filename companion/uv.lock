@@ -62,6 +62,10 @@ nvidia = [
 transit = [
     { name = "gtfs-realtime-bindings" },
 ]
+tray = [
+    { name = "pillow" },
+    { name = "pystray" },
+]
 windows-media = [
     { name = "winrt-windows-foundation", marker = "sys_platform == 'win32'" },
     { name = "winrt-windows-media-control", marker = "sys_platform == 'win32'" },
@@ -83,14 +87,16 @@ requires-dist = [
     { name = "keyring", specifier = ">=25" },
     { name = "nvidia-ml-py", marker = "extra == 'nvidia'", specifier = ">=12" },
     { name = "pillow", marker = "extra == 'art'", specifier = ">=10" },
+    { name = "pillow", marker = "extra == 'tray'", specifier = ">=10" },
     { name = "psutil", specifier = ">=6" },
     { name = "pynput", marker = "extra == 'keys'", specifier = ">=1.7" },
+    { name = "pystray", marker = "extra == 'tray'", specifier = ">=0.19" },
     { name = "websockets", specifier = ">=15" },
     { name = "winrt-windows-foundation", marker = "sys_platform == 'win32' and extra == 'windows-media'", specifier = ">=2.0" },
     { name = "winrt-windows-media-control", marker = "sys_platform == 'win32' and extra == 'windows-media'", specifier = ">=2.0" },
     { name = "winrt-windows-storage-streams", marker = "sys_platform == 'win32' and extra == 'windows-media'", specifier = ">=2.0" },
 ]
-provides-extras = ["nvidia", "transit", "art", "keys", "windows-media", "bluetooth"]
+provides-extras = ["nvidia", "transit", "art", "tray", "keys", "windows-media", "bluetooth"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -732,6 +738,20 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/a7/37/fa19d41d083ef2a9c763234d6338c2213ea297ffb58377f566707cca60d5/pyobjc_framework_quartz-13.0-cp314-cp314t-macosx_10_15_universal2.whl", hash = "sha256:fdba4c5d095e2f88812d0584fdb4b35dc31f38d93145830cc955f42710f1f8ec", size = 221335, upload-time = "2026-10-30T10:42:38.825Z" },
     { url = "https://files.pythonhosted.org/packages/c5/fa/11c471eb99c3a572343e86a4201e789f4076a8011f7b2c0261d9767e7149/pyobjc_framework_quartz-13.0-cp315-cp315-macosx_10_15_universal2.whl", hash = "sha256:d76914284e721b96e2a7850da81343cd4af083a00d07afd87545be432d1e2e24", size = 216492, upload-time = "2026-10-30T10:42:39.935Z" },
     { url = "https://files.pythonhosted.org/packages/ae/62/cd1fc4fd3a95f7a09744ab25b315dd8c3ff0b69a18ce997a0af7ec28f1f2/pyobjc_framework_quartz-13.0-cp315-cp315t-macosx_10_15_universal2.whl", hash = "sha256:ab6f410ac494b63ed48294392650b88ce8229511a0eb0059458982daeeacc6f7", size = 221391, upload-time = "2026-10-30T10:42:41.015Z" },
+]
+
+[[package]]
+name = "pystray"
+version = "0.19.5"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pillow" },
+    { name = "pyobjc-framework-quartz", marker = "sys_platform == 'darwin'" },
+    { name = "python-xlib", marker = "sys_platform == 'linux'" },
+    { name = "six" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/5c/64/927a4b9024196a4799eba0180e0ca31568426f258a4a5c90f87a97f51d28/pystray-0.19.5-py2.py3-none-any.whl", hash = "sha256:a0c2229d02cf87207297c22d86ffc57c86c227517b038c0d3c59df79295ac617", size = 49068, upload-time = "2023-09-17T13:44:26.872Z" },
 ]
 
 [[package]]
