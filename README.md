@@ -786,8 +786,8 @@ The header of [`firmware/sim/sim.c`](firmware/sim/sim.c) lists every option
 **CI** (`.github/workflows/ci.yml`) runs on GitHub's own runners for every pull
 request and every push to `main`, and by hand on any branch (Actions tab > CI > Run
 workflow, a tick box per half). An automatic run tests only the half whose files
-changed: for the companion, its tests and smoke tests on Windows and Linux (macOS on request:
-its minutes count tenfold); for the firmware, the ESP-IDF build, the host tests,
+changed: for the companion, its tests and smoke tests on Windows and Linux (macOS on request,
+on a Blacksmith M4 runner: its minutes cost 20 times a Linux minute); for the firmware, the ESP-IDF build, the host tests,
 a UI preview, the simulator under ASan/UBSan, and the signed-update profile
 (signed only when a `BUREAU_SIGNING_KEY` secret exists). A change to docs alone
 starts nothing, because a private repository's minutes are counted.

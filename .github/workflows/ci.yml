@@ -5,12 +5,13 @@ name: CI
 #   gh api -X POST repos/OWNER/REPO/actions/workflows/ci.yml/dispatches -f ref=BRANCH
 # (add e.g. -f 'inputs[firmware]=false' to leave a half out).
 #
-# Minutes are counted (a private repository on GitHub's own runners: Linux x1, Windows x2,
-# macOS x10), so an automatic run only does the half that changed (the `changes` job below):
+# Minutes are counted: Linux and macOS run on Blacksmith (macOS is an M4, 6 vCPU, billed at
+# 20x a Linux minute), Windows on GitHub's own runners (x2). So an automatic run only does the
+# half that changed (the `changes` job below):
 # companion/ -> the companion jobs, firmware/ -> the firmware jobs, protocol/ or this file ->
 # both. A push that touches none of them (docs, README) starts nothing. With both halves a
 # run is about 22 minutes of quota: companion 8 (Linux 2, Windows 3 x2), firmware 5, the
-# signed profile 5, host tests 1, the simulator 3. macOS (about 30 more) and the Windows
+# signed profile 5, host tests 1, the simulator 3. macOS (Blacksmith) and the Windows
 # installer only run when started by hand with their box ticked.
 on:
   pull_request:
@@ -41,7 +42,7 @@ on:
         type: boolean
         default: true
       macos:
-        description: Also test the companion on macOS (10x minutes)
+        description: Also test the companion on macOS (Blacksmith M4, 20x Linux minutes)
         type: boolean
         default: false
       installer:
@@ -102,7 +103,7 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(inputs.macos
-          && '["blacksmith-4vcpu-ubuntu-2404", "windows-2025", "macos-latest"]'
+          && '["blacksmith-4vcpu-ubuntu-2404", "windows-2025", "blacksmith-6vcpu-macos-latest"]'
           || '["blacksmith-4vcpu-ubuntu-2404", "windows-2025"]') }}
     defaults:
       run:
