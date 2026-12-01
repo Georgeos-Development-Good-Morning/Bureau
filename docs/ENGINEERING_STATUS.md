@@ -130,8 +130,9 @@ Not run on the board: host tests, simulator renders and ESP-IDF 6.1.1 builds onl
   built before this change (0.2.0, 0.2.1) is refused without `bureau update --force`.
 
 **CI (#3): rewritten, and refused by the account**
-- `ci.yml` uses GitHub's own runners, is started by hand on any branch with a tick box per
-  half (companion, firmware, signed profile, macOS), builds with the ESP-IDF 6.1.1 image,
+- `ci.yml` uses GitHub's own runners, runs by itself on pull requests and pushes to `main`
+  (only the half whose files changed; docs alone start nothing) and by hand on any branch
+  with a tick box per half (companion, firmware, signed profile, macOS), builds with the ESP-IDF 6.1.1 image,
   checks the image's version against the commit, and installs with `uv sync --locked`. The
   preview and the sanitizer sweep share one job.
 - It has still never completed a run. Run 46427226296 (on `claude/codebase-setup-qbl660`) ended in two seconds

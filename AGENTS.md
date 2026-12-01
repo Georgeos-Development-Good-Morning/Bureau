@@ -57,9 +57,11 @@ The firmware's version is `MAJOR.MINOR.BUILD`: `BUREAU_VERSION` in `firmware/CMa
 by hand, the build number from the commit (`firmware/version.cmake`). Nothing to bump per
 change; `-DBUREAU_BUILD=N` for a test image.
 
-CI (`.github/workflows/ci.yml`) does not run by itself: the repository's Actions minutes are
-counted. Run the checks above first, then start it on the branch before it is merged, with
-the half that changed:
+CI (`.github/workflows/ci.yml`) runs by itself for every pull request and every push to
+`main`, testing only the half whose files changed (`protocol/` or the workflow: both); a
+change to docs alone starts nothing. The repository's Actions minutes are counted, so run
+the checks above first. To test a branch that has no pull request, start it by hand with the
+half that changed:
 `gh api -X POST repos/Georgeos-Development-Good-Morning/Bureau/actions/workflows/ci.yml/dispatches -f ref=<branch> -f 'inputs[companion]=false'`
 (inputs: `companion`, `firmware`, `signed`, `macos`). Jobs that fail within seconds with no
 steps were refused by the account's billing, not by the code: say so, don't retry.

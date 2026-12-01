@@ -12,8 +12,8 @@ A dock below it holds your favourite apps, and **All apps** opens the rest.
 Tiles and apps only appear when there is something to put in them: if the
 computer can't report GPU load, there is no GPU ring instead of a "0 %".
 
-> **Status:** everything here builds and passes its tests (CI is started by hand
-> from the Actions tab, not on every push), and every screenshot comes from the
+> **Status:** everything here builds and passes its tests (CI runs on pull requests
+> and pushes to `main`, for the half that changed), and every screenshot comes from the
 > real UI code running in the LVGL simulator. One board runs it: flashing, Wi-Fi
 > updates, pairing, sign-in and the pages have been checked on it. Touch
 > accuracy, frame rate, sleep and wake, OTA rollback and long-run stability
@@ -783,13 +783,14 @@ The header of [`firmware/sim/sim.c`](firmware/sim/sim.c) lists every option
 (`BUREAU_CLOCK`, `BUREAU_TAP`, `BUREAU_FACE`, ...). Reference renders are in
 `firmware/sim/shots/`.
 
-**CI** (`.github/workflows/ci.yml`, started by hand on any branch: Actions tab >
-CI > Run workflow) runs on GitHub's own runners. Tick the half that changed: for
-the companion, its tests and smoke tests on Windows and Linux (macOS on request:
+**CI** (`.github/workflows/ci.yml`) runs on GitHub's own runners for every pull
+request and every push to `main`, and by hand on any branch (Actions tab > CI > Run
+workflow, a tick box per half). An automatic run tests only the half whose files
+changed: for the companion, its tests and smoke tests on Windows and Linux (macOS on request:
 its minutes count tenfold); for the firmware, the ESP-IDF build, the host tests,
 a UI preview, the simulator under ASan/UBSan, and the signed-update profile
-(signed only when a `BUREAU_SIGNING_KEY` secret exists). It is not run on every
-push because a private repository's minutes are counted.
+(signed only when a `BUREAU_SIGNING_KEY` secret exists). A change to docs alone
+starts nothing, because a private repository's minutes are counted.
 
 ## Roadmap
 
