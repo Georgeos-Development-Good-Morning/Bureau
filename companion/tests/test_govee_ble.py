@@ -218,6 +218,19 @@ def test_a_slow_status_read_does_not_undo_a_newer_tap():
     assert item["on"] is True and item["color"] == "#0000FF"
 
 
+def test_a_read_after_a_tap_counts_even_when_the_clock_has_not_moved(monkeypatch):
+    # time.monotonic() can stand still for ~16 ms on Windows: a tap and the next read then carry
+    # the same time, and the read (which started after the tap) must still be taken.
+    import bureau.providers.common.lights as lights_mod
+    now = lights_mod.time.monotonic()
+    monkeypatch.setattr(lights_mod.time, "monotonic", lambda: now)
+    lights, link = ble_lights()
+    assert lights.handle("strip:rgb:00ff00") is None
+    link.status = [gb.frame(0xAA, 0x01, 0), H6102_BRIGHTNESS]
+    lights.govee_ble.read(lights.lights[0])
+    assert lights.payload()["lights"][0]["on"] is False
+
+
 def test_unreachable_after_the_search_window(monkeypatch):
     lights, _ = ble_lights()
     import bureau.providers.common.lights as lights_mod

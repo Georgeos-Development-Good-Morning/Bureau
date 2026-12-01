@@ -13,7 +13,8 @@ What this does and never does:
   in size, and checked against a SHA-256 when the release publishes one. The system's proxy is
   honoured for this internet download; the board itself is always reached directly (ota.py).
 - A board running signed-update firmware only takes images signed with its own key. Release
-  assets are not, so such a board refuses them: that is reported, once per version.
+  images are signed with the repository's key ("Draft release" workflow); one signed with
+  another key, or an older unsigned release, is refused: that is reported, once per version.
 """
 
 from __future__ import annotations
@@ -290,8 +291,9 @@ class Outcome:
 class Updater:
     def __init__(self, host: str, port: int, token: str, *, repo: str = RELEASES_REPO, github_token: str = "",
                  state: State | None = None, interval_h: float = 6.0, computer: str = "",
-                 get: Get = http_get, opener=None) -> None:
+                 get: Get = http_get, opener=None, cert: str = "", tls_port: int = 443) -> None:
         self.host, self.port, self.token = host, port, token
+        self.cert, self.tls_port = cert, tls_port   # the board's saved certificate: https (tls.py)
         self.repo, self.github_token = repo, github_token
         self.state = state or State()
         self.interval_s = max(1.0, interval_h) * 3600.0
@@ -323,6 +325,7 @@ class Updater:
         if self.state.asked_recently(rel.tag, self.interval_s):
             return Outcome("offered-later", f"asked about {rel.tag} a little while ago; not again yet", rel)
         asked = ota.ask_board(self.host, self.port, self.token, version=rel.version, computer=self.computer,
+                              cert=self.cert, tls_port=self.tls_port,
                               source="github", opener=self.opener)
         if asked.kind == "denied":
             self.state.decline(rel.tag)
@@ -345,7 +348,8 @@ class Updater:
             return Outcome("failed", f"the downloaded image says {theirs or 'no version'}, not newer than {board_version}: not sent", rel)
         if not ota.is_signed(image):
             log.info("the release image isn't signed: a board running signed-update firmware will refuse it")
-        ok, message = ota.post_image(self.host, self.port, self.token, image, grant=asked.grant)
+        ok, message = ota.post_image(self.host, self.port, self.token, image, grant=asked.grant,
+                                     cert=self.cert, tls_port=self.tls_port)
         if ok:
             return Outcome("installed", f"installed {rel.tag}; the board is restarting", rel)
         self.state.decline(rel.tag)   # the same image would be refused again

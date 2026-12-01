@@ -11,6 +11,7 @@
 #include "net.h"
 #include "pair.h"
 #include "shopping.h"
+#include "tls_identity.h"
 #include "ui_internal.h"
 #include "wifi_store.h"
 
@@ -728,7 +729,8 @@ static void pair_build(void)
     lv_obj_set_flex_grow(grow, 1);
     lv_obj_set_width(grow, 1);
     wrap_label(left, FT.caption, TK.text2,
-               "The code works once, only while this screen is open.",
+               "The code works once, only while this screen is open. The fingerprint "
+               "your computer shows should match the one here.",
                lw - 2 * UI_PAD_CARD);
 
     int rx = lw + UI_GAP, rw = UI_BODY_W - rx;
@@ -782,6 +784,13 @@ static void pair_build(void)
         s_pair_dot = ui_dot(wait, 10, TK.accent);
         ui_pulse(s_pair_dot, true, UI_DUR_PULSE);
         ui_label(wait, FT.body, TK.text, "Waiting for your computer…");
+        // What `bureau pair` prints: the person checks the computer saw this board.
+        const char *fp = tls_identity_fingerprint();
+        if (fp[0]) {
+            char t[TLS_FP_TEXT_LEN + 16];
+            snprintf(t, sizeof(t), "Fingerprint %s", fp);
+            ui_label(right, FT.label, TK.text2, t);
+        }
     } else {
         bool locked = s_pair_shown == PAIR_SHOW_LOCKED;
         s_pair_title = ui_label(right, FT.heading, locked ? TK.hot : TK.text,

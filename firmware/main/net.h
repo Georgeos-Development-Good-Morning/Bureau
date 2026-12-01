@@ -48,6 +48,9 @@ int net_saved(char ssids[][NET_SSID_LEN], int max);
 bool net_forget(const char *ssid);
 // Call once the UI exists (after ui_init): until then nothing is posted to it.
 void net_ui_ready(void);
+// Adds `tls=<port>` to the `_bureau._tcp` mDNS service: the companion then knows, before it
+// connects, that this board speaks TLS there (hub_server.c, once HTTPS is up).
+void net_advertise_tls(int port);
 
 // ---- provided by the UI (ui_setup.c); called with display_lock() held ----------------------
 void ui_wifi_scan_done(const net_ap_t *aps, int n);

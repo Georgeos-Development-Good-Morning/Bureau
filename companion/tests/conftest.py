@@ -27,6 +27,13 @@ _OS_MARKERS = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _own_config_dir(tmp_path_factory, monkeypatch):
+    """Every test gets its own empty config folder: nothing a test does (pairing forgets or saves
+    the board's certificate, state files, the diag report) may touch the real one."""
+    monkeypatch.setenv("BUREAU_CONFIG_DIR", str(tmp_path_factory.mktemp("config")))
+
+
 def pytest_configure(config):
     for name, (_, why) in _OS_MARKERS.items():
         config.addinivalue_line("markers", f"{name}: real smoke test, {why}")

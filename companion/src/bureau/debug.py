@@ -18,6 +18,7 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
+from . import tls
 from .protocol import printable
 
 _direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -27,14 +28,16 @@ MAX_JSON = 64 * 1024
 NOT_ON = "is Settings > Computer > Debug pages on?"
 
 
-def _get(host: str, port: int, token: str, path: str, limit: int, timeout: float = 15.0) -> bytes | None:
-    """The body of GET `path` from the board, or None (after saying why)."""
+def _get(host: str, port: int, token: str, path: str, limit: int, timeout: float = 15.0, *,
+         cert: str = "", tls_port: int = tls.TLS_PORT) -> bytes | None:
+    """The body of GET `path` from the board, or None (after saying why). `cert`: the board's
+    saved certificate: then over https, trusting it alone (tls.py)."""
     if not token:
         print("no board token set; run `bureau pair` first")
         return None
-    req = urllib.request.Request(f"http://{host}:{port}{path}", headers={"X-Bureau-Token": token})
+    req = urllib.request.Request(f"{tls.base_url(host, port, cert, tls_port)}{path}", headers={"X-Bureau-Token": token})
     try:
-        with _direct.open(req, timeout=timeout) as resp:
+        with (tls.opener(cert) if cert else _direct).open(req, timeout=timeout) as resp:
             body = resp.read(limit + 1)
     except urllib.error.HTTPError as e:
         why = printable(e.read(2048).decode(errors="replace"), 200).strip()
@@ -42,6 +45,9 @@ def _get(host: str, port: int, token: str, path: str, limit: int, timeout: float
         print(f"the board refused: {e.code} {why}{hint}")
         return None
     except Exception as e:
+        if tls.is_changed(e) or tls.is_changed(getattr(e, "reason", None)):
+            print(f"couldn't reach the board: {tls.CHANGED_HINT}")
+            return None
         print(f"couldn't reach the board: {e}")
         return None
     if len(body) > limit:
@@ -69,8 +75,9 @@ def default_name() -> str:
     return time.strftime("bureau-screenshot-%Y%m%d-%H%M%S.png")
 
 
-def screenshot(host: str, port: int, token: str, out: str | None = None) -> bool:
-    bmp = _get(host, port, token, "/debug/screenshot", MAX_BMP)
+def screenshot(host: str, port: int, token: str, out: str | None = None, *,
+               cert: str = "", tls_port: int = tls.TLS_PORT) -> bool:
+    bmp = _get(host, port, token, "/debug/screenshot", MAX_BMP, cert=cert, tls_port=tls_port)
     if bmp is None:
         return False
     if bmp[:2] != b"BM":
@@ -136,8 +143,9 @@ def format_perf(d: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
-def perf(host: str, port: int, token: str, as_json: bool = False) -> bool:
-    body = _get(host, port, token, "/debug/perf", MAX_JSON)
+def perf(host: str, port: int, token: str, as_json: bool = False, *,
+         cert: str = "", tls_port: int = tls.TLS_PORT) -> bool:
+    body = _get(host, port, token, "/debug/perf", MAX_JSON, cert=cert, tls_port=tls_port)
     if body is None:
         return False
     try:

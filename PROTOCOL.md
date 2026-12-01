@@ -6,10 +6,34 @@ that speaks this protocol can drive it.
 
 ## Transport
 
-- The board runs a WebSocket server at `ws://<hostname>.local/ws` (default hostname: `bureau`).
-- It also advertises the mDNS service `_bureau._tcp` on port 80.
+- The board runs a WebSocket server at `wss://<hostname>.local/ws` on port 443 (default
+  hostname: `bureau`), with its own self-signed certificate; see "TLS" below. Until plaintext is
+  switched off (docs/WSS_PLAN.md, phase 6) the same endpoint also answers at
+  `ws://<hostname>.local/ws` on port 80, for companions paired before the board had TLS.
+- It advertises the mDNS service `_bureau._tcp` on port 80, with a TXT entry `tls=443` when its
+  HTTPS server is up. Boards from before TLS send no `tls` entry.
 - Messages are UTF-8 JSON text frames. Images (album art) travel as binary frames; see "Binary frames".
-- Traffic is **not encrypted**. Keep the board on a network you trust.
+- Over port 80 traffic is **not encrypted**. A companion that has the board's certificate never uses it.
+
+### TLS
+
+The board makes an ECDSA P-256 key and a self-signed certificate on its first start and keeps
+them (firmware `tls_identity.c`). The certificate names `<hostname>.local` and the fixed name
+`bureau-board.invalid`, is valid from 2026-01-01 to 2125-12-31 (never read from a clock), and is
+not a CA. TLS 1.2 (ECDHE-ECDSA) on current firmware.
+
+There is no certificate authority. A companion trusts a board's certificate because a person
+compared its fingerprint at pairing (see `pair`): the first 8 bytes of the SHA-256 of the
+certificate (DER), as four groups of four upper-case hex digits (`3F2A 91C0 7B44 E1D8`). The board
+shows it under the pairing code and in Settings > Computer. From then on the companion's TLS
+context trusts that certificate alone and checks the hostname against `bureau-board.invalid`,
+whatever address it connected to (the board's IP comes from DHCP). A different certificate (a
+new identity made on the board with "New identity", or anything in between) fails the
+connection: pair again. The companion never falls back to port 80 once it has a certificate.
+
+The HTTPS server serves `/ws`, `/update*` and `/debug/*`, never the shopping page (a phone browser
+would warn about the self-signed certificate). The rules on every endpoint are the same on both
+ports.
 
 ### Frame limits
 
@@ -559,6 +583,12 @@ the companion reconnects with a `hello` carrying the new token. Rules:
   computer can be unpaired on the board (Settings > Computer).
 - `bureau pair` finds the board with an mDNS query for `_bureau._tcp`, asks for
   the code and stores the token in the OS keychain (as `bureau set-token` does).
+- Over TLS: when the board's mDNS record says `tls=<port>` (or, without mDNS, it answers on the
+  configured `tls_port`), `bureau pair` first reads the certificate the board presents, prints its
+  fingerprint and asks the person to confirm it matches the one under the code on the board's
+  screen. Only then does it send `pair`, over `wss://` trusting that certificate alone, and it
+  saves the certificate (next to `config.toml`) before the token. A board that said `tls=` but
+  fails TLS is not paired at all; a board with no `tls` entry is paired over `ws://` as before.
 
 ## Binary frames
 
@@ -720,8 +750,10 @@ companion sends none and may use any name. Browser POSTs must also have an
 or menuconfig) in an `X-Bureau-Token` header. The board writes the image to its
 spare firmware slot, checks it, replies, and restarts. A wrong token gets `401`;
 a board with no token at all `403`; a request with an `Origin` header (any web
-page) `403`; a body that isn't firmware for this board gets `400`. Like
-everything else here, it is not encrypted.
+page) `403`; a body that isn't firmware for this board gets `400`. A companion with
+the board's certificate sends all of this over HTTPS on port 443 (see "TLS"); over port 80
+it is not encrypted. Only one image is written at a time: another `POST /update` meanwhile
+gets `409 another update is being installed`.
 
 A wrong token here is followed by a 1 s pause like the one under `hello`: any
 token sent to `/update` during it gets `401` too. For now all update requests
@@ -778,7 +810,8 @@ the board's Wi-Fi settings (they are only changed on the screen), so nothing els
 
 Two read-only pages for a paired computer, **off by default**: the "Debug pages" switch in the
 board's Settings > Computer turns them on (saved on the board like the other settings). Both
-are `GET`s with the companion token in `X-Bureau-Token`, as for `/update`. Fetched with
+are `GET`s with the companion token in `X-Bureau-Token`, as for `/update` (over HTTPS on 443 once
+the companion has the board's certificate). Fetched with
 `bureau screenshot [out.png]` and `bureau perf [--json]`. The idea comes from Desk Hub's
 `/debug/screenshot` and `/debug/perf` (https://github.com/zacharyinserra/deskhub, MIT).
 

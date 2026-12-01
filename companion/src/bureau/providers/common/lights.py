@@ -688,6 +688,10 @@ class GoveeBle(LightKind):
         self._polling = False
         self._wait: dict[str, float] = {}
         self._next: dict[str, float] = {}
+        # Per light, how many taps it has acknowledged: a status read that started before the
+        # latest one is older than it. A count, not a time: time.monotonic() can stand still for
+        # ~16 ms on Windows, so a tap and the next read could carry the same time.
+        self._acked: dict[str, int] = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
 
@@ -732,7 +736,8 @@ class GoveeBle(LightKind):
         if not self.link:
             return 0.0
         p = govee_ble.profile_for(c.sku, c.dialect)
-        asked = time.monotonic()
+        with self._lock:
+            acked_before = self._acked.get(c.id, 0)
         replies = self.link.exchange(c.address, govee_ble.QUERIES)
         status = govee_ble.parse_status(replies or [], p)
         if "on" not in status:
@@ -745,7 +750,7 @@ class GoveeBle(LightKind):
         self._next.pop(c.id, None)
         with self._lock:
             prev = self._state.get(c.id, {})
-            if prev.get("at", float("-inf")) >= asked:
+            if self._acked.get(c.id, 0) != acked_before:
                 return 0.0   # a tap was acknowledged while this was on its way: that is newer
             st: dict[str, Any] = {"on": status["on"], "brightness": status.get("brightness", prev.get("brightness", 100)),
                                   "mode": status.get("mode"), "at": time.monotonic()}
@@ -824,6 +829,7 @@ class GoveeBle(LightKind):
         self._next.pop(c.id, None)
         with self._lock:
             self._state[c.id] = {**st, "at": time.monotonic()}
+            self._acked[c.id] = self._acked.get(c.id, 0) + 1
         return None
 
 

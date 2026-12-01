@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import re
+import ssl
 import time
 from pathlib import Path
 from typing import Any, Callable
@@ -16,7 +17,7 @@ from typing import Any, Callable
 import websockets
 from websockets.exceptions import ConnectionClosed
 
-from . import __version__, art, protocol
+from . import __version__, art, protocol, tls
 from .claude_hook import session_id8
 from .config import Config
 from .cover import Cover
@@ -172,6 +173,7 @@ class Companion:
         self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
         self.board_firmware: str | None = None         # its firmware version, from `welcome`
         self.updater = Updater(config.host, config.port, config.token, repo=config.updates.repo,
+                               cert=config.board_cert, tls_port=config.tls_port,
                                github_token=config.github.token, interval_h=config.updates.interval_h,
                                computer=clip_utf8(computer_name(), 31))
         self._yielding: BoardBusy | None = None   # set while another companion has the board
@@ -456,6 +458,12 @@ class Companion:
 
         self._alerting = asyncio.ensure_future(go())
 
+    def _tls_args(self) -> dict[str, Any]:
+        """websockets.connect() arguments for wss:// to a paired board (none for plain ws://)."""
+        if not self.config.board_cert:
+            return {}
+        return {"ssl": tls.board_context(self.config.board_cert), "server_hostname": tls.SERVER_NAME}
+
     def _reload_token(self) -> bool:
         """After the board refused our token: True if the token source now has another one
         (`bureau pair` ran while this companion was running), which is used from now on."""
@@ -486,10 +494,11 @@ class Companion:
                 log.log(logging.DEBUG if self._yielding else logging.INFO, "connecting to %s", self.config.url)
                 if not self._yielding and self.state != "error":
                     self.set_state("connecting", "")
-                # proxy=None: the board is on the LAN, and `hello` carries its token in clear.
-                # The system's proxy must never be handed that (websockets uses one by default).
+                # proxy=None: the board is on the LAN, and `hello` carries its token. The system's
+                # proxy must never be handed that (websockets uses one by default). With the board's
+                # certificate saved, wss:// trusting that certificate alone (tls.py).
                 async with websockets.connect(self.config.url, open_timeout=CONNECT_TIMEOUT_S,
-                                              proxy=None) as ws:
+                                              proxy=None, **self._tls_args()) as ws:
                     up_since = time.monotonic()
                     await self.session(ws)
             except* BoardBusy as eg:
@@ -512,6 +521,13 @@ class Companion:
                     log.error("board rejected us (%s). Pair again with `bureau pair` (or check `bureau set-token`)",
                               auth_failed)
                     delay = 30.0
+            except* ssl.SSLCertVerificationError as eg:
+                # Not the board this computer paired with: a new identity on the board, or something
+                # in between. Never falls back to plaintext; says so, and keeps trying slowly.
+                self._yielding = None
+                self.set_state("error", "the board's certificate changed; pair again")
+                log.error("%s (%s)", tls.CHANGED_HINT, eg.exceptions[0])
+                delay = 30.0
             except* (OSError, ConnectionClosed, TimeoutError, protocol.ProtocolError) as eg:
                 if not busy_now:   # the close that follows `replaced` is already explained
                     # While waiting for another companion, a failed retry is expected: keep quiet.

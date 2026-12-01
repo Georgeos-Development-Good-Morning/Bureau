@@ -282,6 +282,9 @@ static bool legacy_wait(httpd_req_t *req)
     }
 }
 
+static bool s_writing;  // an image is being written (guarded by s_oc_lock)
+static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, bool forced);
+
 static esp_err_t update_handler(httpd_req_t *req)
 {
     if (!caller_ok(req)) return ESP_OK;
@@ -304,6 +307,23 @@ static esp_err_t update_handler(httpd_req_t *req)
     } else if (ui_confirm_updates()) {
         if (!legacy_wait(req)) return ESP_OK;  // the refusal is sent
     }
+    // One image at a time: with two servers (HTTP and HTTPS) two uploads could otherwise write the
+    // same spare slot at once. (Before, the web server's single task made that impossible.)
+    oc_lock();
+    bool busy = s_writing;
+    s_writing = true;
+    oc_unlock();
+    if (busy) return fail_status(req, "409 Conflict", "another update is being installed");
+    esp_err_t r = write_image(req, slot, forced);
+    oc_lock();
+    s_writing = false;
+    oc_unlock();
+    return r;
+}
+
+// The image, chunk by chunk, into `slot`; then the slot to start from, and a restart.
+static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, bool forced)
+{
     char *buf = heap_caps_malloc(CHUNK, MALLOC_CAP_SPIRAM);
     if (!buf) return fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
 
@@ -371,11 +391,15 @@ static esp_err_t update_handler(httpd_req_t *req)
     return ESP_OK;
 }
 
+// Called once per server (HTTP and HTTPS); the shared state is set up by the first call, at
+// start, before either server takes requests.
 void ota_register(httpd_handle_t server)
 {
     static StaticSemaphore_t lock_buf;
-    s_oc_lock = xSemaphoreCreateMutexStatic(&lock_buf);
-    oc_init(&s_oc);
+    if (!s_oc_lock) {
+        s_oc_lock = xSemaphoreCreateMutexStatic(&lock_buf);
+        oc_init(&s_oc);
+    }
     static const httpd_uri_t update = {.uri = "/update", .method = HTTP_POST, .handler = update_handler};
     static const httpd_uri_t request = {.uri = "/update/request", .method = HTTP_POST, .handler = request_handler};
     static const httpd_uri_t status = {.uri = "/update/status", .method = HTTP_GET, .handler = status_handler};

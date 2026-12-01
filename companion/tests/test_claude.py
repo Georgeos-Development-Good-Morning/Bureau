@@ -568,7 +568,7 @@ def test_host_port_accepted_after_the_command(monkeypatch, tmp_path, capsys):
     for argv in (["pair", "--host", "board.local", "--port", "81"],
                  ["--host", "board.local", "--port", "81", "pair"]):
         seen = {}
-        monkeypatch.setattr(pairing, "run", lambda host, port, *rest: seen.update(host=host, port=port) or 0)
+        monkeypatch.setattr(pairing, "run", lambda host, port, *rest, **kw: seen.update(host=host, port=port) or 0)
         with pytest.raises(SystemExit) as e:
             m.main(argv)
         assert e.value.code == 0, capsys.readouterr().err
