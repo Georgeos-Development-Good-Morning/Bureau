@@ -6,6 +6,17 @@ cd "$(dirname "$0")"
 mkdir -p build
 # Same cJSON release as the espressif/cjson component the firmware uses (main/idf_component.yml).
 [ -d build/cJSON ] || git clone -q --depth 1 --branch v1.7.18 https://github.com/DaveGamble/cJSON.git build/cJSON
+# The Mbed TLS release ESP-IDF 6.1 ships (components/mbedtls: 4.1.1), for the board's TLS identity.
+M=build/mbedtls
+[ -d $M ] || git clone -q --depth 1 --branch mbedtls-4.1.1 --recurse-submodules --shallow-submodules \
+  https://github.com/Mbed-TLS/mbedtls.git $M
+[ -f $M/build/library/libmbedx509.a ] || {
+  cmake -S $M -B $M/build -DCMAKE_BUILD_TYPE=Release -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF >/dev/null
+  cmake --build $M/build -j "$(nproc 2>/dev/null || echo 4)" >/dev/null
+}
+MBEDTLS_INC="-I$M/include -I$M/tf-psa-crypto/include -I$M/tf-psa-crypto/drivers/builtin/include -I$M/build/include \
+  -I$M/build/tf-psa-crypto/include"
+MBEDTLS_LIB="$M/build/library/libmbedx509.a $M/build/library/libtfpsacrypto.a"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -I../main -Ibuild/cJSON $SAN"
 gcc $FLAGS -DHUB_HOST_TEST test_hub.c ../main/hub_proto.c ../main/perf.c build/cJSON/cJSON.c -lm -o build/test_hub
@@ -35,6 +46,9 @@ gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST -DPAIR_HOST_TEST test_session.c ../main
 # Every example message in protocol/fixtures through the board's message path (hub_messages.c).
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_fixtures.c ../main/ui_model.c ../main/hub_messages.c ../main/hub_proto.c \
     build/cJSON/cJSON.c -lm -o build/test_fixtures
+# The board's TLS key and self-signed certificate (main/tls_identity.c), read back with mbedTLS.
+gcc $FLAGS $MBEDTLS_INC -DTLS_IDENTITY_HOST_TEST test_tls_identity.c ../main/tls_identity.c $MBEDTLS_LIB \
+    -o build/test_tls_identity
 build/test_hub
 build/test_ota_consent
 build/test_security
@@ -46,3 +60,6 @@ build/test_weather
 build/test_model
 build/test_session
 build/test_fixtures
+build/test_tls_identity
+# Real handshakes with those identities, from a client set up as the companion's (tls_handshake.py).
+python3 -I tls_handshake.py

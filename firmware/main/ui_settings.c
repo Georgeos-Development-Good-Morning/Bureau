@@ -12,6 +12,7 @@
 #include "hub_server.h"
 #include "net.h"
 #include "pair.h"
+#include "tls_identity.h"
 #include "ui_internal.h"
 #include "ui_setup.h"
 #include "wifi_store.h"
@@ -495,6 +496,20 @@ static void unpair_cb(lv_event_t *e)
               "Unpair", "Cancel", unpair_ok, NULL);
 }
 
+static void renew_ok(void *user)
+{
+    (void)user;
+    tls_identity_renew();   // restarts the board
+}
+
+static void renew_cb(lv_event_t *e)
+{
+    (void)e;
+    ui_dialog("Make a new identity?",
+              "Every paired computer will have to pair again. The board restarts.",
+              "Make new", "Cancel", renew_ok, NULL);
+}
+
 static void pc_refresh(void)
 {
     if (!s_pc_list) return;
@@ -653,6 +668,11 @@ static lv_obj_t *section_build(int sec)
         s_pc_dot = ui_dot(pill, 10, TK.text3);
         s_pc_state = ui_label(pill, FT.body, TK.text2, "");
         note(p, "Run \"bureau pair\" on the computer, then type the code shown here.");
+        lv_obj_t *gid = group(p, "THIS BOARD");
+        const char *fp = tls_identity_fingerprint();
+        info_row(gid, "Fingerprint", fp[0] ? fp : NULL);
+        button_row(gid, "New identity", "Make new", renew_cb, NULL);
+        note(p, "\"bureau pair\" shows the fingerprint it sees: it should match this one.");
         lv_obj_t *g3 = group(p, "FIRMWARE UPDATES");
         row(g3, SET_CONFIRM_UPDATES, false);
         lv_obj_t *dbg = group(p, "DEVELOPER");

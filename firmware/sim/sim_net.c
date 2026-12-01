@@ -9,6 +9,7 @@
 //   BUREAU_PAIR=code|expired|locked|done|need   pairing state (need: nothing can sign in,
 //                              so the code opens by itself once Wi-Fi is up)
 //   BUREAU_PAIRED=0            no paired computers
+//   BUREAU_FP=none             no TLS identity (default: a made-up fingerprint)
 //
 // Tabs handled by sim_setup_tab(): wifi, wifi-scanning, wifi-empty, wifi-pass, wifi-pass-shown,
 // wifi-connecting, wifi-fail, wifi-fail-notfound, wifi-fail-timeout, pair, settings-wifi, settings-pc.
@@ -19,6 +20,7 @@
 #include "lvgl.h"
 #include "net.h"
 #include "pair.h"
+#include "tls_identity.h"
 #include "ui.h"
 #include "ui_setup.h"
 
@@ -204,3 +206,12 @@ int sim_setup_tab(const char *tab, int *tx, int *ty)
     }
     return 0;
 }
+
+// The board's TLS identity (tls_identity.c needs mbedTLS and NVS). BUREAU_FP=none: no identity.
+const char *tls_identity_fingerprint(void)
+{
+    const char *fp = env("BUREAU_FP", "3F2A 91C0 7B44 E1D8");
+    return strcmp(fp, "none") == 0 ? "" : fp;
+}
+
+void tls_identity_renew(void) { printf("sim: new identity (the board would restart)\n"); }

@@ -8,6 +8,7 @@
 #include "ota.h"
 #include "pair.h"
 #include "shopping.h"
+#include "tls_identity.h"
 #include "ui.h"
 #include "weather.h"
 
@@ -24,6 +25,9 @@ void app_main(void)
     pair_init();  // paired computers, before the UI or the server ask about them
     // Wi-Fi first, so its internal-RAM buffers are allocated before the UI grows.
     net_start();
+    // The board's TLS key, made on the first start: after Wi-Fi, whose radio makes the RNG truly
+    // random (before it, esp_fill_random() is only pseudo-random). Before the web server.
+    tls_identity_init();
     ESP_ERROR_CHECK(display_start());
 
     display_lock();

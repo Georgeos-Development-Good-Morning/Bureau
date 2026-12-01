@@ -3,7 +3,7 @@ set(board_srcs "board.c" "board_7.c")
 set(board_requires esp_driver_sdmmc sdmmc)
 
 idf_component_register(
-    SRCS "main.c" ${board_srcs} "display.c" "net.c" "hub_server.c" "hub_session.c" "hub_proto.c" "hub_messages.c" "ui.c" "ui_model.c" "ui_theme.c" "ui_comp.c" "ui_nav.c" "ui_home.c" "ui_system.c" "ui_music.c" "ui_shortcuts.c" "ui_lights.c" "ui_shopping.c" "ui_transit.c" "ui_agenda.c" "ui_github.c" "ui_claude.c" "ui_weather.c" "ui_settings.c" "ui_ambient.c" "settings.c" "shopping.c" "shopping_web.c" "weather.c" "ota.c" "lv_mem_psram.c" "wifi_store.c" "pair.c" "ui_setup.c" "ui_layout.c" "ui_sound.c" "ui_selftest.c" "perf.c" "debug_web.c" "ota_consent.c"
+    SRCS "main.c" ${board_srcs} "display.c" "net.c" "hub_server.c" "hub_session.c" "hub_proto.c" "hub_messages.c" "ui.c" "ui_model.c" "ui_theme.c" "ui_comp.c" "ui_nav.c" "ui_home.c" "ui_system.c" "ui_music.c" "ui_shortcuts.c" "ui_lights.c" "ui_shopping.c" "ui_transit.c" "ui_agenda.c" "ui_github.c" "ui_claude.c" "ui_weather.c" "ui_settings.c" "ui_ambient.c" "settings.c" "shopping.c" "shopping_web.c" "weather.c" "ota.c" "lv_mem_psram.c" "wifi_store.c" "pair.c" "ui_setup.c" "ui_layout.c" "ui_sound.c" "ui_selftest.c" "perf.c" "debug_web.c" "ota_consent.c" "tls_identity.c"
     INCLUDE_DIRS "."
     EMBED_FILES "fonts/Inter-Medium.ttf" "fonts/Inter-SemiBold.ttf"
     EMBED_TXTFILES "web/shopping.html"
