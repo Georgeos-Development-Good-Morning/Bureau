@@ -129,7 +129,7 @@ def test_the_version_inside_an_image():
 
 # ---- GitHub's answers ---------------------------------------------------------------------------
 
-URL = "https://github.com/gvogas/Bureau/releases/download/v0.2.1001/bureau.bin"
+URL = "https://github.com/Georgeos-Development-Good-Morning/Bureau/releases/download/v0.2.1001/bureau.bin"
 
 
 def release_json(tag="v0.2.1001", assets=None, body="", **extra):
@@ -196,7 +196,7 @@ def test_a_checksum_from_the_api_a_checksum_file_or_the_notes():
     sha = hashlib.sha256(b"image").hexdigest()
     a = release_json(assets=[{"name": "bureau.bin", "browser_download_url": URL, "digest": f"sha256:{sha}"}])
     assert updates.fetch_latest(get=getter(a)).sha256 == sha
-    sha_url = "https://github.com/gvogas/Bureau/releases/download/v0.2.1001/bureau.bin.sha256"
+    sha_url = "https://github.com/Georgeos-Development-Good-Morning/Bureau/releases/download/v0.2.1001/bureau.bin.sha256"
     b = release_json(assets=[{"name": "bureau.bin", "browser_download_url": URL},
                              {"name": "bureau.bin.sha256", "browser_download_url": sha_url}])
     assert updates.fetch_latest(get=getter(b, {sha_url: f"{sha}  bureau.bin\n".encode()})).sha256 == sha

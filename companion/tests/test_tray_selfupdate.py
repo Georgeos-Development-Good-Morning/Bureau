@@ -209,12 +209,12 @@ def test_sha_from_the_release_body():
 
 def test_repo_setting(tmp_path):
     p = tmp_path / "config.toml"
-    assert selfupdate.settings(p).repo == "gvogas/Bureau"
+    assert selfupdate.settings(p).repo == selfupdate.DEFAULT_REPO
     p.write_text('[updates]\nrepo = "org/Bureau"\ninterval_h = 12\n')
     s = selfupdate.settings(p)
     assert (s.repo, s.interval_h) == ("org/Bureau", 12)
     p.write_text('[updates]\nrepo = "evil/../x y"\n')
-    assert selfupdate.settings(p).repo == "gvogas/Bureau"
+    assert selfupdate.settings(p).repo == selfupdate.DEFAULT_REPO
     assert selfupdate.api_url("org/Bureau").startswith("https://api.github.com/repos/org/Bureau/")
 
 

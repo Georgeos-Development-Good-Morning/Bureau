@@ -451,7 +451,7 @@ installed with uv is never updated this way (`git pull && uv sync`). In `config.
 [updates]
 companion = true      # check and offer (default: on in the installer, off in a checkout)
 interval_h = 6        # hours between checks
-# repo = "owner/name" # where releases come from (default gvogas/Bureau)
+# repo = "owner/name" # where releases come from (default Georgeos-Development-Good-Morning/Bureau)
 ```
 
 ### Try it without hardware

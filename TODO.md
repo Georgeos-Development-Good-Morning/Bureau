@@ -1,7 +1,7 @@
 # Plan
 
 What is done and verified is in `docs/ENGINEERING_STATUS.md`; the security findings are in
-`docs/SECURITY_REVIEW_2026-11-28.md`. Issues: https://github.com/gvogas/Bureau/issues
+`docs/SECURITY_REVIEW_2026-11-28.md`. Issues: https://github.com/Georgeos-Development-Good-Morning/Bureau/issues
 (labels: `P1`/`P2`/`P3` priority, `effort:S|M|L`, `hardware-test` = needs the board).
 
 Order inside each step: quickest wins first.

@@ -60,7 +60,7 @@ change; `-DBUREAU_BUILD=N` for a test image.
 CI (`.github/workflows/ci.yml`) does not run by itself: the repository's Actions minutes are
 counted. Run the checks above first, then start it on the branch before it is merged, with
 the half that changed:
-`gh api -X POST repos/gvogas/Bureau/actions/workflows/ci.yml/dispatches -f ref=<branch> -f 'inputs[companion]=false'`
+`gh api -X POST repos/Georgeos-Development-Good-Morning/Bureau/actions/workflows/ci.yml/dispatches -f ref=<branch> -f 'inputs[companion]=false'`
 (inputs: `companion`, `firmware`, `signed`, `macos`). Jobs that fail within seconds with no
 steps were refused by the account's billing, not by the code: say so, don't retry.
 
@@ -128,7 +128,7 @@ without explicit approval.
 
 ### Issue tracker
 
-GitHub Issues on gvogas/Bureau via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+GitHub Issues on Georgeos-Development-Good-Morning/Bureau via the `gh` CLI. See `docs/agents/issue-tracker.md`.
 
 ### Triage labels
 

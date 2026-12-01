@@ -41,7 +41,7 @@ from .providers.common.net import USER_AGENT, Backoff
 log = logging.getLogger(__name__)
 
 # The one place that says where releases come from. `[updates] repo = "owner/name"` overrides it.
-RELEASES_REPO = "gvogas/Bureau"
+RELEASES_REPO = "Georgeos-Development-Good-Morning/Bureau"
 API = "https://api.github.com"
 ASSET_NAME = "bureau.bin"
 STATE_FILE = "updates-state.json"

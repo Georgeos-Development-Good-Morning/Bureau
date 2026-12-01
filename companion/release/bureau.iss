@@ -11,7 +11,7 @@
   #define IconFile ""
 #endif
 ; The release source: one place (companion/src/bureau/selfupdate.py has DEFAULT_REPO too).
-#define RepoUrl "https://github.com/gvogas/Bureau"
+#define RepoUrl "https://github.com/Georgeos-Development-Good-Morning/Bureau"
 
 [Setup]
 AppId={{B7D2A9E4-5C1F-4A63-8E0B-3F6C9D14A7B2}
