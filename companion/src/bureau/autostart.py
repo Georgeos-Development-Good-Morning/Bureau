@@ -9,7 +9,9 @@ Per user, never needs administrator rights:
 - Linux: a systemd user unit, ~/.config/systemd/user/bureau.service
 
 Each starts `<this python> -m bureau run`, so it keeps working from the same
-virtual environment `uv sync` made. (A tray icon is a possible later step.)
+virtual environment `uv sync` made. With `--tray` (the default on Windows when the tray extra
+is installed, and in the installed Bureau.exe) it starts `bureau tray` instead: the same
+companion, in a tray icon. Only one companion can run at a time (single_instance.py).
 """
 
 from __future__ import annotations
@@ -28,8 +30,25 @@ RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_VALUE = "Bureau"
 
 
-def command(python: str | None = None) -> list[str]:
-    return [python or sys.executable, "-m", "bureau", "run"]
+def frozen() -> bool:
+    """True in the PyInstaller build (Bureau.exe / bureau-cli.exe)."""
+    return bool(getattr(sys, "frozen", False))
+
+
+def tray_available() -> bool:
+    """Whether `bureau tray` can run here: installed build, or pystray and pillow importable."""
+    if frozen():
+        return True
+    import importlib.util
+
+    return all(importlib.util.find_spec(m) is not None for m in ("pystray", "PIL"))
+
+
+def command(python: str | None = None, tray: bool = False) -> list[str]:
+    if frozen() and python is None:
+        # The installed build: the windowed exe is the tray (and also runs `run` without a console).
+        return [str(Path(sys.executable).with_name("Bureau.exe"))] + ([] if tray else ["run"])
+    return [python or sys.executable, "-m", "bureau", "tray" if tray else "run"]
 
 
 def _env() -> dict[str, str]:
@@ -64,7 +83,8 @@ class Status:
 # ---- macOS ----------------------------------------------------------------------------------
 class MacLaunchAgent:
     def __init__(self, home: Path | None = None, run: Runner = _run, uid: int | None = None,
-                 python: str | None = None, log_dir: Path | None = None) -> None:
+                 python: str | None = None, log_dir: Path | None = None, tray: bool = False) -> None:
+        self.tray = tray
         self.home = home or Path.home()
         self.run = run
         self.uid = os.getuid() if uid is None and hasattr(os, "getuid") else (uid or 0)
@@ -81,7 +101,7 @@ class MacLaunchAgent:
         logs = self.log_dir or config_dir()
         p = {
             "Label": LABEL,
-            "ProgramArguments": command(self.python),
+            "ProgramArguments": command(self.python, self.tray),
             "RunAtLoad": True,
             # Restarted if it crashes, not after a clean exit.
             "KeepAlive": {"SuccessfulExit": False},
@@ -177,12 +197,15 @@ def _quote(arg: str) -> str:
 
 
 class WindowsRun:
-    def __init__(self, registry: Registry | None = None, python: str | None = None) -> None:
+    def __init__(self, registry: Registry | None = None, python: str | None = None,
+                 tray: bool = False) -> None:
         self.registry = registry or WinRunKey()
         self.python = python
+        self.tray = tray
 
     def value(self) -> str:
-        cmd = command(pythonw(self.python))
+        # pythonw (no console window) only matters outside the installed build.
+        cmd = command(pythonw(self.python) if not frozen() else None, self.tray)
         return " ".join([_quote(cmd[0])] + cmd[1:])
 
     def enable(self) -> str:
@@ -205,7 +228,9 @@ def _systemd_quote(arg: str) -> str:
 
 
 class SystemdUser:
-    def __init__(self, config_home: Path | None = None, run: Runner = _run, python: str | None = None) -> None:
+    def __init__(self, config_home: Path | None = None, run: Runner = _run, python: str | None = None,
+                 tray: bool = False) -> None:
+        self.tray = tray
         base = config_home or Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
         self.dir = base / "systemd" / "user"
         self.run = run
@@ -223,7 +248,7 @@ class SystemdUser:
             "Wants=network-online.target",
             "",
             "[Service]",
-            "ExecStart=" + " ".join(_systemd_quote(a) for a in command(self.python)),
+            "ExecStart=" + " ".join(_systemd_quote(a) for a in command(self.python, self.tray)),
             "Restart=on-failure",
             "RestartSec=10",
         ]
@@ -254,20 +279,23 @@ class SystemdUser:
         return Status(installed, running if installed else None, str(self.path))
 
 
-def for_this_os(platform: str | None = None):
+def for_this_os(platform: str | None = None, tray: bool = False):
     platform = platform or sys.platform
     if platform == "darwin":
-        return MacLaunchAgent()
+        return MacLaunchAgent(tray=tray)
     if platform == "win32":
-        return WindowsRun()
-    return SystemdUser()
+        return WindowsRun(tray=tray)
+    return SystemdUser(tray=tray)
 
 
-def main(enable: bool = False, disable: bool = False, out=print, item=None) -> int:
-    item = item or for_this_os()
+def main(enable: bool = False, disable: bool = False, out=print, item=None, tray: bool | None = None) -> int:
+    """`tray`: True/False when asked for; None picks the tray on Windows when it is available."""
+    if tray is None:
+        tray = sys.platform == "win32" and tray_available()
+    item = item or for_this_os(tray=tray)
     try:
         if enable:
-            out(item.enable())
+            out(("with the tray icon: " if getattr(item, "tray", False) else "") + item.enable())
         elif disable:
             out(item.disable())
         out(item.status().describe())

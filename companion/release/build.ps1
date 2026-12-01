@@ -1,0 +1,52 @@
+# Builds the Windows release of the companion:
+#   release\build\dist\Bureau\          Bureau.exe (tray, no console) + bureau-cli.exe
+#   release\dist\Bureau-Setup-<ver>.exe per-user installer (needs Inno Setup 6; skipped if missing)
+#   release\dist\Bureau-Setup-<ver>.exe.sha256
+#
+#   powershell -ExecutionPolicy Bypass -File companion\release\build.ps1 [-SkipInstaller]
+# Install Inno Setup with: winget install JRSoftware.InnoSetup
+# Structure follows github.com/zacharyinserra/deskhub (MIT), companion/release/build.ps1.
+param([switch]$SkipInstaller)
+
+$ErrorActionPreference = "Stop"
+$here = $PSScriptRoot
+$companion = Split-Path $here -Parent
+$build = Join-Path $here "build"
+$dist = Join-Path $here "dist"
+$app = Join-Path $build "dist\Bureau"
+
+$version = (Select-String -Path (Join-Path $companion "pyproject.toml") -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+Write-Host "Bureau $version"
+New-Item -ItemType Directory -Force $build, $dist | Out-Null
+
+Push-Location $companion
+try {
+    # Same extras as a full install, plus tray. PyInstaller is only fetched for this run.
+    $extras = @("--extra", "tray", "--extra", "art", "--extra", "keys", "--extra", "windows-media",
+                "--extra", "bluetooth", "--extra", "transit")
+    $env:BUREAU_ICO = Join-Path $build "bureau.ico"
+    uv run @extras python -c "from bureau.tray import make_icon; import os; make_icon('#2fb344', 256).save(os.environ['BUREAU_ICO'], sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+    if ($LASTEXITCODE) { throw "icon failed" }
+    uv run @extras --with "pyinstaller>=6.10" pyinstaller (Join-Path $here "bureau.spec") --noconfirm --clean `
+        --distpath (Join-Path $build "dist") --workpath (Join-Path $build "work")
+    if ($LASTEXITCODE) { throw "PyInstaller failed" }
+} finally { Pop-Location }
+Write-Host "App folder: $app"
+
+if ($SkipInstaller) { return }
+$iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
+if (-not $iscc) {
+    $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
+              "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+}
+if (-not $iscc) {
+    Write-Warning "Inno Setup 6 not found, so no setup .exe. Install it (winget install JRSoftware.InnoSetup) and run this again."
+    return
+}
+& $iscc /Q "/DAppVersion=$version" "/DSourceDir=$app" "/DOutputDir=$dist" "/DIconFile=$(Join-Path $build 'bureau.ico')" (Join-Path $here "bureau.iss")
+if ($LASTEXITCODE) { throw "Inno Setup failed" }
+$setup = Join-Path $dist "Bureau-Setup-$version.exe"
+$hash = (Get-FileHash $setup -Algorithm SHA256).Hash.ToLower()
+"$hash  $(Split-Path $setup -Leaf)" | Set-Content -Encoding ascii "$setup.sha256"
+Write-Host "Installer: $setup"
+Write-Host "sha256:    $hash"

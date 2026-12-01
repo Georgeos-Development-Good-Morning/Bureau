@@ -31,6 +31,14 @@ on:
         description: Also test the companion on macOS (10x minutes)
         type: boolean
         default: false
+      installer:
+        description: Build the Windows installer (Bureau-Setup-x.y.z.exe) as an artifact
+        type: boolean
+        default: false
+      draft_release:
+        description: Also attach the installer and its sha256 to a DRAFT release (needs the installer box)
+        type: boolean
+        default: false
 
 # No job pushes, comments or releases: the token only reads.
 permissions:
@@ -167,3 +175,47 @@ jobs:
         with:
           name: firmware-signed
           path: ${{ runner.temp }}/out/bureau-signed.bin
+
+  windows-installer:
+    # companion/release: PyInstaller, then Inno Setup. Only when ticked; never on its own.
+    # The draft release (never published here) is what `bureau self-update` reads once a
+    # person publishes it.
+    if: github.event_name == 'workflow_dispatch' && inputs.installer
+    runs-on: windows-2025
+    permissions:
+      contents: write     # only used by the draft-release step
+    defaults:
+      run:
+        working-directory: companion
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: companion/uv.lock
+      - name: Inno Setup
+        shell: pwsh
+        run: choco install innosetup --no-progress -y
+      - name: Build
+        shell: pwsh
+        run: ./release/build.ps1
+      - name: Smoke test the build
+        shell: pwsh
+        run: |
+          ./release/build/dist/Bureau/bureau-cli.exe --help
+          ./release/build/dist/Bureau/bureau-cli.exe doctor
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: bureau-installer
+          path: |
+            companion/release/dist/Bureau-Setup-*.exe
+            companion/release/dist/Bureau-Setup-*.exe.sha256
+      - name: Draft release
+        if: inputs.draft_release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $v = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          gh release create "v$v" --draft --title "Bureau $v" --notes "Windows installer and its sha256." `
+            (Get-ChildItem release/dist/Bureau-Setup-*.exe).FullName (Get-ChildItem release/dist/Bureau-Setup-*.sha256).FullName

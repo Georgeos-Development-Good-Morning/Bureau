@@ -373,7 +373,49 @@ uv run bureau autostart --enable   # or start it at every login (no admin)
 
 `autostart` installs a LaunchAgent on macOS, a per-user Run entry on Windows
 and a systemd user unit on Linux. `--status` says whether it is on, `--disable`
-removes it.
+removes it. `--tray` / `--no-tray` choose whether it starts the tray icon (below)
+or the plain companion; on Windows the tray is the default when the `tray` extra is installed.
+
+Only one companion runs per computer: `bureau run` and `bureau tray` take a lock in
+the config folder, so autostart plus one started by hand cannot fight over the board.
+
+### Windows: tray icon and installer
+
+```powershell
+uv sync --extra tray              # pystray + pillow
+uv run bureau tray                # the companion with a tray icon
+```
+
+The icon colour shows the connection (green connected, amber connecting, orange board
+used by another companion, red problem). The menu has the status, Open config folder,
+Edit config, Restart companion, Pair... (opens a console), Start at login, and Quit.
+
+For a normal install without Python, build the installer (per user, no admin):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File companion\release\build.ps1
+```
+
+This runs PyInstaller (`Bureau.exe` for the tray, `bureau-cli.exe` for the command line),
+then Inno Setup 6 (`winget install JRSoftware.InnoSetup`) to make
+`companion\release\dist\Bureau-Setup-<version>.exe` and its `.sha256`. Without Inno Setup
+you still get the app folder in `companion\release\build\dist\Bureau`. The installer adds a
+Start-menu entry and an optional login item; uninstalling removes the login item and leaves
+`%APPDATA%\bureau` (your config and pairing) alone. A manual CI run can build it too
+(tick "installer" in Actions > CI).
+
+**Updates.** The installed build checks GitHub Releases about every 6 hours and, when a
+newer installer exists, shows a notification and a menu item "Update to vX.Y.Z...". Nothing
+is downloaded until you confirm; the download is checked against the published sha256
+before it runs. `bureau self-update [--check]` does the same from a terminal. A checkout
+installed with uv is never updated this way (`git pull && uv sync`). In `config.toml`:
+
+```toml
+[updates]
+companion = true      # check and offer (default: on in the installer, off in a checkout)
+interval_h = 6        # hours between checks
+# repo = "owner/name" # where releases come from (default gvogas/Bureau)
+```
 
 ### Try it without hardware
 
@@ -691,7 +733,7 @@ push because a private repository's minutes are counted.
 - [x] Signed OTA updates as an opt-in profile
 - [ ] Validation on real hardware (performance, touch, OTA rollback, long runs)
 - [ ] Encrypted transport (TLS)
-- [ ] Packaged installers and a tray icon for Windows and macOS
+- [x] Windows installer, tray icon and ask-first self-update (macOS: not yet)
 - [ ] Pick Spotify playlists and devices from the board ([plan](docs/SPOTIFY_PLAN.md))
 
 ### Portable mode
