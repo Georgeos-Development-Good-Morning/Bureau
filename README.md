@@ -619,6 +619,8 @@ installed). Global options: `--host`, `--port`, `-v`.
 | `bureau doctor` | What this machine supports, sample payloads, Claude hooks, board health; never prints secrets |
 | `bureau board-info` | The board's firmware, uptime, reset reason, memory and Wi-Fi from its last report |
 | `bureau update FILE` | Send firmware to the board over Wi-Fi |
+| `bureau screenshot [OUT.png]` | Save what the board's screen shows (PNG with the `art` extra, else BMP). Needs Settings > Computer > Debug pages on; off by default |
+| `bureau perf [--json]` | The board's frame timing, touch, heap and stack numbers (same switch) |
 | `bureau set-token` | Store a board token by hand (pairing is easier) |
 | `bureau set-stm-key` | Store the STM API key |
 | `bureau set-transit-key` | Store a Transit app API key |

@@ -717,3 +717,70 @@ void hub_diag_fill(cJSON *data, const hub_diag_t *d)
     if (d->rssi != 0) cJSON_AddNumberToObject(data, "rssi", d->rssi);
     cJSON_AddStringToObject(data, "reset_reason", hub_reset_reason_name(d->reset_reason));
 }
+
+hub_debug_gate_t hub_debug_gate(bool enabled, bool host_ok, const char *origin, const char *host, bool paired)
+{
+    if (!enabled) return HUB_DEBUG_OFF;
+    if (!host_ok || !hub_same_origin(origin, host)) return HUB_DEBUG_FOREIGN;
+    if (!paired) return HUB_DEBUG_UNPAIRED;
+    return HUB_DEBUG_CHECK_TOKEN;
+}
+
+static void put16(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void put32(uint8_t *p, uint32_t v)
+{
+    put16(p, v & 0xFFFF);
+    put16(p + 2, v >> 16);
+}
+
+size_t hub_bmp_header(uint8_t *out, size_t cap, int w, int h)
+{
+    if (!out || cap < HUB_BMP_HEADER || w < 2 || w > 4096 || h < 2 || h > 4096 || (w & 1)) return 0;
+    uint32_t pixels = (uint32_t)w * (uint32_t)h * 2;
+    memset(out, 0, HUB_BMP_HEADER);
+    out[0] = 'B';
+    out[1] = 'M';
+    put32(out + 2, HUB_BMP_HEADER + pixels);  // file size
+    put32(out + 10, HUB_BMP_HEADER);          // where the pixels start
+    put32(out + 14, 40);                      // BITMAPINFOHEADER
+    put32(out + 18, (uint32_t)w);
+    put32(out + 22, (uint32_t)-h);            // negative: top-down, as the frame buffer is laid out
+    put16(out + 26, 1);                       // planes
+    put16(out + 28, 16);                      // bits per pixel
+    put32(out + 30, 3);                       // BI_BITFIELDS
+    put32(out + 34, pixels);
+    put32(out + 54, 0xF800);                  // red, green, blue masks: RGB565
+    put32(out + 58, 0x07E0);
+    put32(out + 62, 0x001F);
+    return HUB_BMP_HEADER;
+}
+
+void hub_perf_fill(cJSON *root, const hub_diag_t *d, const perf_snapshot_t *p, int lvgl_stack_free)
+{
+    hub_diag_fill(root, d);
+    cJSON *f = cJSON_AddObjectToObject(root, "frames");
+    cJSON_AddNumberToObject(f, "window_s", p->window_s);
+    cJSON_AddNumberToObject(f, "count", p->frames);
+    cJSON_AddNumberToObject(f, "fps", (double)(int)(p->fps * 10.0f + 0.5f) / 10.0);
+    cJSON_AddNumberToObject(f, "refresh_avg_us", p->refr_us_avg);
+    cJSON_AddNumberToObject(f, "refresh_max_us", p->refr_us_max);
+    cJSON_AddNumberToObject(f, "flushes", p->flushes);
+    cJSON_AddNumberToObject(f, "flush_avg_us", p->flush_us_avg);
+    cJSON_AddNumberToObject(f, "flush_max_us", p->flush_us_max);
+    cJSON_AddNumberToObject(f, "flush_kb", p->flush_kb);
+    cJSON_AddNumberToObject(f, "handler_max_us_since_boot", p->handler_us_max);
+    cJSON_AddNumberToObject(f, "total_since_boot", p->frames_total);
+    cJSON *t = cJSON_AddObjectToObject(root, "touch");
+    cJSON_AddNumberToObject(t, "count", p->touches);
+    if (p->last_x >= 0) {
+        cJSON_AddNumberToObject(t, "last_x", p->last_x);
+        cJSON_AddNumberToObject(t, "last_y", p->last_y);
+        cJSON_AddNumberToObject(t, "last_age_s", p->last_touch_age_s);
+    }
+    if (lvgl_stack_free >= 0) cJSON_AddNumberToObject(root, "lvgl_stack_free", lvgl_stack_free);
+}

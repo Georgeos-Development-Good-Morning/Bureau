@@ -11,6 +11,7 @@
 #include <sys/time.h>
 #include <unistd.h>
 
+#include "debug_web.h"
 #include "display.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
@@ -221,11 +222,8 @@ void hub_server_revalidate(void)
 // timer) so counting LVGL objects can take the display lock the way the message handlers do.
 #define DIAG_POLL_US  (5 * 1000 * 1000)
 
-static void diag_work(void *arg)
+void hub_server_collect_diag(hub_diag_t *out)
 {
-    (void)arg;
-    if (!hub_session_diag_due()) return;
-
     hub_diag_t d = {
         .firmware = esp_app_get_description()->version,
         .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
@@ -242,6 +240,15 @@ static void diag_work(void *arg)
     display_lock();
     d.lv_objects = ui_obj_count();
     display_unlock();
+    *out = d;
+}
+
+static void diag_work(void *arg)
+{
+    (void)arg;
+    if (!hub_session_diag_due()) return;
+    hub_diag_t d;
+    hub_server_collect_diag(&d);
     hub_session_send_diag(&d);
 }
 
@@ -316,6 +323,7 @@ void hub_server_start(void)
     shopping_web_register(s_server);  // the page at / and its API
 #endif
     ota_register(s_server);           // POST /update
+    debug_web_register(s_server);     // GET /debug/screenshot and /debug/perf (when switched on)
     static const esp_timer_create_args_t diag_args = {.callback = diag_timer_cb, .name = "hub_diag"};
     esp_timer_handle_t diag_timer;
     if (esp_timer_create(&diag_args, &diag_timer) == ESP_OK) esp_timer_start_periodic(diag_timer, DIAG_POLL_US);
