@@ -21,6 +21,10 @@ void hub_server_trust_socket(int fd);
 // DNS rebinding guard on a request to the board's web server: its Host header against the
 // configured hostname and the current IP address (hub_host_allowed). Web server task only.
 struct httpd_req;
+// The numbers of a `diag` message (uptime, heap, reset reason, ...). The web server task only
+// (it takes the display lock to count LVGL objects).
+#include "hub_proto.h"
+void hub_server_collect_diag(hub_diag_t *out);
 bool hub_server_host_ok(struct httpd_req *req);
 // True if `token` signs a companion in (the menuconfig token or a paired one, compared in
 // constant time). A wrong token pauses the address the request came from, and nobody else:

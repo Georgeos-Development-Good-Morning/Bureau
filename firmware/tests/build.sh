@@ -8,10 +8,11 @@ mkdir -p build
 [ -d build/cJSON ] || git clone -q --depth 1 --branch v1.7.18 https://github.com/DaveGamble/cJSON.git build/cJSON
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -I../main -Ibuild/cJSON $SAN"
-gcc $FLAGS -DHUB_HOST_TEST test_hub.c ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_hub
+gcc $FLAGS -DHUB_HOST_TEST test_hub.c ../main/hub_proto.c ../main/perf.c build/cJSON/cJSON.c -lm -o build/test_hub
 # Pairing, the Host check and saved Wi-Fi networks (main/pair.c, hub_proto.c, wifi_store.c).
 gcc $FLAGS -DHUB_HOST_TEST -DPAIR_HOST_TEST -DWIFI_STORE_HOST_TEST test_security.c ../main/pair.c ../main/wifi_store.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_security
+gcc $FLAGS test_perf.c ../main/perf.c -o build/test_perf
 gcc $FLAGS test_shopping_cmd.c ../main/shopping.c -o build/test_shopping_cmd
 # Home's board and the balanced grid (main/ui_layout.c: no LVGL).
 gcc $FLAGS test_layout.c ../main/ui_layout.c -o build/test_layout
@@ -33,6 +34,7 @@ gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_fixtures.c ../main/ui_model.c ../m
     build/cJSON/cJSON.c -lm -o build/test_fixtures
 build/test_hub
 build/test_security
+build/test_perf
 build/test_shopping_cmd
 build/test_layout
 build/test_settings

@@ -950,8 +950,78 @@ static void test_hello(void)
     CHECK(!hub_hello_must_wait(&yielding, true, true));    // its own socket says hello again
 }
 
+static void test_debug_gate(void)
+{
+    // Off wins over everything, so the pages don't even say whether a token is right.
+    CHECK(hub_debug_gate(false, true, "", "bureau.local", true) == HUB_DEBUG_OFF);
+    CHECK(hub_debug_gate(false, false, "http://evil.example", "bureau.local", false) == HUB_DEBUG_OFF);
+    // On: the Host must be the board's, and an Origin (a browser page) must be the same host.
+    CHECK(hub_debug_gate(true, false, "", "evil.example", true) == HUB_DEBUG_FOREIGN);
+    CHECK(hub_debug_gate(true, true, "http://evil.example", "bureau.local", true) == HUB_DEBUG_FOREIGN);
+    CHECK(hub_debug_gate(true, true, "null", "bureau.local", true) == HUB_DEBUG_FOREIGN);
+    CHECK(hub_debug_gate(true, true, "https://bureau.local", "bureau.local", true) == HUB_DEBUG_FOREIGN);
+    // Nobody paired: the menuconfig default token could be guessed by anyone.
+    CHECK(hub_debug_gate(true, true, NULL, "10.0.0.5", false) == HUB_DEBUG_UNPAIRED);
+    // No Origin (the companion, curl) or the page's own: on to the token.
+    CHECK(hub_debug_gate(true, true, NULL, "10.0.0.5", true) == HUB_DEBUG_CHECK_TOKEN);
+    CHECK(hub_debug_gate(true, true, "", "10.0.0.5", true) == HUB_DEBUG_CHECK_TOKEN);
+    CHECK(hub_debug_gate(true, true, "http://bureau.local", "bureau.local", true) == HUB_DEBUG_CHECK_TOKEN);
+}
+
+static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
+
+static void test_bmp(void)
+{
+    uint8_t h[HUB_BMP_HEADER + 4];
+    memset(h, 0xAA, sizeof(h));
+    CHECK(hub_bmp_header(h, sizeof(h), 800, 480) == HUB_BMP_HEADER);
+    CHECK(h[0] == 'B' && h[1] == 'M');
+    CHECK(rd32(h + 2) == HUB_BMP_HEADER + 800 * 480 * 2);  // the file size
+    CHECK(rd32(h + 10) == HUB_BMP_HEADER);                 // pixels start right after the header
+    CHECK(rd32(h + 14) == 40 && rd32(h + 18) == 800 && (int32_t)rd32(h + 22) == -480);
+    CHECK(h[26] == 1 && h[28] == 16 && rd32(h + 30) == 3);  // 1 plane, 16 bits, BI_BITFIELDS
+    CHECK(rd32(h + 34) == 800 * 480 * 2);
+    CHECK(rd32(h + 54) == 0xF800 && rd32(h + 58) == 0x07E0 && rd32(h + 62) == 0x001F);
+    CHECK(h[HUB_BMP_HEADER] == 0xAA);  // nothing written past the header
+    CHECK((800 * 2) % 4 == 0);
+    CHECK(hub_bmp_header(h, HUB_BMP_HEADER - 1, 800, 480) == 0);  // too little room
+    CHECK(hub_bmp_header(NULL, 100, 800, 480) == 0);
+    CHECK(hub_bmp_header(h, sizeof(h), 801, 480) == 0);           // odd width: rows wouldn't align
+    CHECK(hub_bmp_header(h, sizeof(h), 0, 480) == 0);
+    CHECK(hub_bmp_header(h, sizeof(h), 800, 5000) == 0);
+}
+
+static void test_perf_json(void)
+{
+    hub_diag_t d = {.firmware = "1.0.0", .uptime_s = 7, .stack_free = -1, .lv_objects = -1, .reset_reason = 1};
+    perf_t pf;
+    perf_init(&pf);
+    perf_snapshot_t s;
+    perf_snapshot(&pf, 500, &s);
+    cJSON *root = cJSON_CreateObject();
+    hub_perf_fill(root, &d, &s, -1);
+    cJSON *t = cJSON_GetObjectItem(root, "touch");
+    CHECK(cJSON_GetObjectItem(t, "count")->valueint == 0);
+    CHECK(!cJSON_GetObjectItem(t, "last_x"));   // no touch yet: no coordinates, never 0, 0
+    CHECK(!cJSON_GetObjectItem(root, "lvgl_stack_free"));
+    CHECK(cJSON_GetObjectItem(cJSON_GetObjectItem(root, "frames"), "count")->valueint == 0);
+    CHECK(cJSON_GetObjectItem(cJSON_GetObjectItem(root, "heap"), "psram_free"));
+    cJSON_Delete(root);
+    perf_note_touch(&pf, 1000, true, 400, 240);
+    perf_snapshot(&pf, 4000, &s);
+    root = cJSON_CreateObject();
+    hub_perf_fill(root, &d, &s, 1234);
+    t = cJSON_GetObjectItem(root, "touch");
+    CHECK(cJSON_GetObjectItem(t, "last_x")->valueint == 400 && cJSON_GetObjectItem(t, "last_age_s")->valueint == 3);
+    CHECK(cJSON_GetObjectItem(root, "lvgl_stack_free")->valueint == 1234);
+    cJSON_Delete(root);
+}
+
 int main(void)
 {
+    test_debug_gate();
+    test_bmp();
+    test_perf_json();
     test_token();
     test_hello_token();
     test_utf8();

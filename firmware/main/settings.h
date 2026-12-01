@@ -41,6 +41,7 @@ enum {
     SET_SOUND_TOUCH,    // a short click on each tap
     SET_CLAUDE_ALERTS,  // a pop-up when a Claude Code session needs approval or has a question
     SET_TAB_WEATHER,    // the Weather app (forecast) in the dock and "All apps"
+    SET_DEBUG,          // GET /debug/screenshot and /debug/perf answer a paired computer (off by default)
     SET_COUNT
 };
 
@@ -101,6 +102,7 @@ static inline void settings_defaults(settings_t *s)
     s->on[SET_DND] = false;
     s->on[SET_DND_NIGHT] = false;
     s->on[SET_SOUND_TOUCH] = false;
+    s->on[SET_DEBUG] = false;  // the debug pages show the screen: only when asked for
     for (int i = 0; i < SETN_COUNT; i++) s->num[i] = SETTINGS_NUM_RANGE[i].def;
 #ifndef CONFIG_BUREAU_ANIMATIONS
     s->on[SET_ANIMATIONS] = false;

@@ -8,7 +8,10 @@
 
 #include "board.h"
 #include "esp_heap_caps.h"
+#include <string.h>
+
 #include "esp_lcd_panel_ops.h"
+#include "esp_lcd_panel_rgb.h"
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -28,11 +31,32 @@ static uint32_t tick_ms(void)
     return (uint32_t)(esp_timer_get_time() / 1000);
 }
 
+// Frame timing and touch counters for GET /debug/perf (perf.h). Written by the LVGL task with
+// the display lock held, read under it by display_perf_snapshot().
+static perf_t s_perf;
+static int64_t s_refr_start_us;
+static TaskHandle_t s_lvgl_task;
+
 static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
 {
+    int64_t t0 = esp_timer_get_time();
     // The RGB driver copies into its PSRAM frame buffer; this returns when done.
     esp_lcd_panel_draw_bitmap(board_panel(), a->x1, a->y1, a->x2 + 1, a->y2 + 1, px);
+    int64_t t1 = esp_timer_get_time();
+    perf_note_flush(&s_perf, (uint32_t)(t1 / 1000), (uint32_t)(t1 - t0),
+                    (uint32_t)((a->x2 - a->x1 + 1) * (a->y2 - a->y1 + 1) * 2));
     lv_display_flush_ready(disp);
+}
+
+static void refr_cb(lv_event_t *e)
+{
+    int64_t now = esp_timer_get_time();
+    if (lv_event_get_code(e) == LV_EVENT_REFR_START) {
+        s_refr_start_us = now;
+    } else if (s_refr_start_us) {
+        perf_note_frame(&s_perf, (uint32_t)(now / 1000), (uint32_t)(now - s_refr_start_us));
+        s_refr_start_us = 0;
+    }
 }
 
 static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
@@ -42,13 +66,40 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     data->point.x = x;
     data->point.y = y;
     data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
+    perf_note_touch(&s_perf, tick_ms(), down, x, y);
+}
+
+void display_perf_snapshot(perf_snapshot_t *out)
+{
+    display_lock();
+    perf_snapshot(&s_perf, tick_ms(), out);
+    display_unlock();
+}
+
+int display_lvgl_stack_free(void)
+{
+    return s_lvgl_task ? (int)uxTaskGetStackHighWaterMark(s_lvgl_task) : -1;
+}
+
+bool display_read_rows(int y0, int rows, uint8_t *dst)
+{
+    void *fb = NULL;
+    if (y0 < 0 || rows < 1 || y0 + rows > BOARD_HEIGHT) return false;
+    if (esp_lcd_rgb_panel_get_frame_buffer(board_panel(), 1, &fb) != ESP_OK || !fb) return false;
+    // Under the lock, so the rows of one chunk come from between two LVGL refreshes.
+    display_lock();
+    memcpy(dst, (const uint8_t *)fb + (size_t)y0 * BOARD_WIDTH * 2, (size_t)rows * BOARD_WIDTH * 2);
+    display_unlock();
+    return true;
 }
 
 static void lvgl_task(void *arg)
 {
     while (true) {
         display_lock();
+        int64_t t0 = esp_timer_get_time();
         uint32_t wait = lv_timer_handler();
+        perf_note_handler(&s_perf, (uint32_t)(esp_timer_get_time() - t0));
         display_unlock();
         if (wait < 5) wait = 5;
         if (wait > 30) wait = 30;
@@ -98,6 +149,10 @@ esp_err_t display_start(void)
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_cb);
 
-    BaseType_t ok = xTaskCreatePinnedToCore(lvgl_task, "lvgl", 16 * 1024, NULL, 4, NULL, 1);
+    perf_init(&s_perf);
+    lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);
+    lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_READY, NULL);
+
+    BaseType_t ok = xTaskCreatePinnedToCore(lvgl_task, "lvgl", 16 * 1024, NULL, 4, &s_lvgl_task, 1);
     return ok == pdPASS ? ESP_OK : ESP_ERR_NO_MEM;
 }

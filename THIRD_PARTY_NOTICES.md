@@ -10,6 +10,8 @@ The following firmware files are copied from, or based on, Desk Hub
 - `firmware/main/display.c` (simplified from Desk Hub's version)
 - `firmware/main/net.c` (adapted)
 - `firmware/sdkconfig.defaults`, `firmware/partitions.csv` (adapted)
+- `firmware/main/debug_web.c`, `firmware/main/perf.c` (written new, token-protected and off by
+  default; the idea of `/debug/screenshot` and `/debug/perf` is Desk Hub's)
 
 Each of these files has a header comment saying so. Desk Hub's license:
 

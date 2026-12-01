@@ -19,6 +19,8 @@ int main(void)
     CHECK(s.on[SET_CLAUDE_ALERTS] && SET_CLAUDE_ALERTS == 29);  // on by default, appended
     CHECK(s.on[SET_TAB_WEATHER] && SET_TAB_WEATHER == 30);  // on by default, appended
 
+    CHECK(!s.on[SET_DEBUG] && SET_DEBUG == 31 && SET_COUNT == 32);  // the debug pages: off by default, last bit
+
     // Nothing saved (a firmware from before number settings): defaults stay.
     settings_nums_apply(&s, NULL, 0);
     CHECK(s.num[SETN_BRIGHTNESS] == 100 && s.num[SETN_VOLUME] == 60);

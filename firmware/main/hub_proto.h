@@ -9,6 +9,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "perf.h"
 #include "ui.h"
 
 struct cJSON;
@@ -161,3 +162,28 @@ typedef struct {
 const char *hub_reset_reason_name(int reason);
 // Fills a `diag` message's data object.
 void hub_diag_fill(struct cJSON *data, const hub_diag_t *d);
+
+// ---- the debug pages (GET /debug/screenshot, GET /debug/perf) ---------------------------
+// What a request to them is told, decided in this order: switched off, not this board's own
+// Host / a browser page of another site, no paired computer, then the token (checked by the
+// caller, and only when this says HUB_DEBUG_CHECK_TOKEN: a wrong token pauses the sender).
+typedef enum {
+    HUB_DEBUG_OFF,          // the "Debug pages" setting is off
+    HUB_DEBUG_FOREIGN,      // Host isn't the board's, or Origin isn't Host
+    HUB_DEBUG_UNPAIRED,     // no computer is paired: nobody has a token worth trusting
+    HUB_DEBUG_CHECK_TOKEN,  // go on to the token
+} hub_debug_gate_t;
+hub_debug_gate_t hub_debug_gate(bool enabled, bool host_ok, const char *origin, const char *host,
+                                bool paired);
+
+// The screenshot as a BMP: 16-bit RGB565 (BI_BITFIELDS), top-down rows (negative height, so the
+// frame buffer can be streamed as it is), HUB_BMP_HEADER bytes of header and then w * h * 2
+// bytes of pixels. Returns the header size; 0 when `cap` is too
+// small, or w is odd (rows must be a multiple of 4 bytes), or w / h aren't in 2..4096.
+#define HUB_BMP_HEADER 66
+size_t hub_bmp_header(uint8_t *out, size_t cap, int w, int h);
+
+// The body of GET /debug/perf: the `diag` numbers (uptime, heap, ...) plus frame timing and
+// touch counters. `lvgl_stack_free` < 0: unknown.
+struct cJSON;
+void hub_perf_fill(struct cJSON *root, const hub_diag_t *d, const perf_snapshot_t *p, int lvgl_stack_free);

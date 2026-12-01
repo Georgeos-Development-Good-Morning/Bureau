@@ -78,6 +78,7 @@ static const char *name_of(int i)
     case SET_SOUND_CLAUDE: return "Agent chime";
     case SET_SOUND_TOUCH: return "Touch clicks";
     case SET_CLAUDE_ALERTS: return "Alerts";
+    case SET_DEBUG: return "Debug pages";
     default: {
         // A page's switch carries the page's name (ui_page_t.name).
         const char *page = ui_tab_name_for_setting(i);
@@ -108,6 +109,7 @@ static const char *hint_of(int i)
     case SET_SOUND_CLAUDE: return "When a session waits for your answer";
     case SET_SOUND_TOUCH: return "A short click on each tap";
     case SET_CLAUDE_ALERTS: return "A pop-up when a session needs you";
+    case SET_DEBUG: return "Lets a paired computer fetch screenshots";
     case SET_TRANSIT_METRO:
     case SET_TRANSIT_BUSES: return NULL;
     default: return NULL;
@@ -649,6 +651,10 @@ static lv_obj_t *section_build(int sec)
         s_pc_dot = ui_dot(pill, 10, TK.text3);
         s_pc_state = ui_label(pill, FT.body, TK.text2, "");
         note(p, "Run \"bureau pair\" on the computer, then type the code shown here.");
+        lv_obj_t *dbg = group(p, "DEVELOPER");
+        row(dbg, SET_DEBUG, false);
+        note(p, "Off by default. On, a paired computer can run \"bureau screenshot\" and \"bureau perf\"; "
+                "a screenshot shows everything on screen.");
         pc_refresh();
         break;
     }
