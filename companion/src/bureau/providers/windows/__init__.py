@@ -94,6 +94,7 @@ class WindowsMedia(MediaProvider):
                 title=props.title or None,
                 artist=props.artist or None,
                 app=app or None,
+                album=getattr(props, "album_title", None) or None,
                 position_s=int(tl.position.total_seconds()) if tl.position else None,
                 duration_s=int(tl.end_time.total_seconds()) if tl.end_time else None,
                 can_seek=can_seek,

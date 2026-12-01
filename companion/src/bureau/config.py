@@ -20,6 +20,7 @@ from .providers.common.claude import ClaudeConfig
 from .providers.common.countdowns import CountdownConfig
 from .providers.common.github import GithubConfig
 from .providers.common.lights import LightConfig
+from .providers.common.lyrics import LyricsConfig
 from .providers.common.transit_stm import Stop, TransitConfig
 from .providers.common.uptime import Site
 
@@ -147,6 +148,13 @@ icon = "lock"
 # [claude]
 # enabled = true
 
+# Synced lyrics on the Music page (off by default). Turning this on sends the artist, title,
+# album and length of what is playing to lrclib.net (https://lrclib.net), which has the lyrics;
+# nothing else is sent. Found lyrics are kept in lyrics-cache.json next to this file.
+#
+# [media]
+# lyrics = true
+
 # Agenda tab: are these websites up? Checked every minute, up to 6.
 #
 # [[sites]]
@@ -172,6 +180,7 @@ class Config:
     countdowns: CountdownConfig = field(default_factory=CountdownConfig)
     sites: list[Site] = field(default_factory=list)
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
+    lyrics: LyricsConfig = field(default_factory=LyricsConfig)
 
     @property
     def url(self) -> str:
@@ -327,6 +336,10 @@ def _build(raw: dict, folder: Path) -> Config:
     claude = ClaudeConfig(enabled=enabled, omp_usage=enabled and cl.get("omp_usage", True) is not False,
                           state=folder / "claude-state.json" if enabled else None,
                           flash_lights=flash_lights, flash_on=flash_on, usage_alert_pct=usage_alert_pct)
+    # Synced lyrics (opt-in): lrclib.net is told the artist, title, album and length of each track.
+    media = raw.get("media", {})
+    lyrics_on = isinstance(media, dict) and media.get("lyrics") is True
+    lyrics = LyricsConfig(enabled=lyrics_on, cache=folder / "lyrics-cache.json" if lyrics_on else None)
     sites = [Site(name=str(s.get("name", s["url"])), url=str(s["url"])) for s in raw.get("sites", [])]
     return Config(
         host=board.get("host", "bureau.local"),
@@ -340,6 +353,7 @@ def _build(raw: dict, folder: Path) -> Config:
         countdowns=countdowns,
         sites=sites,
         claude=claude,
+        lyrics=lyrics,
     )
 
 
