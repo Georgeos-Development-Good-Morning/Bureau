@@ -1,4 +1,4 @@
-"""bureau [run] | init | pair | autostart | set-token | set-stm-key | set-github-token | set-govee-key | govee-scan
+"""bureau [run] | init | pair | autostart | set-token | set-stm-key | set-transit-key | transit-find | set-github-token | set-govee-key | govee-scan
 | update | doctor | board-info
 | claude-hook | claude-statusline | claude-setup | omp-setup"""
 
@@ -53,6 +53,10 @@ def _main(argv: list[str]) -> None:
     au_mode.add_argument("--status", action="store_true", help="say whether it is on (the default)")
     sub.add_parser("set-token", help="store a board token by hand in the OS keychain (pairing is easier)")
     sub.add_parser("set-stm-key", help="store the STM (Montréal transit) API key in the OS keychain")
+    sub.add_parser("set-transit-key", help="store a Transit app (transitapp.com) API key in the OS keychain")
+    tf = sub.add_parser("transit-find", help="list Transit stops near a place, with their ids (uses 2 API calls)")
+    tf.add_argument("where", help="latitude,longitude, e.g. 45.5017,-73.5673")
+    tf.add_argument("--radius", type=int, default=400, help="metres around the place (at most 1500)")
     sub.add_parser("set-github-token", help="store a GitHub personal access token in the OS keychain")
     sub.add_parser("set-govee-key", help="store a Govee API key in the OS keychain (for light scenes)")
     gs = sub.add_parser("govee-scan", help="find Govee lights on this network (needs LAN Control on)")
@@ -110,6 +114,12 @@ def _main(argv: list[str]) -> None:
         config.set_stm_key(getpass.getpass("STM API key: ").strip())
         print("saved to the OS keychain")
         return
+    if args.cmd == "set-transit-key":
+        config.set_transit_app_key(getpass.getpass("Transit API key: ").strip())
+        print("saved to the OS keychain")
+        return
+    if args.cmd == "transit-find":
+        raise SystemExit(transit_find(args.where, args.radius))
     if args.cmd == "set-github-token":
         config.set_github_token(getpass.getpass("GitHub token: ").strip())
         print("saved to the OS keychain")
@@ -191,6 +201,37 @@ def _main(argv: list[str]) -> None:
         asyncio.run(Companion(cfg, providers.load(), token_source=config.get_token).run())
     except KeyboardInterrupt:
         pass
+
+
+def transit_find(where: str, radius: int) -> int:
+    """`bureau transit-find LAT,LON`: nearby stops, their routes and the id to put in config.toml."""
+    from . import config
+    from .providers.common.transit_app import TransitApp, TransitAppConfig, find_stops
+
+    try:
+        lat, lon = (float(x) for x in where.split(","))
+    except ValueError:
+        print("give the place as latitude,longitude, e.g. 45.5017,-73.5673 (right-click it in a map app)")
+        return 2
+    key = config.get_transit_app_key()
+    if not key:
+        print("no Transit API key yet; run `bureau set-transit-key` first")
+        return 1
+    source = TransitApp(TransitAppConfig(api_key=key, state=config.config_dir() / "transit-app-state.json"))
+    try:
+        found = find_stops(source, lat, lon, radius)
+    except Exception as e:
+        print(f"the Transit API didn't answer: {e}")
+        return 1
+    if not found:
+        print(f"no stops within {radius} m; try a bigger --radius")
+        return 1
+    for s in found:
+        code = f" #{s['code']}" if s["code"] else ""
+        print(f"{s['metres']:>5} m  {s['name']}{code}")
+        print(f"         stop = \"{s['id']}\"   routes: {', '.join(s['routes']) or '(none in service now)'}")
+    print(f"\n({source.calls_this_month} Transit API calls used this month)")
+    return 0
 
 
 def doctor() -> None:
