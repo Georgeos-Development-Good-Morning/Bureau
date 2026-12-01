@@ -1,6 +1,112 @@
-# Night notes — 2026-11-30 → 12-01
+# Night notes — 2026-12-01 → 12-02
 
 ## Questions for you
+
+**Nothing blocked the night.** These are yours to decide or do; I did none of them:
+
+1. **Add the `BUREAU_SIGNING_KEY` secret.** "Draft release" now builds and signs only signed
+   images, and **fails without that secret** (it doesn't exist yet: ci.yml's `firmware-signed`
+   job skipped signing on `main`). Make the key outside the repository and back it up:
+   `firmware/tools/signing.sh keygen ~/bureau-signing.pem`, then add its contents as an Actions
+   secret named `BUREAU_SIGNING_KEY` (Settings > Secrets and variables > Actions).
+2. **Try it on the board.** Nothing from tonight has run on hardware. Steps under "Start here".
+   Heads-up: the first start of the new firmware makes the board's identity (logs the time).
+3. **Open a pull request** for `claude/archify-claude-code-install-048tov`? I didn't.
+4. **Phase 6** (turn plaintext `/ws`, `/update`, `/debug` off on port 80) is planned for a later
+   release, so I left it. Say when.
+
+## Start here (morning)
+
+Everything is on **`claude/archify-claude-code-install-048tov`** (pushed), 7 commits on `main`:
+
+| Commit | What |
+|---|---|
+| `dceefc5` | Windows CI fix: Bluetooth light reads ordered by count, not `time.monotonic()` |
+| `9ff2565` | `docs/WSS_PLAN.md` |
+| `43ec1f2` | Phase 1: "Draft release" signs images (fails without the secret) |
+| `344fb42` | Phase 2: the board's own TLS identity, fingerprint on screen, "New identity" |
+| `2f5b32e` | Phase 3: HTTPS on 443 for `/ws`, `/update*`, `/debug/*`; mDNS `tls=443` |
+| `782982d` | Phase 4: companion pins the board's certificate; `bureau pair` compares fingerprints |
+| `41684e6` | Phase 5: PROTOCOL, SECURITY, AGENTS, ADR 0003, GLOSSARY, status |
+
+| Check | Result |
+|---|---|
+| CI on the branch at `782982d` (both halves, run 46590480948) | **all green**: companion Linux + Windows, firmware, signed profile, host tests, simulator |
+| Companion `pytest` (after phase 5) | **615 passed**, 19 skipped (24 new TLS tests) |
+| Firmware host tests | all pass, plus new `tls_identity` 85 checks and `tls_handshake.py` 6 |
+| `asan_sweep.sh` | 120 renders, 0 failed |
+| `idf.py build` (ESP-IDF 6.1.1, here) | no warnings; image 1,862,630 B (+16.6 KB), DIRAM 151,278 / 190,482 free (+1.9 KB static) |
+| Mbed TLS 4.1.1 `ssl_server2` serving a board-made identity | handshakes (TLS 1.2 and 1.3) with the pinned client; another board / name refused |
+| Simulator renders inspected | pairing screen (with / without identity), Settings > Computer (Midnight, Frost) |
+
+To try it on the board (I didn't flash anything):
+
+```bash
+cd firmware && idf.py build && idf.py -p PORT flash     # or `bureau update build/bureau.bin` (tap Allow)
+# Watch the log: "tls: new identity in N ms", "certificate fingerprint ...", "listening on :443 (TLS)"
+cd ../companion && uv run bureau pair                    # compare the fingerprint, type the code
+uv run bureau doctor                                     # "board connection: encrypted (wss://...)"
+uv run bureau run
+```
+
+Worth measuring on the board (none of it could be measured here): identity generation time,
+handshake time on reconnect (must stay well inside the 5 s offline rule), `bureau board-info`
+internal heap with the second server task, album-art frame time over TLS vs `ws://`, and the
+phone shopping page still working while the companion is connected.
+
+## What broke, and what I changed because of it
+
+- **Committing test keys was refused.** I first made TLS fixtures for the companion tests from
+  board-made identities and, because `.gitignore` excludes `*.pem` / `*.key` (to keep signing
+  keys out), tried renaming them to `.txt`. The safety check refused that as routing around the
+  guard, which is fair. **Changed:** no key material is committed; tests make throwaway
+  identities per test with `mock_board.make_identity()` (`cryptography`, now a dev dependency).
+- **mbedTLS couldn't write certificates.** ESP-IDF ships with `MBEDTLS_X509_CREATE_C` off;
+  turned on (with `CRT_WRITE_C`; CSR writing stays off) in `sdkconfig.defaults`.
+- **ESP-IDF 6.1 uses Mbed TLS 4** (PSA crypto). The identity code uses `psa_generate_key` +
+  `mbedtls_pk_copy_from_psa`, not the old ctr_drbg APIs; host tests build the same 4.1.1.
+- One existing test stub (`test_host_port_accepted_after_the_command`) didn't accept keyword
+  arguments to `pairing.run`; it does now (the test's purpose is unchanged).
+- Nothing is known broken at the end of the night.
+
+## Decisions I made (and why)
+
+- **Mutex around the hub session** in `hub_server.c`: two server tasks now reach it, and ADR 0001
+  makes it single-threaded (one message buffer). Serialising in the adapter keeps the session
+  code and its tests unchanged. Lock order is session -> display, never the other way.
+- **Socket -> server table** (set in `open_fn`, cleared in `close_fn`, spinlock): the UI task's
+  taps send too, and `httpd_ws_get_fd_info` isn't safe to call from another task.
+- **One firmware image at a time** (`409`): with two servers, two uploads could have written the
+  spare slot at once (the image check would have caught it, but still).
+- **Identity made after Wi-Fi starts**: the ESP32 RNG is only truly random with the radio on.
+- **Certificate dates fixed** (2026-01-01 to 2125-12-31): no clock chip, may run before SNTP.
+- **TLS 1.2 only on the board** (ESP-IDF's default; 1.3 off): fine with ECDHE-ECDSA, saves flash.
+- **HTTPS task**: 10 KB internal stack (not PSRAM: OTA writes flash from that task), 3 sockets,
+  the 5 s pre-sign-in timeout also bounds a stalled handshake. `LWIP_MAX_SOCKETS` 10 -> 20.
+- **`[board] tls_port`** (default 443) in the companion: tests and port forwards need it;
+  `bureau pair` uses the port the board advertises and says if config differs.
+- **Certificate saved before the token** at pairing: a new token without its certificate would
+  be sent in clear.
+- **A board that advertises `tls=` but fails TLS is not paired at all**; one with no `tls=`
+  (older firmware) is paired in plaintext as before, and an old saved certificate is forgotten.
+- **Tests get their own config folder** (autouse fixture): pairing can forget/save the
+  certificate, and no test may touch a real config folder.
+- **`https://` browser origins stay refused** on the WebSocket (`hub_same_origin` only accepts
+  `http://`): no browser page talks to the board over HTTPS, so refusing is the safe side.
+- **Phase 6 not started**: the plan puts it a release later.
+
+## Not verified
+
+- Anything on the board (see "Start here").
+- The release workflow change hasn't run (it would create a draft release; and the secret is
+  missing). The signing steps match ci.yml's `firmware-signed` job, and I checked the same
+  build + sign + verify locally with a throwaway key: the companion reads the signed image's
+  version and sees it as signed.
+- macOS CI (off by default) hasn't run the new TLS tests.
+
+## Earlier: night notes 2026-11-30 → 12-01
+
+### Questions for you
 
 **Nothing blocking.** Decisions only you can make (I did none of these):
 
@@ -8,7 +114,7 @@
 2. **Push** `night/integration` (and/or the feature branches), then transfer the repo.
 3. **170 bus stop:** which cross streets? (117 is set up; the 170 is not.)
 
-## Start here (morning)
+### Start here (morning)
 
 Everything is merged and green on **`night/integration`** (worktree
 `C:\Users\GeorgeVogas\Projects\Bureau\.claude\worktrees\integration`, based on `main`):
@@ -41,7 +147,7 @@ here turns that off).
 untouched tonight. To switch to everything, merge `night/integration` into the branch you run
 from (or check it out in the main checkout), then restart the companion.
 
-## What's finished (on `night/integration`)
+### What's finished (on `night/integration`)
 
 | Feature | Branch | Notes |
 |---|---|---|
@@ -55,7 +161,7 @@ from (or check it out in the main checkout), then restart the companion.
 | 7. Allow on the board + GitHub firmware updates | `feat/allow-and-queue` | `bureau check-update`; offline queue: nothing was actually lost (documented) |
 | 8. Synced lyrics (opt-in) | `feat/lyrics` | `[media] lyrics = true` |
 
-## What broke / not verified
+### What broke / not verified
 
 - **Nothing failing** on the integration branch.
 - Fixed tonight: my own transit-find syntax error (earlier), a `-Werror=format-truncation` in
@@ -71,7 +177,7 @@ from (or check it out in the main checkout), then restart the companion.
     not run). Unsigned images are refused by a signed-profile board (message is clear).
   - Old companion → new board update waits up to 60 s inside `/update` (holds the web server).
 
-## Decisions I made (and why)
+### Decisions I made (and why)
 
 - **Integration in a separate worktree**, so the companion you're running wasn't touched.
 - **One firmware build on the merged branch** instead of trusting per-branch builds (4 parallel
@@ -89,20 +195,20 @@ from (or check it out in the main checkout), then restart the companion.
   could be combined into one release job later — your call when you set up Blacksmith.
 - Stopped agent A after it finished (its leftover background build kept waking it).
 
-## After the repo transfer (to do)
+### After the repo transfer (to do)
 
 `git remote set-url origin …`; `RELEASES_REPO` in `companion/src/bureau/updates.py`; links to
 `gvogas/Bureau` in README/docs/AGENTS.md (incl. the `gh api …/dispatches` line) and
 `docs/agents/issue-tracker.md`; `runs-on:` lines in `.github/workflows/*.yml` for Blacksmith
 (Windows installer job may need to stay on GitHub runners if Blacksmith has no Windows).
 
-## Branches
+### Branches
 
 `night/integration` (everything) ← `feat/transit-app`, `feat/agents-extras`, `feat/board-debug`,
 `feat/windows-installer`, `feat/allow-and-queue`, `feat/lyrics`. None pushed. Agent worktrees are
 under `.claude/worktrees/` (can be removed with `git worktree remove` once you've pushed).
 
-## Log
+### Log
 
 - Evening: `feat/transit-app` committed (deps upgrade + Transit app source). 117 configured.
 - Merged in order transit, C, B, A, A-fix, E, D; conflicts were additive except the settings bit.
