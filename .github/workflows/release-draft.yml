@@ -1,0 +1,48 @@
+name: Draft release
+
+# Started by hand: Actions tab > Draft release > Run workflow, or
+#   gh api -X POST repos/OWNER/REPO/actions/workflows/release-draft.yml/dispatches -f ref=BRANCH
+#
+# Builds the firmware and attaches bureau.bin and bureau.bin.sha256 to a DRAFT release named
+# after the image's own version (v<MAJOR.MINOR.BUILD>, see firmware/version.cmake). A draft is
+# invisible to everyone else and to the companion's update check: nothing reaches a board until
+# you read the notes and press Publish. This job never publishes.
+#
+# The image is the unsigned default build. A board running the signed-update profile refuses it;
+# sign it yourself (firmware/tools/signing.sh) if you run that profile.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write   # to create the draft: this is the one job here that writes
+
+jobs:
+  draft:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0   # the version's build number is read from the commit
+      - name: Build firmware
+        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
+        with:
+          esp_idf_version: v6.1.1
+          target: esp32s3
+          path: firmware
+          command: idf.py build
+      - name: Checksum and tag
+        id: image
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("firmware/build/project_description.json"))["project_version"])')
+          cp firmware/build/bureau.bin bureau.bin
+          sha256sum bureau.bin > bureau.bin.sha256
+          cat bureau.bin.sha256
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.image.outputs.tag }}
+        run: |
+          gh release create "$TAG" bureau.bin bureau.bin.sha256 \
+            --draft --target "$GITHUB_SHA" --title "Firmware $TAG" \
+            --notes "Firmware $TAG (unsigned default build). SHA-256 in bureau.bin.sha256."

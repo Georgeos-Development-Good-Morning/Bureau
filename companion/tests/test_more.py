@@ -240,7 +240,11 @@ def test_firmware_upload(tmp_path, capsys):
             pass
 
         def do_POST(self):
-            body = self.rfile.read(int(self.headers["Content-Length"]))
+            body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+            if self.path == "/update/request":      # a board from before updates asked: no such page
+                self.send_response(404)
+                self.end_headers()
+                return
             ok = self.headers.get("X-Bureau-Token") == "secret"
             got.update(path=self.path, size=len(body), force=self.headers.get("X-Bureau-Force"))
             self.send_response(200 if ok else 401)

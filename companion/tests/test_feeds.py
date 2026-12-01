@@ -370,6 +370,17 @@ async def test_claude_sends_what_the_tracker_gives_and_hands_over_alerts_every_r
 
 # ---- the runner ------------------------------------------------------------------------------
 
+async def test_state_is_sent_again_in_the_next_session():
+    # There is no outbox for a board that was away: a feed that sends only changes (lights) forgets
+    # what it sent when a session begins, so the board gets the latest state again on reconnect.
+    state = {"lights": [{"id": "a", "name": "A"}]}
+    feed = LightsFeed(FakeLights(state))
+    first, _ = await drive(feed, sleeps=2)
+    state["lights"] = [{"id": "a", "name": "A", "on": True}]       # changed while the board was away
+    second, _ = await drive(feed, sleeps=2)
+    assert messages(first) == [("lights", {"lights": [{"id": "a", "name": "A"}]})]
+    assert messages(second) == [("lights", state)]
+
 async def test_a_feed_whose_begin_fails_still_runs():
     class Odd(Feed):
         name = "odd"

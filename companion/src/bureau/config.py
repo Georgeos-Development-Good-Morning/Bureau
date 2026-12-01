@@ -22,6 +22,7 @@ from .providers.common.github import GithubConfig
 from .providers.common.lights import LightConfig
 from .providers.common.transit_stm import Stop, TransitConfig
 from .providers.common.uptime import Site
+from .updates import RELEASES_REPO
 
 log = logging.getLogger(__name__)
 
@@ -152,11 +153,29 @@ icon = "lock"
 # [[sites]]
 # name = "Client A"
 # url = "https://example.com"
+
+# Firmware from GitHub Releases: a few times a day the companion looks for a newer version and,
+# if there is one, the board asks "Update available ... Install now?". Nothing is downloaded or
+# installed until you tap Install on the board. `bureau check-update` only prints what it finds.
+#
+# [updates]
+# firmware = true          # false: never look
+# interval_h = 6           # hours between looks
+# repo = "owner/name"      # where releases are (the default is this project's)
 """
 
 
 class ConfigError(ValueError):
     """config.toml has something the companion can't use; the text says where."""
+
+
+@dataclass
+class UpdatesConfig:
+    """`[updates]`: firmware found on GitHub Releases is offered to the board (its own tap
+    always decides; nothing installs unasked)."""
+    firmware: bool = True
+    interval_h: float = 6.0
+    repo: str = RELEASES_REPO
 
 
 @dataclass
@@ -172,6 +191,7 @@ class Config:
     countdowns: CountdownConfig = field(default_factory=CountdownConfig)
     sites: list[Site] = field(default_factory=list)
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
+    updates: UpdatesConfig = field(default_factory=UpdatesConfig)
 
     @property
     def url(self) -> str:
@@ -328,6 +348,10 @@ def _build(raw: dict, folder: Path) -> Config:
                           state=folder / "claude-state.json" if enabled else None,
                           flash_lights=flash_lights, flash_on=flash_on, usage_alert_pct=usage_alert_pct)
     sites = [Site(name=str(s.get("name", s["url"])), url=str(s["url"])) for s in raw.get("sites", [])]
+    up = raw.get("updates", {})
+    updates = UpdatesConfig(firmware=bool(up.get("firmware", True)),
+                            interval_h=min(max(float(up.get("interval_h", 6.0)), 1.0), 168.0),
+                            repo=str(up.get("repo", RELEASES_REPO)))
     return Config(
         host=board.get("host", "bureau.local"),
         port=int(board.get("port", 80)),
@@ -340,6 +364,7 @@ def _build(raw: dict, folder: Path) -> Config:
         countdowns=countdowns,
         sites=sites,
         claude=claude,
+        updates=updates,
     )
 
 
