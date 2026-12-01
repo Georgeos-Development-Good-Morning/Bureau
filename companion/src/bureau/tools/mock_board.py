@@ -137,7 +137,7 @@ def check_lights(data: dict) -> list[str]:
     return problems
 
 
-ACTION_KINDS = ("shortcut", "light", "media")
+ACTION_KINDS = ("shortcut", "light", "media", "agent")
 
 
 def check_action_result(data: dict) -> list[str]:
@@ -167,6 +167,27 @@ def _count(value, low: float = 0, high: float | None = None) -> bool:
             and value >= low and (high is None or value <= high))
 
 
+def check_tokens(tokens) -> list[str]:
+    """What's wrong with a `claude` message's `tokens` (empty list: nothing, or absent)."""
+    if tokens is None:
+        return []
+    if not isinstance(tokens, dict):
+        return ["'tokens' must be an object"]
+    problems = []
+    days = tokens.get("days")
+    if not isinstance(days, list) or len(days) != 7 or not all(_whole(n, 0) for n in days):
+        problems.append("'tokens.days' must be 7 counts, oldest first, today last")
+    models = tokens.get("models", [])
+    if not isinstance(models, list) or len(models) > 3:
+        problems.append("'tokens.models' must be a list of at most 3")
+    else:
+        for n, m in enumerate(models):
+            if (not isinstance(m, dict) or not isinstance(m.get("name"), str) or not m["name"]
+                    or len(m["name"].encode("utf-8")) > 15 or not _whole(m.get("tokens"), 0)):
+                problems.append(f"tokens.models[{n}] needs a name of 1-15 bytes and a token count")
+    return problems
+
+
 def check_claude(data: dict) -> list[str]:
     """What's wrong with a `claude` payload, per PROTOCOL.md (empty list: nothing)."""
     problems = []
@@ -186,11 +207,18 @@ def check_claude(data: dict) -> list[str]:
                     problems.append(f"'usage.{window}.pct' must be 0-100, got {w['pct']!r}")
                 if "resets_in_s" in w and not _count(w["resets_in_s"]):
                     problems.append(f"'usage.{window}.resets_in_s' must be >= 0, got {w['resets_in_s']!r}")
+                if "eta_s" in w and (not _count(w["eta_s"]) or w.get("lasts") is not None):
+                    problems.append(f"'usage.{window}.eta_s' must be >= 0 and not go with 'lasts'")
+                if "lasts" in w and w["lasts"] is not True:
+                    problems.append(f"'usage.{window}.lasts' is only ever true")
+                if ("eta_s" in w or "lasts" in w) and window == "seven_day_model":
+                    problems.append("'usage.seven_day_model' has no pace forecast")
                 if window == "seven_day_model" and (not isinstance(w.get("label"), str) or not w["label"]
                                                     or len(w["label"].encode("utf-8")) > 15):
                     problems.append("'usage.seven_day_model.label' must be a model name of 1-15 bytes")
             if "age_s" in usage and not _count(usage["age_s"]):
                 problems.append(f"'usage.age_s' must be >= 0, got {usage['age_s']!r}")
+    problems += check_tokens(data.get("tokens"))
     sessions = data.get("sessions")
     if sessions is None:
         return problems
@@ -221,6 +249,8 @@ def check_claude(data: dict) -> list[str]:
             problems.append(f"{where}.detail is only a tool name, for 'permission'")
         if "age_s" in s and not _count(s["age_s"]):
             problems.append(f"{where}.age_s must be >= 0, got {s['age_s']!r}")
+        if "can_show" in s and s["can_show"] is not True:
+            problems.append(f"{where}.can_show is only ever true")
     if ranks != sorted(ranks):
         problems.append("sessions must be most urgent first (permission, question, input, working, done)")
     return problems

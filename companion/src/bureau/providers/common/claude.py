@@ -20,6 +20,11 @@ A session that has only started (no prompt yet) isn't shown. Sessions with no
 event for 30 minutes are dropped. Usage is the latest status-line reading; a
 window is dropped once it has reset.
 
+Pace: from the readings it keeps, each plan window says whether it reaches 100 % before it
+resets (`eta_s`) or lasts (`lasts`). "Done" alerts wait `done_delay_s` before the lights flash;
+a session whose terminal is in front is acknowledged (see take_alerts, payload). "Show on PC"
+raises a session's terminal window (show).
+
 Spool files are distrusted: bigger than 4 KB, malformed, from the future or
 older than 30 minutes, they are ignored; every file is deleted once read.
 """
@@ -37,9 +42,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from ...claude_hook import (AGENT_MAX_BYTES, HOOK_EVENTS, MAX_AGE_S, MAX_FILE_BYTES, PROJECT_MAX_BYTES,
+from ... import window_focus
+from ...claude_hook import (AGENT_MAX_BYTES, HOOK_EVENTS, MAX_AGE_S, MAX_FILE_BYTES, PIDS_MAX, PROJECT_MAX_BYTES,
                             STATUS_EVENT, TOOL_MAX_BYTES, WINDOWS, clip_utf8, prune,
                             session_id8)
+from ..base import ActionError
+from .claude_tokens import TokenStats
 
 log = logging.getLogger(__name__)
 
@@ -80,6 +88,12 @@ class ClaudeConfig:
     # The current session (5-hour window) reaching this % turns the same lights red, once per
     # window (config.toml `usage_alert_pct`, 90 by default with flash_lights); 0: never.
     usage_alert_pct: int = 0
+    # A session whose turn ended (state `input`) flashes the lights only if it is still waiting
+    # this many seconds later and its terminal isn't in front (config.toml `done_delay_s`);
+    # permission requests and questions flash at once. 0: no wait.
+    done_delay_s: float = 30.0
+    # Read the transcripts under ~/.claude/projects for the token totals (config.toml `token_stats`).
+    token_stats: bool = True
 
 
 @dataclass
@@ -91,6 +105,53 @@ class _Session:
     since: float                # when it entered `state`
     last: float                 # last event of any kind
     agent: str | None = None    # which AI tool ("omp"); None: Claude Code
+    pids: list[int] | None = None   # the hook's parent processes, nearest first (window_focus)
+    acked: float | None = None  # the `since` of a state whose terminal was in front: no longer news
+
+
+# How a window's pace is read (see forecast()): its length, how far back the recent rate looks,
+# how much history that needs, and (without any) how far into the window the average starts to count.
+PACE = {"five_hour": (5 * 3600, 90 * 60, 10 * 60, 20 * 60),
+        "seven_day": (7 * 86400, 24 * 3600, 2 * 3600, 6 * 3600)}
+PACE_STALE_S = 15 * 60         # a reading older than this says nothing about the pace now
+HISTORY_MAX = 240              # readings kept per window
+HISTORY_EVERY_S = 60.0         # at most one reading a minute unless the percentage moved
+
+
+def forecast(samples: list[tuple[float, float, float]], pct: float, resets_at: float, now: float,
+             window: str) -> tuple[str, int] | None:
+    """Where a usage window is heading, from its readings `(when, pct, resets_at)`:
+
+      ("eta", s)    at this rate it reaches 100 % in s seconds, before it resets
+      ("lasts", 0)  at this rate it doesn't, or the rate is zero
+      None          too early to tell
+
+    The rate is the recent one (readings of this window within the look-back, at least
+    `min_span` apart); with no such history, the average since the window began once it has run
+    for a while."""
+    length, lookback, min_span, min_elapsed = PACE[window]
+    if pct >= 100:
+        return ("eta", 0)
+    mine = [s for s in samples if abs(s[2] - resets_at) < 600 and now - lookback <= s[0] <= now + 60]
+    rate = None
+    when = now
+    if len(mine) >= 2 and mine[-1][0] - mine[0][0] >= min_span:
+        rate = (mine[-1][1] - mine[0][1]) / (mine[-1][0] - mine[0][0])
+        when = mine[-1][0]
+        pct = mine[-1][1]
+    else:
+        elapsed = now - (resets_at - length)
+        if elapsed >= min_elapsed and pct > 0:
+            rate = pct / elapsed
+    if rate is None:
+        return None
+    if rate <= 0:
+        return ("lasts", 0)
+    hits = when + (100.0 - pct) / rate
+    if hits >= resets_at:
+        return ("lasts", 0)
+    return ("eta", max(0, int(hits - now)))
+
 
 
 def _num(value: Any) -> float | None:
@@ -132,6 +193,10 @@ def parse_event(raw: bytes) -> dict[str, Any] | None:
         ev["agent"] = clip_utf8(obj["agent"], AGENT_MAX_BYTES) or None
     if isinstance(obj.get("notification_type"), str):
         ev["notification_type"] = obj["notification_type"][:32]
+    if isinstance(obj.get("pids"), list):
+        pids = [p for p in obj["pids"][:PIDS_MAX] if isinstance(p, int) and not isinstance(p, bool) and 0 < p < 2**31]
+        if pids:
+            ev["pids"] = pids
     limits = obj.get("rate_limits")
     if isinstance(limits, dict):
         clean = {}
@@ -148,7 +213,8 @@ def parse_event(raw: bytes) -> dict[str, Any] | None:
 
 class ClaudeTracker:
     def __init__(self, config: ClaudeConfig, clock: Callable[[], float] = time.time,
-                 usage_source: Callable[[], UsageReading | None] | None = None) -> None:
+                 usage_source: Callable[[], UsageReading | None] | None = None,
+                 focus: Any = None, tokens: TokenStats | None = None) -> None:
         self.config = config
         self.clock = clock      # wall clock: hook timestamps are wall-clock times
         self.sessions: dict[str, _Session] = {}
@@ -172,6 +238,12 @@ class ClaudeTracker:
         self._source_result: UsageReading | None = None
         self._source_thread: threading.Thread | None = None
         self._source_next = float("-inf")
+        # Which terminal window a session is in (window_focus): for "Show on PC" and for noticing
+        # that you are already looking at it. Swappable in tests.
+        self.focus = focus if focus is not None else window_focus
+        # Token totals from Claude Code's transcripts (config.toml `token_stats`).
+        self.tokens = tokens
+        self._hist: dict[str, list[tuple[float, float, float]]] = {}   # usage readings, for the pace
 
     @property
     def capabilities(self) -> set[str]:
@@ -208,7 +280,10 @@ class ClaudeTracker:
                 s = _Session(**{k: row.get(k) for k in _Session.__dataclass_fields__})
                 if (isinstance(s.id, str) and session_id8(s.id) == s.id and s.state in (*RANK, None)
                         and isinstance(s.since, (int, float)) and isinstance(s.last, (int, float))
-                        and all(v is None or isinstance(v, str) for v in (s.project, s.detail, s.agent))):
+                        and all(v is None or isinstance(v, str) for v in (s.project, s.detail, s.agent))
+                        and (s.pids is None or (isinstance(s.pids, list) and len(s.pids) <= PIDS_MAX and all(
+                            isinstance(p, int) and not isinstance(p, bool) and 0 < p < 2**31 for p in s.pids)))
+                        and (s.acked is None or isinstance(s.acked, (int, float)))):
                     self.sessions.setdefault(s.id, s)
             usage, ts = raw.get("usage"), raw.get("usage_ts")
             if isinstance(usage, dict) and isinstance(ts, (int, float)) and ts > self.usage_ts:
@@ -304,6 +379,7 @@ class ClaudeTracker:
             plan = {k: v for k, v in limits.items() if k != MODEL_WINDOW}
             if plan and ts >= self.usage_ts:
                 self._check_usage_alert(plan)
+                self._note_history(plan, ts)
                 self.usage, self.usage_ts = plan, ts
             if limits.get(MODEL_WINDOW) and ts >= self.model_ts:
                 self.model_usage, self.model_ts = limits[MODEL_WINDOW], ts
@@ -320,6 +396,8 @@ class ClaudeTracker:
             s.project = ev["project"]
         if ev.get("agent"):
             s.agent = ev["agent"]
+        if ev.get("pids"):
+            s.pids = ev["pids"]
         s.last = max(s.last, ts)
 
         def enter(state: str, detail: str | None = None) -> None:
@@ -363,18 +441,20 @@ class ClaudeTracker:
     # ---- payload ---------------------------------------------------------
     def payload(self, now: float) -> dict[str, Any]:
         """The `claude` message's data, per PROTOCOL.md."""
-        shown = [s for s in self.sessions.values() if s.state in RANK]
+        shown = [(self._shown_state(s), s) for s in self.sessions.values() if s.state in RANK]
         # Most urgent state first; waiting ones longest-waiting first, the others newest first.
-        shown.sort(key=lambda s: (RANK[s.state], s.since if RANK[s.state] <= RANK["input"] else -s.since, s.id))
+        shown.sort(key=lambda t: (RANK[t[0]], t[1].since if RANK[t[0]] <= RANK["input"] else -t[1].since, t[1].id))
         sessions = []
-        for s in shown[:MAX_SESSIONS]:
+        for state, s in shown[:MAX_SESSIONS]:
             row: dict[str, Any] = {"id": s.id, "agent": s.agent or DEFAULT_AGENT}
             if s.project:
                 row["project"] = s.project
-            row["state"] = s.state
-            if s.state == "permission" and s.detail:
+            row["state"] = state
+            if state == "permission" and s.detail:
                 row["detail"] = s.detail
             row["age_s"] = max(0, int(now - s.since))
+            if s.pids and self.focus.available():
+                row["can_show"] = True       # "Show on PC" can find its window
             sessions.append(row)
         data: dict[str, Any] = {}
         usage: dict[str, Any] = {}
@@ -382,6 +462,7 @@ class ClaudeTracker:
             w = (self.usage or {}).get(window)
             if w and w["resets_at"] > now:
                 usage[window] = {"pct": int(round(w["pct"])), "resets_in_s": int(w["resets_at"] - now)}
+                self._add_pace(usage[window], window, w, now)
         plan_known = bool(usage)
         m = self.model_usage
         if m and m["resets_at"] > now and m.get("label"):
@@ -391,7 +472,66 @@ class ClaudeTracker:
             usage["age_s"] = max(0, int(now - (self.usage_ts if plan_known else self.model_ts)))
             data["usage"] = usage
         data["sessions"] = sessions
+        if self.tokens is not None and (tokens := self.tokens.snapshot(now)):
+            data["tokens"] = tokens
         return data
+
+    # ---- pace ------------------------------------------------------------------
+    def _note_history(self, plan: dict[str, Any], ts: float) -> None:
+        """Keeps the plan windows' readings (a minute apart, or when the percentage moves)."""
+        for window, w in plan.items():
+            if window not in PACE or not _window_ok(w):
+                continue
+            hist = self._hist.setdefault(window, [])
+            if hist and ts - hist[-1][0] < HISTORY_EVERY_S and abs(hist[-1][1] - w["pct"]) < 0.05:
+                continue
+            hist.append((ts, float(w["pct"]), float(w["resets_at"])))
+            del hist[:-HISTORY_MAX]
+
+    def _add_pace(self, entry: dict[str, Any], window: str, w: dict[str, float], now: float) -> None:
+        """`eta_s` / `lasts` for a plan window, when the reading is fresh enough to say."""
+        if window not in PACE or now - self.usage_ts > PACE_STALE_S:
+            return
+        got = forecast(self._hist.get(window, []), w["pct"], w["resets_at"], now, window)
+        if got is None:
+            return
+        if got[0] == "eta":
+            entry["eta_s"] = got[1]
+        else:
+            entry["lasts"] = True
+
+    # ---- the terminal window ------------------------------------------------------
+    def _focused(self, s: _Session, fg: int | None) -> bool:
+        return fg is not None and bool(s.pids) and fg in s.pids
+
+    def _check_focus(self) -> None:
+        """A session whose terminal is in front has been seen: what it waits with is
+        acknowledged (an alert still to come is dropped, a finished turn stops being news)."""
+        if not self.focus.available():
+            return
+        fg = self.focus.foreground_pid()
+        if fg is None:
+            return
+        for s in self.sessions.values():
+            if self._focused(s, fg):
+                s.acked = s.since
+
+    def _shown_state(self, s: _Session) -> str:
+        """What the board is told: a finished turn (`input`) whose terminal was in front is
+        `done`, so the Home tile and Standby stop calling for you. Permission requests and
+        questions stay until they are answered."""
+        return "done" if s.state == "input" and s.acked == s.since else s.state
+
+    def show(self, sid: str) -> None:
+        """"Show on PC": brings the session's terminal window to the front. Blocking. Raises
+        ActionError("unknown id") for a session this tracker doesn't know, ("not supported")
+        without a known terminal or off Windows, and what window_focus.show raises."""
+        s = self.sessions.get(sid) if isinstance(sid, str) else None
+        if s is None:
+            raise ActionError("unknown id")
+        if not s.pids or not self.focus.available():
+            raise ActionError("not supported")
+        self.focus.show(s.pids)
 
     @staticmethod
     def _signature(data: dict[str, Any]) -> str:
@@ -410,6 +550,9 @@ class ClaudeTracker:
         self.drain(now)
         self._poll_usage_source(now)
         self.expire(now)
+        self._check_focus()
+        if self.tokens is not None:
+            self.tokens.update(now)
         data = self.payload(now)
         sig = self._signature(data)
         if sig == self._last_sig and now - self._last_sent < RESEND_S:
@@ -420,12 +563,28 @@ class ClaudeTracker:
 
     def take_alerts(self, now: float | None = None) -> list[tuple[str, str]]:
         """(session, state) for each session that started needing you (a state in `flash_on`)
-        in the last ALERT_FRESH_S, since the last call. A state sent again (omp's heartbeat) or
-        restored after a restart isn't new; one replayed from the spool after the companion was
-        down (a question answered long ago) is too old: neither is here."""
+        in the last ALERT_FRESH_S, since the last call. A permission request or a question is
+        here at once; a finished turn (`input`) after `done_delay_s`, and only if the session is
+        still in that state. Not here: a session whose terminal is in front (you are looking at
+        it), a state sent again (omp's heartbeat) or restored after a restart (isn't new), one
+        replayed from the spool after the companion was down (a question answered long ago)."""
         now = self.clock() if now is None else now
-        alerts, self._alerts = self._alerts, []
-        return [(sid, state) for sid, state, ts in alerts if now - ts <= ALERT_FRESH_S]
+        fg = self.focus.foreground_pid() if self.focus.available() else None
+        ready, waiting = [], []
+        for sid, state, ts in self._alerts:
+            s = self.sessions.get(sid)
+            if s is None or s.state != state or s.since != ts:
+                continue                       # gone, answered, or on to something else
+            if s.acked == ts or self._focused(s, fg):
+                continue
+            delay = 0.0 if state in WAITING else self.config.done_delay_s
+            due = ts + delay
+            if delay and now < due:
+                waiting.append((sid, state, ts))
+            elif now - due <= ALERT_FRESH_S:
+                ready.append((sid, state))
+        self._alerts = waiting
+        return ready
 
     def take_usage_alert(self) -> bool:
         """True once when the current session (5-hour window) reached `usage_alert_pct`."""

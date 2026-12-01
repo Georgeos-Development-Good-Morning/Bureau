@@ -28,7 +28,7 @@ def hook_json(event, sid=SID, **extra):
 
 def run_hook(spool, obj, now=T0):
     raw = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
-    return claude_hook.hook_main(io.BytesIO(raw), spool, clock=lambda: now)
+    return claude_hook.hook_main(io.BytesIO(raw), spool, clock=lambda: now, chain=lambda: [])
 
 
 def spool_files(spool):
@@ -362,8 +362,9 @@ def test_usage_windows(spool):
     t = tracker(spool)
     claude_hook.write_event(claude_hook.status_event(STATUS, T0), spool)
     t.drain(T0)
-    assert t.payload(T0 + 35)["usage"] == {"five_hour": {"pct": 42, "resets_in_s": 7165},
-                                           "seven_day": {"pct": 18, "resets_in_s": 400965},
+    # (`lasts`: at the pace of the window so far, neither runs out before it resets)
+    assert t.payload(T0 + 35)["usage"] == {"five_hour": {"pct": 42, "resets_in_s": 7165, "lasts": True},
+                                           "seven_day": {"pct": 18, "resets_in_s": 400965, "lasts": True},
                                            "age_s": 35}
     assert set(t.payload(T0 + 7200)["usage"]) == {"seven_day", "age_s"}   # 5 h window has reset
     assert "usage" not in t.payload(T0 + 401000)

@@ -59,7 +59,7 @@ def test_the_tracker_shows_omp_usage_and_the_newest_reading_wins(tmp_path):
     t.update(T0)                       # asks the source (in its own thread)...
     t._source_thread.join(5)
     data = t.update(T0 + 1)            # ...and the next update shows it
-    assert data["usage"]["five_hour"] == {"pct": 28, "resets_in_s": 7199}
+    assert data["usage"]["five_hour"] == {"pct": 28, "resets_in_s": 7199, "lasts": True}
     assert data["usage"]["seven_day"]["pct"] == 8 and data["usage"]["age_s"] == 31
     assert data["usage"]["seven_day_model"] == {"label": "Fable", "pct": 0, "resets_in_s": 399999}
     assert check_claude(data) == []
