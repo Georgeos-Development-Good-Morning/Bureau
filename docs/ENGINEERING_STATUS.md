@@ -411,8 +411,9 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
   `/update` refuses any request with an `Origin` header.
 - Signed OTA updates as an **opt-in** profile (`firmware/sdkconfig.signed`: RSA-3072,
   no Secure Boot, no eFuses; build unsigned, sign with `tools/signing.sh` or the
-  `firmware-signed` CI job when a `BUREAU_SIGNING_KEY` secret exists). Shipped defaults stay
-  unsigned. See docs/SECURITY.md.
+  `firmware-signed` CI job when a `BUREAU_SIGNING_KEY` secret exists). Developer builds of
+  the defaults stay unsigned; release images ("Draft release" workflow) are the signed profile,
+  signed with that secret, and the workflow fails without it. See docs/SECURITY.md.
 - On-screen Wi-Fi: up to 5 saved networks (`wifi_store.c`, NVS, never logged), tried in
   range by last success then RSSI, menuconfig network last; set-up screen (scan, keyboard,
   connecting/failure states) from Settings > Wi-Fi and by itself after 30 s without a network.

@@ -69,8 +69,11 @@ a sniffed token can read the screen while the switch is on: leave it off when no
   Switching the setting off is done on the board's own screen.
 - Updates found on GitHub Releases by the companion (`[updates]` in `config.toml`) are only
   *offered*: the board asks first, and the image is downloaded after the tap (https, GitHub's
-  hosts only, size cap, SHA-256 when published). Release assets are not signed with your own key,
-  so a board running the signed-update profile refuses them.
+  hosts only, size cap, SHA-256 when published). Release images are built with the signed-update
+  profile and signed with the repository's `BUREAU_SIGNING_KEY` by the "Draft release" workflow
+  (it fails rather than draft an unsigned image), so a board running that profile with the same
+  key takes them, and a board on the default profile that installs one moves to the signed
+  profile. A board signed with a different key refuses them.
 - An attacker on the LAN can stop a pairing in progress by sending 5 wrong
   codes (denial of service); the user waits a minute and opens a new code.
 - mDNS answers can be spoofed on the LAN, and the companion sends its token to whatever

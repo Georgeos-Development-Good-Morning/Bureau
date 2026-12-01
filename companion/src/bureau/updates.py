@@ -13,7 +13,8 @@ What this does and never does:
   in size, and checked against a SHA-256 when the release publishes one. The system's proxy is
   honoured for this internet download; the board itself is always reached directly (ota.py).
 - A board running signed-update firmware only takes images signed with its own key. Release
-  assets are not, so such a board refuses them: that is reported, once per version.
+  images are signed with the repository's key ("Draft release" workflow); one signed with
+  another key, or an older unsigned release, is refused: that is reported, once per version.
 """
 
 from __future__ import annotations

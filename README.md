@@ -706,8 +706,10 @@ release at connect and every 6 hours, and offers a strictly newer `bureau.bin` t
 "Update available: vX.Y.Z (from GitHub). Install now?" (Install / Not now). Only after Install
 is the image downloaded (https from github.com, size cap, SHA-256 checked when the release
 publishes one) and sent. Not now is remembered for that version (`updates-state.json` next to
-`config.toml`). A board running the signed-update profile refuses release images (they are not
-signed with your key). Settings, in `config.toml`:
+`config.toml`). Release images are the signed-update profile, signed with the repository's
+`BUREAU_SIGNING_KEY` (the "Draft release" workflow won't draft one without it): a board on the
+default profile that installs one moves to the signed profile, and from then on takes only
+images signed with that key. Settings, in `config.toml`:
 
 ```toml
 [updates]
