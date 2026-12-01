@@ -15,11 +15,11 @@ int main(void)
     // Defaults: full brightness, a dim night, sounds on, no touch clicks.
     CHECK(s.num[SETN_BRIGHTNESS] == 100 && s.num[SETN_NIGHT_BRIGHTNESS] == 20 && s.num[SETN_VOLUME] == 60);
     CHECK(s.on[SET_SOUND] && s.on[SET_SOUND_CLAUDE] && !s.on[SET_SOUND_TOUCH]);
-    CHECK(SET_COUNT <= 32 && SET_SOUND == 26);  // appended after the 26 older bits, in order
+    CHECK(SET_COUNT <= 64 && SET_SOUND == 26);  // appended after the 26 older bits, in order
     CHECK(s.on[SET_CLAUDE_ALERTS] && SET_CLAUDE_ALERTS == 29);  // on by default, appended
     CHECK(s.on[SET_TAB_WEATHER] && SET_TAB_WEATHER == 30);  // on by default, appended
-
-    CHECK(!s.on[SET_DEBUG] && SET_DEBUG == 31 && SET_COUNT == 32);  // the debug pages: off by default, last bit
+    CHECK(s.on[SET_CONFIRM_UPDATES] && SET_CONFIRM_UPDATES == 31);  // firmware needs a tap by default
+    CHECK(!s.on[SET_DEBUG] && SET_DEBUG == 32 && SET_COUNT == 33);  // the debug pages: off by default, second word
 
     // Nothing saved (a firmware from before number settings): defaults stay.
     settings_nums_apply(&s, NULL, 0);

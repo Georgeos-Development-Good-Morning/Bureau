@@ -4,6 +4,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 void hub_server_start(void);
 
@@ -30,3 +31,5 @@ bool hub_server_host_ok(struct httpd_req *req);
 // constant time). A wrong token pauses the address the request came from, and nobody else:
 // within a second, every check from that address fails (hub_auth_t). Web server task only.
 bool hub_server_req_token_ok(struct httpd_req *req, const char *token);
+// The address the request came from, as hub_port_peer() gives it (0 = unknown). Web server task only.
+uint32_t hub_server_req_peer(struct httpd_req *req);

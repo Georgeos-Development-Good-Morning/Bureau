@@ -60,6 +60,17 @@ a sniffed token can read the screen while the switch is on: leave it off when no
   accepted. The image declares its own version, so a token holder who sends `--force` still
   installs an older image. Only eFuse anti-rollback (`secure_version`) would stop that, and
   it is not enabled.
+- **Firmware updates need a tap on the board** (Settings > Computer > "Confirm updates here",
+  on by default; PROTOCOL.md, "Allow on the board first"). A token holder, and a sniffed or
+  impersonated token, can no longer install anything without someone looking at the screen:
+  Deny, or 60 s without an answer, is `403`, and after a refusal nobody can ask again for 15 s.
+  It does not replace the signed-update profile: a person can be tricked into tapping Allow,
+  and the version shown is the asker's claim (the board checks the image itself afterwards).
+  Switching the setting off is done on the board's own screen.
+- Updates found on GitHub Releases by the companion (`[updates]` in `config.toml`) are only
+  *offered*: the board asks first, and the image is downloaded after the tap (https, GitHub's
+  hosts only, size cap, SHA-256 when published). Release assets are not signed with your own key,
+  so a board running the signed-update profile refuses them.
 - An attacker on the LAN can stop a pairing in progress by sending 5 wrong
   codes (denial of service); the user waits a minute and opens a new code.
 - mDNS answers can be spoofed on the LAN, and the companion sends its token to whatever

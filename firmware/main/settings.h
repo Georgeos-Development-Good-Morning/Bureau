@@ -41,6 +41,8 @@ enum {
     SET_SOUND_TOUCH,    // a short click on each tap
     SET_CLAUDE_ALERTS,  // a pop-up when a Claude Code session needs approval or has a question
     SET_TAB_WEATHER,    // the Weather app (forecast) in the dock and "All apps"
+    SET_CONFIRM_UPDATES, // ask on the screen before a computer installs firmware (on by default)
+    // Bits from 32 on are saved in a second word ("set_bits2"); older firmware ignores it.
     SET_DEBUG,          // GET /debug/screenshot and /debug/perf answer a paired computer (off by default)
     SET_COUNT
 };

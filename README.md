@@ -660,9 +660,10 @@ installed). Global options: `--host`, `--port`, `-v`.
 | `bureau autostart [--enable \| --disable \| --status]` | Start at login (per user, no admin) |
 | `bureau doctor` | What this machine supports, sample payloads, Claude hooks, board health; never prints secrets |
 | `bureau board-info` | The board's firmware, uptime, reset reason, memory and Wi-Fi from its last report |
-| `bureau update FILE` | Send firmware to the board over Wi-Fi |
+| `bureau update FILE` | Send firmware to the board over Wi-Fi (after you tap Allow on the board) |
 | `bureau screenshot [OUT.png]` | Save what the board's screen shows (PNG with the `art` extra, else BMP). Needs Settings > Computer > Debug pages on; off by default |
 | `bureau perf [--json]` | The board's frame timing, touch, heap and stack numbers (same switch) |
+| `bureau check-update` | Look for newer firmware on GitHub Releases; prints what it finds, installs nothing |
 | `bureau set-token` | Store a board token by hand (pairing is easier) |
 | `bureau set-stm-key` | Store the STM API key |
 | `bureau set-transit-key` | Store a Transit app API key |
@@ -685,6 +686,29 @@ The screen shows progress and the board restarts. The new image is only
 confirmed after it gets back on Wi-Fi and runs for 30 seconds; otherwise the
 board returns to the previous one at its next restart. Updates need a paired
 computer or a menuconfig token.
+
+**The board asks first.** `bureau update` shows "Install new firmware? ... Allow / Deny" on the
+board's screen and waits up to a minute for a tap (Deny or no answer: nothing is installed, and
+the command says "refused on the board" or "nobody answered on the board"). A board whose
+firmware is older than this feature doesn't ask; the image goes straight to it once, and the
+next update (from then on) needs the tap. Turn the question off in Settings > Computer >
+"Confirm updates here". If the board can't be reached, `bureau update` says so and sends
+nothing; no firmware image is ever queued.
+
+**Updates from GitHub Releases.** While connected, the companion looks at the project's latest
+release at connect and every 6 hours, and offers a strictly newer `bureau.bin` to the board:
+"Update available: vX.Y.Z (from GitHub). Install now?" (Install / Not now). Only after Install
+is the image downloaded (https from github.com, size cap, SHA-256 checked when the release
+publishes one) and sent. Not now is remembered for that version (`updates-state.json` next to
+`config.toml`). A board running the signed-update profile refuses release images (they are not
+signed with your key). Settings, in `config.toml`:
+
+```toml
+[updates]
+firmware = true        # false: never look
+interval_h = 6
+repo = "owner/name"    # where releases come from (default: this project's)
+```
 
 ## Security
 

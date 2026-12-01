@@ -742,6 +742,38 @@ is refused unless forced. `BUILD` follows the commit the image was built from
 (`firmware/version.cmake`: hours since 2026-01-01 UTC), so an older commit is an older
 version (see docs/SECURITY.md).
 
+### Allow on the board first
+
+Before an image is accepted, someone at the board says yes. A computer asks, waits, then sends
+the image with the answer; no connection is held open while the person decides. All three
+requests need the `X-Bureau-Token` header and no `Origin`, exactly like `POST /update`.
+
+1. `POST /update/request` (no body). Optional headers: `X-Bureau-Computer` (who asks, shown on
+   the screen), `X-Bureau-Version` (the image's version, as the asker read it; unverified, shown
+   as `vX`), `X-Bureau-Force: 1` (a deliberate downgrade; the screen says OLDER),
+   `X-Bureau-Source: github` (found on GitHub Releases: the question reads "Update available ...
+   Install now?" with Install / Not now). The board shows a full-screen question and answers
+   `200 {"id":"<16 hex>","state":"asking","wait_s":60}`. With Settings > Computer > "Confirm
+   updates here" off it answers `"state":"allowed"` at once. `409`: another question is open.
+   `429`: one was refused or went unanswered in the last 15 s.
+2. `GET /update/status` with `X-Bureau-Grant: <id>` (about once a second): `200
+   {"state":"asking|allowed|denied|timeout|unknown","remaining_s":N}`. `unknown`: wrong id or
+   address, or an Allow that ran out (5 minutes). Only the address that asked can poll.
+3. `POST /update` with the image and `X-Bureau-Grant: <id>` once the state is `allowed`. The
+   grant is good for one image, for the address that asked. Without a valid grant the answer is
+   `403` ("not allowed on the board (ask again)").
+
+No answer on the board for 60 s counts as Deny. The screen ignores Allow for a moment after the
+question appears or the screen wakes (the touch that wakes it must not answer).
+
+Compatibility. A board from before this (404 on `/update/request`): the companion sends the
+image directly, as before, and says so. A companion from before this (`POST /update` with no
+grant) to a board with the question on: the board asks for it (the question names "an older
+companion") and that request waits, up to 60 s, for the tap; it is refused with `403`
+`refused on the board` or `nobody answered on the board`. That wait holds the board's web server
+for its duration, which is why current companions ask first. There is no remote way to change
+the board's Wi-Fi settings (they are only changed on the screen), so nothing else needs this.
+
 ## Debug pages (HTTP)
 
 Two read-only pages for a paired computer, **off by default**: the "Debug pages" switch in the

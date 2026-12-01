@@ -279,6 +279,21 @@ int ui_page_obj_count(int tab);
 void ui_set_album_art(const uint8_t *rgb565, int w, int h);
 // Covers the screen with "Updating... 42 %" during a firmware update; a negative value removes it.
 void ui_show_update(int percent);
+
+// "Allow?" before a firmware update: a full-screen question over everything. `computer` is who
+// asks; `version` the firmware it names ("" = unknown); `older` marks a deliberate downgrade;
+// `github` words it as an update found on GitHub ("Install" / "Not now"). It keeps the screen
+// awake, ignores Allow for a moment after it appears or after the screen wakes (the touch that
+// wakes it must not answer), and goes away by itself when `still_open()` says the board stopped
+// asking. `answer(true|false)` runs on the UI task. NULL callbacks (the simulator) are skipped.
+typedef struct {
+    void (*answer)(bool allow);
+    bool (*still_open)(void);
+} ui_update_ask_cb_t;
+void ui_update_ask(const char *computer, const char *version, bool older, bool github, const ui_update_ask_cb_t *cb);
+void ui_update_ask_hide(void);
+// The Settings switch "Confirm updates here" (on by default). Read from the web server task.
+bool ui_confirm_updates(void);
 // Provided by the platform (display.c on the board): turns the screen's light on or off.
 void ui_platform_backlight(bool on);
 // NULL empties the GitHub tab.

@@ -74,6 +74,29 @@ Not run on the board: host tests, simulator renders and an ESP-IDF 6.1.1 build o
   so there the search fallback is used. Position is the player's whole seconds plus time since:
   lines can be up to ~0.5 s off. Unmeasured on hardware.
 
+## Allow on the board, GitHub offers, offline state (2026-11-30, branch feat/allow-and-queue)
+
+Not run on the board: host tests, simulator renders, companion tests and an ESP-IDF 6.1.1 build only.
+
+- Firmware updates ask on the board first (`ota_consent.c`, tested in `tests/test_ota_consent.c`;
+  dialog in `ui.c`; protocol in PROTOCOL.md "Allow on the board first"). Setting
+  `SET_CONFIRM_UPDATES`, on by default. To check on the board: the question wakes a dark screen;
+  a touch that wakes it must not Allow; 60 s of nothing counts as Deny; an update from an
+  older companion (waits inside `POST /update`) still works; `bureau update` after this
+  firmware needs a tap.
+- No remote path changes the board's Wi-Fi: networks are joined only from its own screen
+  (`net.c`). There is nothing to put behind the question there, so nothing was added.
+- Companion: `[updates]` + `bureau check-update`; the offer runs as a session task
+  (`updates.py`), the board's tap always decides, nothing is queued.
+- Offline state. Read of `app.py` / `feeds.py`: every feed forgets what it last sent when a
+  session begins (`FeedRunner.run`: `feed.last = None`), `config` is sent at the start of each
+  session, and the Claude tracker, lights, media and cover all re-send in `begin()`. So all
+  *state* the companion owns (stats, media, lights, Claude, transit, GitHub, countdowns, uptime,
+  shortcuts) is already latest-wins and re-sent on reconnect, and a stream is never replayed.
+  What is lost on a drop is only an `action_result` for a tap whose session ended: the board
+  forgot the tap with its session, so replaying it would be wrong. No outbox was added: it would
+  have had nothing to hold. Pinned by `test_state_is_sent_again_in_the_next_session`.
+
 ## Maintenance pass (2026-11-30)
 
 Not run on the board: host tests, simulator renders and ESP-IDF 6.1.1 builds only.

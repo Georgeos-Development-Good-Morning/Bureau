@@ -106,7 +106,11 @@ def test_firmware_upload_goes_straight_to_the_board(system_proxy, tmp_path):
             pass
 
         def do_POST(self):
-            got["size"] = len(self.rfile.read(int(self.headers["Content-Length"])))
+            got["size"] = len(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+            if self.path == "/update/request":      # a board from before updates asked: no such page
+                self.send_response(404)
+                self.end_headers()
+                return
             got["token"] = self.headers.get("X-Bureau-Token")
             self.send_response(200)
             self.end_headers()

@@ -1,5 +1,5 @@
 """bureau [run] | tray | self-update | init | pair | autostart | set-token | set-stm-key | set-transit-key | transit-find | set-github-token | set-govee-key | govee-scan
-| update | doctor | board-info | screenshot | perf
+| update | check-update | doctor | board-info | screenshot | perf
 | claude-hook | claude-statusline | claude-setup | omp-setup"""
 
 from __future__ import annotations
@@ -73,6 +73,8 @@ def _main(argv: list[str]) -> None:
     up = sub.add_parser("update", help="send new firmware to the board over Wi-Fi")
     up.add_argument("file", help="the firmware file (bureau.bin)")
     up.add_argument("--force", action="store_true", help="install even if the image is older than the board's firmware")
+    cu = sub.add_parser("check-update", help="look for newer firmware on GitHub Releases (installs nothing)")
+    cu.add_argument("--board-version", help="the board's firmware version (default: its last report to the companion)")
     sub.add_parser("doctor", help="show what this machine supports")
     sub.add_parser("board-info", help="the board's memory, uptime and Wi-Fi, from its last report")
     ss = sub.add_parser("screenshot", help="save what the board's screen shows (needs Debug pages on, in its Settings)")
@@ -187,6 +189,10 @@ def _main(argv: list[str]) -> None:
         else:
             ok = debug.perf(host, port, cfg.token, as_json=args.json)
         raise SystemExit(0 if ok else 1)
+    if args.cmd == "check-update":
+        from .updates import check_update_main
+
+        raise SystemExit(check_update_main(config.load(), args.board_version))
     if args.cmd == "doctor":
         doctor()
         return

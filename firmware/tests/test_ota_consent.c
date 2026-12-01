@@ -1,0 +1,89 @@
+// The "Allow?" logic for firmware updates (main/ota_consent.c). Run by build.sh.
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "ota_consent.h"
+
+static int checks;
+#define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
+
+#define ID "0123456789abcdef"
+#define PC 7u
+
+static oc_t c;
+static oc_req_t ask(uint32_t now, uint32_t peer, const char *id, bool enabled)
+{
+    return oc_request(&c, now, peer, id, "DESK-PC", "1.2.3", false, false, enabled);
+}
+
+int main(void)
+{
+    oc_init(&c);
+    // Nothing asked: nothing to poll, nothing to spend.
+    CHECK(oc_status(&c, 0, PC, ID) == OC_IDLE && !oc_consume(&c, 0, PC, ID) && !oc_asking(&c, 0));
+
+    // Ask, wait, Allow, send once.
+    CHECK(ask(1000, PC, ID, true) == OC_REQ_ASKING);
+    CHECK(oc_asking(&c, 1000) && oc_remaining_s(&c, 1000) == 60 && oc_remaining_s(&c, 31000) == 30);
+    CHECK(strcmp(c.computer, "DESK-PC") == 0 && strcmp(c.version, "1.2.3") == 0);
+    CHECK(oc_status(&c, 2000, PC, ID) == OC_ASKING);
+    CHECK(!oc_consume(&c, 2000, PC, ID));                       // not before the tap
+    CHECK(oc_status(&c, 2000, PC + 1, ID) == OC_IDLE);          // another peer learns nothing
+    CHECK(oc_status(&c, 2000, PC, "ffffffffffffffff") == OC_IDLE);
+    CHECK(oc_answer(&c, 5000, true) && !oc_asking(&c, 5000));
+    CHECK(oc_status(&c, 5000, PC, ID) == OC_ALLOWED);
+    CHECK(!oc_consume(&c, 5000, PC + 1, ID) && !oc_consume(&c, 5000, PC, "ffffffffffffffff"));
+    CHECK(oc_consume(&c, 6000, PC, ID));
+    CHECK(!oc_consume(&c, 6000, PC, ID));                       // one image per Allow
+    CHECK(!oc_answer(&c, 7000, true));                          // a late tap does nothing
+
+    // A grant that was not used runs out.
+    CHECK(ask(10000, PC, ID, true) == OC_REQ_ASKING && oc_answer(&c, 11000, true));
+    CHECK(!oc_consume(&c, 11000 + OC_GRANT_MS, PC, ID));
+
+    // Deny: 403 for the asker, and nobody may ask again for a while.
+    CHECK(ask(1000000, PC, ID, true) == OC_REQ_ASKING && oc_answer(&c, 1001000, false));
+    CHECK(oc_status(&c, 1001000, PC, ID) == OC_DENIED && !oc_consume(&c, 1001000, PC, ID));
+    CHECK(ask(1002000, PC, ID, true) == OC_REQ_COOLDOWN);
+    CHECK(ask(1001000 + OC_COOLDOWN_MS, PC + 1, ID, true) == OC_REQ_ASKING);
+
+    // Nobody answers: the question times out, the same way, and cools down.
+    oc_init(&c);
+    CHECK(ask(500, PC, ID, true) == OC_REQ_ASKING);
+    CHECK(oc_asking(&c, 500 + OC_ASK_MS - 1));
+    CHECK(!oc_asking(&c, 500 + OC_ASK_MS));
+    CHECK(oc_status(&c, 500 + OC_ASK_MS, PC, ID) == OC_TIMEOUT);
+    CHECK(!oc_answer(&c, 500 + OC_ASK_MS + 10, true));          // a tap after the timeout
+    CHECK(ask(500 + OC_ASK_MS + 10, PC, ID, true) == OC_REQ_COOLDOWN);
+    CHECK(ask(500 + OC_ASK_MS + OC_COOLDOWN_MS, PC, ID, true) == OC_REQ_ASKING);
+
+    // One question at a time; the same asker repeating itself gets the same question.
+    oc_init(&c);
+    CHECK(ask(0, PC, ID, true) == OC_REQ_ASKING);
+    CHECK(ask(1000, PC + 1, "aaaaaaaaaaaaaaaa", true) == OC_REQ_BUSY);
+    CHECK(ask(2000, PC, "bbbbbbbbbbbbbbbb", true) == OC_REQ_ASKING && strcmp(c.id, ID) == 0);
+    CHECK(oc_answer(&c, 3000, true));
+    CHECK(ask(4000, PC + 1, "cccccccccccccccc", true) == OC_REQ_BUSY);   // a grant is still out
+
+    // Setting off: allowed at once, still bound to the asker and spent once.
+    oc_init(&c);
+    CHECK(ask(0, PC, ID, false) == OC_REQ_ALLOWED && !oc_asking(&c, 0));
+    CHECK(oc_consume(&c, 10, PC, ID) && !oc_consume(&c, 20, PC, ID));
+
+    // Names and versions are cleaned before they are shown.
+    oc_init(&c);
+    oc_request(&c, 0, PC, ID, "evil\x1b[2Jname\n", "1.0 <b>\n", true, true, true);
+    CHECK(!strchr(c.computer, 0x1b) && !strchr(c.computer, '\n'));
+    CHECK(!strchr(c.version, ' ') && !strchr(c.version, '<') && !strchr(c.version, '\n'));
+    CHECK(c.older && c.github);
+
+    // The clock may wrap.
+    oc_init(&c);
+    uint32_t t = 0xFFFFFFFFu - 5000;
+    CHECK(ask(t, PC, ID, true) == OC_REQ_ASKING && oc_asking(&c, t + 30000));
+    CHECK(!oc_asking(&c, t + OC_ASK_MS));
+
+    printf("ota_consent tests passed (%d checks)\n", checks);
+    return 0;
+}

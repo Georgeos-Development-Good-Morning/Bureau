@@ -38,6 +38,7 @@ from .providers.common.lights import Lights
 from .providers.common.transit_app import TransitApp
 from .providers.common.transit_stm import StmTransit
 from .providers.common.uptime import Uptime
+from .updates import Updater
 
 log = logging.getLogger(__name__)
 
@@ -169,6 +170,10 @@ class Companion:
                                     tokens=TokenStats() if config.claude.enabled and config.claude.token_stats else None)
         self.cover = Cover(lambda: self.p.media.artwork())   # the album cover the board has
         self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
+        self.board_firmware: str | None = None         # its firmware version, from `welcome`
+        self.updater = Updater(config.host, config.port, config.token, repo=config.updates.repo,
+                               github_token=config.github.token, interval_h=config.updates.interval_h,
+                               computer=clip_utf8(computer_name(), 31))
         self._yielding: BoardBusy | None = None   # set while another companion has the board
         # What the tray icon shows: "connecting" | "connected" | "busy" | "error", and a short why.
         self.state = "connecting"
@@ -374,6 +379,8 @@ class Companion:
         log.info("connected to board (firmware %s)", printable(reply.data.get("firmware", "?"), 32))
         self.set_state("connected", f"firmware {printable(reply.data.get('firmware', '?'), 32)}")
         welcome = reply.data
+        fw = welcome.get("firmware")
+        self.board_firmware = printable(fw, 32) if isinstance(fw, str) else None
 
         await ws.send(Message("config", self.config_payload()).encode())
 
@@ -404,6 +411,20 @@ class Companion:
             tg.create_task(recv_loop())
             for feed in self.active_feeds():
                 tg.create_task(runner.run(feed, welcome))
+            if self.config.updates.firmware:
+                tg.create_task(self._firmware_updates())
+
+    async def _firmware_updates(self) -> None:
+        """Looks for newer firmware on GitHub now and then and offers it to the board (updates.py).
+        The board's own question decides; a failure here never ends the session."""
+        # The token may have changed since this companion started (`bureau pair` meanwhile).
+        self.updater.token = self.config.token
+        try:
+            await self.updater.run(lambda: self.board_firmware)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:
+            self._trouble("firmware updates", e)
 
     def _light_alert(self, alerts: list[tuple[str, str]], usage_hit: bool = False) -> None:
         """The `flash_lights` turn a colour for a few seconds, then back to their own (Lights.alert,
