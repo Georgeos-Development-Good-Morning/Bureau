@@ -10,7 +10,8 @@ There is no network listener. Only a whitelist of fields is ever written: the
 event name, the first 8 hex characters of the session id, the last component
 of the working directory, the notification type, the tool name, the agent's
 name (sent by other AI tools that feed this hook, e.g. omp; Claude Code sends
-none) and the rate-limit numbers. Prompt text, tool arguments, tool output,
+none), the rate-limit numbers and, on Windows, the process ids of the hook's parents (up to
+the desktop shell), so "Show on PC" can find the session's terminal window. Prompt text, tool arguments, tool output,
 transcript paths and messages are never written, whatever the caller sends.
 
 Spool file (one event per file, at most MAX_FILE_BYTES):
@@ -32,7 +33,7 @@ import random
 import sys
 import time
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Callable
 
 SPOOL_VERSION = 1
 MAX_FILE_BYTES = 4096          # the companion ignores bigger files
@@ -48,6 +49,13 @@ HOOK_EVENTS = frozenset({
     "PostToolUse", "Notification", "Stop", "SubagentStop",
 })
 STATUS_EVENT = "StatusLine"
+# Events that carry the process chain: not PostToolUse (after every tool call: it would cost a
+# process snapshot each time), nor the ones that end a session.
+PIDS_EVENTS = frozenset({"SessionStart", "UserPromptSubmit", "PermissionRequest", "Notification", "Stop"})
+PIDS_MAX = 12
+# Where the walk up the parents stops: above these is the desktop, not a terminal.
+_DESKTOP_EXES = frozenset({"explorer.exe", "winlogon.exe", "services.exe", "wininit.exe", "userinit.exe",
+                           "svchost.exe", "csrss.exe", "smss.exe", "system"})
 WINDOWS = ("five_hour", "seven_day")
 _HEX = frozenset("0123456789abcdef")
 
@@ -109,8 +117,57 @@ def rate_limits(raw: Any) -> dict[str, dict[str, float]] | None:
     return out or None
 
 
-def hook_event(obj: Any, now: float) -> dict[str, Any] | None:
-    """A hook's stdin JSON -> the spool event to write (whitelisted fields only), or None."""
+def process_chain(limit: int = PIDS_MAX) -> list[int]:
+    """Process ids of this process's parents, nearest first, up to (not including) the
+    desktop shell. Windows only (`[]` elsewhere or on any failure): "Show on PC" looks for the
+    session's terminal window among them. Standard library only (ctypes)."""
+    if sys.platform != "win32":
+        return []
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class ProcessEntry(ctypes.Structure):
+            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
+                        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_size_t),
+                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
+                        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
+                        ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_wchar * 260)]
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.restype = ctypes.c_void_p
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.Process32FirstW.argtypes = k32.Process32NextW.argtypes = [ctypes.c_void_p, ctypes.POINTER(ProcessEntry)]
+        k32.CloseHandle.argtypes = [ctypes.c_void_p]
+        snap = k32.CreateToolhelp32Snapshot(0x2, 0)       # TH32CS_SNAPPROCESS
+        if not snap or snap == ctypes.c_void_p(-1).value:
+            return []
+        table: dict[int, tuple[int, str]] = {}
+        try:
+            entry = ProcessEntry()
+            entry.dwSize = ctypes.sizeof(ProcessEntry)
+            ok = k32.Process32FirstW(snap, ctypes.byref(entry))
+            while ok:
+                table[entry.th32ProcessID] = (entry.th32ParentProcessID, entry.szExeFile.lower())
+                ok = k32.Process32NextW(snap, ctypes.byref(entry))
+        finally:
+            k32.CloseHandle(snap)
+        chain: list[int] = []
+        pid = table.get(os.getpid(), (0, ""))[0]
+        while pid and pid in table and pid not in chain and len(chain) < limit:
+            parent, exe = table[pid]
+            if exe in _DESKTOP_EXES:
+                break
+            chain.append(pid)
+            pid = parent
+        return chain
+    except Exception:       # noqa: BLE001 - a hook must never get in Claude's way
+        return []
+
+
+def hook_event(obj: Any, now: float, chain: Callable[[], list[int]] | None = None) -> dict[str, Any] | None:
+    """A hook's stdin JSON -> the spool event to write (whitelisted fields only), or None.
+    `chain` gives the process ids to record for the events that carry them (process_chain)."""
     if not isinstance(obj, dict):
         return None
     name = obj.get("hook_event_name")
@@ -124,6 +181,8 @@ def hook_event(obj: Any, now: float) -> dict[str, Any] | None:
     # tools feeding this hook name themselves ("omp").
     if agent := _token(obj.get("agent"), AGENT_MAX_BYTES):
         ev["agent"] = agent
+    if chain is not None and name in PIDS_EVENTS and (pids := chain()):
+        ev["pids"] = pids
     if name in ("PermissionRequest", "PostToolUse"):
         if tool := _token(obj.get("tool_name"), TOOL_MAX_BYTES):
             ev["tool"] = tool
@@ -220,11 +279,11 @@ def _parse(raw: bytes | None) -> Any:
 
 # ---- entry points -----------------------------------------------------------
 def hook_main(stdin: BinaryIO | None = None, spool: Path | None = None,
-              clock=time.time) -> int:
+              clock=time.time, chain=process_chain) -> int:
     """`bureau claude-hook`: never prints, never fails, always exits 0."""
     try:
         obj = _parse(read_stdin(stdin or sys.stdin.buffer))
-        if (ev := hook_event(obj, clock())) is not None:
+        if (ev := hook_event(obj, clock(), chain)) is not None:
             write_event(ev, spool)
     except BaseException:       # noqa: BLE001 - a hook must never get in Claude's way
         pass

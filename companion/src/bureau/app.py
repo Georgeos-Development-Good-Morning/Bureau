@@ -17,6 +17,7 @@ import websockets
 from websockets.exceptions import ConnectionClosed
 
 from . import __version__, art, protocol
+from .claude_hook import session_id8
 from .config import Config
 from .cover import Cover
 from .feeds import (COUNTDOWNS_PERIOD_S, GITHUB_PERIOD_S, TRANSIT_PERIOD_S, UPTIME_PERIOD_S, ClaudeFeed, Feed,
@@ -27,6 +28,7 @@ from .providers import Providers
 from .providers.base import ActionError
 from .providers.common import omp_usage
 from .providers.common.claude import ClaudeTracker
+from .providers.common.claude_tokens import TokenStats
 from .providers.common.countdowns import Countdowns
 from .providers.common.github import Github
 from .providers.common import lights as lights_mod
@@ -162,7 +164,8 @@ class Companion:
         self.uptime = Uptime(config.sites)
         omp = omp_usage.find_omp() if config.claude.omp_usage else None
         self.claude = ClaudeTracker(config.claude,
-                                    usage_source=functools.partial(omp_usage.read_usage, omp) if omp else None)
+                                    usage_source=functools.partial(omp_usage.read_usage, omp) if omp else None,
+                                    tokens=TokenStats() if config.claude.enabled and config.claude.token_stats else None)
         self.cover = Cover(lambda: self.p.media.artwork())   # the album cover the board has
         self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
         self._yielding: BoardBusy | None = None   # set while another companion has the board
@@ -174,6 +177,7 @@ class Companion:
         self._alerting: asyncio.Future | None = None
         self._usage_pending = False        # the 90 % red is still to show (the lights were busy)
         self._shortcut_at: dict[str, float] = {}   # when each shortcut was last launched
+        self._show_at = float("-inf")      # when a session's window was last brought to the front
         self._launches: collections.deque[float] = collections.deque()   # every launch in the last window
         # Everything sent to the board, in the order the session starts it (feeds.py). A feed
         # runs when it has its capability; `bureau doctor` shows a sample of each.
@@ -242,7 +246,7 @@ class Companion:
             log.warning("malformed action %s", _short(msg.data))
             return None
         aid = str(raw_id)
-        if kind not in ("media", "shortcut", "light"):
+        if kind not in ("media", "shortcut", "light", "agent"):
             if kind == "alert":
                 log.info("alert action %s", _short(aid))
             else:
@@ -283,6 +287,18 @@ class Companion:
             self._launches.append(now)
             # Shortcuts can block briefly (launching apps), keep the loop free.
             await asyncio.wait_for(asyncio.to_thread(self.p.shortcuts.run, s), ACTION_TIMEOUT_S)
+        elif kind == "agent":
+            verb, _, sid = aid.partition(":")
+            if verb != "show" or session_id8(sid) != sid:    # only `show:<8 hex>` is a thing
+                log.warning("unknown agent action %s", _short(aid))
+                raise ActionError("unknown id")
+            now = time.monotonic()
+            if now - self._show_at < SHORTCUT_GAP_S:
+                raise ActionError("too soon")
+            self._show_at = now
+            # The tracker looks the session up in what its own hooks recorded; an id it doesn't
+            # know is refused, and the window is found from process ids it wrote, not from the board.
+            await asyncio.wait_for(asyncio.to_thread(self.claude.show, sid), ACTION_TIMEOUT_S)
         elif kind == "light":
             reason = await asyncio.wait_for(asyncio.to_thread(self.lights.handle, aid), ACTION_TIMEOUT_S)
             self.lights_feed.refresh()  # send the new state straight away

@@ -610,6 +610,46 @@ static void claude_window(const cJSON *w, ui_claude_window_t *out)
     out->known = cJSON_IsObject(w) && cJSON_IsNumber(pct) && isfinite(pct->valuedouble);
     out->pct = out->known ? (int)(clamp_num(pct, 0, 0, 100) + 0.5) : 0;
     out->resets_in_s = out->known ? int_or(w, "resets_in_s", -1, 0, BIG) : -1;
+    // The pace forecast (optional): seconds to 100 %, or "it lasts"; both at once: the first wins.
+    const cJSON *eta = cJSON_GetObjectItemCaseSensitive(w, "eta_s");  // a negative one is junk, not "now"
+    bool has_eta = out->known && cJSON_IsNumber(eta) && isfinite(eta->valuedouble) && eta->valuedouble >= 0;
+    out->eta_s = has_eta ? int_or(w, "eta_s", -1, 0, BIG) : -1;
+    out->lasts = out->known && out->eta_s < 0 && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(w, "lasts"));
+}
+
+// `tokens`: exactly 7 day totals, or nothing at all. 64-bit: a heavy day passes 2^31.
+#define TOKENS_MAX 10000000000000.0
+static int64_t token_count(const cJSON *v, bool *ok)
+{
+    if (!cJSON_IsNumber(v) || !isfinite(v->valuedouble)) {
+        *ok = false;
+        return 0;
+    }
+    double d = v->valuedouble;
+    return (int64_t)(d < 0 ? 0 : d > TOKENS_MAX ? TOKENS_MAX : d);
+}
+
+static void claude_tokens(const cJSON *tokens, ui_claude_t *c)
+{
+    const cJSON *days = cJSON_GetObjectItemCaseSensitive(tokens, "days");
+    if (!cJSON_IsArray(days) || cJSON_GetArraySize(days) != UI_CLAUDE_DAYS) return;
+    bool ok = true;
+    int64_t d[UI_CLAUDE_DAYS];
+    for (int i = 0; i < UI_CLAUDE_DAYS; i++) d[i] = token_count(cJSON_GetArrayItem(days, i), &ok);
+    if (!ok) return;
+    memcpy(c->token_days, d, sizeof(d));
+    c->tokens_known = true;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(tokens, "models")) {
+        if (c->n_models >= UI_CLAUDE_MODELS) break;
+        const char *name = str_of(item, "name");
+        bool good = true;
+        int64_t n = token_count(cJSON_GetObjectItemCaseSensitive(item, "tokens"), &good);
+        if (!name || !name[0] || !good) continue;
+        ui_claude_model_t *m = &c->models[c->n_models++];
+        hub_utf8_copy(m->name, sizeof(m->name), name);
+        m->tokens = n;
+    }
 }
 
 void hub_parse_claude(const cJSON *data, ui_claude_t *c)
@@ -627,6 +667,7 @@ void hub_parse_claude(const cJSON *data, ui_claude_t *c)
     if (!c->model_week.known) c->model_label[0] = 0;  // a name with nothing to show under it
     c->usage_known = c->five_hour.known || c->seven_day.known || c->model_week.known;
     c->age_s = c->usage_known ? int_or(usage, "age_s", -1, 0, BIG) : -1;
+    claude_tokens(cJSON_GetObjectItemCaseSensitive(data, "tokens"), c);
 
     static const char *const STATES[] = {[UI_CLAUDE_WORKING] = "working", [UI_CLAUDE_PERMISSION] = "permission",
                                          [UI_CLAUDE_INPUT] = "input", [UI_CLAUDE_DONE] = "done",
@@ -650,6 +691,7 @@ void hub_parse_claude(const cJSON *data, ui_claude_t *c)
         if (detail) hub_utf8_copy(s->detail, sizeof(s->detail), detail);
         if (agent) hub_utf8_copy(s->agent, sizeof(s->agent), agent);
         s->age_s = int_or(item, "age_s", -1, 0, BIG);
+        s->can_show = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "can_show"));
     }
 }
 
@@ -662,6 +704,7 @@ bool hub_parse_action_result(const cJSON *data, ui_action_result_t *r)
     if (strcmp(kind, "shortcut") == 0) r->kind = UI_ACT_SHORTCUT;
     else if (strcmp(kind, "light") == 0) r->kind = UI_ACT_LIGHT;
     else if (strcmp(kind, "media") == 0) r->kind = UI_ACT_MEDIA;
+    else if (strcmp(kind, "agent") == 0) r->kind = UI_ACT_AGENT;
     else return false;  // a kind from a newer companion
     // An id longer than the buffer could only match by accident once cut: drop it.
     if (strlen(id) >= sizeof(r->id)) {

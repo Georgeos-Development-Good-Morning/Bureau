@@ -58,7 +58,7 @@ def test_lights_that_couldnt_be_put_back_are_left_alone():
 
 
 def test_the_tracker_reports_a_new_wait_once():
-    t = ClaudeTracker(ClaudeConfig(True, None, flash_lights=("desk",)), clock=lambda: T0)
+    t = ClaudeTracker(ClaudeConfig(True, None, flash_lights=("desk",), done_delay_s=0), clock=lambda: T0)
     sid = "1e98f4c7"
 
     def ev(name, ts, **extra):

@@ -1,0 +1,66 @@
+{
+  "v": 1,
+  "type": "claude",
+  "data": {
+    "usage": {
+      "five_hour": {
+        "pct": 97,
+        "resets_in_s": 17900,
+        "eta_s": 0
+      },
+      "seven_day": {
+        "pct": 83,
+        "resets_in_s": 604700,
+        "eta_s": 86399
+      },
+      "seven_day_model": {
+        "label": "Fable preview 2",
+        "pct": 64,
+        "resets_in_s": 604700
+      },
+      "age_s": 5
+    },
+    "tokens": {
+      "days": [2147483647, 0, 4800000000, 123456789012, 999, 87654321, 2500000000],
+      "models": [
+        { "name": "Opus 4.5 longid", "tokens": 987654321098 },
+        { "name": "Sonnet 4.5", "tokens": 2500000000 },
+        { "name": "Haiku 3.5", "tokens": 1 }
+      ]
+    },
+    "sessions": [
+      {
+        "id": "a0c4e9f1",
+        "state": "permission",
+        "project": "dotfiles",
+        "agent": "omp",
+        "detail": "mcp__github__create_pr",
+        "age_s": 192,
+        "can_show": true
+      },
+      {
+        "id": "3f2a91c0",
+        "state": "question",
+        "project": "a-project-with-a-really-long-nm",
+        "agent": "Claude Code CLI",
+        "age_s": 86399,
+        "can_show": true
+      },
+      {
+        "id": "77b0e1d2",
+        "state": "working",
+        "project": "website",
+        "agent": "Claude",
+        "age_s": 81
+      },
+      {
+        "id": "5d6e7f80",
+        "state": "done",
+        "project": "notes",
+        "agent": "omp",
+        "age_s": 420,
+        "can_show": true
+      }
+    ]
+  }
+}

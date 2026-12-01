@@ -232,6 +232,23 @@ capability keep their first name, `claude`. Sent when anything changes and at le
   - `seven_day_model`: optional, a weekly limit on one model (Claude's usage screen lists it
     under the plan-wide weekly limit), with `label` (≤ 15 bytes, the model's name). Only omp
     reports it today; without a `label` the board leaves it out. Older boards ignore it.
+  - Pace, optional, on `five_hour` and `seven_day` only: the companion's forecast from the
+    readings it has kept (the recent rate, or the average since the window began), so the
+    board stays dumb. `eta_s` (≥ 0): at this rate the window reaches 100 % in this many
+    seconds, counted from when the message is sent and before it resets; the board shows
+    "Runs out ~14:32" (the clock time when it knows the time, else "in 1 h 40 min").
+    `lasts`: `true` when it won't run out before the reset ("Lasts until reset"). At most one
+    of the two; neither means "too early to tell" (or the reading is more than 15 minutes
+    old), and the board shows nothing, never a guess.
+- `tokens`: optional, Claude Code's token totals counted by the companion from its local
+  transcripts (input + output + cache-creation tokens; cache reads are not counted). Counts
+  only: no text, no paths. Absent when unavailable (no transcripts, nothing in the last 7
+  days, or `token_stats = false`), and the board then hides the widget, never showing 0.
+  - `days`: exactly 7 whole numbers, the computer's local days, oldest first, today last.
+    Anything else and the board ignores `tokens` altogether. The numbers can pass 2^31:
+    the board reads them as 64-bit.
+  - `models`: optional, up to 3 `{ "name", "tokens" }` by their total over those 7 days
+    (`name` ≤ 15 bytes, e.g. `Opus 4.5`).
 - `sessions`: up to 4, most urgent first (`permission`, `question`, `input`, `working`, `done`).
   - `id`: first 8 hex characters of the session id (opaque, for tracking only).
   - `agent`: optional, ≤ 15 bytes: which AI tool the session belongs to (`Claude` for
@@ -247,9 +264,16 @@ capability keep their first name, `claude`. Sent when anything changes and at le
   - `detail`: optional, ≤ 23 bytes. For `permission`, the tool name only (e.g. `Bash`);
     tool arguments and prompt text are never sent.
   - `age_s`: seconds since the session entered this state.
+  - `can_show`: optional, only ever `true`: the companion knows this session's terminal
+    window and `action` `agent` / `show:<id>` can bring it to the front (Windows today). The
+    board shows a "Show" button on the row only then; older boards ignore the field.
+  - A session that is `input` (its turn ended) is sent as `done` once its terminal window
+    has been in front, because it no longer needs you; `permission` and `question` stay
+    until answered.
 - An empty `sessions` array means no active session. Sessions are dropped after
   they end or after 30 minutes without any event.
-- The board cannot answer a permission prompt or a question, or focus a terminal; it only shows state.
+- The board cannot answer a permission prompt or a question; it only shows state, and can ask
+  the computer to bring a session's terminal to the front (`can_show`).
 
 (Earlier drafts of this section had `session_pct`, `weekly_pct` and `resets_at`;
 no released firmware or companion implemented them.)
@@ -417,8 +441,8 @@ leaves the board as it was (shortcuts say "Sent").
 | Field   | Type   | Notes |
 |---------|--------|-------|
 | `id`    | string | The `id` of the action, exactly as the board sent it. |
-| `kind`  | string | `shortcut`, `light` or `media`. (`alert` is reserved and gets no result.) |
-| `ok`    | bool   | `shortcut`: the app, URL, key press or command was **started** (it did not fail to launch; nothing waits for it to finish, so the board says "Started", never "Done"). `media` / `light`: the player or light integration took the request. |
+| `kind`  | string | `shortcut`, `light`, `media` or `agent`. (`alert` is reserved and gets no result.) |
+| `ok`    | bool   | `agent`: the session's window was brought to the front. `shortcut`: the app, URL, key press or command was **started** (it did not fail to launch; nothing waits for it to finish, so the board says "Started", never "Done"). `media` / `light`: the player or light integration took the request. |
 | `error` | string | Only with `"ok": false`, optional. A short reason, at most 40 bytes of UTF-8. |
 
 Use one of these reasons when it fits (anything else is shown as sent): `unknown id`,
@@ -580,6 +604,7 @@ is online), and for `pair`: `bad_code` (wrong code),
 |------------|---------------|---------|
 | `shortcut` | any shortcut id from `config` | Run that shortcut |
 | `media`    | `play_pause`, `next`, `prev`, `seek:73`, `volume:40` | Media control. `seek:<s>`: jump to that second of the track (only sent when `media` said `can_seek` and the duration is known); `volume:<n>`: set the output volume, 0–100 (only when `can_volume`). |
+| `agent`    | `show:<session id>` | Bring that agent session's terminal window to the front, with the id from `claude` `sessions` (only sent for a session with `can_show`). Result: `ok` means the window was raised; `unknown id` for a session the companion doesn't know, `not supported`, `not found` (the terminal is gone), `permission denied` (Windows refused to raise it), `too soon` (at most one a second). The board shows "Started" or "Failed · reason", like a shortcut. |
 | `alert`    | `<alert id>:<action id>` | Reserved, never sent: see `alert` (not implemented) |
 | `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `desk:rgb:FF7A00`, `desk:ct:2700`, `desk:scene:s0`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), set its colour (exactly 6 hex digits) or white (2000–9000 K; both only when `can_color`, and both turn the light on), start one of its `scenes`, run a scene button |
 

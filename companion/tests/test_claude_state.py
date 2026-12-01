@@ -67,4 +67,4 @@ def test_bad_entries_in_the_state_file_are_dropped_not_crashed_on(tmp_path):
     t = ClaudeTracker(cfg, clock=lambda: T0)
     data = t.update(T0 + 1)          # every tick keeps working
     assert [s["project"] for s in data["sessions"]] == ["fire-api"]
-    assert data["usage"] == {"seven_day": {"pct": 9, "resets_in_s": 899}, "age_s": 1}
+    assert data["usage"] == {"seven_day": {"pct": 9, "resets_in_s": 899, "lasts": True}, "age_s": 1}

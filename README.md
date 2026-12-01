@@ -242,6 +242,23 @@ message are still called `claude`. Usage comes from omp when it is installed and
 a Claude plan (`omp usage`, read every 2 minutes; only the percentages and reset times, never
 the account), or from Claude Code's status line; `[claude] omp_usage = false` turns omp's off.
 
+**Pace, tokens and Show.**
+- Under each plan bar the board says where it is heading, worked out on the computer from the
+  readings it has kept: "Runs out ~14:32" or "Lasts until reset" (nothing while it is too early
+  to tell).
+- A **Tokens** pill on the plan card switches it to today's and the week's token totals, seven
+  bars and your top models, counted from the transcripts under `~/.claude/projects` (input,
+  output and cache-write tokens; only counts and model names are kept, never any text).
+  `[claude] token_stats = false` turns it off; without transcripts the pill isn't there.
+- On Windows each session row has a **Show** button that brings that session's terminal window
+  to the front (the hook records its parent processes; the board only names the session, and the
+  computer refuses an id it does not know). It raises the window; it cannot pick a tab in
+  a Windows Terminal window with several.
+- A finished turn flashes the desk lights only if it still waits `[claude] done_delay_s`
+  (30) seconds later, and neither it nor a permission prompt flashes while its terminal is in
+  front of you; a finished turn whose terminal you have looked at stops showing as "Waiting
+  for you". Permission requests and questions are never delayed.
+
 **Desk light alerts.** With `flash_lights = ["desk"]` under `[claude]` (ids from your `[[lights]]`),
 those Govee lights turn **orange for 5 seconds** when a session starts needing you (a permission
 prompt, a question, or its turn ended; `flash_on` narrows that), and **red for 5 seconds** when

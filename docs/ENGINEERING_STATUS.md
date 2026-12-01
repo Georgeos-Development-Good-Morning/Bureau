@@ -25,6 +25,31 @@ doesn't disturb the companion's WebSocket, the chunk seams on an animating scree
 frame numbers (and what they say about TODO #11), and that LVGL's `REFR_START`/`REFR_READY`
 events bracket a whole refresh as assumed.
 
+## Agents extras (2026-11-30, branch feat/agents-extras)
+
+Not run on the board. Idea and some of the shape from deskhub (MIT; credited in
+`claude_tokens.py`); nothing taken from ClawPal.
+- Token totals and a 7-day chart: `providers/common/claude_tokens.py` reads
+  `~/.claude/projects/**/*.jsonl` incrementally (a byte offset per file, whole lines only, a
+  repeated streamed message counted once), keeps counts per local day and model and nothing
+  else, in a background thread every 30 s. input + output + cache-creation tokens (cache
+  reads left out: they'd be thousands of times larger). New optional `tokens` in `claude`;
+  absent when there are no transcripts or nothing in a week, and the board then has no pill.
+  The transcript format is undocumented: if Claude Code changes it the widget just goes away.
+- Pace forecast: `usage.<window>.eta_s` / `lasts`, from the tracker's readings (recent rate
+  over 90 min / 24 h, else the average since the window began); skipped for a reading older
+  than 15 min.
+- Quieter alerts: `[claude] done_delay_s` (30) holds the "turn ended" light flash; a terminal
+  in front clears pending alerts and demotes `input` to `done` in the payload. Windows only
+  (`window_focus.py`, ctypes); elsewhere nothing is cleared.
+- Show on PC: the hook records its parent process ids (Windows, up to the desktop shell), the
+  tracker keeps them per session (`claude-state.json` too), `can_show` marks the sessions,
+  `action` kind `agent` / `show:<id>`. Verified here: the chain, finding the terminal's
+  window and the foreground check against the real Windows Terminal; raising a window that is
+  already in front. Not verified: raising one that is behind another program (Windows'
+  foreground rules; the AttachThreadInput route is the usual workaround), several tabs of one
+  Windows Terminal window, macOS and Linux (no button there).
+
 ## Maintenance pass (2026-11-30)
 
 Not run on the board: host tests, simulator renders and ESP-IDF 6.1.1 builds only.

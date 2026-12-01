@@ -195,6 +195,8 @@ typedef struct {
     bool known;       // false: the companion didn't send this window (never shown as 0 %)
     int pct;          // 0-100
     int resets_in_s;  // seconds until the window resets; -1 = unknown
+    int eta_s;        // pace: seconds until 100 % at the current rate, before the reset; -1 = none sent
+    bool lasts;       // pace: at the current rate it will not run out before the reset
 } ui_claude_window_t;
 
 typedef struct {
@@ -204,7 +206,17 @@ typedef struct {
     int state;         // UI_CLAUDE_*
     char detail[24];   // the tool name, for UI_CLAUDE_PERMISSION; may be ""
     int age_s;         // seconds in this state when sent; -1 = unknown
+    bool can_show;     // the companion can bring this session's terminal to the front ("Show")
 } ui_claude_session_t;
+
+// Token totals (Claude Code's transcripts, counted by the companion): the last 7 days and the top
+// models. Counts only. Unknown (`tokens_known` false) hides the widget; it is never drawn as 0.
+#define UI_CLAUDE_DAYS   7
+#define UI_CLAUDE_MODELS 3
+typedef struct {
+    char name[16];
+    int64_t tokens;
+} ui_claude_model_t;
 
 typedef struct {
     ui_claude_window_t five_hour, seven_day;
@@ -214,10 +226,14 @@ typedef struct {
     int age_s;         // how old the usage reading was when sent; -1 = unknown
     ui_claude_session_t sessions[UI_CLAUDE_SESSIONS];
     int n_sessions;    // most urgent first, as the companion sends them
+    bool tokens_known;
+    int64_t token_days[UI_CLAUDE_DAYS];  // oldest first, the last is today
+    ui_claude_model_t models[UI_CLAUDE_MODELS];
+    int n_models;
 } ui_claude_t;
 
 // The companion's answer to an `action` the board sent. See `action_result` in PROTOCOL.md.
-enum { UI_ACT_SHORTCUT, UI_ACT_LIGHT, UI_ACT_MEDIA };
+enum { UI_ACT_SHORTCUT, UI_ACT_LIGHT, UI_ACT_MEDIA, UI_ACT_AGENT };
 #define UI_ACT_ID_LEN    48
 #define UI_ACT_ERROR_LEN 41  // 40 bytes and the final 0
 

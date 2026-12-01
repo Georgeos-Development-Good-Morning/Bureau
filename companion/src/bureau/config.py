@@ -165,6 +165,8 @@ icon = "lock"
 #
 # [claude]
 # enabled = true
+# done_delay_s = 30       # a finished turn flashes the lights only if it still waits after this long
+# token_stats = true      # token totals on the Agents page, counted from ~/.claude/projects (counts only)
 
 # Agenda tab: are these websites up? Checked every minute, up to 6.
 #
@@ -369,9 +371,15 @@ def _build(raw: dict, folder: Path) -> Config:
     flash_on = tuple(s for s in (cl.get("flash_on", ClaudeConfig.flash_on) if enabled else ())
                      if s in ("permission", "question", "input"))
     usage_alert_pct = max(0, min(100, int(cl.get("usage_alert_pct", 90)))) if flash_lights else 0
+    # A finished turn waits `done_delay_s` (30; 0: no wait) before the lights flash; a permission
+    # request or a question never waits. `token_stats = false` stops reading the transcripts.
+    delay = cl.get("done_delay_s", ClaudeConfig.done_delay_s) if enabled else ClaudeConfig.done_delay_s
+    done_delay_s = float(max(0, min(3600, delay))) if isinstance(delay, (int, float)) and not isinstance(delay, bool) \
+        and delay == delay else ClaudeConfig.done_delay_s
     claude = ClaudeConfig(enabled=enabled, omp_usage=enabled and cl.get("omp_usage", True) is not False,
                           state=folder / "claude-state.json" if enabled else None,
-                          flash_lights=flash_lights, flash_on=flash_on, usage_alert_pct=usage_alert_pct)
+                          flash_lights=flash_lights, flash_on=flash_on, usage_alert_pct=usage_alert_pct,
+                          done_delay_s=done_delay_s, token_stats=enabled and cl.get("token_stats", True) is not False)
     sites = [Site(name=str(s.get("name", s["url"])), url=str(s["url"])) for s in raw.get("sites", [])]
     return Config(
         host=board.get("host", "bureau.local"),

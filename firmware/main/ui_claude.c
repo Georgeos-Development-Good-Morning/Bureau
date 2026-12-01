@@ -12,6 +12,15 @@
 // Usage comes from omp or Claude Code's status line (Pro / Max plans): until either reports
 // it the meters say "—" and why, never 0 %. A reading older than STALE_S turns grey and says
 // how old it is. Ages (in a state, since the reading, until a reset) advance between messages.
+// Under each bar the companion's pace forecast, when it has one: "Runs out ~14:32" or "Lasts
+// until reset" (the board only words it; nothing is guessed here).
+//
+// Token totals (counted by the companion from Claude Code's transcripts): a pill at the top of
+// the plan card switches it to today's and the week's totals, 7 bars and the top models. The
+// pill is there only when the companion sent `tokens`: never a chart of zeros.
+//
+// A session the companion can find the terminal of (`can_show`) has a "Show" button: it asks the
+// computer to bring that window to the front and answers with a toast ("Started" / "Failed").
 //
 // The board only shows state: it cannot answer a permission prompt or a question. A
 // session that waits for one is tinted amber here, gets a dot on the app, a line on Home and on
@@ -22,12 +31,20 @@
 #include <string.h>
 #include <time.h>
 
+#include "hub_session.h"
 #include "ui_internal.h"
 
 #define USAGE_W    320
 #define METER_H    60   // name and what is left / when it resets and what is used / the bar
+#define PACE_H     20   // the forecast caption under the bar
 #define METER_PAD  6    // around a meter, for its warm background when the window runs low
+#define METER_STEP (METER_H + PACE_H + 2 * METER_PAD + 2)
 #define BAR_H      10
+#define SHOW_W     76   // the "Show" button on a session row
+#define SHOW_WAIT_MS 5000
+#define CHART_H    96
+#define BAR_W      36
+#define BAR_GAP    6    // 7 bars of BAR_W: the card's inner width (USAGE_W - 2 * UI_PAD_CARD)
 #define ROW_H    80
 #define ROW_GAP  6
 #define CHIP_DOT 6
@@ -36,14 +53,26 @@
 static lv_obj_t *s_offline, *s_main, *s_count, *s_usage_footer, *s_usage_note, *s_list_title, *s_empty,
     *s_empty_hint;
 static struct {
-    lv_obj_t *box, *dot, *name, *left, *when, *used, *bar;
+    lv_obj_t *box, *dot, *name, *left, *when, *used, *bar, *pace;
 } s_win[3];  // current session (5 h), weekly (all models), weekly (one model)
-static lv_obj_t *s_week_title;
+static lv_obj_t *s_week_title, *s_plan_title;
 static struct {
-    lv_obj_t *row, *name, *detail, *chip, *dot[3], *chip_text;
+    lv_obj_t *row, *name, *detail, *chip, *dot[3], *chip_text, *show, *show_text;
     int anim_state;  // what the chip's dots are doing: -1 still, else the state they animate for
 } s_row[UI_CLAUDE_SESSIONS];
 static bool s_shown, s_ever_sessions;
+static void usage_refresh(void);
+// Tokens: the plan card shows either the limits (0) or the token totals (1).
+static int s_view;
+static lv_obj_t *s_toggle, *s_toggle_text, *s_tok, *s_tok_today, *s_tok_week, *s_tok_note;
+static lv_obj_t *s_bar[UI_CLAUDE_DAYS], *s_day[UI_CLAUDE_DAYS];
+static struct {
+    lv_obj_t *dot, *name, *value;
+} s_model[UI_CLAUDE_MODELS];
+// The "Show" tap waiting for its action_result.
+static int s_show_row = -1;
+static uint32_t s_show_at;
+static char s_show_id[UI_ACT_ID_LEN], s_show_project[32];
 
 // ---- usage ---------------------------------------------------------------------------------
 // Laid out like Claude's own usage screen: "Current session", then the weekly limits for all
@@ -81,11 +110,54 @@ static void reset_text(char *buf, int n, int until)
     snprintf(buf, n, "Resets in %s", d);
 }
 
+// "~14:32" / "~2:32 PM" (on another day than today, "Wed ~09:00"); false when the clock isn't set.
+static bool clock_time_text(char *buf, int n, int until)
+{
+    time_t now = time(NULL), at = now + until;
+    struct tm tm, today;
+    localtime_r(&at, &tm);
+    localtime_r(&now, &today);
+    if (tm.tm_year < 120) return false;
+    char wd[16] = "";
+    if (tm.tm_yday != today.tm_yday || tm.tm_year != today.tm_year) snprintf(wd, sizeof(wd), "%.3s ", ui_weekday(tm.tm_wday));
+    if (g_ui.set.on[SET_CLOCK_24H]) {
+        snprintf(buf, n, "%s~%02d:%02d", wd, tm.tm_hour, tm.tm_min);
+    } else {
+        int h = tm.tm_hour % 12;
+        snprintf(buf, n, "%s~%d:%02d %s", wd, h ? h : 12, tm.tm_min, tm.tm_hour < 12 ? "AM" : "PM");
+    }
+    return true;
+}
+
+// The forecast under a bar. `warn` when it says the window runs out first.
+static void pace_text(char *buf, int n, const ui_claude_window_t *w, int since_msg, bool *warn)
+{
+    buf[0] = 0;
+    *warn = false;
+    if (w->pct >= 100) {
+        snprintf(buf, n, "%s", "Limit reached");
+        *warn = true;
+    } else if (w->eta_s >= 0) {
+        int eta = w->eta_s - since_msg;
+        char t[40], d[24];
+        *warn = true;
+        if (eta < 60) snprintf(buf, n, "%s", "Runs out in under a minute");
+        else if (clock_time_text(t, sizeof(t), eta)) snprintf(buf, n, "Runs out %s", t);
+        else {
+            ui_duration_text(d, sizeof(d), eta, false);
+            snprintf(buf, n, "Runs out in %s", d);
+        }
+    } else if (w->lasts) {
+        snprintf(buf, n, "%s", "Lasts until reset");
+    }
+}
+
 static void window_refresh(int k, const ui_claude_window_t *w, bool stale, int since_msg)
 {
     char buf[48];
     uint32_t base = TK.metric[k];
     if (!w->known) {
+        lv_label_set_text(s_win[k].pace, "");
         lv_bar_set_value(s_win[k].bar, 0, LV_ANIM_OFF);
         lv_obj_set_style_bg_color(s_win[k].bar, UI_HEX(TK.surface2), LV_PART_MAIN);
         ui_bg(s_win[k].dot, TK.text3);
@@ -112,6 +184,91 @@ static void window_refresh(int k, const ui_claude_window_t *w, bool stale, int s
     if (w->resets_in_s < 0) buf[0] = 0;
     else reset_text(buf, sizeof(buf), w->resets_in_s - since_msg);
     lv_label_set_text(s_win[k].when, buf);
+    // The forecast; a grey (old) reading makes no promise either way. Only the two plan windows have one.
+    bool warn = false;
+    if (stale || k > 1) buf[0] = 0;
+    else pace_text(buf, sizeof(buf), w, since_msg, &warn);
+    lv_label_set_text(s_win[k].pace, buf);
+    ui_text_color(s_win[k].pace, warn ? (w->pct >= UI_USAGE_HOT || w->eta_s < 3600 ? TK.hot : TK.warn) : TK.text3);
+}
+
+// ---- tokens --------------------------------------------------------------------------------
+// 999 / 1.2K / 34K / 5.6M / 78B / 9.1T: always short enough for a 140 px column.
+static void tokens_text(char *buf, int n, int64_t v)
+{
+    static const char UNIT[] = " KMBT";
+    double d = (double)v;
+    int u = 0;
+    while (d >= 999.5 && u < 4) {
+        d /= 1000.0;
+        u++;
+    }
+    if (u == 0) snprintf(buf, n, "%d", (int)v);
+    else if (d < 9.95) snprintf(buf, n, "%.1f%c", d, UNIT[u]);
+    else snprintf(buf, n, "%.0f%c", d, UNIT[u]);
+}
+
+static void tokens_refresh(void)
+{
+    const ui_claude_t *c = &g_ui.claude;
+    if (!c->tokens_known) s_view = 0;
+    ui_show(s_toggle, c->tokens_known);
+    bool tv = c->tokens_known && s_view == 1;
+    ui_show(s_tok, tv);
+    lv_label_set_text(s_plan_title, tv ? "TOKENS" : "CLAUDE PLAN");
+    lv_label_set_text(s_toggle_text, tv ? "Limits" : "Tokens");
+    if (!tv) return;
+
+    char buf[24];
+    int64_t week = 0, peak = 1;
+    for (int i = 0; i < UI_CLAUDE_DAYS; i++) {
+        week += c->token_days[i];
+        if (c->token_days[i] > peak) peak = c->token_days[i];
+    }
+    tokens_text(buf, sizeof(buf), c->token_days[UI_CLAUDE_DAYS - 1]);
+    lv_label_set_text(s_tok_today, buf);
+    tokens_text(buf, sizeof(buf), week);
+    lv_label_set_text(s_tok_week, buf);
+
+    // Seven bars, the last is today; the weekday under each when the clock is set.
+    time_t now = time(NULL);
+    uint32_t today_c = TK.id[UI_ID_CLAUDE], past_c = ui_mix(today_c, TK.surface, TK.dark ? 50 : 42);
+    for (int i = 0; i < UI_CLAUDE_DAYS; i++) {
+        int64_t v = c->token_days[i];
+        int h = v > 0 ? (int)(v * CHART_H / peak) : 0;
+        if (v > 0 && h < 4) h = 4;
+        bool last = i == UI_CLAUDE_DAYS - 1;
+        // A day with nothing is a thin stub, so the slot is still there.
+        lv_obj_set_size(s_bar[i], BAR_W, h ? h : 2);
+        lv_obj_set_pos(s_bar[i], i * (BAR_W + BAR_GAP), CHART_H - (h ? h : 2));
+        ui_bg(s_bar[i], h ? (last ? today_c : past_c) : TK.surface2);
+        struct tm tm;
+        time_t at = now - (time_t)(UI_CLAUDE_DAYS - 1 - i) * 86400;
+        localtime_r(&at, &tm);
+        if (tm.tm_year >= 120) snprintf(buf, sizeof(buf), "%c", ui_weekday(tm.tm_wday)[0]);
+        else snprintf(buf, sizeof(buf), last ? "now" : "%dd", UI_CLAUDE_DAYS - 1 - i);
+        lv_label_set_text(s_day[i], buf);
+        ui_text_color(s_day[i], last ? TK.text : TK.text3);
+    }
+    for (int i = 0; i < UI_CLAUDE_MODELS; i++) {
+        bool on = i < c->n_models;
+        ui_show(s_model[i].dot, on);
+        ui_show(s_model[i].name, on);
+        ui_show(s_model[i].value, on);
+        if (!on) continue;
+        lv_label_set_text(s_model[i].name, c->models[i].name);
+        tokens_text(buf, sizeof(buf), c->models[i].tokens);
+        lv_label_set_text(s_model[i].value, buf);
+    }
+}
+
+static void toggle_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!g_ui.claude.tokens_known) return;
+    s_view = !s_view;
+    tokens_refresh();
+    usage_refresh();  // the meters come back (or go) with the view
 }
 
 static void usage_refresh(void)
@@ -123,12 +280,17 @@ static void usage_refresh(void)
     for (int k = 0; k < 3; k++) window_refresh(k, window_of(c, k), stale, since_msg);
     // The one-model limit only when the plan has one (omp reports it; Claude Code doesn't).
     bool model = c->model_week.known && c->model_label[0];
-    ui_show(s_win[2].box, model);
+    bool limits = !(c->tokens_known && s_view == 1);   // the other view is the token totals
+    ui_show(s_win[0].box, limits);
+    ui_show(s_win[1].box, limits);
+    ui_show(s_week_title, limits);
+    ui_show(s_win[2].box, limits && model);
     if (model) lv_label_set_text(s_win[2].name, c->model_label);
 
-    // At the bottom: why there is nothing, or how old the reading is.
-    ui_show(s_usage_note, !c->usage_known);
-    ui_show(s_usage_footer, c->usage_known && age >= 0);
+    // At the bottom: why there is nothing, or how old the reading is (or what the tokens count).
+    ui_show(s_usage_note, limits && !c->usage_known);
+    ui_show(s_usage_footer, limits && c->usage_known && age >= 0);
+    ui_show(s_tok_note, !limits);
     if (c->usage_known && age >= 0) {
         char d[24], buf[64];
         if (age < 60) snprintf(buf, sizeof(buf), "%s", "Updated just now");
@@ -218,9 +380,49 @@ static void row_refresh(int i)
     const char *label = EN[st];
     int chip_w = 2 * 12 + UI_SP_S + (st == UI_CLAUDE_WORKING ? 3 * CHIP_DOT + 2 * 3 : CHIP_DOT) +
                  lv_text_get_width(label, strlen(label), FT.caption, 0);
-    lv_obj_set_style_pad_right(s_row[i].name, chip_w + UI_SP_L, 0);
-    lv_obj_set_style_pad_right(s_row[i].detail, chip_w + UI_SP_L, 0);
+    // "Show" (bring its terminal to the front) sits left of the chip, only when the companion can.
+    bool can_show = s->can_show && s->id[0] && g_ui.online;
+    ui_show(s_row[i].show, can_show);
+    if (can_show) lv_obj_align_to(s_row[i].show, s_row[i].chip, LV_ALIGN_OUT_LEFT_MID, -UI_SP_S, 0);
+    int room = chip_w + UI_SP_L + (can_show ? SHOW_W + UI_SP_S : 0);
+    lv_obj_set_style_pad_right(s_row[i].name, room, 0);
+    lv_obj_set_style_pad_right(s_row[i].detail, room, 0);
+    lv_label_set_text(s_row[i].show_text, s_show_row == i ? "..." : "Show");
     dots_run(i, st);
+}
+
+static void show_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (!g_ui.online || i < 0 || i >= g_ui.claude.n_sessions) return;
+    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
+    if (!s->can_show || !s->id[0]) return;
+    // Only the session's id goes out; the computer finds the window and refuses an id it doesn't know.
+    snprintf(s_show_id, sizeof(s_show_id), "show:%s", s->id);
+    snprintf(s_show_project, sizeof(s_show_project), "%s", s->project);
+    s_show_row = i;
+    s_show_at = lv_tick_get();
+    hub_session_send_action("agent", s_show_id);
+    row_refresh(i);  // pending: "..." until the computer answers
+}
+
+static void show_forget(void)
+{
+    int i = s_show_row;
+    s_show_row = -1;
+    if (i >= 0 && i < UI_CLAUDE_SESSIONS) lv_label_set_text(s_row[i].show_text, "Show");
+}
+
+// The companion's answer for a "Show": a toast, like a shortcut's "Started" / "Failed".
+static void on_result(void)
+{
+    const ui_action_result_t *r = &g_ui.result;
+    if (r->kind != UI_ACT_AGENT || s_show_row < 0 || strcmp(r->id, s_show_id) != 0) return;
+    char msg[80];
+    if (r->ok) snprintf(msg, sizeof(msg), s_show_project[0] ? "Started · %s" : "Started%s", s_show_project);
+    else snprintf(msg, sizeof(msg), r->error[0] ? "Failed · %s" : "Failed%s", ui_reason_text(r->error));
+    show_forget();
+    ui_toast(msg, r->ok ? TK.ok : TK.warn);
 }
 
 static void sessions_refresh(void)
@@ -258,12 +460,14 @@ static void refresh(void)
     ui_show(s_offline, !g_ui.online);
     ui_show(s_main, g_ui.online);
     usage_refresh();
+    tokens_refresh();
     sessions_refresh();
 }
 
 // Ages only: once a second while the page is open.
 static void tick(void)
 {
+    if (s_show_row >= 0 && lv_tick_elaps(s_show_at) > SHOW_WAIT_MS) show_forget();  // no answer: just "Show" again
     usage_refresh();
     for (int i = 0; i < g_ui.claude.n_sessions; i++) row_refresh(i);
 }
@@ -274,7 +478,7 @@ static void window_build(lv_obj_t *card, int k, int y)
     int w = USAGE_W - 2 * UI_PAD_CARD;
     lv_obj_t *box = ui_box(card);
     s_win[k].box = box;
-    lv_obj_set_size(box, w + 2 * METER_PAD, METER_H + 2 * METER_PAD);
+    lv_obj_set_size(box, w + 2 * METER_PAD, METER_H + PACE_H + 2 * METER_PAD);
     lv_obj_set_pos(box, -METER_PAD, y - METER_PAD);
     lv_obj_set_style_pad_all(box, METER_PAD, 0);
     lv_obj_set_style_radius(box, UI_R_CHIP, 0);
@@ -293,6 +497,9 @@ static void window_build(lv_obj_t *card, int k, int y)
     s_win[k].bar = ui_bar(box, TK.metric[k], TK.surface2);
     lv_obj_set_size(s_win[k].bar, LV_PCT(100), BAR_H);
     lv_obj_set_pos(s_win[k].bar, 0, METER_H - BAR_H);
+    s_win[k].pace = ui_label(box, FT.caption, TK.text3, "");
+    lv_obj_set_pos(s_win[k].pace, 0, METER_H + 3);
+    ui_one_line(s_win[k].pace, w);
 }
 
 static void row_build(lv_obj_t *card, int i)
@@ -316,6 +523,13 @@ static void row_build(lv_obj_t *card, int i)
     for (int k = 0; k < 3; k++) s_row[i].dot[k] = ui_dot(dots, CHIP_DOT, TK.accent);
     s_row[i].chip_text = ui_label(chip, FT.caption, TK.text2, "");
 
+    // "Show": bring this session's terminal to the front (placed by row_refresh, left of the chip).
+    s_row[i].show = ui_button(row, "Show", UI_BTN_SECONDARY, show_cb, (void *)(intptr_t)i);
+    lv_obj_set_width(s_row[i].show, SHOW_W);
+    lv_obj_set_style_pad_hor(s_row[i].show, 0, 0);
+    s_row[i].show_text = ui_btn_label(s_row[i].show);
+    ui_show(s_row[i].show, false);
+
     // Name and detail on the left; row_refresh leaves the chip its room.
     s_row[i].name = ui_label(row, FT.heading, TK.text, "");
     lv_obj_set_pos(s_row[i].name, 0, 12);
@@ -325,9 +539,70 @@ static void row_build(lv_obj_t *card, int i)
     ui_one_line(s_row[i].detail, LV_PCT(100));
 }
 
+// The token view and the pill that switches to it: built once, hidden until `tokens` arrives.
+static void tokens_build(lv_obj_t *card)
+{
+    int w = USAGE_W - 2 * UI_PAD_CARD;
+    // A 48 px tap area at the card's top right, with a smaller pill inside it.
+    s_toggle = ui_box(card);
+    lv_obj_set_size(s_toggle, 112, UI_TAP);
+    lv_obj_align(s_toggle, LV_ALIGN_TOP_RIGHT, 0, -UI_SP_M);
+    lv_obj_add_flag(s_toggle, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s_toggle, toggle_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *pill = ui_rect(s_toggle, 0, 0, 88, 30, TK.surface2, UI_R_FULL);
+    lv_obj_align(pill, LV_ALIGN_RIGHT_MID, 0, 0);
+    s_toggle_text = ui_label(pill, FT.caption, TK.text2, "Tokens");
+    lv_obj_center(s_toggle_text);
+    ui_show(s_toggle, false);
+
+    s_tok = ui_box(card);
+    lv_obj_set_size(s_tok, w, 300);
+    lv_obj_set_pos(s_tok, 0, 36);
+    ui_show(s_tok, false);
+    // Today and the week, side by side.
+    lv_obj_t *cap = ui_label(s_tok, FT.caption, TK.text3, "Today");
+    lv_obj_set_pos(cap, 0, 0);
+    s_tok_today = ui_label(s_tok, FT.metric, TK.text, UI_DASH);
+    lv_obj_set_pos(s_tok_today, 0, 18);
+    cap = ui_label(s_tok, FT.caption, TK.text3, "7 days");
+    lv_obj_set_pos(cap, w / 2, 0);
+    s_tok_week = ui_label(s_tok, FT.metric, TK.text, UI_DASH);
+    lv_obj_set_pos(s_tok_week, w / 2, 18);
+    // The chart: seven bars on a shared baseline, a letter for each weekday under them.
+    lv_obj_t *chart = ui_box(s_tok);
+    lv_obj_set_size(chart, w, CHART_H);
+    lv_obj_set_pos(chart, 0, 76);
+    for (int i = 0; i < UI_CLAUDE_DAYS; i++) {
+        s_bar[i] = ui_rect(chart, i * (BAR_W + BAR_GAP), CHART_H - 2, BAR_W, 2, TK.surface2, UI_R_CHIP);
+        s_day[i] = ui_label(s_tok, FT.caption, TK.text3, "");
+        lv_obj_set_width(s_day[i], BAR_W);
+        lv_obj_set_style_text_align(s_day[i], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(s_day[i], i * (BAR_W + BAR_GAP), 76 + CHART_H + 4);
+    }
+    // The top models over the week.
+    for (int i = 0; i < UI_CLAUDE_MODELS; i++) {
+        int y = 76 + CHART_H + 4 + 24 + 10 + i * 28;
+        s_model[i].dot = ui_dot(s_tok, 10, TK.metric[i]);
+        lv_obj_set_pos(s_model[i].dot, 0, y + 7);
+        s_model[i].name = ui_label(s_tok, FT.label, TK.text, "");
+        lv_obj_set_pos(s_model[i].name, 18, y);
+        ui_one_line(s_model[i].name, w - 18 - 74);
+        s_model[i].value = ui_label(s_tok, FT.label, TK.text2, "");
+        lv_obj_set_width(s_model[i].value, 70);
+        lv_obj_set_style_text_align(s_model[i].value, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_obj_set_pos(s_model[i].value, w - 70, y);
+    }
+    // What is counted, where the plan card keeps its "Updated ..." line.
+    s_tok_note = ui_label(card, FT.caption, TK.text3, "Input, output and cache writes");
+    ui_one_line(s_tok_note, LV_PCT(100));
+    lv_obj_align(s_tok_note, LV_ALIGN_BOTTOM_LEFT, 0, 0);
+    ui_show(s_tok_note, false);
+}
+
 static void build(lv_obj_t *body)
 {
     s_shown = false;
+    s_show_row = -1;
     s_count = ui_label(ui_nav_header_actions(UI_TAB_CLAUDE), FT.label, TK.text2, "");
 
     // Offline: the whole page says so.
@@ -348,12 +623,13 @@ static void build(lv_obj_t *body)
     // Usage: Claude's own usage screen in a column (see "usage" above).
     lv_obj_t *u = ui_card(s_main);
     lv_obj_set_size(u, USAGE_W, LV_PCT(100));
-    ui_section(u, "CLAUDE PLAN", TK.text2);
+    s_plan_title = ui_section(u, "CLAUDE PLAN", TK.text2);
     window_build(u, 0, 38);
     s_week_title = ui_section(u, "WEEKLY LIMITS", TK.text2);
-    lv_obj_set_pos(s_week_title, 0, 122);
-    window_build(u, 1, 154);
-    window_build(u, 2, 236);
+    lv_obj_set_pos(s_week_title, 0, 38 + METER_STEP - METER_PAD);
+    window_build(u, 1, 38 + METER_STEP + 26);
+    window_build(u, 2, 38 + 2 * METER_STEP + 26);
+    tokens_build(u);
     s_usage_footer = ui_label(u, FT.caption, TK.text3, "");
     ui_one_line(s_usage_footer, LV_PCT(100));
     lv_obj_align(s_usage_footer, LV_ALIGN_BOTTOM_LEFT, 0, 0);
@@ -397,6 +673,7 @@ static void event(int ev)
     case UI_EV_CLAUDE:
     case UI_EV_ONLINE:
     case UI_EV_LAYOUT: refresh(); break;
+    case UI_EV_RESULT: on_result(); break;
     case UI_EV_TICK:
         if (s_shown && g_ui.online) tick();
         break;

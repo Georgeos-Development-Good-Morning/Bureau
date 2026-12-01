@@ -79,6 +79,16 @@ static void check_taken_whole(const char *type, const cJSON *data)
         CHECK(g_ui.claude.five_hour.known == cJSON_HasObjectItem(usage, "five_hour"));
         CHECK(g_ui.claude.seven_day.known == cJSON_HasObjectItem(usage, "seven_day"));
         CHECK(g_ui.claude.model_week.known == cJSON_HasObjectItem(usage, "seven_day_model"));
+        // Token totals and "Show" are optional: present in the example, known in the model.
+        const cJSON *tokens = cJSON_GetObjectItemCaseSensitive(data, "tokens");
+        CHECK(g_ui.claude.tokens_known == (tokens != NULL));
+        if (tokens) CHECK(g_ui.claude.n_models == len_of(tokens, "models", UI_CLAUDE_MODELS));
+        const cJSON *session;
+        int shown = 0;
+        cJSON_ArrayForEach(session, cJSON_GetObjectItemCaseSensitive(data, "sessions")) shown += cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(session, "can_show"));
+        int can_show = 0;
+        for (int i = 0; i < g_ui.claude.n_sessions; i++) can_show += g_ui.claude.sessions[i].can_show;
+        CHECK(can_show == shown);
         CHECK(s_stored[UI_PC_CLAUDE] == 1);
     } else if (strcmp(type, "action_result") == 0) {
         CHECK(strcmp(g_ui.result.id, cJSON_GetObjectItemCaseSensitive(data, "id")->valuestring) == 0);
