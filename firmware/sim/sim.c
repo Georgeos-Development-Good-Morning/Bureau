@@ -41,7 +41,7 @@
 // being looked for (no colour button on either). BUREAU_BLE=1: those two are Bluetooth lights.
 // BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
 // BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
-// BUREAU_CLAUDE=none|working|permission|question|input|mixed|nousage|stale|four announces the `claude`
+// BUREAU_CLAUDE=none|working|permission|question|input|mixed|nousage|stale|four|tokens|extreme announces the `claude`
 // capability and sends that Claude Code state (after the tab is shown, so a new permission
 // prompt toasts unless the Claude tab is open). The "claude" tab alone means "mixed".
 // "question": a permission, a question and a reply waiting; "question1": only a question.
@@ -49,6 +49,9 @@
 //   approval and one working; input: one waiting for a reply; mixed: one of each state;
 //   nousage: sessions but no plan usage; stale: usage read 25 min ago, weekly window missing;
 //   four: four sessions with long project names, usage at 87 % and 97 %.
+//   tokens: pace forecasts under the bars, the week's token totals (tap the pill at the card's top
+//   right, e.g. BUREAU_TAP="720,96", to see them) and "Show" buttons; extreme: the longest names,
+//   counts past 2^31, a window about to run out, the one-model limit.
 // BUREAU_CLAUDE_SEQ=repeat|new|away: what happens 3 s after that first message (see below).
 // BUREAU_NEXT=1 with "watch": a new track after 2 s (accent 3A9BD9, or BUREAU_NEXT_ACCENT), paused after 5 s.
 // BUREAU_SEEK=1: the player can seek (`can_seek`). BUREAU_VOLUME=62: the computer can set its
@@ -57,7 +60,8 @@
 // image is written (BUREAU_DRAG_UP=1: it lifts first, so the image shows what was sent, pending).
 // BUREAU_AFTER=5: then 5 s pass with no message from the companion (an unconfirmed seek reverts).
 // BUREAU_RESULT="kind,id,ok[,error]": after the tap, the companion answers with an action_result,
-// e.g. BUREAU_RESULT="shortcut,vscode,1" or "shortcut,deploy,0,not found" or "media,seek:120,0,timed out".
+// e.g. BUREAU_RESULT="shortcut,vscode,1" or "shortcut,deploy,0,not found" or "media,seek:120,0,timed out",
+// or for the Agents page's "Show" button "agent,show:3f2a91c0,1" / "agent,show:3f2a91c0,0,not found".
 // BUREAU_SITES=failed: one site down and one whose check failed; "checkfailed": none down, two
 // checks failed (DNS / timeout on the companion's side).
 // BUREAU_ART=352: the cover arrives at 352 x 352 (art_max), drawn 1:1 on the Music page.
@@ -300,7 +304,7 @@ int main(int argc,char**argv){
   if(!strcmp(tabarg,"perf")){ ui_show_tab(UI_TAB_SYSTEM); shown_tab=UI_TAB_SYSTEM; }
   if(cl && online){
     // BUREAU_CLAUDE names one of protocol/fixtures/claude; any other word: usage and no sessions.
-    static const char*const known[]={"working","permission","question","question1","input","mixed","nousage","none","stale","four"};
+    static const char*const known[]={"working","permission","question","question1","input","mixed","nousage","none","stale","four","tokens","extreme"};
     const char*cf="usage-only";
     for(size_t i=0;i<sizeof known/sizeof*known;i++) if(!strcmp(cl,known[i])) cf=known[i];
     cJSON*c=fx("claude",cf);
@@ -384,7 +388,7 @@ int main(int argc,char**argv){
   if(getenv("BUREAU_RESULT")){
     char kind[16]="",id[48]="",err[41]=""; int ok=1;
     if(sscanf(getenv("BUREAU_RESULT"),"%15[^,],%47[^,],%d,%40[^\n]",kind,id,&ok,err)>=3){
-      ui_action_result_t r={.kind=!strcmp(kind,"media")?UI_ACT_MEDIA:!strcmp(kind,"light")?UI_ACT_LIGHT:UI_ACT_SHORTCUT,.ok=ok!=0};
+      ui_action_result_t r={.kind=!strcmp(kind,"media")?UI_ACT_MEDIA:!strcmp(kind,"light")?UI_ACT_LIGHT:!strcmp(kind,"agent")?UI_ACT_AGENT:UI_ACT_SHORTCUT,.ok=ok!=0};
       snprintf(r.id,sizeof r.id,"%s",id); snprintf(r.error,sizeof r.error,"%s",err);
       ui_action_result(&r); run(30); } }
   if(getenv("BUREAU_PRESS") && sscanf(getenv("BUREAU_PRESS"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(15); }

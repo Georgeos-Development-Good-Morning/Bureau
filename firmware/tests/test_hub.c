@@ -692,6 +692,103 @@ static void test_claude(void)
     cJSON_Delete(j);
 }
 
+// The pace forecast, the token totals and "can_show": all optional, none ever drawn as 0.
+static void test_claude_extras(void)
+{
+    static ui_claude_t c;
+    // Without any of them (the PROTOCOL.md example above): unknown, not zero.
+    cJSON *j = parse("{\"usage\":{\"five_hour\":{\"pct\":42,\"resets_in_s\":7200}},\"sessions\":[{\"state\":\"working\"}]}");
+    hub_parse_claude(j, &c);
+    CHECK(c.five_hour.eta_s == -1 && !c.five_hour.lasts && !c.tokens_known && c.n_models == 0 && !c.sessions[0].can_show);
+    CHECK(c.seven_day.eta_s == -1 && !c.seven_day.known);
+    cJSON_Delete(j);
+
+    // Pace: a time to 100 %, or "lasts"; the first wins when both come; junk is ignored.
+    j = parse("{\"usage\":{\"five_hour\":{\"pct\":62,\"resets_in_s\":5400,\"eta_s\":3100},"
+              "\"seven_day\":{\"pct\":18,\"resets_in_s\":400000,\"lasts\":true}}}");
+    hub_parse_claude(j, &c);
+    CHECK(c.five_hour.eta_s == 3100 && !c.five_hour.lasts && c.seven_day.eta_s == -1 && c.seven_day.lasts);
+    cJSON_Delete(j);
+    j = parse("{\"usage\":{\"five_hour\":{\"pct\":62,\"eta_s\":0,\"lasts\":true},"
+              "\"seven_day\":{\"pct\":18,\"eta_s\":-5,\"lasts\":\"yes\"}}}");
+    hub_parse_claude(j, &c);
+    CHECK(c.five_hour.eta_s == 0 && !c.five_hour.lasts);
+    CHECK(c.seven_day.eta_s == -1 && !c.seven_day.lasts);
+    cJSON_Delete(j);
+    j = parse("{\"usage\":{\"five_hour\":{\"eta_s\":600,\"lasts\":true}}}");  // no pct: the window is unknown
+    hub_parse_claude(j, &c);
+    CHECK(!c.five_hour.known && c.five_hour.eta_s == -1 && !c.five_hour.lasts);
+    cJSON_Delete(j);
+
+    // Tokens: 7 days, oldest first; counts past 2^31 are fine.
+    j = parse("{\"tokens\":{\"days\":[1,2,3,4,5,4800000000,0],\"models\":["
+              "{\"name\":\"Opus 4.5\",\"tokens\":6720000},{\"name\":\"Sonnet 4.5\",\"tokens\":2100000},"
+              "{\"name\":\"Haiku 4.5\",\"tokens\":1},{\"name\":\"fourth\",\"tokens\":9}]}}");
+    hub_parse_claude(j, &c);
+    CHECK(c.tokens_known && c.token_days[0] == 1 && c.token_days[5] == 4800000000LL && c.token_days[6] == 0);
+    CHECK(c.n_models == 3 && !strcmp(c.models[0].name, "Opus 4.5") && c.models[0].tokens == 6720000);
+    CHECK(!strcmp(c.models[2].name, "Haiku 4.5") && c.models[2].tokens == 1);
+    cJSON_Delete(j);
+    // Not exactly 7 numbers, or one that isn't: no tokens at all, not a partial chart.
+    const char *bad_days[] = {"[1,2,3,4,5,6]", "[1,2,3,4,5,6,7,8]", "[1,2,3,4,5,6,\"7\"]", "[1,2,3,4,5,6,null]",
+                              "[1,2,3,4,5,6,1e400]", "{}", "7", "[]", "[1,2,3,4,5,6,true]"};
+    for (size_t i = 0; i < sizeof(bad_days) / sizeof(bad_days[0]); i++) {
+        char text[96];
+        snprintf(text, sizeof(text), "{\"tokens\":{\"days\":%s}}", bad_days[i]);
+        j = parse(text);
+        hub_parse_claude(j, &c);
+        CHECK(!c.tokens_known && c.n_models == 0);
+        cJSON_Delete(j);
+    }
+    // Negative and huge counts are clamped; bad models are skipped; a name is cut to 15 bytes.
+    j = parse("{\"tokens\":{\"days\":[-5,1e300,3,4,5,6,7],\"models\":[{\"name\":\"\",\"tokens\":1},"
+              "{\"name\":\"x\"},{\"tokens\":4},{\"name\":7,\"tokens\":1},{\"name\":\"é\\u0007éééééééééééééééé\",\"tokens\":-3},"
+              "{\"name\":\"ok\",\"tokens\":\"3\"}]}}");
+    hub_parse_claude(j, &c);
+    CHECK(c.tokens_known && c.token_days[0] == 0 && c.token_days[1] == 10000000000000LL && c.token_days[2] == 3);
+    CHECK(c.n_models == 1 && strlen(c.models[0].name) <= 15 && c.models[0].tokens == 0);
+    cJSON_Delete(j);
+    j = parse("{\"tokens\":{\"days\":[1,2,3,4,5,6,7],\"models\":\"Opus\"}}");
+    hub_parse_claude(j, &c);
+    CHECK(c.tokens_known && c.n_models == 0);
+    cJSON_Delete(j);
+    // Tokens gone from the next message: gone from the model (the parser zeroes the struct).
+    j = parse("{\"sessions\":[]}");
+    hub_parse_claude(j, &c);
+    CHECK(!c.tokens_known && c.token_days[1] == 0);
+    cJSON_Delete(j);
+
+    // can_show: only a real true.
+    j = parse("{\"sessions\":[{\"state\":\"working\",\"can_show\":true},{\"state\":\"done\",\"can_show\":false},"
+              "{\"state\":\"done\",\"can_show\":1},{\"state\":\"done\",\"can_show\":\"true\"},{\"state\":\"done\"}]}");
+    hub_parse_claude(j, &c);
+    CHECK(c.n_sessions == UI_CLAUDE_SESSIONS && c.sessions[0].can_show && !c.sessions[1].can_show);
+    CHECK(!c.sessions[2].can_show && !c.sessions[3].can_show);
+    cJSON_Delete(j);
+
+    // Fuzz: well-formed shapes with odd values.
+    static const char *val[] = {"0", "1", "-1", "1e400", "-1e400", "4800000000", "1e300", "null", "true", "\"x\"", "[]", "{}", "9223372036854775807"};
+    const int nv = (int)(sizeof(val) / sizeof(val[0]));
+    char text[600];
+    for (int iter = 0; iter < 20000; iter++) {
+        const char *v[10];
+        for (int k = 0; k < 10; k++) v[k] = val[rand() % nv];
+        int n = snprintf(text, sizeof(text),
+                         "{\"usage\":{\"five_hour\":{\"pct\":5,\"eta_s\":%s,\"lasts\":%s}},"
+                         "\"tokens\":{\"days\":[%s,%s,%s,%s,%s,%s,%s],\"models\":[{\"name\":\"m\",\"tokens\":%s}]}}",
+                         v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9]);
+        j = cJSON_ParseWithLength(text, (size_t)n);
+        if (!j) continue;
+        hub_parse_claude(j, &c);
+        CHECK(c.five_hour.eta_s >= -1 && !(c.five_hour.eta_s >= 0 && c.five_hour.lasts));
+        if (c.tokens_known) {
+            for (int k = 0; k < UI_CLAUDE_DAYS; k++) CHECK(c.token_days[k] >= 0 && c.token_days[k] <= 10000000000000LL);
+        }
+        for (int k = 0; k < c.n_models; k++) CHECK(c.models[k].tokens >= 0 && c.models[k].tokens <= 10000000000000LL);
+        cJSON_Delete(j);
+    }
+}
+
 // A valid claude message with random values swapped in, so the parser sees deep, well-formed
 // structures (the fragment fuzz above rarely builds usage.five_hour.pct).
 static void claude_fuzz(void)
@@ -786,7 +883,7 @@ static void fuzz(void)
         for (int k = 0; k < ns; k++) CHECK(s[k].state >= UI_SITE_UP && s[k].state <= UI_SITE_ERROR && s[k].up == (s[k].state == UI_SITE_UP));
         CHECK(m.volume >= -1 && m.volume <= 100);
         ui_action_result_t ar;
-        if (hub_parse_action_result(j, &ar)) CHECK(ar.id[0] && ar.kind >= UI_ACT_SHORTCUT && ar.kind <= UI_ACT_MEDIA && (!ar.ok || !ar.error[0]));
+        if (hub_parse_action_result(j, &ar)) CHECK(ar.id[0] && ar.kind >= UI_ACT_SHORTCUT && ar.kind <= UI_ACT_AGENT && (!ar.ok || !ar.error[0]));
         else CHECK(ar.id[0] == 0);
         hub_hello_t hh;
         hub_parse_hello(j, &hh);
@@ -849,6 +946,10 @@ static void test_action_result(void)
     cJSON_Delete(j);
     j = parse("{\"id\":\"desk:toggle\",\"kind\":\"light\",\"ok\":true,\"error\":\"ignored when ok\"}");
     CHECK(hub_parse_action_result(j, &r) && r.kind == UI_ACT_LIGHT && r.ok && !r.error[0]);
+    cJSON_Delete(j);
+    j = parse("{\"id\":\"show:3f2a91c0\",\"kind\":\"agent\",\"ok\":false,\"error\":\"not found\"}");
+    CHECK(hub_parse_action_result(j, &r) && r.kind == UI_ACT_AGENT && !r.ok && !strcmp(r.id, "show:3f2a91c0") && !strcmp(r.error, "not found"));
+    CHECK(strlen("show:3f2a91c0") < UI_ACT_ID_LEN);
     cJSON_Delete(j);
     // Rejected: no id, empty id, ok not a boolean, unknown kind, wrong types, not an object.
     const char *bad[] = {"{\"kind\":\"shortcut\",\"ok\":true}", "{\"id\":\"\",\"kind\":\"shortcut\",\"ok\":true}",
@@ -964,6 +1065,7 @@ int main(void)
     test_lists();
     test_ids();
     test_claude();
+    test_claude_extras();
     test_sites_state();
     test_action_result();
     test_hello();
