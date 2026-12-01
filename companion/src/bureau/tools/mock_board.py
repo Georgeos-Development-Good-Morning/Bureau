@@ -19,7 +19,9 @@ import asyncio
 import json
 import math
 import re
+import ssl
 import time
+from pathlib import Path
 
 import websockets
 
@@ -655,6 +657,49 @@ class MockBoard:
             await ws.send(Message("action", {"kind": "media", "id": "play_pause"}).encode())
 
 
+def make_identity(folder: Path, name: str = "board", hostname: str = "bureau") -> tuple[Path, Path]:
+    """A throwaway TLS identity shaped like the board's own (firmware/main/tls_identity.c): an
+    ECDSA P-256 key and a self-signed certificate naming <hostname>.local and tls.SERVER_NAME,
+    CA:FALSE. Written to `folder` as <name>.crt / <name>.key.pem-like files; returns their paths.
+    Needs the `cryptography` package (a dev dependency): for tests and `--tls` only."""
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    from bureau import tls
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    subject = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, hostname)])
+    cert = (x509.CertificateBuilder()
+            .subject_name(subject).issuer_name(subject)
+            .public_key(key.public_key())
+            .serial_number(x509.random_serial_number())
+            .not_valid_before(datetime.datetime(2020, 1, 1, tzinfo=datetime.timezone.utc))
+            .not_valid_after(datetime.datetime(2125, 12, 31, 23, 59, 59, tzinfo=datetime.timezone.utc))
+            .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=False)
+            .add_extension(x509.KeyUsage(digital_signature=True, content_commitment=False, key_encipherment=False,
+                                         data_encipherment=False, key_agreement=False, key_cert_sign=False,
+                                         crl_sign=False, encipher_only=False, decipher_only=False), critical=True)
+            .add_extension(x509.SubjectAlternativeName([x509.DNSName(f"{hostname}.local"),
+                                                        x509.DNSName(tls.SERVER_NAME)]), critical=False)
+            .sign(key, hashes.SHA256()))
+    folder.mkdir(parents=True, exist_ok=True)
+    crt_path, key_path = folder / f"{name}.crt", folder / f"{name}.keyfile"
+    crt_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
+    key_path.write_bytes(key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8,
+                                           serialization.NoEncryption()))
+    return crt_path, key_path
+
+
+def server_context(crt_path: Path, key_path: Path) -> ssl.SSLContext:
+    ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    ctx.load_cert_chain(crt_path, key_path)
+    return ctx
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Fake Bureau board for testing")
     ap.add_argument("--port", type=int, default=8765)
@@ -663,14 +708,26 @@ def main() -> None:
     ap.add_argument("--art-max", type=int, default=352, help="art_max in welcome (0: leave it out, like old firmware)")
     ap.add_argument("--diag", action="store_true", help="send a sample `diag` after welcome")
     ap.add_argument("--pair-code", help="show this 6-digit pairing code (try `bureau pair --host localhost --port 8765`)")
+    ap.add_argument("--tls", action="store_true",
+                    help="serve wss:// with a throwaway certificate like the board's (needs `cryptography`); "
+                         "try `bureau pair --host localhost` with [board] tls_port set to --port")
     args = ap.parse_args()
 
     async def serve() -> None:
         board = MockBoard(args.token, args.tap_every, art_max=args.art_max or None,
                           diag=SAMPLE_DIAG if args.diag else None)
         board.pair_code = args.pair_code
-        async with websockets.serve(board.handler, "0.0.0.0", args.port):
-            print(f"mock board on ws://localhost:{args.port}/ws  (token: {args.token})")
+        ctx = None
+        if args.tls:
+            import tempfile
+
+            from bureau import tls
+
+            crt, key = make_identity(Path(tempfile.mkdtemp(prefix="bureau-mock-tls-")))
+            ctx = server_context(crt, key)
+            print(f"certificate fingerprint {tls.fingerprint(crt.read_text())}")
+        async with websockets.serve(board.handler, "0.0.0.0", args.port, ssl=ctx):
+            print(f"mock board on {'wss' if ctx else 'ws'}://localhost:{args.port}/ws  (token: {args.token})")
             await asyncio.Future()
 
     try:

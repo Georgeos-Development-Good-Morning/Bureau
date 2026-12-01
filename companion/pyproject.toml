@@ -36,7 +36,8 @@ bureau = "bureau.__main__:main"
 bureau-mock-board = "bureau.tools.mock_board:main"
 
 [dependency-groups]
-dev = ["pytest>=8", "pytest-asyncio>=0.24", "gtfs-realtime-bindings>=1.0", "pillow>=10"]
+dev = ["pytest>=8", "pytest-asyncio>=0.24", "gtfs-realtime-bindings>=1.0", "pillow>=10",
+       "cryptography>=42"]   # throwaway TLS identities for the TLS tests and `bureau-mock-board --tls`
 
 [build-system]
 requires = ["hatchling"]

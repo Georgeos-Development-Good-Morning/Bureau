@@ -7,6 +7,12 @@
 3. The board answers `paired` with a fresh random token, which goes into the
    OS keychain exactly like `bureau set-token` would put it there.
 
+A board that speaks TLS (its mDNS record says `tls=<port>`, or it answers on the configured
+`tls_port`) is paired over wss://: the companion first shows the fingerprint of the certificate
+it was given and asks the person to compare it with the board's screen, then pairs trusting that
+certificate alone and saves it next to config.toml (tls.py). An older board is paired over ws://
+as before.
+
 See PROTOCOL.md ("Pairing"). Standard library only, apart from websockets.
 """
 
@@ -24,6 +30,7 @@ import struct
 import time
 from dataclasses import dataclass
 
+from . import tls
 from .protocol import printable
 
 CODE = re.compile(r"^\d{6}$")
@@ -59,6 +66,7 @@ class Board:
     host: str      # e.g. "bureau.local"
     port: int
     address: str   # IPv4 address, "" when unknown
+    tls_port: int = 0   # its HTTPS port from the `tls` TXT entry; 0: it doesn't say (older firmware)
 
 
 # ---- a tiny mDNS browser (RFC 6762 one-shot query) ------------------------------------------
@@ -115,7 +123,8 @@ def _read_name(buf: bytes, pos: int) -> tuple[str, int]:
 
 def parse_records(packet: bytes) -> list[tuple[str, int, object]]:
     """(name, type, value) for every answer/additional record we understand:
-    PTR -> target name, SRV -> (port, target), A -> dotted address. Malformed packets give []."""
+    PTR -> target name, SRV -> (port, target), A -> dotted address, TXT -> {key: value}.
+    Malformed packets give []."""
     try:
         if len(packet) < 12:
             return []
@@ -144,15 +153,36 @@ def parse_records(packet: bytes) -> list[tuple[str, int, object]]:
                 out.append((name.lower(), 33, (port, _read_name(packet, rdata_at + 6)[0])))
             elif rtype == 1 and rdlen == 4:
                 out.append((name.lower(), 1, socket.inet_ntoa(packet[rdata_at:rdata_at + 4])))
+            elif rtype == 16:
+                out.append((name.lower(), 16, _txt(packet[rdata_at:pos])))
         return out
     except (ValueError, struct.error, IndexError):
         return []
+
+
+def _txt(rdata: bytes) -> dict[str, str]:
+    """A TXT record's `key=value` strings (printable, short). Anything odd is skipped."""
+    out: dict[str, str] = {}
+    i = 0
+    while i < len(rdata) and len(out) < 16:
+        n = rdata[i]
+        item = rdata[i + 1:i + 1 + n].decode("ascii", "replace")
+        i += 1 + n
+        if "=" in item:
+            k, v = item.split("=", 1)
+            out[printable(k, 16).lower()] = printable(v, 32)
+    return out
+
+
+def _port(text: object) -> int:
+    return int(text) if isinstance(text, str) and text.isdigit() and 0 < int(text) < 65536 else 0
 
 
 def boards_from(records: list[tuple[str, int, object]]) -> list[Board]:
     ptr = [v for n, t, v in records if t == 12 and n == SERVICE.lower()]
     srv = {n: v for n, t, v in records if t == 33}
     addr = {n.lower(): v for n, t, v in records if t == 1}
+    txt = {n: v for n, t, v in records if t == 16 and isinstance(v, dict)}
     found: dict[str, Board] = {}
     for inst in ptr:
         assert isinstance(inst, str)
@@ -161,7 +191,8 @@ def boards_from(records: list[tuple[str, int, object]]) -> list[Board]:
         name = inst[: -len(SERVICE) - 1] if inst.lower().endswith("." + SERVICE.lower()) else inst
         # Names from any host on the LAN: printable only before they are shown.
         found[host] = Board(name=printable(name, 63), host=printable(host, 255), port=int(port),
-                            address=printable(addr.get(host.lower(), ""), 15))
+                            address=printable(addr.get(host.lower(), ""), 15),
+                            tls_port=_port(txt.get(inst.lower(), {}).get("tls")))
     return list(found.values())
 
 
@@ -202,17 +233,19 @@ def pair_message(code: str, name: str, version: str, os_name: str) -> str:
 
 
 async def request_token(host: str, port: int, code: str, name: str, version: str, os_name: str,
-                        timeout: float = PAIR_TIMEOUT_S) -> str:
-    """Sends `pair` and returns the token from `paired`. Raises PairError or OSError."""
+                        timeout: float = PAIR_TIMEOUT_S, cert: str = "") -> str:
+    """Sends `pair` and returns the token from `paired`. Raises PairError or OSError. With `cert`
+    (the board's certificate, which the person checked), over wss:// trusting it alone."""
     import websockets
 
     from . import protocol
 
     if not CODE.match(code):
         raise PairError("bad_code", "the code is six digits")
-    url = f"ws://{host}:{port}/ws"
-    # proxy=None: straight to the board, never through the system's proxy (the token comes back in clear).
-    async with websockets.connect(url, open_timeout=timeout, proxy=None) as ws:
+    url = f"{'wss' if cert else 'ws'}://{host}:{port}/ws"
+    tls_args = {"ssl": tls.board_context(cert), "server_hostname": tls.SERVER_NAME} if cert else {}
+    # proxy=None: straight to the board, never through the system's proxy (the token comes back in it).
+    async with websockets.connect(url, open_timeout=timeout, proxy=None, **tls_args) as ws:
         await ws.send(pair_message(code, name, version, os_name))
         try:
             raw = await asyncio.wait_for(ws.recv(), timeout)
@@ -234,9 +267,10 @@ def computer_name() -> str:
 
 
 def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: str | None,
-        ask=input, save=None, find=discover, out=print) -> int:
-    """The `bureau pair` command. Returns the exit code. `ask`, `save`, `find` and `out`
-    are replaceable for tests."""
+        ask=input, save=None, find=discover, out=print, *, cfg_tls_port: int = tls.TLS_PORT,
+        peek=tls.peek_certificate, save_cert=tls.save_cert, forget_cert=tls.forget_cert) -> int:
+    """The `bureau pair` command. Returns the exit code. `ask`, `save`, `find`, `out`, `peek`,
+    `save_cert` and `forget_cert` are replaceable for tests."""
     from . import __version__, config
     from .providers import load as load_providers
 
@@ -244,12 +278,16 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
         save = config.set_token
     target_host, target_port = host, port
     found_host = ""
+    # Where to look for TLS: the board's own mDNS word for it, else the configured port. A board
+    # that said `tls=` must then answer there; one found without it is older firmware (plaintext).
+    tls_port, tls_said = cfg_tls_port, False
     if not target_host:
         out("looking for boards on this network...")
         boards = find()
         if len(boards) == 1:
             b = boards[0]
             target_host, target_port, found_host = b.address or b.host, port or b.port, b.host
+            tls_port, tls_said = b.tls_port, bool(b.tls_port)
             out(f"found {b.name} at {b.host}" + (f" ({b.address})" if b.address else ""))
         elif len(boards) > 1:
             for i, b in enumerate(boards, 1):
@@ -260,12 +298,31 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
                 return 2
             b = boards[int(pick) - 1]
             target_host, target_port, found_host = b.address or b.host, port or b.port, b.host
+            tls_port, tls_said = b.tls_port, bool(b.tls_port)
         else:
             target_host = cfg_host
             out(f"no board answered; trying {cfg_host} (use --host to pick another)")
     target_port = target_port or cfg_port
 
     out("On the board: Settings > Computer > Pair a computer.")
+    cert = ""
+    if tls_port:
+        try:
+            cert = peek(target_host, tls_port)
+            tls.fingerprint(cert)   # a certificate at all
+        except (OSError, ValueError) as e:
+            if tls_said:
+                out(f"the board says it speaks TLS on port {tls_port} but that failed ({printable(e, 120)}): "
+                    "not pairing without encryption. Check the network and try again.")
+                return 1
+            out(f"no TLS answer from {target_host}:{tls_port} (older firmware?): pairing without encryption.")
+            cert = ""
+    if cert:
+        out(f"The board's fingerprint here: {tls.fingerprint(cert)}")
+        if ask("Does the board's screen show the same fingerprint? [y/N] ").strip().lower() not in ("y", "yes"):
+            out("not paired. If the fingerprints differ, something on this network may be standing between "
+                "this computer and the board: pair from another network, or check the board's address.")
+            return 1
     code = re.sub(r"\s", "", ask("Code shown on the board: "))
     if not CODE.match(code):
         out("the code is the six digits on the board's screen")
@@ -275,13 +332,27 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
     except Exception:
         os_name = platform.system().lower()
     try:
-        token = asyncio.run(request_token(target_host, target_port, code, name or computer_name(),
-                                          __version__, os_name))
+        token = asyncio.run(request_token(target_host, tls_port if cert else target_port, code,
+                                          name or computer_name(), __version__, os_name, cert=cert))
     except PairError as e:
         out(f"pairing failed: {e}")
         return 1
     except (OSError, asyncio.TimeoutError) as e:
-        out(f"couldn't reach the board at {target_host}:{target_port}: {e}")
+        if tls.is_changed(e):
+            out(f"pairing failed: the board's certificate changed during pairing ({printable(e, 120)})")
+            return 1
+        out(f"couldn't reach the board at {target_host}:{tls_port if cert else target_port}: {e}")
+        return 1
+    # The certificate before the token: a new token without its certificate would be sent in
+    # clear; a certificate without a new token only means pairing again.
+    try:
+        if cert:
+            save_cert(cert)
+        else:
+            forget_cert()   # paired without TLS: an older board's certificate no longer applies
+    except OSError as e:
+        out(f"paired, but the board's certificate couldn't be saved ({type(e).__name__}: {e}); "
+            "the token wasn't saved either. Fix the config folder and run `bureau pair` again.")
         return 1
     try:
         save(token)
@@ -290,7 +361,10 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
         out(f"paired, but the token couldn't be saved to the OS keychain ({type(e).__name__}: {e}). "
             "Fix the keychain and run `bureau pair` again.")
         return 1
-    out("paired. The token is in the OS keychain.")
+    out("paired over an encrypted connection; the token is in the OS keychain and the board's certificate "
+        "next to config.toml." if cert else "paired. The token is in the OS keychain.")
+    if cert and tls_port != cfg_tls_port:
+        out(f"note: this board speaks TLS on port {tls_port}: set [board] tls_port = {tls_port} in config.toml.")
     if found_host and found_host.lower() != cfg_host.lower():
         out(f"note: config.toml says host = \"{cfg_host}\" but this board is {found_host}: "
             f"set [board] host = \"{found_host}\" (run `bureau init` first if there is no config).")

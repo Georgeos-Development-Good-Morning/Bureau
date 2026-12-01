@@ -24,6 +24,7 @@ from .providers.common.lyrics import LyricsConfig
 from .providers.common.transit_app import AppStop, TransitAppConfig, parse_window
 from .providers.common.transit_stm import Stop, TransitConfig
 from .providers.common.uptime import Site
+from .tls import load_cert
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +47,7 @@ EXAMPLE = """\
 [board]
 host = "bureau.local"   # or the board's IP address
 port = 80
+# tls_port = 443        # the board's HTTPS port, used once `bureau pair` has saved its certificate
 
 # Up to 16 buttons on the board's shortcuts page.
 # kind: url | app | keys | command | lock
@@ -215,7 +217,9 @@ class UpdatesConfig:
 @dataclass
 class Config:
     host: str = "bureau.local"
-    port: int = 80
+    port: int = 80              # plain ws:// and http://, before the board's certificate is saved
+    tls_port: int = 443         # wss:// and https://, once it is (tls.py)
+    board_cert: str = ""        # the board's certificate (PEM) from `bureau pair`; "" = not encrypted
     token: str = ""
     shortcuts: list[Shortcut] = field(default_factory=list)
     transit: TransitConfig = field(default_factory=TransitConfig)
@@ -231,6 +235,8 @@ class Config:
 
     @property
     def url(self) -> str:
+        if self.board_cert:   # never plaintext once the board's certificate is saved (tls.py)
+            return f"wss://{self.host}:{self.tls_port}/ws"
         return f"ws://{self.host}:{self.port}/ws"
 
     def shortcut(self, sid: str) -> Shortcut | None:
@@ -426,6 +432,8 @@ def _build(raw: dict, folder: Path) -> Config:
     return Config(
         host=board.get("host", "bureau.local"),
         port=int(board.get("port", 80)),
+        tls_port=int(board.get("tls_port", 443)),
+        board_cert=load_cert(folder),
         token=get_token(),
         shortcuts=shortcuts,
         transit=transit,

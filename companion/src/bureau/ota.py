@@ -27,11 +27,19 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
+from . import tls
 from .protocol import printable
 
 # The board is on the LAN: straight to it, never through the system's proxy (urlopen would
-# use one, and hand it the token and the image).
+# use one, and hand it the token and the image). With the board's certificate saved (`bureau
+# pair`), over https trusting that certificate alone (tls.py); never plain http then.
 _direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+
+def _unreachable(host: str, e: BaseException, what: str = "can't reach the board") -> str:
+    if tls.is_changed(e):
+        return tls.CHANGED_HINT
+    return f"{what} at {host} ({printable(getattr(e, 'reason', e), 120)})"
 
 ESP_IMAGE_MAGIC = 0xE9   # first byte of every ESP32 application image
 SIG_SECTOR = 4096        # a signed image ends with one sector of signature blocks
@@ -92,10 +100,11 @@ def _ascii(text: str) -> str:
 def ask_board(host: str, port: int, token: str, *, version: str = "", computer: str = "",
               force: bool = False, source: str = "", on_wait: Callable[[], None] | None = None,
               sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-              opener=None) -> Asked:
+              opener=None, cert: str = "", tls_port: int = tls.TLS_PORT) -> Asked:
     """Steps 1 and 2: asks the board and waits for the tap. `source="github"` words the board's
-    question as an update found online. Blocking."""
-    base = f"http://{host}:{port}"
+    question as an update found online. `cert`: the board's saved certificate (https). Blocking."""
+    base = tls.base_url(host, port, cert, tls_port)
+    opener = opener or (tls.opener(cert) if cert else None)
     headers = {"X-Bureau-Token": token}
     if computer:
         headers["X-Bureau-Computer"] = _ascii(computer)
@@ -108,8 +117,9 @@ def ask_board(host: str, port: int, token: str, *, version: str = "", computer: 
     try:
         status, body = _call("POST", f"{base}/update/request", headers, b"", opener=opener)
     except (OSError, urllib.error.URLError) as e:
-        reason = getattr(e, "reason", e)
-        return Asked("unreachable", message=f"can't reach the board at {host}:{port} ({printable(reason, 120)})")
+        if tls.is_changed(e) or tls.is_changed(getattr(e, "reason", None)):
+            return Asked("error", message=tls.CHANGED_HINT)
+        return Asked("unreachable", message=_unreachable(base.split("//", 1)[1], e))
     if status == 404:
         return Asked("unsupported")
     if status == 409:
@@ -155,16 +165,20 @@ def ask_board(host: str, port: int, token: str, *, version: str = "", computer: 
 
 
 def post_image(host: str, port: int, token: str, image: bytes, *, grant: str = "", force: bool = False,
-               timeout: float = 180, opener=None) -> tuple[bool, str]:
+               timeout: float = 180, opener=None, cert: str = "", tls_port: int = tls.TLS_PORT) -> tuple[bool, str]:
     """Step 3. (ok, what the board said)."""
+    base = tls.base_url(host, port, cert, tls_port)
+    opener = opener or (tls.opener(cert) if cert else None)
     headers = {"X-Bureau-Token": token, "Content-Type": "application/octet-stream"}
     if force:
         headers["X-Bureau-Force"] = "1"   # install even if older than the board's firmware
     if grant:
         headers["X-Bureau-Grant"] = grant
     try:
-        status, body = _call("POST", f"http://{host}:{port}/update", headers, image, timeout=timeout, opener=opener)
+        status, body = _call("POST", f"{base}/update", headers, image, timeout=timeout, opener=opener)
     except Exception as e:
+        if tls.is_changed(e) or tls.is_changed(getattr(e, "reason", None)):
+            return False, f"update failed: {tls.CHANGED_HINT}"
         return False, f"update failed: {printable(getattr(e, 'reason', e), 200)}"
     text = body.strip()
     if 200 <= status < 300:
@@ -172,7 +186,8 @@ def post_image(host: str, port: int, token: str, image: bytes, *, grant: str = "
     return False, f"the board refused the update: {status} {text}"
 
 
-def send_update(host: str, port: int, token: str, path: str, force: bool = False) -> bool:
+def send_update(host: str, port: int, token: str, path: str, force: bool = False, *,
+                cert: str = "", tls_port: int = tls.TLS_PORT) -> bool:
     try:
         image = Path(path).read_bytes()
     except OSError as e:
@@ -191,7 +206,7 @@ def send_update(host: str, port: int, token: str, path: str, force: bool = False
     from .protocol import clip_utf8
 
     asked = ask_board(host, port, token, version=image_version(image) or "", force=force,
-                      computer=clip_utf8(computer_name(), 31),
+                      computer=clip_utf8(computer_name(), 31), cert=cert, tls_port=tls_port,
                       on_wait=lambda: print("waiting for you to tap Allow on the board (60 s)..."))
     if asked.kind == "unreachable":
         print(f"{asked.message}. Nothing was sent or queued: check that it is on and on this network, "
@@ -205,6 +220,6 @@ def send_update(host: str, port: int, token: str, path: str, force: bool = False
     else:
         print("allowed on the board.")
     print(f"sending {len(image) / 1024:.0f} KB to {host}; the screen shows progress...")
-    ok, message = post_image(host, port, token, image, grant=asked.grant, force=force)
+    ok, message = post_image(host, port, token, image, grant=asked.grant, force=force, cert=cert, tls_port=tls_port)
     print(message)
     return ok

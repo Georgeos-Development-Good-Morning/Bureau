@@ -114,7 +114,7 @@ def _main(argv: list[str]) -> None:
         from .pairing import run as pair
 
         cfg = config.load()
-        raise SystemExit(pair(args.host, args.port, cfg.host, cfg.port, args.name))
+        raise SystemExit(pair(args.host, args.port, cfg.host, cfg.port, args.name, cfg_tls_port=cfg.tls_port))
     if args.cmd == "autostart":
         from .autostart import main as autostart
 
@@ -178,16 +178,19 @@ def _main(argv: list[str]) -> None:
         from .ota import send_update
 
         cfg = config.load()
-        raise SystemExit(0 if send_update(args.host or cfg.host, args.port or cfg.port, cfg.token, args.file, force=args.force) else 1)
+        # With the board's certificate saved, --port is its HTTPS port (tls.py).
+        port, tls_port = args.port or cfg.port, args.port or cfg.tls_port
+        raise SystemExit(0 if send_update(args.host or cfg.host, port, cfg.token, args.file, force=args.force,
+                                          cert=cfg.board_cert, tls_port=tls_port) else 1)
     if args.cmd in ("screenshot", "perf"):
         from . import debug
 
         cfg = config.load()
-        host, port = args.host or cfg.host, args.port or cfg.port
+        host, port, tls_port = args.host or cfg.host, args.port or cfg.port, args.port or cfg.tls_port
         if args.cmd == "screenshot":
-            ok = debug.screenshot(host, port, cfg.token, args.out)
+            ok = debug.screenshot(host, port, cfg.token, args.out, cert=cfg.board_cert, tls_port=tls_port)
         else:
-            ok = debug.perf(host, port, cfg.token, as_json=args.json)
+            ok = debug.perf(host, port, cfg.token, as_json=args.json, cert=cfg.board_cert, tls_port=tls_port)
         raise SystemExit(0 if ok else 1)
     if args.cmd == "check-update":
         from .updates import check_update_main
@@ -286,6 +289,13 @@ def doctor() -> None:
     companion = Companion(cfg, p)
     print(f"bureau {__version__} on {p.os_name}")
     print(f"config dir: {config.config_dir()}")
+    if cfg.board_cert:
+        from . import tls
+
+        print(f"board connection: encrypted ({cfg.url}), certificate {tls.fingerprint(cfg.board_cert)}")
+    else:
+        print(f"board connection: NOT encrypted ({cfg.url}): run `bureau pair` again once the board's "
+              "firmware has HTTPS (Settings > Computer shows a fingerprint)")
     print("secrets:")
     for name, (value, source) in config.secret_sources(cfg).items():
         print(f"  {name:<14} {redact.describe_secret(value)}{f', from {source}' if value else ''}")
