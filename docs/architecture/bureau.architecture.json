@@ -3,7 +3,7 @@
   "diagram_type": "architecture",
   "meta": {
     "title": "Bureau system overview",
-    "output": ".archify/architecture-bureau-20261201-052125/bureau.html",
+    "output": "docs/architecture/bureau.html",
     "quality_profile": "showcase",
     "locale": "en",
     "repository": {
