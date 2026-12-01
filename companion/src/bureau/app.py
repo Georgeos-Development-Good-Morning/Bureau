@@ -163,6 +163,10 @@ class Companion:
         self.cover = Cover(lambda: self.p.media.artwork())   # the album cover the board has
         self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
         self._yielding: BoardBusy | None = None   # set while another companion has the board
+        # What the tray icon shows: "connecting" | "connected" | "busy" | "error", and a short why.
+        self.state = "connecting"
+        self.state_detail = ""
+        self.on_state: Callable[[str, str], None] | None = None   # called from the loop's thread
         self._alert_at = float("-inf")     # when the lights last changed colour for a session
         self._alerting: asyncio.Future | None = None
         self._usage_pending = False        # the 90 % red is still to show (the lights were busy)
@@ -182,6 +186,16 @@ class Companion:
             self.lights_feed,
             ClaudeFeed(self.claude, self._light_alert),
         ]
+
+    def set_state(self, state: str, detail: str = "") -> None:
+        if (state, detail) == (self.state, self.state_detail):
+            return
+        self.state, self.state_detail = state, detail
+        if self.on_state:
+            try:
+                self.on_state(state, detail)
+            except Exception:       # a broken listener must never drop the connection
+                log.debug("on_state listener failed", exc_info=True)
 
     @property
     def capabilities(self) -> set[str]:
@@ -337,6 +351,7 @@ class Companion:
             log.info("the other companion stopped; this one has the board again")
             self._yielding = None
         log.info("connected to board (firmware %s)", printable(reply.data.get("firmware", "?"), 32))
+        self.set_state("connected", f"firmware {printable(reply.data.get('firmware', '?'), 32)}")
         welcome = reply.data
 
         await ws.send(Message("config", self.config_payload()).encode())
@@ -427,6 +442,8 @@ class Companion:
             try:
                 # Quiet while waiting for another companion: one line when it starts, one when it ends.
                 log.log(logging.DEBUG if self._yielding else logging.INFO, "connecting to %s", self.config.url)
+                if not self._yielding and self.state != "error":
+                    self.set_state("connecting", "")
                 # proxy=None: the board is on the LAN, and `hello` carries its token in clear.
                 # The system's proxy must never be handed that (websockets uses one by default).
                 async with websockets.connect(self.config.url, open_timeout=CONNECT_TIMEOUT_S,
@@ -441,9 +458,11 @@ class Companion:
                                 busy.describe(), BUSY_RETRY_S)
                 self._yielding = busy
                 busy_now = True
+                self.set_state("busy", busy.describe())
             except* AuthError as eg:
                 auth_failed = eg.exceptions[0]
                 self._yielding = None   # a different problem now: stop deferring to another companion
+                self.set_state("error", "the board rejected this computer; pair again")
                 if self._reload_token():
                     log.info("board rejected the old token; the keychain has a new one (paired again?): retrying")
                     delay = 1.0
