@@ -45,7 +45,7 @@ from (or check it out in the main checkout), then restart the companion.
 
 | Feature | Branch | Notes |
 |---|---|---|
-| Transit app source (117 at O'Brien/Salaberry, mornings) | `feat/transit-app` | live in your running companion already |
+| Transit app source (your morning bus) | `feat/transit-app` | live in your running companion already |
 | 1. Token totals + 7-day chart | `feat/agents-extras` | "Tokens" pill on the Agents page; reads `~/.claude/projects` counts only; `[claude] token_stats = false` turns it off |
 | 2. Pace forecast | same | "Runs out ~10:32" / "Lasts until reset" under each bar |
 | 3. Quieter done alerts | same | `[claude] done_delay_s` (30); cleared when the session's terminal is in front |

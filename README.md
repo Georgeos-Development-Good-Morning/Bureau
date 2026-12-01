@@ -534,9 +534,9 @@ hours = ["mon-fri 06:30-09:30", "mon-fri 15:30-18:30"]   # leave out for all day
 monthly_calls = 1500
 
 [[transit_app.stops]]
-stop = "STM:101878"       # the id `bureau transit-find` shows
-route = "117"             # leave out to list every route at that stop
-label = "O'Brien / Salaberry"
+stop = "STM:52552"        # the id `bureau transit-find` shows
+route = "24"              # leave out to list every route at that stop
+label = "Sherbrooke O"
 ```
 
 ### GitHub
