@@ -57,8 +57,8 @@ jobs:
       fail-fast: false
       matrix:
         os: ${{ fromJSON(inputs.macos
-          && '["ubuntu-24.04", "windows-2025", "macos-latest"]'
-          || '["ubuntu-24.04", "windows-2025"]') }}
+          && '["blacksmith-4vcpu-ubuntu-2404", "windows-2025", "macos-latest"]'
+          || '["blacksmith-4vcpu-ubuntu-2404", "windows-2025"]') }}
     defaults:
       run:
         working-directory: companion
@@ -80,7 +80,7 @@ jobs:
 
   firmware:
     if: github.event_name != 'workflow_dispatch' || inputs.firmware
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Build firmware
@@ -106,7 +106,7 @@ jobs:
     # Parsers, the hub session, the model and the example messages, compiled for the host
     # with ASan/UBSan and fuzzed. No board or ESP-IDF needed.
     if: github.event_name != 'workflow_dispatch' || inputs.firmware
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - run: firmware/tests/build.sh
@@ -116,7 +116,7 @@ jobs:
     # bare} under AddressSanitizer + UBSan. Fails on any sanitizer report or crash
     # (firmware/sim/asan_sweep.sh).
     if: github.event_name != 'workflow_dispatch' || inputs.firmware
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
       - name: Cache the simulator's LVGL build
@@ -140,7 +140,7 @@ jobs:
     # secret (an RSA-3072 PEM from `firmware/tools/signing.sh keygen`); everyone else just
     # gets a notice.
     if: github.event_name != 'workflow_dispatch' || (inputs.firmware && inputs.signed)
-    runs-on: ubuntu-24.04
+    runs-on: blacksmith-4vcpu-ubuntu-2404
     env:
       HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
     steps:
