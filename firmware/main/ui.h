@@ -19,6 +19,7 @@ enum {
     CAP_LIGHTS     = 1 << 10,
     CAP_COUNTDOWNS = 1 << 11,
     CAP_UPTIME     = 1 << 12,
+    CAP_LYRICS     = 1 << 13,  // `media.lyrics`: synced lyrics on the Music page (opt-in on the computer)
 };
 
 // The pages. Home has the dock; every other page opens full-screen from it, from a Home
@@ -48,6 +49,11 @@ typedef struct {
     bool can_volume;             // the computer accepts `volume:<0-100>` (absent = false)
     int volume;                  // system output volume 0-100; -1 = unknown
 } ui_media_t;
+
+// Synced lyrics (`lyrics` message): the line being sung and the one after it.
+typedef struct {
+    const char *line, *next;  // NULL or "" = none
+} ui_lyrics_t;
 
 // Weather from Open-Meteo, fetched by the board (weather.c). Temperatures in deg C.
 #define UI_WX_NONE  (-1000.0f)  // a temperature the forecast left out
@@ -242,6 +248,8 @@ void ui_init(void);
 void ui_set_capabilities(uint32_t caps);
 void ui_set_stats(const ui_stats_t *s);
 void ui_set_media(const ui_media_t *m);
+// Lyrics of the track `ui_set_media` last named; a different track (or none) drops them.
+void ui_set_lyrics(const ui_lyrics_t *l);
 void ui_set_shortcuts(const ui_shortcut_t *items, int n);
 void ui_set_countdowns(const ui_countdown_t *events, int n);
 void ui_set_sites(const ui_site_t *sites, int n);

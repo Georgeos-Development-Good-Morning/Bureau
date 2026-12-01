@@ -343,7 +343,7 @@ uint32_t hub_parse_caps(const cJSON *arr)
         {"stats.disk", CAP_STATS_DISK}, {"stats.net", CAP_STATS_NET}, {"media", CAP_MEDIA},
         {"shortcuts", CAP_SHORTCUTS}, {"claude", CAP_CLAUDE}, {"transit", CAP_TRANSIT},
         {"github", CAP_GITHUB}, {"lights", CAP_LIGHTS},
-        {"countdowns", CAP_COUNTDOWNS}, {"uptime", CAP_UPTIME},
+        {"countdowns", CAP_COUNTDOWNS}, {"uptime", CAP_UPTIME}, {"media.lyrics", CAP_LYRICS},
     };
     uint32_t caps = 0;
     if (!cJSON_IsArray(arr)) return 0;
@@ -404,6 +404,14 @@ void hub_parse_media(const cJSON *data, ui_media_t *m, char *title, char *artist
     m->can_volume = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(data, "can_volume"));
     const cJSON *vol = cJSON_GetObjectItemCaseSensitive(data, "volume");
     m->volume = cJSON_IsNumber(vol) && isfinite(vol->valuedouble) ? (int)(clamp_num(vol, 0, 0, 100) + 0.5) : -1;
+}
+
+void hub_parse_lyrics(const cJSON *data, ui_lyrics_t *l, char *line, char *next)
+{
+    const char *a = str_of(data, "line"), *b = str_of(data, "next");
+    hub_utf8_copy(line, HUB_LYRIC_TEXT_LEN, a ? a : "");
+    hub_utf8_copy(next, HUB_LYRIC_TEXT_LEN, b ? b : "");
+    *l = (ui_lyrics_t){.line = line, .next = next};
 }
 
 void hub_parse_transit(const cJSON *data, ui_transit_t *t)

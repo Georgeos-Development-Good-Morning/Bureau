@@ -24,6 +24,13 @@
 // Volume: the computer's output volume, a slider under the controls, only when the
 // companion can set it (`can_volume`). Sent at most 4 times a second while dragging
 // and once more on release. Without either flag the page looks as before.
+//
+// Lyrics (opt-in on the computer, capability `media.lyrics`): once a line has come for the
+// track, the caption row goes and the track block (title at 32 px, artist) makes room for the
+// line being sung (20 px, up to two lines; one with the volume row) and the next one (18 px,
+// dimmed, one line), both ending in "..." when long. Only the two labels' text changes with
+// each line: nothing is rebuilt, nothing scrolls. A track with no lyrics, or no capability,
+// is laid out exactly as before.
 #include <stdio.h>
 #include <string.h>
 
@@ -45,6 +52,9 @@ static lv_obj_t *s_root, *s_frame, *s_art, *s_ph, *s_ph_note, *s_ph_eq_box, *s_d
 static lv_obj_t *s_caption_row, *s_caption, *s_title, *s_artist, *s_hint;
 static lv_obj_t *s_progress, *s_bar, *s_elapsed, *s_left;
 static lv_obj_t *s_volrow, *s_vol, *s_vol_icon, *s_vol_text;
+static lv_obj_t *s_lyr_cur, *s_lyr_next;
+static bool s_lyr_on;                   // the layout has the lyrics under the artist
+static int s_lyr_y, s_lyr_lines;        // top of the lyric box and how many lines of the current one fit
 static int s_ctrl_y, s_bar_y;           // where the controls and the bar are (moved up for the volume row)
 static bool s_vol_on;                   // the layout has the volume row
 static bool s_seek_drag, s_vol_drag;    // a finger is on the bar / the volume slider
@@ -179,15 +189,16 @@ static void time_text(char *buf, int n, int s, const char *sign)
 }
 
 // The title in the largest size that fits: one line at 48 px, else two at 32 px ending in "...".
-static int title_place(const char *title)
+// `max_lines` (lyrics, which need the room): 0 = as usual, else always 32 px and at most that many lines.
+static int title_place(const char *title, int max_lines)
 {
-    bool big = lv_text_get_width(title, strlen(title), FT.hero, 0) <= COL_W;
+    bool big = !max_lines && lv_text_get_width(title, strlen(title), FT.hero, 0) <= COL_W;
     const lv_font_t *f = big ? FT.hero : FT.metric;
     lv_obj_set_style_text_font(s_title, f, 0);
     int lh = lv_font_get_line_height(f), lines = 1;
     if (!big) {
         lv_obj_set_style_text_line_space(s_title, -2, 0);
-        lines = lv_text_get_width(title, strlen(title), f, 0) > COL_W ? 2 : 1;
+        lines = max_lines != 1 && lv_text_get_width(title, strlen(title), f, 0) > COL_W ? 2 : 1;
     }
     int h = lines * lh - (lines - 1) * 2;
     lv_obj_set_size(s_title, COL_W, h);
@@ -339,6 +350,22 @@ static void layout(void)
     }
 }
 
+// The lyric lines: text only. The current line hugs the next one (its box is as tall as its
+// lines), so a one-line lyric leaves the spare room above it, not between the two.
+static void lyrics_refresh(void)
+{
+    ui_show(s_lyr_cur, s_lyr_on);
+    ui_show(s_lyr_next, s_lyr_on);
+    if (!s_lyr_on) return;
+    const char *cur = g_ui.lyrics.line;
+    set_text(s_lyr_cur, cur);
+    set_text(s_lyr_next, g_ui.lyrics.next);
+    int lh = lv_font_get_line_height(FT.heading);
+    int lines = s_lyr_lines > 1 && lv_text_get_width(cur, strlen(cur), FT.heading, 0) > COL_W ? 2 : 1;
+    lv_obj_set_size(s_lyr_cur, COL_W, lines * lh);
+    lv_obj_set_y(s_lyr_cur, s_lyr_y + (s_lyr_lines - lines) * lh);
+}
+
 static void image_opa_cb(void *obj, int32_t v) { lv_obj_set_style_image_opa(obj, (lv_opa_t)v, 0); }
 
 static void art_refresh(bool animate)
@@ -372,12 +399,16 @@ static void refresh(bool animate)
     bool new_track = strcmp(key, s_track) != 0;
     bool was_track = s_track[0] != 0 && s_track[0] != '\n';
     snprintf(s_track, sizeof(s_track), "%s", key);
-    bool moved = g_ui.media.can_volume != s_vol_on;
-    if (moved) layout();
+    // Lyrics: only for a track that has some, and only when the computer said it sends them.
+    const bool lyr = track && (g_ui.caps & CAP_LYRICS) && g_ui.lyrics.active;
+    bool moved = g_ui.media.can_volume != s_vol_on || lyr != s_lyr_on;
+    s_lyr_on = lyr;
+    if (g_ui.media.can_volume != s_vol_on) layout();
 
     if (new_track || moved) {
         const char *title = track ? g_ui.media.title : "Nothing playing";
-        int th = title_place(title);
+        s_lyr_lines = s_vol_on ? 1 : 2;  // what the room above the bar allows
+        int th = title_place(title, lyr ? s_lyr_lines : 0);
         set_text(s_title, title);
         set_text(s_artist, track ? g_ui.media.artist : "");
         bool artist = track && g_ui.media.artist[0];
@@ -385,9 +416,10 @@ static void refresh(bool animate)
         ui_show(s_hint, !track);
         // Caption, title and artist (or the hint) sit together, centred in the room above the bar.
         lv_obj_update_layout(s_hint);
-        int cap = track ? 30 : 0;
+        int cap = track && !lyr ? 30 : 0;
         int below = track ? (artist ? 4 + lv_font_get_line_height(FT.title) : 0) : 10 + lv_obj_get_height(s_hint);
-        int block = cap + th + below;
+        const int lyr_gap = 8, lyr_next = lv_font_get_line_height(FT.label);
+        int block = cap + th + below + (lyr ? lyr_gap + s_lyr_lines * lv_font_get_line_height(FT.heading) + 2 + lyr_next : 0);
         int top = track ? ART_Y : ART_Y + 16, room = (track ? s_bar_y - 12 : s_ctrl_y - 24) - top;
         int y = top + (room - block) / 2;
         if (y < top) y = top;
@@ -395,11 +427,16 @@ static void refresh(bool animate)
         lv_obj_set_pos(s_title, COL_X - 2, y + cap);
         lv_obj_set_pos(s_artist, COL_X, y + cap + th + 4);
         lv_obj_set_pos(s_hint, COL_X, y + cap + th + 10);
+        if (lyr) {
+            s_lyr_y = y + cap + th + below + lyr_gap;
+            lv_obj_set_pos(s_lyr_cur, COL_X, s_lyr_y);
+            lv_obj_set_pos(s_lyr_next, COL_X, s_lyr_y + s_lyr_lines * lv_font_get_line_height(FT.heading) + 2);
+        }
         if (new_track && animate && track && was_track && ANIM && s_shown) track_transition();
         if (new_track) art_refresh(false);
     }
     ui_text_color(s_title, TK.text);
-    ui_show(s_caption_row, track);
+    ui_show(s_caption_row, track && !lyr);
     set_text(s_caption, playing ? "NOW PLAYING" : "PAUSED");
     ui_text_color(s_caption, playing ? ui_music_accent() : TK.text2);
     ui_show(s_mini.bars[0] ? lv_obj_get_parent(s_mini.bars[0]) : NULL, playing);
@@ -407,6 +444,7 @@ static void refresh(bool animate)
     ui_eq_run(&s_mini, playing && s_shown);
     ui_eq_run(&s_eq, playing && s_shown && track && !g_art.art.data);
 
+    lyrics_refresh();
     progress_refresh();
     volume_refresh();
     if (playing != s_playing_drawn || !s_play_sym) play_state(playing, animate && s_play_sym != NULL);
@@ -481,6 +519,16 @@ static void build(lv_obj_t *body)
     s_hint = ui_label(body, FT.body, TK.text2,
                       "Play something on your computer and it shows up here, artwork and all.");
     lv_obj_set_width(s_hint, COL_W);
+
+    // Lyrics (see the top): positioned by refresh() when a track has some.
+    s_lyr_on = false;
+    s_lyr_cur = ui_label(body, FT.heading, TK.text, "");
+    lv_label_set_long_mode(s_lyr_cur, LV_LABEL_LONG_DOT);
+    lv_obj_set_size(s_lyr_cur, COL_W, lv_font_get_line_height(FT.heading));
+    s_lyr_next = ui_label(body, FT.label, TK.text3, "");
+    ui_one_line(s_lyr_next, COL_W);
+    ui_show(s_lyr_cur, false);
+    ui_show(s_lyr_next, false);
 
     // Progress: the bar is a slider, draggable only when the player can seek. Its box is
     // tall enough for the slider's whole grab area (taps outside a parent don't reach it).

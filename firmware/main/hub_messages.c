@@ -24,6 +24,10 @@ static union {
         char title[HUB_MEDIA_TEXT_LEN], artist[HUB_MEDIA_TEXT_LEN];
     } media;
     struct {
+        ui_lyrics_t l;
+        char line[HUB_LYRIC_TEXT_LEN], next[HUB_LYRIC_TEXT_LEN];
+    } lyrics;
+    struct {
         ui_shortcut_t items[UI_MAX_SHORTCUTS];
         int n;
     } shortcuts;
@@ -55,6 +59,13 @@ static bool parse_media(const cJSON *d)
     return true;
 }
 static void store_media(void) { ui_set_media(&s_in.media.m); }
+
+static bool parse_lyrics(const cJSON *d)
+{
+    hub_parse_lyrics(d, &s_in.lyrics.l, s_in.lyrics.line, s_in.lyrics.next);
+    return true;
+}
+static void store_lyrics(void) { ui_set_lyrics(&s_in.lyrics.l); }
 
 // `config`: the shortcuts. ("lang" is no longer used: the UI is English only.)
 static bool parse_config(const cJSON *d) { s_in.shortcuts.n = hub_parse_shortcuts(d, s_in.shortcuts.items); return true; }
@@ -88,6 +99,7 @@ static const struct {
 } MESSAGES[] = {
     {"stats", parse_stats, store_stats},
     {"media", parse_media, store_media},
+    {"lyrics", parse_lyrics, store_lyrics},
     {"config", parse_config, store_config},
     {"transit", parse_transit, store_transit},
     {"github", parse_github, store_github},

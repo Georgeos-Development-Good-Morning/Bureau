@@ -15,6 +15,7 @@ struct cJSON;
 
 // Longest strings kept from the companion (bytes, including the final 0).
 #define HUB_MEDIA_TEXT_LEN 160
+#define HUB_LYRIC_TEXT_LEN 160
 // Deepest JSON nesting accepted. cJSON parses recursively and allows 1000
 // levels, far more than the web server task's stack can hold.
 #define HUB_JSON_MAX_DEPTH 16
@@ -122,6 +123,9 @@ uint32_t hub_parse_caps(const struct cJSON *arr);
 void hub_parse_stats(const struct cJSON *data, ui_stats_t *s);
 // title / artist point into the caller's buffers (HUB_MEDIA_TEXT_LEN each).
 void hub_parse_media(const struct cJSON *data, ui_media_t *m, char *title, char *artist);
+// `lyrics`: line / next point into the caller's buffers (HUB_LYRIC_TEXT_LEN each); both are
+// "" when missing or not strings.
+void hub_parse_lyrics(const struct cJSON *data, ui_lyrics_t *l, char *line, char *next);
 void hub_parse_transit(const struct cJSON *data, ui_transit_t *t);
 void hub_parse_github(const struct cJSON *data, ui_github_t *g);
 int hub_parse_lights(const struct cJSON *data, ui_light_t *lights);           // UI_MAX_LIGHTS

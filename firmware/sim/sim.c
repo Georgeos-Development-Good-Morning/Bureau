@@ -53,6 +53,8 @@
 // BUREAU_NEXT=1 with "watch": a new track after 2 s (accent 3A9BD9, or BUREAU_NEXT_ACCENT), paused after 5 s.
 // BUREAU_SEEK=1: the player can seek (`can_seek`). BUREAU_VOLUME=62: the computer can set its
 // volume and it is at 62 (`can_volume`, `volume`).
+// BUREAU_LYRICS=line|long|gap|none: the computer sends synced lyrics (`media.lyrics`), the example
+// protocol/fixtures/lyrics/<name>.json is the line being sung. Unset: no capability, no lyrics.
 // BUREAU_DRAG="x0,y0,x1,y1": a finger presses at x0,y0, slides to x1,y1 and stays down while the
 // image is written (BUREAU_DRAG_UP=1: it lifts first, so the image shows what was sent, pending).
 // BUREAU_AFTER=5: then 5 s pass with no message from the companion (an unconfirmed seek reverts).
@@ -199,6 +201,7 @@ int main(int argc,char**argv){
   if(!strcmp(st,"mac")) caps&=~CAP_STATS_GPU;
   if(!strcmp(st,"bare")) caps=CAP_STATS_CPU|CAP_STATS_RAM;
   if(!strcmp(st,"offline")){ online=false; caps=CAP_STATS_CPU|CAP_STATS_RAM; }
+  if(getenv("BUREAU_LYRICS")) caps|=CAP_LYRICS;
   ui_set_capabilities(caps);
   fx_init();
   fx_once("config","shortcuts");
@@ -288,7 +291,7 @@ int main(int argc,char**argv){
     if(!strcmp(st,"idle")){ cJSON*none=fx("media","nothing");
       if(getenv("BUREAU_VOLUME")){ fx_set(fx_data(none),"can_volume",cJSON_CreateTrue()); fx_set(fx_data(none),"volume",cJSON_CreateNumber(atoi(getenv("BUREAU_VOLUME")))); }
       fx_apply(none); cJSON_Delete(none); }
-    else fx_apply(med);
+    else { fx_apply(med); if(getenv("BUREAU_LYRICS")) fx_once("lyrics",getenv("BUREAU_LYRICS")); }
   }
   if(!strcmp(st,"stale")){ online=false; run(150); run(24000); }
   const char*cl=getenv("BUREAU_CLAUDE"); if(!cl && !strcmp(tabarg,"claude")) cl="mixed";

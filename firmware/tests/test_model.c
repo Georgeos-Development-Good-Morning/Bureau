@@ -79,6 +79,10 @@ static void test_messages_reach_the_model(void)
     CHECK(g_ui.media.can_seek && g_ui.media.can_volume && g_ui.media.volume == 40);
     CHECK(s_stored[UI_PC_MEDIA] == 1);
 
+    CHECK(send("lyrics", "{\"line\":\"Hello\",\"next\":\"World\"}"));
+    CHECK(g_ui.lyrics.active && strcmp(g_ui.lyrics.line, "Hello") == 0 && strcmp(g_ui.lyrics.next, "World") == 0);
+    CHECK(s_stored[UI_PC_LYRICS] == 1 && ui_pc_event(UI_PC_LYRICS) == UI_EV_MEDIA);
+
     CHECK(send("config", "{\"shortcuts\":[{\"id\":\"vscode\",\"label\":\"Code\"},{\"id\":\"lock\"}]}"));
     CHECK(g_ui.n_shortcuts == 2 && strcmp(g_ui.shortcuts[0].label, "Code") == 0);
     CHECK(strcmp(g_ui.shortcuts[1].label, "lock") == 0 && s_stored[UI_PC_SHORTCUTS] == 1);
@@ -308,6 +312,31 @@ static void test_volume_pending(void)
     CHECK(!ui_model_volume(&want));
 }
 
+// Lyrics belong to one track: the same track (a position update) keeps them, another one or none
+// drops them, and an instrumental gap ("" line) keeps the page laid out for lyrics.
+static void test_lyrics_follow_the_track(void)
+{
+    reset();
+    CHECK(send("media", MEDIA_PLAYING));
+    CHECK(send("lyrics", "{\"line\":\"\",\"next\":\"First\"}"));
+    CHECK(!g_ui.lyrics.active && strcmp(g_ui.lyrics.next, "First") == 0);  // nothing sung yet
+    CHECK(send("lyrics", "{\"line\":\"First\",\"next\":\"Second\"}"));
+    CHECK(g_ui.lyrics.active);
+    media_at(12, 40);  // same track, a new position
+    CHECK(g_ui.lyrics.active && strcmp(g_ui.lyrics.line, "First") == 0);
+    CHECK(send("lyrics", "{\"line\":\"\",\"next\":\"\"}"));  // an instrumental gap
+    CHECK(g_ui.lyrics.active && !g_ui.lyrics.line[0]);
+    CHECK(send("lyrics", "{\"line\":\"Again\"}"));
+    CHECK(strcmp(g_ui.lyrics.line, "Again") == 0 && !g_ui.lyrics.next[0]);
+    CHECK(send("media", "{\"playing\":true,\"title\":\"Other\",\"artist\":\"Band\"}"));
+    CHECK(!g_ui.lyrics.active && !g_ui.lyrics.line[0] && !g_ui.lyrics.next[0]);
+    CHECK(send("lyrics", "{\"line\":\"Hey\"}"));
+    CHECK(send("media", "{\"playing\":false}"));  // nothing playing
+    CHECK(!g_ui.lyrics.active && !g_ui.lyrics.line[0]);
+    CHECK(send("lyrics", "{\"line\":5}"));        // a wrong type is an empty line, not a crash
+    CHECK(!g_ui.lyrics.active);
+}
+
 static void test_tick_advances_a_playing_track(void)
 {
     reset();
@@ -344,6 +373,7 @@ static void test_forget_pc(void)
     CHECK(g_ui.media.pos_s == 0 && g_ui.media.dur_s == 0 && !g_ui.media.has_accent);
     CHECK(!g_ui.media.can_seek && !g_ui.media.can_volume && g_ui.media.volume == -1);
     CHECK(!g_ui.media.seek_pending && !g_ui.media.vol_pending);
+    CHECK(!g_ui.lyrics.active && !g_ui.lyrics.line[0] && !g_ui.lyrics.next[0]);
     CHECK(g_ui.transit.n_lines == 0 && g_ui.transit.n_deps == 0);
     CHECK(g_ui.github.user[0] == 0 && g_ui.github.total == 0);
     CHECK(g_ui.claude.n_sessions == 0 && !g_ui.claude.five_hour.known);
@@ -389,6 +419,7 @@ int main(void)
     test_pending_ends_when_the_player_can_no_longer_do_it();
     test_volume_pending();
     test_tick_advances_a_playing_track();
+    test_lyrics_follow_the_track();
     test_forget_pc();
     printf("model tests passed (%d checks)\n", checks);
     return 0;
