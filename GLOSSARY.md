@@ -55,6 +55,14 @@ _Avoid_: connection, server, hub
 Giving a computer a token of its own by typing the code the board shows.
 _Avoid_: registration, enrolment, linking
 
+**Board identity**:
+The board's own TLS key and self-signed certificate, made on its first start; "New identity" replaces it, and every computer then pairs again.
+_Avoid_: board key, server certificate, CA
+
+**Fingerprint**:
+The first 8 bytes of the SHA-256 of the board's certificate, as four groups of hex digits; the person compares the one on the board with the one `bureau pair` prints.
+_Avoid_: thumbprint, hash, checksum
+
 **Pause**:
 The second during which a peer that sent a wrong token or code is refused, whatever it sends.
 _Avoid_: lockout, rate limit, ban

@@ -239,9 +239,10 @@ are saved on the board. Shortcuts come from the companion's `config.toml`.
 | ![Pairing code](docs/preview-pair.png) |
 
 The board remembers up to five networks and joins whichever is in range. With
-no network it opens the set-up screen by itself. Pairing shows a 6-digit code;
-type it into `bureau pair` on the computer and the board hands it a fresh
-random token.
+no network it opens the set-up screen by itself. Pairing shows a 6-digit code
+and the board's fingerprint; `bureau pair` on the computer prints the
+fingerprint it sees (check they match), then you type the code and the board
+hands it a fresh random token over an encrypted connection.
 
 ## AI agents (Claude Code, omp)
 
@@ -737,8 +738,13 @@ threat model in [docs/SECURITY.md](docs/SECURITY.md)):
   tested on a board.
 - The board can only *name* things in your config; nothing it sends is
   executed. Secrets never appear in logs or `bureau doctor`.
-- Not protected: physical access (NVS is not encrypted), sniffing, and the
-  unpassworded shopping list.
+- **Encrypted connections.** The board makes its own certificate; `bureau pair`
+  saves it after you compare fingerprints, and from then on the companion talks
+  to the board only over `wss://` / `https://`, trusting that certificate alone
+  (docs/SECURITY.md, "Encrypted connections"). A computer paired before the
+  board had TLS stays on plain port 80 until it pairs again.
+- Not protected: physical access (NVS is not encrypted), the plaintext port 80
+  (the shopping page, and older pairings), and the unpassworded shopping list.
 
 ## Development
 

@@ -1,7 +1,47 @@
 # Engineering status
 
-Last updated 2026-11-30. Nothing below has been run on a physical board unless it
+Last updated 2026-12-01. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
+
+## Encrypted connections and signed releases (2026-12-01, branch claude/archify-claude-code-install-048tov)
+
+docs/WSS_PLAN.md phases 1 to 5; ADR 0003.
+
+- **Signed releases**: "Draft release" builds the signed-update profile, signs it with the
+  `BUREAU_SIGNING_KEY` secret, verifies it, and fails without the secret. The secret doesn't exist
+  yet (ci.yml's `firmware-signed` job skipped signing on `main`).
+- **Board identity** (`tls_identity.c`): ECDSA P-256 key and self-signed certificate made on the
+  first start after Wi-Fi is up, DER in NVS (`tls_key`, `tls_crt`, one write per identity),
+  fingerprint in Settings > Computer and under the pairing code, "New identity" (forget + restart).
+  `CONFIG_MBEDTLS_X509_CREATE_C` / `CRT_WRITE_C` on.
+- **HTTPS on 443** (`hub_server.c`, esp_https_server): `/ws`, `/update*`, `/debug/*`; port 80 keeps
+  the shopping page and, until phase 6, the old paths. mDNS TXT `tls=443`. Two server tasks now
+  reach the session, so every call into it from `hub_server.c` takes one recursive mutex (the
+  session itself is unchanged, ADR 0001 still holds for it); sockets are written from their own
+  server's task (an fd -> server table set in open_fn / close_fn). `ota_register()` sets up once;
+  one image at a time (409). TLS task stack 10 KB (internal), 3 sockets; `LWIP_MAX_SOCKETS` 20.
+- **Companion** (`tls.py`): the saved `board-cert.pem` is the only trust anchor; wss/https on
+  `[board] tls_port`; no fallback to plaintext; `bureau pair` shows the fingerprint and asks for a
+  match before sending the code; `bureau doctor` says whether the link is encrypted.
+
+Verified: host tests (new `test_tls_identity`, 85 checks, against Mbed TLS 4.1.1 built for the
+host, the version ESP-IDF 6.1 ships; `tls_handshake.py`, real handshakes with a pinned Python
+client); an Mbed TLS `ssl_server2` serving a board-made identity over TLS 1.2 and 1.3 handshakes
+with the pinned client and refuses another board / name; companion `pytest` 615 passed, 19
+skipped (24 new TLS tests, identities made per test, none committed); `asan_sweep.sh` 120
+renders, 0 failed; simulator renders of the pairing screen and Settings > Computer (with and
+without an identity); `idf.py build` with no warnings.
+
+| Build (ESP-IDF 6.1.1) | Image | Flash code | DIRAM used / free |
+| --- | --- | --- | --- |
+| Before (0.2.8021) | 1,846,070 B | 1,239,092 B | 149,422 / 192,338 |
+| + identity and UI | 1,855,946 B | 1,247,704 B | 150,670 / 191,090 |
+| + HTTPS server | 1,862,630 B | 1,252,932 B | 151,278 / 190,482 |
+
+**Not verified on the board**: key generation time on the S3 (logged at start), the handshake
+time (must stay well inside the 5 s offline rule on reconnect), runtime internal heap with the
+second server task (10 KB stack) and PSRAM per TLS session, album-art frame time over TLS
+compared with ws://, and that two servers plus the phone page fit in the sockets.
 
 ## Board debug pages (2026-11-30, branch feat/board-debug)
 
@@ -717,11 +757,14 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 
 ## Known issues and technical debt
 
-- CI has never completed a run: GitHub refuses the account's Actions jobs (billing). The
-  checks are run by hand until that is sorted out (see "Maintenance pass" above).
-- No transport encryption: the token travels in clear in `hello`, `paired` and the OTA header.
-  The opt-in signed-update profile stops a sniffed token from installing foreign firmware;
-  it is off by default and untested on hardware (docs/SECURITY.md lists the bench test).
+- CI runs (first complete runs 2026-12-01, automatically on pull requests and pushes to `main`).
+- Port 80 is still plaintext: the shopping page always, and `/ws`, `/update`, `/debug` for a
+  companion paired before the board had TLS, whose token still travels in clear until it pairs
+  again. Switching that off is WSS plan phase 6 (a release later).
+- Pairing trusts on first use: an active attacker during the two-minute window is caught only by
+  the person comparing fingerprints (a PAKE would close it; WSS plan, "Later").
+- Developer builds are unsigned; release images are signed once the `BUREAU_SIGNING_KEY` secret
+  exists. The signed-update profile is untested on hardware (docs/SECURITY.md lists the bench test).
 - Physical access: NVS (Wi-Fi passwords, tokens) is not encrypted; no Secure Boot.
 - Hidden-SSID networks can't be added on screen (only via the menuconfig network).
   The keyboard is QWERTY with digits on the first layer (no AZERTY layout).

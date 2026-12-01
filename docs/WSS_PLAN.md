@@ -1,6 +1,11 @@
 # Plan: encrypted connections (wss) and signed releases
 
-Status: not started (written 2026-12-01).
+Status: phases 1 to 5 done in code and tests on 2026-12-01, **not yet run on a board**;
+phase 6 not started (it is meant for a release later). See docs/ENGINEERING_STATUS.md and
+NIGHT_NOTES.md. Two changes from the text below, both recorded in ADR 0003: the hub session is
+reached from two server tasks, so `hub_server.c` serialises it with a mutex; and the companion's
+test identities are made per test (`mock_board.make_identity()`), not kept as files, so no key
+material is committed.
 
 ## Goal
 

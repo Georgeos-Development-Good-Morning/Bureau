@@ -21,7 +21,8 @@ countdown titles, Claude Code project names). The companion's own secrets
 | Anyone on the LAN, or a web page, asking for the **debug pages** (`GET /debug/screenshot`, `/debug/perf`) | see what is on the screen (calendar titles, project names), probe the board | off by default (Settings > Computer > Debug pages, a switch someone at the desk must flip); then a paired computer's token (same constant-time check and 1 s pause as `/update`), refused when no computer is paired, `Host` must be the board's, and an `Origin` must equal `Host` (a plain browser can't send the token header cross-site anyway) |
 | Another device on the LAN, not in the browser | guess the token | 32-byte random tokens from pairing; constant-time compare; 1 s lockout after each wrong token |
 | …during pairing | guess the 6-digit code | only while the code is on screen (someone is at the desk), 2 min, single use, 5 wrong codes burn it and lock pairing for 60 s; 1 s pause after each wrong code. A guesser has ≤ 5 tries per code: 5 in 1,000,000 |
-| …sniffing traffic | read the token, the data | **not defended**: see "Not protected" |
+| …sniffing traffic | read the token, the data | a computer paired over TLS: everything to and from it is encrypted, and the board's certificate is the only one it trusts (see "Encrypted connections"). A computer paired before the board had TLS still talks plaintext on port 80 until it pairs again |
+| …in the middle, actively | pose as the board | after pairing: no (the companion trusts only the certificate it saved). During the two-minute pairing window: the person compares the fingerprint on the board with the one `bureau pair` prints |
 | …holding a sniffed token | push firmware over Wi-Fi | with the **signed-update profile**: only images signed with your key are accepted |
 | Someone with the board in their hands | anything | **not defended**: USB flashing, flash read-out |
 
@@ -30,18 +31,22 @@ the whole screen, so it can show private data: calendar and agent titles, the Wi
 set-up screens, and the pairing code while it is displayed. They are off at first start (also on a board that
 updates from older firmware), the switch is one bit saved with the other settings, and a screenshot
 is never stored on the board or logged (the log says only that a request was refused or a
-screenshot not sent). They carry the token in the clear like `/update` does, and a holder of
-a sniffed token can read the screen while the switch is on: leave it off when not debugging.
+screenshot not sent). They carry the token like `/update` does (encrypted for a computer paired
+over TLS, in clear otherwise), and a holder of a sniffed token can read the screen while the
+switch is on: leave it off when not debugging.
 `bureau screenshot` saves the file where you say; don't share it before looking at it.
 
 **Not protected (known, accepted trade-offs).**
 
-- **No transport encryption.** WebSocket, shopping page and OTA are plain
-  HTTP/ws. Anyone who can sniff the LAN (open Wi-Fi, a compromised device on the
-  same segment) sees the companion's data and the token in `hello` and in the
-  `X-Bureau-Token` header, and the token once more when `paired` hands it out.
-  Keep the board on a network you trust. TLS on the ESP32-S3 costs RAM and
-  certificate management; it is listed as future work.
+- **Port 80 is still plaintext** until it is switched off (docs/WSS_PLAN.md, phase 6): the
+  shopping page always, and `/ws`, `/update` and `/debug` for companions paired before the board
+  had TLS. Such a companion's token travels in clear as before; pairing again over TLS replaces
+  it. The shopping page stays on plain HTTP by design (no password; a phone browser would warn
+  about the self-signed certificate).
+- **Pairing trusts on first use.** A short code can't stop an active attacker who sits between
+  the computer and the board during the pairing window and presents their own certificate; the
+  fingerprint comparison is what catches that, so do look. A PAKE keyed by the code would close
+  it (listed under "Later" in docs/WSS_PLAN.md).
 - **The shopping list has no password**, by design (a phone on the Wi-Fi edits
   it). Anyone on the LAN can read and change it.
 - **Physical access wins.** Flash encryption and hardware Secure Boot are off
@@ -76,12 +81,14 @@ a sniffed token can read the screen while the switch is on: leave it off when no
   profile. A board signed with a different key refuses them.
 - An attacker on the LAN can stop a pairing in progress by sending 5 wrong
   codes (denial of service); the user waits a minute and opens a new code.
-- mDNS answers can be spoofed on the LAN, and the companion sends its token to whatever
-  answers `bureau.local` (in `hello`, and in `X-Bureau-Token` for `bureau update`). So the
-  token does not need sniffing: any host on the LAN can collect it by impersonating the
-  board, then sign in or (without the signed-update profile) install firmware. During
-  `bureau pair` an impostor also sees the code and could relay it to the real board. Fixing
-  this needs challenge-response sign-in; see `docs/SECURITY_REVIEW_2026-11-28.md` (C1a).
+- mDNS answers can be spoofed on the LAN. A computer paired over TLS sends nothing to an
+  impostor (it hasn't the board's key, so the handshake fails before `hello`). A computer paired
+  before the board had TLS still sends its token to whatever answers `bureau.local` (in `hello`,
+  and in `X-Bureau-Token` for `bureau update`), so any host on the LAN can collect it by
+  impersonating the board, then sign in or (without the signed-update profile) install firmware:
+  pair it again. During `bureau pair` an impostor could present its own certificate and relay the
+  code to the real board; the fingerprint comparison is the defence (see "Pairing trusts on first
+  use"). See `docs/SECURITY_REVIEW_2026-11-28.md` (C1a).
   Until then, reserve the board's address in the router and set `[board] host = "<its IP>"` in
   `config.toml`: `bureau run` and `bureau update` then don't use mDNS at all.
 
@@ -106,6 +113,29 @@ Code: `firmware/main/pair.c` (pure state machine, host-tested in
 `firmware/tests/test_security.c`), `hub_session.c` (`on_pair`, `check_token`; host-tested in
 `firmware/tests/test_session.c`),
 `companion/src/bureau/pairing.py`.
+
+## Encrypted connections (TLS)
+
+The board makes its own identity on its first start: an ECDSA P-256 key and a self-signed
+certificate, kept in NVS (`tls_identity.c`; made after Wi-Fi is up, because the ESP32's random
+number generator is only truly random with the radio on). Its fingerprint is in Settings >
+Computer and under the pairing code.
+
+- `bureau pair` reads the board's certificate, prints its fingerprint, and continues only when
+  the person says it matches the board's screen. It then pairs over `wss://` and saves the
+  certificate next to `config.toml` (public, not a secret) before the token.
+- From then on the companion trusts that certificate alone (`companion/src/bureau/tls.py`):
+  `CERT_REQUIRED`, TLS 1.2 or newer, strict X.509 checks, and the hostname checked against the
+  fixed `bureau-board.invalid` in every board's certificate. The WebSocket, firmware updates and
+  the debug pages all go over it, on port 443; the companion never falls back to port 80.
+- A different certificate fails the connection with "pair again". That happens after
+  Settings > Computer > New identity (the board forgets its key and makes another; every computer
+  must pair again) or if something stands in between.
+- The one place a certificate is read without being trusted is that first look at pairing
+  (`tls.peek_certificate`): nothing is sent over it, and nothing it returns is used until the
+  person confirms the fingerprint.
+- The board's private key is in NVS, which is not encrypted: someone with the board and a USB
+  cable can read it (see "Physical access").
 
 ## Signed firmware updates (opt-in, off by default)
 

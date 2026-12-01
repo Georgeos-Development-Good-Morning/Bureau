@@ -118,13 +118,18 @@ without explicit approval.
 - Default/empty token disables sign-in and OTA.
 - Origin must match Host for browser-reachable endpoints (shopping API, WebSocket).
 - The companion reaches the board directly, never through the system's proxy (`proxy=None`,
-  an opener without proxies): `hello`, `pair` and the update's header carry the token in clear.
+  an opener without proxies): `hello`, `pair` and the update's header carry the token.
+- The board is trusted by pinning its own certificate (`companion/src/bureau/tls.py`, ADR 0003):
+  once saved, every connection is `wss://`/`https://` trusting that certificate alone, never a
+  fallback to plaintext. The one place a certificate is read unverified is
+  `tls.peek_certificate()` at pairing, before anything is sent, for the person to compare its
+  fingerprint; nothing else may relax a TLS context.
 - No TLS verification bypasses. No `shell=True` with any externally influenced string.
   (One documented exception: `bureau claude-statusline --then` runs the user's own
   status-line command, copied from their `~/.claude/settings.json`, through a shell —
   exactly as Claude Code itself would.)
-- Known open trade-offs (plaintext ws/OTA, unsigned images) are listed in
-  `docs/ENGINEERING_STATUS.md`.
+- Known open trade-offs (port 80 still plaintext for companions paired before TLS, trust on
+  first use at pairing, unsigned developer images) are listed in `docs/ENGINEERING_STATUS.md`.
 
 ## Agent skills
 
