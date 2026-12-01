@@ -8,7 +8,7 @@ idf_component_register(
     EMBED_FILES "fonts/Inter-Medium.ttf" "fonts/Inter-SemiBold.ttf"
     EMBED_TXTFILES "web/shopping.html"
     REQUIRES esp_lcd esp_driver_i2c esp_driver_gpio esp_wifi esp_netif esp_event nvs_flash
-             esp_http_server esp_http_client mbedtls cjson esp_timer app_update esp_app_format
+             esp_http_server esp_https_server esp_http_client mbedtls cjson esp_timer app_update esp_app_format
              ${board_requires}
 )
 

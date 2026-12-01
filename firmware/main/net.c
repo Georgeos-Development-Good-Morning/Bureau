@@ -379,6 +379,13 @@ static void mdns_start(void)
     mdns_service_add(NULL, "_bureau", "_tcp", 80, NULL, 0);
 }
 
+void net_advertise_tls(int port)
+{
+    char p[8];
+    snprintf(p, sizeof(p), "%d", port);
+    if (mdns_service_txt_item_set("_bureau", "_tcp", "tls", p) != ESP_OK) ESP_LOGW(TAG, "mdns: tls=%s not set", p);
+}
+
 void net_start(void)
 {
     setenv("TZ", CONFIG_BUREAU_TZ, 1);
