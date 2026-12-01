@@ -39,6 +39,7 @@
 #define PACE_H     20   // the forecast caption under the bar
 #define METER_PAD  6    // around a meter, for its warm background when the window runs low
 #define METER_STEP (METER_H + PACE_H + 2 * METER_PAD + 2)
+#define WEEK_GAP   4    // between the session meter's caption and the WEEKLY LIMITS heading
 #define BAR_H      10
 #define SHOW_W     76   // the "Show" button on a session row
 #define SHOW_WAIT_MS 5000
@@ -626,9 +627,9 @@ static void build(lv_obj_t *body)
     s_plan_title = ui_section(u, "CLAUDE PLAN", TK.text2);
     window_build(u, 0, 38);
     s_week_title = ui_section(u, "WEEKLY LIMITS", TK.text2);
-    lv_obj_set_pos(s_week_title, 0, 38 + METER_STEP - METER_PAD);
-    window_build(u, 1, 38 + METER_STEP + 26);
-    window_build(u, 2, 38 + 2 * METER_STEP + 26);
+    lv_obj_set_pos(s_week_title, 0, 38 + METER_STEP - METER_PAD + WEEK_GAP);
+    window_build(u, 1, 38 + METER_STEP + 26 + WEEK_GAP);
+    window_build(u, 2, 38 + 2 * METER_STEP + 26 + WEEK_GAP);
     tokens_build(u);
     s_usage_footer = ui_label(u, FT.caption, TK.text3, "");
     ui_one_line(s_usage_footer, LV_PCT(100));

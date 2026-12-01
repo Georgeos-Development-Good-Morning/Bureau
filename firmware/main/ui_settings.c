@@ -652,9 +652,9 @@ static lv_obj_t *section_build(int sec)
         lv_obj_align(pill, LV_ALIGN_RIGHT_MID, 0, 0);
         s_pc_dot = ui_dot(pill, 10, TK.text3);
         s_pc_state = ui_label(pill, FT.body, TK.text2, "");
+        note(p, "Run \"bureau pair\" on the computer, then type the code shown here.");
         lv_obj_t *g3 = group(p, "FIRMWARE UPDATES");
         row(g3, SET_CONFIRM_UPDATES, false);
-        note(p, "Run \"bureau pair\" on the computer, then type the code shown here.");
         lv_obj_t *dbg = group(p, "DEVELOPER");
         row(dbg, SET_DEBUG, false);
         note(p, "Off by default. On, a paired computer can run \"bureau screenshot\" and \"bureau perf\"; "
