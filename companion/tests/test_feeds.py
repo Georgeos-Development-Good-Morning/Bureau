@@ -89,7 +89,7 @@ class Source:
 
 def test_the_companion_has_one_feed_per_message_type():
     c = companion()
-    assert [f.name for f in c.feeds] == ["stats", "media", "transit", "github", "countdowns", "uptime",
+    assert [f.name for f in c.feeds] == ["stats", "media", "lyrics", "transit", "github", "countdowns", "uptime",
                                          "lights", "claude"]
     assert [f.name for f in c.active_feeds()] == ["stats"]       # nothing configured: the heartbeat only
     # Its capabilities are what its feeds (and the OS providers) offer; a feed runs when it has its own.
@@ -103,6 +103,7 @@ def test_every_feed_keeps_its_period_and_policy():
     assert table == {
         "stats": (1.0, True, False, True, None),             # the heartbeat: every second, never late
         "media": (1.0, False, False, False, None),           # on change
+        "lyrics": (0.25, False, False, True, None),          # on change: the line being sung
         "transit": (60.0, True, True, False, None),          # every reading: the board ages it
         "github": (300.0, True, True, False, None),
         "countdowns": (600.0, True, True, False, None),

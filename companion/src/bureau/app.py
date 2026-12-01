@@ -20,8 +20,9 @@ from . import __version__, art, protocol
 from .claude_hook import session_id8
 from .config import Config
 from .cover import Cover
+from .providers.common.lyrics import Lyrics
 from .feeds import (COUNTDOWNS_PERIOD_S, GITHUB_PERIOD_S, TRANSIT_PERIOD_S, UPTIME_PERIOD_S, ClaudeFeed, Feed,
-                    FeedRunner, LightsFeed, MediaFeed, PolledFeed, StatsFeed, Troubles)
+                    FeedRunner, LightsFeed, LyricsFeed, MediaFeed, PolledFeed, StatsFeed, Troubles)
 from .pairing import computer_name
 from .protocol import Message, clip_utf8, printable
 from .providers import Providers
@@ -186,6 +187,7 @@ class Companion:
         self.feeds: list[Feed] = [
             StatsFeed(providers.stats, self._trouble),
             self.media_feed,
+            LyricsFeed(self.media_feed, Lyrics(config.lyrics)),
             PolledFeed("transit", TRANSIT_PERIOD_S, self.transit),
             PolledFeed("github", GITHUB_PERIOD_S, self.github),
             PolledFeed("countdowns", COUNTDOWNS_PERIOD_S, self.countdowns),

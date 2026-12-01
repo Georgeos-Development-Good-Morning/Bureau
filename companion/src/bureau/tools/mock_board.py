@@ -56,6 +56,21 @@ def check_media(data: dict) -> list[str]:
 SITE_STATES = ("up", "down", "error")
 
 
+def check_lyrics(data: dict) -> list[str]:
+    """What's wrong with a `lyrics` payload: `line` (the line being sung, may be "") and `next`
+    are strings, short enough for the board's two-line display."""
+    problems = []
+    if "line" not in data:
+        problems.append("'line' is missing (send \"\" for an instrumental gap)")
+    for key in ("line", "next"):
+        if key in data:
+            if not isinstance(data[key], str):
+                problems.append(f"'{key}' must be a string")
+            elif len(data[key].encode("utf-8")) > 150:
+                problems.append(f"'{key}' is over 150 bytes")
+    return problems
+
+
 def check_uptime(data: dict) -> list[str]:
     """What's wrong with an `uptime` payload, per PROTOCOL.md (empty list: nothing)."""
     problems = []
@@ -426,6 +441,7 @@ def check_config(data: dict) -> list[str]:
 CHECKS = {
     "stats": check_stats,
     "media": check_media,
+    "lyrics": check_lyrics,
     "config": check_config,
     "transit": check_transit,
     "github": check_github,

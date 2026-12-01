@@ -58,6 +58,11 @@ void ui_set_media(const ui_media_t *m)
     bool same_track = has_track && g_ui.media.has_track && strcmp(title, g_ui.media.title) == 0;
     int pos = has_track ? m->position_s : 0;
     if (pos < 0) pos = 0;
+    // Lyrics belong to one track: another track (or none) starts without any.
+    if (!same_track) {
+        g_ui.lyrics.active = false;
+        g_ui.lyrics.line[0] = g_ui.lyrics.next[0] = 0;
+    }
     g_ui.media.reported_pos = pos;
     g_ui.media.reported_tick = ui_model_now();
     g_ui.media.reported_vol = m && m->can_volume ? m->volume : -1;
@@ -97,6 +102,20 @@ void ui_set_media(const ui_media_t *m)
     g_ui.media.has_accent = has_track && m->has_accent;
     g_ui.media.accent = has_track ? m->accent : 0;
     ui_model_stored(UI_PC_MEDIA);
+}
+
+void ui_set_lyrics(const ui_lyrics_t *l)
+{
+    snprintf(g_ui.lyrics.line, sizeof(g_ui.lyrics.line), "%s", l && l->line ? l->line : "");
+    snprintf(g_ui.lyrics.next, sizeof(g_ui.lyrics.next), "%s", l && l->next ? l->next : "");
+    if (g_ui.lyrics.line[0]) g_ui.lyrics.active = true;
+    ui_model_stored(UI_PC_LYRICS);
+}
+
+static void clear_lyrics(void)
+{
+    g_ui.lyrics.active = false;
+    g_ui.lyrics.line[0] = g_ui.lyrics.next[0] = 0;
 }
 
 static void clear_media(void)
@@ -253,6 +272,7 @@ static const struct {
 } KINDS[UI_PC_COUNT] = {
     [UI_PC_STATS]      = {UI_EV_STATS, clear_stats},
     [UI_PC_MEDIA]      = {UI_EV_MEDIA, clear_media},
+    [UI_PC_LYRICS]     = {UI_EV_MEDIA, clear_lyrics},
     [UI_PC_SHORTCUTS]  = {UI_EV_SHORTCUTS, NULL},
     [UI_PC_RESULT]     = {UI_EV_RESULT, NULL},
     [UI_PC_TRANSIT]    = {UI_EV_TRANSIT, clear_transit},

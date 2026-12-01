@@ -364,6 +364,46 @@ static void test_media(void)
     cJSON_Delete(j);
 }
 
+static void test_lyrics(void)
+{
+    char line[HUB_LYRIC_TEXT_LEN], next[HUB_LYRIC_TEXT_LEN];
+    ui_lyrics_t l;
+    cJSON *j = parse("{\"line\":\"Hello\",\"next\":\"World\"}");
+    hub_parse_lyrics(j, &l, line, next);
+    CHECK(!strcmp(l.line, "Hello") && !strcmp(l.next, "World"));
+    cJSON_Delete(j);
+
+    // Missing, wrong types and NULL: empty strings, never NULL (the model shows "" as no line).
+    j = parse("{\"line\":5,\"next\":[]}");
+    hub_parse_lyrics(j, &l, line, next);
+    CHECK(l.line && l.next && !l.line[0] && !l.next[0]);
+    cJSON_Delete(j);
+    hub_parse_lyrics(NULL, &l, line, next);
+    CHECK(l.line == line && l.next == next && !line[0] && !next[0]);
+    j = parse("{\"line\":\"\"}");
+    hub_parse_lyrics(j, &l, line, next);
+    CHECK(!l.line[0] && !l.next[0]);
+    cJSON_Delete(j);
+
+    // A long line is cut between characters (never inside one), and ends with a NUL.
+    char big[2400] = "{\"line\":\"a";
+    for (int i = 0; i < 300; i++) strcat(big, "\xc3\xa9");  // e acute: 2 bytes each
+    strcat(big, "\",\"next\":\"");
+    for (int i = 0; i < 400; i++) strcat(big, "\xf0\x9f\x8e\xb5");  // 4-byte characters
+    strcat(big, "\"}");
+    j = parse(big);
+    hub_parse_lyrics(j, &l, line, next);
+    CHECK(strlen(line) < HUB_LYRIC_TEXT_LEN && strlen(next) < HUB_LYRIC_TEXT_LEN);
+    CHECK(strlen(line) == 1 + 2 * 79 && strlen(next) % 4 == 0);
+    cJSON_Delete(j);
+
+    // Invalid UTF-8 never gets through.
+    j = parse("{\"line\":\"ok \xff end\"}");
+    hub_parse_lyrics(j, &l, line, next);
+    for (const unsigned char *p = (const unsigned char *)line; *p; p++) CHECK(*p < 0x80 || *p >= 0xC2);
+    cJSON_Delete(j);
+}
+
 static void test_stats(void)
 {
     ui_stats_t s;
@@ -504,6 +544,9 @@ static void test_lists(void)
 
     j = parse("[\"stats.cpu\",\"media\",\"bogus\",7,\"uptime\"]");
     CHECK(hub_parse_caps(j) == (CAP_STATS_CPU | CAP_MEDIA | CAP_UPTIME));
+    cJSON_Delete(j);
+    j = parse("[\"media\",\"media.lyrics\"]");
+    CHECK(hub_parse_caps(j) == (CAP_MEDIA | CAP_LYRICS));
     cJSON_Delete(j);
     j = parse("{\"stats.cpu\":1}");
     CHECK(hub_parse_caps(j) == 0 && hub_parse_caps(NULL) == 0);
@@ -1131,6 +1174,7 @@ int main(void)
     test_accent();
     test_origin();
     test_media();
+    test_lyrics();
     test_stats();
     test_lists();
     test_ids();

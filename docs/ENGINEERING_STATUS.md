@@ -50,6 +50,30 @@ Not run on the board. Idea and some of the shape from deskhub (MIT; credited in
   foreground rules; the AttachThreadInput route is the usual workaround), several tabs of one
   Windows Terminal window, macOS and Linux (no button there).
 
+## Synced lyrics (2026-11-30, branch feat/lyrics)
+
+Not run on the board: host tests, simulator renders and an ESP-IDF 6.1.1 build only.
+
+- Opt-in: `[media] lyrics = true` (default off) looks the playing track up on lrclib.net (artist,
+  title, album, length: the README says so). Off: no `media.lyrics` capability and no request
+  (a test replaces `http_get` and asserts it is never called).
+- Companion (`providers/common/lyrics.py`, `LyricsFeed`): LRC parser (several stamps per line,
+  `[offset:]`, metadata and per-word tags dropped), `/api/get` then `/api/search` (hits within 3 s of
+  the track's length), cache in memory plus `lyrics-cache.json` (200 tracks, LRU; misses expire after
+  7 days), `net.Backoff` after errors, lookups in a worker thread so the media feed never waits.
+  Instrumental and plain-only lyrics: nothing is shown (decision, documented).
+- Wire: new `lyrics` message `{line, next}` sent when the line changes (PROTOCOL.md says why this and
+  not a timestamped window): the companion owns the timing, the board stores two strings, drops them
+  when `media` names another track. Parser `hub_parse_lyrics`, `ui_set_lyrics`, `UI_PC_LYRICS`
+  (shares `UI_EV_MEDIA`), fixtures `protocol/fixtures/lyrics/`, `mock_board.CHECKS["lyrics"]`.
+- Music page: only for a track that has lyrics; the caption row gives way and the title drops to
+  32 px so the current line (20 px, 2 lines, 1 with the volume row) and the next (18 px, dimmed)
+  fit above the bar. Text changes only; no marquee. A track with no lyrics, or no capability, renders
+  byte for byte as before (sha256 of the simulator render compared with main).
+- Known: the Windows player gives the album; macOS does not yet (its AppleScript reads no album),
+  so there the search fallback is used. Position is the player's whole seconds plus time since:
+  lines can be up to ~0.5 s off. Unmeasured on hardware.
+
 ## Maintenance pass (2026-11-30)
 
 Not run on the board: host tests, simulator renders and ESP-IDF 6.1.1 builds only.

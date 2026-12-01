@@ -44,6 +44,7 @@ class NowPlaying:
     app: str | None = None
     position_s: int | None = None
     duration_s: int | None = None
+    album: str | None = None           # for the lyrics lookup only: never sent in `media`
     # Only set where the provider really can (see PROTOCOL.md, `media`); None = not sent.
     can_seek: bool | None = None       # the player takes a new position (needs duration_s)
     can_volume: bool | None = None     # the system output volume can be set (needs volume)
@@ -57,7 +58,7 @@ class NowPlaying:
         if not self.playing and not self.title:
             return {"playing": False, **sound}
         out = {k: v for k, v in self.__dict__.items()
-               if v is not None and k not in ("can_seek", "can_volume", "volume")}
+               if v is not None and k not in ("can_seek", "can_volume", "volume", "album")}
         if self.can_seek and self.duration_s:
             out["can_seek"] = True
         return {**out, **sound}

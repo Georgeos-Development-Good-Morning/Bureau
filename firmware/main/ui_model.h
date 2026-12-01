@@ -18,6 +18,7 @@
 #include "ui.h"
 
 #define UI_TITLE_LEN 96
+#define UI_LYRIC_LEN 160  // one lyric line (the parser keeps up to HUB_LYRIC_TEXT_LEN bytes)
 #define UI_CHART_POINTS 60  // samples kept for the System charts and Home's sparkline
 
 typedef struct {
@@ -53,6 +54,12 @@ typedef struct {
         int reported_pos, reported_vol;
         uint32_t reported_tick;
     } media;
+    // Synced lyrics of the current track. `active`: a non-empty line has come for this track, so
+    // the Music page makes room for them; it stays set through instrumental gaps.
+    struct {
+        bool active;
+        char line[UI_LYRIC_LEN], next[UI_LYRIC_LEN];
+    } lyrics;
     ui_action_result_t result;  // the last `action_result` (UI_EV_RESULT)
 
     ui_weather_t weather;
@@ -116,6 +123,7 @@ enum {
 enum {
     UI_PC_STATS,
     UI_PC_MEDIA,
+    UI_PC_LYRICS,      // shares UI_EV_MEDIA with the track it belongs to
     UI_PC_SHORTCUTS,   // kept while the computer is away
     UI_PC_RESULT,      // kept: the last answer to an action
     UI_PC_TRANSIT,

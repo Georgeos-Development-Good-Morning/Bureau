@@ -44,6 +44,12 @@ static void check_taken_whole(const char *type, const cJSON *data)
         if (g_ui.media.has_track) CHECK(strcmp(g_ui.media.title, title->valuestring) == 0);  // not cut
         CHECK(g_ui.media.has_accent == (cJSON_HasObjectItem(data, "accent") && g_ui.media.has_track));
         CHECK(s_stored[UI_PC_MEDIA] == 1);
+    } else if (strcmp(type, "lyrics") == 0) {
+        const cJSON *line = cJSON_GetObjectItemCaseSensitive(data, "line");
+        const cJSON *next = cJSON_GetObjectItemCaseSensitive(data, "next");
+        CHECK(strcmp(g_ui.lyrics.line, line->valuestring) == 0);  // not cut: the examples fit
+        CHECK(strcmp(g_ui.lyrics.next, cJSON_IsString(next) ? next->valuestring : "") == 0);
+        CHECK(g_ui.lyrics.active == (line->valuestring[0] != 0) && s_stored[UI_PC_LYRICS] == 1);
     } else if (strcmp(type, "config") == 0) {
         CHECK(g_ui.n_shortcuts == len_of(data, "shortcuts", UI_MAX_SHORTCUTS) && s_stored[UI_PC_SHORTCUTS] == 1);
     } else if (strcmp(type, "transit") == 0) {
@@ -134,7 +140,7 @@ static int one_fixture(const char *type, const char *path)
 
 int main(void)
 {
-    static const char *const TYPES[] = {"stats", "media", "config", "transit", "github", "lights",
+    static const char *const TYPES[] = {"stats", "media", "lyrics", "config", "transit", "github", "lights",
                                         "countdowns", "uptime", "claude", "action_result"};
     int files = 0;
     DIR *root = opendir(FIXTURES);

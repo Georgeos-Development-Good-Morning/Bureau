@@ -132,6 +132,7 @@ Known capabilities:
 | `countdowns`  | Days until upcoming events |
 | `uptime`      | Whether watched websites are up |
 | `media.art`   | Sends album art as binary frames (the board needs no flag for it) |
+| `media.lyrics`| Sends `lyrics` messages (synced lyrics on the Music page). Opt-in on the computer: only advertised when the user turned it on |
 
 ### `stats`
 
@@ -196,6 +197,42 @@ art, for tinting the Music tab, so the board never has to look at pixels:
 
 It is a new optional field, so it is backward compatible (no change to `v`):
 older firmware ignores fields it doesn't know.
+
+### `lyrics`
+
+Synced lyrics for the track `media` says is playing. Needs the `media.lyrics` capability, which a
+companion advertises only when the user turned lyrics on (`[media] lyrics = true`; looking them
+up tells lrclib.net the track's artist, title, album and length). Without the capability the board
+has no lyrics area and the Music page looks as it always did.
+
+```json
+{ "v": 1, "type": "lyrics",
+  "data": { "line": "Waiting in a car, waiting for a ride in the dark",
+            "next": "Drinking in the lights of the city" } }
+```
+
+| Field  | Type   | Meaning |
+|--------|--------|---------|
+| `line` | string | The line being sung now. `""` in an instrumental gap, before the first line, or when the track has no synced lyrics. |
+| `next` | string | The line after it, for a dimmed preview (optional; `""` or absent: none). |
+
+**What is sent: the current line and the next, whenever the line changes, nothing else.** The
+alternative, a window of timestamped lines that the board advances from its own extrapolated
+position, would make the board do the timing and cope with seeks, pauses and drift; the
+companion already follows the player's position, so it does that once and the board stays dumb:
+it shows the two strings it was last given. A line changes every 2-5 s, so this is a few tiny
+messages a minute (under 400 bytes each), and a seek or pause is right within 0.25 s because the
+companion decides. Each string is at most 150 bytes of UTF-8 (the board cuts again to what it can
+show: two lines for the current one, one for the next, ending in "...").
+
+- The companion sends `lyrics` only after the `media` message of the track they belong to, and
+  `{"line": ""}` for a track with none. The board also drops its lyrics whenever `media` names a
+  different track, or none, so a late message can never put one track's words under another.
+- Only synced lyrics are used. Instrumental tracks and tracks with plain (unsynced) lyrics send
+  nothing but `""` lines: there is nothing to follow.
+- The board shows lyrics only for a track whose `line` has been non-empty at least once; for the
+  others the Music page is laid out exactly as without lyrics.
+- Unknown fields are ignored, as everywhere.
 
 ### `claude` (AI agents)
 

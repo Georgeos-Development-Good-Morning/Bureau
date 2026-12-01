@@ -17,8 +17,9 @@ from typing import Any, Awaitable, Callable
 
 from . import art
 from .cover import Cover
-from .protocol import Message
+from .protocol import Message, clip_utf8
 from .providers.base import MediaProvider, StatsProvider
+from .providers.common.lyrics import Lyrics, TrackId, line_at
 from .providers.common.stats import NULL_SECTIONS
 
 STATS_PERIOD_S = 1.0
@@ -38,6 +39,8 @@ CLAUDE_TIMEOUT_S = 5.0
 STATS_READ_TIMEOUT_S = 0.8          # the heartbeat still goes out on time
 STATS_STALE_S = 10.0                # a source silent this long is sent as unknown (null), not as its last numbers
 MEDIA_TIMEOUT_S = 6.0
+LYRICS_PERIOD_S = 0.25              # how late a lyric line can be (it is sent only when the line changes)
+LYRIC_LINE_BYTES = 150              # what is sent of a line (the board shows two lines of it at most)
 PROVIDER_TIMEOUT_S = 90.0           # network integrations (each request has its own 10-20 s limit)
 MAX_BACKOFF_S = 15 * 60.0
 
@@ -273,6 +276,11 @@ class MediaFeed(Feed):
         self.now: dict[str, Any] = {}       # the player's last state, for checking seek / volume
         self.with_art = False
         self._frame: bytes | None = None    # the cover frame that follows this round's message
+        self.sent: dict[str, Any] | None = None   # the last `media` payload the board really got...
+        self.sent_at = 0.0                  # ...and when it was read (time.monotonic), for the lyrics
+        self.album: str | None = None
+        self._read_at = 0.0
+        self._read: dict[str, Any] | None = None
 
     @property
     def capabilities(self) -> set[str]:
@@ -281,21 +289,87 @@ class MediaFeed(Feed):
     def begin(self, welcome: dict[str, Any]) -> None:
         self.with_art = art.available()
         self._frame = None
+        self.sent = None
         self.cover.begin(welcome.get("art_max"))
 
     async def read(self) -> dict[str, Any]:
         np = await asyncio.wait_for(self.media.now_playing(), MEDIA_TIMEOUT_S)
         payload = np.to_payload()
         self.now = dict(payload)
+        self.album = np.album
+        self._read, self._read_at = dict(payload), time.monotonic()
         self._frame = await self.cover.frame(payload) if self.with_art else None
         if self.cover.accent and payload.get("title"):
             payload["accent"] = self.cover.accent
         return payload
 
     async def after(self, send: Send) -> None:
+        # Only what was read *and* sent counts for the lyrics: a new track's lines must not
+        # reach the board before its `media` message does (the board drops lyrics on a new track).
+        if self._read is not None and self.last is not None:
+            self.sent, self.sent_at = self._read, self._read_at
         frame, self._frame = self._frame, None
         if frame is not None:
             await send(frame)       # bytes: goes out as a binary frame
+
+
+class LyricsFeed(Feed):
+    """The line of lyrics being sung and the next one, sent when the line changes.
+
+    The board is dumb: it shows what it is given. The position comes from the media feed's last
+    message plus the time since (the player is only read once a second), so lines change within
+    LYRICS_PERIOD_S of when they should. Only runs when `[media] lyrics = true`; with it off the
+    capability is not advertised and nothing here touches the network. The lookup runs in a
+    worker thread, one at a time, so the media feed never waits for it.
+    """
+
+    name = "lyrics"
+    capability = "media.lyrics"
+    period = LYRICS_PERIOD_S
+    steady = True
+    HEAD_S = 0.5     # the player's position is whole seconds (cut, not rounded): half a second on average
+
+    def __init__(self, media_feed: MediaFeed, lyrics: Lyrics, clock: Callable[[], float] = time.monotonic) -> None:
+        self.media_feed, self.lyrics, self.clock = media_feed, lyrics, clock
+        self._key: str | None = None
+        self._lines: list | None = None      # of the current track; None: none (yet)
+        self._resolved = False
+        self._job: asyncio.Future | None = None
+        self._job_key: str | None = None
+
+    @property
+    def capabilities(self) -> set[str]:
+        return {"media.lyrics"} if self.lyrics.enabled and "media" in self.media_feed.capabilities else set()
+
+    def _track(self) -> tuple[TrackId | None, dict[str, Any]]:
+        sent = self.media_feed.sent or {}
+        title, artist = sent.get("title"), sent.get("artist")
+        if not title or not artist or not isinstance(title, str) or not isinstance(artist, str):
+            return None, sent
+        return TrackId(artist, title, self.media_feed.album or "", int(sent.get("duration_s") or 0)), sent
+
+    async def read(self) -> dict[str, Any]:
+        track, sent = self._track()
+        key = track.key if track else None
+        if key != self._key:                   # a new track: nothing known about it yet
+            self._key, self._lines, self._resolved = key, None, False
+        if self._job is not None and self._job.done():
+            job, self._job = self._job, None
+            if self._job_key == self._key:
+                try:
+                    self._resolved, self._lines = job.result()
+                except Exception:
+                    self._resolved, self._lines = False, None
+        if track and not self._resolved and self._job is None and self.lyrics.ready():
+            self._job_key = key
+            self._job = asyncio.ensure_future(asyncio.to_thread(self.lyrics.resolve, track))
+        if not self._lines:
+            return {"line": "", "next": ""}
+        pos = float(sent.get("position_s") or 0)
+        if sent.get("playing"):
+            pos += max(0.0, self.clock() - self.media_feed.sent_at) + self.HEAD_S
+        current, nxt = line_at(self._lines, pos)
+        return {"line": clip_utf8(current, LYRIC_LINE_BYTES), "next": clip_utf8(nxt, LYRIC_LINE_BYTES)}
 
 
 class PolledFeed(Feed):

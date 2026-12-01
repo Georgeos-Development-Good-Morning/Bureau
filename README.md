@@ -112,6 +112,26 @@ confirms it, and springs back if it doesn't.
 | Seek | when the player allows it | yes |
 | Volume | not supported | yes (system output volume) |
 | Album art (`--extra art`) | yes | yes |
+| Synced lyrics (opt-in, below) | yes (uses the album when the player gives it) | yes |
+
+![Music page with lyrics](docs/preview-music-lyrics.png)
+
+**Synced lyrics (off by default).** With `[media] lyrics = true` the Music page shows the
+line being sung and the next one under the artist, taken from [LRCLIB](https://lrclib.net).
+**This sends the artist, title, album and length of what is playing to lrclib.net** (over
+HTTPS, with a generic `Bureau desk display (lyrics)` user agent); nothing else leaves your
+computer, and with the setting off the companion makes no such request and does not offer the
+board the feature (`media.lyrics`), so the page looks exactly as before. Only *synced* lyrics
+are shown: an instrumental, or a track that has only plain lyrics, shows nothing and the page
+keeps its usual layout. Found lyrics are cached in `lyrics-cache.json` next to `config.toml`
+(the last 200 tracks; a track with no lyrics is asked about again after a week), and after a
+network error the companion waits 30 s, doubling up to 15 min, before asking again. The
+lookup runs in the background and never delays the now-playing updates.
+
+```toml
+[media]
+lyrics = true
+```
 
 ### Shortcuts
 
@@ -603,6 +623,11 @@ created readable by you only, and the companion warns if that changes.
 [claude]
 enabled = true            # after `bureau claude-setup --write`
 ```
+
+### Lyrics
+
+See Music above: `[media] lyrics = true` (default `false`) sends the playing track's artist,
+title, album and length to lrclib.net.
 
 ### Secrets
 
