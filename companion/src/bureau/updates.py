@@ -3,8 +3,9 @@ makes to the board a few times a day.
 
 What this does and never does:
 
-- It looks at the repository's latest release (`RELEASES_REPO`, or `[updates] repo` in config.toml)
-  and offers only a version strictly newer than the board's. Never a downgrade, never the same.
+- It looks at the newest release that carries `bureau.bin` (`RELEASES_REPO`, or `[updates] repo`
+  in config.toml; companion releases in the same repository are passed over) and offers only a
+  version strictly newer than the board's. Never a downgrade, never the same.
 - It never installs by itself. The offer is the board's own "Update available ... Install now?"
   question (ota.ask_board, `X-Bureau-Source: github`); only after someone taps Install on the
   board is the image downloaded, and then sent through the usual update path. Not now is
@@ -55,8 +56,8 @@ Get = releases.Get
 
 
 def fetch_latest(repo: str = RELEASES_REPO, token: str = "", get: Get = releases.http_get) -> Release:
-    """The latest release's firmware. NoRelease when there is none; UpdateError / OSError when
-    GitHub can't be asked. Blocking."""
+    """The newest published release that carries the firmware. NoRelease when there is none;
+    UpdateError / OSError when GitHub can't be asked. Blocking."""
     return releases.latest(repo, token, lambda name: name == ASSET_NAME, get, want=ASSET_NAME)
 
 
@@ -144,7 +145,7 @@ class Updater:
         if board_version is None or releases.parse_version(board_version) is None:
             return Outcome("failed", f"the board's version is unknown, so nothing is offered (latest is {rel.tag})", rel)
         if not releases.is_newer(rel.tag, board_version):
-            return Outcome("current", f"the board runs {board_version}; the latest release is {rel.tag}", rel)
+            return Outcome("current", f"the board runs {board_version}; the newest firmware release is {rel.tag}", rel)
         if self.state.declined(rel.tag):
             return Outcome("declined", f"{rel.tag} is available; you said Not now to it", rel)
         return Outcome("available", f"{rel.tag} is available (the board runs {board_version})", rel)

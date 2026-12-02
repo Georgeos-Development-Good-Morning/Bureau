@@ -1,13 +1,17 @@
 """GitHub Releases, one way: what the firmware update (updates.py) and the companion's own
 update (selfupdate.py) both do before they diverge.
 
-`latest()` asks for a repository's latest release and picks the one file wanted from it;
-`download()` fetches that file with every guard; `parse_version()` / `is_newer()` are the one
-rule for "is this newer". What stays with the callers: the firmware's ESP image check and
-conversation with the board; the companion's running the installer.
+`latest()` asks for a repository's recent releases and picks the newest one that carries the
+wanted file; `download()` fetches that file with every guard; `parse_version()` / `is_newer()`
+are the one rule for "is this newer". What stays with the callers: the firmware's ESP image check
+and conversation with the board; the companion's running the installer.
 
 The rules, in one place:
 
+- Which release. Firmware and companion releases share one repository, so GitHub's single
+  "latest release" is whichever was published last. Each updater instead reads the newest
+  `PER_PAGE` releases and takes the highest version among those that are published (not a draft,
+  not a pre-release) and carry its file.
 - Hosts. The first request goes to github.com or api.github.com over https. A redirect may also
   go to `*.githubusercontent.com` (GitHub's file hosts change names), still https only.
 - The token (a parameter; this module never looks one up) is sent to api.github.com only. With a
@@ -47,6 +51,8 @@ API_HOST = "api.github.com"
 START_HOSTS = ("github.com", API_HOST)
 FILE_HOST_SUFFIX = ".githubusercontent.com"     # only ever reached by a redirect
 MAX_API_BYTES = 2**20
+MAX_LIST_BYTES = 4 * 2**20                      # PER_PAGE releases, notes and asset lists included
+PER_PAGE = 30
 MAX_SMALL_BYTES = 4096                          # a checksum file
 SLACK_BYTES = 4096                              # what the published size may be exceeded by in transit
 REPO_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
@@ -182,9 +188,9 @@ def parse_release(obj: Any, pick_asset: Callable[[str], bool], want: str = "a fi
         raise ReleaseError("GitHub's answer wasn't a release")
     tag = obj.get("tag_name")
     if not isinstance(tag, str) or parse_version(tag) is None:
-        raise ReleaseError(f"the latest release's tag {printable(tag, 40)!r} isn't a version (v1.2.3)")
+        raise ReleaseError(f"release tag {printable(tag, 40)!r} isn't a version (v1.2.3)")
     if obj.get("draft") or obj.get("prerelease"):
-        raise NoRelease("the latest release is a draft or pre-release")
+        raise NoRelease(f"release {printable(tag, 40)} is a draft or pre-release")
     assets = [a for a in obj.get("assets") or [] if isinstance(a, dict)]
     asset = next((a for a in assets if pick_asset(str(a.get("name", "")))), None)
     if asset is None:
@@ -216,27 +222,58 @@ def parse_release(obj: Any, pick_asset: Callable[[str], bool], want: str = "a fi
     return rel, sidecar[0] if sidecar else None, sidecar[1] if sidecar else ""
 
 
+def _pick(listing: Any, pick_asset: Callable[[str], bool], want: str) -> dict:
+    """The newest published release in `listing` with a file `pick_asset` says yes to: highest
+    version first, the list's own order (newest first) between equal ones. Drafts and pre-releases
+    are passed over. Raises NoRelease / ReleaseError. No network."""
+    if not isinstance(listing, list):
+        raise ReleaseError("GitHub's answer wasn't a list of releases")
+    if not listing:
+        raise NoRelease("no releases yet")
+    best: tuple[tuple[int, int, int, int], dict] | None = None
+    unreadable: list[Any] = []                  # tags of releases with the file that aren't versions
+    for obj in listing:
+        if not isinstance(obj, dict) or obj.get("draft") or obj.get("prerelease"):
+            continue
+        if not any(isinstance(a, dict) and pick_asset(str(a.get("name", ""))) for a in obj.get("assets") or []):
+            continue
+        tag = obj.get("tag_name")
+        key = parse_version(tag) if isinstance(tag, str) else None
+        if key is None:
+            unreadable.append(tag)
+            continue
+        if best is None or key > best[0]:
+            best = (key, obj)
+    if best is not None:
+        return best[1]
+    if unreadable:
+        raise ReleaseError(f"release tag {printable(unreadable[0], 40)!r} isn't a version (v1.2.3)")
+    raise NoRelease(f"no published release has {want} attached")
+
+
 def latest(repo: str, token: str, pick_asset: Callable[[str], bool], get: Get = http_get,
            want: str = "a file") -> Release:
-    """The repository's latest release, with the one file `pick_asset(name)` says yes to (the first
-    such; `want` names it in messages). NoRelease when there is none; ReleaseError / OSError when GitHub can't be asked or
-    its answer can't be used. Blocking."""
+    """The newest published release with the one file `pick_asset(name)` says yes to (the first
+    such in it; `want` names it in messages), out of the repository's newest `PER_PAGE` releases.
+    NoRelease when there is none; ReleaseError / OSError when GitHub can't be asked or its answer
+    can't be used. Blocking."""
     if not REPO_RE.fullmatch(repo or ""):
         raise ReleaseError(f"[updates] repo must be owner/name, not {printable(repo, 60)!r}")
     headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
     try:
-        body = get(f"{API}/repos/{repo}/releases/latest", headers=headers)
+        body = get(f"{API}/repos/{repo}/releases?per_page={PER_PAGE}", headers=headers,
+                   max_bytes=MAX_LIST_BYTES)
     except urllib.error.HTTPError as e:
         if e.code == 404:
             raise NoRelease("no releases yet") from None
         raise ReleaseError(f"GitHub answered {e.code}") from None
     try:
-        obj = json.loads(body)
+        listing = json.loads(body)
     except ValueError:
         raise ReleaseError("GitHub's answer wasn't JSON") from None
-    rel, sha_url, sha_api_url = parse_release(obj, pick_asset, want)
+    rel, sha_url, sha_api_url = parse_release(_pick(listing, pick_asset, want), pick_asset, want)
     if rel.sha256 is None and sha_url:
         try:
             text = _file_get(get, sha_url, sha_api_url, token, max_bytes=MAX_SMALL_BYTES)

@@ -127,7 +127,8 @@ def release_json(tag="v0.2.1001", assets=None, body="", **extra):
 
 
 def getter(api, files=None, calls=None):
-    """A `get` that answers the API call with `api` (a dict, or an HTTP status) and downloads from `files`."""
+    """A `get` that answers the API call with `api` (a list of releases, one release dict standing
+    for a list of one, or an HTTP status) and downloads from `files`."""
     files = files or {}
 
     def get(url, headers=None, max_bytes=0, timeout=0):
@@ -136,7 +137,7 @@ def getter(api, files=None, calls=None):
         if url.startswith(updates.API):
             if isinstance(api, int):
                 raise urllib.error.HTTPError(url, api, "x", {}, None)
-            return json.dumps(api).encode()
+            return json.dumps(api if isinstance(api, list) else [api]).encode()
         return files[url]
 
     return get
@@ -148,10 +149,17 @@ def test_no_release_yet_is_not_an_error():
 
 
 def test_a_release_without_the_firmware_attached():
-    with pytest.raises(NoRelease, match="no bureau.bin"):
+    with pytest.raises(NoRelease, match="no published release has bureau.bin attached"):
         updates.fetch_latest(get=getter(release_json(assets=[{"name": "notes.txt", "browser_download_url": URL}])))
     with pytest.raises(NoRelease):
         updates.fetch_latest(get=getter(release_json(draft=True)))
+
+
+def test_a_newer_companion_release_does_not_hide_the_firmware():
+    companion = release_json("v0.3.0", [{"name": "Bureau-Setup-0.3.0.exe", "browser_download_url": URL + ".exe"}])
+    assert updates.fetch_latest(get=getter([companion, release_json()])).tag == "v0.2.1001"
+    with pytest.raises(NoRelease, match="bureau.bin"):
+        updates.fetch_latest(get=getter([companion]))
 
 
 def test_download_checks_the_esp_image_magic():
@@ -185,7 +193,7 @@ def test_allowed_on_the_board_then_download_then_install(board, tmp_path, fast_p
     assert out.kind == "installed"
     assert b.requests[0]["x-bureau-source"] == "github" and b.requests[0]["x-bureau-version"] == "0.2.1001"
     assert b.posted == [{"size": len(image), "grant": "0123456789abcdef", "force": None}]
-    assert calls == [f"{updates.API}/repos/{updates.RELEASES_REPO}/releases/latest", URL]
+    assert calls == [f"{updates.API}/repos/{updates.RELEASES_REPO}/releases?per_page=30", URL]
 
 
 @pytest.mark.parametrize("answer, kind", [("denied", "denied"), ("timeout", "unanswered"), ("asking", "unanswered")])

@@ -168,8 +168,9 @@ def release(tag="v9.0.0", asset="Bureau-Setup-9.0.0.exe", digest=True, **extra):
     return r
 
 
-def fetcher(rel):
-    return lambda url, headers=None, **kw: json.dumps(rel).encode()
+def fetcher(*rels):
+    """A `get` answering the releases list with `rels`, newest first."""
+    return lambda url, headers=None, **kw: json.dumps(list(rels)).encode()
 
 
 def http_error(code):
@@ -196,6 +197,14 @@ def test_check_no_release_no_asset_draft():
         selfupdate.check(fetcher(release()), "0.1.0", {}, "evil/../x y")
     with pytest.raises(selfupdate.UpdateError, match="reach GitHub"):
         selfupdate.check(lambda *a, **k: (_ for _ in ()).throw(OSError("down")), "0.1.0", {}, "a/b")
+
+
+def test_check_finds_the_installer_past_a_newer_firmware_release():
+    firmware = release(tag="v9.5.0", asset="bureau.bin")
+    assert selfupdate.check(fetcher(firmware, release()), "0.1.0", {}, "a/b").version == "9.0.0"
+    assert selfupdate.check(fetcher(release(), firmware), "0.1.0", {}, "a/b").version == "9.0.0"
+    assert selfupdate.check(fetcher(firmware), "0.1.0", {}, "a/b") is None
+    assert selfupdate.check(fetcher(release(tag="v9.9.0", draft=True), release()), "0.1.0", {}, "a/b").version == "9.0.0"
 
 
 def test_sha_from_the_release_body():

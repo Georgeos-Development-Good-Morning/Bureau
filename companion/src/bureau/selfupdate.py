@@ -1,6 +1,7 @@
 """Companion self-update from GitHub Releases: ask first, never silent.
 
-`check()` asks the Releases API for the latest release and returns an `Offer` only when it
+`check()` asks the Releases API for the newest release that carries the installer (firmware
+releases in the same repository are passed over) and returns an `Offer` only when it
 is strictly newer than this install and not skipped. Nothing is downloaded or run until
 `install()` is called, which the tray (or `bureau self-update`) does only after the person
 said yes. Only the installed Windows build updates itself; a uv/git install is told how to.
@@ -40,7 +41,7 @@ UPDATE_HINT = "update with `git pull && uv sync` in your Bureau checkout"
 
 
 UpdateError = releases.ReleaseError
-Offer = releases.Release        # the installer found in the latest release
+Offer = releases.Release        # the installer found in the newest release that has one
 
 
 def settings(updates: UpdatesConfig | None = None) -> UpdatesConfig:

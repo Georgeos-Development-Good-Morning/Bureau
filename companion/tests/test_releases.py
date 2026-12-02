@@ -14,7 +14,7 @@ from bureau import releases
 from bureau.releases import NoRelease, ReleaseError
 
 REPO = "o/r"
-API_LATEST = f"{releases.API}/repos/{REPO}/releases/latest"
+API_LIST = f"{releases.API}/repos/{REPO}/releases?per_page={releases.PER_PAGE}"
 PUBLIC = "https://github.com/o/r/releases/download/v1.2.3/bureau.bin"
 API_ASSET = "https://api.github.com/repos/o/r/releases/assets/7"
 API_SHA = "https://api.github.com/repos/o/r/releases/assets/8"
@@ -33,17 +33,18 @@ def release_json(tag="v1.2.3", assets=None, body="", **extra):
 
 
 class Fake:
-    """A `get`: answers the API call with `api` (a dict, or an HTTP status), files from `files`."""
+    """A `get`: answers the API call with `api` (a list of releases, one release dict standing for
+    a list of one, or an HTTP status), files from `files`."""
 
     def __init__(self, api, files=None):
         self.api, self.files, self.calls = api, files or {}, []
 
     def __call__(self, url, headers=None, **kw):
         self.calls.append((url, dict(headers or {}), kw))
-        if url.endswith("/releases/latest"):
+        if url.startswith(f"{releases.API}/repos/") and "/releases?" in url:
             if isinstance(self.api, int):
                 raise urllib.error.HTTPError(url, self.api, "x", {}, None)
-            return json.dumps(self.api).encode()
+            return json.dumps(self.api if isinstance(self.api, list) else [self.api]).encode()
         return self.files[url]
 
 
@@ -96,10 +97,12 @@ def test_latest_reads_the_wanted_file():
 def test_no_release_and_nothing_to_offer_are_NoRelease():
     with pytest.raises(NoRelease, match="no releases yet"):
         latest(404)
-    with pytest.raises(NoRelease, match="no firmware attached"):
+    with pytest.raises(NoRelease, match="no releases yet"):
+        latest([])
+    with pytest.raises(NoRelease, match="no published release has firmware attached"):
         releases.latest(REPO, "", want_bin, Fake(release_json(assets=[{"name": "notes.txt"}])), want="firmware")
     for extra in ({"draft": True}, {"prerelease": True}):
-        with pytest.raises(NoRelease):
+        with pytest.raises(NoRelease, match="no published release"):
             latest(release_json(**extra))
 
 
@@ -114,15 +117,66 @@ def test_errors_are_ReleaseError():
         releases.latest("not a repo", "", want_bin, Fake(release_json()))
     with pytest.raises(ReleaseError, match="wasn't JSON"):
         releases.latest(REPO, "", want_bin, lambda *a, **k: b"<html>")
-    with pytest.raises(ReleaseError, match="wasn't a release"):
-        releases.latest(REPO, "", want_bin, lambda *a, **k: b"[]")
+    with pytest.raises(ReleaseError, match="wasn't a list of releases"):
+        releases.latest(REPO, "", want_bin, lambda *a, **k: b"{}")
+
+
+# ---- which release: firmware and companion share the repository ----------------------------------
+
+def exe(tag):
+    return {"name": f"Bureau-Setup-{tag.lstrip('v')}.exe", "browser_download_url": f"https://github.com/o/r/{tag}.exe"}
+
+
+def binary(tag):
+    return {"name": "bureau.bin", "browser_download_url": f"https://github.com/o/r/releases/download/{tag}/bureau.bin"}
+
+
+def want_exe(name: str) -> bool:
+    return name.endswith(".exe")
+
+
+def test_a_newer_firmware_release_does_not_hide_the_companion_one():
+    listing = [release_json("v0.2.1001", [binary("v0.2.1001")]), release_json("v0.1.5", [exe("v0.1.5")])]
+    assert releases.latest(REPO, "", want_exe, Fake(listing)).tag == "v0.1.5"
+    assert releases.latest(REPO, "", want_bin, Fake(listing)).tag == "v0.2.1001"
+
+
+def test_a_newer_companion_release_does_not_hide_the_firmware_one():
+    listing = [release_json("v0.3.0", [exe("v0.3.0")]), release_json("v0.2.1001", [binary("v0.2.1001")])]
+    assert releases.latest(REPO, "", want_bin, Fake(listing)).tag == "v0.2.1001"
+    assert releases.latest(REPO, "", want_exe, Fake(listing)).tag == "v0.3.0"
+
+
+def test_drafts_and_pre_releases_are_passed_over():
+    listing = [release_json("v0.4.0", [binary("v0.4.0")], draft=True),
+               release_json("v0.3.0-rc1", [binary("v0.3.0-rc1")], prerelease=True),
+               release_json("v0.2.0", [binary("v0.2.0")])]
+    assert releases.latest(REPO, "", want_bin, Fake(listing)).tag == "v0.2.0"
+
+
+def test_the_highest_version_wins_whatever_the_list_order():
+    listing = [release_json("v0.2.0", [binary("v0.2.0")]), release_json("v0.2.1", [binary("v0.2.1")]),
+               release_json("v0.1.9", [binary("v0.1.9")])]
+    assert releases.latest(REPO, "", want_bin, Fake(listing)).tag == "v0.2.1"
+
+
+def test_a_stray_tag_does_not_hide_a_good_release():
+    listing = [release_json("nightly", [binary("nightly")]), release_json("v0.2.0", [binary("v0.2.0")]), "junk"]
+    assert releases.latest(REPO, "", want_bin, Fake(listing)).tag == "v0.2.0"
+
+
+def test_nothing_with_the_file_is_NoRelease():
+    listing = [release_json("v0.3.0", [exe("v0.3.0")]), release_json("v0.4.0", [binary("v0.4.0")], draft=True)]
+    with pytest.raises(NoRelease, match="no published release has bureau.bin attached"):
+        releases.latest(REPO, "", want_bin, Fake(listing), want="bureau.bin")
 
 
 def test_the_repo_and_token_go_to_the_api_only_when_there_is_one():
     f = Fake(release_json())
     releases.latest("someone/else", "ghp_secret", want_bin, f)
-    url, headers, _ = f.calls[0]
-    assert url == "https://api.github.com/repos/someone/else/releases/latest"
+    url, headers, kw = f.calls[0]
+    assert url == "https://api.github.com/repos/someone/else/releases?per_page=30"
+    assert kw["max_bytes"] == releases.MAX_LIST_BYTES
     assert headers["Authorization"] == "Bearer ghp_secret"
     f = Fake(release_json())
     releases.latest(REPO, "", want_bin, f)
@@ -172,8 +226,8 @@ def test_a_missing_checksum_file_is_not_fatal():
                              {"name": "bureau.bin.sha256", "browser_download_url": sidecar}])
 
     def get(url, headers=None, **kw):
-        if url.endswith("/releases/latest"):
-            return json.dumps(a).encode()
+        if url == API_LIST:
+            return json.dumps([a]).encode()
         raise OSError("down")
     assert releases.latest(REPO, "", want_bin, get).sha256 is None
 
