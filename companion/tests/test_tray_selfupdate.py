@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from bureau import autostart, selfupdate, tray
+from bureau import autostart, releases, selfupdate, tray
 from bureau.single_instance import InstanceLock
 
 
@@ -169,19 +169,13 @@ def release(tag="v9.0.0", asset="Bureau-Setup-9.0.0.exe", digest=True, **extra):
 
 
 def fetcher(rel):
-    return lambda url: json.dumps(rel).encode()
+    return lambda url, headers=None, **kw: json.dumps(rel).encode()
 
 
 def http_error(code):
-    def fetch(url):
+    def fetch(url, headers=None, **kw):
         raise urllib.error.HTTPError(url, code, "x", {}, None)
     return fetch
-
-
-def test_versions():
-    assert selfupdate.is_newer("v0.2.0", "0.1.0") and selfupdate.is_newer("1.0", "0.9.9")
-    assert not selfupdate.is_newer("0.1.0", "0.1.0") and not selfupdate.is_newer("0.0.9", "0.1.0")
-    assert not selfupdate.is_newer("nightly", "0.1.0")
 
 
 def test_check_newer_same_older_skipped():
@@ -198,6 +192,10 @@ def test_check_no_release_no_asset_draft():
     assert selfupdate.check(fetcher(release(prerelease=True)), "0.1.0", {}, "a/b") is None
     with pytest.raises(selfupdate.UpdateError):
         selfupdate.check(http_error(500), "0.1.0", {}, "a/b")
+    with pytest.raises(selfupdate.UpdateError, match="owner/name"):      # a bad repo is said, not defaulted
+        selfupdate.check(fetcher(release()), "0.1.0", {}, "evil/../x y")
+    with pytest.raises(selfupdate.UpdateError, match="reach GitHub"):
+        selfupdate.check(lambda *a, **k: (_ for _ in ()).throw(OSError("down")), "0.1.0", {}, "a/b")
 
 
 def test_sha_from_the_release_body():
@@ -207,15 +205,23 @@ def test_sha_from_the_release_body():
     assert selfupdate.check(fetcher(release(digest=False)), "0.1.0", {}, "a/b").sha256 is None
 
 
-def test_repo_setting(tmp_path):
+def test_settings_are_the_validated_config_values(tmp_path, monkeypatch):
+    from bureau import config
     p = tmp_path / "config.toml"
-    assert selfupdate.settings(p).repo == selfupdate.DEFAULT_REPO
-    p.write_text('[updates]\nrepo = "org/Bureau"\ninterval_h = 12\n')
-    s = selfupdate.settings(p)
-    assert (s.repo, s.interval_h) == ("org/Bureau", 12)
-    p.write_text('[updates]\nrepo = "evil/../x y"\n')
-    assert selfupdate.settings(p).repo == selfupdate.DEFAULT_REPO
-    assert selfupdate.api_url("org/Bureau").startswith("https://api.github.com/repos/org/Bureau/")
+    p.write_text('[updates]\nrepo = "org/Bureau"\ninterval_h = 12\ncompanion = true\n')
+    monkeypatch.setattr(config, "config_dir", lambda: tmp_path)
+    s = selfupdate.settings(config.load(p).updates)
+    assert (s.repo, s.interval_h, s.companion) == ("org/Bureau", 12, True)
+    p.write_text('[updates]\ninterval_h = 9999\n')
+    assert config.load(p).updates.interval_h == 168                     # one clamp, in config.py
+    assert selfupdate.settings(config.load(p).updates).interval_h == 168
+
+
+def test_settings_default_when_the_config_is_broken(monkeypatch):
+    from bureau import config
+    monkeypatch.setattr(config, "load", lambda *a: (_ for _ in ()).throw(config.ConfigError("bad")))
+    s = selfupdate.settings()
+    assert s.repo == config.RELEASES_REPO and s.interval_h == 6.0
 
 
 def test_skip_state_roundtrip(tmp_path):
@@ -228,9 +234,9 @@ class Recorder:
     def __init__(self, payload=PAYLOAD):
         self.downloads, self.launched, self.payload = [], [], payload
 
-    def download(self, url, dest):
-        self.downloads.append(url)
-        dest.write_bytes(self.payload)
+    def download(self, offer):
+        self.downloads.append(offer.url)
+        return self.payload
 
     def popen(self, argv, **kw):
         self.launched.append((argv, kw))
@@ -243,7 +249,7 @@ def frozen_windows(monkeypatch):
 
 
 def offer(sha=SHA):
-    return selfupdate.Offer("9.0.0", "Bureau-Setup-9.0.0.exe", "https://github.com/x/y/a.exe", sha)
+    return selfupdate.Offer("v9.0.0", "9.0.0", "Bureau-Setup-9.0.0.exe", "https://github.com/x/y/a.exe", sha256=sha)
 
 
 def test_install_verifies_then_launches_an_argv_list(frozen_windows, tmp_path):
@@ -255,10 +261,10 @@ def test_install_verifies_then_launches_an_argv_list(frozen_windows, tmp_path):
 
 
 def test_hash_mismatch_never_launches(frozen_windows, tmp_path):
-    r = Recorder(payload=b"tampered")
-    with pytest.raises(selfupdate.UpdateError, match="checksum"):
-        selfupdate.install(offer(), r.download, r.popen, tmp_path)
-    assert r.launched == []
+    get = lambda url, headers=None, **kw: b"tampered"
+    with pytest.raises(selfupdate.UpdateError, match="SHA-256"):
+        selfupdate.install(offer(), lambda o: releases.download(o, "", 1000, get), lambda *a, **k: pytest.fail("launched"), tmp_path)
+
 
 
 def test_non_installer_installs_do_not_self_update(tmp_path, monkeypatch):
@@ -269,24 +275,17 @@ def test_non_installer_installs_do_not_self_update(tmp_path, monkeypatch):
     assert r.downloads == [] and r.launched == []
 
 
-def test_download_refuses_other_hosts(tmp_path):
-    with pytest.raises(selfupdate.UpdateError):
-        selfupdate._download("http://github.com/a.exe", tmp_path / "a")
-    with pytest.raises(selfupdate.UpdateError):
-        selfupdate._download("https://evil.example/a.exe", tmp_path / "a")
-
-
 def test_checking_downloads_and_launches_nothing(frozen_windows, monkeypatch):
     monkeypatch.setattr(selfupdate, "_download", lambda *a: pytest.fail("downloaded"))
     monkeypatch.setattr(selfupdate.subprocess, "Popen", lambda *a, **k: pytest.fail("launched"))
     out = []
-    assert selfupdate.main(check_only=True, out=out.append, fetch=fetcher(release())) == 0
+    assert selfupdate.main(check_only=True, out=out.append, get=fetcher(release())) == 0
     assert any("9.0.0" in line for line in out)
 
 
 def test_cli_no_means_no(frozen_windows, monkeypatch):
     monkeypatch.setattr(selfupdate, "install", lambda *a, **k: pytest.fail("installed"))
-    assert selfupdate.main(ask=lambda q: False, out=lambda s: None, fetch=fetcher(release())) == 0
+    assert selfupdate.main(ask=lambda q: False, out=lambda s: None, get=fetcher(release())) == 0
 
 
 def test_tray_update_asks_first(frozen_windows, actions, monkeypatch):

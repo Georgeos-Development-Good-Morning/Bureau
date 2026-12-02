@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -196,7 +197,8 @@ icon = "lock"
 #
 # [updates]
 # firmware = true          # false: never look
-# interval_h = 6           # hours between looks
+# interval_h = 6           # hours between looks (1-168), for the firmware and the companion
+# companion = true         # also offer new companion versions in the tray (on in the installed build)
 # repo = "owner/name"      # where releases are (the default is this project's)
 """
 
@@ -210,8 +212,9 @@ class UpdatesConfig:
     """`[updates]`: firmware found on GitHub Releases is offered to the board (its own tap
     always decides; nothing installs unasked)."""
     firmware: bool = True
-    interval_h: float = 6.0
+    interval_h: float = 6.0     # 1-168; both updaters (firmware here, the companion's own: selfupdate.py)
     repo: str = RELEASES_REPO
+    companion: bool = False     # offer the companion's own update (tray); on by default in the installed build
 
 
 @dataclass
@@ -428,7 +431,9 @@ def _build(raw: dict, folder: Path) -> Config:
     up = raw.get("updates", {})
     updates = UpdatesConfig(firmware=bool(up.get("firmware", True)),
                             interval_h=min(max(float(up.get("interval_h", 6.0)), 1.0), 168.0),
-                            repo=str(up.get("repo", RELEASES_REPO)))
+                            repo=str(up.get("repo", RELEASES_REPO)),
+                            companion=up["companion"] if isinstance(up.get("companion"), bool)
+                            else bool(getattr(sys, "frozen", False)))
     return Config(
         host=board.get("host", "bureau.local"),
         port=int(board.get("port", 80)),

@@ -330,7 +330,7 @@ class _TrayApp:
         self._stop_updates = stop
         while not stop.is_set():
             try:
-                offer = selfupdate.check()
+                offer = selfupdate.check(repo=cfg.repo)
                 failures = 0
                 if offer and (self.actions.offer is None or self.actions.offer.version != offer.version):
                     self.actions.offer = offer
