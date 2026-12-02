@@ -7,9 +7,9 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
 Four changes on the firmware's UI side, each its own commit. Verified with the host tests
 (`firmware/tests/build.sh`, all pass; the mbedTLS test was not run on this PC) and a simulator
-render sweep (every view x state, themes, `BUREAU_LIGHTS` / `BUREAU_CLAUDE` fixtures, light-tap
-and Agents sequences, `BUREAU_CLOCK=9:41`): base commit against the final tree. Not flashed;
-the ESP-IDF firmware build was not run for this pass.
+render sweep (854 renders: every view x state, themes, `BUREAU_LIGHTS` / `BUREAU_CLAUDE`
+fixtures, light-tap and Agents sequences, `BUREAU_CLOCK=9:41`): base commit against the final
+tree, all 854 identical. `idf.py build` (ESP-IDF 6.1.1) is clean. Not flashed.
 
 - **Tap ledger** (`ui_taps.c`, no LVGL): pending taps on lights live in the model, timed by
   `ui_model_now()`. `ui_set_lights` settles, `ui_action_result` refuses, the computer leaving
