@@ -74,7 +74,8 @@ switch is on: leave it off when not debugging.
   Switching the setting off is done on the board's own screen.
 - Updates found on GitHub Releases by the companion (`[updates]` in `config.toml`) are only
   *offered*: the board asks first, and the image is downloaded after the tap (https, GitHub's
-  hosts only, size cap, SHA-256 when published). Release images are built with the signed-update
+  hosts only, exact published size, SHA-256 when published; all in `releases.py`, shared with the
+  companion's own update). Release images are built with the signed-update
   profile and signed with the repository's `BUREAU_SIGNING_KEY` by the "Draft release" workflow
   (it fails rather than draft an unsigned image), so a board running that profile with the same
   key takes them, and a board on the default profile that installs one moves to the signed

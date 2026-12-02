@@ -71,6 +71,10 @@ _Avoid_: lockout, rate limit, ban
 A newly signed-in companion replacing the one in place, which is told so.
 _Avoid_: preemption, kick
 
+**Release**:
+A GitHub release of the project's repository, with the one file wanted from it (the board's `bureau.bin`, or the companion's installer), read by `releases.py` for both updates.
+_Avoid_: update, version
+
 ### On the board
 
 **Model**:
