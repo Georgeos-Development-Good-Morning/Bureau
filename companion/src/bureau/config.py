@@ -16,6 +16,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .paths import config_dir  # noqa: F401  (re-exported: config.config_dir())
+from .protocol import board_can_send_id
 from .providers.base import Shortcut
 from .providers.common.claude import ClaudeConfig
 from .providers.common.countdowns import CountdownConfig
@@ -259,6 +260,7 @@ class Config:
     transit_app: TransitAppConfig = field(default_factory=TransitAppConfig)
     github: GithubConfig = field(default_factory=GithubConfig)
     lights: list[LightConfig] = field(default_factory=list)
+    skipped_lights: list[str] = field(default_factory=list)   # why each unusable [[lights]] entry was left out
     govee_api_key: str = ""   # scenes for Govee lights (cloud); colours work without it
     countdowns: CountdownConfig = field(default_factory=CountdownConfig)
     sites: list[Site] = field(default_factory=list)
@@ -369,13 +371,22 @@ def _build(raw: dict, folder: Path) -> Config:
         names = x.get("scenes", [])
         return tuple(str(n) for n in ([names] if isinstance(names, str) else names))
 
-    lights = [
-        LightConfig(id=str(x["id"]), name=str(x.get("name", x["id"])), kind=str(x.get("kind", "")),
-                    ip=str(x.get("ip", "")), device=str(x.get("device", "")), shortcut=str(x.get("shortcut", "")),
-                    on=str(x.get("on", "")), off=str(x.get("off", "")), sku=str(x.get("sku", "")),
-                    scenes=scene_names(x), address=str(x.get("address", "")), dialect=str(x.get("dialect", "")))
-        for x in raw.get("lights", [])
-    ]
+    lights = []
+    skipped_lights = []
+    for n, x in enumerate(raw.get("lights", []), 1):
+        lid = str(x["id"])
+        if not board_can_send_id(lid):
+            # The board drops such a light (PROTOCOL.md, `lights`), so it would never show.
+            why = (f"light {n} ({str(x.get('name', ''))!r}): its id is over 23 bytes or has control "
+                   "characters, which the board drops; it is left out")
+            log.warning("%s", why)
+            skipped_lights.append(why)
+            continue
+        lights.append(
+            LightConfig(id=lid, name=str(x.get("name", x["id"])), kind=str(x.get("kind", "")),
+                        ip=str(x.get("ip", "")), device=str(x.get("device", "")), shortcut=str(x.get("shortcut", "")),
+                        on=str(x.get("on", "")), off=str(x.get("off", "")), sku=str(x.get("sku", "")),
+                        scenes=scene_names(x), address=str(x.get("address", "")), dialect=str(x.get("dialect", ""))))
     # Only look for the key when there is a Govee light to use it for.
     govee_api_key = get_secret("govee") if any(c.kind == "govee" for c in lights) else ""
     cd = raw.get("countdowns", {})
@@ -440,6 +451,7 @@ def _build(raw: dict, folder: Path) -> Config:
         github=github,
         lights=lights,
         govee_api_key=govee_api_key,
+        skipped_lights=skipped_lights,
         countdowns=countdowns,
         sites=sites,
         claude=claude,

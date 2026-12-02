@@ -26,7 +26,7 @@ from pathlib import Path
 import websockets
 
 from bureau import protocol
-from bureau.protocol import Message
+from bureau.protocol import ID_MAX_BYTES, Message, board_can_send_id
 
 ACCENT = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -116,6 +116,8 @@ def check_lights(data: dict) -> list[str]:
         if not isinstance(light, dict) or not isinstance(light.get("id"), str) or not light["id"]:
             problems.append(f"{where} needs an 'id'")
             continue
+        if not board_can_send_id(light["id"]):
+            problems.append(f"{where}.id is one the board drops (over {ID_MAX_BYTES} bytes, or control characters)")
         if light.get("kind") == "scene":
             if any(k in light for k in ("on", "link", "can_on_off", "can_color", "color", "kelvin", "scenes", "via")):
                 problems.append(f"{where} is a scene: no 'on', 'link', 'can_on_off', colour or scenes")
@@ -416,9 +418,6 @@ def check_countdowns(data: dict) -> list[str]:
     return problems
 
 
-ID_MAX_BYTES = 23       # what the board can send back in `action` (PROTOCOL.md, `config`)
-
-
 def check_config(data: dict) -> list[str]:
     """What's wrong with a `config` payload, per PROTOCOL.md (empty list: nothing)."""
     shortcuts = data.get("shortcuts", [])
@@ -431,7 +430,7 @@ def check_config(data: dict) -> list[str]:
         if not isinstance(sid, str) or not sid:
             problems.append(f"{where} needs an 'id'")
             continue
-        if len(sid.encode("utf-8")) > ID_MAX_BYTES or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in sid):
+        if not board_can_send_id(sid):
             problems.append(f"{where}.id is one the board can't send back (over {ID_MAX_BYTES} bytes, or control characters)")
         for key in ("label", "icon"):
             if key in sc and not isinstance(sc[key], str):

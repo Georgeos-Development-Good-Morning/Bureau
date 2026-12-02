@@ -280,6 +280,8 @@ def doctor() -> None:
         print(f"  {name:<14} {redact.describe_secret(value)}{f', from {source}' if value else ''}")
     for n, url in enumerate(cfg.countdowns.urls, 1):
         print(f"  calendar feed {n}: {redact.redact_url(url)}")
+    for why in cfg.skipped_lights:
+        print(f"light skipped: {why}")
     print(f"capabilities: {', '.join(sorted(companion.capabilities)) or '(none)'}")
 
     def show(label: str, read) -> None:
