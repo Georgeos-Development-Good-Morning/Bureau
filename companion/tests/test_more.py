@@ -8,6 +8,7 @@ import threading
 
 import pytest
 
+from bureau.board import BoardLink
 from bureau import art, config, ota
 from bureau.app import Companion
 from bureau.providers import load as load_providers
@@ -259,14 +260,14 @@ def test_firmware_upload(tmp_path, capsys):
     bad = tmp_path / "notes.txt"
     bad.write_bytes(b"hello")
     try:
-        assert ota.send_update("127.0.0.1", port, "secret", str(good))
+        assert ota.send_update(BoardLink("127.0.0.1", port, token="secret"), str(good))
         assert got == {"path": "/update", "size": 5001, "force": None}
-        assert ota.send_update("127.0.0.1", port, "secret", str(good), force=True)
+        assert ota.send_update(BoardLink("127.0.0.1", port, token="secret"), str(good), force=True)
         assert got["force"] == "1"
-        assert not ota.send_update("127.0.0.1", port, "wrong", str(good))      # board says no
-        assert not ota.send_update("127.0.0.1", port, "secret", str(bad))      # not firmware
-        assert not ota.send_update("127.0.0.1", port, "secret", str(tmp_path / "missing.bin"))
-        assert not ota.send_update("127.0.0.1", port, "", str(good))
+        assert not ota.send_update(BoardLink("127.0.0.1", port, token="wrong"), str(good))      # board says no
+        assert not ota.send_update(BoardLink("127.0.0.1", port, token="secret"), str(bad))      # not firmware
+        assert not ota.send_update(BoardLink("127.0.0.1", port, token="secret"), str(tmp_path / "missing.bin"))
+        assert not ota.send_update(BoardLink("127.0.0.1", port, token=""), str(good))
     finally:
         server.shutdown()
     assert "bad token" in capsys.readouterr().out

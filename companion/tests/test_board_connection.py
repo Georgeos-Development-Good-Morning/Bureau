@@ -9,6 +9,7 @@ import threading
 import pytest
 import websockets
 
+from bureau.board import BoardLink
 from bureau import app, ota, pairing, providers
 from bureau.app import Companion
 from bureau.config import Config
@@ -91,7 +92,7 @@ async def test_pairing_goes_straight_to_the_board(system_proxy):
     board.pair_code = "482913"
     server, port = await _serve(board)
     try:
-        token = await pairing.request_token("127.0.0.1", port, "482913", "laptop", "0.1.0", "linux", timeout=3)
+        token = await pairing.request_token(BoardLink("127.0.0.1", port), "482913", "laptop", "0.1.0", "linux", timeout=3)
     finally:
         server.close()
     assert system_proxy.heard == b""
@@ -121,7 +122,7 @@ def test_firmware_upload_goes_straight_to_the_board(system_proxy, tmp_path):
     image = tmp_path / "bureau.bin"
     image.write_bytes(bytes([0xE9]) + b"x" * 5000)
     try:
-        sent = ota.send_update("127.0.0.1", server.server_address[1], "secret", str(image))
+        sent = ota.send_update(BoardLink("127.0.0.1", server.server_address[1], token="secret"), str(image))
     finally:
         server.shutdown()
     assert system_proxy.heard == b""       # not the token, not the image

@@ -250,8 +250,7 @@ def main(host: str | None = None, port: int | None = None, verbose: bool = False
     except ImportError:
         show_message(NO_TRAY) if autostart.frozen() else print(NO_TRAY, file=sys.stderr)
         return 1
-    from . import config, providers, redact
-    from .app import Companion
+    from .app import build_companion
     from .single_instance import ALREADY_RUNNING, InstanceLock
 
     _setup_file_logging(verbose)
@@ -261,15 +260,7 @@ def main(host: str | None = None, port: int | None = None, verbose: bool = False
         return 1
 
     def make():
-        cfg = config.load()
-        redact.install(config.secrets(cfg))
-        if host:
-            cfg.host = host
-        if port:
-            cfg.port = port
-        if not cfg.token:
-            log.warning("no board token set; use Pair... in the tray menu")
-        return Companion(cfg, providers.load(), token_source=config.get_token)
+        return build_companion(host, port, no_token_hint="no board token set; use Pair... in the tray menu")
 
     app = _TrayApp(pystray, make)
     try:

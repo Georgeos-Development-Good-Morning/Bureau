@@ -136,8 +136,3 @@ def opener(pem: str) -> urllib.request.OpenerDirector:
     if pem:
         handlers.append(_PinnedHandler(pem))
     return urllib.request.build_opener(*handlers)
-
-
-def base_url(host: str, port: int, pem: str, tls_port: int = TLS_PORT) -> str:
-    """Where the board's HTTP endpoints are: https on tls_port with a saved certificate, else http."""
-    return f"https://{host}:{tls_port}" if pem else f"http://{host}:{port}"

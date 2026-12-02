@@ -233,12 +233,6 @@ class Config:
     lyrics: LyricsConfig = field(default_factory=LyricsConfig)
     updates: UpdatesConfig = field(default_factory=UpdatesConfig)
 
-    @property
-    def url(self) -> str:
-        if self.board_cert:   # never plaintext once the board's certificate is saved (tls.py)
-            return f"wss://{self.host}:{self.tls_port}/ws"
-        return f"ws://{self.host}:{self.port}/ws"
-
     def shortcut(self, sid: str) -> Shortcut | None:
         return next((s for s in self.shortcuts if s.id == sid), None)
 

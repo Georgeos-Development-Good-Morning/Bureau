@@ -16,6 +16,7 @@ import urllib.error
 
 import pytest
 
+from bureau.board import BoardLink
 from bureau import ota, updates
 from bureau.updates import NoRelease, Release, State, UpdateError, Updater
 
@@ -220,7 +221,7 @@ def test_download_checks_size_magic_and_hash():
 # ---- the offer: nothing before Allow ------------------------------------------------------------------
 
 def updater(board, tmp_path, api, files=None, calls=None, **kw):
-    return Updater("127.0.0.1", board.port, TOKEN, state=State(tmp_path / "updates-state.json"),
+    return Updater(BoardLink("127.0.0.1", board.port, token=TOKEN), state=State(tmp_path / "updates-state.json"),
                    get=getter(api, files, calls), computer="DESK", **kw)
 
 
@@ -268,7 +269,7 @@ def test_an_unreachable_board_is_reported_and_nothing_is_queued(tmp_path, fast_p
     b.close()
     image = make_image("0.2.1001")
     calls: list[str] = []
-    up = Updater("127.0.0.1", port, TOKEN, state=State(tmp_path / "s.json"), get=getter(newer_release(image), {URL: image}, calls))
+    up = Updater(BoardLink("127.0.0.1", port, token=TOKEN), state=State(tmp_path / "s.json"), get=getter(newer_release(image), {URL: image}, calls))
     out = up.offer(BOARD_RUNS)
     assert out.kind == "failed" and "can't reach the board" in out.message and URL not in calls
 
@@ -370,7 +371,7 @@ def test_check_update_only_looks(board, tmp_path, capsys, monkeypatch):
 def run_update(tmp_path, port, force=False):
     f = tmp_path / "bureau.bin"
     f.write_bytes(make_image("0.2.1001"))
-    return ota.send_update("127.0.0.1", port, TOKEN, str(f), force=force)
+    return ota.send_update(BoardLink("127.0.0.1", port, token=TOKEN), str(f), force=force)
 
 
 def test_bureau_update_waits_for_allow_then_sends_with_the_grant(board, tmp_path, fast_polls, capsys):

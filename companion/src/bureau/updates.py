@@ -35,6 +35,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from . import ota
+from .board import BoardLink
 from .config import RELEASES_REPO  # re-exported: updates.RELEASES_REPO
 from .paths import config_dir
 from .protocol import printable
@@ -289,11 +290,10 @@ class Outcome:
 
 
 class Updater:
-    def __init__(self, host: str, port: int, token: str, *, repo: str = RELEASES_REPO, github_token: str = "",
+    def __init__(self, link: BoardLink, *, repo: str = RELEASES_REPO, github_token: str = "",
                  state: State | None = None, interval_h: float = 6.0, computer: str = "",
-                 get: Get = http_get, opener=None, cert: str = "", tls_port: int = 443) -> None:
-        self.host, self.port, self.token = host, port, token
-        self.cert, self.tls_port = cert, tls_port   # the board's saved certificate: https (tls.py)
+                 get: Get = http_get, opener=None) -> None:
+        self.link = link   # the board's address and credentials, read fresh at each use (board.py)
         self.repo, self.github_token = repo, github_token
         self.state = state or State()
         self.interval_s = max(1.0, interval_h) * 3600.0
@@ -324,8 +324,7 @@ class Updater:
         rel = found.release
         if self.state.asked_recently(rel.tag, self.interval_s):
             return Outcome("offered-later", f"asked about {rel.tag} a little while ago; not again yet", rel)
-        asked = ota.ask_board(self.host, self.port, self.token, version=rel.version, computer=self.computer,
-                              cert=self.cert, tls_port=self.tls_port,
+        asked = ota.ask_board(self.link, version=rel.version, computer=self.computer,
                               source="github", opener=self.opener)
         if asked.kind == "denied":
             self.state.decline(rel.tag)
@@ -348,8 +347,7 @@ class Updater:
             return Outcome("failed", f"the downloaded image says {theirs or 'no version'}, not newer than {board_version}: not sent", rel)
         if not ota.is_signed(image):
             log.info("the release image isn't signed: a board running signed-update firmware will refuse it")
-        ok, message = ota.post_image(self.host, self.port, self.token, image, grant=asked.grant,
-                                     cert=self.cert, tls_port=self.tls_port)
+        ok, message = ota.post_image(self.link, image, grant=asked.grant)
         if ok:
             return Outcome("installed", f"installed {rel.tag}; the board is restarting", rel)
         self.state.decline(rel.tag)   # the same image would be refused again
@@ -387,7 +385,7 @@ def check_update_main(cfg, board_version: str | None = None) -> int:
         diag = board_info.read() or {}
         board_version = diag.get("firmware") if isinstance(diag.get("firmware"), str) else None
         source = "its last report to the companion"
-    up = Updater(cfg.host, cfg.port, cfg.token, repo=cfg.updates.repo, github_token=cfg.github.token)
+    up = Updater(BoardLink.from_config(cfg), repo=cfg.updates.repo, github_token=cfg.github.token)
     out = up.find(board_version)
     print(f"releases from {cfg.updates.repo}")
     if board_version:

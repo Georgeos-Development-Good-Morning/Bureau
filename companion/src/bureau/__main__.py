@@ -29,6 +29,11 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"bureau: {e}") from None
 
 
+PORT_HELP = ("override the port the connection to the board uses: its HTTPS port once `bureau pair` has "
+             "saved the board's certificate, else its plain port. (`bureau pair` takes it as the plain "
+             "port: it tries TLS first, on [board] tls_port)")
+
+
 def _main(argv: list[str]) -> None:
     import argparse
     import asyncio
@@ -40,7 +45,7 @@ def _main(argv: list[str]) -> None:
     ap = argparse.ArgumentParser(prog="bureau", description="Bureau desk display companion")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--host", help="override board host (e.g. 192.168.1.50 or localhost)")
-    ap.add_argument("--port", type=int, help="override board port")
+    ap.add_argument("--port", type=int, help=PORT_HELP)
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("run", help="connect to the board (default)")
     sub.add_parser("tray", help="run the companion with a tray icon (needs the tray extra)")
@@ -95,7 +100,7 @@ def _main(argv: list[str]) -> None:
     # value given before the command when the subcommand doesn't repeat it.
     for sp in sub.choices.values():
         sp.add_argument("--host", default=argparse.SUPPRESS, help="override board host")
-        sp.add_argument("--port", type=int, default=argparse.SUPPRESS, help="override board port")
+        sp.add_argument("--port", type=int, default=argparse.SUPPRESS, help=PORT_HELP)
     args = ap.parse_args(argv)
 
     logging.basicConfig(
@@ -175,22 +180,20 @@ def _main(argv: list[str]) -> None:
                 print(f"run `{again}` to name them and add them to config.toml")
         return
     if args.cmd == "update":
+        from .board import BoardLink
         from .ota import send_update
 
-        cfg = config.load()
-        # With the board's certificate saved, --port is its HTTPS port (tls.py).
-        port, tls_port = args.port or cfg.port, args.port or cfg.tls_port
-        raise SystemExit(0 if send_update(args.host or cfg.host, port, cfg.token, args.file, force=args.force,
-                                          cert=cfg.board_cert, tls_port=tls_port) else 1)
+        link = BoardLink.from_config(config.load(), host=args.host, port=args.port)
+        raise SystemExit(0 if send_update(link, args.file, force=args.force) else 1)
     if args.cmd in ("screenshot", "perf"):
         from . import debug
+        from .board import BoardLink
 
-        cfg = config.load()
-        host, port, tls_port = args.host or cfg.host, args.port or cfg.port, args.port or cfg.tls_port
+        link = BoardLink.from_config(config.load(), host=args.host, port=args.port)
         if args.cmd == "screenshot":
-            ok = debug.screenshot(host, port, cfg.token, args.out, cert=cfg.board_cert, tls_port=tls_port)
+            ok = debug.screenshot(link, args.out)
         else:
-            ok = debug.perf(host, port, cfg.token, as_json=args.json, cert=cfg.board_cert, tls_port=tls_port)
+            ok = debug.perf(link, as_json=args.json)
         raise SystemExit(0 if ok else 1)
     if args.cmd == "check-update":
         from .updates import check_update_main
@@ -224,23 +227,17 @@ def _main(argv: list[str]) -> None:
 
         raise SystemExit(omp_setup(write=args.write, undo=args.remove))
 
-    cfg = config.load()
-    redact.install(config.secrets(cfg))
-    if args.host:
-        cfg.host = args.host
-    if args.port:
-        cfg.port = args.port
-    if not cfg.token:
-        logging.warning("no board token set; run `bureau pair` (or `bureau set-token`, or set BUREAU_TOKEN)")
-
-    from .app import Companion
+    from .app import build_companion
     from .single_instance import ALREADY_RUNNING, InstanceLock
 
     with InstanceLock() as lock:
         if not lock.acquire():
             raise SystemExit(f"bureau: {ALREADY_RUNNING}")
         try:
-            asyncio.run(Companion(cfg, providers.load(), token_source=config.get_token).run())
+            companion = build_companion(
+                args.host, args.port,
+                no_token_hint="no board token set; run `bureau pair` (or `bureau set-token`, or set BUREAU_TOKEN)")
+            asyncio.run(companion.run())
         except KeyboardInterrupt:
             pass
 
@@ -292,9 +289,9 @@ def doctor() -> None:
     if cfg.board_cert:
         from . import tls
 
-        print(f"board connection: encrypted ({cfg.url}), certificate {tls.fingerprint(cfg.board_cert)}")
+        print(f"board connection: encrypted ({companion.link.url}), certificate {tls.fingerprint(cfg.board_cert)}")
     else:
-        print(f"board connection: NOT encrypted ({cfg.url}): run `bureau pair` again once the board's "
+        print(f"board connection: NOT encrypted ({companion.link.url}): run `bureau pair` again once the board's "
               "firmware has HTTPS (Settings > Computer shows a fingerprint)")
     print("secrets:")
     for name, (value, source) in config.secret_sources(cfg).items():

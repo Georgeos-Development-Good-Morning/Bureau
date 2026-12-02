@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass
 
 from . import tls
+from .board import BoardLink, certificate_changed
 from .protocol import printable
 
 CODE = re.compile(r"^\d{6}$")
@@ -232,20 +233,18 @@ def pair_message(code: str, name: str, version: str, os_name: str) -> str:
         separators=(",", ":"))
 
 
-async def request_token(host: str, port: int, code: str, name: str, version: str, os_name: str,
-                        timeout: float = PAIR_TIMEOUT_S, cert: str = "") -> str:
-    """Sends `pair` and returns the token from `paired`. Raises PairError or OSError. With `cert`
-    (the board's certificate, which the person checked), over wss:// trusting it alone."""
+async def request_token(link: BoardLink, code: str, name: str, version: str, os_name: str,
+                        timeout: float = PAIR_TIMEOUT_S) -> str:
+    """Sends `pair` and returns the token from `paired`. Raises PairError or OSError. A link with
+    a certificate (the board's, which the person checked) goes over wss:// trusting it alone."""
     import websockets
 
     from . import protocol
 
     if not CODE.match(code):
         raise PairError("bad_code", "the code is six digits")
-    url = f"{'wss' if cert else 'ws'}://{host}:{port}/ws"
-    tls_args = {"ssl": tls.board_context(cert), "server_hostname": tls.SERVER_NAME} if cert else {}
-    # proxy=None: straight to the board, never through the system's proxy (the token comes back in it).
-    async with websockets.connect(url, open_timeout=timeout, proxy=None, **tls_args) as ws:
+    # The link connects straight to the board, never through the system's proxy (the token comes back in it).
+    async with websockets.connect(link.url, open_timeout=timeout, **link.connect_args()) as ws:
         await ws.send(pair_message(code, name, version, os_name))
         try:
             raw = await asyncio.wait_for(ws.recv(), timeout)
@@ -332,16 +331,16 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
     except Exception:
         os_name = platform.system().lower()
     try:
-        token = asyncio.run(request_token(target_host, tls_port if cert else target_port, code,
-                                          name or computer_name(), __version__, os_name, cert=cert))
+        link = BoardLink(target_host, target_port, tls_port, cert=cert)
+        token = asyncio.run(request_token(link, code, name or computer_name(), __version__, os_name))
     except PairError as e:
         out(f"pairing failed: {e}")
         return 1
     except (OSError, asyncio.TimeoutError) as e:
-        if tls.is_changed(e):
+        if certificate_changed(e):
             out(f"pairing failed: the board's certificate changed during pairing ({printable(e, 120)})")
             return 1
-        out(f"couldn't reach the board at {target_host}:{tls_port if cert else target_port}: {e}")
+        out(f"couldn't reach the board at {link.host}:{link.active_port}: {e}")
         return 1
     # The certificate before the token: a new token without its certificate would be sent in
     # clear; a certificate without a new token only means pairing again.
