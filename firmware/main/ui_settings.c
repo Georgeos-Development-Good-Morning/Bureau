@@ -43,7 +43,7 @@ static lv_obj_t *s_standby_after;  // Standby's delay row (greyed while Standby 
 static lv_obj_t *s_level[SETN_COUNT], *s_level_row[SETN_COUNT], *s_sound_test;
 static lv_obj_t *s_wifi_cur, *s_wifi_saved, *s_pc_list, *s_pc_state, *s_pc_dot;
 static char s_forget[NET_SSID_LEN];  // what the open "Forget?" dialog is about
-static int s_unpair = -1;
+static char s_unpair[PAIR_NAME_LEN];  // and the open "Unpair?" dialog
 
 static const char *sec_name(int s)
 {
@@ -369,8 +369,9 @@ static void forget_ok(void *user)
 
 static void forget_cb(lv_event_t *e)
 {
-    lv_obj_t *row = lv_obj_get_parent(lv_event_get_current_target(e));
-    strlcpy(s_forget, lv_label_get_text(ui_row_title(row)), sizeof(s_forget));
+    const char *ssid = lv_event_get_user_data(e);
+    if (!ssid) return;
+    strlcpy(s_forget, ssid, sizeof(s_forget));
     char t[NET_SSID_LEN + 24];
     snprintf(t, sizeof(t), "Forget \xE2\x80\x9C%s\xE2\x80\x9D?", s_forget);
     ui_dialog(t, "Bureau won't join it again until you type its password.",
@@ -386,6 +387,18 @@ static lv_obj_t *button_row(lv_obj_t *parent, const char *name, const char *btn,
     lv_obj_update_layout(b);
     ui_one_line(ui_row_title(r), PANE_W - 2 * UI_SP_S - 2 * UI_SP_M - 10 - lv_obj_get_width(b) - UI_SP_L);
     return r;
+}
+
+static void name_free(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
+
+// A button row for a saved network or a paired computer. The button's user data is a copy of
+// the full name, freed with the row: the title may be cut short with "...", and the list may
+// change order while the row is on screen.
+static void named_row(lv_obj_t *parent, const char *name, const char *btn, lv_event_cb_t cb)
+{
+    char *copy = lv_strdup(name);
+    lv_obj_t *r = button_row(parent, name, btn, cb, copy);   // no copy: the button does nothing
+    if (copy) lv_obj_add_event_cb(r, name_free, LV_EVENT_DELETE, copy);
 }
 
 static void wifi_refresh(void)
@@ -412,7 +425,7 @@ static void wifi_refresh(void)
     lv_obj_clean(s_wifi_saved);
     char names[WIFI_STORE_MAX][NET_SSID_LEN];
     int n = net_saved(names, WIFI_STORE_MAX);
-    for (int i = 0; i < n; i++) button_row(s_wifi_saved, names[i], "Forget", forget_cb, NULL);
+    for (int i = 0; i < n; i++) named_row(s_wifi_saved, names[i], "Forget", forget_cb);
     if (n == 0) {
         lv_obj_t *r = ui_list_row(s_wifi_saved, "None yet", NULL, NULL);
         ui_text_color(ui_row_title(r), TK.text3);
@@ -433,16 +446,26 @@ static void pair_cb(lv_event_t *e)
 static void unpair_ok(void *user)
 {
     (void)user;
-    if (s_unpair >= 0 && pair_forget(s_unpair)) hub_server_revalidate();  // a forgotten computer is signed out now
-    s_unpair = -1;
+    // By name: names are unique in the list, and pairing may have moved this one.
+    char names[PAIR_MAX_COMPANIONS][PAIR_NAME_LEN];
+    int n = pair_names(names, PAIR_MAX_COMPANIONS);
+    for (int i = 0; i < n; i++) {
+        if (strcmp(names[i], s_unpair) != 0) continue;
+        if (pair_forget(i)) hub_server_revalidate();  // a forgotten computer is signed out now
+        break;
+    }
+    s_unpair[0] = 0;
     pc_refresh();
 }
 
 static void unpair_cb(lv_event_t *e)
 {
-    s_unpair = (int)(intptr_t)lv_event_get_user_data(e);
-    ui_dialog("Unpair this computer?",
-              "It won't be able to connect until it is paired again.",
+    const char *name = lv_event_get_user_data(e);
+    if (!name) return;
+    strlcpy(s_unpair, name, sizeof(s_unpair));
+    char t[PAIR_NAME_LEN + 24];
+    snprintf(t, sizeof(t), "Unpair \xE2\x80\x9C%s\xE2\x80\x9D?", s_unpair);
+    ui_dialog(t, "It won't be able to connect until it is paired again.",
               "Unpair", "Cancel", unpair_ok, NULL);
 }
 
@@ -466,7 +489,7 @@ static void pc_refresh(void)
     lv_obj_clean(s_pc_list);
     char names[PAIR_MAX_COMPANIONS][PAIR_NAME_LEN];
     int n = pair_names(names, PAIR_MAX_COMPANIONS);
-    for (int i = 0; i < n; i++) button_row(s_pc_list, names[i], "Unpair", unpair_cb, (void *)(intptr_t)i);
+    for (int i = 0; i < n; i++) named_row(s_pc_list, names[i], "Unpair", unpair_cb);
     if (n == 0) {
         lv_obj_t *r = ui_list_row(s_pc_list, "None yet", NULL, NULL);
         ui_text_color(ui_row_title(r), TK.text3);

@@ -559,9 +559,17 @@ static void shop_build(void)
     shop_enable();
 }
 
+// The pairing code leaves the screen: it stops working, and Settings lists the computers again
+// (one may have just paired, which can reorder the list).
+static void pair_leave(void)
+{
+    pair_close();
+    ui_settings_net_changed();
+}
+
 void ui_setup_shop_open(void)
 {
-    if (s_mode == MODE_PAIR) pair_close();
+    if (s_mode == MODE_PAIR) pair_leave();
     if (s_mode == MODE_WIFI) net_setup_active(false);
     s_mode = MODE_SHOP;
     shop_build();
@@ -810,7 +818,7 @@ static void pair_build(void)
 // ---- public -------------------------------------------------------------------------------------
 void ui_setup_wifi_open(bool first_run)
 {
-    if (s_mode == MODE_PAIR) pair_close();
+    if (s_mode == MODE_PAIR) pair_leave();
     s_first_run = first_run;
     s_scanned = false;
     s_scanning = true;
@@ -841,7 +849,7 @@ static void delete_root(void)
 
 void ui_setup_close(void)
 {
-    if (s_mode == MODE_PAIR) pair_close();  // the code stops working the moment it leaves the screen
+    if (s_mode == MODE_PAIR) pair_leave();  // the code stops working the moment it leaves the screen
     if (s_mode == MODE_WIFI) net_setup_active(false);
     memset(s_code, 0, sizeof(s_code));
     s_mode = MODE_NONE;
