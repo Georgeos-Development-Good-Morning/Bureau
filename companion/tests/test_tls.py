@@ -198,7 +198,7 @@ async def test_a_changed_certificate_is_reported_and_never_signed_in(board_id, o
 
 
 # ---- `bureau pair` ------------------------------------------------------------------------------
-def _run_pair(port, answers, peek, saved, tmp_path, tls_said=True):
+def _run_pair(port, answers, peek, saved, tmp_path, tls_said=True, saved_cert="", plaintext=False):
     found = [pairing.Board("Bureau", "127.0.0.1", 1, "127.0.0.1", tls_port=port if tls_said else 0)]
     out: list[str] = []
     it = iter(answers)
@@ -206,7 +206,8 @@ def _run_pair(port, answers, peek, saved, tmp_path, tls_said=True):
                        save=lambda t: saved.update(token=t), find=lambda: found, out=out.append,
                        cfg_tls_port=port, peek=peek,
                        save_cert=lambda pem: saved.update(cert=pem),
-                       forget_cert=lambda: saved.update(forgot=True))
+                       forget_cert=lambda: saved.update(forgot=True),
+                       load_cert=lambda: saved_cert, plaintext=plaintext)
     return code, out
 
 
@@ -277,22 +278,65 @@ def test_pair_command_wont_drop_to_plaintext_when_the_board_said_tls(tmp_path):
     assert any("not pairing without encryption" in line for line in out)
 
 
-def test_pair_command_with_an_older_board_forgets_an_old_certificate(tmp_path, monkeypatch):
-    """No `tls=` in its mDNS record: paired over ws:// as before, and a certificate saved for some
-    earlier board no longer applies."""
+def _plain_request(monkeypatch):
     async def fake_request(link, code, name, version, os_name, timeout=10.0):
         assert not link.cert and link.active_port == 1
         return "f" * 64
 
     monkeypatch.setattr(pairing, "request_token", fake_request)
 
-    def no_peek(*a, **k):
-        raise AssertionError("an older board isn't asked for a certificate")
 
+def _no_peek(*a, **k):
+    raise AssertionError("an older board isn't asked for a certificate")
+
+
+def _failing_peek(*a, **k):
+    raise OSError("connection refused")
+
+
+def test_pair_command_with_an_older_board_and_no_saved_cert_pairs_in_plaintext(tmp_path, monkeypatch):
+    """No `tls=` in its mDNS record and nothing saved: paired over ws:// as before."""
+    _plain_request(monkeypatch)
     saved: dict = {}
-    code, out = _run_pair(0, ["482913"], no_peek, saved, tmp_path, tls_said=False)
+    code, out = _run_pair(0, ["482913"], _no_peek, saved, tmp_path, tls_said=False)
     assert code == 0, out
     assert saved == {"token": "f" * 64, "forgot": True}
+    assert any("without encryption" in line for line in out)
+
+
+def test_pair_command_failing_probe_without_saved_cert_pairs_in_plaintext(tmp_path, monkeypatch):
+    _plain_request(monkeypatch)
+    saved: dict = {}
+    code, out = _run_pair(9, ["482913"], _failing_peek, saved, tmp_path, tls_said=False)
+    assert code == 0, out
+    assert saved["token"] == "f" * 64
+
+
+def test_pair_command_with_saved_cert_refuses_when_tls_probe_fails(tmp_path, monkeypatch):
+    _plain_request(monkeypatch)
+    saved: dict = {}
+    code, out = _run_pair(9, ["482913"], _failing_peek, saved, tmp_path, tls_said=False, saved_cert="PEM")
+    assert code == 1, out
+    assert saved == {}   # cert not forgotten, token not saved
+    assert any("--plaintext" in line for line in out)
+
+
+def test_pair_command_with_saved_cert_refuses_when_mdns_has_no_tls(tmp_path, monkeypatch):
+    _plain_request(monkeypatch)
+    saved: dict = {}
+    code, out = _run_pair(0, ["482913"], _no_peek, saved, tmp_path, tls_said=False, saved_cert="PEM")
+    assert code == 1, out
+    assert saved == {}
+
+
+def test_pair_command_with_saved_cert_and_plaintext_flag_forgets_it(tmp_path, monkeypatch):
+    _plain_request(monkeypatch)
+    saved: dict = {}
+    code, out = _run_pair(0, ["482913"], _no_peek, saved, tmp_path, tls_said=False, saved_cert="PEM",
+                          plaintext=True)
+    assert code == 0, out
+    assert saved == {"token": "f" * 64, "forgot": True}
+    assert any("WITHOUT encryption" in line for line in out)
 
 
 # ---- updates and debug pages over https ---------------------------------------------------------

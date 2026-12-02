@@ -54,6 +54,8 @@ def _main(argv: list[str]) -> None:
     sub.add_parser("init", help="create an example config.toml")
     pr = sub.add_parser("pair", help="pair this computer with the board (type the code it shows)")
     pr.add_argument("--name", help="what the board calls this computer (default: its host name)")
+    pr.add_argument("--plaintext", action="store_true",
+                    help="pair without encryption even though a board certificate is saved (forgets it)")
     au = sub.add_parser("autostart", help="start the companion when you log in (per user, no admin)")
     au_mode = au.add_mutually_exclusive_group()
     au_mode.add_argument("--enable", action="store_true", help="install the login item")
@@ -116,7 +118,8 @@ def _main(argv: list[str]) -> None:
         from .pairing import run as pair
 
         cfg = config.load()
-        raise SystemExit(pair(args.host, args.port, cfg.host, cfg.port, args.name, cfg_tls_port=cfg.tls_port))
+        raise SystemExit(pair(args.host, args.port, cfg.host, cfg.port, args.name, cfg_tls_port=cfg.tls_port,
+                              plaintext=args.plaintext))
     if args.cmd == "autostart":
         from .autostart import main as autostart
 

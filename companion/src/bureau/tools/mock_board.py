@@ -706,7 +706,7 @@ def main() -> None:
     ap.add_argument("--tap-every", type=float, default=0, help="send a fake media tap every N seconds")
     ap.add_argument("--art-max", type=int, default=352, help="art_max in welcome (0: leave it out, like old firmware)")
     ap.add_argument("--diag", action="store_true", help="send a sample `diag` after welcome")
-    ap.add_argument("--pair-code", help="show this 6-digit pairing code (try `bureau pair --host localhost --port 8765`)")
+    ap.add_argument("--pair-code", help="show this 6-digit pairing code (try `bureau pair --host localhost --port 8765`; add --plaintext if a board certificate is saved)")
     ap.add_argument("--tls", action="store_true",
                     help="serve wss:// with a throwaway certificate like the board's (needs `cryptography`); "
                          "try `bureau pair --host localhost` with [board] tls_port set to --port")

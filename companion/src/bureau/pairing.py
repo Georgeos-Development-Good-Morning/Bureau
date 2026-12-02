@@ -267,9 +267,11 @@ def computer_name() -> str:
 
 def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: str | None,
         ask=input, save=None, find=discover, out=print, *, cfg_tls_port: int = tls.TLS_PORT,
-        peek=tls.peek_certificate, save_cert=tls.save_cert, forget_cert=tls.forget_cert) -> int:
+        peek=tls.peek_certificate, save_cert=tls.save_cert, forget_cert=tls.forget_cert,
+        load_cert=tls.load_cert, plaintext: bool = False) -> int:
     """The `bureau pair` command. Returns the exit code. `ask`, `save`, `find`, `out`, `peek`,
-    `save_cert` and `forget_cert` are replaceable for tests."""
+    `save_cert`, `forget_cert` and `load_cert` are replaceable for tests. `plaintext` is the user's
+    explicit consent to pair without TLS when a board certificate is already saved."""
     from . import __version__, config
     from .providers import load as load_providers
 
@@ -314,8 +316,21 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
                 out(f"the board says it speaks TLS on port {tls_port} but that failed ({printable(e, 120)}): "
                     "not pairing without encryption. Check the network and try again.")
                 return 1
-            out(f"no TLS answer from {target_host}:{tls_port} (older firmware?): pairing without encryption.")
+            out(f"no TLS answer from {target_host}:{tls_port} (older firmware?).")
             cert = ""
+    if not cert:
+        if load_cert():
+            # A saved certificate means some board here spoke TLS: never drop to plaintext silently.
+            if not plaintext:
+                out("a board certificate is saved, but this pairing would go without encryption: not pairing. "
+                    "Check the board's address and network and try again. If you really mean to pair without "
+                    "encryption (older firmware, or the mock board), run `bureau pair --plaintext`; that "
+                    "forgets the saved certificate.")
+                return 1
+            out("warning: pairing WITHOUT encryption (--plaintext). The token will travel in clear and the "
+                "saved board certificate will be forgotten.")
+        else:
+            out("pairing without encryption: the token will travel in clear on this network.")
     if cert:
         out(f"The board's fingerprint here: {tls.fingerprint(cert)}")
         if ask("Does the board's screen show the same fingerprint? [y/N] ").strip().lower() not in ("y", "yes"):
