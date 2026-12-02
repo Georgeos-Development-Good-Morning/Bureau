@@ -1,5 +1,6 @@
 # Builds the Windows release of the companion:
 #   release\build\dist\Bureau\          Bureau.exe (tray, no console) + bureau-cli.exe
+#   release\build\dist\Bureau\licenses\ license texts of every bundled package + CPython
 #   release\dist\Bureau-Setup-<ver>.exe per-user installer (needs Inno Setup 6; skipped if missing)
 #   release\dist\Bureau-Setup-<ver>.exe.sha256
 #
@@ -30,6 +31,10 @@ try {
     uv run @extras --with "pyinstaller>=6.10" pyinstaller (Join-Path $here "bureau.spec") --noconfirm --clean `
         --distpath (Join-Path $build "dist") --workpath (Join-Path $build "work")
     if ($LASTEXITCODE) { throw "PyInstaller failed" }
+    # Next to the exes, so the installer ships it with the rest of the folder.
+    uv run @extras --with "pyinstaller>=6.10" python (Join-Path $here "collect_licenses.py") `
+        --out (Join-Path $app "licenses") @extras
+    if ($LASTEXITCODE) { throw "license collection failed" }
 } finally { Pop-Location }
 Write-Host "App folder: $app"
 
