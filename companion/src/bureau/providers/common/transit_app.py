@@ -23,7 +23,7 @@ from __future__ import annotations
 import datetime
 import json
 import logging
-import os
+import math
 import re
 import time
 import urllib.parse
@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
+from .files import write_private
 from .net import Backoff, http_get
 
 log = logging.getLogger(__name__)
@@ -147,7 +148,9 @@ def _active(alert: dict[str, Any], now: float) -> bool:
 
 
 def _clean(text: Any) -> str:
-    plain = " ".join(re.sub(r"<[^>]+>", " ", text).split()) if isinstance(text, str) else ""
+    # Cut first and match "<" to the next "<" or ">", so many unclosed "<" stay linear.
+    raw = text[: MAX_TEXT * 4] if isinstance(text, str) else ""
+    plain = " ".join(re.sub(r"<[^<>]*>", " ", raw).split())
     return plain if len(plain) <= MAX_TEXT else plain[: MAX_TEXT - 1].rstrip() + "…"
 
 
@@ -177,7 +180,8 @@ def parse_departures(data: Any, stops: list[AppStop], now: float) -> list[dict[s
                 if not isinstance(item, dict) or item.get("is_cancelled"):
                     continue
                 when = item.get("departure_time")
-                if isinstance(when, (int, float)) and not isinstance(when, bool) and when >= now - 60:
+                if (isinstance(when, (int, float)) and not isinstance(when, bool) and math.isfinite(when)
+                        and when >= now - 60):
                     times.append(float(when))
 
     rows: list[dict[str, Any]] = []
@@ -225,6 +229,11 @@ def countdown(rows: list[dict[str, Any]], now: float, age: float = 0) -> list[di
 
 # ---- the source -----------------------------------------------------------------------
 
+def _finite(value: Any) -> float:
+    f = float(value)
+    return f if math.isfinite(f) else 0.0
+
+
 class TransitApp:
     def __init__(self, config: TransitAppConfig, clock: Callable[[], float] = time.time,
                  fetch: Callable[[str, dict[str, str]], bytes] | None = None) -> None:
@@ -254,9 +263,13 @@ class TransitApp:
             s = json.loads(path.read_text(encoding="utf-8"))
             self._month = str(s.get("month", ""))
             self._calls = int(s.get("calls", 0))
-            self._last_call = float(s.get("last_call", 0))
-            self._fetched_at = float(s.get("fetched_at", 0))
+            self._last_call = _finite(s.get("last_call", 0))
+            self._fetched_at = _finite(s.get("fetched_at", 0))
             self._rows = [r for r in s.get("rows", []) if isinstance(r, dict) and "route" in r]
+            for r in self._rows:    # json.loads accepts Infinity / NaN
+                times = r.get("times")
+                r["times"] = [t for t in times if isinstance(t, (int, float)) and math.isfinite(t)] \
+                    if isinstance(times, list) else []
             self._lines = [x for x in s.get("lines", []) if isinstance(x, dict) and "id" in x]
         except FileNotFoundError:
             pass
@@ -270,9 +283,7 @@ class TransitApp:
         data = {"month": self._month, "calls": self._calls, "last_call": self._last_call,
                 "fetched_at": self._fetched_at, "rows": self._rows, "lines": self._lines}
         try:
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(tmp, path)
+            write_private(path, json.dumps(data))
         except OSError as e:
             log.warning("transit: couldn't save %s (%s)", path.name, e)
 

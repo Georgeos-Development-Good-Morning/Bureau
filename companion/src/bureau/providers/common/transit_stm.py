@@ -58,7 +58,7 @@ def _text(entries: Any, lang: str) -> str:
         return ""
     by_lang = {e.get("language"): e.get("text") or "" for e in entries if isinstance(e, dict)}
     raw = by_lang.get(lang) or by_lang.get("fr") or by_lang.get("en") or ""
-    plain = html.unescape(re.sub(r"<[^>]+>", " ", raw))
+    plain = html.unescape(re.sub(r"<[^<>]*>", " ", raw[: MAX_TEXT * 8]))   # cut first: stays linear
     return " ".join(plain.split())
 
 

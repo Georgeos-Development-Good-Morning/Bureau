@@ -22,7 +22,6 @@ from __future__ import annotations
 import bisect
 import json
 import logging
-import os
 import re
 import threading
 import time
@@ -34,6 +33,7 @@ from typing import Any, Callable
 
 from ... import __version__
 from . import net
+from .files import write_private
 from .net import Backoff
 
 log = logging.getLogger(__name__)
@@ -179,11 +179,9 @@ class LyricsStore:
         data = {"v": FILE_VERSION, "tracks": {k: {"at": i["at"], "used": i["used"],
                                                   "lines": None if i["lines"] is None else [[t, s] for t, s in i["lines"]]}
                                               for k, i in self._items.items()}}
-        tmp = self.path.with_name(self.path.name + ".tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-            os.replace(tmp, self.path)
+            write_private(self.path, json.dumps(data, ensure_ascii=False, separators=(",", ":")))
         except OSError as e:
             log.debug("lyrics cache not written: %s", e)
 

@@ -38,6 +38,7 @@ import ipaddress
 import json
 import logging
 import math
+import re
 import socket
 import threading
 import time
@@ -115,6 +116,9 @@ def normalize_device(device: str) -> str:
     return device.strip().upper().replace("-", ":")
 
 
+_DEVICE_ID = re.compile(r"[0-9A-F:]+")
+
+
 def parse_govee_scan(raw: bytes) -> dict[str, str] | None:
     """A light's answer to a scan -> {"device": ..., "model": ...}, or None if it isn't one.
 
@@ -127,9 +131,9 @@ def parse_govee_scan(raw: bytes) -> dict[str, str] | None:
             return None
         data = msg["data"]
         device = normalize_device(str(data["device"]))
-        if not device or len(device) > 64:
+        if not device or len(device) > 64 or not _DEVICE_ID.fullmatch(device):
             return None
-        return {"device": device, "model": str(data.get("sku", "?"))[:32]}
+        return {"device": device, "model": govee_ble.printable(str(data.get("sku", "?"))) or "?"}
     except (ValueError, KeyError, TypeError, AttributeError):
         return None
 
@@ -196,14 +200,14 @@ def _find_local_ipv4s() -> list[str]:
             addrs.add(s.getsockname()[0])
     except OSError:
         pass
-    out = []
-    for a in addrs:
-        try:
-            if any(ipaddress.ip_address(a) in net for net in _HOME_NETS):
-                out.append(a)
-        except ValueError:
-            pass
-    return sorted(out)
+    return sorted(a for a in addrs if _on_home_net(a))
+
+
+def _on_home_net(ip: str) -> bool:
+    try:
+        return any(ipaddress.ip_address(ip) in net for net in _HOME_NETS)
+    except ValueError:
+        return False
 
 
 def send_scan(sock: socket.socket, scan_addr: tuple[str, int]) -> int:
@@ -513,6 +517,8 @@ class GoveeLan(LightKind):
 
     def received(self, raw: bytes, ip: str) -> None:
         """A datagram that came from `ip`: a light's answer to a scan, or its status."""
+        if not (_on_home_net(ip) or ip.startswith("127.")):     # only where the scan goes (and this host)
+            return
         if found := parse_govee_scan(raw):
             moved = []
             with self._lock:

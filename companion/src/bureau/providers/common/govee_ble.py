@@ -358,6 +358,11 @@ async def _disconnect(client: Any) -> None:
         pass
 
 
+def printable(text: str, limit: int = 32) -> str:
+    """A device-supplied string made safe to print: printable characters only, at most `limit`."""
+    return "".join(ch for ch in text if ch.isprintable())[:limit]
+
+
 async def discover(timeout: float = 10.0) -> list[dict[str, Any]]:
     """Govee lights advertising nearby: [{"address", "name", "model", "rssi"}], strongest first."""
     from bleak import BleakScanner
@@ -365,7 +370,7 @@ async def discover(timeout: float = 10.0) -> list[dict[str, Any]]:
     found = await BleakScanner.discover(timeout=timeout, return_adv=True)
     out = []
     for address, (device, adv) in found.items():
-        name = adv.local_name or device.name or ""
+        name = printable(adv.local_name or device.name or "")
         if model := model_from_name(name):
             out.append({"address": address.upper(), "name": name, "model": model, "rssi": adv.rssi})
     return sorted(out, key=lambda d: -d["rssi"])

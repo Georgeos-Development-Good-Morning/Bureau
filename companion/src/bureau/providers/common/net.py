@@ -22,7 +22,10 @@ def http_get(url: str, headers: dict[str, str] | None = None, timeout: float = 2
     """GET with a socket timeout and a size cap. TLS is verified (urllib's default context).
 
     Only http and https: urllib also opens file: and other schemes, which no integration needs.
+    webcal:// (calendar subscription links) is fetched as https://.
     """
+    if url[:9].lower() == "webcal://":
+        url = "https://" + url[9:]
     scheme = urllib.parse.urlsplit(url).scheme.lower()
     if scheme not in ("http", "https"):
         raise ValueError(f"only http and https are fetched, not {scheme or 'a URL with no scheme'!r}")
