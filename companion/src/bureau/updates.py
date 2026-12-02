@@ -25,6 +25,7 @@ import json
 import logging
 import os
 import random
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -32,7 +33,7 @@ from typing import Any, Callable
 
 from . import ota, releases
 from .board import BoardLink
-from .config import RELEASES_REPO  # re-exported: updates.RELEASES_REPO
+from .config import RELEASES_REPO, github_token  # re-exported: updates.RELEASES_REPO
 from .paths import config_dir
 from .protocol import printable
 from .providers.common.net import Backoff
@@ -133,6 +134,7 @@ class Updater:
         self.interval_s = max(1.0, interval_h) * 3600.0
         self.computer = computer
         self.get, self.opener = get, opener
+        self._in_flight = threading.Lock()   # one offer at a time, even across sessions
 
     def find(self, board_version: str | None) -> Outcome:
         """Looks, and never touches the board. `available` when a strictly newer release exists."""
@@ -150,8 +152,17 @@ class Updater:
             return Outcome("declined", f"{rel.tag} is available; you said Not now to it", rel)
         return Outcome("available", f"{rel.tag} is available (the board runs {board_version})", rel)
 
-    def offer(self, board_version: str | None) -> Outcome:
-        """find(), then ask the board; download and install only after its Allow. Blocking."""
+    def offer(self, board_version: str | None, stop: threading.Event | None = None) -> Outcome:
+        """find(), then ask the board; download and install only after its Allow. Blocking. `stop`
+        ends the wait for the tap early. Only one offer runs at a time."""
+        if not self._in_flight.acquire(blocking=False):
+            return Outcome("busy", "a firmware offer is still waiting for its answer")
+        try:
+            return self._offer(board_version, stop)
+        finally:
+            self._in_flight.release()
+
+    def _offer(self, board_version: str | None, stop: threading.Event | None) -> Outcome:
         found = self.find(board_version)
         if found.kind != "available" or found.release is None:
             return found
@@ -159,7 +170,7 @@ class Updater:
         if self.state.asked_recently(rel.tag, self.interval_s):
             return Outcome("offered-later", f"asked about {rel.tag} a little while ago; not again yet", rel)
         asked = ota.ask_board(self.link, version=rel.version, computer=self.computer,
-                              source="github", opener=self.opener)
+                              source="github", opener=self.opener, stop=stop)
         if asked.kind == "denied":
             self.state.decline(rel.tag)
             return Outcome("denied", f"Not now to {rel.tag}: won't ask about it again", rel)
@@ -194,19 +205,23 @@ class Updater:
         """A session's background job: once soon after connecting, then every interval (a little
         jittered), sooner after a failure (Backoff). Returns only when cancelled."""
         backoff = Backoff(self.interval_s, RETRY_S, RETRY_CAP_S)
-        await sleep(random.uniform(*FIRST_CHECK_S))
-        while True:
-            out = await asyncio.to_thread(self.offer, board_version())
-            if out.kind == "failed":
-                delay = backoff.failure()
-                log.warning("firmware update: %s (trying again in %.0f min)", out.message, delay / 60)
-            else:
-                backoff.success()
-                delay = self.interval_s
-                level = (logging.WARNING if out.kind == "refused" else
-                         logging.INFO if out.kind in ("installed", "denied", "unanswered", "available") else logging.DEBUG)
-                log.log(level, "firmware update: %s", out.message)
-            await sleep(delay * random.uniform(1 - JITTER, 1 + JITTER))
+        stop = threading.Event()   # set when the session ends, so a thread still waiting gives up
+        try:
+            await sleep(random.uniform(*FIRST_CHECK_S))
+            while True:
+                out = await asyncio.to_thread(self.offer, board_version(), stop)
+                if out.kind == "failed":
+                    delay = backoff.failure()
+                    log.warning("firmware update: %s (trying again in %.0f min)", out.message, delay / 60)
+                else:
+                    backoff.success()
+                    delay = self.interval_s
+                    level = (logging.WARNING if out.kind == "refused" else
+                             logging.INFO if out.kind in ("installed", "denied", "unanswered", "available") else logging.DEBUG)
+                    log.log(level, "firmware update: %s", out.message)
+                await sleep(delay * random.uniform(1 - JITTER, 1 + JITTER))
+        finally:
+            stop.set()
 
 
 def check_update_main(cfg, board_version: str | None = None) -> int:
@@ -219,7 +234,7 @@ def check_update_main(cfg, board_version: str | None = None) -> int:
         diag = board_info.read() or {}
         board_version = diag.get("firmware") if isinstance(diag.get("firmware"), str) else None
         source = "its last report to the companion"
-    up = Updater(BoardLink.from_config(cfg), repo=cfg.updates.repo, github_token=cfg.github.token)
+    up = Updater(BoardLink.from_config(cfg), repo=cfg.updates.repo, github_token=github_token(cfg))
     out = up.find(board_version)
     print(f"releases from {cfg.updates.repo}")
     if board_version:

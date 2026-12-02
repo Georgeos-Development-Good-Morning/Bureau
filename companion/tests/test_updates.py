@@ -365,3 +365,70 @@ def test_busy_board_is_reported(board, tmp_path, fast_polls, capsys):
     assert not run_update(tmp_path, b.port)
     assert "another update is waiting" in capsys.readouterr().out
     assert b.posted == []
+
+
+# ---- review fixes: the board's wait, one offer at a time, the token rule ----------------------
+
+class FakeCalls:
+    """Stands in for ota._call: the board says `asking` (with `wait_s`) and then keeps asking."""
+
+    def __init__(self, wait_s):
+        self.wait_s, self.polls = wait_s, 0
+
+    def __call__(self, link, method, path, *a, **kw):
+        if path == "/update/request":
+            return 200, json.dumps({"id": "0123456789abcdef", "state": "asking", "wait_s": self.wait_s})
+        self.polls += 1
+        assert self.polls < 1000, "never stopped waiting"
+        return 200, json.dumps({"state": "asking"})
+
+
+@pytest.mark.parametrize("wait_s", ["Infinity", 1e9, -5, 0, "NaN"])
+def test_an_unreasonable_wait_from_the_board_is_taken_as_60_s(monkeypatch, wait_s):
+    calls = FakeCalls(float(wait_s) if isinstance(wait_s, str) else wait_s)
+    monkeypatch.setattr(ota, "_call", calls)
+    now = [0.0]
+    asked = ota.ask_board(BoardLink("127.0.0.1", 1, token=TOKEN), sleep=lambda s: now.__setitem__(0, now[0] + s),
+                          clock=lambda: now[0])
+    assert asked.kind == "timeout"
+    assert calls.polls == pytest.approx((60 + ota.ASK_SLACK_S) / ota.POLL_S, abs=2)
+
+
+def test_the_wait_stops_when_the_session_ends(monkeypatch):
+    calls = FakeCalls(60)
+    monkeypatch.setattr(ota, "_call", calls)
+    stop = threading.Event()
+    stop.set()
+    asked = ota.ask_board(BoardLink("127.0.0.1", 1, token=TOKEN), sleep=lambda s: None, stop=stop)
+    assert asked.kind == "error" and calls.polls == 0
+
+
+def test_only_one_offer_is_in_flight(tmp_path):
+    up = Updater(BoardLink("127.0.0.1", 1, token=TOKEN), state=State(tmp_path / "s.json"),
+                 get=lambda *a, **kw: pytest.fail("looked while another offer was in flight"))
+    with up._in_flight:
+        assert up.offer(BOARD_RUNS).kind == "busy"
+
+
+def test_the_updaters_read_the_keychain_token_without_a_github_section(monkeypatch):
+    from bureau import config
+    monkeypatch.setenv("BUREAU_GITHUB_TOKEN", "ghp_from_the_keychain")
+    assert config.github_token(config.Config()) == "ghp_from_the_keychain"
+
+
+def test_the_updaters_token_is_redacted(monkeypatch):
+    from bureau import app, config, redact
+    monkeypatch.setenv("BUREAU_GITHUB_TOKEN", "ghp_from_the_keychain")
+    monkeypatch.setattr(config, "load", lambda: config.Config())
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def install(secrets):
+        seen.extend(secrets)
+        raise Stop
+    monkeypatch.setattr(redact, "install", install)
+    with pytest.raises(Stop):
+        app.build_companion(no_token_hint="")
+    assert "ghp_from_the_keychain" in seen

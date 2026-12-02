@@ -55,6 +55,8 @@ def decode(raw: str | bytes) -> Message:
         obj = json.loads(raw)
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         raise ProtocolError(f"not JSON: {e}") from e
+    except RecursionError:   # nested too deep to parse
+        raise ProtocolError("not JSON: nested too deep") from None
     if not isinstance(obj, dict):
         raise ProtocolError("message must be a JSON object")
     t = obj.get("type")

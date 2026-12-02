@@ -30,7 +30,7 @@ import struct
 import time
 from dataclasses import dataclass
 
-from . import tls
+from . import protocol, tls
 from .board import BoardLink, certificate_changed
 from .protocol import printable
 
@@ -228,7 +228,7 @@ def discover(timeout: float = 2.0) -> list[Board]:
 
 # ---- the exchange -------------------------------------------------------------------------------
 def pair_message(code: str, name: str, version: str, os_name: str) -> str:
-    return json.dumps({"v": 1, "type": "pair", "data": {
+    return json.dumps({"v": protocol.VERSION, "type": "pair", "data": {
         "code": code, "companion": {"name": name, "version": version, "os": os_name}}},
         separators=(",", ":"))
 
@@ -238,8 +238,6 @@ async def request_token(link: BoardLink, code: str, name: str, version: str, os_
     """Sends `pair` and returns the token from `paired`. Raises PairError or OSError. A link with
     a certificate (the board's, which the person checked) goes over wss:// trusting it alone."""
     import websockets
-
-    from . import protocol
 
     if not CODE.match(code):
         raise PairError("bad_code", "the code is six digits")
@@ -350,6 +348,9 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
         token = asyncio.run(request_token(link, code, name or computer_name(), __version__, os_name))
     except PairError as e:
         out(f"pairing failed: {e}")
+        return 1
+    except protocol.ProtocolError as e:
+        out(f"pairing failed: the board's answer made no sense ({printable(e, 120)})")
         return 1
     except (OSError, asyncio.TimeoutError) as e:
         if certificate_changed(e):

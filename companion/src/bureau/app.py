@@ -21,7 +21,7 @@ from websockets.exceptions import ConnectionClosed
 from . import __version__, art, protocol, tls
 from .board import AuthError, BoardBusy, BoardLink
 from .claude_hook import session_id8
-from .config import Config
+from .config import Config, github_token
 from .cover import Cover
 from .providers.common.lyrics import Lyrics
 from .feeds import (COUNTDOWNS_PERIOD_S, GITHUB_PERIOD_S, TRANSIT_PERIOD_S, UPTIME_PERIOD_S, ClaudeFeed, Feed,
@@ -214,7 +214,7 @@ class Companion:
         self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
         self.board_firmware: str | None = None         # its firmware version, from `welcome`
         self.updater = Updater(self.link, repo=config.updates.repo,
-                               github_token=config.github.token, interval_h=config.updates.interval_h,
+                               github_token=github_token(config), interval_h=config.updates.interval_h,
                                computer=clip_utf8(computer_name(), 31))
         self._yielding: BoardBusy | None = None   # set while another companion has the board
         # What the tray icon shows: "connecting" | "connected" | "busy" | "error", and a short why.
@@ -514,7 +514,7 @@ class Companion:
                 return answer
 
             # The token and the certificate are read together, fresh, before every connection.
-            self.link.refresh()
+            await asyncio.to_thread(self.link.refresh)
             try:
                 level, show = connecting(bool(self._yielding), self.state)
                 log.log(level, "connecting to %s", self.link.url)
@@ -538,7 +538,7 @@ class Companion:
                 busy_now = True
             except* AuthError as eg:
                 auth_failed = eg.exceptions[0]
-                changed = self.link.refresh()   # `bureau pair` ran while we were running?
+                changed = await asyncio.to_thread(self.link.refresh)   # `bureau pair` ran while we were running?
                 answer = took("auth", credentials_changed=changed)
                 if changed:
                     log.log(answer.log_level, "board rejected the old token; the keychain has a new one "
@@ -582,7 +582,7 @@ def build_companion(host: str | None = None, port: int | None = None, *, no_toke
     from .board import stored_credentials
 
     cfg = config.load()
-    redact.install(config.secrets(cfg))
+    redact.install([*config.secrets(cfg), config.github_token(cfg)])
     link = BoardLink.from_config(cfg, host=host, port=port, source=stored_credentials)
     if not link.token:
         log.warning("%s", no_token_hint)

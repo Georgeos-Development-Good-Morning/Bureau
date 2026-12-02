@@ -20,6 +20,7 @@ from __future__ import annotations
 import json
 import re
 import struct
+import threading
 import time
 import urllib.error
 from dataclasses import dataclass
@@ -47,6 +48,7 @@ DESC_OFFSET = 24 + 8     # esp_image_header_t + the first esp_image_segment_head
 POLL_S = 1.0
 CALL_TIMEOUT_S = 10.0   # one short request to the board (not the image)
 ASK_SLACK_S = 15.0       # beyond the board's own limit (`wait_s`), in case a poll or two was slow
+MAX_WAIT_S = 120.0       # a board's `wait_s` beyond this (or not above 0) is taken as 60
 NO_ANSWER = "nobody answered on the board"
 REFUSED = "refused on the board"
 
@@ -96,7 +98,7 @@ def _ascii(text: str) -> str:
 def ask_board(link: BoardLink, *, version: str = "", computer: str = "",
               force: bool = False, source: str = "", on_wait: Callable[[], None] | None = None,
               sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-              opener=None) -> Asked:
+              opener=None, stop: threading.Event | None = None) -> Asked:
     """Steps 1 and 2: asks the board and waits for the tap. `source="github"` words the board's
     question as an update found online. Blocking."""
     headers: dict[str, str] = {}
@@ -126,6 +128,8 @@ def ask_board(link: BoardLink, *, version: str = "", computer: str = "",
         reply = json.loads(body)
         grant, state = str(reply["id"]), str(reply["state"])
         wait_s = float(reply.get("wait_s", 60))
+        if not 0 < wait_s <= MAX_WAIT_S:   # also NaN and Infinity
+            wait_s = 60.0
     except (ValueError, KeyError, TypeError):
         return Asked("error", message="the board's answer made no sense")
     if state == "allowed":
@@ -137,6 +141,8 @@ def ask_board(link: BoardLink, *, version: str = "", computer: str = "",
             told = True
             on_wait()
         sleep(POLL_S)
+        if stop is not None and stop.is_set():
+            return Asked("error", message="stopped waiting: the session ended")
         try:
             status, body = _call(link, "GET", "/update/status", {**headers, "X-Bureau-Grant": grant}, opener=opener)
         except (OSError, urllib.error.URLError) as e:

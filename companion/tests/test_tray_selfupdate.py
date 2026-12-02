@@ -329,3 +329,26 @@ def test_tray_update_on_a_checkout_only_explains(actions, monkeypatch):
 def test_backoff_grows_and_is_capped():
     assert selfupdate.next_delay_s(6, 0) < selfupdate.next_delay_s(6, 2)
     assert selfupdate.next_delay_s(6, 10) <= 24 * 3600 * 1.1
+
+
+def test_an_unexpected_error_does_not_end_the_update_checks(monkeypatch):
+    import threading
+    from types import SimpleNamespace
+    app = object.__new__(tray._TrayApp)
+    app.actions, app.icon = SimpleNamespace(offer=None), None
+    calls = []
+
+    def check(repo=None):
+        calls.append(repo)
+        if len(calls) == 1:
+            raise RuntimeError("odd")   # e.g. something urllib didn't wrap
+        app._stop_updates.set()
+        return None
+    monkeypatch.setattr(selfupdate, "settings", lambda: SimpleNamespace(companion=True, repo="o/r", interval_h=6))
+    monkeypatch.setattr(selfupdate, "check", check)
+    failures = []
+    monkeypatch.setattr(selfupdate, "next_delay_s", lambda h, f: failures.append(f) or 0)
+    t = threading.Thread(target=app._check_updates)
+    t.start()
+    t.join(5)
+    assert not t.is_alive() and len(calls) == 2 and failures[0] == 1

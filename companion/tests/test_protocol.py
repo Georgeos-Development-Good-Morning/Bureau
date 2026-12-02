@@ -38,3 +38,8 @@ def test_board_busy_messages():
     assert _board_busy(Message("error", {"code": "busy", "by": 7})).by == ""
     assert _board_busy(Message("error", {"code": "bad_token"})) is None
     assert _board_busy(Message("welcome", {"code": "busy"})) is None
+
+
+def test_too_deep_nesting_is_a_ProtocolError():
+    with pytest.raises(ProtocolError):
+        protocol.decode("[" * 100000 + "]" * 100000)

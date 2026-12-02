@@ -296,6 +296,12 @@ def get_token() -> str:
     return get_secret("token")
 
 
+def github_token(cfg: Config) -> str:
+    """The GitHub token for the updaters (firmware and self-update): the one from `[github]`, else
+    the keychain's, so a private releases repo doesn't need a `[github]` section."""
+    return cfg.github.token or get_secret("github")
+
+
 def set_token(token: str) -> None:
     set_secret("token", token)
 

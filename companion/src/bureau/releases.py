@@ -32,6 +32,7 @@ The rules, in one place:
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import logging
 import re
@@ -145,8 +146,11 @@ def http_get(url: str, headers: dict[str, str] | None = None, max_bytes: int = M
     if _hostname(url)[1] != API_HOST:
         headers.pop("Authorization", None)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **headers})
-    with _opener.open(req, timeout=timeout) as resp:
-        body = resp.read(max_bytes + 1)
+    try:
+        with _opener.open(req, timeout=timeout) as resp:
+            body = resp.read(max_bytes + 1)
+    except http.client.HTTPException as e:   # IncompleteRead, a garbled status line, ...
+        raise ReleaseError(f"GitHub's reply was cut short ({type(e).__name__})") from None
     if len(body) > max_bytes:
         raise ReleaseError(f"reply is over {max_bytes // 1024} KB")
     return body
@@ -279,7 +283,8 @@ def latest(repo: str, token: str, pick_asset: Callable[[str], bool], get: Get = 
             text = _file_get(get, sha_url, sha_api_url, token, max_bytes=MAX_SMALL_BYTES)
             rel = replace(rel, sha256=sha_from(text.decode(errors="replace"), rel.name, sole=True))
         except (OSError, ReleaseError) as e:
-            log.info("couldn't read the release's checksum file (%s)", printable(e, 80))
+            # Published but unreadable: fail closed rather than install unchecked.
+            raise ReleaseError(f"couldn't read the release's checksum file ({printable(e, 80)})") from None
     return rel
 
 
