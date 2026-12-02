@@ -35,26 +35,31 @@ jobs:
         run: |
           echo "::error::Release images are signed from main only (docs/SECURITY.md). Run this again with ref=main."
           exit 1
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           fetch-depth: 0   # the version's build number is read from the commit
           persist-credentials: false
       - name: Build firmware (signed-update profile)
-        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
+        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5  # v1.2.0
         with:
           esp_idf_version: v6.1.1
           target: esp32s3
           path: firmware
           command: 'idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build'
+      - name: The component manager left dependencies.lock alone
+        run: git diff --exit-code firmware/dependencies.lock
       - name: Version
         id: version
         run: |
           version=$(python3 -c 'import json; print(json.load(open("firmware/build/project_description.json"))["project_version"])')
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: firmware-unsigned
-          path: firmware/build/bureau.bin
+          # The esptool lock goes along: the signing job has no checkout.
+          path: |
+            firmware/build/bureau.bin
+            firmware/tools/esptool-requirements.txt
           retention-days: 1
 
   sign:
@@ -72,7 +77,7 @@ jobs:
         run: |
           echo "::error::No BUREAU_SIGNING_KEY secret: release images are signed (docs/SECURITY.md). Add the key, then run this again."
           exit 1
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: firmware-unsigned
           path: ${{ runner.temp }}/in
@@ -84,11 +89,14 @@ jobs:
           key="$(mktemp -p "$RUNNER_TEMP")"
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$SIGNING_KEY" > "$key"
-          python3 -m pip install --quiet esptool==4.8.1
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install --quiet --require-hashes --no-deps \
+            -r "$RUNNER_TEMP/in/tools/esptool-requirements.txt"
+          export PATH="$RUNNER_TEMP/venv/bin:$PATH"
           mkdir -p out
-          espsecure.py sign_data --version 2 --keyfile "$key" --output out/bureau.bin "$RUNNER_TEMP/in/bureau.bin"
+          espsecure.py sign_data --version 2 --keyfile "$key" --output out/bureau.bin "$RUNNER_TEMP/in/build/bureau.bin"
           espsecure.py verify_signature --version 2 --keyfile "$key" out/bureau.bin
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: firmware-release
           path: out/bureau.bin
@@ -100,7 +108,7 @@ jobs:
     permissions:
       contents: write   # to create the draft: this is the one job here that writes
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: firmware-release
       - name: Checksum

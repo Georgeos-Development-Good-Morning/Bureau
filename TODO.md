@@ -9,10 +9,8 @@ Order inside each step: quickest wins first.
 ## 1. Land what is built (now)
 
 - [x] Commit the `review-2026-11-28` branch and merge it to `main` (done: the branch is already an ancestor of `main`).
-- [ ] #3 CI never runs. The workflow is on GitHub's own runners now and starts by itself on
-  pull requests and pushes to `main` (or by hand, a tick box per half), but GitHub refuses the jobs: "recent account payments
-  have failed or your spending limit needs to be increased". Needs the account's owner
-  (Settings > Billing & plans); then start one run and fix what a first real run shows. (S)
+- [x] #3 CI runs (since 2026-12-01): on pull requests and pushes to `main` (or by hand, a
+  tick box per half), Linux and macOS on Blacksmith runners, Windows on GitHub's. (S)
 
 ## 2. Prove it on the board (P1, mostly waiting time)
 
@@ -23,14 +21,16 @@ Order inside each step: quickest wins first.
 
 ## 3. Security (P1–P2)
 
-- [x] #2 OTA refuses lower-version firmware unless forced. (S) Mechanism built; host test and
-  ESP-IDF build pass; run on the board 2026-11-29. Only meaningful with #2b.
+- [ ] #2 OTA refuses lower-version firmware unless forced. (S) Mechanism built; host test and
+  ESP-IDF build pass; run on the board 2026-11-29. Only meaningful with #2b. Still open in the
+  issue: the signed-profile `secure_version` box.
 - [x] #2b The version's third part follows the commit (`firmware/version.cmake`: hours since
   2026-01-01 UTC), so an older commit is an older version with nothing to bump. ESP-IDF build
   and host test pass; not flashed. The next image on the board reports `0.2.8005` or later;
   older images then need `--force`. (S)
 - [ ] #1 Challenge-response sign-in, so the token never travels (protocol change). (L)
-      Until then: build with `sdkconfig.signed` if the LAN isn't fully trusted.
+      Until then, keep the board on a LAN you trust (the signed-update profile protects
+      updates, not the token).
 
 ## 4. Companion and sleep (P2)
 
@@ -46,7 +46,7 @@ Order inside each step: quickest wins first.
 - [ ] #9 Wi-Fi power save while dark, measured. (S)
 - [ ] #8 Lower panel pixel clock while dark, bench-tested. (M)
 - [ ] #13 Hidden SSIDs, AZERTY keyboard. (M)
-- [ ] #15 Encrypted transport. (L)
+- [ ] #15 Encrypted transport. (L) Phases 1-5 landed; phase 6 and the shopping page remain.
 
 ## Home network chores (no code)
 

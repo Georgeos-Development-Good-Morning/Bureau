@@ -844,7 +844,7 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 - Do not disturb's night override is not saved: a restart during the night goes back to the
   schedule. The morning agenda card shows at most 3 events and drops the third when it has
   to fit a "TOMORROW" heading (digital face).
-- Pages, once opened, stay built until the next theme / language change (no idle eviction).
+- Pages, once opened, stay built until the next theme change (no idle eviction).
   Worst case is the old all-built count (~1,090 objects).
 - The battery indicator and the lazy first-open of a page are unmeasured on hardware
   (first-open build time on the ESP32-S3 is a few LVGL object creations, not profiled).

@@ -28,11 +28,11 @@ try {
     $env:BUREAU_ICO = Join-Path $build "bureau.ico"
     uv run @extras python -c "from bureau.tray import make_icon; import os; make_icon('#2fb344', 256).save(os.environ['BUREAU_ICO'], sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
     if ($LASTEXITCODE) { throw "icon failed" }
-    uv run @extras --with "pyinstaller>=6.10" pyinstaller (Join-Path $here "bureau.spec") --noconfirm --clean `
+    uv run @extras --with "pyinstaller==6.22.3" pyinstaller (Join-Path $here "bureau.spec") --noconfirm --clean `
         --distpath (Join-Path $build "dist") --workpath (Join-Path $build "work")
     if ($LASTEXITCODE) { throw "PyInstaller failed" }
     # Next to the exes, so the installer ships it with the rest of the folder.
-    uv run @extras --with "pyinstaller>=6.10" python (Join-Path $here "collect_licenses.py") `
+    uv run @extras --with "pyinstaller==6.22.3" python (Join-Path $here "collect_licenses.py") `
         --out (Join-Path $app "licenses") @extras
     if ($LASTEXITCODE) { throw "license collection failed" }
 } finally { Pop-Location }

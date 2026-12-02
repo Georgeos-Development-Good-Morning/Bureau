@@ -793,7 +793,8 @@ The header of [`firmware/sim/sim.c`](firmware/sim/sim.c) lists every option
 (`BUREAU_CLOCK`, `BUREAU_TAP`, `BUREAU_FACE`, ...). Reference renders are in
 `firmware/sim/shots/`.
 
-**CI** (`.github/workflows/ci.yml`) runs on GitHub's own runners for every pull
+**CI** (`.github/workflows/ci.yml`) runs on Blacksmith runners (Linux, macOS) and GitHub's
+own Windows runners for every pull
 request and every push to `main`, and by hand on any branch (Actions tab > CI > Run
 workflow, a tick box per half). An automatic run tests only the half whose files
 changed: for the companion, its tests and smoke tests on Windows and Linux (macOS on request,
@@ -805,7 +806,7 @@ starts nothing, because a private repository's minutes are counted.
 ## Roadmap
 
 - [x] Protocol v1 with capability-based widgets
-- [x] Cross-platform companion (Windows, macOS), mock board, CI on all three OSes
+- [x] Cross-platform companion (Windows, macOS), mock board, CI on Windows and Linux (macOS on request)
 - [x] Redesigned UI: design system, bento Home, dock and All apps, three themes
 - [x] Standby clock (digital, analog, night, morning summary), do not disturb, System Performance mode
 - [x] Music with artwork colour, seek and volume; action results for shortcuts and media
