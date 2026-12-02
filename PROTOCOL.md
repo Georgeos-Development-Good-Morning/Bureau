@@ -758,9 +758,10 @@ nothing. Accepted: `<hostname>.local` (default `bureau.local`), the bare
 `<hostname>`, and the board's current IP address, each with or without a
 trailing dot and a `:port`; also no `Host` header at all (non-browser tools).
 Anything else gets `421 Misdirected Request`. For the WebSocket the check
-applies when the handshake carries an `Origin` header (a browser); the
-companion sends none and may use any name. Browser POSTs must also have an
-`Origin` that matches `Host`.
+applies only when the handshake carries an `Origin` header (a browser), and the
+answer is then `403`; the companion sends none and may use any name. Browser POSTs
+must also have an `Origin` that matches `Host`. The update routes (`/update`,
+`/update/request`, `/update/status`) check `Host` the same way: see "Firmware update".
 
 ## Firmware update (HTTP)
 
@@ -772,6 +773,14 @@ page) `403`; a body that isn't firmware for this board gets `400`. A companion w
 the board's certificate sends all of this over HTTPS on port 443 (see "TLS"); over port 80
 it is not encrypted. Only one image is written at a time: another `POST /update` meanwhile
 gets `409 another update is being installed`.
+
+Before any token check, `/update`, `/update/request` and `/update/status` check the `Host`
+header as under "Host header": a `Host` that isn't the board's IP address, `<hostname>` or
+`<hostname>.local` gets `421 Misdirected Request` ("unknown host name; use the board's own
+name or address"); no `Host` at all is accepted. Then a request with an `Origin` gets `403`
+("not from a web page"), a board with no paired computer `403`, and a missing or wrong token
+`401`. So a web page that re-points its own name at the board (DNS rebinding) is refused
+without starting the 1 s pause below. The companion uses the board's own address or name, which passes.
 
 For about 30 s after an update the new firmware has not yet confirmed itself (it rolls back
 if it fails to start properly). Meanwhile `POST /update/request` and `POST /update` answer
