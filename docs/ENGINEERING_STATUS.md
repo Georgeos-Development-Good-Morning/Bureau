@@ -1,7 +1,43 @@
 # Engineering status
 
-Last updated 2026-12-01. Nothing below has been run on a physical board unless it
+Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
+
+## Review fixes (2026-12-02, PR #22)
+
+The High and Medium findings of `docs/REVIEW_2026-12-02.md`, one commit each. Not flashed.
+
+- **Releases (H1):** both updaters list `/releases?per_page=30` and take the newest published
+  release carrying their own file, so a firmware release no longer hides a companion one (and
+  the reverse). Only the 30 newest releases are looked at.
+- **Signing (M1, M2):** signing is its own job (`environment: signing`, `main` only, never a pull
+  request, no checkout); builds read only; only the draft jobs write and they run no repository
+  code; no checkout keeps credentials; `firmware/dependencies.lock` is committed. **Owner step:**
+  limit the `signing` environment to `main` and move `BUREAU_SIGNING_KEY` into it.
+- **Pairing (M3):** with a board certificate saved, `bureau pair` refuses to go without TLS
+  unless `--plaintext` is given (which forgets the certificate).
+- **Port 80 routes (M4):** each listener's `max_uri_handlers` comes from the route table (9 on
+  :80 with shopping, 6 on :443), a failed registration is logged, and `/ws` is gated by its own row.
+- **All apps (M5):** the sheet adds columns when two rows aren't enough: 11 apps are 6 + 5 with
+  Settings visible; 10 or fewer look as before (simulator).
+- **Settings (M6, M7):** Forget uses the full SSID, not the label LVGL shortened; Unpair goes by
+  the computer's name (named in the dialog) and the list is rebuilt when the pairing screen closes.
+- **Performance mode (M8):** network cells that were never built are skipped.
+- **Light ids (M9):** ids over 23 bytes or with control characters are skipped at config load
+  with a warning, listed by `bureau doctor`, and flagged by the mock board.
+- **Bluetooth taps (M10):** a tap's time starts once it holds the radio and taps go ahead of
+  polls; a client whose `start_notify` fails is disconnected. A tap stuck behind a long poll can
+  still answer after the board's 5 s window (the next lights payload then corrects the board).
+- **Installer notices (M11):** the build collects every bundled package's license text into
+  `licenses/` (Start-menu entry); THIRD_PARTY_NOTICES has an installer section and `board_7.c`.
+
+Checks after the last edit: companion `pytest` 688 passed, 18 skipped, 1 xpassed (Windows);
+`idf.py build` with no warnings, image 1,863,808 B, DIRAM 151,574 used / 190,186 free;
+`asan_sweep.sh` 120 renders, 0 failed; All apps rendered with 11, 10 and 4 apps. The firmware
+host tests were not re-run: no host-tested file changed.
+
+Not fixed yet (Low in the review): the two branch regressions (settings toggled < 2 s before a
+self-restart are lost; the keychain read on the event loop) and the rest of the Low list.
 
 ## UI model pass: tap ledger, attention rules, settings table (2026-12-01, one branch)
 

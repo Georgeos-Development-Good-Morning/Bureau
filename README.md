@@ -663,7 +663,7 @@ installed). Global options: `--host`, `--port`, `-v`.
 |---|---|
 | `bureau` / `bureau run` | Connect to the board and stream stats, media and integrations |
 | `bureau init` | Create an example `config.toml` |
-| `bureau pair [--name NAME]` | Pair with the board using the code on its screen |
+| `bureau pair [--name NAME] [--plaintext]` | Pair with the board using the code on its screen (`--plaintext`: without encryption even though a board certificate is saved) |
 | `bureau autostart [--enable \| --disable \| --status]` | Start at login (per user, no admin) |
 | `bureau doctor` | What this machine supports, sample payloads, Claude hooks, board health; never prints secrets |
 | `bureau board-info` | The board's firmware, uptime, reset reason, memory and Wi-Fi from its last report |
@@ -742,7 +742,9 @@ threat model in [docs/SECURITY.md](docs/SECURITY.md)):
   saves it after you compare fingerprints, and from then on the companion talks
   to the board only over `wss://` / `https://`, trusting that certificate alone
   (docs/SECURITY.md, "Encrypted connections"). A computer paired before the
-  board had TLS stays on plain port 80 until it pairs again.
+  board had TLS stays on plain port 80 until it pairs again. Once a certificate
+  is saved, `bureau pair` refuses to pair without encryption unless you add
+  `--plaintext` (which forgets the certificate).
 - Not protected: physical access (NVS is not encrypted), the plaintext port 80
   (the shopping page, and older pairings), and the unpassworded shopping list.
 

@@ -75,7 +75,7 @@ Independent of TLS; do it first.
 
 - `.github/workflows/release-draft.yml`: build with
   `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build`, sign with
-  `espsecure.py sign_data --version 2` exactly as the `firmware-signed` job in `ci.yml`
+  `espsecure.py sign_data --version 2` exactly as the `firmware-sign` job in `ci.yml`
   does (key written to `$RUNNER_TEMP`, removed on exit), verify the signature, then attach
   the signed image as `bureau.bin` with its `bureau.bin.sha256`. Without the secret the job
   **fails** rather than publishing an unsigned draft. Release notes say "signed".
