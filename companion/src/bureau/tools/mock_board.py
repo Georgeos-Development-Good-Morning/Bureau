@@ -125,8 +125,8 @@ def check_lights(data: dict) -> list[str]:
         on = light.get("on")
         if on is not None and not isinstance(on, bool):
             problems.append(f"{where}.on must be true, false or null")
-        if "brightness" in light and not (_count(light["brightness"], 1, 100) and isinstance(light["brightness"], int)):
-            problems.append(f"{where}.brightness must be an integer 1-100")
+        if "brightness" in light and not (_count(light["brightness"], 0, 100) and isinstance(light["brightness"], int)):
+            problems.append(f"{where}.brightness must be an integer 0-100")
         if "can_on_off" in light and not isinstance(light["can_on_off"], bool):
             problems.append(f"{where}.can_on_off must be true or false")
         if "can_color" in light and not isinstance(light["can_color"], bool):
@@ -407,8 +407,8 @@ def check_countdowns(data: dict) -> list[str]:
         if not isinstance(event, dict) or not isinstance(event.get("title"), str) or not event["title"]:
             problems.append(f"{where} needs a 'title'")
             continue
-        if not _whole(event.get("days")):
-            problems.append(f"{where}.days must be whole days from today, got {event.get('days')!r}")
+        if not _whole(event.get("days"), 0):     # never negative: the board reads -1 as unknown
+            problems.append(f"{where}.days must be whole days from today (0 or more), got {event.get('days')!r}")
         else:
             days.append(event["days"])
         if not isinstance(event.get("date"), str) or not DATE.fullmatch(event["date"]):
@@ -465,6 +465,26 @@ SAMPLE_DIAG = {"firmware": "mock", "uptime_s": 3600,
                "heap": {"internal_free": 61234, "internal_min_free": 40112, "internal_largest": 30720,
                         "psram_free": 6815744, "psram_min_free": 6291456},
                "httpd_stack_free": 2100, "lv_objects": 1075, "rssi": -58, "reset_reason": "poweron"}
+
+# PROTOCOL.md, "Frame limits": what hub_session_frame_ok() lets through. Beyond them the board
+# closes the connection without a word.
+TEXT_MAX = 16 * 1024                # bytes in one text frame, once signed in
+PREAUTH_MAX = 2048                  # any frame before a successful hello
+ART_MAX_FRAME = 8 + 352 * 352 * 2   # the largest binary frame: a full-size cover
+
+
+def frame_problem(raw: str | bytes, signed_in: bool) -> str | None:
+    """Why the board would close the connection on this frame (None: it reads it)."""
+    binary = isinstance(raw, bytes)
+    size = len(raw) if binary else len(raw.encode("utf-8"))
+    if not signed_in:
+        if binary:
+            return "binary frame before hello"
+        return f"{size}-byte frame before hello (the board takes {PREAUTH_MAX})" if size > PREAUTH_MAX else None
+    limit = ART_MAX_FRAME if binary else TEXT_MAX
+    if size > limit:
+        return f"{size}-byte {'binary' if binary else 'text'} frame (the board takes {limit})"
+    return None
 
 
 class MockBoard:
@@ -526,10 +546,23 @@ class MockBoard:
         if not self.quiet:
             print(time.strftime("%H:%M:%S"), *a, flush=True)
 
+    def _refuse(self, ws, problem: str) -> None:
+        """The board drops the TCP connection: no `error`, no close frame."""
+        self._check("frame", [problem])
+        ws.transport.abort()
+
     async def handler(self, ws) -> None:
         try:
-            first = protocol.decode(await ws.recv())
-        except Exception as e:
+            raw = await ws.recv()
+            while raw in ("", b""):           # empty frames are ignored
+                raw = await ws.recv()
+        except websockets.ConnectionClosed:
+            return
+        if (problem := frame_problem(raw, signed_in=False)) is not None:
+            return self._refuse(ws, problem)
+        try:
+            first = protocol.decode(raw)
+        except protocol.ProtocolError as e:
             self.log("bad first message:", e)
             return
         if first.type == "pair":
@@ -588,12 +621,21 @@ class MockBoard:
                 if ws is not self.ws:        # replaced: the board no longer listens to it
                     break
                 self.last_rx = time.monotonic()
+                if (problem := frame_problem(raw, signed_in=True)) is not None:
+                    self._refuse(ws, problem)
+                    break
+                if raw in ("", b""):         # empty frames are ignored
+                    continue
                 if isinstance(raw, bytes):   # a binary frame: album art
                     self.binary.append(raw)
                     self.log(f"binary  {len(raw)} bytes, starts {raw[:8].hex()}")
                     self._art(raw)
                     continue
-                msg = protocol.decode(raw)
+                try:
+                    msg = protocol.decode(raw)
+                except protocol.ProtocolError as e:   # ignored, as hub_session.c does; still a bug here
+                    self._check("text", [f"not a message: {e}"])
+                    continue
                 self.received.append(msg)
                 self.log(f"{msg.type:7s}", json.dumps(msg.data, ensure_ascii=False))
                 check = CHECKS.get(msg.type)    # an unknown type is ignored, as the board does
@@ -623,6 +665,8 @@ class MockBoard:
         """Covers must fit what this board advertised (240 for boards without art_max)."""
         if len(raw) < 8 or raw[:2] != b"BA":
             return self._check("binary", ["binary frame without the BA header"])
+        if raw[2:4] != b"\x01\x01":   # the board ignores anything but kind 1 (album art), format 1 (RGB565)
+            return self._check("binary", [f"binary frame of kind {raw[2]}, format {raw[3]}: the board ignores it"])
         w, h = int.from_bytes(raw[4:6], "little"), int.from_bytes(raw[6:8], "little")
         limit = self.art_max if self.art_max is not None else 240
         problems = []
@@ -725,7 +769,7 @@ def main() -> None:
             crt, key = make_identity(Path(tempfile.mkdtemp(prefix="bureau-mock-tls-")))
             ctx = server_context(crt, key)
             print(f"certificate fingerprint {tls.fingerprint(crt.read_text())}")
-        async with websockets.serve(board.handler, "0.0.0.0", args.port, ssl=ctx):
+        async with websockets.serve(board.handler, "0.0.0.0", args.port, ssl=ctx, max_size=ART_MAX_FRAME):
             print(f"mock board on {'wss' if ctx else 'ws'}://localhost:{args.port}/ws  (token: {args.token})")
             await asyncio.Future()
 

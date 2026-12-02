@@ -434,7 +434,8 @@ def test_mock_board_checks_lights(monkeypatch):
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": None, "can_on_off": 1}]})
     assert check_lights({"lights": [{"id": "m", "kind": "scene", "can_on_off": True}]})
     assert check_lights({"lights": [{"id": "a", "kind": "light", "on": "yes"}]})
-    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": True, "brightness": 0}]})
+    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": True, "brightness": 0}]}) == []  # board shows 1
+    assert check_lights({"lights": [{"id": "a", "kind": "light", "on": True, "brightness": -1}]})
     assert check_lights({"lights": [{"id": str(i), "kind": "scene"} for i in range(7)]})
     assert check_lights({"lights": None})
 

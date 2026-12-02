@@ -96,7 +96,7 @@ companion                         board
 
 ## Companion → board
 
-Every message below except `hello` and `pair` has example files in [`protocol/fixtures/<type>/`](protocol/fixtures/README.md).
+Every message below except `hello`, `pair` and the reserved `alert` has example files in [`protocol/fixtures/<type>/`](protocol/fixtures/README.md).
 The firmware's parsers, the simulator and the companion's mock board all read them, so an
 example that one side does not understand fails that side's tests.
 
@@ -176,6 +176,9 @@ Known capabilities:
 Each section is optional. Send only the sections in your capabilities.
 Percentages are 0–100. Unknown values are `null`.
 
+The board shows an unknown value as "—", never as 0. For `net`, an `up_kbps` or
+`down_kbps` that is `null` or missing is unknown too (its chart gets a gap).
+
 ### `media`
 
 ```json
@@ -185,6 +188,8 @@ Percentages are 0–100. Unknown values are `null`.
             "position_s": 73, "duration_s": 214, "accent": "#1EBF57" }
 }
 ```
+
+`app` (the player's name) is optional; the board ignores it.
 
 `{"playing": false}` with no track fields means nothing is playing (it may still carry
 `can_volume` and `volume`, which belong to the computer, not the track).
@@ -361,9 +366,13 @@ hides its half of the tab.
 
 - `lines`: `id` is the metro line number (`1`, `2`, `4`, `5` in Montréal).
   `status` is `normal`, `alert` or `unknown`; `text` says what is wrong, already
-  in English (French when STM has no English text).
+  in English (French when STM has no English text). The board keeps the first 4
+  lines, `id` up to 3 bytes and `text` up to 255 bytes of UTF-8.
 - `departures`: at most 6. `minutes` holds up to 3 whole minutes from now,
-  soonest first; an empty list means nothing is coming.
+  soonest first; an empty list means nothing is coming. The board keeps `route` up
+  to 7 bytes and `label` up to 39 bytes of UTF-8.
+
+The board cuts longer text at a character boundary.
 
 ### `github`
 
@@ -385,6 +394,9 @@ Sent about every five minutes. Every field is optional.
   `0` (nothing) to `4` (most). The last one is the current week and is shorter.
 - `counts`: open pull requests by the user, reviews requested from them, issues assigned to them.
 - `ci`: up to 4. `status` is `success`, `failure`, `running` or `unknown`.
+
+The board keeps `user` up to 39 bytes and each `repo` up to 31 bytes of UTF-8, cut at a
+character boundary.
 
 ### `lights`
 
@@ -460,7 +472,11 @@ scenes and then Govee's, up to 8.
   "data": { "events": [{ "title": "Client launch", "days": 22, "date": "2026-12-15" }] } }
 ```
 
-Up to 6, soonest first. `days` is whole days from today (`0` = today).
+Up to 6, soonest first. `days` is whole days from today (`0` = today); past events are
+left out, so it is never negative. An event without a `days` number is shown with "—"
+(the companion always sends it). The board keeps `title` up to 63 bytes of UTF-8, cut at
+a character boundary; the companion clips titles to 60 characters, which can be more
+than 63 bytes outside ASCII.
 
 ### `uptime`
 
@@ -650,9 +666,11 @@ The answer to a right `pair` code:
 { "v": 1, "type": "error", "data": { "code": "bad_token" } }
 ```
 
-`code` is always present. `message` (optional, string) may carry a
-human-readable detail; the firmware sends only `code`, so a receiver must not
-count on `message`.
+`code` is always present. `by` (optional, string, ≤ 31 bytes) comes only with `replaced`
+and `busy`: the other companion's `companion.computer`, when it sent one (see "Connection
+lifecycle"); the companion reads it to say which computer has the board. `message`
+(optional, string) may carry a human-readable detail; the firmware never sends it, so a
+receiver must not count on `message`.
 
 After sending `error` the board closes the connection. Codes: `bad_token`,
 `bad_version`, `hello_required`, `replaced` (another companion signed in; sent to
@@ -755,6 +773,11 @@ the board's certificate sends all of this over HTTPS on port 443 (see "TLS"); ov
 it is not encrypted. Only one image is written at a time: another `POST /update` meanwhile
 gets `409 another update is being installed`.
 
+For about 30 s after an update the new firmware has not yet confirmed itself (it rolls back
+if it fails to start properly). Meanwhile `POST /update/request` and `POST /update` answer
+`503` (`text/plain`, "the board just updated; try again in N s") before any question is
+asked or a grant is used.
+
 A wrong token here is followed by a 1 s pause like the one under `hello`: any
 token sent to `/update` during it gets `401` too. For now all update requests
 share that one pause, whatever address they come from. It counts as one of the
@@ -793,7 +816,9 @@ requests need the `X-Bureau-Token` header and no `Origin`, exactly like `POST /u
    address, or an Allow that ran out (5 minutes). Only the address that asked can poll.
 3. `POST /update` with the image and `X-Bureau-Grant: <id>` once the state is `allowed`. The
    grant is good for one image, for the address that asked. Without a valid grant the answer is
-   `403` ("not allowed on the board (ask again)").
+   `403` ("not allowed on the board (ask again)"). The same `403` answers an image sent with
+   `X-Bureau-Force: 1` on a grant whose `/update/request` did not send it too; the grant is
+   not used up then.
 
 No answer on the board for 60 s counts as Deny. The screen ignores Allow for a moment after the
 question appears or the screen wakes (the touch that wakes it must not answer).
@@ -847,3 +872,11 @@ Not encrypted, like everything else here: the token and a screenshot cross the L
 - Adding a new message type or a new optional field does **not** bump `v`.
 - Removing or changing the meaning of a field **does** bump `v`.
 - If the board gets a `hello` with a `v` it can't handle, it replies `error` `bad_version`.
+- Where `v` is read. The board checks it only in `hello` and `pair`: a missing `v`, or one
+  that is not a number, counts as `1`, a fraction is cut to a whole number (`1.5` reads as
+  `1`), and anything other than `1` gets `bad_version`. It ignores `v` in every other
+  message. The companion and the mock board treat a message whose `v` is present but not
+  a whole number as malformed: the companion logs and drops it, the mock board flags it
+  (and closes the connection when it is the first message). The mock board answers
+  `bad_version` to a `hello` or `pair` whose `v` isn't `1`, as the board does; the
+  companion does not compare `v` in the board's messages.

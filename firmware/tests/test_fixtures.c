@@ -32,6 +32,16 @@ static int len_of(const cJSON *data, const char *key, int cap)
     return n > cap ? cap : n;
 }
 
+// The UI_* value of an item's `status`: its index in `names` (index 0 is "unknown", as is any other word).
+static int status_of(const cJSON *item, const char *const *names, int n)
+{
+    const cJSON *s = cJSON_GetObjectItemCaseSensitive(item, "status");
+    for (int i = 1; i < n; i++) {
+        if (cJSON_IsString(s) && strcmp(s->valuestring, names[i]) == 0) return i;
+    }
+    return 0;
+}
+
 // Nothing the example carries was left out by the parser (an id it can't send back, a state
 // it doesn't know, a list longer than the board keeps).
 static void check_taken_whole(const char *type, const cJSON *data)
@@ -55,12 +65,25 @@ static void check_taken_whole(const char *type, const cJSON *data)
     } else if (strcmp(type, "transit") == 0) {
         CHECK(g_ui.transit.n_lines == len_of(data, "lines", UI_TRANSIT_LINES));
         CHECK(g_ui.transit.n_deps == len_of(data, "departures", UI_TRANSIT_DEPS));
-        for (int i = 0; i < g_ui.transit.n_lines; i++) CHECK(g_ui.transit.lines[i].status != UI_LINE_UNKNOWN);
+        // Each status read as the example says, `unknown` included (PROTOCOL.md documents it).
+        static const char *const LINE[] = {"unknown", "normal", "alert"};
+        for (int i = 0; i < g_ui.transit.n_lines; i++) {
+            const cJSON *line = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(data, "lines"), i);
+            CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(line, "status")->valuestring, "unknown") == 0 ||
+                  status_of(line, LINE, 3) != UI_LINE_UNKNOWN);  // a state the board doesn't know is no example
+            CHECK(g_ui.transit.lines[i].status == status_of(line, LINE, 3));
+        }
         CHECK(s_stored[UI_PC_TRANSIT] == 1);
     } else if (strcmp(type, "github") == 0) {
         CHECK(g_ui.github.n_weeks == len_of(data, "weeks", UI_GH_WEEKS));
         CHECK(g_ui.github.n_ci == len_of(data, "ci", UI_GH_REPOS));
-        for (int i = 0; i < g_ui.github.n_ci; i++) CHECK(g_ui.github.ci[i].status != UI_CI_UNKNOWN);
+        static const char *const CI[] = {"unknown", "success", "failure", "running"};
+        for (int i = 0; i < g_ui.github.n_ci; i++) {
+            const cJSON *run = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(data, "ci"), i);
+            CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(run, "status")->valuestring, "unknown") == 0 ||
+                  status_of(run, CI, 4) != UI_CI_UNKNOWN);
+            CHECK(g_ui.github.ci[i].status == status_of(run, CI, 4));
+        }
         CHECK(s_stored[UI_PC_GITHUB] == 1);
     } else if (strcmp(type, "lights") == 0) {
         const cJSON *lights = cJSON_GetObjectItemCaseSensitive(data, "lights");
