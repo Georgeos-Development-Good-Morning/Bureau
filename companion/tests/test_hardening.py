@@ -367,7 +367,8 @@ def test_windows_app_fallback_refuses_cmd_metacharacters(monkeypatch):
         windows.WindowsShortcuts().open_app("spotify: & calc.exe")
     assert seen == []
     windows.WindowsShortcuts().open_app("spotify:")
-    assert seen == [(["cmd", "/c", "start", "", "spotify:"],)]
+    cmd = windows.os.path.join(windows.os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+    assert seen == [([cmd, "/c", "start", "", "spotify:"],)]
 
 
 # ---- stats: unknown is null, never 0 ------------------------------------------
@@ -596,5 +597,5 @@ def test_http_get_refuses_schemes_other_than_http_and_https(tmp_path):
     secret = tmp_path / "secret.txt"
     secret.write_text("nope")
     for url in (secret.as_uri(), "ftp://example.invalid/x", "relative/path"):
-        with pytest.raises(ValueError, match="only http and https"):
+        with pytest.raises(ValueError, match="HTTP or HTTPS"):
             http_get(url, timeout=1)

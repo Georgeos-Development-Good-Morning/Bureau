@@ -8,10 +8,13 @@
 from __future__ import annotations
 
 import datetime
+import json
 import logging
 import os
+import re
 import sys
 import tomllib
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -26,7 +29,8 @@ from .providers.common.lyrics import LyricsConfig
 from .providers.common.transit_app import AppStop, TransitAppConfig, parse_window
 from .providers.common.transit_stm import Stop, TransitConfig
 from .providers.common.uptime import Site
-from .tls import load_cert
+from . import tls
+from .board import CredentialError
 
 log = logging.getLogger(__name__)
 
@@ -231,6 +235,7 @@ icon = "lock"
 # interval_h = 6           # hours between looks (1-168), for the firmware and the companion
 # companion = true         # also offer new companion versions in the tray (on in the installed build)
 # repo = "owner/name"      # where releases are (the default is this project's)
+# signing_pubkey = "firmware-public.pem"  # require this ESP Secure Boot V2 key for firmware offers
 """
 
 
@@ -246,6 +251,18 @@ class UpdatesConfig:
     interval_h: float = 6.0     # 1-168; both updaters (firmware here, the companion's own: selfupdate.py)
     repo: str = RELEASES_REPO
     companion: bool = False     # offer the companion's own update (tray); on by default in the installed build
+    signing_pubkey: str | None = None
+
+
+@dataclass(frozen=True)
+class BoardCredential:
+    token: str = field(repr=False)
+    transport: str = "legacy"
+    cert_sha256: str = ""
+
+
+class MalformedBoardCredential(CredentialError):
+    """The saved value cannot contain a usable board credential."""
 
 
 @dataclass
@@ -267,6 +284,9 @@ class Config:
     claude: ClaudeConfig = field(default_factory=ClaudeConfig)
     lyrics: LyricsConfig = field(default_factory=LyricsConfig)
     updates: UpdatesConfig = field(default_factory=UpdatesConfig)
+    board_transport: str = "legacy"
+    board_cert_sha256: str = ""
+    credential_error: CredentialError | None = None
 
     def shortcut(self, sid: str) -> Shortcut | None:
         return next((s for s in self.shortcuts if s.id == sid), None)
@@ -274,6 +294,8 @@ class Config:
 
 def get_secret(name: str) -> str:
     """The value of a Secret: its environment variable if set, else the OS keychain, else ""."""
+    if name == "token":
+        return get_token()
     sec = _BY_NAME[name]
     if env := os.environ.get(sec.env):
         return env
@@ -286,18 +308,122 @@ def get_secret(name: str) -> str:
         return ""
 
 
-def set_secret(name: str, value: str) -> None:
+def _write_secret(name: str, value: str) -> None:
     import keyring
 
     keyring.set_password(KEYRING_SERVICE, _BY_NAME[name].keyring_user, value)
 
 
+def set_secret(name: str, value: str) -> None:
+    if name == "token":
+        set_token(value)
+    else:
+        _write_secret(name, value)
+
+
+def stored_board_credential() -> BoardCredential:
+    import keyring
+
+    try:
+        raw = keyring.get_password(KEYRING_SERVICE, _BY_NAME["token"].keyring_user) or ""
+    except keyring.errors.NoKeyringError:
+        # An environment token can be used on systems without an OS keychain backend.
+        if os.environ.get("BUREAU_TOKEN"):
+            return BoardCredential("")
+        raise CredentialError("the OS keychain is unavailable; configure it and pair again") from None
+    except Exception:
+        raise CredentialError("couldn't read the board credential from the OS keychain") from None
+    if not raw.lstrip().startswith(("{", "[")):
+        return BoardCredential(raw)
+    try:
+        obj = json.loads(raw)
+        token, transport, digest = obj["token"], obj["transport"], obj["cert_sha256"]
+        if (type(obj["v"]) is int and obj["v"] == 1 and isinstance(token, str) and token
+                and isinstance(digest, str)
+                and ((transport == "plaintext" and not digest)
+                     or (transport == "tls" and re.fullmatch(r"[0-9a-f]{64}", digest)))):
+            return BoardCredential(token, transport, digest)
+    except (ValueError, KeyError, TypeError, RecursionError):
+        pass
+    raise MalformedBoardCredential("the saved board credential is malformed; run `bureau pair` again")
+
+
+def get_board_credential(*, cert_pem: str | None = None) -> BoardCredential:
+    if cert_pem is None:
+        try:
+            cert_pem = tls.load_cert()
+        except tls.CertError as e:
+            raise CredentialError(str(e)) from None
+    cred = stored_board_credential()
+    if token := os.environ.get("BUREAU_TOKEN"):
+        if cert_pem and cred.transport == "legacy":
+            log.warning("$BUREAU_TOKEN overrides the keychain token; the saved certificate still requires TLS")
+            return BoardCredential(token, "tls", tls.cert_sha256(cert_pem))
+        if cred.transport == "tls":
+            log.warning("$BUREAU_TOKEN overrides the keychain token; the bound certificate still requires TLS")
+        return BoardCredential(token, cred.transport, cred.cert_sha256)
+    return cred
+
+
 def get_token() -> str:
-    return get_secret("token")
+    return os.environ.get("BUREAU_TOKEN") or stored_board_credential().token
+
+
+def set_board_credential(token: str, cert_pem: str = "") -> None:
+    store_board_credential(BoardCredential(token, "tls" if cert_pem else "plaintext",
+                                           tls.cert_sha256(cert_pem) if cert_pem else ""))
+
+
+def store_board_credential(cred: BoardCredential) -> None:
+    from .board import validate_token
+
+    validate_token(cred.token)
+    record = {"v": 1, "token": cred.token, "transport": cred.transport, "cert_sha256": cred.cert_sha256}
+    _write_secret("token", json.dumps(record, separators=(",", ":")))
 
 
 def set_token(token: str) -> None:
-    set_secret("token", token)
+    from .board import read_credentials, validate_token
+    from .single_instance import InstanceLock
+
+    validate_token(token)
+    with InstanceLock(config_dir() / "pairing.lock") as lock:
+        if not lock.acquire():
+            raise CredentialError("another process is saving board credentials")
+        generation = read_credentials(use_environment=False)
+        if generation.error:
+            raise generation.error
+        if generation.cert or generation.transport == "plaintext":
+            set_board_credential(token, generation.cert)
+        else:
+            _write_secret("token", token)   # legacy boards whose token was set by hand
+
+
+def _site_name(url: str) -> str:
+    try:
+        return urllib.parse.urlsplit(url).hostname or "site"
+    except ValueError:
+        return "site"
+
+
+def _update_signing_key(value: object, folder: Path) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError("[updates] signing_pubkey must be a PEM public key or a path to one")
+    if value.lstrip().startswith("-----BEGIN "):
+        return value
+    try:
+        path = folder / value
+        if not path.is_file():
+            raise OSError
+        with path.open("rb") as f:
+            data = f.read(8193)
+        if not data or len(data) > 8192:
+            raise ValueError
+        return data.decode("ascii").replace("\r\n", "\n")
+    except (OSError, ValueError):
+        raise ConfigError("[updates] signing_pubkey could not be read as a PEM public key") from None
 
 
 def load(path: Path | None = None) -> Config:
@@ -432,19 +558,27 @@ def _build(raw: dict, folder: Path) -> Config:
     media = raw.get("media", {})
     lyrics_on = isinstance(media, dict) and media.get("lyrics") is True
     lyrics = LyricsConfig(enabled=lyrics_on, cache=folder / "lyrics-cache.json" if lyrics_on else None)
-    sites = [Site(name=str(s.get("name", s["url"])), url=str(s["url"])) for s in raw.get("sites", [])]
+    sites = [Site(name=str(s.get("name", _site_name(str(s["url"])))), url=str(s["url"]))
+             for s in raw.get("sites", [])]
     up = raw.get("updates", {})
     updates = UpdatesConfig(firmware=bool(up.get("firmware", True)),
                             interval_h=min(max(float(up.get("interval_h", 6.0)), 1.0), 168.0),
                             repo=str(up.get("repo", RELEASES_REPO)),
                             companion=up["companion"] if isinstance(up.get("companion"), bool)
-                            else bool(getattr(sys, "frozen", False)))
+                            else bool(getattr(sys, "frozen", False)),
+                            signing_pubkey=_update_signing_key(up.get("signing_pubkey"), folder))
+    from .board import read_credentials
+
+    generation = read_credentials(folder)
     return Config(
         host=board.get("host", "bureau.local"),
         port=int(board.get("port", 80)),
         tls_port=int(board.get("tls_port", 443)),
-        board_cert=load_cert(folder),
-        token=get_token(),
+        board_cert=generation.cert,
+        token=generation.token,
+        board_transport=generation.transport,
+        board_cert_sha256=generation.cert_sha256,
+        credential_error=generation.error,
         shortcuts=shortcuts,
         transit=transit,
         transit_app=transit_app,

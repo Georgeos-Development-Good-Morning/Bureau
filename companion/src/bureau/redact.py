@@ -30,6 +30,14 @@ def describe_secret(value: str) -> str:
     return f"set ({len(value)} chars)" if value else "not set"
 
 
+def scrub(value: object, secrets: Iterable[str]) -> str:
+    """Remove secrets before shortening or sanitizing text for display."""
+    text = str(value)
+    for secret in sorted({s for s in secrets if s}, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    return text
+
+
 class SecretFilter(logging.Filter):
     """Replaces known secret strings in every log record that passes through a handler."""
 
@@ -68,10 +76,7 @@ class SecretFilter(logging.Filter):
         return True
 
     def _scrub(self, text: str) -> str:
-        for s in self.secrets:
-            if s in text:
-                text = text.replace(s, "***")
-        return text
+        return scrub(text, self.secrets)
 
 
 def install(secrets: Iterable[str]) -> SecretFilter:

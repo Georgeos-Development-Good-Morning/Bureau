@@ -13,11 +13,9 @@ certificate the board presents so the person can compare its fingerprint with th
 board's screen. Nothing is sent over that connection, and nothing it returns is trusted until the
 person says the fingerprints match.
 
-Without a saved certificate (paired before the board had TLS) the companion keeps using plain
-ws:// and http:// as before; with one it never falls back to them, and a running companion that
-has had a certificate never drops it (board.py re-reads it with the token before every connection;
-pairing with an older board needs a restart). Other modules reach the board through the Board
-link (board.py), not through these functions. Standard library only.
+TLS credentials require the matching pin even if the file disappears. Plaintext is available
+to legacy credentials and to boards explicitly paired that way. BoardLink checks the binding
+before connecting. The TLS implementation uses the standard library.
 """
 
 from __future__ import annotations
@@ -25,9 +23,14 @@ from __future__ import annotations
 import hashlib
 import http.client
 import os
+import re
 import ssl
+import stat
+import urllib.error
 import urllib.request
 from pathlib import Path
+
+from .paths import atomic_write_text
 
 SERVER_NAME = "bureau-board.invalid"   # TLS_SERVER_NAME in firmware/main/tls_identity.h
 TLS_PORT = 443                         # the board's HTTPS port (hub_server.c), `[board] tls_port`
@@ -40,6 +43,10 @@ class CertificateChanged(OSError):
     """The board presented a certificate other than the saved one."""
 
 
+class CertError(RuntimeError):
+    """A saved certificate exists but cannot be used."""
+
+
 def cert_path(folder: Path | None = None) -> Path:
     from .paths import config_dir
 
@@ -47,26 +54,35 @@ def cert_path(folder: Path | None = None) -> Path:
 
 
 def load_cert(folder: Path | None = None) -> str:
-    """The saved board certificate (PEM), or "" when there is none or it doesn't read as one."""
+    """The saved board certificate, or an empty string if the file is absent."""
+    path = cert_path(folder)
     try:
-        path = cert_path(folder)
-        if path.stat().st_size > MAX_CERT_BYTES:
-            return ""
-        pem = path.read_text(encoding="ascii")
-        ssl.PEM_cert_to_DER_cert(pem)   # raises ValueError if it isn't a certificate
-        return pem
-    except (OSError, ValueError, UnicodeDecodeError):
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NONBLOCK", 0))
+        with os.fdopen(fd, "rb") as f:
+            if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                raise CertError("the saved board certificate is not a regular file")
+            raw = f.read(MAX_CERT_BYTES + 1)
+    except FileNotFoundError:
+        if path.is_symlink():
+            raise CertError("the saved board certificate is unreadable") from None
         return ""
+    except OSError:
+        raise CertError("the saved board certificate is unreadable") from None
+    if len(raw) > MAX_CERT_BYTES:
+        raise CertError("the saved board certificate is too large")
+    try:
+        pem = raw.decode("ascii").replace("\r\n", "\n")
+        _validate_cert(pem)
+    except (ValueError, ssl.SSLError):
+        raise CertError("the saved board certificate is malformed") from None
+    return pem
 
 
 def save_cert(pem: str, folder: Path | None = None) -> Path:
     """Saves the board's certificate (public, not a secret), replacing any earlier one."""
-    ssl.PEM_cert_to_DER_cert(pem)
+    _validate_cert(pem)
     path = cert_path(folder)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
-    tmp.write_text(pem, encoding="ascii")
-    os.replace(tmp, path)
+    atomic_write_text(path, pem, encoding="ascii")
     return path
 
 
@@ -83,6 +99,19 @@ def fingerprint(pem_or_der: str | bytes) -> str:
     der = ssl.PEM_cert_to_DER_cert(pem_or_der) if isinstance(pem_or_der, str) else pem_or_der
     hexed = hashlib.sha256(der).hexdigest()[:2 * FP_BYTES].upper()
     return " ".join(hexed[i:i + 4] for i in range(0, len(hexed), 4))
+
+
+def cert_sha256(pem: str) -> str:
+    """Digest of exactly one certificate. A PEM bundle could add other trust anchors."""
+    if not re.fullmatch(r"-----BEGIN CERTIFICATE-----\s+[A-Za-z0-9+/=\s]+-----END CERTIFICATE-----",
+                        pem.strip(), re.ASCII):
+        raise ValueError("expected one PEM certificate")
+    return hashlib.sha256(ssl.PEM_cert_to_DER_cert(pem.strip())).hexdigest()
+
+
+def _validate_cert(pem: str) -> None:
+    cert_sha256(pem)
+    board_context(pem)
 
 
 def board_context(pem: str) -> ssl.SSLContext:
@@ -132,10 +161,17 @@ class _PinnedHandler(urllib.request.HTTPSHandler):
         return self.do_open(_PinnedConnection, req, context=self._context)
 
 
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        fp.close()
+        raise urllib.error.HTTPError(req.full_url, code, f"unexpected redirect ({code}) from board",
+                                     headers, fp)
+
+
 def opener(pem: str) -> urllib.request.OpenerDirector:
     """urllib for the board: no proxy (the token travels in a header) and, with a certificate,
     only that certificate trusted."""
-    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({})]
+    handlers: list[urllib.request.BaseHandler] = [urllib.request.ProxyHandler({}), _NoRedirectHandler()]
     if pem:
         handlers.append(_PinnedHandler(pem))
     return urllib.request.build_opener(*handlers)

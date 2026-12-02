@@ -55,7 +55,7 @@ def _main(argv: list[str]) -> None:
     pr = sub.add_parser("pair", help="pair this computer with the board (type the code it shows)")
     pr.add_argument("--name", help="what the board calls this computer (default: its host name)")
     pr.add_argument("--plaintext", action="store_true",
-                    help="pair without encryption even though a board certificate is saved (forgets it)")
+                    help="allow pairing without encryption when the board cannot use TLS")
     au = sub.add_parser("autostart", help="start the companion when you log in (per user, no admin)")
     au_mode = au.add_mutually_exclusive_group()
     au_mode.add_argument("--enable", action="store_true", help="install the login item")
@@ -134,7 +134,14 @@ def _main(argv: list[str]) -> None:
         raise SystemExit(self_update(check_only=args.check))
     for sec in config.SECRETS:
         if args.cmd == sec.command:
-            config.set_secret(sec.name, getpass.getpass(sec.prompt).strip())
+            from .board import AuthError, CredentialError
+
+            try:
+                config.set_secret(sec.name, getpass.getpass(sec.prompt).strip())
+            except (AuthError, CredentialError) as e:
+                raise SystemExit(str(e)) from None
+            except Exception as e:
+                raise SystemExit(f"couldn't save the secret to the OS keychain ({type(e).__name__})") from None
             print("saved to the OS keychain")
             return
     if args.cmd == "transit-find":

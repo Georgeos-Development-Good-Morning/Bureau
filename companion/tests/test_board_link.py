@@ -12,7 +12,7 @@ import pytest
 from bureau import app as app_mod
 from bureau import providers, tls
 from bureau.app import Companion, connecting, next_step
-from bureau.board import AuthError, BoardBusy, BoardLink, classify
+from bureau.board import AuthError, BoardBusy, BoardLink, CredentialError, classify
 from bureau.config import Config
 
 
@@ -20,7 +20,7 @@ from bureau.config import Config
 def test_address_follows_the_certificate():
     link = BoardLink("b.local", 80, 443, token="t")
     assert link.url == "ws://b.local:80/ws" and link.base_url == "http://b.local:80"
-    link.cert = "PEM"
+    link = BoardLink("b.local", 80, 443, token="t", cert="PEM")
     assert link.url == "wss://b.local:443/ws" and link.base_url == "https://b.local:443"
 
 
@@ -41,9 +41,9 @@ def test_connect_args_never_use_a_proxy_and_pin_the_certificate(tmp_path):
     pytest.importorskip("cryptography")
     from bureau.tools.mock_board import make_identity
 
-    assert BoardLink().connect_args() == {"proxy": None}
+    assert BoardLink(token="t").connect_args() == {"proxy": None}
     crt, _ = make_identity(tmp_path, "b", "bureau")
-    args = BoardLink(cert=crt.read_text()).connect_args()
+    args = BoardLink(token="t", cert=crt.read_text()).connect_args()
     assert args["proxy"] is None and args["server_hostname"] == tls.SERVER_NAME and "ssl" in args
 
 
@@ -51,16 +51,17 @@ def test_connect_args_never_use_a_proxy_and_pin_the_certificate(tmp_path):
 def test_a_certificate_is_never_dropped_in_process():
     creds = {"v": ("t1", "PEM")}
     link = BoardLink(source=lambda: creds["v"])
-    link.refresh()
     creds["v"] = ("t2", "")           # pairing without TLS meanwhile: needs a restart, never plaintext
     assert link.refresh() is True
-    assert link.token == "t2" and link.cert == "PEM" and link.url.startswith("wss://")
+    with pytest.raises(CredentialError):
+        link.connect_args()
 
 
 def test_failures_are_classified():
     import ssl
 
     assert classify(AuthError("x")) == "auth"
+    assert classify(CredentialError("x")) == "credentials"
     assert classify(BoardBusy("busy", "")) == "busy"
     assert classify(ssl.SSLCertVerificationError()) == "changed"
     assert classify(ConnectionRefusedError()) == "unreachable"

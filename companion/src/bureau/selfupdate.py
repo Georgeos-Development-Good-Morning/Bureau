@@ -18,10 +18,13 @@ the network or start a program.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -30,7 +33,7 @@ from typing import Callable
 
 from . import __version__, releases
 from .config import ConfigError, UpdatesConfig
-from .paths import config_dir
+from .paths import atomic_write_bytes, atomic_write_text, config_dir
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +41,7 @@ MAX_BYTES = 300 * 1024 * 1024          # the installer is ~40 MB; refuse anythin
 ASSET_RE = re.compile(r"^Bureau-Setup-.+\.exe$", re.IGNORECASE)
 STATE_NAME = "update-state.json"
 UPDATE_HINT = "update with `git pull && uv sync` in your Bureau checkout"
+EXPECTED_PUBLISHER = ""   # an exact Authenticode signer subject, if pinned by the distributor
 
 
 UpdateError = releases.ReleaseError
@@ -75,8 +79,7 @@ def skip_version(version: str, path: Path | None = None) -> None:
     path = path or _state_path()
     state = load_state(path)
     state["skipped"] = version
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(state), encoding="utf-8")
+    atomic_write_text(path, json.dumps(state))
 
 
 # ---- asking GitHub --------------------------------------------------------------------------
@@ -91,7 +94,7 @@ def _github_token() -> str:
 
 
 def _is_installer(name: str) -> bool:
-    return bool(ASSET_RE.match(name))
+    return bool(ASSET_RE.fullmatch(name))
 
 
 def check(get: releases.Get = releases.http_get, current: str = __version__,
@@ -127,18 +130,119 @@ def _download(offer: Offer) -> bytes:
     return releases.download(offer, _github_token(), MAX_BYTES)
 
 
+def _signer_subject(wintrust, state) -> str:
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class ProviderCert(c.Structure):
+        # Only the first two fields of CRYPT_PROVIDER_CERT are needed.
+        _fields_ = [("cbStruct", w.DWORD), ("pCert", c.c_void_p)]
+
+    provider_data = wintrust.WTHelperProvDataFromStateData
+    provider_data.argtypes, provider_data.restype = [w.HANDLE], c.c_void_p
+    provider_signer = wintrust.WTHelperGetProvSignerFromChain
+    provider_signer.argtypes, provider_signer.restype = [c.c_void_p, w.DWORD, w.BOOL, w.DWORD], c.c_void_p
+    provider_cert = wintrust.WTHelperGetProvCertFromChain
+    provider_cert.argtypes, provider_cert.restype = [c.c_void_p, w.DWORD], c.POINTER(ProviderCert)
+    if not state or not (provider := provider_data(state)):
+        return ""
+    if not (signer := provider_signer(provider, 0, False, 0)):
+        return ""
+    if not (leaf := provider_cert(signer, 0)) or not leaf.contents.pCert:
+        return ""
+    name = c.WinDLL("crypt32.dll", winmode=0x800).CertGetNameStringW
+    name.argtypes = [c.c_void_p, w.DWORD, w.DWORD, c.c_void_p, w.LPWSTR, w.DWORD]
+    name.restype = w.DWORD
+    x500 = w.DWORD(3 | 0x02000000)  # CERT_X500_NAME_STR | CERT_NAME_STR_REVERSE_FLAG
+    cert = leaf.contents.pCert
+    size = name(cert, 2, 0, c.byref(x500), None, 0)   # CERT_NAME_RDN_TYPE, subject
+    if size <= 1:
+        return ""
+    subject = c.create_unicode_buffer(size)
+    return subject.value if name(cert, 2, 0, c.byref(x500), subject, size) == size else ""
+
+
+def _trusted_windows_installer(path: Path, publisher: str) -> bool:
+    import ctypes as c
+    import uuid
+    from ctypes import wintypes as w
+
+    class FileInfo(c.Structure):
+        _fields_ = [("cbStruct", w.DWORD), ("pcwszFilePath", w.LPCWSTR),
+                    ("hFile", w.HANDLE), ("pgKnownSubject", c.c_void_p)]
+
+    class TrustData(c.Structure):
+        _fields_ = [("cbStruct", w.DWORD), ("pPolicyCallbackData", c.c_void_p),
+                    ("pSIPClientData", c.c_void_p), ("dwUIChoice", w.DWORD),
+                    ("fdwRevocationChecks", w.DWORD), ("dwUnionChoice", w.DWORD),
+                    ("pFile", c.POINTER(FileInfo)), ("dwStateAction", w.DWORD),
+                    ("hWVTStateData", w.HANDLE), ("pwszURLReference", w.LPWSTR),
+                    ("dwProvFlags", w.DWORD), ("dwUIContext", w.DWORD),
+                    ("pSignatureSettings", c.c_void_p)]
+
+    wintrust = c.WinDLL("wintrust.dll", winmode=0x800)   # LOAD_LIBRARY_SEARCH_SYSTEM32
+    verify = wintrust.WinVerifyTrust
+    verify.argtypes, verify.restype = [w.HWND, c.c_void_p, c.POINTER(TrustData)], w.LONG
+    # WINTRUST_ACTION_GENERIC_VERIFY_V2 (Authenticode).
+    action = (c.c_uint32 * 4).from_buffer_copy(uuid.UUID("00aac56b-cd44-11d0-8cc2-00c04fc295ee").bytes_le)
+    file = FileInfo(c.sizeof(FileInfo), str(path.resolve()), None, None)
+    trust = TrustData(cbStruct=c.sizeof(TrustData), dwUIChoice=2, fdwRevocationChecks=1,
+                      dwUnionChoice=1, pFile=c.pointer(file), dwStateAction=1, dwProvFlags=0x80)
+    unattended = c.c_void_p(-1)
+    try:
+        if verify(unattended, c.byref(action), c.byref(trust)) != 0:
+            return False
+        return not publisher or _signer_subject(wintrust, trust.hWVTStateData) == publisher
+    finally:
+        trust.dwStateAction = 2   # WTD_STATEACTION_CLOSE
+        verify(unattended, c.byref(action), c.byref(trust))
+
+
+def verify_installer(path: Path) -> None:
+    publisher = EXPECTED_PUBLISHER or os.environ.get("BUREAU_UPDATE_PUBLISHER", "")
+    try:
+        if sys.platform == "win32" and _trusted_windows_installer(path, publisher):
+            return
+    except (AttributeError, OSError, ValueError):
+        pass
+    raise UpdateError("installer signature verification failed")
+
+
 def install(offer: Offer, download: Callable[[Offer], bytes] = _download,
-            popen: Callable[..., object] = subprocess.Popen, tmp_dir: Path | None = None) -> Path:
-    """Download (releases.download checks size and SHA-256), launch the installer. Call only after
-    the person confirmed."""
+            popen: Callable[..., object] = subprocess.Popen, tmp_dir: Path | None = None, *,
+            verify: Callable[[Path], None] | None = None, allow_unsigned: bool = False) -> Path:
+    """Download, authenticate and launch the installer after confirmation."""
     if not can_self_update():
         raise UpdateError(UPDATE_HINT)
-    if Path(offer.name).name != offer.name:         # already matched ASSET_RE: no path parts
+    if not _is_installer(offer.name) or Path(offer.name).name != offer.name or any(c in offer.name for c in '/\\:'):
         raise UpdateError("bad asset name")
-    data = download(offer)
-    dest = Path(tempfile.mkdtemp(prefix="bureau-update-", dir=tmp_dir)) / offer.name
-    dest.write_bytes(data)
-    popen(installer_command(dest), close_fds=True)   # argv list, never a shell
+    if not offer.sha256 or not releases.HEX64.fullmatch(offer.sha256):
+        raise UpdateError("the installer release has no valid SHA-256 checksum")
+    staging = None
+    launched = False
+    try:
+        data = download(offer)
+        if len(data) > MAX_BYTES or hashlib.sha256(data).hexdigest() != offer.sha256.lower():
+            raise UpdateError("installer does not match the release's SHA-256")
+        # mkdtemp uses mode 0700. On older Windows Python, inherit the user's LocalAppData ACL.
+        if tmp_dir is None and sys.platform == "win32" and sys.version_info < (3, 13):
+            tmp_dir = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local")
+        staging = Path(tempfile.mkdtemp(prefix="bureau-update-", dir=tmp_dir))
+        dest = staging / offer.name
+        atomic_write_bytes(dest, data)
+        if not allow_unsigned and os.environ.get("BUREAU_ALLOW_UNSIGNED_UPDATE") != "1":
+            try:
+                if (verify or verify_installer)(dest) is False:
+                    raise UpdateError("installer signature verification failed")
+            except Exception:
+                raise UpdateError("installer signature verification failed") from None
+        popen(installer_command(dest), close_fds=True)   # argv list, never a shell
+        launched = True
+    except (OSError, ValueError) as e:
+        raise UpdateError(f"couldn't prepare or start the installer ({type(e).__name__})") from None
+    finally:
+        if staging is not None and not launched:
+            shutil.rmtree(staging, ignore_errors=True)
     return dest
 
 
@@ -150,7 +254,6 @@ def next_delay_s(interval_h: float, failures: int) -> float:
 
 def describe(offer: Offer) -> str:
     return (f"Bureau {offer.version} is available (you have {__version__}).\n\n"
-            + ("" if offer.sha256 else "No checksum is published for this release.\n\n")
             + "Download and install it now? Bureau will close and start again.")
 
 
@@ -171,6 +274,9 @@ def main(check_only: bool = False, out=print, ask: Callable[[str], bool] | None 
     if not can_self_update():
         out(UPDATE_HINT)
         return 0
+    if not offer.sha256:
+        out("the installer release has no SHA-256 checksum")
+        return 1
     yes = ask if ask is not None else (lambda q: input(q + " [y/N] ").strip().lower() in ("y", "yes"))
     if not yes("Download and install it now?"):
         return 0

@@ -220,7 +220,7 @@ def test_a_checksum_file_for_another_file_is_not_used():
     assert len(f.calls) == 1
 
 
-def test_a_missing_checksum_file_is_not_fatal():
+def test_an_unavailable_published_checksum_file_is_fatal():
     sidecar = PUBLIC + ".sha256"
     a = release_json(assets=[{"name": "bureau.bin", "browser_download_url": PUBLIC},
                              {"name": "bureau.bin.sha256", "browser_download_url": sidecar}])
@@ -229,7 +229,8 @@ def test_a_missing_checksum_file_is_not_fatal():
         if url == API_LIST:
             return json.dumps([a]).encode()
         raise OSError("down")
-    assert releases.latest(REPO, "", want_bin, get).sha256 is None
+    with pytest.raises(releases.ReleaseError, match="checksum file"):
+        releases.latest(REPO, "", want_bin, get)
 
 
 def test_sha_from_the_notes():

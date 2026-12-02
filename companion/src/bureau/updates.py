@@ -13,9 +13,7 @@ What this does and never does:
 - The image comes from github.com (or the hosts it redirects to) over TLS that is verified, capped
   in size, and checked against a SHA-256 when the release publishes one. The system's proxy is
   honoured for this internet download; the board itself is always reached directly (ota.py).
-- A board running signed-update firmware only takes images signed with its own key. Release
-  images are signed with the repository's key ("Draft release" workflow); one signed with
-  another key, or an older unsigned release, is refused: that is reported, once per version.
+- A configured signing public key requires a valid ESP Secure Boot V2 signature before upload.
 """
 
 from __future__ import annotations
@@ -23,8 +21,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import random
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,7 +31,7 @@ from typing import Any, Callable
 from . import ota, releases
 from .board import BoardLink
 from .config import RELEASES_REPO  # re-exported: updates.RELEASES_REPO
-from .paths import config_dir
+from .paths import atomic_write_text, config_dir
 from .protocol import printable
 from .providers.common.net import Backoff
 
@@ -72,8 +70,7 @@ def download(rel: Release, get: Get = releases.http_get, token: str = "") -> byt
 # ---- what was declined --------------------------------------------------------------------------
 
 class State:
-    """updates-state.json next to config.toml: versions the owner said Not now to (or whose image
-    the board refused), and when the board was last asked, so a restart doesn't ask again."""
+    """Versions the owner declined, and when the board was last asked."""
 
     def __init__(self, path: Path | None = None, clock: Callable[[], float] = time.time) -> None:
         self.path = path or config_dir() / STATE_FILE
@@ -83,28 +80,33 @@ class State:
             data = json.loads(self.path.read_text(encoding="utf-8"))
             if isinstance(data, dict):
                 self.data = data
-        except (OSError, ValueError):
+        except (OSError, ValueError, RecursionError):
             pass
 
     def _save(self) -> None:
         try:
-            self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = self.path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(self.data, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, self.path)
+            atomic_write_text(self.path, json.dumps(self.data, indent=2) + "\n")
         except OSError as e:
             log.warning("couldn't save %s: %s", self.path.name, e)
 
     def declined(self, tag: str) -> bool:
-        return tag in self.data.get("declined", [])
+        declined = self.data.get("declined")
+        return isinstance(declined, list) and tag in declined
 
     def decline(self, tag: str) -> None:
-        self.data["declined"] = [*[t for t in self.data.get("declined", []) if t != tag], tag][-10:]
+        declined = self.data.get("declined")
+        old = [t for t in declined if isinstance(t, str) and t != tag] if isinstance(declined, list) else []
+        self.data["declined"] = (old + [tag])[-10:]
         self._save()
 
     def asked_recently(self, tag: str, within_s: float) -> bool:
-        asked = self.data.get("asked", {})
-        return asked.get("tag") == tag and 0 <= self.clock() - float(asked.get("at", 0)) < within_s
+        asked = self.data.get("asked")
+        if not isinstance(asked, dict) or asked.get("tag") != tag:
+            return False
+        try:
+            return 0 <= self.clock() - float(asked.get("at", 0)) < within_s
+        except (ValueError, TypeError, OverflowError):
+            return False
 
     def note_asked(self, tag: str) -> None:
         self.data["asked"] = {"tag": tag, "at": self.clock()}
@@ -126,13 +128,15 @@ class Outcome:
 class Updater:
     def __init__(self, link: BoardLink, *, repo: str = RELEASES_REPO, github_token: str = "",
                  state: State | None = None, interval_h: float = 6.0, computer: str = "",
-                 get: Get = releases.http_get, opener=None) -> None:
+                 get: Get = releases.http_get, opener=None, signing_pubkey_pem: str | None = None) -> None:
         self.link = link   # the board's address and credentials, read fresh at each use (board.py)
         self.repo, self.github_token = repo, github_token
         self.state = state or State()
         self.interval_s = max(1.0, interval_h) * 3600.0
         self.computer = computer
         self.get, self.opener = get, opener
+        self.signing_pubkey_pem = signing_pubkey_pem
+        self._in_flight = threading.Lock()
 
     def find(self, board_version: str | None) -> Outcome:
         """Looks, and never touches the board. `available` when a strictly newer release exists."""
@@ -150,16 +154,31 @@ class Updater:
             return Outcome("declined", f"{rel.tag} is available; you said Not now to it", rel)
         return Outcome("available", f"{rel.tag} is available (the board runs {board_version})", rel)
 
-    def offer(self, board_version: str | None) -> Outcome:
+    def offer(self, board_version: str | None, *, cancel: threading.Event | None = None,
+              link: BoardLink | None = None) -> Outcome:
         """find(), then ask the board; download and install only after its Allow. Blocking."""
+        if not self._in_flight.acquire(blocking=False):
+            return Outcome("in-flight", "a firmware offer is still finishing")
+        try:
+            return self._offer(board_version, link or self.link.snapshot(), cancel or threading.Event())
+        finally:
+            self._in_flight.release()
+
+    def _offer(self, board_version: str | None, link: BoardLink, cancel: threading.Event) -> Outcome:
+        if cancel.is_set():
+            return Outcome("cancelled")
         found = self.find(board_version)
+        if cancel.is_set():
+            return Outcome("cancelled")
         if found.kind != "available" or found.release is None:
             return found
         rel = found.release
         if self.state.asked_recently(rel.tag, self.interval_s):
             return Outcome("offered-later", f"asked about {rel.tag} a little while ago; not again yet", rel)
-        asked = ota.ask_board(self.link, version=rel.version, computer=self.computer,
-                              source="github", opener=self.opener)
+        asked = ota.ask_board(link, version=rel.version, computer=self.computer,
+                              source="github", opener=self.opener, sha256=rel.sha256, cancel=cancel)
+        if cancel.is_set() or asked.kind == "cancelled":
+            return Outcome("cancelled")
         if asked.kind == "denied":
             self.state.decline(rel.tag)
             return Outcome("denied", f"Not now to {rel.tag}: won't ask about it again", rel)
@@ -176,15 +195,23 @@ class Updater:
             image = download(rel, self.get, self.github_token)
         except (UpdateError, OSError) as e:
             return Outcome("failed", f"couldn't download {rel.tag}: {printable(getattr(e, 'reason', e), 160)}", rel)
+        if cancel.is_set():
+            return Outcome("cancelled")
         theirs = ota.image_version(image)
         if not releases.is_newer(theirs, board_version):
             return Outcome("failed", f"the downloaded image says {theirs or 'no version'}, not newer than {board_version}: not sent", rel)
+        if theirs.lstrip("vV") != rel.version.lstrip("vV"):
+            return Outcome("failed", f"the downloaded image says {theirs}; expected {rel.version}", rel)
+        if self.signing_pubkey_pem and not ota.verify_rsa_signature(image, self.signing_pubkey_pem):
+            return Outcome("failed", f"{rel.tag} does not have a valid signature from the configured firmware key", rel)
         if not ota.is_signed(image):
             log.info("the release image isn't signed: a board running signed-update firmware will refuse it")
-        ok, message = ota.post_image(self.link, image, grant=asked.grant)
-        if ok:
+        posted = ota.post_image(link, image, grant=asked.grant, opener=self.opener, cancel=cancel)
+        if posted.kind == "installed":
             return Outcome("installed", f"installed {rel.tag}; the board is restarting", rel)
-        self.state.decline(rel.tag)   # the same image would be refused again
+        message = posted.message
+        if posted.kind != "rejected":
+            return Outcome(posted.kind, message, rel)
         if "signed" in message:
             message += (". A board running signed-update firmware only takes images signed with its own key, "
                         "and GitHub's release image isn't: sign and install it yourself (docs/SECURITY.md)")
@@ -194,19 +221,26 @@ class Updater:
         """A session's background job: once soon after connecting, then every interval (a little
         jittered), sooner after a failure (Backoff). Returns only when cancelled."""
         backoff = Backoff(self.interval_s, RETRY_S, RETRY_CAP_S)
-        await sleep(random.uniform(*FIRST_CHECK_S))
-        while True:
-            out = await asyncio.to_thread(self.offer, board_version())
-            if out.kind == "failed":
-                delay = backoff.failure()
-                log.warning("firmware update: %s (trying again in %.0f min)", out.message, delay / 60)
-            else:
-                backoff.success()
-                delay = self.interval_s
-                level = (logging.WARNING if out.kind == "refused" else
-                         logging.INFO if out.kind in ("installed", "denied", "unanswered", "available") else logging.DEBUG)
-                log.log(level, "firmware update: %s", out.message)
-            await sleep(delay * random.uniform(1 - JITTER, 1 + JITTER))
+        cancel = threading.Event()
+        link = self.link.snapshot()
+        try:
+            await sleep(random.uniform(*FIRST_CHECK_S))
+            while True:
+                out = await asyncio.to_thread(self.offer, board_version(), cancel=cancel, link=link)
+                if out.kind == "in-flight":
+                    delay = min(RETRY_S, 30.0)
+                elif out.kind == "failed":
+                    delay = backoff.failure()
+                    log.warning("firmware update: %s (trying again in %.0f min)", out.message, delay / 60)
+                else:
+                    backoff.success()
+                    delay = self.interval_s
+                    level = (logging.WARNING if out.kind == "refused" else
+                             logging.INFO if out.kind in ("installed", "denied", "unanswered", "available") else logging.DEBUG)
+                    log.log(level, "firmware update: %s", out.message)
+                await sleep(delay * random.uniform(1 - JITTER, 1 + JITTER))
+        finally:
+            cancel.set()
 
 
 def check_update_main(cfg, board_version: str | None = None) -> int:

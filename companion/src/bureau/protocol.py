@@ -28,6 +28,10 @@ class ProtocolError(ValueError):
     pass
 
 
+class UnsupportedVersion(ProtocolError):
+    pass
+
+
 def clip_utf8(text: str, max_bytes: int) -> str:
     """At most `max_bytes` of UTF-8, cut between characters."""
     return text.encode("utf-8")[:max_bytes].decode("utf-8", "ignore")
@@ -53,16 +57,16 @@ class Message:
 def decode(raw: str | bytes) -> Message:
     try:
         obj = json.loads(raw)
-    except (json.JSONDecodeError, UnicodeDecodeError) as e:
-        raise ProtocolError(f"not JSON: {e}") from e
+    except (ValueError, RecursionError):
+        raise ProtocolError("not a valid JSON message") from None
     if not isinstance(obj, dict):
         raise ProtocolError("message must be a JSON object")
     t = obj.get("type")
     if not isinstance(t, str) or not t:
         raise ProtocolError("missing 'type'")
     v = obj.get("v", VERSION)
-    if not isinstance(v, int):
-        raise ProtocolError("'v' must be an int")
+    if type(v) is not int or v != VERSION:
+        raise UnsupportedVersion("unsupported protocol version")
     data = obj.get("data")
     if data is None:
         data = {}

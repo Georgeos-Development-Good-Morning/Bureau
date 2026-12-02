@@ -57,12 +57,13 @@ def test_a_new_token_in_the_keychain_is_picked_up_by_the_link():
     # `bureau pair` again while `bureau run` is connected: the board signs the old token out.
     from bureau.board import BoardLink
 
-    keychain = {"token": "b" * 64}
+    keychain = {"token": "a" * 64}
     link = BoardLink(token="a" * 64, source=lambda: (keychain["token"], ""))
+    keychain["token"] = "b" * 64
     assert link.refresh() is True and link.token == "b" * 64
     assert link.refresh() is False                     # same token: really refused, wait as before
     keychain["token"] = ""
-    assert link.refresh() is False and link.token == "b" * 64   # a failed keychain read signs nobody out
+    assert link.refresh() is True and link.token == ""          # the previous generation is no longer usable
     assert BoardLink(token="x").refresh() is False     # tests and `once` runs never read a keychain
 
 

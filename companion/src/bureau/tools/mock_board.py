@@ -21,6 +21,7 @@ import math
 import re
 import ssl
 import time
+from collections import deque
 from pathlib import Path
 
 import websockets
@@ -469,28 +470,29 @@ SAMPLE_DIAG = {"firmware": "mock", "uptime_s": 3600,
 
 class MockBoard:
     def __init__(self, token: str, tap_every: float = 0, quiet: bool = False,
-                 art_max: int | None = 352, diag: dict | None = None) -> None:
+                 art_max: int | None = 352, diag: dict | None = None,
+                 capture_limit: int | None = None) -> None:
         self.token = token
         self.tap_every = tap_every
         self.quiet = quiet
         self.art_max = art_max            # advertised in `welcome`; None = an older board
         self.diag = diag                  # sent once right after `welcome`, when given
         self.ws = None                    # the companion's connection, for tests that send actions
-        self.results: list[dict] = []     # `action_result` payloads received
-        self.received: list[Message] = []
-        self.binary: list[bytes] = []
+        self.results: list[dict] | deque[dict] = [] if capture_limit is None else deque(maxlen=capture_limit)
+        self.received: list[Message] | deque[Message] = [] if capture_limit is None else deque(maxlen=capture_limit)
+        self.binary: list[bytes] | deque[bytes] = [] if capture_limit is None else deque(maxlen=capture_limit)
         self.hello: Message | None = None
-        self.problems: list[str] = []     # protocol violations seen (tests check this is empty)
+        self.problems: list[str] | deque[str] = [] if capture_limit is None else deque(maxlen=capture_limit)
         self.accent: str | None = None    # the Music tab's current tint; None = default
         self.computer = ""                # the connected companion's `companion.computer`
         self.last_rx = 0.0                # when it last sent anything (monotonic)
-        self.turned_away: list[str] = []  # `busy` / `replaced` sent, in order
+        self.turned_away: list[str] | deque[str] = [] if capture_limit is None else deque(maxlen=capture_limit)
+        self.paired: list[str] | deque[str] = [] if capture_limit is None else deque(maxlen=capture_limit)
 
     # Pairing, as the firmware does it (pair.c): a code is "on screen" while pair_code is set,
     # works once, and five wrong codes burn it. A successful pairing replaces `token`.
     pair_code: str | None = None
     pair_fails: int = 0
-    paired: list[str] = []
 
     async def _pair(self, ws, msg: Message) -> None:
         import secrets
@@ -498,9 +500,6 @@ class MockBoard:
         def error(code: str):
             return ws.send(Message("error", {"code": code}).encode())
 
-        if msg.v != protocol.VERSION:
-            await error("bad_version")
-            return
         if self.pair_fails >= 5:
             await error("pair_locked")
             return
@@ -518,7 +517,7 @@ class MockBoard:
         self.pair_code = None                       # single use
         self.token = secrets.token_hex(32)
         name = (msg.data.get("companion") or {}).get("name", "computer")
-        self.paired = [*self.paired, str(name)]
+        self.paired.append(str(name))
         self.log(f"paired with {name}")
         await ws.send(Message("paired", {"token": self.token, "board": {"name": "mock"}}).encode())
 
@@ -529,6 +528,9 @@ class MockBoard:
     async def handler(self, ws) -> None:
         try:
             first = protocol.decode(await ws.recv())
+        except protocol.UnsupportedVersion:
+            await ws.send(Message("error", {"code": "bad_version"}).encode())
+            return
         except Exception as e:
             self.log("bad first message:", e)
             return
@@ -537,9 +539,6 @@ class MockBoard:
             return
         if first.type != "hello":
             await ws.send(Message("error", {"code": "hello_required"}).encode())
-            return
-        if first.v != protocol.VERSION:
-            await ws.send(Message("error", {"code": "bad_version"}).encode())
             return
         if first.data.get("token") != self.token:
             await ws.send(Message("error", {"code": "bad_token", "message": "token mismatch"}).encode())
@@ -593,7 +592,11 @@ class MockBoard:
                     self.log(f"binary  {len(raw)} bytes, starts {raw[:8].hex()}")
                     self._art(raw)
                     continue
-                msg = protocol.decode(raw)
+                try:
+                    msg = protocol.decode(raw)
+                except protocol.ProtocolError as e:
+                    self._check("message", [str(e)])
+                    continue
                 self.received.append(msg)
                 self.log(f"{msg.type:7s}", json.dumps(msg.data, ensure_ascii=False))
                 check = CHECKS.get(msg.type)    # an unknown type is ignored, as the board does
@@ -702,11 +705,14 @@ def server_context(crt_path: Path, key_path: Path) -> ssl.SSLContext:
 def main() -> None:
     ap = argparse.ArgumentParser(description="Fake Bureau board for testing")
     ap.add_argument("--port", type=int, default=8765)
+    bind = ap.add_mutually_exclusive_group()
+    bind.add_argument("--host", default="127.0.0.1", help="address to listen on")
+    bind.add_argument("--lan", action="store_const", const="0.0.0.0", dest="host", help="listen on all IPv4 interfaces")
     ap.add_argument("--token", default="dev")
     ap.add_argument("--tap-every", type=float, default=0, help="send a fake media tap every N seconds")
     ap.add_argument("--art-max", type=int, default=352, help="art_max in welcome (0: leave it out, like old firmware)")
     ap.add_argument("--diag", action="store_true", help="send a sample `diag` after welcome")
-    ap.add_argument("--pair-code", help="show this 6-digit pairing code (try `bureau pair --host localhost --port 8765`; add --plaintext if a board certificate is saved)")
+    ap.add_argument("--pair-code", help="use this 6-digit pairing code (pass --plaintext to bureau pair when TLS is off)")
     ap.add_argument("--tls", action="store_true",
                     help="serve wss:// with a throwaway certificate like the board's (needs `cryptography`); "
                          "try `bureau pair --host localhost` with [board] tls_port set to --port")
@@ -714,7 +720,7 @@ def main() -> None:
 
     async def serve() -> None:
         board = MockBoard(args.token, args.tap_every, art_max=args.art_max or None,
-                          diag=SAMPLE_DIAG if args.diag else None)
+                          diag=SAMPLE_DIAG if args.diag else None, capture_limit=500)
         board.pair_code = args.pair_code
         ctx = None
         if args.tls:
@@ -725,8 +731,8 @@ def main() -> None:
             crt, key = make_identity(Path(tempfile.mkdtemp(prefix="bureau-mock-tls-")))
             ctx = server_context(crt, key)
             print(f"certificate fingerprint {tls.fingerprint(crt.read_text())}")
-        async with websockets.serve(board.handler, "0.0.0.0", args.port, ssl=ctx):
-            print(f"mock board on {'wss' if ctx else 'ws'}://localhost:{args.port}/ws  (token: {args.token})")
+        async with websockets.serve(board.handler, args.host, args.port, ssl=ctx):
+            print(f"mock board on {'wss' if ctx else 'ws'}://{args.host}:{args.port}/ws")
             await asyncio.Future()
 
     try:

@@ -263,7 +263,7 @@ def offer(sha=SHA):
 
 def test_install_verifies_then_launches_an_argv_list(frozen_windows, tmp_path):
     r = Recorder()
-    dest = selfupdate.install(offer(), r.download, r.popen, tmp_path)
+    dest = selfupdate.install(offer(), r.download, r.popen, tmp_path, verify=lambda p: None)
     argv, kw = r.launched[0]
     assert argv[0] == str(dest) and "/CLOSEAPPLICATIONS" in argv and isinstance(argv, list)
     assert "shell" not in kw

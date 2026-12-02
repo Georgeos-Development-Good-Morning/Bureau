@@ -285,6 +285,6 @@ def test_config_sections(tmp_path, monkeypatch):
     cfg = config.load(path)
     assert cfg.countdowns == CountdownConfig(urls=["https://x/a.ics"], days=30,
                                              events=[("Launch", D(2026, 12, 15)), ("Text date", D(2026, 12, 20))])
-    assert cfg.sites == [Site("Client A", "https://example.com"), Site("https://b.example", "https://b.example")]
+    assert cfg.sites == [Site("Client A", "https://example.com"), Site("b.example", "https://b.example")]
     caps = Companion(cfg, load_providers()).capabilities
     assert {"countdowns", "uptime"} <= caps
