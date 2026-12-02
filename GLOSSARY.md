@@ -89,6 +89,10 @@ _Avoid_: tab list, router, navigation table
 Asked for on the board and not yet confirmed by the companion; shown as such, never as done.
 _Avoid_: optimistic, loading
 
+**Tap ledger**:
+The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Home and the Lights page only draw it.
+_Avoid_: request queue, pending flags
+
 ### In the companion
 
 **Feed**:

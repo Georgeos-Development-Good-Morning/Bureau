@@ -10,6 +10,7 @@
 #include "hub_messages.h"
 #include "hub_proto.h"
 #include "ui_model.h"
+#include "ui_taps.h"
 
 static int checks;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
@@ -36,6 +37,7 @@ static void reset(void)
     memset(s_stored, 0, sizeof(s_stored));
     s_stored_unlocked = 0;
     s_now = 1000;
+    ui_taps_clear();
     g_ui.media.volume = g_ui.media.reported_vol = -1;  // as ui_init leaves it
 }
 
@@ -96,10 +98,9 @@ static void test_messages_reach_the_model(void)
     CHECK(strcmp(g_ui.github.user, "octo") == 0 && g_ui.github.total == 120 && g_ui.github.prs == 2);
     CHECK(s_stored[UI_PC_GITHUB] == 1);
 
-    g_ui.lights_pending = 0x3;  // two taps waiting: the companion's word ends that
     CHECK(send("lights", "{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80}]}"));
     CHECK(g_ui.n_lights == 1 && g_ui.lights[0].on == 1 && g_ui.lights[0].brightness == 80);
-    CHECK(g_ui.lights_pending == 0 && s_stored[UI_PC_LIGHTS] == 1);
+    CHECK(s_stored[UI_PC_LIGHTS] == 1);
 
     CHECK(send("countdowns", "{\"events\":[{\"title\":\"Trip\",\"days\":3,\"date\":\"2026-12-02\"}]}"));
     CHECK(g_ui.n_countdowns == 1 && g_ui.countdowns[0].days == 3 && s_stored[UI_PC_COUNTDOWNS] == 1);
@@ -354,13 +355,103 @@ static void test_tick_advances_a_playing_track(void)
     CHECK(!g_ui.media.has_track && g_ui.media.title[0] == 0 && g_ui.media.dur_s == 0);
 }
 
+// ---- taps on lights (the tap ledger, ui_taps.h) ------------------------------------------------
+// What the user sees: a tapped light is pending until the companion shows it the way the tap
+// asked, goes back to what was reported when it is refused or nothing comes, and a second tap
+// while pending does nothing.
+static void lights_msg(const char *json) { CHECK(send("lights", json)); }
+
+static const char *DESK_ON =
+    "{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80},"
+    "{\"id\":\"strip\",\"name\":\"Strip\",\"on\":false}]}";
+static const char *DESK_OFF =
+    "{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":false,\"brightness\":80},"
+    "{\"id\":\"strip\",\"name\":\"Strip\",\"on\":false}]}";
+
+static void test_taps(void)
+{
+    reset();
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_pending_mask() == 0 && !ui_taps_busy());
+
+    // Tapped: pending, wanting "off"; the model still holds what the companion reported.
+    const char *act = ui_taps_tap(0, TAP_TOGGLE, 0, 0);
+    CHECK(act && strcmp(act, "desk:toggle") == 0);
+    CHECK(ui_taps_pending(0) && !ui_taps_pending(1) && ui_taps_want(0) == 0 && ui_taps_busy());
+    CHECK(g_ui.lights[0].on == 1);
+    // A second tap while it is pending is ignored (it would undo the first)...
+    CHECK(ui_taps_tap(0, TAP_TOGGLE, 1, 0) == NULL);
+    // ...another light is its own.
+    CHECK(ui_taps_tap(1, TAP_SET, 1, 0) != NULL && ui_taps_pending_mask() == 3);
+    CHECK(ui_taps_tap(1, TAP_SET, 1, 0) == NULL);  // the same on again: ignored
+    CHECK(ui_taps_tap(9, TAP_TOGGLE, 0, 0) == NULL && ui_taps_tap(-1, TAP_TOGGLE, 0, 0) == NULL);
+
+    // A lights message that doesn't match yet keeps it pending.
+    s_now += 1000;
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_pending(0) && ui_taps_pending(1));
+    // The companion shows the desk lamp off: that one settles, the strip stays.
+    lights_msg(DESK_OFF);
+    CHECK(!ui_taps_pending(0) && ui_taps_pending(1) && ui_tap(0)->state == TAP_NONE);
+    CHECK(ui_taps_tap(0, TAP_TOGGLE, 1, 0) != NULL);  // free to tap again
+
+    // No answer: after 5 s it times out to "no response" (back to what was reported), then goes.
+    // The strip was tapped 1 s before the desk lamp.
+    s_now += TAP_PENDING_MS - 1001;
+    CHECK(ui_taps_tick() == 0 && ui_taps_pending_mask() == 3);
+    s_now += 1;
+    CHECK(ui_taps_tick() == 2 && ui_taps_pending_mask() == 1);
+    s_now += 1000;
+    CHECK(ui_taps_tick() == 1 && ui_taps_pending_mask() == 0);
+    CHECK(ui_tap(0)->state == TAP_FAILED && !ui_tap(0)->refused && g_ui.lights[0].on == 0);
+    s_now += TAP_FAILED_MS;
+    CHECK(ui_taps_tick() == 3 && !ui_taps_busy());
+
+    // A colour: pending until the light shows it (within the tolerance), refused by the companion.
+    lights_msg("{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"can_color\":true,\"color\":\"#FFFFFF\"}]}");
+    act = ui_taps_tap(0, TAP_RGB, -1, 0xFF7A00);
+    CHECK(act && strcmp(act, "desk:rgb:FF7A00") == 0 && ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"can_color\":true,\"color\":\"#FF8000\"}]}");
+    CHECK(!ui_taps_pending(0));  // within 8 per channel
+    ui_action_result_t res = {.kind = UI_ACT_LIGHT, .ok = false};
+    snprintf(res.id, sizeof(res.id), "desk:rgb:112233");
+    snprintf(res.error, sizeof(res.error), "%s", "unknown id");
+    ui_taps_tap(0, TAP_RGB, -1, 0x00FF00);
+    CHECK(ui_taps_pending(0));
+    ui_action_result(&res);  // another action's refusal changes nothing...
+    CHECK(ui_taps_pending(0) && ui_tap(0)->state == TAP_PENDING);
+    snprintf(res.id, sizeof(res.id), "desk:rgb:00FF00");
+    res.ok = true;
+    ui_action_result(&res);  // ...and an ok changes nothing: the light must show it
+    CHECK(ui_taps_pending(0));
+    res.ok = false;
+    ui_action_result(&res);  // refused: back to what was reported
+    CHECK(!ui_taps_pending(0) && ui_tap(0)->state == TAP_FAILED && ui_tap(0)->refused);
+    CHECK(strcmp(ui_tap(0)->reason, "unknown id") == 0);
+
+    // A light that can't report its state only ever gets "Sent", never "On".
+    lights_msg("{\"lights\":[{\"id\":\"hall\",\"name\":\"Hall\",\"on\":null,\"can_on_off\":true}]}");
+    CHECK(ui_taps_tap(0, TAP_SET, 1, 0) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"hall\",\"name\":\"Hall\",\"on\":null,\"can_on_off\":true}]}");
+    CHECK(!ui_taps_pending(0) && ui_tap(0)->state == TAP_SENT);
+
+    // The list changing under a tap drops it; the computer leaving clears everything.
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_tap(1, TAP_TOGGLE, 1, 0) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true}]}");
+    CHECK(ui_taps_pending_mask() == 0);
+    CHECK(ui_taps_tap(0, TAP_TOGGLE, 0, 0) != NULL);
+    ui_model_forget_pc();
+    CHECK(!ui_taps_busy());
+}
+
 // ---- the computer goes away -------------------------------------------------------------------
 static void test_forget_pc(void)
 {
     test_messages_reach_the_model();  // one of everything
     int want = 120, vol = 70;
     CHECK(ui_model_seek(&want) && ui_model_volume(&vol));
-    g_ui.lights_pending = 1;
+    CHECK(ui_taps_tap(0, TAP_TOGGLE, 0, 0) != NULL);  // a tap waiting when the computer leaves
     uint8_t last_cpu = g_ui.hist[0][UI_CHART_POINTS - 1];
     int stored_before[UI_PC_COUNT];
     memcpy(stored_before, s_stored, sizeof(s_stored));
@@ -377,7 +468,7 @@ static void test_forget_pc(void)
     CHECK(g_ui.transit.n_lines == 0 && g_ui.transit.n_deps == 0);
     CHECK(g_ui.github.user[0] == 0 && g_ui.github.total == 0);
     CHECK(g_ui.claude.n_sessions == 0 && !g_ui.claude.five_hour.known);
-    CHECK(g_ui.n_lights == 0 && g_ui.lights_pending == 0 && g_ui.n_countdowns == 0 && g_ui.n_sites == 0);
+    CHECK(g_ui.n_lights == 0 && ui_taps_pending_mask() == 0 && !ui_taps_busy() && g_ui.n_countdowns == 0 && g_ui.n_sites == 0);
     // ...but the last numbers stay for "last seen 4 min ago", and so do the shortcuts and the
     // last answer to an action.
     CHECK(g_ui.stats_ever && g_ui.stats.cpu_load == 42 && g_ui.hist[0][UI_CHART_POINTS - 1] == last_cpu);
@@ -420,6 +511,7 @@ int main(void)
     test_volume_pending();
     test_tick_advances_a_playing_track();
     test_lyrics_follow_the_track();
+    test_taps();
     test_forget_pc();
     printf("model tests passed (%d checks)\n", checks);
     return 0;

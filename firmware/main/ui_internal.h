@@ -34,6 +34,7 @@
 #include "ui_comp.h"
 #include "ui_model.h"
 #include "ui_theme.h"
+#include "ui_taps.h"
 
 // ---- the model (ui_model.h): everything the board was told, and the UI_EV_* events ---------
 // Album art, scaled once when it arrives: UI_ART square (Music page) and UI_THUMB (Home). NULL
@@ -117,6 +118,9 @@ void ui_nav_badges(void);
 bool ui_lights_explain(const ui_light_t *l);
 
 // Opens a page from a tile or button: lv_obj_add_event_cb(obj, ui_open_tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)tab).
+// Asks the tap ledger (ui_taps.h) for `verb` on light i (TAP_TOGGLE / TAP_SET with `on`), sends
+// it, starts the timer and tells the pages. Nothing happens when a second tap is ignored.
+void ui_lights_ask(int i, int verb, int on);
 void ui_open_tab_cb(lv_event_t *e);
 
 // ---- core (ui.c) ---------------------------------------------------------------------------

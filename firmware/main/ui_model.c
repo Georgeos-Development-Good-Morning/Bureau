@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ui_taps.h"
+
 ui_model_t g_ui;
 
 static uint32_t elapsed(uint32_t since) { return ui_model_now() - since; }
@@ -178,6 +180,7 @@ void ui_action_result(const ui_action_result_t *r)
     g_ui.result = *r;
     if (r->kind == UI_ACT_MEDIA && !r->ok) {
         // The player didn't take it: stop pretending and go back to its last word. Waiting
+    ui_taps_refuse(r);
         // for the next `media` message isn't enough: a paused player sends none.
         if (strncmp(r->id, "seek:", 5) == 0 && g_ui.media.seek_pending) seek_revert();
         if (strncmp(r->id, "volume:", 7) == 0 && g_ui.media.vol_pending) volume_revert();
@@ -223,14 +226,14 @@ void ui_set_lights(const ui_light_t *lights, int n)
     if (!lights || n < 0) n = 0;
     for (int i = 0; i < n; i++) g_ui.lights[i] = lights[i];
     g_ui.n_lights = n;
-    g_ui.lights_pending = 0;  // the companion's word is final
+    ui_taps_settle();  // the companion's word settles the taps it answers
     ui_model_stored(UI_PC_LIGHTS);
 }
 
 static void clear_lights(void)
 {
     g_ui.n_lights = 0;
-    g_ui.lights_pending = 0;
+    ui_taps_clear();
 }
 
 // ---- GitHub, transit, AI agents ---------------------------------------------------------------

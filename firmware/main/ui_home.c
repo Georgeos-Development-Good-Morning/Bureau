@@ -781,7 +781,7 @@ static void transit_place(void)
     ui_one_line(s_tr_then, content_w(T_TRANSIT));
     lv_obj_align(s_tr_dest, LV_ALIGN_BOTTOM_LEFT, 0, -20);
     lv_obj_align(s_tr_then, LV_ALIGN_BOTTOM_LEFT, 0, 2);
-}
+}  // only for scenes (the tap ledger handles every light)
 
 // ---- lights ---------------------------------------------------------------------------------
 #define LI_PAD PAD_ROW2
@@ -815,12 +815,8 @@ static void chip_cb(lv_event_t *e)
     // The chip keeps showing the reported state and pulses until the companion confirms the
     // change (the Lights page times the request out); it never claims the light switched.
     // A second tap while that is pending would send another toggle and undo the first.
-    if ((g_ui.lights_pending >> i) & 1) return;
-    if (l->on == 1) g_ui.lights_want &= (uint8_t)~(1u << i);
-    else g_ui.lights_want |= (uint8_t)(1u << i);
-    g_ui.lights_pending |= 1u << i;
-    light_send(l, "toggle");
-    ui_nav_broadcast(UI_EV_LIGHTS);
+    if (ui_taps_pending(i)) return;
+    ui_lights_ask(i, TAP_TOGGLE, l->on == 1 ? 0 : 1);  // sends, starts the clock, tells the pages
 }
 
 static void lights_build(lv_obj_t *t, ui_pal_t p)
@@ -883,7 +879,7 @@ static void lights_refresh(void)
         set_text(s_li_name[i], l->name);
         ui_show(s_li_mark[i], !l->scene && l->on < 0 && l->link == UI_LINK_UNREACHABLE);
         // Tapped but not confirmed yet: the chip breathes (or stays dimmed without animations).
-        ui_pending(s_li_chip[i], (g_ui.lights_pending >> i) & 1);
+        ui_pending(s_li_chip[i], ui_taps_pending(i));
     }
 }
 
@@ -1245,6 +1241,9 @@ static void home_event(int ev)
     case UI_EV_DND:
         status_refresh();
         dnd_refresh();
+    case UI_EV_RESULT:  // a refused light request ends its chip's pulse
+        if (g_ui.result.kind == UI_ACT_LIGHT) refresh_all();
+        break;
         claude_refresh();
         break;
     case UI_EV_FOCUS:

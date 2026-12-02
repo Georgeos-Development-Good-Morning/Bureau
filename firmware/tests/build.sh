@@ -37,14 +37,14 @@ gcc $FLAGS -DHUB_HOST_TEST -DWEATHER_HOST_TEST test_weather.c ../main/weather.c 
     build/cJSON/cJSON.c -lm -o build/test_weather
 # What the computer's messages do to the model, sent the way the board gets them
 # (main/hub_messages.c, ui_model.c: no LVGL; sdkconfig from the sim).
-gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main/hub_messages.c ../main/hub_proto.c \
-    build/cJSON/cJSON.c -lm -o build/test_model
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main/ui_taps.c ../main/hub_messages.c \
+    ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_model
 # The hub session: sign-in, pauses, pairing, takeover, stale sends (main/hub_session.c), with the
 # transport, pairing storage and the UI held in memory by the test.
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST -DPAIR_HOST_TEST test_session.c ../main/hub_session.c ../main/hub_messages.c \
-    ../main/hub_proto.c ../main/ui_model.c ../main/pair.c build/cJSON/cJSON.c -lm -o build/test_session
+    ../main/hub_proto.c ../main/ui_model.c ../main/ui_taps.c ../main/pair.c build/cJSON/cJSON.c -lm -o build/test_session
 # Every example message in protocol/fixtures through the board's message path (hub_messages.c).
-gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_fixtures.c ../main/ui_model.c ../main/hub_messages.c ../main/hub_proto.c \
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_fixtures.c ../main/ui_model.c ../main/ui_taps.c ../main/hub_messages.c ../main/hub_proto.c \
     build/cJSON/cJSON.c -lm -o build/test_fixtures
 # The board's TLS key and self-signed certificate (main/tls_identity.c), read back with mbedTLS.
 gcc $FLAGS $MBEDTLS_INC -DTLS_IDENTITY_HOST_TEST test_tls_identity.c ../main/tls_identity.c $MBEDTLS_LIB \
