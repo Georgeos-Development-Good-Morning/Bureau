@@ -14,6 +14,7 @@ import tomllib
 from pathlib import Path
 from typing import Any, Callable
 
+from .protocol import printable
 from .providers.common.lights import MAX_LIGHTS, normalize_device
 
 NO_LIGHTS = ("no lights answered. In the Govee Home app, open each light's settings and turn on "
@@ -40,10 +41,13 @@ def make_id(name: str, taken: set[str]) -> str:
 
 def print_found(found: list[dict[str, Any]], out: Callable[[str], None] = print) -> None:
     for light in found:
+        model = printable(light["model"], 32)
         if "address" in light:
-            out(f"{light['address']}  model {light['model']:<8} signal {light['rssi']} dBm  ({light['name']})")
+            address, name = printable(light["address"], 64), printable(light["name"], 120)
+            out(f"{address}  model {model:<8} signal {printable(light['rssi'], 12)} dBm  ({name})")
         else:
-            out(f"{light['ip']:<16} model {light['model']:<8} device {light['device']}")
+            ip, device = printable(light["ip"], 64), printable(light["device"], 64)
+            out(f"{ip:<16} model {model:<8} device {device}")
     if not found:
         out(NO_LIGHTS)
 
@@ -74,7 +78,9 @@ def add_lights(found: list[dict[str, Any]], path: Path,
     blocks: list[str] = []
     for light in found:
         ble = "address" in light
-        label = f"{light['model']} {light['address']}" if ble else f"{light['model']} at {light['ip']}"
+        model = printable(light["model"], 32)
+        label = (f"{model} {printable(light['address'], 64)}" if ble
+                 else f"{model} at {printable(light['ip'], 64)}")
         if ble:
             address = normalize_device(light["address"])
             if address in by_address:
@@ -90,7 +96,7 @@ def add_lights(found: list[dict[str, Any]], path: Path,
             continue
         elif light["ip"] in by_ip:
             out(f"{label} is set up as {by_ip[light['ip']]!r} by address. Add\n"
-                f"    device = {toml_str(light['device'])}\n"
+                f"    device = {toml_str(printable(light['device'], 64))}\n"
                 f"  to it in {path.name} so it keeps working if the address changes.")
             continue
         if count >= MAX_LIGHTS:
@@ -104,7 +110,7 @@ def add_lights(found: list[dict[str, Any]], path: Path,
             continue
         if len(name.encode()) > NAME_BYTES:
             name = name.encode()[:NAME_BYTES].decode("utf-8", "ignore").rstrip()
-            out(f"  shortened to {name!r} to fit on the board")
+            out(f"  shortened to {printable(name, NAME_BYTES)!r} to fit on the board")
         light_id = make_id(name, taken)
         taken.add(light_id)
         count += 1

@@ -39,15 +39,17 @@ import stat
 import threading
 import time
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable
 
 from ... import window_focus
-from ...claude_hook import (AGENT_MAX_BYTES, HOOK_EVENTS, MAX_AGE_S, MAX_FILE_BYTES, PIDS_MAX, PROJECT_MAX_BYTES,
-                            STATUS_EVENT, TOOL_MAX_BYTES, WINDOWS, clip_utf8, prune,
-                            session_id8)
+from ...claude_hook import (AGENT_MAX_BYTES, HOOK_EVENTS, MAX_AGE_S, MAX_FILE_BYTES, MAX_SPOOL_SCAN,
+                            PIDS_MAX, PROJECT_MAX_BYTES, STATUS_EVENT, TOOL_MAX_BYTES, WINDOWS,
+                            clip_utf8, prune, session_id8)
 from ..base import ActionError
 from .claude_tokens import TokenStats
+from .net import is_link, refuse_link, safe_atomic_write_text
 
 log = logging.getLogger(__name__)
 
@@ -107,6 +109,7 @@ class _Session:
     agent: str | None = None    # which AI tool ("omp"); None: Claude Code
     pids: list[int] | None = None   # the hook's parent processes, nearest first (window_focus)
     acked: float | None = None  # the `since` of a state whose terminal was in front: no longer news
+    pid_times: dict[str, int] | None = None  # Windows creation time for each usable PID
 
 
 # How a window's pace is read (see forecast()): its length, how far back the recent rate looks,
@@ -157,7 +160,10 @@ def forecast(samples: list[tuple[float, float, float]], pct: float, resets_at: f
 def _num(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    value = float(value)
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
     return value if math.isfinite(value) else None
 
 
@@ -166,18 +172,25 @@ def _window_ok(w: Any) -> bool:
     return isinstance(w, dict) and _num(w.get("pct")) is not None and _num(w.get("resets_at")) is not None
 
 
+def _pid_times(raw: Any, pids: list[int]) -> dict[str, int]:
+    if not isinstance(raw, dict):
+        return {}
+    return {key: value for p in pids if isinstance(value := raw.get(key := str(p)), int)
+            and not isinstance(value, bool) and 0 < value < 2**64}
+
+
 def parse_event(raw: bytes) -> dict[str, Any] | None:
     """One spool file -> a clean event, or None. Re-checks every field the hook wrote."""
     if len(raw) > MAX_FILE_BYTES:
         return None
     try:
         obj = json.loads(raw.decode("utf-8"))
-    except (ValueError, UnicodeDecodeError):
+    except (ValueError, RecursionError):
         return None
     if not isinstance(obj, dict) or obj.get("v") != 1:
         return None
     ts, name = _num(obj.get("ts")), obj.get("event")
-    if ts is None or not (name in HOOK_EVENTS or name == STATUS_EVENT):
+    if ts is None or not isinstance(name, str) or not (name in HOOK_EVENTS or name == STATUS_EVENT):
         return None
     ev: dict[str, Any] = {"ts": ts, "event": name}
     sid = session_id8(obj.get("session"))
@@ -197,6 +210,7 @@ def parse_event(raw: bytes) -> dict[str, Any] | None:
         pids = [p for p in obj["pids"][:PIDS_MAX] if isinstance(p, int) and not isinstance(p, bool) and 0 < p < 2**31]
         if pids:
             ev["pids"] = pids
+            ev["pid_times"] = _pid_times(obj.get("pid_times"), pids)
     limits = obj.get("rate_limits")
     if isinstance(limits, dict):
         clean = {}
@@ -262,7 +276,9 @@ class ClaudeTracker:
         sessions and usage the companion knew before it restarted."""
         self._started = True
         spool = self.spool
+        refuse_link(spool)
         spool.mkdir(parents=True, exist_ok=True, mode=0o700)
+        refuse_link(spool)
         if os.name == "posix" and stat.S_IMODE(spool.stat().st_mode) & 0o077:
             spool.chmod(0o700)
         self._load_state()
@@ -275,29 +291,33 @@ class ClaudeTracker:
         if path is None or not path.is_file():
             return
         try:
+            refuse_link(path)
             raw = json.loads(path.read_text(encoding="utf-8"))
             for row in raw.get("sessions", []):
+                if not isinstance(row, dict):
+                    continue
                 s = _Session(**{k: row.get(k) for k in _Session.__dataclass_fields__})
                 if (isinstance(s.id, str) and session_id8(s.id) == s.id and s.state in (*RANK, None)
-                        and isinstance(s.since, (int, float)) and isinstance(s.last, (int, float))
+                        and _num(s.since) is not None and _num(s.last) is not None
                         and all(v is None or isinstance(v, str) for v in (s.project, s.detail, s.agent))
                         and (s.pids is None or (isinstance(s.pids, list) and len(s.pids) <= PIDS_MAX and all(
                             isinstance(p, int) and not isinstance(p, bool) and 0 < p < 2**31 for p in s.pids)))
-                        and (s.acked is None or isinstance(s.acked, (int, float)))):
+                        and (s.acked is None or _num(s.acked) is not None)):
+                    s.pid_times = _pid_times(s.pid_times, s.pids or [])
                     self.sessions.setdefault(s.id, s)
-            usage, ts = raw.get("usage"), raw.get("usage_ts")
-            if isinstance(usage, dict) and isinstance(ts, (int, float)) and ts > self.usage_ts:
-                usage = {k: w for k, w in usage.items() if k in WINDOWS and _window_ok(w)}
+            usage, ts = raw.get("usage"), _num(raw.get("usage_ts"))
+            if isinstance(usage, dict) and ts is not None and ts > self.usage_ts:
+                usage = {k: {"pct": w["pct"], "resets_at": w["resets_at"]}
+                         for k, w in usage.items() if k in WINDOWS and _window_ok(w)}
                 if usage:
                     self.usage, self.usage_ts = usage, float(ts)
-            model, mts = raw.get("model_usage"), raw.get("model_ts")
-            if (_window_ok(model) and isinstance(model.get("label"), str) and isinstance(mts, (int, float))
+            model, mts = raw.get("model_usage"), _num(raw.get("model_ts"))
+            if (_window_ok(model) and isinstance(model.get("label"), str) and mts is not None
                     and mts > self.model_ts):
-                self.model_usage, self.model_ts = model, float(mts)
-            alerted = raw.get("usage_alerted_for")
-            if isinstance(alerted, (int, float)) and not isinstance(alerted, bool):
-                self._usage_alerted_for = float(alerted)
-        except (OSError, ValueError, TypeError, AttributeError) as e:
+                self.model_usage = {k: model[k] for k in ("pct", "resets_at", "label")}
+                self.model_ts = mts
+            self._usage_alerted_for = _num(raw.get("usage_alerted_for"))
+        except (OSError, ValueError, TypeError, AttributeError, RecursionError) as e:
             log.debug("ignoring the saved claude state: %s", type(e).__name__)
 
     def _save_state(self) -> None:
@@ -309,10 +329,8 @@ class ClaudeTracker:
                 "model_usage": self.model_usage, "model_ts": self.model_ts,
                 "usage_alerted_for": self._usage_alerted_for}
         try:
-            tmp = path.with_name(path.name + ".tmp")
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(tmp, path)
-        except OSError as e:
+            safe_atomic_write_text(path, json.dumps(data, allow_nan=False))
+        except (OSError, ValueError) as e:
             log.debug("couldn't save the claude state: %s", type(e).__name__)
 
     # ---- spool ----------------------------------------------------------
@@ -321,8 +339,10 @@ class ClaudeTracker:
         applies them. Returns how many events were applied."""
         spool = self.spool
         try:
-            names = sorted(e.name for e in os.scandir(spool)
-                           if e.name.endswith(".json") and not e.name.startswith("."))
+            refuse_link(spool)
+            with os.scandir(spool) as entries:
+                names = sorted(e.name for e in islice(entries, MAX_SPOOL_SCAN)
+                               if e.name.endswith(".json") and not e.name.startswith("."))
         except OSError:
             return 0
         if delete and len(names) > MAX_SPOOL_FILES:
@@ -351,11 +371,14 @@ class ClaudeTracker:
     def _read(path: Path) -> bytes | None:
         try:
             st = path.lstat()
-            if not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
+            if is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_size > MAX_FILE_BYTES:
                 return None
-            flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+            flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+                     | getattr(os, "O_NONBLOCK", 0))
             fd = os.open(path, flags)
             try:
+                if not stat.S_ISREG(os.fstat(fd).st_mode):
+                    return None
                 return os.read(fd, MAX_FILE_BYTES + 1)
             finally:
                 os.close(fd)
@@ -398,6 +421,7 @@ class ClaudeTracker:
             s.agent = ev["agent"]
         if ev.get("pids"):
             s.pids = ev["pids"]
+            s.pid_times = ev.get("pid_times")
         s.last = max(s.last, ts)
 
         def enter(state: str, detail: str | None = None) -> None:
@@ -453,7 +477,7 @@ class ClaudeTracker:
             if state == "permission" and s.detail:
                 row["detail"] = s.detail
             row["age_s"] = max(0, int(now - s.since))
-            if s.pids and self.focus.available():
+            if self._can_show(s):
                 row["can_show"] = True       # "Show on PC" can find its window
             sessions.append(row)
         data: dict[str, Any] = {}
@@ -502,7 +526,11 @@ class ClaudeTracker:
 
     # ---- the terminal window ------------------------------------------------------
     def _focused(self, s: _Session, fg: int | None) -> bool:
-        return fg is not None and bool(s.pids) and fg in s.pids
+        return bool(fg is not None and s.pids and fg in s.pids and (
+            self.focus is not window_focus or window_focus.matches_process(fg, s.pid_times or {})))
+
+    def _can_show(self, s: _Session) -> bool:
+        return bool(s.pids and self.focus.available() and (self.focus is not window_focus or s.pid_times))
 
     def _check_focus(self) -> None:
         """A session whose terminal is in front has been seen: what it waits with is
@@ -529,9 +557,12 @@ class ClaudeTracker:
         s = self.sessions.get(sid) if isinstance(sid, str) else None
         if s is None:
             raise ActionError("unknown id")
-        if not s.pids or not self.focus.available():
+        if not self._can_show(s):
             raise ActionError("not supported")
-        self.focus.show(s.pids)
+        if self.focus is window_focus:
+            self.focus.show(s.pids, s.pid_times)
+        else:
+            self.focus.show(s.pids)
 
     @staticmethod
     def _signature(data: dict[str, Any]) -> str:

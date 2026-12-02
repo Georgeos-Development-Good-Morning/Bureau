@@ -23,12 +23,12 @@ import socket
 import ssl
 import time
 import urllib.error
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from typing import Any
 
 from ...redact import redact_url
+from .net import http_message, open_http, read_http_chunk
 
 log = logging.getLogger(__name__)
 
@@ -70,16 +70,20 @@ def check(site: Site) -> dict[str, Any]:
     start = time.monotonic()
     state = "error"
     try:
-        req = urllib.request.Request(site.url, headers={"User-Agent": "bureau-uptime"})
-        with urllib.request.urlopen(req, timeout=TIMEOUT_S) as resp:
-            resp.read(1)                      # wait for the first byte of the page
+        req = http_message(site.url, "GET", None, {"User-Agent": "bureau-uptime"})
+        with open_http(req, TIMEOUT_S, allow_redirects=True) as (resp, deadline):
+            read_http_chunk(resp, 1, deadline)  # wait for the first byte of the page
             state = "up" if 200 <= resp.status < 400 else "down"
     except urllib.error.HTTPError as e:
         log.debug("%s answered %s", redact_url(site.url), e.code)
         state = "down"
     except Exception as e:                    # DNS, refused, timeout, bad certificate
         state = classify(e)
-        log.debug("%s unreachable (%s): %s", redact_url(site.url), state, type(e).__name__)
+        try:
+            url = redact_url(site.url)
+        except ValueError:
+            url = "<bad url>"
+        log.debug("%s unreachable (%s): %s", url, state, type(e).__name__)
     return {"name": site.name, "up": state == "up", "state": state,
             "ms": int((time.monotonic() - start) * 1000)}
 

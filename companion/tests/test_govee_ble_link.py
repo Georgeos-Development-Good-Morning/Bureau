@@ -71,7 +71,7 @@ def radio(monkeypatch):
 @pytest.fixture
 def link():
     ln = gb.BleLink()
-    ln.GAP_S, ln.ANSWER_S, ln.QUEUE_S = 0.01, 0.1, 0.6
+    ln.GAP_S, ln.ANSWER_S = 0.01, 0.1
     ln.start()
     yield ln
     ln.stop()
@@ -84,27 +84,28 @@ def in_thread(fn, *args, **kwargs):
     return t, out
 
 
-def test_a_tap_behind_a_slow_status_read_still_gets_its_own_time(radio, link):
+def test_a_tap_expires_while_waiting_for_a_slow_status_read(radio, link):
     radio.far.add(FAR)
     poll, polled = in_thread(link.exchange, FAR, gb.QUERIES, timeout=0.5)
     assert radio.connecting.wait(1)                  # the read is searching for a light out of range
     on = gb.power_frame(True)
     started = time.monotonic()
-    replies = link.exchange(NEAR, [on], timeout=0.3)  # shorter than the read holds the radio
-    assert replies is not None and gb.acked(replies, on)
-    assert time.monotonic() - started < 0.3 + link.QUEUE_S
+    replies = link.exchange(NEAR, [on], timeout=0.1)
+    assert replies is None
+    assert time.monotonic() - started < 0.3
     poll.join(2)
     assert polled["v"] is None                       # the far light still counts as not found
+    assert not any(address == NEAR for _, address in radio.log)
 
 
 def test_a_tap_goes_ahead_of_a_waiting_status_read(radio, link):
     radio.far.add(FAR)
     first, _ = in_thread(link.exchange, FAR, gb.QUERIES, timeout=0.5)
     assert radio.connecting.wait(1)
-    second, read = in_thread(link.exchange, OTHER, gb.QUERIES, timeout=0.5)
+    second, read = in_thread(link.exchange, OTHER, gb.QUERIES, timeout=0.8)
     time.sleep(0.1)                                  # the second read is waiting for the radio
     on = gb.power_frame(True)
-    assert gb.acked(link.exchange(NEAR, [on], timeout=0.3), on)
+    assert gb.acked(link.exchange(NEAR, [on], timeout=0.5), on)
     second.join(2)
     assert len(read["v"]) == len(gb.QUERIES)         # the read got its answers after the tap
     connects = [a for kind, a in radio.log if kind == "connect"]
@@ -119,8 +120,25 @@ def test_a_failed_start_notify_closes_the_connection(radio, link):
     assert NEAR not in link._clients
 
 
+def test_notifications_keep_only_the_latest_frames_and_drop_clears_them(radio, link):
+    assert link.exchange(NEAR, gb.QUERIES, timeout=0.5)
+    callback = radio.clients[0].notify
+    samples = [gb.frame(gb.READ, gb.CMD_BRIGHTNESS, n) for n in range(30)]
+    for sample in samples:
+        callback(None, sample)
+    callback(None, b"x" * 21)
+    assert list(link._replies[NEAR]) == samples[-link.MAX_REPLIES:]
+    asyncio.run_coroutine_threadsafe(link._drop(NEAR), link._loop).result(1)
+    assert NEAR not in link._replies and radio.clients[0].disconnected
+    callback(None, samples[0])  # a final notification from the old connection
+    assert NEAR not in link._replies
+
+
 def test_a_start_notify_cut_short_by_the_timeout_closes_the_connection(radio, link):
     radio.notify_hangs = True
     assert link.exchange(NEAR, gb.QUERIES, timeout=0.1) is None
+    end = time.monotonic() + 1
+    while radio.clients and not radio.clients[0].disconnected and time.monotonic() < end:
+        time.sleep(0.01)
     assert len(radio.clients) == 1 and radio.clients[0].disconnected
     assert NEAR not in link._clients

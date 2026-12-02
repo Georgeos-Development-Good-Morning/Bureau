@@ -13,9 +13,10 @@ import logging
 import re
 import time
 import urllib.parse
-import urllib.request
 from dataclasses import dataclass, field
 from typing import Any, Callable
+
+from .net import http_request
 
 log = logging.getLogger(__name__)
 
@@ -140,20 +141,17 @@ class Github:
         return {"github"} if self.config.token else set()
 
     def _call(self, path: str, body: dict | None = None) -> Any:
-        req = urllib.request.Request(
+        raw = http_request(
             API + path,
+            method="POST" if body is not None else "GET",
             data=json.dumps(body).encode() if body is not None else None,
             headers={
                 "Authorization": f"Bearer {self.config.token}",
                 "Accept": "application/vnd.github+json",
                 "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "bureau-companion",
             },
+            max_bytes=MAX_BYTES,
         )
-        with urllib.request.urlopen(req, timeout=20) as resp:
-            raw = resp.read(MAX_BYTES + 1)
-        if len(raw) > MAX_BYTES:
-            raise ValueError("GitHub reply too large")
         return json.loads(raw)
 
     def _part(self, key: str, fetch: Callable[[], Any], what: str) -> Any:

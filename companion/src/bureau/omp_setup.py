@@ -1,8 +1,8 @@
 """`bureau omp-setup`: show omp (oh-my-pi) agent sessions on the board's Agents page.
 
 Writes one small omp extension (`bureau.ts` in omp's user extensions folder). On a few
-agent events it runs `python -m bureau claude-hook`, the same program Claude Code's
-hooks run, with a Claude-shaped event on stdin plus `"agent": "omp"`, so the board's
+agent events it runs the same `claude-hook` command as Claude Code, with a Claude-shaped
+event on stdin plus `"agent": "omp"`, so the board's
 Agents page shows omp sessions next to Claude Code's, marked "omp":
 
     agent starts a turn          -> UserPromptSubmit           -> Working
@@ -31,6 +31,9 @@ import os
 import sys
 from pathlib import Path
 
+from .claude_setup import hook_launcher, spool_on
+from .providers.common.net import refuse_link, safe_atomic_write_text
+
 EXTENSION_FILE = "bureau.ts"
 MARK = "Written by `bureau omp-setup`"
 HEARTBEAT_MIN = 5   # the companion forgets a session after 30 min without an event
@@ -38,12 +41,14 @@ HEARTBEAT_MIN = 5   # the companion forgets a session after 30 min without an ev
 TEMPLATE = """\
 // Written by `bureau omp-setup` (Bureau desk display); `bureau omp-setup --remove --write` deletes it.
 // Shows this omp session on the board's Claude Code page: working, has a question (the `ask`
-// tool), done. Each event runs `python -m bureau claude-hook` with the event name, a SHA-256 of
+// tool), done. Each event runs Bureau's hook with the event name, a SHA-256 of
 // the session id, the project folder's name and the tool name. Nothing else leaves omp.
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
 
 const PYTHON = __PYTHON__;
+const HOOK_ARGS = __HOOK_ARGS__;
 
 export default function bureau(pi: any) {
 \tpi.setLabel?.("Bureau desk display");
@@ -66,7 +71,8 @@ export default function bureau(pi: any) {
 \t\tif (notification) event_.notification_type = notification;
 \t\tlast = event === "SessionEnd" ? null : event === "SessionStart" && last ? last : [event, tool, notification];
 \t\ttry {
-\t\t\tconst child = spawn(PYTHON, ["-m", "bureau", "claude-hook"], {
+\t\t\tconst child = spawn(PYTHON, HOOK_ARGS, {
+\t\t\t\tcwd: tmpdir(),
 \t\t\t\tstdio: ["pipe", "ignore", "ignore"],
 \t\t\t\twindowsHide: true,
 \t\t\t});
@@ -110,18 +116,25 @@ def extensions_dir() -> Path:
 
 def extension_source(python: str | None = None) -> str:
     """The extension, with this interpreter (run without a shell, so no quoting)."""
-    return (TEMPLATE.replace("__PYTHON__", json.dumps(python or sys.executable))
-            .replace("__HEARTBEAT_MS__", str(HEARTBEAT_MIN * 60_000)))
+    exe, args = hook_launcher(python)
+    return (TEMPLATE.replace("__HOOK_ARGS__", json.dumps([*args, "claude-hook"]))
+            .replace("__HEARTBEAT_MS__", str(HEARTBEAT_MIN * 60_000))
+            .replace("__PYTHON__", json.dumps(exe)))
 
 
 def main(write: bool = False, undo: bool = False, directory: Path | None = None,
          spool: Path | None = None) -> int:
-    from .claude_setup import spool_on
     from .paths import claude_spool_dir
 
     path = (directory or extensions_dir()) / EXTENSION_FILE
-    ours = path.is_file() and MARK in path.read_text(encoding="utf-8", errors="replace")
     print(f"omp extension: {path}")
+    try:
+        refuse_link(path)
+        existing = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+    except OSError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    ours = existing.startswith(f"// {MARK} ")
     if path.exists() and not ours:
         print("error: that file isn't Bureau's; move it away first", file=sys.stderr)
         return 1
@@ -137,17 +150,21 @@ def main(write: bool = False, undo: bool = False, directory: Path | None = None,
         return 0
 
     source = extension_source()
-    current = ours and path.read_text(encoding="utf-8") == source
+    current = ours and existing == source
     if not write:
         print("  already installed" if current else "  would write the extension (run `bureau omp-setup --write`)")
         print("\nThe board shows omp sessions on its Claude Code page, so Bureau's config.toml needs:\n\n"
               "[claude]\nenabled = true")
         return 0
-    spool_on(spool or claude_spool_dir())   # the hook writes only into an existing spool folder
-    if current:
-        print("  already installed")
-        return 0
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(source, encoding="utf-8")
+    try:
+        spool_on(spool or claude_spool_dir())
+        if current:
+            print("  already installed")
+            return 0
+        path.parent.mkdir(parents=True, exist_ok=True)
+        safe_atomic_write_text(path, source)
+    except OSError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
     print("  written. New omp sessions report to the board (restart running ones).")
     return 0

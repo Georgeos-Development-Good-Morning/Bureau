@@ -190,7 +190,7 @@ def test_scene_ids_are_stable_and_fit_the_board():
 
 def test_no_key_no_scene_fetcher(monkeypatch):
     started = []
-    monkeypatch.setattr(lights_mod.threading, "Thread", lambda target, daemon: type(
+    monkeypatch.setattr(lights_mod.threading, "Thread", lambda target, **kwargs: type(
         "T", (), {"start": lambda self: started.append(target.__name__)})())
     lights = Lights([LightConfig("desk", "Desk", "govee", device="AA:BB")], listen_port=0)
     lights.start()

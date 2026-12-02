@@ -119,15 +119,18 @@ class FakeGovee:
                 c = msg["data"]["color"]
                 self.color, self.kelvin = (c["r"], c["g"], c["b"]), msg["data"]["colorTemInKelvin"]
             elif msg["cmd"] == "devStatus":
-                r, g, b = self.color
-                reply = govee_message("devStatus", {"onOff": int(self.on), "brightness": self.brightness,
-                                                    "color": {"r": r, "g": g, "b": b},
-                                                    "colorTemInKelvin": self.kelvin})
-                self.sock.sendto(reply, ("127.0.0.1", self.reply_port))
+                self.report()
             elif msg["cmd"] == "scan":
                 # Real lights report their own address; the companion must ignore it.
                 reply = govee_message("scan", {"ip": "203.0.113.9", "device": self.device, "sku": "H6008"})
                 self.sock.sendto(reply, ("127.0.0.1", self.reply_port))
+
+    def report(self):
+        r, g, b = self.color
+        reply = govee_message("devStatus", {"onOff": int(self.on), "brightness": self.brightness,
+                                            "color": {"r": r, "g": g, "b": b},
+                                            "colorTemInKelvin": self.kelvin})
+        self.sock.sendto(reply, ("127.0.0.1", self.reply_port))
 
 
 def wait_for(check, timeout=3.0):
@@ -139,7 +142,8 @@ def wait_for(check, timeout=3.0):
     return False
 
 
-def test_govee_light_end_to_end():
+def test_govee_light_end_to_end(monkeypatch):
+    monkeypatch.setattr(lights_mod, "POLL_S", 60)
     fake = FakeGovee()
     free = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     free.bind(("127.0.0.1", 0))
@@ -159,12 +163,16 @@ def test_govee_light_end_to_end():
         assert lights.payload()["lights"][0]["brightness"] == 40
 
         lights.handle("desk:toggle")
-        assert lights.payload()["lights"][0]["on"] is True          # shown at once
-        assert wait_for(lambda: fake.on)                            # and the light got it
+        assert wait_for(lambda: fake.on)
+        assert lights.payload()["lights"][0]["on"] is False
+        fake.report()
+        assert wait_for(lambda: lights.payload()["lights"][0]["on"] is True)
 
         lights.handle("desk:bri:75")
         assert wait_for(lambda: fake.brightness == 75)
-        assert lights.payload()["lights"][0]["brightness"] == 75
+        assert lights.payload()["lights"][0]["brightness"] == 40
+        fake.report()
+        assert wait_for(lambda: lights.payload()["lights"][0]["brightness"] == 75)
 
         lights.handle("desk:toggle")
         assert wait_for(lambda: not fake.on)
@@ -182,7 +190,8 @@ def test_govee_light_end_to_end():
         fake.running = False
 
 
-def test_govee_colour_and_white_end_to_end():
+def test_govee_colour_and_white_end_to_end(monkeypatch):
+    monkeypatch.setattr(lights_mod, "POLL_S", 60)
     fake = FakeGovee()
     fake.reply_port = free_udp_port()
     lights = Lights([LightConfig("desk", "Desk lamp", "govee", ip="127.0.0.1")],
@@ -197,12 +206,15 @@ def test_govee_colour_and_white_end_to_end():
         assert lights.handle("desk:rgb:ff7a00") is None
         assert wait_for(lambda: fake.color == (255, 122, 0) and fake.kelvin == 0)
         assert fake.on and fake.seen.index("turn") < fake.seen.index("colorwc")
-        assert item()["color"] == "#FF7A00" and item()["on"] is True        # shown at once, in upper case
+        assert item()["color"] == "#FFFFFF" and item()["on"] is False
+        fake.report()
+        assert wait_for(lambda: item()["color"] == "#FF7A00" and item()["on"] is True)
 
         assert lights.handle("desk:ct:2700") is None
         assert wait_for(lambda: fake.kelvin == 2700)
-        assert item()["kelvin"] == 2700 and "color" not in item()           # a white, not both
-        assert wait_for(lambda: item().get("kelvin") == 2700)               # and the light's report agrees
+        assert item()["color"] == "#FF7A00" and "kelvin" not in item()
+        fake.report()
+        assert wait_for(lambda: item().get("kelvin") == 2700 and "color" not in item())
 
         sent = len(fake.seen)
         for bad in ("desk:rgb:GG0000", "desk:rgb:FF7A0", "desk:rgb:#FF7A00", "desk:ct:1999", "desk:ct:9001",
@@ -306,7 +318,7 @@ def test_govee_link_searching_then_unreachable(monkeypatch):
     assert sent == [("10.0.0.5", "turn")]
     assert links()[0] == "unreachable" and lights.payload()["lights"][0]["on"] is None
     # A light that has only just gone quiet is never "searching" again, even right after a (re)start.
-    monkeypatch.setattr(lights_mod.threading, "Thread", lambda target, daemon: type(
+    monkeypatch.setattr(lights_mod.threading, "Thread", lambda **kwargs: type(
         "T", (), {"start": lambda self: None})())
     lights.start()
     lights.stop()

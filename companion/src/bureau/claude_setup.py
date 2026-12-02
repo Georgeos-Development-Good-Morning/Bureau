@@ -15,10 +15,13 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import sys
 import time
 from pathlib import Path
 from typing import Any
+
+from .providers.common.net import refuse_link, safe_atomic_write_text
 
 HOOK_MARK = "bureau claude-hook"
 WINDOWS_PLAIN_PATH = re.compile(r"[A-Za-z0-9_./:-]+")
@@ -48,18 +51,29 @@ def python_command(executable: str | None = None, windows: bool | None = None) -
         # forward-slash path does, so leave it unquoted whenever that is safe.
         if WINDOWS_PLAIN_PATH.fullmatch(path):
             return path
-        return '"' + path + '"'
+        quoted = shlex.quote(path)
+        return f"'{path}'" if quoted == path else quoted
     return shlex.quote(exe)
 
 
 def windows_needs_git_bash(command: str) -> bool:
     """True when a generated Windows command is quoted and so only runs under Git Bash."""
-    return command.startswith('"')
+    return command.startswith(("'", '"'))
+
+
+def hook_launcher(executable: str | None = None) -> tuple[str, list[str]]:
+    exe = executable or sys.executable
+    if getattr(sys, "frozen", False):
+        if executable is None and sys.platform == "win32":
+            exe = str(Path(exe).with_name("bureau-cli.exe"))
+        return exe, []
+    return exe, ["-P", "-m", "bureau"]
 
 
 def commands(executable: str | None = None, windows: bool | None = None) -> tuple[str, str]:
-    py = python_command(executable, windows)
-    return f"{py} -m {HOOK_MARK}", f"{py} -m {STATUS_MARK}"
+    exe, args = hook_launcher(executable)
+    prefix = " ".join([python_command(exe, windows), *args])
+    return f"{prefix} claude-hook", f"{prefix} claude-statusline"
 
 
 def snippet(hook_cmd: str, status_cmd: str) -> dict[str, Any]:
@@ -71,7 +85,38 @@ def snippet(hook_cmd: str, status_cmd: str) -> dict[str, Any]:
 
 
 def _is_ours(handler: Any, mark: str) -> bool:
-    return isinstance(handler, dict) and mark in str(handler.get("command", ""))
+    if not isinstance(handler, dict) or handler.get("type", "command") != "command":
+        return False
+    command = handler.get("command")
+    if not isinstance(command, str):
+        return False
+    try:
+        lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+        lexer.whitespace_split = True
+        lexer.commenters = ""
+        parts = list(lexer)
+    except ValueError:
+        return False
+    if not parts:
+        return False
+    exe = parts[0].rsplit("/", 1)[-1].lower().removesuffix(".exe")
+    args = parts[1:]
+    if re.fullmatch(r"pythonw?(?:\d+(?:\.\d+)?)?", exe) or exe in ("bureau-cli", "bureau"):
+        # Older frozen installs also emitted -m bureau.
+        if args[:1] in (["-P"], ["-I"]):
+            args = args[1:]
+        if args[:2] == ["-m", "bureau"]:
+            args = args[2:]
+        elif exe not in ("bureau-cli", "bureau"):
+            return False
+    else:
+        return False
+    action = mark.split()[-1]
+    if args == [action]:
+        return True
+    if mark != STATUS_MARK or args[:1] != [action]:
+        return False
+    return (len(args) == 3 and args[1] == "--then") or (len(args) == 2 and args[1].startswith("--then="))
 
 
 def _then_of(command: str) -> str | None:
@@ -80,9 +125,11 @@ def _then_of(command: str) -> str | None:
         parts = shlex.split(command)
     except ValueError:
         return None
-    if "--then" in parts:
-        i = parts.index("--then")
-        return parts[i + 1] if i + 1 < len(parts) else None
+    for i, part in enumerate(parts):
+        if part == "--then" and i + 1 < len(parts):
+            return parts[i + 1]
+        if part.startswith("--then="):
+            return part.removeprefix("--then=")
     return None
 
 
@@ -226,34 +273,33 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
     # the real directory, owner-only from the start (settings.json can hold env secrets).
     path = Path(os.path.realpath(path))
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.bureau-tmp")
     text = json.dumps(data, indent=2, ensure_ascii=False) + "\n"
-    tmp.unlink(missing_ok=True)
-    try:
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8", newline="") as f:
-            f.write(text)
-        if path.exists():
-            shutil.copymode(path, tmp)
-        os.replace(tmp, path)
-    except BaseException:
-        tmp.unlink(missing_ok=True)
-        raise
+    mode = stat.S_IMODE(path.stat().st_mode) if path.exists() else 0o600
+    safe_atomic_write_text(path, text, mode)
 
 
 def spool_on(spool: Path) -> None:
     """Creates the private spool folder: hooks (Claude Code's and omp's) write only into an existing one."""
+    refuse_link(spool)
     spool.mkdir(parents=True, exist_ok=True, mode=0o700)
+    refuse_link(spool)
     if os.name == "posix":
         spool.chmod(0o700)
 
 
 def _spool_off(spool: Path) -> None:
+    from .claude_hook import spool_file
+
+    refuse_link(spool)
     if not spool.is_dir():
         return
     for f in spool.iterdir():
-        if f.suffix in (".json", ".tmp"):
-            f.unlink(missing_ok=True)
+        if spool_file(f.name) and not f.is_symlink() and f.is_file():
+            try:
+                refuse_link(f)
+                f.unlink(missing_ok=True)
+            except OSError:
+                continue
     try:
         spool.rmdir()
     except OSError:
@@ -294,24 +340,45 @@ def main(write: bool = False, undo: bool = False, path: Path | None = None,
             print("\nThen turn it on in Bureau's config.toml:\n\n[claude]\nenabled = true")
         return 0
 
-    if new != settings:
-        if path.exists():
-            stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(clock()))
-            backup = path.with_name(f"{path.name}.bureau-backup-{stamp}")
-            n = 1
-            while backup.exists():          # never overwrite an earlier backup
-                backup = path.with_name(f"{path.name}.bureau-backup-{stamp}-{n}")
-                n += 1
-            shutil.copy2(path, backup)
-            print(f"  backup: {backup}")
-        _write_json(path, new)
-        print("  settings.json updated")
-    else:
-        print("  settings.json already up to date")
-    if undo:
-        _spool_off(spool)
-    else:
-        spool_on(spool)
+    try:
+        refuse_link(spool)
+        if new != settings:
+            if path.exists():
+                print(f"  backup: {_backup(path, clock())}")
+            _write_json(path, new)
+            print("  settings.json updated")
+        else:
+            print("  settings.json already up to date")
+        if undo:
+            _spool_off(spool)
+        else:
+            spool_on(spool)
+    except OSError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    if not undo:
         print("\nNew Claude Code sessions pick this up. Turn it on in Bureau's config.toml:"
               "\n\n[claude]\nenabled = true")
     return 0
+
+
+def _backup(path: Path, now: float) -> Path:
+    stamp = time.strftime("%Y%m%d-%H%M%S", time.localtime(now))
+    base = f"{path.name}.bureau-backup-{stamp}"
+    n = 0
+    with path.open("rb") as src:
+        while True:
+            backup = path.with_name(f"{base}-{n}" if n else base)
+            try:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+                fd = os.open(backup, flags, 0o600)
+            except FileExistsError:
+                n += 1
+                continue
+            try:
+                with os.fdopen(fd, "wb") as dst:
+                    shutil.copyfileobj(src, dst)
+            except BaseException:
+                backup.unlink(missing_ok=True)
+                raise
+            return backup

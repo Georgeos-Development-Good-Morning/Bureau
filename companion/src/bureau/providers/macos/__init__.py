@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import subprocess
+from pathlib import Path
 
 from ..base import ActionError, MediaProvider, NowPlaying
 from ..common.net import http_get
@@ -42,6 +43,9 @@ _VOLUME = 'set s to get volume settings\nreturn (output volume of s as text) & "
 
 
 OSASCRIPT_TIMEOUT_S = 5.0
+MAX_ARTWORK_BYTES = 5 << 20
+MAX_OUTPUT_BYTES = 2 * MAX_ARTWORK_BYTES + 1024    # Apple Music prints artwork in hex
+_CGSESSION = Path("/System/Library/CoreServices/Menu Extras/User.menu/Contents/Resources/CGSession")
 
 
 async def _osascript(script: str, timeout: float = OSASCRIPT_TIMEOUT_S) -> str:
@@ -49,15 +53,40 @@ async def _osascript(script: str, timeout: float = OSASCRIPT_TIMEOUT_S) -> str:
         "osascript", "-e", script,
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
     )
+    assert proc.stdout is not None and proc.stderr is not None
+    remaining = MAX_OUTPUT_BYTES
+
+    async def collect(stream: asyncio.StreamReader) -> bytes:
+        nonlocal remaining
+        result = bytearray()
+        while chunk := await stream.read(min(65536, remaining + 1)):
+            if len(chunk) > remaining:
+                raise ValueError("osascript output exceeded the byte limit")
+            remaining -= len(chunk)
+            result += chunk
+        return bytes(result)
+
+    async def discard(stream: asyncio.StreamReader) -> None:
+        while await stream.read(65536):
+            pass
+
+    readers = [asyncio.create_task(collect(stream)) for stream in (proc.stdout, proc.stderr)]
     try:
         # osascript can hang (an app that doesn't answer, a pending permission
         # prompt); without a limit it would stall the media loop for good.
-        out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except (asyncio.TimeoutError, asyncio.CancelledError):
+        async with asyncio.timeout(timeout):
+            out, err = await asyncio.gather(*readers)
+            await proc.wait()
+    except (Exception, asyncio.CancelledError):
         try:
             proc.kill()
         except ProcessLookupError:
             pass
+        for reader in readers:
+            reader.cancel()
+        await asyncio.gather(*readers, return_exceptions=True)
+        # Drain only the bytes still buffered after kill so the pipe transports can close.
+        await asyncio.gather(discard(proc.stdout), discard(proc.stderr))
         await proc.wait()
         raise
     if proc.returncode != 0:
@@ -74,8 +103,15 @@ class MacShortcuts(BaseShortcutRunner):
             subprocess.Popen(["open", "-a", target])
 
     def lock(self) -> None:
-        # Sleeps the display; locks if "require password after sleep" is set to immediately.
-        subprocess.Popen(["pmset", "displaysleepnow"])
+        if not _CGSESSION.is_file():
+            raise ActionError("not supported")
+        try:
+            result = subprocess.run([str(_CGSESSION), "-suspend"], timeout=2, stdin=subprocess.DEVNULL,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except (OSError, subprocess.TimeoutExpired):
+            raise ActionError("failed") from None
+        if result.returncode != 0:
+            raise ActionError("failed")
 
     has_apple_shortcuts = True
 
@@ -151,15 +187,20 @@ class MacMedia(MediaProvider):
                 url = await _osascript('tell application "Spotify" to return artwork url of current track')
                 if not url.startswith("http"):
                     return None
-                return await asyncio.to_thread(http_get, url, None, 10, 5 * 2**20)
+                return await asyncio.to_thread(http_get, url, None, 10, MAX_ARTWORK_BYTES)
             if app == "Music":
                 # Printed as «data tdta FFD8...»: four letters of type, then the file in hex.
                 raw = await _osascript(
                     'tell application "Music" to return raw data of artwork 1 of current track')
                 start, end = raw.find("«data "), raw.rfind("»")
-                if start < 0 or end < 0:
+                if start < 0:
                     return None
-                return bytes.fromhex(raw[start + 10:end])
+                hex_start = start + 10      # «data plus the four-character type
+                if raw[hex_start:hex_start + 1] == " ":
+                    hex_start += 1
+                if not 0 < end - hex_start <= 2 * MAX_ARTWORK_BYTES:
+                    return None
+                return bytes.fromhex(raw[hex_start:end])
         except Exception as e:
             log.debug("cover read failed: %s", e)
         return None

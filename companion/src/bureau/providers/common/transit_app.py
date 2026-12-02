@@ -21,17 +21,22 @@ The parsing and scheduling functions take plain data and do no I/O, so tests can
 from __future__ import annotations
 
 import datetime
+import errno
 import json
 import logging
+import math
 import os
 import re
+import stat
 import time
 import urllib.parse
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
 
-from .net import Backoff, http_get
+from ...protocol import printable
+from .net import Backoff, http_get, is_link, refuse_link, safe_atomic_write_text, strip_html
 
 log = logging.getLogger(__name__)
 
@@ -47,6 +52,7 @@ FRESH_S = 10 * 60                  # a row with nothing left is shown empty ("no
 LINES_STALE_S = 45 * 60            # metro status from an older call isn't shown
 RETRY_CAP_S = 15 * 60
 DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+MAX_TIMESTAMP = 253_402_300_799    # last second of year 9999
 
 
 @dataclass
@@ -147,8 +153,12 @@ def _active(alert: dict[str, Any], now: float) -> bool:
 
 
 def _clean(text: Any) -> str:
-    plain = " ".join(re.sub(r"<[^>]+>", " ", text).split()) if isinstance(text, str) else ""
-    return plain if len(plain) <= MAX_TEXT else plain[: MAX_TEXT - 1].rstrip() + "…"
+    return strip_html(text, MAX_TEXT) if isinstance(text, str) else ""
+
+
+def _timestamp(value: Any) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and 0 <= value <= MAX_TIMESTAMP and math.isfinite(value))
 
 
 def parse_departures(data: Any, stops: list[AppStop], now: float) -> list[dict[str, Any]]:
@@ -177,7 +187,7 @@ def parse_departures(data: Any, stops: list[AppStop], now: float) -> list[dict[s
                 if not isinstance(item, dict) or item.get("is_cancelled"):
                     continue
                 when = item.get("departure_time")
-                if isinstance(when, (int, float)) and not isinstance(when, bool) and when >= now - 60:
+                if _timestamp(when) and now - 60 <= when <= now + KEEP_S:
                     times.append(float(when))
 
     rows: list[dict[str, Any]] = []
@@ -225,13 +235,47 @@ def countdown(rows: list[dict[str, Any]], now: float, age: float = 0) -> list[di
 
 # ---- the source -----------------------------------------------------------------------
 
+@contextmanager
+def _state_lock(path: Path | None):
+    if path is None:
+        yield
+        return
+    lock = path.with_name(path.name + ".lock")
+    lock.parent.mkdir(parents=True, exist_ok=True)
+    refuse_link(lock)
+    fd = os.open(lock, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or is_link(info):
+            raise OSError("invalid Transit budget lock")
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as e:
+                if e.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.02)
+        yield
+    finally:
+        os.close(fd)     # releases the OS lock, including on error
+
+
 class TransitApp:
     def __init__(self, config: TransitAppConfig, clock: Callable[[], float] = time.time,
                  fetch: Callable[[str, dict[str, str]], bytes] | None = None) -> None:
         self.config = config
         self.clock = clock
         self._fetch = fetch or (lambda url, headers: http_get(url, headers=headers, timeout=20,
-                                                              max_bytes=8 * 2**20))
+                                                              max_bytes=8 * 2**20, allow_redirects=False))
         self._backoff = Backoff(0, 60, RETRY_CAP_S, time.monotonic)
         self._month = ""
         self._calls = 0
@@ -239,7 +283,11 @@ class TransitApp:
         self._rows: list[dict[str, Any]] = []
         self._lines: list[dict[str, Any]] = []
         self._fetched_at = 0.0
-        self._load()
+        try:
+            with _state_lock(self.config.state):
+                self._load()
+        except OSError as e:
+            log.debug("transit budget not read: %s", type(e).__name__)
 
     @property
     def capabilities(self) -> set[str]:
@@ -251,17 +299,40 @@ class TransitApp:
         if not path:
             return
         try:
+            refuse_link(path)
             s = json.loads(path.read_text(encoding="utf-8"))
-            self._month = str(s.get("month", ""))
-            self._calls = int(s.get("calls", 0))
-            self._last_call = float(s.get("last_call", 0))
-            self._fetched_at = float(s.get("fetched_at", 0))
-            self._rows = [r for r in s.get("rows", []) if isinstance(r, dict) and "route" in r]
-            self._lines = [x for x in s.get("lines", []) if isinstance(x, dict) and "id" in x]
         except FileNotFoundError:
-            pass
-        except (OSError, ValueError, TypeError, AttributeError) as e:
-            log.warning("transit: couldn't read %s (%s); starting the month's count again", path.name, e)
+            return
+        except (ValueError, RecursionError):
+            log.warning("transit: ignoring invalid saved state in %s", path.name)
+            return
+        if not isinstance(s, dict):
+            return
+        month, calls = s.get("month"), s.get("calls")
+        if isinstance(month, str) and isinstance(calls, int) and not isinstance(calls, bool) and calls >= 0:
+            self._month, self._calls = month, calls
+        self._last_call = s["last_call"] if _timestamp(s.get("last_call")) else 0.0
+        self._fetched_at = s["fetched_at"] if _timestamp(s.get("fetched_at")) else 0.0
+        rows = s.get("rows")
+        self._rows = []
+        for row in rows[:MAX_DEPARTURES] if isinstance(rows, list) else []:
+            if not isinstance(row, dict) or not all(isinstance(row.get(k), str) for k in ("route", "label")):
+                continue
+            times = row.get("times")
+            self._rows.append({"route": row["route"], "label": row["label"],
+                               "times": [t for t in times if _timestamp(t)
+                                         and self._fetched_at - 60 <= t <= self._fetched_at + KEEP_S]
+                               if isinstance(times, list) else []})
+        lines = s.get("lines")
+        self._lines = []
+        for line in lines[:len(METRO_LINES)] if isinstance(lines, list) else []:
+            if (not isinstance(line, dict) or line.get("id") not in METRO_LINES
+                    or line.get("status") not in ("alert", "normal")):
+                continue
+            clean = {"id": line["id"], "status": line["status"]}
+            if isinstance(line.get("text"), str):
+                clean["text"] = line["text"][:MAX_TEXT]
+            self._lines.append(clean)
 
     def _save(self) -> None:
         path = self.config.state
@@ -269,12 +340,7 @@ class TransitApp:
             return
         data = {"month": self._month, "calls": self._calls, "last_call": self._last_call,
                 "fetched_at": self._fetched_at, "rows": self._rows, "lines": self._lines}
-        try:
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(data), encoding="utf-8")
-            os.replace(tmp, path)
-        except OSError as e:
-            log.warning("transit: couldn't save %s (%s)", path.name, e)
+        safe_atomic_write_text(path, json.dumps(data, allow_nan=False))
 
     def _count_call(self, now: float) -> None:
         month = datetime.datetime.fromtimestamp(now).strftime("%Y-%m")
@@ -290,9 +356,16 @@ class TransitApp:
 
     def get(self, endpoint: str, params: dict[str, Any]) -> Any:
         """One API call, counted against the month's budget whether it works or not."""
-        now = self.clock()
-        self._count_call(now)
-        self._save()
+        with _state_lock(self.config.state):
+            self._load()
+            now = self.clock()
+            if self.calls_this_month >= self.config.monthly_calls:
+                raise ValueError("Transit monthly budget exhausted")
+            self._count_call(now)
+            self._save()
+        return self._request(endpoint, params)
+
+    def _request(self, endpoint: str, params: dict[str, Any]) -> Any:
         url = API + endpoint + "?" + urllib.parse.urlencode(params)
         # The key travels in a header, never in the URL, so it can't end up in a log line.
         return json.loads(self._fetch(url, {"apiKey": self.config.api_key, "Accept-Language": "en"}))
@@ -301,26 +374,17 @@ class TransitApp:
         local = datetime.datetime.fromtimestamp(now)
         if not in_window(self.config.windows, local):
             return False
-        every = interval(self.config, self.calls_this_month, local)
+        calls = self._calls if local.strftime("%Y-%m") == self._month else 0
+        every = interval(self.config, calls, local)
         return every is not None and now - self._last_call >= every
 
     def read(self) -> dict[str, Any]:
         """Blocking (network) when a call is due. Returns the `transit` payload, counted down
         from the last reading."""
         now = self.clock()
-        if self.capabilities and self.due(now) and self._backoff.ready():
-            self._load()   # another process (`bureau doctor`) may have called meanwhile
-        if self.capabilities and self.due(now) and self._backoff.ready():
+        if self.capabilities and self._backoff.ready():
             try:
-                data = self.get("stop_departures", {
-                    "global_stop_ids": ",".join(dict.fromkeys(s.stop for s in self.config.stops)),
-                    "max_num_departures": PER_ROUTE, "remove_cancelled": "true",
-                    "exclude_terminal_arrivals": "true"})
-                self._rows = parse_departures(data, self.config.stops, now)
-                self._lines = parse_lines(data, now) if self.config.metro else []
-                self._fetched_at = now
-                self._backoff.success()
-                self._save()
+                self._refresh(now)
             except Exception as e:  # network, HTTP 401/429, bad JSON: back off, keep the last copy
                 delay = self._backoff.failure()
                 log.warning("Transit departures failed: %s; retrying in %ds at the earliest", e, delay)
@@ -332,6 +396,29 @@ class TransitApp:
         if rows:
             payload["departures"] = rows
         return payload
+
+    def _refresh(self, now: float) -> None:
+        if not self.due(now):
+            return
+        with _state_lock(self.config.state):
+            self._load()
+            now = self.clock()
+            if not self.due(now):
+                return
+            self._count_call(now)
+            self._save()
+        data = self._request("stop_departures", {
+            "global_stop_ids": ",".join(dict.fromkeys(s.stop for s in self.config.stops)),
+            "max_num_departures": PER_ROUTE, "remove_cancelled": "true",
+            "exclude_terminal_arrivals": "true"})
+        rows = parse_departures(data, self.config.stops, now)
+        lines = parse_lines(data, now) if self.config.metro else []
+        with _state_lock(self.config.state):
+            self._load()    # keep reservations made while the HTTP request was in flight
+            if now >= self._fetched_at:
+                self._rows, self._lines, self._fetched_at = rows, lines, now
+                self._save()
+        self._backoff.success()
 
 
 def find_stops(source: TransitApp, lat: float, lon: float, radius: int = 400) -> list[dict[str, Any]]:
@@ -346,7 +433,7 @@ def find_stops(source: TransitApp, lat: float, lon: float, radius: int = 400) ->
     routes: dict[str, list[str]] = {}
     for rd in deps.get("route_departures") or []:
         if isinstance(rd, dict) and rd.get("route_short_name"):
-            routes.setdefault(str(rd.get("global_stop_id")), []).append(str(rd["route_short_name"]))
-    return [{"id": str(s["global_stop_id"]), "name": str(s.get("stop_name", "")),
-             "code": str(s.get("stop_code") or ""), "metres": int(s.get("distance") or 0),
+            routes.setdefault(str(rd.get("global_stop_id")), []).append(printable(rd["route_short_name"], 32))
+    return [{"id": printable(s["global_stop_id"], 120), "name": printable(s.get("stop_name", ""), 120),
+             "code": printable(s.get("stop_code") or "", 32), "metres": int(s.get("distance") or 0),
              "routes": routes.get(str(s["global_stop_id"]), [])} for s in stops]
