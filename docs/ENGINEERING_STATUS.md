@@ -18,7 +18,7 @@ docs/WSS_PLAN.md phases 1 to 5; ADR 0003.
   the shopping page and, until phase 6, the old paths. mDNS TXT `tls=443`. Two server tasks now
   reach the session, so every call into it from `hub_server.c` takes one recursive mutex (the
   session itself is unchanged, ADR 0001 still holds for it); sockets are written from their own
-  server's task (an fd -> server table set in open_fn / close_fn). `ota_register()` sets up once;
+  server's task (an fd -> server table set in open_fn / close_fn). `ota_ask_init()` sets up once;
   one image at a time (409). TLS task stack 10 KB (internal), 3 sockets; `LWIP_MAX_SOCKETS` 20.
 - **Companion** (`tls.py`): the saved `board-cert.pem` is the only trust anchor; wss/https on
   `[board] tls_port`; no fallback to plaintext; `bureau pair` shows the fingerprint and asks for a
@@ -49,7 +49,7 @@ compared with ws://, and that two servers plus the phone page fit in the sockets
 display lock, one 12.5 KB PSRAM buffer) and `GET /debug/perf` (frame timing, touch, heap, stacks),
 off by default behind Settings > Computer > "Debug pages" (`SET_DEBUG`, bit 31, saved with the
 other bits in the existing coalesced write), token + paired + Origin/Host checked
-(`hub_debug_gate`, pure, tested). Companion: `bureau screenshot [out.png]`, `bureau perf [--json]`.
+(`hub_route_gate`, pure, tested). Companion: `bureau screenshot [out.png]`, `bureau perf [--json]`.
 PROTOCOL.md "Debug pages", docs/SECURITY.md. Idea from Desk Hub (MIT), code written new.
 
 Verified: host tests (`test_hub` gate / BMP header / perf JSON, new `test_perf`, `test_settings`),
@@ -118,6 +118,13 @@ Not run on the board: host tests, simulator renders and an ESP-IDF 6.1.1 build o
 
 Not run on the board: host tests, simulator renders, companion tests and an ESP-IDF 6.1.1 build only.
 
+- **One route gate** (ADR 0004): `hub_server.c`'s `ROUTES[]` table registers both listeners and
+  `hub_route_gate()` (pure, `tests/test_hub.c`) decides who may call each route; route modules
+  export handlers only. `/update*` got no Host check (the companion's Host is whatever it
+  connects to). Phase 6 is the `PLAIN_*` values. `ota.c` is image writing and rollback;
+  `ota_ask.c` is the question's HTTP side; a refused request no longer hides the progress sheet.
+  The dialog's timing is `oc_dialog_*` in `ota_consent.c` (host-tested); `ui_setting_on()` is the
+  cross-task read of a setting. Not run on the board.
 - Firmware updates ask on the board first (`ota_consent.c`, tested in `tests/test_ota_consent.c`;
   dialog in `ui.c`; protocol in PROTOCOL.md "Allow on the board first"). Setting
   `SET_CONFIRM_UPDATES`, on by default. To check on the board: the question wakes a dark screen;

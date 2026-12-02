@@ -172,6 +172,10 @@ Independent of TLS; do it first.
 
 ## Phase 6: plaintext off (S, a release later)
 
+- Mechanism (ADR 0004): the `plain` column of `ROUTES[]` in `hub_server.c` (`PLAIN_WS`,
+  `PLAIN_UPDATE`, `PLAIN_DEBUG`). False means the route is not registered on port 80 and the
+  gate refuses it there (403; use 426 for `/update*` by changing one line in `hub_route_gate`).
+
 - Settings > Computer: "Encrypted connections only", saved in NVS, on by default for a board
   with no paired computers and switched on by the user otherwise. When on, port 80 answers a
   `hello` or `pair` with `error` `tls_required` and the update endpoints with `426`; the

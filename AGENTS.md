@@ -16,7 +16,7 @@ PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  bo
       common/     integrations (github, stm, calendar, uptime, lights)  ui_model.c      what the computer sent (g_ui); no LVGL
     art.py        album art → RGB565 + accent colour                    ui*.c           LVGL UI (design system + pages; registry in ui_nav.c)
     tools/mock_board.py  protocol-level fake board (CHECKS per type)    net.c           Wi-Fi + mDNS (_bureau._tcp)
-                                                                        ota.c           HTTP OTA with rollback
+                                                                        ota.c, ota_ask.c  HTTP OTA with rollback; the "Allow?" question
                                                                         shopping*.c     list stored in NVS + phone web page
                                                                         weather.c       board-side Open-Meteo fetch
 protocol/fixtures/  example messages read by both halves' tests and the simulator
