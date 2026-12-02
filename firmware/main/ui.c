@@ -83,7 +83,24 @@ void ui_thousands(int v, char *buf, int n)
         if (i > 0 && (len - i) % 3 == 0 && o < n - 1) buf[o++] = ',';
         if (o < n - 1) buf[o++] = digits[i];
     }
+    if (s_save_timer) lv_timer_pause(s_save_timer);
+    if (!s_save_dirty) return;
+    s_save_dirty = false;
     if (n > 0) buf[o] = '\0';
+}
+
+static void save_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    ui_settings_flush();
+}
+
+void ui_settings_changed(void)
+{
+    s_save_dirty = true;
+    if (!s_save_timer) s_save_timer = lv_timer_create(save_timer_cb, SETTINGS_SAVE_DELAY_MS, NULL);
+    lv_timer_reset(s_save_timer);  // the delay counts from this change
+    lv_timer_resume(s_save_timer);
 }
 
 void ui_rate_text(float kbps, char *num, int n, const char **unit)
@@ -285,7 +302,15 @@ void ui_settings_set_theme(int theme)
 
 static void accent_retarget(bool animate);
 
-void ui_settings_changed(void)
+// A run of toggles is one write: the save waits until SETTINGS_SAVE_DELAY_MS after the last
+// change (NVS is small and wears; settings_save skips what did not change). A power cut in
+// that window loses only those last taps; the restarts the firmware makes itself (an update, a
+// new identity) happen long after a person's last tap.
+#define SETTINGS_SAVE_DELAY_MS 2000
+static lv_timer_t *s_save_timer;
+static bool s_save_dirty;
+
+void ui_settings_flush(void)
 {
     settings_save(&g_ui.set);
     ui_nav_broadcast(UI_EV_LAYOUT);

@@ -59,65 +59,16 @@ static const char *sec_name(int s)
     }
 }
 
+// A switch's name and the line under it come from SETTINGS_INFO (settings.h).
 static const char *name_of(int i)
 {
-    switch (i) {
-    case SET_HOME_WEATHER: return "Weather";
-    case SET_HOME_LOAD: return "Computer load";
-    case SET_HOME_MEDIA: return "Now playing";
-    case SET_ANIMATIONS: return "Animations";
-    case SET_CLOCK_24H: return "24-hour clock";
-    case SET_FAHRENHEIT: return "Fahrenheit";
-    case SET_TRANSIT_METRO: return "Metro lines";
-    case SET_TRANSIT_BUSES: return "Next buses";
-    case SET_SLEEP_WITH_PC: return "Sleep with the computer";
-    case SET_NIGHT_OFF: return "Off at night";
-    case SET_AMBIENT: return "Standby when idle";
-    case SET_AMBIENT_ANALOG: return "Analog clock face";
-    case SET_MORNING: return "Morning summary";
-    case SET_SOUND: return "Sounds";
-    case SET_SOUND_CLAUDE: return "Agent chime";
-    case SET_SOUND_TOUCH: return "Touch clicks";
-    case SET_CLAUDE_ALERTS: return "Alerts";
-    case SET_CONFIRM_UPDATES: return "Confirm updates here";
-    case SET_DEBUG: return "Debug pages";
-    default: {
-        // A page's switch carries the page's name (ui_page_t.name).
-        const char *page = ui_tab_name_for_setting(i);
-        return page ? page : "";
-    }
-    }
+    if (SETTINGS_INFO[i].name) return SETTINGS_INFO[i].name;
+    // A page's switch carries the page's name (ui_page_t.name).
+    const char *page = ui_tab_name_for_setting(i);
+    return page ? page : "";
 }
 
-// The line under a row's name, or NULL.
-static const char *hint_of(int i)
-{
-    static char night[64];
-    switch (i) {
-    case SET_ANIMATIONS: return "Page transitions and live motion";
-    case SET_FAHRENHEIT: return "°F and mph instead of °C and km/h";
-    case SET_SLEEP_WITH_PC: return "Screen off 5 min after it goes away";
-    case SET_NIGHT_OFF:
-        snprintf(night, sizeof(night), "Screen off from %d:00 to %d:00",
-                 CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
-        return night;
-    case SET_AMBIENT: return "A full-screen clock when nobody touches it";
-    case SET_MORNING:
-        snprintf(night, sizeof(night), "%d:00 to %d:00: weather, agenda, bus, list",
-                 UI_MORNING_START, UI_MORNING_END);
-        return night;
-    case SET_HOME_LOAD: return "CPU, memory and graphics rings";
-    case SET_SOUND: return "Chimes from the board's speaker";
-    case SET_SOUND_CLAUDE: return "When a session waits for your answer";
-    case SET_SOUND_TOUCH: return "A short click on each tap";
-    case SET_CLAUDE_ALERTS: return "A pop-up when a session needs you";
-    case SET_CONFIRM_UPDATES: return "Ask here before a computer installs firmware";
-    case SET_DEBUG: return "Lets a paired computer fetch screenshots";
-    case SET_TRANSIT_METRO:
-    case SET_TRANSIT_BUSES: return NULL;
-    default: return NULL;
-    }
-}
+static const char *hint_of(int i) { return SETTINGS_INFO[i].hint; }
 
 static lv_obj_t *button_row(lv_obj_t *parent, const char *name, const char *btn, lv_event_cb_t cb, void *user);
 
@@ -127,16 +78,15 @@ static void dependent_rows_enable(void)
     // Rows that only matter while the row above them is on. (The clock face doesn't wait for
     // Standby when idle: holding Home's clock opens Standby either way.)
     if (s_standby_after) ui_enable(s_standby_after, g_ui.set.on[SET_AMBIENT]);
-    if (s_row[SET_CLAUDE_ALERTS]) ui_enable(s_row[SET_CLAUDE_ALERTS], g_ui.set.on[SET_TAB_CLAUDE]);
-    bool on = g_ui.set.on[SET_TAB_TRANSIT];
-    if (s_row[SET_TRANSIT_METRO]) ui_enable(s_row[SET_TRANSIT_METRO], on);
-    if (s_row[SET_TRANSIT_BUSES]) ui_enable(s_row[SET_TRANSIT_BUSES], on);
+    // A switch that only matters with another one is greyed while that one is off.
+    for (int i = 0; i < SET_COUNT; i++) {
+        int parent = SETTINGS_INFO[i].parent;
+        if (parent >= 0 && s_row[i]) ui_enable(s_row[i], g_ui.set.on[parent]);
+    }
     // Night brightness is used when the screen stays on at night.
     if (s_level_row[SETN_NIGHT_BRIGHTNESS]) ui_enable(s_level_row[SETN_NIGHT_BRIGHTNESS], !g_ui.set.on[SET_NIGHT_OFF]);
     bool snd = g_ui.set.on[SET_SOUND];
     if (s_level_row[SETN_VOLUME]) ui_enable(s_level_row[SETN_VOLUME], snd);
-    if (s_row[SET_SOUND_CLAUDE]) ui_enable(s_row[SET_SOUND_CLAUDE], snd);
-    if (s_row[SET_SOUND_TOUCH]) ui_enable(s_row[SET_SOUND_TOUCH], snd);
     if (s_sound_test) ui_enable(s_sound_test, snd);
 }
 
@@ -844,7 +794,9 @@ static void event(int ev)
         memset(s_level_row, 0, sizeof(s_level_row));
         s_sound_test = NULL;
         s_dnd_seg = NULL;
-    s_standby_after = NULL;
+        s_standby_after = NULL;
+        memset(s_row, 0, sizeof(s_row));
+        memset(s_switch, 0, sizeof(s_switch));
         s_about_ip = s_about_pc = s_about_pc_dot = NULL;
         s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;
         break;

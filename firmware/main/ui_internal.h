@@ -129,6 +129,8 @@ void ui_open_tab_cb(lv_event_t *e);
 void ui_rebuild(void);
 // Saves g_ui.set and applies it (visibility, animations).
 void ui_settings_changed(void);
+// Writes what ui_settings_changed() has been holding back (it saves ~2 s after the last change).
+void ui_settings_flush(void);
 // Theme from the saved settings.
 int ui_settings_theme(void);
 void ui_settings_set_theme(int theme);
@@ -199,8 +201,7 @@ void ui_focus_text(char *buf, int n, bool short_form);
 static inline bool ui_dnd_active(void) { return g_ui.dnd; }
 // Standby's morning summary is due: SET_MORNING, the clock is set, between UI_MORNING_START
 // and UI_MORNING_END, and not during the night hours (the night face wins).
-#define UI_MORNING_START 6
-#define UI_MORNING_END   10
+// (UI_MORNING_START / UI_MORNING_END are in settings.h: its hint shows them.)
 bool ui_morning_now(void);
 // The Home clock's greeting for that local time ("Good morning", "Happy Friday", ...).
 struct tm;

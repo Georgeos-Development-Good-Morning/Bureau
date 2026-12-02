@@ -35,6 +35,7 @@
 #include "net.h"
 #include "ota_consent.h"
 #include "sdkconfig.h"
+#include "settings.h"
 #include "ui.h"
 
 static const char *TAG = "ota";
@@ -190,7 +191,7 @@ static oc_req_t open_question(httpd_req_t *req, const char *computer, const char
     new_id(fresh);
     oc_lock();
     oc_req_t r = oc_request(&s_oc, now_ms(), hub_server_req_peer(req), fresh, computer, version, older, github,
-                            ui_confirm_updates());
+                            settings_on(SET_CONFIRM_UPDATES));
     bool ours = strcmp(s_oc.id, fresh) == 0;
     char who[OC_NAME_LEN], ver[OC_VERSION_LEN];
     memcpy(who, s_oc.computer, sizeof(who));
@@ -304,7 +305,7 @@ static esp_err_t update_handler(httpd_req_t *req)
         bool ok = oc_consume(&s_oc, now_ms(), hub_server_req_peer(req), grant);
         oc_unlock();
         if (!ok) return fail(req, HTTPD_403_FORBIDDEN, "not allowed on the board (ask again)");
-    } else if (ui_confirm_updates()) {
+    } else if (settings_on(SET_CONFIRM_UPDATES)) {
         if (!legacy_wait(req)) return ESP_OK;  // the refusal is sent
     }
     // One image at a time: with two servers (HTTP and HTTPS) two uploads could otherwise write the

@@ -33,7 +33,7 @@ static bool allowed(httpd_req_t *req, esp_err_t *sent)
     bool origin_fits = httpd_req_get_hdr_value_len(req, "Origin") < sizeof(origin);
     if (origin_fits) httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
     if (httpd_req_get_hdr_value_len(req, "Host") < sizeof(host)) httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
-    switch (hub_debug_gate(g_ui.set.on[SET_DEBUG], origin_fits && hub_server_host_ok(req), origin, host,
+    switch (hub_debug_gate(settings_on(SET_DEBUG), origin_fits && hub_server_host_ok(req), origin, host,
                            !pair_no_credentials())) {
     case HUB_DEBUG_OFF:
         *sent = refuse(req, HTTPD_403_FORBIDDEN, "debug pages are off (Settings > Computer)");
