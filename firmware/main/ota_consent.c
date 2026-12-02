@@ -89,10 +89,11 @@ oc_state_t oc_status(oc_t *c, uint32_t now, uint32_t peer, const char *id)
     return c->state;
 }
 
-bool oc_consume(oc_t *c, uint32_t now, uint32_t peer, const char *id)
+bool oc_consume(oc_t *c, uint32_t now, uint32_t peer, const char *id, bool forced)
 {
     expire(c, now);
     if (c->state != OC_ALLOWED || peer != c->peer || !id_ok(c, id)) return false;
+    if (forced && !c->older) return false;  // the question never said "older"
     c->state = OC_IDLE;
     return true;
 }

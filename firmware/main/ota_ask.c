@@ -1,5 +1,6 @@
 // See ota_ask.h.
 #include "ota_ask.h"
+#include "ota.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -135,6 +136,7 @@ esp_err_t ota_ask_request_handler(httpd_req_t *req)
     hub_server_req_hdr(req, "X-Bureau-Version", version, sizeof(version));
     char source[16];
     bool github = hub_server_req_hdr(req, "X-Bureau-Source", source, sizeof(source)) && strcmp(source, "github") == 0;
+    if (ota_refuse_if_unconfirmed(req)) return ESP_OK;  // the Allow could not be used yet
     oc_req_t r = open_question(req, computer, version, hdr_is_1(req, "X-Bureau-Force"), github, id);
     if (r == OC_REQ_BUSY || r == OC_REQ_COOLDOWN) return refuse_request(req, r);
     char out[96];
@@ -163,10 +165,10 @@ esp_err_t ota_ask_status_handler(httpd_req_t *req)
 // A computer from before the question existed sends the image with no grant. It gets the
 // question too, and its request waits for the tap (bounded): the web server's one task is held
 // meanwhile, which is why companions ask first now. Returns true when the image may be taken.
-static bool legacy_wait(httpd_req_t *req)
+static bool legacy_wait(httpd_req_t *req, bool forced)
 {
     char id[OC_ID_LEN];
-    oc_req_t r = open_question(req, "an older companion", "", false, false, id);
+    oc_req_t r = open_question(req, "an older companion", "", forced, false, id);
     if (r == OC_REQ_BUSY || r == OC_REQ_COOLDOWN) {
         refuse_request(req, r);
         return false;
@@ -175,7 +177,7 @@ static bool legacy_wait(httpd_req_t *req)
     for (;;) {
         oc_lock();
         oc_state_t st = oc_status(&s_oc, now_ms(), peer, id);
-        bool spent = st == OC_ALLOWED && oc_consume(&s_oc, now_ms(), peer, id);
+        bool spent = st == OC_ALLOWED && oc_consume(&s_oc, now_ms(), peer, id, forced);
         oc_unlock();
         if (spent) return true;
         if (st != OC_ASKING && st != OC_ALLOWED) {
@@ -188,14 +190,14 @@ static bool legacy_wait(httpd_req_t *req)
     }
 }
 
-bool ota_ask_admit(httpd_req_t *req)
+bool ota_ask_admit(httpd_req_t *req, bool forced)
 {
     // Someone at the board said yes: the grant from /update/request, spent here. (With the
     // setting off, /update/request hands out an allowed grant at once.)
     char grant[OC_ID_LEN + 8];
     if (hub_server_req_hdr(req, "X-Bureau-Grant", grant, sizeof(grant)) && grant[0]) {
         oc_lock();
-        bool ok = oc_consume(&s_oc, now_ms(), hub_server_req_peer(req), grant);
+        bool ok = oc_consume(&s_oc, now_ms(), hub_server_req_peer(req), grant, forced);
         oc_unlock();
         if (!ok) {
             ESP_LOGW(TAG, "update refused: grant not valid");
@@ -203,6 +205,6 @@ bool ota_ask_admit(httpd_req_t *req)
         }
         return ok;
     }
-    if (settings_on(SET_CONFIRM_UPDATES)) return legacy_wait(req);
+    if (settings_on(SET_CONFIRM_UPDATES)) return legacy_wait(req, forced);
     return true;
 }

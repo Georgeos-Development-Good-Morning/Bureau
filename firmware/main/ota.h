@@ -10,6 +10,10 @@
 // running firmware's key.
 esp_err_t ota_update_handler(httpd_req_t *req);
 
+// The running firmware just arrived and is not confirmed yet (no update can be written until it
+// is): sends 503 "try again in N s" and returns true. Called before an Allow is asked or spent.
+bool ota_refuse_if_unconfirmed(httpd_req_t *req);
+
 // Call once at start-up. After an update, the new firmware is only kept for
 // good once it has run 30 s with Wi-Fi and the web server up; otherwise the
 // next restart (a crash included) returns to the previous one.

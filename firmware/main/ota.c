@@ -101,6 +101,30 @@ static bool version_ok(const char *img, size_t len)
 
 static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, bool forced);
 
+// The running firmware is still on trial (just updated, not yet confirmed): esp_ota_begin()
+// would refuse, and the Allow tap would be wasted. Says when to try again.
+static esp_err_t refuse_unconfirmed(httpd_req_t *req)
+{
+    int64_t up_s = esp_timer_get_time() / 1000000;
+    int wait_s = up_s < CONFIRM_AFTER_S ? (int)(CONFIRM_AFTER_S - up_s) + 5 : 10;
+    char why[96];
+    snprintf(why, sizeof(why), "the board just updated; try again in %d s\n", wait_s);
+    ESP_LOGW(TAG, "update refused: running firmware not confirmed yet");
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    return httpd_resp_sendstr(req, why);
+}
+
+bool ota_refuse_if_unconfirmed(httpd_req_t *req)
+{
+    esp_ota_img_states_t st;
+    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &st) != ESP_OK ||
+        st != ESP_OTA_IMG_PENDING_VERIFY) {
+        return false;
+    }
+    refuse_unconfirmed(req);
+    return true;
+}
+
 // POST /update: the body is the image. Headers: X-Bureau-Grant (from /update/request),
 // X-Bureau-Force: 1 installs an older image on purpose (see version_ok()).
 esp_err_t ota_update_handler(httpd_req_t *req)
@@ -113,7 +137,8 @@ esp_err_t ota_update_handler(httpd_req_t *req)
     if (req->content_len < DESC_END || req->content_len > slot->size) {
         return refuse(req, HTTPD_400_BAD_REQUEST, "wrong size for a firmware file");
     }
-    if (!ota_ask_admit(req)) return ESP_OK;  // the refusal is sent
+    if (ota_refuse_if_unconfirmed(req)) return ESP_OK;  // before the Allow tap is spent
+    if (!ota_ask_admit(req, forced)) return ESP_OK;     // the refusal is sent
     // One image at a time: with two servers (HTTP and HTTPS) two uploads could otherwise write the
     // same spare slot at once. (Before, the web server's single task made that impossible.)
     if (__atomic_exchange_n(&s_writing, true, __ATOMIC_ACQ_REL)) {
@@ -177,6 +202,10 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, bool
 
     if (err != ESP_OK) {
         if (handle) esp_ota_abort(handle);
+        if (err == ESP_ERR_OTA_ROLLBACK_INVALID_STATE) {
+            show(-1);
+            return refuse_unconfirmed(req);
+        }
         return fail_write(req, err == ESP_ERR_INVALID_ARG || err == ESP_ERR_OTA_VALIDATE_FAILED
                              ? HTTPD_400_BAD_REQUEST : HTTPD_500_INTERNAL_SERVER_ERROR,
                     err == ESP_ERR_OTA_VALIDATE_FAILED ? INVALID_IMAGE : why);
@@ -191,6 +220,9 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, bool
 
     ESP_LOGI(TAG, "update written to %s (%u bytes), restarting", slot->label, (unsigned)done);
     httpd_resp_sendstr(req, "updated; the board is restarting\n");
+    display_lock();
+    ui_settings_flush();  // a settings change still waiting for its debounce would be lost
+    display_unlock();
     vTaskDelay(pdMS_TO_TICKS(800));  // let the reply leave before the radio goes down
     esp_restart();
     return ESP_OK;

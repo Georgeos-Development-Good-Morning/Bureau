@@ -22,5 +22,6 @@ esp_err_t ota_ask_status_handler(httpd_req_t *req);
 // grant it was given (spent here), or, with "Confirm updates here" off, when it needs none. A
 // computer from before the question existed sends no grant: it gets the question too and its
 // request waits for the tap, which holds this web server's one task meanwhile (companions ask
-// first now). When false, the refusal has been sent.
-bool ota_ask_admit(httpd_req_t *req);
+// first now). `forced`: X-Bureau-Force: 1; the grant must be for an older image (the question said
+// so). When false, the refusal has been sent.
+bool ota_ask_admit(httpd_req_t *req, bool forced);

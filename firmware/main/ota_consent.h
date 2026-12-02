@@ -56,8 +56,9 @@ bool oc_answer(oc_t *c, uint32_t now, bool allow);
 // a grant that ran out. Moves a question nobody answered to OC_TIMEOUT.
 oc_state_t oc_status(oc_t *c, uint32_t now, uint32_t peer, const char *id);
 
-// Spends the grant: true once, for the right peer and id, while it is fresh.
-bool oc_consume(oc_t *c, uint32_t now, uint32_t peer, const char *id);
+// Spends the grant: true once, for the right peer and id, while it is fresh. `forced`: the image
+// is sent as an older one on purpose; only a grant whose question said so allows that.
+bool oc_consume(oc_t *c, uint32_t now, uint32_t peer, const char *id, bool forced);
 
 // A question is open (the dialog stays up).
 bool oc_asking(oc_t *c, uint32_t now);

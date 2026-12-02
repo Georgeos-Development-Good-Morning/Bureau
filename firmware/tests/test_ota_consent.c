@@ -21,30 +21,30 @@ int main(void)
 {
     oc_init(&c);
     // Nothing asked: nothing to poll, nothing to spend.
-    CHECK(oc_status(&c, 0, PC, ID) == OC_IDLE && !oc_consume(&c, 0, PC, ID) && !oc_asking(&c, 0));
+    CHECK(oc_status(&c, 0, PC, ID) == OC_IDLE && !oc_consume(&c, 0, PC, ID, false) && !oc_asking(&c, 0));
 
     // Ask, wait, Allow, send once.
     CHECK(ask(1000, PC, ID, true) == OC_REQ_ASKING);
     CHECK(oc_asking(&c, 1000) && oc_remaining_s(&c, 1000) == 60 && oc_remaining_s(&c, 31000) == 30);
     CHECK(strcmp(c.computer, "DESK-PC") == 0 && strcmp(c.version, "1.2.3") == 0);
     CHECK(oc_status(&c, 2000, PC, ID) == OC_ASKING);
-    CHECK(!oc_consume(&c, 2000, PC, ID));                       // not before the tap
+    CHECK(!oc_consume(&c, 2000, PC, ID, false));                       // not before the tap
     CHECK(oc_status(&c, 2000, PC + 1, ID) == OC_IDLE);          // another peer learns nothing
     CHECK(oc_status(&c, 2000, PC, "ffffffffffffffff") == OC_IDLE);
     CHECK(oc_answer(&c, 5000, true) && !oc_asking(&c, 5000));
     CHECK(oc_status(&c, 5000, PC, ID) == OC_ALLOWED);
-    CHECK(!oc_consume(&c, 5000, PC + 1, ID) && !oc_consume(&c, 5000, PC, "ffffffffffffffff"));
-    CHECK(oc_consume(&c, 6000, PC, ID));
-    CHECK(!oc_consume(&c, 6000, PC, ID));                       // one image per Allow
+    CHECK(!oc_consume(&c, 5000, PC + 1, ID, false) && !oc_consume(&c, 5000, PC, "ffffffffffffffff", false));
+    CHECK(oc_consume(&c, 6000, PC, ID, false));
+    CHECK(!oc_consume(&c, 6000, PC, ID, false));                       // one image per Allow
     CHECK(!oc_answer(&c, 7000, true));                          // a late tap does nothing
 
     // A grant that was not used runs out.
     CHECK(ask(10000, PC, ID, true) == OC_REQ_ASKING && oc_answer(&c, 11000, true));
-    CHECK(!oc_consume(&c, 11000 + OC_GRANT_MS, PC, ID));
+    CHECK(!oc_consume(&c, 11000 + OC_GRANT_MS, PC, ID, false));
 
     // Deny: 403 for the asker, and nobody may ask again for a while.
     CHECK(ask(1000000, PC, ID, true) == OC_REQ_ASKING && oc_answer(&c, 1001000, false));
-    CHECK(oc_status(&c, 1001000, PC, ID) == OC_DENIED && !oc_consume(&c, 1001000, PC, ID));
+    CHECK(oc_status(&c, 1001000, PC, ID) == OC_DENIED && !oc_consume(&c, 1001000, PC, ID, false));
     CHECK(ask(1002000, PC, ID, true) == OC_REQ_COOLDOWN);
     CHECK(ask(1001000 + OC_COOLDOWN_MS, PC + 1, ID, true) == OC_REQ_ASKING);
 
@@ -69,7 +69,7 @@ int main(void)
     // Setting off: allowed at once, still bound to the asker and spent once.
     oc_init(&c);
     CHECK(ask(0, PC, ID, false) == OC_REQ_ALLOWED && !oc_asking(&c, 0));
-    CHECK(oc_consume(&c, 10, PC, ID) && !oc_consume(&c, 20, PC, ID));
+    CHECK(oc_consume(&c, 10, PC, ID, false) && !oc_consume(&c, 20, PC, ID, false));
 
     // Names and versions are cleaned before they are shown.
     oc_init(&c);
@@ -77,6 +77,15 @@ int main(void)
     CHECK(!strchr(c.computer, 0x1b) && !strchr(c.computer, '\n'));
     CHECK(!strchr(c.version, ' ') && !strchr(c.version, '<') && !strchr(c.version, '\n'));
     CHECK(c.older && c.github);
+
+    // A forced (older) image needs a grant whose question said "older".
+    oc_init(&c);
+    CHECK(ask(0, PC, ID, true) == OC_REQ_ASKING && oc_answer(&c, 10, true));
+    CHECK(!oc_consume(&c, 20, PC, ID, true));                   // asked as newer, sent forced
+    CHECK(oc_consume(&c, 30, PC, ID, false));
+    oc_init(&c);
+    oc_request(&c, 0, PC, ID, "DESK-PC", "1.0.0", true, false, true);
+    CHECK(oc_answer(&c, 10, true) && oc_consume(&c, 20, PC, ID, true));
 
     // The clock may wrap.
     oc_init(&c);
