@@ -6,12 +6,12 @@
 //                          add<TAB>text    toggle<TAB>id    remove<TAB>id    clear
 //
 // There is no password: anyone on the network can edit the list. See PROTOCOL.md.
-// What is refused: any request whose Host header isn't the board's own name
-// or address (421: a site that re-pointed its domain at the board, "DNS
-// rebinding"), POSTs sent by a page from another site (a browser's Origin
-// header must match the Host), more than a few commands a second, and long
-// bodies. Saving to flash is put off a few seconds and skipped when nothing
-// changed, so a burst of edits wears the flash once.
+// What is refused, before these handlers run (the route gate, hub_proto.h): any request whose
+// Host header isn't the board's own name or address (421: a site that re-pointed its domain at
+// the board, "DNS rebinding"), and POSTs sent by a page from another site (a browser's Origin
+// header must match the Host). Here: more than a few commands a second, and long bodies.
+// Saving to flash is put off a few seconds and skipped when nothing changed, so a burst of
+// edits wears the flash once.
 #include "shopping_web.h"
 
 #include <stdlib.h>
@@ -142,73 +142,31 @@ static esp_err_t send_json(httpd_req_t *req, char *json)
     return err;
 }
 
-// Every handler starts here. A page on evil.example can make the browser
-// resolve evil.example to the board and then read the list "same-origin"; the
-// Host header still says evil.example, so it is refused.
-static bool host_refused(httpd_req_t *req)
+esp_err_t shopping_page_handler(httpd_req_t *req)
 {
-    if (hub_server_host_ok(req)) return false;
-    ESP_LOGW(TAG, "request for another host name refused");
-    httpd_resp_set_status(req, "421 Misdirected Request");
-    httpd_resp_set_type(req, "text/plain");
-    httpd_resp_sendstr(req, "unknown host name; use http://" CONFIG_BUREAU_HOSTNAME ".local\n");
-    return true;
-}
-
-static esp_err_t page_handler(httpd_req_t *req)
-{
-    if (host_refused(req)) return ESP_OK;
     httpd_resp_set_type(req, "text/html; charset=utf-8");
     httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");  // no framing by other sites' pages
     return httpd_resp_send(req, page_start, page_end - page_start - 1);  // without the final 0
 }
 
-static esp_err_t list_handler(httpd_req_t *req)
+esp_err_t shopping_list_handler(httpd_req_t *req)
 {
-    if (host_refused(req)) return ESP_OK;
     display_lock();
     char *json = list_json();
     display_unlock();
     return send_json(req, json);
 }
 
-// A browser page may only POST here if it was served by the board itself.
-// Browsers always send Origin with a POST; curl and the like send none.
-static bool same_origin(httpd_req_t *req)
-{
-    char origin[96], host[96];
-    size_t olen = httpd_req_get_hdr_value_len(req, "Origin");
-    if (olen == 0) return true;
-    if (olen >= sizeof(origin) || httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin)) != ESP_OK ||
-        httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host)) != ESP_OK) {
-        return false;
-    }
-    return hub_same_origin(origin, host);
-}
-
-// At most a burst of 10 commands, then 2 a second. Only the httpd task calls this.
+// At most a burst of 10 commands, then 2 a second. Web server tasks only (the shopping page is
+// served by the plain listener's task alone).
 static bool rate_ok(void)
 {
-    static int64_t last_us;
-    static int tokens = 10;
-    int64_t now = esp_timer_get_time();
-    int refill = (int)((now - last_us) / 500000);
-    if (refill > 0) {
-        tokens = tokens + refill > 10 ? 10 : tokens + refill;
-        last_us = now;
-    }
-    if (tokens == 0) return false;
-    tokens--;
-    return true;
+    static hub_rate_t rate = HUB_RATE_INIT(10);
+    return hub_rate_take(&rate, esp_timer_get_time(), 10, 500000);
 }
 
-static esp_err_t command_handler(httpd_req_t *req)
+esp_err_t shopping_command_handler(httpd_req_t *req)
 {
-    if (host_refused(req)) return ESP_OK;
-    if (!same_origin(req)) {
-        ESP_LOGW(TAG, "command from another site refused");
-        return httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "cross-site request");
-    }
     if (!rate_ok()) {
         httpd_resp_set_status(req, "429 Too Many Requests");
         return httpd_resp_sendstr(req, "slow down");
@@ -231,14 +189,4 @@ static esp_err_t command_handler(httpd_req_t *req)
     char *json = list_json();
     display_unlock();
     return send_json(req, json);
-}
-
-void shopping_web_register(httpd_handle_t server)
-{
-    static const httpd_uri_t page = {.uri = "/", .method = HTTP_GET, .handler = page_handler};
-    static const httpd_uri_t list = {.uri = "/api/shopping", .method = HTTP_GET, .handler = list_handler};
-    static const httpd_uri_t command = {.uri = "/api/shopping", .method = HTTP_POST, .handler = command_handler};
-    httpd_register_uri_handler(server, &page);
-    httpd_register_uri_handler(server, &list);
-    httpd_register_uri_handler(server, &command);
 }

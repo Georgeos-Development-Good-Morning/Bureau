@@ -8,9 +8,9 @@
 // key that signed the running firmware are accepted. No eFuses are involved, so
 // USB flashing always recovers. See docs/SECURITY.md.
 //
-// Before an image is taken, someone at the board says yes ("Allow?", ota_consent.h): a computer
-// asks with POST /update/request, polls GET /update/status, and sends the image with the grant
-// it was given. The Settings switch "Confirm updates here" turns the question off.
+// Before an image is taken, someone at the board says yes ("Allow?", ota_ask.h). This file starts
+// from there: POST /update takes the image (who may call it is the route gate's business,
+// hub_server.c), and a new firmware confirms itself once it has run for a while.
 #include "ota.h"
 
 #include <stdio.h>
@@ -27,13 +27,11 @@
 #include "esp_system.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
-#include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hub_proto.h"
 #include "hub_server.h"
-#include "pair.h"
 #include "net.h"
-#include "ota_consent.h"
+#include "ota_ask.h"
 #include "sdkconfig.h"
 #include "ui.h"
 
@@ -42,16 +40,10 @@ static const char *TAG = "ota";
 #define CHUNK 4096
 #define MAX_TIMEOUTS 6        // x the signed-in socket's 12 s receive timeout (hub_server.c): ~72 s of silence
 #define CONFIRM_AFTER_S 30    // a new firmware must run this long, on Wi-Fi, before it is kept
-#define LEGACY_POLL_MS 250    // a companion that doesn't ask first: how often its waiting request looks
 // Enough of the image to read its app description (esp_app_desc_t).
 #define DESC_END (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t))
 
-static oc_t s_oc;
-static SemaphoreHandle_t s_oc_lock;  // the web server task and the UI task both use s_oc
-
-static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
-static void oc_lock(void) { if (s_oc_lock) xSemaphoreTake(s_oc_lock, portMAX_DELAY); }
-static void oc_unlock(void) { if (s_oc_lock) xSemaphoreGive(s_oc_lock); }
+static volatile bool s_writing;  // an image is being written (by whichever server's task got here first)
 
 static void show(int pct)
 {
@@ -60,11 +52,19 @@ static void show(int pct)
     display_unlock();
 }
 
-static esp_err_t fail(httpd_req_t *req, httpd_err_code_t code, const char *why)
+// A request refused before it wrote anything: it never showed the progress sheet, and must not
+// hide the one the other server's request may be showing.
+static esp_err_t refuse(httpd_req_t *req, httpd_err_code_t code, const char *why)
 {
     ESP_LOGW(TAG, "update refused: %s", why);
-    show(-1);
     return httpd_resp_send_err(req, code, why);
+}
+
+// A request that owned the write (it holds s_writing) failed: the sheet comes down.
+static esp_err_t fail_write(httpd_req_t *req, httpd_err_code_t code, const char *why)
+{
+    show(-1);
+    return refuse(req, code, why);
 }
 
 // A Bureau image? esp_ota_end() checks the chip and the image's integrity but
@@ -98,226 +98,30 @@ static bool version_ok(const char *img, size_t len)
 #define INVALID_IMAGE "not valid firmware"
 #endif
 
-// ---- the question on the screen -------------------------------------------------------------
-
-static void ask_answer(bool allow)  // UI task
-{
-    oc_lock();
-    bool applied = oc_answer(&s_oc, now_ms(), allow);
-    oc_unlock();
-    if (applied) ESP_LOGI(TAG, "firmware update %s on the board", allow ? "allowed" : "refused");
-}
-
-static bool ask_still_open(void)  // UI task
-{
-    oc_lock();
-    bool open = oc_asking(&s_oc, now_ms());
-    oc_unlock();
-    return open;
-}
-
-static void ask_show(const char *computer, const char *version, bool older, bool github)
-{
-    static const ui_update_ask_cb_t cb = {.answer = ask_answer, .still_open = ask_still_open};
-    display_lock();
-    ui_update_ask(computer, version, older, github, &cb);
-    display_unlock();
-}
-
-// ---- who may ask ----------------------------------------------------------------------------
-
-// What every request here needs first. Sends the refusal itself; true when the caller may go on.
-static bool caller_ok(httpd_req_t *req)
-{
-    char token[80] = "";
-    // No web page ever needs this, and browsers always send Origin with a POST:
-    // refuse them all, so a page re-pointing its domain at the board (DNS
-    // rebinding) can't even try tokens here.
-    if (httpd_req_get_hdr_value_len(req, "Origin") != 0) {
-        fail(req, HTTPD_403_FORBIDDEN, "not from a web page");
-        return false;
-    }
-    if (pair_no_credentials()) {
-        // Anyone on the network knows "change-me".
-        fail(req, HTTPD_403_FORBIDDEN, "pair a computer first (bureau pair)");
-        return false;
-    }
-    if (httpd_req_get_hdr_value_str(req, "X-Bureau-Token", token, sizeof(token)) != ESP_OK ||
-        !hub_server_req_token_ok(req, token)) {  // a wrong token pauses this sender only
-        fail(req, HTTPD_401_UNAUTHORIZED, "bad token");
-        return false;
-    }
-    return true;
-}
-
-static bool hdr(httpd_req_t *req, const char *name, char *out, size_t cap)
-{
-    out[0] = 0;
-    return httpd_req_get_hdr_value_len(req, name) < cap && httpd_req_get_hdr_value_str(req, name, out, cap) == ESP_OK;
-}
-
-static bool hdr_is_1(httpd_req_t *req, const char *name)
-{
-    char v[4];
-    return hdr(req, name, v, sizeof(v)) && strcmp(v, "1") == 0;
-}
-
-static const char *state_name(oc_state_t s)
-{
-    switch (s) {
-    case OC_ASKING: return "asking";
-    case OC_ALLOWED: return "allowed";
-    case OC_DENIED: return "denied";
-    case OC_TIMEOUT: return "timeout";
-    default: return "unknown";
-    }
-}
-
-static void new_id(char *out)  // OC_ID_LEN bytes
-{
-    uint32_t r[2];
-    esp_fill_random(r, sizeof(r));
-    snprintf(out, OC_ID_LEN, "%08x%08x", (unsigned)r[0], (unsigned)r[1]);
-}
-
-// Opens a question (or allows without one, when the setting is off). Fills `id` with the one the
-// asker polls with. Shows the dialog for a new question. The request's own failure replies are
-// sent by the callers from the result.
-static oc_req_t open_question(httpd_req_t *req, const char *computer, const char *version, bool older,
-                              bool github, char *id)
-{
-    char fresh[OC_ID_LEN];
-    new_id(fresh);
-    oc_lock();
-    oc_req_t r = oc_request(&s_oc, now_ms(), hub_server_req_peer(req), fresh, computer, version, older, github,
-                            ui_confirm_updates());
-    bool ours = strcmp(s_oc.id, fresh) == 0;
-    char who[OC_NAME_LEN], ver[OC_VERSION_LEN];
-    memcpy(who, s_oc.computer, sizeof(who));
-    memcpy(ver, s_oc.version, sizeof(ver));
-    strcpy(id, s_oc.id);
-    oc_unlock();
-    if (r == OC_REQ_ASKING && ours) {
-        ESP_LOGI(TAG, "asking on the board whether to install firmware");
-        ask_show(who, ver, older, github);
-    }
-    return r;
-}
-
-// esp_http_server has no enum for 409 / 429: set the status line by hand.
-static esp_err_t fail_status(httpd_req_t *req, const char *status, const char *why)
-{
-    ESP_LOGW(TAG, "update request refused: %s", why);
-    httpd_resp_set_status(req, status);
-    return httpd_resp_sendstr(req, why);
-}
-
-static esp_err_t refuse_request(httpd_req_t *req, oc_req_t r)
-{
-    if (r == OC_REQ_BUSY) return fail_status(req, "409 Conflict", "another update is waiting for an answer on the board");
-    return fail_status(req, "429 Too Many Requests", "refused a moment ago; wait a little before asking again");
-}
-
-// POST /update/request: "may I install firmware?" No body. Headers: X-Bureau-Computer (who asks),
-// X-Bureau-Version (the image's version, as the asker read it), X-Bureau-Force: 1 (an older one on
-// purpose), X-Bureau-Source: github (found on GitHub). The answer says how to ask again.
-static esp_err_t request_handler(httpd_req_t *req)
-{
-    if (!caller_ok(req)) return ESP_OK;
-    char computer[64], version[48], id[OC_ID_LEN];
-    hdr(req, "X-Bureau-Computer", computer, sizeof(computer));
-    hdr(req, "X-Bureau-Version", version, sizeof(version));
-    char source[16];
-    bool github = hdr(req, "X-Bureau-Source", source, sizeof(source)) && strcmp(source, "github") == 0;
-    oc_req_t r = open_question(req, computer, version, hdr_is_1(req, "X-Bureau-Force"), github, id);
-    if (r == OC_REQ_BUSY || r == OC_REQ_COOLDOWN) return refuse_request(req, r);
-    char out[96];
-    snprintf(out, sizeof(out), "{\"id\":\"%s\",\"state\":\"%s\",\"wait_s\":%d}\n", id,
-             r == OC_REQ_ALLOWED ? "allowed" : "asking", OC_ASK_MS / 1000);
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, out);
-}
-
-// GET /update/status, X-Bureau-Grant: <id>: where the question stands. Short, so the web server's
-// one task is never held.
-static esp_err_t status_handler(httpd_req_t *req)
-{
-    if (!caller_ok(req)) return ESP_OK;
-    char id[OC_ID_LEN + 8];
-    hdr(req, "X-Bureau-Grant", id, sizeof(id));
-    oc_lock();
-    uint32_t now = now_ms();
-    oc_state_t st = oc_status(&s_oc, now, hub_server_req_peer(req), id);
-    int left = oc_remaining_s(&s_oc, now);
-    oc_unlock();
-    char out[80];
-    snprintf(out, sizeof(out), "{\"state\":\"%s\",\"remaining_s\":%d}\n", state_name(st), left);
-    httpd_resp_set_type(req, "application/json");
-    return httpd_resp_sendstr(req, out);
-}
-
-// A computer from before the question existed sends the image with no grant. It gets the
-// question too, and its request waits for the tap (bounded): the web server's one task is held
-// meanwhile, which is why companions ask first now. Returns true when the image may be taken.
-static bool legacy_wait(httpd_req_t *req)
-{
-    char id[OC_ID_LEN];
-    oc_req_t r = open_question(req, "an older companion", "", false, false, id);
-    if (r == OC_REQ_BUSY || r == OC_REQ_COOLDOWN) {
-        refuse_request(req, r);
-        return false;
-    }
-    uint32_t peer = hub_server_req_peer(req);
-    for (;;) {
-        oc_lock();
-        oc_state_t st = oc_status(&s_oc, now_ms(), peer, id);
-        bool spent = st == OC_ALLOWED && oc_consume(&s_oc, now_ms(), peer, id);
-        oc_unlock();
-        if (spent) return true;
-        if (st != OC_ASKING && st != OC_ALLOWED) {
-            fail(req, HTTPD_403_FORBIDDEN, st == OC_DENIED ? "refused on the board" : "nobody answered on the board");
-            return false;
-        }
-        vTaskDelay(pdMS_TO_TICKS(LEGACY_POLL_MS));
-    }
-}
-
-static bool s_writing;  // an image is being written (guarded by s_oc_lock)
 static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, bool forced);
 
-static esp_err_t update_handler(httpd_req_t *req)
+// POST /update: the body is the image. Headers: X-Bureau-Grant (from /update/request),
+// X-Bureau-Force: 1 installs an older image on purpose (see version_ok()).
+esp_err_t ota_update_handler(httpd_req_t *req)
 {
-    if (!caller_ok(req)) return ESP_OK;
-    // X-Bureau-Force: 1 installs an older image on purpose (see version_ok()).
-    bool forced = hdr_is_1(req, "X-Bureau-Force");
+    char force[4];
+    bool forced = hub_server_req_hdr(req, "X-Bureau-Force", force, sizeof(force)) && strcmp(force, "1") == 0;
     hub_server_trust_socket(httpd_req_to_sockfd(req));  // the image may stall over weak Wi-Fi
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
-    if (!slot) return fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no spare firmware slot");
+    if (!slot) return refuse(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no spare firmware slot");
     if (req->content_len < DESC_END || req->content_len > slot->size) {
-        return fail(req, HTTPD_400_BAD_REQUEST, "wrong size for a firmware file");
+        return refuse(req, HTTPD_400_BAD_REQUEST, "wrong size for a firmware file");
     }
-    // Someone at the board said yes: the grant from /update/request, spent here. (With the
-    // setting off, /update/request hands out an allowed grant at once.)
-    char grant[OC_ID_LEN + 8];
-    if (hdr(req, "X-Bureau-Grant", grant, sizeof(grant)) && grant[0]) {
-        oc_lock();
-        bool ok = oc_consume(&s_oc, now_ms(), hub_server_req_peer(req), grant);
-        oc_unlock();
-        if (!ok) return fail(req, HTTPD_403_FORBIDDEN, "not allowed on the board (ask again)");
-    } else if (ui_confirm_updates()) {
-        if (!legacy_wait(req)) return ESP_OK;  // the refusal is sent
-    }
+    if (!ota_ask_admit(req)) return ESP_OK;  // the refusal is sent
     // One image at a time: with two servers (HTTP and HTTPS) two uploads could otherwise write the
     // same spare slot at once. (Before, the web server's single task made that impossible.)
-    oc_lock();
-    bool busy = s_writing;
-    s_writing = true;
-    oc_unlock();
-    if (busy) return fail_status(req, "409 Conflict", "another update is being installed");
+    if (__atomic_exchange_n(&s_writing, true, __ATOMIC_ACQ_REL)) {
+        ESP_LOGW(TAG, "update refused: another update is being installed");
+        httpd_resp_set_status(req, "409 Conflict");
+        return httpd_resp_sendstr(req, "another update is being installed");
+    }
     esp_err_t r = write_image(req, slot, forced);
-    oc_lock();
-    s_writing = false;
-    oc_unlock();
+    __atomic_store_n(&s_writing, false, __ATOMIC_RELEASE);
     return r;
 }
 
@@ -325,7 +129,7 @@ static esp_err_t update_handler(httpd_req_t *req)
 static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, bool forced)
 {
     char *buf = heap_caps_malloc(CHUNK, MALLOC_CAP_SPIRAM);
-    if (!buf) return fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
+    if (!buf) return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
 
     // Erase as the image arrives, not the whole 7 MB slot up front: that took
     // long enough for the sender to give up.
@@ -372,16 +176,16 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, bool
 
     if (err != ESP_OK) {
         if (handle) esp_ota_abort(handle);
-        return fail(req, err == ESP_ERR_INVALID_ARG || err == ESP_ERR_OTA_VALIDATE_FAILED
+        return fail_write(req, err == ESP_ERR_INVALID_ARG || err == ESP_ERR_OTA_VALIDATE_FAILED
                              ? HTTPD_400_BAD_REQUEST : HTTPD_500_INTERNAL_SERVER_ERROR,
                     err == ESP_ERR_OTA_VALIDATE_FAILED ? INVALID_IMAGE : why);
     }
     // esp_ota_end checks that what arrived really is firmware for this chip,
     // complete and undamaged (checksum and SHA-256). It frees the handle.
     // With the signed profile it also checks the signature against the running firmware's key.
-    if (esp_ota_end(handle) != ESP_OK) return fail(req, HTTPD_400_BAD_REQUEST, INVALID_IMAGE);
+    if (esp_ota_end(handle) != ESP_OK) return fail_write(req, HTTPD_400_BAD_REQUEST, INVALID_IMAGE);
     if (esp_ota_set_boot_partition(slot) != ESP_OK) {
-        return fail(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't switch firmware slot");
+        return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't switch firmware slot");
     }
 
     ESP_LOGI(TAG, "update written to %s (%u bytes), restarting", slot->label, (unsigned)done);
@@ -389,23 +193,6 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, bool
     vTaskDelay(pdMS_TO_TICKS(800));  // let the reply leave before the radio goes down
     esp_restart();
     return ESP_OK;
-}
-
-// Called once per server (HTTP and HTTPS); the shared state is set up by the first call, at
-// start, before either server takes requests.
-void ota_register(httpd_handle_t server)
-{
-    static StaticSemaphore_t lock_buf;
-    if (!s_oc_lock) {
-        s_oc_lock = xSemaphoreCreateMutexStatic(&lock_buf);
-        oc_init(&s_oc);
-    }
-    static const httpd_uri_t update = {.uri = "/update", .method = HTTP_POST, .handler = update_handler};
-    static const httpd_uri_t request = {.uri = "/update/request", .method = HTTP_POST, .handler = request_handler};
-    static const httpd_uri_t status = {.uri = "/update/status", .method = HTTP_GET, .handler = status_handler};
-    httpd_register_uri_handler(server, &update);
-    httpd_register_uri_handler(server, &request);
-    httpd_register_uri_handler(server, &status);
 }
 
 static void confirm_task(void *arg)

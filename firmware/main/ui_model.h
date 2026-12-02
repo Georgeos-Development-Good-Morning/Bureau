@@ -91,6 +91,12 @@ typedef struct {
 
 extern ui_model_t g_ui;
 
+// A switch of Settings (an index of settings.h's on[]), for a task other than the UI's: the web
+// server asks "is Debug pages on?" and "Confirm updates here?" while the UI task may be flipping
+// them. One flag read, so no lock; this is the one way to do it, so a settings change that needs
+// more (a table, a lock) has one place to make it.
+bool ui_setting_on(int id);
+
 // ---- events sent to every page ------------------------------------------------------------
 enum {
     UI_EV_STATS,      // g_ui.stats / hist changed
