@@ -76,8 +76,8 @@ static void accent_retarget(bool animate);
 
 // A run of toggles is one write: the save waits until SETTINGS_SAVE_DELAY_MS after the last
 // change (NVS is small and wears; settings_save skips what did not change). A power cut in
-// that window loses only those last taps; the restarts the firmware makes itself (an update, a
-// new identity) happen long after a person's last tap.
+// that window loses only those last taps. The restarts the firmware makes itself (an update,
+// a new identity) can follow a tap closely, so they call ui_settings_flush() first.
 #define SETTINGS_SAVE_DELAY_MS 2000
 static lv_timer_t *s_save_timer;
 static bool s_save_dirty;
@@ -165,7 +165,9 @@ static void focus_finish(bool done)
     dnd_check();
     ui_nav_broadcast(UI_EV_FOCUS);
     if (!done) return;
-    // Do not disturb just ended (unless it is on anyway): a little celebration.
+    // Do not disturb just ended (unless it is on anyway): a little celebration, but not over
+    // Standby (the night face above all), where the session just ends quietly.
+    if (ui_ambient_active()) return;
     ui_toast("Focus done. Nice work!", TK.ok);
     ui_confetti(0, 0, UI_SCREEN_W, UI_SCREEN_H);
     ui_sound_event(UI_SOUND_DONE);
@@ -222,6 +224,7 @@ static uint32_t accent_target(void)
 }
 
 uint32_t ui_music_accent(void) { return s_accent_now; }
+uint32_t ui_music_accent_target(void) { return s_accent_to; }
 
 static void accent_step(void *var, int32_t v)
 {

@@ -87,11 +87,10 @@ bool weather_parse(const char *body, size_t len, ui_weather_t *out)
     float temp = number_at(current, "temperature_2m", 0, UI_WX_NONE);
     out->valid = temp > UI_WX_NONE / 2;
     out->temp = out->valid ? temp : 0;
-    out->code = code_at(current, "weather_code", 0);
-    if (out->code < 0) out->code = 0;
+    out->code = code_at(current, "weather_code", 0);  // -1 = unknown
     out->is_day = number_at(current, "is_day", 0, 1) > 0.5f;
-    out->high = number_at(daily, "temperature_2m_max", 0, out->temp);
-    out->low = number_at(daily, "temperature_2m_min", 0, out->temp);
+    out->high = number_at(daily, "temperature_2m_max", 0, UI_WX_NONE);
+    out->low = number_at(daily, "temperature_2m_min", 0, UI_WX_NONE);
 
     out->feels = number_at(current, "apparent_temperature", 0, UI_WX_NONE);
     out->humidity = percent_at(current, "relative_humidity_2m", 0);

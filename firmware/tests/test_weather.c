@@ -89,7 +89,8 @@ int main(void)
 
     // Only the current temperature (what the board used to ask for): the rest is unknown, not 0.
     CHECK(parse("{\"current\":{\"temperature_2m\":-12.5}}", &w));
-    CHECK(w.valid && w.temp < -12.49f && w.high < -12.49f && w.low < -12.49f && w.is_day);
+    CHECK(w.valid && w.temp < -12.49f && w.high <= UI_WX_NONE && w.low <= UI_WX_NONE && w.is_day);
+    CHECK(w.code == -1);  // no conditions: unknown, not "Clear"
     CHECK(w.n_hours == 0 && w.n_days == 0);
     CHECK(w.feels <= UI_WX_NONE && w.humidity == -1 && w.wind_kmh < 0 && w.wind_dir == -1);
     CHECK(w.uv < 0 && w.rain_mm < 0 && w.rain_pct == -1);
@@ -102,7 +103,8 @@ int main(void)
                 "\"sunset\":[\"2026-11-28T16:1x\"],\"temperature_2m_max\":[22],\"temperature_2m_min\":[18],"
                 "\"weather_code\":[3],\"time\":[\"2026-13-01\"]}}",
                 &w));
-    CHECK(w.humidity == 100 && w.wind_dir == -1 && w.wind_kmh < 0 && w.feels <= UI_WX_NONE && w.code == 0);
+    CHECK(w.humidity == 100 && w.wind_dir == -1 && w.wind_kmh < 0 && w.feels <= UI_WX_NONE && w.code == -1);
+    CHECK(w.high > 21.9f && w.low > 17.9f);
     CHECK(w.updated == -1 && w.rain_pct == -1 && w.sunrise == -1 && w.sunset == -1);
     CHECK(w.n_days == 1 && w.days[0].wday == -1);  // a day with a bad date keeps its weather
     CHECK(parse("{\"current\":{\"temperature_2m\":5,\"wind_direction_10m\":360}}", &w) && w.wind_dir == 0);

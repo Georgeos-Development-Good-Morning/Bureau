@@ -8,7 +8,8 @@
 // "watch" = stay on the given tab and write 8 seconds of frames,
 // "stale" = stats arrive, then the PC goes away for 4 minutes ("last seen"),
 // "extreme" = 100 % everywhere, 105 °C, 9999 Mb/s, an empty disk, an 80-character title,
-// "notemp" = no temperatures reported, "paused" = the track is paused.
+// "notemp" = no temperatures reported, "paused" = the track is paused,
+// "unknown" = no network speeds, and two countdowns (the soonest among them) without days.
 // tab: home (default), system, music, shortcuts, lights, shopping, transit, agenda, github, weather, settings,
 //      the set-up screens (sim_net.c: wifi, wifi-scanning, wifi-empty, wifi-pass, wifi-pass-shown,
 //      wifi-connecting, wifi-fail, wifi-fail-notfound, wifi-fail-timeout, pair, settings-wifi, settings-pc),
@@ -232,6 +233,7 @@ int main(int argc,char**argv){
       for(int i=0;i<UI_WX_DAYS;i++){ wx.days[i].high=48.9f; wx.days[i].low=-38.6f; wx.days[i].code=95; wx.days[i].rain_pct=100; }
     }
     if(!strcmp(wxd,"current")){
+      wx.code=-1; wx.high=wx.low=UI_WX_NONE;  // what weather_parse() makes of an answer with only the temperature
       wx.feels=UI_WX_NONE; wx.humidity=-1; wx.wind_kmh=-1; wx.wind_dir=-1; wx.uv=-1; wx.rain_mm=-1; wx.rain_pct=-1;
       wx.sunrise=wx.sunset=wx.sunrise_next=wx.updated=-1; wx.n_hours=wx.n_days=0;
     }
@@ -243,6 +245,7 @@ int main(int argc,char**argv){
                 .net_down_kbps=2311.9,.net_up_kbps=120.4,.disk_used_gb=412.3,.disk_total_gb=953.8};
   if(!strcmp(st,"busy")){ s.cpu_load=96; s.cpu_temp=88; s.ram_pct=84; s.ram_used_mb=27525; }
   if(!strcmp(st,"notemp")){ s.cpu_temp=-1; s.gpu_temp=-1; }
+  if(!strcmp(st,"unknown")){ s.net_down_kbps=-1; s.net_up_kbps=-1; }
   cJSON*med=fx("media",!strcmp(st,"extreme")?"long-titles":"playing"); cJSON*md=fx_data(med);
   if(!strcmp(st,"paused")) fx_set(md,"playing",cJSON_CreateFalse());
   if(!strcmp(st,"extreme")){
@@ -271,6 +274,7 @@ int main(int argc,char**argv){
     strcpy(cd[1].title,"Rendez-vous chez l'ostéopathe et la kinésithérapeute"); cd[1].days=0;
     strcpy(cd[2].title,"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"); cd[2].days=1; }
   for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; }
+  if(!strcmp(st,"unknown")){ cd[0].days=-1; cd[2].days=-1; }
   // BUREAU_SITES=failed: one check itself failed; checkfailed: two (protocol/fixtures/uptime).
   const char*sites=getenv("BUREAU_SITES");
   const char*up=sites && !strcmp(sites,"failed") ? "check-failed" : sites && !strcmp(sites,"checkfailed") ? "checks-failed" : "one-down";

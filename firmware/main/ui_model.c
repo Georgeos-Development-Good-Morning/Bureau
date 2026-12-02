@@ -217,6 +217,16 @@ void ui_set_countdowns(const ui_countdown_t *events, int n)
 
 static void clear_countdowns(void) { g_ui.n_countdowns = 0; }
 
+const ui_countdown_t *ui_countdown_next(void)
+{
+    const ui_countdown_t *best = NULL;
+    for (int i = 0; i < g_ui.n_countdowns; i++) {
+        const ui_countdown_t *e = &g_ui.countdowns[i];
+        if (!best || (e->days >= 0 && (best->days < 0 || e->days < best->days))) best = e;
+    }
+    return best;
+}
+
 void ui_set_sites(const ui_site_t *sites, int n)
 {
     if (n > UI_MAX_SITES) n = UI_MAX_SITES;

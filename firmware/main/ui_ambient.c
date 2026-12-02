@@ -219,26 +219,27 @@ static void comp_refresh(int i)
     if (!comp_wanted(i)) return;
     if (i == C_WEATHER) {
         const ui_weather_t *w = &g_ui.weather;
-        int kind = ui_wx_kind(w->code);
+        bool known = w->code >= 0;  // the forecast may leave the conditions out
+        int kind = known ? ui_wx_kind(w->code) : -1;
+        int key = known ? kind * 2 + w->is_day : 99;  // 99: no icon
         // At night the coloured icon stays out: dim red text only.
-        if (!A.night && A.wx_drawn != kind * 2 + w->is_day) {
-            A.wx_drawn = kind * 2 + w->is_day;
-            ui_wx_icon(c->icon, 56, kind, w->is_day, A.pal.bg);
+        if (!A.night && A.wx_drawn != key) {
+            A.wx_drawn = key;
+            if (known) ui_wx_icon(c->icon, 56, kind, w->is_day, A.pal.bg);
+            else lv_obj_clean(c->icon);
         }
         snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
         set_text(c->line1, buf);
-        set_text(c->line2, ui_wx_text(kind));
+        set_text(c->line2, known ? ui_wx_text(kind) : UI_DASH);
     } else if (i == C_AGENDA) {
-        const ui_countdown_t *e = &g_ui.countdowns[0];
-        for (int k = 1; k < g_ui.n_countdowns; k++) {
-            if (g_ui.countdowns[k].days < e->days) e = &g_ui.countdowns[k];
-        }
+        const ui_countdown_t *e = ui_countdown_next();
         set_text(c->line1, e->title);
-        if (e->days <= 0) snprintf(buf, sizeof(buf), "%s", "Today");
+        if (e->days < 0) snprintf(buf, sizeof(buf), "%s", UI_DASH);  // unknown
+        else if (e->days == 0) snprintf(buf, sizeof(buf), "%s", "Today");
         else if (e->days == 1) snprintf(buf, sizeof(buf), "%s", "Tomorrow");
         else snprintf(buf, sizeof(buf), "In %d days", e->days);
         set_text(c->line2, buf);
-        lv_obj_set_style_text_color(c->line2, UI_HEX(e->days <= 0 && !A.night ? A.pal.hot : A.pal.fg2), 0);
+        lv_obj_set_style_text_color(c->line2, UI_HEX(e->days == 0 && !A.night ? A.pal.hot : A.pal.fg2), 0);
     } else {
         set_text(c->line1, g_ui.media.title);
         set_text(c->line2, g_ui.media.artist);
@@ -341,15 +342,15 @@ static const ui_transit_dep_t *bus_next(void)
     return best;
 }
 
-// Today's and tomorrow's events, soonest first (at most M_ROWS); returns how many.
+// Today's and tomorrow's events, soonest first (at most M_ROWS); returns how many. An event
+// whose days are unknown is neither.
 static int agenda_soon(const ui_countdown_t *out[M_ROWS])
 {
     int n = 0;
     if (!ui_tab_available(UI_TAB_AGENDA)) return 0;
     for (int day = 0; day <= 1; day++) {
         for (int i = 0; i < g_ui.n_countdowns && n < M_ROWS; i++) {
-            int d = g_ui.countdowns[i].days < 0 ? 0 : g_ui.countdowns[i].days;
-            if (d == day) out[n++] = &g_ui.countdowns[i];
+            if (g_ui.countdowns[i].days == day) out[n++] = &g_ui.countdowns[i];
         }
     }
     return n;
@@ -404,22 +405,28 @@ static bool card_fill(int i)
     case M_WEATHER: {
         const ui_weather_t *w = &g_ui.weather;
         if (!w->valid || !g_ui.set.on[SET_HOME_WEATHER]) return false;
-        int kind = ui_wx_kind(w->code);
-        if (A.m_wx_drawn != kind * 2 + w->is_day) {
-            A.m_wx_drawn = kind * 2 + w->is_day;
+        bool known = w->code >= 0;
+        int kind = known ? ui_wx_kind(w->code) : -1;
+        int key = known ? kind * 2 + w->is_day : 99;  // 99: no icon
+        if (A.m_wx_drawn != key) {
+            A.m_wx_drawn = key;
             lv_obj_clean(c->icon);
-            ui_wx_icon(c->icon, A.analog ? 44 : 36, kind, w->is_day, A.analog ? p->bg : p->dial);
+            if (known) ui_wx_icon(c->icon, A.analog ? 44 : 36, kind, w->is_day, A.analog ? p->bg : p->dial);
         }
+        const char *cond = known ? ui_wx_text(kind) : UI_DASH;
+        char hi[16], lo[16];
+        ui_degrees_text(hi, sizeof(hi), w->high);
+        ui_degrees_text(lo, sizeof(lo), w->low);
         if (c->cap) set_text(c->cap, "WEATHER");
-        snprintf(b2, sizeof(b2), "%s %d° · %s %d°", "High", ui_degrees(w->high), "Low", ui_degrees(w->low));
+        snprintf(b2, sizeof(b2), "%s %s · %s %s", "High", hi, "Low", lo);
         if (A.analog) {
-            snprintf(buf, sizeof(buf), "%d° · %s", ui_degrees(w->temp), ui_wx_text(kind));
+            snprintf(buf, sizeof(buf), "%d° · %s", ui_degrees(w->temp), cond);
             set_text(c->main, buf);
             set_text(c->sub, b2);
         } else {
             snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
             set_text(c->main, buf);
-            set_text(c->sub, ui_wx_text(kind));
+            set_text(c->sub, cond);
             set_text(c->sub2, b2);
         }
         set_text(c->unit, "");
@@ -431,7 +438,7 @@ static bool card_fill(int i)
         if (!n) return false;
         // Digital: the day is the heading, and tomorrow's events get their own heading under
         // today's (the titles keep the card's width). Analog: the day right of each title.
-        bool today = e[0]->days <= 0;
+        bool today = e[0]->days == 0;
         if (c->cap) {
             set_text(c->cap, today ? "TODAY" : "TOMORROW");
             ui_text_color(c->cap, today ? p->hot : p->fg2);
@@ -444,8 +451,8 @@ static bool card_fill(int i)
                 continue;
             }
             set_text(c->row[k], e[k]->title);
-            bool t = e[k]->days <= 0;
-            bool heading = !A.analog && k > 0 && t != (e[k - 1]->days <= 0);
+            bool t = e[k]->days == 0;
+            bool heading = !A.analog && k > 0 && t != (e[k - 1]->days == 0);
             ui_show(c->when[k], A.analog || heading);
             if (A.analog) {
                 set_text(c->when[k], t ? "Today" : "Tomorrow");
@@ -673,11 +680,15 @@ static void alert_refresh(void)
     char buf[96];
     ui_claude_alert_text(buf, sizeof(buf), i, true);
     set_text(A.alert_text, buf);
-    // A very long project name ends in "..." rather than running off the screen.
+    // A very long project name ends in "..." on its one line rather than running off the
+    // screen or wrapping onto the date.
     int room = UI_SCREEN_W - 2 * 48 - 18;
-    bool fits = lv_text_get_width(buf, strlen(buf), FT.label, 0) <= room;
-    lv_label_set_long_mode(A.alert_text, fits ? LV_LABEL_LONG_WRAP : LV_LABEL_LONG_DOT);
-    lv_obj_set_width(A.alert_text, fits ? LV_SIZE_CONTENT : room);
+    if (lv_text_get_width(buf, strlen(buf), FT.label, 0) <= room) {
+        lv_label_set_long_mode(A.alert_text, LV_LABEL_LONG_WRAP);
+        lv_obj_set_size(A.alert_text, LV_SIZE_CONTENT, LV_SIZE_CONTENT);
+    } else {
+        ui_one_line(A.alert_text, room);
+    }
 }
 
 // ---- building -------------------------------------------------------------------------------

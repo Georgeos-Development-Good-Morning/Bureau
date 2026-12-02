@@ -308,7 +308,7 @@ static void build(void)
     lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
     lv_obj_set_style_bg_color(s_root, UI_HEX(TK.bg), 0);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
-    g_ui.hold_ambient = true;
+    g_ui.hold_ambient |= UI_HOLD_SELFTEST;
 
     // Header: back, icon, title.
     lv_obj_t *back = ui_icon_btn(s_root, LV_SYMBOL_LEFT, UI_TAP, UI_BTN_SECONDARY, back_cb, NULL);
@@ -400,7 +400,7 @@ static void forget(void)
     if (s_root) lv_obj_delete(s_root);
     s_root = s_area = s_dot = s_vline = s_hline = s_xy = NULL;
     s_wifi = s_mem = s_rtc = s_sys = s_write = s_mic_bar = s_mic_val = s_batt = s_sd = s_vol = NULL;
-    g_ui.hold_ambient = false;
+    g_ui.hold_ambient &= (uint8_t)~UI_HOLD_SELFTEST;
 }
 
 // ---- API --------------------------------------------------------------------------------------

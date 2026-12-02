@@ -22,6 +22,9 @@
 #define UI_LYRIC_LEN 160  // one lyric line (the parser keeps up to HUB_LYRIC_TEXT_LEN bytes)
 #define UI_CHART_POINTS 60  // samples kept for the System charts and Home's sparkline
 
+// Who holds Standby off (g_ui.hold_ambient): System's performance mode, set-up, the self-test.
+enum { UI_HOLD_PERF = 1, UI_HOLD_SETUP = 2, UI_HOLD_SELFTEST = 4 };
+
 typedef struct {
     settings_t set;
     uint32_t caps;
@@ -82,7 +85,9 @@ typedef struct {
         int pct;        // 0-100
         bool charging;
     } power;
-    bool hold_ambient;  // something full-screen is up (System's performance mode): no Standby on idle
+    // Something full-screen is up: no Standby (nor screen-off) on idle. One UI_HOLD_* bit per
+    // owner, each setting and clearing only its own (set-up can close over the self-test).
+    uint8_t hold_ambient;
     bool dnd;           // do not disturb is in effect now (ui_dnd_active(); UI_EV_DND when it flips)
     int8_t dnd_override;  // night schedule only: -1 none, 0 / 1 forced off / on until the night starts or ends
     bool focus_on;        // a focus session is running (ui_focus_*): do not disturb until it ends
@@ -142,6 +147,9 @@ int ui_pc_event(int kind);
 // UI_PC_* it cleared; the caller tells the pages (ui_pc_event). Shortcuts and the last action
 // result are kept, and so are the last stats (have_stats goes false: "last seen 4 min ago").
 uint32_t ui_model_forget_pc(void);
+// The countdown to show as "up next": the fewest days left; one whose days are unknown
+// (days < 0) only when no other is known. NULL when there are none.
+const ui_countdown_t *ui_countdown_next(void);
 
 // Music: a seek / volume change asked for on the board. Clamps the value and marks it pending;
 // false when the player can't do it (nothing changes, nothing should be sent).

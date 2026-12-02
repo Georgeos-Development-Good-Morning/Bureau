@@ -131,14 +131,15 @@ void ui_open_tab_cb(lv_event_t *e);
 void ui_rebuild(void);
 // Saves g_ui.set and applies it (visibility, animations).
 void ui_settings_changed(void);
-// Writes what ui_settings_changed() has been holding back (it saves ~2 s after the last change).
-void ui_settings_flush(void);
 // Theme from the saved settings.
 int ui_settings_theme(void);
 void ui_settings_set_theme(int theme);
 // The colour of the music widgets: the artwork's accent when the companion sent one,
 // faded in over UI_DUR_SLOW (instantly without animations); else the theme's music colour.
 uint32_t ui_music_accent(void);
+// Where that fade ends (the colour itself when it isn't fading): for large areas, which take
+// the new colour at once rather than being redrawn on every frame of the fade.
+uint32_t ui_music_accent_target(void);
 // Music: ask the companion to seek / set the volume (only call when can_seek / can_volume).
 // The board shows the new value at once, marked pending (g_ui.media.*_pending; ui_model.h).
 void ui_media_seek(int seconds);

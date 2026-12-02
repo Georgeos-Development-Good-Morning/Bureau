@@ -472,6 +472,7 @@ static void unpair_cb(lv_event_t *e)
 static void renew_ok(void *user)
 {
     (void)user;
+    ui_settings_flush();    // a toggle from the last 2 s would be lost in the restart
     tls_identity_renew();   // restarts the board
 }
 

@@ -77,8 +77,8 @@ typedef struct {
 
 typedef struct {
     bool valid;
-    float temp, high, low;  // deg C: now, today's maximum and minimum
-    int code;               // WMO weather code, as Open-Meteo reports it
+    float temp, high, low;  // deg C: now, today's maximum and minimum (UI_WX_NONE = unknown)
+    int code;               // WMO weather code, as Open-Meteo reports it; -1 = unknown
     bool is_day;
     // Details; each may be missing from the forecast.
     float feels;            // apparent temperature, UI_WX_NONE = unknown
@@ -176,7 +176,7 @@ typedef struct {
 
 typedef struct {
     char title[64];
-    int days;        // 0 = today
+    int days;        // 0 = today; < 0 = unknown (the computer sent none)
     int month, day;  // 1-12, 1-31
 } ui_countdown_t;
 
@@ -315,3 +315,5 @@ const char *ui_tab_key(int tab);
 void ui_show_launcher(bool open);
 // Switches theme (0 Midnight, 1 Aurora, 2 Frost) and saves it, as the Settings page does.
 void ui_set_theme(int theme);
+// Saves a settings change still waiting out its ~2 s delay now (before the board restarts itself).
+void ui_settings_flush(void);
