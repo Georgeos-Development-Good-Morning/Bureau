@@ -6,14 +6,14 @@
 # What it does: esp_ota_end() refuses any image that isn't RSA-3072 (RSA-PSS,
 # Secure Boot V2 format) signed with the same key as the firmware already
 # running. No eFuses are burned and hardware Secure Boot stays off, so
-# flashing over USB always works and always recovers the board.
+# flashing a signed image over USB can recover the board.
 #
 # The build itself is unsigned (SECURE_BOOT_BUILD_SIGNED_BINARIES=n): the key
 # never has to sit in the source tree or on every developer's machine. Sign the
-# image as a separate step (tools/signing.sh, or CI with a GitHub secret)
-# BEFORE flashing it: a board running an unsigned build of this profile has no
-# trusted key and refuses every update over Wi-Fi until it is reflashed over
-# USB with a signed image. See docs/SECURITY.md.
+# image as a separate step (tools/signing.sh, or CI with a GitHub secret).
+# Keep the unsigned intermediate out of the flash inputs: ESP-IDF 6.1.1
+# aborts during app startup in check_signature_on_update_check() without a
+# valid signature block. See docs/SECURITY.md.
 CONFIG_SECURE_SIGNED_APPS_NO_SECURE_BOOT=y
 CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT=y
 CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y

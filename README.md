@@ -663,7 +663,7 @@ installed). Global options: `--host`, `--port`, `-v`.
 |---|---|
 | `bureau` / `bureau run` | Connect to the board and stream stats, media and integrations |
 | `bureau init` | Create an example `config.toml` |
-| `bureau pair [--name NAME] [--plaintext]` | Pair with the board using the code on its screen (`--plaintext`: without encryption even though a board certificate is saved) |
+| `bureau pair [--name NAME] [--plaintext]` | Pair with the board using the code on its screen (`--plaintext` permits fallback for older boards without TLS) |
 | `bureau autostart [--enable \| --disable \| --status]` | Start at login (per user, no admin) |
 | `bureau doctor` | What this machine supports, sample payloads, Claude hooks, board health; never prints secrets |
 | `bureau board-info` | The board's firmware, uptime, reset reason, memory and Wi-Fi from its last report |
@@ -742,9 +742,8 @@ threat model in [docs/SECURITY.md](docs/SECURITY.md)):
   saves it after you compare fingerprints, and from then on the companion talks
   to the board only over `wss://` / `https://`, trusting that certificate alone
   (docs/SECURITY.md, "Encrypted connections"). A computer paired before the
-  board had TLS stays on plain port 80 until it pairs again. Once a certificate
-  is saved, `bureau pair` refuses to pair without encryption unless you add
-  `--plaintext` (which forgets the certificate).
+  board had TLS can still use plain port 80. Current firmware requires TLS for
+  new pairings. Pair with the current firmware to replace a legacy token.
 - Not protected: physical access (NVS is not encrypted), the plaintext port 80
   (the shopping page, and older pairings), and the unpassworded shopping list.
 
@@ -793,13 +792,13 @@ The header of [`firmware/sim/sim.c`](firmware/sim/sim.c) lists every option
 (`BUREAU_CLOCK`, `BUREAU_TAP`, `BUREAU_FACE`, ...). Reference renders are in
 `firmware/sim/shots/`.
 
-**CI** (`.github/workflows/ci.yml`) runs on GitHub's own runners for every pull
-request and every push to `main`, and by hand on any branch (Actions tab > CI > Run
+**CI** (`.github/workflows/ci.yml`) uses Blacksmith Linux runners and GitHub-hosted
+Windows runners. It runs for pull requests and pushes to `main`, and by hand on any branch (Actions tab > CI > Run
 workflow, a tick box per half). An automatic run tests only the half whose files
 changed: for the companion, its tests and smoke tests on Windows and Linux (macOS on request,
 on a Blacksmith M4 runner: its minutes cost 20 times a Linux minute); for the firmware, the ESP-IDF build, the host tests,
 a UI preview, the simulator under ASan/UBSan, and the signed-update profile
-(signed only when a `BUREAU_SIGNING_KEY` secret exists). A change to docs alone
+(signed only on `main` when a `BUREAU_SIGNING_KEY` secret exists). A change to docs alone
 starts nothing, because a private repository's minutes are counted.
 
 ## Roadmap

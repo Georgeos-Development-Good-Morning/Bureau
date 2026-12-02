@@ -31,9 +31,8 @@ whatever address it connected to (the board's IP comes from DHCP). A different c
 new identity made on the board with "New identity", or anything in between) fails the
 connection: pair again. The companion never falls back to port 80 once it has a certificate.
 
-The HTTPS server serves `/ws`, `/update*` and `/debug/*`, never the shopping page (a phone browser
-would warn about the self-signed certificate). The rules on every endpoint are the same on both
-ports.
+The HTTPS server serves `/ws`, `/update*` and `/debug/*`. The shopping page uses port 80
+so a phone browser can open it without a certificate warning. Pairing requires TLS.
 
 ### Frame limits
 
@@ -125,14 +124,14 @@ The board accepts both, each compared in constant time. The menuconfig token
 counts only when it is neither empty nor the default `change-me`; a board with
 neither kind of token signs nobody in.
 
-After a wrong token the board refuses every token and pairing attempt **from
-the address that sent it** for 1 s, hanging up without an answer (even to the
-right token: wait a second and reconnect). A `hello` with no `token`, or one
-that is not a string, counts as a wrong token. Other computers are not affected, so
-a host that keeps guessing does not lock the real companion out. The board
-remembers 8 paused addresses; a wrong token from one more while all 8 are
-paused makes everybody wait 1 s, so that guessing from many addresses is still
-limited to 9 guesses a second in all.
+A wrong token starts a 1 s pause keyed by the sender's IPv4 address. `hello`,
+TLS `pair`, `/update*` and `/debug/*` share these pauses across both listeners.
+During the pause, the board closes a `hello` or TLS `pair` without an answer
+and returns `401` to HTTP token checks, even for the right token. A `hello`
+with a missing or non-string token counts as a wrong token. Peers whose IPv4
+address cannot be read share one entry. The board remembers up to eight paused
+addresses. A bad attempt from one more while all eight are paused starts a 1 s
+pause for every address.
 
 `capabilities` lists what this machine can provide. **The board hides any
 widget whose capability is missing.** For example, a Mac without GPU stats
@@ -574,6 +573,8 @@ computer with the board:
 The board answers `paired` or `error`, then closes the connection either way;
 the companion reconnects with a `hello` carrying the new token. Rules:
 
+- The board answers `error` with `tls_required` to a plaintext `pair` on port 80.
+  Pair on the TLS listener to receive a token.
 - A code works only while it is on the board's screen, for 2 minutes, once.
   Closing the screen ends it.
 - After 5 wrong codes the code is burned and no new one can be shown for 60 s
@@ -586,9 +587,9 @@ the companion reconnects with a `hello` carrying the new token. Rules:
 - Over TLS: when the board's mDNS record says `tls=<port>` (or, without mDNS, it answers on the
   configured `tls_port`), `bureau pair` first reads the certificate the board presents, prints its
   fingerprint and asks the person to confirm it matches the one under the code on the board's
-  screen. Only then does it send `pair`, over `wss://` trusting that certificate alone, and it
-  saves the certificate (next to `config.toml`) before the token. A board that said `tls=` but
-  fails TLS is not paired at all; a board with no `tls` entry is paired over `ws://` as before.
+  screen. It then sends `pair` over `wss://` trusting that certificate alone and binds the
+  saved token to the pin. If TLS is unavailable, `bureau pair` requires explicit
+  `--plaintext` for compatibility with older firmware that allows pairing on port 80.
 
 ## Binary frames
 
@@ -659,7 +660,8 @@ After sending `error` the board closes the connection. Codes: `bad_token`,
 the old connection), `busy` (answer to a `hello` with `yield` while another companion
 is online), and for `pair`: `bad_code` (wrong code),
 `pair_closed` (no code on screen, or it expired or was used), `pair_locked`
-(too many wrong codes; wait a minute and show a new code).
+(too many wrong codes, wait a minute and show a new code), `pair_storage`
+(the board could not persist the pairing), and `tls_required` (use the TLS listener).
 
 ### `action`
 
@@ -749,18 +751,17 @@ companion sends none and may use any name. Browser POSTs must also have an
 `POST /update` with a firmware image as the body and a companion token (paired
 or menuconfig) in an `X-Bureau-Token` header. The board writes the image to its
 spare firmware slot, checks it, replies, and restarts. A wrong token gets `401`;
-a board with no token at all `403`; a request with an `Origin` header (any web
-page) `403`; a body that isn't firmware for this board gets `400`. A companion with
+a board with no token at all gets `403`. The update routes reject browser requests
+carrying `Origin`, `Sec-Fetch-Mode` or `Sec-Fetch-Site` with `403`. A body that
+isn't firmware for this board gets `400`. A companion with
 the board's certificate sends all of this over HTTPS on port 443 (see "TLS"); over port 80
 it is not encrypted. Only one image is written at a time: another `POST /update` meanwhile
-gets `409 another update is being installed`.
+gets `409 another update is being installed`. While the running image is pending
+rollback verification, `POST /update` returns `503 Service Unavailable` before it
+consumes a grant. Retry after the board finishes confirming the running image.
 
-A wrong token here is followed by a 1 s pause like the one under `hello`: any
-token sent to `/update` during it gets `401` too. For now all update requests
-share that one pause, whatever address they come from. It counts as one of the
-8 paused addresses described under `hello` and is otherwise separate from
-WebSocket sign-ins: a wrong update token doesn't pause a `hello`, nor the
-other way round.
+A wrong token starts the shared 1 s pause described under `hello`. HTTP token
+checks from the paused address return `401` on either listener.
 
 Firmware built with the opt-in signed-update profile (`firmware/sdkconfig.signed`)
 also refuses, with `400`, any image not signed (RSA-3072, ESP-IDF Secure Boot V2
@@ -768,11 +769,10 @@ signature format) with the same key as the firmware it is running. See
 docs/SECURITY.md.
 
 An image older than the running firmware (by the `MAJOR.MINOR.BUILD` version in its app
-description) gets `400`, unless the request has an `X-Bureau-Force: 1` header (`bureau update
---force`). Both versions must read as up to three numbers of at most 5 digits: anything else
-is refused unless forced. `BUILD` follows the commit the image was built from
-(`firmware/version.cmake`: hours since 2026-01-01 UTC), so an older commit is an older
-version (see docs/SECURITY.md).
+description) gets `400` unless the board approved a downgrade (`bureau update --force`).
+A malformed version also needs downgrade approval. Versions contain up to three numbers
+of at most 5 digits. By default, `BUILD` is the number of whole hours from 2026-01-01 UTC
+to the commit timestamp. Commits with timestamps in the same hour get the same build number.
 
 ### Allow on the board first
 
@@ -781,19 +781,24 @@ the image with the answer; no connection is held open while the person decides. 
 requests need the `X-Bureau-Token` header and no `Origin`, exactly like `POST /update`.
 
 1. `POST /update/request` (no body). Optional headers: `X-Bureau-Computer` (who asks, shown on
-   the screen), `X-Bureau-Version` (the image's version, as the asker read it; unverified, shown
-   as `vX`), `X-Bureau-Force: 1` (a deliberate downgrade; the screen says OLDER),
+   the screen), `X-Bureau-Version` (shown on the screen and checked against the uploaded
+   image's app description), `X-Bureau-Sha256` (64 hex digits, case-insensitive, binding
+   approval to the exact bytes of the upload), `X-Bureau-Force: 1` (request downgrade
+   approval, shown as OLDER),
    `X-Bureau-Source: github` (found on GitHub Releases: the question reads "Update available ...
    Install now?" with Install / Not now). The board shows a full-screen question and answers
    `200 {"id":"<16 hex>","state":"asking","wait_s":60}`. With Settings > Computer > "Confirm
-   updates here" off it answers `"state":"allowed"` at once. `409`: another question is open.
+   updates here" off, the board returns `"state":"allowed"` at once. An invalid version
+   or SHA-256 header gets `400`. `409`: another question is open.
    `429`: one was refused or went unanswered in the last 15 s.
 2. `GET /update/status` with `X-Bureau-Grant: <id>` (about once a second): `200
    {"state":"asking|allowed|denied|timeout|unknown","remaining_s":N}`. `unknown`: wrong id or
    address, or an Allow that ran out (5 minutes). Only the address that asked can poll.
 3. `POST /update` with the image and `X-Bureau-Grant: <id>` once the state is `allowed`. The
-   grant is good for one image, for the address that asked. Without a valid grant the answer is
-   `403` ("not allowed on the board (ask again)").
+   grant is good for one upload from the address that asked. If the request supplied a version
+   or digest, a mismatch gets `400`. With an invalid grant the answer is `403`
+   ("not allowed on the board (ask again)"). An upload with `X-Bureau-Force: 1` also
+   gets `403` if the grant did not allow downgrades.
 
 No answer on the board for 60 s counts as Deny. The screen ignores Allow for a moment after the
 question appears or the screen wakes (the touch that wakes it must not answer).
@@ -810,15 +815,17 @@ the board's Wi-Fi settings (they are only changed on the screen), so nothing els
 
 Two read-only pages for a paired computer, **off by default**: the "Debug pages" switch in the
 board's Settings > Computer turns them on (saved on the board like the other settings). Both
-are `GET`s with the companion token in `X-Bureau-Token`, as for `/update` (over HTTPS on 443 once
-the companion has the board's certificate). Fetched with
+are `GET`s with the companion token in `X-Bureau-Token`, as for `/update`.
+TLS-paired companions use HTTPS on port 443. Port 80 still serves the same debug routes
+over plaintext for legacy companions, where both the token and response are visible on the LAN.
+Fetched with
 `bureau screenshot [out.png]` and `bureau perf [--json]`. The idea comes from Desk Hub's
 `/debug/screenshot` and `/debug/perf` (https://github.com/zacharyinserra/deskhub, MIT).
 
 | Answer | When |
 |---|---|
-| `403 debug pages are off` | the switch is off (checked first: nothing else is revealed) |
-| `403 not from a web page` | `Host` isn't the board's (as under "Host header"), or the request has an `Origin` that isn't its own `Host` |
+| `403 switched off (Settings > Computer)` | the switch is off (checked first) |
+| `403 not from a web page` | `Host` isn't the board's (as under "Host header"), or `Origin` doesn't match the scheme, host and effective port of the request |
 | `403 pair a computer first` | no computer is paired (the menuconfig default token doesn't count) |
 | `401 bad token` | missing or wrong token; a wrong one starts the same 1 s pause as under `/update` |
 
@@ -839,8 +846,6 @@ animating can show a seam between chunks. It shows everything on the screen.
 - `touch`: `count` of presses since boot and, once there was one, `last_x`, `last_y` and
   `last_age_s` (absent before the first press, never 0).
 - `lvgl_stack_free`: bytes never used on the LVGL task's stack.
-
-Not encrypted, like everything else here: the token and a screenshot cross the LAN in clear.
 
 ## Versioning
 

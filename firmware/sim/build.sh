@@ -7,9 +7,14 @@ cd "$(dirname "$0")"
 mkdir -p build
 [ -d build/lvgl ] || git clone -q --depth 1 --branch v9.2.2 https://github.com/lvgl/lvgl.git build/lvgl
 # cJSON, for the example messages (protocol/fixtures): the same release as the firmware uses
-# (main/idf_component.yml), taken from the host tests' copy when they have one.
-[ -d build/cJSON ] || cp -r ../tests/build/cJSON build/cJSON 2>/dev/null ||
-  git clone -q --depth 1 --branch v1.7.18 https://github.com/DaveGamble/cJSON.git build/cJSON
+# (dependencies.lock).
+[ -e build/cJSON ] || git clone -q --depth 1 --branch v1.7.19 https://github.com/DaveGamble/cJSON.git build/cJSON
+cjson_status="$(git -C build/cJSON status --porcelain)"
+if [ "$(git -C build/cJSON rev-parse HEAD)" != c859b25da02955fef659d658b8f324b5cde87be3 ] ||
+   [ -n "$cjson_status" ]; then
+  echo "Stale or modified build/cJSON: remove it and rerun to clone v1.7.19." >&2
+  exit 1
+fi
 FLAGS="-O1 -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -Ibuild/cJSON -I../main"
 # Again whenever lv_conf.h changes (a feature switched on needs its sources compiled in).
 if [ ! -f build/liblvgl.a ] || [ lv_conf.h -nt build/liblvgl.a ]; then

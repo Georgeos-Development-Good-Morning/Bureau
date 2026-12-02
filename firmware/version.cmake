@@ -3,13 +3,14 @@
 # hello / diag / Settings > About report it.
 #
 # MAJOR.MINOR is BUREAU_VERSION, set by hand in CMakeLists.txt. BUILD is nobody's to
-# remember: the hours from 2026-01-01 00:00 UTC to the commit being built. A later commit
-# is a higher version and an old build stays lower, with no bump to forget. It needs only
-# the commit itself, so a shallow clone gives the same number as a full one. Firmware up to
+# remember: the whole hours from 2026-01-01 00:00 UTC to the commit timestamp. Commits in
+# the same hour get equal versions, and timestamps need not follow commit ancestry. A
+# shallow clone gives the same number as a full one. Firmware up to
 # 0.2.1 takes at most 5 digits per part (hub_proto.c: version_parse): good until 2037.
 #
-# -DBUREAU_BUILD=N sets BUILD by hand (a test image, or a source tree without git). It stays
-# in the build folder's cache until removed (-UBUREAU_BUILD).
+# -DBUREAU_BUILD=N sets BUILD by hand for a test, a source archive, or a release that needs
+# a strictly newer version. For a release, choose a number that makes MAJOR.MINOR.BUILD
+# greater than every published firmware version. The override stays cached until removed (-UBUREAU_BUILD).
 #
 # As a script it prints the version: cmake -DBUREAU_VERSION=0.2 -P version.cmake
 set(BUREAU_EPOCH 1767225600)  # 2026-01-01T00:00:00Z
