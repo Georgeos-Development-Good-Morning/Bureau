@@ -15,12 +15,12 @@ import hashlib
 import json
 import logging
 import urllib.error
-import urllib.request
 import uuid
 from dataclasses import dataclass
 from typing import Any, Callable
 
 from ..base import ActionError
+from .net import http_message, open_http, read_http_body
 
 log = logging.getLogger(__name__)
 
@@ -95,21 +95,25 @@ def pick_scenes(available: list[Scene], wanted: list[str]) -> list[Scene]:
 
 
 class GoveeCloud:
-    def __init__(self, api_key: str, opener: Callable[..., Any] = urllib.request.urlopen) -> None:
+    def __init__(self, api_key: str, opener: Callable[..., Any] | None = None) -> None:
         self.api_key = api_key
         self._open = opener
 
     def _call(self, path: str, payload: dict[str, Any]) -> Any:
         body = json.dumps({"requestId": str(uuid.uuid4()), "payload": payload}).encode()
-        req = urllib.request.Request(API + path, data=body, method="POST", headers={
+        req = http_message(API + path, "POST", body, {
             "Govee-API-Key": self.api_key,
             "Content-Type": "application/json",
-            "User-Agent": "bureau-companion",
         })
         try:
-            with self._open(req, timeout=TIMEOUT_S) as resp:
-                raw = resp.read(MAX_BYTES + 1)
+            if self._open is None:
+                with open_http(req, TIMEOUT_S, allow_redirects=False) as (resp, deadline):
+                    raw = read_http_body(resp, deadline, MAX_BYTES, req.full_url)
+            else:
+                with self._open(req, timeout=TIMEOUT_S) as resp:
+                    raw = resp.read(MAX_BYTES + 1)
         except urllib.error.HTTPError as e:
+            e.close()
             if e.code == 429:
                 raise ActionError("too soon") from None
             if e.code in (401, 403):

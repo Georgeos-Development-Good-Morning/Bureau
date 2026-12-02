@@ -31,10 +31,12 @@ class WindowsShortcuts(BaseShortcutRunner):
             if any(c in target for c in CMD_METACHARS):
                 log.warning("app target contains characters cmd.exe would interpret; not starting it")
                 raise ActionError("not configured")
-            subprocess.Popen(["cmd", "/c", "start", "", target], shell=False)
+            cmd = os.path.join(os.environ.get("SystemRoot", r"C:\Windows"), "System32", "cmd.exe")
+            subprocess.Popen([cmd, "/c", "start", "", target], shell=False)
 
     def lock(self) -> None:
-        ctypes.windll.user32.LockWorkStation()  # type: ignore[attr-defined]
+        if not ctypes.windll.user32.LockWorkStation():  # type: ignore[attr-defined]
+            raise ActionError("permission denied")
 
 
 TICKS_PER_S = 10_000_000   # WinRT TimeSpan / position unit: 100 ns

@@ -33,6 +33,8 @@ STATES: dict[str, tuple[str, str]] = {
     "connected": ("Connected", "#2fb344"),
     "busy": ("Board is used by another companion", "#e8710a"),
     "error": ("Problem: see the log", "#d63939"),
+    "unpaired": ("Board pairing required", "#d63939"),
+    "credentials": ("Board credentials need attention", "#d63939"),
     "stopped": ("Stopped", "#8a8f98"),
 }
 
@@ -213,6 +215,13 @@ class TrayActions:
             return False
         if not selfupdate.can_self_update():
             self.message(f"Bureau {offer.version} is available: {selfupdate.UPDATE_HINT}.")
+            return False
+        if not selfupdate.can_install_update():
+            page = f" ({offer.page})" if offer.page else ""
+            self.message(f"Bureau {offer.version} is available{page}. {selfupdate.SIGNING_HINT}.")
+            return False
+        if not offer.sha256:
+            self.message("The installer release has no SHA-256 checksum.")
             return False
         if not self.ask(selfupdate.describe(offer)):
             if self.ask(f"Skip {offer.version} and don't offer it again?"):

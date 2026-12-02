@@ -10,8 +10,8 @@
 A board that speaks TLS (its mDNS record says `tls=<port>`, or it answers on the configured
 `tls_port`) is paired over wss://: the companion first shows the fingerprint of the certificate
 it was given and asks the person to compare it with the board's screen, then pairs trusting that
-certificate alone and saves it next to config.toml (tls.py). An older board is paired over ws://
-as before.
+certificate alone and saves it next to config.toml (tls.py). Pairing over ws:// requires
+explicit consent with `--plaintext`.
 
 See PROTOCOL.md ("Pairing"). Standard library only, apart from websockets.
 """
@@ -19,6 +19,7 @@ See PROTOCOL.md ("Pairing"). Standard library only, apart from websockets.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import os
 import platform
@@ -27,14 +28,18 @@ import re
 import select
 import socket
 import struct
+import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 
 from . import tls
-from .board import BoardLink, certificate_changed
+from .board import BoardLink, CredentialError, certificate_changed, validate_token
+from .paths import config_dir
+from .single_instance import InstanceLock
 from .protocol import printable
 
-CODE = re.compile(r"^\d{6}$")
+CODE = re.compile(r"[0-9]{6}")
 TOKEN = re.compile(r"^[0-9a-f]{64}$")
 SERVICE = "_bureau._tcp.local"
 MDNS_GROUP = ("224.0.0.251", 5353)
@@ -241,22 +246,29 @@ async def request_token(link: BoardLink, code: str, name: str, version: str, os_
 
     from . import protocol
 
-    if not CODE.match(code):
+    if not CODE.fullmatch(code):
         raise PairError("bad_code", "the code is six digits")
     # The link connects straight to the board, never through the system's proxy (the token comes back in it).
-    async with websockets.connect(link.url, open_timeout=timeout, **link.connect_args()) as ws:
+    async with websockets.connect(link.url, open_timeout=timeout, max_size=65536,
+                                  **link.connect_args(pairing=True)) as ws:
         await ws.send(pair_message(code, name, version, os_name))
         try:
             raw = await asyncio.wait_for(ws.recv(), timeout)
         except websockets.ConnectionClosed:
             # The board hangs up without a word right after a wrong guess (rate limit).
             raise PairError("busy", "the board hung up: wait a second and try again") from None
-    reply = protocol.decode(raw)
+    try:
+        reply = protocol.decode(raw)
+    except protocol.ProtocolError:
+        raise PairError("bad_reply", "unexpected answer from the board") from None
     if reply.type == "error":
-        raise PairError(printable(reply.data.get("code", "error"), 40), printable(reply.data.get("message", ""), 120))
+        error = reply.data.get("code")
+        if isinstance(error, str) and error in ERRORS:
+            raise PairError(error)
+        raise PairError("board_error", "the board refused the pairing request")
     token = reply.data.get("token")
-    if reply.type != "paired" or not isinstance(token, str) or not TOKEN.match(token):
-        raise PairError("bad_reply", f"unexpected answer from the board ({printable(reply.type, 32)})")
+    if reply.type != "paired" or not isinstance(token, str) or not TOKEN.fullmatch(token):
+        raise PairError("bad_reply", "unexpected answer from the board")
     return token
 
 
@@ -265,22 +277,107 @@ def computer_name() -> str:
     return name[:31] or "computer"
 
 
+def _save_pairing(token: str, cert: str, *, save, save_cert, load_cert, forget_cert, out) -> bool:
+    from . import config
+
+    with InstanceLock(config_dir() / "pairing.lock") as lock:
+        path, backup = tls.cert_path(), None
+        invalid_pin = False
+        try:
+            if not lock.acquire():
+                out("another process is saving board credentials; run `bureau pair` again")
+                return False
+            try:
+                previous = load_cert()
+            except tls.CertError:
+                if load_cert is not tls.load_cert or not (path.is_file() or path.is_symlink()):
+                    raise
+                previous, invalid_pin = "", True
+            if save is None:
+                # Seal older credentials before touching the pin. This covers interruption after
+                # the pin replace as well as readers in another running companion.
+                try:
+                    old = config.stored_board_credential()
+                except config.MalformedBoardCredential:
+                    old = None
+                if old and old.token and old.transport == "legacy":
+                    try:
+                        validate_token(old.token)
+                    except CredentialError:
+                        pass   # The invalid token already fails closed.
+                    else:
+                        if invalid_pin:
+                            # An unreadable legacy TLS pin must stay unusable during recovery.
+                            config.store_board_credential(config.BoardCredential(old.token, "tls", "0" * 64))
+                        else:
+                            config.set_board_credential(old.token, previous)
+            if invalid_pin:
+                with tempfile.NamedTemporaryFile(dir=path.parent, prefix=f".{path.name}.",
+                                                 suffix=".backup", delete=False) as f:
+                    temp = Path(f.name)
+                try:
+                    os.replace(path, temp)
+                except OSError:
+                    temp.unlink(missing_ok=True)
+                    raise
+                backup = temp
+            if cert:
+                save_cert(cert)
+            else:
+                forget_cert()
+        except Exception as e:
+            if backup is not None:
+                try:
+                    os.replace(backup, path)
+                except OSError:
+                    out("the previous certificate couldn't be restored")
+            out(f"paired, but the board credentials couldn't be prepared ({type(e).__name__}). "
+                "Check the config folder and keychain, then run `bureau pair` again.")
+            return False
+        try:
+            if save is None:
+                config.set_board_credential(token, cert)
+            else:
+                try:
+                    inspect.signature(save).bind(token, cert_pem=cert)
+                except (TypeError, ValueError):
+                    save(token)
+                else:
+                    save(token, cert_pem=cert)
+        except Exception as e:
+            try:
+                if backup is not None:
+                    os.replace(backup, path)
+                elif previous:
+                    save_cert(previous)
+                else:
+                    forget_cert()
+            except Exception:
+                out("the previous certificate couldn't be restored")
+            out(f"paired, but the token couldn't be saved to the OS keychain ({type(e).__name__}). "
+                "Fix the keychain and run `bureau pair` again.")
+            return False
+        if backup is not None:
+            try:
+                backup.unlink()
+            except OSError:
+                out("the previous unusable certificate remains in a backup file")
+    return True
+
+
 def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: str | None,
         ask=input, save=None, find=discover, out=print, *, cfg_tls_port: int = tls.TLS_PORT,
         peek=tls.peek_certificate, save_cert=tls.save_cert, forget_cert=tls.forget_cert,
         load_cert=tls.load_cert, plaintext: bool = False) -> int:
     """The `bureau pair` command. Returns the exit code. `ask`, `save`, `find`, `out`, `peek`,
-    `save_cert`, `forget_cert` and `load_cert` are replaceable for tests. `plaintext` is the user's
-    explicit consent to pair without TLS when a board certificate is already saved."""
-    from . import __version__, config
+    `save_cert`, `forget_cert` and `load_cert` are replaceable for tests. `plaintext` explicitly
+    allows pairing without TLS."""
+    from . import __version__
     from .providers import load as load_providers
 
-    if save is None:
-        save = config.set_token
     target_host, target_port = host, port
     found_host = ""
-    # Where to look for TLS: the board's own mDNS word for it, else the configured port. A board
-    # that said `tls=` must then answer there; one found without it is older firmware (plaintext).
+    # Probe the configured port even when mDNS omits the TLS TXT entry.
     tls_port, tls_said = cfg_tls_port, False
     if not target_host:
         out("looking for boards on this network...")
@@ -288,7 +385,7 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
         if len(boards) == 1:
             b = boards[0]
             target_host, target_port, found_host = b.address or b.host, port or b.port, b.host
-            tls_port, tls_said = b.tls_port, bool(b.tls_port)
+            tls_port, tls_said = b.tls_port or cfg_tls_port, bool(b.tls_port)
             out(f"found {b.name} at {b.host}" + (f" ({b.address})" if b.address else ""))
         elif len(boards) > 1:
             for i, b in enumerate(boards, 1):
@@ -299,7 +396,7 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
                 return 2
             b = boards[int(pick) - 1]
             target_host, target_port, found_host = b.address or b.host, port or b.port, b.host
-            tls_port, tls_said = b.tls_port, bool(b.tls_port)
+            tls_port, tls_said = b.tls_port or cfg_tls_port, bool(b.tls_port)
         else:
             target_host = cfg_host
             out(f"no board answered; trying {cfg_host} (use --host to pick another)")
@@ -310,27 +407,21 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
     if tls_port:
         try:
             cert = peek(target_host, tls_port)
-            tls.fingerprint(cert)   # a certificate at all
+            tls.cert_sha256(cert)
+            tls.board_context(cert)
         except (OSError, ValueError) as e:
-            if tls_said:
+            if tls_said and not plaintext:
                 out(f"the board says it speaks TLS on port {tls_port} but that failed ({printable(e, 120)}): "
                     "not pairing without encryption. Check the network and try again.")
                 return 1
-            out(f"no TLS answer from {target_host}:{tls_port} (older firmware?).")
+            out(f"no TLS answer from {target_host}:{tls_port}.")
             cert = ""
     if not cert:
-        if load_cert():
-            # A saved certificate means some board here spoke TLS: never drop to plaintext silently.
-            if not plaintext:
-                out("a board certificate is saved, but this pairing would go without encryption: not pairing. "
-                    "Check the board's address and network and try again. If you really mean to pair without "
-                    "encryption (older firmware, or the mock board), run `bureau pair --plaintext`; that "
-                    "forgets the saved certificate.")
-                return 1
-            out("warning: pairing WITHOUT encryption (--plaintext). The token will travel in clear and the "
-                "saved board certificate will be forgotten.")
-        else:
-            out("pairing without encryption: the token will travel in clear on this network.")
+        if not plaintext:
+            out("pairing requires TLS. Check the board's address and network, or explicitly allow "
+                "an older board with `bureau pair --plaintext`.")
+            return 1
+        out("warning: pairing WITHOUT encryption (--plaintext). The token will travel in clear on this network.")
     if cert:
         out(f"The board's fingerprint here: {tls.fingerprint(cert)}")
         if ask("Does the board's screen show the same fingerprint? [y/N] ").strip().lower() not in ("y", "yes"):
@@ -338,7 +429,7 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
                 "this computer and the board: pair from another network, or check the board's address.")
             return 1
     code = re.sub(r"\s", "", ask("Code shown on the board: "))
-    if not CODE.match(code):
+    if not CODE.fullmatch(code):
         out("the code is the six digits on the board's screen")
         return 2
     try:
@@ -357,23 +448,8 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
             return 1
         out(f"couldn't reach the board at {link.host}:{link.active_port}: {e}")
         return 1
-    # The certificate before the token: a new token without its certificate would be sent in
-    # clear; a certificate without a new token only means pairing again.
-    try:
-        if cert:
-            save_cert(cert)
-        else:
-            forget_cert()   # paired without TLS: an older board's certificate no longer applies
-    except OSError as e:
-        out(f"paired, but the board's certificate couldn't be saved ({type(e).__name__}: {e}); "
-            "the token wasn't saved either. Fix the config folder and run `bureau pair` again.")
-        return 1
-    try:
-        save(token)
-    except Exception as e:
-        # The token is never printed, even now: pairing again is cheap.
-        out(f"paired, but the token couldn't be saved to the OS keychain ({type(e).__name__}: {e}). "
-            "Fix the keychain and run `bureau pair` again.")
+    if not _save_pairing(token, cert, save=save, save_cert=save_cert, load_cert=load_cert,
+                         forget_cert=forget_cert, out=out):
         return 1
     out("paired over an encrypted connection; the token is in the OS keychain and the board's certificate "
         "next to config.toml." if cert else "paired. The token is in the OS keychain.")

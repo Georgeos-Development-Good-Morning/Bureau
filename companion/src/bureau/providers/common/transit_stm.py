@@ -12,15 +12,13 @@ The parsing functions take plain data and do no I/O, so tests can feed them samp
 
 from __future__ import annotations
 
-import html
 import json
 import logging
-import re
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
-from .net import Backoff, http_get
+from .net import Backoff, http_get, strip_html
 
 log = logging.getLogger(__name__)
 
@@ -56,10 +54,10 @@ def _text(entries: Any, lang: str) -> str:
     """Pick the text in `lang` from STM's [{"language": .., "text": ..}] lists."""
     if not isinstance(entries, list):
         return ""
-    by_lang = {e.get("language"): e.get("text") or "" for e in entries if isinstance(e, dict)}
+    by_lang = {e["language"]: e["text"] for e in entries if isinstance(e, dict)
+               and isinstance(e.get("language"), str) and isinstance(e.get("text"), str)}
     raw = by_lang.get(lang) or by_lang.get("fr") or by_lang.get("en") or ""
-    plain = html.unescape(re.sub(r"<[^>]+>", " ", raw))
-    return " ".join(plain.split())
+    return strip_html(raw, MAX_TEXT)
 
 
 def _is_normal(text: str) -> bool:
@@ -90,8 +88,6 @@ def parse_status(data: Any, lang: str = "en") -> list[dict[str, Any]]:
         if _is_normal(text):
             found.setdefault(line, {"id": line, "status": "normal"})
         elif found.get(line, {}).get("status") != "alert":  # keep the first disruption
-            if len(text) > MAX_TEXT:
-                text = text[: MAX_TEXT - 1].rstrip() + "…"
             found[line] = {"id": line, "status": "alert", "text": text}
     return [found.get(line, {"id": line, "status": "unknown"}) for line in METRO_LINES]
 
@@ -149,7 +145,8 @@ class StmTransit:
 
     def _get(self, url: str) -> bytes:
         # The key travels in a header, never in the URL, so it can't end up in a log line.
-        return http_get(url, headers={"apiKey": self.config.api_key}, timeout=20, max_bytes=32 * 2**20)
+        return http_get(url, headers={"apiKey": self.config.api_key}, timeout=20,
+                        max_bytes=32 * 2**20, allow_redirects=False)
 
     def read(self) -> dict[str, Any]:
         """Blocking (network). Returns the `transit` payload; a part that fails is left out

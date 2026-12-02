@@ -411,7 +411,10 @@ static bool card_fill(int i)
             ui_wx_icon(c->icon, A.analog ? 44 : 36, kind, w->is_day, A.analog ? p->bg : p->dial);
         }
         if (c->cap) set_text(c->cap, "WEATHER");
-        snprintf(b2, sizeof(b2), "%s %d° · %s %d°", "High", ui_degrees(w->high), "Low", ui_degrees(w->low));
+        char high[16], low[16];
+        ui_wx_temperature(high, sizeof(high), w->high);
+        ui_wx_temperature(low, sizeof(low), w->low);
+        snprintf(b2, sizeof(b2), "High %s \u00b7 Low %s", high, low);
         if (A.analog) {
             snprintf(buf, sizeof(buf), "%d° · %s", ui_degrees(w->temp), ui_wx_text(kind));
             set_text(c->main, buf);

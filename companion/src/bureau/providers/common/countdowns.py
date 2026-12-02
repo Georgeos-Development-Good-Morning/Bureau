@@ -23,7 +23,7 @@ from datetime import date, datetime, timedelta, timezone
 from typing import Any, Callable
 
 from ...redact import redact_url
-from .net import Backoff, http_get, safe_error
+from .net import Backoff, http_get
 
 log = logging.getLogger(__name__)
 
@@ -152,6 +152,8 @@ class Countdowns:
         return {"countdowns"} if self.config.urls or self.config.events else set()
 
     def _get(self, url: str) -> str:
+        if url[:9].lower() == "webcal://":
+            url = "https://" + url[9:]
         return http_get(url, timeout=20).decode("utf-8", errors="replace")
 
     def read(self, today: date | None = None) -> dict[str, Any]:
@@ -166,7 +168,11 @@ class Countdowns:
                 except Exception as e:   # network, 404, not a calendar: keep what we had
                     delay = feed.backoff.failure()
                     # The address is a secret; only its host goes in the log.
+                    try:
+                        host = redact_url(url)
+                    except ValueError:
+                        host = "<bad url>"
                     log.warning("calendar feed %d (%s) failed: %s; retrying in %ds",
-                                n, redact_url(url), safe_error(e, url), delay)
+                                n, host, type(e).__name__, delay)
             events += feed.events
         return {"events": upcoming(events + self.config.events, today, self.config.days)}

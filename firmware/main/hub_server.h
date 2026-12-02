@@ -19,6 +19,8 @@ void hub_server_revalidate(void);
 // A socket that has shown a valid token gets the long receive timeout (big frames and OTA
 // over weak Wi-Fi); until then it has a short one. Web server task only.
 void hub_server_trust_socket(int fd);
+// Absolute monotonic receive deadline. Zero clears it.
+void hub_server_recv_deadline(int fd, int64_t deadline_us);
 
 struct httpd_req;
 // A request header's value copied to `out` (cap bytes, "" when absent or too long). Web server task only.

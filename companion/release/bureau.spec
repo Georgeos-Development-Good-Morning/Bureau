@@ -3,12 +3,12 @@
 # Structure follows github.com/zacharyinserra/deskhub (MIT), companion/release/deskhub.spec.
 import pathlib
 
-from PyInstaller.utils.hooks import collect_submodules
+from PyInstaller.utils.hooks import collect_submodules, is_module_or_submodule
 
 HERE = pathlib.Path(SPECPATH)
 ICON = HERE / "build" / "bureau.ico"
 
-hiddenimports = (collect_submodules("bureau")
+hiddenimports = (collect_submodules("bureau", filter=lambda name: not is_module_or_submodule(name, "bureau.tools"))
                  + collect_submodules("winrt")
                  + collect_submodules("keyring.backends")
                  + ["pystray._win32", "PIL._tkinter_finder"])
@@ -18,7 +18,7 @@ a = Analysis(
     pathex=[str(HERE.parent / "src")],
     datas=[],
     hiddenimports=hiddenimports,
-    excludes=["tkinter"],
+    excludes=["tkinter", "bureau.tools", "cryptography"],
     noarchive=False,
 )
 pyz = PYZ(a.pure)

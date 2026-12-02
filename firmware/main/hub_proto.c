@@ -14,18 +14,35 @@
 
 // ---- pure helpers ---------------------------------------------------------------
 
+void hub_memzero(void *p, size_t n)
+{
+    volatile unsigned char *bytes = p;
+    while (n--) *bytes++ = 0;
+}
+
 bool hub_token_equal(const char *got, const char *want)
 {
-    if (!got || !want) return false;
-    size_t a = strlen(got), b = strlen(want);
-    // Walk the whole of `want` whatever `got` is, so the time taken says
-    // nothing about how much of the guess was right, or how long it was.
-    unsigned diff = (a != b) | (b == 0);
-    for (size_t i = 0; i < b; i++) {
-        unsigned char g = i < a ? (unsigned char)got[i] : 0;
-        diff |= g ^ (unsigned char)want[i];
+    // Once a terminator is read, keep reading that byte so short strings
+    // need no padding. Fixed-format credentials fit within 80 bytes; a longer
+    // configured secret (menuconfig token) extends the bound to its own length.
+    const volatile unsigned char *a = (const unsigned char *)(got ? got : "");
+    const volatile unsigned char *b = (const unsigned char *)(want ? want : "");
+    unsigned diff = (got == NULL) | (want == NULL);
+    unsigned used = 0;
+    size_t bound = 80;
+    if (want) {
+        size_t want_len = strlen(want);
+        if (want_len > bound) bound = want_len;
     }
-    return diff == 0;
+    for (size_t i = 0; i < bound; i++) {
+        unsigned x = *a, y = *b;
+        diff |= x ^ y;
+        used |= y;
+        a += x != 0;
+        b += y != 0;
+    }
+    diff |= *a | *b;
+    return (diff == 0) & (used != 0);
 }
 
 // ---- the pause after a wrong token ----------------------------------------------------
@@ -226,22 +243,25 @@ bool hub_parse_accent(const cJSON *v, uint32_t *out)
     return true;
 }
 
-// Host header value without a trailing ":80".
-static size_t host_len(const char *s)
+// Host header value with the listener's default port removed.
+static size_t host_len(const char *s, bool tls)
 {
     size_t n = strlen(s);
-    if (n > 3 && strcmp(s + n - 3, ":80") == 0) n -= 3;
+    const char *port = tls ? ":443" : ":80";
+    size_t port_len = strlen(port);
+    if (n > port_len && strcmp(s + n - port_len, port) == 0) n -= port_len;
     return n;
 }
 
-bool hub_same_origin(const char *origin, const char *host)
+bool hub_same_origin(const char *origin, const char *host, bool tls)
 {
     if (!origin || !origin[0]) return true;  // not from a browser page
     if (!host || !host[0]) return false;
-    static const char scheme[] = "http://";
-    if (strncmp(origin, scheme, sizeof(scheme) - 1) != 0) return false;  // also "null"
-    origin += sizeof(scheme) - 1;
-    size_t a = host_len(origin), b = host_len(host);
+    const char *scheme = tls ? "https://" : "http://";
+    size_t scheme_len = strlen(scheme);
+    if (strncmp(origin, scheme, scheme_len) != 0) return false;
+    origin += scheme_len;
+    size_t a = host_len(origin, tls), b = host_len(host, tls);
     if (a != b || a == 0) return false;
     for (size_t i = 0; i < a; i++) {
         if (tolower((unsigned char)origin[i]) != tolower((unsigned char)host[i])) return false;
@@ -782,7 +802,7 @@ hub_gate_t hub_route_gate(const hub_gate_in_t *in, hub_token_check_fn token_ok, 
     switch (in->kind) {
     case HUB_ROUTE_WS:
         // The companion sends no Origin; a browser page always does. Host is only looked at for a page.
-        if (has_origin && (!in->host_ok || !hub_same_origin(in->origin, in->host))) {
+        if (has_origin && (!in->host_ok || !hub_same_origin(in->origin, in->host, in->tls))) {
             return gate_result(403, "cross-site WebSocket");
         }
         return gate_result(0, "");
@@ -791,16 +811,16 @@ hub_gate_t hub_route_gate(const hub_gate_in_t *in, hub_token_check_fn token_ok, 
         return gate_result(0, "");
     case HUB_ROUTE_PAGE_POST:
         if (!in->host_ok) return gate_result(421, "unknown host name; use the board's own name or address");
-        if (!hub_same_origin(in->origin, in->host)) return gate_result(403, "cross-site request");
+        if (!hub_same_origin(in->origin, in->host, in->tls)) return gate_result(403, "cross-site request");
         return gate_result(0, "");
     case HUB_ROUTE_DEBUG:
-        if (!in->host_ok || !hub_same_origin(in->origin, in->host)) return gate_result(403, "not from a web page");
+        if (!in->host_ok || !hub_same_origin(in->origin, in->host, in->tls)) return gate_result(403, "not from a web page");
         break;
     case HUB_ROUTE_UPDATE:
         // No web page ever needs this and browsers always send Origin with a POST: refuse them
         // all, so a page re-pointing its domain at the board can't even try tokens here. The Host
         // is not looked at: a computer reaches the board by whatever name or address it has.
-        if (has_origin) return gate_result(403, "not from a web page");
+        if (has_origin || in->sec_fetch) return gate_result(403, "browser requests are not allowed on /update");
         break;
     }
     if (!in->paired) return gate_result(403, "pair a computer first (bureau pair)");

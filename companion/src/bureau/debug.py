@@ -12,22 +12,27 @@ from __future__ import annotations
 
 import io
 import json
+import math
+import struct
 import time
 from pathlib import Path
 from typing import Any
 
-from . import tls
+from . import redact, tls
 from .board import BoardLink, certificate_changed
+from .paths import atomic_write_bytes
 from .protocol import printable
 
-MAX_BMP = 4 * 1024 * 1024        # 800x480x2 is 768 KB; anything near this is not a screenshot
+BMP_HEADER = 66
+BMP_PIXELS = 800 * 480 * 2
+MAX_BMP = BMP_HEADER + BMP_PIXELS
 MAX_JSON = 64 * 1024
 NOT_ON = "is Settings > Computer > Debug pages on?"
 
 
 def _get(link: BoardLink, path: str, limit: int, timeout: float = 15.0) -> bytes | None:
     """The body of GET `path` from the board, or None (after saying why)."""
-    if not link.token:
+    if not link.token and not link.credential_error:
         print("no board token set; run `bureau pair` first")
         return None
     try:
@@ -36,10 +41,10 @@ def _get(link: BoardLink, path: str, limit: int, timeout: float = 15.0) -> bytes
         if certificate_changed(e):
             print(f"couldn't reach the board: {tls.CHANGED_HINT}")
             return None
-        print(f"couldn't reach the board: {e}")
+        print(f"couldn't reach the board: {printable(redact.scrub(e, [link.token]), 200)}")
         return None
-    if status >= 400:
-        why = printable(body.decode(errors="replace"), 200).strip()
+    if status != 200:
+        why = printable(redact.scrub(body.decode(errors="replace"), [link.token]), 200).strip()
         hint = f" ({NOT_ON})" if status == 403 else ""
         print(f"the board refused: {status} {why}{hint}")
         return None
@@ -49,14 +54,25 @@ def _get(link: BoardLink, path: str, limit: int, timeout: float = 15.0) -> bytes
     return body
 
 
+def _valid_bmp(bmp: bytes) -> bool:
+    # The firmware emits exactly one BMP layout (hub_bmp_header in hub_proto.c).
+    return (len(bmp) == MAX_BMP and bmp[:2] == b"BM"
+            and struct.unpack_from("<IIIIiiHHII", bmp, 2)
+            == (MAX_BMP, 0, BMP_HEADER, 40, 800, -480, 1, 16, 3, BMP_PIXELS)
+            and bmp[38:54] == bytes(16)
+            and struct.unpack_from("<III", bmp, 54) == (0xF800, 0x07E0, 0x001F))
+
+
 def bmp_to_png(bmp: bytes) -> bytes | None:
     """The BMP as PNG bytes, or None when Pillow isn't installed (or can't read it)."""
+    if not _valid_bmp(bmp):
+        return None
     try:
         from PIL import Image
     except ImportError:
         return None
     try:
-        with Image.open(io.BytesIO(bmp)) as im:
+        with Image.open(io.BytesIO(bmp), formats=["BMP"]) as im:
             out = io.BytesIO()
             im.convert("RGB").save(out, "PNG")
             return out.getvalue()
@@ -72,7 +88,7 @@ def screenshot(link: BoardLink, out: str | None = None) -> bool:
     bmp = _get(link, "/debug/screenshot", MAX_BMP)
     if bmp is None:
         return False
-    if bmp[:2] != b"BM":
+    if not _valid_bmp(bmp):
         print("the board's answer is not an image")
         return False
     path = Path(out or default_name())
@@ -84,7 +100,7 @@ def screenshot(link: BoardLink, out: str | None = None) -> bool:
     elif png is not None:
         data = png
     try:
-        path.write_bytes(data)
+        atomic_write_bytes(path, data)
     except OSError as e:
         print(f"can't write {path}: {e}")
         return False
@@ -97,11 +113,18 @@ def _n(v: Any) -> str:
 
 
 def _kib(v: Any) -> str:
-    return f"{v / 1024:,.1f} KiB" if isinstance(v, (int, float)) and not isinstance(v, bool) else "—"
+    return f"{v / 1024:,.1f} KiB" if _finite(v) else "—"
 
 
 def _ms(us: Any) -> str:
-    return f"{us / 1000:.1f} ms" if isinstance(us, (int, float)) and not isinstance(us, bool) else "—"
+    return f"{us / 1000:.1f} ms" if _finite(us) else "—"
+
+
+def _finite(value: Any) -> bool:
+    try:
+        return type(value) in (int, float) and math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def format_perf(d: dict[str, Any]) -> str:
@@ -110,10 +133,12 @@ def format_perf(d: dict[str, Any]) -> str:
     f = d.get("frames") if isinstance(d.get("frames"), dict) else {}
     t = d.get("touch") if isinstance(d.get("touch"), dict) else {}
     up = d.get("uptime_s")
+    fps = f.get("fps")
+    rate = f"{fps:.1f}" if _finite(fps) else "—"
     lines = [
         f"firmware     {printable(d.get('firmware', '—'), 32)}   up {_n(up)} s   "
         f"reset {printable(d.get('reset_reason', '—'), 24)}",
-        f"frames       {f.get('fps', '—')} fps over {_n(f.get('window_s'))} s "
+        f"frames       {rate} fps over {_n(f.get('window_s'))} s "
         f"({_n(f.get('count'))} refreshes; {_n(f.get('total_since_boot'))} since boot)",
         f"  refresh    avg {_ms(f.get('refresh_avg_us'))}   max {_ms(f.get('refresh_max_us'))}",
         f"  flush      avg {_ms(f.get('flush_avg_us'))}   max {_ms(f.get('flush_max_us'))}"
@@ -141,10 +166,14 @@ def perf(link: BoardLink, as_json: bool = False) -> bool:
         return False
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         data = None
     if not isinstance(data, dict):
         print("the board's answer is not the numbers expected")
         return False
-    print(json.dumps(data, indent=2, ensure_ascii=True) if as_json else format_perf(data))
+    for field in ("firmware", "reset_reason"):
+        if isinstance(data.get(field), str):
+            data[field] = redact.scrub(data[field], [link.token])
+    output = json.dumps(data, indent=2, ensure_ascii=True) if as_json else format_perf(data)
+    print(redact.scrub(output, [link.token]))
     return True

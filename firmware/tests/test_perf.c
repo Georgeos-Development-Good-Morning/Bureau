@@ -57,6 +57,13 @@ int main(void)
     perf_snapshot(&p, 8000, &s);
     CHECK(s.touches == 2 && s.last_x == 700 && s.last_y == 40 && s.last_touch_age_s == 3);
 
+    perf_clear_touch(&p);
+    perf_snapshot(&p, 8000, &s);
+    CHECK(s.touches == 2 && s.last_x == -1 && s.last_y == -1 && s.last_touch_age_s == -1);
+    perf_note_touch(&p, 8100, true, 5, 10);
+    perf_snapshot(&p, 8100, &s);
+    CHECK(s.touches == 3 && s.last_x == 5 && s.last_y == 10);
+
     // The slowest LVGL pass is kept for good.
     perf_note_handler(&p, 4000);
     perf_note_handler(&p, 90000);

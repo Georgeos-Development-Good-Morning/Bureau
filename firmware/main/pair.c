@@ -6,12 +6,12 @@
 #include "hub_proto.h"  // hub_token_equal()
 
 // ---- the code state machine -----------------------------------------------------------------
-static bool lock_over(const pair_sm_t *s, uint32_t now_ms)
+static bool lock_over(const pair_sm_t *s, uint64_t now_ms)
 {
-    return !s->locked || (uint32_t)(now_ms - s->locked_ms) >= PAIR_LOCK_MS;
+    return !s->locked || (now_ms - s->locked_ms) >= PAIR_LOCK_MS;
 }
 
-bool pair_sm_can_open(const pair_sm_t *s, uint32_t now_ms)
+bool pair_sm_can_open(const pair_sm_t *s, uint64_t now_ms)
 {
     return lock_over(s, now_ms);
 }
@@ -25,7 +25,7 @@ static bool six_digits(const char *code)
     return code[PAIR_CODE_LEN] == 0;
 }
 
-bool pair_sm_open(pair_sm_t *s, const char *code, uint32_t now_ms)
+bool pair_sm_open(pair_sm_t *s, const char *code, uint64_t now_ms)
 {
     if (!lock_over(s, now_ms) || !six_digits(code)) return false;
     memset(s, 0, sizeof(*s));
@@ -39,19 +39,19 @@ void pair_sm_close(pair_sm_t *s)
 {
     // Keep a lockout running: closing and reopening the screen must not reset it.
     s->active = false;
-    memset(s->code, 0, sizeof(s->code));
+    hub_memzero(s->code, sizeof(s->code));
 }
 
-pair_result_t pair_sm_try(pair_sm_t *s, const char *code, uint32_t now_ms)
+pair_result_t pair_sm_try(pair_sm_t *s, const char *code, uint64_t now_ms)
 {
     if (!lock_over(s, now_ms)) return PAIR_LOCKED;
     if (!s->active) return PAIR_CLOSED;
-    if ((uint32_t)(now_ms - s->opened_ms) >= PAIR_VALID_MS) {
+    if ((now_ms - s->opened_ms) >= PAIR_VALID_MS) {
         pair_sm_close(s);
         return PAIR_CLOSED;
     }
     // Constant time; anything that isn't exactly six digits is simply wrong.
-    bool ok = hub_token_equal(code ? code : "", s->code) && six_digits(code);
+    bool ok = hub_token_equal(code, s->code);
     if (ok) {
         pair_sm_close(s);  // single use
         return PAIR_OK;
@@ -65,14 +65,18 @@ pair_result_t pair_sm_try(pair_sm_t *s, const char *code, uint32_t now_ms)
     return PAIR_WRONG;
 }
 
-int pair_sm_code_left_s(const pair_sm_t *s, uint32_t now_ms)
+int pair_sm_code_left_s(pair_sm_t *s, uint64_t now_ms)
 {
     if (!s->active) return 0;
-    uint32_t used = now_ms - s->opened_ms;
-    return used >= PAIR_VALID_MS ? 0 : (int)((PAIR_VALID_MS - used + 999) / 1000);
+    uint64_t used = now_ms - s->opened_ms;
+    if (used >= PAIR_VALID_MS) {
+        pair_sm_close(s);
+        return 0;
+    }
+    return (int)((PAIR_VALID_MS - used + 999) / 1000);
 }
 
-int pair_sm_lock_left_s(const pair_sm_t *s, uint32_t now_ms)
+int pair_sm_lock_left_s(const pair_sm_t *s, uint64_t now_ms)
 {
     if (lock_over(s, now_ms)) return 0;
     return (int)((PAIR_LOCK_MS - (now_ms - s->locked_ms) + 999) / 1000);
@@ -97,8 +101,7 @@ bool pair_list_match(const pair_list_t *l, const char *token)
     bool any = false;
     for (int i = 0; i < PAIR_MAX_COMPANIONS; i++) {
         // Every slot is compared, used or not (an unused slot's token is "": never equal).
-        bool eq = hub_token_equal(token, i < l->n ? l->c[i].token : "");
-        any |= eq;
+        any |= hub_token_equal(token, i < l->n ? l->c[i].token : "");
     }
     return any;
 }
@@ -125,7 +128,7 @@ bool pair_list_remove(pair_list_t *l, int i)
     if (!l || i < 0 || i >= l->n) return false;
     memmove(&l->c[i], &l->c[i + 1], (size_t)(l->n - i - 1) * sizeof(l->c[0]));
     l->n--;
-    memset(&l->c[l->n], 0, sizeof(l->c[0]));
+    hub_memzero(&l->c[l->n], sizeof(l->c[0]));
     return true;
 }
 
@@ -163,6 +166,7 @@ bool pair_list_valid(const pair_list_t *l)
 #include "freertos/semphr.h"
 #include "nvs.h"
 #include "sdkconfig.h"
+#include "tls_identity.h"
 
 static const char *TAG = "pair";
 
@@ -170,26 +174,46 @@ static const char *TAG = "pair";
 static SemaphoreHandle_t s_lock;
 static pair_sm_t s_sm;
 static pair_list_t s_list;
+static bool s_revoked[PAIR_MAX_COMPANIONS];  // immediately denied in RAM while an NVS removal is still unsaved
+static uint32_t s_cred_epoch;
 static bool s_just_paired;
 static char s_paired_name[PAIR_NAME_LEN];
 
-static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
 
 static void lock(void) { xSemaphoreTake(s_lock, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_lock); }
 
+static void active_list(pair_list_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    for (int i = 0; i < s_list.n; i++) {
+        if (!s_revoked[i]) out->c[out->n++] = s_list.c[i];
+    }
+}
+
 // Written only when a computer is paired or forgotten: rare, so no coalescing is needed.
-static void save_list(void)
+static bool save_list(const pair_list_t *list)
 {
     nvs_handle_t h;
     if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) {
         ESP_LOGW(TAG, "can't open storage, pairing not saved");
-        return;
+        return false;
     }
-    if (nvs_set_blob(h, "paired", &s_list, sizeof(s_list)) != ESP_OK || nvs_commit(h) != ESP_OK) {
-        ESP_LOGW(TAG, "pairing not saved");
-    }
+    bool ok = nvs_set_blob(h, "paired", list, sizeof(*list)) == ESP_OK && nvs_commit(h) == ESP_OK;
+    if (!ok) ESP_LOGW(TAG, "paired computers not saved");
     nvs_close(h);
+    return ok;
+}
+
+uint32_t pair_cred_epoch(void)
+{
+    return __atomic_load_n(&s_cred_epoch, __ATOMIC_ACQUIRE);
+}
+
+static void credentials_changed(void)
+{
+    __atomic_add_fetch(&s_cred_epoch, 1, __ATOMIC_RELEASE);
 }
 
 void pair_init(void)
@@ -211,13 +235,13 @@ bool pair_open(char code_out[PAIR_CODE_LEN + 1])
     while (!pair_code_from_random(esp_random(), code)) {
     }
     lock();
-    bool ok = pair_sm_open(&s_sm, code, now_ms());
+    bool ok = tls_identity_pairing_ready() && pair_sm_open(&s_sm, code, now_ms());
     if (ok) {
         s_just_paired = false;
         memcpy(code_out, code, sizeof(code));
     }
     unlock();
-    memset(code, 0, sizeof(code));
+    hub_memzero(code, sizeof(code));
     return ok;
 }
 
@@ -230,7 +254,7 @@ void pair_close(void)
 
 void pair_status(pair_status_t *st)
 {
-    uint32_t now = now_ms();
+    uint64_t now = now_ms();
     lock();
     st->code_left_s = pair_sm_code_left_s(&s_sm, now);
     st->active = s_sm.active && st->code_left_s > 0;
@@ -250,11 +274,50 @@ int pair_names(char names[][PAIR_NAME_LEN], int max)
     return n;
 }
 
-bool pair_forget(int i)
+bool pair_forget(const char *name)
 {
     lock();
-    bool ok = pair_list_remove(&s_list, i);
-    if (ok) save_list();
+    int i = 0;
+    while (i < s_list.n && strcmp(s_list.c[i].name, name) != 0) i++;
+    if (i >= s_list.n) {
+        unlock();
+        return false;
+    }
+    if (!s_revoked[i]) {
+        s_revoked[i] = true;
+        credentials_changed();
+    }
+    pair_list_t next;
+    active_list(&next);
+    bool ok = save_list(&next);
+    if (ok) {
+        s_list = next;
+        memset(s_revoked, 0, sizeof(s_revoked));
+    }
+    hub_memzero(&next, sizeof(next));
+    unlock();
+    return ok;
+}
+
+bool pair_forget_all(void)
+{
+    lock();
+    pair_sm_close(&s_sm);
+    s_just_paired = false;
+    bool had_active = false;
+    for (int i = 0; i < s_list.n; i++) {
+        if (!s_revoked[i]) {
+            s_revoked[i] = true;
+            had_active = true;
+        }
+    }
+    if (had_active) credentials_changed();
+    pair_list_t empty = {0};
+    bool ok = save_list(&empty);
+    if (ok) {
+        hub_memzero(&s_list, sizeof(s_list));
+        memset(s_revoked, 0, sizeof(s_revoked));
+    }
     unlock();
     return ok;
 }
@@ -263,7 +326,10 @@ bool pair_no_credentials(void)
 {
     bool kconfig_default = CONFIG_BUREAU_TOKEN[0] == 0 || strcmp(CONFIG_BUREAU_TOKEN, "change-me") == 0;
     lock();
-    bool none = s_list.n == 0;
+    bool none = true;
+    for (int i = 0; i < s_list.n; i++) {
+        if (!s_revoked[i]) none = false;
+    }
     unlock();
     return kconfig_default && none;
 }
@@ -271,29 +337,43 @@ bool pair_no_credentials(void)
 pair_result_t pair_attempt(const char *code, const char *name, char token_out[PAIR_TOKEN_HEX + 1])
 {
     lock();
-    pair_result_t r = pair_sm_try(&s_sm, code, now_ms());
+    pair_result_t r = tls_identity_pairing_ready() ? pair_sm_try(&s_sm, code, now_ms()) : PAIR_CLOSED;
     if (r == PAIR_OK) {
         uint8_t raw[PAIR_TOKEN_BYTES];
         esp_fill_random(raw, sizeof(raw));  // hardware RNG (Wi-Fi is on, so it is a true RNG)
         pair_token_hex(raw, token_out);
-        memset(raw, 0, sizeof(raw));
-        pair_list_add(&s_list, name, token_out);
-        save_list();
-        s_just_paired = true;
-        strncpy(s_paired_name, name && name[0] ? name : "computer", PAIR_NAME_LEN - 1);
-        s_paired_name[PAIR_NAME_LEN - 1] = 0;
+        hub_memzero(raw, sizeof(raw));
+        pair_list_t next;
+        active_list(&next);
+        pair_list_add(&next, name, token_out);
+        if (save_list(&next)) {
+            s_list = next;
+            memset(s_revoked, 0, sizeof(s_revoked));
+            credentials_changed();
+            s_just_paired = true;
+            memcpy(s_paired_name, s_list.c[s_list.n - 1].name, sizeof(s_paired_name));
+        } else {
+            hub_memzero(token_out, PAIR_TOKEN_HEX + 1);
+            r = PAIR_STORAGE;
+        }
+        hub_memzero(&next, sizeof(next));
     }
     unlock();
     // The token itself is never logged.
     if (r == PAIR_OK) ESP_LOGI(TAG, "paired a computer");
-    else ESP_LOGW(TAG, "pairing refused (%s)", r == PAIR_WRONG ? "wrong code" : r == PAIR_LOCKED ? "locked" : "no code shown");
+    else ESP_LOGW(TAG, "pairing refused (%s)", r == PAIR_WRONG ? "wrong code" : r == PAIR_LOCKED ? "locked" :
+                  r == PAIR_STORAGE ? "storage failed" : "no code shown");
     return r;
 }
 
 bool pair_token_ok(const char *token)
 {
     lock();
-    bool ok = pair_list_match(&s_list, token);
+    bool ok = false;
+    for (int i = 0; i < PAIR_MAX_COMPANIONS; i++) {
+        const char *want = (i < s_list.n && !s_revoked[i]) ? s_list.c[i].token : "";
+        ok |= hub_token_equal(token, want);
+    }
     unlock();
     return ok;
 }

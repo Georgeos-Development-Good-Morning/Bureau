@@ -30,8 +30,11 @@ import json
 import math
 import os
 import random
+import re
+import stat
 import sys
 import time
+from itertools import islice
 from pathlib import Path
 from typing import Any, BinaryIO, Callable
 
@@ -43,6 +46,9 @@ PROJECT_MAX_BYTES = 31
 TOOL_MAX_BYTES = 23             # the board keeps 23 bytes (detail[24])
 AGENT_MAX_BYTES = 15            # which AI tool the session belongs to; the board keeps 15 (agent[16])
 PRUNE_ONE_IN = 50              # hooks also clear stale files now and then (companion not running)
+MAX_SPOOL_SCAN = 4096
+MAX_OUTPUT_BYTES = 1 << 20
+_SPOOL_NAME = re.compile(r"[0-9]{20}-[0-9a-f]{8}\.json")
 
 HOOK_EVENTS = frozenset({
     "SessionStart", "SessionEnd", "UserPromptSubmit", "PermissionRequest",
@@ -95,7 +101,10 @@ def _token(value: Any, max_bytes: int) -> str | None:
 def _number(value: Any) -> float | None:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    value = float(value)
+    try:
+        value = float(value)
+    except OverflowError:
+        return None
     return value if math.isfinite(value) else None
 
 
@@ -172,7 +181,7 @@ def hook_event(obj: Any, now: float, chain: Callable[[], list[int]] | None = Non
         return None
     name = obj.get("hook_event_name")
     sid = session_id8(obj.get("session_id"))
-    if name not in HOOK_EVENTS or sid is None:
+    if not isinstance(name, str) or name not in HOOK_EVENTS or sid is None:
         return None
     ev: dict[str, Any] = {"v": SPOOL_VERSION, "ts": now, "event": name, "session": sid}
     if project := project_name(obj.get("cwd")):
@@ -183,6 +192,19 @@ def hook_event(obj: Any, now: float, chain: Callable[[], list[int]] | None = Non
         ev["agent"] = agent
     if chain is not None and name in PIDS_EVENTS and (pids := chain()):
         ev["pids"] = pids
+        if sys.platform == "win32" and chain is process_chain:
+            from .window_focus import process_creation_time
+
+            # A parent must already have existed when its child was created.
+            # A newer process with that PID means the original parent exited.
+            child = process_creation_time(os.getpid())
+            times = {}
+            for pid in pids:
+                created = process_creation_time(pid)
+                if child is None or created is None or created > child:
+                    break
+                times[str(pid)] = child = created
+            ev["pid_times"] = times
     if name in ("PermissionRequest", "PostToolUse"):
         if tool := _token(obj.get("tool_name"), TOOL_MAX_BYTES):
             ev["tool"] = tool
@@ -209,16 +231,32 @@ def status_event(obj: Any, now: float) -> dict[str, Any] | None:
 
 
 # ---- spool ----------------------------------------------------------------
+DISABLED_MARKER = ".disabled"
+
+
+def spool_file(name: str) -> bool:
+    if name.startswith(".") and name.endswith(".tmp"):
+        name = name[1:-4]
+    return _SPOOL_NAME.fullmatch(name) is not None
+
+
 def write_event(event: dict[str, Any], spool: Path | None = None) -> Path | None:
     """Atomically drop one event file into the spool. Does nothing if the spool
-    directory doesn't exist (that is the off switch: `claude-setup --remove`)."""
+    directory doesn't exist or carries a disabled marker (`claude-setup --remove`)."""
     if spool is None:
         from .paths import claude_spool_dir
 
         spool = claude_spool_dir()
+    from .providers.common.net import refuse_link
+
+    refuse_link(spool)
     if not spool.is_dir():
         return None
-    data = json.dumps(event, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    marker = spool / DISABLED_MARKER
+    refuse_link(marker)
+    if marker.exists():
+        return None
+    data = json.dumps(event, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(data) > MAX_FILE_BYTES:
         return None
     name = f"{time.time_ns():020d}-{os.urandom(4).hex()}.json"
@@ -238,20 +276,157 @@ def write_event(event: dict[str, Any], spool: Path | None = None) -> Path | None
 def prune(spool: Path, now: float, max_age: float = MAX_AGE_S, temp_only: bool = False) -> int:
     """Delete spool files (and stray temp files) older than max_age. Returns how many."""
     removed = 0
+    from .providers.common.net import is_link, refuse_link
+
     try:
-        entries = list(os.scandir(spool))
+        refuse_link(spool)
+        with os.scandir(spool) as entries:
+            for entry in islice(entries, MAX_SPOOL_SCAN):
+                if not (entry.name.endswith(".json.tmp") or (entry.name.endswith(".json") and not temp_only)):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if stat.S_ISREG(info.st_mode) and not is_link(info) and now - info.st_mtime > max_age:
+                        os.unlink(entry.path)
+                        removed += 1
+                except OSError:
+                    pass
     except OSError:
-        return 0
-    for entry in entries:
-        if not (entry.name.endswith(".tmp") or (entry.name.endswith(".json") and not temp_only)):
-            continue
-        try:
-            if now - entry.stat(follow_symlinks=False).st_mtime > max_age:
-                os.unlink(entry.path)
-                removed += 1
-        except OSError:
-            pass
+        pass
     return removed
+
+
+def _win32_job_for(proc_handle: int):
+    """Create a kill-on-close Windows Job Object and assign `proc_handle` to it."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class _IoCounters(c.Structure):
+        _fields_ = [(n, c.c_uint64) for n in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+        )]
+
+    class _BasicLimit(c.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", c.c_int64),
+            ("PerJobUserTimeLimit", c.c_int64),
+            ("LimitFlags", w.DWORD),
+            ("MinimumWorkingSetSize", c.c_size_t),
+            ("MaximumWorkingSetSize", c.c_size_t),
+            ("ActiveProcessLimit", w.DWORD),
+            ("Affinity", c.c_size_t),
+            ("PriorityClass", w.DWORD),
+            ("SchedulingClass", w.DWORD),
+        ]
+
+    class _ExtendedLimit(c.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimit),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", c.c_size_t),
+            ("JobMemoryLimit", c.c_size_t),
+            ("PeakProcessMemoryUsed", c.c_size_t),
+            ("PeakJobMemoryUsed", c.c_size_t),
+        ]
+
+    k32 = c.WinDLL("kernel32.dll", winmode=0x800, use_last_error=True)
+    k32.CreateJobObjectW.argtypes, k32.CreateJobObjectW.restype = [c.c_void_p, w.LPCWSTR], w.HANDLE
+    k32.SetInformationJobObject.argtypes, k32.SetInformationJobObject.restype = [
+        w.HANDLE, c.c_int, c.c_void_p, w.DWORD,
+    ], w.BOOL
+    k32.AssignProcessToJobObject.argtypes, k32.AssignProcessToJobObject.restype = [w.HANDLE, w.HANDLE], w.BOOL
+    k32.TerminateJobObject.argtypes, k32.TerminateJobObject.restype = [w.HANDLE, w.UINT], w.BOOL
+    k32.CloseHandle.argtypes, k32.CloseHandle.restype = [w.HANDLE], w.BOOL
+
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = _ExtendedLimit()
+    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not k32.SetInformationJobObject(job, 9, c.byref(info), c.sizeof(info)) or not k32.AssignProcessToJobObject(
+        job, w.HANDLE(proc_handle)
+    ):
+        k32.CloseHandle(job)
+        return None
+    return k32, job
+
+
+def bounded_stdout(args: Any, *, timeout: float, max_bytes: int, input_data: bytes | None = None,
+                   shell: bool = False, creationflags: int = 0) -> tuple[int, bytes]:
+    """Read through EOF with a byte and time limit, terminating the process tree on failure."""
+    import queue
+    import signal
+    import subprocess
+    import tempfile
+    import threading
+    from contextlib import nullcontext
+
+    result: queue.SimpleQueue[bytes | Exception] = queue.SimpleQueue()
+
+    def read_stdout(stream: BinaryIO) -> None:
+        try:
+            output = bytearray()
+            while len(output) <= max_bytes:
+                chunk = stream.read(min(65536, max_bytes + 1 - len(output)))
+                if not chunk:
+                    result.put(bytes(output))
+                    return
+                output += chunk
+            result.put(ValueError("subprocess output exceeded the byte limit"))
+        except Exception as e:
+            result.put(e)
+
+    deadline = time.monotonic() + timeout
+    source = tempfile.TemporaryFile() if input_data is not None else nullcontext(subprocess.DEVNULL)
+    popen_kw: dict[str, Any] = {}
+    if os.name == "posix":
+        popen_kw["start_new_session"] = True
+    with source as stdin:
+        if input_data is not None:
+            stdin.write(input_data)
+            stdin.seek(0)
+        with subprocess.Popen(args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              shell=shell, creationflags=creationflags, bufsize=0, **popen_kw) as proc:
+            assert proc.stdout is not None
+            win_job = _win32_job_for(int(proc._handle)) if sys.platform == "win32" else None
+            reader = threading.Thread(target=read_stdout, args=(proc.stdout,), daemon=True)
+            completed = False
+            try:
+                reader.start()
+                try:
+                    output = result.get(timeout=max(0, deadline - time.monotonic()))
+                except queue.Empty:
+                    raise subprocess.TimeoutExpired(args, timeout) from None
+                if isinstance(output, Exception):
+                    raise output
+                rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
+                completed = True
+                return rc, output
+            finally:
+                if not completed:
+                    if win_job is not None:
+                        k32, job = win_job
+                        k32.TerminateJobObject(job, 1)
+                    elif os.name == "posix":
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
+                    try:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        pass
+                if win_job is not None:
+                    k32, job = win_job
+                    k32.CloseHandle(job)
+                if reader.is_alive():
+                    reader.join(timeout=1.0)
 
 
 def read_stdin(stream: BinaryIO, limit: int | None = None) -> bytes | None:
@@ -331,8 +506,6 @@ def _run_then(command: str, raw: bytes) -> bytes | None:
     """Runs the user's previous status-line command (copied from their own
     settings.json, which Claude Code already runs through a shell) with the
     same stdin, and returns its stdout."""
-    import subprocess
-
     try:
         if sys.platform == "win32":
             # Claude Code runs status lines with Git Bash on Windows when it has one.
@@ -341,9 +514,8 @@ def _run_then(command: str, raw: bytes) -> bytes | None:
             shell = bash is None
         else:
             args, shell = command, True
-        done = subprocess.run(args, shell=shell, input=raw, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=10)
-        return done.stdout
+        _, output = bounded_stdout(args, shell=shell, input_data=raw, timeout=10, max_bytes=MAX_OUTPUT_BYTES)
+        return output
     except Exception:
         return None
 

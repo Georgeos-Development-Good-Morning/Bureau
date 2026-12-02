@@ -32,9 +32,11 @@ The rules, in one place:
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
-import logging
 import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -42,9 +44,9 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from .protocol import printable
-from .providers.common.net import USER_AGENT
-
-log = logging.getLogger(__name__)
+from .providers.common.net import (
+    USER_AGENT, _DeadlineHTTPHandler, _DeadlineHTTPSHandler, _SocketDeadline, _remaining, read_http_chunk,
+)
 
 API = "https://api.github.com"
 API_HOST = "api.github.com"
@@ -102,8 +104,11 @@ def is_newer(candidate: str | None, current: str | None) -> bool:
 # ---- fetching ---------------------------------------------------------------------------------
 
 def _hostname(url: str) -> tuple[str, str]:
-    parts = urllib.parse.urlsplit(url)
-    return parts.scheme, (parts.hostname or "").lower()
+    try:
+        parts = urllib.parse.urlsplit(url)
+        return parts.scheme, (parts.hostname or "").lower()
+    except ValueError:
+        return "", ""
 
 
 def allowed_start(url: str) -> bool:
@@ -119,34 +124,84 @@ def allowed_redirect(url: str) -> bool:
 class _Guard(urllib.request.HTTPRedirectHandler):
     """Redirects only to https on GitHub's own hosts, and never carries the token to another host."""
 
+    max_redirections = 5
+
+    def __init__(self, deadline: float | None = None) -> None:
+        self.deadline = deadline
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if self.deadline is not None:
+            left = _remaining(self.deadline)
+            req.timeout = left
         if not allowed_redirect(newurl):
             raise urllib.error.URLError(f"redirected to a host that isn't GitHub's ({_hostname(newurl)[1]})")
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and _hostname(newurl)[1] != _hostname(req.full_url)[1]:
-            new.headers.pop("Authorization", None)
-            new.unredirected_hdrs.pop("Authorization", None)
+        if new is not None:
+            if self.deadline is not None:
+                new.timeout = _remaining(self.deadline)
+            if _hostname(newurl)[1] != _hostname(req.full_url)[1]:
+                new.headers.pop("Authorization", None)
+                new.unredirected_hdrs.pop("Authorization", None)
         return new
 
 
 # Uses the system's proxy settings (the default handlers), unlike the LAN calls to the board.
-_opener = urllib.request.build_opener(_Guard())
+_DEFAULT_OPENER = urllib.request.build_opener(_Guard())
+_opener = _DEFAULT_OPENER
 
 Get = Callable[..., bytes]
 
 
 def http_get(url: str, headers: dict[str, str] | None = None, max_bytes: int = MAX_API_BYTES,
              timeout: float = 30) -> bytes:
-    """A GET to GitHub: https only, GitHub's hosts only, size capped, TLS verified. The token, if
-    `headers` carries one, only goes to api.github.com."""
+    """A GET to GitHub: https only, GitHub's hosts only, size capped, TLS verified, and bounded by
+    one monotonic deadline across redirects, headers, and body reads. The token, if `headers`
+    carries one, only goes to api.github.com."""
     if not allowed_start(url):
         raise ReleaseError(f"refusing to fetch {_hostname(url)[1] or 'that address'}: not GitHub")
     headers = dict(headers or {})
     if _hostname(url)[1] != API_HOST:
         headers.pop("Authorization", None)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **headers})
-    with _opener.open(req, timeout=timeout) as resp:
-        body = resp.read(max_bytes + 1)
+    deadline = time.monotonic() + timeout
+    timer: threading.Timer | None = None
+    if _opener is _DEFAULT_OPENER:
+        sockets = _SocketDeadline(deadline)
+        opener = urllib.request.build_opener(_Guard(deadline), _DeadlineHTTPHandler(sockets),
+                                             _DeadlineHTTPSHandler(sockets))
+        timer = threading.Timer(_remaining(deadline), sockets.expire)
+        timer.daemon = True
+        timer.start()
+    else:
+        opener = _opener
+    try:
+        with opener.open(req, timeout=_remaining(deadline)) as resp:
+            _remaining(deadline)
+            buf = bytearray()
+            while len(buf) <= max_bytes:
+                chunk = read_http_chunk(resp, min(65536, max_bytes + 1 - len(buf)), deadline)
+                if not chunk:
+                    break
+                buf += chunk
+            body = bytes(buf)
+            # A bounded read can return a short body without raising IncompleteRead.
+            if getattr(resp, "length", None) not in (None, 0) and len(body) <= max_bytes:
+                raise ReleaseError("GitHub sent an incomplete response")
+    except urllib.error.HTTPError:
+        raise
+    except TimeoutError:
+        raise ReleaseError("GitHub timed out") from None
+    except http.client.HTTPException:
+        if time.monotonic() >= deadline:
+            raise ReleaseError("GitHub timed out") from None
+        raise ReleaseError("GitHub sent an incomplete or invalid HTTP response") from None
+    except OSError:
+        if time.monotonic() >= deadline:
+            raise ReleaseError("GitHub timed out") from None
+        raise
+    finally:
+        if timer is not None:
+            timer.cancel()
     if len(body) > max_bytes:
         raise ReleaseError(f"reply is over {max_bytes // 1024} KB")
     return body
@@ -164,15 +219,34 @@ def sha_from(text: str, name: str, *, sole: bool = False) -> str | None:
     and names the file (`<hex>  bureau.bin`, `bureau.bin: <hex>`). With `sole` (the text can only
     be about this file: its own `.sha256`, or the notes of a one-file release) a line that is just
     the hex, or `sha256: <hex>`, counts too."""
+    hashes = set()
     for line in text.splitlines():
-        m = re.search(r"(?<![0-9A-Fa-f])([0-9a-fA-F]{64})(?![0-9A-Fa-f])", line)
-        if not m:
-            continue
         if re.search(r"(?<![\w.-])\*?" + re.escape(name) + r"(?![\w.-])", line, re.I):
-            return m[1].lower()
-        if sole and (line.strip() == m[1] or re.search(r"sha-?256", line, re.I)):
-            return m[1].lower()
-    return None
+            hashes.update(h.lower() for h in re.findall(r"(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])",
+                                                       line, re.I))
+        elif sole and (m := re.fullmatch(r"(?:sha-?256\s*[:=]\s*)?([0-9a-f]{64})", line.strip(), re.I)):
+            hashes.add(m[1].lower())
+    if len(hashes) > 1:
+        raise ReleaseError("conflicting release checksums")
+    return next(iter(hashes), None)
+
+
+def _sidecar_sha(text: str, name: str) -> str:
+    """Parse GNU, BSD, and bare SHA-256 checksum files."""
+    file = re.escape(name)
+    digest = r"([0-9a-f]{64})"
+    formats = (rf"{digest}\s+\*?{file}", rf"sha-?256\s*\({file}\)\s*=\s*{digest}",
+               rf"{file}\s*:\s*{digest}", rf"(?:sha-?256\s*[:=]\s*)?{digest}")
+    pattern = re.compile("|".join(formats), re.IGNORECASE)
+    hashes = set()
+    for line in text.splitlines():
+        if match := pattern.fullmatch(line.strip()):
+            hashes.update(group.lower() for group in match.groups() if group is not None)
+    if not hashes:
+        raise ReleaseError("release checksum file has no valid SHA-256 for this asset")
+    if len(hashes) > 1:
+        raise ReleaseError("conflicting release checksums")
+    return hashes.pop()
 
 
 def _api_asset(asset: dict) -> str:
@@ -181,9 +255,9 @@ def _api_asset(asset: dict) -> str:
     return u if isinstance(u, str) and _hostname(u) == ("https", API_HOST) else ""
 
 
-def parse_release(obj: Any, pick_asset: Callable[[str], bool], want: str = "a file") -> tuple[Release, str | None, str]:
-    """(the release with its file, the checksum file's public address and API address when the
-    checksum is to be read from there). Raises NoRelease / ReleaseError. No network."""
+def parse_release(obj: Any, pick_asset: Callable[[str], bool],
+                  want: str = "a file") -> tuple[Release, list[tuple[str, str]]]:
+    """The release and any checksum assets still to be fetched."""
     if not isinstance(obj, dict):
         raise ReleaseError("GitHub's answer wasn't a release")
     tag = obj.get("tag_name")
@@ -203,23 +277,27 @@ def parse_release(obj: Any, pick_asset: Callable[[str], bool], want: str = "a fi
     size = size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else 0
     sha = None
     digest = asset.get("digest")
-    if isinstance(digest, str) and digest.lower().startswith("sha256:") and HEX64.fullmatch(digest[7:]):
+    if digest is not None and digest != "":
+        if not (isinstance(digest, str) and digest.lower().startswith("sha256:")
+                and HEX64.fullmatch(digest[7:])):
+            raise ReleaseError("invalid release asset digest")
         sha = digest[7:].lower()
-    sidecar: tuple[str, str] | None = None
+    sidecars: list[tuple[str, str]] = []
     if sha is None:
         stem = name.rsplit(".", 1)[0]
         wanted = {f"{name}.sha256".lower(), f"{stem}.sha256".lower()}
         for a in assets:
-            u = a.get("browser_download_url")
-            if str(a.get("name", "")).lower() in wanted and isinstance(u, str) and allowed_start(u):
-                sidecar = (u, _api_asset(a))
-                break
-    if sha is None and sidecar is None and isinstance(obj.get("body"), str):
+            if str(a.get("name", "")).lower() in wanted:
+                u = a.get("browser_download_url")
+                if not isinstance(u, str) or not allowed_start(u):
+                    raise ReleaseError("release checksum file isn't on GitHub")
+                sidecars.append((u, _api_asset(a)))
+    if sha is None and not sidecars and isinstance(obj.get("body"), str):
         others = [a for a in assets if a is not asset and not str(a.get("name", "")).lower().endswith(".sha256")]
         sha = sha_from(obj["body"], name, sole=not others)
     rel = Release(tag=tag, version=tag.lstrip("vV"), name=name, url=url, size=size, sha256=sha,
                   api_url=_api_asset(asset), page=str(obj.get("html_url") or ""))
-    return rel, sidecar[0] if sidecar else None, sidecar[1] if sidecar else ""
+    return rel, sidecars
 
 
 def _pick(listing: Any, pick_asset: Callable[[str], bool], want: str) -> dict:
@@ -271,15 +349,20 @@ def latest(repo: str, token: str, pick_asset: Callable[[str], bool], get: Get = 
         raise ReleaseError(f"GitHub answered {e.code}") from None
     try:
         listing = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):
         raise ReleaseError("GitHub's answer wasn't JSON") from None
-    rel, sha_url, sha_api_url = parse_release(_pick(listing, pick_asset, want), pick_asset, want)
-    if rel.sha256 is None and sha_url:
+    rel, sidecars = parse_release(_pick(listing, pick_asset, want), pick_asset, want)
+    for sha_url, sha_api_url in sidecars:
         try:
-            text = _file_get(get, sha_url, sha_api_url, token, max_bytes=MAX_SMALL_BYTES)
-            rel = replace(rel, sha256=sha_from(text.decode(errors="replace"), rel.name, sole=True))
-        except (OSError, ReleaseError) as e:
-            log.info("couldn't read the release's checksum file (%s)", printable(e, 80))
+            body = _file_get(get, sha_url, sha_api_url, token, max_bytes=MAX_SMALL_BYTES)
+            if len(body) > MAX_SMALL_BYTES:
+                raise ReleaseError("release checksum file is too large")
+            sha = _sidecar_sha(body.decode("utf-8-sig"), rel.name)
+        except (OSError, UnicodeError, http.client.HTTPException):
+            raise ReleaseError("couldn't read the release checksum file") from None
+        if rel.sha256 and sha != rel.sha256:
+            raise ReleaseError("conflicting release checksums")
+        rel = replace(rel, sha256=sha)
     return rel
 
 
@@ -288,6 +371,8 @@ def download(rel: Release, token: str, max_bytes: int, get: Get = http_get, time
     the published size exactly, and its SHA-256 when one is known."""
     cap = min(max_bytes, rel.size + SLACK_BYTES) if rel.size else max_bytes
     data = _file_get(get, rel.url, rel.api_url, token, max_bytes=cap, timeout=timeout)
+    if len(data) > cap:
+        raise ReleaseError(f"{rel.name} exceeds the download limit")
     if rel.size and len(data) != rel.size:
         raise ReleaseError(f"{rel.name} came to {len(data)} bytes, GitHub says {rel.size}")
     if rel.sha256 and hashlib.sha256(data).hexdigest() != rel.sha256:

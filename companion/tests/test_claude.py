@@ -168,7 +168,7 @@ HOOK, STAT = claude_setup.commands("/opt/py/bin/python", windows=False)
 def test_setup_fresh_file():
     new, _ = claude_setup.merge({}, HOOK, STAT)
     assert new == claude_setup.snippet(HOOK, STAT)
-    assert HOOK == "/opt/py/bin/python -m bureau claude-hook"
+    assert HOOK == "/opt/py/bin/python -P -m bureau claude-hook"
     assert set(new["hooks"]) == set(claude_setup.EVENTS)
 
 
@@ -208,9 +208,9 @@ def test_setup_refuses_odd_shapes():
 
 def test_windows_command_quoting():
     hook, _ = claude_setup.commands(r"C:\Users\Me\bureau\.venv\Scripts\python.exe", windows=True)
-    assert hook == 'C:/Users/Me/bureau/.venv/Scripts/python.exe -m bureau claude-hook'
+    assert hook == "C:/Users/Me/bureau/.venv/Scripts/python.exe -P -m bureau claude-hook"
     hook, _ = claude_setup.commands(r"C:\Users\Me Too\py\python.exe", windows=True)
-    assert hook == '"C:/Users/Me Too/py/python.exe" -m bureau claude-hook'
+    assert hook == "'C:/Users/Me Too/py/python.exe' -P -m bureau claude-hook"
 
 
 def test_setup_main_writes_only_with_write(tmp_path, capsys):
@@ -522,7 +522,7 @@ def test_windows_command_is_plain_when_safe():
     assert plain == "C:/Users/alex/Bureau/.venv/Scripts/python.exe"
     assert not cs.windows_needs_git_bash(plain)
     spaced = cs.python_command(r"C:\Program Files\Python313\python.exe", windows=True)
-    assert spaced == '"C:/Program Files/Python313/python.exe"' and cs.windows_needs_git_bash(spaced)
+    assert spaced == "'C:/Program Files/Python313/python.exe'" and cs.windows_needs_git_bash(spaced)
 
 
 def test_git_bash_ignores_wsl(monkeypatch, tmp_path):

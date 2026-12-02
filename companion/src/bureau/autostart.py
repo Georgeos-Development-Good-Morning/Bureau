@@ -222,6 +222,9 @@ class WindowsRun:
 
 # ---- Linux ----------------------------------------------------------------------------------
 def _systemd_quote(arg: str) -> str:
+    if any(c in arg for c in "\r\n\x00"):
+        raise ValueError("invalid character in systemd unit value")
+    arg = arg.replace("%", "%%")
     if not any(c in arg for c in ' \t"\\'):
         return arg
     return '"' + arg.replace("\\", "\\\\").replace('"', '\\"') + '"'
@@ -299,7 +302,7 @@ def main(enable: bool = False, disable: bool = False, out=print, item=None, tray
         elif disable:
             out(item.disable())
         out(item.status().describe())
-    except OSError as e:
+    except (OSError, ValueError) as e:
         out(f"autostart failed: {e}")
         return 1
     return 0

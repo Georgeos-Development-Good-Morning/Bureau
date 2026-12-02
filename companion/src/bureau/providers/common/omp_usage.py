@@ -17,6 +17,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from ...claude_hook import bounded_stdout
 from .claude import MODEL_WINDOW
 
 log = logging.getLogger(__name__)
@@ -97,15 +98,15 @@ def _label(tier: str) -> str:
 def read_usage(exe: str) -> tuple[float, dict[str, dict[str, Any]]] | None:
     """Runs `omp usage --json` (no shell, no window) and parses it. None on any failure."""
     try:
-        done = subprocess.run([exe, "usage", "--json"], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL, timeout=TIMEOUT_S,
-                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-    except (OSError, subprocess.SubprocessError) as e:
+        returncode, output = bounded_stdout([exe, "usage", "--json"], timeout=TIMEOUT_S,
+                                            max_bytes=MAX_OUTPUT_BYTES,
+                                            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, ValueError, subprocess.SubprocessError) as e:
         log.debug("omp usage failed: %s", type(e).__name__)
         return None
-    if done.returncode != 0 or len(done.stdout) > MAX_OUTPUT_BYTES:
+    if returncode != 0:
         return None
     try:
-        return parse_usage(json.loads(done.stdout.decode("utf-8", "replace")))
+        return parse_usage(json.loads(output.decode("utf-8", "replace")))
     except ValueError:
         return None

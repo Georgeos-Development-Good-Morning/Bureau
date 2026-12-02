@@ -26,7 +26,7 @@ int tls_sha256(const uint8_t *der, size_t len, uint8_t out[32])
     size_t got = 0;
     if (psa_crypto_init() != PSA_SUCCESS) return -1;
     psa_status_t st = psa_hash_compute(PSA_ALG_SHA_256, der, len, out, 32, &got);
-    return st == PSA_SUCCESS && got == 32 ? 0 : (int)st;
+    return st != PSA_SUCCESS ? (int)st : got == 32 ? 0 : -1;
 }
 
 // A hostname that is safe inside "CN=..." (mbedTLS parses that string): letters, digits, '-'.
@@ -109,7 +109,9 @@ int tls_identity_make(const char *hostname, uint8_t *key, size_t key_cap, size_t
 #ifndef TLS_IDENTITY_HOST_TEST
 // ---- on the board -----------------------------------------------------------------------------
 #include "esp_log.h"
-#include "esp_system.h"
+#include "hub_proto.h"
+#include "hub_server.h"
+#include "pair.h"
 #include "esp_timer.h"
 #include "nvs.h"
 #include "sdkconfig.h"
@@ -120,6 +122,7 @@ static const char *TAG = "tls";
 static uint8_t s_key[TLS_KEY_MAX], s_crt[TLS_CERT_MAX];
 static size_t s_key_len, s_crt_len;
 static char s_fp[TLS_FP_TEXT_LEN];
+static bool s_persisted;
 
 static bool load(void)
 {
@@ -161,24 +164,30 @@ static bool save(void)
 
 bool tls_identity_init(void)
 {
-    if (!load()) {
+    s_persisted = load();
+    if (!s_persisted) {
+        hub_memzero(s_key, sizeof(s_key));
         int64_t t0 = esp_timer_get_time();
         int ret = tls_identity_make(CONFIG_BUREAU_HOSTNAME, s_key, sizeof(s_key), &s_key_len, s_crt, sizeof(s_crt),
                                     &s_crt_len);
         if (ret != 0) {
             ESP_LOGE(TAG, "couldn't make an identity (%d): no HTTPS", ret);
+            hub_memzero(s_key, sizeof(s_key));
             s_key_len = s_crt_len = 0;
             return false;
         }
         ESP_LOGI(TAG, "new identity in %lld ms (key %u B, certificate %u B)", (esp_timer_get_time() - t0) / 1000,
                  (unsigned)s_key_len, (unsigned)s_crt_len);
-        // Not saved: still usable until the next start, which then makes another one (and every
-        // computer paired meanwhile has to pair again). Said loudly, because that is a surprise.
-        if (!save()) ESP_LOGE(TAG, "identity not saved: computers paired now must pair again after a restart");
+        s_persisted = save();
+        if (!s_persisted) ESP_LOGE(TAG, "identity not saved: pairing disabled");
     }
     uint8_t sum[32];
-    if (tls_sha256(s_crt, s_crt_len, sum) == 0) tls_fingerprint_text(sum, s_fp);
-    ESP_LOGI(TAG, "certificate fingerprint %s", s_fp);   // public, like the certificate itself
+    if (tls_sha256(s_crt, s_crt_len, sum) == 0) {
+        tls_fingerprint_text(sum, s_fp);
+        ESP_LOGI(TAG, "certificate fingerprint %s", s_fp);   // public, like the certificate itself
+    } else {
+        ESP_LOGE(TAG, "could not compute certificate fingerprint: pairing disabled");
+    }
     return true;
 }
 
@@ -196,16 +205,25 @@ const uint8_t *tls_identity_key(size_t *len)
 
 const char *tls_identity_fingerprint(void) { return s_fp; }
 
-void tls_identity_renew(void)
+bool tls_identity_pairing_ready(void)
 {
+    return __atomic_load_n(&s_persisted, __ATOMIC_ACQUIRE) && s_fp[0];
+}
+
+bool tls_identity_renew(void)
+{
+    __atomic_store_n(&s_persisted, false, __ATOMIC_RELEASE);
+    bool forgotten = pair_forget_all();
+    hub_server_revalidate();
+    if (!forgotten) return false;
+
     nvs_handle_t h;
-    if (nvs_open("bureau", NVS_READWRITE, &h) == ESP_OK) {
-        nvs_erase_key(h, "tls_key");
-        nvs_erase_key(h, "tls_crt");
-        nvs_commit(h);
-        nvs_close(h);
-    }
-    ESP_LOGW(TAG, "identity forgotten: restarting to make a new one");
-    esp_restart();
+    if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) return false;
+    esp_err_t key = nvs_erase_key(h, "tls_key");
+    esp_err_t crt = nvs_erase_key(h, "tls_crt");
+    bool ok = (key == ESP_OK || key == ESP_ERR_NVS_NOT_FOUND) &&
+              (crt == ESP_OK || crt == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(h) == ESP_OK;
+    nvs_close(h);
+    return ok;
 }
 #endif

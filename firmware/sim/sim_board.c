@@ -18,6 +18,9 @@
 
 #include "board_caps.h"
 
+void display_set_sensitive(bool on) { (void)on; }
+void ui_platform_restart(void) { puts("sim: the board would restart"); }
+
 static const char *env(const char *k, const char *def)
 {
     const char *v = getenv(k);

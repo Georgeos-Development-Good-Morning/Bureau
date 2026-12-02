@@ -15,12 +15,11 @@ from __future__ import annotations
 
 import logging
 import sys
-from typing import Sequence
+from typing import Mapping, Sequence
 
 log = logging.getLogger(__name__)
 
 SW_RESTORE = 9
-ASFW_ANY = -1
 
 
 def available() -> bool:
@@ -52,18 +51,38 @@ class _Win:
         u.ShowWindow.argtypes = [hwnd, ctypes.c_int]
         u.BringWindowToTop.argtypes = [hwnd]
         u.SetForegroundWindow.argtypes = [hwnd]
-        u.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
         u.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
         k.GetCurrentThreadId.restype = wintypes.DWORD
+        k.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k.OpenProcess.restype = wintypes.HANDLE
+        k.GetProcessTimes.argtypes = [wintypes.HANDLE, *([ctypes.POINTER(wintypes.FILETIME)] * 4)]
+        k.GetProcessTimes.restype = wintypes.BOOL
+        k.CloseHandle.argtypes = [wintypes.HANDLE]
+
+    def process_creation_time(self, pid: int) -> int | None:
+        k = self.kernel32
+        handle = k.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not handle:
+            return None
+        try:
+            created, exited, kernel, user = [self.wintypes.FILETIME() for _ in range(4)]
+            if k.GetProcessTimes(handle, *(self.ctypes.byref(t) for t in (created, exited, kernel, user))):
+                return (created.dwHighDateTime << 32) | created.dwLowDateTime
+            return None
+        finally:
+            k.CloseHandle(handle)
+
+    def window_pid(self, hwnd: int) -> int | None:
+        pid = self.wintypes.DWORD(0)
+        self.user32.GetWindowThreadProcessId(hwnd, self.ctypes.byref(pid))
+        return pid.value or None
 
     def foreground(self) -> tuple[int | None, int | None]:
         """(window handle, owner process id) of the foreground window; Nones when there is none."""
         hwnd = self.user32.GetForegroundWindow()
         if not hwnd:
             return None, None
-        pid = self.wintypes.DWORD(0)
-        self.user32.GetWindowThreadProcessId(hwnd, self.ctypes.byref(pid))
-        return hwnd, pid.value or None
+        return hwnd, self.window_pid(hwnd)
 
     def top_level_windows(self) -> list[tuple[int, int]]:
         """(handle, owner pid) of the visible, un-owned windows that are not tool windows, top first."""
@@ -73,9 +92,9 @@ class _Win:
         def visit(hwnd, _lparam):
             if (self.user32.IsWindowVisible(hwnd) and not self.user32.GetWindow(hwnd, GW_OWNER)
                     and not self.user32.GetWindowLongW(hwnd, GWL_EXSTYLE) & WS_EX_TOOLWINDOW):
-                pid = self.wintypes.DWORD(0)
-                self.user32.GetWindowThreadProcessId(hwnd, self.ctypes.byref(pid))
-                found.append((hwnd, pid.value))
+                pid = self.window_pid(hwnd)
+                if pid is not None:
+                    found.append((hwnd, pid))
             return True
 
         self.user32.EnumWindows(self.enum_proc(visit), 0)
@@ -87,7 +106,6 @@ class _Win:
         u = self.user32
         if u.IsIconic(hwnd):
             u.ShowWindow(hwnd, SW_RESTORE)
-        u.AllowSetForegroundWindow(ASFW_ANY)
         mine = self.kernel32.GetCurrentThreadId()
         front, _ = self.foreground()
         theirs = u.GetWindowThreadProcessId(front, None) if front else 0
@@ -126,6 +144,21 @@ def foreground_pid() -> int | None:
         return None
 
 
+def process_creation_time(pid: int) -> int | None:
+    api = _api()
+    if api is not None:
+        try:
+            return api.process_creation_time(pid)
+        except OSError:
+            pass
+    return None
+
+
+def matches_process(pid: int, times: Mapping[str, int]) -> bool:
+    expected = times.get(str(pid))
+    return expected is not None and process_creation_time(pid) == expected
+
+
 def find_window(pids: Sequence[int], windows: Sequence[tuple[int, int]]) -> int | None:
     """The window to raise: among `windows` ((handle, pid), top first), one owned by a process in
     `pids`; the pid nearest the end of the chain (the terminal, not the shell) is preferred."""
@@ -136,7 +169,7 @@ def find_window(pids: Sequence[int], windows: Sequence[tuple[int, int]]) -> int 
     return None
 
 
-def show(pids: Sequence[int]) -> None:
+def show(pids: Sequence[int], times: Mapping[str, int] | None = None) -> None:
     """Brings the terminal window of a process chain to the front. Raises NotImplementedError
     where that can't be done, FileNotFoundError when no such window exists (the terminal was
     closed) and PermissionError when Windows refused to raise it (`action_error` turns them
@@ -145,7 +178,11 @@ def show(pids: Sequence[int]) -> None:
     if api is None or not pids:
         raise NotImplementedError
     try:
-        hwnd = find_window(pids, api.top_level_windows())
+        verified = [pid for pid in pids if matches_process(pid, times or {})]
+        hwnd = find_window(verified, api.top_level_windows()) if verified else None
+        owner = api.window_pid(hwnd) if hwnd else None
+        if owner not in verified or not matches_process(owner, times or {}):
+            hwnd = None
         raised = bool(hwnd) and api.raise_window(hwnd)
     except Exception as e:
         log.debug("show window: %s", type(e).__name__)

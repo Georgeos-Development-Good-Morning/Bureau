@@ -22,19 +22,20 @@ from __future__ import annotations
 import bisect
 import json
 import logging
-import os
+import math
 import re
 import threading
 import time
 import urllib.error
 import urllib.parse
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path
 from typing import Any, Callable
 
 from ... import __version__
 from . import net
-from .net import Backoff
+from .net import Backoff, refuse_link, safe_atomic_write_text
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +46,7 @@ MISS_TTL_S = 7 * 86400.0       # a track with no synced lyrics is looked up agai
 FOUND_TTL_S = 90 * 86400.0     # ...and found lyrics are refreshed this often (they get corrected upstream)
 MAX_LINES = 600                # per track
 MAX_LINE_BYTES = 200           # per lyric line kept (the board cuts it again to what it shows)
+MAX_CACHE_BYTES = 2 * MAX_TRACKS * MAX_LINES * (MAX_LINE_BYTES + 32)
 MAX_REPLY_BYTES = 512 * 1024   # a lrclib reply is a few KB; this is generous
 DURATION_SLACK_S = 3           # a search hit this far from the track's length is another recording
 TIMEOUT_S = 10.0
@@ -135,16 +137,34 @@ class LyricsStore:
         if not self.path:
             return
         try:
-            raw = json.loads(self.path.read_text(encoding="utf-8"))
-            if raw.get("v") == FILE_VERSION and isinstance(raw.get("tracks"), dict):
-                for key, item in raw["tracks"].items():
-                    lines = item.get("lines")
-                    if lines is not None:
-                        lines = [(float(t), str(s)) for t, s in lines][:MAX_LINES]
-                    self._items[str(key)] = {"at": float(item["at"]), "used": float(item["used"]), "lines": lines}
+            refuse_link(self.path)
+            with self.path.open("rb") as f:
+                data = f.read(MAX_CACHE_BYTES + 1)
+            if len(data) > MAX_CACHE_BYTES:
+                return
+            raw = json.loads(data)
+            if not isinstance(raw, dict) or raw.get("v") != FILE_VERSION or not isinstance(raw.get("tracks"), dict):
+                return
+            for key, item in islice(raw["tracks"].items(), MAX_TRACKS):
+                if not isinstance(item, dict):
+                    continue
+                at, used = _finite(item.get("at")), _finite(item.get("used"))
+                lines = item.get("lines")
+                if at is None or used is None or (lines is not None and not isinstance(lines, list)):
+                    continue
+                clean = None
+                if lines is not None:
+                    clean = []
+                    for pair in islice(lines, MAX_LINES):
+                        if not isinstance(pair, list) or len(pair) != 2 or not isinstance(pair[1], str):
+                            continue
+                        if (when := _finite(pair[0])) is not None and when >= 0:
+                            clean.append((when, pair[1]))
+                    clean.sort(key=lambda line: line[0])
+                self._items[key] = {"at": at, "used": used, "lines": clean}
         except FileNotFoundError:
             pass
-        except (OSError, ValueError, TypeError, KeyError, AttributeError) as e:
+        except (OSError, ValueError, RecursionError) as e:
             log.warning("lyrics cache not read (%s: %s); starting empty", type(e).__name__, e)
             self._items = {}
 
@@ -179,16 +199,25 @@ class LyricsStore:
         data = {"v": FILE_VERSION, "tracks": {k: {"at": i["at"], "used": i["used"],
                                                   "lines": None if i["lines"] is None else [[t, s] for t, s in i["lines"]]}
                                               for k, i in self._items.items()}}
-        tmp = self.path.with_name(self.path.name + ".tmp")
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
-            tmp.write_text(json.dumps(data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8")
-            os.replace(tmp, self.path)
-        except OSError as e:
+            safe_atomic_write_text(self.path, json.dumps(data, ensure_ascii=False, separators=(",", ":"),
+                                                        allow_nan=False))
+        except (OSError, ValueError) as e:
             log.debug("lyrics cache not written: %s", e)
 
 
 # ---- LRCLIB ------------------------------------------------------------------------------------
+def _finite(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    try:
+        result = float(value)
+    except OverflowError:
+        return None
+    return result if math.isfinite(result) else None
+
+
 class Lrclib:
     def __init__(self, http_get: Callable[..., bytes] | None = None) -> None:
         # Looked up at call time, so tests can replace `net.http_get`.

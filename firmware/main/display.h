@@ -13,6 +13,10 @@ esp_err_t display_start(void);
 void display_lock(void);
 void display_unlock(void);
 
+// Debug reads stay blocked until the panel has redrawn after leaving the screen.
+void display_set_sensitive(bool on);
+bool display_is_sensitive(void);
+
 // For the debug pages (debug_web.c). Any task.
 // Frame timing and touch counters (perf.h).
 void display_perf_snapshot(perf_snapshot_t *out);

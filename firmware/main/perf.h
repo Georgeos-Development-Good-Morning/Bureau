@@ -57,6 +57,7 @@ void perf_note_flush(perf_t *p, uint32_t now_ms, uint32_t us, uint32_t bytes);
 void perf_note_frame(perf_t *p, uint32_t now_ms, uint32_t us);
 void perf_note_handler(perf_t *p, uint32_t us);
 // The touch panel was read: `down` with the point (x, y), or released.
+void perf_clear_touch(perf_t *p);
 void perf_note_touch(perf_t *p, uint32_t now_ms, bool down, int x, int y);
 // What the last PERF_BUCKETS seconds (ending at now_ms) add up to.
 void perf_snapshot(const perf_t *p, uint32_t now_ms, perf_snapshot_t *out);

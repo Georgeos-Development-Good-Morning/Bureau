@@ -302,7 +302,7 @@ def test_a_signed_update_board_refusing_the_release_image_says_why(board, tmp_pa
     up = updater(b, tmp_path, newer_release(image), {URL: image})
     out = up.offer(BOARD_RUNS)
     assert out.kind == "refused" and "signed with its own key" in out.message
-    assert up.state.declined("v0.2.1001")           # not retried every few hours
+    assert not up.state.declined("v0.2.1001")       # only the owner's decision is persisted
 
 
 def test_check_update_only_looks(board, tmp_path, capsys, monkeypatch):

@@ -25,10 +25,14 @@ import json
 import logging
 import os
 import re
+import stat
 import threading
 import time
+from collections import OrderedDict
 from pathlib import Path
 from typing import Any, Callable
+
+from .net import is_link, refuse_link
 
 log = logging.getLogger(__name__)
 
@@ -39,6 +43,8 @@ REFRESH_S = 30.0
 MAX_LINE_BYTES = 16 << 20       # a line bigger than this is a tool result, not a usage record
 MAX_TOKENS = 10**10             # one message; anything bigger is garbage
 SEEN_MAX = 40000
+SEEN_PART_MAX = 128
+READ_SIZE = 65536
 
 
 def default_root() -> Path:
@@ -49,6 +55,7 @@ def default_root() -> Path:
 def friendly_model(raw: str) -> str:
     """`claude-opus-4-5-20251101` -> `Opus 4.5`, `claude-3-5-haiku-20241022` -> `Haiku 3.5`.
     Names it can't read are cut to 15 bytes as they are."""
+    raw = raw[:128]
     name = raw.strip().lower()
     name = re.sub(r"^(anthropic[./])?(claude[-_])?", "", name)
     name = re.sub(r"[-_]?(\d{8}|latest)$", "", name)          # the snapshot date
@@ -77,8 +84,8 @@ class TokenStats:
     def __init__(self, root: Path | None = None, clock: Callable[[], float] = time.time) -> None:
         self.root = root if root is not None else default_root()
         self.clock = clock
-        self._offsets: dict[str, int] = {}
-        self._seen: dict[str, int] = {}                     # message key -> day, so a repeated line counts once
+        self._offsets: dict[str, tuple[tuple[int, int], int, bool]] = {}
+        self._seen: OrderedDict[tuple[str, str], int] = OrderedDict()   # message key -> day
         self._days: dict[int, dict[str, int]] = {}          # local date ordinal -> {model: tokens}
         self._found = False
         self._lock = threading.Lock()
@@ -89,39 +96,87 @@ class TokenStats:
     def scan(self) -> None:
         """Reads what the transcripts gained since the last scan. Blocking (local files)."""
         root = self.root
-        if not root.is_dir():
+        try:
+            refuse_link(root)
+            if not root.is_dir():
+                self._offsets.clear()
+                return
+        except OSError:
+            self._offsets.clear()
             return
         cutoff = self.clock() - (DAYS + 1) * 86400
+        current = set()
         for path in root.glob("**/*.jsonl"):
             try:
-                st = path.stat()
+                st = path.lstat()
+                if is_link(st) or not stat.S_ISREG(st.st_mode) or st.st_mtime < cutoff:
+                    continue
+                for parent in path.parents:
+                    refuse_link(parent)
+                    if parent == root:
+                        break
             except OSError:
                 continue
-            if st.st_mtime < cutoff:
-                continue
             key = str(path)
-            start = self._offsets.get(key, 0)
-            if st.st_size < start:       # rewritten: start over (the seen keys keep it from doubling)
-                start = 0
-            if st.st_size == start:
-                continue
-            self._read(path, key, start)
+            current.add(key)
+            identity = st.st_dev, st.st_ino
+            previous, start, discard = self._offsets.get(key, (identity, 0, False))
+            if previous != identity or st.st_size < start:
+                start, discard = 0, False
+            if st.st_size > start:
+                self._read(path, key, identity, start, discard)
+        self._offsets = {key: state for key, state in self._offsets.items() if key in current}
         self._prune()
 
-    def _read(self, path: Path, key: str, start: int) -> None:
-        pos = start
+    def _open(self, path: Path) -> int:
+        flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+                 | getattr(os, "O_NONBLOCK", 0))
+        if os.name != "posix" or os.open not in os.supports_dir_fd:
+            return os.open(path, flags)
+        # Anchor each step to its opened parent so directory swaps can't redirect the open.
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        parent = os.open(self.root, dir_flags)
         try:
-            with open(path, "rb") as f:
+            for name in path.relative_to(self.root).parts[:-1]:
+                directory = os.open(name, dir_flags, dir_fd=parent)
+                os.close(parent)
+                parent = directory
+            return os.open(path.name, flags, dir_fd=parent)
+        finally:
+            os.close(parent)
+
+    def _read(self, path: Path, key: str, identity: tuple[int, int], start: int, discard: bool) -> None:
+        pos = complete = start
+        pending = bytearray()
+        try:
+            with os.fdopen(self._open(path), "rb") as f:
+                st = os.fstat(f.fileno())
+                if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != identity:
+                    return
                 f.seek(start)
-                for line in f:
-                    if not line.endswith(b"\n"):
-                        break            # the last line is still being written: read it next time
-                    pos += len(line)
-                    if len(line) <= MAX_LINE_BYTES:
-                        self.ingest(line)
+                while chunk := f.read(READ_SIZE):
+                    begin = 0
+                    while begin < len(chunk):
+                        newline = chunk.find(b"\n", begin)
+                        end = len(chunk) if newline == -1 else newline + 1
+                        if not discard:
+                            if len(pending) + end - begin > MAX_LINE_BYTES:
+                                pending.clear()
+                                discard = True
+                            else:
+                                pending.extend(chunk[begin:end])
+                        pos += end - begin
+                        if newline != -1:
+                            if not discard:
+                                self.ingest(pending)
+                                pending.clear()
+                            discard = False
+                            complete = pos
+                        begin = end
         except OSError:
             pass
-        self._offsets[key] = pos
+        # Only an oversized partial line can be skipped without losing a future usage entry.
+        self._offsets[key] = identity, pos if discard else complete, discard
 
     def ingest(self, line: bytes) -> None:
         """One transcript line: counts it if it is an assistant message with token usage."""
@@ -129,7 +184,7 @@ class TokenStats:
             return
         try:
             obj = json.loads(line)
-        except ValueError:
+        except (ValueError, RecursionError):
             return
         if not isinstance(obj, dict) or obj.get("type") != "assistant":
             return
@@ -150,13 +205,15 @@ class TokenStats:
                  + _count(usage.get("cache_creation_input_tokens")))
         # The same response is written more than once while it streams: the first line counts.
         mid, rid = msg.get("id"), obj.get("requestId")
-        if isinstance(mid, str) and isinstance(rid, str):
-            seen = f"{mid}:{rid}"
-            with self._lock:
+        with self._lock:
+            if (isinstance(mid, str) and len(mid) <= SEEN_PART_MAX
+                    and isinstance(rid, str) and len(rid) <= SEEN_PART_MAX):
+                seen = (mid, rid)
                 if seen in self._seen:
                     return
                 self._seen[seen] = day
-        with self._lock:
+                if len(self._seen) > SEEN_MAX:
+                    self._seen.popitem(last=False)
             self._found = True
             per = self._days.setdefault(day, {})
             label = friendly_model(model)
@@ -167,8 +224,7 @@ class TokenStats:
         with self._lock:
             for day in [d for d in self._days if d <= today - DAYS - 1]:
                 del self._days[day]
-            if len(self._seen) > SEEN_MAX:
-                self._seen = {k: d for k, d in self._seen.items() if d > today - DAYS - 1}
+            self._seen = OrderedDict((k, d) for k, d in self._seen.items() if d > today - DAYS - 1)
 
     # ---- in the background -----------------------------------------------------
     def update(self, now: float | None = None) -> None:

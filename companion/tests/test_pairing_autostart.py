@@ -90,7 +90,8 @@ def test_pair_command(monkeypatch):
             answers = iter(["777 111"])   # spaces are fine
             return await asyncio.to_thread(
                 pairing.run, None, None, "bureau.local", 80, "test-pc",
-                ask=lambda _p: next(answers), save=saved.append, find=lambda: found, out=out.append)
+                ask=lambda _p: next(answers), save=saved.append, find=lambda: found, out=out.append,
+                cfg_tls_port=0, plaintext=True)
         finally:
             server.close()
 
@@ -102,7 +103,8 @@ def test_pair_command(monkeypatch):
 def test_pair_command_rejects_a_bad_code_before_connecting():
     out = []
     rc = pairing.run("127.0.0.1", 1, "bureau.local", 80, "pc", ask=lambda _p: "12ab56",
-                     save=lambda t: pytest.fail("saved"), find=lambda: pytest.fail("searched"), out=out.append)
+                     save=lambda t: pytest.fail("saved"), find=lambda: pytest.fail("searched"), out=out.append,
+                     cfg_tls_port=0, plaintext=True)
     assert rc == 2
 
 
@@ -112,7 +114,7 @@ def test_pair_command_reports_an_unreachable_board():
         s.bind(("127.0.0.1", 0))
         port = s.getsockname()[1]   # nothing listens here once closed
     rc = pairing.run("127.0.0.1", port, "bureau.local", 80, "pc", ask=lambda _p: "123456",
-                     save=lambda t: pytest.fail("saved"), out=out.append)
+                     save=lambda t: pytest.fail("saved"), out=out.append, cfg_tls_port=0, plaintext=True)
     assert rc == 1 and "couldn't reach" in out[-1]
 
 

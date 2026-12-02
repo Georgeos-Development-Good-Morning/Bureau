@@ -10,6 +10,7 @@ Standard library only.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 from pathlib import Path
 from typing import IO
@@ -28,17 +29,32 @@ class InstanceLock:
         """True when this process now holds the lock; False when another companion has it."""
         if self._file is not None:
             return True
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        f = open(self.path, "a+b")
+        self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        if self.path.is_symlink():
+            raise OSError("the companion lock file is a symlink")
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_BINARY", 0), 0o600)
+        f = os.fdopen(fd, "r+b")
+        try:
+            existing = self.path.lstat()
+            if not stat.S_ISREG(existing.st_mode) or not os.path.samestat(existing, os.fstat(fd)):
+                raise OSError("the companion lock file changed while opening it")
+        except OSError:
+            f.close()
+            raise
         try:
             _lock(f)
         except OSError:
             f.close()
             return False
-        f.seek(0)
-        f.truncate()
-        f.write(str(os.getpid()).encode())   # for a human reading it; the lock is what counts
-        f.flush()
+        try:
+            f.seek(0)
+            f.truncate()
+            f.write(str(os.getpid()).encode())   # held by the OS until the descriptor closes
+            f.flush()
+        except OSError:
+            f.close()
+            raise
         self._file = f
         return True
 

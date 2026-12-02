@@ -1,6 +1,8 @@
 // Shared components. See ui_comp.h for the rules they follow.
 #include "ui_comp.h"
 
+#include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #include "ui_internal.h"
@@ -9,6 +11,7 @@
 lv_obj_t *ui_box(lv_obj_t *parent)
 {
     lv_obj_t *b = lv_obj_create(parent);
+    if (parent == lv_layer_top()) ui_keep_wake_catcher_on_top();
     lv_obj_remove_style_all(b);
     // Decoration never takes a tap: only what asks for LV_OBJ_FLAG_CLICKABLE does.
     lv_obj_remove_flag(b, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE | LV_OBJ_FLAG_CLICKABLE);
@@ -981,6 +984,7 @@ void ui_eq_run(ui_eq_t *eq, bool on)
 // ---- weather --------------------------------------------------------------------------------
 int ui_wx_kind(int code)
 {
+    if (code < 0 || code > 99) return UI_WX_UNKNOWN;
     if (code <= 1) return UI_WX_CLEAR;
     if (code == 2) return UI_WX_PARTLY;
     if (code == 3) return UI_WX_CLOUDY;
@@ -993,10 +997,16 @@ int ui_wx_kind(int code)
     return UI_WX_STORM;
 }
 
+void ui_wx_temperature(char *buf, size_t n, float celsius)
+{
+    if (isfinite(celsius) && celsius > UI_WX_NONE / 2) snprintf(buf, n, "%d°", ui_degrees(celsius));
+    else snprintf(buf, n, "%s", UI_DASH);
+}
+
 const char *ui_wx_text(int kind)
 {
     static const char *const en[8] = {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"};
-    if (kind < 0 || kind > 7) return "";
+    if (kind < 0 || kind > 7) return UI_DASH;
     return en[kind];
 }
 
@@ -1015,6 +1025,10 @@ void ui_wx_icon(lv_obj_t *box, int size, int kind, bool day, uint32_t bg)
 {
     lv_obj_clean(box);
     lv_obj_set_size(box, size, size);
+    if (kind == UI_WX_UNKNOWN) {
+        lv_obj_center(ui_label(box, FT.label, TK.stale, UI_DASH));
+        return;
+    }
     if (kind == UI_WX_CLEAR && day) {
         lv_obj_t *halo = SH(6, 6, 60, 60, bg);
         lv_obj_set_style_bg_opa(halo, LV_OPA_TRANSP, 0);

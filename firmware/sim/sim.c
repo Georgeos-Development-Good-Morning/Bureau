@@ -111,7 +111,7 @@ void settings_load(settings_t*s){ settings_defaults(s);
 bool board_power_get(int*pct,bool*charging){ const char*b=getenv("BUREAU_BATTERY"); if(!b||!*b) return false;
   *pct=atoi(b); *charging=strstr(b,"charging")!=NULL; return true; }
 void ui_platform_backlight(bool on){ printf("backlight %s\n", on?"on":"off"); }
-void settings_save(const settings_t*s){ printf("settings saved (brightness %d, night %d, volume %d)\n",s->num[SETN_BRIGHTNESS],s->num[SETN_NIGHT_BRIGHTNESS],s->num[SETN_VOLUME]); }
+bool settings_save(const settings_t*s){ printf("settings saved (brightness %d, night %d, volume %d)\n",s->num[SETN_BRIGHTNESS],s->num[SETN_NIGHT_BRIGHTNESS],s->num[SETN_VOLUME]); return true; }
 // Settings' rail: where a section's row is (ui_settings.c: 52 px rows 2 apart, or 48 with no
 // gap when a speaker adds Sound; 8 px padding; the body starts at 64).
 #include "board_caps.h"

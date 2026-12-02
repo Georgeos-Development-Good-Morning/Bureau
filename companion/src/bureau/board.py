@@ -14,21 +14,73 @@ exists. Standard library only (tls.py has the pinning).
 
 from __future__ import annotations
 
-import logging
 import urllib.error
 import urllib.request
+from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
 
 from . import tls
 
-log = logging.getLogger(__name__)
-
 PLAIN_PORT = 80
-Credentials = tuple[str, str]   # (token, board certificate PEM or "")
 
 
 class AuthError(RuntimeError):
     """The board refused this computer's token."""
+
+
+class CredentialError(RuntimeError):
+    """The local board credential and certificate cannot safely be used together."""
+
+
+def validate_token(token: str) -> None:
+    if not token:
+        raise AuthError("no board token")
+    if any(not 32 < ord(c) < 127 for c in token):
+        raise CredentialError("the board token contains invalid characters")
+
+
+@dataclass(frozen=True)
+class Generation:
+    token: str = field(default="", repr=False)
+    cert: str = ""
+    transport: str = "legacy"
+    cert_sha256: str = ""
+    error: CredentialError | None = None
+
+    def check(self, *, pairing: bool = False) -> None:
+        if self.error:
+            raise self.error
+        if not pairing:
+            validate_token(self.token)
+        if self.transport == "tls":
+            try:
+                digest = tls.cert_sha256(self.cert)
+            except ValueError:
+                digest = ""
+            if not digest or digest != self.cert_sha256:
+                raise CredentialError("the saved board certificate is missing or does not match the "
+                                      "board credential; run `bureau pair` again")
+        elif self.transport == "plaintext" and self.cert:
+            raise CredentialError("the saved board certificate conflicts with the plaintext credential; "
+                                  "run `bureau pair` again")
+
+
+Credentials = Generation | tuple[str, str]
+
+
+def read_credentials(folder: Path | None = None, *, use_environment: bool = True) -> Generation:
+    """Read the pin before the keychain generation. A partial update fails the binding check."""
+    from . import config
+
+    cert = ""
+    try:
+        cert = tls.load_cert(folder)
+        cred = (config.get_board_credential(cert_pem=cert, folder=folder) if use_environment
+                else config.stored_board_credential())
+        return Generation(cred.token, cert, cred.transport, cred.cert_sha256)
+    except (CredentialError, tls.CertError) as e:
+        return Generation(cert=cert, error=CredentialError(str(e)))
 
 
 class BoardBusy(RuntimeError):
@@ -52,7 +104,9 @@ def certificate_changed(e: BaseException | None) -> bool:
 
 
 def classify(e: BaseException) -> str:
-    """"auth" | "busy" | "changed" | "unreachable": what a failure to talk to the board means."""
+    """Classify a failure to talk to the board."""
+    if isinstance(e, CredentialError):
+        return "credentials"
     if isinstance(e, AuthError):
         return "auth"
     if isinstance(e, BoardBusy):
@@ -62,11 +116,9 @@ def classify(e: BaseException) -> str:
     return "unreachable"
 
 
-def stored_credentials() -> Credentials:
+def stored_credentials() -> Generation:
     """The token (keychain, or $BUREAU_TOKEN) and the saved certificate, as `bureau pair` left them."""
-    from . import config
-
-    return config.get_token(), tls.load_cert()
+    return read_credentials()
 
 
 class BoardLink:
@@ -74,44 +126,84 @@ class BoardLink:
 
     def __init__(self, host: str = "bureau.local", port: int = PLAIN_PORT, tls_port: int = tls.TLS_PORT, *,
                  token: str = "", cert: str = "", source: Callable[[], Credentials] | None = None,
-                 port_override: int | None = None) -> None:
+                 port_override: int | None = None, transport: str = "legacy", cert_sha256: str = "",
+                 credential_error: CredentialError | None = None) -> None:
         self.host, self.port, self.tls_port = host, port, tls_port
         # `--port N`: the port the connection actually uses, whichever it is (see active_port).
         self.port_override = port_override
-        self.token, self.cert = token, cert
+        self._generation = Generation(token, cert, transport, cert_sha256, credential_error)
+        self._last_cert = cert
         self._source = source
         self._opener: tuple[str, urllib.request.OpenerDirector] | None = None
+        if source is not None:
+            self.refresh()
 
     @classmethod
     def from_config(cls, cfg: Any, *, host: str | None = None, port: int | None = None,
                     source: Callable[[], Credentials] | None = None) -> "BoardLink":
         """The link a loaded Config describes; `host`/`port` are the command line's overrides."""
-        return cls(host or cfg.host, cfg.port, cfg.tls_port, token=cfg.token, cert=cfg.board_cert,
-                   source=source, port_override=port)
+        link = cls(host or cfg.host, cfg.port, cfg.tls_port, token=cfg.token, cert=cfg.board_cert,
+                   transport=cfg.board_transport, cert_sha256=cfg.board_cert_sha256,
+                   credential_error=cfg.credential_error, port_override=port)
+        link._source = source   # config.load() already read this generation
+        return link
 
     # -- credentials ---------------------------------------------------------------------------
     def refresh(self) -> bool:
-        """Reads the token and certificate again from the source. True if either changed.
-
-        An empty value never replaces a saved one (a failed keychain read must not sign us out),
-        and a certificate is never dropped: a link that has had one never goes back to plaintext
-        (pairing with an older board needs a restart)."""
+        """Replace the complete credential generation after reading its source."""
         if self._source is None:
             return False
         try:
-            token, cert = self._source()
-        except Exception as e:
-            log.debug("couldn't read the credentials again: %s", e)
-            return False
-        changed = False
-        if token and token != self.token:
+            fresh = self._source()
+            generation = fresh if isinstance(fresh, Generation) else Generation(*fresh)
+        except Exception:
+            generation = Generation(error=CredentialError("couldn't refresh the board credentials"))
+        if (self._last_cert and generation.transport == "legacy" and not generation.error
+                and generation.cert != self._last_cert):
+            generation = Generation(error=CredentialError("the saved board certificate changed or "
+                                                           "disappeared; run `bureau pair` again"))
+        if generation.cert:
+            try:
+                generation.check(pairing=True)
+            except CredentialError:
+                pass
+            else:
+                self._last_cert = generation.cert
+        if generation.token and generation.token != self.token:
             from . import redact
 
-            redact.install([token])   # kept out of the logs like the first one
-            self.token, changed = token, True
-        if cert and cert != self.cert:
-            self.cert, changed = cert, True
+            redact.install([generation.token])
+        changed = generation != self._generation
+        self._generation = generation
         return changed
+
+    @property
+    def token(self) -> str:
+        return self._generation.token
+
+    @property
+    def cert(self) -> str:
+        return self._generation.cert
+
+    @property
+    def credential_error(self) -> CredentialError | None:
+        try:
+            self.check_credentials()
+        except CredentialError as e:
+            return e
+        except AuthError:
+            pass
+        return None
+
+    def check_credentials(self, *, pairing: bool = False) -> None:
+        self._generation.check(pairing=pairing)
+
+    def snapshot(self) -> "BoardLink":
+        """An independent link for one operation, fixed to this address and generation."""
+        g = self._generation
+        return BoardLink(self.host, self.port, self.tls_port, port_override=self.port_override,
+                         token=g.token, cert=g.cert, transport=g.transport, cert_sha256=g.cert_sha256,
+                         credential_error=g.error)
 
     @property
     def encrypted(self) -> bool:
@@ -137,18 +229,22 @@ class BoardLink:
         return f"{'https' if self.cert else 'http'}://{self.host}:{self.active_port}"
 
     # -- making requests -----------------------------------------------------------------------
-    def connect_args(self) -> dict[str, Any]:
-        """websockets.connect() arguments: no proxy (`hello` carries the token), and with a
-        certificate wss trusting that certificate alone."""
-        args: dict[str, Any] = {"proxy": None}
+    def connect_args(self, *, pairing: bool = False) -> dict[str, Any]:
+        """websockets.connect() arguments: no proxy (`hello` carries the token), explicit host/port
+        so websockets rejects cross-origin redirects, and with a certificate wss trusting that
+        certificate alone."""
+        self.check_credentials(pairing=pairing)
+        args: dict[str, Any] = {"proxy": None, "host": self.host.strip("[]"), "port": self.active_port}
         if self.cert:
             args.update(ssl=tls.board_context(self.cert), server_hostname=tls.SERVER_NAME)
         return args
 
-    def opener(self) -> urllib.request.OpenerDirector:
-        if self._opener is None or self._opener[0] != self.cert:
-            self._opener = (self.cert, tls.opener(self.cert))
-        return self._opener[1]
+    def opener(self, cert: str | None = None) -> urllib.request.OpenerDirector:
+        cert = self.cert if cert is None else cert
+        cached = self._opener
+        if cached is None or cached[0] != cert:
+            self._opener = cached = (cert, tls.opener(cert))
+        return cached[1]
 
     def request(self, method: str, path: str, *, headers: dict[str, str] | None = None,
                 data: bytes | None = None, timeout: float = 10.0, limit: int = 2048,
@@ -156,10 +252,22 @@ class BoardLink:
         """(status, body of at most limit+1 bytes) of an HTTP(S) request to the board, with the
         token in X-Bureau-Token. HTTP error statuses are returned, not raised; a board that can't
         be reached raises OSError / urllib.error.URLError (classify() says why)."""
-        req = urllib.request.Request(f"{self.base_url}{path}", data=data, method=method,
-                                     headers={"X-Bureau-Token": self.token, **(headers or {})})
+        g = self._generation
+        g.check()
+        if not path.startswith("/") or any(c in path for c in "\r\n\x00"):
+            raise ValueError("invalid board request path")
+        port = self.port_override or (self.tls_port if g.cert else self.port)
+        scheme = "https" if g.cert else "http"
+        req = urllib.request.Request(f"{scheme}://{self.host}:{port}{path}", data=data, method=method,
+                                     headers=headers or {})
+        req.remove_header("X-bureau-token")
+        req.add_unredirected_header("X-Bureau-Token", g.token)
         try:
-            with (opener or self.opener()).open(req, timeout=timeout) as resp:
+            with (opener or self.opener(g.cert)).open(req, timeout=timeout) as resp:
                 return resp.status, resp.read(limit + 1)
         except urllib.error.HTTPError as e:
-            return e.code, e.read(2048)
+            if 300 <= e.code < 400:
+                e.close()
+                return e.code, b""
+            with e:
+                return e.code, e.read(2048)

@@ -7,7 +7,6 @@ import collections
 import functools
 import json
 import logging
-import os
 import re
 import ssl
 import time
@@ -18,7 +17,7 @@ from typing import Any, Callable
 import websockets
 from websockets.exceptions import ConnectionClosed
 
-from . import __version__, art, protocol, tls
+from . import __version__, art, protocol, redact, tls
 from .board import AuthError, BoardBusy, BoardLink
 from .claude_hook import session_id8
 from .config import Config
@@ -27,6 +26,7 @@ from .providers.common.lyrics import Lyrics
 from .feeds import (COUNTDOWNS_PERIOD_S, GITHUB_PERIOD_S, TRANSIT_PERIOD_S, UPTIME_PERIOD_S, ClaudeFeed, Feed,
                     FeedRunner, LightsFeed, LyricsFeed, MediaFeed, PolledFeed, StatsFeed, Troubles)
 from .pairing import computer_name
+from .paths import atomic_write_text
 from .protocol import Message, clip_utf8, printable
 from .providers import Providers
 from .providers.base import ActionError
@@ -212,10 +212,13 @@ class Companion:
                                     tokens=TokenStats() if config.claude.enabled and config.claude.token_stats else None)
         self.cover = Cover(lambda: self.p.media.artwork())   # the album cover the board has
         self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
+        self._saved_diag_at = float("-inf")
+        self._saved_diag_identity: tuple[Any, Any] | None = None
         self.board_firmware: str | None = None         # its firmware version, from `welcome`
         self.updater = Updater(self.link, repo=config.updates.repo,
                                github_token=config.github.token, interval_h=config.updates.interval_h,
-                               computer=clip_utf8(computer_name(), 31))
+                               computer=clip_utf8(computer_name(), 31),
+                               signing_pubkey_pem=config.updates.signing_pubkey)
         self._yielding: BoardBusy | None = None   # set while another companion has the board
         # What the tray icon shows: "connecting" | "connected" | "busy" | "error", and a short why.
         self.state = "connecting"
@@ -224,7 +227,7 @@ class Companion:
         self._alert_at = float("-inf")     # when the lights last changed colour for a session
         self._alerting: asyncio.Future | None = None
         self._usage_pending = False        # the 90 % red is still to show (the lights were busy)
-        self._shortcut_at: dict[str, float] = {}   # when each shortcut was last launched
+        self._shortcut_at: dict[tuple[str, str], float] = {}   # last launch per configured control
         self._show_at = float("-inf")      # when a session's window was last brought to the front
         self._launches: collections.deque[float] = collections.deque()   # every launch in the last window
         # Everything sent to the board, in the order the session starts it (feeds.py). A feed
@@ -288,7 +291,7 @@ class Companion:
             self.on_diag(msg.data)
             return None
         if msg.type != "action":
-            log.debug("ignoring %s", msg.type)
+            log.debug("ignoring %s", printable(redact.scrub(msg.type, [self.link.token]), 64))
             return None
         kind, raw_id = msg.data.get("kind"), msg.data.get("id", "")
         if not isinstance(kind, str) or not isinstance(raw_id, (str, int)) or isinstance(raw_id, bool):
@@ -325,15 +328,7 @@ class Companion:
             if s is None:
                 log.warning("board asked for unknown shortcut %s", _short(aid))
                 raise ActionError("unknown id")
-            now = time.monotonic()
-            if now - self._shortcut_at.get(aid, -SHORTCUT_GAP_S) < SHORTCUT_GAP_S:
-                raise ActionError("too soon")
-            while self._launches and now - self._launches[0] >= SHORTCUT_BURST_S:
-                self._launches.popleft()
-            if len(self._launches) >= SHORTCUT_BURST:   # many ids in turn: not someone tapping
-                raise ActionError("too soon")
-            self._shortcut_at[aid] = now
-            self._launches.append(now)
+            self._record_launch(("shortcut", aid))
             # Shortcuts can block briefly (launching apps), keep the loop free.
             await asyncio.wait_for(asyncio.to_thread(self.p.shortcuts.run, s), ACTION_TIMEOUT_S)
         elif kind == "agent":
@@ -349,10 +344,23 @@ class Companion:
             # know is refused, and the window is found from process ids it wrote, not from the board.
             await asyncio.wait_for(asyncio.to_thread(self.claude.show, sid), ACTION_TIMEOUT_S)
         elif kind == "light":
+            lid = aid.partition(":")[0]
+            if any(c.id == lid and c.kind == "apple" for c in self.config.lights):
+                self._record_launch(("light", lid))
             reason = await asyncio.wait_for(asyncio.to_thread(self.lights.handle, aid), ACTION_TIMEOUT_S)
             self.lights_feed.refresh()  # send the new state straight away
             if reason:
                 raise ActionError(reason)
+
+    def _record_launch(self, key: tuple[str, str]) -> None:
+        now = time.monotonic()
+        while self._launches and now - self._launches[0] >= SHORTCUT_BURST_S:
+            self._launches.popleft()
+        if (now - self._shortcut_at.get(key, float("-inf")) < SHORTCUT_GAP_S
+                or len(self._launches) >= SHORTCUT_BURST):
+            raise ActionError("too soon")
+        self._shortcut_at[key] = now
+        self._launches.append(now)
 
     async def _media_action(self, aid: str) -> None:
         if aid in MEDIA_COMMANDS:
@@ -393,17 +401,19 @@ class Companion:
         self.last_diag = diag
         log.debug("board diag %s", json.dumps(diag, separators=(",", ":")))
         self.cover.signal(diag.get("rssi"))
-        path = self.diag_path()
+        now = time.monotonic()
+        identity = diag.get("firmware"), diag.get("reset_reason")
+        if identity == self._saved_diag_identity and now - self._saved_diag_at < 30:
+            return
+        self._saved_diag_at, self._saved_diag_identity = now, identity
         try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = path.with_suffix(".tmp")
-            tmp.write_text(json.dumps(diag, indent=2) + "\n", encoding="utf-8")
-            os.replace(tmp, path)
+            atomic_write_text(self.diag_path(), json.dumps(diag, indent=2) + "\n")
         except OSError as e:
             self._trouble("board diag", e)
 
     # ---- session ------------------------------------------------------------
     async def session(self, ws) -> None:
+        self.link.check_credentials()
         hello = protocol.hello(self.link.token, __version__, self.p.os_name, self.capabilities,
                                computer=clip_utf8(computer_name(), 31), yield_=self._yielding is not None)
         await ws.send(hello.encode())
@@ -412,7 +422,9 @@ class Companion:
         if busy := _board_busy(reply):
             raise busy
         if reply.type == "error":
-            raise AuthError(f"{printable(reply.data.get('code'), 40)}: {printable(reply.data.get('message', ''), 120)}")
+            code = printable(redact.scrub(reply.data.get("code"), [self.link.token]), 40)
+            message = printable(redact.scrub(reply.data.get("message", ""), [self.link.token]), 120)
+            raise AuthError(f"{code}: {message}")
         if reply.type != "welcome":
             raise protocol.ProtocolError(f"expected welcome, got {printable(reply.type, 32)}")
         if self._yielding:
@@ -450,11 +462,14 @@ class Companion:
         # (ws.send raising) ends the session.
         runner = FeedRunner(ws.send, self._trouble)
         async with asyncio.TaskGroup() as tg:
-            tg.create_task(recv_loop())
-            for feed in self.active_feeds():
-                tg.create_task(runner.run(feed, welcome))
+            tasks = [tg.create_task(runner.run(feed, welcome)) for feed in self.active_feeds()]
             if self.config.updates.firmware:
-                tg.create_task(self._firmware_updates())
+                tasks.append(tg.create_task(self._firmware_updates()))
+            try:
+                await recv_loop()
+            finally:
+                for task in tasks:
+                    task.cancel()
 
     async def _firmware_updates(self) -> None:
         """Looks for newer firmware on GitHub now and then and offers it to the board (updates.py).
@@ -514,7 +529,16 @@ class Companion:
                 return answer
 
             # The token and the certificate are read together, fresh, before every connection.
-            self.link.refresh()
+            await asyncio.to_thread(self.link.refresh)
+            credential_error = self.link.credential_error
+            if credential_error or not self.link.token:
+                state = "credentials" if credential_error else "unpaired"
+                error = credential_error or AuthError("no board token")
+                self.set_state(state, str(error))
+                if once:
+                    raise error
+                await asyncio.sleep(5)
+                continue
             try:
                 level, show = connecting(bool(self._yielding), self.state)
                 log.log(level, "connecting to %s", self.link.url)
@@ -522,7 +546,7 @@ class Companion:
                     self.set_state("connecting", "")
                 # The link connects straight to the board (proxy=None: `hello` carries its token),
                 # and with the board's certificate saved, wss:// trusting that certificate alone.
-                async with websockets.connect(self.link.url, open_timeout=CONNECT_TIMEOUT_S,
+                async with websockets.connect(self.link.url, open_timeout=CONNECT_TIMEOUT_S, max_size=65536,
                                               **self.link.connect_args()) as ws:
                     up_since = time.monotonic()
                     await self.session(ws)
@@ -538,7 +562,7 @@ class Companion:
                 busy_now = True
             except* AuthError as eg:
                 auth_failed = eg.exceptions[0]
-                changed = self.link.refresh()   # `bureau pair` ran while we were running?
+                changed = await asyncio.to_thread(self.link.refresh)
                 answer = took("auth", credentials_changed=changed)
                 if changed:
                     log.log(answer.log_level, "board rejected the old token; the keychain has a new one "

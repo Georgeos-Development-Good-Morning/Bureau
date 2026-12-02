@@ -57,7 +57,8 @@ def test_saved_certificate_roundtrip(tmp_path, board_id):
     assert tls.forget_cert(tmp_path) and tls.load_cert(tmp_path) == ""
     assert not tls.forget_cert(tmp_path)
     (tmp_path / tls.CERT_FILE).write_text("not a certificate")
-    assert tls.load_cert(tmp_path) == ""            # a damaged file means "not paired over TLS"
+    with pytest.raises(tls.CertError, match="malformed"):
+        tls.load_cert(tmp_path)
     with pytest.raises(ValueError):
         tls.save_cert("nope", tmp_path)
 
@@ -298,16 +299,16 @@ def test_pair_command_with_an_older_board_and_no_saved_cert_pairs_in_plaintext(t
     """No `tls=` in its mDNS record and nothing saved: paired over ws:// as before."""
     _plain_request(monkeypatch)
     saved: dict = {}
-    code, out = _run_pair(0, ["482913"], _no_peek, saved, tmp_path, tls_said=False)
+    code, out = _run_pair(0, ["482913"], _no_peek, saved, tmp_path, tls_said=False, plaintext=True)
     assert code == 0, out
     assert saved == {"token": "f" * 64, "forgot": True}
-    assert any("without encryption" in line for line in out)
+    assert any("WITHOUT encryption" in line for line in out)
 
 
 def test_pair_command_failing_probe_without_saved_cert_pairs_in_plaintext(tmp_path, monkeypatch):
     _plain_request(monkeypatch)
     saved: dict = {}
-    code, out = _run_pair(9, ["482913"], _failing_peek, saved, tmp_path, tls_said=False)
+    code, out = _run_pair(9, ["482913"], _failing_peek, saved, tmp_path, tls_said=False, plaintext=True)
     assert code == 0, out
     assert saved["token"] == "f" * 64
 
@@ -383,8 +384,8 @@ def test_update_over_https_with_the_saved_certificate(board_id, https_board):
     link = BoardLink("127.0.0.1", 1, https_board, token="tok", cert=pem)
     asked = ota.ask_board(link)
     assert asked.kind == "allowed" and asked.grant == "0123456789abcdef"
-    ok, msg = ota.post_image(link, b"\xe9" + b"\0" * 64, grant=asked.grant)
-    assert ok, msg
+    result = ota.post_image(link, b"\xe9" + b"\0" * 64, grant=asked.grant)
+    assert result.kind == "installed", result.message
     assert [(m, p) for m, p, _ in _BoardHTTP.seen] == [("POST", "/update/request"), ("POST", "/update")]
     assert all(t == "tok" for _, _, t in _BoardHTTP.seen)
 
@@ -393,8 +394,8 @@ def test_update_refuses_another_boards_certificate(other_id, https_board):
     link = BoardLink("127.0.0.1", 1, https_board, token="tok", cert=other_id[0])
     asked = ota.ask_board(link)
     assert asked.kind == "error" and "pair" in asked.message
-    ok, msg = ota.post_image(link, b"\xe9")
-    assert not ok and "pair" in msg
+    result = ota.post_image(link, b"\xe9")
+    assert result.kind == "failed" and "pair" in result.message
     assert _BoardHTTP.seen == []   # the token never left this computer
 
 

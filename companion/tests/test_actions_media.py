@@ -393,15 +393,15 @@ def test_uptime_classification(exc, state):
 
 def test_uptime_check_states(monkeypatch):
     def raises(exc):
-        def urlopen(*a, **k):
+        def open_http(*a, **k):
             raise exc
-        return urlopen
+        return open_http
 
     site = uptime_mod.Site("A", "https://a.example/?key=SECRET")
-    monkeypatch.setattr(uptime_mod.urllib.request, "urlopen", raises(_url_error(socket.gaierror(-2, "x"))))
+    monkeypatch.setattr(uptime_mod, "open_http", raises(_url_error(socket.gaierror(-2, "x"))))
     r = uptime_mod.check(site)
     assert r["state"] == "error" and r["up"] is False and r["name"] == "A"
-    monkeypatch.setattr(uptime_mod.urllib.request, "urlopen", raises(_url_error(ConnectionRefusedError())))
+    monkeypatch.setattr(uptime_mod, "open_http", raises(_url_error(ConnectionRefusedError())))
     assert uptime_mod.check(site)["state"] == "down"
     assert check_uptime({"sites": [r]}) == []
 

@@ -116,6 +116,7 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
+          version: '0.13.12'
           enable-cache: true
           cache-dependency-glob: companion/uv.lock
       # windows-media only installs anything on Windows (sys_platform markers); there it lets
@@ -184,7 +185,7 @@ jobs:
           path: |
             firmware/sim/build/lvgl
             firmware/sim/build/liblvgl.a
-          key: sim-lvgl-9.2.2-${{ hashFiles('firmware/sim/lv_conf.h', 'firmware/sim/stub/**', 'firmware/sim/build.sh') }}
+          key: sim-lvgl-9.2.2-${{ hashFiles('firmware/dependencies.lock', 'firmware/sim/lv_conf.h', 'firmware/sim/stub/**', 'firmware/sim/build.sh') }}
       - run: SIM_ASAN=1 firmware/sim/build.sh
       - run: firmware/sim/build/sim preview-en.ppm
       - run: firmware/sim/asan_sweep.sh
@@ -200,17 +201,36 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.signed || needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           persist-credentials: false
       - name: Build (signed-update profile)
-        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
-        with:
-          esp_idf_version: v6.1.1
-          target: esp32s3
-          path: firmware
-          command: 'idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build'
+        env:
+          IDF_IMAGE: espressif/idf@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
+        run: |
+          set -euo pipefail
+          mkdir -p firmware/build
+          args=(-D SDKCONFIG=build/sdkconfig -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.signed')
+          docker run --rm --env IDF_TARGET=esp32s3 \
+            --volume "$GITHUB_WORKSPACE:/src" --workdir /src/firmware "$IDF_IMAGE" \
+            /bin/bash -euc 'git config --global --add safe.directory /src; idf.py "$@" build' bash "${args[@]}"
+      - name: Verify signed profile and dependency lock
+        run: |
+          set -euo pipefail
+          git diff --exit-code HEAD -- firmware/dependencies.lock
+          for flag in SECURE_SIGNED_APPS_NO_SECURE_BOOT SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT SECURE_SIGNED_APPS_RSA_SCHEME; do
+            grep -Fx "CONFIG_${flag}=y" firmware/build/sdkconfig
+          done
+      - name: Read image version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(python3 -c 'import json; print(json.load(open("firmware/build/project_description.json"))["project_version"])')
+          [[ "$version" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$ ]]
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
       - name: Hand the image to firmware-sign
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
@@ -218,6 +238,7 @@ jobs:
           name: signed-profile-unsigned
           path: firmware/build/bureau.bin
           retention-days: 1
+          if-no-files-found: error
 
   firmware-sign:
     # Signs the image built above with the BUREAU_SIGNING_KEY secret (an RSA-3072 PEM from
@@ -232,6 +253,7 @@ jobs:
     permissions:
       contents: read
     env:
+      SIGNER_IMAGE: python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
       HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
     steps:
       - name: Not signed
@@ -243,31 +265,130 @@ jobs:
         with:
           name: signed-profile-unsigned
           path: ${{ runner.temp }}/in
-      - name: Sign
+      - name: Check app description
+        if: env.HAS_KEY == 'true'
+        env:
+          EXPECTED_TAG: ${{ needs.firmware-signed.outputs.tag }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import struct
+          from pathlib import Path
+
+          # ESP image header (24 bytes), first segment header (8), esp_app_desc_t (256).
+          with (Path(os.environ["RUNNER_TEMP"]) / "in" / "bureau.bin").open("rb") as image:
+              header = image.read(288)
+          if (len(header) != 288 or header[0] != 0xe9 or header[1] == 0
+                  or struct.unpack_from("<I", header, 28)[0] < 256
+                  or struct.unpack_from("<I", header, 32)[0] != 0xabcd5432):
+              raise SystemExit("Invalid ESP app description")
+
+          version, sep, _ = header[48:80].partition(b"\0")
+          if not sep or not re.fullmatch(rb"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", version):
+              raise SystemExit("Invalid ESP app version")
+          if header[80:112].partition(b"\0")[0] != b"bureau":
+              raise SystemExit("Unexpected ESP app project name")
+          if "v" + version.decode("ascii") != os.environ["EXPECTED_TAG"]:
+              raise SystemExit("ESP app version does not match the build tag")
+          PY
+      - name: Install signing tools without the key
+        if: env.HAS_KEY == 'true'
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/sign-tools"
+          mkdir -m 700 "$tools"
+          cat > "$tools/requirements.txt" <<'LOCK'
+          # CI signer, CPython 3.12 on Linux x86_64. Mirror this block in both checkout-free signing jobs.
+          # Install the wheels first, then the esptool sdist with --no-build-isolation.
+          setuptools==80.9.0 --hash=sha256:062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922
+          wheel==0.45.1 --hash=sha256:708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248
+          argcomplete==3.6.3 --hash=sha256:f5007b3a600ccac5d25bbce33089211dfd49eab4a7718da3f10e3082525a92ce
+          bitarray==3.8.0 --hash=sha256:e645b4c365d6f1f9e0799380ad6395268f3c3b898244a650aaeb8d9d27b74c35
+          bitstring==4.3.1 --hash=sha256:69d1587f0ac18dc7d93fc7e80d5f447161a33e57027e726dc18a0a8bacf1711a
+          cffi==2.0.0 --hash=sha256:3e17ed538242334bf70832644a32a7aae3d83b57567f9fd60a26257e992b79ba
+          cryptography==48.0.0 --hash=sha256:bd72e68b06bb1e96913f97dd4901119bc17f39d4586a5adf2d3e47bc2b9d58b5
+          ecdsa==0.19.1 --hash=sha256:30638e27cf77b7e15c4c4cc1973720149e1033827cfd00661ca5c8cc0cdb24c3
+          intelhex==2.3.0 --hash=sha256:87cc5225657524ec6361354be928adfd56bcf2a3dcc646c40f8f094c39c07db4
+          pycparser==2.23 --hash=sha256:e5c6e8d3fbad53479cab09ac03729e0a9faf2bee3db8208a550daf5af81a5934
+          pyserial==3.5 --hash=sha256:c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0
+          PyYAML==6.0.3 --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc
+          reedsolo==1.7.0 --hash=sha256:2b6a3e402a1ee3e1eea3f932f81e6c0b7bbc615588074dca1dbbcdeb055002bd
+          six==1.17.0 --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
+          esptool==4.8.1 --hash=sha256:dc4ef26b659e1a8dcb019147c0ea6d94980b34de99fbe09121c7941c8b254531
+          LOCK
+          # esptool ships as an sdist. Bootstrap its pinned build backend from wheels first.
+          docker pull "$SIGNER_IMAGE"
+          docker run --rm --pull never --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$tools,target=/sign-tools" "$SIGNER_IMAGE" bash -euc '
+              cd /sign-tools
+              python3 -m venv venv
+              sed "/^esptool==/d" requirements.txt > wheels.txt
+              grep "^esptool==" requirements.txt > sdist.txt
+              pip_install() {
+                venv/bin/python -m pip --isolated install --index-url https://pypi.org/simple \
+                  --disable-pip-version-check --no-cache-dir --require-hashes --no-deps "$@"
+              }
+              pip_install --only-binary=:all: -r wheels.txt
+              pip_install --no-build-isolation --no-binary=esptool -r sdist.txt
+              venv/bin/python -m pip check
+            '
+      - name: Sign and verify offline
         if: env.HAS_KEY == 'true'
         env:
           SIGNING_KEY: ${{ secrets.BUREAU_SIGNING_KEY }}
+          EXPECTED_PUBKEY_SHA256: ${{ vars.BUREAU_SIGNING_PUBKEY_SHA256 }}
         run: |
           set -euo pipefail
-          key="$(mktemp -p "$RUNNER_TEMP")"
-          trap 'rm -f "$key"' EXIT
-          printf '%s\n' "$SIGNING_KEY" > "$key"
-          python3 -m pip install --quiet esptool==4.8.1
+          umask 077
+          work="$(mktemp -d -p "$RUNNER_TEMP")"
+          trap 'rm -f -- "$work/key.pem" "$work/public.pem"; rmdir -- "$work"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$work/key.pem"
+          chmod 600 "$work/key.pem"
+          unset SIGNING_KEY
           mkdir -p "$RUNNER_TEMP/out"
-          espsecure.py sign_data --version 2 --keyfile "$key" \
-            --output "$RUNNER_TEMP/out/bureau-signed.bin" "$RUNNER_TEMP/in/bureau.bin"
-          espsecure.py verify_signature --version 2 --keyfile "$key" "$RUNNER_TEMP/out/bureau-signed.bin"
+          docker run --rm --pull never --network none --cap-drop ALL \
+            --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$RUNNER_TEMP/sign-tools,target=/sign-tools,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/in,target=/in,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/out,target=/out" \
+            --mount "type=bind,source=$work,target=/work" \
+            "$SIGNER_IMAGE" bash -euc '
+              signer=/sign-tools/venv/bin/espsecure.py
+              "$signer" extract_public_key --version 2 --keyfile /work/key.pem /work/public.pem
+              /sign-tools/venv/bin/python - "$1" <<PY
+          import hashlib
+          import sys
+          from pathlib import Path
+          from cryptography.hazmat.primitives import serialization
+          from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
+
+          public_key = serialization.load_pem_public_key(Path("/work/public.pem").read_bytes())
+          if not isinstance(public_key, RSAPublicKey) or public_key.key_size != 3072:
+              raise SystemExit("The firmware signing key must be RSA-3072")
+          der = public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+          digest = hashlib.sha256(der).hexdigest()
+          print("Signing public key SHA-256 (SPKI DER): " + digest, flush=True)
+          if sys.argv[1] and digest != sys.argv[1].lower():
+              raise SystemExit("Signing key does not match BUREAU_SIGNING_PUBKEY_SHA256")
+          PY
+              "$signer" sign_data --version 2 --keyfile /work/key.pem --output "/out/$2" /in/bureau.bin
+              "$signer" verify_signature --version 2 --keyfile /work/public.pem "/out/$2"
+            ' bash "$EXPECTED_PUBKEY_SHA256" bureau-signed.bin
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         if: env.HAS_KEY == 'true'
         with:
           name: firmware-signed
           path: ${{ runner.temp }}/out/bureau-signed.bin
+          if-no-files-found: error
 
   windows-installer:
     # companion/release: PyInstaller, then Inno Setup. Only when ticked; never on its own.
     # Read-only token: installer-draft attaches the result.
     if: github.event_name == 'workflow_dispatch' && inputs.installer
     runs-on: windows-2025
+    env:
+      INNO_SETUP_VERSION: '6.7.1'
     outputs:
       version: ${{ steps.version.outputs.version }}
     defaults:
@@ -279,14 +400,15 @@ jobs:
           persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
+          version: '0.13.12'
           enable-cache: true
           cache-dependency-glob: companion/uv.lock
       - name: Inno Setup
         shell: pwsh
-        run: choco install innosetup --no-progress -y
+        run: choco install innosetup --version=$env:INNO_SETUP_VERSION --no-progress -y
       - name: Build
         shell: pwsh
-        run: ./release/build.ps1
+        run: ./release/build.ps1 -RequireInstaller -InnoSetupVersion $env:INNO_SETUP_VERSION
       - name: Smoke test the build
         shell: pwsh
         run: |
@@ -297,21 +419,24 @@ jobs:
         shell: pwsh
         run: |
           $v = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid installer version: $v" }
           "version=$v" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: bureau-installer
+          if-no-files-found: error
           path: |
-            companion/release/dist/Bureau-Setup-*.exe
-            companion/release/dist/Bureau-Setup-*.exe.sha256
+            companion/release/dist/Bureau-Setup-${{ steps.version.outputs.version }}.exe
+            companion/release/dist/Bureau-Setup-${{ steps.version.outputs.version }}.exe.sha256
 
   installer-draft:
     # Attaches the installer to a DRAFT release (never published here); `bureau self-update`
     # reads it once a person publishes it. The only job here that may write, so it runs no
     # code from the repository: no checkout, just the artifact built above.
     needs: windows-installer
-    if: github.event_name == 'workflow_dispatch' && inputs.installer && inputs.draft_release
+    if: github.event_name == 'workflow_dispatch' && inputs.installer && inputs.draft_release && github.ref == 'refs/heads/main'
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: release
     permissions:
       contents: write   # to create the draft release
     steps:
@@ -326,5 +451,15 @@ jobs:
           VERSION: ${{ needs.windows-installer.outputs.version }}
         run: |
           set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          setup="Bureau-Setup-$VERSION.exe"
+          if [[ ! -f "dist/$setup" || ! -f "dist/$setup.sha256" ]]; then
+            echo "::error::Missing $setup or its SHA-256 sidecar."
+            exit 1
+          fi
+          # PowerShell writes CRLF. Compare the entire sidecar to the expected checksum line.
+          cd dist
+          checksum=$(sha256sum --binary "$setup")
+          printf '%s  %s\n' "${checksum%% *}" "$setup" | cmp - <(sed 's/\r$//' "$setup.sha256")
           gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Bureau $VERSION" \
-            --notes "Windows installer and its sha256." dist/Bureau-Setup-*.exe dist/Bureau-Setup-*.sha256
+            --notes "Windows installer and its sha256." "$setup" "$setup.sha256"

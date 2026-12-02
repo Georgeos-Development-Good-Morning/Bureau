@@ -131,8 +131,10 @@ void ui_open_tab_cb(lv_event_t *e);
 void ui_rebuild(void);
 // Saves g_ui.set and applies it (visibility, animations).
 void ui_settings_changed(void);
-// Writes what ui_settings_changed() has been holding back (it saves ~2 s after the last change).
-void ui_settings_flush(void);
+// Gives a wake-up touch priority over overlays while the display is asleep.
+void ui_keep_wake_catcher_on_top(void);
+// Saves immediately and schedules a retry if storage fails.
+void ui_settings_save_now(void);
 // Theme from the saved settings.
 int ui_settings_theme(void);
 void ui_settings_set_theme(int theme);

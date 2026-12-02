@@ -34,6 +34,7 @@ together, and alerts.
 
 from __future__ import annotations
 
+import errno
 import ipaddress
 import json
 import logging
@@ -53,8 +54,9 @@ log = logging.getLogger(__name__)
 GOVEE_SCAN = ("239.255.255.250", 4001)
 GOVEE_LISTEN_PORT = 4002
 GOVEE_CONTROL_PORT = 4003
+_OVERSIZED_DATAGRAM = (errno.EMSGSIZE, 10040)  # POSIX and WSAEMSGSIZE
 MAX_LIGHTS = 6           # cards on the board
-POLL_S = 5.0             # how often lights are asked for their state
+POLL_S = 3.0             # leaves time to publish a real report before the board's 5 s tap timeout
 STALE_S = 20.0           # no answer for this long: state unknown
 SCAN_S = 300.0           # how often to look for lights' addresses when all are answering
 LOST_SCAN_S = 15.0       # ...and while one is missing or silent
@@ -257,6 +259,10 @@ def govee_scan(timeout: float = 3.0, scan_addr: tuple[str, int] = GOVEE_SCAN,
                 raw, addr = listener.recvfrom(4096)
             except socket.timeout:
                 continue
+            except OSError as e:
+                if e.errno in _OVERSIZED_DATAGRAM or getattr(e, "winerror", None) in _OVERSIZED_DATAGRAM:
+                    continue
+                raise
             if info := parse_govee_scan(raw):
                 found[info["device"]] = {"ip": addr[0], **info}
     return list(found.values())
@@ -401,6 +407,8 @@ class GoveeLan(LightKind):
         self._lock = threading.Lock()
         self._sock: socket.socket | None = None
         self._stop = threading.Event()
+        self._poll_thread: threading.Thread | None = None
+        self._scene_thread: threading.Thread | None = None
 
     def claim(self, c: LightConfig) -> str | None:
         if not (c.ip or c.device):
@@ -441,10 +449,14 @@ class GoveeLan(LightKind):
         except OSError:
             pass
         self._sock = sock
-        threading.Thread(target=self._listen, daemon=True).start()
-        threading.Thread(target=self._poll, daemon=True).start()
-        if self.cloud and any(c.device for c in self.lights):
-            threading.Thread(target=self._scene_loop, daemon=True).start()
+        threading.Thread(target=self.listen, args=(sock,), daemon=True).start()
+        if self._poll_thread is None or not self._poll_thread.is_alive():
+            self._poll_thread = threading.Thread(target=self._poll, daemon=True)
+            self._poll_thread.start()
+        if self.cloud and any(c.device for c in self.lights) and (
+                self._scene_thread is None or not self._scene_thread.is_alive()):
+            self._scene_thread = threading.Thread(target=self._scene_loop, daemon=True)
+            self._scene_thread.start()
 
     def stop(self) -> None:
         self._stop.set()
@@ -490,11 +502,6 @@ class GoveeLan(LightKind):
         except OSError as e:
             log.warning("couldn't send the Govee scan: %s", e)
 
-    def _listen(self) -> None:
-        sock = self._sock
-        if sock:
-            self.listen(sock)
-
     def listen(self, sock: Any) -> None:
         """Takes the lights' answers from `sock` until stop(), or until the socket is closed."""
         while not self._stop.is_set():
@@ -504,7 +511,12 @@ class GoveeLan(LightKind):
                 continue
             except ConnectionResetError:
                 continue        # Windows: an earlier send got "port unreachable"
-            except OSError:
+            except OSError as e:
+                if e.errno in _OVERSIZED_DATAGRAM or getattr(e, "winerror", None) in _OVERSIZED_DATAGRAM:
+                    continue
+                if not self._stop.is_set() and self._sock is sock:
+                    self._sock = None
+                    sock.close()
                 return
             try:
                 self.received(raw, addr[0])
@@ -650,14 +662,6 @@ class GoveeLan(LightKind):
             return None   # the light reports no scene: its next status says the rest
         else:
             return _cant(c, tap)
-        # Show the new state at once; the light's own report confirms it within seconds.
-        # It keeps the time of its last report, so tapping a light that has stopped
-        # answering doesn't make it look reachable (or switched).
-        now = time.monotonic()
-        with self._lock:
-            prev = self._state.get(c.id)
-            if prev and now - prev["at"] < STALE_S:
-                self._state[c.id] = {**st, "at": prev["at"]}
         return None
 
     def colour_state(self, c: LightConfig, now: float) -> dict[str, Any] | None:

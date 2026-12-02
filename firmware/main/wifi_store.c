@@ -3,6 +3,10 @@
 
 #include <string.h>
 
+// v2 uses the two alignment bytes before last_ok in the v1 blob.
+_Static_assert(offsetof(wifi_net_t, last_ok) == 100 && sizeof(wifi_net_t) == 104, "saved network layout");
+_Static_assert(offsetof(wifi_list_t, net) == 8 && sizeof(wifi_list_t) == 528, "Wi-Fi blob layout");
+
 bool wifi_ssid_valid(const char *ssid)
 {
     if (!ssid) return false;
@@ -38,6 +42,47 @@ bool wifi_pass_valid(const char *pass)
     return true;
 }
 
+uint8_t wifi_default_auth(const char *pass)
+{
+    if (!pass || !pass[0]) return WIFI_MIN_OPEN;
+    return strlen(pass) == 5 ? WIFI_MIN_WEP : WIFI_MIN_WPA2;
+}
+
+uint8_t wifi_auth_for_join(const char *pass, uint8_t scanned_auth, bool has_saved,
+                           uint8_t saved_auth, bool saved_pmf, bool use_saved, bool *pmf_required)
+{
+    if (scanned_auth > WIFI_MIN_WPA3) scanned_auth = WIFI_MIN_WPA2;
+    if (saved_auth > WIFI_MIN_WPA3) saved_auth = WIFI_MIN_WPA2;
+    size_t len = pass ? strlen(pass) : 0;
+    if (len == 0) {
+        if (pmf_required) *pmf_required = false;
+        return WIFI_MIN_OPEN;
+    }
+    bool pmf = false;
+    uint8_t auth = wifi_default_auth(pass);
+    if (use_saved && has_saved) {
+        auth = saved_auth;
+        pmf = saved_pmf;
+        if (scanned_auth > auth) {
+            auth = scanned_auth;
+            if (auth == WIFI_MIN_WPA3) pmf = true;
+        }
+    } else if (scanned_auth == WIFI_MIN_WEP && (len == 5 || len == 13)) {
+        // Explicit WEP selection from a scan allows ambiguous 13-byte WEP keys.
+        auth = WIFI_MIN_WEP;
+        pmf = false;
+    } else {
+        if (scanned_auth > auth) auth = scanned_auth;
+        if (has_saved && saved_auth > auth) {
+            auth = saved_auth;
+            pmf = saved_pmf;
+        }
+        if (auth == WIFI_MIN_WPA3) pmf = true;
+    }
+    if (pmf_required) *pmf_required = pmf;
+    return auth;
+}
+
 int wifi_list_find(const wifi_list_t *l, const char *ssid)
 {
     if (!l || !ssid) return -1;
@@ -65,6 +110,8 @@ bool wifi_list_put(wifi_list_t *l, const char *ssid, const char *pass)
     }
     memset(l->net[i].pass, 0, sizeof(l->net[i].pass));
     strncpy(l->net[i].pass, pass, WIFI_PASS_MAX);
+    l->net[i].authmode = wifi_default_auth(pass);
+    l->net[i].pmf_required = false;
     l->version = WIFI_STORE_VERSION;
     return true;
 }
@@ -95,8 +142,26 @@ bool wifi_list_valid(const wifi_list_t *l)
         const wifi_net_t *w = &l->net[i];
         if (memchr(w->ssid, 0, sizeof(w->ssid)) == NULL || memchr(w->pass, 0, sizeof(w->pass)) == NULL) return false;
         if (!wifi_ssid_valid(w->ssid) || !wifi_pass_valid(w->pass) || w->last_ok > l->seq) return false;
+        if (w->authmode > WIFI_MIN_WPA3 || w->pmf_required > 1) return false;
+        if ((w->authmode == WIFI_MIN_OPEN) != (w->pass[0] == 0)) return false;
+        if (w->authmode == WIFI_MIN_WPA3 && !w->pmf_required) return false;
     }
     return true;
+}
+
+bool wifi_list_upgrade(wifi_list_t *l)
+{
+    if (!l) return false;
+    if (l->version == 1 && l->n <= WIFI_STORE_MAX) {
+        for (int i = 0; i < l->n; i++) {
+            wifi_net_t *w = &l->net[i];
+            if (!wifi_pass_valid(w->pass)) return false;
+            w->authmode = wifi_default_auth(w->pass);
+            w->pmf_required = false;
+        }
+        l->version = WIFI_STORE_VERSION;
+    }
+    return wifi_list_valid(l);
 }
 
 int wifi_list_order(const wifi_list_t *l, const wifi_seen_t *seen, int n_seen, int *order)
@@ -149,7 +214,7 @@ void wifi_store_load(wifi_list_t *l)
     size_t len = sizeof(*l);
     esp_err_t err = nvs_get_blob(h, "wifi_nets", l, &len);
     nvs_close(h);
-    if (err != ESP_OK || len != sizeof(*l) || !wifi_list_valid(l)) {
+    if (err != ESP_OK || len != sizeof(*l) || !wifi_list_upgrade(l)) {
         if (err == ESP_OK) ESP_LOGW(TAG, "saved networks unreadable, ignored");
         memset(l, 0, sizeof(*l));
         l->version = WIFI_STORE_VERSION;
@@ -158,16 +223,16 @@ void wifi_store_load(wifi_list_t *l)
 
 // Only called when the list really changed (added, forgotten, or a different
 // network connected), so flash sees a handful of writes, not one per boot.
-void wifi_store_save(const wifi_list_t *l)
+bool wifi_store_save(const wifi_list_t *l)
 {
     nvs_handle_t h;
     if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) {
         ESP_LOGW(TAG, "can't open storage, networks not saved");
-        return;
+        return false;
     }
-    if (nvs_set_blob(h, "wifi_nets", l, sizeof(*l)) != ESP_OK || nvs_commit(h) != ESP_OK) {
-        ESP_LOGW(TAG, "networks not saved");
-    }
+    bool ok = nvs_set_blob(h, "wifi_nets", l, sizeof(*l)) == ESP_OK && nvs_commit(h) == ESP_OK;
+    if (!ok) ESP_LOGW(TAG, "networks not saved");
     nvs_close(h);
+    return ok;
 }
 #endif

@@ -3,6 +3,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Connects to Wi-Fi, starts SNTP and advertises <hostname>.local over mDNS.
@@ -16,7 +17,9 @@
 void net_start(void);
 bool net_connected(void);
 bool net_time_valid(void);
-const char *net_ip(void);
+#define NET_IP_LEN 16
+void net_ip_copy(char *out, size_t cap);
+const char *net_ip(void);  // UI snapshot, call only under the display lock
 // The network in use ("" when none).
 void net_ssid(char *out, int cap);
 // Signal of the network in use, dBm; 0 when not connected.
@@ -29,20 +32,22 @@ int net_rssi(void);
 
 typedef struct {
     char ssid[NET_SSID_LEN];
-    int8_t rssi;   // dBm
-    bool secure;   // needs a password
-    bool saved;    // in the saved list (or the menuconfig network)
+    int8_t rssi;      // dBm
+    bool secure;      // needs a password
+    bool saved;       // in the saved list (or the menuconfig network)
+    uint8_t authmode; // WIFI_MIN_* observed in the scan
 } net_ap_t;
 
-enum { NET_JOIN_OK, NET_JOIN_BAD_PASSWORD, NET_JOIN_NOT_FOUND, NET_JOIN_FAILED };
+enum { NET_JOIN_OK, NET_JOIN_BAD_PASSWORD, NET_JOIN_NOT_FOUND, NET_JOIN_FAILED, NET_JOIN_NOT_SAVED };
 
 // The set-up screen is open: no automatic connection attempts meanwhile (an
 // existing connection is kept).
 void net_setup_active(bool active);
 void net_scan(void);
 // Joins `ssid`. pass NULL: with the saved password (or none for an open network).
+// `authmode` is the scanned AP's WIFI_MIN_* mode from net_ap_t.
 // On success the network is saved (with this password) and made the first choice.
-void net_join(const char *ssid, const char *pass);
+void net_join(const char *ssid, const char *pass, uint8_t authmode);
 // Saved networks, most recently used first. Never the passwords.
 int net_saved(char ssids[][NET_SSID_LEN], int max);
 bool net_forget(const char *ssid);

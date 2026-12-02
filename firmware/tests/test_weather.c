@@ -1,5 +1,6 @@
 // Tests for weather_parse() (main/weather.c): Open-Meteo's forecast answer, a reply with
 // only the current temperature, and hostile or broken input. Run by build.sh.
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,7 +90,7 @@ int main(void)
 
     // Only the current temperature (what the board used to ask for): the rest is unknown, not 0.
     CHECK(parse("{\"current\":{\"temperature_2m\":-12.5}}", &w));
-    CHECK(w.valid && w.temp < -12.49f && w.high < -12.49f && w.low < -12.49f && w.is_day);
+    CHECK(w.valid && w.temp < -12.49f && isnan(w.high) && isnan(w.low) && w.code == -1 && w.is_day);
     CHECK(w.n_hours == 0 && w.n_days == 0);
     CHECK(w.feels <= UI_WX_NONE && w.humidity == -1 && w.wind_kmh < 0 && w.wind_dir == -1);
     CHECK(w.uv < 0 && w.rain_mm < 0 && w.rain_pct == -1);
@@ -102,22 +103,23 @@ int main(void)
                 "\"sunset\":[\"2026-11-28T16:1x\"],\"temperature_2m_max\":[22],\"temperature_2m_min\":[18],"
                 "\"weather_code\":[3],\"time\":[\"2026-13-01\"]}}",
                 &w));
-    CHECK(w.humidity == 100 && w.wind_dir == -1 && w.wind_kmh < 0 && w.feels <= UI_WX_NONE && w.code == 0);
+    CHECK(w.humidity == 100 && w.wind_dir == -1 && w.wind_kmh < 0 && w.feels <= UI_WX_NONE && w.code == -1);
     CHECK(w.updated == -1 && w.rain_pct == -1 && w.sunrise == -1 && w.sunset == -1);
     CHECK(w.n_days == 1 && w.days[0].wday == -1);  // a day with a bad date keeps its weather
     CHECK(parse("{\"current\":{\"temperature_2m\":5,\"wind_direction_10m\":360}}", &w) && w.wind_dir == 0);
 
-    // The hourly list stops at its first gap (here the third entry shown has no weather code).
+    // Hourly temperatures can still be shown when a condition is unknown.
     CHECK(parse(answer("{\"time\":[\"2026-11-28T16:00\",\"x\",\"x\",\"2026-11-28T19:00\",\"x\",\"x\","
                        "\"2026-11-28T22:00\"],\"temperature_2m\":[1,0,0,2,0,0,3],\"weather_code\":[0,0,0,1]}",
                        NULL),
                 &w));
-    CHECK(w.n_hours == 2 && w.hours[1].hour == 19 && w.hours[1].rain_pct == -1 && w.hours[1].is_day);
-    // A day whose code is out of range ends the list there.
+    CHECK(w.n_hours == 3 && w.hours[1].hour == 19 && w.hours[1].rain_pct == -1 && w.hours[1].is_day);
+    CHECK(w.hours[2].code == -1);
+    // A daily range is available even if its weather code is invalid.
     CHECK(parse(answer(NULL, "{\"temperature_2m_max\":[1,2,3],\"temperature_2m_min\":[0,0,0],"
                              "\"weather_code\":[0,100,0]}"),
                 &w));
-    CHECK(w.n_days == 1 && w.days[0].wday == -1 && w.days[0].rain_pct == -1);
+    CHECK(w.n_days == 3 && w.days[1].code == -1 && w.days[0].wday == -1 && w.days[0].rain_pct == -1);
 
     // No current temperature, broken JSON, too deep, nothing at all: not valid.
     CHECK(!parse("{\"current\":{\"weather_code\":3},\"daily\":{\"temperature_2m_max\":[4]}}", &w) && !w.valid);

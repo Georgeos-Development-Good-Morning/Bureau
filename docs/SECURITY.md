@@ -17,7 +17,7 @@ countdown titles, Claude Code project names). The companion's own secrets
 | Attacker | Can they… | Defence |
 |---|---|---|
 | A web page in a browser on the LAN (cross-site) | read or edit the shopping list, open the WebSocket, try tokens, post firmware | `Origin` must match `Host` (POSTs, WebSocket); `/update` refuses any request with `Origin`; JSON depth and size limits |
-| A web page using **DNS rebinding** (its domain re-pointed at the board) | the same, "same-origin" | `Host` must be the board's own name or IP (`hub_host_allowed`, 421 otherwise; `/update*` takes no Host check, only "no Origin" and a token). Who may call which route is one table and one function, `hub_route_gate` (docs/adr/0004) |
+| A web page using **DNS rebinding** (its domain re-pointed at the board) | the same, "same-origin" | Shopping validates `Host`. WebSocket browser handshakes and debug routes validate the origin against the listener. Update routes reject browser requests carrying `Origin` or Fetch Metadata before checking the token. The route gate is `hub_route_gate` (docs/adr/0004). |
 | Anyone on the LAN, or a web page, asking for the **debug pages** (`GET /debug/screenshot`, `/debug/perf`) | see what is on the screen (calendar titles, project names), probe the board | off by default (Settings > Computer > Debug pages, a switch someone at the desk must flip); then a paired computer's token (same constant-time check and 1 s pause as `/update`), refused when no computer is paired, `Host` must be the board's, and an `Origin` must equal `Host` (a plain browser can't send the token header cross-site anyway) |
 | Another device on the LAN, not in the browser | guess the token | 32-byte random tokens from pairing; constant-time compare; 1 s lockout after each wrong token |
 | …during pairing | guess the 6-digit code | only while the code is on screen (someone is at the desk), 2 min, single use, 5 wrong codes burn it and lock pairing for 60 s; 1 s pause after each wrong code. A guesser has ≤ 5 tries per code: 5 in 1,000,000 |
@@ -27,8 +27,10 @@ countdown titles, Claude Code project names). The companion's own secrets
 | Someone with the board in their hands | anything | **not defended**: USB flashing, flash read-out |
 
 **The debug pages** are a new read-only surface (PROTOCOL.md, "Debug pages"). A screenshot is
-the whole screen, so it can show private data: calendar and agent titles, the Wi-Fi name on the
-set-up screens, and the pairing code while it is displayed. They are off at first start (also on a board that
+the whole screen, so it can show private data: calendar and agent titles, and the Wi-Fi network
+names on the scan screen. Debug screenshots and touch coordinates are suppressed during Wi-Fi
+password entry and pairing (screenshots return `403` while either sensitive screen is open).
+The debug pages are off at first start (also on a board that
 updates from older firmware), the switch is one bit saved with the other settings, and a screenshot
 is never stored on the board or logged (the log says only that a request was refused or a
 screenshot not sent). They carry the token like `/update` does (encrypted for a computer paired
@@ -58,20 +60,19 @@ switch is on: leave it off when not debugging.
   and project name, not who built it).
 - **Older firmware is refused by mistake-proofing, not by force.** An image whose version
   (`MAJOR.MINOR.BUILD` in its app description) is lower than the running firmware's gets
-  `400`, unless the request has `X-Bureau-Force: 1` (`bureau update --force`). `BUILD` is
-  the hours from 2026-01-01 UTC to the commit the image was built from
-  (`firmware/version.cmake`), so a build of an older commit is a lower version without
-  anyone bumping a number; two builds of commits from the same hour compare equal and are
-  accepted. The image declares its own version, so a token holder who sends `--force` still
-  installs an older image. Only eFuse anti-rollback (`secure_version`) would stop that, and
-  it is not enabled.
+  `400` unless the board approved a downgrade (`bureau update --force`). By default,
+  `BUILD` is the number of whole hours from 2026-01-01 UTC to the commit timestamp.
+  Two builds from the same hour compare equal and can be installed over Wi-Fi. The draft
+  workflow requires a strictly newer version than every published firmware release and
+  accepts a manual `build_number` override. Hardware anti-rollback (`secure_version`)
+  remains disabled.
 - **Firmware updates need a tap on the board** (Settings > Computer > "Confirm updates here",
   on by default; PROTOCOL.md, "Allow on the board first"). A token holder, and a sniffed or
   impersonated token, can no longer install anything without someone looking at the screen:
   Deny, or 60 s without an answer, is `403`, and after a refusal nobody can ask again for 15 s.
-  It does not replace the signed-update profile: a person can be tricked into tapping Allow,
-  and the version shown is the asker's claim (the board checks the image itself afterwards).
-  Switching the setting off is done on the board's own screen.
+  A request carrying a version or SHA-256 digest binds the grant to that version or digest.
+  The board checks the supplied values against the upload. Switching confirmation off is done
+  on the board's own screen and lets the board issue grants automatically.
 - Updates found on GitHub Releases by the companion (`[updates]` in `config.toml`) are only
   *offered*: the board asks first, and the image is downloaded after the tap (https, GitHub's
   hosts only, exact published size, SHA-256 when published; all in `releases.py`, shared with the
@@ -123,8 +124,9 @@ number generator is only truly random with the radio on). Its fingerprint is in 
 Computer and under the pairing code.
 
 - `bureau pair` reads the board's certificate, prints its fingerprint, and continues only when
-  the person says it matches the board's screen. It then pairs over `wss://` and saves the
-  certificate next to `config.toml` (public, not a secret) before the token.
+  the person says it matches the board's screen. It then pairs over `wss://` and saves the token
+  with its expected pin in the OS keychain. The public certificate is stored next to `config.toml`.
+  Current firmware requires TLS to issue a new token.
 - From then on the companion trusts that certificate alone (`companion/src/bureau/tls.py`):
   `CERT_REQUIRED`, TLS 1.2 or newer, strict X.509 checks, and the hostname checked against the
   fixed `bureau-board.invalid` in every board's certificate. The WebSocket, firmware updates and
@@ -140,8 +142,8 @@ Computer and under the pairing code.
 
 ## Signed firmware updates (opt-in, off by default)
 
-The shipped `sdkconfig.defaults` builds **unsigned** firmware, and updates over
-Wi-Fi only need a token. The `sdkconfig.signed` profile turns on ESP-IDF's
+The shipped `sdkconfig.defaults` builds **unsigned** firmware. Updates over
+Wi-Fi require a token and, by default, approval on the board. The `sdkconfig.signed` profile turns on ESP-IDF's
 "Require signed app images" **without** hardware Secure Boot:
 
 ```
@@ -153,26 +155,27 @@ CONFIG_SECURE_SIGNED_APPS_RSA_SCHEME=y          # RSA-3072 / RSA-PSS (Secure Boo
 
 What it does: `esp_ota_end()` verifies the new image's signature block, and only
 trusts the public key found in the signature block of the firmware **currently
-running**. No eFuses are read for keys or burned, the bootloader is unchanged,
-and USB flashing (`esptool`) always works: **a board can always be recovered over
-USB**, with any firmware, signed or not.
+running**. Hardware Secure Boot stays off. You can recover the board over USB
+by flashing a signed image of this profile or an image for the default profile.
 
 Consequences to know before turning it on:
 
 - Once a board runs signed-update firmware, updates over Wi-Fi are accepted
   **only if signed with that same key**. Lose the key and you can update that
   board over USB only.
-- The firmware you flash over USB the first time **must itself be signed**. An
-  unsigned build of this profile has no trusted key and refuses every update
-  over Wi-Fi (until reflashed over USB with a signed image).
+- Flash the **signed** app when using this profile. In ESP-IDF 6.1.1,
+  `check_signature_on_update_check()` calls `abort()` during startup when the
+  running app lacks a valid signature block. The local signing script places
+  the unsigned app under `build-signed/unsigned/`. Flash with `flash_args_signed`
+  from `build-signed/`, which selects the verified `bureau-signed.bin`. The
+  standard ESP-IDF flash arguments in the build tree select the unsigned app.
 - To change keys: flash, over USB, an image signed with the new key.
 - It protects against someone who has the token (e.g. sniffed it) pushing their
   own firmware. It does not protect against physical access (no Secure Boot).
 
-Why "build unsigned, sign separately" rather than signing during the build:
-the key never has to be in the source tree, in a developer's build directory or
-on every machine; ordinary developer builds of the profile still work without
-any key; and CI can sign with a secret in one place.
+Separate signing keeps the private key out of the source tree and developer
+build directories. The CI builder hands an unsigned intermediate to a separate
+signing job. Only the signed app is staged as a flashable artifact for this profile.
 
 ### How to
 
@@ -182,7 +185,7 @@ cd firmware
 tools/signing.sh keygen ~/secure/bureau-signing.pem     # once; refuses paths inside a git repo
 tools/signing.sh build  ~/secure/bureau-signing.pem     # build-signed/bureau-signed.bin
 # First time, over USB (writes bootloader, partition table and the SIGNED app):
-cd build-signed && esptool.py --chip esp32s3 -p PORT write_flash @flash_args_signed
+(cd build-signed && esptool.py --chip esp32s3 -p PORT write_flash @flash_args_signed)
 # Afterwards, over Wi-Fi:
 bureau update build-signed/bureau-signed.bin
 ```
@@ -207,16 +210,30 @@ does the image go on to the `firmware-sign` job, which signs it with the
 release" workflow (`release-draft.yml`) follows the same rule and fails when
 started from any other branch. Normal CI never needs the secret.
 
-The jobs that hold the key don't check out the repository and run none of its
-code: they download the image an earlier job built, sign it and hand it on.
-The one job that may write (to create a draft release) gets its files the same
-way. No checkout keeps its git credentials.
+The signed-profile builders use a digest-pinned ESP-IDF image and verify the
+dependency lock and generated signing settings. The checkout-free signing jobs
+check the image's embedded project and version. They install the PyPI
+hash-locked tools in a keyless step, then sign and verify in a container with
+networking disabled. The draft job receives only the signed release image.
 
-Owner step, once: create an Environment named `signing` (Settings >
-Environments), limit its deployment branches to `main`, and move
-`BUREAU_SIGNING_KEY` from the repository secrets into it. Both signing jobs
-already name that environment (GitHub creates it, unprotected, on the first run
-that uses it); after the move, a run from any other branch can't read the key.
+Repository owner setup:
+
+1. Create the `signing` Environment in Settings > Environments. Restrict
+   deployment branches to `main` and move `BUREAU_SIGNING_KEY` into that
+   Environment's secrets. Restrict the Windows installer's `release`
+   Environment to `main` as well.
+2. From the known-good public key, independently calculate the SHA-256 of its
+   DER-encoded SubjectPublicKeyInfo. Set the 64-character hex digest as the
+   repository Actions variable `BUREAU_SIGNING_PUBKEY_SHA256`.
+
+   ```bash
+   tools/signing.sh pubkey ~/secure/bureau-signing.pem bureau-public.pem
+   openssl pkey -pubin -in bureau-public.pem -outform DER | openssl dgst -sha256
+   ```
+
+   Both signing jobs log the public-key digest and stop before signing if it
+   differs from the configured value. An unset variable leaves this independent
+   check disabled.
 
 ### Verified so far (2026-11-25, in a container, no hardware)
 

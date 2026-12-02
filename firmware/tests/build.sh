@@ -5,11 +5,24 @@ set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build
 # Same cJSON release as the espressif/cjson component the firmware uses (main/idf_component.yml).
-[ -d build/cJSON ] || git clone -q --depth 1 --branch v1.7.18 https://github.com/DaveGamble/cJSON.git build/cJSON
+[ -e build/cJSON ] || git clone -q --depth 1 --branch v1.7.19 https://github.com/DaveGamble/cJSON.git build/cJSON
+cjson_status="$(git -C build/cJSON status --porcelain)"
+if [ "$(git -C build/cJSON rev-parse HEAD)" != c859b25da02955fef659d658b8f324b5cde87be3 ] ||
+   [ -n "$cjson_status" ]; then
+  echo "Stale or modified build/cJSON: remove it and rerun to clone v1.7.19." >&2
+  exit 1
+fi
 # The Mbed TLS release ESP-IDF 6.1 ships (components/mbedtls: 4.1.1), for the board's TLS identity.
 M=build/mbedtls
-[ -d $M ] || git clone -q --depth 1 --branch mbedtls-4.1.1 --recurse-submodules --shallow-submodules \
-  https://github.com/Mbed-TLS/mbedtls.git $M
+[ -e "$M" ] || git clone -q --depth 1 --branch mbedtls-4.1.1 --recurse-submodules --shallow-submodules \
+  https://github.com/Mbed-TLS/mbedtls.git "$M"
+mbedtls_status="$(git -C "$M" status --porcelain --ignore-submodules=none)"
+mbedtls_submodules="$(git -C "$M" submodule status --recursive)"
+if [ "$(git -C "$M" rev-parse HEAD)" != 0a8fda272a5a0abef3b47c91bed37185d5a726b1 ] ||
+   [ -n "$mbedtls_status" ] || grep -qE '^[-+U]' <<<"$mbedtls_submodules"; then
+  echo "Stale or modified $M: remove it and rerun to clone mbedtls-4.1.1 and its submodules." >&2
+  exit 1
+fi
 [ -f $M/build/library/libmbedx509.a ] || {
   cmake -S $M -B $M/build -DCMAKE_BUILD_TYPE=Release -DENABLE_TESTING=OFF -DENABLE_PROGRAMS=OFF >/dev/null
   cmake --build $M/build -j "$(nproc 2>/dev/null || echo 4)" >/dev/null

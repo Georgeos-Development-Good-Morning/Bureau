@@ -3,6 +3,7 @@
 #include <stdbool.h>
 
 #include "esp_http_server.h"
+#include "ota_consent.h"
 
 // The "Allow?" question before a firmware update, on the web server's side (ota.c writes the
 // image; the decision itself is ota_consent.h; the dialog is drawn by ui.c).
@@ -23,4 +24,4 @@ esp_err_t ota_ask_status_handler(httpd_req_t *req);
 // computer from before the question existed sends no grant: it gets the question too and its
 // request waits for the tap, which holds this web server's one task meanwhile (companions ask
 // first now). When false, the refusal has been sent.
-bool ota_ask_admit(httpd_req_t *req);
+bool ota_ask_admit(httpd_req_t *req, bool forced, oc_grant_t *out);
