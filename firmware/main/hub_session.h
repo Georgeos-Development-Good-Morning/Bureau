@@ -33,7 +33,7 @@ void hub_session_init(const hub_session_config_t *cfg);
 // ---- for the UI: safe from any task ---------------------------------------------------------
 // True while a signed-in companion has sent something in the last 5 s.
 bool hub_session_online(void);
-// Sends an `action` to the companion (kind: "shortcut" | "media" | "light"). Dropped if the
+// Sends an `action` to the companion (kind: "shortcut" | "media" | "light" | "agent"). Dropped if the
 // companion has gone or changed by the time it would be sent.
 void hub_session_send_action(const char *kind, const char *id);
 

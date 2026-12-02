@@ -7,6 +7,7 @@
 
 #include "cJSON.h"
 #include "hub_proto.h"
+#include "hub_routes.h"
 
 static int checks;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
@@ -412,7 +413,16 @@ static void test_stats(void)
     hub_parse_stats(j, &s);
     CHECK(s.cpu_load == 23.5f && s.cpu_temp == -1 && s.ram_pct == 50);
     CHECK(s.gpu_load == 100 && s.gpu_temp == -1);  // clamped; -inf is not finite
-    CHECK(s.net_down_kbps == 0 && s.disk_total_gb == 0 && s.vram_total_mb == 0);
+    CHECK(s.disk_total_gb == 0 && s.vram_total_mb == 0);
+    CHECK(s.net_down_kbps == -1 && s.net_up_kbps == -1);  // not a number, missing: unknown, never 0
+    cJSON_Delete(j);
+    j = parse("{\"net\":{\"down_kbps\":null,\"up_kbps\":null}}");  // counters reset, no interface
+    hub_parse_stats(j, &s);
+    CHECK(s.net_down_kbps == -1 && s.net_up_kbps == -1);
+    cJSON_Delete(j);
+    j = parse("{\"net\":{\"down_kbps\":0,\"up_kbps\":-5}}");  // a real 0 stays 0; negatives clamp to 0
+    hub_parse_stats(j, &s);
+    CHECK(s.net_down_kbps == 0 && s.net_up_kbps == 0);
     cJSON_Delete(j);
     j = parse("{\"ram\":{\"used_mb\":9e99,\"total_mb\":100}}");
     hub_parse_stats(j, &s);
@@ -524,6 +534,7 @@ static void test_lists(void)
               "{\"title\":\"Short\",\"date\":\"2026-1\"},{\"title\":\"Letters\",\"date\":\"2026-ab-cd\"},{\"days\":3}]}");
     n = hub_parse_countdowns(j, e);
     CHECK(n == 4 && e[0].month == 12 && e[0].day == 15 && e[0].days == 22);
+    CHECK(e[1].days == -1 && e[2].days == -1);  // no `days`: unknown, never 0 ("today")
     CHECK(e[1].month == 0 && e[1].day == 0 && e[2].month == 0 && e[3].month == 0);
     cJSON_Delete(j);
 
@@ -1134,13 +1145,21 @@ static void test_route_gate(void)
     hub_gate_t g = gate(HUB_ROUTE_DEBUG, NULL, "10.0.0.5", true, true, false, false, true, true);
     CHECK(g.status == 401 && s_token_calls == 1 && strlen(g.why) > 0);
 
-    // Updates: any Origin is a web page and is refused, even the board's own; the Host is not asked.
+    // Updates: any Origin is a web page and is refused, even the board's own.
     CHECK(gate(HUB_ROUTE_UPDATE, "http://bureau.local", "bureau.local", true, true, true, false, true, true).status == 403);
-    CHECK(gate(HUB_ROUTE_UPDATE, "http://evil.example", "bureau.local", false, true, true, false, true, true).status == 403);
+    CHECK(gate(HUB_ROUTE_UPDATE, "http://evil.example", "bureau.local", true, true, true, false, true, true).status == 403);
+    CHECK(s_token_calls == 0);
+    // A page that re-pointed its own name at the board (DNS rebinding) sends no Origin on its GET
+    // (/update/status), but its Host is that name: refused before the token, so it can't make the
+    // board pause its computer's address.
+    CHECK(gate(HUB_ROUTE_UPDATE, NULL, "evil.example", false, true, false, false, true, true).status == 421);
+    CHECK(gate(HUB_ROUTE_UPDATE, NULL, "evil.example", false, true, false, true, true, true).status == 421);
     CHECK(s_token_calls == 0);
     CHECK(gate(HUB_ROUTE_UPDATE, NULL, "10.0.0.5", true, false, true, false, true, true).status == 403);  // unpaired
     CHECK(s_token_calls == 0);
-    CHECK(gate(HUB_ROUTE_UPDATE, NULL, "vpn-name.example", false, true, true, false, true, true).status == 0);
+    // The board's name or address (or no Host at all): on to the token.
+    CHECK(gate(HUB_ROUTE_UPDATE, NULL, "bureau.local", true, true, true, false, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_UPDATE, NULL, NULL, true, true, true, false, true, true).status == 0);
     CHECK(gate(HUB_ROUTE_UPDATE, "", "10.0.0.5", true, true, true, true, true, true).status == 0);
     g = gate(HUB_ROUTE_UPDATE, NULL, "10.0.0.5", true, true, false, false, true, true);
     CHECK(g.status == 401 && s_token_calls == 1);
@@ -1177,6 +1196,70 @@ static void test_route_gate(void)
     // A missing token check never lets a token route through.
     hub_gate_in_t in = {.kind = HUB_ROUTE_UPDATE, .plain_ok = true, .paired = true, .host_ok = true, .enabled = true};
     CHECK(hub_route_gate(&in, NULL, NULL).status == 401);
+}
+
+static bool starts_with(const char *s, const char *prefix) { return strncmp(s, prefix, strlen(prefix)) == 0; }
+
+// The route table (main/hub_routes.c): a route's protection is its row, so every row is checked.
+static void test_routes(void)
+{
+    size_t plain = 0, tls = 0, shopping = 0;
+    for (size_t i = 0; i < HUB_ROUTE_COUNT; i++) {
+        const hub_route_t *r = &HUB_ROUTES[i];
+        CHECK(r->path && r->path[0] == '/' && r->handler < HUB_H_COUNT && (r->plain || r->tls));
+        // The kind follows from the path: no /update or /debug route without its token.
+        if (strcmp(r->path, "/ws") == 0) {
+            CHECK(r->kind == HUB_ROUTE_WS && !r->post);
+        } else if (starts_with(r->path, "/update")) {
+            CHECK(r->kind == HUB_ROUTE_UPDATE);
+        } else if (starts_with(r->path, "/debug/")) {
+            CHECK(r->kind == HUB_ROUTE_DEBUG && !r->post);
+        } else {
+            // The shopping page and its list: plain only (a phone would warn about the
+            // certificate), a command is a POST from the page.
+            CHECK(strcmp(r->path, "/") == 0 || strcmp(r->path, "/api/shopping") == 0);
+            CHECK(r->kind == (r->post ? HUB_ROUTE_PAGE_POST : HUB_ROUTE_PAGE));
+            CHECK(r->plain && !r->tls);
+            shopping++;
+        }
+        CHECK(r->websocket == (r->kind == HUB_ROUTE_WS));   // only /ws
+        // One row per path and method on a listener: a second registration would fail.
+        for (size_t k = 0; k < i; k++) {
+            const hub_route_t *o = &HUB_ROUTES[k];
+            if (strcmp(o->path, r->path) == 0 && o->post == r->post) CHECK(!(o->plain && r->plain) && !(o->tls && r->tls));
+        }
+        plain += r->plain;
+        tls += r->tls;
+    }
+    CHECK(shopping == 3);   // CONFIG_BUREAU_SHOPPING is on in the sim's sdkconfig
+    // Each listener's max_uri_handlers is hub_route_slots(): room for every row it registers.
+    CHECK(hub_route_slots(false) == plain && hub_route_slots(true) == tls);
+    CHECK(plain >= 1 && tls >= 1);
+}
+
+// Which socket a full listener closes: never one that has signed in.
+static void test_sock_evict(void)
+{
+    hub_sock_t s[4] = {{10, 1, true}, {11, 2, false}, {12, 3, false}, {13, 4, false}};
+    CHECK(hub_sock_evict(s, 3, 3) == -1);   // not over the limit: nothing closes
+    CHECK(hub_sock_evict(s, 4, 3) == 11);   // the oldest stranger, not the older companion
+    hub_sock_t t[4] = {{10, 1, true}, {11, 2, true}, {12, 3, true}, {13, 4, false}};
+    CHECK(hub_sock_evict(t, 4, 3) == 13);   // everyone else signed in: the newcomer
+    CHECK(hub_sock_evict(t, 3, 2) == -1);   // nobody to close (a newcomer never has signed in)
+    hub_sock_t w[3] = {{20, 0xFFFFFFFEu, false}, {21, 1, false}, {22, 0xFFFFFFFFu, true}};
+    CHECK(hub_sock_evict(w, 3, 2) == 20);   // the order survives the counter wrapping
+    // Strangers keep opening sockets: each newcomer pushes out the oldest stranger, and the
+    // signed-in companion (fd 10) stays.
+    hub_sock_t f[4] = {{10, 1, true}, {11, 2, false}, {12, 3, false}, {0, 0, false}};
+    for (uint32_t seq = 4; seq < 40; seq++) {
+        f[3] = (hub_sock_t){(int)(100 + seq), seq, false};
+        int old = hub_sock_evict(f, 4, 3);
+        CHECK(old >= 0 && old != 10);
+        for (int k = 0; k < 4; k++) {
+            if (f[k].fd == old) f[k] = f[3];
+        }
+    }
+    CHECK(f[0].fd == 10);
 }
 
 static void test_rate(void)
@@ -1248,6 +1331,8 @@ static void test_perf_json(void)
 int main(void)
 {
     test_route_gate();
+    test_routes();
+    test_sock_evict();
     test_rate();
     test_bmp();
     test_perf_json();

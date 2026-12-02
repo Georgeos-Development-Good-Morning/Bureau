@@ -172,7 +172,7 @@ void hub_diag_fill(struct cJSON *data, const hub_diag_t *d);
 // may have it. hub_server.c reads the headers, calls this, and sends the refusal.
 typedef enum {
     HUB_ROUTE_WS,         // /ws: a browser page only from the board's own site; the token is the session's
-    HUB_ROUTE_UPDATE,     // /update, /update/request, /update/status: never a web page; paired; token
+    HUB_ROUTE_UPDATE,     // /update, /update/request, /update/status: never a web page; board's own Host; paired; token
     HUB_ROUTE_DEBUG,      // /debug/*: switched on; board's own Host; own-site pages only; paired; token
     HUB_ROUTE_PAGE,       // the shopping page and its list: the board's own Host
     HUB_ROUTE_PAGE_POST,  // the shopping page's commands: the board's own Host and a page of its own site

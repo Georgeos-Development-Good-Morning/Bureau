@@ -374,8 +374,8 @@ void hub_parse_stats(const cJSON *data, ui_stats_t *s)
         .gpu_temp = num_or(gpu, "temp", -1, -1, 1000),
         .vram_used_mb = int_or(gpu, "vram_used_mb", 0, 0, BIG),
         .vram_total_mb = int_or(gpu, "vram_total_mb", 0, 0, BIG),
-        .net_down_kbps = num_or(net, "down_kbps", 0, 0, 1e9f),
-        .net_up_kbps = num_or(net, "up_kbps", 0, 0, 1e9f),
+        .net_down_kbps = num_or(net, "down_kbps", -1, 0, 1e9f),   // null or missing: unknown (-1)
+        .net_up_kbps = num_or(net, "up_kbps", -1, 0, 1e9f),
         .disk_used_gb = num_or(disk, "used_gb", 0, 0, 1e9f),
         .disk_total_gb = num_or(disk, "total_gb", 0, 0, 1e9f),
     };
@@ -559,7 +559,7 @@ int hub_parse_countdowns(const cJSON *data, ui_countdown_t *events)
         if (!title) continue;
         ui_countdown_t *e = &events[n++];
         hub_utf8_copy(e->title, sizeof(e->title), title);
-        e->days = int_or(item, "days", 0, -100000, 100000);
+        e->days = int_or(item, "days", -1, -100000, 100000);   // missing: unknown (-1)
         // "2026-12-15": only the month and day are shown.
         if (date && strlen(date) >= 10 && date[4] == '-' && date[7] == '-') {
             int month = two_digits(date + 5), day = two_digits(date + 8);
@@ -797,9 +797,11 @@ hub_gate_t hub_route_gate(const hub_gate_in_t *in, hub_token_check_fn token_ok, 
         if (!in->host_ok || !hub_same_origin(in->origin, in->host)) return gate_result(403, "not from a web page");
         break;
     case HUB_ROUTE_UPDATE:
-        // No web page ever needs this and browsers always send Origin with a POST: refuse them
-        // all, so a page re-pointing its domain at the board can't even try tokens here. The Host
-        // is not looked at: a computer reaches the board by whatever name or address it has.
+        // No web page ever needs this. A page of another site sends Origin; a page that re-pointed
+        // its own name at the board (DNS rebinding) is same-origin, so its GET (/update/status)
+        // carries no Origin, but its Host is that name. Both are refused before the token, so
+        // neither can make the board pause its computer's address.
+        if (!in->host_ok) return gate_result(421, "unknown host name; use the board's own name or address");
         if (has_origin) return gate_result(403, "not from a web page");
         break;
     }
