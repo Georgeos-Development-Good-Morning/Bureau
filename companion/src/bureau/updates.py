@@ -20,217 +20,50 @@ What this does and never does:
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import json
 import logging
 import os
 import random
-import re
 import time
-import urllib.error
-import urllib.parse
-import urllib.request
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
-from . import ota
+from . import ota, releases
 from .config import RELEASES_REPO  # re-exported: updates.RELEASES_REPO
 from .paths import config_dir
 from .protocol import printable
-from .providers.common.net import USER_AGENT, Backoff
+from .providers.common.net import Backoff
 
 log = logging.getLogger(__name__)
 
-API = "https://api.github.com"
+API = releases.API
 ASSET_NAME = "bureau.bin"
 STATE_FILE = "updates-state.json"
 MAX_IMAGE_BYTES = 7 * 2**20        # a firmware slot (partitions.csv)
-MAX_API_BYTES = 2**20
-MAX_SMALL_BYTES = 4096             # a checksum file
-HOSTS_API = ("api.github.com",)
 RETRY_S, RETRY_CAP_S = 300.0, 3600.0
 FIRST_CHECK_S = (30.0, 90.0)       # after connecting: let the board settle, and spread many companions out
 JITTER = 0.1
-REPO_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$")
-HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
-class NoRelease(Exception):
-    """The repository has no release yet, or none with firmware attached."""
+# One rule each for GitHub, versions, hosts, tokens and checksums: releases.py.
+NoRelease = releases.NoRelease
+UpdateError = releases.ReleaseError
+Release = releases.Release
+Get = releases.Get
 
 
-class UpdateError(Exception):
-    pass
-
-
-# ---- versions ---------------------------------------------------------------------------------
-
-def parse_version(text: str | None) -> tuple[int, int, int] | None:
-    """`v1.2.3`, `1.2.3`, `1.2` (the third part 0). None when it isn't numbers and dots."""
-    m = re.fullmatch(r"[vV]?(\d{1,5})\.(\d{1,5})(?:\.(\d{1,5}))?(?:[-+][0-9A-Za-z.+_-]*)?", (text or "").strip())
-    if not m:
-        return None
-    return int(m[1]), int(m[2]), int(m[3] or 0)
-
-
-def is_newer(candidate: str | None, current: str | None) -> bool:
-    """Strictly newer. An unreadable version is never newer (nothing is offered on a guess)."""
-    a, b = parse_version(candidate), parse_version(current)
-    return a is not None and b is not None and a > b
-
-
-# ---- GitHub -----------------------------------------------------------------------------------
-
-@dataclass(frozen=True)
-class Release:
-    tag: str
-    version: str                    # the tag without its v
-    asset_url: str
-    size: int
-    sha256: str | None = None       # lower case hex; None when the release gives none
-    sha_url: str | None = None      # a checksum file to read it from, when it isn't in the API reply
-    api_url: str = ""               # the asset through the API: what a token can read in a private repository
-    sha_api_url: str = ""           # the same for the checksum file
-
-
-def _allowed_host(url: str) -> bool:
-    parts = urllib.parse.urlsplit(url)
-    host = (parts.hostname or "").lower()
-    return parts.scheme == "https" and (host in ("github.com", *HOSTS_API) or host.endswith(".githubusercontent.com"))
-
-
-class _Guard(urllib.request.HTTPRedirectHandler):
-    """Redirects only to https on GitHub's own hosts, and never carries the token to another host."""
-
-    def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if not _allowed_host(newurl):
-            raise urllib.error.URLError(f"redirected to a host that isn't GitHub's ({urllib.parse.urlsplit(newurl).hostname})")
-        new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and urllib.parse.urlsplit(newurl).hostname != urllib.parse.urlsplit(req.full_url).hostname:
-            new.headers.pop("Authorization", None)
-            new.unredirected_hdrs.pop("Authorization", None)
-        return new
-
-
-# Uses the system's proxy settings (the default handlers), unlike the LAN calls to the board.
-_opener = urllib.request.build_opener(_Guard())
-
-
-def http_get(url: str, headers: dict[str, str] | None = None, max_bytes: int = MAX_API_BYTES,
-             timeout: float = 30) -> bytes:
-    """A GET to GitHub: https only, GitHub's hosts only, size capped, TLS verified."""
-    if not _allowed_host(url):
-        raise UpdateError(f"refusing to fetch {urllib.parse.urlsplit(url).hostname or 'that address'}: not GitHub")
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
-    with _opener.open(req, timeout=timeout) as resp:
-        body = resp.read(max_bytes + 1)
-    if len(body) > max_bytes:
-        raise UpdateError(f"reply is over {max_bytes // 1024} KB")
-    return body
-
-
-Get = Callable[..., bytes]
-
-
-def _sha_from(text: str, name: str = ASSET_NAME) -> str | None:
-    """A SHA-256 out of a checksum file or a release body: `<hex>  bureau.bin`, `sha256: <hex>`, or just the hex."""
-    for line in text.splitlines():
-        m = re.search(r"\b([0-9a-fA-F]{64})\b", line)
-        if m and (name in line or re.search(r"sha-?256", line, re.I) or line.strip() == m[1]):
-            return m[1].lower()
-    return None
-
-
-def parse_release(obj: Any, repo: str = RELEASES_REPO) -> Release:
-    if not isinstance(obj, dict):
-        raise UpdateError("GitHub's answer wasn't a release")
-    tag = obj.get("tag_name")
-    if not isinstance(tag, str) or parse_version(tag) is None:
-        raise UpdateError(f"the latest release's tag {printable(tag, 40)!r} isn't a version (v1.2.3)")
-    if obj.get("draft") or obj.get("prerelease"):
-        raise NoRelease("the latest release is a draft or pre-release")
-    assets = [a for a in obj.get("assets") or [] if isinstance(a, dict)]
-    asset = next((a for a in assets if a.get("name") == ASSET_NAME), None)
-    if asset is None:
-        raise NoRelease(f"release {printable(tag, 40)} has no {ASSET_NAME} attached")
-    url = asset.get("browser_download_url")
-    if not isinstance(url, str) or not _allowed_host(url):
-        raise UpdateError(f"release {printable(tag, 40)}'s {ASSET_NAME} isn't on GitHub")
-    size = asset.get("size")
-    size = size if isinstance(size, int) and not isinstance(size, bool) else 0
-    sha = None
-    digest = asset.get("digest")
-    if isinstance(digest, str) and digest.lower().startswith("sha256:") and HEX64.match(digest[7:]):
-        sha = digest[7:].lower()
-    sha_url, sha_api_url = None, ""
-    if sha is None:
-        for a in assets:
-            name = str(a.get("name", ""))
-            u = a.get("browser_download_url")
-            if name.lower().endswith(".sha256") and isinstance(u, str) and _allowed_host(u):
-                sha_url, sha_api_url = u, _api_asset(a)
-                break
-    if sha is None and sha_url is None and isinstance(obj.get("body"), str):
-        sha = _sha_from(obj["body"])
-    return Release(tag=tag, version=tag.lstrip("vV"), asset_url=url, size=size, sha256=sha, sha_url=sha_url,
-                   api_url=_api_asset(asset), sha_api_url=sha_api_url)
-
-
-def _api_asset(asset: dict) -> str:
-    """The asset's API address (`url`), only on api.github.com."""
-    u = asset.get("url")
-    return u if isinstance(u, str) and urllib.parse.urlsplit(u).hostname in HOSTS_API \
-        and urllib.parse.urlsplit(u).scheme == "https" else ""
-
-
-def _asset_get(get: Get, public_url: str, api_url: str, token: str, **kw: Any) -> bytes:
-    """A release file. With a token, through the API (`Accept: application/octet-stream`), which is
-    what works in a private repository; GitHub then redirects to its file host and the redirect
-    guard leaves the token behind. Without one, the public download link."""
-    if token and api_url:
-        return get(api_url, headers={"Accept": "application/octet-stream",
-                                     "Authorization": f"Bearer {token}"}, **kw)
-    return get(public_url, **kw)
-
-
-def fetch_latest(repo: str = RELEASES_REPO, token: str = "", get: Get = http_get) -> Release:
+def fetch_latest(repo: str = RELEASES_REPO, token: str = "", get: Get = releases.http_get) -> Release:
     """The latest release's firmware. NoRelease when there is none; UpdateError / OSError when
     GitHub can't be asked. Blocking."""
-    if not REPO_RE.match(repo):
-        raise UpdateError(f"[updates] repo must be owner/name, not {printable(repo, 60)!r}")
-    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
-    if token:
-        headers["Authorization"] = f"Bearer {token}"
-    try:
-        body = get(f"{API}/repos/{repo}/releases/latest", headers=headers)
-    except urllib.error.HTTPError as e:
-        if e.code == 404:
-            raise NoRelease("no releases yet") from None
-        raise UpdateError(f"GitHub answered {e.code}") from None
-    try:
-        rel = parse_release(json.loads(body), repo)
-    except ValueError:
-        raise UpdateError("GitHub's answer wasn't JSON") from None
-    if rel.sha256 is None and rel.sha_url:
-        try:
-            text = _asset_get(get, rel.sha_url, rel.sha_api_url, token, max_bytes=MAX_SMALL_BYTES)
-            rel = replace(rel, sha256=_sha_from(text.decode(errors="replace")))
-        except (OSError, UpdateError) as e:
-            log.info("couldn't read the release's checksum file (%s)", printable(e, 80))
-    return rel
+    return releases.latest(repo, token, lambda name: name == ASSET_NAME, get, want=ASSET_NAME)
 
 
-def download(rel: Release, get: Get = http_get, token: str = "") -> bytes:
+def download(rel: Release, get: Get = releases.http_get, token: str = "") -> bytes:
     """The release's image, checked: size cap, an ESP32 image, and its SHA-256 when one is published."""
-    cap = min(MAX_IMAGE_BYTES, rel.size + 4096) if rel.size else MAX_IMAGE_BYTES
-    image = _asset_get(get, rel.asset_url, rel.api_url, token, max_bytes=cap, timeout=120)
+    image = releases.download(rel, token, MAX_IMAGE_BYTES, get)
     if not image or image[0] != ota.ESP_IMAGE_MAGIC:
         raise UpdateError(f"{ASSET_NAME} in release {rel.tag} isn't ESP32 firmware")
-    if rel.size and len(image) != rel.size:
-        raise UpdateError(f"{ASSET_NAME} came to {len(image)} bytes, GitHub says {rel.size}")
-    if rel.sha256 and hashlib.sha256(image).hexdigest() != rel.sha256:
-        raise UpdateError(f"{ASSET_NAME} doesn't match the release's SHA-256: not installed")
     return image
 
 
@@ -291,7 +124,7 @@ class Outcome:
 class Updater:
     def __init__(self, host: str, port: int, token: str, *, repo: str = RELEASES_REPO, github_token: str = "",
                  state: State | None = None, interval_h: float = 6.0, computer: str = "",
-                 get: Get = http_get, opener=None, cert: str = "", tls_port: int = 443) -> None:
+                 get: Get = releases.http_get, opener=None, cert: str = "", tls_port: int = 443) -> None:
         self.host, self.port, self.token = host, port, token
         self.cert, self.tls_port = cert, tls_port   # the board's saved certificate: https (tls.py)
         self.repo, self.github_token = repo, github_token
@@ -308,9 +141,9 @@ class Updater:
             return Outcome("none", str(e))
         except (UpdateError, OSError) as e:
             return Outcome("failed", f"couldn't check for firmware: {printable(getattr(e, 'reason', e), 160)}")
-        if board_version is None or parse_version(board_version) is None:
+        if board_version is None or releases.parse_version(board_version) is None:
             return Outcome("failed", f"the board's version is unknown, so nothing is offered (latest is {rel.tag})", rel)
-        if not is_newer(rel.tag, board_version):
+        if not releases.is_newer(rel.tag, board_version):
             return Outcome("current", f"the board runs {board_version}; the latest release is {rel.tag}", rel)
         if self.state.declined(rel.tag):
             return Outcome("declined", f"{rel.tag} is available; you said Not now to it", rel)
@@ -344,7 +177,7 @@ class Updater:
         except (UpdateError, OSError) as e:
             return Outcome("failed", f"couldn't download {rel.tag}: {printable(getattr(e, 'reason', e), 160)}", rel)
         theirs = ota.image_version(image)
-        if not is_newer(theirs, board_version):
+        if not releases.is_newer(theirs, board_version):
             return Outcome("failed", f"the downloaded image says {theirs or 'no version'}, not newer than {board_version}: not sent", rel)
         if not ota.is_signed(image):
             log.info("the release image isn't signed: a board running signed-update firmware will refuse it")
