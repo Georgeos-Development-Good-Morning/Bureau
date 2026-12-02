@@ -32,9 +32,11 @@
 #include "settings.h"
 #include "ui.h"
 #include "ui_comp.h"
+#include "ui_agents.h"
 #include "ui_model.h"
-#include "ui_theme.h"
 #include "ui_taps.h"
+#include "ui_text.h"
+#include "ui_theme.h"
 
 // ---- the model (ui_model.h): everything the board was told, and the UI_EV_* events ---------
 // Album art, scaled once when it arrives: UI_ART square (Music page) and UI_THUMB (Home). NULL
@@ -116,11 +118,11 @@ void ui_nav_badges(void);
 // Lights (ui_lights.c): a light the companion is still looking for or can't reach gets no
 // request, only a toast saying why. Returns true when it did that (the caller sends nothing).
 bool ui_lights_explain(const ui_light_t *l);
-
-// Opens a page from a tile or button: lv_obj_add_event_cb(obj, ui_open_tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)tab).
 // Asks the tap ledger (ui_taps.h) for `verb` on light i (TAP_TOGGLE / TAP_SET with `on`), sends
 // it, starts the timer and tells the pages. Nothing happens when a second tap is ignored.
 void ui_lights_ask(int i, int verb, int on);
+
+// Opens a page from a tile or button: lv_obj_add_event_cb(obj, ui_open_tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)tab).
 void ui_open_tab_cb(lv_event_t *e);
 
 // ---- core (ui.c) ---------------------------------------------------------------------------
@@ -141,46 +143,9 @@ uint32_t ui_music_accent(void);
 // The board shows the new value at once, marked pending (g_ui.media.*_pending; ui_model.h).
 void ui_media_seek(int seconds);
 void ui_media_volume(int pct);
-// A failure reason from `action_result`, shown as sent. NULL becomes "".
-const char *ui_reason_text(const char *error);
-// A temperature in whole degrees in the unit chosen in Settings, and that unit.
-int ui_degrees(float celsius);
-const char *ui_temp_unit(void);
-// Shared strings.
-const char *ui_weekday(int wday);
-const char *ui_month(int mon);  // 0-11
-// Something in an app the user should see from anywhere: a watched website down
-// (Agenda), a failing CI run (GitHub), a metro disruption (Transit). Shown as a
-// dot on the app's dock button / "All apps" icon and in Home's status line.
-bool ui_attention(int tab);
-// The most important of those as one short line ("Portfolio is down"), and its
-// page; NULL when all is well.
-const char *ui_attention_text(int *tab);
-// Agents (ui.c): the first session waiting on the user's answer (a permission prompt or a
-// question); -1 when none. `with_input` also counts a session that finished its turn and has
-// waited for a reply less than 15 minutes (an idle window stays on the Agents page, not on Home).
-int ui_claude_waiting(bool with_input);
-// A state someone has to answer before Claude can go on: a permission prompt or a question.
-static inline bool ui_claude_blocked(int state)
-{
-    return state == UI_CLAUDE_PERMISSION || state == UI_CLAUDE_QUESTION;
-}
-// "bureau needs approval · Bash" / "bureau has a question" for session i;
-// `detail` adds the tool name of a permission prompt.
-void ui_claude_alert_text(char *buf, int n, int i, bool detail);
-// Seconds since a Claude session entered its state, or the usage reading's age, advanced
-// locally since the message arrived; -1 when unknown.
-int ui_claude_age(int age_s);
-// "2 h 10 min" / "3 min" / "12 s". `short_form` drops the minutes
-// after hours ("2 h") and days show as "3 d".
-void ui_duration_text(char *buf, int n, int seconds, bool short_form);
 // Pages that only have something to show while the computer is connected: those that
 // need a capability from it (ui_nav.c).
 bool ui_tab_needs_pc(int tab);
-// The night hours from menuconfig (CONFIG_BUREAU_NIGHT_START..END) and the clock is set.
-bool ui_night_now(void);
-// "9:41" / "21:41" in the format chosen in Settings (no AM/PM); false while the clock is not set.
-bool ui_clock_text(char *buf, int n, int *hour24);
 // Do not disturb: no pop-ups (a new Claude permission request, a failed media action), the
 // attention dots muted, Home's status line and Standby's alert line replaced by a quiet
 // "Do not disturb". Nothing is hidden: pages and dots still say what needs attention.
@@ -199,21 +164,9 @@ int ui_focus_left_s(void);  // seconds left, -1 when no session
 // "Focus · 18 min left" (short: "Focus · 18 min"), "" when no session.
 void ui_focus_text(char *buf, int n, bool short_form);
 static inline bool ui_dnd_active(void) { return g_ui.dnd; }
-// Standby's morning summary is due: SET_MORNING, the clock is set, between UI_MORNING_START
-// and UI_MORNING_END, and not during the night hours (the night face wins).
-// (UI_MORNING_START / UI_MORNING_END are in settings.h: its hint shows them.)
-bool ui_morning_now(void);
-// The Home clock's greeting for that local time ("Good morning", "Happy Friday", ...).
-struct tm;
-const char *ui_greeting(const struct tm *tm);
 // Seconds since the last transit message (kept by ui_transit.c's model); -1 when none.
 int ui_transit_age_s(void);
 #define UI_TRANSIT_STALE_S 150
-// Formats a network rate: the number and its unit ("2.3", "Mb/s").
-void ui_rate_text(float kbps, char *num, int n, const char **unit);
-// A whole number with thousands grouped: "1,284".
-void ui_thousands(int v, char *buf, int n);
-
 // ---- board hardware (board_caps.h) ---------------------------------------------------------
 // The board's optional hardware (BOARD_CAP_*): controls for what it lacks are not shown.
 bool ui_board_has(uint32_t cap);

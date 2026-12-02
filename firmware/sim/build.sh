@@ -25,7 +25,7 @@ fi
 UI_SRCS="../main/ui.c ../main/ui_model.c ../main/ui_theme.c ../main/ui_comp.c ../main/ui_nav.c ../main/ui_home.c ../main/ui_system.c
   ../main/ui_music.c ../main/ui_shortcuts.c ../main/ui_lights.c ../main/ui_shopping.c ../main/ui_transit.c
   ../main/ui_agenda.c ../main/ui_github.c ../main/ui_claude.c ../main/ui_settings.c ../main/ui_ambient.c ../main/ui_setup.c ../main/ui_layout.c
-  ../main/ui_sound.c ../main/ui_selftest.c ../main/ui_weather.c ../main/ui_taps.c"
+  ../main/ui_sound.c ../main/ui_selftest.c ../main/ui_weather.c ../main/ui_taps.c ../main/ui_text.c ../main/ui_agents.c"
 # What the computer sends goes through the board's own parsers and message table.
 MSG_SRCS="../main/hub_messages.c ../main/hub_proto.c build/cJSON/cJSON.c"
 gcc $FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS $MSG_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim

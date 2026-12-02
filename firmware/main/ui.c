@@ -31,197 +31,13 @@ static uint32_t s_accent_from, s_accent_to, s_accent_now;
 static int s_accent_mix = 256;  // 0-256: how far from s_accent_from to s_accent_to
 
 // ---- small shared helpers ---------------------------------------------------------------
-int ui_degrees(float c)
-{
-    float t = g_ui.set.on[SET_FAHRENHEIT] ? c * 9 / 5 + 32 : c;
-    return (int)(t + (t < 0 ? -0.5f : 0.5f));
-}
-
-const char *ui_temp_unit(void) { return g_ui.set.on[SET_FAHRENHEIT] ? "°F" : "°C"; }
-
-const char *ui_weekday(int wday)
-{
-    static const char *const en[7] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
-    if (wday < 0 || wday > 6) return "";
-    return en[wday];
-}
-
-const char *ui_month(int mon)
-{
-    static const char *const en[12] = {"January", "February", "March", "April", "May", "June", "July",
-                                       "August", "September", "October", "November", "December"};
-    if (mon < 0 || mon > 11) return "";
-    return en[mon];
-}
-
-bool ui_clock_text(char *buf, int n, int *hour24)
-{
-    time_t now = time(NULL);
-    struct tm tm;
-    localtime_r(&now, &tm);
-    if (hour24) *hour24 = tm.tm_hour;
-    if (tm.tm_year < 120) {  // the clock is not set yet (no SNTP)
-        snprintf(buf, n, "--:--");
-        return false;
-    }
-    if (g_ui.set.on[SET_CLOCK_24H]) {
-        snprintf(buf, n, "%02d:%02d", tm.tm_hour, tm.tm_min);
-    } else {
-        int h = tm.tm_hour % 12;
-        snprintf(buf, n, "%d:%02d", h ? h : 12, tm.tm_min);
-    }
-    return true;
-}
-
-void ui_thousands(int v, char *buf, int n)
-{
-    char digits[16];
-    snprintf(digits, sizeof(digits), "%d", v < 0 ? -v : v);
-    int len = (int)strlen(digits), o = 0;
-    if (v < 0 && o < n - 1) buf[o++] = '-';
-    for (int i = 0; i < len && o < n - 1; i++) {
-        if (i > 0 && (len - i) % 3 == 0 && o < n - 1) buf[o++] = ',';
-        if (o < n - 1) buf[o++] = digits[i];
-    }
-    if (s_save_timer) lv_timer_pause(s_save_timer);
-    if (!s_save_dirty) return;
-    s_save_dirty = false;
-    if (n > 0) buf[o] = '\0';
-}
-
-static void save_timer_cb(lv_timer_t *t)
-{
-    (void)t;
-    ui_settings_flush();
-}
-
-void ui_settings_changed(void)
-{
-    s_save_dirty = true;
-    if (!s_save_timer) s_save_timer = lv_timer_create(save_timer_cb, SETTINGS_SAVE_DELAY_MS, NULL);
-    lv_timer_reset(s_save_timer);  // the delay counts from this change
-    lv_timer_resume(s_save_timer);
-}
-
-void ui_rate_text(float kbps, char *num, int n, const char **unit)
-{
-    if (!(kbps > 0)) kbps = 0;  // also NaN
-    if (kbps < 1000) {
-        snprintf(num, n, "%d", (int)(kbps + 0.5f));
-        *unit = "kb/s";
-    } else if (kbps < 100000) {
-        snprintf(num, n, "%.1f", kbps / 1000.0f);
-        *unit = "Mb/s";
-    } else if (kbps < 999500) {
-        snprintf(num, n, "%d", (int)(kbps / 1000.0f + 0.5f));
-        *unit = "Mb/s";
-    } else {
-        snprintf(num, n, "%.1f", kbps / 1e6f > 999 ? 999.0f : kbps / 1e6f);
-        *unit = "Gb/s";
-    }
-}
-
-// A site that answered badly. A failed check (UI_SITE_ERROR) is not news worth a dot.
-static int site_down(void)
-{
-    for (int i = 0; i < g_ui.n_sites; i++) {
-        if (g_ui.sites[i].state == UI_SITE_DOWN) return i;
-    }
-    return -1;
-}
-
-static int ci_failing(void)
-{
-    for (int i = 0; i < g_ui.github.n_ci; i++) {
-        if (g_ui.github.ci[i].status == UI_CI_FAILURE) return i;
-    }
-    return -1;
-}
-
-static int metro_alert(void)
-{
-    if (!g_ui.set.on[SET_TRANSIT_METRO]) return -1;
-    for (int i = 0; i < g_ui.transit.n_lines; i++) {
-        if (g_ui.transit.lines[i].status == UI_LINE_ALERT) return i;
-    }
-    return -1;
-}
-
-// ---- agents ---------------------------------------------------------------------------------
-// A session that finished its turn shows on Home ("Your turn") only for this long: an open
-// Claude Code or omp window can wait for hours, and the Agents page lists it all the while.
-#define INPUT_FRESH_S (15 * 60)
-
-int ui_claude_waiting(bool with_input)
-{
-    int input = -1;
-    for (int i = 0; i < g_ui.claude.n_sessions; i++) {
-        const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-        if (ui_claude_blocked(s->state)) return i;  // sent most urgent first: a permission prompt wins
-        int age = ui_claude_age(s->age_s);
-        if (s->state == UI_CLAUDE_INPUT && input < 0 && age <= INPUT_FRESH_S) input = i;  // -1: unknown, counts
-    }
-    return with_input ? input : -1;
-}
-
-int ui_claude_age(int age_s)
-{
-    if (age_s < 0) return -1;
-    uint32_t more = lv_tick_elaps(g_ui.claude_tick) / 1000;
-    return age_s > 1000000000 - (int)more ? 1000000000 : age_s + (int)more;
-}
-
-void ui_duration_text(char *buf, int n, int sec, bool short_form)
-{
-    if (sec < 0) sec = 0;
-    int d = sec / 86400, h = sec / 3600 % 24, m = sec / 60 % 60;
-    if (sec < 60) snprintf(buf, n, "%d s", sec);
-    else if (sec < 3600) snprintf(buf, n, "%d min", sec / 60);
-    else if (d == 0 && (short_form || m == 0)) snprintf(buf, n, "%d h", sec / 3600);
-    else if (d == 0) snprintf(buf, n, "%d h %d min", h, m);
-    else if (short_form || h == 0) snprintf(buf, n, "%d d", d);
-    else snprintf(buf, n, "%d d %d h", d, h);
-}
-
-// The name Home and Standby give a session: its project, else its agent ("omp"), else "An agent".
-static const char *claude_name(int i)
-{
-    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-    return s->project[0] ? s->project : s->agent[0] ? s->agent : "An agent";
-}
-
-void ui_claude_alert_text(char *buf, int n, int i, bool detail)
-{
-    const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-    if (s->state == UI_CLAUDE_QUESTION) snprintf(buf, n, "%s has a question", claude_name(i));
-    else if (detail && s->detail[0]) snprintf(buf, n, "%s needs approval · %s", claude_name(i), s->detail);
-    else snprintf(buf, n, "%s needs approval", claude_name(i));
-}
-
-// Sessions that were waiting on an answer (permission or question) in the last message, so
-// the toast and chime come once when a session starts waiting, not with every message.
-static char s_claude_perm[UI_CLAUDE_SESSIONS][32];
-static int s_claude_n_perm;
-
-static const char *claude_key(const ui_claude_session_t *s) { return s->id[0] ? s->id : s->project; }
-
+// ---- agents (the rules are in ui_agents.c; this is what shows them) ---------------------------
 static void wake_for_alert(void);
 
 static void claude_track_permission(void)
 {
-    char now[UI_CLAUDE_SESSIONS][32] = {{0}};  // rows past n are copied too
-    int n = 0, fresh = -1;
-    for (int i = 0; i < g_ui.claude.n_sessions; i++) {
-        const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-        if (!ui_claude_blocked(s->state)) continue;
-        snprintf(now[n], sizeof(now[n]), "%s", claude_key(s));
-        bool seen = false;
-        for (int k = 0; k < s_claude_n_perm; k++) seen |= strcmp(s_claude_perm[k], now[n]) == 0;
-        if (!seen && fresh < 0) fresh = i;
-        n++;
-    }
-    memcpy(s_claude_perm, now, sizeof(now));
-    s_claude_n_perm = n;
+    // The first session blocked now that was not in the last message (ui_agents.c).
+    int fresh = ui_agents_observe();
     // The chime rings wherever the board is (Standby, the Claude page): it is the one thing a
     // sound is for. ui_sound_event stays quiet under do not disturb or with sounds off.
     if (fresh >= 0 && s_built && ui_tab_available(UI_TAB_CLAUDE)) ui_sound_event(UI_SOUND_ATTENTION);
@@ -236,51 +52,6 @@ static void claude_track_permission(void)
     char msg[96];
     ui_claude_alert_text(msg, sizeof(msg), fresh, true);
     ui_toast(msg, TK.warn);
-}
-
-bool ui_attention(int tab)
-{
-    if (!g_ui.online || !ui_tab_available(tab)) return false;
-    switch (tab) {
-    case UI_TAB_AGENDA: return site_down() >= 0;
-    case UI_TAB_GITHUB: return ci_failing() >= 0;
-    case UI_TAB_TRANSIT: return metro_alert() >= 0;
-    case UI_TAB_CLAUDE: return ui_claude_waiting(false) >= 0;
-    default: return false;
-    }
-}
-
-const char *ui_attention_text(int *tab)
-{
-    static char buf[80];
-    static const char *const LINE_EN[] = {"Green", "Orange", "Yellow", "Blue"};
-    static const char *const IDS[] = {"1", "2", "4", "5"};
-    int i;
-    // A Claude session blocked on a permission prompt or a question comes first: someone has
-    // to answer it.
-    if (ui_attention(UI_TAB_CLAUDE) && (i = ui_claude_waiting(false)) >= 0) {
-        ui_claude_alert_text(buf, sizeof(buf), i, false);
-        *tab = UI_TAB_CLAUDE;
-    } else if (ui_attention(UI_TAB_AGENDA) && (i = site_down()) >= 0) {
-        snprintf(buf, sizeof(buf), "%s is down", g_ui.sites[i].name);
-        *tab = UI_TAB_AGENDA;
-    } else if (ui_attention(UI_TAB_GITHUB) && (i = ci_failing()) >= 0) {
-        snprintf(buf, sizeof(buf), "CI failing: %s", g_ui.github.ci[i].repo);
-        *tab = UI_TAB_GITHUB;
-    } else if (ui_attention(UI_TAB_TRANSIT) && (i = metro_alert()) >= 0) {
-        int k = 0;
-        while (k < 4 && strcmp(IDS[k], g_ui.transit.lines[i].id) != 0) k++;
-        if (k < 4) snprintf(buf, sizeof(buf), "%s line disrupted", LINE_EN[k]);
-        else snprintf(buf, sizeof(buf), "Metro disrupted");
-        *tab = UI_TAB_TRANSIT;
-    } else if (g_ui.online && ui_tab_available(UI_TAB_CLAUDE) && (i = ui_claude_waiting(true)) >= 0) {
-        // Finished and waiting for a reply: worth a line, not a dot.
-        snprintf(buf, sizeof(buf), "%s is waiting for you", claude_name(i));
-        *tab = UI_TAB_CLAUDE;
-    } else {
-        return NULL;
-    }
-    return buf;
 }
 
 // ---- settings -----------------------------------------------------------------------------
@@ -312,7 +83,24 @@ static bool s_save_dirty;
 
 void ui_settings_flush(void)
 {
+    if (s_save_timer) lv_timer_pause(s_save_timer);
+    if (!s_save_dirty) return;
+    s_save_dirty = false;
     settings_save(&g_ui.set);
+}
+
+static void save_timer_cb(lv_timer_t *t)
+{
+    (void)t;
+    ui_settings_flush();
+}
+
+void ui_settings_changed(void)
+{
+    s_save_dirty = true;
+    if (!s_save_timer) s_save_timer = lv_timer_create(save_timer_cb, SETTINGS_SAVE_DELAY_MS, NULL);
+    lv_timer_reset(s_save_timer);  // the delay counts from this change
+    lv_timer_resume(s_save_timer);
     ui_nav_broadcast(UI_EV_LAYOUT);
     ui_nav_layout();
 }
@@ -470,25 +258,6 @@ static void accent_retarget(bool animate)
 #define SLEEP_AFTER_MS (5 * 60 * 1000)  // "Sleep with PC": this long after the computer went away
 #define WAKE_HOLD_MS   (60 * 1000)      // a touch (or a Claude alert) keeps the screen on this long
 #define MIN_MS         (60u * 1000u)
-
-bool ui_morning_now(void)
-{
-    if (!g_ui.set.on[SET_MORNING] || ui_night_now()) return false;
-    time_t now = time(NULL);
-    struct tm tm;
-    localtime_r(&now, &tm);
-    return tm.tm_year >= 120 && tm.tm_hour >= UI_MORNING_START && tm.tm_hour < UI_MORNING_END;
-}
-
-bool ui_night_now(void)
-{
-    time_t now = time(NULL);
-    struct tm tm;
-    localtime_r(&now, &tm);
-    if (tm.tm_year < 120) return false;  // clock not set yet
-    int h = tm.tm_hour, start = CONFIG_BUREAU_NIGHT_START, end = CONFIG_BUREAU_NIGHT_END;
-    return start > end ? (h >= start || h < end) : (h >= start && h < end);  // usually spans midnight
-}
 
 // ---- backlight ------------------------------------------------------------------------------
 bool ui_board_has(uint32_t cap) { return (board_caps() & cap) != 0; }
@@ -758,7 +527,7 @@ static void forget_pc_data(void)
 {
     // The PC went away: don't keep showing stale numbers.
     uint32_t cleared = ui_model_forget_pc();
-    s_claude_n_perm = 0;
+    ui_agents_forget();
     ui_set_album_art(NULL, 0, 0);
     uint32_t told = 0;  // countdowns and sites share an event: once is enough
     for (int k = 0; k < UI_PC_COUNT; k++) {
@@ -922,12 +691,6 @@ void ui_media_volume(int pct)
     char id[24];
     snprintf(id, sizeof(id), "volume:%d", pct);
     hub_session_send_action("media", id);
-}
-
-const char *ui_reason_text(const char *error)
-{
-    // The standard reasons in PROTOCOL.md ("action_result") are already readable English.
-    return error ? error : "";
 }
 
 static int count_objs(lv_obj_t *o)

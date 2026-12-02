@@ -210,20 +210,6 @@ static void clock_refresh(void)
     ui_bg(s_greet_dot, focus[0] ? TK.accent : day ? TK.sun : (TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.moon));
 }
 
-// The clock's greeting: the time of day, with a little personality at a few moments of the
-// week. Short enough for the clock tile.
-const char *ui_greeting(const struct tm *tm)
-{
-    int h = tm->tm_hour, wd = tm->tm_wday;  // 0 = Sunday
-    if (h < 5) return "Still up?";
-    if (wd == 1 && h < 12) return "New week, let's go";
-    if (wd == 5 && h >= 12 && h < 18) return "Happy Friday";
-    if ((wd == 6 || wd == 0) && h >= 8 && h < 18) return "Happy weekend";
-    int part = h < 12 ? 0 : h < 18 ? 1 : h < 22 ? 2 : 3;
-    static const char *const en[4] = {"Good morning", "Good afternoon", "Good evening", "Good night"};
-    return en[part];
-}
-
 // ---- weather --------------------------------------------------------------------------------
 static void weather_build(lv_obj_t *t, ui_pal_t p)
 {
@@ -781,7 +767,7 @@ static void transit_place(void)
     ui_one_line(s_tr_then, content_w(T_TRANSIT));
     lv_obj_align(s_tr_dest, LV_ALIGN_BOTTOM_LEFT, 0, -20);
     lv_obj_align(s_tr_then, LV_ALIGN_BOTTOM_LEFT, 0, 2);
-}  // only for scenes (the tap ledger handles every light)
+}
 
 // ---- lights ---------------------------------------------------------------------------------
 #define LI_PAD PAD_ROW2
@@ -791,7 +777,7 @@ static void light_send(const ui_light_t *l, const char *what)
     char id[48];
     snprintf(id, sizeof(id), "%s:%s", l->id, what);
     hub_session_send_action("light", id);
-}
+}  // only for scenes (the tap ledger handles every light)
 
 static void lights_refresh(void);
 
@@ -1241,9 +1227,6 @@ static void home_event(int ev)
     case UI_EV_DND:
         status_refresh();
         dnd_refresh();
-    case UI_EV_RESULT:  // a refused light request ends its chip's pulse
-        if (g_ui.result.kind == UI_ACT_LIGHT) refresh_all();
-        break;
         claude_refresh();
         break;
     case UI_EV_FOCUS:
@@ -1257,6 +1240,9 @@ static void home_event(int ev)
         break;
     case UI_EV_AGENDA:
         refresh_all();
+        break;
+    case UI_EV_RESULT:  // a refused light request ends its chip's pulse
+        if (g_ui.result.kind == UI_ACT_LIGHT) refresh_all();
         break;
     case UI_EV_WEATHER:
     case UI_EV_TRANSIT:

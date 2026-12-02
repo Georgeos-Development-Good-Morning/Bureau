@@ -39,6 +39,10 @@ gcc $FLAGS -DHUB_HOST_TEST -DWEATHER_HOST_TEST test_weather.c ../main/weather.c 
 # (main/hub_messages.c, ui_model.c: no LVGL; sdkconfig from the sim).
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main/ui_taps.c ../main/hub_messages.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_model
+# The words and numbers on the screen and the agents' attention rules (main/ui_text.c, ui_agents.c:
+# no LVGL; the model's clock is the test's).
+gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_model.c ../main/ui_taps.c -lm \
+    -o build/test_agents
 # The hub session: sign-in, pauses, pairing, takeover, stale sends (main/hub_session.c), with the
 # transport, pairing storage and the UI held in memory by the test.
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST -DPAIR_HOST_TEST test_session.c ../main/hub_session.c ../main/hub_messages.c \
@@ -58,6 +62,7 @@ build/test_layout
 build/test_settings
 build/test_weather
 build/test_model
+build/test_agents
 build/test_session
 build/test_fixtures
 build/test_tls_identity
