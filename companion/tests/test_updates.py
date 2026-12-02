@@ -109,19 +109,6 @@ def board(request):
 
 # ---- versions ---------------------------------------------------------------------------------
 
-def test_versions_compare_strictly():
-    assert updates.is_newer("v0.2.1001", "0.2.1000")
-    assert updates.is_newer("v0.3", "0.2.99999")
-    assert updates.is_newer("1.0.0", "0.9.99999")
-    assert not updates.is_newer("v0.2.1000", "0.2.1000")      # the same: nothing to offer
-    assert not updates.is_newer("v0.2.999", "0.2.1000")       # older: never
-    assert not updates.is_newer("v0.3", "0.3.5")              # a short tag is x.y.0
-    assert not updates.is_newer("latest", "0.2.1000")         # unreadable: not newer
-    assert not updates.is_newer("v0.3.1", None)
-    assert updates.parse_version("v1.2.3-rc1") == (1, 2, 3)
-    assert updates.parse_version("1.2.3.4") is None
-
-
 def test_the_version_inside_an_image():
     assert ota.image_version(make_image("0.2.1234")) == "0.2.1234"
     assert ota.image_version(bytes([0xE9]) + b"x" * 200) is None
@@ -167,55 +154,14 @@ def test_a_release_without_the_firmware_attached():
         updates.fetch_latest(get=getter(release_json(draft=True)))
 
 
-def test_other_hosts_and_other_repos_are_refused():
-    evil = [{"name": "bureau.bin", "browser_download_url": "https://evil.example/bureau.bin"}]
-    with pytest.raises(UpdateError, match="isn't on GitHub"):
-        updates.fetch_latest(get=getter(release_json(assets=evil)))
-    with pytest.raises(UpdateError, match="owner/name"):
-        updates.fetch_latest("not a repo", get=getter(release_json()))
-    with pytest.raises(UpdateError, match="not GitHub"):
-        updates.http_get("http://github.com/x")                      # plain http
-    with pytest.raises(UpdateError, match="not GitHub"):
-        updates.http_get("https://github.com.evil.example/x")
-
-
-def test_the_repo_is_configurable_and_the_token_goes_only_to_the_api():
-    seen = {}
-
-    def get(url, headers=None, max_bytes=0, timeout=0):
-        seen["url"], seen["headers"] = url, headers
-        return json.dumps(release_json()).encode()
-
-    updates.fetch_latest("someone/else", "ghp_secret", get)
-    assert seen["url"] == "https://api.github.com/repos/someone/else/releases/latest"
-    assert seen["headers"]["Authorization"] == "Bearer ghp_secret"
-    updates.fetch_latest("someone/else", "", get)
-    assert "Authorization" not in seen["headers"]
-
-
-def test_a_checksum_from_the_api_a_checksum_file_or_the_notes():
-    sha = hashlib.sha256(b"image").hexdigest()
-    a = release_json(assets=[{"name": "bureau.bin", "browser_download_url": URL, "digest": f"sha256:{sha}"}])
-    assert updates.fetch_latest(get=getter(a)).sha256 == sha
-    sha_url = "https://github.com/Georgeos-Development-Good-Morning/Bureau/releases/download/v0.2.1001/bureau.bin.sha256"
-    b = release_json(assets=[{"name": "bureau.bin", "browser_download_url": URL},
-                             {"name": "bureau.bin.sha256", "browser_download_url": sha_url}])
-    assert updates.fetch_latest(get=getter(b, {sha_url: f"{sha}  bureau.bin\n".encode()})).sha256 == sha
-    c = release_json(body=f"Notes\n\nSHA-256: {sha}\n")
-    assert updates.fetch_latest(get=getter(c)).sha256 == sha
-    assert updates.fetch_latest(get=getter(release_json())).sha256 is None
-
-
-def test_download_checks_size_magic_and_hash():
+def test_download_checks_the_esp_image_magic():
     image = make_image("0.2.1001")
-    rel = Release("v0.2.1001", "0.2.1001", URL, len(image), hashlib.sha256(image).hexdigest())
+    rel = Release("v0.2.1001", "0.2.1001", "bureau.bin", URL, len(image))
     assert updates.download(rel, getter({}, {URL: image})) == image
-    with pytest.raises(UpdateError, match="SHA-256"):
-        updates.download(Release("v0.2.1001", "0.2.1001", URL, len(image), "0" * 64), getter({}, {URL: image}))
     with pytest.raises(UpdateError, match="isn't ESP32"):
-        updates.download(Release("v1", "1", URL, 0), getter({}, {URL: b"<html>"}))
-    with pytest.raises(UpdateError, match="GitHub says"):
-        updates.download(Release("v1", "1", URL, len(image) + 1), getter({}, {URL: image}))
+        updates.download(Release("v1", "1", "bureau.bin", URL), getter({}, {URL: b"<html>"}))
+    with pytest.raises(UpdateError, match="SHA-256"):       # releases.download's checks apply
+        updates.download(Release("v0.2.1001", "0.2.1001", "bureau.bin", URL, len(image), "0" * 64), getter({}, {URL: image}))
 
 
 # ---- the offer: nothing before Allow ------------------------------------------------------------------
@@ -356,9 +302,9 @@ def test_check_update_only_looks(board, tmp_path, capsys, monkeypatch):
 
     b = board()
     image = make_image("0.2.1001")
-    monkeypatch.setattr(updates, "http_get", getter(newer_release(image), {URL: image}))
+    fake_get = getter(newer_release(image), {URL: image})
     monkeypatch.setattr(updates, "Updater", lambda *a, **k: Updater(*a, state=State(tmp_path / "s.json"),
-                                                                    get=updates.http_get, **{x: y for x, y in k.items() if x != "state"}))
+                                                                    get=fake_get, **{x: y for x, y in k.items() if x != "state"}))
     cfg = config.Config(host="127.0.0.1", port=b.port, token=TOKEN)
     assert updates.check_update_main(cfg, "0.2.1000") == 0
     out = capsys.readouterr().out

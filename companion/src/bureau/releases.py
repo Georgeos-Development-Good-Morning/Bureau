@@ -1,0 +1,258 @@
+"""GitHub Releases, one way: what the firmware update (updates.py) and the companion's own
+update (selfupdate.py) both do before they diverge.
+
+`latest()` asks for a repository's latest release and picks the one file wanted from it;
+`download()` fetches that file with every guard; `parse_version()` / `is_newer()` are the one
+rule for "is this newer". What stays with the callers: the firmware's ESP image check and
+conversation with the board; the companion's running the installer.
+
+The rules, in one place:
+
+- Hosts. The first request goes to github.com or api.github.com over https. A redirect may also
+  go to `*.githubusercontent.com` (GitHub's file hosts change names), still https only.
+- The token (a parameter; this module never looks one up) is sent to api.github.com only. With a
+  token a file is read through the API (`Accept: application/octet-stream`), which is what works
+  in a private repository; GitHub then redirects to its file host and the redirect guard drops
+  the token. Without one, the public download link.
+- Size: a reply is capped; a download is capped at the published size (+4 KB) when there is one,
+  and must come to exactly that size.
+- SHA-256: from the asset's `digest`, else from `<asset>.sha256` next to it, else from the release
+  notes. When one is known the file must match it. (`sha_from` says which lines count.)
+- Versions: `v1.2.3`, `V1.2`, `1.2.3-rc1`, `1.2.3+build` all read. A `-suffix` marks a
+  pre-release: it sorts below the same number without it (1.2.3-rc1 < 1.2.3) and equal pre-releases
+  of one number are not newer than each other, so a pre-release never looks newer than its own
+  release. Anything else is unreadable, and an unreadable version is never newer.
+- The system's proxy is honoured (an internet download, unlike the board).
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from dataclasses import dataclass, replace
+from typing import Any, Callable
+
+from .protocol import printable
+from .providers.common.net import USER_AGENT
+
+log = logging.getLogger(__name__)
+
+API = "https://api.github.com"
+API_HOST = "api.github.com"
+START_HOSTS = ("github.com", API_HOST)
+FILE_HOST_SUFFIX = ".githubusercontent.com"     # only ever reached by a redirect
+MAX_API_BYTES = 2**20
+MAX_SMALL_BYTES = 4096                          # a checksum file
+SLACK_BYTES = 4096                              # what the published size may be exceeded by in transit
+REPO_RE = re.compile(r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}")
+HEX64 = re.compile(r"[0-9a-fA-F]{64}")
+
+
+class ReleaseError(RuntimeError):
+    """GitHub's answer, or a file from it, can't be used (the text says why)."""
+
+
+class NoRelease(ReleaseError):
+    """The repository has no release yet, or none with the wanted file."""
+
+
+@dataclass(frozen=True)
+class Release:
+    tag: str
+    version: str                    # the tag without its v
+    name: str                       # the wanted file
+    url: str                        # its public download address
+    size: int = 0                   # 0 when GitHub gave none
+    sha256: str | None = None       # lower case hex; None when the release gives none
+    api_url: str = ""               # the file through the API: what a token can read in a private repository
+    page: str = ""                  # the release's web page
+
+
+# ---- versions ---------------------------------------------------------------------------------
+
+_VERSION = re.compile(r"[vV]?(\d{1,6})\.(\d{1,6})(?:\.(\d{1,6}))?(-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.+_-]*)?")
+
+
+def parse_version(text: str | None) -> tuple[int, int, int, int] | None:
+    """(major, minor, patch, 1) for a release, (..., 0) for a pre-release (`-rc1`), None when it
+    isn't numbers and dots. `1.2` is 1.2.0. Tuples compare as versions do."""
+    m = _VERSION.fullmatch((text or "").strip())
+    if not m:
+        return None
+    return int(m[1]), int(m[2]), int(m[3] or 0), 0 if m[4] else 1
+
+
+def is_newer(candidate: str | None, current: str | None) -> bool:
+    """Strictly newer. An unreadable version is never newer (nothing is offered on a guess)."""
+    a, b = parse_version(candidate), parse_version(current)
+    return a is not None and b is not None and a > b
+
+
+# ---- fetching ---------------------------------------------------------------------------------
+
+def _hostname(url: str) -> tuple[str, str]:
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme, (parts.hostname or "").lower()
+
+
+def allowed_start(url: str) -> bool:
+    scheme, host = _hostname(url)
+    return scheme == "https" and host in START_HOSTS
+
+
+def allowed_redirect(url: str) -> bool:
+    scheme, host = _hostname(url)
+    return scheme == "https" and (host in START_HOSTS or host.endswith(FILE_HOST_SUFFIX))
+
+
+class _Guard(urllib.request.HTTPRedirectHandler):
+    """Redirects only to https on GitHub's own hosts, and never carries the token to another host."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if not allowed_redirect(newurl):
+            raise urllib.error.URLError(f"redirected to a host that isn't GitHub's ({_hostname(newurl)[1]})")
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and _hostname(newurl)[1] != _hostname(req.full_url)[1]:
+            new.headers.pop("Authorization", None)
+            new.unredirected_hdrs.pop("Authorization", None)
+        return new
+
+
+# Uses the system's proxy settings (the default handlers), unlike the LAN calls to the board.
+_opener = urllib.request.build_opener(_Guard())
+
+Get = Callable[..., bytes]
+
+
+def http_get(url: str, headers: dict[str, str] | None = None, max_bytes: int = MAX_API_BYTES,
+             timeout: float = 30) -> bytes:
+    """A GET to GitHub: https only, GitHub's hosts only, size capped, TLS verified. The token, if
+    `headers` carries one, only goes to api.github.com."""
+    if not allowed_start(url):
+        raise ReleaseError(f"refusing to fetch {_hostname(url)[1] or 'that address'}: not GitHub")
+    headers = dict(headers or {})
+    if _hostname(url)[1] != API_HOST:
+        headers.pop("Authorization", None)
+    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **headers})
+    with _opener.open(req, timeout=timeout) as resp:
+        body = resp.read(max_bytes + 1)
+    if len(body) > max_bytes:
+        raise ReleaseError(f"reply is over {max_bytes // 1024} KB")
+    return body
+
+
+def _file_get(get: Get, public_url: str, api_url: str, token: str, **kw: Any) -> bytes:
+    if token and api_url:
+        return get(api_url, headers={"Accept": "application/octet-stream",
+                                     "Authorization": f"Bearer {token}"}, **kw)
+    return get(public_url, **kw)
+
+
+def sha_from(text: str, name: str, *, sole: bool = False) -> str | None:
+    """A SHA-256 out of a checksum file or release notes. A line counts when it has a 64-digit hex
+    and names the file (`<hex>  bureau.bin`, `bureau.bin: <hex>`). With `sole` (the text can only
+    be about this file: its own `.sha256`, or the notes of a one-file release) a line that is just
+    the hex, or `sha256: <hex>`, counts too."""
+    for line in text.splitlines():
+        m = re.search(r"(?<![0-9A-Fa-f])([0-9a-fA-F]{64})(?![0-9A-Fa-f])", line)
+        if not m:
+            continue
+        if re.search(r"(?<![\w.-])\*?" + re.escape(name) + r"(?![\w.-])", line, re.I):
+            return m[1].lower()
+        if sole and (line.strip() == m[1] or re.search(r"sha-?256", line, re.I)):
+            return m[1].lower()
+    return None
+
+
+def _api_asset(asset: dict) -> str:
+    """The asset's API address (`url`), only on api.github.com."""
+    u = asset.get("url")
+    return u if isinstance(u, str) and _hostname(u) == ("https", API_HOST) else ""
+
+
+def parse_release(obj: Any, pick_asset: Callable[[str], bool], want: str = "a file") -> tuple[Release, str | None, str]:
+    """(the release with its file, the checksum file's public address and API address when the
+    checksum is to be read from there). Raises NoRelease / ReleaseError. No network."""
+    if not isinstance(obj, dict):
+        raise ReleaseError("GitHub's answer wasn't a release")
+    tag = obj.get("tag_name")
+    if not isinstance(tag, str) or parse_version(tag) is None:
+        raise ReleaseError(f"the latest release's tag {printable(tag, 40)!r} isn't a version (v1.2.3)")
+    if obj.get("draft") or obj.get("prerelease"):
+        raise NoRelease("the latest release is a draft or pre-release")
+    assets = [a for a in obj.get("assets") or [] if isinstance(a, dict)]
+    asset = next((a for a in assets if pick_asset(str(a.get("name", "")))), None)
+    if asset is None:
+        raise NoRelease(f"release {printable(tag, 40)} has no {want} attached")
+    name = str(asset["name"])
+    url = asset.get("browser_download_url")
+    if not isinstance(url, str) or not allowed_start(url):
+        raise ReleaseError(f"release {printable(tag, 40)}'s {printable(name, 60)} isn't on GitHub")
+    size = asset.get("size")
+    size = size if isinstance(size, int) and not isinstance(size, bool) and size > 0 else 0
+    sha = None
+    digest = asset.get("digest")
+    if isinstance(digest, str) and digest.lower().startswith("sha256:") and HEX64.fullmatch(digest[7:]):
+        sha = digest[7:].lower()
+    sidecar: tuple[str, str] | None = None
+    if sha is None:
+        stem = name.rsplit(".", 1)[0]
+        wanted = {f"{name}.sha256".lower(), f"{stem}.sha256".lower()}
+        for a in assets:
+            u = a.get("browser_download_url")
+            if str(a.get("name", "")).lower() in wanted and isinstance(u, str) and allowed_start(u):
+                sidecar = (u, _api_asset(a))
+                break
+    if sha is None and sidecar is None and isinstance(obj.get("body"), str):
+        others = [a for a in assets if a is not asset and not str(a.get("name", "")).lower().endswith(".sha256")]
+        sha = sha_from(obj["body"], name, sole=not others)
+    rel = Release(tag=tag, version=tag.lstrip("vV"), name=name, url=url, size=size, sha256=sha,
+                  api_url=_api_asset(asset), page=str(obj.get("html_url") or ""))
+    return rel, sidecar[0] if sidecar else None, sidecar[1] if sidecar else ""
+
+
+def latest(repo: str, token: str, pick_asset: Callable[[str], bool], get: Get = http_get,
+           want: str = "a file") -> Release:
+    """The repository's latest release, with the one file `pick_asset(name)` says yes to (the first
+    such; `want` names it in messages). NoRelease when there is none; ReleaseError / OSError when GitHub can't be asked or
+    its answer can't be used. Blocking."""
+    if not REPO_RE.fullmatch(repo or ""):
+        raise ReleaseError(f"[updates] repo must be owner/name, not {printable(repo, 60)!r}")
+    headers = {"Accept": "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    try:
+        body = get(f"{API}/repos/{repo}/releases/latest", headers=headers)
+    except urllib.error.HTTPError as e:
+        if e.code == 404:
+            raise NoRelease("no releases yet") from None
+        raise ReleaseError(f"GitHub answered {e.code}") from None
+    try:
+        obj = json.loads(body)
+    except ValueError:
+        raise ReleaseError("GitHub's answer wasn't JSON") from None
+    rel, sha_url, sha_api_url = parse_release(obj, pick_asset, want)
+    if rel.sha256 is None and sha_url:
+        try:
+            text = _file_get(get, sha_url, sha_api_url, token, max_bytes=MAX_SMALL_BYTES)
+            rel = replace(rel, sha256=sha_from(text.decode(errors="replace"), rel.name, sole=True))
+        except (OSError, ReleaseError) as e:
+            log.info("couldn't read the release's checksum file (%s)", printable(e, 80))
+    return rel
+
+
+def download(rel: Release, token: str, max_bytes: int, get: Get = http_get, timeout: float = 120) -> bytes:
+    """The release's file, checked: size cap (`max_bytes`, or the published size when smaller),
+    the published size exactly, and its SHA-256 when one is known."""
+    cap = min(max_bytes, rel.size + SLACK_BYTES) if rel.size else max_bytes
+    data = _file_get(get, rel.url, rel.api_url, token, max_bytes=cap, timeout=timeout)
+    if rel.size and len(data) != rel.size:
+        raise ReleaseError(f"{rel.name} came to {len(data)} bytes, GitHub says {rel.size}")
+    if rel.sha256 and hashlib.sha256(data).hexdigest() != rel.sha256:
+        raise ReleaseError(f"{rel.name} doesn't match the release's SHA-256: not installed")
+    return data
