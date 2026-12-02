@@ -1,3 +1,54 @@
+# Notes — 2026-12-01 evening (stopped here; continue 12-02)
+
+## Where things stand
+
+**Done on the hardware / your PC (all from `main` at 001e049):**
+
+- Signing key made at `C:\Users\GeorgeVogas\bureau-signing.pem` (outside the repo, only your
+  account can read it) and uploaded as the `BUREAU_SIGNING_KEY` Actions secret.
+  **Still to do (you): back the .pem up** (password manager / USB stick).
+- Last night's TLS firmware flashed over USB (COM8), verified. The board made its identity:
+  fingerprint **43C3 2691 3E1C AAB4**. Re-paired; `bureau doctor` says
+  "encrypted (wss://bureau.local:443/ws)".
+- Desktop app built (`companion\release\build.ps1`, Inno Setup 7) and installed to
+  `%LOCALAPPDATA%\Programs\Bureau`. **Trend Micro Maximum Security** (the active antivirus;
+  Defender is passive) blocked `Bureau.exe` and the setup until the folders were added to its
+  exception list. The app now runs from the tray, connects over wss, and is the "start at login"
+  entry. Desktop shortcut added. The old repo companion (`pythonw -m bureau run`) is stopped.
+- `cmake` installed in WSL (apt, WSL runs as root) so `firmware/tests/build.sh` can build Mbed TLS.
+
+**The architecture pass (9 candidates from the 2026-12-01 review), branch `refactor/deepening-2`**
+(worktree `.claude/worktrees/deepening-2`, not pushed, not flashed). Four agent branches merged:
+
+| Track | What | Status |
+|---|---|---|
+| Companion connection | `board.py` Board link (token + cert re-read every connect: fixes the plaintext token after re-pairing, and `--port` being ignored once paired), reconnect policy as pure `next_step`, `config.SECRETS` table, Govee BLE lock fix | tests pass |
+| Companion releases | `releases.py` shared by firmware update and self-update | tests pass |
+| Firmware web | `hub_route_gate` + `ROUTES[]` table (ADR 0004), `ota_ask.c` split out of `ota.c`, Allow-dialog timing in `oc_dialog_*`, bad-token no longer hides the progress sheet | host tests + idf build passed on its branch |
+| Firmware UI | `ui_taps.c` tap ledger, `ui_agents.c` / `ui_text.c` on the model clock, `SETTINGS_LIST` table + pure pack/migrate + 2 s debounced save, weather hides after 2 h without data | host tests, idf build, 854/854 identical sim renders on its branch |
+| Mine | `build.ps1` finds Inno Setup 7 | committed |
+
+Merged-tree results so far: **companion 670 passed** (18 skipped, 1 xpassed; was 615). The
+last merge had conflicts (CMakeLists, sim/build.sh, ota.c, debug_web.c, ui_model.c); resolved by
+keeping the route-gate side and one atomic `settings_on()` (the duplicate `ui_setting_on` removed).
+
+## Next (tomorrow)
+
+1. Re-run on the merged tree, in the worktree: firmware host tests in WSL (now with cmake),
+   `idf.py -B build-merge build` (the first try failed with no message shown, the re-run was
+   stopped: look at its full output), simulator build + a render sweep against `main`.
+2. Candidate #9 (not started): one source list read by `firmware/main/CMakeLists.txt`,
+   `firmware/sim/build.sh` and `firmware/tests/build.sh`.
+3. Then your call: push the branch + open a PR (CI runs), flash the refactored firmware
+   (needs your OK), merge after a soak on the board. Board checks still owed: a wake-up touch on
+   the Allow dialog doesn't allow; a bad-token update request during an upload doesn't hide the
+   progress sheet; light taps pending/refused/timed out on Home and the Lights page.
+4. Behaviour changes to know before merging: `--port` = the port actually used (TLS port once
+   paired; `pair` keeps it as the plain port); settings saved 2 s after the last toggle;
+   pre-release firmware (`-rc1`) now offered the final release; stricter release checksum/host
+   rules; a bad `[updates] repo` is now an error instead of silently the default;
+   the installer is held in memory while downloading.
+
 # Night notes — 2026-12-01 → 12-02
 
 ## Questions for you
