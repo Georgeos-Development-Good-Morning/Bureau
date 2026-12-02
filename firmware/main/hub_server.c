@@ -320,23 +320,35 @@ static esp_err_t route_dispatch(httpd_req_t *req)
 #ifndef CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT
 #error "CONFIG_HTTPD_WS_PRE_HANDSHAKE_CB_SUPPORT must be on: browser pages are refused in that callback"
 #endif
+// esp_http_server sets req->user_ctx (the route's row) before it calls this.
 static esp_err_t ws_pre_handshake(httpd_req_t *req)
 {
-    return route_enter(req, &ROUTES[0]) ? ESP_OK : ESP_FAIL;   // ROUTES[0] is /ws
+    return route_enter(req, req->user_ctx) ? ESP_OK : ESP_FAIL;
+}
+
+static bool route_served(const route_t *r, bool tls) { return tls ? r->tls : r->plain; }
+
+// How many rows a listener registers: its config's max_uri_handlers (the IDF default is 8).
+static uint16_t route_slots(bool tls)
+{
+    uint16_t n = 0;
+    for (size_t i = 0; i < ROUTE_COUNT; i++) n += route_served(&ROUTES[i], tls);
+    return n;
 }
 
 static void register_routes(httpd_handle_t server, bool tls)
 {
     for (size_t i = 0; i < ROUTE_COUNT; i++) {
         const route_t *r = &ROUTES[i];
-        if (tls ? !r->tls : !r->plain) continue;
+        if (!route_served(r, tls)) continue;
         httpd_uri_t uri = {.uri = r->path, .method = r->method, .handler = route_dispatch, .user_ctx = (void *)r};
         if (r->websocket) {
             uri.handler = r->handler;
             uri.is_websocket = true;
             uri.ws_pre_handshake_cb = ws_pre_handshake;
         }
-        httpd_register_uri_handler(server, &uri);
+        esp_err_t err = httpd_register_uri_handler(server, &uri);
+        if (err != ESP_OK) ESP_LOGE(TAG, "%s not served on %s (%s)", r->path, tls ? ":443" : ":80", esp_err_to_name(err));
     }
 }
 
@@ -503,6 +515,7 @@ static void start_tls(void)
     sc.httpd.max_open_sockets = 3;   // the companion's WebSocket, an update's requests, one spare
     sc.httpd.recv_wait_timeout = PREAUTH_WAIT_S;   // also bounds a stalled handshake
     sc.httpd.send_wait_timeout = RECV_WAIT_S;
+    sc.httpd.max_uri_handlers = route_slots(true);
     esp_err_t err = httpd_ssl_start(&s_tls, &sc);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "https server failed to start (%s)", esp_err_to_name(err));
@@ -536,6 +549,7 @@ void hub_server_start(void)
     cfg.max_open_sockets = 6;  // the companion, plus a phone browser on the shopping page
     cfg.recv_wait_timeout = RECV_WAIT_S;  // on_open shortens it until the socket signs in
     cfg.send_wait_timeout = RECV_WAIT_S;
+    cfg.max_uri_handlers = route_slots(false);
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "http server failed to start");
         return;
