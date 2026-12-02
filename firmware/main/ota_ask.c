@@ -97,7 +97,7 @@ static oc_req_t open_question(httpd_req_t *req, const char *computer, const char
     new_id(fresh);
     oc_lock();
     oc_req_t r = oc_request(&s_oc, now_ms(), hub_server_req_peer(req), fresh, computer, version, older, github,
-                            ui_setting_on(SET_CONFIRM_UPDATES));
+                            settings_on(SET_CONFIRM_UPDATES));
     bool ours = strcmp(s_oc.id, fresh) == 0;
     char who[OC_NAME_LEN], ver[OC_VERSION_LEN];
     memcpy(who, s_oc.computer, sizeof(who));
@@ -203,6 +203,6 @@ bool ota_ask_admit(httpd_req_t *req)
         }
         return ok;
     }
-    if (ui_setting_on(SET_CONFIRM_UPDATES)) return legacy_wait(req);
+    if (settings_on(SET_CONFIRM_UPDATES)) return legacy_wait(req);
     return true;
 }

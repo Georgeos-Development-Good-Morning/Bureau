@@ -289,7 +289,7 @@ static bool route_enter(httpd_req_t *req, const route_t *route)
         .host = host,
         .host_ok = host_ok(req),
         .paired = !pair_no_credentials(),
-        .enabled = route->kind != HUB_ROUTE_DEBUG || ui_setting_on(SET_DEBUG),
+        .enabled = route->kind != HUB_ROUTE_DEBUG || settings_on(SET_DEBUG),
     };
     hub_gate_t g = hub_route_gate(&in, token_from_header, req);
     if (g.status == 0) return true;

@@ -15,7 +15,6 @@
 
 static const char *TAG = "settings";
 
-_Static_assert(SET_COUNT <= 64, "settings are saved as the bits of two uint32_t");
 _Static_assert(SETN_COUNT <= 32, "settings_load reads at most 32 number settings");
 
 // What flash holds, so that saving unchanged settings doesn't write it again.
@@ -29,12 +28,14 @@ void settings_load(settings_t *s)
     settings_defaults(s);
     nvs_handle_t h;
     if (nvs_open("bureau", NVS_READONLY, &h) != ESP_OK) return;  // nothing saved yet
-    uint32_t lo = 0, hi = 0;
-    uint8_t count = 0;
-    if (nvs_get_u32(h, "set_bits", &lo) == ESP_OK && nvs_get_u8(h, "set_count", &count) == ESP_OK) {
-        if (count > 32 && nvs_get_u32(h, "set_bits2", &hi) != ESP_OK) count = 32;  // second word lost
-        uint64_t bits = (uint64_t)hi << 32 | lo;
-        for (int i = 0; i < SET_COUNT && i < count; i++) s->on[i] = (bits >> i) & 1;
+    settings_saved_t sv = {0};
+    sv.have_lo = nvs_get_u32(h, "set_bits", &sv.lo) == ESP_OK;
+    sv.have_count = nvs_get_u8(h, "set_count", &sv.count) == ESP_OK;
+    sv.have_hi = sv.count > 32 && nvs_get_u32(h, "set_bits2", &sv.hi) == ESP_OK;
+    uint64_t bits;
+    int count = settings_migrate(&sv, &bits);
+    if (count > 0) {
+        settings_unpack(s, bits, count);
         s_saved_bits = bits;
         s_saved_known = count == SET_COUNT;
     }
@@ -50,8 +51,7 @@ void settings_load(settings_t *s)
 
 void settings_save(const settings_t *s)
 {
-    uint64_t bits = 0;
-    for (int i = 0; i < SET_COUNT; i++) bits |= (uint64_t)s->on[i] << i;
+    uint64_t bits = settings_pack(s);
     bool bits_same = s_saved_known && bits == s_saved_bits;
     bool nums_same = s_nums_known && memcmp(s->num, s_saved_nums, sizeof(s_saved_nums)) == 0;
     if (bits_same && nums_same) return;

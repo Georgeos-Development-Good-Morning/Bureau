@@ -33,6 +33,7 @@
 #include "net.h"
 #include "ota_ask.h"
 #include "sdkconfig.h"
+#include "settings.h"
 #include "ui.h"
 
 static const char *TAG = "ota";

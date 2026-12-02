@@ -1,0 +1,46 @@
+// Words and numbers for the screen: the formatters and the clock rules the pages share.
+//
+// No LVGL in here, so the host tests can drive it (firmware/tests/test_agents.c). Each has a
+// pure core taking the time or value it works from (ui_clock_format, ui_night_hour, ...)
+// and, where it reads the clock, a thin wrapper that asks the C library.
+#pragma once
+
+#include <stdbool.h>
+#include <stddef.h>
+
+struct tm;
+
+// A temperature in whole degrees in the unit chosen in Settings, and that unit.
+int ui_degrees(float celsius);
+const char *ui_temp_unit(void);
+// English names; "" when out of range. wday 0 = Sunday, mon 0-11.
+const char *ui_weekday(int wday);
+const char *ui_month(int mon);
+
+// "9:41" / "21:41" (no AM/PM) for that time, in 24 h or 12 h; false while the clock is not set
+// (then "--:--").
+bool ui_clock_format(char *buf, int n, const struct tm *tm, bool h24);
+// The same for now, in the format chosen in Settings; *hour24 gets the hour either way.
+bool ui_clock_text(char *buf, int n, int *hour24);
+
+// A whole number with thousands grouped: "1,284".
+void ui_thousands(int v, char *buf, int n);
+// A network rate: the number and its unit ("2.3", "Mb/s"). Negative / NaN reads 0 kb/s.
+void ui_rate_text(float kbps, char *num, int n, const char **unit);
+// "2 h 10 min" / "3 min" / "12 s". `short_form` drops the minutes after hours ("2 h"); days
+// show as "3 d".
+void ui_duration_text(char *buf, int n, int seconds, bool short_form);
+
+// The night hours from menuconfig (CONFIG_BUREAU_NIGHT_START..END), usually spanning midnight.
+bool ui_night_hour(int hour);
+// ...and the clock is set.
+bool ui_night_now(void);
+// Standby's morning summary is due: SET_MORNING, the clock is set, between UI_MORNING_START and
+// UI_MORNING_END (settings.h), and not during the night hours (the night face wins).
+bool ui_morning_hour(int hour);
+bool ui_morning_now(void);
+
+// The Home clock's greeting for that local time ("Good morning", "Happy Friday", ...).
+const char *ui_greeting(const struct tm *tm);
+// A failure reason from `action_result`, shown as sent. NULL becomes "".
+const char *ui_reason_text(const char *error);

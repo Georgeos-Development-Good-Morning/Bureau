@@ -137,6 +137,8 @@ bool weather_parse(const char *body, size_t len, ui_weather_t *out)
     return out->valid;
 }
 
+bool weather_too_old(uint32_t now_s, uint32_t last_ok_s) { return now_s - last_ok_s >= WEATHER_MAX_AGE_S; }
+
 #ifndef WEATHER_HOST_TEST
 #include <stdlib.h>
 
@@ -145,6 +147,7 @@ bool weather_parse(const char *body, size_t len, ui_weather_t *out)
 #include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "net.h"
@@ -163,7 +166,6 @@ static const char *TAG = "weather";
 
 #define REFRESH_S   (15 * 60)
 #define RETRY_S     60
-#define MAX_FAILS   (2 * 60 * 60 / RETRY_S)  // after 2 h without data, hide the widget
 #define BODY_MAX    8192                     // the answer is about 2.5 KB
 
 static bool fetch(ui_weather_t *out)
@@ -190,17 +192,28 @@ static bool fetch(ui_weather_t *out)
     return ok;
 }
 
+static uint32_t seconds_now(void) { return (uint32_t)(esp_timer_get_time() / 1000000); }
+
 static void weather_task(void *arg)
 {
-    int fails = 0;
+    uint32_t last_ok = 0;  // seconds_now() of the forecast on screen
+    bool shown = false;
     while (true) {
+        // Old data goes after WEATHER_MAX_AGE_S however the fetching fails, with Wi-Fi down too.
+        if (shown && weather_too_old(seconds_now(), last_ok)) {
+            shown = false;
+            display_lock();
+            ui_set_weather(NULL);  // too old to trust
+            display_unlock();
+        }
         if (!net_connected()) {
             vTaskDelay(pdMS_TO_TICKS(2000));
             continue;
         }
         ui_weather_t w;
         if (fetch(&w)) {
-            fails = 0;
+            last_ok = seconds_now();
+            shown = true;
             ESP_LOGI(TAG, "%.1f C, code %d, %d hours, %d days", w.temp, w.code, w.n_hours, w.n_days);
             display_lock();
             ui_set_weather(&w);
@@ -208,11 +221,6 @@ static void weather_task(void *arg)
             vTaskDelay(pdMS_TO_TICKS(REFRESH_S * 1000));
         } else {
             ESP_LOGW(TAG, "fetch failed");
-            if (++fails == MAX_FAILS) {
-                display_lock();
-                ui_set_weather(NULL);  // too old to trust
-                display_unlock();
-            }
             vTaskDelay(pdMS_TO_TICKS(RETRY_S * 1000));
         }
     }
