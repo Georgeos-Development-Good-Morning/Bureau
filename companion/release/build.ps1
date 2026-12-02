@@ -1,10 +1,11 @@
 # Builds the Windows release of the companion:
 #   release\build\dist\Bureau\          Bureau.exe (tray, no console) + bureau-cli.exe
+#   release\build\dist\Bureau\licenses\ license texts of every bundled package + CPython
 #   release\dist\Bureau-Setup-<ver>.exe per-user installer (needs Inno Setup 6; skipped if missing)
 #   release\dist\Bureau-Setup-<ver>.exe.sha256
 #
 #   powershell -ExecutionPolicy Bypass -File companion\release\build.ps1 [-SkipInstaller]
-# Install Inno Setup with: winget install JRSoftware.InnoSetup
+# Inno Setup 6 or 7. Install it with: winget install JRSoftware.InnoSetup
 # Structure follows github.com/zacharyinserra/deskhub (MIT), companion/release/build.ps1.
 param([switch]$SkipInstaller)
 
@@ -30,17 +31,25 @@ try {
     uv run @extras --with "pyinstaller>=6.10" pyinstaller (Join-Path $here "bureau.spec") --noconfirm --clean `
         --distpath (Join-Path $build "dist") --workpath (Join-Path $build "work")
     if ($LASTEXITCODE) { throw "PyInstaller failed" }
+    # Next to the exes, so the installer ships it with the rest of the folder.
+    uv run @extras --with "pyinstaller>=6.10" python (Join-Path $here "collect_licenses.py") `
+        --out (Join-Path $app "licenses") @extras
+    if ($LASTEXITCODE) { throw "license collection failed" }
 } finally { Pop-Location }
 Write-Host "App folder: $app"
 
 if ($SkipInstaller) { return }
 $iscc = (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source
 if (-not $iscc) {
-    $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "$env:ProgramFiles\Inno Setup 6\ISCC.exe",
-              "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+    # Inno Setup 7 compiles this script unchanged; prefer the newest found.
+    $iscc = foreach ($v in 7, 6) {
+        "$env:ProgramFiles\Inno Setup $v\ISCC.exe", "${env:ProgramFiles(x86)}\Inno Setup $v\ISCC.exe",
+        "$env:LOCALAPPDATA\Programs\Inno Setup $v\ISCC.exe"
+    }
+    $iscc = $iscc | Where-Object { Test-Path $_ } | Select-Object -First 1
 }
 if (-not $iscc) {
-    Write-Warning "Inno Setup 6 not found, so no setup .exe. Install it (winget install JRSoftware.InnoSetup) and run this again."
+    Write-Warning "Inno Setup (6 or 7) not found, so no setup .exe. Install it (winget install JRSoftware.InnoSetup) and run this again."
     return
 }
 & $iscc /Q "/DAppVersion=$version" "/DSourceDir=$app" "/DOutputDir=$dist" "/DIconFile=$(Join-Path $build 'bureau.ico')" (Join-Path $here "bureau.iss")

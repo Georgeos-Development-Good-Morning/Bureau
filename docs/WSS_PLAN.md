@@ -75,7 +75,7 @@ Independent of TLS; do it first.
 
 - `.github/workflows/release-draft.yml`: build with
   `idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build`, sign with
-  `espsecure.py sign_data --version 2` exactly as the `firmware-signed` job in `ci.yml`
+  `espsecure.py sign_data --version 2` exactly as the `firmware-sign` job in `ci.yml`
   does (key written to `$RUNNER_TEMP`, removed on exit), verify the signature, then attach
   the signed image as `bureau.bin` with its `bureau.bin.sha256`. Without the secret the job
   **fails** rather than publishing an unsigned draft. Release notes say "signed".
@@ -171,6 +171,10 @@ Independent of TLS; do it first.
   options turned down (a public CA via DNS-01, a pre-shared key, MQTT over TLS).
 
 ## Phase 6: plaintext off (S, a release later)
+
+- Mechanism (ADR 0004): the `plain` column of `ROUTES[]` in `hub_server.c` (`PLAIN_WS`,
+  `PLAIN_UPDATE`, `PLAIN_DEBUG`). False means the route is not registered on port 80 and the
+  gate refuses it there (403; use 426 for `/update*` by changing one line in `hub_route_gate`).
 
 - Settings > Computer: "Encrypted connections only", saved in NVS, on by default for a board
   with no paired computers and switched on by the user otherwise. When on, port 80 answers a

@@ -22,22 +22,21 @@ import re
 import struct
 import time
 import urllib.error
-import urllib.request
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Callable
 
 from . import tls
+from .board import BoardLink, certificate_changed
 from .protocol import printable
 
-# The board is on the LAN: straight to it, never through the system's proxy (urlopen would
-# use one, and hand it the token and the image). With the board's certificate saved (`bureau
-# pair`), over https trusting that certificate alone (tls.py); never plain http then.
-_direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+# The board is on the LAN: the Board link goes straight to it, never through the system's proxy
+# (urlopen would use one, and hand it the token and the image), and over https trusting the
+# board's saved certificate alone once there is one (board.py, tls.py).
 
 
 def _unreachable(host: str, e: BaseException, what: str = "can't reach the board") -> str:
-    if tls.is_changed(e):
+    if certificate_changed(e):
         return tls.CHANGED_HINT
     return f"{what} at {host} ({printable(getattr(e, 'reason', e), 120)})"
 
@@ -81,31 +80,26 @@ class Asked:
     message: str = ""
 
 
-def _call(method: str, url: str, headers: dict[str, str], data: bytes | None = None,
+def _call(link: BoardLink, method: str, path: str, headers: dict[str, str], data: bytes | None = None,
           timeout: float | None = None, opener=None) -> tuple[int, str]:
     """(status, body). HTTP errors are returned, not raised; a board that can't be reached raises
     urllib.error.URLError / OSError."""
-    req = urllib.request.Request(url, data=data, method=method, headers=headers)
-    try:
-        with (opener or _direct).open(req, timeout=CALL_TIMEOUT_S if timeout is None else timeout) as resp:
-            return resp.status, printable(resp.read(2048).decode(errors="replace"), 400)
-    except urllib.error.HTTPError as e:
-        return e.code, printable(e.read(2048).decode(errors="replace"), 400)
+    status, body = link.request(method, path, headers=headers, data=data, opener=opener,
+                                timeout=CALL_TIMEOUT_S if timeout is None else timeout)
+    return status, printable(body[:2048].decode(errors="replace"), 400)
 
 
 def _ascii(text: str) -> str:
     return text.encode("ascii", "replace").decode()
 
 
-def ask_board(host: str, port: int, token: str, *, version: str = "", computer: str = "",
+def ask_board(link: BoardLink, *, version: str = "", computer: str = "",
               force: bool = False, source: str = "", on_wait: Callable[[], None] | None = None,
               sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic,
-              opener=None, cert: str = "", tls_port: int = tls.TLS_PORT) -> Asked:
+              opener=None) -> Asked:
     """Steps 1 and 2: asks the board and waits for the tap. `source="github"` words the board's
-    question as an update found online. `cert`: the board's saved certificate (https). Blocking."""
-    base = tls.base_url(host, port, cert, tls_port)
-    opener = opener or (tls.opener(cert) if cert else None)
-    headers = {"X-Bureau-Token": token}
+    question as an update found online. Blocking."""
+    headers: dict[str, str] = {}
     if computer:
         headers["X-Bureau-Computer"] = _ascii(computer)
     if version:
@@ -115,11 +109,11 @@ def ask_board(host: str, port: int, token: str, *, version: str = "", computer: 
     if source:
         headers["X-Bureau-Source"] = source
     try:
-        status, body = _call("POST", f"{base}/update/request", headers, b"", opener=opener)
+        status, body = _call(link, "POST", "/update/request", headers, b"", opener=opener)
     except (OSError, urllib.error.URLError) as e:
-        if tls.is_changed(e) or tls.is_changed(getattr(e, "reason", None)):
+        if certificate_changed(e):
             return Asked("error", message=tls.CHANGED_HINT)
-        return Asked("unreachable", message=_unreachable(base.split("//", 1)[1], e))
+        return Asked("unreachable", message=_unreachable(link.base_url.split("//", 1)[1], e))
     if status == 404:
         return Asked("unsupported")
     if status == 409:
@@ -144,7 +138,7 @@ def ask_board(host: str, port: int, token: str, *, version: str = "", computer: 
             on_wait()
         sleep(POLL_S)
         try:
-            status, body = _call("GET", f"{base}/update/status", {**headers, "X-Bureau-Grant": grant}, opener=opener)
+            status, body = _call(link, "GET", "/update/status", {**headers, "X-Bureau-Grant": grant}, opener=opener)
         except (OSError, urllib.error.URLError) as e:
             return Asked("unreachable", message=f"lost the board while waiting ({printable(getattr(e, 'reason', e), 120)})")
         if status != 200:
@@ -164,20 +158,18 @@ def ask_board(host: str, port: int, token: str, *, version: str = "", computer: 
     return Asked("timeout", message=NO_ANSWER)
 
 
-def post_image(host: str, port: int, token: str, image: bytes, *, grant: str = "", force: bool = False,
-               timeout: float = 180, opener=None, cert: str = "", tls_port: int = tls.TLS_PORT) -> tuple[bool, str]:
+def post_image(link: BoardLink, image: bytes, *, grant: str = "", force: bool = False,
+               timeout: float = 180, opener=None) -> tuple[bool, str]:
     """Step 3. (ok, what the board said)."""
-    base = tls.base_url(host, port, cert, tls_port)
-    opener = opener or (tls.opener(cert) if cert else None)
-    headers = {"X-Bureau-Token": token, "Content-Type": "application/octet-stream"}
+    headers = {"Content-Type": "application/octet-stream"}
     if force:
         headers["X-Bureau-Force"] = "1"   # install even if older than the board's firmware
     if grant:
         headers["X-Bureau-Grant"] = grant
     try:
-        status, body = _call("POST", f"{base}/update", headers, image, timeout=timeout, opener=opener)
+        status, body = _call(link, "POST", "/update", headers, image, timeout=timeout, opener=opener)
     except Exception as e:
-        if tls.is_changed(e) or tls.is_changed(getattr(e, "reason", None)):
+        if certificate_changed(e):
             return False, f"update failed: {tls.CHANGED_HINT}"
         return False, f"update failed: {printable(getattr(e, 'reason', e), 200)}"
     text = body.strip()
@@ -186,8 +178,7 @@ def post_image(host: str, port: int, token: str, image: bytes, *, grant: str = "
     return False, f"the board refused the update: {status} {text}"
 
 
-def send_update(host: str, port: int, token: str, path: str, force: bool = False, *,
-                cert: str = "", tls_port: int = tls.TLS_PORT) -> bool:
+def send_update(link: BoardLink, path: str, force: bool = False) -> bool:
     try:
         image = Path(path).read_bytes()
     except OSError as e:
@@ -196,7 +187,7 @@ def send_update(host: str, port: int, token: str, path: str, force: bool = False
     if not image or image[0] != ESP_IMAGE_MAGIC:
         print(f"{path} doesn't look like ESP32 firmware (expected bureau.bin from the firmware build)")
         return False
-    if not token:
+    if not link.token:
         print("no board token set; run `bureau pair` first")
         return False
     if not is_signed(image):
@@ -205,8 +196,8 @@ def send_update(host: str, port: int, token: str, path: str, force: bool = False
     from .pairing import computer_name
     from .protocol import clip_utf8
 
-    asked = ask_board(host, port, token, version=image_version(image) or "", force=force,
-                      computer=clip_utf8(computer_name(), 31), cert=cert, tls_port=tls_port,
+    asked = ask_board(link, version=image_version(image) or "", force=force,
+                      computer=clip_utf8(computer_name(), 31),
                       on_wait=lambda: print("waiting for you to tap Allow on the board (60 s)..."))
     if asked.kind == "unreachable":
         print(f"{asked.message}. Nothing was sent or queued: check that it is on and on this network, "
@@ -219,7 +210,7 @@ def send_update(host: str, port: int, token: str, path: str, force: bool = False
         print("note: this board's firmware is from before updates asked for a tap; sending directly.")
     else:
         print("allowed on the board.")
-    print(f"sending {len(image) / 1024:.0f} KB to {host}; the screen shows progress...")
-    ok, message = post_image(host, port, token, image, grant=asked.grant, force=force, cert=cert, tls_port=tls_port)
+    print(f"sending {len(image) / 1024:.0f} KB to {link.host}; the screen shows progress...")
+    ok, message = post_image(link, image, grant=asked.grant, force=force)
     print(message)
     return ok

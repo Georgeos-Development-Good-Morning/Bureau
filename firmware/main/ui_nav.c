@@ -325,9 +325,16 @@ static void dock_media(void)
 
 // ---- "All apps" sheet ----------------------------------------------------------------------
 #define SHEET_Y   96
-#define APP_W     136
+#define APP_W     136  // widest an app gets; narrower when a row needs a sixth column
 #define APP_H     124
 #define APP_ICON  72
+#define APPS_X    UI_SP_XXL  // the grid's side margin
+#define APPS_Y    92         // the grid's top, under the title
+// Rows that fit in the visible part of the panel.
+#define APP_ROWS  ((UI_SCREEN_H - SHEET_Y - APPS_Y - UI_SP_L + UI_SP_S) / (APP_H + UI_SP_S))
+// Every app at once still gets a column wide enough for its icon.
+_Static_assert((UI_SCREEN_W - 2 * APPS_X + UI_SP_S) / ((UI_TAB_COUNT - 1 + APP_ROWS - 1) / APP_ROWS) - UI_SP_S >= APP_ICON,
+               "All apps sheet: too many apps for the panel");
 
 static void app_cb(lv_event_t *e)
 {
@@ -375,11 +382,12 @@ static void sheet_build(lv_obj_t *scr)
         lv_obj_add_event_cb(item, app_cb, LV_EVENT_CLICKED, (void *)(intptr_t)tab);
         uint32_t icon_bg = TK.fill_tiles ? ident : ui_mix(ident, TK.dark ? TK.surface : 0xFFFFFF, TK.dark ? 16 : 13);
         uint32_t icon_fg = TK.fill_tiles ? ui_ink_on(ident) : ident;
-        lv_obj_t *ic = ui_rect(item, (APP_W - APP_ICON) / 2, 6, APP_ICON, APP_ICON, icon_bg, 22);
+        lv_obj_t *ic = ui_rect(item, 0, 6, APP_ICON, APP_ICON, icon_bg, 22);
+        lv_obj_align(ic, LV_ALIGN_TOP_MID, 0, 6);  // the item's width follows the column count
         lv_obj_center(ui_icon(ic, pg->glyph, 34, icon_fg));
         s_app_badge[tab] = badge(ic, 18);
         lv_obj_t *l = ui_label(item, FT.label, TK.text, ui_tab_name(tab));
-        lv_obj_set_width(l, APP_W);
+        lv_obj_set_width(l, lv_pct(100));
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
         lv_obj_set_pos(l, 0, APP_ICON + 16);
@@ -387,9 +395,17 @@ static void sheet_build(lv_obj_t *scr)
     }
 }
 
-// Lays the available apps out in rows of five.
+// Lays the available apps out in rows of five, or more columns when that many rows don't fit.
 static void sheet_refresh(void)
 {
+    int n = 0;
+    for (int tab = 1; tab < UI_TAB_COUNT; tab++) n += ui_tab_available(tab);
+    int cols = (n + APP_ROWS - 1) / APP_ROWS;
+    if (cols < 5) cols = 5;
+    int span = UI_SCREEN_W - 2 * APPS_X;
+    int w = (span - (cols - 1) * UI_SP_S) / cols;
+    if (w > APP_W) w = APP_W;
+    int gap = (span - cols * w) / (cols - 1);
     int k = 0;
     for (int tab = 1; tab < UI_TAB_COUNT; tab++) {
         bool on = ui_tab_available(tab);
@@ -397,8 +413,9 @@ static void sheet_refresh(void)
         if (!on) continue;
         // Computer away: its apps stay listed but read as asleep.
         lv_obj_set_style_opa(s_app[tab], !g_ui.online && ui_tab_needs_pc(tab) ? LV_OPA_40 : LV_OPA_COVER, 0);
-        int col = k % 5, row = k / 5;
-        lv_obj_set_pos(s_app[tab], 32 + col * (APP_W + (UI_SCREEN_W - 64 - 5 * APP_W) / 4), 92 + row * (APP_H + 8));
+        int col = k % cols, row = k / cols;
+        lv_obj_set_width(s_app[tab], w);
+        lv_obj_set_pos(s_app[tab], APPS_X + col * (w + gap), APPS_Y + row * (APP_H + UI_SP_S));
         k++;
     }
 }

@@ -277,7 +277,7 @@ static void usage_refresh(void)
     const ui_claude_t *c = &g_ui.claude;
     int age = c->usage_known ? ui_claude_age(c->age_s) : -1;
     bool stale = age > STALE_S;
-    int since_msg = (int)(lv_tick_elaps(g_ui.claude_tick) / 1000);
+    int since_msg = ui_claude_since_msg();
     for (int k = 0; k < 3; k++) window_refresh(k, window_of(c, k), stale, since_msg);
     // The one-model limit only when the plan has one (omp reports it; Claude Code doesn't).
     bool model = c->model_week.known && c->model_label[0];

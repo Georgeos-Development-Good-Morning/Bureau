@@ -9,6 +9,7 @@ import struct
 import pytest
 import websockets
 
+from bureau.board import BoardLink
 from bureau import autostart, pairing, providers
 from bureau.app import AuthError, Companion
 from bureau.config import Config
@@ -26,7 +27,7 @@ async def test_pair_then_sign_in_with_the_new_token():
     board.pair_code = "482913"
     server, port = await _serve(board)
     try:
-        token = await pairing.request_token("127.0.0.1", port, "482913", "laptop", "0.1.0", "linux")
+        token = await pairing.request_token(BoardLink("127.0.0.1", port), "482913", "laptop", "0.1.0", "linux")
         assert re.fullmatch(r"[0-9a-f]{64}", token)
         assert board.token == token and board.paired == ["laptop"]
         assert board.pair_code is None  # single use
@@ -49,22 +50,22 @@ async def test_pair_refusals():
     server, port = await _serve(board)
     try:
         with pytest.raises(pairing.PairError) as e:   # no code on screen
-            await pairing.request_token("127.0.0.1", port, "123456", "pc", "0", "linux")
+            await pairing.request_token(BoardLink("127.0.0.1", port), "123456", "pc", "0", "linux")
         assert e.value.code == "pair_closed"
         board.pair_code = "123456"
         for _ in range(4):
             with pytest.raises(pairing.PairError) as e:
-                await pairing.request_token("127.0.0.1", port, "000000", "pc", "0", "linux")
+                await pairing.request_token(BoardLink("127.0.0.1", port), "000000", "pc", "0", "linux")
             assert e.value.code == "bad_code"
         with pytest.raises(pairing.PairError) as e:   # the fifth wrong code burns it
-            await pairing.request_token("127.0.0.1", port, "000001", "pc", "0", "linux")
+            await pairing.request_token(BoardLink("127.0.0.1", port), "000001", "pc", "0", "linux")
         assert e.value.code == "pair_locked"
         with pytest.raises(pairing.PairError) as e:   # even the right one now
-            await pairing.request_token("127.0.0.1", port, "123456", "pc", "0", "linux")
+            await pairing.request_token(BoardLink("127.0.0.1", port), "123456", "pc", "0", "linux")
         assert e.value.code == "pair_locked"
         assert "wait" in str(e.value).lower()
         with pytest.raises(pairing.PairError):        # never sent: not six digits
-            await pairing.request_token("127.0.0.1", port, "12345", "pc", "0", "linux")
+            await pairing.request_token(BoardLink("127.0.0.1", port), "12345", "pc", "0", "linux")
     finally:
         server.close()
 

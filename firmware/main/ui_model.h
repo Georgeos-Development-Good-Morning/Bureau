@@ -3,6 +3,7 @@
 // No LVGL in here, so the host tests can drive it (firmware/tests/test_model.c): a message
 // goes in through the same ui_set_*() the web server calls, and the test reads g_ui.
 //
+//   ui_taps.c    the tap ledger: what was asked of a light and has not come back (no LVGL either).
 //   ui_model.c   stores what the computer says (ui_set_* for its messages), keeps a seek or
 //                volume change pending until the computer agrees, and forgets the computer's
 //                data when it goes away. One row per kind of data (UI_PC_*) says which event
@@ -72,8 +73,7 @@ typedef struct {
     ui_github_t github;
     ui_light_t lights[UI_MAX_LIGHTS];
     int n_lights;
-    uint8_t lights_pending;  // bit per light: tapped here, not yet confirmed by the companion
-    uint8_t lights_want;     // bit per light: the on/off state a pending Home toggle asked for
+    // Taps on a light that the companion has not confirmed yet are in the tap ledger (ui_taps.h).
     ui_transit_t transit;
     ui_claude_t claude;
     uint32_t claude_tick;  // tick when g_ui.claude arrived: ages advance from there
@@ -90,6 +90,7 @@ typedef struct {
 } ui_model_t;
 
 extern ui_model_t g_ui;
+
 
 // ---- events sent to every page ------------------------------------------------------------
 enum {

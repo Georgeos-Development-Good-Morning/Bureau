@@ -27,7 +27,7 @@
 // PROTOCOL.md) gets a round colour button beside its bar, showing the colour the light reports
 // (a sparkle while that isn't known). It opens a sheet with eight colours and three whites
 // (when `can_color`) and the light's scenes. A colour or white is pending until a `lights`
-// message shows it (within RGB_TOL per channel / CT_TOL kelvin); a scene, like an Apple scene,
+// message shows it (within TAP_RGB_TOL per channel / TAP_CT_TOL kelvin); a scene, like an Apple scene,
 // only ever reads "Sent". An `action_result` saying the light didn't take one reads "Failed".
 // A lit light whose colour is known tints its bulb with it (data, like Music's album accent).
 #include <stdio.h>
@@ -36,32 +36,12 @@
 
 #include "hub_session.h"
 #include "ui_internal.h"
+#include "ui_taps.h"
 
 #define SCENE_H    64   // the scene row
 #define CTRL_H     56   // brightness bar / power button
 #define CARD_PAD   18
 #define TALL_H     220  // cards at least this tall get the big bulb
-// A request's life (ui_req_t): pending until confirmed, "No response" after 5 s (shown for
-// 6 s), "Sent" for 2.5 s when nothing can confirm it.
-static const ui_req_rule_t RULES[UI_REQ_STATES] = {
-    [UI_REQ_PENDING] = {5000, UI_REQ_FAILED},
-    [UI_REQ_FAILED] = {6000, UI_REQ_NONE},
-    [UI_REQ_SENT] = {2500, UI_REQ_NONE},
-};
-enum { V_TOGGLE, V_BRI, V_RUN, V_SET, V_RGB, V_CT, V_SCENE };  // V_SET: "on" / "off" (req_t.on)
-
-typedef struct {
-    char id[24];
-    ui_req_t rq;
-    int verb;    // V_*
-    int on;      // asked-for state: 0 / 1, or -1 when it can't be told (any answer will do)
-    int32_t arg; // V_BRI: level; V_RGB: 0xRRGGBB; V_CT: kelvin; V_SCENE: index in the light's scenes
-    char sent[UI_ACT_ID_LEN];  // the action as sent, to match its action_result
-    char label[24];            // V_SCENE: the scene's name ("Sunrise · Sent")
-    bool refused;              // failed because the companion said so (action_result), not a timeout
-    char reason[UI_ACT_ERROR_LEN];
-} req_t;
-
 typedef struct {
     lv_obj_t *card, *halo2, *halo, *disc, *icon, *name, *sub;
     lv_obj_t *slider, *power, *power_text;
@@ -84,10 +64,8 @@ static card_t s_card[UI_MAX_LIGHTS];
 static scene_t s_scene[UI_MAX_LIGHTS];
 static int s_cards_built, s_scenes_built;  // pools: built on first need, reused after
 static int s_layout_lights = -1, s_layout_scenes = -1;
-static req_t s_req[UI_MAX_LIGHTS];
 static lv_obj_t *s_body, *s_empty, *s_offline, *s_summary, *s_all_off;
 static lv_timer_t *s_timer;
-static bool s_quiet;  // our own broadcast: don't reconcile again
 
 static void card_show(card_t *c);
 static void scene_show(scene_t *s);
@@ -110,16 +88,6 @@ static const struct {
     int kelvin;
 } WHITES[] = {{"Warm", 2700}, {"Neutral", 4000}, {"Cool", 6500}};
 #define N_WHITES ((int)(sizeof(WHITES) / sizeof(WHITES[0])))
-#define RGB_TOL 8    // per channel: Govee may round the colour it was asked for
-#define CT_TOL  100  // kelvin
-
-static bool rgb_near(int32_t a, int32_t b)
-{
-    for (int s = 0; s < 24; s += 8) {
-        if (abs((int)((a >> s) & 0xFF) - (int)((b >> s) & 0xFF)) > RGB_TOL) return false;
-    }
-    return true;
-}
 
 // Roughly what a white of `k` kelvin looks like (points on the blackbody curve, lines between).
 static uint32_t kelvin_rgb(int k)
@@ -153,32 +121,9 @@ static bool look_ok(const ui_light_t *l)
 }
 
 // ---- requests -------------------------------------------------------------------------------
-static void light_send(req_t *r, const ui_light_t *l, const char *what)
-{
-    snprintf(r->sent, sizeof(r->sent), "%s:%s", l->id, what);
-    hub_session_send_action("light", r->sent);
-}
-
-static uint8_t pending_mask(void)
-{
-    uint8_t m = 0;
-    for (int i = 0; i < UI_MAX_LIGHTS; i++) {
-        if (s_req[i].rq.state == UI_REQ_PENDING) m |= 1u << i;
-    }
-    return m;
-}
-
-// Tells Home (and anyone else) which lights are waiting for an answer.
-static void publish_pending(void)
-{
-    uint8_t m = pending_mask();
-    if (m == g_ui.lights_pending) return;
-    g_ui.lights_pending = m;
-    s_quiet = true;
-    ui_nav_broadcast(UI_EV_LIGHTS);
-    s_quiet = false;
-}
-
+// What was asked of a light and has not come back is the model's (the tap ledger, ui_taps.h):
+// a tap on Home's chip and one on this page read the same. This page draws it, and owns the
+// timer that lets entries time out.
 static void timer_cb(lv_timer_t *t);
 
 // Requests are timed whether or not the page is built (a Home tile can start one), so the
@@ -200,113 +145,30 @@ static void show_light(int i)
     }
 }
 
+// Home's chip (through ui_lights_ask) and this page both come here.
 static void request(int i, int verb, int on, int32_t arg)
 {
-    const ui_light_t *l = &g_ui.lights[i];
-    req_t *r = &s_req[i];
-    snprintf(r->id, sizeof(r->id), "%s", l->id);
-    r->verb = verb;
-    r->on = on;
-    r->arg = arg;
-    r->refused = false;
-    r->label[0] = r->reason[0] = 0;
-    char what[16];
-    int state = UI_REQ_PENDING;
-    switch (verb) {
-    case V_RUN:
-        snprintf(what, sizeof(what), "%s", "run");
-        state = UI_REQ_SENT;  // a scene reports nothing back: say it was sent, never "done"
-        break;
-    case V_SET: snprintf(what, sizeof(what), "%s", on ? "on" : "off"); break;
-    case V_BRI: snprintf(what, sizeof(what), "bri:%d", (int)arg); break;
-    case V_RGB: snprintf(what, sizeof(what), "rgb:%06X", (unsigned)(arg & 0xFFFFFF)); break;
-    case V_CT: snprintf(what, sizeof(what), "ct:%d", (int)arg); break;
-    case V_SCENE:  // the light's own scene: no more confirmable than an Apple one
-        snprintf(what, sizeof(what), "scene:%s", l->scenes[arg].id);
-        snprintf(r->label, sizeof(r->label), "%s", l->scenes[arg].name);
-        state = UI_REQ_SENT;
-        break;
-    default: snprintf(what, sizeof(what), "%s", "toggle"); break;
-    }
-    light_send(r, l, what);
-    ui_req_set(&r->rq, state, lv_tick_get());
+    uint8_t before = ui_taps_pending_mask();
+    const char *action = ui_taps_tap(i, verb, on, arg);
+    if (!action) return;  // ignored: a second tap while the first is pending
+    hub_session_send_action("light", action);
     timer_wake();
     show_light(i);
-    publish_pending();
+    // Home's chips pulse while their light is pending: tell them when that changed.
+    if (ui_taps_pending_mask() != before) ui_nav_broadcast(UI_EV_LIGHTS);
 }
 
-// Does the light now look the way the request asked?
-static bool satisfied(const req_t *r, const ui_light_t *l)
-{
-    // Searching for it / not responding: only the light's own report can settle this,
-    // so a request to it ends as "No response", never "Sent".
-    if (l->link != UI_LINK_OK) return false;
-    // A light that can't report (an Apple switch): any answer from the companion settles it, as "Sent".
-    if (r->verb == V_TOGGLE || r->verb == V_SET) return r->on < 0 || l->on < 0 || l->on == r->on;
-    if (r->verb == V_BRI) return l->on != 0 && (l->brightness < 0 || abs(l->brightness - (int)r->arg) <= 2);
-    if (r->verb == V_RGB) return l->on != 0 && l->color >= 0 && rgb_near(l->color, r->arg);
-    if (r->verb == V_CT) return l->on != 0 && l->kelvin > 0 && abs(l->kelvin - (int)r->arg) <= CT_TOL;
-    return true;
-}
-
-// The companion's answer to a colour, white or scene: only a refusal changes anything (a colour
-// still waits for the light to show it; a scene stays "Sent").
-static void on_result(void)
-{
-    const ui_action_result_t *res = &g_ui.result;
-    if (res->kind != UI_ACT_LIGHT || res->ok) return;
-    for (int i = 0; i < UI_MAX_LIGHTS; i++) {
-        req_t *r = &s_req[i];
-        if (!ui_req_busy(&r->rq) || r->rq.state == UI_REQ_FAILED) continue;
-        if ((r->verb != V_RGB && r->verb != V_CT && r->verb != V_SCENE) || strcmp(r->sent, res->id) != 0) continue;
-        ui_req_set(&r->rq, UI_REQ_FAILED, lv_tick_get());
-        r->refused = true;
-        snprintf(r->reason, sizeof(r->reason), "%s", res->error);
-        timer_wake();
-        if (i < g_ui.n_lights) show_light(i);
-    }
-    publish_pending();
-}
-
-// A `lights` message came (or Home changed something): settle what it answers.
-static void reconcile(void)
-{
-    for (int i = 0; i < UI_MAX_LIGHTS; i++) {
-        req_t *r = &s_req[i];
-        if (!ui_req_busy(&r->rq)) continue;
-        if (i >= g_ui.n_lights || strcmp(r->id, g_ui.lights[i].id) != 0) {
-            r->rq.state = UI_REQ_NONE;  // the list changed under us
-            continue;
-        }
-        if (r->rq.state != UI_REQ_PENDING) continue;
-        const ui_light_t *l = &g_ui.lights[i];
-        // Confirmed. A light that can't report its state only gets "Sent".
-        if (satisfied(r, l)) ui_req_set(&r->rq, l->on < 0 ? UI_REQ_SENT : UI_REQ_NONE, lv_tick_get());
-    }
-    // Home's lights tile toggled one: follow it here too, with the same timeout.
-    for (int i = 0; i < g_ui.n_lights; i++) {
-        if (!((g_ui.lights_pending >> i) & 1) || s_req[i].rq.state == UI_REQ_PENDING) continue;
-        req_t *r = &s_req[i];
-        snprintf(r->id, sizeof(r->id), "%s", g_ui.lights[i].id);
-        ui_req_set(&r->rq, UI_REQ_PENDING, lv_tick_get());
-        r->verb = V_TOGGLE;
-        r->on = (g_ui.lights_want >> i) & 1;  // the state Home's tap asked for
-        r->refused = false;
-        timer_wake();
-    }
-}
+void ui_lights_ask(int i, int verb, int on) { request(i, verb, on, 0); }
 
 static void timer_cb(lv_timer_t *t)
 {
-    uint32_t now = lv_tick_get();
-    bool busy = false;
+    uint8_t before = ui_taps_pending_mask();
+    uint8_t changed = ui_taps_tick();
     for (int i = 0; i < UI_MAX_LIGHTS; i++) {
-        req_t *r = &s_req[i];
-        if (ui_req_step(&r->rq, RULES, now) && i < g_ui.n_lights) show_light(i);
-        busy |= ui_req_busy(&r->rq);
+        if (((changed >> i) & 1) && i < g_ui.n_lights) show_light(i);
     }
-    publish_pending();
-    if (!busy) lv_timer_pause(t);
+    if (ui_taps_pending_mask() != before) ui_nav_broadcast(UI_EV_LIGHTS);
+    if (!ui_taps_busy()) lv_timer_pause(t);
 }
 
 // ---- colours ------------------------------------------------------------------------------
@@ -385,8 +247,7 @@ static void toggle_cb(lv_event_t *e)
     const ui_light_t *l = &g_ui.lights[i];
     if (ui_lights_explain(l)) return;
     if (l->on < 0 && l->can_on_off) return;  // On / Off buttons instead: a tap on the card would be a guess
-    if (s_req[i].rq.state == UI_REQ_PENDING && s_req[i].verb == V_TOGGLE) return;  // a double tap is one request
-    request(i, V_TOGGLE, l->on < 0 ? -1 : !l->on, 0);
+    request(i, TAP_TOGGLE, l->on < 0 ? -1 : !l->on, 0);
 }
 
 // The level inside the fill once it is wide enough, else just after its end.
@@ -410,7 +271,7 @@ static void slider_cb(lv_event_t *e)
         lv_obj_set_style_bg_color(c->slider, UI_HEX(p.grip), LV_PART_KNOB);
         return;
     }
-    request(i, V_BRI, 1, v);  // released: ask for that level (it also turns the light on)
+    request(i, TAP_BRI, 1, v);  // released: ask for that level (it also turns the light on)
 }
 
 // The On / Off buttons (user data: the card; the button's own flag says which).
@@ -420,15 +281,14 @@ static void set_cb(lv_event_t *e)
     int i = c->light;
     if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
     int on = lv_event_get_current_target(e) == c->set[1];
-    if (s_req[i].rq.state == UI_REQ_PENDING && s_req[i].verb == V_SET && s_req[i].on == on) return;  // double tap
-    request(i, V_SET, on, 0);
+    request(i, TAP_SET, on, 0);
 }
 
 static void scene_cb(lv_event_t *e)
 {
     int i = ((scene_t *)lv_event_get_user_data(e))->light;
     if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
-    request(i, V_RUN, -1, 0);
+    request(i, TAP_RUN, -1, 0);
 }
 
 // ---- colour sheet ---------------------------------------------------------------------------
@@ -466,13 +326,13 @@ static void sheet_paint(void)
     const ui_light_t *l = &g_ui.lights[s_sheet_light];
     for (int k = 0; k < N_PRESETS; k++) {
         if (!s_swatch[k]) continue;
-        bool sel = l->color >= 0 && rgb_near(l->color, (int32_t)PRESETS[k]);
+        bool sel = l->color >= 0 && ui_taps_rgb_near(l->color, (int32_t)PRESETS[k]);
         lv_obj_set_style_outline_width(s_swatch[k], sel ? 3 : 0, 0);
         ui_show(s_tick[k], sel);
     }
     for (int k = 0; k < N_WHITES; k++) {
         if (!s_white[k]) continue;
-        bool sel = l->color < 0 && l->kelvin > 0 && abs(l->kelvin - WHITES[k].kelvin) <= CT_TOL;
+        bool sel = l->color < 0 && l->kelvin > 0 && abs(l->kelvin - WHITES[k].kelvin) <= TAP_CT_TOL;
         ui_press_style(s_white[k], sel ? TK.accent : TK.surface2, sel ? TK.accent_press : TK.press);
         ui_text_color(s_white_name[k], sel ? TK.on_accent : TK.text);
         ui_text_color(s_white_k[k], sel ? TK.on_accent : TK.text2);
@@ -500,11 +360,11 @@ static void pick_cb(lv_event_t *e)
     const ui_light_t *l = &g_ui.lights[i];
     if (strcmp(l->id, s_sheet_id) != 0 || !look_ok(l)) return;
     if (k < PICK_WHITE) {
-        if (l->can_color) request(i, V_RGB, -1, (int32_t)PRESETS[k]);
+        if (l->can_color) request(i, TAP_RGB, -1, (int32_t)PRESETS[k]);
     } else if (k < PICK_SCENE) {
-        if (l->can_color) request(i, V_CT, -1, WHITES[k - PICK_WHITE].kelvin);
+        if (l->can_color) request(i, TAP_CT, -1, WHITES[k - PICK_WHITE].kelvin);
     } else if (k - PICK_SCENE < l->n_scenes) {
-        request(i, V_SCENE, -1, k - PICK_SCENE);
+        request(i, TAP_SCENE, -1, k - PICK_SCENE);
     }
 }
 
@@ -605,11 +465,11 @@ static void all_off_cb(lv_event_t *e)
     (void)e;
     for (int i = 0; i < g_ui.n_lights; i++) {
         const ui_light_t *l = &g_ui.lights[i];
-        if (l->scene || s_req[i].rq.state == UI_REQ_PENDING) continue;
+        if (l->scene || ui_tap(i)->state == TAP_PENDING) continue;
         // "off" where the companion takes it: never flips a light that turned off meanwhile,
         // and reaches switches whose state isn't known.
-        if (l->can_on_off && (l->on == 1 || (l->on < 0 && l->link == UI_LINK_OK))) request(i, V_SET, 0, 0);
-        else if (l->on == 1) request(i, V_TOGGLE, 0, 0);
+        if (l->can_on_off && (l->on == 1 || (l->on < 0 && l->link == UI_LINK_OK))) request(i, TAP_SET, 0, 0);
+        else if (l->on == 1) request(i, TAP_TOGGLE, 0, 0);
     }
 }
 
@@ -806,8 +666,8 @@ static void card_show(card_t *c)
     int i = c->light;
     if (i < 0 || i >= g_ui.n_lights) return;
     const ui_light_t *l = &g_ui.lights[i];
-    const req_t *r = &s_req[i];
-    bool lit = l->on == 1, unknown = l->on < 0, pending = r->rq.state == UI_REQ_PENDING;
+    const ui_tap_t *r = ui_tap(i);
+    bool lit = l->on == 1, unknown = l->on < 0, pending = r->state == TAP_PENDING;
     bool dimmable = l->brightness >= 0;
     bool away = unknown && l->link != UI_LINK_OK;  // searching for it, or it isn't responding
 
@@ -857,21 +717,21 @@ static void card_show(card_t *c)
     char sub[64];
     uint32_t sub_c = p.text2;
     if (pending) {
-        if (r->verb == V_BRI) snprintf(sub, sizeof(sub), "Setting %d %%…", (int)r->arg);
-        else if (r->verb == V_RGB) snprintf(sub, sizeof(sub), "%s", "Setting colour…");
-        else if (r->verb == V_CT) snprintf(sub, sizeof(sub), "%s", "Setting white…");
+        if (r->verb == TAP_BRI) snprintf(sub, sizeof(sub), "Setting %d %%…", (int)r->arg);
+        else if (r->verb == TAP_RGB) snprintf(sub, sizeof(sub), "%s", "Setting colour…");
+        else if (r->verb == TAP_CT) snprintf(sub, sizeof(sub), "%s", "Setting white…");
         else snprintf(sub, sizeof(sub), "%s", r->on == 1 ? "Turning on…"
                                               : r->on == 0 ? "Turning off…"
                                                            : "Sending…");
         sub_c = lit && TK.fill_tiles ? p.text : TK.accent;
-    } else if (r->rq.state == UI_REQ_FAILED) {
+    } else if (r->state == TAP_FAILED) {
         // No confirmation in time, or the companion said the light didn't take it.
         if (!r->refused) snprintf(sub, sizeof(sub), "%s", "No response");
         else if (r->reason[0]) snprintf(sub, sizeof(sub), "%s · %s", "Failed", ui_reason_text(r->reason));
         else snprintf(sub, sizeof(sub), "%s", "Failed");
         sub_c = lit && TK.fill_tiles ? p.text : TK.hot;
-    } else if (r->rq.state == UI_REQ_SENT) {
-        if (r->verb == V_SCENE) snprintf(sub, sizeof(sub), "%s · %s", r->label, "Sent");
+    } else if (r->state == TAP_SENT) {
+        if (r->verb == TAP_SCENE) snprintf(sub, sizeof(sub), "%s · %s", r->label, "Sent");
         else snprintf(sub, sizeof(sub), "%s", "Sent");
     } else if (unknown && l->link == UI_LINK_SEARCHING) {
         snprintf(sub, sizeof(sub), "%s", "Searching…");
@@ -926,26 +786,26 @@ static void card_show(card_t *c)
         } else {
             ui_icon_color(c->look_icon, p.btn_fg);
         }
-        ui_pending(c->look_dot, pending && (r->verb == V_RGB || r->verb == V_CT));
+        ui_pending(c->look_dot, pending && (r->verb == TAP_RGB || r->verb == TAP_CT));
     }
     for (int k = 0; k < 2; k++) {
         ui_show(c->set[k], two);
         if (!two) continue;
         // The one just asked for stands out while its request is out.
-        bool asked = (pending || r->rq.state == UI_REQ_SENT) && r->verb == V_SET && r->on == k;
+        bool asked = (pending || r->state == TAP_SENT) && r->verb == TAP_SET && r->on == k;
         ui_press_style(c->set[k], asked ? TK.accent : p.btn, asked ? TK.accent_press : p.btn_press);
         ui_text_color(lv_obj_get_child(c->set[k], 0), asked ? TK.on_accent : p.btn_fg);
     }
     if (dimmable) {
         // Off: the bar keeps the level the light will come back at, in grey.
-        bool fill_lit = lit || (pending && r->verb == V_BRI);
+        bool fill_lit = lit || (pending && r->verb == TAP_BRI);
         lpal_t f = lpal(fill_lit);
         lv_obj_set_style_bg_color(c->slider, UI_HEX(f.fill), LV_PART_INDICATOR);
         lv_obj_set_style_bg_color(c->slider, UI_HEX(f.grip), LV_PART_KNOB);
         lv_obj_set_style_bg_color(c->slider, UI_HEX(p.track), LV_PART_MAIN);
         // Leave the bar alone under a finger; while a level is pending, show the asked level.
         if (!lv_obj_has_state(c->slider, LV_STATE_PRESSED)) {
-            int v = pending && r->verb == V_BRI ? (int)r->arg : l->brightness;
+            int v = pending && r->verb == TAP_BRI ? (int)r->arg : l->brightness;
             if (v < 1) v = 1;
             lv_slider_set_value(c->slider, v, LV_ANIM_OFF);
             slider_text_set(c, v, fill_lit);
@@ -965,7 +825,7 @@ static void scene_show(scene_t *s)
 {
     int i = s->light;
     if (i < 0 || i >= g_ui.n_lights) return;
-    bool sent = s_req[i].rq.state == UI_REQ_SENT;
+    bool sent = ui_tap(i)->state == TAP_SENT;
     uint32_t bg = TK.fill_tiles ? ui_mix(TK.accent, TK.surface, 22) : TK.surface;
     ui_press_style(s->btn, sent ? ui_mix(TK.ok, TK.surface, 18) : bg, ui_mix(TK.accent, TK.surface, 40));
     ui_icon_color(s->icon, sent ? TK.ok : TK.accent);
@@ -1052,28 +912,29 @@ static void build(lv_obj_t *body)
                           "Apple Home lights and scenes go in its config.toml.");
     s_offline = ui_empty(body, LV_SYMBOL_POWER, "Computer offline",
                          "Lights are switched through the Bureau app on your computer.");
-    // Requests (s_req) are the model's: they outlive a rebuild and run while the page is not built.
+    // Requests are the model's (ui_taps.h): they outlive a rebuild and run while the page is not built.
     refresh();
 }
 
-// Every `lights` message (or a Home tile's toggle), built or not: settle what it answers.
+// Every `lights` message and answer, built or not: keep the timer running for open requests.
 static void model(int ev)
 {
-    if (ev == UI_EV_RESULT) {
-        on_result();
-        return;
-    }
-    if (ev != UI_EV_LIGHTS || s_quiet) return;
-    reconcile();
-    publish_pending();
+    // The ledger was settled or refused by the model itself; a timer for what is still open.
+    if ((ev == UI_EV_LIGHTS || ev == UI_EV_RESULT) && ui_taps_busy()) timer_wake();
 }
 
 static void event(int ev)
 {
     switch (ev) {
-    case UI_EV_LIGHTS:
-        if (!s_quiet) refresh();
+    case UI_EV_LIGHTS: refresh(); break;
+    case UI_EV_RESULT: {  // a refused colour or scene reads "Failed" on its card
+        static uint32_t seen;
+        if (ui_taps_refusals() != seen) {
+            seen = ui_taps_refusals();
+            refresh();
+        }
         break;
+    }
     case UI_EV_ONLINE: refresh(); break;
     case UI_EV_HIDE: sheet_close(); break;
     case UI_EV_DESTROY:

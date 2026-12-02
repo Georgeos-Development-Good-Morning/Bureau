@@ -182,7 +182,7 @@ async def test_media_is_resent_after_a_reconnect():
         server, port = await _serve(board)
         if c is None:
             c = Companion(Config(host="127.0.0.1", port=port, token="t"), p)
-        c.config.port = port
+        c.link.port = port
         await _run_for(c, 1.3)
         server.close()
         assert [m.data["title"] for m in board.received if m.type == "media"] == ["Song"]

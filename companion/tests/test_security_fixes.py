@@ -53,17 +53,17 @@ async def test_a_board_cannot_cycle_through_every_shortcut():
     assert [r.data.get("error") for r in results[5:]] == ["too soon"] * 3
 
 
-def test_a_new_token_in_the_keychain_is_picked_up_after_a_refusal():
+def test_a_new_token_in_the_keychain_is_picked_up_by_the_link():
     # `bureau pair` again while `bureau run` is connected: the board signs the old token out.
+    from bureau.board import BoardLink
+
     keychain = {"token": "b" * 64}
-    c = companion()
-    c.config.token = "a" * 64
-    c._token_source = lambda: keychain["token"]
-    assert c._reload_token() is True and c.config.token == "b" * 64
-    assert c._reload_token() is False                  # same token: really refused, wait as before
-    c._token_source = None
-    keychain["token"] = "c" * 64
-    assert c._reload_token() is False                  # tests and `once` runs never read a keychain
+    link = BoardLink(token="a" * 64, source=lambda: (keychain["token"], ""))
+    assert link.refresh() is True and link.token == "b" * 64
+    assert link.refresh() is False                     # same token: really refused, wait as before
+    keychain["token"] = ""
+    assert link.refresh() is False and link.token == "b" * 64   # a failed keychain read signs nobody out
+    assert BoardLink(token="x").refresh() is False     # tests and `once` runs never read a keychain
 
 
 # ---- C4: terminal escape sequences from the network --------------------------------------------

@@ -1,7 +1,69 @@
 # Engineering status
 
-Last updated 2026-12-01. Nothing below has been run on a physical board unless it
+Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
+
+## Review fixes (2026-12-02, PR #22)
+
+The High and Medium findings of `docs/REVIEW_2026-12-02.md`, one commit each. Not flashed.
+
+- **Releases (H1):** both updaters list `/releases?per_page=30` and take the newest published
+  release carrying their own file, so a firmware release no longer hides a companion one (and
+  the reverse). Only the 30 newest releases are looked at.
+- **Signing (M1, M2):** signing is its own job (`environment: signing`, `main` only, never a pull
+  request, no checkout); builds read only; only the draft jobs write and they run no repository
+  code; no checkout keeps credentials; `firmware/dependencies.lock` is committed. **Owner step:**
+  limit the `signing` environment to `main` and move `BUREAU_SIGNING_KEY` into it.
+- **Pairing (M3):** with a board certificate saved, `bureau pair` refuses to go without TLS
+  unless `--plaintext` is given (which forgets the certificate).
+- **Port 80 routes (M4):** each listener's `max_uri_handlers` comes from the route table (9 on
+  :80 with shopping, 6 on :443), a failed registration is logged, and `/ws` is gated by its own row.
+- **All apps (M5):** the sheet adds columns when two rows aren't enough: 11 apps are 6 + 5 with
+  Settings visible; 10 or fewer look as before (simulator).
+- **Settings (M6, M7):** Forget uses the full SSID, not the label LVGL shortened; Unpair goes by
+  the computer's name (named in the dialog) and the list is rebuilt when the pairing screen closes.
+- **Performance mode (M8):** network cells that were never built are skipped.
+- **Light ids (M9):** ids over 23 bytes or with control characters are skipped at config load
+  with a warning, listed by `bureau doctor`, and flagged by the mock board.
+- **Bluetooth taps (M10):** a tap's time starts once it holds the radio and taps go ahead of
+  polls; a client whose `start_notify` fails is disconnected. A tap stuck behind a long poll can
+  still answer after the board's 5 s window (the next lights payload then corrects the board).
+- **Installer notices (M11):** the build collects every bundled package's license text into
+  `licenses/` (Start-menu entry); THIRD_PARTY_NOTICES has an installer section and `board_7.c`.
+
+Checks after the last edit: companion `pytest` 688 passed, 18 skipped, 1 xpassed (Windows);
+`idf.py build` with no warnings, image 1,863,808 B, DIRAM 151,574 used / 190,186 free;
+`asan_sweep.sh` 120 renders, 0 failed; All apps rendered with 11, 10 and 4 apps. The firmware
+host tests were not re-run: none of the changed firmware files is built by them. CI on the PR
+(run 46903177090): every job that ran passed; signing and the installer were skipped as designed.
+
+Not fixed yet: the installer job still installs Inno Setup (choco) and PyInstaller unpinned, and
+the signing jobs pin `esptool==4.8.1` but not its dependencies; the CI build doesn't refuse a
+changed `dependencies.lock`. From the review's Low list: the two branch regressions (settings
+toggled < 2 s before a self-restart are lost; the keychain read on the event loop) and the rest.
+
+## UI model pass: tap ledger, attention rules, settings table (2026-12-01, one branch)
+
+Four changes on the firmware's UI side, each its own commit. Verified with the host tests
+(`firmware/tests/build.sh`, all pass; the mbedTLS test was not run on this PC) and a simulator
+render sweep (854 renders: every view x state, themes, `BUREAU_LIGHTS` / `BUREAU_CLAUDE`
+fixtures, light-tap and Agents sequences, `BUREAU_CLOCK=9:41`): base commit against the final
+tree, all 854 identical. `idf.py build` (ESP-IDF 6.1.1) is clean. Not flashed.
+
+- **Tap ledger** (`ui_taps.c`, no LVGL): pending taps on lights live in the model, timed by
+  `ui_model_now()`. `ui_set_lights` settles, `ui_action_result` refuses, the computer leaving
+  clears. Home and the Lights page only call `ui_lights_ask` / the ledger and draw; the
+  `lights_pending` / `lights_want` bitmasks and `s_quiet` are gone. One visible detail: a tap
+  on Home's chip now also blocks a duplicate toggle on the Lights page (and the reverse).
+- **Attention rules and formatters** (`ui_agents.c`, `ui_text.c`, no LVGL): `ui.c` keeps
+  overlays, sleep and the backlight. `test_agents.c` covers them.
+- **Settings table** (`SETTINGS_LIST` in `settings.h`): key, name, hint, default, parent,
+  section in one place; pure `settings_pack` / `settings_migrate` / `settings_unpack` with
+  migration tests; `settings_on(key)` for other tasks. Toggles save 2 s after the last change
+  (`ui_settings_flush()` writes at once). Nothing flushes before an OTA or identity restart:
+  those happen long after a tap, so only a power cut inside the 2 s window loses a toggle.
+- **Weather** hides after `WEATHER_MAX_AGE_S` (2 h) without a good forecast even with Wi-Fi
+  down (it used to count failed fetches only while connected).
 
 ## Encrypted connections and signed releases (2026-12-01, branch claude/archify-claude-code-install-048tov)
 
@@ -18,7 +80,7 @@ docs/WSS_PLAN.md phases 1 to 5; ADR 0003.
   the shopping page and, until phase 6, the old paths. mDNS TXT `tls=443`. Two server tasks now
   reach the session, so every call into it from `hub_server.c` takes one recursive mutex (the
   session itself is unchanged, ADR 0001 still holds for it); sockets are written from their own
-  server's task (an fd -> server table set in open_fn / close_fn). `ota_register()` sets up once;
+  server's task (an fd -> server table set in open_fn / close_fn). `ota_ask_init()` sets up once;
   one image at a time (409). TLS task stack 10 KB (internal), 3 sockets; `LWIP_MAX_SOCKETS` 20.
 - **Companion** (`tls.py`): the saved `board-cert.pem` is the only trust anchor; wss/https on
   `[board] tls_port`; no fallback to plaintext; `bureau pair` shows the fingerprint and asks for a
@@ -49,7 +111,7 @@ compared with ws://, and that two servers plus the phone page fit in the sockets
 display lock, one 12.5 KB PSRAM buffer) and `GET /debug/perf` (frame timing, touch, heap, stacks),
 off by default behind Settings > Computer > "Debug pages" (`SET_DEBUG`, bit 31, saved with the
 other bits in the existing coalesced write), token + paired + Origin/Host checked
-(`hub_debug_gate`, pure, tested). Companion: `bureau screenshot [out.png]`, `bureau perf [--json]`.
+(`hub_route_gate`, pure, tested). Companion: `bureau screenshot [out.png]`, `bureau perf [--json]`.
 PROTOCOL.md "Debug pages", docs/SECURITY.md. Idea from Desk Hub (MIT), code written new.
 
 Verified: host tests (`test_hub` gate / BMP header / perf JSON, new `test_perf`, `test_settings`),
@@ -118,6 +180,13 @@ Not run on the board: host tests, simulator renders and an ESP-IDF 6.1.1 build o
 
 Not run on the board: host tests, simulator renders, companion tests and an ESP-IDF 6.1.1 build only.
 
+- **One route gate** (ADR 0004): `hub_server.c`'s `ROUTES[]` table registers both listeners and
+  `hub_route_gate()` (pure, `tests/test_hub.c`) decides who may call each route; route modules
+  export handlers only. `/update*` got no Host check (the companion's Host is whatever it
+  connects to). Phase 6 is the `PLAIN_*` values. `ota.c` is image writing and rollback;
+  `ota_ask.c` is the question's HTTP side; a refused request no longer hides the progress sheet.
+  The dialog's timing is `oc_dialog_*` in `ota_consent.c` (host-tested); `ui_setting_on()` is the
+  cross-task read of a setting. Not run on the board.
 - Firmware updates ask on the board first (`ota_consent.c`, tested in `tests/test_ota_consent.c`;
   dialog in `ui.c`; protocol in PROTOCOL.md "Allow on the board first"). Setting
   `SET_CONFIRM_UPDATES`, on by default. To check on the board: the question wakes a dark screen;

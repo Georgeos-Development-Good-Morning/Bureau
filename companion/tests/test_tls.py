@@ -18,6 +18,7 @@ import threading
 import pytest
 import websockets
 
+from bureau.board import BoardLink
 from bureau import debug, ota, pairing, providers, tls
 from bureau.app import Companion
 from bureau.config import Config
@@ -63,10 +64,10 @@ def test_saved_certificate_roundtrip(tmp_path, board_id):
 
 def test_config_url_never_plaintext_with_a_certificate(board_id):
     pem, _, _ = board_id
-    assert Config(host="b.local", port=80).url == "ws://b.local:80/ws"
-    assert Config(host="b.local", port=80, tls_port=8443, board_cert=pem).url == "wss://b.local:8443/ws"
-    assert tls.base_url("b.local", 80, "") == "http://b.local:80"
-    assert tls.base_url("b.local", 80, pem, 443) == "https://b.local:443"
+    assert BoardLink("b.local", 80).url == "ws://b.local:80/ws"
+    assert BoardLink("b.local", 80, 8443, cert=pem).url == "wss://b.local:8443/ws"
+    assert BoardLink("b.local", 80).base_url == "http://b.local:80"
+    assert BoardLink("b.local", 80, 443, cert=pem).base_url == "https://b.local:443"
 
 
 def test_config_loads_the_saved_certificate(tmp_path, board_id):
@@ -77,7 +78,7 @@ def test_config_loads_the_saved_certificate(tmp_path, board_id):
     assert config.load(tmp_path / "config.toml").board_cert == ""
     tls.save_cert(pem, tmp_path)
     cfg = config.load(tmp_path / "config.toml")
-    assert cfg.board_cert == pem and cfg.tls_port == 8443 and cfg.url.startswith("wss://")
+    assert cfg.board_cert == pem and cfg.tls_port == 8443 and BoardLink.from_config(cfg).url.startswith("wss://")
 
 
 # ---- handshakes ---------------------------------------------------------------------------------
@@ -144,7 +145,7 @@ async def test_pair_over_wss_then_sign_in(board_id):
     board.pair_code = "482913"
     server, port = await _serve_tls(board, crt, key)
     try:
-        token = await pairing.request_token("127.0.0.1", port, "482913", "laptop", "0.1.0", "linux", cert=pem)
+        token = await pairing.request_token(BoardLink("127.0.0.1", 1, port, cert=pem), "482913", "laptop", "0.1.0", "linux")
         assert board.token == token and board.paired == ["laptop"]
         cfg = Config(host="127.0.0.1", port=1, tls_port=port, token=token, board_cert=pem)
         task = asyncio.create_task(Companion(cfg, providers.load()).run(once=True))
@@ -161,7 +162,7 @@ async def test_pairing_refuses_another_boards_certificate(board_id, other_id):
     server, port = await _serve_tls(board, other_id[1], other_id[2])
     try:
         with pytest.raises(OSError) as e:
-            await pairing.request_token("127.0.0.1", port, "482913", "laptop", "0", "linux", cert=board_id[0])
+            await pairing.request_token(BoardLink("127.0.0.1", 1, port, cert=board_id[0]), "482913", "laptop", "0", "linux")
         assert tls.is_changed(e.value)
         assert board.paired == [] and board.pair_code == "482913"   # the code never left this computer
     finally:
@@ -176,7 +177,7 @@ async def test_no_fallback_to_plaintext_once_paired(board_id):
     port = server.sockets[0].getsockname()[1]
     try:
         cfg = Config(host="127.0.0.1", port=port, tls_port=port, token="tok", board_cert=board_id[0])
-        assert cfg.url.startswith("wss://")
+        assert BoardLink.from_config(cfg).url.startswith("wss://")
         await asyncio.wait_for(Companion(cfg, providers.load()).run(once=True), 10)
         assert board.hello is None
     finally:
@@ -197,7 +198,7 @@ async def test_a_changed_certificate_is_reported_and_never_signed_in(board_id, o
 
 
 # ---- `bureau pair` ------------------------------------------------------------------------------
-def _run_pair(port, answers, peek, saved, tmp_path, tls_said=True):
+def _run_pair(port, answers, peek, saved, tmp_path, tls_said=True, saved_cert="", plaintext=False):
     found = [pairing.Board("Bureau", "127.0.0.1", 1, "127.0.0.1", tls_port=port if tls_said else 0)]
     out: list[str] = []
     it = iter(answers)
@@ -205,7 +206,8 @@ def _run_pair(port, answers, peek, saved, tmp_path, tls_said=True):
                        save=lambda t: saved.update(token=t), find=lambda: found, out=out.append,
                        cfg_tls_port=port, peek=peek,
                        save_cert=lambda pem: saved.update(cert=pem),
-                       forget_cert=lambda: saved.update(forgot=True))
+                       forget_cert=lambda: saved.update(forgot=True),
+                       load_cert=lambda: saved_cert, plaintext=plaintext)
     return code, out
 
 
@@ -276,22 +278,65 @@ def test_pair_command_wont_drop_to_plaintext_when_the_board_said_tls(tmp_path):
     assert any("not pairing without encryption" in line for line in out)
 
 
-def test_pair_command_with_an_older_board_forgets_an_old_certificate(tmp_path, monkeypatch):
-    """No `tls=` in its mDNS record: paired over ws:// as before, and a certificate saved for some
-    earlier board no longer applies."""
-    async def fake_request(host, port, code, name, version, os_name, timeout=10.0, cert=""):
-        assert not cert and port == 1
+def _plain_request(monkeypatch):
+    async def fake_request(link, code, name, version, os_name, timeout=10.0):
+        assert not link.cert and link.active_port == 1
         return "f" * 64
 
     monkeypatch.setattr(pairing, "request_token", fake_request)
 
-    def no_peek(*a, **k):
-        raise AssertionError("an older board isn't asked for a certificate")
 
+def _no_peek(*a, **k):
+    raise AssertionError("an older board isn't asked for a certificate")
+
+
+def _failing_peek(*a, **k):
+    raise OSError("connection refused")
+
+
+def test_pair_command_with_an_older_board_and_no_saved_cert_pairs_in_plaintext(tmp_path, monkeypatch):
+    """No `tls=` in its mDNS record and nothing saved: paired over ws:// as before."""
+    _plain_request(monkeypatch)
     saved: dict = {}
-    code, out = _run_pair(0, ["482913"], no_peek, saved, tmp_path, tls_said=False)
+    code, out = _run_pair(0, ["482913"], _no_peek, saved, tmp_path, tls_said=False)
     assert code == 0, out
     assert saved == {"token": "f" * 64, "forgot": True}
+    assert any("without encryption" in line for line in out)
+
+
+def test_pair_command_failing_probe_without_saved_cert_pairs_in_plaintext(tmp_path, monkeypatch):
+    _plain_request(monkeypatch)
+    saved: dict = {}
+    code, out = _run_pair(9, ["482913"], _failing_peek, saved, tmp_path, tls_said=False)
+    assert code == 0, out
+    assert saved["token"] == "f" * 64
+
+
+def test_pair_command_with_saved_cert_refuses_when_tls_probe_fails(tmp_path, monkeypatch):
+    _plain_request(monkeypatch)
+    saved: dict = {}
+    code, out = _run_pair(9, ["482913"], _failing_peek, saved, tmp_path, tls_said=False, saved_cert="PEM")
+    assert code == 1, out
+    assert saved == {}   # cert not forgotten, token not saved
+    assert any("--plaintext" in line for line in out)
+
+
+def test_pair_command_with_saved_cert_refuses_when_mdns_has_no_tls(tmp_path, monkeypatch):
+    _plain_request(monkeypatch)
+    saved: dict = {}
+    code, out = _run_pair(0, ["482913"], _no_peek, saved, tmp_path, tls_said=False, saved_cert="PEM")
+    assert code == 1, out
+    assert saved == {}
+
+
+def test_pair_command_with_saved_cert_and_plaintext_flag_forgets_it(tmp_path, monkeypatch):
+    _plain_request(monkeypatch)
+    saved: dict = {}
+    code, out = _run_pair(0, ["482913"], _no_peek, saved, tmp_path, tls_said=False, saved_cert="PEM",
+                          plaintext=True)
+    assert code == 0, out
+    assert saved == {"token": "f" * 64, "forgot": True}
+    assert any("WITHOUT encryption" in line for line in out)
 
 
 # ---- updates and debug pages over https ---------------------------------------------------------
@@ -335,27 +380,28 @@ def https_board(board_id):
 
 def test_update_over_https_with_the_saved_certificate(board_id, https_board):
     pem = board_id[0]
-    asked = ota.ask_board("127.0.0.1", 1, "tok", cert=pem, tls_port=https_board)
+    link = BoardLink("127.0.0.1", 1, https_board, token="tok", cert=pem)
+    asked = ota.ask_board(link)
     assert asked.kind == "allowed" and asked.grant == "0123456789abcdef"
-    ok, msg = ota.post_image("127.0.0.1", 1, "tok", b"\xe9" + b"\0" * 64, grant=asked.grant, cert=pem,
-                             tls_port=https_board)
+    ok, msg = ota.post_image(link, b"\xe9" + b"\0" * 64, grant=asked.grant)
     assert ok, msg
     assert [(m, p) for m, p, _ in _BoardHTTP.seen] == [("POST", "/update/request"), ("POST", "/update")]
     assert all(t == "tok" for _, _, t in _BoardHTTP.seen)
 
 
 def test_update_refuses_another_boards_certificate(other_id, https_board):
-    asked = ota.ask_board("127.0.0.1", 1, "tok", cert=other_id[0], tls_port=https_board)
+    link = BoardLink("127.0.0.1", 1, https_board, token="tok", cert=other_id[0])
+    asked = ota.ask_board(link)
     assert asked.kind == "error" and "pair" in asked.message
-    ok, msg = ota.post_image("127.0.0.1", 1, "tok", b"\xe9", cert=other_id[0], tls_port=https_board)
+    ok, msg = ota.post_image(link, b"\xe9")
     assert not ok and "pair" in msg
     assert _BoardHTTP.seen == []   # the token never left this computer
 
 
 def test_debug_pages_over_https(board_id, other_id, https_board, capsys):
-    assert debug.perf("127.0.0.1", 1, "tok", cert=board_id[0], tls_port=https_board)
+    assert debug.perf(BoardLink("127.0.0.1", 1, https_board, token="tok", cert=board_id[0]))
     assert _BoardHTTP.seen == [("GET", "/debug/perf", "tok")]
-    assert not debug.perf("127.0.0.1", 1, "tok", cert=other_id[0], tls_port=https_board)
+    assert not debug.perf(BoardLink("127.0.0.1", 1, https_board, token="tok", cert=other_id[0]))
     assert "pair" in capsys.readouterr().out
 
 

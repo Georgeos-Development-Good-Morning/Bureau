@@ -14,7 +14,10 @@ board's screen. Nothing is sent over that connection, and nothing it returns is 
 person says the fingerprints match.
 
 Without a saved certificate (paired before the board had TLS) the companion keeps using plain
-ws:// and http:// as before; with one it never falls back to them. Standard library only.
+ws:// and http:// as before; with one it never falls back to them, and a running companion that
+has had a certificate never drops it (board.py re-reads it with the token before every connection;
+pairing with an older board needs a restart). Other modules reach the board through the Board
+link (board.py), not through these functions. Standard library only.
 """
 
 from __future__ import annotations
@@ -136,8 +139,3 @@ def opener(pem: str) -> urllib.request.OpenerDirector:
     if pem:
         handlers.append(_PinnedHandler(pem))
     return urllib.request.build_opener(*handlers)
-
-
-def base_url(host: str, port: int, pem: str, tls_port: int = TLS_PORT) -> str:
-    """Where the board's HTTP endpoints are: https on tls_port with a saved certificate, else http."""
-    return f"https://{host}:{tls_port}" if pem else f"http://{host}:{port}"

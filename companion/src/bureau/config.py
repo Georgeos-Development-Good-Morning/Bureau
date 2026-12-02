@@ -10,11 +10,13 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import sys
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from .paths import config_dir  # noqa: F401  (re-exported: config.config_dir())
+from .protocol import board_can_send_id
 from .providers.base import Shortcut
 from .providers.common.claude import ClaudeConfig
 from .providers.common.countdowns import CountdownConfig
@@ -35,11 +37,41 @@ log = logging.getLogger(__name__)
 RELEASES_REPO = "Georgeos-Development-Good-Morning/Bureau"
 
 KEYRING_SERVICE = "bureau"
-KEYRING_USER = "board-token"
-KEYRING_STM_USER = "stm-api-key"
-KEYRING_TRANSIT_APP_USER = "transit-app-api-key"
-KEYRING_GITHUB_USER = "github-token"
-KEYRING_GOVEE_USER = "govee-api-key"
+
+
+@dataclass(frozen=True)
+class Secret:
+    """One value kept in the OS keychain (or an environment variable instead). One row here drives
+    reading and writing it, the log filter, `bureau doctor` and its `set-*` command."""
+    name: str          # how code asks for it: get_secret("github")
+    env: str           # the environment variable that overrides the keychain
+    keyring_user: str  # its entry in the keychain
+    attr: str          # where it sits in a loaded Config ("github.token")
+    label: str         # `bureau doctor`
+    command: str       # the `bureau set-*` subcommand
+    prompt: str
+    help: str
+
+    def value(self, cfg: "Config") -> str:
+        obj = cfg
+        for part in self.attr.split("."):
+            obj = getattr(obj, part)
+        return obj
+
+
+SECRETS = (
+    Secret("token", "BUREAU_TOKEN", "board-token", "token", "board token", "set-token", "Board token: ",
+           "store a board token by hand in the OS keychain (pairing is easier)"),
+    Secret("stm", "BUREAU_STM_KEY", "stm-api-key", "transit.api_key", "STM key", "set-stm-key", "STM API key: ",
+           "store the STM (Montréal transit) API key in the OS keychain"),
+    Secret("transit", "BUREAU_TRANSIT_KEY", "transit-app-api-key", "transit_app.api_key", "Transit key",
+           "set-transit-key", "Transit API key: ", "store a Transit app (transitapp.com) API key in the OS keychain"),
+    Secret("github", "BUREAU_GITHUB_TOKEN", "github-token", "github.token", "GitHub token", "set-github-token",
+           "GitHub token: ", "store a GitHub personal access token in the OS keychain"),
+    Secret("govee", "BUREAU_GOVEE_KEY", "govee-api-key", "govee_api_key", "Govee API key", "set-govee-key",
+           "Govee API key: ", "store a Govee API key in the OS keychain (for light scenes)"),
+)
+_BY_NAME = {s.name: s for s in SECRETS}
 
 EXAMPLE = """\
 # Bureau companion config
@@ -196,7 +228,8 @@ icon = "lock"
 #
 # [updates]
 # firmware = true          # false: never look
-# interval_h = 6           # hours between looks
+# interval_h = 6           # hours between looks (1-168), for the firmware and the companion
+# companion = true         # also offer new companion versions in the tray (on in the installed build)
 # repo = "owner/name"      # where releases are (the default is this project's)
 """
 
@@ -210,8 +243,9 @@ class UpdatesConfig:
     """`[updates]`: firmware found on GitHub Releases is offered to the board (its own tap
     always decides; nothing installs unasked)."""
     firmware: bool = True
-    interval_h: float = 6.0
+    interval_h: float = 6.0     # 1-168; both updaters (firmware here, the companion's own: selfupdate.py)
     repo: str = RELEASES_REPO
+    companion: bool = False     # offer the companion's own update (tray); on by default in the installed build
 
 
 @dataclass
@@ -226,6 +260,7 @@ class Config:
     transit_app: TransitAppConfig = field(default_factory=TransitAppConfig)
     github: GithubConfig = field(default_factory=GithubConfig)
     lights: list[LightConfig] = field(default_factory=list)
+    skipped_lights: list[str] = field(default_factory=list)   # why each unusable [[lights]] entry was left out
     govee_api_key: str = ""   # scenes for Govee lights (cloud); colours work without it
     countdowns: CountdownConfig = field(default_factory=CountdownConfig)
     sites: list[Site] = field(default_factory=list)
@@ -233,72 +268,36 @@ class Config:
     lyrics: LyricsConfig = field(default_factory=LyricsConfig)
     updates: UpdatesConfig = field(default_factory=UpdatesConfig)
 
-    @property
-    def url(self) -> str:
-        if self.board_cert:   # never plaintext once the board's certificate is saved (tls.py)
-            return f"wss://{self.host}:{self.tls_port}/ws"
-        return f"ws://{self.host}:{self.port}/ws"
-
     def shortcut(self, sid: str) -> Shortcut | None:
         return next((s for s in self.shortcuts if s.id == sid), None)
 
 
-def _get_secret(env_var: str, user: str) -> str:
-    if env := os.environ.get(env_var):
+def get_secret(name: str) -> str:
+    """The value of a Secret: its environment variable if set, else the OS keychain, else ""."""
+    sec = _BY_NAME[name]
+    if env := os.environ.get(sec.env):
         return env
     try:
         import keyring
 
-        return keyring.get_password(KEYRING_SERVICE, user) or ""
+        return keyring.get_password(KEYRING_SERVICE, sec.keyring_user) or ""
     except Exception as e:
-        log.warning("couldn't read the keychain (%s); set %s instead", e, env_var)
+        log.warning("couldn't read the keychain (%s); set %s instead", e, sec.env)
         return ""
 
 
-def _set_secret(user: str, value: str) -> None:
+def set_secret(name: str, value: str) -> None:
     import keyring
 
-    keyring.set_password(KEYRING_SERVICE, user, value)
+    keyring.set_password(KEYRING_SERVICE, _BY_NAME[name].keyring_user, value)
 
 
 def get_token() -> str:
-    return _get_secret("BUREAU_TOKEN", KEYRING_USER)
+    return get_secret("token")
 
 
 def set_token(token: str) -> None:
-    _set_secret(KEYRING_USER, token)
-
-
-def get_stm_key() -> str:
-    return _get_secret("BUREAU_STM_KEY", KEYRING_STM_USER)
-
-
-def set_stm_key(key: str) -> None:
-    _set_secret(KEYRING_STM_USER, key)
-
-
-def get_transit_app_key() -> str:
-    return _get_secret("BUREAU_TRANSIT_KEY", KEYRING_TRANSIT_APP_USER)
-
-
-def set_transit_app_key(key: str) -> None:
-    _set_secret(KEYRING_TRANSIT_APP_USER, key)
-
-
-def get_github_token() -> str:
-    return _get_secret("BUREAU_GITHUB_TOKEN", KEYRING_GITHUB_USER)
-
-
-def set_github_token(token: str) -> None:
-    _set_secret(KEYRING_GITHUB_USER, token)
-
-
-def get_govee_key() -> str:
-    return _get_secret("BUREAU_GOVEE_KEY", KEYRING_GOVEE_USER)
-
-
-def set_govee_key(key: str) -> None:
-    _set_secret(KEYRING_GOVEE_USER, key)
+    set_secret("token", token)
 
 
 def load(path: Path | None = None) -> Config:
@@ -337,7 +336,7 @@ def _build(raw: dict, folder: Path) -> Config:
     if "transit" in raw:  # only look for the key when the section is there
         t = raw["transit"]
         transit = TransitConfig(
-            api_key=get_stm_key(),
+            api_key=get_secret("stm"),
             metro=bool(t.get("metro", True)),
             stops=[Stop(stop=str(s["stop"]), route=str(s.get("route", "")), label=str(s.get("label", "")))
                    for s in t.get("stops", [])],
@@ -349,7 +348,7 @@ def _build(raw: dict, folder: Path) -> Config:
         t = raw["transit_app"]
         hours = t.get("hours", [])
         transit_app = TransitAppConfig(
-            api_key=get_transit_app_key(),
+            api_key=get_secret("transit"),
             stops=[AppStop(stop=str(s["stop"]), route=str(s.get("route", "")), label=str(s.get("label", "")))
                    for s in t.get("stops", [])],
             windows=[parse_window(str(h)) for h in ([hours] if isinstance(hours, str) else hours)],
@@ -363,7 +362,7 @@ def _build(raw: dict, folder: Path) -> Config:
             log.warning("[transit_app] is set but there is no key; run `bureau set-transit-key`")
     github = GithubConfig()
     if "github" in raw:  # only look for the token when the section is there
-        github = GithubConfig(token=get_github_token(),
+        github = GithubConfig(token=get_secret("github"),
                               repos=[str(r) for r in raw["github"].get("repos", [])])
         if not github.token:
             log.warning("[github] is set but there is no token; run `bureau set-github-token`")
@@ -372,15 +371,24 @@ def _build(raw: dict, folder: Path) -> Config:
         names = x.get("scenes", [])
         return tuple(str(n) for n in ([names] if isinstance(names, str) else names))
 
-    lights = [
-        LightConfig(id=str(x["id"]), name=str(x.get("name", x["id"])), kind=str(x.get("kind", "")),
-                    ip=str(x.get("ip", "")), device=str(x.get("device", "")), shortcut=str(x.get("shortcut", "")),
-                    on=str(x.get("on", "")), off=str(x.get("off", "")), sku=str(x.get("sku", "")),
-                    scenes=scene_names(x), address=str(x.get("address", "")), dialect=str(x.get("dialect", "")))
-        for x in raw.get("lights", [])
-    ]
+    lights = []
+    skipped_lights = []
+    for n, x in enumerate(raw.get("lights", []), 1):
+        lid = str(x["id"])
+        if not board_can_send_id(lid):
+            # The board drops such a light (PROTOCOL.md, `lights`), so it would never show.
+            why = (f"light {n} ({str(x.get('name', ''))!r}): its id is over 23 bytes or has control "
+                   "characters, which the board drops; it is left out")
+            log.warning("%s", why)
+            skipped_lights.append(why)
+            continue
+        lights.append(
+            LightConfig(id=lid, name=str(x.get("name", x["id"])), kind=str(x.get("kind", "")),
+                        ip=str(x.get("ip", "")), device=str(x.get("device", "")), shortcut=str(x.get("shortcut", "")),
+                        on=str(x.get("on", "")), off=str(x.get("off", "")), sku=str(x.get("sku", "")),
+                        scenes=scene_names(x), address=str(x.get("address", "")), dialect=str(x.get("dialect", ""))))
     # Only look for the key when there is a Govee light to use it for.
-    govee_api_key = get_govee_key() if any(c.kind == "govee" for c in lights) else ""
+    govee_api_key = get_secret("govee") if any(c.kind == "govee" for c in lights) else ""
     cd = raw.get("countdowns", {})
     events = []
     for e in cd.get("events", []):
@@ -428,7 +436,9 @@ def _build(raw: dict, folder: Path) -> Config:
     up = raw.get("updates", {})
     updates = UpdatesConfig(firmware=bool(up.get("firmware", True)),
                             interval_h=min(max(float(up.get("interval_h", 6.0)), 1.0), 168.0),
-                            repo=str(up.get("repo", RELEASES_REPO)))
+                            repo=str(up.get("repo", RELEASES_REPO)),
+                            companion=up["companion"] if isinstance(up.get("companion"), bool)
+                            else bool(getattr(sys, "frozen", False)))
     return Config(
         host=board.get("host", "bureau.local"),
         port=int(board.get("port", 80)),
@@ -441,6 +451,7 @@ def _build(raw: dict, folder: Path) -> Config:
         github=github,
         lights=lights,
         govee_api_key=govee_api_key,
+        skipped_lights=skipped_lights,
         countdowns=countdowns,
         sites=sites,
         claude=claude,
@@ -462,20 +473,13 @@ def write_example(path: Path | None = None) -> Path:
 
 def secrets(cfg: Config) -> list[str]:
     """Every secret value in a loaded config, for the log filter."""
-    return [cfg.token, cfg.transit.api_key, cfg.transit_app.api_key, cfg.github.token, cfg.govee_api_key, *cfg.countdowns.urls]
+    return [*(sec.value(cfg) for sec in SECRETS), *cfg.countdowns.urls]
 
 
 def secret_sources(cfg: Config) -> dict[str, tuple[str, str]]:
-    """name -> (value, where it came from). For `bureau doctor`; callers must not print values."""
-    def src(env: str) -> str:
-        return f"${env}" if os.environ.get(env) else "OS keychain"
-    return {
-        "board token": (cfg.token, src("BUREAU_TOKEN")),
-        "STM key": (cfg.transit.api_key, src("BUREAU_STM_KEY")),
-        "Transit key": (cfg.transit_app.api_key, src("BUREAU_TRANSIT_KEY")),
-        "GitHub token": (cfg.github.token, src("BUREAU_GITHUB_TOKEN")),
-        "Govee API key": (cfg.govee_api_key, src("BUREAU_GOVEE_KEY")),
-    }
+    """label -> (value, where it came from). For `bureau doctor`; callers must not print values."""
+    return {sec.label: (sec.value(cfg), f"${sec.env}" if os.environ.get(sec.env) else "OS keychain")
+            for sec in SECRETS}
 
 
 def _check_permissions(path: Path, raw: dict) -> None:

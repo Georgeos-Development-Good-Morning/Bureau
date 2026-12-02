@@ -210,20 +210,6 @@ static void clock_refresh(void)
     ui_bg(s_greet_dot, focus[0] ? TK.accent : day ? TK.sun : (TK.fill_tiles ? s_tile[T_CLOCK].pal.fg2 : TK.moon));
 }
 
-// The clock's greeting: the time of day, with a little personality at a few moments of the
-// week. Short enough for the clock tile.
-const char *ui_greeting(const struct tm *tm)
-{
-    int h = tm->tm_hour, wd = tm->tm_wday;  // 0 = Sunday
-    if (h < 5) return "Still up?";
-    if (wd == 1 && h < 12) return "New week, let's go";
-    if (wd == 5 && h >= 12 && h < 18) return "Happy Friday";
-    if ((wd == 6 || wd == 0) && h >= 8 && h < 18) return "Happy weekend";
-    int part = h < 12 ? 0 : h < 18 ? 1 : h < 22 ? 2 : 3;
-    static const char *const en[4] = {"Good morning", "Good afternoon", "Good evening", "Good night"};
-    return en[part];
-}
-
 // ---- weather --------------------------------------------------------------------------------
 static void weather_build(lv_obj_t *t, ui_pal_t p)
 {
@@ -791,7 +777,7 @@ static void light_send(const ui_light_t *l, const char *what)
     char id[48];
     snprintf(id, sizeof(id), "%s:%s", l->id, what);
     hub_session_send_action("light", id);
-}
+}  // only for scenes (the tap ledger handles every light)
 
 static void lights_refresh(void);
 
@@ -815,12 +801,8 @@ static void chip_cb(lv_event_t *e)
     // The chip keeps showing the reported state and pulses until the companion confirms the
     // change (the Lights page times the request out); it never claims the light switched.
     // A second tap while that is pending would send another toggle and undo the first.
-    if ((g_ui.lights_pending >> i) & 1) return;
-    if (l->on == 1) g_ui.lights_want &= (uint8_t)~(1u << i);
-    else g_ui.lights_want |= (uint8_t)(1u << i);
-    g_ui.lights_pending |= 1u << i;
-    light_send(l, "toggle");
-    ui_nav_broadcast(UI_EV_LIGHTS);
+    if (ui_taps_pending(i)) return;
+    ui_lights_ask(i, TAP_TOGGLE, l->on == 1 ? 0 : 1);  // sends, starts the clock, tells the pages
 }
 
 static void lights_build(lv_obj_t *t, ui_pal_t p)
@@ -883,7 +865,7 @@ static void lights_refresh(void)
         set_text(s_li_name[i], l->name);
         ui_show(s_li_mark[i], !l->scene && l->on < 0 && l->link == UI_LINK_UNREACHABLE);
         // Tapped but not confirmed yet: the chip breathes (or stays dimmed without animations).
-        ui_pending(s_li_chip[i], (g_ui.lights_pending >> i) & 1);
+        ui_pending(s_li_chip[i], ui_taps_pending(i));
     }
 }
 
@@ -1259,6 +1241,14 @@ static void home_event(int ev)
     case UI_EV_AGENDA:
         refresh_all();
         break;
+    case UI_EV_RESULT: {  // a refused light request ends its chip's pulse
+        static uint32_t seen;
+        if (ui_taps_refusals() != seen) {
+            seen = ui_taps_refusals();
+            refresh_all();
+        }
+        break;
+    }
     case UI_EV_WEATHER:
     case UI_EV_TRANSIT:
     case UI_EV_LIGHTS:

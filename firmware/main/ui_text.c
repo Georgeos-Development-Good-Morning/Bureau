@@ -1,0 +1,143 @@
+// Words and numbers for the screen (ui_text.h). No LVGL.
+#include "ui_text.h"
+
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "sdkconfig.h"
+#include "ui_model.h"
+
+int ui_degrees(float c)
+{
+    float t = g_ui.set.on[SET_FAHRENHEIT] ? c * 9 / 5 + 32 : c;
+    return (int)(t + (t < 0 ? -0.5f : 0.5f));
+}
+
+const char *ui_temp_unit(void) { return g_ui.set.on[SET_FAHRENHEIT] ? "°F" : "°C"; }
+
+const char *ui_weekday(int wday)
+{
+    static const char *const en[7] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    if (wday < 0 || wday > 6) return "";
+    return en[wday];
+}
+
+const char *ui_month(int mon)
+{
+    static const char *const en[12] = {"January", "February", "March", "April", "May", "June", "July",
+                                       "August", "September", "October", "November", "December"};
+    if (mon < 0 || mon > 11) return "";
+    return en[mon];
+}
+
+bool ui_clock_format(char *buf, int n, const struct tm *tm, bool h24)
+{
+    if (tm->tm_year < 120) {  // the clock is not set yet (no SNTP)
+        snprintf(buf, n, "--:--");
+        return false;
+    }
+    if (h24) {
+        snprintf(buf, n, "%02d:%02d", tm->tm_hour, tm->tm_min);
+    } else {
+        int h = tm->tm_hour % 12;
+        snprintf(buf, n, "%d:%02d", h ? h : 12, tm->tm_min);
+    }
+    return true;
+}
+
+bool ui_clock_text(char *buf, int n, int *hour24)
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (hour24) *hour24 = tm.tm_hour;
+    return ui_clock_format(buf, n, &tm, g_ui.set.on[SET_CLOCK_24H]);
+}
+
+void ui_thousands(int v, char *buf, int n)
+{
+    char digits[16];
+    snprintf(digits, sizeof(digits), "%d", v < 0 ? -v : v);
+    int len = (int)strlen(digits), o = 0;
+    if (v < 0 && o < n - 1) buf[o++] = '-';
+    for (int i = 0; i < len && o < n - 1; i++) {
+        if (i > 0 && (len - i) % 3 == 0 && o < n - 1) buf[o++] = ',';
+        if (o < n - 1) buf[o++] = digits[i];
+    }
+    if (n > 0) buf[o] = '\0';
+}
+
+void ui_rate_text(float kbps, char *num, int n, const char **unit)
+{
+    if (!(kbps > 0)) kbps = 0;  // also NaN
+    if (kbps < 1000) {
+        snprintf(num, n, "%d", (int)(kbps + 0.5f));
+        *unit = "kb/s";
+    } else if (kbps < 100000) {
+        snprintf(num, n, "%.1f", kbps / 1000.0f);
+        *unit = "Mb/s";
+    } else if (kbps < 999500) {
+        snprintf(num, n, "%d", (int)(kbps / 1000.0f + 0.5f));
+        *unit = "Mb/s";
+    } else {
+        snprintf(num, n, "%.1f", kbps / 1e6f > 999 ? 999.0f : kbps / 1e6f);
+        *unit = "Gb/s";
+    }
+}
+
+void ui_duration_text(char *buf, int n, int sec, bool short_form)
+{
+    if (sec < 0) sec = 0;
+    int d = sec / 86400, h = sec / 3600 % 24, m = sec / 60 % 60;
+    if (sec < 60) snprintf(buf, n, "%d s", sec);
+    else if (sec < 3600) snprintf(buf, n, "%d min", sec / 60);
+    else if (d == 0 && (short_form || m == 0)) snprintf(buf, n, "%d h", sec / 3600);
+    else if (d == 0) snprintf(buf, n, "%d h %d min", h, m);
+    else if (short_form || h == 0) snprintf(buf, n, "%d d", d);
+    else snprintf(buf, n, "%d d %d h", d, h);
+}
+
+bool ui_night_hour(int h)
+{
+    int start = CONFIG_BUREAU_NIGHT_START, end = CONFIG_BUREAU_NIGHT_END;
+    return start > end ? (h >= start || h < end) : (h >= start && h < end);  // usually spans midnight
+}
+
+bool ui_night_now(void)
+{
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (tm.tm_year < 120) return false;  // clock not set yet
+    return ui_night_hour(tm.tm_hour);
+}
+
+bool ui_morning_hour(int h) { return h >= UI_MORNING_START && h < UI_MORNING_END; }
+
+bool ui_morning_now(void)
+{
+    if (!g_ui.set.on[SET_MORNING] || ui_night_now()) return false;
+    time_t now = time(NULL);
+    struct tm tm;
+    localtime_r(&now, &tm);
+    return tm.tm_year >= 120 && ui_morning_hour(tm.tm_hour);
+}
+
+const char *ui_greeting(const struct tm *tm)
+{
+    int h = tm->tm_hour, wd = tm->tm_wday;  // 0 = Sunday
+    if (h < 5) return "Still up?";
+    if (wd == 1 && h < 12) return "New week, let's go";
+    if (wd == 5 && h >= 12 && h < 18) return "Happy Friday";
+    if ((wd == 6 || wd == 0) && h >= 8 && h < 18) return "Happy weekend";
+    int part = h < 12 ? 0 : h < 18 ? 1 : h < 22 ? 2 : 3;
+    static const char *const en[4] = {"Good morning", "Good afternoon", "Good evening", "Good night"};
+    return en[part];
+}
+
+const char *ui_reason_text(const char *error)
+{
+    // The standard reasons in PROTOCOL.md ("action_result") are already readable English.
+    return error ? error : "";
+}

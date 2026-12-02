@@ -63,3 +63,28 @@ bool oc_consume(oc_t *c, uint32_t now, uint32_t peer, const char *id);
 bool oc_asking(oc_t *c, uint32_t now);
 // Seconds left to answer, 0 when none is open.
 int oc_remaining_s(const oc_t *c, uint32_t now);
+
+// ---- the dialog's timing -------------------------------------------------------------------
+// What the screen does with the question, apart from drawing it (ui.c draws; these decide, on
+// the UI's own millisecond clock, with no LVGL).
+#define OC_ARM_MS  800   // Allow is ignored this long after the dialog appears or the screen wakes
+#define OC_POLL_MS 500   // how often the dialog asks whether the board is still asking
+
+typedef struct {
+    bool shown;
+    uint32_t armed_at;   // Allow counts from armed_at + OC_ARM_MS
+} oc_dialog_t;
+
+// The dialog went up (arms Allow's delay) / came down.
+void oc_dialog_open(oc_dialog_t *d, uint32_t now);
+void oc_dialog_close(oc_dialog_t *d);
+// The screen woke up: the touch that woke it must not answer.
+void oc_dialog_woke(oc_dialog_t *d, uint32_t now);
+// Does a tap on Allow count? Not while the screen is asleep or in the arming delay: the touch that
+// wakes a dark screen (or lands as the dialog appears) is not a decision. Deny always counts.
+bool oc_dialog_allow_counts(const oc_dialog_t *d, uint32_t now, bool screen_asleep);
+// Poll result: the dialog should go away because the board stopped asking (timed out, or
+// answered from another place).
+bool oc_dialog_should_close(const oc_dialog_t *d, bool board_asking);
+// While it is up the screen stays lit (sleep gives way) and Standby does not cover it.
+bool oc_dialog_keeps_screen_lit(const oc_dialog_t *d);

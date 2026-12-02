@@ -37,5 +37,9 @@ the board's DHCP address doesn't matter. docs/WSS_PLAN.md has the phases.
 - Two web servers mean two server tasks reaching the hub session, which ADR 0001 made
   single-threaded: `hub_server.c` serialises every call into the session with one mutex, and
   writes each socket from the task of the server that owns it. The session code is unchanged.
+- The companion reads the token and the certificate together before every connection (the Board
+  link, `board.py`), so pairing again while it runs takes effect on the next connect, and a new
+  token never goes out in clear once a certificate exists. A running companion never drops a
+  certificate it has had: pairing with an older, plaintext board needs a restart.
 - The only unverified TLS read in the companion is `tls.peek_certificate()` at pairing, before
   anything is sent; AGENTS.md says so.

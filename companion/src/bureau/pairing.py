@@ -31,6 +31,7 @@ import time
 from dataclasses import dataclass
 
 from . import tls
+from .board import BoardLink, certificate_changed
 from .protocol import printable
 
 CODE = re.compile(r"^\d{6}$")
@@ -232,20 +233,18 @@ def pair_message(code: str, name: str, version: str, os_name: str) -> str:
         separators=(",", ":"))
 
 
-async def request_token(host: str, port: int, code: str, name: str, version: str, os_name: str,
-                        timeout: float = PAIR_TIMEOUT_S, cert: str = "") -> str:
-    """Sends `pair` and returns the token from `paired`. Raises PairError or OSError. With `cert`
-    (the board's certificate, which the person checked), over wss:// trusting it alone."""
+async def request_token(link: BoardLink, code: str, name: str, version: str, os_name: str,
+                        timeout: float = PAIR_TIMEOUT_S) -> str:
+    """Sends `pair` and returns the token from `paired`. Raises PairError or OSError. A link with
+    a certificate (the board's, which the person checked) goes over wss:// trusting it alone."""
     import websockets
 
     from . import protocol
 
     if not CODE.match(code):
         raise PairError("bad_code", "the code is six digits")
-    url = f"{'wss' if cert else 'ws'}://{host}:{port}/ws"
-    tls_args = {"ssl": tls.board_context(cert), "server_hostname": tls.SERVER_NAME} if cert else {}
-    # proxy=None: straight to the board, never through the system's proxy (the token comes back in it).
-    async with websockets.connect(url, open_timeout=timeout, proxy=None, **tls_args) as ws:
+    # The link connects straight to the board, never through the system's proxy (the token comes back in it).
+    async with websockets.connect(link.url, open_timeout=timeout, **link.connect_args()) as ws:
         await ws.send(pair_message(code, name, version, os_name))
         try:
             raw = await asyncio.wait_for(ws.recv(), timeout)
@@ -268,9 +267,11 @@ def computer_name() -> str:
 
 def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: str | None,
         ask=input, save=None, find=discover, out=print, *, cfg_tls_port: int = tls.TLS_PORT,
-        peek=tls.peek_certificate, save_cert=tls.save_cert, forget_cert=tls.forget_cert) -> int:
+        peek=tls.peek_certificate, save_cert=tls.save_cert, forget_cert=tls.forget_cert,
+        load_cert=tls.load_cert, plaintext: bool = False) -> int:
     """The `bureau pair` command. Returns the exit code. `ask`, `save`, `find`, `out`, `peek`,
-    `save_cert` and `forget_cert` are replaceable for tests."""
+    `save_cert`, `forget_cert` and `load_cert` are replaceable for tests. `plaintext` is the user's
+    explicit consent to pair without TLS when a board certificate is already saved."""
     from . import __version__, config
     from .providers import load as load_providers
 
@@ -315,8 +316,21 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
                 out(f"the board says it speaks TLS on port {tls_port} but that failed ({printable(e, 120)}): "
                     "not pairing without encryption. Check the network and try again.")
                 return 1
-            out(f"no TLS answer from {target_host}:{tls_port} (older firmware?): pairing without encryption.")
+            out(f"no TLS answer from {target_host}:{tls_port} (older firmware?).")
             cert = ""
+    if not cert:
+        if load_cert():
+            # A saved certificate means some board here spoke TLS: never drop to plaintext silently.
+            if not plaintext:
+                out("a board certificate is saved, but this pairing would go without encryption: not pairing. "
+                    "Check the board's address and network and try again. If you really mean to pair without "
+                    "encryption (older firmware, or the mock board), run `bureau pair --plaintext`; that "
+                    "forgets the saved certificate.")
+                return 1
+            out("warning: pairing WITHOUT encryption (--plaintext). The token will travel in clear and the "
+                "saved board certificate will be forgotten.")
+        else:
+            out("pairing without encryption: the token will travel in clear on this network.")
     if cert:
         out(f"The board's fingerprint here: {tls.fingerprint(cert)}")
         if ask("Does the board's screen show the same fingerprint? [y/N] ").strip().lower() not in ("y", "yes"):
@@ -332,16 +346,16 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
     except Exception:
         os_name = platform.system().lower()
     try:
-        token = asyncio.run(request_token(target_host, tls_port if cert else target_port, code,
-                                          name or computer_name(), __version__, os_name, cert=cert))
+        link = BoardLink(target_host, target_port, tls_port, cert=cert)
+        token = asyncio.run(request_token(link, code, name or computer_name(), __version__, os_name))
     except PairError as e:
         out(f"pairing failed: {e}")
         return 1
     except (OSError, asyncio.TimeoutError) as e:
-        if tls.is_changed(e):
+        if certificate_changed(e):
             out(f"pairing failed: the board's certificate changed during pairing ({printable(e, 120)})")
             return 1
-        out(f"couldn't reach the board at {target_host}:{tls_port if cert else target_port}: {e}")
+        out(f"couldn't reach the board at {link.host}:{link.active_port}: {e}")
         return 1
     # The certificate before the token: a new token without its certificate would be sent in
     # clear; a certificate without a new token only means pairing again.

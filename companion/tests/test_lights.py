@@ -90,3 +90,29 @@ def test_the_first_six_lights_are_kept_whatever_their_kind():
     assert [x["kind"] for x in lights.payload()["lights"]] == ["scene", "light"] * 3
     assert lights.handle("l6:run") == "unknown id" and lights.handle("l7:on") == "unknown id"   # left out
     assert lights.handle("l5:on") is None
+
+
+# The board drops a light whose id is over 23 bytes of UTF-8 or has control characters.
+OK_ID = "a" * 23
+LONG_ID = "a" * 24
+WIDE_ID = "é" * 12          # 12 characters, 24 bytes
+
+
+def test_check_lights_flags_ids_the_board_drops():
+    assert check_lights({"lights": [{"id": OK_ID}]}) == []
+    for bad in (LONG_ID, WIDE_ID, "desk\nlamp"):
+        assert check_lights({"lights": [{"id": bad}]}) == [
+            "lights[0].id is one the board drops (over 23 bytes, or control characters)"]
+
+
+def test_config_skips_lights_the_board_drops(tmp_path, caplog):
+    from bureau import config
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("".join(f'[[lights]]\nid = "{i}"\nname = "n{n}"\nkind = "shortcuts"\n'
+                           for n, i in enumerate((OK_ID, LONG_ID, WIDE_ID), 1)), encoding="utf-8")
+    c = config.load(cfg)
+    assert [lc.id for lc in c.lights] == [OK_ID]
+    assert len(c.skipped_lights) == 2
+    assert "light 2 ('n2')" in c.skipped_lights[0] and "light 3 ('n3')" in c.skipped_lights[1]
+    assert LONG_ID not in caplog.text and "light 2" in caplog.text

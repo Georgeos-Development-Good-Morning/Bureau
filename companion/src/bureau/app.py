@@ -11,6 +11,7 @@ import os
 import re
 import ssl
 import time
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
 
@@ -18,6 +19,7 @@ import websockets
 from websockets.exceptions import ConnectionClosed
 
 from . import __version__, art, protocol, tls
+from .board import AuthError, BoardBusy, BoardLink
 from .claude_hook import session_id8
 from .config import Config
 from .cover import Cover
@@ -63,25 +65,64 @@ ACTION_TIMEOUT_S = 10.0
 ALERT_GAP_S = 20.0                  # lights turn red at most this often, however many sessions ask
 
 
-class AuthError(RuntimeError):
-    pass
-
-
 BUSY_RETRY_S = 10.0   # while another companion has the board: how often to look again
+BACKOFF_START_S = 1.0
+BACKOFF_MAX_S = 30.0
+REFUSED_RETRY_S = 30.0   # after the board refused our token or its certificate changed
 
 
-class BoardBusy(RuntimeError):
-    """Another companion has the board: it took over (`replaced`) or keeps it (`busy`)."""
+# ---- the reconnect policy ---------------------------------------------------------------------
+# What the loop does after each connection attempt, as a pure function (no sockets, no clock):
+# how long to wait, what the tray shows, how loudly to log, whether to keep deferring to
+# another companion. `Companion.run` only carries it out.
 
-    def __init__(self, code: str, by: str) -> None:
-        super().__init__(code)
-        self.code = code
-        self.by = by
+@dataclass(frozen=True)
+class Step:
+    """What to do after one attempt. `state` None leaves the tray as it is; `log_level` None
+    logs nothing for this outcome (the loop adds the wording); `delay` is the backoff for the
+    attempt after the next one."""
+    state: str | None
+    detail: str
+    sleep_s: float
+    delay: float
+    log_level: int | None
+    keep_yielding: bool
 
-    def describe(self) -> str:
-        who = f"another companion (on {self.by})" if self.by else "another companion"
-        verb = "took over" if self.code == "replaced" else "is using"
-        return f"{who} {verb} the board"
+
+def connecting(yielding: bool, state: str) -> tuple[int, bool]:
+    """Before an attempt: (level of the "connecting" line, whether the tray shows "connecting").
+    Quiet while waiting for another companion; an error stays on show until something changes."""
+    return (logging.DEBUG if yielding else logging.INFO), (not yielding and state != "error")
+
+
+def next_step(outcome: str, delay: float, session_s: float | None, yielding: bool, *,
+              detail: str = "", credentials_changed: bool = False) -> Step:
+    """`outcome`: "closed" (a session that ended quietly), "busy" (another companion has the
+    board; `detail` says who), "auth" (our token was refused; `credentials_changed`: a new one is
+    available), "certificate" (not the board we paired with), "lost" (the connection failed or
+    dropped) or "crashed" (a bug). `delay`: the current backoff; `session_s`: how long the
+    session was up, None if it never was."""
+    state, text, level, keep = None, "", None, yielding
+    if outcome == "busy":
+        # Steady: be back soon after the other one stops.
+        return Step("busy", detail, BUSY_RETRY_S, BACKOFF_START_S, logging.WARNING, True)
+    if outcome == "auth":
+        keep = False   # a different problem now: stop deferring to another companion
+        state, text = "error", "the board rejected this computer; pair again"
+        level, delay = (logging.INFO, BACKOFF_START_S) if credentials_changed else (logging.ERROR, REFUSED_RETRY_S)
+    elif outcome == "certificate":
+        # Never falls back to plaintext; says so, and keeps trying slowly.
+        keep = False
+        state, text = "error", "the board's certificate changed; pair again"
+        level, delay = logging.ERROR, REFUSED_RETRY_S
+    elif outcome == "lost":
+        # While waiting for another companion, a failed retry is expected: keep quiet.
+        level = logging.DEBUG if yielding else logging.WARNING
+    elif outcome == "crashed":
+        level = logging.ERROR
+    if session_s is not None and session_s >= STABLE_SESSION_S:
+        delay = BACKOFF_START_S   # a real connection; a board that accepts and drops keeps backing off
+    return Step(state, text, delay, min(delay * 2, BACKOFF_MAX_S), level, keep)
 
 
 def _board_busy(msg: Message) -> BoardBusy | None:
@@ -147,12 +188,12 @@ def clean_diag(data: dict[str, Any]) -> dict[str, Any]:
 
 
 class Companion:
-    def __init__(self, config: Config, providers: Providers,
-                 token_source: Callable[[], str] | None = None) -> None:
+    def __init__(self, config: Config, providers: Providers, link: BoardLink | None = None) -> None:
         self.config = config
-        # Where a new token can be read after the board refuses ours (`bureau run`: the
-        # keychain, so `bureau pair` run meanwhile takes effect without a restart).
-        self._token_source = token_source
+        # How to reach the board: its address and the token and certificate together, re-read
+        # on every connect (`bureau run`: from the keychain and config folder, so a `bureau
+        # pair` run meanwhile takes effect without a restart).
+        self.link = link or BoardLink.from_config(config)
         self.p = providers
         self._trouble = Troubles(log)        # what last went wrong per part, to log changes only
         # One source for the Transit tab: the Transit app's API when it is set up, else the STM's.
@@ -172,8 +213,7 @@ class Companion:
         self.cover = Cover(lambda: self.p.media.artwork())   # the album cover the board has
         self.last_diag: dict[str, Any] | None = None   # the board's last `diag`
         self.board_firmware: str | None = None         # its firmware version, from `welcome`
-        self.updater = Updater(config.host, config.port, config.token, repo=config.updates.repo,
-                               cert=config.board_cert, tls_port=config.tls_port,
+        self.updater = Updater(self.link, repo=config.updates.repo,
                                github_token=config.github.token, interval_h=config.updates.interval_h,
                                computer=clip_utf8(computer_name(), 31))
         self._yielding: BoardBusy | None = None   # set while another companion has the board
@@ -364,7 +404,7 @@ class Companion:
 
     # ---- session ------------------------------------------------------------
     async def session(self, ws) -> None:
-        hello = protocol.hello(self.config.token, __version__, self.p.os_name, self.capabilities,
+        hello = protocol.hello(self.link.token, __version__, self.p.os_name, self.capabilities,
                                computer=clip_utf8(computer_name(), 31), yield_=self._yielding is not None)
         await ws.send(hello.encode())
 
@@ -419,8 +459,6 @@ class Companion:
     async def _firmware_updates(self) -> None:
         """Looks for newer firmware on GitHub now and then and offers it to the board (updates.py).
         The board's own question decides; a failure here never ends the session."""
-        # The token may have changed since this companion started (`bureau pair` meanwhile).
-        self.updater.token = self.config.token
         try:
             await self.updater.run(lambda: self.board_firmware)
         except asyncio.CancelledError:
@@ -458,95 +496,94 @@ class Companion:
 
         self._alerting = asyncio.ensure_future(go())
 
-    def _tls_args(self) -> dict[str, Any]:
-        """websockets.connect() arguments for wss:// to a paired board (none for plain ws://)."""
-        if not self.config.board_cert:
-            return {}
-        return {"ssl": tls.board_context(self.config.board_cert), "server_hostname": tls.SERVER_NAME}
-
-    def _reload_token(self) -> bool:
-        """After the board refused our token: True if the token source now has another one
-        (`bureau pair` ran while this companion was running), which is used from now on."""
-        if self._token_source is None:
-            return False
-        try:
-            fresh = self._token_source()
-        except Exception as e:
-            log.debug("couldn't read the token again: %s", e)
-            return False
-        if not fresh or fresh == self.config.token:
-            return False
-        from . import redact
-
-        redact.install([fresh])   # kept out of the logs like the first one
-        self.config.token = fresh
-        return True
-
     async def run(self, once: bool = False) -> None:
-        """Connect, and keep reconnecting with backoff. `once` is for tests."""
-        delay = 1.0
+        """Connect, and keep reconnecting with backoff (`next_step` says how). `once` is for tests."""
+        delay = BACKOFF_START_S
         while True:
             auth_failed: AuthError | None = None
             busy_now = False
             up_since: float | None = None
+            step: Step | None = None
+
+            def took(outcome: str, **kw) -> Step:
+                """The policy's answer for this outcome; the first one in a round decides."""
+                nonlocal step
+                session_s = None if up_since is None else time.monotonic() - up_since
+                answer = next_step(outcome, delay, session_s, bool(self._yielding), **kw)
+                step = step or answer
+                return answer
+
+            # The token and the certificate are read together, fresh, before every connection.
+            self.link.refresh()
             try:
-                # Quiet while waiting for another companion: one line when it starts, one when it ends.
-                log.log(logging.DEBUG if self._yielding else logging.INFO, "connecting to %s", self.config.url)
-                if not self._yielding and self.state != "error":
+                level, show = connecting(bool(self._yielding), self.state)
+                log.log(level, "connecting to %s", self.link.url)
+                if show:
                     self.set_state("connecting", "")
-                # proxy=None: the board is on the LAN, and `hello` carries its token. The system's
-                # proxy must never be handed that (websockets uses one by default). With the board's
-                # certificate saved, wss:// trusting that certificate alone (tls.py).
-                async with websockets.connect(self.config.url, open_timeout=CONNECT_TIMEOUT_S,
-                                              proxy=None, **self._tls_args()) as ws:
+                # The link connects straight to the board (proxy=None: `hello` carries its token),
+                # and with the board's certificate saved, wss:// trusting that certificate alone.
+                async with websockets.connect(self.link.url, open_timeout=CONNECT_TIMEOUT_S,
+                                              **self.link.connect_args()) as ws:
                     up_since = time.monotonic()
                     await self.session(ws)
+                took("closed")
             except* BoardBusy as eg:
                 busy = eg.exceptions[0]
+                answer = took("busy", detail=busy.describe())
                 if not self._yielding or self._yielding.by != busy.by:
-                    log.warning("%s; waiting, and trying again every %g s. Two companions on one board "
-                                "keep replacing each other: stop one (`bureau autostart --status`).",
-                                busy.describe(), BUSY_RETRY_S)
+                    log.log(answer.log_level, "%s; waiting, and trying again every %g s. Two companions on one "
+                            "board keep replacing each other: stop one (`bureau autostart --status`).",
+                            busy.describe(), BUSY_RETRY_S)
                 self._yielding = busy
                 busy_now = True
-                self.set_state("busy", busy.describe())
             except* AuthError as eg:
                 auth_failed = eg.exceptions[0]
-                self._yielding = None   # a different problem now: stop deferring to another companion
-                self.set_state("error", "the board rejected this computer; pair again")
-                if self._reload_token():
-                    log.info("board rejected the old token; the keychain has a new one (paired again?): retrying")
-                    delay = 1.0
+                changed = self.link.refresh()   # `bureau pair` ran while we were running?
+                answer = took("auth", credentials_changed=changed)
+                if changed:
+                    log.log(answer.log_level, "board rejected the old token; the keychain has a new one "
+                            "(paired again?): retrying")
                 else:
-                    log.error("board rejected us (%s). Pair again with `bureau pair` (or check `bureau set-token`)",
-                              auth_failed)
-                    delay = 30.0
+                    log.log(answer.log_level, "board rejected us (%s). Pair again with `bureau pair` "
+                            "(or check `bureau set-token`)", auth_failed)
             except* ssl.SSLCertVerificationError as eg:
                 # Not the board this computer paired with: a new identity on the board, or something
-                # in between. Never falls back to plaintext; says so, and keeps trying slowly.
-                self._yielding = None
-                self.set_state("error", "the board's certificate changed; pair again")
-                log.error("%s (%s)", tls.CHANGED_HINT, eg.exceptions[0])
-                delay = 30.0
+                # in between. Never falls back to plaintext.
+                answer = took("certificate")
+                log.log(answer.log_level, "%s (%s)", tls.CHANGED_HINT, eg.exceptions[0])
             except* (OSError, ConnectionClosed, TimeoutError, protocol.ProtocolError) as eg:
+                answer = took("lost")
                 if not busy_now:   # the close that follows `replaced` is already explained
-                    # While waiting for another companion, a failed retry is expected: keep quiet.
-                    log.log(logging.DEBUG if self._yielding else logging.WARNING,
-                            "connection lost: %s", eg.exceptions[0])
+                    log.log(answer.log_level, "connection lost: %s", eg.exceptions[0])
             except* Exception as eg:
                 # A bug somewhere: log it and reconnect instead of exiting.
-                log.error("session crashed, reconnecting", exc_info=eg.exceptions[0])
-            if up_since is not None and time.monotonic() - up_since >= STABLE_SESSION_S:
-                delay = 1.0     # it was a real connection; a board that accepts and drops keeps backing off
+                answer = took("crashed")
+                log.log(answer.log_level, "session crashed, reconnecting", exc_info=eg.exceptions[0])
+            assert step is not None
+            if step.state is not None:
+                self.set_state(step.state, step.detail)
+            if not step.keep_yielding:
+                self._yielding = None
+            delay = step.delay
             if once:
                 if auth_failed:
                     raise auth_failed
                 if busy_now and self._yielding:
                     raise self._yielding   # the board was never ours: not a success
                 return
-            if busy_now:
-                await asyncio.sleep(BUSY_RETRY_S)   # steady: be back soon after the other one stops
-                delay = 1.0
-                continue
-            await asyncio.sleep(delay)
-            delay = min(delay * 2, 30.0)
+            await asyncio.sleep(step.sleep_s)
+
+
+def build_companion(host: str | None = None, port: int | None = None, *, no_token_hint: str) -> Companion:
+    """The companion `bureau run` and the tray both start: the config, the log filter for its
+    secrets, and a Board link whose credentials are re-read on every connect. `host` and `port`
+    are the command line's `--host` / `--port` (see BoardLink.active_port for what the port means)."""
+    from . import config, providers, redact
+    from .board import stored_credentials
+
+    cfg = config.load()
+    redact.install(config.secrets(cfg))
+    link = BoardLink.from_config(cfg, host=host, port=port, source=stored_credentials)
+    if not link.token:
+        log.warning("%s", no_token_hint)
+    return Companion(cfg, providers.load(), link)

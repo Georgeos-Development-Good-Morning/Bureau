@@ -8,6 +8,14 @@ from typing import Any
 
 VERSION = 1
 
+ID_MAX_BYTES = 23       # longest id the board keeps and can send back in `action` (PROTOCOL.md, `config`)
+
+
+def board_can_send_id(s: str) -> bool:
+    """Whether the board keeps this id: at most ID_MAX_BYTES bytes of UTF-8, no control characters."""
+    return len(s.encode("utf-8")) <= ID_MAX_BYTES and not any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in s)
+
+
 # Capabilities the board knows how to show. Providers report a subset of these.
 KNOWN_CAPABILITIES = frozenset({
     "stats.cpu", "stats.ram", "stats.gpu", "stats.disk", "stats.net",

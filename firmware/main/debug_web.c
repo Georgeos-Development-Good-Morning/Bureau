@@ -1,4 +1,4 @@
-// See debug_web.h. Both handlers run in the web server task, like POST /update.
+// See debug_web.h. Both handlers run in a web server task, like POST /update.
 #include "debug_web.h"
 
 #include <stdlib.h>
@@ -11,9 +11,6 @@
 #include "esp_log.h"
 #include "hub_proto.h"
 #include "hub_server.h"
-#include "pair.h"
-#include "settings.h"
-#include "ui_model.h"
 
 static const char *TAG = "debug";
 
@@ -25,39 +22,8 @@ static esp_err_t refuse(httpd_req_t *req, httpd_err_code_t code, const char *why
     return httpd_resp_send_err(req, code, why);
 }
 
-// True if the request may have the page; otherwise the refusal is already sent.
-static bool allowed(httpd_req_t *req, esp_err_t *sent)
+esp_err_t debug_screenshot_handler(httpd_req_t *req)
 {
-    char origin[96] = "", host[96] = "", token[80] = "";
-    // An Origin or Host that doesn't fit is not one of ours: pass something that fails the check.
-    bool origin_fits = httpd_req_get_hdr_value_len(req, "Origin") < sizeof(origin);
-    if (origin_fits) httpd_req_get_hdr_value_str(req, "Origin", origin, sizeof(origin));
-    if (httpd_req_get_hdr_value_len(req, "Host") < sizeof(host)) httpd_req_get_hdr_value_str(req, "Host", host, sizeof(host));
-    switch (hub_debug_gate(g_ui.set.on[SET_DEBUG], origin_fits && hub_server_host_ok(req), origin, host,
-                           !pair_no_credentials())) {
-    case HUB_DEBUG_OFF:
-        *sent = refuse(req, HTTPD_403_FORBIDDEN, "debug pages are off (Settings > Computer)");
-        return false;
-    case HUB_DEBUG_FOREIGN:
-        *sent = refuse(req, HTTPD_403_FORBIDDEN, "not from a web page");
-        return false;
-    case HUB_DEBUG_UNPAIRED:
-        *sent = refuse(req, HTTPD_403_FORBIDDEN, "pair a computer first (bureau pair)");
-        return false;
-    default: break;
-    }
-    if (httpd_req_get_hdr_value_str(req, "X-Bureau-Token", token, sizeof(token)) != ESP_OK ||
-        !hub_server_req_token_ok(req, token)) {  // a wrong token pauses this sender only
-        *sent = refuse(req, HTTPD_401_UNAUTHORIZED, "bad token");
-        return false;
-    }
-    return true;
-}
-
-static esp_err_t screenshot_handler(httpd_req_t *req)
-{
-    esp_err_t sent;
-    if (!allowed(req, &sent)) return sent;
     uint8_t hdr[HUB_BMP_HEADER];
     if (hub_bmp_header(hdr, sizeof(hdr), BOARD_WIDTH, BOARD_HEIGHT) == 0) {
         return refuse(req, HTTPD_500_INTERNAL_SERVER_ERROR, "screen size");
@@ -85,10 +51,8 @@ static esp_err_t screenshot_handler(httpd_req_t *req)
     return httpd_resp_send_chunk(req, NULL, 0);
 }
 
-static esp_err_t perf_handler(httpd_req_t *req)
+esp_err_t debug_perf_handler(httpd_req_t *req)
 {
-    esp_err_t sent;
-    if (!allowed(req, &sent)) return sent;
     hub_diag_t d;
     hub_server_collect_diag(&d);
     perf_snapshot_t p;
@@ -106,12 +70,4 @@ static esp_err_t perf_handler(httpd_req_t *req)
     esp_err_t err = httpd_resp_sendstr(req, json);
     free(json);
     return err;
-}
-
-void debug_web_register(httpd_handle_t server)
-{
-    static const httpd_uri_t shot = {.uri = "/debug/screenshot", .method = HTTP_GET, .handler = screenshot_handler};
-    static const httpd_uri_t perf = {.uri = "/debug/perf", .method = HTTP_GET, .handler = perf_handler};
-    httpd_register_uri_handler(server, &shot);
-    httpd_register_uri_handler(server, &perf);
 }

@@ -29,6 +29,11 @@ def main(argv: list[str] | None = None) -> None:
         raise SystemExit(f"bureau: {e}") from None
 
 
+PORT_HELP = ("override the port the connection to the board uses: its HTTPS port once `bureau pair` has "
+             "saved the board's certificate, else its plain port. (`bureau pair` takes it as the plain "
+             "port: it tries TLS first, on [board] tls_port)")
+
+
 def _main(argv: list[str]) -> None:
     import argparse
     import asyncio
@@ -40,7 +45,7 @@ def _main(argv: list[str]) -> None:
     ap = argparse.ArgumentParser(prog="bureau", description="Bureau desk display companion")
     ap.add_argument("-v", "--verbose", action="store_true")
     ap.add_argument("--host", help="override board host (e.g. 192.168.1.50 or localhost)")
-    ap.add_argument("--port", type=int, help="override board port")
+    ap.add_argument("--port", type=int, help=PORT_HELP)
     sub = ap.add_subparsers(dest="cmd")
     sub.add_parser("run", help="connect to the board (default)")
     sub.add_parser("tray", help="run the companion with a tray icon (needs the tray extra)")
@@ -49,6 +54,8 @@ def _main(argv: list[str]) -> None:
     sub.add_parser("init", help="create an example config.toml")
     pr = sub.add_parser("pair", help="pair this computer with the board (type the code it shows)")
     pr.add_argument("--name", help="what the board calls this computer (default: its host name)")
+    pr.add_argument("--plaintext", action="store_true",
+                    help="pair without encryption even though a board certificate is saved (forgets it)")
     au = sub.add_parser("autostart", help="start the companion when you log in (per user, no admin)")
     au_mode = au.add_mutually_exclusive_group()
     au_mode.add_argument("--enable", action="store_true", help="install the login item")
@@ -58,14 +65,11 @@ def _main(argv: list[str]) -> None:
     au_tray.add_argument("--tray", dest="tray", action="store_true", default=None,
                          help="start the tray icon instead of the plain companion (default on Windows with the tray extra)")
     au_tray.add_argument("--no-tray", dest="tray", action="store_false", help="start the plain companion")
-    sub.add_parser("set-token", help="store a board token by hand in the OS keychain (pairing is easier)")
-    sub.add_parser("set-stm-key", help="store the STM (Montréal transit) API key in the OS keychain")
-    sub.add_parser("set-transit-key", help="store a Transit app (transitapp.com) API key in the OS keychain")
+    for sec in config.SECRETS:
+        sub.add_parser(sec.command, help=sec.help)
     tf = sub.add_parser("transit-find", help="list Transit stops near a place, with their ids (uses 2 API calls)")
     tf.add_argument("where", help="latitude,longitude, e.g. 45.5017,-73.5673")
     tf.add_argument("--radius", type=int, default=400, help="metres around the place (at most 1500)")
-    sub.add_parser("set-github-token", help="store a GitHub personal access token in the OS keychain")
-    sub.add_parser("set-govee-key", help="store a Govee API key in the OS keychain (for light scenes)")
     gs = sub.add_parser("govee-scan", help="find Govee lights on this network (needs LAN Control on)")
     gs.add_argument("--add", action="store_true", help="name the lights found and add them to config.toml")
     gs.add_argument("--ble", action="store_true",
@@ -95,7 +99,7 @@ def _main(argv: list[str]) -> None:
     # value given before the command when the subcommand doesn't repeat it.
     for sp in sub.choices.values():
         sp.add_argument("--host", default=argparse.SUPPRESS, help="override board host")
-        sp.add_argument("--port", type=int, default=argparse.SUPPRESS, help="override board port")
+        sp.add_argument("--port", type=int, default=argparse.SUPPRESS, help=PORT_HELP)
     args = ap.parse_args(argv)
 
     logging.basicConfig(
@@ -114,7 +118,8 @@ def _main(argv: list[str]) -> None:
         from .pairing import run as pair
 
         cfg = config.load()
-        raise SystemExit(pair(args.host, args.port, cfg.host, cfg.port, args.name, cfg_tls_port=cfg.tls_port))
+        raise SystemExit(pair(args.host, args.port, cfg.host, cfg.port, args.name, cfg_tls_port=cfg.tls_port,
+                              plaintext=args.plaintext))
     if args.cmd == "autostart":
         from .autostart import main as autostart
 
@@ -127,28 +132,13 @@ def _main(argv: list[str]) -> None:
         from .selfupdate import main as self_update
 
         raise SystemExit(self_update(check_only=args.check))
-    if args.cmd == "set-token":
-        config.set_token(getpass.getpass("Board token: ").strip())
-        print("saved to the OS keychain")
-        return
-    if args.cmd == "set-stm-key":
-        config.set_stm_key(getpass.getpass("STM API key: ").strip())
-        print("saved to the OS keychain")
-        return
-    if args.cmd == "set-transit-key":
-        config.set_transit_app_key(getpass.getpass("Transit API key: ").strip())
-        print("saved to the OS keychain")
-        return
+    for sec in config.SECRETS:
+        if args.cmd == sec.command:
+            config.set_secret(sec.name, getpass.getpass(sec.prompt).strip())
+            print("saved to the OS keychain")
+            return
     if args.cmd == "transit-find":
         raise SystemExit(transit_find(args.where, args.radius))
-    if args.cmd == "set-github-token":
-        config.set_github_token(getpass.getpass("GitHub token: ").strip())
-        print("saved to the OS keychain")
-        return
-    if args.cmd == "set-govee-key":
-        config.set_govee_key(getpass.getpass("Govee API key: ").strip())
-        print("saved to the OS keychain")
-        return
     if args.cmd == "govee-scan":
         from .govee_setup import NO_BLE_LIGHTS, add_lights, print_found
         from .providers.common import govee_ble
@@ -175,22 +165,20 @@ def _main(argv: list[str]) -> None:
                 print(f"run `{again}` to name them and add them to config.toml")
         return
     if args.cmd == "update":
+        from .board import BoardLink
         from .ota import send_update
 
-        cfg = config.load()
-        # With the board's certificate saved, --port is its HTTPS port (tls.py).
-        port, tls_port = args.port or cfg.port, args.port or cfg.tls_port
-        raise SystemExit(0 if send_update(args.host or cfg.host, port, cfg.token, args.file, force=args.force,
-                                          cert=cfg.board_cert, tls_port=tls_port) else 1)
+        link = BoardLink.from_config(config.load(), host=args.host, port=args.port)
+        raise SystemExit(0 if send_update(link, args.file, force=args.force) else 1)
     if args.cmd in ("screenshot", "perf"):
         from . import debug
+        from .board import BoardLink
 
-        cfg = config.load()
-        host, port, tls_port = args.host or cfg.host, args.port or cfg.port, args.port or cfg.tls_port
+        link = BoardLink.from_config(config.load(), host=args.host, port=args.port)
         if args.cmd == "screenshot":
-            ok = debug.screenshot(host, port, cfg.token, args.out, cert=cfg.board_cert, tls_port=tls_port)
+            ok = debug.screenshot(link, args.out)
         else:
-            ok = debug.perf(host, port, cfg.token, as_json=args.json, cert=cfg.board_cert, tls_port=tls_port)
+            ok = debug.perf(link, as_json=args.json)
         raise SystemExit(0 if ok else 1)
     if args.cmd == "check-update":
         from .updates import check_update_main
@@ -224,23 +212,17 @@ def _main(argv: list[str]) -> None:
 
         raise SystemExit(omp_setup(write=args.write, undo=args.remove))
 
-    cfg = config.load()
-    redact.install(config.secrets(cfg))
-    if args.host:
-        cfg.host = args.host
-    if args.port:
-        cfg.port = args.port
-    if not cfg.token:
-        logging.warning("no board token set; run `bureau pair` (or `bureau set-token`, or set BUREAU_TOKEN)")
-
-    from .app import Companion
+    from .app import build_companion
     from .single_instance import ALREADY_RUNNING, InstanceLock
 
     with InstanceLock() as lock:
         if not lock.acquire():
             raise SystemExit(f"bureau: {ALREADY_RUNNING}")
         try:
-            asyncio.run(Companion(cfg, providers.load(), token_source=config.get_token).run())
+            companion = build_companion(
+                args.host, args.port,
+                no_token_hint="no board token set; run `bureau pair` (or `bureau set-token`, or set BUREAU_TOKEN)")
+            asyncio.run(companion.run())
         except KeyboardInterrupt:
             pass
 
@@ -255,7 +237,7 @@ def transit_find(where: str, radius: int) -> int:
     except ValueError:
         print("give the place as latitude,longitude, e.g. 45.5017,-73.5673 (right-click it in a map app)")
         return 2
-    key = config.get_transit_app_key()
+    key = config.get_secret("transit")
     if not key:
         print("no Transit API key yet; run `bureau set-transit-key` first")
         return 1
@@ -292,15 +274,17 @@ def doctor() -> None:
     if cfg.board_cert:
         from . import tls
 
-        print(f"board connection: encrypted ({cfg.url}), certificate {tls.fingerprint(cfg.board_cert)}")
+        print(f"board connection: encrypted ({companion.link.url}), certificate {tls.fingerprint(cfg.board_cert)}")
     else:
-        print(f"board connection: NOT encrypted ({cfg.url}): run `bureau pair` again once the board's "
+        print(f"board connection: NOT encrypted ({companion.link.url}): run `bureau pair` again once the board's "
               "firmware has HTTPS (Settings > Computer shows a fingerprint)")
     print("secrets:")
     for name, (value, source) in config.secret_sources(cfg).items():
         print(f"  {name:<14} {redact.describe_secret(value)}{f', from {source}' if value else ''}")
     for n, url in enumerate(cfg.countdowns.urls, 1):
         print(f"  calendar feed {n}: {redact.redact_url(url)}")
+    for why in cfg.skipped_lights:
+        print(f"light skipped: {why}")
     print(f"capabilities: {', '.join(sorted(companion.capabilities)) or '(none)'}")
 
     def show(label: str, read) -> None:

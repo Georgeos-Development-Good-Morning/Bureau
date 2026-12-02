@@ -130,6 +130,10 @@ int main(void)
     const char *cut = "{\"current\":{\"temperature_2m\":7}}GARBAGE";
     CHECK(weather_parse(cut, strlen(cut) - 7, &w) && w.temp > 6.99f);
 
+    // A forecast is believed for 2 h whatever stops the next one (no Wi-Fi included), then not.
+    CHECK(!weather_too_old(1000, 1000) && !weather_too_old(1000 + WEATHER_MAX_AGE_S - 1, 1000));
+    CHECK(weather_too_old(1000 + WEATHER_MAX_AGE_S, 1000) && weather_too_old(1000 + 3 * WEATHER_MAX_AGE_S, 1000));
+    CHECK(!weather_too_old(5, 0xFFFFFFF0u) && weather_too_old(WEATHER_MAX_AGE_S, 0xFFFFFFF0u));  // the clock wraps
     printf("test_weather: %d checks passed\n", checks);
     return 0;
 }

@@ -13,4 +13,6 @@
 //
 // The idea (and the name of the page) comes from Desk Hub's /debug/screenshot and /debug/perf
 // (https://github.com/zacharyinserra/deskhub, MIT); this version is token-protected.
-void debug_web_register(httpd_handle_t server);
+// The handlers of the route table (hub_server.c), which has already decided who may call them.
+esp_err_t debug_screenshot_handler(httpd_req_t *req);
+esp_err_t debug_perf_handler(httpd_req_t *req);

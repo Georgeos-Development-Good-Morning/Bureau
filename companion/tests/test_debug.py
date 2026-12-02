@@ -10,6 +10,7 @@ import threading
 
 import pytest
 
+from bureau.board import BoardLink
 from bureau import debug
 
 W, H = 800, 480
@@ -88,7 +89,7 @@ def test_screenshot_png(board, tmp_path, capsys):
 
     port, seen, _ = board
     out = tmp_path / "shot.png"
-    assert debug.screenshot("127.0.0.1", port, "secret", str(out))
+    assert debug.screenshot(BoardLink("127.0.0.1", port, token="secret"), str(out))
     assert seen == [("/debug/screenshot", "secret")]
     with Image.open(out) as im:
         assert im.size == (W, H)
@@ -101,7 +102,7 @@ def test_screenshot_png(board, tmp_path, capsys):
 def test_screenshot_without_pillow_saves_bmp(board, tmp_path, monkeypatch, capsys):
     port, _, _ = board
     monkeypatch.setattr(debug, "bmp_to_png", lambda bmp: None)
-    assert debug.screenshot("127.0.0.1", port, "secret", str(tmp_path / "shot.png"))
+    assert debug.screenshot(BoardLink("127.0.0.1", port, token="secret"), str(tmp_path / "shot.png"))
     assert (tmp_path / "shot.bmp").read_bytes()[:2] == b"BM"
     assert not (tmp_path / "shot.png").exists()
     assert "Pillow" in capsys.readouterr().out
@@ -110,41 +111,41 @@ def test_screenshot_without_pillow_saves_bmp(board, tmp_path, monkeypatch, capsy
 def test_screenshot_bmp_name_is_kept(board, tmp_path):
     port, _, _ = board
     out = tmp_path / "raw.bmp"
-    assert debug.screenshot("127.0.0.1", port, "secret", str(out))
+    assert debug.screenshot(BoardLink("127.0.0.1", port, token="secret"), str(out))
     assert out.read_bytes()[:2] == b"BM" and len(out.read_bytes()) == 66 + W * H * 2
 
 
 def test_refusals_explain_themselves(board, tmp_path, capsys):
     port, seen, mode = board
-    assert not debug.screenshot("127.0.0.1", port, "wrong", str(tmp_path / "a.png"))
+    assert not debug.screenshot(BoardLink("127.0.0.1", port, token="wrong"), str(tmp_path / "a.png"))
     assert "401" in capsys.readouterr().out
     mode["on"] = False
-    assert not debug.screenshot("127.0.0.1", port, "secret", str(tmp_path / "a.png"))
+    assert not debug.screenshot(BoardLink("127.0.0.1", port, token="secret"), str(tmp_path / "a.png"))
     out = capsys.readouterr().out
     assert "403" in out and "Debug pages" in out and "secret" not in out
-    assert not debug.perf("127.0.0.1", port, "secret")
+    assert not debug.perf(BoardLink("127.0.0.1", port, token="secret"))
     assert not list(tmp_path.iterdir())            # nothing was written
 
 
 def test_no_token_means_no_request(board, capsys):
     port, seen, _ = board
-    assert not debug.screenshot("127.0.0.1", port, "")
-    assert not debug.perf("127.0.0.1", port, "")
+    assert not debug.screenshot(BoardLink("127.0.0.1", port, token=""))
+    assert not debug.perf(BoardLink("127.0.0.1", port, token=""))
     assert seen == [] and "bureau pair" in capsys.readouterr().out
 
 
 def test_board_unreachable(capsys):
-    assert not debug.perf("127.0.0.1", 9, "secret")
+    assert not debug.perf(BoardLink("127.0.0.1", 9, token="secret"))
     assert "couldn't reach" in capsys.readouterr().out
 
 
 def test_perf_text_and_json(board, capsys):
     port, _, _ = board
-    assert debug.perf("127.0.0.1", port, "secret")
+    assert debug.perf(BoardLink("127.0.0.1", port, token="secret"))
     out = capsys.readouterr().out
     assert "2.5 fps" in out and "12.0 ms" in out and "(400, 240)" in out and "7 s ago" in out
     assert "PSRAM" in out and "4,873.0 KiB" not in out and "lvgl 5,000 B" in out and "secret" not in out
-    assert debug.perf("127.0.0.1", port, "secret", as_json=True)
+    assert debug.perf(BoardLink("127.0.0.1", port, token="secret"), as_json=True)
     assert json.loads(capsys.readouterr().out) == PERF
 
 

@@ -6,6 +6,7 @@ The following firmware files are copied from, or based on, Desk Hub
 (https://github.com/zacharyinserra/deskhub):
 
 - `firmware/main/board.c`, `firmware/main/board.h` (copied)
+- `firmware/main/board_7.c` (copied; the 7-inch board's I/O expander code)
 - `firmware/main/lv_mem_psram.c` (copied)
 - `firmware/main/display.c` (simplified from Desk Hub's version)
 - `firmware/main/net.c` (adapted)
@@ -56,3 +57,26 @@ component manager (and by `firmware/sim/build.sh` for the desktop preview).
 Pin and register facts for the ESP32-S3-Touch-LCD-7 were read from Waveshare's published
 schematic and examples (https://github.com/waveshareteam/ESP32-S3-Touch-LCD-7, docs/BOARD.md);
 no Waveshare code is copied.
+
+## Windows installer (companion)
+
+The Windows build of the companion (`companion/release/`, `Bureau-Setup-<version>.exe`) is made
+with PyInstaller and bundles the CPython runtime and the third-party Python packages the
+companion uses with all its extras: websockets, psutil, keyring, Pillow, pystray, pynput, bleak,
+the winrt packages, gtfs-realtime-bindings, protobuf and their dependencies. Each keeps its own
+license.
+
+Two of them are under the GNU Lesser General Public License v3.0:
+
+- pystray (https://pypi.org/project/pystray/, source at https://github.com/moses-palmer/pystray)
+- pynput (https://pypi.org/project/pynput/, source at https://github.com/moses-palmer/pynput)
+
+They are bundled unmodified. Their source is on their PyPI pages, and the companion's own
+source, which this repository holds, can be rebuilt with another version of either
+(`companion/release/build.ps1`).
+
+At build time `companion/release/collect_licenses.py` copies the license files of every
+bundled package and CPython's `LICENSE.txt` into a `licenses` folder next to `Bureau.exe`,
+with an index, `licenses/THIRD_PARTY_LICENSES.txt` (name, version, license, source link). The
+installer puts it in the install folder and adds a "Third-party licenses" Start-menu entry. The
+full GPL v3.0 text, which the LGPL v3.0 refers to, is pystray's `COPYING` in that folder.

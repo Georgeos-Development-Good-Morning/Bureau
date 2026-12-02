@@ -49,6 +49,7 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 [Icons]
 Name: "{group}\Bureau"; Filename: "{app}\Bureau.exe"
 Name: "{group}\Pair with the board"; Filename: "{app}\bureau-cli.exe"; Parameters: "pair"
+Name: "{group}\Third-party licenses"; Filename: "{app}\licenses\THIRD_PARTY_LICENSES.txt"
 Name: "{group}\Uninstall Bureau"; Filename: "{uninstallexe}"
 
 [Registry]

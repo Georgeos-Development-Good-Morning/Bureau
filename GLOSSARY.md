@@ -71,6 +71,10 @@ _Avoid_: lockout, rate limit, ban
 A newly signed-in companion replacing the one in place, which is told so.
 _Avoid_: preemption, kick
 
+**Release**:
+A published GitHub release of the project's repository with the one file wanted from it (the board's `bureau.bin`, or the companion's installer), read by `releases.py` for both updates. Firmware and companion releases share the repository, so each update takes the newest release that carries its own file, not GitHub's single "latest".
+_Avoid_: update, version
+
 ### On the board
 
 **Model**:
@@ -89,11 +93,19 @@ _Avoid_: tab list, router, navigation table
 Asked for on the board and not yet confirmed by the companion; shown as such, never as done.
 _Avoid_: optimistic, loading
 
+**Tap ledger**:
+The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Home and the Lights page only draw it.
+_Avoid_: request queue, pending flags
+
 ### In the companion
 
 **Feed**:
 One kind of message the companion keeps sending the board, with its own rhythm.
 _Avoid_: poller, loop, integration, provider
+
+**Board link**:
+The companion's one way of reaching the board: its address, the token and certificate it was paired with (read again before every connection), how a connection or request is made, and what a failure means.
+_Avoid_: board connection, client, board config
 
 **Feed runner**:
 What runs every feed the same way during a session: when to read, when to send, what to do after a failure.

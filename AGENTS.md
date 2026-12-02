@@ -16,7 +16,7 @@ PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  bo
       common/     integrations (github, stm, calendar, uptime, lights)  ui_model.c      what the computer sent (g_ui); no LVGL
     art.py        album art → RGB565 + accent colour                    ui*.c           LVGL UI (design system + pages; registry in ui_nav.c)
     tools/mock_board.py  protocol-level fake board (CHECKS per type)    net.c           Wi-Fi + mDNS (_bureau._tcp)
-                                                                        ota.c           HTTP OTA with rollback
+                                                                        ota.c, ota_ask.c  HTTP OTA with rollback; the "Allow?" question
                                                                         shopping*.c     list stored in NVS + phone web page
                                                                         weather.c       board-side Open-Meteo fetch
 protocol/fixtures/  example messages read by both halves' tests and the simulator
@@ -33,6 +33,8 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   a Feed (`feeds.py`) and a check in `mock_board.CHECKS`.
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
   `UI_TAB_*`, a line in `PAGES[]` (`ui_nav.c`), and the three build source lists.
+- A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
+  positional) and its place in `section_build` (`ui_settings.c`); a test pins older positions.
 - A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
   `hub_server.c`. A new kind of light: a `LightKind` in `lights.py`.
 
@@ -63,7 +65,8 @@ change to docs alone starts nothing. The repository's Actions minutes are counte
 the checks above first. To test a branch that has no pull request, start it by hand with the
 half that changed:
 `gh api -X POST repos/Georgeos-Development-Good-Morning/Bureau/actions/workflows/ci.yml/dispatches -f ref=<branch> -f 'inputs[companion]=false'`
-(inputs: `companion`, `firmware`, `signed`, `macos`). Jobs that fail within seconds with no
+(inputs: `companion`, `firmware`, `signed`, `macos`; `signed` builds that profile on any
+branch, but only `main` signs it). Jobs that fail within seconds with no
 steps were refused by the account's billing, not by the code: say so, don't retry.
 
 On a network that blocks `dl.espressif.com` / the component registry, install

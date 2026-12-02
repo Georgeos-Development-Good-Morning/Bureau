@@ -665,6 +665,7 @@ static void perf_refresh(void)
         char num[16];
         const char *unit;
         for (int k = 0; k < 2; k++) {
+            if (!P.cell[k]) continue;   // built only when stats.net is announced
             if (!s) {
                 ui_value_text(P.cell_val[k], NULL, TK.text);
                 continue;

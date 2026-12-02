@@ -17,7 +17,7 @@ countdown titles, Claude Code project names). The companion's own secrets
 | Attacker | Can they… | Defence |
 |---|---|---|
 | A web page in a browser on the LAN (cross-site) | read or edit the shopping list, open the WebSocket, try tokens, post firmware | `Origin` must match `Host` (POSTs, WebSocket); `/update` refuses any request with `Origin`; JSON depth and size limits |
-| A web page using **DNS rebinding** (its domain re-pointed at the board) | the same, "same-origin" | `Host` must be the board's own name or IP (`hub_host_allowed`, 421 otherwise) |
+| A web page using **DNS rebinding** (its domain re-pointed at the board) | the same, "same-origin" | `Host` must be the board's own name or IP (`hub_host_allowed`, 421 otherwise; `/update*` takes no Host check, only "no Origin" and a token). Who may call which route is one table and one function, `hub_route_gate` (docs/adr/0004) |
 | Anyone on the LAN, or a web page, asking for the **debug pages** (`GET /debug/screenshot`, `/debug/perf`) | see what is on the screen (calendar titles, project names), probe the board | off by default (Settings > Computer > Debug pages, a switch someone at the desk must flip); then a paired computer's token (same constant-time check and 1 s pause as `/update`), refused when no computer is paired, `Host` must be the board's, and an `Origin` must equal `Host` (a plain browser can't send the token header cross-site anyway) |
 | Another device on the LAN, not in the browser | guess the token | 32-byte random tokens from pairing; constant-time compare; 1 s lockout after each wrong token |
 | …during pairing | guess the 6-digit code | only while the code is on screen (someone is at the desk), 2 min, single use, 5 wrong codes burn it and lock pairing for 60 s; 1 s pause after each wrong code. A guesser has ≤ 5 tries per code: 5 in 1,000,000 |
@@ -74,11 +74,12 @@ switch is on: leave it off when not debugging.
   Switching the setting off is done on the board's own screen.
 - Updates found on GitHub Releases by the companion (`[updates]` in `config.toml`) are only
   *offered*: the board asks first, and the image is downloaded after the tap (https, GitHub's
-  hosts only, size cap, SHA-256 when published). Release images are built with the signed-update
-  profile and signed with the repository's `BUREAU_SIGNING_KEY` by the "Draft release" workflow
-  (it fails rather than draft an unsigned image), so a board running that profile with the same
-  key takes them, and a board on the default profile that installs one moves to the signed
-  profile. A board signed with a different key refuses them.
+  hosts only, exact published size, SHA-256 when published; all in `releases.py`, shared with the
+  companion's own update). Release images are built with the signed-update
+  profile and signed with the repository's `BUREAU_SIGNING_KEY` by the "Draft release" workflow,
+  from `main` only (it fails rather than draft an unsigned image), so a board running that
+  profile with the same key takes them, and a board on the default profile that installs one
+  moves to the signed profile. A board signed with a different key refuses them.
 - An attacker on the LAN can stop a pairing in progress by sending 5 wrong
   codes (denial of service); the user waits a minute and opens a new code.
 - mDNS answers can be spoofed on the LAN. A computer paired over TLS sends nothing to an
@@ -198,10 +199,24 @@ back it up offline, and treat it like a password.
 ### CI
 
 The `firmware-signed` job in `.github/workflows/ci.yml` always builds the
-profile. If the repository has a `BUREAU_SIGNING_KEY` secret (the PEM's
-contents) and the run is a push, it signs `bureau.bin`, verifies it and uploads
-`bureau-signed.bin`; otherwise it only prints a notice. Normal CI never needs
-the secret.
+profile, unsigned, so it keeps compiling on every branch and pull request. Only
+on `main` (a push, or a run started by hand from `main` with `signed` ticked)
+does the image go on to the `firmware-sign` job, which signs it with the
+`BUREAU_SIGNING_KEY` secret (the PEM's contents), verifies it and uploads
+`bureau-signed.bin`; without the secret it only prints a notice. The "Draft
+release" workflow (`release-draft.yml`) follows the same rule and fails when
+started from any other branch. Normal CI never needs the secret.
+
+The jobs that hold the key don't check out the repository and run none of its
+code: they download the image an earlier job built, sign it and hand it on.
+The one job that may write (to create a draft release) gets its files the same
+way. No checkout keeps its git credentials.
+
+Owner step, once: create an Environment named `signing` (Settings >
+Environments), limit its deployment branches to `main`, and move
+`BUREAU_SIGNING_KEY` from the repository secrets into it. Both signing jobs
+already name that environment (GitHub creates it, unprotected, on the first run
+that uses it); after the move, a run from any other branch can't read the key.
 
 ### Verified so far (2026-11-25, in a container, no hardware)
 
