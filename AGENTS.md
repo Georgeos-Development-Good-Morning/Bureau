@@ -33,6 +33,8 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   a Feed (`feeds.py`) and a check in `mock_board.CHECKS`.
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
   `UI_TAB_*`, a line in `PAGES[]` (`ui_nav.c`), and the three build source lists.
+- A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
+  positional) and its place in `section_build` (`ui_settings.c`); a test pins older positions.
 - A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
   `hub_server.c`. A new kind of light: a `LightKind` in `lights.py`.
 

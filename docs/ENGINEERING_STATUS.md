@@ -3,6 +3,29 @@
 Last updated 2026-12-01. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## UI model pass: tap ledger, attention rules, settings table (2026-12-01, one branch)
+
+Four changes on the firmware's UI side, each its own commit. Verified with the host tests
+(`firmware/tests/build.sh`, all pass; the mbedTLS test was not run on this PC) and a simulator
+render sweep (every view x state, themes, `BUREAU_LIGHTS` / `BUREAU_CLAUDE` fixtures, light-tap
+and Agents sequences, `BUREAU_CLOCK=9:41`): base commit against the final tree. Not flashed;
+the ESP-IDF firmware build was not run for this pass.
+
+- **Tap ledger** (`ui_taps.c`, no LVGL): pending taps on lights live in the model, timed by
+  `ui_model_now()`. `ui_set_lights` settles, `ui_action_result` refuses, the computer leaving
+  clears. Home and the Lights page only call `ui_lights_ask` / the ledger and draw; the
+  `lights_pending` / `lights_want` bitmasks and `s_quiet` are gone. One visible detail: a tap
+  on Home's chip now also blocks a duplicate toggle on the Lights page (and the reverse).
+- **Attention rules and formatters** (`ui_agents.c`, `ui_text.c`, no LVGL): `ui.c` keeps
+  overlays, sleep and the backlight. `test_agents.c` covers them.
+- **Settings table** (`SETTINGS_LIST` in `settings.h`): key, name, hint, default, parent,
+  section in one place; pure `settings_pack` / `settings_migrate` / `settings_unpack` with
+  migration tests; `settings_on(key)` for other tasks. Toggles save 2 s after the last change
+  (`ui_settings_flush()` writes at once). Nothing flushes before an OTA or identity restart:
+  those happen long after a tap, so only a power cut inside the 2 s window loses a toggle.
+- **Weather** hides after `WEATHER_MAX_AGE_S` (2 h) without a good forecast even with Wi-Fi
+  down (it used to count failed fetches only while connected).
+
 ## Encrypted connections and signed releases (2026-12-01, branch claude/archify-claude-code-install-048tov)
 
 docs/WSS_PLAN.md phases 1 to 5; ADR 0003.
