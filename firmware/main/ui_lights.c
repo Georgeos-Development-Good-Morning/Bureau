@@ -927,9 +927,14 @@ static void event(int ev)
 {
     switch (ev) {
     case UI_EV_LIGHTS: refresh(); break;
-    case UI_EV_RESULT:  // a refused colour or scene reads "Failed" on its card
-        if (g_ui.result.kind == UI_ACT_LIGHT) refresh();
+    case UI_EV_RESULT: {  // a refused colour or scene reads "Failed" on its card
+        static uint32_t seen;
+        if (ui_taps_refusals() != seen) {
+            seen = ui_taps_refusals();
+            refresh();
+        }
         break;
+    }
     case UI_EV_ONLINE: refresh(); break;
     case UI_EV_HIDE: sheet_close(); break;
     case UI_EV_DESTROY:

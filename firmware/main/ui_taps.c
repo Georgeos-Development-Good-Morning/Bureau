@@ -8,6 +8,7 @@
 #include "ui_model.h"
 
 static ui_tap_t s_tap[UI_MAX_LIGHTS];
+static uint32_t s_refusals;
 
 static void set(ui_tap_t *t, int state) { t->state = (uint8_t)state; t->at = ui_model_now(); }
 
@@ -142,8 +143,11 @@ uint8_t ui_taps_refuse(const ui_action_result_t *res)
         snprintf(t->reason, sizeof(t->reason), "%s", res->error);
         changed |= (uint8_t)(1u << i);
     }
+    if (changed) s_refusals++;
     return changed;
 }
+
+uint32_t ui_taps_refusals(void) { return s_refusals; }
 
 uint8_t ui_taps_tick(void)
 {

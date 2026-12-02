@@ -1241,9 +1241,14 @@ static void home_event(int ev)
     case UI_EV_AGENDA:
         refresh_all();
         break;
-    case UI_EV_RESULT:  // a refused light request ends its chip's pulse
-        if (g_ui.result.kind == UI_ACT_LIGHT) refresh_all();
+    case UI_EV_RESULT: {  // a refused light request ends its chip's pulse
+        static uint32_t seen;
+        if (ui_taps_refusals() != seen) {
+            seen = ui_taps_refusals();
+            refresh_all();
+        }
         break;
+    }
     case UI_EV_WEATHER:
     case UI_EV_TRANSIT:
     case UI_EV_LIGHTS:

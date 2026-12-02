@@ -418,8 +418,9 @@ static void test_taps(void)
     snprintf(res.error, sizeof(res.error), "%s", "unknown id");
     ui_taps_tap(0, TAP_RGB, -1, 0x00FF00);
     CHECK(ui_taps_pending(0));
+    uint32_t refusals = ui_taps_refusals();
     ui_action_result(&res);  // another action's refusal changes nothing...
-    CHECK(ui_taps_pending(0) && ui_tap(0)->state == TAP_PENDING);
+    CHECK(ui_taps_pending(0) && ui_tap(0)->state == TAP_PENDING && ui_taps_refusals() == refusals);
     snprintf(res.id, sizeof(res.id), "desk:rgb:00FF00");
     res.ok = true;
     ui_action_result(&res);  // ...and an ok changes nothing: the light must show it
@@ -427,6 +428,7 @@ static void test_taps(void)
     res.ok = false;
     ui_action_result(&res);  // refused: back to what was reported
     CHECK(!ui_taps_pending(0) && ui_tap(0)->state == TAP_FAILED && ui_tap(0)->refused);
+    CHECK(ui_taps_refusals() == refusals + 1);  // pages redraw for this one only
     CHECK(strcmp(ui_tap(0)->reason, "unknown id") == 0);
 
     // A light that can't report its state only ever gets "Sent", never "On".

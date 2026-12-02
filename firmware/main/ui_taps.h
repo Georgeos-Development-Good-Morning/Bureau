@@ -64,6 +64,9 @@ const char *ui_taps_tap(int i, int verb, int on, int32_t arg);
 uint8_t ui_taps_settle(void);
 // An `action_result` came: a refused colour, white or scene fails its entry. Returns the bits.
 uint8_t ui_taps_refuse(const ui_action_result_t *res);
+// Counts the refusals that changed an entry (ui_taps_refuse): a page that wants to redraw only
+// for those remembers the last value it saw, instead of redrawing for every action_result.
+uint32_t ui_taps_refusals(void);
 // Time: pending entries time out, outcomes expire. Returns a bit per light that changed.
 uint8_t ui_taps_tick(void);
 // The computer went away: nothing is pending any more.
