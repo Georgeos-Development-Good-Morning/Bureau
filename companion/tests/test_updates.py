@@ -416,6 +416,16 @@ def test_the_updaters_read_the_keychain_token_without_a_github_section(monkeypat
     assert config.github_token(config.Config()) == "ghp_from_the_keychain"
 
 
+def test_tests_never_reach_the_real_keychain(monkeypatch):
+    # conftest puts keyring's null backend in place: with no environment token there is none.
+    import keyring
+
+    from bureau import config
+    monkeypatch.delenv("BUREAU_GITHUB_TOKEN", raising=False)
+    assert type(keyring.get_keyring()).__module__ == "keyring.backends.null"
+    assert config.github_token(config.Config()) == ""
+
+
 def test_the_updaters_token_is_redacted(monkeypatch):
     from bureau import app, config, redact
     monkeypatch.setenv("BUREAU_GITHUB_TOKEN", "ghp_from_the_keychain")

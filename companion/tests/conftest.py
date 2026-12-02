@@ -31,14 +31,19 @@ _OS_MARKERS = {
 def _own_config_dir(tmp_path_factory, monkeypatch):
     """Every test gets its own empty config folder: nothing a test does (pairing forgets or saves
     the board's certificate, state files, the diag report) may touch the real one. The OS keychain
-    is replaced by keyring's null backend for the same reason (reads find nothing, writes go nowhere)."""
+    is kept away the same way, in pytest_configure."""
     monkeypatch.setenv("BUREAU_CONFIG_DIR", str(tmp_path_factory.mktemp("config")))
-    monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyring.backends.null.Keyring")
 
 
 def pytest_configure(config):
     for name, (_, why) in _OS_MARKERS.items():
         config.addinivalue_line("markers", f"{name}: real smoke test, {why}")
+    # keyring's null backend for the whole run (reads find nothing, writes go nowhere), set before
+    # any test can make keyring pick and cache the real OS keychain.
+    import keyring
+    import keyring.backends.null
+
+    keyring.set_keyring(keyring.backends.null.Keyring())
 
 
 def pytest_collection_modifyitems(config, items):
