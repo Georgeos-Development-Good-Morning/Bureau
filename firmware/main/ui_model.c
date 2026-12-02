@@ -7,6 +7,12 @@
 
 ui_model_t g_ui;
 
+bool ui_setting_on(int id)
+{
+    if (id < 0 || id >= SET_COUNT) return false;
+    return __atomic_load_n(&g_ui.set.on[id], __ATOMIC_RELAXED);
+}
+
 static uint32_t elapsed(uint32_t since) { return ui_model_now() - since; }
 
 // ---- stats ------------------------------------------------------------------------------------

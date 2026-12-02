@@ -769,12 +769,55 @@ void hub_diag_fill(cJSON *data, const hub_diag_t *d)
     cJSON_AddStringToObject(data, "reset_reason", hub_reset_reason_name(d->reset_reason));
 }
 
-hub_debug_gate_t hub_debug_gate(bool enabled, bool host_ok, const char *origin, const char *host, bool paired)
+static hub_gate_t gate_result(int status, const char *why)
 {
-    if (!enabled) return HUB_DEBUG_OFF;
-    if (!host_ok || !hub_same_origin(origin, host)) return HUB_DEBUG_FOREIGN;
-    if (!paired) return HUB_DEBUG_UNPAIRED;
-    return HUB_DEBUG_CHECK_TOKEN;
+    return (hub_gate_t){status, why};
+}
+
+hub_gate_t hub_route_gate(const hub_gate_in_t *in, hub_token_check_fn token_ok, void *ctx)
+{
+    bool has_origin = in->origin && in->origin[0];
+    if (!in->tls && !in->plain_ok) return gate_result(403, "this needs a secure connection (https)");
+    if (!in->enabled) return gate_result(403, "switched off (Settings > Computer)");
+    switch (in->kind) {
+    case HUB_ROUTE_WS:
+        // The companion sends no Origin; a browser page always does. Host is only looked at for a page.
+        if (has_origin && (!in->host_ok || !hub_same_origin(in->origin, in->host))) {
+            return gate_result(403, "cross-site WebSocket");
+        }
+        return gate_result(0, "");
+    case HUB_ROUTE_PAGE:
+        if (!in->host_ok) return gate_result(421, "unknown host name; use the board's own name or address");
+        return gate_result(0, "");
+    case HUB_ROUTE_PAGE_POST:
+        if (!in->host_ok) return gate_result(421, "unknown host name; use the board's own name or address");
+        if (!hub_same_origin(in->origin, in->host)) return gate_result(403, "cross-site request");
+        return gate_result(0, "");
+    case HUB_ROUTE_DEBUG:
+        if (!in->host_ok || !hub_same_origin(in->origin, in->host)) return gate_result(403, "not from a web page");
+        break;
+    case HUB_ROUTE_UPDATE:
+        // No web page ever needs this and browsers always send Origin with a POST: refuse them
+        // all, so a page re-pointing its domain at the board can't even try tokens here. The Host
+        // is not looked at: a computer reaches the board by whatever name or address it has.
+        if (has_origin) return gate_result(403, "not from a web page");
+        break;
+    }
+    if (!in->paired) return gate_result(403, "pair a computer first (bureau pair)");
+    if (!token_ok || !token_ok(ctx)) return gate_result(401, "bad token");
+    return gate_result(0, "");
+}
+
+bool hub_rate_take(hub_rate_t *r, int64_t now_us, int burst, int64_t period_us)
+{
+    int64_t refill = (now_us - r->last_us) / period_us;
+    if (refill > 0) {
+        r->tokens = refill >= burst - r->tokens ? burst : r->tokens + (int)refill;
+        r->last_us = now_us;
+    }
+    if (r->tokens <= 0) return false;
+    r->tokens--;
+    return true;
 }
 
 static void put16(uint8_t *p, uint32_t v)

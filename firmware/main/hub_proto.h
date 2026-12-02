@@ -167,18 +167,48 @@ const char *hub_reset_reason_name(int reason);
 // Fills a `diag` message's data object.
 void hub_diag_fill(struct cJSON *data, const hub_diag_t *d);
 
-// ---- the debug pages (GET /debug/screenshot, GET /debug/perf) ---------------------------
-// What a request to them is told, decided in this order: switched off, not this board's own
-// Host / a browser page of another site, no paired computer, then the token (checked by the
-// caller, and only when this says HUB_DEBUG_CHECK_TOKEN: a wrong token pauses the sender).
+// ---- who may call a route (docs/adr/0004) ------------------------------------------------
+// Every route of the web server is of one kind, and one function decides whether a request
+// may have it. hub_server.c reads the headers, calls this, and sends the refusal.
 typedef enum {
-    HUB_DEBUG_OFF,          // the "Debug pages" setting is off
-    HUB_DEBUG_FOREIGN,      // Host isn't the board's, or Origin isn't Host
-    HUB_DEBUG_UNPAIRED,     // no computer is paired: nobody has a token worth trusting
-    HUB_DEBUG_CHECK_TOKEN,  // go on to the token
-} hub_debug_gate_t;
-hub_debug_gate_t hub_debug_gate(bool enabled, bool host_ok, const char *origin, const char *host,
-                                bool paired);
+    HUB_ROUTE_WS,         // /ws: a browser page only from the board's own site; the token is the session's
+    HUB_ROUTE_UPDATE,     // /update, /update/request, /update/status: never a web page; paired; token
+    HUB_ROUTE_DEBUG,      // /debug/*: switched on; board's own Host; own-site pages only; paired; token
+    HUB_ROUTE_PAGE,       // the shopping page and its list: the board's own Host
+    HUB_ROUTE_PAGE_POST,  // the shopping page's commands: the board's own Host and a page of its own site
+} hub_route_kind_t;
+
+typedef struct {
+    hub_route_kind_t kind;
+    bool tls;             // the request came in on the HTTPS listener
+    bool plain_ok;        // the route table lets the plain (port 80) listener serve it
+    const char *origin;   // Origin header; NULL or "" when there is none
+    const char *host;     // Host header; NULL when there is none
+    bool host_ok;         // hub_host_allowed() for the Host header (true when there is none)
+    bool paired;          // a computer is paired (otherwise the menuconfig token is public knowledge)
+    bool enabled;         // the setting behind the route is on (true for routes with no setting)
+} hub_gate_in_t;
+
+// The result: status 0 lets the request go on; otherwise the HTTP status to answer with
+// (401, 403, 421) and the sentence to say.
+typedef struct {
+    int status;
+    const char *why;
+} hub_gate_t;
+
+// Called only once everything else has passed, and only for kinds that carry a token here
+// (a wrong token pauses its sender, so it must not be spent on a request refused anyway).
+typedef bool (*hub_token_check_fn)(void *ctx);
+
+hub_gate_t hub_route_gate(const hub_gate_in_t *in, hub_token_check_fn token_ok, void *ctx);
+
+// A token bucket: `burst` at most, one more every `period_us`. Starts full (HUB_RATE_INIT).
+typedef struct {
+    int64_t last_us;
+    int tokens;
+} hub_rate_t;
+#define HUB_RATE_INIT(burst) {0, (burst)}
+bool hub_rate_take(hub_rate_t *r, int64_t now_us, int burst, int64_t period_us);
 
 // The screenshot as a BMP: 16-bit RGB565 (BI_BITFIELDS), top-down rows (negative height, so the
 // frame buffer can be streamed as it is), HUB_BMP_HEADER bytes of header and then w * h * 2

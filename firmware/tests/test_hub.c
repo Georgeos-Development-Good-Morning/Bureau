@@ -1094,22 +1094,106 @@ static void test_hello(void)
     CHECK(!hub_hello_must_wait(&yielding, true, true));    // its own socket says hello again
 }
 
-static void test_debug_gate(void)
+// A token check that says what it is told, and counts how often it was asked.
+static int s_token_calls;
+static bool token_says(void *ctx)
 {
-    // Off wins over everything, so the pages don't even say whether a token is right.
-    CHECK(hub_debug_gate(false, true, "", "bureau.local", true) == HUB_DEBUG_OFF);
-    CHECK(hub_debug_gate(false, false, "http://evil.example", "bureau.local", false) == HUB_DEBUG_OFF);
-    // On: the Host must be the board's, and an Origin (a browser page) must be the same host.
-    CHECK(hub_debug_gate(true, false, "", "evil.example", true) == HUB_DEBUG_FOREIGN);
-    CHECK(hub_debug_gate(true, true, "http://evil.example", "bureau.local", true) == HUB_DEBUG_FOREIGN);
-    CHECK(hub_debug_gate(true, true, "null", "bureau.local", true) == HUB_DEBUG_FOREIGN);
-    CHECK(hub_debug_gate(true, true, "https://bureau.local", "bureau.local", true) == HUB_DEBUG_FOREIGN);
+    s_token_calls++;
+    return *(bool *)ctx;
+}
+
+// One request, as the web server reads it.
+static hub_gate_t gate(hub_route_kind_t kind, const char *origin, const char *host, bool host_ok, bool paired,
+                       bool token, bool tls, bool plain_ok, bool enabled)
+{
+    hub_gate_in_t in = {.kind = kind, .tls = tls, .plain_ok = plain_ok, .origin = origin, .host = host,
+                        .host_ok = host_ok, .paired = paired, .enabled = enabled};
+    s_token_calls = 0;
+    return hub_route_gate(&in, token_says, &token);
+}
+
+static void test_route_gate(void)
+{
+    // gate(kind, origin, host, host_ok, paired, token_ok, tls, plain_ok, enabled)
+    // Debug pages. Off wins over everything, so they don't even say whether a token is right.
+    CHECK(gate(HUB_ROUTE_DEBUG, "", "bureau.local", true, true, true, false, true, false).status == 403);
+    CHECK(gate(HUB_ROUTE_DEBUG, "http://evil.example", "bureau.local", false, false, true, false, true, false).status == 403);
+    CHECK(s_token_calls == 0);
+    // On: the Host must be the board's (even without an Origin), and an Origin the same host.
+    CHECK(gate(HUB_ROUTE_DEBUG, "", "evil.example", false, true, true, false, true, true).status == 403);
+    CHECK(gate(HUB_ROUTE_DEBUG, "http://evil.example", "bureau.local", true, true, true, false, true, true).status == 403);
+    CHECK(gate(HUB_ROUTE_DEBUG, "null", "bureau.local", true, true, true, false, true, true).status == 403);
+    CHECK(gate(HUB_ROUTE_DEBUG, "https://bureau.local", "bureau.local", true, true, true, false, true, true).status == 403);
     // Nobody paired: the menuconfig default token could be guessed by anyone.
-    CHECK(hub_debug_gate(true, true, NULL, "10.0.0.5", false) == HUB_DEBUG_UNPAIRED);
+    CHECK(gate(HUB_ROUTE_DEBUG, NULL, "10.0.0.5", true, false, true, false, true, true).status == 403);
+    CHECK(s_token_calls == 0);
     // No Origin (the companion, curl) or the page's own: on to the token.
-    CHECK(hub_debug_gate(true, true, NULL, "10.0.0.5", true) == HUB_DEBUG_CHECK_TOKEN);
-    CHECK(hub_debug_gate(true, true, "", "10.0.0.5", true) == HUB_DEBUG_CHECK_TOKEN);
-    CHECK(hub_debug_gate(true, true, "http://bureau.local", "bureau.local", true) == HUB_DEBUG_CHECK_TOKEN);
+    CHECK(gate(HUB_ROUTE_DEBUG, NULL, "10.0.0.5", true, true, true, false, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_DEBUG, "", "10.0.0.5", true, true, true, false, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_DEBUG, "http://bureau.local", "bureau.local", true, true, true, false, true, true).status == 0);
+    hub_gate_t g = gate(HUB_ROUTE_DEBUG, NULL, "10.0.0.5", true, true, false, false, true, true);
+    CHECK(g.status == 401 && s_token_calls == 1 && strlen(g.why) > 0);
+
+    // Updates: any Origin is a web page and is refused, even the board's own; the Host is not asked.
+    CHECK(gate(HUB_ROUTE_UPDATE, "http://bureau.local", "bureau.local", true, true, true, false, true, true).status == 403);
+    CHECK(gate(HUB_ROUTE_UPDATE, "http://evil.example", "bureau.local", false, true, true, false, true, true).status == 403);
+    CHECK(s_token_calls == 0);
+    CHECK(gate(HUB_ROUTE_UPDATE, NULL, "10.0.0.5", true, false, true, false, true, true).status == 403);  // unpaired
+    CHECK(s_token_calls == 0);
+    CHECK(gate(HUB_ROUTE_UPDATE, NULL, "vpn-name.example", false, true, true, false, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_UPDATE, "", "10.0.0.5", true, true, true, true, true, true).status == 0);
+    g = gate(HUB_ROUTE_UPDATE, NULL, "10.0.0.5", true, true, false, false, true, true);
+    CHECK(g.status == 401 && s_token_calls == 1);
+
+    // The WebSocket: no Origin is the companion (Host not asked, token is the session's); a page
+    // must come from the board's own site with the board's Host.
+    CHECK(gate(HUB_ROUTE_WS, NULL, "anything", false, false, false, false, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_WS, "", "10.0.0.5", true, false, false, true, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_WS, "http://bureau.local", "bureau.local", true, false, false, false, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_WS, "http://evil.example", "bureau.local", true, true, true, false, true, true).status == 403);
+    CHECK(gate(HUB_ROUTE_WS, "http://evil.example", "evil.example", false, true, true, false, true, true).status == 403);  // rebinding
+    CHECK(gate(HUB_ROUTE_WS, "null", "bureau.local", true, true, true, false, true, true).status == 403);
+    CHECK(s_token_calls == 0);
+
+    // The shopping page: only the Host (421). Origin is not asked on a read; a command also needs
+    // a page of the board's own site.
+    CHECK(gate(HUB_ROUTE_PAGE, NULL, "bureau.local", true, false, false, false, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_PAGE, "http://evil.example", "bureau.local", true, false, false, false, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_PAGE, NULL, "evil.example", false, false, false, false, true, true).status == 421);
+    CHECK(gate(HUB_ROUTE_PAGE_POST, NULL, "bureau.local", true, false, false, false, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_PAGE_POST, "http://bureau.local", "bureau.local", true, false, false, false, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_PAGE_POST, "http://evil.example", "bureau.local", true, false, false, false, true, true).status == 403);
+    CHECK(gate(HUB_ROUTE_PAGE_POST, "http://evil.example", "evil.example", false, false, false, false, true, true).status == 421);
+    CHECK(s_token_calls == 0);
+
+    // The route table can turn the plain listener off for a route, one place for all (phase 6):
+    // refused there whatever else is right, and still served on the TLS listener.
+    hub_route_kind_t kinds[] = {HUB_ROUTE_WS, HUB_ROUTE_UPDATE, HUB_ROUTE_DEBUG, HUB_ROUTE_PAGE, HUB_ROUTE_PAGE_POST};
+    for (size_t i = 0; i < sizeof(kinds) / sizeof(kinds[0]); i++) {
+        CHECK(gate(kinds[i], NULL, "10.0.0.5", true, true, true, false, false, true).status == 403);
+        CHECK(s_token_calls == 0);
+        CHECK(gate(kinds[i], NULL, "10.0.0.5", true, true, true, true, false, true).status == 0);
+    }
+    // A missing token check never lets a token route through.
+    hub_gate_in_t in = {.kind = HUB_ROUTE_UPDATE, .plain_ok = true, .paired = true, .host_ok = true, .enabled = true};
+    CHECK(hub_route_gate(&in, NULL, NULL).status == 401);
+}
+
+static void test_rate(void)
+{
+    // A burst of 3, then one every 500 ms; a long pause refills to the burst and no more.
+    hub_rate_t r = HUB_RATE_INIT(3);
+    CHECK(hub_rate_take(&r, 100, 3, 500000));
+    CHECK(hub_rate_take(&r, 100, 3, 500000));
+    CHECK(hub_rate_take(&r, 100, 3, 500000));
+    CHECK(!hub_rate_take(&r, 200, 3, 500000));
+    CHECK(!hub_rate_take(&r, 499999, 3, 500000));
+    CHECK(hub_rate_take(&r, 600000, 3, 500000));
+    CHECK(!hub_rate_take(&r, 700000, 3, 500000));
+    CHECK(hub_rate_take(&r, 100000000, 3, 500000));
+    CHECK(hub_rate_take(&r, 100000000, 3, 500000));
+    CHECK(hub_rate_take(&r, 100000000, 3, 500000));
+    CHECK(!hub_rate_take(&r, 100000000, 3, 500000));
 }
 
 static uint32_t rd32(const uint8_t *p) { return p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24; }
@@ -1163,7 +1247,8 @@ static void test_perf_json(void)
 
 int main(void)
 {
-    test_debug_gate();
+    test_route_gate();
+    test_rate();
     test_bmp();
     test_perf_json();
     test_token();

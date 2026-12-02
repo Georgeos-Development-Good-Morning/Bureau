@@ -20,6 +20,7 @@
 #include "board_power.h"
 #include "hub_session.h"
 #include "shopping.h"
+#include "ota_consent.h"
 #include "ui_internal.h"
 
 ui_art_t g_art;
@@ -558,14 +559,12 @@ static void wake_for_alert(void)
 }
 
 // ---- "Allow?" before a firmware update ------------------------------------------------------
-// Built on first use, like the update sheet. Allow is ignored for ASK_ARM_MS after the question
-// appears and after the screen wakes: the touch that wakes a dark screen (or lands as the sheet
-// appears) must not answer it.
-#define ASK_ARM_MS 800
+// Built on first use, like the update sheet. This draws; when Allow counts, when the dialog goes
+// away and whether the screen stays lit are decided by oc_dialog_* (ota_consent.h, host-tested).
 
 static lv_obj_t *s_ask, *s_ask_count, *s_ask_allow;
 static lv_timer_t *s_ask_timer;
-static uint32_t s_ask_armed;  // lv tick from which Allow counts
+static oc_dialog_t s_ask_dlg;
 static char s_ask_computer[40], s_ask_version[40];
 static bool s_ask_older, s_ask_github;
 static ui_update_ask_cb_t s_ask_cb;
@@ -574,7 +573,7 @@ static bool ask_visible(void) { return s_ask && !lv_obj_has_flag(s_ask, LV_OBJ_F
 
 static void ask_answer(bool allow)
 {
-    if (allow && (s_asleep || lv_tick_elaps(s_ask_armed) < ASK_ARM_MS)) return;  // not a deliberate tap
+    if (allow && !oc_dialog_allow_counts(&s_ask_dlg, lv_tick_get(), s_asleep)) return;  // not a deliberate tap
     ui_update_ask_hide();
     if (s_ask_cb.answer) s_ask_cb.answer(allow);
 }
@@ -586,10 +585,17 @@ static void ask_tick(lv_timer_t *t)
 {
     (void)t;
     if (!ask_visible()) return;
-    if (s_ask_cb.still_open && !s_ask_cb.still_open()) ui_update_ask_hide();  // timed out, or answered elsewhere
+    bool asking = s_ask_cb.still_open ? s_ask_cb.still_open() : true;
+    if (oc_dialog_should_close(&s_ask_dlg, asking)) ui_update_ask_hide();  // timed out, or answered elsewhere
 }
 
-bool ui_confirm_updates(void) { return g_ui.set.on[SET_CONFIRM_UPDATES]; }
+static void ask_drop_objects(void)
+{
+    if (s_ask) {
+        lv_obj_delete(s_ask);
+        s_ask = s_ask_count = s_ask_allow = NULL;
+    }
+}
 
 void ui_update_ask_hide(void)
 {
@@ -597,10 +603,8 @@ void ui_update_ask_hide(void)
         lv_timer_delete(s_ask_timer);
         s_ask_timer = NULL;
     }
-    if (s_ask) {
-        lv_obj_delete(s_ask);
-        s_ask = s_ask_count = s_ask_allow = NULL;
-    }
+    ask_drop_objects();
+    oc_dialog_close(&s_ask_dlg);
 }
 
 static void ask_build(void)
@@ -662,8 +666,8 @@ void ui_update_ask(const char *computer, const char *version, bool older, bool g
     ui_update_ask_hide();
     ui_ambient_show(false);   // the question must be seen
     ask_build();
-    s_ask_armed = lv_tick_get();
-    if (!s_ask_timer) s_ask_timer = lv_timer_create(ask_tick, 500, NULL);
+    oc_dialog_open(&s_ask_dlg, lv_tick_get());
+    if (!s_ask_timer) s_ask_timer = lv_timer_create(ask_tick, OC_POLL_MS, NULL);
     lv_display_trigger_activity(NULL);  // wake a dark screen: this is why someone should look
 }
 
@@ -681,7 +685,7 @@ static void sleep_cb(lv_timer_t *t)
     if (idle < WAKE_HOLD_MS) sleep = false;  // someone just touched it (or ui_wake_screen)
     bool updating = s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN);
     if (updating) sleep = false;  // show update progress
-    if (ask_visible()) {          // someone must see the "Allow?" question
+    if (oc_dialog_keeps_screen_lit(&s_ask_dlg)) {  // someone must see the "Allow?" question
         sleep = false;
         updating = true;          // and Standby must not cover it
     }
@@ -703,7 +707,7 @@ static void sleep_cb(lv_timer_t *t)
             render_pause(true);
         } else {
             render_pause(false);
-            s_ask_armed = lv_tick_get();  // the touch that woke it must not answer
+            oc_dialog_woke(&s_ask_dlg, lv_tick_get());  // the touch that woke it must not answer
             if (!bl_dims()) ui_platform_backlight(true);
         }
     }
@@ -795,7 +799,7 @@ static void rebuild_now(void *unused)
         lv_obj_delete(s_update);
         s_update = NULL;
     }
-    if (s_ask) ui_update_ask_hide();
+    ask_drop_objects();   // the question's state stays; only its objects are built again below
     ui_theme_load(ui_settings_theme());
     lv_anim_delete(&s_accent_mix, accent_step);
     s_accent_mix = 256;
@@ -803,13 +807,7 @@ static void rebuild_now(void *unused)
     build_all();
     ui_nav_show(tab, false);
     if (update_shown) ui_show_update(0);
-    if (ask_shown) {  // a theme change: the same question, in the new colours
-        ui_update_ask_cb_t cb = s_ask_cb;
-        char who[sizeof(s_ask_computer)], ver[sizeof(s_ask_version)];
-        memcpy(who, s_ask_computer, sizeof(who));
-        memcpy(ver, s_ask_version, sizeof(ver));
-        ui_update_ask(who, ver, s_ask_older, s_ask_github, &cb);
-    }
+    if (ask_shown) ask_build();   // a theme change: the same question, in the new colours
 }
 
 void ui_rebuild(void)
