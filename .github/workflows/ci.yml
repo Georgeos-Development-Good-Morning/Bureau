@@ -38,7 +38,7 @@ on:
         type: boolean
         default: true
       signed:
-        description: Also build the signed-update firmware profile
+        description: Also build the signed-update firmware profile (signed on main only)
         type: boolean
         default: true
       macos:
@@ -54,7 +54,8 @@ on:
         type: boolean
         default: false
 
-# No job pushes, comments or releases: the token only reads.
+# The token only reads, except in installer-draft (a draft release, started by hand). No job
+# pushes or comments, and no checkout keeps its git credentials.
 permissions:
   contents: read
 
@@ -75,6 +76,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
         with:
           fetch-depth: 0
+          persist-credentials: false
       - id: diff
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
@@ -110,6 +112,8 @@ jobs:
         working-directory: companion
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
@@ -130,6 +134,8 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
       - name: Build firmware
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
         with:
@@ -157,6 +163,8 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
       - run: firmware/tests/build.sh
 
   ui:
@@ -168,6 +176,8 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
       - name: Cache the simulator's LVGL build
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
         with:
@@ -185,16 +195,15 @@ jobs:
 
   firmware-signed:
     # The opt-in signed-update profile (firmware/sdkconfig.signed, docs/SECURITY.md), built
-    # so it keeps compiling. Signed only in a repository that has a BUREAU_SIGNING_KEY
-    # secret (an RSA-3072 PEM from `firmware/tools/signing.sh keygen`); everyone else just
-    # gets a notice.
+    # unsigned so it keeps compiling on every branch and pull request. On main (a push, or by
+    # hand with `signed` ticked) the image goes on to firmware-sign. This job never sees the key.
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.signed || needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    env:
-      HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
       - name: Build (signed-update profile)
         uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
         with:
@@ -202,8 +211,40 @@ jobs:
           target: esp32s3
           path: firmware
           command: 'idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build'
+      - name: Hand the image to firmware-sign
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: signed-profile-unsigned
+          path: firmware/build/bureau.bin
+          retention-days: 1
+
+  firmware-sign:
+    # Signs the image built above with the BUREAU_SIGNING_KEY secret (an RSA-3072 PEM from
+    # `firmware/tools/signing.sh keygen`). Only on main and never for a pull request, so the
+    # `signing` environment that holds the key can be limited to main (docs/SECURITY.md). No
+    # checkout: the job that holds the key runs no code from the repository. Without the
+    # secret it only prints a notice.
+    needs: firmware-signed
+    if: ${{ !cancelled() && needs.firmware-signed.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: signing
+    permissions:
+      contents: read
+    env:
+      HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
+    steps:
+      - name: Not signed
+        if: env.HAS_KEY != 'true'
+        run: |
+          echo "::notice::No BUREAU_SIGNING_KEY secret - the signed-update profile was built, not signed."
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        if: env.HAS_KEY == 'true'
+        with:
+          name: signed-profile-unsigned
+          path: ${{ runner.temp }}/in
       - name: Sign
-        if: env.HAS_KEY == 'true' && github.event_name != 'pull_request'
+        if: env.HAS_KEY == 'true'
         env:
           SIGNING_KEY: ${{ secrets.BUREAU_SIGNING_KEY }}
         run: |
@@ -214,31 +255,28 @@ jobs:
           python3 -m pip install --quiet esptool==4.8.1
           mkdir -p "$RUNNER_TEMP/out"
           espsecure.py sign_data --version 2 --keyfile "$key" \
-            --output "$RUNNER_TEMP/out/bureau-signed.bin" firmware/build/bureau.bin
+            --output "$RUNNER_TEMP/out/bureau-signed.bin" "$RUNNER_TEMP/in/bureau.bin"
           espsecure.py verify_signature --version 2 --keyfile "$key" "$RUNNER_TEMP/out/bureau-signed.bin"
-      - name: Not signed
-        if: env.HAS_KEY != 'true' || github.event_name == 'pull_request'
-        run: |
-          echo "::notice::No BUREAU_SIGNING_KEY secret (or a pull request) - the signed-update profile was built, not signed."
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        if: env.HAS_KEY == 'true' && github.event_name != 'pull_request'
+        if: env.HAS_KEY == 'true'
         with:
           name: firmware-signed
           path: ${{ runner.temp }}/out/bureau-signed.bin
 
   windows-installer:
     # companion/release: PyInstaller, then Inno Setup. Only when ticked; never on its own.
-    # The draft release (never published here) is what `bureau self-update` reads once a
-    # person publishes it.
+    # Read-only token: installer-draft attaches the result.
     if: github.event_name == 'workflow_dispatch' && inputs.installer
     runs-on: windows-2025
-    permissions:
-      contents: write     # only used by the draft-release step
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     defaults:
       run:
         working-directory: companion
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          persist-credentials: false
       - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
         with:
           enable-cache: true
@@ -254,18 +292,39 @@ jobs:
         run: |
           ./release/build/dist/Bureau/bureau-cli.exe --help
           ./release/build/dist/Bureau/bureau-cli.exe doctor
+      - name: Version
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
+          "version=$v" >> $env:GITHUB_OUTPUT
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
         with:
           name: bureau-installer
           path: |
             companion/release/dist/Bureau-Setup-*.exe
             companion/release/dist/Bureau-Setup-*.exe.sha256
+
+  installer-draft:
+    # Attaches the installer to a DRAFT release (never published here); `bureau self-update`
+    # reads it once a person publishes it. The only job here that may write, so it runs no
+    # code from the repository: no checkout, just the artifact built above.
+    needs: windows-installer
+    if: github.event_name == 'workflow_dispatch' && inputs.installer && inputs.draft_release
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      contents: write   # to create the draft release
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: bureau-installer
+          path: dist
       - name: Draft release
-        if: inputs.draft_release
-        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.windows-installer.outputs.version }}
         run: |
-          $v = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          gh release create "v$v" --draft --title "Bureau $v" --notes "Windows installer and its sha256." `
-            (Get-ChildItem release/dist/Bureau-Setup-*.exe).FullName (Get-ChildItem release/dist/Bureau-Setup-*.sha256).FullName
+          set -euo pipefail
+          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Bureau $VERSION" \
+            --notes "Windows installer and its sha256." dist/Bureau-Setup-*.exe dist/Bureau-Setup-*.sha256

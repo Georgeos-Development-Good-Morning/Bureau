@@ -1,27 +1,69 @@
 name: Draft release
 
-# Started by hand: Actions tab > Draft release > Run workflow, or
-#   gh api -X POST repos/OWNER/REPO/actions/workflows/release-draft.yml/dispatches -f ref=BRANCH
+# Started by hand from main: Actions tab > Draft release > Run workflow, or
+#   gh api -X POST repos/OWNER/REPO/actions/workflows/release-draft.yml/dispatches -f ref=main
 #
 # Builds the firmware and attaches bureau.bin and bureau.bin.sha256 to a DRAFT release named
 # after the image's own version (v<MAJOR.MINOR.BUILD>, see firmware/version.cmake). A draft is
 # invisible to everyone else and to the companion's update check: nothing reaches a board until
-# you read the notes and press Publish. This job never publishes.
+# you read the notes and press Publish. This workflow never publishes.
 #
 # The image is the signed-update profile (firmware/sdkconfig.signed), signed with the
 # BUREAU_SIGNING_KEY secret (an RSA-3072 PEM from `firmware/tools/signing.sh keygen`) and checked
-# before it is attached. Without that secret the job fails: it never drafts an unsigned image.
+# before it is attached. Started from another branch, or without that secret, the run fails: it
+# never drafts an unsigned image.
 # A board on the default profile takes this image too and runs the signed profile from then on;
 # one already on it takes only images signed with the same key (docs/SECURITY.md).
+#
+# Three jobs, so the key and the write token never sit next to the build: `build` compiles with
+# a read-only token, `sign` holds the key (the `signing` environment) and runs no code from the
+# repository, and `draft`, the only job that may write, attaches the signed image.
 on:
   workflow_dispatch:
 
 permissions:
-  contents: write   # to create the draft: this is the one job here that writes
+  contents: read
 
 jobs:
-  draft:
+  build:
     runs-on: blacksmith-4vcpu-ubuntu-2404
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - name: Started from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Release images are signed from main only (docs/SECURITY.md). Run this again with ref=main."
+          exit 1
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+        with:
+          fetch-depth: 0   # the version's build number is read from the commit
+          persist-credentials: false
+      - name: Build firmware (signed-update profile)
+        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
+        with:
+          esp_idf_version: v6.1.1
+          target: esp32s3
+          path: firmware
+          command: 'idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build'
+      - name: Version
+        id: version
+        run: |
+          version=$(python3 -c 'import json; print(json.load(open("firmware/build/project_description.json"))["project_version"])')
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: firmware-unsigned
+          path: firmware/build/bureau.bin
+          retention-days: 1
+
+  sign:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    environment: signing
+    permissions:
+      contents: read
     env:
       HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
     steps:
@@ -30,16 +72,10 @@ jobs:
         run: |
           echo "::error::No BUREAU_SIGNING_KEY secret: release images are signed (docs/SECURITY.md). Add the key, then run this again."
           exit 1
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
         with:
-          fetch-depth: 0   # the version's build number is read from the commit
-      - name: Build firmware (signed-update profile)
-        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
-        with:
-          esp_idf_version: v6.1.1
-          target: esp32s3
-          path: firmware
-          command: 'idf.py -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.signed" build'
+          name: firmware-unsigned
+          path: ${{ runner.temp }}/in
       - name: Sign and check
         env:
           SIGNING_KEY: ${{ secrets.BUREAU_SIGNING_KEY }}
@@ -49,19 +85,33 @@ jobs:
           trap 'rm -f "$key"' EXIT
           printf '%s\n' "$SIGNING_KEY" > "$key"
           python3 -m pip install --quiet esptool==4.8.1
-          espsecure.py sign_data --version 2 --keyfile "$key" --output bureau.bin firmware/build/bureau.bin
-          espsecure.py verify_signature --version 2 --keyfile "$key" bureau.bin
-      - name: Checksum and tag
-        id: image
+          mkdir -p out
+          espsecure.py sign_data --version 2 --keyfile "$key" --output out/bureau.bin "$RUNNER_TEMP/in/bureau.bin"
+          espsecure.py verify_signature --version 2 --keyfile "$key" out/bureau.bin
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        with:
+          name: firmware-release
+          path: out/bureau.bin
+          retention-days: 1
+
+  draft:
+    needs: [build, sign]
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    permissions:
+      contents: write   # to create the draft: this is the one job here that writes
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+        with:
+          name: firmware-release
+      - name: Checksum
         run: |
-          version=$(python3 -c 'import json; print(json.load(open("firmware/build/project_description.json"))["project_version"])')
           sha256sum bureau.bin > bureau.bin.sha256
           cat bureau.bin.sha256
-          echo "tag=v$version" >> "$GITHUB_OUTPUT"
       - name: Create the draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.image.outputs.tag }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
         run: |
           gh release create "$TAG" bureau.bin bureau.bin.sha256 \
             --draft --target "$GITHUB_SHA" --title "Firmware $TAG" \
