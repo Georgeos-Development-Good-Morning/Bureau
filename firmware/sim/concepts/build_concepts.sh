@@ -19,10 +19,9 @@ shot() { # name concept lang state [tap]
 }
 for c in a b c; do
   shot concept_$c        $c en all
-  shot concept_${c}_fr   $c fr all
   shot concept_${c}_nogpu_idle $c en macidle
 done
 shot concept_c_busy c en busy
 shot concept_a_launcher a en all "734,452"
-shot concept_b_launcher b fr all "540,438"
+shot concept_b_launcher b en all "540,438"
 shot concept_c_launcher c en all "760,26"
