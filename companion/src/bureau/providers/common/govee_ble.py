@@ -213,11 +213,13 @@ def bluetooth_available() -> bool:
 class BleLink:
     """Talks to Govee lights over the computer's Bluetooth: one asyncio loop in a thread of its own,
     one light at a time (the Windows stack copes badly with parallel connects). A connection is
-    kept while it is in use and closed after `idle_s`, so the Govee app can reach the light too."""
+    kept while it is in use and closed after `idle_s`, so the Govee app can reach the light too.
+    A tap (any write) goes ahead of the status reads waiting for the radio."""
 
     CONNECT_S = 8.0
     GAP_S = 0.1       # between writes: the lights drop frames sent back to back
     ANSWER_S = 0.8    # how long to wait for the last answer
+    QUEUE_S = 10.0    # how long to wait for the radio: about one other exchange's budget
 
     def __init__(self, idle_s: float = 15.0) -> None:
         self.idle_s = idle_s
@@ -226,6 +228,7 @@ class BleLink:
         self._used: dict[str, float] = {}
         self._replies: dict[str, list[bytes]] = {}
         self._lock: asyncio.Lock | None = None
+        self._taps = 0                           # taps waiting for the lock
         self._started = threading.Event()
 
     def start(self) -> None:
@@ -257,40 +260,56 @@ class BleLink:
 
     def exchange(self, address: str, frames: list[bytes] | tuple[bytes, ...], timeout: float = 9.5) -> list[bytes] | None:
         """Blocking. Writes the frames and returns every answer the light sent, or None when it
-        couldn't be reached."""
+        couldn't be reached. `timeout` starts once this has the radio: another light's exchange
+        may hold it first (this waits up to QUEUE_S for it)."""
         loop = self._loop
         if not loop:
             return None
-        fut = asyncio.run_coroutine_threadsafe(self._exchange(address, list(frames)), loop)
+        fut = asyncio.run_coroutine_threadsafe(self._exchange(address, list(frames), timeout), loop)
         try:
-            return fut.result(timeout)
+            return fut.result(self.QUEUE_S + timeout)
         except Exception as e:   # timeout, Bluetooth off, out of range
             fut.cancel()
             log.debug("Bluetooth light %s: %s", address, e)
             return None
 
-    async def _exchange(self, address: str, frames: list[bytes]) -> list[bytes] | None:
+    async def _exchange(self, address: str, frames: list[bytes], timeout: float) -> list[bytes] | None:
         assert self._lock
-        async with self._lock:
-            try:
-                client = await self._client(address)
-                replies = self._replies[address]
-                replies.clear()
-                for f in frames:
-                    await client.write_gatt_char(WRITE_CHAR, f, response=False)
-                    await asyncio.sleep(self.GAP_S)
-                # Only answers to what was sent count: the lights also push frames of their own.
-                wanted = {(WRITE if f[0] == WRITE else READ, f[1]) for f in frames}
-                matching = lambda: [r for r in replies if valid(r) and (r[0], r[1]) in wanted]
-                end = time.monotonic() + self.ANSWER_S
-                while len(matching()) < len(frames) and time.monotonic() < end:
-                    await asyncio.sleep(0.05)
-                self._used[address] = time.monotonic()
-                return matching()
-            except Exception as e:
-                log.debug("Bluetooth light %s: %s (%s)", address, e, type(e).__name__)
-                await self._drop(address)
-                return None
+        tap = any(f[0] == WRITE for f in frames)
+        self._taps += tap
+        try:
+            while True:
+                await self._lock.acquire()
+                if tap or not self._taps:
+                    break
+                # A tap is waiting: it goes first (the lock hands over in order), this queues again.
+                self._lock.release()
+        finally:
+            self._taps -= tap
+        try:
+            return await asyncio.wait_for(self._talk(address, frames), timeout)
+        except Exception as e:   # timeout, Bluetooth off, out of range
+            log.debug("Bluetooth light %s: %s (%s)", address, e, type(e).__name__)
+            await self._drop(address)
+            return None
+        finally:
+            self._lock.release()
+
+    async def _talk(self, address: str, frames: list[bytes]) -> list[bytes]:
+        client = await self._client(address)
+        replies = self._replies[address]
+        replies.clear()
+        for f in frames:
+            await client.write_gatt_char(WRITE_CHAR, f, response=False)
+            await asyncio.sleep(self.GAP_S)
+        # Only answers to what was sent count: the lights also push frames of their own.
+        wanted = {(WRITE if f[0] == WRITE else READ, f[1]) for f in frames}
+        matching = lambda: [r for r in replies if valid(r) and (r[0], r[1]) in wanted]
+        end = time.monotonic() + self.ANSWER_S
+        while len(matching()) < len(frames) and time.monotonic() < end:
+            await asyncio.sleep(0.05)
+        self._used[address] = time.monotonic()
+        return matching()
 
     async def _client(self, address: str) -> Any:
         client = self._clients.get(address)
@@ -301,18 +320,19 @@ class BleLink:
 
         client = BleakClient(address, timeout=self.CONNECT_S)
         await client.connect()
-        self._replies[address] = []
-        await client.start_notify(NOTIFY_CHAR, lambda _c, data: self._replies[address].append(bytes(data)))
+        try:
+            self._replies[address] = []
+            await client.start_notify(NOTIFY_CHAR, lambda _c, data: self._replies[address].append(bytes(data)))
+        except BaseException:   # failed or cancelled: nothing else would ever close this link
+            await _disconnect(client)
+            raise
         self._clients[address] = client
         return client
 
     async def _drop(self, address: str) -> None:
         client = self._clients.pop(address, None)
         if client:
-            try:
-                await client.disconnect()
-            except Exception:
-                pass
+            await _disconnect(client)
 
     async def _close_idle(self) -> None:
         while True:
@@ -329,6 +349,13 @@ class BleLink:
         for task in asyncio.all_tasks():
             if task is not asyncio.current_task():
                 task.cancel()
+
+
+async def _disconnect(client: Any) -> None:
+    try:
+        await client.disconnect()
+    except Exception:
+        pass
 
 
 async def discover(timeout: float = 10.0) -> list[dict[str, Any]]:
