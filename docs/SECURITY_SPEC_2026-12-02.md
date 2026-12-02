@@ -74,15 +74,21 @@ classified 11 findings as high, 22 as medium, and 14 as low.
   These changes address SEC-M22 and SEC-L13. The signed profile and protocol
   docs describe the boot abort, TLS pairing, and HTTP behavior from SEC-L14.
 - The runtime changes implement isolated hook launches, atomic credential/pin
-  binding and redirect blocking, fail-closed release checksums and Windows
-  Authenticode verification, TLS-only pairing, connection-generation checks on
-  queued socket writes, OTA grants bound to version/SHA-256/downgrade consent,
-  sensitive-screen debug suppression, wake-touch z-order/arming fixes, NVS
-  error propagation, and Wi-Fi auth-policy persistence. Verified via the full
-  companion suite (782 passed, 17 skipped, 1 xpassed), `bureau doctor`,
+  binding (including durable migration of legacy TLS pairings and binding
+  validation during token rotation), HTTP and WebSocket redirect blocking,
+  fail-closed release checksums for both firmware and companion updates,
+  Windows Authenticode publisher verification (keeping official Windows builds
+  check-only until a pinned publisher is configured), TLS-only pairing,
+  connection-generation and ownership checks on socket lifecycle/writes, OTA
+  grants bound to version/SHA-256 and explicit downgrade consent,
+  sensitive-screen debug suppression, wake-touch and slide-off-Allow input
+  guards, NVS error propagation with retryable pending revocations, and Wi-Fi
+  auth-policy persistence across setup and automatic reconnect. Verified via
+  the full companion suite (791 passed, 17 skipped, 1 xpassed), `bureau doctor`,
   `uv lock --check`, all 13 firmware C host test suites (including ASan/UBSan),
-  TLS handshake tests (6/6), ESP-IDF 6.1.1 ESP32-S3 build, and LVGL simulator
-  renders.
+  TLS handshake tests (6/6), LVGL 9.2.2 update-dialog gesture tests (4/4), and
+  a full ESP-IDF 6.1.1 ESP32-S3 build (`1,872,994` bytes, `189,642` bytes DIRAM
+  free).
 
 The signing job still trusts the pinned build pipeline to produce the intended
 code. The app description validates artifact identity and version. An

@@ -76,7 +76,7 @@ def read_credentials(folder: Path | None = None, *, use_environment: bool = True
     cert = ""
     try:
         cert = tls.load_cert(folder)
-        cred = (config.get_board_credential(cert_pem=cert) if use_environment
+        cred = (config.get_board_credential(cert_pem=cert, folder=folder) if use_environment
                 else config.stored_board_credential())
         return Generation(cred.token, cert, cred.transport, cred.cert_sha256)
     except (CredentialError, tls.CertError) as e:
@@ -230,10 +230,11 @@ class BoardLink:
 
     # -- making requests -----------------------------------------------------------------------
     def connect_args(self, *, pairing: bool = False) -> dict[str, Any]:
-        """websockets.connect() arguments: no proxy (`hello` carries the token), and with a
-        certificate wss trusting that certificate alone."""
+        """websockets.connect() arguments: no proxy (`hello` carries the token), explicit host/port
+        so websockets rejects cross-origin redirects, and with a certificate wss trusting that
+        certificate alone."""
         self.check_credentials(pairing=pairing)
-        args: dict[str, Any] = {"proxy": None}
+        args: dict[str, Any] = {"proxy": None, "host": self.host.strip("[]"), "port": self.active_port}
         if self.cert:
             args.update(ssl=tls.board_context(self.cert), server_hostname=tls.SERVER_NAME)
         return args

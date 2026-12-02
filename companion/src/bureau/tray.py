@@ -216,6 +216,10 @@ class TrayActions:
         if not selfupdate.can_self_update():
             self.message(f"Bureau {offer.version} is available: {selfupdate.UPDATE_HINT}.")
             return False
+        if not selfupdate.can_install_update():
+            page = f" ({offer.page})" if offer.page else ""
+            self.message(f"Bureau {offer.version} is available{page}. {selfupdate.SIGNING_HINT}.")
+            return False
         if not offer.sha256:
             self.message("The installer release has no SHA-256 checksum.")
             return False

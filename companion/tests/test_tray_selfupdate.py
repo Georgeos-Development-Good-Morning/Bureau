@@ -255,6 +255,7 @@ class Recorder:
 def frozen_windows(monkeypatch):
     monkeypatch.setattr(selfupdate.sys, "platform", "win32")
     monkeypatch.setattr(selfupdate.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(selfupdate, "EXPECTED_PUBLISHER", "CN=Bureau Test")
 
 
 def offer(sha=SHA):
@@ -324,6 +325,23 @@ def test_tray_update_on_a_checkout_only_explains(actions, monkeypatch):
     actions.ask = lambda q: pytest.fail("asked")
     actions.offer = offer()
     assert actions.update() is False and "git pull" in msgs[0]
+
+
+def test_unpinned_windows_build_stays_check_only_in_cli_and_tray(actions, monkeypatch):
+    monkeypatch.setattr(selfupdate.sys, "platform", "win32")
+    monkeypatch.setattr(selfupdate.sys, "frozen", True, raising=False)
+    monkeypatch.setattr(selfupdate, "EXPECTED_PUBLISHER", "")
+    monkeypatch.delenv("BUREAU_UPDATE_PUBLISHER", raising=False)
+    monkeypatch.delenv("BUREAU_ALLOW_UNSIGNED_UPDATE", raising=False)
+    monkeypatch.setattr(selfupdate, "install", lambda *a, **k: pytest.fail("installed"))
+    out = []
+    assert selfupdate.main(ask=lambda q: pytest.fail("asked"), out=out.append, get=fetcher(release())) == 0
+    assert any("pinned publisher" in line for line in out)
+    msgs = []
+    actions.message = msgs.append
+    actions.ask = lambda q: pytest.fail("asked")
+    actions.offer = offer()
+    assert actions.update() is False and "pinned publisher" in msgs[0]
 
 
 def test_backoff_grows_and_is_capped():

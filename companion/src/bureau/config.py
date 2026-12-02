@@ -348,13 +348,42 @@ def stored_board_credential() -> BoardCredential:
     raise MalformedBoardCredential("the saved board credential is malformed; run `bureau pair` again")
 
 
-def get_board_credential(*, cert_pem: str | None = None) -> BoardCredential:
+def _migrate_legacy_tls_credential(folder: Path | None = None) -> tuple[str, BoardCredential]:
+    """Upgrade a legacy keychain token with a valid pin to a durable TLS binding."""
+    from .board import validate_token
+    from .single_instance import InstanceLock
+
+    lock_dir = folder or config_dir()
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    with InstanceLock(lock_dir / "pairing.lock") as lock:
+        if not lock.acquire():
+            raise CredentialError("another process is saving board credentials")
+        cert_pem = tls.load_cert(folder)
+        cred = stored_board_credential()
+        if cred.transport == "legacy" and cred.token and cert_pem:
+            validate_token(cred.token)
+            try:
+                digest = tls.cert_sha256(cert_pem)
+            except ValueError:
+                raise CredentialError("the saved board certificate is unreadable; run `bureau pair` again") from None
+            bound = BoardCredential(cred.token, "tls", digest)
+            try:
+                store_board_credential(bound)
+            except Exception:
+                raise CredentialError("couldn't upgrade the board credential in the OS keychain") from None
+            return cert_pem, bound
+        return cert_pem, cred
+
+
+def get_board_credential(*, cert_pem: str | None = None, folder: Path | None = None) -> BoardCredential:
     if cert_pem is None:
         try:
-            cert_pem = tls.load_cert()
+            cert_pem = tls.load_cert(folder)
         except tls.CertError as e:
             raise CredentialError(str(e)) from None
     cred = stored_board_credential()
+    if cred.transport == "legacy" and cred.token and cert_pem:
+        cert_pem, cred = _migrate_legacy_tls_credential(folder)
     if token := os.environ.get("BUREAU_TOKEN"):
         if cert_pem and cred.transport == "legacy":
             log.warning("$BUREAU_TOKEN overrides the keychain token; the saved certificate still requires TLS")
@@ -391,8 +420,7 @@ def set_token(token: str) -> None:
         if not lock.acquire():
             raise CredentialError("another process is saving board credentials")
         generation = read_credentials(use_environment=False)
-        if generation.error:
-            raise generation.error
+        generation.check(pairing=True)
         if generation.cert or generation.transport == "plaintext":
             set_board_credential(token, generation.cert)
         else:

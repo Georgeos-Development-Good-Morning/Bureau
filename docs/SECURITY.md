@@ -27,8 +27,10 @@ countdown titles, Claude Code project names). The companion's own secrets
 | Someone with the board in their hands | anything | **not defended**: USB flashing, flash read-out |
 
 **The debug pages** are a new read-only surface (PROTOCOL.md, "Debug pages"). A screenshot is
-the whole screen, so it can show private data: calendar and agent titles, the Wi-Fi name on the
-set-up screens, and the pairing code while it is displayed. They are off at first start (also on a board that
+the whole screen, so it can show private data: calendar and agent titles, and the Wi-Fi network
+names on the scan screen. Debug screenshots and touch coordinates are suppressed during Wi-Fi
+password entry and pairing (screenshots return `403` while either sensitive screen is open).
+The debug pages are off at first start (also on a board that
 updates from older firmware), the switch is one bit saved with the other settings, and a screenshot
 is never stored on the board or logged (the log says only that a request was refused or a
 screenshot not sent). They carry the token like `/update` does (encrypted for a computer paired

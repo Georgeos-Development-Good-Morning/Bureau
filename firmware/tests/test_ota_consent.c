@@ -14,7 +14,7 @@ static int checks;
 static oc_t c;
 static oc_req_t ask(uint64_t now, uint32_t peer, const char *id, bool enabled)
 {
-    return oc_request(&c, now, peer, id, "DESK-PC", "1.2.3", "", false, false, enabled);
+    return oc_request(&c, now, peer, id, "DESK-PC", "1.2.3", "", false, false, false, enabled);
 }
 
 int main(void)
@@ -73,10 +73,10 @@ int main(void)
 
     // Names and versions are cleaned before they are shown.
     oc_init(&c);
-    oc_request(&c, 0, PC, ID, "evil\x1b[2Jname\n", "1.0 <b>\n", "", true, true, true);
+    oc_request(&c, 0, PC, ID, "evil\x1b[2Jname\n", "1.0 <b>\n", "", true, false, true, true);
     CHECK(!strchr(c.computer, 0x1b) && !strchr(c.computer, '\n'));
     CHECK(!strchr(c.version, ' ') && !strchr(c.version, '<') && !strchr(c.version, '\n'));
-    CHECK(c.older && c.github);
+    CHECK(c.older && !c.allow_downgrade && c.github);
 
     // Questions and grants cross the old 32-bit deadline without wrapping.
     oc_init(&c);
@@ -87,14 +87,31 @@ int main(void)
     oc_init(&c);
     const char *sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
     oc_grant_t grant = {0};
-    CHECK(oc_request(&c, t, PC, ID, "desk", "1.2.0", sha, true, true, true) == OC_REQ_ASKING);
-    CHECK(oc_request(&c, t + 1, PC, ID, "desk", "1.2.1", sha, true, true, true) == OC_REQ_BUSY);
-    CHECK(oc_request(&c, t + 1, PC, ID, "desk", "1.2.0", "", true, true, true) == OC_REQ_BUSY);
+    CHECK(oc_request(&c, t, PC, ID, "desk", "1.2.0", sha, true, true, true, true) == OC_REQ_ASKING);
+    CHECK(oc_request(&c, t + 1, PC, ID, "desk", "1.2.1", sha, true, true, true, true) == OC_REQ_BUSY);
+    CHECK(oc_request(&c, t + 1, PC, ID, "desk", "1.2.0", "", true, true, true, true) == OC_REQ_BUSY);
+    CHECK(oc_request(&c, t + 1, PC, ID, "desk", "1.2.0", sha, true, false, true, true) == OC_REQ_BUSY);
     CHECK(oc_answer(&c, t + 1, true) && c.physically_approved);
     CHECK(oc_consume(&c, t + 10000, PC, ID, true, &grant));
     CHECK(grant.allow_downgrade && strcmp(grant.expected_version, "1.2.0") == 0 &&
           strcmp(grant.expected_sha256, sha) == 0);
-    CHECK(!c.id[0] && !c.sha256[0] && !c.version[0] && !c.physically_approved);
+    CHECK(!c.id[0] && !c.sha256[0] && !c.version[0] && !c.physically_approved && !c.allow_downgrade);
+
+    // An older version warning alone does not grant downgrade permission without explicit force.
+    oc_init(&c);
+    grant = (oc_grant_t){0};
+    CHECK(oc_request(&c, t, PC, ID, "desk", "0.9.0", sha, true, false, false, false) == OC_REQ_ALLOWED);
+    CHECK(c.older && !c.allow_downgrade);
+    CHECK(oc_consume(&c, t + 1, PC, ID, false, &grant));
+    CHECK(!grant.allow_downgrade && strcmp(grant.expected_version, "0.9.0") == 0);
+
+    oc_init(&c);
+    grant = (oc_grant_t){0};
+    CHECK(oc_request(&c, t, PC, ID, "desk", "0.9.0", sha, true, false, false, true) == OC_REQ_ASKING);
+    CHECK(oc_request(&c, t + 1, PC, ID, "desk", "0.9.0", sha, true, true, false, true) == OC_REQ_BUSY);
+    CHECK(oc_answer(&c, t + 1, true));
+    CHECK(oc_consume(&c, t + 2, PC, ID, true, &grant));
+    CHECK(!grant.allow_downgrade);
 
     CHECK(ask(t, PC, ID, false) == OC_REQ_ALLOWED && !c.physically_approved);
     CHECK(!oc_consume(&c, t + 1, PC + 1, ID, true, &grant));

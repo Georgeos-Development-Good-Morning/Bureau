@@ -32,9 +32,10 @@ int net_rssi(void);
 
 typedef struct {
     char ssid[NET_SSID_LEN];
-    int8_t rssi;   // dBm
-    bool secure;   // needs a password
-    bool saved;    // in the saved list (or the menuconfig network)
+    int8_t rssi;      // dBm
+    bool secure;      // needs a password
+    bool saved;       // in the saved list (or the menuconfig network)
+    uint8_t authmode; // WIFI_MIN_* observed in the scan
 } net_ap_t;
 
 enum { NET_JOIN_OK, NET_JOIN_BAD_PASSWORD, NET_JOIN_NOT_FOUND, NET_JOIN_FAILED, NET_JOIN_NOT_SAVED };
@@ -44,8 +45,9 @@ enum { NET_JOIN_OK, NET_JOIN_BAD_PASSWORD, NET_JOIN_NOT_FOUND, NET_JOIN_FAILED, 
 void net_setup_active(bool active);
 void net_scan(void);
 // Joins `ssid`. pass NULL: with the saved password (or none for an open network).
+// `authmode` is the scanned AP's WIFI_MIN_* mode from net_ap_t.
 // On success the network is saved (with this password) and made the first choice.
-void net_join(const char *ssid, const char *pass);
+void net_join(const char *ssid, const char *pass, uint8_t authmode);
 // Saved networks, most recently used first. Never the passwords.
 int net_saved(char ssids[][NET_SSID_LEN], int max);
 bool net_forget(const char *ssid);

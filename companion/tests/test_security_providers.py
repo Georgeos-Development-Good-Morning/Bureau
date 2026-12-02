@@ -261,6 +261,11 @@ def test_private_atomic_write_backup_and_spool_uninstall(tmp_path):
     event = claude_hook.write_event({"v": 1}, spool)
     claude_setup._spool_off(spool)
     assert other.is_file() and not event.exists()
+    assert (spool / claude_hook.DISABLED_MARKER).is_file()
+    assert claude_hook.write_event({"v": 1}, spool) is None
+    claude_setup.spool_on(spool)
+    reenabled = claude_hook.write_event({"v": 1}, spool)
+    assert reenabled is not None and reenabled.is_file()
     decoy = settings.with_suffix(".tmp")
     decoy.write_text("previous")
     net.safe_atomic_write_text(settings, "new")
@@ -543,6 +548,18 @@ def test_bounded_stdout_stops_and_reaps_overproducing_process(monkeypatch):
 
     monkeypatch.setattr(omp_usage, "bounded_stdout", too_much)
     assert omp_usage.read_usage("omp") is None
+
+
+def test_bounded_stdout_kills_descendant_holding_stdout_after_child_exits():
+    code = (
+        "import subprocess, sys; "
+        "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)']); "
+        "print('child-done', flush=True)"
+    )
+    start = time.monotonic()
+    with pytest.raises(subprocess.TimeoutExpired):
+        claude_hook.bounded_stdout([sys.executable, "-c", code], timeout=0.4, max_bytes=4096)
+    assert time.monotonic() - start < 2.5
 
 
 @pytest.mark.asyncio

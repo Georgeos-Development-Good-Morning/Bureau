@@ -306,7 +306,7 @@ static const route_t ROUTES[] = {
 static bool token_from_header(void *ctx)
 {
     httpd_req_t *req = ctx;
-    char token[80] = "";
+    char token[sizeof(CONFIG_BUREAU_TOKEN) > 80 ? sizeof(CONFIG_BUREAU_TOKEN) : 80] = "";
     // a wrong token pauses this sender only
     bool ok = httpd_req_get_hdr_value_str(req, "X-Bureau-Token", token, sizeof(token)) == ESP_OK &&
               hub_server_req_token_ok(req, token);
@@ -453,13 +453,17 @@ static esp_err_t ws_handler(httpd_req_t *req)
 
 static void on_close(httpd_handle_t hd, int fd)
 {
+    xSemaphoreTake(s_owned_lock, portMAX_DELAY);
+    owned_socket_t *sock = find_owned(fd, hd);
+    bool owned = sock != NULL;
+    if (sock) *sock = (owned_socket_t){0};
+    xSemaphoreGive(s_owned_lock);
+    // A failed TLS handshake (or rejected on_open) calls close_fn before the fd
+    // is registered here, and httpd's accept error path closes new_fd itself.
+    if (!owned) return;
     session_lock();
     hub_session_closed(fd);
     session_unlock();
-    xSemaphoreTake(s_owned_lock, portMAX_DELAY);
-    owned_socket_t *sock = find_owned(fd, hd);
-    if (sock) *sock = (owned_socket_t){0};
-    xSemaphoreGive(s_owned_lock);
     close(fd);
 }
 
@@ -599,8 +603,8 @@ static bool start_tls(void)
     size_t cl = 0, kl = 0;
     const uint8_t *crt = tls_identity_cert(&cl), *key = tls_identity_key(&kl);
     if (!crt || !key) {
-        ESP_LOGW(TAG, "no TLS identity: HTTPS is off");
-        return true;
+        ESP_LOGE(TAG, "no TLS identity: HTTPS is off");
+        return false;
     }
     httpd_ssl_config_t sc = HTTPD_SSL_CONFIG_DEFAULT();
     sc.servercert = crt;   // DER: copied by esp_https_server

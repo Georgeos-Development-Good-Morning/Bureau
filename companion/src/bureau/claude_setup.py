@@ -280,21 +280,26 @@ def _write_json(path: Path, data: dict[str, Any]) -> None:
 
 def spool_on(spool: Path) -> None:
     """Creates the private spool folder: hooks (Claude Code's and omp's) write only into an existing one."""
+    from .claude_hook import DISABLED_MARKER
+
     refuse_link(spool)
     spool.mkdir(parents=True, exist_ok=True, mode=0o700)
     refuse_link(spool)
     if os.name == "posix":
         spool.chmod(0o700)
+    marker = spool / DISABLED_MARKER
+    refuse_link(marker)
+    marker.unlink(missing_ok=True)
 
 
 def _spool_off(spool: Path) -> None:
-    from .claude_hook import spool_file
+    from .claude_hook import DISABLED_MARKER, spool_file
 
     refuse_link(spool)
     if not spool.is_dir():
         return
     for f in spool.iterdir():
-        if spool_file(f.name) and not f.is_symlink() and f.is_file():
+        if (spool_file(f.name) or f.name == DISABLED_MARKER) and not f.is_symlink() and f.is_file():
             try:
                 refuse_link(f)
                 f.unlink(missing_ok=True)
@@ -303,7 +308,8 @@ def _spool_off(spool: Path) -> None:
     try:
         spool.rmdir()
     except OSError:
-        pass
+        # Unrelated files prevented removing the folder; mark it disabled so hooks stop writing.
+        safe_atomic_write_text(spool / DISABLED_MARKER, "disabled\n")
 
 
 def main(write: bool = False, undo: bool = False, path: Path | None = None,

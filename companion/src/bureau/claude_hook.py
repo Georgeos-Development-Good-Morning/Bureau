@@ -231,6 +231,9 @@ def status_event(obj: Any, now: float) -> dict[str, Any] | None:
 
 
 # ---- spool ----------------------------------------------------------------
+DISABLED_MARKER = ".disabled"
+
+
 def spool_file(name: str) -> bool:
     if name.startswith(".") and name.endswith(".tmp"):
         name = name[1:-4]
@@ -239,7 +242,7 @@ def spool_file(name: str) -> bool:
 
 def write_event(event: dict[str, Any], spool: Path | None = None) -> Path | None:
     """Atomically drop one event file into the spool. Does nothing if the spool
-    directory doesn't exist (that is the off switch: `claude-setup --remove`)."""
+    directory doesn't exist or carries a disabled marker (`claude-setup --remove`)."""
     if spool is None:
         from .paths import claude_spool_dir
 
@@ -248,6 +251,10 @@ def write_event(event: dict[str, Any], spool: Path | None = None) -> Path | None
 
     refuse_link(spool)
     if not spool.is_dir():
+        return None
+    marker = spool / DISABLED_MARKER
+    refuse_link(marker)
+    if marker.exists():
         return None
     data = json.dumps(event, separators=(",", ":"), ensure_ascii=False, allow_nan=False).encode("utf-8")
     if len(data) > MAX_FILE_BYTES:
@@ -289,10 +296,67 @@ def prune(spool: Path, now: float, max_age: float = MAX_AGE_S, temp_only: bool =
     return removed
 
 
+def _win32_job_for(proc_handle: int):
+    """Create a kill-on-close Windows Job Object and assign `proc_handle` to it."""
+    import ctypes as c
+    from ctypes import wintypes as w
+
+    class _IoCounters(c.Structure):
+        _fields_ = [(n, c.c_uint64) for n in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+        )]
+
+    class _BasicLimit(c.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", c.c_int64),
+            ("PerJobUserTimeLimit", c.c_int64),
+            ("LimitFlags", w.DWORD),
+            ("MinimumWorkingSetSize", c.c_size_t),
+            ("MaximumWorkingSetSize", c.c_size_t),
+            ("ActiveProcessLimit", w.DWORD),
+            ("Affinity", c.c_size_t),
+            ("PriorityClass", w.DWORD),
+            ("SchedulingClass", w.DWORD),
+        ]
+
+    class _ExtendedLimit(c.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimit),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", c.c_size_t),
+            ("JobMemoryLimit", c.c_size_t),
+            ("PeakProcessMemoryUsed", c.c_size_t),
+            ("PeakJobMemoryUsed", c.c_size_t),
+        ]
+
+    k32 = c.WinDLL("kernel32.dll", winmode=0x800, use_last_error=True)
+    k32.CreateJobObjectW.argtypes, k32.CreateJobObjectW.restype = [c.c_void_p, w.LPCWSTR], w.HANDLE
+    k32.SetInformationJobObject.argtypes, k32.SetInformationJobObject.restype = [
+        w.HANDLE, c.c_int, c.c_void_p, w.DWORD,
+    ], w.BOOL
+    k32.AssignProcessToJobObject.argtypes, k32.AssignProcessToJobObject.restype = [w.HANDLE, w.HANDLE], w.BOOL
+    k32.TerminateJobObject.argtypes, k32.TerminateJobObject.restype = [w.HANDLE, w.UINT], w.BOOL
+    k32.CloseHandle.argtypes, k32.CloseHandle.restype = [w.HANDLE], w.BOOL
+
+    job = k32.CreateJobObjectW(None, None)
+    if not job:
+        return None
+    info = _ExtendedLimit()
+    info.BasicLimitInformation.LimitFlags = 0x2000  # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if not k32.SetInformationJobObject(job, 9, c.byref(info), c.sizeof(info)) or not k32.AssignProcessToJobObject(
+        job, w.HANDLE(proc_handle)
+    ):
+        k32.CloseHandle(job)
+        return None
+    return k32, job
+
+
 def bounded_stdout(args: Any, *, timeout: float, max_bytes: int, input_data: bytes | None = None,
                    shell: bool = False, creationflags: int = 0) -> tuple[int, bytes]:
-    """Read through EOF with a byte and time limit, killing and reaping on failure."""
+    """Read through EOF with a byte and time limit, terminating the process tree on failure."""
     import queue
+    import signal
     import subprocess
     import tempfile
     import threading
@@ -315,29 +379,54 @@ def bounded_stdout(args: Any, *, timeout: float, max_bytes: int, input_data: byt
 
     deadline = time.monotonic() + timeout
     source = tempfile.TemporaryFile() if input_data is not None else nullcontext(subprocess.DEVNULL)
+    popen_kw: dict[str, Any] = {}
+    if os.name == "posix":
+        popen_kw["start_new_session"] = True
     with source as stdin:
         if input_data is not None:
             stdin.write(input_data)
             stdin.seek(0)
         with subprocess.Popen(args, stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                              shell=shell, creationflags=creationflags, bufsize=0) as proc:
+                              shell=shell, creationflags=creationflags, bufsize=0, **popen_kw) as proc:
             assert proc.stdout is not None
+            win_job = _win32_job_for(int(proc._handle)) if sys.platform == "win32" else None
+            reader = threading.Thread(target=read_stdout, args=(proc.stdout,), daemon=True)
+            completed = False
             try:
-                threading.Thread(target=read_stdout, args=(proc.stdout,), daemon=True).start()
+                reader.start()
                 try:
                     output = result.get(timeout=max(0, deadline - time.monotonic()))
                 except queue.Empty:
                     raise subprocess.TimeoutExpired(args, timeout) from None
                 if isinstance(output, Exception):
                     raise output
-                return proc.wait(timeout=max(0, deadline - time.monotonic())), output
+                rc = proc.wait(timeout=max(0, deadline - time.monotonic()))
+                completed = True
+                return rc, output
             finally:
-                if proc.poll() is None:
+                if not completed:
+                    if win_job is not None:
+                        k32, job = win_job
+                        k32.TerminateJobObject(job, 1)
+                    elif os.name == "posix":
+                        try:
+                            os.killpg(proc.pid, signal.SIGKILL)
+                        except (ProcessLookupError, PermissionError):
+                            pass
+                    if proc.poll() is None:
+                        try:
+                            proc.kill()
+                        except ProcessLookupError:
+                            pass
                     try:
-                        proc.kill()
-                    except ProcessLookupError:
+                        proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
                         pass
-                    proc.wait()
+                if win_job is not None:
+                    k32, job = win_job
+                    k32.CloseHandle(job)
+                if reader.is_alive():
+                    reader.join(timeout=1.0)
 
 
 def read_stdin(stream: BinaryIO, limit: int | None = None) -> bytes | None:

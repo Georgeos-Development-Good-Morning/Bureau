@@ -11,7 +11,7 @@ What this does and never does:
   board is the image downloaded, and then sent through the usual update path. Not now is
   remembered per version (updates-state.json next to config.toml), so the board isn't nagged.
 - The image comes from github.com (or the hosts it redirects to) over TLS that is verified, capped
-  in size, and checked against a SHA-256 when the release publishes one. The system's proxy is
+  in size, and checked against the release's SHA-256. The system's proxy is
   honoured for this internet download; the board itself is always reached directly (ota.py).
 - A configured signing public key requires a valid ESP Secure Boot V2 signature before upload.
 """
@@ -173,6 +173,8 @@ class Updater:
         if found.kind != "available" or found.release is None:
             return found
         rel = found.release
+        if not rel.sha256 or not releases.HEX64.fullmatch(rel.sha256):
+            return Outcome("failed", f"release {rel.tag} has no valid SHA-256 checksum; refusing to offer it", rel)
         if self.state.asked_recently(rel.tag, self.interval_s):
             return Outcome("offered-later", f"asked about {rel.tag} a little while ago; not again yet", rel)
         asked = ota.ask_board(link, version=rel.version, computer=self.computer,
@@ -200,7 +202,7 @@ class Updater:
         theirs = ota.image_version(image)
         if not releases.is_newer(theirs, board_version):
             return Outcome("failed", f"the downloaded image says {theirs or 'no version'}, not newer than {board_version}: not sent", rel)
-        if theirs.lstrip("vV") != rel.version.lstrip("vV"):
+        if theirs != rel.version:
             return Outcome("failed", f"the downloaded image says {theirs}; expected {rel.version}", rel)
         if self.signing_pubkey_pem and not ota.verify_rsa_signature(image, self.signing_pubkey_pem):
             return Outcome("failed", f"{rel.tag} does not have a valid signature from the configured firmware key", rel)

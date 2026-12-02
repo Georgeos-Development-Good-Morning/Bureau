@@ -45,16 +45,17 @@ New-Item -ItemType Directory -Force $build, $dist | Out-Null
 Push-Location $companion
 try {
     # Same extras as a full install, plus tray, and the locked packaging tools.
+    $py = @("--python", "3.14")
     $extras = @("--extra", "tray", "--extra", "art", "--extra", "keys", "--extra", "windows-media",
                 "--extra", "bluetooth", "--extra", "transit")
     $env:BUREAU_ICO = Join-Path $build "bureau.ico"
-    uv run --locked --no-dev --group release @extras python -c "from bureau.tray import make_icon; import os; make_icon('#2fb344', 256).save(os.environ['BUREAU_ICO'], sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
+    uv run @py --locked --no-dev --group release @extras python -c "from bureau.tray import make_icon; import os; make_icon('#2fb344', 256).save(os.environ['BUREAU_ICO'], sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"
     if ($LASTEXITCODE) { throw "icon failed" }
-    uv run --locked --no-dev --group release @extras pyinstaller (Join-Path $here "bureau.spec") --noconfirm --clean `
+    uv run @py --locked --no-dev --group release @extras pyinstaller (Join-Path $here "bureau.spec") --noconfirm --clean `
         --distpath (Join-Path $build "dist") --workpath (Join-Path $build "work")
     if ($LASTEXITCODE) { throw "PyInstaller failed" }
     # Next to the exes, so the installer ships it with the rest of the folder.
-    uv run --locked --no-dev --group release @extras python (Join-Path $here "collect_licenses.py") `
+    uv run @py --locked --no-dev --group release @extras python (Join-Path $here "collect_licenses.py") `
         --out (Join-Path $app "licenses") @extras
     if ($LASTEXITCODE) { throw "license collection failed" }
 } finally { Pop-Location }

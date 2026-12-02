@@ -44,8 +44,43 @@ bool wifi_pass_valid(const char *pass)
 
 uint8_t wifi_default_auth(const char *pass)
 {
-    if (!pass[0]) return WIFI_MIN_OPEN;
+    if (!pass || !pass[0]) return WIFI_MIN_OPEN;
     return strlen(pass) == 5 ? WIFI_MIN_WEP : WIFI_MIN_WPA2;
+}
+
+uint8_t wifi_auth_for_join(const char *pass, uint8_t scanned_auth, bool has_saved,
+                           uint8_t saved_auth, bool saved_pmf, bool use_saved, bool *pmf_required)
+{
+    if (scanned_auth > WIFI_MIN_WPA3) scanned_auth = WIFI_MIN_WPA2;
+    if (saved_auth > WIFI_MIN_WPA3) saved_auth = WIFI_MIN_WPA2;
+    size_t len = pass ? strlen(pass) : 0;
+    if (len == 0) {
+        if (pmf_required) *pmf_required = false;
+        return WIFI_MIN_OPEN;
+    }
+    bool pmf = false;
+    uint8_t auth = wifi_default_auth(pass);
+    if (use_saved && has_saved) {
+        auth = saved_auth;
+        pmf = saved_pmf;
+        if (scanned_auth > auth) {
+            auth = scanned_auth;
+            if (auth == WIFI_MIN_WPA3) pmf = true;
+        }
+    } else if (scanned_auth == WIFI_MIN_WEP && (len == 5 || len == 13)) {
+        // Explicit WEP selection from a scan allows ambiguous 13-byte WEP keys.
+        auth = WIFI_MIN_WEP;
+        pmf = false;
+    } else {
+        if (scanned_auth > auth) auth = scanned_auth;
+        if (has_saved && saved_auth > auth) {
+            auth = saved_auth;
+            pmf = saved_pmf;
+        }
+        if (auth == WIFI_MIN_WPA3) pmf = true;
+    }
+    if (pmf_required) *pmf_required = pmf;
+    return auth;
 }
 
 int wifi_list_find(const wifi_list_t *l, const char *ssid)

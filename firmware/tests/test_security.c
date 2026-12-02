@@ -439,6 +439,16 @@ static void test_wifi(void)
     legacy.net[0].pmf_required = true;
     CHECK(wifi_list_valid(&legacy));
     CHECK(wifi_default_auth("abcde") == WIFI_MIN_WEP && wifi_default_auth("1234567890123") == WIFI_MIN_WPA2);
+    // Explicit join auth policy: WEP AP allows 13-byte key; saved networks never silently downgrade.
+    bool pmf = false;
+    CHECK(wifi_auth_for_join("1234567890123", WIFI_MIN_WEP, false, WIFI_MIN_OPEN, false, false, &pmf) == WIFI_MIN_WEP && !pmf);
+    CHECK(wifi_auth_for_join("1234567890123", WIFI_MIN_WEP, true, WIFI_MIN_WPA2, false, false, &pmf) == WIFI_MIN_WEP && !pmf);
+    CHECK(wifi_auth_for_join("1234567890123", WIFI_MIN_WEP, true, WIFI_MIN_WPA2, false, true, &pmf) == WIFI_MIN_WPA2 && !pmf);
+    CHECK(wifi_auth_for_join("1234567890123", WIFI_MIN_WPA2, false, WIFI_MIN_OPEN, false, false, &pmf) == WIFI_MIN_WPA2 && !pmf);
+    CHECK(wifi_auth_for_join("1234567890123", WIFI_MIN_WPA3, false, WIFI_MIN_OPEN, false, false, &pmf) == WIFI_MIN_WPA3 && pmf);
+    CHECK(wifi_auth_for_join("1234567890123", WIFI_MIN_WPA2, true, WIFI_MIN_WPA3, true, true, &pmf) == WIFI_MIN_WPA3 && pmf);
+    CHECK(wifi_auth_for_join("1234567890123", WIFI_MIN_WPA3, true, WIFI_MIN_WPA2, false, true, &pmf) == WIFI_MIN_WPA3 && pmf);
+    CHECK(wifi_auth_for_join("", WIFI_MIN_OPEN, false, WIFI_MIN_OPEN, false, false, &pmf) == WIFI_MIN_OPEN && !pmf);
 
     CHECK(l.n == 3 && wifi_list_find(&l, "Office") == 1);
     CHECK(wifi_list_put(&l, "Home", "newpassword"));  // update, no duplicate
@@ -542,10 +552,35 @@ static void test_version(void)
     CHECK(!hub_version_not_older("0.1.0", "x"));
 }
 
+static void test_token_equal(void)
+{
+    CHECK(!hub_token_equal(NULL, "secret"));
+    CHECK(!hub_token_equal("secret", NULL));
+    CHECK(!hub_token_equal("", ""));
+    CHECK(hub_token_equal("secret", "secret"));
+    CHECK(!hub_token_equal("secret", "secreT"));
+    // Configured tokens longer than 80 bytes must still compare across their full length.
+    char long_tok[82], long_diff[82], long_short[81], long_extra[83];
+    memset(long_tok, 'a', 81);
+    long_tok[81] = 0;
+    memcpy(long_diff, long_tok, sizeof(long_tok));
+    long_diff[80] = 'b';
+    memcpy(long_short, long_tok, 80);
+    long_short[80] = 0;
+    memcpy(long_extra, long_tok, 81);
+    long_extra[81] = 'c';
+    long_extra[82] = 0;
+    CHECK(hub_token_equal(long_tok, long_tok));
+    CHECK(!hub_token_equal(long_diff, long_tok));
+    CHECK(!hub_token_equal(long_short, long_tok));
+    CHECK(!hub_token_equal(long_extra, long_tok));
+}
+
 int main(void)
 {
     test_host();
     test_auth();
+    test_token_equal();
     test_session();
     test_pair_sm();
     test_pair_code();

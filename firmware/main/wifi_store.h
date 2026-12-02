@@ -37,6 +37,8 @@ bool wifi_ssid_valid(const char *ssid);
 // "" (open), 8-63 printable ASCII characters (WPA passphrase), 5 or 13 (WEP), or 64 hex digits.
 bool wifi_pass_valid(const char *pass);
 uint8_t wifi_default_auth(const char *pass);
+uint8_t wifi_auth_for_join(const char *pass, uint8_t scanned_auth, bool has_saved,
+                           uint8_t saved_auth, bool saved_pmf, bool use_saved, bool *pmf_required);
 
 int wifi_list_find(const wifi_list_t *l, const char *ssid);
 // Adds a network or changes its password. When the list is full, the network

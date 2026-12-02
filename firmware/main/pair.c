@@ -174,6 +174,7 @@ static const char *TAG = "pair";
 static SemaphoreHandle_t s_lock;
 static pair_sm_t s_sm;
 static pair_list_t s_list;
+static bool s_revoked[PAIR_MAX_COMPANIONS];  // immediately denied in RAM while an NVS removal is still unsaved
 static uint32_t s_cred_epoch;
 static bool s_just_paired;
 static char s_paired_name[PAIR_NAME_LEN];
@@ -182,6 +183,14 @@ static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
 
 static void lock(void) { xSemaphoreTake(s_lock, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_lock); }
+
+static void active_list(pair_list_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    for (int i = 0; i < s_list.n; i++) {
+        if (!s_revoked[i]) out->c[out->n++] = s_list.c[i];
+    }
+}
 
 // Written only when a computer is paired or forgotten: rare, so no coalescing is needed.
 static bool save_list(const pair_list_t *list)
@@ -270,9 +279,22 @@ bool pair_forget(const char *name)
     lock();
     int i = 0;
     while (i < s_list.n && strcmp(s_list.c[i].name, name) != 0) i++;
-    bool removed = pair_list_remove(&s_list, i);
-    if (removed) credentials_changed();
-    bool ok = removed && save_list(&s_list);
+    if (i >= s_list.n) {
+        unlock();
+        return false;
+    }
+    if (!s_revoked[i]) {
+        s_revoked[i] = true;
+        credentials_changed();
+    }
+    pair_list_t next;
+    active_list(&next);
+    bool ok = save_list(&next);
+    if (ok) {
+        s_list = next;
+        memset(s_revoked, 0, sizeof(s_revoked));
+    }
+    hub_memzero(&next, sizeof(next));
     unlock();
     return ok;
 }
@@ -282,9 +304,20 @@ bool pair_forget_all(void)
     lock();
     pair_sm_close(&s_sm);
     s_just_paired = false;
-    hub_memzero(&s_list, sizeof(s_list));
-    credentials_changed();
-    bool ok = save_list(&s_list);
+    bool had_active = false;
+    for (int i = 0; i < s_list.n; i++) {
+        if (!s_revoked[i]) {
+            s_revoked[i] = true;
+            had_active = true;
+        }
+    }
+    if (had_active) credentials_changed();
+    pair_list_t empty = {0};
+    bool ok = save_list(&empty);
+    if (ok) {
+        hub_memzero(&s_list, sizeof(s_list));
+        memset(s_revoked, 0, sizeof(s_revoked));
+    }
     unlock();
     return ok;
 }
@@ -293,7 +326,10 @@ bool pair_no_credentials(void)
 {
     bool kconfig_default = CONFIG_BUREAU_TOKEN[0] == 0 || strcmp(CONFIG_BUREAU_TOKEN, "change-me") == 0;
     lock();
-    bool none = s_list.n == 0;
+    bool none = true;
+    for (int i = 0; i < s_list.n; i++) {
+        if (!s_revoked[i]) none = false;
+    }
     unlock();
     return kconfig_default && none;
 }
@@ -307,10 +343,12 @@ pair_result_t pair_attempt(const char *code, const char *name, char token_out[PA
         esp_fill_random(raw, sizeof(raw));  // hardware RNG (Wi-Fi is on, so it is a true RNG)
         pair_token_hex(raw, token_out);
         hub_memzero(raw, sizeof(raw));
-        pair_list_t next = s_list;
+        pair_list_t next;
+        active_list(&next);
         pair_list_add(&next, name, token_out);
         if (save_list(&next)) {
             s_list = next;
+            memset(s_revoked, 0, sizeof(s_revoked));
             credentials_changed();
             s_just_paired = true;
             memcpy(s_paired_name, s_list.c[s_list.n - 1].name, sizeof(s_paired_name));
@@ -331,7 +369,11 @@ pair_result_t pair_attempt(const char *code, const char *name, char token_out[PA
 bool pair_token_ok(const char *token)
 {
     lock();
-    bool ok = pair_list_match(&s_list, token);
+    bool ok = false;
+    for (int i = 0; i < PAIR_MAX_COMPANIONS; i++) {
+        const char *want = (i < s_list.n && !s_revoked[i]) ? s_list.c[i].token : "";
+        ok |= hub_token_equal(token, want);
+    }
     unlock();
     return ok;
 }

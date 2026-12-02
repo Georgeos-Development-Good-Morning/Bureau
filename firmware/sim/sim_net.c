@@ -23,6 +23,7 @@
 #include "tls_identity.h"
 #include "ui.h"
 #include "ui_setup.h"
+#include "wifi_store.h"
 
 static const char *env(const char *k, const char *def)
 {
@@ -42,13 +43,13 @@ void net_setup_active(bool active) { printf("wifi setup %s\n", active ? "open" :
 void net_ui_ready(void) {}
 
 static const net_ap_t APS[] = {
-    {"Maison Tremblay", -48, true, true},
-    {"Bell 291", -61, true, false},
-    {"VIDEOTRON-WWWWWWWWWWWWWWWWWWWWWW", -66, true, false},  // 32 bytes, the longest an SSID can be
-    {"Café Olimpico invités", -70, false, false},
-    {"TELUS2049", -74, true, true},
-    {"Réseau du voisin d'en face", -80, true, false},
-    {"xfinitywifi", -88, false, false},
+    {"Maison Tremblay", -48, true, true, WIFI_MIN_WPA2},
+    {"Bell 291", -61, true, false, WIFI_MIN_WPA2},
+    {"VIDEOTRON-WWWWWWWWWWWWWWWWWWWWWW", -66, true, false, WIFI_MIN_WPA2},  // 32 bytes, the longest an SSID can be
+    {"Café Olimpico invités", -70, false, false, WIFI_MIN_OPEN},
+    {"TELUS2049", -74, true, true, WIFI_MIN_WPA3},
+    {"Réseau du voisin d'en face", -80, true, false, WIFI_MIN_WPA2},
+    {"xfinitywifi", -88, false, false, WIFI_MIN_OPEN},
 };
 
 static void scan_done(lv_timer_t *t)
@@ -76,8 +77,9 @@ static void join_done(lv_timer_t *t)
     ui_wifi_join_done(r, s_join);
 }
 
-void net_join(const char *ssid, const char *pass)
+void net_join(const char *ssid, const char *pass, uint8_t authmode)
 {
+    (void)authmode;
     // The password is never printed, here as on the board.
     printf("join \"%s\" (%s)\n", ssid, pass ? "new password" : "saved password");
     snprintf(s_join, sizeof(s_join), "%s", ssid);

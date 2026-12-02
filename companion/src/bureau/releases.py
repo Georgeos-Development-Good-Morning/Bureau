@@ -35,6 +35,8 @@ import hashlib
 import http.client
 import json
 import re
+import threading
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -42,7 +44,9 @@ from dataclasses import dataclass, replace
 from typing import Any, Callable
 
 from .protocol import printable
-from .providers.common.net import USER_AGENT
+from .providers.common.net import (
+    USER_AGENT, _DeadlineHTTPHandler, _DeadlineHTTPSHandler, _SocketDeadline, _remaining, read_http_chunk,
+)
 
 API = "https://api.github.com"
 API_HOST = "api.github.com"
@@ -120,40 +124,84 @@ def allowed_redirect(url: str) -> bool:
 class _Guard(urllib.request.HTTPRedirectHandler):
     """Redirects only to https on GitHub's own hosts, and never carries the token to another host."""
 
+    max_redirections = 5
+
+    def __init__(self, deadline: float | None = None) -> None:
+        self.deadline = deadline
+
     def redirect_request(self, req, fp, code, msg, headers, newurl):
+        if self.deadline is not None:
+            left = _remaining(self.deadline)
+            req.timeout = left
         if not allowed_redirect(newurl):
             raise urllib.error.URLError(f"redirected to a host that isn't GitHub's ({_hostname(newurl)[1]})")
         new = super().redirect_request(req, fp, code, msg, headers, newurl)
-        if new is not None and _hostname(newurl)[1] != _hostname(req.full_url)[1]:
-            new.headers.pop("Authorization", None)
-            new.unredirected_hdrs.pop("Authorization", None)
+        if new is not None:
+            if self.deadline is not None:
+                new.timeout = _remaining(self.deadline)
+            if _hostname(newurl)[1] != _hostname(req.full_url)[1]:
+                new.headers.pop("Authorization", None)
+                new.unredirected_hdrs.pop("Authorization", None)
         return new
 
 
 # Uses the system's proxy settings (the default handlers), unlike the LAN calls to the board.
-_opener = urllib.request.build_opener(_Guard())
+_DEFAULT_OPENER = urllib.request.build_opener(_Guard())
+_opener = _DEFAULT_OPENER
 
 Get = Callable[..., bytes]
 
 
 def http_get(url: str, headers: dict[str, str] | None = None, max_bytes: int = MAX_API_BYTES,
              timeout: float = 30) -> bytes:
-    """A GET to GitHub: https only, GitHub's hosts only, size capped, TLS verified. The token, if
-    `headers` carries one, only goes to api.github.com."""
+    """A GET to GitHub: https only, GitHub's hosts only, size capped, TLS verified, and bounded by
+    one monotonic deadline across redirects, headers, and body reads. The token, if `headers`
+    carries one, only goes to api.github.com."""
     if not allowed_start(url):
         raise ReleaseError(f"refusing to fetch {_hostname(url)[1] or 'that address'}: not GitHub")
     headers = dict(headers or {})
     if _hostname(url)[1] != API_HOST:
         headers.pop("Authorization", None)
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **headers})
+    deadline = time.monotonic() + timeout
+    timer: threading.Timer | None = None
+    if _opener is _DEFAULT_OPENER:
+        sockets = _SocketDeadline(deadline)
+        opener = urllib.request.build_opener(_Guard(deadline), _DeadlineHTTPHandler(sockets),
+                                             _DeadlineHTTPSHandler(sockets))
+        timer = threading.Timer(_remaining(deadline), sockets.expire)
+        timer.daemon = True
+        timer.start()
+    else:
+        opener = _opener
     try:
-        with _opener.open(req, timeout=timeout) as resp:
-            body = resp.read(max_bytes + 1)
+        with opener.open(req, timeout=_remaining(deadline)) as resp:
+            _remaining(deadline)
+            buf = bytearray()
+            while len(buf) <= max_bytes:
+                chunk = read_http_chunk(resp, min(65536, max_bytes + 1 - len(buf)), deadline)
+                if not chunk:
+                    break
+                buf += chunk
+            body = bytes(buf)
             # A bounded read can return a short body without raising IncompleteRead.
             if getattr(resp, "length", None) not in (None, 0) and len(body) <= max_bytes:
                 raise ReleaseError("GitHub sent an incomplete response")
+    except urllib.error.HTTPError:
+        raise
+    except TimeoutError:
+        raise ReleaseError("GitHub timed out") from None
     except http.client.HTTPException:
+        if time.monotonic() >= deadline:
+            raise ReleaseError("GitHub timed out") from None
         raise ReleaseError("GitHub sent an incomplete or invalid HTTP response") from None
+    except OSError:
+        if time.monotonic() >= deadline:
+            raise ReleaseError("GitHub timed out") from None
+        raise
+    finally:
+        if timer is not None:
+            timer.cancel()
     if len(body) > max_bytes:
         raise ReleaseError(f"reply is over {max_bytes // 1024} KB")
     return body

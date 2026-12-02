@@ -15,6 +15,7 @@ static void clear_grant(oc_t *c)
     c->state = OC_IDLE;
     c->physically_approved = false;
     c->older = false;
+    c->allow_downgrade = false;
     hub_memzero(c->id, sizeof(c->id));
     memset(c->version, 0, sizeof(c->version));
     memset(c->sha256, 0, sizeof(c->sha256));
@@ -55,13 +56,15 @@ static void copy_version(char *dst, size_t cap, const char *src)
 }
 
 oc_req_t oc_request(oc_t *c, uint64_t now, uint32_t peer, const char *id, const char *computer,
-                    const char *version, const char *sha256, bool older, bool github, bool enabled)
+                    const char *version, const char *sha256, bool older, bool allow_downgrade,
+                    bool github, bool enabled)
 {
     expire(c, now);
     bool open = c->state == OC_ASKING || c->state == OC_ALLOWED;
     if (open && peer != c->peer) return OC_REQ_BUSY;
     if (c->state == OC_ASKING) {
-        if (older != c->older || strcmp(c->version, version ? version : "") ||
+        if (older != c->older || allow_downgrade != c->allow_downgrade ||
+            strcmp(c->version, version ? version : "") ||
             strcmp(c->sha256, sha256 ? sha256 : "")) return OC_REQ_BUSY;
         return OC_REQ_ASKING;
     }
@@ -69,6 +72,7 @@ oc_req_t oc_request(oc_t *c, uint64_t now, uint32_t peer, const char *id, const 
     c->peer = peer;
     c->since = now;
     c->older = older;
+    c->allow_downgrade = allow_downgrade;
     c->physically_approved = false;
     c->github = github;
     memset(c->id, 0, sizeof(c->id));
@@ -117,7 +121,7 @@ bool oc_consume(oc_t *c, uint64_t now, uint32_t peer, const char *id,
     if (ok && out) {
         memcpy(out->expected_sha256, c->sha256, sizeof(out->expected_sha256));
         memcpy(out->expected_version, c->version, sizeof(out->expected_version));
-        out->allow_downgrade = c->older;
+        out->allow_downgrade = c->allow_downgrade;
     }
     clear_grant(c);
     return ok;

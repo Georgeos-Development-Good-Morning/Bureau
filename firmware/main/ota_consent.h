@@ -35,7 +35,8 @@ typedef struct {
     uint64_t since;       // when the state began
     uint64_t refused_at;  // when the last question ended unallowed
     bool refused;         // refused_at is set
-    bool older;           // the declared version is older or the asker used --force
+    bool older;           // shown on screen: declared version is older or the asker used --force
+    bool allow_downgrade; // explicit downgrade permission (X-Bureau-Force: 1)
     bool physically_approved;
     bool github;          // the asker found it on GitHub (the wording of the question changes)
     char id[OC_ID_LEN];
@@ -56,7 +57,8 @@ void oc_init(oc_t *c);
 // (copied through a filter: UTF-8 for the name, letters, digits and . - + _ for the version).
 // `enabled`: the "Confirm updates" setting.
 oc_req_t oc_request(oc_t *c, uint64_t now, uint32_t peer, const char *id, const char *computer,
-                    const char *version, const char *sha256, bool older, bool github, bool enabled);
+                    const char *version, const char *sha256, bool older, bool allow_downgrade,
+                    bool github, bool enabled);
 
 // The user's tap. False when there was no open question (it timed out a moment ago, say).
 bool oc_answer(oc_t *c, uint64_t now, bool allow);

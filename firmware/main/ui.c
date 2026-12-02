@@ -393,7 +393,21 @@ static void ask_press_cb(lv_event_t *e)
 {
     switch (lv_event_get_code(e)) {
     case LV_EVENT_PRESSED: oc_dialog_press(&s_ask_dlg, lv_tick_get(), s_asleep); break;
-    case LV_EVENT_RELEASED: oc_dialog_release(&s_ask_dlg); break;
+    case LV_EVENT_RELEASED: {
+        lv_indev_t *in = lv_indev_active();
+        if (in && s_ask_allow) {
+            lv_point_t pt;
+            lv_area_t coords;
+            lv_indev_get_point(in, &pt);
+            lv_obj_get_coords(s_ask_allow, &coords);
+            if (pt.x < coords.x1 || pt.x > coords.x2 || pt.y < coords.y1 || pt.y > coords.y2) {
+                oc_dialog_cancel_press(&s_ask_dlg);
+                break;
+            }
+        }
+        oc_dialog_release(&s_ask_dlg);
+        break;
+    }
     case LV_EVENT_PRESS_LOST:
     case LV_EVENT_SCROLL_BEGIN:
     case LV_EVENT_DEFOCUSED:
@@ -476,6 +490,7 @@ static void ask_build(void)
     lv_obj_set_width(deny, 200);
     s_ask_allow = ui_button(row, s_ask_github ? "Install" : "Allow", UI_BTN_PRIMARY, ask_allow_cb, NULL);
     lv_obj_set_width(s_ask_allow, 200);
+    lv_obj_remove_flag(s_ask_allow, LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(s_ask_allow, ask_press_cb, LV_EVENT_ALL, NULL);
 }
 

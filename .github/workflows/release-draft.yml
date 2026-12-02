@@ -239,7 +239,7 @@ jobs:
         run: |
           set -euo pipefail
           gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' \
-            --jq '.[] | select(.draft == false and any(.assets[]; .name == "bureau.bin" or .name == "bureau-signed.bin")) | .tag_name' \
+            --jq '.[] | select(.draft == false and .prerelease == false and any(.assets[]; .name == "bureau.bin" or .name == "bureau-signed.bin")) | .tag_name' \
             > "$RUNNER_TEMP/published-firmware-tags"
           python3 - <<'PY'
           import os

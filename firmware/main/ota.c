@@ -265,6 +265,7 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
 
 static void confirm_task(void *arg)
 {
+    (void)arg;
     // Being back on Wi-Fi with the web server up means another update can be
     // sent, so this firmware is safe to keep. It must also have run for a
     // while, so that one which crashes soon after starting is not kept. Until
@@ -274,11 +275,27 @@ static void confirm_task(void *arg)
            esp_timer_get_time() < (int64_t)CONFIRM_AFTER_S * 1000000) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
-    if (esp_ota_mark_app_valid_cancel_rollback() == ESP_OK) ESP_LOGI(TAG, "firmware confirmed");
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    for (;;) {
+        esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+        if (!running || esp_ota_get_state_partition(running, &st) != ESP_OK ||
+            st != ESP_OTA_IMG_PENDING_VERIFY) {
+            break;
+        }
+        esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
+        if (err == ESP_OK) {
+            ESP_LOGI(TAG, "firmware confirmed");
+            break;
+        }
+        ESP_LOGW(TAG, "firmware confirm failed (%s); retrying", esp_err_to_name(err));
+        vTaskDelay(pdMS_TO_TICKS(5000));
+    }
     vTaskDelete(NULL);
 }
 
 void ota_confirm_when_healthy(void)
 {
-    xTaskCreate(confirm_task, "ota_confirm", 3072, NULL, 2, NULL);
+    if (xTaskCreate(confirm_task, "ota_confirm", 3072, NULL, 2, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "couldn't start firmware confirmation task");
+    }
 }

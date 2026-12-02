@@ -41,7 +41,7 @@ def test_connect_args_never_use_a_proxy_and_pin_the_certificate(tmp_path):
     pytest.importorskip("cryptography")
     from bureau.tools.mock_board import make_identity
 
-    assert BoardLink(token="t").connect_args() == {"proxy": None}
+    assert BoardLink(token="t").connect_args() == {"proxy": None, "host": "bureau.local", "port": 80}
     crt, _ = make_identity(tmp_path, "b", "bureau")
     args = BoardLink(token="t", cert=crt.read_text()).connect_args()
     assert args["proxy"] is None and args["server_hostname"] == tls.SERVER_NAME and "ssl" in args

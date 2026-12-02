@@ -543,6 +543,19 @@ static void test_pairing_again_signs_out_the_computer_it_pushes_off(void)
     frame(8, pair_frame("222222"));
     CHECK(strcmp(type_of(8, 0), "paired") == 0 && strcmp(data_str(8, 0, "token"), old_token) != 0);
     CHECK(got_error(7, 1, "bad_token") && s_closed[7] && !hub_session_signed_in());
+    // Signed in with an 81-byte menuconfig token (longer than the 80-byte fixed-format bound).
+    char long_tok[82];
+    memset(long_tok, 'k', 81);
+    long_tok[81] = 0;
+    hub_session_config_t long_cfg = {.token = long_tok, .hostname = "bureau", .firmware = "1"};
+    reset_with(&long_cfg);
+    hello_as(11, long_tok, "laptop", false);
+    CHECK(strcmp(type_of(11, 0), "welcome") == 0 && hub_session_signed_in());
+    char bad_long[82];
+    memcpy(bad_long, long_tok, sizeof(long_tok));
+    bad_long[80] = 'x';
+    hello_as(12, bad_long, "laptop", false);
+    CHECK(got_error(12, 0, "bad_token") && s_closed[12]);
 }
 
 // ---- POST /update's token ---------------------------------------------------------------------

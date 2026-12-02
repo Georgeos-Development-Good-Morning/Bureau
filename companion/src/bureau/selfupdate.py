@@ -41,7 +41,8 @@ MAX_BYTES = 300 * 1024 * 1024          # the installer is ~40 MB; refuse anythin
 ASSET_RE = re.compile(r"^Bureau-Setup-.+\.exe$", re.IGNORECASE)
 STATE_NAME = "update-state.json"
 UPDATE_HINT = "update with `git pull && uv sync` in your Bureau checkout"
-EXPECTED_PUBLISHER = ""   # an exact Authenticode signer subject, if pinned by the distributor
+SIGNING_HINT = "automatic installation requires a pinned publisher signature; download it from the release page"
+EXPECTED_PUBLISHER = ""   # an exact Authenticode signer subject, pinned by the distributor
 
 
 UpdateError = releases.ReleaseError
@@ -117,8 +118,17 @@ def check(get: releases.Get = releases.http_get, current: str = __version__,
 
 
 # ---- installing (only after a yes) ----------------------------------------------------------
+def expected_publisher() -> str:
+    return (EXPECTED_PUBLISHER or os.environ.get("BUREAU_UPDATE_PUBLISHER", "")).strip()
+
+
 def can_self_update() -> bool:
     return sys.platform == "win32" and bool(getattr(sys, "frozen", False))
+
+
+def can_install_update() -> bool:
+    """True when this build can download and run an installer automatically."""
+    return can_self_update() and (bool(expected_publisher()) or os.environ.get("BUREAU_ALLOW_UNSIGNED_UPDATE") == "1")
 
 
 def installer_command(path: Path) -> list[str]:
@@ -163,6 +173,8 @@ def _signer_subject(wintrust, state) -> str:
 
 
 def _trusted_windows_installer(path: Path, publisher: str) -> bool:
+    if not publisher:
+        return False
     import ctypes as c
     import uuid
     from ctypes import wintypes as w
@@ -192,14 +204,16 @@ def _trusted_windows_installer(path: Path, publisher: str) -> bool:
     try:
         if verify(unattended, c.byref(action), c.byref(trust)) != 0:
             return False
-        return not publisher or _signer_subject(wintrust, trust.hWVTStateData) == publisher
+        return _signer_subject(wintrust, trust.hWVTStateData) == publisher
     finally:
         trust.dwStateAction = 2   # WTD_STATEACTION_CLOSE
         verify(unattended, c.byref(action), c.byref(trust))
 
 
 def verify_installer(path: Path) -> None:
-    publisher = EXPECTED_PUBLISHER or os.environ.get("BUREAU_UPDATE_PUBLISHER", "")
+    publisher = expected_publisher()
+    if not publisher:
+        raise UpdateError(SIGNING_HINT)
     try:
         if sys.platform == "win32" and _trusted_windows_installer(path, publisher):
             return
@@ -218,6 +232,9 @@ def install(offer: Offer, download: Callable[[Offer], bytes] = _download,
         raise UpdateError("bad asset name")
     if not offer.sha256 or not releases.HEX64.fullmatch(offer.sha256):
         raise UpdateError("the installer release has no valid SHA-256 checksum")
+    unsigned_ok = allow_unsigned or os.environ.get("BUREAU_ALLOW_UNSIGNED_UPDATE") == "1"
+    if not unsigned_ok and verify is None and not expected_publisher():
+        raise UpdateError(SIGNING_HINT)
     staging = None
     launched = False
     try:
@@ -230,10 +247,12 @@ def install(offer: Offer, download: Callable[[Offer], bytes] = _download,
         staging = Path(tempfile.mkdtemp(prefix="bureau-update-", dir=tmp_dir))
         dest = staging / offer.name
         atomic_write_bytes(dest, data)
-        if not allow_unsigned and os.environ.get("BUREAU_ALLOW_UNSIGNED_UPDATE") != "1":
+        if not unsigned_ok:
             try:
                 if (verify or verify_installer)(dest) is False:
                     raise UpdateError("installer signature verification failed")
+            except UpdateError:
+                raise
             except Exception:
                 raise UpdateError("installer signature verification failed") from None
         popen(installer_command(dest), close_fds=True)   # argv list, never a shell
@@ -273,6 +292,9 @@ def main(check_only: bool = False, out=print, ask: Callable[[str], bool] | None 
         return 0
     if not can_self_update():
         out(UPDATE_HINT)
+        return 0
+    if not can_install_update():
+        out(SIGNING_HINT)
         return 0
     if not offer.sha256:
         out("the installer release has no SHA-256 checksum")

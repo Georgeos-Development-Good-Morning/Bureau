@@ -99,13 +99,13 @@ static void new_id(char *out)  // OC_ID_LEN bytes
 // asker polls with. Shows the dialog for a new question. The request's own failure replies are
 // sent by the callers from the result.
 static oc_req_t open_question(httpd_req_t *req, const char *computer, const char *version, const char *sha256,
-                              bool older, bool github, bool legacy, char *id)
+                              bool older, bool allow_downgrade, bool github, bool legacy, char *id)
 {
     char fresh[OC_ID_LEN];
     new_id(fresh);
     oc_lock();
-    oc_req_t r = oc_request(&s_oc, now_ms(), hub_server_req_peer(req), fresh, computer, version, sha256, older, github,
-                            settings_on(SET_CONFIRM_UPDATES));
+    oc_req_t r = oc_request(&s_oc, now_ms(), hub_server_req_peer(req), fresh, computer, version, sha256,
+                            older, allow_downgrade, github, settings_on(SET_CONFIRM_UPDATES));
     bool ours = strcmp(s_oc.id, fresh) == 0;
     if (legacy && r == OC_REQ_ASKING && !ours) r = OC_REQ_BUSY;
     char who[OC_NAME_LEN], ver[OC_VERSION_LEN];
@@ -158,9 +158,10 @@ esp_err_t ota_ask_request_handler(httpd_req_t *req)
     }
     char source[16];
     bool github = hub_server_req_hdr(req, "X-Bureau-Source", source, sizeof(source)) && strcmp(source, "github") == 0;
-    bool older = hdr_is_1(req, "X-Bureau-Force") ||
+    bool forced = hdr_is_1(req, "X-Bureau-Force");
+    bool older = forced ||
                  (version[0] && !hub_version_not_older(version, esp_app_get_description()->version));
-    oc_req_t r = open_question(req, computer, version, digest, older, github, false, id);
+    oc_req_t r = open_question(req, computer, version, digest, older, forced, github, false, id);
     if (r == OC_REQ_BUSY || r == OC_REQ_COOLDOWN) return refuse_request(req, r);
     char out[96];
     snprintf(out, sizeof(out), "{\"id\":\"%s\",\"state\":\"%s\",\"wait_s\":%d}\n", id,
@@ -191,7 +192,7 @@ esp_err_t ota_ask_status_handler(httpd_req_t *req)
 static bool legacy_wait(httpd_req_t *req, bool forced, oc_grant_t *out)
 {
     char id[OC_ID_LEN];
-    oc_req_t r = open_question(req, "an older companion", "", "", forced, false, true, id);
+    oc_req_t r = open_question(req, "an older companion", "", "", forced, forced, false, true, id);
     if (r == OC_REQ_BUSY || r == OC_REQ_COOLDOWN) {
         refuse_request(req, r);
         return false;

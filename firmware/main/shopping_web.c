@@ -106,7 +106,10 @@ void shop_store_save(const char *buf, size_t len)
     if (!s_save_task) {
         static int64_t next_attempt_us;
         int64_t now = esp_timer_get_time();
-        if (now < next_attempt_us) return;
+        if (now < next_attempt_us) {
+            save_if_changed(buf, len);
+            return;
+        }
         s_save_lock = xSemaphoreCreateMutex();
         if (!s_save_lock || xTaskCreate(save_task, "shop_save", 3072, NULL, 2, &s_save_task) != pdPASS) {
             if (s_save_lock) vSemaphoreDelete(s_save_lock);

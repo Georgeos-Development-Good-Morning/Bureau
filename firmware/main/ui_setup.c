@@ -35,6 +35,7 @@ static int s_n_aps;
 static bool s_scanned, s_scanning;
 static char s_ssid[NET_SSID_LEN];
 static bool s_secure;
+static uint8_t s_authmode;
 static int s_fail;
 static lv_obj_t *s_list, *s_status, *s_ta, *s_kb, *s_eye, *s_connect;
 static bool s_show_pass;
@@ -164,6 +165,7 @@ static void row_cb(lv_event_t *e)
     if (i < 0 || i >= s_n_aps) return;
     strlcpy(s_ssid, s_aps[i].ssid, sizeof(s_ssid));
     s_secure = s_aps[i].secure;
+    s_authmode = s_aps[i].authmode;
     char cur[NET_SSID_LEN];
     net_ssid(cur, sizeof(cur));
     if (net_connected() && strcmp(cur, s_ssid) == 0) {
@@ -174,7 +176,7 @@ static void row_cb(lv_event_t *e)
         wifi_screen(UI_WIFI_PASSWORD);
         return;
     }
-    net_join(s_ssid, NULL);  // open network, or the saved password
+    net_join(s_ssid, NULL, s_authmode);  // open network, or the saved password
     wifi_screen(UI_WIFI_CONNECTING);
 }
 
@@ -356,7 +358,7 @@ static void do_connect(void)
     if (!s_ta) return;
     const char *pass = lv_textarea_get_text(s_ta);
     if (!pass[0] || !wifi_pass_valid(pass)) return;
-    net_join(s_ssid, pass);
+    net_join(s_ssid, pass, s_authmode);
     // Clear the visible field. LVGL may retain freed text in its heap.
     lv_textarea_set_text(s_ta, "");
     wifi_screen(UI_WIFI_CONNECTING);
@@ -616,7 +618,7 @@ static void retry_cb(lv_event_t *e)
     if (s_secure) {
         wifi_screen(UI_WIFI_PASSWORD);
     } else {
-        net_join(s_ssid, NULL);
+        net_join(s_ssid, NULL, s_authmode);
         wifi_screen(UI_WIFI_CONNECTING);
     }
 }
@@ -871,6 +873,7 @@ void ui_setup_wifi_show(int screen, const char *ssid, int fail_reason)
 {
     if (ssid) strlcpy(s_ssid, ssid, sizeof(s_ssid));
     s_secure = true;
+    s_authmode = WIFI_MIN_WPA2;
     s_fail = fail_reason;
     if (!s_root) net_setup_active(true);
     wifi_screen(screen);

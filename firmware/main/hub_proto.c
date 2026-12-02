@@ -23,12 +23,18 @@ void hub_memzero(void *p, size_t n)
 bool hub_token_equal(const char *got, const char *want)
 {
     // Once a terminator is read, keep reading that byte so short strings
-    // need no padding. All supported credentials fit this fixed bound.
+    // need no padding. Fixed-format credentials fit within 80 bytes; a longer
+    // configured secret (menuconfig token) extends the bound to its own length.
     const volatile unsigned char *a = (const unsigned char *)(got ? got : "");
     const volatile unsigned char *b = (const unsigned char *)(want ? want : "");
     unsigned diff = (got == NULL) | (want == NULL);
     unsigned used = 0;
-    for (size_t i = 0; i < 80; i++) {
+    size_t bound = 80;
+    if (want) {
+        size_t want_len = strlen(want);
+        if (want_len > bound) bound = want_len;
+    }
+    for (size_t i = 0; i < bound; i++) {
         unsigned x = *a, y = *b;
         diff |= x ^ y;
         used |= y;

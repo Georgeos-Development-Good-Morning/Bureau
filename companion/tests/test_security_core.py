@@ -100,10 +100,55 @@ def test_environment_token_keeps_tls_and_cannot_bypass_a_binding(keychain, certi
 def test_legacy_token_and_explicit_plaintext_credential(keychain):
     keychain["board-token"] = TOKEN
     assert config.get_board_credential() == config.BoardCredential(TOKEN, "legacy")
-    assert config_link().connect_args() == {"proxy": None}
+    assert config_link().connect_args() == {"proxy": None, "host": "bureau.local", "port": 80}
     config.set_board_credential(NEW_TOKEN)
     assert config.get_board_credential() == config.BoardCredential(NEW_TOKEN, "plaintext")
     assert config.get_token() == NEW_TOKEN
+
+
+def test_set_token_validates_tls_binding_on_rotation(keychain, certificates):
+    first, second = certificates
+    # Fresh manual setup on a legacy board without a certificate still works.
+    config.set_token(TOKEN)
+    assert keychain["board-token"] == TOKEN
+
+    # With a bound TLS credential, rotating while the matching pin is intact preserves TLS binding.
+    path = tls.save_cert(first)
+    config.set_board_credential(TOKEN, first)
+    config.set_token(NEW_TOKEN)
+    assert json.loads(keychain["board-token"]) == {
+        "v": 1, "token": NEW_TOKEN, "transport": "tls", "cert_sha256": tls.cert_sha256(first),
+    }
+
+    # Missing TLS pin: set_token must fail closed instead of downgrading to a raw legacy token.
+    path.unlink()
+    with pytest.raises(CredentialError):
+        config.set_token(TOKEN)
+    assert json.loads(keychain["board-token"])["transport"] == "tls"
+
+    # Different valid TLS pin: set_token must refuse to bind to an unconfirmed certificate.
+    tls.save_cert(second)
+    with pytest.raises(CredentialError):
+        config.set_token(TOKEN)
+    assert json.loads(keychain["board-token"])["cert_sha256"] == tls.cert_sha256(first)
+
+
+def test_legacy_tls_credential_migrates_durably_to_bound_tls(keychain, certificates):
+    first, _ = certificates
+    path = tls.save_cert(first)
+    keychain["board-token"] = TOKEN  # pre-binding raw token + saved pin
+
+    link = config_link()
+    assert link.connect_args()["server_hostname"] == tls.SERVER_NAME
+    assert json.loads(keychain["board-token"]) == {
+        "v": 1, "token": TOKEN, "transport": "tls", "cert_sha256": tls.cert_sha256(first),
+    }
+
+    # A fresh BoardLink in a new process must fail closed if the pin disappears after migration.
+    path.unlink()
+    fresh = config_link()
+    with pytest.raises(CredentialError):
+        fresh.connect_args()
 
 
 def test_malformed_credential_fails_closed(keychain):
@@ -270,6 +315,61 @@ def test_board_redirect_is_returned_without_a_second_request():
     assert seen == [("/status", TOKEN)]
 
 
+async def test_websocket_cross_origin_redirect_is_rejected_for_signin_and_pairing(monkeypatch, caplog):
+    target_hits: list[str] = []
+    redirect_hits: list[str] = []
+
+    class TargetHandler(http.server.BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            target_hits.append(self.path)
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    with http.server.ThreadingHTTPServer(("127.0.0.1", 0), TargetHandler) as target:
+        target_port = target.server_port
+
+        class RedirectHandler(http.server.BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                redirect_hits.append(self.path)
+                self.send_response(302)
+                self.send_header("Location", f"ws://127.0.0.1:{target_port}/ws")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), RedirectHandler) as redirector:
+            t1 = threading.Thread(target=target.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+            t2 = threading.Thread(target=redirector.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+            t1.start()
+            t2.start()
+            try:
+                link = BoardLink("127.0.0.1", redirector.server_port, token=TOKEN)
+                companion = app.Companion(config.Config(host="127.0.0.1", port=redirector.server_port, token=TOKEN),
+                                          providers.load(), link)
+                monkeypatch.setattr(companion, "session", lambda ws: pytest.fail("entered session after redirect"))
+                await companion.run(once=True)
+                assert "cross-origin redirect" in caplog.text
+                with pytest.raises(ValueError, match="cross-origin redirect"):
+                    await pairing.request_token(link, "123456", "desk", "1.0", "linux", timeout=3.0)
+            finally:
+                redirector.shutdown()
+                target.shutdown()
+                t2.join()
+                t1.join()
+    assert redirect_hits == ["/ws", "/ws"]
+    assert target_hits == []
+
+
 @pytest.mark.parametrize("char", ("\r", "\n", "\x00"))
 def test_invalid_token_header_is_rejected_with_a_safe_error(char):
     link = BoardLink(token=f"{TOKEN}{char}{NEW_TOKEN}")
@@ -292,6 +392,29 @@ def test_http_incomplete_read_is_a_release_error(monkeypatch):
     monkeypatch.setattr(releases, "_opener", SimpleNamespace(open=lambda *a, **k: Response()))
     with pytest.raises(releases.ReleaseError, match="incomplete"):
         releases.http_get("https://github.com/download")
+
+
+def test_releases_http_get_enforces_monotonic_total_deadline(monkeypatch):
+    import time
+
+    class SlowResponse:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read1(self, _):
+            time.sleep(0.03)
+            return b"x"
+
+        read = read1
+
+    monkeypatch.setattr(releases, "_opener", SimpleNamespace(open=lambda *a, **k: SlowResponse()))
+    start = time.monotonic()
+    with pytest.raises(releases.ReleaseError, match="timed out"):
+        releases.http_get("https://github.com/download", timeout=0.12)
+    assert time.monotonic() - start < 1.0
 
 
 @pytest.mark.parametrize("checksum", [b"invalid", f"unparseable {TOKEN} sentence about bureau.bin".encode(),
@@ -343,6 +466,23 @@ def test_explicit_unsigned_installer_escape_hatch_still_requires_sha256(monkeypa
         selfupdate.install(rel, lambda _: b"tampered", lambda *a, **k: pytest.fail("launched"), tmp_path)
 
 
+def test_empty_publisher_never_passes_installer_verification(monkeypatch, tmp_path):
+    monkeypatch.setattr(selfupdate, "can_self_update", lambda: True)
+    monkeypatch.setattr(selfupdate, "EXPECTED_PUBLISHER", "")
+    monkeypatch.delenv("BUREAU_UPDATE_PUBLISHER", raising=False)
+    monkeypatch.delenv("BUREAU_ALLOW_UNSIGNED_UPDATE", raising=False)
+    dummy = tmp_path / "Bureau-Setup-9.0.0.exe"
+    dummy.write_bytes(b"exe")
+    assert selfupdate._trusted_windows_installer(dummy, "") is False
+    with pytest.raises(selfupdate.UpdateError, match="pinned publisher"):
+        selfupdate.verify_installer(dummy)
+    rel = releases.Release("v9.0.0", "9.0.0", "Bureau-Setup-9.0.0.exe", "https://github.com/installer",
+                           sha256=hashlib.sha256(b"exe").hexdigest())
+    with pytest.raises(selfupdate.UpdateError, match="pinned publisher"):
+        selfupdate.install(rel, lambda _: pytest.fail("downloaded without pinned publisher"),
+                           lambda *a, **k: pytest.fail("launched"), tmp_path)
+
+
 @pytest.mark.parametrize("wait,expected", [(0, 1), (1000, 120), (float("nan"), 60), (float("inf"), 60), ("bad", 60)])
 def test_wait_time_is_finite_and_clamped(wait, expected):
     assert ota._wait_seconds(wait) == expected
@@ -379,8 +519,9 @@ def _firmware(version: str, size: int = 256) -> bytes:
     return bytes(raw)
 
 
-@pytest.mark.parametrize("version,status,kind", [("1.4.0", 200, "failed"), ("1.3.0", 503, "failed"),
-                                                 ("1.3.0", 400, "refused"), ("v1.3.0", 200, "installed")])
+@pytest.mark.parametrize("version,status,kind", [("1.4.0", 200, "failed"), ("v1.3.0", 200, "failed"),
+                                                 ("1.3.0", 503, "failed"), ("1.3.0", 400, "refused"),
+                                                 ("1.3.0", 200, "installed")])
 def test_ota_requires_the_exact_approved_version_and_does_not_decline_on_upload_failure(
         version, status, kind, tmp_path, monkeypatch):
     img = _firmware(version)
@@ -397,13 +538,22 @@ def test_ota_requires_the_exact_approved_version_and_does_not_decline_on_upload_
             assert headers["X-Bureau-Sha256"] == rel.sha256
             return 200, json.dumps({"state": "allowed", "id": GRANT}).encode()
         assert headers["X-Bureau-Grant"] == GRANT
-        assert version.lstrip("v") == rel.version
+        assert version == rel.version
         return status, b"test upload response"
 
     monkeypatch.setattr(BoardLink, "request", request)
     assert worker.offer("1.2.0").kind == kind
-    assert seen == (["/update/request", "/update"] if version != "1.4.0" else ["/update/request"])
+    assert seen == (["/update/request", "/update"] if version == rel.version else ["/update/request"])
     assert not worker.state.declined(rel.tag)
+
+
+def test_github_firmware_offer_requires_sha256_before_asking_board(tmp_path, monkeypatch):
+    rel = releases.Release("v1.3.0", "1.3.0", "bureau.bin", "https://github.com/image", sha256=None)
+    worker = updates.Updater(BoardLink(token=TOKEN), state=updates.State(tmp_path / "state.json"))
+    monkeypatch.setattr(worker, "find", lambda _: updates.Outcome("available", release=rel))
+    monkeypatch.setattr(ota, "ask_board", lambda *a, **k: pytest.fail("asked board without SHA-256"))
+    out = worker.offer("1.2.0")
+    assert out.kind == "failed" and "SHA-256" in out.message
 
 
 def test_esp_secure_boot_signature_matches_only_the_pinned_key(tmp_path, monkeypatch, keychain):
@@ -438,7 +588,8 @@ def test_esp_secure_boot_signature_matches_only_the_pinned_key(tmp_path, monkeyp
 
     worker = updates.Updater(BoardLink(token=TOKEN), signing_pubkey_pem=pinned,
                              state=updates.State(tmp_path / "state.json"))
-    rel = releases.Release("v1.3.0", "1.3.0", "bureau.bin", "https://github.com/image")
+    rel = releases.Release("v1.3.0", "1.3.0", "bureau.bin", "https://github.com/image",
+                           sha256=hashlib.sha256(signed).hexdigest())
     monkeypatch.setattr(worker, "find", lambda _: updates.Outcome("available", release=rel))
     monkeypatch.setattr(ota, "ask_board", lambda *a, **k: ota.Asked("allowed", GRANT))
     monkeypatch.setattr(updates, "download", lambda *a: signed)
@@ -451,7 +602,7 @@ async def test_session_teardown_cancels_one_worker_and_keeps_its_link_snapshot(t
     source = {"token": TOKEN}
     link = BoardLink(source=lambda: (source["token"], ""))
     updater = updates.Updater(link, state=updates.State(tmp_path / "state.json"))
-    rel = releases.Release("v1.3.0", "1.3.0", "bureau.bin", "https://github.com/image")
+    rel = releases.Release("v1.3.0", "1.3.0", "bureau.bin", "https://github.com/image", sha256=TOKEN)
     monkeypatch.setattr(updater, "find", lambda _: updates.Outcome("available", release=rel))
 
     def ask(snapshot, *, cancel, **kw):
