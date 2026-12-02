@@ -724,7 +724,9 @@ class GoveeBle(LightKind):
         while not self._stop.is_set():
             now = time.monotonic()
             for c in self.lights:
-                if not self._stop.is_set() and now >= self._next.get(c.id, 0.0):
+                with self._lock:
+                    due = now >= self._next.get(c.id, 0.0)
+                if not self._stop.is_set() and due:
                     self.read(c)
             self._stop.wait(BLE_POLL_S)
 
@@ -742,13 +744,14 @@ class GoveeBle(LightKind):
         status = govee_ble.parse_status(replies or [], p)
         if "on" not in status:
             # Not answering: its state goes stale on its own.
-            wait = min(BLE_BACKOFF_MAX_S, max(BLE_POLL_S, self._wait.get(c.id, BLE_POLL_S / 2) * 2))
-            self._wait[c.id] = wait
-            self._next[c.id] = time.monotonic() + wait
+            with self._lock:
+                wait = min(BLE_BACKOFF_MAX_S, max(BLE_POLL_S, self._wait.get(c.id, BLE_POLL_S / 2) * 2))
+                self._wait[c.id] = wait
+                self._next[c.id] = time.monotonic() + wait
             return wait
-        self._wait.pop(c.id, None)
-        self._next.pop(c.id, None)
         with self._lock:
+            self._wait.pop(c.id, None)
+            self._next.pop(c.id, None)
             prev = self._state.get(c.id, {})
             if self._acked.get(c.id, 0) != acked_before:
                 return 0.0   # a tap was acknowledged while this was on its way: that is newer
@@ -825,9 +828,9 @@ class GoveeBle(LightKind):
             return FAILED
         # Every frame acknowledged by the light itself: that is its answer. It is reachable again,
         # so it goes back to the normal status reads.
-        self._wait.pop(c.id, None)
-        self._next.pop(c.id, None)
         with self._lock:
+            self._wait.pop(c.id, None)
+            self._next.pop(c.id, None)
             self._state[c.id] = {**st, "at": time.monotonic()}
             self._acked[c.id] = self._acked.get(c.id, 0) + 1
         return None

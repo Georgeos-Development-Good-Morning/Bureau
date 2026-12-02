@@ -108,9 +108,9 @@ Board → companion, new `action` kind:
 - [ ] Register the app at developer.spotify.com (Premium account). Redirect
       `http://127.0.0.1:8765/callback`.
 - [ ] `config.py`: `[spotify]` section with `client_id` and an optional default device
-      name. Store the refresh token in the keychain as `KEYRING_SPOTIFY_USER = "spotify-refresh-token"`
-      through `_get_secret`/`_set_secret`, env override `BUREAU_SPOTIFY_REFRESH_TOKEN`.
-      Add it to `secrets()` and `secret_sources()` so the log filter hides it.
+      name. Store the refresh token in the keychain as one more row of `config.SECRETS`
+      (`keyring_user = "spotify-refresh-token"`, env override `BUREAU_SPOTIFY_REFRESH_TOKEN`): the table
+      drives `get_secret`/`set_secret`, `secrets()`, `secret_sources()` and the `set-*` command.
 - [ ] `bureau spotify-login`: PKCE sign-in. Open the browser, listen once on
       127.0.0.1, check `state`, exchange the code and save the refresh token. Never print
       either token.
@@ -120,7 +120,7 @@ Board → companion, new `action` kind:
       and log it once), 404 `NO_ACTIVE_DEVICE` (`action_result` error `"no device"`) and
       429 (honour `Retry-After`).
 - [ ] Token rotation: a refresh response can include a new `refresh_token`. When it
-      does, write it to the keychain right away with `_set_secret(KEYRING_SPOTIFY_USER, ...)`.
+      does, write it to the keychain right away with `config.set_secret("spotify", ...)`.
       Otherwise the stored one stops working and sign-in breaks silently. Pass each new
       refresh token and access token to `redact.install([...])`, which extends the
       existing `SecretFilter`. `secrets()` only covers values known at startup, and the

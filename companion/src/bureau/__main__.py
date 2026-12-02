@@ -63,14 +63,11 @@ def _main(argv: list[str]) -> None:
     au_tray.add_argument("--tray", dest="tray", action="store_true", default=None,
                          help="start the tray icon instead of the plain companion (default on Windows with the tray extra)")
     au_tray.add_argument("--no-tray", dest="tray", action="store_false", help="start the plain companion")
-    sub.add_parser("set-token", help="store a board token by hand in the OS keychain (pairing is easier)")
-    sub.add_parser("set-stm-key", help="store the STM (Montréal transit) API key in the OS keychain")
-    sub.add_parser("set-transit-key", help="store a Transit app (transitapp.com) API key in the OS keychain")
+    for sec in config.SECRETS:
+        sub.add_parser(sec.command, help=sec.help)
     tf = sub.add_parser("transit-find", help="list Transit stops near a place, with their ids (uses 2 API calls)")
     tf.add_argument("where", help="latitude,longitude, e.g. 45.5017,-73.5673")
     tf.add_argument("--radius", type=int, default=400, help="metres around the place (at most 1500)")
-    sub.add_parser("set-github-token", help="store a GitHub personal access token in the OS keychain")
-    sub.add_parser("set-govee-key", help="store a Govee API key in the OS keychain (for light scenes)")
     gs = sub.add_parser("govee-scan", help="find Govee lights on this network (needs LAN Control on)")
     gs.add_argument("--add", action="store_true", help="name the lights found and add them to config.toml")
     gs.add_argument("--ble", action="store_true",
@@ -132,28 +129,13 @@ def _main(argv: list[str]) -> None:
         from .selfupdate import main as self_update
 
         raise SystemExit(self_update(check_only=args.check))
-    if args.cmd == "set-token":
-        config.set_token(getpass.getpass("Board token: ").strip())
-        print("saved to the OS keychain")
-        return
-    if args.cmd == "set-stm-key":
-        config.set_stm_key(getpass.getpass("STM API key: ").strip())
-        print("saved to the OS keychain")
-        return
-    if args.cmd == "set-transit-key":
-        config.set_transit_app_key(getpass.getpass("Transit API key: ").strip())
-        print("saved to the OS keychain")
-        return
+    for sec in config.SECRETS:
+        if args.cmd == sec.command:
+            config.set_secret(sec.name, getpass.getpass(sec.prompt).strip())
+            print("saved to the OS keychain")
+            return
     if args.cmd == "transit-find":
         raise SystemExit(transit_find(args.where, args.radius))
-    if args.cmd == "set-github-token":
-        config.set_github_token(getpass.getpass("GitHub token: ").strip())
-        print("saved to the OS keychain")
-        return
-    if args.cmd == "set-govee-key":
-        config.set_govee_key(getpass.getpass("Govee API key: ").strip())
-        print("saved to the OS keychain")
-        return
     if args.cmd == "govee-scan":
         from .govee_setup import NO_BLE_LIGHTS, add_lights, print_found
         from .providers.common import govee_ble
@@ -252,7 +234,7 @@ def transit_find(where: str, radius: int) -> int:
     except ValueError:
         print("give the place as latitude,longitude, e.g. 45.5017,-73.5673 (right-click it in a map app)")
         return 2
-    key = config.get_transit_app_key()
+    key = config.get_secret("transit")
     if not key:
         print("no Transit API key yet; run `bureau set-transit-key` first")
         return 1

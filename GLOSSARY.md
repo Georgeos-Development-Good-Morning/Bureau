@@ -95,6 +95,10 @@ _Avoid_: optimistic, loading
 One kind of message the companion keeps sending the board, with its own rhythm.
 _Avoid_: poller, loop, integration, provider
 
+**Board link**:
+The companion's one way of reaching the board: its address, the token and certificate it was paired with (read again before every connection), how a connection or request is made, and what a failure means.
+_Avoid_: board connection, client, board config
+
 **Feed runner**:
 What runs every feed the same way during a session: when to read, when to send, what to do after a failure.
 _Avoid_: scheduler, session loop

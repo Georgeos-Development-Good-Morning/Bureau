@@ -134,8 +134,8 @@ def _github_token() -> str:
     """The GitHub token from `bureau set-github-token` (or $BUREAU_GITHUB_TOKEN), if any: it lets
     the check read releases of a private repository. Never logged."""
     try:
-        from .config import get_github_token
-        return get_github_token()
+        from .config import get_secret
+        return get_secret("github")
     except Exception:
         return ""
 

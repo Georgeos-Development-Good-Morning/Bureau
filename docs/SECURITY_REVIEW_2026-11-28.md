@@ -161,8 +161,8 @@ already signs out at once). `on_pair` now calls `hub_server_revalidate()` after 
 
 The usual case is the same computer running `bureau pair` again while its own `bureau run` is
 connected: that session now gets `bad_token` at once. So it doesn't sit in the 30 s retry loop
-until restarted, `bureau run` reads the keychain again after a refusal and retries with the new
-token (`Companion._reload_token`, tested in `test_a_new_token_in_the_keychain_is_picked_up_after_a_refusal`).
+until restarted, `bureau run` reads the keychain again before every connection and after a refusal and
+retries with the new token (`BoardLink.refresh`, tested in `test_a_new_token_in_the_keychain_is_picked_up_by_the_link`).
 
 ## W3. OTA refuses lower versions — fixed, verified on the board 2026-11-29
 
