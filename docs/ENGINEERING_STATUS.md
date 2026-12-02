@@ -34,10 +34,13 @@ The High and Medium findings of `docs/REVIEW_2026-12-02.md`, one commit each. No
 Checks after the last edit: companion `pytest` 688 passed, 18 skipped, 1 xpassed (Windows);
 `idf.py build` with no warnings, image 1,863,808 B, DIRAM 151,574 used / 190,186 free;
 `asan_sweep.sh` 120 renders, 0 failed; All apps rendered with 11, 10 and 4 apps. The firmware
-host tests were not re-run: no host-tested file changed.
+host tests were not re-run: none of the changed firmware files is built by them. CI on the PR
+(run 46903177090): every job that ran passed; signing and the installer were skipped as designed.
 
-Not fixed yet (Low in the review): the two branch regressions (settings toggled < 2 s before a
-self-restart are lost; the keychain read on the event loop) and the rest of the Low list.
+Not fixed yet: the installer job still installs Inno Setup (choco) and PyInstaller unpinned, and
+the signing jobs pin `esptool==4.8.1` but not its dependencies; the CI build doesn't refuse a
+changed `dependencies.lock`. From the review's Low list: the two branch regressions (settings
+toggled < 2 s before a self-restart are lost; the keychain read on the event loop) and the rest.
 
 ## UI model pass: tap ledger, attention rules, settings table (2026-12-01, one branch)
 
