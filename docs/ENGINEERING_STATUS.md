@@ -7,9 +7,10 @@ says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
 The Low findings of `docs/REVIEW_2026-12-02.md`, grouped in one commit per area. Not flashed.
 
-- **Web side:** `/update*` run the Host check (421 before any token), which stops a
-  DNS-rebinding page from pausing its computer's address; the companion must reach the board by
-  its IP, `<hostname>` or `<hostname>.local` (as for the debug pages). LRU purge is off: each
+- **Web side:** on port 80 `/update*` run the Host check (421 before any token), which stops a
+  DNS-rebinding page from pausing its computer's address; a plaintext companion must reach the
+  board by its IP, `<hostname>` or `<hostname>.local`. Over TLS any name works (the certificate
+  already stops a rebinding page). LRU purge is off: each
   listener has one spare socket and, when it fills, closes its oldest socket that hasn't signed
   in, never the companion's (18 of 20 lwIP sockets). The route data lives in `hub_routes.c` and
   is checked row by row in `test_hub`.

@@ -1150,11 +1150,15 @@ static void test_route_gate(void)
     CHECK(gate(HUB_ROUTE_UPDATE, "http://evil.example", "bureau.local", true, true, true, false, true, true).status == 403);
     CHECK(s_token_calls == 0);
     // A page that re-pointed its own name at the board (DNS rebinding) sends no Origin on its GET
-    // (/update/status), but its Host is that name: refused before the token, so it can't make the
-    // board pause its computer's address.
+    // (/update/status), but its Host is that name: over plain HTTP refused before the token, so it
+    // can't make the board pause its computer's address.
     CHECK(gate(HUB_ROUTE_UPDATE, NULL, "evil.example", false, true, false, false, true, true).status == 421);
-    CHECK(gate(HUB_ROUTE_UPDATE, NULL, "evil.example", false, true, false, true, true, true).status == 421);
     CHECK(s_token_calls == 0);
+    // Over TLS a rebinding page can't get past the certificate, so any name the computer uses for
+    // the board goes on to the token.
+    CHECK(gate(HUB_ROUTE_UPDATE, NULL, "bureau.lan", false, true, true, true, true, true).status == 0);
+    CHECK(gate(HUB_ROUTE_UPDATE, NULL, "bureau.lan", false, true, false, true, true, true).status == 401);
+    s_token_calls = 0;
     CHECK(gate(HUB_ROUTE_UPDATE, NULL, "10.0.0.5", true, false, true, false, true, true).status == 403);  // unpaired
     CHECK(s_token_calls == 0);
     // The board's name or address (or no Host at all): on to the token.

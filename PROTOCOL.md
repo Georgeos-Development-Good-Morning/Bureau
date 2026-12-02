@@ -774,13 +774,15 @@ the board's certificate sends all of this over HTTPS on port 443 (see "TLS"); ov
 it is not encrypted. Only one image is written at a time: another `POST /update` meanwhile
 gets `409 another update is being installed`.
 
-Before any token check, `/update`, `/update/request` and `/update/status` check the `Host`
-header as under "Host header": a `Host` that isn't the board's IP address, `<hostname>` or
+Over plain HTTP (port 80), before any token check, `/update`, `/update/request` and
+`/update/status` check the `Host` header as under "Host header": a `Host` that isn't the board's IP address, `<hostname>` or
 `<hostname>.local` gets `421 Misdirected Request` ("unknown host name; use the board's own
 name or address"); no `Host` at all is accepted. Then a request with an `Origin` gets `403`
 ("not from a web page"), a board with no paired computer `403`, and a missing or wrong token
 `401`. So a web page that re-points its own name at the board (DNS rebinding) is refused
 without starting the 1 s pause below. The companion uses the board's own address or name, which passes.
+Over HTTPS (port 443) the `Host` isn't checked on these routes: a rebinding page can't get past
+the board's certificate, so a computer may reach the board by any name (router DNS, a VPN name).
 
 For about 30 s after an update the new firmware has not yet confirmed itself (it rolls back
 if it fails to start properly). Meanwhile `POST /update/request` and `POST /update` answer

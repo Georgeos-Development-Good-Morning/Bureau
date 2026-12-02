@@ -22,7 +22,7 @@ and register nothing.
 | Kind | Routes | Refused when |
 |---|---|---|
 | `WS` | `/ws` | an `Origin` is present and Host is not the board's or Origin is not the Host's site (403); the token is the session's |
-| `UPDATE` | `/update`, `/update/request`, `/update/status` | Host not the board's (421); any `Origin` (403); nobody paired (403); bad token (401, pauses that sender) |
+| `UPDATE` | `/update`, `/update/request`, `/update/status` | Host not the board's, on port 80 (421); any `Origin` (403); nobody paired (403); bad token (401, pauses that sender) |
 | `DEBUG` | `/debug/screenshot`, `/debug/perf` | the setting is off (403); Host not the board's, or Origin not the Host's site (403); nobody paired (403); bad token (401) |
 | `PAGE` | `/`, `GET /api/shopping` | Host not the board's (421) |
 | `PAGE_POST` | `POST /api/shopping` | Host not the board's (421); Origin not the Host's site (403) |

@@ -799,9 +799,11 @@ hub_gate_t hub_route_gate(const hub_gate_in_t *in, hub_token_check_fn token_ok, 
     case HUB_ROUTE_UPDATE:
         // No web page ever needs this. A page of another site sends Origin; a page that re-pointed
         // its own name at the board (DNS rebinding) is same-origin, so its GET (/update/status)
-        // carries no Origin, but its Host is that name. Both are refused before the token, so
-        // neither can make the board pause its computer's address.
-        if (!in->host_ok) return gate_result(421, "unknown host name; use the board's own name or address");
+        // carries no Origin, but its Host is that name. Over plain HTTP both are refused before
+        // the token, so neither can make the board pause its computer's address. Over TLS such a
+        // page never gets this far (the browser refuses the board's certificate for its name), so
+        // the Host isn't checked there and a computer may use any name it has for the board.
+        if (!in->tls && !in->host_ok) return gate_result(421, "unknown host name; use the board's own name or address");
         if (has_origin) return gate_result(403, "not from a web page");
         break;
     }
