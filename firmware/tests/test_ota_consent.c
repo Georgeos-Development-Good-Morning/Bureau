@@ -84,6 +84,34 @@ int main(void)
     CHECK(ask(t, PC, ID, true) == OC_REQ_ASKING && oc_asking(&c, t + 30000));
     CHECK(!oc_asking(&c, t + OC_ASK_MS));
 
+    // The dialog's timing, on the UI's clock.
+    oc_dialog_t d = {0};
+    CHECK(!oc_dialog_keeps_screen_lit(&d) && !oc_dialog_allow_counts(&d, 5000, false));   // nothing up
+    CHECK(!oc_dialog_should_close(&d, false));
+    oc_dialog_open(&d, 1000);
+    CHECK(oc_dialog_keeps_screen_lit(&d));                                  // sleep and Standby give way
+    CHECK(!oc_dialog_allow_counts(&d, 1000, false));                        // the touch that raised it
+    CHECK(!oc_dialog_allow_counts(&d, 1000 + OC_ARM_MS - 1, false));
+    CHECK(oc_dialog_allow_counts(&d, 1000 + OC_ARM_MS, false));             // armed
+    CHECK(!oc_dialog_allow_counts(&d, 1000 + OC_ARM_MS, true));             // never while asleep
+    oc_dialog_woke(&d, 9000);                                               // the screen woke: arm again
+    CHECK(!oc_dialog_allow_counts(&d, 9000 + OC_ARM_MS - 1, false));
+    CHECK(oc_dialog_allow_counts(&d, 9000 + OC_ARM_MS, false));
+    CHECK(!oc_dialog_should_close(&d, true));                               // still asking: stays
+    CHECK(oc_dialog_should_close(&d, false));                               // timed out or answered elsewhere
+    oc_dialog_close(&d);
+    CHECK(!oc_dialog_keeps_screen_lit(&d) && !oc_dialog_allow_counts(&d, 20000, false));
+    // The tick clock may wrap while the dialog is up.
+    oc_dialog_open(&d, 0xFFFFFFFFu - 100);
+    CHECK(!oc_dialog_allow_counts(&d, 100, false));                         // 201 ms later
+    CHECK(oc_dialog_allow_counts(&d, 800, false));                          // 901 ms later
+    // A question nobody answers ends by itself (oc_asking false); the dialog follows at its next poll.
+    oc_init(&c);
+    CHECK(ask(0, PC, ID, true) == OC_REQ_ASKING);
+    oc_dialog_open(&d, 0);
+    CHECK(!oc_dialog_should_close(&d, oc_asking(&c, OC_ASK_MS - 1)));
+    CHECK(oc_dialog_should_close(&d, oc_asking(&c, OC_ASK_MS)));
+
     printf("ota_consent tests passed (%d checks)\n", checks);
     return 0;
 }

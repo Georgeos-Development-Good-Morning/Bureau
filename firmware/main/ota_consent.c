@@ -109,3 +109,34 @@ int oc_remaining_s(const oc_t *c, uint32_t now)
     uint32_t used = (uint32_t)(now - c->since);
     return used >= OC_ASK_MS ? 0 : (int)((OC_ASK_MS - used + 999) / 1000);
 }
+
+void oc_dialog_open(oc_dialog_t *d, uint32_t now)
+{
+    d->shown = true;
+    d->armed_at = now;
+}
+
+void oc_dialog_close(oc_dialog_t *d)
+{
+    d->shown = false;
+}
+
+void oc_dialog_woke(oc_dialog_t *d, uint32_t now)
+{
+    d->armed_at = now;
+}
+
+bool oc_dialog_allow_counts(const oc_dialog_t *d, uint32_t now, bool screen_asleep)
+{
+    return d->shown && !screen_asleep && older_than(now, d->armed_at, OC_ARM_MS);
+}
+
+bool oc_dialog_should_close(const oc_dialog_t *d, bool board_asking)
+{
+    return d->shown && !board_asking;
+}
+
+bool oc_dialog_keeps_screen_lit(const oc_dialog_t *d)
+{
+    return d->shown;
+}
