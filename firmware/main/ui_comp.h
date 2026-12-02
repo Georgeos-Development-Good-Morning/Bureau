@@ -225,8 +225,9 @@ lv_obj_t *ui_icon(lv_obj_t *parent, int glyph, int size, uint32_t color);
 void ui_icon_color(lv_obj_t *icon, uint32_t color);
 
 // ---- weather glyphs -------------------------------------------------------------------------
-enum { UI_WX_CLEAR, UI_WX_PARTLY, UI_WX_CLOUDY, UI_WX_FOG, UI_WX_DRIZZLE, UI_WX_RAIN, UI_WX_SNOW, UI_WX_STORM };
+enum { UI_WX_CLEAR, UI_WX_PARTLY, UI_WX_CLOUDY, UI_WX_FOG, UI_WX_DRIZZLE, UI_WX_RAIN, UI_WX_SNOW, UI_WX_STORM, UI_WX_UNKNOWN };
 int ui_wx_kind(int wmo_code);
+void ui_wx_temperature(char *buf, size_t n, float celsius);
 const char *ui_wx_text(int kind);
 // Draws the icon into `box` (size x size, design size 72) from circles and pills.
 // `bg` is the colour behind it (the moon's shadow is a disc of that colour).

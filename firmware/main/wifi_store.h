@@ -13,9 +13,13 @@
 #define WIFI_SSID_MAX  32  // bytes
 #define WIFI_PASS_MAX  64  // bytes (64 = a raw hex PSK)
 
+enum { WIFI_MIN_OPEN, WIFI_MIN_WEP, WIFI_MIN_WPA2, WIFI_MIN_WPA3 };
+
 typedef struct {
     char ssid[WIFI_SSID_MAX + 1];
     char pass[WIFI_PASS_MAX + 1];  // "" = open network
+    uint8_t authmode;             // WIFI_MIN_*; stored independently of the IDF enum
+    uint8_t pmf_required;
     uint32_t last_ok;              // when it last connected, as a sequence number; 0 = never
 } wifi_net_t;
 
@@ -26,12 +30,13 @@ typedef struct {
     wifi_net_t net[WIFI_STORE_MAX];
 } wifi_list_t;
 
-#define WIFI_STORE_VERSION 1
+#define WIFI_STORE_VERSION 2
 
 // 1-32 bytes, no control characters.
 bool wifi_ssid_valid(const char *ssid);
 // "" (open), 8-63 printable ASCII characters (WPA passphrase), 5 or 13 (WEP), or 64 hex digits.
 bool wifi_pass_valid(const char *pass);
+uint8_t wifi_default_auth(const char *pass);
 
 int wifi_list_find(const wifi_list_t *l, const char *ssid);
 // Adds a network or changes its password. When the list is full, the network
@@ -45,6 +50,7 @@ bool wifi_list_forget(wifi_list_t *l, const char *ssid);
 bool wifi_list_mark_ok(wifi_list_t *l, const char *ssid);
 // Checks a list read back from flash. False: discard it.
 bool wifi_list_valid(const wifi_list_t *l);
+bool wifi_list_upgrade(wifi_list_t *l);
 
 // A network seen in a scan.
 typedef struct {
@@ -62,5 +68,5 @@ int wifi_list_order(const wifi_list_t *l, const wifi_seen_t *seen, int n_seen, i
 // ---- on the board (NVS) ------------------------------------------------------------------
 // Empty list when nothing (valid) is saved.
 void wifi_store_load(wifi_list_t *l);
-void wifi_store_save(const wifi_list_t *l);
+bool wifi_store_save(const wifi_list_t *l);
 #endif

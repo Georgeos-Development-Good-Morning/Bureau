@@ -196,4 +196,4 @@ bool settings_on(int key);
 
 // Defaults, then whatever was saved.
 void settings_load(settings_t *s);
-void settings_save(const settings_t *s);
+bool settings_save(const settings_t *s);

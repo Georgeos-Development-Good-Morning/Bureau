@@ -295,10 +295,14 @@ static void test_pair_sm(void)
     CHECK(s.fails == 0);
     CHECK(pair_sm_try(&s, "333333", t + 200 + PAIR_LOCK_MS + 5) == PAIR_OK);
 
-    // The millisecond clock wrapping around changes nothing.
-    uint32_t w = 0xFFFFFFF0u;
+    // Crossing the old 32-bit boundary still permits an unexpired code.
+    uint64_t w = UINT32_MAX - 15;
     CHECK(pair_sm_open(&s, "424242", w));
-    CHECK(pair_sm_try(&s, "424242", w + 100) == PAIR_OK);  // w + 100 wraps
+    CHECK(pair_sm_try(&s, "424242", w + 100) == PAIR_OK);
+    CHECK(pair_sm_open(&s, "424242", w));
+    CHECK(pair_sm_code_left_s(&s, w + (1ULL << 32)) == 0);
+    CHECK(!s.active && !s.code[0]);
+    CHECK(pair_sm_try(&s, "424242", w + (1ULL << 32)) == PAIR_CLOSED);
 
     // A random guesser: 5 tries per code, then a minute's wait. Each code is
     // right with probability 5e-6, so a long run must essentially never win.
@@ -420,6 +424,22 @@ static void test_wifi(void)
     CHECK(wifi_list_put(&l, "Home", "password1"));
     CHECK(wifi_list_put(&l, "Office", "password2"));
     CHECK(wifi_list_put(&l, "Cafe", ""));
+    wifi_list_t legacy = l;
+    legacy.version = 1;
+    for (int i = 0; i < legacy.n; i++) {
+        legacy.net[i].authmode = 255;  // v1 alignment bytes had no meaning
+        legacy.net[i].pmf_required = 255;
+    }
+    CHECK(wifi_list_upgrade(&legacy) && legacy.version == WIFI_STORE_VERSION);
+    CHECK(legacy.net[0].authmode == WIFI_MIN_WPA2 && !legacy.net[0].pmf_required);
+    CHECK(legacy.net[2].authmode == WIFI_MIN_OPEN && !legacy.net[2].pmf_required);
+    CHECK(strcmp(legacy.net[0].pass, "password1") == 0);
+    legacy.net[0].authmode = WIFI_MIN_WPA3;
+    CHECK(!wifi_list_valid(&legacy));
+    legacy.net[0].pmf_required = true;
+    CHECK(wifi_list_valid(&legacy));
+    CHECK(wifi_default_auth("abcde") == WIFI_MIN_WEP && wifi_default_auth("1234567890123") == WIFI_MIN_WPA2);
+
     CHECK(l.n == 3 && wifi_list_find(&l, "Office") == 1);
     CHECK(wifi_list_put(&l, "Home", "newpassword"));  // update, no duplicate
     CHECK(l.n == 3 && !strcmp(l.net[0].pass, "newpassword"));

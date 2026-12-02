@@ -25,6 +25,7 @@
 #include "freertos/event_groups.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
+#include "hub_proto.h"
 #include "mdns.h"
 #include "sdkconfig.h"
 #include "wifi_store.h"
@@ -38,7 +39,8 @@ static const char *TAG = "net";
 enum { EV_GOT_IP = 1 << 0, EV_DISCONNECTED = 1 << 1, EV_REQUEST = 1 << 2 };
 
 static volatile bool s_connected;
-static char s_ip[16] = "";
+static char s_ip[NET_IP_LEN];
+static portMUX_TYPE s_ip_mux = portMUX_INITIALIZER_UNLOCKED;
 static volatile int s_reason;
 static EventGroupHandle_t s_ev;
 
@@ -72,14 +74,20 @@ static void on_event(void *arg, esp_event_base_t base, int32_t id, void *data)
     if (base == WIFI_EVENT && id == WIFI_EVENT_STA_DISCONNECTED) {
         const wifi_event_sta_disconnected_t *ev = data;
         s_connected = false;
+        taskENTER_CRITICAL(&s_ip_mux);
         s_ip[0] = 0;
+        taskEXIT_CRITICAL(&s_ip_mux);
         s_reason = ev ? ev->reason : 0;
         xEventGroupSetBits(s_ev, EV_DISCONNECTED);
     } else if (base == IP_EVENT && id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = data;
-        snprintf(s_ip, sizeof(s_ip), IPSTR, IP2STR(&ev->ip_info.ip));
+        char ip[NET_IP_LEN] = "";
+        snprintf(ip, sizeof(ip), IPSTR, IP2STR(&ev->ip_info.ip));
+        taskENTER_CRITICAL(&s_ip_mux);
+        memcpy(s_ip, ip, sizeof(s_ip));
+        taskEXIT_CRITICAL(&s_ip_mux);
         s_connected = true;
-        ESP_LOGI(TAG, "connected, ip %s", s_ip);
+        ESP_LOGI(TAG, "connected, ip %s", ip);
         // Ask for the time now that there is a network. Starting SNTP before
         // Wi-Fi is up leaves it in a long retry backoff after the first failure.
         if (esp_netif_sntp_start() != ESP_OK) ESP_LOGW(TAG, "sntp start failed");
@@ -133,19 +141,21 @@ static void drop_connection(void)
 }
 
 // Connects to one network. `abortable`: a request from the set-up screen cuts it short.
-static int try_connect(const char *ssid, const char *pass, bool abortable)
+static int try_connect(const char *ssid, const char *pass, uint8_t authmode, bool pmf_required, bool abortable)
 {
     drop_connection();
     wifi_config_t cfg = {0};
-    strlcpy((char *)cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid));
+    memcpy(cfg.sta.ssid, ssid, strnlen(ssid, sizeof(cfg.sta.ssid)));
     // A 64-character password is a raw PSK, which fills the field without a final 0.
     memcpy(cfg.sta.password, pass, strnlen(pass, sizeof(cfg.sta.password)));
-    // With a password, never join an open network that merely has the same name.
-    cfg.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WEP : WIFI_AUTH_OPEN;
+    static const wifi_auth_mode_t min_auth[] = {WIFI_AUTH_OPEN, WIFI_AUTH_WEP, WIFI_AUTH_WPA2_PSK, WIFI_AUTH_WPA3_PSK};
+    cfg.sta.threshold.authmode = min_auth[authmode];
     cfg.sta.pmf_cfg.capable = true;
+    cfg.sta.pmf_cfg.required = pmf_required;
     cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
-    esp_wifi_set_config(WIFI_IF_STA, &cfg);
-    memset(&cfg, 0, sizeof(cfg));
+    esp_err_t configured = esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    hub_memzero(&cfg, sizeof(cfg));
+    if (configured != ESP_OK) return NET_JOIN_FAILED;
     ESP_LOGI(TAG, "trying a network");  // no name: SSIDs can say where someone lives
     s_reason = 0;
     if (esp_wifi_connect() != ESP_OK) return NET_JOIN_FAILED;
@@ -213,6 +223,8 @@ static void serve_requests(void)
     net_ap_t *aps = s_aps;
     char ssid[NET_SSID_LEN], pass[WIFI_PASS_MAX + 1];
     for (;;) {
+        uint8_t authmode = WIFI_MIN_OPEN;
+        bool pmf_required = false;
         // Cleared before reading, so a request made meanwhile sets it again.
         xEventGroupClearBits(s_ev, EV_REQUEST);
         lock();
@@ -221,12 +233,16 @@ static void serve_requests(void)
         if (do_join) {
             memcpy(ssid, s_req.ssid, sizeof(ssid));
             memcpy(pass, s_req.pass, sizeof(pass));
-            memset(s_req.pass, 0, sizeof(s_req.pass));
-            if (use_saved) {
-                int i = wifi_list_find(&s_list, ssid);
-                if (i >= 0) strlcpy(pass, s_list.net[i].pass, sizeof(pass));
-                else if (strcmp(ssid, CONFIG_BUREAU_WIFI_SSID) == 0) strlcpy(pass, CONFIG_BUREAU_WIFI_PASSWORD, sizeof(pass));
-                else pass[0] = 0;
+            hub_memzero(s_req.pass, sizeof(s_req.pass));
+            int i = wifi_list_find(&s_list, ssid);
+            if (use_saved && i >= 0) strlcpy(pass, s_list.net[i].pass, sizeof(pass));
+            else if (use_saved && strcmp(ssid, CONFIG_BUREAU_WIFI_SSID) == 0) {
+                strlcpy(pass, CONFIG_BUREAU_WIFI_PASSWORD, sizeof(pass));
+            }
+            authmode = wifi_default_auth(pass);
+            if (i >= 0) {
+                if (use_saved || s_list.net[i].authmode > authmode) authmode = s_list.net[i].authmode;
+                pmf_required = s_list.net[i].pmf_required;
             }
         }
         unlock();
@@ -241,16 +257,26 @@ static void serve_requests(void)
             }
         }
         if (do_join) {
-            int r = try_connect(ssid, pass, false);
+            int r = try_connect(ssid, pass, authmode, pmf_required, false);
             if (r == NET_JOIN_OK) {
-                lock();  // saving under the lock is fine: the UI never waits on it for long
+                wifi_ap_record_t ap;
+                if (pass[0] && esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.authmode == WIFI_AUTH_WPA3_PSK) {
+                    authmode = WIFI_MIN_WPA3;
+                    pmf_required = true;
+                }
+                lock();
                 if (wifi_list_put(&s_list, ssid, pass)) {
+                    wifi_net_t *saved = &s_list.net[wifi_list_find(&s_list, ssid)];
+                    saved->authmode = authmode;
+                    saved->pmf_required = pmf_required;
                     wifi_list_mark_ok(&s_list, ssid);
-                    wifi_store_save(&s_list);
+                    if (!wifi_store_save(&s_list)) r = NET_JOIN_NOT_SAVED;
+                } else {
+                    r = NET_JOIN_NOT_SAVED;
                 }
                 unlock();
             }
-            memset(pass, 0, sizeof(pass));
+            hub_memzero(pass, sizeof(pass));
             if (ui_ready()) {
                 display_lock();
                 ui_wifi_join_done(r, ssid);
@@ -326,6 +352,8 @@ static void net_task(void *arg)
         unlock();
         bool ok = false;
         for (int k = 0; k <= n && !ok; k++) {
+            uint8_t authmode;
+            bool pmf_required = false;
             bool from_kconfig = k == n;
             if (from_kconfig) {
                 if (!have_kconfig) break;
@@ -335,6 +363,7 @@ static void net_task(void *arg)
                 if (dup) break;  // already tried with the saved password
                 strlcpy(ssid, CONFIG_BUREAU_WIFI_SSID, sizeof(ssid));
                 strlcpy(pass, CONFIG_BUREAU_WIFI_PASSWORD, sizeof(pass));
+                authmode = wifi_default_auth(pass);
             } else {
                 lock();
                 if (order[k] >= s_list.n) {  // forgotten meanwhile
@@ -343,10 +372,12 @@ static void net_task(void *arg)
                 }
                 strlcpy(ssid, s_list.net[order[k]].ssid, sizeof(ssid));
                 strlcpy(pass, s_list.net[order[k]].pass, sizeof(pass));
+                authmode = s_list.net[order[k]].authmode;
+                pmf_required = s_list.net[order[k]].pmf_required;
                 unlock();
             }
-            ok = try_connect(ssid, pass, true) == NET_JOIN_OK;
-            memset(pass, 0, sizeof(pass));
+            ok = try_connect(ssid, pass, authmode, pmf_required, true) == NET_JOIN_OK;
+            hub_memzero(pass, sizeof(pass));
             if (ok && !from_kconfig) {
                 lock();
                 if (wifi_list_mark_ok(&s_list, ssid)) wifi_store_save(&s_list);  // only when a different network won
@@ -404,7 +435,7 @@ void net_start(void)
     wifi_init_config_t init = WIFI_INIT_CONFIG_DEFAULT();
     ESP_ERROR_CHECK(esp_wifi_init(&init));
     // Saved networks live in wifi_store, not in the Wi-Fi driver's own NVS copy.
-    esp_wifi_set_storage(WIFI_STORAGE_RAM);
+    ESP_ERROR_CHECK(esp_wifi_set_storage(WIFI_STORAGE_RAM));
     ESP_ERROR_CHECK(esp_event_handler_register(WIFI_EVENT, WIFI_EVENT_STA_DISCONNECTED, on_event, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP, on_event, NULL));
 
@@ -430,7 +461,21 @@ bool net_connected(void) { return s_connected; }
 
 bool net_time_valid(void) { return time(NULL) > 1700000000; }
 
-const char *net_ip(void) { return s_ip; }
+void net_ip_copy(char *out, size_t cap)
+{
+    char ip[NET_IP_LEN];
+    taskENTER_CRITICAL(&s_ip_mux);
+    memcpy(ip, s_ip, sizeof(ip));
+    taskEXIT_CRITICAL(&s_ip_mux);
+    if (cap) strlcpy(out, ip, cap);
+}
+
+const char *net_ip(void)
+{
+    static char ui_ip[NET_IP_LEN];
+    net_ip_copy(ui_ip, sizeof(ui_ip));
+    return ui_ip;
+}
 
 void net_ssid(char *out, int cap)
 {
@@ -490,7 +535,7 @@ bool net_forget(const char *ssid)
 {
     lock();
     bool ok = wifi_list_forget(&s_list, ssid);
-    if (ok) wifi_store_save(&s_list);
+    if (ok) ok = wifi_store_save(&s_list);
     unlock();
     return ok;
 }

@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hub_proto.h"
 #include "net.h"
 #include "pair.h"
 #include "shopping.h"
@@ -47,6 +48,9 @@ static lv_obj_t *s_digits[PAIR_CODE_LEN], *s_code_row, *s_pair_bar, *s_pair_left
     *s_pair_dot, *s_pair_btn;
 static int s_pair_shown;  // what pair_refresh last drew, to rebuild only on a change
 
+// The simulator supplies the board display's privacy hook.
+void display_set_sensitive(bool on);
+
 static void wifi_screen(int screen);
 static void pair_build(void);
 static void shop_build(void);
@@ -63,6 +67,7 @@ static void back_cb(lv_event_t *e)
 // Clears the overlay and draws the header (back / close, icon, title). Returns the body.
 static lv_obj_t *frame(const char *title, int glyph, bool closes)
 {
+    display_set_sensitive(s_mode == MODE_PAIR || (s_mode == MODE_WIFI && s_screen == UI_WIFI_PASSWORD));
     if (!s_root) {
         s_root = ui_box(lv_layer_top());
         lv_obj_set_size(s_root, UI_SCREEN_W, UI_SCREEN_H);
@@ -352,7 +357,8 @@ static void do_connect(void)
     const char *pass = lv_textarea_get_text(s_ta);
     if (!pass[0] || !wifi_pass_valid(pass)) return;
     net_join(s_ssid, pass);
-    lv_textarea_set_text(s_ta, "");  // the password lives on only in net.c, then in flash
+    // Clear the visible field. LVGL may retain freed text in its heap.
+    lv_textarea_set_text(s_ta, "");
     wifi_screen(UI_WIFI_CONNECTING);
 }
 
@@ -564,6 +570,7 @@ static void shop_build(void)
 static void pair_leave(void)
 {
     pair_close();
+    hub_memzero(s_code, sizeof(s_code));
     ui_settings_net_changed();
 }
 
@@ -659,7 +666,7 @@ enum { PAIR_SHOW_CODE, PAIR_SHOW_EXPIRED, PAIR_SHOW_LOCKED, PAIR_SHOW_DONE };
 static void new_code_cb(lv_event_t *e)
 {
     (void)e;
-    if (!pair_open(s_code)) s_code[0] = 0;
+    if (!pair_open(s_code)) hub_memzero(s_code, sizeof(s_code));
     s_pair_shown = -1;
     pair_build();
 }
@@ -690,6 +697,7 @@ static void pair_refresh(void)
     pair_status(&st);
     int show = st.just_paired ? PAIR_SHOW_DONE : st.locked ? PAIR_SHOW_LOCKED : st.active && s_code[0] ? PAIR_SHOW_CODE
                                                                                                        : PAIR_SHOW_EXPIRED;
+    if (show != PAIR_SHOW_CODE) hub_memzero(s_code, sizeof(s_code));
     if (show != s_pair_shown) {
         s_pair_shown = show;
         pair_build();
@@ -832,7 +840,7 @@ void ui_setup_pair_open(void)
     if (s_mode == MODE_WIFI) net_setup_active(false);
     s_mode = MODE_PAIR;
     s_pair_offered = true;  // opened once, by hand or by itself: never pushed again this boot
-    if (!pair_open(s_code)) s_code[0] = 0;  // locked out: the screen says so
+    if (!pair_open(s_code)) hub_memzero(s_code, sizeof(s_code));  // locked out: the screen says so
     s_pair_shown = -1;
     pair_build();
 }
@@ -842,6 +850,7 @@ static void delete_root(void)
     if (!s_root) return;
     lv_obj_delete(s_root);
     s_root = NULL;
+    display_set_sensitive(false);
     s_list = s_status = s_ta = s_kb = s_eye = s_connect = s_add = NULL;
     s_code_row = s_pair_bar = s_pair_left = s_pair_title = s_pair_text = s_pair_dot = s_pair_btn = NULL;
     g_ui.hold_ambient = false;
@@ -851,7 +860,7 @@ void ui_setup_close(void)
 {
     if (s_mode == MODE_PAIR) pair_leave();  // the code stops working the moment it leaves the screen
     if (s_mode == MODE_WIFI) net_setup_active(false);
-    memset(s_code, 0, sizeof(s_code));
+    hub_memzero(s_code, sizeof(s_code));
     s_mode = MODE_NONE;
     delete_root();
 }
@@ -920,12 +929,13 @@ void ui_wifi_scan_done(const net_ap_t *aps, int n)
 void ui_wifi_join_done(int result, const char *ssid)
 {
     if (s_mode != MODE_WIFI || s_screen != UI_WIFI_CONNECTING || strcmp(ssid, s_ssid) != 0) return;
-    if (result == NET_JOIN_OK) {
+    if (result == NET_JOIN_OK || result == NET_JOIN_NOT_SAVED) {
         bool first = s_first_run;
         ui_setup_close();
         char t[NET_SSID_LEN + 32];
         snprintf(t, sizeof(t), "Connected to %s", ssid);
-        ui_toast(t, TK.ok);
+        if (result == NET_JOIN_NOT_SAVED) ui_toast("Connected, but the network could not be saved", TK.warn);
+        else ui_toast(t, TK.ok);
         if (first && pair_no_credentials()) ui_setup_pair_open();
         return;
     }

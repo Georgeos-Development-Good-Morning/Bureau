@@ -48,7 +48,8 @@ void hub_session_binary(int fd, const uint8_t *buf, size_t len);
 void hub_session_closed(int fd);
 // Asked when a queued frame is about to be written: false if it was meant for a companion
 // session that is no longer the one signed in (the frame is then dropped).
-bool hub_session_send_ok(int fd, bool companion, uint32_t session);
+bool hub_session_send_ok(int fd, uint64_t conn_gen, bool companion, uint32_t session);
+int hub_session_client_fd(void);
 // After a paired computer was forgotten: a companion signed in with a token that no longer
 // signs in is told `bad_token` and hung up on.
 void hub_session_revalidate(void);
@@ -64,9 +65,11 @@ void hub_session_send_diag(const hub_diag_t *d);
 // ---- the transport seam ---------------------------------------------------------------------
 // Implemented by hub_server.c on the board and by the host tests.
 uint32_t hub_port_now_ms(void);   // a millisecond clock that may wrap around
+bool hub_port_is_tls(int fd);
+uint64_t hub_port_conn_gen(int fd);  // zero if closed
 uint32_t hub_port_peer(int fd);   // the peer's address, only ever compared; 0 = unknown
 // Queues one text frame for `fd`, to be written by the web server task, which first asks
-// hub_session_send_ok(fd, companion, session). `close_after`: hang up once it is written.
+// hub_session_send_ok(fd, conn_gen, companion, session). `close_after`: hang up once it is written.
 // `json` is NULL when there was no memory to print it: nothing to write, but a socket meant
 // to close still closes.
 void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session);

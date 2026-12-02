@@ -14,7 +14,7 @@ ui_model_t g_ui;
 bool settings_on(int key)
 {
     if (key < 0 || key >= SET_COUNT) return false;
-    return __atomic_load_n(&g_ui.set.on[key], __ATOMIC_RELAXED);
+    return __atomic_load_n(&g_ui.set.on[key], __ATOMIC_ACQUIRE);
 }
 
 static uint32_t elapsed(uint32_t since) { return ui_model_now() - since; }

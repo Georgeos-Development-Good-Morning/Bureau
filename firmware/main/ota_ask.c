@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "display.h"
+#include "esp_app_desc.h"
 #include "esp_log.h"
 #include "esp_random.h"
 #include "esp_timer.h"
@@ -22,9 +23,10 @@ static const char *TAG = "ota_ask";
 #define LEGACY_POLL_MS 250    // a companion that doesn't ask first: how often its waiting request looks
 
 static oc_t s_oc;
+static char s_displayed_id[OC_ID_LEN];  // under display_lock
 static SemaphoreHandle_t s_oc_lock;  // the web server tasks and the UI task all use s_oc
 
-static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+static uint64_t now_ms(void) { return (uint64_t)(esp_timer_get_time() / 1000); }
 static void oc_lock(void) { if (s_oc_lock) xSemaphoreTake(s_oc_lock, portMAX_DELAY); }
 static void oc_unlock(void) { if (s_oc_lock) xSemaphoreGive(s_oc_lock); }
 
@@ -40,7 +42,7 @@ void ota_ask_init(void)
 static void ask_answer(bool allow)  // UI task
 {
     oc_lock();
-    bool applied = oc_answer(&s_oc, now_ms(), allow);
+    bool applied = strcmp(s_oc.id, s_displayed_id) == 0 && oc_answer(&s_oc, now_ms(), allow);
     oc_unlock();
     if (applied) ESP_LOGI(TAG, "firmware update %s on the board", allow ? "allowed" : "refused");
 }
@@ -48,16 +50,22 @@ static void ask_answer(bool allow)  // UI task
 static bool ask_still_open(void)  // UI task
 {
     oc_lock();
-    bool open = oc_asking(&s_oc, now_ms());
+    bool open = strcmp(s_oc.id, s_displayed_id) == 0 && oc_asking(&s_oc, now_ms());
     oc_unlock();
     return open;
 }
 
-static void ask_show(const char *computer, const char *version, bool older, bool github)
+static void ask_show(const char *id, const char *computer, const char *version, bool older, bool github)
 {
     static const ui_update_ask_cb_t cb = {.answer = ask_answer, .still_open = ask_still_open};
     display_lock();
-    ui_update_ask(computer, version, older, github, &cb);
+    oc_lock();
+    bool current = strcmp(s_oc.id, id) == 0 && oc_asking(&s_oc, now_ms());
+    oc_unlock();
+    if (current) {
+        memcpy(s_displayed_id, id, sizeof(s_displayed_id));
+        ui_update_ask(computer, version, older, github, &cb);
+    }
     display_unlock();
 }
 
@@ -90,15 +98,16 @@ static void new_id(char *out)  // OC_ID_LEN bytes
 // Opens a question (or allows without one, when the setting is off). Fills `id` with the one the
 // asker polls with. Shows the dialog for a new question. The request's own failure replies are
 // sent by the callers from the result.
-static oc_req_t open_question(httpd_req_t *req, const char *computer, const char *version, bool older,
-                              bool github, char *id)
+static oc_req_t open_question(httpd_req_t *req, const char *computer, const char *version, const char *sha256,
+                              bool older, bool github, bool legacy, char *id)
 {
     char fresh[OC_ID_LEN];
     new_id(fresh);
     oc_lock();
-    oc_req_t r = oc_request(&s_oc, now_ms(), hub_server_req_peer(req), fresh, computer, version, older, github,
+    oc_req_t r = oc_request(&s_oc, now_ms(), hub_server_req_peer(req), fresh, computer, version, sha256, older, github,
                             settings_on(SET_CONFIRM_UPDATES));
     bool ours = strcmp(s_oc.id, fresh) == 0;
+    if (legacy && r == OC_REQ_ASKING && !ours) r = OC_REQ_BUSY;
     char who[OC_NAME_LEN], ver[OC_VERSION_LEN];
     memcpy(who, s_oc.computer, sizeof(who));
     memcpy(ver, s_oc.version, sizeof(ver));
@@ -106,7 +115,7 @@ static oc_req_t open_question(httpd_req_t *req, const char *computer, const char
     oc_unlock();
     if (r == OC_REQ_ASKING && ours) {
         ESP_LOGI(TAG, "asking on the board whether to install firmware");
-        ask_show(who, ver, older, github);
+        ask_show(id, who, ver, older, github);
     }
     return r;
 }
@@ -126,16 +135,32 @@ static esp_err_t refuse_request(httpd_req_t *req, oc_req_t r)
 }
 
 // POST /update/request: "may I install firmware?" No body. Headers: X-Bureau-Computer (who asks),
-// X-Bureau-Version (the image's version, as the asker read it), X-Bureau-Force: 1 (an older one on
-// purpose), X-Bureau-Source: github (found on GitHub). The answer says how to ask again.
+// X-Bureau-Version (the image's version), X-Bureau-Sha256 (the image's digest),
+// X-Bureau-Force: 1 (request downgrade permission), X-Bureau-Source: github.
 esp_err_t ota_ask_request_handler(httpd_req_t *req)
 {
-    char computer[64], version[48], id[OC_ID_LEN];
+    char computer[64], version[OC_VERSION_LEN] = "", digest[OC_SHA256_LEN] = "", id[OC_ID_LEN];
     hub_server_req_hdr(req, "X-Bureau-Computer", computer, sizeof(computer));
-    hub_server_req_hdr(req, "X-Bureau-Version", version, sizeof(version));
+    esp_err_t ver_err = httpd_req_get_hdr_value_str(req, "X-Bureau-Version", version, sizeof(version));
+    if (ver_err != ESP_OK && ver_err != ESP_ERR_NOT_FOUND) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid X-Bureau-Version");
+    }
+    if (version[strspn(version, "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ.-+_")]) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid X-Bureau-Version");
+    }
+    esp_err_t sha_err = httpd_req_get_hdr_value_str(req, "X-Bureau-Sha256", digest, sizeof(digest));
+    if (sha_err != ESP_ERR_NOT_FOUND) {
+        if (sha_err != ESP_OK || strlen(digest) != sizeof(digest) - 1 ||
+            strspn(digest, "0123456789abcdefABCDEF") != sizeof(digest) - 1) {
+            return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "invalid X-Bureau-Sha256");
+        }
+        for (char *p = digest; *p; p++) if (*p >= 'A' && *p <= 'F') *p += 'a' - 'A';
+    }
     char source[16];
     bool github = hub_server_req_hdr(req, "X-Bureau-Source", source, sizeof(source)) && strcmp(source, "github") == 0;
-    oc_req_t r = open_question(req, computer, version, hdr_is_1(req, "X-Bureau-Force"), github, id);
+    bool older = hdr_is_1(req, "X-Bureau-Force") ||
+                 (version[0] && !hub_version_not_older(version, esp_app_get_description()->version));
+    oc_req_t r = open_question(req, computer, version, digest, older, github, false, id);
     if (r == OC_REQ_BUSY || r == OC_REQ_COOLDOWN) return refuse_request(req, r);
     char out[96];
     snprintf(out, sizeof(out), "{\"id\":\"%s\",\"state\":\"%s\",\"wait_s\":%d}\n", id,
@@ -150,7 +175,7 @@ esp_err_t ota_ask_status_handler(httpd_req_t *req)
     char id[OC_ID_LEN + 8];
     hub_server_req_hdr(req, "X-Bureau-Grant", id, sizeof(id));
     oc_lock();
-    uint32_t now = now_ms();
+    uint64_t now = now_ms();
     oc_state_t st = oc_status(&s_oc, now, hub_server_req_peer(req), id);
     int left = oc_remaining_s(&s_oc, now);
     oc_unlock();
@@ -163,10 +188,10 @@ esp_err_t ota_ask_status_handler(httpd_req_t *req)
 // A computer from before the question existed sends the image with no grant. It gets the
 // question too, and its request waits for the tap (bounded): the web server's one task is held
 // meanwhile, which is why companions ask first now. Returns true when the image may be taken.
-static bool legacy_wait(httpd_req_t *req)
+static bool legacy_wait(httpd_req_t *req, bool forced, oc_grant_t *out)
 {
     char id[OC_ID_LEN];
-    oc_req_t r = open_question(req, "an older companion", "", false, false, id);
+    oc_req_t r = open_question(req, "an older companion", "", "", forced, false, true, id);
     if (r == OC_REQ_BUSY || r == OC_REQ_COOLDOWN) {
         refuse_request(req, r);
         return false;
@@ -175,34 +200,41 @@ static bool legacy_wait(httpd_req_t *req)
     for (;;) {
         oc_lock();
         oc_state_t st = oc_status(&s_oc, now_ms(), peer, id);
-        bool spent = st == OC_ALLOWED && oc_consume(&s_oc, now_ms(), peer, id);
+        bool spent = st == OC_ALLOWED && oc_consume(&s_oc, now_ms(), peer, id,
+                                                   settings_on(SET_CONFIRM_UPDATES), out);
         oc_unlock();
         if (spent) return true;
-        if (st != OC_ASKING && st != OC_ALLOWED) {
-            ESP_LOGW(TAG, "update refused: %s", st == OC_DENIED ? "refused on the board" : "nobody answered on the board");
-            httpd_resp_send_err(req, HTTPD_403_FORBIDDEN,
-                                st == OC_DENIED ? "refused on the board" : "nobody answered on the board");
+        if (st != OC_ASKING) {
+            const char *why = st == OC_DENIED ? "refused on the board" :
+                              st == OC_ALLOWED ? "confirmation setting changed; ask again" :
+                                                 "nobody answered on the board";
+            ESP_LOGW(TAG, "update refused: %s", why);
+            httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, why);
             return false;
         }
         vTaskDelay(pdMS_TO_TICKS(LEGACY_POLL_MS));
     }
 }
 
-bool ota_ask_admit(httpd_req_t *req)
+bool ota_ask_admit(httpd_req_t *req, bool forced, oc_grant_t *out)
 {
-    // Someone at the board said yes: the grant from /update/request, spent here. (With the
-    // setting off, /update/request hands out an allowed grant at once.)
-    char grant[OC_ID_LEN + 8];
-    if (hub_server_req_hdr(req, "X-Bureau-Grant", grant, sizeof(grant)) && grant[0]) {
+    char grant[OC_ID_LEN];
+    esp_err_t err = httpd_req_get_hdr_value_str(req, "X-Bureau-Grant", grant, sizeof(grant));
+    if (err != ESP_ERR_NOT_FOUND) {
         oc_lock();
-        bool ok = oc_consume(&s_oc, now_ms(), hub_server_req_peer(req), grant);
+        bool ok = err == ESP_OK && oc_consume(&s_oc, now_ms(), hub_server_req_peer(req), grant,
+                                              settings_on(SET_CONFIRM_UPDATES), out);
         oc_unlock();
         if (!ok) {
-            ESP_LOGW(TAG, "update refused: grant not valid");
             httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "not allowed on the board (ask again)");
+            return false;
         }
-        return ok;
+    } else if (settings_on(SET_CONFIRM_UPDATES) || forced) {
+        if (!legacy_wait(req, forced, out)) return false;
     }
-    if (settings_on(SET_CONFIRM_UPDATES)) return legacy_wait(req);
+    if (forced && !out->allow_downgrade) {
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "downgrade was not approved on the board");
+        return false;
+    }
     return true;
 }

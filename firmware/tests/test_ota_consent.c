@@ -12,39 +12,39 @@ static int checks;
 #define PC 7u
 
 static oc_t c;
-static oc_req_t ask(uint32_t now, uint32_t peer, const char *id, bool enabled)
+static oc_req_t ask(uint64_t now, uint32_t peer, const char *id, bool enabled)
 {
-    return oc_request(&c, now, peer, id, "DESK-PC", "1.2.3", false, false, enabled);
+    return oc_request(&c, now, peer, id, "DESK-PC", "1.2.3", "", false, false, enabled);
 }
 
 int main(void)
 {
     oc_init(&c);
     // Nothing asked: nothing to poll, nothing to spend.
-    CHECK(oc_status(&c, 0, PC, ID) == OC_IDLE && !oc_consume(&c, 0, PC, ID) && !oc_asking(&c, 0));
+    CHECK(oc_status(&c, 0, PC, ID) == OC_IDLE && !oc_consume(&c, 0, PC, ID, false, NULL) && !oc_asking(&c, 0));
 
     // Ask, wait, Allow, send once.
     CHECK(ask(1000, PC, ID, true) == OC_REQ_ASKING);
     CHECK(oc_asking(&c, 1000) && oc_remaining_s(&c, 1000) == 60 && oc_remaining_s(&c, 31000) == 30);
     CHECK(strcmp(c.computer, "DESK-PC") == 0 && strcmp(c.version, "1.2.3") == 0);
     CHECK(oc_status(&c, 2000, PC, ID) == OC_ASKING);
-    CHECK(!oc_consume(&c, 2000, PC, ID));                       // not before the tap
+    CHECK(!oc_consume(&c, 2000, PC, ID, false, NULL));                       // not before the tap
     CHECK(oc_status(&c, 2000, PC + 1, ID) == OC_IDLE);          // another peer learns nothing
     CHECK(oc_status(&c, 2000, PC, "ffffffffffffffff") == OC_IDLE);
     CHECK(oc_answer(&c, 5000, true) && !oc_asking(&c, 5000));
     CHECK(oc_status(&c, 5000, PC, ID) == OC_ALLOWED);
-    CHECK(!oc_consume(&c, 5000, PC + 1, ID) && !oc_consume(&c, 5000, PC, "ffffffffffffffff"));
-    CHECK(oc_consume(&c, 6000, PC, ID));
-    CHECK(!oc_consume(&c, 6000, PC, ID));                       // one image per Allow
+    CHECK(!oc_consume(&c, 5000, PC + 1, ID, false, NULL) && !oc_consume(&c, 5000, PC, "ffffffffffffffff", false, NULL));
+    CHECK(oc_consume(&c, 6000, PC, ID, false, NULL));
+    CHECK(!oc_consume(&c, 6000, PC, ID, false, NULL));                       // one image per Allow
     CHECK(!oc_answer(&c, 7000, true));                          // a late tap does nothing
 
     // A grant that was not used runs out.
     CHECK(ask(10000, PC, ID, true) == OC_REQ_ASKING && oc_answer(&c, 11000, true));
-    CHECK(!oc_consume(&c, 11000 + OC_GRANT_MS, PC, ID));
+    CHECK(!oc_consume(&c, 11000 + OC_GRANT_MS, PC, ID, false, NULL));
 
     // Deny: 403 for the asker, and nobody may ask again for a while.
     CHECK(ask(1000000, PC, ID, true) == OC_REQ_ASKING && oc_answer(&c, 1001000, false));
-    CHECK(oc_status(&c, 1001000, PC, ID) == OC_DENIED && !oc_consume(&c, 1001000, PC, ID));
+    CHECK(oc_status(&c, 1001000, PC, ID) == OC_DENIED && !oc_consume(&c, 1001000, PC, ID, false, NULL));
     CHECK(ask(1002000, PC, ID, true) == OC_REQ_COOLDOWN);
     CHECK(ask(1001000 + OC_COOLDOWN_MS, PC + 1, ID, true) == OC_REQ_ASKING);
 
@@ -69,20 +69,43 @@ int main(void)
     // Setting off: allowed at once, still bound to the asker and spent once.
     oc_init(&c);
     CHECK(ask(0, PC, ID, false) == OC_REQ_ALLOWED && !oc_asking(&c, 0));
-    CHECK(oc_consume(&c, 10, PC, ID) && !oc_consume(&c, 20, PC, ID));
+    CHECK(oc_consume(&c, 10, PC, ID, false, NULL) && !oc_consume(&c, 20, PC, ID, false, NULL));
 
     // Names and versions are cleaned before they are shown.
     oc_init(&c);
-    oc_request(&c, 0, PC, ID, "evil\x1b[2Jname\n", "1.0 <b>\n", true, true, true);
+    oc_request(&c, 0, PC, ID, "evil\x1b[2Jname\n", "1.0 <b>\n", "", true, true, true);
     CHECK(!strchr(c.computer, 0x1b) && !strchr(c.computer, '\n'));
     CHECK(!strchr(c.version, ' ') && !strchr(c.version, '<') && !strchr(c.version, '\n'));
     CHECK(c.older && c.github);
 
-    // The clock may wrap.
+    // Questions and grants cross the old 32-bit deadline without wrapping.
     oc_init(&c);
-    uint32_t t = 0xFFFFFFFFu - 5000;
+    uint64_t t = UINT32_MAX - 5000;
     CHECK(ask(t, PC, ID, true) == OC_REQ_ASKING && oc_asking(&c, t + 30000));
     CHECK(!oc_asking(&c, t + OC_ASK_MS));
+
+    oc_init(&c);
+    const char *sha = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    oc_grant_t grant = {0};
+    CHECK(oc_request(&c, t, PC, ID, "desk", "1.2.0", sha, true, true, true) == OC_REQ_ASKING);
+    CHECK(oc_request(&c, t + 1, PC, ID, "desk", "1.2.1", sha, true, true, true) == OC_REQ_BUSY);
+    CHECK(oc_request(&c, t + 1, PC, ID, "desk", "1.2.0", "", true, true, true) == OC_REQ_BUSY);
+    CHECK(oc_answer(&c, t + 1, true) && c.physically_approved);
+    CHECK(oc_consume(&c, t + 10000, PC, ID, true, &grant));
+    CHECK(grant.allow_downgrade && strcmp(grant.expected_version, "1.2.0") == 0 &&
+          strcmp(grant.expected_sha256, sha) == 0);
+    CHECK(!c.id[0] && !c.sha256[0] && !c.version[0] && !c.physically_approved);
+
+    CHECK(ask(t, PC, ID, false) == OC_REQ_ALLOWED && !c.physically_approved);
+    CHECK(!oc_consume(&c, t + 1, PC + 1, ID, true, &grant));
+    CHECK(oc_status(&c, t + 1, PC, ID) == OC_ALLOWED);
+    CHECK(!oc_consume(&c, t + 1, PC, ID, true, &grant));
+    CHECK(oc_status(&c, t + 2, PC, ID) == OC_IDLE && !c.id[0]);
+    CHECK(!oc_consume(&c, t + 2, PC, ID, false, &grant));
+
+    CHECK(ask(t, PC, ID, false) == OC_REQ_ALLOWED);
+    CHECK(oc_status(&c, t + (1ULL << 32), PC, ID) == OC_IDLE && !c.id[0]);
+    CHECK(!oc_consume(&c, t + (1ULL << 32), PC, ID, false, &grant));
 
     // The dialog's timing, on the UI's clock.
     oc_dialog_t d = {0};
@@ -97,6 +120,20 @@ int main(void)
     oc_dialog_woke(&d, 9000);                                               // the screen woke: arm again
     CHECK(!oc_dialog_allow_counts(&d, 9000 + OC_ARM_MS - 1, false));
     CHECK(oc_dialog_allow_counts(&d, 9000 + OC_ARM_MS, false));
+    oc_dialog_press(&d, 9000 + OC_ARM_MS, true);
+    oc_dialog_release(&d);
+    CHECK(!oc_dialog_click(&d, false));
+    oc_dialog_press(&d, 9000 + OC_ARM_MS - 1, false);
+    CHECK(oc_dialog_allow_counts(&d, 9000 + OC_ARM_MS + 1, false));
+    oc_dialog_release(&d);
+    CHECK(!oc_dialog_click(&d, false));  // holding across the delay is not an Allow
+    oc_dialog_press(&d, 9000 + OC_ARM_MS, false);
+    oc_dialog_release(&d);
+    CHECK(oc_dialog_click(&d, false) && !oc_dialog_click(&d, false));
+    oc_dialog_press(&d, 10000, false);
+    oc_dialog_cancel_press(&d);
+    oc_dialog_release(&d);
+    CHECK(!oc_dialog_click(&d, false));
     CHECK(!oc_dialog_should_close(&d, true));                               // still asking: stays
     CHECK(oc_dialog_should_close(&d, false));                               // timed out or answered elsewhere
     oc_dialog_close(&d);

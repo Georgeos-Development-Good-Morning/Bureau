@@ -24,6 +24,8 @@ static esp_err_t refuse(httpd_req_t *req, httpd_err_code_t code, const char *why
 
 esp_err_t debug_screenshot_handler(httpd_req_t *req)
 {
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
+    if (display_is_sensitive()) return refuse(req, HTTPD_403_FORBIDDEN, "screen is showing sensitive input");
     uint8_t hdr[HUB_BMP_HEADER];
     if (hub_bmp_header(hdr, sizeof(hdr), BOARD_WIDTH, BOARD_HEIGHT) == 0) {
         return refuse(req, HTTPD_500_INTERNAL_SERVER_ERROR, "screen size");
@@ -32,6 +34,10 @@ esp_err_t debug_screenshot_handler(httpd_req_t *req)
     uint8_t *buf = heap_caps_malloc(row_bytes * ROWS_PER_CHUNK, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     if (!buf) return refuse(req, HTTPD_500_INTERNAL_SERVER_ERROR, "out of memory");
 
+    if (display_is_sensitive()) {
+        free(buf);
+        return refuse(req, HTTPD_403_FORBIDDEN, "screen is showing sensitive input");
+    }
     httpd_resp_set_type(req, "image/bmp");
     httpd_resp_set_hdr(req, "Cache-Control", "no-store");
     esp_err_t err = httpd_resp_send_chunk(req, (const char *)hdr, sizeof(hdr));
@@ -53,6 +59,7 @@ esp_err_t debug_screenshot_handler(httpd_req_t *req)
 
 esp_err_t debug_perf_handler(httpd_req_t *req)
 {
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     hub_diag_t d;
     hub_server_collect_diag(&d);
     perf_snapshot_t p;

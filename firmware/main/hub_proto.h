@@ -21,8 +21,10 @@ struct cJSON;
 // levels, far more than the web server task's stack can hold.
 #define HUB_JSON_MAX_DEPTH 16
 
-// Constant-time string compare (time depends only on strlen(want)). An empty
-// `want` never matches.
+void hub_memzero(void *p, size_t n);
+
+// Fixed-bound comparison of credentials up to 80 bytes.
+// An empty credential never matches.
 bool hub_token_equal(const char *got, const char *want);
 
 // Copies UTF-8 text: invalid bytes become '?', control characters other than
@@ -58,7 +60,7 @@ bool hub_parse_accent(const struct cJSON *v, uint32_t *out);
 
 // True if a browser's Origin header names the same host as the Host header
 // (or there is no Origin, as with curl). Used against cross-site POSTs.
-bool hub_same_origin(const char *origin, const char *host);
+bool hub_same_origin(const char *origin, const char *host, bool tls);
 
 // DNS rebinding guard. True if a Host header names this board: "<hostname>.local",
 // the bare "<hostname>", or `ip` (its current address), each with or without a
@@ -181,6 +183,7 @@ typedef enum {
 typedef struct {
     hub_route_kind_t kind;
     bool tls;             // the request came in on the HTTPS listener
+    bool sec_fetch;  // browser fetch metadata was present
     bool plain_ok;        // the route table lets the plain (port 80) listener serve it
     const char *origin;   // Origin header; NULL or "" when there is none
     const char *host;     // Host header; NULL when there is none

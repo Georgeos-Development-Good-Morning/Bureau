@@ -53,7 +53,9 @@ const uint8_t *tls_identity_key(size_t *len);
 // The certificate's fingerprint as tls_fingerprint_text() writes it; "" without an identity.
 const char *tls_identity_fingerprint(void);
 
-// Forgets the identity (NVS) and restarts the board, which then makes a new one. Every paired
-// computer has to pair again (its saved certificate no longer matches).
-void tls_identity_renew(void);
+// Forgets the paired credentials and saved identity. On success, the caller can
+// restart to create a new identity.
+bool tls_identity_renew(void);
+// Pairing needs a saved identity and a usable fingerprint.
+bool tls_identity_pairing_ready(void);
 #endif

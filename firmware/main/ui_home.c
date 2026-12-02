@@ -256,11 +256,13 @@ static void weather_refresh(void)
         if (!TK.fill_tiles) ui_bg(s_tile[T_WEATHER].obj, bg);
         ui_wx_icon(s_wx_icon, 60, kind, w->is_day, bg);
     }
-    char buf[32];
+    char buf[64];
     snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
     set_text(s_wx_temp, buf);
-    snprintf(buf, sizeof(buf), "%s %d°   %s %d°", "High", ui_degrees(w->high), "Low",
-             ui_degrees(w->low));
+    char high[16], low[16];
+    ui_wx_temperature(high, sizeof(high), w->high);
+    ui_wx_temperature(low, sizeof(low), w->low);
+    snprintf(buf, sizeof(buf), "High %s   Low %s", high, low);
     set_text(s_wx_hi, buf);
     set_text(s_wx_text, ui_wx_text(kind));
 }
@@ -498,6 +500,9 @@ static int system_slots(int which[3], float pct[3], const char *name[3])
     } else if (g_ui.caps & CAP_STATS_DISK) {
         which[n] = 2;
         pct[n] = have && s->disk_total_gb > 0 ? 100.0f * s->disk_used_gb / s->disk_total_gb : -1;
+        if (have && s->disk_total_gb > 0) {
+            pct[n] = pct[n] > 100.0f ? 100.0f : pct[n] >= 0.0f ? pct[n] : 0.0f;
+        }
         name[n++] = "Disk";
     }
     return n;

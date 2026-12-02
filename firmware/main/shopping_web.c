@@ -55,17 +55,17 @@ size_t shop_store_load(char *buf, size_t cap)
     return len;
 }
 
-static void write_nvs(const char *buf, size_t len)
+static bool write_nvs(const char *buf, size_t len)
 {
     nvs_handle_t h;
     if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) {
         ESP_LOGW(TAG, "can't open storage, list not saved");
-        return;
+        return false;
     }
-    if (nvs_set_blob(h, "shopping", buf, len) != ESP_OK || nvs_commit(h) != ESP_OK) {
-        ESP_LOGW(TAG, "list not saved");
-    }
+    bool ok = nvs_set_blob(h, "shopping", buf, len) == ESP_OK && nvs_commit(h) == ESP_OK;
+    if (!ok) ESP_LOGW(TAG, "list not saved");
     nvs_close(h);
+    return ok;
 }
 
 #define SAVE_DELAY_MS 3000  // edits closer together than this are saved once
@@ -74,6 +74,15 @@ static SemaphoreHandle_t s_save_lock;  // guards s_pending
 static TaskHandle_t s_save_task;
 static char s_pending[SHOP_STORE_MAX];
 static size_t s_pending_len;
+
+static void save_if_changed(const char *buf, size_t len)
+{
+    if (len == s_saved_len && memcmp(buf, s_saved, len) == 0) return;
+    if (write_nvs(buf, len)) {
+        memcpy(s_saved, buf, len);
+        s_saved_len = len;
+    }
+}
 
 static void save_task(void *arg)
 {
@@ -86,10 +95,7 @@ static void save_task(void *arg)
         size_t len = s_pending_len;
         memcpy(buf, s_pending, len);
         xSemaphoreGive(s_save_lock);
-        if (len == s_saved_len && memcmp(buf, s_saved, len) == 0) continue;  // e.g. ticked and unticked
-        write_nvs(buf, len);
-        memcpy(s_saved, buf, len);
-        s_saved_len = len;
+        save_if_changed(buf, len);
     }
 }
 
@@ -98,10 +104,16 @@ void shop_store_save(const char *buf, size_t len)
 {
     if (len > sizeof(s_pending)) return;  // can't happen: shopping.c never makes more
     if (!s_save_task) {
+        static int64_t next_attempt_us;
+        int64_t now = esp_timer_get_time();
+        if (now < next_attempt_us) return;
         s_save_lock = xSemaphoreCreateMutex();
         if (!s_save_lock || xTaskCreate(save_task, "shop_save", 3072, NULL, 2, &s_save_task) != pdPASS) {
+            if (s_save_lock) vSemaphoreDelete(s_save_lock);
+            s_save_lock = NULL;
             s_save_task = NULL;
-            write_nvs(buf, len);  // no task: save right away
+            next_attempt_us = now + SAVE_DELAY_MS * 1000LL;
+            save_if_changed(buf, len);
             return;
         }
     }
@@ -118,13 +130,20 @@ static char *list_json(void)
 {
     cJSON *root = cJSON_CreateObject();
     cJSON *items = cJSON_AddArrayToObject(root, "items");
+    if (!items) {
+        cJSON_Delete(root);
+        return NULL;
+    }
     for (int i = 0; i < shopping_count(); i++) {
         const shop_item_t *it = shopping_item(i);
         cJSON *o = cJSON_CreateObject();
-        cJSON_AddNumberToObject(o, "id", it->id);
-        cJSON_AddStringToObject(o, "text", it->text);
-        cJSON_AddBoolToObject(o, "done", it->done);
-        cJSON_AddItemToArray(items, o);
+        if (!o || !cJSON_AddNumberToObject(o, "id", it->id) ||
+            !cJSON_AddStringToObject(o, "text", it->text) || !cJSON_AddBoolToObject(o, "done", it->done) ||
+            !cJSON_AddItemToArray(items, o)) {
+            cJSON_Delete(o);
+            cJSON_Delete(root);
+            return NULL;
+        }
     }
     char *json = cJSON_PrintUnformatted(root);
     cJSON_Delete(root);
@@ -145,6 +164,7 @@ static esp_err_t send_json(httpd_req_t *req, char *json)
 esp_err_t shopping_page_handler(httpd_req_t *req)
 {
     httpd_resp_set_type(req, "text/html; charset=utf-8");
+    httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     httpd_resp_set_hdr(req, "X-Frame-Options", "DENY");  // no framing by other sites' pages
     return httpd_resp_send(req, page_start, page_end - page_start - 1);  // without the final 0
 }

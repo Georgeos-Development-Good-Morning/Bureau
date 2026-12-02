@@ -114,11 +114,14 @@ static void hero_refresh(void)
         s_hero_drawn = kind * 2 + w->is_day;
         ui_wx_icon(s_hero_icon, HERO_ICON, kind, w->is_day, TK.surface);
     }
-    char buf[48];
+    char buf[64];
     degrees(buf, sizeof(buf), w->temp);
     set_text(s_temp, buf);
     set_text(s_cond, ui_wx_text(kind));
-    snprintf(buf, sizeof(buf), "High %d°   Low %d°", ui_degrees(w->high), ui_degrees(w->low));
+    char high[16], low[16];
+    ui_wx_temperature(high, sizeof(high), w->high);
+    ui_wx_temperature(low, sizeof(low), w->low);
+    snprintf(buf, sizeof(buf), "High %s   Low %s", high, low);
     set_text(s_range, buf);
 
     ui_show(s_updated, w->updated >= 0);

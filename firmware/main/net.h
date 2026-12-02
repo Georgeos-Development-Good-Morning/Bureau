@@ -3,6 +3,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 // Connects to Wi-Fi, starts SNTP and advertises <hostname>.local over mDNS.
@@ -16,7 +17,9 @@
 void net_start(void);
 bool net_connected(void);
 bool net_time_valid(void);
-const char *net_ip(void);
+#define NET_IP_LEN 16
+void net_ip_copy(char *out, size_t cap);
+const char *net_ip(void);  // UI snapshot, call only under the display lock
 // The network in use ("" when none).
 void net_ssid(char *out, int cap);
 // Signal of the network in use, dBm; 0 when not connected.
@@ -34,7 +37,7 @@ typedef struct {
     bool saved;    // in the saved list (or the menuconfig network)
 } net_ap_t;
 
-enum { NET_JOIN_OK, NET_JOIN_BAD_PASSWORD, NET_JOIN_NOT_FOUND, NET_JOIN_FAILED };
+enum { NET_JOIN_OK, NET_JOIN_BAD_PASSWORD, NET_JOIN_NOT_FOUND, NET_JOIN_FAILED, NET_JOIN_NOT_SAVED };
 
 // The set-up screen is open: no automatic connection attempts meanwhile (an
 // existing connection is kept).

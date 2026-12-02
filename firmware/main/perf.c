@@ -45,6 +45,14 @@ void perf_note_handler(perf_t *p, uint32_t us)
     if (us > p->handler_us_max) p->handler_us_max = us;
 }
 
+void perf_clear_touch(perf_t *p)
+{
+    p->last_x = p->last_y = -1;
+    p->last_touch_ms = 0;
+    p->touched = false;
+    p->down = false;
+}
+
 void perf_note_touch(perf_t *p, uint32_t now_ms, bool down, int x, int y)
 {
     if (down && !p->down) p->touches++;

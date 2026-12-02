@@ -285,18 +285,31 @@ static void test_accent(void)
 
 static void test_origin(void)
 {
-    CHECK(hub_same_origin(NULL, "bureau.local"));
-    CHECK(hub_same_origin("", NULL));
-    CHECK(hub_same_origin("http://bureau.local", "bureau.local"));
-    CHECK(hub_same_origin("http://Bureau.LOCAL", "bureau.local:80"));
-    CHECK(hub_same_origin("http://192.168.1.20", "192.168.1.20"));
-    CHECK(!hub_same_origin("http://evil.example", "bureau.local"));
-    CHECK(!hub_same_origin("http://bureau.local.evil.example", "bureau.local"));
-    CHECK(!hub_same_origin("null", "bureau.local"));
-    CHECK(!hub_same_origin("https://bureau.local", "bureau.local"));
-    CHECK(!hub_same_origin("http://bureau.local:8080", "bureau.local"));
-    CHECK(!hub_same_origin("http://bureau.local", NULL));
-    CHECK(!hub_same_origin("http://", ""));
+    CHECK(hub_same_origin(NULL, "bureau.local", false));
+    CHECK(hub_same_origin("", NULL, false));
+    CHECK(hub_same_origin("http://bureau.local", "bureau.local", false));
+    CHECK(hub_same_origin("http://Bureau.LOCAL", "bureau.local:80", false));
+    CHECK(hub_same_origin("http://192.168.1.20", "192.168.1.20", false));
+    CHECK(!hub_same_origin("http://evil.example", "bureau.local", false));
+    CHECK(!hub_same_origin("http://bureau.local.evil.example", "bureau.local", false));
+    CHECK(!hub_same_origin("null", "bureau.local", false));
+    CHECK(!hub_same_origin("https://bureau.local", "bureau.local", false));
+    CHECK(!hub_same_origin("http://bureau.local:8080", "bureau.local", false));
+    CHECK(!hub_same_origin("http://bureau.local", NULL, false));
+    CHECK(!hub_same_origin("http://", "", false));
+    CHECK(hub_same_origin("http://bureau.local:80", "BUREAU.LOCAL", false));
+    CHECK(!hub_same_origin("http://bureau.local", "bureau.local:443", false));
+    CHECK(hub_same_origin(NULL, NULL, true));
+    CHECK(hub_same_origin("https://bureau.local", "BUREAU.LOCAL:443", true));
+    CHECK(hub_same_origin("https://bureau.local:443", "bureau.local", true));
+    CHECK(hub_same_origin("https://192.168.1.20", "192.168.1.20", true));
+    CHECK(hub_same_origin("https://bureau.local:8443", "bureau.local:8443", true));
+    CHECK(!hub_same_origin("https://bureau.local:8443", "bureau.local", true));
+    CHECK(!hub_same_origin("https://bureau.local", "bureau.local:80", true));
+    CHECK(!hub_same_origin("http://bureau.local", "bureau.local", true));
+    CHECK(!hub_same_origin("https://evil.example", "bureau.local", true));
+    CHECK(!hub_same_origin("https://bureau.local/path", "bureau.local", true));
+    CHECK(!hub_same_origin("null", "bureau.local", true));
 }
 
 static void test_media(void)
@@ -1177,6 +1190,10 @@ static void test_route_gate(void)
     // A missing token check never lets a token route through.
     hub_gate_in_t in = {.kind = HUB_ROUTE_UPDATE, .plain_ok = true, .paired = true, .host_ok = true, .enabled = true};
     CHECK(hub_route_gate(&in, NULL, NULL).status == 401);
+    in.sec_fetch = true;
+    CHECK(hub_route_gate(&in, NULL, NULL).status == 403);
+    in.tls = true;
+    CHECK(hub_route_gate(&in, NULL, NULL).status == 403);
 }
 
 static void test_rate(void)

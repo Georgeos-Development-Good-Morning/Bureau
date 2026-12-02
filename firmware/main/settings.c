@@ -49,24 +49,27 @@ void settings_load(settings_t *s)
     nvs_close(h);
 }
 
-void settings_save(const settings_t *s)
+bool settings_save(const settings_t *s)
 {
     uint64_t bits = settings_pack(s);
     bool bits_same = s_saved_known && bits == s_saved_bits;
     bool nums_same = s_nums_known && memcmp(s->num, s_saved_nums, sizeof(s_saved_nums)) == 0;
-    if (bits_same && nums_same) return;
+    if (bits_same && nums_same) return true;
     nvs_handle_t h;
     if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) {
         ESP_LOGW(TAG, "can't open storage, settings not saved");
-        return;
+        return false;
     }
+    bool ok = true;
     if (!bits_same) {
-        nvs_set_u32(h, "set_bits", (uint32_t)bits);
-        if (SET_COUNT > 32) nvs_set_u32(h, "set_bits2", (uint32_t)(bits >> 32));
-        nvs_set_u8(h, "set_count", SET_COUNT);
+        ok = nvs_set_u32(h, "set_bits", (uint32_t)bits) == ESP_OK;
+        if (SET_COUNT > 32) ok &= nvs_set_u32(h, "set_bits2", (uint32_t)(bits >> 32)) == ESP_OK;
+        ok &= nvs_set_u8(h, "set_count", SET_COUNT) == ESP_OK;
     }
-    if (!nums_same) nvs_set_blob(h, "set_nums", s->num, sizeof(s->num));
-    if (nvs_commit(h) != ESP_OK) {
+    if (!nums_same) ok &= nvs_set_blob(h, "set_nums", s->num, sizeof(s->num)) == ESP_OK;
+    ok &= nvs_commit(h) == ESP_OK;
+    if (!ok) {
+        s_saved_known = s_nums_known = false;  // a partial save may have changed a key
         ESP_LOGW(TAG, "settings not saved");
     } else {
         s_saved_bits = bits;
@@ -75,4 +78,5 @@ void settings_save(const settings_t *s)
         s_nums_known = true;
     }
     nvs_close(h);
+    return ok;
 }

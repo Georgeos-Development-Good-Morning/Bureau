@@ -24,9 +24,12 @@ typedef struct {
     char *json;
     bool close_after, companion;
     uint32_t session;
+    uint64_t conn_gen;
 } out_t;
 
 static uint32_t s_now;
+static bool s_tls[MAX_FD];
+static uint64_t s_conn_gen[MAX_FD], s_conn_seq;
 static uint32_t s_peer[MAX_FD];     // address per socket
 static out_t s_queue[MAX_Q];        // sends queued, not yet written
 static int s_queued;
@@ -39,12 +42,14 @@ static cJSON *s_got[MAX_FD][8];
 static int s_n_got[MAX_FD];
 static bool s_closed[MAX_FD];
 
+bool hub_port_is_tls(int fd) { return s_tls[fd]; }
+uint64_t hub_port_conn_gen(int fd) { return s_conn_gen[fd]; }
 uint32_t hub_port_now_ms(void) { return s_now; }
 uint32_t hub_port_peer(int fd) { return fd >= 0 && fd < MAX_FD ? s_peer[fd] : 0; }
 void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
 {
     CHECK(fd >= 0 && fd < MAX_FD && s_queued < MAX_Q && json && strlen(json) == len);
-    s_queue[s_queued++] = (out_t){fd, strdup(json), close_after, companion, session};
+    s_queue[s_queued++] = (out_t){fd, strdup(json), close_after, companion, session, s_conn_gen[fd]};
 }
 void hub_port_close(int fd) { s_closing[fd] = true; }
 void hub_port_trust(int fd) { s_trusted[fd]++; }
@@ -53,33 +58,34 @@ void hub_port_revalidate_soon(void) { s_revalidate = true; }
 static void sock_close(int fd)
 {
     s_closed[fd] = true;
+    s_conn_gen[fd] = 0;
     hub_session_closed(fd);
 }
 
 // The web server task gets to its queue: writes what is still wanted, then hangs up.
 static void run(void)
 {
-    int n = s_queued;
-    s_queued = 0;
-    for (int i = 0; i < n; i++) {
-        out_t *o = &s_queue[i];
-        if (!s_closed[o->fd] && hub_session_send_ok(o->fd, o->companion, o->session)) {
-            CHECK(s_n_got[o->fd] < 8);
-            s_got[o->fd][s_n_got[o->fd]++] = cJSON_Parse(o->json);
-            if (o->close_after) sock_close(o->fd);
+    while (s_queued || s_revalidate || memchr(s_closing, true, sizeof(s_closing))) {
+        if (s_queued) {
+            out_t o = s_queue[0];
+            memmove(s_queue, s_queue + 1, (size_t)(--s_queued) * sizeof(s_queue[0]));
+            if (!s_closed[o.fd] && hub_session_send_ok(o.fd, o.conn_gen, o.companion, o.session)) {
+                CHECK(s_n_got[o.fd] < 8);
+                s_got[o.fd][s_n_got[o.fd]++] = cJSON_Parse(o.json);
+                if (o.close_after) sock_close(o.fd);
+            }
+            free(o.json);
         }
-        free(o->json);
-    }
-    for (int fd = 0; fd < MAX_FD; fd++) {
-        if (s_closing[fd]) {
-            s_closing[fd] = false;
-            sock_close(fd);
+        for (int fd = 0; fd < MAX_FD; fd++) {
+            if (s_closing[fd]) {
+                s_closing[fd] = false;
+                sock_close(fd);
+            }
         }
-    }
-    if (s_revalidate) {
-        s_revalidate = false;
-        hub_session_revalidate();
-        if (s_queued || memchr(s_closing, true, sizeof(s_closing))) run();
+        if (s_revalidate) {
+            s_revalidate = false;
+            hub_session_revalidate();
+        }
     }
 }
 
@@ -89,12 +95,16 @@ static void sock_reopen(int fd)
     for (int i = 0; i < s_n_got[fd]; i++) cJSON_Delete(s_got[fd][i]);
     s_n_got[fd] = 0;
     s_closed[fd] = false;
+    s_tls[fd] = true;
+    s_conn_gen[fd] = ++s_conn_seq;
 }
 
 // ---- pair.c's board half, in memory -----------------------------------------------------------
 static pair_sm_t s_sm;
 static pair_list_t s_list;
 static int s_tokens;
+static uint32_t s_epoch;
+uint32_t pair_cred_epoch(void) { return s_epoch; }
 
 pair_result_t pair_attempt(const char *code, const char *name, char token_out[PAIR_TOKEN_HEX + 1])
 {
@@ -104,6 +114,7 @@ pair_result_t pair_attempt(const char *code, const char *name, char token_out[PA
         memset(raw, 0x10 + ++s_tokens, sizeof(raw));
         pair_token_hex(raw, token_out);
         pair_list_add(&s_list, name, token_out);
+        s_epoch++;
     }
     return r;
 }
@@ -145,6 +156,7 @@ static void reset_with(const hub_session_config_t *cfg)
     memset(&s_sm, 0, sizeof(s_sm));
     memset(&s_list, 0, sizeof(s_list));
     s_tokens = 0;
+    s_epoch = 0;
     memset(&g_ui, 0, sizeof(g_ui));
     s_caps = 0;
     s_caps_sets = s_art_sets = 0;
@@ -462,12 +474,52 @@ static void test_pairing(void)
 
     // The computer is forgotten (Settings > Computer > Unpair): its session is told and ended.
     CHECK(pair_list_remove(&s_list, 0));
-    hub_session_revalidate();
+    s_epoch++;
+    // No async revalidation has run yet. The next frame still checks revocation.
+    hub_session_send_action("media", "next");
+    const char *stats = "{\"v\":1,\"type\":\"stats\",\"data\":{\"cpu\":{\"load\":50}}}";
+    hub_session_text(10, stats, strlen(stats));
+    CHECK(!g_ui.have_stats);
+    CHECK(!hub_session_signed_in());
     run();
     CHECK(got_error(10, 1, "bad_token") && s_closed[10] && !hub_session_signed_in());
     // Nobody signed in: nothing to do.
     hub_session_revalidate();
     CHECK(s_queued == 0);
+}
+
+static void test_queued_send_revalidates_credentials(void)
+{
+    reset();
+    CHECK(pair_sm_open(&s_sm, "424242", s_now));
+    frame(5, pair_frame("424242"));
+    hello_as(6, data_str(5, 0, "token"), "Laptop", false);
+    CHECK(hub_session_signed_in());
+    hub_session_send_action("media", "next");
+    CHECK(pair_list_remove(&s_list, 0));
+    s_epoch++;
+    run();
+    CHECK(s_n_got[6] == 2 && got_error(6, 1, "bad_token") && s_closed[6]);
+    CHECK(!hub_session_signed_in());
+}
+
+static void test_pairing_requires_tls_and_does_not_leak_to_recycled_socket(void)
+{
+    reset();
+    CHECK(pair_sm_open(&s_sm, "424242", s_now));
+    s_tls[5] = false;
+    frame(5, pair_frame("424242"));
+    CHECK(got_error(5, 0, "tls_required") && s_closed[5]);
+    CHECK(s_sm.active && s_sm.fails == 0 && s_list.n == 0);
+
+    sock_reopen(5);
+    CHECK(s_tls[5]);
+    frame_only(5, pair_frame("424242"));
+    CHECK(s_queued == 1 && s_queue[0].close_after && s_list.n == 1 && !s_sm.active);
+    sock_close(5);
+    sock_reopen(5);
+    run();
+    CHECK(s_n_got[5] == 0 && !s_closed[5]);
 }
 
 static void test_pairing_again_signs_out_the_computer_it_pushes_off(void)
@@ -552,6 +604,8 @@ int main(void)
     test_frame_limits();
     test_images_and_staying_online();
     test_pairing();
+    test_pairing_requires_tls_and_does_not_leak_to_recycled_socket();
+    test_queued_send_revalidates_credentials();
     test_pairing_again_signs_out_the_computer_it_pushes_off();
     test_request_tokens_pause_their_own_sender();
     test_diag_once_a_minute();

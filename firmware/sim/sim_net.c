@@ -142,9 +142,11 @@ int pair_names(char names[][PAIR_NAME_LEN], int max)
     return n;
 }
 
-bool pair_forget(int i)
+bool pair_forget(const char *name)
 {
-    if (i < 0 || i >= s_n_pcs) return false;
+    int i = 0;
+    while (i < s_n_pcs && strcmp(s_pcs[i], name) != 0) i++;
+    if (i >= s_n_pcs) return false;
     memmove(s_pcs[i], s_pcs[i + 1], (size_t)(s_n_pcs - i - 1) * PAIR_NAME_LEN);
     s_n_pcs--;
     return true;
@@ -214,4 +216,6 @@ const char *tls_identity_fingerprint(void)
     return strcmp(fp, "none") == 0 ? "" : fp;
 }
 
-void tls_identity_renew(void) { printf("sim: new identity (the board would restart)\n"); }
+bool tls_identity_pairing_ready(void) { return tls_identity_fingerprint()[0] != 0; }
+
+bool tls_identity_renew(void) { s_n_pcs = 0; return true; }

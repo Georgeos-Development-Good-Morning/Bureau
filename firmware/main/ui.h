@@ -64,7 +64,7 @@ typedef struct {
     int8_t hour;      // local hour 0-23
     int8_t rain_pct;  // chance of precipitation 0-100, -1 = unknown
     bool is_day;
-    int code;         // WMO weather code
+    int code;         // WMO weather code; -1 when unknown
     float temp;
 } ui_weather_hour_t;
 
@@ -77,8 +77,8 @@ typedef struct {
 
 typedef struct {
     bool valid;
-    float temp, high, low;  // deg C: now, today's maximum and minimum
-    int code;               // WMO weather code, as Open-Meteo reports it
+    float temp, high, low;  // deg C; NAN for a missing maximum or minimum
+    int code;               // WMO weather code; -1 when unknown
     bool is_day;
     // Details; each may be missing from the forecast.
     float feels;            // apparent temperature, UI_WX_NONE = unknown
@@ -261,6 +261,7 @@ typedef struct {
 
 // All of these must be called with display_lock() held.
 void ui_init(void);
+bool ui_settings_flush(void);  // caller holds the display lock
 void ui_set_capabilities(uint32_t caps);
 void ui_set_stats(const ui_stats_t *s);
 void ui_set_media(const ui_media_t *m);
@@ -294,6 +295,7 @@ void ui_update_ask(const char *computer, const char *version, bool older, bool g
 void ui_update_ask_hide(void);
 // Provided by the platform (display.c on the board): turns the screen's light on or off.
 void ui_platform_backlight(bool on);
+void ui_platform_restart(void);
 // NULL empties the GitHub tab.
 void ui_set_github(const ui_github_t *g);
 void ui_set_lights(const ui_light_t *lights, int n);

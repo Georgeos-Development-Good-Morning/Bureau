@@ -94,8 +94,9 @@ static void dependent_rows_enable(void)
 static void row_cb(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
-    g_ui.set.on[i] = !g_ui.set.on[i];
-    ui_toggle_set(s_switch[i], g_ui.set.on[i]);
+    bool enabled = !settings_on(i);
+    __atomic_store_n(&g_ui.set.on[i], enabled, __ATOMIC_RELEASE);
+    ui_toggle_set(s_switch[i], enabled);
     ui_settings_changed();
 }
 
@@ -158,7 +159,7 @@ static void level_cb(lv_event_t *e)
         ui_backlight_preview(released ? -1 : g_ui.set.num[k]);
     }
     if (!released) return;
-    settings_save(&g_ui.set);  // once, when the finger lifts
+    ui_settings_save_now();  // once, when the finger lifts
     if (k == SETN_VOLUME) ui_sound_play(UI_SOUND_DONE, g_ui.set.num[k]);
 }
 
@@ -232,7 +233,7 @@ static int minutes_index(const uint8_t *vals, int n, int v)
 static void minutes_set(int k, const uint8_t *vals, int i)
 {
     g_ui.set.num[k] = settings_num_clamp(k, vals[i]);
-    settings_save(&g_ui.set);  // one tap, one write (unchanged values are skipped)
+    ui_settings_save_now();
 }
 
 static void idle_off_cb(lv_event_t *e) { minutes_set(SETN_IDLE_OFF_MIN, IDLE_OFF_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
@@ -363,7 +364,7 @@ static void add_row(lv_obj_t *parent, const char *text, lv_event_cb_t cb)
 static void forget_ok(void *user)
 {
     (void)user;
-    net_forget(s_forget);
+    if (!net_forget(s_forget)) ui_toast("Could not save the Wi-Fi change", TK.warn);
     wifi_refresh();
 }
 
@@ -446,14 +447,8 @@ static void pair_cb(lv_event_t *e)
 static void unpair_ok(void *user)
 {
     (void)user;
-    // By name: names are unique in the list, and pairing may have moved this one.
-    char names[PAIR_MAX_COMPANIONS][PAIR_NAME_LEN];
-    int n = pair_names(names, PAIR_MAX_COMPANIONS);
-    for (int i = 0; i < n; i++) {
-        if (strcmp(names[i], s_unpair) != 0) continue;
-        if (pair_forget(i)) hub_server_revalidate();  // a forgotten computer is signed out now
-        break;
-    }
+    if (!pair_forget(s_unpair)) ui_toast("Could not save the removal", TK.warn);
+    hub_server_revalidate();
     s_unpair[0] = 0;
     pc_refresh();
 }
@@ -472,7 +467,12 @@ static void unpair_cb(lv_event_t *e)
 static void renew_ok(void *user)
 {
     (void)user;
-    tls_identity_renew();   // restarts the board
+    if (!ui_settings_flush() || !tls_identity_renew()) {
+        ui_toast("Could not save the identity change", TK.warn);
+        pc_refresh();
+        return;
+    }
+    ui_platform_restart();
 }
 
 static void renew_cb(lv_event_t *e)

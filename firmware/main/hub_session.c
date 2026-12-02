@@ -30,14 +30,15 @@ void display_unlock(void);
 #define ONLINE_TIMEOUT_MS  5000
 
 static hub_session_config_t s_cfg = {"", "", ""};  // until hub_session_init(): no token signs in
-static volatile int s_client = -1;   // the signed-in companion's socket; set by the web server task only
-static volatile uint32_t s_session;  // goes up each time s_client changes (same task)
+static _Atomic int s_client = -1;   // the signed-in companion's socket; set by the web server task only
+static _Atomic uint32_t s_session;  // goes up each time s_client changes (same task)
 static char s_client_computer[HUB_COMPUTER_LEN];  // its `hello`'s computer name; web server task only
 // What it signed in with, so forgetting a paired computer can end its session (web server task
 // only): the menuconfig token, or a paired token (kept to look it up again; never logged).
 static bool s_client_kconfig;
 static char s_client_token[PAIR_TOKEN_HEX + 1];
-static volatile uint32_t s_last_rx_ms;
+static uint32_t s_client_epoch;
+static _Atomic uint32_t s_last_rx_ms;
 static hub_auth_t s_auth;            // who is paused after a wrong token; web server task only
 
 #define DIAG_EVERY_MS (60 * 1000)
@@ -51,7 +52,7 @@ void hub_session_init(const hub_session_config_t *cfg)
     s_session = 0;
     s_client_computer[0] = 0;
     s_client_kconfig = false;
-    memset(s_client_token, 0, sizeof(s_client_token));
+    hub_memzero(s_client_token, sizeof(s_client_token));
     s_last_rx_ms = 0;
     memset(&s_auth, 0, sizeof(s_auth));
     s_diag_fd = -1;
@@ -64,8 +65,12 @@ void hub_session_init(const hub_session_config_t *cfg)
 static void queue_send(int fd, cJSON *msg, bool close_after, bool companion, uint32_t session)
 {
     char *json = cJSON_PrintUnformatted(msg);
+    cJSON *token = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(msg, "data"), "token");
+    if (cJSON_IsString(token)) hub_memzero(token->valuestring, strlen(token->valuestring));
     cJSON_Delete(msg);
-    if (fd >= 0) hub_port_send(fd, json, json ? strlen(json) : 0, close_after, companion, session);
+    size_t len = json ? strlen(json) : 0;
+    if (fd >= 0) hub_port_send(fd, json, len, close_after, companion, session);
+    hub_memzero(json, len);
     free(json);
 }
 
@@ -82,13 +87,20 @@ static void send_to_companion(int fd, uint32_t session, cJSON *msg)
     queue_send(fd, msg, false, true, session);
 }
 
-bool hub_session_send_ok(int fd, bool companion, uint32_t session)
+bool hub_session_send_ok(int fd, uint64_t conn_gen, bool companion, uint32_t session)
 {
     // A socket number can be reused by another WebSocket, which may not have signed in: what
     // was queued for the companion goes out only if that session is still the one signed in.
     // (The web server task is the one that changes s_client and s_session, so they hold
     // while it asks.)
-    return !companion || hub_session_current(fd, session, s_client, s_session);
+    hub_session_revalidate();
+    return conn_gen && hub_port_conn_gen(fd) == conn_gen &&
+           (!companion || hub_session_current(fd, session, s_client, s_session));
+}
+
+int hub_session_client_fd(void)
+{
+    return s_client;
 }
 
 static cJSON *envelope(const char *type, cJSON **data_out)
@@ -142,7 +154,8 @@ static bool kconfig_token_is_default(void)
 static hub_token_result_t check_token(uint32_t peer, const char *got)
 {
     if (!got) got = "";  // no token is a wrong token
-    bool ok = hub_token_equal(got, s_cfg.token) & !kconfig_token_is_default();
+    bool matches_kconfig = hub_token_equal(got, s_cfg.token);
+    bool ok = matches_kconfig && !kconfig_token_is_default();
     ok |= pair_token_ok(got);
     return hub_auth_attempt(&s_auth, peer, hub_port_now_ms(), ok);
 }
@@ -157,6 +170,10 @@ bool hub_session_token_ok(uint32_t peer, const char *token)
 // way; the companion then signs in with `hello` as usual.
 static void on_pair(int fd, int v, const cJSON *data)
 {
+    if (!hub_port_is_tls(fd)) {
+        send_error(fd, "tls_required");
+        return;
+    }
     if (v != PROTOCOL_VERSION) {
         send_error(fd, "bad_version");
         return;
@@ -169,11 +186,14 @@ static void on_pair(int fd, int v, const cJSON *data)
     char code[PAIR_CODE_LEN + 2], name[PAIR_NAME_LEN];
     hub_utf8_copy(code, sizeof(code), hub_json_str(data, "code"));
     hub_utf8_copy(name, sizeof(name), hub_json_str(cJSON_GetObjectItemCaseSensitive(data, "companion"), "name"));
-    static char token[PAIR_TOKEN_HEX + 1];  // web server task only
+    char token[PAIR_TOKEN_HEX + 1] = "";
     pair_result_t r = pair_attempt(code, name, token);
+    hub_memzero(code, sizeof(code));
     if (r != PAIR_OK) {
         if (r == PAIR_WRONG || r == PAIR_LOCKED) hub_auth_note_bad(&s_auth, peer, hub_port_now_ms());
-        send_error(fd, r == PAIR_WRONG ? "bad_code" : r == PAIR_LOCKED ? "pair_locked" : "pair_closed");
+        hub_memzero(token, sizeof(token));
+        send_error(fd, r == PAIR_WRONG ? "bad_code" : r == PAIR_LOCKED ? "pair_locked" :
+                       r == PAIR_STORAGE ? "pair_storage" : "pair_closed");
         return;
     }
     cJSON *pdata;
@@ -182,7 +202,7 @@ static void on_pair(int fd, int v, const cJSON *data)
     cJSON *board = cJSON_AddObjectToObject(pdata, "board");
     cJSON_AddStringToObject(board, "name", s_cfg.hostname);
     send_to(fd, msg, true);
-    memset(token, 0, sizeof(token));
+    hub_memzero(token, sizeof(token));
     // A pairing under a name already on the list, or a fifth computer, pushes an older entry
     // off it: if that computer is signed in now, it is signed out, as Unpair does.
     hub_port_revalidate_soon();
@@ -196,6 +216,8 @@ static void on_hello(int fd, int v, const cJSON *data)
     }
     // A hello with no token, or one that isn't a string, is a wrong guess like any other:
     // it starts its sender's pause, and gets no answer during one.
+    // A change concurrent with authentication must still be seen on the next frame.
+    uint32_t epoch = pair_cred_epoch();
     hub_token_result_t r = check_token(hub_port_peer(fd), hub_hello_token(data));
     if (r == HUB_TOKEN_PAUSED) {
         // This computer guessed wrong a moment ago. Hang up without an answer, so a
@@ -228,6 +250,8 @@ static void on_hello(int fd, int v, const cJSON *data)
     memcpy(s_client_computer, hello.computer, sizeof(s_client_computer));
     const char *tok = hub_hello_token(data);
     s_client_kconfig = !kconfig_token_is_default() && hub_token_equal(tok ? tok : "", s_cfg.token);
+    s_client_epoch = epoch;
+    hub_memzero(s_client_token, sizeof(s_client_token));
     hub_utf8_copy(s_client_token, sizeof(s_client_token), s_client_kconfig || !tok ? "" : tok);
     hub_port_trust(fd);  // signed in: big frames may take longer over weak Wi-Fi
 
@@ -252,6 +276,7 @@ static void on_hello(int fd, int v, const cJSON *data)
 
 bool hub_session_frame_ok(int fd, bool binary, size_t len)
 {
+    hub_session_revalidate();
     if (binary && fd != s_client) return false;  // images only from the signed-in companion
     if (len > (binary ? HUB_ART_MAX_FRAME : MAX_FRAME)) return false;
     if (fd != s_client && len > PREAUTH_MAX) return false;
@@ -261,7 +286,8 @@ bool hub_session_frame_ok(int fd, bool binary, size_t len)
 // Binary frames carry images. See "Binary frames" in PROTOCOL.md.
 void hub_session_binary(int fd, const uint8_t *buf, size_t len)
 {
-    if (fd != s_client) return;  // hub_session_frame_ok() said so already
+    hub_session_revalidate();
+    if (fd != s_client) return;
     s_last_rx_ms = hub_port_now_ms();
     int w, h;
     hub_art_t what = hub_art_check(buf, len, &w, &h);
@@ -274,6 +300,9 @@ void hub_session_binary(int fd, const uint8_t *buf, size_t len)
 
 void hub_session_text(int fd, const char *text, size_t len)
 {
+    bool was_client = fd == s_client;
+    hub_session_revalidate();
+    if (was_client && fd != s_client) return;
     if (!hub_json_depth_ok(text, len, HUB_JSON_MAX_DEPTH)) {
         LOGW("JSON nested too deep from fd %d", fd);
         return;
@@ -300,6 +329,12 @@ void hub_session_text(int fd, const char *text, size_t len)
         if (strcmp(type->valuestring, "hello") == 0) on_hello(fd, v, data);
         else hub_message_apply(type->valuestring, data);
     }
+    if (cJSON_IsString(type)) {
+        const char *key = strcmp(type->valuestring, "hello") == 0 ? "token" :
+                          strcmp(type->valuestring, "pair") == 0 ? "code" : NULL;
+        cJSON *secret = key ? cJSON_GetObjectItemCaseSensitive(data, key) : NULL;
+        if (cJSON_IsString(secret)) hub_memzero(secret->valuestring, strlen(secret->valuestring));
+    }
     cJSON_Delete(msg);
 }
 
@@ -309,7 +344,7 @@ void hub_session_closed(int fd)
     s_client = -1;
     s_client_computer[0] = 0;
     s_client_kconfig = false;
-    memset(s_client_token, 0, sizeof(s_client_token));
+    hub_memzero(s_client_token, sizeof(s_client_token));
     s_session = s_session + 1;  // nothing queued for it goes to whoever gets this socket number next
     LOGI("companion disconnected");
 }
@@ -317,10 +352,14 @@ void hub_session_closed(int fd)
 void hub_session_revalidate(void)
 {
     int fd = s_client;
-    if (fd < 0 || s_client_kconfig || pair_token_ok(s_client_token)) return;
+    if (fd < 0 || s_client_kconfig) return;
+    uint32_t epoch = pair_cred_epoch();
+    if (epoch == s_client_epoch) return;
+    s_client_epoch = epoch;
+    if (pair_token_ok(s_client_token)) return;
     LOGI("signed-in computer was forgotten: closing its session");
+    hub_session_closed(fd);
     send_error(fd, "bad_token");
-    hub_port_close(fd);
 }
 
 // ---- diagnostics -------------------------------------------------------------------

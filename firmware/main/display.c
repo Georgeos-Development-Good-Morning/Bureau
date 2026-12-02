@@ -14,6 +14,7 @@
 #include "esp_lcd_panel_rgb.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
@@ -34,6 +35,9 @@ static uint32_t tick_ms(void)
 // Frame timing and touch counters for GET /debug/perf (perf.h). Written by the LVGL task with
 // the display lock held, read under it by display_perf_snapshot().
 static perf_t s_perf;
+static bool s_sensitive;
+static bool s_sensitive_redraw;
+static bool s_skip_touch_until_up;
 static int64_t s_refr_start_us;
 static TaskHandle_t s_lvgl_task;
 
@@ -45,6 +49,11 @@ static void flush_cb(lv_display_t *disp, const lv_area_t *a, uint8_t *px)
     int64_t t1 = esp_timer_get_time();
     perf_note_flush(&s_perf, (uint32_t)(t1 / 1000), (uint32_t)(t1 - t0),
                     (uint32_t)((a->x2 - a->x1 + 1) * (a->y2 - a->y1 + 1) * 2));
+    // The exit path invalidates the whole screen. Until its final stripe is
+    // copied, the panel buffer can still contain the old password or code.
+    if (s_sensitive_redraw && lv_display_flush_is_last(disp)) {
+        s_sensitive = s_sensitive_redraw = false;
+    }
     lv_display_flush_ready(disp);
 }
 
@@ -66,7 +75,33 @@ static void touch_cb(lv_indev_t *indev, lv_indev_data_t *data)
     data->point.x = x;
     data->point.y = y;
     data->state = down ? LV_INDEV_STATE_PRESSED : LV_INDEV_STATE_RELEASED;
-    perf_note_touch(&s_perf, tick_ms(), down, x, y);
+    if (s_sensitive || s_skip_touch_until_up) s_skip_touch_until_up = down;
+    else perf_note_touch(&s_perf, tick_ms(), down, x, y);
+}
+
+void display_set_sensitive(bool on)
+{
+    display_lock();
+    if (on && (!s_sensitive || s_sensitive_redraw)) {
+        s_sensitive = true;
+        s_sensitive_redraw = false;
+        perf_clear_touch(&s_perf);
+        s_skip_touch_until_up = true;
+    } else if (!on && s_sensitive && !s_sensitive_redraw) {
+        s_sensitive_redraw = true;
+        perf_clear_touch(&s_perf);
+        s_skip_touch_until_up = true;
+        lv_obj_invalidate(lv_screen_active());
+    }
+    display_unlock();
+}
+
+bool display_is_sensitive(void)
+{
+    display_lock();
+    bool sensitive = s_sensitive;
+    display_unlock();
+    return sensitive;
 }
 
 void display_perf_snapshot(perf_snapshot_t *out)
@@ -88,9 +123,10 @@ bool display_read_rows(int y0, int rows, uint8_t *dst)
     if (esp_lcd_rgb_panel_get_frame_buffer(board_panel(), 1, &fb) != ESP_OK || !fb) return false;
     // Under the lock, so the rows of one chunk come from between two LVGL refreshes.
     display_lock();
-    memcpy(dst, (const uint8_t *)fb + (size_t)y0 * BOARD_WIDTH * 2, (size_t)rows * BOARD_WIDTH * 2);
+    bool ok = !s_sensitive;
+    if (ok) memcpy(dst, (const uint8_t *)fb + (size_t)y0 * BOARD_WIDTH * 2, (size_t)rows * BOARD_WIDTH * 2);
     display_unlock();
-    return true;
+    return ok;
 }
 
 static void lvgl_task(void *arg)
@@ -112,6 +148,8 @@ void ui_platform_backlight(bool on)
 {
     board_backlight(on);
 }
+
+void ui_platform_restart(void) { esp_restart(); }
 
 void display_lock(void)
 {

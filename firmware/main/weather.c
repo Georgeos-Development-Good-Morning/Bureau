@@ -41,7 +41,7 @@ static int percent_at(const cJSON *obj, const char *key, int i)
 static int code_at(const cJSON *obj, const char *key, int i)
 {
     float v = number_at(obj, key, i, -1);
-    return v >= 0 && v < 100 ? (int)v : -1;
+    return v >= 0 && v < 100 && v == (int)v ? (int)v : -1;
 }
 
 // `n` decimal digits at s, or -1.
@@ -88,10 +88,9 @@ bool weather_parse(const char *body, size_t len, ui_weather_t *out)
     out->valid = temp > UI_WX_NONE / 2;
     out->temp = out->valid ? temp : 0;
     out->code = code_at(current, "weather_code", 0);
-    if (out->code < 0) out->code = 0;
     out->is_day = number_at(current, "is_day", 0, 1) > 0.5f;
-    out->high = number_at(daily, "temperature_2m_max", 0, out->temp);
-    out->low = number_at(daily, "temperature_2m_min", 0, out->temp);
+    out->high = number_at(daily, "temperature_2m_max", 0, NAN);
+    out->low = number_at(daily, "temperature_2m_min", 0, NAN);
 
     out->feels = number_at(current, "apparent_temperature", 0, UI_WX_NONE);
     out->humidity = percent_at(current, "relative_humidity_2m", 0);
@@ -112,7 +111,7 @@ bool weather_parse(const char *body, size_t len, ui_weather_t *out)
         int at = minutes_of(string_at(hourly, "time", i));
         float t = number_at(hourly, "temperature_2m", i, UI_WX_NONE);
         int code = code_at(hourly, "weather_code", i);
-        if (at < 0 || t <= UI_WX_NONE / 2 || code < 0) break;
+        if (at < 0 || t <= UI_WX_NONE / 2) break;
         ui_weather_hour_t *h = &out->hours[out->n_hours++];
         h->hour = (int8_t)(at / 60);
         h->temp = t;
@@ -125,7 +124,7 @@ bool weather_parse(const char *body, size_t len, ui_weather_t *out)
         float hi = number_at(daily, "temperature_2m_max", i, UI_WX_NONE);
         float lo = number_at(daily, "temperature_2m_min", i, UI_WX_NONE);
         int code = code_at(daily, "weather_code", i);
-        if (hi <= UI_WX_NONE / 2 || lo <= UI_WX_NONE / 2 || code < 0) break;
+        if (hi <= UI_WX_NONE / 2 || lo <= UI_WX_NONE / 2) break;
         ui_weather_day_t *d = &out->days[out->n_days++];
         d->wday = (int8_t)weekday_of(string_at(daily, "time", i));
         d->high = hi;

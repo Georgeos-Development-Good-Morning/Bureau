@@ -66,9 +66,9 @@ int ui_settings_theme(void)
 void ui_settings_set_theme(int theme)
 {
     if (theme == ui_settings_theme()) return;
-    g_ui.set.on[SET_THEME_AURORA] = theme == UI_THEME_AURORA;
-    g_ui.set.on[SET_THEME_FROST] = theme == UI_THEME_FROST;
-    settings_save(&g_ui.set);
+    __atomic_store_n(&g_ui.set.on[SET_THEME_AURORA], theme == UI_THEME_AURORA, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ui.set.on[SET_THEME_FROST], theme == UI_THEME_FROST, __ATOMIC_RELEASE);
+    ui_settings_save_now();
     ui_rebuild();
 }
 
@@ -82,12 +82,12 @@ static void accent_retarget(bool animate);
 static lv_timer_t *s_save_timer;
 static bool s_save_dirty;
 
-void ui_settings_flush(void)
+bool ui_settings_flush(void)
 {
-    if (s_save_timer) lv_timer_pause(s_save_timer);
-    if (!s_save_dirty) return;
+    if (s_save_dirty && !settings_save(&g_ui.set)) return false;
     s_save_dirty = false;
-    settings_save(&g_ui.set);
+    if (s_save_timer) lv_timer_pause(s_save_timer);
+    return true;
 }
 
 static void save_timer_cb(lv_timer_t *t)
@@ -96,12 +96,24 @@ static void save_timer_cb(lv_timer_t *t)
     ui_settings_flush();
 }
 
+static void schedule_settings_save(void)
+{
+    if (!s_save_timer) s_save_timer = lv_timer_create(save_timer_cb, SETTINGS_SAVE_DELAY_MS, NULL);
+    if (!s_save_timer) return;
+    lv_timer_reset(s_save_timer);
+    lv_timer_resume(s_save_timer);
+}
+
+void ui_settings_save_now(void)
+{
+    s_save_dirty = true;
+    if (!ui_settings_flush()) schedule_settings_save();
+}
+
 void ui_settings_changed(void)
 {
     s_save_dirty = true;
-    if (!s_save_timer) s_save_timer = lv_timer_create(save_timer_cb, SETTINGS_SAVE_DELAY_MS, NULL);
-    lv_timer_reset(s_save_timer);  // the delay counts from this change
-    lv_timer_resume(s_save_timer);
+    schedule_settings_save();
     ui_nav_broadcast(UI_EV_LAYOUT);
     ui_nav_layout();
 }
@@ -140,10 +152,10 @@ static void dnd_check(void)
 
 void ui_dnd_set_mode(int mode)
 {
-    g_ui.set.on[SET_DND] = mode == UI_DND_ON;
-    g_ui.set.on[SET_DND_NIGHT] = mode == UI_DND_NIGHT;
+    __atomic_store_n(&g_ui.set.on[SET_DND], mode == UI_DND_ON, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_ui.set.on[SET_DND_NIGHT], mode == UI_DND_NIGHT, __ATOMIC_RELEASE);
     g_ui.dnd_override = -1;
-    settings_save(&g_ui.set);
+    ui_settings_save_now();
     dnd_check();
 }
 
@@ -367,12 +379,28 @@ static bool ask_visible(void) { return s_ask && !lv_obj_has_flag(s_ask, LV_OBJ_F
 
 static void ask_answer(bool allow)
 {
-    if (allow && !oc_dialog_allow_counts(&s_ask_dlg, lv_tick_get(), s_asleep)) return;  // not a deliberate tap
     ui_update_ask_hide();
     if (s_ask_cb.answer) s_ask_cb.answer(allow);
 }
 
-static void ask_allow_cb(lv_event_t *e) { (void)e; ask_answer(true); }
+static void ask_allow_cb(lv_event_t *e)
+{
+    (void)e;
+    if (oc_dialog_click(&s_ask_dlg, s_asleep)) ask_answer(true);
+}
+
+static void ask_press_cb(lv_event_t *e)
+{
+    switch (lv_event_get_code(e)) {
+    case LV_EVENT_PRESSED: oc_dialog_press(&s_ask_dlg, lv_tick_get(), s_asleep); break;
+    case LV_EVENT_RELEASED: oc_dialog_release(&s_ask_dlg); break;
+    case LV_EVENT_PRESS_LOST:
+    case LV_EVENT_SCROLL_BEGIN:
+    case LV_EVENT_DEFOCUSED:
+    case LV_EVENT_DELETE: oc_dialog_cancel_press(&s_ask_dlg); break;
+    default: break;
+    }
+}
 static void ask_deny_cb(lv_event_t *e) { (void)e; ask_answer(false); }
 
 static void ask_tick(lv_timer_t *t)
@@ -418,8 +446,9 @@ static void ask_build(void)
     const char *title = s_ask_github ? "Update available" : "Install new firmware?";
     const char *ver = s_ask_version[0] ? s_ask_version : "";
     if (s_ask_github) {
-        snprintf(line, sizeof(line), "%s%s%s (from GitHub). Install now?", "Version ", ver[0] ? "v" : "", ver[0] ? ver : "?");
-        if (!ver[0]) snprintf(line, sizeof(line), "A new version (from GitHub). Install now?");
+        const char *warning = s_ask_older ? " This is an OLDER version." : "";
+        if (ver[0]) snprintf(line, sizeof(line), "Version v%s (from GitHub). Install now?%s", ver, warning);
+        else snprintf(line, sizeof(line), "A new version (from GitHub). Install now?%s", warning);
     } else if (ver[0]) {
         snprintf(line, sizeof(line), "Firmware v%s from %s.%s", ver, s_ask_computer[0] ? s_ask_computer : "a computer",
                  s_ask_older ? " This is an OLDER version." : "");
@@ -447,6 +476,7 @@ static void ask_build(void)
     lv_obj_set_width(deny, 200);
     s_ask_allow = ui_button(row, s_ask_github ? "Install" : "Allow", UI_BTN_PRIMARY, ask_allow_cb, NULL);
     lv_obj_set_width(s_ask_allow, 200);
+    lv_obj_add_event_cb(s_ask_allow, ask_press_cb, LV_EVENT_ALL, NULL);
 }
 
 void ui_update_ask(const char *computer, const char *version, bool older, bool github, const ui_update_ask_cb_t *cb)
@@ -463,6 +493,12 @@ void ui_update_ask(const char *computer, const char *version, bool older, bool g
     oc_dialog_open(&s_ask_dlg, lv_tick_get());
     if (!s_ask_timer) s_ask_timer = lv_timer_create(ask_tick, OC_POLL_MS, NULL);
     lv_display_trigger_activity(NULL);  // wake a dark screen: this is why someone should look
+}
+
+static void wake_pressed(lv_event_t *e)
+{
+    lv_indev_t *indev = lv_event_get_param(e);
+    if (indev) lv_indev_wait_release(indev);
 }
 
 // Decides four times a second whether the screen should be lit.
@@ -493,6 +529,7 @@ static void sleep_cb(lv_timer_t *t)
         s_asleep = sleep;
         // An invisible sheet over everything while the screen is off, so the touch
         // that wakes it doesn't also press whatever is underneath.
+        if (sleep) ui_keep_wake_catcher_on_top();
         ui_show(s_wake_catcher, sleep);
         if (sleep) {
             ui_nav_launcher(false);
@@ -509,6 +546,11 @@ static void sleep_cb(lv_timer_t *t)
 }
 
 bool ui_screen_asleep(void) { return s_asleep; }
+
+void ui_keep_wake_catcher_on_top(void)
+{
+    if (s_asleep && s_wake_catcher) lv_obj_move_foreground(s_wake_catcher);
+}
 
 // ---- battery --------------------------------------------------------------------------------
 // Boards without one (the ESP32-S3-Touch-LCD-7) never report anything, and nothing is shown.
@@ -634,7 +676,8 @@ void ui_init(void)
 
     s_wake_catcher = ui_box(lv_layer_top());
     lv_obj_set_size(s_wake_catcher, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN);
+    lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_add_event_cb(s_wake_catcher, wake_pressed, LV_EVENT_PRESSED, NULL);
     s_offline_since = lv_tick_get();
     lv_timer_create(sleep_cb, 250, NULL);
     bl_apply(false);  // the saved brightness from the start
