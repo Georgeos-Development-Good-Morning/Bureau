@@ -152,6 +152,13 @@ impl FeedSet {
     where
         F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
     {
+        if self.entries.is_empty() {
+            // Nothing to send on this computer: stay up, so the session doesn't read that as
+            // "the feeds stopped".
+            drop(tx);
+            std::future::pending::<()>().await;
+            return;
+        }
         let mut tasks = JoinSet::new();
         for entry in self.entries {
             tasks.spawn(run_one(

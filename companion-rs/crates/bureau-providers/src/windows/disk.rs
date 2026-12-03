@@ -1,7 +1,7 @@
 //! Disk use of the system drive: `GetDiskFreeSpaceExW`.
 
 use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
-use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
+use windows::Win32::System::SystemInformation::GetSystemWindowsDirectoryW;
 use windows::core::HSTRING;
 
 use crate::{Stats, TryProvider, drive_root, shape_disk};
@@ -14,7 +14,7 @@ pub struct DiskSource {
 fn system_drive() -> Option<String> {
     let mut buffer = [0u16; 260];
     // SAFETY: the buffer is valid and writable for its whole length.
-    let len = unsafe { GetWindowsDirectoryW(Some(&mut buffer)) } as usize;
+    let len = unsafe { GetSystemWindowsDirectoryW(Some(&mut buffer)) } as usize;
     drive_root(&String::from_utf16_lossy(buffer.get(..len)?))
 }
 

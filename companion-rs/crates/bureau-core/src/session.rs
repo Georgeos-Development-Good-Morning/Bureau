@@ -167,8 +167,12 @@ where
     let mut ping = tokio::time::interval_at(started + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_heard = started;
+    let mut feeds_task = feeds_task;
     let end = loop {
         tokio::select! {
+            // The session holds its own sender, so a feeds task that died would otherwise go
+            // unnoticed: the board would just stop receiving.
+            _ = &mut feeds_task => break End::Lost("feeds stopped".into()),
             out = rx.recv() => {
                 let Some(out) = out else { break End::Closed };
                 let frame = match out {
@@ -259,6 +263,22 @@ mod tests {
             })
         })
         .await
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn feeds_that_stop_end_the_session() {
+        let (client, mut server) = pair(64 * 1024).await;
+        let board = tokio::spawn(async move {
+            let _hello = server.next().await;
+            server.send(welcome_frame()).await.unwrap();
+            while server.next().await.is_some() {}
+        });
+        let result = run_with(client, hello_msg(), "tok-en-value", extras(), |_w, _tx| {
+            tokio::spawn(async {})
+        })
+        .await;
+        board.abort();
+        assert_eq!(result.end, End::Lost("feeds stopped".into()));
     }
 
     #[tokio::test(start_paused = true)]

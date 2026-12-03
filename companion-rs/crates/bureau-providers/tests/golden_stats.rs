@@ -5,6 +5,9 @@ use bureau_providers::net::{Counters, net_rate};
 use bureau_providers::stats::*;
 use serde_json::Value;
 
+// NOTE: this proves the shaping and rounding only. On Windows the real CPU figure comes from
+// PDH `% Processor Utility` (Task Manager's number, which counts the clock speed), not from
+// psutil's time-based `cpu_percent`, so it does not prove CPU parity with the Python companion.
 #[test]
 fn raw_readings_shape_like_python() {
     let text = std::fs::read_to_string(golden_dir().join("stats.json")).unwrap();

@@ -16,7 +16,7 @@ futures-util = { version = "0.3.34", default-features = false, features = ["sink
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
 ring = "0.17.14"
 rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-serde_json = { version = "1.0.154", features = ["preserve_order"] }
+serde_json = { workspace = true }
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }

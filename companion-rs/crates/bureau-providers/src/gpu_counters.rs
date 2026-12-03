@@ -16,7 +16,7 @@ pub struct Adapter {
     pub luid: Luid,
     /// Memory on the card itself (not shared with the system), in bytes.
     pub dedicated_bytes: u64,
-    /// Microsoft's software renderer and the like.
+    /// Microsoft's software renderer, an adapter that can't render, a virtual display (RDP).
     pub software: bool,
 }
 
@@ -69,6 +69,14 @@ pub fn gpu_load(engines: &[(String, f64)], adapter: Luid) -> Option<f64> {
         .map(|load| crate::round1(load.min(100.0)))
 }
 
+/// Whether the adapter has any `GPU Engine` instance: without one there is no load to show
+/// (virtual machines, remote sessions), so no GPU tile should be offered.
+pub fn has_engine(engines: &[(String, f64)], adapter: Luid) -> bool {
+    engines
+        .iter()
+        .any(|(name, _)| parse_luid(name) == Some(adapter) && engine_of(name).is_some())
+}
+
 /// Video memory in use on the adapter, bytes (a card with several physical parts: their sum).
 pub fn vram_used_bytes(memory: &[(String, f64)], adapter: Luid) -> Option<u64> {
     let mut found = false;
@@ -105,6 +113,23 @@ mod tests {
         );
         assert_eq!(parse_luid("_Total"), None);
         assert_eq!(parse_luid("luid_0xZZ_0x12"), None);
+    }
+
+    #[test]
+    fn an_adapter_with_no_engine_instance_has_no_load_to_show() {
+        let list = inst(&[
+            (
+                "pid_1_luid_0x00000000_0x0000B7E5_phys_0_eng_0_engtype_3D",
+                0.0,
+            ),
+            (
+                "pid_1_luid_0x00000000_0x00000001_phys_0_eng_0_engtype_3D",
+                0.0,
+            ),
+        ]);
+        assert!(has_engine(&list, ME));
+        assert!(!has_engine(&list, (0, 7)));
+        assert!(!has_engine(&[], ME));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! GPU load, video memory and temperature: performance counters for what changes, the graphics
 //! kernel for the card's size and temperature.
 
-use crate::gpu_counters::{Adapter, gpu_load, pick_adapter, vram_used_bytes};
+use crate::gpu_counters::{Adapter, Luid, gpu_load, has_engine, pick_adapter, vram_used_bytes};
 use crate::windows::d3dkmt;
 use crate::windows::pdh::{Counter, PdhError, Query};
 use crate::{Gpu, Stats, TryProvider};
@@ -30,15 +30,35 @@ fn open_counters() -> Result<Counters, PdhError> {
     })
 }
 
+/// Whether the counters list an engine of this adapter. A rate counter needs a second sample
+/// before it lists anything, so this waits a moment and tries again.
+fn has_engine_instance(counters: &Counters, luid: Luid) -> bool {
+    for _ in 0..3 {
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        if let Ok(engines) = counters.query.values(counters.engines) {
+            return has_engine(&engines, luid);
+        }
+    }
+    false
+}
+
 impl GpuSource {
     /// None when this computer has no GPU worth showing.
     pub fn new() -> Option<Self> {
         let adapter = pick_adapter(&d3dkmt::adapters())?;
         let counters = open_counters()
             .map_err(|e| tracing::debug!("GPU counters: {e}"))
-            .ok();
-        // A card we can neither size nor watch has nothing to show.
-        (counters.is_some() || adapter.dedicated_bytes > 0).then_some(Self { adapter, counters })
+            .ok()?;
+        // A GPU tile stuck on "—" (a virtual machine, a remote session) is worse than none:
+        // the adapter must have an engine to watch.
+        if !has_engine_instance(&counters, adapter.luid) {
+            tracing::debug!("the GPU has no engine counters: not offering stats.gpu");
+            return None;
+        }
+        Some(Self {
+            adapter,
+            counters: Some(counters),
+        })
     }
 }
 
@@ -69,9 +89,11 @@ impl TryProvider for GpuSource {
                         Err(e) => failure = Some(e),
                     }
                     match c.query.values(c.memory) {
-                        Ok(memory) => {
+                        // Used out of an unknown total says nothing: both stay unknown.
+                        Ok(memory) if gpu.vram_total_mb.is_some() => {
                             gpu.vram_used_mb = vram_used_bytes(&memory, luid).map(|b| b / MB)
                         }
+                        Ok(_) => {}
                         Err(PdhError::NoDataYet) => {}
                         Err(e) => failure = Some(e),
                     }

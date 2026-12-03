@@ -17,8 +17,19 @@ use crate::plausible_temp;
 
 /// `KMTQAITYPE_ADAPTERTYPE` (the crate doesn't name it): a `D3DKMT_ADAPTERTYPE`.
 const QUERY_ADAPTER_TYPE: KMTQUERYADAPTERINFOTYPE = KMTQUERYADAPTERINFOTYPE(15);
-/// `D3DKMT_ADAPTERTYPE.SoftwareDevice`, the third flag bit.
+/// `D3DKMT_ADAPTERTYPE` flag bits: the adapter can render, is a software device, is an indirect
+/// display (a virtual monitor driver, RDP): none of those is a GPU worth a tile.
+const RENDER_SUPPORTED: u32 = 1;
 const SOFTWARE_DEVICE: u32 = 1 << 2;
+const INDIRECT_DISPLAY_DEVICE: u32 = 1 << 6;
+
+/// Whether the adapter-type flags describe something that is not a real GPU. An adapter that
+/// won't say what it is is taken as real (the counters check then decides).
+fn not_a_gpu(flags: Option<u32>) -> bool {
+    flags.is_some_and(|f| {
+        f & RENDER_SUPPORTED == 0 || f & (SOFTWARE_DEVICE | INDIRECT_DISPLAY_DEVICE) != 0
+    })
+}
 
 /// Asks the driver for one structure. None if it can't or won't answer.
 ///
@@ -68,7 +79,7 @@ pub fn adapters() -> Vec<Adapter> {
                 found.push(Adapter {
                     luid: (info.AdapterLuid.HighPart as u32, info.AdapterLuid.LowPart),
                     dedicated_bytes: sizes.DedicatedVideoMemorySize,
-                    software: kind.is_some_and(|k| k.Anonymous.Value & SOFTWARE_DEVICE != 0),
+                    software: not_a_gpu(kind.map(|k| k.Anonymous.Value)),
                 });
             }
         }
@@ -96,4 +107,18 @@ pub fn temperature(luid: Luid) -> Option<f64> {
         unsafe { query::<D3DKMT_ADAPTER_PERFDATA>(open.hAdapter, KMTQAITYPE_ADAPTERPERFDATA) };
     close(open.hAdapter);
     plausible_temp(f64::from(perf?.Temperature) / 10.0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_adapters_that_render_and_are_not_virtual_count() {
+        assert!(!not_a_gpu(None), "unknown: left to the counters check");
+        assert!(!not_a_gpu(Some(RENDER_SUPPORTED | 2)), "a real card");
+        assert!(not_a_gpu(Some(2)), "can't render");
+        assert!(not_a_gpu(Some(RENDER_SUPPORTED | SOFTWARE_DEVICE)));
+        assert!(not_a_gpu(Some(RENDER_SUPPORTED | INDIRECT_DISPLAY_DEVICE)));
+    }
 }
