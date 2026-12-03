@@ -1,6 +1,8 @@
 //! Stats through the Windows API.
 
+mod d3dkmt;
 mod disk;
+mod gpu;
 mod net;
 pub mod pdh;
 
@@ -121,6 +123,9 @@ pub fn sources() -> Vec<Box<dyn StatsSource>> {
         list.push(Box::new(s));
     }
     if let Some(s) = net::NetSource::new() {
+        list.push(Box::new(s));
+    }
+    if let Some(s) = gpu::GpuSource::new() {
         list.push(Box::new(s));
     }
     list
