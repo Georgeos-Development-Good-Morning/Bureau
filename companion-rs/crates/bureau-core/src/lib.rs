@@ -10,6 +10,7 @@ pub mod paths;
 pub mod protocol;
 pub mod reconnect;
 pub mod secrets;
+pub mod session;
 pub mod text;
 pub mod tls;
 

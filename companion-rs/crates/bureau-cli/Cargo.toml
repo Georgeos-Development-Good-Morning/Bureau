@@ -16,6 +16,7 @@ workspace = true
 bureau-core = { path = "../bureau-core" }
 bureau-providers = { path = "../bureau-providers" }
 clap = { version = "4.6.10", features = ["derive"] }
+thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "signal"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }

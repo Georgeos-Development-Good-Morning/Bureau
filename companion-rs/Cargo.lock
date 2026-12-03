@@ -85,6 +85,7 @@ dependencies = [
  "clap",
  "futures-util",
  "tempfile",
+ "thiserror",
  "tokio",
  "tokio-tungstenite",
  "tracing",
@@ -97,7 +98,6 @@ dependencies = [
  "futures-util",
  "ring",
  "rustls",
- "serde",
  "serde_json",
  "tempfile",
  "thiserror",
@@ -591,7 +591,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
- "serde_derive",
 ]
 
 [[package]]

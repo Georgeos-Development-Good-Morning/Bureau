@@ -1,6 +1,8 @@
 use clap::{Parser, Subcommand};
 
-use bureau_core::config;
+mod run;
+
+use bureau_core::config::{self, BoardConfig};
 use bureau_core::credentials;
 use bureau_core::link;
 use bureau_core::paths::config_dir;
@@ -23,6 +25,8 @@ struct Cli {
 enum Command {
     /// Sign in once and report what the board answers (doesn't take the board from another companion)
     Probe,
+    /// Connect to the board and keep sending (the default)
+    Run,
 }
 
 fn computer_name() -> String {
@@ -61,9 +65,13 @@ async fn main() -> std::process::ExitCode {
     let port = cli.port.unwrap_or(cfg.board.tls_port);
     match cli.command {
         Some(Command::Probe) => probe(&dir, &host, port).await,
-        None => {
-            eprintln!("nothing to do yet: try `bureau probe`");
-            std::process::ExitCode::FAILURE
+        None | Some(Command::Run) => {
+            let board = BoardConfig {
+                host,
+                tls_port: port,
+                ..cfg.board.clone()
+            };
+            run::run(&dir, &board).await
         }
     }
 }
