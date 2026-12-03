@@ -1,5 +1,6 @@
 //! Stats through the Windows API.
 
+mod disk;
 pub mod pdh;
 
 use windows::Win32::Foundation::FILETIME;
@@ -114,7 +115,10 @@ impl StatsSource for RamSource {
 
 /// Everything this PC can report: CPU and RAM always, the rest only if its API answers here.
 pub fn sources() -> Vec<Box<dyn StatsSource>> {
-    let list: Vec<Box<dyn StatsSource>> = vec![Box::new(CpuSource::new()), Box::new(RamSource)];
+    let mut list: Vec<Box<dyn StatsSource>> = vec![Box::new(CpuSource::new()), Box::new(RamSource)];
+    if let Some(s) = disk::DiskSource::new() {
+        list.push(Box::new(s));
+    }
     list
 }
 
@@ -142,6 +146,7 @@ mod tests {
         let caps: Vec<_> = sources().iter().flat_map(|s| s.capabilities()).collect();
         eprintln!("capabilities: {caps:?}");
         assert!(caps.contains(&"stats.cpu") && caps.contains(&"stats.ram"));
+        assert!(caps.contains(&"stats.disk"));
     }
 
     #[test]
@@ -152,6 +157,6 @@ mod tests {
         let data = feed.read().to_data();
         eprintln!("{}", serde_json::Value::Object(data.clone()));
         crate::tests::assert_valid(&data);
-        assert!(data.contains_key("cpu") && data.contains_key("ram"));
+        assert!(data.contains_key("cpu") && data.contains_key("ram") && data.contains_key("disk"));
     }
 }
