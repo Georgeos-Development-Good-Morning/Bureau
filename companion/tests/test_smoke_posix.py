@@ -16,7 +16,7 @@ def test_hook_command_through_sh(run_in_shell):
     from bureau import claude_setup
 
     hook_cmd, _ = claude_setup.commands()
-    assert shlex.split(hook_cmd) == [sys.executable, "-m", "bureau", "claude-hook"]
+    assert shlex.split(hook_cmd) == [sys.executable, "-P", "-m", "bureau", "claude-hook"]
     check_hook_result(*run_in_shell(["/bin/sh", "-c", hook_cmd]))
 
 
