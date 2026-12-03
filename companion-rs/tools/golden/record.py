@@ -54,7 +54,91 @@ def record_stats() -> None:
     write("stats.json", cases)
 
 
-GROUPS = {"stats": record_stats}
+def record_art() -> None:
+    import hashlib
+    import io
+    import random
+
+    from PIL import Image, ImageDraw
+    from bureau import art
+
+    covers = OUT / "art" / "covers"
+    covers.mkdir(parents=True, exist_ok=True)
+
+    def gradient(w, h, c0, c1):
+        img = Image.new("RGB", (w, h))
+        px = img.load()
+        for x in range(w):
+            t = x / (w - 1)
+            col = tuple(round(c0[i] + (c1[i] - c0[i]) * t) for i in range(3))
+            for y in range(h):
+                px[x, y] = col
+        return img
+
+    red = gradient(640, 640, (200, 20, 30), (90, 10, 20))
+    ImageDraw.Draw(red).ellipse((200, 200, 440, 440), fill=(20, 40, 200))
+    red.save(covers / "red.png")
+    gradient(500, 300, (10, 20, 120), (5, 10, 60)).save(covers / "deepblue.png")      # not square: cropped
+    gradient(400, 400, (40, 40, 40), (200, 200, 200)).save(covers / "grey.png")       # no accent
+    alpha = Image.new("RGBA", (300, 300), (30, 180, 80, 255))
+    ImageDraw.Draw(alpha).ellipse((0, 0, 150, 150), fill=(0, 0, 0, 0))
+    alpha.save(covers / "alpha.png")                                                    # alpha is dropped
+    tiny = Image.new("RGB", (40, 40))
+    d = ImageDraw.Draw(tiny)
+    for i in range(0, 40, 4):
+        d.rectangle((i, 0, i + 1, 39), fill=(250, 200 - i * 4, 20 + i * 5))
+    tiny.save(covers / "tiny.png")                                                      # upscaled
+    bars = Image.new("RGB", (640, 640))
+    d = ImageDraw.Draw(bars)
+    for i, col in enumerate([(220, 40, 40), (240, 180, 30), (40, 190, 90), (40, 120, 220), (150, 60, 200)]):
+        d.rectangle((i * 128, 0, i * 128 + 127, 639), fill=col)
+    bars.save(covers / "bars.jpg", quality=90)                                          # JPEG: tolerance
+
+    expected = []
+    for path in sorted(covers.iterdir()):
+        data = path.read_bytes()
+        entry = {"file": path.name, "sha256": {}, "accent": art.accent(data)}
+        for size in (64, 200, 352):
+            frame, accent = art.process(data, size)
+            assert accent == entry["accent"] or size != 200, (path.name, size)   # art.accent() works at 200
+            entry["sha256"][str(size)] = hashlib.sha256(frame).hexdigest()
+            if (path.suffix == ".png" and size == 64) or (path.suffix == ".jpg" and size == 352):
+                (OUT / "art" / f"{path.name}.{size}.bin").write_bytes(frame)
+                entry["frame"] = f"{path.name}.{size}.bin"
+        expected.append(entry)
+    write("art/expected.json", expected)
+
+    rng = random.Random(7)
+    pack = []
+    for n in (1, 2, 3, 4):
+        rgb = bytes(rng.randrange(256) for _ in range(n * n * 3))
+        pack.append({"size": n, "rgb": rgb.hex(), "frame": art._rgb565(Image.frombytes("RGB", (n, n), rgb), n).hex()})
+    extremes = bytes([0, 0, 0, 255, 255, 255, 255, 0, 0, 0, 255, 0])
+    pack.append({"size": 2, "rgb": extremes.hex(), "frame": art._rgb565(Image.frombytes("RGB", (2, 2), extremes), 2).hex()})
+    write("pack.json", pack)
+
+    def px(*colours, noise=0):
+        out = [c for c, n in colours for _ in range(n)]
+        out += [(rng.randrange(256), rng.randrange(256), rng.randrange(256)) for _ in range(noise)]
+        return out
+
+    sets = {
+        "empty": [],
+        "vivid_red_on_grey": px(((220, 30, 40), 150), ((128, 128, 128), 250)),
+        "deep_blue_needs_lightening": px(((10, 20, 160), 300), ((20, 20, 20), 100)),
+        "all_grey": px(((128, 128, 128), 400)),
+        "specks_under_3_percent": px(((250, 20, 20), 8), ((128, 128, 128), 392)),
+        "two_hues_green_wins": px(((30, 200, 60), 200), ((220, 30, 40), 120), ((90, 90, 90), 80)),
+        "noise": px(noise=400),
+        "pale": px(((250, 235, 235), 400)),
+    }
+    write("accent_pixels.json", [
+        {"name": k, "pixels": b"".join(bytes(p) for p in v).hex(),
+         "accent": (art.hex_colour(art.pick_accent(v)) if art.pick_accent(v) else None)}
+        for k, v in sets.items()
+    ])
+
+GROUPS = {"stats": record_stats, "art": record_art}
 
 if __name__ == "__main__":
     for g in (sys.argv[1:] or GROUPS):

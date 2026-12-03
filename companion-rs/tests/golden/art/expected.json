@@ -1,0 +1,62 @@
+[
+ {
+  "accent": "#20BF55",
+  "file": "alpha.png",
+  "frame": "alpha.png.64.bin",
+  "sha256": {
+   "200": "f5608d26465dab705d3231eacfb2761950356025ce119b7f671215854a8846a3",
+   "352": "9f43768e73d9ddc71b1644222ad0851fc8d365cf7d2461173e80be9967958774",
+   "64": "71f03dbe05fab48e38af645e11884e8918c5f11b453b0f873adc6b6b6986ec3f"
+  }
+ },
+ {
+  "accent": "#F0B41E",
+  "file": "bars.jpg",
+  "frame": "bars.jpg.352.bin",
+  "sha256": {
+   "200": "f7dee23bf9b69de056a8d1d56e8477395ebe9bdd3708a623ea2fd92f3a022880",
+   "352": "5e35f6177d6947f04a3571d8dfb8297b4fd3bd6a325b53b540f30ae847a78047",
+   "64": "fc06b2b8a4edff03af1f2ad42aa695f5cd954c4a44fb5529c69751c3ebc98734"
+  }
+ },
+ {
+  "accent": "#515CD0",
+  "file": "deepblue.png",
+  "frame": "deepblue.png.64.bin",
+  "sha256": {
+   "200": "84c1f9c4decda239e053cd232cec3cbda52098abcbebb1120b662f919aa6918d",
+   "352": "b7b965e79e8b1db0c004d012199e2f0ae139932dd2bca692db0891a96083b683",
+   "64": "56cf5c22586c4a87f42df459b51b527f72d634e05078cf4d3b6c780441fbc81b"
+  }
+ },
+ {
+  "accent": null,
+  "file": "grey.png",
+  "frame": "grey.png.64.bin",
+  "sha256": {
+   "200": "7d2fab397c9bb26c85459ea7b919443433453b8e30e053ace07e99a21a1b6d52",
+   "352": "9fc6e32dec55c3091be1453411242f8ec0a41610d4c3f1a5d63f00c47e5fc24d",
+   "64": "6e3c8a9816192af053afb1f0893d733059abf9d0473b73ad7d81ed0620a7d48e"
+  }
+ },
+ {
+  "accent": "#C52C36",
+  "file": "red.png",
+  "frame": "red.png.64.bin",
+  "sha256": {
+   "200": "0b1562705b155188e6472030260ce9a0b6181306724fee7f4246fff05920498f",
+   "352": "24954a954e6db8a14ca47ab3d6ad83667d1dccffcbd152c4b3e7362388a93146",
+   "64": "03b8e61ff31eef6b046fb0be0cc868330859255543fbd23565bf94dff565a803"
+  }
+ },
+ {
+  "accent": "#D0982B",
+  "file": "tiny.png",
+  "frame": "tiny.png.64.bin",
+  "sha256": {
+   "200": "48661877b0cd581da52152032f67b857c7b657f0faf61bb54699fca27db3979f",
+   "352": "da1349c36bf441cca578ebaf85a8170efdf104b7cef91905b60866067f1ed635",
+   "64": "67b2dab65d6de147f7e70279c65f608a47e1f4944404b65377a4d821638e23c6"
+  }
+ }
+]
