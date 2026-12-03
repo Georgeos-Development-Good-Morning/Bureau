@@ -83,8 +83,10 @@ dependencies = [
  "bureau-core",
  "bureau-providers",
  "clap",
+ "futures-util",
  "tempfile",
  "tokio",
+ "tokio-tungstenite",
  "tracing",
  "tracing-subscriber",
 ]
