@@ -1,6 +1,7 @@
 //! What the companion reads from this computer, through the OS's own API.
 
 pub mod gpu_counters;
+pub mod handler;
 pub mod media;
 pub mod net;
 pub mod stats;

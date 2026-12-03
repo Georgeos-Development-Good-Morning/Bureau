@@ -4,13 +4,14 @@ use std::path::Path;
 
 use bureau_core::config::BoardConfig;
 use bureau_core::credentials::{self, LoadError};
-use bureau_core::feed::{FeedSet, spec};
 use bureau_core::link::{self, LinkError};
 use bureau_core::lock::{ALREADY_RUNNING, InstanceLock, LOCK_NAME};
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::reconnect::{BACKOFF_START, Level, Outcome, next_step};
-use bureau_core::session::{self, End, Extras, IgnoreBoard};
+use bureau_core::session::{self, End};
 use bureau_providers::{StatsFeed, system_stats_sources};
+
+use crate::assemble::Assembly;
 use std::time::Duration;
 
 use crate::{computer_name, os_name};
@@ -37,17 +38,6 @@ async fn open_stats() -> Option<StatsFeed> {
 }
 
 const STATS_OPEN_LIMIT: Duration = Duration::from_secs(20);
-
-fn make_feeds(stats: &Option<StatsFeed>) -> FeedSet {
-    let specs = stats
-        .iter()
-        .map(|stats| {
-            let stats = stats.clone();
-            spec(move || Box::new(stats.clone()))
-        })
-        .collect();
-    FeedSet::new(specs)
-}
 
 fn log(level: Option<Level>, text: &str) {
     match level {
@@ -112,7 +102,7 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    let stats = open_stats().await;
+    let assembly = Assembly::new(open_stats().await);
     let mut delay = BACKOFF_START;
     let mut yielding = false;
     let mut last_token: Option<String> = None;
@@ -125,12 +115,8 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
                 .as_deref()
                 .is_some_and(|t| t != creds.token.expose());
             last_token = Some(creds.token.expose().to_string());
-            let feeds = make_feeds(&stats);
-            let extras = Extras {
-                config: None,
-                handler: std::sync::Arc::new(IgnoreBoard),
-            };
-            let caps: Vec<&'static str> = feeds.capabilities();
+            let parts = assembly.parts();
+            let caps: Vec<&'static str> = parts.feeds.capabilities();
             let computer = computer_name();
             let h = hello(&Hello {
                 token: creds.token.expose(),
@@ -144,6 +130,7 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
             let ws = link::connect(&board.host, board.tls_port, &creds).await?;
             // Its own task, so a panic in a session is a crash to log and retry, not the end.
             let token = creds.token.expose().to_string();
+            let (feeds, extras) = (parts.feeds, parts.extras);
             let joined =
                 tokio::spawn(async move { session::run(ws, h, &token, feeds, extras).await }).await;
             Ok::<_, AttemptError>((joined, changed))

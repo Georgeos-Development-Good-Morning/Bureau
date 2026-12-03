@@ -130,8 +130,11 @@ name = "bureau-providers"
 version = "0.3.0"
 dependencies = [
  "bureau-core",
+ "futures-util",
  "image",
  "serde_json",
+ "tokio",
+ "tokio-tungstenite",
  "tracing",
  "windows",
 ]

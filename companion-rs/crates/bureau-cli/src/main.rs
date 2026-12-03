@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+mod assemble;
 mod doctor;
 mod run;
 

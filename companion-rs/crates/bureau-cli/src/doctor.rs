@@ -54,6 +54,7 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
         Err(e) => println!("Companion   {e}"),
     }
     readings();
+    media();
     std::process::ExitCode::SUCCESS
 }
 
@@ -126,5 +127,27 @@ fn readings() {
         if !caps.contains(&cap) {
             println!("  {what:<11} not available on this computer (hidden on the board)");
         }
+    }
+}
+
+/// What is playing (read once), so a wrong player or an empty reading is visible without the board.
+fn media() {
+    let Some(provider) = bureau_providers::system_media() else {
+        println!("Media       not supported on this OS yet");
+        return;
+    };
+    let np = provider.now_playing();
+    match (np.title.as_deref(), np.artist.as_deref()) {
+        (Some(title), artist) => println!(
+            "Media       {} — {} ({}{})",
+            artist.unwrap_or("?"),
+            title,
+            if np.playing { "playing" } else { "paused" },
+            np.app
+                .as_deref()
+                .map(|a| format!(", {a}"))
+                .unwrap_or_default()
+        ),
+        (None, _) => println!("Media       nothing playing"),
     }
 }
