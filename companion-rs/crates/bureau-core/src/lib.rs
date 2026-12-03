@@ -5,6 +5,7 @@ pub mod paths;
 pub mod protocol;
 pub mod secrets;
 pub mod text;
+pub mod tls;
 
 pub mod keyring;
 #[cfg(windows)]
