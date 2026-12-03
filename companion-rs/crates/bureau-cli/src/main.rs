@@ -1,5 +1,6 @@
 use clap::{Parser, Subcommand};
 
+mod doctor;
 mod run;
 
 use bureau_core::config::{self, BoardConfig};
@@ -27,6 +28,8 @@ enum Command {
     Probe,
     /// Connect to the board and keep sending (the default)
     Run,
+    /// Show what this computer supports
+    Doctor,
 }
 
 fn computer_name() -> String {
@@ -65,6 +68,7 @@ async fn main() -> std::process::ExitCode {
     let port = cli.port.unwrap_or(cfg.board.tls_port);
     match cli.command {
         Some(Command::Probe) => probe(&dir, &host, port).await,
+        Some(Command::Doctor) => doctor::doctor(&dir, &cfg),
         None | Some(Command::Run) => {
             let board = BoardConfig {
                 host,
