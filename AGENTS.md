@@ -20,6 +20,11 @@ PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  bo
                                                                         shopping*.c     list stored in NVS + phone web page
                                                                         weather.c       board-side Open-Meteo fetch
 protocol/fixtures/  example messages read by both halves' tests and the simulator
+
+PC companion, Rust (companion-rs/, replacing companion/ by milestone M4)
+  crates/bureau-core/        protocol, config, keychain, TLS pin, link, session, reconnect, feeds
+  crates/bureau-providers/   OS readings through each OS's own API (Windows in M0)
+  crates/bureau-cli/         the `bureau` binary
 ```
 
 - The board owns: shopping list, weather, settings, clock. These work with the PC off.
@@ -44,6 +49,10 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 # Companion
 cd companion && uv sync && uv run pytest -q && uv run bureau doctor
 
+# Rust companion
+cd companion-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+cargo test -p bureau-cli -- --include-ignored   # + the end-to-end test against the Python mock board (needs uv)
+
 # Firmware host tests (parsers, the hub session, the model, example messages; fuzzing, ASan/UBSan)
 firmware/tests/build.sh
 
@@ -54,6 +63,9 @@ firmware/sim/build/sim out.ppm en [state] [tab]      # see sim.c header for stat
 # Firmware (needs ESP-IDF v6.1; built with 6.1.1)
 cd firmware && idf.py set-target esp32s3 && idf.py build && idf.py size
 ```
+
+The Python companion takes bug fixes only; new companion features go in `companion-rs/` (ADR 0005).
+On Windows run cargo in WSL: antivirus blocks cargo's build-script exes.
 
 The firmware's version is `MAJOR.MINOR.BUILD`: `BUREAU_VERSION` in `firmware/CMakeLists.txt`
 by hand, the build number from the commit (`firmware/version.cmake`). Nothing to bump per
