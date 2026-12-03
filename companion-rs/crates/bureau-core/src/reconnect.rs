@@ -58,14 +58,15 @@ pub fn next_step(
     session: Option<Duration>,
     yielding: bool,
     credentials_changed: bool,
+    detail: &str,
 ) -> Step {
     let mut delay = delay;
-    let (mut state, mut detail, mut level, mut keep) = (None, String::new(), None, yielding);
+    let (mut state, mut message, mut level, mut keep) = (None, String::new(), None, yielding);
     match outcome {
         Outcome::Busy => {
             return Step {
                 state: Some(State::Busy),
-                detail: String::new(),
+                detail: detail.to_string(),
                 sleep: BUSY_RETRY,
                 delay: BACKOFF_START,
                 level: Some(Level::Warn),
@@ -75,7 +76,7 @@ pub fn next_step(
         Outcome::Auth => {
             keep = false;
             state = Some(State::Error);
-            detail = "the board rejected this computer; pair again".into();
+            message = "the board rejected this computer; pair again".into();
             if credentials_changed {
                 level = Some(Level::Info);
                 delay = BACKOFF_START;
@@ -87,7 +88,7 @@ pub fn next_step(
         Outcome::Certificate => {
             keep = false;
             state = Some(State::Error);
-            detail = "the board's certificate changed; pair again".into();
+            message = "the board's certificate changed; pair again".into();
             level = Some(Level::Error);
             delay = REFUSED_RETRY;
         }
@@ -100,7 +101,7 @@ pub fn next_step(
     }
     Step {
         state,
-        detail,
+        detail: message,
         sleep: delay,
         delay: (delay * 2).min(BACKOFF_MAX),
         level,
@@ -126,6 +127,8 @@ mod tests {
         bool,
         (Option<State>, f64, f64, Option<Level>, bool),
     );
+
+    const WHO: &str = "another companion (on GEORGE-PC)";
 
     #[test]
     fn matches_the_python_table() {
@@ -229,7 +232,17 @@ mod tests {
             ),
         ];
         for (outcome, delay, session, yielding, changed, want) in cases {
-            let step = next_step(*outcome, s(*delay), session.map(s), *yielding, *changed);
+            let step = next_step(
+                *outcome,
+                s(*delay),
+                session.map(s),
+                *yielding,
+                *changed,
+                WHO,
+            );
+            if *outcome == Busy {
+                assert_eq!(step.detail, WHO, "busy carries who has the board");
+            }
             let got = (
                 step.state,
                 step.sleep.as_secs_f64(),
@@ -248,7 +261,7 @@ mod tests {
     fn error_states_say_pair_again() {
         for o in [Auth, Certificate] {
             assert!(
-                next_step(o, s(1.0), None, false, false)
+                next_step(o, s(1.0), None, false, false, "")
                     .detail
                     .contains("pair again")
             );

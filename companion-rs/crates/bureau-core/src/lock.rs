@@ -62,6 +62,45 @@ mod tests {
         );
     }
 
+    /// single_instance.py locks one byte with `msvcrt.locking`, which is `LockFile(h, 0, 0, 1, 0)`.
+    #[cfg(windows)]
+    #[test]
+    fn excludes_a_python_style_lock_and_is_excluded_by_it() {
+        use std::os::windows::io::AsRawHandle;
+        use windows::Win32::Foundation::HANDLE;
+        use windows::Win32::Storage::FileSystem::{LockFile, UnlockFile};
+
+        let open = |path: &Path| {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(path)
+                .unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOCK_NAME);
+
+        let python = open(&path);
+        let handle = HANDLE(python.as_raw_handle());
+        unsafe { LockFile(handle, 0, 0, 1, 0) }.expect("the Python-style lock is free at first");
+        assert!(
+            InstanceLock::acquire(&path).unwrap().is_none(),
+            "Python holds it: we must be refused"
+        );
+        unsafe { UnlockFile(handle, 0, 0, 1, 0) }.unwrap();
+        drop(python);
+
+        let ours = InstanceLock::acquire(&path).unwrap().expect("free again");
+        let python = open(&path);
+        assert!(
+            unsafe { LockFile(HANDLE(python.as_raw_handle()), 0, 0, 1, 0) }.is_err(),
+            "we hold it: a Python-style lock must fail"
+        );
+        drop(ours);
+    }
+
     #[cfg(unix)]
     #[test]
     fn a_symlink_is_refused() {
