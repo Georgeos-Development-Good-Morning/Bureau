@@ -5,3 +5,21 @@ pub mod paths;
 pub mod protocol;
 pub mod secrets;
 pub mod text;
+
+pub mod keyring;
+#[cfg(windows)]
+pub mod keyring_windows;
+
+/// This OS's keychain with the `bureau` service, or None where M0 has none yet (macOS, Linux:
+/// M2/M3; there only the environment variables work).
+#[cfg(windows)]
+pub fn system_keyring() -> Option<keyring::Keyring<keyring_windows::WinCredStore>> {
+    Some(keyring::Keyring::new(
+        keyring_windows::WinCredStore,
+        secrets::KEYRING_SERVICE,
+    ))
+}
+#[cfg(not(windows))]
+pub fn system_keyring() -> Option<keyring::Keyring<keyring::MemoryStore>> {
+    None
+}
