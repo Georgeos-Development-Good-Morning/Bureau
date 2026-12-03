@@ -756,6 +756,9 @@ def main() -> None:
     ap.add_argument("--tls", action="store_true",
                     help="serve wss:// with a throwaway certificate like the board's (needs `cryptography`); "
                          "try `bureau pair --host localhost` with [board] tls_port set to --port")
+    ap.add_argument("--tls-dir", type=Path,
+                    help="with --tls: write the throwaway identity here (board.crt, board.keyfile) "
+                         "instead of a new temporary folder, so a test can pin board.crt")
     args = ap.parse_args()
 
     async def serve() -> None:
@@ -768,7 +771,8 @@ def main() -> None:
 
             from bureau import tls
 
-            crt, key = make_identity(Path(tempfile.mkdtemp(prefix="bureau-mock-tls-")))
+            folder = args.tls_dir or Path(tempfile.mkdtemp(prefix="bureau-mock-tls-"))
+            crt, key = make_identity(folder)
             ctx = server_context(crt, key)
             print(f"certificate fingerprint {tls.fingerprint(crt.read_text())}")
         async with websockets.serve(board.handler, args.host, args.port, ssl=ctx):

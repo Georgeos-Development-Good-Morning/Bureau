@@ -77,12 +77,6 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
         let (outcome, session_len, text, changed) = tokio::select! {
             r = attempt => match r {
                 Ok((result, changed)) => {
-                    if let Some(w) = &result.welcome {
-                        tracing::info!(
-                            "connected to board (firmware {})",
-                            w.firmware.as_deref().unwrap_or("?")
-                        );
-                    }
                     let (o, t) = match result.end {
                         End::Closed => (Outcome::Closed, "the board closed the connection".to_string()),
                         End::Busy(who) => (Outcome::Busy, who),

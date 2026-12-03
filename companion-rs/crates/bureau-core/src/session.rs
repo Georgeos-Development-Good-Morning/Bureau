@@ -85,6 +85,10 @@ pub async fn run(
         }
         Err(e) => return not_signed_in(End::Lost(e.to_string())),
     };
+    tracing::info!(
+        "connected to board (firmware {})",
+        welcome.firmware.as_deref().unwrap_or("?")
+    );
     let started = Instant::now();
     let (tx, mut rx) = mpsc::channel::<Message>(32);
     let feeds_task = tokio::spawn(run_feeds(feeds, tx, log_troubles()));
