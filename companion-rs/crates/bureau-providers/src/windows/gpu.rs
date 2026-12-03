@@ -32,9 +32,12 @@ fn open_counters() -> Result<Counters, PdhError> {
 
 /// Whether the counters list an engine of this adapter. A rate counter needs a second sample
 /// before it lists anything, so this waits a moment and tries again.
-fn has_engine_instance(counters: &Counters, luid: Luid) -> bool {
+fn has_engine_instance(counters: &mut Counters, luid: Luid) -> bool {
     for _ in 0..3 {
         std::thread::sleep(std::time::Duration::from_millis(250));
+        if counters.query.collect().is_err() {
+            continue;
+        }
         if let Ok(engines) = counters.query.values(counters.engines) {
             return has_engine(&engines, luid);
         }
@@ -46,12 +49,12 @@ impl GpuSource {
     /// None when this computer has no GPU worth showing.
     pub fn new() -> Option<Self> {
         let adapter = pick_adapter(&d3dkmt::adapters())?;
-        let counters = open_counters()
+        let mut counters = open_counters()
             .map_err(|e| tracing::debug!("GPU counters: {e}"))
             .ok()?;
         // A GPU tile stuck on "—" (a virtual machine, a remote session) is worse than none:
         // the adapter must have an engine to watch.
-        if !has_engine_instance(&counters, adapter.luid) {
+        if !has_engine_instance(&mut counters, adapter.luid) {
             tracing::debug!("the GPU has no engine counters: not offering stats.gpu");
             return None;
         }
