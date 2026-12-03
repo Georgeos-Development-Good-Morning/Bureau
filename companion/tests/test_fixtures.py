@@ -23,7 +23,7 @@ FILES = sorted(FIXTURES.glob("*/*.json"))
 
 
 def test_every_message_type_has_examples_and_a_check():
-    folders = {p.name for p in FIXTURES.iterdir() if p.is_dir()}
+    folders = {p.name for p in FIXTURES.iterdir() if p.is_dir() and p.name != "tls"}  # tls: certificates, not messages
     assert folders == set(CHECKS), "protocol/fixtures/<type>/ and mock_board.CHECKS list the same types"
     assert all(any(FIXTURES.glob(f"{name}/*.json")) for name in CHECKS)
 
