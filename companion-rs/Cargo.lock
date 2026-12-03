@@ -130,6 +130,7 @@ name = "bureau-providers"
 version = "0.3.0"
 dependencies = [
  "bureau-core",
+ "image",
  "serde_json",
  "tracing",
  "windows",

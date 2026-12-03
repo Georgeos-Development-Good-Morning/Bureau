@@ -138,7 +138,27 @@ def record_art() -> None:
         for k, v in sets.items()
     ])
 
-GROUPS = {"stats": record_stats, "art": record_art}
+def record_media() -> None:
+    from bureau.providers.base import NowPlaying
+
+    inputs = [
+        {"playing": True, "title": "S", "artist": "A", "position_s": 3, "duration_s": 200,
+         "can_seek": True, "can_volume": True, "volume": 62},
+        {"playing": True, "title": "S", "can_seek": True},                                  # no duration: no seek
+        {"playing": True, "title": "S", "duration_s": 100, "can_seek": False},
+        {"playing": False, "can_volume": True, "volume": 130},                               # clamped, no track
+        {"playing": False, "volume": 50},                                                    # can't set: not sent
+        {"playing": False},
+        {"playing": False, "title": "Paused", "artist": "B", "app": "Spotify", "position_s": 0, "duration_s": 243},
+        {"playing": True, "title": "Midnight City", "artist": "M83", "app": "Chrome", "album": "Hurry Up",
+         "position_s": 73, "duration_s": 243, "can_seek": True},
+        {"playing": True, "title": "Live", "duration_s": 0, "can_seek": True},
+        {"playing": False, "can_volume": True, "volume": 0},
+    ]
+    write("media.json", [{"input": i, "expected": NowPlaying(**i).to_payload()} for i in inputs])
+
+
+GROUPS = {"stats": record_stats, "art": record_art, "media": record_media}
 
 if __name__ == "__main__":
     for g in (sys.argv[1:] or GROUPS):

@@ -28,3 +28,4 @@ windows = { version = "0.101.0", features = [
 
 [dev-dependencies]
 bureau-core = { path = "../bureau-core", features = ["testing"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }

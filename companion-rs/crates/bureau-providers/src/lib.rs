@@ -1,9 +1,11 @@
 //! What the companion reads from this computer, through the OS's own API.
 
 pub mod gpu_counters;
+pub mod media;
 pub mod net;
 pub mod stats;
 
+pub use media::{MediaFeed, MediaProvider, MediaState, NowPlaying};
 pub use stats::*;
 
 #[cfg(windows)]
