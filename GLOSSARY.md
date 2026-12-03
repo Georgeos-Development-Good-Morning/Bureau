@@ -103,6 +103,14 @@ _Avoid_: request queue, pending flags
 One kind of message the companion keeps sending the board, with its own rhythm.
 _Avoid_: poller, loop, integration, provider
 
+**Reporter**:
+A second computer (a Raspberry Pi, another PC) that signs in to the board with its own paired token and sends only its own machine stats, never taking the board from the main companion.
+_Avoid_: secondary, satellite, agent
+
+**Pinned verifier**:
+The one TLS check the companion makes: it accepts the board's saved certificate and nothing else, so a name or authority can't vouch for another board.
+_Avoid_: trust store, CA bundle, skip-verify
+
 **Board link**:
 The companion's one way of reaching the board: its address, the token and certificate it was paired with (read again before every connection), how a connection or request is made, and what a failure means.
 _Avoid_: board connection, client, board config

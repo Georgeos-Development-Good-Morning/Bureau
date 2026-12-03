@@ -253,7 +253,7 @@ Each milestone ends with something you can run, and gets its own implementation 
   token from Credential Manager. If either fails, the design changes before anything else
   is built.
 - Workspace, `ci.yml` half `companion-rs` (Windows + Linux x64 core and CLI tests, aarch64
-  CLI build; the Tauri app builds on Windows only until M3), ADR 0005 (supersedes ADR 0004),
+  CLI build; the Tauri app builds on Windows only until M3), ADR 0005,
   AGENTS.md and GLOSSARY.md updates.
 - Protocol types + fixture tests; config reader (every section of today's `config.toml`
   parses, unported ones are kept); Windows Credential Manager secrets read from the entries
@@ -279,6 +279,9 @@ and passes the mock-board tests.
 - Integrations: Govee (LAN, BLE, cloud scenes, `govee-scan`, `set-govee-key`), Claude
   (hook, status line, tokens, `claude-setup`, `omp-setup`, done toasts), Transit app
   (`transit-find`, `set-transit-key`), GitHub (`set-github-token`).
+- Send `config` after `welcome`.
+- The stats heartbeat gets its own path, or a stalled stats feed restarts, once there are
+  several feeds (today, with one feed, a stalled one ends the session).
 - Tauri tray + settings window (Status, This PC, Board, Integrations, Updates, Advanced, as
   in the HTML preview), autostart, single instance.
 - Antivirus hygiene, carried over from the Python release (9520e96):
@@ -308,6 +311,7 @@ C# branch and its worktrees are deleted.
 - `bureau service install` (systemd user unit), `role = "fallback"`.
 - Always-on feeds that suit the Pi: countdowns and uptime ported here.
 - aarch64 release binary.
+- Lock file hardening on Unix (`O_NOFOLLOW`, 0600/0700) and SIGTERM handling for the systemd unit.
 
 **Done when:** the Pi takes the board when the PC sleeps and gives it back when the PC
 wakes, over a night's run.

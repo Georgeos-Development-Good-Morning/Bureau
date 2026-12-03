@@ -19,7 +19,7 @@ PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  bo
                                                                         ota.c, ota_ask.c  HTTP OTA with rollback; the "Allow?" question
                                                                         shopping*.c     list stored in NVS + phone web page
                                                                         weather.c       board-side Open-Meteo fetch
-protocol/fixtures/  example messages read by both halves' tests and the simulator
+protocol/fixtures/  example messages read by every half's tests and the simulator
 
 PC companion, Rust (companion-rs/, replacing companion/ by milestone M4)
   crates/bureau-core/        protocol, config, keychain, TLS pin, link, session, reconnect, feeds
@@ -35,7 +35,7 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 
 - A new message: PROTOCOL.md, an example in `protocol/fixtures/<type>/`, its `hub_parse_*`
   (`hub_proto.c`), its `ui_set_*` and `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
-  a Feed (`feeds.py`) and a check in `mock_board.CHECKS`.
+  a Feed (`feeds.py`, and in `companion-rs`) and a check in `mock_board.CHECKS`.
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
   `UI_TAB_*`, a line in `PAGES[]` (`ui_nav.c`), and the three build source lists.
 - A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
@@ -72,12 +72,12 @@ by hand, the build number from the commit (`firmware/version.cmake`). Nothing to
 change; `-DBUREAU_BUILD=N` for a test image.
 
 CI (`.github/workflows/ci.yml`) runs by itself for every pull request and every push to
-`main`, testing only the half whose files changed (`protocol/` or the workflow: both); a
+`main`, testing only the half whose files changed (`protocol/` or the workflow: all three halves); a
 change to docs alone starts nothing. The repository's Actions minutes are counted, so run
 the checks above first. To test a branch that has no pull request, start it by hand with the
 half that changed:
 `gh api -X POST repos/Georgeos-Development-Good-Morning/Bureau/actions/workflows/ci.yml/dispatches -f ref=<branch> -f 'inputs[companion]=false'`
-(inputs: `companion`, `firmware`, `signed`, `macos`; `signed` builds that profile on any
+(inputs: `companion`, `companion_rs` (off unless set), `firmware`, `signed`, `macos`; `signed` builds that profile on any
 branch, but only `main` signs it). Jobs that fail within seconds with no
 steps were refused by the account's billing, not by the code: say so, don't retry.
 
@@ -134,7 +134,7 @@ without explicit approval.
 - Origin must match Host for browser-reachable endpoints (shopping API, WebSocket).
 - The companion reaches the board directly, never through the system's proxy (`proxy=None`,
   an opener without proxies): `hello`, `pair` and the update's header carry the token.
-- The board is trusted by pinning its own certificate (`companion/src/bureau/tls.py`, ADR 0003):
+- The board is trusted by pinning its own certificate (`companion/src/bureau/tls.py` and `companion-rs/crates/bureau-core/src/tls.rs`, ADR 0003):
   once saved, every connection is `wss://`/`https://` trusting that certificate alone, never a
   fallback to plaintext. The one place a certificate is read unverified is
   `tls.peek_certificate()` at pairing, before anything is sent, for the person to compare its
