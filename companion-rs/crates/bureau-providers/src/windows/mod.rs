@@ -6,6 +6,7 @@ mod gpu;
 pub mod media;
 mod net;
 pub mod pdh;
+pub mod shortcuts;
 
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};

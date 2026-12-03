@@ -37,3 +37,15 @@ pub fn system_media() -> Option<std::sync::Arc<dyn MediaProvider>> {
         None
     }
 }
+
+/// This OS's shortcut runner (M1: Windows).
+pub fn system_shortcuts() -> Option<std::sync::Arc<dyn shortcut::ShortcutRunner>> {
+    #[cfg(windows)]
+    {
+        Some(std::sync::Arc::new(windows::shortcuts::WindowsShortcuts))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
