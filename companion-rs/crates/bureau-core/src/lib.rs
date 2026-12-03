@@ -5,6 +5,7 @@ pub mod credentials;
 pub mod link;
 pub mod paths;
 pub mod protocol;
+pub mod reconnect;
 pub mod secrets;
 pub mod text;
 pub mod tls;
