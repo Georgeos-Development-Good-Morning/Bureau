@@ -118,6 +118,7 @@ version = "0.3.0"
 dependencies = [
  "bureau-core",
  "serde_json",
+ "tracing",
  "windows",
 ]
 

@@ -10,13 +10,13 @@ use bureau_core::lock::{ALREADY_RUNNING, InstanceLock, LOCK_NAME};
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::reconnect::{BACKOFF_START, Level, Outcome, next_step};
 use bureau_core::session::{self, End};
-use bureau_providers::{StatsFeed, system_stats};
+use bureau_providers::{StatsFeed, system_sources};
 use std::time::Duration;
 
 use crate::{computer_name, os_name};
 
 fn make_feeds() -> Vec<Box<dyn Feed>> {
-    vec![Box::new(StatsFeed::new(system_stats()))]
+    vec![Box::new(StatsFeed::new(system_sources()))]
 }
 
 fn log(level: Option<Level>, text: &str) {
