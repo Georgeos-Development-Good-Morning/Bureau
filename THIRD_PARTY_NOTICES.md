@@ -62,17 +62,16 @@ no Waveshare code is copied.
 
 The Windows build of the companion (`companion/release/`, `Bureau-Setup-<version>.exe`) is made
 with PyInstaller and bundles the CPython runtime and the third-party Python packages the
-companion uses with all its extras: websockets, psutil, keyring, Pillow, pystray, pynput, bleak,
+companion uses on Windows: websockets, psutil, keyring, Pillow, pystray, bleak,
 the winrt packages, gtfs-realtime-bindings, protobuf and their dependencies. Each keeps its own
 license.
 
-Two of them are under the GNU Lesser General Public License v3.0:
+One of them is under the GNU Lesser General Public License v3.0:
 
 - pystray (https://pypi.org/project/pystray/, source at https://github.com/moses-palmer/pystray)
-- pynput (https://pypi.org/project/pynput/, source at https://github.com/moses-palmer/pynput)
 
-They are bundled unmodified. Their source is on their PyPI pages, and the companion's own
-source, which this repository holds, can be rebuilt with another version of either
+It is bundled unmodified. Its source is on its PyPI page, and the companion's own
+source, which this repository holds, can be rebuilt with another version of it
 (`companion/release/build.ps1`).
 
 At build time `companion/release/collect_licenses.py` copies the license files of every

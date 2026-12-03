@@ -194,3 +194,34 @@ def test_unquoted_form_through_bash_and_powershell(run_in_shell):
         for f in run_in_shell.spool.glob("*.json"):
             f.unlink()
         check_hook_result(*run_in_shell(argv))
+
+
+def test_windows_tray_responds_to_wm_close_and_queryendsession():
+    pystray = pytest.importorskip("pystray")
+    import ctypes
+    from ctypes import wintypes
+
+    from bureau import tray
+
+    u = ctypes.WinDLL("user32", use_last_error=True)
+    u.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+    u.FindWindowW.restype = wintypes.HWND
+    u.SendMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u.SendMessageW.restype = ctypes.c_ssize_t
+    u.PostMessageW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+    u.PostMessageW.restype = wintypes.BOOL
+
+    title = f"{tray.TRAY_WINDOW_TITLE}Test-{os.getpid()}"
+    icon = pystray.Icon("bureau-smoke", tray.make_icon("#2fb344", 32), "Bureau smoke")
+    tray._install_win32_shutdown(icon)
+    observed = {}
+
+    def setup(ic):
+        tray._set_win32_window_title(ic, title)
+        hwnd = u.FindWindowW(None, title)
+        observed["found"] = bool(hwnd and hwnd == ic._hwnd)
+        observed["query_end"] = int(u.SendMessageW(hwnd, tray.WM_QUERYENDSESSION, 0, 0))
+        u.PostMessageW(hwnd, tray.WM_CLOSE, 0, 0)
+
+    icon.run(setup)
+    assert observed == {"found": True, "query_end": 1}

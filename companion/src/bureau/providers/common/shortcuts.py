@@ -55,10 +55,7 @@ class BaseShortcutRunner(ShortcutRunner):
             if not webbrowser.open(s.target):
                 raise ActionError("not found")      # no browser to hand it to
         elif s.kind == "keys":
-            if not _has_pynput():
-                log.warning("key shortcuts need: uv sync --extra keys")
-                raise ActionError("missing dependency")
-            press_keys(s.target)
+            self.press_keys(s.target)
         elif s.kind == "command":
             # Never through a shell: the line is split into a program and its arguments.
             # Windows takes a command line string natively (CreateProcess, no cmd.exe);
@@ -80,6 +77,12 @@ class BaseShortcutRunner(ShortcutRunner):
             raise ActionError("not supported")
 
     is_windows = False
+
+    def press_keys(self, combo: str) -> None:
+        if not _has_pynput():
+            log.warning("key shortcuts need: uv sync --extra keys")
+            raise ActionError("missing dependency")
+        press_keys(combo)
 
     def open_app(self, target: str) -> None:
         raise NotImplementedError

@@ -105,7 +105,7 @@ icon = "terminal"
 id = "mute"
 label = "Mic mute"
 kind = "keys"
-target = "ctrl+shift+m"  # needs: uv sync --extra keys
+target = "ctrl+shift+m"  # macOS/Linux need: uv sync --extra keys
 icon = "mic_off"
 
 [[shortcuts]]
