@@ -5,8 +5,9 @@ use std::path::Path;
 use bureau_core::config::Config;
 use bureau_core::lock::{InstanceLock, LOCK_NAME};
 use bureau_core::secrets::SECRETS;
+use bureau_core::text::printable;
 use bureau_core::tls::{fingerprint, load_cert};
-use bureau_providers::{Stats, system_stats_sources};
+use bureau_providers::{NowPlaying, Stats, system_stats_sources};
 
 pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
     println!(
@@ -15,10 +16,11 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
         crate::os_name(),
         std::env::consts::ARCH
     );
-    println!("Config      {}", dir.display());
+    println!("Config      {}", printable(&dir.display().to_string(), 260));
     println!(
         "Board       {} (encrypted port {})",
-        cfg.board.host, cfg.board.tls_port
+        printable(&cfg.board.host, 253),
+        cfg.board.tls_port
     );
     match load_cert(dir) {
         Ok(Some((_, der))) => println!("Certificate pinned, fingerprint {}", fingerprint(&der)),
@@ -38,7 +40,9 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
                 } else {
                     // Only the target name is shown, never the value.
                     match k.find(s.keyring_user) {
-                        Ok(Some((_, target))) => format!("found (Credential Manager: {target})"),
+                        Ok(Some((_, target))) => {
+                            format!("found (Credential Manager: {})", printable(&target, 128))
+                        }
                         Ok(None) => "missing".into(),
                         Err(e) => format!("unreadable: {e}"),
                     }
@@ -136,18 +140,48 @@ fn media() {
         println!("Media       not supported on this OS yet");
         return;
     };
-    let np = provider.now_playing();
+    println!("{}", media_line(&provider.now_playing()));
+}
+
+/// The `Media` line. Title, artist and app name are set by whatever app is playing, so they are
+/// cleaned (no escape sequences, no line breaks) and clipped before they reach the terminal.
+fn media_line(np: &NowPlaying) -> String {
     match (np.title.as_deref(), np.artist.as_deref()) {
-        (Some(title), artist) => println!(
+        (Some(title), artist) => format!(
             "Media       {} — {} ({}{})",
-            artist.unwrap_or("?"),
-            title,
+            printable(artist.unwrap_or("?"), 96),
+            printable(title, 96),
             if np.playing { "playing" } else { "paused" },
             np.app
                 .as_deref()
-                .map(|a| format!(", {a}"))
+                .map(|a| format!(", {}", printable(a, 32)))
                 .unwrap_or_default()
         ),
-        (None, _) => println!("Media       nothing playing"),
+        (None, _) => "Media       nothing playing".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn media_text_from_the_player_cannot_move_the_cursor_or_forge_lines() {
+        let np = NowPlaying {
+            playing: true,
+            title: Some("Song\x1b[2J\r\nSign-in     ready".into()),
+            artist: Some("Band\x1b]0;owned\x07".into()),
+            app: Some("App\r\nMedia       fake".into()),
+            ..NowPlaying::default()
+        };
+        let line = media_line(&np);
+        assert!(!line.contains('\x1b') && !line.contains('\r') && !line.contains('\n'));
+        assert!(!line.contains('\x07'));
+        assert!(line.contains("Song"), "{line}");
+        let long = NowPlaying {
+            title: Some("x".repeat(500)),
+            ..np
+        };
+        assert!(media_line(&long).len() < 200);
     }
 }
