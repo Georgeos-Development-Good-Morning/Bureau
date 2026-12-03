@@ -229,7 +229,7 @@ static void weather_build(lv_obj_t *t, ui_pal_t p)
 static uint32_t weather_tint(int kind, bool day)
 {
     uint32_t base = ui_pal(UI_ID_WEATHER).bg;
-    if (TK.fill_tiles) return base;
+    if (TK.fill_tiles || kind < 0) return base;
     uint32_t c;
     int pct;
     switch (kind) {
@@ -248,14 +248,18 @@ static void weather_refresh(void)
 {
     if (!g_ui.weather.valid) return;
     const ui_weather_t *w = &g_ui.weather;
-    int kind = ui_wx_kind(w->code);
-    if (s_wx_drawn != kind * 2 + w->is_day) {
-        s_wx_drawn = kind * 2 + w->is_day;
+    bool known = w->code >= 0;  // the forecast may leave the conditions out
+    int kind = known ? ui_wx_kind(w->code) : -1;
+    int key = known ? kind * 2 + w->is_day : 99;  // 99: no icon
+    if (s_wx_drawn != key) {
+        s_wx_drawn = key;
         uint32_t bg = weather_tint(kind, w->is_day);
         s_tile[T_WEATHER].pal.bg = bg;
         if (!TK.fill_tiles) ui_bg(s_tile[T_WEATHER].obj, bg);
-        ui_wx_icon(s_wx_icon, 60, kind, w->is_day, bg);
+        if (known) ui_wx_icon(s_wx_icon, 60, kind, w->is_day, bg);
+        else lv_obj_clean(s_wx_icon);
     }
+    uint32_t stale = TK.fill_tiles ? s_tile[T_WEATHER].pal.fg2 : TK.text3;
     char buf[64];
     snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
     set_text(s_wx_temp, buf);
@@ -264,7 +268,10 @@ static void weather_refresh(void)
     ui_wx_temperature(low, sizeof(low), w->low);
     snprintf(buf, sizeof(buf), "High %s   Low %s", high, low);
     set_text(s_wx_hi, buf);
-    set_text(s_wx_text, ui_wx_text(kind));
+    bool range = w->high > UI_WX_NONE / 2 || w->low > UI_WX_NONE / 2;
+    ui_text_color(s_wx_hi, range ? s_tile[T_WEATHER].pal.fg2 : stale);
+    set_text(s_wx_text, known ? ui_wx_text(kind) : UI_DASH);
+    ui_text_color(s_wx_text, known ? s_tile[T_WEATHER].pal.fg : stale);
 }
 
 static void weather_place(void)
@@ -642,11 +649,8 @@ static void agenda_refresh(void)
     }
     char buf[64];
     if (g_ui.n_countdowns > 0) {
-        const ui_countdown_t *e = &g_ui.countdowns[0];
-        for (int i = 1; i < g_ui.n_countdowns; i++) {
-            if (g_ui.countdowns[i].days < e->days) e = &g_ui.countdowns[i];
-        }
-        int days = e->days < 0 ? 0 : e->days;
+        const ui_countdown_t *e = ui_countdown_next();
+        int days = e->days;
         set_text(s_ag_title, e->title);
         if (days == 0) {
             // Today: the word is the hero, in the largest size that fits.
@@ -672,9 +676,14 @@ static void agenda_refresh(void)
             ui_show(s_ag_num.value, true);
             lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
             ui_metric_pos(&s_ag_num, -2, 16);
-            snprintf(buf, sizeof(buf), "%d", days);
-            ui_metric_set(&s_ag_num, buf, days == 1 ? "day" : "days");
-            ui_metric_color(&s_ag_num, days <= 3 && !TK.fill_tiles ? TK.id[UI_ID_AGENDA] : p.fg);
+            if (days < 0) {  // unknown: a dash, no unit
+                ui_metric_set(&s_ag_num, NULL, NULL);
+                if (TK.fill_tiles) ui_text_color(s_ag_num.value, p.fg2);  // text3 is lost on a filled tile
+            } else {
+                snprintf(buf, sizeof(buf), "%d", days);
+                ui_metric_set(&s_ag_num, buf, days == 1 ? "day" : "days");
+                ui_metric_color(&s_ag_num, days <= 3 && !TK.fill_tiles ? TK.id[UI_ID_AGENDA] : p.fg);
+            }
             lv_obj_set_style_text_font(s_ag_title, FT.label, 0);
             lv_obj_set_size(s_ag_title, w, 2 * lv_font_get_line_height(FT.label));
             lv_obj_align(s_ag_title, LV_ALIGN_BOTTOM_LEFT, 0, 2);

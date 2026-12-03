@@ -176,7 +176,7 @@ typedef struct {
 
 typedef struct {
     char title[64];
-    int days;        // 0 = today
+    int days;        // 0 = today; < 0 = unknown (the computer sent none)
     int month, day;  // 1-12, 1-31
 } ui_countdown_t;
 

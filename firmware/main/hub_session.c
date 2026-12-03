@@ -149,8 +149,8 @@ static bool kconfig_token_is_default(void)
 // "change-me", which anyone could guess) and those handed out by pairing.
 // Both are always checked, each in constant time. After a wrong one, the peer that
 // sent it is paused: see hub_auth_attempt().
-// Runs in the web server task only (WebSocket hello and POST /update; `pair` uses the same
-// pauses), so s_auth needs no lock.
+// Runs in a web server task (WebSocket hello and the /update and /debug tokens; `pair` uses the
+// same pauses). There are two (HTTP and HTTPS): s_auth relies on session_lock in hub_server.c.
 static hub_token_result_t check_token(uint32_t peer, const char *got)
 {
     if (!got) got = "";  // no token is a wrong token

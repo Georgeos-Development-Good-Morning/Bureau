@@ -143,8 +143,9 @@ async def test_stale_stats_become_null(monkeypatch):
     assert (await stats.read())["gpu"] == {"load": 42.0}
     flaky.fail = True
     assert (await stats.read())["gpu"] == {"load": 42.0}      # briefly: the last numbers
-    monkeypatch.setattr(feeds, "STATS_STALE_S", 0.0)
-    await asyncio.sleep(0.01)
+    # Any age counts as stale. (0.0 plus a 10 ms sleep failed on Windows, whose monotonic clock
+    # can stay on the same 15.6 ms tick.)
+    monkeypatch.setattr(feeds, "STATS_STALE_S", -1.0)
     out = await stats.read()
     assert out["gpu"] == {"load": None} and out["ram"] == {"used_mb": None, "total_mb": None}
 

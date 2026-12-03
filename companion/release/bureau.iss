@@ -1,4 +1,4 @@
-; Inno Setup 6 script for the Bureau companion (Windows). build.ps1 compiles it with
+; Inno Setup 6 or 7 script for the Bureau companion (Windows). build.ps1 compiles it with
 ; /DAppVersion /DSourceDir (the PyInstaller folder) /DOutputDir /DIconFile.
 ; Per-user install (no admin) to %LOCALAPPDATA%\Programs\Bureau.
 ; %APPDATA%\bureau (config.toml, pairing) is never touched, not even on uninstall.

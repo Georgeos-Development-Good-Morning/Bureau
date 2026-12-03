@@ -33,7 +33,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from . import tls
+from . import protocol, tls
 from .board import BoardLink, CredentialError, certificate_changed, validate_token
 from .paths import config_dir
 from .single_instance import InstanceLock
@@ -233,7 +233,7 @@ def discover(timeout: float = 2.0) -> list[Board]:
 
 # ---- the exchange -------------------------------------------------------------------------------
 def pair_message(code: str, name: str, version: str, os_name: str) -> str:
-    return json.dumps({"v": 1, "type": "pair", "data": {
+    return json.dumps({"v": protocol.VERSION, "type": "pair", "data": {
         "code": code, "companion": {"name": name, "version": version, "os": os_name}}},
         separators=(",", ":"))
 
@@ -441,6 +441,9 @@ def run(host: str | None, port: int | None, cfg_host: str, cfg_port: int, name: 
         token = asyncio.run(request_token(link, code, name or computer_name(), __version__, os_name))
     except PairError as e:
         out(f"pairing failed: {e}")
+        return 1
+    except protocol.ProtocolError as e:
+        out(f"pairing failed: the board's answer made no sense ({printable(e, 120)})")
         return 1
     except (OSError, asyncio.TimeoutError) as e:
         if certificate_changed(e):

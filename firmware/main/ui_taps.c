@@ -62,6 +62,8 @@ const char *ui_taps_tap(int i, int verb, int on, int32_t arg)
         if (verb == TAP_SET && t->verb == TAP_SET && t->on == on) return NULL;
     }
     const ui_light_t *l = &g_ui.lights[i];
+    // A scene the light doesn't have is refused before anything changes.
+    if (verb == TAP_SCENE && (arg < 0 || arg >= l->n_scenes)) return NULL;
     snprintf(t->id, sizeof(t->id), "%s", l->id);
     t->verb = verb;
     t->on = on;
@@ -80,7 +82,6 @@ const char *ui_taps_tap(int i, int verb, int on, int32_t arg)
     case TAP_RGB: snprintf(what, sizeof(what), "rgb:%06X", (unsigned)(arg & 0xFFFFFF)); break;
     case TAP_CT: snprintf(what, sizeof(what), "ct:%d", (int)arg); break;
     case TAP_SCENE:  // the light's own scene: no more confirmable than an Apple one
-        if (arg < 0 || arg >= l->n_scenes) return NULL;
         snprintf(what, sizeof(what), "scene:%s", l->scenes[arg].id);
         snprintf(t->label, sizeof(t->label), "%s", l->scenes[arg].name);
         state = TAP_SENT;

@@ -78,16 +78,24 @@ static void set_text(lv_obj_t *l, const char *s)
 
 static uint32_t ink(void) { return TK.dark ? 0xFFFFFF : 0x000000; }
 
-static uint32_t page_bg(void) { return ui_mix(ui_music_accent(), TK.bg, TK.dark ? 16 : 12); }
+// The page takes the new track's tint at once; only the small accent objects fade (a
+// full-screen redraw on every frame of the fade is too much for software rendering).
+static uint32_t page_bg(void) { return ui_mix(ui_music_accent_target(), TK.bg, TK.dark ? 16 : 12); }
+
+// Sets a large object's background only when it changes: setting it redraws the object.
+static void bg_once(lv_obj_t *o, uint32_t c)
+{
+    if (!lv_color_eq(lv_obj_get_style_bg_color(o, LV_PART_MAIN), UI_HEX(c))) ui_bg(o, c);
+}
 
 // ---- colours --------------------------------------------------------------------------------
 static void paint(void)
 {
     uint32_t acc = ui_music_accent(), bg = page_bg();
     // The page, header included, sits on the track's colour.
-    lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
-    ui_bg(s_root, bg);
-    ui_bg(s_ph, ui_mix(acc, TK.surface, TK.dark ? 26 : 18));
+    if (lv_obj_get_style_bg_opa(s_root, LV_PART_MAIN) != LV_OPA_COVER) lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
+    bg_once(s_root, bg);
+    bg_once(s_ph, ui_mix(ui_music_accent_target(), TK.surface, TK.dark ? 26 : 18));  // 352 px square
     ui_icon_color(s_ph_note, ui_mix(acc, ink(), 80));
     ui_eq_color(&s_eq, acc);
     ui_eq_color(&s_mini, acc);

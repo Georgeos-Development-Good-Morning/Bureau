@@ -58,7 +58,17 @@ def test_checks_reject_what_the_board_would_not_show():
     assert CHECKS["countdowns"]({"events": [{"title": "b", "days": 5, "date": "2026-12-04"},
                                             {"title": "a", "days": 1, "date": "2026-11-30"}]})
     assert CHECKS["countdowns"]({})
+    assert CHECKS["countdowns"]({"events": [{"title": "Past", "days": -1, "date": "2026-12-01"}]})
     assert CHECKS["config"]({"shortcuts": [{"id": "x" * 24}]})
     assert CHECKS["config"]({"shortcuts": [{"id": "tab\tbed"}]})
     assert CHECKS["config"]({"shortcuts": [{"label": "No id"}]})
     assert CHECKS["config"]({"shortcuts": [{"id": "vscode"}]}) == []
+
+
+def test_documented_unknown_statuses_have_examples():
+    """PROTOCOL.md documents `unknown` for transit lines and CI runs: both halves see one."""
+    def statuses(kind: str, key: str) -> set:
+        return {item.get("status") for p in FIXTURES.glob(f"{kind}/*.json")
+                for item in json.loads(p.read_text(encoding="utf-8"))["data"].get(key, [])}
+    assert "unknown" in statuses("transit", "lines")
+    assert "unknown" in statuses("github", "ci")

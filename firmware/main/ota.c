@@ -108,6 +108,19 @@ static const char *version_error(const char *img, const oc_grant_t *grant)
 
 static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, const oc_grant_t *grant);
 
+// The running firmware is still on trial (just updated, not yet confirmed): esp_ota_begin()
+// would refuse, and the Allow tap would be wasted. Says when to try again.
+static esp_err_t refuse_unconfirmed(httpd_req_t *req)
+{
+    int64_t up_s = esp_timer_get_time() / 1000000;
+    int wait_s = up_s < CONFIRM_AFTER_S ? (int)(CONFIRM_AFTER_S - up_s) + 5 : 10;
+    char why[96];
+    snprintf(why, sizeof(why), "the board just updated; try again in %d s\n", wait_s);
+    ESP_LOGW(TAG, "update refused: running firmware not confirmed yet");
+    httpd_resp_set_status(req, "503 Service Unavailable");
+    return httpd_resp_sendstr(req, why);
+}
+
 // POST /update: the body is the image. Headers: X-Bureau-Grant (from /update/request),
 // X-Bureau-Force: 1 needs a grant that permitted a downgrade.
 esp_err_t ota_update_handler(httpd_req_t *req)
@@ -240,6 +253,10 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
 
     if (err != ESP_OK) {
         if (handle) esp_ota_abort(handle);
+        if (err == ESP_ERR_OTA_ROLLBACK_INVALID_STATE) {
+            show(-1);
+            return refuse_unconfirmed(req);
+        }
         return fail_write(req, err == ESP_ERR_INVALID_ARG || err == ESP_ERR_OTA_VALIDATE_FAILED
                              ? HTTPD_400_BAD_REQUEST : HTTPD_500_INTERNAL_SERVER_ERROR,
                     err == ESP_ERR_OTA_VALIDATE_FAILED ? INVALID_IMAGE : why);

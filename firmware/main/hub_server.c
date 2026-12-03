@@ -7,8 +7,8 @@
 // Two servers: HTTP on port 80 (the phone's shopping page, and until plaintext is switched off
 // also /ws, /update and /debug) and HTTPS on 443 with the board's own certificate
 // (tls_identity.c) for /ws, /update and /debug. Which route each serves, and who may call it,
-// is one table (ROUTES below) and one decision (hub_route_gate, docs/adr/0004). Each server runs
-// its own task, so every call into the
+// is one table (HUB_ROUTES, hub_routes.c) and one decision (hub_route_gate, docs/adr/0004).
+// Each server runs its own task, so every call into the
 // session goes through session_lock: the session is single-threaded by contract (docs/adr/0001)
 // and handles one message at a time (hub_messages.c's one buffer). A socket is written from the
 // task of the server that owns it.
@@ -34,6 +34,7 @@
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hub_session.h"
+#include "hub_routes.h"
 #include "net.h"
 #include "ota.h"
 #include "ota_ask.h"
@@ -263,45 +264,24 @@ static bool host_ok(httpd_req_t *req)
 }
 
 // ---- the routes -----------------------------------------------------------------------------
-// Every route the board serves: its path, the handler (in the module that owns the feature), the
-// kind that says who may call it (hub_route_gate), and which listener serves it. The listeners
-// are registered from this table alone.
-//
-// `plain` is the "port 80 may serve this" column. Phase 6 of docs/WSS_PLAN.md (no plaintext /ws,
-// /update, /debug) is flipping the three PLAIN_* values below to false; the gate then refuses
-// those routes on port 80 too (the routes are not registered there at all).
-// `tls`: served on :443. The shopping page is plain only: a phone browser would warn about the
-// self-signed certificate on every visit.
-#define PLAIN_WS     true
-#define PLAIN_UPDATE true
-#define PLAIN_DEBUG  true
-
-typedef struct {
-    const char *path;
-    httpd_method_t method;
-    esp_err_t (*handler)(httpd_req_t *req);
-    hub_route_kind_t kind;
-    bool plain;
-    bool tls;
-    bool websocket;
-} route_t;
-
+// Every route the board serves, and which listener serves it, is a row of HUB_ROUTES
+// (hub_routes.c, checked by the host tests). The handlers live in the modules that own the
+// features; the listeners are registered from that table alone.
 static esp_err_t ws_handler(httpd_req_t *req);
 
-static const route_t ROUTES[] = {
-    {"/ws", HTTP_GET, ws_handler, HUB_ROUTE_WS, PLAIN_WS, true, true},
+static esp_err_t (*const HANDLERS[HUB_H_COUNT])(httpd_req_t *req) = {
+    [HUB_H_WS] = ws_handler,
 #ifdef CONFIG_BUREAU_SHOPPING
-    {"/", HTTP_GET, shopping_page_handler, HUB_ROUTE_PAGE, true, false, false},
-    {"/api/shopping", HTTP_GET, shopping_list_handler, HUB_ROUTE_PAGE, true, false, false},
-    {"/api/shopping", HTTP_POST, shopping_command_handler, HUB_ROUTE_PAGE_POST, true, false, false},
+    [HUB_H_SHOPPING_PAGE] = shopping_page_handler,
+    [HUB_H_SHOPPING_LIST] = shopping_list_handler,
+    [HUB_H_SHOPPING_COMMAND] = shopping_command_handler,
 #endif
-    {"/update", HTTP_POST, ota_update_handler, HUB_ROUTE_UPDATE, PLAIN_UPDATE, true, false},
-    {"/update/request", HTTP_POST, ota_ask_request_handler, HUB_ROUTE_UPDATE, PLAIN_UPDATE, true, false},
-    {"/update/status", HTTP_GET, ota_ask_status_handler, HUB_ROUTE_UPDATE, PLAIN_UPDATE, true, false},
-    {"/debug/screenshot", HTTP_GET, debug_screenshot_handler, HUB_ROUTE_DEBUG, PLAIN_DEBUG, true, false},
-    {"/debug/perf", HTTP_GET, debug_perf_handler, HUB_ROUTE_DEBUG, PLAIN_DEBUG, true, false},
+    [HUB_H_UPDATE] = ota_update_handler,
+    [HUB_H_UPDATE_REQUEST] = ota_ask_request_handler,
+    [HUB_H_UPDATE_STATUS] = ota_ask_status_handler,
+    [HUB_H_DEBUG_SCREENSHOT] = debug_screenshot_handler,
+    [HUB_H_DEBUG_PERF] = debug_perf_handler,
 };
-#define ROUTE_COUNT (sizeof(ROUTES) / sizeof(ROUTES[0]))
 
 static bool token_from_header(void *ctx)
 {
@@ -316,7 +296,7 @@ static bool token_from_header(void *ctx)
 
 // The one adapter between esp_http_server and hub_route_gate: reads the headers, asks, and sends
 // the refusal. True when the request may go on.
-static bool route_enter(httpd_req_t *req, const route_t *route)
+static bool route_enter(httpd_req_t *req, const hub_route_t *route)
 {
     // An Origin or Host that doesn't fit is not one of ours: pass something that fails the checks.
     char origin[96] = "", host[96] = "";
@@ -355,9 +335,9 @@ static bool route_enter(httpd_req_t *req, const route_t *route)
 // What every route but the WebSocket is registered with: the gate, then the route's handler.
 static esp_err_t route_dispatch(httpd_req_t *req)
 {
-    const route_t *route = req->user_ctx;
+    const hub_route_t *route = req->user_ctx;
     if (!route_enter(req, route)) return ESP_FAIL;
-    return route->handler(req);
+    return HANDLERS[route->handler](req);
 }
 
 // Browsers let any web page open a WebSocket to any host but always say which page did it; the
@@ -376,25 +356,18 @@ static esp_err_t ws_pre_handshake(httpd_req_t *req)
     return ESP_OK;
 }
 
-static bool route_served(const route_t *r, bool tls) { return tls ? r->tls : r->plain; }
-
-// How many rows a listener registers: its config's max_uri_handlers (the IDF default is 8).
-static uint16_t route_slots(bool tls)
-{
-    uint16_t n = 0;
-    for (size_t i = 0; i < ROUTE_COUNT; i++) n += route_served(&ROUTES[i], tls);
-    return n;
-}
+static bool route_served(const hub_route_t *r, bool tls) { return tls ? r->tls : r->plain; }
 
 static bool register_routes(httpd_handle_t server, bool tls)
 {
     bool ok = true;
-    for (size_t i = 0; i < ROUTE_COUNT; i++) {
-        const route_t *r = &ROUTES[i];
+    for (size_t i = 0; i < HUB_ROUTE_COUNT; i++) {
+        const hub_route_t *r = &HUB_ROUTES[i];
         if (!route_served(r, tls)) continue;
-        httpd_uri_t uri = {.uri = r->path, .method = r->method, .handler = route_dispatch, .user_ctx = (void *)r};
+        httpd_uri_t uri = {.uri = r->path, .method = r->post ? HTTP_POST : HTTP_GET, .handler = route_dispatch,
+                           .user_ctx = (void *)r};
         if (r->websocket) {
-            uri.handler = r->handler;
+            uri.handler = HANDLERS[r->handler];
             uri.is_websocket = true;
             uri.ws_pre_handshake_cb = ws_pre_handshake;
         }
@@ -596,7 +569,7 @@ void hub_server_trust_socket(int fd)
     sock_recv_timeout(fd, RECV_WAIT_S);
 }
 
-// HTTPS on 443 with the board's own certificate: the routes of ROUTES with `tls`, never the shopping page
+// HTTPS on 443 with the board's own certificate: the routes of HUB_ROUTES with `tls`, never the shopping page
 // (a phone browser would warn about the self-signed certificate on every visit).
 static bool start_tls(void)
 {
@@ -619,7 +592,7 @@ static bool start_tls(void)
     sc.tls_handshake_timeout_ms = PREAUTH_WAIT_S * 1000;
     sc.httpd.recv_wait_timeout = PREAUTH_WAIT_S;
     sc.httpd.send_wait_timeout = RECV_WAIT_S;
-    sc.httpd.max_uri_handlers = route_slots(true);
+    sc.httpd.max_uri_handlers = hub_route_slots(true);
     esp_err_t err = httpd_ssl_start(&s_tls, &sc);
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "https server failed to start (%s)", esp_err_to_name(err));
@@ -662,7 +635,7 @@ void hub_server_start(void)
     cfg.max_open_sockets = 6;  // the companion, plus a phone browser on the shopping page
     cfg.recv_wait_timeout = PREAUTH_WAIT_S;
     cfg.send_wait_timeout = RECV_WAIT_S;
-    cfg.max_uri_handlers = route_slots(false);
+    cfg.max_uri_handlers = hub_route_slots(false);
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "http server failed to start");
         return;

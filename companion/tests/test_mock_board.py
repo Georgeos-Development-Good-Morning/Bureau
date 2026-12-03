@@ -1,0 +1,84 @@
+"""The mock board keeps the firmware's transport rules (PROTOCOL.md, "Transport" and "Binary
+frames"; hub_session.c, hub_proto.c), so the end-to-end tests catch what a real board would refuse."""
+
+import asyncio
+
+import pytest
+import websockets
+
+from bureau import protocol
+from bureau.protocol import Message
+from bureau.tools.mock_board import CHECKS, PREAUTH_MAX, TEXT_MAX, MockBoard
+
+
+async def _signed_in(board):
+    server = await websockets.serve(board.handler, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    ws = await websockets.connect(f"ws://127.0.0.1:{port}", max_size=None)
+    await ws.send(Message("hello", {"token": "t", "companion": {"name": "test"}}).encode())
+    assert protocol.decode(await ws.recv()).type == "welcome"
+    return server, ws
+
+
+async def _until(predicate, timeout=2.0):
+    for _ in range(int(timeout / 0.02)):
+        if predicate():
+            return
+        await asyncio.sleep(0.02)
+    raise AssertionError("timed out")
+
+
+async def test_bad_json_after_hello_is_ignored_not_the_end():
+    board = MockBoard("t", quiet=True)
+    server, ws = await _signed_in(board)
+    await ws.send("{not json")
+    await ws.send(Message("lyrics", {"line": ""}).encode())
+    await _until(lambda: board.received)
+    assert board.received[0].type == "lyrics"
+    assert any("not a valid JSON message" in p for p in board.problems)
+    await ws.close()
+    server.close()
+
+
+async def test_text_frame_over_16_kib_drops_the_connection():
+    board = MockBoard("t", quiet=True)
+    server, ws = await _signed_in(board)
+    big = Message("lyrics", {"line": "x" * TEXT_MAX}).encode()
+    await ws.send(big)
+    with pytest.raises(websockets.ConnectionClosed):
+        await asyncio.wait_for(ws.recv(), 2)
+    assert not board.received and any("text frame" in p for p in board.problems)
+    server.close()
+
+
+async def test_frame_before_hello_over_2048_bytes_drops_the_connection():
+    board = MockBoard("t", quiet=True)
+    server = await websockets.serve(board.handler, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    async with websockets.connect(f"ws://127.0.0.1:{port}") as ws:
+        await ws.send(Message("hello", {"token": "t", "pad": "x" * PREAUTH_MAX}).encode())
+        with pytest.raises(websockets.ConnectionClosed):
+            await asyncio.wait_for(ws.recv(), 2)
+    assert board.hello is None and any("before hello" in p for p in board.problems)
+    server.close()
+
+
+async def test_binary_frame_of_unknown_kind_or_format_is_flagged():
+    board = MockBoard("t", quiet=True)
+    server, ws = await _signed_in(board)
+    await ws.send(b"BA\x01\x01\x00\x00\x00\x00")     # "no cover": fine
+    await ws.send(b"BA\x02\x01\x00\x00\x00\x00")     # kind 2: the board ignores it
+    await ws.send(b"BA\x01\x02\x00\x00\x00\x00")     # format 2: likewise
+    await _until(lambda: len(board.binary) == 3)
+    assert [p for p in board.problems if "kind" in p] == [
+        "binary frame of kind 2, format 1: the board ignores it",
+        "binary frame of kind 1, format 2: the board ignores it"]
+    await ws.close()
+    server.close()
+
+
+def test_brightness_zero_is_accepted_like_the_firmware():
+    light = {"id": "desk", "kind": "light", "on": True, "can_on_off": True}
+    assert CHECKS["lights"]({"lights": [{**light, "brightness": 0}]}) == []
+    assert CHECKS["lights"]({"lights": [{**light, "brightness": 101}]})
+    assert CHECKS["lights"]({"lights": [{**light, "brightness": -1}]})

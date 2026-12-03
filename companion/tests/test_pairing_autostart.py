@@ -314,3 +314,21 @@ def test_ota_recognises_signed_images():
     assert is_signed(signed)
     assert not is_signed(signed[:-1])
     assert not is_signed(body + bytes([0xE7, 0x01]) + b"\xff" * 4094)   # ECDSA V1 block: not ours
+
+
+def test_pair_message_carries_the_protocol_version():
+    import json
+    from bureau import protocol
+    assert json.loads(pairing.pair_message("012345", "pc", "0.1.0", "linux"))["v"] == protocol.VERSION
+
+
+def test_pair_command_reports_a_garbled_answer(monkeypatch):
+    from bureau import protocol
+
+    async def garbled(*a, **kw):
+        raise protocol.ProtocolError("not JSON: nested too deep")
+    monkeypatch.setattr(pairing, "request_token", garbled)
+    out = []
+    rc = pairing.run("127.0.0.1", 1, "bureau.local", 80, "pc", ask=lambda _p: "123456", plaintext=True,
+                     save=lambda t: pytest.fail("saved"), out=out.append)
+    assert rc == 1 and "made no sense" in out[-1]

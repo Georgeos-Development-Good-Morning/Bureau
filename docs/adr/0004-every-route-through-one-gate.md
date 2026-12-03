@@ -8,14 +8,16 @@ apart: `ws_origin_check` in `hub_server.c` (a page of the board's own site, with
 register lists kept by hand in `hub_server.c`. Turning plaintext off (docs/WSS_PLAN.md, phase 6)
 meant finding every one of them.
 
-Now `hub_server.c` owns one table, `ROUTES[]`: path, method, handler, a kind, and a column per
-listener. Both servers are registered from it. The kind says who may call: `hub_route_gate()`
-(`hub_proto.c`, pure, tested in `tests/test_hub.c` for every kind against Origin, Host, paired,
-token, listener and setting) returns "go on" or a status (401, 403, 421) and a sentence. One
-adapter in `hub_server.c` reads the headers, asks, and sends the refusal; every route but the
-WebSocket is registered through one wrapper that does this before its handler runs. The WebSocket
-is gated in the pre-handshake callback, the only place ESP-IDF lets it be. The route modules
-(`ota.c`, `ota_ask.c`, `debug_web.c`, `shopping_web.c`) export handlers and register nothing.
+Now there is one table, `HUB_ROUTES[]` (`hub_routes.c`, pure data, every row checked in
+`tests/test_hub.c`): path, method, handler, a kind, and a column per listener. Both servers are
+registered from it; `hub_server.c` maps each row to its handler. The kind says who may call:
+`hub_route_gate()` (`hub_proto.c`, pure, tested in `tests/test_hub.c` for every kind against
+Origin, Host, paired, token, listener and setting) returns "go on" or a status (401, 403, 421)
+and a sentence. One adapter in `hub_server.c` reads the headers, asks, and sends the refusal;
+every route but the WebSocket is registered through one wrapper that does this before its
+handler runs. The WebSocket is gated in the pre-handshake callback, the only place ESP-IDF lets
+it be. The route modules (`ota.c`, `ota_ask.c`, `debug_web.c`, `shopping_web.c`) export handlers
+and register nothing.
 
 | Kind | Routes | Refused when |
 |---|---|---|
@@ -42,7 +44,8 @@ Any kind is also refused on a listener the table does not give it (`plain` colum
 
 ## Consequences
 
-- A new route is a row in `ROUTES[]` and, if none of the five kinds fit, a kind and its tests.
+- A new route is a row in `HUB_ROUTES[]` (and its handler in `hub_server.c`) and, if none of the
+  five kinds fit, a kind and its tests.
 - Phase 6 refuses a plaintext route with 403 today; if the plan keeps 426 for `/update*`, that is
   one line in `hub_route_gate`.
 - A refused update request (wrong token) no longer hides the update progress sheet; only the

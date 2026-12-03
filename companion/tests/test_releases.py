@@ -357,3 +357,27 @@ def test_guard_refuses_redirects_off_github():
                 "https://githubusercontent.com.evil.example/x"):
         with pytest.raises(urllib.error.URLError):
             releases._Guard().redirect_request(req, None, 302, "Found", {}, bad)
+
+
+def test_a_published_checksum_file_that_cannot_be_read_fails_closed():
+    sidecar = PUBLIC + ".sha256"
+    a = release_json(assets=[{"name": "bureau.bin", "browser_download_url": PUBLIC},
+                             {"name": "bureau.bin.sha256", "browser_download_url": sidecar}])
+
+    def get(url, headers=None, **kw):
+        if url == API_LIST:
+            return json.dumps([a]).encode()
+        raise OSError("down")
+    with pytest.raises(ReleaseError, match="checksum"):
+        releases.latest(REPO, "", want_bin, get)
+
+
+def test_http_get_turns_a_cut_short_reply_into_ReleaseError(monkeypatch):
+    import http.client
+
+    class Cut:
+        def open(self, req, timeout=0):
+            raise http.client.IncompleteRead(b"x", 10)
+    monkeypatch.setattr(releases, "_opener", Cut())
+    with pytest.raises(ReleaseError, match="incomplete"):
+        releases.http_get("https://api.github.com/x")

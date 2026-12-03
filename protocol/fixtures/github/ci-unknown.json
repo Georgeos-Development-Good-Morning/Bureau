@@ -1,0 +1,28 @@
+{
+  "v": 1,
+  "type": "github",
+  "data": {
+    "user": "octocat",
+    "total": 1284,
+    "streak": 12,
+    "weeks": [
+      "0123400",
+      "21"
+    ],
+    "counts": {
+      "prs": 3,
+      "reviews": 1,
+      "issues": 5
+    },
+    "ci": [
+      {
+        "repo": "bureau",
+        "status": "success"
+      },
+      {
+        "repo": "website",
+        "status": "unknown"
+      }
+    ]
+  }
+}

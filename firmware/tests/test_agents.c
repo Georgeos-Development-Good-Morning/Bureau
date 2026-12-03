@@ -133,6 +133,22 @@ static void test_text(void)
     CHECK(ui_degrees(-3.4f) == -3 && ui_degrees(21.5f) == 22 && strcmp(ui_temp_unit(), "°C") == 0);
     g_ui.set.on[SET_FAHRENHEIT] = true;
     CHECK(ui_degrees(0) == 32 && ui_degrees(-40) == -40 && strcmp(ui_temp_unit(), "°F") == 0);
+    char deg[16];
+    ui_degrees_text(deg, sizeof(deg), 21.5f);
+    CHECK(strcmp(deg, "71°") == 0);
+    ui_degrees_text(deg, sizeof(deg), UI_WX_NONE);  // left out of the forecast
+    CHECK(strcmp(deg, "\xE2\x80\x94") == 0);
+    g_ui.set.on[SET_FAHRENHEIT] = false;
+
+    // An agenda leaf's weekday comes from its date, so a daylight-saving change can't shift it:
+    // 00:30 on the Saturday before New York falls back, Monday 2 November is a Monday.
+    setenv("TZ", "EST5EDT,M3.2.0,M11.1.0", 1);
+    tzset();
+    struct tm today = {.tm_year = 126, .tm_mon = 9, .tm_mday = 31, .tm_hour = 0, .tm_min = 30, .tm_isdst = -1};
+    mktime(&today);
+    CHECK(ui_date_wday(&today, 11, 2) == 1 && ui_date_wday(&today, 10, 31) == 6);
+    CHECK(ui_date_wday(&today, 1, 1) == 5);  // passed: next year's (Friday 1 January 2027)
+    CHECK(ui_date_wday(&today, 4, 31) == -1 && ui_date_wday(&today, 0, 5) == -1 && ui_date_wday(&today, 13, 1) == -1);
 }
 
 // ---- agents -----------------------------------------------------------------------------------

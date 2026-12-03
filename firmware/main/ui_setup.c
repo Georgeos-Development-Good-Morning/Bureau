@@ -73,7 +73,7 @@ static lv_obj_t *frame(const char *title, int glyph, bool closes)
         s_root = ui_box(lv_layer_top());
         lv_obj_set_size(s_root, UI_SCREEN_W, UI_SCREEN_H);
         lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
-        g_ui.hold_ambient = true;
+        g_ui.hold_ambient |= UI_HOLD_SETUP;
     }
     lv_obj_clean(s_root);
     s_list = s_status = s_ta = s_kb = s_eye = s_connect = s_add = NULL;
@@ -475,8 +475,10 @@ static void shop_enable(void)
 
 static void shop_add(void)
 {
+    // The text area counts characters, not bytes: an accented item can be longer than the
+    // buffer, so it is cut between characters.
     char text[SHOP_TEXT_LEN];
-    strlcpy(text, lv_textarea_get_text(s_ta), sizeof(text));
+    hub_utf8_copy(text, sizeof(text), lv_textarea_get_text(s_ta));
     // Trim the ends; nothing left: nothing to add.
     char *a = text;
     while (*a == ' ') a++;
@@ -855,7 +857,7 @@ static void delete_root(void)
     display_set_sensitive(false);
     s_list = s_status = s_ta = s_kb = s_eye = s_connect = s_add = NULL;
     s_code_row = s_pair_bar = s_pair_left = s_pair_title = s_pair_text = s_pair_dot = s_pair_btn = NULL;
-    g_ui.hold_ambient = false;
+    g_ui.hold_ambient &= (uint8_t)~UI_HOLD_SETUP;
 }
 
 void ui_setup_close(void)
@@ -885,7 +887,8 @@ void ui_setup_event(int ev)
     case UI_EV_TICK:
         if (s_mode == MODE_PAIR) pair_refresh();
         // A board nobody can sign in to: show the pairing code once Wi-Fi works.
-        if (!s_pair_offered && !s_root && net_connected() && pair_no_credentials() && !ui_ambient_active()) {
+        if (!s_pair_offered && !s_root && net_connected() && pair_no_credentials() && !ui_ambient_active() &&
+            !ui_selftest_is_open()) {
             ui_setup_pair_open();
         }
         break;
@@ -904,13 +907,13 @@ void ui_setup_rebuilt(void)
     int m = s_reopen;
     s_reopen = MODE_NONE;
     if (m == MODE_WIFI) {
-        g_ui.hold_ambient = true;
+        g_ui.hold_ambient |= UI_HOLD_SETUP;
         wifi_screen(s_screen == UI_WIFI_PASSWORD ? UI_WIFI_LIST : s_screen);
     } else if (m == MODE_PAIR) {
         s_pair_shown = -1;
         pair_build();
     } else if (m == MODE_SHOP) {
-        g_ui.hold_ambient = true;
+        g_ui.hold_ambient |= UI_HOLD_SETUP;
         shop_build();  // what was typed is lost with a theme change; rare while typing
     }
 }

@@ -394,8 +394,8 @@ void hub_parse_stats(const cJSON *data, ui_stats_t *s)
         .gpu_temp = num_or(gpu, "temp", -1, -1, 1000),
         .vram_used_mb = int_or(gpu, "vram_used_mb", 0, 0, BIG),
         .vram_total_mb = int_or(gpu, "vram_total_mb", 0, 0, BIG),
-        .net_down_kbps = num_or(net, "down_kbps", 0, 0, 1e9f),
-        .net_up_kbps = num_or(net, "up_kbps", 0, 0, 1e9f),
+        .net_down_kbps = num_or(net, "down_kbps", -1, 0, 1e9f),   // null or missing: unknown (-1)
+        .net_up_kbps = num_or(net, "up_kbps", -1, 0, 1e9f),
         .disk_used_gb = num_or(disk, "used_gb", 0, 0, 1e9f),
         .disk_total_gb = num_or(disk, "total_gb", 0, 0, 1e9f),
     };
@@ -579,7 +579,7 @@ int hub_parse_countdowns(const cJSON *data, ui_countdown_t *events)
         if (!title) continue;
         ui_countdown_t *e = &events[n++];
         hub_utf8_copy(e->title, sizeof(e->title), title);
-        e->days = int_or(item, "days", 0, -100000, 100000);
+        e->days = int_or(item, "days", -1, -100000, 100000);   // missing: unknown (-1)
         // "2026-12-15": only the month and day are shown.
         if (date && strlen(date) >= 10 && date[4] == '-' && date[7] == '-') {
             int month = two_digits(date + 5), day = two_digits(date + 8);

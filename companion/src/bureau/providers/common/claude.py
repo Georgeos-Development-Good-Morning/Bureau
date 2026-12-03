@@ -249,7 +249,8 @@ class ClaudeTracker:
         # Plan usage from somewhere other than Claude Code's status line (omp_usage.read_usage).
         # It can take seconds, so it runs in its own thread; the newest reading of either wins.
         self.usage_source = usage_source
-        self._source_result: UsageReading | None = None
+        self._source_result: UsageReading | None = None     # written by the worker, under _source_lock
+        self._source_lock = threading.Lock()
         self._source_thread: threading.Thread | None = None
         self._source_next = float("-inf")
         # Which terminal window a session is in (window_focus): for "Show on PC" and for noticing
@@ -638,7 +639,8 @@ class ClaudeTracker:
         """Applies the last reading of the extra usage source, and asks it again when due."""
         if self.usage_source is None:
             return
-        got, self._source_result = self._source_result, None
+        with self._source_lock:
+            got, self._source_result = self._source_result, None
         if got is not None:
             ts, limits = got
             self.apply({"ts": ts, "event": STATUS_EVENT, "rate_limits": limits})
@@ -650,7 +652,9 @@ class ClaudeTracker:
 
     def _read_source(self) -> None:
         try:
-            self._source_result = self.usage_source() if self.usage_source else None
+            result = self.usage_source() if self.usage_source else None
+            with self._source_lock:
+                self._source_result = result
         except Exception as e:      # a broken source must not stop the tracker
             log.debug("usage source failed: %s", type(e).__name__)
 
