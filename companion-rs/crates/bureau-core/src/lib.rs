@@ -2,6 +2,7 @@
 
 pub mod art;
 pub mod config;
+pub mod cover;
 pub mod credentials;
 pub mod diag;
 pub mod feed;

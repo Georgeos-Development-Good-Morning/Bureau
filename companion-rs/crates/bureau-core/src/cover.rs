@@ -1,0 +1,370 @@
+//! The album cover the board is showing: which track it belongs to, how big this board takes
+//! it over this link, and when a cover that failed to load is tried again (cover.py).
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::time::{Duration, Instant};
+
+use crate::art::{self, ART_SIZE};
+
+pub const ART_RETRIES: u32 = 2; // more tries for a cover that failed to load...
+pub const ART_RETRY: Duration = Duration::from_secs(10); // ...at least this far apart
+pub const WEAK_RSSI_DBM: i64 = -67; // below this, send small album art...
+pub const STRONG_RSSI_DBM: i64 = -62; // ...until the board's signal is back above this
+
+const NO_SIGNAL: i64 = i64::MIN;
+
+/// The board's Wi-Fi strength (its `diag`), handed from the task that hears it to the feed that
+/// sends covers. 248 KB frames over a poor link stalled the board's web server long enough to
+/// drop the connection (seen at -72 dBm).
+#[derive(Clone)]
+pub struct CoverSignal(Arc<AtomicI64>);
+
+impl CoverSignal {
+    pub fn new() -> Self {
+        Self(Arc::new(AtomicI64::new(NO_SIGNAL)))
+    }
+    pub fn set(&self, rssi: Option<i64>) {
+        self.0.store(rssi.unwrap_or(NO_SIGNAL), Ordering::Relaxed);
+    }
+    fn get(&self) -> Option<i64> {
+        Some(self.0.load(Ordering::Relaxed)).filter(|v| *v != NO_SIGNAL)
+    }
+}
+
+impl Default for CoverSignal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+type Track = (Option<String>, Option<String>);
+
+pub struct Cover {
+    /// The accent colour of the cover the board has.
+    pub accent: Option<String>,
+    size: u16,
+    board_size: u16,
+    rssi: Option<i64>,
+    signal: CoverSignal,
+    track: Option<Track>,
+    tries: u32,
+    retry_at: Option<Instant>,
+}
+
+impl Cover {
+    pub fn new(signal: CoverSignal) -> Self {
+        Self {
+            accent: None,
+            size: ART_SIZE,
+            board_size: ART_SIZE,
+            rssi: None,
+            signal,
+            track: None,
+            tries: 0,
+            retry_at: None,
+        }
+    }
+
+    /// What is sent now (smaller while the board's Wi-Fi is weak).
+    pub fn size(&self) -> u16 {
+        self.size
+    }
+
+    /// A new session: the board has no cover yet, and its `welcome` says what size it takes.
+    pub fn begin(&mut self, art_max: Option<u32>) {
+        self.track = None;
+        self.accent = None;
+        self.board_size = art::size_for(art_max);
+        let weak = self.rssi.is_some_and(|r| r < WEAK_RSSI_DBM);
+        self.size = if weak { ART_SIZE } else { self.board_size };
+    }
+
+    /// The board's Wi-Fi strength, with hysteresis: small below -67 dBm, large again above -62.
+    pub fn signal(&mut self, rssi: Option<i64>) {
+        self.rssi = rssi;
+        let Some(r) = rssi else { return };
+        if r < WEAK_RSSI_DBM && self.size > ART_SIZE {
+            tracing::info!("board Wi-Fi is weak ({r} dBm): sending smaller album art");
+            self.size = ART_SIZE;
+        } else if r >= STRONG_RSSI_DBM && self.size < self.board_size {
+            tracing::info!("board Wi-Fi is good again ({r} dBm): full-size album art");
+            self.size = self.board_size;
+        }
+    }
+
+    /// The cover to send when the track changes; None when the board already has it. `artwork`
+    /// reads the player's cover (called only when there is a track and a try to make). Also
+    /// works out the cover's accent colour from the same decode.
+    pub fn frame(
+        &mut self,
+        title: Option<&str>,
+        artist: Option<&str>,
+        now: Instant,
+        artwork: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Option<Vec<u8>> {
+        let latest = self.signal.get();
+        if latest != self.rssi {
+            self.signal(latest);
+        }
+        let track: Track = (title.map(String::from), artist.map(String::from));
+        let mut retry = false;
+        if self.track.as_ref() == Some(&track) {
+            // The cover failed to load: a few more tries for this track, spaced out.
+            let due = self.retry_at.is_some_and(|t| now >= t);
+            if !(0 < self.tries && self.tries <= ART_RETRIES && due) {
+                return None;
+            }
+            retry = true;
+        } else {
+            self.tries = 0;
+        }
+        self.track = Some(track);
+        if !retry {
+            self.accent = None;
+        }
+        let has_title = title.is_some_and(|t| !t.is_empty());
+        let encoded = if has_title {
+            artwork().and_then(|image| {
+                let done = art::process(&image, self.size, true);
+                self.accent = done.accent;
+                done.frame
+            })
+        } else {
+            None
+        };
+        if let Some(frame) = encoded {
+            self.tries = 0;
+            return Some(frame);
+        }
+        if has_title && self.tries <= ART_RETRIES {
+            self.tries += 1;
+            self.retry_at = Some(now + ART_RETRY);
+        }
+        // The board already shows the blank cover on a retry: do not resend it.
+        if retry {
+            None
+        } else {
+            Some(art::clear_frame())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::art::{ART_SIZE, ART_SIZE_LARGE, clear_frame};
+    use image::{ImageFormat, Rgb, RgbImage};
+    use std::cell::Cell;
+
+    fn png(colour: [u8; 3], w: u32, h: u32) -> Vec<u8> {
+        let mut out = std::io::Cursor::new(Vec::new());
+        RgbImage::from_pixel(w, h, Rgb(colour))
+            .write_to(&mut out, ImageFormat::Png)
+            .unwrap();
+        out.into_inner()
+    }
+
+    fn size_of(frame: &[u8]) -> usize {
+        (((frame.len() - 8) / 2) as f64).sqrt() as usize
+    }
+
+    const SONG: (Option<&str>, Option<&str>) = (Some("Song"), Some("Band"));
+
+    /// The player's cover, as the closure Cover asks, counting calls.
+    struct Artwork {
+        image: Cell<Option<Vec<u8>>>,
+        calls: Cell<u32>,
+    }
+    impl Artwork {
+        fn new(image: Option<Vec<u8>>) -> Self {
+            Self {
+                image: Cell::new(image),
+                calls: Cell::new(0),
+            }
+        }
+        fn get(&self) -> Option<Vec<u8>> {
+            self.calls.set(self.calls.get() + 1);
+            let image = self.image.take();
+            self.image.set(image.clone());
+            image
+        }
+    }
+
+    fn ask(
+        c: &mut Cover,
+        track: (Option<&str>, Option<&str>),
+        now: Instant,
+        a: &Artwork,
+    ) -> Option<Vec<u8>> {
+        c.frame(track.0, track.1, now, || a.get())
+    }
+
+    #[test]
+    fn a_cover_is_sent_once_per_track() {
+        let a = Artwork::new(Some(png([0, 0, 255], 64, 64)));
+        let mut c = Cover::new(CoverSignal::new());
+        let t = Instant::now();
+        let first = ask(&mut c, SONG, t, &a).unwrap();
+        assert!(first.starts_with(b"BA") && first.len() == 8 + 200 * 200 * 2);
+        assert!(ask(&mut c, SONG, t, &a).is_none(), "same track: nothing");
+        a.image.set(None);
+        assert_eq!(
+            ask(&mut c, (Some("Other"), Some("Band")), t, &a),
+            Some(clear_frame())
+        );
+        assert_eq!(
+            ask(&mut c, (None, None), t, &a),
+            Some(clear_frame()),
+            "stopped"
+        );
+        assert_eq!(a.calls.get(), 2, "nothing playing: not asked");
+    }
+
+    #[test]
+    fn the_accent_belongs_to_the_cover_the_board_has() {
+        let a = Artwork::new(Some(png([29, 185, 84], 64, 64)));
+        let mut c = Cover::new(CoverSignal::new());
+        let t = Instant::now();
+        assert_eq!(c.accent, None);
+        ask(&mut c, SONG, t, &a);
+        assert_eq!(c.accent.as_deref(), Some("#1EBF57"));
+        ask(&mut c, SONG, t, &a);
+        assert_eq!(
+            c.accent.as_deref(),
+            Some("#1EBF57"),
+            "kept while the track plays"
+        );
+        a.image.set(Some(png([128, 128, 128], 64, 64)));
+        ask(&mut c, (Some("Grey"), Some("Band")), t, &a);
+        assert_eq!(c.accent, None, "a grey cover has none");
+    }
+
+    #[test]
+    fn a_failed_cover_is_retried_a_bounded_number_of_times() {
+        let a = Artwork::new(None);
+        let mut c = Cover::new(CoverSignal::new());
+        let mut t = Instant::now();
+        assert_eq!(
+            ask(&mut c, SONG, t, &a),
+            Some(clear_frame()),
+            "failed: blank for now"
+        );
+        assert!(ask(&mut c, SONG, t, &a).is_none(), "too soon to try again");
+        t += ART_RETRY - Duration::from_millis(500);
+        assert!(ask(&mut c, SONG, t, &a).is_none() && a.calls.get() == 1);
+        for expected in [2, 3] {
+            t += ART_RETRY;
+            assert!(
+                ask(&mut c, SONG, t, &a).is_none(),
+                "the board keeps the blank cover"
+            );
+            assert_eq!(a.calls.get(), expected);
+        }
+        t += ART_RETRY;
+        assert!(
+            ask(&mut c, SONG, t, &a).is_none() && a.calls.get() == 3,
+            "then it stops"
+        );
+    }
+
+    #[test]
+    fn a_retry_that_works_is_sent() {
+        let a = Artwork::new(None);
+        let mut c = Cover::new(CoverSignal::new());
+        let mut t = Instant::now();
+        ask(&mut c, SONG, t, &a);
+        a.image.set(Some(png([0, 0, 255], 64, 64)));
+        t += ART_RETRY;
+        let f = ask(&mut c, SONG, t, &a).unwrap();
+        assert!(f.starts_with(b"BA") && c.accent.is_some());
+        t += ART_RETRY;
+        assert!(
+            ask(&mut c, SONG, t, &a).is_none() && a.calls.get() == 2,
+            "the board has it now"
+        );
+    }
+
+    #[test]
+    fn a_new_track_starts_its_retries_afresh() {
+        let a = Artwork::new(None);
+        let mut c = Cover::new(CoverSignal::new());
+        let mut t = Instant::now();
+        for _ in 0..4 {
+            ask(&mut c, SONG, t, &a);
+            t += ART_RETRY;
+        }
+        assert_eq!(a.calls.get(), 3, "this track is given up on");
+        let next = (Some("Next"), Some("Band"));
+        assert_eq!(ask(&mut c, next, t, &a), Some(clear_frame()));
+        t += ART_RETRY;
+        ask(&mut c, next, t, &a);
+        assert_eq!(a.calls.get(), 5);
+    }
+
+    #[test]
+    fn a_new_session_sends_the_cover_again_at_the_boards_size() {
+        let a = Artwork::new(Some(png([0, 0, 255], 600, 400)));
+        let mut c = Cover::new(CoverSignal::new());
+        let t = Instant::now();
+        c.begin(None); // an older board doesn't say: the old size
+        assert_eq!(
+            size_of(&ask(&mut c, SONG, t, &a).unwrap()),
+            usize::from(ART_SIZE)
+        );
+        assert!(ask(&mut c, SONG, t, &a).is_none());
+        c.begin(Some(352)); // reconnected: the board has nothing
+        assert_eq!(c.accent, None);
+        assert_eq!(
+            size_of(&ask(&mut c, SONG, t, &a).unwrap()),
+            usize::from(ART_SIZE_LARGE)
+        );
+        c.begin(Some(100));
+        assert_eq!(
+            size_of(&ask(&mut c, SONG, t, &a).unwrap()),
+            usize::from(ART_SIZE),
+            "never below the old size"
+        );
+    }
+
+    #[test]
+    fn covers_shrink_while_the_board_signal_is_weak() {
+        let mut c = Cover::new(CoverSignal::new());
+        c.begin(Some(352));
+        assert_eq!(c.size(), ART_SIZE_LARGE);
+        c.signal(Some(-72));
+        assert_eq!(c.size(), ART_SIZE);
+        c.signal(Some(-65)); // in between: stays small
+        assert_eq!(c.size(), ART_SIZE);
+        c.signal(Some(-55));
+        assert_eq!(c.size(), ART_SIZE_LARGE);
+        c.signal(Some(-66)); // in between: stays large
+        assert_eq!(c.size(), ART_SIZE_LARGE);
+        c.signal(None); // not a reading: nothing changes
+        assert_eq!(c.size(), ART_SIZE_LARGE);
+        c.begin(None); // an older board: never above its size
+        c.signal(Some(-40));
+        assert_eq!(c.size(), ART_SIZE);
+    }
+
+    #[test]
+    fn a_session_that_begins_on_a_weak_link_starts_small() {
+        let mut c = Cover::new(CoverSignal::new());
+        c.signal(Some(-72));
+        c.begin(Some(352));
+        assert_eq!(c.size(), ART_SIZE);
+    }
+
+    #[test]
+    fn the_signal_cell_reaches_the_cover_at_the_next_frame() {
+        let signal = CoverSignal::new();
+        let mut c = Cover::new(signal.clone());
+        c.begin(Some(352));
+        let a = Artwork::new(Some(png([0, 0, 255], 64, 64)));
+        signal.set(Some(-80));
+        assert_eq!(
+            size_of(&ask(&mut c, SONG, Instant::now(), &a).unwrap()),
+            usize::from(ART_SIZE)
+        );
+    }
+}
