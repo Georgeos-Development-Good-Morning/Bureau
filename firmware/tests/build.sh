@@ -84,7 +84,8 @@ build/test_tls_identity
 # Real handshakes with those identities, through the Rust companion's pinned verifier
 # (companion-rs/crates/bureau-core/tests/tls_board_identities.rs). CI sets BUREAU_REQUIRE_CARGO.
 if command -v cargo >/dev/null 2>&1; then
-    BUREAU_TLS_IDENTITY_DIR="$PWD/build" cargo test -q --manifest-path ../../companion-rs/Cargo.toml         -p bureau-core --test tls_board_identities
+    # From companion-rs/, so rustup uses its rust-toolchain.toml.
+    (ids="$PWD/build"; cd ../../companion-rs && BUREAU_TLS_IDENTITY_DIR="$ids" cargo test -q -p bureau-core --test tls_board_identities)
 elif [ -n "${BUREAU_REQUIRE_CARGO:-}" ]; then
     echo "tls handshake tests: cargo is required here" >&2
     exit 1
