@@ -138,6 +138,13 @@ impl MediaState {
             *g = payload.clone();
         }
     }
+
+    /// For tests of what depends on the last media message.
+    pub fn set_for_test(&self, v: serde_json::Value) {
+        if let Some(map) = v.as_object() {
+            self.set(map);
+        }
+    }
 }
 
 /// Now playing, sent when it changes, with the track's cover after it (feeds.py `MediaFeed`).

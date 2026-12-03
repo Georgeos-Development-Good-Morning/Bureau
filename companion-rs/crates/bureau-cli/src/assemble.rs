@@ -5,15 +5,23 @@
 
 use std::sync::Arc;
 
+use bureau_core::config::Config;
 use bureau_core::cover::CoverSignal;
 use bureau_core::feed::{FeedSet, spec};
 use bureau_core::session::Extras;
+use bureau_core::shortcuts::{Shortcut, config_message, shortcuts};
+use bureau_providers::dispatch::Dispatcher;
 use bureau_providers::handler::CompanionHandler;
-use bureau_providers::{MediaFeed, MediaProvider, MediaState, StatsFeed, system_media};
+use bureau_providers::shortcut::ShortcutRunner;
+use bureau_providers::{
+    MediaFeed, MediaProvider, MediaState, StatsFeed, system_media, system_shortcuts,
+};
 
 pub struct Parts {
     pub feeds: FeedSet,
     pub extras: Extras,
+    /// Capabilities that no feed gives (`shortcuts`: the runner, not a feed).
+    pub extra_caps: Vec<&'static str>,
 }
 
 pub struct Assembly {
@@ -21,15 +29,20 @@ pub struct Assembly {
     media: Option<Arc<dyn MediaProvider>>,
     signal: CoverSignal,
     state: MediaState,
+    /// The `[[shortcuts]]` of config.toml: the only things the board can ask to start.
+    shortcuts: Vec<Shortcut>,
+    runner: Option<Arc<dyn ShortcutRunner>>,
 }
 
 impl Assembly {
-    pub fn new(stats: Option<StatsFeed>) -> Self {
+    pub fn new(stats: Option<StatsFeed>, cfg: &Config) -> Self {
         Self {
             stats,
             media: system_media(),
             signal: CoverSignal::new(),
             state: MediaState::default(),
+            shortcuts: shortcuts(cfg),
+            runner: system_shortcuts(),
         }
     }
 
@@ -54,12 +67,29 @@ impl Assembly {
                 Box::new(MediaFeed::new(media.clone(), signal.clone(), state.clone()))
             }));
         }
+        let feeds = FeedSet::new(specs);
+        let mut handler = CompanionHandler::new(self.signal.clone());
+        let (mut config, mut extra_caps) = (None, Vec::new());
+        if let Some(runner) = &self.runner {
+            // Python advertised `shortcuts` whenever the runner existed, whatever the list held.
+            extra_caps = runner.capabilities();
+            config = Some(config_message(&self.shortcuts));
+            let dispatcher = Dispatcher::new(
+                self.shortcuts.clone(),
+                runner.clone(),
+                self.media.clone(),
+                self.state.clone(),
+                feeds.refresher("media"),
+            );
+            handler = handler.with_dispatcher(Arc::new(dispatcher));
+        }
         Parts {
-            feeds: FeedSet::new(specs),
+            feeds,
             extras: Extras {
-                config: None,
-                handler: Arc::new(CompanionHandler::new(self.signal.clone())),
+                config,
+                handler: Arc::new(handler),
             },
+            extra_caps,
         }
     }
 }

@@ -65,6 +65,33 @@ pub trait ShortcutRunner: Send + Sync + 'static {
     }
 }
 
+/// A runner that does nothing, for tests of the code around it.
+#[doc(hidden)]
+pub mod tests_support {
+    use super::*;
+    pub struct NoopRunner;
+    impl ShortcutRunner for NoopRunner {
+        fn vk_for_char(&self, _c: char) -> Option<u8> {
+            None
+        }
+        fn send_keys(&self, _v: &[u8]) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn open_url(&self, _u: &str) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn open_app(&self, _a: &str) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn run_command(&self, _l: &str) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn lock(&self) -> Result<(), ActionError> {
+            Ok(())
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

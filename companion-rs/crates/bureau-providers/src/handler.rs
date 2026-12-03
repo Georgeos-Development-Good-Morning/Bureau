@@ -1,5 +1,8 @@
 //! What the companion does with the messages the board sends after `welcome`.
 
+use std::sync::Arc;
+
+use bureau_core::actions::parse_action;
 use bureau_core::cover::CoverSignal;
 use bureau_core::diag::{clean_diag, rssi};
 use bureau_core::feed::Outgoing;
@@ -8,11 +11,14 @@ use bureau_core::session::BoardHandler;
 use serde_json::{Map, Value};
 use tokio::sync::mpsc;
 
+use crate::dispatch::Dispatcher;
+
 type DiagSink = Box<dyn Fn(&Map<String, Value>) + Send + Sync>;
 
 pub struct CompanionHandler {
     signal: CoverSignal,
     diag_sink: Option<DiagSink>,
+    dispatcher: Option<Arc<Dispatcher>>,
 }
 
 impl CompanionHandler {
@@ -20,7 +26,14 @@ impl CompanionHandler {
         Self {
             signal,
             diag_sink: None,
+            dispatcher: None,
         }
+    }
+
+    /// Without one, `action` messages are ignored (nothing to carry them out).
+    pub fn with_dispatcher(mut self, d: Arc<Dispatcher>) -> Self {
+        self.dispatcher = Some(d);
+        self
     }
 
     /// Called with each cleaned `diag` (stage C writes `board-diag.json` from it).
@@ -31,7 +44,7 @@ impl CompanionHandler {
 }
 
 impl BoardHandler for CompanionHandler {
-    fn handle(&self, msg: Message, _out: mpsc::Sender<Outgoing>) {
+    fn handle(&self, msg: Message, out: mpsc::Sender<Outgoing>) {
         match msg.kind.as_str() {
             "diag" => {
                 let clean = clean_diag(&msg.data);
@@ -43,6 +56,18 @@ impl BoardHandler for CompanionHandler {
                 if let Some(sink) = &self.diag_sink {
                     sink(&clean);
                 }
+            }
+            "action" => {
+                let (Some(d), Some(req)) = (self.dispatcher.clone(), parse_action(&msg.data))
+                else {
+                    return;
+                };
+                // `handle` must not block: the work and its answer go on their own task.
+                tokio::spawn(async move {
+                    if let Some(reply) = d.handle(req).await {
+                        let _ = out.send(Outgoing::Json(reply)).await;
+                    }
+                });
             }
             other => tracing::debug!(
                 "ignoring a {} message",
@@ -82,6 +107,40 @@ mod tests {
         let d = kept.lock().unwrap().clone().unwrap();
         assert_eq!(d.get("rssi"), Some(&json!(-72)));
         assert!(d.get("evil").is_none());
+    }
+
+    #[tokio::test]
+    async fn an_action_is_answered_on_the_outgoing_channel() {
+        use crate::dispatch::Dispatcher;
+        use crate::media::MediaState;
+        let runner = std::sync::Arc::new(crate::shortcut::tests_support::NoopRunner);
+        let d = Dispatcher::new(vec![], runner, None, MediaState::default(), None);
+        let h = CompanionHandler::new(CoverSignal::new()).with_dispatcher(std::sync::Arc::new(d));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        h.handle(msg("action", json!({"kind": "shortcut", "id": "nope"})), tx);
+        let Outgoing::Json(reply) =
+            tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        else {
+            panic!("a JSON reply")
+        };
+        assert_eq!(reply.kind, "action_result");
+        assert_eq!(reply.data["error"], json!("unknown id"));
+    }
+
+    #[tokio::test]
+    async fn an_alert_or_a_malformed_action_gets_no_reply() {
+        let h = CompanionHandler::new(CoverSignal::new());
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        h.handle(
+            msg("action", json!({"kind": "alert", "id": "dismiss"})),
+            tx.clone(),
+        );
+        h.handle(msg("action", json!({"kind": 3})), tx);
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

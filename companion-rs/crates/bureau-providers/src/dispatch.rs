@@ -1,0 +1,411 @@
+//! Carrying out what the board asked for, and the answer it gets back (app.py `_act`).
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bureau_core::actions::{
+    ActionError, ActionKind, ActionRequest, MediaAction, RateLimiter, action_result, check_media,
+    parse_media_id,
+};
+use bureau_core::feed::Refresher;
+use bureau_core::protocol::Message;
+use bureau_core::shortcuts::Shortcut;
+use bureau_core::text::printable;
+
+use crate::media::{MediaProvider, MediaState};
+use crate::shortcut::ShortcutRunner;
+
+pub const ACTION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// One blocking worker at a time for a kind of action, like the feeds' pollers: a call that
+/// hangs is given up on (the board hears "timed out") but its thread cannot be stopped, so
+/// the next call of that kind is refused until it ends, instead of leaving one more thread
+/// stuck for every tap.
+#[derive(Clone, Default)]
+struct Gate(Arc<AtomicBool>);
+
+struct Permit(Arc<AtomicBool>);
+
+impl Gate {
+    fn enter(&self) -> Option<Permit> {
+        (!self.0.swap(true, Ordering::AcqRel)).then(|| Permit(self.0.clone()))
+    }
+}
+
+impl Drop for Permit {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+pub struct Dispatcher {
+    shortcuts: Vec<Shortcut>,
+    runner: Arc<dyn ShortcutRunner>,
+    media: Option<Arc<dyn MediaProvider>>,
+    media_state: MediaState,
+    media_refresh: Option<Refresher>,
+    limiter: Mutex<RateLimiter>,
+    timeout: Duration,
+    shortcut_gate: Gate,
+    media_gate: Gate,
+}
+
+impl Dispatcher {
+    pub fn new(
+        shortcuts: Vec<Shortcut>,
+        runner: Arc<dyn ShortcutRunner>,
+        media: Option<Arc<dyn MediaProvider>>,
+        media_state: MediaState,
+        media_refresh: Option<Refresher>,
+    ) -> Self {
+        Self {
+            shortcuts,
+            runner,
+            media,
+            media_state,
+            media_refresh,
+            limiter: Mutex::new(RateLimiter::default()),
+            timeout: ACTION_TIMEOUT,
+            shortcut_gate: Gate::default(),
+            media_gate: Gate::default(),
+        }
+    }
+
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout = timeout;
+        self
+    }
+
+    /// The `action_result` to send (None for an id the board never sends).
+    pub async fn handle(&self, req: ActionRequest) -> Option<Message> {
+        let outcome = self.act(&req).await;
+        if let Err(e) = &outcome {
+            tracing::warn!(
+                "{} action {} failed: {}",
+                req.kind.as_str(),
+                printable(&req.id, 32),
+                e
+            );
+        }
+        action_result(&req, outcome)
+    }
+
+    async fn act(&self, req: &ActionRequest) -> Result<(), ActionError> {
+        match req.kind {
+            ActionKind::Media => self.media(&req.id).await,
+            ActionKind::Shortcut => self.shortcut(&req.id).await,
+            // Stage D gives these their own owners (lights, the Claude tracker).
+            ActionKind::Light | ActionKind::Agent => Err(ActionError::new("not supported")),
+        }
+    }
+
+    /// Runs blocking OS work on its own thread, with a time limit; the thread is left to finish.
+    /// While an earlier call of the same `gate` is still stuck, nothing new is started.
+    async fn blocking<T: Send + 'static>(
+        &self,
+        gate: &Gate,
+        work: impl FnOnce() -> Result<T, ActionError> + Send + 'static,
+    ) -> Result<T, ActionError> {
+        let Some(permit) = gate.enter() else {
+            tracing::warn!("an earlier action is still running: not starting another");
+            return Err(ActionError::new("timed out"));
+        };
+        let work = move || {
+            let _permit = permit; // freed when the work really ends, not when we stop waiting
+            work()
+        };
+        match tokio::time::timeout(self.timeout, tokio::task::spawn_blocking(work)).await {
+            Err(_) => Err(ActionError::new("timed out")),
+            Ok(Err(_)) => Err(ActionError::new("failed")), // the work panicked
+            Ok(Ok(result)) => result,
+        }
+    }
+
+    async fn shortcut(&self, id: &str) -> Result<(), ActionError> {
+        let found = self.shortcuts.iter().find(|s| s.id == id).cloned();
+        let shortcut = found.ok_or_else(|| {
+            tracing::warn!("board asked for unknown shortcut {}", printable(id, 32));
+            ActionError::new("unknown id")
+        })?;
+        self.limiter
+            .lock()
+            .map_err(|_| ActionError::new("failed"))?
+            .check(("shortcut", id), Instant::now())?;
+        let runner = self.runner.clone();
+        self.blocking(&self.shortcut_gate, move || runner.run(&shortcut))
+            .await
+    }
+
+    async fn media(&self, id: &str) -> Result<(), ActionError> {
+        let action = parse_media_id(id)?;
+        let provider = self
+            .media
+            .clone()
+            .ok_or(ActionError::new("not supported"))?;
+        check_media(action, &self.media_state.snapshot())?;
+        let result = self
+            .blocking(&self.media_gate, move || match action {
+                MediaAction::Control(c) => provider.control(c),
+                MediaAction::Seek(to) => provider.seek(to),
+                MediaAction::Volume(p) => provider.set_volume(p),
+            })
+            .await;
+        if let Some(refresh) = &self.media_refresh {
+            refresh.refresh(); // the board should see the change now, not at the next heartbeat
+        }
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::{MediaProvider, NowPlaying};
+    use bureau_core::actions::MediaCommand;
+    use bureau_core::shortcuts::ShortcutKind;
+    use serde_json::json;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct Runner {
+        ran: Mutex<Vec<String>>,
+        fail: Option<ActionError>,
+        slow: bool,
+    }
+    impl ShortcutRunner for Runner {
+        fn vk_for_char(&self, _c: char) -> Option<u8> {
+            None
+        }
+        fn send_keys(&self, _v: &[u8]) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn open_url(&self, _u: &str) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn open_app(&self, a: &str) -> Result<(), ActionError> {
+            if self.slow {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            self.ran.lock().unwrap().push(a.into());
+            self.fail.map_or(Ok(()), Err)
+        }
+        fn run_command(&self, _l: &str) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn lock(&self) -> Result<(), ActionError> {
+            Ok(())
+        }
+    }
+
+    #[derive(Default)]
+    struct Player {
+        calls: Mutex<Vec<String>>,
+    }
+    impl MediaProvider for Player {
+        fn capabilities(&self) -> Vec<&'static str> {
+            vec!["media"]
+        }
+        fn now_playing(&self) -> NowPlaying {
+            NowPlaying::default()
+        }
+        fn control(&self, c: MediaCommand) -> Result<(), ActionError> {
+            self.calls.lock().unwrap().push(format!("{c:?}"));
+            Ok(())
+        }
+        fn seek(&self, s: u32) -> Result<(), ActionError> {
+            self.calls.lock().unwrap().push(format!("seek {s}"));
+            Ok(())
+        }
+    }
+
+    fn app(id: &str, target: &str) -> Shortcut {
+        Shortcut {
+            id: id.into(),
+            label: id.into(),
+            kind: ShortcutKind::App,
+            target: target.into(),
+            icon: String::new(),
+        }
+    }
+
+    fn dispatcher(runner: Runner, player: Option<Arc<Player>>, state: MediaState) -> Dispatcher {
+        let media = player.map(|p| p as Arc<dyn MediaProvider>);
+        Dispatcher::new(
+            vec![app("notes", "notepad"), app("calc", "calc")],
+            Arc::new(runner),
+            media,
+            state,
+            None,
+        )
+        .with_timeout(Duration::from_millis(200))
+    }
+
+    fn req(kind: ActionKind, id: &str) -> ActionRequest {
+        ActionRequest {
+            kind,
+            id: id.into(),
+        }
+    }
+
+    fn result(m: Option<Message>) -> serde_json::Value {
+        serde_json::Value::Object(m.expect("a result").data)
+    }
+
+    #[tokio::test]
+    async fn a_shortcut_by_id_runs_and_says_started() {
+        let d = dispatcher(Runner::default(), None, MediaState::default());
+        let r = result(d.handle(req(ActionKind::Shortcut, "notes")).await);
+        assert_eq!(r, json!({"id": "notes", "kind": "shortcut", "ok": true}));
+    }
+
+    #[tokio::test]
+    async fn an_id_that_is_not_configured_runs_nothing() {
+        let runner = Arc::new(Runner::default());
+        let d = Dispatcher::new(
+            vec![app("notes", "notepad")],
+            runner.clone(),
+            None,
+            MediaState::default(),
+            None,
+        );
+        let r = result(d.handle(req(ActionKind::Shortcut, "notepad")).await);
+        assert_eq!(r["ok"], json!(false));
+        assert_eq!(r["error"], json!("unknown id"));
+        assert!(
+            runner.ran.lock().unwrap().is_empty(),
+            "the board names ids, never programs"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failure_is_reported_with_its_reason_not_its_text() {
+        let runner = Runner {
+            fail: Some(ActionError::new("not found")),
+            ..Runner::default()
+        };
+        let d = dispatcher(runner, None, MediaState::default());
+        let r = result(d.handle(req(ActionKind::Shortcut, "notes")).await);
+        assert_eq!(
+            (r["ok"].clone(), r["error"].clone()),
+            (json!(false), json!("not found"))
+        );
+    }
+
+    #[tokio::test]
+    async fn a_second_tap_within_a_second_is_too_soon() {
+        let d = dispatcher(Runner::default(), None, MediaState::default());
+        assert_eq!(
+            result(d.handle(req(ActionKind::Shortcut, "notes")).await)["ok"],
+            json!(true)
+        );
+        let r = result(d.handle(req(ActionKind::Shortcut, "notes")).await);
+        assert_eq!(r["error"], json!("too soon"));
+        assert_eq!(
+            result(d.handle(req(ActionKind::Shortcut, "calc")).await)["ok"],
+            json!(true)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_launch_that_hangs_times_out_without_blocking_the_caller() {
+        let runner = Runner {
+            slow: true,
+            ..Runner::default()
+        };
+        let d = dispatcher(runner, None, MediaState::default());
+        let started = std::time::Instant::now();
+        let r = result(d.handle(req(ActionKind::Shortcut, "notes")).await);
+        assert_eq!(r["error"], json!("timed out"));
+        assert!(started.elapsed() < Duration::from_millis(350));
+    }
+
+    #[tokio::test]
+    async fn a_stuck_launch_blocks_the_next_one_instead_of_piling_up_threads() {
+        let runner = Arc::new(Runner {
+            slow: true,
+            ..Runner::default()
+        });
+        let d = Dispatcher::new(
+            vec![app("notes", "notepad"), app("calc", "calc")],
+            runner.clone(),
+            None,
+            MediaState::default(),
+            None,
+        )
+        .with_timeout(Duration::from_millis(100));
+        let first = result(d.handle(req(ActionKind::Shortcut, "notes")).await);
+        assert_eq!(first["error"], json!("timed out"));
+        // the first call is still sleeping in its thread: no second thread is started
+        let second = result(d.handle(req(ActionKind::Shortcut, "calc")).await);
+        assert_eq!(second["error"], json!("timed out"));
+        // (past the one-second gap between taps of the same control, too)
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(
+            runner.ran.lock().unwrap().as_slice(),
+            ["notepad"],
+            "calc never started"
+        );
+        // the stuck call has ended: a new one is started (and, being slow again, times out)
+        let third = result(d.handle(req(ActionKind::Shortcut, "calc")).await);
+        assert_eq!(third["error"], json!("timed out"));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(runner.ran.lock().unwrap().as_slice(), ["notepad", "calc"]);
+    }
+
+    #[tokio::test]
+    async fn media_controls_reach_the_player() {
+        let player = Arc::new(Player::default());
+        let d = dispatcher(
+            Runner::default(),
+            Some(player.clone()),
+            MediaState::default(),
+        );
+        assert_eq!(
+            result(d.handle(req(ActionKind::Media, "next")).await)["ok"],
+            json!(true)
+        );
+        assert_eq!(player.calls.lock().unwrap().as_slice(), ["Next"]);
+    }
+
+    #[tokio::test]
+    async fn a_seek_is_checked_against_the_last_media_message() {
+        let player = Arc::new(Player::default());
+        let state = MediaState::default();
+        let d = dispatcher(Runner::default(), Some(player.clone()), state.clone());
+        assert_eq!(
+            result(d.handle(req(ActionKind::Media, "seek:30")).await)["error"],
+            json!("not supported")
+        );
+        state.set_for_test(json!({"duration_s": 100, "can_seek": true}));
+        assert_eq!(
+            result(d.handle(req(ActionKind::Media, "seek:101")).await)["error"],
+            json!("out of range")
+        );
+        assert_eq!(
+            result(d.handle(req(ActionKind::Media, "seek:30")).await)["ok"],
+            json!(true)
+        );
+        assert_eq!(player.calls.lock().unwrap().as_slice(), ["seek 30"]);
+    }
+
+    #[tokio::test]
+    async fn media_with_no_provider_is_not_supported() {
+        let d = dispatcher(Runner::default(), None, MediaState::default());
+        assert_eq!(
+            result(d.handle(req(ActionKind::Media, "next")).await)["error"],
+            json!("not supported")
+        );
+    }
+
+    #[tokio::test]
+    async fn lights_and_agents_are_not_supported_until_stage_d() {
+        let d = dispatcher(Runner::default(), None, MediaState::default());
+        for kind in [ActionKind::Light, ActionKind::Agent] {
+            assert_eq!(
+                result(d.handle(req(kind, "x")).await)["error"],
+                json!("not supported")
+            );
+        }
+    }
+}

@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use bureau_core::config::BoardConfig;
+use bureau_core::config::{BoardConfig, Config};
 use bureau_core::credentials::{self, LoadError};
 use bureau_core::link::{self, LinkError};
 use bureau_core::lock::{ALREADY_RUNNING, InstanceLock, LOCK_NAME};
@@ -90,7 +90,7 @@ fn busy_level(last: &mut Option<String>, who: &str) -> Level {
     if repeat { Level::Debug } else { Level::Warn }
 }
 
-pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
+pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process::ExitCode {
     let _lock = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
         Ok(Some(l)) => l,
         Ok(None) => {
@@ -102,7 +102,7 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    let mut assembly = Assembly::new(open_stats().await);
+    let mut assembly = Assembly::new(open_stats().await, cfg);
     let mut delay = BACKOFF_START;
     let mut yielding = false;
     let mut last_token: Option<String> = None;
@@ -120,7 +120,8 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
                 assembly.set_stats(open_stats().await);
             }
             let parts = assembly.parts();
-            let caps: Vec<&'static str> = parts.feeds.capabilities();
+            let mut caps: Vec<&'static str> = parts.feeds.capabilities();
+            caps.extend(&parts.extra_caps);
             let computer = computer_name();
             let h = hello(&Hello {
                 token: creds.token.expose(),

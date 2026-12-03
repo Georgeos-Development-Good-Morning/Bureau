@@ -76,7 +76,7 @@ async fn main() -> std::process::ExitCode {
                 tls_port: port,
                 ..cfg.board.clone()
             };
-            run::run(&dir, &board).await
+            run::run(&dir, &board, &cfg).await
         }
     }
 }
