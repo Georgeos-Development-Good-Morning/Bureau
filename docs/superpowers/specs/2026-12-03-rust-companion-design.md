@@ -96,6 +96,7 @@ Board `action` → session dispatch → integration/provider, looked up by id in
 | Start at login | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | Single instance | `LockFileEx` on `%APPDATA%\bureau\companion.lock`, the same file the Python companion locks, so the two exclude each other |
 | Lock, open app, focus | `LockWorkStation`, `ShellExecuteW` (no shell string), `SetForegroundWindow` |
+| Key combos (shortcuts) | `SendInput`: no global keyboard hook (`SetWindowsHookEx`), which antivirus treats as a keylogger sign (the Python app dropped pynput on Windows for this, 9520e96) |
 | Bluetooth (Govee) | WinRT `Windows.Devices.Bluetooth` |
 | Find the board | `DnsServiceBrowse` (`_bureau._tcp`) |
 | Notifications | WinRT toasts |
@@ -259,7 +260,8 @@ Each milestone ends with something you can run, and gets its own implementation 
   the Python app wrote on this PC; `companion.lock`; redaction.
 - TLS pinned verifier; BoardLink; reconnect `next_step`; session (`hello`, `welcome`,
   `error`, `replaced`, `yield`, `busy`); Feed + FeedRunner.
-- CLI: `bureau run` (stats feed from the Windows CPU/RAM readers only), `bureau doctor`.
+- CLI: `bureau run` (stats feed from the Windows CPU/RAM readers only), `bureau doctor`;
+  `bureau.exe` carries PE version info like the Python exes.
 - TLS check against the board's own identities: `firmware/tests/test_tls_identity` writes a
   few sample board identities to `protocol/fixtures/tls/`; a Rust test runs real handshakes
   with them through the companion's actual rustls verifier (pinned certificate, the fixed
@@ -279,6 +281,15 @@ and passes the mock-board tests.
   (`transit-find`, `set-transit-key`), GitHub (`set-github-token`).
 - Tauri tray + settings window (Status, This PC, Board, Integrations, Updates, Advanced, as
   in the HTML preview), autostart, single instance.
+- Antivirus hygiene, carried over from the Python release (9520e96):
+  - every exe carries PE version info (`CompanyName`/`ProductName` "Bureau", `FileDescription`,
+    `FileVersion`, `OriginalFilename`, `LegalCopyright` "MIT License") and a manifest;
+  - the tray's hidden window has the stable title `BureauCompanionTray` and quits cleanly on
+    `WM_CLOSE`, `WM_QUERYENDSESSION` and `WM_ENDSESSION`, so the installer and uninstaller close
+    it without `taskkill /F`;
+  - the first self-update check waits 60 s after launch (cancelled on quit), away from the
+    keychain read at start;
+  - the installer uses plain LZMA2, not solid or maximum compression.
 - NSIS installer `Bureau-Setup-<version>.exe` that silently removes the old Inno Setup
   install and keeps the config. It accepts the arguments the Python self-update passes
   (`/SILENT /CLOSEAPPLICATIONS /NORESTART /UPDATE=1`), so once the Rust release is
@@ -344,8 +355,13 @@ except inside the ESP-IDF jobs.
 
 ## Risks
 
-- **Antivirus:** Trend Micro blocked unsigned PyInstaller and .NET builds; a fresh Rust exe
-  will likely be blocked too until its folder is excepted or builds are code-signed.
+- **Antivirus:** Trend Micro Maximum Security blocked unsigned PyInstaller and .NET builds. For
+  Rust it blocks cargo's `build_script_build.exe` helpers ("Suspicious File Blocked"), and folder
+  exceptions don't stop that check. So on Windows the companion is built in WSL and
+  cross-compiled (`--target x86_64-pc-windows-gnu`); the finished `bureau.exe`, run from
+  `companion-rs\target\win\` (an excepted folder), was not blocked (2026-12-03). CI builds
+  the MSVC target. Release builds will be code-signed (M1) so installed copies stop being
+  flagged.
 - **Keychain compatibility:** Python `keyring`'s Credential Manager / Keychain naming must
   match exactly; the M0 spike reads the real board token on your PC, and a CI test pins the
   naming.

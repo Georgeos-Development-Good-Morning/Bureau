@@ -12,9 +12,11 @@
 
 ## Ground rules for every task
 
-- Work on the branch `feat/rust-companion-m0` (from `docs/rust-companion-spec`). Never push without asking.
-- Run commands from `companion-rs/` unless a step says otherwise. The shell is Git Bash or PowerShell on Windows; commands below are written for both unless marked.
-- After every task: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`. All three must be clean before the commit.
+- Work on the branch `dev` (it holds `feat/rust-companion-m0` and `main`). Never push without asking.
+- **Never run cargo on Windows itself:** Trend Micro blocks cargo's build-script exes. Edit files and run git on Windows; run cargo in WSL on the same tree, with the target dir on the Linux side:
+  `wsl -e bash -lc 'cd /mnt/c/Users/GeorgeVogas/Projects/Bureau/companion-rs && export CARGO_TARGET_DIR=$HOME/bureau-target && cargo ...'`
+- To run something on Windows (Windows-only tests, `bureau probe`, `run`, `doctor`): build in WSL with `--target x86_64-pc-windows-gnu` (`cargo test --no-run` for test binaries), copy the exe to `companion-rs\target\win\` (excepted from Trend Micro) and run it from there. If it is blocked anyway, stop and report; never work around the antivirus.
+- After every task, in WSL: `cargo fmt --all`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, and `cargo clippy --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings`. All must be clean before the commit.
 - Never log or print a token, a key or a calendar URL. Tokens live in the `Token` type (Task 4), whose `Debug` prints `Token(<redacted>)`.
 - The Python companion (installed `Bureau.exe` tray app) must be **quit** before running `bureau run` on this PC: both use `%APPDATA%\bureau\companion.lock`, and two companions on one board keep replacing each other. `bureau probe` and `bureau doctor` do not take the lock and are safe while it runs.
 - The `windows` crate changes signatures between versions. The code below is written for windows 0.61/0.62. If the compiler disagrees (e.g. `flags: Option<u32>` vs `u32`), adapt the call to the version `cargo add` picked; do not change the behaviour.
@@ -3328,6 +3330,51 @@ git commit -m "ci: companion-rs half (Linux, Windows, Pi build); firmware host t
 
 ---
 
+### Task 18b: Version info on bureau.exe (antivirus hygiene, as main's 9520e96 did for the Python exes)
+
+**Files:**
+- Create: `companion-rs/crates/bureau-cli/build.rs`
+- Modify: `companion-rs/crates/bureau-cli/Cargo.toml`
+
+- [ ] **Step 1: Add the build dependency** (in WSL): `cargo add -p bureau-cli --build winresource`. Cross-compiling to `x86_64-pc-windows-gnu` uses mingw's `x86_64-w64-mingw32-windres`, already installed; the MSVC build in CI uses `rc.exe`.
+
+- [ ] **Step 2: Write `build.rs`** (same strings as `companion/release/bureau.spec`)
+
+```rust
+//! Windows version info on bureau.exe: a named, versioned exe looks less like malware to
+//! antivirus heuristics than an anonymous one (see main's 9520e96 for the Python exes).
+
+fn main() {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let version = env!("CARGO_PKG_VERSION");
+    let mut res = winresource::WindowsResource::new();
+    res.set("CompanyName", "Bureau")
+        .set("ProductName", "Bureau")
+        .set("FileDescription", "Bureau companion (command line)")
+        .set("InternalName", "bureau")
+        .set("OriginalFilename", "bureau.exe")
+        .set("LegalCopyright", "MIT License")
+        .set("ProductVersion", version)
+        .set("FileVersion", version);
+    res.compile().expect("compile the Windows version resource");
+}
+```
+
+- [ ] **Step 3: Check it** (WSL): `cargo build -p bureau-cli --target x86_64-pc-windows-gnu`, copy `bureau.exe` to `companion-rs\target\win\`, then on Windows:
+`(Get-Item companion-rs\target\win\bureau.exe).VersionInfo | Format-List CompanyName,ProductName,FileDescription,FileVersion`
+Expected: Bureau, Bureau, "Bureau companion (command line)", 0.3.0. Run `companion-rs\target\win\bureau.exe --version`: prints `bureau 0.3.0`, not blocked.
+
+- [ ] **Step 4: Commit**
+
+```bash
+git add companion-rs
+git commit -m "companion-rs: Windows version info on bureau.exe"
+```
+
+---
+
 ### Task 19: ADR 0005, AGENTS.md, and the final check
 
 **Files:**
@@ -3379,6 +3426,7 @@ In "Build and test", add:
 ```bash
 # Rust companion
 cd companion-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
+# On Windows: run cargo in WSL (Trend Micro blocks cargo's build scripts); see the plan's ground rules
 cargo test -p bureau-cli -- --include-ignored   # + the end-to-end test against the Python mock board (needs uv)
 ```
 
