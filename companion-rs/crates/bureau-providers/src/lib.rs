@@ -2,8 +2,10 @@
 
 pub mod gpu_counters;
 pub mod handler;
+pub mod keys;
 pub mod media;
 pub mod net;
+pub mod shortcut;
 pub mod stats;
 
 pub use media::{MediaFeed, MediaProvider, MediaState, NowPlaying};
