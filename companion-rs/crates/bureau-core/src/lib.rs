@@ -16,6 +16,7 @@ pub mod protocol;
 pub mod reconnect;
 pub mod secrets;
 pub mod session;
+pub mod shortcuts;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod text;
