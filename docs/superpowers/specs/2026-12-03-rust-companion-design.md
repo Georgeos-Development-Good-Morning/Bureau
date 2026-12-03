@@ -245,6 +245,7 @@ picks the Home widget's machine (see the HTML preview).
 ## Milestones
 
 Each milestone ends with something you can run, and gets its own implementation plan.
+Order: M0 → M1 → M4 → M2 (with M2b) → M3.
 
 ### M0: Foundations (no daily use yet)
 
@@ -305,6 +306,26 @@ and passes the mock-board tests.
 reconnect loop or memory growth, all four integrations seen working on the board. Then the
 C# branch and its worktrees are deleted.
 
+### M4: Windows parity, then remove Python (right after M1)
+
+Order changed on 2026-12-03: M0 → M1 → **M4** → M2 → M3. Python is retired as soon as the
+Rust companion covers everything this PC uses, before the Pi and macOS/Linux work.
+
+- Port the rest for Windows: STM transit, lyrics, files, shortcuts, `screenshot`, `perf`,
+  countdowns, `doctor` warnings (issue #10).
+- Port `bureau-mock-board` to Rust (same `CHECKS` per message type, `--tls`). Its
+  `CHECKS` stay hand-written rules from PROTOCOL.md, not a reuse of the companion's serde
+  types, so a mistake in those types is still caught. The Python and Rust mock boards must
+  agree on every fixture before the Python one is deleted.
+- Delete `companion/`; update AGENTS.md, README, docs, ADR 0005.
+- Trade-off of the new order: from M4 until M2/M3 there is no companion for macOS, Linux or
+  the Pi (none is in use today). The Python companion stays in git history and its last
+  release stays downloadable, so it can be reinstalled on those systems if needed.
+
+**Done when:** every Python subcommand and feed has a Rust equivalent on Windows, or a recorded
+decision to drop it (macOS/Linux-only behaviour moves to M2/M3), `git ls-files '*.py'` is
+empty, and CI no longer installs Python except inside the ESP-IDF jobs.
+
 ### M2: Raspberry Pi 5 (headless fallback)
 
 - Generic Linux providers and the Pi provider; file-based secrets on headless systems.
@@ -339,23 +360,10 @@ wakes. Needs a firmware flash (with your OK).
 
 - macOS providers, `.app`/dmg, `SMAppService`, macOS CI job.
 - Linux desktop: MPRIS, Secret Service, tray app as AppImage/deb.
+- The macOS/Linux parts of the M4 port (shortcuts, lyrics, files and the rest on those systems).
 
 **Done when:** the tray app runs on a Mac and a Linux desktop with stats, media and
 pairing.
-
-### M4: Parity, then remove Python
-
-- Port the rest: STM transit, lyrics, files, shortcuts on all OSes, `screenshot`, `perf`,
-  `doctor` warnings (issue #10).
-- Port `bureau-mock-board` to Rust (same `CHECKS` per message type, `--tls`). Its
-  `CHECKS` stay hand-written rules from PROTOCOL.md, not a reuse of the companion's serde
-  types, so a mistake in those types is still caught. The Python and Rust mock boards must
-  agree on every fixture before the Python one is deleted.
-- Delete `companion/`; update AGENTS.md, README, docs.
-
-**Done when:** every Python subcommand and feed has a Rust equivalent or a recorded
-decision to drop it, `git ls-files '*.py'` is empty, and CI no longer installs Python
-except inside the ESP-IDF jobs.
 
 ## Risks
 

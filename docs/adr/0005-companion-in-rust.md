@@ -21,7 +21,7 @@ computer paired before TLS pairs again. The design and milestones are in
 
 ## Consequences
 
-- The Python companion gets bug fixes only until M4 deletes it; new features are built in Rust.
+- The Python companion gets bug fixes only until M4 (right after M1) deletes it; new features are built in Rust.
 - The Python mock board stays the protocol's independent reference until it is ported (M4).
 - The firmware's TLS identity test now handshakes through the Rust verifier.
 - A fresh, unsigned Rust executable will likely need an antivirus exception, as the earlier builds did.
