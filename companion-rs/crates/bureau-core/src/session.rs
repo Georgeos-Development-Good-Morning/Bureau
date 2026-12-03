@@ -1,5 +1,6 @@
 //! One connection's life after the link is up: hello, welcome, then feeds out and board messages in.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
@@ -9,9 +10,8 @@ use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
-use crate::feed::{Feed, log_troubles, run_feeds};
+use crate::feed::{FeedSet, Outgoing, log_troubles};
 use crate::protocol::{Message, Reply, Welcome, classify_reply};
-use crate::text::printable;
 
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// A WebSocket ping every 20 s, and the board is lost when nothing at all (a pong included) has
@@ -68,23 +68,50 @@ where
     }
 }
 
-pub async fn run<S>(ws: S, hello: Message, token: &str, feeds: Vec<Box<dyn Feed>>) -> SessionResult
+/// What the companion does with the messages the board sends after `welcome` (everything
+/// except the `busy`/`replaced` errors, which end the session): `diag`, `action`.
+/// `handle` must not block: do the work on another task and put any answer into `out`.
+pub trait BoardHandler: Send + Sync + 'static {
+    fn handle(&self, msg: Message, out: mpsc::Sender<Outgoing>);
+}
+
+/// A handler that ignores everything (the probe, tests).
+pub struct IgnoreBoard;
+impl BoardHandler for IgnoreBoard {
+    fn handle(&self, _msg: Message, _out: mpsc::Sender<Outgoing>) {}
+}
+
+/// What a session needs besides the feeds.
+pub struct Extras {
+    /// Sent right after `welcome` (PROTOCOL.md `config`).
+    pub config: Option<Message>,
+    pub handler: Arc<dyn BoardHandler>,
+}
+
+pub async fn run<S>(
+    ws: S,
+    hello: Message,
+    token: &str,
+    feeds: FeedSet,
+    extras: Extras,
+) -> SessionResult
 where
     S: Stream<Item = Result<Ws, WsError>> + Sink<Ws, Error = WsError> + Unpin,
 {
-    run_with(ws, hello, token, move |tx| {
-        tokio::spawn(run_feeds(feeds, tx, log_troubles()))
+    run_with(ws, hello, token, extras, move |welcome, tx| {
+        tokio::spawn(feeds.run(welcome, tx, log_troubles()))
     })
     .await
 }
 
-/// `run`, with whatever produces the outgoing messages (`start`, given the channel's sender) left
-/// to the caller, so tests can drive the connection without feeds.
+/// `run`, with whatever produces the outgoing messages (`start`, given the welcome and the
+/// channel's sender) left to the caller, so tests can drive the connection without feeds.
 async fn run_with<S>(
     mut ws: S,
     hello: Message,
     token: &str,
-    start: impl FnOnce(mpsc::Sender<Message>) -> JoinHandle<()>,
+    extras: Extras,
+    start: impl FnOnce(Welcome, mpsc::Sender<Outgoing>) -> JoinHandle<()>,
 ) -> SessionResult
 where
     S: Stream<Item = Result<Ws, WsError>> + Sink<Ws, Error = WsError> + Unpin,
@@ -97,7 +124,6 @@ where
     if let Err(e) = send(&mut ws, Ws::text(hello.encode())).await {
         return not_signed_in(End::Lost(e));
     }
-    // The answer to hello, skipping ping/pong, within one 5 s deadline.
     let deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
     let first = loop {
         match tokio::time::timeout_at(deadline, ws.next()).await {
@@ -127,16 +153,29 @@ where
         welcome.firmware.as_deref().unwrap_or("?")
     );
     let started = Instant::now();
-    let (tx, mut rx) = mpsc::channel::<Message>(32);
-    let feeds_task = start(tx);
+    if let Some(config) = &extras.config
+        && let Err(e) = send(&mut ws, Ws::text(config.encode())).await
+    {
+        return SessionResult {
+            end: End::Lost(e),
+            signed_in_for: Some(started.elapsed()),
+            welcome: Some(welcome),
+        };
+    }
+    let (tx, mut rx) = mpsc::channel::<Outgoing>(32);
+    let feeds_task = start(welcome.clone(), tx.clone());
     let mut ping = tokio::time::interval_at(started + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_heard = started;
     let end = loop {
         tokio::select! {
             out = rx.recv() => {
-                let Some(msg) = out else { break End::Closed };
-                if let Err(e) = send(&mut ws, Ws::text(msg.encode())).await {
+                let Some(out) = out else { break End::Closed };
+                let frame = match out {
+                    Outgoing::Json(m) => Ws::text(m.encode()),
+                    Outgoing::Binary(b) => Ws::binary(b),
+                };
+                if let Err(e) = send(&mut ws, frame).await {
                     break End::Lost(e);
                 }
             }
@@ -146,40 +185,30 @@ where
                 }
             }
             () = tokio::time::sleep_until(last_heard + SILENCE_LIMIT) => {
-                break End::Lost(format!(
-                    "no answer from the board for {} s",
-                    SILENCE_LIMIT.as_secs()
-                ));
+                break End::Lost(format!("no answer from the board for {} s", SILENCE_LIMIT.as_secs()));
             }
             incoming = ws.next() => {
                 if matches!(incoming, Some(Ok(_))) {
                     last_heard = Instant::now();
                 }
                 match incoming {
-                None => break End::Closed,
-                Some(Err(e)) => break End::Lost(e.to_string()),
-                Some(Ok(Ws::Close(_))) => break End::Closed,
-                Some(Ok(Ws::Text(text))) => match Message::decode(&text) {
-                    Ok(m) => match classify_reply(&m, &[token]) {
-                        Reply::Busy { code, by } => break End::Busy(describe_busy(&code, &by)),
-                        _ if m.kind == "diag" => tracing::debug!(
-                            "board diag: firmware {}",
-                            m.data
-                                .get("firmware")
-                                .and_then(|v| v.as_str())
-                                .map(|s| printable(&crate::text::scrub(s, &[token]), 32))
-                                .unwrap_or_default()
-                        ),
-                        _ => {} // M0 ignores the rest (actions arrive in M1)
+                    None => break End::Closed,
+                    Some(Err(e)) => break End::Lost(e.to_string()),
+                    Some(Ok(Ws::Close(_))) => break End::Closed,
+                    Some(Ok(Ws::Text(text))) => match Message::decode(&text) {
+                        Ok(m) => match classify_reply(&m, &[token]) {
+                            Reply::Busy { code, by } => break End::Busy(describe_busy(&code, &by)),
+                            _ => extras.handler.handle(m, tx.clone()),
+                        },
+                        Err(e) => tracing::warn!("bad message from board: {e}"),
                     },
-                    Err(e) => tracing::warn!("bad message from board: {e}"),
-                },
-                Some(Ok(_)) => {} // ping/pong are answered by tungstenite; binary isn't expected
+                    Some(Ok(_)) => {} // ping/pong are answered by tungstenite; binary isn't expected
                 }
             }
         }
     };
     drop(rx);
+    drop(tx);
     feeds_task.abort();
     let _ = tokio::time::timeout(Duration::from_secs(2), SinkExt::close(&mut ws)).await;
     SessionResult {
@@ -215,9 +244,15 @@ mod tests {
         Ws::text(Message::new("welcome", json!({}).as_object().unwrap().clone()).encode())
     }
 
-    /// A session whose feeds never send anything and never end.
+    fn extras() -> Extras {
+        Extras {
+            config: None,
+            handler: Arc::new(IgnoreBoard),
+        }
+    }
+
     async fn idle_session(ws: Mem) -> SessionResult {
-        run_with(ws, hello_msg(), "tok-en-value", |tx| {
+        run_with(ws, hello_msg(), "tok-en-value", extras(), |_welcome, tx| {
             tokio::spawn(async move {
                 let _tx = tx;
                 std::future::pending::<()>().await;
@@ -274,21 +309,27 @@ mod tests {
             server.send(welcome_frame()).await.unwrap();
             std::future::pending::<()>().await; // never reads: the 1 KB pipe fills up
         });
-        let (tx_out, mut rx_out) = mpsc::channel::<mpsc::Sender<Message>>(1);
-        let session = tokio::spawn(run_with(client, hello_msg(), "tok-en-value", move |tx| {
-            let big = Message::new(
-                "stats",
-                json!({"blob": "z".repeat(64 * 1024)})
-                    .as_object()
-                    .unwrap()
-                    .clone(),
-            );
-            tokio::spawn(async move {
-                let _ = tx.send(big).await;
-                let _ = tx_out.send(tx).await; // keeps the sender alive
-                std::future::pending::<()>().await;
-            })
-        }));
+        let (tx_out, mut rx_out) = mpsc::channel::<mpsc::Sender<Outgoing>>(1);
+        let session = tokio::spawn(run_with(
+            client,
+            hello_msg(),
+            "tok-en-value",
+            extras(),
+            move |_w, tx| {
+                let big = Message::new(
+                    "stats",
+                    json!({"blob": "z".repeat(64 * 1024)})
+                        .as_object()
+                        .unwrap()
+                        .clone(),
+                );
+                tokio::spawn(async move {
+                    let _ = tx.send(Outgoing::Json(big)).await;
+                    let _ = tx_out.send(tx).await; // keeps the sender alive
+                    std::future::pending::<()>().await;
+                })
+            },
+        ));
         let t0 = Instant::now();
         let result = session.await.unwrap();
         board.abort();
@@ -302,6 +343,129 @@ mod tests {
         assert!(
             took >= SEND_TIMEOUT && took <= SEND_TIMEOUT + Duration::from_secs(2),
             "{took:?}"
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn config_follows_welcome_and_binary_frames_go_out_as_binary() {
+        let (client, mut server) = pair(64 * 1024).await;
+        let board = tokio::spawn(async move {
+            let _hello = server.next().await;
+            server.send(welcome_frame()).await.unwrap();
+            let config = server.next().await.unwrap().unwrap();
+            let frame = server.next().await.unwrap().unwrap();
+            let _ = server.close(None).await;
+            (config, frame)
+        });
+        let cfg = Message::new(
+            "config",
+            json!({"shortcuts": []}).as_object().unwrap().clone(),
+        );
+        let extras = Extras {
+            config: Some(cfg),
+            handler: Arc::new(IgnoreBoard),
+        };
+        let result = run_with(client, hello_msg(), "tok-en-value", extras, |_w, tx| {
+            tokio::spawn(async move {
+                tx.send(Outgoing::Binary(vec![1, 2, 3])).await.unwrap();
+                std::future::pending::<()>().await;
+            })
+        })
+        .await;
+        assert_eq!(result.end, End::Closed);
+        let (config, frame) = board.await.unwrap();
+        assert!(
+            matches!(&config, Ws::Text(t) if t.contains("\"type\":\"config\"")),
+            "{config:?}"
+        );
+        assert_eq!(frame, Ws::binary(vec![1u8, 2, 3]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_welcome_reaches_the_feeds() {
+        let (client, mut server) = pair(64 * 1024).await;
+        let board = tokio::spawn(async move {
+            let _hello = server.next().await;
+            let w = Message::new(
+                "welcome",
+                json!({"firmware": "9.9.9", "art_max": 352})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            server.send(Ws::text(w.encode())).await.unwrap();
+            let _ = server.close(None).await;
+        });
+        let (seen_tx, seen_rx) = tokio::sync::oneshot::channel();
+        let result = run_with(
+            client,
+            hello_msg(),
+            "tok-en-value",
+            extras(),
+            move |w, tx| {
+                let _ = seen_tx.send(w);
+                tokio::spawn(async move {
+                    let _tx = tx;
+                    std::future::pending::<()>().await;
+                })
+            },
+        )
+        .await;
+        board.await.unwrap();
+        let w = seen_rx.await.unwrap();
+        assert_eq!(
+            (w.firmware.as_deref(), w.art_max),
+            (Some("9.9.9"), Some(352))
+        );
+        assert_eq!(result.end, End::Closed);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_message_from_the_board_reaches_the_handler_and_its_answer_goes_back() {
+        struct Echo;
+        impl BoardHandler for Echo {
+            fn handle(&self, msg: Message, out: mpsc::Sender<Outgoing>) {
+                if msg.kind == "action" {
+                    let reply = Message::new(
+                        "action_result",
+                        json!({"ok": true}).as_object().unwrap().clone(),
+                    );
+                    let _ = out.try_send(Outgoing::Json(reply));
+                }
+            }
+        }
+        let (client, mut server) = pair(64 * 1024).await;
+        let board = tokio::spawn(async move {
+            let _hello = server.next().await;
+            server.send(welcome_frame()).await.unwrap();
+            let action = Message::new(
+                "action",
+                json!({"kind": "media", "id": "next"})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            );
+            server.send(Ws::text(action.encode())).await.unwrap();
+            let reply = server.next().await.unwrap().unwrap();
+            let _ = server.close(None).await;
+            reply
+        });
+        let extras = Extras {
+            config: None,
+            handler: Arc::new(Echo),
+        };
+        let result = run_with(client, hello_msg(), "tok-en-value", extras, |_w, tx| {
+            tokio::spawn(async move {
+                let _tx = tx;
+                std::future::pending::<()>().await;
+            })
+        })
+        .await;
+        assert_eq!(result.end, End::Closed);
+        let reply = board.await.unwrap();
+        assert!(
+            matches!(&reply, Ws::Text(t) if t.contains("action_result")),
+            "{reply:?}"
         );
     }
 }

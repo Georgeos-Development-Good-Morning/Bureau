@@ -6,8 +6,7 @@
 
 use std::time::{Duration, Instant};
 
-use bureau_core::feed::{Feed, Troubles};
-use bureau_core::protocol::Message;
+use bureau_core::feed::{Feed, Payload, Policy, Troubles};
 use bureau_core::reconnect::Level;
 use serde_json::{Map, Value, json};
 
@@ -258,7 +257,7 @@ impl StatsFeed {
     /// Every source at once, each with the same time limit. A source that is slow or broken
     /// contributes its last good numbers for `stale`, then unknown (null); the others are
     /// unaffected. Returns within the read timeout.
-    pub fn read(&mut self) -> Stats {
+    pub fn read_stats(&mut self) -> Stats {
         let start = Instant::now();
         let deadline = start + self.read_timeout;
         for slot in &mut self.slots {
@@ -319,14 +318,20 @@ impl Feed for StatsFeed {
     fn name(&self) -> &'static str {
         "stats"
     }
-    fn period(&self) -> Duration {
-        Duration::from_secs(1) // also the heartbeat: the board marks us offline after 5 s
+    fn policy(&self) -> Policy {
+        // The heartbeat: always sent, every second, on a steady rhythm (the board marks us
+        // offline after 5 s).
+        Policy {
+            always: true,
+            steady: true,
+            ..Policy::new(Duration::from_secs(1))
+        }
     }
     fn capabilities(&self) -> Vec<&'static str> {
         self.slots.iter().flat_map(|s| s.caps.clone()).collect()
     }
-    fn next(&mut self) -> Result<Option<Message>, String> {
-        Ok(Some(Message::new("stats", self.read().to_data())))
+    fn read(&mut self) -> Result<Option<Payload>, String> {
+        Ok(Some(self.read_stats().to_data()))
     }
 }
 
@@ -543,9 +548,8 @@ mod tests {
             Fake::boxed("stats (ram)", "stats.ram", || Ok(ram(5))),
         ]);
         assert_eq!(f.capabilities(), ["stats.cpu", "stats.ram"]);
-        let m = f.next().unwrap().unwrap();
-        assert_eq!(m.kind, "stats");
-        assert_eq!(m.data.len(), 2);
+        let m = Feed::read(&mut f).unwrap().unwrap();
+        assert_eq!(m.len(), 2);
     }
 
     #[test]
@@ -564,8 +568,7 @@ mod tests {
         }
         let mut f = StatsFeed::new(vec![Box::new(Nothing)]);
         assert!(f.capabilities().is_empty());
-        let m = f.next().unwrap().unwrap();
-        assert_eq!((m.kind.as_str(), m.data.len()), ("stats", 0));
+        assert!(Feed::read(&mut f).unwrap().unwrap().is_empty());
     }
 
     #[test]
@@ -574,7 +577,7 @@ mod tests {
             Fake::boxed("stats (cpu)", "stats.cpu", || Ok(cpu(10.0))),
             Fake::boxed("stats (ram)", "stats.ram", || Err("denied".into())),
         ]);
-        let s = f.read();
+        let s = f.read_stats();
         assert_eq!(s.cpu, Some(Cpu { load: Some(10.0) }));
         assert_eq!(s.ram, Some(Ram::default())); // null values, never 0
     }
@@ -601,10 +604,10 @@ mod tests {
             Duration::from_millis(450),
         );
         // A good first round.
-        assert_eq!(f.read().ram, Some(ram(5).ram.unwrap()));
+        assert_eq!(f.read_stats().ram, Some(ram(5).ram.unwrap()));
         // The second read hangs: the round still ends on time, with the last good numbers.
         let t = Instant::now();
-        let s = f.read();
+        let s = f.read_stats();
         assert!(
             t.elapsed() < Duration::from_millis(400),
             "{:?}",
@@ -614,14 +617,14 @@ mod tests {
         assert_eq!(s.cpu, Some(Cpu { load: Some(10.0) }));
         // Silent past the stale time: unknown, not the old numbers. The cpu is untouched.
         std::thread::sleep(Duration::from_millis(500));
-        let s = f.read();
+        let s = f.read_stats();
         assert_eq!(s.ram, Some(Ram::default()));
         assert_eq!(s.cpu, Some(Cpu { load: Some(10.0) }));
         // It comes back: fresh numbers again.
         release.store(true, Ordering::SeqCst);
         let mut back = None;
         for _ in 0..50 {
-            let s = f.read();
+            let s = f.read_stats();
             if s.ram == ram(5).ram {
                 back = Some(s);
                 break;
@@ -641,8 +644,8 @@ mod tests {
             Duration::from_millis(50),
             Duration::from_millis(200),
         );
-        assert_eq!(f.read(), Stats::default());
+        assert_eq!(f.read_stats(), Stats::default());
         std::thread::sleep(Duration::from_millis(250));
-        assert_eq!(f.read().ram, Some(Ram::default()));
+        assert_eq!(f.read_stats().ram, Some(Ram::default()));
     }
 }

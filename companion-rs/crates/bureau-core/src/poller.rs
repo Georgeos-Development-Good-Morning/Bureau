@@ -1,0 +1,140 @@
+//! A blocking read on a worker thread of its own: one at a time, with a time limit
+//! (feeds.py `Poller`). A read that overruns is not cancelled (a thread can't be); its late
+//! answer is what the next `finish` returns, and no second read is started meanwhile.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::time::{Duration, Instant};
+
+pub struct Poller<T: Send + 'static> {
+    name: String,
+    request: Sender<()>,
+    result: Receiver<Result<T, String>>,
+    pending: bool,
+}
+
+impl<T: Send + 'static> Poller<T> {
+    pub fn new(name: impl Into<String>, mut read: impl FnMut() -> T + Send + 'static) -> Self {
+        let (request, wanted) = mpsc::channel::<()>();
+        let (answer, result) = mpsc::channel();
+        std::thread::Builder::new()
+            .name("bureau-poller".into())
+            .spawn(move || {
+                while wanted.recv().is_ok() {
+                    let r = catch_unwind(AssertUnwindSafe(&mut read))
+                        .map_err(|_| "panicked".to_string());
+                    if answer.send(r).is_err() {
+                        break;
+                    }
+                }
+            })
+            .expect("start a poller thread");
+        Self {
+            name: name.into(),
+            request,
+            result,
+            pending: false,
+        }
+    }
+
+    /// Asks for a reading unless one is already on its way. Never blocks.
+    pub fn start(&mut self) {
+        if !self.pending && self.request.send(()).is_ok() {
+            self.pending = true;
+        }
+    }
+
+    /// Waits until `deadline` for the reading `start` asked for.
+    pub fn finish(&mut self, deadline: Instant) -> Result<T, String> {
+        let left = deadline.saturating_duration_since(Instant::now());
+        match self.result.recv_timeout(left) {
+            Ok(r) => {
+                self.pending = false;
+                r
+            }
+            Err(RecvTimeoutError::Timeout) => {
+                Err(format!("{} took longer than allowed", self.name))
+            }
+            Err(RecvTimeoutError::Disconnected) => {
+                self.pending = false;
+                Err(format!("{}'s thread ended", self.name))
+            }
+        }
+    }
+
+    pub fn poll(&mut self, limit: Duration) -> Result<T, String> {
+        self.start();
+        self.finish(Instant::now() + limit)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    #[test]
+    fn gives_the_reading() {
+        let mut p = Poller::new("t", || 42);
+        assert_eq!(p.poll(Duration::from_secs(2)), Ok(42));
+    }
+
+    #[test]
+    fn a_slow_read_times_out_and_is_not_started_twice() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = calls.clone();
+        let mut p = Poller::new("slow", move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            std::thread::sleep(Duration::from_millis(400));
+            7
+        });
+        assert!(
+            p.poll(Duration::from_millis(50))
+                .unwrap_err()
+                .contains("took longer")
+        );
+        assert!(p.poll(Duration::from_millis(50)).is_err()); // still the same read
+        assert_eq!(p.poll(Duration::from_secs(3)), Ok(7)); // its late answer
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "one read, however many polls"
+        );
+        assert_eq!(p.poll(Duration::from_secs(3)), Ok(7)); // now a second read starts
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_panic_is_an_error_and_the_thread_carries_on() {
+        let n = Arc::new(AtomicU32::new(0));
+        let seen = n.clone();
+        let mut p = Poller::new("flaky", move || {
+            assert!(
+                seen.fetch_add(1, Ordering::SeqCst) != 0,
+                "first read panics"
+            );
+            1
+        });
+        assert_eq!(p.poll(Duration::from_secs(2)), Err("panicked".to_string()));
+        assert_eq!(p.poll(Duration::from_secs(2)), Ok(1));
+    }
+
+    #[test]
+    fn starting_all_then_finishing_all_runs_them_side_by_side() {
+        let slow = || {
+            std::thread::sleep(Duration::from_millis(300));
+            1
+        };
+        let (mut a, mut b) = (Poller::new("a", slow), Poller::new("b", slow));
+        let t0 = Instant::now();
+        a.start();
+        b.start();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        assert_eq!((a.finish(deadline), b.finish(deadline)), (Ok(1), Ok(1)));
+        assert!(
+            t0.elapsed() < Duration::from_millis(550),
+            "{:?}",
+            t0.elapsed()
+        );
+    }
+}

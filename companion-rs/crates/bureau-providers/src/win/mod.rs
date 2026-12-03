@@ -161,9 +161,9 @@ mod tests {
     #[test]
     fn every_source_gives_a_valid_payload_on_this_pc() {
         let mut feed = crate::StatsFeed::new(sources());
-        let _ = feed.read();
+        let _ = feed.read_stats();
         std::thread::sleep(std::time::Duration::from_millis(1000));
-        let data = feed.read().to_data();
+        let data = feed.read_stats().to_data();
         eprintln!("{}", serde_json::Value::Object(data.clone()));
         crate::tests::assert_valid(&data);
         assert!(data.contains_key("cpu") && data.contains_key("ram") && data.contains_key("disk"));

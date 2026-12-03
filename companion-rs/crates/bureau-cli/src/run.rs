@@ -4,19 +4,19 @@ use std::path::Path;
 
 use bureau_core::config::BoardConfig;
 use bureau_core::credentials::{self, LoadError};
-use bureau_core::feed::Feed;
+use bureau_core::feed::{FeedSet, spec};
 use bureau_core::link::{self, LinkError};
 use bureau_core::lock::{ALREADY_RUNNING, InstanceLock, LOCK_NAME};
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::reconnect::{BACKOFF_START, Level, Outcome, next_step};
-use bureau_core::session::{self, End};
+use bureau_core::session::{self, End, Extras, IgnoreBoard};
 use bureau_providers::{StatsFeed, system_sources};
 use std::time::Duration;
 
 use crate::{computer_name, os_name};
 
-fn make_feeds() -> Vec<Box<dyn Feed>> {
-    vec![Box::new(StatsFeed::new(system_sources()))]
+fn make_feeds() -> FeedSet {
+    FeedSet::new(vec![spec(|| Box::new(StatsFeed::new(system_sources())))])
 }
 
 fn log(level: Option<Level>, text: &str) {
@@ -95,7 +95,11 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
                 .is_some_and(|t| t != creds.token.expose());
             last_token = Some(creds.token.expose().to_string());
             let feeds = make_feeds();
-            let caps: Vec<&'static str> = feeds.iter().flat_map(|f| f.capabilities()).collect();
+            let extras = Extras {
+                config: None,
+                handler: std::sync::Arc::new(IgnoreBoard),
+            };
+            let caps: Vec<&'static str> = feeds.capabilities();
             let computer = computer_name();
             let h = hello(&Hello {
                 token: creds.token.expose(),
@@ -110,7 +114,7 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
             // Its own task, so a panic in a session is a crash to log and retry, not the end.
             let token = creds.token.expose().to_string();
             let joined =
-                tokio::spawn(async move { session::run(ws, h, &token, feeds).await }).await;
+                tokio::spawn(async move { session::run(ws, h, &token, feeds, extras).await }).await;
             Ok::<_, AttemptError>((joined, changed))
         };
         let (outcome, session_len, text, changed, welcomed) = tokio::select! {

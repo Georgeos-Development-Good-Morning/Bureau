@@ -1,29 +1,284 @@
-//! One Feed per outbound message type, each on its own period (feeds.py's Feed/FeedRunner).
+//! One Feed per outbound message type, each on its own period (feeds.py `Feed` + `FeedRunner`).
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use tokio::sync::mpsc;
+use serde_json::{Map, Value};
+use tokio::sync::{Notify, mpsc};
 use tokio::task::JoinSet;
+use tokio::time::Instant;
 
-use crate::protocol::Message;
+use crate::protocol::{Message, Welcome};
 use crate::reconnect::Level;
 
-/// How long one `Feed::next` may take. A feed that is stuck longer is stopped (its thread can't
-/// be), so the other feeds, and the heartbeat among them, carry on.
-pub const FEED_TIMEOUT: Duration = Duration::from_secs(5);
+/// A failing network feed waits longer each time, up to this (feeds.py MAX_BACKOFF_S).
+pub const MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
+/// A feed that stalled is made again after this pause.
+pub const RESTART_PAUSE: Duration = Duration::from_secs(5);
+
+pub type Payload = Map<String, Value>;
+
+/// What goes to the board: a JSON message or a binary frame (album art).
+pub enum Outgoing {
+    Json(Message),
+    Binary(Vec<u8>),
+}
+
+impl std::fmt::Debug for Outgoing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Outgoing::Json(m) => write!(f, "Json({m:?})"),
+            Outgoing::Binary(b) => write!(f, "Binary({} bytes)", b.len()),
+        }
+    }
+}
+
+/// When a feed runs and what the runner does with what it reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Policy {
+    /// Seconds between rounds.
+    pub period: Duration,
+    /// One `read` (and `after`) may take this long; a feed that takes longer is restarted.
+    pub timeout: Duration,
+    /// Send every reading (the board ages it); false: only one that changed.
+    pub always: bool,
+    /// A failed read waits longer each time (network integrations).
+    pub backoff: bool,
+    /// The period runs from a round's start, not its end (the heartbeat).
+    pub steady: bool,
+}
+
+impl Policy {
+    pub const fn new(period: Duration) -> Self {
+        Self {
+            period,
+            timeout: Duration::from_secs(5),
+            always: false,
+            backoff: false,
+            steady: false,
+        }
+    }
+}
 
 pub trait Feed: Send + 'static {
+    /// The message type this feed sends.
     fn name(&self) -> &'static str;
-    fn period(&self) -> Duration;
+    fn policy(&self) -> Policy;
     /// What this feed adds to `hello` (empty if it can't provide anything here).
     fn capabilities(&self) -> Vec<&'static str>;
-    /// The message to send now. A feed returns `None` itself when nothing changed: the runner
-    /// doesn't de-duplicate (feeds.py's change detection isn't ported in M0). Runs on a worker
-    /// thread, so it may block (briefly: see `FEED_TIMEOUT`).
-    fn next(&mut self) -> Result<Option<Message>, String>;
+    /// A session began: the board (maybe just restarted) has nothing yet. Must not block.
+    fn begin(&mut self, _welcome: &Welcome) {}
+    /// This round's payload; `None` when there is nothing to send. Runs on a worker thread, so
+    /// it may block, up to `policy().timeout`.
+    fn read(&mut self) -> Result<Option<Payload>, String>;
+    /// After each round, whatever `read` said: more to send (a cover frame after `media`).
+    fn after(&mut self) -> Vec<Outgoing> {
+        Vec::new()
+    }
+}
+
+/// How to make a feed (again, after a stall). Anything that must outlive one instance (a
+/// shared handle) is captured by the closure.
+pub type FeedSpec = Arc<dyn Fn() -> Box<dyn Feed> + Send + Sync>;
+
+pub fn spec<F>(make: F) -> FeedSpec
+where
+    F: Fn() -> Box<dyn Feed> + Send + Sync + 'static,
+{
+    Arc::new(make)
+}
+
+/// Makes one feed send its next reading now, even if it equals the last (after an action).
+#[derive(Clone)]
+pub struct Refresher(Arc<Notify>);
+
+impl Refresher {
+    pub fn refresh(&self) {
+        self.0.notify_one();
+    }
+}
+
+struct Entry {
+    name: &'static str,
+    caps: Vec<&'static str>,
+    make: FeedSpec,
+    first: Option<Box<dyn Feed>>,
+    refresh: Arc<Notify>,
+}
+
+/// The feeds of one session.
+pub struct FeedSet {
+    entries: Vec<Entry>,
+}
+
+impl FeedSet {
+    pub fn new(specs: Vec<FeedSpec>) -> Self {
+        let entries = specs
+            .into_iter()
+            .map(|make| {
+                let feed = make();
+                Entry {
+                    name: feed.name(),
+                    caps: feed.capabilities(),
+                    make,
+                    first: Some(feed),
+                    refresh: Arc::new(Notify::new()),
+                }
+            })
+            .collect();
+        Self { entries }
+    }
+
+    /// Everything the feeds add to `hello`.
+    pub fn capabilities(&self) -> Vec<&'static str> {
+        self.entries
+            .iter()
+            .flat_map(|e| e.caps.iter().copied())
+            .collect()
+    }
+
+    pub fn refresher(&self, name: &str) -> Option<Refresher> {
+        self.entries
+            .iter()
+            .find(|e| e.name == name)
+            .map(|e| Refresher(e.refresh.clone()))
+    }
+
+    /// Runs every feed until the receiving side (the session) is gone. `on_error` hears
+    /// `Some(error)` for each failure and `None` after each good read.
+    pub async fn run<F>(self, welcome: Welcome, tx: mpsc::Sender<Outgoing>, on_error: F)
+    where
+        F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
+    {
+        let mut tasks = JoinSet::new();
+        for entry in self.entries {
+            tasks.spawn(run_one(
+                entry,
+                welcome.clone(),
+                tx.clone(),
+                on_error.clone(),
+            ));
+        }
+        drop(tx);
+        while let Some(joined) = tasks.join_next().await {
+            if let Err(e) = joined {
+                on_error("feeds", Some(&format!("a feed's task failed: {e}")));
+            }
+        }
+    }
+}
+
+/// The wait after `failures` failures in a row: doubling, never above `max(period, MAX_BACKOFF)`.
+pub fn backoff_delay(period: Duration, failures: u32) -> Duration {
+    let factor = 2u32.saturating_pow(failures.min(30));
+    period
+        .checked_mul(factor)
+        .unwrap_or(MAX_BACKOFF)
+        .min(MAX_BACKOFF.max(period))
+}
+
+async fn run_one<F>(entry: Entry, welcome: Welcome, tx: mpsc::Sender<Outgoing>, on_error: F)
+where
+    F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
+{
+    let Entry {
+        name,
+        make,
+        mut first,
+        refresh,
+        ..
+    } = entry;
+    loop {
+        // One pass of this loop is one life of the feed object.
+        let mut feed = first.take().unwrap_or_else(|| make());
+        feed.begin(&welcome);
+        let policy = feed.policy();
+        let mut last: Option<Payload> = None;
+        let mut failures: u32 = 0;
+        loop {
+            let started = Instant::now();
+            // The feed goes to a worker thread and comes back with its result, so a panic is
+            // caught and a hang costs only this feed (which is then made again).
+            let work = tokio::task::spawn_blocking(move || {
+                let read = catch_unwind(AssertUnwindSafe(|| feed.read()));
+                let extra = if read.is_ok() {
+                    catch_unwind(AssertUnwindSafe(|| feed.after())).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                (feed, read, extra)
+            });
+            let (back, read, extra) = match tokio::time::timeout(policy.timeout, work).await {
+                Ok(Ok(done)) => done,
+                Ok(Err(e)) => {
+                    on_error(name, Some(&format!("its worker failed: {e}; restarting")));
+                    break;
+                }
+                Err(_) => {
+                    on_error(
+                        name,
+                        Some(&format!(
+                            "didn't answer within {} s; restarting",
+                            policy.timeout.as_secs()
+                        )),
+                    );
+                    break;
+                }
+            };
+            feed = back;
+            let mut delay = policy.period;
+            match read {
+                Ok(Ok(payload)) => {
+                    failures = 0;
+                    on_error(name, None);
+                    if let Some(map) = payload
+                        && (policy.always || last.as_ref() != Some(&map))
+                    {
+                        last = Some(map.clone());
+                        if tx
+                            .send(Outgoing::Json(Message::new(name, map)))
+                            .await
+                            .is_err()
+                        {
+                            return;
+                        }
+                    }
+                }
+                Ok(Err(e)) => {
+                    if policy.backoff {
+                        failures += 1;
+                        delay = backoff_delay(policy.period, failures);
+                        on_error(
+                            name,
+                            Some(&format!("{e} (next try in {} s)", delay.as_secs())),
+                        );
+                    } else {
+                        on_error(name, Some(&e));
+                    }
+                }
+                Err(_) => on_error(name, Some("panicked")),
+            }
+            for out in extra {
+                if tx.send(out).await.is_err() {
+                    return;
+                }
+            }
+            if policy.steady {
+                delay = delay.saturating_sub(started.elapsed());
+            }
+            tokio::select! {
+                () = tokio::time::sleep(delay) => {}
+                () = refresh.notified() => last = None,
+                () = tx.closed() => return,
+            }
+        }
+        tokio::select! {
+            () = tokio::time::sleep(RESTART_PAUSE) => {}
+            () = tx.closed() => return,
+        }
+    }
 }
 
 /// Logs a part going wrong (or recovering) once, not every second (feeds.py `Troubles`).
@@ -52,7 +307,7 @@ impl Troubles {
     }
 }
 
-/// The usual `on_error` for `run_feeds`: `Troubles` writing to the log.
+/// The usual `on_error` for `FeedSet::run`: `Troubles` writing to the log.
 pub fn log_troubles() -> impl Fn(&'static str, Option<&str>) + Clone + Send + Sync + 'static {
     let troubles = Arc::new(Mutex::new(Troubles::default()));
     move |name, error| {
@@ -68,77 +323,14 @@ pub fn log_troubles() -> impl Fn(&'static str, Option<&str>) + Clone + Send + Sy
     }
 }
 
-/// Runs every feed until the receiving side (the session) is gone. `on_error` hears
-/// `Some(error)` for each failure and `None` after each good read.
-pub async fn run_feeds<F>(feeds: Vec<Box<dyn Feed>>, tx: mpsc::Sender<Message>, on_error: F)
-where
-    F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
-{
-    let mut tasks = JoinSet::new();
-    for mut feed in feeds {
-        let tx = tx.clone();
-        let on_error = on_error.clone();
-        tasks.spawn(async move {
-            let name = feed.name();
-            let mut tick = tokio::time::interval(feed.period());
-            tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            loop {
-                tokio::select! {
-                    _ = tick.tick() => {}
-                    () = tx.closed() => return,
-                }
-                // The feed goes to a worker thread and comes back with its result, so a panic
-                // is caught and a hang costs only this feed.
-                let work = tokio::task::spawn_blocking(move || {
-                    let result = catch_unwind(AssertUnwindSafe(|| feed.next()));
-                    (feed, result)
-                });
-                let (back, result) = match tokio::time::timeout(FEED_TIMEOUT, work).await {
-                    Err(_) => {
-                        on_error(
-                            name,
-                            Some(&format!(
-                                "didn't answer within {} s; stopped",
-                                FEED_TIMEOUT.as_secs()
-                            )),
-                        );
-                        return;
-                    }
-                    Ok(Err(e)) => {
-                        on_error(name, Some(&format!("its worker failed: {e}; stopped")));
-                        return;
-                    }
-                    Ok(Ok(done)) => done,
-                };
-                feed = back;
-                match result {
-                    Ok(Ok(Some(msg))) => {
-                        on_error(name, None);
-                        if tx.send(msg).await.is_err() {
-                            return;
-                        }
-                    }
-                    Ok(Ok(None)) => on_error(name, None),
-                    Ok(Err(e)) => on_error(name, Some(&e)),
-                    Err(_) => on_error(name, Some("panicked")),
-                }
-            }
-        });
-    }
-    drop(tx);
-    while let Some(joined) = tasks.join_next().await {
-        if let Err(e) = joined {
-            on_error("feeds", Some(&format!("a feed's task failed: {e}")));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::Map;
+    use serde_json::json;
+    use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 
     type Log = Arc<Mutex<Vec<String>>>;
+    type Step = Arc<dyn Fn(u32) -> Result<Option<Payload>, String> + Send + Sync>;
 
     fn recorder() -> (
         Log,
@@ -153,42 +345,80 @@ mod tests {
         })
     }
 
-    /// What `next` does on its n-th call (1-based).
+    fn map(v: Value) -> Payload {
+        v.as_object().unwrap().clone()
+    }
+
+    fn always(period_s: u64) -> Policy {
+        Policy {
+            always: true,
+            ..Policy::new(Duration::from_secs(period_s))
+        }
+    }
+
+    /// What `read` does on its n-th call (1-based), counted per instance.
     struct Script {
         name: &'static str,
+        policy: Policy,
         calls: u32,
-        step: Box<dyn FnMut(u32) -> Result<Option<Message>, String> + Send>,
-    }
-    impl Script {
-        fn boxed(
-            name: &'static str,
-            step: impl FnMut(u32) -> Result<Option<Message>, String> + Send + 'static,
-        ) -> Box<dyn Feed> {
-            Box::new(Script {
-                name,
-                calls: 0,
-                step: Box::new(step),
-            })
-        }
+        step: Step,
+        frames: Vec<Vec<u8>>,
+        begins: Option<Arc<AtomicU32>>,
     }
     impl Feed for Script {
         fn name(&self) -> &'static str {
             self.name
         }
-        fn period(&self) -> Duration {
-            Duration::from_secs(1)
+        fn policy(&self) -> Policy {
+            self.policy
         }
         fn capabilities(&self) -> Vec<&'static str> {
             vec![]
         }
-        fn next(&mut self) -> Result<Option<Message>, String> {
+        fn begin(&mut self, _w: &Welcome) {
+            if let Some(b) = &self.begins {
+                b.fetch_add(1, SeqCst);
+            }
+        }
+        fn read(&mut self) -> Result<Option<Payload>, String> {
             self.calls += 1;
             (self.step)(self.calls)
         }
+        fn after(&mut self) -> Vec<Outgoing> {
+            self.frames.iter().cloned().map(Outgoing::Binary).collect()
+        }
     }
 
-    fn msg(kind: &str) -> Result<Option<Message>, String> {
-        Ok(Some(Message::new(kind, Map::new())))
+    fn script(
+        name: &'static str,
+        policy: Policy,
+        step: impl Fn(u32) -> Result<Option<Payload>, String> + Send + Sync + 'static,
+    ) -> FeedSpec {
+        let step: Step = Arc::new(step);
+        spec(move || {
+            Box::new(Script {
+                name,
+                policy,
+                calls: 0,
+                step: step.clone(),
+                frames: vec![],
+                begins: None,
+            })
+        })
+    }
+
+    fn welcome() -> Welcome {
+        Welcome {
+            firmware: None,
+            art_max: None,
+        }
+    }
+
+    fn kind(o: &Outgoing) -> String {
+        match o {
+            Outgoing::Json(m) => m.kind.clone(),
+            Outgoing::Binary(b) => format!("bin{}", b.len()),
+        }
     }
 
     async fn until(mut done: impl FnMut() -> bool) {
@@ -201,17 +431,28 @@ mod tests {
         panic!("the condition never came true");
     }
 
+    #[test]
+    fn backoff_doubles_and_is_capped() {
+        let s = Duration::from_secs;
+        assert_eq!(backoff_delay(s(1), 1), s(2));
+        assert_eq!(backoff_delay(s(1), 2), s(4));
+        assert_eq!(backoff_delay(s(1), 10), s(900)); // 1024 capped
+        assert_eq!(backoff_delay(s(1), 99), s(900));
+        assert_eq!(backoff_delay(s(60), 1), s(120));
+        assert_eq!(backoff_delay(s(1000), 1), s(1000)); // never below the period
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_failing_feed_doesnt_stop_another_and_ends_with_the_session() {
         let (tx, mut rx) = mpsc::channel(8);
         let (log, on_error) = recorder();
-        let feeds = vec![
-            Script::boxed("bad", |_| Err("boom".into())),
-            Script::boxed("good", |_| msg("good")),
-        ];
-        let task = tokio::spawn(run_feeds(feeds, tx, on_error));
+        let set = FeedSet::new(vec![
+            script("bad", always(1), |_| Err("boom".into())),
+            script("good", always(1), |_| Ok(Some(map(json!({}))))),
+        ]);
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
         for _ in 0..3 {
-            assert_eq!(rx.recv().await.unwrap().kind, "good");
+            assert_eq!(kind(&rx.recv().await.unwrap()), "good");
         }
         drop(rx);
         tokio::time::timeout(Duration::from_secs(10), task)
@@ -227,13 +468,13 @@ mod tests {
     async fn a_panicking_feed_is_reported_and_carries_on() {
         let (tx, mut rx) = mpsc::channel(8);
         let (log, on_error) = recorder();
-        let feeds = vec![Script::boxed("flaky", |n| {
+        let set = FeedSet::new(vec![script("flaky", always(1), |n| {
             assert!(n != 2, "deliberate panic in a test feed");
-            msg("flaky")
-        })];
-        let task = tokio::spawn(run_feeds(feeds, tx, on_error));
+            Ok(Some(map(json!({}))))
+        })]);
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
         for _ in 0..3 {
-            assert_eq!(rx.recv().await.unwrap().kind, "flaky"); // 1st, then 3rd and 4th
+            assert_eq!(kind(&rx.recv().await.unwrap()), "flaky");
         }
         drop(rx);
         task.await.unwrap();
@@ -246,35 +487,218 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_hanging_feed_is_reported_after_the_timeout_while_others_send() {
+    async fn only_a_changed_payload_is_sent_unless_the_feed_says_always() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_, on_error) = recorder();
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = calls.clone();
+        let set = FeedSet::new(vec![script(
+            "lights",
+            Policy::new(Duration::from_secs(1)),
+            move |n| {
+                seen.store(n, SeqCst);
+                Ok(Some(map(json!({"v": if n < 4 { 1 } else { 2 }}))))
+            },
+        )]);
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        let first = rx.recv().await.unwrap();
+        let second = rx.recv().await.unwrap();
+        let (Outgoing::Json(a), Outgoing::Json(b)) = (first, second) else {
+            panic!()
+        };
+        assert_eq!(
+            (a.data["v"].clone(), b.data["v"].clone()),
+            (json!(1), json!(2))
+        );
+        assert!(
+            calls.load(SeqCst) >= 4,
+            "calls 2 and 3 were read but not sent"
+        );
+        drop(rx);
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_failing_network_feed_backs_off() {
         let (tx, mut rx) = mpsc::channel(8);
         let (log, on_error) = recorder();
+        let policy = Policy {
+            backoff: true,
+            ..always(1)
+        };
+        let set = FeedSet::new(vec![script("github", policy, |n| {
+            if n < 3 {
+                Err("503".into())
+            } else {
+                Ok(Some(map(json!({}))))
+            }
+        })]);
+        let t0 = Instant::now();
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        assert_eq!(kind(&rx.recv().await.unwrap()), "github");
+        let took = t0.elapsed();
+        assert!(
+            took >= Duration::from_secs(6) && took < Duration::from_secs(7),
+            "{took:?}"
+        );
+        let log = log.lock().unwrap().clone();
+        assert!(
+            log.contains(&"github: 503 (next try in 2 s)".to_string()),
+            "{log:?}"
+        );
+        assert!(
+            log.contains(&"github: 503 (next try in 4 s)".to_string()),
+            "{log:?}"
+        );
+        drop(rx);
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_steady_feed_keeps_its_rhythm_whatever_a_read_costs() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_, on_error) = recorder();
+        let policy = Policy {
+            steady: true,
+            ..always(10)
+        };
+        let set = FeedSet::new(vec![script("stats", policy, |_| {
+            std::thread::sleep(Duration::from_millis(30)); // real time, not virtual
+            Ok(Some(map(json!({}))))
+        })]);
+        let t0 = Instant::now();
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        rx.recv().await.unwrap();
+        rx.recv().await.unwrap();
+        // virtual time only moves while the runner sleeps: two rounds, one 10 s period between
+        assert_eq!(t0.elapsed(), Duration::from_secs(10));
+        drop(rx);
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refresh_sends_the_next_reading_at_once_even_if_unchanged() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_, on_error) = recorder();
+        let set = FeedSet::new(vec![script(
+            "media",
+            Policy::new(Duration::from_secs(1000)),
+            |_| Ok(Some(map(json!({"playing": false})))),
+        )]);
+        let refresher = set.refresher("media").unwrap();
+        assert!(set.refresher("nope").is_none());
+        let t0 = Instant::now();
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        rx.recv().await.unwrap();
+        refresher.refresh();
+        rx.recv().await.unwrap();
+        assert!(t0.elapsed() < Duration::from_secs(1000));
+        drop(rx);
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn binary_frames_follow_their_message() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_, on_error) = recorder();
+        let step: Step = Arc::new(|_| Ok(Some(map(json!({"playing": true})))));
+        let make = spec(move || {
+            Box::new(Script {
+                name: "media",
+                policy: always(1),
+                calls: 0,
+                step: step.clone(),
+                frames: vec![vec![1, 2, 3]],
+                begins: None,
+            })
+        });
+        let task = tokio::spawn(FeedSet::new(vec![make]).run(welcome(), tx, on_error));
+        assert_eq!(kind(&rx.recv().await.unwrap()), "media");
+        assert_eq!(kind(&rx.recv().await.unwrap()), "bin3");
+        drop(rx);
+        task.await.unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_feed_is_made_again_and_told_a_session_began() {
+        let (tx, mut rx) = mpsc::channel(8);
+        let (log, on_error) = recorder();
+        let instances = Arc::new(AtomicU32::new(0));
+        let begins = Arc::new(AtomicU32::new(0));
         let (release, stuck) = std::sync::mpsc::channel::<()>();
-        let feeds = vec![
-            Script::boxed("stuck", move |_| {
-                let _ = stuck.recv(); // until the test lets go
-                Ok(None)
-            }),
-            Script::boxed("good", |_| msg("good")),
-        ];
-        let task = tokio::spawn(run_feeds(feeds, tx, on_error));
-        assert_eq!(rx.recv().await.unwrap().kind, "good");
+        let stuck = Arc::new(Mutex::new(stuck));
+        let (count, began) = (instances.clone(), begins.clone());
+        let make = spec(move || {
+            let id = count.fetch_add(1, SeqCst);
+            let stuck = stuck.clone();
+            let step: Step = Arc::new(move |_| {
+                if id == 0 {
+                    let _ = stuck.lock().unwrap().recv(); // the first instance never answers
+                    Ok(None)
+                } else {
+                    Ok(Some(map(json!({"instance": id}))))
+                }
+            });
+            Box::new(Script {
+                name: "stats",
+                policy: always(1),
+                calls: 0,
+                step,
+                frames: vec![],
+                begins: Some(began.clone()),
+            })
+        });
+        let task = tokio::spawn(FeedSet::new(vec![make]).run(welcome(), tx, on_error));
         // A blocked worker thread keeps the paused clock from running by itself.
-        tokio::time::advance(FEED_TIMEOUT + Duration::from_secs(1)).await;
+        // Let the feed start its (blocked) read and its 5 s timer before the clock moves.
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        tokio::time::advance(Duration::from_secs(6)).await;
         until(|| {
             log.lock()
                 .unwrap()
                 .iter()
-                .any(|l| l.starts_with("stuck: didn't answer"))
+                .any(|l| l.starts_with("stats: didn't answer"))
         })
         .await;
-        assert_eq!(rx.recv().await.unwrap().kind, "good", "the others go on");
+        tokio::time::advance(RESTART_PAUSE + Duration::from_secs(1)).await;
+        let Outgoing::Json(m) = rx.recv().await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(m.data["instance"], json!(1));
+        assert_eq!((instances.load(SeqCst), begins.load(SeqCst)), (2, 2));
         drop(release);
         drop(rx);
         tokio::time::timeout(Duration::from_secs(30), task)
             .await
             .unwrap()
             .unwrap();
+    }
+
+    #[test]
+    fn capabilities_come_from_every_feed() {
+        struct Caps(&'static str, &'static [&'static str]);
+        impl Feed for Caps {
+            fn name(&self) -> &'static str {
+                self.0
+            }
+            fn policy(&self) -> Policy {
+                Policy::new(Duration::from_secs(1))
+            }
+            fn capabilities(&self) -> Vec<&'static str> {
+                self.1.to_vec()
+            }
+            fn read(&mut self) -> Result<Option<Payload>, String> {
+                Ok(None)
+            }
+        }
+        let set = FeedSet::new(vec![
+            spec(|| Box::new(Caps("stats", &["stats.cpu", "stats.ram"]))),
+            spec(|| Box::new(Caps("media", &["media"]))),
+        ]);
+        assert_eq!(set.capabilities(), vec!["stats.cpu", "stats.ram", "media"]);
     }
 
     #[test]

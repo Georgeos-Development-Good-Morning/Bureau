@@ -2,11 +2,13 @@
 
 pub mod config;
 pub mod credentials;
+pub mod diag;
 pub mod feed;
 pub mod link;
 pub mod lock;
 pub mod logging;
 pub mod paths;
+pub mod poller;
 pub mod protocol;
 pub mod reconnect;
 pub mod secrets;
