@@ -34,8 +34,8 @@ OutputBaseFilename=Bureau-Setup-{#AppVersion}
 SetupIconFile={#IconFile}
 #endif
 UninstallDisplayIcon={app}\Bureau.exe
-Compression=lzma2/max
-SolidCompression=yes
+Compression=lzma2
+SolidCompression=no
 WizardStyle=modern
 CloseApplications=yes
 RestartApplications=no
@@ -62,19 +62,41 @@ Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: 
 Filename: "{app}\Bureau.exe"; Description: "Start Bureau"; Flags: postinstall nowait skipifsilent
 Filename: "{app}\Bureau.exe"; Flags: nowait runasoriginaluser; Check: IsSelfUpdate
 
-[UninstallRun]
-; Stop the tray before its files are removed. (taskkill by image name: no external input.)
-Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM Bureau.exe"; Flags: runhidden; RunOnceId: "StopBureau"
-
 [Code]
+const
+  WM_CLOSE = $0010;
+  TRAY_WINDOW = 'BureauCompanionTray';
+
 function IsSelfUpdate: Boolean;
 begin
   Result := ExpandConstant('{param:UPDATE|0}') = '1';
 end;
 
-// Removes the Run entry even if the user turned it on from the tray after installing.
+// Ask a running Bureau.exe tray to exit cleanly via WM_CLOSE (handled by tray.py).
+procedure StopRunningTray;
+var
+  Wnd: HWND;
+  Wait: Integer;
+begin
+  Wnd := FindWindowByWindowName(TRAY_WINDOW);
+  if Wnd <> 0 then
+  begin
+    PostMessage(Wnd, WM_CLOSE, 0, 0);
+    Wait := 0;
+    while (FindWindowByWindowName(TRAY_WINDOW) <> 0) and (Wait < 25) do
+    begin
+      Sleep(200);
+      Wait := Wait + 1;
+    end;
+  end;
+end;
+
+// Stops the tray cleanly and removes the Run entry even if the user turned it on from the tray after installing.
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
 begin
   if CurUninstallStep = usUninstall then
+  begin
+    StopRunningTray;
     RegDeleteValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\Run', 'Bureau');
+  end;
 end;

@@ -44,9 +44,10 @@ New-Item -ItemType Directory -Force $build, $dist | Out-Null
 
 Push-Location $companion
 try {
-    # Same extras as a full install, plus tray, and the locked packaging tools.
+    # Same extras as a full Windows install (key combos use native Win32 SendInput, not pynput),
+    # plus tray and the locked packaging tools.
     $py = @("--python", "3.14")
-    $extras = @("--extra", "tray", "--extra", "art", "--extra", "keys", "--extra", "windows-media",
+    $extras = @("--extra", "tray", "--extra", "art", "--extra", "windows-media",
                 "--extra", "bluetooth", "--extra", "transit")
     $env:BUREAU_ICO = Join-Path $build "bureau.ico"
     uv run @py --locked --no-dev --group release @extras python -c "from bureau.tray import make_icon; import os; make_icon('#2fb344', 256).save(os.environ['BUREAU_ICO'], sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])"

@@ -371,6 +371,50 @@ def test_windows_app_fallback_refuses_cmd_metacharacters(monkeypatch):
     assert seen == [([cmd, "/c", "start", "", "spotify:"],)]
 
 
+def test_windows_key_shortcuts_use_native_sendinput_without_pynput(monkeypatch):
+    import ctypes
+    from bureau.providers import windows
+
+    assert ctypes.sizeof(windows._INPUT) == (40 if ctypes.sizeof(ctypes.c_void_p) == 8 else 28)
+    assert windows.parse_windows_combo("ctrl+shift+m") == [0x11, 0x10, 0x4D]
+    assert windows.parse_windows_combo("Win + Left") == [0x5B, 0x25]
+    assert windows.parse_windows_combo("alt+f4") == [0x12, 0x73]
+    assert windows.parse_windows_combo("ctrl+0") == [0x11, 0x30]
+    assert windows.parse_windows_combo("media_play_pause") == [0xB3]
+    assert windows.parse_windows_combo("ctrl+plus", vk_scan=lambda ch: 0x01BB if ch == "+" else -1) == [0x11, 0xBB]
+    for bad in ("", "   ", "ctrl+", "+a", "ctrl+unknown_key"):
+        with pytest.raises(ActionError, match="not configured"):
+            windows.parse_windows_combo(bad, vk_scan=lambda _: -1)
+    with pytest.raises(ActionError, match="not configured"):
+        windows.parse_windows_combo("ctrl+§", vk_scan=lambda _: -1)
+
+    sent_calls = []
+
+    class FakeUser32:
+        def __init__(self, fail=False):
+            def send_input(count, events, size):
+                items = [(events[i].type, events[i].ki.wVk, events[i].ki.dwFlags) for i in range(count)]
+                sent_calls.append((count, size, items))
+                return 0 if fail else count
+
+            self.SendInput = send_input
+
+    monkeypatch.setattr(windows.ctypes, "WinDLL", lambda name, **kw: FakeUser32(), raising=False)
+    windows.WindowsShortcuts().run(Shortcut("mute", "Mute", "keys", "win+m"))
+    count, size, items = sent_calls[0]
+    assert count == 4 and size == ctypes.sizeof(windows._INPUT)
+    assert items == [
+        (windows.INPUT_KEYBOARD, 0x5B, windows.KEYEVENTF_EXTENDEDKEY),
+        (windows.INPUT_KEYBOARD, 0x4D, 0),
+        (windows.INPUT_KEYBOARD, 0x4D, windows.KEYEVENTF_KEYUP),
+        (windows.INPUT_KEYBOARD, 0x5B, windows.KEYEVENTF_KEYUP | windows.KEYEVENTF_EXTENDEDKEY),
+    ]
+
+    monkeypatch.setattr(windows.ctypes, "WinDLL", lambda name, **kw: FakeUser32(fail=True), raising=False)
+    with pytest.raises(ActionError, match="permission denied"):
+        windows.send_keys_windows([0x11, 0x4D])
+
+
 # ---- stats: unknown is null, never 0 ------------------------------------------
 
 def test_plausible_temp():

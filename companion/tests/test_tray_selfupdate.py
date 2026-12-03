@@ -370,3 +370,60 @@ def test_an_unexpected_error_does_not_end_the_update_checks(monkeypatch):
     t.start()
     t.join(5)
     assert not t.is_alive() and len(calls) == 2 and failures[0] == 1
+
+
+def test_tray_update_check_honours_initial_delay_and_cancels(monkeypatch):
+    from bureau.config import UpdatesConfig
+
+    checks = []
+    monkeypatch.setattr(selfupdate, "settings", lambda: UpdatesConfig(companion=True, interval_h=6.0))
+    monkeypatch.setattr(selfupdate, "check", lambda **kw: checks.append(kw) or None)
+    app = tray._TrayApp(None, lambda: None, initial_update_delay=30.0)
+    waits = []
+
+    def fake_wait(timeout=None):
+        waits.append(timeout)
+        app._stop_updates.set()
+        return True
+
+    monkeypatch.setattr(app._stop_updates, "wait", fake_wait)
+    app._check_updates()
+    assert waits == [30.0] and checks == []
+
+
+def test_tray_win32_shutdown_handlers():
+    stopped = []
+
+    class FakeIcon:
+        _message_handlers = {}
+        _hwnd = None
+
+        def stop(self):
+            stopped.append(1)
+
+    icon = FakeIcon()
+    tray._install_win32_shutdown(icon)
+    assert icon._message_handlers[tray.WM_QUERYENDSESSION](0, 0) == 1
+    assert icon._message_handlers[tray.WM_ENDSESSION](0, 0) == 0 and stopped == []
+    assert icon._message_handlers[tray.WM_ENDSESSION](1, 0) == 0 and stopped == [1]
+    assert icon._message_handlers[tray.WM_CLOSE](0, 0) == 0 and stopped == [1, 1]
+
+
+def test_release_packaging_avoids_common_av_false_positive_triggers():
+    release_dir = Path(__file__).resolve().parent.parent / "release"
+    spec = (release_dir / "bureau.spec").read_text(encoding="utf-8")
+    build = (release_dir / "build.ps1").read_text(encoding="utf-8")
+    iss = (release_dir / "bureau.iss").read_text(encoding="utf-8")
+
+    assert "noarchive=True" in spec
+    assert '"pynput"' in spec and "excludes=" in spec
+    assert "version=version_info(" in spec
+    assert "upx=False" in spec
+    assert 'collect_submodules("keyring.backends")' not in spec
+
+    assert '"--extra", "keys"' not in build
+
+    assert "taskkill" not in iss.lower()
+    assert "runhidden" not in iss.lower()
+    assert "SolidCompression=no" in iss
+    assert tray.TRAY_WINDOW_TITLE in iss

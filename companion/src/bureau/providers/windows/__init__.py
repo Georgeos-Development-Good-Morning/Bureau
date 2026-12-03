@@ -6,6 +6,7 @@ import ctypes
 import logging
 import os
 import subprocess
+from typing import Callable, Sequence
 
 from ... import art
 from ..base import ActionError, MediaProvider, NowPlaying
@@ -15,9 +16,126 @@ log = logging.getLogger(__name__)
 
 CMD_METACHARS = set('&|<>^%"\r\n')
 
+INPUT_KEYBOARD = 1
+KEYEVENTF_EXTENDEDKEY = 0x0001
+KEYEVENTF_KEYUP = 0x0002
+
+# Named key aliases (matching pynput's Key names so configs are portable across OSes) -> Win32 VK_*.
+_VK: dict[str, int] = {
+    "backspace": 0x08, "tab": 0x09, "enter": 0x0D, "return": 0x0D,
+    "shift": 0x10, "shift_l": 0xA0, "shift_r": 0xA1,
+    "ctrl": 0x11, "control": 0x11, "ctrl_l": 0xA2, "ctrl_r": 0xA3,
+    "alt": 0x12, "option": 0x12, "alt_l": 0xA4, "alt_r": 0xA5, "alt_gr": 0xA5,
+    "pause": 0x13, "caps_lock": 0x14, "esc": 0x1B, "escape": 0x1B, "space": 0x20,
+    "page_up": 0x21, "page_down": 0x22, "end": 0x23, "home": 0x24,
+    "left": 0x25, "up": 0x26, "right": 0x27, "down": 0x28,
+    "print_screen": 0x2C, "insert": 0x2D, "delete": 0x2E,
+    "win": 0x5B, "cmd": 0x5B, "super": 0x5B, "command": 0x5B, "cmd_l": 0x5B, "win_l": 0x5B,
+    "cmd_r": 0x5C, "win_r": 0x5C, "menu": 0x5D,
+    "num_lock": 0x90, "scroll_lock": 0x91,
+    "media_volume_mute": 0xAD, "media_volume_down": 0xAE, "media_volume_up": 0xAF,
+    "media_next": 0xB0, "media_previous": 0xB1, "media_stop": 0xB2, "media_play_pause": 0xB3,
+    **{f"f{n}": 0x6F + n for n in range(1, 25)},
+}
+_CHAR_ALIAS = {"plus": "+", "minus": "-", "equal": "=", "equals": "="}
+_EXTENDED_VKS = frozenset({
+    0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28, 0x2C, 0x2D, 0x2E,
+    0x5B, 0x5C, 0x5D, 0xA3, 0xA5, 0xAD, 0xAE, 0xAF, 0xB0, 0xB1, 0xB2, 0xB3,
+})
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", ctypes.c_int32), ("dy", ctypes.c_int32), ("mouseData", ctypes.c_uint32),
+        ("dwFlags", ctypes.c_uint32), ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", ctypes.c_uint16), ("wScan", ctypes.c_uint16), ("dwFlags", ctypes.c_uint32),
+        ("time", ctypes.c_uint32), ("dwExtraInfo", ctypes.c_size_t),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [("uMsg", ctypes.c_uint32), ("wParamL", ctypes.c_uint16), ("wParamH", ctypes.c_uint16)]
+
+
+class _INPUT_UNION(ctypes.Union):
+    _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
+
+
+class _INPUT(ctypes.Structure):
+    _anonymous_ = ("_u",)
+    _fields_ = [("type", ctypes.c_uint32), ("_u", _INPUT_UNION)]
+
+
+def _vk_scan_char(ch: str) -> int:
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.VkKeyScanW.argtypes = [ctypes.c_wchar]
+    user32.VkKeyScanW.restype = ctypes.c_short
+    return int(user32.VkKeyScanW(ch))
+
+
+def parse_windows_combo(combo: str, vk_scan: Callable[[str], int] | None = None) -> list[int]:
+    """Parse a combo like 'ctrl+shift+m' into Win32 virtual-key codes."""
+    raw = combo.strip()
+    if not raw:
+        raise ActionError("not configured")
+    scan = _vk_scan_char if vk_scan is None else vk_scan
+    vks: list[int] = []
+    for part in raw.lower().split("+"):
+        part = part.strip()
+        if not part:
+            raise ActionError("not configured")
+        if part in _VK:
+            vks.append(_VK[part])
+            continue
+        ch = _CHAR_ALIAS.get(part, part)
+        if len(ch) != 1:
+            raise ActionError("not configured")
+        if "a" <= ch <= "z":
+            vks.append(ord(ch.upper()))
+        elif "0" <= ch <= "9":
+            vks.append(ord(ch))
+        else:
+            scanned = scan(ch)
+            if scanned == -1 or (scanned & 0xFF) == 0xFF:
+                raise ActionError("not configured")
+            vks.append(scanned & 0xFF)
+    return vks
+
+
+def send_keys_windows(vks: Sequence[int]) -> None:
+    """Press every key in `vks` down in order, then release in reverse order via SendInput."""
+    if not vks:
+        raise ActionError("not configured")
+    events = (_INPUT * (len(vks) * 2))()
+    idx = 0
+    for vk in vks:
+        flags = KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0
+        events[idx] = _INPUT(type=INPUT_KEYBOARD, ki=_KEYBDINPUT(wVk=vk, dwFlags=flags))
+        idx += 1
+    for vk in reversed(vks):
+        flags = KEYEVENTF_KEYUP | (KEYEVENTF_EXTENDEDKEY if vk in _EXTENDED_VKS else 0)
+        events[idx] = _INPUT(type=INPUT_KEYBOARD, ki=_KEYBDINPUT(wVk=vk, dwFlags=flags))
+        idx += 1
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SendInput.argtypes = [ctypes.c_uint32, ctypes.POINTER(_INPUT), ctypes.c_int]
+    user32.SendInput.restype = ctypes.c_uint32
+    sent = user32.SendInput(len(events), events, ctypes.sizeof(_INPUT))
+    if sent != len(events):
+        raise ActionError("permission denied")
+
 
 class WindowsShortcuts(BaseShortcutRunner):
     is_windows = True
+
+    def press_keys(self, combo: str) -> None:
+        # Uses Win32 SendInput directly instead of pynput so the Windows release never
+        # bundles pynput's global keyboard-hook (SetWindowsHookEx) modules.
+        send_keys_windows(parse_windows_combo(combo))
 
     def open_app(self, target: str) -> None:
         # Accepts a full path, a registered app name ("notepad"), or a URI

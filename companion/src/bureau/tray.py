@@ -26,6 +26,14 @@ from .paths import config_dir
 log = logging.getLogger(__name__)
 
 NO_TRAY = "the tray icon needs the tray extra: `uv sync --extra tray` (pystray and pillow)"
+INITIAL_UPDATE_DELAY_S = 60.0       # separate the GitHub check from launch + keychain read
+TRAY_WINDOW_TITLE = "BureauCompanionTray"
+WM_SETTEXT = 0x000C
+WM_GETTEXT = 0x000D
+WM_GETTEXTLENGTH = 0x000E
+WM_CLOSE = 0x0010
+WM_QUERYENDSESSION = 0x0011
+WM_ENDSESSION = 0x0016
 
 # state -> (menu label, icon colour)
 STATES: dict[str, tuple[str, str]] = {
@@ -279,13 +287,74 @@ def main(host: str | None = None, port: int | None = None, verbose: bool = False
     return 0
 
 
+def _install_win32_shutdown(icon) -> None:
+    """Make pystray's Windows message loop answer WM_CLOSE, Restart Manager, and logoff.
+
+    pystray._win32 returns 0 for unhandled messages instead of calling DefWindowProc, so it
+    would otherwise refuse WM_QUERYENDSESSION, ignore WM_CLOSE, and drop WM_SETTEXT.
+    """
+    handlers = getattr(icon, "_message_handlers", None)
+    if not isinstance(handlers, dict):
+        return
+
+    def _def_wnd_proc(msg: int):
+        def handle(wparam, lparam) -> int:
+            hwnd = getattr(icon, "_hwnd", None)
+            if not hwnd or sys.platform != "win32":
+                return 0
+            import ctypes
+            from ctypes import wintypes
+
+            user32 = ctypes.WinDLL("user32", use_last_error=True)
+            user32.DefWindowProcW.argtypes = [wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+            user32.DefWindowProcW.restype = ctypes.c_ssize_t
+            return int(user32.DefWindowProcW(hwnd, msg, wparam, lparam))
+        return handle
+
+    def on_close(_wparam, _lparam) -> int:
+        icon.stop()
+        return 0
+
+    def on_query_end_session(_wparam, _lparam) -> int:
+        return 1
+
+    def on_end_session(wparam, _lparam) -> int:
+        if wparam:
+            icon.stop()
+        return 0
+
+    for msg in (WM_SETTEXT, WM_GETTEXT, WM_GETTEXTLENGTH):
+        handlers.setdefault(msg, _def_wnd_proc(msg))
+    handlers.setdefault(WM_CLOSE, on_close)
+    handlers.setdefault(WM_QUERYENDSESSION, on_query_end_session)
+    handlers.setdefault(WM_ENDSESSION, on_end_session)
+
+
+def _set_win32_window_title(icon, title: str = TRAY_WINDOW_TITLE) -> None:
+    """Give the hidden tray window a stable title so the uninstaller can post WM_CLOSE."""
+    if sys.platform != "win32":
+        return
+    hwnd = getattr(icon, "_hwnd", None)
+    if not hwnd:
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.SetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPCWSTR]
+    user32.SetWindowTextW.restype = wintypes.BOOL
+    user32.SetWindowTextW(hwnd, title)
+
+
 class _TrayApp:
-    def __init__(self, pystray, make) -> None:
+    def __init__(self, pystray, make, *, initial_update_delay: float = INITIAL_UPDATE_DELAY_S) -> None:
         self.pystray = pystray
         self.state = ("connecting", "")
         self.runner = CompanionThread(make, self.on_state)
         self.actions = TrayActions(self.runner, self.quit)
         self.icon = None
+        self._stop_updates = threading.Event()
+        self._initial_update_delay = initial_update_delay
 
     def on_state(self, state: str, detail: str) -> None:
         self.state = (state, detail)
@@ -317,6 +386,7 @@ class _TrayApp:
         threading.Thread(target=fn, daemon=True).start()   # a dialog or a join must not block the menu
 
     def quit(self) -> None:
+        self._stop_updates.set()
         self.runner.stop()
         if self.icon is not None:
             self.icon.stop()
@@ -326,8 +396,12 @@ class _TrayApp:
         if not cfg.companion:
             return
         failures = 0
-        stop = threading.Event()
-        self._stop_updates = stop
+        stop = getattr(self, "_stop_updates", None)
+        if stop is None:
+            stop = self._stop_updates = threading.Event()
+        initial_delay = getattr(self, "_initial_update_delay", 0.0)
+        if initial_delay > 0 and stop.wait(initial_delay):
+            return
         while not stop.is_set():
             try:
                 offer = selfupdate.check(repo=cfg.repo)
@@ -349,13 +423,14 @@ class _TrayApp:
     def run(self) -> None:
         self.icon = self.pystray.Icon("bureau", make_icon(describe_state(*self.state)[1]),
                                       tooltip(*self.state), self.menu())
+        _install_win32_shutdown(self.icon)
 
         def setup(icon) -> None:
+            _set_win32_window_title(icon)
             icon.visible = True
             self.runner.start()
             threading.Thread(target=self._check_updates, daemon=True, name="bureau-update-check").start()
 
         self.icon.run(setup)
-        if hasattr(self, "_stop_updates"):
-            self._stop_updates.set()
+        self._stop_updates.set()
         self.runner.stop()
