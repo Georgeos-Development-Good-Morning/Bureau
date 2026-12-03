@@ -3,7 +3,7 @@
 //! takes a new position. Volume is not offered here (Core Audio is another API; Python
 //! didn't either), so `can_volume` is never sent.
 
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock};
 
 use bureau_core::actions::{ActionError, MediaCommand};
 use windows::Media::Control::{
@@ -12,20 +12,37 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
 use windows::Storage::Streams::DataReader;
+use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
 use crate::media::{MediaProvider, NowPlaying, app_name};
 
 const TICKS_PER_S: i64 = 10_000_000; // WinRT TimeSpan: 100 ns
 
-/// Every thread that calls WinRT joins the multithreaded apartment once.
+/// Every thread that calls WinRT joins the multithreaded apartment once, and the process keeps
+/// an MTA alive (`CoIncrementMTAUsage`, once) so a thread that was put in a single-threaded
+/// apartment by someone else can still call WinRT.
 fn ensure_apartment() {
+    static MTA: OnceLock<()> = OnceLock::new();
     thread_local! { static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
     DONE.with(|d| {
         if !d.get() {
             // SAFETY: plain apartment init; "already initialised" results are fine.
-            let _ = unsafe { RoInitialize(RO_INIT_MULTITHREADED) };
+            if let Err(e) = unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+                if e.code() == RPC_E_CHANGED_MODE {
+                    tracing::debug!("this thread is already in a single-threaded apartment");
+                } else {
+                    tracing::debug!("RoInitialize: {e}");
+                }
+            }
             d.set(true);
+        }
+    });
+    MTA.get_or_init(|| {
+        // SAFETY: no arguments; the cookie is kept for the life of the process, on purpose.
+        if let Err(e) = unsafe { CoIncrementMTAUsage() } {
+            tracing::debug!("CoIncrementMTAUsage: {e}");
         }
     });
 }
@@ -47,13 +64,32 @@ impl WindowsMedia {
         }
     }
 
+    /// The lock is only held to read or write the cached manager, never across a WinRT call
+    /// that can wait (the action workers and the feed's reads share it), and a poisoned lock is
+    /// recovered. When the manager can't give a session (Explorer restarted, or nothing is
+    /// playing) it is dropped, so the next call asks for a fresh one.
     fn session(&self) -> Option<Session> {
         ensure_apartment();
-        let mut guard = self.manager.lock().ok()?;
-        if guard.is_none() {
-            *guard = Manager::RequestAsync().ok()?.join().ok();
+        let cached = self
+            .manager
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let manager = match cached {
+            Some(m) => m,
+            None => {
+                let m = Manager::RequestAsync().ok()?.join().ok()?;
+                *self.manager.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.clone());
+                m
+            }
+        };
+        match manager.GetCurrentSession() {
+            Ok(s) => Some(s),
+            Err(_) => {
+                *self.manager.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                None
+            }
         }
-        guard.as_ref()?.GetCurrentSession().ok()
     }
 }
 
@@ -156,8 +192,12 @@ impl MediaProvider for WindowsMedia {
             return None; // the app says how big; don't allocate whatever it says
         }
         let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
-        reader.LoadAsync(size as u32).ok()?.join().ok()?;
-        let mut bytes = vec![0u8; size as usize];
+        // Size the buffer from what was really loaded, not from what the stream said.
+        let loaded = reader.LoadAsync(size as u32).ok()?.join().ok()? as usize;
+        if loaded == 0 || loaded > size as usize {
+            return None;
+        }
+        let mut bytes = vec![0u8; loaded];
         reader.ReadBytes(&mut bytes).ok()?;
         Some(bytes)
     }

@@ -105,6 +105,9 @@ def record_art() -> None:
             if (path.suffix == ".png" and size == 64) or (path.suffix == ".jpg" and size == 352):
                 (OUT / "art" / f"{path.name}.{size}.bin").write_bytes(frame)
                 entry["frame"] = f"{path.name}.{size}.bin"
+            if path.suffix == ".jpg" and size == 200:   # the other size the JPEG tolerance test checks
+                (OUT / "art" / f"{path.name}.{size}.bin").write_bytes(frame)
+                entry["frame_200"] = f"{path.name}.{size}.bin"
         expected.append(entry)
     write("art/expected.json", expected)
 

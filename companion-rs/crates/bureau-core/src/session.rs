@@ -11,7 +11,7 @@ use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
 use crate::feed::{FeedSet, Outgoing, log_troubles};
-use crate::protocol::{Message, Reply, Welcome, classify_reply};
+use crate::protocol::{MAX_TEXT_FRAME, Message, Reply, Welcome, classify_reply};
 
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// A WebSocket ping every 20 s, and the board is lost when nothing at all (a pong included) has
@@ -176,7 +176,21 @@ where
             out = rx.recv() => {
                 let Some(out) = out else { break End::Closed };
                 let frame = match out {
-                    Outgoing::Json(m) => Ws::text(m.encode()),
+                    Outgoing::Json(m) => {
+                        let text = m.encode();
+                        // The board drops the connection on a text frame over its limit, and
+                        // would again at every reconnect: refuse it here instead.
+                        if text.len() > MAX_TEXT_FRAME {
+                            tracing::warn!(
+                                "not sending a {} message of {} bytes: over the board's {} byte limit",
+                                crate::text::printable(&m.kind, 32),
+                                text.len(),
+                                MAX_TEXT_FRAME
+                            );
+                            continue;
+                        }
+                        Ws::text(text)
+                    }
                     Outgoing::Binary(b) => Ws::binary(b),
                 };
                 if let Err(e) = send(&mut ws, frame).await {
@@ -336,15 +350,10 @@ mod tests {
             "tok-en-value",
             extras(),
             move |_w, tx| {
-                let big = Message::new(
-                    "stats",
-                    json!({"blob": "z".repeat(64 * 1024)})
-                        .as_object()
-                        .unwrap()
-                        .clone(),
-                );
+                // Binary: a text frame this big is refused before it is sent.
+                let big = vec![0u8; 64 * 1024];
                 tokio::spawn(async move {
-                    let _ = tx.send(Outgoing::Json(big)).await;
+                    let _ = tx.send(Outgoing::Binary(big)).await;
                     let _ = tx_out.send(tx).await; // keeps the sender alive
                     std::future::pending::<()>().await;
                 })
@@ -399,6 +408,45 @@ mod tests {
             "{config:?}"
         );
         assert_eq!(frame, Ws::binary(vec![1u8, 2, 3]));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_text_frame_over_the_boards_limit_is_refused_and_the_next_one_goes() {
+        let (client, mut server) = pair(256 * 1024).await;
+        let board = tokio::spawn(async move {
+            let _hello = server.next().await;
+            server.send(welcome_frame()).await.unwrap();
+            let frame = server.next().await.unwrap().unwrap();
+            let _ = server.close(None).await;
+            frame
+        });
+        let result = run_with(client, hello_msg(), "tok-en-value", extras(), |_w, tx| {
+            tokio::spawn(async move {
+                let media = |title: String| {
+                    Message::new(
+                        "media",
+                        json!({"title": title}).as_object().unwrap().clone(),
+                    )
+                };
+                tx.send(Outgoing::Json(media("t".repeat(20 * 1024))))
+                    .await
+                    .unwrap();
+                tx.send(Outgoing::Json(media("small".into())))
+                    .await
+                    .unwrap();
+                std::future::pending::<()>().await;
+            })
+        })
+        .await;
+        assert_eq!(result.end, End::Closed);
+        let Ws::Text(t) = board.await.unwrap() else {
+            panic!("a text frame")
+        };
+        assert!(
+            t.contains("small") && t.len() <= MAX_TEXT_FRAME,
+            "{}",
+            t.len()
+        );
     }
 
     #[tokio::test(start_paused = true)]

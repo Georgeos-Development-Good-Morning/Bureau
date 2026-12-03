@@ -81,6 +81,8 @@ fn channels(frame: &[u8]) -> Vec<[i32; 3]> {
         .collect()
 }
 
+/// The JPEG decoders differ by a level or two, so the frame is only close, not identical. Both
+/// sizes the board can be sent are checked (352 and 200), against Pillow's frames.
 #[test]
 fn a_jpeg_cover_is_close_to_pillows() {
     let e = json("art/expected.json")
@@ -91,36 +93,70 @@ fn a_jpeg_cover_is_close_to_pillows() {
         .cloned()
         .unwrap();
     let image = std::fs::read(golden_dir().join("art/covers/bars.jpg")).unwrap();
-    let want = std::fs::read(golden_dir().join("art").join(e["frame"].as_str().unwrap())).unwrap();
-    let got = process(&image, 352, true);
-    let (a, b) = (channels(got.frame.as_ref().unwrap()), channels(&want));
-    assert_eq!(a.len(), b.len());
-    let diffs: Vec<i32> = a
-        .iter()
-        .zip(&b)
-        .flat_map(|(x, y)| (0..3).map(move |i| (x[i] - y[i]).abs()))
-        .collect();
-    let mean = diffs.iter().sum::<i32>() as f64 / diffs.len() as f64;
-    assert!(
-        mean <= 0.75 && *diffs.iter().max().unwrap() <= 3,
-        "mean {mean}, max {:?}",
-        diffs.iter().max()
-    );
-    // The decoders differ by a level or two, so the colour is only close, not identical.
-    let close = |x: &str, y: &str| {
-        let p = |s: &str| {
-            (1..7)
-                .step_by(2)
-                .map(|i| i32::from_str_radix(&s[i..i + 2], 16).unwrap())
-                .collect::<Vec<_>>()
+    for (size, key) in [(352u16, "frame"), (200, "frame_200")] {
+        let want = std::fs::read(golden_dir().join("art").join(e[key].as_str().unwrap())).unwrap();
+        let got = process(&image, size, true);
+        let (a, b) = (channels(got.frame.as_ref().unwrap()), channels(&want));
+        assert_eq!(a.len(), b.len(), "size {size}");
+        let diffs: Vec<i32> = a
+            .iter()
+            .zip(&b)
+            .flat_map(|(x, y)| (0..3).map(move |i| (x[i] - y[i]).abs()))
+            .collect();
+        let mean = diffs.iter().sum::<i32>() as f64 / diffs.len() as f64;
+        assert!(
+            mean <= 0.75 && *diffs.iter().max().unwrap() <= 3,
+            "size {size}: mean {mean}, max {:?}",
+            diffs.iter().max()
+        );
+        // The colour is only close, too.
+        let close = |x: &str, y: &str| {
+            let p = |s: &str| {
+                (1..7)
+                    .step_by(2)
+                    .map(|i| i32::from_str_radix(&s[i..i + 2], 16).unwrap())
+                    .collect::<Vec<_>>()
+            };
+            p(x).iter().zip(p(y)).all(|(a, b)| (a - b).abs() <= 12)
         };
-        p(x).iter().zip(p(y)).all(|(a, b)| (a - b).abs() <= 12)
-    };
-    match (got.accent.as_deref(), e["accent"].as_str()) {
-        (None, None) => {}
-        (Some(x), Some(y)) => assert!(close(x, y), "{x} vs {y}"),
-        other => panic!("accent differs: {other:?}"),
+        match (got.accent.as_deref(), e["accent"].as_str()) {
+            (None, None) => {}
+            (Some(x), Some(y)) => assert!(close(x, y), "size {size}: {x} vs {y}"),
+            other => panic!("accent differs: {other:?}"),
+        }
     }
+}
+
+/// A flat-colour 6000 x 6000 grey PNG: 36 Mpx, over the 25 Mpx limit, yet small as a file (a
+/// real decode would allocate 36 MB and succeed, so only the size check can refuse it).
+#[test]
+fn a_decode_bomb_is_refused_before_it_is_decoded() {
+    use image::codecs::png::{CompressionType, FilterType, PngEncoder};
+    use image::{ExtendedColorType, ImageEncoder};
+    let pixels = vec![0u8; 6000 * 6000];
+    let mut png = Vec::new();
+    PngEncoder::new_with_quality(&mut png, CompressionType::Fast, FilterType::NoFilter)
+        .write_image(&pixels, 6000, 6000, ExtendedColorType::L8)
+        .unwrap();
+    drop(pixels);
+    assert!(png.len() < art::MAX_COVER_BYTES, "{} bytes", png.len());
+    let started = std::time::Instant::now();
+    let p = process(&png, 200, true);
+    assert!(p.frame.is_none() && p.accent.is_none());
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "refused without decoding"
+    );
+}
+
+#[test]
+fn an_input_over_the_byte_limit_is_refused() {
+    // A valid PNG followed by padding: it decodes fine unless the size limit stops it first.
+    let mut image = std::fs::read(golden_dir().join("art/covers/alpha.png")).unwrap();
+    assert!(process(&image, 64, true).frame.is_some());
+    image.resize(art::MAX_COVER_BYTES + 1, 0);
+    let p = process(&image, 64, true);
+    assert!(p.frame.is_none() && p.accent.is_none());
 }
 
 #[test]

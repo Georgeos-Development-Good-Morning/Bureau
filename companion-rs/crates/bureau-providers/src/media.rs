@@ -9,10 +9,16 @@ use bureau_core::cover::{Cover, CoverSignal};
 use bureau_core::feed::{Feed, Outgoing, Payload, Policy};
 use bureau_core::poller::Poller;
 use bureau_core::protocol::Welcome;
+use bureau_core::text::clip_utf8;
 use serde_json::Value;
 
 pub const MEDIA_TIMEOUT: Duration = Duration::from_secs(6);
 pub const ART_TIMEOUT: Duration = Duration::from_secs(12);
+
+/// The board's `HUB_MEDIA_TEXT_LEN` is 160 (with the terminator): longer text is cut here, and a
+/// web page can set a 4,096-unit title, which would push the message past its 16 KiB frame.
+pub const TITLE_MAX_BYTES: usize = 159;
+pub const APP_MAX_BYTES: usize = 64;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NowPlaying {
@@ -46,13 +52,13 @@ impl NowPlaying {
             return out;
         }
         out.insert("playing".into(), self.playing.into());
-        for (key, value) in [
-            ("title", &self.title),
-            ("artist", &self.artist),
-            ("app", &self.app),
+        for (key, value, max) in [
+            ("title", &self.title, TITLE_MAX_BYTES),
+            ("artist", &self.artist, TITLE_MAX_BYTES),
+            ("app", &self.app, APP_MAX_BYTES),
         ] {
             if let Some(v) = value {
-                out.insert(key.into(), v.clone().into());
+                out.insert(key.into(), clip_utf8(v, max).into());
             }
         }
         for (key, value) in [
@@ -142,6 +148,7 @@ pub struct MediaFeed {
     cover: Cover,
     state: MediaState,
     frame: Option<Vec<u8>>,
+    art_timeout: Duration,
 }
 
 impl MediaFeed {
@@ -158,7 +165,14 @@ impl MediaFeed {
             cover: Cover::new(signal),
             state,
             frame: None,
+            art_timeout: ART_TIMEOUT,
         }
+    }
+
+    #[cfg(test)]
+    fn with_art_timeout(mut self, limit: Duration) -> Self {
+        self.art_timeout = limit;
+        self
     }
 }
 
@@ -182,15 +196,18 @@ impl Feed for MediaFeed {
     }
     fn read(&mut self) -> Result<Option<Payload>, String> {
         let np = self.now.poll(MEDIA_TIMEOUT)?;
+        // `position_s: 0` is sent (Python leaves a zero position out): a deliberate change, the
+        // board shows 0:00 for a track that has just begun instead of an unknown position.
         let mut payload = np.to_payload();
         self.state.set(&payload);
-        let art = &mut self.art;
+        let (art, art_timeout) = (&mut self.art, self.art_timeout);
         self.frame = self.cover.frame(
             np.title.as_deref(),
             np.artist.as_deref(),
             Instant::now(),
             || {
-                art.poll(ART_TIMEOUT)
+                // `poll_fresh`: a cover that came in late for the previous track is not this one's.
+                art.poll_fresh(art_timeout)
                     .ok()
                     .flatten()
                     .filter(|b| b.len() <= art::MAX_COVER_BYTES)
@@ -315,6 +332,76 @@ mod tests {
         assert_eq!(f.after().len(), 1, "the blank cover");
         f.read().unwrap();
         assert!(f.after().is_empty());
+    }
+
+    #[test]
+    fn a_late_cover_is_not_shown_for_the_next_track() {
+        // The first cover read (track A, green) takes longer than the limit; the track then
+        // changes to B and the second read gives a blue cover.
+        struct Slow {
+            now: Mutex<NowPlaying>,
+            reads: std::sync::atomic::AtomicU32,
+            green: Vec<u8>,
+            blue: Vec<u8>,
+        }
+        impl MediaProvider for Slow {
+            fn capabilities(&self) -> Vec<&'static str> {
+                vec!["media"]
+            }
+            fn now_playing(&self) -> NowPlaying {
+                self.now.lock().unwrap().clone()
+            }
+            fn control(&self, _c: MediaCommand) -> Result<(), ActionError> {
+                Ok(())
+            }
+            fn artwork(&self) -> Option<Vec<u8>> {
+                if self.reads.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+                    std::thread::sleep(Duration::from_millis(300));
+                    Some(self.green.clone())
+                } else {
+                    Some(self.blue.clone())
+                }
+            }
+        }
+        let colour = |c: [u8; 3]| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(64, 64, image::Rgb(c))
+                .write_to(&mut out, image::ImageFormat::Png)
+                .unwrap();
+            out.into_inner()
+        };
+        let slow = Arc::new(Slow {
+            now: Mutex::new(playing("A")),
+            reads: Default::default(),
+            green: colour([29, 185, 84]),
+            blue: colour([30, 60, 220]),
+        });
+        let mut f = MediaFeed::new(slow.clone(), CoverSignal::new(), MediaState::default())
+            .with_art_timeout(Duration::from_millis(50));
+        let a = f.read().unwrap().unwrap();
+        assert_eq!(a.get("accent"), None, "A's cover did not arrive in time");
+        std::thread::sleep(Duration::from_millis(450)); // A's cover is now sitting there, late
+        *slow.now.lock().unwrap() = playing("B");
+        let b = f.read().unwrap().unwrap();
+        assert_eq!(b["title"], json!("B"));
+        let accent = b["accent"].as_str().expect("B's own cover").to_string();
+        assert_ne!(accent, "#1EBF57", "A's green is not B's accent");
+        assert!(accent.starts_with('#'));
+    }
+
+    #[test]
+    fn long_text_is_cut_to_what_the_board_takes() {
+        let np = NowPlaying {
+            playing: true,
+            title: Some("é".repeat(10_000)),
+            artist: Some("a".repeat(20 * 1024)),
+            app: Some("b".repeat(500)),
+            ..NowPlaying::default()
+        };
+        let p = np.to_payload();
+        let len = |k: &str| p[k].as_str().unwrap().len();
+        assert_eq!((len("title"), len("artist"), len("app")), (158, 159, 64));
+        assert!(Value::Object(p).to_string().len() < 1024);
     }
 
     #[test]

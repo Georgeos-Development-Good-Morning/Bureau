@@ -102,7 +102,7 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
-    let assembly = Assembly::new(open_stats().await);
+    let mut assembly = Assembly::new(open_stats().await);
     let mut delay = BACKOFF_START;
     let mut yielding = false;
     let mut last_token: Option<String> = None;
@@ -115,6 +115,10 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
                 .as_deref()
                 .is_some_and(|t| t != creds.token.expose());
             last_token = Some(creds.token.expose().to_string());
+            // Opening the stats failed (or timed out) earlier: try again, once per session.
+            if !assembly.has_stats() {
+                assembly.set_stats(open_stats().await);
+            }
             let parts = assembly.parts();
             let caps: Vec<&'static str> = parts.feeds.capabilities();
             let computer = computer_name();

@@ -140,7 +140,12 @@ fn media() {
         println!("Media       not supported on this OS yet");
         return;
     };
-    println!("{}", media_line(&provider.now_playing()));
+    // Through a poller with a limit: a wedged media service must not hang `bureau doctor`.
+    let mut poller = bureau_core::poller::Poller::new("media", move || provider.now_playing());
+    match poller.poll(bureau_providers::media::MEDIA_TIMEOUT) {
+        Ok(np) => println!("{}", media_line(&np)),
+        Err(e) => println!("Media       no answer ({})", printable(&e, 96)),
+    }
 }
 
 /// The `Media` line. Title, artist and app name are set by whatever app is playing, so they are

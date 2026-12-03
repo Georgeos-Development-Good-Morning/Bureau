@@ -22,10 +22,12 @@ const ACCENT_BACKGROUND: [u8; 3] = [0x12, 0x12, 0x12];
 const ACCENT_MIN_CONTRAST: f64 = 3.0;
 const ACCENT_FINAL_MIN_SAT: f64 = 0.30;
 
-/// The cover size to send to a board whose `welcome` said `art_max` (None: it didn't).
+/// The cover size to send to a board whose `welcome` said `art_max` (None: it didn't). Never
+/// more than the board says it takes: a frame is 8 + size² × 2 bytes.
 pub fn size_for(art_max: Option<u32>) -> u16 {
     match art_max {
         Some(n) if n >= u32::from(ART_SIZE_LARGE) => ART_SIZE_LARGE,
+        Some(n) if n < u32::from(ART_SIZE) => n.max(1) as u16, // at least one pixel
         _ => ART_SIZE,
     }
 }
@@ -357,6 +359,12 @@ fn decode(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
 
 /// A JPEG/PNG/... cover to (frame, accent "#RRGGBB"). Decodes the image once. Nothing for
 /// what isn't an image we take.
+///
+/// Bounds, because the bytes come from whatever app is playing: at most `MAX_COVER_BYTES`
+/// (16 MiB) of input; a header that claims more than `MAX_PIXELS` (25 Mpx, so 100 MB of RGBA
+/// at most) is refused before any pixel is decoded; the decoder may allocate at most 256 MiB;
+/// the work after the decode is proportional to the output size (at most 352 x 352). Time is
+/// the decode of at most 25 Mpx (about a second or two), run on the feed's own thread.
 pub fn process(image: &[u8], size: u16, want_frame: bool) -> Processed {
     let Some((rgb, w, h)) = decode(image) else {
         return Processed {
@@ -393,7 +401,9 @@ mod tests {
         assert_eq!(size_for(Some(240)), 200);
         assert_eq!(size_for(Some(352)), 352);
         assert_eq!(size_for(Some(1000)), 352);
-        assert_eq!(size_for(Some(100)), 200, "never below the old size");
+        assert_eq!(size_for(Some(199)), 199);
+        assert_eq!(size_for(Some(100)), 100, "never more than the board takes");
+        assert_eq!(size_for(Some(0)), 1);
     }
 
     #[test]

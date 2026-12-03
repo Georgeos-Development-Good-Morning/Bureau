@@ -77,7 +77,11 @@ impl Cover {
         self.accent = None;
         self.board_size = art::size_for(art_max);
         let weak = self.rssi.is_some_and(|r| r < WEAK_RSSI_DBM);
-        self.size = if weak { ART_SIZE } else { self.board_size };
+        self.size = if weak {
+            ART_SIZE.min(self.board_size)
+        } else {
+            self.board_size
+        };
     }
 
     /// The board's Wi-Fi strength, with hysteresis: small below -67 dBm, large again above -62.
@@ -320,11 +324,9 @@ mod tests {
             usize::from(ART_SIZE_LARGE)
         );
         c.begin(Some(100));
-        assert_eq!(
-            size_of(&ask(&mut c, SONG, t, &a).unwrap()),
-            usize::from(ART_SIZE),
-            "never below the old size"
-        );
+        let frame = ask(&mut c, SONG, t, &a).unwrap();
+        assert_eq!(size_of(&frame), 100, "never more than the board takes");
+        assert!(frame.len() <= 8 + 100 * 100 * 2);
     }
 
     #[test]

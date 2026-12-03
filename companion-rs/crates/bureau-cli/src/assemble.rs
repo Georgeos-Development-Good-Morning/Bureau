@@ -33,6 +33,14 @@ impl Assembly {
         }
     }
 
+    pub fn has_stats(&self) -> bool {
+        self.stats.is_some()
+    }
+
+    pub fn set_stats(&mut self, stats: Option<StatsFeed>) {
+        self.stats = stats;
+    }
+
     /// Feeds and handler for one session.
     pub fn parts(&self) -> Parts {
         let mut specs = Vec::new();

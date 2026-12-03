@@ -13,6 +13,7 @@
   "accent": "#F0B41E",
   "file": "bars.jpg",
   "frame": "bars.jpg.352.bin",
+  "frame_200": "bars.jpg.200.bin",
   "sha256": {
    "200": "f7dee23bf9b69de056a8d1d56e8477395ebe9bdd3708a623ea2fd92f3a022880",
    "352": "5e35f6177d6947f04a3571d8dfb8297b4fd3bd6a325b53b540f30ae847a78047",

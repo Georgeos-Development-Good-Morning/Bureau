@@ -1,0 +1,2 @@
+# Golden cover inputs and expected frames are byte-exact: never normalise line endings.
+tests/golden/**/*.bin binary

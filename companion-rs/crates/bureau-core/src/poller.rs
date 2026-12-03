@@ -11,6 +11,9 @@ pub struct Poller<T: Send + 'static> {
     request: Sender<()>,
     result: Receiver<Result<T, String>>,
     pending: bool,
+    /// The read in flight was asked for before the current question: its answer is for an
+    /// older one (a cover of the previous track) and is dropped.
+    stale: bool,
 }
 
 impl<T: Send + 'static> Poller<T> {
@@ -38,6 +41,7 @@ impl<T: Send + 'static> Poller<T> {
             request,
             result,
             pending: false,
+            stale: false,
         }
     }
 
@@ -50,18 +54,27 @@ impl<T: Send + 'static> Poller<T> {
 
     /// Waits until `deadline` for the reading `start` asked for.
     pub fn finish(&mut self, deadline: Instant) -> Result<T, String> {
-        let left = deadline.saturating_duration_since(Instant::now());
-        match self.result.recv_timeout(left) {
-            Ok(r) => {
-                self.pending = false;
-                r
-            }
-            Err(RecvTimeoutError::Timeout) => {
-                Err(format!("{} took longer than allowed", self.name))
-            }
-            Err(RecvTimeoutError::Disconnected) => {
-                self.pending = false;
-                Err(format!("{}'s thread ended", self.name))
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            match self.result.recv_timeout(left) {
+                Ok(r) => {
+                    self.pending = false;
+                    if self.stale {
+                        // A read that began for an earlier question: throw it away, ask again.
+                        self.stale = false;
+                        self.start();
+                        continue;
+                    }
+                    return r;
+                }
+                Err(RecvTimeoutError::Timeout) => {
+                    return Err(format!("{} took longer than allowed", self.name));
+                }
+                Err(RecvTimeoutError::Disconnected) => {
+                    self.pending = false;
+                    self.stale = false;
+                    return Err(format!("{}'s thread ended", self.name));
+                }
             }
         }
     }
@@ -69,6 +82,16 @@ impl<T: Send + 'static> Poller<T> {
     pub fn poll(&mut self, limit: Duration) -> Result<T, String> {
         self.start();
         self.finish(Instant::now() + limit)
+    }
+
+    /// Like `poll`, but for a reader whose answer depends on what was asked about: a read still
+    /// running from an earlier call (it timed out) is not waited for as if it were this one's;
+    /// its late answer is dropped and a fresh read is made (Python's `wait_for` drops it too).
+    pub fn poll_fresh(&mut self, limit: Duration) -> Result<T, String> {
+        if self.pending {
+            self.stale = true;
+        }
+        self.poll(limit)
     }
 }
 #[cfg(test)]
@@ -105,6 +128,23 @@ mod tests {
             "one read, however many polls"
         );
         assert_eq!(p.poll(Duration::from_secs(3)), Ok(7)); // now a second read starts
+        assert_eq!(calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_late_answer_is_dropped_by_poll_fresh_and_a_new_read_is_made() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = calls.clone();
+        let mut p = Poller::new("late", move || {
+            let n = seen.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                std::thread::sleep(Duration::from_millis(300));
+            }
+            n
+        });
+        assert!(p.poll_fresh(Duration::from_millis(50)).is_err());
+        // the first read (0) finishes late; its answer is not this question's
+        assert_eq!(p.poll_fresh(Duration::from_secs(3)), Ok(1));
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }
 
