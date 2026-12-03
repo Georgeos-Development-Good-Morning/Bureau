@@ -3,6 +3,7 @@
 mod d3dkmt;
 mod disk;
 mod gpu;
+pub mod media;
 mod net;
 pub mod pdh;
 

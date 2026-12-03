@@ -22,3 +22,15 @@ pub fn system_stats_sources() -> Vec<StatsSource> {
         Vec::new()
     }
 }
+
+/// This OS's media provider, if it has one (M1: Windows).
+pub fn system_media() -> Option<std::sync::Arc<dyn MediaProvider>> {
+    #[cfg(windows)]
+    {
+        Some(std::sync::Arc::new(windows::media::WindowsMedia::new()))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
