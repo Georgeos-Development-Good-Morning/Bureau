@@ -16,7 +16,7 @@ pub enum Outcome {
     Closed,
     /// Another companion has the board.
     Busy,
-    /// Our token was refused (or our saved credentials are unusable).
+    /// The board refused our token.
     Auth,
     /// Not the board we paired with.
     Certificate,

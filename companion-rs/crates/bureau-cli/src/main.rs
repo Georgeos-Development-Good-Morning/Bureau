@@ -150,7 +150,7 @@ async fn probe(dir: &std::path::Path, host: &str, port: u16) -> std::process::Ex
         }
     };
     close(&mut ws).await;
-    match Message::decode(&text).map(|m| classify_reply(&m)) {
+    match Message::decode(&text).map(|m| classify_reply(&m, &[creds.token.expose()])) {
         Ok(Reply::Welcome(w)) => println!(
             "signed in: board firmware {}",
             w.firmware.as_deref().unwrap_or("?")

@@ -9,10 +9,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 fn repo() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .canonicalize()
-        .unwrap()
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
 fn free_port() -> u16 {
@@ -23,20 +20,24 @@ fn free_port() -> u16 {
         .port()
 }
 
-/// Kills the child on drop. On Unix the mock board runs in its own process group and the whole
-/// group goes: `uv run` starts python as a child, and one left behind would hold the test's
-/// pipes open forever.
-struct Kill(Child);
+/// Kills the child on drop. On Unix the mock board (`group`) runs in its own process group and
+/// the whole group goes: `uv run` starts python as a child, and one left behind would hold the
+/// test's pipes open forever. The companion is killed by its pid alone, never as a group.
+struct Kill {
+    child: Child,
+    #[cfg_attr(not(unix), allow(dead_code))]
+    group: bool,
+}
 impl Drop for Kill {
     fn drop(&mut self) {
         #[cfg(unix)]
-        {
+        if self.group {
             let _ = Command::new("kill")
-                .args(["-KILL", "--", &format!("-{}", self.0.id())])
+                .args(["-KILL", "--", &format!("-{}", self.child.id())])
                 .status();
         }
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -66,10 +67,13 @@ fn run_signs_in_and_sends_valid_stats_over_wss() {
         .env("PYTHONUNBUFFERED", "1")
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    let mut mock = Kill(mock.spawn().expect("start the mock board"));
+    let mut mock = Kill {
+        child: mock.spawn().expect("start the mock board"),
+        group: true,
+    };
 
     let (tx, rx) = mpsc::channel::<String>();
-    let stdout = mock.0.stdout.take().unwrap();
+    let stdout = mock.child.stdout.take().unwrap();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             let _ = tx.send(line);
@@ -99,7 +103,10 @@ fn run_signs_in_and_sends_valid_stats_over_wss() {
         .env("RUST_LOG", "info")
         .spawn()
         .unwrap();
-    let companion = Kill(companion);
+    let companion = Kill {
+        child: companion,
+        group: false,
+    };
     let until = Instant::now() + Duration::from_secs(5);
     while Instant::now() < until {
         if let Ok(l) = rx.recv_timeout(Duration::from_millis(200)) {
@@ -109,7 +116,10 @@ fn run_signs_in_and_sends_valid_stats_over_wss() {
     drop(companion);
 
     let all = lines.join("\n");
-    assert!(all.contains("hello from bureau 0.3.0"), "no hello:\n{all}");
+    assert!(
+        all.contains(&format!("hello from bureau {}", env!("CARGO_PKG_VERSION"))),
+        "no hello:\n{all}"
+    );
     let stats = lines.iter().filter(|l| l.contains("stats ")).count();
     assert!(
         stats >= 3,

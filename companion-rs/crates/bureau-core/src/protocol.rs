@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::text::{clip_utf8, printable};
+use crate::text::{clip_utf8, printable, scrub};
 
 pub const VERSION: u64 = 1;
 /// The board closes the connection on a larger text frame (PROTOCOL.md "Frame limits").
@@ -171,12 +171,14 @@ pub enum Reply {
     Unexpected(String),
 }
 
-pub fn classify_reply(m: &Message) -> Reply {
+/// `secrets` are scrubbed from every board string before it is clipped, so a token the board
+/// echoes back can't survive by being cut in half at the clip.
+pub fn classify_reply(m: &Message, secrets: &[&str]) -> Reply {
     let text = |key: &str, max: usize| {
         m.data
             .get(key)
             .and_then(Value::as_str)
-            .map(|s| printable(s, max))
+            .map(|s| printable(&scrub(s, secrets), max))
     };
     match m.kind.as_str() {
         "welcome" => Reply::Welcome(Welcome {
@@ -198,7 +200,7 @@ pub fn classify_reply(m: &Message) -> Reply {
                 Reply::Refused { code }
             }
         }
-        other => Reply::Unexpected(printable(other, 32)),
+        other => Reply::Unexpected(printable(&scrub(other, secrets), 32)),
     }
 }
 
@@ -306,7 +308,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            classify_reply(&w),
+            classify_reply(&w, &[]),
             Reply::Welcome(Welcome {
                 firmware: Some("0.2.8110".into()),
                 art_max: Some(352)
@@ -316,7 +318,7 @@ mod tests {
             Message::decode(r#"{"v":1,"type":"error","data":{"code":"busy","by":"GEORGE-PC"}}"#)
                 .unwrap();
         assert_eq!(
-            classify_reply(&busy),
+            classify_reply(&busy, &[]),
             Reply::Busy {
                 code: "busy".into(),
                 by: "GEORGE-PC".into()
@@ -324,12 +326,48 @@ mod tests {
         );
         let bad = Message::decode(r#"{"v":1,"type":"error","data":{"code":"bad_token"}}"#).unwrap();
         assert_eq!(
-            classify_reply(&bad),
+            classify_reply(&bad, &[]),
             Reply::Refused {
                 code: "bad_token".into()
             }
         );
         let odd = Message::decode(r#"{"v":1,"type":"diag"}"#).unwrap();
-        assert_eq!(classify_reply(&odd), Reply::Unexpected("diag".into()));
+        assert_eq!(classify_reply(&odd, &[]), Reply::Unexpected("diag".into()));
+    }
+
+    #[test]
+    fn a_token_the_board_echoes_never_survives_the_clip() {
+        // 20 characters, then the token: the 40-byte clip would cut the token in half, leaving a
+        // run of it that scrubbing afterwards could no longer find.
+        let token = "s3cr3t-board-token-value";
+        let code = format!("{}{token}", "x".repeat(20));
+        let m = Message::new(
+            "error",
+            json!({"code": code, "by": format!("{}{token}", "y".repeat(28))})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let shown = format!("{:?}", classify_reply(&m, &[token]));
+        assert!(!has_run(&shown, token, 6), "{shown}");
+        let odd = Message::new("w".repeat(30) + token, Map::new());
+        let shown = format!("{:?}", classify_reply(&odd, &[token]));
+        assert!(!has_run(&shown, token, 6), "{shown}");
+        let w = Message::new(
+            "welcome",
+            json!({"firmware": format!("{}{token}", "f".repeat(28))})
+                .as_object()
+                .unwrap()
+                .clone(),
+        );
+        let shown = format!("{:?}", classify_reply(&w, &[token]));
+        assert!(!has_run(&shown, token, 6), "{shown}");
+    }
+
+    fn has_run(shown: &str, secret: &str, n: usize) -> bool {
+        secret
+            .as_bytes()
+            .windows(n)
+            .any(|w| shown.contains(std::str::from_utf8(w).unwrap()))
     }
 }

@@ -11,6 +11,7 @@ use bureau_core::protocol::{Hello, hello};
 use bureau_core::reconnect::{BACKOFF_START, Level, Outcome, next_step};
 use bureau_core::session::{self, End};
 use bureau_providers::{StatsFeed, system_stats};
+use std::time::Duration;
 
 use crate::{computer_name, os_name};
 
@@ -36,6 +37,39 @@ enum AttemptError {
     Link(#[from] LinkError),
 }
 
+/// How long to wait before reading unusable saved credentials again (app.py's credentials state).
+const CREDENTIALS_RETRY: Duration = Duration::from_secs(5);
+
+/// Ctrl-C. If the signal can't be listened for, it never fires: no error is a reason to stop.
+async fn interrupted() {
+    match tokio::signal::ctrl_c().await {
+        Ok(()) => {}
+        Err(e) => {
+            tracing::debug!("can't listen for Ctrl-C: {e}");
+            std::future::pending::<()>().await;
+        }
+    }
+}
+
+/// A welcome means the other companion let go of the board (or there never was one), so the
+/// deferring ends. Returns the new `yielding` and whether to say so (app.py clears `_yielding`
+/// when `welcome` arrives).
+fn after_session(yielding: bool, welcomed: bool) -> (bool, bool) {
+    if welcomed {
+        (false, yielding)
+    } else {
+        (yielding, false)
+    }
+}
+
+/// The level for a "busy" line: loud when it is news, quiet when the same companion is still
+/// there. `last` is the previous busy text, kept only while the board stays busy.
+fn busy_level(last: &mut Option<String>, who: &str) -> Level {
+    let repeat = last.as_deref() == Some(who);
+    *last = Some(who.to_string());
+    if repeat { Level::Debug } else { Level::Warn }
+}
+
 pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
     let _lock = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
         Ok(Some(l)) => l,
@@ -51,6 +85,8 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
     let mut delay = BACKOFF_START;
     let mut yielding = false;
     let mut last_token: Option<String> = None;
+    let mut last_busy: Option<String> = None;
+    let mut last_credentials_error: Option<String> = None;
     loop {
         let attempt = async {
             let creds = credentials::load(dir)?;
@@ -71,40 +107,81 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
             });
             tracing::info!("connecting to {}", link::url(&board.host, board.tls_port));
             let ws = link::connect(&board.host, board.tls_port, &creds).await?;
-            let result = session::run(ws, h, creds.token.expose(), feeds).await;
-            Ok::<_, AttemptError>((result, changed))
+            // Its own task, so a panic in a session is a crash to log and retry, not the end.
+            let token = creds.token.expose().to_string();
+            let joined =
+                tokio::spawn(async move { session::run(ws, h, &token, feeds).await }).await;
+            Ok::<_, AttemptError>((joined, changed))
         };
-        let (outcome, session_len, text, changed) = tokio::select! {
+        let (outcome, session_len, text, changed, welcomed) = tokio::select! {
             r = attempt => match r {
-                Ok((result, changed)) => {
+                Ok((Ok(result), changed)) => {
+                    let welcomed = result.welcome.is_some();
                     let (o, t) = match result.end {
                         End::Closed => (Outcome::Closed, "the board closed the connection".to_string()),
                         End::Busy(who) => (Outcome::Busy, who),
                         End::Refused(code) => (Outcome::Auth, format!("refused: {code}")),
                         End::Lost(why) => (Outcome::Lost, why),
                     };
-                    (o, result.signed_in_for, t, changed)
+                    (o, result.signed_in_for, t, changed, welcomed)
                 }
+                Ok((Err(e), changed)) => (
+                    Outcome::Crashed,
+                    None,
+                    format!("the session crashed: {e}"),
+                    changed,
+                    false,
+                ),
                 // Only the pinned verifier refusing the board's certificate is "pair again".
                 Err(AttemptError::Link(e @ LinkError::Certificate)) => {
-                    (Outcome::Certificate, None, e.to_string(), false)
+                    (Outcome::Certificate, None, e.to_string(), false, false)
                 }
-                Err(AttemptError::Link(e)) => (Outcome::Lost, None, e.to_string(), false),
-                Err(AttemptError::Credentials(e)) => (Outcome::Auth, None, e.to_string(), false),
+                Err(AttemptError::Link(e)) => (Outcome::Lost, None, e.to_string(), false, false),
+                // Not the board's refusal: there is nothing to retry against yet. Say it once,
+                // look again soon (the person may be pairing right now).
+                Err(AttemptError::Credentials(e)) => {
+                    let text = format!("can't sign in: {e}");
+                    if last_credentials_error.as_deref() != Some(&text) {
+                        tracing::warn!("{text}");
+                        last_credentials_error = Some(text);
+                    }
+                    tokio::select! {
+                        () = tokio::time::sleep(CREDENTIALS_RETRY) => continue,
+                        () = interrupted() => {
+                            tracing::info!("stopping");
+                            return std::process::ExitCode::SUCCESS;
+                        }
+                    }
+                }
             },
-            _ = tokio::signal::ctrl_c() => {
+            () = interrupted() => {
                 tracing::info!("stopping");
                 return std::process::ExitCode::SUCCESS;
             }
         };
+        last_credentials_error = None;
+        let (now_yielding, announce) = after_session(yielding, welcomed);
+        if announce {
+            tracing::info!("the other companion stopped; this one has the board again");
+        }
+        yielding = now_yielding;
         let step = next_step(outcome, delay, session_len, yielding, changed, &text);
         let line = if step.detail.is_empty() || outcome == Outcome::Busy {
-            text
+            text.clone()
         } else {
             format!("{text}: {}", step.detail)
         };
-        log(step.level, &line);
-        if outcome == Outcome::Busy && !yielding {
+        let mut level = step.level;
+        let mut news = false;
+        if outcome == Outcome::Busy {
+            let l = busy_level(&mut last_busy, &text);
+            news = l != Level::Debug;
+            level = level.map(|_| l);
+        } else {
+            last_busy = None;
+        }
+        log(level, &line);
+        if news && !yielding {
             tracing::info!(
                 "waiting for the other companion to stop (checking every {} s)",
                 step.sleep.as_secs()
@@ -114,7 +191,30 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
         delay = step.delay;
         tokio::select! {
             () = tokio::time::sleep(step.sleep) => {}
-            _ = tokio::signal::ctrl_c() => return std::process::ExitCode::SUCCESS,
+            () = interrupted() => return std::process::ExitCode::SUCCESS,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_welcome_ends_the_yielding() {
+        assert_eq!(after_session(true, true), (false, true));
+        assert_eq!(after_session(false, true), (false, false));
+        // no welcome (still busy, or the link failed): keep deferring, say nothing
+        assert_eq!(after_session(true, false), (true, false));
+        assert_eq!(after_session(false, false), (false, false));
+    }
+
+    #[test]
+    fn a_repeated_busy_is_not_news() {
+        let mut last = None;
+        assert_eq!(busy_level(&mut last, "A on PC"), Level::Warn);
+        assert_eq!(busy_level(&mut last, "A on PC"), Level::Debug);
+        assert_eq!(busy_level(&mut last, "B on PC"), Level::Warn);
+        assert_eq!(busy_level(&mut last, "B on PC"), Level::Debug);
     }
 }
