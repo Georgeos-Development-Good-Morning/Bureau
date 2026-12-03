@@ -92,7 +92,7 @@ Board `action` → session dispatch → integration/provider, looked up by id in
 | CPU temperature | hidden (no reliable user-mode API) |
 | Uptime | `GetTickCount64` |
 | Media, controls, seek, art | WinRT `GlobalSystemMediaTransportControlsSessionManager` |
-| Secrets | `CredReadW` / `CredWriteW` with Python `keyring`'s exact naming: generic credential target `<name>@bureau` (user `<name>`), and for reading also the legacy target `bureau` when its user is `<name>` (that is where the board token sits today). Not the `keyring` crate: it names targets differently |
+| Secrets | `CredReadW` / `CredWriteW` with Python `keyring`'s exact rules: read the generic credential `bureau` if its user is `<name>`, else `<name>@bureau`; write by first copying the current `bureau` entry to `<its user>@bureau`, then writing `bureau` (value as UTF-16LE). Not the `keyring` crate: it names targets differently |
 | Start at login | `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` |
 | Single instance | `LockFileEx` on `%APPDATA%\bureau\companion.lock`, the same file the Python companion locks, so the two exclude each other |
 | Lock, open app, focus | `LockWorkStation`, `ShellExecuteW` (no shell string), `SetForegroundWindow` |
