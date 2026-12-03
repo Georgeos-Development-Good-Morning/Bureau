@@ -7,7 +7,7 @@ use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 
 use crate::net::{Counters, Iface, counted, net_rate};
-use crate::{Net, Stats, StatsSource};
+use crate::{Net, Stats, TryProvider};
 
 /// The interface table now.
 fn interfaces() -> Result<Vec<Iface>, String> {
@@ -52,14 +52,14 @@ impl NetSource {
     }
 }
 
-impl StatsSource for NetSource {
+impl TryProvider for NetSource {
     fn name(&self) -> &'static str {
-        "stats (net)"
+        "net"
     }
     fn capabilities(&self) -> Vec<&'static str> {
         vec!["stats.net"]
     }
-    fn read(&mut self) -> Result<Stats, String> {
+    fn try_read(&mut self) -> Result<Stats, String> {
         let now = (Instant::now(), counted(&interfaces()?));
         let net = match self.prev.replace(now.clone()) {
             Some((at, before)) => net_rate(&before, &now.1, now.0.duration_since(at).as_secs_f64()),
@@ -79,9 +79,9 @@ mod tests {
     #[test]
     fn reads_this_computers_interfaces() {
         let mut n = NetSource::new().expect("the interface table");
-        assert_eq!(n.read().unwrap().net, Some(Net::default()));
+        assert_eq!(n.try_read().unwrap().net, Some(Net::default()));
         std::thread::sleep(std::time::Duration::from_millis(500));
-        let net = n.read().unwrap().net.unwrap();
+        let net = n.try_read().unwrap().net.unwrap();
         eprintln!("net: {net:?}");
         // A PC with no connected card has no number; one with a card has a plausible one.
         for v in [net.up_kbps, net.down_kbps].into_iter().flatten() {

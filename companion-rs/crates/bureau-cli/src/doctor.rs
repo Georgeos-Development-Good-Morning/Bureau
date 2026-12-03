@@ -6,7 +6,7 @@ use bureau_core::config::Config;
 use bureau_core::lock::{InstanceLock, LOCK_NAME};
 use bureau_core::secrets::SECRETS;
 use bureau_core::tls::{fingerprint, load_cert};
-use bureau_providers::{Stats, system_sources};
+use bureau_providers::{Stats, system_stats_sources};
 
 pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
     println!(
@@ -60,8 +60,11 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
 /// What this computer reports, with one sample of each value. Two reads a second apart, as the
 /// rates (CPU, network, GPU) need a first sample to compare with.
 fn readings() {
-    let mut sources = system_sources();
-    let caps: Vec<_> = sources.iter().flat_map(|s| s.capabilities()).collect();
+    let mut sources = system_stats_sources();
+    let caps: Vec<_> = sources
+        .iter()
+        .flat_map(|s| s.provider.capabilities())
+        .collect();
     println!(
         "Readings    {}",
         if caps.is_empty() {
@@ -76,11 +79,8 @@ fn readings() {
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
         for source in &mut sources {
-            match source.read() {
-                Ok(s) => stats.merge(&s),
-                Err(e) if round == 1 => println!("  {:<12} unavailable: {e}", source.name()),
-                Err(_) => {}
-            }
+            // A source that can't read shows as unknown ("—"), as it would on the board.
+            stats.merge(source.provider.read());
         }
     }
     let n = |v: Option<f64>, unit: &str| v.map_or_else(|| "—".into(), |v| format!("{v:.1}{unit}"));

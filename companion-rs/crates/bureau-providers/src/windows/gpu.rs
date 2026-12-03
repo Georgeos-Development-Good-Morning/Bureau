@@ -1,10 +1,10 @@
 //! GPU load, video memory and temperature: performance counters for what changes, the graphics
 //! kernel for the card's size and temperature.
 
-use crate::gpu::{Adapter, gpu_load, pick_adapter, vram_used_bytes};
-use crate::win::d3dkmt;
-use crate::win::pdh::{Counter, PdhError, Query};
-use crate::{Gpu, Stats, StatsSource};
+use crate::gpu_counters::{Adapter, gpu_load, pick_adapter, vram_used_bytes};
+use crate::windows::d3dkmt;
+use crate::windows::pdh::{Counter, PdhError, Query};
+use crate::{Gpu, Stats, TryProvider};
 
 struct Counters {
     query: Query,
@@ -42,15 +42,15 @@ impl GpuSource {
     }
 }
 
-impl StatsSource for GpuSource {
+impl TryProvider for GpuSource {
     fn name(&self) -> &'static str {
-        "stats (gpu)"
+        "gpu"
     }
     fn capabilities(&self) -> Vec<&'static str> {
         vec!["stats.gpu"]
     }
 
-    fn read(&mut self) -> Result<Stats, String> {
+    fn try_read(&mut self) -> Result<Stats, String> {
         const MB: u64 = 1 << 20;
         let luid = self.adapter.luid;
         let mut gpu = Gpu {
@@ -102,9 +102,13 @@ mod tests {
             eprintln!("no GPU on this computer: skipped");
             return;
         };
-        let _ = gpu.read();
+        let _ = gpu.try_read();
         std::thread::sleep(std::time::Duration::from_millis(1000));
-        let g = gpu.read().expect("a reading").gpu.expect("a gpu section");
+        let g = gpu
+            .try_read()
+            .expect("a reading")
+            .gpu
+            .expect("a gpu section");
         eprintln!("gpu: {g:?}");
         assert!(g.load.is_some_and(|l| (0.0..=100.0).contains(&l)), "{g:?}");
         let total = g.vram_total_mb.expect("the card's memory");

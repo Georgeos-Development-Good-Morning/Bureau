@@ -10,7 +10,7 @@ use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 
-use crate::{Cpu, Stats, StatsSource, cpu_load, processor_utility, ram_mb};
+use crate::{Cpu, Stats, StatsSource, TryProvider, cpu_load, from_try, processor_utility, ram_mb};
 use pdh::{Counter, Query};
 
 fn ticks(ft: FILETIME) -> u64 {
@@ -65,15 +65,15 @@ impl Default for CpuSource {
     }
 }
 
-impl StatsSource for CpuSource {
+impl TryProvider for CpuSource {
     fn name(&self) -> &'static str {
-        "stats (cpu)"
+        "cpu"
     }
     fn capabilities(&self) -> Vec<&'static str> {
         vec!["stats.cpu"]
     }
 
-    fn read(&mut self) -> Result<Stats, String> {
+    fn try_read(&mut self) -> Result<Stats, String> {
         let now = Self::times();
         let from_times = match (self.prev, now) {
             (Some(p), Some(n)) => cpu_load(p, n),
@@ -87,6 +87,7 @@ impl StatsSource for CpuSource {
         Ok(Stats {
             cpu: Some(Cpu {
                 load: from_counter.or(from_times), // else unknown, not 0
+                temp: None,                        // no reliable user-mode CPU temperature (spec)
             }),
             ..Stats::default()
         })
@@ -95,14 +96,14 @@ impl StatsSource for CpuSource {
 
 pub struct RamSource;
 
-impl StatsSource for RamSource {
+impl TryProvider for RamSource {
     fn name(&self) -> &'static str {
-        "stats (ram)"
+        "ram"
     }
     fn capabilities(&self) -> Vec<&'static str> {
         vec!["stats.ram"]
     }
-    fn read(&mut self) -> Result<Stats, String> {
+    fn try_read(&mut self) -> Result<Stats, String> {
         let mut mem = MEMORYSTATUSEX {
             dwLength: std::mem::size_of::<MEMORYSTATUSEX>() as u32,
             ..Default::default()
@@ -117,16 +118,16 @@ impl StatsSource for RamSource {
 }
 
 /// Everything this PC can report: CPU and RAM always, the rest only if its API answers here.
-pub fn sources() -> Vec<Box<dyn StatsSource>> {
-    let mut list: Vec<Box<dyn StatsSource>> = vec![Box::new(CpuSource::new()), Box::new(RamSource)];
+pub fn sources() -> Vec<StatsSource> {
+    let mut list = vec![from_try(CpuSource::new()), from_try(RamSource)];
     if let Some(s) = disk::DiskSource::new() {
-        list.push(Box::new(s));
+        list.push(from_try(s));
     }
     if let Some(s) = net::NetSource::new() {
-        list.push(Box::new(s));
+        list.push(from_try(s));
     }
     if let Some(s) = gpu::GpuSource::new() {
-        list.push(Box::new(s));
+        list.push(from_try(s));
     }
     list
 }
@@ -134,25 +135,29 @@ pub fn sources() -> Vec<Box<dyn StatsSource>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bureau_core::feed::Feed;
 
     #[test]
     fn reads_cpu_and_ram() {
         let mut cpu = CpuSource::new();
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let load = cpu.read().unwrap().cpu.unwrap().load.expect("a load");
+        let load = cpu.try_read().unwrap().cpu.unwrap().load.expect("a load");
         assert!((0.0..=100.0).contains(&load));
         std::thread::sleep(std::time::Duration::from_millis(300));
-        let load = cpu.read().unwrap().cpu.unwrap().load.expect("a load");
+        let load = cpu.try_read().unwrap().cpu.unwrap().load.expect("a load");
         eprintln!("cpu: {load} %");
         assert!((0.0..=100.0).contains(&load));
-        let ram = RamSource.read().unwrap().ram.unwrap();
+        let ram = RamSource.try_read().unwrap().ram.unwrap();
         let (used, total) = (ram.used_mb.unwrap(), ram.total_mb.unwrap());
         assert!(total > 512 && used <= total);
     }
 
     #[test]
     fn the_sources_advertise_what_they_have() {
-        let caps: Vec<_> = sources().iter().flat_map(|s| s.capabilities()).collect();
+        let caps: Vec<_> = sources()
+            .iter()
+            .flat_map(|s| s.provider.capabilities())
+            .collect();
         eprintln!("capabilities: {caps:?}");
         assert!(caps.contains(&"stats.cpu") && caps.contains(&"stats.ram"));
         assert!(caps.contains(&"stats.disk"));
@@ -161,11 +166,11 @@ mod tests {
     #[test]
     fn every_source_gives_a_valid_payload_on_this_pc() {
         let mut feed = crate::StatsFeed::new(sources());
-        let _ = feed.read_stats();
+        let _ = feed.read();
         std::thread::sleep(std::time::Duration::from_millis(1000));
-        let data = feed.read_stats().to_data();
+        let data = feed.read().unwrap().unwrap();
         eprintln!("{}", serde_json::Value::Object(data.clone()));
-        crate::tests::assert_valid(&data);
+        crate::stats::tests::assert_valid(&data);
         assert!(data.contains_key("cpu") && data.contains_key("ram") && data.contains_key("disk"));
     }
 }

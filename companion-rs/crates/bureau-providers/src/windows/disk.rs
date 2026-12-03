@@ -4,7 +4,7 @@ use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows::Win32::System::SystemInformation::GetWindowsDirectoryW;
 use windows::core::HSTRING;
 
-use crate::{Stats, StatsSource, disk_gb, drive_root};
+use crate::{Stats, TryProvider, drive_root, shape_disk};
 
 pub struct DiskSource {
     root: HSTRING,
@@ -37,17 +37,17 @@ impl DiskSource {
     }
 }
 
-impl StatsSource for DiskSource {
+impl TryProvider for DiskSource {
     fn name(&self) -> &'static str {
-        "stats (disk)"
+        "disk"
     }
     fn capabilities(&self) -> Vec<&'static str> {
         vec!["stats.disk"]
     }
-    fn read(&mut self) -> Result<Stats, String> {
+    fn try_read(&mut self) -> Result<Stats, String> {
         let (total, free) = self.measure()?;
         Ok(Stats {
-            disk: Some(disk_gb(total, free)),
+            disk: Some(shape_disk(total.saturating_sub(free), total)),
             ..Stats::default()
         })
     }
@@ -60,7 +60,7 @@ mod tests {
     #[test]
     fn reads_the_system_drive() {
         let mut d = DiskSource::new().expect("the system drive");
-        let disk = d.read().unwrap().disk.unwrap();
+        let disk = d.try_read().unwrap().disk.unwrap();
         let (used, total) = (disk.used_gb.unwrap(), disk.total_gb.unwrap());
         eprintln!("disk: {used} / {total} GB");
         assert!(total > 10.0 && used > 0.0 && used <= total);

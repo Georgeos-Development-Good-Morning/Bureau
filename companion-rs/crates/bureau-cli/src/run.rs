@@ -10,13 +10,15 @@ use bureau_core::lock::{ALREADY_RUNNING, InstanceLock, LOCK_NAME};
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::reconnect::{BACKOFF_START, Level, Outcome, next_step};
 use bureau_core::session::{self, End, Extras, IgnoreBoard};
-use bureau_providers::{StatsFeed, system_sources};
+use bureau_providers::{StatsFeed, system_stats_sources};
 use std::time::Duration;
 
 use crate::{computer_name, os_name};
 
 fn make_feeds() -> FeedSet {
-    FeedSet::new(vec![spec(|| Box::new(StatsFeed::new(system_sources())))])
+    FeedSet::new(vec![spec(|| {
+        Box::new(StatsFeed::new(system_stats_sources()))
+    })])
 }
 
 fn log(level: Option<Level>, text: &str) {

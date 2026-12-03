@@ -12,7 +12,7 @@ use windows::Wdk::Graphics::Direct3D::{
 };
 use windows::Win32::Foundation::LUID;
 
-use crate::gpu::{Adapter, Luid};
+use crate::gpu_counters::{Adapter, Luid};
 use crate::plausible_temp;
 
 /// `KMTQAITYPE_ADAPTERTYPE` (the crate doesn't name it): a `D3DKMT_ADAPTERTYPE`.

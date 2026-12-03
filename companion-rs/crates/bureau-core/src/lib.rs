@@ -13,6 +13,8 @@ pub mod protocol;
 pub mod reconnect;
 pub mod secrets;
 pub mod session;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod text;
 pub mod tls;
 
