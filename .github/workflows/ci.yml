@@ -61,7 +61,8 @@ permissions:
 
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  # Pushes to main are all tested; a newer push to a pull request replaces its older run.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   changes:
@@ -73,7 +74,7 @@ jobs:
       companion: ${{ steps.diff.outputs.companion }}
       firmware: ${{ steps.diff.outputs.firmware }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -111,10 +112,10 @@ jobs:
       run:
         working-directory: companion
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10
         with:
           version: '0.13.12'
           enable-cache: true
@@ -134,16 +135,18 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
       - name: Build firmware
-        uses: espressif/esp-idf-ci-action@9d38657f3d789ca759b2b37aaf5ceffbc42c4f0d  # v1
+        uses: espressif/esp-idf-ci-action@e6f5c74232b1ccd4c97ed641f1e48553853f1fd5  # v1.2.0
         with:
           esp_idf_version: v6.1.1
           target: esp32s3
           path: firmware
           command: idf.py build size
+      - name: The component manager left dependencies.lock alone
+        run: git diff --exit-code firmware/dependencies.lock
       - name: The image's version follows the commit
         # firmware/version.cmake: MAJOR.MINOR.<hours from 2026-01-01 UTC to the commit>.
         run: |
@@ -151,7 +154,7 @@ jobs:
           build=$(( ($(git log -1 --format=%ct HEAD) - 1767225600) / 3600 ))
           echo "image version $got, this commit's build number $build"
           [[ "$got" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.$build$ ]]
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: firmware
           path: firmware/build/bureau.bin
@@ -163,7 +166,7 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
       - run: firmware/tests/build.sh
@@ -176,11 +179,11 @@ jobs:
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
       - name: Cache the simulator's LVGL build
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830  # v4
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6
         with:
           path: |
             firmware/sim/build/lvgl
@@ -189,7 +192,7 @@ jobs:
       - run: SIM_ASAN=1 firmware/sim/build.sh
       - run: firmware/sim/build/sim preview-en.ppm
       - run: firmware/sim/asan_sweep.sh
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: ui-preview
           path: preview-*.ppm
@@ -204,7 +207,7 @@ jobs:
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
       - name: Build (signed-update profile)
@@ -233,7 +236,7 @@ jobs:
           echo "tag=v$version" >> "$GITHUB_OUTPUT"
       - name: Hand the image to firmware-sign
         if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: signed-profile-unsigned
           path: firmware/build/bureau.bin
@@ -260,7 +263,7 @@ jobs:
         if: env.HAS_KEY != 'true'
         run: |
           echo "::notice::No BUREAU_SIGNING_KEY secret - the signed-update profile was built, not signed."
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         if: env.HAS_KEY == 'true'
         with:
           name: signed-profile-unsigned
@@ -395,10 +398,10 @@ jobs:
       run:
         working-directory: companion
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262  # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d0cc045d04ccac9d8b7881df0226f9e82c39688e  # v6
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10
         with:
           version: '0.13.12'
           enable-cache: true
@@ -421,7 +424,7 @@ jobs:
           $v = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
           if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid installer version: $v" }
           "version=$v" >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: bureau-installer
           if-no-files-found: error
@@ -440,7 +443,7 @@ jobs:
     permissions:
       contents: write   # to create the draft release
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093  # v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: bureau-installer
           path: dist

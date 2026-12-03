@@ -1,0 +1,26 @@
+{
+  "v": 1,
+  "type": "transit",
+  "data": {
+    "lines": [
+      {
+        "id": "1",
+        "status": "normal"
+      },
+      {
+        "id": "2",
+        "status": "unknown"
+      }
+    ],
+    "departures": [
+      {
+        "route": "24",
+        "label": "Sherbrooke O",
+        "minutes": [
+          3,
+          12
+        ]
+      }
+    ]
+  }
+}

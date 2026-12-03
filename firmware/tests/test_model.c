@@ -184,6 +184,18 @@ static void test_stats_history(void)
     CHECK(g_ui.net_hist[0][0] == 6 && g_ui.net_hist[1][UI_CHART_POINTS - 1] == -1);
 }
 
+// "Up next": the fewest days left; unknown days (< 0) only when nothing else is known.
+static void test_countdown_next(void)
+{
+    reset();
+    CHECK(ui_countdown_next() == NULL);
+    ui_countdown_t cd[3] = {{"Unknown", -1, 1, 1}, {"Later", 12, 1, 1}, {"Soon", 3, 1, 1}};
+    ui_set_countdowns(cd, 3);
+    CHECK(strcmp(ui_countdown_next()->title, "Soon") == 0);
+    ui_set_countdowns(cd, 1);
+    CHECK(strcmp(ui_countdown_next()->title, "Unknown") == 0);
+}
+
 // ---- a seek asked for on the board stays shown until the computer agrees --------------------
 static void test_seek_pending(void)
 {
@@ -447,6 +459,17 @@ static void test_taps(void)
     CHECK(!ui_taps_busy());
 }
 
+// A scene the light doesn't have is refused before the tap waiting on that light changes.
+static void test_tap_bad_scene(void)
+{
+    reset();
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_tap(0, TAP_BRI, -1, 40) != NULL && ui_taps_pending(0));
+    CHECK(ui_taps_tap(0, TAP_SCENE, -1, 0) == NULL && ui_taps_tap(0, TAP_SCENE, -1, -1) == NULL);
+    CHECK(ui_taps_pending(0) && ui_tap(0)->verb == TAP_BRI && ui_tap(0)->arg == 40);
+    CHECK(strcmp(ui_tap(0)->sent, "desk:bri:40") == 0 && ui_tap(0)->label[0] == 0);
+}
+
 // ---- the computer goes away -------------------------------------------------------------------
 static void test_forget_pc(void)
 {
@@ -514,6 +537,8 @@ int main(void)
     test_tick_advances_a_playing_track();
     test_lyrics_follow_the_track();
     test_taps();
+    test_countdown_next();
+    test_tap_bad_scene();
     test_forget_pc();
     printf("model tests passed (%d checks)\n", checks);
     return 0;

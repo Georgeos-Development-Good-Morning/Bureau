@@ -377,15 +377,21 @@ static void net_refresh(const ui_stats_t *s, bool stale)
         ui_show(s_down_unit, false);
         set_text(s_peak, "");
     } else {
-        ui_rate_text(s->net_down_kbps, num, sizeof(num), &unit);
-        ui_value_text(s_down, num, stale ? TK.text3 : TK.text);
-        set_text(s_down_unit, unit);
-        ui_show(s_down_unit, true);
-        lv_obj_align_to(s_down_unit, s_down, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -(FT.metric->base_line - FT.label->base_line));
+        // A speed below 0 is unknown (the computer sent none): a dash, and a gap in the chart.
+        bool down = s->net_down_kbps >= 0, up = s->net_up_kbps >= 0;
+        if (down) ui_rate_text(s->net_down_kbps, num, sizeof(num), &unit);
+        ui_value_text(s_down, down ? num : NULL, stale ? TK.text3 : TK.text);
+        ui_show(s_down_unit, down);
+        if (down) {
+            set_text(s_down_unit, unit);
+            lv_obj_align_to(s_down_unit, s_down, LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -(FT.metric->base_line - FT.label->base_line));
+        }
         char buf[32];
-        ui_rate_text(s->net_up_kbps, num, sizeof(num), &unit);
-        snprintf(buf, sizeof(buf), "%s %s", num, unit);
-        ui_value_text(s_up, buf, stale ? TK.text3 : TK.text);
+        if (up) {
+            ui_rate_text(s->net_up_kbps, num, sizeof(num), &unit);
+            snprintf(buf, sizeof(buf), "%s %s", num, unit);
+        }
+        ui_value_text(s_up, up ? buf : NULL, stale ? TK.text3 : TK.text);
     }
     // Both lines on one scale: the busiest moment of the minute fills the chart.
     float peak = 0;
@@ -666,11 +672,12 @@ static void perf_refresh(void)
         const char *unit;
         for (int k = 0; k < 2; k++) {
             if (!P.cell[k]) continue;   // built only when stats.net is announced
-            if (!s) {
+            float v = !s ? -1 : k ? s->net_up_kbps : s->net_down_kbps;
+            if (v < 0) {  // no stats, or the computer sent no speed
                 ui_value_text(P.cell_val[k], NULL, TK.text);
                 continue;
             }
-            ui_rate_text(k ? s->net_up_kbps : s->net_down_kbps, num, sizeof(num), &unit);
+            ui_rate_text(v, num, sizeof(num), &unit);
             snprintf(buf, sizeof(buf), "%s %s", num, unit);
             ui_value_text(P.cell_val[k], buf, stale ? TK.text3 : TK.text);
         }
@@ -716,7 +723,7 @@ static void perf_open_cb(lv_event_t *e)
     lv_obj_set_style_bg_color(r, UI_HEX(TK.bg), 0);
     lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
     lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath takes a tap
-    g_ui.hold_ambient = true;
+    g_ui.hold_ambient |= UI_HOLD_PERF;
 
     // Top bar: name and mood on the left, the time and a close button on the right.
     lv_obj_t *ic = ui_icon(r, UI_GLYPH_BOLT, 26, TK.id[UI_ID_SYSTEM]);
@@ -768,7 +775,7 @@ static void perf_close(void)
     if (!P.root) return;
     lv_obj_delete(P.root);
     memset(&P, 0, sizeof(P));
-    g_ui.hold_ambient = false;
+    g_ui.hold_ambient &= (uint8_t)~UI_HOLD_PERF;
 }
 
 // ---- page -----------------------------------------------------------------------------------
@@ -829,7 +836,7 @@ static void event(int ev)
     case UI_EV_DESTROY:
         s_shown = false;
         for (int i = 0; i < SLOTS; i++) lv_anim_delete(s_g[i].value, gauge_show);
-        g_ui.hold_ambient = false;
+        g_ui.hold_ambient &= (uint8_t)~UI_HOLD_PERF;
         memset(&P, 0, sizeof(P));  // the objects go with the screen
         break;
     default: break;

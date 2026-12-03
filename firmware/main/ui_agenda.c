@@ -44,7 +44,7 @@ static void events_refresh(void)
         ui_show(s_ev[i].row, i < g_ui.n_countdowns);
         if (i >= g_ui.n_countdowns) continue;
         const ui_countdown_t *e = &g_ui.countdowns[i];
-        int days = e->days < 0 ? 0 : e->days;
+        int days = e->days;  // < 0: unknown
         bool today = days == 0, tomorrow = days == 1;
         // Today: red; tomorrow: amber; this week: normal; later: quieter.
         uint32_t hi = today ? TK.hot : tomorrow ? TK.warn : 0;
@@ -59,27 +59,28 @@ static void events_refresh(void)
         lv_label_set_text_fmt(s_ev[i].day, "%d", e->day);
         lv_label_set_text(s_ev[i].title, e->title);
 
-        // The weekday, from today's date and the days left (before the clock is set the date
-        // is 1970: say how far off it is instead of naming a wrong day).
+        // The weekday of the leaf's date (before the clock is set the date is 1970: say how far
+        // off it is instead of naming a wrong day).
         char when[48];
+        int wday = clock_set ? ui_date_wday(&now_tm, e->month, e->day) : -1;
         if (today) snprintf(when, sizeof(when), "%s", "Today");
         else if (tomorrow) snprintf(when, sizeof(when), "%s", "Tomorrow");
-        else if (!clock_set) snprintf(when, sizeof(when), "In %d days", days);
-        else {
-            time_t t = now + (time_t)days * 86400;
-            struct tm tm;
-            localtime_r(&t, &tm);
-            snprintf(when, sizeof(when), "%s", ui_weekday(tm.tm_wday));
-        }
+        else if (wday >= 0) snprintf(when, sizeof(when), "%s", ui_weekday(wday));
+        else if (days > 0) snprintf(when, sizeof(when), "In %d days", days);
+        else snprintf(when, sizeof(when), "%s", UI_DASH);
         lv_label_set_text(s_ev[i].when, when);
-        ui_text_color(s_ev[i].when, hi ? hi : TK.text2);
+        ui_text_color(s_ev[i].when, hi ? hi : wday < 0 && days < 0 ? TK.text3 : TK.text2);
         lv_obj_set_style_text_font(s_ev[i].when, hi ? FT.heading : FT.caption, 0);
 
         // Days left on the right; not for today or tomorrow (the row already says it).
         ui_show(s_ev[i].num, !today && !tomorrow);
-        ui_show(s_ev[i].unit, !today && !tomorrow);
-        lv_label_set_text_fmt(s_ev[i].num, "%d", days);
-        ui_text_color(s_ev[i].num, tomorrow ? TK.warn : days <= 7 ? TK.text : TK.text2);
+        ui_show(s_ev[i].unit, !today && !tomorrow && days >= 0);
+        if (days < 0) {
+            ui_value_text(s_ev[i].num, NULL, TK.text);
+        } else {
+            lv_label_set_text_fmt(s_ev[i].num, "%d", days);
+            ui_text_color(s_ev[i].num, days <= 7 ? TK.text : TK.text2);
+        }
         lv_label_set_text(s_ev[i].unit, days == 1 ? "day" : "days");
     }
 }

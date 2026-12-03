@@ -13,9 +13,15 @@ struct tm;
 // A temperature in whole degrees in the unit chosen in Settings, and that unit.
 int ui_degrees(float celsius);
 const char *ui_temp_unit(void);
+// "12°" in that unit; "—" for UI_WX_NONE (the forecast left it out).
+void ui_degrees_text(char *buf, int n, float celsius);
 // English names; "" when out of range. wday 0 = Sunday, mon 0-11.
 const char *ui_weekday(int wday);
 const char *ui_month(int mon);
+// The weekday (0 = Sunday) of the next month/day from `today` on: this year's date, or next
+// year's once it has passed. Worked out at noon, so a daylight-saving change cannot move it to
+// another day. -1 when month/day is not a date.
+int ui_date_wday(const struct tm *today, int month, int day);
 
 // "9:41" / "21:41" (no AM/PM) for that time, in 24 h or 12 h; false while the clock is not set
 // (then "--:--").

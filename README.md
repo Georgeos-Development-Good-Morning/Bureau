@@ -804,7 +804,7 @@ starts nothing, because a private repository's minutes are counted.
 ## Roadmap
 
 - [x] Protocol v1 with capability-based widgets
-- [x] Cross-platform companion (Windows, macOS), mock board, CI on all three OSes
+- [x] Cross-platform companion (Windows, macOS), mock board, CI on Windows and Linux (macOS on request)
 - [x] Redesigned UI: design system, bento Home, dock and All apps, three themes
 - [x] Standby clock (digital, analog, night, morning summary), do not disturb, System Performance mode
 - [x] Music with artwork colour, seek and volume; action results for shortcuts and media

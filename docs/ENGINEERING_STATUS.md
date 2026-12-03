@@ -3,6 +3,66 @@
 Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Review fixes, Low findings (2026-12-02, PR #22)
+
+The Low findings of `docs/REVIEW_2026-12-02.md`, grouped in one commit per area. Not flashed.
+
+Merged into main on 2026-12-03, after the security pass (PR #24). Where the two changed the same
+code, the security pass's version was kept, so some items below did not land as written:
+
+- `/update*` has no Host check: security's gate refuses any `Origin` or `Sec-Fetch-*` and does
+  not look at Host (ADR 0004). The listeners keep LRU purge with the companion's socket
+  refreshed; `hub_sock_evict` was dropped. The route table did move to `hub_routes.c`.
+- The trial-firmware 503 is security's, on `/update` itself, not before an Allow is asked.
+  Security's grant and downgrade rules, and its settings flush before the slot switch, stand.
+- Companion: the board's `wait_s` is clamped to 1-120 s, an offer is stopped with a `cancel`
+  event, and a second offer is `in-flight` (security's versions). The updaters read
+  `[github] token` as security has it. `webcal://` is turned into https by the calendar provider.
+- PROTOCOL.md's paragraph on where `v` is read and the Host rule for update routes were dropped.
+  The signing jobs install esptool from security's inline hashed list, so
+  `firmware/tools/esptool-requirements.txt` was dropped.
+
+- **Web side:** on port 80 `/update*` run the Host check (421 before any token), which stops a
+  DNS-rebinding page from pausing its computer's address; a plaintext companion must reach the
+  board by its IP, `<hostname>` or `<hostname>.local`. Over TLS any name works (the certificate
+  already stops a rebinding page). LRU purge is off: each
+  listener has one spare socket and, when it fills, closes its oldest socket that hasn't signed
+  in, never the companion's (18 of 20 lwIP sockets). The route data lives in `hub_routes.c` and
+  is checked row by row in `test_hub`.
+- **OTA:** 503 "just updated, try again in N s" while the new image waits to be confirmed,
+  before an Allow is spent; `X-Bureau-Force` must match a grant whose dialog said OLDER; a
+  pending settings change is saved before the OTA and the new-identity restarts.
+- **UI:** unknown network speeds, weather fields and countdown days show "—" (parser: -1);
+  Standby's alert line stays one line and no focus-done celebration covers Standby; one
+  hold-Standby bit per owner; the shopping keyboard cuts on a character boundary; Agenda
+  weekdays from each date (DST); the Music accent fade no longer repaints the whole page per
+  frame; `ui_taps_tap` validates first. New sim state `unknown`.
+- **Companion:** keychain read off the event loop; an unreadable published checksum fails the
+  release; IncompleteRead is a release error and the tray's checks survive anything; the board's
+  `wait_s` clamped, one offer at a time, stopped with the session; deep JSON is a protocol error;
+  one GitHub-token rule for both updaters (redacted); `pair` uses `protocol.VERSION`; tests use
+  keyring's null backend.
+- **Providers:** non-finite transit times dropped (also from saved state); linear HTML strip;
+  Govee LAN answers only from home networks (and loopback); scan output printable only; state
+  files 0600; `webcal://` fetched as https; omp usage hand-off locked.
+- **Protocol / mock:** the mock follows the board's transport rules (bad JSON ignored, size
+  limits, binary kind/format, brightness 0); PROTOCOL.md fills the gaps (`error.by`, `media.app`,
+  length caps, `v`, unknowns, the new 503/403/421); `unknown` fixtures for transit and GitHub.
+- **CI / docs:** actions on their current releases (Node 24) with Dependabot; only pull-request
+  runs are cancelled; esptool from hashed requirements in a venv; Inno Setup and PyInstaller
+  pinned; the ESP-IDF builds fail if `dependencies.lock` changes; README/TODO/AGENTS drift fixed;
+  149 French screenshots removed.
+
+Checks after the last edit: companion `pytest` 717 passed, 18 skipped, 1 xpassed (Windows);
+`firmware/tests/build.sh` all pass (hub 2,398,415, model 577, fixtures 54 files / 988,
+ota_consent 60, agents 84, weather 41, the rest unchanged); `idf.py build` no warnings, image
+1,866,976 B, DIRAM 151,702 used / 190,058 free; `asan_sweep.sh` 120 renders, 0 failed, plus the
+`unknown` state and weather/accent cases under ASan; 96 standard renders byte-identical to
+4b0d61a (the changes only show with missing data); `unknown` renders inspected.
+
+Still open: the `reset_reason` "wdt" after OTA (see the review for cheap experiments); `ota.c`'s
+image-header checks still have no host test (they need an `esp_app_desc_t` stand-in).
+
 ## Review fixes (2026-12-02, PR #22)
 
 The High and Medium findings of `docs/REVIEW_2026-12-02.md`, one commit each. Not flashed.
@@ -37,10 +97,8 @@ Checks after the last edit: companion `pytest` 688 passed, 18 skipped, 1 xpassed
 host tests were not re-run: none of the changed firmware files is built by them. CI on the PR
 (run 46903177090): every job that ran passed; signing and the installer were skipped as designed.
 
-Not fixed yet: the installer job still installs Inno Setup (choco) and PyInstaller unpinned, and
-the signing jobs pin `esptool==4.8.1` but not its dependencies; the CI build doesn't refuse a
-changed `dependencies.lock`. From the review's Low list: the two branch regressions (settings
-toggled < 2 s before a self-restart are lost; the keychain read on the event loop) and the rest.
+Not fixed in that pass (done in the Low pass above): unpinned Inno Setup/PyInstaller, esptool's
+dependencies, the `dependencies.lock` check, and the review's Low list.
 
 ## UI model pass: tap ledger, attention rules, settings table (2026-12-01, one branch)
 
@@ -844,7 +902,7 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 - Do not disturb's night override is not saved: a restart during the night goes back to the
   schedule. The morning agenda card shows at most 3 events and drops the third when it has
   to fit a "TOMORROW" heading (digital face).
-- Pages, once opened, stay built until the next theme / language change (no idle eviction).
+- Pages, once opened, stay built until the next theme change (no idle eviction).
   Worst case is the old all-built count (~1,090 objects).
 - The battery indicator and the lazy first-open of a page are unmeasured on hardware
   (first-open build time on the ESP32-S3 is a few LVGL object creations, not profiled).

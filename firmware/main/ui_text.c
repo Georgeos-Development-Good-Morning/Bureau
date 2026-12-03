@@ -16,6 +16,12 @@ int ui_degrees(float c)
 
 const char *ui_temp_unit(void) { return g_ui.set.on[SET_FAHRENHEIT] ? "°F" : "°C"; }
 
+void ui_degrees_text(char *buf, int n, float celsius)
+{
+    if (celsius > UI_WX_NONE / 2) snprintf(buf, n, "%d°", ui_degrees(celsius));
+    else snprintf(buf, n, "%s", "\xE2\x80\x94");  // UI_DASH
+}
+
 const char *ui_weekday(int wday)
 {
     static const char *const en[7] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
@@ -29,6 +35,16 @@ const char *ui_month(int mon)
                                        "August", "September", "October", "November", "December"};
     if (mon < 0 || mon > 11) return "";
     return en[mon];
+}
+
+int ui_date_wday(const struct tm *today, int month, int day)
+{
+    if (month < 1 || month > 12 || day < 1 || day > 31) return -1;
+    bool passed = month - 1 < today->tm_mon || (month - 1 == today->tm_mon && day < today->tm_mday);
+    struct tm tm = {.tm_year = today->tm_year + passed, .tm_mon = month - 1, .tm_mday = day, .tm_hour = 12,
+                    .tm_isdst = -1};
+    if (mktime(&tm) == (time_t)-1 || tm.tm_mon != month - 1) return -1;  // e.g. 31 April
+    return tm.tm_wday;
 }
 
 bool ui_clock_format(char *buf, int n, const struct tm *tm, bool h24)

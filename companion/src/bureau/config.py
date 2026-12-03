@@ -411,6 +411,12 @@ def store_board_credential(cred: BoardCredential) -> None:
     _write_secret("token", json.dumps(record, separators=(",", ":")))
 
 
+def github_token(cfg: Config) -> str:
+    """The GitHub token for the updaters (firmware and self-update): the one from `[github]`, else
+    the keychain's, so a private releases repo doesn't need a `[github]` section."""
+    return cfg.github.token or get_secret("github")
+
+
 def set_token(token: str) -> None:
     from .board import read_credentials, validate_token
     from .single_instance import InstanceLock

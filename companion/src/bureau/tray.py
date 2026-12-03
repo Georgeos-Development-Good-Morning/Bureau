@@ -341,6 +341,9 @@ class _TrayApp:
             except selfupdate.UpdateError as e:
                 failures += 1
                 log.debug("update check failed: %s", e)
+            except Exception:   # never let one odd failure end the checks for this run
+                failures += 1
+                log.exception("update check failed")
             stop.wait(selfupdate.next_delay_s(cfg.interval_h, failures))
 
     def run(self) -> None:

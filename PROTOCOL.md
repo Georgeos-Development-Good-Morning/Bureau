@@ -95,7 +95,7 @@ companion                         board
 
 ## Companion → board
 
-Every message below except `hello` and `pair` has example files in [`protocol/fixtures/<type>/`](protocol/fixtures/README.md).
+Every message below except `hello`, `pair` and the reserved `alert` has example files in [`protocol/fixtures/<type>/`](protocol/fixtures/README.md).
 The firmware's parsers, the simulator and the companion's mock board all read them, so an
 example that one side does not understand fails that side's tests.
 
@@ -175,6 +175,9 @@ Known capabilities:
 Each section is optional. Send only the sections in your capabilities.
 Percentages are 0–100. Unknown values are `null`.
 
+The board shows an unknown value as "—", never as 0. For `net`, an `up_kbps` or
+`down_kbps` that is `null` or missing is unknown too (its chart gets a gap).
+
 ### `media`
 
 ```json
@@ -184,6 +187,8 @@ Percentages are 0–100. Unknown values are `null`.
             "position_s": 73, "duration_s": 214, "accent": "#1EBF57" }
 }
 ```
+
+`app` (the player's name) is optional; the board ignores it.
 
 `{"playing": false}` with no track fields means nothing is playing (it may still carry
 `can_volume` and `volume`, which belong to the computer, not the track).
@@ -360,9 +365,13 @@ hides its half of the tab.
 
 - `lines`: `id` is the metro line number (`1`, `2`, `4`, `5` in Montréal).
   `status` is `normal`, `alert` or `unknown`; `text` says what is wrong, already
-  in English (French when STM has no English text).
+  in English (French when STM has no English text). The board keeps the first 4
+  lines, `id` up to 3 bytes and `text` up to 255 bytes of UTF-8.
 - `departures`: at most 6. `minutes` holds up to 3 whole minutes from now,
-  soonest first; an empty list means nothing is coming.
+  soonest first; an empty list means nothing is coming. The board keeps `route` up
+  to 7 bytes and `label` up to 39 bytes of UTF-8.
+
+The board cuts longer text at a character boundary.
 
 ### `github`
 
@@ -384,6 +393,9 @@ Sent about every five minutes. Every field is optional.
   `0` (nothing) to `4` (most). The last one is the current week and is shorter.
 - `counts`: open pull requests by the user, reviews requested from them, issues assigned to them.
 - `ci`: up to 4. `status` is `success`, `failure`, `running` or `unknown`.
+
+The board keeps `user` up to 39 bytes and each `repo` up to 31 bytes of UTF-8, cut at a
+character boundary.
 
 ### `lights`
 
@@ -459,7 +471,11 @@ scenes and then Govee's, up to 8.
   "data": { "events": [{ "title": "Client launch", "days": 22, "date": "2026-12-15" }] } }
 ```
 
-Up to 6, soonest first. `days` is whole days from today (`0` = today).
+Up to 6, soonest first. `days` is whole days from today (`0` = today); past events are
+left out, so it is never negative. An event without a `days` number is shown with "—"
+(the companion always sends it). The board keeps `title` up to 63 bytes of UTF-8, cut at
+a character boundary; the companion clips titles to 60 characters, which can be more
+than 63 bytes outside ASCII.
 
 ### `uptime`
 
@@ -651,9 +667,11 @@ The answer to a right `pair` code:
 { "v": 1, "type": "error", "data": { "code": "bad_token" } }
 ```
 
-`code` is always present. `message` (optional, string) may carry a
-human-readable detail; the firmware sends only `code`, so a receiver must not
-count on `message`.
+`code` is always present. `by` (optional, string, ≤ 31 bytes) comes only with `replaced`
+and `busy`: the other companion's `companion.computer`, when it sent one (see "Connection
+lifecycle"); the companion reads it to say which computer has the board. `message`
+(optional, string) may carry a human-readable detail; the firmware never sends it, so a
+receiver must not count on `message`.
 
 After sending `error` the board closes the connection. Codes: `bad_token`,
 `bad_version`, `hello_required`, `replaced` (another companion signed in; sent to
@@ -742,9 +760,9 @@ nothing. Accepted: `<hostname>.local` (default `bureau.local`), the bare
 `<hostname>`, and the board's current IP address, each with or without a
 trailing dot and a `:port`; also no `Host` header at all (non-browser tools).
 Anything else gets `421 Misdirected Request`. For the WebSocket the check
-applies when the handshake carries an `Origin` header (a browser); the
-companion sends none and may use any name. Browser POSTs must also have an
-`Origin` that matches `Host`.
+applies only when the handshake carries an `Origin` header (a browser), and the
+answer is then `403`; the companion sends none and may use any name. Browser POSTs
+must also have an `Origin` that matches `Host`.
 
 ## Firmware update (HTTP)
 

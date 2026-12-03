@@ -109,10 +109,13 @@ static void degrees(char *buf, int n, float celsius) { snprintf(buf, n, "%d°", 
 static void hero_refresh(void)
 {
     const ui_weather_t *w = &g_ui.weather;
-    int kind = ui_wx_kind(w->code);
-    if (s_hero_drawn != kind * 2 + w->is_day) {
-        s_hero_drawn = kind * 2 + w->is_day;
-        ui_wx_icon(s_hero_icon, HERO_ICON, kind, w->is_day, TK.surface);
+    bool known = w->code >= 0;  // the forecast may leave the conditions out
+    int kind = known ? ui_wx_kind(w->code) : -1;
+    int key = known ? kind * 2 + w->is_day : 99;  // 99: no icon
+    if (s_hero_drawn != key) {
+        s_hero_drawn = key;
+        if (known) ui_wx_icon(s_hero_icon, HERO_ICON, kind, w->is_day, TK.surface);
+        else lv_obj_clean(s_hero_icon);
     }
     char buf[64];
     degrees(buf, sizeof(buf), w->temp);
@@ -123,6 +126,7 @@ static void hero_refresh(void)
     ui_wx_temperature(low, sizeof(low), w->low);
     snprintf(buf, sizeof(buf), "High %s   Low %s", high, low);
     set_text(s_range, buf);
+    ui_text_color(s_range, w->high > UI_WX_NONE / 2 || w->low > UI_WX_NONE / 2 ? TK.text2 : TK.text3);
 
     ui_show(s_updated, w->updated >= 0);
     if (w->updated >= 0) {

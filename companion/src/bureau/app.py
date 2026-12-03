@@ -606,7 +606,7 @@ def build_companion(host: str | None = None, port: int | None = None, *, no_toke
     from .board import stored_credentials
 
     cfg = config.load()
-    redact.install(config.secrets(cfg))
+    redact.install([*config.secrets(cfg), config.github_token(cfg)])
     link = BoardLink.from_config(cfg, host=host, port=port, source=stored_credentials)
     if not link.token:
         log.warning("%s", no_token_hint)

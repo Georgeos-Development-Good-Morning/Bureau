@@ -32,7 +32,9 @@ MBEDTLS_INC="-I$M/include -I$M/tf-psa-crypto/include -I$M/tf-psa-crypto/drivers/
 MBEDTLS_LIB="$M/build/library/libmbedx509.a $M/build/library/libtfpsacrypto.a"
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -I../main -Ibuild/cJSON $SAN"
-gcc $FLAGS -DHUB_HOST_TEST test_hub.c ../main/hub_proto.c ../main/perf.c build/cJSON/cJSON.c -lm -o build/test_hub
+# The parsers and checks (main/hub_proto.c) and the route table (main/hub_routes.c; sdkconfig from the sim).
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_hub.c ../main/hub_proto.c ../main/hub_routes.c ../main/perf.c \
+    build/cJSON/cJSON.c -lm -o build/test_hub
 # Who may install firmware, and when (main/ota_consent.c: the board's "Allow?" logic).
 gcc $FLAGS -DHUB_HOST_TEST test_ota_consent.c ../main/ota_consent.c ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_ota_consent

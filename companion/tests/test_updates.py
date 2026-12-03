@@ -365,3 +365,39 @@ def test_busy_board_is_reported(board, tmp_path, fast_polls, capsys):
     assert not run_update(tmp_path, b.port)
     assert "another update is waiting" in capsys.readouterr().out
     assert b.posted == []
+
+
+# ---- review fixes: the token rule ----------------------------------------------------------
+
+def test_the_updaters_read_the_keychain_token_without_a_github_section(monkeypatch):
+    from bureau import config
+    monkeypatch.setenv("BUREAU_GITHUB_TOKEN", "ghp_from_the_keychain")
+    assert config.github_token(config.Config()) == "ghp_from_the_keychain"
+
+
+def test_tests_never_reach_the_real_keychain(monkeypatch):
+    # conftest puts keyring's null backend in place: with no environment token there is none.
+    import keyring
+
+    from bureau import config
+    monkeypatch.delenv("BUREAU_GITHUB_TOKEN", raising=False)
+    assert type(keyring.get_keyring()).__module__ == "keyring.backends.null"
+    assert config.github_token(config.Config()) == ""
+
+
+def test_the_updaters_token_is_redacted(monkeypatch):
+    from bureau import app, config, redact
+    monkeypatch.setenv("BUREAU_GITHUB_TOKEN", "ghp_from_the_keychain")
+    monkeypatch.setattr(config, "load", lambda: config.Config())
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def install(secrets):
+        seen.extend(secrets)
+        raise Stop
+    monkeypatch.setattr(redact, "install", install)
+    with pytest.raises(Stop):
+        app.build_companion(no_token_hint="")
+    assert "ghp_from_the_keychain" in seen
