@@ -52,18 +52,33 @@ pub fn parse_cert_pem(pem: &str) -> Result<CertificateDer<'static>, CertError> {
         .map_err(|_| CertError::Malformed)
 }
 
-/// The saved certificate in `dir`, None if there is none.
+/// The saved certificate in `dir`, None if there is none. The file is read through a size-limited
+/// handle (no check-then-read gap), must be a regular file (not a symlink), and must make a
+/// usable pin.
 pub fn load_cert(dir: &Path) -> Result<Option<(String, CertificateDer<'static>)>, CertError> {
+    use std::io::Read;
     let path = dir.join(CERT_FILE);
     match std::fs::symlink_metadata(&path) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(_) => return Err(CertError::Unreadable),
         Ok(m) if !m.is_file() => return Err(CertError::Unreadable),
-        Ok(m) if m.len() as usize > MAX_CERT_BYTES => return Err(CertError::TooLarge),
         Ok(_) => {}
     }
-    let pem = std::fs::read_to_string(&path).map_err(|_| CertError::Unreadable)?;
+    let file = match std::fs::File::open(&path) {
+        Ok(f) => f,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(_) => return Err(CertError::Unreadable),
+    };
+    let mut bytes = Vec::new();
+    file.take(MAX_CERT_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| CertError::Unreadable)?;
+    if bytes.len() > MAX_CERT_BYTES {
+        return Err(CertError::TooLarge);
+    }
+    let pem = String::from_utf8(bytes).map_err(|_| CertError::Malformed)?;
     let der = parse_cert_pem(&pem)?;
+    PinnedVerifier::new(der.clone()).map_err(|_| CertError::Malformed)?;
     Ok(Some((pem, der)))
 }
 
@@ -155,22 +170,44 @@ pub fn client_config(pin: CertificateDer<'static>) -> Result<Arc<ClientConfig>, 
     Ok(Arc::new(config))
 }
 
-/// True if this error (or what it wraps) is the pinned verifier refusing a certificate.
-pub fn is_certificate_error(e: &(dyn std::error::Error + 'static)) -> bool {
+/// The rustls error in this error's chain (also behind an `io::Error`), if there is one.
+pub fn find_rustls_error<'a>(
+    e: &'a (dyn std::error::Error + 'static),
+) -> Option<&'a rustls::Error> {
     let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(e);
     while let Some(err) = cur {
-        if let Some(rustls::Error::InvalidCertificate(_)) = err.downcast_ref::<rustls::Error>() {
-            return true;
+        if let Some(r) = err.downcast_ref::<rustls::Error>() {
+            return Some(r);
         }
         if let Some(io) = err.downcast_ref::<std::io::Error>()
             && let Some(inner) = io.get_ref()
-            && is_certificate_error(inner)
+            && let Some(r) = find_rustls_error(inner)
         {
-            return true;
+            return Some(r);
         }
         cur = err.source();
     }
-    false
+    None
+}
+
+/// True only when the board presented a certificate that isn't the saved one or isn't valid for
+/// it (so the answer is "pair again"): pin mismatch, wrong name, expired, not yet valid, unknown
+/// issuer. A bad signature or any other handshake failure means the board failed to prove its
+/// identity, which is not the same thing.
+pub fn is_certificate_error(e: &(dyn std::error::Error + 'static)) -> bool {
+    matches!(
+        find_rustls_error(e),
+        Some(rustls::Error::InvalidCertificate(
+            CertificateError::ApplicationVerificationFailure
+                | CertificateError::NotValidForName
+                | CertificateError::NotValidForNameContext { .. }
+                | CertificateError::Expired
+                | CertificateError::ExpiredContext { .. }
+                | CertificateError::NotValidYet
+                | CertificateError::NotValidYetContext { .. }
+                | CertificateError::UnknownIssuer
+        ))
+    )
 }
 
 #[cfg(test)]
@@ -248,6 +285,85 @@ mod tests {
         assert!(parse_cert_pem(&"A".repeat(MAX_CERT_BYTES + 1)).is_err());
     }
 
+    fn temp_with(contents: &[u8]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(CERT_FILE), contents).unwrap();
+        dir
+    }
+
+    #[test]
+    fn load_cert_none_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(load_cert(dir.path()).unwrap().is_none());
+    }
+
+    #[test]
+    fn load_cert_reads_lf_and_crlf() {
+        let pem = to_pem(&fixture("tls_test.crt.der"));
+        let lf = temp_with(pem.as_bytes());
+        assert!(load_cert(lf.path()).unwrap().is_some());
+        let crlf = temp_with(pem.replace('\n', "\r\n").as_bytes());
+        let (_, der) = load_cert(crlf.path()).unwrap().unwrap();
+        assert_eq!(der.as_ref(), fixture("tls_test.crt.der").as_slice());
+    }
+
+    #[test]
+    fn load_cert_refuses_oversized_and_junk() {
+        let big = temp_with(&vec![b'A'; MAX_CERT_BYTES + 1]);
+        assert!(matches!(load_cert(big.path()), Err(CertError::TooLarge)));
+        let junk = temp_with(b"not a certificate");
+        assert!(matches!(load_cert(junk.path()), Err(CertError::Malformed)));
+        let binary = temp_with(&[0xff, 0xfe, 0x00]);
+        assert!(matches!(
+            load_cert(binary.path()),
+            Err(CertError::Malformed)
+        ));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn load_cert_refuses_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real.pem");
+        std::fs::write(&real, to_pem(&fixture("tls_test.crt.der"))).unwrap();
+        std::os::unix::fs::symlink(&real, dir.path().join(CERT_FILE)).unwrap();
+        assert!(matches!(load_cert(dir.path()), Err(CertError::Unreadable)));
+    }
+
+    #[test]
+    fn a_certificate_not_yet_valid_is_refused() {
+        use rustls::client::danger::ServerCertVerifier;
+        let pin = CertificateDer::from(fixture("tls_test.crt.der"));
+        let v = PinnedVerifier::new(pin.clone()).unwrap();
+        let year_2000 = UnixTime::since_unix_epoch(std::time::Duration::from_secs(946_684_800));
+        let err = v
+            .verify_server_cert(&pin, &[], &server_name(), &[], year_2000)
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                rustls::Error::InvalidCertificate(
+                    CertificateError::NotValidYet | CertificateError::NotValidYetContext { .. }
+                )
+            ),
+            "{err:?}"
+        );
+        assert!(is_certificate_error(&err));
+    }
+
+    #[test]
+    fn only_identity_mismatches_count_as_certificate_errors() {
+        use rustls::Error::InvalidCertificate as Bad;
+        assert!(is_certificate_error(&Bad(
+            CertificateError::ApplicationVerificationFailure
+        )));
+        assert!(is_certificate_error(&Bad(CertificateError::Expired)));
+        assert!(is_certificate_error(&Bad(CertificateError::UnknownIssuer)));
+        assert!(!is_certificate_error(&Bad(CertificateError::BadSignature)));
+        assert!(!is_certificate_error(&Bad(CertificateError::BadEncoding)));
+        assert!(!is_certificate_error(&rustls::Error::General("x".into())));
+        assert!(!is_certificate_error(&std::io::Error::other("x")));
+    }
     #[test]
     fn verifier_refuses_another_certificate_and_far_future_dates() {
         use rustls::client::danger::ServerCertVerifier;

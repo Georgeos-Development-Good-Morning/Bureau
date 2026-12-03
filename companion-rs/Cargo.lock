@@ -88,7 +88,6 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -107,6 +106,8 @@ dependencies = [
  "tokio-tungstenite",
  "toml",
  "tracing",
+ "tracing-log",
+ "tracing-subscriber",
  "windows",
 ]
 

@@ -29,7 +29,7 @@ fn key(name: &str) -> PrivateKeyDer<'static> {
 }
 
 /// None on success, else the client's error text.
-async fn handshake(served: &str, trusted: &str, name: ServerName<'static>) -> Option<String> {
+async fn handshake_inner(served: &str, trusted: &str, name: ServerName<'static>) -> Option<String> {
     let server = rustls::ServerConfig::builder_with_provider(bureau_core::tls::provider())
         .with_protocol_versions(&[&rustls::version::TLS12])
         .unwrap()
@@ -70,6 +70,16 @@ async fn handshake(served: &str, trusted: &str, name: ServerName<'static>) -> Op
     result
 }
 
+/// The handshake under a 10 s limit, so a stuck one fails instead of hanging the run.
+async fn handshake(served: &str, trusted: &str, name: ServerName<'static>) -> Option<String> {
+    tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        handshake_inner(served, trusted, name),
+    )
+    .await
+    .expect("the handshake took more than 10 s")
+}
+
 #[tokio::test]
 async fn the_pinned_certificate_with_the_fixed_name_is_accepted() {
     assert_eq!(handshake("test", "test", server_name()).await, None);
@@ -84,4 +94,34 @@ async fn another_name_is_refused() {
 #[tokio::test]
 async fn another_boards_certificate_is_refused() {
     assert!(handshake("other", "test", server_name()).await.is_some());
+}
+
+#[tokio::test]
+async fn a_refused_connection_is_not_a_certificate_error() {
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    let e = TcpStream::connect(("127.0.0.1", port)).await.unwrap_err();
+    assert!(!is_certificate_error(&e));
+}
+
+#[tokio::test]
+async fn a_server_that_closes_right_after_accept_is_not_a_certificate_error() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (tcp, _) = listener.accept().await.unwrap();
+        drop(tcp);
+    });
+    let connector = TlsConnector::from(client_config(cert("test")).unwrap());
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let e = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        connector.connect(server_name(), tcp),
+    )
+    .await
+    .expect("no answer within 10 s")
+    .unwrap_err();
+    assert!(!is_certificate_error(&e), "{e}");
 }

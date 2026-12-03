@@ -11,9 +11,10 @@ use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
 use crate::credentials::Credentials;
-use crate::tls::{client_config, is_certificate_error, server_name};
+use crate::tls::{client_config, find_rustls_error, is_certificate_error, server_name};
 
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+pub const MAX_MESSAGE: usize = 64 * 1024;
 
 pub type BoardSocket = WebSocketStream<TlsStream<TcpStream>>;
 
@@ -29,9 +30,20 @@ pub enum LinkError {
     Unreachable(String),
 }
 
+/// `[fe80::1]` and `fe80::1` are the same host.
+fn bare(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|h| h.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
+/// The WebSocket URL. A zone id (`fe80::1%eth0`) is for the TCP connection only; it stays out
+/// of the URL (and so out of the Host header).
 pub fn url(host: &str, port: u16) -> String {
+    let host = bare(host);
     if host.contains(':') {
-        format!("wss://[{host}]:{port}/ws")
+        let no_zone = host.split('%').next().unwrap_or(host);
+        format!("wss://[{no_zone}]:{port}/ws")
     } else {
         format!("wss://{host}:{port}/ws")
     }
@@ -48,6 +60,7 @@ async fn connect_inner(
     port: u16,
     creds: &Credentials,
 ) -> Result<BoardSocket, LinkError> {
+    let host = bare(host);
     let tcp = TcpStream::connect((host, port))
         .await
         .map_err(|e| LinkError::Unreachable(e.to_string()))?;
@@ -60,6 +73,8 @@ async fn connect_inner(
         .map_err(|e| {
             if is_certificate_error(&e) {
                 LinkError::Certificate
+            } else if find_rustls_error(&e).is_some() {
+                LinkError::Unreachable(format!("the board failed to prove its identity: {e}"))
             } else {
                 LinkError::Unreachable(e.to_string())
             }
@@ -67,8 +82,10 @@ async fn connect_inner(
     let request = url(host, port)
         .into_client_request()
         .map_err(|e| LinkError::Unreachable(e.to_string()))?;
+    // As the Python companion: max_size=65536. The board never sends anything near this.
     let mut ws_config = WebSocketConfig::default();
-    ws_config.max_message_size = Some(1 << 20); // the board never sends anything near this
+    ws_config.max_message_size = Some(MAX_MESSAGE);
+    ws_config.max_frame_size = Some(MAX_MESSAGE);
     let (ws, _response) =
         tokio_tungstenite::client_async_with_config(request, tls, Some(ws_config))
             .await
@@ -78,9 +95,63 @@ async fn connect_inner(
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use crate::secrets::Token;
+    use rustls::pki_types::CertificateDer;
+
+    fn creds() -> Credentials {
+        Credentials {
+            token: Token::new("t"),
+            pin: CertificateDer::from(
+                std::fs::read(format!(
+                    "{}/../../../protocol/fixtures/tls/tls_test.crt.der",
+                    env!("CARGO_MANIFEST_DIR")
+                ))
+                .unwrap(),
+            ),
+        }
+    }
+
     #[test]
     fn url_brackets_ipv6() {
-        assert_eq!(super::url("bureau.local", 443), "wss://bureau.local:443/ws");
-        assert_eq!(super::url("fe80::1", 443), "wss://[fe80::1]:443/ws");
+        assert_eq!(url("bureau.local", 443), "wss://bureau.local:443/ws");
+        assert_eq!(url("fe80::1", 443), "wss://[fe80::1]:443/ws");
+        assert_eq!(url("[fe80::1]", 443), "wss://[fe80::1]:443/ws");
+    }
+
+    #[test]
+    fn a_zone_id_stays_out_of_the_url_and_the_url_is_valid() {
+        let u = url("fe80::1%eth0", 443);
+        assert_eq!(u, "wss://[fe80::1]:443/ws");
+        assert!(u.into_client_request().is_ok());
+        assert_eq!(bare("[fe80::1%eth0]"), "fe80::1%eth0");
+    }
+
+    #[tokio::test]
+    async fn a_refused_connection_is_unreachable_not_a_certificate_problem() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let err = connect("127.0.0.1", port, &creds()).await.unwrap_err();
+        assert!(matches!(err, LinkError::Unreachable(_)), "{err:?}");
+    }
+
+    #[tokio::test]
+    async fn a_server_that_hangs_up_is_unreachable_not_a_certificate_problem() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (s, _) = l.accept().await.unwrap();
+            drop(s);
+        });
+        let err = tokio::time::timeout(
+            Duration::from_secs(10),
+            connect("127.0.0.1", port, &creds()),
+        )
+        .await
+        .unwrap()
+        .unwrap_err();
+        assert!(matches!(err, LinkError::Unreachable(_)), "{err:?}");
     }
 }

@@ -5,6 +5,7 @@ pub mod credentials;
 pub mod feed;
 pub mod link;
 pub mod lock;
+pub mod logging;
 pub mod paths;
 pub mod protocol;
 pub mod reconnect;

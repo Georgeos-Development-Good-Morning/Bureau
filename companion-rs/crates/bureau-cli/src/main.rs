@@ -47,9 +47,7 @@ fn os_name() -> &'static str {
 
 #[tokio::main]
 async fn main() -> std::process::ExitCode {
-    tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
-        .init();
+    bureau_core::logging::init_logging();
     let cli = Cli::parse();
     let dir = config_dir();
     let cfg = match config::load(&dir) {
@@ -68,6 +66,13 @@ async fn main() -> std::process::ExitCode {
             std::process::ExitCode::FAILURE
         }
     }
+}
+
+const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Closing politely, but never waiting more than 2 s for the board to answer.
+async fn close(ws: &mut link::BoardSocket) {
+    let _ = tokio::time::timeout(std::time::Duration::from_secs(2), ws.close(None)).await;
 }
 
 async fn probe(dir: &std::path::Path, host: &str, port: u16) -> std::process::ExitCode {
@@ -107,17 +112,32 @@ async fn probe(dir: &std::path::Path, host: &str, port: u16) -> std::process::Ex
         eprintln!("the board closed the connection");
         return std::process::ExitCode::FAILURE;
     }
-    let reply = tokio::time::timeout(std::time::Duration::from_secs(5), ws.next()).await;
-    let _ = ws.close(None).await;
-    let text = match reply {
-        Ok(Some(Ok(frame))) if frame.is_text() => {
-            frame.into_text().map(|t| t.to_string()).unwrap_or_default()
-        }
-        _ => {
-            eprintln!("no answer to hello within 5 s");
-            return std::process::ExitCode::FAILURE;
+    let deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
+    let text = loop {
+        match tokio::time::timeout_at(deadline, ws.next()).await {
+            Ok(Some(Ok(Ws::Ping(_) | Ws::Pong(_)))) => {}
+            Ok(Some(Ok(Ws::Text(t)))) => break t.to_string(),
+            Ok(Some(Ok(Ws::Binary(_)))) => {
+                eprintln!("protocol error: the board answered hello with a binary frame");
+                close(&mut ws).await;
+                return std::process::ExitCode::FAILURE;
+            }
+            Ok(Some(Ok(_))) | Ok(None) => {
+                eprintln!("the board closed the connection");
+                return std::process::ExitCode::FAILURE;
+            }
+            Ok(Some(Err(e))) => {
+                eprintln!("the connection broke: {e}");
+                return std::process::ExitCode::FAILURE;
+            }
+            Err(_) => {
+                eprintln!("no answer to hello within 5 s");
+                close(&mut ws).await;
+                return std::process::ExitCode::FAILURE;
+            }
         }
     };
+    close(&mut ws).await;
     match Message::decode(&text).map(|m| classify_reply(&m)) {
         Ok(Reply::Welcome(w)) => println!(
             "signed in: board firmware {}",
