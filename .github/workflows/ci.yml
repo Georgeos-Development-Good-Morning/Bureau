@@ -8,8 +8,8 @@ name: CI
 # Minutes are counted: Linux and macOS run on Blacksmith (macOS is an M4, 6 vCPU, billed at
 # 20x a Linux minute), Windows on GitHub's own runners (x2). So an automatic run only does the
 # half that changed (the `changes` job below):
-# companion/ -> the companion jobs, firmware/ -> the firmware jobs, protocol/ or this file ->
-# both. A push that touches none of them (docs, README) starts nothing. With both halves a
+# companion/ -> the companion jobs, firmware/ -> the firmware jobs, companion-rs/ -> the Rust
+# companion jobs (Linux 3, Windows 5 x2), protocol/ or this file -> all of them. A push that touches none of them (docs, README) starts nothing. With both halves a
 # run is about 22 minutes of quota: companion 8 (Linux 2, Windows 3 x2), firmware 5, the
 # signed profile 5, host tests 1, the simulator 3. macOS (Blacksmith) and the Windows
 # installer only run when started by hand with their box ticked.
@@ -17,6 +17,7 @@ on:
   pull_request:
     paths:
       - companion/**
+      - companion-rs/**
       - firmware/**
       - protocol/**
       - .github/workflows/ci.yml
@@ -24,6 +25,7 @@ on:
     branches: [main]
     paths:  # the same list as pull_request's
       - companion/**
+      - companion-rs/**
       - firmware/**
       - protocol/**
       - .github/workflows/ci.yml
@@ -31,6 +33,10 @@ on:
     inputs:
       companion:
         description: Companion tests (Linux and Windows)
+        type: boolean
+        default: true
+      companion_rs:
+        description: Rust companion tests (Linux and Windows) and the Pi build
         type: boolean
         default: true
       firmware:
@@ -72,6 +78,7 @@ jobs:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       companion: ${{ steps.diff.outputs.companion }}
+      companion_rs: ${{ steps.diff.outputs.companion_rs }}
       firmware: ${{ steps.diff.outputs.firmware }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -93,9 +100,11 @@ jobs:
           both=false; grep -qE '^(protocol/|\.github/workflows/ci\.yml$)' <<<"$files" && both=true
           companion=$both; grep -q '^companion/' <<<"$files" && companion=true
           firmware=$both;  grep -q '^firmware/'  <<<"$files" && firmware=true
-          echo "companion=$companion firmware=$firmware"
+          companion_rs=$both; grep -qE '^(companion-rs/|companion/src/bureau/tools/mock_board\.py$)' <<<"$files" && companion_rs=true
+          echo "companion=$companion firmware=$firmware companion_rs=$companion_rs"
           echo "companion=$companion" >> "$GITHUB_OUTPUT"
           echo "firmware=$firmware" >> "$GITHUB_OUTPUT"
+          echo "companion_rs=$companion_rs" >> "$GITHUB_OUTPUT"
 
   companion:
     name: companion (${{ matrix.os }})
@@ -129,6 +138,43 @@ jobs:
       # `bureau run` against `bureau-mock-board` as separate processes. -rsxX lists skips/xfails.
       - run: uv run --extra windows-media pytest -q -rsxX
       - run: uv run --extra windows-media bureau doctor
+
+  companion-rs:
+    name: companion-rs (${{ matrix.os }})
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.companion_rs || needs.changes.outputs.companion_rs == 'true') }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [blacksmith-4vcpu-ubuntu-2404, windows-2025]
+    defaults:
+      run:
+        working-directory: companion-rs
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10
+        with:
+          version: '0.13.12'
+          enable-cache: true
+          cache-dependency-glob: companion/uv.lock
+      # rustup reads rust-toolchain.toml and installs 1.100.0 with rustfmt and clippy.
+      - run: rustup show active-toolchain
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # --include-ignored: also the end-to-end test against the Python mock board (needs uv).
+      - run: cargo test --workspace -- --include-ignored
+      - name: Raspberry Pi build (aarch64, CLI only)
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+          rustup target add aarch64-unknown-linux-gnu
+          cargo build --release -p bureau-cli --target aarch64-unknown-linux-gnu
 
   firmware:
     needs: changes
@@ -170,6 +216,8 @@ jobs:
         with:
           persist-credentials: false
       - run: firmware/tests/build.sh
+        env:
+          BUREAU_REQUIRE_CARGO: '1'
 
   ui:
     # The UI sources in the simulator: a preview image, then every view x {all, offline,
