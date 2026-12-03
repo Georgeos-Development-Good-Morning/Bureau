@@ -5,10 +5,37 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::Mutex;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct StoredCred {
     pub user: String,
     pub value: String,
+}
+
+impl std::fmt::Debug for StoredCred {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredCred")
+            .field("user", &self.user)
+            .field("value", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
+/// A credential's secret bytes as text, as Python keyring's `DecodingCredential` reads them:
+/// UTF-16LE (one leading BOM stripped), else UTF-8 (also for an odd length), else an error.
+pub fn decode_blob(blob: &[u8]) -> io::Result<String> {
+    if blob.len().is_multiple_of(2) {
+        let units: Vec<u16> = blob
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| u16::from_le_bytes(*b))
+            .collect();
+        if let Ok(text) = String::from_utf16(&units) {
+            return Ok(text.strip_prefix('\u{FEFF}').unwrap_or(&text).to_string());
+        }
+    }
+    String::from_utf8(blob.to_vec())
+        .map_err(|_| io::Error::other("credential is neither UTF-16 nor UTF-8 text"))
 }
 
 pub trait CredentialStore {
@@ -92,6 +119,38 @@ impl CredentialStore for MemoryStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn utf16(s: &str) -> Vec<u8> {
+        s.encode_utf16().flat_map(u16::to_le_bytes).collect()
+    }
+
+    #[test]
+    fn decode_blob_follows_python_keyring() {
+        assert_eq!(decode_blob(&[]).unwrap(), "");
+        assert_eq!(decode_blob(&utf16("tökén-1")).unwrap(), "tökén-1");
+        assert_eq!(decode_blob(&utf16("\u{FEFF}abc")).unwrap(), "abc");
+        // odd length: cannot be UTF-16, so UTF-8
+        assert_eq!(decode_blob(b"abc").unwrap(), "abc");
+        // even length that is not valid UTF-16 (lone surrogate): falls back to UTF-8
+        assert!(decode_blob(&[0x00, 0xD8, b'a', b'b']).is_err());
+        assert_eq!(decode_blob(&[0x61, 0x00, 0x62]).unwrap(), "a\0b");
+        // garbage
+        assert!(decode_blob(&[0xFF, 0xFE, 0xFD]).is_err());
+    }
+
+    #[test]
+    fn stored_cred_debug_hides_the_value() {
+        let c = StoredCred {
+            user: "board-token".into(),
+            value: "s3cr3t-value".into(),
+        };
+        let shown = format!("{c:?}");
+        assert!(!shown.contains("s3cr3t-value"), "{shown}");
+        assert!(
+            shown.contains("board-token") && shown.contains("<redacted>"),
+            "{shown}"
+        );
+    }
 
     fn ring() -> Keyring<MemoryStore> {
         Keyring::new(MemoryStore::default(), "bureau")

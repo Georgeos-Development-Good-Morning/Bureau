@@ -87,8 +87,6 @@ pub struct BoardCredential {
 pub enum CredentialError {
     #[error("the saved board credential is malformed; run `bureau pair` again")]
     Malformed,
-    #[error("{0}")]
-    Other(String),
 }
 
 /// The keychain value of `board-token`, as config.stored_board_credential() reads it.

@@ -44,8 +44,21 @@ pub enum ConfigError {
 fn port(table: &toml::Table, name: &'static str, default: u16) -> Result<u16, ConfigError> {
     match table.get(name.trim_start_matches("board.")) {
         None => Ok(default),
-        Some(toml::Value::Integer(n)) => {
-            u16::try_from(*n)
+        // As lenient as Python's int(...): 8443, "8443" and 80.0 are all fine.
+        Some(value) => {
+            let number = match value {
+                toml::Value::Integer(n) => Some(*n),
+                toml::Value::String(s) => s.trim().parse::<i64>().ok(),
+                toml::Value::Float(f) if f.fract() == 0.0 && f.abs() < 1e9 => Some(*f as i64),
+                _ => None,
+            };
+            let Some(number) = number else {
+                return Err(ConfigError::Invalid {
+                    key: name,
+                    why: "must be a number",
+                });
+            };
+            u16::try_from(number)
                 .ok()
                 .filter(|p| *p > 0)
                 .ok_or(ConfigError::Invalid {
@@ -53,10 +66,6 @@ fn port(table: &toml::Table, name: &'static str, default: u16) -> Result<u16, Co
                     why: "must be a port number (1-65535)",
                 })
         }
-        Some(_) => Err(ConfigError::Invalid {
-            key: name,
-            why: "must be a number",
-        }),
     }
 }
 
@@ -167,6 +176,20 @@ firmware = true
     #[test]
     fn empty_file_gives_defaults() {
         assert_eq!(parse("").unwrap().board, BoardConfig::default());
+    }
+
+    #[test]
+    fn ports_are_as_lenient_as_pythons_int() {
+        let b = parse("[board]\nport = \"8080\"\ntls_port = 8443.0")
+            .unwrap()
+            .board;
+        assert_eq!((b.port, b.tls_port), (8080, 8443));
+        for bad in ["\"abc\"", "80.5", "0", "65536", "-1", "true"] {
+            let e = parse(&format!("[board]\nport = {bad}"))
+                .unwrap_err()
+                .to_string();
+            assert!(e.contains("board.port"), "{bad}: {e}");
+        }
     }
 
     #[test]

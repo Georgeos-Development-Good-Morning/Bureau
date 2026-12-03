@@ -9,7 +9,7 @@ use windows::Win32::Security::Credentials::{
 };
 use windows::core::{PCWSTR, PWSTR};
 
-use crate::keyring::{CredentialStore, StoredCred};
+use crate::keyring::{CredentialStore, StoredCred, decode_blob};
 
 const COMMENT: &str = "Stored using python-keyring";
 
@@ -36,25 +36,22 @@ impl CredentialStore for WinCredStore {
         // SAFETY: CredReadW succeeded, so `p` points to a valid CREDENTIALW until CredFree.
         let result = unsafe {
             let c = &*p;
-            let blob = std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize);
-            let units: Vec<u16> = blob
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|b| u16::from_le_bytes(*b))
-                .collect();
+            // A null pointer or a zero size is an empty secret: never build a slice from it.
+            let blob: &[u8] = if c.CredentialBlob.is_null() || c.CredentialBlobSize == 0 {
+                &[]
+            } else {
+                std::slice::from_raw_parts(c.CredentialBlob, c.CredentialBlobSize as usize)
+            };
             let user = if c.UserName.is_null() {
                 String::new()
             } else {
                 c.UserName.to_string().unwrap_or_default()
             };
-            String::from_utf16(&units).map(|value| StoredCred { user, value })
+            decode_blob(blob).map(|value| StoredCred { user, value })
         };
         // SAFETY: `p` came from CredReadW.
         unsafe { CredFree(p as *const _) };
-        result
-            .map(Some)
-            .map_err(|_| io::Error::other("credential is not valid UTF-16"))
+        result.map(Some)
     }
 
     fn write(&self, target: &str, user: &str, value: &str) -> io::Result<()> {
@@ -62,11 +59,13 @@ impl CredentialStore for WinCredStore {
         let mut u = wide(user);
         let mut comment = wide(COMMENT);
         let mut blob: Vec<u8> = value.encode_utf16().flat_map(u16::to_le_bytes).collect();
+        let blob_size = u32::try_from(blob.len())
+            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "credential is too large"))?;
         let cred = CREDENTIALW {
             Type: CRED_TYPE_GENERIC,
             TargetName: PWSTR(t.as_mut_ptr()),
             Comment: PWSTR(comment.as_mut_ptr()),
-            CredentialBlobSize: blob.len() as u32,
+            CredentialBlobSize: blob_size,
             CredentialBlob: blob.as_mut_ptr(),
             Persist: CRED_PERSIST_ENTERPRISE,
             UserName: PWSTR(u.as_mut_ptr()),
@@ -91,22 +90,32 @@ mod tests {
     use super::*;
     use crate::keyring::Keyring;
 
+    /// Deletes the test's three targets even when an assertion fails.
+    struct Cleanup(String);
+
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            for target in [
+                self.0.clone(),
+                format!("board-token@{}", self.0),
+                format!("github-token@{}", self.0),
+            ] {
+                let _ = WinCredStore.delete(&target);
+            }
+        }
+    }
+
     #[test]
     fn round_trips_through_credential_manager() {
         let service = format!("bureau-test-{}", std::process::id());
+        let _cleanup = Cleanup(service.clone());
         let k = Keyring::new(WinCredStore, &service);
         k.set("board-token", "tökén-1").unwrap();
         k.set("github-token", "g-2").unwrap();
+        k.set("empty-secret", "").unwrap();
         assert_eq!(k.get("board-token").unwrap().as_deref(), Some("tökén-1"));
         assert_eq!(k.get("github-token").unwrap().as_deref(), Some("g-2"));
+        assert_eq!(k.get("empty-secret").unwrap().as_deref(), Some(""));
         assert_eq!(k.get("nothing-here").unwrap(), None);
-        for target in [
-            service.clone(),
-            format!("board-token@{service}"),
-            format!("github-token@{service}"),
-        ] {
-            WinCredStore.delete(&target).unwrap();
-        }
-        assert_eq!(WinCredStore.read(&service).unwrap(), None);
     }
 }

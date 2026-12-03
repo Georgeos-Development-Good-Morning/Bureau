@@ -27,10 +27,24 @@ pub const KNOWN_CAPABILITIES: &[&str] = &[
     "uptime",
 ];
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Message {
     pub kind: String,
     pub data: Map<String, Value>,
+}
+
+/// `{:?}` shows the message without the token: `hello` carries it, and a log line must not.
+impl std::fmt::Debug for Message {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut data = self.data.clone();
+        if let Some(token) = data.get_mut("token") {
+            *token = Value::String("<redacted>".into());
+        }
+        f.debug_struct("Message")
+            .field("kind", &self.kind)
+            .field("data", &data)
+            .finish()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -95,8 +109,8 @@ pub struct Hello<'a> {
     pub yield_: bool,
 }
 
+#[cfg(test)]
 impl Hello<'static> {
-    /// For tests only.
     pub fn example() -> Self {
         Hello {
             token: "t0k3n-value",
@@ -192,6 +206,19 @@ pub fn classify_reply(m: &Message) -> Reply {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn debug_output_never_shows_the_token() {
+        let h = hello(&Hello::example());
+        let shown = format!("{h:?}");
+        assert!(!shown.contains("t0k3n-value"), "{shown}");
+        assert!(
+            shown.contains("<redacted>") && shown.contains("hello"),
+            "{shown}"
+        );
+        // the message itself still carries it
+        assert_eq!(h.data["token"], "t0k3n-value");
+    }
 
     #[test]
     fn encode_is_compact_and_ordered() {

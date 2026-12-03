@@ -12,17 +12,43 @@ pub fn clip_utf8(text: &str, max_bytes: usize) -> &str {
     &text[..end]
 }
 
+/// Close to Python's `str.isprintable()`: no control characters, no whitespace other than an
+/// ASCII space, and none of the invisible format characters (soft hyphen, zero-width and
+/// bidirectional controls, byte order mark, ...).
+fn is_printable(c: char) -> bool {
+    if c == ' ' {
+        return true;
+    }
+    !(c.is_control()
+        || c.is_whitespace()
+        || matches!(
+            c,
+            '\u{00AD}'
+                | '\u{061C}'
+                | '\u{180E}'
+                | '\u{200B}'..='\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2060}'..='\u{206F}'
+                | '\u{FEFF}'
+                | '\u{FFF9}'..='\u{FFFB}'
+        ))
+}
+
 /// Text that came over the network, safe to print or log: no control characters (no ESC
 /// sequences, no CR/LF that could forge a log line), clipped to `max_bytes`.
 pub fn printable(text: &str, max_bytes: usize) -> String {
-    let kept: String = text.chars().filter(|c| !c.is_control()).collect();
+    let kept: String = text.chars().filter(|c| is_printable(*c)).collect();
     clip_utf8(&kept, max_bytes).to_string()
 }
 
 /// `text` with every secret of 4 bytes or more replaced by `[redacted]`.
 pub fn scrub(text: &str, secrets: &[&str]) -> String {
+    // Longest first, so a secret that contains another is hidden whole, not left in pieces.
+    let mut list: Vec<&str> = secrets.iter().copied().filter(|s| s.len() >= 4).collect();
+    list.sort_unstable_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+    list.dedup();
     let mut out = text.to_string();
-    for s in secrets.iter().filter(|s| s.len() >= 4) {
+    for s in list {
         out = out.replace(s, "[redacted]");
     }
     out
@@ -43,6 +69,22 @@ mod tests {
     fn printable_drops_control_characters() {
         assert_eq!(printable("ok\x1b[31m\r\nforged", 64), "ok[31mforged");
         assert_eq!(printable("0.2.8110", 4), "0.2.");
+    }
+
+    #[test]
+    fn printable_follows_python_isprintable() {
+        assert_eq!(printable("a\u{2028}b\u{202E}c\u{00A0}d", 64), "abcd");
+        assert_eq!(
+            printable("a b\tc\u{200B}d\u{FEFF}e\u{00AD}f", 64),
+            "a bcdef"
+        );
+    }
+
+    #[test]
+    fn scrub_hides_the_longest_secret_first() {
+        let s = scrub("x abcd1234 y", &["abcd", "abcd1234", "abcd"]);
+        assert!(!s.contains("1234"), "{s}");
+        assert_eq!(s, "x [redacted] y");
     }
 
     #[test]
