@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod credentials;
+pub mod link;
 pub mod paths;
 pub mod protocol;
 pub mod secrets;

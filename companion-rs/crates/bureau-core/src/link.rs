@@ -21,33 +21,58 @@ pub type BoardSocket = WebSocketStream<TlsStream<TcpStream>>;
 pub enum LinkError {
     #[error("the board didn't answer within {} s", CONNECT_TIMEOUT.as_secs())]
     Timeout,
-    #[error("the board's certificate isn't the one saved when this computer was paired; pair again")]
+    #[error(
+        "the board's certificate isn't the one saved when this computer was paired; pair again"
+    )]
     Certificate,
     #[error("couldn't reach the board: {0}")]
     Unreachable(String),
 }
 
 pub fn url(host: &str, port: u16) -> String {
-    if host.contains(':') { format!("wss://[{host}]:{port}/ws") } else { format!("wss://{host}:{port}/ws") }
+    if host.contains(':') {
+        format!("wss://[{host}]:{port}/ws")
+    } else {
+        format!("wss://{host}:{port}/ws")
+    }
 }
 
 pub async fn connect(host: &str, port: u16, creds: &Credentials) -> Result<BoardSocket, LinkError> {
-    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(host, port, creds)).await.map_err(|_| LinkError::Timeout)?
+    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(host, port, creds))
+        .await
+        .map_err(|_| LinkError::Timeout)?
 }
 
-async fn connect_inner(host: &str, port: u16, creds: &Credentials) -> Result<BoardSocket, LinkError> {
-    let tcp = TcpStream::connect((host, port)).await.map_err(|e| LinkError::Unreachable(e.to_string()))?;
-    tcp.set_nodelay(true).ok();
-    let config = client_config(creds.pin.clone()).map_err(|e| LinkError::Unreachable(e.to_string()))?;
-    let tls = TlsConnector::from(config).connect(server_name(), tcp).await.map_err(|e| {
-        if is_certificate_error(&e) { LinkError::Certificate } else { LinkError::Unreachable(e.to_string()) }
-    })?;
-    let request = url(host, port).into_client_request().map_err(|e| LinkError::Unreachable(e.to_string()))?;
-    let mut ws_config = WebSocketConfig::default();
-    ws_config.max_message_size = Some(1 << 20); // the board never sends anything near this
-    let (ws, _response) = tokio_tungstenite::client_async_with_config(request, tls, Some(ws_config))
+async fn connect_inner(
+    host: &str,
+    port: u16,
+    creds: &Credentials,
+) -> Result<BoardSocket, LinkError> {
+    let tcp = TcpStream::connect((host, port))
         .await
         .map_err(|e| LinkError::Unreachable(e.to_string()))?;
+    tcp.set_nodelay(true).ok();
+    let config =
+        client_config(creds.pin.clone()).map_err(|e| LinkError::Unreachable(e.to_string()))?;
+    let tls = TlsConnector::from(config)
+        .connect(server_name(), tcp)
+        .await
+        .map_err(|e| {
+            if is_certificate_error(&e) {
+                LinkError::Certificate
+            } else {
+                LinkError::Unreachable(e.to_string())
+            }
+        })?;
+    let request = url(host, port)
+        .into_client_request()
+        .map_err(|e| LinkError::Unreachable(e.to_string()))?;
+    let mut ws_config = WebSocketConfig::default();
+    ws_config.max_message_size = Some(1 << 20); // the board never sends anything near this
+    let (ws, _response) =
+        tokio_tungstenite::client_async_with_config(request, tls, Some(ws_config))
+            .await
+            .map_err(|e| LinkError::Unreachable(e.to_string()))?;
     Ok(ws)
 }
 
