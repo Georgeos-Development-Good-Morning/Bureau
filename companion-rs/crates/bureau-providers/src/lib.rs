@@ -11,6 +11,7 @@ use bureau_core::protocol::Message;
 use bureau_core::reconnect::Level;
 use serde_json::{Map, Value, json};
 
+pub mod net;
 pub mod poll;
 #[cfg(windows)]
 pub mod win;

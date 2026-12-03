@@ -1,6 +1,7 @@
 //! Stats through the Windows API.
 
 mod disk;
+mod net;
 pub mod pdh;
 
 use windows::Win32::Foundation::FILETIME;
@@ -117,6 +118,9 @@ impl StatsSource for RamSource {
 pub fn sources() -> Vec<Box<dyn StatsSource>> {
     let mut list: Vec<Box<dyn StatsSource>> = vec![Box::new(CpuSource::new()), Box::new(RamSource)];
     if let Some(s) = disk::DiskSource::new() {
+        list.push(Box::new(s));
+    }
+    if let Some(s) = net::NetSource::new() {
         list.push(Box::new(s));
     }
     list
