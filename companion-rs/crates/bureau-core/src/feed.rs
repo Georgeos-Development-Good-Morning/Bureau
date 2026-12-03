@@ -195,13 +195,16 @@ where
         let mut feed = first.take().unwrap_or_else(|| make());
         feed.begin(&welcome);
         let policy = feed.policy();
+        // A read that overran: its worker is waited for before the feed is made again, so a
+        // feed that hangs every time holds one blocking thread, not one more per restart.
+        let mut stuck: Option<tokio::task::JoinHandle<Round>> = None;
         let mut last: Option<Payload> = None;
         let mut failures: u32 = 0;
         loop {
             let started = Instant::now();
             // The feed goes to a worker thread and comes back with its result, so a panic is
             // caught and a hang costs only this feed (which is then made again).
-            let work = tokio::task::spawn_blocking(move || {
+            let mut work = tokio::task::spawn_blocking(move || {
                 let read = catch_unwind(AssertUnwindSafe(|| feed.read()));
                 let extra = if read.is_ok() {
                     catch_unwind(AssertUnwindSafe(|| feed.after())).unwrap_or_default()
@@ -210,7 +213,7 @@ where
                 };
                 (feed, read, extra)
             });
-            let (back, read, extra) = match tokio::time::timeout(policy.timeout, work).await {
+            let (back, read, extra) = match tokio::time::timeout(policy.timeout, &mut work).await {
                 Ok(Ok(done)) => done,
                 Ok(Err(e)) => {
                     on_error(name, Some(&format!("its worker failed: {e}; restarting")));
@@ -224,6 +227,7 @@ where
                             policy.timeout.as_secs()
                         )),
                     );
+                    stuck = Some(work);
                     break;
                 }
             };
@@ -274,10 +278,33 @@ where
                 () = tx.closed() => return,
             }
         }
-        tokio::select! {
-            () = tokio::time::sleep(RESTART_PAUSE) => {}
-            () = tx.closed() => return,
+        while let Some(old) = stuck.as_mut() {
+            tokio::select! {
+                _ = old => stuck = None,
+                () = tokio::time::sleep(RESTART_PAUSE) => {
+                    on_error(name, Some("still stuck; waiting for it before a restart"));
+                }
+                () = tx.closed() => return,
+            }
         }
+        if !pause(&tx).await {
+            return;
+        }
+    }
+}
+
+/// What one round of a feed's worker gives back: the feed itself, its read, what follows it.
+type Round = (
+    Box<dyn Feed>,
+    std::thread::Result<Result<Option<Payload>, String>>,
+    Vec<Outgoing>,
+);
+
+/// The pause before a feed is made again; false if the session ended meanwhile.
+async fn pause(tx: &mpsc::Sender<Outgoing>) -> bool {
+    tokio::select! {
+        () = tokio::time::sleep(RESTART_PAUSE) => true,
+        () = tx.closed() => false,
     }
 }
 
@@ -620,19 +647,23 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_stalled_feed_is_made_again_and_told_a_session_began() {
+    async fn a_stalled_feed_is_waited_for_then_made_again_and_told_a_session_began() {
         let (tx, mut rx) = mpsc::channel(8);
         let (log, on_error) = recorder();
         let instances = Arc::new(AtomicU32::new(0));
         let begins = Arc::new(AtomicU32::new(0));
         let (release, stuck) = std::sync::mpsc::channel::<()>();
         let stuck = Arc::new(Mutex::new(stuck));
+        let (started_tx, started) = std::sync::mpsc::channel::<()>();
+        let started_tx = Arc::new(Mutex::new(started_tx));
         let (count, began) = (instances.clone(), begins.clone());
         let make = spec(move || {
             let id = count.fetch_add(1, SeqCst);
             let stuck = stuck.clone();
+            let started_tx = started_tx.clone();
             let step: Step = Arc::new(move |_| {
                 if id == 0 {
+                    let _ = started_tx.lock().unwrap().send(());
                     let _ = stuck.lock().unwrap().recv(); // the first instance never answers
                     Ok(None)
                 } else {
@@ -649,12 +680,10 @@ mod tests {
             })
         });
         let task = tokio::spawn(FeedSet::new(vec![make]).run(welcome(), tx, on_error));
-        // A blocked worker thread keeps the paused clock from running by itself.
-        // Let the feed start its (blocked) read and its 5 s timer before the clock moves.
-        for _ in 0..20 {
-            tokio::task::yield_now().await;
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // Let the feed hand its first read to its thread, then block this (single) thread until
+        // that read has started: the paused clock can't run ahead of it meanwhile.
+        tokio::task::yield_now().await;
+        started.recv_timeout(Duration::from_secs(10)).unwrap();
         tokio::time::advance(Duration::from_secs(6)).await;
         until(|| {
             log.lock()
@@ -663,7 +692,17 @@ mod tests {
                 .any(|l| l.starts_with("stats: didn't answer"))
         })
         .await;
-        tokio::time::advance(RESTART_PAUSE + Duration::from_secs(1)).await;
+        // The old read is still running: it is waited for, not abandoned for a second thread.
+        tokio::time::advance(RESTART_PAUSE * 3).await;
+        until(|| {
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.starts_with("stats: still stuck"))
+        })
+        .await;
+        assert_eq!((instances.load(SeqCst), begins.load(SeqCst)), (1, 1));
+        let _ = release.send(()); // the stuck read returns at last
         let Outgoing::Json(m) = rx.recv().await.unwrap() else {
             panic!()
         };

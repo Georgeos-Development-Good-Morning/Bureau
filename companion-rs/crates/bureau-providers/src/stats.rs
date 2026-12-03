@@ -1,5 +1,6 @@
 //! What the board shows about this computer: the model, Python's rounding, and the heartbeat feed.
 
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bureau_core::feed::{Feed, Payload, Policy, log_troubles};
@@ -242,16 +243,26 @@ struct Part {
 
 type Trouble = Box<dyn Fn(&'static str, Option<&str>) + Send>;
 
-/// The heartbeat: every source once a second, never late (feeds.py `StatsFeed`).
-pub struct StatsFeed {
+struct Inner {
     parts: Vec<Part>,
     now: Box<dyn Fn() -> Instant + Send>,
     trouble: Trouble,
 }
 
+/// The heartbeat: every source once a second, never late (feeds.py `StatsFeed`).
+///
+/// The sources, their threads and their last numbers live behind a shared handle: cloning a
+/// `StatsFeed` gives another feed over the same parts, so a feed that is made again (after a
+/// stall, or for a new session) keeps them instead of opening the OS's counters once more.
+#[derive(Clone)]
+pub struct StatsFeed {
+    caps: Vec<&'static str>,
+    inner: Arc<Mutex<Inner>>,
+}
+
 impl StatsFeed {
     pub fn new(sources: Vec<StatsSource>) -> Self {
-        let parts = sources
+        let parts: Vec<Part> = sources
             .into_iter()
             .filter_map(|s| {
                 let caps = s.provider.capabilities();
@@ -268,16 +279,28 @@ impl StatsFeed {
                 })
             })
             .collect();
+        let caps = parts
+            .iter()
+            .flat_map(|p: &Part| p.caps.iter().copied())
+            .collect();
         Self {
-            parts,
-            now: Box::new(Instant::now),
-            trouble: Box::new(log_troubles()),
+            caps,
+            inner: Arc::new(Mutex::new(Inner {
+                parts,
+                now: Box::new(Instant::now),
+                trouble: Box::new(log_troubles()),
+            })),
         }
     }
 
     #[cfg(test)]
     fn set_clock(&mut self, now: Box<dyn Fn() -> Instant + Send>) {
-        self.now = now;
+        self.lock().now = now;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        // A panic in a read is caught by the runner; the numbers are still usable.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 }
 
@@ -293,15 +316,18 @@ impl Feed for StatsFeed {
         }
     }
     fn capabilities(&self) -> Vec<&'static str> {
-        self.parts
-            .iter()
-            .flat_map(|p| p.caps.iter().copied())
-            .collect()
+        self.caps.clone()
     }
+    fn read(&mut self) -> Result<Option<Payload>, String> {
+        Ok(Some(self.lock().read()))
+    }
+}
+
+impl Inner {
     /// Every source at once, each on its own thread with the same 0.8 s limit. A source that is
     /// slow or broken contributes its last good numbers for 10 s, then unknown; the others are
     /// unaffected. Never fails and returns within the limit.
-    fn read(&mut self) -> Result<Option<Payload>, String> {
+    fn read(&mut self) -> Payload {
         for p in &mut self.parts {
             p.poller.start();
         }
@@ -322,7 +348,7 @@ impl Feed for StatsFeed {
                 .is_none_or(|t| now.saturating_duration_since(t) > STATS_STALE);
             merged.merge(if stale { p.last.nulled() } else { p.last });
         }
-        Ok(Some(merged.to_data()))
+        merged.to_data()
     }
 }
 
@@ -490,6 +516,25 @@ pub(crate) mod tests {
         assert_eq!(data["cpu"]["load"], json!(1.0));
         assert_eq!(data["gpu"]["load"], json!(61.0));
         assert!(feed.policy().always && feed.policy().steady);
+    }
+
+    #[test]
+    fn a_cloned_feed_shares_the_sources() {
+        let reads = Arc::new(Mutex::new(0u32));
+        let seen = reads.clone();
+        let one = StatsFeed::new(vec![source(move || {
+            *seen.lock().unwrap() += 1;
+            cpu(2.0)
+        })]);
+        let (mut a, mut b) = (one.clone(), one);
+        assert_eq!(a.capabilities(), b.capabilities());
+        a.read().unwrap();
+        b.read().unwrap();
+        assert_eq!(
+            *reads.lock().unwrap(),
+            2,
+            "one source (and thread), read by both"
+        );
     }
 
     #[test]

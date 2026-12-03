@@ -17,7 +17,7 @@ impl<T: Send + 'static> Poller<T> {
     pub fn new(name: impl Into<String>, mut read: impl FnMut() -> T + Send + 'static) -> Self {
         let (request, wanted) = mpsc::channel::<()>();
         let (answer, result) = mpsc::channel();
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("bureau-poller".into())
             .spawn(move || {
                 while wanted.recv().is_ok() {
@@ -27,8 +27,12 @@ impl<T: Send + 'static> Poller<T> {
                         break;
                     }
                 }
-            })
-            .expect("start a poller thread");
+            });
+        if let Err(e) = spawned {
+            // The channels are closed with the dropped closure: every poll then answers
+            // "thread ended", an error the feed reports, instead of a panic.
+            tracing::warn!("couldn't start a poller thread: {e}");
+        }
         Self {
             name: name.into(),
             request,
@@ -121,20 +125,21 @@ mod tests {
 
     #[test]
     fn starting_all_then_finishing_all_runs_them_side_by_side() {
-        let slow = || {
-            std::thread::sleep(Duration::from_millis(300));
-            1
+        // Each read waits for the other: only two threads running together get past it.
+        let meet = Arc::new(std::sync::Barrier::new(2));
+        let read = |m: Arc<std::sync::Barrier>| {
+            move || {
+                m.wait();
+                1
+            }
         };
-        let (mut a, mut b) = (Poller::new("a", slow), Poller::new("b", slow));
-        let t0 = Instant::now();
+        let (mut a, mut b) = (
+            Poller::new("a", read(meet.clone())),
+            Poller::new("b", read(meet)),
+        );
         a.start();
         b.start();
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(10);
         assert_eq!((a.finish(deadline), b.finish(deadline)), (Ok(1), Ok(1)));
-        assert!(
-            t0.elapsed() < Duration::from_millis(550),
-            "{:?}",
-            t0.elapsed()
-        );
     }
 }

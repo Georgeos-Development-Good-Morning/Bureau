@@ -15,10 +15,38 @@ use std::time::Duration;
 
 use crate::{computer_name, os_name};
 
-fn make_feeds() -> FeedSet {
-    FeedSet::new(vec![spec(|| {
-        Box::new(StatsFeed::new(system_stats_sources()))
-    })])
+/// Opens the OS's counters once, off the async threads and within a limit: a wedged driver
+/// call costs one thread and the stats, not the whole companion. The result is shared by every
+/// session and every restart of the feed.
+async fn open_stats() -> Option<StatsFeed> {
+    let work = tokio::task::spawn_blocking(|| StatsFeed::new(system_stats_sources()));
+    match tokio::time::timeout(STATS_OPEN_LIMIT, work).await {
+        Ok(Ok(stats)) => Some(stats),
+        Ok(Err(e)) => {
+            tracing::warn!("couldn't open the stats sources: {e}");
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                "opening the stats sources took over {} s: running without stats",
+                STATS_OPEN_LIMIT.as_secs()
+            );
+            None
+        }
+    }
+}
+
+const STATS_OPEN_LIMIT: Duration = Duration::from_secs(20);
+
+fn make_feeds(stats: &Option<StatsFeed>) -> FeedSet {
+    let specs = stats
+        .iter()
+        .map(|stats| {
+            let stats = stats.clone();
+            spec(move || Box::new(stats.clone()))
+        })
+        .collect();
+    FeedSet::new(specs)
 }
 
 fn log(level: Option<Level>, text: &str) {
@@ -84,6 +112,7 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
             return std::process::ExitCode::FAILURE;
         }
     };
+    let stats = open_stats().await;
     let mut delay = BACKOFF_START;
     let mut yielding = false;
     let mut last_token: Option<String> = None;
@@ -96,7 +125,7 @@ pub async fn run(dir: &Path, board: &BoardConfig) -> std::process::ExitCode {
                 .as_deref()
                 .is_some_and(|t| t != creds.token.expose());
             last_token = Some(creds.token.expose().to_string());
-            let feeds = make_feeds();
+            let feeds = make_feeds(&stats);
             let extras = Extras {
                 config: None,
                 handler: std::sync::Arc::new(IgnoreBoard),
