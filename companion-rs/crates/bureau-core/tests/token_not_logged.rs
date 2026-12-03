@@ -6,7 +6,7 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use bureau_core::logging::filter;
+use bureau_core::logging::subscriber;
 use bureau_core::protocol::{Hello, hello};
 use futures_util::{SinkExt, StreamExt};
 use tokio_tungstenite::tungstenite::Message as Ws;
@@ -51,15 +51,8 @@ async fn send_hello_through_a_real_pair() {
     server.await.unwrap();
 }
 
-async fn captured(f: EnvFilter) -> String {
-    let buf = Buf::default();
-    let writer = buf.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_env_filter(f)
-        .with_ansi(false)
-        .with_writer(move || writer.clone())
-        .finish();
-    let _guard = tracing::subscriber::set_default(subscriber);
+async fn captured(sub: impl tracing::Subscriber + Send + Sync + 'static, buf: &Buf) -> String {
+    let _guard = tracing::subscriber::set_default(sub);
     send_hello_through_a_real_pair().await;
     drop(_guard);
     String::from_utf8_lossy(&buf.0.lock().unwrap()).into_owned()
@@ -69,12 +62,33 @@ async fn captured(f: EnvFilter) -> String {
 async fn trace_level_logging_never_shows_the_token() {
     tracing_log::LogTracer::init().unwrap();
 
-    let uncapped = captured(EnvFilter::new("trace")).await;
+    let buf = Buf::default();
+    let w = buf.clone();
+    let uncapped = tracing_subscriber::fmt()
+        .with_env_filter(EnvFilter::new("trace"))
+        .with_ansi(false)
+        .with_writer(move || w.clone())
+        .finish();
+    let uncapped = captured(uncapped, &buf).await;
     assert!(
         uncapped.contains(TOKEN),
-        "control: the uncapped traces should show the frame, or this test proves nothing:\n{uncapped}"
+        "control: uncapped traces should show the frame, or this test proves nothing:
+{uncapped}"
     );
 
-    let capped = captured(filter(Some("trace"))).await;
-    assert!(!capped.contains(TOKEN), "token in the logs:\n{capped}");
+    for env in [
+        "trace",
+        "tungstenite=trace",
+        "tungstenite::protocol=trace",
+        "tokio_tungstenite::compat=trace",
+    ] {
+        let buf = Buf::default();
+        let w = buf.clone();
+        let capped = captured(subscriber(Some(env), move || w.clone()), &buf).await;
+        assert!(
+            !capped.contains(TOKEN),
+            "RUST_LOG={env}: token in the logs:
+{capped}"
+        );
+    }
 }
