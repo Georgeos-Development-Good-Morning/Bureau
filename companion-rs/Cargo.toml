@@ -1,0 +1,16 @@
+[workspace]
+resolver = "3"
+members = ["crates/bureau-core", "crates/bureau-providers", "crates/bureau-cli"]
+
+[workspace.package]
+version = "0.3.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.100"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+
+[profile.release]
+lto = "thin"
+strip = "symbols"

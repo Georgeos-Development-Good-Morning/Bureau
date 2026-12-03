@@ -1,0 +1,16 @@
+[package]
+name = "bureau-providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bureau-core = { path = "../bureau-core" }
+serde_json = { version = "1.0.154", features = ["preserve_order"] }
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_System_Threading"] }
