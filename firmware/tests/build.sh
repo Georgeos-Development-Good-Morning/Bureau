@@ -81,5 +81,13 @@ build/test_agents
 build/test_session
 build/test_fixtures
 build/test_tls_identity
-# Real handshakes with those identities, from a client set up as the companion's (tls_handshake.py).
-python3 -I tls_handshake.py
+# Real handshakes with those identities, through the Rust companion's pinned verifier
+# (companion-rs/crates/bureau-core/tests/tls_board_identities.rs). CI sets BUREAU_REQUIRE_CARGO.
+if command -v cargo >/dev/null 2>&1; then
+    BUREAU_TLS_IDENTITY_DIR="$PWD/build" cargo test -q --manifest-path ../../companion-rs/Cargo.toml         -p bureau-core --test tls_board_identities
+elif [ -n "${BUREAU_REQUIRE_CARGO:-}" ]; then
+    echo "tls handshake tests: cargo is required here" >&2
+    exit 1
+else
+    echo "tls handshake tests: skipped (no cargo); the companion-rs CI job runs them on protocol/fixtures/tls"
+fi

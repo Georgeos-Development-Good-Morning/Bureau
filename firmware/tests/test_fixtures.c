@@ -173,6 +173,7 @@ int main(void)
     int folders = 0;
     while ((e = readdir(root)) != NULL) {
         if (strchr(e->d_name, '.')) continue;  // README.md, and . and ..: not a message type's folder
+        if (strcmp(e->d_name, "tls") == 0) continue;  // certificates for the TLS test, not messages
         bool known = false;
         for (size_t i = 0; i < sizeof(TYPES) / sizeof(TYPES[0]); i++) known |= strcmp(e->d_name, TYPES[i]) == 0;
         s_file = e->d_name;
