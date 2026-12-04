@@ -58,6 +58,25 @@ use crate::shortcut::{ShortcutRunner, first_arg};
 
 pub struct WindowsShortcuts;
 
+/// Opens a folder in Explorer. The settings window never names it: the app builds the path.
+pub fn open_folder(dir: &Path) -> Result<(), ActionError> {
+    let text = dir.to_str().ok_or_else(|| ActionError::new("failed"))?;
+    if !dir.is_dir() || !is_absolute_windows(text) || text.chars().any(char::is_control) {
+        return Err(ActionError::new("not supported"));
+    }
+    shell_open(text)
+}
+
+/// Opens a `.toml` file with whatever the person opens such files with (the shell's "open"
+/// verb; Windows asks which program if there is none). See `launch::document_allowed`.
+pub fn open_document(file: &Path) -> Result<(), ActionError> {
+    let text = file.to_str().ok_or_else(|| ActionError::new("failed"))?;
+    if !file.is_file() || !crate::launch::document_allowed(text) {
+        return Err(ActionError::new("not supported"));
+    }
+    shell_open(text)
+}
+
 const ERROR_FILE_NOT_FOUND: u32 = 2;
 const ERROR_PATH_NOT_FOUND: u32 = 3;
 

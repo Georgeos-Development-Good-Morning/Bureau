@@ -11,6 +11,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::board_info;
+use crate::telemetry::Snapshot;
 use crate::text::printable;
 
 /// What the companion is doing.
@@ -52,7 +53,37 @@ impl UpdateView {
     }
 }
 
+/// One feed as the Status page lists it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FeedView {
+    pub name: String,
+    /// Seconds since it last read something; None until it has.
+    pub last_ok_age_s: Option<u64>,
+    /// Why it is in trouble now, if it is.
+    pub error: Option<String>,
+    /// A few words about what it last read.
+    pub detail: Option<String>,
+}
+
+/// One light and whether the companion has found it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct LightView {
+    pub id: String,
+    pub name: String,
+    /// `found`, `searching`, `unreachable`, `scene` or `unknown`.
+    pub state: String,
+}
+
+/// What this app (the tray process) costs. Each part is None when it can't be measured, never 0.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Default)]
+pub struct UsageView {
+    /// Share of the whole computer's processing, one decimal; None until two readings exist.
+    pub cpu_percent: Option<f64>,
+    /// Working set of the process.
+    pub memory_bytes: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct StatusView {
     pub version: String,
     pub state: RunState,
@@ -64,6 +95,13 @@ pub struct StatusView {
     /// From the board's last `diag`; None when the board never reported.
     pub board_firmware: Option<String>,
     pub board_report_age_s: Option<u64>,
+    /// Seconds signed in to the board; None when not connected.
+    pub connected_for_s: Option<u64>,
+    /// Wi-Fi signal from the board's last report, only while connected and the report is fresh.
+    pub board_signal_dbm: Option<i64>,
+    pub feeds: Vec<FeedView>,
+    pub lights: Vec<LightView>,
+    pub usage: UsageView,
     pub update: UpdateView,
 }
 
@@ -77,6 +115,9 @@ pub struct StatusInput<'a> {
     /// Unix seconds.
     pub now: f64,
     pub update: UpdateView,
+    /// What the session and feeds have noted; ignored unless `state` is `Running`.
+    pub live: Snapshot,
+    pub usage: UsageView,
 }
 
 pub fn status(i: StatusInput<'_>) -> StatusView {
@@ -93,6 +134,20 @@ pub fn status(i: StatusInput<'_>) -> StatusView {
         .and_then(serde_json::Value::as_f64)
         .filter(|r| r.is_finite())
         .map(|r| (i.now - r).max(0.0) as u64);
+    // A paused, blocked or stopped companion sends nothing: what the feeds last read is history.
+    let live = if i.state == RunState::Running {
+        i.live
+    } else {
+        Snapshot::default()
+    };
+    let signal = diag
+        .as_ref()
+        .and_then(|d| d.get("rssi"))
+        .and_then(serde_json::Value::as_i64)
+        .filter(|_| {
+            live.connected_for_s.is_some() && age.is_some_and(|a| a <= board_info::STALE_S as u64)
+        });
+    let firmware = firmware.or_else(|| live.firmware.clone());
     StatusView {
         version: printable(i.version, 32),
         state: i.state,
@@ -101,6 +156,35 @@ pub fn status(i: StatusInput<'_>) -> StatusView {
         board_host: printable(i.board_host, 253),
         board_firmware: firmware,
         board_report_age_s: age,
+        connected_for_s: live.connected_for_s,
+        board_signal_dbm: signal,
+        feeds: live
+            .feeds
+            .into_iter()
+            .map(|f| FeedView {
+                name: f.name,
+                last_ok_age_s: f.last_ok_age_s,
+                error: f.error,
+                detail: f.detail,
+            })
+            .collect(),
+        lights: live
+            .lights
+            .into_iter()
+            .map(|l| LightView {
+                id: l.id,
+                name: l.name,
+                state: l.state.to_string(),
+            })
+            .collect(),
+        usage: UsageView {
+            cpu_percent: i
+                .usage
+                .cpu_percent
+                .filter(|c| c.is_finite() && *c >= 0.0)
+                .map(|c| (c * 10.0).round() / 10.0),
+            memory_bytes: i.usage.memory_bytes,
+        },
         update: i.update,
     }
 }
@@ -127,10 +211,22 @@ macro_rules! replies {
         impl Reply for $t {}
     )*};
 }
-replies!(StatusView, UpdateView, Done, crate::settings::SettingsView);
+replies!(
+    StatusView,
+    UpdateView,
+    Done,
+    crate::settings::SettingsView,
+    crate::config_view::ConfigView
+);
 
 /// Names of the reply types, for the test that checks the commands' signatures.
-pub const REPLY_TYPES: &[&str] = &["StatusView", "UpdateView", "Done", "SettingsView"];
+pub const REPLY_TYPES: &[&str] = &[
+    "StatusView",
+    "UpdateView",
+    "Done",
+    "SettingsView",
+    "ConfigView",
+];
 
 #[cfg(test)]
 mod tests {
@@ -150,6 +246,8 @@ mod tests {
             dir,
             now: 1_000.0,
             update: UpdateView::unknown(),
+            live: Snapshot::default(),
+            usage: UsageView::default(),
         }
     }
 
@@ -168,6 +266,86 @@ mod tests {
         assert_eq!(s.board_report_age_s, Some(60));
         let json = serde_json::to_value(&s).unwrap();
         assert_eq!(json["state"], "running");
+    }
+
+    fn live() -> Snapshot {
+        Snapshot {
+            connected_for_s: Some(125),
+            firmware: Some("9.9.9".into()),
+            feeds: vec![crate::telemetry::FeedSnapshot {
+                name: "stats".into(),
+                last_ok_age_s: Some(1),
+                error: None,
+                detail: None,
+            }],
+            lights: vec![],
+        }
+    }
+
+    #[test]
+    fn the_status_shows_the_session_only_while_the_companion_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut i = input(dir.path());
+        i.live = live();
+        let s = status(i);
+        assert_eq!(s.connected_for_s, Some(125));
+        assert_eq!(s.feeds.len(), 1);
+        assert_eq!(
+            s.board_firmware.as_deref(),
+            Some("9.9.9"),
+            "from the welcome"
+        );
+        for state in [RunState::Paused, RunState::Blocked, RunState::Stopped] {
+            let mut i = input(dir.path());
+            i.state = state;
+            i.live = live();
+            let s = status(i);
+            assert_eq!((s.connected_for_s, s.feeds.len()), (None, 0), "{state:?}");
+            assert_eq!(s.board_firmware, None);
+        }
+    }
+
+    #[test]
+    fn the_signal_is_shown_only_while_connected_and_fresh() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            board_info::diag_path(dir.path()),
+            r#"{"firmware":"1.0","received_at":990.0,"rssi":-49}"#,
+        )
+        .unwrap();
+        let mut i = input(dir.path());
+        i.live = live();
+        assert_eq!(status(i).board_signal_dbm, Some(-49));
+        assert_eq!(
+            status(input(dir.path())).board_signal_dbm,
+            None,
+            "not connected"
+        );
+        let mut i = input(dir.path());
+        i.live = live();
+        i.now = 990.0 + 181.0;
+        assert_eq!(status(i).board_signal_dbm, None, "an old report");
+    }
+
+    #[test]
+    fn what_cannot_be_measured_is_none_never_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = status(input(dir.path()));
+        assert_eq!(s.usage, UsageView::default());
+        let json = serde_json::to_value(&s).unwrap();
+        for key in ["connected_for_s", "board_signal_dbm", "board_firmware"] {
+            assert!(json[key].is_null(), "{key}");
+        }
+        assert!(json["usage"]["cpu_percent"].is_null() && json["usage"]["memory_bytes"].is_null());
+        let mut i = input(dir.path());
+        i.usage = UsageView {
+            cpu_percent: Some(f64::NAN),
+            memory_bytes: Some(9),
+        };
+        assert_eq!(status(i).usage.cpu_percent, None);
+        let mut i = input(dir.path());
+        i.usage.cpu_percent = Some(0.349);
+        assert_eq!(status(i).usage.cpu_percent, Some(0.3));
     }
 
     /// Every reply, built with a secret sitting in every place the app can reach it (the
@@ -204,6 +382,6 @@ mod tests {
 
     #[test]
     fn the_reply_list_names_every_reply_type() {
-        assert_eq!(REPLY_TYPES.len(), 4);
+        assert_eq!(REPLY_TYPES.len(), 5);
     }
 }

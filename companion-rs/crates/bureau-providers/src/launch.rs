@@ -92,6 +92,18 @@ pub fn app_path_allowed(path: &str, is_dir: bool) -> bool {
     is_dir || is_native_program(path) || name.ends_with(".lnk")
 }
 
+/// Whether the app's own settings window may ask the shell to open `path` for editing: an
+/// absolute path to a `.toml` file (config.toml), with no control characters and no stream
+/// marker. The path is built by the app from its config folder, never taken from the web view;
+/// this is the second lock.
+pub fn document_allowed(path: &str) -> bool {
+    let name = path.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    is_absolute_windows(path)
+        && !path.chars().any(char::is_control)
+        && !has_stream_marker(path)
+        && name.ends_with(".toml")
+}
+
 /// Refuses a line whose program is an unquoted path with a space (Windows would try the part
 /// before the first space first). The reason is the board's `not configured`; the log says why.
 pub fn check_command_line(line: &str) -> Result<(), ActionError> {
@@ -134,6 +146,26 @@ pub fn env_block(vars: &[(Vec<u16>, Vec<u16>)], without: &[&str]) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_an_absolute_toml_file_may_be_opened_for_editing() {
+        use super::document_allowed as ok;
+        assert!(ok(r"C:\Users\me\AppData\Roaming\bureau\config.toml"));
+        assert!(ok(r"\\server\share\config.TOML"));
+        for bad in [
+            "config.toml",
+            r"C:config.toml",
+            r"C:\x\run.exe",
+            r"C:\x\a.toml.exe",
+            r"C:\x\a.toml:evil.exe",
+            "C:\\x\\a.toml\n",
+            r"C:\x\a.bat",
+            "https://x.example/a.toml",
+            "",
+        ] {
+            assert!(!ok(bad), "{bad:?}");
+        }
+    }
+
     use super::*;
 
     fn w(s: &str) -> Vec<u16> {

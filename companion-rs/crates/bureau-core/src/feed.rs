@@ -164,6 +164,8 @@ impl FeedSet {
     where
         F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
     {
+        let names: Vec<&str> = self.entries.iter().map(|e| e.name).collect();
+        let _listed = crate::telemetry::FeedsGuard::start(&names);
         if self.entries.is_empty() {
             // Nothing to send on this computer: stay up, so the session doesn't read that as
             // "the feeds stopped".
@@ -235,17 +237,18 @@ where
             let (back, read, extra) = match tokio::time::timeout(policy.timeout, &mut work).await {
                 Ok(Ok(done)) => done,
                 Ok(Err(e)) => {
-                    on_error(name, Some(&format!("its worker failed: {e}; restarting")));
+                    let why = format!("its worker failed: {e}; restarting");
+                    crate::telemetry::feed_failed(name, &why);
+                    on_error(name, Some(&why));
                     break;
                 }
                 Err(_) => {
-                    on_error(
-                        name,
-                        Some(&format!(
-                            "didn't answer within {} s; restarting",
-                            policy.timeout.as_secs()
-                        )),
+                    let why = format!(
+                        "didn't answer within {} s; restarting",
+                        policy.timeout.as_secs()
                     );
+                    crate::telemetry::feed_failed(name, &why);
+                    on_error(name, Some(&why));
                     stuck = Some(work);
                     break;
                 }
@@ -255,6 +258,7 @@ where
             match read {
                 Ok(Ok(payload)) => {
                     failures = 0;
+                    crate::telemetry::feed_read(name, payload.as_ref());
                     on_error(name, None);
                     if let Some(map) = payload
                         && (policy.always || last.as_ref() != Some(&map))
@@ -274,15 +278,18 @@ where
                     if policy.backoff {
                         failures += 1;
                         delay = backoff_delay(policy.period, failures);
-                        on_error(
-                            name,
-                            Some(&format!("{e} (next try in {} s)", delay.as_secs())),
-                        );
+                        let why = format!("{e} (next try in {} s)", delay.as_secs());
+                        crate::telemetry::feed_failed(name, &why);
+                        on_error(name, Some(&why));
                     } else {
+                        crate::telemetry::feed_failed(name, &e);
                         on_error(name, Some(&e));
                     }
                 }
-                Err(_) => on_error(name, Some("panicked")),
+                Err(_) => {
+                    crate::telemetry::feed_failed(name, "panicked");
+                    on_error(name, Some("panicked"));
+                }
             }
             for out in extra {
                 if tx.send(out).await.is_err() {

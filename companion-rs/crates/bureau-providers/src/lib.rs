@@ -86,6 +86,34 @@ pub fn save_power() -> bool {
     }
 }
 
+/// Opens a folder in the file manager (Windows: Explorer). The caller builds the path.
+pub fn open_folder(dir: &std::path::Path) -> Result<(), bureau_core::actions::ActionError> {
+    #[cfg(windows)]
+    {
+        harden_process();
+        windows::shortcuts::open_folder(dir)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Err(bureau_core::actions::ActionError::new("not supported"))
+    }
+}
+
+/// Opens an existing `.toml` file with the program the person uses for such files.
+pub fn open_toml_file(file: &std::path::Path) -> Result<(), bureau_core::actions::ActionError> {
+    #[cfg(windows)]
+    {
+        harden_process();
+        windows::shortcuts::open_document(file)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = file;
+        Err(bureau_core::actions::ActionError::new("not supported"))
+    }
+}
+
 /// This OS's shortcut runner (M1: Windows).
 pub fn system_shortcuts() -> Option<std::sync::Arc<dyn shortcut::ShortcutRunner>> {
     #[cfg(windows)]

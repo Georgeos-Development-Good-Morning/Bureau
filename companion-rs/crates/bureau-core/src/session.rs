@@ -188,6 +188,9 @@ where
         welcome.firmware.as_deref().unwrap_or("?")
     );
     let started = Instant::now();
+    // For the settings window's Status page: signed in from here until this function ends,
+    // however it ends (an aborted task or a dropped runtime included).
+    let _signed_in = crate::telemetry::SessionGuard::start(welcome.firmware.as_deref());
     if let Some(config) = &extras.config
         && let Some(text) = within_frame_limit(config)
         && let Err(e) = send(&mut ws, Ws::text(text)).await

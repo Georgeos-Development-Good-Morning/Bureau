@@ -29,7 +29,12 @@ pub enum Kind {
     /// An integer from 1 to 65535.
     Port,
     Bool,
+    /// A list of at most `MAX_REPOS` GitHub repositories, each `owner/name`.
+    Repos,
 }
+
+/// The most repositories the GitHub tab shows.
+pub const MAX_REPOS: usize = 6;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -70,6 +75,7 @@ pub const SETTINGS: &[Setting] = &[
     config_key("board.tls_port", "board", "tls_port", Kind::Port),
     config_key("updates.firmware", "updates", "firmware", Kind::Bool),
     config_key("claude.enabled", "claude", "enabled", Kind::Bool),
+    config_key("github.repos", "github", "repos", Kind::Repos),
     Setting {
         key: "app.autostart",
         kind: Kind::Bool,
@@ -87,6 +93,7 @@ pub enum Checked {
     Text(String),
     Number(i64),
     Bool(bool),
+    List(Vec<String>),
 }
 
 impl Checked {
@@ -95,6 +102,7 @@ impl Checked {
             Checked::Text(t) => Value::from(t.as_str()),
             Checked::Number(n) => Value::from(*n),
             Checked::Bool(b) => Value::from(*b),
+            Checked::List(l) => Value::from(l.clone()),
         }
     }
 }
@@ -127,6 +135,19 @@ fn host_ok(h: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
 }
 
+/// `owner/name` as GitHub spells them: letters, digits, `-`, `_` and `.` on both sides, each side
+/// 1 to 100 characters and not `.` or `..` (which would walk a path).
+fn repo_ok(r: &str) -> bool {
+    let part = |p: &str| {
+        (1..=100).contains(&p.len())
+            && p != "."
+            && p != ".."
+            && p.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    };
+    r.split_once('/').is_some_and(|(o, n)| part(o) && part(n))
+}
+
 /// The setting `key` and `value` as the web view sent them, checked against the allow-list.
 pub fn validate(key: &str, v: &Value) -> Result<(&'static Setting, Checked), SettingError> {
     let setting = find(key).ok_or_else(|| SettingError::Unknown(printable_key(key)))?;
@@ -140,6 +161,24 @@ pub fn validate(key: &str, v: &Value) -> Result<(&'static Setting, Checked), Set
         (Kind::Port, _) => return invalid(setting, "must be a port number (1-65535)"),
         (Kind::Host, Value::String(s)) if host_ok(s.trim()) => Checked::Text(s.trim().to_string()),
         (Kind::Host, _) => return invalid(setting, "must be a name or IP address"),
+        (Kind::Repos, Value::Array(items)) => {
+            let mut repos: Vec<String> = Vec::new();
+            for item in items {
+                match item.as_str().map(str::trim) {
+                    Some(r) if repo_ok(r) => {
+                        if !repos.iter().any(|x| x == r) {
+                            repos.push(r.to_string());
+                        }
+                    }
+                    _ => return invalid(setting, "takes repositories written owner/name"),
+                }
+            }
+            if repos.len() > MAX_REPOS {
+                return invalid(setting, "takes at most 6 repositories");
+            }
+            Checked::List(repos)
+        }
+        (Kind::Repos, _) => return invalid(setting, "must be a list of owner/name"),
     };
     Ok((setting, checked))
 }
@@ -166,6 +205,12 @@ pub fn apply(text: &str, setting: &Setting, checked: &Checked) -> Result<String,
         Checked::Text(t) => value(t.as_str()),
         Checked::Number(n) => value(*n),
         Checked::Bool(b) => value(*b),
+        Checked::List(items) => value(
+            items
+                .iter()
+                .map(String::as_str)
+                .collect::<toml_edit::Array>(),
+        ),
     };
     let root = doc.as_table_mut();
     if !root.contains_key(table) {
@@ -252,6 +297,20 @@ impl SettingsView {
                             .and_then(toml::Value::as_table)
                             .and_then(|t| t.get(name))
                             == Some(&toml::Value::Boolean(true)),
+                    ),
+                    ("github", "repos") => Value::from(
+                        cfg.rest
+                            .get(table)
+                            .and_then(toml::Value::as_table)
+                            .and_then(|t| t.get(name))
+                            .and_then(toml::Value::as_array)
+                            .map(|l| {
+                                l.iter()
+                                    .filter_map(toml::Value::as_str)
+                                    .map(|r| crate::text::printable(r, 100))
+                                    .collect::<Vec<_>>()
+                            })
+                            .unwrap_or_default(),
                     ),
                     _ => Value::from(config_bool(cfg, table, name, false)),
                 },
@@ -391,6 +450,7 @@ mod tests {
                 Kind::Bool => v.is_boolean(),
                 Kind::Port => v.is_i64() && v.as_i64().is_some_and(|n| (1..=65535).contains(&n)),
                 Kind::Host => v.as_str().is_some_and(|s| !s.is_empty()),
+                Kind::Repos => v.is_array(),
             };
             all.retain(|v| !same(v));
             all
@@ -400,6 +460,7 @@ mod tests {
                 Kind::Bool => json!(true),
                 Kind::Port => json!(443),
                 Kind::Host => json!("bureau.local"),
+                Kind::Repos => json!(["octo/cat"]),
             };
             assert!(validate(s.key, &good).is_ok(), "{}", s.key);
             for bad in wrong(s.kind) {
@@ -432,6 +493,61 @@ mod tests {
         let (_, c) = validate("board.host", &json!("  Desk-1.local ")).unwrap();
         assert_eq!(c, Checked::Text("Desk-1.local".into()));
         assert!(validate("board.host", &json!("fe80::1")).is_ok());
+    }
+
+    #[test]
+    fn repositories_are_owner_slash_name_at_most_six_and_unique() {
+        let ok = |v: Value| validate("github.repos", &v).map(|(_, c)| c);
+        assert_eq!(
+            ok(json!([" octo/cat ", "a.b/c_d-e", "octo/cat"])),
+            Ok(Checked::List(vec!["octo/cat".into(), "a.b/c_d-e".into()]))
+        );
+        assert_eq!(ok(json!([])), Ok(Checked::List(vec![])), "empty clears it");
+        let six: Vec<String> = (0..6).map(|i| format!("o/r{i}")).collect();
+        assert!(ok(json!(six)).is_ok());
+        let seven: Vec<String> = (0..7).map(|i| format!("o/r{i}")).collect();
+        assert!(ok(json!(seven)).is_err());
+        for bad in [
+            json!("octo/cat"),
+            json!(["octo"]),
+            json!(["octo/"]),
+            json!(["/cat"]),
+            json!(["a/b/c"]),
+            json!(["../x"]),
+            json!(["a/.."]),
+            json!(["a b/c"]),
+            json!(["a/b
+c"]),
+            json!(["https://github.com/a/b"]),
+            json!(["a/b;rm"]),
+            json!([1]),
+            json!([null]),
+            json!([["a/b"]]),
+            json!(["\u{e9}/x"]),
+            json!([format!("{}/x", "a".repeat(101))]),
+        ] {
+            assert!(ok(bad.clone()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn repositories_are_written_as_a_list_and_read_back() {
+        let out = set(
+            "[github]
+repos = [\"x/y\"]  # mine
+",
+            "github.repos",
+            json!(["octo/cat", "a/b"]),
+        )
+        .unwrap();
+        assert!(out.contains("# mine"), "{out}");
+        let cfg = config::parse(&out).unwrap();
+        assert_eq!(
+            SettingsView::new(&cfg, false).0["github.repos"],
+            json!(["octo/cat", "a/b"])
+        );
+        let out = set("", "github.repos", json!([])).unwrap();
+        assert!(out.contains("[github]"), "{out}");
     }
 
     #[test]
@@ -542,7 +658,7 @@ mod tests {
         assert_eq!(
             json,
             json!({"board.host":"h","board.tls_port":443,"updates.firmware":true,
-                   "claude.enabled":true,"app.autostart":true})
+                   "claude.enabled":true,"github.repos":[],"app.autostart":true})
         );
         assert!(!json.to_string().contains("SECRETCAL"));
     }

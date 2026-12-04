@@ -8,6 +8,7 @@ pub mod boardhttp;
 pub mod claude;
 pub mod claude_tracker;
 pub mod config;
+pub mod config_view;
 pub mod cover;
 pub mod credentials;
 pub mod diag;
@@ -32,6 +33,7 @@ pub mod session;
 pub mod settings;
 pub mod shortcuts;
 pub mod status;
+pub mod telemetry;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;
