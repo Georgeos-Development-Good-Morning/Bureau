@@ -1,5 +1,6 @@
-//! Shortcuts through the Windows API. No keyboard hook: `SendInput` for keys, `ShellExecuteExW`
-//! for an app or URL, `CreateProcessW` for a command line. We never start `cmd.exe` ourselves:
+//! Shortcuts through the Windows API. No keyboard hook: `SendInput` for keys, Explorer's
+//! `IShellDispatch2::ShellExecute` for an app or URL (`ShellExecuteExW` as the fallback),
+//! `CreateProcessW` for a command line. We never start `cmd.exe` ourselves:
 //! a command's program must be an `.exe` or `.com`, and an `app` given as an absolute path must
 //! be a program, a `.lnk` or a folder. A bare app name or a URL is the shell's to resolve.
 //!
@@ -19,7 +20,8 @@ use windows::Win32::Foundation::{
 };
 use windows::Win32::Storage::FileSystem::{SearchPathW, SetSearchPathMode};
 use windows::Win32::System::Com::{
-    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
+    CoInitializeEx, CoUninitialize, IDispatch, IServiceProvider,
 };
 use windows::Win32::System::Console::{
     GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
@@ -30,6 +32,7 @@ use windows::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
     PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
 };
+use windows::Win32::System::Variant::VARIANT;
 use windows::Win32::System::WindowsProgramming::{
     BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE, BASE_SEARCH_PATH_PERMANENT,
 };
@@ -38,10 +41,13 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VkKeyScanW,
 };
 use windows::Win32::UI::Shell::{
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NO_CONSOLE, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    CSIDL_DESKTOP, IShellBrowser, IShellDispatch2, IShellFolderViewDual, IShellWindows,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NO_CONSOLE, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW,
+    SID_STopLevelBrowser, SVGIO_BACKGROUND, SWC_DESKTOP, SWFO_NEEDDISPATCH, ShellExecuteExW,
+    ShellWindows,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-use windows::core::{PCWSTR, PWSTR, w};
+use windows::core::{BSTR, Interface, PCWSTR, PWSTR, w};
 
 use crate::keys::key_events;
 use crate::launch::{
@@ -86,11 +92,16 @@ fn shell_directory(target: &str) -> Vec<u16> {
     wide(&system_dir().unwrap_or_else(|| r"C:\Windows\System32".into()))
 }
 
-/// `ShellExecuteExW` with "open": a path, a registered name ("notepad"), a URL, or a scheme
-/// ("spotify:", "ms-settings:"). `SEE_MASK_FLAG_NO_UI` keeps Windows from popping its own error
-/// box; `SEE_MASK_NOASYNC` makes it finish its work before the call returns, so nothing is
-/// left running on a thread that is about to end. The target is one string handed to the shell
-/// API, never to a command interpreter.
+/// Opens an app, a path, a URL or a scheme ("notepad", "spotify:", "ms-settings:") with the shell's
+/// "open" verb. The target is one string handed to the shell API, never to a command interpreter.
+///
+/// It is started through Explorer (`explorer_open`), so the new process is Explorer's child and
+/// not ours. That matters when the companion runs in a terminal: an Electron program such as VS
+/// Code calls `AttachConsole(ATTACH_PARENT_PROCESS)` at startup, and as its parent we would give
+/// it our console, where it prints its logs and node warnings. `SEE_MASK_NO_CONSOLE` and
+/// non-inheritable std handles don't help, since that attach looks at the parent process, not at
+/// handles. If Explorer can't do it (not running, or it refuses), `ShellExecuteExW` is the
+/// fallback: it works, but a program started that way can share our console.
 ///
 /// The shell wants COM, which a pool thread has not set up: the call gets a thread of its own
 /// (apartment-threaded, no OLE1 DDE), joined here. The caller's worker gate and time limit
@@ -106,6 +117,73 @@ fn shell_open(target: &str) -> Result<(), ActionError> {
         .unwrap_or_else(|_| Err(ActionError::new("failed")))
 }
 
+/// What `IShellDispatch2::ShellExecute(file, args, dir, operation, show)` is given. `args` is
+/// empty when there are none (a missing argument is an empty VARIANT, not an empty string).
+struct ShellExecuteCall {
+    file: BSTR,
+    args: VARIANT,
+    dir: VARIANT,
+    operation: VARIANT,
+    show: VARIANT,
+}
+
+/// The call's arguments from the target, an optional argument string and the working folder
+/// (NUL-terminated UTF-16, as `shell_directory` makes it). The verb is "open" and the window is
+/// shown normally, as in the `ShellExecuteExW` path.
+fn shell_execute_call(target: &str, args: Option<&str>, dir: &[u16]) -> ShellExecuteCall {
+    let dir = dir.strip_suffix(&[0]).unwrap_or(dir);
+    ShellExecuteCall {
+        file: BSTR::from(target),
+        args: args.map_or_else(VARIANT::default, VARIANT::from),
+        dir: VARIANT::from(BSTR::from_wide(dir)),
+        operation: VARIANT::from("open"),
+        show: VARIANT::from(SW_SHOWNORMAL.0),
+    }
+}
+
+/// Explorer's own `IShellDispatch2`, found as Raymond Chen describes ("How can I launch an
+/// unelevated process from my elevated process"): the desktop's shell window, its top-level
+/// browser, the active view, the view's background object and that object's `Application`.
+/// Calling `ShellExecute` on it runs in Explorer, which becomes the new process's parent.
+fn explorer_dispatch() -> windows::core::Result<IShellDispatch2> {
+    // SAFETY: COM calls on this thread, which is initialised; every pointer passed is to a local
+    // that outlives its call.
+    unsafe {
+        let windows: IShellWindows = CoCreateInstance(&ShellWindows, None, CLSCTX_LOCAL_SERVER)?;
+        let location = VARIANT::from(CSIDL_DESKTOP as i32);
+        let root = VARIANT::default();
+        let mut hwnd = 0i32;
+        // No desktop window (Explorer is not running) is an error here, which sends the caller
+        // to its fallback.
+        let desktop: IDispatch =
+            windows.FindWindowSW(&location, &root, SWC_DESKTOP, &mut hwnd, SWFO_NEEDDISPATCH)?;
+        let provider: IServiceProvider = desktop.cast()?;
+        let browser: IShellBrowser = provider.QueryService(&SID_STopLevelBrowser)?;
+        let view = browser.QueryActiveShellView()?;
+        let background: IDispatch = view.GetItemObject(SVGIO_BACKGROUND)?;
+        let background: IShellFolderViewDual = background.cast()?;
+        background.Application()?.cast()
+    }
+}
+
+/// `ShellExecute` through Explorer (see `explorer_dispatch`). There is no process handle and the
+/// error says little, so the only thing known afterwards is that the call returned S_OK. Needs a
+/// COM-initialised thread.
+fn explorer_open(target: &str, args: Option<&str>, dir: &[u16]) -> windows::core::Result<()> {
+    let call = shell_execute_call(target, args, dir);
+    let shell = explorer_dispatch()?;
+    // SAFETY: the BSTR and VARIANTs are valid and live until after the call.
+    unsafe {
+        shell.ShellExecute(
+            &call.file,
+            &call.args,
+            &call.dir,
+            &call.operation,
+            &call.show,
+        )
+    }
+}
+
 fn shell_open_here(target: &str, dir: &[u16]) -> Result<(), ActionError> {
     // SAFETY: balanced below; this thread does nothing else with COM.
     let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
@@ -113,11 +191,34 @@ fn shell_open_here(target: &str, dir: &[u16]) -> Result<(), ActionError> {
         tracing::debug!("CoInitializeEx: {init:?}");
         return Err(ActionError::new("failed"));
     }
+    let result = match explorer_open(target, None, dir) {
+        Ok(()) => Ok(()),
+        Err(e) => {
+            static LOGGED: Once = Once::new();
+            LOGGED.call_once(|| {
+                tracing::warn!(
+                    "couldn't start a program through Explorer ({e}); using ShellExecuteExW, \
+                     which can let a program share the companion's console"
+                );
+            });
+            shell_execute_ex(target, dir)
+        }
+    };
+    // SAFETY: pairs the successful CoInitializeEx above.
+    unsafe { CoUninitialize() };
+    result
+}
+
+/// The fallback: `ShellExecuteExW` with "open". `SEE_MASK_FLAG_NO_UI` keeps Windows from popping
+/// its own error box; `SEE_MASK_NOASYNC` makes it finish its work before the call returns, so
+/// nothing is left running on a thread that is about to end. Its error is the precise one
+/// (`not found` for a missing file), which is why a failed Explorer call ends up here.
+fn shell_execute_ex(target: &str, dir: &[u16]) -> Result<(), ActionError> {
     let file = wide(target);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
         // SEE_MASK_NO_CONSOLE: a console program gets a console of its own instead of ours, so
-        // it can't write its output (VS Code's logs, node warnings) into the companion's window.
+        // it can't write its output into the companion's window.
         fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC | SEE_MASK_NO_CONSOLE,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
@@ -126,10 +227,7 @@ fn shell_open_here(target: &str, dir: &[u16]) -> Result<(), ActionError> {
         ..Default::default()
     };
     // SAFETY: `info` is fully initialised and `file` outlives the call.
-    let result = unsafe { ShellExecuteExW(&mut info) }.map_err(|e| reason_for(e.code().0 as u32));
-    // SAFETY: pairs the successful CoInitializeEx above.
-    unsafe { CoUninitialize() };
-    result
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| reason_for(e.code().0 as u32))
 }
 
 /// Everything down in the order given, then everything up in reverse (see `key_events`).
@@ -603,6 +701,130 @@ mod tests {
         let w = wide("a & b | c");
         assert_eq!(w.last(), Some(&0));
         assert_eq!(String::from_utf16(&w[..w.len() - 1]).unwrap(), "a & b | c");
+    }
+
+    /// Reads a BSTR VARIANT back (the `windows` crate's own conversion needs another feature).
+    fn bstr_text(v: &VARIANT) -> String {
+        use windows::Win32::System::Variant::VT_BSTR;
+        assert_eq!(v.vt(), VT_BSTR);
+        // SAFETY: vt says the union holds a BSTR.
+        unsafe { String::from_utf16_lossy(&v.Anonymous.Anonymous.Anonymous.bstrVal) }
+    }
+
+    /// Builds the arguments only: nothing is started.
+    #[test]
+    fn explorer_gets_the_target_whole_and_the_open_verb() {
+        use windows::Win32::System::Variant::VT_I4;
+        let dir = wide(r"C:\Program Files\X");
+        let c = shell_execute_call(r"C:\Program Files\X\x.exe", None, &dir);
+        assert_eq!(
+            String::from_utf16_lossy(&c.file),
+            r"C:\Program Files\X\x.exe"
+        );
+        assert!(c.args.is_empty(), "no arguments: an empty VARIANT");
+        assert_eq!(bstr_text(&c.dir), r"C:\Program Files\X", "no trailing NUL");
+        assert_eq!(bstr_text(&c.operation), "open");
+        assert_eq!(c.show.vt(), VT_I4);
+        // SAFETY: vt says the union holds an i32.
+        assert_eq!(unsafe { c.show.Anonymous.Anonymous.Anonymous.lVal }, 1);
+    }
+
+    #[test]
+    fn a_target_with_shell_characters_stays_one_string_and_arguments_stay_apart() {
+        let c = shell_execute_call("a & b | %PATH% \u{e9}", Some("--x \"y\""), &wide("C:\\"));
+        assert_eq!(String::from_utf16_lossy(&c.file), "a & b | %PATH% \u{e9}");
+        assert_eq!(bstr_text(&c.args), "--x \"y\"");
+        assert_eq!(bstr_text(&c.dir), "C:\\");
+    }
+
+    /// The one test that starts something through the real Explorer path: `winver.exe` (an
+    /// About box that changes nothing), found by a process snapshot, whose parent must be the
+    /// process that owns the desktop's shell window, `explorer.exe`; then ended. Run it by hand:
+    /// `bureau-providers-bureau_providers.exe --ignored explorer_starts`.
+    #[test]
+    #[ignore = "starts winver.exe on this PC"]
+    fn explorer_starts_a_program_that_is_not_our_child() {
+        use std::collections::HashMap;
+        use windows::Win32::System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW,
+            TH32CS_SNAPPROCESS,
+        };
+        use windows::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+        use windows::Win32::UI::WindowsAndMessaging::{GetShellWindow, GetWindowThreadProcessId};
+
+        // pid -> (parent pid, exe name)
+        fn processes() -> HashMap<u32, (u32, String)> {
+            let mut all = HashMap::new();
+            // SAFETY: a snapshot handle closed below, and a correctly sized entry.
+            unsafe {
+                let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0).unwrap();
+                let mut e = PROCESSENTRY32W {
+                    dwSize: size_of::<PROCESSENTRY32W>() as u32,
+                    ..Default::default()
+                };
+                let mut more = Process32FirstW(snap, &mut e).is_ok();
+                while more {
+                    let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(0);
+                    all.insert(
+                        e.th32ProcessID,
+                        (
+                            e.th32ParentProcessID,
+                            String::from_utf16_lossy(&e.szExeFile[..n]),
+                        ),
+                    );
+                    more = Process32NextW(snap, &mut e).is_ok();
+                }
+                let _ = CloseHandle(snap);
+            }
+            all
+        }
+
+        let before = processes();
+        let target = format!(r"{}\winver.exe", system_dir().unwrap());
+        let dir = shell_directory(&target);
+        std::thread::spawn(move || {
+            // SAFETY: balanced just below.
+            unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) }
+                .ok()
+                .unwrap();
+            let r = explorer_open(&target, None, &dir);
+            // SAFETY: pairs the call above.
+            unsafe { CoUninitialize() };
+            r
+        })
+        .join()
+        .unwrap()
+        .expect("Explorer's ShellExecute returned an error");
+
+        let mut started = None;
+        for _ in 0..50 {
+            started = processes().into_iter().find(|(pid, (_, name))| {
+                name.eq_ignore_ascii_case("winver.exe") && !before.contains_key(pid)
+            });
+            if started.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let (pid, (parent, _)) = started.expect("winver.exe did not appear within 5 s");
+
+        let mut shell_pid = 0u32;
+        // SAFETY: plain queries.
+        unsafe { GetWindowThreadProcessId(GetShellWindow(), Some(&mut shell_pid)) };
+        // End it before any assertion can fail.
+        // SAFETY: a handle opened and closed here, for a process we just saw start.
+        unsafe {
+            if let Ok(h) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+                let _ = TerminateProcess(h, 0);
+                let _ = CloseHandle(h);
+            }
+        }
+        assert_ne!(shell_pid, 0, "no shell window");
+        assert_ne!(parent, std::process::id(), "winver is our child");
+        assert_eq!(
+            parent, shell_pid,
+            "winver's parent is not the shell's process"
+        );
     }
 
     /// Starts nothing: the program is in a folder that does not exist.
