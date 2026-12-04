@@ -222,6 +222,34 @@ picks the Home widget's machine (see the HTML preview).
 - A certificate mismatch is a hard error asking to re-pair; never a plaintext fallback.
 - Logging goes through one redaction layer (tokens, keys, calendar/API URLs).
 
+## Resource budget
+
+The companion runs all day in the background, so it must stay light. The user asked for this
+explicitly on 2026-12-04. These are targets; each release is measured against them on Windows
+(release build, real board or the mock board, 10 minutes, plus a 1-hour leak check):
+
+| What | Target |
+|---|---|
+| CPU, tray with no window, board connected, music playing | under 0.5 % of one core on average |
+| CPU, board not reachable | about 0 % (reconnect backoff only; feeds stop) |
+| Memory (private working set), tray with no window | under 40 MB |
+| Memory growth over 1 hour | none beyond noise (no leak) |
+| Settings window | WebView2 is started only when the window opens and torn down when it closes; memory returns to within 10 MB of the baseline within 30 s |
+| Threads | bounded (the Tokio pool, the blocking pool's idle threads exit) |
+| Logs on disk | rotated and capped (a few MB in all) |
+| Network | integrations poll only while a board session is up, at their documented intervals |
+
+Ways to get there:
+- No busy loops: every poll is a timer, coalesced where possible.
+- Nothing runs for a page or feature the board did not ask for (capabilities).
+- Windows "efficiency mode" (EcoQoS power throttling via `SetProcessInformation`) for the
+  background process.
+- The heavy part of the tray app is the WebView: keep it closed by default.
+
+The Tauri spike (M1 Task 2) also measures the idle tray's memory. If Tauri's tray with no
+window cannot stay under the target, the fallback is a native tray icon (Win32
+`Shell_NotifyIcon`) with the settings window started as a separate WebView only when opened.
+
 ## Testing
 
 - Protocol: serde round-trip of every file in `protocol/fixtures/`.
