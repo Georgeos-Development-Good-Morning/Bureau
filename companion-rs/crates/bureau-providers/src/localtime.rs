@@ -92,7 +92,7 @@ pub fn system_utc_offset(ts: f64) -> i64 {
 
     // 100 ns ticks since 1601-01-01; 1970-01-01 is 11,644,473,600 s after that.
     let whole = ts.floor();
-    let ticks = ((whole + 11_644_473_600.0).max(0.0) as u64) * 10_000_000;
+    let ticks = ((whole + 11_644_473_600.0).max(0.0) as u64).saturating_mul(10_000_000);
     let file = FILETIME {
         dwLowDateTime: (ticks & 0xffff_ffff) as u32,
         dwHighDateTime: (ticks >> 32) as u32,

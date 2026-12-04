@@ -6,6 +6,7 @@ use crate::gtfs::{
     FeedEntity, FeedHeader, StopTimeEvent, StopTimeUpdate, TripDescriptor, TripUpdate,
 };
 use crate::web::fakes::{FakeClock, FakeWeb};
+use prost::Message;
 use serde_json::json;
 
 const NOW: f64 = 1_800_000_000.0;
@@ -326,6 +327,169 @@ fn a_stale_feed_is_never_shown_as_nothing_coming() {
         stm.read()["departures"],
         json!([{"route": "24", "label": "Home", "minutes": []}])
     );
+}
+
+/// A top-level `entity` field (number 2) holding `body`.
+fn raw_entity(body: &[u8]) -> Vec<u8> {
+    let mut out = vec![0x12];
+    prost::encoding::encode_varint(body.len() as u64, &mut out);
+    out.extend_from_slice(body);
+    out
+}
+
+fn header_of(made: u64) -> Vec<u8> {
+    FeedMessage {
+        header: Some(FeedHeader {
+            timestamp: Some(made),
+        }),
+        entity: vec![],
+    }
+    .encode_to_vec()
+}
+
+fn only_52552(stop: &str) -> bool {
+    stop == "52552"
+}
+
+#[test]
+fn only_the_configured_stops_are_kept_from_a_feed() {
+    let bytes = feed(
+        vec![
+            (
+                "24",
+                vec![stu("52552", at(5.0), false), stu("99999", at(6.0), false)],
+            ),
+            ("55", vec![stu("99999", at(7.0), false)]),
+            ("66", vec![]),
+        ],
+        Some(NOW as u64),
+    );
+    let kept = read_feed(&bytes, &only_52552).unwrap();
+    assert_eq!(kept.header.unwrap().timestamp, Some(NOW as u64));
+    assert_eq!(kept.entity.len(), 1, "one trip has the stop");
+    let updates = &kept.entity[0]
+        .trip_update
+        .as_ref()
+        .unwrap()
+        .stop_time_update;
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].stop_id.as_deref(), Some("52552"));
+}
+
+#[test]
+fn a_feed_of_many_empty_entities_is_refused_before_it_is_built() {
+    let mut bytes = header_of(NOW as u64);
+    for _ in 0..crate::gtfs::MAX_ENTITIES {
+        bytes.extend(raw_entity(&[]));
+    }
+    assert!(
+        read_feed(&bytes, &only_52552).is_ok(),
+        "the cap itself is fine"
+    );
+    bytes.extend(raw_entity(&[]));
+    assert_eq!(
+        read_feed(&bytes, &only_52552).unwrap_err(),
+        crate::gtfs::FeedError::TooManyEntities
+    );
+    // Four million of them (an 8 MiB body) are refused at the cap, not decoded.
+    let many: Vec<u8> = std::iter::repeat_n([0x12u8, 0u8], 4_000_000)
+        .flatten()
+        .collect();
+    assert_eq!(many.len(), 8_000_000);
+    assert_eq!(
+        read_feed(&many, &only_52552).unwrap_err(),
+        crate::gtfs::FeedError::TooManyEntities
+    );
+}
+
+#[test]
+fn an_entity_over_the_cap_refuses_the_feed() {
+    let big = vec![0u8; crate::gtfs::MAX_ENTITY_BYTES + 1];
+    assert_eq!(
+        read_feed(&raw_entity(&big), &only_52552).unwrap_err(),
+        crate::gtfs::FeedError::EntityTooBig
+    );
+    // One at the cap that is not an entity is just malformed, not a reason to hold it in memory.
+    let at_cap = vec![0xffu8; crate::gtfs::MAX_ENTITY_BYTES];
+    assert_eq!(
+        read_feed(&raw_entity(&at_cap), &only_52552).unwrap_err(),
+        crate::gtfs::FeedError::Malformed
+    );
+}
+
+#[test]
+fn a_cut_short_or_odd_feed_is_malformed_and_unknown_fields_are_skipped() {
+    let ok = feed(vec![("24", vec![stu("52552", at(5.0), false)])], Some(1));
+    for cut in [1, 2, ok.len() - 1] {
+        assert!(read_feed(&ok[..cut], &only_52552).is_err(), "cut at {cut}");
+    }
+    assert!(read_feed(b"not protobuf \xff\xff", &only_52552).is_err());
+    // A group, and a length that runs past the end.
+    assert!(read_feed(&[0x0b], &only_52552).is_err());
+    assert!(read_feed(&[0x1a, 0x7f, 0x00], &only_52552).is_err());
+    // Fields the reader doesn't know (a varint, a fixed64, a fixed32, bytes) are skipped.
+    let mut with_extra = vec![
+        0x20, 0x05, 0x29, 1, 2, 3, 4, 5, 6, 7, 8, 0x35, 1, 2, 3, 4, 0x1a, 0x02, 9, 9,
+    ];
+    with_extra.extend(&ok);
+    let kept = read_feed(&with_extra, &only_52552).unwrap();
+    assert_eq!(kept.entity.len(), 1);
+}
+
+#[test]
+fn a_feed_with_no_time_or_no_body_is_a_failure_not_nothing_coming() {
+    let (stm, web, clock) = rig(false, vec![stop("52552", "24", "Home")]);
+    assert!(stm.read().contains_key("departures"));
+    // No header at all, a header without a time, a time of zero, a feed with no header, no body.
+    let route24 = || vec![("24", vec![stu("52552", at(5.0), false)])];
+    for bad in [
+        feed(route24(), None),
+        feed(route24(), Some(0)),
+        FeedEntity {
+            id: Some("1".into()),
+            trip_update: None,
+        }
+        .encode_to_vec(),
+        Vec::new(),
+    ] {
+        *web.trips.lock().unwrap() = Ok(bad.clone());
+        let failure = stm.fetch_departures(clock.now());
+        assert!(failure.is_err(), "{bad:?}: unknown, not an empty row");
+    }
+    // The same through `read`: nothing is shown once the earlier reading is gone.
+    clock.advance(200.0);
+    *web.trips.lock().unwrap() = Ok(feed(route24(), Some(0)));
+    assert!(!stm.read().contains_key("departures"));
+    // A feed with a time still works.
+    clock.advance(200.0);
+    *web.trips.lock().unwrap() = Ok(feed(route24(), Some(clock.now() as u64)));
+    assert!(stm.read().contains_key("departures"));
+}
+
+#[test]
+fn a_route_from_the_feed_is_printable_and_fits_the_board() {
+    let (stm, web, _c) = rig(false, vec![stop("52552", "", "")]);
+    *web.trips.lock().unwrap() = Ok(feed(
+        vec![("2[31m4-LONGROUTE", vec![stu("52552", at(5.0), false)])],
+        Some(NOW as u64),
+    ));
+    let p = stm.read();
+    let row = &p["departures"][0];
+    assert_eq!(row["route"], "2[31m4-", "no control characters, 7 bytes");
+    let label_stop = "x".repeat(60);
+    let rows = parse_departures(
+        &decoded(vec![("1", vec![stu(&label_stop, at(5.0), false)])]),
+        &[stop(&label_stop, "1", "")],
+        NOW,
+    );
+    assert_eq!(rows[0].label.len(), 39);
+    let rows = parse_departures(
+        &decoded(vec![]),
+        &[stop("1", "é".repeat(30).as_str(), &"é".repeat(30))],
+        NOW,
+    );
+    assert_eq!(rows[0].route, "ééé");
+    assert_eq!(rows[0].label, "é".repeat(19));
 }
 
 #[test]

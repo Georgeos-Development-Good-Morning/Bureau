@@ -167,6 +167,14 @@ fn bus_departures_from_a_gtfs_realtime_file_match_python() {
         let got =
             stm::parse_departures(&feed, &stops(&case["stops"]), case["now"].as_f64().unwrap());
         assert_json_eq(&departures_json(&got), &case["expected"]);
+        // Read entity by entity and kept only for the configured stops, the answer is the same.
+        let wanted = stops(&case["stops"]);
+        let kept =
+            bureau_providers::gtfs::read_feed(&bytes, &|id| wanted.iter().any(|s| s.stop == id))
+                .unwrap();
+        assert!(kept.entity.len() <= feed.entity.len());
+        let again = stm::parse_departures(&kept, &wanted, case["now"].as_f64().unwrap());
+        assert_json_eq(&departures_json(&again), &case["expected"]);
     }
 }
 

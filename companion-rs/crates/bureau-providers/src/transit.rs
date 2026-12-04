@@ -59,8 +59,12 @@ const RETRY_CAP_S: f64 = 15.0 * 60.0;
 const MAX_TIMES: usize = 64;
 /// Last second of year 9999.
 const MAX_TIMESTAMP: f64 = 253_402_300_799.0;
-/// The reply of one call is never legitimately bigger than this.
-pub const MAX_REPLY: usize = 8 * 1024 * 1024;
+/// The reply of one call (every configured stop, ten departures a route) is a few tens of KB;
+/// this is far above that and far below anything that would hurt (Python's cap is 8 MiB).
+pub const MAX_REPLY: usize = 1024 * 1024;
+/// What the board keeps of a route name and of a label, in bytes (PROTOCOL.md `transit`).
+pub const MAX_ROUTE_BYTES: usize = 7;
+pub const MAX_LABEL_BYTES: usize = 39;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// A state file bigger than this is not ours.
 const MAX_STATE: u64 = 1024 * 1024;
@@ -415,6 +419,16 @@ fn text_of(v: Option<&Value>) -> String {
     }
 }
 
+/// A route name as the board takes it: printable characters only, at most `MAX_ROUTE_BYTES`.
+pub(crate) fn board_route(text: &str) -> String {
+    printable(text, MAX_ROUTE_BYTES)
+}
+
+/// A row's label as the board takes it: printable characters only, at most `MAX_LABEL_BYTES`.
+pub(crate) fn board_label(text: &str) -> String {
+    printable(text, MAX_LABEL_BYTES)
+}
+
 /// A finite UNIX time in 0..=year 9999.
 fn timestamp(v: Option<&Value>) -> Option<f64> {
     let f = v?.as_f64()?;
@@ -532,8 +546,8 @@ pub fn parse_departures(data: &Value, stops: &[AppStop], now: f64) -> Vec<Row> {
                     .unwrap_or_else(|| s.stop.clone())
             };
             rows.push(Row {
-                route,
-                label,
+                route: board_route(&route),
+                label: board_label(&label),
                 times,
             });
         }
@@ -824,28 +838,48 @@ impl TransitApp {
         let Some(text) = read_capped(path, MAX_STATE) else {
             if path.exists() {
                 self.warn_from_state("saved state is unreadable");
+                self.assume_spent(inner);
             }
             return;
         };
         let Ok(Value::Object(s)) = serde_json::from_str::<Value>(&text) else {
             self.warn_from_state("saved state is invalid");
+            self.assume_spent(inner);
             return;
         };
+        let mut unreadable_budget = false;
         if let (Some(Value::String(month)), Some(calls)) =
             (s.get("month"), s.get("calls").and_then(Value::as_u64))
         {
             inner.month.clone_from(month);
             inner.calls = calls;
+        } else {
+            self.warn_from_state("saved state has no valid month and call count");
+            unreadable_budget = true;
         }
-        inner.last_call = timestamp(s.get("last_call")).unwrap_or(0.0);
-        inner.fetched_at = timestamp(s.get("fetched_at")).unwrap_or(0.0);
+        // Nothing was fetched or called in the future: a clock that was wrong when the file was
+        // written (or a file that isn't ours) must not hold calls back, or keep old departures
+        // looking fresh.
+        let now = self.clock.now();
+        let (last_call, fetched_at) = (
+            timestamp(s.get("last_call")).unwrap_or(0.0),
+            timestamp(s.get("fetched_at")).unwrap_or(0.0),
+        );
+        // Written back below when it changed, or the next read of the file would clamp it to the
+        // later "now" again and the call would never fall due.
+        let from_the_future = last_call > now || fetched_at > now;
+        inner.last_call = last_call.min(now);
+        inner.fetched_at = fetched_at.min(now);
         let fetched = inner.fetched_at;
         inner.rows = match s.get("rows") {
             Some(Value::Array(rows)) => rows
                 .iter()
                 .take(MAX_DEPARTURES)
                 .filter_map(|row| {
-                    let (route, label) = (row.get("route")?.as_str()?, row.get("label")?.as_str()?);
+                    let (route, label) = (
+                        board_route(row.get("route")?.as_str()?),
+                        board_label(row.get("label")?.as_str()?),
+                    );
                     let times = match row.get("times") {
                         Some(Value::Array(t)) => t
                             .iter()
@@ -856,8 +890,8 @@ impl TransitApp {
                         _ => Vec::new(),
                     };
                     Some(Row {
-                        route: route.into(),
-                        label: label.into(),
+                        route,
+                        label,
                         times,
                     })
                 })
@@ -876,11 +910,15 @@ impl TransitApp {
                     let text = match l.get("status")?.as_str()? {
                         // Python wrote `text` for an alert only if it was a string; an alert
                         // without one is kept as an alert with empty text.
-                        "alert" => Some(
-                            l.get("text")
-                                .and_then(Value::as_str)
-                                .map_or_else(String::new, |t| t.chars().take(MAX_TEXT).collect()),
-                        ),
+                        "alert" => Some(l.get("text").and_then(Value::as_str).map_or_else(
+                            String::new,
+                            |t| {
+                                printable(
+                                    &t.chars().take(MAX_TEXT).collect::<String>(),
+                                    4 * MAX_TEXT,
+                                )
+                            },
+                        )),
                         "normal" => None,
                         _ => return None,
                     };
@@ -892,6 +930,22 @@ impl TransitApp {
                 .collect(),
             _ => Vec::new(),
         };
+        if unreadable_budget {
+            self.assume_spent(inner);
+        } else if from_the_future {
+            let _ = self.save(inner);
+        }
+    }
+
+    /// A state file that is there but whose budget can't be read: a file that is not ours, or
+    /// damaged. Starting from zero calls would let it be used to overspend the month's quota, and
+    /// refusing until it is "rewritten" would never end (a refused source never saves). So the
+    /// month is counted as spent, the file is rewritten that way, and calls resume next month
+    /// (or at once if the person deletes the file).
+    fn assume_spent(&self, inner: &mut Inner) {
+        inner.month = self.wall(self.clock.now()).month_key();
+        inner.calls = self.cfg.monthly_calls;
+        let _ = self.save(inner);
     }
 
     fn warn_from_state(&self, what: &str) {
@@ -903,7 +957,9 @@ impl TransitApp {
             .map_or_else(String::new, |n| n.to_string_lossy().into_owned());
         self.warn.warn_from(
             "the Transit state file",
-            format_args!("transit: ignoring {what} in {name}"),
+            format_args!(
+                "transit: {what} in {name}; this month's calls are counted as spent (delete the file to start again)"
+            ),
         );
     }
 
@@ -1087,8 +1143,14 @@ impl TransitRead for TransitApp {
             }
         }
         let inner = self.inner();
+        // After the refresh, which stamps its reading with a later time than `now` above.
+        let now = self.clock.now();
         let age = now - inner.fetched_at;
         let mut payload = Payload::new();
+        // A reading from the future (the clock was set back) is of unknown age: stale.
+        if age < 0.0 {
+            return payload;
+        }
         if !inner.lines.is_empty() && age <= LINES_STALE_S {
             let lines: Vec<Value> = inner
                 .lines

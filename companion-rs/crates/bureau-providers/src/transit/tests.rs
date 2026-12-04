@@ -624,17 +624,122 @@ fn state_with_impossible_numbers_is_cleaned() {
 }
 
 #[test]
-fn state_that_is_not_ours_is_ignored_and_never_crashes() {
-    for text in ["", "[1]", "not json", "{\"calls\": \"many\"}", "\u{0}\u{0}"] {
-        let r = rig(1000.0);
-        std::fs::write(r.dir.path().join("state.json"), text).unwrap();
+fn state_that_is_not_ours_never_crashes_and_costs_the_month() {
+    // A file that is there but has no readable budget is not a fresh start: that would let a
+    // damaged or planted file reset the count. The month is counted as spent.
+    let bad = [
+        "",
+        "[1]",
+        "not json",
+        "{\"calls\": \"many\"}",
+        "{\"month\": \"2026-11\"}",
+        "{\"month\": 5, \"calls\": 1}",
+        "{\"month\": \"2026-11\", \"calls\": -1}",
+        "\u{0}\u{0}",
+    ];
+    for text in bad {
+        let r = rig(ts(2026, 11, 30, 7, 0));
+        r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+        let path = r.dir.path().join("state.json");
+        std::fs::write(&path, text).unwrap();
         let app = again(&r);
-        assert_eq!(app.inner().calls, 0, "{text:?}");
+        assert_eq!(app.calls_this_month(), 1500, "{text:?}");
+        assert!(app.read().is_empty(), "{text:?}");
+        assert_eq!(r.web.calls(), 0, "{text:?}: nothing is spent");
+        // The file was rewritten that way, so the next month starts the count again.
+        let saved: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["month"], "2026-11", "{text:?}");
+        assert_eq!(saved["calls"], 1500, "{text:?}");
+        r.clock.set(ts(2026, 12, 1, 7, 0));
+        r.web.always(Ok(reply(ts(2026, 12, 1, 7, 0))));
+        let p = again(&r).read();
+        assert_eq!(r.web.calls(), 1, "{text:?}: calls resume in the new month");
+        assert_eq!(minutes(&p), [4, 9], "{text:?}");
     }
-    // far too big to be ours: never read whole
-    let r = rig(1000.0);
+    // far too big to be ours: never read whole, and the same
+    let r = rig(ts(2026, 11, 30, 7, 0));
     std::fs::write(r.dir.path().join("state.json"), vec![b' '; 2 * 1024 * 1024]).unwrap();
-    assert_eq!(again(&r).inner().calls, 0);
+    assert_eq!(again(&r).calls_this_month(), 1500);
+    // No file at all is a fresh start.
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    assert_eq!(r.app.calls_this_month(), 0);
+}
+
+#[test]
+fn a_state_from_the_future_is_clamped_and_never_holds_calls_back() {
+    let now = ts(2026, 11, 30, 7, 0);
+    let r = rig(now);
+    let future = now + 86_400.0 * 30.0;
+    let state = format!(
+        r#"{{"month": "2026-11", "calls": 2, "last_call": {future}, "fetched_at": {future},
+           "rows": [{{"route": "24", "label": "A", "times": [{}]}}], "lines": []}}"#,
+        now + 120.0
+    );
+    std::fs::write(r.dir.path().join("state.json"), state).unwrap();
+    let app = again(&r);
+    {
+        let inner = app.inner();
+        assert_eq!((inner.last_call, inner.fetched_at), (now, now));
+    }
+    // With the clamp a last call "next month" does not hold calls back: one is made once the
+    // interval since now has passed.
+    r.clock.advance(300.0);
+    r.web.always(Ok(reply(r.clock.now())));
+    app.read();
+    assert_eq!(r.web.calls(), 1);
+}
+
+#[test]
+fn a_reading_from_before_the_clock_was_set_back_is_stale_not_fresh() {
+    let now = ts(2026, 11, 30, 7, 0);
+    let r = rig(now);
+    r.web.always(Ok(reply(now)));
+    assert_eq!(minutes(&r.app.read()), [4, 9]);
+    r.clock.advance_wall(-3600.0);
+    let p = r.app.read();
+    assert!(
+        !p.contains_key("departures") && !p.contains_key("lines"),
+        "a negative age is of unknown age: {p:?}"
+    );
+}
+
+#[test]
+fn service_names_are_printable_and_fit_the_board() {
+    let data = json!({"route_departures": [
+        {"global_stop_id": "STM:1", "route_short_name": "2\u{1b}[31m4-LONGROUTE",
+         "merged_itineraries": [{"closest_stop": {"stop_name": format!("Sher\u{1b}[2Jbrooke\n{}", "x".repeat(80))},
+            "schedule_items": [{"departure_time": NOW + 120.0}]}]}]});
+    let rows = parse_departures(&data, &[AppStop::new("STM:1", "", "")], NOW);
+    assert_eq!(rows[0].route, "2[31m4-");
+    assert!(rows[0].label.len() <= 39 && rows[0].label.starts_with("Sher[2Jbrooke"));
+    assert!(!rows[0].label.chars().any(char::is_control));
+    // A configured route is matched as written, then shown clipped; a configured label too.
+    let data = json!({"route_departures": [bus("STM:1", "12345678901", &[2])]});
+    let rows = parse_departures(
+        &data,
+        &[AppStop::new("STM:1", "12345678901", &"é".repeat(40))],
+        NOW,
+    );
+    assert_eq!(rows[0].route, "1234567");
+    assert_eq!(rows[0].times.len(), 1, "the row is found by its full name");
+    assert_eq!(rows[0].label, "é".repeat(19));
+}
+
+#[test]
+fn route_and_label_read_back_from_the_state_file_are_cleaned_too() {
+    let r = rig(1000.0);
+    let state = format!(
+        r#"{{"month": "2026-12", "calls": 3, "last_call": 0, "fetched_at": 1000,
+        "rows": [{{"route": "2\u001b4-LONGROUTE", "label": "{}\u0007Station", "times": []}}],
+        "lines": [{{"id": "1", "status": "alert", "text": "Slow\u001b[0m down"}}]}}"#,
+        "y".repeat(80)
+    );
+    std::fs::write(r.dir.path().join("state.json"), state).unwrap();
+    let app = again(&r);
+    let inner = app.inner();
+    assert_eq!(inner.rows[0].route, "24-LONG");
+    assert_eq!(inner.rows[0].label, "y".repeat(39));
+    assert_eq!(inner.lines[0].text.as_deref(), Some("Slow[0m down"));
 }
 
 #[test]

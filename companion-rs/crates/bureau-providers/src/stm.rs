@@ -24,13 +24,12 @@ use bureau_core::feed::Payload;
 use bureau_core::secrets::Token;
 use bureau_core::text::{printable, scrub, strip_html};
 use bureau_core::throttle::WarnBudget;
-use prost::Message;
 use serde_json::Value;
 
-use crate::gtfs::FeedMessage;
+use crate::gtfs::{FeedMessage, read_feed};
 use crate::transit::{
     AppStop, Departure, MAX_DEPARTURES, MAX_MINUTES, MAX_TEXT, METRO_LINES, TransitRead,
-    departure_json, line_json, read_stops,
+    board_label, board_route, departure_json, line_json, read_stops,
 };
 use crate::web::{Backoff, Clock, WebError, WebGet};
 
@@ -45,10 +44,11 @@ const LINES_STALE_S: f64 = 30.0 * 60.0;
 const DEPARTURES_STALE_S: f64 = 3.0 * 60.0;
 const RETRY_FIRST_S: f64 = 60.0;
 const RETRY_CAP_S: f64 = 15.0 * 60.0;
-/// The status reply is a few hundred KB at most.
-pub const MAX_STATUS: usize = 4 * 1024 * 1024;
-/// The whole bus network's trip updates (Python's cap).
-pub const MAX_TRIPS: usize = 32 * 1024 * 1024;
+/// The status reply is a few hundred KB at most (Python's cap was 4 MiB).
+pub const MAX_STATUS: usize = 1024 * 1024;
+/// The whole bus network's trip updates: a few MB. Python's cap was 32 MiB; what is kept of it is
+/// only the configured stops (`gtfs::read_feed`), and the entities are counted.
+pub const MAX_TRIPS: usize = 8 * 1024 * 1024;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone)]
@@ -244,12 +244,12 @@ pub fn parse_departures(feed: &FeedMessage, stops: &[AppStop], now: f64) -> Vec<
             minutes.sort_unstable();
             minutes.truncate(MAX_MINUTES);
             rows.push(Departure {
-                route: route.into(),
-                label: if s.label.is_empty() {
+                route: board_route(route),
+                label: board_label(&if s.label.is_empty() {
                     format!("#{}", s.stop)
                 } else {
                     s.label.clone()
-                },
+                }),
                 minutes,
             });
         }
@@ -333,24 +333,32 @@ impl StmTransit {
 
     fn fetch_departures(&self, now: f64) -> Result<Vec<Departure>, Failure> {
         let body = self.get(TRIPS_URL, MAX_TRIPS)?;
-        let feed = FeedMessage::decode(body.as_slice()).map_err(|_| Failure {
-            text: "the reply is not a GTFS-realtime feed".into(),
+        let refuse = |text: String| Failure {
+            text,
             rejected: false,
-        })?;
-        // A feed that stopped updating would read as "nothing is coming": refuse it instead.
-        if let Some(made) = feed
+        };
+        // An empty body is a server that said nothing, not "nothing is coming".
+        if body.is_empty() {
+            return Err(refuse("the reply is empty".into()));
+        }
+        let feed = read_feed(&body, &|stop| self.cfg.stops.iter().any(|s| s.stop == stop))
+            .map_err(|e| refuse(e.to_string()))?;
+        // A feed that doesn't say when it was made, or that stopped updating, would read as
+        // "nothing is coming": refuse it instead.
+        let Some(made) = feed
             .header
             .as_ref()
             .and_then(|h| h.timestamp)
             .filter(|t| *t > 0)
-        {
-            let age = now - made as f64;
-            if age > DEPARTURES_STALE_S {
-                return Err(Failure {
-                    text: format!("the trip updates are {} min old", (age / 60.0) as u64),
-                    rejected: false,
-                });
-            }
+        else {
+            return Err(refuse("the trip updates carry no time".into()));
+        };
+        let age = now - made as f64;
+        if age > DEPARTURES_STALE_S {
+            return Err(refuse(format!(
+                "the trip updates are {} min old",
+                (age / 60.0) as u64
+            )));
         }
         Ok(parse_departures(&feed, &self.cfg.stops, now))
     }
