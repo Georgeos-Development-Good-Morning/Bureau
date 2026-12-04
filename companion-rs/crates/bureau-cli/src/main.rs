@@ -147,7 +147,13 @@ async fn real_main() -> std::process::ExitCode {
             no_verify,
         }) => update_command(&dir, &host, port, &file, force, !no_verify).await,
         Some(Command::CheckUpdate { board_version }) => {
-            let get = github_http::GithubHttp::new();
+            let get = match github_http::GithubHttp::new() {
+                Ok(g) => g,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
             let code = firmware::check_update(
                 &dir,
                 &cfg,
@@ -258,7 +264,8 @@ async fn self_update_command(
 ) -> std::process::ExitCode {
     let settings = updates::Settings::from_config(cfg);
     let exe = std::env::current_exe().unwrap_or_default();
-    let tmp = std::env::temp_dir();
+    // Never the shared temporary folder: the installer is staged in this user's own data folder.
+    let tmp = bureau_core::private::updates_dir();
     let (token, key) = (github_token(), selfupdate::publisher_key());
     let cx = self_update::Context {
         dir,
@@ -269,7 +276,13 @@ async fn self_update_command(
         tmp: &tmp,
         key: key.as_ref(),
     };
-    let get = github_http::GithubHttp::new();
+    let get = match github_http::GithubHttp::new() {
+        Ok(g) => g,
+        Err(e) => {
+            eprintln!("{e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
     exit_code(self_update::run(&cx, check, &get, &selfupdate::spawn, &mut console::Stdio).await)
 }
 

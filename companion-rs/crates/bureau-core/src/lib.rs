@@ -19,6 +19,7 @@ pub mod pairing;
 pub mod paths;
 pub mod peek;
 pub mod poller;
+pub mod private;
 pub mod protocol;
 pub mod reconnect;
 pub mod releases;

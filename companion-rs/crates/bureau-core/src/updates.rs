@@ -14,6 +14,8 @@ use crate::text::printable;
 
 pub const ASSET_NAME: &str = "bureau.bin";
 pub const STATE_FILE: &str = "updates-state.json";
+/// The Python companion's state file is a few versions long; more than this isn't it.
+const STATE_LIMIT: u64 = 16 * 1024;
 pub const RELEASES_REPO: &str = "Georgeos-Development-Good-Morning/Bureau";
 
 /// `none` no release, `current`, `declined`, `available`, `failed`.
@@ -75,8 +77,7 @@ impl Settings {
 
 /// Versions answered "Not now" to, by the Python companion's offer.
 pub fn declined(dir: &Path, tag: &str) -> bool {
-    std::fs::read_to_string(dir.join(STATE_FILE))
-        .ok()
+    crate::text::read_capped(&dir.join(STATE_FILE), STATE_LIMIT)
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .and_then(|v| {
             v.get("declined")
@@ -274,6 +275,19 @@ mod tests {
         assert!(!declined(dir.path(), "v0.3.19"));
         std::fs::write(dir.path().join(STATE_FILE), "garbage").unwrap();
         assert!(!declined(dir.path(), "v0.3.18"));
+    }
+
+    #[test]
+    fn a_state_file_over_the_cap_declines_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = format!(
+            "{{\"declined\":[\"v0.3.18\"],\"pad\":\"{}\"}}",
+            "x".repeat(STATE_LIMIT as usize)
+        );
+        std::fs::write(dir.path().join(STATE_FILE), big).unwrap();
+        assert!(!declined(dir.path(), "v0.3.18"));
+        std::fs::write(dir.path().join(STATE_FILE), r#"{"declined":["v0.3.18"]}"#).unwrap();
+        assert!(declined(dir.path(), "v0.3.18"));
     }
 
     #[test]

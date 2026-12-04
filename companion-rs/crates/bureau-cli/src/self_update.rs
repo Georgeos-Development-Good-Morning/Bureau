@@ -3,8 +3,9 @@
 
 use std::path::Path;
 
-use bureau_core::releases::Get;
+use bureau_core::releases::{self, Get};
 use bureau_core::selfupdate::{self, Launch, NO_PUBLISHER, UPDATE_HINT};
+use bureau_core::text::printable;
 
 use crate::console::Console;
 
@@ -48,9 +49,17 @@ pub async fn run(
         ));
         return 0;
     };
+    // What GitHub sent is printed only as a plain, GitHub-hosted address without control
+    // characters; anything else is left out.
+    let page = if releases::allowed_start(&offer.page) {
+        format!(": {}", printable(&offer.page, 200))
+    } else {
+        String::new()
+    };
     con.say(&format!(
-        "Bureau {} is available (you have {}): {}",
-        offer.version, cx.current, offer.page
+        "Bureau {} is available (you have {}){page}",
+        printable(&offer.version, 40),
+        printable(cx.current, 40),
     ));
     if check_only {
         return 0;
@@ -63,18 +72,29 @@ pub async fn run(
         con.say(NO_PUBLISHER);
         return 0;
     }
+    if bureau_core::private::is_elevated() {
+        con.say(bureau_core::private::ELEVATED_REFUSAL);
+        return 1;
+    }
     let yes = con.ask("Download and install it now? [y/N] ");
     if !matches!(yes.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
         return 0;
     }
     match selfupdate::install(
-        get, cx.repo, cx.token, cx.key, &offer, cx.exe, cx.tmp, launch,
+        get, cx.repo, cx.token, cx.key, &offer, cx.current, cx.exe, cx.tmp, launch,
     )
     .await
     {
-        Ok(_) => {
+        Ok(started) => {
             con.say("the installer is running; Bureau restarts when it is done");
-            0
+            // Keep the installer's file held until its process has ended.
+            match started.wait() {
+                Ok(Some(status)) if !status.success() => {
+                    con.say(&format!("the installer ended with {status}"));
+                    1
+                }
+                _ => 0,
+            }
         }
         Err(e) => {
             con.say(&format!("update failed: {e}"));
@@ -208,6 +228,43 @@ mod tests {
         assert!(con.asked.is_empty());
     }
 
+    /// The same world, with the release's web page address replaced.
+    fn with_page(mut g: Github, page: &str) -> Github {
+        let list = "https://api.github.com/repos/o/r/releases?per_page=30".to_string();
+        let mut v: serde_json::Value = serde_json::from_slice(&g.0[&list]).unwrap();
+        v[0]["html_url"] = page.into();
+        g.0.insert(list, serde_json::to_vec(&v).unwrap());
+        g
+    }
+
+    #[tokio::test]
+    async fn the_release_page_is_printed_only_if_it_is_githubs_and_without_control_characters() {
+        let (private, public) = generate_key().unwrap();
+        let launch = |_: &Path, _: &[String]| panic!("nothing to run");
+        for (page, want) in [
+            (
+                "https://github.com/o/r/releases/tag/v0.4.0\x1b[31m\nFORGED",
+                "Bureau 0.4.0 is available (you have 0.3.0): https://github.com/o/r/releases/tag/v0.4.0[31mFORGED",
+            ),
+            (
+                "https://evil.example/\x1b]0;owned\x07",
+                "Bureau 0.4.0 is available (you have 0.3.0)",
+            ),
+            (
+                "javascript:alert(1)",
+                "Bureau 0.4.0 is available (you have 0.3.0)",
+            ),
+            ("", "Bureau 0.4.0 is available (you have 0.3.0)"),
+        ] {
+            let e = env(true);
+            let mut con = Script::default();
+            let c = cx(&e, Some(&public));
+            let g = with_page(world(&private, b"installer"), page);
+            assert_eq!(run(&c, true, &g, &launch, &mut con).await, 0);
+            assert_eq!(con.said, [want], "{page:?}");
+        }
+    }
+
     #[tokio::test]
     async fn only_a_yes_installs_and_the_installer_gets_the_agreed_arguments() {
         let (private, public) = generate_key().unwrap();
@@ -218,7 +275,7 @@ mod tests {
             let launched = Mutex::new(Vec::<Vec<String>>::new());
             let launch = |_: &Path, a: &[String]| {
                 launched.lock().unwrap().push(a.to_vec());
-                Ok(())
+                Ok(None)
             };
             assert_eq!(
                 run(&c, false, &world(&private, b"installer"), &launch, &mut con).await,

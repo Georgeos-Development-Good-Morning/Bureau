@@ -17,7 +17,10 @@
 //! `Bureau-Setup-<version>.exe` and is started as `Bureau-Setup-<version>.exe /S /UPDATE=1`:
 //! `/S` silent, `/UPDATE=1` close a running Bureau, then start the tray again. It writes
 //! `installed.marker` next to `Bureau.exe`; only a program that has that file beside it updates
-//! itself (a cargo build or a copied exe is told to update its own way).
+//! itself (a cargo build or a copied exe is told to update its own way). The installer is
+//! per-user (`asInvoker`, never `requireAdministrator`): it is staged in a folder only this user
+//! can enter (`private::updates_dir`), started with the system directory as its working
+//! directory, and an elevated Bureau refuses to start it at all.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -26,6 +29,7 @@ use serde_json::Value;
 
 use crate::atomic;
 use crate::releases::{self, Get, Release, ReleaseError};
+use crate::text::printable;
 use crate::tls::sha256_hex;
 
 pub const MAX_BYTES: usize = 300 * 1024 * 1024;
@@ -38,6 +42,8 @@ pub const UPDATE_HINT: &str =
     "this copy of Bureau wasn't installed by its installer: update it the way you installed it";
 pub const NO_PUBLISHER: &str = "this build has no release key compiled in (BUREAU_RELEASE_PUBKEY), so it can't check who published an update; download the installer from the release page";
 const MANIFEST_LIMIT: usize = 4096;
+/// `update-state.json` holds one skipped version: anything bigger is not ours.
+const STATE_LIMIT: u64 = 16 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The publisher's Ed25519 public key (64 hex digits), fixed when this program was built.
@@ -83,6 +89,20 @@ pub fn is_installer(name: &str) -> bool {
         && lower.ends_with(".exe")
 }
 
+/// The installer of release `tag`: `Bureau-Setup-<tag's version>` (any case), then `.exe`, or `-`
+/// and a suffix (`-x64`) ending in `.exe`. `Bureau-Setup-0.4.01.exe` is not release 0.4.0's.
+pub fn installer_matches_tag(asset: &str, tag: &str) -> bool {
+    let version = tag.trim().trim_start_matches(['v', 'V']);
+    if version.is_empty() || !is_installer(asset) {
+        return false;
+    }
+    let lower = asset.to_ascii_lowercase();
+    let prefix = format!("bureau-setup-{}", version.to_ascii_lowercase());
+    lower
+        .strip_prefix(&prefix)
+        .is_some_and(|rest| rest == ".exe" || (rest.starts_with('-') && rest.ends_with(".exe")))
+}
+
 /// The name is a plain file name: no folder, no drive, no stream.
 fn plain_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['/', '\\', ':', '\0']) && name != "." && name != ".."
@@ -91,8 +111,7 @@ fn plain_name(name: &str) -> bool {
 // ---- state -----------------------------------------------------------------------------
 
 pub fn load_state(dir: &Path) -> Value {
-    std::fs::read_to_string(dir.join(STATE_FILE))
-        .ok()
+    crate::text::read_capped(&dir.join(STATE_FILE), STATE_LIMIT)
         .and_then(|t| serde_json::from_str::<Value>(&t).ok())
         .filter(Value::is_object)
         .unwrap_or_else(|| Value::Object(Default::default()))
@@ -186,6 +205,7 @@ pub fn verify_manifest(
         || size == 0
         || !plain_name(&asset)
         || releases::parse_version(&tag).is_none()
+        || !installer_matches_tag(&asset, &tag)
     {
         return refuse("the signed release manifest has values that can't be used");
     }
@@ -227,7 +247,10 @@ pub async fn signed_manifest(
     if m.tag != offer.tag || m.asset != offer.name {
         return refuse(format!(
             "the signed manifest is for {} {}, not {} {}",
-            m.tag, m.asset, offer.tag, offer.name
+            printable(&m.tag, 40),
+            printable(&m.asset, 80),
+            printable(&offer.tag, 40),
+            printable(&offer.name, 80)
         ));
     }
     Ok(m)
@@ -261,10 +284,11 @@ pub fn sign_release(
     if releases::parse_version(tag).is_none()
         || !is_installer(asset)
         || !plain_name(asset)
+        || !installer_matches_tag(asset, tag)
         || installer.is_empty()
     {
         return refuse(
-            "a release needs a version tag (v1.2.3), an installer named Bureau-Setup-<version>.exe, and the installer's bytes",
+            "a release needs a version tag (v1.2.3), an installer named Bureau-Setup-<that version>.exe, and the installer's bytes",
         );
     }
     let manifest = serde_json::json!({"v": 1, "tag": tag, "asset": asset, "size": installer.len(), "sha256": sha256_hex(installer)})
@@ -288,27 +312,29 @@ pub fn installer_command(path: &Path) -> (PathBuf, Vec<String>) {
     )
 }
 
-/// How the installer is started: an argv, never a shell. Tests pass their own.
-pub type Launch<'a> = &'a (dyn Fn(&Path, &[String]) -> std::io::Result<()> + Sync);
+/// How the installer is started: an argv, never a shell. It gives back the running process, if
+/// there is one to wait for. Tests pass their own.
+pub type Launch<'a> =
+    &'a (dyn Fn(&Path, &[String]) -> std::io::Result<Option<std::process::Child>> + Sync);
 
+/// Starts the installer in the system directory (so nothing in a folder somebody else could
+/// write is on its DLL search path), with no shell.
 #[rustfmt::skip] // the test below looks for this exact call: an argv, never a shell
-pub fn spawn(path: &Path, args: &[String]) -> std::io::Result<()> {
-    std::process::Command::new(path).args(args).spawn().map(|_| ())
+pub fn spawn(path: &Path, args: &[String]) -> std::io::Result<Option<std::process::Child>> {
+    std::process::Command::new(path).args(args).current_dir(crate::private::system_dir()).spawn().map(Some)
 }
 
-/// A new folder only this user can enter (0700 where that means something; on Windows the
-/// per-user temporary folder is already private to the account).
+/// A new, randomly named folder under `parent` that only this user can enter (0700; on Windows
+/// a protected DACL with the user's SID alone, set before anything is written in it).
 fn staging_dir(parent: &Path) -> std::io::Result<PathBuf> {
-    for n in 0..100 {
-        let dir = parent.join(format!("bureau-update-{}-{n}", std::process::id()));
-        #[allow(unused_mut)] // only unix sets a mode
-        let mut builder = std::fs::DirBuilder::new();
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::DirBuilderExt;
-            builder.mode(0o700);
-        }
-        match builder.create(&dir) {
+    use ring::rand::SecureRandom;
+    for _ in 0..100 {
+        let mut random = [0u8; 16];
+        ring::rand::SystemRandom::new()
+            .fill(&mut random)
+            .map_err(|_| std::io::Error::other("no random numbers"))?;
+        let dir = parent.join(format!("u-{}", crate::tls::hex(&random)));
+        match crate::private::create_private_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
@@ -317,9 +343,8 @@ fn staging_dir(parent: &Path) -> std::io::Result<PathBuf> {
     Err(std::io::Error::other("no free staging folder"))
 }
 
-/// Opens the staged installer for reading. On Windows, other programs may not write to it or
-/// delete it for as long as the handle lives (read-only sharing), so what was read through the
-/// handle is what the system then runs.
+/// Opens the staged installer for reading. On Windows (read-only sharing) no other program can
+/// open it for writing or delete it for as long as the handle lives.
 fn open_held(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -331,15 +356,36 @@ fn open_held(path: &Path) -> std::io::Result<std::fs::File> {
     options.open(path)
 }
 
-/// Stage the installer, then check the file on disk (not the downloaded copy) against the
-/// signed manifest while holding it, and start it before letting go: there is no moment between
-/// the check and the start when another program could swap the file.
+/// The installer that was started. While this value lives, its file is held open (on Windows,
+/// nobody can write to it or delete it), so keep it until the installer's process has ended:
+/// `wait`.
+#[derive(Debug)]
+pub struct Started {
+    pub path: PathBuf,
+    _held: std::fs::File,
+    child: Option<std::process::Child>,
+}
+
+impl Started {
+    /// Waits for the installer's process, holding its file the whole time. None when the launch
+    /// gave no process to wait for. (An installer told to close this very program may end it
+    /// first: then the handle goes with the process.)
+    pub fn wait(mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        self.child.as_mut().map(|c| c.wait()).transpose()
+    }
+}
+
+/// Stage the installer, check the file on disk (not the downloaded copy) against the signed
+/// manifest through a handle that is kept open, and start it. What is checked is what was read
+/// through that handle, and while the handle is open (on Windows) no other program can change or
+/// delete the file; this is not a promise about anything that happens once the handle is
+/// closed, so the handle goes to the caller, who keeps it until the installer has exited.
 fn stage_and_start(
     data: &[u8],
     manifest: &Manifest,
     dest: &Path,
     launch: Launch<'_>,
-) -> Result<(), UpdateError> {
+) -> Result<Started, UpdateError> {
     use std::io::Read;
     let io = |e: std::io::Error| UpdateError::Io(e.kind().to_string());
     atomic::write(dest, data).map_err(io)?;
@@ -353,13 +399,18 @@ fn stage_and_start(
         return refuse("the installer changed on disk before it could be started: not installed");
     }
     let (path, args) = installer_command(dest);
-    let started = launch(&path, &args).map_err(io);
-    drop(held);
-    started
+    let child = launch(&path, &args).map_err(io)?;
+    Ok(Started {
+        path,
+        _held: held,
+        child,
+    })
 }
 
 /// Verify, download, check, and start the installer. Everything is checked before a byte is
-/// written to disk, and nothing is started that was not.
+/// written to disk, and nothing is started that was not. Refuses when this process is elevated
+/// (the installer would be too), when the release isn't strictly newer than `current`, and when
+/// the installer isn't named for the release's own version.
 #[allow(clippy::too_many_arguments)] // the callers and tests pass the pieces separately
 pub async fn install(
     get: &dyn Get,
@@ -367,20 +418,36 @@ pub async fn install(
     token: &str,
     key: Option<&[u8; 32]>,
     offer: &Release,
+    current: &str,
     exe: &Path,
     tmp: &Path,
     launch: Launch<'_>,
-) -> Result<PathBuf, UpdateError> {
+) -> Result<Started, UpdateError> {
+    crate::private::refuse_if_elevated(crate::private::is_elevated())
+        .map_err(|e| UpdateError::Refused(e.to_string()))?;
     if !is_installed_build(exe) {
         return refuse(UPDATE_HINT);
     }
     let Some(key) = key else {
         return refuse(NO_PUBLISHER);
     };
-    if !is_installer(&offer.name) || !plain_name(&offer.name) {
+    if !releases::is_newer(Some(&offer.tag), Some(current)) {
+        return refuse(format!(
+            "release {} isn't newer than {}: not installed",
+            printable(&offer.tag, 40),
+            printable(current, 40)
+        ));
+    }
+    if !is_installer(&offer.name)
+        || !plain_name(&offer.name)
+        || !installer_matches_tag(&offer.name, &offer.tag)
+    {
         return refuse("bad asset name");
     }
     let manifest = signed_manifest(get, repo, token, key, offer).await?;
+    if !releases::is_newer(Some(&manifest.tag), Some(current)) {
+        return refuse("the signed manifest isn't for a newer release: not installed");
+    }
     let max = MAX_BYTES.min(
         usize::try_from(manifest.size)
             .unwrap_or(usize::MAX)
@@ -392,11 +459,13 @@ pub async fn install(
     }
     let staging = staging_dir(tmp).map_err(|e| UpdateError::Io(e.to_string()))?;
     let dest = staging.join(&offer.name);
-    if let Err(e) = stage_and_start(&data, &manifest, &dest, launch) {
-        let _ = std::fs::remove_dir_all(&staging);
-        return Err(e);
+    match stage_and_start(&data, &manifest, &dest, launch) {
+        Ok(started) => Ok(started),
+        Err(e) => {
+            let _ = std::fs::remove_dir_all(&staging);
+            Err(e)
+        }
     }
-    Ok(dest)
 }
 
 #[cfg(test)]
@@ -699,14 +768,17 @@ mod tests {
         fn new() -> Self {
             Self(Mutex::new(Vec::new()))
         }
-        fn launch(&self) -> impl Fn(&Path, &[String]) -> std::io::Result<()> + Sync + '_ {
+        fn launch(
+            &self,
+        ) -> impl Fn(&Path, &[String]) -> std::io::Result<Option<std::process::Child>> + Sync + '_
+        {
             |p, a| {
                 self.0.lock().unwrap().push((
                     p.to_path_buf(),
                     a.to_vec(),
                     std::fs::read(p).unwrap(),
                 ));
-                Ok(())
+                Ok(None)
             }
         }
     }
@@ -719,7 +791,9 @@ mod tests {
         l: &Launches,
     ) -> Result<PathBuf, UpdateError> {
         let offer = check(f, "o/r", "", "0.3.0", None).await.unwrap().unwrap();
-        install(f, "o/r", "", key, &offer, exe, tmp, &l.launch()).await
+        install(f, "o/r", "", key, &offer, "0.3.0", exe, tmp, &l.launch())
+            .await
+            .map(|started| started.path.clone())
     }
 
     #[tokio::test]
@@ -744,6 +818,16 @@ mod tests {
         assert_eq!(launched[0].2, b"installer bytes");
         assert_eq!(dest.file_name().unwrap(), "Bureau-Setup-0.4.0.exe");
         assert!(dest.starts_with(tmp.path()));
+        // Staged in a randomly named folder that only this user can enter.
+        let staging = dest.parent().unwrap();
+        let name = staging.file_name().unwrap().to_str().unwrap();
+        assert!(
+            name.len() == 34
+                && name.starts_with("u-")
+                && name[2..].bytes().all(|b| b.is_ascii_hexdigit()),
+            "{name}"
+        );
+        assert!(crate::private::is_owner_only(staging).unwrap());
     }
 
     #[tokio::test]
@@ -898,7 +982,9 @@ mod tests {
         let f = world(&key, "v0.4.0", b"installer", b"installer");
         let offer = check(&f, "o/r", "", "0.3.0", None).await.unwrap().unwrap();
         let failing = |_: &Path, _: &[String]| {
-            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+            Err::<Option<std::process::Child>, _>(std::io::Error::from(
+                std::io::ErrorKind::PermissionDenied,
+            ))
         };
         let e = install(
             &f,
@@ -906,6 +992,7 @@ mod tests {
             "",
             Some(&pubkey(&key)),
             &offer,
+            "0.3.0",
             &installed_exe(app.path()),
             tmp.path(),
             &failing,
@@ -928,15 +1015,21 @@ mod tests {
         let started = Mutex::new(0);
         let launch = |_: &Path, _: &[String]| {
             *started.lock().unwrap() += 1;
-            Ok(())
+            Ok(None)
         };
         let dest = dir.path().join("Bureau-Setup-1.0.0.exe");
         // What reaches the disk is not what the manifest describes: never started.
         let e = stage_and_start(b"other bytes", &m(b"signed bytes"), &dest, &launch).unwrap_err();
         assert!(matches!(e, UpdateError::Refused(_)), "{e}");
         assert_eq!(*started.lock().unwrap(), 0);
-        stage_and_start(b"signed bytes", &m(b"signed bytes"), &dest, &launch).unwrap();
+        let held = stage_and_start(b"signed bytes", &m(b"signed bytes"), &dest, &launch).unwrap();
         assert_eq!(*started.lock().unwrap(), 1);
+        assert_eq!(held.path, dest);
+        assert_eq!(
+            held.wait().unwrap(),
+            None,
+            "no process, nothing to wait for"
+        );
     }
 
     #[test]
@@ -950,5 +1043,169 @@ mod tests {
         for word in ["sh -c", "cmd /c", "cmd.exe", "powershell", "shell(true)"] {
             assert!(!code.to_lowercase().contains(word), "{word}");
         }
+    }
+
+    #[test]
+    fn an_installer_is_named_for_the_release_it_belongs_to() {
+        for (asset, tag, ok) in [
+            ("Bureau-Setup-0.4.0.exe", "v0.4.0", true),
+            ("bureau-setup-0.4.0.EXE", "V0.4.0", true),
+            ("BUREAU-SETUP-0.4.0-x64.exe", "v0.4.0", true),
+            ("Bureau-Setup-0.4.0.exe", "0.4.0", true),
+            ("Bureau-Setup-0.4.1.exe", "v0.4.0", false),
+            ("Bureau-Setup-0.4.01.exe", "v0.4.0", false),
+            ("Bureau-Setup-0.4.0.1.exe", "v0.4.0", false),
+            ("Bureau-Setup-0.4.exe", "v0.4.0", false),
+            ("Bureau-Setup-0.5.0.exe", "v0.4.0", false),
+            ("evil.exe", "v0.4.0", false),
+            ("Bureau-Setup-0.4.0.msi", "v0.4.0", false),
+            ("Bureau-Setup-.exe", "v", false),
+        ] {
+            assert_eq!(installer_matches_tag(asset, tag), ok, "{asset} for {tag}");
+        }
+    }
+
+    #[test]
+    fn the_name_must_fit_the_tag_when_signing_and_when_verifying() {
+        let (private, public) = generate_key().unwrap();
+        // Signing: another version's name, or one that isn't an installer, is refused.
+        assert!(sign_release(&private, "v0.4.0", "Bureau-Setup-0.5.0.exe", b"x").is_err());
+        assert!(sign_release(&private, "v0.4.0", "Bureau-Setup-0.4.0.exe", b"x").is_ok());
+        // Verifying: a manifest signed by the right key but naming another version's installer.
+        let pair = Ed25519KeyPair::from_pkcs8(&private).unwrap();
+        let bytes = manifest_json("v0.4.0", "Bureau-Setup-0.3.0.exe", b"x");
+        let sig = b64(pair.sign(&bytes).as_ref());
+        assert!(matches!(
+            verify_manifest(&public, &bytes, &sig),
+            Err(UpdateError::Refused(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn a_release_that_is_not_newer_than_the_running_program_is_never_installed() {
+        let key = keypair();
+        let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let f = world(&key, "v0.4.0", b"installer", b"installer");
+        let offer = check(&f, "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        let l = Launches::new();
+        for current in ["0.4.0", "0.5.0", "junk"] {
+            let e = install(
+                &f,
+                "o/r",
+                "",
+                Some(&pubkey(&key)),
+                &offer,
+                current,
+                &installed_exe(app.path()),
+                tmp.path(),
+                &l.launch(),
+            )
+            .await
+            .unwrap_err();
+            assert!(e.to_string().contains("isn't newer"), "{current}: {e}");
+        }
+        assert!(l.0.lock().unwrap().is_empty());
+        assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    #[tokio::test]
+    async fn an_offer_whose_name_does_not_fit_its_tag_is_never_installed() {
+        let key = keypair();
+        let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let f = world(&key, "v0.4.0", b"installer", b"installer");
+        let mut offer = check(&f, "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        offer.name = "Bureau-Setup-9.9.9.exe".into();
+        let l = Launches::new();
+        let e = install(
+            &f,
+            "o/r",
+            "",
+            Some(&pubkey(&key)),
+            &offer,
+            "0.3.0",
+            &installed_exe(app.path()),
+            tmp.path(),
+            &l.launch(),
+        )
+        .await
+        .unwrap_err();
+        assert!(e.to_string().contains("bad asset name"), "{e}");
+        assert!(l.0.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn names_from_the_network_are_printed_without_control_characters() {
+        let key = keypair();
+        let f = world(&key, "v0.4.0", b"installer", b"installer");
+        let mut offer = check(&f, "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        offer.name = "Bureau-Setup-0.4.0.exe\x1b[31m\nFORGED: ok".into();
+        let e = signed_manifest(&f, "o/r", "", &pubkey(&key), &offer)
+            .await
+            .unwrap_err();
+        let text = e.to_string();
+        assert!(text.contains("the signed manifest is for"), "{text}");
+        assert!(
+            !text.contains(['\x1b', '\n', '\r']),
+            "no control character: {text:?}"
+        );
+    }
+
+    #[test]
+    fn a_state_file_that_is_too_big_is_not_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let big = format!(
+            "{{\"skipped\":\"0.4.0\",\"pad\":\"{}\"}}",
+            "x".repeat(STATE_LIMIT as usize)
+        );
+        std::fs::write(dir.path().join(STATE_FILE), big).unwrap();
+        assert_eq!(load_state(dir.path()), serde_json::json!({}));
+        std::fs::write(dir.path().join(STATE_FILE), r#"{"skipped":"0.4.0"}"#).unwrap();
+        assert_eq!(load_state(dir.path())["skipped"], "0.4.0");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn waiting_waits_for_the_installers_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = b"signed bytes";
+        let m = Manifest {
+            tag: "v1.0.0".into(),
+            asset: "Bureau-Setup-1.0.0.exe".into(),
+            size: body.len() as u64,
+            sha256: sha256_hex(body),
+        };
+        let launch = |_: &Path, _: &[String]| {
+            std::process::Command::new("sh")
+                .args(["-c", "exit 3"])
+                .spawn()
+                .map(Some)
+        };
+        let dest = dir.path().join("Bureau-Setup-1.0.0.exe");
+        let started = stage_and_start(body, &m, &dest, &launch).unwrap();
+        let status = started.wait().unwrap().unwrap();
+        assert_eq!(status.code(), Some(3));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_file_cannot_be_changed_or_deleted_while_the_installer_is_held() {
+        let dir = tempfile::tempdir().unwrap();
+        let body = b"signed bytes";
+        let m = Manifest {
+            tag: "v1.0.0".into(),
+            asset: "Bureau-Setup-1.0.0.exe".into(),
+            size: body.len() as u64,
+            sha256: sha256_hex(body),
+        };
+        let launch = |_: &Path, _: &[String]| Ok(None);
+        let dest = dir.path().join("Bureau-Setup-1.0.0.exe");
+        let started = stage_and_start(body, &m, &dest, &launch).unwrap();
+        assert!(std::fs::remove_file(&dest).is_err(), "deleted while held");
+        assert!(
+            std::fs::OpenOptions::new().write(true).open(&dest).is_err(),
+            "opened for writing while held"
+        );
+        drop(started);
+        assert!(std::fs::remove_file(&dest).is_ok(), "free once released");
     }
 }

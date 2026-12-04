@@ -41,6 +41,19 @@ pub fn printable(text: &str, max_bytes: usize) -> String {
     clip_utf8(&kept, max_bytes).to_string()
 }
 
+/// A text file read at most `max_bytes` deep: None when it can't be read, isn't UTF-8, or is
+/// bigger than that (a state file that big isn't ours; it is never read whole into memory).
+pub fn read_capped(path: &std::path::Path, max_bytes: u64) -> Option<String> {
+    use std::io::Read;
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(max_bytes.saturating_add(1))
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= max_bytes).then_some(text)
+}
+
 /// `text` with every secret of 4 bytes or more replaced by `[redacted]`.
 pub fn scrub(text: &str, secrets: &[&str]) -> String {
     // Longest first, so a secret that contains another is hidden whole, not left in pieces.
@@ -92,5 +105,17 @@ mod tests {
         let s = scrub("bad token abcd1234 sent abcd1234", &["abcd1234", ""]);
         assert_eq!(s, "bad token [redacted] sent [redacted]");
         assert_eq!(scrub("short", &["ab"]), "short"); // under 4 bytes: not a secret worth hiding
+    }
+
+    #[test]
+    fn a_file_is_read_only_up_to_its_cap() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("f");
+        std::fs::write(&p, "12345").unwrap();
+        assert_eq!(read_capped(&p, 5).as_deref(), Some("12345"));
+        assert_eq!(read_capped(&p, 4), None, "one byte over");
+        assert_eq!(read_capped(&dir.path().join("none"), 5), None);
+        std::fs::write(&p, [0xff, 0xfe]).unwrap();
+        assert_eq!(read_capped(&p, 5), None, "not text");
     }
 }

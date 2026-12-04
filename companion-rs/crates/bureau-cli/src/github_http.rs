@@ -21,29 +21,33 @@ fn redirect_allowed(url: &reqwest::Url, hops: usize) -> bool {
     hops <= MAX_REDIRECTS && releases::allowed_redirect(url.as_str())
 }
 
-impl GithubHttp {
-    pub fn new() -> Self {
-        // reqwest is built without a bundled TLS provider: use the one this program uses.
-        let _ = rustls::crypto::ring::default_provider().install_default();
-        let policy = Policy::custom(|attempt| {
-            if redirect_allowed(attempt.url(), attempt.previous().len()) {
-                attempt.follow()
-            } else {
-                attempt.error("redirected to a host that isn't GitHub's")
-            }
-        });
-        let client = reqwest::Client::builder()
-            .redirect(policy)
-            .user_agent(USER_AGENT)
-            .build()
-            .unwrap_or_else(|_| reqwest::Client::new());
-        Self { client }
-    }
+/// The client with `policy` for redirects. If it can't be built there is no client: never a
+/// default one (which would follow any redirect, anywhere).
+fn build_client(policy: Policy) -> Result<reqwest::Client, reqwest::Error> {
+    // reqwest is built without a bundled TLS provider: use the one this program uses.
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    reqwest::Client::builder()
+        .redirect(policy)
+        .user_agent(USER_AGENT)
+        .build()
 }
 
-impl Default for GithubHttp {
-    fn default() -> Self {
-        Self::new()
+fn github_only_policy() -> Policy {
+    Policy::custom(|attempt| {
+        if redirect_allowed(attempt.url(), attempt.previous().len()) {
+            attempt.follow()
+        } else {
+            attempt.error("redirected to a host that isn't GitHub's")
+        }
+    })
+}
+
+impl GithubHttp {
+    /// Fails (with a text that carries no address) if the HTTP client can't be built.
+    pub fn new() -> Result<Self, String> {
+        let client = build_client(github_only_policy())
+            .map_err(|e| format!("couldn't set up the HTTPS client: {}", e.without_url()))?;
+        Ok(Self { client })
     }
 }
 
@@ -168,8 +172,8 @@ mod tests {
         .into_bytes()
     }
 
-    fn client() -> reqwest::Client {
-        GithubHttp::new().client
+    fn client() -> GithubHttp {
+        GithubHttp::new().unwrap()
     }
 
     #[tokio::test]
@@ -177,7 +181,7 @@ mod tests {
         let (port, heads) = serve(http("200 OK", "hello")).await;
         let url = format!("http://127.0.0.1:{port}/x");
         let got = fetch(
-            &client(),
+            &client().client,
             &url,
             &[("Accept", "text/plain".into())],
             100,
@@ -198,12 +202,12 @@ mod tests {
         let (port, _) = serve(http("404 Not Found", "")).await;
         let url = format!("http://127.0.0.1:{port}/x");
         assert_eq!(
-            fetch(&client(), &url, &[], 100, Duration::from_secs(5)).await,
+            fetch(&client().client, &url, &[], 100, Duration::from_secs(5)).await,
             Err(GetError::Status(404))
         );
         let (port, _) = serve(http("200 OK", &"x".repeat(5000))).await;
         let url = format!("http://127.0.0.1:{port}/x");
-        let e = fetch(&client(), &url, &[], 1024, Duration::from_secs(5))
+        let e = fetch(&client().client, &url, &[], 1024, Duration::from_secs(5))
             .await
             .unwrap_err();
         assert!(
@@ -218,7 +222,7 @@ mod tests {
         .into_bytes();
         let (port, _) = serve(raw).await;
         let url = format!("http://127.0.0.1:{port}/x");
-        let e = fetch(&client(), &url, &[], 1024, Duration::from_secs(5))
+        let e = fetch(&client().client, &url, &[], 1024, Duration::from_secs(5))
             .await
             .unwrap_err();
         assert!(
@@ -234,7 +238,7 @@ mod tests {
                 .to_vec();
         let (port, _) = serve(raw).await;
         let url = format!("http://127.0.0.1:{port}/x");
-        let e = fetch(&client(), &url, &[], 1000, Duration::from_secs(5))
+        let e = fetch(&client().client, &url, &[], 1000, Duration::from_secs(5))
             .await
             .unwrap_err();
         assert!(matches!(e, GetError::Failed(_)), "{e:?}");
@@ -253,16 +257,22 @@ mod tests {
         });
         let url = format!("http://127.0.0.1:{port}/x");
         let started = std::time::Instant::now();
-        let e = fetch(&client(), &url, &[], 1000, Duration::from_millis(300))
-            .await
-            .unwrap_err();
+        let e = fetch(
+            &client().client,
+            &url,
+            &[],
+            1000,
+            Duration::from_millis(300),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e, GetError::Failed("GitHub timed out".into()));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
     #[tokio::test]
     async fn only_githubs_https_hosts_are_ever_asked() {
-        let g = GithubHttp::new();
+        let g = GithubHttp::new().unwrap();
         for url in [
             "http://api.github.com/x",
             "https://example.com/x",
@@ -282,7 +292,7 @@ mod tests {
 
     #[test]
     fn the_ring_provider_is_the_one_in_use() {
-        let _ = GithubHttp::new();
+        let _ = GithubHttp::new().unwrap();
         let provider =
             rustls::crypto::CryptoProvider::get_default().expect("a provider is installed");
         // ring's suites, not another backend's: the system-roots path verifies with this one.
@@ -327,5 +337,77 @@ mod tests {
             ["Accept"]
         );
         assert_eq!(names("https://objects.githubusercontent.com/x"), ["Accept"]);
+    }
+
+    /// A server that answers every request with a redirect to `to`, recording each request head.
+    async fn redirecting_to(to: String) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        serve(
+            format!(
+                "HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            )
+            .into_bytes(),
+        )
+        .await
+    }
+
+    fn token_headers() -> Vec<(&'static str, String)> {
+        vec![("Authorization", "Bearer SECRET-TOKEN".to_string())]
+    }
+
+    /// The real client refuses to follow a redirect to a host that isn't GitHub's, so the second
+    /// server (another host as far as the client can tell: another port on loopback) is never
+    /// asked at all, and the token goes nowhere.
+    #[tokio::test]
+    async fn a_redirect_off_github_is_refused_and_the_other_server_sees_nothing() {
+        let (b_port, b_heads) = serve(http("200 OK", "elsewhere")).await;
+        let (a_port, a_heads) = redirecting_to(format!("http://127.0.0.1:{b_port}/x")).await;
+        let url = format!("http://127.0.0.1:{a_port}/start");
+        let e = fetch(
+            &client().client,
+            &url,
+            &token_headers(),
+            100,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&e, GetError::Failed(m) if m.contains("isn't GitHub")),
+            "{e:?}"
+        );
+        assert_eq!(
+            a_heads.lock().unwrap().len(),
+            1,
+            "the first server was asked"
+        );
+        assert!(
+            b_heads.lock().unwrap().is_empty(),
+            "the redirect target was never contacted"
+        );
+    }
+
+    /// The host guard keeps loopback out of the real policy, so this is the level below it: the
+    /// same client builder, with a policy that does follow loopback redirects. The token the
+    /// caller attached reaches the first server and is not carried to the other one (reqwest drops
+    /// `Authorization` when a redirect changes the host or port). `get` never attaches it to
+    /// anything but api.github.com in the first place (`visible_headers`).
+    #[tokio::test]
+    async fn the_token_does_not_follow_a_redirect_to_another_server() {
+        let follow_loopback = Policy::custom(|attempt| attempt.follow());
+        let client = build_client(follow_loopback).unwrap();
+        let (b_port, b_heads) = serve(http("200 OK", "elsewhere")).await;
+        let (a_port, a_heads) = redirecting_to(format!("http://127.0.0.1:{b_port}/x")).await;
+        let url = format!("http://127.0.0.1:{a_port}/start");
+        let got = fetch(&client, &url, &token_headers(), 100, Duration::from_secs(5)).await;
+        assert_eq!(got, Ok(b"elsewhere".to_vec()), "the redirect was followed");
+        let (a, b) = (
+            a_heads.lock().unwrap()[0].to_ascii_lowercase(),
+            b_heads.lock().unwrap()[0].to_ascii_lowercase(),
+        );
+        assert!(a.contains("authorization: bearer secret-token"), "{a}");
+        assert!(
+            !b.contains("authorization") && !b.contains("secret-token"),
+            "{b}"
+        );
     }
 }

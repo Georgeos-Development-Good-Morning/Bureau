@@ -70,6 +70,7 @@ Self-update starts the downloaded installer; stage F's NSIS script is written to
 - Command line: `Bureau-Setup-<version>.exe /S /UPDATE=1`. `/S` is silent (NSIS standard). `/UPDATE=1` means: close a running Bureau first, install over the old files, start the tray again.
 - The installer writes an empty file `installed.marker` next to `Bureau.exe`. Only a program with that file beside it updates itself; a cargo build or a copied exe is told to update the way it was installed (`UPDATE_HINT`).
 - The program starts the installer with `Command::new(path).args(["/S", "/UPDATE=1"])`: no shell, no `cmd /c`. A test fails if the code ever mentions a shell word.
+- The installer is per-user: its NSIS manifest says `RequestExecutionLevel user` (`asInvoker`), never `requireAdministrator`, and it installs under the user's own profile. Self-update refuses to run when Bureau itself is elevated, stages the installer in `%LOCALAPPDATA%\Bureau\updates\<random>` (a protected, owner-only DACL) and starts it with the system directory as its working directory; an installer that needed administrator rights could not be started this way.
 - Authenticode on the installer is optional for stage F; if it is added it goes alongside the manifest check, never instead of it.
 
 ## File map

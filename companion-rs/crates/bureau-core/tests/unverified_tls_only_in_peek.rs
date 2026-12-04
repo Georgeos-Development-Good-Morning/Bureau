@@ -37,6 +37,7 @@ const WORDS: &[&str] = &[
     "TlsConnector",
     "Client::builder",
     "reqwest::Client",
+    "Client::new",
     "reqwest::get",
     "reqwest::{",
     "connect_async",
@@ -91,10 +92,12 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         &[("Client::builder", 1), ("reqwest::{", 1)],
     ),
     // GitHub (releases), never the board: reqwest with the system's roots, which is right for a
-    // public host; redirects only to GitHub's hosts. It carries no board token.
+    // public host; redirects only to GitHub's hosts. It carries no board token. A client that
+    // can't be built is an error: there is no `Client::new()` fallback (that word is counted
+    // everywhere and allowed nowhere).
     (
         "bureau-cli/src/github_http.rs",
-        &[("Client::builder", 1), ("reqwest::Client", 5)],
+        &[("Client::builder", 1), ("reqwest::Client", 4)],
     ),
     // `bureau pair`: the one caller of `peek_certificate` (a call and its `use`).
     ("bureau-cli/src/pair.rs", &[("peek_certificate", 2)]),
@@ -308,6 +311,8 @@ fn the_scan_catches_each_kind_of_evasion() {
     );
     // A default client, which trusts the OS roots.
     flagged("let c = reqwest::Client::new();", "reqwest::Client");
+    // The fallback that github_http.rs used to have: a default client, from a `use`d name too.
+    flagged("let c = Client::new();", "Client::new");
     flagged("use reqwest::{Client as C, Url};", "reqwest::{");
     flagged("let r = reqwest::get(url).await;", "reqwest::get");
     // Connections that are not the pinned one.

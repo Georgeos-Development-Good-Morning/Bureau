@@ -284,15 +284,19 @@ fn sidecar_line(line: &str, name: &str) -> Option<String> {
     let lower = t.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
     // GNU: <hex> whitespace [*]name
-    if t.len() > 64 && hex64(&t[..64]) {
-        let rest = t[64..].trim_start();
-        if rest.len() < t.len() - 64
+    // `get` rather than slicing: byte 64 may be inside a multi-byte character of a hostile line.
+    if let (Some(head), Some(tail)) = (t.get(..64), t.get(64..))
+        && !tail.is_empty()
+        && hex64(head)
+    {
+        let rest = tail.trim_start();
+        if rest.len() < tail.len()
             && rest
                 .strip_prefix('*')
                 .unwrap_or(rest)
                 .eq_ignore_ascii_case(name)
         {
-            return Some(lower[..64].into());
+            return Some(head.to_ascii_lowercase());
         }
     }
     // BSD: sha-?256 \s* ( name ) \s* = \s* <hex>
@@ -609,7 +613,7 @@ pub async fn download(
     timeout: Duration,
 ) -> Result<Vec<u8>, ReleaseError> {
     let cap = if rel.size > 0 {
-        max_bytes.min((rel.size + SLACK_BYTES) as usize)
+        max_bytes.min(usize::try_from(rel.size.saturating_add(SLACK_BYTES)).unwrap_or(usize::MAX))
     } else {
         max_bytes
     };
@@ -617,12 +621,15 @@ pub async fn download(
         .await
         .map_err(|e| ReleaseError::Bad(e.to_string()))?;
     if data.len() > cap {
-        return bad(format!("{} exceeds the download limit", rel.name));
+        return bad(format!(
+            "{} exceeds the download limit",
+            printable(&rel.name, 80)
+        ));
     }
     if rel.size > 0 && data.len() as u64 != rel.size {
         return bad(format!(
             "{} came to {} bytes, GitHub says {}",
-            rel.name,
+            printable(&rel.name, 80),
             data.len(),
             rel.size
         ));
@@ -632,7 +639,7 @@ pub async fn download(
     {
         return bad(format!(
             "{} doesn't match the release's SHA-256: not installed",
-            rel.name
+            printable(&rel.name, 80)
         ));
     }
     Ok(data)
@@ -1195,5 +1202,51 @@ mod tests {
         let fake = Fake::default().with(&rel.url, Ok(data));
         let _ = download(&fake, &rel, "", 50, Duration::from_secs(5)).await;
         assert_eq!(fake.calls.lock().unwrap()[0].2, 50);
+    }
+
+    #[test]
+    fn a_checksum_line_with_a_multibyte_character_at_byte_64_is_no_panic() {
+        // 63 hex digits, then a two-byte character straddling byte 64, then more text.
+        let line = format!("{}\u{e9} bureau.bin", "a".repeat(63));
+        assert!(line.len() > 64 && !line.is_char_boundary(64));
+        assert_eq!(sidecar_line(&line, "bureau.bin"), None);
+        assert_eq!(sha_from(&line, "bureau.bin", true), Ok(None));
+        let ok = format!("{}  *bureau.bin", "ab".repeat(32));
+        assert_eq!(sidecar_line(&ok, "bureau.bin"), Some("ab".repeat(32)));
+    }
+
+    #[tokio::test]
+    async fn a_size_near_the_top_of_u64_is_no_overflow() {
+        let data = vec![1u8; 10];
+        let mut rel = rel_for(&data);
+        rel.sha256 = None;
+        for size in [u64::MAX, u64::MAX - 100, u64::MAX - SLACK_BYTES + 1] {
+            rel.size = size;
+            let fake = Fake::default().with(&rel.url, Ok(data.clone()));
+            let e = download(&fake, &rel, "", 1 << 20, Duration::from_secs(5))
+                .await
+                .unwrap_err();
+            assert!(matches!(e, ReleaseError::Bad(_)), "{size}: {e:?}");
+            assert_eq!(
+                fake.calls.lock().unwrap()[0].2,
+                1 << 20,
+                "the caller's cap holds"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_name_with_control_characters_is_printed_without_them() {
+        let data = b"abcdef".to_vec();
+        let mut rel = rel_for(&data);
+        rel.name = "bureau.bin\x1b[2J\nFORGED".into();
+        rel.size = 3; // not what arrives: the error names the file
+        let fake = Fake::default().with(&rel.url, Ok(data));
+        let e = download(&fake, &rel, "", 1 << 20, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        let text = e.to_string();
+        assert!(text.contains("bureau.bin"), "{text}");
+        assert!(!text.contains(['\x1b', '\n']), "{text:?}");
     }
 }
