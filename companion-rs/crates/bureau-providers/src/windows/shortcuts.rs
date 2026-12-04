@@ -14,16 +14,21 @@ use std::sync::Once;
 
 use bureau_core::actions::ActionError;
 use bureau_core::secrets::SECRETS;
-use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Foundation::{
+    CloseHandle, HANDLE_FLAG_INHERIT, HANDLE_FLAGS, SetHandleInformation,
+};
 use windows::Win32::Storage::FileSystem::{SearchPathW, SetSearchPathMode};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
+use windows::Win32::System::Console::{
+    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
+};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
 use windows::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, PROCESS_INFORMATION,
-    STARTUPINFOW,
+    CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_UNICODE_ENVIRONMENT, CreateProcessW,
+    PROCESS_CREATION_FLAGS, PROCESS_INFORMATION, STARTUPINFOW,
 };
 use windows::Win32::System::WindowsProgramming::{
     BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE, BASE_SEARCH_PATH_PERMANENT,
@@ -33,7 +38,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VkKeyScanW,
 };
 use windows::Win32::UI::Shell::{
-    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NO_CONSOLE, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
 };
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, PWSTR, w};
@@ -111,7 +116,9 @@ fn shell_open_here(target: &str, dir: &[u16]) -> Result<(), ActionError> {
     let file = wide(target);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
+        // SEE_MASK_NO_CONSOLE: a console program gets a console of its own instead of ours, so
+        // it can't write its output (VS Code's logs, node warnings) into the companion's window.
+        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC | SEE_MASK_NO_CONSOLE,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
         lpDirectory: PCWSTR(dir.as_ptr()),
@@ -181,6 +188,17 @@ fn windows_dir() -> Option<String> {
 pub fn harden_process() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
+        // Our std handles are the console's, and inheritable: take the flag off, so nothing we
+        // start (ShellExecuteExW decides for itself what it passes on) can be handed them.
+        for std in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            // SAFETY: plain queries and a flag change on handles the process owns; no handle is
+            // closed. A missing or invalid handle (no console) just fails, which is fine.
+            unsafe {
+                if let Ok(h) = GetStdHandle(std) {
+                    let _ = SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+                }
+            }
+        }
         // SAFETY: a process-wide flag, set once.
         if let Err(e) = unsafe {
             SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT)
@@ -259,6 +277,16 @@ fn child_environment() -> Vec<u16> {
     env_block(&vars, &secrets)
 }
 
+/// Creation flags of a `command`. `CREATE_NO_WINDOW` and not `DETACHED_PROCESS`: a console program
+/// then runs with a hidden console of its own, so it has nowhere of ours to write to, and what it
+/// starts in turn shares that hidden console instead of each opening a visible one (which is what
+/// a detached program's children do). A GUI program is not affected by either flag. The Python
+/// companion used a bare `Popen` (no flags, console inherited): that was the bug, not a model.
+/// `CREATE_UNICODE_ENVIRONMENT` because the environment block is UTF-16.
+fn command_creation_flags() -> PROCESS_CREATION_FLAGS {
+    CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT
+}
+
 /// `CreateProcessW` on the line, whole: no `cmd.exe`, nothing re-parses `&` or `|`. The program
 /// is the line's first word (by the `CommandLineToArgvW` rules), resolved here and passed as
 /// the application name, so Windows never guesses it from the line. An unquoted
@@ -286,6 +314,7 @@ fn create_process(line: &str) -> Result<(), ActionError> {
         .map_or_else(|| wide(&system_dir().unwrap_or_default()), wide);
     let environment = child_environment();
     let mut command = wide(line); // CreateProcessW may write into this buffer
+    // No std handles are passed (no STARTF_USESTDHANDLES, and `false` below for inheritance).
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
@@ -299,8 +328,8 @@ fn create_process(line: &str) -> Result<(), ActionError> {
             Some(PWSTR(command.as_mut_ptr())),
             None,
             None,
-            false,
-            CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT,
+            false, // bInheritHandles: the child gets none of our handles, std ones included
+            command_creation_flags(),
             Some(environment.as_ptr().cast::<c_void>()),
             PCWSTR(folder.as_ptr()),
             &startup,
@@ -534,6 +563,28 @@ mod tests {
             dir(r"C:\Windows\notepad.exe").trim_end_matches('\0'),
             r"C:\Windows"
         );
+    }
+
+    /// Flags passed, not a launch: a command never shares our console (no inherit, no visible
+    /// console of its own) and keeps its Unicode environment.
+    #[test]
+    fn a_command_gets_its_own_hidden_console_and_a_unicode_environment() {
+        use windows::Win32::System::Threading::DETACHED_PROCESS;
+        let f = command_creation_flags().0;
+        assert_ne!(f & CREATE_NO_WINDOW.0, 0);
+        assert_ne!(f & CREATE_UNICODE_ENVIRONMENT.0, 0);
+        assert_eq!(
+            f & DETACHED_PROCESS.0,
+            0,
+            "mutually exclusive with NO_WINDOW"
+        );
+    }
+
+    /// Starts `whoami.exe` (prints a name, changes nothing) by its absolute path.
+    #[test]
+    fn a_console_program_starts_through_the_command_path() {
+        let line = format!("\"{}\\whoami.exe\"", system_dir().unwrap());
+        assert_eq!(WindowsShortcuts.run_command(&line), Ok(()));
     }
 
     #[test]
