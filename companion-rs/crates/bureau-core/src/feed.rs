@@ -85,6 +85,10 @@ pub trait Feed: Send + 'static {
     /// The next reading will be sent even if it equals the last (an action asked for a refresh):
     /// a feed that holds back readings of its own must forget what it held back.
     fn resend(&mut self) {}
+    /// The session ended (the receiving side is gone): let go of whatever is only needed while
+    /// connected, such as worker threads. The feed may be used again by `begin` for the next one.
+    /// Not called for a feed that overran and was abandoned.
+    fn end(&mut self) {}
 }
 
 /// How to make a feed (again, after a stall). Anything that must outlive one instance (a
@@ -261,6 +265,7 @@ where
                             .await
                             .is_err()
                         {
+                            feed.end();
                             return;
                         }
                     }
@@ -281,6 +286,7 @@ where
             }
             for out in extra {
                 if tx.send(out).await.is_err() {
+                    feed.end();
                     return;
                 }
             }
@@ -293,7 +299,10 @@ where
                     last = None;
                     feed.resend();
                 }
-                () = tx.closed() => return,
+                () = tx.closed() => {
+                    feed.end();
+                    return;
+                }
             }
         }
         while let Some(old) = stuck.as_mut() {
@@ -507,6 +516,70 @@ mod tests {
         let log = log.lock().unwrap();
         assert!(log.iter().any(|l| l == "bad: boom"), "{log:?}");
         assert!(log.iter().any(|l| l == "good: ok"), "{log:?}");
+    }
+
+    /// A feed that counts what the runner tells it, and asks to be read every 10 s.
+    struct Hooks {
+        reads: Arc<AtomicU32>,
+        resends: Arc<AtomicU32>,
+        ends: Arc<AtomicU32>,
+    }
+    impl Feed for Hooks {
+        fn name(&self) -> &'static str {
+            "hooks"
+        }
+        fn policy(&self) -> Policy {
+            always(1)
+        }
+        fn capabilities(&self) -> Vec<&'static str> {
+            vec![]
+        }
+        fn read(&mut self) -> Result<Option<Payload>, String> {
+            self.reads.fetch_add(1, SeqCst);
+            Ok(Some(map(json!({}))))
+        }
+        fn pace(&self) -> Option<Duration> {
+            Some(Duration::from_secs(10))
+        }
+        fn resend(&mut self) {
+            self.resends.fetch_add(1, SeqCst);
+        }
+        fn end(&mut self) {
+            self.ends.fetch_add(1, SeqCst);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_runner_asks_the_feed_for_its_pace_tells_it_of_a_refresh_and_of_the_end() {
+        let (reads, resends, ends) = (
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(AtomicU32::new(0)),
+            Arc::new(AtomicU32::new(0)),
+        );
+        let (r, s, e) = (reads.clone(), resends.clone(), ends.clone());
+        let set = FeedSet::new(vec![spec(move || {
+            Box::new(Hooks {
+                reads: r.clone(),
+                resends: s.clone(),
+                ends: e.clone(),
+            })
+        })]);
+        let refresher = set.refresher("hooks").unwrap();
+        let (tx, mut rx) = mpsc::channel(8);
+        let (_log, on_error) = recorder();
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        assert_eq!(kind(&rx.recv().await.unwrap()), "hooks");
+        // the policy says 1 s, the feed's pace says 10 s: nothing more for 5 s
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        assert_eq!(reads.load(SeqCst), 1, "the feed's pace, not the policy's");
+        // a refresh reads now and tells the feed to forget what it held back
+        refresher.refresh();
+        assert_eq!(kind(&rx.recv().await.unwrap()), "hooks");
+        assert_eq!((reads.load(SeqCst), resends.load(SeqCst)), (2, 1));
+        assert_eq!(ends.load(SeqCst), 0, "the session is still up");
+        drop(rx);
+        task.await.unwrap();
+        assert_eq!(ends.load(SeqCst), 1, "the session ended");
     }
 
     #[tokio::test(start_paused = true)]

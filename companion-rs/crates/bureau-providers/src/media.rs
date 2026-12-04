@@ -269,6 +269,11 @@ impl Feed for MediaFeed {
     fn resend(&mut self) {
         self.sent = None;
     }
+    fn end(&mut self) {
+        // No session: the player is not asked, the cover and the player's thread are let go.
+        self.now.pause();
+        self.art.pause();
+    }
     fn capabilities(&self) -> Vec<&'static str> {
         self.caps.clone()
     }
@@ -521,6 +526,23 @@ mod tests {
         *fake.now.lock().unwrap() = playing("Song");
         f.read().unwrap();
         assert_eq!(f.pace(), None, "playing: the policy's period");
+    }
+
+    #[test]
+    fn the_player_thread_ends_with_the_session_and_comes_back_with_the_next() {
+        let (mut f, _) = feed(playing("Song"), None);
+        let welcome = Welcome {
+            firmware: None,
+            art_max: None,
+        };
+        f.begin(&welcome);
+        assert!(f.read().unwrap().is_some());
+        assert!(f.now.is_running());
+        f.end();
+        assert!(!f.now.is_running() && !f.art.is_running());
+        f.begin(&welcome);
+        assert!(f.read().unwrap().is_some(), "a new session starts afresh");
+        assert!(f.now.is_running());
     }
 
     #[test]

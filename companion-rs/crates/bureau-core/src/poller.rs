@@ -4,12 +4,25 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+
+type Reader<T> = Arc<Mutex<Box<dyn FnMut() -> T + Send>>>;
+
+/// The thread, and the two ends of the channels it is talked to through. Dropping the request
+/// end is what stops the thread.
+struct Worker<T> {
+    request: Sender<()>,
+    result: Receiver<Result<T, String>>,
+}
 
 pub struct Poller<T: Send + 'static> {
     name: String,
-    request: Sender<()>,
-    result: Receiver<Result<T, String>>,
+    /// What the thread calls. It lives here, not in the thread, so `pause` can end the thread
+    /// and `start` can begin another over the same reader (and the same state inside it).
+    read: Reader<T>,
+    /// None while paused (no thread exists), or if no thread could be started.
+    worker: Option<Worker<T>>,
     pending: bool,
     /// The read in flight was asked for before the current question: its answer is for an
     /// older one (a cover of the previous track) and is dropped.
@@ -17,46 +30,91 @@ pub struct Poller<T: Send + 'static> {
 }
 
 impl<T: Send + 'static> Poller<T> {
-    pub fn new(name: impl Into<String>, mut read: impl FnMut() -> T + Send + 'static) -> Self {
-        let (request, wanted) = mpsc::channel::<()>();
-        let (answer, result) = mpsc::channel();
-        let spawned = std::thread::Builder::new()
-            .name("bureau-poller".into())
-            .spawn(move || {
-                while wanted.recv().is_ok() {
-                    let r = catch_unwind(AssertUnwindSafe(&mut read))
-                        .map_err(|_| "panicked".to_string());
-                    if answer.send(r).is_err() {
-                        break;
-                    }
-                }
-            });
-        if let Err(e) = spawned {
-            // The channels are closed with the dropped closure: every poll then answers
-            // "thread ended", an error the feed reports, instead of a panic.
-            tracing::warn!("couldn't start a poller thread: {e}");
-        }
+    /// The thread starts on the first `start` (or `poll`), not here: a feed that is built and
+    /// never asked costs no thread.
+    pub fn new(name: impl Into<String>, read: impl FnMut() -> T + Send + 'static) -> Self {
         Self {
             name: name.into(),
-            request,
-            result,
+            read: Arc::new(Mutex::new(Box::new(read))),
+            worker: None,
             pending: false,
             stale: false,
         }
     }
 
-    /// Asks for a reading unless one is already on its way. Never blocks.
+    fn spawn(&self) -> Option<Worker<T>> {
+        let (request, wanted) = mpsc::channel::<()>();
+        let (answer, result) = mpsc::channel();
+        let read = self.read.clone();
+        let spawned = std::thread::Builder::new()
+            .name("bureau-poller".into())
+            .spawn(move || {
+                while wanted.recv().is_ok() {
+                    // A reader still running for a thread that was paused holds the lock: this
+                    // one waits its turn, so the reader never runs twice at once.
+                    let r = catch_unwind(AssertUnwindSafe(|| {
+                        let mut f = read.lock().unwrap_or_else(|e| e.into_inner());
+                        (*f)()
+                    }))
+                    .map_err(|_| "panicked".to_string());
+                    if answer.send(r).is_err() {
+                        break;
+                    }
+                }
+            });
+        match spawned {
+            Ok(_) => Some(Worker { request, result }),
+            Err(e) => {
+                // Every poll then answers "thread ended", an error the feed reports, instead
+                // of a panic.
+                tracing::warn!("couldn't start a poller thread: {e}");
+                None
+            }
+        }
+    }
+
+    /// Asks for a reading unless one is already on its way. Never blocks. Starts the thread if
+    /// there is none (the first time, or after `pause`).
     pub fn start(&mut self) {
-        if !self.pending && self.request.send(()).is_ok() {
+        if self.pending {
+            return;
+        }
+        if self.worker.is_none() {
+            self.worker = self.spawn();
+        }
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|w| w.request.send(()).is_ok())
+        {
             self.pending = true;
         }
+    }
+
+    /// Ends the thread until the next `start`: nothing runs and nothing is held while the
+    /// caller has no use for readings (no board session). A read in flight finishes on its own
+    /// and its answer is dropped.
+    pub fn pause(&mut self) {
+        self.worker = None;
+        self.pending = false;
+        self.stale = false;
+    }
+
+    /// Whether a thread exists (for tests and diagnostics).
+    pub fn is_running(&self) -> bool {
+        self.worker.is_some()
     }
 
     /// Waits until `deadline` for the reading `start` asked for.
     pub fn finish(&mut self, deadline: Instant) -> Result<T, String> {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
-            match self.result.recv_timeout(left) {
+            let Some(worker) = &self.worker else {
+                self.pending = false;
+                self.stale = false;
+                return Err(format!("{}'s thread ended", self.name));
+            };
+            match worker.result.recv_timeout(left) {
                 Ok(r) => {
                     self.pending = false;
                     if self.stale {
@@ -73,6 +131,7 @@ impl<T: Send + 'static> Poller<T> {
                 Err(RecvTimeoutError::Disconnected) => {
                     self.pending = false;
                     self.stale = false;
+                    self.worker = None; // the next `start` makes a new one
                     return Err(format!("{}'s thread ended", self.name));
                 }
             }
@@ -181,5 +240,46 @@ mod tests {
         b.start();
         let deadline = Instant::now() + Duration::from_secs(10);
         assert_eq!((a.finish(deadline), b.finish(deadline)), (Ok(1), Ok(1)));
+    }
+
+    #[test]
+    fn a_paused_poller_has_no_thread_and_starts_again_on_the_next_poll() {
+        let calls = Arc::new(AtomicU32::new(0));
+        let seen = calls.clone();
+        let mut p = Poller::new("pausable", move || seen.fetch_add(1, Ordering::SeqCst));
+        assert!(!p.is_running(), "no thread before the first ask");
+        assert_eq!(p.poll(Duration::from_secs(2)), Ok(0));
+        assert!(p.is_running());
+        p.pause();
+        assert!(!p.is_running());
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "nothing reads while paused"
+        );
+        // resumed: the same reader (its counter carries on), a new thread
+        assert_eq!(p.poll(Duration::from_secs(2)), Ok(1));
+        assert!(p.is_running());
+    }
+
+    #[test]
+    fn pausing_during_a_read_drops_its_answer_and_never_runs_the_reader_twice_at_once() {
+        let active = Arc::new(AtomicU32::new(0));
+        let overlap = Arc::new(AtomicU32::new(0));
+        let (a, o) = (active.clone(), overlap.clone());
+        let mut p = Poller::new("overlap", move || {
+            if a.fetch_add(1, Ordering::SeqCst) != 0 {
+                o.fetch_add(1, Ordering::SeqCst);
+            }
+            std::thread::sleep(Duration::from_millis(200));
+            a.fetch_sub(1, Ordering::SeqCst);
+            5
+        });
+        p.start();
+        std::thread::sleep(Duration::from_millis(50));
+        p.pause(); // the read is mid-way
+        assert_eq!(p.poll(Duration::from_secs(3)), Ok(5));
+        assert_eq!(overlap.load(Ordering::SeqCst), 0);
     }
 }

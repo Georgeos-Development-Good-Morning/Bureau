@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use bureau_core::feed::{Feed, Payload, Policy, log_troubles};
 use bureau_core::poller::Poller;
+use bureau_core::protocol::Welcome;
 use serde_json::{Value, json};
 
 /// A source that takes longer than this gives its last numbers instead (feeds.py).
@@ -246,6 +247,12 @@ type Trouble = Box<dyn Fn(&'static str, Option<&str>) + Send>;
 
 struct Inner {
     parts: Vec<Part>,
+    /// A session ended and the parts' threads were let go: the next session starts them again,
+    /// and every source reads once, then waits `PRIME_GAP`, before the first message goes out.
+    /// (A rate is the change since the previous reading: the first one after a pause would be an
+    /// average over the whole pause.)
+    resting: bool,
+    primed_at: Option<Instant>,
     /// A source still being opened in the background; `settle` adds it once it is ready.
     late: Option<LateSource>,
     now: Box<dyn Fn() -> Instant + Send>,
@@ -337,6 +344,8 @@ impl StatsFeed {
             inner: Arc::new(Mutex::new(Inner {
                 parts,
                 late: None,
+                resting: false,
+                primed_at: None,
                 now: Box::new(Instant::now),
                 trouble: Box::new(log_troubles()),
             })),
@@ -394,7 +403,8 @@ impl Feed for StatsFeed {
         // - every message is one sample of the System page's charts and Home's sparkline
         //   (ui_model.h UI_CHART_POINTS = 60, "last-minute trend", ui_system.c), so a slower
         //   period would stretch that minute.
-        // The saving is in the cost of a round instead: see windows/ (cheaper reads).
+        // The saving is in the cost of a round instead (cheaper reads, see windows/), and in
+        // nothing running between sessions (`end`).
         Policy {
             always: true,
             steady: true,
@@ -408,16 +418,46 @@ impl Feed for StatsFeed {
             .flat_map(|p| p.caps.iter().copied())
             .collect()
     }
+    fn begin(&mut self, _welcome: &Welcome) {
+        let mut inner = self.lock();
+        if inner.resting {
+            inner.resting = false;
+            for p in &mut inner.parts {
+                p.poller.start(); // the reading to compare the first real one with
+            }
+            inner.primed_at = Some(Instant::now());
+        }
+    }
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(Some(self.lock().read()))
     }
+    fn end(&mut self) {
+        // No board, no readings: the sources' threads end (nothing is polled, nothing is
+        // woken) until the next session.
+        let mut inner = self.lock();
+        for p in &mut inner.parts {
+            p.poller.pause();
+        }
+        inner.resting = true;
+        inner.primed_at = None;
+    }
 }
+
+/// The wait between the reading that primes the rates after a pause and the first real one.
+const PRIME_GAP: Duration = Duration::from_millis(300);
 
 impl Inner {
     /// Every source at once, each on its own thread with the same 0.8 s limit. A source that is
     /// slow or broken contributes its last good numbers for 10 s, then unknown; the others are
     /// unaffected. Never fails and returns within the limit.
     fn read(&mut self) -> Payload {
+        if let Some(at) = self.primed_at.take() {
+            let deadline = Instant::now() + STATS_READ_TIMEOUT;
+            for p in &mut self.parts {
+                let _ = p.poller.finish(deadline); // thrown away: it only sets the baseline
+            }
+            std::thread::sleep(PRIME_GAP.saturating_sub(at.elapsed()));
+        }
         for p in &mut self.parts {
             p.poller.start();
         }
@@ -625,6 +665,56 @@ pub(crate) mod tests {
             2,
             "one source (and thread), read by both"
         );
+    }
+
+    fn threads_running(feed: &StatsFeed) -> usize {
+        feed.lock()
+            .parts
+            .iter()
+            .filter(|p| p.poller.is_running())
+            .count()
+    }
+
+    #[test]
+    fn the_sources_are_not_polled_between_sessions_and_resume_with_a_baseline() {
+        let reads = Arc::new(Mutex::new(0u32));
+        let seen = reads.clone();
+        let mut feed = StatsFeed::new(vec![source(move || {
+            *seen.lock().unwrap() += 1;
+            cpu(3.0)
+        })]);
+        let welcome = Welcome {
+            firmware: None,
+            art_max: None,
+        };
+        // a first session: no baseline round (the sources prime themselves when opened)
+        feed.begin(&welcome);
+        assert_eq!(
+            Value::Object(feed.read().unwrap().unwrap())["cpu"]["load"],
+            json!(3.0)
+        );
+        assert_eq!(*reads.lock().unwrap(), 1);
+        assert_eq!(threads_running(&feed), 1);
+        // the session ends: the thread goes and nothing is read
+        feed.end();
+        assert_eq!(threads_running(&feed), 0);
+        std::thread::sleep(Duration::from_millis(150));
+        assert_eq!(
+            *reads.lock().unwrap(),
+            1,
+            "nothing polls while disconnected"
+        );
+        // the next session: one reading for the baseline, then the real first one
+        feed.begin(&welcome);
+        assert_eq!(
+            Value::Object(feed.read().unwrap().unwrap())["cpu"]["load"],
+            json!(3.0)
+        );
+        assert_eq!(*reads.lock().unwrap(), 3, "baseline + first reading");
+        assert_eq!(threads_running(&feed), 1);
+        // and from then on it is one reading a round again
+        feed.read().unwrap();
+        assert_eq!(*reads.lock().unwrap(), 4);
     }
 
     fn gpu_source() -> StatsSource {
