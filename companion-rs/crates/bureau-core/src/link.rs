@@ -10,6 +10,8 @@ use tokio_tungstenite::WebSocketStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
+use rustls::pki_types::CertificateDer;
+
 use crate::credentials::Credentials;
 use crate::tls::{client_config, find_rustls_error, is_certificate_error, server_name};
 
@@ -31,7 +33,7 @@ pub enum LinkError {
 }
 
 /// `[fe80::1]` and `fe80::1` are the same host.
-fn bare(host: &str) -> &str {
+pub(crate) fn bare(host: &str) -> &str {
     host.strip_prefix('[')
         .and_then(|h| h.strip_suffix(']'))
         .unwrap_or(host)
@@ -50,24 +52,47 @@ pub fn url(host: &str, port: u16) -> String {
 }
 
 pub async fn connect(host: &str, port: u16, creds: &Credentials) -> Result<BoardSocket, LinkError> {
-    tokio::time::timeout(CONNECT_TIMEOUT, connect_inner(host, port, creds))
+    connect_pinned(host, port, &creds.pin).await
+}
+
+/// The same connection from a pin alone: pairing has a certificate the person has just checked
+/// and no token yet.
+pub async fn connect_pinned(
+    host: &str,
+    port: u16,
+    pin: &CertificateDer<'static>,
+) -> Result<BoardSocket, LinkError> {
+    tokio::time::timeout(CONNECT_TIMEOUT, async {
+        let tls = tls_stream(host, port, pin).await?;
+        websocket(host, port, tls).await
+    })
+    .await
+    .map_err(|_| LinkError::Timeout)?
+}
+
+/// TCP straight to the board and TLS trusting the pin alone, for the HTTPS calls (updates).
+pub async fn connect_tls(
+    host: &str,
+    port: u16,
+    pin: &CertificateDer<'static>,
+) -> Result<TlsStream<TcpStream>, LinkError> {
+    tokio::time::timeout(CONNECT_TIMEOUT, tls_stream(host, port, pin))
         .await
         .map_err(|_| LinkError::Timeout)?
 }
 
-async fn connect_inner(
+async fn tls_stream(
     host: &str,
     port: u16,
-    creds: &Credentials,
-) -> Result<BoardSocket, LinkError> {
+    pin: &CertificateDer<'static>,
+) -> Result<TlsStream<TcpStream>, LinkError> {
     let host = bare(host);
     let tcp = TcpStream::connect((host, port))
         .await
         .map_err(|e| LinkError::Unreachable(e.to_string()))?;
     tcp.set_nodelay(true).ok();
-    let config =
-        client_config(creds.pin.clone()).map_err(|e| LinkError::Unreachable(e.to_string()))?;
-    let tls = TlsConnector::from(config)
+    let config = client_config(pin.clone()).map_err(|e| LinkError::Unreachable(e.to_string()))?;
+    TlsConnector::from(config)
         .connect(server_name(), tcp)
         .await
         .map_err(|e| {
@@ -78,8 +103,15 @@ async fn connect_inner(
             } else {
                 LinkError::Unreachable(e.to_string())
             }
-        })?;
-    let request = url(host, port)
+        })
+}
+
+async fn websocket(
+    host: &str,
+    port: u16,
+    tls: TlsStream<TcpStream>,
+) -> Result<BoardSocket, LinkError> {
+    let request = url(bare(host), port)
         .into_client_request()
         .map_err(|e| LinkError::Unreachable(e.to_string()))?;
     // As the Python companion: max_size=65536. The board never sends anything near this.

@@ -18,7 +18,7 @@ pub mod reconnect;
 pub mod secrets;
 pub mod session;
 pub mod shortcuts;
-#[cfg(feature = "testing")]
+#[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;
 pub mod throttle;

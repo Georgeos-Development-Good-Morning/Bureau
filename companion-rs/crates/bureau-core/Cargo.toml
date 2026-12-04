@@ -18,7 +18,7 @@ ring = "0.17.14"
 rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde_json = { workspace = true }
 thiserror = "2.0.21"
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
 toml = "1.2.3"
