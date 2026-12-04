@@ -356,7 +356,7 @@ pub fn window_seconds_left(windows: &[Window], now: &Wall) -> f64 {
     let mut total = 0.0;
     let mut day = now.day_start();
     while day < first_next {
-        let weekday = (((day / 86_400.0) as i64) + 3).rem_euclid(7) as u32;
+        let weekday = Wall::from_secs(day).weekday;
         for w in windows.iter().filter(|w| w.on(weekday)) {
             let start = (day + f64::from(w.start) * 60.0).max(now.secs);
             let end = day + f64::from(w.end) * 60.0;
@@ -825,7 +825,7 @@ impl TransitApp {
     }
 
     fn wall(&self, ts: f64) -> Wall {
-        Wall::at(ts, self.clock.utc_offset(ts))
+        Wall::at(ts, &self.clock.zone())
     }
 
     /// The budget and the last reading, from the file beside config.toml. What isn't valid is

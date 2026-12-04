@@ -405,6 +405,70 @@ fn it_calls_only_in_hours_and_counts_down_between() {
     assert_eq!(r.web.calls(), 1);
 }
 
+/// The hours are the local ones, daylight saving included: "mon-fri 06:30-09:30" in Toronto is
+/// 11:30-14:30 UTC in winter and 10:30-13:30 UTC in summer. An explicit zone, not the machine's.
+#[test]
+fn the_hours_follow_the_zone_across_the_clock_changes() {
+    let toronto = jiff::tz::TimeZone::get("America/Toronto").unwrap();
+    // (UTC reading, whether the commute hours are on)
+    for (when, on, why) in [
+        // Spring forward: Sunday 2026-03-08 02:00 EST -> 03:00 EDT.
+        (ts(2026, 3, 6, 11, 0), false, "Fri 06:00 EST"),
+        (ts(2026, 3, 6, 12, 0), true, "Fri 07:00 EST"),
+        (ts(2026, 3, 9, 10, 0), false, "Mon 06:00 EDT"),
+        (
+            ts(2026, 3, 9, 11, 0),
+            true,
+            "Mon 07:00 EDT (an hour earlier in UTC than the Friday)",
+        ),
+        (ts(2026, 3, 9, 13, 29), true, "Mon 09:29 EDT"),
+        (
+            ts(2026, 3, 9, 13, 30),
+            false,
+            "Mon 09:30 EDT: the end is not inside",
+        ),
+        // Fall back: Sunday 2026-11-01 02:00 EDT -> 01:00 EST.
+        (ts(2026, 10, 30, 10, 0), false, "Fri 06:00 EDT"),
+        (ts(2026, 10, 30, 11, 0), true, "Fri 07:00 EDT"),
+        (ts(2026, 11, 2, 11, 0), false, "Mon 06:00 EST"),
+        (
+            ts(2026, 11, 2, 12, 0),
+            true,
+            "Mon 07:00 EST (an hour later in UTC than the Friday)",
+        ),
+        // The weekend either side of the change is off whatever the hour.
+        (ts(2026, 3, 8, 12, 0), false, "Sun"),
+        (ts(2026, 11, 1, 12, 0), false, "Sun"),
+    ] {
+        let r = rig(when);
+        r.clock.in_zone(toronto.clone());
+        let wall = r.app.wall(when);
+        assert_eq!(in_window(&commute(), &wall), on, "{why}");
+        r.web.always(Ok(reply(when)));
+        let got = r.app.read();
+        assert_eq!(r.web.calls(), usize::from(on), "{why}");
+        assert_eq!(!got.is_empty(), on, "{why}");
+    }
+}
+
+/// The month of the budget is the local month: the first evening of December in Toronto is
+/// still November's budget.
+#[test]
+fn the_month_of_the_budget_is_the_local_month() {
+    let r = rig(ts(2026, 11, 30, 12, 0));
+    r.clock
+        .in_zone(jiff::tz::TimeZone::get("America/Toronto").unwrap());
+    r.web.always(Ok(reply(ts(2026, 11, 30, 12, 0))));
+    r.app.read(); // Monday 07:00 EST
+    assert_eq!(r.app.calls_this_month(), 1);
+    // 03:00 UTC on 1 December is 22:00 on 30 November in Toronto: the same month.
+    r.clock.set(ts(2026, 12, 1, 3, 0));
+    assert_eq!(r.app.calls_this_month(), 1);
+    // 05:00 UTC is midnight: December, a new count.
+    r.clock.set(ts(2026, 12, 1, 5, 0));
+    assert_eq!(r.app.calls_this_month(), 0);
+}
+
 #[test]
 fn the_budget_survives_a_restart() {
     let r = rig(ts(2026, 11, 30, 7, 0));

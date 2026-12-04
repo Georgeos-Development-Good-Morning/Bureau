@@ -8,6 +8,8 @@
 
 use std::time::{Duration, Instant};
 
+use jiff::tz::TimeZone;
+
 use crate::localtime;
 
 /// Why a request gave nothing. The text never carries the request's address or any header.
@@ -131,8 +133,8 @@ pub trait Clock: Send + Sync {
     fn now(&self) -> f64;
     /// Seconds from some fixed moment, never going back (for waiting).
     fn mono(&self) -> f64;
-    /// Seconds the local time of day is ahead of UTC at `ts` (daylight saving included).
-    fn utc_offset(&self, ts: f64) -> i64;
+    /// The time zone local time is read in (daylight saving included).
+    fn zone(&self) -> TimeZone;
 }
 
 pub struct SystemClock {
@@ -164,8 +166,8 @@ impl Clock for SystemClock {
         self.start.elapsed().as_secs_f64()
     }
 
-    fn utc_offset(&self, ts: f64) -> i64 {
-        localtime::system_utc_offset(ts)
+    fn zone(&self) -> TimeZone {
+        localtime::system_zone()
     }
 }
 
@@ -220,7 +222,7 @@ pub mod fakes {
     pub struct FakeClock {
         pub ts: Mutex<f64>,
         pub mono: Mutex<f64>,
-        pub offset: i64,
+        pub zone: Mutex<TimeZone>,
     }
 
     impl FakeClock {
@@ -228,7 +230,7 @@ pub mod fakes {
             std::sync::Arc::new(Self {
                 ts: Mutex::new(ts),
                 mono: Mutex::new(0.0),
-                offset: 0,
+                zone: Mutex::new(TimeZone::UTC),
             })
         }
 
@@ -243,6 +245,11 @@ pub mod fakes {
             *self.ts.lock().unwrap() += secs;
         }
 
+        /// Puts the clock in a time zone (UTC to begin with).
+        pub fn in_zone(&self, zone: TimeZone) {
+            *self.zone.lock().unwrap() = zone;
+        }
+
         pub fn set(&self, ts: f64) {
             *self.ts.lock().unwrap() = ts;
         }
@@ -255,8 +262,8 @@ pub mod fakes {
         fn mono(&self) -> f64 {
             *self.mono.lock().unwrap()
         }
-        fn utc_offset(&self, _ts: f64) -> i64 {
-            self.offset
+        fn zone(&self) -> TimeZone {
+            self.zone.lock().unwrap().clone()
         }
     }
 
