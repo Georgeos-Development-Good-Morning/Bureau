@@ -1,6 +1,6 @@
 # GitHub tab redesign: overview and repository pages
 
-Date: 2026-12-04. Status: agreed with the user, not built. Builds on the Rust companion's GitHub
+Date: 2026-12-04. Status: agreed with the user; built on branch worktree-agent-a1c4c6824d8d2714b (2026-12-04). Builds on the Rust companion's GitHub
 feed (M1 stage D7) and comes after stage D.
 
 ## Why
@@ -42,18 +42,39 @@ Mockups were shown and agreed in the conversation of 2026-12-04 (scratch files, 
 
 ### Minutes
 
-Two meters when available, each "used / included this month":
+One meter when available: **GitHub Actions** minutes "used this month" for the account that owns
+the listed repositories, with the plan's included minutes when the user says what they are.
+Unknown is "—" with the stale style, never 0 (AGENTS.md). If nothing is readable the meter row is
+hidden. The board draws "used / included"; with no included number it draws "used" and a dash.
 
-- **GitHub Actions** minutes for the account that owns the repositories.
-- **Blacksmith** minutes (this project's CI runs on Blacksmith runners).
+**Verified 2026-12-04 from public documentation only (no call was made with any token):**
 
-Each is shown only if the companion can read it. Unknown is "—" with the stale style, never 0
-(AGENTS.md). If neither is readable the meter row is hidden.
-
-**To verify before building (not yet checked):** which GitHub billing endpoint gives Actions
-minutes for this owner (user or organisation) and which token permission it needs; and whether
-Blacksmith offers an API for usage and how it authenticates. If Blacksmith has no API, its meter
-stays hidden and this spec is updated; it is not scraped from a web page.
+- GitHub's product-specific billing endpoints (`GET /users/{username}/settings/billing/actions`,
+  `/orgs/{org}/settings/billing/actions`, and the packages / shared-storage ones) are closed down
+  (changelog 2025-09-26) and replaced by the "enhanced billing" usage endpoints. The old
+  `included_minutes` field went with them.
+- The replacements are `GET /users/{username}/settings/billing/usage` and
+  `GET /organizations/{org}/settings/billing/usage` (query `year`, `month`, `day`; default is the
+  current period), plus `.../usage/summary` (public preview, with `product` and `sku` filters).
+  Each usage item has `product`, `sku`, `quantity`, `unitType` (`Minutes` for Actions), amounts,
+  and `repositoryName`; summary items have `grossQuantity`, `discountQuantity` and `netQuantity`.
+- **No endpoint returns the plan's included minutes.** `discountQuantity` is usage covered by
+  included quota, but the docs do not call it "included", so it is not used as such. The
+  companion therefore reports `used` (the month's gross Actions minutes) and takes `included`
+  from an optional config number (`actions_included_minutes`).
+- Authentication: the documentation lists a personal access token (classic) and states that the
+  billing usage endpoints do not support fine-grained tokens; the scope is not named (the
+  account holder for a user, an organization owner or billing manager for an organization). The
+  user endpoint needs the enhanced billing platform. So the existing read-only token usually
+  cannot read it: the companion asks once an hour, and on a refusal (401/403/404) shows the
+  meter as unknown and logs one line. Nothing about this is verified against a live account;
+  the response shapes in the tests are written from the documentation.
+- Whether the owner is a user or an organization is read from `GET /users/{owner}` (`type`).
+- **Blacksmith has no documented HTTP API.** Its docs list a CLI (`blacksmith usage`, signed in
+  with `blacksmith auth login` or an organization token) and no REST endpoints; community tools
+  read the dashboard with a session cookie. The CLI is an external program with its own login,
+  and scraping the dashboard is out of scope, so **the Blacksmith meter is not built** and
+  `minutes` has no `blacksmith` key. Revisit if Blacksmith publishes an API.
 
 ## Settings
 
@@ -66,8 +87,8 @@ show_contributions = true          # takes one tile
 firmware_repo = ""                 # empty = [updates] repo
 ```
 
-A Blacksmith key, if one is needed, is a new secret in Credential Manager (`blacksmith-key`),
-listed in the SECRETS table and `doctor`, never logged.
+Optional: `actions_included_minutes = 3000` (the plan's allowance, which no API returns) and
+`minutes_owner = ""` (empty = the owner of the first listed repository).
 
 ## Protocol
 
@@ -77,7 +98,7 @@ older companion leaves the new screens empty:
 - `repos`: up to 6 entries `{ id, name, ci: {main, branch, branch_name, age_s}, prs_need_you,
   issues_for_you, prs: [up to 3 {id, number, title, ci, review, age_s}], labels: {...},
   release, last_commit_age_s, firmware: {board, latest} }`.
-- `minutes`: `{ github: {used, included}, blacksmith: {used, included} }`, each optional.
+- `minutes`: `{ github: {used, included} }`, `included` optional (no Blacksmith key: see above).
 
 Taps reuse `action`: the board names only a repository `id` or a pull request `id` the companion
 sent; the companion looks it up in its own state and opens that PR's URL in the browser (the same
