@@ -88,12 +88,15 @@ async fn confirm(
                 con.say("the board is back (it didn't say which firmware it runs).");
                 return true;
             }
+            // The deadline cuts the attempt in flight; where it lands is luck. Once the
+            // board has been seen running something, that sighting decides the outcome.
+            Err(_) if last.is_some() => break,
             Err(e) => {
                 con.say(&format!(
                     "couldn't confirm the new firmware: {}. Check the board's screen.",
                     printable(&e, 120)
                 ));
-                return last.is_none();
+                return true;
             }
         }
         if tokio::time::Instant::now() + p.verify_every >= deadline {
