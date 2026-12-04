@@ -3,6 +3,24 @@
 Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Rust companion resource pass (2026-12-04, dev)
+
+Measured with `scripts/measure-companion.ps1` on the development PC (release windows-gnu build, the Python mock board over TLS, nothing playing, 10 minutes, per-process CPU time):
+
+| | before | after |
+|---|---|---|
+| CPU, connected, average after the first minute | 0.36 % | 0.28 % (0.30 % over the whole run) |
+| Peak 5 s sample | 2.2 % | 1.2 % |
+| CPU from process start to 5 s | 0.41-0.45 s (two runs) | 0.30-0.39 s (two runs) |
+| Private memory / threads at the end | 9.1 MB / 30-38 | 12.4 MB / 29-37 |
+
+- Where the time went: per read, a source's cost was network 1.3 ms (the whole interface table), GPU 1.0 ms (a PDH collect of every process's engines, plus the temperature opening the adapter), CPU 0.45 ms. Now network is 0.23 ms (table every 10 s, rows between), GPU's temperature is asked every 5 s and its counter names the adapter, CPU reads the `_Total` instance. Stats stay at 1 s: the board's 5 s offline rule and one-chart-sample-per-message "last minute" need it, and the protocol cannot say which page is shown.
+- `media` is sent when something changes (the board counts the position itself), read every 2 s while playing and 3 s while not; positions within 2 s of the board's count are held back, with a resend every 30 s. **Playing was not measured**: nothing can be played harmlessly here, and the mock board cannot report a player. The Windows media read costs about 1 microsecond with nothing playing; with a track it also fetches the cover on a change. The change from one message a second to a few a minute is covered by tests, not by a measurement.
+- The GPU probe runs beside connecting (`StatsFeed::settle` before `hello`, at most 2 s). The probe takes about 40 ms in the program; the "5 s start-up burst" the user measured is not reproduced with the mock board (about 0.4 s), so what else is in it (GitHub, Transit, the Claude tracker, the lights scan) needs a measurement with those configured.
+- Pollers stop while the board is not connected (`Feed::end`, `Poller::pause`); a resumed stats feed reads once and waits 300 ms first so rates are not averaged over the pause.
+- **EcoQoS is off.** `save_power()` exists but `bureau run` does not call it: on this hybrid CPU it made the process's CPU time about six times larger (start-up 0.4 s to 2.4 s; a 5-minute run 0.30 % to 1.06 %), because the same work runs on a slow core. The budget is CPU seconds, so it stays off; see `windows/power.rs`.
+- Remaining cost is about 2-3 ms of CPU a second, mostly the GPU's counter collect and the wake-ups of the per-source threads; below 0.5 % without music is met, with music is unmeasured.
+
 ## Rust companion stage D: lights, Claude, Transit, STM, GitHub, uptime, secrets audit (2026-12-04, dev)
 
 - What it built, one task per commit (`git log --oneline 25cd11e..HEAD`): **D1** the `[[lights]]` model, the `light` action and the `lights` feed (`LightKind` trait; Python's config and answers); **D2** Govee LAN (multicast scan from every home-network address, status listener, unicast control on 4003); **D3** the Claude tracker, `claude-hook`, `claude-statusline [--then]` and the flash lights, writing the files the Python companion writes; **D4** "Show on PC" (find the terminal window from the pids the hook recorded, raise it); **D5** the Transit app source on a monthly call budget (`transit-app-state.json`, with a lock); **D6** STM metro status and bus departures (GTFS-realtime); **D7** the GitHub feed (contributions, open work, CI, ETag, rate-limit holds); **D8** the website uptime checks of the Agenda tab; **D9** the secrets audit.
