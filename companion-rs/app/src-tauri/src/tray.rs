@@ -2,21 +2,48 @@
 //!
 //! The window is created when asked for and destroyed when closed, never hidden: a hidden
 //! window keeps all six WebView2 processes alive (docs/adr/0006-tauri-build.md).
-//!
-//! Pause only flips the menu text here; stage E4 connects it to the companion.
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 
+use bureau_core::status::RunState;
 use tauri::menu::{Menu, MenuItem};
-use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, Wry};
+
+use crate::lifecycle::Companion;
 
 pub const SETTINGS_LABEL: &str = "settings";
 
-static PAUSED: AtomicBool = AtomicBool::new(false);
+struct Ui {
+    pause: MenuItem<Wry>,
+    tray: TrayIcon<Wry>,
+}
 
-pub fn menu_text(paused: bool) -> &'static str {
-    if paused { "Resume" } else { "Pause" }
+/// Set once the tray exists; state changes before that have nothing to update.
+static UI: OnceLock<Ui> = OnceLock::new();
+
+pub fn menu_text(state: RunState) -> &'static str {
+    match state {
+        RunState::Running => "Pause",
+        RunState::Paused | RunState::Blocked | RunState::Stopped => "Resume",
+    }
+}
+
+pub fn tooltip(state: RunState) -> &'static str {
+    match state {
+        RunState::Running => "Bureau",
+        RunState::Paused => "Bureau (paused)",
+        RunState::Blocked => "Bureau (another companion is running)",
+        RunState::Stopped => "Bureau (stopped)",
+    }
+}
+
+/// Called from whichever thread changed the companion's state.
+pub fn show_state(state: RunState) {
+    if let Some(ui) = UI.get() {
+        let _ = ui.pause.set_text(menu_text(state));
+        let _ = ui.tray.set_tooltip(Some(tooltip(state)));
+    }
 }
 
 pub fn open_settings(app: &AppHandle) {
@@ -25,7 +52,7 @@ pub fn open_settings(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    let _ = tauri::WebviewWindowBuilder::new(
+    let built = tauri::WebviewWindowBuilder::new(
         app,
         SETTINGS_LABEL,
         tauri::WebviewUrl::App("index.html".into()),
@@ -33,28 +60,39 @@ pub fn open_settings(app: &AppHandle) {
     .title("Bureau")
     .inner_size(560.0, 640.0)
     .build();
+    if let Err(e) = built {
+        tracing::warn!("couldn't open the settings window: {e}");
+    }
 }
 
-pub fn build(app: &tauri::App) -> tauri::Result<()> {
+pub fn build(app: &tauri::App, companion: Arc<Companion>) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open settings", true, None::<&str>)?;
-    let pause = MenuItem::with_id(app, "pause", menu_text(false), true, None::<&str>)?;
+    let pause = MenuItem::with_id(
+        app,
+        "pause",
+        menu_text(companion.live().state),
+        true,
+        None::<&str>,
+    )?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &pause, &quit])?;
     let icon = app
         .default_window_icon()
         .cloned()
         .ok_or_else(|| tauri::Error::AssetNotFound("icon".into()))?;
-    let pause_item = pause.clone();
-    TrayIconBuilder::new()
+    let tray = TrayIconBuilder::new()
         .icon(icon)
-        .tooltip("Bureau")
+        .tooltip(tooltip(companion.live().state))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "open" => open_settings(app),
             "pause" => {
-                let paused = !PAUSED.fetch_xor(true, Ordering::SeqCst);
-                let _ = pause_item.set_text(menu_text(paused));
+                if companion.live().state == RunState::Running {
+                    companion.pause();
+                } else {
+                    companion.start();
+                }
             }
             "quit" => app.exit(0),
             _ => {}
@@ -70,6 +108,7 @@ pub fn build(app: &tauri::App) -> tauri::Result<()> {
             }
         })
         .build(app)?;
+    let _ = UI.set(Ui { pause, tray });
     Ok(())
 }
 
@@ -78,8 +117,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_pause_item_says_what_it_will_do() {
-        assert_eq!(menu_text(false), "Pause");
-        assert_eq!(menu_text(true), "Resume");
+    fn the_menu_offers_pause_only_while_running() {
+        assert_eq!(menu_text(RunState::Running), "Pause");
+        for s in [RunState::Paused, RunState::Blocked, RunState::Stopped] {
+            assert_eq!(menu_text(s), "Resume");
+            assert_ne!(tooltip(s), tooltip(RunState::Running));
+        }
     }
 }

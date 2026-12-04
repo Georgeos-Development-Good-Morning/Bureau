@@ -1,5 +1,5 @@
 //! Runs the real exe (`Bureau.exe` beside this test, copied there by win-build.sh) with a
-//! temporary config folder, and talks to its hidden window the way the installer
+//! temporary config folder and no board, and talks to its hidden window the way the installer
 //! does. Windows only; no real config, keychain or Run key is touched.
 //!
 //! The window is found by its title AND its process: the Python app has a window with the same
@@ -122,6 +122,14 @@ fn find_window(pid: u32) -> Option<HWND> {
     find_titled(pid, TITLE)
 }
 
+fn wait_for(what: &str, within: Duration, mut ok: impl FnMut() -> bool) {
+    let end = Instant::now() + within;
+    while !ok() {
+        assert!(Instant::now() < end, "timed out: {what}");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 fn temp() -> tempfile::TempDir {
     tempfile::tempdir().unwrap()
 }
@@ -190,4 +198,72 @@ fn a_windows_shutdown_is_agreed_to_and_ends_the_app_cleanly() {
         .wait_exit(Duration::from_secs(3))
         .expect("exits within 3 s");
     assert_eq!(status.code(), Some(0));
+}
+
+#[test]
+fn a_second_launch_for_the_same_config_folder_leaves_quietly() {
+    let dir = temp();
+    let mut first = App::start(dir.path());
+    first
+        .window(Duration::from_secs(20))
+        .expect("the first one is up");
+    let mut second = App::start(dir.path());
+    let status = second
+        .wait_exit(Duration::from_secs(10))
+        .expect("the second exits by itself");
+    assert_eq!(status.code(), Some(0));
+    assert!(
+        first.child.try_wait().unwrap().is_none(),
+        "the first keeps running"
+    );
+    assert!(find_window(second.id()).is_none());
+    // ...after asking it to open its settings window (WebView2 starts now).
+    let pid = first.id();
+    wait_for("the settings window opens", Duration::from_secs(20), || {
+        find_titled(pid, "Bureau").is_some()
+    });
+    // Closing it destroys it and leaves the tray running.
+    let settings = find_titled(pid, "Bureau").unwrap();
+    // SAFETY: plain post.
+    unsafe { PostMessageW(Some(settings), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
+    wait_for(
+        "the settings window closes",
+        Duration::from_secs(10),
+        || find_titled(pid, "Bureau").is_none(),
+    );
+    assert!(
+        first.child.try_wait().unwrap().is_none(),
+        "closing the window does not end the tray"
+    );
+    assert!(
+        find_window(pid).is_some(),
+        "the hidden window is still there"
+    );
+}
+
+#[test]
+fn it_does_not_run_beside_another_companion_holding_the_lock() {
+    use bureau_core::lock::{InstanceLock, LOCK_NAME};
+    let dir = temp();
+    let other = InstanceLock::acquire(&dir.path().join(LOCK_NAME))
+        .unwrap()
+        .unwrap();
+    let mut app = App::start(dir.path());
+    let hwnd = app
+        .window(Duration::from_secs(20))
+        .expect("the tray itself still starts");
+    std::thread::sleep(Duration::from_secs(1));
+    // the lock is still the other one's: the app never took it
+    assert!(
+        InstanceLock::acquire(&dir.path().join(LOCK_NAME))
+            .unwrap()
+            .is_none()
+    );
+    drop(other);
+    // SAFETY: plain post.
+    unsafe { PostMessageW(Some(hwnd), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
+    assert_eq!(
+        app.wait_exit(Duration::from_secs(3)).expect("exits").code(),
+        Some(0)
+    );
 }

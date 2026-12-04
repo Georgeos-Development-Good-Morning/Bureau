@@ -8,7 +8,7 @@
 
 use tracing::{Event, Level, Metadata, Subscriber};
 use tracing_log::NormalizeEvent;
-use tracing_subscriber::fmt::MakeWriter;
+pub use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Context, Filter, SubscriberExt};
 use tracing_subscriber::{EnvFilter, Layer, filter::FilterExt};
 
@@ -69,8 +69,16 @@ where
 
 /// Installs the global subscriber (also routes `log` records, which tungstenite uses).
 pub fn init_logging() {
+    init_logging_to(std::io::stdout);
+}
+
+/// The same, writing to `writer` (the tray app has no console and writes to a file).
+pub fn init_logging_to<W>(writer: W)
+where
+    W: for<'a> MakeWriter<'a> + Send + Sync + 'static,
+{
     use tracing_subscriber::util::SubscriberInitExt;
-    subscriber(std::env::var("RUST_LOG").ok().as_deref(), std::io::stdout).init();
+    subscriber(std::env::var("RUST_LOG").ok().as_deref(), writer).init();
 }
 
 #[cfg(test)]

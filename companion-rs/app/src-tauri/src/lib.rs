@@ -1,53 +1,93 @@
-//! Bureau's tray app (stage E): a tray icon and a settings window that exists only while it is
-//! open. Built in WSL for x86_64-pc-windows-gnu, see docs/adr/0006-tauri-build.md.
+//! Bureau's tray app (stage E): a tray icon, the companion running in it, and a settings window
+//! that exists only while it is open. Built in WSL for x86_64-pc-windows-gnu, see
+//! docs/adr/0006-tauri-build.md.
 
+pub mod autostart;
 pub mod commands;
+pub mod controls;
 pub mod hidden_window;
+pub mod lifecycle;
+pub mod logfile;
+pub mod single;
 pub mod tray;
 pub mod update_check;
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
 
-use bureau_core::status::{Live, RunState, UpdateView};
+use bureau_core::status::UpdateView;
 use tauri::RunEvent;
+use tokio::runtime::Builder;
+use tokio::sync::watch;
 
-use commands::{Controls, Ctx, Shared};
-
-/// Until stage E4 connects the companion and the registry: nothing runs, so the status says so.
-struct NotConnectedYet;
-
-impl Controls for NotConnectedYet {
-    fn live(&self) -> Live {
-        Live {
-            state: RunState::Paused,
-            detail: "The companion is not connected to the tray yet.".into(),
-        }
-    }
-    fn restart_if_running(&self) {}
-    fn autostart_enabled(&self) -> bool {
-        false
-    }
-    fn set_autostart(&self, _on: bool) -> std::io::Result<()> {
-        Err(std::io::Error::other("not available yet"))
-    }
-}
+use commands::{Ctx, Shared};
 
 /// Starts the tray app and returns when it ends.
 pub fn run() -> ExitCode {
     // First, while the process has one thread (see `take_env_secrets`).
     bureau_core::secrets::take_env_secrets();
+    let dir = bureau_core::paths::config_dir();
+    let dir = std::path::absolute(&dir).unwrap_or(dir);
+    let _ = std::fs::create_dir_all(&dir);
+    bureau_core::logging::init_logging_to(logfile::LogFile::open(&dir.join(logfile::LOG_NAME)));
+
+    let instance = single::mutex_name(&dir);
+    let _single = match single::acquire(&instance) {
+        Ok(Some(guard)) => guard,
+        Ok(None) => {
+            // Starting it again (the Start menu entry) shows the running one's settings.
+            let told = hidden_window::ask_running_instance_to_open_settings(&instance);
+            tracing::info!(
+                "already running for this config folder (told it to open settings: {told})"
+            );
+            return ExitCode::SUCCESS;
+        }
+        Err(e) => {
+            tracing::error!("couldn't take the single-instance mutex: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+
+    // One small runtime for the commands and the update check. Tauri would otherwise start its
+    // own with a worker per core. The companion's runtime is separate (pause drops it).
+    let app_runtime = match Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("bureau-app")
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            tracing::error!("couldn't start the runtime: {e}");
+            return ExitCode::FAILURE;
+        }
+    };
+    tauri::async_runtime::set(app_runtime.handle().clone());
+
     let Some(keyring) = bureau_core::system_keyring() else {
+        tracing::error!("no OS keychain on this platform");
         return ExitCode::FAILURE;
     };
+    let exe = std::env::current_exe().unwrap_or_default();
+    let companion = lifecycle::Companion::new(&dir, lifecycle::real_runner(), tray::show_state);
     let ctx: Shared = Arc::new(Ctx {
-        dir: bureau_core::paths::config_dir(),
+        dir: dir.clone(),
         version: env!("CARGO_PKG_VERSION"),
         keyring,
-        controls: Arc::new(NotConnectedYet),
+        controls: Arc::new(controls::AppControls {
+            companion: companion.clone(),
+            autostart: autostart::Autostart::system(),
+            exe,
+        }),
         update: Mutex::new(UpdateView::unknown()),
         paired: Box::new(commands::real_paired),
     });
+    let (cancel_tx, cancel_rx) = watch::channel(false);
+
+    let instance_name = instance.clone();
+    let setup_companion = companion.clone();
+    let setup_ctx = ctx.clone();
+    let runtime_handle = app_runtime.handle().clone();
     let built = tauri::Builder::default()
         .manage(ctx)
         .invoke_handler(tauri::generate_handler![
@@ -57,25 +97,51 @@ pub fn run() -> ExitCode {
             commands::check_update_now,
             commands::set_secret,
         ])
-        .setup(|app| {
-            tray::build(app)?;
-            let handle = app.handle().clone();
-            // If the window can't be made the tray still works; the installer then has to
-            // end the app some other way.
-            let _ = hidden_window::spawn(move || handle.exit(0));
+        .setup(move |app| {
+            tray::build(app, setup_companion.clone())?;
+            let (quit_handle, open_handle) = (app.handle().clone(), app.handle().clone());
+            if let Err(e) = hidden_window::spawn(
+                &instance_name,
+                move || quit_handle.exit(0),
+                move || {
+                    // Windows are made on the main thread.
+                    let on_main = open_handle.clone();
+                    let _ = open_handle.run_on_main_thread(move || tray::open_settings(&on_main));
+                },
+            ) {
+                tracing::warn!("couldn't create the window the installer closes: {e}");
+            }
+            setup_companion.start();
+            let mut cancel = cancel_rx;
+            runtime_handle.spawn(async move {
+                let found = lifecycle::after_delay(
+                    lifecycle::FIRST_UPDATE_CHECK_AFTER,
+                    &mut cancel,
+                    || setup_ctx.check_update_now(),
+                )
+                .await;
+                if let Some(view) = found {
+                    tracing::info!("update check: {}", view.message);
+                }
+            });
             Ok(())
         })
         .build(tauri::generate_context!());
-    let Ok(app) = built else {
-        return ExitCode::FAILURE;
-    };
-    app.run(|_app, event| {
-        // Closing the settings window must not end the tray: only Quit (code Some) does.
-        if let RunEvent::ExitRequested { api, code, .. } = event
-            && code.is_none()
-        {
-            api.prevent_exit();
+    let app = match built {
+        Ok(app) => app,
+        Err(e) => {
+            tracing::error!("couldn't build the app: {e}");
+            return ExitCode::FAILURE;
         }
+    };
+    app.run(move |_app, event| match event {
+        // Closing the settings window must not end the tray: only Quit (code Some) does.
+        RunEvent::ExitRequested { api, code, .. } if code.is_none() => api.prevent_exit(),
+        RunEvent::Exit => {
+            let _ = cancel_tx.send(true);
+            companion.stop_for_exit();
+        }
+        _ => {}
     });
     ExitCode::SUCCESS
 }
