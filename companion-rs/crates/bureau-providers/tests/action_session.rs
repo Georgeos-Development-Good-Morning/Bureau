@@ -136,10 +136,7 @@ async fn a_tap_runs_the_configured_shortcut_and_is_answered() {
             hello,
             "t",
             feeds,
-            Extras {
-                config: Some(config),
-                handler: Arc::new(handler),
-            },
+            Extras::new(Some(config), Arc::new(handler)),
         ),
     )
     .await

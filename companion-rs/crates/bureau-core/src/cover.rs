@@ -50,6 +50,8 @@ pub struct Cover {
     track: Option<Track>,
     tries: u32,
     retry_at: Option<Instant>,
+    /// A size change was already logged at info this session (the board drives these).
+    logged_change: bool,
 }
 
 impl Cover {
@@ -63,6 +65,7 @@ impl Cover {
             track: None,
             tries: 0,
             retry_at: None,
+            logged_change: false,
         }
     }
 
@@ -75,6 +78,7 @@ impl Cover {
     pub fn begin(&mut self, art_max: Option<u32>) {
         self.track = None;
         self.accent = None;
+        self.logged_change = false;
         self.board_size = art::size_for(art_max);
         let weak = self.rssi.is_some_and(|r| r < WEAK_RSSI_DBM);
         self.size = if weak {
@@ -89,11 +93,26 @@ impl Cover {
         self.rssi = rssi;
         let Some(r) = rssi else { return };
         if r < WEAK_RSSI_DBM && self.size > ART_SIZE {
-            tracing::info!("board Wi-Fi is weak ({r} dBm): sending smaller album art");
+            self.log_change(format_args!(
+                "board Wi-Fi is weak ({r} dBm): sending smaller album art"
+            ));
             self.size = ART_SIZE;
         } else if r >= STRONG_RSSI_DBM && self.size < self.board_size {
-            tracing::info!("board Wi-Fi is good again ({r} dBm): full-size album art");
+            self.log_change(format_args!(
+                "board Wi-Fi is good again ({r} dBm): full-size album art"
+            ));
             self.size = self.board_size;
+        }
+    }
+
+    /// The first size change of a session at info, the rest at debug: a board that swings
+    /// across the thresholds cannot fill the log.
+    fn log_change(&mut self, line: std::fmt::Arguments<'_>) {
+        if self.logged_change {
+            tracing::debug!("{line}");
+        } else {
+            self.logged_change = true;
+            tracing::info!("{line}");
         }
     }
 
@@ -174,6 +193,20 @@ mod tests {
     }
 
     const SONG: (Option<&str>, Option<&str>) = (Some("Song"), Some("Band"));
+
+    #[test]
+    fn only_the_first_size_change_of_a_session_is_an_info_line() {
+        let mut cover = Cover::new(CoverSignal::new());
+        cover.begin(Some(u32::MAX));
+        assert!(!cover.logged_change);
+        cover.signal(Some(-80));
+        assert!(cover.logged_change, "the first change is the info one");
+        cover.signal(Some(-50));
+        cover.signal(Some(-80));
+        assert!(cover.logged_change, "later ones stay at debug");
+        cover.begin(Some(u32::MAX));
+        assert!(!cover.logged_change, "a new session logs its first again");
+    }
 
     /// The player's cover, as the closure Cover asks, counting calls.
     struct Artwork {

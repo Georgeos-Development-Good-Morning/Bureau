@@ -1,5 +1,7 @@
-//! Shortcuts through the Windows API. No `cmd.exe`, no keyboard hook: `SendInput` for keys,
-//! `ShellExecuteExW` for an app or URL, `CreateProcessW` for a command line.
+//! Shortcuts through the Windows API. No keyboard hook: `SendInput` for keys, `ShellExecuteExW`
+//! for an app or URL, `CreateProcessW` for a command line. We never start `cmd.exe` ourselves:
+//! a command's program must be an `.exe` or `.com`, and an `app` given as an absolute path must
+//! be a program, a `.lnk` or a folder. A bare app name or a URL is the shell's to resolve.
 //!
 //! The tests here only build arguments and map errors, or start nothing (a program that does
 //! not exist): none of them locks the screen, types, or opens anything.
@@ -38,8 +40,8 @@ use windows::core::{PCWSTR, PWSTR, w};
 
 use crate::keys::key_events;
 use crate::launch::{
-    check_command_line, env_block, is_absolute_windows, is_bare_name, is_native_program,
-    search_dirs, vk_if_unshifted,
+    app_path_allowed, check_command_line, env_block, has_stream_marker, is_absolute_windows,
+    is_bare_name, is_native_program, search_dirs, vk_if_unshifted,
 };
 use crate::shortcut::{ShortcutRunner, first_arg};
 
@@ -219,6 +221,10 @@ fn resolve_program(name: &str) -> Option<Vec<u16>> {
     } else if is_bare_name(name) {
         let name_w = wide(name);
         let dirs = search_path();
+        // An empty list would make SearchPathW fall back to its own default order.
+        if dirs.len() <= 1 {
+            return None;
+        }
         let mut buf = vec![0u16; 32_768];
         // SAFETY: NUL-terminated inputs and a buffer of the length given.
         let n = unsafe {
@@ -266,6 +272,10 @@ fn create_process(line: &str) -> Result<(), ActionError> {
         .and_then(|p| resolve_program(&p))
         .ok_or_else(|| ActionError::new("not found"))?;
     let program_text = String::from_utf16_lossy(&program[..program.len() - 1]);
+    if has_stream_marker(&program_text) {
+        tracing::warn!("a command's program path has a stream marker (`:`): not started");
+        return Err(ActionError::new("not supported"));
+    }
     if !is_native_program(&program_text) {
         tracing::warn!("a command's program is not an .exe or .com: not started");
         return Err(ActionError::new("not supported"));
@@ -356,6 +366,10 @@ impl ShortcutRunner for WindowsShortcuts {
     }
 
     fn open_app(&self, app: &str) -> Result<(), ActionError> {
+        if is_absolute_windows(app) && !app_path_allowed(app, Path::new(app).is_dir()) {
+            tracing::warn!("an app path is not a program, a .lnk or a folder: not started");
+            return Err(ActionError::new("not supported"));
+        }
         shell_open(app)
     }
 
@@ -460,6 +474,41 @@ mod tests {
             );
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Starts nothing: `x.bat:y.exe` names a stream and ends in `.exe`; it is refused as one.
+    #[test]
+    fn an_alternate_data_stream_is_refused_and_nothing_starts() {
+        let dir = std::env::temp_dir().join(format!("bureau-ads-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = dir.join("x.bat");
+        std::fs::write(&host, "@echo off\r\n").unwrap();
+        let stream = format!("{}:y.exe", host.display());
+        assert!(
+            std::fs::write(&stream, "not a program").is_ok(),
+            "NTFS stream"
+        );
+        let line = format!("\"{stream}\" --x");
+        assert_eq!(
+            WindowsShortcuts.run_command(&line),
+            Err(ActionError::new("not supported"))
+        );
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Starts nothing: an absolute `app` path that is not a program, a `.lnk` or a folder.
+    #[test]
+    fn an_app_path_to_a_batch_file_is_refused_before_the_shell() {
+        for app in [
+            r"C:\bureau-test-no-such\x.bat",
+            r"C:\bureau-test-no-such\x.cmd",
+        ] {
+            assert_eq!(
+                WindowsShortcuts.open_app(app),
+                Err(ActionError::new("not supported")),
+                "{app}"
+            );
+        }
     }
 
     #[test]

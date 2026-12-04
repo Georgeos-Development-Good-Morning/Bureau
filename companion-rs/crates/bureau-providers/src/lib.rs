@@ -51,6 +51,9 @@ pub fn harden_process() {
 pub fn system_shortcuts() -> Option<std::sync::Arc<dyn shortcut::ShortcutRunner>> {
     #[cfg(windows)]
     {
+        // Idempotent (a `Once`): nothing is launched before the process is hardened, even if
+        // the caller forgot `harden_process`.
+        harden_process();
         Some(std::sync::Arc::new(windows::shortcuts::WindowsShortcuts))
     }
     #[cfg(not(windows))]

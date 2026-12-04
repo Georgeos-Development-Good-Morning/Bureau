@@ -54,17 +54,26 @@ pub fn first_arg(line: &str) -> Option<String> {
 /// A command line whose program is an unquoted path with a space in it
 /// (`C:\Program Files\X\x.exe --a`): Windows would try `C:\Program` first. `bureau doctor`
 /// warns about it; running it is refused ("not configured") instead of starting something else.
+///
+/// Only when the first word itself looks like a path (it has `\`, `/` or `:`) and is followed
+/// by more words ending in `.exe`: the space split a path. `wt -d C:\src pwsh.exe` and
+/// `notepad C:\My Docs\a.txt` have a plain program name first and are fine.
 pub fn unquoted_path_with_space(line: &str) -> bool {
     let line = line.trim();
     if line.starts_with('"') {
         return false;
     }
-    let lower = line.to_ascii_lowercase();
-    let Some(end) = lower.find(".exe") else {
+    let Some(first) = line.split([' ', '\t']).next() else {
         return false;
     };
-    let path = &line[..end];
-    path.contains([' ', '\t']) && path.contains(['\\', '/'])
+    if !first.contains(['\\', '/', ':']) {
+        return false;
+    }
+    // the path goes on past the first word: a space before the first `.exe`
+    let lower = line.to_ascii_lowercase();
+    lower
+        .find(".exe")
+        .is_some_and(|end| line[..end].contains([' ', '\t']))
 }
 
 /// `run` only means the shortcut started (the browser was asked, the process was created): the
@@ -270,6 +279,11 @@ mod tests {
         assert!(!unquoted_path_with_space(r"C:\Tools\x.exe --a b"));
         assert!(!unquoted_path_with_space("code --new-window"));
         assert!(!unquoted_path_with_space("my tool.exe"), "no path part");
+        // a plain program name first: the later words are arguments, not a split path
+        assert!(!unquoted_path_with_space(r"wt -d C:\src pwsh.exe"));
+        assert!(!unquoted_path_with_space(r"pwsh -c C:\x\y.exe"));
+        assert!(!unquoted_path_with_space(r"notepad C:\My Docs\a.txt"));
+        assert!(unquoted_path_with_space(r"D:\Dev Tools\sync.exe --now"));
     }
 
     #[test]

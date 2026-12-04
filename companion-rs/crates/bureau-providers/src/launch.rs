@@ -67,6 +67,31 @@ pub fn is_native_program(path: &str) -> bool {
     name.ends_with(".exe") || name.ends_with(".com")
 }
 
+/// A path with a `:` past its drive prefix (`X:` or `\\?\X:`): an NTFS alternate data stream
+/// (`x.bat:y.exe`), which would let a name that ends in `.exe` be something else.
+pub fn has_stream_marker(path: &str) -> bool {
+    let rest = path.strip_prefix(r"\\?\").unwrap_or(path);
+    let b = rest.as_bytes();
+    let rest = if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        &rest[2..]
+    } else {
+        rest
+    };
+    rest.contains(':')
+}
+
+/// Whether an `app` shortcut whose target is an absolute path may be opened by the shell: a
+/// program (`.exe`, `.com`), a shortcut file (`.lnk`) or a folder, never a stream, and never
+/// anything the shell would hand to `cmd.exe` (`.bat`, `.cmd`) or to a script host. URLs and
+/// bare app names are not checked here (the caller only asks about absolute paths).
+pub fn app_path_allowed(path: &str, is_dir: bool) -> bool {
+    if has_stream_marker(path) {
+        return false;
+    }
+    let name = path.trim_end_matches(['.', ' ']).to_ascii_lowercase();
+    is_dir || is_native_program(path) || name.ends_with(".lnk")
+}
+
 /// Refuses a line whose program is an unquoted path with a space (Windows would try the part
 /// before the first space first). The reason is the board's `not configured`; the log says why.
 pub fn check_command_line(line: &str) -> Result<(), ActionError> {
@@ -195,6 +220,48 @@ mod tests {
     }
 
     #[test]
+    fn a_stream_marker_is_only_a_colon_past_the_drive() {
+        for bad in [
+            r"C:\a\x.bat:y.exe",
+            r"\\?\C:\a\x.bat:y.exe",
+            r"C:\a:b\x.exe",
+            r"\\srv\share\x.exe:s",
+        ] {
+            assert!(has_stream_marker(bad), "{bad}");
+        }
+        for ok in [
+            r"C:\a\x.exe",
+            r"\\?\C:\a\x.exe",
+            r"\\srv\share\x.exe",
+            "x.exe",
+        ] {
+            assert!(!has_stream_marker(ok), "{ok}");
+        }
+    }
+
+    #[test]
+    fn an_app_path_is_a_program_a_link_or_a_folder() {
+        for ok in [
+            r"C:\a\x.exe",
+            r"C:\a\x.COM",
+            r"C:\a\x.lnk",
+            "C:\\a\\x.lnk. ",
+        ] {
+            assert!(app_path_allowed(ok, false), "{ok}");
+        }
+        assert!(app_path_allowed(r"C:\a\folder.bat", true), "a folder");
+        for bad in [
+            r"C:\a\x.bat",
+            r"C:\a\x.cmd",
+            r"C:\a\x.vbs",
+            r"C:\a\x.bat:y.exe",
+            r"C:\a\x.txt",
+        ] {
+            assert!(!app_path_allowed(bad, false), "{bad}");
+        }
+    }
+
+    #[test]
     fn an_unquoted_path_with_a_space_is_refused_with_a_fixed_reason() {
         let nc = Err(ActionError::new("not configured"));
         assert_eq!(check_command_line(r"D:\Dev Tools\sync.exe --now"), nc);
@@ -205,6 +272,9 @@ mod tests {
         );
         assert_eq!(check_command_line(r"D:\Tools\sync.exe --now"), Ok(()));
         assert_eq!(check_command_line("code --new-window"), Ok(()));
+        // a plain program name first: the space is between arguments
+        assert_eq!(check_command_line(r"wt -d C:\src pwsh.exe"), Ok(()));
+        assert_eq!(check_command_line(r"notepad C:\My Docs\a.txt"), Ok(()));
     }
 
     #[test]

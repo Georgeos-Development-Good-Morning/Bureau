@@ -51,6 +51,12 @@ impl CompanionHandler {
         self
     }
 
+    /// A budget made once and shared by every session's handler, so it outlives a reconnect.
+    pub fn with_warnings(mut self, budget: Arc<WarnBudget>) -> Self {
+        self.warnings = budget;
+        self
+    }
+
     /// Called with each cleaned `diag` (stage C writes `board-diag.json` from it).
     pub fn with_diag_sink(mut self, sink: DiagSink) -> Self {
         self.diag_sink = Some(sink);

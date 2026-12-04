@@ -10,6 +10,7 @@ use bureau_core::cover::CoverSignal;
 use bureau_core::feed::{FeedSet, spec};
 use bureau_core::session::Extras;
 use bureau_core::shortcuts::{Shortcut, config_message, shortcuts};
+use bureau_core::throttle::WarnBudget;
 use bureau_providers::dispatch::Dispatcher;
 use bureau_providers::handler::CompanionHandler;
 use bureau_providers::shortcut::ShortcutRunner;
@@ -36,6 +37,10 @@ pub struct Assembly {
     /// that reconnects after each burst would get fresh allowances. Only the media refresher
     /// (tied to a session's feeds) is swapped in by `parts`.
     dispatcher: Option<Arc<Dispatcher>>,
+    /// Log budgets for what the board can provoke: made once, like the dispatcher, so a new
+    /// session does not start with a full allowance. One for the handler, one for the session.
+    handler_warnings: Arc<WarnBudget>,
+    bad_messages: Arc<WarnBudget>,
 }
 
 impl Assembly {
@@ -68,6 +73,8 @@ impl Assembly {
             shortcuts,
             runner,
             dispatcher,
+            handler_warnings: Arc::default(),
+            bad_messages: Arc::default(),
         }
     }
 
@@ -93,7 +100,8 @@ impl Assembly {
             }));
         }
         let feeds = FeedSet::new(specs);
-        let mut handler = CompanionHandler::new(self.signal.clone());
+        let mut handler =
+            CompanionHandler::new(self.signal.clone()).with_warnings(self.handler_warnings.clone());
         let (mut config, mut extra_caps) = (None, Vec::new());
         if let Some(runner) = &self.runner {
             // Python advertised `shortcuts` whenever the runner existed, whatever the list held.
@@ -106,10 +114,8 @@ impl Assembly {
         }
         Parts {
             feeds,
-            extras: Extras {
-                config,
-                handler: Arc::new(handler),
-            },
+            extras: Extras::new(config, Arc::new(handler))
+                .with_bad_messages(self.bad_messages.clone()),
             extra_caps,
         }
     }
@@ -156,6 +162,17 @@ mod tests {
             tap(&second.extras.handler).await["error"],
             json!("too soon")
         );
+    }
+
+    #[test]
+    fn every_session_gets_the_same_log_budgets() {
+        let asm = assembly();
+        let (first, second) = (asm.parts(), asm.parts());
+        assert!(Arc::ptr_eq(
+            &first.extras.bad_messages,
+            &second.extras.bad_messages
+        ));
+        assert!(Arc::ptr_eq(&first.extras.bad_messages, &asm.bad_messages));
     }
 
     #[test]

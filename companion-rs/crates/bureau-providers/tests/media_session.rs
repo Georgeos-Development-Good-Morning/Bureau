@@ -122,10 +122,7 @@ async fn config_then_stats_then_media_then_a_352_cover() {
             hello,
             "t",
             feeds,
-            Extras {
-                config: Some(config),
-                handler: Arc::new(IgnoreBoard),
-            },
+            Extras::new(Some(config), Arc::new(IgnoreBoard)),
         ),
     )
     .await

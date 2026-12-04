@@ -86,6 +86,25 @@ pub struct Extras {
     /// Sent right after `welcome` (PROTOCOL.md `config`).
     pub config: Option<Message>,
     pub handler: Arc<dyn BoardHandler>,
+    /// The budget for "bad message from board" lines. Made once by the caller and kept across
+    /// sessions, so a board that reconnects after each burst does not get a fresh allowance.
+    pub bad_messages: Arc<crate::throttle::WarnBudget>,
+}
+
+impl Extras {
+    /// With a budget of its own; pass one made earlier with `with_bad_messages` to share it.
+    pub fn new(config: Option<Message>, handler: Arc<dyn BoardHandler>) -> Self {
+        Self {
+            config,
+            handler,
+            bad_messages: Arc::default(),
+        }
+    }
+
+    pub fn with_bad_messages(mut self, budget: Arc<crate::throttle::WarnBudget>) -> Self {
+        self.bad_messages = budget;
+        self
+    }
 }
 
 /// The text of `m`, unless it is over the board's frame limit: the board drops the connection
@@ -184,7 +203,7 @@ where
     let mut ping = tokio::time::interval_at(started + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_heard = started;
-    let bad_messages = crate::throttle::WarnBudget::default();
+    let bad_messages = extras.bad_messages.clone();
     let mut feeds_task = feeds_task;
     let end = loop {
         tokio::select! {
@@ -270,10 +289,7 @@ mod tests {
     }
 
     fn extras() -> Extras {
-        Extras {
-            config: None,
-            handler: Arc::new(IgnoreBoard),
-        }
+        Extras::new(None, Arc::new(IgnoreBoard))
     }
 
     async fn idle_session(ws: Mem) -> SessionResult {
@@ -397,10 +413,7 @@ mod tests {
             "config",
             json!({"shortcuts": []}).as_object().unwrap().clone(),
         );
-        let extras = Extras {
-            config: Some(cfg),
-            handler: Arc::new(IgnoreBoard),
-        };
+        let extras = Extras::new(Some(cfg), Arc::new(IgnoreBoard));
         let result = run_with(client, hello_msg(), "tok-en-value", extras, |_w, tx| {
             tokio::spawn(async move {
                 tx.send(Outgoing::Binary(vec![1, 2, 3])).await.unwrap();
@@ -495,6 +508,38 @@ mod tests {
         assert_eq!(result.end, End::Closed);
     }
 
+    /// The budget for bad-message lines is the caller's: a second session spends what the first
+    /// one left, it does not start with a full allowance.
+    #[tokio::test(start_paused = true)]
+    async fn the_bad_message_budget_survives_a_second_session() {
+        use crate::throttle::{Verdict, WarnBudget};
+        let budget = Arc::new(WarnBudget::new(2, Duration::from_secs(3600)));
+        for _ in 0..2 {
+            let (client, mut server) = pair(64 * 1024).await;
+            let board = tokio::spawn(async move {
+                let _hello = server.next().await;
+                server.send(welcome_frame()).await.unwrap();
+                for _ in 0..2 {
+                    server.send(Ws::text("not json")).await.unwrap();
+                }
+                let _ = server.close(None).await;
+            });
+            let extras = Extras::new(None, Arc::new(IgnoreBoard)).with_bad_messages(budget.clone());
+            let result = run_with(client, hello_msg(), "tok-en-value", extras, |_w, tx| {
+                tokio::spawn(async move {
+                    let _tx = tx;
+                    std::future::pending::<()>().await;
+                })
+            })
+            .await;
+            assert_eq!(result.end, End::Closed);
+            board.await.unwrap();
+        }
+        // 4 bad frames over two sessions, 2 allowed: the window is still the first one, so
+        // the next line is suppressed too.
+        assert_eq!(budget.check(std::time::Instant::now()), Verdict::Suppress);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_message_from_the_board_reaches_the_handler_and_its_answer_goes_back() {
         struct Echo;
@@ -525,10 +570,7 @@ mod tests {
             let _ = server.close(None).await;
             reply
         });
-        let extras = Extras {
-            config: None,
-            handler: Arc::new(Echo),
-        };
+        let extras = Extras::new(None, Arc::new(Echo));
         let result = run_with(client, hello_msg(), "tok-en-value", extras, |_w, tx| {
             tokio::spawn(async move {
                 let _tx = tx;
