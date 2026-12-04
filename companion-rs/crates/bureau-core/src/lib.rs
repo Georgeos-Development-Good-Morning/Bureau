@@ -20,6 +20,7 @@ pub mod peek;
 pub mod poller;
 pub mod protocol;
 pub mod reconnect;
+pub mod releases;
 pub mod secrets;
 pub mod session;
 pub mod shortcuts;
