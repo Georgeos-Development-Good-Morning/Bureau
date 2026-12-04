@@ -137,6 +137,7 @@ dependencies = [
  "tracing-log",
  "url",
  "windows",
+ "windows-registry",
  "winresource",
 ]
 

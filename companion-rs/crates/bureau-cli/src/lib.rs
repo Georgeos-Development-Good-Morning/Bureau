@@ -7,6 +7,9 @@ pub mod console;
 pub mod doctor;
 pub mod firmware;
 pub mod github_http;
+pub mod installer;
+#[cfg(windows)]
+pub mod installer_windows;
 pub mod pair;
 pub mod run;
 #[cfg(test)]

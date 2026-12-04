@@ -30,7 +30,23 @@ url = { version = "2.5.9", default-features = false, features = ["std"] }
 rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 
 [target.'cfg(windows)'.dependencies]
-windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects"] }
+windows-registry = "0.6.1"
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_JobObjects",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_System_Variant",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { version = "0.101.0", features = ["Win32_System_LibraryLoader", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 
 [dev-dependencies]
 bureau-core = { path = "../bureau-core", features = ["testing"] }

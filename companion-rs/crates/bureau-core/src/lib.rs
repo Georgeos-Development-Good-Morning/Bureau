@@ -18,6 +18,7 @@ pub mod link;
 pub mod lock;
 pub mod logging;
 pub mod mdns;
+pub mod migrate;
 pub mod ota;
 pub mod pairing;
 pub mod paths;

@@ -12,12 +12,12 @@ triple=x86_64-pc-windows-gnu
 out=../target/win/app
 mkdir -p "$out"
 
-cargo build --release --target $triple
+cargo build --locked --release --target $triple
 cp "$CARGO_TARGET_DIR/$triple/release/bureau-app.exe" "$out/Bureau.exe"
 cp "$CARGO_TARGET_DIR/$triple/release/WebView2Loader.dll" "$out/WebView2Loader.dll"
 
 [ "${1:-}" = "--no-tests" ] && exit 0
-cargo test --target $triple --no-run --message-format=json |
+cargo test --locked --target $triple --no-run --message-format=json |
   python3 -c '
 import json, shutil, sys
 out = sys.argv[1]
