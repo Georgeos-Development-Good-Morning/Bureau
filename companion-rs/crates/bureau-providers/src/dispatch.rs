@@ -1,6 +1,6 @@
 //! Carrying out what the board asked for, and the answer it gets back (app.py `_act`).
 
-use std::collections::HashMap;
+use std::num::NonZeroU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -16,6 +16,7 @@ use bureau_core::protocol::Message;
 use bureau_core::shortcuts::Shortcut;
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
+use governor::{DefaultDirectRateLimiter, DefaultKeyedRateLimiter, Quota};
 
 use crate::lights::Lights;
 use crate::media::{MediaProvider, MediaState};
@@ -25,32 +26,13 @@ pub const ACTION_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Taps per light: this many in a burst, then this many a second. The firmware sends a
 /// brightness only when the slider is released, so a person never meets it.
-const LIGHT_BURST: f64 = 5.0;
-const LIGHT_PER_SECOND: f64 = 10.0;
+const LIGHT_BURST: u32 = 5;
+const LIGHT_PER_SECOND: u32 = 10;
 
-/// A light's allowance of taps: a token bucket.
-struct TapBucket {
-    tokens: f64,
-    at: Instant,
-}
-
-impl TapBucket {
-    fn new(now: Instant) -> Self {
-        Self {
-            tokens: LIGHT_BURST,
-            at: now,
-        }
-    }
-
-    fn refill(&mut self, now: Instant) {
-        let secs = now.saturating_duration_since(self.at).as_secs_f64();
-        self.tokens = (self.tokens + secs * LIGHT_PER_SECOND).min(LIGHT_BURST);
-        self.at = now;
-    }
-
-    fn allows(&self) -> bool {
-        self.tokens >= 1.0
-    }
+/// A light's allowance of taps (governor's GCRA, one cell per light id).
+fn light_quota() -> Quota {
+    Quota::per_second(NonZeroU32::new(LIGHT_PER_SECOND).unwrap())
+        .allow_burst(NonZeroU32::new(LIGHT_BURST).unwrap())
 }
 
 /// One blocking worker at a time for a kind of action, like the feeds' pollers: a call that
@@ -87,7 +69,7 @@ pub struct Dispatcher {
     /// The Claude tracker "Show on PC" looks sessions up in; None: no session is known.
     claude: Option<Arc<Claude>>,
     /// When a session's window was last asked for (one a second, whoever asks).
-    agent_at: Mutex<Option<Instant>>,
+    agent_gap: DefaultDirectRateLimiter,
     limiter: Mutex<RateLimiter>,
     timeout: Duration,
     shortcut_gate: Gate,
@@ -95,7 +77,7 @@ pub struct Dispatcher {
     lights_gate: Gate,
     agent_gate: Gate,
     /// One per configured light (an id the board makes up gets none).
-    light_taps: Mutex<HashMap<String, TapBucket>>,
+    light_taps: DefaultKeyedRateLimiter<String>,
     warnings: WarnBudget,
 }
 
@@ -165,14 +147,16 @@ impl Dispatcher {
             lights: None,
             lights_refresh: Mutex::new(None),
             claude: None,
-            agent_at: Mutex::new(None),
+            agent_gap: DefaultDirectRateLimiter::direct(
+                Quota::with_period(bureau_core::actions::SHORTCUT_GAP).unwrap(),
+            ),
             limiter: Mutex::new(RateLimiter::default()),
             timeout: ACTION_TIMEOUT,
             shortcut_gate: Gate::default(),
             media_gate: Gate::default(),
             lights_gate: Gate::default(),
             agent_gate: Gate::default(),
-            light_taps: Mutex::new(HashMap::new()),
+            light_taps: DefaultKeyedRateLimiter::keyed(light_quota()),
             warnings: WarnBudget::default(),
         }
     }
@@ -291,34 +275,17 @@ impl Dispatcher {
             .ok_or(ActionError::new("not supported"))?;
         let light_id = id.split_once(':').map_or(id, |(light, _)| light);
         let configured = lights.ids().contains(&light_id);
-        // Under one lock, nothing awaited: refused for lack of a token before the gate is
-        // asked, and a tap the gate refuses doesn't spend one.
-        let permit = {
-            let mut taps = self
-                .light_taps
-                .lock()
-                .map_err(|_| ActionError::new("failed"))?;
-            let now = Instant::now();
-            let bucket = configured.then(|| {
-                let bucket = taps
-                    .entry(light_id.to_string())
-                    .or_insert_with(|| TapBucket::new(now));
-                bucket.refill(now);
-                bucket
-            });
-            if bucket.as_ref().is_some_and(|b| !b.allows()) {
-                self.warnings.warn(format_args!(
-                    "too many taps for light {}",
-                    printable(light_id, 32)
-                ));
-                return Err(ActionError::new("too soon"));
-            }
-            let permit = self.enter(&self.lights_gate)?;
-            if let Some(bucket) = bucket {
-                bucket.tokens -= 1.0;
-            }
-            permit
-        };
+        // Refused for lack of a token before the gate is asked (governor only consumes, so a tap
+        // the gate then refuses has spent one: only while a worker is stuck, and a token is a
+        // tenth of a second). A made-up id is never given a bucket.
+        if configured && self.light_taps.check_key(&light_id.to_string()).is_err() {
+            self.warnings.warn(format_args!(
+                "too many taps for light {}",
+                printable(light_id, 32)
+            ));
+            return Err(ActionError::new("too soon"));
+        }
+        let permit = self.enter(&self.lights_gate)?;
         let action = id.to_string();
         let result = self.blocking(permit, move || lights.handle(&action)).await;
         let refresh = self
@@ -344,13 +311,8 @@ impl Dispatcher {
                 .warn(format_args!("unknown agent action {}", printable(id, 32)));
             return Err(ActionError::new("unknown id"));
         }
-        {
-            let mut at = self.agent_at.lock().unwrap_or_else(|e| e.into_inner());
-            let now = Instant::now();
-            if at.is_some_and(|t| now.duration_since(t) < bureau_core::actions::SHORTCUT_GAP) {
-                return Err(ActionError::new("too soon"));
-            }
-            *at = Some(now);
+        if self.agent_gap.check().is_err() {
+            return Err(ActionError::new("too soon"));
         }
         let claude = self.claude.clone().ok_or(ActionError::new("unknown id"))?;
         let permit = self.enter(&self.agent_gate)?;
@@ -859,20 +821,23 @@ mod tests {
     }
 
     #[test]
-    fn a_tap_bucket_holds_a_burst_and_refills_ten_a_second() {
-        let t = Instant::now();
-        let mut b = TapBucket::new(t);
+    fn a_light_holds_a_burst_and_refills_ten_a_second() {
+        let clock = governor::clock::FakeRelativeClock::default();
+        let taps = governor::RateLimiter::hashmap_with_clock(light_quota(), clock.clone());
+        let tap = || taps.check_key(&"desk").is_ok();
         for _ in 0..5 {
-            assert!(b.allows());
-            b.tokens -= 1.0;
+            assert!(tap());
         }
-        assert!(!b.allows(), "burst spent");
-        b.refill(t + Duration::from_millis(50));
-        assert!(!b.allows(), "half a token");
-        b.refill(t + Duration::from_millis(100));
-        assert!(b.allows(), "one token after 100 ms");
-        b.refill(t + Duration::from_secs(60));
-        assert_eq!(b.tokens, LIGHT_BURST, "never more than the burst");
+        assert!(!tap(), "burst spent");
+        clock.advance(Duration::from_millis(50));
+        assert!(!tap(), "half a token");
+        clock.advance(Duration::from_millis(50));
+        assert!(tap(), "one token after 100 ms");
+        assert!(!tap());
+        clock.advance(Duration::from_secs(60));
+        let n = (0..20).filter(|_| tap()).count();
+        assert_eq!(n, 5, "never more than the burst");
+        assert!(taps.check_key(&"other").is_ok(), "each light has its own");
     }
 
     #[tokio::test]
@@ -892,7 +857,7 @@ mod tests {
             let r = result(d.handle(req(ActionKind::Light, &format!("x{n}:on"))).await);
             assert_eq!(r["error"], json!("unknown id"));
         }
-        assert_eq!(d.light_taps.lock().unwrap().len(), 1);
+        assert_eq!(d.light_taps.len(), 1);
     }
 
     #[tokio::test]
