@@ -291,6 +291,36 @@ mod tests {
         assert!(dispatch(&args(&["bureau", "--host", "x", "migrate", "check"])).is_none());
     }
 
+    /// The installer script and the Rust code share names and numbers; this pins them together.
+    #[test]
+    fn the_installer_script_agrees_with_the_code() {
+        use bureau_core::migrate as m;
+        let nsi = include_str!("../../../installer/bureau.nsi");
+        let has = |text: &str| assert!(nsi.contains(text), "bureau.nsi lacks {text}");
+        // The Inno key (written in the script as a define) and the Rust uninstall key.
+        has(m::INNO_UNINSTALL_KEY);
+        has(m::RUST_UNINSTALL_KEY);
+        has(m::RUST_INSTALL_KEY);
+        has(m::RUN_KEY);
+        has(&format!("\"{}\"", m::RUN_VALUE));
+        has(m::ROLLBACK_SHORTCUT);
+        // What the uninstaller deletes is what the rollback removes.
+        for name in m::RUST_FILES {
+            has(&format!("\\{name}\""));
+        }
+        // The exit codes the script reads.
+        has(&format!("EXIT_APP_RUNNING {EXIT_APP_RUNNING}"));
+        has(&format!("EXIT_MIGRATED {EXIT_MIGRATED}"));
+        // The self-update's arguments (stage C) and the marker it looks for.
+        for arg in bureau_core::selfupdate::INSTALLER_ARGS {
+            has(arg.split('=').next().unwrap());
+        }
+        has(bureau_core::selfupdate::MARKER_FILE);
+        // Non-solid compression.
+        assert!(nsi.lines().any(|l| l.starts_with("SetCompressor lzma")));
+        assert!(!nsi.contains("SetCompressor /SOLID"));
+    }
+
     #[test]
     fn the_commands_parse() {
         for line in [

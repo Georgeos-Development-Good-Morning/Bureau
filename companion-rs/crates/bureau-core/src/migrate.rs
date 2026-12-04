@@ -230,9 +230,7 @@ pub fn detect(reg: &dyn Registry) -> Result<Option<PythonInstall>, String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_ascii_lowercase())
         .unwrap_or_default();
-    let parent_ok = uninstaller
-        .parent()
-        .is_some_and(|p| same_path(p, &dir));
+    let parent_ok = uninstaller.parent().is_some_and(|p| same_path(p, &dir));
     if !(name.starts_with("unins") && name.ends_with(".exe") && parent_ok) {
         return Err(format!(
             "the registered uninstaller {} is not a Setup uninstaller inside {}; left alone",
