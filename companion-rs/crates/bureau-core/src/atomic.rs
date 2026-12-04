@@ -26,8 +26,35 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
             .set_permissions(fs::Permissions::from_mode(0o600))?;
     }
     // On error the temporary file is dropped, which deletes it.
-    file.persist(path).map_err(|e| e.error)?;
-    Ok(())
+    persist_retrying(file, path)
+}
+
+/// How many times, and how far apart, the replacing rename is tried again when Windows says
+/// "Access is denied".
+const RENAME_TRIES: u32 = 10;
+const RENAME_PAUSE: std::time::Duration = std::time::Duration::from_millis(25);
+
+/// Renames `file` over `path`. On Windows the rename is refused with "Access is denied" for as
+/// long as someone else has the target open without sharing delete: the antivirus scanning the
+/// copy just written (seen in about 2 runs in 100 of the settings tests), the search indexer, a
+/// backup. That lasts milliseconds, so try a few times (about a quarter of a second at most)
+/// before giving up; the error returned is the last one.
+fn persist_retrying(mut file: tempfile::NamedTempFile, path: &Path) -> io::Result<()> {
+    for attempt in 1.. {
+        match file.persist(path) {
+            Ok(_) => return Ok(()),
+            Err(e)
+                if cfg!(windows)
+                    && e.error.kind() == io::ErrorKind::PermissionDenied
+                    && attempt < RENAME_TRIES =>
+            {
+                file = e.file;
+                std::thread::sleep(RENAME_PAUSE);
+            }
+            Err(e) => return Err(e.error),
+        }
+    }
+    unreachable!("the loop returns on success and on the last failed try")
 }
 
 /// Refuses a path that is a link (net.py `refuse_link`): a symbolic link, or on Windows any

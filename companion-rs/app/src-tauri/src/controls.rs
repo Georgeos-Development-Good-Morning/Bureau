@@ -165,6 +165,19 @@ mod tests {
         (ctx, controls)
     }
 
+    /// Waits until a debounced action has fired and finished. Without this the first change's
+    /// restart can land in the middle of the next step: its `start()` reads config.toml while the
+    /// test replaces it, and Windows refuses the replace ("Access is denied").
+    fn settle(d: &Debounce) {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while d.pending.load(Ordering::SeqCst) {
+            assert!(std::time::Instant::now() < end, "the debounce never fired");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // `pending` drops just before the action runs; the action is a state read and a start.
+        std::thread::sleep(Duration::from_millis(50));
+    }
+
     fn cleanup(c: &AppControls) {
         let _ = c.autostart.disable();
         let _ = c.autostart.remove_key();
@@ -191,6 +204,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (c, controls) = ctx(dir.path(), "restart");
         c.set_setting("board.host", &json!("desk.local")).unwrap();
+        settle(&controls.restart);
         assert_eq!(
             controls.companion.live().state,
             RunState::Paused,
@@ -200,7 +214,7 @@ mod tests {
         assert_eq!(controls.companion.live().state, RunState::Running);
         c.set_setting("board.host", &json!("desk2.local")).unwrap();
         assert_eq!(controls.companion.live().state, RunState::Running);
-        std::thread::sleep(Duration::from_millis(100)); // the debounced restart has run
+        settle(&controls.restart); // the debounced restart has run
         controls.companion.shutdown();
         cleanup(&controls);
     }

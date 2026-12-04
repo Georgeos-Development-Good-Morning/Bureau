@@ -8,6 +8,7 @@ pub mod controls;
 pub mod hidden_window;
 pub mod lifecycle;
 pub mod logfile;
+pub mod migration_cleanup;
 pub mod single;
 pub mod tray;
 pub mod update_check;
@@ -123,7 +124,16 @@ pub fn run() -> ExitCode {
                 tracing::warn!("couldn't create the window the installer closes: {e}");
             }
             setup_companion.start();
-            let mut cancel = cancel_rx;
+            let (mut cancel, mut cancel_cleanup) = (cancel_rx.clone(), cancel_rx);
+            // The copy of the Python app kept for a rollback goes after 24 hours.
+            runtime_handle.spawn(async move {
+                migration_cleanup::run(
+                    migration_cleanup::Dirs::from_environment().ok(),
+                    migration_cleanup::EVERY,
+                    &mut cancel_cleanup,
+                )
+                .await;
+            });
             runtime_handle.spawn(async move {
                 let found = lifecycle::after_delay(
                     lifecycle::FIRST_UPDATE_CHECK_AFTER,

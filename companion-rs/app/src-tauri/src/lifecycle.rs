@@ -226,16 +226,22 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicBool;
 
-    /// A runner that holds `token` (so a dropped task shows) and `companion.lock`, and never ends.
-    fn forever(token: Arc<()>, hold_lock: bool) -> Runner {
+    /// A runner that holds `token` (so a dropped task shows) and, when given a flag, `companion.lock`
+    /// (raising the flag once it has it), and never ends. The test must not probe the lock with
+    /// `lock_is_held` while the runner may be taking it: a probe holds the lock for an instant, and
+    /// the runner's `acquire` would find it taken. It waits for the flag instead.
+    fn forever(token: Arc<()>, holding: Option<Arc<AtomicBool>>) -> Runner {
         Arc::new(move |dir, _cfg| {
             let token = token.clone();
+            let holding = holding.clone();
             Box::pin(async move {
                 let _token = token;
-                let _lock = hold_lock.then(|| {
-                    InstanceLock::acquire(&dir.join(LOCK_NAME))
+                let _lock = holding.map(|flag| {
+                    let lock = InstanceLock::acquire(&dir.join(LOCK_NAME))
                         .unwrap()
-                        .expect("free to take")
+                        .expect("free to take");
+                    flag.store(true, Ordering::SeqCst);
+                    lock
                 });
                 std::future::pending::<String>().await
             })
@@ -263,11 +269,13 @@ mod tests {
     fn pause_ends_the_tasks_and_releases_the_lock_and_resume_starts_again() {
         let dir = tempfile::tempdir().unwrap();
         let token = Arc::new(());
-        let (c, seen) = companion(dir.path(), forever(token.clone(), true));
+        let holding = Arc::new(AtomicBool::new(false));
+        let (c, seen) = companion(dir.path(), forever(token.clone(), Some(holding.clone())));
         assert_eq!(c.live().state, RunState::Paused, "not started until asked");
         c.start();
         assert_eq!(c.live().state, RunState::Running);
-        wait_until("the runner has the lock", || lock_is_held(dir.path()));
+        wait_until("the runner has the lock", || holding.load(Ordering::SeqCst));
+        assert!(lock_is_held(dir.path()));
         assert_eq!(
             Arc::strong_count(&token),
             3,
@@ -277,11 +285,14 @@ mod tests {
         c.pause();
         assert_eq!(c.live().state, RunState::Paused);
         wait_until("the task is dropped", || Arc::strong_count(&token) == 2);
+        // The task is gone, so nothing else takes the lock: probing it is safe here.
         wait_until("the lock is free", || !lock_is_held(dir.path()));
 
+        holding.store(false, Ordering::SeqCst);
         c.start(); // waits for the wind-down, then runs again
         assert_eq!(c.live().state, RunState::Running);
-        wait_until("running again", || lock_is_held(dir.path()));
+        wait_until("running again", || holding.load(Ordering::SeqCst));
+        assert!(lock_is_held(dir.path()));
         c.shutdown();
         assert_eq!(Arc::strong_count(&token), 2);
         assert_eq!(
@@ -337,7 +348,7 @@ mod tests {
         c.shutdown();
 
         std::fs::write(dir.path().join("config.toml"), "[board\n").unwrap();
-        let (c, _) = companion(dir.path(), forever(Arc::new(()), false));
+        let (c, _) = companion(dir.path(), forever(Arc::new(()), None));
         c.start();
         assert_eq!(c.live().state, RunState::Stopped);
         assert!(
