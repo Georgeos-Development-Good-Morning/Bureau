@@ -1,9 +1,13 @@
-//! The one door to the Transit app, STM and the GitHub API (net.py `http_get` / `http_request`, as
+//! The door to the Transit app, STM and the GitHub API (net.py `http_get` / `http_request`, as
 //! the integrations use them): `bureau_providers::web::WebGet` over reqwest.
+//!
+//! One door is made for one service (`Service`): it answers for that service's host alone, and
+//! sends only the header that service takes (`apiKey` to Transit and STM, `Authorization` to
+//! GitHub), so a key made for one service can't be sent to another by a mistake in the caller.
 //!
 //! Like GitHub, these are on the internet, so the system's proxy is honoured (Python's urllib
 //! does the same; only the board is reached around it). What is held: https only, the
-//! services' own hosts only (the GitHub token goes to api.github.com and to nothing else), TLS verified against the system's roots, **no redirect is ever
+//! service's own host only, TLS verified against the system's roots, **no redirect is ever
 //! followed** (the key travels in a header, and a redirect could carry it to another host), the
 //! reply capped, one deadline for the whole exchange, and an error text that never carries the
 //! address or a header. The client is built by `github_http::build_client`, the one builder
@@ -11,53 +15,67 @@
 
 use std::time::Duration;
 
-use bureau_providers::web::{Method, WebError, WebGet, WebReply, WebRequest};
+use bureau_providers::web::{Method, Service, WebError, WebGet, WebReply, WebRequest};
 use reqwest::redirect::Policy;
 
 use crate::github_http::{HttpClient, build_client};
 
-/// The hosts the services answer on: `transit::API`, `stm::STATUS_URL`/`TRIPS_URL`, `github::API`.
-const HOSTS: [&str; 3] = ["external.transitapp.com", "api.stm.info", "api.github.com"];
-
-/// The one host that may be sent an `Authorization` header (the GitHub token).
-const TOKEN_HOST: &str = "api.github.com";
-
 pub struct HttpWeb {
     client: HttpClient,
+    service: Service,
 }
 
 impl HttpWeb {
-    /// Fails (with a text that carries no address) if the HTTP client can't be built.
-    pub fn new() -> Result<Self, String> {
+    /// A door for `service`. Fails (with a text that carries no address) if the HTTP client
+    /// can't be built.
+    pub fn new(service: Service) -> Result<Self, String> {
         let client = build_client(Policy::none())
             .map_err(|e| format!("couldn't set up the HTTPS client: {}", e.without_url()))?;
-        Ok(Self { client })
+        Ok(Self { client, service })
     }
 
-    /// Whether `url` is one of the services' own: https, their host, their port, no login in it.
-    fn permitted(url: &str) -> bool {
+    /// The hosts `service` answers on: `transit::API`, `stm::STATUS_URL`/`TRIPS_URL`,
+    /// `github::API`.
+    fn hosts(service: Service) -> &'static [&'static str] {
+        match service {
+            Service::Transit => &["external.transitapp.com"],
+            Service::Stm => &["api.stm.info"],
+            Service::Github => &["api.github.com"],
+        }
+    }
+
+    /// The header that carries `service`'s credential, and no other.
+    fn credential_header(service: Service) -> &'static str {
+        match service {
+            Service::Transit | Service::Stm => "apikey",
+            Service::Github => "authorization",
+        }
+    }
+
+    /// Whether `url` is one of `service`'s own: https, its host, its port, no login in it.
+    fn permitted(service: Service, url: &str) -> bool {
         let Ok(url) = reqwest::Url::parse(url) else {
             return false;
         };
         url.scheme() == "https"
-            && url.host_str().is_some_and(|h| HOSTS.contains(&h))
+            && url
+                .host_str()
+                .is_some_and(|h| Self::hosts(service).contains(&h))
             && url.port().is_none()
             && url.username().is_empty()
             && url.password().is_none()
     }
 
-    /// Whether `request` may be sent at all: to one of the services, and with an `Authorization`
-    /// header only to the host that takes the GitHub token.
-    fn allowed(request: &WebRequest<'_>) -> bool {
-        Self::permitted(request.url)
-            && (!request
-                .headers
-                .iter()
-                .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
-                || reqwest::Url::parse(request.url)
-                    .ok()
-                    .and_then(|u| u.host_str().map(|h| h == TOKEN_HOST))
-                    == Some(true))
+    /// Whether `request` may be sent at all: to this service's host, and with no credential
+    /// header but the one this service takes (the Transit and STM key is never sent to GitHub,
+    /// nor the GitHub token to either of them).
+    fn allowed(service: Service, request: &WebRequest<'_>) -> bool {
+        let own = Self::credential_header(service);
+        Self::permitted(service, request.url)
+            && request.headers.iter().all(|(name, _)| {
+                let name = name.to_ascii_lowercase();
+                !matches!(name.as_str(), "apikey" | "authorization") || name == own
+            })
     }
 
     /// The exchange on the runtime this thread belongs to. Called from a worker thread that the
@@ -94,9 +112,9 @@ impl WebGet for HttpWeb {
     }
 
     fn call(&self, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
-        if !Self::allowed(request) {
+        if !Self::allowed(self.service, request) {
             return Err(WebError::Failed(
-                "refusing to fetch that address: not a Transit, STM or GitHub service".into(),
+                "refusing to fetch that address: not this service's".into(),
             ));
         }
         self.exchange(request)
@@ -240,7 +258,7 @@ mod tests {
     }
 
     fn web() -> HttpWeb {
-        HttpWeb::new().unwrap()
+        HttpWeb::new(Service::Transit).unwrap()
     }
 
     #[tokio::test]
@@ -397,31 +415,60 @@ mod tests {
         );
     }
 
+    const SERVICES: [(Service, &[&str]); 3] = [
+        (
+            Service::Transit,
+            &[
+                "https://external.transitapp.com/v4/public/stop_departures?global_stop_ids=STM%3A1",
+                "https://external.transitapp.com/v3/public/nearby_stops",
+            ],
+        ),
+        (
+            Service::Stm,
+            &[
+                "https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates",
+                "https://api.stm.info/pub/od/i3/v2/messages/etatservice",
+            ],
+        ),
+        (
+            Service::Github,
+            &[
+                "https://api.github.com/graphql",
+                "https://api.github.com/search/issues?per_page=1&q=is%3Aopen",
+            ],
+        ),
+    ];
+
     #[test]
-    fn only_the_three_services_https_addresses_are_ever_asked() {
-        for ok in [
-            "https://external.transitapp.com/v4/public/stop_departures?global_stop_ids=STM%3A1",
-            "https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates",
-            "https://api.stm.info/pub/od/i3/v2/messages/etatservice",
-            "https://api.github.com/graphql",
-            "https://api.github.com/search/issues?per_page=1&q=is%3Aopen",
-        ] {
-            assert!(HttpWeb::permitted(ok), "{ok}");
-        }
-        for bad in [
-            "http://external.transitapp.com/x",
-            "https://external.transitapp.com.evil.example/x",
-            "https://evil.example/external.transitapp.com",
-            "https://user:pw@api.stm.info/x",
-            "https://api.stm.info:8443/x",
-            "https://api.stm.info@evil.example/x",
-            "https://example.com/x",
-            "http://127.0.0.1:1/x",
-            "ftp://api.stm.info/x",
-            "not a url",
-            "",
-        ] {
-            assert!(!HttpWeb::permitted(bad), "{bad}");
+    fn a_door_asks_its_own_services_https_addresses_and_no_other_service() {
+        for (service, own) in SERVICES {
+            for ok in own {
+                assert!(HttpWeb::permitted(service, ok), "{service:?} {ok}");
+            }
+            // Another service's address is as foreign as any other.
+            for (other, theirs) in SERVICES {
+                if other != service {
+                    for url in theirs {
+                        assert!(!HttpWeb::permitted(service, url), "{service:?} {url}");
+                    }
+                }
+            }
+            let host = HttpWeb::hosts(service)[0];
+            for bad in [
+                format!("http://{host}/x"),
+                format!("https://{host}.evil.example/x"),
+                format!("https://evil.example/{host}"),
+                format!("https://user:pw@{host}/x"),
+                format!("https://{host}:8443/x"),
+                format!("https://{host}@evil.example/x"),
+                format!("ftp://{host}/x"),
+                "https://example.com/x".into(),
+                "http://127.0.0.1:1/x".into(),
+                "not a url".into(),
+                String::new(),
+            ] {
+                assert!(!HttpWeb::permitted(service, &bad), "{service:?} {bad}");
+            }
         }
     }
 
@@ -435,7 +482,7 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(
-            matches!(&e, WebError::Failed(m) if m.contains("not a Transit, STM or GitHub")),
+            matches!(&e, WebError::Failed(m) if m.contains("not this service")),
             "{e:?}"
         );
         assert!(heads.lock().unwrap().is_empty(), "nothing was sent");
@@ -529,21 +576,45 @@ some text"
     }
 
     #[test]
-    fn the_authorization_header_goes_to_the_github_api_and_to_nothing_else() {
-        let auth = [("Authorization", "Bearer secret")];
-        let ask = |url| HttpWeb::allowed(&get_request(url, &auth));
-        assert!(ask("https://api.github.com/graphql"));
-        assert!(!ask(
-            "https://api.stm.info/pub/od/i3/v2/messages/etatservice"
-        ));
-        assert!(!ask("https://external.transitapp.com/v4/public/x"));
-        assert!(!ask("https://api.github.com.evil.example/graphql"));
-        assert!(!ask("http://api.github.com/graphql"));
-        // The other services' own key headers are unaffected.
+    fn a_credential_goes_to_its_own_service_and_to_nothing_else() {
+        let ask = |service, url, headers: &[(&str, &str)]| {
+            HttpWeb::allowed(service, &get_request(url, headers))
+        };
+        let github = "https://api.github.com/graphql";
+        let stm = "https://api.stm.info/pub/od/i3/v2/messages/etatservice";
+        let transit = "https://external.transitapp.com/v4/public/x";
+        let token = [("Authorization", "Bearer secret")];
         let key = [("apiKey", "k")];
-        assert!(HttpWeb::allowed(&get_request(
-            "https://api.stm.info/x",
-            &key
-        )));
+
+        // The GitHub token: GitHub's door, GitHub's host.
+        assert!(ask(Service::Github, github, &token));
+        assert!(ask(Service::Github, github, &[("authorization", "x")]));
+        assert!(!ask(Service::Stm, stm, &token));
+        assert!(!ask(Service::Transit, transit, &token));
+        assert!(!ask(
+            Service::Github,
+            "https://api.github.com.evil.example/graphql",
+            &token
+        ));
+        assert!(!ask(
+            Service::Github,
+            "http://api.github.com/graphql",
+            &token
+        ));
+
+        // The Transit and STM key: those doors and hosts, never GitHub's.
+        assert!(ask(Service::Stm, stm, &key));
+        assert!(ask(Service::Transit, transit, &key));
+        assert!(ask(Service::Transit, transit, &[("APIKEY", "k")]));
+        assert!(!ask(Service::Github, github, &key));
+        assert!(!ask(Service::Github, github, &[("APIKEY", "k")]));
+        // ...and not to the other one's host, whichever header names it.
+        assert!(!ask(Service::Stm, transit, &key));
+        assert!(!ask(Service::Transit, stm, &key));
+
+        // Headers that carry no credential are free.
+        let plain = [("Accept", "a")];
+        assert!(ask(Service::Github, github, &plain));
+        assert!(ask(Service::Stm, stm, &[]));
     }
 }

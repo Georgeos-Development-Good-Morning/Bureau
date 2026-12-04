@@ -485,7 +485,8 @@ than 63 bytes outside ASCII.
                       { "name": "Staging", "up": false, "state": "error", "ms": 10004 }] } }
 ```
 
-Up to 6. `ms` is how long the check took.
+Up to 6. `ms` is how long the check took. The board keeps each `name` up to 31 bytes of
+UTF-8, cut at a character boundary.
 
 `state` (optional, string) says what the check found:
 

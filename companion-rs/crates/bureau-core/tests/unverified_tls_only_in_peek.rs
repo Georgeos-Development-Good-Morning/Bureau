@@ -44,11 +44,26 @@ const WORDS: &[&str] = &[
     "build_client",
     "HttpClient",
     "Client::new",
+    // A default client of a known type trusts the OS roots and follows any redirect: counted
+    // wherever it is spelled, for the plain type, the alias and the builder.
+    "Client::default",
+    "HttpClient::default",
+    "ClientBuilder::default",
     "reqwest::get",
     "reqwest::{",
+    // A glob import brings `Client`, `ClientBuilder` and the rest in without naming them, so
+    // the words above never see them: the glob itself is the word.
+    "reqwest::*",
+    "reqwest::blocking",
+    "rustls::*",
+    "rustls::client::*",
+    "rustls::client::danger::*",
+    "tokio_rustls::*",
+    "tokio_tungstenite::*",
     "connect_async",
     "client_async",
     "with_root_certificates",
+    "use_preconfigured_tls",
     "platform_verifier",
     "tls_certs_",
     "add_root_certificate",
@@ -95,7 +110,11 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // config, the board's address resolved for the fixed name, no proxy, `https_only(true)`.
     (
         "bureau-core/src/boardhttp.rs",
-        &[("Client::builder", 1), ("reqwest::{", 1)],
+        &[
+            ("Client::builder", 1),
+            ("reqwest::{", 1),
+            ("use_preconfigured_tls", 1),
+        ],
     ),
     // GitHub (releases), never the board: reqwest with the system's roots, which is right for a
     // public host; redirects only to GitHub's hosts. It carries no board token. A client that
@@ -380,6 +399,32 @@ fn the_scan_catches_each_kind_of_evasion() {
         "ClientConfig::with_platform_verifier()",
         "platform_verifier",
     );
+    // The pinned config handed to a client builder, from anywhere else.
+    flagged(
+        "b.use_preconfigured_tls((*config).clone())",
+        "use_preconfigured_tls",
+    );
+    // A default client of a known type, which `Client::new` and `builder` searches miss.
+    flagged("let c = Client::default();", "Client::default");
+    flagged("let c = reqwest::Client::default();", "Client::default");
+    flagged("let c = HttpClient::default();", "HttpClient::default");
+    flagged(
+        "let b = reqwest::ClientBuilder::default();",
+        "ClientBuilder::default",
+    );
+    // Glob imports: nothing in the text names `Client`, `ClientConfig` or `ServerCertVerifier`.
+    flagged("use reqwest::*;", "reqwest::*");
+    flagged("use reqwest::{self, *};", "reqwest::{");
+    flagged("use reqwest::blocking::Client as C;", "reqwest::blocking");
+    flagged("use rustls::*;", "rustls::*");
+    flagged("use rustls::client::*;", "rustls::client::*");
+    flagged(
+        "use rustls::client::danger::*;",
+        "rustls::client::danger::*",
+    );
+    flagged("use rustls::{ClientConfig, RootCertStore};", "ClientConfig");
+    flagged("use tokio_rustls::*;", "tokio_rustls::*");
+    flagged("use tokio_tungstenite::*;", "tokio_tungstenite::*");
     // A call to the unverified read from anywhere.
     flagged(
         "let der = peek_certificate(host, port, t).await;",

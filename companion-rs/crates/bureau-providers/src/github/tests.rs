@@ -409,10 +409,11 @@ fn a_changed_reply_replaces_the_held_one_and_its_etag() {
             with_etag(ok(&json!({"total_count": 9})), "\"s2\"")
         }
     });
+    clock.advance(300.0); // a round later: nothing read less than a minute ago is asked again
     let out = gh.read();
     assert_eq!(out["counts"]["prs"], json!(9));
     web.answer(|_| status(304, &[]));
-    clock.advance(1.0);
+    clock.advance(300.0);
     gh.read();
     assert_eq!(
         web.asked().last().unwrap().header("if-none-match"),
@@ -553,8 +554,11 @@ fn the_last_request_of_a_quota_holds_until_the_reset() {
     assert!(web.count() > 1);
 }
 
+/// A 403 with no rate-limit header is most likely GitHub's secondary limit (which sends none):
+/// it holds the feed back for `DEFAULT_HOLD_S`, as a limit with no date does, instead of the
+/// next part being tried at once.
 #[test]
-fn a_plain_403_is_a_failure_of_that_part_not_a_limit() {
+fn a_plain_403_holds_the_feed_back_for_the_default_wait() {
     let (web, clock) = (
         Fake::new(|a| {
             if a.url.contains("/search/") {
@@ -565,10 +569,113 @@ fn a_plain_403_is_a_failure_of_that_part_not_a_limit() {
         }),
         FakeClock::at(0.0),
     );
-    let out = source(&web, &clock, &["me/app"]).read();
-    assert!(!out.contains_key("counts"));
+    let gh = source(&web, &clock, &["me/app"]);
+    let first = gh.read();
+    assert_eq!(
+        web.count(),
+        1 + 1,
+        "the contribution chart, then the first search: refused, and nothing after it is asked"
+    );
+    assert!(first.contains_key("user") && !first.contains_key("counts"));
+    assert_eq!(first["ci"], json!([{"repo": "app", "status": "unknown"}]));
+
+    // Rounds inside the hold ask nothing at all (values are served from what is held).
+    clock.advance(DEFAULT_HOLD_S - 1.0);
+    let held = gh.read();
+    assert_eq!(web.count(), 2, "still held");
+    assert_eq!(held["user"], first["user"]);
+
+    // Once it is over, everything is asked again.
+    web.answer(github_says);
+    clock.advance(2.0);
+    let out = gh.read();
+    assert_eq!(out["counts"]["prs"], json!(3));
     assert_eq!(out["ci"], json!([{"repo": "app", "status": "success"}]));
-    assert_eq!(web.count(), 1 + 3 + 1, "every part was still tried");
+}
+
+#[test]
+fn a_403_with_a_retry_after_still_waits_as_long_as_it_says() {
+    let (web, clock) = (
+        Fake::new(|_| status(403, &[("retry-after", "200")])),
+        FakeClock::at(0.0),
+    );
+    let gh = source(&web, &clock, &[]);
+    gh.read();
+    assert_eq!(web.count(), 1);
+    clock.advance(DEFAULT_HOLD_S + 10.0); // past the default, inside the 200 s
+    gh.read();
+    assert_eq!(web.count(), 1, "the header's wait, not the default one");
+}
+
+// ---- held values -------------------------------------------------------------------------------
+
+/// Reconnect storms: a board that comes back several times in a minute is given the values read
+/// a moment ago, not a new round of requests (and a new round of the quota) each time.
+#[test]
+fn what_was_read_less_than_a_minute_ago_is_served_without_asking() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    let gh = source(&web, &clock, &["me/app"]);
+    let first = gh.read();
+    assert_eq!(web.count(), 1 + 3 + 1);
+    for _ in 0..5 {
+        clock.advance(10.0);
+        assert_eq!(gh.read(), first, "the same values");
+    }
+    assert_eq!(web.count(), 5, "50 s after the read: nothing was asked");
+    clock.advance(FRESH_S - 50.0 - 0.5);
+    gh.read();
+    assert_eq!(web.count(), 5, "59.5 s: still held");
+    clock.advance(1.0);
+    gh.read();
+    assert_eq!(web.count(), 10, "past the minute everything is asked again");
+}
+
+/// Only what was read is held: a part that failed is asked again on the next round.
+#[test]
+fn a_part_that_failed_is_not_held() {
+    let (web, clock) = (
+        Fake::new(|a| {
+            if a.url.contains("/repos/me/app/") {
+                status(500, &[])
+            } else {
+                github_says(a)
+            }
+        }),
+        FakeClock::at(0.0),
+    );
+    let gh = source(&web, &clock, &["me/app"]);
+    gh.read();
+    assert_eq!(web.count(), 5);
+    clock.advance(10.0);
+    let out = gh.read();
+    assert_eq!(web.count(), 6, "only the failed CI row was asked again");
+    assert_eq!(out["ci"], json!([{"repo": "app", "status": "unknown"}]));
+}
+
+// ---- what the board is sent --------------------------------------------------------------------
+
+#[test]
+fn the_user_and_repo_are_clipped_to_what_the_board_keeps() {
+    let web = Fake::new(|a| {
+        if a.url.ends_with("/graphql") {
+            let mut c = calendar(&[1]);
+            c["data"]["viewer"]["login"] = json!(format!("{}\u{1b}[31m", "u".repeat(60)));
+            return ok(&c);
+        }
+        github_says(a)
+    });
+    let clock = FakeClock::at(0.0);
+    let long = "r".repeat(60);
+    let out = source(&web, &clock, &[&format!("me/{long}")]).read();
+    assert_eq!(out["user"], json!("u".repeat(39)));
+    assert_eq!(out["ci"][0]["repo"], json!("r".repeat(31)));
+    // Whole characters only: a cut never lands inside one.
+    let c = parse_contributions(&json!({"data": {"viewer": {
+        "login": "é".repeat(30),
+        "contributionsCollection": {"contributionCalendar": {"totalContributions": 0, "weeks": []}}
+    }}}))
+    .unwrap();
+    assert_eq!(c.user, "é".repeat(19));
 }
 
 #[test]

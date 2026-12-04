@@ -10,6 +10,8 @@
 //! - the rate-limit headers are read from every reply: with nothing left (or after a `429`, or
 //!   a `403` that says when to retry) nothing more is asked until the limit resets, and the
 //!   last good values keep showing;
+//! - a part read less than a minute ago is not asked again (`FRESH_S`): a board that reconnects
+//!   in a burst gets the held values, not a round of requests each time;
 //! - a `401` means the token is refused: the feed stops asking until the companion restarts,
 //!   with one log line, never a retry every round.
 //!
@@ -40,8 +42,12 @@ const MAX_BYTES: usize = 4 << 20;
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// The longest a rate limit holds the feed back, whatever the headers say.
 const MAX_HOLD_S: f64 = 60.0 * 60.0;
-/// How long a limit with no date holds the feed back (GitHub asks for at least a minute).
+/// How long a limit with no date holds the feed back (GitHub asks for at least a minute). A
+/// `403` that carries no rate-limit header is held the same way: it is most likely GitHub's
+/// secondary limit, which sends none.
 const DEFAULT_HOLD_S: f64 = 60.0;
+/// A value read less than this long ago is served as it is, without a request.
+const FRESH_S: f64 = 60.0;
 
 const QUERY: &str = "query {
   viewer {
@@ -198,10 +204,13 @@ pub fn parse_contributions(data: &Value) -> Result<Contributions, String> {
         })
         .collect();
     Ok(Contributions {
-        user: viewer
-            .get("login")
-            .map(|l| l.as_str().map_or_else(|| l.to_string(), str::to_owned))
-            .unwrap_or_default(),
+        user: printable(
+            &viewer
+                .get("login")
+                .map(|l| l.as_str().map_or_else(|| l.to_string(), str::to_owned))
+                .unwrap_or_default(),
+            USER_MAX,
+        ),
         total: int(cal.get("totalContributions")),
         streak,
         weeks,
@@ -233,6 +242,11 @@ pub fn parse_ci(data: &Value) -> &'static str {
         _ => "unknown", // cancelled, skipped, neutral
     }
 }
+
+/// The most of a GitHub login the board keeps (PROTOCOL.md `github`: `user`).
+const USER_MAX: usize = 39;
+/// The most of a repository name the board keeps (PROTOCOL.md `github`: `ci[].repo`).
+const REPO_MAX: usize = 31;
 
 /// "owner/name" only: anything else would send the token to some other API path.
 pub fn valid_repo(repo: &str) -> bool {
@@ -403,7 +417,8 @@ impl Github {
             .call(&request)
             .map_err(|e: WebError| Fail::Other(e.to_string()))?;
 
-        let wait = hold_for(&reply, self.clock.now());
+        let wait =
+            hold_for(&reply, self.clock.now()).or((reply.status == 403).then_some(DEFAULT_HOLD_S));
         if let Some(wait) = wait {
             let mut inner = self.inner();
             inner.held_until = inner.held_until.max(self.clock.mono() + wait);
@@ -423,7 +438,7 @@ impl Github {
                 Ok((value, reply.header("etag").map(str::to_owned)))
             }
             429 => Err(Fail::Limited(wait.unwrap_or(DEFAULT_HOLD_S))),
-            403 if wait.is_some() => Err(Fail::Limited(wait.unwrap_or(DEFAULT_HOLD_S))),
+            403 => Err(Fail::Limited(wait.unwrap_or(DEFAULT_HOLD_S))),
             status => Err(Fail::Other(format!("HTTP {status}"))),
         }
     }
@@ -438,6 +453,15 @@ impl Github {
         parse: &dyn Fn(&Value) -> Result<Value, String>,
     ) -> Option<Value> {
         let now = self.clock.mono();
+        if let Some(held) = self
+            .inner()
+            .cache
+            .get(key)
+            .filter(|c| now - c.at < FRESH_S)
+            .map(|c| c.value.clone())
+        {
+            return Some(held);
+        }
         match self.fetch(key, path, body, parse) {
             Ok((value, etag)) => {
                 self.inner().cache.insert(
@@ -519,7 +543,7 @@ impl Github {
             );
             let name = repo.rsplit('/').next().unwrap_or(repo);
             ci.push(json!({
-                "repo": name,
+                "repo": printable(name, REPO_MAX),
                 "status": status.as_ref().and_then(Value::as_str).unwrap_or("unknown"),
             }));
         }

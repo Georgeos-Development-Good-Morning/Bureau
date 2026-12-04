@@ -32,6 +32,9 @@ pub(crate) fn build_client(policy: Policy) -> Result<reqwest::Client, reqwest::E
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
         .redirect(policy)
+        // reqwest's default sets `Referer` to the page that redirected, which would hand the
+        // first address (a site's own path or key) to wherever it points next.
+        .referer(false)
         .user_agent(USER_AGENT)
         .build()
 }
@@ -413,5 +416,6 @@ mod tests {
             !b.contains("authorization") && !b.contains("secret-token"),
             "{b}"
         );
+        assert!(!b.contains("referer"), "no Referer on the second hop: {b}");
     }
 }

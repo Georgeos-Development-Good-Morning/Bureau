@@ -20,10 +20,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::text::printable;
 use serde_json::{Value, json};
 
 /// Rows on the board.
 pub const MAX_SITES: usize = 6;
+/// The most of a site's name the board keeps (its `name[32]`, with the terminator).
+pub const NAME_MAX: usize = 31;
 /// A check's whole limit (connect, redirects, first byte).
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// feeds.py UPTIME_PERIOD_S.
@@ -106,7 +109,7 @@ pub trait Probe: Send + Sync {
 /// One site's row in the `uptime` message.
 pub fn row(site: &Site, outcome: Outcome) -> Value {
     json!({
-        "name": site.name,
+        "name": printable(&site.name, NAME_MAX),
         "up": outcome.state == State::Up,
         "state": outcome.state.as_str(),
         "ms": outcome.ms,
@@ -336,6 +339,28 @@ mod tests {
                 {"name": "Portfolio", "up": false, "state": "down", "ms": 10004},
                 {"name": "Staging", "up": false, "state": "error", "ms": 10002},
             ]})
+        );
+    }
+
+    #[test]
+    fn a_site_name_is_clipped_to_what_the_board_keeps_and_has_no_control_characters() {
+        let probe = Scripted(vec![Outcome {
+            state: State::Up,
+            ms: 1,
+        }]);
+        let long = format!("{}\u{1b}[31m\n", "n".repeat(50));
+        let up = Uptime::new(vec![site(&long, "https://a.example")], Arc::new(probe));
+        let rows = Value::Object(up.read());
+        assert_eq!(rows["sites"][0]["name"], json!("n".repeat(31)));
+        let accents = Uptime::new(
+            vec![site(&"é".repeat(20), "https://a.example")],
+            Arc::new(Scripted(vec![])),
+        );
+        let rows = Value::Object(accents.read());
+        assert_eq!(
+            rows["sites"][0]["name"],
+            json!("é".repeat(15)),
+            "cut between characters"
         );
     }
 

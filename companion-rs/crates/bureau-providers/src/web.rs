@@ -36,6 +36,18 @@ impl WebError {
     }
 }
 
+/// The web services this program asks. A web door is made for one of them and answers for its
+/// host alone, so a key made for one is never sent to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Service {
+    /// The Transit app's API (`transit::API`), asked with an `apiKey` header.
+    Transit,
+    /// STM's open data (`stm::STATUS_URL`, `stm::TRIPS_URL`), asked with an `apiKey` header.
+    Stm,
+    /// The GitHub API (`github::API`), asked with an `Authorization` header (the token).
+    Github,
+}
+
 /// One GET: the reply's body, at most `max_bytes` of it, within `timeout` for the whole exchange.
 /// Blocking; the feeds call it on a worker thread.
 pub trait WebGet: Send + Sync {

@@ -4,17 +4,20 @@
 //! These are the user's own sites, on any host, so unlike the services' door (`web_http.rs`) it
 //! is not limited to a list of hosts; what is held instead: http(s) only, TLS verified against
 //! the system's roots (a bad certificate is the answer "down", never ignored), at most five
-//! redirects, one deadline for the whole check, **no credentials of ours sent** (no token, no
+//! redirects, every hop http(s) and, from a public host, never to a loopback, link-local or
+//! private address written as an IP (`hop_refused`), no `Referer`, one deadline for the whole check, **no credentials of ours sent** (no token, no
 //! key: only a user agent), and nothing read beyond the page's first byte. The system's proxy is
 //! honoured, as Python's urllib does. The client is built by `github_http::build_client`.
 
 use std::error::Error;
 use std::io;
+use std::net::{Ipv4Addr, Ipv6Addr};
 use std::time::{Duration, Instant};
 
 use bureau_providers::uptime::{
     Failure, Outcome, Probe, State, classify, redact_url, state_for_status,
 };
+use reqwest::Url;
 use reqwest::redirect::Policy;
 use tokio::task::JoinSet;
 
@@ -31,17 +34,59 @@ pub struct HttpProbe {
 impl HttpProbe {
     /// Fails (with a text that carries no address) if the HTTP client can't be built.
     pub fn new() -> Result<Self, String> {
-        let policy = Policy::custom(|attempt| {
-            if attempt.previous().len() > MAX_REDIRECTS {
-                attempt.error("too many redirects")
-            } else {
-                attempt.follow()
-            }
-        });
+        let policy =
+            Policy::custom(
+                |attempt| match hop_refused(attempt.previous(), attempt.url()) {
+                    Some(why) => attempt.error(why),
+                    None => attempt.follow(),
+                },
+            );
         let client = build_client(policy)
             .map_err(|e| format!("couldn't set up the HTTPS client: {}", e.without_url()))?;
         Ok(Self { client })
     }
+}
+
+/// An address on this computer or its own network: not something a public site may send us to.
+fn internal_v4(ip: Ipv4Addr) -> bool {
+    ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+}
+
+fn internal_v6(ip: Ipv6Addr) -> bool {
+    // An IPv4 address in IPv6 clothes (`::ffff:127.0.0.1`) is judged as the IPv4 one.
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return internal_v4(v4);
+    }
+    ip.is_loopback() || ip.is_unspecified() || ip.is_unique_local() || ip.is_unicast_link_local()
+}
+
+/// Whether the host of `url` is an IP literal of this computer or its network (a host name is
+/// not looked up here: nothing new is resolved to decide).
+fn is_internal_literal(url: &Url) -> bool {
+    match url.host() {
+        Some(url::Host::Ipv4(ip)) => internal_v4(ip),
+        Some(url::Host::Ipv6(ip)) => internal_v6(ip),
+        _ => false,
+    }
+}
+
+/// Why the redirect to `hop` is refused (None: follow it). `previous` is every address already
+/// visited, the first being the one in config.toml. Refused: more than five redirects; a hop
+/// that is not http(s) (`file:`, `ftp:`...); a hop to an internal IP literal when the address
+/// the person configured was not itself one (a public site must not aim the check at the
+/// computer or the home network; a site on the home network may redirect inside it).
+fn hop_refused(previous: &[Url], hop: &Url) -> Option<&'static str> {
+    if previous.len() > MAX_REDIRECTS {
+        return Some("too many redirects");
+    }
+    if !matches!(hop.scheme(), "http" | "https") {
+        return Some("redirected to an address that isn't http(s)");
+    }
+    let configured_is_internal = previous.first().is_some_and(is_internal_literal);
+    if !configured_is_internal && is_internal_literal(hop) {
+        return Some("redirected from a public site to this computer's network");
+    }
+    None
 }
 
 impl Probe for HttpProbe {
@@ -85,7 +130,7 @@ async fn check(client: &HttpClient, url: &str, timeout: Duration) -> Outcome {
 }
 
 async fn attempt(client: &HttpClient, url: &str) -> State {
-    let parsed = reqwest::Url::parse(url);
+    let parsed = Url::parse(url);
     if !parsed
         .as_ref()
         .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
@@ -102,11 +147,20 @@ async fn attempt(client: &HttpClient, url: &str) -> State {
         // Wait for the first byte of the page, as Python does (headers alone could come from a
         // proxy or a stub); the rest is never read.
         reply.chunk().await?;
-        Ok::<_, reqwest::Error>(reply.status().as_u16())
+        // A redirect that reached us is one reqwest would not follow (a `Location` that isn't
+        // an address it can use, such as `file:///...`): the site sent us nowhere, which is
+        // "down", as Python's refused redirect was, and not the "up" of a 3xx status.
+        let unfollowed = matches!(reply.status().as_u16(), 301 | 302 | 303 | 307 | 308)
+            && reply.headers().contains_key("location");
+        Ok::<_, reqwest::Error>((reply.status().as_u16(), unfollowed))
     }
     .await;
     match result {
-        Ok(status) => {
+        Ok((_, true)) => {
+            tracing::debug!("{} redirected to an unusable address", redact_url(url));
+            classify(Failure::BadReply)
+        }
+        Ok((status, false)) => {
             let state = state_for_status(status);
             if state != State::Up {
                 tracing::debug!("{} answered {status}", redact_url(url));
@@ -331,6 +385,127 @@ mod tests {
             *count.lock().unwrap(),
             6,
             "the first request and five redirects"
+        );
+    }
+
+    /// reqwest's default would send `Referer: <the page that redirected>` on the next hop, and
+    /// the first address can carry a key in its path or query.
+    #[tokio::test]
+    async fn a_redirect_carries_no_referer() {
+        let (end, end_heads) = serve(vec![http("200 OK", "", "ok")]).await;
+        let (start, start_heads) =
+            serve(vec![redirect(&format!("http://127.0.0.1:{end}/second"))]).await;
+        assert_eq!(
+            state_of(&format!("http://127.0.0.1:{start}/first?key=SECRET")).await,
+            State::Up
+        );
+        let first = start_heads.lock().unwrap()[0].to_ascii_lowercase();
+        let second = end_heads.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(first.starts_with("get /first?key=secret "), "{first}");
+        assert!(
+            second.starts_with("get /second "),
+            "the redirect was followed: {second}"
+        );
+        assert!(
+            !second.contains("referer") && !second.contains("secret"),
+            "{second}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_scheme_is_refused_and_nothing_else_is_asked() {
+        for to in ["file:///etc/passwd", "ftp://127.0.0.1:1/x", "gopher://x/"] {
+            let (port, heads) = serve(vec![redirect(to)]).await;
+            assert_eq!(
+                state_of(&format!("http://127.0.0.1:{port}/")).await,
+                State::Down,
+                "{to}"
+            );
+            assert_eq!(heads.lock().unwrap().len(), 1, "{to}");
+        }
+    }
+
+    fn url(text: &str) -> Url {
+        Url::parse(text).unwrap()
+    }
+
+    #[test]
+    fn every_hop_must_be_http_or_https() {
+        let first = [url("https://example.com/")];
+        assert_eq!(hop_refused(&first, &url("https://example.org/")), None);
+        assert_eq!(hop_refused(&first, &url("http://example.org/")), None);
+        for bad in [
+            "file:///etc/passwd",
+            "ftp://example.org/",
+            "data:text/plain,hi",
+            "javascript:alert(1)",
+        ] {
+            assert!(hop_refused(&first, &url(bad)).is_some(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_public_site_may_not_send_the_check_to_this_computers_network() {
+        let public = [url("https://example.com/")];
+        let by_ip_public = [url("http://93.184.216.34/")];
+        for bad in [
+            "http://127.0.0.1/",
+            "http://127.1.2.3:8080/x",
+            "http://[::1]/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fe80::1]/",
+            "http://10.0.0.5/",
+            "http://172.16.0.1/",
+            "http://192.168.1.27/",
+            "http://[fd00::1]/",
+            "http://[::ffff:127.0.0.1]/",
+            "http://[::ffff:192.168.1.1]/",
+            "http://0.0.0.0/",
+            "http://2130706433/", // 127.0.0.1 as one number: the URL parser reads it as an IP
+        ] {
+            assert!(hop_refused(&public, &url(bad)).is_some(), "{bad}");
+            assert!(hop_refused(&by_ip_public, &url(bad)).is_some(), "{bad}");
+            // After other hops, the first address is still the one that counts.
+            let chain = [public[0].clone(), url("https://cdn.example.net/")];
+            assert!(hop_refused(&chain, &url(bad)).is_some(), "{bad}");
+        }
+        // Public targets, and host names (not looked up here), are fine.
+        for ok in [
+            "https://example.org/",
+            "http://93.184.216.34/",
+            "http://[2606:2800:220:1::1]/",
+            "http://localhost.example.org/",
+            "http://172.32.0.1/", // just outside 172.16.0.0/12
+        ] {
+            assert_eq!(hop_refused(&public, &url(ok)), None, "{ok}");
+        }
+    }
+
+    #[test]
+    fn a_site_on_this_network_may_redirect_inside_it() {
+        for start in [
+            "http://127.0.0.1:8080/",
+            "http://192.168.1.27/",
+            "http://[::1]/",
+        ] {
+            let first = [url(start)];
+            assert_eq!(hop_refused(&first, &url("http://127.0.0.1:9/x")), None);
+            assert_eq!(hop_refused(&first, &url("http://192.168.1.99/")), None);
+        }
+    }
+
+    #[test]
+    fn more_than_five_redirects_are_refused() {
+        let hops: Vec<Url> = (0..=MAX_REDIRECTS)
+            .map(|_| url("https://a.example/"))
+            .collect();
+        assert_eq!(
+            hop_refused(&hops[..MAX_REDIRECTS], &url("https://a.example/")),
+            None
+        );
+        assert_eq!(
+            hop_refused(&hops, &url("https://a.example/")),
+            Some("too many redirects")
         );
     }
 

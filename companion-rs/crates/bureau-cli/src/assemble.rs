@@ -25,7 +25,7 @@ use bureau_providers::shortcut::ShortcutRunner;
 use bureau_providers::stm::{StmConfig, StmTransit};
 use bureau_providers::transit::{TransitApp, TransitAppConfig, TransitFeed, TransitRead};
 use bureau_providers::uptime::{Probe, Uptime, UptimeFeed, sites_from_table};
-use bureau_providers::web::{Clock, SystemClock, WebGet};
+use bureau_providers::web::{Clock, Service, SystemClock, WebGet};
 use bureau_providers::{
     MediaFeed, MediaProvider, MediaState, StatsFeed, system_media, system_shortcuts,
 };
@@ -80,14 +80,12 @@ pub struct Assembly {
 impl Assembly {
     /// `dir` is the config folder (`board-diag.json` goes there).
     pub fn new(stats: Option<StatsFeed>, cfg: &Config, dir: &Path) -> Self {
-        let transit = transit_source(cfg, dir, &|name| Token::new(crate::secret(name)), &|| {
-            let web: Arc<dyn WebGet> = Arc::new(crate::web_http::HttpWeb::new()?);
+        let plumbing = |service| {
+            let web: Arc<dyn WebGet> = Arc::new(crate::web_http::HttpWeb::new(service)?);
             Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
-        });
-        let github = github_source(cfg, &|name| Token::new(crate::secret(name)), &|| {
-            let web: Arc<dyn WebGet> = Arc::new(crate::web_http::HttpWeb::new()?);
-            Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
-        });
+        };
+        let transit = transit_source(cfg, dir, &|name| Token::new(crate::secret(name)), &plumbing);
+        let github = github_source(cfg, &|name| Token::new(crate::secret(name)), &plumbing);
         let uptime = uptime_source(cfg, &|| {
             Ok(Arc::new(crate::uptime_http::HttpProbe::new()?) as Arc<dyn Probe>)
         });
@@ -247,8 +245,8 @@ impl Assembly {
     }
 }
 
-/// The web client and clock a Transit source needs, made only when one is wanted (so that a
-/// computer with no Transit settings never builds an HTTPS client).
+/// The web client (a door for one `Service`) and clock a source needs, made only when one is
+/// wanted (so that a computer with no Transit settings never builds an HTTPS client).
 type Plumbing = Result<(Arc<dyn WebGet>, Arc<dyn Clock>), String>;
 
 /// One source for the Transit tab: the Transit app's API when `[transit_app]` has a key and
@@ -259,7 +257,7 @@ fn transit_source(
     cfg: &Config,
     dir: &Path,
     key: &dyn Fn(&str) -> Token,
-    plumbing: &dyn Fn() -> Plumbing,
+    plumbing: &dyn Fn(Service) -> Plumbing,
 ) -> Option<Arc<dyn TransitRead>> {
     let mut notes = Vec::new();
     let app = if cfg.rest.contains_key("transit_app") {
@@ -289,7 +287,11 @@ fn transit_source(
         (_, Some(stm)) => Choice::Stm(stm),
         _ => return None,
     };
-    let (web, clock) = match plumbing() {
+    let service = match choice {
+        Choice::App(_) => Service::Transit,
+        Choice::Stm(_) => Service::Stm,
+    };
+    let (web, clock) = match plumbing(service) {
         Ok(p) => p,
         Err(why) => {
             tracing::warn!("Transit is off: {why}");
@@ -309,7 +311,7 @@ fn transit_source(
 fn github_source(
     cfg: &Config,
     token: &dyn Fn(&str) -> Token,
-    plumbing: &dyn Fn() -> Plumbing,
+    plumbing: &dyn Fn(Service) -> Plumbing,
 ) -> Option<Arc<Github>> {
     let mut notes = Vec::new();
     let config = GithubConfig::from_table(&cfg.rest, || token("github"), &mut notes);
@@ -319,7 +321,7 @@ fn github_source(
     if config.token.is_empty() {
         return None;
     }
-    match plumbing() {
+    match plumbing(Service::Github) {
         Ok((web, clock)) => Some(Arc::new(Github::new(config, web, clock))),
         Err(why) => {
             tracing::warn!("GitHub is off: {why}");
@@ -660,7 +662,7 @@ enabled = 1
                         .unwrap_or_default(),
                 )
             },
-            &move || {
+            &move |_| {
                 Ok((
                     web.clone() as Arc<dyn WebGet>,
                     Arc::new(SystemClock::new()) as Arc<dyn Clock>,
@@ -738,6 +740,25 @@ enabled = 1
         );
     }
 
+    /// Each source asks for the door of its own service, so no door is shared between them.
+    #[test]
+    fn each_transit_source_gets_the_door_of_its_own_service() {
+        let asked = Arc::new(Mutex::new(Vec::<Service>::new()));
+        for (text, want) in [(APP, Service::Transit), (STM, Service::Stm)] {
+            let (seen, cfg) = (asked.clone(), parse(text).unwrap());
+            let _ = transit_source(
+                &cfg,
+                Path::new("."),
+                &|_| Token::new("k"),
+                &move |service| {
+                    seen.lock().unwrap().push(service);
+                    Err("stop here".into())
+                },
+            );
+            assert_eq!(asked.lock().unwrap().pop(), Some(want), "{text}");
+        }
+    }
+
     #[test]
     fn a_key_is_only_looked_up_for_a_section_that_is_there() {
         let asked = Arc::new(Mutex::new(Vec::<String>::new()));
@@ -750,7 +771,7 @@ enabled = 1
                 seen.lock().unwrap().push(name.to_string());
                 Token::new("k")
             },
-            &|| Err("stop here".into()),
+            &|_| Err("stop here".into()),
         );
         assert_eq!(
             *asked.lock().unwrap(),
@@ -778,7 +799,7 @@ enabled = 1
     #[test]
     fn no_http_client_means_no_transit_and_no_crash() {
         let cfg = parse(APP).unwrap();
-        let s = transit_source(&cfg, Path::new("."), &|_| Token::new("k"), &|| {
+        let s = transit_source(&cfg, Path::new("."), &|_| Token::new("k"), &|_| {
             Err("no client".into())
         });
         assert!(s.is_none());
@@ -831,7 +852,8 @@ enabled = 1
                 asked.set(true);
                 Token::new(token)
             },
-            &|| {
+            &|service| {
+                assert_eq!(service, Service::Github, "GitHub's door is GitHub's");
                 built.set(true);
                 Ok((
                     Arc::new(Recorder::default()) as Arc<dyn WebGet>,
