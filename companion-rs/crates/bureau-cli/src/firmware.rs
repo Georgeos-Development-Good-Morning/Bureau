@@ -1,5 +1,5 @@
-//! `bureau update <bureau.bin>` (ota.py `send_update`). The firmware part of `check-update`
-//! joins this file with the releases and updates modules (C10, C12).
+//! `bureau update <bureau.bin>` (ota.py `send_update`) and `bureau check-update` (updates.py
+//! `check_update_main`).
 //!
 //! `update` sends the image the person chose, and only after the board's own "Allow?" has been
 //! tapped. It never decides anything for the board: the board's bootloader rolls back to the
@@ -15,13 +15,17 @@ use std::path::Path;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
+use bureau_core::board_info;
 use bureau_core::boardhttp::BoardHttp;
+use bureau_core::config::Config;
 use bureau_core::credentials::Credentials;
 use bureau_core::ota::{
     self, AskParams, Asked, ImageProblem, Upload, ask_board, board_firmware, check_image,
     image_version, is_signed, post_image, sha256_hex,
 };
+use bureau_core::releases::Get;
 use bureau_core::text::{clip_utf8, printable};
+use bureau_core::updates::{self, Settings};
 
 use crate::console::Console;
 
@@ -48,7 +52,7 @@ impl UpdateParams<'_> {
 }
 
 fn percent(sent: usize, total: usize) -> usize {
-    if total == 0 { 100 } else { sent * 100 / total }
+    (sent * 100).checked_div(total).unwrap_or(100)
 }
 
 /// Waits for the board to say it runs `expected`. `Ok(true)`: it does (or it came back and
@@ -141,16 +145,12 @@ pub async fn update(
         source: String::new(),
         sha256: Some(sha256_hex(&image)),
     };
-    let mut announce = String::new();
+    // Said from inside the callback: the person must read it while the board is waiting for
+    // the tap, not after it is over.
     let asked = {
-        let mut on_wait =
-            || announce = "waiting for you to tap Allow on the board (60 s)...".to_string();
-        let got = ask_board(&http, creds, &ask, p.poll, &mut on_wait, cancel).await;
-        got
+        let mut on_wait = || con.say("waiting for you to tap Allow on the board (60 s)...");
+        ask_board(&http, creds, &ask, p.poll, &mut on_wait, cancel).await
     };
-    if !announce.is_empty() {
-        con.say(&announce);
-    }
     let grant = match &asked {
         Asked::Allowed(g) => {
             con.say("allowed on the board.");
@@ -226,12 +226,50 @@ pub async fn update(
     }
 }
 
+/// `bureau check-update`: what GitHub has against what the board runs; installs nothing and
+/// opens no connection to the board (the running companion's last report has its version).
+pub async fn check_update(
+    dir: &Path,
+    cfg: &Config,
+    get: &dyn Get,
+    github_token: &str,
+    board_version: Option<&str>,
+    con: &mut dyn Console,
+) -> i32 {
+    let settings = Settings::from_config(cfg);
+    let (version, source) = match board_version {
+        Some(v) => (Some(v.to_string()), "given"),
+        None => {
+            let diag = board_info::read(&board_info::diag_path(dir));
+            let fw = diag.and_then(|d| {
+                d.get("firmware")
+                    .and_then(|f| f.as_str().map(str::to_string))
+            });
+            (fw, "its last report to the companion")
+        }
+    };
+    let out = updates::find(get, &settings.repo, github_token, version.as_deref(), dir).await;
+    let (lines, code) = updates::report(
+        &settings.repo,
+        version.as_deref(),
+        source,
+        &out,
+        settings.firmware,
+    );
+    for line in lines {
+        con.say(&line);
+    }
+    code
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::console::Script;
+    use bureau_core::releases::{Fetched, GetError};
     use bureau_core::secrets::Token;
     use bureau_core::testing::{HttpRequest, dual_board, fixture_cert};
+    use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
     const GRANT: &str = "0123456789abcdef";
@@ -650,5 +688,165 @@ mod tests {
         );
         assert!(con.output().contains("pair again"), "{}", con.output());
         assert!(log.lock().unwrap().is_empty());
+    }
+
+    /// What the person sees and what the board does, in one timeline.
+    struct Timeline(Arc<Mutex<Vec<String>>>);
+
+    impl Console for Timeline {
+        fn ask(&mut self, _prompt: &str) -> String {
+            String::new()
+        }
+        fn say(&mut self, line: &str) {
+            self.0.lock().unwrap().push(format!("say: {line}"));
+        }
+        fn progress(&mut self, _text: &str) {}
+    }
+
+    #[tokio::test]
+    async fn the_allow_prompt_is_shown_while_the_board_is_waiting_not_after() {
+        let f = fx(&image("0.3.18", 5000));
+        let timeline: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let t = timeline.clone();
+        let polls = Mutex::new(0usize);
+        let server = dual_board(
+            "test",
+            move |r| match (r.method.as_str(), r.path.as_str()) {
+                ("POST", "/update/request") => (
+                    200,
+                    format!(r#"{{"id":"{GRANT}","state":"asking","wait_s":60}}"#),
+                ),
+                ("GET", "/update/status") => {
+                    let mut n = polls.lock().unwrap();
+                    *n += 1;
+                    if *n < 3 {
+                        return (200, r#"{"state":"asking"}"#.to_string());
+                    }
+                    // The person taps Allow now: it must already have been told to.
+                    t.lock().unwrap().push("board: allowed".to_string());
+                    (200, r#"{"state":"allowed"}"#.to_string())
+                }
+                ("POST", "/update") => (200, "ok".to_string()),
+                _ => (404, String::new()),
+            },
+            Arc::new(Mutex::new("0.3.18".to_string())),
+        )
+        .await;
+        let mut con = Timeline(timeline.clone());
+        assert_eq!(
+            update(
+                &params(&f, server.port, false),
+                &creds(),
+                &mut con,
+                &AtomicBool::new(false)
+            )
+            .await,
+            0
+        );
+        let events = timeline.lock().unwrap().clone();
+        let at = |what: &str| {
+            events
+                .iter()
+                .position(|e| e.contains(what))
+                .unwrap_or_else(|| panic!("{what:?} not in {events:?}"))
+        };
+        let waiting = at("say: waiting for you to tap Allow on the board");
+        let granted = at("board: allowed");
+        let allowed = at("say: allowed on the board.");
+        assert!(
+            waiting < granted && granted < allowed,
+            "the prompt must come first, then the grant, then the thanks: {events:?}"
+        );
+        assert_eq!(
+            events
+                .iter()
+                .filter(|e| e.contains("waiting for you to tap"))
+                .count(),
+            1,
+            "said once"
+        );
+    }
+
+    // ---- check-update -----------------------------------------------------------------------
+
+    struct Github(HashMap<String, Vec<u8>>);
+
+    impl Get for Github {
+        fn get<'a>(
+            &'a self,
+            url: &'a str,
+            _h: &'a [(&'a str, String)],
+            _m: usize,
+            _t: Duration,
+        ) -> Fetched<'a> {
+            let a = self.0.get(url).cloned();
+            Box::pin(async move { a.ok_or(GetError::Status(404)) })
+        }
+    }
+
+    fn github(tag: &str) -> Github {
+        let rel = serde_json::json!([{"tag_name": tag, "assets": [{"name": "bureau.bin", "size": 5,
+            "browser_download_url": format!("https://github.com/Georgeos-Development-Good-Morning/Bureau/releases/download/{tag}/bureau.bin"),
+            "digest": format!("sha256:{}", "1".repeat(64))}]}]);
+        let mut m = HashMap::new();
+        m.insert("https://api.github.com/repos/Georgeos-Development-Good-Morning/Bureau/releases?per_page=30".to_string(), serde_json::to_vec(&rel).unwrap());
+        Github(m)
+    }
+
+    #[tokio::test]
+    async fn check_update_reads_the_boards_version_from_its_last_report() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(
+            board_info::diag_path(dir.path()),
+            r#"{"firmware":"0.3.17","received_at":1}"#,
+        )
+        .unwrap();
+        let cfg = bureau_core::config::parse("").unwrap();
+        let mut con = Script::default();
+        let code = check_update(dir.path(), &cfg, &github("v0.3.18"), "", None, &mut con).await;
+        assert_eq!(code, 0);
+        assert_eq!(
+            con.said,
+            [
+                "releases from Georgeos-Development-Good-Morning/Bureau",
+                "board runs 0.3.17 (its last report to the companion)",
+                "v0.3.18 is available (the board runs 0.3.17)",
+                "not installed: the companion offers it to the board, and the board asks you first",
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn check_update_without_any_version_says_how_to_give_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = bureau_core::config::parse("").unwrap();
+        let mut con = Script::default();
+        let code = check_update(dir.path(), &cfg, &github("v0.3.18"), "", None, &mut con).await;
+        assert_eq!(code, 1);
+        assert!(
+            con.output().contains(
+                "board's version unknown (run the companion for a minute, or pass --board-version)"
+            ),
+            "{}",
+            con.output()
+        );
+        let mut con = Script::default();
+        assert_eq!(
+            check_update(
+                dir.path(),
+                &cfg,
+                &github("v0.3.18"),
+                "",
+                Some("0.3.18"),
+                &mut con
+            )
+            .await,
+            0
+        );
+        assert!(
+            con.output().contains("board runs 0.3.18 (given)"),
+            "{}",
+            con.output()
+        );
     }
 }
