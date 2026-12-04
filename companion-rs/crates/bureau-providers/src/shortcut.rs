@@ -53,7 +53,7 @@ pub fn first_arg(line: &str) -> Option<String> {
 
 /// A command line whose program is an unquoted path with a space in it
 /// (`C:\Program Files\X\x.exe --a`): Windows would try `C:\Program` first. `bureau doctor`
-/// warns about it; running it fails with "not found" instead of starting something else.
+/// warns about it; running it is refused ("not configured") instead of starting something else.
 pub fn unquoted_path_with_space(line: &str) -> bool {
     let line = line.trim();
     if line.starts_with('"') {

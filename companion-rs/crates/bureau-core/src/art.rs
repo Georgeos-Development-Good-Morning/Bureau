@@ -11,6 +11,10 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 pub const ART_SIZE: u16 = 200; // for boards that don't say how big they take
 pub const ART_SIZE_LARGE: u16 = 352; // the Music page's artwork size
 pub const MAX_PIXELS: u64 = 25_000_000;
+/// Longest side and widest aspect ratio taken. Python's art.py has only `MAX_PIXELS`; these
+/// are a deliberate difference: no real cover is 64:1 or over 16384 px on a side.
+pub const MAX_SIDE: u32 = 16_384;
+pub const MAX_ASPECT: u32 = 64;
 pub const MAX_COVER_BYTES: usize = 16 << 20;
 
 const ACCENT_SAMPLE: usize = 48;
@@ -128,30 +132,40 @@ fn clip8(v: i64) -> u8 {
     v.clamp(0, 255) as u8
 }
 
-fn pass_horizontal(src: &[u8], w: usize, h: usize, c: &Coeffs, out_w: usize) -> Vec<u8> {
-    let mut out = vec![0u8; out_w * h * 3];
-    for y in 0..h {
+/// The horizontal pass over source rows `rows` only (the ones the vertical pass reads), as
+/// Pillow does: memory and time follow the crop window, not the whole source height.
+fn pass_horizontal(
+    src: &[u8],
+    w: usize,
+    rows: std::ops::Range<usize>,
+    c: &Coeffs,
+    out_w: usize,
+) -> Vec<u8> {
+    let n_rows = rows.len();
+    let mut out = vec![0u8; out_w * n_rows * 3];
+    for (oy, y) in rows.enumerate() {
         for x in 0..out_w {
             for ch in 0..3 {
                 let mut sum = 1i64 << (PRECISION_BITS - 1);
                 for (i, kv) in c.k[x].iter().enumerate() {
                     sum += i64::from(src[(y * w + c.first[x] + i) * 3 + ch]) * kv;
                 }
-                out[(y * out_w + x) * 3 + ch] = clip8(sum >> PRECISION_BITS);
+                out[(oy * out_w + x) * 3 + ch] = clip8(sum >> PRECISION_BITS);
             }
         }
     }
     out
 }
 
-fn pass_vertical(src: &[u8], w: usize, c: &Coeffs, out_h: usize) -> Vec<u8> {
+/// `src` holds the source rows from `row0` on (what `pass_horizontal` made).
+fn pass_vertical(src: &[u8], w: usize, row0: usize, c: &Coeffs, out_h: usize) -> Vec<u8> {
     let mut out = vec![0u8; w * out_h * 3];
     for y in 0..out_h {
         for x in 0..w {
             for ch in 0..3 {
                 let mut sum = 1i64 << (PRECISION_BITS - 1);
                 for (i, kv) in c.k[y].iter().enumerate() {
-                    sum += i64::from(src[((c.first[y] + i) * w + x) * 3 + ch]) * kv;
+                    sum += i64::from(src[((c.first[y] + i - row0) * w + x) * 3 + ch]) * kv;
                 }
                 out[(y * w + x) * 3 + ch] = clip8(sum >> PRECISION_BITS);
             }
@@ -177,8 +191,17 @@ pub fn resample(
     };
     let horizontal = coeffs(w, region[0], region[2], out_w, support, filter);
     let vertical = coeffs(h, region[1], region[3], out_h, support, filter);
-    let temp = pass_horizontal(src, w, h, &horizontal, out_w);
-    pass_vertical(&temp, out_w, &vertical, out_h)
+    let row0 = vertical.first.iter().copied().min().unwrap_or(0);
+    let row1 = vertical
+        .first
+        .iter()
+        .zip(&vertical.k)
+        .map(|(f, k)| f + k.len())
+        .max()
+        .unwrap_or(0)
+        .max(row0);
+    let temp = pass_horizontal(src, w, row0..row1, &horizontal, out_w);
+    pass_vertical(&temp, out_w, row0, &vertical, out_h)
 }
 
 /// The area `ImageOps.fit` crops to make a centred square.
@@ -350,6 +373,9 @@ fn decode(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
         return None; // a "decompression bomb": don't decode it
     }
+    if w == 0 || h == 0 || w.max(h) > MAX_SIDE || w.max(h) / w.min(h) > MAX_ASPECT {
+        return None; // a thin strip is no cover (and Python has no such rule: see MAX_SIDE)
+    }
     let mut limits = Limits::default();
     limits.max_alloc = Some(256 << 20);
     decoder.set_limits(limits).ok()?;
@@ -363,7 +389,7 @@ fn decode(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
 /// Bounds, because the bytes come from whatever app is playing: at most `MAX_COVER_BYTES`
 /// (16 MiB) of input; a header that claims more than `MAX_PIXELS` (25 Mpx, so 100 MB of RGBA
 /// at most) is refused before any pixel is decoded; the decoder may allocate at most 256 MiB;
-/// the work after the decode is proportional to the output size (at most 352 x 352). Time is
+/// a side over 16384 px or an aspect ratio over 64:1 is refused too; the resize reads only the rows of the crop window, so its memory is proportional to the output size and the crop (at most 352 x 352 output). Time is
 /// the decode of at most 25 Mpx (about a second or two), run on the feed's own thread.
 pub fn process(image: &[u8], size: u16, want_frame: bool) -> Processed {
     let Some((rgb, w, h)) = decode(image) else {
@@ -447,5 +473,55 @@ mod tests {
         let a = pick_accent(&[[220, 30, 40]; 100]).expect("a vivid colour");
         assert!(contrast(a, ACCENT_BACKGROUND) >= ACCENT_MIN_CONTRAST);
         assert_eq!(hex_colour([0x1E, 0xBF, 0x57]), "#1EBF57");
+    }
+
+    fn png_of(w: u32, h: u32) -> Vec<u8> {
+        let mut out = Vec::new();
+        let img = image::RgbImage::from_pixel(w, h, image::Rgb([200, 40, 60]));
+        img.write_to(&mut Cursor::new(&mut out), ImageFormat::Png)
+            .unwrap();
+        out
+    }
+
+    #[test]
+    fn a_thin_strip_is_refused_quickly_without_big_allocations() {
+        let t = std::time::Instant::now();
+        let strip = png_of(1, 3_000_000);
+        assert!(strip.len() < MAX_COVER_BYTES, "{} bytes", strip.len());
+        let p = process(&strip, 352, true);
+        assert!(p.frame.is_none() && p.accent.is_none());
+        let p = process(&png_of(3_000_000, 1), 352, true);
+        assert!(p.frame.is_none());
+        assert!(t.elapsed().as_secs() < 5);
+    }
+
+    #[test]
+    fn side_and_aspect_limits_have_an_edge() {
+        assert!(decode(&png_of(64, 1)).is_some(), "64:1 is allowed");
+        assert!(decode(&png_of(65, 1)).is_none(), "65:1 is not");
+        assert!(decode(&png_of(1, 65)).is_none());
+        assert!(decode(&png_of(100, 100)).is_some());
+    }
+
+    #[test]
+    fn resampling_a_tall_source_reads_only_the_crop_window() {
+        // 10 x 4000 source, crop a centred square: the result equals the same crop made of
+        // just the window's rows (so rows outside it were never needed).
+        let (w, h) = (10usize, 4000usize);
+        let src: Vec<u8> = (0..w * h * 3).map(|i| (i * 7 % 251) as u8).collect();
+        let b = fit_box(w, h);
+        let full = resample(&src, w, h, b, 5, 5, true);
+        let (r0, r1) = (1900usize, 2110usize); // window plus filter support
+        let part = &src[r0 * w * 3..r1 * w * 3];
+        let sub = resample(
+            part,
+            w,
+            r1 - r0,
+            [b[0], b[1] - r0 as f64, b[2], b[3] - r0 as f64],
+            5,
+            5,
+            true,
+        );
+        assert_eq!(full, sub);
     }
 }

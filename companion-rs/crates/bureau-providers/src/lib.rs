@@ -4,6 +4,7 @@ pub mod dispatch;
 pub mod gpu_counters;
 pub mod handler;
 pub mod keys;
+pub mod launch;
 pub mod media;
 pub mod net;
 pub mod shortcut;
@@ -37,6 +38,13 @@ pub fn system_media() -> Option<std::sync::Arc<dyn MediaProvider>> {
     {
         None
     }
+}
+
+/// Called once at the start of `bureau run`: nothing launched afterwards may be found through
+/// the current folder (Windows: safe search mode, working folder = system folder).
+pub fn harden_process() {
+    #[cfg(windows)]
+    windows::shortcuts::harden_process();
 }
 
 /// This OS's shortcut runner (M1: Windows).

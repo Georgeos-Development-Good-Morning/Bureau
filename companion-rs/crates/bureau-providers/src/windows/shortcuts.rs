@@ -4,19 +4,24 @@
 //! The tests here only build arguments and map errors, or start nothing (a program that does
 //! not exist): none of them locks the screen, types, or opens anything.
 
+use std::ffi::c_void;
 use std::mem::size_of;
+use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::Once;
 
 use bureau_core::actions::ActionError;
+use bureau_core::secrets::SECRETS;
 use windows::Win32::Foundation::CloseHandle;
 use windows::Win32::Storage::FileSystem::{SearchPathW, SetSearchPathMode};
 use windows::Win32::System::Com::{
     COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
 };
 use windows::Win32::System::Shutdown::LockWorkStation;
+use windows::Win32::System::SystemInformation::{GetSystemDirectoryW, GetWindowsDirectoryW};
 use windows::Win32::System::Threading::{
-    CREATE_NEW_PROCESS_GROUP, CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+    CREATE_NEW_PROCESS_GROUP, CREATE_UNICODE_ENVIRONMENT, CreateProcessW, PROCESS_INFORMATION,
+    STARTUPINFOW,
 };
 use windows::Win32::System::WindowsProgramming::{
     BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE, BASE_SEARCH_PATH_PERMANENT,
@@ -32,6 +37,10 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, PWSTR, w};
 
 use crate::keys::key_events;
+use crate::launch::{
+    check_command_line, env_block, is_absolute_windows, is_bare_name, is_native_program,
+    search_dirs, vk_if_unshifted,
+};
 use crate::shortcut::{ShortcutRunner, first_arg};
 
 pub struct WindowsShortcuts;
@@ -57,6 +66,19 @@ fn reason_for(code: u32) -> ActionError {
     })
 }
 
+/// The working folder given to the shell, NUL-terminated: the target's own folder when it is an
+/// absolute path, else the system folder. Never the current folder, never the application's.
+fn shell_directory(target: &str) -> Vec<u16> {
+    if is_absolute_windows(target) {
+        let p = Path::new(target);
+        let dir = if p.is_dir() { Some(p) } else { p.parent() };
+        if let Some(d) = dir.and_then(Path::to_str) {
+            return wide(d);
+        }
+    }
+    wide(&system_dir().unwrap_or_else(|| r"C:\Windows\System32".into()))
+}
+
 /// `ShellExecuteExW` with "open": a path, a registered name ("notepad"), a URL, or a scheme
 /// ("spotify:", "ms-settings:"). `SEE_MASK_FLAG_NO_UI` keeps Windows from popping its own error
 /// box; `SEE_MASK_NOASYNC` makes it finish its work before the call returns, so nothing is
@@ -67,16 +89,17 @@ fn reason_for(code: u32) -> ActionError {
 /// (apartment-threaded, no OLE1 DDE), joined here. The caller's worker gate and time limit
 /// therefore still cover it.
 fn shell_open(target: &str) -> Result<(), ActionError> {
+    let dir = shell_directory(target);
     let target = target.to_owned();
     std::thread::Builder::new()
         .name("bureau-shell-open".into())
-        .spawn(move || shell_open_here(&target))
+        .spawn(move || shell_open_here(&target, &dir))
         .map_err(|_| ActionError::new("failed"))?
         .join()
         .unwrap_or_else(|_| Err(ActionError::new("failed")))
 }
 
-fn shell_open_here(target: &str) -> Result<(), ActionError> {
+fn shell_open_here(target: &str, dir: &[u16]) -> Result<(), ActionError> {
     // SAFETY: balanced below; this thread does nothing else with COM.
     let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
     if init.is_err() {
@@ -89,6 +112,7 @@ fn shell_open_here(target: &str) -> Result<(), ActionError> {
         fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
+        lpDirectory: PCWSTR(dir.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
@@ -131,8 +155,28 @@ fn key_up_half(inputs: &[INPUT]) -> Vec<INPUT> {
     inputs[inputs.len() / 2..].to_vec()
 }
 
-/// Called once, before the first search: current directory searched last, and the mode kept.
-fn safe_search_mode() {
+fn dir_from(f: unsafe fn(Option<&mut [u16]>) -> u32) -> Option<String> {
+    let mut buf = [0u16; 512];
+    // SAFETY: a buffer of the length given.
+    let n = unsafe { f(Some(&mut buf)) } as usize;
+    (n > 0 && n < buf.len()).then(|| String::from_utf16_lossy(&buf[..n]))
+}
+
+fn system_dir() -> Option<String> {
+    dir_from(GetSystemDirectoryW)
+}
+
+fn windows_dir() -> Option<String> {
+    dir_from(GetWindowsDirectoryW)
+}
+
+/// Called once at startup (`bureau run`), before anything is launched. It sets the process's
+/// search mode to "safe" for good (the current folder comes after the system folders wherever
+/// Windows searches with its default path), and moves the working folder to the system folder,
+/// so a relative path or a program name can never find a file in a folder an attacker may write
+/// to. Program names of our own are looked up with an explicit list of folders (`resolve_program`),
+/// which holds neither the current folder nor the application's.
+pub fn harden_process() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         // SAFETY: a process-wide flag, set once.
@@ -141,53 +185,104 @@ fn safe_search_mode() {
         } {
             tracing::debug!("SetSearchPathMode: {e}");
         }
+        match system_dir() {
+            Some(dir) => {
+                if let Err(e) = std::env::set_current_dir(&dir) {
+                    tracing::warn!("couldn't move the working folder to the system folder: {e}");
+                }
+            }
+            None => tracing::warn!("couldn't find the system folder"),
+        }
     });
 }
 
+/// The folders a program name is looked up in, as `SearchPathW` wants them (`;`-separated).
+fn search_path() -> Vec<u16> {
+    let path = std::env::var_os("PATH")
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let dirs = search_dirs(
+        &system_dir().unwrap_or_default(),
+        &windows_dir().unwrap_or_default(),
+        &path,
+    );
+    wide(&dirs.join(";"))
+}
+
 /// The file `name` (a program from a command line) is, or None: an absolute path as given if
-/// it is a file, anything else looked up by `SearchPathW` (".exe" added when it has no
-/// extension), in the safe order, never as a part of a longer path.
+/// it is a file, a bare name looked up by `SearchPathW` in the folders of `search_path` only
+/// (".exe" added when it has no extension). A relative path (`tools\x.exe`) is not looked up
+/// at all. `create_process` then requires the result to be an `.exe` or `.com`.
 fn resolve_program(name: &str) -> Option<Vec<u16>> {
-    safe_search_mode();
-    if Path::new(name).is_absolute() {
-        return Path::new(name).is_file().then(|| wide(name));
-    }
-    let name_w = wide(name);
-    let mut buf = vec![0u16; 32_768];
-    // SAFETY: NUL-terminated inputs and a buffer of the length given.
-    let n = unsafe {
-        SearchPathW(
-            PCWSTR::null(),
-            PCWSTR(name_w.as_ptr()),
-            w!(".exe"),
-            Some(&mut buf),
-            None,
-        )
-    } as usize;
-    if n == 0 || n >= buf.len() {
+    let found = if is_absolute_windows(name) {
+        Path::new(name).is_file().then(|| wide(name))?
+    } else if is_bare_name(name) {
+        let name_w = wide(name);
+        let dirs = search_path();
+        let mut buf = vec![0u16; 32_768];
+        // SAFETY: NUL-terminated inputs and a buffer of the length given.
+        let n = unsafe {
+            SearchPathW(
+                PCWSTR(dirs.as_ptr()),
+                PCWSTR(name_w.as_ptr()),
+                w!(".exe"),
+                Some(&mut buf),
+                None,
+            )
+        } as usize;
+        if n == 0 || n >= buf.len() {
+            return None;
+        }
+        buf.truncate(n);
+        buf.push(0);
+        buf
+    } else {
         return None;
-    }
-    buf.truncate(n);
-    buf.push(0);
-    Some(buf)
+    };
+    Some(found)
+}
+
+/// The environment of this process as `CreateProcessW` wants it, without the companion's
+/// secrets. (They were already taken out of the environment at startup; this is the second
+/// line, for anything that set one later.)
+fn child_environment() -> Vec<u16> {
+    let vars: Vec<(Vec<u16>, Vec<u16>)> = std::env::vars_os()
+        .map(|(k, v)| (k.encode_wide().collect(), v.encode_wide().collect()))
+        .collect();
+    let secrets: Vec<&str> = SECRETS.iter().map(|s| s.env).collect();
+    env_block(&vars, &secrets)
 }
 
 /// `CreateProcessW` on the line, whole: no `cmd.exe`, nothing re-parses `&` or `|`. The program
 /// is the line's first word (by the `CommandLineToArgvW` rules), resolved here and passed as
-/// the application name, so Windows never guesses it from the line: an unquoted
-/// `C:\Program Files\X\x.exe` is looked for as `C:\Program`, which does not exist, and fails.
-/// We don't wait for the process.
+/// the application name, so Windows never guesses it from the line. An unquoted
+/// `C:\Program Files\X\x.exe` is refused up front (`check_command_line`): it would otherwise
+/// be looked for as `C:\Program`. The program must be an `.exe` or `.com`: a `.bat` or `.cmd`
+/// is run by `cmd.exe`, which reads `&`, `|` and `%VAR%` in the line. It starts in its own
+/// folder and without the companion's secrets in its environment. We don't wait for it.
 fn create_process(line: &str) -> Result<(), ActionError> {
+    check_command_line(line)?;
     let program = first_arg(line)
         .and_then(|p| resolve_program(&p))
         .ok_or_else(|| ActionError::new("not found"))?;
+    let program_text = String::from_utf16_lossy(&program[..program.len() - 1]);
+    if !is_native_program(&program_text) {
+        tracing::warn!("a command's program is not an .exe or .com: not started");
+        return Err(ActionError::new("not supported"));
+    }
+    let folder = Path::new(&program_text)
+        .parent()
+        .and_then(Path::to_str)
+        .map_or_else(|| wide(&system_dir().unwrap_or_default()), wide);
+    let environment = child_environment();
     let mut command = wide(line); // CreateProcessW may write into this buffer
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
         ..Default::default()
     };
     let mut process = PROCESS_INFORMATION::default();
-    // SAFETY: a mutable NUL-terminated line, initialised structs, handles closed below.
+    // SAFETY: a mutable NUL-terminated line, a NUL-terminated Unicode environment block (the
+    // flag says so), initialised structs, handles closed below.
     let started = unsafe {
         CreateProcessW(
             PCWSTR(program.as_ptr()),
@@ -195,9 +290,9 @@ fn create_process(line: &str) -> Result<(), ActionError> {
             None,
             None,
             false,
-            CREATE_NEW_PROCESS_GROUP,
-            None,
-            PCWSTR::null(),
+            CREATE_NEW_PROCESS_GROUP | CREATE_UNICODE_ENVIRONMENT,
+            Some(environment.as_ptr().cast::<c_void>()),
+            PCWSTR(folder.as_ptr()),
             &startup,
             &mut process,
         )
@@ -223,7 +318,15 @@ impl ShortcutRunner for WindowsShortcuts {
         }
         // SAFETY: plain lookup in the current keyboard layout.
         let scanned = unsafe { VkKeyScanW(units[0]) };
-        (scanned != -1 && (scanned & 0xFF) != 0xFF).then_some((scanned & 0xFF) as u8)
+        let vk = vk_if_unshifted(scanned);
+        if vk.is_none() && scanned != -1 && (scanned & 0xFF) != 0xFF {
+            // Python's runner pressed the bare key here; that is a different combo. Refuse.
+            tracing::warn!(
+                "the key {:?} needs Shift (or Ctrl/Alt) on this keyboard layout: write the combo with the key itself (for example `equal` instead of `plus`)",
+                c
+            );
+        }
+        vk
     }
 
     fn send_keys(&self, vks: &[u8]) -> Result<(), ActionError> {
@@ -237,7 +340,13 @@ impl ShortcutRunner for WindowsShortcuts {
             // Some key-downs went through (and no key-ups): release every key of the combo.
             let ups = key_up_half(&inputs);
             // SAFETY: as above.
-            unsafe { SendInput(&ups, size_of::<INPUT>() as i32) };
+            let released = unsafe { SendInput(&ups, size_of::<INPUT>() as i32) };
+            if released as usize != ups.len() {
+                static LOGGED: Once = Once::new();
+                LOGGED.call_once(|| {
+                    tracing::warn!("couldn't release every key of a combo: one may stay held down");
+                });
+            }
         }
         Err(ActionError::new("permission denied"))
     }
@@ -325,12 +434,56 @@ mod tests {
         );
     }
 
-    /// Starts nothing: `C:\Program` is not a file, so the unquoted form fails closed.
+    /// Starts nothing: refused before anything is looked up, even where `D:\Dev` could exist.
     #[test]
-    fn an_unquoted_path_with_a_space_does_not_start_a_prefix() {
+    fn an_unquoted_path_with_a_space_is_refused() {
         assert_eq!(
             WindowsShortcuts.run_command(r"C:\Program Files\bureau-test-no-such\x.exe --a"),
-            Err(ActionError::new("not found"))
+            Err(ActionError::new("not configured"))
+        );
+    }
+
+    /// Starts nothing: an existing file that is not an `.exe` or `.com` is refused (`cmd.exe`
+    /// would run it, and read `&` and `%VAR%` in the line).
+    #[test]
+    fn a_batch_file_is_refused_and_nothing_starts() {
+        let dir = std::env::temp_dir().join(format!("bureau-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        for name in ["x.bat", "x.cmd"] {
+            let file = dir.join(name);
+            std::fs::write(&file, "@echo off\r\n").unwrap();
+            let line = format!("\"{}\" & echo hi", file.display());
+            assert_eq!(
+                WindowsShortcuts.run_command(&line),
+                Err(ActionError::new("not supported")),
+                "{name}"
+            );
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn relative_names_with_a_folder_are_not_looked_up() {
+        assert!(resolve_program(r"tools\cmd.exe").is_none());
+        assert!(resolve_program("./cmd.exe").is_none());
+        assert!(resolve_program("C:cmd.exe").is_none());
+    }
+
+    #[test]
+    fn the_working_folder_for_a_shell_target_is_never_the_current_one() {
+        let sys = String::from_utf16_lossy(&wide(&system_dir().unwrap())[..]);
+        let dir = |t: &str| String::from_utf16_lossy(&shell_directory(t));
+        assert_eq!(
+            dir("notepad").trim_end_matches('\0'),
+            sys.trim_end_matches('\0')
+        );
+        assert_eq!(
+            dir("https://example.com/").trim_end_matches('\0'),
+            sys.trim_end_matches('\0')
+        );
+        assert_eq!(
+            dir(r"C:\Windows\notepad.exe").trim_end_matches('\0'),
+            r"C:\Windows"
         );
     }
 

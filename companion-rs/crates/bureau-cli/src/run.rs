@@ -91,6 +91,10 @@ fn busy_level(last: &mut Option<String>, who: &str) -> Level {
 }
 
 pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process::ExitCode {
+    // The working folder moves to the system folder next, so a relative config folder is made
+    // absolute first.
+    let dir = &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    bureau_providers::harden_process();
     let _lock = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
         Ok(Some(l)) => l,
         Ok(None) => {
