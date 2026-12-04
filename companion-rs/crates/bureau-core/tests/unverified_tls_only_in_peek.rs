@@ -2,7 +2,8 @@
 //! over anything but the pinned connection. This is an allow-list, not a tripwire: it counts, in
 //! every Rust source of the workspace (`src/` with its `tests/` folders, `examples/`, `tests/`,
 //! `build.rs`; test code included), every word that builds or configures a TLS context or a
-//! network client, and each (file, word) pair must match `ALLOWED` exactly. A word in a file that
+//! network client (including the shared builder `build_client` and its alias `HttpClient`, which
+//! are how the code outside `github_http.rs` makes a client), and each (file, word) pair must match `ALLOWED` exactly. A word in a file that
 //! is not listed, or a different count, fails the test.
 //!
 //! Words are counted anywhere in the text (comments and tests too, no cut at the first
@@ -13,7 +14,7 @@
 //! What to do when this test fails:
 //!  * a word you did not mean to add: remove it; the TLS or HTTP client you are using is not
 //!    the one that is allowed for that job (the board: `tls.rs`/`link.rs`/`boardhttp.rs`; any
-//!    other host: a client of its own in `bureau-cli`);
+//!    other host: a client of its own in `bureau-cli`, made with `github_http::build_client`);
 //!  * a new client on purpose (for example the self-update download of task C14): add one row to
 //!    `ALLOWED` with the file and every word it uses with its exact count, with a comment saying
 //!    which host it talks to, why that host is not the board, and what it trusts. The review of
@@ -37,6 +38,11 @@ const WORDS: &[&str] = &[
     "TlsConnector",
     "Client::builder",
     "reqwest::Client",
+    "ClientBuilder",
+    // The shared builder and the alias of the type it returns (`bureau-cli/src/github_http.rs`):
+    // anyone who imports them holds a client that reaches any host, so they are counted too.
+    "build_client",
+    "HttpClient",
     "Client::new",
     "reqwest::get",
     "reqwest::{",
@@ -95,18 +101,36 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // public host; redirects only to GitHub's hosts. It carries no board token. A client that
     // can't be built is an error: there is no `Client::new()` fallback (that word is counted
     // everywhere and allowed nowhere).
-    // `reqwest::Client` is also the one alias (`HttpClient`) that `web_http.rs` names the type by.
+    // `HttpClient` (the alias) and `build_client` (the builder) are defined here for
+    // `web_http.rs` and `uptime_http.rs`.
     (
         "bureau-cli/src/github_http.rs",
-        &[("Client::builder", 1), ("reqwest::Client", 5)],
+        &[
+            ("Client::builder", 1),
+            ("reqwest::Client", 5),
+            ("build_client", 4),
+            ("HttpClient", 1),
+        ],
     ),
-    // The Transit app and STM (`bureau-cli/src/web_http.rs`, never the board) is deliberately NOT
-    // listed: it names none of the words. It builds no client of its own but uses
-    // `github_http::build_client` (the one builder that can't fall back to a default client) with
-    // `Policy::none()`: the system's roots and proxy, TLS verified, no redirect followed (the key
-    // is in a header). Its addresses are fixed to the two services' hosts (`HttpWeb::permitted`)
-    // and it carries no board token. A client built there would use a word above and fail this
-    // test until it is reviewed and listed.
+    // The shared builder (`build_client`) and the alias of its type (`HttpClient`) are counted in
+    // every file, so a new client made through them is as visible as one made with reqwest.
+    // The Transit app, STM and GitHub's API (`web_http.rs`, never the board): no client of its
+    // own; it takes `github_http::build_client` (the builder that can't fall back to a default
+    // client) with `Policy::none()`: the system's roots and proxy, TLS verified, no redirect
+    // followed (the key is in a header). Its addresses are fixed to the services' hosts
+    // (`HttpWeb::permitted`) and it carries no board token.
+    (
+        "bureau-cli/src/web_http.rs",
+        &[("build_client", 3), ("HttpClient", 4)],
+    ),
+    // The website checks (`uptime_http.rs`, never the board): the same builder, with its own
+    // redirect policy, for the user's own `[[sites]]` urls (any host, by design: they are what
+    // the person asked to watch). It sends no key and no token.
+    (
+        "bureau-cli/src/uptime_http.rs",
+        &[("build_client", 3), ("HttpClient", 4)],
+    ),
+    // The builder and the alias are defined here (and used by its own tests).
     // `bureau pair`: the one caller of `peek_certificate` (a call and its `use`).
     ("bureau-cli/src/pair.rs", &[("peek_certificate", 2)]),
     // The parity test pairs with the Python mock board on 127.0.0.1 the way `bureau pair` does:
@@ -321,6 +345,18 @@ fn the_scan_catches_each_kind_of_evasion() {
     flagged("let c = reqwest::Client::new();", "reqwest::Client");
     // The fallback that github_http.rs used to have: a default client, from a `use`d name too.
     flagged("let c = Client::new();", "Client::new");
+    // The shared builder and its alias: a client made through them, from any file, is counted.
+    flagged("let c = build_client(Policy::none())?;", "build_client");
+    flagged(
+        "use crate::github_http::{HttpClient, build_client};",
+        "HttpClient",
+    );
+    flagged(
+        "use crate::github_http::build_client as mk;",
+        "build_client",
+    );
+    flagged("struct S { c: HttpClient }", "HttpClient");
+    flagged("let b: reqwest::ClientBuilder = make();", "ClientBuilder");
     flagged("use reqwest::{Client as C, Url};", "reqwest::{");
     flagged("let r = reqwest::get(url).await;", "reqwest::get");
     // Connections that are not the pinned one.
@@ -375,6 +411,34 @@ fn code_after_a_test_module_and_in_other_places_is_still_counted() {
     assert!(p.is_empty(), "{p:?}");
     let p = problems(&files, &[("a/src/y.rs", &[("ClientConfig", 1)])]);
     assert!(p.iter().any(|l| l.contains("not scanned")), "{p:?}");
+}
+
+#[test]
+fn a_new_use_of_the_shared_client_builder_fails_until_it_is_listed() {
+    let uses = "use crate::github_http::{HttpClient, build_client};
+fn f() { let _ = build_client(p); }
+";
+    let files = vec![("bureau-cli/src/new_feed.rs".to_string(), uses.to_string())];
+    // An unlisted file that imports the builder is refused, for each word.
+    let p = problems(&files, &[]);
+    assert!(p.iter().any(|l| l.contains("build_client")), "{p:?}");
+    assert!(p.iter().any(|l| l.contains("HttpClient")), "{p:?}");
+    // Listed with the exact counts, it passes; one more use does not.
+    let row = [(
+        "bureau-cli/src/new_feed.rs",
+        &[("build_client", 2usize), ("HttpClient", 1usize)][..],
+    )];
+    assert!(problems(&files, &row).is_empty());
+    let more = vec![(
+        "bureau-cli/src/new_feed.rs".to_string(),
+        format!("{uses}fn g() {{ let _ = build_client(q); }}"),
+    )];
+    let p = problems(&more, &row);
+    assert!(
+        p.iter()
+            .any(|l| l.contains("3 x") && l.contains("allowed 2")),
+        "{p:?}"
+    );
 }
 
 #[test]
