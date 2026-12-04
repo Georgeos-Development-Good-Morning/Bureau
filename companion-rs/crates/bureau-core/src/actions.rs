@@ -59,6 +59,8 @@ pub enum ActionKind {
     Shortcut,
     Light,
     Agent,
+    /// `pr:<id>`: open a pull request the last `github` message listed.
+    Github,
 }
 
 impl ActionKind {
@@ -68,6 +70,7 @@ impl ActionKind {
             Self::Shortcut => "shortcut",
             Self::Light => "light",
             Self::Agent => "agent",
+            Self::Github => "github",
         }
     }
 }
@@ -96,6 +99,7 @@ pub fn parse_action(
         "shortcut" => ActionKind::Shortcut,
         "light" => ActionKind::Light,
         "agent" => ActionKind::Agent,
+        "github" => ActionKind::Github,
         "alert" => {
             tracing::debug!("alert action {}", crate::text::printable(&id, 32));
             return None;

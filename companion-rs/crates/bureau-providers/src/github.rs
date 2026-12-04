@@ -16,6 +16,14 @@
 //! - a `401` means the token is refused: the feed stops asking until the companion restarts,
 //!   with one log line, never a retry every round.
 //!
+//! The GitHub tab's overview and repository pages (`repos`, `minutes`; `repos.rs`): per listed
+//! repository one GraphQL query (pull requests that need the user, label counts, release, last
+//! commit; no ETag, a POST) and the latest workflow runs (a GET, with ETag), about every five
+//! minutes; the month's Actions minutes about once an hour. A repository that can't be read goes
+//! out with its id and name only. What the board names back (`pr:<id>`) is looked up here in the
+//! last message's table and turned into a URL built from the configured repository and the pull
+//! request's number, never one that GitHub sent.
+//!
 //! The token goes in a header to `api.github.com` (the web door refuses it anywhere else) and
 //! never in a log line. The parsing functions take plain data and do no I/O.
 
@@ -33,11 +41,17 @@ use serde_json::{Map, Value, json};
 use crate::lenient::{self, Loose, Obj};
 use crate::web::{Clock, Method, WebError, WebGet, WebReply, WebRequest};
 
+pub mod repos;
+
 pub const API: &str = "https://api.github.com";
 /// Columns in the board's chart.
 pub const WEEKS: usize = 20;
-/// CI rows on the board.
-pub const MAX_REPOS: usize = 4;
+/// Repositories (tiles) on the board.
+pub const MAX_REPOS: usize = 6;
+/// Rows of the older `ci` list, which a board that predates the overview still draws.
+pub const CI_ROWS: usize = 4;
+/// Actions minutes are asked this often (they change slowly and the endpoint is a billing one).
+const MINUTES_PERIOD_S: f64 = 60.0 * 60.0;
 /// A part that fails keeps its last good value this long.
 pub const STALE_S: f64 = 60.0 * 60.0;
 const MAX_BYTES: usize = 4 << 20;
@@ -76,8 +90,18 @@ pub const SEARCHES: [(&str, &str); 3] = [
 #[derive(Debug, Clone)]
 pub struct GithubConfig {
     pub token: Token,
-    /// "owner/name", for CI status.
+    /// "owner/name", in the order of the board's tiles (at most `MAX_REPOS`).
     pub repos: Vec<String>,
+    /// Send the year's contributions (the chart's weeks, total and streak).
+    pub show_contributions: bool,
+    /// "owner/name" of the repository that publishes the board's firmware ("" = none).
+    pub firmware_repo: String,
+    /// The plan's included Actions minutes, which no API returns.
+    pub actions_included_minutes: Option<u32>,
+    /// Whose Actions minutes to read ("" = the owner of the first listed repository).
+    pub minutes_owner: String,
+    /// Read each repository in full (the overview and repository pages), not only its CI.
+    pub detail: bool,
 }
 
 impl Default for GithubConfig {
@@ -85,6 +109,11 @@ impl Default for GithubConfig {
         Self {
             token: Token::new(""),
             repos: Vec::new(),
+            show_contributions: true,
+            firmware_repo: String::new(),
+            actions_included_minutes: None,
+            minutes_owner: String::new(),
+            detail: false,
         }
     }
 }
@@ -115,7 +144,39 @@ impl GithubConfig {
                     .collect()
             })
             .unwrap_or_default();
-        Self { token, repos }
+        let text = |key: &str| {
+            section
+                .get(key)
+                .and_then(toml::Value::as_str)
+                .map(|s| s.trim().to_owned())
+        };
+        // Empty means the `[updates]` repository, which is where the firmware comes from.
+        let firmware_repo = text("firmware_repo")
+            .filter(|s| !s.is_empty())
+            .or_else(|| {
+                rest.get("updates")
+                    .and_then(|u| u.get("repo"))
+                    .and_then(toml::Value::as_str)
+                    .map(|s| s.trim().to_owned())
+            })
+            .unwrap_or_default();
+        let included = section
+            .get("actions_included_minutes")
+            .and_then(toml::Value::as_integer)
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n <= 1_000_000_000);
+        Self {
+            token,
+            repos,
+            show_contributions: section
+                .get("show_contributions")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(true),
+            firmware_repo,
+            actions_included_minutes: included,
+            minutes_owner: text("minutes_owner").unwrap_or_default(),
+            detail: true,
+        }
     }
 }
 
@@ -403,6 +464,10 @@ struct Inner {
     disabled: bool,
     /// No calls before this `Clock::mono`.
     held_until: f64,
+    /// The last message's pull requests: id -> URL (built here, never taken from GitHub).
+    pr_urls: HashMap<String, String>,
+    /// The month's Actions minutes: when last asked (`Clock::mono`) and what it said.
+    minutes: Option<(f64, Option<u64>)>,
 }
 
 /// Why a part gave nothing new.
@@ -419,6 +484,11 @@ enum Fail {
 pub struct Github {
     token: Token,
     repos: Vec<String>,
+    show_contributions: bool,
+    firmware_repo: String,
+    included: Option<u32>,
+    minutes_owner: String,
+    detail: bool,
     web: Arc<dyn WebGet>,
     clock: Arc<dyn Clock>,
     inner: Mutex<Inner>,
@@ -445,7 +515,7 @@ fn scrub<'a>(body: &'a [u8], secret: &[u8]) -> std::borrow::Cow<'a, [u8]> {
 }
 
 impl Github {
-    /// A repository that isn't "owner/name" is left out with a warning; at most four are kept.
+    /// A repository that isn't "owner/name" is left out with a warning; at most six are kept.
     pub fn new(config: GithubConfig, web: Arc<dyn WebGet>, clock: Arc<dyn Clock>) -> Self {
         let mut repos = Vec::new();
         for repo in config.repos {
@@ -462,6 +532,11 @@ impl Github {
         Self {
             token: config.token,
             repos,
+            show_contributions: config.show_contributions,
+            firmware_repo: config.firmware_repo,
+            included: config.actions_included_minutes,
+            minutes_owner: config.minutes_owner,
+            detail: config.detail,
             web,
             clock,
             inner: Mutex::default(),
@@ -630,7 +705,10 @@ impl Github {
                 Ok(json!({"user": c.user, "total": c.total, "streak": c.streak, "weeks": c.weeks}))
             },
         );
-        if let Some(Value::Object(fields)) = contrib {
+        if let Some(Value::Object(mut fields)) = contrib {
+            if !self.show_contributions {
+                fields.retain(|k, _| k == "user");
+            }
             payload.extend(fields);
         }
         let mut counts = Map::new();
@@ -650,26 +728,164 @@ impl Github {
         if !counts.is_empty() {
             payload.insert("counts".into(), counts.into());
         }
+        let login = payload
+            .get("user")
+            .and_then(Value::as_str)
+            .filter(|u| repos::valid_login(u))
+            .map(str::to_owned);
         let mut ci = Vec::new();
-        for repo in &self.repos {
-            let path = format!("/repos/{repo}/actions/runs?per_page=1");
-            let status = self.part(
-                &format!("ci:{repo}"),
-                &format!("CI status for {repo}"),
-                &path,
-                None,
-                &|body| Ok(Value::from(parse_ci(&reply_of(body)?))),
-            );
+        let mut entries = Vec::new();
+        let mut urls = HashMap::new();
+        let now = self.clock.now();
+        for (index, repo) in self.repos.iter().enumerate() {
             let name = repo.rsplit('/').next().unwrap_or(repo);
-            ci.push(json!({
-                "repo": printable(name, REPO_MAX),
-                "status": status.as_ref().and_then(Value::as_str).unwrap_or("unknown"),
-            }));
+            let status = if self.detail {
+                let runs = self.runs(repo);
+                let status = runs.as_deref().map_or("unknown", repos::legacy_status);
+                let facts = login.as_deref().and_then(|me| self.facts(repo, me));
+                let id = repos::short_id(index);
+                let is_fw =
+                    !self.firmware_repo.is_empty() && self.firmware_repo.eq_ignore_ascii_case(repo);
+                entries.push(repos::entry(
+                    &id,
+                    repo,
+                    facts.as_ref(),
+                    runs.as_deref(),
+                    now,
+                    is_fw,
+                ));
+                for pr in facts.iter().flat_map(|f| &f.prs) {
+                    urls.insert(
+                        format!("{id}:{}", pr.number),
+                        format!("https://github.com/{repo}/pull/{}", pr.number),
+                    );
+                }
+                status.to_owned()
+            } else {
+                let path = format!("/repos/{repo}/actions/runs?per_page=1");
+                let status = self.part(
+                    &format!("ci:{repo}"),
+                    &format!("CI status for {repo}"),
+                    &path,
+                    None,
+                    &|body| Ok(Value::from(parse_ci(&reply_of(body)?))),
+                );
+                status
+                    .as_ref()
+                    .and_then(Value::as_str)
+                    .unwrap_or("unknown")
+                    .to_owned()
+            };
+            if index < CI_ROWS {
+                ci.push(json!({"repo": printable(name, REPO_MAX), "status": status}));
+            }
         }
         if !ci.is_empty() {
             payload.insert("ci".into(), ci.into());
         }
+        if !entries.is_empty() {
+            payload.insert("repos".into(), entries.into());
+            self.inner().pr_urls = urls;
+        }
+        if self.detail
+            && let Some(minutes) = self.minutes()
+        {
+            payload.insert("minutes".into(), json!({"github": minutes}));
+        }
         payload
+    }
+
+    /// The latest workflow runs of `repo`, or None when they could not be read.
+    fn runs(&self, repo: &str) -> Option<Vec<repos::Run>> {
+        let path = format!(
+            "/repos/{repo}/actions/runs?per_page={}",
+            repos::RUNS_LOOKED_AT
+        );
+        let value = self.part(
+            &format!("runs:{repo}"),
+            &format!("CI runs for {repo}"),
+            &path,
+            None,
+            &|body| serde_json::to_value(repos::parse_runs(body)?).map_err(|e| e.to_string()),
+        )?;
+        serde_json::from_value(value).ok()
+    }
+
+    /// What the one GraphQL query says about `repo`, or None when it could not be read.
+    fn facts(&self, repo: &str, me: &str) -> Option<repos::RepoFacts> {
+        let query = repos::repo_query(repo, me);
+        let value = self.part(
+            &format!("repo:{repo}"),
+            &format!("the repository {repo}"),
+            "/graphql",
+            Some(&query),
+            &|body| serde_json::to_value(repos::parse_repo(body, me)?).map_err(|e| e.to_string()),
+        )?;
+        serde_json::from_value(value).ok()
+    }
+
+    /// The `minutes.github` object: the month's Actions minutes used (and the allowance when the
+    /// person set it). Asked about once an hour, whatever the answer; None when never read.
+    fn minutes(&self) -> Option<Value> {
+        let now = self.clock.mono();
+        let held = self.inner().minutes;
+        let used = match held {
+            Some((at, used)) if now - at < MINUTES_PERIOD_S => used,
+            _ => {
+                let fresh = self.read_minutes();
+                // A failed read keeps the last good number for an hour.
+                let used = fresh.or(held.and_then(|(at, u)| (now - at <= STALE_S).then_some(u)?));
+                self.inner().minutes = Some((now, used));
+                used
+            }
+        }?;
+        Some(match self.included {
+            Some(included) => json!({"used": used, "included": included}),
+            None => json!({"used": used}),
+        })
+    }
+
+    fn read_minutes(&self) -> Option<u64> {
+        let owner = if self.minutes_owner.is_empty() {
+            self.repos.first()?.split('/').next()?.to_owned()
+        } else {
+            self.minutes_owner.clone()
+        };
+        if !valid_repo(&format!("{owner}/x")) {
+            return None;
+        }
+        // A user or an organization decides which usage endpoint it has.
+        let kind = self.part(
+            &format!("owner:{owner}"),
+            "the account type",
+            &format!("/users/{owner}"),
+            None,
+            &|body| {
+                let v: Value = serde_json::from_slice(body)
+                    .map_err(|_| "GitHub sent a reply that isn't JSON".to_string())?;
+                Ok(v.get("type").cloned().unwrap_or(Value::Null))
+            },
+        )?;
+        let (year, month) = repos::year_month(self.clock.now());
+        let path = if kind.as_str() == Some("Organization") {
+            format!("/organizations/{owner}/settings/billing/usage?year={year}&month={month}")
+        } else {
+            format!("/users/{owner}/settings/billing/usage?year={year}&month={month}")
+        };
+        self.part(
+            &format!("usage:{owner}"),
+            "Actions minutes",
+            &path,
+            None,
+            &|body| repos::parse_usage(body).map(Value::from),
+        )?
+        .as_u64()
+    }
+
+    /// The URL of a pull request the last message listed, by the id the board names it with.
+    /// Built from the configured repository and the number, never taken from GitHub.
+    pub fn pr_url(&self, id: &str) -> Option<String> {
+        self.inner().pr_urls.get(id).cloned()
     }
 }
 
@@ -718,4 +934,8 @@ impl Feed for GithubFeed {
 }
 
 #[cfg(test)]
+mod repos_tests;
+#[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod wiremock_tests;

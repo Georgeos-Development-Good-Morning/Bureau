@@ -258,6 +258,7 @@ fn source(web: &Arc<Fake>, clock: &Arc<FakeClock>, repos: &[&str]) -> Github {
         GithubConfig {
             token: Token::new(TOKEN),
             repos: repos.iter().map(|r| (*r).to_owned()).collect(),
+            ..GithubConfig::default()
         },
         web.clone(),
         clock.clone(),
@@ -337,7 +338,7 @@ fn every_request_carries_the_token_in_a_header_and_nowhere_else() {
 }
 
 #[test]
-fn bad_repos_are_left_out_and_four_are_kept() {
+fn bad_repos_are_left_out_and_the_older_ci_list_keeps_four() {
     let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
     let repos = ["a/1", "../x", "a/2", "nope", "a/3", "a/4", "a/5"];
     let out = source(&web, &clock, &repos).read();

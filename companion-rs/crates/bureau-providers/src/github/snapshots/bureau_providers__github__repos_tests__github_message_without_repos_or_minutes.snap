@@ -1,0 +1,23 @@
+---
+source: crates/bureau-providers/src/github/repos_tests.rs
+expression: out
+---
+{
+  "user": "octo",
+  "total": 3,
+  "streak": 2,
+  "weeks": [
+    "12"
+  ],
+  "counts": {
+    "prs": 2,
+    "reviews": 2,
+    "issues": 2
+  },
+  "ci": [
+    {
+      "repo": "app",
+      "status": "running"
+    }
+  ]
+}

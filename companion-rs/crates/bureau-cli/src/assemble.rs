@@ -98,6 +98,12 @@ impl Assembly {
             system_focus(),
             transit,
         );
+        // A tap on a pull request is looked up in the GitHub source's own table.
+        if let (Some(source), Some(d)) = (&github, assembly.dispatcher.as_mut())
+            && let Some(d) = Arc::get_mut(d)
+        {
+            d.set_github(source.clone());
+        }
         assembly.github = github;
         assembly.uptime = uptime;
         assembly
