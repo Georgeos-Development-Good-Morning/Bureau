@@ -113,6 +113,13 @@ fn epoch(text: Option<&Value>) -> Option<f64> {
     Some(t.as_second() as f64)
 }
 
+/// No count goes past what the board shows (PROTOCOL.md): a huge or hostile number is capped.
+const COUNT_MAX: u64 = 1_000_000_000;
+
+fn cap(n: u64) -> u64 {
+    n.min(COUNT_MAX)
+}
+
 fn total(v: Option<&Value>) -> Option<u64> {
     v?.as_u64()
 }
@@ -340,11 +347,17 @@ pub fn entry(
     }
     if let Some(f) = facts {
         if let (Some(mine), Some(reviews)) = (f.mine, f.reviews) {
-            e.insert("prs_need_you".into(), (mine + reviews).into());
+            e.insert(
+                "prs_need_you".into(),
+                cap(mine.saturating_add(reviews)).into(),
+            );
         }
         if let Some(other) = f.other_assigned {
             let ready = f.labels.get(2).copied().flatten().unwrap_or(0);
-            e.insert("issues_for_you".into(), (ready + other).into());
+            e.insert(
+                "issues_for_you".into(),
+                cap(ready.saturating_add(other)).into(),
+            );
         }
         let prs: Vec<Value> = f
             .prs
@@ -366,10 +379,10 @@ pub fn entry(
         e.insert("prs".into(), prs.into());
         let mut labels = Map::new();
         if let Some(n) = f.open {
-            labels.insert("open".into(), n.into());
+            labels.insert("open".into(), cap(n).into());
         }
         if let Some(n) = f.assigned {
-            labels.insert("assigned".into(), n.into());
+            labels.insert("assigned".into(), cap(n).into());
         }
         labels.insert("triage".into(), f.labels.iter().any(Option::is_some).into());
         for (key, count) in [
@@ -381,7 +394,7 @@ pub fn entry(
         .into_iter()
         .zip(f.labels)
         {
-            labels.insert(key.into(), count.unwrap_or(0).into());
+            labels.insert(key.into(), cap(count.unwrap_or(0)).into());
         }
         e.insert("labels".into(), labels.into());
         if let Some(tag) = &f.release {

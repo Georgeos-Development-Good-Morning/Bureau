@@ -397,6 +397,7 @@ fn source(web: &Arc<Fake>, clock: &Arc<FakeClock>, repos: &[&str]) -> Github {
             repos: repos.iter().map(|r| (*r).to_owned()).collect(),
             detail: true,
             actions_included_minutes: Some(3000),
+            minutes: true,
             firmware_repo: "me/app".into(),
             ..GithubConfig::default()
         },
@@ -558,6 +559,7 @@ fn an_organization_is_read_through_its_own_endpoint_and_the_owner_can_be_chosen(
             repos: vec!["me/app".into()],
             detail: true,
             minutes_owner: "corp".into(),
+            minutes: true,
             ..GithubConfig::default()
         },
         web.clone(),
@@ -617,7 +619,8 @@ fn the_config_reads_the_new_keys_and_falls_back_to_the_updates_repo() {
     let cfg = GithubConfig::from_table(
         &table(
             "[updates]\nrepo = \"me/bureau\"\n[github]\nrepos = [\"me/bureau\", \"me/site\"]\n\
-             show_contributions = false\nactions_included_minutes = 3000\nminutes_owner = \"corp\"\n",
+             show_contributions = false\nactions_included_minutes = 3000\nminutes_owner = \"corp\"\n\
+             minutes = true\n",
         ),
         || Token::new("t"),
         &mut notes,
@@ -627,6 +630,7 @@ fn the_config_reads_the_new_keys_and_falls_back_to_the_updates_repo() {
     assert_eq!(cfg.firmware_repo, "me/bureau", "empty = the [updates] repo");
     assert_eq!(cfg.actions_included_minutes, Some(3000));
     assert_eq!(cfg.minutes_owner, "corp");
+    assert!(cfg.minutes);
     let cfg = GithubConfig::from_table(
         &table("[github]\nfirmware_repo = \"me/fw\"\nactions_included_minutes = -5\n"),
         || Token::new("t"),
@@ -634,6 +638,7 @@ fn the_config_reads_the_new_keys_and_falls_back_to_the_updates_repo() {
     );
     assert_eq!(cfg.firmware_repo, "me/fw");
     assert!(cfg.show_contributions && cfg.actions_included_minutes.is_none());
+    assert!(!cfg.minutes, "the meter is opt-in");
 }
 
 // ---- the message, snapshotted --------------------------------------------------------------------
@@ -663,4 +668,170 @@ fn snapshot_of_the_message_without_repos_or_minutes() {
     let out = read(&gh);
     assert!(out.get("repos").is_none() && out.get("minutes").is_none());
     insta::assert_json_snapshot!("github_message_without_repos_or_minutes", out);
+}
+
+// ---- minutes are opt-in; a refused billing request is local; the worst case fits --------------
+
+#[test]
+fn minutes_are_not_asked_for_unless_the_config_says_so() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(NOW));
+    let gh = Github::new(
+        GithubConfig {
+            token: Token::new(TOKEN),
+            repos: vec!["me/app".into()],
+            detail: true,
+            ..GithubConfig::default()
+        },
+        web.clone(),
+        clock.clone(),
+    );
+    let out = read(&gh);
+    assert!(out.get("minutes").is_none() && out.get("repos").is_some());
+    assert!(
+        web.asked()
+            .iter()
+            .all(|a| !a.url.contains("billing") && !a.url.contains("/users/me")),
+        "no account lookup and no billing request by default"
+    );
+}
+
+#[test]
+fn a_401_on_the_account_or_billing_request_hides_the_meter_and_nothing_else() {
+    for refused in ["/users/me", "billing/usage"] {
+        let (web, clock) = (
+            Fake::new(move |a| {
+                if a.url.contains(refused) && !a.url.ends_with("/graphql") {
+                    status(401)
+                } else {
+                    github_says(a)
+                }
+            }),
+            FakeClock::at(NOW),
+        );
+        let gh = source(&web, &clock, &["me/app"]);
+        let out = read(&gh);
+        assert!(out.get("minutes").is_none(), "{refused}: no meter");
+        assert_eq!(
+            out["repos"][0]["prs_need_you"], 3,
+            "{refused}: the tab is still read"
+        );
+        clock.advance(600.0);
+        let again = read(&gh);
+        assert_eq!(
+            again["repos"][0]["prs_need_you"], 3,
+            "{refused}: and still, later"
+        );
+        assert!(
+            web.asked()
+                .iter()
+                .filter(|a| a.url.ends_with("/graphql"))
+                .count()
+                > 2,
+            "{refused}: the feed was not switched off"
+        );
+    }
+}
+
+#[test]
+fn a_pull_request_address_is_made_from_a_valid_repository_and_a_number_only() {
+    assert_eq!(
+        pr_link("me/app", 41).as_deref(),
+        Some("https://github.com/me/app/pull/41")
+    );
+    for bad in [
+        "../x/y",
+        "me/app/extra",
+        "me/a b",
+        "me/app?x=1",
+        "",
+        "me/",
+        "evil.example@me/app",
+    ] {
+        assert_eq!(pr_link(bad, 1), None, "{bad}");
+    }
+    assert_eq!(pr_link("me/app", 0), None);
+}
+
+#[test]
+fn huge_counts_are_capped_and_a_sum_cannot_overflow() {
+    let big = json!(u64::MAX);
+    let mut v = repo_reply();
+    v["data"]["mine"]["issueCount"] = big.clone();
+    v["data"]["reviews"]["issueCount"] = big.clone();
+    v["data"]["other"]["issueCount"] = big.clone();
+    v["data"]["repository"]["open"]["totalCount"] = big.clone();
+    v["data"]["repository"]["assigned"]["totalCount"] = big.clone();
+    v["data"]["repository"]["l0"]["issues"]["totalCount"] = big;
+    let facts = repos::parse_repo(v.to_string().as_bytes(), "octo").unwrap();
+    let e = repos::entry("r0", "me/app", Some(&facts), None, NOW, false);
+    assert_eq!(e["prs_need_you"], 1_000_000_000u64);
+    assert_eq!(e["issues_for_you"], 1_000_000_000u64);
+    assert_eq!(e["labels"]["open"], 1_000_000_000u64);
+    assert_eq!(e["labels"]["assigned"], 1_000_000_000u64);
+    assert_eq!(e["labels"]["needs_triage"], 1_000_000_000u64);
+}
+
+/// Six repositories, three pull requests each, every long string full of characters JSON escapes,
+/// the biggest numbers, twenty weeks, a meter: the message still fits one frame the board takes.
+#[test]
+fn the_worst_case_message_fits_one_frame() {
+    let quotes = "\"".repeat(200);
+    let nodes: Vec<Value> = (0..5)
+        .map(|i| {
+            json!({"number": 999_999_999u64 - i, "title": quotes, "isDraft": false,
+                   "createdAt": iso(1), "reviewDecision": "CHANGES_REQUESTED",
+                   "author": {"login": "octo"}, "reviewRequests": {"nodes": []},
+                   "commits": {"nodes": [{"commit": {"statusCheckRollup": {"state": "FAILURE"}}}]}})
+        })
+        .collect();
+    let mut reply = repo_reply();
+    reply["data"]["repository"]["pullRequests"]["nodes"] = nodes.into();
+    reply["data"]["repository"]["latestRelease"]["tagName"] = json!(format!("v{quotes}"));
+    for key in ["open", "assigned"] {
+        reply["data"]["repository"][key]["totalCount"] = json!(999_999_999_999u64);
+    }
+    let runs = json!({"workflow_runs": [
+        run("in_progress", Value::Null, &quotes, 10),
+        run("completed", json!("success"), "main", 20),
+    ]});
+    let (web, clock) = (
+        Fake::new(move |a| {
+            if a.url.ends_with("/graphql")
+                && a.body
+                    .as_deref()
+                    .is_some_and(|b| b.contains("repository(owner"))
+            {
+                ok(&reply)
+            } else if a.url.contains("/actions/runs") {
+                ok(&runs)
+            } else if a.url.contains("billing/usage") {
+                ok(
+                    &json!({"usageItems": [{"product": "actions", "unitType": "Minutes", "quantity": 1e18}]}),
+                )
+            } else {
+                github_says(a)
+            }
+        }),
+        FakeClock::at(NOW),
+    );
+    let names: Vec<String> = (0..6)
+        .map(|i| format!("me/{}{i}", "n".repeat(60)))
+        .collect();
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let gh = source(&web, &clock, &names);
+    let out = read(&gh);
+    assert_eq!(out["repos"].as_array().unwrap().len(), 6);
+    assert_eq!(out["repos"][0]["prs"].as_array().unwrap().len(), 3);
+    assert!(out.get("minutes").is_some() && out["weeks"].as_array().is_some());
+    let frame = json!({"v": 1, "type": "github", "data": out}).to_string();
+    assert!(
+        frame.len() <= bureau_core::protocol::MAX_TEXT_FRAME,
+        "{} bytes",
+        frame.len()
+    );
+    println!(
+        "worst-case github frame: {} of {} bytes",
+        frame.len(),
+        bureau_core::protocol::MAX_TEXT_FRAME
+    );
 }

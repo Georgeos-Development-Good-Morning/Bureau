@@ -102,6 +102,9 @@ pub struct GithubConfig {
     pub minutes_owner: String,
     /// Read each repository in full (the overview and repository pages), not only its CI.
     pub detail: bool,
+    /// Show the month's Actions minutes. Off unless asked for: it needs a classic token and
+    /// costs an hourly account lookup and billing request.
+    pub minutes: bool,
 }
 
 impl Default for GithubConfig {
@@ -114,6 +117,7 @@ impl Default for GithubConfig {
             actions_included_minutes: None,
             minutes_owner: String::new(),
             detail: false,
+            minutes: false,
         }
     }
 }
@@ -176,6 +180,10 @@ impl GithubConfig {
             actions_included_minutes: included,
             minutes_owner: text("minutes_owner").unwrap_or_default(),
             detail: true,
+            minutes: section
+                .get("minutes")
+                .and_then(toml::Value::as_bool)
+                .unwrap_or(false),
         }
     }
 }
@@ -386,6 +394,12 @@ const USER_MAX: usize = 39;
 const REPO_MAX: usize = 31;
 
 /// "owner/name" only: anything else would send the token to some other API path.
+/// The one place a pull request's address is made: https://github.com/<owner>/<name>/pull/<n>,
+/// from a repository that passes `valid_repo` and a number, and nothing else.
+pub fn pr_link(repo: &str, number: u64) -> Option<String> {
+    (valid_repo(repo) && number > 0).then(|| format!("https://github.com/{repo}/pull/{number}"))
+}
+
 pub fn valid_repo(repo: &str) -> bool {
     let word = |s: &str| {
         !s.is_empty()
@@ -465,7 +479,8 @@ struct Inner {
     /// No calls before this `Clock::mono`.
     held_until: f64,
     /// The last message's pull requests: id -> URL (built here, never taken from GitHub).
-    pr_urls: HashMap<String, String>,
+    /// Board id -> (configured repository, number): the URL is built from these when asked.
+    pr_urls: HashMap<String, (String, u64)>,
     /// The month's Actions minutes: when last asked (`Clock::mono`) and what it said.
     minutes: Option<(f64, Option<u64>)>,
 }
@@ -489,6 +504,7 @@ pub struct Github {
     included: Option<u32>,
     minutes_owner: String,
     detail: bool,
+    minutes_meter: bool,
     web: Arc<dyn WebGet>,
     clock: Arc<dyn Clock>,
     inner: Mutex<Inner>,
@@ -537,6 +553,7 @@ impl Github {
             included: config.actions_included_minutes,
             minutes_owner: config.minutes_owner,
             detail: config.detail,
+            minutes_meter: config.minutes,
             web,
             clock,
             inner: Mutex::default(),
@@ -557,6 +574,7 @@ impl Github {
     /// `body` makes it a POST; only a GET is conditional.
     fn fetch(
         &self,
+        local401: bool,
         key: &str,
         path: &str,
         body: Option<&str>,
@@ -611,6 +629,9 @@ impl Github {
             inner.held_until = inner.held_until.max(self.clock.mono() + wait);
         }
         match reply.status {
+            // The billing and account-type requests can be refused for this token alone (they need
+            // a classic one); that hides the meter, not the tab.
+            401 if local401 => Err(Fail::Other("HTTP 401 (this token may not read it)".into())),
             401 => Err(Fail::Rejected),
             304 => self
                 .inner()
@@ -640,6 +661,19 @@ impl Github {
         body: Option<&str>,
         parse: &dyn Fn(&[u8]) -> Result<Value, String>,
     ) -> Option<Value> {
+        self.part_with(false, key, what, path, body, parse)
+    }
+
+    /// `part`; with `local401` a 401 is this request's own problem and does not stop the feed.
+    fn part_with(
+        &self,
+        local401: bool,
+        key: &str,
+        what: &str,
+        path: &str,
+        body: Option<&str>,
+        parse: &dyn Fn(&[u8]) -> Result<Value, String>,
+    ) -> Option<Value> {
         let now = self.clock.mono();
         if let Some(held) = self
             .inner()
@@ -650,7 +684,7 @@ impl Github {
         {
             return Some(held);
         }
-        match self.fetch(key, path, body, parse) {
+        match self.fetch(local401, key, path, body, parse) {
             Ok((value, etag)) => {
                 self.inner().cache.insert(
                     key.to_owned(),
@@ -755,10 +789,7 @@ impl Github {
                     is_fw,
                 ));
                 for pr in facts.iter().flat_map(|f| &f.prs) {
-                    urls.insert(
-                        format!("{id}:{}", pr.number),
-                        format!("https://github.com/{repo}/pull/{}", pr.number),
-                    );
+                    urls.insert(format!("{id}:{}", pr.number), (repo.clone(), pr.number));
                 }
                 status.to_owned()
             } else {
@@ -788,6 +819,7 @@ impl Github {
             self.inner().pr_urls = urls;
         }
         if self.detail
+            && self.minutes_meter
             && let Some(minutes) = self.minutes()
         {
             payload.insert("minutes".into(), json!({"github": minutes}));
@@ -855,7 +887,8 @@ impl Github {
             return None;
         }
         // A user or an organization decides which usage endpoint it has.
-        let kind = self.part(
+        let kind = self.part_with(
+            true,
             &format!("owner:{owner}"),
             "the account type",
             &format!("/users/{owner}"),
@@ -872,7 +905,8 @@ impl Github {
         } else {
             format!("/users/{owner}/settings/billing/usage?year={year}&month={month}")
         };
-        self.part(
+        self.part_with(
+            true,
             &format!("usage:{owner}"),
             "Actions minutes",
             &path,
@@ -885,7 +919,8 @@ impl Github {
     /// The URL of a pull request the last message listed, by the id the board names it with.
     /// Built from the configured repository and the number, never taken from GitHub.
     pub fn pr_url(&self, id: &str) -> Option<String> {
-        self.inner().pr_urls.get(id).cloned()
+        let (repo, number) = self.inner().pr_urls.get(id).cloned()?;
+        pr_link(&repo, number)
     }
 }
 

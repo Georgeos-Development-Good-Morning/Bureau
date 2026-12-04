@@ -87,8 +87,15 @@ show_contributions = true          # takes one tile
 firmware_repo = ""                 # empty = [updates] repo
 ```
 
-Optional: `actions_included_minutes = 3000` (the plan's allowance, which no API returns) and
+Optional: `minutes = true` (default `false`) switches the Actions-minutes meter on;
+`actions_included_minutes = 3000` (the plan's allowance, which no API returns) and
 `minutes_owner = ""` (empty = the owner of the first listed repository).
+
+The meter is opt-in because the billing usage endpoints accept only a classic personal access
+token. With it off (the default) the companion makes no account-type or billing request at all.
+Do not widen the token just for this meter: leave `minutes` off instead. When it is on and
+GitHub answers 401 or 403 for those two requests, only the meter is hidden; the rest of the tab
+carries on (a 401 on any other request still stops the feed).
 
 ## Protocol
 

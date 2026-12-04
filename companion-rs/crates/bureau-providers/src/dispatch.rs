@@ -137,11 +137,6 @@ impl Dispatcher {
         self
     }
 
-    /// The same, for a dispatcher that is already built (and not shared yet).
-    pub fn set_github(&mut self, github: Arc<Github>) {
-        self.github = Some(github);
-    }
-
     /// The tracker whose sessions an `agent` action may name.
     pub fn with_claude(mut self, claude: Arc<Claude>) -> Self {
         self.claude = Some(claude);
@@ -249,7 +244,7 @@ impl Dispatcher {
             ));
             ActionError::new("unknown id")
         })?;
-        if !url.starts_with("https://github.com/") {
+        if !url.starts_with("https://github.com/") || crate::shortcut::check_url(&url).is_err() {
             return Err(ActionError::new("failed"));
         }
         if self.github_gap.check().is_err() {

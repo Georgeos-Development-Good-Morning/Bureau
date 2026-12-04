@@ -71,11 +71,16 @@ impl WebGet for Door {
 }
 
 fn source(server: &MockServer, clock: &Arc<FakeClock>) -> Arc<Github> {
+    source_with(server, clock, false)
+}
+
+fn source_with(server: &MockServer, clock: &Arc<FakeClock>, minutes: bool) -> Arc<Github> {
     Arc::new(Github::new(
         GithubConfig {
             token: Token::new(TOKEN),
             repos: vec!["me/app".into()],
             detail: true,
+            minutes,
             ..GithubConfig::default()
         },
         Arc::new(Door {
@@ -301,7 +306,7 @@ async fn the_minutes_endpoint_is_asked_for_this_month_and_a_404_only_hides_the_m
         .mount(&server)
         .await;
     let clock = FakeClock::at(NOW);
-    let out = read(&source(&server, &clock)).await;
+    let out = read(&source_with(&server, &clock, true)).await;
     assert_eq!(out["minutes"], json!({"github": {"used": 1240}}));
     server.verify().await;
 
@@ -318,6 +323,48 @@ async fn the_minutes_endpoint_is_asked_for_this_month_and_a_404_only_hides_the_m
         .respond_with(ResponseTemplate::new(200).set_body_json(json!({"type": "User"})))
         .mount(&server)
         .await;
-    let out = read(&source(&server, &FakeClock::at(NOW))).await;
+    let out = read(&source_with(&server, &FakeClock::at(NOW), true)).await;
     assert!(out.get("minutes").is_none() && out.get("repos").is_some());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_401_or_403_from_billing_hides_the_meter_and_the_tab_stays_on() {
+    for code in [401u16, 403] {
+        let server = MockServer::start().await;
+        the_usual(&server).await;
+        Mock::given(method("GET"))
+            .and(path("/repos/me/app/actions/runs"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(runs_reply()))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/users/me"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"type": "User"})))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/users/me/settings/billing/usage"))
+            .respond_with(ResponseTemplate::new(code).set_body_json(json!({"message": "no"})))
+            .mount(&server)
+            .await;
+        let clock = FakeClock::at(NOW);
+        let gh = source_with(&server, &clock, true);
+        let first = read(&gh).await;
+        assert!(first.get("minutes").is_none(), "{code}: no meter");
+        assert_eq!(
+            first["repos"][0]["prs_need_you"], 3,
+            "{code}: the repository is still read"
+        );
+        clock.advance(600.0);
+        let later = read(&gh).await;
+        assert_eq!(
+            later["repos"][0]["prs_need_you"], 3,
+            "{code}: and later too"
+        );
+        let got = server.received_requests().await.unwrap();
+        assert!(
+            got.iter().filter(|r| r.url.path() == "/graphql").count() > 3,
+            "{code}: the feed was not stopped"
+        );
+    }
 }

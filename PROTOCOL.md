@@ -450,7 +450,9 @@ chart, `counts`, `ci`), so an older companion changes nothing.
     `board` (15 bytes) is optional, the board uses its own version when it is missing.
 - `minutes`: `github.used` is the month's GitHub Actions minutes so far, `github.included` the
   plan's allowance when the person set it (0 to 10^9, both optional). Missing = unknown, shown as
-  "—". There is no `blacksmith` key: Blacksmith offers no API (see the GitHub tab spec).
+  "—". There is no `blacksmith` key: Blacksmith offers no API (see the GitHub tab spec). The
+  companion sends `minutes` only when `[github] minutes = true` (off by default): the usage
+  endpoints need a classic token, and nobody should widen a token just for this meter.
 - Ages are as of sending; the board adds the time since the message arrived.
 - With six repositories the contributions tile is left out (it takes a tile's place).
 
