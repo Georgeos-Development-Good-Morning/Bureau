@@ -48,4 +48,5 @@ windows = { version = "0.101.0", features = [
 bureau-core = { path = "../../crates/bureau-core", features = ["testing"] }
 windows = { version = "0.101.0", features = ["Win32_System_Diagnostics_ToolHelp", "Win32_System_Threading"] }
 tempfile = "3.27.0"
+toml = "1.2.3"
 tokio = { version = "1.54.1", features = ["test-util"] }

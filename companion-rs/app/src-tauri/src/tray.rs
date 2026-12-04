@@ -46,6 +46,15 @@ pub fn show_state(state: RunState) {
     }
 }
 
+/// The only addresses the settings window may be at: the app's own page. (Windows serves the
+/// bundled page as `http://tauri.localhost`; `tauri://localhost` is the same origin elsewhere.)
+pub fn allowed_navigation(url: &tauri::Url) -> bool {
+    matches!(
+        (url.scheme(), url.host_str(), url.port()),
+        ("http", Some("tauri.localhost"), None) | ("tauri", Some("localhost"), None)
+    )
+}
+
 pub fn open_settings(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(SETTINGS_LABEL) {
         let _ = window.unminimize();
@@ -59,6 +68,8 @@ pub fn open_settings(app: &AppHandle) {
     )
     .title("Bureau")
     .inner_size(560.0, 640.0)
+    .on_navigation(allowed_navigation)
+    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .build();
     if let Err(e) = built {
         tracing::warn!("couldn't open the settings window: {e}");
@@ -115,6 +126,26 @@ pub fn build(app: &tauri::App, companion: Arc<Companion>) -> tauri::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_window_may_only_be_at_the_apps_own_origin() {
+        let ok = |u: &str| allowed_navigation(&u.parse().unwrap());
+        assert!(ok("http://tauri.localhost/index.html"));
+        assert!(ok("tauri://localhost/index.html"));
+        for bad in [
+            "https://example.com/",
+            "http://tauri.localhost.evil.example/",
+            "http://tauri.localhost:8080/",
+            "https://tauri.localhost/",
+            "http://localhost/",
+            "http://ipc.localhost/",
+            "file:///C:/x.html",
+            "data:text/html,hi",
+            "javascript:alert(1)",
+        ] {
+            assert!(!ok(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn the_menu_offers_pause_only_while_running() {

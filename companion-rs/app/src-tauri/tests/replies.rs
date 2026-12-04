@@ -6,6 +6,8 @@
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
 const BUILD_RS: &str = include_str!("../build.rs");
 const CAPABILITY: &str = include_str!("../capabilities/settings.json");
+const TAURI_CONF: &str = include_str!("../tauri.conf.json");
+const CARGO_TOML: &str = include_str!("../Cargo.toml");
 const LIB_RS: &str = include_str!("../src/lib.rs");
 
 const EXPECTED: [&str; 5] = [
@@ -132,4 +134,47 @@ fn the_list_is_the_same_in_build_rs_the_capability_and_the_handler() {
     );
     assert_eq!(cap["windows"], serde_json::json!(["settings"]));
     assert!(cap.get("remote").is_none());
+}
+
+#[test]
+fn nothing_widens_what_the_window_may_call() {
+    // capabilities/ holds exactly settings.json: another file would grant more
+    let files: Vec<&str> = env!("BUREAU_CAPABILITY_FILES").split(',').collect();
+    assert_eq!(files, ["settings.json"]);
+    // the config lists no capabilities of its own (it would replace the folder's)
+    let conf: serde_json::Value = serde_json::from_str(TAURI_CONF).unwrap();
+    assert!(conf["app"]["security"].get("capabilities").is_none());
+    assert!(
+        conf["app"]
+            .get("windows")
+            .is_some_and(|w| w == &serde_json::json!([]))
+    );
+    // the capability applies to the one window, not to any webview by label pattern
+    let cap: serde_json::Value = serde_json::from_str(CAPABILITY).unwrap();
+    assert!(cap.get("webviews").is_none());
+    // no plugin: plugins bring commands of their own
+    let manifest: toml::Table = CARGO_TOML.parse().unwrap();
+    for section in ["dependencies", "dev-dependencies", "build-dependencies"] {
+        if let Some(deps) = manifest.get(section).and_then(toml::Value::as_table) {
+            assert!(
+                deps.keys().all(|k| !k.starts_with("tauri-plugin-")),
+                "{section} has a tauri plugin"
+            );
+        }
+    }
+}
+
+#[test]
+fn tauris_tracing_feature_stays_off() {
+    // with it on, tauri would log IPC requests (a secret typed in the window) at debug level
+    let manifest: toml::Table = CARGO_TOML.parse().unwrap();
+    let tauri = &manifest["dependencies"]["tauri"];
+    let features: Vec<&str> = tauri["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f.as_str().unwrap())
+        .collect();
+    assert!(!features.contains(&"tracing"), "{features:?}");
+    assert_eq!(tauri.get("default-features"), None);
 }

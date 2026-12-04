@@ -74,13 +74,16 @@ pub fn run() -> ExitCode {
         dir: dir.clone(),
         version: env!("CARGO_PKG_VERSION"),
         keyring,
-        controls: Arc::new(controls::AppControls {
-            companion: companion.clone(),
-            autostart: autostart::Autostart::system(),
+        controls: Arc::new(controls::AppControls::new(
+            companion.clone(),
+            autostart::Autostart::system(),
             exe,
-        }),
+        )),
         update: Mutex::new(UpdateView::unknown()),
         paired: Box::new(commands::real_paired),
+        paired_seen: Mutex::new(None),
+        write_lock: Mutex::new(()),
+        update_gate: commands::Gate::new(commands::UPDATE_MIN_INTERVAL),
     });
     let (cancel_tx, cancel_rx) = watch::channel(false);
 

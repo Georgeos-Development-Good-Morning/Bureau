@@ -245,6 +245,14 @@ impl SettingsView {
                     ("board", "host") => Value::from(cfg.board.host.as_str()),
                     ("board", "tls_port") => Value::from(cfg.board.tls_port),
                     ("updates", "firmware") => Value::from(config_bool(cfg, table, name, true)),
+                    // the Claude tracker is on only for a boolean `true` (claude_tracker.rs)
+                    ("claude", "enabled") => Value::from(
+                        cfg.rest
+                            .get(table)
+                            .and_then(toml::Value::as_table)
+                            .and_then(|t| t.get(name))
+                            == Some(&toml::Value::Boolean(true)),
+                    ),
                     _ => Value::from(config_bool(cfg, table, name, false)),
                 },
             };
@@ -537,6 +545,20 @@ mod tests {
                    "claude.enabled":true,"app.autostart":true})
         );
         assert!(!json.to_string().contains("SECRETCAL"));
+    }
+
+    #[test]
+    fn claude_reads_as_on_only_for_a_boolean_true() {
+        for (text, want) in [
+            ("[claude]\nenabled = true\n", true),
+            ("[claude]\nenabled = false\n", false),
+            ("[claude]\nenabled = 1\n", false),
+            ("[claude]\nenabled = \"yes\"\n", false),
+            ("", false),
+        ] {
+            let view = SettingsView::new(&config::parse(text).unwrap(), false);
+            assert_eq!(view.0["claude.enabled"], want, "{text:?}");
+        }
     }
 
     #[test]

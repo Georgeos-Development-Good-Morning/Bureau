@@ -21,6 +21,11 @@ pub const CAPPED_CRATES: &[&str] = &[
     "reqwest",
     "hyper",
     "hyper_util",
+    // the tray app's window layers: their traces can carry IPC request contents (a secret
+    // typed in the settings window) should tauri's `tracing` feature ever be turned on
+    "tauri",
+    "wry",
+    "tao",
 ];
 
 fn is_capped(target: &str) -> bool {

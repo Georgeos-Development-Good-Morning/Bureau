@@ -34,6 +34,9 @@ fn the_csp_is_exactly_the_strict_one() {
         ("style-src", vec!["'self'"]),
         ("img-src", vec!["'self'", "data:"]),
         ("connect-src", vec!["ipc:", "http://ipc.localhost"]),
+        ("form-action", vec!["'none'"]),
+        ("base-uri", vec!["'none'"]),
+        ("frame-ancestors", vec!["'none'"]),
     ]
     .into_iter()
     .map(|(k, v)| (k.to_string(), v.into_iter().map(str::to_string).collect()))

@@ -2,6 +2,8 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use bureau_core::status::{Live, RunState};
 
@@ -9,10 +11,63 @@ use crate::autostart::Autostart;
 use crate::commands::Controls;
 use crate::lifecycle::Companion;
 
+/// How long after a change the companion is restarted: several changes in a row (a form with
+/// many fields) cause one restart.
+pub const RESTART_DELAY: Duration = Duration::from_secs(1);
+
+/// Runs an action once, `delay` after the first request; requests made while one is waiting
+/// are absorbed by it.
+pub struct Debounce {
+    pending: Arc<AtomicBool>,
+    delay: Duration,
+}
+
+impl Debounce {
+    pub fn new(delay: Duration) -> Self {
+        Self {
+            pending: Arc::new(AtomicBool::new(false)),
+            delay,
+        }
+    }
+
+    pub fn request(&self, action: impl FnOnce() + Send + 'static) {
+        if self.pending.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (pending, delay) = (self.pending.clone(), self.delay);
+        std::thread::spawn(move || {
+            std::thread::sleep(delay);
+            pending.store(false, Ordering::SeqCst);
+            action();
+        });
+    }
+}
+
 pub struct AppControls {
     pub companion: Arc<Companion>,
     pub autostart: Autostart,
     pub exe: PathBuf,
+    restart: Debounce,
+}
+
+impl AppControls {
+    pub fn new(companion: Arc<Companion>, autostart: Autostart, exe: PathBuf) -> Self {
+        Self::with_delay(companion, autostart, exe, RESTART_DELAY)
+    }
+
+    pub fn with_delay(
+        companion: Arc<Companion>,
+        autostart: Autostart,
+        exe: PathBuf,
+        delay: Duration,
+    ) -> Self {
+        Self {
+            companion,
+            autostart,
+            exe,
+            restart: Debounce::new(delay),
+        }
+    }
 }
 
 impl Controls for AppControls {
@@ -21,13 +76,16 @@ impl Controls for AppControls {
     }
 
     fn restart_if_running(&self) {
-        if self.companion.live().state != RunState::Paused {
-            self.companion.start();
-        }
+        let companion = self.companion.clone();
+        self.restart.request(move || {
+            if companion.live().state != RunState::Paused {
+                companion.start();
+            }
+        });
     }
 
     fn autostart_enabled(&self) -> bool {
-        self.autostart.is_enabled()
+        self.autostart.is_enabled(&self.exe)
     }
 
     fn set_autostart(&self, on: bool) -> std::io::Result<()> {
@@ -51,14 +109,15 @@ mod tests {
 
     fn ctx(dir: &Path, tag: &str) -> (Ctx<MemoryStore>, Arc<AppControls>) {
         let runner: Runner = Arc::new(|_, _| Box::pin(std::future::pending::<String>()));
-        let controls = Arc::new(AppControls {
-            companion: Companion::new(dir, runner, |_| {}),
-            autostart: Autostart::at(&format!(
+        let controls = Arc::new(AppControls::with_delay(
+            Companion::new(dir, runner, |_| {}),
+            Autostart::at(&format!(
                 r"Software\BureauTest\ctl-{tag}-{}",
                 std::process::id()
             )),
-            exe: PathBuf::from(r"C:\x\Bureau.exe"),
-        });
+            PathBuf::from(r"C:\x\Bureau.exe"),
+            Duration::from_millis(20),
+        ));
         assert!(
             controls
                 .autostart
@@ -75,6 +134,9 @@ mod tests {
             controls: controls.clone(),
             update: Mutex::new(bureau_core::status::UpdateView::unknown()),
             paired: Box::new(|_| false),
+            paired_seen: Mutex::new(None),
+            write_lock: Mutex::new(()),
+            update_gate: crate::commands::Gate::new(Duration::ZERO),
         };
         (ctx, controls)
     }
@@ -96,7 +158,7 @@ mod tests {
         );
         assert_eq!(c.settings().unwrap().0["app.autostart"], true);
         c.set_setting("app.autostart", &json!(false)).unwrap();
-        assert!(!controls.autostart.is_enabled());
+        assert!(!controls.autostart.is_enabled(&controls.exe));
         cleanup(&controls);
     }
 
@@ -114,7 +176,33 @@ mod tests {
         assert_eq!(controls.companion.live().state, RunState::Running);
         c.set_setting("board.host", &json!("desk2.local")).unwrap();
         assert_eq!(controls.companion.live().state, RunState::Running);
+        std::thread::sleep(Duration::from_millis(100)); // the debounced restart has run
         controls.companion.shutdown();
         cleanup(&controls);
+    }
+
+    #[test]
+    fn changes_close_together_cause_one_restart() {
+        use std::sync::atomic::AtomicU32;
+        let d = Debounce::new(Duration::from_millis(50));
+        let runs = Arc::new(AtomicU32::new(0));
+        for _ in 0..5 {
+            let r = runs.clone();
+            d.request(move || {
+                r.fetch_add(1, Ordering::SeqCst);
+            });
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+        let r = runs.clone();
+        d.request(move || {
+            r.fetch_add(1, Ordering::SeqCst);
+        });
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(
+            runs.load(Ordering::SeqCst),
+            2,
+            "a later change restarts again"
+        );
     }
 }

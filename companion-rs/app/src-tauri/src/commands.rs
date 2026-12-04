@@ -12,6 +12,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bureau_core::config;
 use bureau_core::credentials;
@@ -44,6 +45,51 @@ pub struct Ctx<S: CredentialStore> {
     pub update: Mutex<UpdateView>,
     /// Whether a board token and its certificate are saved (the real one reads the keychain).
     pub paired: Box<dyn Fn(&std::path::Path) -> bool + Send + Sync>,
+    /// What `paired` said last, and when: the keychain is not read at every status poll.
+    pub paired_seen: Mutex<Option<(Instant, bool)>>,
+    /// Held while config.toml or the keychain is changed, so two changes can't interleave their
+    /// read-modify-write and lose one.
+    pub write_lock: Mutex<()>,
+    /// One update check at a time, and not again right after one.
+    pub update_gate: Gate,
+}
+
+/// How long `paired` is trusted before the keychain is asked again (a pairing done with the
+/// command line shows up within this).
+pub const PAIRED_FRESH: Duration = Duration::from_secs(30);
+/// The least time between two update checks.
+pub const UPDATE_MIN_INTERVAL: Duration = Duration::from_secs(30);
+
+/// Single-flight and a minimum interval for an action that costs a network call.
+pub struct Gate {
+    min: Duration,
+    state: Mutex<(bool, Option<Instant>)>,
+}
+
+impl Gate {
+    pub fn new(min: Duration) -> Self {
+        Self {
+            min,
+            state: Mutex::new((false, None)),
+        }
+    }
+
+    /// True if the action may start now (it is then running until `leave`).
+    pub fn enter(&self, now: Instant) -> bool {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        let too_soon =
+            s.1.is_some_and(|t| now.saturating_duration_since(t) < self.min);
+        if s.0 || too_soon {
+            return false;
+        }
+        s.0 = true;
+        true
+    }
+
+    pub fn leave(&self, now: Instant) {
+        let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *s = (false, Some(now));
+    }
 }
 
 pub fn real_paired(dir: &std::path::Path) -> bool {
@@ -71,12 +117,24 @@ impl<S: CredentialStore> Ctx<S> {
             version: self.version,
             state: live.state,
             detail: &live.detail,
-            paired: (self.paired)(&self.dir),
+            paired: self.paired_cached(),
             board_host: &host,
             dir: &self.dir,
             now: now(),
             update,
         })
+    }
+
+    fn paired_cached(&self) -> bool {
+        let mut seen = self.paired_seen.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, value)) = *seen
+            && at.elapsed() < PAIRED_FRESH
+        {
+            return value;
+        }
+        let value = (self.paired)(&self.dir);
+        *seen = Some((Instant::now(), value));
+        value
     }
 
     pub fn settings(&self) -> Result<SettingsView, String> {
@@ -94,6 +152,7 @@ impl<S: CredentialStore> Ctx<S> {
                     .map_err(|e| format!("couldn't change the start-with-Windows setting: {e}"))?;
             }
             Place::Config { .. } => {
+                let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
                 settings::write_config(&self.dir, setting, &checked).map_err(|e| e.to_string())?;
                 self.controls.restart_if_running();
             }
@@ -103,14 +162,28 @@ impl<S: CredentialStore> Ctx<S> {
 
     /// Write-only: the value goes to the keychain and the reply says only that it did.
     pub fn set_secret(&self, name: &str, value: &Redacted<String>) -> Result<Done, String> {
-        settings::save_secret(&self.keyring, name, value).map_err(|e| e.to_string())?;
+        {
+            let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+            settings::save_secret(&self.keyring, name, value).map_err(|e| e.to_string())?;
+        }
+        *self.paired_seen.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.controls.restart_if_running();
         Ok(DONE)
     }
 
+    /// Checks for a newer installer. While a check runs, or within `UPDATE_MIN_INTERVAL` of the
+    /// last one, the last result is returned and nothing is fetched.
     pub async fn check_update_now(&self) -> UpdateView {
+        if !self.update_gate.enter(Instant::now()) {
+            return self
+                .update
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+        }
         let view = update_check::check_for_update(&self.dir, self.version).await;
         *self.update.lock().unwrap_or_else(|e| e.into_inner()) = view.clone();
+        self.update_gate.leave(Instant::now());
         view
     }
 }
@@ -214,8 +287,43 @@ mod tests {
             controls: fake.clone(),
             update: Mutex::new(UpdateView::unknown()),
             paired: Box::new(|_| false),
+            paired_seen: Mutex::new(None),
+            write_lock: Mutex::new(()),
+            update_gate: Gate::new(UPDATE_MIN_INTERVAL),
         };
         (ctx, fake)
+    }
+
+    #[test]
+    fn the_gate_allows_one_run_at_a_time_and_not_again_too_soon() {
+        let g = Gate::new(Duration::from_secs(30));
+        let t0 = Instant::now();
+        assert!(g.enter(t0));
+        assert!(!g.enter(t0), "already running");
+        g.leave(t0);
+        assert!(!g.enter(t0 + Duration::from_secs(29)), "too soon");
+        assert!(g.enter(t0 + Duration::from_secs(31)));
+    }
+
+    #[test]
+    fn paired_is_read_once_and_again_after_a_secret_or_when_stale() {
+        use std::sync::atomic::AtomicUsize;
+        let dir = tempfile::tempdir().unwrap();
+        let (mut c, _) = ctx(dir.path());
+        let reads = Arc::new(AtomicUsize::new(0));
+        let r = reads.clone();
+        c.paired = Box::new(move |_| {
+            r.fetch_add(1, Ordering::SeqCst);
+            true
+        });
+        for _ in 0..5 {
+            assert!(c.status().paired);
+        }
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        c.set_secret("github", &Redacted::new(SENTINEL.into()))
+            .unwrap();
+        c.status();
+        assert_eq!(reads.load(Ordering::SeqCst), 2, "a write refreshes it");
     }
 
     #[test]

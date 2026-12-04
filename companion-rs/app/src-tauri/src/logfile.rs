@@ -21,13 +21,19 @@ struct Inner {
 }
 
 impl Inner {
-    fn open(&mut self) {
-        let _ = bureau_core::atomic::refuse_link(&self.path);
-        self.file = OpenOptions::new()
+    /// Opens the log for appending, unless the path is a link or can't be checked: then there
+    /// is no file and nothing is written (a link could send the log anywhere).
+    fn open_file(&self) -> Option<File> {
+        bureau_core::atomic::refuse_link(&self.path).ok()?;
+        OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)
-            .ok();
+            .ok()
+    }
+
+    fn open(&mut self) {
+        self.file = self.open_file();
         self.written = self
             .file
             .as_ref()
@@ -43,11 +49,7 @@ impl Inner {
         let old = self.path.with_extension("log.1");
         let _ = std::fs::remove_file(&old);
         let _ = std::fs::rename(&self.path, &old);
-        self.file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&self.path)
-            .ok();
+        self.file = self.open_file();
         self.written = 0;
     }
 }
@@ -118,6 +120,31 @@ mod tests {
         assert!(size(&old) > 0 && size(&old) <= 100 + 11);
         let names = std::fs::read_dir(dir.path()).unwrap().count();
         assert_eq!(names, 2, "a log and one old log, nothing else");
+    }
+
+    #[test]
+    fn a_link_in_place_of_the_log_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("elsewhere.txt");
+        std::fs::write(&target, b"keep").unwrap();
+        let path = dir.path().join(LOG_NAME);
+        // a symlink needs a privilege on Windows: without it there is nothing to test
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&target, &path).is_ok();
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&target, &path).is_ok();
+        if !made {
+            return;
+        }
+        let mut log = LogFile::with_limit(&path, 100);
+        for _ in 0..30 {
+            log.write_all(
+                b"0123456789
+",
+            )
+            .unwrap();
+        }
+        assert_eq!(std::fs::read(&target).unwrap(), b"keep");
     }
 
     #[test]

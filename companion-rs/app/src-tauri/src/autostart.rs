@@ -137,8 +137,13 @@ impl Autostart {
         Some(text.trim_end_matches('\0').to_string())
     }
 
-    pub fn is_enabled(&self) -> bool {
-        self.value().is_some()
+    /// Whether the Run value is this program's own command line: a value named `Bureau` that
+    /// runs something else is not ours and does not read as on.
+    pub fn is_enabled(&self, exe: &Path) -> bool {
+        match (self.value(), command_line(exe)) {
+            (Some(saved), Ok(ours)) => saved.eq_ignore_ascii_case(&ours),
+            _ => false,
+        }
     }
 
     /// Deletes the (empty) key itself: for tests that made one. Refuses the real `Run` key.
@@ -188,21 +193,25 @@ mod tests {
     fn the_value_is_written_read_and_removed() {
         let t = TestKey::new("roundtrip");
         let exe = Path::new(r"C:\Program Files\Bureau\Bureau.exe");
-        assert!(!t.0.is_enabled());
+        assert!(!t.0.is_enabled(exe));
         t.0.enable(exe).unwrap();
         assert_eq!(
             t.0.value().as_deref(),
             Some(r#""C:\Program Files\Bureau\Bureau.exe""#)
         );
-        assert!(t.0.is_enabled());
+        assert!(t.0.is_enabled(exe));
         t.0.enable(Path::new(r"C:\x\Bureau.exe")).unwrap(); // overwrites
+        assert!(
+            !t.0.is_enabled(exe),
+            "a value for another program is not ours"
+        );
         assert_eq!(t.0.value().as_deref(), Some(r#""C:\x\Bureau.exe""#));
         t.0.disable().unwrap();
-        assert!(!t.0.is_enabled());
+        assert!(!t.0.is_enabled(exe));
         t.0.disable().unwrap(); // already gone: fine
         t.0.remove_key().unwrap();
         // the key is gone too: nothing was left in the registry
-        assert!(!t.0.is_enabled());
+        assert!(!t.0.is_enabled(exe));
     }
 
     #[test]
