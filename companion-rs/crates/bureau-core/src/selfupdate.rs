@@ -305,11 +305,15 @@ pub fn is_installed_build(exe: &Path) -> bool {
     exe.parent().is_some_and(|d| d.join(MARKER_FILE).is_file())
 }
 
-pub fn installer_command(path: &Path) -> (PathBuf, Vec<String>) {
-    (
-        path.to_path_buf(),
-        INSTALLER_ARGS.iter().map(|a| a.to_string()).collect(),
-    )
+/// The argument that tells the installer where to install: the folder this program runs from,
+/// so an update replaces this install and never lands in another folder.
+pub const DIR_ARG: &str = "/DIR=";
+
+/// The installer and its arguments: silent, "this is an update", and `/DIR=<own folder>`.
+pub fn installer_command(path: &Path, own_dir: &Path) -> (PathBuf, Vec<String>) {
+    let mut args: Vec<String> = INSTALLER_ARGS.iter().map(|a| a.to_string()).collect();
+    args.push(format!("{DIR_ARG}{}", own_dir.display()));
+    (path.to_path_buf(), args)
 }
 
 /// How the installer is started: an argv, never a shell. It gives back the running process, if
@@ -319,9 +323,25 @@ pub type Launch<'a> =
 
 /// Starts the installer in the system directory (so nothing in a folder somebody else could
 /// write is on its DLL search path), with no shell.
-#[rustfmt::skip] // the test below looks for this exact call: an argv, never a shell
 pub fn spawn(path: &Path, args: &[String]) -> std::io::Result<Option<std::process::Child>> {
-    std::process::Command::new(path).args(args).current_dir(crate::private::system_dir()).spawn().map(Some)
+    let mut command = std::process::Command::new(path);
+    for arg in args {
+        match arg.strip_prefix(DIR_ARG) {
+            // NSIS reads `/DIR="C:\a b"`; the usual quoting of the whole argument would hide it.
+            #[cfg(windows)]
+            Some(dir) => {
+                use std::os::windows::process::CommandExt;
+                command.raw_arg(format!("{DIR_ARG}\"{dir}\""));
+            }
+            _ => {
+                command.arg(arg);
+            }
+        }
+    }
+    command
+        .current_dir(crate::private::system_dir())
+        .spawn()
+        .map(Some)
 }
 
 /// A new, randomly named folder under `parent` that only this user can enter (0700; on Windows
@@ -384,6 +404,7 @@ fn stage_and_start(
     data: &[u8],
     manifest: &Manifest,
     dest: &Path,
+    own_dir: &Path,
     launch: Launch<'_>,
 ) -> Result<Started, UpdateError> {
     use std::io::Read;
@@ -398,7 +419,7 @@ fn stage_and_start(
     if staged.len() as u64 != manifest.size || sha256_hex(&staged) != manifest.sha256 {
         return refuse("the installer changed on disk before it could be started: not installed");
     }
-    let (path, args) = installer_command(dest);
+    let (path, args) = installer_command(dest, own_dir);
     let child = launch(&path, &args).map_err(io)?;
     Ok(Started {
         path,
@@ -459,7 +480,13 @@ pub async fn install(
     }
     let staging = staging_dir(tmp).map_err(|e| UpdateError::Io(e.to_string()))?;
     let dest = staging.join(&offer.name);
-    match stage_and_start(&data, &manifest, &dest, launch) {
+    match stage_and_start(
+        &data,
+        &manifest,
+        &dest,
+        exe.parent().unwrap_or(Path::new("")),
+        launch,
+    ) {
         Ok(started) => Ok(started),
         Err(e) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -814,7 +841,9 @@ mod tests {
         let launched = l.0.lock().unwrap();
         assert_eq!(launched.len(), 1);
         assert_eq!(launched[0].0, dest);
-        assert_eq!(launched[0].1, ["/S", "/UPDATE=1"]);
+        assert_eq!(launched[0].1[..2], ["/S", "/UPDATE=1"]);
+        assert_eq!(launched[0].1.len(), 3);
+        assert!(launched[0].1[2].starts_with("/DIR="));
         assert_eq!(launched[0].2, b"installer bytes");
         assert_eq!(dest.file_name().unwrap(), "Bureau-Setup-0.4.0.exe");
         assert!(dest.starts_with(tmp.path()));
@@ -1019,10 +1048,24 @@ mod tests {
         };
         let dest = dir.path().join("Bureau-Setup-1.0.0.exe");
         // What reaches the disk is not what the manifest describes: never started.
-        let e = stage_and_start(b"other bytes", &m(b"signed bytes"), &dest, &launch).unwrap_err();
+        let e = stage_and_start(
+            b"other bytes",
+            &m(b"signed bytes"),
+            &dest,
+            Path::new("C:/Bureau"),
+            &launch,
+        )
+        .unwrap_err();
         assert!(matches!(e, UpdateError::Refused(_)), "{e}");
         assert_eq!(*started.lock().unwrap(), 0);
-        let held = stage_and_start(b"signed bytes", &m(b"signed bytes"), &dest, &launch).unwrap();
+        let held = stage_and_start(
+            b"signed bytes",
+            &m(b"signed bytes"),
+            &dest,
+            Path::new("C:/Bureau"),
+            &launch,
+        )
+        .unwrap();
         assert_eq!(*started.lock().unwrap(), 1);
         assert_eq!(held.path, dest);
         assert_eq!(
@@ -1034,12 +1077,15 @@ mod tests {
 
     #[test]
     fn the_installer_is_started_as_an_argv_never_through_a_shell() {
-        let (path, args) = installer_command(Path::new("C:/t/Bureau-Setup-0.4.0.exe"));
+        let (path, args) = installer_command(
+            Path::new("C:/t/Bureau-Setup-0.4.0.exe"),
+            Path::new("C:/Apps/My Bureau"),
+        );
         assert_eq!(path, Path::new("C:/t/Bureau-Setup-0.4.0.exe"));
-        assert_eq!(args, ["/S", "/UPDATE=1"]);
+        assert_eq!(args, ["/S", "/UPDATE=1", "/DIR=C:/Apps/My Bureau"]);
         let src = include_str!("selfupdate.rs");
         let code = src.split("#[cfg(test)]").next().unwrap();
-        assert!(code.contains("Command::new(path).args(args)"));
+        assert!(code.contains("Command::new(path)"));
         for word in ["sh -c", "cmd /c", "cmd.exe", "powershell", "shell(true)"] {
             assert!(!code.to_lowercase().contains(word), "{word}");
         }
@@ -1181,7 +1227,7 @@ mod tests {
                 .map(Some)
         };
         let dest = dir.path().join("Bureau-Setup-1.0.0.exe");
-        let started = stage_and_start(body, &m, &dest, &launch).unwrap();
+        let started = stage_and_start(body, &m, &dest, Path::new("C:/Bureau"), &launch).unwrap();
         let status = started.wait().unwrap().unwrap();
         assert_eq!(status.code(), Some(3));
     }
@@ -1199,7 +1245,7 @@ mod tests {
         };
         let launch = |_: &Path, _: &[String]| Ok(None);
         let dest = dir.path().join("Bureau-Setup-1.0.0.exe");
-        let started = stage_and_start(body, &m, &dest, &launch).unwrap();
+        let started = stage_and_start(body, &m, &dest, Path::new("C:/Bureau"), &launch).unwrap();
         assert!(std::fs::remove_file(&dest).is_err(), "deleted while held");
         assert!(
             std::fs::OpenOptions::new().write(true).open(&dest).is_err(),

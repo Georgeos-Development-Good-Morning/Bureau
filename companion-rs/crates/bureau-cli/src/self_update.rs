@@ -284,7 +284,11 @@ mod tests {
             );
             assert_eq!(launched.lock().unwrap().len(), runs, "{answer:?}");
             if runs == 1 {
-                assert_eq!(launched.lock().unwrap()[0], ["/S", "/UPDATE=1"]);
+                let args = launched.lock().unwrap()[0].clone();
+                assert_eq!(args[..2], ["/S", "/UPDATE=1"]);
+                // The update goes into the folder this program runs from.
+                assert_eq!(args.len(), 3);
+                assert!(args[2].starts_with("/DIR="), "{args:?}");
                 assert!(
                     con.output()
                         .ends_with("the installer is running; Bureau restarts when it is done")
