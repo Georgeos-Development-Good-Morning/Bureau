@@ -12,6 +12,7 @@ testing = []
 workspace = true
 
 [dependencies]
+base64 = "0.23.1"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 hickory-proto = { version = "0.26.4", default-features = false, features = ["std", "mdns"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
@@ -19,6 +20,8 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no
 ring = "0.17.14"
 rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde_json = { workspace = true }
+rustls-pki-types = "1.16.0"
+tempfile = "3.27.0"
 thiserror = "2.0.21"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time", "sync", "signal", "io-util"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12", "logging"] }
@@ -34,5 +37,4 @@ windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security
 [dev-dependencies]
 # Integration tests need `testing` even when this package is tested alone (`-p bureau-core`).
 bureau-core = { path = ".", features = ["testing"] }
-tempfile = "3.27.0"
 tokio = { version = "1.54.1", features = ["test-util"] }

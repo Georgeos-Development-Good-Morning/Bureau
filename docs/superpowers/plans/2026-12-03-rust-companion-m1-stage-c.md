@@ -58,6 +58,7 @@ Checked against: `PROTOCOL.md`, `firmware/main/ota.c`, `firmware/main/ota_ask.c`
 | Self-update trust anchor | **Pinned publisher by signed manifest, not Authenticode.** The release carries `release-manifest.json` (`{"v":1,"tag","asset","size","sha256"}`) and `release-manifest.json.sig` (base64 of an Ed25519 signature of those exact bytes). The public key is compiled in (`option_env!("BUREAU_RELEASE_PUBKEY")`, 64 hex digits); there is no run-time override. A build without the key says so and offers nothing to install. The manifest and the signature must come from the same release as the installer and name it byte for byte; GitHub's digest is never what is trusted. Reason: Python has no pinned publisher (`EXPECTED_PUBLISHER` empty) and no code-signing certificate exists yet. Authenticode (`WinVerifyTrust` plus a pinned subject) can be added later on top, once a certificate exists; it is not needed for this design to be safe. |
 | Who holds the release key | The user, offline. `examples/release_sign.rs` (`keygen`, `sign`) runs on the publisher's computer; CI never sees the private key in this plan. |
 | GitHub token | `BUREAU_GITHUB_TOKEN` or the keychain `github-token`, read by `main.rs`, never printed, sent only to `api.github.com`. Setting it (`set-github-token`) is not in stage C. |
+| Libraries | `base64` (`STANDARD` for the PEM body and the signature file), `rustls-pki-types` PEM (`CertificateDer::from_pem_slice`, already how `parse_cert_pem` reads a certificate) and `tempfile` (`Builder::tempfile_in` + `persist`) for atomic writes, instead of hand-written helpers. One hex helper, `tls::hex`/`tls::sha256_hex`, is reused by `ota`, `selfupdate` and the tests. |
 | Mock board parity | The Python mock board gets `--ota-port` (a separate HTTPS port, because its WebSocket server cannot read request bodies) with knobs for answer, delay, confirm, legacy board, rollback, cooldown and slot size; `--firmware` sets the version the welcome reports. The Rust parity tests run at library level with an in-memory keychain, so the real Credential Manager is never touched. |
 | `board-info --live`, `signing_pubkey` RSA image check | Not in stage C. `board-info` prints the last report from `board-diag.json`. |
 
@@ -2802,10 +2803,9 @@ pub fn check_image(image: &[u8]) -> Result<(), ImageProblem> {
     }
 }
 
-pub fn sha256_hex(image: &[u8]) -> String {
-    let digest = ring::digest::digest(&ring::digest::SHA256, image);
-    digest.as_ref().iter().map(|b| format!("{b:02x}")).collect()
-}
+/// The one lower-case hex SHA-256 helper lives in `tls.rs` (`tls::sha256_hex`); the later tasks
+/// reach it as `ota::sha256_hex` or `tls::sha256_hex`. Do not write another copy.
+pub use crate::tls::sha256_hex;
 
 /// What the request to install firmware says about itself (the `X-Bureau-*` headers).
 #[derive(Debug, Clone, Default)]
@@ -5762,6 +5762,9 @@ mod tests {
         assert_eq!(base64_decode("QQ==\n"), Some(b"A".to_vec()));
         assert_eq!(base64_decode("QU JD"), Some(b"ABC".to_vec()), "whitespace is ignored");
         assert_eq!(base64_decode("QQ$="), None);
+        assert_eq!(base64_decode("QQ"), None, "padding is required");
+        assert_eq!(base64_decode("QQ==QQ=="), None, "nothing may follow the padding");
+        assert_eq!(base64_decode("QR=="), None, "trailing bits must be zero");
     }
 
     #[test]
@@ -6066,7 +6069,7 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::atomic;
-use crate::ota::sha256_hex;
+use crate::tls::{hex, sha256_hex};
 use crate::releases::{self, Get, Release, ReleaseError};
 
 pub const MAX_BYTES: usize = 300 * 1024 * 1024;
@@ -6174,28 +6177,14 @@ pub struct Manifest {
     pub sha256: String,
 }
 
+/// Strict standard base64 (RFC 4648, padded) through the `base64` crate. Whitespace anywhere
+/// (a trailing newline, a wrapped line) is dropped first, as the signature file may carry it; after
+/// that `STANDARD` refuses a character outside the alphabet, a missing or misplaced `=`, anything
+/// after the padding, and non-zero trailing bits.
 fn base64_decode(text: &str) -> Option<Vec<u8>> {
-    let mut out = Vec::new();
-    let (mut acc, mut bits) = (0u32, 0u32);
-    for b in text.trim().bytes().filter(|b| !b.is_ascii_whitespace()) {
-        let v = match b {
-            b'A'..=b'Z' => b - b'A',
-            b'a'..=b'z' => b - b'a' + 26,
-            b'0'..=b'9' => b - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
-            b'=' => break,
-            _ => return None,
-        } as u32;
-        acc = (acc << 6) | v;
-        bits += 6;
-        if bits >= 8 {
-            bits -= 8;
-            out.push((acc >> bits) as u8);
-            acc &= (1 << bits) - 1;
-        }
-    }
-    Some(out)
+    use base64::Engine;
+    let compact: String = text.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    base64::engine::general_purpose::STANDARD.decode(compact).ok()
 }
 
 /// The manifest, if `signature` (base64) is `key`'s signature of exactly these bytes and the
@@ -6258,10 +6247,6 @@ pub fn generate_key() -> Result<(Vec<u8>, [u8; 32]), UpdateError> {
     let mut public = [0u8; 32];
     public.copy_from_slice(pair.public_key().as_ref());
     Ok((pkcs8.as_ref().to_vec(), public))
-}
-
-pub fn hex(bytes: &[u8]) -> String {
-    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// The two files a release needs next to its installer: the manifest and its signature

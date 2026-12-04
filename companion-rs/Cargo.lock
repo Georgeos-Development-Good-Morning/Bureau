@@ -127,6 +127,7 @@ dependencies = [
 name = "bureau-core"
 version = "0.3.0"
 dependencies = [
+ "base64",
  "bureau-core",
  "futures-util",
  "hickory-proto",
@@ -134,6 +135,7 @@ dependencies = [
  "reqwest",
  "ring",
  "rustls",
+ "rustls-pki-types",
  "serde_json",
  "tempfile",
  "thiserror",
