@@ -120,35 +120,7 @@ fn run(command: Installer) -> ExitCode {
     /// The folders, each of them absolute (an empty or relative %APPDATA% would otherwise
     /// aim file operations at the current folder).
     fn dirs() -> Result<Dirs, String> {
-        let data = bureau_core::private::updates_dir()
-            .parent()
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let appdata = std::env::var_os("APPDATA")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        let dirs = Dirs {
-            config: bureau_core::paths::config_dir(),
-            data,
-            start_menu: appdata
-                .join("Microsoft")
-                .join("Windows")
-                .join("Start Menu")
-                .join("Programs"),
-        };
-        for (name, dir) in [
-            ("settings", &dirs.config),
-            ("data", &dirs.data),
-            ("Start menu", &dirs.start_menu),
-        ] {
-            let text = dir.to_string_lossy();
-            if !migrate::is_drive_path(&text) {
-                return Err(format!(
-                    "the {name} folder ({text}) is not an absolute local path; check %APPDATA% and %LOCALAPPDATA%"
-                ));
-            }
-        }
-        Ok(dirs)
+        Dirs::from_environment()
     }
     /// Commands that change files or the registry do not run elevated: they would write
     /// into the wrong profile and trust the wrong keys.

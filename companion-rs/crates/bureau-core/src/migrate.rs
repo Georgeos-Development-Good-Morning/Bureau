@@ -14,6 +14,8 @@
 //!    autostart entry back (Inno's uninstaller removes it) if it was on.
 //!
 //! `rollback` undoes it from the copy; `cleanup` removes the copy after 24 hours or on request.
+//! The tray app calls `cleanup` by itself when it starts and every few hours after, so the copy
+//! (and the "Return to the Python version" Start menu entry) goes away without anyone asking.
 //! The OS is behind three small traits so the logic runs in temp directories on Linux: a
 //! registry, a window stopper and the uninstaller.
 
@@ -40,7 +42,8 @@ pub const TRAY_WINDOW_TITLE: &str = "BureauCompanionTray";
 /// The class of the Rust tray's hidden window.
 pub const RUST_TRAY_CLASS: &str = "BureauCompanionTrayWindow";
 /// How long the copy of the Python app is kept before `cleanup` will remove it without
-/// `--force`. Nothing calls `cleanup` by itself yet: the person (or a later tray timer) does.
+/// `--force`. The tray app calls `cleanup` at start and every 6 hours (app `migration_cleanup`);
+/// `bureau-cli migrate cleanup [--force]` does it by hand.
 pub const SOAK_SECONDS: u64 = 24 * 60 * 60;
 /// The Start menu entry that returns to the Python version; `cleanup` removes it with the copy.
 pub const ROLLBACK_SHORTCUT: &str = "Return to the Python version.lnk";
@@ -166,6 +169,46 @@ pub struct Dirs {
 }
 
 impl Dirs {
+    /// The real folders, each of them absolute (an empty or relative %APPDATA% would otherwise
+    /// aim file operations at the current folder): `%APPDATA%\bureau`, `%LOCALAPPDATA%\Bureau`
+    /// and the Start menu's Programs folder under `%APPDATA%`.
+    pub fn from_environment() -> Result<Dirs, String> {
+        let data = crate::private::updates_dir()
+            .parent()
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        let appdata = std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .unwrap_or_default();
+        Dirs {
+            config: crate::paths::config_dir(),
+            data,
+            start_menu: appdata
+                .join("Microsoft")
+                .join("Windows")
+                .join("Start Menu")
+                .join("Programs"),
+        }
+        .checked()
+    }
+
+    /// `self` if every folder is an absolute local drive path, else what is wrong with which.
+    pub fn checked(self) -> Result<Dirs, String> {
+        for (name, dir) in [
+            ("settings", &self.config),
+            ("data", &self.data),
+            ("Start menu", &self.start_menu),
+        ] {
+            let text = dir.to_string_lossy();
+            if !is_drive_path(&text) {
+                return Err(format!(
+                    "the {name} folder ({text}) is not an absolute local path; check %APPDATA% and %LOCALAPPDATA%"
+                ));
+            }
+        }
+        Ok(self)
+    }
+
     pub fn rollback(&self) -> PathBuf {
         self.data.join("rollback")
     }
@@ -701,6 +744,9 @@ pub enum Cleanup {
 pub fn cleanup(dirs: &Dirs, now_unix: u64, force: bool) -> Result<Cleanup, MigrateError> {
     let rollback = dirs.rollback();
     if !rollback.exists() {
+        // The entry only works with the copy: one left behind (a removal that stopped half way)
+        // goes too. Only that one file, by name, in our own Start menu folder.
+        remove_rust_only_shortcuts(dirs);
         return Ok(Cleanup::NoCopy);
     }
     let created = read_info(dirs).map(|i| i.created_unix).ok();
@@ -716,10 +762,14 @@ pub fn cleanup(dirs: &Dirs, now_unix: u64, force: bool) -> Result<Cleanup, Migra
         }
     }
     fs::remove_dir_all(&rollback)?;
+    remove_rust_only_shortcuts(dirs);
+    Ok(Cleanup::Removed)
+}
+
+fn remove_rust_only_shortcuts(dirs: &Dirs) {
     for name in RUST_ONLY_SHORTCUTS {
         let _ = fs::remove_file(dirs.menu_group().join(name));
     }
-    Ok(Cleanup::Removed)
 }
 
 #[cfg(test)]
@@ -1164,6 +1214,22 @@ mod tests {
     }
 
     #[test]
+    fn dirs_must_be_absolute_drive_paths() {
+        let good = Dirs {
+            config: PathBuf::from(r"C:\Users\a\AppData\Roaming\bureau"),
+            data: PathBuf::from(r"C:\Users\a\AppData\Local\Bureau"),
+            start_menu: PathBuf::from(r"C:\Users\a\AppData\Roaming\Programs"),
+        };
+        assert!(good.clone().checked().is_ok());
+        let bad = Dirs {
+            data: PathBuf::from("Bureau"),
+            ..good
+        };
+        let why = bad.checked().unwrap_err();
+        assert!(why.contains("data folder (Bureau)"), "{why}");
+    }
+
+    #[test]
     fn rollback_without_a_copy_says_so() {
         let mut w = world(false);
         let r = rollback(
@@ -1212,6 +1278,22 @@ mod tests {
         assert!(!w.dirs.rollback().exists());
         assert!(!w.dirs.menu_group().join(ROLLBACK_SHORTCUT).exists());
         assert_eq!(cleanup(&w.dirs, 9, true).unwrap(), Cleanup::NoCopy);
+    }
+
+    #[test]
+    fn an_entry_left_without_its_copy_is_removed_and_nothing_else_in_the_menu() {
+        let w = world(false);
+        let group = w.dirs.menu_group();
+        write(&group.join(ROLLBACK_SHORTCUT), "back");
+        write(&group.join("Bureau.lnk"), "keep");
+        write(
+            &w.dirs.start_menu.join(ROLLBACK_SHORTCUT),
+            "outside the group",
+        );
+        assert_eq!(cleanup(&w.dirs, 9, false).unwrap(), Cleanup::NoCopy);
+        assert!(!group.join(ROLLBACK_SHORTCUT).exists());
+        assert!(group.join("Bureau.lnk").exists());
+        assert!(w.dirs.start_menu.join(ROLLBACK_SHORTCUT).exists());
     }
 
     #[test]
