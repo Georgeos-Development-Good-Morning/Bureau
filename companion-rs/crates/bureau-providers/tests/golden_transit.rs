@@ -139,18 +139,106 @@ fn hours_and_the_call_interval_match_python() {
     }
 }
 
+/// Where `strip_html` is deliberately not Python's. The golden file is what the Python companion
+/// says (`tools/golden/record.py` rewrites it), so each difference is pinned here instead, with
+/// what Python says (`python`, as in the golden file) and what this one says (`rust`). A case
+/// that is listed must still be in the golden file and still differ from it, so a listing can't
+/// go stale; a case that differs and isn't listed fails.
+///
+/// 1. A `<` that cannot open a tag (not followed by a letter, `/`, `!` or `?`) is text, so
+///    "Delay < 10 min" keeps its sentence. Python's regex drops it up to the next `>`: all of
+///    "Alert <<<<..." but "Alert", and everything after a lone "<".
+/// 2. Entities are decoded by the html-escape crate: a numeric reference that isn't a character
+///    (`&#0;`, a surrogate, past U+10FFFF) is left as typed (Python: U+FFFD), and one for a C1
+///    control (`&#150;`) is that control, which prints as nothing (Python: Windows-1252's dash).
+struct Deliberate {
+    input: String,
+    max: u64,
+    python: String,
+    rust: String,
+}
+
+fn deliberate() -> Vec<Deliberate> {
+    let lt = |n: usize| "<".repeat(n);
+    let mut out = Vec::new();
+    let mut case = |input: String, max: u64, python: &str, rust: String| {
+        out.push(Deliberate {
+            input,
+            max,
+            python: python.to_owned(),
+            rust,
+        });
+    };
+    // 1. "Alert " and 5000 less-than signs; 9000 of them alone (only 8192 characters are looked at).
+    let alert = format!("Alert {}", lt(5000));
+    case(
+        alert.clone(),
+        120,
+        "Alert",
+        format!("Alert {}\u{2026}", lt(113)),
+    );
+    case(
+        alert.clone(),
+        12,
+        "Alert",
+        format!("Alert {}\u{2026}", lt(5)),
+    );
+    case(lt(9000), 120, "", format!("{}\u{2026}", lt(119)));
+    case(lt(9000), 12, "", format!("{}\u{2026}", lt(11)));
+    case(lt(9000), 1, "", "\u{2026}".into());
+    // 2. Numeric references that are not characters.
+    let refs = "&#0; &#xD800; &#x110000; &#150;".to_string();
+    let typed = "&#0; &#xD800; &#x110000;";
+    case(
+        refs.clone(),
+        120,
+        "\u{fffd} \u{fffd} \u{fffd} \u{2013}",
+        typed.into(),
+    );
+    case(
+        refs.clone(),
+        12,
+        "\u{fffd} \u{fffd} \u{fffd} \u{2013}",
+        "&#0; &#xD80\u{2026}".into(),
+    );
+    out
+}
+
 #[test]
 fn alert_text_is_stripped_like_python() {
     let cases = load("transit_html.json");
     let cases = cases.as_array().unwrap();
     assert!(cases.len() >= 40);
+    let known = deliberate();
+    let mut seen = 0;
     for c in cases {
-        let got = strip_html(
-            c["in"].as_str().unwrap(),
-            c["max"].as_u64().unwrap() as usize,
-        );
-        assert_eq!(json!(got), c["out"], "{:?} (max {})", c["in"], c["max"]);
+        let (input, max) = (c["in"].as_str().unwrap(), c["max"].as_u64().unwrap());
+        let got = strip_html(input, max as usize);
+        match known.iter().find(|d| d.input == input && d.max == max) {
+            None => assert_eq!(json!(got), c["out"], "{:?} (max {})", c["in"], c["max"]),
+            Some(d) => {
+                seen += 1;
+                assert_eq!(
+                    c["out"],
+                    json!(d.python),
+                    "the golden file says what Python says"
+                );
+                assert_ne!(d.python, d.rust, "this is listed as a difference");
+                assert_eq!(
+                    got,
+                    d.rust,
+                    "{:?} (max {})",
+                    &input[..input.len().min(40)],
+                    max
+                );
+            }
+        }
     }
+    assert_eq!(
+        seen,
+        known.len(),
+        "every listed difference is a case of the golden file"
+    );
 }
 
 #[test]

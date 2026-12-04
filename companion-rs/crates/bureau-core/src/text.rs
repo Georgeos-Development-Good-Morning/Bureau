@@ -44,116 +44,11 @@ pub fn printable(text: &str, max_bytes: usize) -> String {
 /// The most of an alert's text that `strip_html` looks at.
 const HTML_LOOK_AT: usize = 8192;
 
-/// The characters of the HTML 5 named references that alerts from transit agencies use (the
-/// French accents, quotes, dashes, spaces). Python's `html.unescape` knows over two thousand;
-/// one not listed here stays as typed (`&foo;`), which is still readable.
-const ENTITIES: &[(&str, char)] = &[
-    ("amp", '&'),
-    ("lt", '<'),
-    ("gt", '>'),
-    ("quot", '"'),
-    ("apos", '\''),
-    ("nbsp", '\u{a0}'),
-    ("laquo", '\u{ab}'),
-    ("raquo", '\u{bb}'),
-    ("deg", '\u{b0}'),
-    ("middot", '\u{b7}'),
-    ("ndash", '\u{2013}'),
-    ("mdash", '\u{2014}'),
-    ("lsquo", '\u{2018}'),
-    ("rsquo", '\u{2019}'),
-    ("ldquo", '\u{201c}'),
-    ("rdquo", '\u{201d}'),
-    ("hellip", '\u{2026}'),
-    ("euro", '\u{20ac}'),
-    ("agrave", '\u{e0}'),
-    ("aacute", '\u{e1}'),
-    ("acirc", '\u{e2}'),
-    ("auml", '\u{e4}'),
-    ("ccedil", '\u{e7}'),
-    ("egrave", '\u{e8}'),
-    ("eacute", '\u{e9}'),
-    ("ecirc", '\u{ea}'),
-    ("euml", '\u{eb}'),
-    ("igrave", '\u{ec}'),
-    ("iacute", '\u{ed}'),
-    ("icirc", '\u{ee}'),
-    ("iuml", '\u{ef}'),
-    ("ocirc", '\u{f4}'),
-    ("ouml", '\u{f6}'),
-    ("ugrave", '\u{f9}'),
-    ("uacute", '\u{fa}'),
-    ("ucirc", '\u{fb}'),
-    ("uuml", '\u{fc}'),
-    ("Agrave", '\u{c0}'),
-    ("Acirc", '\u{c2}'),
-    ("Ccedil", '\u{c7}'),
-    ("Egrave", '\u{c8}'),
-    ("Eacute", '\u{c9}'),
-    ("Ecirc", '\u{ca}'),
-    ("Icirc", '\u{ce}'),
-    ("Ocirc", '\u{d4}'),
-    ("Ugrave", '\u{d9}'),
-    ("Ucirc", '\u{db}'),
-    ("oelig", '\u{153}'),
-];
-
-/// Windows-1252 for the numeric references 128-159, as HTML 5 (and Python) read them.
-const CP1252: [char; 32] = [
-    '\u{20ac}', '\u{81}', '\u{201a}', '\u{192}', '\u{201e}', '\u{2026}', '\u{2020}', '\u{2021}',
-    '\u{2c6}', '\u{2030}', '\u{160}', '\u{2039}', '\u{152}', '\u{8d}', '\u{17d}', '\u{8f}',
-    '\u{90}', '\u{2018}', '\u{2019}', '\u{201c}', '\u{201d}', '\u{2022}', '\u{2013}', '\u{2014}',
-    '\u{2dc}', '\u{2122}', '\u{161}', '\u{203a}', '\u{153}', '\u{9d}', '\u{17e}', '\u{178}',
-];
-
-/// What `&name;`, `&#123;` or `&#x7B;` stands for (the text between `&` and `;`).
-fn entity(name: &str) -> Option<char> {
-    if let Some(num) = name.strip_prefix('#') {
-        let (digits, radix) = match num.strip_prefix(['x', 'X']) {
-            Some(hex) => (hex, 16),
-            None => (num, 10),
-        };
-        if digits.is_empty() || !digits.chars().all(|c| c.is_digit(radix)) {
-            return None;
-        }
-        // A value too big for a u32 is as invalid as one past U+10FFFF.
-        let code = u32::from_str_radix(digits, radix).unwrap_or(u32::MAX);
-        return Some(match code {
-            0x80..=0x9f => CP1252[(code - 0x80) as usize],
-            _ => char::from_u32(code)
-                .filter(|c| *c != '\0')
-                .unwrap_or('\u{fffd}'),
-        });
-    }
-    ENTITIES.iter().find(|(n, _)| *n == name).map(|(_, c)| *c)
-}
-
-/// `html.unescape` for one word: references are replaced, anything else is kept.
-fn unescape(word: &str) -> String {
-    let mut out = String::with_capacity(word.len());
-    let mut rest = word;
-    while let Some(at) = rest.find('&') {
-        out.push_str(&rest[..at]);
-        rest = &rest[at..];
-        // A reference is short: look a few bytes ahead, never through the whole word.
-        let end = rest
-            .char_indices()
-            .take(34)
-            .find(|(_, c)| *c == ';')
-            .map(|(i, _)| i);
-        match end.and_then(|e| entity(&rest[1..e]).map(|c| (c, e))) {
-            Some((c, e)) => {
-                out.push(c);
-                rest = &rest[e + 1..];
-            }
-            None => {
-                out.push('&');
-                rest = &rest[1..];
-            }
-        }
-    }
-    out.push_str(rest);
-    out
+/// Whether a `<` that is followed by `next` opens a tag, as HTML's tokenizer reads it: a letter
+/// (`<b>`), `/` (`</b>`), `!` (`<!-- -->`) or `?`. Any other `<` is just a less-than sign
+/// ("Delay < 10 min", "<<<", "a <3 b", or one at the very end).
+fn opens_tag(next: Option<char>) -> bool {
+    next.is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
 }
 
 /// An alert's text without its markup (net.py `strip_html`): tags dropped, entities decoded
@@ -161,8 +56,16 @@ fn unescape(word: &str) -> String {
 /// characters (the last one an ellipsis when it was cut). Looks at the first 8192 characters
 /// only and does work proportional to what it keeps, so a hostile alert of ten thousand `<`
 /// costs nothing. Characters that print as nothing or move the cursor are dropped as well
-/// (`printable`; Python leaves them). Entities: see `ENTITIES`; Python also decodes a few
-/// references that lack the closing semicolon (`&amp`), which are left as typed here.
+/// (`printable`; Python leaves them).
+///
+/// Entities are decoded by the `html-escape` crate (the HTML 5 table of named references; a
+/// numeric one that is not a character, or a control code, is left as typed). Differences from
+/// Python's `html.unescape`: references without the closing semicolon are left as typed, and
+/// so are the numeric ones just mentioned, where Python gives U+FFFD or Windows-1252.
+///
+/// A `<` opens a tag only when a tag can start there (`opens_tag`); a Python regex would drop
+/// "< 10 min" up to the next `>`, which loses a sentence of an alert, so it is kept as text
+/// here. This is a deliberate difference from Python (the golden file says so).
 pub fn strip_html(text: &str, max_len: usize) -> String {
     if max_len == 0 {
         return String::new();
@@ -170,17 +73,27 @@ pub fn strip_html(text: &str, max_len: usize) -> String {
     let mut parts: Vec<String> = Vec::new();
     let (mut size, mut in_tag) = (0usize, false);
     let mut word = String::new();
-    'scan: for c in text.chars().take(HTML_LOOK_AT).chain(std::iter::once(' ')) {
+    let mut chars = text
+        .chars()
+        .take(HTML_LOOK_AT)
+        .chain(std::iter::once(' '))
+        .peekable();
+    'scan: while let Some(c) = chars.next() {
         if in_tag {
             if c == '>' {
                 in_tag = false;
             }
             continue;
         }
-        if c == '<' || c.is_whitespace() {
+        let tag = c == '<' && opens_tag(chars.peek().copied());
+        if tag || c.is_whitespace() {
             if !word.is_empty() {
-                let plain = unescape(&word);
-                let part = plain.split_whitespace().collect::<Vec<_>>().join(" ");
+                let plain = html_escape::decode_html_entities(&word);
+                // A reference can stand for something that prints as nothing: no stray space then.
+                let part = printable(
+                    &plain.split_whitespace().collect::<Vec<_>>().join(" "),
+                    usize::MAX,
+                );
                 if !part.is_empty() {
                     size += part.chars().count() + 1;
                     parts.push(part);
@@ -190,7 +103,7 @@ pub fn strip_html(text: &str, max_len: usize) -> String {
                 }
                 word.clear();
             }
-            in_tag = c == '<';
+            in_tag = tag;
         } else {
             word.push(c);
         }
@@ -272,10 +185,14 @@ mod tests {
             ),
             "Service perturbé sur la ligne 11"
         );
+        // Numeric references that aren't characters stay as typed (Python: U+FFFD), and a control
+        // code (150 is a C1 control here, Windows-1252's en dash in Python) prints as nothing.
         assert_eq!(
             strip_html("&#0; &#xD800; &#x110000; &#150;", 120),
-            "\u{fffd} \u{fffd} \u{fffd} \u{2013}"
+            "&#0; &#xD800; &#x110000;"
         );
+        // The HTML 5 table, not a short list.
+        assert_eq!(strip_html("&oacute;&Uuml;&hearts;&frac12;", 120), "óÜ♥½");
         assert_eq!(
             strip_html("a &unknown; b & c &amp", 120),
             "a &unknown; b & c &amp"
@@ -289,13 +206,44 @@ mod tests {
         assert_eq!(cut.chars().count(), 120);
         assert!(cut.ends_with('\u{2026}'));
         let started = std::time::Instant::now();
-        assert_eq!(strip_html(&"<".repeat(200_000), 120), "");
+        // Less-than signs are text, not tags: what is kept is cut like any long text, and the
+        // work is bounded by the part of the alert that is looked at.
+        assert_eq!(
+            strip_html(&"<".repeat(200_000), 120),
+            format!("{}\u{2026}", "<".repeat(119))
+        );
         assert_eq!(
             strip_html(&format!("Alert {}", "<".repeat(50_000)), 120),
-            "Alert"
+            format!("Alert {}\u{2026}", "<".repeat(113))
         );
+        // Many real tags, and many unclosed ones, cost as little.
+        assert_eq!(strip_html(&"<b>".repeat(100_000), 120), "");
+        assert_eq!(strip_html(&"<b ".repeat(100_000), 120), "");
         assert_eq!(strip_html(&"a".repeat(50_000), 120).chars().count(), 120);
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_less_than_sign_that_cannot_open_a_tag_is_text() {
+        assert_eq!(
+            strip_html("Delay < 10 min on the Orange line", 120),
+            "Delay < 10 min on the Orange line"
+        );
+        assert_eq!(strip_html("a <3 b", 120), "a <3 b");
+        assert_eq!(strip_html("1<2 and 3<4", 120), "1<2 and 3<4");
+        // A letter after it is a tag (an unclosed one hides the rest, as it always did).
+        assert_eq!(strip_html("x<y and z", 120), "x");
+        assert_eq!(strip_html("wait <", 120), "wait <");
+        assert_eq!(strip_html("<<b>bold</b>", 120), "< bold");
+        assert_eq!(strip_html("5 << 2", 120), "5 << 2");
+        assert_eq!(strip_html("<= 3 stops", 120), "<= 3 stops");
+        // What can open a tag: a letter, `/`, `!` or `?`.
+        assert_eq!(strip_html("a<b>c</b>d", 120), "a c d");
+        assert_eq!(strip_html("a<!-- note -->b", 120), "a b");
+        assert_eq!(strip_html("a<?xml version='1.0'?>b", 120), "a b");
+        assert_eq!(strip_html("a </p> b", 120), "a b");
+        // Escaped, it is text either way.
+        assert_eq!(strip_html("a &lt; b", 120), "a < b");
     }
 
     #[test]

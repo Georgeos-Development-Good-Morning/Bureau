@@ -13,6 +13,7 @@ workspace = true
 
 [dependencies]
 base64 = "0.23.1"
+html-escape = { version = "0.3.1", default-features = false }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 hickory-proto = { version = "0.26.4", default-features = false, features = ["std", "mdns"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
