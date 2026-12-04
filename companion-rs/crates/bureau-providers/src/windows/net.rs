@@ -1,9 +1,11 @@
 //! Network throughput: the interface table (`GetIfTable2`), counted by `crate::net`.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::NO_ERROR;
-use windows::Win32::NetworkManagement::IpHelper::{FreeMibTable, GetIfTable2, MIB_IF_TABLE2};
+use windows::Win32::NetworkManagement::IpHelper::{
+    FreeMibTable, GetIfEntry2, GetIfTable2, MIB_IF_ROW2, MIB_IF_TABLE2,
+};
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 
 use crate::net::{Counters, Iface, counted, net_rate};
@@ -40,15 +42,61 @@ fn interfaces() -> Result<Vec<Iface>, String> {
     Ok(list)
 }
 
+/// The whole interface table costs about a millisecond (every adapter, virtual ones too); one
+/// interface's row a few microseconds. So the table is read now and then to decide which
+/// interfaces count, and in between only those rows are read. A card that appears or a link that
+/// drops is noticed within this.
+const TABLE_EVERY: Duration = Duration::from_secs(10);
+
+/// One interface's octets (received, sent), None if it is gone or down.
+fn octets(id: u64) -> Option<(u64, u64)> {
+    let mut row = MIB_IF_ROW2::default();
+    row.InterfaceLuid.Value = id;
+    // SAFETY: `row` is a valid MIB_IF_ROW2 with the LUID filled in, as GetIfEntry2 requires.
+    if unsafe { GetIfEntry2(&mut row) } != NO_ERROR || row.OperStatus != IfOperStatusUp {
+        return None;
+    }
+    Some((row.InOctets, row.OutOctets))
+}
+
 pub struct NetSource {
     prev: Option<(Instant, Counters)>,
+    /// The interfaces that count, and when the table last said so.
+    ids: Vec<u64>,
+    table_at: Option<Instant>,
+}
+
+impl NetSource {
+    /// The counters of the interfaces that count: from the table when it is due (or an interface
+    /// has vanished), else row by row.
+    fn counters(&mut self) -> Result<Counters, String> {
+        let due = self.table_at.is_none_or(|t| t.elapsed() >= TABLE_EVERY);
+        if !due {
+            let rows: Option<Counters> = self
+                .ids
+                .iter()
+                .map(|&id| octets(id).map(|o| (id, o)))
+                .collect();
+            if let Some(rows) = rows {
+                return Ok(rows);
+            }
+        }
+        let now = counted(&interfaces()?);
+        self.ids = now.keys().copied().collect();
+        self.table_at = Some(Instant::now());
+        Ok(now)
+    }
 }
 
 impl NetSource {
     /// None when the interface table can't be read at all.
     pub fn new() -> Option<Self> {
         interfaces().ok()?;
-        Some(Self { prev: None })
+        Some(Self {
+            prev: None,
+            ids: Vec::new(),
+            table_at: None,
+        })
     }
 }
 
@@ -60,7 +108,7 @@ impl TryProvider for NetSource {
         vec!["stats.net"]
     }
     fn try_read(&mut self) -> Result<Stats, String> {
-        let now = (Instant::now(), counted(&interfaces()?));
+        let now = (Instant::now(), self.counters()?);
         let net = match self.prev.replace(now.clone()) {
             Some((at, before)) => net_rate(&before, &now.1, now.0.duration_since(at).as_secs_f64()),
             None => Net::default(), // the first reading has nothing to compare with: unknown

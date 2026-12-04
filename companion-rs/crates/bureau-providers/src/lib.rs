@@ -40,6 +40,19 @@ pub fn system_stats_sources() -> Vec<StatsSource> {
     }
 }
 
+/// The stats sources that take long to open, probing already (M1: Windows' GPU). Added to the
+/// capabilities by `StatsFeed::settle` when ready.
+pub fn system_late_stats_sources() -> Option<LateSource> {
+    #[cfg(windows)]
+    {
+        Some(windows::late_sources())
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// This OS's media provider, if it has one (M1: Windows).
 pub fn system_media() -> Option<std::sync::Arc<dyn MediaProvider>> {
     #[cfg(windows)]

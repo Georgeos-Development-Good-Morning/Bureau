@@ -1,6 +1,7 @@
 //! What the board shows about this computer: the model, Python's rounding, and the heartbeat feed.
 
-use std::sync::{Arc, Mutex};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use bureau_core::feed::{Feed, Payload, Policy, log_troubles};
@@ -245,6 +246,8 @@ type Trouble = Box<dyn Fn(&'static str, Option<&str>) + Send>;
 
 struct Inner {
     parts: Vec<Part>,
+    /// A source still being opened in the background; `settle` adds it once it is ready.
+    late: Option<LateSource>,
     now: Box<dyn Fn() -> Instant + Send>,
     trouble: Trouble,
 }
@@ -256,40 +259,115 @@ struct Inner {
 /// stall, or for a new session) keeps them instead of opening the OS's counters once more.
 #[derive(Clone)]
 pub struct StatsFeed {
-    caps: Vec<&'static str>,
     inner: Arc<Mutex<Inner>>,
+}
+
+impl Part {
+    /// None for a source with nothing to offer on this computer.
+    fn new(s: StatsSource) -> Option<Self> {
+        let caps = s.provider.capabilities();
+        if caps.is_empty() {
+            return None;
+        }
+        let mut provider = s.provider;
+        Some(Part {
+            name: s.name,
+            caps,
+            poller: Poller::new(format!("stats ({})", s.name), move || provider.read()),
+            last: Stats::default(),
+            ok_at: None,
+        })
+    }
+}
+
+/// A source whose opening is slow (the GPU's counters), probed on a thread of its own while the
+/// rest of the program starts up and connects. The capabilities in `hello` are fixed for a
+/// session, so `StatsFeed::settle` is what decides whether it is in this session's `hello`.
+pub struct LateSource(Arc<(Mutex<Late>, Condvar)>);
+
+enum Late {
+    Probing,
+    /// The probe finished: `None` when this computer has nothing to offer.
+    Done(Option<StatsSource>),
+}
+
+impl LateSource {
+    /// Starts `probe` on its own thread now.
+    pub fn spawn(probe: impl FnOnce() -> Option<StatsSource> + Send + 'static) -> Self {
+        let shared = Arc::new((Mutex::new(Late::Probing), Condvar::new()));
+        let done = shared.clone();
+        let started = std::thread::Builder::new()
+            .name("bureau-probe".into())
+            .spawn(move || {
+                let found = catch_unwind(AssertUnwindSafe(probe)).unwrap_or(None);
+                *done.0.lock().unwrap_or_else(|e| e.into_inner()) = Late::Done(found);
+                done.1.notify_all();
+            });
+        if let Err(e) = started {
+            tracing::warn!("couldn't start a probe thread: {e}");
+            *shared.0.lock().unwrap_or_else(|e| e.into_inner()) = Late::Done(None);
+        }
+        Self(shared)
+    }
+
+    /// Already finished with this answer (for tests, and for a source that is cheap to open).
+    pub fn ready(found: Option<StatsSource>) -> Self {
+        Self(Arc::new((Mutex::new(Late::Done(found)), Condvar::new())))
+    }
+
+    /// Waits up to `limit` for the probe. `None`: still probing. `Some(found)`: it finished
+    /// (and the source is handed over: this answers once).
+    fn wait(&self, limit: Duration) -> Option<Option<StatsSource>> {
+        let (lock, cond) = &*self.0;
+        let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        let (mut guard, _) = cond
+            .wait_timeout_while(guard, limit, |s| matches!(s, Late::Probing))
+            .unwrap_or_else(|e| e.into_inner());
+        match std::mem::replace(&mut *guard, Late::Probing) {
+            Late::Done(found) => Some(found),
+            Late::Probing => None,
+        }
+    }
 }
 
 impl StatsFeed {
     pub fn new(sources: Vec<StatsSource>) -> Self {
-        let parts: Vec<Part> = sources
-            .into_iter()
-            .filter_map(|s| {
-                let caps = s.provider.capabilities();
-                if caps.is_empty() {
-                    return None;
-                }
-                let mut provider = s.provider;
-                Some(Part {
-                    name: s.name,
-                    caps,
-                    poller: Poller::new(format!("stats ({})", s.name), move || provider.read()),
-                    last: Stats::default(),
-                    ok_at: None,
-                })
-            })
-            .collect();
-        let caps = parts
-            .iter()
-            .flat_map(|p: &Part| p.caps.iter().copied())
-            .collect();
+        let parts: Vec<Part> = sources.into_iter().filter_map(Part::new).collect();
         Self {
-            caps,
             inner: Arc::new(Mutex::new(Inner {
                 parts,
+                late: None,
                 now: Box::new(Instant::now),
                 trouble: Box::new(log_troubles()),
             })),
+        }
+    }
+
+    /// Also offers `late`'s source, once its probe has finished: see `settle`.
+    pub fn with_late(self, late: LateSource) -> Self {
+        self.lock().late = Some(late);
+        self
+    }
+
+    /// Called before each `hello`: waits up to `limit` for the background probe, and adds its
+    /// source if it found one, so that its capability is in this `hello`. If the probe has not
+    /// finished by then the session goes without it, and the next `settle` (the next session)
+    /// asks again. Blocks: call it on a blocking thread.
+    pub fn settle(&self, limit: Duration) {
+        // Taken out of the lock while waiting: nothing else waits on the feed's state meanwhile.
+        let Some(late) = self.lock().late.take() else {
+            return;
+        };
+        match late.wait(limit) {
+            Some(found) => {
+                if let Some(part) = found.and_then(Part::new) {
+                    self.lock().parts.push(part);
+                }
+            }
+            None => {
+                tracing::debug!("a stats source is still starting: not in this hello");
+                self.lock().late = Some(late);
+            }
         }
     }
 
@@ -316,6 +394,7 @@ impl Feed for StatsFeed {
         // - every message is one sample of the System page's charts and Home's sparkline
         //   (ui_model.h UI_CHART_POINTS = 60, "last-minute trend", ui_system.c), so a slower
         //   period would stretch that minute.
+        // The saving is in the cost of a round instead: see windows/ (cheaper reads).
         Policy {
             always: true,
             steady: true,
@@ -323,7 +402,11 @@ impl Feed for StatsFeed {
         }
     }
     fn capabilities(&self) -> Vec<&'static str> {
-        self.caps.clone()
+        self.lock()
+            .parts
+            .iter()
+            .flat_map(|p| p.caps.iter().copied())
+            .collect()
     }
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(Some(self.lock().read()))
@@ -542,6 +625,69 @@ pub(crate) mod tests {
             2,
             "one source (and thread), read by both"
         );
+    }
+
+    fn gpu_source() -> StatsSource {
+        source(|| Stats {
+            gpu: Some(Gpu {
+                load: Some(40.0),
+                ..Gpu::default()
+            }),
+            ..Stats::default()
+        })
+    }
+
+    #[test]
+    fn a_late_source_that_is_ready_joins_the_capabilities_before_hello() {
+        let feed = StatsFeed::new(vec![source(|| cpu(1.0))])
+            .with_late(LateSource::ready(Some(gpu_source())));
+        assert_eq!(feed.capabilities(), vec!["stats.cpu"], "not before settle");
+        feed.settle(Duration::from_secs(1));
+        assert_eq!(feed.capabilities().len(), 2, "its capability joined");
+        // and it is read like the others
+        let mut f = feed.clone();
+        let data = Value::Object(f.read().unwrap().unwrap());
+        assert_eq!(data["gpu"]["load"], json!(40.0));
+        // settling again changes nothing
+        feed.settle(Duration::from_millis(10));
+        assert_eq!(feed.capabilities().len(), 2);
+    }
+
+    #[test]
+    fn a_late_source_that_found_nothing_adds_nothing() {
+        let feed = StatsFeed::new(vec![source(|| cpu(1.0))]).with_late(LateSource::ready(None));
+        feed.settle(Duration::from_secs(1));
+        assert_eq!(feed.capabilities(), vec!["stats.cpu"]);
+    }
+
+    #[test]
+    fn a_slow_probe_does_not_hold_up_hello_and_is_offered_at_the_next_one() {
+        let (release, wait) = std::sync::mpsc::channel::<()>();
+        let late = LateSource::spawn(move || {
+            let _ = wait.recv();
+            Some(gpu_source())
+        });
+        let feed = StatsFeed::new(vec![source(|| cpu(1.0))]).with_late(late);
+        let started = Instant::now();
+        feed.settle(Duration::from_millis(100));
+        assert!(started.elapsed() < Duration::from_secs(2));
+        assert_eq!(
+            feed.capabilities(),
+            vec!["stats.cpu"],
+            "this session goes without"
+        );
+        release.send(()).unwrap();
+        feed.settle(Duration::from_secs(5)); // the next session
+        assert_eq!(feed.capabilities().len(), 2);
+    }
+
+    #[test]
+    fn a_probe_that_panics_offers_nothing() {
+        let feed = StatsFeed::new(vec![source(|| cpu(1.0))]).with_late(LateSource::spawn(|| {
+            panic!("deliberate panic in a test probe")
+        }));
+        feed.settle(Duration::from_secs(5));
+        assert_eq!(feed.capabilities(), vec!["stats.cpu"]);
     }
 
     #[test]

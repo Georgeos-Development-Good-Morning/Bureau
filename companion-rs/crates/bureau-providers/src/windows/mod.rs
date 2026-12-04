@@ -13,7 +13,9 @@ use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 
-use crate::{Cpu, Stats, StatsSource, TryProvider, cpu_load, from_try, processor_utility, ram_mb};
+use crate::{
+    Cpu, LateSource, Stats, StatsSource, TryProvider, cpu_load, from_try, processor_utility, ram_mb,
+};
 use pdh::{Counter, Query};
 
 fn ticks(ft: FILETIME) -> u64 {
@@ -32,8 +34,10 @@ impl CpuSource {
         let utility = (|| {
             let mut query = Query::open().ok()?;
             let counter = query
-                .add(r"\Processor Information(*)\% Processor Utility")
+                .add(r"\Processor Information(_Total)\% Processor Utility")
                 .ok()?;
+            // One instance, not every core's: collecting it costs half as much, and nothing but
+            // the total is read.
             let _ = query.collect(); // a rate needs a first sample
             Some((query, counter))
         })();
@@ -85,7 +89,7 @@ impl TryProvider for CpuSource {
         self.prev = now;
         let from_counter = self.utility.as_mut().and_then(|(query, counter)| {
             query.collect().ok()?;
-            processor_utility(&query.values(*counter).ok()?)
+            processor_utility(&[("_Total".to_string(), query.value(*counter).ok()?)])
         });
         Ok(Stats {
             cpu: Some(Cpu {
@@ -129,10 +133,13 @@ pub fn sources() -> Vec<StatsSource> {
     if let Some(s) = net::NetSource::new() {
         list.push(from_try(s));
     }
-    if let Some(s) = gpu::GpuSource::new() {
-        list.push(from_try(s));
-    }
     list
+}
+
+/// The GPU, which is slow to open (its counters list every process's engines): probed on a thread
+/// of its own, so that connecting does not wait behind it. See `StatsFeed::settle`.
+pub fn late_sources() -> LateSource {
+    LateSource::spawn(|| gpu::GpuSource::new().map(from_try))
 }
 
 #[cfg(test)]

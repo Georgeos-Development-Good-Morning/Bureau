@@ -9,7 +9,7 @@ use bureau_core::lock::{ALREADY_RUNNING, InstanceLock, LOCK_NAME};
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::reconnect::{BACKOFF_START, Level, Outcome, next_step};
 use bureau_core::session::{self, End};
-use bureau_providers::{StatsFeed, system_stats_sources};
+use bureau_providers::{StatsFeed, system_late_stats_sources, system_stats_sources};
 
 use crate::assemble::Assembly;
 use std::time::Duration;
@@ -20,7 +20,15 @@ use crate::{computer_name, os_name};
 /// call costs one thread and the stats, not the whole companion. The result is shared by every
 /// session and every restart of the feed.
 async fn open_stats() -> Option<StatsFeed> {
-    let work = tokio::task::spawn_blocking(|| StatsFeed::new(system_stats_sources()));
+    let work = tokio::task::spawn_blocking(|| {
+        let stats = StatsFeed::new(system_stats_sources());
+        // The slow ones (the GPU) are probed in the background from here on, while the program
+        // connects; `settle` brings them in before `hello`.
+        match system_late_stats_sources() {
+            Some(late) => stats.with_late(late),
+            None => stats,
+        }
+    });
     match tokio::time::timeout(STATS_OPEN_LIMIT, work).await {
         Ok(Ok(stats)) => Some(stats),
         Ok(Err(e)) => {
@@ -38,6 +46,12 @@ async fn open_stats() -> Option<StatsFeed> {
 }
 
 const STATS_OPEN_LIMIT: Duration = Duration::from_secs(20);
+
+/// How long `hello` waits, after the connection is made, for a stats source still being opened
+/// in the background (the GPU). The board gives a new connection 5 s to say hello
+/// (hub_server.c PREAUTH_TIMEOUT_US); past this the session goes without that source and the
+/// next session has it.
+const LATE_SOURCE_WAIT: Duration = Duration::from_secs(2);
 
 fn log(level: Option<Level>, text: &str) {
     match level {
@@ -123,6 +137,11 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
             if !assembly.has_stats() {
                 assembly.set_stats(open_stats().await);
             }
+            tracing::info!("connecting to {}", link::url(&board.host, board.tls_port));
+            let ws = link::connect(&board.host, board.tls_port, &creds).await?;
+            // Connected before the capabilities are known: a source that is still opening (the
+            // GPU) has had all this time, and is waited for only briefly from here.
+            assembly.settle_stats(LATE_SOURCE_WAIT).await;
             let parts = assembly.parts();
             let mut caps: Vec<&'static str> = parts.feeds.capabilities();
             caps.extend(&parts.extra_caps);
@@ -135,8 +154,6 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
                 capabilities: &caps,
                 yield_: yielding,
             });
-            tracing::info!("connecting to {}", link::url(&board.host, board.tls_port));
-            let ws = link::connect(&board.host, board.tls_port, &creds).await?;
             // Its own task, so a panic in a session is a crash to log and retry, not the end.
             let token = creds.token.expose().to_string();
             let (feeds, extras) = (parts.feeds, parts.extras);

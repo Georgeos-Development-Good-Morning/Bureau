@@ -177,6 +177,15 @@ impl Assembly {
         self.stats.is_some()
     }
 
+    /// Before `hello`: gives a stats source still opening in the background up to `limit` to
+    /// finish, so that its capability is in this session's `hello`.
+    pub async fn settle_stats(&self, limit: std::time::Duration) {
+        if let Some(stats) = self.stats.clone() {
+            // A blocking wait on a thread of the blocking pool; a failed join changes nothing.
+            let _ = tokio::task::spawn_blocking(move || stats.settle(limit)).await;
+        }
+    }
+
     pub fn set_stats(&mut self, stats: Option<StatsFeed>) {
         self.stats = stats;
     }
