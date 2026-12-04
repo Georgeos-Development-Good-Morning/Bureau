@@ -1,0 +1,16 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Bureau",
+  "version": "0.0.0",
+  "identifier": "dev.bureau.companion",
+  "build": { "frontendDist": "./dist" },
+  "app": {
+    "withGlobalTauri": true,
+    "windows": [],
+    "security": {
+      "csp": "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src ipc: http://ipc.localhost",
+      "freezePrototype": true
+    }
+  },
+  "bundle": { "active": false, "publisher": "Bureau", "copyright": "MIT License", "shortDescription": "Bureau companion", "icon": ["icons/icon.ico"] }
+}
