@@ -497,6 +497,7 @@ class MockBoard:
         self.quiet = quiet
         self.art_max = art_max            # advertised in `welcome`; None = an older board
         self.diag = diag                  # sent once right after `welcome`, when given
+        self.firmware = "mock"            # the firmware version `welcome` names (an install changes it)
         self.ws = None                    # the companion's connection, for tests that send actions
         self.results: list[dict] | deque[dict] = [] if capture_limit is None else deque(maxlen=capture_limit)
         self.received: list[Message] | deque[Message] = [] if capture_limit is None else deque(maxlen=capture_limit)
@@ -606,7 +607,7 @@ class MockBoard:
         self.hello = first
         self.log(f"hello from {c.get('name')} {c.get('version')} on {c.get('os')}")
         self.log("capabilities:", ", ".join(first.data.get("capabilities", [])))
-        welcome = {"firmware": "mock", "screen": {"w": 800, "h": 480}}
+        welcome = {"firmware": self.firmware, "screen": {"w": 800, "h": 480}}
         if self.art_max is not None:
             welcome["art_max"] = self.art_max
         await ws.send(Message("welcome", welcome).encode())
@@ -742,6 +743,199 @@ def server_context(crt_path: Path, key_path: Path) -> ssl.SSLContext:
     return ctx
 
 
+# ---- firmware updates over HTTPS (ota.c, ota_ask.c) ------------------------------------------------
+# The firmware serves these on the same TLS port as the WebSocket (esp_http_server). A websockets
+# server can't read a request body, so the mock serves them on a port of their own.
+
+ESP_IMAGE_MAGIC = 0xE9
+DESC_OFFSET, DESC_END = 32, 32 + 256       # esp_app_desc_t follows the first segment header
+OTA_SLOT_BYTES = 7 * 2**20                 # partitions.csv: two 7 MB slots
+_OTA_VERSION = re.compile(r"[0-9A-Za-z.+_-]{1,31}")
+_OTA_SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+def _image_version(image: bytes) -> str:
+    raw = image[DESC_OFFSET + 16:DESC_OFFSET + 48].split(b"\0", 1)[0]
+    return raw.decode("ascii", "replace")
+
+
+def _version_key(text: str) -> tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", text)[:3])
+
+
+class MockOta:
+    """The board's update endpoints, as firmware/main/ota.c and ota_ask.c answer them.
+
+    The conversation (ota.py): `POST /update/request` opens a question and answers its id;
+    `GET /update/status` (header `X-Bureau-Grant`) says where it stands; `POST /update` with that
+    grant installs the image. What a person does on the board is scripted, not timed, so tests
+    don't sleep: `answer` is what they tap ("allow", "deny", "timeout", or "never" for no answer)
+    once `answer_after` status polls have been made.
+
+    `confirm=False` is the board's "Confirm updates" setting off: no question, the image is taken.
+    `legacy=True` is firmware from before the question: `/update/request` answers 404.
+    `rollback=True` is a new firmware that can't get onto Wi-Fi: the board answers the upload
+    "updated" and then comes back on the old one (the bootloader's rollback). `cooldown=True`
+    answers 429 to a request made right after a refusal. Nothing real is written anywhere.
+    """
+
+    def __init__(self, board: "MockBoard", *, answer: str = "allow", answer_after: int = 0,
+                 confirm: bool = True, legacy: bool = False, rollback: bool = False,
+                 cooldown: bool = False, slot_bytes: int = OTA_SLOT_BYTES, wait_s: int = 60) -> None:
+        self.board = board
+        self.answer, self.answer_after = answer, answer_after
+        self.confirm, self.legacy, self.rollback, self.cooldown = confirm, legacy, rollback, cooldown
+        self.slot_bytes, self.wait_s = slot_bytes, wait_s
+        self.requests: list[dict[str, str]] = []      # headers of each /update/request, lower-case names
+        self.installed: list[dict[str, str]] = []     # {"version", "sha256"} of each image taken
+        self.refused: list[str] = []                  # why each upload was refused
+        self.paths: list[str] = []                    # "METHOD /path" of everything asked
+        self._id: str | None = None
+        self._state = "unknown"
+        self._polls = 0
+        self._spent = False
+        self._refused_at_request = False
+        self._asked: dict[str, str] = {}
+        self._allow_downgrade = False
+
+    # -- the question ---------------------------------------------------------------------
+    def _settle(self) -> None:
+        if self._state != "asking" or self._polls < self.answer_after:
+            return
+        self._state = {"allow": "allowed", "deny": "denied", "timeout": "timeout"}.get(self.answer, "asking")
+
+    def _request(self, headers: dict[str, str]) -> tuple[int, str]:
+        version, sha = headers.get("x-bureau-version"), headers.get("x-bureau-sha256")
+        if version is not None and not _OTA_VERSION.fullmatch(version):
+            return 400, "invalid X-Bureau-Version"
+        if sha is not None and not _OTA_SHA256.fullmatch(sha):
+            return 400, "invalid X-Bureau-Sha256"
+        if self._state == "asking":
+            return 409, "another update is waiting for an answer on the board"
+        if self.cooldown and self._refused_at_request:
+            return 429, "the board refused a moment ago; try again in a little while"
+        self.requests.append(dict(headers))
+        self._asked = {"version": version or "", "sha256": sha or ""}
+        self._allow_downgrade = headers.get("x-bureau-force") == "1"
+        self._id = "%016x" % (0x1234_5678_9ABC_DEF0 + len(self.requests))
+        self._polls, self._spent = 0, False
+        self._state = "allowed" if not self.confirm else "asking"
+        if self._state == "asking":
+            self._settle()
+        self._refused_at_request = self._state in ("denied", "timeout")
+        return 200, json.dumps({"id": self._id, "state": self._state, "wait_s": self.wait_s}) + "\n"
+
+    def _status(self, headers: dict[str, str]) -> tuple[int, str]:
+        if headers.get("x-bureau-grant") != self._id:
+            return 200, json.dumps({"state": "unknown", "remaining_s": 0}) + "\n"
+        self._polls += 1
+        self._settle()
+        self._refused_at_request = self._state in ("denied", "timeout")
+        left = self.wait_s if self._state == "asking" else 0
+        return 200, json.dumps({"state": self._state, "remaining_s": left}) + "\n"
+
+    # -- the image --------------------------------------------------------------------------
+    def _admit(self, headers: dict[str, str]) -> str | None:
+        """None when the image may be taken, else why not (403)."""
+        forced = headers.get("x-bureau-force") == "1"
+        grant = headers.get("x-bureau-grant")
+        if grant is not None:
+            if grant != self._id or self._state != "allowed" or self._spent:
+                return "not allowed on the board (ask again)"
+            self._spent = True
+            allow_downgrade = self._allow_downgrade
+        elif self.confirm or forced:
+            # A companion from before the question: the board asks on its own and holds the request.
+            if self.answer != "allow":
+                return {"deny": "refused on the board"}.get(self.answer, "nobody answered on the board")
+            allow_downgrade, self._asked = forced, {"version": "", "sha256": ""}
+        else:
+            allow_downgrade = False
+        if forced and not allow_downgrade:
+            return "downgrade was not approved on the board"
+        self._allow_downgrade = allow_downgrade
+        return None
+
+    def _install(self, headers: dict[str, str], image: bytes) -> tuple[int, str]:
+        import hashlib
+
+        if len(image) < DESC_END or len(image) > self.slot_bytes:
+            return self._no(400, "wrong size for a firmware file")
+        why = self._admit(headers)
+        if why:
+            return self._no(403, why)
+        if image[0] != ESP_IMAGE_MAGIC:
+            return self._no(400, "not a valid firmware image")
+        theirs = _image_version(image)
+        expected = self._asked.get("version", "")
+        if expected and theirs != expected:
+            return self._no(400, "firmware version differs from the approved version")
+        if not self._allow_downgrade and _version_key(theirs) < _version_key(self.board.firmware):
+            return self._no(400, "older than this firmware: request downgrade approval with bureau update --force")
+        digest = hashlib.sha256(image).hexdigest()
+        if self._asked.get("sha256") and digest != self._asked["sha256"]:
+            return self._no(400, "firmware SHA-256 differs from the approved digest")
+        self.installed.append({"version": theirs, "sha256": digest})
+        if not self.rollback:
+            self.board.firmware = theirs
+        self._state = "unknown"
+        return 200, "updated; the board is restarting\n"
+
+    def _no(self, status: int, why: str) -> tuple[int, str]:
+        self.refused.append(why)
+        return status, why + "\n"
+
+    # -- HTTP ---------------------------------------------------------------------------------
+    def handle(self, method: str, path: str, headers: dict[str, str], body: bytes) -> tuple[int, str]:
+        self.paths.append(f"{method} {path}")
+        import secrets
+
+        token = headers.get("x-bureau-token", "")
+        if not secrets.compare_digest(token.encode(), self.board.token.encode()):
+            return 401, "unauthorized\n"
+        if (method, path) == ("POST", "/update/request") and not self.legacy:
+            return self._request(headers)
+        if (method, path) == ("GET", "/update/status") and not self.legacy:
+            return self._status(headers)
+        if (method, path) == ("POST", "/update"):
+            return self._install(headers, body)
+        return 404, "not found\n"
+
+    def serve(self, host: str, port: int, ctx: ssl.SSLContext):
+        """Starts the HTTPS server on a daemon thread; returns it (`.server_address`, `.shutdown()`)."""
+        import threading
+        from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+        mock = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, *args) -> None:
+                pass
+
+            def _go(self) -> None:
+                length = int(self.headers.get("Content-Length") or 0)
+                body = self.rfile.read(length) if 0 < length <= 16 * 2**20 else b""
+                headers = {k.lower(): v for k, v in self.headers.items()}
+                status, text = mock.handle(self.command, self.path, headers, body)
+                data = text.encode()
+                self.send_response(status)
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Connection", "close")
+                self.end_headers()
+                self.wfile.write(data)
+                self.close_connection = True
+
+            do_GET = do_POST = _go
+
+        server = ThreadingHTTPServer((host, port), Handler)
+        server.socket = ctx.wrap_socket(server.socket, server_side=True)
+        server.daemon_threads = True
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        return server
+
+
 def main() -> None:
     ap = argparse.ArgumentParser(description="Fake Bureau board for testing")
     ap.add_argument("--port", type=int, default=8765)
@@ -752,6 +946,7 @@ def main() -> None:
     ap.add_argument("--tap-every", type=float, default=0, help="send a fake media tap every N seconds")
     ap.add_argument("--art-max", type=int, default=352, help="art_max in welcome (0: leave it out, like old firmware)")
     ap.add_argument("--diag", action="store_true", help="send a sample `diag` after welcome")
+    ap.add_argument("--firmware", default="mock", help="the firmware version `welcome` names (an update changes it)")
     ap.add_argument("--pair-code", help="use this 6-digit pairing code (pass --plaintext to bureau pair when TLS is off)")
     ap.add_argument("--tls", action="store_true",
                     help="serve wss:// with a throwaway certificate like the board's (needs `cryptography`); "
@@ -759,12 +954,23 @@ def main() -> None:
     ap.add_argument("--tls-dir", type=Path,
                     help="with --tls: write the throwaway identity here (board.crt, board.keyfile) "
                          "instead of a new temporary folder, so a test can pin board.crt")
+    ota = ap.add_argument_group("firmware updates (need --tls)")
+    ota.add_argument("--ota-port", type=int, help="also serve the update endpoints (ota.c) over HTTPS on this port")
+    ota.add_argument("--ota-answer", choices=("allow", "deny", "timeout", "never"), default="allow",
+                     help="what is tapped on the 'Allow?' question (default allow)")
+    ota.add_argument("--ota-answer-after", type=int, default=0, help="status polls before the answer arrives")
+    ota.add_argument("--no-ota-confirm", action="store_true", help="the Confirm updates setting off: no question")
+    ota.add_argument("--ota-legacy", action="store_true", help="firmware from before the question (404 to /update/request)")
+    ota.add_argument("--ota-rollback", action="store_true", help="the new firmware can't join Wi-Fi: the board comes back on the old one")
     args = ap.parse_args()
+    if args.ota_port and not args.tls:
+        ap.error("--ota-port needs --tls (the board's updates are HTTPS only)")
 
     async def serve() -> None:
         board = MockBoard(args.token, args.tap_every, art_max=args.art_max or None,
                           diag=SAMPLE_DIAG if args.diag else None, capture_limit=500)
         board.pair_code = args.pair_code
+        board.firmware = args.firmware
         ctx = None
         if args.tls:
             import tempfile
@@ -775,6 +981,11 @@ def main() -> None:
             crt, key = make_identity(folder)
             ctx = server_context(crt, key)
             print(f"certificate fingerprint {tls.fingerprint(crt.read_text())}")
+        if args.ota_port:
+            updates = MockOta(board, answer=args.ota_answer, answer_after=args.ota_answer_after,
+                              confirm=not args.no_ota_confirm, legacy=args.ota_legacy, rollback=args.ota_rollback)
+            updates.serve(args.host, args.ota_port, ctx)
+            print(f"update endpoints on https://{args.host}:{args.ota_port}")
         async with websockets.serve(board.handler, args.host, args.port, ssl=ctx):
             print(f"mock board on {'wss' if ctx else 'ws'}://{args.host}:{args.port}/ws")
             await asyncio.Future()
