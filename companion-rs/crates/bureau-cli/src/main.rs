@@ -1,7 +1,9 @@
 use clap::{Parser, Subcommand};
 
 mod assemble;
+mod console;
 mod doctor;
+mod pair;
 mod run;
 
 use bureau_core::config::{self, BoardConfig};
