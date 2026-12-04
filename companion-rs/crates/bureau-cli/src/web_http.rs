@@ -1,9 +1,9 @@
-//! The one door to the Transit app and STM (net.py `http_get`, as the integrations use it):
-//! `bureau_providers::web::WebGet` over reqwest.
+//! The one door to the Transit app, STM and the GitHub API (net.py `http_get` / `http_request`, as
+//! the integrations use them): `bureau_providers::web::WebGet` over reqwest.
 //!
 //! Like GitHub, these are on the internet, so the system's proxy is honoured (Python's urllib
-//! does the same; only the board is reached around it). What is held: https only, the two
-//! services' hosts only, TLS verified against the system's roots, **no redirect is ever
+//! does the same; only the board is reached around it). What is held: https only, the
+//! services' own hosts only (the GitHub token goes to api.github.com and to nothing else), TLS verified against the system's roots, **no redirect is ever
 //! followed** (the key travels in a header, and a redirect could carry it to another host), the
 //! reply capped, one deadline for the whole exchange, and an error text that never carries the
 //! address or a header. The client is built by `github_http::build_client`, the one builder
@@ -11,13 +11,16 @@
 
 use std::time::Duration;
 
-use bureau_providers::web::{WebError, WebGet};
+use bureau_providers::web::{Method, WebError, WebGet, WebReply, WebRequest};
 use reqwest::redirect::Policy;
 
 use crate::github_http::{HttpClient, build_client};
 
-/// The hosts the services answer on: `transit::API` and `stm::STATUS_URL`/`TRIPS_URL`.
-const HOSTS: [&str; 2] = ["external.transitapp.com", "api.stm.info"];
+/// The hosts the services answer on: `transit::API`, `stm::STATUS_URL`/`TRIPS_URL`, `github::API`.
+const HOSTS: [&str; 3] = ["external.transitapp.com", "api.stm.info", "api.github.com"];
+
+/// The one host that may be sent an `Authorization` header (the GitHub token).
+const TOKEN_HOST: &str = "api.github.com";
 
 pub struct HttpWeb {
     client: HttpClient,
@@ -43,18 +46,26 @@ impl HttpWeb {
             && url.password().is_none()
     }
 
+    /// Whether `request` may be sent at all: to one of the services, and with an `Authorization`
+    /// header only to the host that takes the GitHub token.
+    fn allowed(request: &WebRequest<'_>) -> bool {
+        Self::permitted(request.url)
+            && (!request
+                .headers
+                .iter()
+                .any(|(name, _)| name.eq_ignore_ascii_case("authorization"))
+                || reqwest::Url::parse(request.url)
+                    .ok()
+                    .and_then(|u| u.host_str().map(|h| h == TOKEN_HOST))
+                    == Some(true))
+    }
+
     /// The exchange on the runtime this thread belongs to. Called from a worker thread that the
     /// feed runner made with `spawn_blocking`, never from async code.
-    fn exchange(
-        &self,
-        url: &str,
-        headers: &[(&str, &str)],
-        max_bytes: usize,
-        timeout: Duration,
-    ) -> Result<Vec<u8>, WebError> {
+    fn exchange(&self, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
         let runtime = tokio::runtime::Handle::try_current()
             .map_err(|_| WebError::Failed("no async runtime to run the request on".into()))?;
-        runtime.block_on(fetch(&self.client, url, headers, max_bytes, timeout))
+        runtime.block_on(fetch_reply(&self.client, request))
     }
 }
 
@@ -66,12 +77,29 @@ impl WebGet for HttpWeb {
         max_bytes: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, WebError> {
-        if !Self::permitted(url) {
+        let request = WebRequest {
+            method: Method::Get,
+            url,
+            headers,
+            body: None,
+            max_bytes,
+            timeout,
+        };
+        let reply = self.call(&request)?;
+        if (200..300).contains(&reply.status) {
+            Ok(reply.body)
+        } else {
+            Err(WebError::Status(reply.status))
+        }
+    }
+
+    fn call(&self, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
+        if !Self::allowed(request) {
             return Err(WebError::Failed(
-                "refusing to fetch that address: not a Transit or STM service".into(),
+                "refusing to fetch that address: not a Transit, STM or GitHub service".into(),
             ));
         }
-        self.exchange(url, headers, max_bytes, timeout)
+        self.exchange(request)
     }
 }
 
@@ -94,8 +122,60 @@ fn failed(host: &str, e: reqwest::Error) -> WebError {
     })
 }
 
-/// The exchange itself, with no check of where `url` is (`get` does that first; a test points
-/// this at a server of its own).
+/// The exchange itself, with no check of where the request goes (`call` does that first; a test
+/// points this at a server of its own). Every status is a reply; the body is read (and capped)
+/// for a 2xx only, so an error status never costs a download.
+async fn fetch_reply(client: &HttpClient, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
+    let (url, max_bytes) = (request.url, request.max_bytes);
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "the service".into());
+    let exchange = async {
+        let mut builder = match request.method {
+            Method::Get => client.get(url),
+            Method::Post => client.post(url),
+        };
+        for (name, value) in request.headers {
+            builder = builder.header(*name, *value);
+        }
+        if let Some(body) = request.body {
+            builder = builder.body(body.to_vec());
+        }
+        let mut reply = builder.send().await.map_err(|e| failed(&host, e))?;
+        let status = reply.status().as_u16();
+        let headers = reply
+            .headers()
+            .iter()
+            .take(64)
+            .filter_map(|(n, v)| Some((n.as_str().to_owned(), v.to_str().ok()?.to_owned())))
+            .collect();
+        let mut body = Vec::new();
+        if reply.status().is_success() {
+            let over = || WebError::Failed(format!("reply is over {} KB", max_bytes / 1024));
+            if reply.content_length().is_some_and(|n| n > max_bytes as u64) {
+                return Err(over());
+            }
+            while let Some(chunk) = reply.chunk().await.map_err(|e| failed(&host, e))? {
+                body.extend_from_slice(&chunk);
+                if body.len() > max_bytes {
+                    return Err(over());
+                }
+            }
+        }
+        Ok(WebReply {
+            status,
+            headers,
+            body,
+        })
+    };
+    tokio::time::timeout(request.timeout, exchange)
+        .await
+        .map_err(|_| WebError::Failed(format!("{host} timed out")))?
+}
+
+/// `fetch_reply` as a GET that gives the body of a 2xx and an error for any other status.
+#[cfg(test)]
 async fn fetch(
     client: &HttpClient,
     url: &str,
@@ -103,35 +183,20 @@ async fn fetch(
     max_bytes: usize,
     timeout: Duration,
 ) -> Result<Vec<u8>, WebError> {
-    let host = reqwest::Url::parse(url)
-        .ok()
-        .and_then(|u| u.host_str().map(str::to_owned))
-        .unwrap_or_else(|| "the service".into());
-    let exchange = async {
-        let mut request = client.get(url);
-        for (name, value) in headers {
-            request = request.header(*name, *value);
-        }
-        let mut reply = request.send().await.map_err(|e| failed(&host, e))?;
-        if !reply.status().is_success() {
-            return Err(WebError::Status(reply.status().as_u16()));
-        }
-        let over = || WebError::Failed(format!("reply is over {} KB", max_bytes / 1024));
-        if reply.content_length().is_some_and(|n| n > max_bytes as u64) {
-            return Err(over());
-        }
-        let mut body = Vec::new();
-        while let Some(chunk) = reply.chunk().await.map_err(|e| failed(&host, e))? {
-            body.extend_from_slice(&chunk);
-            if body.len() > max_bytes {
-                return Err(over());
-            }
-        }
-        Ok(body)
+    let request = WebRequest {
+        method: Method::Get,
+        url,
+        headers,
+        body: None,
+        max_bytes,
+        timeout,
     };
-    tokio::time::timeout(timeout, exchange)
-        .await
-        .map_err(|_| WebError::Failed(format!("{host} timed out")))?
+    let reply = fetch_reply(client, &request).await?;
+    if (200..300).contains(&reply.status) {
+        Ok(reply.body)
+    } else {
+        Err(WebError::Status(reply.status))
+    }
 }
 
 #[cfg(test)]
@@ -333,11 +398,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_two_services_https_addresses_are_ever_asked() {
+    fn only_the_three_services_https_addresses_are_ever_asked() {
         for ok in [
             "https://external.transitapp.com/v4/public/stop_departures?global_stop_ids=STM%3A1",
             "https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates",
             "https://api.stm.info/pub/od/i3/v2/messages/etatservice",
+            "https://api.github.com/graphql",
+            "https://api.github.com/search/issues?per_page=1&q=is%3Aopen",
         ] {
             assert!(HttpWeb::permitted(ok), "{ok}");
         }
@@ -368,10 +435,21 @@ mod tests {
             .unwrap()
             .unwrap_err();
         assert!(
-            matches!(&e, WebError::Failed(m) if m.contains("not a Transit or STM")),
+            matches!(&e, WebError::Failed(m) if m.contains("not a Transit, STM or GitHub")),
             "{e:?}"
         );
         assert!(heads.lock().unwrap().is_empty(), "nothing was sent");
+    }
+
+    fn get_request<'a>(url: &'a str, headers: &'a [(&'a str, &'a str)]) -> WebRequest<'a> {
+        WebRequest {
+            method: Method::Get,
+            url,
+            headers,
+            body: None,
+            max_bytes: 100,
+            timeout: Duration::from_secs(5),
+        }
     }
 
     /// What the feed runner does: a blocking worker thread asks, the runtime does the work.
@@ -380,18 +458,92 @@ mod tests {
         let (port, _) = serve(http("200 OK", "from the runtime")).await;
         let w = Arc::new(web());
         let url = format!("http://127.0.0.1:{port}/x");
-        let got =
-            tokio::task::spawn_blocking(move || w.exchange(&url, &[], 100, Duration::from_secs(5)))
-                .await
-                .unwrap();
-        assert_eq!(got, Ok(b"from the runtime".to_vec()));
+        let got = tokio::task::spawn_blocking(move || w.exchange(&get_request(&url, &[])))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((got.status, got.body), (200, b"from the runtime".to_vec()));
     }
 
     #[test]
     fn without_a_runtime_it_says_so_instead_of_panicking() {
         let e = web()
-            .exchange("http://127.0.0.1:1/x", &[], 10, Duration::from_secs(1))
+            .exchange(&get_request("http://127.0.0.1:1/x", &[]))
             .unwrap_err();
         assert!(matches!(e, WebError::Failed(m) if m.contains("runtime")));
+    }
+
+    #[tokio::test]
+    async fn a_post_sends_its_body_and_the_reply_brings_its_headers_back() {
+        let reply = b"HTTP/1.1 200 OK
+ETag: \"abc\"
+X-RateLimit-Remaining: 41
+Content-Length: 2
+Connection: close
+
+ok"
+        .to_vec();
+        let (port, heads) = serve(reply).await;
+        let url = format!("http://127.0.0.1:{port}/graphql");
+        let request = WebRequest {
+            method: Method::Post,
+            body: Some(b"{\"query\":\"q\"}"),
+            ..get_request(&url, &[("content-type", "application/json")])
+        };
+        let got = fetch_reply(&web().client, &request).await.unwrap();
+        assert_eq!(got.status, 200);
+        assert_eq!(got.body, b"ok");
+        assert_eq!(got.header("etag"), Some("\"abc\""));
+        assert_eq!(got.header("x-ratelimit-remaining"), Some("41"));
+        let head = heads.lock().unwrap()[0].clone();
+        assert!(head.starts_with("POST /graphql "), "{head}");
+        assert!(head.ends_with("{\"query\":\"q\"}"), "{head}");
+    }
+
+    /// 304, 401 and 429 are answers the caller acts on; their headers come back and no body is read.
+    #[tokio::test]
+    async fn every_status_is_a_reply_with_its_headers_and_no_body() {
+        for (status, line) in [
+            (304, "304 Not Modified"),
+            (401, "401 Unauthorized"),
+            (429, "429 Too Many Requests"),
+        ] {
+            let raw = format!(
+                "HTTP/1.1 {line}
+Retry-After: 30
+Content-Length: 9
+Connection: close
+
+some text"
+            )
+            .into_bytes();
+            let (port, _) = serve(raw).await;
+            let url = format!("http://127.0.0.1:{port}/x");
+            let got = fetch_reply(&web().client, &get_request(&url, &[]))
+                .await
+                .unwrap();
+            assert_eq!(got.status, status);
+            assert_eq!(got.header("retry-after"), Some("30"));
+            assert!(got.body.is_empty(), "{status}: no body for a non-2xx");
+        }
+    }
+
+    #[test]
+    fn the_authorization_header_goes_to_the_github_api_and_to_nothing_else() {
+        let auth = [("Authorization", "Bearer secret")];
+        let ask = |url| HttpWeb::allowed(&get_request(url, &auth));
+        assert!(ask("https://api.github.com/graphql"));
+        assert!(!ask(
+            "https://api.stm.info/pub/od/i3/v2/messages/etatservice"
+        ));
+        assert!(!ask("https://external.transitapp.com/v4/public/x"));
+        assert!(!ask("https://api.github.com.evil.example/graphql"));
+        assert!(!ask("http://api.github.com/graphql"));
+        // The other services' own key headers are unaffected.
+        let key = [("apiKey", "k")];
+        assert!(HttpWeb::allowed(&get_request(
+            "https://api.stm.info/x",
+            &key
+        )));
     }
 }

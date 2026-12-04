@@ -18,6 +18,7 @@ use bureau_core::throttle::WarnBudget;
 use bureau_providers::dispatch::Dispatcher;
 use bureau_providers::flash::FlashLights;
 use bureau_providers::focus::system_focus;
+use bureau_providers::github::{Github, GithubConfig, GithubFeed};
 use bureau_providers::handler::CompanionHandler;
 use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::shortcut::ShortcutRunner;
@@ -56,6 +57,9 @@ pub struct Assembly {
     /// and stops: no `transit` capability. Built once: its call budget, backoff and last reading
     /// outlive a session.
     transit: Option<Arc<dyn TransitRead>>,
+    /// The GitHub tab's source (`[github]` with a token), None otherwise: no `github` capability.
+    /// Built once: its held values, ETags and rate-limit state outlive a session.
+    github: Option<Arc<Github>>,
     /// Built once: its rate limiter and stuck-worker gates must outlive a session, or a board
     /// that reconnects after each burst would get fresh allowances. Only the media refresher
     /// (tied to a session's feeds) is swapped in by `parts`.
@@ -76,7 +80,11 @@ impl Assembly {
             let web: Arc<dyn WebGet> = Arc::new(crate::web_http::HttpWeb::new()?);
             Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
         });
-        Self::with_parts(
+        let github = github_source(cfg, &|name| Token::new(crate::secret(name)), &|| {
+            let web: Arc<dyn WebGet> = Arc::new(crate::web_http::HttpWeb::new()?);
+            Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
+        });
+        let mut assembly = Self::with_parts(
             stats,
             cfg,
             dir,
@@ -84,7 +92,9 @@ impl Assembly {
             system_shortcuts(),
             system_focus(),
             transit,
-        )
+        );
+        assembly.github = github;
+        assembly
     }
 
     fn with_parts(
@@ -148,6 +158,7 @@ impl Assembly {
             claude,
             flash,
             transit,
+            github: None,
             dispatcher,
             handler_warnings: Arc::default(),
             bad_messages: Arc::default(),
@@ -193,6 +204,10 @@ impl Assembly {
         if let Some(transit) = &self.transit {
             let transit = transit.clone();
             specs.push(spec(move || Box::new(TransitFeed::new(transit.clone()))));
+        }
+        if let Some(github) = &self.github {
+            let github = github.clone();
+            specs.push(spec(move || Box::new(GithubFeed::new(github.clone()))));
         }
         let feeds = FeedSet::new(specs);
         let diag = self.diag.clone();
@@ -273,6 +288,31 @@ fn transit_source(
         Choice::Stm(stm) => Arc::new(StmTransit::new(stm, web, clock)),
     };
     source.available().then_some(source)
+}
+
+/// The GitHub source: `[github]` in config.toml with a token (looked up by name only when the
+/// section is there). Without a token the source is off, as in Python (its capability is absent).
+/// Anything wrong with the settings is logged here.
+fn github_source(
+    cfg: &Config,
+    token: &dyn Fn(&str) -> Token,
+    plumbing: &dyn Fn() -> Plumbing,
+) -> Option<Arc<Github>> {
+    let mut notes = Vec::new();
+    let config = GithubConfig::from_table(&cfg.rest, || token("github"), &mut notes);
+    for note in notes {
+        tracing::warn!("{note}");
+    }
+    if config.token.is_empty() {
+        return None;
+    }
+    match plumbing() {
+        Ok((web, clock)) => Some(Arc::new(Github::new(config, web, clock))),
+        Err(why) => {
+            tracing::warn!("GitHub is off: {why}");
+            None
+        }
+    }
 }
 
 #[cfg(test)]
@@ -738,5 +778,74 @@ enabled = 1
             serde_json::Value::Object(decoded.data),
             json!({"departures": [{"route": "117", "label": "O'Brien / de Salaberry", "minutes": [4, 14]}]})
         );
+    }
+
+    // ---- the GitHub tab and the uptime list ---------------------------------------------
+
+    use std::cell::Cell;
+
+    /// (source, whether the token was looked up, whether the HTTPS plumbing was made).
+    fn github_for(text: &str, token: &str) -> (Option<Arc<Github>>, bool, bool) {
+        let cfg = parse(text).unwrap();
+        let (asked, built) = (Cell::new(false), Cell::new(false));
+        let got = github_source(
+            &cfg,
+            &|name| {
+                assert_eq!(name, "github");
+                asked.set(true);
+                Token::new(token)
+            },
+            &|| {
+                built.set(true);
+                Ok((
+                    Arc::new(Recorder::default()) as Arc<dyn WebGet>,
+                    Arc::new(SystemClock::new()) as Arc<dyn Clock>,
+                ))
+            },
+        );
+        (got, asked.get(), built.get())
+    }
+
+    fn caps_of(asm: &Assembly) -> Vec<&'static str> {
+        asm.parts().feeds.capabilities()
+    }
+
+    #[test]
+    fn github_needs_its_section_and_a_token() {
+        let (none, asked, built) = github_for(
+            "[[shortcuts]]
+id=\"a\"
+kind=\"lock\"
+",
+            "t",
+        );
+        assert!(
+            none.is_none() && !asked && !built,
+            "no section: nothing is looked up"
+        );
+        let (none, asked, built) = github_for(
+            "[github]
+repos = [\"a/b\"]
+",
+            "",
+        );
+        assert!(
+            none.is_none() && asked && !built,
+            "no token: no client is made"
+        );
+        let (some, _, built) = github_for(
+            "[github]
+",
+            "t",
+        );
+        assert!(
+            some.is_some() && built,
+            "a token alone is enough (no repos needed)"
+        );
+
+        let mut asm = with_config("", None);
+        assert!(!caps_of(&asm).contains(&"github"));
+        asm.github = some;
+        assert_eq!(caps_of(&asm), ["github"]);
     }
 }

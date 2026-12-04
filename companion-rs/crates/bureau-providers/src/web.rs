@@ -1,4 +1,4 @@
-//! What the integrations that talk to a web service share: one blocking GET, the clock, and
+//! What the integrations that talk to a web service share: one blocking request, the clock, and
 //! when to try again after a failure (net.py `http_get` and `Backoff`).
 //!
 //! The service sources (Transit, STM) take a `WebGet` and a `Clock` instead of making requests and
@@ -46,6 +46,71 @@ pub trait WebGet: Send + Sync {
         max_bytes: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, WebError>;
+
+    /// The general form: a body may be sent, and every HTTP status comes back as a reply (an
+    /// `Err` is only for an exchange that gave no answer). The default is `get` for a GET, with
+    /// no headers back, and refuses a POST; the real door and test fakes override it.
+    fn call(&self, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
+        if request.method != Method::Get || request.body.is_some() {
+            return Err(WebError::Failed("this web door only does GET".into()));
+        }
+        match self.get(
+            request.url,
+            request.headers,
+            request.max_bytes,
+            request.timeout,
+        ) {
+            Ok(body) => Ok(WebReply {
+                status: 200,
+                headers: Vec::new(),
+                body,
+            }),
+            Err(WebError::Status(status)) => Ok(WebReply {
+                status,
+                ..WebReply::default()
+            }),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// How a request is sent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Method {
+    Get,
+    Post,
+}
+
+/// A request that needs more than `WebGet::get`: a body to send, or the reply's status and headers
+/// back (GitHub: GraphQL is a POST, `ETag` and the rate-limit headers are in the reply).
+#[derive(Debug, Clone, Copy)]
+pub struct WebRequest<'a> {
+    pub method: Method,
+    pub url: &'a str,
+    pub headers: &'a [(&'a str, &'a str)],
+    pub body: Option<&'a [u8]>,
+    pub max_bytes: usize,
+    pub timeout: Duration,
+}
+
+/// The answer to a `WebRequest`: the status whatever it is (the caller decides what a 304, a 401
+/// or a 429 means), the reply's headers (names in lower case), and the body, which is read only
+/// for a 2xx status (any other status has an empty body).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WebReply {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+impl WebReply {
+    /// The first header called `name` (give it in lower case).
+    pub fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    }
 }
 
 /// Time as the integrations need it.

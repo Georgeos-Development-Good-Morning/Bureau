@@ -1,0 +1,683 @@
+//! GitHub parsing, ETags, rate limits and the 401 stop, with recorded-shape replies and a fake
+//! web door (never the real API). Parsing ported from companion/tests/test_github_lights.py.
+
+use super::*;
+use crate::web::fakes::FakeClock;
+use std::sync::Mutex;
+
+const LEVELS: [&str; 5] = [
+    "NONE",
+    "FIRST_QUARTILE",
+    "SECOND_QUARTILE",
+    "THIRD_QUARTILE",
+    "FOURTH_QUARTILE",
+];
+
+/// A GraphQL reply for a list of daily counts, oldest first, split into weeks of 7.
+fn calendar(counts: &[i64]) -> Value {
+    let days: Vec<Value> = counts
+        .iter()
+        .map(|&c| json!({"contributionCount": c, "contributionLevel": LEVELS[c.min(4) as usize]}))
+        .collect();
+    let weeks: Vec<Value> = days
+        .chunks(7)
+        .map(|w| json!({"contributionDays": w}))
+        .collect();
+    json!({"data": {"viewer": {"login": "octo", "contributionsCollection": {
+        "contributionCalendar": {"totalContributions": counts.iter().sum::<i64>(), "weeks": weeks}}}}})
+}
+
+#[test]
+fn contributions_weeks_total_and_streak() {
+    let mut counts = vec![0; 7];
+    counts.extend([1, 2, 3, 4, 9, 0, 1, 2, 1, 1]);
+    let out = parse_contributions(&calendar(&counts)).unwrap();
+    assert_eq!((out.user.as_str(), out.total), ("octo", 24));
+    assert_eq!(out.weeks, ["0000000", "1234401", "211"]); // last week is the short, current one
+    assert_eq!(out.streak, 4); // 1, then 2 1 1
+}
+
+#[test]
+fn streak_is_not_zero_before_todays_first_commit() {
+    assert_eq!(
+        parse_contributions(&calendar(&[1, 1, 1, 0]))
+            .unwrap()
+            .streak,
+        3
+    );
+    assert_eq!(
+        parse_contributions(&calendar(&[1, 1, 0, 0]))
+            .unwrap()
+            .streak,
+        0
+    );
+}
+
+#[test]
+fn contributions_keep_only_the_last_20_weeks_and_junk_is_an_error_not_zeros() {
+    let long = parse_contributions(&calendar(&[1; 7 * 53])).unwrap();
+    assert_eq!(long.weeks.len(), 20);
+    for junk in [
+        Value::Null,
+        json!({}),
+        json!({"data": null}),
+        json!({"data": {"viewer": null}}),
+        json!({"data": {"viewer": {"login": "x"}}}),
+    ] {
+        assert!(parse_contributions(&junk).is_err(), "{junk}");
+    }
+    let e =
+        parse_contributions(&json!({"errors": [{"message": "API rate limit\u{1b}[31m exceeded"}]}))
+            .unwrap_err();
+    assert!(e.contains("rate limit") && !e.contains('\u{1b}'), "{e}");
+}
+
+#[test]
+fn ci_status() {
+    let run = |status: &str, conclusion: Value| json!({"workflow_runs": [{"status": status, "conclusion": conclusion}]});
+    assert_eq!(parse_ci(&run("completed", json!("success"))), "success");
+    assert_eq!(parse_ci(&run("completed", json!("failure"))), "failure");
+    assert_eq!(parse_ci(&run("completed", json!("timed_out"))), "failure");
+    assert_eq!(
+        parse_ci(&run("completed", json!("startup_failure"))),
+        "failure"
+    );
+    assert_eq!(parse_ci(&run("completed", json!("cancelled"))), "unknown");
+    assert_eq!(parse_ci(&run("in_progress", Value::Null)), "running");
+    assert_eq!(parse_ci(&run("queued", Value::Null)), "running");
+    assert_eq!(parse_ci(&json!({"workflow_runs": []})), "unknown");
+    assert_eq!(parse_ci(&Value::Null), "unknown");
+}
+
+#[test]
+fn a_total_count_must_be_a_count() {
+    assert_eq!(total_count(&json!({"total_count": 3})), Ok(3));
+    assert_eq!(total_count(&json!({"total_count": 0})), Ok(0));
+    for bad in [
+        json!({}),
+        json!({"total_count": -1}),
+        json!({"total_count": true}),
+        json!({"total_count": "3"}),
+        json!({"total_count": 1.5}),
+        json!([]),
+    ] {
+        assert!(total_count(&bad).is_err(), "{bad}");
+    }
+}
+
+#[test]
+fn only_owner_slash_name_is_a_repo() {
+    for ok in ["me/app", "a-b/c_d.e", "Org/x"] {
+        assert!(valid_repo(ok), "{ok}");
+    }
+    for bad in [
+        "",
+        "app",
+        "me/",
+        "/app",
+        "a/b/c",
+        "me/app\n",
+        "me/ap p",
+        "../x",
+        "me/..",
+        "a/.",
+        "me/a..b",
+        "me/ä",
+        "me/app?x=1",
+        "me/app#",
+        "https://x/y",
+    ] {
+        assert!(!valid_repo(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn the_search_text_is_quoted_as_python_does() {
+    assert_eq!(
+        quote("is:open is:pr author:@me"),
+        "is%3Aopen%20is%3Apr%20author%3A%40me"
+    );
+    assert_eq!(quote("a/b-c_d.e~"), "a/b-c_d.e~");
+}
+
+// ---- the web door the tests use ----------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct Asked {
+    method: Method,
+    url: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+}
+
+impl Asked {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers
+            .iter()
+            .find(|(n, _)| n.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
+    }
+}
+
+type Responder = Box<dyn Fn(&Asked) -> Result<WebReply, WebError> + Send + Sync>;
+
+struct Fake {
+    asked: Mutex<Vec<Asked>>,
+    responder: Mutex<Responder>,
+}
+
+impl Fake {
+    fn new(
+        responder: impl Fn(&Asked) -> Result<WebReply, WebError> + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            asked: Mutex::default(),
+            responder: Mutex::new(Box::new(responder)),
+        })
+    }
+    fn answer(
+        &self,
+        responder: impl Fn(&Asked) -> Result<WebReply, WebError> + Send + Sync + 'static,
+    ) {
+        *self.responder.lock().unwrap() = Box::new(responder);
+    }
+    fn asked(&self) -> Vec<Asked> {
+        self.asked.lock().unwrap().clone()
+    }
+    fn count(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+impl WebGet for Fake {
+    fn get(&self, _: &str, _: &[(&str, &str)], _: usize, _: Duration) -> Result<Vec<u8>, WebError> {
+        Err(WebError::Failed("tests use call".into()))
+    }
+    fn call(&self, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
+        let asked = Asked {
+            method: request.method,
+            url: request.url.to_owned(),
+            headers: request
+                .headers
+                .iter()
+                .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+                .collect(),
+            body: request
+                .body
+                .map(|b| String::from_utf8_lossy(b).into_owned()),
+        };
+        self.asked.lock().unwrap().push(asked.clone());
+        (self.responder.lock().unwrap())(&asked)
+    }
+}
+
+fn ok(body: &Value) -> Result<WebReply, WebError> {
+    Ok(WebReply {
+        status: 200,
+        headers: Vec::new(),
+        body: body.to_string().into_bytes(),
+    })
+}
+
+fn status(code: u16, headers: &[(&str, &str)]) -> Result<WebReply, WebError> {
+    Ok(WebReply {
+        status: code,
+        headers: headers
+            .iter()
+            .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
+            .collect(),
+        body: Vec::new(),
+    })
+}
+
+fn with_etag(mut reply: Result<WebReply, WebError>, etag: &str) -> Result<WebReply, WebError> {
+    if let Ok(r) = &mut reply {
+        r.headers.push(("etag".into(), etag.into()));
+    }
+    reply
+}
+
+const TOKEN: &str = "ghp_SECRETSECRETSECRET";
+
+fn source(web: &Arc<Fake>, clock: &Arc<FakeClock>, repos: &[&str]) -> Github {
+    Github::new(
+        GithubConfig {
+            token: Token::new(TOKEN),
+            repos: repos.iter().map(|r| (*r).to_owned()).collect(),
+        },
+        web.clone(),
+        clock.clone(),
+    )
+}
+
+/// What GitHub says: a calendar, counts by search, CI by repo.
+fn github_says(a: &Asked) -> Result<WebReply, WebError> {
+    if a.url.ends_with("/graphql") {
+        return ok(&calendar(&[1, 2]));
+    }
+    if a.url.contains("/search/issues") {
+        let n = if a.url.contains("author") { 3 } else { 1 };
+        return with_etag(ok(&json!({"total_count": n})), "\"s1\"");
+    }
+    if a.url.contains("/repos/me/broken/") {
+        return status(404, &[]);
+    }
+    with_etag(
+        ok(&json!({"workflow_runs": [{"status": "completed", "conclusion": "success"}]})),
+        "\"c1\"",
+    )
+}
+
+// ---- reading -----------------------------------------------------------------------------------
+
+#[test]
+fn a_read_makes_the_payload_and_leaves_out_what_failed() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(1_000.0));
+    let out = source(&web, &clock, &["me/app", "me/broken"]).read();
+    assert_eq!(
+        Value::Object(out),
+        json!({
+            "user": "octo", "total": 3, "streak": 2, "weeks": ["12"],
+            "counts": {"prs": 3, "reviews": 1, "issues": 1},
+            "ci": [{"repo": "app", "status": "success"}, {"repo": "broken", "status": "unknown"}],
+        })
+    );
+}
+
+#[test]
+fn every_request_carries_the_token_in_a_header_and_nowhere_else() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    source(&web, &clock, &["me/app"]).read();
+    let all = web.asked();
+    assert_eq!(all.len(), 1 + 3 + 1);
+    for a in &all {
+        assert!(a.url.starts_with("https://api.github.com/"), "{}", a.url);
+        assert_eq!(
+            a.header("authorization"),
+            Some(format!("Bearer {TOKEN}").as_str())
+        );
+        assert!(
+            !a.url.contains("SECRET") && !a.body.clone().unwrap_or_default().contains("SECRET")
+        );
+        assert_eq!(a.header("x-github-api-version"), Some("2022-11-28"));
+    }
+    assert_eq!(all[0].method, Method::Post);
+    assert!(
+        all[0]
+            .body
+            .as_deref()
+            .unwrap()
+            .contains("contributionCalendar")
+    );
+    assert_eq!(all[0].header("content-type"), Some("application/json"));
+    assert!(
+        all[1]
+            .url
+            .contains("/search/issues?per_page=1&q=is%3Aopen%20is%3Apr%20author%3A%40me")
+    );
+    assert!(
+        all[4]
+            .url
+            .ends_with("/repos/me/app/actions/runs?per_page=1")
+    );
+}
+
+#[test]
+fn bad_repos_are_left_out_and_four_are_kept() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    let repos = ["a/1", "../x", "a/2", "nope", "a/3", "a/4", "a/5"];
+    let out = source(&web, &clock, &repos).read();
+    let names: Vec<_> = out["ci"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["repo"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["1", "2", "3", "4"]);
+    assert!(web.asked().iter().all(|a| !a.url.contains("..")));
+}
+
+#[test]
+fn no_repos_still_gives_the_chart_and_counts() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    let out = source(&web, &clock, &[]).read();
+    assert!(out.contains_key("user") && out.contains_key("counts") && !out.contains_key("ci"));
+}
+
+#[test]
+fn nothing_works_without_a_token_and_the_capability_is_absent() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    let none = Github::new(GithubConfig::default(), web.clone(), clock.clone());
+    assert!(!none.available());
+    let feed = GithubFeed::new(Arc::new(none));
+    assert!(feed.capabilities().is_empty());
+    let with = GithubFeed::new(Arc::new(source(&web, &clock, &[])));
+    assert_eq!(with.capabilities(), vec!["github"]);
+}
+
+#[test]
+fn the_feed_keeps_pythons_period_and_policy() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    let p = GithubFeed::new(Arc::new(source(&web, &clock, &[]))).policy();
+    assert_eq!(p.period, Duration::from_secs(300));
+    assert!(p.always && p.backoff && !p.steady);
+}
+
+// ---- ETags -------------------------------------------------------------------------------------
+
+#[test]
+fn a_304_keeps_the_value_and_only_the_rest_parts_are_conditional() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    let gh = source(&web, &clock, &["me/app"]);
+    let first = gh.read();
+    assert!(
+        web.asked()
+            .iter()
+            .all(|a| a.header("if-none-match").is_none())
+    );
+
+    web.answer(|a| {
+        if a.url.ends_with("/graphql") {
+            ok(&calendar(&[1, 2]))
+        } else {
+            status(304, &[])
+        }
+    });
+    clock.advance(300.0);
+    let second = gh.read();
+    assert_eq!(first, second, "a 304 gives the held values back");
+    let asked = web.asked();
+    let again = &asked[5..];
+    assert_eq!(again.len(), 5);
+    assert!(
+        again[0].header("if-none-match").is_none(),
+        "GraphQL is never conditional"
+    );
+    assert_eq!(again[1].header("if-none-match"), Some("\"s1\""));
+    assert_eq!(again[4].header("if-none-match"), Some("\"c1\""));
+}
+
+#[test]
+fn a_changed_reply_replaces_the_held_one_and_its_etag() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    let gh = source(&web, &clock, &[]);
+    gh.read();
+    web.answer(|a| {
+        if a.url.ends_with("/graphql") {
+            ok(&calendar(&[1]))
+        } else {
+            with_etag(ok(&json!({"total_count": 9})), "\"s2\"")
+        }
+    });
+    let out = gh.read();
+    assert_eq!(out["counts"]["prs"], json!(9));
+    web.answer(|_| status(304, &[]));
+    clock.advance(1.0);
+    gh.read();
+    assert_eq!(
+        web.asked().last().unwrap().header("if-none-match"),
+        Some("\"s2\"")
+    );
+}
+
+#[test]
+fn a_304_for_something_never_held_is_a_failure_not_a_value() {
+    let (web, clock) = (Fake::new(|_| status(304, &[])), FakeClock::at(0.0));
+    let out = source(&web, &clock, &["me/app"]).read();
+    assert!(!out.contains_key("counts"));
+    assert_eq!(out["ci"], json!([{"repo": "app", "status": "unknown"}]));
+}
+
+// ---- a refused token ---------------------------------------------------------------------------
+
+#[test]
+fn a_401_stops_the_feed_after_one_request_and_it_stays_stopped() {
+    let (web, clock) = (Fake::new(|_| status(401, &[])), FakeClock::at(0.0));
+    let gh = source(&web, &clock, &["me/app"]);
+    // Nothing is known: only the CI row, as "unknown" (never a made-up success).
+    let nothing = json!({"ci": [{"repo": "app", "status": "unknown"}]});
+    assert_eq!(Value::Object(gh.read()), nothing);
+    assert_eq!(
+        web.count(),
+        1,
+        "the other parts are not tried with a refused token"
+    );
+    for _ in 0..5 {
+        clock.advance(300.0);
+        assert_eq!(Value::Object(gh.read()), nothing);
+    }
+    assert_eq!(web.count(), 1, "no retry, however many rounds pass");
+}
+
+#[test]
+fn a_401_in_the_middle_stops_the_rest_but_keeps_what_was_read() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    let gh = source(&web, &clock, &[]);
+    let first = gh.read();
+    web.answer(|a| {
+        if a.url.contains("review-requested") || a.url.contains("review%2Drequested") {
+            status(401, &[])
+        } else {
+            github_says(a)
+        }
+    });
+    clock.advance(300.0);
+    let before = web.count();
+    let out = gh.read();
+    // graphql and "prs" were asked, then "reviews" was refused and "issues" was not asked.
+    assert_eq!(web.count() - before, 3);
+    assert_eq!(
+        out, first,
+        "the held values still show (they are under an hour old)"
+    );
+}
+
+// ---- rate limits -------------------------------------------------------------------------------
+
+#[test]
+fn no_quota_left_holds_everything_back_until_the_reset_and_values_stay() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(10_000.0));
+    let gh = source(&web, &clock, &["me/app"]);
+    let first = gh.read();
+    web.answer(|_| {
+        status(
+            403,
+            &[
+                ("x-ratelimit-remaining", "0"),
+                ("x-ratelimit-reset", "10120"),
+            ],
+        )
+    });
+    clock.advance(300.0); // wall 10300: the reset below is in the past, so a 1 s hold only
+    gh.read();
+    let used = web.count();
+    // the first limited reply held the feed back; a later round (after the hold) asks again
+    web.answer(github_says);
+    clock.advance(2.0);
+    assert_eq!(gh.read(), first);
+    assert!(web.count() > used);
+}
+
+#[test]
+fn a_limit_in_the_future_is_waited_out_without_asking() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(10_000.0));
+    let gh = source(&web, &clock, &["me/app"]);
+    let first = gh.read();
+    web.answer(|_| status(429, &[("retry-after", "120")]));
+    clock.advance(300.0);
+    let before = web.count();
+    assert_eq!(gh.read(), first, "the last good values show");
+    assert_eq!(
+        web.count() - before,
+        1,
+        "one request found the limit, the rest were not asked"
+    );
+    for secs in [60.0, 50.0] {
+        clock.advance(secs);
+        gh.read();
+        assert_eq!(web.count() - before, 1, "still inside the 120 s");
+    }
+    web.answer(github_says);
+    clock.advance(30.0);
+    gh.read();
+    assert!(
+        web.count() - before > 1,
+        "asked again once the wait is over"
+    );
+}
+
+#[test]
+fn the_last_request_of_a_quota_holds_until_the_reset() {
+    let (web, clock) = (
+        Fake::new(|a| {
+            let mut r = github_says(a)?;
+            r.headers.push(("x-ratelimit-remaining".into(), "0".into()));
+            r.headers.push(("x-ratelimit-reset".into(), "1600".into()));
+            Ok(r)
+        }),
+        FakeClock::at(1_000.0),
+    );
+    let gh = source(&web, &clock, &[]);
+    let first = gh.read();
+    assert_eq!(
+        web.count(),
+        1,
+        "the first reply said nothing is left: the counts are not asked"
+    );
+    assert!(first.contains_key("user") && !first.contains_key("counts"));
+    clock.advance(300.0);
+    gh.read();
+    assert_eq!(web.count(), 1);
+    clock.advance(301.0); // past the reset
+    gh.read();
+    assert!(web.count() > 1);
+}
+
+#[test]
+fn a_plain_403_is_a_failure_of_that_part_not_a_limit() {
+    let (web, clock) = (
+        Fake::new(|a| {
+            if a.url.contains("/search/") {
+                status(403, &[])
+            } else {
+                github_says(a)
+            }
+        }),
+        FakeClock::at(0.0),
+    );
+    let out = source(&web, &clock, &["me/app"]).read();
+    assert!(!out.contains_key("counts"));
+    assert_eq!(out["ci"], json!([{"repo": "app", "status": "success"}]));
+    assert_eq!(web.count(), 1 + 3 + 1, "every part was still tried");
+}
+
+#[test]
+fn hold_for_reads_the_headers() {
+    let reply = |code: u16, h: &[(&str, &str)]| status(code, h).unwrap();
+    assert_eq!(hold_for(&reply(200, &[]), 0.0), None);
+    assert_eq!(
+        hold_for(&reply(200, &[("x-ratelimit-remaining", "4999")]), 0.0),
+        None
+    );
+    assert_eq!(hold_for(&reply(429, &[]), 0.0), Some(60.0));
+    assert_eq!(
+        hold_for(&reply(403, &[("retry-after", "30")]), 0.0),
+        Some(30.0)
+    );
+    assert_eq!(
+        hold_for(&reply(200, &[("retry-after", "30")]), 0.0),
+        None,
+        "only on an error"
+    );
+    let spent = [
+        ("x-ratelimit-remaining", "0"),
+        ("x-ratelimit-reset", "1100"),
+    ];
+    assert_eq!(hold_for(&reply(200, &spent), 1000.0), Some(100.0));
+    assert_eq!(
+        hold_for(&reply(200, &spent), 2000.0),
+        Some(1.0),
+        "a reset in the past"
+    );
+    let far = [
+        ("x-ratelimit-remaining", "0"),
+        ("x-ratelimit-reset", "999999"),
+    ];
+    assert_eq!(
+        hold_for(&reply(200, &far), 0.0),
+        Some(3600.0),
+        "never more than an hour"
+    );
+    assert_eq!(
+        hold_for(&reply(200, &[("x-ratelimit-remaining", "0")]), 0.0),
+        Some(60.0)
+    );
+    assert_eq!(hold_for(&reply(403, &[("retry-after", "junk")]), 0.0), None);
+}
+
+// ---- failures ----------------------------------------------------------------------------------
+
+#[test]
+fn a_failed_part_keeps_its_last_value_for_an_hour_and_then_goes() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    let gh = source(&web, &clock, &["me/app"]);
+    let first = gh.read();
+    web.answer(|_| Err(WebError::Failed("couldn't reach api.github.com".into())));
+    clock.advance(300.0);
+    assert_eq!(gh.read(), first);
+    clock.advance(3300.0); // 3600 s after the good read: still kept
+    assert_eq!(gh.read(), first);
+    clock.advance(1.0);
+    let out = gh.read();
+    assert!(!out.contains_key("user") && !out.contains_key("counts"));
+    assert_eq!(out["ci"], json!([{"repo": "app", "status": "unknown"}]));
+}
+
+#[test]
+fn a_reply_that_is_not_json_or_has_no_calendar_is_a_failure() {
+    let (web, clock) = (
+        Fake::new(|a| {
+            if a.url.ends_with("/graphql") {
+                ok(&json!({"errors": [{"message": "Resource protected by SAML"}]}))
+            } else {
+                Ok(WebReply {
+                    status: 200,
+                    body: b"<html>".to_vec(),
+                    ..WebReply::default()
+                })
+            }
+        }),
+        FakeClock::at(0.0),
+    );
+    let out = source(&web, &clock, &["me/app"]).read();
+    assert!(!out.contains_key("user") && !out.contains_key("counts"));
+    assert_eq!(out["ci"], json!([{"repo": "app", "status": "unknown"}]));
+}
+
+// ---- config ------------------------------------------------------------------------------------
+
+#[test]
+fn the_github_section_gives_repos_and_a_token_only_when_it_is_there() {
+    let table = |t: &str| t.parse::<toml::Table>().unwrap();
+    let mut notes = Vec::new();
+    let cfg = GithubConfig::from_table(
+        &table("[other]\nx = 1\n"),
+        || panic!("not asked"),
+        &mut notes,
+    );
+    assert!(cfg.token.is_empty() && cfg.repos.is_empty() && notes.is_empty());
+
+    let cfg = GithubConfig::from_table(
+        &table("[github]\nrepos = [\"you/project\", 5]\n"),
+        || Token::new("t"),
+        &mut notes,
+    );
+    assert_eq!(cfg.repos, ["you/project", "5"], "like Python's str(r)");
+    assert!(notes.is_empty());
+
+    let cfg = GithubConfig::from_table(&table("[github]\n"), || Token::new(""), &mut notes);
+    assert!(cfg.repos.is_empty());
+    assert_eq!(notes.len(), 1);
+    assert!(notes[0].contains("no token") && notes[0].contains("set-github-token"));
+    assert!(!format!("{cfg:?}").contains("ghp_"));
+}
