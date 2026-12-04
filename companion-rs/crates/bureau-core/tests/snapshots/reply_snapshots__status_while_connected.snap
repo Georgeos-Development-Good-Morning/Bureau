@@ -1,0 +1,56 @@
+---
+source: crates/bureau-core/tests/reply_snapshots.rs
+expression: status(i)
+---
+{
+  "version": "0.3.0",
+  "state": "running",
+  "detail": "",
+  "paired": true,
+  "board_host": "bureau.local",
+  "board_firmware": "0.2.8029",
+  "board_report_age_s": 10,
+  "connected_for_s": 8040,
+  "board_signal_dbm": -49,
+  "feeds": [
+    {
+      "name": "media",
+      "last_ok_age_s": 0,
+      "error": null,
+      "detail": "Playing"
+    },
+    {
+      "name": "github",
+      "last_ok_age_s": null,
+      "error": "rate limited (next try in 60 s)",
+      "detail": null
+    },
+    {
+      "name": "lights",
+      "last_ok_age_s": 12,
+      "error": null,
+      "detail": "1 found, 1 unreachable"
+    }
+  ],
+  "lights": [
+    {
+      "id": "desk",
+      "name": "Desk lamp",
+      "state": "found"
+    },
+    {
+      "id": "tv",
+      "name": "TV",
+      "state": "unreachable"
+    }
+  ],
+  "usage": {
+    "cpu_percent": 0.3,
+    "memory_bytes": 9437184
+  },
+  "update": {
+    "state": "unknown",
+    "version": null,
+    "message": "Not checked yet"
+  }
+}

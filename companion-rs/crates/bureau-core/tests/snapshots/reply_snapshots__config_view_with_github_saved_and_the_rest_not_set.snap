@@ -1,0 +1,59 @@
+---
+source: crates/bureau-core/tests/reply_snapshots.rs
+expression: view
+---
+{
+  "shortcuts": [
+    {
+      "id": "lock",
+      "label": "Lock",
+      "kind": "lock"
+    }
+  ],
+  "lights": [
+    {
+      "id": "desk",
+      "name": "Desk lamp",
+      "kind": "govee"
+    }
+  ],
+  "github": {
+    "configured": true,
+    "repos": [
+      "octo/cat"
+    ]
+  },
+  "transit": {
+    "source": "none",
+    "stops": [],
+    "hours": []
+  },
+  "websites": [
+    {
+      "name": "Blog",
+      "host": "blog.example"
+    }
+  ],
+  "secrets": [
+    {
+      "name": "stm",
+      "label": "STM key",
+      "saved": false
+    },
+    {
+      "name": "transit",
+      "label": "Transit key",
+      "saved": false
+    },
+    {
+      "name": "github",
+      "label": "GitHub token",
+      "saved": true
+    },
+    {
+      "name": "govee",
+      "label": "Govee API key",
+      "saved": false
+    }
+  ]
+}

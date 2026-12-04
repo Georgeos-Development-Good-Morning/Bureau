@@ -1,0 +1,26 @@
+---
+source: crates/bureau-core/tests/reply_snapshots.rs
+expression: "status(input(dir.path(), RunState::Running, Snapshot::default()))"
+---
+{
+  "version": "0.3.0",
+  "state": "running",
+  "detail": "",
+  "paired": true,
+  "board_host": "bureau.local",
+  "board_firmware": null,
+  "board_report_age_s": null,
+  "connected_for_s": null,
+  "board_signal_dbm": null,
+  "feeds": [],
+  "lights": [],
+  "usage": {
+    "cpu_percent": null,
+    "memory_bytes": null
+  },
+  "update": {
+    "state": "unknown",
+    "version": null,
+    "message": "Not checked yet"
+  }
+}
