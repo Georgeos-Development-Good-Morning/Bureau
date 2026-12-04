@@ -21,4 +21,10 @@ for line in sys.stdin:
         dest = f"{out}/{pkg}-{name}.exe"
         shutil.copy(m["executable"], dest)
         print("copied", dest)
+    # the program itself, for the integration tests that start it (run them with the crate folder
+    # as the working directory; they look for ../../target/win/<name>.exe)
+    elif m.get("reason") == "compiler-artifact" and m.get("executable") and kind == "bin":
+        dest = out + "/" + m["target"]["name"] + ".exe"
+        shutil.copy(m["executable"], dest)
+        print("copied", dest)
 ' "$pkg"

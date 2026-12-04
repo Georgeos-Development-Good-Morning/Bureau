@@ -8,6 +8,8 @@ mod firmware;
 mod github_http;
 mod pair;
 mod run;
+#[cfg(test)]
+mod secrets_audit;
 mod self_update;
 mod uptime_http;
 mod web_http;

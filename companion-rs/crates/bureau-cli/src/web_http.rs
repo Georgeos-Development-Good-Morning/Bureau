@@ -69,7 +69,7 @@ impl HttpWeb {
     /// Whether `request` may be sent at all: to this service's host, and with no credential
     /// header but the one this service takes (the Transit and STM key is never sent to GitHub,
     /// nor the GitHub token to either of them).
-    fn allowed(service: Service, request: &WebRequest<'_>) -> bool {
+    pub(crate) fn allowed(service: Service, request: &WebRequest<'_>) -> bool {
         let own = Self::credential_header(service);
         Self::permitted(service, request.url)
             && request.headers.iter().all(|(name, _)| {
@@ -143,7 +143,10 @@ fn failed(host: &str, e: reqwest::Error) -> WebError {
 /// The exchange itself, with no check of where the request goes (`call` does that first; a test
 /// points this at a server of its own). Every status is a reply; the body is read (and capped)
 /// for a 2xx only, so an error status never costs a download.
-async fn fetch_reply(client: &HttpClient, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
+pub(crate) async fn fetch_reply(
+    client: &HttpClient,
+    request: &WebRequest<'_>,
+) -> Result<WebReply, WebError> {
     let (url, max_bytes) = (request.url, request.max_bytes);
     let host = reqwest::Url::parse(url)
         .ok()

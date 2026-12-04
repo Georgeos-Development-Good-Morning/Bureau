@@ -830,3 +830,21 @@ fn a_reply_with_odd_shapes_and_extra_fields_is_still_read() {
     let none: SearchReply = lenient::from_slice(b"[1, 2]").unwrap();
     assert!(super::total_count(&none).is_err());
 }
+
+#[test]
+fn scrub_removes_every_copy_of_the_token_and_leaves_other_bodies_alone() {
+    let body = br#"{"message":"bad ghp_abc, really ghp_abc"}"#;
+    let got = scrub(body, b"ghp_abc");
+    assert_eq!(
+        got.as_ref(),
+        br#"{"message":"bad <token>, really <token>"}"#.as_slice()
+    );
+    assert!(matches!(
+        scrub(b"nothing here", b"ghp_abc"),
+        std::borrow::Cow::Borrowed(_)
+    ));
+    assert!(matches!(
+        scrub(b"anything", b""),
+        std::borrow::Cow::Borrowed(_)
+    ));
+}

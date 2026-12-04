@@ -169,6 +169,18 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         "bureau-core/tests/token_not_logged.rs",
         &[("client_async", 1), ("ws://", 1)],
     ),
+    // The secrets audit (task D9), test only, not shipped, loopback only: the program's own
+    // `build_client` and `HttpClient` (the services' door, rerouted to a loopback server at the
+    // last step), and a websocket client over an in-memory stream to a fake board.
+    (
+        "bureau-cli/src/secrets_audit.rs",
+        &[
+            ("HttpClient", 2),
+            ("build_client", 2),
+            ("client_async", 1),
+            ("ws://", 1),
+        ],
+    ),
 ];
 
 const LOCK_FORBIDDEN: &[&str] = &["native-tls", "openssl", "openssl-sys", "webpki-roots"];

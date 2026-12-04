@@ -247,13 +247,13 @@ impl Assembly {
 
 /// The web client (a door for one `Service`) and clock a source needs, made only when one is
 /// wanted (so that a computer with no Transit settings never builds an HTTPS client).
-type Plumbing = Result<(Arc<dyn WebGet>, Arc<dyn Clock>), String>;
+pub(crate) type Plumbing = Result<(Arc<dyn WebGet>, Arc<dyn Clock>), String>;
 
 /// One source for the Transit tab: the Transit app's API when `[transit_app]` has a key and
 /// stops, else STM's (`[transit]`), as Python's Companion chooses. `key` looks a secret up by
 /// name (only asked for when its section is in config.toml). Anything wrong with the settings is
 /// logged here; a source with nothing to show is None.
-fn transit_source(
+pub(crate) fn transit_source(
     cfg: &Config,
     dir: &Path,
     key: &dyn Fn(&str) -> Token,
@@ -308,7 +308,7 @@ fn transit_source(
 /// The GitHub source: `[github]` in config.toml with a token (looked up by name only when the
 /// section is there). Without a token the source is off, as in Python (its capability is absent).
 /// Anything wrong with the settings is logged here.
-fn github_source(
+pub(crate) fn github_source(
     cfg: &Config,
     token: &dyn Fn(&str) -> Token,
     plumbing: &dyn Fn(Service) -> Plumbing,
@@ -331,7 +331,7 @@ fn github_source(
 }
 
 /// The website checks of `[[sites]]`: None when there are none (no HTTPS client is built then).
-fn uptime_source(
+pub(crate) fn uptime_source(
     cfg: &Config,
     probe: &dyn Fn() -> Result<Arc<dyn Probe>, String>,
 ) -> Option<Arc<Uptime>> {

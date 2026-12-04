@@ -1,0 +1,642 @@
+//! Task D9, the part that needs this crate's own HTTP doors: no secret in the logs, whatever
+//! the integrations meet.
+//!
+//! Every secret of `bureau_core::secrets::SECRETS` gets a made-up value (`fake_secrets`), kept
+//! in an in-memory keychain and handed out the way `main::secret` hands out the real ones. Then
+//! each integration feed (the Transit app, STM, GitHub, the uptime checks, the lights) runs
+//! inside a real session against an in-process fake board, under the program's own logging
+//! filter (`bureau_core::logging::subscriber`) at TRACE for every target, against loopback
+//! servers that answer 200, 401, 500, a redirect, and a reply that echoes every secret back.
+//! The captured log, and what reached the board, must hold no secret in any of the forms
+//! `fake_secrets::variants` knows (as is, percent-encoded, hex, base64...).
+//!
+//! `tests/secrets_never_appear.rs` does the same for the whole program: `bureau doctor` and
+//! `bureau run`, as processes, with the secrets in the environment.
+//!
+//! Nothing here leaves this computer: every address is 127.0.0.1, and no real credential is
+//! read (the keychain is a `MemoryStore`).
+
+use std::io;
+use std::net::UdpSocket;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Duration;
+
+use bureau_core::config::parse;
+use bureau_core::feed::{Feed, FeedSet, spec};
+use bureau_core::keyring::{Keyring, MemoryStore};
+use bureau_core::lights::LightConfig;
+use bureau_core::protocol::{Hello, hello};
+use bureau_core::secrets::{KEYRING_SERVICE, SECRETS, Token, by_name};
+use bureau_core::session::{self, Extras, IgnoreBoard};
+use bureau_providers::govee::Ports;
+use bureau_providers::lights::{Lights, LightsFeed};
+use bureau_providers::transit::{TransitFeed, TransitRead};
+use bureau_providers::uptime::{Probe, UptimeFeed};
+use bureau_providers::web::{Clock, Service, SystemClock, WebError, WebGet, WebReply, WebRequest};
+use futures_util::{SinkExt, StreamExt};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
+use tokio_tungstenite::tungstenite::Message as Ws;
+
+use crate::assemble::{github_source, transit_source, uptime_source};
+use crate::github_http::{HttpClient, build_client};
+use crate::web_http::{HttpWeb, fetch_reply};
+
+#[path = "../tests/common/fake_secrets.rs"]
+mod fake_secrets;
+use fake_secrets::{fake_for, leaks_in, site_key_in_url};
+
+// ---- the capture ---------------------------------------------------------------------------
+
+#[derive(Clone, Default)]
+struct Buf(Arc<Mutex<Vec<u8>>>);
+
+impl io::Write for Buf {
+    fn write(&mut self, data: &[u8]) -> io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(data);
+        Ok(data.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Buf {
+    fn text(&self) -> String {
+        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
+    }
+}
+
+/// The program's logging (`RUST_LOG=trace` and the cap on the HTTP and WebSocket crates), made
+/// the process's own subscriber once: the providers log from threads of their own, which no
+/// thread-local subscriber would see. Whatever else runs in this test binary logs here too,
+/// which can only add lines to search.
+fn capture() -> &'static Buf {
+    static CAPTURE: OnceLock<Buf> = OnceLock::new();
+    CAPTURE.get_or_init(|| {
+        let buf = Buf::default();
+        let w = buf.clone();
+        tracing::subscriber::set_global_default(bureau_core::logging::subscriber(
+            Some("trace"),
+            move || w.clone(),
+        ))
+        .expect("no other test in this binary sets a global subscriber");
+        // tungstenite logs through the `log` crate.
+        let _ = tracing_log::LogTracer::init();
+        buf
+    })
+}
+
+// ---- the made-up keychain ------------------------------------------------------------------
+
+/// A keychain holding every fake, looked up as `main::secret` looks up the real one.
+fn keychain() -> Arc<Keyring<MemoryStore>> {
+    let k = Keyring::new(MemoryStore::default(), KEYRING_SERVICE);
+    for s in SECRETS {
+        k.set(s.keyring_user, fake_for(s.name).unwrap_or(""))
+            .unwrap();
+    }
+    Arc::new(k)
+}
+
+fn key_from(k: &Arc<Keyring<MemoryStore>>) -> impl Fn(&str) -> Token + use<> {
+    let k = k.clone();
+    move |name| {
+        let secret = by_name(name).expect("a secret of SECRETS");
+        Token::new(k.get(secret.keyring_user).unwrap().unwrap_or_default())
+    }
+}
+
+#[test]
+fn every_secret_has_a_fake() {
+    for s in SECRETS {
+        assert!(
+            fake_for(s.name).is_some_and(|v| v.len() >= 20),
+            "the secrets audit has no fake value for `{}`: add one in tests/common/fake_secrets.rs",
+            s.name
+        );
+    }
+    let k = keychain();
+    let get = key_from(&k);
+    for s in SECRETS {
+        assert_eq!(get(s.name).expose(), fake_for(s.name).unwrap());
+    }
+}
+
+// ---- loopback servers ----------------------------------------------------------------------
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Say {
+    Ok,
+    Unauthorized,
+    ServerError,
+    Redirect,
+    /// 200 with every secret written into the body and the headers, as a careless service
+    /// might echo what it was sent.
+    Echo,
+}
+
+const SCENARIOS: [Say; 5] = [
+    Say::Ok,
+    Say::Unauthorized,
+    Say::ServerError,
+    Say::Redirect,
+    Say::Echo,
+];
+
+fn reply(status: &str, headers: &str, body: &str) -> Vec<u8> {
+    format!(
+        "HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes()
+}
+
+/// What a service answers: `ok` is its good reply to `path`. `own` is the credential it was
+/// given, the only secret it could echo.
+fn answer(say: Say, path: &str, port: u16, own: &str, ok: &dyn Fn(&str) -> String) -> Vec<u8> {
+    let secrets = own.to_string();
+    match say {
+        Say::Ok => reply("200 OK", "", &ok(path)),
+        Say::Unauthorized => reply(
+            "401 Unauthorized",
+            &format!("X-Debug: {secrets}\r\nWWW-Authenticate: Bearer realm=\"{secrets}\"\r\n"),
+            &format!("{{\"message\":\"Bad credentials {secrets}\"}}"),
+        ),
+        Say::ServerError => reply(
+            "500 Internal Server Error",
+            &format!("X-Debug: {secrets}\r\n"),
+            &format!("internal error: key {secrets}"),
+        ),
+        Say::Redirect if path.starts_with("/moved") => reply("200 OK", "", &ok(path)),
+        Say::Redirect => reply(
+            "302 Found",
+            &format!(
+                "Location: http://127.0.0.1:{port}/moved?apikey={}&token={}\r\n",
+                fake_secrets::percent(&secrets, true),
+                fake_secrets::percent(&secrets, true)
+            ),
+            "",
+        ),
+        Say::Echo => reply(
+            "200 OK",
+            &format!("X-Debug: {secrets}\r\n"),
+            &serde_json::json!({
+                "message": secrets, "total_count": secrets, "route_departures": secrets,
+                "alerts": secrets, "workflow_runs": secrets, "errors": [{"message": secrets}],
+                "data": secrets,
+            })
+            .to_string(),
+        ),
+    }
+}
+
+type Heads = Arc<Mutex<Vec<String>>>;
+
+/// A loopback server; `ok` makes the good body for a path. Returns its port and the request
+/// heads it has seen.
+async fn serve(
+    say: Say,
+    own: &'static str,
+    ok: impl Fn(&str) -> String + Send + Sync + 'static,
+) -> (u16, Heads) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let heads: Heads = Arc::default();
+    let (log, ok) = (heads.clone(), Arc::new(ok));
+    tokio::spawn(async move {
+        while let Ok((mut s, _)) = listener.accept().await {
+            let (log, ok) = (log.clone(), ok.clone());
+            tokio::spawn(async move {
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 65536 {
+                    match s.read(&mut buf).await {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                let head = String::from_utf8_lossy(&head).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                log.lock().unwrap().push(head);
+                let _ = s.write_all(&answer(say, &path, port, own, &*ok)).await;
+                let _ = s.shutdown().await;
+            });
+        }
+    });
+    (port, heads)
+}
+
+/// The real web door of a service (its allowed-address and header rules, its client), with the
+/// service's host swapped for a loopback server at the last step.
+struct Reroute {
+    service: Service,
+    client: HttpClient,
+    port: u16,
+}
+
+impl Reroute {
+    fn new(service: Service, port: u16) -> Self {
+        Self {
+            service,
+            client: build_client(reqwest::redirect::Policy::none()).unwrap(),
+            port,
+        }
+    }
+}
+
+impl WebGet for Reroute {
+    fn get(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, WebError> {
+        let reply = self.call(&WebRequest {
+            method: bureau_providers::web::Method::Get,
+            url,
+            headers,
+            body: None,
+            max_bytes,
+            timeout,
+        })?;
+        if (200..300).contains(&reply.status) {
+            Ok(reply.body)
+        } else {
+            Err(WebError::Status(reply.status))
+        }
+    }
+
+    fn call(&self, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
+        assert!(
+            HttpWeb::allowed(self.service, request),
+            "the door would refuse {}",
+            request.url
+        );
+        let rest = request.url.split_once("://").unwrap().1;
+        let path = rest.find('/').map_or("/", |i| &rest[i..]);
+        let url = format!("http://127.0.0.1:{}{path}", self.port);
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|_| WebError::Failed("no async runtime".into()))?;
+        runtime.block_on(fetch_reply(
+            &self.client,
+            &WebRequest {
+                url: &url,
+                ..*request
+            },
+        ))
+    }
+}
+
+// ---- a short session against an in-process fake board --------------------------------------
+
+/// What the fake board saw besides `hello`.
+struct Board {
+    hello: String,
+    frames: Vec<String>,
+}
+
+/// Runs `feeds` in a real session for `secs` seconds, then the board closes.
+async fn session_for(feeds: FeedSet, token: &str, secs: u64) -> Board {
+    let (a, b) = tokio::io::duplex(1 << 20);
+    let server = tokio::spawn(async move {
+        let mut ws = tokio_tungstenite::accept_async(b).await.unwrap();
+        let hello = ws.next().await.unwrap().unwrap().into_text().unwrap();
+        ws.send(Ws::text(
+            r#"{"v":1,"type":"welcome","data":{"firmware":"0.0.0"}}"#,
+        ))
+        .await
+        .unwrap();
+        let mut frames = Vec::new();
+        let end = tokio::time::Instant::now() + Duration::from_secs(secs);
+        while let Ok(Some(Ok(m))) = tokio::time::timeout_at(end, ws.next()).await {
+            if let Ws::Text(t) = m {
+                frames.push(t.to_string());
+            }
+        }
+        let _ = ws.close(None).await;
+        Board {
+            hello: hello.to_string(),
+            frames,
+        }
+    });
+    let (ws, _) = tokio_tungstenite::client_async("ws://board.invalid/ws", a)
+        .await
+        .unwrap();
+    let caps = feeds.capabilities();
+    let h = hello(&Hello {
+        token,
+        version: env!("CARGO_PKG_VERSION"),
+        os: "windows",
+        computer: "PC",
+        capabilities: &caps,
+        yield_: false,
+    });
+    let extras = Extras::new(None, Arc::new(IgnoreBoard));
+    let _ = session::run(ws, h, token, feeds, extras).await;
+    server.await.unwrap()
+}
+
+// ---- the integrations ----------------------------------------------------------------------
+
+struct Run {
+    what: String,
+    board: Board,
+    /// The requests the fake servers saw.
+    heads: Vec<String>,
+}
+
+fn feeds_of(sources: Vec<Box<dyn Fn() -> Box<dyn Feed> + Send + Sync>>) -> FeedSet {
+    FeedSet::new(sources.into_iter().map(|f| spec(move || f())).collect())
+}
+
+/// The Transit app, GitHub and the uptime checks of one scenario in one session.
+async fn app_github_uptime(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
+    let dir = tempfile::tempdir().unwrap();
+    let token = fake_for("token").unwrap();
+    let (transit_port, h1) = serve(say, fake_for("transit").unwrap(), |_| {
+        r#"{"route_departures":[]}"#.into()
+    })
+    .await;
+    let (github_port, h2) = serve(say, fake_for("github").unwrap(), |path| {
+        if path.contains("graphql") {
+            r#"{"data":{"viewer":{"login":"octo","contributionsCollection":{"contributionCalendar":{"totalContributions":3,"weeks":[]}}}}}"#.into()
+        } else if path.contains("runs") {
+            r#"{"workflow_runs":[{"status":"completed","conclusion":"success"}]}"#.into()
+        } else {
+            r#"{"total_count":2}"#.into()
+        }
+    })
+    .await;
+    let (site_port, h3) = serve(say, fake_secrets::SITE_KEY, |_| "<html>up</html>".into()).await;
+
+    let cfg = parse(&format!(
+        "[transit_app]\n[[transit_app.stops]]\nstop = \"STM:101878\"\nroute = \"117\"\n\
+         [github]\nrepos = [\"octo/demo\"]\n\
+         [[sites]]\nname = \"status\"\nurl = \"http://127.0.0.1:{site_port}/health?key={}\"\n\
+         [[sites]]\nurl = \"http://127.0.0.1:{site_port}/up?key={}\"\n",
+        site_key_in_url(),
+        site_key_in_url()
+    ))
+    .unwrap();
+    let clock = || Arc::new(SystemClock::new()) as Arc<dyn Clock>;
+    let transit = transit_source(&cfg, dir.path(), &key_from(keys), &|service| {
+        let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, transit_port));
+        Ok((web, clock()))
+    });
+    let github = github_source(&cfg, &key_from(keys), &|service| {
+        let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, github_port));
+        Ok((web, clock()))
+    });
+    let uptime = uptime_source(&cfg, &|| {
+        Ok(Arc::new(crate::uptime_http::HttpProbe::new()?) as Arc<dyn Probe>)
+    });
+    let mut feeds: Vec<Box<dyn Fn() -> Box<dyn Feed> + Send + Sync>> = Vec::new();
+    let transit: Arc<dyn TransitRead> = transit.expect("the Transit app source is made");
+    feeds.push(Box::new(move || {
+        Box::new(TransitFeed::new(transit.clone()))
+    }));
+    let github = github.expect("the GitHub source is made");
+    feeds.push(Box::new(move || {
+        Box::new(bureau_providers::github::GithubFeed::new(github.clone()))
+    }));
+    let uptime = uptime.expect("the uptime source is made");
+    feeds.push(Box::new(move || Box::new(UptimeFeed::new(uptime.clone()))));
+    let board = session_for(feeds_of(feeds), token, 3).await;
+    let heads = [h1, h2, h3]
+        .iter()
+        .flat_map(|h| h.lock().unwrap().clone())
+        .collect();
+    Run {
+        what: format!("Transit app + GitHub + uptime, {say:?}"),
+        board,
+        heads,
+    }
+}
+
+/// STM (status and trip updates) of one scenario.
+async fn stm(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
+    let token = fake_for("token").unwrap();
+    let (port, heads) = serve(say, fake_for("stm").unwrap(), |_| r#"{"alerts":[]}"#.into()).await;
+    let cfg =
+        parse("[transit]\nmetro = true\n[[transit.stops]]\nstop = \"52552\"\nroute = \"165\"\n")
+            .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let source = transit_source(&cfg, dir.path(), &key_from(keys), &|service| {
+        assert_eq!(service, Service::Stm);
+        let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, port));
+        Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
+    })
+    .expect("the STM source is made");
+    let feeds = feeds_of(vec![Box::new(move || {
+        Box::new(TransitFeed::new(source.clone()))
+    })]);
+    let board = session_for(feeds, token, 2).await;
+    let heads = heads.lock().unwrap().clone();
+    Run {
+        what: format!("STM, {say:?}"),
+        board,
+        heads,
+    }
+}
+
+/// A Govee light at 127.0.0.1: one that answers (as far as a fake does) and one with nothing
+/// listening, each tapped once.
+async fn lights(answers: bool) -> Run {
+    let token = fake_for("token").unwrap();
+    let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+    sock.set_read_timeout(Some(Duration::from_millis(100)))
+        .unwrap();
+    let port = sock.local_addr().unwrap().port();
+    let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+    let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    if answers {
+        let (seen, stop) = (seen.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            while !stop.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok((n, _)) = sock.recv_from(&mut buf) {
+                    seen.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                }
+            }
+        });
+    } else {
+        drop(sock); // nothing listens: the commands go nowhere
+    }
+    let light = LightConfig {
+        id: "desk".into(),
+        name: "desk".into(),
+        kind: "govee".into(),
+        ip: "127.0.0.1".into(),
+        ..LightConfig::default()
+    };
+    let ports = Ports {
+        control: port,
+        listen: 0,
+        scan: format!("127.0.0.1:{port}").parse().unwrap(),
+        poll: Duration::from_millis(200),
+    };
+    let lights = Arc::new(Lights::with_ports(vec![light], ports));
+    lights.start();
+    let _ = lights.handle("desk:on");
+    let _ = lights.handle("desk:rgb:FF7A00");
+    let l = lights.clone();
+    let feeds = feeds_of(vec![Box::new(move || Box::new(LightsFeed::new(l.clone())))]);
+    let board = session_for(feeds, token, 2).await;
+    stop.store(true, std::sync::atomic::Ordering::Relaxed);
+    let heads = seen.lock().unwrap().clone();
+    Run {
+        what: format!(
+            "lights, light {}",
+            if answers { "answers" } else { "silent" }
+        ),
+        board,
+        heads,
+    }
+}
+
+// ---- the audit ------------------------------------------------------------------------------
+
+#[test]
+fn no_secret_appears_in_the_logs_or_on_the_board() {
+    let buf = capture();
+    let rt = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(4)
+        .enable_all()
+        .build()
+        .unwrap();
+    let runs: Vec<Run> = rt.block_on(async {
+        let keys = keychain();
+        let mut tasks = Vec::new();
+        for say in SCENARIOS {
+            let k = keys.clone();
+            tasks.push(tokio::spawn(
+                async move { app_github_uptime(say, &k).await },
+            ));
+            let k = keys.clone();
+            tasks.push(tokio::spawn(async move { stm(say, &k).await }));
+        }
+        tasks.push(tokio::spawn(lights(true)));
+        tasks.push(tokio::spawn(lights(false)));
+        let mut runs = Vec::new();
+        for t in tasks {
+            runs.push(t.await.unwrap());
+        }
+        runs
+    });
+    drop(rt);
+    let log = buf.text();
+
+    // The audit looked at something: the board signed in, every integration was reached with
+    // its credential, and the failing ones said so in the log.
+    for run in &runs {
+        assert!(
+            run.board.hello.contains(fake_for("token").unwrap()),
+            "{}: hello carried the token, or this run signed in with nothing",
+            run.what
+        );
+    }
+    let heads: String = runs
+        .iter()
+        .flat_map(|r| r.heads.clone())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let heads_lower = heads.to_ascii_lowercase();
+    for (header, secret) in [
+        ("apikey: ", "transit"),
+        ("apikey: ", "stm"),
+        ("authorization: ", "github"),
+    ] {
+        let value = fake_for(secret).unwrap().to_ascii_lowercase();
+        assert!(
+            heads_lower.contains(&format!("{header}{value}"))
+                || heads_lower.contains(&format!("{header}bearer {value}"))
+                || heads_lower.contains(&format!("{header}token {value}")),
+            "the {secret} credential never reached its service: the audit would prove nothing"
+        );
+    }
+    assert!(
+        heads.contains(&format!("key={}", site_key_in_url())),
+        "the uptime check never asked for the address with its key"
+    );
+    assert!(
+        log.contains("connected to board"),
+        "the log shows the sessions:\n{log}"
+    );
+    assert!(
+        log.contains(" failed: "),
+        "the failing feeds said so in the log:\n{log}"
+    );
+
+    let leaks = leaks_in(&log);
+    assert!(
+        leaks.is_empty(),
+        "secrets in the log: {leaks:?}\n--- log ---\n{log}"
+    );
+
+    // What went to the board: no scenario that echoes the secrets back may count, as a
+    // service's own words are passed on; every other one must hold nothing.
+    for run in runs.iter().filter(|r| !r.what.contains("Echo")) {
+        let sent = run.board.frames.join("\n");
+        let leaks = leaks_in(&sent);
+        assert!(
+            leaks.is_empty(),
+            "{}: secrets sent to the board: {leaks:?}\n{sent}",
+            run.what
+        );
+    }
+    let all_sent: String = runs.iter().flat_map(|r| r.board.frames.clone()).collect();
+    assert!(
+        all_sent.contains("\"type\":\"uptime\""),
+        "the uptime feed sent nothing"
+    );
+}
+
+// ---- the control ----------------------------------------------------------------------------
+
+/// The search must catch a leak when there is one: each secret, in each form it is searched
+/// for, written to a log of the same kind on purpose.
+#[test]
+fn the_control_a_deliberate_leak_is_found() {
+    for (what, value) in fake_secrets::all() {
+        for (form, v) in fake_secrets::variants(&value) {
+            let buf = Buf::default();
+            let w = buf.clone();
+            let sub = bureau_core::logging::subscriber(Some("trace"), move || w.clone());
+            tracing::subscriber::with_default(sub, || {
+                tracing::info!("oops, the {what} is {v}");
+            });
+            let found = leaks_in(&buf.text());
+            assert!(
+                found.iter().any(|f| f.contains(&what)),
+                "a deliberate leak of the {what} ({form}) was not found: {found:?}"
+            );
+        }
+    }
+    // A log line on an HTTP crate's target at INFO passes the cap, so it is a leak too.
+    let buf = Buf::default();
+    let w = buf.clone();
+    let sub = bureau_core::logging::subscriber(Some("trace"), move || w.clone());
+    tracing::subscriber::with_default(sub, || {
+        tracing::info!(target: "reqwest::connect", "sent apikey {}", fake_for("transit").unwrap());
+        tracing::trace!(target: "hyper::proto", "capped: {}", fake_for("github").unwrap());
+    });
+    let found = leaks_in(&buf.text());
+    assert!(found.iter().any(|f| f.contains("transit")), "{found:?}");
+    assert!(
+        !found.iter().any(|f| f.contains("github")),
+        "the cap should have dropped the TRACE line: {found:?}"
+    );
+    // The address of an uptime site with its key.
+    let url = format!("https://example.com/health?key={}", site_key_in_url());
+    assert!(
+        leaks_in(&format!("checking {url}"))
+            .iter()
+            .any(|f| f.contains("uptime"))
+    );
+    // And clean text is clean.
+    assert!(leaks_in("connected to board; transit failed: timed out").is_empty());
+}

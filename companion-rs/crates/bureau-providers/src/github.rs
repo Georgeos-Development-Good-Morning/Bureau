@@ -417,6 +417,25 @@ pub struct Github {
     warn: WarnBudget,
 }
 
+/// `body` with every copy of `secret` replaced by `<token>`; the body itself when it has none.
+fn scrub<'a>(body: &'a [u8], secret: &[u8]) -> std::borrow::Cow<'a, [u8]> {
+    if secret.is_empty() || !body.windows(secret.len()).any(|w| w == secret) {
+        return std::borrow::Cow::Borrowed(body);
+    }
+    let mut out = Vec::with_capacity(body.len());
+    let mut at = 0;
+    while at < body.len() {
+        if body[at..].starts_with(secret) {
+            out.extend_from_slice(b"<token>");
+            at += secret.len();
+        } else {
+            out.push(body[at]);
+            at += 1;
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 impl Github {
     /// A repository that isn't "owner/name" is left out with a warning; at most four are kept.
     pub fn new(config: GithubConfig, web: Arc<dyn WebGet>, clock: Arc<dyn Clock>) -> Self {
@@ -512,7 +531,10 @@ impl Github {
                 .map(|c| (c.value.clone(), c.etag.clone()))
                 .ok_or_else(|| Fail::Other("GitHub sent 304 for something never asked".into())),
             200..=299 => {
-                let value = parse(&reply.body).map_err(Fail::Other)?;
+                // A reply that echoes the token back (an error text, say) must not carry it into
+                // the log through what `parse` says about the reply.
+                let body = scrub(&reply.body, self.token.expose().as_bytes());
+                let value = parse(&body).map_err(Fail::Other)?;
                 Ok((value, reply.header("etag").map(str::to_owned)))
             }
             429 => Err(Fail::Limited(wait.unwrap_or(DEFAULT_HOLD_S))),

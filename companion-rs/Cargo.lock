@@ -134,6 +134,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "tracing-log",
  "url",
  "windows",
  "winresource",
