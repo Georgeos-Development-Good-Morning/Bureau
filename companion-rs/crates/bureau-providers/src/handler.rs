@@ -2,16 +2,20 @@
 
 use std::sync::Arc;
 
-use bureau_core::actions::parse_action;
+use bureau_core::actions::{ActionError, action_result, parse_action};
 use bureau_core::cover::CoverSignal;
 use bureau_core::diag::{clean_diag, rssi};
 use bureau_core::feed::Outgoing;
 use bureau_core::protocol::Message;
 use bureau_core::session::BoardHandler;
 use serde_json::{Map, Value};
-use tokio::sync::mpsc;
+use tokio::sync::{Semaphore, mpsc};
 
 use crate::dispatch::Dispatcher;
+
+/// Actions being carried out at once. The board sends a few a second at most; more than this
+/// is a flood, answered "too soon" instead of spawning a task for each.
+pub const MAX_ACTIONS_IN_FLIGHT: usize = 8;
 
 type DiagSink = Box<dyn Fn(&Map<String, Value>) + Send + Sync>;
 
@@ -19,6 +23,7 @@ pub struct CompanionHandler {
     signal: CoverSignal,
     diag_sink: Option<DiagSink>,
     dispatcher: Option<Arc<Dispatcher>>,
+    in_flight: Arc<Semaphore>,
 }
 
 impl CompanionHandler {
@@ -27,12 +32,19 @@ impl CompanionHandler {
             signal,
             diag_sink: None,
             dispatcher: None,
+            in_flight: Arc::new(Semaphore::new(MAX_ACTIONS_IN_FLIGHT)),
         }
     }
 
     /// Without one, `action` messages are ignored (nothing to carry them out).
     pub fn with_dispatcher(mut self, d: Arc<Dispatcher>) -> Self {
         self.dispatcher = Some(d);
+        self
+    }
+
+    /// Fewer (or more) actions at once than `MAX_ACTIONS_IN_FLIGHT`.
+    pub fn with_max_in_flight(mut self, n: usize) -> Self {
+        self.in_flight = Arc::new(Semaphore::new(n));
         self
     }
 
@@ -62,8 +74,16 @@ impl BoardHandler for CompanionHandler {
                 else {
                     return;
                 };
+                let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
+                    tracing::warn!("too many actions at once: answering too soon");
+                    if let Some(reply) = action_result(&req, Err(ActionError::new("too soon"))) {
+                        let _ = out.try_send(Outgoing::Json(reply));
+                    }
+                    return;
+                };
                 // `handle` must not block: the work and its answer go on their own task.
                 tokio::spawn(async move {
+                    let _permit = permit;
                     if let Some(reply) = d.handle(req).await {
                         let _ = out.send(Outgoing::Json(reply)).await;
                     }
@@ -128,6 +148,82 @@ mod tests {
         };
         assert_eq!(reply.kind, "action_result");
         assert_eq!(reply.data["error"], json!("unknown id"));
+    }
+
+    #[tokio::test]
+    async fn actions_over_the_limit_get_too_soon_at_once() {
+        use crate::dispatch::Dispatcher;
+        use crate::media::MediaState;
+        use crate::shortcut::ShortcutRunner;
+        use bureau_core::shortcuts::{Shortcut, ShortcutKind};
+
+        struct Slow;
+        impl ShortcutRunner for Slow {
+            fn vk_for_char(&self, _c: char) -> Option<u8> {
+                None
+            }
+            fn send_keys(&self, _v: &[u8]) -> Result<(), ActionError> {
+                Ok(())
+            }
+            fn open_url(&self, _u: &str) -> Result<(), ActionError> {
+                Ok(())
+            }
+            fn open_app(&self, _a: &str) -> Result<(), ActionError> {
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                Ok(())
+            }
+            fn run_command(&self, _l: &str) -> Result<(), ActionError> {
+                Ok(())
+            }
+            fn lock(&self) -> Result<(), ActionError> {
+                Ok(())
+            }
+        }
+        let app = |id: &str| Shortcut {
+            id: id.into(),
+            label: id.into(),
+            kind: ShortcutKind::App,
+            target: "x".into(),
+            icon: String::new(),
+        };
+        let d = Dispatcher::new(
+            vec![app("a"), app("b")],
+            std::sync::Arc::new(Slow),
+            None,
+            MediaState::default(),
+            None,
+        );
+        let h = CompanionHandler::new(CoverSignal::new())
+            .with_dispatcher(std::sync::Arc::new(d))
+            .with_max_in_flight(1);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        h.handle(
+            msg("action", json!({"kind": "shortcut", "id": "a"})),
+            tx.clone(),
+        );
+        h.handle(
+            msg("action", json!({"kind": "shortcut", "id": "b"})),
+            tx.clone(),
+        );
+        async fn next(rx: &mut tokio::sync::mpsc::Receiver<Outgoing>) -> Message {
+            let got = tokio::time::timeout(std::time::Duration::from_secs(3), rx.recv()).await;
+            match got.unwrap().unwrap() {
+                Outgoing::Json(m) => m,
+                _ => panic!("a JSON reply"),
+            }
+        }
+        let first = next(&mut rx).await;
+        assert_eq!(
+            (first.data["id"].clone(), first.data["error"].clone()),
+            (json!("b"), json!("too soon")),
+            "the refused one is answered at once"
+        );
+        let second = next(&mut rx).await;
+        assert_eq!(second.data["id"], json!("a"));
+        assert_eq!(second.data["ok"], json!(true));
+        // the permit is back: another one is accepted
+        h.handle(msg("action", json!({"kind": "shortcut", "id": "b"})), tx);
+        assert_eq!(next(&mut rx).await.data["ok"], json!(true));
     }
 
     #[tokio::test]

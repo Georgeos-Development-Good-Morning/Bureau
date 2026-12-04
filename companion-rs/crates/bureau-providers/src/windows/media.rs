@@ -66,8 +66,9 @@ impl WindowsMedia {
 
     /// The lock is only held to read or write the cached manager, never across a WinRT call
     /// that can wait (the action workers and the feed's reads share it), and a poisoned lock is
-    /// recovered. When the manager can't give a session (Explorer restarted, or nothing is
-    /// playing) it is dropped, so the next call asks for a fresh one.
+    /// recovered. When the manager can't give a session because its service went away
+    /// (`manager_is_gone`: Explorer restarted) it is dropped, so the next call asks for a fresh
+    /// one; when nothing is playing it is kept, as asking for a new one every poll is costly.
     fn session(&self) -> Option<Session> {
         ensure_apartment();
         let cached = self
@@ -85,12 +86,30 @@ impl WindowsMedia {
         };
         match manager.GetCurrentSession() {
             Ok(s) => Some(s),
-            Err(_) => {
-                *self.manager.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            Err(e) => {
+                if manager_is_gone(e.code().0) {
+                    *self.manager.lock().unwrap_or_else(|e| e.into_inner()) = None;
+                }
                 None
             }
         }
     }
+}
+
+/// An error that means the media service behind the cached manager is gone (RPC disconnected,
+/// server died or unavailable, call failed), not merely "no session right now" (which comes
+/// back as an empty result with no failure code of these kinds).
+fn manager_is_gone(hresult: i32) -> bool {
+    matches!(
+        hresult as u32,
+        0x8001_0108 // RPC_E_DISCONNECTED
+        | 0x8001_0007 // RPC_E_SERVER_DIED
+        | 0x8001_0012 // RPC_E_SERVER_DIED_DNE
+        | 0x8001_0105 // RPC_E_SERVERFAULT
+        | 0x8007_06BA // RPC_S_SERVER_UNAVAILABLE
+        | 0x8007_06BE // RPC_S_CALL_FAILED
+        | 0x8007_06BF // RPC_S_CALL_FAILED_DNE
+    )
 }
 
 fn seconds(ticks: i64) -> i64 {
@@ -206,6 +225,22 @@ impl MediaProvider for WindowsMedia {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_dead_service_drops_the_cached_manager() {
+        use windows::Win32::Foundation::{RPC_E_DISCONNECTED, S_OK};
+        assert!(manager_is_gone(RPC_E_DISCONNECTED.0));
+        assert!(
+            manager_is_gone(0x8007_06BAu32 as i32),
+            "RPC_S_SERVER_UNAVAILABLE"
+        );
+        assert!(
+            !manager_is_gone(S_OK.0),
+            "an empty result: nothing is playing"
+        );
+        assert!(!manager_is_gone(0x8000_4003u32 as i32), "E_POINTER");
+        assert!(!manager_is_gone(0x8007_0005u32 as i32), "access denied");
+    }
 
     #[test]
     fn reads_without_a_session_gracefully_and_refuses_commands_with_no_player() {

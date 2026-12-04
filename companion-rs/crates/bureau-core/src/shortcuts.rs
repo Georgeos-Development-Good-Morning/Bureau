@@ -37,7 +37,7 @@ impl ShortcutKind {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Shortcut {
     pub id: String,
     pub label: String,
@@ -45,6 +45,19 @@ pub struct Shortcut {
     /// A URL, key combo, command line or app. Never logged above debug, never sent to the board.
     pub target: String,
     pub icon: String,
+}
+
+/// `target` can hold a token (a URL with a key, a command line): it never prints.
+impl std::fmt::Debug for Shortcut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Shortcut")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("kind", &self.kind)
+            .field("target", &"[target]")
+            .field("icon", &self.icon)
+            .finish()
+    }
 }
 
 /// The first 16 `[[shortcuts]]` tables, minus any with no `id` or `kind` (Python refused the
@@ -277,5 +290,15 @@ kind = "teleport"
             .map(|i| i["id"].as_str().unwrap())
             .collect();
         assert_eq!(ids, ["ok", "xxxxxxxxxxxxxxxxxxxxxxx"]);
+    }
+
+    #[test]
+    fn debug_never_prints_the_target() {
+        let text = format!("{:?}", sc("a", "A"));
+        assert!(
+            text.contains("[target]") && !text.contains("secret-target"),
+            "{text}"
+        );
+        assert!(text.contains("id: \"a\""));
     }
 }

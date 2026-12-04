@@ -125,6 +125,12 @@ fn build_inputs(vks: &[u8]) -> Vec<INPUT> {
         .collect()
 }
 
+/// The key-up events of a combo made by `build_inputs`: its second half. Sent again when
+/// `SendInput` took only part of the combo, so no key stays held down.
+fn key_up_half(inputs: &[INPUT]) -> Vec<INPUT> {
+    inputs[inputs.len() / 2..].to_vec()
+}
+
 /// Called once, before the first search: current directory searched last, and the mode kept.
 fn safe_search_mode() {
     static ONCE: Once = Once::new();
@@ -225,10 +231,15 @@ impl ShortcutRunner for WindowsShortcuts {
         // SAFETY: a slice of fully initialised INPUTs and their real size.
         let sent = unsafe { SendInput(&inputs, size_of::<INPUT>() as i32) };
         if sent as usize == inputs.len() {
-            Ok(())
-        } else {
-            Err(ActionError::new("permission denied"))
+            return Ok(());
         }
+        if sent > 0 {
+            // Some key-downs went through (and no key-ups): release every key of the combo.
+            let ups = key_up_half(&inputs);
+            // SAFETY: as above.
+            unsafe { SendInput(&ups, size_of::<INPUT>() as i32) };
+        }
+        Err(ActionError::new("permission denied"))
     }
 
     fn open_url(&self, url: &str) -> Result<(), ActionError> {
@@ -281,6 +292,22 @@ mod tests {
             shape,
             [(0x11, 0), (0x25, ext), (0x25, ext | up), (0x11, up)]
         );
+    }
+
+    #[test]
+    fn a_partial_send_releases_every_key_of_the_combo() {
+        let inputs = build_inputs(&[0x11, 0x10, 0x4D]); // ctrl, shift, m
+        let ups = key_up_half(&inputs);
+        let shape: Vec<(u16, bool)> = ups
+            .iter()
+            .map(|i| {
+                // SAFETY: every INPUT built above is a keyboard one.
+                let ki = unsafe { i.Anonymous.ki };
+                (ki.wVk.0, ki.dwFlags.0 & KEYEVENTF_KEYUP.0 != 0)
+            })
+            .collect();
+        assert_eq!(shape, [(0x4D, true), (0x10, true), (0x11, true)]);
+        assert!(key_up_half(&[]).is_empty());
     }
 
     #[test]

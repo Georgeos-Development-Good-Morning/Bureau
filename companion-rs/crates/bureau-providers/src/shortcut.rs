@@ -27,6 +27,14 @@ fn check_url(target: &str) -> Result<&str, ActionError> {
     if url.len() > MAX_URL || !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return Err(not_configured());
     }
+    // Quotes, angle brackets and spaces have no place in a URL, and are what breaks out of the
+    // string a shell handler builds around it.
+    if url
+        .chars()
+        .any(|c| c == '"' || c == '<' || c == '>' || c.is_whitespace())
+    {
+        return Err(not_configured());
+    }
     Ok(url)
 }
 
@@ -212,6 +220,22 @@ mod tests {
             .is_err(),
             "too long"
         );
+    }
+
+    #[test]
+    fn a_url_with_quotes_brackets_or_spaces_is_refused() {
+        for bad in [
+            "https://x.com/a\"b",
+            "https://x.com/<a>",
+            "https://x.com/a>b",
+            "https://x.com/a b",
+            "https://x.com/a\tb",
+            "https://x.com/a\u{a0}b",
+        ] {
+            let (r, calls) = run(ShortcutKind::Url, bad);
+            assert_eq!(r, Err(ActionError::new("not configured")), "{bad:?}");
+            assert!(calls.is_empty());
+        }
     }
 
     #[test]

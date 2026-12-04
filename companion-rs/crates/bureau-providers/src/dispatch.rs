@@ -108,16 +108,12 @@ impl Dispatcher {
     }
 
     /// Runs blocking OS work on its own thread, with a time limit; the thread is left to finish.
-    /// While an earlier call of the same `gate` is still stuck, nothing new is started.
+    /// The permit comes from `enter`, taken before anything is recorded against the caller.
     async fn blocking<T: Send + 'static>(
         &self,
-        gate: &Gate,
+        permit: Permit,
         work: impl FnOnce() -> Result<T, ActionError> + Send + 'static,
     ) -> Result<T, ActionError> {
-        let Some(permit) = gate.enter() else {
-            tracing::warn!("an earlier action is still running: not starting another");
-            return Err(ActionError::new("timed out"));
-        };
         let work = move || {
             let _permit = permit; // freed when the work really ends, not when we stop waiting
             work()
@@ -129,19 +125,28 @@ impl Dispatcher {
         }
     }
 
+    /// While an earlier call of the same `gate` is still stuck, nothing new is started.
+    fn enter(gate: &Gate) -> Result<Permit, ActionError> {
+        gate.enter().ok_or_else(|| {
+            tracing::warn!("an earlier action is still running: not starting another");
+            ActionError::new("timed out")
+        })
+    }
+
     async fn shortcut(&self, id: &str) -> Result<(), ActionError> {
         let found = self.shortcuts.iter().find(|s| s.id == id).cloned();
         let shortcut = found.ok_or_else(|| {
             tracing::warn!("board asked for unknown shortcut {}", printable(id, 32));
             ActionError::new("unknown id")
         })?;
+        // The gate first: a call refused for a stuck worker must not use up the burst.
+        let permit = Self::enter(&self.shortcut_gate)?;
         self.limiter
             .lock()
             .map_err(|_| ActionError::new("failed"))?
             .check(("shortcut", id), Instant::now())?;
         let runner = self.runner.clone();
-        self.blocking(&self.shortcut_gate, move || runner.run(&shortcut))
-            .await
+        self.blocking(permit, move || runner.run(&shortcut)).await
     }
 
     async fn media(&self, id: &str) -> Result<(), ActionError> {
@@ -151,8 +156,9 @@ impl Dispatcher {
             .clone()
             .ok_or(ActionError::new("not supported"))?;
         check_media(action, &self.media_state.snapshot())?;
+        let permit = Self::enter(&self.media_gate)?;
         let result = self
-            .blocking(&self.media_gate, move || match action {
+            .blocking(permit, move || match action {
                 MediaAction::Control(c) => provider.control(c),
                 MediaAction::Seek(to) => provider.seek(to),
                 MediaAction::Volume(p) => provider.set_volume(p),
@@ -317,6 +323,34 @@ mod tests {
             result(d.handle(req(ActionKind::Shortcut, "calc")).await)["ok"],
             json!(true)
         );
+    }
+
+    #[tokio::test]
+    async fn a_call_refused_for_a_stuck_worker_does_not_use_up_the_limiter() {
+        let runner = Arc::new(Runner {
+            slow: true,
+            ..Runner::default()
+        });
+        let d = Dispatcher::new(
+            vec![app("notes", "notepad"), app("calc", "calc")],
+            runner,
+            None,
+            MediaState::default(),
+            None,
+        )
+        .with_timeout(Duration::from_millis(100));
+        assert_eq!(
+            result(d.handle(req(ActionKind::Shortcut, "notes")).await)["error"],
+            json!("timed out")
+        );
+        // the worker is stuck: every one of these is refused for that, never as "too soon"
+        // (which it would be if the refused first try had been recorded)
+        for _ in 0..8 {
+            assert_eq!(
+                result(d.handle(req(ActionKind::Shortcut, "calc")).await)["error"],
+                json!("timed out")
+            );
+        }
     }
 
     #[tokio::test]
