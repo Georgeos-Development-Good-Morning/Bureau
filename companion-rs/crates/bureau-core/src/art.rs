@@ -349,33 +349,55 @@ pub struct Processed {
     pub accent: Option<String>,
 }
 
-fn decode(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
+/// Why a cover is refused from its header alone, before any pixel is decoded or allocated.
+#[derive(Debug, PartialEq, Eq)]
+enum Refusal {
+    /// More bytes than `MAX_COVER_BYTES`.
+    TooLarge,
+    /// Not an image, or not one of the cover formats.
+    NotACover,
+    /// The header claims more than `MAX_PIXELS` (a "decompression bomb").
+    TooManyPixels,
+    /// A side of 0 or over `MAX_SIDE`, or an aspect ratio over `MAX_ASPECT`: a thin strip.
+    Shape,
+}
+
+/// Reads the header and applies every limit that needs no pixels. The decoder it returns has
+/// decoded nothing yet.
+fn open(bytes: &[u8]) -> Result<(impl ImageDecoder + '_, u32, u32), Refusal> {
     if bytes.len() > MAX_COVER_BYTES {
-        return None;
+        return Err(Refusal::TooLarge);
     }
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
-        .ok()?;
+        .map_err(|_| Refusal::NotACover)?;
     // Only the common cover formats go through a decoder (art.py COVER_FORMATS).
     if !matches!(
-        reader.format()?,
-        ImageFormat::Jpeg
-            | ImageFormat::Png
-            | ImageFormat::WebP
-            | ImageFormat::Gif
-            | ImageFormat::Bmp
-            | ImageFormat::Tiff
+        reader.format(),
+        Some(
+            ImageFormat::Jpeg
+                | ImageFormat::Png
+                | ImageFormat::WebP
+                | ImageFormat::Gif
+                | ImageFormat::Bmp
+                | ImageFormat::Tiff
+        )
     ) {
-        return None;
+        return Err(Refusal::NotACover);
     }
-    let mut decoder = reader.into_decoder().ok()?;
+    let decoder = reader.into_decoder().map_err(|_| Refusal::NotACover)?;
     let (w, h) = decoder.dimensions();
     if u64::from(w) * u64::from(h) > MAX_PIXELS {
-        return None; // a "decompression bomb": don't decode it
+        return Err(Refusal::TooManyPixels); // don't decode it
     }
     if w == 0 || h == 0 || w.max(h) > MAX_SIDE || w.max(h) / w.min(h) > MAX_ASPECT {
-        return None; // a thin strip is no cover (and Python has no such rule: see MAX_SIDE)
+        return Err(Refusal::Shape); // a thin strip is no cover (and Python has no such rule: see MAX_SIDE)
     }
+    Ok((decoder, w, h))
+}
+
+fn decode(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
+    let (mut decoder, w, h) = open(bytes).ok()?;
     let mut limits = Limits::default();
     limits.max_alloc = Some(256 << 20);
     decoder.set_limits(limits).ok()?;
@@ -483,16 +505,20 @@ mod tests {
         out
     }
 
+    /// What matters is that the refusal comes from the header (`open`), before the decoder has
+    /// decoded or allocated anything: that is checked by kind, not by the clock.
     #[test]
-    fn a_thin_strip_is_refused_quickly_without_big_allocations() {
-        let t = std::time::Instant::now();
-        let strip = png_of(1, 3_000_000);
-        assert!(strip.len() < MAX_COVER_BYTES, "{} bytes", strip.len());
-        let p = process(&strip, 352, true);
-        assert!(p.frame.is_none() && p.accent.is_none());
-        let p = process(&png_of(3_000_000, 1), 352, true);
-        assert!(p.frame.is_none());
-        assert!(t.elapsed().as_secs() < 5);
+    fn a_thin_strip_is_refused_from_its_header_before_any_decoding() {
+        let started = std::time::Instant::now();
+        for strip in [png_of(1, 3_000_000), png_of(3_000_000, 1)] {
+            assert!(strip.len() < MAX_COVER_BYTES, "{} bytes", strip.len());
+            assert_eq!(open(&strip).err(), Some(Refusal::Shape));
+            assert!(decode(&strip).is_none());
+            let p = process(&strip, 352, true);
+            assert!(p.frame.is_none() && p.accent.is_none());
+        }
+        // A generous secondary bound, only to catch a decode that runs away on a busy machine.
+        assert!(started.elapsed().as_secs() < 30);
     }
 
     #[test]
