@@ -64,7 +64,8 @@ pub fn open_folder(dir: &Path) -> Result<(), ActionError> {
     if !dir.is_dir() || !is_absolute_windows(text) || text.chars().any(char::is_control) {
         return Err(ActionError::new("not supported"));
     }
-    shell_open(text)
+    // With a trailing separator, or the shell may start a sibling `bureau.cmd` or `bureau.exe`.
+    shell_open(&crate::launch::folder_target(text))
 }
 
 /// Opens a `.toml` file with whatever the person opens such files with (the shell's "open"
@@ -515,6 +516,10 @@ impl ShortcutRunner for WindowsShortcuts {
         if is_absolute_windows(app) && !app_path_allowed(app, Path::new(app).is_dir()) {
             tracing::warn!("an app path is not a program, a .lnk or a folder: not started");
             return Err(ActionError::new("not supported"));
+        }
+        // A folder gets a trailing separator, or a sibling program of the same name would run.
+        if is_absolute_windows(app) && Path::new(app).is_dir() {
+            return shell_open(&crate::launch::folder_target(app));
         }
         shell_open(app)
     }

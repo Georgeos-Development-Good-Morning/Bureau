@@ -167,6 +167,7 @@ dependencies = [
  "tracing",
  "tracing-log",
  "tracing-subscriber",
+ "url",
  "windows",
 ]
 

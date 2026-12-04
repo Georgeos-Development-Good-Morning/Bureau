@@ -84,20 +84,30 @@ fn tables<'a>(rest: &'a toml::Table, key: &str) -> impl Iterator<Item = &'a toml
         .filter_map(toml::Value::as_table)
 }
 
-/// The host of an address, for display: no login, port, path, query or fragment. An address
-/// that can't be read shows as nothing.
+/// What shows where a host is unknown or isn't plain.
+const DASH: &str = "\u{2014}";
+
+/// The host of an address, for display. Parsed as a URL (no login, port, path, query or
+/// fragment can come out of it) and shown only if it is plain: letters, digits, `.` and `-`, or
+/// an IPv6 literal in brackets. Anything else (text that is not a URL, a host with odd
+/// characters in it) shows as a dash, so a key pasted into the wrong field is never echoed.
 pub fn host_of(url: &str) -> String {
-    let rest = url.split_once("://").map_or(url, |(_, r)| r);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority.rsplit('@').next().unwrap_or("");
-    let host = host.rsplit_once(':').map_or(host, |(h, p)| {
-        if p.bytes().all(|b| b.is_ascii_digit()) {
-            h
-        } else {
-            host
-        }
-    });
-    printable(host, 253)
+    let plain = |h: &str| {
+        !h.is_empty()
+            && h.len() <= 253
+            && h.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
+    };
+    let ipv6 = |h: &str| {
+        h.contains(':')
+            && h.bytes()
+                .all(|b| b.is_ascii_hexdigit() || b == b':' || b == b'.')
+    };
+    match crate::text::hostname(url) {
+        Some(h) if plain(&h) => h,
+        Some(h) if ipv6(&h) => format!("[{h}]"),
+        _ => DASH.to_string(),
+    }
 }
 
 impl ConfigView {
@@ -134,8 +144,10 @@ impl ConfigView {
                 .into_iter()
                 .flatten()
                 .filter_map(toml::Value::as_str)
-                .take(MAX_LISTED)
-                .map(|r| printable(r, 100))
+                .map(str::trim)
+                .filter(|r| settings::repo_ok(r))
+                .take(settings::MAX_REPOS)
+                .map(str::to_string)
                 .collect(),
         };
         let app = rest.get("transit_app").and_then(toml::Value::as_table);
@@ -275,11 +287,28 @@ url = "https://user:{SENTINEL}@blog.example:8443/a/b?token={SENTINEL}#x"
         for (url, host) in [
             ("https://a.example/x?y#z", "a.example"),
             ("http://u:p@a.example:80/", "a.example"),
-            ("a.example", "a.example"),
             ("https://[::1]:8080/", "[::1]"),
-            ("", ""),
+            ("https://A.Example/", "a.example"),
         ] {
             assert_eq!(host_of(url), host, "{url}");
+        }
+    }
+
+    #[test]
+    fn anything_that_is_not_a_plain_host_shows_a_dash_and_never_a_fragment_of_it() {
+        for bad in [
+            "https://admin:Pa/ss@nas.local",
+            "https://x.example&key=SECRET",
+            "x.example;SECRET",
+            r"host\secretpath",
+            "a.example",
+            "my password is hunter2",
+            "https://x.example;SECRET/",
+            "https://x_y.example/",
+            "",
+        ] {
+            let shown = host_of(bad);
+            assert_eq!(shown, "\u{2014}", "{bad}");
         }
     }
 
@@ -291,5 +320,14 @@ url = "https://user:{SENTINEL}@blog.example:8443/a/b?token={SENTINEL}#x"
         );
         assert!(v.shortcuts.is_empty() && v.lights.is_empty() && v.websites.is_empty());
         assert_eq!(v.github.repos, ["a/b"]);
+    }
+
+    #[test]
+    fn repositories_that_are_not_owner_slash_name_are_not_shown() {
+        let v = view(
+            "[github]\nrepos = [\"octo/cat\", \"../etc\", \"x y/z\", \"https://github.com/a/b\", \" a/b \", \"c/d\"]\n",
+            &|_| false,
+        );
+        assert_eq!(v.github.repos, ["octo/cat", "a/b", "c/d"]);
     }
 }

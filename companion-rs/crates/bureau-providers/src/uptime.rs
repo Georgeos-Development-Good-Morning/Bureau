@@ -22,7 +22,7 @@ use std::time::Duration;
 use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::text::printable;
 use serde_json::{Value, json};
-use url::{Host, Url};
+use url::Url;
 
 /// Rows on the board.
 pub const MAX_SITES: usize = 6;
@@ -160,16 +160,7 @@ impl Uptime {
 
 // ---- config ------------------------------------------------------------------------------------
 
-/// The host of a URL, lower case (like Python's `urlsplit(url).hostname`, but read the way the
-/// check will read it: `https:///x` is the address `https://x/`); None without one.
-pub fn hostname(url: &str) -> Option<String> {
-    match Url::parse(url).ok()?.host()? {
-        Host::Domain(name) => Some(name.to_ascii_lowercase()),
-        Host::Ipv4(ip) => Some(ip.to_string()),
-        Host::Ipv6(ip) => Some(ip.to_string()),
-    }
-    .filter(|host| !host.is_empty())
-}
+pub use bureau_core::text::hostname;
 
 /// The `[[sites]]` of config.toml: `url`, and `name` (the host by default). An entry with no
 /// `url` is left out with a note (Python's loader failed on it altogether).

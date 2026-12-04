@@ -92,6 +92,17 @@ pub fn app_path_allowed(path: &str, is_dir: bool) -> bool {
     is_dir || is_native_program(path) || name.ends_with(".lnk")
 }
 
+/// A folder as the shell is asked to open it: with a trailing separator. Without one, the shell's
+/// "open" verb on `C:\x\bureau` can start a sibling `C:\x\bureau.cmd`, `.bat` or `.exe` (it
+/// looks for a program of that name first); with one, only the folder can match.
+pub fn folder_target(path: &str) -> String {
+    if path.ends_with(['\\', '/']) {
+        path.to_string()
+    } else {
+        format!("{path}\\")
+    }
+}
+
 /// Whether the app's own settings window may ask the shell to open `path` for editing: an
 /// absolute path to a `.toml` file (config.toml), with no control characters and no stream
 /// marker. The path is built by the app from its config folder, never taken from the web view;
@@ -146,6 +157,15 @@ pub fn env_block(vars: &[(Vec<u16>, Vec<u16>)], without: &[&str]) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_folder_is_opened_with_a_trailing_separator() {
+        use super::folder_target as f;
+        assert_eq!(f(r"C:\x\bureau"), r"C:\x\bureau\");
+        assert_eq!(f(r"C:\x\bureau\"), r"C:\x\bureau\");
+        assert_eq!(f("C:/x/bureau/"), "C:/x/bureau/");
+        assert_eq!(f(r"\\srv\share"), r"\\srv\share\");
+    }
+
     #[test]
     fn only_an_absolute_toml_file_may_be_opened_for_editing() {
         use super::document_allowed as ok;

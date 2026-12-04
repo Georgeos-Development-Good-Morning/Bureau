@@ -1,5 +1,17 @@
 //! Small text rules shared by everything that prints or sends text.
 
+/// The host of a URL, lower case (like Python's `urlsplit(url).hostname`, but read the way a
+/// check will read it: `https:///x` is the address `https://x/`); None without one.
+pub fn hostname(url: &str) -> Option<String> {
+    use url::{Host, Url};
+    match Url::parse(url).ok()?.host()? {
+        Host::Domain(name) => Some(name.to_ascii_lowercase()),
+        Host::Ipv4(ip) => Some(ip.to_string()),
+        Host::Ipv6(ip) => Some(ip.to_string()),
+    }
+    .filter(|host| !host.is_empty())
+}
+
 /// The longest prefix of `text` that fits in `max_bytes` without cutting a character.
 pub fn clip_utf8(text: &str, max_bytes: usize) -> &str {
     if text.len() <= max_bytes {

@@ -137,7 +137,7 @@ fn host_ok(h: &str) -> bool {
 
 /// `owner/name` as GitHub spells them: letters, digits, `-`, `_` and `.` on both sides, each side
 /// 1 to 100 characters and not `.` or `..` (which would walk a path).
-fn repo_ok(r: &str) -> bool {
+pub fn repo_ok(r: &str) -> bool {
     let part = |p: &str| {
         (1..=100).contains(&p.len())
             && p != "."
@@ -307,7 +307,10 @@ impl SettingsView {
                             .map(|l| {
                                 l.iter()
                                     .filter_map(toml::Value::as_str)
-                                    .map(|r| crate::text::printable(r, 100))
+                                    .map(str::trim)
+                                    .filter(|r| repo_ok(r))
+                                    .take(MAX_REPOS)
+                                    .map(str::to_string)
                                     .collect::<Vec<_>>()
                             })
                             .unwrap_or_default(),
@@ -528,6 +531,18 @@ c"]),
         ] {
             assert!(ok(bad.clone()).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn the_settings_view_shows_only_valid_repositories() {
+        let cfg = config::parse(
+            "[github]\nrepos = [\"octo/cat\", \"../x\", \"a b/c\", \"d/e\", \"f/g\", \"h/i\", \"j/k\", \"l/m\", \"n/o\"]\n",
+        )
+        .unwrap();
+        assert_eq!(
+            SettingsView::new(&cfg, false).0["github.repos"],
+            json!(["octo/cat", "d/e", "f/g", "h/i", "j/k", "l/m"])
+        );
     }
 
     #[test]

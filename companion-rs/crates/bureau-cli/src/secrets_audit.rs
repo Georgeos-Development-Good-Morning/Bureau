@@ -508,9 +508,40 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
         .enable_all()
         .build()
         .unwrap();
+    // What the settings window would be told while the sessions run: the telemetry snapshot,
+    // and the status reply built from it, sampled every few milliseconds.
+    let window = Buf::default();
+    let status_dir = tempfile::tempdir().unwrap();
     let runs: Vec<Run> = rt.block_on(async {
         let keys = keychain();
         let mut tasks = Vec::new();
+        let (seen, dir) = (window.clone(), status_dir.path().to_path_buf());
+        let sampler = tokio::spawn(async move {
+            use std::io::Write as _;
+            let mut seen = seen;
+            loop {
+                let live = bureau_core::telemetry::snapshot();
+                let reply = bureau_core::status::status(bureau_core::status::StatusInput {
+                    version: "0.3.0",
+                    state: bureau_core::status::RunState::Running,
+                    detail: "",
+                    paired: true,
+                    board_host: "127.0.0.1",
+                    dir: &dir,
+                    now: 0.0,
+                    update: bureau_core::status::UpdateView::unknown(),
+                    live: live.clone(),
+                    usage: bureau_core::status::UsageView::default(),
+                });
+                let _ = writeln!(seen, "{live:?}");
+                let _ = writeln!(
+                    seen,
+                    "{}",
+                    serde_json::to_string(&reply).unwrap_or_default()
+                );
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        });
         for say in SCENARIOS {
             let k = keys.clone();
             tasks.push(tokio::spawn(
@@ -525,10 +556,24 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
         for t in tasks {
             runs.push(t.await.unwrap());
         }
+        sampler.abort();
         runs
     });
     drop(rt);
     let log = buf.text();
+
+    let shown = window.text();
+    assert!(
+        shown.contains("last_ok_age_s: Some"),
+        "the sampler saw feeds at work, or this check proves nothing:
+{}",
+        &shown[..shown.len().min(600)]
+    );
+    let leaks = leaks_in(&shown);
+    assert!(
+        leaks.is_empty(),
+        "secrets in what the settings window gets: {leaks:?}"
+    );
 
     // The audit looked at something: the board signed in, every integration was reached with
     // its credential, and the failing ones said so in the log.

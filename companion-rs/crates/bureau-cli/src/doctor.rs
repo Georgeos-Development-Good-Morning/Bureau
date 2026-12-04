@@ -33,6 +33,14 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
         Ok(_) => println!("Sign-in     ready (token matches the pinned certificate)"),
         Err(e) => println!("Sign-in     {e}"),
     }
+    match bureau_core::keyring_service() {
+        Ok(service) if service != bureau_core::secrets::KEYRING_SERVICE => println!(
+            "Keychain    service {} (BUREAU_KEYRING_SERVICE), not the real one",
+            printable(&service, 64)
+        ),
+        Ok(_) => {}
+        Err(why) => println!("Keychain    {why}; no keychain is used"),
+    }
     println!("Secrets");
     match bureau_core::system_keyring() {
         Some(k) => {
