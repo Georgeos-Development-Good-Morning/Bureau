@@ -429,7 +429,8 @@ static int ver_num(const char *s, int part)
         while (*s && *s != '.') s++;
         if (*s == '.') s++;
     }
-    return atoi(s);
+    long n = strtol(s, NULL, 10);  /* a part that is not a number is 0; huge ones are capped */
+    return n < 0 ? 0 : n > 999999 ? 999999 : (int)n;
 }
 
 // 1 when `a` is a newer version than `b` ("v0.4.12" vs "0.4.11"), else 0.
@@ -518,8 +519,8 @@ static void repo_refresh(const ui_gh_repo_t *r)
         snprintf(buf, sizeof(buf), "%s / %s", u, inc);
         lv_label_set_text(s_min_val, buf);
         if (g->actions_included > 0) {
-            int pct = (int)((int64_t)g->actions_used * 100 / g->actions_included);
-            if (pct > 100) pct = 100;
+            int64_t wide = (int64_t)g->actions_used * 100 / g->actions_included;
+            int pct = (int)(wide < 0 ? 0 : wide > 100 ? 100 : wide);
             lv_bar_set_value(s_min_bar, pct, LV_ANIM_OFF);
             lv_obj_set_style_bg_color(s_min_bar, UI_HEX(pct >= 100 ? TK.hot : pct >= 80 ? TK.warn : TK.accent), LV_PART_INDICATOR);
         }
