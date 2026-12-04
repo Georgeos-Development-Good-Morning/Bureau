@@ -7,6 +7,7 @@ mod firmware;
 mod github_http;
 mod pair;
 mod run;
+mod self_update;
 
 use bureau_core::config::{self, BoardConfig};
 use bureau_core::credentials;
