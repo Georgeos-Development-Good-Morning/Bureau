@@ -3,7 +3,8 @@
 //! stop an install) and print plain lines for the installer's log.
 //!
 //! Exit codes the installer reads: 0 done or nothing to do, 20 migrated from the Python app,
-//! 3 a running app would not close, 1 any other failure (the message says what, and whether
+//! 21 a Python install is registered that doesn't look like ours (left alone: the installer
+//! stops), 3 a running app would not close, 1 any other failure (the message says what, and whether
 //! anything was changed).
 
 use std::ffi::OsString;
@@ -13,6 +14,7 @@ use std::process::ExitCode;
 use clap::{Args, Parser, Subcommand};
 
 pub const EXIT_MIGRATED: u8 = 20;
+pub const EXIT_LEFT_ALONE: u8 = 21;
 pub const EXIT_APP_RUNNING: u8 = 3;
 
 #[derive(Parser)]
@@ -115,7 +117,9 @@ fn run(command: Installer) -> ExitCode {
         HkcuRegistry, InnoUninstaller, ShortcutSpec, WindowStopper, create_shortcut,
     };
 
-    fn dirs() -> Dirs {
+    /// The folders, each of them absolute (an empty or relative %APPDATA% would otherwise
+    /// aim file operations at the current folder).
+    fn dirs() -> Result<Dirs, String> {
         let data = bureau_core::private::updates_dir()
             .parent()
             .map(PathBuf::from)
@@ -123,7 +127,7 @@ fn run(command: Installer) -> ExitCode {
         let appdata = std::env::var_os("APPDATA")
             .map(PathBuf::from)
             .unwrap_or_default();
-        Dirs {
+        let dirs = Dirs {
             config: bureau_core::paths::config_dir(),
             data,
             start_menu: appdata
@@ -131,6 +135,30 @@ fn run(command: Installer) -> ExitCode {
                 .join("Windows")
                 .join("Start Menu")
                 .join("Programs"),
+        };
+        for (name, dir) in [
+            ("settings", &dirs.config),
+            ("data", &dirs.data),
+            ("Start menu", &dirs.start_menu),
+        ] {
+            let text = dir.to_string_lossy();
+            if !migrate::is_drive_path(&text) {
+                return Err(format!(
+                    "the {name} folder ({text}) is not an absolute local path; check %APPDATA% and %LOCALAPPDATA%"
+                ));
+            }
+        }
+        Ok(dirs)
+    }
+    /// Commands that change files or the registry do not run elevated: they would write
+    /// into the wrong profile and trust the wrong keys.
+    fn refuse_elevated() -> Option<ExitCode> {
+        match bureau_core::private::refuse_if_elevated(bureau_core::private::is_elevated()) {
+            Ok(()) => None,
+            Err(e) => {
+                eprintln!("{e}");
+                Some(ExitCode::FAILURE)
+            }
         }
     }
     fn now() -> u64 {
@@ -184,7 +212,16 @@ fn run(command: Installer) -> ExitCode {
                 ExitCode::SUCCESS
             }
             MigrateAction::Apply { exe } => {
-                let dirs = dirs();
+                if let Some(code) = refuse_elevated() {
+                    return code;
+                }
+                let dirs = match dirs() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
                 let mut registry = HkcuRegistry::system();
                 let uninstaller = InnoUninstaller {
                     registry: HkcuRegistry::system(),
@@ -203,7 +240,11 @@ fn run(command: Installer) -> ExitCode {
                     log: &mut log,
                 });
                 match result {
-                    Ok(Migration::NothingToMigrate(_)) => ExitCode::SUCCESS,
+                    Ok(Migration::NothingToMigrate(None)) => ExitCode::SUCCESS,
+                    Ok(Migration::NothingToMigrate(Some(why))) => {
+                        eprintln!("{why}");
+                        ExitCode::from(EXIT_LEFT_ALONE)
+                    }
                     Ok(Migration::Migrated { .. }) => {
                         println!("migrated; `bureau-cli rollback` goes back");
                         ExitCode::from(EXIT_MIGRATED)
@@ -211,26 +252,45 @@ fn run(command: Installer) -> ExitCode {
                     Err(e) => fail(&e),
                 }
             }
-            MigrateAction::Cleanup { force } => match migrate::cleanup(&dirs(), now(), force) {
-                Ok(Cleanup::NoCopy) => {
-                    println!("no copy of the Python app is kept");
-                    ExitCode::SUCCESS
+            MigrateAction::Cleanup { force } => {
+                let dirs = match dirs() {
+                    Ok(d) => d,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return ExitCode::FAILURE;
+                    }
+                };
+                match migrate::cleanup(&dirs, now(), force) {
+                    Ok(Cleanup::NoCopy) => {
+                        println!("no copy of the Python app is kept");
+                        ExitCode::SUCCESS
+                    }
+                    Ok(Cleanup::TooEarly(left)) => {
+                        println!(
+                            "the copy is kept for {} more hour(s) (--force removes it now)",
+                            left.div_ceil(3600)
+                        );
+                        ExitCode::SUCCESS
+                    }
+                    Ok(Cleanup::Removed) => {
+                        println!("removed the copy of the Python app");
+                        ExitCode::SUCCESS
+                    }
+                    Err(e) => fail(&e),
                 }
-                Ok(Cleanup::TooEarly(left)) => {
-                    println!(
-                        "the copy is kept for {} more hour(s) (--force removes it now)",
-                        left.div_ceil(3600)
-                    );
-                    ExitCode::SUCCESS
-                }
-                Ok(Cleanup::Removed) => {
-                    println!("removed the copy of the Python app");
-                    ExitCode::SUCCESS
-                }
-                Err(e) => fail(&e),
-            },
+            }
         },
         Installer::Rollback { exe } => {
+            if let Some(code) = refuse_elevated() {
+                return code;
+            }
+            let dirs = match dirs() {
+                Ok(d) => d,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return ExitCode::FAILURE;
+                }
+            };
             let exe = exe.or_else(|| {
                 std::env::current_exe()
                     .ok()
@@ -241,7 +301,7 @@ fn run(command: Installer) -> ExitCode {
                 return ExitCode::FAILURE;
             };
             match migrate::rollback(
-                &dirs(),
+                &dirs,
                 &mut HkcuRegistry::system(),
                 &tray_stopper(None, 15),
                 &exe,
@@ -311,6 +371,8 @@ mod tests {
         // The exit codes the script reads.
         has(&format!("EXIT_APP_RUNNING {EXIT_APP_RUNNING}"));
         has(&format!("EXIT_MIGRATED {EXIT_MIGRATED}"));
+        has(&format!("EXIT_LEFT_ALONE {EXIT_LEFT_ALONE}"));
+        has(bureau_core::selfupdate::DIR_ARG);
         // The self-update's arguments (stage C) and the marker it looks for.
         for arg in bureau_core::selfupdate::INSTALLER_ARGS {
             has(arg.split('=').next().unwrap());

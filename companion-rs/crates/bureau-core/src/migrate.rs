@@ -7,9 +7,9 @@
 //! 2. Close the Python tray (the caller's `AppStopper`: window title and process path).
 //! 3. Copy the whole Python folder (and its Start menu folder) into `%LOCALAPPDATA%\Bureau\
 //!    rollback\` with a manifest. If this fails, stop: nothing is uninstalled.
-//! 4. Copy the config folder's files into `migration\config-backup-<time>\` and remember their
-//!    hashes. The config, the pinned certificate and the keychain are never written: the Rust
-//!    companion reads them as they are.
+//! 4. Remember the config folder's file hashes. The config, the pinned certificate and the
+//!    keychain are never written (there is no second copy of them either): the Rust companion
+//!    reads them as they are, and the hashes show afterwards that nothing changed.
 //! 5. Run the Inno uninstaller quietly (it leaves `%APPDATA%\bureau` alone), then put the
 //!    autostart entry back (Inno's uninstaller removes it) if it was on.
 //!
@@ -39,7 +39,8 @@ pub const APP_USER_MODEL_ID: &str = "dev.bureau.companion";
 pub const TRAY_WINDOW_TITLE: &str = "BureauCompanionTray";
 /// The class of the Rust tray's hidden window.
 pub const RUST_TRAY_CLASS: &str = "BureauCompanionTrayWindow";
-/// How long the copy of the Python app is kept before `cleanup` removes it on its own.
+/// How long the copy of the Python app is kept before `cleanup` will remove it without
+/// `--force`. Nothing calls `cleanup` by itself yet: the person (or a later tray timer) does.
 pub const SOAK_SECONDS: u64 = 24 * 60 * 60;
 /// The Start menu entry that returns to the Python version; `cleanup` removes it with the copy.
 pub const ROLLBACK_SHORTCUT: &str = "Return to the Python version.lnk";
@@ -168,9 +169,6 @@ impl Dirs {
     pub fn rollback(&self) -> PathBuf {
         self.data.join("rollback")
     }
-    pub fn migration(&self) -> PathBuf {
-        self.data.join("migration")
-    }
     fn menu_group(&self) -> PathBuf {
         self.start_menu.join(MENU_GROUP)
     }
@@ -207,20 +205,49 @@ fn trim_sep(text: &str) -> &str {
     text.trim_end_matches(['\\', '/'])
 }
 
-/// The Inno install the registry names, if it is real: the folder exists, and the uninstaller
-/// is a `unins*.exe` file that sits directly in that folder. The registry's `UninstallString`
-/// is never run unless it passes this (a changed value must not make the installer run
-/// something else).
+/// `C:\...` or `C:/...`: a drive letter and a rooted path (not UNC, not relative).
+pub fn is_drive_path(text: &str) -> bool {
+    let b = text.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+/// `unins000.exe`: Inno's naming, three digits.
+fn is_inno_uninstaller_name(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    lower
+        .strip_prefix("unins")
+        .and_then(|r| r.strip_suffix(".exe"))
+        .is_some_and(|d| d.len() == 3 && d.bytes().all(|c| c.is_ascii_digit()))
+}
+
+/// The Inno install the registry names, if it can be trusted. `Ok(None)`: none, or its folder
+/// is gone (nothing to migrate). `Err(why)`: something is registered that doesn't look like our
+/// install (the folder isn't a local absolute path, the uninstaller isn't `unins<3 digits>.exe`
+/// sitting directly in that folder once both paths are resolved, or `Bureau.exe` isn't there):
+/// it is left alone, and the installer stops rather than install over it. The registry's
+/// `UninstallString` is run only after these checks; they narrow what a changed registry value
+/// can make the installer run, they do not make an attacker who can write HKCU harmless.
 pub fn detect(reg: &dyn Registry) -> Result<Option<PythonInstall>, String> {
     let Some(location) = reg.read(INNO_UNINSTALL_KEY, "InstallLocation") else {
         return Ok(None);
     };
-    let dir = PathBuf::from(trim_sep(location.trim()));
-    if dir.as_os_str().is_empty() || !dir.is_dir() {
+    let location = trim_sep(location.trim());
+    if location.is_empty() {
+        return Ok(None);
+    }
+    let is_local = if cfg!(windows) {
+        is_drive_path(location)
+    } else {
+        Path::new(location).is_absolute()
+    };
+    if !is_local {
         return Err(format!(
-            "the Python install is registered at {} but that folder doesn't exist; left alone",
-            dir.display()
+            "the Python install is registered at {location}, which is not a local absolute folder; left alone"
         ));
+    }
+    let dir = PathBuf::from(location);
+    if !dir.is_dir() {
+        return Ok(None); // a stale entry: nothing there to migrate
     }
     let Some(command) = reg.read(INNO_UNINSTALL_KEY, "UninstallString") else {
         return Err("the Python install has no uninstaller registered; left alone".into());
@@ -228,10 +255,15 @@ pub fn detect(reg: &dyn Registry) -> Result<Option<PythonInstall>, String> {
     let uninstaller = PathBuf::from(unquote(&command));
     let name = uninstaller
         .file_name()
-        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let parent_ok = uninstaller.parent().is_some_and(|p| same_path(p, &dir));
-    if !(name.starts_with("unins") && name.ends_with(".exe") && parent_ok) {
+    let resolved = |p: &Path| fs::canonicalize(p).ok();
+    let parent_ok = uninstaller
+        .parent()
+        .and_then(resolved)
+        .zip(resolved(&dir))
+        .is_some_and(|(p, d)| same_path(&p, &d));
+    if !(is_inno_uninstaller_name(&name) && parent_ok) {
         return Err(format!(
             "the registered uninstaller {} is not a Setup uninstaller inside {}; left alone",
             uninstaller.display(),
@@ -242,6 +274,12 @@ pub fn detect(reg: &dyn Registry) -> Result<Option<PythonInstall>, String> {
         return Err(format!(
             "the uninstaller {} is missing; left alone",
             uninstaller.display()
+        ));
+    }
+    if !dir.join("Bureau.exe").is_file() {
+        return Err(format!(
+            "{} has no Bureau.exe, so it is not the Python app; left alone",
+            dir.display()
         ));
     }
     let version = reg.read(INNO_UNINSTALL_KEY, "DisplayVersion");
@@ -378,10 +416,26 @@ pub fn read_info(dirs: &Dirs) -> Result<RollbackInfo, MigrateError> {
     serde_json::from_str(&text).map_err(|e| MigrateError::DamagedRollbackCopy(e.to_string()))
 }
 
+/// A path as `copy_tree` writes them: `/`-separated plain names, nothing that could leave the
+/// folder (`..`, a drive, a root, a backslash).
+pub fn is_plain_relative(rel: &str) -> bool {
+    !rel.is_empty()
+        && !rel.starts_with('/')
+        && !rel.contains(['\\', ':', '\0'])
+        && rel
+            .split('/')
+            .all(|c| !c.is_empty() && c != "." && c != "..")
+}
+
 /// The copy's files are all there at their recorded size and the exe's hash matches.
 fn verify_bundle(dirs: &Dirs, info: &RollbackInfo) -> Result<(), MigrateError> {
     let app = dirs.rollback().join(BUNDLE_APP);
     for (rel, size) in &info.files {
+        if !is_plain_relative(rel) {
+            return Err(MigrateError::DamagedRollbackCopy(format!(
+                "{rel:?} is not a plain path inside the app folder"
+            )));
+        }
         let ok = fs::metadata(app.join(rel)).is_ok_and(|m| m.is_file() && m.len() == *size);
         if !ok {
             return Err(MigrateError::DamagedRollbackCopy(format!(
@@ -451,23 +505,9 @@ pub fn migrate(env: &mut Env<'_>) -> Result<Migration, MigrateError> {
         StopResult::StillRunning(why) => return Err(MigrateError::AppRunning(why)),
     }
 
-    // 2. The config folder's files are noted (and copied) before anything else happens.
+    // 2. The config folder's files are noted (hashes only, nothing is copied: it holds the
+    // pairing, and a second copy of that would outlive an uninstall).
     let before = config_hashes(&env.dirs.config)?;
-    let backup = env
-        .dirs
-        .migration()
-        .join(format!("config-backup-{}", env.now_unix));
-    if !before.is_empty() {
-        fs::create_dir_all(&backup)?;
-        for name in before.keys() {
-            fs::copy(env.dirs.config.join(name), backup.join(name))?;
-        }
-        (env.log)(&format!(
-            "copied {} config file(s) to {}",
-            before.len(),
-            backup.display()
-        ));
-    }
 
     // 3. The copy that makes the migration reversible. Built beside its final name and moved
     // into place last, so a half-made copy is never taken for a whole one.
@@ -573,6 +613,20 @@ pub fn rollback(
     let info = read_info(dirs)?;
     verify_bundle(dirs, &info)?; // nothing changes unless the copy is whole
     let dir = PathBuf::from(&info.original_dir);
+    let absolute = if cfg!(windows) {
+        is_drive_path(&info.original_dir)
+    } else {
+        dir.is_absolute()
+    };
+    // The files go into the folder the copy came from, and only if that is where the Rust app
+    // being replaced is: a changed manifest must not aim a rollback at some other folder.
+    if !absolute || !new_exe.parent().is_some_and(|p| same_path(p, &dir)) {
+        return Err(MigrateError::DamagedRollbackCopy(format!(
+            "the copy was made for {}, not for the folder of {}",
+            info.original_dir,
+            new_exe.display()
+        )));
+    }
     match stopper.stop(new_exe) {
         StopResult::Stopped => log("closed the running Bureau"),
         StopResult::NotRunning => {}
@@ -839,13 +893,8 @@ mod tests {
             config_before,
             "config folder identical"
         );
-        // The safety copy of the settings.
-        let backup = w.dirs.migration().join("config-backup-1000000");
-        assert_eq!(
-            fs::read_to_string(backup.join("config.toml")).unwrap(),
-            "[board]\nhost = \"x\"\n"
-        );
-        assert!(!backup.join("companion.lock").exists());
+        // No second copy of the settings anywhere.
+        assert!(!w.dirs.data.join("migration").exists());
         // Autostart now names the Rust exe at the same place.
         assert_eq!(
             w.reg.read(RUN_KEY, RUN_VALUE).unwrap(),
@@ -954,7 +1003,8 @@ mod tests {
         let mut w = world(false);
         fs::remove_dir_all(&w.python).unwrap();
         let (r, ran, _) = go(&mut w, StopResult::NotRunning, 0);
-        assert!(matches!(r.unwrap(), Migration::NothingToMigrate(Some(_))));
+        // A stale entry is not a reason to stop an install.
+        assert_eq!(r.unwrap(), Migration::NothingToMigrate(None));
         assert!(!ran);
         assert!(w.reg.read(INNO_UNINSTALL_KEY, "DisplayVersion").is_some());
     }
@@ -1173,6 +1223,173 @@ mod tests {
             Err(MigrateError::DamagedRollbackCopy(_))
         ));
         assert_eq!(cleanup(&w.dirs, 1, true).unwrap(), Cleanup::Removed);
+    }
+
+    #[test]
+    fn only_inno_named_uninstallers_in_the_folder_with_a_bureau_exe_are_trusted() {
+        let mut w = world(false);
+        for bad in [
+            "unins.exe",
+            "unins0000.exe",
+            "unins00a.exe",
+            "uninstall.exe",
+            "xunins000.exe",
+        ] {
+            write(&w.python.join(bad), "x");
+            w.reg
+                .write(
+                    INNO_UNINSTALL_KEY,
+                    "UninstallString",
+                    &format!("\"{}\"", w.python.join(bad).display()),
+                )
+                .unwrap();
+            assert!(detect(&w.reg).is_err(), "{bad}");
+        }
+        // A link in the middle: resolved before comparing.
+        fs::create_dir_all(w.python.join("sub")).unwrap();
+        w.reg
+            .write(
+                INNO_UNINSTALL_KEY,
+                "UninstallString",
+                &format!("\"{}\"", w.python.join("sub/../unins000.exe").display()),
+            )
+            .unwrap();
+        assert!(detect(&w.reg).is_ok());
+        // No Bureau.exe: not the Python app.
+        fs::remove_file(w.python.join("Bureau.exe")).unwrap();
+        assert!(detect(&w.reg).unwrap_err().contains("no Bureau.exe"));
+    }
+
+    #[test]
+    fn locations_must_be_local_absolute_folders() {
+        assert!(is_drive_path(r"C:\Users\a"));
+        assert!(is_drive_path("d:/x"));
+        for bad in [
+            r"\\server\share\Bureau",
+            r"Users\a",
+            "C:",
+            r"C:x",
+            "",
+            "/usr/x",
+        ] {
+            assert!(!is_drive_path(bad), "{bad}");
+        }
+        let mut w = world(false);
+        w.reg
+            .write(INNO_UNINSTALL_KEY, "InstallLocation", "relative/dir")
+            .unwrap();
+        assert!(detect(&w.reg).unwrap_err().contains("not a local absolute"));
+    }
+
+    #[test]
+    fn a_manifest_cannot_name_paths_outside_the_app_folder() {
+        for bad in [
+            r"..\x",
+            "../x",
+            r"C:\x",
+            "/etc/x",
+            "a/../../x",
+            "",
+            "a//b",
+            "./x",
+            "a:b",
+        ] {
+            assert!(!is_plain_relative(bad), "{bad:?}");
+        }
+        for good in [
+            "Bureau.exe",
+            "_internal/lib/x.pyd",
+            "licenses/THIRD PARTY.txt",
+        ] {
+            assert!(is_plain_relative(good), "{good}");
+        }
+        let mut w = world(false);
+        go(&mut w, StopResult::NotRunning, 0).0.unwrap();
+        install_rust(&w);
+        for bad in [r"..\x", r"C:\x", "../x"] {
+            let mut info = read_info(&w.dirs).unwrap();
+            info.files.push((bad.to_string(), 1));
+            fs::write(
+                w.dirs.rollback().join(MANIFEST),
+                serde_json::to_vec(&info).unwrap(),
+            )
+            .unwrap();
+            let r = rollback(
+                &w.dirs,
+                &mut w.reg,
+                &Quiet,
+                &w.python.join("Bureau.exe"),
+                &mut |_| {},
+            );
+            assert!(
+                matches!(r, Err(MigrateError::DamagedRollbackCopy(_))),
+                "{bad}: {r:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(w.python.join("Bureau.exe")).unwrap(),
+                "rust"
+            );
+        }
+    }
+
+    #[test]
+    fn a_manifest_cannot_aim_the_rollback_at_another_folder() {
+        let mut w = world(false);
+        go(&mut w, StopResult::NotRunning, 0).0.unwrap();
+        install_rust(&w);
+        let elsewhere = w.dirs.data.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        for dir in [
+            elsewhere.to_string_lossy().into_owned(),
+            "relative".to_string(),
+        ] {
+            let mut info = read_info(&w.dirs).unwrap();
+            info.original_dir = dir;
+            fs::write(
+                w.dirs.rollback().join(MANIFEST),
+                serde_json::to_vec(&info).unwrap(),
+            )
+            .unwrap();
+            let r = rollback(
+                &w.dirs,
+                &mut w.reg,
+                &Quiet,
+                &w.python.join("Bureau.exe"),
+                &mut |_| {},
+            );
+            assert!(
+                matches!(r, Err(MigrateError::DamagedRollbackCopy(_))),
+                "{r:?}"
+            );
+        }
+        assert!(fs::read_dir(&elsewhere).unwrap().next().is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_junction_inside_the_source_folder_is_not_followed() {
+        let root = tempfile::tempdir().unwrap();
+        let (src, outside, dst) = (
+            root.path().join("src"),
+            root.path().join("outside"),
+            root.path().join("dst"),
+        );
+        write(&src.join("a.txt"), "a");
+        write(&outside.join("secret.txt"), "secret");
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(src.join("link"))
+            .arg(&outside)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "mklink /J failed");
+        let files = copy_tree(&src, &dst).unwrap();
+        assert_eq!(files, vec![("a.txt".to_string(), 1)]);
+        assert!(!dst.join("link").exists());
+        assert!(
+            outside.join("secret.txt").exists(),
+            "the target is untouched"
+        );
     }
 
     #[test]

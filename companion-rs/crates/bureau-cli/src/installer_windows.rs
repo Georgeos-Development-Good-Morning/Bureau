@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use bureau_core::migrate::{
     AppStopper, INNO_UNINSTALL_KEY, Registry, StopResult, Uninstaller, same_path,
 };
-use windows::Win32::Foundation::{CloseHandle, HWND, LPARAM, PROPERTYKEY, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, PROPERTYKEY, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize, IPersistFile,
@@ -133,14 +133,12 @@ impl Registry for HkcuRegistry {
 
 // ---- Closing a running tray ----------------------------------------------------------------
 
-/// The full path of the program that owns `pid` (None if it can't be asked).
-fn process_image(pid: u32) -> Option<String> {
-    // SAFETY: an ordinary open with query rights; the handle is closed before returning.
-    let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
+/// The full path of the program behind an open process handle (None if it can't be asked).
+fn process_image(handle: HANDLE) -> Option<String> {
     let mut buf = vec![0u16; 1024];
     let mut len = buf.len() as u32;
     // SAFETY: `buf` holds `len` units.
-    let ok = unsafe {
+    unsafe {
         QueryFullProcessImageNameW(
             handle,
             PROCESS_NAME_WIN32,
@@ -148,17 +146,27 @@ fn process_image(pid: u32) -> Option<String> {
             &mut len,
         )
     }
-    .is_ok();
-    // SAFETY: the handle opened above, closed once.
-    let _ = unsafe { CloseHandle(handle) };
-    ok.then(|| String::from_utf16_lossy(&buf[..len as usize]))
+    .is_ok()
+    .then(|| String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+/// A process handle that is closed when it goes out of scope.
+struct Process(HANDLE);
+impl Drop for Process {
+    fn drop(&mut self) {
+        // SAFETY: a handle from OpenProcess, closed once.
+        let _ = unsafe { CloseHandle(self.0) };
+    }
 }
 
 struct Found<'a> {
     title: &'a str,
     class: Option<&'a str>,
     exe: &'a Path,
-    pids: Vec<(HWND, u32)>,
+    /// Windows to close, each with the handle of the process that owns it. The handle that
+    /// proved which program it is is the one waited on, so a process id reused in between
+    /// can't redirect the wait (or the check).
+    hits: Vec<(HWND, Process)>,
 }
 
 unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
@@ -181,17 +189,33 @@ unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let mut pid = 0u32;
     // SAFETY: as above; `pid` is ours.
     unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    if pid == 0 {
+        return BOOL(1);
+    }
+    // SAFETY: an ordinary open with query and wait rights; owned by `Process` from here on.
+    let Ok(handle) = (unsafe {
+        OpenProcess(
+            PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE,
+            false,
+            pid,
+        )
+    }) else {
+        return BOOL(1);
+    };
+    let process = Process(handle);
     // The title alone proves nothing (anyone can name a window): the owning program must be
     // the very exe we were told about.
-    if pid != 0 && process_image(pid).is_some_and(|img| same_path(Path::new(&img), found.exe)) {
-        found.pids.push((hwnd, pid));
+    if process_image(handle).is_some_and(|img| same_path(Path::new(&img), found.exe)) {
+        found.hits.push((hwnd, process));
     }
     BOOL(1)
 }
 
 /// Closes the tray of one exe: finds top-level windows with `title` (and `class`, when given)
-/// owned by a process whose image is `exe`, sends them `WM_CLOSE` and waits for the process to
-/// end. A window of the same title that belongs to any other program is left alone.
+/// owned by a process whose image is `exe`, sends them `WM_CLOSE` and waits for that process to
+/// end. A window of the same title that belongs to any other program is left alone. The class
+/// is only checked when given: the installer does not give it, because the Python tray's
+/// class differs from the Rust tray's, and the program path is what identifies either.
 pub struct WindowStopper {
     pub title: String,
     pub class: Option<String>,
@@ -204,29 +228,23 @@ impl AppStopper for WindowStopper {
             title: &self.title,
             class: self.class.as_deref(),
             exe,
-            pids: Vec::new(),
+            hits: Vec::new(),
         };
         // SAFETY: the callback only uses the pointer during this call.
         let _ = unsafe { EnumWindows(Some(visit), LPARAM(&mut found as *mut Found as isize)) };
-        if found.pids.is_empty() {
+        if found.hits.is_empty() {
             return StopResult::NotRunning;
         }
         let deadline = Instant::now() + self.timeout;
-        for (hwnd, pid) in found.pids {
-            // SAFETY: a plain open for waiting; the handle is closed below.
-            let Ok(process) = (unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) }) else {
-                return StopResult::StillRunning(format!("can't open process {pid}"));
-            };
+        for (hwnd, process) in &found.hits {
             // SAFETY: a plain post of the standard close message.
-            let _ = unsafe { PostMessageW(Some(hwnd), WM_CLOSE, Default::default(), LPARAM(0)) };
+            let _ = unsafe { PostMessageW(Some(*hwnd), WM_CLOSE, Default::default(), LPARAM(0)) };
             let left = deadline.saturating_duration_since(Instant::now());
-            // SAFETY: waits on the handle opened above.
-            let waited = unsafe { WaitForSingleObject(process, left.as_millis() as u32) };
-            // SAFETY: closed once.
-            let _ = unsafe { CloseHandle(process) };
+            // SAFETY: waits on the handle that was checked above.
+            let waited = unsafe { WaitForSingleObject(process.0, left.as_millis() as u32) };
             if waited != WAIT_OBJECT_0 {
                 return StopResult::StillRunning(format!(
-                    "process {pid} didn't end within {} s",
+                    "the program didn't end within {} s",
                     self.timeout.as_secs()
                 ));
             }
