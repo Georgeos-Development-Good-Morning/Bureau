@@ -1,26 +1,15 @@
 use clap::{Parser, Subcommand};
 
-mod assemble;
-mod claude_hook;
-mod console;
-mod doctor;
-mod firmware;
-mod github_http;
-mod pair;
-mod run;
-#[cfg(test)]
-mod secrets_audit;
-mod self_update;
-mod uptime_http;
-mod web_http;
-
+use bureau_cli::{
+    claude_hook, computer_name, console, doctor, firmware, github_http, github_token, os_name,
+    pair, run, self_update,
+};
 use bureau_core::board_info;
 use bureau_core::config::{self, BoardConfig};
 use bureau_core::credentials;
 use bureau_core::link;
 use bureau_core::paths::config_dir;
 use bureau_core::protocol::{Hello, Message, Reply, classify_reply, hello};
-use bureau_core::secrets::secret_value;
 use bureau_core::{selfupdate, updates};
 
 #[derive(Parser)]
@@ -106,26 +95,6 @@ fn claude_command(args: &[std::ffi::OsString]) -> Option<std::process::ExitCode>
         }
     }
     None
-}
-
-fn computer_name() -> String {
-    std::env::var("COMPUTERNAME")
-        .or_else(|_| std::env::var("HOSTNAME"))
-        .unwrap_or_else(|_| "computer".into())
-        .split('.')
-        .next()
-        .unwrap_or("computer")
-        .to_string()
-}
-
-fn os_name() -> &'static str {
-    if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "linux"
-    }
 }
 
 fn main() -> std::process::ExitCode {
@@ -228,23 +197,6 @@ async fn real_main() -> std::process::ExitCode {
 
 fn exit_code(code: i32) -> std::process::ExitCode {
     std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
-}
-
-/// $BUREAU_GITHUB_TOKEN, else the keychain's `github-token`: lets the releases of a private
-/// repository be read. Never printed.
-fn github_token() -> String {
-    secret("github")
-}
-
-/// The value of a secret named in `bureau_core::secrets::SECRETS` ("transit", "stm", "github"):
-/// its environment variable, else the keychain; empty when neither has it. Never printed.
-pub(crate) fn secret(name: &str) -> String {
-    let Some(secret) = bureau_core::secrets::by_name(name) else {
-        return String::new();
-    };
-    let stored =
-        bureau_core::system_keyring().and_then(|k| k.get(secret.keyring_user).ok().flatten());
-    secret_value(bureau_core::secrets::env_secret(secret.env), stored)
 }
 
 async fn pair_command(

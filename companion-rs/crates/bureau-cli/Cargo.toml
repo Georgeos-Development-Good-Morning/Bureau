@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[lib]
+name = "bureau_cli"
+path = "src/lib.rs"
+
 [[bin]]
 name = "bureau"
 path = "src/main.rs"
