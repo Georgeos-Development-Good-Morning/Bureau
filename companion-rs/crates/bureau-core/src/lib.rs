@@ -12,6 +12,7 @@ pub mod link;
 pub mod lock;
 pub mod logging;
 pub mod paths;
+pub mod peek;
 pub mod poller;
 pub mod protocol;
 pub mod reconnect;
