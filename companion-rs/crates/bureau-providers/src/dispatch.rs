@@ -18,6 +18,7 @@ use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use governor::{DefaultDirectRateLimiter, DefaultKeyedRateLimiter, Quota};
 
+use crate::github::Github;
 use crate::lights::Lights;
 use crate::media::{MediaProvider, MediaState};
 use crate::shortcut::ShortcutRunner;
@@ -70,6 +71,11 @@ pub struct Dispatcher {
     claude: Option<Arc<Claude>>,
     /// When a session's window was last asked for (one a second, whoever asks).
     agent_gap: DefaultDirectRateLimiter,
+    /// The GitHub source a `github` action looks pull requests up in; None: none is known.
+    github: Option<Arc<Github>>,
+    /// One pull request opened a second, whoever asks.
+    github_gap: DefaultDirectRateLimiter,
+    github_gate: Gate,
     limiter: Mutex<RateLimiter>,
     timeout: Duration,
     shortcut_gate: Gate,
@@ -125,6 +131,12 @@ impl Dispatcher {
         Self::without_shortcuts().with_lights(lights)
     }
 
+    /// The source whose pull requests a `github` action may name.
+    pub fn with_github(mut self, github: Arc<Github>) -> Self {
+        self.github = Some(github);
+        self
+    }
+
     /// The tracker whose sessions an `agent` action may name.
     pub fn with_claude(mut self, claude: Arc<Claude>) -> Self {
         self.claude = Some(claude);
@@ -150,6 +162,11 @@ impl Dispatcher {
             agent_gap: DefaultDirectRateLimiter::direct(
                 Quota::with_period(bureau_core::actions::SHORTCUT_GAP).unwrap(),
             ),
+            github: None,
+            github_gap: DefaultDirectRateLimiter::direct(
+                Quota::with_period(bureau_core::actions::SHORTCUT_GAP).unwrap(),
+            ),
+            github_gate: Gate::default(),
             limiter: Mutex::new(RateLimiter::default()),
             timeout: ACTION_TIMEOUT,
             shortcut_gate: Gate::default(),
@@ -205,7 +222,37 @@ impl Dispatcher {
             ActionKind::Shortcut => self.shortcut(&req.id).await,
             ActionKind::Light => self.light(&req.id).await,
             ActionKind::Agent => self.agent(&req.id).await,
+            ActionKind::Github => self.github(&req.id).await,
         }
+    }
+
+    /// `pr:<id>`: opens that pull request in the browser. Only the id comes from the board; the
+    /// URL is the one the GitHub source built for it from the configured repository and the
+    /// pull request's number, so an id the last message did not list is refused ("unknown id")
+    /// and nothing the board sent is ever opened.
+    async fn github(&self, id: &str) -> Result<(), ActionError> {
+        let Some(pr) = id.strip_prefix("pr:") else {
+            self.warnings
+                .warn(format_args!("unknown github action {}", printable(id, 32)));
+            return Err(ActionError::new("unknown id"));
+        };
+        let source = self.github.clone().ok_or(ActionError::new("unknown id"))?;
+        let url = source.pr_url(pr).ok_or_else(|| {
+            self.warnings.warn(format_args!(
+                "board asked for unknown pull request {}",
+                printable(pr, 32)
+            ));
+            ActionError::new("unknown id")
+        })?;
+        if !url.starts_with("https://github.com/") || crate::shortcut::check_url(&url).is_err() {
+            return Err(ActionError::new("failed"));
+        }
+        if self.github_gap.check().is_err() {
+            return Err(ActionError::new("too soon"));
+        }
+        let permit = self.enter(&self.github_gate)?;
+        let runner = self.runner.clone();
+        self.blocking(permit, move || runner.open_url(&url)).await
     }
 
     /// Runs blocking OS work on its own thread, with a time limit; the thread is left to finish.

@@ -397,6 +397,67 @@ Sent about every five minutes. Every field is optional.
 The board keeps `user` up to 39 bytes and each `repo` up to 31 bytes of UTF-8, cut at a
 character boundary.
 
+#### `repos` and `minutes` (overview and repository pages)
+
+Two more optional fields, added with the GitHub tab's overview and repository pages. A board
+without them ignores them; a board that gets no `repos` draws the page it always drew (the
+chart, `counts`, `ci`), so an older companion changes nothing.
+
+```json
+{
+  "v": 1, "type": "github",
+  "data": {
+    "user": "octocat",
+    "repos": [
+      { "id": "r0", "name": "bureau",
+        "ci": { "main": "success", "branch": "running", "branch_name": "feat/github-tab", "age_s": 240 },
+        "prs_need_you": 2, "issues_for_you": 3,
+        "prs": [ { "id": "r0:41", "number": 41, "title": "Add the repository page",
+                   "ci": "success", "review": "approved", "age_s": 7200 } ],
+        "labels": { "open": 12, "assigned": 4, "triage": true, "needs_triage": 2,
+                    "ready_for_agent": 3, "ready_for_human": 1, "needs_info": 0 },
+        "release": "v0.4.12", "last_commit_age_s": 5400,
+        "firmware": { "latest": "0.4.12", "board": "0.4.11" } },
+      { "id": "r1", "name": "website" }
+    ],
+    "minutes": { "github": { "used": 1240, "included": 3000 } }
+  }
+}
+```
+
+- `repos`: up to 6, in the order the person listed them (the tiles' order). A repository the
+  companion could not read is sent with only `id` and `name`: the board shows "—", never 0.
+  Any field below can be missing for the same reason.
+  - `id`: 1-7 ASCII letters, digits, `-` or `_` (the companion's own short name; an entry with
+    any other id is dropped). `name`: the repository's name without the owner, 31 bytes.
+  - `ci`: `main` (the default branch's latest workflow run) and `branch` (the latest run on any
+    other branch) are `success`, `failure`, `running` or `unknown`; `branch_name` 23 bytes;
+    `age_s`: how long ago the newest of the two started, seconds (0 to 10^9).
+  - `prs_need_you`: open pull requests by the user plus those that ask them for a review.
+    `issues_for_you`: open issues labelled `ready-for-human` plus those assigned to the user.
+    Counts are 0 to 10^9.
+  - `prs`: up to 3 of those pull requests, newest first. `id` is `<repo id>:<number>` (1-15
+    ASCII letters, digits, `:`, `-`, `_`; else the entry is dropped); `title` 47 bytes; `ci` as above;
+    `review` is `approved`, `changes`, `review` (a review is needed), `draft` or `none`;
+    `age_s` as above. Tapping one sends `action` `github` / `pr:<id>`.
+  - `labels`: `open` (open issues), `assigned` (assigned to the user), and the triage label
+    counts `needs_triage`, `ready_for_agent`, `ready_for_human`, `needs_info`. `triage` is true
+    when the repository has any of those four labels; the board then shows the four counts,
+    otherwise `open` and `assigned`.
+  - `release`: the latest release's tag, 15 bytes. `last_commit_age_s`: the last commit on the
+    default branch. `firmware`: sent only for the repository that publishes the board's
+    firmware (`[github] firmware_repo`): `latest` is the newest release's version (15 bytes);
+    `board` (15 bytes) is optional, the board uses its own version when it is missing.
+- `minutes`: `github.used` is the month's GitHub Actions minutes so far, `github.included` the
+  plan's allowance when the person set it (0 to 10^9, both optional). Missing = unknown, shown as
+  "—". There is no `blacksmith` key: Blacksmith offers no API (see the GitHub tab spec). The
+  companion sends `minutes` only when `[github] minutes = true` (off by default): the usage
+  endpoints need a classic token, and nobody should widen a token just for this meter.
+- Ages are as of sending; the board adds the time since the message arrived.
+- With six repositories the contributions tile is left out (it takes a tile's place).
+
+The board names a pull request, never a URL: see `action` kind `github`.
+
 ### `lights`
 
 ```json
@@ -518,7 +579,7 @@ leaves the board as it was (shortcuts say "Sent").
 | Field   | Type   | Notes |
 |---------|--------|-------|
 | `id`    | string | The `id` of the action, exactly as the board sent it. |
-| `kind`  | string | `shortcut`, `light`, `media` or `agent`. (`alert` is reserved and gets no result.) |
+| `kind`  | string | `shortcut`, `light`, `media`, `agent` or `github`. (`alert` is reserved and gets no result.) |
 | `ok`    | bool   | `agent`: the session's window was brought to the front. `shortcut`: the app, URL, key press or command was **started** (it did not fail to launch; nothing waits for it to finish, so the board says "Started", never "Done"). `media` / `light`: the player or light integration took the request. |
 | `error` | string | Only with `"ok": false`, optional. A short reason, at most 40 bytes of UTF-8. |
 
@@ -694,6 +755,7 @@ is online), and for `pair`: `bad_code` (wrong code),
 | `media`    | `play_pause`, `next`, `prev`, `seek:73`, `volume:40` | Media control. `seek:<s>`: jump to that second of the track (only sent when `media` said `can_seek` and the duration is known); `volume:<n>`: set the output volume, 0–100 (only when `can_volume`). |
 | `agent`    | `show:<session id>` | Bring that agent session's terminal window to the front, with the id from `claude` `sessions` (only sent for a session with `can_show`). Result: `ok` means the window was raised; `unknown id` for a session the companion doesn't know, `not supported`, `not found` (the terminal is gone), `permission denied` (Windows refused to raise it), `too soon` (at most one a second). The board shows "Started" or "Failed · reason", like a shortcut. |
 | `alert`    | `<alert id>:<action id>` | Reserved, never sent: see `alert` (not implemented) |
+| `github`   | `pr:r0:41` | Open that pull request in the computer's browser, with the `id` from `github` `repos[].prs[]`. The companion looks the id up in the last `github` it sent and opens that pull request's URL itself (the same way it opens a `url` shortcut); `unknown id` for one it does not know (a list that changed since), `not supported` when it can't open a page. The board shows "Opened on computer" or "Failed · reason". |
 | `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `desk:rgb:FF7A00`, `desk:ct:2700`, `desk:scene:s0`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), set its colour (exactly 6 hex digits) or white (2000–9000 K; both only when `can_color`, and both turn the light on), start one of its `scenes`, run a scene button |
 
 The board only ever *names* something: an `id` is looked up in the companion's

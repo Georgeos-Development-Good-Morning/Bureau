@@ -59,4 +59,9 @@ bureau-core = { path = "../bureau-core", features = ["testing"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# A fake GitHub on 127.0.0.1 for the GitHub feed's tests (ETag, rate limit, errors, minutes): never
+# the real API. Test code only; hyper is already in the tree through reqwest, and no TLS comes with it.
+wiremock = "0.6.5"
+# Snapshots of the outgoing `github` message.
+insta = { version = "=1.43.2", features = ["json"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }

@@ -74,6 +74,7 @@ typedef struct {
     ui_site_t sites[UI_MAX_SITES];
     int n_sites;
     ui_github_t github;
+    uint32_t github_tick;  // tick when g_ui.github arrived: its ages advance from there
     ui_light_t lights[UI_MAX_LIGHTS];
     int n_lights;
     // Taps on a light that the companion has not confirmed yet are in the tap ledger (ui_taps.h).

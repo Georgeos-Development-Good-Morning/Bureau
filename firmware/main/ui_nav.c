@@ -188,6 +188,7 @@ static void gesture_cb(lv_event_t *e)
 static void back_cb(lv_event_t *e)
 {
     (void)e;
+    if (s_tab >= 0 && s_tab < UI_TAB_COUNT && PAGES[s_tab]->back && PAGES[s_tab]->back()) return;
     show(UI_TAB_HOME, true, -1);
 }
 

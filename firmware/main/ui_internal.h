@@ -77,6 +77,9 @@ typedef struct {
     void (*model)(int ev);
     // Optional; one more condition on top of `setting` and `caps` (Transit: a section is on).
     bool (*available)(void);
+    // Optional; the header's Back button asks the page first. True: the page went back one step
+    // inside itself (GitHub: from a repository to the overview) and Home is not opened.
+    bool (*back)(void);
 } ui_page_t;
 
 extern const ui_page_t ui_page_home, ui_page_system, ui_page_music, ui_page_shortcuts, ui_page_lights,

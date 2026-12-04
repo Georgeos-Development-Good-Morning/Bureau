@@ -89,6 +89,7 @@ impl Assembly {
         let uptime = uptime_source(cfg, &|| {
             Ok(Arc::new(crate::uptime_http::HttpProbe::new()?) as Arc<dyn Probe>)
         });
+        // A tap on a pull request is looked up in the GitHub source's own table.
         let mut assembly = Self::with_parts(
             stats,
             cfg,
@@ -97,12 +98,13 @@ impl Assembly {
             system_shortcuts(),
             system_focus(),
             transit,
+            github,
         );
-        assembly.github = github;
         assembly.uptime = uptime;
         assembly
     }
 
+    #[allow(clippy::too_many_arguments)] // every source is one argument, so tests can leave any out
     fn with_parts(
         stats: Option<StatsFeed>,
         cfg: &Config,
@@ -111,6 +113,7 @@ impl Assembly {
         runner: Option<Arc<dyn ShortcutRunner>>,
         focus: Arc<dyn Focus>,
         transit: Option<Arc<dyn TransitRead>>,
+        github: Option<Arc<Github>>,
     ) -> Self {
         let state = MediaState::default();
         let shortcuts = shortcuts(cfg);
@@ -149,6 +152,9 @@ impl Assembly {
                 if let Some(c) = claude {
                     d = d.with_claude(c.clone());
                 }
+                if let Some(g) = &github {
+                    d = d.with_github(g.clone());
+                }
                 Some(d)
             }
         }
@@ -164,7 +170,7 @@ impl Assembly {
             claude,
             flash,
             transit,
-            github: None,
+            github,
             uptime: None,
             dispatcher,
             handler_warnings: Arc::default(),
@@ -385,6 +391,7 @@ mod tests {
             Some(Arc::new(NoopRunner)),
             Arc::new(NoFocus),
             None,
+            None,
         )
     }
 
@@ -473,6 +480,7 @@ mod tests {
             runner,
             Arc::new(NoFocus),
             None,
+            None,
         )
     }
 
@@ -554,7 +562,7 @@ enabled = true
 
     fn claude_assembly(dir: &Path, text: &str) -> Assembly {
         let cfg = parse(text).unwrap();
-        Assembly::with_parts(None, &cfg, dir, None, None, Arc::new(NoFocus), None)
+        Assembly::with_parts(None, &cfg, dir, None, None, Arc::new(NoFocus), None, None)
     }
 
     async fn agent_reply(asm: &Assembly, id: &str) -> serde_json::Value {
@@ -694,6 +702,7 @@ enabled = 1
             None,
             Arc::new(NoFocus),
             source,
+            None,
         )
         .parts()
         .feeds

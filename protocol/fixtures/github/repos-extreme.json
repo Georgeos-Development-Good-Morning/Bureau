@@ -1,0 +1,333 @@
+{
+  "v": 1,
+  "type": "github",
+  "data": {
+    "user": "a-github-user-with-a-very-long-login-39b",
+    "repos": [
+      {
+        "id": "r0",
+        "name": "organisation-wide-infrastructur",
+        "ci": {
+          "main": "failure",
+          "branch": "running",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 1000000000
+        },
+        "prs_need_you": 1000000000,
+        "issues_for_you": 1000000000,
+        "prs": [
+          {
+            "id": "r0:900000",
+            "number": 900000,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "failure",
+            "review": "changes",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r0:900001",
+            "number": 900001,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "running",
+            "review": "review",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r0:900002",
+            "number": 900002,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "success",
+            "review": "approved",
+            "age_s": 1000000000
+          }
+        ],
+        "labels": {
+          "open": 1000000000,
+          "assigned": 1000000000,
+          "triage": true,
+          "needs_triage": 1000000000,
+          "ready_for_agent": 1000000000,
+          "ready_for_human": 1000000000,
+          "needs_info": 1000000000
+        },
+        "release": "v100.200.3000-r",
+        "last_commit_age_s": 1000000000,
+        "firmware": {
+          "latest": "100.200.3000",
+          "board": "0.0.1"
+        }
+      },
+      {
+        "id": "r1",
+        "name": "organisation-wide-infrastructur",
+        "ci": {
+          "main": "failure",
+          "branch": "running",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 1000000000
+        },
+        "prs_need_you": 1000000000,
+        "issues_for_you": 1000000000,
+        "prs": [
+          {
+            "id": "r1:900000",
+            "number": 900000,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "failure",
+            "review": "changes",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r1:900001",
+            "number": 900001,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "running",
+            "review": "review",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r1:900002",
+            "number": 900002,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "success",
+            "review": "approved",
+            "age_s": 1000000000
+          }
+        ],
+        "labels": {
+          "open": 1000000000,
+          "assigned": 1000000000,
+          "triage": true,
+          "needs_triage": 1000000000,
+          "ready_for_agent": 1000000000,
+          "ready_for_human": 1000000000,
+          "needs_info": 1000000000
+        },
+        "release": "v100.200.3000-r",
+        "last_commit_age_s": 1000000000,
+        "firmware": {
+          "latest": "100.200.3000",
+          "board": "0.0.1"
+        }
+      },
+      {
+        "id": "r2",
+        "name": "organisation-wide-infrastructur",
+        "ci": {
+          "main": "failure",
+          "branch": "running",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 1000000000
+        },
+        "prs_need_you": 1000000000,
+        "issues_for_you": 1000000000,
+        "prs": [
+          {
+            "id": "r2:900000",
+            "number": 900000,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "failure",
+            "review": "changes",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r2:900001",
+            "number": 900001,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "running",
+            "review": "review",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r2:900002",
+            "number": 900002,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "success",
+            "review": "approved",
+            "age_s": 1000000000
+          }
+        ],
+        "labels": {
+          "open": 1000000000,
+          "assigned": 1000000000,
+          "triage": true,
+          "needs_triage": 1000000000,
+          "ready_for_agent": 1000000000,
+          "ready_for_human": 1000000000,
+          "needs_info": 1000000000
+        },
+        "release": "v100.200.3000-r",
+        "last_commit_age_s": 1000000000,
+        "firmware": {
+          "latest": "100.200.3000",
+          "board": "0.0.1"
+        }
+      },
+      {
+        "id": "r3",
+        "name": "organisation-wide-infrastructur",
+        "ci": {
+          "main": "failure",
+          "branch": "running",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 1000000000
+        },
+        "prs_need_you": 1000000000,
+        "issues_for_you": 1000000000,
+        "prs": [
+          {
+            "id": "r3:900000",
+            "number": 900000,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "failure",
+            "review": "changes",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r3:900001",
+            "number": 900001,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "running",
+            "review": "review",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r3:900002",
+            "number": 900002,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "success",
+            "review": "approved",
+            "age_s": 1000000000
+          }
+        ],
+        "labels": {
+          "open": 1000000000,
+          "assigned": 1000000000,
+          "triage": true,
+          "needs_triage": 1000000000,
+          "ready_for_agent": 1000000000,
+          "ready_for_human": 1000000000,
+          "needs_info": 1000000000
+        },
+        "release": "v100.200.3000-r",
+        "last_commit_age_s": 1000000000,
+        "firmware": {
+          "latest": "100.200.3000",
+          "board": "0.0.1"
+        }
+      },
+      {
+        "id": "r4",
+        "name": "organisation-wide-infrastructur",
+        "ci": {
+          "main": "failure",
+          "branch": "running",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 1000000000
+        },
+        "prs_need_you": 1000000000,
+        "issues_for_you": 1000000000,
+        "prs": [
+          {
+            "id": "r4:900000",
+            "number": 900000,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "failure",
+            "review": "changes",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r4:900001",
+            "number": 900001,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "running",
+            "review": "review",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r4:900002",
+            "number": 900002,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "success",
+            "review": "approved",
+            "age_s": 1000000000
+          }
+        ],
+        "labels": {
+          "open": 1000000000,
+          "assigned": 1000000000,
+          "triage": true,
+          "needs_triage": 1000000000,
+          "ready_for_agent": 1000000000,
+          "ready_for_human": 1000000000,
+          "needs_info": 1000000000
+        },
+        "release": "v100.200.3000-r",
+        "last_commit_age_s": 1000000000,
+        "firmware": {
+          "latest": "100.200.3000",
+          "board": "0.0.1"
+        }
+      },
+      {
+        "id": "r5",
+        "name": "organisation-wide-infrastructur",
+        "ci": {
+          "main": "failure",
+          "branch": "running",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 1000000000
+        },
+        "prs_need_you": 1000000000,
+        "issues_for_you": 1000000000,
+        "prs": [
+          {
+            "id": "r5:900000",
+            "number": 900000,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "failure",
+            "review": "changes",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r5:900001",
+            "number": 900001,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "running",
+            "review": "review",
+            "age_s": 1000000000
+          },
+          {
+            "id": "r5:900002",
+            "number": 900002,
+            "title": "Refactor the whole authentication pipeline to u",
+            "ci": "success",
+            "review": "approved",
+            "age_s": 1000000000
+          }
+        ],
+        "labels": {
+          "open": 1000000000,
+          "assigned": 1000000000,
+          "triage": true,
+          "needs_triage": 1000000000,
+          "ready_for_agent": 1000000000,
+          "ready_for_human": 1000000000,
+          "needs_info": 1000000000
+        },
+        "release": "v100.200.3000-r",
+        "last_commit_age_s": 1000000000,
+        "firmware": {
+          "latest": "100.200.3000",
+          "board": "0.0.1"
+        }
+      }
+    ],
+    "minutes": {
+      "github": {
+        "used": 1000000000,
+        "included": 1000000000
+      }
+    }
+  }
+}

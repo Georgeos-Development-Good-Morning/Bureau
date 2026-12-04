@@ -1,0 +1,86 @@
+{
+  "v": 1,
+  "type": "github",
+  "data": {
+    "user": "octocat",
+    "total": 1284,
+    "streak": 12,
+    "weeks": [
+      "0214200",
+      "0420310",
+      "0142030",
+      "1214200",
+      "0420310",
+      "0142030",
+      "1213100",
+      "0420311",
+      "0142030",
+      "1203100",
+      "0420311",
+      "0142030",
+      "1203100",
+      "0420311",
+      "0031030",
+      "1203140",
+      "0420311",
+      "0031030",
+      "1203140",
+      "04"
+    ],
+    "repos": [
+      {
+        "id": "r0",
+        "name": "bureau",
+        "ci": {
+          "main": "success",
+          "branch": "running",
+          "branch_name": "feat/github-tab",
+          "age_s": 240
+        },
+        "prs_need_you": 2,
+        "issues_for_you": 3,
+        "prs": [
+          {
+            "id": "r0:41",
+            "number": 41,
+            "title": "Add the repository page",
+            "ci": "success",
+            "review": "approved",
+            "age_s": 7200
+          },
+          {
+            "id": "r0:39",
+            "number": 39,
+            "title": "Firmware: clamp the new fields",
+            "ci": "running",
+            "review": "review",
+            "age_s": 93600
+          },
+          {
+            "id": "r0:37",
+            "number": 37,
+            "title": "Draft: minutes meter",
+            "ci": "failure",
+            "review": "draft",
+            "age_s": 259200
+          }
+        ],
+        "labels": {
+          "open": 12,
+          "assigned": 4,
+          "triage": true,
+          "needs_triage": 2,
+          "ready_for_agent": 3,
+          "ready_for_human": 1,
+          "needs_info": 0
+        },
+        "release": "v0.4.12",
+        "last_commit_age_s": 5400,
+        "firmware": {
+          "latest": "0.4.12",
+          "board": "0.4.11"
+        }
+      }
+    ]
+  }
+}

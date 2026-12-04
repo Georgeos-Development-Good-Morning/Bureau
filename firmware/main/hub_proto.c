@@ -466,9 +466,93 @@ void hub_parse_transit(const cJSON *data, ui_transit_t *t)
     }
 }
 
+static int ci_state(const char *st)
+{
+    if (!st) return UI_CI_UNKNOWN;
+    return strcmp(st, "success") == 0   ? UI_CI_SUCCESS
+           : strcmp(st, "failure") == 0 ? UI_CI_FAILURE
+           : strcmp(st, "running") == 0 ? UI_CI_RUNNING
+                                        : UI_CI_UNKNOWN;
+}
+
+// An id the board names back (a repository's, a pull request's): 1 to cap-1 ASCII letters,
+// digits, '-' and '_' (and ':' when `colon`), else it is not usable and its entry is dropped.
+static bool gh_id_copy(char *dst, size_t cap, const char *id, bool colon)
+{
+    size_t n = id ? strlen(id) : 0;
+    if (n == 0 || n >= cap) return false;
+    for (size_t i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)id[i];
+        if (!isalnum(c) && c != '-' && c != '_' && !(colon && c == ':')) return false;
+    }
+    memcpy(dst, id, n + 1);
+    return true;
+}
+
+static void parse_gh_pr(const cJSON *item, ui_gh_pr_t *p)
+{
+    const char *title = str_of(item, "title"), *rev = str_of(item, "review");
+    if (title) hub_utf8_copy(p->title, sizeof(p->title), title);
+    p->number = int_or(item, "number", -1, 0, BIG);
+    p->ci = ci_state(str_of(item, "ci"));
+    p->review = !rev ? UI_REV_NONE
+                : strcmp(rev, "approved") == 0 ? UI_REV_APPROVED
+                : strcmp(rev, "changes") == 0  ? UI_REV_CHANGES
+                : strcmp(rev, "review") == 0   ? UI_REV_REVIEW
+                : strcmp(rev, "draft") == 0    ? UI_REV_DRAFT
+                                               : UI_REV_NONE;
+    p->age_s = int_or(item, "age_s", -1, 0, BIG);
+}
+
+static bool parse_gh_repo(const cJSON *item, ui_gh_repo_t *r)
+{
+    memset(r, 0, sizeof(*r));
+    const char *name = str_of(item, "name");
+    if (!cJSON_IsObject(item) || !name || !gh_id_copy(r->id, sizeof(r->id), str_of(item, "id"), false)) return false;
+    hub_utf8_copy(r->name, sizeof(r->name), name);
+    const cJSON *ci = cJSON_GetObjectItemCaseSensitive(item, "ci");
+    r->ci_main = ci_state(str_of(ci, "main"));
+    r->ci_branch = ci_state(str_of(ci, "branch"));
+    const char *bn = str_of(ci, "branch_name");
+    if (bn) hub_utf8_copy(r->branch_name, sizeof(r->branch_name), bn);
+    r->ci_age_s = int_or(ci, "age_s", -1, 0, BIG);
+    r->prs_need_you = int_or(item, "prs_need_you", -1, 0, BIG);
+    r->issues_for_you = int_or(item, "issues_for_you", -1, 0, BIG);
+    const cJSON *pr;
+    cJSON_ArrayForEach(pr, cJSON_GetObjectItemCaseSensitive(item, "prs")) {
+        if (r->n_prs >= UI_GH_PRS) break;
+        ui_gh_pr_t *p = &r->prs[r->n_prs];
+        memset(p, 0, sizeof(*p));
+        // A pull request without a usable id could not be opened: not listed.
+        if (!cJSON_IsObject(pr) || !gh_id_copy(p->id, sizeof(p->id), str_of(pr, "id"), true)) continue;
+        parse_gh_pr(pr, p);
+        r->n_prs++;
+    }
+    const cJSON *lb = cJSON_GetObjectItemCaseSensitive(item, "labels");
+    r->triage = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(lb, "triage"));
+    r->open = int_or(lb, "open", -1, 0, BIG);
+    r->assigned = int_or(lb, "assigned", -1, 0, BIG);
+    r->needs_triage = int_or(lb, "needs_triage", -1, 0, BIG);
+    r->ready_for_agent = int_or(lb, "ready_for_agent", -1, 0, BIG);
+    r->ready_for_human = int_or(lb, "ready_for_human", -1, 0, BIG);
+    r->needs_info = int_or(lb, "needs_info", -1, 0, BIG);
+    const char *rel = str_of(item, "release");
+    if (rel) hub_utf8_copy(r->release, sizeof(r->release), rel);
+    r->last_commit_age_s = int_or(item, "last_commit_age_s", -1, 0, BIG);
+    const cJSON *fw = cJSON_GetObjectItemCaseSensitive(item, "firmware");
+    const char *latest = str_of(fw, "latest"), *board = str_of(fw, "board");
+    if (latest && latest[0]) {
+        r->has_firmware = true;
+        hub_utf8_copy(r->fw_latest, sizeof(r->fw_latest), latest);
+        if (board) hub_utf8_copy(r->fw_board, sizeof(r->fw_board), board);
+    }
+    return true;
+}
+
 void hub_parse_github(const cJSON *data, ui_github_t *g)
 {
     memset(g, 0, sizeof(*g));
+    g->actions_used = g->actions_included = -1;
     const char *user = str_of(data, "user");
     if (user) hub_utf8_copy(g->user, sizeof(g->user), user);
     g->total = int_or(data, "total", 0, 0, BIG);
@@ -492,13 +576,16 @@ void hub_parse_github(const cJSON *data, ui_github_t *g)
         const char *repo = str_of(item, "repo"), *st = str_of(item, "status");
         if (!repo) continue;
         hub_utf8_copy(g->ci[g->n_ci].repo, sizeof(g->ci[0].repo), repo);
-        if (!st) st = "";
-        g->ci[g->n_ci].status = strcmp(st, "success") == 0   ? UI_CI_SUCCESS
-                                : strcmp(st, "failure") == 0 ? UI_CI_FAILURE
-                                : strcmp(st, "running") == 0 ? UI_CI_RUNNING
-                                                             : UI_CI_UNKNOWN;
+        g->ci[g->n_ci].status = ci_state(st);
         g->n_ci++;
     }
+    cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "repos")) {
+        if (g->n_repos >= UI_GH_TILES) break;
+        if (parse_gh_repo(item, &g->repos[g->n_repos])) g->n_repos++;
+    }
+    const cJSON *gm = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(data, "minutes"), "github");
+    g->actions_used = int_or(gm, "used", -1, 0, BIG);
+    g->actions_included = int_or(gm, "included", -1, 0, BIG);
 }
 
 // A light scene's id: 1-7 ASCII letters, digits, '-' or '_'. Anything else is not shown.
@@ -733,6 +820,7 @@ bool hub_parse_action_result(const cJSON *data, ui_action_result_t *r)
     else if (strcmp(kind, "light") == 0) r->kind = UI_ACT_LIGHT;
     else if (strcmp(kind, "media") == 0) r->kind = UI_ACT_MEDIA;
     else if (strcmp(kind, "agent") == 0) r->kind = UI_ACT_AGENT;
+    else if (strcmp(kind, "github") == 0) r->kind = UI_ACT_GITHUB;
     else return false;  // a kind from a newer companion
     // An id longer than the buffer could only match by accident once cut: drop it.
     if (strlen(id) >= sizeof(r->id)) {

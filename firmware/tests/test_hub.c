@@ -469,6 +469,50 @@ static void test_lists(void)
     CHECK(!strcmp(g.user, "octocat") && g.total == 0 && g.n_weeks == 3);
     CHECK(g.days[0] == 7 && g.level[0][4] == 4 && g.days[1] == 0 && g.days[2] == 7);
     CHECK(g.prs == 3 && g.reviews == -1 && g.n_ci == 2 && g.ci[0].status == UI_CI_SUCCESS && g.ci[1].status == UI_CI_UNKNOWN);
+    // Without `repos` and `minutes` (an older companion): no tiles, minutes unknown.
+    CHECK(g.n_repos == 0 && g.actions_used == -1 && g.actions_included == -1);
+    cJSON_Delete(j);
+
+    // `repos`: bounded, clamped, ids checked, unknown stays unknown (-1), never 0.
+    j = parse("{\"repos\":[{\"id\":\"r0\",\"name\":\"bureau\",\"ci\":{\"main\":\"failure\",\"branch\":\"running\","
+              "\"branch_name\":\"feat/a-very-long-branch-name-here\",\"age_s\":-5},\"prs_need_you\":2,\"issues_for_you\":1e30,"
+              "\"prs\":[{\"id\":\"r0:41\",\"number\":41,\"title\":\"Add the page\",\"ci\":\"success\",\"review\":\"changes\",\"age_s\":60},"
+              "{\"id\":\"bad id\",\"title\":\"x\"},{\"title\":\"no id\"},{\"id\":\"r0:1234567890123456\"},"
+              "{\"id\":\"r0:2\",\"review\":\"later\",\"ci\":3},{\"id\":\"r0:3\"},{\"id\":\"r0:4\"}],"
+              "\"labels\":{\"open\":12,\"triage\":true,\"ready_for_agent\":3,\"needs_info\":\"4\"},"
+              "\"release\":\"v0.4.12\",\"firmware\":{\"latest\":\"0.4.12\"}},"
+              "{\"id\":\"r1\",\"name\":\"private\"},{\"id\":\"bad/id\",\"name\":\"x\"},{\"name\":\"no id\"},{\"id\":\"r2\"},"
+              "{\"id\":\"averyverylongid\",\"name\":\"x\"},7,"
+              "{\"id\":\"r3\",\"name\":\"a\"},{\"id\":\"r4\",\"name\":\"b\"},{\"id\":\"r5\",\"name\":\"c\"},{\"id\":\"r6\",\"name\":\"d\"},"
+              "{\"id\":\"r7\",\"name\":\"e\"}],\"minutes\":{\"github\":{\"used\":1240,\"included\":-3}}}");
+    hub_parse_github(j, &g);
+    CHECK(g.n_repos == UI_GH_TILES);
+    const ui_gh_repo_t *r0 = &g.repos[0];
+    CHECK(!strcmp(r0->id, "r0") && !strcmp(r0->name, "bureau") && r0->ci_main == UI_CI_FAILURE && r0->ci_branch == UI_CI_RUNNING);
+    CHECK(strlen(r0->branch_name) == 23);  // cut to 23 bytes
+    CHECK(r0->ci_age_s == 0 && r0->prs_need_you == 2 && r0->issues_for_you == 1000000000);
+    CHECK(r0->n_prs == UI_GH_PRS && !strcmp(r0->prs[0].id, "r0:41") && r0->prs[0].number == 41);
+    CHECK(r0->prs[0].ci == UI_CI_SUCCESS && r0->prs[0].review == UI_REV_CHANGES && r0->prs[0].age_s == 60);
+    CHECK(!strcmp(r0->prs[1].id, "r0:2") && r0->prs[1].review == UI_REV_NONE && r0->prs[1].ci == UI_CI_UNKNOWN);
+    CHECK(r0->prs[1].number == -1 && r0->prs[1].age_s == -1 && r0->prs[1].title[0] == 0);
+    CHECK(!strcmp(r0->prs[2].id, "r0:3"));
+    CHECK(r0->triage && r0->open == 12 && r0->ready_for_agent == 3 && r0->needs_info == -1 && r0->assigned == -1);
+    CHECK(!strcmp(r0->release, "v0.4.12") && r0->has_firmware && !strcmp(r0->fw_latest, "0.4.12") && r0->fw_board[0] == 0);
+    CHECK(r0->last_commit_age_s == -1);
+    // A repository sent with only an id and a name: everything else unknown.
+    const ui_gh_repo_t *r1 = &g.repos[1];
+    CHECK(!strcmp(r1->id, "r1") && r1->ci_main == UI_CI_UNKNOWN && r1->prs_need_you == -1 && r1->issues_for_you == -1);
+    CHECK(r1->ci_age_s == -1 && r1->n_prs == 0 && !r1->triage && r1->open == -1 && !r1->has_firmware && r1->release[0] == 0);
+    CHECK(!strcmp(g.repos[2].id, "r3"));  // the ones with unusable ids were left out
+    CHECK(g.actions_used == 1240 && g.actions_included == 0);  // clamped into 0..
+    cJSON_Delete(j);
+    j = parse("{\"repos\":\"nope\",\"minutes\":{\"github\":{}}}");
+    hub_parse_github(j, &g);
+    CHECK(g.n_repos == 0 && g.actions_used == -1 && g.actions_included == -1);
+    cJSON_Delete(j);
+    j = parse("{\"repos\":[{\"id\":\"r\\u00e9\",\"name\":\"x\"},{\"id\":\"\",\"name\":\"y\"}],\"minutes\":[1]}");
+    hub_parse_github(j, &g);
+    CHECK(g.n_repos == 0);
     cJSON_Delete(j);
 
     ui_light_t l[UI_MAX_LIGHTS];
@@ -903,7 +947,9 @@ static void fuzz(void)
                                  "\"sessions\"", "\"state\"", "\"permission\"", "\"working\"", "\"project\"",
                                  "\"detail\"", "\"age_s\"", "\"can_seek\"", "\"can_volume\"", "\"volume\"",
                                  "\"ok\"", "\"kind\"", "\"error\"", "\"media\"", "\"shortcut\"", "\"up\"",
-                                 "\"down\"", "\"error\"", "false"};
+                                 "\"down\"", "\"error\"", "false", "\"repos\"", "\"prs\"", "\"labels\"",
+                                 "\"firmware\"", "\"latest\"", "\"name\"", "\"r0:41\"", "\"review\"", "\"used\"",
+                                 "\"github\"", "\"triage\"", "\"branch_name\""};
     char text[512];
     srand(1);
     int parsed = 0;
@@ -937,6 +983,13 @@ static void fuzz(void)
         hub_parse_stats(j, &st);
         hub_parse_transit(j, &tr);
         hub_parse_github(j, &gh);
+        CHECK(gh.n_repos >= 0 && gh.n_repos <= UI_GH_TILES && gh.actions_used >= -1 && gh.actions_included >= -1);
+        for (int k = 0; k < gh.n_repos; k++) {
+            const ui_gh_repo_t *rr = &gh.repos[k];
+            CHECK(rr->id[0] && strlen(rr->id) < UI_GH_ID_LEN && strlen(rr->name) < sizeof(rr->name));
+            CHECK(rr->n_prs >= 0 && rr->n_prs <= UI_GH_PRS && rr->prs_need_you >= -1 && rr->issues_for_you >= -1);
+            for (int q = 0; q < rr->n_prs; q++) CHECK(rr->prs[q].id[0] && strlen(rr->prs[q].id) < UI_GH_PR_ID && rr->prs[q].age_s >= -1);
+        }
         hub_parse_claude(j, &cl);
         CHECK(cl.n_sessions >= 0 && cl.n_sessions <= UI_CLAUDE_SESSIONS);
         CHECK(!cl.five_hour.known || (cl.five_hour.pct >= 0 && cl.five_hour.pct <= 100));
@@ -950,7 +1003,7 @@ static void fuzz(void)
         for (int k = 0; k < ns; k++) CHECK(s[k].state >= UI_SITE_UP && s[k].state <= UI_SITE_ERROR && s[k].up == (s[k].state == UI_SITE_UP));
         CHECK(m.volume >= -1 && m.volume <= 100);
         ui_action_result_t ar;
-        if (hub_parse_action_result(j, &ar)) CHECK(ar.id[0] && ar.kind >= UI_ACT_SHORTCUT && ar.kind <= UI_ACT_AGENT && (!ar.ok || !ar.error[0]));
+        if (hub_parse_action_result(j, &ar)) CHECK(ar.id[0] && ar.kind >= UI_ACT_SHORTCUT && ar.kind <= UI_ACT_GITHUB && (!ar.ok || !ar.error[0]));
         else CHECK(ar.id[0] == 0);
         hub_hello_t hh;
         hub_parse_hello(j, &hh);

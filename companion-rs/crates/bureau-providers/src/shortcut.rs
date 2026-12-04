@@ -21,7 +21,7 @@ fn plain(text: &str) -> Result<&str, ActionError> {
     }
 }
 
-fn check_url(target: &str) -> Result<&str, ActionError> {
+pub(crate) fn check_url(target: &str) -> Result<&str, ActionError> {
     let url = plain(target)?;
     let lower = url.to_ascii_lowercase();
     if url.len() > MAX_URL || !(lower.starts_with("http://") || lower.starts_with("https://")) {
