@@ -4,6 +4,7 @@ mod assemble;
 mod console;
 mod doctor;
 mod firmware;
+mod github_http;
 mod pair;
 mod run;
 

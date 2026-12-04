@@ -1,0 +1,331 @@
+//! The one door to GitHub (releases.py `http_get`): `releases::Get` over reqwest.
+//!
+//! Unlike the board, GitHub is on the internet, so the system's proxy is honoured. What is held
+//! the same: https only, GitHub's hosts only (also after a redirect), TLS verified against the
+//! system's roots, the reply capped, one deadline for the whole exchange, and the token sent to
+//! api.github.com only (and dropped on any redirect to another host).
+
+use std::time::Duration;
+
+use bureau_core::releases::{self, Fetched, Get, GetError};
+use reqwest::redirect::Policy;
+
+const USER_AGENT: &str = concat!("bureau/", env!("CARGO_PKG_VERSION"));
+const MAX_REDIRECTS: usize = 5;
+
+pub struct GithubHttp {
+    client: reqwest::Client,
+}
+
+fn redirect_allowed(url: &reqwest::Url, hops: usize) -> bool {
+    hops <= MAX_REDIRECTS && releases::allowed_redirect(url.as_str())
+}
+
+impl GithubHttp {
+    pub fn new() -> Self {
+        // reqwest is built without a bundled TLS provider: use the one this program uses.
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        let policy = Policy::custom(|attempt| {
+            if redirect_allowed(attempt.url(), attempt.previous().len()) {
+                attempt.follow()
+            } else {
+                attempt.error("redirected to a host that isn't GitHub's")
+            }
+        });
+        let client = reqwest::Client::builder()
+            .redirect(policy)
+            .user_agent(USER_AGENT)
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self { client }
+    }
+}
+
+impl Default for GithubHttp {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+fn failed(e: reqwest::Error) -> GetError {
+    let e = e.without_url(); // nothing in an error text should carry an address or a token
+    GetError::Failed(if e.is_timeout() {
+        "GitHub timed out".into()
+    } else if e.is_redirect() {
+        "redirected to a host that isn't GitHub's".into()
+    } else if e.is_connect() {
+        "couldn't reach GitHub".into()
+    } else if e.is_body() || e.is_decode() {
+        "GitHub sent an incomplete response".into()
+    } else {
+        format!(
+            "couldn't talk to GitHub ({})",
+            bureau_core::text::printable(&e.to_string(), 120)
+        )
+    })
+}
+
+/// The exchange itself, with no check of where `url` is (`get` does that first; a test points
+/// this at a server of its own).
+async fn fetch(
+    client: &reqwest::Client,
+    url: &str,
+    headers: &[(&str, String)],
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, GetError> {
+    let exchange = async {
+        let mut request = client.get(url);
+        for (name, value) in headers {
+            request = request.header(*name, value);
+        }
+        let mut reply = request.send().await.map_err(failed)?;
+        if !reply.status().is_success() {
+            return Err(GetError::Status(reply.status().as_u16()));
+        }
+        let over = || GetError::Failed(format!("reply is over {} KB", max_bytes / 1024));
+        if reply.content_length().is_some_and(|n| n > max_bytes as u64) {
+            return Err(over());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = reply.chunk().await.map_err(failed)? {
+            body.extend_from_slice(&chunk);
+            if body.len() > max_bytes {
+                return Err(over());
+            }
+        }
+        Ok(body)
+    };
+    tokio::time::timeout(timeout, exchange)
+        .await
+        .map_err(|_| GetError::Failed("GitHub timed out".into()))?
+}
+
+/// The token goes to the API and nowhere else.
+fn visible_headers<'a>(url: &str, headers: &[(&'a str, String)]) -> Vec<(&'a str, String)> {
+    let to_api = releases::is_api_url(url);
+    headers
+        .iter()
+        .filter(|(name, _)| to_api || !name.eq_ignore_ascii_case("authorization"))
+        .cloned()
+        .collect()
+}
+
+impl Get for GithubHttp {
+    fn get<'a>(
+        &'a self,
+        url: &'a str,
+        headers: &'a [(&'a str, String)],
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Fetched<'a> {
+        Box::pin(async move {
+            if !releases::allowed_start(url) {
+                return Err(GetError::Failed(
+                    "refusing to fetch that address: not GitHub".into(),
+                ));
+            }
+            let kept = visible_headers(url, headers);
+            fetch(&self.client, url, &kept, max_bytes, timeout).await
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    /// A server that answers every request with `reply` (raw bytes) and records each request head.
+    async fn serve(reply: Vec<u8>) -> (u16, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let heads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = heads.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let (reply, log) = (reply.clone(), log.clone());
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    log.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                    let _ = s.write_all(&reply).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        (port, heads)
+    }
+
+    fn http(status: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn client() -> reqwest::Client {
+        GithubHttp::new().client
+    }
+
+    #[tokio::test]
+    async fn a_reply_comes_back_whole_with_our_headers() {
+        let (port, heads) = serve(http("200 OK", "hello")).await;
+        let url = format!("http://127.0.0.1:{port}/x");
+        let got = fetch(
+            &client(),
+            &url,
+            &[("Accept", "text/plain".into())],
+            100,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(got, Ok(b"hello".to_vec()));
+        let head = heads.lock().unwrap()[0].to_ascii_lowercase();
+        assert!(
+            head.contains("accept: text/plain")
+                && head.contains(&format!("user-agent: bureau/{}", env!("CARGO_PKG_VERSION"))),
+            "{head}"
+        );
+    }
+
+    #[tokio::test]
+    async fn statuses_and_oversized_replies_are_errors() {
+        let (port, _) = serve(http("404 Not Found", "")).await;
+        let url = format!("http://127.0.0.1:{port}/x");
+        assert_eq!(
+            fetch(&client(), &url, &[], 100, Duration::from_secs(5)).await,
+            Err(GetError::Status(404))
+        );
+        let (port, _) = serve(http("200 OK", &"x".repeat(5000))).await;
+        let url = format!("http://127.0.0.1:{port}/x");
+        let e = fetch(&client(), &url, &[], 1024, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, GetError::Failed(m) if m.contains("over 1 KB")),
+            "{e:?}"
+        );
+        // No Content-Length: the cap still holds while reading.
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+            "y".repeat(5000)
+        )
+        .into_bytes();
+        let (port, _) = serve(raw).await;
+        let url = format!("http://127.0.0.1:{port}/x");
+        let e = fetch(&client(), &url, &[], 1024, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, GetError::Failed(m) if m.contains("over 1 KB")),
+            "{e:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stops_short_is_an_error_not_a_smaller_file() {
+        let raw =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nonly a little"
+                .to_vec();
+        let (port, _) = serve(raw).await;
+        let url = format!("http://127.0.0.1:{port}/x");
+        let e = fetch(&client(), &url, &[], 1000, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, GetError::Failed(_)), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn one_deadline_covers_a_server_that_never_finishes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc")
+                .await;
+            std::future::pending::<()>().await;
+        });
+        let url = format!("http://127.0.0.1:{port}/x");
+        let started = std::time::Instant::now();
+        let e = fetch(&client(), &url, &[], 1000, Duration::from_millis(300))
+            .await
+            .unwrap_err();
+        assert_eq!(e, GetError::Failed("GitHub timed out".into()));
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    #[tokio::test]
+    async fn only_githubs_https_hosts_are_ever_asked() {
+        let g = GithubHttp::new();
+        for url in [
+            "http://api.github.com/x",
+            "https://example.com/x",
+            "https://github.com.evil.example/x",
+            "http://127.0.0.1:1/x",
+        ] {
+            let e = g
+                .get(url, &[], 10, Duration::from_secs(1))
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&e, GetError::Failed(m) if m.contains("not GitHub")),
+                "{url}: {e:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_ring_provider_is_the_one_in_use() {
+        let _ = GithubHttp::new();
+        let provider =
+            rustls::crypto::CryptoProvider::get_default().expect("a provider is installed");
+        // ring's suites, not another backend's: the system-roots path verifies with this one.
+        let ring = rustls::crypto::ring::default_provider();
+        assert_eq!(provider.cipher_suites.len(), ring.cipher_suites.len());
+        assert_eq!(
+            provider.cipher_suites[0].suite(),
+            ring.cipher_suites[0].suite()
+        );
+    }
+
+    #[test]
+    fn redirects_stay_on_githubs_hosts_and_are_few() {
+        let ok = |u: &str, hops| redirect_allowed(&reqwest::Url::parse(u).unwrap(), hops);
+        assert!(ok("https://objects.githubusercontent.com/x", 1));
+        assert!(ok("https://github.com/x", 5));
+        assert!(!ok("https://github.com/x", 6));
+        assert!(!ok("https://evil.example/x", 0));
+        assert!(!ok("http://github.com/x", 0));
+        assert!(!ok("https://githubusercontent.com.evil.example/x", 0));
+    }
+
+    #[test]
+    fn the_token_is_dropped_for_every_host_but_the_api() {
+        let headers = [
+            ("Authorization", "Bearer t".to_string()),
+            ("authorization", "Bearer u".to_string()),
+            ("Accept", "a".to_string()),
+        ];
+        let names = |url: &str| {
+            visible_headers(url, &headers)
+                .into_iter()
+                .map(|(n, _)| n)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            names("https://api.github.com/repos/o/r/releases"),
+            ["Authorization", "authorization", "Accept"]
+        );
+        assert_eq!(
+            names("https://github.com/o/r/releases/download/v1/x.bin"),
+            ["Accept"]
+        );
+        assert_eq!(names("https://objects.githubusercontent.com/x"), ["Accept"]);
+    }
+}

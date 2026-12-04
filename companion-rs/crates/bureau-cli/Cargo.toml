@@ -21,6 +21,8 @@ tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }
 tracing = "0.1.44"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
 bureau-core = { path = "../bureau-core", features = ["testing"] }
