@@ -13,6 +13,7 @@ pub mod link;
 pub mod lock;
 pub mod logging;
 pub mod mdns;
+pub mod pairing;
 pub mod paths;
 pub mod peek;
 pub mod poller;
