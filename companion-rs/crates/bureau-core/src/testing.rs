@@ -74,7 +74,7 @@ use tokio_rustls::TlsAcceptor;
 pub type Conn = tokio_rustls::server::TlsStream<TcpStream>;
 
 fn fixture_path(name: &str, kind: &str) -> std::path::PathBuf {
-    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+    crate::manifest_dir!()
         .join("../../../protocol/fixtures/tls")
         .join(format!("tls_{name}.{kind}.der"))
 }

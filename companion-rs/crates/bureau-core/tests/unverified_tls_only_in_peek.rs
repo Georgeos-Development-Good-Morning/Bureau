@@ -20,7 +20,7 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 fn workspace_sources() -> Vec<PathBuf> {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let crates = bureau_core::manifest_dir!().join("..");
     let mut all = Vec::new();
     for krate in std::fs::read_dir(crates).unwrap() {
         let krate = krate.unwrap().path();
@@ -89,8 +89,7 @@ fn only_tls_rs_and_peek_rs_build_a_certificate_verifier() {
 #[test]
 fn the_scan_would_notice_a_second_verifier() {
     // The control: the same count over text that has one extra use.
-    let tls =
-        std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/tls.rs")).unwrap();
+    let tls = std::fs::read_to_string(bureau_core::manifest_dir!().join("src/tls.rs")).unwrap();
     let code = tls.split("#[cfg(test)]\nmod tests {").next().unwrap();
     assert_eq!(code.matches(".dangerous()").count(), 1);
     let with_extra = format!("{code}\n// x.dangerous().with_custom_certificate_verifier(v)");
