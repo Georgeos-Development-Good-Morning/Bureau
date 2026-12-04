@@ -15,6 +15,7 @@ use bureau_core::shortcuts::{Shortcut, config_message, shortcuts};
 use bureau_core::throttle::WarnBudget;
 use bureau_providers::dispatch::Dispatcher;
 use bureau_providers::handler::CompanionHandler;
+use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::shortcut::ShortcutRunner;
 use bureau_providers::{
     MediaFeed, MediaProvider, MediaState, StatsFeed, system_media, system_shortcuts,
@@ -35,6 +36,10 @@ pub struct Assembly {
     /// The `[[shortcuts]]` of config.toml: the only things the board can ask to start.
     shortcuts: Vec<Shortcut>,
     runner: Option<Arc<dyn ShortcutRunner>>,
+    /// The `[[lights]]` of config.toml that this build can reach; None when there are none, so
+    /// no `lights` capability is advertised. Built once: its sockets and what it has heard from
+    /// the lights outlive a session.
+    lights: Option<Arc<Lights>>,
     /// Built once: its rate limiter and stuck-worker gates must outlive a session, or a board
     /// that reconnects after each burst would get fresh allowances. Only the media refresher
     /// (tied to a session's feeds) is swapped in by `parts`.
@@ -63,15 +68,29 @@ impl Assembly {
     ) -> Self {
         let state = MediaState::default();
         let shortcuts = shortcuts(cfg);
-        let dispatcher = runner.as_ref().map(|runner| {
-            Arc::new(Dispatcher::new(
-                shortcuts.clone(),
-                runner.clone(),
-                media.clone(),
-                state.clone(),
-                None,
-            ))
-        });
+        let (configs, skipped) = bureau_core::lights::lights(&cfg.rest);
+        for why in skipped {
+            tracing::warn!("{why}");
+        }
+        let lights = Some(Arc::new(Lights::system(configs))).filter(|l| !l.is_empty());
+        let dispatcher = match (&runner, &lights) {
+            (None, None) => None,
+            (None, Some(lights)) => Some(Dispatcher::for_lights(lights.clone())),
+            (Some(runner), lights) => {
+                let d = Dispatcher::new(
+                    shortcuts.clone(),
+                    runner.clone(),
+                    media.clone(),
+                    state.clone(),
+                    None,
+                );
+                Some(match lights {
+                    Some(l) => d.with_lights(l.clone()),
+                    None => d,
+                })
+            }
+        }
+        .map(Arc::new);
         Self {
             stats,
             media,
@@ -79,6 +98,7 @@ impl Assembly {
             state,
             shortcuts,
             runner,
+            lights,
             dispatcher,
             handler_warnings: Arc::default(),
             bad_messages: Arc::default(),
@@ -107,6 +127,10 @@ impl Assembly {
                 Box::new(MediaFeed::new(media.clone(), signal.clone(), state.clone()))
             }));
         }
+        if let Some(lights) = &self.lights {
+            let lights = lights.clone();
+            specs.push(spec(move || Box::new(LightsFeed::new(lights.clone()))));
+        }
         let feeds = FeedSet::new(specs);
         let diag = self.diag.clone();
         let mut handler = CompanionHandler::new(self.signal.clone())
@@ -117,10 +141,11 @@ impl Assembly {
             // Python advertised `shortcuts` whenever the runner existed, whatever the list held.
             extra_caps = runner.capabilities();
             config = Some(config_message(&self.shortcuts));
-            if let Some(dispatcher) = &self.dispatcher {
-                dispatcher.set_refresher(feeds.refresher("media"));
-                handler = handler.with_dispatcher(dispatcher.clone());
-            }
+        }
+        if let Some(dispatcher) = &self.dispatcher {
+            dispatcher.set_refresher(feeds.refresher("media"));
+            dispatcher.set_lights_refresher(feeds.refresher("lights"));
+            handler = handler.with_dispatcher(dispatcher.clone());
         }
         Parts {
             feeds,
@@ -222,5 +247,82 @@ mod tests {
             "each handler holds the same one"
         );
         drop(parts);
+    }
+
+    fn with_config(text: &str, runner: Option<Arc<dyn ShortcutRunner>>) -> Assembly {
+        let cfg = parse(text).unwrap();
+        Assembly::with_parts(None, &cfg, Path::new("."), None, runner)
+    }
+
+    const DESK: &str = "[[lights]]
+id = \"desk\"
+kind = \"govee\"
+ip = \"127.0.0.1\"
+";
+
+    #[test]
+    fn lights_are_advertised_only_when_some_are_configured() {
+        let caps = |text: &str| with_config(text, None).parts().feeds.capabilities();
+        assert_eq!(caps(DESK), ["lights"]);
+        assert!(caps("").is_empty());
+        // Apple Home is refused by this build, a light with no settings too: nothing to show.
+        let apple = "[[lights]]
+id = \"bed\"
+kind = \"apple\"
+shortcut = \"Bed\"
+";
+        assert!(caps(apple).is_empty());
+        assert!(
+            caps(
+                "[[lights]]
+id = \"x\"
+kind = \"govee\"
+"
+            )
+            .is_empty()
+        );
+    }
+
+    async fn light_reply(asm: &Assembly, id: &str) -> serde_json::Value {
+        let handler = asm.parts().extras.handler;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let data = json!({"kind": "light", "id": id});
+        handler.handle(
+            bureau_core::protocol::Message::new("action", data.as_object().unwrap().clone()),
+            tx,
+        );
+        match tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Outgoing::Json(m) => serde_json::Value::Object(m.data),
+            _ => panic!("a JSON reply"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_light_action_reaches_the_lights_even_with_no_shortcut_runner() {
+        let asm = with_config(DESK, None);
+        let r = light_reply(&asm, "nope:on").await;
+        assert_eq!(
+            (r["kind"].clone(), r["error"].clone()),
+            (json!("light"), json!("unknown id"))
+        );
+        // With a runner too: the same.
+        let asm = with_config(DESK, Some(Arc::new(NoopRunner)));
+        assert_eq!(
+            light_reply(&asm, "nope:on").await["error"],
+            json!("unknown id")
+        );
+    }
+
+    #[tokio::test]
+    async fn without_lights_a_light_action_is_not_supported() {
+        let asm = with_config("", Some(Arc::new(NoopRunner)));
+        assert_eq!(
+            light_reply(&asm, "desk:on").await["error"],
+            json!("not supported")
+        );
     }
 }

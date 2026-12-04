@@ -66,9 +66,58 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
             printable(&id, 32)
         );
     }
+    for line in lights_lines(cfg) {
+        println!("{line}");
+    }
     readings();
     media();
     std::process::ExitCode::SUCCESS
+}
+
+/// The `Lights` lines: what is configured and how each light is reached. Nothing is sent to the
+/// network (no scan): `doctor` must not wake lights or answer for the running companion.
+fn lights_lines(cfg: &Config) -> Vec<String> {
+    let (list, skipped) = bureau_core::lights::lights(&cfg.rest);
+    if list.is_empty() && skipped.is_empty() {
+        return vec!["Lights      none configured".into()];
+    }
+    let mut out = Vec::new();
+    for c in &list {
+        let how = match c.kind.as_str() {
+            "govee" if !c.ip.is_empty() => format!("Govee at {}", printable(&c.ip, 45)),
+            "govee" if !c.device.is_empty() => "Govee, found by device id with a scan".into(),
+            "govee" => "Govee with no ip or device: not usable".into(),
+            "govee-ble" => "Govee over Bluetooth: not supported by this build yet".into(),
+            "apple" => "Apple Home: not supported by this build yet".into(),
+            other => format!("unknown kind {}: not usable", printable(other, 24)),
+        };
+        out.push(format!("Lights      {}: {how}", printable(&c.id, 32)));
+    }
+    for why in &skipped {
+        out.push(format!("Lights      warning: {}", printable(why, 160)));
+    }
+    if list
+        .iter()
+        .any(|c| c.kind == "govee" && c.ip.is_empty() && !c.device.is_empty())
+    {
+        let mine = bureau_providers::govee::local_ipv4s();
+        out.push(format!(
+            "Lights      the scan goes out from {}",
+            if mine.is_empty() {
+                "no home-network address (nothing will be found)".into()
+            } else {
+                mine.iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            }
+        ));
+        out.push(
+            "Lights      a VPN such as Tailscale can capture multicast: if a light stays unreachable, give it an ip in config.toml"
+                .into(),
+        );
+    }
+    out
 }
 
 /// Ids of `command` shortcuts whose program is an unquoted path with spaces (never the target).
@@ -186,6 +235,53 @@ fn media_line(np: &NowPlaying) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_lights_lines_name_ids_and_kinds_and_explain_the_multicast_trap() {
+        let cfg = bureau_core::config::parse(
+            "[[lights]]
+id = \"desk\"
+kind = \"govee\"
+device = \"AA:BB\"
+             [[lights]]
+id = \"tv\"
+kind = \"govee\"
+ip = \"192.168.2.40\"
+             [[lights]]
+id = \"s\"
+kind = \"govee-ble\"
+address = \"A4:C1\"
+",
+        )
+        .unwrap();
+        let text = lights_lines(&cfg).join(
+            "
+",
+        );
+        assert!(text.contains("desk: Govee, found by device id"), "{text}");
+        assert!(text.contains("tv: Govee at 192.168.2.40"), "{text}");
+        assert!(text.contains("Bluetooth: not supported"), "{text}");
+        assert!(text.contains("Tailscale"), "{text}");
+        let none = bureau_core::config::parse("").unwrap();
+        assert_eq!(lights_lines(&none), ["Lights      none configured"]);
+        // Lights set up by address alone are never scanned for: no multicast note.
+        let ip_only = bureau_core::config::parse(
+            "[[lights]]
+id = \"tv\"
+kind = \"govee\"
+ip = \"10.0.0.2\"
+",
+        )
+        .unwrap();
+        assert!(
+            !lights_lines(&ip_only)
+                .join(
+                    "
+"
+                )
+                .contains("Tailscale")
+        );
+    }
 
     #[test]
     fn doctor_names_risky_command_shortcuts_by_id_only() {

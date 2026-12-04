@@ -55,3 +55,58 @@ fn run_signs_in_and_sends_valid_stats_over_wss() {
         "the mock board found a problem:\n{all}"
     );
 }
+
+#[test]
+#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
+fn run_sends_a_lights_message_the_mock_board_accepts() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let mut mock = start_mock(tmp.path(), false, &["--token", "dev"]);
+    let (port, tls_dir) = (mock.port, mock.tls_dir.clone());
+
+    std::fs::copy(tls_dir.join("board.crt"), config_dir.join("board-cert.pem")).unwrap();
+    // Lights by address only, on loopback: nothing is scanned for, and what the companion sends
+    // to a light goes to this computer's own port 4003, where nobody listens.
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!(
+            "[board]\nhost = \"127.0.0.1\"\ntls_port = {port}\n\n\
+             [[lights]]\nid = \"desk\"\nname = \"Desk lamp\"\nkind = \"govee\"\nip = \"127.0.0.1\"\n"
+        ),
+    )
+    .unwrap();
+
+    let companion = Command::new(env!("CARGO_BIN_EXE_bureau"))
+        .arg("run")
+        .env("BUREAU_CONFIG_DIR", &config_dir)
+        .env("BUREAU_TOKEN", "dev")
+        .env("RUST_LOG", "info")
+        .spawn()
+        .unwrap();
+    let companion = Kill {
+        child: companion,
+        group: false,
+    };
+    mock.drain(Duration::from_secs(5));
+    drop(companion);
+
+    let all = mock.lines.join("\n");
+    assert!(
+        all.contains("lights"),
+        "no lights message or capability:\n{all}"
+    );
+    let lights: Vec<_> = mock
+        .lines
+        .iter()
+        .filter(|l| l.contains("lights ") && l.contains("Desk lamp"))
+        .collect();
+    assert!(
+        !lights.is_empty(),
+        "the mock board saw no `lights` message:\n{all}"
+    );
+    assert!(
+        !all.contains("PROTOCOL VIOLATION"),
+        "the mock board found a problem:\n{all}"
+    );
+}

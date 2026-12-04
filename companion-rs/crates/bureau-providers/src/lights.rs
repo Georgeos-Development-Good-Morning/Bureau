@@ -16,6 +16,8 @@ use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use serde_json::{Map, Value};
 
+use crate::govee::{GoveeLan, Ports};
+
 pub const MISSING_SETTINGS: &str = "it is missing settings (govee needs device or ip; govee-ble \
 needs address; apple needs shortcut, or on + off)";
 
@@ -154,11 +156,16 @@ impl Lights {
         }
     }
 
-    /// The kinds of this build. (Govee LAN joins in D2: until then a `govee` light is left out.)
+    /// The kinds of this build, Govee on the real ports.
     pub fn system(configs: Vec<LightConfig>) -> Self {
+        Self::with_ports(configs, Ports::default())
+    }
+
+    pub fn with_ports(configs: Vec<LightConfig>, ports: Ports) -> Self {
         Self::new(
             configs,
             vec![
+                Arc::new(GoveeLan::new(ports)),
                 Arc::new(Unsupported::govee_ble()),
                 Arc::new(Unsupported::apple()),
             ],

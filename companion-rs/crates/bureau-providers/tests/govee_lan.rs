@@ -1,0 +1,525 @@
+//! Govee LAN against a fake light on loopback UDP. Nothing here leaves this computer: the
+//! control port, the scan address and the status listener are all 127.0.0.1 sockets of the test.
+
+use std::net::{SocketAddr, UdpSocket};
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use bureau_core::lights::LightConfig;
+use bureau_providers::govee::{GoveeLan, Ports};
+use bureau_providers::lights::{LightKind, Lights, Unsupported};
+use serde_json::{Value, json};
+
+/// A light: records every command it gets, answers `devStatus` and `scan` like Govee does (to
+/// the sender's address, on the status listener's port).
+struct Fake {
+    addr: SocketAddr,
+    seen: mpsc::Receiver<Value>,
+    listener: Arc<AtomicU16>,
+    stop: Arc<AtomicBool>,
+}
+
+impl Fake {
+    fn new(status: Option<Value>, scan: Option<(&'static str, &'static str)>) -> Self {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(50)))
+            .unwrap();
+        let addr = sock.local_addr().unwrap();
+        let (tx, seen) = mpsc::channel();
+        let (listener, stop) = (
+            Arc::new(AtomicU16::new(0)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let (l, s) = (listener.clone(), stop.clone());
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 2048];
+            while !s.load(Ordering::Relaxed) {
+                let Ok((n, _)) = sock.recv_from(&mut buf) else {
+                    continue;
+                };
+                let Ok(v) = serde_json::from_slice::<Value>(&buf[..n]) else {
+                    continue;
+                };
+                let cmd = v["msg"]["cmd"].as_str().unwrap_or("").to_string();
+                let port = l.load(Ordering::Relaxed);
+                let reply = match cmd.as_str() {
+                    "devStatus" => status.clone().map(|d| json!({"msg": {"cmd": "devStatus", "data": d}})),
+                    "scan" => scan.map(|(device, sku)| {
+                        json!({"msg": {"cmd": "scan", "data": {"ip": "1.2.3.4", "device": device, "sku": sku}}})
+                    }),
+                    _ => None,
+                };
+                if let (Some(r), true) = (reply, port != 0) {
+                    let _ = sock.send_to(r.to_string().as_bytes(), ("127.0.0.1", port));
+                }
+                let _ = tx.send(v);
+            }
+        });
+        Self {
+            addr,
+            seen,
+            listener,
+            stop,
+        }
+    }
+
+    fn next(&self) -> Value {
+        self.seen
+            .recv_timeout(Duration::from_secs(3))
+            .expect("the fake light heard nothing")
+    }
+
+    fn nothing_more(&self) {
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(self.seen.try_recv().is_err(), "an unexpected packet");
+    }
+}
+
+impl Drop for Fake {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+fn ports(fake: &Fake) -> Ports {
+    Ports {
+        control: fake.addr.port(),
+        listen: 0,
+        scan: fake.addr, // not multicast: one plain send, to the fake
+        poll: Duration::from_millis(60),
+    }
+}
+
+fn light(id: &str, kind: &str) -> LightConfig {
+    LightConfig {
+        id: id.into(),
+        name: id.into(),
+        kind: kind.into(),
+        ..LightConfig::default()
+    }
+}
+
+fn govee_at_ip(id: &str) -> LightConfig {
+    LightConfig {
+        ip: "127.0.0.1".into(),
+        ..light(id, "govee")
+    }
+}
+
+fn govee_by_device(id: &str, device: &str) -> LightConfig {
+    LightConfig {
+        device: device.into(),
+        ..light(id, "govee")
+    }
+}
+
+/// Lights over one Govee adapter, which the test also holds (for its listener port).
+fn lights(configs: Vec<LightConfig>, fake: &Fake) -> (Lights, Arc<GoveeLan>) {
+    let govee = Arc::new(GoveeLan::new(ports(fake)));
+    let kinds: Vec<Arc<dyn LightKind>> = vec![
+        govee.clone(),
+        Arc::new(Unsupported::govee_ble()),
+        Arc::new(Unsupported::apple()),
+    ];
+    (Lights::new(configs, kinds), govee)
+}
+
+fn first(l: &Lights) -> Value {
+    Value::Object(l.payload())["lights"][0].clone()
+}
+
+fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
+    let end = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < end {
+        if ok() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[test]
+fn taps_become_the_packets_govee_expects() {
+    let fake = Fake::new(None, None);
+    let (l, _g) = lights(vec![govee_at_ip("desk")], &fake);
+    for (action, cmd, data) in [
+        ("desk:on", "turn", json!({"value": 1})),
+        ("desk:off", "turn", json!({"value": 0})),
+        ("desk:bri:40", "brightness", json!({"value": 40})),
+        ("desk:bri:0", "brightness", json!({"value": 1})),
+    ] {
+        assert_eq!(l.handle(action), Ok(()), "{action}");
+        assert_eq!(
+            fake.next(),
+            json!({"msg": {"cmd": cmd, "data": data}}),
+            "{action}"
+        );
+    }
+    // The light's state is unknown (never heard from), so it is taken as off: a colour first
+    // switches it on, then sets the colour.
+    assert_eq!(l.handle("desk:rgb:FF7A00"), Ok(()));
+    assert_eq!(fake.next()["msg"]["cmd"], "turn");
+    assert_eq!(
+        fake.next(),
+        json!({"msg": {"cmd": "colorwc", "data": {"color": {"r": 255, "g": 122, "b": 0}, "colorTemInKelvin": 0}}})
+    );
+    assert_eq!(l.handle("desk:ct:2700"), Ok(()));
+    assert_eq!(fake.next()["msg"]["cmd"], "turn");
+    assert_eq!(
+        fake.next(),
+        json!({"msg": {"cmd": "colorwc", "data": {"color": {"r": 0, "g": 0, "b": 0}, "colorTemInKelvin": 2700}}})
+    );
+}
+
+#[test]
+fn every_kind_answers_the_board_in_the_same_words() {
+    let fake = Fake::new(None, None);
+    let configs = vec![
+        govee_at_ip("desk"),
+        govee_by_device("tv", "AA:BB"), // its address isn't known yet
+        LightConfig {
+            address: "A4:C1:38:12:34:56".into(),
+            ..light("strip", "govee-ble")
+        },
+        LightConfig {
+            on: "x".into(),
+            off: "y".into(),
+            ..light("bed", "apple")
+        },
+        light("odd", "shortcuts"),
+    ];
+    let (l, _g) = lights(configs, &fake);
+    assert_eq!(
+        l.ids(),
+        ["desk", "tv", "strip"],
+        "apple is refused here, an unknown kind too"
+    );
+    let answer = |a: &str| l.handle(a).map_err(|e| e.0);
+    assert_eq!(answer("desk:run"), Err("failed"));
+    assert_eq!(answer("desk:bri:x"), Err("failed"));
+    assert_eq!(answer("desk"), Err("failed"));
+    assert_eq!(
+        answer("desk:scene:s1"),
+        Err("not supported"),
+        "scenes are cloud (M4)"
+    );
+    assert_eq!(answer("tv:on"), Err("not found"));
+    assert_eq!(
+        answer("tv:dance"),
+        Err("not found"),
+        "nothing can reach it: said first"
+    );
+    assert_eq!(answer("strip:on"), Err("not supported"));
+    for unknown in ["nope:on", ":on", "", "bed:on", "odd:on"] {
+        assert_eq!(answer(unknown), Err("unknown id"), "{unknown:?}");
+    }
+    fake.nothing_more(); // nothing but the asked-for packets left (none were valid)
+}
+
+#[test]
+fn the_board_cannot_aim_a_tap_anywhere_but_at_a_configured_light() {
+    let fake = Fake::new(None, None);
+    let (l, g) = lights(vec![govee_at_ip("desk")], &fake);
+    for evil in ["10.0.0.1:on", "127.0.0.1:on", "desk/../x:on", "DESK:on"] {
+        assert_eq!(l.handle(evil).map_err(|e| e.0), Err("unknown id"), "{evil}");
+    }
+    assert!(g.ip("10.0.0.1").is_none());
+    fake.nothing_more();
+}
+
+#[test]
+fn the_state_a_light_reports_reaches_the_board() {
+    let status = json!({"onOff": 1, "brightness": 80, "color": {"r": 255, "g": 122, "b": 0}, "colorTemInKelvin": 0});
+    let fake = Fake::new(Some(status), None);
+    let (l, g) = lights(vec![govee_at_ip("desk")], &fake);
+    assert_eq!(first(&l)["link"], "searching", "before the first answer");
+    assert!(first(&l)["on"].is_null());
+    l.start();
+    fake.listener
+        .store(g.local_port().expect("listener bound"), Ordering::Relaxed);
+    wait_for("the light's state", || first(&l)["on"] == json!(true));
+    let item = first(&l);
+    assert_eq!(item["brightness"], 80);
+    assert_eq!(item["color"], "#FF7A00");
+    assert!(item.get("link").is_none() && item.get("kelvin").is_none());
+    assert_eq!(item["can_color"], true);
+    assert_eq!(item["can_on_off"], true);
+}
+
+#[test]
+fn a_light_found_by_device_id_is_followed_to_its_address() {
+    let fake = Fake::new(
+        Some(json!({"onOff": 0, "brightness": 30, "colorTemInKelvin": 2700})),
+        Some(("1f:80:c5:32:32:36:72:4e", "H6076")), // lower case: compared in one form
+    );
+    let (l, g) = lights(
+        vec![govee_by_device("lamp", "1F:80:C5:32:32:36:72:4E")],
+        &fake,
+    );
+    assert!(g.ip("lamp").is_none());
+    assert_eq!(l.handle("lamp:on").map_err(|e| e.0), Err("not found"));
+    l.start(); // the poll thread scans at once (nothing is known yet)
+    fake.listener
+        .store(g.local_port().unwrap(), Ordering::Relaxed);
+    wait_for("the scan to find the light", || g.ip("lamp").is_some());
+    wait_for("its state", || first(&l)["on"] == json!(false));
+    let item = first(&l);
+    assert_eq!(
+        (item["on"].clone(), item["kelvin"].clone()),
+        (json!(false), json!(2700))
+    );
+    assert_eq!(l.handle("lamp:on"), Ok(()));
+}
+
+#[test]
+fn a_light_nobody_finds_is_unknown_never_off() {
+    // Scan goes to a socket that never answers.
+    let silent = Fake::new(None, None);
+    let (l, g) = lights(vec![govee_by_device("lamp", "AA:BB:CC")], &silent);
+    l.start();
+    wait_for("the scan", || silent.seen.try_recv().is_ok());
+    let item = first(&l);
+    assert!(item["on"].is_null(), "{item}");
+    assert!(item.get("brightness").is_none() && item.get("color").is_none());
+    assert_eq!(item["link"], "searching");
+    // Long after starting: still unknown, now said to be unreachable.
+    let later =
+        Value::Object(l.payload_at(Instant::now() + Duration::from_secs(60)))["lights"][0].clone();
+    assert!(
+        later["on"].is_null() && later["link"] == "unreachable",
+        "{later}"
+    );
+    assert!(g.ip("lamp").is_none());
+}
+
+#[test]
+fn a_status_from_outside_the_home_network_is_ignored() {
+    let fake = Fake::new(None, None);
+    let (l, g) = lights(vec![govee_at_ip("desk")], &fake);
+    let status =
+        json!({"msg": {"cmd": "devStatus", "data": {"onOff": 1, "brightness": 50}}}).to_string();
+    let now = Instant::now();
+    g.received(status.as_bytes(), "8.8.8.8".parse().unwrap(), now); // public
+    g.received(status.as_bytes(), "100.66.101.73".parse().unwrap(), now); // a VPN's
+    assert!(first(&l)["on"].is_null());
+    g.received(status.as_bytes(), "127.0.0.1".parse().unwrap(), now);
+    assert_eq!(first(&l)["on"], true);
+}
+
+#[test]
+fn a_scan_answer_moves_a_light_only_to_where_it_came_from() {
+    let fake = Fake::new(None, None);
+    let (_l, g) = lights(vec![govee_by_device("lamp", "AA:BB")], &fake);
+    // The address inside the packet is ignored; a stranger's packet changes nothing.
+    let answer = json!({"msg": {"cmd": "scan", "data": {"ip": "127.0.0.1", "device": "AA:BB", "sku": "H1"}}}).to_string();
+    g.received(
+        answer.as_bytes(),
+        "8.8.8.8".parse().unwrap(),
+        Instant::now(),
+    );
+    assert!(g.ip("lamp").is_none());
+    g.received(
+        answer.as_bytes(),
+        "127.0.0.1".parse().unwrap(),
+        Instant::now(),
+    );
+    assert_eq!(g.ip("lamp"), Some("127.0.0.1".parse().unwrap()));
+    assert_eq!(
+        fake.next()["msg"]["cmd"],
+        "devStatus",
+        "asked for its state at once"
+    );
+}
+
+#[test]
+fn scans_are_frequent_only_while_a_light_is_missing_or_silent() {
+    let fake = Fake::new(None, None);
+    let (_l, g) = lights(vec![govee_by_device("lamp", "AA:BB")], &fake);
+    let t0 = Instant::now();
+    assert!(g.scan_if_due(t0), "first thing");
+    assert!(!g.scan_if_due(t0 + Duration::from_secs(5)));
+    assert!(
+        g.scan_if_due(t0 + Duration::from_secs(16)),
+        "missing: every 15 s"
+    );
+    let answer = json!({"msg": {"cmd": "scan", "data": {"device": "AA:BB"}}}).to_string();
+    let t1 = t0 + Duration::from_secs(20);
+    g.received(answer.as_bytes(), "127.0.0.1".parse().unwrap(), t1);
+    let status =
+        json!({"msg": {"cmd": "devStatus", "data": {"onOff": 1, "brightness": 5}}}).to_string();
+    g.received(status.as_bytes(), "127.0.0.1".parse().unwrap(), t1);
+    assert!(
+        !g.scan_if_due(t1 + Duration::from_secs(17)),
+        "answering: every 300 s"
+    );
+    assert!(g.scan_if_due(t1 + Duration::from_secs(320)));
+}
+
+#[test]
+fn lights_set_up_by_ip_are_never_scanned_for() {
+    let fake = Fake::new(None, None);
+    let (_l, g) = lights(vec![govee_at_ip("desk")], &fake);
+    assert!(!g.scan_if_due(Instant::now()));
+}
+
+#[test]
+fn only_the_first_six_lights_are_kept() {
+    let fake = Fake::new(None, None);
+    let configs: Vec<_> = (0..8).map(|n| govee_at_ip(&format!("l{n}"))).collect();
+    let (l, _g) = lights(configs, &fake);
+    assert_eq!(l.ids().len(), 6);
+    assert_eq!(l.handle("l6:on").map_err(|e| e.0), Err("unknown id"));
+    assert_eq!(l.handle("l5:on"), Ok(()));
+}
+
+#[test]
+fn a_bluetooth_light_is_listed_unreachable_and_not_supported() {
+    let fake = Fake::new(None, None);
+    let configs = vec![LightConfig {
+        address: "A4:C1:38:12:34:56".into(),
+        ..light("strip", "govee-ble")
+    }];
+    let (l, _g) = lights(configs, &fake);
+    let item = first(&l);
+    assert!(item["on"].is_null());
+    assert_eq!(
+        (item["via"].clone(), item["link"].clone()),
+        (json!("bluetooth"), json!("unreachable"))
+    );
+    assert_eq!(l.handle("strip:on").map_err(|e| e.0), Err("not supported"));
+}
+
+/// PROTOCOL.md `lights`, as the Python mock board checks it (the parts this build can send).
+fn problems(data: &Value) -> Vec<String> {
+    let mut out = Vec::new();
+    let lights = data["lights"].as_array().expect("a list");
+    if lights.len() > 6 {
+        out.push("more than 6 lights".into());
+    }
+    for (n, l) in lights.iter().enumerate() {
+        let id = l["id"].as_str().unwrap_or("");
+        if id.is_empty() || !bureau_core::lights::board_can_send_id(id) {
+            out.push(format!("lights[{n}].id"));
+        }
+        if l["kind"] != "light" {
+            out.push(format!("lights[{n}].kind"));
+        }
+        if !(l["on"].is_null() || l["on"].is_boolean()) {
+            out.push(format!("lights[{n}].on"));
+        }
+        if let Some(b) = l.get("brightness")
+            && !b.as_u64().is_some_and(|b| b <= 100)
+        {
+            out.push(format!("lights[{n}].brightness"));
+        }
+        if let Some(c) = l.get("color")
+            && !c.as_str().is_some_and(|c| {
+                c.len() == 7 && c.starts_with('#') && c[1..].bytes().all(|b| b.is_ascii_hexdigit())
+            })
+        {
+            out.push(format!("lights[{n}].color"));
+        }
+        if let Some(k) = l.get("kelvin")
+            && !k.as_u64().is_some_and(|k| (2000..=9000).contains(&k))
+        {
+            out.push(format!("lights[{n}].kelvin"));
+        }
+        if l.get("color").is_some() && l.get("kelvin").is_some() {
+            out.push(format!("lights[{n}]: colour and white"));
+        }
+        if let Some(link) = l.get("link")
+            && !(["searching", "unreachable"].contains(&link.as_str().unwrap_or(""))
+                && l["on"].is_null())
+        {
+            out.push(format!("lights[{n}].link"));
+        }
+    }
+    out
+}
+
+#[test]
+fn the_lights_message_follows_the_protocol_and_the_fixtures() {
+    let fake = Fake::new(None, None);
+    let configs = vec![
+        govee_at_ip("desk"),
+        govee_by_device("lamp", "AA:BB"),
+        LightConfig {
+            address: "A4:C1".into(),
+            ..light("strip", "govee-ble")
+        },
+    ];
+    let (l, g) = lights(configs, &fake);
+    // Give "desk" a known state, "lamp" none, "strip" is never found.
+    let status = json!({"msg": {"cmd": "devStatus", "data": {"onOff": 1, "brightness": 0, "colorTemInKelvin": 12000, "color": {"r": 1, "g": 2, "b": 3}}}});
+    g.received(
+        status.to_string().as_bytes(),
+        "127.0.0.1".parse().unwrap(),
+        Instant::now(),
+    );
+    let msg = bureau_core::protocol::Message::new("lights", l.payload());
+    let again = bureau_core::protocol::Message::decode(&msg.encode()).unwrap();
+    assert_eq!(again, msg, "the message round trips");
+    let data = Value::Object(msg.data.clone());
+    assert_eq!(problems(&data), Vec::<String>::new(), "{data}");
+    assert_eq!(
+        data["lights"][0]["color"], "#010203",
+        "an out-of-range white falls back to the colour"
+    );
+
+    // No key the fixtures (written by the Python companion) don't use: no invented fields.
+    let dir = bureau_core::manifest_dir!().join("../../../protocol/fixtures/lights");
+    let mut known = std::collections::BTreeSet::new();
+    for f in std::fs::read_dir(dir).unwrap() {
+        let m = bureau_core::protocol::Message::decode(
+            &std::fs::read_to_string(f.unwrap().path()).unwrap(),
+        )
+        .unwrap();
+        for item in m.data["lights"].as_array().unwrap() {
+            known.extend(item.as_object().unwrap().keys().cloned());
+        }
+    }
+    for item in data["lights"].as_array().unwrap() {
+        for key in item.as_object().unwrap().keys() {
+            assert!(known.contains(key), "{key} is in no fixture");
+        }
+    }
+}
+
+#[test]
+fn no_lights_is_an_empty_list_in_the_fixtures_shape() {
+    let l = Lights::new(Vec::new(), Vec::new());
+    assert_eq!(Value::Object(l.payload()), json!({"lights": []}));
+    assert!(l.is_empty());
+}
+
+#[test]
+fn a_scan_never_reshuffles_the_lights() {
+    // The message lists lights in config order; finding addresses, in any order, doesn't move one.
+    let fake = Fake::new(None, None);
+    let configs = vec![
+        govee_by_device("c", "CC:01"),
+        govee_by_device("a", "AA:01"),
+        govee_by_device("b", "BB:01"),
+    ];
+    let (l, g) = lights(configs, &fake);
+    let ids = |l: &Lights| -> Vec<String> {
+        Value::Object(l.payload())["lights"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_string())
+            .collect()
+    };
+    assert_eq!(ids(&l), ["c", "a", "b"]);
+    for device in ["BB:01", "CC:01", "AA:01"] {
+        let answer = json!({"msg": {"cmd": "scan", "data": {"device": device}}}).to_string();
+        g.received(
+            answer.as_bytes(),
+            "127.0.0.1".parse().unwrap(),
+            Instant::now(),
+        );
+        assert_eq!(ids(&l), ["c", "a", "b"], "after {device} answered");
+    }
+}
