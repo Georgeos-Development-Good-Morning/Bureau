@@ -45,7 +45,7 @@ fn silence_panics() {
 pub fn hook_main() -> ExitCode {
     silence_panics();
     let _ = std::panic::catch_unwind(|| {
-        let chain = bureau_core::claude::Chain::default;
+        let chain = bureau_providers::focus::hook_chain;
         run_hook(
             std::io::stdin().lock(),
             &spool_dir(&config_dir()),
@@ -382,6 +382,32 @@ mod tests {
         let [f] = spool_files(dir.path()).try_into().unwrap();
         let text = fs::read_to_string(f).unwrap();
         assert!(text.contains("\"Stop\"") && !text.contains("SECRET"));
+    }
+
+    /// With this OS's real process chain (on Windows: the parents of this test, with when each was
+    /// created, so "Show on PC" can find the terminal).
+    #[test]
+    fn the_real_chain_goes_into_the_event_where_the_os_has_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = json!({"session_id": SID, "hook_event_name": "PermissionRequest",
+                           "cwd": "C:\\x\\bureau", "tool_name": "Bash"});
+        let chain = bureau_providers::focus::hook_chain;
+        run_hook(input.to_string().as_bytes(), dir.path(), T0, Some(&chain));
+        let [f] = spool_files(dir.path())
+            .try_into()
+            .expect("one event was written");
+        let ev: Value = serde_json::from_str(&fs::read_to_string(f).unwrap()).unwrap();
+        assert_eq!(ev["project"], "bureau");
+        if cfg!(windows) {
+            let pids = ev["pids"]
+                .as_array()
+                .expect("a Windows hook records its parents");
+            assert!(!pids.is_empty() && pids.len() <= 12);
+            assert!(ev["pid_times"].is_object());
+        } else {
+            assert!(ev.get("pids").is_none());
+        }
+        assert!(serde_json::to_string(&ev).unwrap().len() <= 4096);
     }
 
     #[test]

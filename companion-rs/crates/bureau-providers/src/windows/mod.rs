@@ -2,6 +2,7 @@
 
 mod d3dkmt;
 mod disk;
+pub mod focus;
 mod gpu;
 pub mod media;
 mod net;

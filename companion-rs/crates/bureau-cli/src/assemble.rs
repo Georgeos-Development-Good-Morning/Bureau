@@ -7,7 +7,6 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bureau_core::board_info::DiagWriter;
-use bureau_core::claude_tracker::NoFocus;
 use bureau_core::claude_tracker::{AlertSink, Claude, ClaudeConfig, ClaudeFeed, Focus};
 use bureau_core::config::Config;
 use bureau_core::cover::CoverSignal;
@@ -17,6 +16,7 @@ use bureau_core::shortcuts::{Shortcut, config_message, shortcuts};
 use bureau_core::throttle::WarnBudget;
 use bureau_providers::dispatch::Dispatcher;
 use bureau_providers::flash::FlashLights;
+use bureau_providers::focus::system_focus;
 use bureau_providers::handler::CompanionHandler;
 use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::shortcut::ShortcutRunner;
@@ -70,7 +70,7 @@ impl Assembly {
             dir,
             system_media(),
             system_shortcuts(),
-            Arc::new(NoFocus),
+            system_focus(),
         )
     }
 

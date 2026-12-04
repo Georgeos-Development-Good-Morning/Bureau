@@ -2,6 +2,7 @@
 
 pub mod dispatch;
 pub mod flash;
+pub mod focus;
 pub mod govee;
 pub mod gpu_counters;
 pub mod handler;
