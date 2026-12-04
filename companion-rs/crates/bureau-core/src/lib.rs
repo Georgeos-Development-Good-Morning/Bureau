@@ -23,6 +23,7 @@ pub mod protocol;
 pub mod reconnect;
 pub mod releases;
 pub mod secrets;
+pub mod selfupdate;
 pub mod session;
 pub mod shortcuts;
 #[cfg(any(test, feature = "testing"))]
