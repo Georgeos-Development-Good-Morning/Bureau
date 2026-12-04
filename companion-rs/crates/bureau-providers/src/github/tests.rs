@@ -568,15 +568,50 @@ fn the_last_request_of_a_quota_holds_until_the_reset() {
     assert!(web.count() > 1);
 }
 
-/// A 403 with no rate-limit header is most likely GitHub's secondary limit (which sends none):
-/// it holds the feed back for `DEFAULT_HOLD_S`, as a limit with no date does, instead of the
-/// next part being tried at once.
+/// A bare 403 is one request the token may not make (a private repository): that part fails and
+/// the next one is asked at once, instead of the whole feed being held back.
 #[test]
-fn a_plain_403_holds_the_feed_back_for_the_default_wait() {
+fn a_plain_403_fails_only_its_own_part() {
+    let (web, clock) = (
+        Fake::new(|a| {
+            if a.url.contains("/repos/me/private/") {
+                status(403, &[("x-ratelimit-remaining", "4000")])
+            } else {
+                github_says(a)
+            }
+        }),
+        FakeClock::at(0.0),
+    );
+    let gh = source(&web, &clock, &["me/private", "me/app"]);
+    let out = gh.read();
+    assert_eq!(
+        web.count(),
+        1 + 3 + 2,
+        "the chart, the searches, and both repos: nothing was held back"
+    );
+    assert_eq!(out["counts"]["prs"], json!(3));
+    assert_eq!(
+        out["ci"],
+        json!([
+            {"repo": "private", "status": "unknown"},
+            {"repo": "app", "status": "success"}
+        ])
+    );
+}
+
+/// The secondary limit: a 403 whose body says so holds the feed back for `DEFAULT_HOLD_S`.
+#[test]
+fn a_403_that_names_the_secondary_rate_limit_holds_the_feed_back() {
     let (web, clock) = (
         Fake::new(|a| {
             if a.url.contains("/search/") {
-                status(403, &[])
+                Ok(WebReply {
+                    status: 403,
+                    body:
+                        br#"{"message":"You have exceeded a Secondary Rate Limit. Please wait."}"#
+                            .to_vec(),
+                    ..WebReply::default()
+                })
             } else {
                 github_says(a)
             }

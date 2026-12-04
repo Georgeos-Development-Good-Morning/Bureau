@@ -74,10 +74,31 @@ const WORDS: &[&str] = &[
     "Connector::Plain",
     "https_only(false)",
     "peek_certificate",
-    // The knobs that fix where a client connects (task: the uptime door judges addresses itself).
+    // The settings that keep the board's client and the services' clients where they are (no
+    // proxy, https only, the redirect policy), counted exactly so that removing or changing one
+    // fails a test: `.no_proxy()` and `https_only(true)` of `boardhttp.rs`, `Policy::none()` of
+    // `web_http.rs`. `Policy::` alone would also count the unrelated `feed::Policy::new`, so the
+    // redirect policy's constructors are named.
+    "no_proxy",
+    "https_only(true)",
+    "Policy::none(",
+    "Policy::limited(",
+    "Policy::custom(",
+    "Policy::default(",
+    ".redirect(",
+    // A crate renamed so that the words above are not written: `use reqwest as r;`.
+    "reqwest as",
+    "extern crate",
+    // Other builder knobs that change what a client trusts, logs or connects to.
+    "tls_sslkeylogfile",
+    "KeyLogFile",
+    "key_log",
+    "connector_layer",
     "dns_resolver",
     ".resolve(",
     ".resolve_to_addrs(",
+    ".proxy(",
+    "use_native_tls",
 ];
 
 /// (file relative to `crates/`, [(word, exact count)]). A file not here may use none of `WORDS`.
@@ -119,6 +140,10 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
             ("Client::builder", 1),
             ("reqwest::{", 1),
             ("use_preconfigured_tls", 1),
+            ("no_proxy", 1),
+            ("https_only(true)", 1),
+            ("Policy::none(", 1),
+            (".redirect(", 1),
             (".resolve_to_addrs(", 1),
         ],
     ),
@@ -137,8 +162,12 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
             ("build_client", 4),
             ("build_pinned_client", 1),
             ("HttpClient", 1),
-            // `build_pinned_client`: no proxy, no redirect followed, the addresses fixed to those
-            // the caller checked.
+            // `build_pinned_client`: no proxy (a proxy would look the name up itself), no
+            // redirect followed, the addresses fixed to those the caller checked.
+            ("no_proxy", 1),
+            ("Policy::none(", 1),
+            ("Policy::custom(", 2),
+            (".redirect(", 1),
             (".resolve_to_addrs(", 1),
         ],
     ),
@@ -151,7 +180,7 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // (`HttpWeb::permitted`) and it carries no board token.
     (
         "bureau-cli/src/web_http.rs",
-        &[("build_client", 3), ("HttpClient", 4)],
+        &[("build_client", 3), ("HttpClient", 4), ("Policy::none(", 1)],
     ),
     // The website checks (`uptime_http.rs`, never the board): `build_pinned_client`, one client per
     // hop, for the user's own `[[sites]]` urls (any host, by design: they are what the person
@@ -191,11 +220,27 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
             ("build_client", 2),
             ("client_async", 1),
             ("ws://", 1),
+            ("Policy::none(", 1),
         ],
+    ),
+    // Test only: starts the board's client with a proxy in the environment to prove it is ignored.
+    (
+        "bureau-core/tests/boardhttp_ignores_proxy.rs",
+        &[("no_proxy", 1)],
     ),
 ];
 
-const LOCK_FORBIDDEN: &[&str] = &["native-tls", "openssl", "openssl-sys", "webpki-roots"];
+// `webpki-root-certs` and `rustls-native-certs` are in Cargo.lock on purpose (the platform
+// verifier of rustls that the services' clients use, with the OS roots), so they are not here.
+const LOCK_FORBIDDEN: &[&str] = &[
+    "native-tls",
+    "openssl",
+    "openssl-sys",
+    "webpki-roots",
+    "hyper-tls",
+    "ureq",
+    "curl",
+];
 
 fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
@@ -225,7 +270,7 @@ fn workspace_sources() -> Vec<(String, String)> {
         .collect();
     krates.sort();
     for krate in krates {
-        for part in ["src", "examples", "tests"] {
+        for part in ["src", "examples", "tests", "benches"] {
             if krate.join(part).is_dir() {
                 sources(&krate.join(part), &mut files);
             }
@@ -345,14 +390,24 @@ fn the_only_caller_of_peek_certificate_is_bureau_pair() {
 fn the_lock_file_has_no_second_tls_stack_or_bundled_roots() {
     let lock = std::fs::read_to_string(bureau_core::manifest_dir!().join("../../Cargo.lock"))
         .expect("Cargo.lock is committed");
-    for forbidden in LOCK_FORBIDDEN {
-        let line = format!("name = \"{forbidden}\"");
-        assert!(
-            !lock.lines().any(|l| l.trim_end() == line),
-            "Cargo.lock has a package {forbidden}: a TLS stack or trust store other than the pinned \
-             rustls one. ADR 0003."
-        );
-    }
+    let found = forbidden_in(&lock);
+    assert!(
+        found.is_empty(),
+        "Cargo.lock has {found:?}: a TLS stack, HTTP client or trust store other than the pinned \
+         rustls one. ADR 0003."
+    );
+}
+
+/// The packages of `lock` that are on the deny list.
+fn forbidden_in(lock: &str) -> Vec<&'static str> {
+    LOCK_FORBIDDEN
+        .iter()
+        .copied()
+        .filter(|name| {
+            let line = format!("name = \"{name}\"");
+            lock.lines().any(|l| l.trim_end() == line)
+        })
+        .collect()
 }
 
 // ---- the control: the scan must catch each way round it --------------------------------------
@@ -518,4 +573,102 @@ fn the_scan_reads_every_kind_of_folder() {
     assert!(has("bureau-cli/build.rs"), "build.rs files are scanned");
     assert!(has("bureau-core/tests/"), "integration tests are scanned");
     assert!(!files.iter().any(|(f, _)| f == SELF));
+}
+
+#[test]
+fn the_scan_catches_each_setting_that_must_stay_and_each_knob() {
+    // A setting that is removed or changed in the real file fails, not just a new word.
+    let files = workspace_sources();
+    let mutated = |file: &str, from: &str, to: &str| {
+        let changed: Vec<(String, String)> = files
+            .iter()
+            .filter(|(f, _)| f == file)
+            .map(|(f, t)| {
+                assert!(t.contains(from), "{file} has no {from:?}");
+                (f.clone(), t.replacen(from, to, 1))
+            })
+            .collect();
+        problems(&changed, ALLOWED)
+            .into_iter()
+            .filter(|l| l.starts_with(file))
+            .collect::<Vec<_>>()
+    };
+    for (file, from, to) in [
+        ("bureau-core/src/boardhttp.rs", ".no_proxy()", ""),
+        ("bureau-core/src/boardhttp.rs", ".https_only(true)", ""),
+        (
+            "bureau-core/src/boardhttp.rs",
+            ".https_only(true)",
+            ".https_only(false)",
+        ),
+        (
+            "bureau-core/src/boardhttp.rs",
+            ".redirect(Policy::none())",
+            "",
+        ),
+        (
+            "bureau-core/src/boardhttp.rs",
+            "Policy::none()",
+            "Policy::limited(9)",
+        ),
+        (
+            "bureau-cli/src/web_http.rs",
+            "Policy::none()",
+            "Policy::limited(3)",
+        ),
+        (
+            "bureau-cli/src/web_http.rs",
+            "Policy::none()",
+            "Policy::default()",
+        ),
+        ("bureau-cli/src/github_http.rs", ".no_proxy()", ""),
+    ] {
+        assert!(
+            !mutated(file, from, to).is_empty(),
+            "{file}: {from:?} -> {to:?} should fail the scan"
+        );
+    }
+    // The unchanged files are fine (the control of the control).
+    assert!(mutated("bureau-core/src/boardhttp.rs", ".no_proxy()", ".no_proxy()").is_empty());
+
+    for (text, word) in [
+        ("use reqwest as r;", "reqwest as"),
+        ("extern crate reqwest as r;", "extern crate"),
+        ("b.tls_sslkeylogfile(true)", "tls_sslkeylogfile"),
+        ("let l = rustls::KeyLogFile::new();", "KeyLogFile"),
+        ("cfg.key_log = Arc::new(x);", "key_log"),
+        ("b.connector_layer(layer)", "connector_layer"),
+        ("b.dns_resolver(r)", "dns_resolver"),
+        ("b.resolve(\"host\", addr)", ".resolve("),
+        ("b.resolve_to_addrs(\"host\", &a)", ".resolve_to_addrs("),
+        ("b.proxy(p)", ".proxy("),
+        ("b.use_native_tls()", "use_native_tls"),
+        ("b.no_proxy()", "no_proxy"),
+        ("b.https_only(true)", "https_only(true)"),
+        ("b.redirect(p)", ".redirect("),
+        ("Policy::none()", "Policy::none("),
+        ("Policy::limited(3)", "Policy::limited("),
+        ("Policy::custom(f)", "Policy::custom("),
+        ("Policy::default()", "Policy::default("),
+        (
+            "let c = build_pinned_client(None, &[])?;",
+            "build_pinned_client",
+        ),
+    ] {
+        flagged(text, word);
+    }
+}
+
+#[test]
+fn the_lock_deny_list_catches_each_name_and_only_the_name() {
+    for name in LOCK_FORBIDDEN {
+        let lock = format!("[[package]]\nname = \"{name}\"\nversion = \"1.0.0\"\n");
+        assert_eq!(forbidden_in(&lock), vec![*name], "{name}");
+    }
+    // A longer name that merely starts with a forbidden one is not it.
+    let lock = "[[package]]\nname = \"curl-sys-not\"\nversion = \"1\"\n[[package]]\nname = \"openssl-probe\"\n";
+    assert!(forbidden_in(lock).is_empty());
+    for name in ["hyper-tls", "ureq", "curl"] {
+        assert!(LOCK_FORBIDDEN.contains(&name), "{name}");
+    }
 }

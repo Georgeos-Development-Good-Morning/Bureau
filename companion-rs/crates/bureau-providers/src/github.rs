@@ -8,8 +8,9 @@
 //! - the REST parts (open work, CI) are asked with `If-None-Match`; a `304` costs no quota and
 //!   keeps the value held (the GraphQL contribution chart cannot be conditional);
 //! - the rate-limit headers are read from every reply: with nothing left (or after a `429`, or
-//!   a `403` that says when to retry) nothing more is asked until the limit resets, and the
-//!   last good values keep showing;
+//!   a `403` that says when to retry or whose body names the secondary rate limit) nothing more
+//!   is asked until the limit resets, and the last good values keep showing; any other `403`
+//!   (one repository the token can't read) fails only that part;
 //! - a part read less than a minute ago is not asked again (`FRESH_S`): a board that reconnects
 //!   in a burst gets the held values, not a round of requests each time;
 //! - a `401` means the token is refused: the feed stops asking until the companion restarts,
@@ -45,8 +46,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 /// The longest a rate limit holds the feed back, whatever the headers say.
 const MAX_HOLD_S: f64 = 60.0 * 60.0;
 /// How long a limit with no date holds the feed back (GitHub asks for at least a minute). A
-/// `403` that carries no rate-limit header is held the same way: it is most likely GitHub's
-/// secondary limit, which sends none.
+/// `403` whose body says "secondary rate limit" is held the same way; any other `403` (a
+/// repository the token may not read) fails only its own part.
 const DEFAULT_HOLD_S: f64 = 60.0;
 /// A value read less than this long ago is served as it is, without a request.
 const FRESH_S: f64 = 60.0;
@@ -374,6 +375,13 @@ pub fn hold_for(reply: &WebReply, now: f64) -> Option<f64> {
     (reply.status == 429).then_some(DEFAULT_HOLD_S)
 }
 
+/// Whether a reply body is GitHub's "You have exceeded a secondary rate limit" message.
+fn says_secondary_limit(body: &[u8]) -> bool {
+    String::from_utf8_lossy(&body[..body.len().min(4096)])
+        .to_ascii_lowercase()
+        .contains("secondary rate limit")
+}
+
 // ---- the source --------------------------------------------------------------------------------
 
 /// A reply body read as `T`; an error text when it is not JSON.
@@ -516,8 +524,13 @@ impl Github {
             .call(&request)
             .map_err(|e: WebError| Fail::Other(e.to_string()))?;
 
-        let wait =
-            hold_for(&reply, self.clock.now()).or((reply.status == 403).then_some(DEFAULT_HOLD_S));
+        // A 403 holds the whole feed only when it is a rate limit: exhausted quota or a
+        // `retry-after` (`hold_for`), or a body that says "secondary rate limit". Otherwise it is
+        // that one request's permission problem (a private repo), and the next part is asked.
+        // (The real web door keeps no body for a non-2xx status, so there the headers decide.)
+        let wait = hold_for(&reply, self.clock.now()).or_else(|| {
+            (reply.status == 403 && says_secondary_limit(&reply.body)).then_some(DEFAULT_HOLD_S)
+        });
         if let Some(wait) = wait {
             let mut inner = self.inner();
             inner.held_until = inner.held_until.max(self.clock.mono() + wait);
@@ -538,7 +551,7 @@ impl Github {
                 Ok((value, reply.header("etag").map(str::to_owned)))
             }
             429 => Err(Fail::Limited(wait.unwrap_or(DEFAULT_HOLD_S))),
-            403 => Err(Fail::Limited(wait.unwrap_or(DEFAULT_HOLD_S))),
+            403 if wait.is_some() => Err(Fail::Limited(wait.unwrap_or(DEFAULT_HOLD_S))),
             status => Err(Fail::Other(format!("HTTP {status}"))),
         }
     }

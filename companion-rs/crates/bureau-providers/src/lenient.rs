@@ -203,8 +203,12 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Obj<T> {
     }
 }
 
-/// The elements of a JSON array, each an object (`Some`) or something else (`None`); nothing at
-/// all when the value is not an array. For a field: `#[serde(default, deserialize_with =
+/// The most elements of an array `list` keeps; the rest are read and dropped, so a huge reply
+/// can't make a huge `Vec`.
+pub const MAX_LIST: usize = 10_000;
+
+/// The elements of a JSON array (the first `MAX_LIST`), each an object (`Some`) or something
+/// else (`None`); nothing at all when the value is not an array. For a field: `#[serde(default, deserialize_with =
 /// "lenient::list")]`.
 pub fn list<'de, D, T>(d: D) -> Result<Vec<Option<T>>, D::Error>
 where
@@ -220,9 +224,13 @@ where
         }
         fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
             let mut out = Vec::new();
-            while let Some(Obj(item)) = seq.next_element::<Obj<T>>()? {
+            while out.len() < MAX_LIST {
+                let Some(Obj(item)) = seq.next_element::<Obj<T>>()? else {
+                    return Ok(out);
+                };
                 out.push(item);
             }
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
             Ok(out)
         }
         fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
@@ -366,6 +374,34 @@ mod tests {
             assert!(o.inner.get().is_none());
             assert_eq!(o.name.as_str(), Some("after"), "what follows is still read");
         }
+    }
+
+    #[test]
+    fn a_list_stops_at_its_cap_and_skips_the_rest() {
+        let count = |n: usize| {
+            let items: Vec<Value> = (0..n).map(|i| json!({ "n": i })).collect();
+            read(json!({"items": items, "name": "after"}))
+        };
+        let at_cap = count(MAX_LIST);
+        assert_eq!(at_cap.items.len(), MAX_LIST);
+        let over = count(MAX_LIST + 5_000);
+        assert_eq!(over.items.len(), MAX_LIST, "nothing past the cap is kept");
+        // The first elements are the ones kept, in order, and what follows the array still reads.
+        assert_eq!(over.items[0].as_ref().unwrap().n.as_u64(), Some(0));
+        assert_eq!(
+            over.items[MAX_LIST - 1].as_ref().unwrap().n.as_u64(),
+            Some(MAX_LIST as u64 - 1)
+        );
+        assert_eq!(over.name.as_str(), Some("after"));
+        // Junk beyond the cap is skipped too, whatever it is.
+        let mut items: Vec<Value> = vec![json!({"n": 1}); MAX_LIST];
+        items.extend([
+            json!(null),
+            json!("x"),
+            json!([1, [2]]),
+            json!({"deep": {"a": [1]}}),
+        ]);
+        assert_eq!(read(json!({ "items": items })).items.len(), MAX_LIST);
     }
 
     #[test]
