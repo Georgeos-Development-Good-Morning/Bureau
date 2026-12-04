@@ -98,6 +98,12 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     ),
     // `bureau pair`: the one caller of `peek_certificate` (a call and its `use`).
     ("bureau-cli/src/pair.rs", &[("peek_certificate", 2)]),
+    // The parity test pairs with the Python mock board on 127.0.0.1 the way `bureau pair` does:
+    // one `use` and two calls (the helper `paired` and the fingerprint test). Test only, loopback.
+    (
+        "bureau-cli/tests/mock_pair_update.rs",
+        &[("peek_certificate", 3)],
+    ),
     // Test-only fakes, on loopback against test servers, not shipped:
     // a TLS client built from `tls::client_config`, to prove the verifier's verdicts.
     (
@@ -237,6 +243,8 @@ fn the_only_caller_of_peek_certificate_is_bureau_pair() {
         let calls = text.matches("peek_certificate(").count();
         let allowed = match file.as_str() {
             "bureau-cli/src/pair.rs" => 1,
+            // The parity test against the Python mock board (loopback, test only).
+            "bureau-cli/tests/mock_pair_update.rs" => 2,
             // The definition and its own tests.
             "bureau-core/src/peek.rs" => calls,
             _ => 0,
