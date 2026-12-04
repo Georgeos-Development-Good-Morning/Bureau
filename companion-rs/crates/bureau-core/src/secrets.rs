@@ -161,9 +161,57 @@ pub fn parse_board_credential(raw: &str) -> Result<BoardCredential, CredentialEr
     })
 }
 
+/// One of `SECRETS` by its name (`token`, `stm`, `transit`, `github`, `govee`).
+pub fn by_name(name: &str) -> Option<&'static Secret> {
+    SECRETS.iter().find(|s| s.name == name)
+}
+
+/// The value of a secret other than the board token: its environment variable if set and not
+/// empty, else what the keychain holds, else "" (config.get_secret).
+pub fn secret_value(env_value: Option<String>, stored: Option<String>) -> String {
+    env_value
+        .filter(|v| !v.is_empty())
+        .or(stored)
+        .unwrap_or_default()
+}
+
+/// A token is printable ASCII without spaces (what a header can carry, and what `resolve` accepts).
+pub fn valid_token(token: &str) -> bool {
+    !token.is_empty() && token.bytes().all(|b| (33..127).contains(&b))
+}
+
+/// The keychain value of `board-token` as `config.write_board_credential` saves it: JSON v1,
+/// compact separators, keys in this order.
+pub fn board_credential_json(token: &Token, transport: &str, cert_sha256: &str) -> String {
+    serde_json::json!({
+        "v": 1,
+        "token": token.expose(),
+        "transport": transport,
+        "cert_sha256": cert_sha256,
+    })
+    .to_string()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn secrets_are_found_by_name_and_env_beats_keychain() {
+        assert_eq!(
+            by_name("github").map(|s| (s.env, s.keyring_user)),
+            Some(("BUREAU_GITHUB_TOKEN", "github-token"))
+        );
+        assert!(by_name("nope").is_none());
+        assert_eq!(secret_value(Some("env".into()), Some("kc".into())), "env");
+        assert_eq!(
+            secret_value(Some(String::new()), Some("kc".into())),
+            "kc",
+            "an empty variable is not set"
+        );
+        assert_eq!(secret_value(None, Some("kc".into())), "kc");
+        assert_eq!(secret_value(None, None), "");
+    }
 
     #[test]
     fn token_debug_never_shows_the_value() {

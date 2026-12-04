@@ -2,6 +2,7 @@
 
 pub mod actions;
 pub mod art;
+pub mod atomic;
 pub mod config;
 pub mod cover;
 pub mod credentials;

@@ -210,8 +210,7 @@ pub fn is_certificate_error(e: &(dyn std::error::Error + 'static)) -> bool {
     )
 }
 
-#[cfg(test)]
-fn base64_encode(data: &[u8]) -> String {
+pub fn base64_encode(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::new();
     for chunk in data.chunks(3) {
@@ -230,6 +229,36 @@ fn base64_encode(data: &[u8]) -> String {
         }
     }
     out
+}
+
+/// The certificate as a PEM text: LF line ends, 64 columns, as Python's `ssl.DER_cert_to_PEM_cert`.
+pub fn der_to_pem(der: &[u8]) -> String {
+    let b64 = base64_encode(der);
+    let mut pem = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in b64.as_bytes().chunks(64) {
+        pem.push_str(std::str::from_utf8(line).expect("base64 is ASCII"));
+        pem.push('\n');
+    }
+    pem.push_str("-----END CERTIFICATE-----\n");
+    pem
+}
+
+/// Saves the board's certificate next to config.toml (a public value, not a secret), replacing
+/// any earlier one. Refuses what `load_cert` would refuse, so a bad value never reaches the disk.
+pub fn save_cert(dir: &Path, der: &CertificateDer<'_>) -> Result<(), CertError> {
+    let pem = der_to_pem(der.as_ref());
+    let der = parse_cert_pem(&pem)?;
+    PinnedVerifier::new(der).map_err(|_| CertError::Malformed)?;
+    crate::atomic::write(&dir.join(CERT_FILE), pem.as_bytes()).map_err(|_| CertError::Unreadable)
+}
+
+/// Removes the saved certificate. True if there was one.
+pub fn forget_cert(dir: &Path) -> std::io::Result<bool> {
+    match std::fs::remove_file(dir.join(CERT_FILE)) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 #[cfg(test)]
@@ -388,5 +417,51 @@ mod tests {
                 .is_err(),
             "expired must fail"
         );
+    }
+
+    #[test]
+    fn der_to_pem_is_one_certificate_in_64_columns() {
+        let der = fixture("tls_test.crt.der");
+        let pem = der_to_pem(&der);
+        assert!(
+            pem.starts_with("-----BEGIN CERTIFICATE-----\n")
+                && pem.ends_with("-----END CERTIFICATE-----\n")
+        );
+        assert!(pem.lines().all(|l| l.len() <= 64));
+        assert!(!pem.contains('\r'));
+        assert_eq!(parse_cert_pem(&pem).unwrap().as_ref(), der.as_slice());
+        assert!(pem.len() < MAX_CERT_BYTES);
+    }
+
+    #[test]
+    fn a_saved_certificate_loads_back_and_replaces_the_old_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = CertificateDer::from(fixture("tls_test.crt.der"));
+        let second = CertificateDer::from(fixture("tls_other.crt.der"));
+        save_cert(dir.path(), &first).unwrap();
+        assert_eq!(load_cert(dir.path()).unwrap().unwrap().1, first);
+        save_cert(dir.path(), &second).unwrap();
+        assert_eq!(load_cert(dir.path()).unwrap().unwrap().1, second);
+    }
+
+    #[test]
+    fn something_that_is_not_a_certificate_is_never_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let junk = CertificateDer::from(vec![1u8, 2, 3, 4]);
+        assert!(save_cert(dir.path(), &junk).is_err());
+        assert!(!dir.path().join(CERT_FILE).exists());
+    }
+
+    #[test]
+    fn forgetting_says_whether_there_was_one() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(!forget_cert(dir.path()).unwrap());
+        save_cert(
+            dir.path(),
+            &CertificateDer::from(fixture("tls_test.crt.der")),
+        )
+        .unwrap();
+        assert!(forget_cert(dir.path()).unwrap());
+        assert!(load_cert(dir.path()).unwrap().is_none());
     }
 }
