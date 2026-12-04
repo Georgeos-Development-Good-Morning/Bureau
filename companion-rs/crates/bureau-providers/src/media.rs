@@ -15,6 +15,31 @@ use serde_json::Value;
 pub const MEDIA_TIMEOUT: Duration = Duration::from_secs(6);
 pub const ART_TIMEOUT: Duration = Duration::from_secs(12);
 
+// What the board needs from `media`, and the cadences that follow (PROTOCOL.md `media`,
+// firmware ui_model.c):
+//
+// - The board advances a playing track's position by one every second on its own
+//   (`ui_model_tick`: "The companion only sends `media` when something changes"). So a message is
+//   needed when the track, the play state, the volume or the cover changes, or when the position
+//   stops following the board's own count (a seek, a stall): not once a second.
+// - The board treats the computer as offline after 5 s without any message
+//   (`hub_session.c` ONLINE_TIMEOUT_MS); the `stats` heartbeat every second covers that, so
+//   `media` needs no keepalive of its own.
+/// How often the player is asked while a track plays: a pause, a skip or a seek made in the player
+/// itself is on the board within this, and the board's counter covers the seconds between. (A
+/// seek or volume change made on the board refreshes the feed at once.)
+pub const PLAYING_POLL: Duration = Duration::from_secs(2);
+/// How often the player is asked while nothing plays: a track that starts shows on the board
+/// within this. Nothing on the board moves meanwhile.
+pub const IDLE_POLL: Duration = Duration::from_secs(3);
+/// A position within this many seconds of the board's own count is not sent: the player is
+/// read once per `PLAYING_POLL` and reports whole seconds, so a reading is up to a second off
+/// the board's count without anything being wrong.
+pub const POSITION_SLACK_S: i64 = 2;
+/// A playing track's position is sent at least this often, so the board's count (its timer and
+/// the computer's clock never agree exactly) is pulled back within a few seconds of the player.
+pub const POSITION_RESYNC: Duration = Duration::from_secs(30);
+
 /// The board's `HUB_MEDIA_TEXT_LEN` is 160 (with the terminator): longer text is cut here, and a
 /// web page can set a 4,096-unit title, which would push the message past its 16 KiB frame.
 pub const TITLE_MAX_BYTES: usize = 159;
@@ -156,6 +181,44 @@ pub struct MediaFeed {
     state: MediaState,
     frame: Option<Vec<u8>>,
     art_timeout: Duration,
+    /// What the board was last given, and when: the board's count of the position continues from it.
+    sent: Option<(Payload, Instant)>,
+    /// The last reading said a track is playing (decides how soon to look again).
+    playing: bool,
+}
+
+/// Whether `payload` says nothing the board doesn't already show, given `sent` at `sent_at`:
+/// everything equal except a position that is where the board's own count has got to.
+fn board_already_shows(sent: &(Payload, Instant), payload: &Payload, now: Instant) -> bool {
+    let (before, sent_at) = sent;
+    let strip = |p: &Payload| {
+        let mut p = p.clone();
+        p.remove("position_s");
+        p
+    };
+    if strip(before) != strip(payload) {
+        return false;
+    }
+    let playing = payload.get("playing").and_then(Value::as_bool) == Some(true);
+    if !playing {
+        // Paused or stopped: the board's position doesn't move, so it must be equal.
+        return before.get("position_s") == payload.get("position_s");
+    }
+    let since = now.saturating_duration_since(*sent_at);
+    if since >= POSITION_RESYNC {
+        return false;
+    }
+    let (Some(then), Some(now_pos)) = (
+        before.get("position_s").and_then(Value::as_i64),
+        payload.get("position_s").and_then(Value::as_i64),
+    ) else {
+        return before.get("position_s") == payload.get("position_s");
+    };
+    let mut expected = then + since.as_secs() as i64;
+    if let Some(d) = payload.get("duration_s").and_then(Value::as_i64) {
+        expected = expected.min(d); // the board's count stops at the end
+    }
+    (now_pos - expected).abs() <= POSITION_SLACK_S
 }
 
 impl MediaFeed {
@@ -173,6 +236,8 @@ impl MediaFeed {
             state,
             frame: None,
             art_timeout: ART_TIMEOUT,
+            sent: None,
+            playing: false,
         }
     }
 
@@ -189,16 +254,27 @@ impl Feed for MediaFeed {
     }
     fn policy(&self) -> Policy {
         // read() may wait for the player (6 s) and for its cover (12 s): the runner's limit is above that.
+        // `always`: this feed holds back what the board already shows itself (see
+        // `board_already_shows`), so the runner must send whatever `read` returns, even if it
+        // equals the last message (a seek back to the same position).
         Policy {
             timeout: Duration::from_secs(25),
-            ..Policy::new(Duration::from_secs(1))
+            always: true,
+            ..Policy::new(PLAYING_POLL)
         }
+    }
+    fn pace(&self) -> Option<Duration> {
+        (!self.playing).then_some(IDLE_POLL)
+    }
+    fn resend(&mut self) {
+        self.sent = None;
     }
     fn capabilities(&self) -> Vec<&'static str> {
         self.caps.clone()
     }
     fn begin(&mut self, welcome: &Welcome) {
         self.frame = None;
+        self.sent = None; // a board that just connected has nothing
         self.cover.begin(welcome.art_max);
     }
     fn read(&mut self) -> Result<Option<Payload>, String> {
@@ -206,6 +282,7 @@ impl Feed for MediaFeed {
         // `position_s: 0` is sent (Python leaves a zero position out): a deliberate change, the
         // board shows 0:00 for a track that has just begun instead of an unknown position.
         let mut payload = np.to_payload();
+        self.playing = np.playing;
         self.state.set(&payload);
         let (art, art_timeout) = (&mut self.art, self.art_timeout);
         self.frame = self.cover.frame(
@@ -225,6 +302,15 @@ impl Feed for MediaFeed {
         {
             payload.insert("accent".into(), accent.clone().into());
         }
+        let now = Instant::now();
+        if self
+            .sent
+            .as_ref()
+            .is_some_and(|sent| board_already_shows(sent, &payload, now))
+        {
+            return Ok(None);
+        }
+        self.sent = Some((payload.clone(), now));
         Ok(Some(payload))
     }
     fn after(&mut self) -> Vec<Outgoing> {
@@ -321,9 +407,8 @@ mod tests {
             panic!()
         };
         assert!(bytes.starts_with(b"BA") && bytes.len() == 8 + 352 * 352 * 2);
-        // the same track again: the message is unchanged (the runner skips it), no new frame
-        let again = f.read().unwrap().unwrap();
-        assert_eq!(again, payload);
+        // the same track again: nothing to send, no new frame
+        assert!(f.read().unwrap().is_none());
         assert!(f.after().is_empty());
     }
 
@@ -337,8 +422,105 @@ mod tests {
         let payload = f.read().unwrap().unwrap();
         assert_eq!(Value::Object(payload), json!({"playing": false}));
         assert_eq!(f.after().len(), 1, "the blank cover");
-        f.read().unwrap();
+        assert!(f.read().unwrap().is_none(), "unchanged: not sent again");
         assert!(f.after().is_empty());
+    }
+
+    fn at(position_s: i64) -> Payload {
+        json!({"playing": true, "title": "T", "position_s": position_s, "duration_s": 200})
+            .as_object()
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn a_position_the_board_counts_to_itself_is_not_sent() {
+        let t0 = Instant::now();
+        let sent = (at(10), t0);
+        let later = |s: u64| t0 + Duration::from_secs(s);
+        // ten seconds on, the player says 20 (or one off either way): the board's count agrees
+        for p in [19, 20, 21, 22] {
+            assert!(board_already_shows(&sent, &at(p), later(10)), "{p}");
+        }
+        // a seek forward or back, or a stall, is not what the board counts
+        for p in [10, 5, 60, 25] {
+            assert!(!board_already_shows(&sent, &at(p), later(10)), "{p}");
+        }
+        // ... and the count is pulled back to the player every POSITION_RESYNC
+        assert!(board_already_shows(&sent, &at(39), later(29)));
+        assert!(!board_already_shows(&sent, &at(40), later(30)));
+    }
+
+    #[test]
+    fn the_boards_count_stops_at_the_end_of_the_track() {
+        let t0 = Instant::now();
+        let sent = (at(195), t0);
+        assert!(board_already_shows(
+            &sent,
+            &at(200),
+            t0 + Duration::from_secs(20)
+        ));
+    }
+
+    #[test]
+    fn a_pause_a_new_track_or_a_moved_paused_position_is_sent() {
+        let t0 = Instant::now();
+        let now = t0 + Duration::from_secs(4);
+        let sent = (at(10), t0);
+        let mut paused = at(14);
+        paused.insert("playing".into(), false.into());
+        assert!(!board_already_shows(&sent, &paused, now));
+        let mut other = at(14);
+        other.insert("title".into(), "U".into());
+        assert!(!board_already_shows(&sent, &other, now));
+        // paused stays paused at the same place: nothing to say; a seek while paused: say it
+        let still = (paused.clone(), t0);
+        assert!(board_already_shows(&still, &paused, now));
+        let mut moved = paused.clone();
+        moved.insert("position_s".into(), 90.into());
+        assert!(!board_already_shows(&still, &moved, now));
+    }
+
+    #[test]
+    fn a_playing_track_sends_its_position_only_when_it_stops_following_the_board() {
+        let (mut f, fake) = feed(
+            NowPlaying {
+                position_s: Some(10),
+                duration_s: Some(200),
+                ..playing("Song")
+            },
+            None,
+        );
+        f.begin(&Welcome {
+            firmware: None,
+            art_max: None,
+        });
+        assert!(f.read().unwrap().is_some(), "the first reading");
+        // a second later the player says 11: the board counted that itself
+        fake.now.lock().unwrap().position_s = Some(11);
+        assert!(f.read().unwrap().is_none());
+        // a seek in the player
+        fake.now.lock().unwrap().position_s = Some(120);
+        assert_eq!(f.read().unwrap().unwrap()["position_s"], json!(120));
+        // an action asked for a refresh: sent although nothing changed
+        f.resend();
+        assert!(f.read().unwrap().is_some());
+        assert!(f.read().unwrap().is_none());
+        // a pause
+        fake.now.lock().unwrap().playing = false;
+        assert_eq!(f.read().unwrap().unwrap()["playing"], json!(false));
+    }
+
+    #[test]
+    fn the_player_is_asked_less_often_while_nothing_plays() {
+        let (mut f, fake) = feed(NowPlaying::default(), None);
+        assert_eq!(f.policy().period, PLAYING_POLL);
+        assert!(f.policy().always, "this feed decides what is sent");
+        f.read().unwrap();
+        assert_eq!(f.pace(), Some(IDLE_POLL));
+        *fake.now.lock().unwrap() = playing("Song");
+        f.read().unwrap();
+        assert_eq!(f.pace(), None, "playing: the policy's period");
     }
 
     #[test]

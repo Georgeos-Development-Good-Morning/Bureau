@@ -309,6 +309,13 @@ impl Feed for StatsFeed {
         "stats"
     }
     fn policy(&self) -> Policy {
+        // One second, and not slower, for two rules of the board (the protocol cannot say which
+        // page is shown, so the cadence must suit the busiest one):
+        // - `stats` is the heartbeat: the board treats the computer as offline after 5 s without
+        //   any message (hub_session.c ONLINE_TIMEOUT_MS), and `media` only speaks on change;
+        // - every message is one sample of the System page's charts and Home's sparkline
+        //   (ui_model.h UI_CHART_POINTS = 60, "last-minute trend", ui_system.c), so a slower
+        //   period would stretch that minute.
         Policy {
             always: true,
             steady: true,

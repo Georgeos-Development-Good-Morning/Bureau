@@ -77,6 +77,14 @@ pub trait Feed: Send + 'static {
     fn after(&mut self) -> Vec<Outgoing> {
         Vec::new()
     }
+    /// The wait before the next round, when it depends on what the feed last read (media: slower
+    /// while nothing plays). `None`: `policy().period`.
+    fn pace(&self) -> Option<Duration> {
+        None
+    }
+    /// The next reading will be sent even if it equals the last (an action asked for a refresh):
+    /// a feed that holds back readings of its own must forget what it held back.
+    fn resend(&mut self) {}
 }
 
 /// How to make a feed (again, after a stall). Anything that must outlive one instance (a
@@ -239,7 +247,7 @@ where
                 }
             };
             feed = back;
-            let mut delay = policy.period;
+            let mut delay = feed.pace().unwrap_or(policy.period);
             match read {
                 Ok(Ok(payload)) => {
                     failures = 0;
@@ -281,7 +289,10 @@ where
             }
             tokio::select! {
                 () = tokio::time::sleep(delay) => {}
-                () = refresh.notified() => last = None,
+                () = refresh.notified() => {
+                    last = None;
+                    feed.resend();
+                }
                 () = tx.closed() => return,
             }
         }
