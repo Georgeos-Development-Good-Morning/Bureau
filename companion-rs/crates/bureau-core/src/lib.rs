@@ -12,6 +12,7 @@ pub mod feed;
 pub mod link;
 pub mod lock;
 pub mod logging;
+pub mod mdns;
 pub mod paths;
 pub mod peek;
 pub mod poller;
