@@ -14,6 +14,7 @@ use bureau_core::shortcuts::Shortcut;
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 
+use crate::lights::Lights;
 use crate::media::{MediaProvider, MediaState};
 use crate::shortcut::ShortcutRunner;
 
@@ -48,14 +49,56 @@ pub struct Dispatcher {
     /// Per session (the feeds are rebuilt for each one); everything else here lives as long as
     /// the process, so a board that reconnects does not get fresh allowances.
     media_refresh: Mutex<Option<Refresher>>,
+    lights: Option<Arc<Lights>>,
+    lights_refresh: Mutex<Option<Refresher>>,
     limiter: Mutex<RateLimiter>,
     timeout: Duration,
     shortcut_gate: Gate,
     media_gate: Gate,
+    lights_gate: Gate,
     warnings: WarnBudget,
 }
 
+/// For a computer with lights but no shortcut runner: every shortcut is "not supported".
+struct NoShortcuts;
+
+impl ShortcutRunner for NoShortcuts {
+    fn capabilities(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+    fn vk_for_char(&self, _c: char) -> Option<u8> {
+        None
+    }
+    fn send_keys(&self, _vks: &[u8]) -> Result<(), ActionError> {
+        Err(ActionError::new("not supported"))
+    }
+    fn open_url(&self, _url: &str) -> Result<(), ActionError> {
+        Err(ActionError::new("not supported"))
+    }
+    fn open_app(&self, _app: &str) -> Result<(), ActionError> {
+        Err(ActionError::new("not supported"))
+    }
+    fn run_command(&self, _line: &str) -> Result<(), ActionError> {
+        Err(ActionError::new("not supported"))
+    }
+    fn lock(&self) -> Result<(), ActionError> {
+        Err(ActionError::new("not supported"))
+    }
+}
+
 impl Dispatcher {
+    /// Only lights (no shortcut runner on this OS): shortcuts and media answer "not supported".
+    pub fn for_lights(lights: Arc<Lights>) -> Self {
+        Self::new(
+            Vec::new(),
+            Arc::new(NoShortcuts),
+            None,
+            MediaState::default(),
+            None,
+        )
+        .with_lights(lights)
+    }
+
     pub fn new(
         shortcuts: Vec<Shortcut>,
         runner: Arc<dyn ShortcutRunner>,
@@ -69,10 +112,13 @@ impl Dispatcher {
             media,
             media_state,
             media_refresh: Mutex::new(media_refresh),
+            lights: None,
+            lights_refresh: Mutex::new(None),
             limiter: Mutex::new(RateLimiter::default()),
             timeout: ACTION_TIMEOUT,
             shortcut_gate: Gate::default(),
             media_gate: Gate::default(),
+            lights_gate: Gate::default(),
             warnings: WarnBudget::default(),
         }
     }
@@ -80,6 +126,20 @@ impl Dispatcher {
     /// The current session's media refresher (None between sessions).
     pub fn set_refresher(&self, refresh: Option<Refresher>) {
         *self.media_refresh.lock().unwrap_or_else(|e| e.into_inner()) = refresh;
+    }
+
+    /// The lights a `light` action may name. Without them such an action is "not supported".
+    pub fn with_lights(mut self, lights: Arc<Lights>) -> Self {
+        self.lights = Some(lights);
+        self
+    }
+
+    /// The current session's lights refresher (None between sessions).
+    pub fn set_lights_refresher(&self, refresh: Option<Refresher>) {
+        *self
+            .lights_refresh
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = refresh;
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -105,8 +165,9 @@ impl Dispatcher {
         match req.kind {
             ActionKind::Media => self.media(&req.id).await,
             ActionKind::Shortcut => self.shortcut(&req.id).await,
-            // Stage D gives these their own owners (lights, the Claude tracker).
-            ActionKind::Light | ActionKind::Agent => Err(ActionError::new("not supported")),
+            ActionKind::Light => self.light(&req.id).await,
+            // Stage D3 gives this its owner (the Claude tracker).
+            ActionKind::Agent => Err(ActionError::new("not supported")),
         }
     }
 
@@ -164,6 +225,29 @@ impl Dispatcher {
         };
         let runner = self.runner.clone();
         self.blocking(permit, move || runner.run(&shortcut)).await
+    }
+
+    /// `<light id>:<verb>`. Only the light's id is looked up, in the configured lights. Not rate
+    /// limited per light (a brightness slider sends many taps, as with Python; only Apple Home
+    /// shortcuts were, and those are M3): the gate keeps a light that hangs from piling up
+    /// workers, and the handler's cap on actions in flight is the flood limit.
+    async fn light(&self, id: &str) -> Result<(), ActionError> {
+        let lights = self
+            .lights
+            .clone()
+            .ok_or(ActionError::new("not supported"))?;
+        let permit = self.enter(&self.lights_gate)?;
+        let action = id.to_string();
+        let result = self.blocking(permit, move || lights.handle(&action)).await;
+        let refresh = self
+            .lights_refresh
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(refresh) = refresh {
+            refresh.refresh(); // send the new state straight away, even after a failure
+        }
+        result
     }
 
     async fn media(&self, id: &str) -> Result<(), ActionError> {
@@ -480,13 +564,104 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn lights_and_agents_are_not_supported_until_stage_d() {
+    async fn agents_are_not_supported_until_the_tracker_exists() {
         let d = dispatcher(Runner::default(), None, MediaState::default());
-        for kind in [ActionKind::Light, ActionKind::Agent] {
+        assert_eq!(
+            result(d.handle(req(ActionKind::Agent, "show:abcd1234")).await)["error"],
+            json!("not supported")
+        );
+    }
+
+    /// A kind of light that records what it was asked, and can be slow.
+    #[derive(Default)]
+    struct Bulb {
+        taps: Mutex<Vec<String>>,
+        slow: bool,
+    }
+    impl crate::lights::LightKind for Bulb {
+        fn kind(&self) -> &'static str {
+            "govee"
+        }
+        fn describe(
+            &self,
+            _c: &bureau_core::lights::LightConfig,
+            _now: Instant,
+        ) -> serde_json::Map<String, serde_json::Value> {
+            serde_json::Map::new()
+        }
+        fn tap(
+            &self,
+            c: &bureau_core::lights::LightConfig,
+            req: &bureau_core::lights::Request,
+        ) -> Result<(), ActionError> {
+            if self.slow {
+                std::thread::sleep(Duration::from_millis(400));
+            }
+            self.taps
+                .lock()
+                .unwrap()
+                .push(format!("{} {:?}", c.id, req.tap));
+            Ok(())
+        }
+    }
+
+    fn with_bulb(bulb: Arc<Bulb>) -> Dispatcher {
+        let config = bureau_core::lights::LightConfig {
+            id: "desk".into(),
+            name: "Desk".into(),
+            kind: "govee".into(),
+            ..Default::default()
+        };
+        let lights = Lights::new(vec![config], vec![bulb]);
+        dispatcher(Runner::default(), None, MediaState::default()).with_lights(Arc::new(lights))
+    }
+
+    #[tokio::test]
+    async fn a_light_by_id_is_switched_and_says_done() {
+        let bulb = Arc::new(Bulb::default());
+        let d = with_bulb(bulb.clone());
+        let r = result(d.handle(req(ActionKind::Light, "desk:on")).await);
+        assert_eq!(r, json!({"id": "desk:on", "kind": "light", "ok": true}));
+        assert_eq!(*bulb.taps.lock().unwrap(), ["desk Some(On)"]);
+    }
+
+    #[tokio::test]
+    async fn only_a_configured_light_id_is_acted_on() {
+        let bulb = Arc::new(Bulb::default());
+        let d = with_bulb(bulb.clone());
+        for id in ["nope:on", "desk2:on", "../desk:on", ""] {
+            let r = result(d.handle(req(ActionKind::Light, id)).await);
             assert_eq!(
-                result(d.handle(req(kind, "x")).await)["error"],
-                json!("not supported")
+                (r["ok"].clone(), r["error"].clone()),
+                (json!(false), json!("unknown id")),
+                "{id:?}"
             );
         }
+        let r = result(d.handle(req(ActionKind::Light, "desk:dance")).await);
+        assert_eq!(r["error"], json!("failed"));
+        assert!(bulb.taps.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn with_no_lights_configured_a_light_action_is_not_supported() {
+        let d = dispatcher(Runner::default(), None, MediaState::default());
+        let r = result(d.handle(req(ActionKind::Light, "desk:on")).await);
+        assert_eq!(r["error"], json!("not supported"));
+    }
+
+    #[tokio::test]
+    async fn a_light_that_hangs_costs_one_worker_not_one_per_tap() {
+        let bulb = Arc::new(Bulb {
+            slow: true,
+            ..Bulb::default()
+        });
+        let d = with_bulb(bulb.clone());
+        let first = result(d.handle(req(ActionKind::Light, "desk:on")).await);
+        assert_eq!(first["error"], json!("timed out"));
+        // The first worker is still asleep: the next tap is refused, nothing new is started.
+        let second = result(d.handle(req(ActionKind::Light, "desk:off")).await);
+        assert_eq!(second["error"], json!("timed out"));
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(bulb.taps.lock().unwrap().len(), 1);
     }
 }

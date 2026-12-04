@@ -5,6 +5,7 @@ pub mod gpu_counters;
 pub mod handler;
 pub mod keys;
 pub mod launch;
+pub mod lights;
 pub mod media;
 pub mod net;
 pub mod shortcut;

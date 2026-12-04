@@ -10,6 +10,7 @@ pub mod cover;
 pub mod credentials;
 pub mod diag;
 pub mod feed;
+pub mod lights;
 pub mod link;
 pub mod lock;
 pub mod logging;
