@@ -1,5 +1,6 @@
 //! Carrying out what the board asked for, and the answer it gets back (app.py `_act`).
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -19,6 +20,36 @@ use crate::media::{MediaProvider, MediaState};
 use crate::shortcut::ShortcutRunner;
 
 pub const ACTION_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Taps per light: this many in a burst, then this many a second. The firmware sends a
+/// brightness only when the slider is released, so a person never meets it.
+const LIGHT_BURST: f64 = 5.0;
+const LIGHT_PER_SECOND: f64 = 10.0;
+
+/// A light's allowance of taps: a token bucket.
+struct TapBucket {
+    tokens: f64,
+    at: Instant,
+}
+
+impl TapBucket {
+    fn new(now: Instant) -> Self {
+        Self {
+            tokens: LIGHT_BURST,
+            at: now,
+        }
+    }
+
+    fn refill(&mut self, now: Instant) {
+        let secs = now.saturating_duration_since(self.at).as_secs_f64();
+        self.tokens = (self.tokens + secs * LIGHT_PER_SECOND).min(LIGHT_BURST);
+        self.at = now;
+    }
+
+    fn allows(&self) -> bool {
+        self.tokens >= 1.0
+    }
+}
 
 /// One blocking worker at a time for a kind of action, like the feeds' pollers: a call that
 /// hangs is given up on (the board hears "timed out") but its thread cannot be stopped, so
@@ -56,6 +87,8 @@ pub struct Dispatcher {
     shortcut_gate: Gate,
     media_gate: Gate,
     lights_gate: Gate,
+    /// One per configured light (an id the board makes up gets none).
+    light_taps: Mutex<HashMap<String, TapBucket>>,
     warnings: WarnBudget,
 }
 
@@ -119,6 +152,7 @@ impl Dispatcher {
             shortcut_gate: Gate::default(),
             media_gate: Gate::default(),
             lights_gate: Gate::default(),
+            light_taps: Mutex::new(HashMap::new()),
             warnings: WarnBudget::default(),
         }
     }
@@ -227,16 +261,45 @@ impl Dispatcher {
         self.blocking(permit, move || runner.run(&shortcut)).await
     }
 
-    /// `<light id>:<verb>`. Only the light's id is looked up, in the configured lights. Not rate
-    /// limited per light (a brightness slider sends many taps, as with Python; only Apple Home
-    /// shortcuts were, and those are M3): the gate keeps a light that hangs from piling up
-    /// workers, and the handler's cap on actions in flight is the flood limit.
+    /// `<light id>:<verb>`. Only the light's id is looked up, in the configured lights. Each
+    /// light has a token bucket (a burst of 5, then 10 a second): a flood of taps is "too soon"
+    /// instead of a flood of packets on the home network. The gate keeps a light that hangs
+    /// from piling up workers.
     async fn light(&self, id: &str) -> Result<(), ActionError> {
         let lights = self
             .lights
             .clone()
             .ok_or(ActionError::new("not supported"))?;
-        let permit = self.enter(&self.lights_gate)?;
+        let light_id = id.split_once(':').map_or(id, |(light, _)| light);
+        let configured = lights.ids().contains(&light_id);
+        // Under one lock, nothing awaited: refused for lack of a token before the gate is
+        // asked, and a tap the gate refuses doesn't spend one.
+        let permit = {
+            let mut taps = self
+                .light_taps
+                .lock()
+                .map_err(|_| ActionError::new("failed"))?;
+            let now = Instant::now();
+            let bucket = configured.then(|| {
+                let bucket = taps
+                    .entry(light_id.to_string())
+                    .or_insert_with(|| TapBucket::new(now));
+                bucket.refill(now);
+                bucket
+            });
+            if bucket.as_ref().is_some_and(|b| !b.allows()) {
+                self.warnings.warn(format_args!(
+                    "too many taps for light {}",
+                    printable(light_id, 32)
+                ));
+                return Err(ActionError::new("too soon"));
+            }
+            let permit = self.enter(&self.lights_gate)?;
+            if let Some(bucket) = bucket {
+                bucket.tokens -= 1.0;
+            }
+            permit
+        };
         let action = id.to_string();
         let result = self.blocking(permit, move || lights.handle(&action)).await;
         let refresh = self
@@ -640,6 +703,43 @@ mod tests {
         let r = result(d.handle(req(ActionKind::Light, "desk:dance")).await);
         assert_eq!(r["error"], json!("failed"));
         assert!(bulb.taps.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_tap_bucket_holds_a_burst_and_refills_ten_a_second() {
+        let t = Instant::now();
+        let mut b = TapBucket::new(t);
+        for _ in 0..5 {
+            assert!(b.allows());
+            b.tokens -= 1.0;
+        }
+        assert!(!b.allows(), "burst spent");
+        b.refill(t + Duration::from_millis(50));
+        assert!(!b.allows(), "half a token");
+        b.refill(t + Duration::from_millis(100));
+        assert!(b.allows(), "one token after 100 ms");
+        b.refill(t + Duration::from_secs(60));
+        assert_eq!(b.tokens, LIGHT_BURST, "never more than the burst");
+    }
+
+    #[tokio::test]
+    async fn a_flood_of_taps_on_one_light_is_too_soon() {
+        let bulb = Arc::new(Bulb::default());
+        let d = with_bulb(bulb.clone());
+        let mut errors = Vec::new();
+        for _ in 0..30 {
+            let r = result(d.handle(req(ActionKind::Light, "desk:bri:50")).await);
+            errors.push(r["error"].clone());
+        }
+        assert!(errors[..5].iter().all(|e| e.is_null()), "{errors:?}");
+        assert!(errors.contains(&json!("too soon")), "{errors:?}");
+        assert!(bulb.taps.lock().unwrap().len() < 30);
+        // Made-up ids are "unknown id", never "too soon", and get no bucket.
+        for n in 0..30 {
+            let r = result(d.handle(req(ActionKind::Light, &format!("x{n}:on"))).await);
+            assert_eq!(r["error"], json!("unknown id"));
+        }
+        assert_eq!(d.light_taps.lock().unwrap().len(), 1);
     }
 
     #[tokio::test]

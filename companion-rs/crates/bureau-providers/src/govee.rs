@@ -180,10 +180,13 @@ fn on_home_net(ip: Ipv4Addr) -> bool {
     ip.is_private() // 10/8, 172.16/12, 192.168/16
 }
 
-/// Where a datagram may come from: the home network (where the scan goes) or this host.
-fn accepted_source(ip: IpAddr) -> bool {
+/// Where a datagram may come from: the home network (where the scan goes). This host's own
+/// loopback only when the scan goes to loopback too (a test's fake light): in production nothing
+/// on this computer may pose as a light. Not narrowed to this computer's own subnets: the
+/// address detection below knows addresses, not netmasks.
+fn accepted_source(ip: IpAddr, allow_loopback: bool) -> bool {
     match ip {
-        IpAddr::V4(v4) => on_home_net(v4) || v4.is_loopback(),
+        IpAddr::V4(v4) => on_home_net(v4) || (allow_loopback && v4.is_loopback()),
         IpAddr::V6(_) => false,
     }
 }
@@ -241,24 +244,41 @@ pub fn scan_adapters(scan_addr: SocketAddr, locals: Vec<Ipv4Addr>) -> Vec<Ipv4Ad
 /// Sends the scan on every network adapter; returns how many sends went out. A multicast scan
 /// goes out once from each home-network address (see the module note); anything else (a test's
 /// loopback fake) is a single plain send.
+///
+/// A multicast scan with no home-network address to send from sends nothing (Ok(0)): the OS's
+/// own choice of adapter may be a VPN's or a foreign network.
 pub fn send_scan(sock: &Socket, scan_addr: SocketAddr) -> std::io::Result<usize> {
+    send_scan_from(sock, scan_addr, local_ipv4s())
+}
+
+fn send_scan_from(
+    sock: &Socket,
+    scan_addr: SocketAddr,
+    locals: Vec<Ipv4Addr>,
+) -> std::io::Result<usize> {
     let message = scan_message();
     let target = SockAddr::from(scan_addr);
-    let mut sent = 0;
-    if scan_addr.ip().is_multicast() {
-        for local in scan_adapters(scan_addr, local_ipv4s()) {
-            // An adapter that can't send multicast is skipped; the others still can.
-            if sock.set_multicast_if_v4(&local).is_ok() && sock.send_to(&message, &target).is_ok() {
-                sent += 1;
-            }
-        }
-        let _ = sock.set_multicast_if_v4(&Ipv4Addr::UNSPECIFIED); // the OS's choice again
-    }
-    if sent == 0 {
+    if !scan_addr.ip().is_multicast() {
         sock.send_to(&message, &target)?;
-        sent = 1;
+        return Ok(1);
     }
-    Ok(sent)
+    let mut sent = 0;
+    let mut last_error = None;
+    for local in scan_adapters(scan_addr, locals) {
+        // An adapter that can't send multicast is skipped; the others still can.
+        match sock
+            .set_multicast_if_v4(&local)
+            .and_then(|()| sock.send_to(&message, &target))
+        {
+            Ok(_) => sent += 1,
+            Err(e) => last_error = Some(e),
+        }
+    }
+    let _ = sock.set_multicast_if_v4(&Ipv4Addr::UNSPECIFIED);
+    match last_error {
+        Some(e) if sent == 0 => Err(e),
+        _ => Ok(sent),
+    }
 }
 
 /// A light as last heard from.
@@ -276,10 +296,17 @@ struct State {
     ip: HashMap<String, IpAddr>,
     sku: HashMap<String, String>,
     known: HashMap<String, Known>,
+    /// When a light's address last changed (by a scan answer).
+    moved_at: HashMap<String, Instant>,
     last_scan: Option<Instant>,
     started_at: Option<Instant>,
     listening: bool,
+    /// The poll thread runs once per process, whatever happens to the listener.
+    polling: bool,
 }
+
+/// A light's address moves at most this often: a forged scan answer can't make it flap.
+const MOVE_GAP: Duration = Duration::from_secs(10);
 
 /// Where things go: the real ports, or a test's loopback fake.
 #[derive(Debug, Clone, Copy)]
@@ -309,6 +336,8 @@ struct Shared {
     local_port: Mutex<Option<u16>>,
     /// What the network and the board can provoke: never a flood in the log.
     warnings: WarnBudget,
+    /// "No address to scan from" is said once, not every 15 s.
+    no_adapter_said: AtomicBool,
 }
 
 struct StopOnDrop(Arc<Shared>);
@@ -339,6 +368,7 @@ impl GoveeLan {
             stop: AtomicBool::new(false),
             local_port: Mutex::new(None),
             warnings: WarnBudget::default(),
+            no_adapter_said: AtomicBool::new(false),
         });
         Self {
             _stop: StopOnDrop(shared.clone()),
@@ -375,6 +405,18 @@ impl Shared {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Under one lock: None when there is nothing to start (already listening, or no lights);
+    /// else Some(whether the poll thread is still to be started), and it is not asked twice.
+    fn begin_start(&self) -> Option<bool> {
+        let mut st = self.lock();
+        if st.listening || st.lights.is_empty() {
+            return None;
+        }
+        st.listening = true;
+        st.started_at = Some(Instant::now());
+        Some(!std::mem::replace(&mut st.polling, true))
+    }
+
     fn ip_of(&self, id: &str) -> Option<IpAddr> {
         self.lock().ip.get(id).copied()
     }
@@ -401,7 +443,7 @@ impl Shared {
     }
 
     fn received(&self, raw: &[u8], ip: IpAddr, now: Instant) {
-        if !accepted_source(ip) {
+        if !accepted_source(ip, self.ports.scan.ip().is_loopback()) {
             return;
         }
         if let Some((device, model)) = parse_scan(raw) {
@@ -413,14 +455,33 @@ impl Shared {
                     if c.sku.is_empty() && model != "?" {
                         st.sku.insert(c.id.clone(), model.clone());
                     }
-                    if st.ip.get(&c.id) != Some(&ip) {
-                        tracing::info!("light {} is at {ip}", printable(&c.id, 32));
-                        st.ip.insert(c.id.clone(), ip);
-                        moved.push(c.clone());
+                    let current = st.ip.get(&c.id).copied();
+                    if current == Some(ip) {
+                        continue;
                     }
+                    // The Govee protocol has no authentication, so a light that is still
+                    // answering keeps its address, and a silent one moves only now and then.
+                    if current.is_some() {
+                        let answering = st
+                            .known
+                            .get(&c.id)
+                            .is_some_and(|k| now.saturating_duration_since(k.at) < STALE);
+                        let moved_lately = st
+                            .moved_at
+                            .get(&c.id)
+                            .is_some_and(|t| now.saturating_duration_since(*t) < MOVE_GAP);
+                        if answering || moved_lately {
+                            continue;
+                        }
+                    }
+                    st.ip.insert(c.id.clone(), ip);
+                    st.moved_at.insert(c.id.clone(), now);
+                    moved.push(c.clone());
                 }
             }
             for c in moved {
+                self.warnings
+                    .warn(format_args!("light {} is at {ip}", printable(&c.id, 32)));
                 self.send(&c, "devStatus", json!({})); // its state now, not at the next poll
             }
             return;
@@ -468,12 +529,21 @@ impl Shared {
         // From a socket of its own: send_scan changes the multicast adapter, which must not
         // touch the listening socket. Lights answer on port 4002 whatever the source port.
         let result = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).and_then(|s| {
-            s.set_multicast_ttl_v4(2)?;
+            s.set_multicast_ttl_v4(1)?; // the home network only
             send_scan(&s, self.ports.scan)
         });
-        if let Err(e) = result {
-            self.warnings
-                .warn(format_args!("couldn't send the Govee scan: {e}"));
+        match result {
+            Ok(0) => {
+                if !self.no_adapter_said.swap(true, Ordering::Relaxed) {
+                    tracing::warn!(
+                        "no home-network address to send the Govee scan from; give the light an `ip` in config.toml"
+                    );
+                }
+            }
+            Ok(_) => {}
+            Err(e) => self
+                .warnings
+                .warn(format_args!("couldn't send the Govee scan: {e}")),
         }
         true
     }
@@ -513,6 +583,39 @@ impl Shared {
                 std::thread::sleep(Duration::from_millis(50).min(self.ports.poll));
             }
         }
+    }
+}
+
+/// The status listener's socket. Not shared with another program: a second one on this port
+/// (the Python companion) would split the lights' answers, or could read them. Windows needs
+/// SO_EXCLUSIVEADDRUSE for that; elsewhere a plain bind already refuses.
+fn bind_listener(port: u16) -> std::io::Result<UdpSocket> {
+    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    #[cfg(windows)]
+    exclusive_address(&s)?;
+    s.bind(&SockAddr::from(SocketAddr::from((
+        Ipv4Addr::UNSPECIFIED,
+        port,
+    ))))?;
+    let udp: UdpSocket = s.into();
+    udp.set_read_timeout(Some(Duration::from_millis(500)))?;
+    Ok(udp)
+}
+
+#[cfg(windows)]
+fn exclusive_address(s: &Socket) -> std::io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+    use windows::Win32::Networking::WinSock::{
+        SO_EXCLUSIVEADDRUSE, SOCKET, SOL_SOCKET, setsockopt,
+    };
+    let on = 1i32.to_ne_bytes();
+    let socket = SOCKET(s.as_raw_socket() as usize);
+    // SAFETY: a live socket and a 4-byte option value, both outliving the call.
+    let rc = unsafe { setsockopt(socket, SOL_SOCKET, SO_EXCLUSIVEADDRUSE, Some(&on)) };
+    if rc == 0 {
+        Ok(())
+    } else {
+        Err(std::io::Error::last_os_error())
     }
 }
 
@@ -563,41 +666,41 @@ impl LightKind for GoveeLan {
             .collect();
     }
 
-    /// Opens the listener and starts asking for light status. Called on every session; once.
+    /// Opens the listener and starts asking for light status. Called on every session; the
+    /// listener is reopened if it stopped, the poll thread is started once.
     fn start(&self) {
         let shared = &self.shared;
-        {
-            let mut st = shared.lock();
-            if st.listening || st.lights.is_empty() {
-                return;
-            }
-            st.listening = true;
-            st.started_at = Some(Instant::now());
-        }
-        let bound = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).and_then(|s| {
-            s.set_reuse_address(true)?;
-            s.bind(&SockAddr::from(SocketAddr::from((
-                Ipv4Addr::UNSPECIFIED,
-                shared.ports.listen,
-            ))))?;
-            let udp: UdpSocket = s.into();
-            udp.set_read_timeout(Some(Duration::from_millis(500)))?;
-            Ok(udp)
-        });
-        match bound {
+        let Some(poll) = shared.begin_start() else {
+            return;
+        };
+        match bind_listener(shared.ports.listen) {
             Ok(sock) => {
                 *shared.local_port.lock().unwrap_or_else(|e| e.into_inner()) =
                     sock.local_addr().ok().map(|a| a.port());
                 let s = shared.clone();
                 std::thread::spawn(move || s.listen(sock));
             }
-            Err(e) => tracing::warn!(
-                "can't listen for Govee status on port {} ({e}); lights will show no state",
-                shared.ports.listen
-            ),
+            Err(e) => {
+                shared.lock().listening = false; // the next session's start() tries again
+                let port = shared.ports.listen;
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+                ) {
+                    shared.warnings.warn(format_args!(
+                        "port {port} is in use (is the Python companion running?); lights will show no state"
+                    ));
+                } else {
+                    shared.warnings.warn(format_args!(
+                        "can't listen for Govee status on port {port} ({e}); lights will show no state"
+                    ));
+                }
+            }
         }
-        let s = shared.clone();
-        std::thread::spawn(move || s.poll());
+        if poll {
+            let s = shared.clone();
+            std::thread::spawn(move || s.poll());
+        }
     }
 
     fn describe(&self, c: &LightConfig, now: Instant) -> Map<String, Value> {
@@ -819,16 +922,65 @@ mod tests {
     }
 
     #[test]
+    fn a_multicast_scan_with_no_address_to_send_from_sends_nothing() {
+        let sock = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).unwrap();
+        assert_eq!(send_scan_from(&sock, GOVEE_SCAN, Vec::new()).unwrap(), 0);
+        // Not multicast (a fake light on loopback): one plain send.
+        let fake = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let to = fake.local_addr().unwrap();
+        assert_eq!(send_scan_from(&sock, to, Vec::new()).unwrap(), 1);
+        let mut buf = [0u8; 256];
+        fake.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        assert!(fake.recv(&mut buf).unwrap() > 0);
+    }
+
+    #[test]
+    fn a_second_listener_cannot_take_the_port() {
+        let first = bind_listener(0).unwrap();
+        let port = first.local_addr().unwrap().port();
+        assert!(bind_listener(port).is_err());
+    }
+
+    #[test]
+    fn the_poll_thread_is_started_once_even_if_the_listener_restarts() {
+        let shared = Shared {
+            ports: Ports::default(),
+            state: Mutex::new(State::default()),
+            sender: None,
+            stop: AtomicBool::new(false),
+            local_port: Mutex::new(None),
+            warnings: WarnBudget::default(),
+            no_adapter_said: AtomicBool::new(false),
+        };
+        assert_eq!(shared.begin_start(), None, "no lights, nothing to start");
+        shared.lock().lights = vec![LightConfig {
+            id: "a".into(),
+            ip: "10.0.0.2".into(),
+            ..LightConfig::default()
+        }];
+        assert_eq!(shared.begin_start(), Some(true));
+        assert_eq!(shared.begin_start(), None, "already listening");
+        shared.lock().listening = false; // the listener died
+        assert_eq!(
+            shared.begin_start(),
+            Some(false),
+            "reopened, no second poll thread"
+        );
+    }
+
+    #[test]
     fn only_home_network_addresses_are_heard() {
-        for ip in [
-            "10.1.2.3",
-            "172.16.0.1",
-            "172.31.255.1",
-            "192.168.2.27",
-            "127.0.0.1",
-        ] {
-            assert!(accepted_source(ip.parse().unwrap()), "{ip}");
+        for ip in ["10.1.2.3", "172.16.0.1", "172.31.255.1", "192.168.2.27"] {
+            assert!(accepted_source(ip.parse().unwrap(), false), "{ip}");
         }
+        assert!(
+            accepted_source("127.0.0.1".parse().unwrap(), true),
+            "a test's fake"
+        );
+        assert!(
+            !accepted_source("127.0.0.1".parse().unwrap(), false),
+            "not in production"
+        );
         for ip in [
             "100.66.101.73",
             "8.8.8.8",
@@ -836,7 +988,7 @@ mod tests {
             "169.254.1.1",
             "::1",
         ] {
-            assert!(!accepted_source(ip.parse().unwrap()), "{ip}");
+            assert!(!accepted_source(ip.parse().unwrap(), true), "{ip}");
         }
     }
 

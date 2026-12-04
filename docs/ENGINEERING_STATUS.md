@@ -911,6 +911,7 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
   again. Switching that off is WSS plan phase 6 (a release later).
 - Pairing trusts on first use: an active attacker during the two-minute window is caught only by
   the person comparing fingerprints (a PAKE would close it; WSS plan, "Later").
+- Govee LAN is unauthenticated: a LAN host that silences a light can claim its address.
 - Developer builds are unsigned; release images are signed once the `BUREAU_SIGNING_KEY` secret
   exists. The signed-update profile is untested on hardware (docs/SECURITY.md lists the bench test).
 - Physical access: NVS (Wi-Fi passwords, tokens) is not encrypted; no Secure Boot.

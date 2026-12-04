@@ -309,6 +309,58 @@ fn a_status_from_outside_the_home_network_is_ignored() {
 }
 
 #[test]
+fn a_forged_scan_answer_does_not_move_a_light_that_is_answering() {
+    let fake = Fake::new(None, None);
+    let mut cfg = govee_by_device("lamp", "AA:BB");
+    cfg.ip = "127.0.0.1".into();
+    let (_l, g) = lights(vec![cfg], &fake);
+    let answer = json!({"msg": {"cmd": "scan", "data": {"device": "AA:BB"}}}).to_string();
+    let status =
+        json!({"msg": {"cmd": "devStatus", "data": {"onOff": 1, "brightness": 5}}}).to_string();
+    let (home, evil1, evil2): (std::net::IpAddr, std::net::IpAddr, std::net::IpAddr) = (
+        "127.0.0.1".parse().unwrap(),
+        "127.0.0.2".parse().unwrap(),
+        "127.0.0.3".parse().unwrap(),
+    );
+    let t0 = Instant::now();
+    g.received(status.as_bytes(), home, t0);
+    g.received(answer.as_bytes(), evil1, t0 + Duration::from_secs(1));
+    assert_eq!(g.ip("lamp"), Some(home), "it is still answering");
+    // Silent for longer than STALE: it may move, once.
+    let t1 = t0 + Duration::from_secs(30);
+    g.received(answer.as_bytes(), evil1, t1);
+    assert_eq!(g.ip("lamp"), Some(evil1));
+    // A second move within 10 s is refused; later it is allowed.
+    g.received(answer.as_bytes(), evil2, t1 + Duration::from_secs(5));
+    assert_eq!(g.ip("lamp"), Some(evil1));
+    g.received(answer.as_bytes(), evil2, t1 + Duration::from_secs(11));
+    assert_eq!(g.ip("lamp"), Some(evil2));
+}
+
+#[test]
+fn loopback_is_not_a_light_unless_the_scan_itself_goes_to_loopback() {
+    let fake = Fake::new(None, None);
+    let mut p = ports(&fake);
+    p.scan = "239.255.255.250:4001".parse().unwrap(); // production's group; nothing is sent here
+    let govee = Arc::new(GoveeLan::new(p));
+    let l = Lights::new(
+        vec![govee_at_ip("desk")],
+        vec![govee.clone() as Arc<dyn LightKind>],
+    );
+    let status =
+        json!({"msg": {"cmd": "devStatus", "data": {"onOff": 1, "brightness": 50}}}).to_string();
+    govee.received(
+        status.as_bytes(),
+        "127.0.0.1".parse().unwrap(),
+        Instant::now(),
+    );
+    assert!(
+        first(&l)["on"].is_null(),
+        "a program on this computer is no light"
+    );
+}
+
+#[test]
 fn a_scan_answer_moves_a_light_only_to_where_it_came_from() {
     let fake = Fake::new(None, None);
     let (_l, g) = lights(vec![govee_by_device("lamp", "AA:BB")], &fake);
