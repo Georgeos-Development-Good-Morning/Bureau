@@ -1,0 +1,885 @@
+//! Transit app source: hours, the call budget, parsing and countdown, with no network (a fake
+//! web and a clock the test moves). Ported from companion/tests/test_transit_app.py and the
+//! hardening tests that go with it.
+
+use super::*;
+use crate::localtime::days_from_civil;
+use crate::web::fakes::{FakeClock, FakeWeb};
+
+fn ts(y: i64, mo: u32, d: u32, h: u32, mi: u32) -> f64 {
+    (days_from_civil(y, mo, d) * 86_400 + i64::from(h) * 3600 + i64::from(mi) * 60) as f64
+}
+
+fn wall(y: i64, mo: u32, d: u32, h: u32, mi: u32) -> Wall {
+    Wall::from_secs(ts(y, mo, d, h, mi))
+}
+
+fn commute() -> Vec<Window> {
+    vec![
+        parse_window("mon-fri 06:30-09:30").unwrap(),
+        parse_window("mon-fri 15:30-18:30").unwrap(),
+    ]
+}
+
+// ---- hours -------------------------------------------------------------------------------------
+
+#[test]
+fn window_forms() {
+    let w = parse_window("mon-fri 06:30-09:30").unwrap();
+    assert_eq!((w.days, w.start, w.end), (0b0011111, 390, 570));
+    assert_eq!(parse_window("07:00-19:00").unwrap().days, 0b1111111);
+    assert_eq!(parse_window("sat,sun 10:00-14:00").unwrap().days, 0b1100000);
+    assert_eq!(parse_window("fri-mon 08:00-09:00").unwrap().days, 0b1110001);
+    assert_eq!(parse_window("00:00-24:00").unwrap().end, 1440);
+    // spaces around the dash, capitals, one-digit hours
+    assert_eq!(parse_window(" MON  7:00 - 9:30 ").unwrap().start, 420);
+}
+
+#[test]
+fn bad_windows_are_refused_with_the_text() {
+    for bad in [
+        "",
+        "mon-fri",
+        "funday 06:00-07:00",
+        "09:00-08:00",
+        "mon 25:00-26:00",
+        "mon-fri-sun 06:00-07:00",
+        "mon, 06:00-07:00",
+        "06:00-07:00 extra",
+        "6:0-7:00",
+    ] {
+        let e = parse_window(bad).unwrap_err();
+        assert!(e.contains("transit hours"), "{bad:?}: {e}");
+    }
+}
+
+#[test]
+fn in_window_follows_the_week_and_the_day() {
+    let c = commute();
+    assert!(in_window(&c, &wall(2026, 11, 30, 7, 0))); // a Monday
+    assert!(!in_window(&c, &wall(2026, 11, 30, 12, 0)));
+    assert!(!in_window(&c, &wall(2026, 11, 28, 7, 0))); // Saturday
+    assert!(
+        !in_window(&c, &wall(2026, 11, 30, 9, 30)),
+        "the end is not inside"
+    );
+    assert!(
+        in_window(&[], &wall(2026, 11, 28, 3, 0)),
+        "no hours = always"
+    );
+}
+
+#[test]
+fn seconds_left_to_the_end_of_the_month() {
+    let c = commute();
+    // From Monday 2026-11-30 00:00: one weekday left in November, two 3 h windows.
+    assert_eq!(
+        window_seconds_left(&c, &wall(2026, 11, 30, 0, 0)),
+        6.0 * 3600.0
+    );
+    // Halfway through the morning window: 1.5 h + 3 h.
+    assert_eq!(
+        window_seconds_left(&c, &wall(2026, 11, 30, 8, 0)),
+        4.5 * 3600.0
+    );
+    // All day: the seconds to midnight of the 1st.
+    assert_eq!(window_seconds_left(&[], &wall(2026, 11, 30, 23, 0)), 3600.0);
+    // After the last window of the last weekday: nothing.
+    assert_eq!(window_seconds_left(&c, &wall(2026, 11, 30, 19, 0)), 0.0);
+}
+
+#[test]
+fn the_interval_spreads_the_budget_and_has_a_floor() {
+    let cfg = TransitAppConfig {
+        windows: commute(),
+        ..TransitAppConfig::default()
+    };
+    // December: 23 weekdays, 6 h each.
+    let every = interval(&cfg, 0, &wall(2026, 12, 1, 0, 0)).unwrap();
+    assert!(
+        (every - 23.0 * 6.0 * 3600.0 / 1450.0).abs() < 1e-9,
+        "{every}"
+    );
+    assert!(every > 180.0, "about 5.7 minutes with this budget");
+    // Late in the month with calls to spare: the floor holds.
+    assert_eq!(interval(&cfg, 0, &wall(2026, 12, 31, 18, 0)), Some(180.0));
+    // Budget spent (the reserve is kept): no more calls.
+    assert_eq!(interval(&cfg, 1450, &wall(2026, 12, 1, 0, 0)), None);
+    assert_eq!(interval(&cfg, 9999, &wall(2026, 12, 1, 0, 0)), None);
+}
+
+// ---- parsing -----------------------------------------------------------------------------------
+
+const NOW: f64 = 1_800_000_000.0;
+
+fn route(
+    stop: &str,
+    name: &str,
+    minutes: &[i64],
+    route_type: i64,
+    alerts: Value,
+    cancelled: &[i64],
+) -> Value {
+    let items: Vec<Value> = minutes
+        .iter()
+        .map(|m| {
+            json!({"departure_time": NOW + (*m as f64) * 60.0, "is_real_time": true,
+                   "is_cancelled": cancelled.contains(m)})
+        })
+        .collect();
+    json!({"global_stop_id": stop, "route_short_name": name, "route_type": route_type,
+           "alerts": alerts,
+           "merged_itineraries": [{"closest_stop": {"stop_name": "Sherbrooke / Saint-Denis"},
+                                   "schedule_items": items}]})
+}
+
+fn bus(stop: &str, name: &str, minutes: &[i64]) -> Value {
+    route(stop, name, minutes, 3, json!([]), &[])
+}
+
+#[test]
+fn departures_make_a_row_per_stop_and_route() {
+    let data = json!({"route_departures": [
+        route("STM:1", "24", &[12, 3, 25, 40], 3, json!([]), &[25]),
+        bus("STM:1", "30", &[7]),
+        bus("STM:2", "55", &[1]),
+        bus("STM:9", "99", &[1]), // not asked for
+    ]});
+    let stops = [
+        AppStop::new("STM:1", "24", "Sherbrooke O"),
+        AppStop::new("STM:2", "", ""),
+    ];
+    let rows = parse_departures(&data, &stops, NOW);
+    let names: Vec<(&str, &str)> = rows
+        .iter()
+        .map(|r| (r.route.as_str(), r.label.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [("24", "Sherbrooke O"), ("55", "Sherbrooke / Saint-Denis")]
+    );
+    assert_eq!(
+        rows[0].times,
+        [NOW + 180.0, NOW + 720.0, NOW + 2400.0],
+        "sorted, the cancelled one gone"
+    );
+    // A stop without a route lists every route there, in the order the reply has them.
+    let every = parse_departures(&data, &[AppStop::new("STM:1", "", "")], NOW);
+    assert_eq!(
+        every.iter().map(|r| r.route.as_str()).collect::<Vec<_>>(),
+        ["24", "30"]
+    );
+}
+
+#[test]
+fn departures_survive_junk() {
+    let stop = [AppStop::new("STM:1", "", "")];
+    assert_eq!(parse_departures(&Value::Null, &stop, NOW), []);
+    assert_eq!(parse_departures(&json!([1, 2]), &stop, NOW), []);
+    let junk = json!({"route_departures": [null, {"global_stop_id": "STM:1"}, "x"]});
+    assert_eq!(
+        parse_departures(&junk, &[AppStop::new("STM:1", "24", "")], NOW),
+        [Row {
+            route: "24".into(),
+            label: "STM:1".into(),
+            times: vec![]
+        }]
+    );
+}
+
+#[test]
+fn rows_are_capped_at_six() {
+    let routes: Vec<Value> = (0..10)
+        .map(|n| bus("STM:1", &n.to_string(), &[5]))
+        .collect();
+    let rows = parse_departures(
+        &json!({"route_departures": routes}),
+        &[AppStop::new("STM:1", "", "")],
+        NOW,
+    );
+    assert_eq!(rows.len(), 6);
+}
+
+#[test]
+fn times_that_are_not_times_are_dropped() {
+    let times = json!([
+        NOW + 120.0,
+        true,
+        "soon",
+        null,
+        -5,
+        1e30,
+        NOW + 1e8,
+        NOW + 120.0
+    ]);
+    let items: Vec<Value> = times
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| json!({"departure_time": t}))
+        .collect();
+    let data = json!({"route_departures": [{"global_stop_id": "somewhere", "route_short_name": "1",
+        "merged_itineraries": [{"schedule_items": items}]}]});
+    let rows = parse_departures(&data, &[AppStop::new("somewhere", "1", "")], NOW);
+    assert_eq!(rows[0].times, [NOW + 120.0], "only the plausible one, once");
+    // a minute ago still counts, two do not
+    let old = json!({"route_departures": [{"global_stop_id": "s", "route_short_name": "1",
+        "merged_itineraries": [{"schedule_items": [{"departure_time": NOW - 59.0}, {"departure_time": NOW - 61.0}]}]}]});
+    assert_eq!(
+        parse_departures(&old, &[AppStop::new("s", "1", "")], NOW)[0].times,
+        [NOW - 59.0]
+    );
+}
+
+#[test]
+fn a_bloated_reply_does_not_fill_the_state_file() {
+    let items: Vec<Value> = (0..500)
+        .map(|n| json!({"departure_time": NOW + 20.0 * f64::from(n)}))
+        .collect();
+    let data = json!({"route_departures": [{"global_stop_id": "s", "route_short_name": "1",
+        "merged_itineraries": [{"schedule_items": items}]}]});
+    let rows = parse_departures(&data, &[AppStop::new("s", "1", "")], NOW);
+    assert_eq!(rows[0].times.len(), 64);
+    assert_eq!(rows[0].times[0], NOW, "the soonest ones are the ones kept");
+}
+
+#[test]
+fn metro_lines_come_from_metro_routes_with_active_alerts() {
+    let alert = json!({"title": "<b>Service disruption</b> between Berri-UQAM and Lionel-Groulx",
+                       "active_periods": [{"start": NOW - 60.0, "end": null}]});
+    let old = json!({"title": "Was a problem", "active_periods": [{"start": NOW - 7200.0, "end": NOW - 3600.0}]});
+    let data = json!({"route_departures": [
+        route("STM:M1", "1", &[2], 1, json!([old]), &[]),
+        route("STM:M2", "2", &[2], 1, json!([alert]), &[]),
+        route("STM:M2", "2", &[5], 1, json!([]), &[]), // the other direction, no alert
+        route("STM:B", "24", &[2], 3, json!([alert]), &[]), // a bus, not a line
+    ]});
+    assert_eq!(
+        parse_lines(&data, NOW),
+        [
+            Line {
+                id: "1".into(),
+                text: None
+            },
+            Line {
+                id: "2".into(),
+                text: Some("Service disruption between Berri-UQAM and Lionel-Groulx".into())
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_description_stands_in_for_a_missing_title() {
+    let alert = json!({"title": "  ", "description": "Elevator <i>out</i>"});
+    let data = json!({"route_departures": [route("STM:M4", "4", &[1], 1, json!([alert]), &[])]});
+    assert_eq!(
+        parse_lines(&data, NOW)[0].text.as_deref(),
+        Some("Elevator out")
+    );
+}
+
+#[test]
+fn countdown_and_running_out() {
+    let rows = [
+        Row {
+            route: "24".into(),
+            label: "A".into(),
+            times: vec![NOW + 30.0, NOW + 600.0, NOW + 1200.0, NOW + 1800.0],
+        },
+        Row {
+            route: "55".into(),
+            label: "B".into(),
+            times: vec![NOW - 60.0],
+        },
+    ];
+    let fresh = countdown(&rows, NOW, 60.0);
+    assert_eq!(fresh.len(), 2);
+    assert_eq!(fresh[0].minutes, [0, 10, 20]);
+    assert_eq!(
+        fresh[1].minutes,
+        Vec::<i64>::new(),
+        "fresh: truly nothing coming"
+    );
+    let later = countdown(&rows, NOW + 900.0, 900.0);
+    assert_eq!(later.len(), 1, "old: the empty row is unknown");
+    assert_eq!(later[0].minutes, [5, 15]);
+    // more than 99 minutes away is not shown
+    let far = [Row {
+        route: "1".into(),
+        label: "x".into(),
+        times: vec![NOW + 100.0 * 60.0],
+    }];
+    assert_eq!(countdown(&far, NOW, 0.0)[0].minutes, Vec::<i64>::new());
+}
+
+#[test]
+fn quote_plus_matches_python() {
+    assert_eq!(urlencode("STM:1,STM:2"), "STM%3A1%2CSTM%3A2");
+    assert_eq!(urlencode("a b~c_d.e-f"), "a+b~c_d.e-f");
+    assert_eq!(urlencode("é"), "%C3%A9");
+}
+
+// ---- the source: budget, hours and the saved state -------------------------------------------
+
+fn reply(clock_ts: f64) -> Vec<u8> {
+    json!({"route_departures": [{"global_stop_id": "STM:1", "route_short_name": "24", "merged_itineraries": [
+        {"schedule_items": [{"departure_time": clock_ts + 240.0}, {"departure_time": clock_ts + 540.0}]}]}]})
+    .to_string()
+    .into_bytes()
+}
+
+struct Rig {
+    app: TransitApp,
+    web: Arc<FakeWeb>,
+    clock: Arc<FakeClock>,
+    dir: tempfile::TempDir,
+}
+
+fn config(dir: &Path) -> TransitAppConfig {
+    TransitAppConfig {
+        api_key: Token::new("k-SECRET-9"),
+        stops: vec![AppStop::new("STM:1", "24", "A")],
+        windows: commute(),
+        state: Some(dir.join("state.json")),
+        ..TransitAppConfig::default()
+    }
+}
+
+fn rig(start: f64) -> Rig {
+    let dir = tempfile::tempdir().unwrap();
+    let (web, clock) = (FakeWeb::new(), FakeClock::at(start));
+    let app = TransitApp::new(config(dir.path()), web.clone(), clock.clone());
+    Rig {
+        app,
+        web,
+        clock,
+        dir,
+    }
+}
+
+fn again(r: &Rig) -> TransitApp {
+    TransitApp::new(config(r.dir.path()), r.web.clone(), r.clock.clone())
+}
+
+fn minutes(p: &Payload) -> Vec<i64> {
+    p["departures"][0]["minutes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.as_i64().unwrap())
+        .collect()
+}
+
+#[test]
+fn it_calls_only_in_hours_and_counts_down_between() {
+    let r = rig(ts(2026, 11, 30, 12, 0)); // Monday noon: outside the hours
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    assert!(r.app.read().is_empty());
+    assert_eq!(r.web.calls(), 0);
+
+    r.clock.set(ts(2026, 11, 30, 7, 0)); // inside: the first call
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    let first = r.app.read();
+    assert_eq!(
+        first["departures"],
+        json!([{"route": "24", "label": "A", "minutes": [4, 9]}])
+    );
+    assert_eq!(r.web.calls(), 1);
+    let seen = r.web.seen.lock().unwrap()[0].clone();
+    assert!(seen.url.starts_with(API), "{}", seen.url);
+    assert!(seen.url.contains("stop_departures") && seen.url.contains("global_stop_ids=STM%3A1"));
+    assert!(
+        !seen.url.contains("SECRET"),
+        "the key is never in the address: {}",
+        seen.url
+    );
+    assert!(
+        seen.headers
+            .contains(&("apiKey".into(), "k-SECRET-9".into()))
+    );
+    assert_eq!(seen.max_bytes, MAX_REPLY);
+
+    r.clock.advance(120.0); // two minutes on: no call, counted down
+    assert_eq!(minutes(&r.app.read()), [2, 7]);
+    assert_eq!(r.web.calls(), 1);
+}
+
+#[test]
+fn the_budget_survives_a_restart() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    r.app.read();
+    assert_eq!(r.web.calls(), 1);
+    let restarted = again(&r); // a minute later
+    r.clock.advance(60.0);
+    let p = restarted.read();
+    assert_eq!(r.web.calls(), 1, "the last call is remembered");
+    assert_eq!(restarted.calls_this_month(), 1);
+    assert_eq!(minutes(&p), [3, 8], "and so is the reading, counted down");
+    // a new month starts the count again
+    r.clock.set(ts(2026, 12, 1, 7, 0));
+    assert_eq!(restarted.calls_this_month(), 0);
+    restarted.read();
+    assert_eq!(restarted.calls_this_month(), 1);
+}
+
+#[test]
+fn a_spent_budget_stops_calling() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    std::fs::write(
+        r.dir.path().join("state.json"),
+        r#"{"month": "2026-11", "calls": 1450}"#,
+    )
+    .unwrap();
+    let app = again(&r);
+    assert!(app.read().is_empty());
+    assert_eq!(r.web.calls(), 0);
+    // the monthly figure is the ceiling: with 1,500 used nothing more, whatever the reserve
+    let cfg = TransitAppConfig {
+        reserve: 0,
+        monthly_calls: 3,
+        ..config(r.dir.path())
+    };
+    std::fs::write(
+        r.dir.path().join("state.json"),
+        r#"{"month": "2026-11", "calls": 3}"#,
+    )
+    .unwrap();
+    assert!(
+        TransitApp::new(cfg, r.web.clone(), r.clock.clone())
+            .read()
+            .is_empty()
+    );
+    assert_eq!(r.web.calls(), 0);
+}
+
+#[test]
+fn a_failure_counts_a_call_and_backs_off() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Err(WebError::Status(429)));
+    assert!(r.app.read().is_empty());
+    assert_eq!(r.web.calls(), 1);
+    assert_eq!(
+        r.app.calls_this_month(),
+        1,
+        "counted whether it worked or not"
+    );
+    // The interval has passed, but the backoff (60 s of real waiting) has not.
+    r.clock.advance_wall(200.0);
+    r.app.read();
+    assert_eq!(r.web.calls(), 1, "backing off");
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 3))));
+    r.clock.advance(61.0);
+    r.app.read();
+    assert_eq!(r.web.calls(), 2, "tried again after the wait");
+    assert_eq!(r.app.calls_this_month(), 2);
+}
+
+#[test]
+fn it_keeps_nothing_it_cannot_count_down_through_a_failed_call() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    r.app.read();
+    r.clock.advance(1800.0); // 07:30, due again
+    r.web
+        .always(Err(WebError::Failed("couldn't reach it".into())));
+    let p = r.app.read();
+    assert_eq!(r.web.calls(), 2);
+    assert!(
+        p.get("departures").is_none(),
+        "the old times have passed: the row is left out, not shown as empty"
+    );
+}
+
+#[test]
+fn a_refused_key_ends_the_calls_with_one_line() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Err(WebError::Status(401)));
+    assert!(r.app.read().is_empty());
+    assert_eq!(r.web.calls(), 1);
+    for (day, hour) in [(1, 7), (2, 7), (2, 16), (3, 8)] {
+        r.clock.set(ts(2026, 12, day, hour, 0));
+        r.clock.advance(100_000.0);
+        r.app.read();
+    }
+    assert_eq!(r.web.calls(), 1, "no retry storm after a 401");
+}
+
+#[test]
+fn a_403_is_a_refusal_too_and_a_500_is_not() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Err(WebError::Status(403)));
+    r.app.read();
+    r.clock.set(ts(2026, 11, 30, 9, 0));
+    r.clock.advance(1_000_000.0);
+    r.app.read();
+    assert_eq!(r.web.calls(), 1);
+
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Err(WebError::Status(500)));
+    r.app.read();
+    r.clock.set(ts(2026, 11, 30, 8, 0));
+    r.clock.advance(2000.0);
+    r.app.read();
+    assert_eq!(r.web.calls(), 2, "a server error is retried later");
+}
+
+#[test]
+fn capabilities_need_a_key_and_stops() {
+    let make = |cfg: TransitAppConfig| TransitApp::new(cfg, FakeWeb::new(), FakeClock::at(0.0));
+    let key = || Token::new("k");
+    let stops = || vec![AppStop::new("STM:1", "", "")];
+    assert!(
+        !make(TransitAppConfig {
+            api_key: key(),
+            ..Default::default()
+        })
+        .available()
+    );
+    assert!(
+        !make(TransitAppConfig {
+            stops: stops(),
+            ..Default::default()
+        })
+        .available()
+    );
+    assert!(
+        make(TransitAppConfig {
+            api_key: key(),
+            stops: stops(),
+            ..Default::default()
+        })
+        .available()
+    );
+}
+
+#[test]
+fn without_a_key_nothing_is_asked() {
+    let dir = tempfile::tempdir().unwrap();
+    let (web, clock) = (FakeWeb::new(), FakeClock::at(ts(2026, 11, 30, 7, 0)));
+    let cfg = TransitAppConfig {
+        api_key: Token::new(""),
+        ..config(dir.path())
+    };
+    let app = TransitApp::new(cfg, web.clone(), clock);
+    assert!(app.read().is_empty());
+    assert_eq!(web.calls(), 0);
+    let feed = TransitFeed::new(Arc::new(app));
+    assert!(
+        feed.capabilities().is_empty(),
+        "no key: the capability is absent"
+    );
+}
+
+#[test]
+fn the_feed_sends_every_reading_every_minute_with_a_long_timeout() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    let feed = TransitFeed::new(Arc::new(r.app));
+    let p = feed.policy();
+    assert_eq!(p.period, Duration::from_secs(60));
+    assert!(p.always && p.backoff && p.timeout >= Duration::from_secs(60));
+    assert_eq!(feed.name(), "transit");
+    assert_eq!(feed.capabilities(), ["transit"]);
+}
+
+// ---- the saved state -------------------------------------------------------------------------
+
+#[test]
+fn state_with_impossible_numbers_is_cleaned() {
+    let r = rig(1000.0);
+    // (Python's file could hold NaN and Infinity; those are not JSON here and drop the file.)
+    let state = r#"{"month": "2026-12", "calls": 3, "last_call": false, "fetched_at": 1000,
+        "rows": [{"route": "1", "label": "Station", "times": [1120, true, -1, 1e30, 99999999, "x"]}, {"route": 5}],
+        "lines": [{"id": "9", "status": "normal"}, {"id": "2", "status": "alert", "text": "Slow"},
+                  {"id": "1", "status": "odd"}, {"id": "4", "status": "normal"}]}"#;
+    std::fs::write(r.dir.path().join("state.json"), state).unwrap();
+    let app = again(&r);
+    let inner = app.inner();
+    assert_eq!(
+        (inner.month.as_str(), inner.calls, inner.last_call),
+        ("2026-12", 3, 0.0)
+    );
+    assert_eq!(
+        inner.rows,
+        [Row {
+            route: "1".into(),
+            label: "Station".into(),
+            times: vec![1120.0]
+        }]
+    );
+    assert_eq!(
+        inner.lines,
+        [
+            Line {
+                id: "2".into(),
+                text: Some("Slow".into())
+            },
+            Line {
+                id: "4".into(),
+                text: None
+            },
+        ]
+    );
+}
+
+#[test]
+fn state_that_is_not_ours_is_ignored_and_never_crashes() {
+    for text in ["", "[1]", "not json", "{\"calls\": \"many\"}", "\u{0}\u{0}"] {
+        let r = rig(1000.0);
+        std::fs::write(r.dir.path().join("state.json"), text).unwrap();
+        let app = again(&r);
+        assert_eq!(app.inner().calls, 0, "{text:?}");
+    }
+    // far too big to be ours: never read whole
+    let r = rig(1000.0);
+    std::fs::write(r.dir.path().join("state.json"), vec![b' '; 2 * 1024 * 1024]).unwrap();
+    assert_eq!(again(&r).inner().calls, 0);
+}
+
+#[test]
+fn what_is_saved_is_what_python_wrote() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    r.app.read();
+    let text = std::fs::read_to_string(r.dir.path().join("state.json")).unwrap();
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    let keys: Vec<&String> = saved.as_object().unwrap().keys().collect();
+    assert_eq!(
+        keys,
+        ["month", "calls", "last_call", "fetched_at", "rows", "lines"]
+    );
+    assert_eq!(saved["month"], "2026-11");
+    assert_eq!(saved["calls"], 1);
+    assert_eq!(saved["rows"][0]["route"], "24");
+    assert_eq!(saved["rows"][0]["times"].as_array().unwrap().len(), 2);
+    assert!(!text.contains("SECRET"), "the key is not in the file");
+    assert!(!text.contains("NaN") && !text.contains("Infinity"));
+}
+
+#[test]
+fn a_state_file_that_python_wrote_is_read() {
+    let r = rig(ts(2026, 11, 30, 7, 1));
+    let t0 = ts(2026, 11, 30, 7, 0);
+    let python = format!(
+        r#"{{"month": "2026-11", "calls": 12, "last_call": {t0}, "fetched_at": {t0},
+           "rows": [{{"route": "24", "label": "A", "times": [{}, {}]}}], "lines": [{{"id": "1", "status": "normal"}}]}}"#,
+        t0 + 240.0,
+        t0 + 540.0
+    );
+    std::fs::write(r.dir.path().join("state.json"), python).unwrap();
+    let app = again(&r);
+    let p = app.read();
+    assert_eq!(
+        r.web.calls(),
+        0,
+        "a minute after the last call: nothing due"
+    );
+    assert_eq!(minutes(&p), [3, 8]);
+    assert_eq!(p["lines"], json!([{"id": "1", "status": "normal"}]));
+    assert_eq!(app.calls_this_month(), 12);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_state_file_is_never_followed() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    let elsewhere = r.dir.path().join("elsewhere.json");
+    std::fs::write(&elsewhere, r#"{"month": "2026-11", "calls": 1450}"#).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, r.dir.path().join("state.json")).unwrap();
+    let app = again(&r);
+    assert_eq!(app.inner().calls, 0, "not read through the link");
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    assert!(app.read().is_empty());
+    assert_eq!(
+        r.web.calls(),
+        0,
+        "the budget couldn't be kept, so nothing is spent"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&elsewhere).unwrap(),
+        r#"{"month": "2026-11", "calls": 1450}"#,
+        "and never written through it"
+    );
+}
+
+#[test]
+fn two_processes_sharing_the_file_make_one_call_between_them() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    let other = again(&r);
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    std::thread::scope(|s| {
+        s.spawn(|| r.app.read());
+        s.spawn(|| other.read());
+    });
+    assert_eq!(
+        r.web.calls(),
+        1,
+        "the second sees the first's reservation under the lock"
+    );
+    let saved: Value =
+        serde_json::from_str(&std::fs::read_to_string(r.dir.path().join("state.json")).unwrap())
+            .unwrap();
+    assert_eq!(saved["calls"], 1);
+}
+
+#[test]
+fn calls_made_while_a_request_is_on_its_way_are_kept() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    let state = r.dir.path().join("state.json");
+    // The reply arrives "later": by then another process has spent two more calls.
+    struct Meanwhile(Arc<FakeWeb>, PathBuf);
+    impl WebGet for Meanwhile {
+        fn get(
+            &self,
+            u: &str,
+            h: &[(&str, &str)],
+            m: usize,
+            t: Duration,
+        ) -> Result<Vec<u8>, WebError> {
+            let mut s: Value =
+                serde_json::from_str(&std::fs::read_to_string(&self.1).unwrap()).unwrap();
+            s["calls"] = (s["calls"].as_u64().unwrap() + 2).into();
+            std::fs::write(&self.1, s.to_string()).unwrap();
+            self.0.get(u, h, m, t)
+        }
+    }
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    let app = TransitApp::new(
+        config(r.dir.path()),
+        Arc::new(Meanwhile(r.web.clone(), state.clone())),
+        r.clock.clone(),
+    );
+    app.read();
+    let saved: Value = serde_json::from_str(&std::fs::read_to_string(&state).unwrap()).unwrap();
+    assert_eq!(
+        saved["calls"], 3,
+        "the reservation and the two made meanwhile"
+    );
+    assert!(
+        !saved["rows"].as_array().unwrap().is_empty(),
+        "and the reading"
+    );
+}
+
+#[test]
+fn an_error_text_never_carries_the_key() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Err(WebError::Failed(
+        "couldn't talk to it (k-SECRET-9 in a header)".into(),
+    )));
+    let f = r.app.refresh(r.clock.now()).err().unwrap();
+    assert!(!f.text.contains("SECRET"), "{}", f.text);
+    assert!(f.text.contains("[redacted]"));
+}
+
+#[test]
+fn a_reply_that_is_not_json_is_a_failure_not_a_crash() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Ok(b"<html>captive portal</html>".to_vec()));
+    assert!(r.app.read().is_empty());
+    assert_eq!(r.web.calls(), 1);
+    r.clock.advance(1000.0);
+    let f = r.app.refresh(r.clock.now()).err().unwrap();
+    assert!(f.text.contains("not JSON") && !f.rejected, "{}", f.text);
+}
+
+// ---- config ------------------------------------------------------------------------------------
+
+fn section(text: &str) -> toml::Table {
+    text.parse().unwrap()
+}
+
+#[test]
+fn the_config_section_is_read_the_way_python_reads_it() {
+    let cfg = section(
+        r#"
+[transit_app]
+hours = ["mon-fri 06:30-09:30", "mon-fri 15:30-18:30"]
+monthly_calls = 1500
+
+[[transit_app.stops]]
+stop = "STM:52552"
+route = "24"
+label = "Sherbrooke O"
+"#,
+    );
+    let mut notes = Vec::new();
+    let c = TransitAppConfig::from_table(
+        &cfg,
+        Path::new("/cfg"),
+        Token::new("secret-key"),
+        &mut notes,
+    )
+    .unwrap()
+    .unwrap();
+    assert!(notes.is_empty(), "{notes:?}");
+    assert_eq!(c.windows, commute());
+    assert_eq!(c.stops, [AppStop::new("STM:52552", "24", "Sherbrooke O")]);
+    assert_eq!(
+        c.state,
+        Some(Path::new("/cfg").join("transit-app-state.json"))
+    );
+    assert_eq!(
+        (c.monthly_calls, c.reserve, c.min_interval_s, c.metro),
+        (1500, 50, 180.0, true)
+    );
+    assert!(!format!("{c:?}").contains("secret-key"));
+}
+
+#[test]
+fn hours_may_be_one_string_and_numbers_are_clamped() {
+    let cfg = section(
+        r#"
+[transit_app]
+hours = "07:00-19:00"
+monthly_calls = 0
+reserve = -4
+min_interval_s = "20"
+metro = false
+"#,
+    );
+    let c = TransitAppConfig::from_table(&cfg, Path::new("."), Token::new("k"), &mut Vec::new())
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.windows.len(), 1);
+    assert_eq!(
+        (c.monthly_calls, c.reserve, c.min_interval_s, c.metro),
+        (1, 0, 60.0, false)
+    );
+}
+
+#[test]
+fn bad_hours_turn_the_source_off_not_into_all_day() {
+    let cfg = section("[transit_app]\nhours = [\"weekdays 7-9\"]\n");
+    let e = TransitAppConfig::from_table(&cfg, Path::new("."), Token::new("k"), &mut Vec::new())
+        .unwrap_err();
+    assert!(e.contains("transit hours"), "{e}");
+    let cfg = section("[transit_app]\nhours = [7]\n");
+    assert!(
+        TransitAppConfig::from_table(&cfg, Path::new("."), Token::new("k"), &mut Vec::new())
+            .is_err()
+    );
+}
+
+#[test]
+fn no_section_means_no_transit_app_and_a_missing_key_is_said() {
+    let none = section("[board]\nhost = \"x\"\n");
+    assert!(
+        TransitAppConfig::from_table(&none, Path::new("."), Token::new("k"), &mut Vec::new())
+            .unwrap()
+            .is_none()
+    );
+    let cfg = section(
+        "[transit_app]\n[[transit_app.stops]]\nstop = \"STM:1\"\n[[transit_app.stops]]\nroute = \"2\"\n",
+    );
+    let mut notes = Vec::new();
+    let c = TransitAppConfig::from_table(&cfg, Path::new("."), Token::new(""), &mut notes)
+        .unwrap()
+        .unwrap();
+    assert_eq!(c.stops.len(), 1);
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        notes.iter().any(|n| n.contains("no key")) && notes.iter().any(|n| n.contains("stop 2"))
+    );
+}

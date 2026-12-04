@@ -76,12 +76,18 @@ impl WarnBudget {
         }
     }
 
-    /// `tracing::warn!` within the budget.
+    /// `tracing::warn!` within the budget, for warnings the board provokes.
     pub fn warn(&self, text: Arguments<'_>) {
+        self.warn_from("the board", text);
+    }
+
+    /// `tracing::warn!` within the budget; the line that sums up what was left out says it came
+    /// from `source` ("a web service").
+    pub fn warn_from(&self, source: &str, text: Arguments<'_>) {
         match self.check(Instant::now()) {
             Verdict::Log => tracing::warn!("{text}"),
             Verdict::LogAfterSuppressed(n) => {
-                tracing::warn!("suppressed {n} more warnings from the board");
+                tracing::warn!("suppressed {n} more warnings from {source}");
                 tracing::warn!("{text}");
             }
             Verdict::Suppress => {}

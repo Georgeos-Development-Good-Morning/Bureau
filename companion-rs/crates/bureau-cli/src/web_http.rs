@@ -1,0 +1,397 @@
+//! The one door to the Transit app and STM (net.py `http_get`, as the integrations use it):
+//! `bureau_providers::web::WebGet` over reqwest.
+//!
+//! Like GitHub, these are on the internet, so the system's proxy is honoured (Python's urllib
+//! does the same; only the board is reached around it). What is held: https only, the two
+//! services' hosts only, TLS verified against the system's roots, **no redirect is ever
+//! followed** (the key travels in a header, and a redirect could carry it to another host), the
+//! reply capped, one deadline for the whole exchange, and an error text that never carries the
+//! address or a header. The client is built by `github_http::build_client`, the one builder
+//! that can't fall back to a default client.
+
+use std::time::Duration;
+
+use bureau_providers::web::{WebError, WebGet};
+use reqwest::redirect::Policy;
+
+use crate::github_http::{HttpClient, build_client};
+
+/// The hosts the services answer on: `transit::API` and `stm::STATUS_URL`/`TRIPS_URL`.
+const HOSTS: [&str; 2] = ["external.transitapp.com", "api.stm.info"];
+
+pub struct HttpWeb {
+    client: HttpClient,
+}
+
+impl HttpWeb {
+    /// Fails (with a text that carries no address) if the HTTP client can't be built.
+    pub fn new() -> Result<Self, String> {
+        let client = build_client(Policy::none())
+            .map_err(|e| format!("couldn't set up the HTTPS client: {}", e.without_url()))?;
+        Ok(Self { client })
+    }
+
+    /// Whether `url` is one of the services' own: https, their host, their port, no login in it.
+    fn permitted(url: &str) -> bool {
+        let Ok(url) = reqwest::Url::parse(url) else {
+            return false;
+        };
+        url.scheme() == "https"
+            && url.host_str().is_some_and(|h| HOSTS.contains(&h))
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+    }
+
+    /// The exchange on the runtime this thread belongs to. Called from a worker thread that the
+    /// feed runner made with `spawn_blocking`, never from async code.
+    fn exchange(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, WebError> {
+        let runtime = tokio::runtime::Handle::try_current()
+            .map_err(|_| WebError::Failed("no async runtime to run the request on".into()))?;
+        runtime.block_on(fetch(&self.client, url, headers, max_bytes, timeout))
+    }
+}
+
+impl WebGet for HttpWeb {
+    fn get(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Result<Vec<u8>, WebError> {
+        if !Self::permitted(url) {
+            return Err(WebError::Failed(
+                "refusing to fetch that address: not a Transit or STM service".into(),
+            ));
+        }
+        self.exchange(url, headers, max_bytes, timeout)
+    }
+}
+
+/// Says what went wrong without the address or any header.
+fn failed(host: &str, e: reqwest::Error) -> WebError {
+    let e = e.without_url(); // nothing in an error text should carry an address or a key
+    WebError::Failed(if e.is_timeout() {
+        format!("{host} timed out")
+    } else if e.is_redirect() {
+        format!("{host} sent a redirect, which is not followed")
+    } else if e.is_connect() {
+        format!("couldn't reach {host}")
+    } else if e.is_body() || e.is_decode() {
+        format!("{host} sent an incomplete response")
+    } else {
+        format!(
+            "couldn't talk to {host} ({})",
+            bureau_core::text::printable(&e.to_string(), 120)
+        )
+    })
+}
+
+/// The exchange itself, with no check of where `url` is (`get` does that first; a test points
+/// this at a server of its own).
+async fn fetch(
+    client: &HttpClient,
+    url: &str,
+    headers: &[(&str, &str)],
+    max_bytes: usize,
+    timeout: Duration,
+) -> Result<Vec<u8>, WebError> {
+    let host = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_owned))
+        .unwrap_or_else(|| "the service".into());
+    let exchange = async {
+        let mut request = client.get(url);
+        for (name, value) in headers {
+            request = request.header(*name, *value);
+        }
+        let mut reply = request.send().await.map_err(|e| failed(&host, e))?;
+        if !reply.status().is_success() {
+            return Err(WebError::Status(reply.status().as_u16()));
+        }
+        let over = || WebError::Failed(format!("reply is over {} KB", max_bytes / 1024));
+        if reply.content_length().is_some_and(|n| n > max_bytes as u64) {
+            return Err(over());
+        }
+        let mut body = Vec::new();
+        while let Some(chunk) = reply.chunk().await.map_err(|e| failed(&host, e))? {
+            body.extend_from_slice(&chunk);
+            if body.len() > max_bytes {
+                return Err(over());
+            }
+        }
+        Ok(body)
+    };
+    tokio::time::timeout(timeout, exchange)
+        .await
+        .map_err(|_| WebError::Failed(format!("{host} timed out")))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    type Heads = Arc<Mutex<Vec<String>>>;
+
+    /// A server that answers every request with `reply` (raw bytes) and records each request head.
+    async fn serve(reply: Vec<u8>) -> (u16, Heads) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let heads: Heads = Arc::default();
+        let log = heads.clone();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                let (reply, log) = (reply.clone(), log.clone());
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 8192];
+                    let n = s.read(&mut buf).await.unwrap_or(0);
+                    log.lock()
+                        .unwrap()
+                        .push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                    let _ = s.write_all(&reply).await;
+                    let _ = s.shutdown().await;
+                });
+            }
+        });
+        (port, heads)
+    }
+
+    fn http(status: &str, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn web() -> HttpWeb {
+        HttpWeb::new().unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_reply_comes_back_whole_with_our_headers() {
+        let (port, heads) = serve(http("200 OK", "hello")).await;
+        let url = format!("http://127.0.0.1:{port}/x?a=1");
+        let got = fetch(
+            &web().client,
+            &url,
+            &[("apiKey", "k-1234")],
+            100,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(got, Ok(b"hello".to_vec()));
+        let head = heads.lock().unwrap()[0].clone();
+        assert!(head.starts_with("GET /x?a=1 "), "{head}");
+        let head = head.to_ascii_lowercase();
+        assert!(head.contains("apikey: k-1234"), "{head}");
+        assert!(
+            head.contains(&format!("user-agent: bureau/{}", env!("CARGO_PKG_VERSION"))),
+            "{head}"
+        );
+    }
+
+    #[tokio::test]
+    async fn statuses_are_errors_and_the_cap_holds_with_or_without_a_length() {
+        let (port, _) = serve(http("401 Unauthorized", "")).await;
+        let url = format!("http://127.0.0.1:{port}/x");
+        let got = fetch(&web().client, &url, &[], 100, Duration::from_secs(5)).await;
+        assert_eq!(got, Err(WebError::Status(401)));
+        assert!(got.unwrap_err().is_rejection());
+        let (port, _) = serve(http("429 Too Many Requests", "slow down")).await;
+        let url = format!("http://127.0.0.1:{port}/x");
+        assert_eq!(
+            fetch(&web().client, &url, &[], 100, Duration::from_secs(5)).await,
+            Err(WebError::Status(429))
+        );
+
+        let (port, _) = serve(http("200 OK", &"x".repeat(5000))).await;
+        let url = format!("http://127.0.0.1:{port}/x");
+        let e = fetch(&web().client, &url, &[], 1024, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, WebError::Failed(m) if m.contains("over 1 KB")),
+            "{e:?}"
+        );
+        let raw = format!(
+            "HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n{}",
+            "y".repeat(5000)
+        )
+        .into_bytes();
+        let (port, _) = serve(raw).await;
+        let url = format!("http://127.0.0.1:{port}/x");
+        let e = fetch(&web().client, &url, &[], 1024, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, WebError::Failed(m) if m.contains("over 1 KB")),
+            "{e:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_body_that_stops_short_is_an_error_not_a_smaller_reply() {
+        let raw =
+            b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\nConnection: close\r\n\r\nonly a little"
+                .to_vec();
+        let (port, _) = serve(raw).await;
+        let url = format!("http://127.0.0.1:{port}/x");
+        let e = fetch(&web().client, &url, &[], 1000, Duration::from_secs(5))
+            .await
+            .unwrap_err();
+        assert!(matches!(e, WebError::Failed(_)), "{e:?}");
+    }
+
+    #[tokio::test]
+    async fn one_deadline_covers_a_server_that_never_finishes() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let _ = s
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc")
+                .await;
+            std::future::pending::<()>().await;
+        });
+        let url = format!("http://127.0.0.1:{port}/x");
+        let started = std::time::Instant::now();
+        let e = fetch(&web().client, &url, &[], 1000, Duration::from_millis(300))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&e, WebError::Failed(m) if m.contains("timed out")),
+            "{e:?}"
+        );
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A redirect is a refusal, whatever it points at: the key header is never carried anywhere,
+    /// and the other server is never contacted.
+    #[tokio::test]
+    async fn a_redirect_is_never_followed_and_carries_no_key() {
+        let (b_port, b_heads) = serve(http("200 OK", "elsewhere")).await;
+        let to = format!("http://127.0.0.1:{b_port}/x");
+        let (a_port, a_heads) = serve(
+            format!("HTTP/1.1 302 Found\r\nLocation: {to}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .into_bytes(),
+        )
+        .await;
+        let url = format!("http://127.0.0.1:{a_port}/start");
+        let got = fetch(
+            &web().client,
+            &url,
+            &[("apiKey", "SECRET-KEY")],
+            100,
+            Duration::from_secs(5),
+        )
+        .await;
+        assert_eq!(got, Err(WebError::Status(302)));
+        assert_eq!(
+            a_heads.lock().unwrap().len(),
+            1,
+            "the first server was asked"
+        );
+        assert!(
+            b_heads.lock().unwrap().is_empty(),
+            "the redirect target was never contacted"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_error_text_has_neither_the_address_nor_the_key() {
+        // Nothing listens here: the connection is refused.
+        let port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let url = format!("http://127.0.0.1:{port}/path?apiKey=SECRET-IN-URL");
+        let e = fetch(
+            &web().client,
+            &url,
+            &[("apiKey", "SECRET-KEY")],
+            100,
+            Duration::from_secs(5),
+        )
+        .await
+        .unwrap_err();
+        let text = e.to_string();
+        assert!(
+            !text.contains("SECRET") && !text.contains("/path"),
+            "{text}"
+        );
+    }
+
+    #[test]
+    fn only_the_two_services_https_addresses_are_ever_asked() {
+        for ok in [
+            "https://external.transitapp.com/v4/public/stop_departures?global_stop_ids=STM%3A1",
+            "https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates",
+            "https://api.stm.info/pub/od/i3/v2/messages/etatservice",
+        ] {
+            assert!(HttpWeb::permitted(ok), "{ok}");
+        }
+        for bad in [
+            "http://external.transitapp.com/x",
+            "https://external.transitapp.com.evil.example/x",
+            "https://evil.example/external.transitapp.com",
+            "https://user:pw@api.stm.info/x",
+            "https://api.stm.info:8443/x",
+            "https://api.stm.info@evil.example/x",
+            "https://example.com/x",
+            "http://127.0.0.1:1/x",
+            "ftp://api.stm.info/x",
+            "not a url",
+            "",
+        ] {
+            assert!(!HttpWeb::permitted(bad), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn get_refuses_any_other_address_before_connecting() {
+        let (port, heads) = serve(http("200 OK", "x")).await;
+        let w = Arc::new(web());
+        let url = format!("http://127.0.0.1:{port}/x");
+        let e = tokio::task::spawn_blocking(move || w.get(&url, &[], 10, Duration::from_secs(1)))
+            .await
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(&e, WebError::Failed(m) if m.contains("not a Transit or STM")),
+            "{e:?}"
+        );
+        assert!(heads.lock().unwrap().is_empty(), "nothing was sent");
+    }
+
+    /// What the feed runner does: a blocking worker thread asks, the runtime does the work.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_blocking_worker_can_ask_through_the_runtime() {
+        let (port, _) = serve(http("200 OK", "from the runtime")).await;
+        let w = Arc::new(web());
+        let url = format!("http://127.0.0.1:{port}/x");
+        let got =
+            tokio::task::spawn_blocking(move || w.exchange(&url, &[], 100, Duration::from_secs(5)))
+                .await
+                .unwrap();
+        assert_eq!(got, Ok(b"from the runtime".to_vec()));
+    }
+
+    #[test]
+    fn without_a_runtime_it_says_so_instead_of_panicking() {
+        let e = web()
+            .exchange("http://127.0.0.1:1/x", &[], 10, Duration::from_secs(1))
+            .unwrap_err();
+        assert!(matches!(e, WebError::Failed(m) if m.contains("runtime")));
+    }
+}

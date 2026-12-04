@@ -161,7 +161,89 @@ def record_media() -> None:
     write("media.json", [{"input": i, "expected": NowPlaying(**i).to_payload()} for i in inputs])
 
 
-GROUPS = {"stats": record_stats, "art": record_art, "media": record_media}
+def record_transit() -> None:
+    """The Transit app source: parsing, countdown, hours, and the HTML stripping alerts go through."""
+    import datetime
+
+    from bureau.providers.common import net, transit_app as A
+    from bureau.providers.common.transit_app import AppStop
+
+    now = 1_800_000_000.0
+
+    def route(stop, name, minutes, route_type=3, alerts=None, stop_name="Sherbrooke / Saint-Denis", cancelled=()):
+        items = [{"departure_time": now + m * 60, "is_real_time": True, "is_cancelled": m in cancelled}
+                 for m in minutes]
+        return {"global_stop_id": stop, "route_short_name": name, "route_type": route_type,
+                "alerts": alerts or [],
+                "merged_itineraries": [{"closest_stop": {"stop_name": stop_name}, "schedule_items": items}]}
+
+    alert = {"title": "<b>Service disruption</b> between Berri-UQAM &amp; Lionel-Groulx",
+             "active_periods": [{"start": now - 60, "end": None}]}
+    old = {"title": "Was a problem", "active_periods": [{"start": now - 7200, "end": now - 3600}]}
+    replies = [
+        {"route_departures": [route("STM:1", "24", [12, 3, 25, 40], cancelled=(25,)), route("STM:1", "30", [7]),
+                              route("STM:2", "55", [1]), route("STM:9", "99", [1]),
+                              route("STM:M1", "1", [2], 1, [old]), route("STM:M2", "2", [2], 1, [alert]),
+                              route("STM:M2", "2", [5], 1), route("STM:M4", "4", [1], 1),
+                              route("STM:B", "24", [2], 3, [alert])]},
+        {"route_departures": [route("STM:1", str(n), [5 + n]) for n in range(10)]},
+        {"route_departures": [None, {"global_stop_id": "STM:1"}, "x",
+                              {"global_stop_id": "STM:1", "route_short_name": "24", "merged_itineraries": [
+                                  {"schedule_items": [{"departure_time": t} for t in
+                                                      (now + 120, True, "soon", None, -5, 1e30, now + 1e8, now + 120)]}]}]},
+        {"route_departures": []},
+        None,
+    ]
+    stop_sets = [
+        [AppStop("STM:1", "24", "Sherbrooke O"), AppStop("STM:2")],
+        [AppStop("STM:1")],
+        [AppStop("STM:1", "24"), AppStop("STM:1", "24", "again"), AppStop("STM:M2", "2", "Metro")],
+        [AppStop("STM:7", "117", "O'Brien")],
+    ]
+    cases = []
+    for reply in replies:
+        for stops in stop_sets:
+            rows = A.parse_departures(reply, stops, now)
+            cases.append({
+                "reply": reply, "stops": [vars(s) for s in stops], "now": now,
+                "rows": rows, "lines": A.parse_lines(reply, now),
+                "countdown": [{"at": now + dt, "age": age, "out": A.countdown(rows, now + dt, age)}
+                              for dt, age in ((0, 0), (90, 90), (900, 900), (7200, 7200), (30, 700))],
+            })
+    write("transit_app.json", cases)
+
+    def local(y, mo, d, h=0, mi=0):
+        return datetime.datetime(y, mo, d, h, mi)
+
+    commute = [A.parse_window("mon-fri 06:30-09:30"), A.parse_window("mon-fri 15:30-18:30")]
+    texts = ["mon-fri 06:30-09:30", "07:00-19:00", "sat,sun 10:00-14:00", "fri-mon 08:00-09:00", "00:00-24:00",
+             " MON  7:00 - 9:30 ", "", "mon-fri", "funday 06:00-07:00", "09:00-08:00", "mon 25:00-26:00",
+             "mon-fri-sun 06:00-07:00", "mon, 06:00-07:00", "06:00-07:00 extra", "6:0-7:00", "tue-tue 1:05-1:06"]
+    windows = []
+    for t in texts:
+        try:
+            w = A.parse_window(t)
+            windows.append({"text": t, "days": sorted(w.days), "start": w.start, "end": w.end})
+        except ValueError:
+            windows.append({"text": t, "error": True})
+    moments = [local(2026, 11, 30), local(2026, 11, 30, 8), local(2026, 11, 30, 23), local(2026, 12, 1),
+               local(2026, 12, 31, 18), local(2026, 12, 14, 7, 15), local(2027, 2, 27, 16), local(2028, 2, 1, 6, 30)]
+    cfg_all = A.TransitAppConfig(windows=commute, monthly_calls=1500, reserve=50, min_interval_s=180)
+    seconds = [{"at": [m.year, m.month, m.day, m.hour, m.minute],
+                "commute": A.window_seconds_left(commute, m), "all_day": A.window_seconds_left([], m),
+                "in_commute": A.in_window(commute, m), "in_empty": A.in_window([], m),
+                "interval": [A.interval(cfg_all, used, m) for used in (0, 700, 1449, 1450)]}
+               for m in moments]
+    write("transit_hours.json", {"windows": windows, "moments": seconds})
+
+    html = ["Hello <b>there</b> &amp; goodbye", "a &lt;b&gt; c", "<p>Service&nbsp;perturb&eacute;\n\n sur  la ligne &#49;&#x31;</p>",
+            "x" * 300, "Alert " + "<" * 5000, "<" * 9000, "plain text", "  spaced   out  ", "emoji \U0001F68C bus",
+            "a <b attr='>'>tricky</b> c", "unclosed <b never ends", "Interruption de service entre Berri-UQAM et C&ocirc;te-Vertu.",
+            "&#0; &#xD800; &#x110000; &#150;", "words " * 40, "ab " * 50 + "end", "&laquo;Normal&raquo; &mdash; &ndash; &hellip;"]
+    write("transit_html.json", [{"in": t, "max": n, "out": net.strip_html(t, n)} for t in html for n in (120, 12, 1)])
+
+
+GROUPS = {"stats": record_stats, "art": record_art, "media": record_media, "transit": record_transit}
 
 if __name__ == "__main__":
     for g in (sys.argv[1:] or GROUPS):

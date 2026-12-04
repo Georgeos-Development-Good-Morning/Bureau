@@ -161,8 +161,10 @@ dependencies = [
  "image",
  "serde_json",
  "socket2",
+ "tempfile",
  "tokio",
  "tokio-tungstenite",
+ "toml",
  "tracing",
  "windows",
 ]

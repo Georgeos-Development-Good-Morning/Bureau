@@ -1,0 +1,149 @@
+//! **golden**: the Rust Transit app source reads and shapes things as the Python one does
+//! (`tools/golden/record.py transit`): the same replies in, the same rows, lines, minutes, hours
+//! and text out.
+
+use bureau_core::testing::{assert_json_eq, golden_dir};
+use bureau_core::text::strip_html;
+use bureau_providers::localtime::{Wall, days_from_civil};
+use bureau_providers::transit::*;
+use serde_json::{Value, json};
+
+fn load(name: &str) -> Value {
+    let text = std::fs::read_to_string(golden_dir().join(name)).unwrap();
+    serde_json::from_str(&text).unwrap()
+}
+
+fn stops(v: &Value) -> Vec<AppStop> {
+    v.as_array()
+        .unwrap()
+        .iter()
+        .map(|s| {
+            let t = |k: &str| s[k].as_str().unwrap();
+            AppStop::new(t("stop"), t("route"), t("label"))
+        })
+        .collect()
+}
+
+fn rows_json(rows: &[Row]) -> Value {
+    rows.iter()
+        .map(|r| json!({"route": r.route, "label": r.label, "times": r.times}))
+        .collect()
+}
+
+fn departures_json(rows: &[Departure]) -> Value {
+    rows.iter().map(departure_json).collect()
+}
+
+#[test]
+fn transit_app_replies_shape_like_python() {
+    let cases = load("transit_app.json");
+    let cases = cases.as_array().unwrap();
+    assert!(cases.len() >= 20);
+    for case in cases {
+        let (now, stops) = (case["now"].as_f64().unwrap(), stops(&case["stops"]));
+        let rows = parse_departures(&case["reply"], &stops, now);
+        assert_json_eq(&rows_json(&rows), &case["rows"]);
+        let lines: Value = parse_lines(&case["reply"], now)
+            .iter()
+            .map(|l| {
+                line_json(
+                    &l.id,
+                    if l.text.is_some() { "alert" } else { "normal" },
+                    l.text.as_deref(),
+                )
+            })
+            .collect();
+        assert_json_eq(&lines, &case["lines"]);
+        for step in case["countdown"].as_array().unwrap() {
+            let got = countdown(
+                &rows,
+                step["at"].as_f64().unwrap(),
+                step["age"].as_f64().unwrap(),
+            );
+            assert_json_eq(&departures_json(&got), &step["out"]);
+        }
+    }
+}
+
+fn naive(at: &Value) -> Wall {
+    let n = |i: usize| at[i].as_i64().unwrap();
+    Wall::from_secs(
+        (days_from_civil(n(0), n(1) as u32, n(2) as u32) * 86_400 + n(3) * 3600 + n(4) * 60) as f64,
+    )
+}
+
+#[test]
+fn hours_and_the_call_interval_match_python() {
+    let data = load("transit_hours.json");
+    let windows = data["windows"].as_array().unwrap();
+    assert!(windows.len() >= 15);
+    for w in windows {
+        let text = w["text"].as_str().unwrap();
+        match parse_window(text) {
+            Err(_) => assert_eq!(
+                w["error"],
+                json!(true),
+                "{text:?} was accepted by Rust only... or refused by it"
+            ),
+            Ok(got) => {
+                assert!(w.get("error").is_none(), "{text:?} is refused by Python");
+                let days: Vec<u64> = (0..7).filter(|d| got.days & (1 << d) != 0).collect();
+                assert_eq!(json!(days), w["days"], "{text:?}");
+                assert_eq!(
+                    (json!(got.start), json!(got.end)),
+                    (w["start"].clone(), w["end"].clone())
+                );
+            }
+        }
+    }
+    let commute = vec![
+        parse_window("mon-fri 06:30-09:30").unwrap(),
+        parse_window("mon-fri 15:30-18:30").unwrap(),
+    ];
+    let cfg = TransitAppConfig {
+        windows: commute.clone(),
+        ..TransitAppConfig::default()
+    };
+    for m in data["moments"].as_array().unwrap() {
+        let wall = naive(&m["at"]);
+        let near = |a: f64, b: &Value| {
+            assert!(
+                (a - b.as_f64().unwrap()).abs() < 1e-6,
+                "{a} {b} at {}",
+                m["at"]
+            )
+        };
+        near(window_seconds_left(&commute, &wall), &m["commute"]);
+        near(window_seconds_left(&[], &wall), &m["all_day"]);
+        assert_eq!(
+            json!(in_window(&commute, &wall)),
+            m["in_commute"],
+            "{}",
+            m["at"]
+        );
+        assert_eq!(json!(in_window(&[], &wall)), m["in_empty"]);
+        for (used, want) in [0, 700, 1449, 1450]
+            .iter()
+            .zip(m["interval"].as_array().unwrap())
+        {
+            match interval(&cfg, *used, &wall) {
+                None => assert!(want.is_null(), "{used} at {}", m["at"]),
+                Some(got) => near(got, want),
+            }
+        }
+    }
+}
+
+#[test]
+fn alert_text_is_stripped_like_python() {
+    let cases = load("transit_html.json");
+    let cases = cases.as_array().unwrap();
+    assert!(cases.len() >= 40);
+    for c in cases {
+        let got = strip_html(
+            c["in"].as_str().unwrap(),
+            c["max"].as_u64().unwrap() as usize,
+        );
+        assert_eq!(json!(got), c["out"], "{:?} (max {})", c["in"], c["max"]);
+    }
+}

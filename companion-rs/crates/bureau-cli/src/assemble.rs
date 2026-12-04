@@ -11,6 +11,7 @@ use bureau_core::claude_tracker::{AlertSink, Claude, ClaudeConfig, ClaudeFeed, F
 use bureau_core::config::Config;
 use bureau_core::cover::CoverSignal;
 use bureau_core::feed::{FeedSet, spec};
+use bureau_core::secrets::Token;
 use bureau_core::session::Extras;
 use bureau_core::shortcuts::{Shortcut, config_message, shortcuts};
 use bureau_core::throttle::WarnBudget;
@@ -20,6 +21,8 @@ use bureau_providers::focus::system_focus;
 use bureau_providers::handler::CompanionHandler;
 use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::shortcut::ShortcutRunner;
+use bureau_providers::transit::{TransitApp, TransitAppConfig, TransitFeed, TransitRead};
+use bureau_providers::web::{Clock, SystemClock, WebGet};
 use bureau_providers::{
     MediaFeed, MediaProvider, MediaState, StatsFeed, system_media, system_shortcuts,
 };
@@ -48,6 +51,10 @@ pub struct Assembly {
     claude: Option<Arc<Claude>>,
     /// The `flash_lights` that turn a colour when a session needs you.
     flash: Option<Arc<FlashLights>>,
+    /// The Transit tab's source (the Transit app's API), None when it has no key or stops: no
+    /// `transit` capability. Built once: its call budget, backoff and last reading
+    /// outlive a session.
+    transit: Option<Arc<dyn TransitRead>>,
     /// Built once: its rate limiter and stuck-worker gates must outlive a session, or a board
     /// that reconnects after each burst would get fresh allowances. Only the media refresher
     /// (tied to a session's feeds) is swapped in by `parts`.
@@ -64,6 +71,10 @@ pub struct Assembly {
 impl Assembly {
     /// `dir` is the config folder (`board-diag.json` goes there).
     pub fn new(stats: Option<StatsFeed>, cfg: &Config, dir: &Path) -> Self {
+        let transit = transit_source(cfg, dir, &|name| Token::new(crate::secret(name)), &|| {
+            let web: Arc<dyn WebGet> = Arc::new(crate::web_http::HttpWeb::new()?);
+            Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
+        });
         Self::with_parts(
             stats,
             cfg,
@@ -71,6 +82,7 @@ impl Assembly {
             system_media(),
             system_shortcuts(),
             system_focus(),
+            transit,
         )
     }
 
@@ -81,6 +93,7 @@ impl Assembly {
         media: Option<Arc<dyn MediaProvider>>,
         runner: Option<Arc<dyn ShortcutRunner>>,
         focus: Arc<dyn Focus>,
+        transit: Option<Arc<dyn TransitRead>>,
     ) -> Self {
         let state = MediaState::default();
         let shortcuts = shortcuts(cfg);
@@ -133,6 +146,7 @@ impl Assembly {
             lights,
             claude,
             flash,
+            transit,
             dispatcher,
             handler_warnings: Arc::default(),
             bad_messages: Arc::default(),
@@ -175,6 +189,10 @@ impl Assembly {
                 Box::new(ClaudeFeed::new(claude.clone(), sink))
             }));
         }
+        if let Some(transit) = &self.transit {
+            let transit = transit.clone();
+            specs.push(spec(move || Box::new(TransitFeed::new(transit.clone()))));
+        }
         let feeds = FeedSet::new(specs);
         let diag = self.diag.clone();
         let mut handler = CompanionHandler::new(self.signal.clone())
@@ -200,6 +218,46 @@ impl Assembly {
     }
 }
 
+/// The web client and clock a Transit source needs, made only when one is wanted (so that a
+/// computer with no Transit settings never builds an HTTPS client).
+type Plumbing = Result<(Arc<dyn WebGet>, Arc<dyn Clock>), String>;
+
+/// The source for the Transit tab: the Transit app's API when `[transit_app]` has a key and
+/// stops. `key` looks a secret up by name (only asked for when its section is in config.toml).
+/// Anything wrong with the settings is logged here; a source with nothing to show is None.
+fn transit_source(
+    cfg: &Config,
+    dir: &Path,
+    key: &dyn Fn(&str) -> Token,
+    plumbing: &dyn Fn() -> Plumbing,
+) -> Option<Arc<dyn TransitRead>> {
+    let mut notes = Vec::new();
+    let app = if cfg.rest.contains_key("transit_app") {
+        match TransitAppConfig::from_table(&cfg.rest, dir, key("transit"), &mut notes) {
+            Ok(app) => app,
+            Err(why) => {
+                notes.push(format!("{why}; the Transit app source is off"));
+                None
+            }
+        }
+    } else {
+        None
+    };
+    for note in notes {
+        tracing::warn!("{note}");
+    }
+    let app = app.filter(|a| !a.api_key.is_empty() && !a.stops.is_empty())?;
+    let (web, clock) = match plumbing() {
+        Ok(p) => p,
+        Err(why) => {
+            tracing::warn!("Transit is off: {why}");
+            return None;
+        }
+    };
+    let source: Arc<dyn TransitRead> = Arc::new(TransitApp::new(app, web, clock));
+    source.available().then_some(source)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +281,7 @@ mod tests {
             None,
             Some(Arc::new(NoopRunner)),
             Arc::new(NoFocus),
+            None,
         )
     }
 
@@ -303,7 +362,15 @@ mod tests {
 
     fn with_config(text: &str, runner: Option<Arc<dyn ShortcutRunner>>) -> Assembly {
         let cfg = parse(text).unwrap();
-        Assembly::with_parts(None, &cfg, Path::new("."), None, runner, Arc::new(NoFocus))
+        Assembly::with_parts(
+            None,
+            &cfg,
+            Path::new("."),
+            None,
+            runner,
+            Arc::new(NoFocus),
+            None,
+        )
     }
 
     const DESK: &str = "[[lights]]
@@ -384,7 +451,7 @@ enabled = true
 
     fn claude_assembly(dir: &Path, text: &str) -> Assembly {
         let cfg = parse(text).unwrap();
-        Assembly::with_parts(None, &cfg, dir, None, None, Arc::new(NoFocus))
+        Assembly::with_parts(None, &cfg, dir, None, None, Arc::new(NoFocus), None)
     }
 
     async fn agent_reply(asm: &Assembly, id: &str) -> serde_json::Value {
@@ -446,6 +513,177 @@ enabled = 1
         assert_eq!(
             agent_reply(&asm, "show:deadbeef").await["error"],
             json!("unknown id")
+        );
+    }
+
+    // ---- the Transit tab ---------------------------------------------------------------
+
+    use bureau_providers::web::{WebError, WebGet};
+    use std::sync::Mutex;
+
+    /// Remembers what was asked and answers with one canned reply.
+    #[derive(Default)]
+    struct Recorder {
+        urls: Mutex<Vec<String>>,
+        reply: Mutex<Option<Vec<u8>>>,
+    }
+
+    impl WebGet for Recorder {
+        fn get(
+            &self,
+            url: &str,
+            _headers: &[(&str, &str)],
+            _max: usize,
+            _timeout: std::time::Duration,
+        ) -> Result<Vec<u8>, WebError> {
+            self.urls.lock().unwrap().push(url.to_string());
+            self.reply
+                .lock()
+                .unwrap()
+                .clone()
+                .ok_or(WebError::Failed("nothing to say".into()))
+        }
+    }
+
+    fn source(
+        text: &str,
+        keys: &[(&str, &str)],
+        web: &Arc<Recorder>,
+    ) -> Option<Arc<dyn TransitRead>> {
+        let cfg = parse(text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let keys: Vec<(String, String)> = keys
+            .iter()
+            .map(|(n, k)| (n.to_string(), k.to_string()))
+            .collect();
+        let web = web.clone();
+        transit_source(
+            &cfg,
+            dir.path(),
+            &move |name| {
+                Token::new(
+                    keys.iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(_, k)| k.clone())
+                        .unwrap_or_default(),
+                )
+            },
+            &move || {
+                Ok((
+                    web.clone() as Arc<dyn WebGet>,
+                    Arc::new(SystemClock::new()) as Arc<dyn Clock>,
+                ))
+            },
+        )
+    }
+
+    const APP: &str =
+        "[transit_app]\n[[transit_app.stops]]\nstop = \"STM:101878\"\nroute = \"117\"\n";
+
+    fn caps(source: Option<Arc<dyn TransitRead>>) -> Vec<&'static str> {
+        let cfg = parse("").unwrap();
+        Assembly::with_parts(
+            None,
+            &cfg,
+            Path::new("."),
+            None,
+            None,
+            Arc::new(NoFocus),
+            source,
+        )
+        .parts()
+        .feeds
+        .capabilities()
+    }
+
+    #[test]
+    fn transit_is_advertised_only_with_a_key_and_something_to_show() {
+        let web = Arc::new(Recorder::default());
+        assert_eq!(caps(source(APP, &[("transit", "k")], &web)), ["transit"]);
+        assert!(
+            caps(source(APP, &[], &web)).is_empty(),
+            "no key: the capability is absent"
+        );
+        assert!(
+            caps(source("", &[("transit", "k"), ("stm", "k")], &web)).is_empty(),
+            "no section"
+        );
+        assert!(
+            caps(source("[transit_app]\n", &[("transit", "k")], &web)).is_empty(),
+            "no stops"
+        );
+        assert!(
+            web.urls.lock().unwrap().is_empty(),
+            "choosing a source asks nothing"
+        );
+    }
+
+    #[test]
+    fn a_key_is_only_looked_up_for_a_section_that_is_there() {
+        let asked = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seen = asked.clone();
+        let cfg = parse("[transit_app]\n[[transit_app.stops]]\nstop = \"STM:1\"\n").unwrap();
+        let _ = transit_source(
+            &cfg,
+            Path::new("."),
+            &move |name| {
+                seen.lock().unwrap().push(name.to_string());
+                Token::new("k")
+            },
+            &|| Err("stop here".into()),
+        );
+        assert_eq!(
+            *asked.lock().unwrap(),
+            ["transit"],
+            "never STM's, never GitHub's"
+        );
+    }
+
+    #[test]
+    fn wrong_hours_turn_the_source_off_instead_of_into_all_day() {
+        let web = Arc::new(Recorder::default());
+        let bad = format!("{APP}\n")
+            .replace("[transit_app]", "[transit_app]\nhours = [\"weekdays 7-9\"]");
+        assert!(source(&bad, &[("transit", "k")], &web).is_none());
+    }
+
+    #[test]
+    fn no_http_client_means_no_transit_and_no_crash() {
+        let cfg = parse(APP).unwrap();
+        let s = transit_source(&cfg, Path::new("."), &|_| Token::new("k"), &|| {
+            Err("no client".into())
+        });
+        assert!(s.is_none());
+    }
+
+    #[test]
+    fn a_reading_goes_out_as_a_transit_message_with_the_documented_shape() {
+        let web = Arc::new(Recorder::default());
+        // Everything but the departure time is what the Transit app answers with.
+        let soon = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs_f64()
+            + 4.5 * 60.0;
+        *web.reply.lock().unwrap() = Some(
+            json!({"route_departures": [{"global_stop_id": "STM:101878", "route_short_name": "117",
+                "merged_itineraries": [{"closest_stop": {"stop_name": "O'Brien / de Salaberry"},
+                    "schedule_items": [{"departure_time": soon}, {"departure_time": soon + 600.0}]}]}]})
+            .to_string()
+            .into_bytes(),
+        );
+        let s = source(APP, &[("transit", "k")], &web).unwrap();
+        let mut feed = TransitFeed::new(s);
+        use bureau_core::feed::Feed;
+        let policy = feed.policy();
+        assert!(policy.always && policy.backoff);
+        let payload = feed.read().unwrap().unwrap();
+        let message = bureau_core::protocol::Message::new("transit", payload);
+        let decoded = bureau_core::protocol::Message::decode(&message.encode()).unwrap();
+        assert_eq!(decoded.kind, "transit");
+        assert_eq!(
+            serde_json::Value::Object(decoded.data),
+            json!({"departures": [{"route": "117", "label": "O'Brien / de Salaberry", "minutes": [4, 14]}]})
         );
     }
 }

@@ -13,6 +13,10 @@ use reqwest::redirect::Policy;
 const USER_AGENT: &str = concat!("bureau/", env!("CARGO_PKG_VERSION"));
 const MAX_REDIRECTS: usize = 5;
 
+/// The HTTP client type, for the other web services' door (`web_http.rs`), which builds its
+/// client with `build_client` below instead of making one of its own.
+pub(crate) type HttpClient = reqwest::Client;
+
 pub struct GithubHttp {
     client: reqwest::Client,
 }
@@ -23,7 +27,7 @@ fn redirect_allowed(url: &reqwest::Url, hops: usize) -> bool {
 
 /// The client with `policy` for redirects. If it can't be built there is no client: never a
 /// default one (which would follow any redirect, anywhere).
-fn build_client(policy: Policy) -> Result<reqwest::Client, reqwest::Error> {
+pub(crate) fn build_client(policy: Policy) -> Result<reqwest::Client, reqwest::Error> {
     // reqwest is built without a bundled TLS provider: use the one this program uses.
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()

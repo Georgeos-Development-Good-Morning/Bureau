@@ -14,6 +14,7 @@ tokio = { version = "1.54.1", features = ["sync"] }
 tracing = "0.1.44"
 serde_json = { workspace = true }
 socket2 = { version = "0.6.5", features = ["all"] }
+toml = "1.2.3"
 
 [target."cfg(windows)".dependencies]
 windows = { version = "0.101.0", features = [
@@ -25,6 +26,7 @@ windows = { version = "0.101.0", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Performance",
     "Win32_System_SystemInformation",
+    "Win32_System_Time",
     "Win32_System_Threading",
     "Wdk_Graphics_Direct3D",
     "Foundation",
@@ -46,6 +48,7 @@ windows = { version = "0.101.0", features = [
 ] }
 
 [dev-dependencies]
+tempfile = "3.27.0"
 bureau-core = { path = "../bureau-core", features = ["testing"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "io-util"] }

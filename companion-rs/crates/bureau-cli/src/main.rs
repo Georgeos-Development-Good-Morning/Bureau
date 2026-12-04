@@ -9,6 +9,7 @@ mod github_http;
 mod pair;
 mod run;
 mod self_update;
+mod web_http;
 
 use bureau_core::board_info;
 use bureau_core::config::{self, BoardConfig};
@@ -229,7 +230,13 @@ fn exit_code(code: i32) -> std::process::ExitCode {
 /// $BUREAU_GITHUB_TOKEN, else the keychain's `github-token`: lets the releases of a private
 /// repository be read. Never printed.
 fn github_token() -> String {
-    let Some(secret) = bureau_core::secrets::by_name("github") else {
+    secret("github")
+}
+
+/// The value of a secret named in `bureau_core::secrets::SECRETS` ("transit", "stm", "github"):
+/// its environment variable, else the keychain; empty when neither has it. Never printed.
+pub(crate) fn secret(name: &str) -> String {
+    let Some(secret) = bureau_core::secrets::by_name(name) else {
         return String::new();
     };
     let stored =

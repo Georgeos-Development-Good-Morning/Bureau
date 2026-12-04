@@ -95,10 +95,18 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // public host; redirects only to GitHub's hosts. It carries no board token. A client that
     // can't be built is an error: there is no `Client::new()` fallback (that word is counted
     // everywhere and allowed nowhere).
+    // `reqwest::Client` is also the one alias (`HttpClient`) that `web_http.rs` names the type by.
     (
         "bureau-cli/src/github_http.rs",
-        &[("Client::builder", 1), ("reqwest::Client", 4)],
+        &[("Client::builder", 1), ("reqwest::Client", 5)],
     ),
+    // The Transit app and STM (`bureau-cli/src/web_http.rs`, never the board) is deliberately NOT
+    // listed: it names none of the words. It builds no client of its own but uses
+    // `github_http::build_client` (the one builder that can't fall back to a default client) with
+    // `Policy::none()`: the system's roots and proxy, TLS verified, no redirect followed (the key
+    // is in a header). Its addresses are fixed to the two services' hosts (`HttpWeb::permitted`)
+    // and it carries no board token. A client built there would use a word above and fail this
+    // test until it is reviewed and listed.
     // `bureau pair`: the one caller of `peek_certificate` (a call and its `use`).
     ("bureau-cli/src/pair.rs", &[("peek_certificate", 2)]),
     // The parity test pairs with the Python mock board on 127.0.0.1 the way `bureau pair` does:

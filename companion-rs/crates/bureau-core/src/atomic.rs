@@ -30,6 +30,34 @@ pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     Ok(())
 }
 
+/// Refuses a path that is a link (net.py `refuse_link`): a symbolic link, or on Windows any
+/// other reparse point such as a junction. A path that does not exist is fine. For files the
+/// companion keeps next to config.toml, which someone else with write access to that folder could
+/// point somewhere else.
+pub fn refuse_link(path: &Path) -> io::Result<()> {
+    let info = match fs::symlink_metadata(path) {
+        Ok(info) => info,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e),
+    };
+    #[cfg(windows)]
+    let reparse = {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+        info.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
+    };
+    #[cfg(not(windows))]
+    let reparse = false;
+    if info.file_type().is_symlink() || reparse {
+        return Err(io::Error::other(format!(
+            "refusing linked path: {}",
+            path.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+        )));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,5 +118,17 @@ mod tests {
             fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o600
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_is_refused_and_a_missing_path_is_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let (real, link) = (dir.path().join("real"), dir.path().join("link"));
+        std::fs::write(&real, "x").unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(refuse_link(&link).unwrap_err().to_string().contains("link"));
+        assert!(refuse_link(&real).is_ok());
+        assert!(refuse_link(&dir.path().join("none")).is_ok());
     }
 }

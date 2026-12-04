@@ -9,10 +9,13 @@ pub mod handler;
 pub mod keys;
 pub mod launch;
 pub mod lights;
+pub mod localtime;
 pub mod media;
 pub mod net;
 pub mod shortcut;
 pub mod stats;
+pub mod transit;
+pub mod web;
 
 pub use media::{MediaFeed, MediaProvider, MediaState, NowPlaying};
 pub use stats::*;
