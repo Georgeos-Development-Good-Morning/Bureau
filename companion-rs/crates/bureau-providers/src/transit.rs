@@ -29,8 +29,10 @@ use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::secrets::Token;
 use bureau_core::text::{printable, read_capped, scrub, strip_html};
 use bureau_core::throttle::WarnBudget;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::lenient::{self, Loose, Obj};
 use crate::localtime::Wall;
 use crate::web::{Backoff, Clock, WebError, WebGet};
 
@@ -399,26 +401,6 @@ pub struct Line {
     pub text: Option<String>,
 }
 
-fn truthy(v: Option<&Value>) -> bool {
-    match v {
-        None | Some(Value::Null) => false,
-        Some(Value::Bool(b)) => *b,
-        Some(Value::Number(n)) => n.as_f64().is_some_and(|f| f != 0.0),
-        Some(Value::String(s)) => !s.is_empty(),
-        Some(Value::Array(a)) => !a.is_empty(),
-        Some(Value::Object(o)) => !o.is_empty(),
-    }
-}
-
-/// Python's `str(x)` for the ids and names the API gives as text (a number reads as itself).
-fn text_of(v: Option<&Value>) -> String {
-    match v {
-        Some(Value::String(s)) => s.clone(),
-        Some(Value::Number(n)) => n.to_string(),
-        _ => String::new(),
-    }
-}
-
 /// A route name as the board takes it: printable characters only, at most `MAX_ROUTE_BYTES`.
 pub(crate) fn board_route(text: &str) -> String {
     printable(text, MAX_ROUTE_BYTES)
@@ -429,59 +411,114 @@ pub(crate) fn board_label(text: &str) -> String {
     printable(text, MAX_LABEL_BYTES)
 }
 
+/// What a `stop_departures` reply says, read as far as it is used (`lenient`): the routes at
+/// each stop, with their next departures and the alerts that came with them.
+#[derive(Debug, Default, Deserialize)]
+pub struct StopDepartures {
+    #[serde(default, deserialize_with = "lenient::list")]
+    route_departures: Vec<Option<RouteDeparture>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct RouteDeparture {
+    #[serde(default)]
+    global_stop_id: Loose,
+    #[serde(default)]
+    route_short_name: Loose,
+    #[serde(default)]
+    route_type: Loose,
+    #[serde(default, deserialize_with = "lenient::list")]
+    merged_itineraries: Vec<Option<Itinerary>>,
+    #[serde(default, deserialize_with = "lenient::list")]
+    alerts: Vec<Option<Alert>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Itinerary {
+    #[serde(default)]
+    closest_stop: Obj<ClosestStop>,
+    #[serde(default, deserialize_with = "lenient::list")]
+    schedule_items: Vec<Option<ScheduleItem>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ClosestStop {
+    #[serde(default)]
+    stop_name: Loose,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ScheduleItem {
+    #[serde(default)]
+    departure_time: Loose,
+    #[serde(default)]
+    is_cancelled: Loose,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Alert {
+    #[serde(default)]
+    title: Loose,
+    #[serde(default)]
+    description: Loose,
+    #[serde(default, deserialize_with = "lenient::list")]
+    active_periods: Vec<Option<Period>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Period {
+    #[serde(default)]
+    start: Loose,
+    #[serde(default)]
+    end: Loose,
+}
+
 /// A finite UNIX time in 0..=year 9999.
-fn timestamp(v: Option<&Value>) -> Option<f64> {
-    let f = v?.as_f64()?;
+fn in_range(f: f64) -> Option<f64> {
     (f.is_finite() && (0.0..=MAX_TIMESTAMP).contains(&f)).then_some(f)
 }
 
-fn clean(v: Option<&Value>) -> String {
-    v.and_then(Value::as_str)
+fn timestamp(v: &Loose) -> Option<f64> {
+    in_range(v.as_f64()?)
+}
+
+/// A time written in the state file (a number, or nothing).
+fn state_time(v: Option<&Value>) -> Option<f64> {
+    in_range(v?.as_f64()?)
+}
+
+fn clean(v: &Loose) -> String {
+    v.as_str()
         .map_or_else(String::new, |s| strip_html(s, MAX_TEXT))
 }
 
-fn alert_active(alert: &Value, now: f64) -> bool {
-    let periods = match alert.get("active_periods") {
-        Some(Value::Array(a)) if !a.is_empty() => a,
-        _ => return true,
-    };
-    periods.iter().any(|p| {
-        p.is_object() && {
-            let bound = |k: &str| match p.get(k) {
-                None | Some(Value::Null) => Some(None),
-                Some(v) => v.as_f64().map(Some),
-            };
-            match (bound("start"), bound("end")) {
-                (Some(start), Some(end)) => {
-                    start.is_none_or(|s| s <= now) && end.is_none_or(|e| now < e)
-                }
-                _ => false,
+fn alert_active(alert: &Alert, now: f64) -> bool {
+    if alert.active_periods.is_empty() {
+        return true;
+    }
+    alert.active_periods.iter().flatten().any(|p| {
+        // No bound (missing or null) is open; a bound that isn't a number is not a valid period.
+        let bound = |v: &Loose| match v {
+            Loose::Absent | Loose::Null => Some(None),
+            v => v.as_f64().map(Some),
+        };
+        match (bound(&p.start), bound(&p.end)) {
+            (Some(start), Some(end)) => {
+                start.is_none_or(|s| s <= now) && end.is_none_or(|e| now < e)
             }
+            _ => false,
         }
     })
 }
 
-fn route_departures(data: &Value) -> &[Value] {
-    match data.get("route_departures") {
-        Some(Value::Array(a)) => a,
-        _ => &[],
-    }
-}
-
 /// A `stop_departures` reply -> one row per configured stop and route, with the departure times
 /// themselves (UNIX seconds, soonest first) so they can be counted down later.
-pub fn parse_departures(data: &Value, stops: &[AppStop], now: f64) -> Vec<Row> {
+pub fn parse_departures(data: &StopDepartures, stops: &[AppStop], now: f64) -> Vec<Row> {
     let mut found: HashMap<(String, String), Vec<f64>> = HashMap::new();
     let mut names: HashMap<String, String> = HashMap::new();
     let mut order: HashMap<String, Vec<String>> = HashMap::new();
-    for rd in route_departures(data) {
-        if !rd.is_object() {
-            continue;
-        }
-        let (stop, route) = (
-            text_of(rd.get("global_stop_id")),
-            text_of(rd.get("route_short_name")),
-        );
+    for rd in data.route_departures.iter().flatten() {
+        let (stop, route) = (rd.global_stop_id.text(), rd.route_short_name.text());
         if stop.is_empty() || route.is_empty() {
             continue;
         }
@@ -490,30 +527,20 @@ pub fn parse_departures(data: &Value, stops: &[AppStop], now: f64) -> Vec<Row> {
         if !routes.contains(&route) {
             routes.push(route);
         }
-        let itineraries = match rd.get("merged_itineraries") {
-            Some(Value::Array(a)) => a.as_slice(),
-            _ => &[],
-        };
-        for mi in itineraries.iter().filter(|m| m.is_object()) {
+        for mi in rd.merged_itineraries.iter().flatten() {
             if let Some(name) = mi
-                .get("closest_stop")
-                .filter(|c| c.is_object())
-                .and_then(|c| c.get("stop_name"))
-                .filter(|n| truthy(Some(n)))
+                .closest_stop
+                .get()
+                .map(|c| &c.stop_name)
+                .filter(|n| n.truthy())
             {
-                names
-                    .entry(stop.clone())
-                    .or_insert_with(|| text_of(Some(name)));
+                names.entry(stop.clone()).or_insert_with(|| name.text());
             }
-            let items = match mi.get("schedule_items") {
-                Some(Value::Array(a)) => a.as_slice(),
-                _ => &[],
-            };
-            for item in items.iter().filter(|i| i.is_object()) {
-                if truthy(item.get("is_cancelled")) {
+            for item in mi.schedule_items.iter().flatten() {
+                if item.is_cancelled.truthy() {
                     continue;
                 }
-                if let Some(when) = timestamp(item.get("departure_time"))
+                if let Some(when) = timestamp(&item.departure_time)
                     && now - 60.0 <= when
                     && when <= now + KEEP_S
                 {
@@ -558,28 +585,25 @@ pub fn parse_departures(data: &Value, stops: &[AppStop], now: f64) -> Vec<Row> {
 
 /// Metro lines found in a `stop_departures` reply: alert (with its text) or normal. Only the
 /// lines whose stations were asked about are known.
-pub fn parse_lines(data: &Value, now: f64) -> Vec<Line> {
+pub fn parse_lines(data: &StopDepartures, now: f64) -> Vec<Line> {
     let mut found: HashMap<String, Line> = HashMap::new();
-    for rd in route_departures(data) {
-        if !rd.is_object() || rd.get("route_type").and_then(Value::as_f64) != Some(METRO_ROUTE_TYPE)
-        {
+    for rd in data.route_departures.iter().flatten() {
+        if rd.route_type.as_f64() != Some(METRO_ROUTE_TYPE) {
             continue;
         }
-        let id = text_of(rd.get("route_short_name"));
+        let id = rd.route_short_name.text();
         if !METRO_LINES.contains(&id.as_str()) {
             continue;
         }
-        let alerts = match rd.get("alerts") {
-            Some(Value::Array(a)) => a.as_slice(),
-            _ => &[],
-        };
-        let text = alerts
+        let text = rd
+            .alerts
             .iter()
-            .filter(|a| a.is_object() && alert_active(a, now))
+            .flatten()
+            .filter(|a| alert_active(a, now))
             .map(|a| {
-                let title = clean(a.get("title"));
+                let title = clean(&a.title);
                 if title.is_empty() {
-                    clean(a.get("description"))
+                    clean(&a.description)
                 } else {
                     title
                 }
@@ -862,8 +886,8 @@ impl TransitApp {
         // looking fresh.
         let now = self.clock.now();
         let (last_call, fetched_at) = (
-            timestamp(s.get("last_call")).unwrap_or(0.0),
-            timestamp(s.get("fetched_at")).unwrap_or(0.0),
+            state_time(s.get("last_call")).unwrap_or(0.0),
+            state_time(s.get("fetched_at")).unwrap_or(0.0),
         );
         // Written back below when it changed, or the next read of the file would clamp it to the
         // later "now" again and the call would never fall due.
@@ -883,7 +907,7 @@ impl TransitApp {
                     let times = match row.get("times") {
                         Some(Value::Array(t)) => t
                             .iter()
-                            .filter_map(|t| timestamp(Some(t)))
+                            .filter_map(|t| state_time(Some(t)))
                             .filter(|t| fetched - 60.0 <= *t && *t <= fetched + KEEP_S)
                             .take(MAX_TIMES)
                             .collect(),
@@ -1038,7 +1062,11 @@ impl TransitApp {
         Ok(Some(now))
     }
 
-    fn request(&self, endpoint: &str, params: &[(&str, String)]) -> Result<Value, Failure> {
+    fn request(
+        &self,
+        endpoint: &str,
+        params: &[(&str, String)],
+    ) -> Result<StopDepartures, Failure> {
         let query: Vec<String> = params
             .iter()
             .map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v)))
@@ -1056,7 +1084,7 @@ impl TransitApp {
                 rejected: e.is_rejection(),
                 text: self.safe(&e),
             })?;
-        serde_json::from_slice(&body).map_err(|e| Failure {
+        lenient::from_slice(&body).map_err(|e| Failure {
             text: format!("the reply is not JSON ({})", printable(&e.to_string(), 80)),
             rejected: false,
         })

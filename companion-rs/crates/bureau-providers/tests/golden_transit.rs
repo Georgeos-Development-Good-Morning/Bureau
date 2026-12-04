@@ -6,6 +6,7 @@
 use bureau_core::testing::{assert_json_eq, golden_dir};
 use bureau_core::text::strip_html;
 use bureau_providers::gtfs::FeedMessage;
+use bureau_providers::lenient::from_value;
 use bureau_providers::localtime::{Wall, days_from_civil};
 use bureau_providers::stm::{self, Status};
 use bureau_providers::transit::*;
@@ -45,9 +46,9 @@ fn transit_app_replies_shape_like_python() {
     assert!(cases.len() >= 20);
     for case in cases {
         let (now, stops) = (case["now"].as_f64().unwrap(), stops(&case["stops"]));
-        let rows = parse_departures(&case["reply"], &stops, now);
+        let rows = parse_departures(&from_value(&case["reply"]), &stops, now);
         assert_json_eq(&rows_json(&rows), &case["rows"]);
-        let lines: Value = parse_lines(&case["reply"], now)
+        let lines: Value = parse_lines(&from_value(&case["reply"]), now)
             .iter()
             .map(|l| {
                 line_json(
@@ -184,7 +185,7 @@ fn metro_status_matches_python() {
     let cases = data["status"].as_array().unwrap();
     assert!(cases.len() >= 12);
     for c in cases {
-        let got: Value = stm::parse_status(&c["data"], c["lang"].as_str().unwrap())
+        let got: Value = stm::parse_status(&from_value(&c["data"]), c["lang"].as_str().unwrap())
             .iter()
             .map(|l| match &l.status {
                 Status::Normal => line_json(&l.id, "normal", None),

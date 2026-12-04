@@ -27,6 +27,20 @@ fn calendar(counts: &[i64]) -> Value {
         "contributionCalendar": {"totalContributions": counts.iter().sum::<i64>(), "weeks": weeks}}}}})
 }
 
+// The tests write replies as JSON values; these read them the way the code reads a body.
+
+fn parse_contributions(v: &Value) -> Result<Contributions, String> {
+    super::parse_contributions(&crate::lenient::from_value(v))
+}
+
+fn total_count(v: &Value) -> Result<u64, String> {
+    super::total_count(&crate::lenient::from_value(v))
+}
+
+fn parse_ci(v: &Value) -> &'static str {
+    super::parse_ci(&crate::lenient::from_value(v))
+}
+
 #[test]
 fn contributions_weeks_total_and_streak() {
     let mut counts = vec![0; 7];
@@ -787,4 +801,32 @@ fn the_github_section_gives_repos_and_a_token_only_when_it_is_there() {
     assert_eq!(notes.len(), 1);
     assert!(notes[0].contains("no token") && notes[0].contains("set-github-token"));
     assert!(!format!("{cfg:?}").contains("ghp_"));
+}
+
+// ---- typed reading of odd replies ----------------------------------------------------------------
+
+/// Straight from bytes, as a reply arrives: unknown fields are skipped and a part of the wrong
+/// type is left out, never a failure of the rest.
+#[test]
+fn a_reply_with_odd_shapes_and_extra_fields_is_still_read() {
+    let body = br##"{"extensions": {"cost": [1, {"a": null}]}, "data": {"viewer": {
+        "login": 12345, "avatarUrl": "x",
+        "contributionsCollection": {"startedAt": "t", "contributionCalendar": {
+            "totalContributions": 7.9, "colors": ["#fff"],
+            "weeks": [{"contributionDays": [3, {"contributionCount": 2, "contributionLevel": "FOURTH_QUARTILE"}]},
+                      "junk",
+                      {"contributionDays": [{"contributionCount": "5", "contributionLevel": 9}, {"contributionCount": 1.5}]}]}}}}}"##;
+    let reply: GraphqlReply = lenient::from_slice(body).unwrap();
+    let c = super::parse_contributions(&reply).unwrap();
+    assert_eq!(c.user, "12345", "a number login reads as itself");
+    assert_eq!(c.total, 7, "the way Python's int() cuts");
+    // A day that isn't an object is a day with nothing; a count that isn't a number is 0.
+    assert_eq!(c.weeks, ["04", "", "00"]);
+    assert_eq!(c.streak, 1, "1.5 reads as 1, after a 0");
+    // Not JSON at all is still a failure, with the one text.
+    let e = reply_of::<GraphqlReply>(b"<html>").unwrap_err();
+    assert_eq!(e, "GitHub sent a reply that isn't JSON");
+    // A root that isn't an object has nothing in it.
+    let none: SearchReply = lenient::from_slice(b"[1, 2]").unwrap();
+    assert!(super::total_count(&none).is_err());
 }

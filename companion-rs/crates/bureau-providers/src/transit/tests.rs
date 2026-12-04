@@ -6,6 +6,16 @@ use super::*;
 use crate::localtime::days_from_civil;
 use crate::web::fakes::{FakeClock, FakeWeb};
 
+// The tests write the API's replies as JSON values; these read them the way the code reads a body.
+
+fn parse_departures(data: &Value, stops: &[AppStop], now: f64) -> Vec<Row> {
+    super::parse_departures(&crate::lenient::from_value(data), stops, now)
+}
+
+fn parse_lines(data: &Value, now: f64) -> Vec<Line> {
+    super::parse_lines(&crate::lenient::from_value(data), now)
+}
+
 fn ts(y: i64, mo: u32, d: u32, h: u32, mi: u32) -> f64 {
     (days_from_civil(y, mo, d) * 86_400 + i64::from(h) * 3600 + i64::from(mi) * 60) as f64
 }
@@ -1051,4 +1061,46 @@ fn no_section_means_no_transit_app_and_a_missing_key_is_said() {
     assert!(
         notes.iter().any(|n| n.contains("no key")) && notes.iter().any(|n| n.contains("stop 2"))
     );
+}
+
+// ---- typed reading of odd replies ----------------------------------------------------------------
+
+/// Straight from bytes, as a reply arrives: fields the code doesn't use are skipped whole, and
+/// entries or fields of the wrong type are left out without stopping the rest.
+#[test]
+fn a_reply_with_odd_shapes_and_extra_fields_is_still_read() {
+    let body = br#"{"extra": {"deep": [[[1]], {"x": null}]}, "route_departures": [
+        7, null, "x",
+        {"global_stop_id": "STM:1", "route_short_name": 24, "unknown": [1, 2],
+         "merged_itineraries": [
+           3,
+           {"closest_stop": [1], "schedule_items": [
+              {"departure_time": 1800000100}, {"departure_time": "soon"}, 5,
+              {"departure_time": 1800000200, "is_cancelled": 1},
+              {"departure_time": 1800000300, "is_cancelled": 0}]},
+           {"closest_stop": {"stop_name": "Rue X"}, "schedule_items": {"a": 1}}],
+         "alerts": "none"}]}"#;
+    let reply: StopDepartures = lenient::from_slice(body).unwrap();
+    let stops = [AppStop::new("STM:1", "24", "")];
+    let rows = super::parse_departures(&reply, &stops, 1_800_000_000.0);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].route, "24", "a number route reads as itself");
+    assert_eq!(
+        rows[0].label, "Rue X",
+        "the stop's own name, when no label is set"
+    );
+    assert_eq!(
+        rows[0].times,
+        [1_800_000_100.0, 1_800_000_300.0],
+        "the cancelled one, the text and the number alone are left out"
+    );
+    assert!(super::parse_lines(&reply, 1_800_000_000.0).is_empty());
+    // A root that isn't an object is an empty reply; text that isn't JSON is an error.
+    let empty: StopDepartures = lenient::from_slice(b"[]").unwrap();
+    assert!(
+        super::parse_departures(&empty, &stops, 0.0)[0]
+            .times
+            .is_empty()
+    );
+    assert!(lenient::from_slice::<StopDepartures>(b"{\"route_departures\": [").is_err());
 }

@@ -11,6 +11,11 @@ use serde_json::json;
 
 const NOW: f64 = 1_800_000_000.0;
 
+/// The tests write the status reply as a JSON value; this reads it the way the code reads a body.
+fn parse_status(data: &serde_json::Value, lang: &str) -> Vec<StmLine> {
+    super::parse_status(&crate::lenient::from_value(data), lang)
+}
+
 fn stu(stop: &str, when: i64, arrival: bool) -> StopTimeUpdate {
     let event = || Some(StopTimeEvent { time: Some(when) });
     StopTimeUpdate {

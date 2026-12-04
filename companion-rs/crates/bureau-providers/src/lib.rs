@@ -10,6 +10,7 @@ pub mod gtfs;
 pub mod handler;
 pub mod keys;
 pub mod launch;
+pub mod lenient;
 pub mod lights;
 pub mod localtime;
 pub mod media;

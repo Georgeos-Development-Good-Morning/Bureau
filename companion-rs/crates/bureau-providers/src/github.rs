@@ -26,8 +26,10 @@ use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::secrets::Token;
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
+use crate::lenient::{self, Loose, Obj};
 use crate::web::{Clock, Method, WebError, WebGet, WebReply, WebRequest};
 
 pub const API: &str = "https://api.github.com";
@@ -139,27 +141,76 @@ fn level(name: Option<&str>) -> char {
     }
 }
 
-/// Python's `int(x)` of a JSON number (0 for anything else).
-fn int(v: Option<&Value>) -> i64 {
-    match v {
-        Some(Value::Number(n)) => n
-            .as_i64()
-            .unwrap_or_else(|| n.as_f64().unwrap_or(0.0) as i64),
-        _ => 0,
-    }
+/// The GraphQL reply, read as far as the chart uses it (`lenient`).
+#[derive(Debug, Default, Deserialize)]
+pub struct GraphqlReply {
+    #[serde(default)]
+    data: Obj<GraphqlData>,
+    #[serde(default, deserialize_with = "lenient::list")]
+    errors: Vec<Option<GraphqlError>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GraphqlData {
+    #[serde(default)]
+    viewer: Obj<Viewer>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct GraphqlError {
+    #[serde(default)]
+    message: Loose,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Viewer {
+    #[serde(default)]
+    login: Loose,
+    #[serde(default, rename = "contributionsCollection")]
+    contributions: Obj<Collection>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Collection {
+    #[serde(default, rename = "contributionCalendar")]
+    calendar: Obj<Calendar>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Calendar {
+    #[serde(default, rename = "totalContributions")]
+    total: Loose,
+    #[serde(default, deserialize_with = "lenient::list")]
+    weeks: Vec<Option<Week>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Week {
+    #[serde(
+        default,
+        rename = "contributionDays",
+        deserialize_with = "lenient::list"
+    )]
+    days: Vec<Option<Day>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Day {
+    #[serde(default, rename = "contributionCount")]
+    count: Loose,
+    #[serde(default, rename = "contributionLevel")]
+    level: Loose,
 }
 
 /// GraphQL reply -> contributions. An error when the reply has no calendar (a 200 with an
 /// `errors` body: rate limit, SAML): unknown must not turn into zeros.
-pub fn parse_contributions(data: &Value) -> Result<Contributions, String> {
-    let viewer = data.pointer("/data/viewer").filter(|v| v.is_object());
-    let Some(viewer) = viewer else {
+pub fn parse_contributions(data: &GraphqlReply) -> Result<Contributions, String> {
+    let Some(viewer) = data.data.get().and_then(|d| d.viewer.get()) else {
         let first = data
-            .get("errors")
-            .and_then(Value::as_array)
-            .and_then(|e| e.first())
-            .and_then(|e| e.get("message"))
-            .and_then(Value::as_str)
+            .errors
+            .first()
+            .and_then(Option::as_ref)
+            .and_then(|e| e.message.as_str())
             .map(|m| printable(&m.chars().take(80).collect::<String>(), 320));
         return Err(match first {
             Some(m) => format!("GitHub sent no contributions ({m})"),
@@ -167,76 +218,100 @@ pub fn parse_contributions(data: &Value) -> Result<Contributions, String> {
         });
     };
     let cal = viewer
-        .pointer("/contributionsCollection/contributionCalendar")
-        .filter(|c| c.is_object() && c.get("totalContributions").is_some())
+        .contributions
+        .get()
+        .and_then(|c| c.calendar.get())
+        .filter(|c| c.total.is_present())
         .ok_or("GitHub sent no contribution calendar")?;
-    let weeks_json: &[Value] = cal
-        .get("weeks")
-        .and_then(Value::as_array)
-        .map_or(&[], Vec::as_slice);
-    let days_of = |w: &Value| -> Vec<Value> {
-        w.get("contributionDays")
-            .and_then(Value::as_array)
-            .cloned()
-            .unwrap_or_default()
-    };
-    let days: Vec<Value> = weeks_json.iter().flat_map(days_of).collect();
+    // A day that isn't an object counts as a day with nothing (as a missing key does).
+    let nothing = Day::default();
+    let weeks_of: Vec<Vec<&Day>> = cal
+        .weeks
+        .iter()
+        .map(|w| {
+            w.as_ref().map_or_else(Vec::new, |w| {
+                w.days
+                    .iter()
+                    .map(|d| d.as_ref().unwrap_or(&nothing))
+                    .collect()
+            })
+        })
+        .collect();
 
     // Streak: days in a row with a contribution, ending today (or yesterday, so the streak
     // doesn't read 0 every morning before the first commit).
-    let mut counts: Vec<i64> = days
-        .iter()
-        .map(|d| int(d.get("contributionCount")))
-        .collect();
+    let mut counts: Vec<i64> = weeks_of.iter().flatten().map(|d| d.count.int()).collect();
     if counts.last() == Some(&0) {
         counts.pop();
     }
     let streak = counts.iter().rev().take_while(|c| **c != 0).count() as u32;
 
-    let start = weeks_json.len().saturating_sub(WEEKS);
-    let weeks = weeks_json[start..]
+    let start = weeks_of.len().saturating_sub(WEEKS);
+    let weeks = weeks_of[start..]
         .iter()
-        .map(|w| {
-            days_of(w)
-                .iter()
-                .map(|d| level(d.get("contributionLevel").and_then(Value::as_str)))
-                .collect()
-        })
+        .map(|days| days.iter().map(|d| level(d.level.as_str())).collect())
         .collect();
     Ok(Contributions {
-        user: printable(
-            &viewer
-                .get("login")
-                .map(|l| l.as_str().map_or_else(|| l.to_string(), str::to_owned))
-                .unwrap_or_default(),
-            USER_MAX,
-        ),
-        total: int(cal.get("totalContributions")),
+        user: printable(&login_text(&viewer.login), USER_MAX),
+        total: cal.total.int(),
         streak,
         weeks,
     })
 }
 
+/// The login as text: a string as it is, anything else as JSON would write it (a number as
+/// itself, `null` as "null"), nothing when the key is missing.
+fn login_text(login: &Loose) -> String {
+    match login {
+        Loose::Str(s) => s.clone(),
+        Loose::Num(n) => n.to_string(),
+        Loose::Bool(b) => b.to_string(),
+        Loose::Null => "null".into(),
+        Loose::Absent | Loose::Compound { .. } => String::new(),
+    }
+}
+
+/// A search reply: only the number of matches is used.
+#[derive(Debug, Default, Deserialize)]
+pub struct SearchReply {
+    #[serde(default)]
+    total_count: Loose,
+}
+
 /// A search reply's `total_count`; an error when it has none (never 0 for unknown).
-pub fn total_count(data: &Value) -> Result<u64, String> {
-    data.get("total_count")
-        .and_then(Value::as_u64)
+pub fn total_count(data: &SearchReply) -> Result<u64, String> {
+    data.total_count
+        .as_u64()
         .ok_or_else(|| "GitHub search sent no total_count".into())
 }
 
+/// The latest workflow runs of a repo, newest first (asked for one).
+#[derive(Debug, Default, Deserialize)]
+pub struct RunsReply {
+    #[serde(default, deserialize_with = "lenient::list")]
+    workflow_runs: Vec<Option<Run>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Run {
+    #[serde(default)]
+    status: Loose,
+    #[serde(default)]
+    conclusion: Loose,
+}
+
 /// Latest workflow run of a repo -> success | failure | running | unknown.
-pub fn parse_ci(data: &Value) -> &'static str {
-    let Some(run) = data
-        .get("workflow_runs")
-        .and_then(Value::as_array)
-        .and_then(|r| r.first())
-    else {
+pub fn parse_ci(data: &RunsReply) -> &'static str {
+    let Some(run) = data.workflow_runs.first() else {
         return "unknown";
     };
-    if run.get("status").and_then(Value::as_str) != Some("completed") {
+    // A first entry that isn't an object has no status, so it is not a finished run.
+    let default = Run::default();
+    let run = run.as_ref().unwrap_or(&default);
+    if run.status.as_str() != Some("completed") {
         return "running"; // queued, in_progress, waiting...
     }
-    match run.get("conclusion").and_then(Value::as_str) {
+    match run.conclusion.as_str() {
         Some("success") => "success",
         Some("failure" | "timed_out" | "startup_failure") => "failure",
         _ => "unknown", // cancelled, skipped, neutral
@@ -300,6 +375,11 @@ pub fn hold_for(reply: &WebReply, now: f64) -> Option<f64> {
 }
 
 // ---- the source --------------------------------------------------------------------------------
+
+/// A reply body read as `T`; an error text when it is not JSON.
+fn reply_of<T: serde::de::DeserializeOwned + Default>(body: &[u8]) -> Result<T, String> {
+    lenient::from_slice(body).map_err(|_| "GitHub sent a reply that isn't JSON".to_string())
+}
 
 /// A part's last good value, and the ETag it came with.
 struct Cached {
@@ -378,7 +458,7 @@ impl Github {
         key: &str,
         path: &str,
         body: Option<&str>,
-        parse: &dyn Fn(&Value) -> Result<Value, String>,
+        parse: &dyn Fn(&[u8]) -> Result<Value, String>,
     ) -> Result<(Value, Option<String>), Fail> {
         let held_etag = {
             let inner = self.inner();
@@ -432,9 +512,7 @@ impl Github {
                 .map(|c| (c.value.clone(), c.etag.clone()))
                 .ok_or_else(|| Fail::Other("GitHub sent 304 for something never asked".into())),
             200..=299 => {
-                let data: Value = serde_json::from_slice(&reply.body)
-                    .map_err(|_| Fail::Other("GitHub sent a reply that isn't JSON".into()))?;
-                let value = parse(&data).map_err(Fail::Other)?;
+                let value = parse(&reply.body).map_err(Fail::Other)?;
                 Ok((value, reply.header("etag").map(str::to_owned)))
             }
             429 => Err(Fail::Limited(wait.unwrap_or(DEFAULT_HOLD_S))),
@@ -450,7 +528,7 @@ impl Github {
         what: &str,
         path: &str,
         body: Option<&str>,
-        parse: &dyn Fn(&Value) -> Result<Value, String>,
+        parse: &dyn Fn(&[u8]) -> Result<Value, String>,
     ) -> Option<Value> {
         let now = self.clock.mono();
         if let Some(held) = self
@@ -507,10 +585,16 @@ impl Github {
     /// good value is more than an hour old).
     pub fn read(&self) -> Payload {
         let mut payload = Payload::new();
-        let contrib = self.part("contrib", "contributions", "/graphql", Some(QUERY), &|d| {
-            let c = parse_contributions(d)?;
-            Ok(json!({"user": c.user, "total": c.total, "streak": c.streak, "weeks": c.weeks}))
-        });
+        let contrib = self.part(
+            "contrib",
+            "contributions",
+            "/graphql",
+            Some(QUERY),
+            &|body| {
+                let c = parse_contributions(&reply_of(body)?)?;
+                Ok(json!({"user": c.user, "total": c.total, "streak": c.streak, "weeks": c.weeks}))
+            },
+        );
         if let Some(Value::Object(fields)) = contrib {
             payload.extend(fields);
         }
@@ -522,7 +606,7 @@ impl Github {
                 &format!("search ({name})"),
                 &path,
                 None,
-                &|d| total_count(d).map(Value::from),
+                &|body| total_count(&reply_of(body)?).map(Value::from),
             );
             if let Some(n) = n {
                 counts.insert(name.to_owned(), n);
@@ -539,7 +623,7 @@ impl Github {
                 &format!("CI status for {repo}"),
                 &path,
                 None,
-                &|d| Ok(Value::from(parse_ci(d))),
+                &|body| Ok(Value::from(parse_ci(&reply_of(body)?))),
             );
             let name = repo.rsplit('/').next().unwrap_or(repo);
             ci.push(json!({

@@ -24,9 +24,11 @@ use bureau_core::feed::Payload;
 use bureau_core::secrets::Token;
 use bureau_core::text::{printable, scrub, strip_html};
 use bureau_core::throttle::WarnBudget;
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::gtfs::{FeedMessage, read_feed};
+use crate::lenient::{self, Loose};
 use crate::transit::{
     AppStop, Departure, MAX_DEPARTURES, MAX_MINUTES, MAX_TEXT, METRO_LINES, TransitRead,
     board_label, board_route, departure_json, line_json, read_stops,
@@ -114,18 +116,44 @@ pub struct StmLine {
     pub status: Status,
 }
 
+/// STM's service-status JSON, read as far as it is used (`lenient`).
+#[derive(Debug, Default, Deserialize)]
+pub struct StatusReply {
+    #[serde(default, deserialize_with = "lenient::list")]
+    alerts: Vec<Option<StmAlert>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StmAlert {
+    #[serde(default, deserialize_with = "lenient::list")]
+    informed_entities: Vec<Option<Entity>>,
+    #[serde(default, deserialize_with = "lenient::list")]
+    description_texts: Vec<Option<Translation>>,
+    #[serde(default, deserialize_with = "lenient::list")]
+    header_texts: Vec<Option<Translation>>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Entity {
+    #[serde(default)]
+    route_short_name: Loose,
+}
+
+/// One of STM's `{"language": .., "text": ..}` entries.
+#[derive(Debug, Default, Deserialize)]
+struct Translation {
+    #[serde(default)]
+    language: Loose,
+    #[serde(default)]
+    text: Loose,
+}
+
 /// The text in `lang` from STM's `[{"language": .., "text": ..}]` lists (French, then English,
 /// when there is none), without markup.
-fn text(entries: Option<&Value>, lang: &str) -> String {
-    let Some(Value::Array(entries)) = entries else {
-        return String::new();
-    };
+fn text(entries: &[Option<Translation>], lang: &str) -> String {
     let mut by_lang = std::collections::HashMap::new();
-    for e in entries {
-        if let (Some(l), Some(t)) = (
-            e.get("language").and_then(Value::as_str),
-            e.get("text").and_then(Value::as_str),
-        ) {
+    for e in entries.iter().flatten() {
+        if let (Some(l), Some(t)) = (e.language.as_str(), e.text.as_str()) {
             by_lang.insert(l, t);
         }
     }
@@ -143,34 +171,21 @@ fn is_normal(text: &str) -> bool {
 }
 
 /// The service-status JSON -> one entry per metro line: normal, alert (with text) or unknown.
-pub fn parse_status(data: &Value, lang: &str) -> Vec<StmLine> {
+pub fn parse_status(data: &StatusReply, lang: &str) -> Vec<StmLine> {
     let mut found: std::collections::HashMap<String, Status> = std::collections::HashMap::new();
-    let alerts = match data.get("alerts") {
-        Some(Value::Array(a)) => a.as_slice(),
-        _ => &[],
-    };
-    for alert in alerts.iter().filter(|a| a.is_object()) {
+    for alert in data.alerts.iter().flatten() {
         // A line-wide message names exactly one thing: the line. Messages about a stop or a bus
         // route that also mention a number are skipped.
-        let entities = match alert.get("informed_entities") {
-            Some(Value::Array(e)) => e.as_slice(),
-            _ => &[],
-        };
-        let [entity] = entities else { continue };
-        if !entity.is_object() {
+        let [Some(entity)] = alert.informed_entities.as_slice() else {
             continue;
-        }
-        let line = match entity.get("route_short_name") {
-            Some(Value::String(s)) => s.clone(),
-            Some(Value::Number(n)) => n.to_string(),
-            _ => String::new(),
         };
+        let line = entity.route_short_name.text();
         if !METRO_LINES.contains(&line.as_str()) {
             continue;
         }
-        let mut body = text(alert.get("description_texts"), lang);
+        let mut body = text(&alert.description_texts, lang);
         if body.is_empty() {
-            body = text(alert.get("header_texts"), lang);
+            body = text(&alert.header_texts, lang);
         }
         if body.is_empty() {
             continue;
@@ -324,7 +339,7 @@ impl StmTransit {
 
     fn fetch_status(&self) -> Result<Vec<StmLine>, Failure> {
         let body = self.get(STATUS_URL, MAX_STATUS)?;
-        let data: Value = serde_json::from_slice(&body).map_err(|e| Failure {
+        let data: StatusReply = lenient::from_slice(&body).map_err(|e| Failure {
             text: format!("the reply is not JSON ({})", printable(&e.to_string(), 80)),
             rejected: false,
         })?;
