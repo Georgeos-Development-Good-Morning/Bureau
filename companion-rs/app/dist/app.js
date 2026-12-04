@@ -217,7 +217,7 @@ function updateSidebar() {
 }
 
 function show(page) {
-  if (!PAGES[page]) page = "status";
+  if (!Object.hasOwn(PAGES, page)) page = "status";
   state.page = page;
   for (const b of document.querySelectorAll(".nav")) {
     b.classList.toggle("on", b.dataset.page === page);
@@ -394,7 +394,7 @@ function buildLights() {
   if (configured.length === 0) card.append(h("div", "empty", "No lights in config.toml yet."));
   for (const l of configured) {
     const found = live.get(l.id);
-    const [label, kind] = found ? LIGHT_STATES[found] || LIGHT_STATES.unknown : [DASH, ""];
+    const [label, kind] = found ? (Object.hasOwn(LIGHT_STATES, found) ? LIGHT_STATES[found] : LIGHT_STATES.unknown) : [DASH, ""];
     card.append(h("div", "list-row", h("span", "dot " + kind), h("div", "grow", h("div", "", text(l.name)), h("div", "small", text(l.kind))), h("span", "k", label)));
   }
   const rescan = button("Scan again", (b) =>
@@ -604,6 +604,6 @@ document.addEventListener("visibilitychange", () => {
   const wanted = window.location.hash.replace("#", "");
   await Promise.all([loadStatus(), loadSettings()]);
   updateSidebar();
-  show(PAGES[wanted] ? wanted : "status");
+  show(Object.hasOwn(PAGES, wanted) ? wanted : "status");
   startPolling();
 })();

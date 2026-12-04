@@ -85,6 +85,8 @@ pub fn run() -> ExitCode {
         paired_seen: Mutex::new(None),
         write_lock: Mutex::new(()),
         update_gate: commands::Gate::new(commands::UPDATE_MIN_INTERVAL),
+        pause_gate: commands::Gate::new(commands::PAUSE_MIN_INTERVAL),
+        secrets_seen: Mutex::new(None),
     });
     let (cancel_tx, cancel_rx) = watch::channel(false);
 

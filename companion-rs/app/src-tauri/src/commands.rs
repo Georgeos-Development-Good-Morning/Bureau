@@ -75,7 +75,20 @@ pub struct Ctx<S: CredentialStore> {
     pub write_lock: Mutex<()>,
     /// One update check at a time, and not again right after one.
     pub update_gate: Gate,
+    /// One pause or resume at a time, and not again within a second.
+    pub pause_gate: Gate,
+    /// Which secrets are saved, and when the keychain was last asked: `get_config` is not a
+    /// keychain read each time. A saved secret asks again.
+    pub secrets_seen: Mutex<SecretsSeen>,
 }
+
+/// When the keychain was last asked which secrets are saved, and the answer.
+pub type SecretsSeen = Option<(Instant, Vec<(&'static str, bool)>)>;
+
+/// How long `get_config` trusts what the keychain said about saved secrets.
+pub const SECRETS_FRESH: Duration = Duration::from_secs(30);
+/// The least time between two pauses or resumes.
+pub const PAUSE_MIN_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How long `paired` is trusted before the keychain is asked again (a pairing done with the
 /// command line shows up within this).
@@ -153,7 +166,25 @@ impl<S: CredentialStore> Ctx<S> {
     /// What config.toml and the keychain say, read-only (never a value of a secret).
     pub fn config_view(&self) -> Result<ConfigView, String> {
         let cfg = config::load(&self.dir).map_err(|e| e.to_string())?;
-        Ok(ConfigView::new(&cfg, &|name| self.secret_saved(name)))
+        let saved = self.secrets_saved();
+        Ok(ConfigView::new(&cfg, &|name| {
+            saved.iter().any(|(n, s)| *n == name && *s)
+        }))
+    }
+
+    /// Whether each secret is saved, from the keychain at most every `SECRETS_FRESH`.
+    fn secrets_saved(&self) -> Vec<(&'static str, bool)> {
+        let mut seen = self.secrets_seen.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((at, list)) = seen.as_ref()
+            && at.elapsed() < SECRETS_FRESH
+        {
+            return list.clone();
+        }
+        let list: Vec<(&'static str, bool)> = settings::secret_names()
+            .map(|n| (n, self.secret_saved(n)))
+            .collect();
+        *seen = Some((Instant::now(), list.clone()));
+        list
     }
 
     fn secret_saved(&self, name: &str) -> bool {
@@ -165,8 +196,20 @@ impl<S: CredentialStore> Ctx<S> {
             || filled(bureau_core::secrets::env_secret(secret.env))
     }
 
+    /// Pauses or resumes. Nothing happens if the companion is already as asked, or if a pause
+    /// or resume ran within the last second (a double click, a script in the page).
     pub fn set_paused(&self, paused: bool) -> Done {
+        let state = self.controls.live().state;
+        let already = if paused {
+            state == status::RunState::Paused
+        } else {
+            state == status::RunState::Running
+        };
+        if already || !self.pause_gate.enter(Instant::now()) {
+            return DONE;
+        }
         self.controls.set_paused(paused);
+        self.pause_gate.leave(Instant::now());
         DONE
     }
 
@@ -230,6 +273,7 @@ impl<S: CredentialStore> Ctx<S> {
             settings::save_secret(&self.keyring, name, value).map_err(|e| e.to_string())?;
         }
         *self.paired_seen.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        *self.secrets_seen.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.controls.restart_if_running();
         Ok(DONE)
     }
@@ -348,13 +392,18 @@ mod tests {
         restarts: AtomicU32,
         autostart: AtomicBool,
         paused: AtomicBool,
+        pause_calls: AtomicU32,
         opened: Mutex<Vec<(Openable, PathBuf)>>,
     }
 
     impl Controls for Fake {
         fn live(&self) -> Live {
             Live {
-                state: RunState::Running,
+                state: if self.paused.load(Ordering::SeqCst) {
+                    RunState::Paused
+                } else {
+                    RunState::Running
+                },
                 detail: String::new(),
             }
         }
@@ -363,6 +412,7 @@ mod tests {
         }
         fn set_paused(&self, paused: bool) {
             self.paused.store(paused, Ordering::SeqCst);
+            self.pause_calls.fetch_add(1, Ordering::SeqCst);
         }
         fn open(&self, what: Openable, path: &Path) -> Result<(), String> {
             self.opened.lock().unwrap().push((what, path.to_path_buf()));
@@ -392,6 +442,8 @@ mod tests {
             paired_seen: Mutex::new(None),
             write_lock: Mutex::new(()),
             update_gate: Gate::new(UPDATE_MIN_INTERVAL),
+            pause_gate: Gate::new(Duration::ZERO),
+            secrets_seen: Mutex::new(None),
         };
         (ctx, fake)
     }
@@ -497,6 +549,59 @@ mod tests {
                 (Openable::LogFolder, dir.path().to_path_buf()),
                 (Openable::ConfigFile, dir.path().join("config.toml")),
             ]
+        );
+    }
+
+    #[test]
+    fn pausing_when_paused_or_resuming_when_running_does_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, fake) = ctx(dir.path());
+        c.set_paused(false);
+        assert_eq!(
+            fake.pause_calls.load(Ordering::SeqCst),
+            0,
+            "already running"
+        );
+        c.set_paused(true);
+        c.set_paused(true);
+        assert_eq!(fake.pause_calls.load(Ordering::SeqCst), 1, "already paused");
+        c.set_paused(false);
+        assert_eq!(fake.pause_calls.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn pause_and_resume_wait_a_second_between_them() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut c, fake) = ctx(dir.path());
+        c.pause_gate = Gate::new(Duration::from_secs(60));
+        c.set_paused(true);
+        c.set_paused(false); // too soon: ignored
+        assert!(fake.paused.load(Ordering::SeqCst));
+        assert_eq!(fake.pause_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_keychain_is_asked_about_saved_secrets_only_now_and_then() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = ctx(dir.path());
+        let saved = |c: &Ctx<MemoryStore>| c.config_view().unwrap().secrets.iter().any(|s| s.saved);
+        assert!(!saved(&c));
+        // written behind the window's back: not seen until the cache is stale or a save happens
+        c.keyring.set("github-token", "x-value-1234").unwrap();
+        assert!(!saved(&c), "cached");
+        c.set_secret("stm", &Redacted::new(SENTINEL.into()))
+            .unwrap();
+        assert!(saved(&c), "a save asks again");
+        *c.secrets_seen.lock().unwrap() = Some((
+            Instant::now() - SECRETS_FRESH - Duration::from_secs(1),
+            vec![],
+        ));
+        assert!(
+            c.config_view()
+                .unwrap()
+                .secrets
+                .iter()
+                .any(|s| s.name == "github" && s.saved)
         );
     }
 

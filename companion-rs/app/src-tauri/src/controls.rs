@@ -159,6 +159,8 @@ mod tests {
             paired_seen: Mutex::new(None),
             write_lock: Mutex::new(()),
             update_gate: crate::commands::Gate::new(Duration::ZERO),
+            pause_gate: crate::commands::Gate::new(Duration::ZERO),
+            secrets_seen: Mutex::new(None),
         };
         (ctx, controls)
     }

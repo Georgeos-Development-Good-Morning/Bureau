@@ -302,6 +302,7 @@ dependencies = [
  "tracing",
  "tracing-log",
  "tracing-subscriber",
+ "url",
  "windows 0.101.0",
 ]
 
