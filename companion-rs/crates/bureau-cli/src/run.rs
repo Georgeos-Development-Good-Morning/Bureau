@@ -106,7 +106,7 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
             return std::process::ExitCode::FAILURE;
         }
     };
-    let mut assembly = Assembly::new(open_stats().await, cfg);
+    let mut assembly = Assembly::new(open_stats().await, cfg, dir);
     let mut delay = BACKOFF_START;
     let mut yielding = false;
     let mut last_token: Option<String> = None;

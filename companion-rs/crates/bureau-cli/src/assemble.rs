@@ -3,8 +3,10 @@
 //! The OS's stats sources (opened once by the caller, shared), the media provider and the
 //! album-cover signal outlive any one session; each session gets feeds built over them.
 
+use std::path::Path;
 use std::sync::Arc;
 
+use bureau_core::board_info::DiagWriter;
 use bureau_core::config::Config;
 use bureau_core::cover::CoverSignal;
 use bureau_core::feed::{FeedSet, spec};
@@ -41,16 +43,21 @@ pub struct Assembly {
     /// session does not start with a full allowance. One for the handler, one for the session.
     handler_warnings: Arc<WarnBudget>,
     bad_messages: Arc<WarnBudget>,
+    /// Keeps the board's last `diag` in `board-diag.json` (`bureau board-info` reads it). One for
+    /// the life of the program, so its "not again within 30 s" memory spans reconnects.
+    diag: Arc<DiagWriter>,
 }
 
 impl Assembly {
-    pub fn new(stats: Option<StatsFeed>, cfg: &Config) -> Self {
-        Self::with_parts(stats, cfg, system_media(), system_shortcuts())
+    /// `dir` is the config folder (`board-diag.json` goes there).
+    pub fn new(stats: Option<StatsFeed>, cfg: &Config, dir: &Path) -> Self {
+        Self::with_parts(stats, cfg, dir, system_media(), system_shortcuts())
     }
 
     fn with_parts(
         stats: Option<StatsFeed>,
         cfg: &Config,
+        dir: &Path,
         media: Option<Arc<dyn MediaProvider>>,
         runner: Option<Arc<dyn ShortcutRunner>>,
     ) -> Self {
@@ -75,6 +82,7 @@ impl Assembly {
             dispatcher,
             handler_warnings: Arc::default(),
             bad_messages: Arc::default(),
+            diag: Arc::new(DiagWriter::new(dir)),
         }
     }
 
@@ -100,8 +108,10 @@ impl Assembly {
             }));
         }
         let feeds = FeedSet::new(specs);
-        let mut handler =
-            CompanionHandler::new(self.signal.clone()).with_warnings(self.handler_warnings.clone());
+        let diag = self.diag.clone();
+        let mut handler = CompanionHandler::new(self.signal.clone())
+            .with_warnings(self.handler_warnings.clone())
+            .with_diag_sink(Box::new(move |clean| diag.record(clean)));
         let (mut config, mut extra_caps) = (None, Vec::new());
         if let Some(runner) = &self.runner {
             // Python advertised `shortcuts` whenever the runner existed, whatever the list held.
@@ -131,8 +141,12 @@ mod tests {
     use serde_json::json;
 
     fn assembly() -> Assembly {
+        assembly_in(Path::new("."))
+    }
+
+    fn assembly_in(dir: &Path) -> Assembly {
         let cfg = parse("[[shortcuts]]\nid = \"a\"\nkind = \"lock\"\n").unwrap();
-        Assembly::with_parts(None, &cfg, None, Some(Arc::new(NoopRunner)))
+        Assembly::with_parts(None, &cfg, dir, None, Some(Arc::new(NoopRunner)))
     }
 
     async fn tap(handler: &Arc<dyn BoardHandler>) -> serde_json::Value {
@@ -161,6 +175,28 @@ mod tests {
         assert_eq!(
             tap(&second.extras.handler).await["error"],
             json!("too soon")
+        );
+    }
+
+    #[test]
+    fn what_the_board_reports_is_kept_for_board_info() {
+        let dir = tempfile::tempdir().unwrap();
+        let asm = assembly_in(dir.path());
+        let (tx, _rx) = tokio::sync::mpsc::channel(2);
+        let data =
+            json!({"firmware": "0.3.17", "reset_reason": "power-on", "rssi": -61, "junk": 1});
+        asm.parts().extras.handler.handle(
+            bureau_core::protocol::Message::new("diag", data.as_object().unwrap().clone()),
+            tx,
+        );
+        let saved =
+            bureau_core::board_info::read(&bureau_core::board_info::diag_path(dir.path())).unwrap();
+        assert_eq!(saved["firmware"], json!("0.3.17"));
+        assert_eq!(saved["rssi"], json!(-61));
+        assert!(saved.contains_key("received_at"));
+        assert!(
+            !saved.contains_key("junk"),
+            "only the known fields are kept"
         );
     }
 
