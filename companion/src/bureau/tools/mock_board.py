@@ -157,7 +157,7 @@ def check_lights(data: dict) -> list[str]:
     return problems
 
 
-ACTION_KINDS = ("shortcut", "light", "media", "agent")
+ACTION_KINDS = ("shortcut", "light", "media", "agent", "github")
 
 
 def check_action_result(data: dict) -> list[str]:
@@ -357,9 +357,99 @@ WEEK = re.compile(r"[0-4]{0,7}")                # one digit per day; the current
 CI_STATES = ("success", "failure", "running", "unknown")
 
 
+REPO_ID = re.compile(r"[A-Za-z0-9_-]{1,7}")
+PR_ID = re.compile(r"[A-Za-z0-9_:-]{1,15}")
+REVIEWS = ("approved", "changes", "review", "draft", "none")
+TRIAGE_KEYS = ("needs_triage", "ready_for_agent", "ready_for_human", "needs_info")
+
+
+def _text(value, max_bytes: int) -> bool:
+    return isinstance(value, str) and len(value.encode("utf-8")) <= max_bytes
+
+
+def check_github_repos(data: dict) -> list[str]:
+    """What's wrong with the `repos` and `minutes` of a `github` payload (PROTOCOL.md)."""
+    problems = []
+    repos = data.get("repos", [])
+    if not isinstance(repos, list) or len(repos) > 6:
+        problems.append("'repos' must be a list of at most 6")
+        repos = []
+    for n, r in enumerate(repos):
+        where = f"repos[{n}]"
+        if not isinstance(r, dict):
+            problems.append(f"{where} must be an object")
+            continue
+        if not isinstance(r.get("id"), str) or not REPO_ID.fullmatch(r["id"]):
+            problems.append(f"{where}.id must be 1-7 letters, digits, - or _")
+        if not _text(r.get("name"), 31) or not r.get("name"):
+            problems.append(f"{where}.name must be text of at most 31 bytes")
+        for key in ("prs_need_you", "issues_for_you", "last_commit_age_s"):
+            if key in r and not _whole(r[key], 0, 10**9):
+                problems.append(f"{where}.{key} must be a whole number 0 to 10^9, got {r[key]!r}")
+        if "release" in r and not _text(r["release"], 15):
+            problems.append(f"{where}.release must be text of at most 15 bytes")
+        ci = r.get("ci")
+        if ci is not None:
+            if not isinstance(ci, dict):
+                problems.append(f"{where}.ci must be an object")
+            else:
+                for key in ("main", "branch"):
+                    if key in ci and ci[key] not in CI_STATES:
+                        problems.append(f"{where}.ci.{key} unknown: {ci[key]!r}")
+                if "branch_name" in ci and not _text(ci["branch_name"], 23):
+                    problems.append(f"{where}.ci.branch_name must be text of at most 23 bytes")
+                if "age_s" in ci and not _whole(ci["age_s"], 0, 10**9):
+                    problems.append(f"{where}.ci.age_s must be a whole number 0 to 10^9")
+        prs = r.get("prs", [])
+        if not isinstance(prs, list) or len(prs) > 3:
+            problems.append(f"{where}.prs must be a list of at most 3")
+            prs = []
+        for k, p in enumerate(prs):
+            at = f"{where}.prs[{k}]"
+            if not isinstance(p, dict):
+                problems.append(f"{at} must be an object")
+                continue
+            if not isinstance(p.get("id"), str) or not PR_ID.fullmatch(p["id"]):
+                problems.append(f"{at}.id must be 1-15 letters, digits, :, - or _")
+            if "title" in p and not _text(p["title"], 47):
+                problems.append(f"{at}.title must be text of at most 47 bytes")
+            if "number" in p and not _whole(p["number"], 0):
+                problems.append(f"{at}.number must be a whole number >= 0")
+            if "ci" in p and p["ci"] not in CI_STATES:
+                problems.append(f"{at}.ci unknown: {p['ci']!r}")
+            if "review" in p and p["review"] not in REVIEWS:
+                problems.append(f"{at}.review unknown: {p['review']!r}")
+            if "age_s" in p and not _whole(p["age_s"], 0, 10**9):
+                problems.append(f"{at}.age_s must be a whole number 0 to 10^9")
+        labels = r.get("labels")
+        if labels is not None:
+            if not isinstance(labels, dict):
+                problems.append(f"{where}.labels must be an object")
+            else:
+                for key in ("open", "assigned", *TRIAGE_KEYS):
+                    if key in labels and not _whole(labels[key], 0, 10**9):
+                        problems.append(f"{where}.labels.{key} must be a whole number 0 to 10^9")
+                if "triage" in labels and not isinstance(labels["triage"], bool):
+                    problems.append(f"{where}.labels.triage must be true or false")
+        fw = r.get("firmware")
+        if fw is not None and (not isinstance(fw, dict) or not _text(fw.get("latest"), 15)
+                               or not _text(fw.get("board", ""), 15)):
+            problems.append(f"{where}.firmware needs 'latest' (and optionally 'board') of at most 15 bytes")
+    minutes = data.get("minutes")
+    if minutes is not None:
+        gh = minutes.get("github") if isinstance(minutes, dict) else None
+        if not isinstance(gh, dict):
+            problems.append("'minutes' must be an object with 'github'")
+        else:
+            for key in ("used", "included"):
+                if key in gh and not _whole(gh[key], 0, 10**9):
+                    problems.append(f"minutes.github.{key} must be a whole number 0 to 10^9, got {gh[key]!r}")
+    return problems
+
+
 def check_github(data: dict) -> list[str]:
     """What's wrong with a `github` payload, per PROTOCOL.md (empty list: nothing)."""
-    problems = []
+    problems = check_github_repos(data)
     if "user" in data and not isinstance(data["user"], str):
         problems.append("'user' must be a string")
     for key in ("total", "streak"):
