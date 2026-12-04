@@ -5,8 +5,13 @@ use serde_json::{Map, Value, json};
 
 use crate::config::Config;
 use crate::protocol::Message;
+use crate::text::{clip_utf8, printable};
 
 pub const MAX_SHORTCUTS: usize = 16;
+
+/// PROTOCOL.md `config`: an id the board can show is at most 23 bytes, and a label is cut to 23.
+pub const MAX_ID_BYTES: usize = 23;
+pub const MAX_LABEL_BYTES: usize = 23;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortcutKind {
@@ -76,11 +81,29 @@ pub fn shortcuts(cfg: &Config) -> Vec<Shortcut> {
         .collect()
 }
 
-/// PROTOCOL.md `config`: what the board's shortcut page shows.
+/// PROTOCOL.md `config`: what the board's shortcut page shows. The board hides an id over 23
+/// bytes or with control characters, so those are left out here (and logged); label and icon
+/// are cut to 23 bytes, so the message stays small whatever `config.toml` holds.
 pub fn config_message(list: &[Shortcut]) -> Message {
     let shortcuts: Vec<Value> = list
         .iter()
-        .map(|s| json!({"id": s.id, "label": s.label, "icon": s.icon}))
+        .filter(|s| {
+            let ok = s.id.len() <= MAX_ID_BYTES && !s.id.chars().any(char::is_control);
+            if !ok {
+                tracing::warn!(
+                    "shortcut {} has an id the board cannot show (over {MAX_ID_BYTES} bytes or a control character): not sent",
+                    printable(&s.id, 32)
+                );
+            }
+            ok
+        })
+        .map(|s| {
+            json!({
+                "id": s.id,
+                "label": clip_utf8(&s.label, MAX_LABEL_BYTES),
+                "icon": clip_utf8(&s.icon, MAX_LABEL_BYTES),
+            })
+        })
         .collect();
     let mut data = Map::new();
     data.insert("shortcuts".into(), Value::Array(shortcuts));
@@ -208,5 +231,51 @@ kind = "teleport"
                 item["id"].is_string() && item["label"].is_string() && item["icon"].is_string()
             );
         }
+    }
+
+    fn sc(id: &str, label: &str) -> Shortcut {
+        Shortcut {
+            id: id.into(),
+            label: label.into(),
+            kind: ShortcutKind::Lock,
+            target: "secret-target".into(),
+            icon: label.into(),
+        }
+    }
+
+    #[test]
+    fn sixteen_long_labels_are_cut_and_the_message_fits_a_frame() {
+        let list: Vec<Shortcut> = (0..16)
+            .map(|i| sc(&format!("s{i}"), &"é".repeat(5000)))
+            .collect();
+        let m = config_message(&list);
+        let items = m.data["shortcuts"].as_array().unwrap();
+        assert_eq!(items.len(), 16);
+        for item in items {
+            for k in ["label", "icon"] {
+                let t = item[k].as_str().unwrap();
+                assert!(t.len() <= 23 && t.chars().all(|c| c == 'é'), "{k}: {t:?}");
+            }
+        }
+        assert!(m.encode().len() <= crate::protocol::MAX_TEXT_FRAME);
+    }
+
+    #[test]
+    fn ids_the_board_would_hide_are_not_sent() {
+        let list = vec![
+            sc("ok", "A"),
+            sc(&"x".repeat(23), "exactly 23"),
+            sc(&"x".repeat(24), "too long"),
+            sc("a\nb", "newline"),
+            sc("a\u{7f}b", "delete"),
+        ];
+        let m = config_message(&list);
+        let ids: Vec<&str> = m.data["shortcuts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, ["ok", "xxxxxxxxxxxxxxxxxxxxxxx"]);
     }
 }

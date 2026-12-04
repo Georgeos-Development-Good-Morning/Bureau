@@ -30,6 +30,35 @@ fn check_url(target: &str) -> Result<&str, ActionError> {
     Ok(url)
 }
 
+/// The program of a command line, by the `CommandLineToArgvW` rules for the first word: inside
+/// double quotes up to the closing quote (no escapes), otherwise up to the first space or tab.
+/// None for an empty line or an empty program. Pure, so it is tested on every OS.
+pub fn first_arg(line: &str) -> Option<String> {
+    let line = line.trim_start_matches([' ', '\t']);
+    let first = if let Some(rest) = line.strip_prefix('"') {
+        rest.split('"').next().unwrap_or("")
+    } else {
+        line.split([' ', '\t']).next().unwrap_or("")
+    };
+    (!first.is_empty()).then(|| first.to_string())
+}
+
+/// A command line whose program is an unquoted path with a space in it
+/// (`C:\Program Files\X\x.exe --a`): Windows would try `C:\Program` first. `bureau doctor`
+/// warns about it; running it fails with "not found" instead of starting something else.
+pub fn unquoted_path_with_space(line: &str) -> bool {
+    let line = line.trim();
+    if line.starts_with('"') {
+        return false;
+    }
+    let lower = line.to_ascii_lowercase();
+    let Some(end) = lower.find(".exe") else {
+        return false;
+    };
+    let path = &line[..end];
+    path.contains([' ', '\t']) && path.contains(['\\', '/'])
+}
+
 /// `run` only means the shortcut started (the browser was asked, the process was created): the
 /// board says "Started", never "Done". Nothing here goes through a shell.
 pub trait ShortcutRunner: Send + Sync + 'static {
@@ -183,6 +212,40 @@ mod tests {
             .is_err(),
             "too long"
         );
+    }
+
+    #[test]
+    fn the_program_is_the_first_word_by_the_argv_rules() {
+        assert_eq!(first_arg("code --new-window").as_deref(), Some("code"));
+        assert_eq!(first_arg("  code\t-n").as_deref(), Some("code"));
+        assert_eq!(
+            first_arg(r#""C:\Program Files\X\x.exe" --a"#).as_deref(),
+            Some(r"C:\Program Files\X\x.exe")
+        );
+        assert_eq!(
+            first_arg(r"C:\Program Files\X\x.exe --a").as_deref(),
+            Some(r"C:\Program"),
+            "unquoted: ends at the first space"
+        );
+        assert_eq!(first_arg(r#""a b"c d"#).as_deref(), Some("a b"));
+        assert_eq!(
+            first_arg(r#""unterminated path"#).as_deref(),
+            Some("unterminated path")
+        );
+        assert_eq!(first_arg(""), None);
+        assert_eq!(first_arg("   "), None);
+        assert_eq!(first_arg(r#""" x"#), None, "an empty quoted program");
+    }
+
+    #[test]
+    fn an_unquoted_path_with_spaces_is_spotted() {
+        assert!(unquoted_path_with_space(r"C:\Program Files\X\x.exe --a"));
+        assert!(!unquoted_path_with_space(
+            r#""C:\Program Files\X\x.exe" --a"#
+        ));
+        assert!(!unquoted_path_with_space(r"C:\Tools\x.exe --a b"));
+        assert!(!unquoted_path_with_space("code --new-window"));
+        assert!(!unquoted_path_with_space("my tool.exe"), "no path part");
     }
 
     #[test]

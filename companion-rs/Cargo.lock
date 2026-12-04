@@ -96,6 +96,7 @@ dependencies = [
  "bureau-providers",
  "clap",
  "futures-util",
+ "serde_json",
  "tempfile",
  "thiserror",
  "tokio",

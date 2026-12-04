@@ -44,7 +44,9 @@ pub struct Dispatcher {
     runner: Arc<dyn ShortcutRunner>,
     media: Option<Arc<dyn MediaProvider>>,
     media_state: MediaState,
-    media_refresh: Option<Refresher>,
+    /// Per session (the feeds are rebuilt for each one); everything else here lives as long as
+    /// the process, so a board that reconnects does not get fresh allowances.
+    media_refresh: Mutex<Option<Refresher>>,
     limiter: Mutex<RateLimiter>,
     timeout: Duration,
     shortcut_gate: Gate,
@@ -64,12 +66,17 @@ impl Dispatcher {
             runner,
             media,
             media_state,
-            media_refresh,
+            media_refresh: Mutex::new(media_refresh),
             limiter: Mutex::new(RateLimiter::default()),
             timeout: ACTION_TIMEOUT,
             shortcut_gate: Gate::default(),
             media_gate: Gate::default(),
         }
+    }
+
+    /// The current session's media refresher (None between sessions).
+    pub fn set_refresher(&self, refresh: Option<Refresher>) {
+        *self.media_refresh.lock().unwrap_or_else(|e| e.into_inner()) = refresh;
     }
 
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
@@ -151,7 +158,12 @@ impl Dispatcher {
                 MediaAction::Volume(p) => provider.set_volume(p),
             })
             .await;
-        if let Some(refresh) = &self.media_refresh {
+        let refresh = self
+            .media_refresh
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(refresh) = refresh {
             refresh.refresh(); // the board should see the change now, not at the next heartbeat
         }
         result

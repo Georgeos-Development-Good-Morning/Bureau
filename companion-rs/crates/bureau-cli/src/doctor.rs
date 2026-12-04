@@ -5,8 +5,10 @@ use std::path::Path;
 use bureau_core::config::Config;
 use bureau_core::lock::{InstanceLock, LOCK_NAME};
 use bureau_core::secrets::SECRETS;
+use bureau_core::shortcuts::{Shortcut, ShortcutKind, shortcuts};
 use bureau_core::text::printable;
 use bureau_core::tls::{fingerprint, load_cert};
+use bureau_providers::shortcut::unquoted_path_with_space;
 use bureau_providers::{NowPlaying, Stats, system_stats_sources};
 
 pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
@@ -57,9 +59,23 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
         Ok(None) => println!("Companion   running (companion.lock is held)"),
         Err(e) => println!("Companion   {e}"),
     }
+    for id in risky_commands(&shortcuts(cfg)) {
+        println!(
+            "Shortcuts   warning: command shortcut {} runs an unquoted path with a space; quote the program",
+            printable(&id, 32)
+        );
+    }
     readings();
     media();
     std::process::ExitCode::SUCCESS
+}
+
+/// Ids of `command` shortcuts whose program is an unquoted path with spaces (never the target).
+fn risky_commands(list: &[Shortcut]) -> Vec<String> {
+    list.iter()
+        .filter(|s| s.kind == ShortcutKind::Command && unquoted_path_with_space(&s.target))
+        .map(|s| s.id.clone())
+        .collect()
 }
 
 /// What this computer reports, with one sample of each value. Two reads a second apart, as the
@@ -169,6 +185,31 @@ fn media_line(np: &NowPlaying) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn doctor_names_risky_command_shortcuts_by_id_only() {
+        let mk = |id: &str, kind, target: &str| Shortcut {
+            id: id.into(),
+            label: id.into(),
+            kind,
+            target: target.into(),
+            icon: String::new(),
+        };
+        let list = [
+            mk(
+                "bad",
+                ShortcutKind::Command,
+                r"C:\Program Files\X\x.exe --a",
+            ),
+            mk(
+                "good",
+                ShortcutKind::Command,
+                r#""C:\Program Files\X\x.exe" --a"#,
+            ),
+            mk("app", ShortcutKind::App, r"C:\Program Files\X\x.exe"),
+        ];
+        assert_eq!(risky_commands(&list), ["bad"]);
+    }
 
     #[test]
     fn media_text_from_the_player_cannot_move_the_cursor_or_forge_lines() {

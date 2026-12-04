@@ -32,17 +32,42 @@ pub struct Assembly {
     /// The `[[shortcuts]]` of config.toml: the only things the board can ask to start.
     shortcuts: Vec<Shortcut>,
     runner: Option<Arc<dyn ShortcutRunner>>,
+    /// Built once: its rate limiter and stuck-worker gates must outlive a session, or a board
+    /// that reconnects after each burst would get fresh allowances. Only the media refresher
+    /// (tied to a session's feeds) is swapped in by `parts`.
+    dispatcher: Option<Arc<Dispatcher>>,
 }
 
 impl Assembly {
     pub fn new(stats: Option<StatsFeed>, cfg: &Config) -> Self {
+        Self::with_parts(stats, cfg, system_media(), system_shortcuts())
+    }
+
+    fn with_parts(
+        stats: Option<StatsFeed>,
+        cfg: &Config,
+        media: Option<Arc<dyn MediaProvider>>,
+        runner: Option<Arc<dyn ShortcutRunner>>,
+    ) -> Self {
+        let state = MediaState::default();
+        let shortcuts = shortcuts(cfg);
+        let dispatcher = runner.as_ref().map(|runner| {
+            Arc::new(Dispatcher::new(
+                shortcuts.clone(),
+                runner.clone(),
+                media.clone(),
+                state.clone(),
+                None,
+            ))
+        });
         Self {
             stats,
-            media: system_media(),
+            media,
             signal: CoverSignal::new(),
-            state: MediaState::default(),
-            shortcuts: shortcuts(cfg),
-            runner: system_shortcuts(),
+            state,
+            shortcuts,
+            runner,
+            dispatcher,
         }
     }
 
@@ -74,14 +99,10 @@ impl Assembly {
             // Python advertised `shortcuts` whenever the runner existed, whatever the list held.
             extra_caps = runner.capabilities();
             config = Some(config_message(&self.shortcuts));
-            let dispatcher = Dispatcher::new(
-                self.shortcuts.clone(),
-                runner.clone(),
-                self.media.clone(),
-                self.state.clone(),
-                feeds.refresher("media"),
-            );
-            handler = handler.with_dispatcher(Arc::new(dispatcher));
+            if let Some(dispatcher) = &self.dispatcher {
+                dispatcher.set_refresher(feeds.refresher("media"));
+                handler = handler.with_dispatcher(dispatcher.clone());
+            }
         }
         Parts {
             feeds,
@@ -91,5 +112,62 @@ impl Assembly {
             },
             extra_caps,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bureau_core::config::parse;
+    use bureau_core::feed::Outgoing;
+    use bureau_core::session::BoardHandler;
+    use bureau_providers::shortcut::tests_support::NoopRunner;
+    use serde_json::json;
+
+    fn assembly() -> Assembly {
+        let cfg = parse("[[shortcuts]]\nid = \"a\"\nkind = \"lock\"\n").unwrap();
+        Assembly::with_parts(None, &cfg, None, Some(Arc::new(NoopRunner)))
+    }
+
+    async fn tap(handler: &Arc<dyn BoardHandler>) -> serde_json::Value {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let data = json!({"kind": "shortcut", "id": "a"});
+        handler.handle(
+            bureau_core::protocol::Message::new("action", data.as_object().unwrap().clone()),
+            tx,
+        );
+        match tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Outgoing::Json(m) => serde_json::Value::Object(m.data),
+            _ => panic!("a JSON reply"),
+        }
+    }
+
+    #[tokio::test]
+    async fn two_sessions_share_the_limiter() {
+        let asm = assembly();
+        let (first, second) = (asm.parts(), asm.parts());
+        assert_eq!(tap(&first.extras.handler).await["ok"], json!(true));
+        // a new session straight after: the same shortcut is still "too soon"
+        assert_eq!(
+            tap(&second.extras.handler).await["error"],
+            json!("too soon")
+        );
+    }
+
+    #[test]
+    fn every_session_gets_the_one_dispatcher() {
+        let asm = assembly();
+        let before = Arc::strong_count(asm.dispatcher.as_ref().unwrap());
+        let parts = [asm.parts(), asm.parts()];
+        assert_eq!(
+            Arc::strong_count(asm.dispatcher.as_ref().unwrap()),
+            before + 2,
+            "each handler holds the same one"
+        );
+        drop(parts);
     }
 }

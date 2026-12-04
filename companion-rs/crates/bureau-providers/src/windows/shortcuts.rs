@@ -5,23 +5,34 @@
 //! not exist): none of them locks the screen, types, or opens anything.
 
 use std::mem::size_of;
+use std::path::Path;
+use std::sync::Once;
 
 use bureau_core::actions::ActionError;
 use windows::Win32::Foundation::CloseHandle;
+use windows::Win32::Storage::FileSystem::{SearchPathW, SetSearchPathMode};
+use windows::Win32::System::Com::{
+    COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+};
 use windows::Win32::System::Shutdown::LockWorkStation;
 use windows::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
+};
+use windows::Win32::System::WindowsProgramming::{
+    BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE, BASE_SEARCH_PATH_PERMANENT,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, SendInput, VIRTUAL_KEY, VkKeyScanW,
 };
-use windows::Win32::UI::Shell::{SEE_MASK_FLAG_NO_UI, SHELLEXECUTEINFOW, ShellExecuteExW};
+use windows::Win32::UI::Shell::{
+    SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+};
 use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 use windows::core::{PCWSTR, PWSTR, w};
 
 use crate::keys::key_events;
-use crate::shortcut::ShortcutRunner;
+use crate::shortcut::{ShortcutRunner, first_arg};
 
 pub struct WindowsShortcuts;
 
@@ -48,19 +59,44 @@ fn reason_for(code: u32) -> ActionError {
 
 /// `ShellExecuteExW` with "open": a path, a registered name ("notepad"), a URL, or a scheme
 /// ("spotify:", "ms-settings:"). `SEE_MASK_FLAG_NO_UI` keeps Windows from popping its own error
-/// box. The target is one string handed to the shell API, never to a command interpreter.
+/// box; `SEE_MASK_NOASYNC` makes it finish its work before the call returns, so nothing is
+/// left running on a thread that is about to end. The target is one string handed to the shell
+/// API, never to a command interpreter.
+///
+/// The shell wants COM, which a pool thread has not set up: the call gets a thread of its own
+/// (apartment-threaded, no OLE1 DDE), joined here. The caller's worker gate and time limit
+/// therefore still cover it.
 fn shell_open(target: &str) -> Result<(), ActionError> {
+    let target = target.to_owned();
+    std::thread::Builder::new()
+        .name("bureau-shell-open".into())
+        .spawn(move || shell_open_here(&target))
+        .map_err(|_| ActionError::new("failed"))?
+        .join()
+        .unwrap_or_else(|_| Err(ActionError::new("failed")))
+}
+
+fn shell_open_here(target: &str) -> Result<(), ActionError> {
+    // SAFETY: balanced below; this thread does nothing else with COM.
+    let init = unsafe { CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) };
+    if init.is_err() {
+        tracing::debug!("CoInitializeEx: {init:?}");
+        return Err(ActionError::new("failed"));
+    }
     let file = wide(target);
     let mut info = SHELLEXECUTEINFOW {
         cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
-        fMask: SEE_MASK_FLAG_NO_UI,
+        fMask: SEE_MASK_FLAG_NO_UI | SEE_MASK_NOASYNC,
         lpVerb: w!("open"),
         lpFile: PCWSTR(file.as_ptr()),
         nShow: SW_SHOWNORMAL.0,
         ..Default::default()
     };
     // SAFETY: `info` is fully initialised and `file` outlives the call.
-    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| reason_for(e.code().0 as u32))
+    let result = unsafe { ShellExecuteExW(&mut info) }.map_err(|e| reason_for(e.code().0 as u32));
+    // SAFETY: pairs the successful CoInitializeEx above.
+    unsafe { CoUninitialize() };
+    result
 }
 
 /// Everything down in the order given, then everything up in reverse (see `key_events`).
@@ -89,9 +125,56 @@ fn build_inputs(vks: &[u8]) -> Vec<INPUT> {
         .collect()
 }
 
+/// Called once, before the first search: current directory searched last, and the mode kept.
+fn safe_search_mode() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        // SAFETY: a process-wide flag, set once.
+        if let Err(e) = unsafe {
+            SetSearchPathMode(BASE_SEARCH_PATH_ENABLE_SAFE_SEARCHMODE | BASE_SEARCH_PATH_PERMANENT)
+        } {
+            tracing::debug!("SetSearchPathMode: {e}");
+        }
+    });
+}
+
+/// The file `name` (a program from a command line) is, or None: an absolute path as given if
+/// it is a file, anything else looked up by `SearchPathW` (".exe" added when it has no
+/// extension), in the safe order, never as a part of a longer path.
+fn resolve_program(name: &str) -> Option<Vec<u16>> {
+    safe_search_mode();
+    if Path::new(name).is_absolute() {
+        return Path::new(name).is_file().then(|| wide(name));
+    }
+    let name_w = wide(name);
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: NUL-terminated inputs and a buffer of the length given.
+    let n = unsafe {
+        SearchPathW(
+            PCWSTR::null(),
+            PCWSTR(name_w.as_ptr()),
+            w!(".exe"),
+            Some(&mut buf),
+            None,
+        )
+    } as usize;
+    if n == 0 || n >= buf.len() {
+        return None;
+    }
+    buf.truncate(n);
+    buf.push(0);
+    Some(buf)
+}
+
 /// `CreateProcessW` on the line, whole: no `cmd.exe`, nothing re-parses `&` or `|`. The program
-/// is the line's first word, found as Windows finds it. We don't wait for the process.
+/// is the line's first word (by the `CommandLineToArgvW` rules), resolved here and passed as
+/// the application name, so Windows never guesses it from the line: an unquoted
+/// `C:\Program Files\X\x.exe` is looked for as `C:\Program`, which does not exist, and fails.
+/// We don't wait for the process.
 fn create_process(line: &str) -> Result<(), ActionError> {
+    let program = first_arg(line)
+        .and_then(|p| resolve_program(&p))
+        .ok_or_else(|| ActionError::new("not found"))?;
     let mut command = wide(line); // CreateProcessW may write into this buffer
     let startup = STARTUPINFOW {
         cb: size_of::<STARTUPINFOW>() as u32,
@@ -101,7 +184,7 @@ fn create_process(line: &str) -> Result<(), ActionError> {
     // SAFETY: a mutable NUL-terminated line, initialised structs, handles closed below.
     let started = unsafe {
         CreateProcessW(
-            PCWSTR::null(),
+            PCWSTR(program.as_ptr()),
             Some(PWSTR(command.as_mut_ptr())),
             None,
             None,
@@ -197,6 +280,30 @@ mod tests {
         assert_eq!(
             shape,
             [(0x11, 0), (0x25, ext), (0x25, ext | up), (0x11, up)]
+        );
+    }
+
+    #[test]
+    fn programs_resolve_to_a_file_and_never_by_prefix() {
+        assert!(
+            resolve_program("cmd").is_some(),
+            "found in the system folder"
+        );
+        assert!(resolve_program("notepad.exe").is_some());
+        assert!(resolve_program("bureau-no-such-program-7f3a").is_none());
+        assert!(resolve_program(r"C:\bureau-test-no-such-folder-7f3a\x.exe").is_none());
+        assert!(
+            resolve_program(r"C:\Windows").is_none(),
+            "a folder is not a program"
+        );
+    }
+
+    /// Starts nothing: `C:\Program` is not a file, so the unquoted form fails closed.
+    #[test]
+    fn an_unquoted_path_with_a_space_does_not_start_a_prefix() {
+        assert_eq!(
+            WindowsShortcuts.run_command(r"C:\Program Files\bureau-test-no-such\x.exe --a"),
+            Err(ActionError::new("not found"))
         );
     }
 

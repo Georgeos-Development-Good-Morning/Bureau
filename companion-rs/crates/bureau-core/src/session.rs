@@ -88,6 +88,22 @@ pub struct Extras {
     pub handler: Arc<dyn BoardHandler>,
 }
 
+/// The text of `m`, unless it is over the board's frame limit: the board drops the connection
+/// on a text frame over its limit, and would again at every reconnect, so it is refused here.
+fn within_frame_limit(m: &Message) -> Option<String> {
+    let text = m.encode();
+    if text.len() > MAX_TEXT_FRAME {
+        tracing::warn!(
+            "not sending a {} message of {} bytes: over the board's {} byte limit",
+            crate::text::printable(&m.kind, 32),
+            text.len(),
+            MAX_TEXT_FRAME
+        );
+        return None;
+    }
+    Some(text)
+}
+
 pub async fn run<S>(
     ws: S,
     hello: Message,
@@ -154,7 +170,8 @@ where
     );
     let started = Instant::now();
     if let Some(config) = &extras.config
-        && let Err(e) = send(&mut ws, Ws::text(config.encode())).await
+        && let Some(text) = within_frame_limit(config)
+        && let Err(e) = send(&mut ws, Ws::text(text)).await
     {
         return SessionResult {
             end: End::Lost(e),
@@ -177,18 +194,7 @@ where
                 let Some(out) = out else { break End::Closed };
                 let frame = match out {
                     Outgoing::Json(m) => {
-                        let text = m.encode();
-                        // The board drops the connection on a text frame over its limit, and
-                        // would again at every reconnect: refuse it here instead.
-                        if text.len() > MAX_TEXT_FRAME {
-                            tracing::warn!(
-                                "not sending a {} message of {} bytes: over the board's {} byte limit",
-                                crate::text::printable(&m.kind, 32),
-                                text.len(),
-                                MAX_TEXT_FRAME
-                            );
-                            continue;
-                        }
+                        let Some(text) = within_frame_limit(&m) else { continue };
                         Ws::text(text)
                     }
                     Outgoing::Binary(b) => Ws::binary(b),
