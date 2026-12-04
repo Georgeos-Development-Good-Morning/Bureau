@@ -1,6 +1,7 @@
 use clap::{Parser, Subcommand};
 
 mod assemble;
+mod claude_hook;
 mod console;
 mod doctor;
 mod firmware;
@@ -70,6 +71,37 @@ enum Command {
         #[arg(long)]
         check: bool,
     },
+    /// What Claude Code runs on every prompt and tool call (reads stdin, prints nothing)
+    ClaudeHook,
+    /// What Claude Code runs to draw its status line (records usage, prints a line)
+    ClaudeStatusline {
+        /// Run your previous status-line command and print its output instead
+        #[arg(long)]
+        then: Option<String>,
+    },
+}
+
+/// The Claude Code hooks are handled before anything else starts (no logging, no config, no
+/// runtime): they must be fast and silent, and exit 0 whatever happens. The command is the first
+/// argument that isn't a global option, so `bureau --host x claude-hook` works too.
+fn claude_command(args: &[std::ffi::OsString]) -> Option<std::process::ExitCode> {
+    let mut rest = args.iter().skip(1).peekable();
+    while let Some(arg) = rest.next() {
+        let text = arg.to_string_lossy();
+        match text.as_ref() {
+            "--host" | "--port" => {
+                rest.next();
+            }
+            t if t.starts_with("--host=") || t.starts_with("--port=") => {}
+            "claude-hook" => return Some(claude_hook::hook_main()),
+            "claude-statusline" => {
+                let args: Vec<String> = rest.map(|a| a.to_string_lossy().into_owned()).collect();
+                return Some(claude_hook::statusline_main(&args));
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn computer_name() -> String {
@@ -93,6 +125,10 @@ fn os_name() -> &'static str {
 }
 
 fn main() -> std::process::ExitCode {
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    if let Some(code) = claude_command(&args) {
+        return code;
+    }
     // First, while the process has one thread: what the companion starts must not inherit its
     // secrets (see `take_env_secrets`).
     bureau_core::secrets::take_env_secrets();
@@ -166,6 +202,15 @@ async fn real_main() -> std::process::ExitCode {
             exit_code(code)
         }
         Some(Command::SelfUpdate { check }) => self_update_command(&dir, &cfg, check).await,
+        // Normally handled in `main` before anything starts; here for completeness.
+        Some(Command::ClaudeHook) => claude_hook::hook_main(),
+        Some(Command::ClaudeStatusline { then }) => {
+            let args: Vec<String> = then
+                .into_iter()
+                .flat_map(|t| ["--then".to_string(), t])
+                .collect();
+            claude_hook::statusline_main(&args)
+        }
         None | Some(Command::Run) => {
             let board = BoardConfig {
                 host,

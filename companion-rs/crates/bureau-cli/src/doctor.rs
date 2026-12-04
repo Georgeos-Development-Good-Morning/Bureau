@@ -69,6 +69,9 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
     for line in lights_lines(cfg) {
         println!("{line}");
     }
+    for line in claude_lines(dir, cfg) {
+        println!("{line}");
+    }
     readings();
     media();
     std::process::ExitCode::SUCCESS
@@ -118,6 +121,22 @@ fn lights_lines(cfg: &Config) -> Vec<String> {
         );
     }
     out
+}
+
+/// The `Claude` lines: whether the hooks have a spool to write to, and what is waiting in it,
+/// without reading it away.
+fn claude_lines(dir: &Path, cfg: &Config) -> Vec<String> {
+    use bureau_core::claude_tracker::{ClaudeConfig, NoFocus, Tracker};
+    let claude = ClaudeConfig::from_config(&cfg.rest, dir);
+    if !claude.enabled {
+        return vec!["Claude      off ([claude] enabled = true in config.toml turns it on)".into()];
+    }
+    let tracker = Tracker::new(claude, std::sync::Arc::new(NoFocus));
+    tracker
+        .doctor(bureau_core::claude::now_seconds())
+        .into_iter()
+        .map(|(k, v)| format!("Claude      {k}: {v}"))
+        .collect()
 }
 
 /// Ids of `command` shortcuts whose program is an unquoted path with spaces (never the target).

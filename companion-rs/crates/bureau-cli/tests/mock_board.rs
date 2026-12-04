@@ -110,3 +110,84 @@ fn run_sends_a_lights_message_the_mock_board_accepts() {
         "the mock board found a problem:\n{all}"
     );
 }
+
+#[test]
+#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
+fn a_claude_hook_run_reaches_the_mock_board_as_a_valid_claude_message() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let mut mock = start_mock(tmp.path(), false, &["--token", "dev"]);
+    let (port, tls_dir) = (mock.port, mock.tls_dir.clone());
+
+    std::fs::copy(tls_dir.join("board.crt"), config_dir.join("board-cert.pem")).unwrap();
+    std::fs::write(
+        config_dir.join("config.toml"),
+        format!("[board]\nhost = \"127.0.0.1\"\ntls_port = {port}\n\n[claude]\nenabled = true\n"),
+    )
+    .unwrap();
+
+    let companion = Command::new(env!("CARGO_BIN_EXE_bureau"))
+        .arg("run")
+        .env("BUREAU_CONFIG_DIR", &config_dir)
+        .env("BUREAU_TOKEN", "dev")
+        .env("RUST_LOG", "info")
+        .spawn()
+        .unwrap();
+    let companion = Kill {
+        child: companion,
+        group: false,
+    };
+    // The companion makes the spool folder when it starts; the hooks write once it is there.
+    let spool = config_dir.join("claude-spool");
+    for _ in 0..100 {
+        if spool.is_dir() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(spool.is_dir(), "the companion never made its spool folder");
+    for event in [
+        r#"{"session_id":"3f2a91c0-aaaa","hook_event_name":"UserPromptSubmit","cwd":"/home/u/bureau","prompt":"SECRET-PROMPT"}"#,
+        r#"{"session_id":"3f2a91c0-aaaa","hook_event_name":"PermissionRequest","cwd":"/home/u/bureau","tool_name":"Bash","tool_input":{"command":"SECRET-ARG"}}"#,
+    ] {
+        // The very binary Claude Code runs (`bureau claude-hook`): silent, exit 0.
+        let mut hook = Command::new(env!("CARGO_BIN_EXE_bureau"))
+            .arg("claude-hook")
+            .env("BUREAU_CONFIG_DIR", &config_dir)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        hook.stdin
+            .take()
+            .unwrap()
+            .write_all(event.as_bytes())
+            .unwrap();
+        let out = hook.wait_with_output().unwrap();
+        assert!(out.status.success() && out.stdout.is_empty() && out.stderr.is_empty());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    mock.drain(Duration::from_secs(5));
+    drop(companion);
+
+    let all = mock.lines.join("\n");
+    assert!(
+        mock.lines
+            .iter()
+            .any(|l| l.contains("bureau") && l.contains("permission (Bash)")),
+        "the mock board saw no permission session:\n{all}"
+    );
+    assert!(
+        !all.contains("SECRET"),
+        "text from the hook payload leaked:\n{all}"
+    );
+    assert!(
+        !all.contains("PROTOCOL VIOLATION"),
+        "the mock board found a problem:\n{all}"
+    );
+}

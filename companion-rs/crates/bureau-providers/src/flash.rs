@@ -1,0 +1,218 @@
+//! The lights that turn a colour when an agent session needs you (app.py `_light_alert`):
+//! orange when a session starts needing you, red when the current session's usage reaches
+//! `usage_alert_pct`, for a few seconds, then back to their own colour. The flash runs on its own
+//! thread so nothing else waits for it.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bureau_core::claude_tracker::State;
+
+use crate::lights::{ALERT_HOLD, ALERT_RGB, Lights, USAGE_RGB};
+
+/// The lights turn red at most this often, however many sessions ask.
+pub const ALERT_GAP: Duration = Duration::from_secs(20);
+
+#[derive(Default)]
+struct Pending {
+    /// The usage alert waits its turn rather than being dropped: it comes once per 5-hour window.
+    usage: bool,
+    last: Option<Instant>,
+}
+
+pub struct FlashLights {
+    lights: Arc<Lights>,
+    ids: Vec<String>,
+    usage_pct: u32,
+    pending: Mutex<Pending>,
+    busy: Arc<AtomicBool>,
+    hold: Duration,
+    sleep: Arc<dyn Fn(Duration) + Send + Sync>,
+}
+
+impl FlashLights {
+    /// None when no `flash_lights` are configured or there are no lights at all.
+    pub fn new(lights: Option<Arc<Lights>>, ids: Vec<String>, usage_pct: u32) -> Option<Arc<Self>> {
+        let lights = lights.filter(|l| !l.is_empty())?;
+        (!ids.is_empty()).then(|| {
+            Arc::new(Self {
+                lights,
+                ids,
+                usage_pct,
+                pending: Mutex::default(),
+                busy: Arc::default(),
+                hold: ALERT_HOLD,
+                sleep: Arc::new(std::thread::sleep),
+            })
+        })
+    }
+
+    /// One round's alerts: what to do with them, now (Python's `_light_alert`).
+    pub fn alert(&self, alerts: &[(String, State)], usage_hit: bool) {
+        let now = Instant::now();
+        let (rgb, why) = {
+            let mut p = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            p.usage = p.usage || usage_hit;
+            if self.busy.load(Ordering::Acquire) {
+                return;
+            }
+            let chosen = if p.usage {
+                p.usage = false;
+                (
+                    USAGE_RGB,
+                    format!("the current session is at {} %", self.usage_pct),
+                )
+            } else if !alerts.is_empty()
+                && p.last.is_none_or(|t| now.duration_since(t) >= ALERT_GAP)
+            {
+                (ALERT_RGB, "an agent session needs you".to_string())
+            } else {
+                return;
+            };
+            p.last = Some(now);
+            chosen
+        };
+        if self.busy.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (lights, ids, busy, hold, sleep) = (
+            self.lights.clone(),
+            self.ids.clone(),
+            self.busy.clone(),
+            self.hold,
+            self.sleep.clone(),
+        );
+        let spawned = std::thread::Builder::new()
+            .name("light-alert".into())
+            .spawn(move || {
+                let done = lights.alert(&ids, rgb, hold, &*sleep);
+                busy.store(false, Ordering::Release);
+                // Only ids from the user's own config.toml.
+                tracing::info!(
+                    "lights {} changed colour: {why}",
+                    if done.is_empty() {
+                        "(none could)".to_string()
+                    } else {
+                        done.join(", ")
+                    }
+                );
+            });
+        if spawned.is_err() {
+            self.busy.store(false, Ordering::Release);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::govee::Hue;
+    use crate::lights::{LightKind, Restore};
+    use bureau_core::actions::ActionError;
+    use bureau_core::lights::{LightConfig, Request};
+    use serde_json::{Map, Value};
+
+    /// Knows every light's colour; remembers the colours it was told to show.
+    #[derive(Default)]
+    struct Recorder(Mutex<Vec<(u8, u8, u8)>>);
+    impl LightKind for Recorder {
+        fn kind(&self) -> &'static str {
+            "govee"
+        }
+        fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
+            Map::new()
+        }
+        fn tap(&self, _c: &LightConfig, _r: &Request) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn colour_state(&self, _c: &LightConfig, _now: Instant) -> Option<Restore> {
+            Some(Restore {
+                on: true,
+                hue: Hue::Color(9, 9, 9),
+            })
+        }
+        fn show(&self, _c: &LightConfig, hue: Hue) {
+            if let Hue::Color(r, g, b) = hue {
+                self.0.lock().unwrap().push((r, g, b));
+            }
+        }
+    }
+
+    fn flash() -> (Arc<FlashLights>, Arc<Recorder>) {
+        let kind = Arc::new(Recorder::default());
+        let cfg = LightConfig {
+            id: "desk".into(),
+            name: "Desk".into(),
+            kind: "govee".into(),
+            ip: "10.0.0.5".into(),
+            ..LightConfig::default()
+        };
+        let lights = Arc::new(Lights::new(vec![cfg], vec![kind.clone()]));
+        let mut f =
+            Arc::try_unwrap(FlashLights::new(Some(lights), vec!["desk".into()], 90).unwrap())
+                .ok()
+                .unwrap();
+        f.sleep = Arc::new(|_| {});
+        (Arc::new(f), kind)
+    }
+
+    fn settle(f: &FlashLights) {
+        for _ in 0..200 {
+            if !f.busy.load(Ordering::Acquire) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the flash never ended");
+    }
+
+    fn need() -> Vec<(String, State)> {
+        vec![("1e98f4c7".into(), State::Permission)]
+    }
+
+    #[test]
+    fn a_session_needing_you_flashes_orange_then_goes_back() {
+        let (f, kind) = flash();
+        f.alert(&need(), false);
+        settle(&f);
+        assert_eq!(*kind.0.lock().unwrap(), [ALERT_RGB, (9, 9, 9), (9, 9, 9)]);
+    }
+
+    #[test]
+    fn alerts_come_at_most_every_twenty_seconds() {
+        let (f, kind) = flash();
+        f.alert(&need(), false);
+        settle(&f);
+        f.alert(&need(), false);
+        settle(&f);
+        assert_eq!(
+            kind.0.lock().unwrap().len(),
+            3,
+            "the second one was held back"
+        );
+    }
+
+    #[test]
+    fn the_usage_alert_is_red_and_waits_for_its_turn_instead_of_being_dropped() {
+        let (f, kind) = flash();
+        f.busy.store(true, Ordering::Release); // a flash is on
+        f.alert(&[], true);
+        assert!(kind.0.lock().unwrap().is_empty());
+        f.busy.store(false, Ordering::Release);
+        f.alert(&[], false); // the next round: it goes now
+        settle(&f);
+        assert_eq!(kind.0.lock().unwrap()[0], USAGE_RGB);
+        f.alert(&[], false);
+        settle(&f);
+        assert_eq!(kind.0.lock().unwrap().len(), 3, "once");
+    }
+
+    #[test]
+    fn without_lights_or_ids_there_is_nothing_to_flash() {
+        assert!(FlashLights::new(None, vec!["desk".into()], 90).is_none());
+        let kind = Arc::new(Recorder::default());
+        let lights = Arc::new(Lights::new(vec![], vec![kind]));
+        assert!(FlashLights::new(Some(lights), vec!["desk".into()], 90).is_none());
+    }
+}

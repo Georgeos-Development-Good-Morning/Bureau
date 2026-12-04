@@ -9,6 +9,8 @@ use bureau_core::actions::{
     ActionError, ActionKind, ActionRequest, MediaAction, RateLimiter, action_result, check_media,
     parse_media_id,
 };
+use bureau_core::claude::is_session_id;
+use bureau_core::claude_tracker::Claude;
 use bureau_core::feed::Refresher;
 use bureau_core::protocol::Message;
 use bureau_core::shortcuts::Shortcut;
@@ -82,11 +84,16 @@ pub struct Dispatcher {
     media_refresh: Mutex<Option<Refresher>>,
     lights: Option<Arc<Lights>>,
     lights_refresh: Mutex<Option<Refresher>>,
+    /// The Claude tracker "Show on PC" looks sessions up in; None: no session is known.
+    claude: Option<Arc<Claude>>,
+    /// When a session's window was last asked for (one a second, whoever asks).
+    agent_at: Mutex<Option<Instant>>,
     limiter: Mutex<RateLimiter>,
     timeout: Duration,
     shortcut_gate: Gate,
     media_gate: Gate,
     lights_gate: Gate,
+    agent_gate: Gate,
     /// One per configured light (an id the board makes up gets none).
     light_taps: Mutex<HashMap<String, TapBucket>>,
     warnings: WarnBudget,
@@ -120,8 +127,8 @@ impl ShortcutRunner for NoShortcuts {
 }
 
 impl Dispatcher {
-    /// Only lights (no shortcut runner on this OS): shortcuts and media answer "not supported".
-    pub fn for_lights(lights: Arc<Lights>) -> Self {
+    /// No shortcut runner and no media on this OS: those answer "not supported".
+    pub fn without_shortcuts() -> Self {
         Self::new(
             Vec::new(),
             Arc::new(NoShortcuts),
@@ -129,7 +136,17 @@ impl Dispatcher {
             MediaState::default(),
             None,
         )
-        .with_lights(lights)
+    }
+
+    /// Only lights (no shortcut runner on this OS): shortcuts and media answer "not supported".
+    pub fn for_lights(lights: Arc<Lights>) -> Self {
+        Self::without_shortcuts().with_lights(lights)
+    }
+
+    /// The tracker whose sessions an `agent` action may name.
+    pub fn with_claude(mut self, claude: Arc<Claude>) -> Self {
+        self.claude = Some(claude);
+        self
     }
 
     pub fn new(
@@ -147,11 +164,14 @@ impl Dispatcher {
             media_refresh: Mutex::new(media_refresh),
             lights: None,
             lights_refresh: Mutex::new(None),
+            claude: None,
+            agent_at: Mutex::new(None),
             limiter: Mutex::new(RateLimiter::default()),
             timeout: ACTION_TIMEOUT,
             shortcut_gate: Gate::default(),
             media_gate: Gate::default(),
             lights_gate: Gate::default(),
+            agent_gate: Gate::default(),
             light_taps: Mutex::new(HashMap::new()),
             warnings: WarnBudget::default(),
         }
@@ -200,8 +220,7 @@ impl Dispatcher {
             ActionKind::Media => self.media(&req.id).await,
             ActionKind::Shortcut => self.shortcut(&req.id).await,
             ActionKind::Light => self.light(&req.id).await,
-            // Stage D3 gives this its owner (the Claude tracker).
-            ActionKind::Agent => Err(ActionError::new("not supported")),
+            ActionKind::Agent => self.agent(&req.id).await,
         }
     }
 
@@ -311,6 +330,32 @@ impl Dispatcher {
             refresh.refresh(); // send the new state straight away, even after a failure
         }
         result
+    }
+
+    /// `show:<8 hex>`: brings that agent session's terminal window to the front. Only the
+    /// session's id comes from the board: the tracker looks it up in what its own hooks
+    /// recorded, so an id it doesn't know is refused and the window is found from process ids
+    /// the hook wrote, never from anything the board sent.
+    async fn agent(&self, id: &str) -> Result<(), ActionError> {
+        let (verb, sid) = id.split_once(':').unwrap_or((id, ""));
+        if verb != "show" || !is_session_id(sid) {
+            // only `show:<8 hex>` is a thing
+            self.warnings
+                .warn(format_args!("unknown agent action {}", printable(id, 32)));
+            return Err(ActionError::new("unknown id"));
+        }
+        {
+            let mut at = self.agent_at.lock().unwrap_or_else(|e| e.into_inner());
+            let now = Instant::now();
+            if at.is_some_and(|t| now.duration_since(t) < bureau_core::actions::SHORTCUT_GAP) {
+                return Err(ActionError::new("too soon"));
+            }
+            *at = Some(now);
+        }
+        let claude = self.claude.clone().ok_or(ActionError::new("unknown id"))?;
+        let permit = self.enter(&self.agent_gate)?;
+        let sid = sid.to_string();
+        self.blocking(permit, move || claude.show(&sid)).await
     }
 
     async fn media(&self, id: &str) -> Result<(), ActionError> {
@@ -626,12 +671,120 @@ mod tests {
         );
     }
 
+    /// A focus that records the windows it was asked to raise.
+    #[derive(Default)]
+    struct Windows {
+        shown: Mutex<Vec<Vec<u32>>>,
+        result: Option<ActionError>,
+    }
+    impl bureau_core::claude_tracker::Focus for Windows {
+        fn available(&self) -> bool {
+            true
+        }
+        fn foreground_pid(&self) -> Option<u32> {
+            None
+        }
+        fn matches_process(
+            &self,
+            _pid: u32,
+            _times: &std::collections::BTreeMap<String, u64>,
+        ) -> bool {
+            true
+        }
+        fn needs_times(&self) -> bool {
+            false
+        }
+        fn show(
+            &self,
+            pids: &[u32],
+            _times: &std::collections::BTreeMap<String, u64>,
+        ) -> Result<(), ActionError> {
+            self.shown.lock().unwrap().push(pids.to_vec());
+            self.result.map_or(Ok(()), Err)
+        }
+    }
+
+    /// A tracker that knows one session ("1e98f4c7", terminal process 77).
+    fn with_agent(focus: Arc<Windows>) -> Dispatcher {
+        use bureau_core::claude::Event;
+        let cfg = bureau_core::claude_tracker::ClaudeConfig::new(".".into());
+        let claude = Arc::new(Claude::new(cfg, focus));
+        claude.lock().apply(&Event {
+            ts: 1.0,
+            event: "Stop".into(),
+            session: Some("1e98f4c7".into()),
+            pids: Some(vec![77]),
+            ..Event::default()
+        });
+        dispatcher(Runner::default(), None, MediaState::default()).with_claude(claude)
+    }
+
     #[tokio::test]
-    async fn agents_are_not_supported_until_the_tracker_exists() {
+    async fn show_raises_the_window_of_a_session_the_tracker_knows() {
+        let focus = Arc::new(Windows::default());
+        let d = with_agent(focus.clone());
+        let r = result(d.handle(req(ActionKind::Agent, "show:1e98f4c7")).await);
+        assert_eq!(
+            (r["kind"].clone(), r["ok"].clone()),
+            (json!("agent"), json!(true))
+        );
+        assert_eq!(*focus.shown.lock().unwrap(), [vec![77]]);
+    }
+
+    #[tokio::test]
+    async fn show_refuses_malformed_and_unknown_ids_before_touching_a_window() {
+        let focus = Arc::new(Windows::default());
+        let d = with_agent(focus.clone());
+        for bad in [
+            "show:",
+            "show:1E98F4C7",
+            "show:1e98f4c7:x",
+            "show:1e98f4c",
+            "show:../../x",
+            "hide:1e98f4c7",
+            "1e98f4c7",
+            "",
+            "show:77",
+        ] {
+            assert_eq!(
+                result(d.handle(req(ActionKind::Agent, bad)).await)["error"],
+                json!("unknown id"),
+                "{bad:?}"
+            );
+        }
+        // well formed, but nobody's session
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(
+            result(d.handle(req(ActionKind::Agent, "show:deadbeef")).await)["error"],
+            json!("unknown id")
+        );
+        assert!(focus.shown.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn show_is_at_most_once_a_second_and_says_why_it_failed() {
+        let focus = Arc::new(Windows {
+            result: Some(ActionError::new("not found")),
+            ..Windows::default()
+        });
+        let d = with_agent(focus.clone());
+        assert_eq!(
+            result(d.handle(req(ActionKind::Agent, "show:1e98f4c7")).await)["error"],
+            json!("not found")
+        );
+        assert_eq!(
+            result(d.handle(req(ActionKind::Agent, "show:1e98f4c7")).await)["error"],
+            json!("too soon")
+        );
+        assert_eq!(focus.shown.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn without_a_tracker_no_session_is_known() {
         let d = dispatcher(Runner::default(), None, MediaState::default());
         assert_eq!(
             result(d.handle(req(ActionKind::Agent, "show:abcd1234")).await)["error"],
-            json!("not supported")
+            json!("unknown id")
         );
     }
 

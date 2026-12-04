@@ -31,7 +31,7 @@ use bureau_core::throttle::WarnBudget;
 use serde_json::{Map, Value, json};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
-use crate::lights::LightKind;
+use crate::lights::{LightKind, Restore};
 
 pub const GOVEE_SCAN: SocketAddr =
     SocketAddr::new(IpAddr::V4(Ipv4Addr::new(239, 255, 255, 250)), 4001);
@@ -738,6 +738,26 @@ impl LightKind for GoveeLan {
             return Err(ActionError::new("not found"));
         }
         Ok(())
+    }
+
+    fn colour_state(&self, c: &LightConfig, now: Instant) -> Option<Restore> {
+        let st = self.shared.lock();
+        let k = st.known.get(&c.id)?;
+        let hue = k.status.hue?;
+        (now.saturating_duration_since(k.at) < STALE && st.ip.contains_key(&c.id)).then_some(
+            Restore {
+                on: k.status.on,
+                hue,
+            },
+        )
+    }
+
+    fn switch(&self, c: &LightConfig, on: bool) {
+        self.shared.send(c, "turn", json!({"value": u8::from(on)}));
+    }
+
+    fn show(&self, c: &LightConfig, hue: Hue) {
+        self.shared.send(c, "colorwc", colorwc_data(hue));
     }
 
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {

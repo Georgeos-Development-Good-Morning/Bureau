@@ -7,6 +7,8 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bureau_core::board_info::DiagWriter;
+use bureau_core::claude_tracker::NoFocus;
+use bureau_core::claude_tracker::{AlertSink, Claude, ClaudeConfig, ClaudeFeed, Focus};
 use bureau_core::config::Config;
 use bureau_core::cover::CoverSignal;
 use bureau_core::feed::{FeedSet, spec};
@@ -14,6 +16,7 @@ use bureau_core::session::Extras;
 use bureau_core::shortcuts::{Shortcut, config_message, shortcuts};
 use bureau_core::throttle::WarnBudget;
 use bureau_providers::dispatch::Dispatcher;
+use bureau_providers::flash::FlashLights;
 use bureau_providers::handler::CompanionHandler;
 use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::shortcut::ShortcutRunner;
@@ -40,6 +43,11 @@ pub struct Assembly {
     /// no `lights` capability is advertised. Built once: its sockets and what it has heard from
     /// the lights outlive a session.
     lights: Option<Arc<Lights>>,
+    /// The Claude tracker (`[claude] enabled = true`): its sessions are kept across sessions of
+    /// the board, and "Show on PC" looks them up here. None: no `claude` capability.
+    claude: Option<Arc<Claude>>,
+    /// The `flash_lights` that turn a colour when a session needs you.
+    flash: Option<Arc<FlashLights>>,
     /// Built once: its rate limiter and stuck-worker gates must outlive a session, or a board
     /// that reconnects after each burst would get fresh allowances. Only the media refresher
     /// (tied to a session's feeds) is swapped in by `parts`.
@@ -56,7 +64,14 @@ pub struct Assembly {
 impl Assembly {
     /// `dir` is the config folder (`board-diag.json` goes there).
     pub fn new(stats: Option<StatsFeed>, cfg: &Config, dir: &Path) -> Self {
-        Self::with_parts(stats, cfg, dir, system_media(), system_shortcuts())
+        Self::with_parts(
+            stats,
+            cfg,
+            dir,
+            system_media(),
+            system_shortcuts(),
+            Arc::new(NoFocus),
+        )
     }
 
     fn with_parts(
@@ -65,6 +80,7 @@ impl Assembly {
         dir: &Path,
         media: Option<Arc<dyn MediaProvider>>,
         runner: Option<Arc<dyn ShortcutRunner>>,
+        focus: Arc<dyn Focus>,
     ) -> Self {
         let state = MediaState::default();
         let shortcuts = shortcuts(cfg);
@@ -73,21 +89,37 @@ impl Assembly {
             tracing::warn!("{why}");
         }
         let lights = Some(Arc::new(Lights::system(configs))).filter(|l| !l.is_empty());
-        let dispatcher = match (&runner, &lights) {
-            (None, None) => None,
-            (None, Some(lights)) => Some(Dispatcher::for_lights(lights.clone())),
-            (Some(runner), lights) => {
-                let d = Dispatcher::new(
-                    shortcuts.clone(),
-                    runner.clone(),
-                    media.clone(),
-                    state.clone(),
-                    None,
-                );
-                Some(match lights {
-                    Some(l) => d.with_lights(l.clone()),
-                    None => d,
-                })
+        let claude_cfg = ClaudeConfig::from_config(&cfg.rest, dir);
+        let flash = FlashLights::new(
+            lights.clone(),
+            claude_cfg.flash_lights.clone(),
+            claude_cfg.usage_alert_pct,
+        );
+        let claude = claude_cfg.enabled.then(|| {
+            let claude = Arc::new(Claude::new(claude_cfg, focus));
+            claude.start(); // the hooks start writing from now on
+            claude
+        });
+        let dispatcher = match (&runner, &lights, &claude) {
+            (None, None, None) => None,
+            (runner, lights, claude) => {
+                let mut d = match runner {
+                    Some(runner) => Dispatcher::new(
+                        shortcuts.clone(),
+                        runner.clone(),
+                        media.clone(),
+                        state.clone(),
+                        None,
+                    ),
+                    None => Dispatcher::without_shortcuts(),
+                };
+                if let Some(l) = lights {
+                    d = d.with_lights(l.clone());
+                }
+                if let Some(c) = claude {
+                    d = d.with_claude(c.clone());
+                }
+                Some(d)
             }
         }
         .map(Arc::new);
@@ -99,6 +131,8 @@ impl Assembly {
             shortcuts,
             runner,
             lights,
+            claude,
+            flash,
             dispatcher,
             handler_warnings: Arc::default(),
             bad_messages: Arc::default(),
@@ -131,6 +165,16 @@ impl Assembly {
             let lights = lights.clone();
             specs.push(spec(move || Box::new(LightsFeed::new(lights.clone()))));
         }
+        if let Some(claude) = &self.claude {
+            let (claude, flash) = (claude.clone(), self.flash.clone());
+            specs.push(spec(move || {
+                let sink: Option<AlertSink> = flash.clone().map(|f| {
+                    Arc::new(move |alerts: &[(String, _)], usage: bool| f.alert(alerts, usage))
+                        as AlertSink
+                });
+                Box::new(ClaudeFeed::new(claude.clone(), sink))
+            }));
+        }
         let feeds = FeedSet::new(specs);
         let diag = self.diag.clone();
         let mut handler = CompanionHandler::new(self.signal.clone())
@@ -159,6 +203,7 @@ impl Assembly {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bureau_core::claude_tracker::NoFocus;
     use bureau_core::config::parse;
     use bureau_core::feed::Outgoing;
     use bureau_core::session::BoardHandler;
@@ -171,7 +216,14 @@ mod tests {
 
     fn assembly_in(dir: &Path) -> Assembly {
         let cfg = parse("[[shortcuts]]\nid = \"a\"\nkind = \"lock\"\n").unwrap();
-        Assembly::with_parts(None, &cfg, dir, None, Some(Arc::new(NoopRunner)))
+        Assembly::with_parts(
+            None,
+            &cfg,
+            dir,
+            None,
+            Some(Arc::new(NoopRunner)),
+            Arc::new(NoFocus),
+        )
     }
 
     async fn tap(handler: &Arc<dyn BoardHandler>) -> serde_json::Value {
@@ -251,7 +303,7 @@ mod tests {
 
     fn with_config(text: &str, runner: Option<Arc<dyn ShortcutRunner>>) -> Assembly {
         let cfg = parse(text).unwrap();
-        Assembly::with_parts(None, &cfg, Path::new("."), None, runner)
+        Assembly::with_parts(None, &cfg, Path::new("."), None, runner, Arc::new(NoFocus))
     }
 
     const DESK: &str = "[[lights]]
@@ -323,6 +375,77 @@ kind = \"govee\"
         assert_eq!(
             light_reply(&asm, "desk:on").await["error"],
             json!("not supported")
+        );
+    }
+
+    const CLAUDE_ON: &str = "[claude]
+enabled = true
+";
+
+    fn claude_assembly(dir: &Path, text: &str) -> Assembly {
+        let cfg = parse(text).unwrap();
+        Assembly::with_parts(None, &cfg, dir, None, None, Arc::new(NoFocus))
+    }
+
+    async fn agent_reply(asm: &Assembly, id: &str) -> serde_json::Value {
+        let handler = asm.parts().extras.handler;
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let data = json!({"kind": "agent", "id": id});
+        handler.handle(
+            bureau_core::protocol::Message::new("action", data.as_object().unwrap().clone()),
+            tx,
+        );
+        match tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            Outgoing::Json(m) => serde_json::Value::Object(m.data),
+            _ => panic!("a JSON reply"),
+        }
+    }
+
+    #[test]
+    fn claude_is_advertised_only_when_enabled_and_makes_its_spool() {
+        let dir = tempfile::tempdir().unwrap();
+        let off = claude_assembly(dir.path(), "");
+        assert!(off.parts().feeds.capabilities().is_empty());
+        assert!(!dir.path().join("claude-spool").exists());
+        let on = claude_assembly(dir.path(), CLAUDE_ON);
+        assert_eq!(on.parts().feeds.capabilities(), ["claude"]);
+        assert!(
+            dir.path().join("claude-spool").is_dir(),
+            "the hooks can write from now on"
+        );
+        let not_true = claude_assembly(
+            dir.path(),
+            "[claude]
+enabled = 1
+",
+        );
+        assert!(not_true.parts().feeds.capabilities().is_empty());
+    }
+
+    #[tokio::test]
+    async fn an_agent_action_names_only_sessions_the_hooks_recorded() {
+        let dir = tempfile::tempdir().unwrap();
+        let asm = claude_assembly(dir.path(), CLAUDE_ON);
+        // no runner on this assembly: the agent action still has its dispatcher
+        let r = agent_reply(&asm, "show:../../x").await;
+        assert_eq!(
+            (r["kind"].clone(), r["error"].clone()),
+            (json!("agent"), json!("unknown id"))
+        );
+        let r = agent_reply(&asm, "show:deadbeef").await;
+        assert_eq!(r["error"], json!("unknown id"), "well formed, but nobody's");
+    }
+
+    #[tokio::test]
+    async fn without_claude_enabled_an_agent_action_is_unknown_too() {
+        let asm = with_config("", Some(Arc::new(NoopRunner)));
+        assert_eq!(
+            agent_reply(&asm, "show:deadbeef").await["error"],
+            json!("unknown id")
         );
     }
 }

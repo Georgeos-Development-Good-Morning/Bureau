@@ -122,6 +122,7 @@ dependencies = [
  "tokio",
  "tokio-tungstenite",
  "tracing",
+ "windows",
  "winresource",
 ]
 

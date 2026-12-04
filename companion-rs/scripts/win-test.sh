@@ -13,8 +13,11 @@ import json, shutil, sys
 pkg, out = sys.argv[1], "target/win"
 for line in sys.stdin:
     m = json.loads(line)
-    if m.get("reason") == "compiler-artifact" and m.get("executable") and m["target"]["kind"][0] in ("lib", "test"):
-        name = pkg.replace("-", "_") if m["target"]["kind"][0] == "lib" else m["target"]["name"]
+    kind = m.get("target", {}).get("kind", [""])[0]
+    # lib and bin unit tests, and integration tests (a bin built only to be run by them is not a test)
+    if m.get("reason") == "compiler-artifact" and m.get("executable") and (
+            kind in ("lib", "test") or (kind == "bin" and m["profile"]["test"])):
+        name = pkg.replace("-", "_") if kind == "lib" else m["target"]["name"]
         dest = f"{out}/{pkg}-{name}.exe"
         shutil.copy(m["executable"], dest)
         print("copied", dest)

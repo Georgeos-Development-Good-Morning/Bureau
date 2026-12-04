@@ -8,7 +8,7 @@
 //! but macOS (M3). Lights the companion can't find are never shown as off.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
 use bureau_core::lights::{LightConfig, MAX_LIGHTS, Request, parse_request};
@@ -16,7 +16,21 @@ use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use serde_json::{Map, Value};
 
-use crate::govee::{GoveeLan, Ports};
+use crate::govee::{GoveeLan, Hue, Ports};
+
+/// Orange: an agent session needs you (lights.py `ALERT_RGB`)...
+pub const ALERT_RGB: (u8, u8, u8) = (255, 110, 0);
+/// ...for this long, before the light goes back to its own colour.
+pub const ALERT_HOLD: Duration = Duration::from_secs(5);
+/// Red: the Claude plan's current session is nearly used up.
+pub const USAGE_RGB: (u8, u8, u8) = (255, 0, 0);
+
+/// What an alert has to put back on a light it borrowed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Restore {
+    pub on: bool,
+    pub hue: Hue,
+}
 
 pub const MISSING_SETTINGS: &str = "it is missing settings (govee needs device or ip; govee-ble \
 needs address; apple needs shortcut, or on + off)";
@@ -48,6 +62,19 @@ pub trait LightKind: Send + Sync {
 
     /// Do it. Blocking work belongs here: the dispatcher calls it on a worker thread.
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError>;
+
+    // Borrowing a light's colour for an alert: only for kinds that can put it back.
+
+    /// Its state if it is known well enough to be restored (found, fresh, and a colour or a
+    /// white). None: leave this light alone.
+    fn colour_state(&self, _c: &LightConfig, _now: Instant) -> Option<Restore> {
+        None
+    }
+
+    fn switch(&self, _c: &LightConfig, _on: bool) {}
+
+    /// Show this colour or white.
+    fn show(&self, _c: &LightConfig, _hue: Hue) {}
 }
 
 /// A kind this build can't reach: Bluetooth lights (M4) and Apple Home (M3).
@@ -248,6 +275,55 @@ impl Lights {
     }
 }
 
+impl Lights {
+    /// Turns these lights `rgb` for `hold`, then puts each back: its own colour or white
+    /// temperature, and off again if it was off (brightness untouched). Blocking, `hold` and a
+    /// bit. A light whose state or colour isn't known (not answering, an Apple light) is left
+    /// alone: it couldn't be put back. Returns the ids that changed (lights.py `alert`).
+    pub fn alert(
+        &self,
+        ids: &[String],
+        rgb: (u8, u8, u8),
+        hold: Duration,
+        sleep: &dyn Fn(Duration),
+    ) -> Vec<String> {
+        let now = Instant::now();
+        let mut go: Vec<(&Arc<dyn LightKind>, &LightConfig, Restore)> = Vec::new();
+        for id in ids {
+            if go.iter().any(|(_, l, _)| &l.id == id) {
+                continue;
+            }
+            let Some(light) = self.lights.iter().find(|l| &l.id == id) else {
+                continue;
+            };
+            if let Some(kind) = self.kind_of(light)
+                && let Some(st) = kind.colour_state(light, now)
+            {
+                go.push((kind, light, st));
+            }
+        }
+        let put_back = || {
+            for (kind, light, st) in &go {
+                kind.show(light, st.hue);
+                if !st.on {
+                    kind.switch(light, false);
+                }
+            }
+        };
+        for (kind, light, st) in &go {
+            if !st.on {
+                kind.switch(light, true);
+            }
+            kind.show(light, Hue::Color(rgb.0, rgb.1, rgb.2));
+        }
+        sleep(hold);
+        put_back();
+        sleep(Duration::from_secs(1));
+        put_back(); // once more: Govee drops a UDP command now and then
+        go.iter().map(|(_, l, _)| l.id.clone()).collect()
+    }
+}
+
 /// The lights' state, sent when it changes (feeds.py `LightsFeed`); at once after a tap, through
 /// the feed's `Refresher`.
 pub struct LightsFeed {
@@ -420,6 +496,97 @@ mod tests {
         assert_eq!(l.handle("tv"), Err(ActionError::new("failed")));
         assert_eq!(l.handle("tv:bri:30"), Ok(()));
         assert_eq!(*probe.taps.lock().unwrap(), ["tv Some(Bri(30))"]);
+    }
+
+    /// A kind that is told what to show, and knows each light's colour.
+    #[derive(Default)]
+    struct Borrowed {
+        known: std::collections::HashMap<&'static str, Restore>,
+        log: Mutex<Vec<String>>,
+    }
+    impl LightKind for Borrowed {
+        fn kind(&self) -> &'static str {
+            "govee"
+        }
+        fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
+            Map::new()
+        }
+        fn tap(&self, _c: &LightConfig, _req: &Request) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn colour_state(&self, c: &LightConfig, _now: Instant) -> Option<Restore> {
+            self.known.get(c.id.as_str()).copied()
+        }
+        fn switch(&self, c: &LightConfig, on: bool) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("{} switch {on}", c.id));
+        }
+        fn show(&self, c: &LightConfig, hue: Hue) {
+            self.log
+                .lock()
+                .unwrap()
+                .push(format!("{} show {hue:?}", c.id));
+        }
+    }
+
+    #[test]
+    fn an_alert_borrows_the_colour_and_puts_it_back_twice() {
+        let on = Restore {
+            on: true,
+            hue: Hue::Color(1, 2, 3),
+        };
+        let off = Restore {
+            on: false,
+            hue: Hue::Kelvin(2700),
+        };
+        let kind = Arc::new(Borrowed {
+            known: [("desk", on), ("lamp", off)].into(),
+            ..Borrowed::default()
+        });
+        let l = Lights::new(
+            vec![
+                cfg("desk", "govee", "10.0.0.5"),
+                cfg("lamp", "govee", "10.0.0.6"),
+                cfg("lost", "govee", "10.0.0.7"), // not heard from: left alone
+            ],
+            vec![kind.clone()],
+        );
+        let slept = Mutex::new(Vec::new());
+        let sleep = |d: Duration| slept.lock().unwrap().push(d);
+        let ids: Vec<String> = ["desk", "desk", "lamp", "lost", "nope"]
+            .map(String::from)
+            .into();
+        let done = l.alert(&ids, ALERT_RGB, ALERT_HOLD, &sleep);
+        assert_eq!(done, ["desk", "lamp"]);
+        assert_eq!(
+            *kind.log.lock().unwrap(),
+            [
+                "desk show Color(255, 110, 0)",
+                "lamp switch true",
+                "lamp show Color(255, 110, 0)",
+                // back to their own colour, and the lamp off again, twice
+                "desk show Color(1, 2, 3)",
+                "lamp show Kelvin(2700)",
+                "lamp switch false",
+                "desk show Color(1, 2, 3)",
+                "lamp show Kelvin(2700)",
+                "lamp switch false",
+            ]
+        );
+        assert_eq!(*slept.lock().unwrap(), [ALERT_HOLD, Duration::from_secs(1)]);
+    }
+
+    #[test]
+    fn an_alert_leaves_lights_it_could_not_put_back_alone() {
+        let l = lights(vec![cfg("desk", "govee", "10.0.0.5")], Arc::default());
+        let sleep = |_: Duration| {};
+        // the probe kind knows no colours; the Bluetooth kind is unsupported
+        assert!(
+            l.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &sleep)
+                .is_empty()
+        );
     }
 
     #[test]
