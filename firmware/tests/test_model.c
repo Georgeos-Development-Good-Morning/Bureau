@@ -97,6 +97,12 @@ static void test_messages_reach_the_model(void)
     CHECK(send("github", "{\"user\":\"octo\",\"total\":120,\"streak\":4,\"counts\":{\"prs\":2}}"));
     CHECK(strcmp(g_ui.github.user, "octo") == 0 && g_ui.github.total == 120 && g_ui.github.prs == 2);
     CHECK(s_stored[UI_PC_GITHUB] == 1);
+    CHECK(g_ui.github.n_repos == 0 && g_ui.github.actions_used == -1);
+    CHECK(send("github", "{\"repos\":[{\"id\":\"r0\",\"name\":\"bureau\",\"prs_need_you\":2}],\"minutes\":{\"github\":{\"used\":5}}}"));
+    CHECK(g_ui.github.n_repos == 1 && g_ui.github.repos[0].prs_need_you == 2 && g_ui.github.actions_used == 5);
+    CHECK(g_ui.github.actions_included == -1 && g_ui.github.repos[0].issues_for_you == -1);
+    CHECK(send("github", "{\"user\":\"octo\"}"));  // an older companion's message: no tiles any more
+    CHECK(g_ui.github.n_repos == 0);
 
     CHECK(send("lights", "{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80}]}"));
     CHECK(g_ui.n_lights == 1 && g_ui.lights[0].on == 1 && g_ui.lights[0].brightness == 80);
@@ -166,6 +172,7 @@ static void test_lists_are_capped(void)
     ui_set_github(NULL);
     ui_set_transit(NULL);
     CHECK(g_ui.claude.n_sessions == 0 && g_ui.github.total == 0 && g_ui.transit.n_lines == 0);
+    CHECK(g_ui.github.n_repos == 0 && g_ui.github.actions_used == -1);  // gone with the computer: unknown, not 0
 }
 
 static void test_stats_history(void)

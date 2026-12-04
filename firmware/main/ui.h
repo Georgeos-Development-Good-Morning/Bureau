@@ -126,6 +126,41 @@ typedef struct {
 #define UI_GH_REPOS 4
 enum { UI_CI_UNKNOWN, UI_CI_SUCCESS, UI_CI_FAILURE, UI_CI_RUNNING };
 
+// Review state of a pull request (`review` in PROTOCOL.md).
+enum { UI_REV_NONE, UI_REV_APPROVED, UI_REV_CHANGES, UI_REV_REVIEW, UI_REV_DRAFT };
+
+#define UI_GH_TILES   6   // repositories (tiles) on the overview
+#define UI_GH_PRS     3   // pull requests listed per repository
+#define UI_GH_ID_LEN  8   // a repository's id
+#define UI_GH_PR_ID   16  // a pull request's id ("r0:41")
+
+typedef struct {
+    char id[UI_GH_PR_ID];  // named back to the companion: action github / "pr:<id>"
+    int number;            // -1 unknown
+    char title[48];
+    int ci;                // UI_CI_*
+    int review;            // UI_REV_*
+    int age_s;             // -1 unknown
+} ui_gh_pr_t;
+
+// One listed repository. Counts and ages are -1 when the companion could not read them.
+typedef struct {
+    char id[UI_GH_ID_LEN];
+    char name[32];
+    int ci_main, ci_branch;  // UI_CI_*
+    char branch_name[24];
+    int ci_age_s;            // how long ago the newest run started
+    int prs_need_you, issues_for_you;
+    ui_gh_pr_t prs[UI_GH_PRS];
+    int n_prs;
+    bool triage;             // the repository has the triage labels: show those counts
+    int open, assigned, needs_triage, ready_for_agent, ready_for_human, needs_info;
+    char release[16];        // "" unknown
+    int last_commit_age_s;
+    bool has_firmware;       // this is the repository that publishes the board's firmware
+    char fw_latest[16], fw_board[16];  // fw_board "" = the board's own version
+} ui_gh_repo_t;
+
 typedef struct {
     char user[40];
     int total, streak;
@@ -138,6 +173,9 @@ typedef struct {
         int status;                 // UI_CI_*
     } ci[UI_GH_REPOS];
     int n_ci;
+    ui_gh_repo_t repos[UI_GH_TILES];
+    int n_repos;                    // 0: an older companion (or none listed): the page draws the chart view
+    int actions_used, actions_included;  // GitHub Actions minutes this month; -1 unknown
 } ui_github_t;
 
 // Lights. See `lights` in PROTOCOL.md.
@@ -239,7 +277,7 @@ typedef struct {
 } ui_claude_t;
 
 // The companion's answer to an `action` the board sent. See `action_result` in PROTOCOL.md.
-enum { UI_ACT_SHORTCUT, UI_ACT_LIGHT, UI_ACT_MEDIA, UI_ACT_AGENT };
+enum { UI_ACT_SHORTCUT, UI_ACT_LIGHT, UI_ACT_MEDIA, UI_ACT_AGENT, UI_ACT_GITHUB };
 #define UI_ACT_ID_LEN    48
 #define UI_ACT_ERROR_LEN 41  // 40 bytes and the final 0
 

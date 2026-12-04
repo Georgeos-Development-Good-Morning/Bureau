@@ -84,6 +84,28 @@ static void check_taken_whole(const char *type, const cJSON *data)
                   status_of(run, CI, 4) != UI_CI_UNKNOWN);
             CHECK(g_ui.github.ci[i].status == status_of(run, CI, 4));
         }
+        // The repositories: all of them, in order, each with its pull requests, none cut.
+        const cJSON *repos = cJSON_GetObjectItemCaseSensitive(data, "repos");
+        CHECK(g_ui.github.n_repos == len_of(data, "repos", UI_GH_TILES));
+        for (int i = 0; i < g_ui.github.n_repos; i++) {
+            const cJSON *r = cJSON_GetArrayItem(repos, i);
+            const ui_gh_repo_t *g = &g_ui.github.repos[i];
+            CHECK(strcmp(g->id, cJSON_GetObjectItemCaseSensitive(r, "id")->valuestring) == 0);
+            CHECK(strcmp(g->name, cJSON_GetObjectItemCaseSensitive(r, "name")->valuestring) == 0);  // not cut
+            CHECK(g->n_prs == len_of(r, "prs", UI_GH_PRS));
+            for (int k = 0; k < g->n_prs; k++) {
+                const cJSON *p = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(r, "prs"), k);
+                CHECK(strcmp(g->prs[k].id, cJSON_GetObjectItemCaseSensitive(p, "id")->valuestring) == 0);
+                CHECK(strcmp(g->prs[k].title, cJSON_GetObjectItemCaseSensitive(p, "title")->valuestring) == 0);
+                CHECK(g->prs[k].number == cJSON_GetObjectItemCaseSensitive(p, "number")->valueint);
+            }
+            // What the example leaves out is unknown, not 0.
+            CHECK((g->prs_need_you == -1) == !cJSON_HasObjectItem(r, "prs_need_you"));
+            CHECK((g->ci_age_s == -1) == !cJSON_HasObjectItem(cJSON_GetObjectItemCaseSensitive(r, "ci"), "age_s"));
+        }
+        const cJSON *gm = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(data, "minutes"), "github");
+        CHECK((g_ui.github.actions_used == -1) == !cJSON_HasObjectItem(gm, "used"));
+        CHECK((g_ui.github.actions_included == -1) == !cJSON_HasObjectItem(gm, "included"));
         CHECK(s_stored[UI_PC_GITHUB] == 1);
     } else if (strcmp(type, "lights") == 0) {
         const cJSON *lights = cJSON_GetObjectItemCaseSensitive(data, "lights");

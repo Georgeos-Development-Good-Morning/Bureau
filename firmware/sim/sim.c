@@ -29,6 +29,8 @@
 // BUREAU_ART=0 shows no album cover. BUREAU_WAIT=400 lets 400 more seconds pass before the image.
 // BUREAU_UPDATE=42 shows the firmware update screen at 42 %. BUREAU_ASK=plain|older|github shows the "Allow?" question.
 // BUREAU_SHOP=0 starts with an empty shopping list.
+// BUREAU_GITHUB=repos|repos-six|repos-unknown|repos-extreme|empty|typical picks the GitHub tab's example message
+// (protocol/fixtures/github; the overview is at "github", tap a tile with BUREAU_TAP for a repository).
 // BUREAU_LIGHTS=link: two lights whose state is unknown because the companion is still looking for
 // one and can't reach the other (`link` in PROTOCOL.md). "link3": only the first three lights (tall
 // cards); "none": no lights at all (the empty page); "onoff3": three tall cards, the third an
@@ -177,6 +179,9 @@ static cJSON*fx(const char*type,const char*name){
   static char text[64*1024]; size_t n=fread(text,1,sizeof text-1,f); fclose(f); text[n]=0;
   cJSON*msg=cJSON_Parse(text); if(!msg){ fprintf(stderr,"%s is not JSON\n",p); exit(2); }
   return msg; }
+// BUREAU_GITHUB=repos|repos-six|repos-unknown|repos-extreme|empty|typical: protocol/fixtures/github (default: typical,
+// the chart view an older companion gets). With repos, BUREAU_TAP="x,y" on a tile opens that repository.
+static const char*gh_name(void){ const char*e=getenv("BUREAU_GITHUB"); return e&&*e?e:"typical"; }
 static cJSON*fx_data(cJSON*msg){ return cJSON_GetObjectItemCaseSensitive(msg,"data"); }
 static void fx_apply(cJSON*msg){
   const cJSON*t=cJSON_GetObjectItemCaseSensitive(msg,"type");
@@ -264,7 +269,7 @@ int main(int argc,char**argv){
   // (`via`), so a light that isn't responding names Bluetooth, not LAN Control.
   if(getenv("BUREAU_BLE")){ cJSON*arr=cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights");
     for(int i=1;i<=2;i++){ cJSON*l=cJSON_GetArrayItem(arr,i); if(l) fx_set(l,"via",cJSON_CreateString("bluetooth")); } }
-  if(online){ fx_once("github","typical"); fx_apply(lights); }
+  if(online){ fx_once("github",gh_name()); fx_apply(lights); }
   // Dates line up with the days left, counted from today.
   static ui_countdown_t cd[]={{"Invoice due",0},{"Dentist",1},{"Client launch, phase 2",3},
     {"Portfolio review",12},{"Mum's birthday",43},{"Conference talk",67}};
@@ -357,7 +362,7 @@ int main(int argc,char**argv){
       if(!strcmp(tk,"frost")) ui_set_theme(2);
       if(!strcmp(tk,"off")) online=false;
       if(!strcmp(tk,"on")){ online=true; run(110);  // the 1 s tick notices, then the companion says hello
-        ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); fx_once("config","shortcuts"); fx_once("transit","disruption"); fx_once("github","typical");
+        ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); fx_once("config","shortcuts"); fx_once("transit","disruption"); fx_once("github",gh_name());
         fx_apply(lights); ui_set_countdowns(cd,6); fx_once("uptime",up); ui_set_stats(&s); fx_apply(med); }
       if(sscanf(tk,"tap:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; }
       if(sscanf(tk,"wait:%d",&x)==1) run(x*100);

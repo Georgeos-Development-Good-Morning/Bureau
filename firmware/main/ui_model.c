@@ -255,12 +255,18 @@ static void clear_lights(void)
 }
 
 // ---- GitHub, transit, AI agents ---------------------------------------------------------------
-static void clear_github(void) { memset(&g_ui.github, 0, sizeof(g_ui.github)); }
+static void clear_github(void)
+{
+    memset(&g_ui.github, 0, sizeof(g_ui.github));
+    g_ui.github.actions_used = g_ui.github.actions_included = -1;
+}
 
 void ui_set_github(const ui_github_t *g)
 {
     if (g) g_ui.github = *g;
     else clear_github();
+    // Ages arrive as of sending; the page adds the time since now (ui_github_age).
+    g_ui.github_tick = ui_model_now();
     ui_model_stored(UI_PC_GITHUB);
 }
 
