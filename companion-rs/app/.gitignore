@@ -1,0 +1,4 @@
+/target
+/src-tauri/gen/
+# the repository's top .gitignore ignores every dist/ (Python builds); this one is the web page
+!/dist/

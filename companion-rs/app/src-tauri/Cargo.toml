@@ -1,0 +1,40 @@
+[package]
+name = "bureau-app"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Bureau companion (tray app)"
+
+[lib]
+name = "bureau_app"
+path = "src/lib.rs"
+
+# Installed as Bureau.exe; the cargo name differs because the command-line program is
+# bureau.exe and Windows file names ignore case (win-build.sh copies it to Bureau.exe).
+[[bin]]
+name = "bureau-app"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[features]
+# Serve the page from inside the exe (without it the web view looks for a dev server).
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+tempfile = "3.27.0"
