@@ -55,6 +55,28 @@ pub fn allowed_navigation(url: &tauri::Url) -> bool {
     )
 }
 
+/// The sections of the settings window, for opening it on one (`BUREAU_SETTINGS_PAGE`, used by
+/// the screenshot run); anything else opens it on Status.
+pub const PAGES: &[&str] = &[
+    "status",
+    "board",
+    "lights",
+    "shortcuts",
+    "github",
+    "transit",
+    "websites",
+    "claude",
+    "keys",
+    "updates",
+];
+
+pub fn settings_page(page: Option<&str>) -> String {
+    match page.filter(|p| PAGES.contains(p)) {
+        Some(p) => format!("index.html#{p}"),
+        None => "index.html".into(),
+    }
+}
+
 pub fn open_settings(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(SETTINGS_LABEL) {
         let _ = window.unminimize();
@@ -64,10 +86,13 @@ pub fn open_settings(app: &AppHandle) {
     let built = tauri::WebviewWindowBuilder::new(
         app,
         SETTINGS_LABEL,
-        tauri::WebviewUrl::App("index.html".into()),
+        tauri::WebviewUrl::App(
+            settings_page(std::env::var("BUREAU_SETTINGS_PAGE").ok().as_deref()).into(),
+        ),
     )
     .title("Bureau")
-    .inner_size(560.0, 640.0)
+    .inner_size(900.0, 600.0)
+    .min_inner_size(720.0, 480.0)
     .on_navigation(allowed_navigation)
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .build();
@@ -144,6 +169,15 @@ mod tests {
             "javascript:alert(1)",
         ] {
             assert!(!ok(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn the_window_opens_on_a_known_section_or_on_status() {
+        assert_eq!(settings_page(None), "index.html");
+        assert_eq!(settings_page(Some("lights")), "index.html#lights");
+        for bad in ["", "x", "lights/../../a", "status#a", "LIGHTS"] {
+            assert_eq!(settings_page(Some(bad)), "index.html", "{bad}");
         }
     }
 

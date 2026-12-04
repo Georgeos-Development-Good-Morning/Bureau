@@ -1,14 +1,14 @@
 //! The real `commands::Controls`: the companion's lifecycle and the Run-key autostart.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bureau_core::status::{Live, RunState};
+use bureau_core::status::{Live, RunState, UsageView};
 
 use crate::autostart::Autostart;
-use crate::commands::Controls;
+use crate::commands::{Controls, Openable};
 use crate::lifecycle::Companion;
 
 /// How long after a change the companion is restarted: several changes in a row (a form with
@@ -48,6 +48,7 @@ pub struct AppControls {
     pub autostart: Autostart,
     pub exe: PathBuf,
     restart: Debounce,
+    usage: crate::usage::Usage,
 }
 
 impl AppControls {
@@ -66,6 +67,7 @@ impl AppControls {
             autostart,
             exe,
             restart: Debounce::new(delay),
+            usage: crate::usage::Usage::new(),
         }
     }
 }
@@ -73,6 +75,26 @@ impl AppControls {
 impl Controls for AppControls {
     fn live(&self) -> Live {
         self.companion.live()
+    }
+
+    fn usage(&self) -> UsageView {
+        self.usage.view()
+    }
+
+    fn set_paused(&self, paused: bool) {
+        if paused {
+            self.companion.pause();
+        } else {
+            self.companion.start();
+        }
+    }
+
+    fn open(&self, what: Openable, path: &Path) -> Result<(), String> {
+        let opened = match what {
+            Openable::LogFolder => bureau_providers::open_folder(path),
+            Openable::ConfigFile => bureau_providers::open_toml_file(path),
+        };
+        opened.map_err(|e| format!("couldn't open it: {e}"))
     }
 
     fn restart_if_running(&self) {

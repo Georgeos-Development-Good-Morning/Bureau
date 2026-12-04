@@ -24,6 +24,11 @@ fn main() {
         "set_setting",
         "check_update_now",
         "set_secret",
+        "get_config",
+        "set_paused",
+        "rescan_lights",
+        "open_log_folder",
+        "open_config_file",
     ]);
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(app))
         .expect("build the Tauri resources");

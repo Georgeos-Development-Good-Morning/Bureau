@@ -138,3 +138,43 @@ fn the_page_has_no_inline_script_style_handler_or_remote_address() {
         assert!(!APP_JS.contains(bad), "app.js uses {bad}");
     }
 }
+
+#[test]
+fn the_page_writes_data_with_text_only_and_stays_one_small_file_per_kind() {
+    // The window shows what the companion sends; none of it may be parsed as markup.
+    assert!(APP_JS.contains("textContent") || APP_JS.contains("createTextNode"));
+    assert!(
+        !APP_JS.contains("setAttribute(\"style\""),
+        "inline style by script"
+    );
+    assert!(!APP_JS.contains("srcdoc") && !APP_JS.contains("createContextualFragment"));
+    assert!(!APP_JS.contains("import(") && !APP_JS.contains("importScripts"));
+    assert!(
+        !STYLE.contains("@import"),
+        "style.css pulls in another file"
+    );
+    // a password field never autocompletes, and the page has no form to submit
+    assert!(
+        APP_JS.contains("input.type = \"password\"")
+            && APP_JS.contains("input.autocomplete = \"off\"")
+    );
+    assert!(!INDEX.to_lowercase().contains("<form"));
+    // small: the whole page stays well under a framework's size
+    assert!(INDEX.len() + APP_JS.len() + STYLE.len() < 60_000);
+}
+
+#[test]
+fn the_sections_the_app_can_open_are_the_ones_the_page_has() {
+    let in_page: Vec<&str> = INDEX
+        .split("data-page=\"")
+        .skip(1)
+        .map(|r| r.split('"').next().unwrap())
+        .collect();
+    assert_eq!(in_page, bureau_app::tray::PAGES);
+    for page in &in_page {
+        assert!(
+            APP_JS.contains(&format!("{page}: {{")),
+            "{page} has no builder"
+        );
+    }
+}

@@ -11,6 +11,7 @@ pub mod logfile;
 pub mod single;
 pub mod tray;
 pub mod update_check;
+pub mod usage;
 
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex};
@@ -99,6 +100,11 @@ pub fn run() -> ExitCode {
             commands::set_setting,
             commands::check_update_now,
             commands::set_secret,
+            commands::get_config,
+            commands::set_paused,
+            commands::rescan_lights,
+            commands::open_log_folder,
+            commands::open_config_file,
         ])
         .setup(move |app| {
             tray::build(app, setup_companion.clone())?;

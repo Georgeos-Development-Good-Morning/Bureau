@@ -246,6 +246,7 @@ version = "0.3.0"
 dependencies = [
  "bureau-cli",
  "bureau-core",
+ "bureau-providers",
  "serde",
  "serde_json",
  "tauri",

@@ -1,6 +1,6 @@
 //! No command can return a secret: every `#[tauri::command]` in commands.rs returns
 //! `Result<T, String>` where T is one of the sealed reply types of `bureau_core::status`
-//! (none of which holds a secret, see its tests), and the commands are exactly the five that
+//! (none of which holds a secret, see its tests), and the commands are exactly the ten that
 //! build.rs and capabilities/settings.json name.
 
 const COMMANDS_RS: &str = include_str!("../src/commands.rs");
@@ -10,8 +10,13 @@ const TAURI_CONF: &str = include_str!("../tauri.conf.json");
 const CARGO_TOML: &str = include_str!("../Cargo.toml");
 const LIB_RS: &str = include_str!("../src/lib.rs");
 
-const EXPECTED: [&str; 5] = [
+const EXPECTED: [&str; 10] = [
     "get_status",
+    "get_config",
+    "set_paused",
+    "rescan_lights",
+    "open_log_folder",
+    "open_config_file",
     "get_settings",
     "set_setting",
     "check_update_now",

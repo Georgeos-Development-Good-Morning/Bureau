@@ -1,5 +1,5 @@
-//! The commands the settings window may call (stage E2): a fixed list of five, listed in
-//! `build.rs` and granted in `capabilities/settings.json`.
+//! The commands the settings window may call (stages E2 and E3): a fixed list, in `build.rs` and
+//! granted in `capabilities/settings.json`.
 //!
 //! The web view is the least trusted part of the app. So:
 //! * a setting is changed only if it is in `bureau_core::settings::SETTINGS`, and its value is
@@ -8,18 +8,22 @@
 //!   every reply is one of the sealed `bureau_core::status::Reply` types (tests/replies.rs
 //!   reads this file and checks each signature);
 //! * a command can only name things (a setting's key, a secret's name); nothing it is given is
-//!   run, opened or fetched.
+//!   run, opened or fetched. The two that open something (`open_log_folder`,
+//!   `open_config_file`) take no argument at all: the app picks the path from its own folder.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bureau_core::config;
+use bureau_core::config_view::ConfigView;
 use bureau_core::credentials;
 use bureau_core::keyring::{CredentialStore, Keyring};
 use bureau_core::keyring_windows::WinCredStore;
 use bureau_core::settings::{self, Place, Redacted, SettingsView};
-use bureau_core::status::{self, DONE, Done, Live, Reply, StatusInput, StatusView, UpdateView};
+use bureau_core::status::{
+    self, DONE, Done, Live, Reply, StatusInput, StatusView, UpdateView, UsageView,
+};
 use serde_json::Value;
 use tauri::State;
 
@@ -29,10 +33,29 @@ use crate::update_check;
 /// without a companion, a registry or a window (`controls.rs` is the real one).
 pub trait Controls: Send + Sync {
     fn live(&self) -> Live;
+    /// What this process costs now (nothing known: `UsageView::default()`).
+    fn usage(&self) -> UsageView {
+        UsageView::default()
+    }
+    /// Pauses the companion (no session, no feeds, nothing polled) or starts it again.
+    fn set_paused(&self, paused: bool);
+    /// Opens `path` (which the caller built from the config folder) in the OS.
+    fn open(&self, _what: Openable, _path: &Path) -> Result<(), String> {
+        Err("this can't be opened here".into())
+    }
     /// Runs the companion again so a change takes effect (nothing if it is paused).
     fn restart_if_running(&self);
     fn autostart_enabled(&self) -> bool;
     fn set_autostart(&self, on: bool) -> std::io::Result<()>;
+}
+
+/// The only things the window can have opened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Openable {
+    /// The config folder, where `bureau-tray.log` is.
+    LogFolder,
+    /// `config.toml`.
+    ConfigFile,
 }
 
 /// Everything a command needs, injectable so the logic runs in tests with a temporary folder,
@@ -122,7 +145,47 @@ impl<S: CredentialStore> Ctx<S> {
             dir: &self.dir,
             now: now(),
             update,
+            live: bureau_core::telemetry::snapshot(),
+            usage: self.controls.usage(),
         })
+    }
+
+    /// What config.toml and the keychain say, read-only (never a value of a secret).
+    pub fn config_view(&self) -> Result<ConfigView, String> {
+        let cfg = config::load(&self.dir).map_err(|e| e.to_string())?;
+        Ok(ConfigView::new(&cfg, &|name| self.secret_saved(name)))
+    }
+
+    fn secret_saved(&self, name: &str) -> bool {
+        let Some(secret) = bureau_core::secrets::by_name(name) else {
+            return false;
+        };
+        let filled = |v: Option<String>| v.is_some_and(|v| !v.trim().is_empty());
+        filled(self.keyring.get(secret.keyring_user).ok().flatten())
+            || filled(bureau_core::secrets::env_secret(secret.env))
+    }
+
+    pub fn set_paused(&self, paused: bool) -> Done {
+        self.controls.set_paused(paused);
+        DONE
+    }
+
+    /// Looks again for lights by running the companion again (a new session scans).
+    pub fn rescan_lights(&self) -> Done {
+        self.controls.restart_if_running();
+        DONE
+    }
+
+    pub fn open(&self, what: Openable) -> Result<Done, String> {
+        let path = match what {
+            Openable::LogFolder => self.dir.clone(),
+            Openable::ConfigFile => self.dir.join(config::CONFIG_FILE),
+        };
+        if what == Openable::ConfigFile && !path.exists() {
+            return Err("there is no config.toml yet: change a setting here to create it".into());
+        }
+        self.controls.open(what, &path)?;
+        Ok(DONE)
     }
 
     fn paired_cached(&self) -> bool {
@@ -209,6 +272,36 @@ pub async fn get_status(ctx: State<'_, Shared>) -> Result<StatusView, String> {
 }
 
 #[tauri::command]
+pub async fn get_config(ctx: State<'_, Shared>) -> Result<ConfigView, String> {
+    let ctx = ctx.inner().clone();
+    reply(blocking(move || ctx.config_view()).await??)
+}
+
+#[tauri::command]
+pub async fn set_paused(ctx: State<'_, Shared>, paused: bool) -> Result<Done, String> {
+    let ctx = ctx.inner().clone();
+    reply(blocking(move || ctx.set_paused(paused)).await?)
+}
+
+#[tauri::command]
+pub async fn rescan_lights(ctx: State<'_, Shared>) -> Result<Done, String> {
+    let ctx = ctx.inner().clone();
+    reply(blocking(move || ctx.rescan_lights()).await?)
+}
+
+#[tauri::command]
+pub async fn open_log_folder(ctx: State<'_, Shared>) -> Result<Done, String> {
+    let ctx = ctx.inner().clone();
+    reply(blocking(move || ctx.open(Openable::LogFolder)).await??)
+}
+
+#[tauri::command]
+pub async fn open_config_file(ctx: State<'_, Shared>) -> Result<Done, String> {
+    let ctx = ctx.inner().clone();
+    reply(blocking(move || ctx.open(Openable::ConfigFile)).await??)
+}
+
+#[tauri::command]
 pub async fn get_settings(ctx: State<'_, Shared>) -> Result<SettingsView, String> {
     let ctx = ctx.inner().clone();
     reply(blocking(move || ctx.settings()).await??)
@@ -254,6 +347,8 @@ mod tests {
     struct Fake {
         restarts: AtomicU32,
         autostart: AtomicBool,
+        paused: AtomicBool,
+        opened: Mutex<Vec<(Openable, PathBuf)>>,
     }
 
     impl Controls for Fake {
@@ -265,6 +360,13 @@ mod tests {
         }
         fn restart_if_running(&self) {
             self.restarts.fetch_add(1, Ordering::SeqCst);
+        }
+        fn set_paused(&self, paused: bool) {
+            self.paused.store(paused, Ordering::SeqCst);
+        }
+        fn open(&self, what: Openable, path: &Path) -> Result<(), String> {
+            self.opened.lock().unwrap().push((what, path.to_path_buf()));
+            Ok(())
         }
         fn autostart_enabled(&self) -> bool {
             self.autostart.load(Ordering::SeqCst)
@@ -378,6 +480,80 @@ mod tests {
     }
 
     #[test]
+    fn the_window_can_have_only_the_log_folder_and_the_config_file_opened() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, fake) = ctx(dir.path());
+        assert_eq!(c.open(Openable::LogFolder), Ok(DONE));
+        assert!(
+            c.open(Openable::ConfigFile).is_err(),
+            "no file to open yet, and it is not created by asking"
+        );
+        assert!(!dir.path().join("config.toml").exists());
+        std::fs::write(dir.path().join("config.toml"), "").unwrap();
+        assert_eq!(c.open(Openable::ConfigFile), Ok(DONE));
+        assert_eq!(
+            *fake.opened.lock().unwrap(),
+            [
+                (Openable::LogFolder, dir.path().to_path_buf()),
+                (Openable::ConfigFile, dir.path().join("config.toml")),
+            ]
+        );
+    }
+
+    #[test]
+    fn pause_and_rescan_go_to_the_controls() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, fake) = ctx(dir.path());
+        assert_eq!(c.set_paused(true), DONE);
+        assert!(fake.paused.load(Ordering::SeqCst));
+        c.set_paused(false);
+        assert!(!fake.paused.load(Ordering::SeqCst));
+        assert_eq!(c.rescan_lights(), DONE);
+        assert_eq!(fake.restarts.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn the_config_view_says_saved_or_not_set_and_never_the_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = ctx(dir.path());
+        let saved = |c: &Ctx<MemoryStore>, n: &str| {
+            c.config_view()
+                .unwrap()
+                .secrets
+                .iter()
+                .find(|s| s.name == n)
+                .unwrap()
+                .saved
+        };
+        assert!(!saved(&c, "github"));
+        c.set_secret("github", &Redacted::new(SENTINEL.into()))
+            .unwrap();
+        assert!(saved(&c, "github"));
+        assert!(!saved(&c, "stm"));
+        let json = serde_json::to_string(&c.config_view().unwrap()).unwrap();
+        assert!(!json.contains(SENTINEL), "{json}");
+    }
+
+    #[test]
+    fn github_repositories_are_set_through_the_allow_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = ctx(dir.path());
+        assert_eq!(
+            c.set_setting("github.repos", &json!(["octo/cat", "a/b"])),
+            Ok(DONE)
+        );
+        assert_eq!(c.config_view().unwrap().github.repos, ["octo/cat", "a/b"]);
+        assert_eq!(
+            c.settings().unwrap().0["github.repos"],
+            json!(["octo/cat", "a/b"])
+        );
+        for bad in [json!("octo/cat"), json!(["../etc"]), json!(["a/b;x"])] {
+            assert!(c.set_setting("github.repos", &bad).is_err(), "{bad}");
+        }
+        assert_eq!(c.config_view().unwrap().github.repos, ["octo/cat", "a/b"]);
+    }
+
+    #[test]
     fn secrets_go_in_and_nothing_comes_out() {
         let dir = tempfile::tempdir().unwrap();
         let (c, _) = ctx(dir.path());
@@ -403,6 +579,7 @@ mod tests {
         let replies = [
             serde_json::to_string(&c.status()).unwrap(),
             serde_json::to_string(&c.settings().unwrap()).unwrap(),
+            serde_json::to_string(&c.config_view().unwrap()).unwrap(),
             serde_json::to_string(&DONE).unwrap(),
         ];
         for r in replies {
