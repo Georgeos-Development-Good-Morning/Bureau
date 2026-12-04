@@ -125,15 +125,58 @@ pub fn run_statusline(
     let _ = out.flush();
 }
 
-/// Git for Windows' `bash.exe`. Not `bash` on the PATH: on a machine with WSL that can be
-/// `C:\Windows\System32\bash.exe`, which Claude Code does not use. Not `git` found through the
-/// current folder either (a repository with its own `git.bat` and `bin\bash.exe` would pick the
-/// shell that runs `--then`): only `git.exe` in an absolute PATH folder counts.
+/// Git for Windows' `bash.exe`, in the order Claude Code looks: the `CLAUDE_CODE_GIT_BASH_PATH`
+/// variable (its documented way to name Git Bash when it is not on the PATH), then the Git for
+/// Windows that owns the first `git.exe` on the PATH, then `%ProgramFiles%\Git`. Not `bash` on
+/// the PATH: on a machine with WSL that can be `C:\Windows\System32\bash.exe`, which Claude Code
+/// does not use. Not `git` found through the current folder either (a repository with its own
+/// `git.bat` and `bin\bash.exe` would pick the shell that runs `--then`): only `git.exe` in an
+/// absolute PATH folder counts.
 #[cfg_attr(not(windows), allow(dead_code))] // only Windows looks for it; tested everywhere
-pub fn git_bash(path_var: &str, program_files: &str, sep: char) -> Option<PathBuf> {
-    git_bash_with(path_var, program_files, sep, &|p| p.is_file(), &|p| {
-        plain(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()))
-    })
+pub fn git_bash(
+    bash_path_var: Option<&str>,
+    path_var: &str,
+    program_files: &str,
+    sep: char,
+) -> Option<PathBuf> {
+    git_bash_with(
+        bash_path_var,
+        path_var,
+        program_files,
+        sep,
+        &|p| p.is_file(),
+        &|p| plain(std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf())),
+    )
+}
+
+/// Is `value` (the `CLAUDE_CODE_GIT_BASH_PATH` setting) an absolute path to an existing file
+/// named `bash.exe`? Anything else is ignored.
+fn bash_from_setting(value: Option<&str>, is_file: &dyn Fn(&Path) -> bool) -> Option<PathBuf> {
+    let path = Path::new(value?.trim().trim_matches('"'));
+    let named = path
+        .file_name()
+        .is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("bash.exe"));
+    (path.is_absolute() && named && is_file(path)).then(|| path.to_path_buf())
+}
+
+/// Where a Git for Windows installation keeps its `bash.exe`, from where its `git.exe` is: only
+/// the layouts Git for Windows itself makes, `<root>\cmd`, `<root>\bin` and
+/// `<root>\mingw64\bin`, give `<root>\bin\bash.exe`. A `git.exe` anywhere else says nothing about
+/// a shell next to it.
+fn bash_beside_git(git: &Path) -> Option<PathBuf> {
+    let dir = git.parent()?;
+    let name = |p: &Path| {
+        p.file_name()
+            .map(|n| n.to_string_lossy().to_ascii_lowercase())
+    };
+    let up = dir.parent()?;
+    let root = match name(dir)?.as_str() {
+        "cmd" => up,
+        "bin" if name(up).as_deref() == Some("mingw64") => up.parent()?,
+        "bin" => up,
+        _ => return None,
+    };
+    Some(root.join("bin").join("bash.exe"))
 }
 
 /// Windows' resolved paths come with a `\\?\` prefix that a path for a shell doesn't want:
@@ -148,12 +191,16 @@ fn plain(path: PathBuf) -> PathBuf {
 
 #[cfg_attr(not(windows), allow(dead_code))]
 fn git_bash_with(
+    bash_path_var: Option<&str>,
     path_var: &str,
     program_files: &str,
     sep: char,
     is_file: &dyn Fn(&Path) -> bool,
     resolve: &dyn Fn(&Path) -> PathBuf,
 ) -> Option<PathBuf> {
+    if let Some(bash) = bash_from_setting(bash_path_var, is_file) {
+        return Some(bash);
+    }
     let mut found: Vec<PathBuf> = Vec::new();
     for dir in path_var.split(sep) {
         let dir = dir.trim().trim_matches('"');
@@ -163,14 +210,7 @@ fn git_bash_with(
         }
         let git = dir.join("git.exe");
         if is_file(&git) {
-            let resolved = resolve(&git);
-            found.extend(
-                resolved
-                    .ancestors()
-                    .skip(1)
-                    .take(3)
-                    .map(|up| up.join("bin").join("bash.exe")),
-            );
+            found.extend(bash_beside_git(&resolve(&git)));
             break;
         }
     }
@@ -191,27 +231,50 @@ pub fn run_then(command: &str, input: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(windows)]
 fn shell(command: &str) -> Command {
-    use std::os::windows::process::CommandExt;
     let path = std::env::var("PATH").unwrap_or_default();
     let files = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+    let setting = std::env::var("CLAUDE_CODE_GIT_BASH_PATH").ok();
     // Claude Code runs status lines with Git Bash on Windows when it has one.
-    if let Some(bash) = git_bash(&path, &files, ';') {
+    if let Some(bash) = git_bash(setting.as_deref(), &path, &files, ';') {
         let mut c = Command::new(bash);
         c.arg("-c").arg(command);
         return c;
     }
     // No Git Bash: the command processor, as a shell string gets everywhere else on Windows.
     let comspec = std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".into());
+    cmd_shell(&comspec, command)
+}
+
+/// Environment for the `cmd /c` fallback: cmd looks in the current folder before the PATH unless
+/// told not to, and the folder this runs in is a project's.
+#[cfg_attr(not(windows), allow(dead_code))]
+const CMD_ENV: [(&str, &str); 1] = [("NoDefaultCurrentDirectoryInExePath", "1")];
+
+#[cfg(windows)]
+fn cmd_shell(comspec: &str, command: &str) -> Command {
+    use std::os::windows::process::CommandExt;
     let mut c = Command::new(comspec);
     c.raw_arg("/c").raw_arg(format!("\"{command}\""));
+    c.envs(CMD_ENV);
     c
 }
 
 #[cfg(not(windows))]
 fn shell(command: &str) -> Command {
+    use std::os::unix::process::CommandExt;
     let mut c = Command::new("sh");
     c.arg("-c").arg(command);
+    // Its own process group, so a timeout can end everything the command started.
+    c.process_group(0);
     c
+}
+
+/// The command must not see the companion's own secrets (board token, API keys), whichever way
+/// they reached this process's environment.
+fn scrub_secrets(cmd: &mut Command) {
+    for secret in bureau_core::secrets::SECRETS {
+        cmd.env_remove(secret.env);
+    }
 }
 
 /// Runs `command` through the shell with `input` on stdin; its whole stdout, or None when it
@@ -223,10 +286,13 @@ fn run_through_shell(
     max_bytes: usize,
 ) -> Option<Vec<u8>> {
     let mut cmd = shell(command);
+    scrub_secrets(&mut cmd);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     let mut child = cmd.spawn().ok()?;
+    // (There is a moment between the spawn and the job below in which the shell could already
+    // have started a child that is not in it; closing that would need a suspended start.)
     #[cfg(windows)]
     let job = job::KillOnClose::new(&child);
     let deadline = Instant::now() + timeout;
@@ -268,11 +334,29 @@ fn run_through_shell(
         if let Some(job) = &job {
             job.kill();
         }
+        #[cfg(unix)]
+        kill_group(&child);
         let _ = child.kill();
         let _ = child.wait();
         return None;
     }
     output
+}
+
+/// Ends the child's whole process group (it was made its own in `shell`).
+#[cfg(unix)]
+fn kill_group(child: &std::process::Child) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    if let Ok(pid) = i32::try_from(child.id())
+        && pid > 1
+    {
+        // SAFETY: `kill` only signals; the negative pid names the group `process_group(0)` made,
+        // which has this child's pid.
+        let _ = unsafe { kill(-pid, SIGKILL) };
+    }
 }
 
 /// True once the child has exited, false if it hasn't by `deadline`.
@@ -585,7 +669,7 @@ mod tests {
             git.parent().unwrap().display()
         );
         // (found through git.exe's resolved location: the same file, however Windows spells it)
-        let found = git_bash(&path, "/nowhere", ';').unwrap();
+        let found = git_bash(None, &path, "/nowhere", ';').unwrap();
         let same =
             |a: &Path, b: &Path| fs::canonicalize(a).unwrap() == fs::canonicalize(b).unwrap();
         assert!(same(&found, &bash), "{found:?}");
@@ -599,10 +683,128 @@ mod tests {
             .unwrap()
             .to_string_lossy()
             .to_string();
-        assert_eq!(git_bash(&rel, "/nowhere", ';'), None);
+        assert_eq!(git_bash(None, &rel, "/nowhere", ';'), None);
         // no git on the PATH: the usual install folder
         let files = root.display().to_string();
-        assert_eq!(git_bash("", &files, ';'), Some(bash));
-        assert_eq!(git_bash("", "/nowhere", ';'), None);
+        assert_eq!(git_bash(None, "", &files, ';'), Some(bash));
+        assert_eq!(git_bash(None, "", "/nowhere", ';'), None);
+    }
+
+    #[test]
+    fn only_git_for_windows_layouts_point_at_a_bash() {
+        let bash = |g: &str| bash_beside_git(Path::new(g));
+        let want = Some(PathBuf::from("/G/Git/bin/bash.exe"));
+        assert_eq!(bash("/G/Git/cmd/git.exe"), want);
+        assert_eq!(bash("/G/Git/bin/git.exe"), want);
+        assert_eq!(bash("/G/Git/mingw64/bin/git.exe"), want);
+        assert_eq!(
+            bash("/G/GIT/CMD/git.exe"),
+            Some("/G/GIT/bin/bash.exe".into())
+        );
+        // anything else: no guess, and no climbing further up
+        assert_eq!(bash("/G/Git/other/git.exe"), None);
+        assert_eq!(bash("/G/Git/git.exe"), None);
+        assert_eq!(bash("/tools/cmd/deep/git.exe"), None);
+
+        // end to end: a bash planted three folders up from a git.exe is not used
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let git = root.join("tools").join("x").join("y").join("git.exe");
+        fs::create_dir_all(git.parent().unwrap()).unwrap();
+        fs::write(&git, "").unwrap();
+        for up in [root.join("tools"), root.to_path_buf()] {
+            fs::create_dir_all(up.join("bin")).unwrap();
+            fs::write(up.join("bin").join("bash.exe"), "").unwrap();
+        }
+        let path = git.parent().unwrap().display().to_string();
+        assert_eq!(git_bash(None, &path, "/nowhere", ';'), None);
+    }
+
+    #[test]
+    fn the_git_bash_setting_must_be_an_absolute_bash_exe_that_exists() {
+        let dir = tempfile::tempdir().unwrap();
+        let ok = dir.path().join("Mine").join("bash.exe");
+        fs::create_dir_all(ok.parent().unwrap()).unwrap();
+        fs::write(&ok, "").unwrap();
+        let other = dir.path().join("Mine").join("sh.exe");
+        fs::write(&other, "").unwrap();
+        let s = |p: &Path| p.display().to_string();
+        let found = |v: &str| bash_from_setting(Some(v), &|p| p.is_file());
+        assert_eq!(found(&s(&ok)), Some(ok.clone()));
+        assert_eq!(found(&format!("\"{}\"", s(&ok))), Some(ok.clone()));
+        assert_eq!(found(&s(&other)), None, "not named bash.exe");
+        assert_eq!(found("bash.exe"), None, "relative");
+        assert_eq!(found(r"..\Mine\bash.exe"), None, "relative");
+        assert_eq!(found(&s(&dir.path().join("gone").join("bash.exe"))), None);
+        assert_eq!(found(&s(ok.parent().unwrap())), None, "a folder");
+        assert_eq!(found(""), None);
+        assert_eq!(bash_from_setting(None, &|_| true), None);
+        // and it wins over what the PATH would give
+        assert_eq!(
+            git_bash(Some(&s(&ok)), "", "/nowhere", ';'),
+            Some(ok.clone())
+        );
+        assert_eq!(git_bash(Some("nonsense"), "", "/nowhere", ';'), None);
+    }
+
+    #[test]
+    fn the_cmd_fallback_does_not_search_the_current_folder() {
+        assert_eq!(CMD_ENV, [("NoDefaultCurrentDirectoryInExePath", "1")]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_cmd_shell_carries_that_environment() {
+        let c = cmd_shell("cmd.exe", "echo x");
+        let envs: Vec<_> = c.get_envs().collect();
+        assert!(envs.iter().any(|(k, v)| {
+            *k == "NoDefaultCurrentDirectoryInExePath" && *v == Some("1".as_ref())
+        }));
+    }
+
+    #[test]
+    fn the_command_gets_none_of_the_companions_secrets() {
+        let mut c = Command::new("x");
+        scrub_secrets(&mut c);
+        let removed: Vec<_> = c
+            .get_envs()
+            .filter(|(_, v)| v.is_none())
+            .map(|(k, _)| k.to_string_lossy().into_owned())
+            .collect();
+        assert!(!bureau_core::secrets::SECRETS.is_empty());
+        for s in bureau_core::secrets::SECRETS {
+            assert!(removed.contains(&s.env.to_string()), "{}", s.env);
+        }
+        assert!(removed.iter().any(|n| n == "BUREAU_TOKEN"));
+    }
+
+    /// A timeout ends what the shell started, not just the shell.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_timeout_ends_the_whole_process_group() {
+        let dir = tempfile::tempdir().unwrap();
+        let pidfile = dir.path().join("pid");
+        let command = format!("sleep 60 & echo $! > '{}'; wait", pidfile.display());
+        assert_eq!(
+            run_through_shell(&command, b"", Duration::from_millis(500), 100),
+            None
+        );
+        let pid: u32 = fs::read_to_string(&pidfile)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let proc = PathBuf::from(format!("/proc/{pid}"));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // (a killed process may stay a zombie for a moment until init reaps it)
+        let gone = || {
+            fs::read_to_string(proc.join("stat"))
+                .map(|s| s.contains(") Z "))
+                .unwrap_or(true)
+        };
+        while !gone() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(gone(), "the background sleep outlived the timeout");
     }
 }

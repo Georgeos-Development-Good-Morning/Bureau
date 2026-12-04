@@ -29,15 +29,15 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value, json};
 
 use crate::actions::ActionError;
 use crate::claude::{
-    Event, MAX_AGE_S, MAX_FILE_BYTES, MAX_SPOOL_SCAN, PIDS_MAX, STATUS_EVENT, WINDOWS, Window,
-    clip_text, is_link, is_session_id, number, parse_event, prune, refuse_link, session_id8,
-    spool_dir,
+    AGENT_MAX_BYTES, Event, MAX_AGE_S, MAX_FILE_BYTES, MAX_SPOOL_SCAN, PIDS_MAX, PROJECT_MAX_BYTES,
+    STATUS_EVENT, TOOL_MAX_BYTES, WINDOWS, Window, clip_text, is_link, is_session_id, number,
+    parse_event, prune, refuse_link, session_id8, spool_dir,
 };
 use crate::feed::{Feed, Payload, Policy};
 use crate::protocol::Welcome;
@@ -63,6 +63,13 @@ pub const MAX_TRACKED: usize = 256;
 pub const STATE_MAX_BYTES: u64 = 1 << 20;
 const MAX_ALERTS: usize = 256;
 pub const DEFAULT_AGENT: &str = "Claude";
+/// Two usage alerts are at least this far apart (reading time), however the window's reset time
+/// moves: a reading that alternates between two reset times must not make the lights flash again
+/// and again.
+pub const USAGE_ALERT_GAP_S: f64 = 20.0;
+/// The same session's terminal is raised at most this often (a board that asks every second
+/// could otherwise land keystrokes meant for a permission prompt).
+pub const SHOW_GAP: Duration = Duration::from_secs(5);
 pub const MODEL_WINDOW: &str = "seven_day_model";
 const LABEL_MAX_BYTES: usize = 31;
 
@@ -342,9 +349,10 @@ fn session_from_state(row: &Value) -> Option<Session> {
         Value::String(s) => Some(State::parse(s)?),
         _ => return None,
     };
-    let text = |key: &str| match row.get(key) {
+    // The file is ours but may have been edited: the same cleaning and limits as a hook's event.
+    let text = |key: &str, max: usize| match row.get(key) {
         None | Some(Value::Null) => Some(None),
-        Some(Value::String(s)) => Some(Some(s.clone())),
+        Some(Value::String(s)) => Some(Some(clip_text(s, max)).filter(|c| !c.is_empty())),
         _ => None,
     };
     let pids = match row.get("pids") {
@@ -373,12 +381,12 @@ fn session_from_state(row: &Value) -> Option<Session> {
         .unwrap_or_default();
     Some(Session {
         id: id.to_string(),
-        project: text("project")?,
+        project: text("project", PROJECT_MAX_BYTES)?,
         state,
-        detail: text("detail")?,
+        detail: text("detail", TOOL_MAX_BYTES)?,
         since: number(row.get("since")?)?,
         last: number(row.get("last")?)?,
-        agent: text("agent")?,
+        agent: text("agent", AGENT_MAX_BYTES)?,
         pids,
         acked,
         pid_times,
@@ -423,6 +431,8 @@ pub struct Tracker {
     alerts: Vec<(String, State, f64)>,
     usage_alert: bool,
     usage_alerted_for: Option<f64>,
+    /// When (reading time) the last usage alert was raised; not kept between restarts.
+    usage_alert_ts: Option<f64>,
     hist: HashMap<String, Vec<(f64, f64, f64)>>,
 }
 
@@ -444,6 +454,7 @@ impl Tracker {
             alerts: Vec::new(),
             usage_alert: false,
             usage_alerted_for: None,
+            usage_alert_ts: None,
             hist: HashMap::new(),
         }
     }
@@ -636,7 +647,7 @@ impl Tracker {
                     .cloned()
                     .collect();
                 if !plan.is_empty() && ts >= self.usage_ts {
-                    self.check_usage_alert(&plan);
+                    self.check_usage_alert(&plan, ts);
                     self.note_history(&plan, ts);
                     self.usage = plan;
                     self.usage_ts = ts;
@@ -1065,7 +1076,7 @@ impl Tracker {
 
     /// Did the 5-hour window reach the line? Once per window (by its reset time), whatever
     /// readings come after, even across companion restarts (kept in the state file).
-    fn check_usage_alert(&mut self, plan: &[(String, Window)]) {
+    fn check_usage_alert(&mut self, plan: &[(String, Window)], ts: f64) {
         let limit = f64::from(self.config.usage_alert_pct);
         let Some((_, new)) = plan.iter().find(|(k, _)| k == "five_hour") else {
             return;
@@ -1079,7 +1090,14 @@ impl Tracker {
         {
             return;
         }
+        if self
+            .usage_alert_ts
+            .is_some_and(|t| (ts - t).abs() < USAGE_ALERT_GAP_S)
+        {
+            return; // too close to the last one; the next reading asks again
+        }
         self.usage_alerted_for = Some(new.resets_at);
+        self.usage_alert_ts = Some(ts);
         self.usage_alert = true;
     }
 
@@ -1157,6 +1175,8 @@ pub struct Claude {
     tracker: Mutex<Tracker>,
     focus: Arc<dyn Focus>,
     enabled: bool,
+    /// When each session was last shown (only sessions this tracker knows get an entry).
+    shown: Mutex<HashMap<String, Instant>>,
 }
 
 impl Claude {
@@ -1165,6 +1185,7 @@ impl Claude {
             enabled: config.enabled,
             tracker: Mutex::new(Tracker::new(config, focus.clone())),
             focus,
+            shown: Mutex::default(),
         }
     }
 
@@ -1186,7 +1207,24 @@ impl Claude {
     /// "Show on PC". Blocking. The window is found from the process ids this session's own hooks
     /// recorded, never from anything the board sent (it names only the session).
     pub fn show(&self, sid: &str) -> Result<(), ActionError> {
+        self.show_at(sid, Instant::now())
+    }
+
+    /// `show` at a given moment. The same session is shown at most once per `SHOW_GAP`: "too
+    /// soon" otherwise.
+    fn show_at(&self, sid: &str, now: Instant) -> Result<(), ActionError> {
         let (pids, times) = self.lock().show_target(sid)?;
+        {
+            let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+            if shown
+                .get(sid)
+                .is_some_and(|t| now.saturating_duration_since(*t) < SHOW_GAP)
+            {
+                return Err(ActionError::new("too soon"));
+            }
+            shown.retain(|_, t| now.saturating_duration_since(*t) < SHOW_GAP);
+            shown.insert(sid.to_string(), now);
+        }
         // Not under the lock: raising a window can take a moment.
         self.focus.show(&pids, &times)
     }
@@ -1940,6 +1978,48 @@ mod tests {
     }
 
     #[test]
+    fn the_same_session_is_shown_at_most_once_every_five_seconds() {
+        let focus = FakeFocus::new();
+        let mut cfg = config(Path::new("."));
+        cfg.state = None;
+        let claude = Claude::new(cfg, focus.clone());
+        {
+            let mut t = claude.lock();
+            for sid in [SID, "aaaaaaa2"] {
+                t.apply(&Event {
+                    session: Some(sid.into()),
+                    pids: Some(vec![10]),
+                    ..ev("PermissionRequest", T0, |e| e.tool = Some("Bash".into()))
+                });
+            }
+        }
+        let t0 = Instant::now();
+        assert_eq!(claude.show_at(SID, t0), Ok(()));
+        assert_eq!(
+            claude.show_at(SID, t0 + Duration::from_secs(1)),
+            Err(ActionError::new("too soon"))
+        );
+        assert_eq!(
+            claude.show_at(SID, t0 + Duration::from_millis(4999)),
+            Err(ActionError::new("too soon")),
+            "asking again does not extend the wait"
+        );
+        assert_eq!(
+            claude.show_at("aaaaaaa2", t0 + Duration::from_secs(1)),
+            Ok(()),
+            "another session is independent"
+        );
+        assert_eq!(claude.show_at(SID, t0 + Duration::from_secs(5)), Ok(()));
+        assert_eq!(focus.shown.lock().unwrap().len(), 3);
+        assert_eq!(
+            claude.show_at("deadbeef", t0),
+            Err(ActionError::new("unknown id")),
+            "unknown ids leave no entry"
+        );
+        assert_eq!(claude.shown.lock().unwrap().len(), 2);
+    }
+
+    #[test]
     fn show_looks_the_session_up_and_hands_its_windows_to_the_focus() {
         let focus = FakeFocus::new();
         let mut cfg = config(Path::new("."));
@@ -2076,6 +2156,35 @@ mod tests {
         assert!(t.take_usage_alert(), "a new window");
     }
 
+    #[test]
+    fn alternating_reset_times_do_not_alert_back_to_back() {
+        let mut cfg = config(Path::new("."));
+        cfg.usage_alert_pct = 90;
+        let mut t = Tracker::new(cfg, Arc::new(NoFocus));
+        let reading = |ts: f64, reset: f64| Event {
+            ts,
+            event: STATUS_EVENT.into(),
+            rate_limits: Some(vec![(
+                "five_hour".into(),
+                Window {
+                    pct: 95.0,
+                    resets_at: reset,
+                },
+            )]),
+            ..Event::default()
+        };
+        t.apply(&reading(T0, T0 + 3600.0));
+        assert!(t.take_usage_alert());
+        // a different reset time each second: A, B, A, B...
+        for i in 1..20 {
+            let reset = T0 + if i % 2 == 1 { 9000.0 } else { 3600.0 };
+            t.apply(&reading(T0 + f64::from(i), reset));
+            assert!(!t.take_usage_alert(), "second {i}");
+        }
+        t.apply(&reading(T0 + 21.0, T0 + 9000.0));
+        assert!(t.take_usage_alert(), "after the gap it may come again");
+    }
+
     // ---- kept between restarts -----------------------------------------------------------
     fn with_state(dir: &Path) -> ClaudeConfig {
         let mut cfg = config(&dir.join("spool"));
@@ -2185,6 +2294,34 @@ mod tests {
         );
         assert_eq!(t.usage_alerted_for, Some(1_799_990_000.0));
         assert_eq!(t.payload(T0 + 1.0)["usage"]["seven_day"]["pct"], 9);
+    }
+
+    #[test]
+    fn saved_text_is_cleaned_and_clipped_like_a_hooks() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = with_state(dir.path());
+        let long = "x".repeat(5000);
+        let row = json!({
+            "id": SID, "project": format!("a\u{1b}[31m\u{7}{long}"), "state": "input",
+            "detail": format!("\u{0}\u{8}{long}"), "since": 1800000000.0, "last": 1800000050.0,
+            "agent": "\u{1b}\u{7f}", "pids": null, "acked": null
+        });
+        fs::write(
+            cfg.state.as_ref().unwrap(),
+            json!({"sessions": [row]}).to_string(),
+        )
+        .unwrap();
+        let mut t = Tracker::new(cfg, FakeFocus::new());
+        t.start().unwrap();
+        let s = t.sessions.get(SID).unwrap();
+        let project = s.project.as_deref().unwrap();
+        assert!(project.len() <= PROJECT_MAX_BYTES, "{project:?}");
+        assert!(project.chars().all(|c| !c.is_control()), "{project:?}");
+        assert!(project.starts_with('a'));
+        let detail = s.detail.as_deref().unwrap();
+        assert!(detail.len() <= TOOL_MAX_BYTES, "{detail:?}");
+        assert!(detail.chars().all(|c| !c.is_control()), "{detail:?}");
+        assert_eq!(s.agent, None, "nothing printable left");
     }
 
     #[test]

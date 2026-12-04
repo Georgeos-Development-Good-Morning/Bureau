@@ -16,7 +16,8 @@ pub const ALERT_GAP: Duration = Duration::from_secs(20);
 
 #[derive(Default)]
 struct Pending {
-    /// The usage alert waits its turn rather than being dropped: it comes once per 5-hour window.
+    /// The usage alert waits its turn (a flash on, or `ALERT_GAP` since the last one) rather than
+    /// being dropped: it comes once per 5-hour window.
     usage: bool,
     last: Option<Instant>,
 }
@@ -57,15 +58,14 @@ impl FlashLights {
             if self.busy.load(Ordering::Acquire) {
                 return;
             }
-            let chosen = if p.usage {
+            let gap_over = p.last.is_none_or(|t| now.duration_since(t) >= ALERT_GAP);
+            let chosen = if p.usage && gap_over {
                 p.usage = false;
                 (
                     USAGE_RGB,
                     format!("the current session is at {} %", self.usage_pct),
                 )
-            } else if !alerts.is_empty()
-                && p.last.is_none_or(|t| now.duration_since(t) >= ALERT_GAP)
-            {
+            } else if !alerts.is_empty() && gap_over {
                 (ALERT_RGB, "an agent session needs you".to_string())
             } else {
                 return;
@@ -206,6 +206,28 @@ mod tests {
         f.alert(&[], false);
         settle(&f);
         assert_eq!(kind.0.lock().unwrap().len(), 3, "once");
+    }
+
+    #[test]
+    fn usage_alerts_keep_the_gap_too_and_wait_for_it() {
+        let (f, kind) = flash();
+        f.alert(&[], true);
+        settle(&f);
+        assert_eq!(kind.0.lock().unwrap().len(), 3);
+        f.alert(&[], true); // another one right away: held back, not dropped
+        settle(&f);
+        assert_eq!(kind.0.lock().unwrap().len(), 3, "no second flash");
+        assert!(f.pending.lock().unwrap().usage, "still waiting");
+        // and an agent alert is held back by the usage one as well
+        f.alert(&need(), false);
+        settle(&f);
+        assert_eq!(kind.0.lock().unwrap().len(), 3);
+        // the gap over: it goes
+        f.pending.lock().unwrap().last = Some(Instant::now() - ALERT_GAP);
+        f.alert(&[], false);
+        settle(&f);
+        assert_eq!(kind.0.lock().unwrap().len(), 6);
+        assert_eq!(kind.0.lock().unwrap()[3], USAGE_RGB);
     }
 
     #[test]

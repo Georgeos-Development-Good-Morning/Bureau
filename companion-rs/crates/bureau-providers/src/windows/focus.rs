@@ -20,8 +20,8 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE,
-    GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsIconic,
-    IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindow, WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetWindow, GetWindowLongW, GetWindowThreadProcessId, IsHungAppWindow,
+    IsIconic, IsWindowVisible, SW_RESTORE, SetForegroundWindow, ShowWindowAsync, WS_EX_TOOLWINDOW,
 };
 use windows::core::BOOL;
 
@@ -147,17 +147,23 @@ pub fn top_level_windows() -> Vec<(Handle, u32)> {
 
 /// Restores and brings `window` to the front. Windows lets only the foreground process do this,
 /// so the companion first lets itself (`AllowSetForegroundWindow`) and joins the input queue of
-/// whoever is in front (`AttachThreadInput`), then leaves it again.
+/// whoever is in front (`AttachThreadInput`), then leaves it again. A window that does not answer
+/// (its own or the one in front) is left alone: attaching to a hung thread's input queue would
+/// hang this one too, and `ShowWindowAsync` never waits for the target.
 fn raise_window(window: Handle) -> bool {
     let h = hwnd(window);
     // SAFETY: plain calls on a window handle and thread ids; the attach is undone below.
     unsafe {
+        let front = GetForegroundWindow();
+        if IsHungAppWindow(h).as_bool() || (!front.0.is_null() && IsHungAppWindow(front).as_bool())
+        {
+            return false;
+        }
         if IsIconic(h).as_bool() {
-            let _ = ShowWindow(h, SW_RESTORE);
+            let _ = ShowWindowAsync(h, SW_RESTORE);
         }
         let _ = AllowSetForegroundWindow(GetCurrentProcessId());
         let mine = GetCurrentThreadId();
-        let front = GetForegroundWindow();
         let theirs = if front.0.is_null() {
             0
         } else {
@@ -229,9 +235,10 @@ impl Focus for WindowFocus {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
     use windows::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, WS_EX_NOACTIVATE, WS_OVERLAPPED,
-        WS_VISIBLE,
+        CreateWindowExW, DestroyWindow, SW_SHOWNOACTIVATE, ShowWindow, WS_EX_NOACTIVATE,
+        WS_OVERLAPPED, WS_VISIBLE,
     };
     use windows::core::w;
 
@@ -335,6 +342,22 @@ mod tests {
             show(&[], &own_times()),
             Err(ActionError::new("not supported"))
         );
+    }
+
+    /// A window whose thread does not pump messages (this test thread) is "not responding" after
+    /// five seconds; raising it must fail at once, before anything attaches to its input queue.
+    #[test]
+    fn a_window_that_does_not_answer_is_not_raised() {
+        let helper = Helper::new();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        // SAFETY: a query about the window made above.
+        while !unsafe { IsHungAppWindow(helper.0) }.as_bool() {
+            assert!(Instant::now() < deadline, "the window never became hung");
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let started = Instant::now();
+        assert!(!raise_window(helper.handle()));
+        assert!(started.elapsed() < Duration::from_secs(2));
     }
 
     #[test]
