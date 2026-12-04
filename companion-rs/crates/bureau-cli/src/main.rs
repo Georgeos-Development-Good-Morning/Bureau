@@ -9,11 +9,14 @@ mod pair;
 mod run;
 mod self_update;
 
+use bureau_core::board_info;
 use bureau_core::config::{self, BoardConfig};
 use bureau_core::credentials;
 use bureau_core::link;
 use bureau_core::paths::config_dir;
 use bureau_core::protocol::{Hello, Message, Reply, classify_reply, hello};
+use bureau_core::secrets::secret_value;
+use bureau_core::{selfupdate, updates};
 
 #[derive(Parser)]
 #[command(name = "bureau", version, about = "Bureau desk display companion")]
@@ -36,6 +39,37 @@ enum Command {
     Run,
     /// Show what this computer supports
     Doctor,
+    /// Pair this computer with the board (type the code it shows)
+    Pair {
+        /// What the board shows for this computer (default: this computer's name)
+        #[arg(long)]
+        name: Option<String>,
+    },
+    /// Send new firmware to the board over Wi-Fi (the board asks you first)
+    Update {
+        /// The firmware file (bureau.bin)
+        file: std::path::PathBuf,
+        /// Install even if the image is older than the board's firmware
+        #[arg(long)]
+        force: bool,
+        /// Don't ask the board which firmware it runs after it restarts
+        #[arg(long)]
+        no_verify: bool,
+    },
+    /// Look for newer firmware on GitHub Releases (installs nothing)
+    CheckUpdate {
+        /// The board's firmware version (default: its last report to the companion)
+        #[arg(long)]
+        board_version: Option<String>,
+    },
+    /// The board's memory, uptime and Wi-Fi, from its last report
+    BoardInfo,
+    /// Check GitHub Releases for a newer installer (asks before installing)
+    SelfUpdate {
+        /// Only say whether there is one
+        #[arg(long)]
+        check: bool,
+    },
 }
 
 fn computer_name() -> String {
@@ -90,6 +124,42 @@ async fn real_main() -> std::process::ExitCode {
     match cli.command {
         Some(Command::Probe) => probe(&dir, &host, port).await,
         Some(Command::Doctor) => doctor::doctor(&dir, &cfg),
+        Some(Command::BoardInfo) => {
+            let (text, ok) =
+                board_info::report(&board_info::diag_path(&dir), board_info::unix_now());
+            println!("{text}");
+            exit_code(i32::from(!ok))
+        }
+        Some(Command::Pair { name }) => {
+            pair_command(
+                &dir,
+                &cfg,
+                &host,
+                name.as_deref(),
+                cli.host.is_some(),
+                cli.port,
+            )
+            .await
+        }
+        Some(Command::Update {
+            file,
+            force,
+            no_verify,
+        }) => update_command(&dir, &host, port, &file, force, !no_verify).await,
+        Some(Command::CheckUpdate { board_version }) => {
+            let get = github_http::GithubHttp::new();
+            let code = firmware::check_update(
+                &dir,
+                &cfg,
+                &get,
+                &github_token(),
+                board_version.as_deref(),
+                &mut console::Stdio,
+            )
+            .await;
+            exit_code(code)
+        }
+        Some(Command::SelfUpdate { check }) => self_update_command(&dir, &cfg, check).await,
         None | Some(Command::Run) => {
             let board = BoardConfig {
                 host,
@@ -99,6 +169,108 @@ async fn real_main() -> std::process::ExitCode {
             run::run(&dir, &board, &cfg).await
         }
     }
+}
+
+fn exit_code(code: i32) -> std::process::ExitCode {
+    std::process::ExitCode::from(u8::try_from(code).unwrap_or(1))
+}
+
+/// $BUREAU_GITHUB_TOKEN, else the keychain's `github-token`: lets the releases of a private
+/// repository be read. Never printed.
+fn github_token() -> String {
+    let Some(secret) = bureau_core::secrets::by_name("github") else {
+        return String::new();
+    };
+    let stored =
+        bureau_core::system_keyring().and_then(|k| k.get(secret.keyring_user).ok().flatten());
+    secret_value(bureau_core::secrets::env_secret(secret.env), stored)
+}
+
+async fn pair_command(
+    dir: &std::path::Path,
+    cfg: &config::Config,
+    host: &str,
+    name: Option<&str>,
+    host_given: bool,
+    port_given: Option<u16>,
+) -> std::process::ExitCode {
+    let Some(keyring) = bureau_core::system_keyring() else {
+        eprintln!(
+            "this build has no OS keychain on this platform yet: pairing can't save the token here"
+        );
+        return std::process::ExitCode::FAILURE;
+    };
+    let computer = computer_name();
+    let options = pair::Options {
+        host: host_given.then_some(host),
+        port: port_given,
+        name,
+        cfg_host: &cfg.board.host,
+        cfg_tls_port: cfg.board.tls_port,
+        version: env!("CARGO_PKG_VERSION"),
+        os: os_name(),
+        computer: &computer,
+    };
+    let find = || -> futures_util::future::BoxFuture<'static, Vec<bureau_core::mdns::Found>> {
+        Box::pin(bureau_core::mdns::discover(std::time::Duration::from_secs(
+            2,
+        )))
+    };
+    exit_code(pair::run(&options, dir, &keyring, &mut console::Stdio, &find).await)
+}
+
+async fn update_command(
+    dir: &std::path::Path,
+    host: &str,
+    port: u16,
+    file: &std::path::Path,
+    force: bool,
+    verify: bool,
+) -> std::process::ExitCode {
+    let creds = match credentials::load(dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("credentials: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let computer = computer_name();
+    let params = firmware::UpdateParams {
+        host,
+        port,
+        file,
+        force,
+        verify,
+        computer: &computer,
+        version: env!("CARGO_PKG_VERSION"),
+        poll: firmware::UpdateParams::POLL,
+        verify_within: firmware::UpdateParams::VERIFY_WITHIN,
+        verify_every: firmware::UpdateParams::VERIFY_EVERY,
+    };
+    let cancel = std::sync::atomic::AtomicBool::new(false);
+    exit_code(firmware::update(&params, &creds, &mut console::Stdio, &cancel).await)
+}
+
+async fn self_update_command(
+    dir: &std::path::Path,
+    cfg: &config::Config,
+    check: bool,
+) -> std::process::ExitCode {
+    let settings = updates::Settings::from_config(cfg);
+    let exe = std::env::current_exe().unwrap_or_default();
+    let tmp = std::env::temp_dir();
+    let (token, key) = (github_token(), selfupdate::publisher_key());
+    let cx = self_update::Context {
+        dir,
+        repo: &settings.repo,
+        token: &token,
+        current: env!("CARGO_PKG_VERSION"),
+        exe: &exe,
+        tmp: &tmp,
+        key: key.as_ref(),
+    };
+    let get = github_http::GithubHttp::new();
+    exit_code(self_update::run(&cx, check, &get, &selfupdate::spawn, &mut console::Stdio).await)
 }
 
 const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
