@@ -89,6 +89,9 @@ pub fn check_image(image: &[u8]) -> Result<(), ImageProblem> {
         None => Err(ImageProblem::Empty),
         Some(&b) if b != ESP_IMAGE_MAGIC => Err(ImageProblem::NotFirmware),
         _ if image.len() > SLOT_BYTES => Err(ImageProblem::TooBig(image.len())),
+        // A bootloader.bin or a stray 0xE9 byte has the magic but no app descriptor: it must not
+        // reach the board's Allow prompt.
+        _ if image_version(image).is_none() => Err(ImageProblem::NotFirmware),
         _ => Ok(()),
     }
 }
@@ -451,9 +454,12 @@ pub async fn board_firmware(
                 _ => Err("an answer that wasn't welcome".to_string()),
             }
         };
-        match attempt.await {
-            Ok(found) => return Ok(found),
-            Err(e) => last = e,
+        // The whole attempt (connect, send, wait, close) ends at the deadline: a board that
+        // keeps pinging and never answers must not hold this longer than `within`.
+        match tokio::time::timeout_at(deadline, attempt).await {
+            Ok(Ok(found)) => return Ok(found),
+            Ok(Err(e)) => last = e,
+            Err(_) => return Err("the board did not answer in time".to_string()),
         }
         if tokio::time::Instant::now() + retry_every >= deadline {
             return Err(last);
@@ -533,8 +539,14 @@ mod tests {
         assert_eq!(check_image(&[]), Err(ImageProblem::Empty));
         assert_eq!(check_image(b"MZ"), Err(ImageProblem::NotFirmware));
         assert_eq!(check_image(&image("1.0.0", 300)), Ok(()));
-        let mut big = vec![0u8; SLOT_BYTES + 1];
-        big[0] = ESP_IMAGE_MAGIC;
+        // The magic byte alone is not enough: an app descriptor with a version must be there.
+        assert_eq!(check_image(&[0xE9]), Err(ImageProblem::NotFirmware));
+        assert_eq!(check_image(&[0xE9; 10]), Err(ImageProblem::NotFirmware));
+        let mut bootloader = vec![0u8; 20_000];
+        bootloader[0] = 0xE9; // a second-stage bootloader starts with the same magic
+        assert_eq!(check_image(&bootloader), Err(ImageProblem::NotFirmware));
+        assert_eq!(check_image(&image("", 300)), Err(ImageProblem::NotFirmware));
+        let mut big = image("1.0.0", SLOT_BYTES + 1);
         assert_eq!(check_image(&big), Err(ImageProblem::TooBig(SLOT_BYTES + 1)));
         big.pop();
         assert_eq!(check_image(&big), Ok(()));
@@ -977,6 +989,45 @@ mod tests {
         )
         .await;
         assert_eq!(got, Ok(None));
+    }
+
+    #[tokio::test]
+    async fn a_board_that_pings_and_never_answers_is_given_up_on_at_the_deadline() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as Ws;
+        let server = crate::testing::tls_server("test", |conn| async move {
+            let Ok(mut ws) = tokio_tungstenite::accept_async(conn).await else {
+                return;
+            };
+            let Some(Ok(Ws::Text(_))) = ws.next().await else {
+                return;
+            };
+            // Each ping restarts the 5 s wait for a frame, so only the deadline can end this.
+            loop {
+                if ws.send(Ws::Ping(Vec::new().into())).await.is_err() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        })
+        .await;
+        let started = std::time::Instant::now();
+        let got = board_firmware(
+            "127.0.0.1",
+            server.port,
+            &creds("test"),
+            "0.3.0",
+            "PC",
+            Duration::from_millis(800),
+            Duration::from_millis(100),
+        )
+        .await;
+        assert!(got.is_err(), "{got:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(4),
+            "{:?}",
+            started.elapsed()
+        );
     }
 
     #[tokio::test]

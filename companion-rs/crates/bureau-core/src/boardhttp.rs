@@ -199,6 +199,7 @@ impl BoardHttp {
             .use_preconfigured_tls((*config).clone())
             .resolve_to_addrs(tls::SERVER_NAME, &addrs)
             .no_proxy()
+            .https_only(true)
             .redirect(Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .read_timeout(limit)

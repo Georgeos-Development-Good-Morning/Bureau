@@ -62,7 +62,25 @@ pub async fn run<S: CredentialStore>(
         let boards = find().await;
         let chosen = match boards.len() {
             0 => None,
-            1 => Some(boards[0].clone()),
+            1 => {
+                // Anything on the network can answer an mDNS question: one answer is not trusted
+                // any more than three.
+                let b = &boards[0];
+                let ip = if b.address.is_empty() {
+                    &b.host
+                } else {
+                    &b.address
+                };
+                let same = con.ask(&format!(
+                    "Found {} at {ip}. Use it? [y/N] ",
+                    printable(&b.name, 60)
+                ));
+                if !matches!(same.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
+                    con.say("not pairing. Use --host to give the board's address.");
+                    return 1;
+                }
+                Some(b.clone())
+            }
             _ => {
                 for (i, b) in boards.iter().enumerate() {
                     con.say(&format!("  {}. {}", i + 1, describe(b)));
@@ -113,7 +131,10 @@ pub async fn run<S: CredentialStore>(
 
     con.say("On the board: Settings > Computer > Pair a computer.");
     let pin = match peek_certificate(&host, tls_port, PEEK_LIMIT).await {
-        Ok(der) if tls::client_config(der.clone()).is_ok() => der,
+        // The same rules `save_cert` applies, before the person is asked for anything.
+        Ok(der) if tls::check_savable(&der).is_ok() && tls::client_config(der.clone()).is_ok() => {
+            der
+        }
         Ok(_) => {
             con.say(&format!("the board at {host}:{tls_port} presented a certificate that can't be used: not pairing."));
             return 1;
@@ -275,7 +296,7 @@ mod tests {
         let (server, seen) = board("test").await;
         let dir = tempfile::tempdir().unwrap();
         let keys = ring();
-        let mut con = Script::typing(&["y", "482 913"]);
+        let mut con = Script::typing(&["y", "y", "482 913"]);
         let find = finder(vec![found(server.port, "Bureau")]);
         let code = run(&opts(server.port), dir.path(), &keys, &mut con, &find).await;
         let out = con.output();
@@ -316,7 +337,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let keys = ring();
         for answer in ["", "n", "no", "maybe"] {
-            let mut con = Script::typing(&[answer, "482913"]);
+            let mut con = Script::typing(&["y", answer, "482913"]);
             let find = finder(vec![found(server.port, "Bureau")]);
             assert_eq!(
                 run(&opts(server.port), dir.path(), &keys, &mut con, &find).await,
@@ -329,7 +350,7 @@ mod tests {
                 "{}",
                 con.output()
             );
-            assert_eq!(con.asked.len(), 1, "never asked for the code");
+            assert_eq!(con.asked.len(), 2, "never asked for the code");
         }
         assert!(seen.lock().unwrap().is_empty());
         assert!(keys.get("board-token").unwrap().is_none());
@@ -341,7 +362,7 @@ mod tests {
         let (server, _) = board("test").await;
         let dir = tempfile::tempdir().unwrap();
         let keys = ring();
-        let mut con = Script::typing(&["yes", "000000"]);
+        let mut con = Script::typing(&["y", "yes", "000000"]);
         let find = finder(vec![found(server.port, "Bureau")]);
         assert_eq!(
             run(&opts(server.port), dir.path(), &keys, &mut con, &find).await,
@@ -360,7 +381,7 @@ mod tests {
     async fn a_code_that_is_not_six_digits_is_not_sent() {
         let (server, seen) = board("test").await;
         let dir = tempfile::tempdir().unwrap();
-        let mut con = Script::typing(&["y", "12345"]);
+        let mut con = Script::typing(&["y", "y", "12345"]);
         let find = finder(vec![found(server.port, "Bureau")]);
         assert_eq!(
             run(&opts(server.port), dir.path(), &ring(), &mut con, &find).await,
@@ -440,7 +461,7 @@ mod tests {
         });
         let dir = tempfile::tempdir().unwrap();
         let keys = ring();
-        let mut con = Script::typing(&["y", "482913"]);
+        let mut con = Script::typing(&["y", "y", "482913"]);
         assert_eq!(
             run(
                 &opts(port),
@@ -459,15 +480,15 @@ mod tests {
         );
         assert_eq!(
             con.asked.len(),
-            0,
-            "no fingerprint to compare, so nothing is asked"
+            1,
+            "no fingerprint to compare: only the board's choice was asked"
         );
         assert!(keys.get("board-token").unwrap().is_none());
         let dead = {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        let mut con = Script::typing(&[]);
+        let mut con = Script::typing(&["y"]);
         assert_eq!(
             run(
                 &opts(dead),
@@ -505,7 +526,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut o = opts(1); // config says another port...
         o.cfg_host = "other.local"; // ...and another host
-        let mut con = Script::typing(&["y", "482913"]);
+        let mut con = Script::typing(&["y", "y", "482913"]);
         let find = finder(vec![found(server.port, "Bureau")]);
         assert_eq!(
             run(&o, dir.path(), &ring(), &mut con, &find).await,
@@ -525,5 +546,27 @@ mod tests {
             out.contains("config.toml says host = \"other.local\" but this board is bureau.local"),
             "{out}"
         );
+    }
+
+    #[tokio::test]
+    async fn one_board_found_by_mdns_still_needs_a_yes_before_anything_is_dialled() {
+        let (server, seen) = board("test").await;
+        for answer in ["", "n", "no", "maybe"] {
+            let dir = tempfile::tempdir().unwrap();
+            let keys = ring();
+            let mut con = Script::typing(&[answer, "y", "482913"]);
+            let find = finder(vec![found(server.port, "Bureau")]);
+            assert_eq!(
+                run(&opts(server.port), dir.path(), &keys, &mut con, &find).await,
+                1,
+                "{answer:?}"
+            );
+            let out = con.output();
+            assert_eq!(con.asked[0], "Found Bureau at 127.0.0.1. Use it? [y/N] ");
+            assert_eq!(con.asked.len(), 1, "no fingerprint, no code asked");
+            assert!(!out.contains("fingerprint here"), "{out}");
+            assert!(keys.get("board-token").unwrap().is_none());
+        }
+        assert!(seen.lock().unwrap().is_empty(), "nothing was sent");
     }
 }

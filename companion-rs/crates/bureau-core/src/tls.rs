@@ -228,12 +228,20 @@ pub fn der_to_pem(der: &[u8]) -> String {
     pem
 }
 
+/// What `save_cert` would refuse, checked without writing: the PEM it would save must be one
+/// certificate of at most MAX_CERT_BYTES and make a usable pin. Returns that PEM. Pairing calls
+/// this on the peeked certificate before asking for the code.
+pub fn check_savable(der: &CertificateDer<'_>) -> Result<String, CertError> {
+    let pem = der_to_pem(der.as_ref());
+    let parsed = parse_cert_pem(&pem)?;
+    PinnedVerifier::new(parsed).map_err(|_| CertError::Malformed)?;
+    Ok(pem)
+}
+
 /// Saves the board's certificate next to config.toml (a public value, not a secret), replacing
 /// any earlier one. Refuses what `load_cert` would refuse, so a bad value never reaches the disk.
 pub fn save_cert(dir: &Path, der: &CertificateDer<'_>) -> Result<(), CertError> {
-    let pem = der_to_pem(der.as_ref());
-    let der = parse_cert_pem(&pem)?;
-    PinnedVerifier::new(der).map_err(|_| CertError::Malformed)?;
+    let pem = check_savable(der)?;
     crate::atomic::write(&dir.join(CERT_FILE), pem.as_bytes()).map_err(|_| CertError::Unreadable)
 }
 
@@ -274,6 +282,21 @@ mod tests {
                 && g.bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_lowercase())
         }));
+    }
+
+    #[test]
+    fn check_savable_accepts_the_fixture_and_refuses_junk_and_oversize() {
+        let der = fixture("tls_test.crt.der");
+        let pem = check_savable(&CertificateDer::from(der.clone())).unwrap();
+        assert_eq!(pem, der_to_pem(&der));
+        assert!(matches!(
+            check_savable(&CertificateDer::from(vec![1u8, 2, 3])),
+            Err(CertError::Malformed)
+        ));
+        assert!(matches!(
+            check_savable(&CertificateDer::from(vec![0x30u8; MAX_CERT_BYTES])),
+            Err(CertError::TooLarge)
+        ));
     }
 
     #[test]

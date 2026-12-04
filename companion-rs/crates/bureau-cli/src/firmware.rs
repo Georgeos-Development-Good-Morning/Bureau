@@ -109,6 +109,32 @@ goes back to the old one by itself; check its screen."
     false
 }
 
+enum ReadProblem {
+    Io(std::io::Error),
+    Image(ImageProblem),
+}
+
+/// Reads at most `limit` + 1 bytes, so an endless or huge file never fills memory.
+fn read_bounded(r: impl std::io::Read, limit: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    r.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+/// The image file, refused by its size before any of it is read, and read through a bound
+/// in case it grows meanwhile.
+fn read_image(path: &Path) -> Result<Vec<u8>, ReadProblem> {
+    let file = std::fs::File::open(path).map_err(ReadProblem::Io)?;
+    let len = file.metadata().map_err(ReadProblem::Io)?.len();
+    if len > ota::SLOT_BYTES as u64 {
+        return Err(ReadProblem::Image(ImageProblem::TooBig(
+            usize::try_from(len).unwrap_or(usize::MAX),
+        )));
+    }
+    read_bounded(file, ota::SLOT_BYTES).map_err(ReadProblem::Io)
+}
+
 /// `bureau update`: returns the exit code.
 pub async fn update(
     p: &UpdateParams<'_>,
@@ -116,10 +142,14 @@ pub async fn update(
     con: &mut dyn Console,
     cancel: &AtomicBool,
 ) -> i32 {
-    let image = match std::fs::read(p.file) {
+    let image = match read_image(p.file) {
         Ok(i) => i,
-        Err(e) => {
+        Err(ReadProblem::Io(e)) => {
             con.say(&format!("can't read {}: {e}", p.file.display()));
+            return 1;
+        }
+        Err(ReadProblem::Image(problem)) => {
+            con.say(&format!("{}: {problem}", p.file.display()));
             return 1;
         }
     };
@@ -443,7 +473,8 @@ mod tests {
         let f = fx(&image("0.3.18", 5000));
         let (server, _) = board(0, "0.3.17").await; // comes back on the old firmware
         let mut p = params(&f, server.port, true);
-        p.verify_within = Duration::from_millis(400);
+        // Long enough for one whole attempt on a loaded machine: an attempt now ends at the deadline.
+        p.verify_within = Duration::from_millis(1500);
         let mut con = Script::default();
         assert_eq!(
             update(&p, &creds(), &mut con, &AtomicBool::new(false)).await,
@@ -632,6 +663,49 @@ mod tests {
             1
         );
         assert!(con.output().starts_with("can't read "), "{}", con.output());
+        assert!(log.lock().unwrap().is_empty(), "nothing reached the board");
+    }
+
+    #[test]
+    fn an_oversize_file_is_refused_by_its_length_and_a_read_is_bounded() {
+        let f = fx(&vec![0u8; ota::SLOT_BYTES + 1000]);
+        match read_image(&f.file) {
+            Err(ReadProblem::Image(ImageProblem::TooBig(n))) => {
+                assert_eq!(n, ota::SLOT_BYTES + 1000)
+            }
+            _ => panic!("an oversize file must be refused before it is read"),
+        }
+        let ok = fx(&image("1.0.0", 500));
+        assert_eq!(read_image(&ok.file).ok().map(|b| b.len()), Some(500));
+        // An endless reader stops one byte past the limit.
+        let got = read_bounded(std::io::repeat(0), ota::SLOT_BYTES).unwrap();
+        assert_eq!(got.len(), ota::SLOT_BYTES + 1);
+    }
+
+    #[tokio::test]
+    async fn a_bootloader_or_a_lone_magic_byte_never_reaches_the_boards_prompt() {
+        let (server, log) = board(0, "x").await;
+        let mut bootloader = vec![0u8; 20_000];
+        bootloader[0] = 0xE9;
+        for bytes in [bootloader, vec![0xE9]] {
+            let f = fx(&bytes);
+            let mut con = Script::default();
+            assert_eq!(
+                update(
+                    &params(&f, server.port, true),
+                    &creds(),
+                    &mut con,
+                    &AtomicBool::new(false)
+                )
+                .await,
+                1
+            );
+            assert!(
+                con.output().contains("doesn't look like ESP32 firmware"),
+                "{}",
+                con.output()
+            );
+        }
         assert!(log.lock().unwrap().is_empty(), "nothing reached the board");
     }
 

@@ -137,7 +137,7 @@ pub fn boards_from(records: &[Record]) -> Vec<Found> {
         let key = instance.to_lowercase();
         let (port, target) = records
             .iter()
-            .rev() // a later record for a name replaces an earlier one, as a dict does
+            // the first record for a name wins: a later answer must not replace what was seen
             .find_map(|r| match &r.data {
                 Data::Srv { port, target } if r.name == key => Some((*port, target.clone())),
                 _ => None,
@@ -157,13 +157,12 @@ pub fn boards_from(records: &[Record]) -> Vec<Found> {
         };
         let address = records
             .iter()
-            .rev()
             .find_map(|r| match &r.data {
                 Data::A(ip) if r.name == host.to_lowercase() => Some(ip.to_string()),
                 _ => None,
             })
             .unwrap_or_default();
-        let tls = records.iter().rev().find_map(|r| match &r.data {
+        let tls = records.iter().find_map(|r| match &r.data {
             Data::Txt(t) if r.name == key => Some(tls_port(t.get("tls"))),
             _ => None,
         });
@@ -175,11 +174,17 @@ pub fn boards_from(records: &[Record]) -> Vec<Found> {
             tls_port: tls.unwrap_or(0),
         };
         match found.iter_mut().find(|f| f.host == board.host) {
-            Some(existing) => *existing = board, // one board per host; the later answer wins
+            Some(_) => {} // one board per host; the first answer stays
             None => found.push(board),
         }
     }
     found
+}
+
+/// RFC 6762 6.7: a responder answers from the port it was asked on (5353). A packet from any other
+/// source port is not an answer to this query.
+fn from_responder_port(from: SocketAddr, expected: u16) -> bool {
+    from.port() == expected
 }
 
 /// Boards answering on this network (empty when none, or when mDNS is blocked).
@@ -200,9 +205,12 @@ pub async fn discover_via(target: SocketAddr, timeout: Duration) -> Vec<Found> {
     let deadline = Instant::now() + timeout;
     let mut records = Vec::new();
     let mut packet = vec![0u8; 9000];
-    while let Ok(Ok((n, _))) =
+    while let Ok(Ok((n, from))) =
         tokio::time::timeout_at(deadline, socket.recv_from(&mut packet)).await
     {
+        if !from_responder_port(from, target.port()) {
+            continue; // mDNS answers come from the mDNS port; anything else is not an answer
+        }
         records.extend(parse_records(&packet[..n]));
         if records.len() >= MAX_ALL_RECORDS {
             break; // someone on the LAN flooding answers
@@ -408,6 +416,50 @@ mod tests {
         let boards = discover_via(target, Duration::from_millis(500)).await;
         assert_eq!(boards.len(), 1);
         assert_eq!(boards[0].address, "192.168.1.42");
+    }
+
+    #[test]
+    fn the_first_answer_for_a_board_stays() {
+        let mk = |ip: [u8; 4]| {
+            let mut p = header(0x8400, 0, 1, 2);
+            let inst = "Bureau._bureau._tcp.local";
+            p.extend(record(&name("_bureau._tcp.local"), 12, &name(inst)));
+            p.extend(record(
+                &name(inst),
+                33,
+                &[vec![0, 0, 0, 0, 0, 80], name("bureau.local")].concat(),
+            ));
+            p.extend(record(&name("bureau.local"), 1, &ip));
+            parse_records(&p)
+        };
+        let mut all = mk([192, 168, 1, 42]);
+        all.extend(mk([10, 6, 6, 6])); // a later answer, same instance and host
+        let boards = boards_from(&all);
+        assert_eq!(boards.len(), 1);
+        assert_eq!(boards[0].address, "192.168.1.42");
+    }
+
+    #[test]
+    fn only_port_5353_answers_count() {
+        let from = |port| SocketAddr::new(Ipv4Addr::LOCALHOST.into(), port);
+        assert!(from_responder_port(from(5353), 5353));
+        assert!(!from_responder_port(from(40000), 5353));
+        assert!(!from_responder_port(from(0), 5353));
+    }
+
+    #[tokio::test]
+    async fn an_answer_from_another_port_is_ignored() {
+        let responder = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let target = responder.local_addr().unwrap();
+        tokio::spawn(async move {
+            let mut q = [0u8; 512];
+            let (_, from) = responder.recv_from(&mut q).await.unwrap();
+            // Answer from a different socket, hence a different source port.
+            let other = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+            other.send_to(&esp_response(), from).await.unwrap();
+        });
+        let boards = discover_via(target, Duration::from_millis(500)).await;
+        assert!(boards.is_empty(), "{boards:?}");
     }
 
     #[tokio::test]
