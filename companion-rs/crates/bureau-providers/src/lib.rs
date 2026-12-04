@@ -72,6 +72,20 @@ pub fn harden_process() {
     windows::shortcuts::harden_process();
 }
 
+/// Asks the OS to run this process in its low-power mode (Windows: EcoQoS, "efficiency mode").
+/// A refusal is logged once at debug; returns whether it was accepted. No-op elsewhere. Not used by
+/// `bureau run`: it lowers power but raises CPU time several-fold (see `windows/power.rs`).
+pub fn save_power() -> bool {
+    #[cfg(windows)]
+    {
+        windows::power::save_power()
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
 /// This OS's shortcut runner (M1: Windows).
 pub fn system_shortcuts() -> Option<std::sync::Arc<dyn shortcut::ShortcutRunner>> {
     #[cfg(windows)]

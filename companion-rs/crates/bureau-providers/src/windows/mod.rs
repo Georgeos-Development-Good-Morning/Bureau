@@ -7,6 +7,7 @@ mod gpu;
 pub mod media;
 mod net;
 pub mod pdh;
+pub mod power;
 pub mod shortcuts;
 
 use windows::Win32::Foundation::FILETIME;
