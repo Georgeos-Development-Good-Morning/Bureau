@@ -7,13 +7,26 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<main>
-<h1>Bureau</h1>
-<p class="note">Placeholder: the settings form comes next. This is what the companion reports.</p>
-<dl id="status"></dl>
-<p id="error" role="alert"></p>
-<button id="refresh" type="button">Refresh</button>
-</main>
+<div class="app">
+  <nav class="side" aria-label="Sections">
+    <button class="nav on" type="button" data-page="status"><i></i>Status</button>
+    <button class="nav" type="button" data-page="board"><i></i>Board</button>
+    <button class="nav" type="button" data-page="lights"><i></i>Lights</button>
+    <button class="nav" type="button" data-page="shortcuts"><i></i>Shortcuts</button>
+    <button class="nav" type="button" data-page="github"><i></i>GitHub</button>
+    <button class="nav" type="button" data-page="transit"><i></i>Transit</button>
+    <button class="nav" type="button" data-page="websites"><i></i>Websites</button>
+    <button class="nav" type="button" data-page="claude"><i></i>Claude</button>
+    <button class="nav" type="button" data-page="keys"><i></i>Keys &amp; tokens</button>
+    <button class="nav" type="button" data-page="updates"><i></i>Updates</button>
+    <div class="foot" id="foot">Bureau</div>
+  </nav>
+  <main class="main">
+    <h1 id="title">Status</h1>
+    <p class="lead" id="lead"></p>
+    <div id="page"></div>
+  </main>
+</div>
 <script src="app.js"></script>
 </body>
 </html>
