@@ -5,6 +5,7 @@ pub mod flash;
 pub mod focus;
 pub mod govee;
 pub mod gpu_counters;
+pub mod gtfs;
 pub mod handler;
 pub mod keys;
 pub mod launch;
@@ -14,6 +15,7 @@ pub mod media;
 pub mod net;
 pub mod shortcut;
 pub mod stats;
+pub mod stm;
 pub mod transit;
 pub mod web;
 

@@ -1,11 +1,15 @@
-//! **golden**: the Rust Transit app source reads and shapes things as the Python one does
+//! **golden**: the Rust Transit app and STM sources read and shape things as the Python ones do
 //! (`tools/golden/record.py transit`): the same replies in, the same rows, lines, minutes, hours
-//! and text out.
+//! and text out. The GTFS-realtime file is made by Python's protobuf library, so the field
+//! numbers `gtfs.rs` reads are checked against an implementation that is not ours.
 
 use bureau_core::testing::{assert_json_eq, golden_dir};
 use bureau_core::text::strip_html;
+use bureau_providers::gtfs::FeedMessage;
 use bureau_providers::localtime::{Wall, days_from_civil};
+use bureau_providers::stm::{self, Status};
 use bureau_providers::transit::*;
+use prost::Message;
 use serde_json::{Value, json};
 
 fn load(name: &str) -> Value {
@@ -145,5 +149,41 @@ fn alert_text_is_stripped_like_python() {
             c["max"].as_u64().unwrap() as usize,
         );
         assert_eq!(json!(got), c["out"], "{:?} (max {})", c["in"], c["max"]);
+    }
+}
+
+#[test]
+fn bus_departures_from_a_gtfs_realtime_file_match_python() {
+    let bytes = std::fs::read(golden_dir().join("transit/stm_trip_updates.pb")).unwrap();
+    let feed = FeedMessage::decode(bytes.as_slice()).unwrap();
+    assert_eq!(
+        feed.entity.len(),
+        10,
+        "trips, a vehicle and an alert: all read, the last two skipped"
+    );
+    assert!(feed.header.as_ref().unwrap().timestamp.is_some());
+    let data = load("transit_stm.json");
+    for case in data["departures"].as_array().unwrap() {
+        let got =
+            stm::parse_departures(&feed, &stops(&case["stops"]), case["now"].as_f64().unwrap());
+        assert_json_eq(&departures_json(&got), &case["expected"]);
+    }
+}
+
+#[test]
+fn metro_status_matches_python() {
+    let data = load("transit_stm.json");
+    let cases = data["status"].as_array().unwrap();
+    assert!(cases.len() >= 12);
+    for c in cases {
+        let got: Value = stm::parse_status(&c["data"], c["lang"].as_str().unwrap())
+            .iter()
+            .map(|l| match &l.status {
+                Status::Normal => line_json(&l.id, "normal", None),
+                Status::Alert(t) => line_json(&l.id, "alert", Some(t)),
+                Status::Unknown => line_json(&l.id, "unknown", None),
+            })
+            .collect();
+        assert_json_eq(&got, &c["expected"]);
     }
 }

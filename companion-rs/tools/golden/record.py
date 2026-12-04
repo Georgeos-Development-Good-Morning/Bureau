@@ -243,7 +243,89 @@ def record_transit() -> None:
     write("transit_html.json", [{"in": t, "max": n, "out": net.strip_html(t, n)} for t in html for n in (120, 12, 1)])
 
 
-GROUPS = {"stats": record_stats, "art": record_art, "media": record_media, "transit": record_transit}
+def record_transit_stm() -> None:
+    """STM: the service-status JSON and a GTFS-realtime feed of trip updates (made by Python's
+    protobuf library, so the field numbers the Rust reader uses are checked against another
+    implementation)."""
+    from bureau.providers.common import transit_stm as M
+    from google.transit import gtfs_realtime_pb2 as pb2
+
+    now = 1_800_000_000.0
+
+    # A GTFS-realtime feed, as STM serves it: trip updates, and entities of other kinds that the
+    # reader must skip.
+    feed = pb2.FeedMessage()
+    feed.header.gtfs_realtime_version = "2.0"
+    feed.header.incrementality = pb2.FeedHeader.FULL_DATASET
+    feed.header.timestamp = int(now) - 20
+    trips = [("24", [("52552", now + 200, False), ("99999", now + 260, False)]),
+             ("24", [("52552", now + 12 * 60 + 5, True)]),
+             ("24", [("52552", now + 25 * 60, False)]),
+             ("24", [("52552", now + 40 * 60, False)]),
+             ("24", [("52552", now - 90, False)]),
+             ("105", [("52552", now + 7 * 60, False)]),
+             ("80", [("51234", now + 59, False)]),
+             ("117", [("51234", now + 130 * 60, False), ("51234", now + 99 * 60 + 59, False), ("51234", 0, False)])]
+    for i, (rte, stops) in enumerate(trips):
+        e = feed.entity.add()
+        e.id = str(i)
+        e.trip_update.trip.trip_id = f"t{i}"
+        e.trip_update.trip.route_id = rte
+        e.trip_update.trip.start_date = "20271215"
+        e.trip_update.vehicle.id = f"v{i}"
+        e.trip_update.timestamp = int(now) - 30
+        for stop_id, when, use_arrival in stops:
+            stu = e.trip_update.stop_time_update.add()
+            stu.stop_id = stop_id
+            stu.stop_sequence = 3
+            (stu.arrival if use_arrival else stu.departure).time = int(when)
+            stu.departure.delay = 5 if not use_arrival else 0
+    e = feed.entity.add()
+    e.id = "veh"
+    e.vehicle.trip.trip_id = "x"
+    e.vehicle.position.latitude = 45.5
+    e.vehicle.position.longitude = -73.6
+    e = feed.entity.add()
+    e.id = "alert"
+    e.alert.header_text.translation.add(text="Detour", language="en")
+    (OUT / "transit").mkdir(parents=True, exist_ok=True)
+    (OUT / "transit" / "stm_trip_updates.pb").write_bytes(feed.SerializeToString())
+    print("wrote transit/stm_trip_updates.pb")
+    stm_sets = [[M.Stop("52552", "24", "Sherbrooke O"), M.Stop("51234", label="Parc"), M.Stop("50000", "55", "Nowhere")],
+                [M.Stop("52552")], [M.Stop("51234", "117")], [M.Stop("52552", "24")] * 8]
+    stm_cases = [{"now": now, "stops": [vars(s) for s in stops], "expected": M.parse_departures(feed, stops, now)}
+                 for stops in stm_sets]
+
+    def alert_entry(line, en, fr=None, entities=None):
+        return {"informed_entities": entities if entities is not None else [{"route_short_name": line}],
+                "description_texts": [{"language": "fr", "text": fr or en}, {"language": "en", "text": en}]}
+
+    status = [
+        {"alerts": [alert_entry("1", "Normal métro service", "Service normal du métro"),
+                    alert_entry("2", "<p>Service disruption between Berri-UQAM and Côte-Vertu.</p>",
+                                "Interruption de service entre Berri-UQAM et Côte-Vertu."),
+                    alert_entry("2", "A second, later message"),
+                    alert_entry("5", "Normal métro service"),
+                    alert_entry("24", "Bus 24 detour"),
+                    alert_entry("4", "Elevator out of service",
+                                entities=[{"route_short_name": "4"}, {"stop_code": "10118"}])]},
+        {"alerts": [alert_entry("1", "Normal métro service"), alert_entry("1", "x" * 300)]},
+        {"alerts": [{"informed_entities": [{"route_short_name": "2"}],
+                     "header_texts": [{"language": "en", "text": "Header only"}]},
+                    {"informed_entities": [{"route_short_name": "4"}],
+                     "description_texts": [{"language": "fr", "text": "Seulement en français"}]},
+                    {"informed_entities": [{"route_short_name": "5"}], "description_texts": []}]},
+        None, [], {}, {"alerts": None}, {"alerts": ["x", {}]},
+    ]
+    write("transit_stm.json", {
+        "departures": stm_cases,
+        "status": [{"data": d, "lang": lang, "expected": M.parse_status(d, lang)}
+                   for d in status for lang in ("en", "fr")],
+    })
+
+
+GROUPS = {"stats": record_stats, "art": record_art, "media": record_media, "transit": record_transit,
+          "transit_stm": record_transit_stm}
 
 if __name__ == "__main__":
     for g in (sys.argv[1:] or GROUPS):

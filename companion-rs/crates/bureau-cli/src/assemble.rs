@@ -21,6 +21,7 @@ use bureau_providers::focus::system_focus;
 use bureau_providers::handler::CompanionHandler;
 use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::shortcut::ShortcutRunner;
+use bureau_providers::stm::{StmConfig, StmTransit};
 use bureau_providers::transit::{TransitApp, TransitAppConfig, TransitFeed, TransitRead};
 use bureau_providers::web::{Clock, SystemClock, WebGet};
 use bureau_providers::{
@@ -51,8 +52,8 @@ pub struct Assembly {
     claude: Option<Arc<Claude>>,
     /// The `flash_lights` that turn a colour when a session needs you.
     flash: Option<Arc<FlashLights>>,
-    /// The Transit tab's source (the Transit app's API), None when it has no key or stops: no
-    /// `transit` capability. Built once: its call budget, backoff and last reading
+    /// The Transit tab's source (the Transit app's API, else STM's), None when neither has a key
+    /// and stops: no `transit` capability. Built once: its call budget, backoff and last reading
     /// outlive a session.
     transit: Option<Arc<dyn TransitRead>>,
     /// Built once: its rate limiter and stuck-worker gates must outlive a session, or a board
@@ -222,9 +223,10 @@ impl Assembly {
 /// computer with no Transit settings never builds an HTTPS client).
 type Plumbing = Result<(Arc<dyn WebGet>, Arc<dyn Clock>), String>;
 
-/// The source for the Transit tab: the Transit app's API when `[transit_app]` has a key and
-/// stops. `key` looks a secret up by name (only asked for when its section is in config.toml).
-/// Anything wrong with the settings is logged here; a source with nothing to show is None.
+/// One source for the Transit tab: the Transit app's API when `[transit_app]` has a key and
+/// stops, else STM's (`[transit]`), as Python's Companion chooses. `key` looks a secret up by
+/// name (only asked for when its section is in config.toml). Anything wrong with the settings is
+/// logged here; a source with nothing to show is None.
 fn transit_source(
     cfg: &Config,
     dir: &Path,
@@ -243,10 +245,22 @@ fn transit_source(
     } else {
         None
     };
+    let stm = cfg
+        .rest
+        .contains_key("transit")
+        .then(|| StmConfig::from_table(&cfg.rest, key("stm"), &mut notes));
     for note in notes {
         tracing::warn!("{note}");
     }
-    let app = app.filter(|a| !a.api_key.is_empty() && !a.stops.is_empty())?;
+    enum Choice {
+        App(TransitAppConfig),
+        Stm(StmConfig),
+    }
+    let choice = match (app, stm) {
+        (Some(app), _) if !app.api_key.is_empty() && !app.stops.is_empty() => Choice::App(app),
+        (_, Some(stm)) => Choice::Stm(stm),
+        _ => return None,
+    };
     let (web, clock) = match plumbing() {
         Ok(p) => p,
         Err(why) => {
@@ -254,7 +268,10 @@ fn transit_source(
             return None;
         }
     };
-    let source: Arc<dyn TransitRead> = Arc::new(TransitApp::new(app, web, clock));
+    let source: Arc<dyn TransitRead> = match choice {
+        Choice::App(app) => Arc::new(TransitApp::new(app, web, clock)),
+        Choice::Stm(stm) => Arc::new(StmTransit::new(stm, web, clock)),
+    };
     source.available().then_some(source)
 }
 
@@ -579,6 +596,7 @@ enabled = 1
 
     const APP: &str =
         "[transit_app]\n[[transit_app.stops]]\nstop = \"STM:101878\"\nroute = \"117\"\n";
+    const STM: &str = "[transit]\nmetro = true\n";
 
     fn caps(source: Option<Arc<dyn TransitRead>>) -> Vec<&'static str> {
         let cfg = parse("").unwrap();
@@ -600,10 +618,16 @@ enabled = 1
     fn transit_is_advertised_only_with_a_key_and_something_to_show() {
         let web = Arc::new(Recorder::default());
         assert_eq!(caps(source(APP, &[("transit", "k")], &web)), ["transit"]);
+        assert_eq!(
+            caps(source(STM, &[("stm", "k")], &web)),
+            ["transit"],
+            "metro status alone is enough"
+        );
         assert!(
             caps(source(APP, &[], &web)).is_empty(),
             "no key: the capability is absent"
         );
+        assert!(caps(source(STM, &[], &web)).is_empty());
         assert!(
             caps(source("", &[("transit", "k"), ("stm", "k")], &web)).is_empty(),
             "no section"
@@ -619,10 +643,31 @@ enabled = 1
     }
 
     #[test]
+    fn the_transit_app_wins_over_stm_when_it_is_set_up() {
+        let web = Arc::new(Recorder::default());
+        let both = format!("{APP}{STM}");
+        let s = source(&both, &[("transit", "a"), ("stm", "b")], &web).unwrap();
+        s.read();
+        let urls = web.urls.lock().unwrap().clone();
+        assert!(
+            urls.len() == 1 && urls[0].starts_with(bureau_providers::transit::API),
+            "{urls:?}"
+        );
+        // without the app's key it is STM's
+        let web = Arc::new(Recorder::default());
+        let s = source(&both, &[("stm", "b")], &web).unwrap();
+        s.read();
+        assert_eq!(
+            web.urls.lock().unwrap()[0],
+            bureau_providers::stm::STATUS_URL
+        );
+    }
+
+    #[test]
     fn a_key_is_only_looked_up_for_a_section_that_is_there() {
         let asked = Arc::new(Mutex::new(Vec::<String>::new()));
         let seen = asked.clone();
-        let cfg = parse("[transit_app]\n[[transit_app.stops]]\nstop = \"STM:1\"\n").unwrap();
+        let cfg = parse("[transit]\n").unwrap();
         let _ = transit_source(
             &cfg,
             Path::new("."),
@@ -634,8 +679,8 @@ enabled = 1
         );
         assert_eq!(
             *asked.lock().unwrap(),
-            ["transit"],
-            "never STM's, never GitHub's"
+            ["stm"],
+            "never the Transit app's, never GitHub's"
         );
     }
 
@@ -645,6 +690,14 @@ enabled = 1
         let bad = format!("{APP}\n")
             .replace("[transit_app]", "[transit_app]\nhours = [\"weekdays 7-9\"]");
         assert!(source(&bad, &[("transit", "k")], &web).is_none());
+        // ... and a [transit] with a key still works beside it
+        let mixed = format!("{bad}{STM}");
+        let s = source(&mixed, &[("transit", "k"), ("stm", "k")], &web);
+        s.unwrap().read();
+        assert_eq!(
+            web.urls.lock().unwrap()[0],
+            bureau_providers::stm::STATUS_URL
+        );
     }
 
     #[test]

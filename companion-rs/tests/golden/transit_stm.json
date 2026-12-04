@@ -1,0 +1,942 @@
+{
+ "departures": [
+  {
+   "expected": [
+    {
+     "label": "Sherbrooke O",
+     "minutes": [
+      3,
+      12,
+      25
+     ],
+     "route": "24"
+    },
+    {
+     "label": "Parc",
+     "minutes": [
+      99
+     ],
+     "route": "117"
+    },
+    {
+     "label": "Parc",
+     "minutes": [
+      0
+     ],
+     "route": "80"
+    },
+    {
+     "label": "Nowhere",
+     "minutes": [],
+     "route": "55"
+    }
+   ],
+   "now": 1800000000.0,
+   "stops": [
+    {
+     "label": "Sherbrooke O",
+     "route": "24",
+     "stop": "52552"
+    },
+    {
+     "label": "Parc",
+     "route": "",
+     "stop": "51234"
+    },
+    {
+     "label": "Nowhere",
+     "route": "55",
+     "stop": "50000"
+    }
+   ]
+  },
+  {
+   "expected": [
+    {
+     "label": "#52552",
+     "minutes": [
+      7
+     ],
+     "route": "105"
+    },
+    {
+     "label": "#52552",
+     "minutes": [
+      3,
+      12,
+      25
+     ],
+     "route": "24"
+    }
+   ],
+   "now": 1800000000.0,
+   "stops": [
+    {
+     "label": "",
+     "route": "",
+     "stop": "52552"
+    }
+   ]
+  },
+  {
+   "expected": [
+    {
+     "label": "#51234",
+     "minutes": [
+      99
+     ],
+     "route": "117"
+    }
+   ],
+   "now": 1800000000.0,
+   "stops": [
+    {
+     "label": "",
+     "route": "117",
+     "stop": "51234"
+    }
+   ]
+  },
+  {
+   "expected": [
+    {
+     "label": "#52552",
+     "minutes": [
+      3,
+      12,
+      25
+     ],
+     "route": "24"
+    },
+    {
+     "label": "#52552",
+     "minutes": [
+      3,
+      12,
+      25
+     ],
+     "route": "24"
+    },
+    {
+     "label": "#52552",
+     "minutes": [
+      3,
+      12,
+      25
+     ],
+     "route": "24"
+    },
+    {
+     "label": "#52552",
+     "minutes": [
+      3,
+      12,
+      25
+     ],
+     "route": "24"
+    },
+    {
+     "label": "#52552",
+     "minutes": [
+      3,
+      12,
+      25
+     ],
+     "route": "24"
+    },
+    {
+     "label": "#52552",
+     "minutes": [
+      3,
+      12,
+      25
+     ],
+     "route": "24"
+    }
+   ],
+   "now": 1800000000.0,
+   "stops": [
+    {
+     "label": "",
+     "route": "24",
+     "stop": "52552"
+    },
+    {
+     "label": "",
+     "route": "24",
+     "stop": "52552"
+    },
+    {
+     "label": "",
+     "route": "24",
+     "stop": "52552"
+    },
+    {
+     "label": "",
+     "route": "24",
+     "stop": "52552"
+    },
+    {
+     "label": "",
+     "route": "24",
+     "stop": "52552"
+    },
+    {
+     "label": "",
+     "route": "24",
+     "stop": "52552"
+    },
+    {
+     "label": "",
+     "route": "24",
+     "stop": "52552"
+    },
+    {
+     "label": "",
+     "route": "24",
+     "stop": "52552"
+    }
+   ]
+  }
+ ],
+ "status": [
+  {
+   "data": {
+    "alerts": [
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Service normal du m\u00e9tro"
+       },
+       {
+        "language": "en",
+        "text": "Normal m\u00e9tro service"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "1"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Interruption de service entre Berri-UQAM et C\u00f4te-Vertu."
+       },
+       {
+        "language": "en",
+        "text": "<p>Service disruption between Berri-UQAM and C\u00f4te-Vertu.</p>"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "2"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "A second, later message"
+       },
+       {
+        "language": "en",
+        "text": "A second, later message"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "2"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Normal m\u00e9tro service"
+       },
+       {
+        "language": "en",
+        "text": "Normal m\u00e9tro service"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "5"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Bus 24 detour"
+       },
+       {
+        "language": "en",
+        "text": "Bus 24 detour"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "24"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Elevator out of service"
+       },
+       {
+        "language": "en",
+        "text": "Elevator out of service"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "4"
+       },
+       {
+        "stop_code": "10118"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": [
+    {
+     "id": "1",
+     "status": "normal"
+    },
+    {
+     "id": "2",
+     "status": "alert",
+     "text": "Service disruption between Berri-UQAM and C\u00f4te-Vertu."
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "normal"
+    }
+   ],
+   "lang": "en"
+  },
+  {
+   "data": {
+    "alerts": [
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Service normal du m\u00e9tro"
+       },
+       {
+        "language": "en",
+        "text": "Normal m\u00e9tro service"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "1"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Interruption de service entre Berri-UQAM et C\u00f4te-Vertu."
+       },
+       {
+        "language": "en",
+        "text": "<p>Service disruption between Berri-UQAM and C\u00f4te-Vertu.</p>"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "2"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "A second, later message"
+       },
+       {
+        "language": "en",
+        "text": "A second, later message"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "2"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Normal m\u00e9tro service"
+       },
+       {
+        "language": "en",
+        "text": "Normal m\u00e9tro service"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "5"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Bus 24 detour"
+       },
+       {
+        "language": "en",
+        "text": "Bus 24 detour"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "24"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Elevator out of service"
+       },
+       {
+        "language": "en",
+        "text": "Elevator out of service"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "4"
+       },
+       {
+        "stop_code": "10118"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": [
+    {
+     "id": "1",
+     "status": "normal"
+    },
+    {
+     "id": "2",
+     "status": "alert",
+     "text": "Interruption de service entre Berri-UQAM et C\u00f4te-Vertu."
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "normal"
+    }
+   ],
+   "lang": "fr"
+  },
+  {
+   "data": {
+    "alerts": [
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Normal m\u00e9tro service"
+       },
+       {
+        "language": "en",
+        "text": "Normal m\u00e9tro service"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "1"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+       },
+       {
+        "language": "en",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "1"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": [
+    {
+     "id": "1",
+     "status": "alert",
+     "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "en"
+  },
+  {
+   "data": {
+    "alerts": [
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Normal m\u00e9tro service"
+       },
+       {
+        "language": "en",
+        "text": "Normal m\u00e9tro service"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "1"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+       },
+       {
+        "language": "en",
+        "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "1"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": [
+    {
+     "id": "1",
+     "status": "alert",
+     "text": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\u2026"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "fr"
+  },
+  {
+   "data": {
+    "alerts": [
+     {
+      "header_texts": [
+       {
+        "language": "en",
+        "text": "Header only"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "2"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Seulement en fran\u00e7ais"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "4"
+       }
+      ]
+     },
+     {
+      "description_texts": [],
+      "informed_entities": [
+       {
+        "route_short_name": "5"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "alert",
+     "text": "Header only"
+    },
+    {
+     "id": "4",
+     "status": "alert",
+     "text": "Seulement en fran\u00e7ais"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "en"
+  },
+  {
+   "data": {
+    "alerts": [
+     {
+      "header_texts": [
+       {
+        "language": "en",
+        "text": "Header only"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "2"
+       }
+      ]
+     },
+     {
+      "description_texts": [
+       {
+        "language": "fr",
+        "text": "Seulement en fran\u00e7ais"
+       }
+      ],
+      "informed_entities": [
+       {
+        "route_short_name": "4"
+       }
+      ]
+     },
+     {
+      "description_texts": [],
+      "informed_entities": [
+       {
+        "route_short_name": "5"
+       }
+      ]
+     }
+    ]
+   },
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "alert",
+     "text": "Header only"
+    },
+    {
+     "id": "4",
+     "status": "alert",
+     "text": "Seulement en fran\u00e7ais"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "fr"
+  },
+  {
+   "data": null,
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "en"
+  },
+  {
+   "data": null,
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "fr"
+  },
+  {
+   "data": [],
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "en"
+  },
+  {
+   "data": [],
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "fr"
+  },
+  {
+   "data": {},
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "en"
+  },
+  {
+   "data": {},
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "fr"
+  },
+  {
+   "data": {
+    "alerts": null
+   },
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "en"
+  },
+  {
+   "data": {
+    "alerts": null
+   },
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "fr"
+  },
+  {
+   "data": {
+    "alerts": [
+     "x",
+     {}
+    ]
+   },
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "en"
+  },
+  {
+   "data": {
+    "alerts": [
+     "x",
+     {}
+    ]
+   },
+   "expected": [
+    {
+     "id": "1",
+     "status": "unknown"
+    },
+    {
+     "id": "2",
+     "status": "unknown"
+    },
+    {
+     "id": "4",
+     "status": "unknown"
+    },
+    {
+     "id": "5",
+     "status": "unknown"
+    }
+   ],
+   "lang": "fr"
+  }
+ ]
+}
