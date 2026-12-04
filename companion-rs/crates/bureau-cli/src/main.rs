@@ -102,6 +102,10 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = claude_command(&args) {
         return code;
     }
+    // The installer's helpers: no config, no logging, no runtime.
+    if let Some(code) = bureau_cli::installer::dispatch(&args) {
+        return code;
+    }
     // First, while the process has one thread: what the companion starts must not inherit its
     // secrets (see `take_env_secrets`).
     bureau_core::secrets::take_env_secrets();
