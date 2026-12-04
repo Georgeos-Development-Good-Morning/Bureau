@@ -103,10 +103,9 @@ mod tests {
         Credentials {
             token: Token::new("t"),
             pin: CertificateDer::from(
-                std::fs::read(format!(
-                    "{}/../../../protocol/fixtures/tls/tls_test.crt.der",
-                    env!("CARGO_MANIFEST_DIR")
-                ))
+                std::fs::read(
+                    crate::manifest_dir!().join("../../../protocol/fixtures/tls/tls_test.crt.der"),
+                )
                 .unwrap(),
             ),
         }

@@ -208,8 +208,7 @@ kind = "teleport"
 
     #[test]
     fn config_fixtures_decode() {
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../protocol/fixtures/config");
+        let dir = crate::manifest_dir!().join("../../../protocol/fixtures/config");
         let mut seen = 0;
         for entry in std::fs::read_dir(dir).expect("protocol/fixtures/config exists") {
             let text = std::fs::read_to_string(entry.unwrap().path()).unwrap();
@@ -223,8 +222,7 @@ kind = "teleport"
     #[test]
     fn a_message_we_build_has_the_shape_the_fixtures_have() {
         let built = config_message(&shortcuts(&parse(TOML).unwrap()));
-        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../../protocol/fixtures/config");
+        let dir = crate::manifest_dir!().join("../../../protocol/fixtures/config");
         for entry in std::fs::read_dir(dir).unwrap() {
             let fixture = crate::protocol::Message::decode(
                 &std::fs::read_to_string(entry.unwrap().path()).unwrap(),

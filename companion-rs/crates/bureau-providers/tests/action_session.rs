@@ -158,11 +158,10 @@ async fn a_tap_runs_the_configured_shortcut_and_is_answered() {
     let notes = of("notes");
     assert_eq!(notes.len(), 2);
     assert!(notes.contains(&(json!(true), None)), "{notes:?}");
-    // A second tap within the second is refused: "too soon", or "timed out" when it arrives
-    // while the first tap's worker still holds the gate (the gate is checked first).
+    // A second tap within the second is refused as PROTOCOL.md says: "too soon", never
+    // "timed out", whether or not the first tap's worker is still running.
     assert!(
-        notes.contains(&(json!(false), Some(json!("too soon"))))
-            || notes.contains(&(json!(false), Some(json!("timed out")))),
+        notes.contains(&(json!(false), Some(json!("too soon")))),
         "a second tap within the second: {notes:?}"
     );
     assert_eq!(

@@ -53,8 +53,23 @@ fn os_name() -> &'static str {
     }
 }
 
-#[tokio::main]
-async fn main() -> std::process::ExitCode {
+fn main() -> std::process::ExitCode {
+    // First, while the process has one thread: what the companion starts must not inherit its
+    // secrets (see `take_env_secrets`).
+    bureau_core::secrets::take_env_secrets();
+    match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt.block_on(real_main()),
+        Err(e) => {
+            eprintln!("couldn't start the runtime: {e}");
+            std::process::ExitCode::FAILURE
+        }
+    }
+}
+
+async fn real_main() -> std::process::ExitCode {
     bureau_core::logging::init_logging();
     let cli = Cli::parse();
     let dir = config_dir();

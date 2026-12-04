@@ -82,7 +82,8 @@ pub fn resolve(
 /// The credentials saved on this computer (config folder + OS keychain).
 pub fn load(dir: &Path) -> Result<Credentials, LoadError> {
     let pin = load_cert(dir)?.map(|(_, der)| der);
-    let env_token = std::env::var("BUREAU_TOKEN").ok();
+    // From memory: `take_env_secrets` removed it from the environment at startup.
+    let env_token = crate::secrets::env_secret(SECRETS[0].env);
     let stored = if env_token.as_deref().is_some_and(|t| !t.is_empty()) {
         None
     } else {
@@ -103,10 +104,9 @@ mod tests {
 
     fn cert() -> CertificateDer<'static> {
         CertificateDer::from(
-            std::fs::read(format!(
-                "{}/../../../protocol/fixtures/tls/tls_test.crt.der",
-                env!("CARGO_MANIFEST_DIR")
-            ))
+            std::fs::read(
+                crate::manifest_dir!().join("../../../protocol/fixtures/tls/tls_test.crt.der"),
+            )
             .unwrap(),
         )
     }

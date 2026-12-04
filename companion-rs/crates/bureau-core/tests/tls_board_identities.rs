@@ -13,9 +13,7 @@ use tokio_rustls::{TlsAcceptor, TlsConnector};
 fn dir() -> PathBuf {
     std::env::var_os("BUREAU_TLS_IDENTITY_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| {
-            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../protocol/fixtures/tls")
-        })
+        .unwrap_or_else(|| bureau_core::manifest_dir!().join("../../../protocol/fixtures/tls"))
 }
 
 fn cert(name: &str) -> CertificateDer<'static> {

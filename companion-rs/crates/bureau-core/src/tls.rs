@@ -237,11 +237,8 @@ mod tests {
     use super::*;
 
     fn fixture(name: &str) -> Vec<u8> {
-        std::fs::read(format!(
-            "{}/../../../protocol/fixtures/tls/{name}",
-            env!("CARGO_MANIFEST_DIR")
-        ))
-        .unwrap()
+        std::fs::read(crate::manifest_dir!().join(format!("../../../protocol/fixtures/tls/{name}")))
+            .unwrap()
     }
 
     fn to_pem(der: &[u8]) -> String {

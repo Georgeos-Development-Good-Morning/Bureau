@@ -80,7 +80,10 @@ pub struct ActionRequest {
 
 /// What the board asked for, or None when it isn't a request we answer (malformed, an `alert`
 /// that needs no answer, or a kind we don't know). Nothing here is run: the id is only a name.
-pub fn parse_action(data: &Map<String, Value>) -> Option<ActionRequest> {
+pub fn parse_action(
+    data: &Map<String, Value>,
+    warnings: &crate::throttle::WarnBudget,
+) -> Option<ActionRequest> {
     let kind = data.get("kind").and_then(Value::as_str)?;
     let id = match data.get("id") {
         None => String::new(),
@@ -94,11 +97,14 @@ pub fn parse_action(data: &Map<String, Value>) -> Option<ActionRequest> {
         "light" => ActionKind::Light,
         "agent" => ActionKind::Agent,
         "alert" => {
-            tracing::info!("alert action {}", crate::text::printable(&id, 32));
+            tracing::debug!("alert action {}", crate::text::printable(&id, 32));
             return None;
         }
         other => {
-            tracing::warn!("unknown action kind {}", crate::text::printable(other, 32));
+            warnings.warn(format_args!(
+                "unknown action kind {}",
+                crate::text::printable(other, 32)
+            ));
             return None;
         }
     };
@@ -188,8 +194,25 @@ pub struct RateLimiter {
 }
 
 impl RateLimiter {
-    /// Ok records the launch; Err("too soon") records nothing.
-    pub fn check(&mut self, key: (&str, &str), now: Instant) -> Result<(), ActionError> {
+    /// Would `key` be let through now? Records nothing. Err("too soon") when not.
+    pub fn peek(&self, key: (&str, &str), now: Instant) -> Result<(), ActionError> {
+        let too_soon_for_this = self
+            .last
+            .get(&(key.0.to_owned(), key.1.to_owned()))
+            .is_some_and(|t| now.duration_since(*t) < SHORTCUT_GAP);
+        let recent = self
+            .launches
+            .iter()
+            .filter(|t| now.duration_since(**t) < SHORTCUT_BURST_WINDOW)
+            .count();
+        if too_soon_for_this || recent >= SHORTCUT_BURST {
+            return Err(ActionError::new("too soon"));
+        }
+        Ok(())
+    }
+
+    /// Counts a launch that really starts (after a `peek` that said yes).
+    pub fn record(&mut self, key: (&str, &str), now: Instant) {
         while self
             .launches
             .front()
@@ -197,16 +220,14 @@ impl RateLimiter {
         {
             self.launches.pop_front();
         }
-        let key = (key.0.to_owned(), key.1.to_owned());
-        let too_soon_for_this = self
-            .last
-            .get(&key)
-            .is_some_and(|t| now.duration_since(*t) < SHORTCUT_GAP);
-        if too_soon_for_this || self.launches.len() >= SHORTCUT_BURST {
-            return Err(ActionError::new("too soon"));
-        }
-        self.last.insert(key, now);
+        self.last.insert((key.0.to_owned(), key.1.to_owned()), now);
         self.launches.push_back(now);
+    }
+
+    /// Ok records the launch; Err("too soon") records nothing.
+    pub fn check(&mut self, key: (&str, &str), now: Instant) -> Result<(), ActionError> {
+        self.peek(key, now)?;
+        self.record(key, now);
         Ok(())
     }
 }
@@ -217,15 +238,18 @@ mod tests {
     use serde_json::json;
     use std::time::{Duration, Instant};
 
+    static W: std::sync::LazyLock<crate::throttle::WarnBudget> =
+        std::sync::LazyLock::new(Default::default);
+
     fn data(v: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
         v.as_object().unwrap().clone()
     }
 
     #[test]
     fn a_well_formed_action_is_understood() {
-        let r = parse_action(&data(json!({"kind": "shortcut", "id": "vscode"}))).unwrap();
+        let r = parse_action(&data(json!({"kind": "shortcut", "id": "vscode"})), &W).unwrap();
         assert_eq!((r.kind, r.id.as_str()), (ActionKind::Shortcut, "vscode"));
-        let r = parse_action(&data(json!({"kind": "media", "id": 5}))).unwrap();
+        let r = parse_action(&data(json!({"kind": "media", "id": 5})), &W).unwrap();
         assert_eq!(r.id, "5", "a number id is its text, as str(5) is");
     }
 
@@ -239,11 +263,13 @@ mod tests {
             json!({"kind": "alert", "id": "dismiss"}),
             json!({"kind": "nuke", "id": "x"}),
         ] {
-            assert!(parse_action(&data(bad.clone())).is_none(), "{bad}");
+            assert!(parse_action(&data(bad.clone()), &W).is_none(), "{bad}");
         }
         // a missing id is the empty id, as in Python, and is then simply unknown
         assert_eq!(
-            parse_action(&data(json!({"kind": "shortcut"}))).unwrap().id,
+            parse_action(&data(json!({"kind": "shortcut"})), &W)
+                .unwrap()
+                .id,
             ""
         );
     }

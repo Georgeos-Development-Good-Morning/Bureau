@@ -191,7 +191,7 @@ impl MediaProvider for WindowsMedia {
             .GetTimelineProperties()
             .and_then(|t| t.StartTime())
             .map_or(0, |t| t.duration);
-        let ticks = start + i64::from(to) * TICKS_PER_S;
+        let ticks = seek_ticks(start, to).ok_or(ActionError::new("out of range"))?;
         match s
             .TryChangePlaybackPositionAsync(ticks)
             .and_then(|a| a.join())
@@ -222,9 +222,26 @@ impl MediaProvider for WindowsMedia {
     }
 }
 
+/// The timeline position in 100 ns ticks, or None when it does not fit (a timeline start
+/// the app reports near `i64::MAX` must not wrap into a negative position).
+fn seek_ticks(start: i64, seconds: u32) -> Option<i64> {
+    i64::from(seconds)
+        .checked_mul(TICKS_PER_S)
+        .and_then(|t| start.checked_add(t))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seek_ticks_refuse_overflow() {
+        assert_eq!(seek_ticks(0, 1), Some(TICKS_PER_S));
+        assert_eq!(seek_ticks(5, 0), Some(5));
+        assert_eq!(seek_ticks(i64::MAX - 1, 1), None);
+        assert_eq!(seek_ticks(i64::MAX, 0), Some(i64::MAX));
+        assert!(seek_ticks(0, 999_999).is_some());
+    }
 
     #[test]
     fn only_a_dead_service_drops_the_cached_manager() {

@@ -109,6 +109,7 @@ dependencies = [
 name = "bureau-core"
 version = "0.3.0"
 dependencies = [
+ "bureau-core",
  "futures-util",
  "image",
  "ring",

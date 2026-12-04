@@ -45,6 +45,42 @@ pub const SECRETS: &[Secret] = &[
     },
 ];
 
+/// The secrets taken from the environment at startup (see `take_env_secrets`).
+static TAKEN: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
+
+/// Moves every secret in `SECRETS` out of the process environment into memory, once, as the
+/// first thing the process does. Programs the companion starts inherit its environment, and
+/// `ShellExecuteExW` has no way to give it a different one, so the only way for a launched
+/// program not to see `BUREAU_TOKEN` or an API key is for them not to be there. Read them
+/// afterwards with `env_secret`. Later calls change nothing.
+///
+/// Call it before any other thread exists (changing the environment is not thread safe).
+pub fn take_env_secrets() {
+    TAKEN.get_or_init(|| {
+        let mut taken = Vec::new();
+        for s in SECRETS {
+            if let Ok(v) = std::env::var(s.env) {
+                taken.push((s.env, v));
+            }
+            // SAFETY: called at the start of `main`, before the runtime or any thread starts.
+            unsafe { std::env::remove_var(s.env) };
+        }
+        taken
+    });
+}
+
+/// The value of a secret's environment variable: from what `take_env_secrets` kept, or, when
+/// that was never called (tests, tools), from the environment itself.
+pub fn env_secret(name: &str) -> Option<String> {
+    match TAKEN.get() {
+        Some(taken) => taken
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.clone()),
+        None => std::env::var(name).ok(),
+    }
+}
+
 /// A secret value. Its Debug output never shows it; call `expose()` only where it is sent.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Token(String);

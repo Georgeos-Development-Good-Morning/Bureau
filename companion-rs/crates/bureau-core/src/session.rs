@@ -184,6 +184,7 @@ where
     let mut ping = tokio::time::interval_at(started + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_heard = started;
+    let bad_messages = crate::throttle::WarnBudget::default();
     let mut feeds_task = feeds_task;
     let end = loop {
         tokio::select! {
@@ -224,7 +225,7 @@ where
                             Reply::Busy { code, by } => break End::Busy(describe_busy(&code, &by)),
                             _ => extras.handler.handle(m, tx.clone()),
                         },
-                        Err(e) => tracing::warn!("bad message from board: {e}"),
+                        Err(e) => bad_messages.warn(format_args!("bad message from board: {e}")),
                     },
                     Some(Ok(_)) => {} // ping/pong are answered by tungstenite; binary isn't expected
                 }

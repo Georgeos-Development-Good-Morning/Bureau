@@ -12,6 +12,7 @@ use bureau_core::feed::Refresher;
 use bureau_core::protocol::Message;
 use bureau_core::shortcuts::Shortcut;
 use bureau_core::text::printable;
+use bureau_core::throttle::WarnBudget;
 
 use crate::media::{MediaProvider, MediaState};
 use crate::shortcut::ShortcutRunner;
@@ -51,6 +52,7 @@ pub struct Dispatcher {
     timeout: Duration,
     shortcut_gate: Gate,
     media_gate: Gate,
+    warnings: WarnBudget,
 }
 
 impl Dispatcher {
@@ -71,6 +73,7 @@ impl Dispatcher {
             timeout: ACTION_TIMEOUT,
             shortcut_gate: Gate::default(),
             media_gate: Gate::default(),
+            warnings: WarnBudget::default(),
         }
     }
 
@@ -88,12 +91,12 @@ impl Dispatcher {
     pub async fn handle(&self, req: ActionRequest) -> Option<Message> {
         let outcome = self.act(&req).await;
         if let Err(e) = &outcome {
-            tracing::warn!(
+            self.warnings.warn(format_args!(
                 "{} action {} failed: {}",
                 req.kind.as_str(),
                 printable(&req.id, 32),
                 e
-            );
+            ));
         }
         action_result(&req, outcome)
     }
@@ -126,9 +129,11 @@ impl Dispatcher {
     }
 
     /// While an earlier call of the same `gate` is still stuck, nothing new is started.
-    fn enter(gate: &Gate) -> Result<Permit, ActionError> {
+    fn enter(&self, gate: &Gate) -> Result<Permit, ActionError> {
         gate.enter().ok_or_else(|| {
-            tracing::warn!("an earlier action is still running: not starting another");
+            self.warnings.warn(format_args!(
+                "an earlier action is still running: not starting another"
+            ));
             ActionError::new("timed out")
         })
     }
@@ -136,15 +141,27 @@ impl Dispatcher {
     async fn shortcut(&self, id: &str) -> Result<(), ActionError> {
         let found = self.shortcuts.iter().find(|s| s.id == id).cloned();
         let shortcut = found.ok_or_else(|| {
-            tracing::warn!("board asked for unknown shortcut {}", printable(id, 32));
+            self.warnings.warn(format_args!(
+                "board asked for unknown shortcut {}",
+                printable(id, 32)
+            ));
             ActionError::new("unknown id")
         })?;
-        // The gate first: a call refused for a stuck worker must not use up the burst.
-        let permit = Self::enter(&self.shortcut_gate)?;
-        self.limiter
-            .lock()
-            .map_err(|_| ActionError::new("failed"))?
-            .check(("shortcut", id), Instant::now())?;
+        // Under one lock, with nothing awaited: ask the limiter first (a quick second tap is
+        // "too soon", as PROTOCOL.md says, even while the first worker still holds the gate),
+        // then the gate (a call refused for a stuck worker must not use up the burst), and only
+        // then record the launch.
+        let permit = {
+            let mut limiter = self
+                .limiter
+                .lock()
+                .map_err(|_| ActionError::new("failed"))?;
+            let now = Instant::now();
+            limiter.peek(("shortcut", id), now)?;
+            let permit = self.enter(&self.shortcut_gate)?;
+            limiter.record(("shortcut", id), now);
+            permit
+        };
         let runner = self.runner.clone();
         self.blocking(permit, move || runner.run(&shortcut)).await
     }
@@ -156,7 +173,7 @@ impl Dispatcher {
             .clone()
             .ok_or(ActionError::new("not supported"))?;
         check_media(action, &self.media_state.snapshot())?;
-        let permit = Self::enter(&self.media_gate)?;
+        let permit = self.enter(&self.media_gate)?;
         let result = self
             .blocking(permit, move || match action {
                 MediaAction::Control(c) => provider.control(c),
@@ -351,6 +368,24 @@ mod tests {
                 json!("timed out")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn a_quick_second_tap_is_too_soon_even_while_the_first_worker_is_stuck() {
+        let runner = Runner {
+            slow: true,
+            ..Runner::default()
+        };
+        let d = dispatcher(runner, None, MediaState::default());
+        assert_eq!(
+            result(d.handle(req(ActionKind::Shortcut, "notes")).await)["error"],
+            json!("timed out")
+        );
+        // the first worker still holds the gate, but this is the same control within a second
+        assert_eq!(
+            result(d.handle(req(ActionKind::Shortcut, "notes")).await)["error"],
+            json!("too soon")
+        );
     }
 
     #[tokio::test]

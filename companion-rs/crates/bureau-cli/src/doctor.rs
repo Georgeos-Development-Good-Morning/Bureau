@@ -37,18 +37,19 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
     match bureau_core::system_keyring() {
         Some(k) => {
             for s in SECRETS {
-                let state = if std::env::var(s.env).is_ok_and(|v| !v.is_empty()) {
-                    format!("from ${}", s.env)
-                } else {
-                    // Only the target name is shown, never the value.
-                    match k.find(s.keyring_user) {
-                        Ok(Some((_, target))) => {
-                            format!("found (Credential Manager: {})", printable(&target, 128))
+                let state =
+                    if bureau_core::secrets::env_secret(s.env).is_some_and(|v| !v.is_empty()) {
+                        format!("from ${}", s.env)
+                    } else {
+                        // Only the target name is shown, never the value.
+                        match k.find(s.keyring_user) {
+                            Ok(Some((_, target))) => {
+                                format!("found (Credential Manager: {})", printable(&target, 128))
+                            }
+                            Ok(None) => "missing".into(),
+                            Err(e) => format!("unreadable: {e}"),
                         }
-                        Ok(None) => "missing".into(),
-                        Err(e) => format!("unreadable: {e}"),
-                    }
-                };
+                    };
                 println!("  {:<14} {state}", s.label);
             }
         }

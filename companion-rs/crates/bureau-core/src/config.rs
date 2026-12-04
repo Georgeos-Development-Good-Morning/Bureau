@@ -22,10 +22,20 @@ impl Default for BoardConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct Config {
     pub board: BoardConfig,
     pub rest: toml::Table,
+}
+
+/// Only the section names: the tables hold command lines, URLs with keys and calendar links.
+impl std::fmt::Debug for Config {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Config")
+            .field("board", &self.board)
+            .field("sections", &self.rest.keys().collect::<Vec<_>>())
+            .finish()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -199,5 +209,26 @@ firmware = true
         let e = parse("[board]\nhost = \"\"").unwrap_err().to_string();
         assert!(e.contains("board.host"), "{e}");
         assert!(parse("[board\n").is_err());
+    }
+
+    #[test]
+    fn debug_shows_section_names_and_no_values() {
+        let c = parse(
+            "[[shortcuts]]
+target = \"https://x.example/?key=SECRETVALUE\"
+[calendar]
+url = \"https://c.example/SECRETCAL\"
+",
+        )
+        .unwrap();
+        let text = format!("{c:?}");
+        assert!(
+            text.contains("shortcuts") && text.contains("calendar"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("SECRET") && !text.contains("example"),
+            "{text}"
+        );
     }
 }

@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use bureau_core::protocol::Message;
 
 fn fixtures_dir() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../protocol/fixtures")
+    bureau_core::manifest_dir!().join("../../../protocol/fixtures")
 }
 
 #[test]

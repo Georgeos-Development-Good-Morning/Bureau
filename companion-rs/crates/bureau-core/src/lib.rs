@@ -20,6 +20,7 @@ pub mod shortcuts;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod text;
+pub mod throttle;
 pub mod tls;
 
 pub mod keyring;

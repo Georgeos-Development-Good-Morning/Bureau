@@ -8,6 +8,7 @@ use bureau_core::diag::{clean_diag, rssi};
 use bureau_core::feed::Outgoing;
 use bureau_core::protocol::Message;
 use bureau_core::session::BoardHandler;
+use bureau_core::throttle::WarnBudget;
 use serde_json::{Map, Value};
 use tokio::sync::{Semaphore, mpsc};
 
@@ -24,6 +25,7 @@ pub struct CompanionHandler {
     diag_sink: Option<DiagSink>,
     dispatcher: Option<Arc<Dispatcher>>,
     in_flight: Arc<Semaphore>,
+    warnings: Arc<WarnBudget>,
 }
 
 impl CompanionHandler {
@@ -33,6 +35,7 @@ impl CompanionHandler {
             diag_sink: None,
             dispatcher: None,
             in_flight: Arc::new(Semaphore::new(MAX_ACTIONS_IN_FLIGHT)),
+            warnings: Arc::default(),
         }
     }
 
@@ -70,12 +73,15 @@ impl BoardHandler for CompanionHandler {
                 }
             }
             "action" => {
-                let (Some(d), Some(req)) = (self.dispatcher.clone(), parse_action(&msg.data))
-                else {
+                let (Some(d), Some(req)) = (
+                    self.dispatcher.clone(),
+                    parse_action(&msg.data, &self.warnings),
+                ) else {
                     return;
                 };
                 let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
-                    tracing::warn!("too many actions at once: answering too soon");
+                    self.warnings
+                        .warn(format_args!("too many actions at once: answering too soon"));
                     if let Some(reply) = action_result(&req, Err(ActionError::new("too soon"))) {
                         let _ = out.try_send(Outgoing::Json(reply));
                     }
