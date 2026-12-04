@@ -34,6 +34,8 @@ CRCCheck on
 !include "MUI2.nsh"
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
+!include "StrFunc.nsh"
+${StrStr}
 
 !insertmacro GetParameters
 !insertmacro GetOptions
@@ -44,6 +46,7 @@ CRCCheck on
 !define REPO "https://github.com/Georgeos-Development-Good-Morning/Bureau"
 !define EXIT_APP_RUNNING 3
 !define EXIT_MIGRATED 20
+!define EXIT_LEFT_ALONE 21
 
 Name "Bureau"
 OutFile "${OUTDIR}\Bureau-Setup-${VERSION}.exe"
@@ -83,7 +86,53 @@ Var Existing
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "English"
 
+; Not elevated: an install as administrator would go into the administrator's profile and
+; registry, and trust keys that aren't the person's.
+Function RefuseElevated
+  System::Call 'shell32::IsUserAnAdmin()i.r9'
+  ${If} $9 != 0
+    SetErrorLevel 5
+    MessageBox MB_OK|MB_ICONSTOP "Run this setup as yourself, not as administrator. Bureau installs for one person and needs no administrator rights." /SD IDOK
+    Abort "Not for administrators."
+  ${EndIf}
+FunctionEnd
+
+; $INSTDIR must be a plain local absolute path (X:\...), with no quote in it; outside the
+; person's own folder it is allowed only after asking, and never silently.
+Function CheckInstDir
+  ${StrStr} $R0 "$INSTDIR" '"'
+  StrCpy $R1 $INSTDIR 2 1
+  StrCpy $R2 $INSTDIR 1 2
+  ${If} $R0 != ""
+  ${OrIf} $R1 != ":"
+  ${OrIf} $R2 != "\"
+    SetErrorLevel 4
+    MessageBox MB_OK|MB_ICONSTOP "The install folder must be a local folder such as C:\Users\you\AppData\Local\Programs\Bureau:$\r$\n$INSTDIR" /SD IDOK
+    Abort "Bad install folder."
+  ${EndIf}
+  StrLen $R3 "$PROFILE"
+  StrCpy $R4 $INSTDIR $R3
+  ${If} $R4 != $PROFILE
+    ${If} ${Silent}
+      SetErrorLevel 4
+      Abort "The install folder is outside your user folder; run the setup without /S to confirm it."
+    ${EndIf}
+    MessageBox MB_YESNO|MB_ICONEXCLAMATION "The install folder is outside your user folder:$\r$\n$INSTDIR$\r$\n$\r$\nOther people may be able to change programs there. Install anyway?" IDYES +2
+    Abort "Install folder not confirmed."
+  ${EndIf}
+FunctionEnd
+
+Function un.onInit
+  System::Call 'shell32::IsUserAnAdmin()i.r9'
+  ${If} $9 != 0
+    SetErrorLevel 5
+    MessageBox MB_OK|MB_ICONSTOP "Run the uninstaller as yourself, not as administrator." /SD IDOK
+    Abort "Not for administrators."
+  ${EndIf}
+FunctionEnd
+
 Function .onInit
+  Call RefuseElevated
   StrCpy $IsUpdate 0
   StrCpy $Migrated 0
   ${GetParameters} $0
@@ -127,10 +176,14 @@ Function .onInit
           IntOp $4 $4 - 1
           StrCpy $2 $2 $4
         ${EndIf}
-        StrCpy $INSTDIR $2
+        ; Only a folder that really holds the Python app (a stale entry is ignored).
+        ${If} ${FileExists} "$2\Bureau.exe"
+          StrCpy $INSTDIR $2
+        ${EndIf}
       ${EndIf}
     ${EndIf}
   ${EndIf}
+  Call CheckInstDir
 FunctionEnd
 
 Section "Bureau" SecMain
@@ -156,15 +209,24 @@ Section "Bureau" SecMain
   ${EndIf}
 
   ; 2. The Python app, if it is installed: keep a copy to go back to, then remove it.
-  DetailPrint "Looking for the Python version of Bureau"
-  nsExec::ExecToLog '"$PLUGINSDIR\helper.exe" migrate apply --exe "$INSTDIR\Bureau.exe"'
-  Pop $0
+  ; Not on an update or over an existing Rust install: nothing to migrate from.
+  StrCpy $0 0
+  ${If} $IsUpdate == 0
+  ${AndIf} $Existing == 0
+    DetailPrint "Looking for the Python version of Bureau"
+    nsExec::ExecToLog '"$PLUGINSDIR\helper.exe" migrate apply --exe "$INSTDIR\Bureau.exe"'
+    Pop $0
+  ${EndIf}
   ${If} $0 == ${EXIT_MIGRATED}
     StrCpy $Migrated 1
   ${ElseIf} $0 == ${EXIT_APP_RUNNING}
     SetErrorLevel ${EXIT_APP_RUNNING}
     MessageBox MB_OK|MB_ICONSTOP "The Python Bureau is running and did not close. Quit it from its tray icon and run this setup again. Nothing was changed." /SD IDOK
     Abort "The Python Bureau is still running."
+  ${ElseIf} $0 == ${EXIT_LEFT_ALONE}
+    SetErrorLevel ${EXIT_LEFT_ALONE}
+    MessageBox MB_OK|MB_ICONSTOP "Bureau found a Python install it does not trust (see the details above), so it will not install over it. Nothing was changed." /SD IDOK
+    Abort "An untrusted Python install is registered."
   ${ElseIf} $0 != 0
     SetErrorLevel 1
     MessageBox MB_OK|MB_ICONSTOP "Bureau could not move from the Python version (see the details above). Your settings are untouched." /SD IDOK
@@ -246,7 +308,12 @@ Section "Uninstall"
   Delete "$INSTDIR\bureau-cli.exe"
   Delete "$INSTDIR\WebView2Loader.dll"
   Delete "$INSTDIR\installed.marker"
-  Delete "$INSTDIR\*.old"
+  ; What a rollback may have left beside running programs, by name (never a wildcard).
+  Delete "$INSTDIR\Bureau.exe.old"
+  Delete "$INSTDIR\bureau-cli.exe.old"
+  Delete "$INSTDIR\WebView2Loader.dll.old"
+  Delete "$INSTDIR\installed.marker.old"
+  Delete "$INSTDIR\uninstall.exe.old"
   Delete "$INSTDIR\uninstall.exe"
 
   Delete "$SMPROGRAMS\Bureau\Bureau.lnk"
