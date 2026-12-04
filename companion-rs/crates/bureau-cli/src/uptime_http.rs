@@ -17,9 +17,9 @@ use std::time::{Duration, Instant};
 use bureau_providers::uptime::{
     Failure, Outcome, Probe, State, classify, redact_url, state_for_status,
 };
-use reqwest::Url;
 use reqwest::redirect::Policy;
 use tokio::task::JoinSet;
+use url::{Host, Url};
 
 use crate::github_http::{HttpClient, build_client};
 
@@ -64,8 +64,8 @@ fn internal_v6(ip: Ipv6Addr) -> bool {
 /// not looked up here: nothing new is resolved to decide).
 fn is_internal_literal(url: &Url) -> bool {
     match url.host() {
-        Some(url::Host::Ipv4(ip)) => internal_v4(ip),
-        Some(url::Host::Ipv6(ip)) => internal_v6(ip),
+        Some(Host::Ipv4(ip)) => internal_v4(ip),
+        Some(Host::Ipv6(ip)) => internal_v6(ip),
         _ => false,
     }
 }

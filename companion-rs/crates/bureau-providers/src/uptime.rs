@@ -22,11 +22,14 @@ use std::time::Duration;
 use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::text::printable;
 use serde_json::{Value, json};
+use url::{Host, Url};
 
 /// Rows on the board.
 pub const MAX_SITES: usize = 6;
 /// The most of a site's name the board keeps (its `name[32]`, with the terminator).
 pub const NAME_MAX: usize = 31;
+/// The most of an address that is logged.
+const LOGGED_URL_MAX: usize = 160;
 /// A check's whole limit (connect, redirects, first byte).
 pub const TIMEOUT: Duration = Duration::from_secs(10);
 /// feeds.py UPTIME_PERIOD_S.
@@ -157,16 +160,15 @@ impl Uptime {
 
 // ---- config ------------------------------------------------------------------------------------
 
-/// The host of a URL, lower case (Python's `urlsplit(url).hostname`); None without one.
+/// The host of a URL, lower case (like Python's `urlsplit(url).hostname`, but read the way the
+/// check will read it: `https:///x` is the address `https://x/`); None without one.
 pub fn hostname(url: &str) -> Option<String> {
-    let rest = url.split_once("://")?.1;
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    let host = match host.strip_prefix('[') {
-        Some(v6) => v6.split(']').next().unwrap_or(""),
-        None => host.split(':').next().unwrap_or(""),
-    };
-    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+    match Url::parse(url).ok()?.host()? {
+        Host::Domain(name) => Some(name.to_ascii_lowercase()),
+        Host::Ipv4(ip) => Some(ip.to_string()),
+        Host::Ipv6(ip) => Some(ip.to_string()),
+    }
+    .filter(|host| !host.is_empty())
 }
 
 /// The `[[sites]]` of config.toml: `url`, and `name` (the host by default). An entry with no
@@ -195,22 +197,28 @@ pub fn sites_from_table(rest: &toml::Table, notes: &mut Vec<String>) -> Vec<Site
 }
 
 /// Scheme, host and port only, for logs: "https://example.com/…" (uptime sites can carry a key
-/// in the path or query). redact.py `redact_url`.
+/// in the path or query, or a login before the host). The login, the path, the query and the
+/// fragment are dropped, with "/…" saying there was more; an address that can't be read is
+/// "<url>". redact.py `redact_url`. The text is printable and short, as it comes from a file.
 pub fn redact_url(url: &str) -> String {
-    let Some((scheme, rest)) = url.split_once("://") else {
+    let Ok(parsed) = Url::parse(url) else {
         return "<url>".into();
     };
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let host_port = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
-    if scheme.is_empty() || host_port.is_empty() {
+    let Some(host) = parsed.host_str().filter(|h| !h.is_empty()) else {
         return "<url>".into();
-    }
-    let tail = if rest.len() > authority.len() && !matches!(&rest[authority.len()..], "/") {
-        "/…"
-    } else {
-        ""
     };
-    format!("{scheme}://{host_port}{tail}")
+    let port = parsed.port().map_or_else(String::new, |p| format!(":{p}"));
+    let more = !matches!(parsed.path(), "" | "/")
+        || parsed.query().is_some()
+        || parsed.fragment().is_some();
+    printable(
+        &format!(
+            "{}://{host}{port}{}",
+            parsed.scheme(),
+            if more { "/…" } else { "" }
+        ),
+        LOGGED_URL_MAX,
+    )
 }
 
 // ---- the feed ----------------------------------------------------------------------------------
@@ -416,7 +424,19 @@ mod tests {
         );
         assert_eq!(hostname("http://[::1]:80/").as_deref(), Some("::1"));
         assert_eq!(hostname("example.com/x"), None);
-        assert_eq!(hostname("https:///x"), None);
+        assert_eq!(hostname("mailto:me@example.com"), None, "no host");
+        assert_eq!(hostname("https://"), None);
+        // The way the check reads it (and a browser does), unlike Python's urlsplit: slashes
+        // before the host are ignored, so this is the address https://x/.
+        assert_eq!(hostname("https:///x").as_deref(), Some("x"));
+        assert_eq!(
+            hostname("https://[2001:DB8::1]/").as_deref(),
+            Some("2001:db8::1")
+        );
+        assert_eq!(
+            hostname("http://192.168.1.5:8080/").as_deref(),
+            Some("192.168.1.5")
+        );
         assert_eq!(redact_url("https://example.com/"), "https://example.com");
         assert_eq!(redact_url("https://example.com"), "https://example.com");
         assert_eq!(
@@ -428,6 +448,34 @@ mod tests {
             "https://example.com/…"
         );
         assert_eq!(redact_url("not a url"), "<url>");
+        assert_eq!(redact_url(""), "<url>");
+        assert_eq!(redact_url("mailto:me@example.com"), "<url>");
+        // Login, path, query and fragment all go; only the way to the host stays.
+        for (given, shown) in [
+            (
+                "https://u:pw@example.com/#frag-SECRET",
+                "https://example.com/…",
+            ),
+            ("https://example.com/#frag-SECRET", "https://example.com/…"),
+            (
+                "http://Example.COM:8080/a/b?k=SECRET#f",
+                "http://example.com:8080/…",
+            ),
+            ("https://[::1]:9443/x?k=SECRET", "https://[::1]:9443/…"),
+            (
+                "http://192.168.1.5/health?token=SECRET",
+                "http://192.168.1.5/…",
+            ),
+            ("https://token@example.com", "https://example.com"),
+        ] {
+            assert_eq!(redact_url(given), shown, "{given}");
+        }
+        // Text from a file may hold anything: no control characters get into a log line, and
+        // the line is short.
+        let nasty = redact_url("https://exa\u{1b}mple.com/\nforged log line");
+        assert!(!nasty.chars().any(char::is_control), "{nasty:?}");
+        let long = redact_url(&format!("https://{}.example/", "a".repeat(400)));
+        assert!(long.len() <= LOGGED_URL_MAX, "{}", long.len());
         assert!(!redact_url("https://example.com/a?key=SECRET").contains("SECRET"));
     }
 
