@@ -29,7 +29,9 @@ pub mod releases;
 pub mod secrets;
 pub mod selfupdate;
 pub mod session;
+pub mod settings;
 pub mod shortcuts;
+pub mod status;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod text;

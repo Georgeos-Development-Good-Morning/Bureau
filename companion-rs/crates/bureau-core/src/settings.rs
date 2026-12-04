@@ -1,0 +1,589 @@
+//! What the settings window may change, and how (stage E2).
+//!
+//! The web view is the least trusted part of the tray app, so it gets a short fixed list of
+//! settings, each with a type, and a single write-only door for secrets. Everything here is plain
+//! functions with no UI in them: `app/src-tauri/src/commands.rs` only calls them.
+//!
+//! * `set_setting` edits `config.toml` with `toml_edit`: the person's comments, key order and
+//!   spacing survive, the file is replaced in one step (`atomic::write`), and it is parsed again
+//!   with `config::parse` before it is written, so a bad edit can never leave a file the
+//!   companion refuses to start with.
+//! * Secrets (`stm`, `transit`, `github`, `govee`; never the board token, which only pairing
+//!   writes) go in the OS keychain and are never read back: no function here returns one.
+
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use toml_edit::{DocumentMut, Item, Table, value};
+
+use crate::atomic;
+use crate::config::{self, CONFIG_FILE, Config};
+use crate::keyring::{CredentialStore, Keyring};
+use crate::secrets::{self, Secret};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    /// A name or address of at most 253 characters made of letters, digits, `.`, `-`, `_`, `:`.
+    Host,
+    /// An integer from 1 to 65535.
+    Port,
+    Bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Place {
+    /// `name` in `[table]` of config.toml.
+    Config {
+        table: &'static str,
+        name: &'static str,
+    },
+    /// Not in the file: whether Windows starts the app at sign-in (the `Run` registry key).
+    Autostart,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Setting {
+    pub key: &'static str,
+    pub kind: Kind,
+    pub place: Place,
+}
+
+const fn config_key(
+    key: &'static str,
+    table: &'static str,
+    name: &'static str,
+    kind: Kind,
+) -> Setting {
+    Setting {
+        key,
+        kind,
+        place: Place::Config { table, name },
+    }
+}
+
+/// The allow-list. Anything else (shortcuts, lights, calendars, command lines, the update
+/// repository) is edited in the file by hand: a window that could set those could make the
+/// companion run or fetch what the web view chose.
+pub const SETTINGS: &[Setting] = &[
+    config_key("board.host", "board", "host", Kind::Host),
+    config_key("board.tls_port", "board", "tls_port", Kind::Port),
+    config_key("updates.firmware", "updates", "firmware", Kind::Bool),
+    config_key("claude.enabled", "claude", "enabled", Kind::Bool),
+    Setting {
+        key: "app.autostart",
+        kind: Kind::Bool,
+        place: Place::Autostart,
+    },
+];
+
+pub fn find(key: &str) -> Option<&'static Setting> {
+    SETTINGS.iter().find(|s| s.key == key)
+}
+
+/// A value that passed its setting's rule.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Checked {
+    Text(String),
+    Number(i64),
+    Bool(bool),
+}
+
+impl Checked {
+    pub fn to_json(&self) -> Value {
+        match self {
+            Checked::Text(t) => Value::from(t.as_str()),
+            Checked::Number(n) => Value::from(*n),
+            Checked::Bool(b) => Value::from(*b),
+        }
+    }
+}
+
+/// Never holds the rejected value: the message goes back to the web view and into logs.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum SettingError {
+    #[error("{0} is not a setting that can be changed here")]
+    Unknown(String),
+    #[error("{key} {why}")]
+    Invalid {
+        key: &'static str,
+        why: &'static str,
+    },
+    #[error("config.toml can't be edited: {0}")]
+    File(String),
+}
+
+fn invalid<T>(setting: &Setting, why: &'static str) -> Result<T, SettingError> {
+    Err(SettingError::Invalid {
+        key: setting.key,
+        why,
+    })
+}
+
+fn host_ok(h: &str) -> bool {
+    !h.is_empty()
+        && h.len() <= 253
+        && h.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
+}
+
+/// The setting `key` and `value` as the web view sent them, checked against the allow-list.
+pub fn validate(key: &str, v: &Value) -> Result<(&'static Setting, Checked), SettingError> {
+    let setting = find(key).ok_or_else(|| SettingError::Unknown(printable_key(key)))?;
+    let checked = match (setting.kind, v) {
+        (Kind::Bool, Value::Bool(b)) => Checked::Bool(*b),
+        (Kind::Bool, _) => return invalid(setting, "must be true or false"),
+        (Kind::Port, Value::Number(n)) => match n.as_i64().filter(|p| (1..=65535).contains(p)) {
+            Some(p) => Checked::Number(p),
+            None => return invalid(setting, "must be a port number (1-65535)"),
+        },
+        (Kind::Port, _) => return invalid(setting, "must be a port number (1-65535)"),
+        (Kind::Host, Value::String(s)) if host_ok(s.trim()) => Checked::Text(s.trim().to_string()),
+        (Kind::Host, _) => return invalid(setting, "must be a name or IP address"),
+    };
+    Ok((setting, checked))
+}
+
+/// A key the web view sent, safe to put in a message.
+fn printable_key(key: &str) -> String {
+    crate::text::printable(key, 40)
+}
+
+/// `text` (the file as it is, or "") with `setting` set to `checked`. Comments and layout are
+/// kept; an existing value keeps its trailing comment. `Err` if the file isn't TOML, if
+/// the section is not a table, or if the result wouldn't load.
+pub fn apply(text: &str, setting: &Setting, checked: &Checked) -> Result<String, SettingError> {
+    let Place::Config { table, name } = setting.place else {
+        return Err(SettingError::File(format!(
+            "{} is not kept in config.toml",
+            setting.key
+        )));
+    };
+    let mut doc: DocumentMut = text
+        .parse()
+        .map_err(|e: toml_edit::TomlError| SettingError::File(e.message().to_string()))?;
+    let new = match checked {
+        Checked::Text(t) => value(t.as_str()),
+        Checked::Number(n) => value(*n),
+        Checked::Bool(b) => value(*b),
+    };
+    let root = doc.as_table_mut();
+    if !root.contains_key(table) {
+        let mut t = Table::new();
+        t.set_implicit(false);
+        root.insert(table, Item::Table(t));
+    }
+    let section = root
+        .get_mut(table)
+        .and_then(Item::as_table_like_mut)
+        .ok_or_else(|| SettingError::File(format!("[{table}] is not a table")))?;
+    match section.get_mut(name) {
+        Some(item) => {
+            // Keep the spacing and the comment at the end of the line.
+            let mut item_value = new
+                .into_value()
+                .map_err(|_| SettingError::File("internal: not a value".into()))?;
+            if let Some(old) = item.as_value() {
+                *item_value.decor_mut() = old.decor().clone();
+            }
+            *item = Item::Value(item_value);
+        }
+        None => {
+            section.insert(name, new);
+        }
+    }
+    let out = doc.to_string();
+    config::parse(&out).map_err(|e| SettingError::File(e.to_string()))?;
+    Ok(out)
+}
+
+/// Biggest config.toml this will edit.
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// Checks and writes one setting that lives in config.toml, in one step. Returns the value kept.
+pub fn write_config(dir: &Path, setting: &Setting, checked: &Checked) -> Result<(), SettingError> {
+    let path = dir.join(CONFIG_FILE);
+    atomic::refuse_link(&path).map_err(|e| SettingError::File(e.to_string()))?;
+    let text = match crate::text::read_capped(&path, MAX_CONFIG_BYTES) {
+        Some(t) => t,
+        None if !path.exists() => String::new(),
+        None => {
+            return Err(SettingError::File(
+                "the file is too large or can't be read".into(),
+            ));
+        }
+    };
+    let out = apply(&text, setting, checked)?;
+    atomic::write(&path, out.as_bytes()).map_err(|e| SettingError::File(e.to_string()))
+}
+
+fn config_bool(cfg: &Config, table: &str, name: &str, default: bool) -> bool {
+    cfg.rest
+        .get(table)
+        .and_then(toml::Value::as_table)
+        .and_then(|t| t.get(name))
+        .map_or(default, |v| match v {
+            toml::Value::Boolean(b) => *b,
+            toml::Value::Integer(n) => *n != 0,
+            toml::Value::String(s) => !s.is_empty(),
+            _ => default,
+        })
+}
+
+/// What the settings window shows: every allow-listed setting with its effective value, and
+/// nothing else from the file.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SettingsView(pub serde_json::Map<String, Value>);
+
+impl SettingsView {
+    pub fn new(cfg: &Config, autostart: bool) -> Self {
+        let mut map = serde_json::Map::new();
+        for s in SETTINGS {
+            let v = match s.place {
+                Place::Autostart => Value::from(autostart),
+                Place::Config { table, name } => match (table, name) {
+                    ("board", "host") => Value::from(cfg.board.host.as_str()),
+                    ("board", "tls_port") => Value::from(cfg.board.tls_port),
+                    ("updates", "firmware") => Value::from(config_bool(cfg, table, name, true)),
+                    _ => Value::from(config_bool(cfg, table, name, false)),
+                },
+            };
+            map.insert(s.key.to_string(), v);
+        }
+        Self(map)
+    }
+}
+
+// ---- secrets --------------------------------------------------------------------------------
+
+/// A value that must not be printed, logged or sent anywhere by accident: `Debug` and
+/// `Serialize` both write `<redacted>`. It can be built from what the web view sent (it
+/// deserializes) but no command returns one, and `expose` is called only where the value is
+/// stored.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Redacted<T>(T);
+
+impl<T> Redacted<T> {
+    pub fn new(value: T) -> Self {
+        Self(value)
+    }
+    pub fn expose(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T> std::fmt::Debug for Redacted<T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<redacted>")
+    }
+}
+
+impl<T> Serialize for Redacted<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str("<redacted>")
+    }
+}
+
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for Redacted<T> {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        T::deserialize(d).map(Redacted)
+    }
+}
+
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum SecretError {
+    #[error("{0} is not a secret that can be set here")]
+    Unknown(String),
+    #[error("a key or token is 1 to 256 printable characters with no spaces")]
+    Invalid,
+    #[error("couldn't save it in the OS keychain: {0}")]
+    Keychain(String),
+}
+
+const SECRET_MAX: usize = 256;
+
+/// The names the window may set: the integrations' keys, never the board's token.
+pub fn secret_names() -> impl Iterator<Item = &'static str> {
+    secrets::SECRETS
+        .iter()
+        .map(|s| s.name)
+        .filter(|n| *n != "token")
+}
+
+pub fn validate_secret(name: &str, value: &str) -> Result<&'static Secret, SecretError> {
+    let secret = secrets::by_name(name)
+        .filter(|s| s.name != "token")
+        .ok_or_else(|| SecretError::Unknown(printable_key(name)))?;
+    if value.len() > SECRET_MAX || !secrets::valid_token(value) {
+        return Err(SecretError::Invalid);
+    }
+    Ok(secret)
+}
+
+/// Checks and stores a secret under the name the Python companion uses. Returns nothing.
+pub fn save_secret<S: CredentialStore>(
+    keyring: &Keyring<S>,
+    name: &str,
+    value: &Redacted<String>,
+) -> Result<(), SecretError> {
+    let secret = validate_secret(name, value.expose())?;
+    keyring
+        .set(secret.keyring_user, value.expose())
+        .map_err(|e| SecretError::Keychain(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keyring::MemoryStore;
+    use serde_json::json;
+
+    const FILE: &str = "# my Bureau settings\n\n[board]\nhost = \"192.168.1.27\"   # the desk board\ntls_port = 8443\n\n# shortcuts below\n[[shortcuts]]\nid = \"lock\"\nlabel = \"Lock\"\nkind = \"lock\"\n\n[updates]\nfirmware = true  # keep\n";
+
+    fn set(text: &str, key: &str, v: Value) -> Result<String, SettingError> {
+        let (s, c) = validate(key, &v)?;
+        apply(text, s, &c)
+    }
+
+    #[test]
+    fn only_the_listed_keys_pass() {
+        assert!(matches!(
+            validate("shortcuts", &json!([])),
+            Err(SettingError::Unknown(_))
+        ));
+        assert!(matches!(
+            validate("updates.repo", &json!("x/y")),
+            Err(SettingError::Unknown(_))
+        ));
+        assert!(matches!(
+            validate("board.port", &json!(80)),
+            Err(SettingError::Unknown(_))
+        ));
+        assert!(matches!(
+            validate("", &json!(1)),
+            Err(SettingError::Unknown(_))
+        ));
+    }
+
+    #[test]
+    fn every_listed_setting_takes_its_own_type_only() {
+        let wrong = |kind: Kind| -> Vec<Value> {
+            let mut all = vec![
+                json!(null),
+                json!([]),
+                json!({}),
+                json!(true),
+                json!(1),
+                json!(1.5),
+                json!(""),
+                json!("true"),
+                json!("80"),
+            ];
+            let same = |v: &Value| match kind {
+                Kind::Bool => v.is_boolean(),
+                Kind::Port => v.is_i64() && v.as_i64().is_some_and(|n| (1..=65535).contains(&n)),
+                Kind::Host => v.as_str().is_some_and(|s| !s.is_empty()),
+            };
+            all.retain(|v| !same(v));
+            all
+        };
+        for s in SETTINGS {
+            let good = match s.kind {
+                Kind::Bool => json!(true),
+                Kind::Port => json!(443),
+                Kind::Host => json!("bureau.local"),
+            };
+            assert!(validate(s.key, &good).is_ok(), "{}", s.key);
+            for bad in wrong(s.kind) {
+                assert!(validate(s.key, &bad).is_err(), "{} took {bad}", s.key);
+            }
+        }
+    }
+
+    #[test]
+    fn ports_and_hosts_are_checked() {
+        for p in [0, 65536, -1, 99999] {
+            assert!(validate("board.tls_port", &json!(p)).is_err(), "{p}");
+        }
+        assert!(validate("board.tls_port", &json!("443")).is_err());
+        assert!(validate("board.tls_port", &json!(65535)).is_ok());
+        for h in [
+            "a b",
+            "x\ny",
+            "x\"y",
+            "evil.example/path",
+            "a@b",
+            "",
+            "   ",
+            "é.local",
+        ] {
+            assert!(validate("board.host", &json!(h)).is_err(), "{h:?}");
+        }
+        let long = "a".repeat(254);
+        assert!(validate("board.host", &json!(long)).is_err());
+        let (_, c) = validate("board.host", &json!("  Desk-1.local ")).unwrap();
+        assert_eq!(c, Checked::Text("Desk-1.local".into()));
+        assert!(validate("board.host", &json!("fe80::1")).is_ok());
+    }
+
+    #[test]
+    fn errors_never_repeat_the_value() {
+        let e = validate("board.host", &json!("SECRETVALUE with space"))
+            .unwrap_err()
+            .to_string();
+        assert!(!e.contains("SECRET"), "{e}");
+    }
+
+    #[test]
+    fn an_edit_keeps_comments_order_and_other_sections() {
+        let out = set(FILE, "board.host", json!("10.0.0.5")).unwrap();
+        assert_eq!(
+            out,
+            FILE.replace("\"192.168.1.27\"", "\"10.0.0.5\""),
+            "only the one value changed, with its trailing comment"
+        );
+        let out = set(FILE, "updates.firmware", json!(false)).unwrap();
+        assert!(out.contains("firmware = false  # keep"), "{out}");
+        assert!(out.contains("# shortcuts below") && out.contains("[[shortcuts]]"));
+    }
+
+    #[test]
+    fn a_missing_key_or_section_is_added() {
+        let out = set("", "board.tls_port", json!(444)).unwrap();
+        assert_eq!(config::parse(&out).unwrap().board.tls_port, 444);
+        let out = set(
+            "# note\n[board]\nhost = \"x\"\n",
+            "board.tls_port",
+            json!(444),
+        )
+        .unwrap();
+        assert!(out.starts_with("# note\n"));
+        assert_eq!(config::parse(&out).unwrap().board.tls_port, 444);
+        let out = set(FILE, "claude.enabled", json!(true)).unwrap();
+        assert!(
+            out.contains("[claude]") && out.contains("enabled = true"),
+            "{out}"
+        );
+        assert!(out.contains("# the desk board"));
+    }
+
+    #[test]
+    fn a_file_that_is_not_toml_or_has_a_non_table_section_is_left_alone() {
+        assert!(matches!(
+            set("[board\n", "board.host", json!("x")),
+            Err(SettingError::File(_))
+        ));
+        assert!(matches!(
+            set("board = 3\n", "board.host", json!("x")),
+            Err(SettingError::File(_))
+        ));
+    }
+
+    #[test]
+    fn inline_tables_are_edited_in_place() {
+        let out = set(
+            "updates = { firmware = true }\n",
+            "updates.firmware",
+            json!(false),
+        )
+        .unwrap();
+        assert!(config::parse(&out).is_ok());
+        assert!(out.contains("firmware = false"), "{out}");
+    }
+
+    #[test]
+    fn writes_the_file_atomically_and_creates_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let (s, c) = validate("board.host", &json!("desk.local")).unwrap();
+        write_config(dir.path(), s, &c).unwrap();
+        let cfg = config::load(dir.path()).unwrap();
+        assert_eq!(cfg.board.host, "desk.local");
+        std::fs::write(dir.path().join(CONFIG_FILE), FILE).unwrap();
+        let (s, c) = validate("updates.firmware", &json!(false)).unwrap();
+        write_config(dir.path(), s, &c).unwrap();
+        let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
+        assert_eq!(text, FILE.replace("firmware = true", "firmware = false"));
+        // no temporary file is left behind
+        let names: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(names.len(), 1, "{names:?}");
+    }
+
+    #[test]
+    fn a_broken_file_is_not_rewritten() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join(CONFIG_FILE), "[board\n").unwrap();
+        let (s, c) = validate("board.host", &json!("x")).unwrap();
+        assert!(write_config(dir.path(), s, &c).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
+            "[board\n"
+        );
+    }
+
+    #[test]
+    fn the_view_has_only_the_listed_keys_with_their_effective_values() {
+        let cfg = config::parse(
+            "[board]\nhost = \"h\"\n[claude]\nenabled = true\n[calendar]\nurl = \"https://c.example/SECRETCAL\"\n",
+        )
+        .unwrap();
+        let view = SettingsView::new(&cfg, true);
+        let json = serde_json::to_value(&view).unwrap();
+        assert_eq!(
+            json,
+            json!({"board.host":"h","board.tls_port":443,"updates.firmware":true,
+                   "claude.enabled":true,"app.autostart":true})
+        );
+        assert!(!json.to_string().contains("SECRETCAL"));
+    }
+
+    #[test]
+    fn secrets_are_write_only_and_never_the_board_token() {
+        assert_eq!(
+            secret_names().collect::<Vec<_>>(),
+            ["stm", "transit", "github", "govee"]
+        );
+        let k = Keyring::new(MemoryStore::default(), secrets::KEYRING_SERVICE);
+        save_secret(&k, "transit", &Redacted::new("abc123-DEF".into())).unwrap();
+        assert_eq!(k.get("transit-app-api-key").unwrap().unwrap(), "abc123-DEF");
+        for bad in ["", "has space", "new\nline", &"x".repeat(257), "é"] {
+            assert_eq!(
+                save_secret(&k, "stm", &Redacted::new(bad.into())),
+                Err(SecretError::Invalid),
+                "{bad:?}"
+            );
+        }
+        assert!(k.get("stm-api-key").unwrap().is_none());
+        assert!(matches!(
+            save_secret(&k, "token", &Redacted::new("abc".into())),
+            Err(SecretError::Unknown(_))
+        ));
+        assert!(k.get("board-token").unwrap().is_none());
+        assert!(matches!(
+            save_secret(&k, "nope", &Redacted::new("abc".into())),
+            Err(SecretError::Unknown(_))
+        ));
+    }
+
+    #[test]
+    fn redacted_never_shows_its_value() {
+        let r = Redacted::new("SENTINEL-1".to_string());
+        assert_eq!(format!("{r:?}"), "<redacted>");
+        assert_eq!(serde_json::to_string(&r).unwrap(), "\"<redacted>\"");
+        #[derive(Debug, Serialize)]
+        struct Holder {
+            v: Redacted<String>,
+        }
+        let h = Holder { v: r.clone() };
+        assert!(!format!("{h:?}").contains("SENTINEL"));
+        assert!(!serde_json::to_string(&h).unwrap().contains("SENTINEL"));
+        let back: Redacted<String> = serde_json::from_str("\"SENTINEL-2\"").unwrap();
+        assert_eq!(back.expose(), "SENTINEL-2");
+        assert!(
+            validate_secret("github", "SENTINEL-2").is_ok(),
+            "what the window sends passes the rule"
+        );
+    }
+}

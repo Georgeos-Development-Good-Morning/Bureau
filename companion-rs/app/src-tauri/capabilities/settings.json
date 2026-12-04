@@ -1,0 +1,12 @@
+{
+  "identifier": "settings",
+  "description": "The settings window: the five commands of commands.rs and nothing else.",
+  "windows": ["settings"],
+  "permissions": [
+    "allow-get-status",
+    "allow-get-settings",
+    "allow-set-setting",
+    "allow-check-update-now",
+    "allow-set-secret"
+  ]
+}

@@ -1,0 +1,10 @@
+:root { color-scheme: light dark; font: 16px/1.4 "Segoe UI", system-ui, sans-serif; }
+body { margin: 0; padding: 24px; }
+main { max-width: 520px; }
+h1 { font-size: 20px; margin: 0 0 8px; }
+.note { opacity: 0.7; margin: 0 0 16px; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; margin: 0 0 16px; }
+dt { opacity: 0.7; }
+dd { margin: 0; overflow-wrap: anywhere; }
+#error { color: #c0392b; min-height: 1.4em; }
+button { font: inherit; padding: 6px 16px; }
