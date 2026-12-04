@@ -3,6 +3,7 @@ use clap::{Parser, Subcommand};
 mod assemble;
 mod console;
 mod doctor;
+mod firmware;
 mod pair;
 mod run;
 
