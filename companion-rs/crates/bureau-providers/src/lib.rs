@@ -18,6 +18,7 @@ pub mod shortcut;
 pub mod stats;
 pub mod stm;
 pub mod transit;
+pub mod uptime;
 pub mod web;
 
 pub use media::{MediaFeed, MediaProvider, MediaState, NowPlaying};

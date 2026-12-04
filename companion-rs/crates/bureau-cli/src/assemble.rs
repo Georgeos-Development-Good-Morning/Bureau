@@ -24,6 +24,7 @@ use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::shortcut::ShortcutRunner;
 use bureau_providers::stm::{StmConfig, StmTransit};
 use bureau_providers::transit::{TransitApp, TransitAppConfig, TransitFeed, TransitRead};
+use bureau_providers::uptime::{Probe, Uptime, UptimeFeed, sites_from_table};
 use bureau_providers::web::{Clock, SystemClock, WebGet};
 use bureau_providers::{
     MediaFeed, MediaProvider, MediaState, StatsFeed, system_media, system_shortcuts,
@@ -60,6 +61,9 @@ pub struct Assembly {
     /// The GitHub tab's source (`[github]` with a token), None otherwise: no `github` capability.
     /// Built once: its held values, ETags and rate-limit state outlive a session.
     github: Option<Arc<Github>>,
+    /// The Agenda tab's website checks (`[[sites]]`), None when there are none: no `uptime`
+    /// capability.
+    uptime: Option<Arc<Uptime>>,
     /// Built once: its rate limiter and stuck-worker gates must outlive a session, or a board
     /// that reconnects after each burst would get fresh allowances. Only the media refresher
     /// (tied to a session's feeds) is swapped in by `parts`.
@@ -84,6 +88,9 @@ impl Assembly {
             let web: Arc<dyn WebGet> = Arc::new(crate::web_http::HttpWeb::new()?);
             Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
         });
+        let uptime = uptime_source(cfg, &|| {
+            Ok(Arc::new(crate::uptime_http::HttpProbe::new()?) as Arc<dyn Probe>)
+        });
         let mut assembly = Self::with_parts(
             stats,
             cfg,
@@ -94,6 +101,7 @@ impl Assembly {
             transit,
         );
         assembly.github = github;
+        assembly.uptime = uptime;
         assembly
     }
 
@@ -159,6 +167,7 @@ impl Assembly {
             flash,
             transit,
             github: None,
+            uptime: None,
             dispatcher,
             handler_warnings: Arc::default(),
             bad_messages: Arc::default(),
@@ -208,6 +217,10 @@ impl Assembly {
         if let Some(github) = &self.github {
             let github = github.clone();
             specs.push(spec(move || Box::new(GithubFeed::new(github.clone()))));
+        }
+        if let Some(uptime) = &self.uptime {
+            let uptime = uptime.clone();
+            specs.push(spec(move || Box::new(UptimeFeed::new(uptime.clone()))));
         }
         let feeds = FeedSet::new(specs);
         let diag = self.diag.clone();
@@ -310,6 +323,28 @@ fn github_source(
         Ok((web, clock)) => Some(Arc::new(Github::new(config, web, clock))),
         Err(why) => {
             tracing::warn!("GitHub is off: {why}");
+            None
+        }
+    }
+}
+
+/// The website checks of `[[sites]]`: None when there are none (no HTTPS client is built then).
+fn uptime_source(
+    cfg: &Config,
+    probe: &dyn Fn() -> Result<Arc<dyn Probe>, String>,
+) -> Option<Arc<Uptime>> {
+    let mut notes = Vec::new();
+    let sites = sites_from_table(&cfg.rest, &mut notes);
+    for note in notes {
+        tracing::warn!("{note}");
+    }
+    if sites.is_empty() {
+        return None;
+    }
+    match probe() {
+        Ok(probe) => Some(Arc::new(Uptime::new(sites, probe))),
+        Err(why) => {
+            tracing::warn!("the uptime checks are off: {why}");
             None
         }
     }
@@ -782,6 +817,7 @@ enabled = 1
 
     // ---- the GitHub tab and the uptime list ---------------------------------------------
 
+    use bureau_providers::uptime::{Outcome, State};
     use std::cell::Cell;
 
     /// (source, whether the token was looked up, whether the HTTPS plumbing was made).
@@ -847,5 +883,60 @@ repos = [\"a/b\"]
         assert!(!caps_of(&asm).contains(&"github"));
         asm.github = some;
         assert_eq!(caps_of(&asm), ["github"]);
+    }
+
+    struct Always;
+
+    impl Probe for Always {
+        fn probe_all(&self, urls: &[String], _: std::time::Duration) -> Vec<Outcome> {
+            vec![
+                Outcome {
+                    state: State::Up,
+                    ms: 7
+                };
+                urls.len()
+            ]
+        }
+    }
+
+    fn uptime_for(text: &str) -> (Option<Arc<Uptime>>, bool) {
+        let cfg = parse(text).unwrap();
+        let built = Cell::new(false);
+        let got = uptime_source(&cfg, &|| {
+            built.set(true);
+            Ok(Arc::new(Always) as Arc<dyn Probe>)
+        });
+        (got, built.get())
+    }
+
+    #[test]
+    fn uptime_needs_sites_and_builds_nothing_without_them() {
+        let (none, built) = uptime_for("");
+        assert!(none.is_none() && !built);
+        let (none, built) = uptime_for(
+            "[[sites]]
+name = \"no url\"
+",
+        );
+        assert!(
+            none.is_none() && !built,
+            "an entry without a url is left out"
+        );
+        let (some, built) = uptime_for(
+            "[[sites]]
+url = \"https://example.com\"
+",
+        );
+        assert!(built);
+        let mut asm = with_config("", None);
+        asm.uptime = some;
+        assert_eq!(caps_of(&asm), ["uptime"]);
+        use bureau_core::feed::Feed;
+        let mut feed = UptimeFeed::new(asm.uptime.clone().unwrap());
+        let payload = feed.read().unwrap().unwrap();
+        assert_eq!(
+            serde_json::Value::Object(payload),
+            json!({"sites": [{"name": "example.com", "up": true, "state": "up", "ms": 7}]})
+        );
     }
 }

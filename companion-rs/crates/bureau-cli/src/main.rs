@@ -9,6 +9,7 @@ mod github_http;
 mod pair;
 mod run;
 mod self_update;
+mod uptime_http;
 mod web_http;
 
 use bureau_core::board_info;
