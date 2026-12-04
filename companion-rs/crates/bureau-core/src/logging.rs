@@ -12,8 +12,16 @@ use tracing_subscriber::fmt::MakeWriter;
 use tracing_subscriber::layer::{Context, Filter, SubscriberExt};
 use tracing_subscriber::{EnvFilter, Layer, filter::FilterExt};
 
-/// Crates whose trace output can carry frame contents (the token travels in `hello`).
-pub const CAPPED_CRATES: &[&str] = &["tungstenite", "tokio_tungstenite"];
+/// Crates whose trace output can carry frame or header contents (the token travels in `hello`
+/// and in `X-Bureau-Token`).
+/// reqwest and its HTTP layers can print request headers, which carry `X-Bureau-Token`.
+pub const CAPPED_CRATES: &[&str] = &[
+    "tungstenite",
+    "tokio_tungstenite",
+    "reqwest",
+    "hyper",
+    "hyper_util",
+];
 
 fn is_capped(target: &str) -> bool {
     CAPPED_CRATES.iter().any(|c| {
