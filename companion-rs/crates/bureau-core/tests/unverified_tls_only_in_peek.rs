@@ -42,6 +42,7 @@ const WORDS: &[&str] = &[
     // The shared builder and the alias of the type it returns (`bureau-cli/src/github_http.rs`):
     // anyone who imports them holds a client that reaches any host, so they are counted too.
     "build_client",
+    "build_pinned_client",
     "HttpClient",
     "Client::new",
     // A default client of a known type trusts the OS roots and follows any redirect: counted
@@ -73,6 +74,10 @@ const WORDS: &[&str] = &[
     "Connector::Plain",
     "https_only(false)",
     "peek_certificate",
+    // The knobs that fix where a client connects (task: the uptime door judges addresses itself).
+    "dns_resolver",
+    ".resolve(",
+    ".resolve_to_addrs(",
 ];
 
 /// (file relative to `crates/`, [(word, exact count)]). A file not here may use none of `WORDS`.
@@ -114,6 +119,7 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
             ("Client::builder", 1),
             ("reqwest::{", 1),
             ("use_preconfigured_tls", 1),
+            (".resolve_to_addrs(", 1),
         ],
     ),
     // GitHub (releases), never the board: reqwest with the system's roots, which is right for a
@@ -126,9 +132,14 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         "bureau-cli/src/github_http.rs",
         &[
             ("Client::builder", 1),
-            ("reqwest::Client", 5),
+            ("reqwest::Client", 7),
+            ("ClientBuilder", 1),
             ("build_client", 4),
+            ("build_pinned_client", 1),
             ("HttpClient", 1),
+            // `build_pinned_client`: no proxy, no redirect followed, the addresses fixed to those
+            // the caller checked.
+            (".resolve_to_addrs(", 1),
         ],
     ),
     // The shared builder (`build_client`) and the alias of its type (`HttpClient`) are counted in
@@ -142,12 +153,13 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         "bureau-cli/src/web_http.rs",
         &[("build_client", 3), ("HttpClient", 4)],
     ),
-    // The website checks (`uptime_http.rs`, never the board): the same builder, with its own
-    // redirect policy, for the user's own `[[sites]]` urls (any host, by design: they are what
-    // the person asked to watch). It sends no key and no token.
+    // The website checks (`uptime_http.rs`, never the board): `build_pinned_client`, one client per
+    // hop, for the user's own `[[sites]]` urls (any host, by design: they are what the person
+    // asked to watch). Redirects are followed by hand, each hop judged by the addresses it
+    // resolves to, and the connection goes only to those addresses. It sends no key and no token.
     (
         "bureau-cli/src/uptime_http.rs",
-        &[("build_client", 3), ("HttpClient", 4)],
+        &[("build_pinned_client", 4)],
     ),
     // The builder and the alias are defined here (and used by its own tests).
     // `bureau pair`: the one caller of `peek_certificate` (a call and its `use`).

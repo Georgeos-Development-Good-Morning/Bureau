@@ -4,89 +4,157 @@
 //! These are the user's own sites, on any host, so unlike the services' door (`web_http.rs`) it
 //! is not limited to a list of hosts; what is held instead: http(s) only, TLS verified against
 //! the system's roots (a bad certificate is the answer "down", never ignored), at most five
-//! redirects, every hop http(s) and, from a public host, never to a loopback, link-local or
-//! private address written as an IP (`hop_refused`), no `Referer`, one deadline for the whole check, **no credentials of ours sent** (no token, no
-//! key: only a user agent), and nothing read beyond the page's first byte. The system's proxy is
-//! honoured, as Python's urllib does. The client is built by `github_http::build_client`.
+//! redirects, every hop http(s), no `Referer`, one deadline for the whole check, **no credentials
+//! of ours sent** (no token, no key: only a user agent), and nothing read beyond the page's first
+//! byte.
+//!
+//! Redirects are followed by hand, and each hop is judged by the addresses its host resolves to,
+//! not by how the address is written (`localhost`, `x.local`, a name with a record for 127.0.0.1
+//! are as internal as `127.0.0.1`): from a site that is public, a hop whose host resolves to any
+//! internal address (`internal_ip`) is refused; a site that itself resolves only to internal
+//! addresses (`router.lan`) may redirect inside the network. The connection goes only to the
+//! addresses that were checked (`build_pinned_client`), so a second lookup can't answer
+//! differently. The system's proxy is therefore not used: it would look the name up itself.
 
 use std::error::Error;
+use std::future::Future;
 use std::io;
-use std::net::{Ipv4Addr, Ipv6Addr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::pin::Pin;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bureau_providers::uptime::{
     Failure, Outcome, Probe, State, classify, redact_url, state_for_status,
 };
-use reqwest::redirect::Policy;
 use tokio::task::JoinSet;
 use url::{Host, Url};
 
-use crate::github_http::{HttpClient, build_client};
+use crate::github_http::build_pinned_client;
 
 const USER_AGENT: &str = "bureau-uptime";
 /// uptime.py / net.py `_MAX_REDIRECTS`.
 const MAX_REDIRECTS: usize = 5;
 
+/// What a name lookup answers: the addresses, in the order given.
+pub(crate) type Lookup<'a> = Pin<Box<dyn Future<Output = io::Result<Vec<IpAddr>>> + Send + 'a>>;
+
+/// Where names are looked up; a test puts a fake one here.
+pub(crate) trait Resolve: Send + Sync {
+    fn lookup<'a>(&'a self, host: &'a str, port: u16) -> Lookup<'a>;
+}
+
+/// The operating system's resolver.
+struct SystemResolver;
+
+impl Resolve for SystemResolver {
+    fn lookup<'a>(&'a self, host: &'a str, port: u16) -> Lookup<'a> {
+        Box::pin(async move {
+            let found = tokio::net::lookup_host((host, port)).await?;
+            Ok(found.map(|a| a.ip()).collect())
+        })
+    }
+}
+
+/// What a check needs besides the address: the resolver and the verdict on an address.
+#[derive(Clone)]
+struct Door {
+    resolver: Arc<dyn Resolve>,
+    internal: fn(IpAddr) -> bool,
+}
+
 pub struct HttpProbe {
-    client: HttpClient,
+    door: Door,
 }
 
 impl HttpProbe {
     /// Fails (with a text that carries no address) if the HTTP client can't be built.
     pub fn new() -> Result<Self, String> {
-        let policy =
-            Policy::custom(
-                |attempt| match hop_refused(attempt.previous(), attempt.url()) {
-                    Some(why) => attempt.error(why),
-                    None => attempt.follow(),
-                },
-            );
-        let client = build_client(policy)
+        // Every hop builds its own client; build one now so a failure shows at start-up.
+        build_pinned_client(None, &[])
             .map_err(|e| format!("couldn't set up the HTTPS client: {}", e.without_url()))?;
-        Ok(Self { client })
+        Ok(Self {
+            door: Door {
+                resolver: Arc::new(SystemResolver),
+                internal: internal_ip,
+            },
+        })
     }
 }
 
-/// An address on this computer or its own network: not something a public site may send us to.
+/// An IPv4 address on this computer or its own network, or one that is not a public unicast
+/// address at all: not something a public site may send us to.
 fn internal_v4(ip: Ipv4Addr) -> bool {
-    ip.is_loopback() || ip.is_private() || ip.is_link_local() || ip.is_unspecified()
+    let [a, b, c, _] = ip.octets();
+    ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || a == 0 // 0.0.0.0/8 ("this network")
+        || (a == 100 && (64..128).contains(&b)) // 100.64.0.0/10 (carrier-grade NAT, Tailscale)
+        || a >= 240 // 240.0.0.0/4 (reserved)
+        || (a == 192 && b == 0 && c == 0) // 192.0.0.0/24 (protocol assignments)
+        || (a == 192 && b == 0 && c == 2) // documentation
+        || (a == 198 && (b == 18 || b == 19)) // 198.18.0.0/15 (benchmarking)
+        || (a == 198 && b == 51 && c == 100)
+        || (a == 203 && b == 0 && c == 113)
 }
 
+/// An IPv6 address judged as internal unless it is global unicast (2000::/3); an IPv4 address
+/// in IPv6 clothes is judged as the IPv4 one.
 fn internal_v6(ip: Ipv6Addr) -> bool {
-    // An IPv4 address in IPv6 clothes (`::ffff:127.0.0.1`) is judged as the IPv4 one.
-    if let Some(v4) = ip.to_ipv4_mapped() {
+    let s = ip.segments();
+    let v4_of =
+        |hi: u16, lo: u16| Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8);
+    // ::/96 (compatible, also :: and ::1), ::ffff:0:0/96 (mapped), 64:ff9b::/96 (NAT64).
+    let embedded = if s[..6] == [0; 6]
+        || s[..6] == [0, 0, 0, 0, 0, 0xffff]
+        || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0]
+    {
+        Some(v4_of(s[6], s[7]))
+    } else if s[0] == 0x2002 {
+        // 2002::/16 (6to4): the IPv4 address is the next 32 bits.
+        Some(v4_of(s[1], s[2]))
+    } else {
+        None
+    };
+    if let Some(v4) = embedded {
         return internal_v4(v4);
     }
-    ip.is_loopback() || ip.is_unspecified() || ip.is_unique_local() || ip.is_unicast_link_local()
+    let global = (s[0] & 0xe000) == 0x2000;
+    !global
+        || ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_unique_local()
+        || ip.is_unicast_link_local()
+        || (s[0] & 0xffc0) == 0xfec0 // fec0::/10 (site-local, deprecated)
+        || (s[0] == 0x2001 && s[1] == 0x0db8) // documentation
+        || (s[0] == 0x2001 && s[1] == 0) // Teredo: hides an IPv4 address
 }
 
-/// Whether the host of `url` is an IP literal of this computer or its network (a host name is
-/// not looked up here: nothing new is resolved to decide).
-fn is_internal_literal(url: &Url) -> bool {
+fn internal_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => internal_v4(v4),
+        IpAddr::V6(v6) => internal_v6(v6),
+    }
+}
+
+fn is_web(url: &Url) -> bool {
+    matches!(url.scheme(), "http" | "https") && url.host_str().is_some()
+}
+
+/// The addresses `url`'s host stands for: an IP literal is itself, a name is looked up (once).
+async fn addresses(door: &Door, url: &Url) -> io::Result<Vec<IpAddr>> {
+    let port = url.port_or_known_default().unwrap_or(80);
     match url.host() {
-        Some(Host::Ipv4(ip)) => internal_v4(ip),
-        Some(Host::Ipv6(ip)) => internal_v6(ip),
-        _ => false,
+        Some(Host::Ipv4(ip)) => Ok(vec![IpAddr::V4(ip)]),
+        Some(Host::Ipv6(ip)) => Ok(vec![IpAddr::V6(ip)]),
+        Some(Host::Domain(name)) => door.resolver.lookup(name, port).await,
+        None => Err(io::ErrorKind::InvalidInput.into()),
     }
-}
-
-/// Why the redirect to `hop` is refused (None: follow it). `previous` is every address already
-/// visited, the first being the one in config.toml. Refused: more than five redirects; a hop
-/// that is not http(s) (`file:`, `ftp:`...); a hop to an internal IP literal when the address
-/// the person configured was not itself one (a public site must not aim the check at the
-/// computer or the home network; a site on the home network may redirect inside it).
-fn hop_refused(previous: &[Url], hop: &Url) -> Option<&'static str> {
-    if previous.len() > MAX_REDIRECTS {
-        return Some("too many redirects");
-    }
-    if !matches!(hop.scheme(), "http" | "https") {
-        return Some("redirected to an address that isn't http(s)");
-    }
-    let configured_is_internal = previous.first().is_some_and(is_internal_literal);
-    if !configured_is_internal && is_internal_literal(hop) {
-        return Some("redirected from a public site to this computer's network");
-    }
-    None
 }
 
 impl Probe for HttpProbe {
@@ -102,8 +170,8 @@ impl Probe for HttpProbe {
         runtime.block_on(async {
             let mut tasks = JoinSet::new();
             for (i, url) in urls.iter().enumerate() {
-                let (client, url) = (self.client.clone(), url.clone());
-                tasks.spawn(async move { (i, check(&client, &url, timeout).await) });
+                let (door, url) = (self.door.clone(), url.clone());
+                tasks.spawn(async move { (i, check(&door, &url, timeout).await) });
             }
             let mut out = vec![error; urls.len()];
             while let Some(done) = tasks.join_next().await {
@@ -117,9 +185,9 @@ impl Probe for HttpProbe {
 }
 
 /// One site: the state and how long it took.
-async fn check(client: &HttpClient, url: &str, timeout: Duration) -> Outcome {
+async fn check(door: &Door, url: &str, timeout: Duration) -> Outcome {
     let started = Instant::now();
-    let state = match tokio::time::timeout(timeout, attempt(client, url)).await {
+    let state = match tokio::time::timeout(timeout, attempt(door, url)).await {
         Ok(state) => state,
         Err(_) => classify(Failure::Timeout),
     };
@@ -129,56 +197,97 @@ async fn check(client: &HttpClient, url: &str, timeout: Duration) -> Outcome {
     }
 }
 
-async fn attempt(client: &HttpClient, url: &str) -> State {
-    let parsed = Url::parse(url);
-    if !parsed
-        .as_ref()
-        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
-    {
+/// What one hop answered.
+enum Hop {
+    Answer(u16),
+    /// A redirect: where to (None: a `Location` that is no address we can use).
+    Moved(Option<Url>),
+}
+
+/// One request, to `url` at `addrs` only, no redirect followed.
+async fn fetch_hop(url: &Url, addrs: &[IpAddr]) -> Result<Hop, reqwest::Error> {
+    let port = url.port_or_known_default().unwrap_or(80);
+    let socket: Vec<SocketAddr> = addrs.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+    let domain = match url.host() {
+        Some(Host::Domain(name)) => Some(name),
+        _ => None,
+    };
+    let client = build_pinned_client(domain, &socket)?;
+    let mut reply = client
+        .get(url.as_str())
+        .header("User-Agent", USER_AGENT)
+        .send()
+        .await?;
+    let status = reply.status().as_u16();
+    if matches!(status, 301 | 302 | 303 | 307 | 308) && reply.headers().contains_key("location") {
+        let next = reply
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| url.join(v).ok());
+        return Ok(Hop::Moved(next));
+    }
+    // Wait for the first byte of the page, as Python does (headers alone could come from a
+    // proxy or a stub); the rest is never read.
+    reply.chunk().await?;
+    Ok(Hop::Answer(status))
+}
+
+async fn attempt(door: &Door, url: &str) -> State {
+    let Some(mut current) = Url::parse(url).ok().filter(is_web) else {
         tracing::debug!("{} is not an http(s) address", redact_url(url));
         return classify(Failure::Other);
-    }
-    let result = async {
-        let mut reply = client
-            .get(url)
-            .header("User-Agent", USER_AGENT)
-            .send()
-            .await?;
-        // Wait for the first byte of the page, as Python does (headers alone could come from a
-        // proxy or a stub); the rest is never read.
-        reply.chunk().await?;
-        // A redirect that reached us is one reqwest would not follow (a `Location` that isn't
-        // an address it can use, such as `file:///...`): the site sent us nowhere, which is
-        // "down", as Python's refused redirect was, and not the "up" of a 3xx status.
-        let unfollowed = matches!(reply.status().as_u16(), 301 | 302 | 303 | 307 | 308)
-            && reply.headers().contains_key("location");
-        Ok::<_, reqwest::Error>((reply.status().as_u16(), unfollowed))
-    }
-    .await;
-    match result {
-        Ok((_, true)) => {
-            tracing::debug!("{} redirected to an unusable address", redact_url(url));
-            classify(Failure::BadReply)
-        }
-        Ok((status, false)) => {
-            let state = state_for_status(status);
-            if state != State::Up {
-                tracing::debug!("{} answered {status}", redact_url(url));
+    };
+    let mut configured_internal = false;
+    for hop in 0..=MAX_REDIRECTS {
+        let addrs = match addresses(door, &current).await {
+            Ok(a) if !a.is_empty() => a,
+            _ => {
+                tracing::debug!("{} didn't resolve", redact_url(url));
+                return classify(Failure::Dns);
             }
-            state
-        }
-        Err(e) => {
-            let e = e.without_url();
-            let failure = failure_of(&e);
+        };
+        if hop == 0 {
+            // The site the person configured: a home site (`router.lan`) may redirect inside the
+            // home network, a public one (any public address among its own) may not.
+            configured_internal = addrs.iter().all(|ip| (door.internal)(*ip));
+        } else if !configured_internal && addrs.iter().any(|ip| (door.internal)(*ip)) {
             tracing::debug!(
-                "{} unreachable ({:?}): {}",
-                redact_url(url),
-                failure,
-                if e.is_timeout() { "timeout" } else { "failed" }
+                "{} redirected from a public site to this computer's network",
+                redact_url(url)
             );
-            classify(failure)
+            return classify(Failure::BadReply);
+        }
+        match fetch_hop(&current, &addrs).await {
+            Ok(Hop::Answer(status)) => {
+                let state = state_for_status(status);
+                if state != State::Up {
+                    tracing::debug!("{} answered {status}", redact_url(url));
+                }
+                return state;
+            }
+            Ok(Hop::Moved(Some(next))) if is_web(&next) => current = next,
+            Ok(Hop::Moved(_)) => {
+                // `file:`, `ftp:`...: the site sent us nowhere, which is "down", as Python's
+                // refused redirect was, and not the "up" of a 3xx status.
+                tracing::debug!("{} redirected to an unusable address", redact_url(url));
+                return classify(Failure::BadReply);
+            }
+            Err(e) => {
+                let e = e.without_url();
+                let failure = failure_of(&e);
+                tracing::debug!(
+                    "{} unreachable ({:?}): {}",
+                    redact_url(url),
+                    failure,
+                    if e.is_timeout() { "timeout" } else { "failed" }
+                );
+                return classify(failure);
+            }
         }
     }
+    tracing::debug!("{} redirected too many times", redact_url(url));
+    classify(Failure::BadReply)
 }
 
 /// What a reqwest error means for the check (uptime.py `classify`): found by walking the error's
@@ -268,7 +377,8 @@ fn failure_of_text(text: &str) -> Option<Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::{Arc, Mutex};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
@@ -277,7 +387,11 @@ mod tests {
     /// A server that answers each request with the next of `replies` (the last repeats) and
     /// records each request head.
     async fn serve(replies: Vec<Vec<u8>>) -> (u16, Heads) {
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        serve_on("127.0.0.1:0", replies).await
+    }
+
+    async fn serve_on(at: &str, replies: Vec<Vec<u8>>) -> (u16, Heads) {
+        let listener = TcpListener::bind(at).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let heads: Heads = Arc::default();
         let log = heads.clone();
@@ -314,10 +428,7 @@ mod tests {
     }
 
     async fn state_of(url: &str) -> State {
-        let probe = HttpProbe::new().unwrap();
-        check(&probe.client, url, Duration::from_secs(5))
-            .await
-            .state
+        state_with(&Arc::new(Fake::default()), internal_ip, url).await
     }
 
     #[tokio::test]
@@ -425,88 +536,290 @@ mod tests {
         }
     }
 
-    fn url(text: &str) -> Url {
-        Url::parse(text).unwrap()
+    fn ip(text: &str) -> IpAddr {
+        text.parse().unwrap()
     }
 
     #[test]
-    fn every_hop_must_be_http_or_https() {
-        let first = [url("https://example.com/")];
-        assert_eq!(hop_refused(&first, &url("https://example.org/")), None);
-        assert_eq!(hop_refused(&first, &url("http://example.org/")), None);
+    fn every_address_that_is_not_public_is_internal() {
         for bad in [
-            "file:///etc/passwd",
-            "ftp://example.org/",
-            "data:text/plain,hi",
-            "javascript:alert(1)",
+            "127.0.0.1",
+            "127.1.2.3",
+            "::1",
+            "169.254.169.254",
+            "fe80::1",
+            "10.0.0.5",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.27",
+            "fd00::1",
+            "fc00::1",
+            "0.0.0.0",
+            "0.1.2.3",
+            "::",
+            "100.64.0.1",
+            "100.127.255.254",
+            "255.255.255.255",
+            "224.0.0.1",
+            "240.0.0.1",
+            "192.0.0.1",
+            "192.0.2.1",
+            "198.18.0.1",
+            "ff02::1",
+            "fec0::1",
+            "febf::1",
+            // An IPv4 address inside an IPv6 one, in each of the four ways of writing it.
+            "::7f00:1",
+            "::127.0.0.1",
+            "::192.168.1.1",
+            "::ffff:127.0.0.1",
+            "::ffff:192.168.1.1",
+            "::ffff:100.64.0.1",
+            "64:ff9b::7f00:1",
+            "64:ff9b::a00:5",
+            "64:ff9b::c0a8:101",
+            "2002:7f00:1::",
+            "2002:a00:5::1",
+            "2002:c0a8:101::",
+            "2001:db8::1",
+            "2001::1",
         ] {
-            assert!(hop_refused(&first, &url(bad)).is_some(), "{bad}");
+            assert!(internal_ip(ip(bad)), "{bad}");
         }
-    }
-
-    #[test]
-    fn a_public_site_may_not_send_the_check_to_this_computers_network() {
-        let public = [url("https://example.com/")];
-        let by_ip_public = [url("http://93.184.216.34/")];
-        for bad in [
-            "http://127.0.0.1/",
-            "http://127.1.2.3:8080/x",
-            "http://[::1]/",
-            "http://169.254.169.254/latest/meta-data/",
-            "http://[fe80::1]/",
-            "http://10.0.0.5/",
-            "http://172.16.0.1/",
-            "http://192.168.1.27/",
-            "http://[fd00::1]/",
-            "http://[::ffff:127.0.0.1]/",
-            "http://[::ffff:192.168.1.1]/",
-            "http://0.0.0.0/",
-            "http://2130706433/", // 127.0.0.1 as one number: the URL parser reads it as an IP
-        ] {
-            assert!(hop_refused(&public, &url(bad)).is_some(), "{bad}");
-            assert!(hop_refused(&by_ip_public, &url(bad)).is_some(), "{bad}");
-            // After other hops, the first address is still the one that counts.
-            let chain = [public[0].clone(), url("https://cdn.example.net/")];
-            assert!(hop_refused(&chain, &url(bad)).is_some(), "{bad}");
-        }
-        // Public targets, and host names (not looked up here), are fine.
         for ok in [
-            "https://example.org/",
-            "http://93.184.216.34/",
-            "http://[2606:2800:220:1::1]/",
-            "http://localhost.example.org/",
-            "http://172.32.0.1/", // just outside 172.16.0.0/12
+            "93.184.216.34",
+            "8.8.8.8",
+            "172.32.0.1",
+            "172.15.255.255",
+            "100.63.255.255",
+            "100.128.0.1",
+            "1.1.1.1",
+            "2606:2800:220:1::1",
+            "2a00:1450:4001::1",
+            "::ffff:93.184.216.34",
+            "64:ff9b::5db8:d822",
+            "2002:5db8:d822::1",
         ] {
-            assert_eq!(hop_refused(&public, &url(ok)), None, "{ok}");
+            assert!(!internal_ip(ip(ok)), "{ok}");
         }
     }
 
-    #[test]
-    fn a_site_on_this_network_may_redirect_inside_it() {
-        for start in [
-            "http://127.0.0.1:8080/",
-            "http://192.168.1.27/",
-            "http://[::1]/",
-        ] {
-            let first = [url(start)];
-            assert_eq!(hop_refused(&first, &url("http://127.0.0.1:9/x")), None);
-            assert_eq!(hop_refused(&first, &url("http://192.168.1.99/")), None);
+    /// The names a test uses, and what each answers (one answer per lookup, the last repeating).
+    #[derive(Default)]
+    struct Fake {
+        answers: Mutex<HashMap<String, Vec<Vec<IpAddr>>>>,
+        calls: Mutex<Vec<String>>,
+    }
+
+    impl Fake {
+        fn name(self, host: &str, answers: &[&[&str]]) -> Self {
+            let list = answers
+                .iter()
+                .map(|a| a.iter().map(|t| ip(t)).collect())
+                .collect();
+            self.answers.lock().unwrap().insert(host.into(), list);
+            self
+        }
+
+        fn lookups_of(&self, host: &str) -> usize {
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|h| *h == host)
+                .count()
         }
     }
 
-    #[test]
-    fn more_than_five_redirects_are_refused() {
-        let hops: Vec<Url> = (0..=MAX_REDIRECTS)
-            .map(|_| url("https://a.example/"))
-            .collect();
-        assert_eq!(
-            hop_refused(&hops[..MAX_REDIRECTS], &url("https://a.example/")),
-            None
+    impl Resolve for Fake {
+        fn lookup<'a>(&'a self, host: &'a str, _port: u16) -> Lookup<'a> {
+            Box::pin(async move {
+                let n = self.lookups_of(host);
+                self.calls.lock().unwrap().push(host.into());
+                let answers = self.answers.lock().unwrap();
+                let list = answers.get(host).ok_or(io::ErrorKind::NotFound)?;
+                Ok(list[n.min(list.len() - 1)].clone())
+            })
+        }
+    }
+
+    /// For the tests that need a "public" server on this computer: 127.0.0.2 counts as public.
+    fn loopback_two_is_public(addr: IpAddr) -> bool {
+        addr != ip("127.0.0.2") && internal_ip(addr)
+    }
+
+    fn door(fake: &Arc<Fake>, internal: fn(IpAddr) -> bool) -> Door {
+        Door {
+            resolver: fake.clone(),
+            internal,
+        }
+    }
+
+    async fn state_with(fake: &Arc<Fake>, internal: fn(IpAddr) -> bool, url: &str) -> State {
+        check(&door(fake, internal), url, Duration::from_secs(5))
+            .await
+            .state
+    }
+
+    #[tokio::test]
+    async fn a_public_site_may_not_send_the_check_to_a_name_that_is_internal() {
+        // The names resolve to this computer, the home network, a 6to4-wrapped loopback.
+        let fake = Arc::new(
+            Fake::default()
+                .name("pub.test", &[&["127.0.0.2"]])
+                .name("localhost", &[&["127.0.0.1", "::1"]])
+                .name("nas.local", &[&["127.0.0.1"]])
+                .name("printer", &[&["127.0.0.1"]])
+                .name("evil.test", &[&["127.0.0.1"]])
+                .name("mixed.test", &[&["93.184.216.34", "127.0.0.1"]])
+                .name("lan.test", &[&["10.0.0.5"]])
+                .name("home.test", &[&["192.168.1.1"]])
+                .name("six.test", &[&["2002:7f00:1::"]]),
         );
-        assert_eq!(
-            hop_refused(&hops, &url("https://a.example/")),
-            Some("too many redirects")
+        for host in [
+            "localhost",
+            "nas.local",
+            "printer",
+            "evil.test",
+            "mixed.test",
+            "lan.test",
+            "home.test",
+            "six.test",
+        ] {
+            let (inner, inner_heads) = serve(vec![http("200 OK", "", "secret")]).await;
+            let (outer, _) = serve_on(
+                "127.0.0.2:0",
+                vec![redirect(&format!("http://{host}:{inner}/admin"))],
+            )
+            .await;
+            let got = state_with(
+                &fake,
+                loopback_two_is_public,
+                &format!("http://pub.test:{outer}/"),
+            )
+            .await;
+            assert_eq!(got, State::Down, "{host}");
+            assert!(inner_heads.lock().unwrap().is_empty(), "{host} was asked");
+            assert_eq!(fake.lookups_of(host), 1, "{host}");
+        }
+        // The same by literal.
+        for literal in [
+            "127.0.0.1",
+            "[::1]",
+            "10.0.0.5",
+            "[::ffff:127.0.0.1]",
+            "100.64.0.1",
+        ] {
+            let (outer, _) = serve_on(
+                "127.0.0.2:0",
+                vec![redirect(&format!("http://{literal}:9/"))],
+            )
+            .await;
+            let got = state_with(
+                &fake,
+                loopback_two_is_public,
+                &format!("http://pub.test:{outer}/"),
+            )
+            .await;
+            assert_eq!(got, State::Down, "{literal}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_site_on_the_home_network_may_redirect_inside_it() {
+        let fake = Arc::new(
+            Fake::default()
+                .name("router.lan", &[&["127.0.0.1"]])
+                .name("other.lan", &[&["127.0.0.1"]]),
         );
+        let (end, end_heads) = serve(vec![http("200 OK", "", "ok")]).await;
+        for to in [
+            format!("http://other.lan:{end}/x"),
+            format!("http://127.0.0.1:{end}/x"),
+        ] {
+            let (start, _) = serve(vec![redirect(&to)]).await;
+            let got = state_with(&fake, internal_ip, &format!("http://router.lan:{start}/")).await;
+            assert_eq!(got, State::Up, "{to}");
+        }
+        assert_eq!(end_heads.lock().unwrap().len(), 2);
+    }
+
+    /// A name that answers with a public address and then, the second time it is asked, with
+    /// 127.0.0.1: the check asks once per hop and connects only to what that answer said.
+    #[tokio::test]
+    async fn a_second_lookup_cannot_change_where_the_check_connects() {
+        let fake = Arc::new(
+            Fake::default()
+                .name("pub.test", &[&["127.0.0.2"]])
+                .name("rebind.test", &[&["127.0.0.2"], &["127.0.0.1"]]),
+        );
+        let (checked, checked_heads) =
+            serve_on("127.0.0.2:0", vec![http("200 OK", "", "ok")]).await;
+        // The address the name will answer with the second time, on the same port.
+        let other = TcpListener::bind(("127.0.0.1", checked)).await.unwrap();
+        let hit = Arc::new(Mutex::new(0usize));
+        let counted = hit.clone();
+        tokio::spawn(async move {
+            while let Ok((_s, _)) = other.accept().await {
+                *counted.lock().unwrap() += 1;
+            }
+        });
+        let (outer, _) = serve_on(
+            "127.0.0.2:0",
+            vec![redirect(&format!("http://rebind.test:{checked}/"))],
+        )
+        .await;
+        let got = state_with(
+            &fake,
+            loopback_two_is_public,
+            &format!("http://pub.test:{outer}/"),
+        )
+        .await;
+        assert_eq!(got, State::Up);
+        assert_eq!(checked_heads.lock().unwrap().len(), 1);
+        assert_eq!(*hit.lock().unwrap(), 0, "the second answer was never used");
+        assert_eq!(fake.lookups_of("rebind.test"), 1);
+
+        // The first hop too: it connects to the first answer, not to a later one.
+        let fake = Arc::new(Fake::default().name("rebind.test", &[&["127.0.0.2"], &["10.0.0.5"]]));
+        let (port, heads) = serve_on("127.0.0.2:0", vec![http("200 OK", "", "ok")]).await;
+        assert_eq!(
+            state_with(
+                &fake,
+                loopback_two_is_public,
+                &format!("http://rebind.test:{port}/")
+            )
+            .await,
+            State::Up
+        );
+        assert_eq!(heads.lock().unwrap().len(), 1);
+        assert_eq!(fake.lookups_of("rebind.test"), 1);
+    }
+
+    #[tokio::test]
+    async fn a_name_that_does_not_resolve_is_a_failed_check_not_a_connection() {
+        let fake = Arc::new(Fake::default());
+        assert_eq!(
+            state_with(&fake, internal_ip, "http://nowhere.test/").await,
+            State::Error
+        );
+    }
+
+    /// `n` redirects and then a page: the chain's first address.
+    async fn chain(n: usize) -> String {
+        let (mut port, _) = serve(vec![http("200 OK", "", "ok")]).await;
+        for _ in 0..n {
+            let (next, _) = serve(vec![redirect(&format!("http://127.0.0.1:{port}/"))]).await;
+            port = next;
+        }
+        format!("http://127.0.0.1:{port}/")
+    }
+
+    #[tokio::test]
+    async fn five_redirects_are_followed_and_a_sixth_is_down() {
+        assert_eq!(state_of(&chain(5).await).await, State::Up);
+        assert_eq!(state_of(&chain(6).await).await, State::Down);
+        assert_eq!(state_of(&chain(8).await).await, State::Down);
     }
 
     #[tokio::test]
@@ -532,7 +845,7 @@ mod tests {
         let probe = HttpProbe::new().unwrap();
         let started = Instant::now();
         let got = check(
-            &probe.client,
+            &probe.door,
             &format!("http://127.0.0.1:{port}/"),
             Duration::from_millis(300),
         )

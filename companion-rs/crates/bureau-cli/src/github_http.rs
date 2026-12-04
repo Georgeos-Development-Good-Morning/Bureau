@@ -28,6 +28,25 @@ fn redirect_allowed(url: &reqwest::Url, hops: usize) -> bool {
 /// The client with `policy` for redirects. If it can't be built there is no client: never a
 /// default one (which would follow any redirect, anywhere).
 pub(crate) fn build_client(policy: Policy) -> Result<reqwest::Client, reqwest::Error> {
+    base_builder(policy).build()
+}
+
+/// A client for one hop of a check that judged addresses itself (`uptime_http.rs`): it never
+/// follows a redirect, ignores the system's proxy (a proxy would look the name up again), and
+/// reaches `domain` only at `addrs`, the addresses that were checked (`domain` is None for an IP
+/// literal, which needs no lookup). The URL keeps its name, so TLS still verifies that name.
+pub(crate) fn build_pinned_client(
+    domain: Option<&str>,
+    addrs: &[std::net::SocketAddr],
+) -> Result<reqwest::Client, reqwest::Error> {
+    let mut builder = base_builder(Policy::none()).no_proxy();
+    if let Some(domain) = domain {
+        builder = builder.resolve_to_addrs(domain, addrs);
+    }
+    builder.build()
+}
+
+fn base_builder(policy: Policy) -> reqwest::ClientBuilder {
     // reqwest is built without a bundled TLS provider: use the one this program uses.
     let _ = rustls::crypto::ring::default_provider().install_default();
     reqwest::Client::builder()
@@ -36,7 +55,6 @@ pub(crate) fn build_client(policy: Policy) -> Result<reqwest::Client, reqwest::E
         // first address (a site's own path or key) to wherever it points next.
         .referer(false)
         .user_agent(USER_AGENT)
-        .build()
 }
 
 fn github_only_policy() -> Policy {
