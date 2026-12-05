@@ -92,10 +92,7 @@ typedef struct {
     // Something full-screen is up: no Standby (nor screen-off) on idle. One UI_HOLD_* bit per
     // owner, each setting and clearing only its own (set-up can close over the self-test).
     uint8_t hold_ambient;
-    bool dnd;           // do not disturb is in effect now (ui_dnd_active(); UI_EV_DND when it flips)
-    int8_t dnd_override;  // night schedule only: -1 none, 0 / 1 forced off / on until the night starts or ends
-    bool focus_on;        // a focus session is running (ui_focus_*): do not disturb until it ends
-    uint32_t focus_end;   // tick when it ends
+    // Do not disturb and focus sessions are the screen state's (ui_screen.h), held by ui.c.
 } ui_model_t;
 
 extern ui_model_t g_ui;
@@ -123,8 +120,8 @@ enum {
     UI_EV_SHOW,       // this page was just opened (only sent to that page)
     UI_EV_HIDE,       // this page was just left (only sent to that page)
     UI_EV_DESTROY,    // about to delete every object: stop timers, forget pointers
-    UI_EV_DND,        // do not disturb started or ended (g_ui.dnd)
-    UI_EV_FOCUS,      // a focus session started, ended or was stopped (g_ui.focus_on)
+    UI_EV_DND,        // do not disturb started or ended (ui_dnd_active())
+    UI_EV_FOCUS,      // a focus session started, ended or was stopped (ui_focus_active())
 };
 
 // ---- what the computer sends ----------------------------------------------------------------

@@ -5,6 +5,8 @@
 //                 computer sends (ui_set_* for its messages). No LVGL: host-tested.
 //   ui.c          shows the model: tells the pages when it changes (ui_nav_broadcast), and the
 //                 rest of the public API. Clock tick, screen sleep, update overlay, rebuild.
+//   ui_screen.c/h the screen state: do not disturb, focus sessions, sleep, Standby opening,
+//                 backlight level. No LVGL: host-tested; ui.c applies what it decides.
 //   ui_theme.c/h  design tokens (TK colours, FT fonts, spacing, motion) and the three themes.
 //   ui_comp.c/h   shared components: tiles, cards, buttons, toggles, rows, gauges, toasts...
 //   ui_nav.c      page registry, page frame (header), dock, "All apps" sheet, transitions, swipes.
@@ -34,6 +36,7 @@
 #include "ui_comp.h"
 #include "ui_agents.h"
 #include "ui_model.h"
+#include "ui_screen.h"
 #include "ui_taps.h"
 #include "ui_text.h"
 #include "ui_theme.h"
@@ -159,8 +162,8 @@ bool ui_tab_needs_pc(int tab);
 // "Do not disturb". Nothing is hidden: pages and dots still say what needs attention.
 // Settings picks Off / On / During the night hours (SET_DND, SET_DND_NIGHT); Home's moon
 // button toggles it. Under the night schedule that toggle lasts until the night starts or
-// ends (not saved); otherwise it switches between Off and On (saved).
-enum { UI_DND_OFF, UI_DND_ON, UI_DND_NIGHT };
+// ends (not saved); otherwise it switches between Off and On (saved). The rules are in
+// ui_screen.c (UI_DND_OFF / UI_DND_ON / UI_DND_NIGHT are there).
 int ui_dnd_mode(void);
 void ui_dnd_set_mode(int mode);
 void ui_dnd_toggle(void);
@@ -168,10 +171,11 @@ void ui_dnd_toggle(void);
 // Not kept over a restart. The minutes are clamped to 1-180.
 void ui_focus_start(int minutes);
 void ui_focus_stop(void);
+bool ui_focus_active(void);  // a session is running (it holds do not disturb on)
 int ui_focus_left_s(void);  // seconds left, -1 when no session
 // "Focus · 18 min left" (short: "Focus · 18 min"), "" when no session.
 void ui_focus_text(char *buf, int n, bool short_form);
-static inline bool ui_dnd_active(void) { return g_ui.dnd; }
+bool ui_dnd_active(void);  // do not disturb is in effect now (UI_EV_DND when it flips)
 // Seconds since the last transit message (kept by ui_transit.c's model); -1 when none.
 int ui_transit_age_s(void);
 #define UI_TRANSIT_STALE_S 150

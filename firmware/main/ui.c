@@ -26,8 +26,9 @@
 ui_art_t g_art;
 
 static lv_obj_t *s_wake_catcher, *s_update, *s_update_text, *s_update_bar;
-static bool s_asleep, s_rebuild_pending, s_built;
-static uint32_t s_offline_since;
+static bool s_rebuild_pending, s_built;
+// Quiet, asleep, Standby, how bright: decided in ui_screen.c (pure, host-tested); applied here.
+static ui_screen_t s_screen;
 static uint32_t s_accent_from, s_accent_to, s_accent_now;
 static int s_accent_mix = 256;  // 0-256: how far from s_accent_from to s_accent_to
 
@@ -125,26 +126,12 @@ int ui_dnd_mode(void)
     return g_ui.set.on[SET_DND_NIGHT] ? UI_DND_NIGHT : UI_DND_OFF;
 }
 
-static bool dnd_compute(void)
-{
-    if (g_ui.focus_on) return true;  // a focus session is quiet whatever the setting
-    switch (ui_dnd_mode()) {
-    case UI_DND_ON: return true;
-    case UI_DND_NIGHT: return g_ui.dnd_override >= 0 ? g_ui.dnd_override : ui_night_now();
-    default: return false;
-    }
-}
+bool ui_dnd_active(void) { return s_screen.dnd; }
 
 // Every second and after a change: tells everyone when do not disturb starts or ends.
 static void dnd_check(void)
 {
-    static bool s_night_was;
-    bool night = ui_night_now();
-    if (night != s_night_was) g_ui.dnd_override = -1;  // the schedule takes over again
-    s_night_was = night;
-    bool on = dnd_compute();
-    if (on == g_ui.dnd) return;
-    g_ui.dnd = on;
+    if (!ui_screen_dnd_update(&s_screen, ui_dnd_mode(), ui_night_now())) return;
     if (!s_built) return;
     ui_nav_broadcast(UI_EV_DND);
     ui_nav_badges();
@@ -154,32 +141,28 @@ void ui_dnd_set_mode(int mode)
 {
     __atomic_store_n(&g_ui.set.on[SET_DND], mode == UI_DND_ON, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ui.set.on[SET_DND_NIGHT], mode == UI_DND_NIGHT, __ATOMIC_RELEASE);
-    g_ui.dnd_override = -1;
+    ui_screen_dnd_mode_set(&s_screen);
     ui_settings_save_now();
     dnd_check();
 }
 
 void ui_dnd_toggle(void)
 {
-    if (ui_dnd_mode() == UI_DND_NIGHT) {
-        // Keeps the schedule: just this night (or this day) the other way.
-        g_ui.dnd_override = !g_ui.dnd;
-        dnd_check();
-        return;
-    }
-    ui_dnd_set_mode(g_ui.dnd ? UI_DND_OFF : UI_DND_ON);
+    int mode = ui_dnd_mode();
+    int next = ui_screen_dnd_toggle(&s_screen, mode);
+    if (mode == UI_DND_NIGHT) dnd_check();  // just this night (or this day) the other way
+    else ui_dnd_set_mode(next);
 }
 
 // ---- focus sessions ------------------------------------------------------------------------
 static void focus_finish(bool done)
 {
-    g_ui.focus_on = false;
+    ui_screen_focus_end(&s_screen);
     dnd_check();
     ui_nav_broadcast(UI_EV_FOCUS);
     if (!done) return;
-    // Do not disturb just ended (unless it is on anyway): a little celebration, but not over
-    // Standby (the night face above all), where the session just ends quietly.
-    if (ui_ambient_active()) return;
+    // Do not disturb just ended (unless it is on anyway): a little celebration.
+    if (!ui_screen_focus_celebrates(ui_ambient_active())) return;
     ui_toast("Focus done. Nice work!", TK.ok);
     ui_confetti(0, 0, UI_SCREEN_W, UI_SCREEN_H);
     ui_sound_event(UI_SOUND_DONE);
@@ -187,25 +170,19 @@ static void focus_finish(bool done)
 
 void ui_focus_start(int minutes)
 {
-    if (minutes < 1) minutes = 1;
-    if (minutes > 180) minutes = 180;
-    g_ui.focus_on = true;
-    g_ui.focus_end = lv_tick_get() + (uint32_t)minutes * 60000u;
+    ui_screen_focus_start(&s_screen, lv_tick_get(), minutes);
     dnd_check();
     ui_nav_broadcast(UI_EV_FOCUS);
 }
 
 void ui_focus_stop(void)
 {
-    if (g_ui.focus_on) focus_finish(false);
+    if (s_screen.focus_on) focus_finish(false);
 }
 
-int ui_focus_left_s(void)
-{
-    if (!g_ui.focus_on) return -1;
-    int32_t left = (int32_t)(g_ui.focus_end - lv_tick_get());  // wraps safely
-    return left > 0 ? (int)((left + 999) / 1000) : 0;
-}
+bool ui_focus_active(void) { return s_screen.focus_on; }
+
+int ui_focus_left_s(void) { return ui_screen_focus_left_s(&s_screen, lv_tick_get()); }
 
 void ui_focus_text(char *buf, int n, bool short_form)
 {
@@ -270,11 +247,6 @@ static void accent_retarget(bool animate)
     lv_anim_start(&a);
 }
 
-// ---- screen sleep ---------------------------------------------------------------------------
-#define SLEEP_AFTER_MS (5 * 60 * 1000)  // "Sleep with PC": this long after the computer went away
-#define WAKE_HOLD_MS   (60 * 1000)      // a touch (or a Claude alert) keeps the screen on this long
-#define MIN_MS         (60u * 1000u)
-
 // ---- backlight ------------------------------------------------------------------------------
 bool ui_board_has(uint32_t cap) { return (board_caps() & cap) != 0; }
 
@@ -301,9 +273,8 @@ static void bl_step(void *var, int32_t v)
 // What the screen should be lit at now (dimming boards).
 static int bl_wanted(void)
 {
-    if (s_asleep) return 0;
-    if (s_bl_preview >= 0) return s_bl_preview;
-    return g_ui.set.num[ui_night_now() ? SETN_NIGHT_BRIGHTNESS : SETN_BRIGHTNESS];
+    return ui_screen_backlight(&s_screen, s_bl_preview, ui_night_now(), g_ui.set.num[SETN_BRIGHTNESS],
+                               g_ui.set.num[SETN_NIGHT_BRIGHTNESS]);
 }
 
 static void bl_apply(bool animate)
@@ -333,7 +304,7 @@ void ui_backlight_preview(int pct)
     if (!bl_dims()) {
         // On / off only: 0 turns it off for now, anything else puts it back as it should be.
         s_bl_preview = pct;
-        ui_platform_backlight(pct != 0 && !s_asleep);
+        ui_platform_backlight(pct != 0 && !s_screen.asleep);
         if (pct > 0) s_bl_preview = -1;
         return;
     }
@@ -359,11 +330,11 @@ static void render_pause(bool pause)
     lv_refr_now(d);
 }
 
-// Lights the screen for WAKE_HOLD_MS as if it had been touched (a dark screen wakes, Standby
-// stays). Not under do not disturb, and not in the hours the user asked for it to be off.
+// Lights the screen for UI_SCREEN_WAKE_HOLD_MS as if it had been touched (a dark screen wakes,
+// Standby stays), when ui_screen_alert_wakes allows it.
 static void wake_for_alert(void)
 {
-    if (ui_dnd_active() || (g_ui.set.on[SET_NIGHT_OFF] && ui_night_now())) return;
+    if (!ui_screen_alert_wakes(&s_screen, g_ui.set.on[SET_NIGHT_OFF], ui_night_now())) return;
     lv_display_trigger_activity(NULL);
 }
 
@@ -389,13 +360,13 @@ static void ask_answer(bool allow)
 static void ask_allow_cb(lv_event_t *e)
 {
     (void)e;
-    if (oc_dialog_click(&s_ask_dlg, s_asleep)) ask_answer(true);
+    if (oc_dialog_click(&s_ask_dlg, s_screen.asleep)) ask_answer(true);
 }
 
 static void ask_press_cb(lv_event_t *e)
 {
     switch (lv_event_get_code(e)) {
-    case LV_EVENT_PRESSED: oc_dialog_press(&s_ask_dlg, lv_tick_get(), s_asleep); break;
+    case LV_EVENT_PRESSED: oc_dialog_press(&s_ask_dlg, lv_tick_get(), s_screen.asleep); break;
     case LV_EVENT_RELEASED: {
         lv_indev_t *in = lv_indev_active();
         if (in && s_ask_allow) {
@@ -519,32 +490,29 @@ static void wake_pressed(lv_event_t *e)
     if (indev) lv_indev_wait_release(indev);
 }
 
-// Decides four times a second whether the screen should be lit.
+// Four times a second: what the screen should do (ui_screen_sleep decides), then doing it.
 static void sleep_cb(lv_timer_t *t)
 {
     (void)t;
-    if (hub_session_online()) s_offline_since = lv_tick_get();
-    uint32_t idle = lv_display_get_inactive_time(NULL);
-    uint32_t idle_off = g_ui.set.num[SETN_IDLE_OFF_MIN] * MIN_MS;  // 0: never
-    bool sleep = (g_ui.set.on[SET_SLEEP_WITH_PC] && lv_tick_elaps(s_offline_since) > SLEEP_AFTER_MS) ||
-                 (g_ui.set.on[SET_NIGHT_OFF] && ui_night_now()) ||
-                 // Performance mode is watched without touching it: it keeps the screen on.
-                 (idle_off && !g_ui.hold_ambient && idle > idle_off);
-    if (idle < WAKE_HOLD_MS) sleep = false;  // someone just touched it (or ui_wake_screen)
-    bool updating = s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN);
-    if (updating) sleep = false;  // show update progress
-    if (oc_dialog_keeps_screen_lit(&s_ask_dlg)) {  // someone must see the "Allow?" question
-        sleep = false;
-        updating = true;          // and Standby must not cover it
-    }
-    // Standby after a while without a touch, unless the screen is about to go dark anyway
-    // (sleep wins) or something full-screen is up.
-    if (g_ui.set.on[SET_AMBIENT] && !sleep && !s_asleep && !updating && !g_ui.hold_ambient && !ui_ambient_active() &&
-        idle > g_ui.set.num[SETN_STANDBY_MIN] * MIN_MS) {
-        ui_ambient_show(true);
-    }
-    if (sleep != s_asleep) {
-        s_asleep = sleep;
+    ui_screen_in_t in = {
+        .now = lv_tick_get(),
+        .online = hub_session_online(),
+        .idle_ms = lv_display_get_inactive_time(NULL),
+        .night = ui_night_now(),
+        .sleep_with_pc = g_ui.set.on[SET_SLEEP_WITH_PC],
+        .off_at_night = g_ui.set.on[SET_NIGHT_OFF],
+        .standby_on = g_ui.set.on[SET_AMBIENT],
+        .idle_off_min = g_ui.set.num[SETN_IDLE_OFF_MIN],
+        .standby_min = g_ui.set.num[SETN_STANDBY_MIN],
+        .held = g_ui.hold_ambient != 0,
+        .updating = s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN),
+        .asking = oc_dialog_keeps_screen_lit(&s_ask_dlg),
+        .standby_shown = ui_ambient_active(),
+    };
+    ui_screen_decision_t d = ui_screen_sleep(&s_screen, &in);
+    if (d.open_standby) ui_ambient_show(true);
+    if (d.changed) {
+        bool sleep = d.asleep;
         // An invisible sheet over everything while the screen is off, so the touch
         // that wakes it doesn't also press whatever is underneath.
         if (sleep) ui_keep_wake_catcher_on_top();
@@ -563,11 +531,11 @@ static void sleep_cb(lv_timer_t *t)
     bl_apply(true);  // wake, sleep, night starting or ending: fade (nothing when unchanged)
 }
 
-bool ui_screen_asleep(void) { return s_asleep; }
+bool ui_screen_asleep(void) { return s_screen.asleep; }
 
 void ui_keep_wake_catcher_on_top(void)
 {
-    if (s_asleep && s_wake_catcher) lv_obj_move_foreground(s_wake_catcher);
+    if (s_screen.asleep && s_wake_catcher) lv_obj_move_foreground(s_wake_catcher);
 }
 
 // ---- battery --------------------------------------------------------------------------------
@@ -619,7 +587,7 @@ static void tick_cb(lv_timer_t *t)
     // not add a second.
     if (ui_model_tick(t != NULL)) ui_nav_broadcast(UI_EV_MEDIA);
     power_poll();
-    if (g_ui.focus_on && ui_focus_left_s() == 0) focus_finish(true);
+    if (ui_screen_focus_due(&s_screen, lv_tick_get())) focus_finish(true);
     dnd_check();
     ui_nav_broadcast(UI_EV_TICK);
 }
@@ -680,8 +648,9 @@ void ui_init(void)
     // Until a companion says what it supports, show the basics.
     g_ui.caps = CAP_STATS_CPU | CAP_STATS_RAM;
     g_ui.media.volume = g_ui.media.reported_vol = -1;
-    g_ui.dnd_override = -1;
-    g_ui.dnd = dnd_compute();
+    ui_screen_init(&s_screen);
+    // As before: set straight, nobody told; the night hours are first noted by the next tick.
+    s_screen.dnd = ui_screen_dnd_compute(&s_screen, ui_dnd_mode(), ui_night_now());
     g_ui.online = hub_session_online();
     g_ui.ever_online = g_ui.online;
     ui_theme_init(ui_settings_theme());
@@ -696,7 +665,7 @@ void ui_init(void)
     lv_obj_set_size(s_wake_catcher, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(s_wake_catcher, wake_pressed, LV_EVENT_PRESSED, NULL);
-    s_offline_since = lv_tick_get();
+    ui_screen_start(&s_screen, lv_tick_get());
     lv_timer_create(sleep_cb, 250, NULL);
     bl_apply(false);  // the saved brightness from the start
     ui_sound_init();
