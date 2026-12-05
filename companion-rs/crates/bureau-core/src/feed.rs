@@ -109,10 +109,18 @@ where
 }
 
 /// Makes one feed send its next reading now, even if it equals the last (after an action).
-#[derive(Clone)]
+/// Made by whoever acts on what the feed reports (its integration), kept as long as that is, and
+/// handed to each session's `FeedSet` with the feed's spec (`FeedSet::with_refreshers`): the
+/// action and the feed share it without looking each other up by name. A refresh while no
+/// session runs makes the next session's feed resend once, nothing more.
+#[derive(Clone, Default)]
 pub struct Refresher(Arc<Notify>);
 
 impl Refresher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     pub fn refresh(&self) {
         self.0.notify_one();
     }
@@ -134,17 +142,23 @@ pub struct FeedSet {
 }
 
 impl FeedSet {
+    /// Feeds that nothing asks to send early.
     pub fn new(specs: Vec<FeedSpec>) -> Self {
+        Self::with_refreshers(specs.into_iter().map(|s| (s, Refresher::new())).collect())
+    }
+
+    /// Each feed with the refresher that makes it send now (see `Refresher`).
+    pub fn with_refreshers(specs: Vec<(FeedSpec, Refresher)>) -> Self {
         let entries = specs
             .into_iter()
-            .map(|make| {
+            .map(|(make, refresh)| {
                 let feed = make();
                 Entry {
                     name: feed.name(),
                     caps: feed.capabilities(),
                     make,
                     first: Some(feed),
-                    refresh: Arc::new(Notify::new()),
+                    refresh: refresh.0,
                 }
             })
             .collect();
@@ -167,13 +181,6 @@ impl FeedSet {
             .iter()
             .flat_map(|e| e.caps.iter().copied())
             .collect()
-    }
-
-    pub fn refresher(&self, name: &str) -> Option<Refresher> {
-        self.entries
-            .iter()
-            .find(|e| e.name == name)
-            .map(|e| Refresher(e.refresh.clone()))
     }
 
     /// Runs every feed until the receiving side (the session) is gone. `on_error` hears
@@ -600,14 +607,17 @@ mod tests {
             Arc::new(AtomicU32::new(0)),
         );
         let (r, s, e) = (reads.clone(), resends.clone(), ends.clone());
-        let set = FeedSet::new(vec![spec(move || {
-            Box::new(Hooks {
-                reads: r.clone(),
-                resends: s.clone(),
-                ends: e.clone(),
-            })
-        })]);
-        let refresher = set.refresher("hooks").unwrap();
+        let refresher = Refresher::new();
+        let set = FeedSet::with_refreshers(vec![(
+            spec(move || {
+                Box::new(Hooks {
+                    reads: r.clone(),
+                    resends: s.clone(),
+                    ends: e.clone(),
+                })
+            }),
+            refresher.clone(),
+        )]);
         let (tx, mut rx) = mpsc::channel(8);
         let (_log, on_error) = recorder();
         let task = tokio::spawn(set.run(welcome(), tx, on_error));
@@ -811,13 +821,13 @@ mod tests {
     async fn refresh_sends_the_next_reading_at_once_even_if_unchanged() {
         let (tx, mut rx) = mpsc::channel(8);
         let (_, on_error) = recorder();
-        let set = FeedSet::new(vec![script(
-            "media",
-            Policy::new(Duration::from_secs(1000)),
-            |_| Ok(Some(map(json!({"playing": false})))),
+        let refresher = Refresher::new();
+        let set = FeedSet::with_refreshers(vec![(
+            script("media", Policy::new(Duration::from_secs(1000)), |_| {
+                Ok(Some(map(json!({"playing": false}))))
+            }),
+            refresher.clone(),
         )]);
-        let refresher = set.refresher("media").unwrap();
-        assert!(set.refresher("nope").is_none());
         let t0 = Instant::now();
         let task = tokio::spawn(set.run(welcome(), tx, on_error));
         rx.recv().await.unwrap();
