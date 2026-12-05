@@ -1,6 +1,5 @@
-//! `bureau run` against the Python mock board over wss, as separate processes.
-//! Needs uv: run with `cargo test -p bureau-cli -- --include-ignored`. BUREAU_MOCK_BOARD overrides
-//! the command (default: `uv run --project <repo>/companion bureau-mock-board`).
+//! `bureau run` against the mock board (`bureau-mock-board`) over wss, as separate processes.
+//! Needs no Python: see tests/common for how the mock board is found and started.
 
 mod common;
 
@@ -10,7 +9,6 @@ use std::time::Duration;
 use common::{Kill, start_mock};
 
 #[test]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 fn run_signs_in_and_sends_valid_stats_over_wss() {
     let tmp = tempfile::tempdir().unwrap();
     let config_dir = tmp.path().join("config");
@@ -57,7 +55,6 @@ fn run_signs_in_and_sends_valid_stats_over_wss() {
 }
 
 #[test]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 fn run_sends_a_lights_message_the_mock_board_accepts() {
     let tmp = tempfile::tempdir().unwrap();
     let config_dir = tmp.path().join("config");
@@ -124,7 +121,6 @@ fn run_sends_a_lights_message_the_mock_board_accepts() {
 }
 
 #[test]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 fn a_claude_hook_run_reaches_the_mock_board_as_a_valid_claude_message() {
     use std::io::Write;
     use std::process::Stdio;
