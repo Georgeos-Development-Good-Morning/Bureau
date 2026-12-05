@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bureau_core::actions::ActionError;
 use bureau_core::secrets::Token;
+use bureau_core::text::printable;
 use serde_json::{Value, json};
 
 use crate::web::{Method, WebError, WebGet, WebRequest};
@@ -137,6 +138,10 @@ pub fn parse_scenes(reply: &Value) -> Vec<Scene> {
             else {
                 continue;
             };
+            // Govee's text goes to the board and the log: no control characters, and a name
+            // that is nothing but those is no name. (64 characters, so the config can match it;
+            // the board gets a shorter cut.)
+            let name = printable(name, usize::MAX);
             let name = name.trim();
             if name.is_empty() {
                 continue;
@@ -420,23 +425,33 @@ mod tests {
         assert!(a.sid().bytes().all(|b| b.is_ascii_alphanumeric()));
     }
 
-    /// The ids Python's `Scene.sid` gave, so a board that still shows an old list taps the same
-    /// scenes (sha256 of `lightScene{"id":1,"paramId":2}` and of `diyScene7`).
+    /// The ids Python's `Scene.sid` gave (pinned as literals, from Python's own hash of
+    /// `lightScene{"id":1,"paramId":2}` and `diyScene7`), so a board that still shows an old list
+    /// taps the same scenes.
     #[test]
     fn scene_ids_are_the_ones_python_made() {
-        let python = |kind: SceneKind, value: Value| {
-            let key = format!("{}{}", kind.instance(), canonical(&value));
-            bureau_core::tls::sha256_hex(key.as_bytes())[..6].to_string()
-        };
         assert_eq!(
             canonical(&json!({"paramId": 2, "id": 1})),
             r#"{"id":1,"paramId":2}"#
         );
         assert_eq!(canonical(&json!(7)), "7");
-        assert_eq!(
-            scene("x", SceneKind::Diy, json!(7)).sid(),
-            format!("s{}", python(SceneKind::Diy, json!(7)))
+        let light = scene("x", SceneKind::Light, json!({"paramId": 2, "id": 1}));
+        assert_eq!(light.sid(), "s763c47");
+        assert_eq!(scene("x", SceneKind::Diy, json!(7)).sid(), "s81f89a");
+    }
+
+    #[test]
+    fn a_name_loses_its_control_characters_and_one_that_is_only_those_is_skipped() {
+        let raw = reply(
+            "lightScene",
+            json!([
+                {"name": "Sun\u{1b}[31mrise\r\nforged", "value": 1},
+                {"name": "\u{1b}\u{7}\n \t", "value": 2},
+                {"name": "  Calm  ", "value": 3},
+            ]),
         );
+        let names: Vec<String> = parse_scenes(&raw).into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Sun[31mriseforged", "Calm"]);
     }
 
     /// What one request carried: its address, its headers and its JSON body.

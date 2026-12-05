@@ -506,6 +506,43 @@ mod tests {
         }
     }
 
+    /// The lights' scene fetcher is a plain thread, with no runtime of its own: the door runs the
+    /// exchange on the runtime it was made on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plain_thread_uses_the_runtime_the_door_was_made_on() {
+        let (port, heads) = serve(http("200 OK", "hello")).await;
+        let door = Arc::new(web()); // made here, on the runtime
+        let url = format!("http://127.0.0.1:{port}/x");
+        let thread = std::thread::spawn(move || {
+            assert!(
+                tokio::runtime::Handle::try_current().is_err(),
+                "this thread has no runtime"
+            );
+            door.exchange(&get_request(&url, &[]))
+        });
+        let reply = tokio::task::spawn_blocking(move || thread.join().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((reply.status, reply.body.as_slice()), (200, &b"hello"[..]));
+        assert_eq!(heads.lock().unwrap().len(), 1);
+    }
+
+    /// A door made with no runtime, asked from a plain thread, has none to use: an error, not a
+    /// panic.
+    #[test]
+    fn a_door_made_outside_any_runtime_says_so_from_a_plain_thread() {
+        let door = web();
+        let reply =
+            std::thread::spawn(move || door.exchange(&get_request("http://127.0.0.1:1/x", &[])))
+                .join()
+                .unwrap();
+        assert!(
+            matches!(&reply, Err(WebError::Failed(m)) if m.contains("no async runtime")),
+            "{reply:?}"
+        );
+    }
+
     #[tokio::test]
     async fn get_refuses_any_other_address_before_connecting() {
         let (port, heads) = serve(http("200 OK", "x")).await;

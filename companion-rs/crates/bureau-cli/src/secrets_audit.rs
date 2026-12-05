@@ -713,6 +713,12 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
             "the {secret} credential never reached its service: the audit would prove nothing"
         );
     }
+    for path in ["device/diy-scenes", "device/scenes", "device/control"] {
+        assert!(
+            heads.contains(&format!("POST /router/api/v1/{path} ")),
+            "Govee was never asked for {path}: the scenes audit would prove nothing"
+        );
+    }
     assert!(
         heads.contains(&format!("key={}", site_key_in_url())),
         "the uptime check never asked for the address with its key"

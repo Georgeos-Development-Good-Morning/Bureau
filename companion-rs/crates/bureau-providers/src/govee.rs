@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
 use bureau_core::lights::{KELVIN_MAX, KELVIN_MIN, LightConfig, Request, Tap};
-use bureau_core::text::printable;
+use bureau_core::text::{clip_utf8, printable};
 use bureau_core::throttle::WarnBudget;
 use serde_json::{Map, Value, json};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
@@ -299,6 +299,28 @@ struct Known {
     at: Instant,
 }
 
+/// The longest scene name the board is sent: it shows 23 bytes, and a frame of 6 lights with 8
+/// scenes each must stay under the 16 KB the board takes.
+const SCENE_NAME_BYTES: usize = 23;
+
+/// A scene as the board is offered it, made once when the list is fetched.
+#[derive(Debug, Clone)]
+struct Offered {
+    sid: String,
+    shown: String,
+    scene: Scene,
+}
+
+impl Offered {
+    fn new(scene: Scene) -> Self {
+        Self {
+            sid: scene.sid(),
+            shown: clip_utf8(&scene.name, SCENE_NAME_BYTES).to_string(),
+            scene,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     lights: Vec<LightConfig>,
@@ -307,7 +329,7 @@ struct State {
     ip: HashMap<String, IpAddr>,
     sku: HashMap<String, String>,
     /// id -> what the board is offered, and when to fetch it again (cloud).
-    scenes: HashMap<String, Vec<Scene>>,
+    scenes: HashMap<String, Vec<Offered>>,
     scenes_due: HashMap<String, Instant>,
     /// The scene fetcher runs once per process.
     fetching: bool,
@@ -462,7 +484,14 @@ impl Shared {
 
     fn scene_loop(self: &Arc<Self>) {
         while !self.stop.load(Ordering::Acquire) {
-            self.fetch_scenes(Instant::now());
+            // The web door runs on the program's runtime; while the program is shutting down that
+            // can panic, and a fetcher about to be stopped anyway ends quietly.
+            let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.fetch_scenes(Instant::now());
+            }));
+            if fetched.is_err() {
+                return;
+            }
             // In slices, so a stopped one ends soon.
             let end = Instant::now() + SCENES_CHECK;
             while Instant::now() < end && !self.stop.load(Ordering::Acquire) {
@@ -472,7 +501,8 @@ impl Shared {
     }
 
     /// Blocking (network). A failure is logged and tried again later, keeping the list the board
-    /// already has; so does a list that comes back empty (it replaces the old one, as in Python).
+    /// already has. A list that arrives replaces the old one even when nothing in it matches the
+    /// light's `scenes` setting (as in Python): the board then has none.
     fn fetch_scenes(&self, now: Instant) {
         let Some(cloud) = &self.cloud else {
             return;
@@ -516,7 +546,8 @@ impl Shared {
                 ));
             }
             let mut st = self.lock();
-            st.scenes.insert(c.id.clone(), picked);
+            st.scenes
+                .insert(c.id.clone(), picked.into_iter().map(Offered::new).collect());
             st.scenes_due.insert(c.id.clone(), now + SCENES_REFRESH);
         }
     }
@@ -872,7 +903,15 @@ impl LightKind for GoveeLan {
         }
         if shared.begin_fetching() {
             let s = shared.clone();
-            std::thread::spawn(move || s.scene_loop());
+            let spawned = std::thread::Builder::new()
+                .name("govee-scenes".into())
+                .spawn(move || s.scene_loop());
+            if let Err(e) = spawned {
+                shared.lock().fetching = false; // the next session's start() tries again
+                shared
+                    .warnings
+                    .warn(format_args!("can't start the Govee scene fetcher: {e}"));
+            }
         }
     }
 
@@ -902,7 +941,7 @@ impl LightKind for GoveeLan {
         if let Some(scenes) = st.scenes.get(&c.id).filter(|s| !s.is_empty()) {
             let list: Vec<Value> = scenes
                 .iter()
-                .map(|s| json!({"id": s.sid(), "name": s.name}))
+                .map(|s| json!({"id": s.sid, "name": s.shown}))
                 .collect();
             out.insert("scenes".into(), list.into());
         }
@@ -953,7 +992,8 @@ impl LightKind for GoveeLan {
                 (
                     st.scenes
                         .get(&c.id)
-                        .and_then(|l| l.iter().find(|s| s.sid() == wanted).cloned()),
+                        .and_then(|l| l.iter().find(|s| s.sid == wanted))
+                        .map(|s| s.scene.clone()),
                     st.sku.get(&c.id).cloned().unwrap_or_default(),
                 )
             };
