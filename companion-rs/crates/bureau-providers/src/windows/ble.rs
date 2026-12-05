@@ -1,17 +1,23 @@
 //! The Bluetooth radio of Govee lights through Windows' own Bluetooth LE API
-//! (`Windows.Devices.Bluetooth`, GATT): connect by address, find the two Govee characteristics,
-//! subscribe to the one the light answers on, write frames to the other.
+//! (`Windows.Devices.Bluetooth`, GATT): find the light by address, find the two Govee
+//! characteristics, subscribe to the one the light answers on, write frames to the other.
 //!
 //! Every WinRT call is made on the calling thread, which joins the multithreaded apartment first
-//! (`ensure_apartment`, as media.rs does). An operation is never waited for without a deadline:
-//! it is polled, and cancelled when the deadline passes, so a light that is out of range costs
-//! at most the time `govee_ble::Link` allows. Dropping a connection removes the handler, turns
-//! the notification off and closes the device, so the Govee app can connect again.
+//! (`ensure_apartment`, shared with media.rs). An operation is never waited for without a
+//! deadline: it is polled, and cancelled when the deadline passes, so a light that is out of range
+//! costs at most the time `govee_ble::Link` allows. Whatever was opened is held by a guard that
+//! removes the handler, turns the notification off and closes the device when dropped, also when
+//! a connect fails half way, so the Govee app can connect again.
 
 use std::collections::VecDeque;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use windows::Devices::Bluetooth::Advertisement::{
+    BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
+    BluetoothLEScanningMode,
+};
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristic, GattClientCharacteristicConfigurationDescriptorValue,
     GattCommunicationStatus, GattDeviceService, GattValueChangedEventArgs, GattWriteOption,
@@ -21,45 +27,25 @@ use windows::Devices::Bluetooth::{
 };
 use windows::Foundation::{AsyncStatus, IAsyncInfo, IAsyncOperation, IClosable, TypedEventHandler};
 use windows::Storage::Streams::{DataReader, DataWriter};
-use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
-use windows::Win32::System::Com::CoIncrementMTAUsage;
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 use windows::core::{GUID, Interface, Ref};
 
+use super::ensure_apartment;
 use crate::govee_ble::{BleConnection, BleError, BleTransport, Frame, NOTIFY_CHAR, WRITE_CHAR};
-
-/// Every thread that calls WinRT joins the multithreaded apartment once, and the process keeps an
-/// MTA alive (`CoIncrementMTAUsage`, once) so a thread that was put in a single-threaded
-/// apartment by someone else can still call WinRT.
-fn ensure_apartment() {
-    static MTA: OnceLock<()> = OnceLock::new();
-    thread_local! { static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-    DONE.with(|d| {
-        if !d.get() {
-            // SAFETY: plain apartment init; "already initialised" results are fine.
-            if let Err(e) = unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
-                if e.code() == RPC_E_CHANGED_MODE {
-                    tracing::debug!("this thread is already in a single-threaded apartment");
-                } else {
-                    tracing::debug!("RoInitialize: {e}");
-                }
-            }
-            d.set(true);
-        }
-    });
-    MTA.get_or_init(|| {
-        // SAFETY: no arguments; the cookie is kept for the life of the process, on purpose.
-        if let Err(e) = unsafe { CoIncrementMTAUsage() } {
-            tracing::debug!("CoIncrementMTAUsage: {e}");
-        }
-    });
-}
 
 fn err(what: &str, e: windows::core::Error) -> BleError {
     BleError(format!("{what}: {e}"))
 }
 
-/// Waits for an operation until `deadline`; cancels it if it isn't done by then.
+const TIMED_OUT: &str = "no answer in time";
+/// What `GetResults` of an operation that found nothing says: success, and a null.
+const NOTHING: &str = "nothing found";
+
+fn timed_out(e: &BleError) -> bool {
+    e.0.ends_with(TIMED_OUT)
+}
+
+/// Waits for an operation until `deadline`; cancels it if it isn't done by then. A null result
+/// (Windows' "found nothing", which arrives as an error with a success code) is `NOTHING`.
 fn wait<T: windows::core::RuntimeType + 'static>(
     what: &str,
     op: &IAsyncOperation<T>,
@@ -69,7 +55,15 @@ fn wait<T: windows::core::RuntimeType + 'static>(
     loop {
         match info.Status().map_err(|e| err(what, e))? {
             AsyncStatus::Started => {}
-            AsyncStatus::Completed => return op.GetResults().map_err(|e| err(what, e)),
+            AsyncStatus::Completed => {
+                return op.GetResults().map_err(|e| {
+                    if e.code().is_ok() {
+                        BleError(format!("{what}: {NOTHING}"))
+                    } else {
+                        err(what, e)
+                    }
+                });
+            }
             AsyncStatus::Canceled => return Err(BleError(format!("{what}: cancelled"))),
             _ => {
                 return Err(info
@@ -79,7 +73,7 @@ fn wait<T: windows::core::RuntimeType + 'static>(
         }
         if Instant::now() >= deadline {
             let _ = info.Cancel();
-            return Err(BleError(format!("{what}: no answer in time")));
+            return Err(BleError(format!("{what}: {TIMED_OUT}")));
         }
         std::thread::sleep(Duration::from_millis(15));
     }
@@ -107,34 +101,126 @@ impl BleTransport for WinBle {
     }
 }
 
-/// An open link: the device and its GATT service are held so the link stays up, and `writer` is
-/// the characteristic frames go to.
-struct WinConn {
-    device: BluetoothLEDevice,
-    services: Vec<GattDeviceService>,
-    writer: GattCharacteristic,
-    notifier: GattCharacteristic,
-    token: i64,
-    replies: Arc<Mutex<VecDeque<Frame>>>,
+/// Windows only knows a device it has seen advertise lately; `FromBluetoothAddressAsync` answers
+/// null for any other. Listen for its advertisement (an active scan, as bleak does before it
+/// connects) until `deadline`. The watcher is stopped and its handler removed on every way out.
+fn scan_for(address: u64, deadline: Instant) -> Result<(), BleError> {
+    let watcher = BluetoothLEAdvertisementWatcher::new().map_err(|e| err("scan", e))?;
+    watcher
+        .SetScanningMode(BluetoothLEScanningMode::Active)
+        .map_err(|e| err("scan", e))?;
+    let seen = Arc::new(AtomicBool::new(false));
+    let flag = seen.clone();
+    let handler = TypedEventHandler::new(
+        move |_: Ref<'_, BluetoothLEAdvertisementWatcher>,
+              args: Ref<'_, BluetoothLEAdvertisementReceivedEventArgs>| {
+            if args
+                .as_ref()
+                .and_then(|a| a.BluetoothAddress().ok())
+                .is_some_and(|a| a == address)
+            {
+                flag.store(true, Ordering::SeqCst);
+            }
+            Ok(())
+        },
+    );
+    let token = watcher.Received(&handler).map_err(|e| err("scan", e))?;
+    let result = (|| {
+        watcher.Start().map_err(|e| err("scan", e))?;
+        while !seen.load(Ordering::SeqCst) {
+            if Instant::now() >= deadline {
+                return Err(BleError("not seen nearby".into()));
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        Ok(())
+    })();
+    let _ = watcher.Stop();
+    let _ = watcher.RemoveReceived(token);
+    result
 }
 
-// SAFETY: these WinRT classes are agile (free-threaded): they may be used from any thread of the
-// multithreaded apartment, which every thread that touches them has joined. A connection is only
-// used by one thread at a time (the link's lock).
-unsafe impl Send for WinConn {}
-
-impl WinConn {
-    fn open(address: u64, deadline: Instant) -> Result<Self, BleError> {
-        let device = wait(
+/// The device, by address; scans for it first when Windows doesn't know it.
+fn device_at(address: u64, deadline: Instant) -> Result<BluetoothLEDevice, BleError> {
+    let by_address = || {
+        wait(
             "connect",
             &BluetoothLEDevice::FromBluetoothAddressAsync(address)
                 .map_err(|e| err("connect", e))?,
             deadline,
-        )?;
+        )
+    };
+    match by_address() {
+        Err(e) if e.0.ends_with(NOTHING) => {
+            scan_for(address, deadline)?;
+            by_address().map_err(|e| {
+                if e.0.ends_with(NOTHING) {
+                    BleError("not seen nearby".into())
+                } else {
+                    e
+                }
+            })
+        }
+        other => other,
+    }
+}
+
+/// What has been opened so far; letting go of it closes the services and the device.
+struct Held {
+    device: BluetoothLEDevice,
+    services: Vec<GattDeviceService>,
+    /// The notification subscription, once there is one.
+    subscribed: Option<(GattCharacteristic, i64)>,
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        ensure_apartment();
+        if let Some((notifier, token)) = self.subscribed.take() {
+            let _ = notifier.RemoveValueChanged(token);
+            // Best effort, and quick: the device is closed next either way.
+            if let Ok(op) = notifier.WriteClientCharacteristicConfigurationDescriptorAsync(
+                GattClientCharacteristicConfigurationDescriptorValue::None,
+            ) {
+                let _ = wait(
+                    "unsubscribe",
+                    &op,
+                    Instant::now() + Duration::from_millis(500),
+                );
+            }
+        }
+        for s in &self.services {
+            if let Ok(c) = s.cast::<IClosable>() {
+                let _ = c.Close();
+            }
+        }
+        if let Ok(c) = self.device.cast::<IClosable>() {
+            let _ = c.Close();
+        }
+    }
+}
+
+/// An open link; `writer` is the characteristic frames go to.
+struct WinConn {
+    held: Held,
+    writer: GattCharacteristic,
+    replies: Arc<Mutex<VecDeque<Frame>>>,
+}
+
+impl WinConn {
+    fn open(address: u64, deadline: Instant) -> Result<Self, BleError> {
+        let device = device_at(address, deadline)?;
+        // From here the guard closes whatever was opened, on every way out.
+        let mut held = Held {
+            device,
+            services: Vec::new(),
+            subscribed: None,
+        };
         // Uncached makes Windows reach the light now instead of answering from what it knew.
         let found = wait(
             "services",
-            &device
+            &held
+                .device
                 .GetGattServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)
                 .map_err(|e| err("services", e))?,
             deadline,
@@ -142,13 +228,13 @@ impl WinConn {
         if found.Status().map_err(|e| err("services", e))? != GattCommunicationStatus::Success {
             return Err(BleError("the light did not answer".into()));
         }
-        let services: Vec<GattDeviceService> = found
+        held.services = found
             .Services()
             .map_err(|e| err("services", e))?
             .into_iter()
             .collect();
-        let writer = find(&services, GUID::from_u128(WRITE_CHAR), deadline)?;
-        let notifier = find(&services, GUID::from_u128(NOTIFY_CHAR), deadline)?;
+        let writer = find(&held.services, GUID::from_u128(WRITE_CHAR), deadline)?;
+        let notifier = find(&held.services, GUID::from_u128(NOTIFY_CHAR), deadline)?;
 
         let replies: Arc<Mutex<VecDeque<Frame>>> = Arc::default();
         let sink = replies.clone();
@@ -164,33 +250,20 @@ impl WinConn {
         let token = notifier
             .ValueChanged(&handler)
             .map_err(|e| err("subscribe", e))?;
-        let conn = Self {
-            device,
-            services,
-            writer,
-            notifier,
-            token,
-            replies,
-        };
-        // From here a failure drops `conn`, which lets go of everything.
-        let status = wait(
-            "subscribe",
-            &conn
-                .notifier
-                .WriteClientCharacteristicConfigurationDescriptorAsync(
-                    GattClientCharacteristicConfigurationDescriptorValue::Notify,
-                )
-                .map_err(|e| err("subscribe", e))?,
-            deadline,
-        )?;
+        let op = notifier.WriteClientCharacteristicConfigurationDescriptorAsync(
+            GattClientCharacteristicConfigurationDescriptorValue::Notify,
+        );
+        held.subscribed = Some((notifier, token));
+        let status = wait("subscribe", &op.map_err(|e| err("subscribe", e))?, deadline)?;
         if status != GattCommunicationStatus::Success {
             return Err(BleError("the light refused notifications".into()));
         }
-        conn.replies
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clear();
-        Ok(conn)
+        replies.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        Ok(Self {
+            held,
+            writer,
+            replies,
+        })
     }
 }
 
@@ -216,8 +289,10 @@ fn find(
         else {
             continue;
         };
-        let Ok(r) = wait("characteristics", &op, deadline) else {
-            continue;
+        let r = match wait("characteristics", &op, deadline) {
+            Ok(r) => r,
+            Err(e) if timed_out(&e) => return Err(e),
+            Err(_) => continue,
         };
         if r.Status().ok() != Some(GattCommunicationStatus::Success) {
             continue;
@@ -232,7 +307,7 @@ fn find(
 }
 
 impl BleConnection for WinConn {
-    fn write(&mut self, frame: &Frame) -> Result<(), BleError> {
+    fn write(&mut self, frame: &Frame, deadline: Instant) -> Result<(), BleError> {
         let writer = DataWriter::new().map_err(|e| err("write", e))?;
         writer.WriteBytes(frame).map_err(|e| err("write", e))?;
         let buffer = writer.DetachBuffer().map_err(|e| err("write", e))?;
@@ -240,7 +315,7 @@ impl BleConnection for WinConn {
             .writer
             .WriteValueWithOptionAsync(&buffer, GattWriteOption::WriteWithoutResponse)
             .map_err(|e| err("write", e))?;
-        let status = wait("write", &op, Instant::now() + Duration::from_secs(3))?;
+        let status = wait("write", &op, deadline)?;
         if status == GattCommunicationStatus::Success {
             Ok(())
         } else {
@@ -265,37 +340,10 @@ impl BleConnection for WinConn {
     }
 
     fn connected(&self) -> bool {
-        self.device
+        self.held
+            .device
             .ConnectionStatus()
             .is_ok_and(|s| s == BluetoothConnectionStatus::Connected)
-    }
-}
-
-impl Drop for WinConn {
-    fn drop(&mut self) {
-        ensure_apartment();
-        let _ = self.notifier.RemoveValueChanged(self.token);
-        // Best effort, and quick: the device is closed next either way.
-        if let Ok(op) = self
-            .notifier
-            .WriteClientCharacteristicConfigurationDescriptorAsync(
-                GattClientCharacteristicConfigurationDescriptorValue::None,
-            )
-        {
-            let _ = wait(
-                "unsubscribe",
-                &op,
-                Instant::now() + Duration::from_millis(500),
-            );
-        }
-        for s in &self.services {
-            if let Ok(c) = s.cast::<IClosable>() {
-                let _ = c.Close();
-            }
-        }
-        if let Ok(c) = self.device.cast::<IClosable>() {
-            let _ = c.Close();
-        }
     }
 }
 

@@ -277,7 +277,7 @@ struct FakeConn {
 }
 
 impl BleConnection for FakeConn {
-    fn write(&mut self, f: &Frame) -> Result<(), BleError> {
+    fn write(&mut self, f: &Frame, _deadline: Instant) -> Result<(), BleError> {
         if !self.radio.reachable.load(Ordering::SeqCst) {
             return Err(BleError("gone".into()));
         }
@@ -637,7 +637,7 @@ fn a_busy_radio_makes_a_short_exchange_give_up_in_time() {
 #[test]
 fn a_tap_waiting_for_the_radio_goes_before_a_status_read() {
     let radio = Radio::new();
-    radio.connect_ms.store(200, Ordering::SeqCst);
+    radio.connect_ms.store(600, Ordering::SeqCst);
     *radio.status.lock().unwrap() = vec![h6102_power_on()];
     let link = Arc::new(Link::new(Arc::new(radio.clone()), FAST));
     let first = {
@@ -651,7 +651,7 @@ fn a_tap_waiting_for_the_radio_goes_before_a_status_read() {
         let link = link.clone();
         std::thread::spawn(move || link.exchange(ADDR + 1, &queries(), Duration::from_secs(5)))
     };
-    std::thread::sleep(Duration::from_millis(30));
+    std::thread::sleep(Duration::from_millis(100));
     let tapped = {
         let link = link.clone();
         std::thread::spawn(move || {
@@ -717,4 +717,178 @@ fn a_bluetooth_light_in_a_group_is_driven_like_the_others() {
         lights.handle("both:off"),
         Err(ActionError::new("2 of 2 failed"))
     );
+}
+
+fn hex(f: &Frame) -> String {
+    f.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whole frames, as companion/src/bureau/providers/common/govee_ble.py builds them, one per
+/// builder and dialect (colour 255,122,0; whites 2700 K and 6500 K).
+#[test]
+fn every_frame_is_byte_for_byte_what_python_builds() {
+    let legacy = profile_for("H6159", "");
+    let rgbic = profile_for("H6102", "");
+    let rgbww = profile_for("H6181", "");
+    let golden: [(&str, Frame, &str); 24] = [
+        (
+            "legacy color",
+            color_frame((255, 122, 0), legacy),
+            "330502ff7a0000000000000000000000000000b1",
+        ),
+        (
+            "legacy white 2700",
+            white_frame(2700, legacy),
+            "330502ffffff01ffa757000000000000000000c5",
+        ),
+        (
+            "legacy white 6500",
+            white_frame(6500, legacy),
+            "330502ffffff01fffefa00000000000000000031",
+        ),
+        (
+            "rgbic color",
+            color_frame((255, 122, 0), rgbic),
+            "33051501ff7a000000000000ff7f000000000027",
+        ),
+        (
+            "rgbic white 2700",
+            white_frame(2700, rgbic),
+            "33051501ffffff0a8cffa757ff7f0000000000d4",
+        ),
+        (
+            "rgbic white 6500",
+            white_frame(6500, rgbic),
+            "33051501ffffff1964fffefaff7f0000000000db",
+        ),
+        (
+            "rgbww color",
+            color_frame((255, 122, 0), rgbww),
+            "33050dff7a0000000000000000000000000000be",
+        ),
+        (
+            "rgbww white 2700",
+            white_frame(2700, rgbww),
+            "33050dffffff0a8cffa75700000000000000004d",
+        ),
+        (
+            "rgbww white 6500",
+            white_frame(6500, rgbww),
+            "33050dffffff1964fffefa000000000000000042",
+        ),
+        (
+            "legacy bri 1",
+            brightness_frame(1, legacy),
+            "3304030000000000000000000000000000000034",
+        ),
+        (
+            "legacy bri 50",
+            brightness_frame(50, legacy),
+            "33048000000000000000000000000000000000b7",
+        ),
+        (
+            "legacy bri 100",
+            brightness_frame(100, legacy),
+            "3304ff00000000000000000000000000000000c8",
+        ),
+        (
+            "rgbic bri 1",
+            brightness_frame(1, rgbic),
+            "3304030000000000000000000000000000000034",
+        ),
+        (
+            "rgbic bri 50",
+            brightness_frame(50, rgbic),
+            "33048000000000000000000000000000000000b7",
+        ),
+        (
+            "rgbic bri 100",
+            brightness_frame(100, rgbic),
+            "3304ff00000000000000000000000000000000c8",
+        ),
+        (
+            "rgbww bri 1",
+            brightness_frame(1, rgbww),
+            "3304010000000000000000000000000000000036",
+        ),
+        (
+            "rgbww bri 50",
+            brightness_frame(50, rgbww),
+            "3304320000000000000000000000000000000005",
+        ),
+        (
+            "rgbww bri 100",
+            brightness_frame(100, rgbww),
+            "3304640000000000000000000000000000000053",
+        ),
+        (
+            "power on",
+            power_frame(true),
+            "3301010000000000000000000000000000000033",
+        ),
+        (
+            "power off",
+            power_frame(false),
+            "3301000000000000000000000000000000000032",
+        ),
+        (
+            "scene 9",
+            scene_frame(0x09),
+            "330504090000000000000000000000000000003b",
+        ),
+        (
+            "scene 2944",
+            scene_frame(0x2944),
+            "330504442900000000000000000000000000005f",
+        ),
+        (
+            "query power",
+            queries()[0],
+            "aa010000000000000000000000000000000000ab",
+        ),
+        (
+            "query mode",
+            queries()[2],
+            "aa050100000000000000000000000000000000ae",
+        ),
+    ];
+    for (what, got, want) in golden {
+        assert_eq!(hex(&got), want, "{what}");
+    }
+    assert_eq!(
+        hex(&queries()[1]),
+        "aa040000000000000000000000000000000000ae"
+    );
+}
+
+#[test]
+fn start_runs_one_poller_the_poller_closes_idle_links_and_dropping_stops_it() {
+    let radio = Radio::new();
+    *radio.status.lock().unwrap() = vec![h6102_power_on()];
+    let c = strip("H6102");
+    let k = kind(&radio, &c);
+    k.start();
+    k.start();
+    k.start();
+    let until = Instant::now() + Duration::from_secs(5);
+    while radio.connects.load(Ordering::SeqCst) == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(k.shared.pollers.load(Ordering::SeqCst), 1, "one poller");
+    assert!(item(&k, &c).get("on").is_some(), "it read the state");
+    // The poller lets idle links go: 30 ms idle in these timings, and its tick is a second.
+    let until = Instant::now() + Duration::from_secs(5);
+    while radio.drops.load(Ordering::SeqCst) == 0 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(radio.drops.load(Ordering::SeqCst), 1, "closed when idle");
+    // Dropping the kind ends the poller (its thread held the only other reference).
+    let shared = k.shared.clone();
+    drop(k);
+    let until = Instant::now() + Duration::from_secs(5);
+    while Arc::strong_count(&shared) > 1 && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(Arc::strong_count(&shared), 1, "the poll thread ended");
 }

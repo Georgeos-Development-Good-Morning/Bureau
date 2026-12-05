@@ -3,7 +3,7 @@
 //! takes a new position. Volume is the default output's master volume through Core Audio
 //! (`volume.rs`); with no output device, `can_volume` is not sent.
 
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 use bureau_core::actions::{ActionError, MediaCommand};
 use windows::Media::Control::{
@@ -12,41 +12,11 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
 use windows::Storage::Streams::DataReader;
-use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
-use windows::Win32::System::Com::CoIncrementMTAUsage;
-use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
-use super::volume;
+use super::{ensure_apartment, volume};
 use crate::media::{MediaProvider, NowPlaying, app_name};
 
 const TICKS_PER_S: i64 = 10_000_000; // WinRT TimeSpan: 100 ns
-
-/// Every thread that calls WinRT joins the multithreaded apartment once, and the process keeps
-/// an MTA alive (`CoIncrementMTAUsage`, once) so a thread that was put in a single-threaded
-/// apartment by someone else can still call WinRT.
-fn ensure_apartment() {
-    static MTA: OnceLock<()> = OnceLock::new();
-    thread_local! { static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
-    DONE.with(|d| {
-        if !d.get() {
-            // SAFETY: plain apartment init; "already initialised" results are fine.
-            if let Err(e) = unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
-                if e.code() == RPC_E_CHANGED_MODE {
-                    tracing::debug!("this thread is already in a single-threaded apartment");
-                } else {
-                    tracing::debug!("RoInitialize: {e}");
-                }
-            }
-            d.set(true);
-        }
-    });
-    MTA.get_or_init(|| {
-        // SAFETY: no arguments; the cookie is kept for the life of the process, on purpose.
-        if let Err(e) = unsafe { CoIncrementMTAUsage() } {
-            tracing::debug!("CoIncrementMTAUsage: {e}");
-        }
-    });
-}
 
 pub struct WindowsMedia {
     manager: Mutex<Option<Manager>>,

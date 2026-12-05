@@ -118,7 +118,14 @@ impl LightKind for Unsupported {
 
     fn claim(&self, c: &mut LightConfig) -> Option<String> {
         let settings = match self.kind {
-            "govee-ble" => !c.address.is_empty(),
+            "govee-ble" => {
+                if !c.address.is_empty() && crate::govee_ble::parse_address(&c.address).is_none() {
+                    return Some(
+                        "its address is not a Bluetooth address (A4:C1:38:12:34:56)".into(),
+                    );
+                }
+                !c.address.is_empty()
+            }
             _ => !c.shortcut.is_empty() || (!c.on.is_empty() && !c.off.is_empty()),
         };
         if !settings {
@@ -1020,9 +1027,19 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_bluetooth_address_is_refused_even_where_bluetooth_is_not_supported() {
+        let mut c = LightConfig {
+            address: "A4:C1".into(),
+            ..cfg("strip", "govee-ble", "")
+        };
+        let why = Unsupported::govee_ble().claim(&mut c).unwrap();
+        assert!(why.contains("not a Bluetooth address"), "{why}");
+    }
+
+    #[test]
     fn apple_home_is_refused_and_bluetooth_is_listed_but_not_supported() {
         let ble = LightConfig {
-            address: "A4:C1".into(),
+            address: "A4:C1:38:12:34:56".into(),
             ..cfg("strip", "govee-ble", "")
         };
         let apple = LightConfig {
@@ -1211,7 +1228,7 @@ mod tests {
     #[test]
     fn the_message_keeps_the_order_of_config_toml_whatever_the_kinds() {
         let ble = |id: &str| LightConfig {
-            address: "A4:C1".into(),
+            address: "A4:C1:38:12:34:56".into(),
             ..cfg(id, "govee-ble", "")
         };
         let configs = vec![

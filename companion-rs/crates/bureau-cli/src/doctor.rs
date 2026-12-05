@@ -74,7 +74,7 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
             printable(&id, 32)
         );
     }
-    for line in lights_lines(cfg) {
+    for line in lights_lines(cfg, cfg!(windows)) {
         println!("{line}");
     }
     for line in claude_lines(dir, cfg) {
@@ -86,8 +86,9 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
 }
 
 /// The `Lights` lines: what is configured and how each light is reached. Nothing is sent to the
-/// network (no scan): `doctor` must not wake lights or answer for the running companion.
-fn lights_lines(cfg: &Config) -> Vec<String> {
+/// network (no scan) and no Bluetooth is touched: `doctor` must not wake lights or answer for the
+/// running companion. `bluetooth`: this build drives Bluetooth lights on this OS.
+fn lights_lines(cfg: &Config, bluetooth: bool) -> Vec<String> {
     let (list, skipped) = bureau_core::lights::lights(&cfg.rest);
     if list.is_empty() && skipped.is_empty() {
         return vec!["Lights      none configured".into()];
@@ -98,9 +99,11 @@ fn lights_lines(cfg: &Config) -> Vec<String> {
             "govee" if !c.ip.is_empty() => format!("Govee at {}", printable(&c.ip, 45)),
             "govee" if !c.device.is_empty() => "Govee, found by device id with a scan".into(),
             "govee" => "Govee with no ip or device: not usable".into(),
-            "govee-ble" if cfg!(windows) => {
-                format!("Govee over Bluetooth at {}", printable(&c.address, 17))
-            }
+            "govee-ble" if bluetooth => match bureau_providers::govee_ble::parse_address(&c.address)
+            {
+                Some((_, address)) => format!("Govee over Bluetooth at {address}"),
+                None => "Govee over Bluetooth: its address is not a Bluetooth address (A4:C1:38:12:34:56): not usable".into(),
+            },
             "govee-ble" => "Govee over Bluetooth: not supported on this OS yet".into(),
             "apple" => "Apple Home: not supported by this build yet".into(),
             other => format!("unknown kind {}: not usable", printable(other, 24)),
@@ -280,20 +283,45 @@ ip = \"192.168.2.40\"
              [[lights]]
 id = \"s\"
 kind = \"govee-ble\"
-address = \"A4:C1\"
+address = \"a4:c1:38:12:34:56\"
 ",
         )
         .unwrap();
-        let text = lights_lines(&cfg).join(
+        let text = lights_lines(&cfg, false).join(
             "
 ",
         );
         assert!(text.contains("desk: Govee, found by device id"), "{text}");
         assert!(text.contains("tv: Govee at 192.168.2.40"), "{text}");
         assert!(text.contains("Bluetooth: not supported"), "{text}");
+        // Where Bluetooth lights work, the address is shown in its one form; a bad one is flagged.
+        let on = lights_lines(&cfg, true).join(
+            "
+",
+        );
+        assert!(
+            on.contains("s: Govee over Bluetooth at A4:C1:38:12:34:56"),
+            "{on}"
+        );
+        let bad = bureau_core::config::parse(
+            "[[lights]]
+id = \"s\"
+kind = \"govee-ble\"
+address = \"A4:C1\"
+",
+        )
+        .unwrap();
+        let bad = lights_lines(&bad, true).join(
+            "
+",
+        );
+        assert!(
+            bad.contains("not a Bluetooth address") && bad.contains("not usable"),
+            "{bad}"
+        );
         assert!(text.contains("Tailscale"), "{text}");
         let none = bureau_core::config::parse("").unwrap();
-        assert_eq!(lights_lines(&none), ["Lights      none configured"]);
+        assert_eq!(lights_lines(&none, false), ["Lights      none configured"]);
         // Lights set up by address alone are never scanned for: no multicast note.
         let ip_only = bureau_core::config::parse(
             "[[lights]]
@@ -304,7 +332,7 @@ ip = \"10.0.0.2\"
         )
         .unwrap();
         assert!(
-            !lights_lines(&ip_only)
+            !lights_lines(&ip_only, false)
                 .join(
                     "
 "

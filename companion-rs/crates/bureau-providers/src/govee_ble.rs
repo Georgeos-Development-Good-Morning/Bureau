@@ -382,8 +382,8 @@ impl std::fmt::Display for BleError {
 /// One open connection to one light, already listening for its answers. Dropping it lets go of
 /// the light (the Govee app can then connect).
 pub trait BleConnection: Send {
-    /// Writes one frame, without waiting for a response from the light.
-    fn write(&mut self, frame: &Frame) -> Result<(), BleError>;
+    /// Writes one frame, without waiting for a response from the light, giving up at `deadline`.
+    fn write(&mut self, frame: &Frame, deadline: Instant) -> Result<(), BleError>;
     /// Every answer received since the last `clear_replies`.
     fn replies(&self) -> Vec<Frame>;
     fn clear_replies(&self);
@@ -527,7 +527,7 @@ impl Link {
             if Instant::now() >= deadline {
                 return Err(BleError("exchange deadline exceeded".into()));
             }
-            conn.c.write(f)?;
+            conn.c.write(f, deadline)?;
             std::thread::sleep(self.timings.gap);
         }
         // Only answers to what was sent count: the lights also push frames of their own.
@@ -551,10 +551,13 @@ impl Link {
 
     /// Lets go of connections nobody used for `idle`. Skipped while the radio is busy.
     pub fn close_idle(&self, now: Instant) {
-        if let Ok(mut conns) = self.radio.try_lock() {
-            let idle = self.timings.idle;
-            conns.retain(|_, c| now.saturating_duration_since(c.used) <= idle);
-        }
+        let mut conns = match self.radio.try_lock() {
+            Ok(g) => g,
+            Err(TryLockError::Poisoned(p)) => p.into_inner(),
+            Err(TryLockError::WouldBlock) => return,
+        };
+        let idle = self.timings.idle;
+        conns.retain(|_, c| now.saturating_duration_since(c.used) <= idle);
     }
 
     /// Lets go of every light, waiting a moment for an exchange in progress.
@@ -672,6 +675,8 @@ struct Shared {
     link: Link,
     state: Mutex<State>,
     stop: AtomicBool,
+    /// Poll threads started (one, ever).
+    pollers: AtomicUsize,
     wake: Condvar,
     wake_lock: Mutex<()>,
 }
@@ -722,6 +727,7 @@ impl Shared {
     }
 
     fn poll(self: &Arc<Self>) {
+        self.pollers.fetch_add(1, Ordering::SeqCst);
         let mut next_round = Instant::now();
         while !self.stop.load(Ordering::SeqCst) {
             let now = Instant::now();
@@ -766,6 +772,7 @@ impl GoveeBle {
             link: Link::new(transport, timings),
             state: Mutex::new(State::default()),
             stop: AtomicBool::new(false),
+            pollers: AtomicUsize::new(0),
             wake: Condvar::new(),
             wake_lock: Mutex::new(()),
         });
@@ -843,7 +850,13 @@ impl LightKind for GoveeBle {
         st.polling = true;
         drop(st);
         let s = self.shared.clone();
-        std::thread::spawn(move || s.poll());
+        if let Err(e) = std::thread::Builder::new()
+            .name("govee-ble".into())
+            .spawn(move || s.poll())
+        {
+            tracing::warn!("can't start the Bluetooth poll: {e}");
+            self.shared.state().polling = false;
+        }
     }
 
     fn describe(&self, c: &LightConfig, now: Instant) -> Map<String, Value> {

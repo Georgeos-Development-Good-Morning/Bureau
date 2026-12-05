@@ -12,14 +12,45 @@ pub mod power;
 pub mod shortcuts;
 mod volume;
 
-use windows::Win32::Foundation::FILETIME;
+use std::sync::OnceLock;
+
+use windows::Win32::Foundation::{FILETIME, RPC_E_CHANGED_MODE};
+use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
+use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
 use crate::{
     Cpu, LateSource, Stats, StatsSource, TryProvider, cpu_load, from_try, processor_utility, ram_mb,
 };
 use pdh::{Counter, Query};
+
+/// Every thread that calls WinRT joins the multithreaded apartment once, and the process keeps
+/// an MTA alive (`CoIncrementMTAUsage`, once) so a thread that was put in a single-threaded
+/// apartment by someone else can still call WinRT.
+pub(crate) fn ensure_apartment() {
+    static MTA: OnceLock<()> = OnceLock::new();
+    thread_local! { static DONE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) }; }
+    DONE.with(|d| {
+        if !d.get() {
+            // SAFETY: plain apartment init; "already initialised" results are fine.
+            if let Err(e) = unsafe { RoInitialize(RO_INIT_MULTITHREADED) } {
+                if e.code() == RPC_E_CHANGED_MODE {
+                    tracing::debug!("this thread is already in a single-threaded apartment");
+                } else {
+                    tracing::debug!("RoInitialize: {e}");
+                }
+            }
+            d.set(true);
+        }
+    });
+    MTA.get_or_init(|| {
+        // SAFETY: no arguments; the cookie is kept for the life of the process, on purpose.
+        if let Err(e) = unsafe { CoIncrementMTAUsage() } {
+            tracing::debug!("CoIncrementMTAUsage: {e}");
+        }
+    });
+}
 
 fn ticks(ft: FILETIME) -> u64 {
     (u64::from(ft.dwHighDateTime) << 32) | u64::from(ft.dwLowDateTime)
