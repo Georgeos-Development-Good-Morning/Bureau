@@ -130,3 +130,23 @@ _Avoid_: artwork, thumbnail, image
 **Light kind**:
 A family of lights reached in the same way (Govee over the network, Govee over Bluetooth, an Apple Home shortcut).
 _Avoid_: light type, vendor, backend
+
+**Section reader**:
+The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it.
+_Avoid_: config parser, loader, `from_table`
+
+**Note**:
+What a section reader says about a value it couldn't use: the entry left out or the feature turned off. `bureau doctor` shows notes; a note never stops the companion (only a bad `[board]` does).
+_Avoid_: warning, error, skipped
+
+**Config edit**:
+The one way to change config.toml: under the config lock, read it safely, make the change keeping the person's comments, read the whole result again with every section reader, refuse it if it no longer loads or has a note the file didn't have, then replace the file in one step.
+_Avoid_: config write, save, patch
+
+**Secret**:
+An integration's key or the GitHub token, found by the secrets module: its environment variable, else the OS keychain, trimmed, and blank means not set. Never in config.toml. The board token is a secret too, read through its credential record.
+_Avoid_: credential (the board token's record), API key store, password
+
+**Usable light**:
+A configured light whose settings pass its kind's rules (`lights::check`: an address that parses, a device id or Bluetooth address written the one way). The board, `bureau doctor` and the settings window agree on which lights these are; whether this build can reach the kind is said on top.
+_Avoid_: valid light, claimed light, working light
