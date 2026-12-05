@@ -116,6 +116,31 @@ static void check_taken_whole(const char *type, const cJSON *data)
             CHECK(g_ui.lights[i].n_scenes == len_of(l, "scenes", UI_LIGHT_SCENES));
             // A state the companion gave a reason for is unknown, and the reason was understood.
             if (cJSON_HasObjectItem(l, "link")) CHECK(g_ui.lights[i].on == -1 && g_ui.lights[i].link != UI_LINK_OK);
+            // A group is read as the example says (the examples keep to count 1-8, on + missing <= count).
+            const cJSON *g = cJSON_GetObjectItemCaseSensitive(l, "group");
+            CHECK(g_ui.lights[i].group_count == (cJSON_IsObject(g) ? cJSON_GetObjectItemCaseSensitive(g, "count")->valueint : 0));
+            if (cJSON_IsObject(g)) {
+                CHECK(g_ui.lights[i].group_on == cJSON_GetObjectItemCaseSensitive(g, "on")->valueint);
+                CHECK(g_ui.lights[i].group_missing == cJSON_GetObjectItemCaseSensitive(g, "missing")->valueint);
+            }
+        }
+        // `all`: present means the board shows Edit. Entries are kept whole, except in the two examples
+        // that exist to show what is dropped: a 17th entry, and ids the board can't send back.
+        CHECK(g_ui.has_light_entries == cJSON_IsArray(cJSON_GetObjectItemCaseSensitive(data, "all")));
+        if (strstr(s_file, "all-seventeen")) {
+            CHECK(len_of(data, "all", 99) == 17 && g_ui.n_light_entries == UI_MAX_LIGHT_ENTRIES);
+            CHECK(strcmp(g_ui.light_entries[15].id, "l15") == 0);
+        } else if (strstr(s_file, "all-bad-id")) {
+            CHECK(g_ui.n_light_entries == 2 && strcmp(g_ui.light_entries[0].id, "desk") == 0);
+            CHECK(strcmp(g_ui.light_entries[1].id, "attic") == 0 && g_ui.light_entries[1].hidden);
+        } else {
+            CHECK(g_ui.n_light_entries == len_of(data, "all", UI_MAX_LIGHT_ENTRIES));
+            for (int i = 0; i < g_ui.n_light_entries; i++) {
+                const cJSON *a = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(data, "all"), i);
+                CHECK(strcmp(g_ui.light_entries[i].id, cJSON_GetObjectItemCaseSensitive(a, "id")->valuestring) == 0);
+                CHECK(g_ui.light_entries[i].hidden == cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(a, "hidden")));
+                CHECK(g_ui.light_entries[i].group == cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(a, "group")));
+            }
         }
         CHECK(s_stored[UI_PC_LIGHTS] == 1);
     } else if (strcmp(type, "countdowns") == 0) {

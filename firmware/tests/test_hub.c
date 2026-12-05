@@ -586,6 +586,77 @@ static void test_lists(void)
     CHECK(!l[1].bluetooth && !l[2].bluetooth && !l[3].bluetooth && !l[4].bluetooth);
     cJSON_Delete(j);
 
+    // `group`: count 1-8; on and missing 0..count with on + missing <= count; anything else is no group.
+    j = parse("{\"lights\":[{\"id\":\"a\",\"on\":true,\"group\":{\"count\":3,\"on\":1,\"missing\":1},\"scenes\":[{\"id\":\"s0\"}],\"via\":\"bluetooth\"},"
+              "{\"id\":\"b\",\"group\":{\"count\":99,\"on\":50,\"missing\":-4}},{\"id\":\"c\",\"group\":{\"count\":0}},"
+              "{\"id\":\"d\",\"group\":{\"count\":2,\"on\":2,\"missing\":2}},{\"id\":\"e\",\"group\":{\"count\":2}},"
+              "{\"id\":\"f\"}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 6 && l[0].group_count == 3 && l[0].group_on == 1 && l[0].group_missing == 1);
+    CHECK(l[0].n_scenes == 0 && !l[0].bluetooth);  // never on a group
+    CHECK(l[1].group_count == UI_GROUP_MAX && l[1].group_on == 8 && l[1].group_missing == 0);
+    CHECK(l[2].group_count == 1 && l[2].group_on == 0 && l[2].group_missing == 0);  // count below 1: clamped, still a group
+    CHECK(l[3].group_count == 2 && l[3].group_on == 0 && l[3].group_missing == 2);  // missing wins
+    CHECK(l[4].group_count == 2 && l[4].group_on == 0 && l[4].group_missing == 0);  // on / missing absent: 0
+    CHECK(l[5].group_count == 0 && l[5].group_on == 0 && l[5].group_missing == 0);
+    cJSON_Delete(j);
+    j = parse("{\"lights\":[{\"id\":\"a\",\"group\":3},{\"id\":\"b\",\"group\":[2]},{\"id\":\"c\",\"group\":null},"
+              "{\"id\":\"d\",\"group\":{\"count\":\"2\"}},{\"id\":\"e\",\"group\":{\"count\":2,\"on\":\"1\"}},"
+              "{\"id\":\"f\",\"group\":{\"count\":2,\"missing\":null}},{},{\"id\":\"g\",\"group\":{\"count\":1e999}}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 6);
+    for (int i = 0; i < 6; i++) CHECK(l[i].group_count == 0 && l[i].group_on == 0 && l[i].group_missing == 0);
+    cJSON_Delete(j);
+    // A scene button is never a group's card... but a group of one is a group.
+    j = parse("{\"lights\":[{\"id\":\"a\",\"on\":null,\"link\":\"unreachable\",\"group\":{\"count\":2,\"missing\":2}}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 1 && l[0].on == -1 && l[0].link == UI_LINK_UNREACHABLE && l[0].group_missing == 2);
+    cJSON_Delete(j);
+
+    // `all`: the entries of a companion that takes hide / show.
+    ui_light_entry_t en[UI_MAX_LIGHT_ENTRIES];
+    j = parse("{\"lights\":[]}");
+    CHECK(hub_parse_light_entries(j, en) == -1);  // absent: no Edit
+    cJSON_Delete(j);
+    j = parse("{\"all\":[]}");
+    CHECK(hub_parse_light_entries(j, en) == 0);   // empty is not absent
+    cJSON_Delete(j);
+    j = parse("{\"all\":{\"id\":\"a\"}}");
+    CHECK(hub_parse_light_entries(j, en) == -1);
+    cJSON_Delete(j);
+    j = parse("{\"all\":null}");
+    CHECK(hub_parse_light_entries(j, en) == -1);
+    cJSON_Delete(j);
+    j = parse("{\"all\":[{\"id\":\"living\",\"name\":\"Living room\",\"hidden\":false,\"group\":true},"
+              "{\"id\":\"attic\",\"name\":\"A name that is much too long for the board to keep whole\",\"hidden\":true},"
+              "{\"id\":\"xxxxxxxxxxxxxxxxxxxxxxxx\",\"name\":\"id too long\"},{\"id\":\"tab\\tbed\"},{\"id\":\"bell\\u0007\"},"
+              "{\"id\":\"\"},{\"name\":\"no id\"},{\"id\":7},5,null,"
+              "{\"id\":\"noname\",\"hidden\":\"yes\",\"group\":1}]}");
+    n = hub_parse_light_entries(j, en);
+    CHECK(n == 3 && !strcmp(en[0].id, "living") && !strcmp(en[0].name, "Living room") && !en[0].hidden && en[0].group);
+    CHECK(!strcmp(en[1].id, "attic") && en[1].hidden && !en[1].group && strlen(en[1].name) == sizeof(en[1].name) - 1);
+    CHECK(!strcmp(en[2].id, "noname") && !strcmp(en[2].name, "noname") && !en[2].hidden && !en[2].group);  // only `true` counts
+    CHECK(en[3].id[0] == 0 && en[3].name[0] == 0);  // the rest is zeroed
+    cJSON_Delete(j);
+    // 23 bytes is the longest id; 24 is cut off by the copy and so refused.
+    j = parse("{\"all\":[{\"id\":\"abcdefghijklmnopqrstuvw\"},{\"id\":\"abcdefghijklmnopqrstuvwx\"}]}");
+    CHECK(hub_parse_light_entries(j, en) == 1 && strlen(en[0].id) == 23);
+    cJSON_Delete(j);
+    // 17 entries keep 16; bad ids don't count towards the 16.
+    {
+        char text[1024] = "{\"all\":[{\"id\":\"x\\ty\"},{\"id\":\"\"}";
+        for (int i = 0; i < 17; i++) {
+            char one[40];
+            snprintf(one, sizeof(one), ",{\"id\":\"l%d\",\"hidden\":true}", i);
+            strcat(text, one);
+        }
+        strcat(text, "]}");
+        j = parse(text);
+        n = hub_parse_light_entries(j, en);
+        CHECK(n == UI_MAX_LIGHT_ENTRIES && !strcmp(en[0].id, "l0") && !strcmp(en[15].id, "l15") && en[15].hidden);
+        cJSON_Delete(j);
+    }
+
     ui_countdown_t e[UI_MAX_COUNTDOWNS];
     j = parse("{\"events\":[{\"title\":\"Launch\",\"days\":22,\"date\":\"2026-12-15\"},{\"title\":\"Bad\",\"date\":\"2026-99-15\"},"
               "{\"title\":\"Short\",\"date\":\"2026-1\"},{\"title\":\"Letters\",\"date\":\"2026-ab-cd\"},{\"days\":3}]}");

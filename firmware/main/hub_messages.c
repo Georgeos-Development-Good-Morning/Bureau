@@ -36,6 +36,8 @@ static union {
     struct {
         ui_light_t items[UI_MAX_LIGHTS];
         int n;
+        ui_light_entry_t entries[UI_MAX_LIGHT_ENTRIES];
+        int n_entries;
     } lights;
     struct {
         ui_countdown_t items[UI_MAX_COUNTDOWNS];
@@ -77,8 +79,17 @@ static void store_transit(void) { ui_set_transit(&s_in.transit); }
 static bool parse_github(const cJSON *d) { hub_parse_github(d, &s_in.github); return true; }
 static void store_github(void) { ui_set_github(&s_in.github); }
 
-static bool parse_lights(const cJSON *d) { s_in.lights.n = hub_parse_lights(d, s_in.lights.items); return true; }
-static void store_lights(void) { ui_set_lights(s_in.lights.items, s_in.lights.n); }
+static bool parse_lights(const cJSON *d)
+{
+    s_in.lights.n = hub_parse_lights(d, s_in.lights.items);
+    s_in.lights.n_entries = hub_parse_light_entries(d, s_in.lights.entries);
+    return true;
+}
+static void store_lights(void)
+{
+    ui_set_light_entries(s_in.lights.entries, s_in.lights.n_entries);
+    ui_set_lights(s_in.lights.items, s_in.lights.n);
+}
 
 static bool parse_countdowns(const cJSON *d) { s_in.countdowns.n = hub_parse_countdowns(d, s_in.countdowns.items); return true; }
 static void store_countdowns(void) { ui_set_countdowns(s_in.countdowns.items, s_in.countdowns.n); }

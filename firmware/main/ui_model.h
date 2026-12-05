@@ -77,6 +77,9 @@ typedef struct {
     uint32_t github_tick;  // tick when g_ui.github arrived: its ages advance from there
     ui_light_t lights[UI_MAX_LIGHTS];
     int n_lights;
+    ui_light_entry_t light_entries[UI_MAX_LIGHT_ENTRIES];
+    int n_light_entries;
+    bool has_light_entries;  // the last `lights` had `all`, even an empty one: show Edit
     // Taps on a light that the companion has not confirmed yet are in the tap ledger (ui_taps.h).
     ui_transit_t transit;
     ui_claude_t claude;

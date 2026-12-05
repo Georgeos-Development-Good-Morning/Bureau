@@ -132,6 +132,11 @@ void hub_parse_lyrics(const struct cJSON *data, ui_lyrics_t *l, char *line, char
 void hub_parse_transit(const struct cJSON *data, ui_transit_t *t);
 void hub_parse_github(const struct cJSON *data, ui_github_t *g);
 int hub_parse_lights(const struct cJSON *data, ui_light_t *lights);           // UI_MAX_LIGHTS
+// `all` of a `lights` message: fills `entries` (UI_MAX_LIGHT_ENTRIES, zeroed first) and returns how
+// many were kept: the first 16 whose id the board can send back (the others are skipped, not
+// counted; ids are 1-23 bytes). Returns -1 when `all` is missing or not an array: that companion takes no hide/show.
+// An empty `all` returns 0: a companion that does, with nothing to list (the Edit button shows).
+int hub_parse_light_entries(const struct cJSON *data, ui_light_entry_t *entries);
 int hub_parse_countdowns(const struct cJSON *data, ui_countdown_t *events);   // UI_MAX_COUNTDOWNS
 // `state` ("up" | "down" | "error") wins; without it, `up` decides between up and down.
 int hub_parse_sites(const struct cJSON *data, ui_site_t *sites);              // UI_MAX_SITES

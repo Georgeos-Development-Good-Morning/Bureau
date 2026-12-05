@@ -599,6 +599,26 @@ static bool scene_id_ok(const char *s)
     return true;
 }
 
+// `group`: { count, on, missing }. Anything but an object with a numeric count (and numeric
+// on / missing when present) is not a group. count is clamped to 1-8, on and missing to 0..count,
+// and on + missing <= count (missing wins: a member that doesn't answer isn't on).
+static void parse_group(ui_light_t *l, const cJSON *g)
+{
+    l->group_count = l->group_on = l->group_missing = 0;
+    if (!cJSON_IsObject(g)) return;
+    const cJSON *c = cJSON_GetObjectItemCaseSensitive(g, "count");
+    const cJSON *on = cJSON_GetObjectItemCaseSensitive(g, "on");
+    const cJSON *miss = cJSON_GetObjectItemCaseSensitive(g, "missing");
+    if (!cJSON_IsNumber(c) || !isfinite(c->valuedouble) || (on && !cJSON_IsNumber(on)) || (miss && !cJSON_IsNumber(miss))) return;
+    int count = int_or(g, "count", 1, 1, UI_GROUP_MAX);
+    int m = int_or(g, "missing", 0, 0, count);
+    int n_on = int_or(g, "on", 0, 0, count);
+    if (n_on + m > count) n_on = count - m;
+    l->group_count = (uint8_t)count;
+    l->group_on = (uint8_t)n_on;
+    l->group_missing = (uint8_t)m;
+}
+
 int hub_parse_lights(const cJSON *data, ui_light_t *lights)
 {
     memset(lights, 0, sizeof(ui_light_t) * UI_MAX_LIGHTS);
@@ -626,8 +646,9 @@ int hub_parse_lights(const cJSON *data, ui_light_t *lights)
         }
         if (l->scene) continue;
         l->can_color = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "can_color"));
+        parse_group(l, cJSON_GetObjectItemCaseSensitive(item, "group"));
         const char *via = str_of(item, "via");  // only changes what the board suggests checking
-        l->bluetooth = via && strcmp(via, "bluetooth") == 0;
+        l->bluetooth = !l->group_count && via && strcmp(via, "bluetooth") == 0;
         // A colour or a white, never both: a colour wins (a light shows one or the other).
         uint32_t rgb;
         if (hub_parse_accent(cJSON_GetObjectItemCaseSensitive(item, "color"), &rgb)) {
@@ -635,8 +656,8 @@ int hub_parse_lights(const cJSON *data, ui_light_t *lights)
         } else {
             l->kelvin = int_or(item, "kelvin", -1, 2000, 9000);
         }
-        const cJSON *sc;
-        cJSON_ArrayForEach(sc, cJSON_GetObjectItemCaseSensitive(item, "scenes")) {
+        const cJSON *sc, *scenes = l->group_count ? NULL : cJSON_GetObjectItemCaseSensitive(item, "scenes");  // none on a group
+        cJSON_ArrayForEach(sc, scenes) {
             if (l->n_scenes >= UI_LIGHT_SCENES) break;
             const char *sid = str_of(sc, "id"), *sname = str_of(sc, "name");
             if (!scene_id_ok(sid)) continue;  // it is sent back: only an id that survives the copy
@@ -644,6 +665,26 @@ int hub_parse_lights(const cJSON *data, ui_light_t *lights)
             memcpy(s->id, sid, strlen(sid) + 1);
             hub_utf8_copy(s->name, sizeof(s->name), sname ? sname : sid);
         }
+    }
+    return n;
+}
+
+int hub_parse_light_entries(const cJSON *data, ui_light_entry_t *entries)
+{
+    memset(entries, 0, sizeof(ui_light_entry_t) * UI_MAX_LIGHT_ENTRIES);
+    const cJSON *all = cJSON_GetObjectItemCaseSensitive(data, "all");
+    if (!cJSON_IsArray(all)) return -1;
+    int n = 0;
+    const cJSON *item;
+    cJSON_ArrayForEach(item, all) {
+        if (n >= UI_MAX_LIGHT_ENTRIES) break;
+        const char *id = str_of(item, "id"), *name = str_of(item, "name");
+        ui_light_entry_t *e = &entries[n];
+        if (!id || !id[0] || !id_copy(e->id, sizeof(e->id), id)) continue;
+        n++;
+        hub_utf8_copy(e->name, sizeof(e->name), name ? name : id);
+        e->hidden = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "hidden"));
+        e->group = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "group"));
     }
     return n;
 }

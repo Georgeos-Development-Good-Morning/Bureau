@@ -8,6 +8,7 @@
 #include "ui_model.h"
 
 static ui_tap_t s_tap[UI_MAX_LIGHTS];
+static ui_vis_tap_t s_vis[UI_MAX_LIGHT_ENTRIES];
 static uint32_t s_refusals;
 
 static void set(ui_tap_t *t, int state) { t->state = (uint8_t)state; t->at = ui_model_now(); }
@@ -49,6 +50,9 @@ bool ui_taps_busy(void)
 {
     for (int i = 0; i < UI_MAX_LIGHTS; i++) {
         if (busy(&s_tap[i])) return true;
+    }
+    for (int i = 0; i < UI_MAX_LIGHT_ENTRIES; i++) {
+        if (s_vis[i].state != TAP_NONE) return true;
     }
     return false;
 }
@@ -100,6 +104,10 @@ static bool satisfied(const ui_tap_t *t, const ui_light_t *l)
     // so a request to it ends as "No response", never "Sent".
     if (l->link != UI_LINK_OK) return false;
     // A light that can't report (an Apple switch): any answer from the companion settles it, as "Sent".
+    if ((t->verb == TAP_TOGGLE || t->verb == TAP_SET) && l->group_count && t->on >= 0 && l->on >= 0) {
+        // A group is on when every member that answers is (those that don't can't be asked), off when none is.
+        return t->on ? l->group_on == l->group_count - l->group_missing : l->group_on == 0;
+    }
     if (t->verb == TAP_TOGGLE || t->verb == TAP_SET) return t->on < 0 || l->on < 0 || l->on == t->on;
     if (t->verb == TAP_BRI) return l->on != 0 && (l->brightness < 0 || abs(l->brightness - (int)t->arg) <= 2);
     if (t->verb == TAP_RGB) return l->on != 0 && l->color >= 0 && ui_taps_rgb_near(l->color, t->arg);
@@ -144,7 +152,18 @@ uint8_t ui_taps_refuse(const ui_action_result_t *res)
         snprintf(t->reason, sizeof(t->reason), "%s", res->error);
         changed |= (uint8_t)(1u << i);
     }
-    if (changed) s_refusals++;
+    // A refused hide / show: the companion keeps what it had, so the switch goes back with a reason.
+    bool vis_changed = false;
+    for (int i = 0; i < UI_MAX_LIGHT_ENTRIES; i++) {
+        ui_vis_tap_t *v = &s_vis[i];
+        if (v->state != TAP_PENDING || strcmp(v->sent, res->id) != 0) continue;
+        v->state = TAP_FAILED;
+        v->at = ui_model_now();
+        v->refused = true;
+        snprintf(v->reason, sizeof(v->reason), "%s", res->error);
+        vis_changed = true;
+    }
+    if (changed || vis_changed) s_refusals++;
     return changed;
 }
 
@@ -170,4 +189,70 @@ uint8_t ui_taps_tick(void)
     return changed;
 }
 
-void ui_taps_clear(void) { memset(s_tap, 0, sizeof(s_tap)); }
+void ui_taps_clear(void)
+{
+    memset(s_tap, 0, sizeof(s_tap));
+    memset(s_vis, 0, sizeof(s_vis));
+}
+
+// ---- hide / show ------------------------------------------------------------------------------
+const ui_vis_tap_t *ui_vis_tap(int i)
+{
+    static const ui_vis_tap_t none;
+    return i >= 0 && i < UI_MAX_LIGHT_ENTRIES ? &s_vis[i] : &none;
+}
+
+bool ui_vis_pending(int i) { return ui_vis_tap(i)->state == TAP_PENDING; }
+
+const char *ui_taps_set_hidden(int i, bool hidden)
+{
+    if (i < 0 || i >= UI_MAX_LIGHT_ENTRIES || i >= g_ui.n_light_entries) return NULL;
+    const ui_light_entry_t *e = &g_ui.light_entries[i];
+    ui_vis_tap_t *v = &s_vis[i];
+    if (v->state == TAP_PENDING && v->want_hidden == hidden) return NULL;  // a double tap is one request
+    if (e->hidden == hidden && v->state != TAP_PENDING) return NULL;       // nothing to ask
+    snprintf(v->id, sizeof(v->id), "%s", e->id);
+    v->want_hidden = hidden;
+    v->refused = false;
+    v->reason[0] = 0;
+    v->state = TAP_PENDING;
+    v->at = ui_model_now();
+    snprintf(v->sent, sizeof(v->sent), "%s:%s", e->id, hidden ? "hide" : "show");
+    return v->sent;
+}
+
+uint16_t ui_taps_settle_visibility(void)
+{
+    uint16_t changed = 0;
+    for (int i = 0; i < UI_MAX_LIGHT_ENTRIES; i++) {
+        ui_vis_tap_t *v = &s_vis[i];
+        if (v->state == TAP_NONE) continue;
+        if (i >= g_ui.n_light_entries || strcmp(v->id, g_ui.light_entries[i].id) != 0) {
+            v->state = TAP_NONE;  // the list changed under us (or the companion stopped sending it)
+            changed |= (uint16_t)(1u << i);
+        } else if (v->state == TAP_PENDING && g_ui.light_entries[i].hidden == v->want_hidden) {
+            v->state = TAP_NONE;
+            changed |= (uint16_t)(1u << i);
+        }
+    }
+    return changed;
+}
+
+uint16_t ui_taps_tick_visibility(void)
+{
+    uint16_t changed = 0;
+    uint32_t now = ui_model_now();
+    for (int i = 0; i < UI_MAX_LIGHT_ENTRIES; i++) {
+        ui_vis_tap_t *v = &s_vis[i];
+        if (v->state == TAP_PENDING && now - v->at >= TAP_PENDING_MS) {
+            v->state = TAP_FAILED;  // "No response": back to what the companion last said
+            v->at = now;
+        } else if (v->state == TAP_FAILED && now - v->at >= TAP_FAILED_MS) {
+            v->state = TAP_NONE;
+        } else {
+            continue;
+        }
+        changed |= (uint16_t)(1u << i);
+    }
+    return changed;
+}

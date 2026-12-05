@@ -248,9 +248,23 @@ void ui_set_lights(const ui_light_t *lights, int n)
     ui_model_stored(UI_PC_LIGHTS);
 }
 
+// The entries come first (same message): they settle hide/show taps, and ui_set_lights() then
+// sends the event. n < 0: no `all` in the message.
+void ui_set_light_entries(const ui_light_entry_t *entries, int n)
+{
+    g_ui.has_light_entries = entries && n >= 0;
+    if (!g_ui.has_light_entries) n = 0;
+    if (n > UI_MAX_LIGHT_ENTRIES) n = UI_MAX_LIGHT_ENTRIES;
+    for (int i = 0; i < n; i++) g_ui.light_entries[i] = entries[i];
+    g_ui.n_light_entries = n;
+    ui_taps_settle_visibility();
+}
+
 static void clear_lights(void)
 {
     g_ui.n_lights = 0;
+    g_ui.n_light_entries = 0;
+    g_ui.has_light_entries = false;
     ui_taps_clear();
 }
 

@@ -466,6 +466,125 @@ static void test_taps(void)
     CHECK(!ui_taps_busy());
 }
 
+// A group card: a tap names on or off, and is pending until the group agrees.
+static const char *GROUP_MIXED =
+    "{\"lights\":[{\"id\":\"living\",\"name\":\"Living\",\"on\":true,\"brightness\":60,\"can_on_off\":true,"
+    "\"group\":{\"count\":3,\"on\":1,\"missing\":0}}]}";
+
+static void test_group_taps(void)
+{
+    reset();
+    lights_msg(GROUP_MIXED);
+    CHECK(g_ui.lights[0].group_count == 3 && g_ui.lights[0].group_on == 1);
+    // Turn on: still mixed is not done, every member on is.
+    const char *act = ui_taps_tap(0, TAP_SET, 1, 0);
+    CHECK(act && strcmp(act, "living:on") == 0 && ui_taps_pending(0));
+    lights_msg(GROUP_MIXED);
+    CHECK(ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"can_on_off\":true,\"group\":{\"count\":3,\"on\":2,\"missing\":0}}]}");
+    CHECK(ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"can_on_off\":true,\"group\":{\"count\":3,\"on\":3,\"missing\":0}}]}");
+    CHECK(!ui_taps_pending(0) && ui_tap(0)->state == TAP_NONE);
+    // Turn off: done only when none is on.
+    CHECK(ui_taps_tap(0, TAP_SET, 0, 0) != NULL && ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"can_on_off\":true,\"group\":{\"count\":3,\"on\":1,\"missing\":0}}]}");
+    CHECK(ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":false,\"can_on_off\":true,\"group\":{\"count\":3,\"on\":0,\"missing\":0}}]}");
+    CHECK(!ui_taps_pending(0) && ui_tap(0)->state == TAP_NONE);
+    // A member that doesn't answer is not waited for: 2 of 3 answer, both on.
+    CHECK(ui_taps_tap(0, TAP_SET, 1, 0) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"can_on_off\":true,\"group\":{\"count\":3,\"on\":2,\"missing\":1}}]}");
+    CHECK(!ui_taps_pending(0));
+    // Nobody answers: it stays pending and times out as "No response".
+    CHECK(ui_taps_tap(0, TAP_SET, 0, 0) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":null,\"link\":\"unreachable\",\"can_on_off\":true,"
+               "\"group\":{\"count\":3,\"on\":0,\"missing\":3}}]}");
+    CHECK(ui_taps_pending(0));
+    s_now += TAP_PENDING_MS;
+    CHECK(ui_taps_tick() == 1 && ui_tap(0)->state == TAP_FAILED && !ui_tap(0)->refused);
+    // Brightness and colour confirm as for a light.
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"brightness\":60,\"can_color\":true,\"can_on_off\":true,"
+               "\"group\":{\"count\":2,\"on\":2,\"missing\":0}}]}");
+    CHECK(ui_taps_tap(0, TAP_BRI, -1, 30) != NULL && ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"brightness\":30,\"can_on_off\":true,"
+               "\"group\":{\"count\":2,\"on\":2,\"missing\":0}}]}");
+    CHECK(!ui_taps_pending(0));
+    CHECK(ui_taps_tap(0, TAP_RGB, -1, 0xFF7A00) != NULL && ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"color\":\"#FF7A00\",\"can_on_off\":true,"
+               "\"group\":{\"count\":2,\"on\":2,\"missing\":0}}]}");
+    CHECK(!ui_taps_pending(0));
+}
+
+// Hide / show: pending until a later `all` shows the asked `hidden`; "No response" after 5 s.
+static const char *ALL_SHOWN =
+    "{\"lights\":[{\"id\":\"desk\",\"on\":true},{\"id\":\"mom\",\"on\":false}],"
+    "\"all\":[{\"id\":\"desk\",\"name\":\"Desk\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"mom\",\"name\":\"Mom\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"dad\",\"name\":\"Dad\",\"hidden\":true,\"group\":false}]}";
+static const char *ALL_MOM_HIDDEN =
+    "{\"lights\":[{\"id\":\"desk\",\"on\":true}],"
+    "\"all\":[{\"id\":\"desk\",\"name\":\"Desk\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"mom\",\"name\":\"Mom\",\"hidden\":true,\"group\":false},"
+    "{\"id\":\"dad\",\"name\":\"Dad\",\"hidden\":true,\"group\":false}]}";
+
+static void test_visibility_taps(void)
+{
+    reset();
+    CHECK(!g_ui.has_light_entries);
+    lights_msg("{\"lights\":[{\"id\":\"desk\"}]}");
+    CHECK(!g_ui.has_light_entries && g_ui.n_light_entries == 0);  // no `all`: no Edit
+    lights_msg(ALL_SHOWN);
+    CHECK(g_ui.has_light_entries && g_ui.n_light_entries == 3 && g_ui.light_entries[2].hidden);
+    CHECK(ui_taps_set_hidden(3, true) == NULL && ui_taps_set_hidden(-1, true) == NULL);  // no such entry
+    CHECK(ui_taps_set_hidden(0, false) == NULL && !ui_taps_busy());                      // already as asked
+    const char *act = ui_taps_set_hidden(1, true);
+    CHECK(act && strcmp(act, "mom:hide") == 0 && ui_vis_pending(1) && !ui_vis_pending(0) && ui_taps_busy());
+    CHECK(ui_taps_set_hidden(1, true) == NULL);  // a double tap is one request
+    lights_msg(ALL_SHOWN);                       // the old list again: still waiting
+    CHECK(ui_vis_pending(1));
+    lights_msg(ALL_MOM_HIDDEN);
+    CHECK(!ui_vis_pending(1) && ui_vis_tap(1)->state == TAP_NONE && !ui_taps_busy());
+
+    // Nothing comes: "No response" after 5 s, gone after 6 more; the model still says what the companion said.
+    act = ui_taps_set_hidden(1, false);
+    CHECK(act && strcmp(act, "mom:show") == 0);
+    s_now += TAP_PENDING_MS - 1;
+    CHECK(ui_taps_tick_visibility() == 0 && ui_vis_pending(1));
+    s_now += 1;
+    CHECK(ui_taps_tick_visibility() == 2 && ui_vis_tap(1)->state == TAP_FAILED && !ui_vis_tap(1)->refused);
+    CHECK(g_ui.light_entries[1].hidden && ui_taps_busy());
+    s_now += TAP_FAILED_MS;
+    CHECK(ui_taps_tick_visibility() == 2 && !ui_taps_busy());
+
+    // A refusal ("board full") fails it at once, with the companion's reason, and counts for pages.
+    CHECK(ui_taps_set_hidden(1, false) != NULL);
+    uint32_t refusals = ui_taps_refusals();
+    ui_action_result_t res = {.kind = UI_ACT_LIGHT, .ok = false};
+    snprintf(res.id, sizeof(res.id), "%s", "mom:show");
+    snprintf(res.error, sizeof(res.error), "%s", "board full");
+    ui_taps_refuse(&res);
+    CHECK(ui_vis_tap(1)->state == TAP_FAILED && ui_vis_tap(1)->refused && !strcmp(ui_vis_tap(1)->reason, "board full"));
+    CHECK(ui_taps_refusals() == refusals + 1);
+
+    // The entry gone from a later list, or `all` gone altogether, or the computer leaving: dropped.
+    reset();
+    lights_msg(ALL_SHOWN);
+    CHECK(ui_taps_set_hidden(2, false) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"desk\"}],\"all\":[{\"id\":\"desk\",\"name\":\"Desk\"}]}");
+    CHECK(!ui_taps_busy());
+    lights_msg(ALL_SHOWN);
+    CHECK(ui_taps_set_hidden(2, false) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"desk\"}]}");
+    CHECK(!ui_taps_busy() && !g_ui.has_light_entries);
+    lights_msg(ALL_SHOWN);
+    CHECK(ui_taps_set_hidden(2, false) != NULL);
+    ui_model_forget_pc();
+    CHECK(!ui_taps_busy() && !g_ui.has_light_entries && g_ui.n_light_entries == 0);
+    // An empty `all` from a companion that takes hide / show still counts as having entries.
+    lights_msg("{\"lights\":[],\"all\":[]}");
+    CHECK(g_ui.has_light_entries && g_ui.n_light_entries == 0);
+}
+
 // A scene the light doesn't have is refused before the tap waiting on that light changes.
 static void test_tap_bad_scene(void)
 {
@@ -546,6 +665,8 @@ int main(void)
     test_taps();
     test_countdown_next();
     test_tap_bad_scene();
+    test_group_taps();
+    test_visibility_taps();
     test_forget_pc();
     printf("model tests passed (%d checks)\n", checks);
     return 0;

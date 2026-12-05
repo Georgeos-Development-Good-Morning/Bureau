@@ -8,6 +8,9 @@
 // the pending look on top of it. The pages only call this and draw; none of them keeps the
 // state, so a tap made on Home reads the same on the Lights page.
 //
+// Hiding and showing (Edit on the Lights page) is a second, smaller ledger keyed by the entry's
+// index in g_ui.light_entries: ui_set_light_entries() settles it, the same refusals and timeout.
+//
 // Wiring: ui_set_lights() settles, ui_action_result() refuses, ui_model_forget_pc() clears;
 // whoever owns a timer calls ui_taps_tick() a few times a second while ui_taps_busy().
 #pragma once
@@ -71,3 +74,29 @@ uint32_t ui_taps_refusals(void);
 uint8_t ui_taps_tick(void);
 // The computer went away: nothing is pending any more.
 void ui_taps_clear(void);
+
+// ---- hide / show of an entry (g_ui.light_entries[i]) ------------------------------------------
+typedef struct {
+    char id[24];                // the entry it was asked of
+    uint8_t state;              // TAP_NONE, TAP_PENDING or TAP_FAILED
+    bool want_hidden;           // what it asked for
+    bool refused;               // the companion said no (action_result), not a timeout
+    uint32_t at;
+    char sent[UI_ACT_ID_LEN];   // "desk:hide", to match its action_result
+    char reason[UI_ACT_ERROR_LEN];
+} ui_vis_tap_t;
+
+// Entry i's request (state TAP_NONE when none; never NULL for 0 <= i < UI_MAX_LIGHT_ENTRIES).
+const ui_vis_tap_t *ui_vis_tap(int i);
+bool ui_vis_pending(int i);
+// Hide (hidden = true) or show entry i. Returns the action ("desk:hide") for
+// hub_session_send_action("light", ...), valid until the next call, or NULL: no such entry, it
+// already is as asked, or the same request is already pending.
+const char *ui_taps_set_hidden(int i, bool hidden);
+// A later entries list shows the entry as asked: settled. An entry no longer listed is dropped.
+// Returns a bit per entry that changed. Called by ui_set_light_entries().
+uint16_t ui_taps_settle_visibility(void);
+// Pending requests time out ("No response", TAP_FAILED_MS) and outcomes expire. Returns the bits.
+// A refused hide/show (`action_result`, "board full") is taken by ui_taps_refuse(), which also
+// counts it in ui_taps_refusals().
+uint16_t ui_taps_tick_visibility(void);

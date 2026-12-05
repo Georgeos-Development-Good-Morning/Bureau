@@ -180,6 +180,7 @@ typedef struct {
 
 // Lights. See `lights` in PROTOCOL.md.
 #define UI_MAX_LIGHTS 6
+#define UI_GROUP_MAX  8  // members in a group
 
 // Why a light's state is unknown (on == -1), when the companion says.
 enum { UI_LINK_OK, UI_LINK_SEARCHING, UI_LINK_UNREACHABLE };
@@ -206,7 +207,20 @@ typedef struct {
     ui_light_scene_t scenes[UI_LIGHT_SCENES];
     int n_scenes;
     bool bluetooth;  // reached through the computer's Bluetooth (`via` in PROTOCOL.md): different hints
+    // A group (`group` in PROTOCOL.md): an entry the companion switches as one. group_count is 0
+    // for a plain light, else 1-8 members; group_on of them are on, group_missing don't answer
+    // (group_on + group_missing <= group_count).
+    uint8_t group_count, group_on, group_missing;
 } ui_light_t;
+
+// Every entry the companion knows, shown or hidden (`all` in PROTOCOL.md). RAM only, never NVS.
+#define UI_MAX_LIGHT_ENTRIES 16
+typedef struct {
+    char id[24];
+    char name[32];
+    bool hidden;  // not on the board's Lights page
+    bool group;
+} ui_light_entry_t;
 
 // Agenda: days until events, and whether websites are up.
 #define UI_MAX_COUNTDOWNS 6
@@ -337,6 +351,10 @@ void ui_platform_restart(void);
 // NULL empties the GitHub tab.
 void ui_set_github(const ui_github_t *g);
 void ui_set_lights(const ui_light_t *lights, int n);
+// `all` of the same `lights` message: n entries, or n < 0 when the message had none (a companion
+// that takes no hide/show: the page shows no Edit button). Settles pending hide/show taps. Sends
+// no event: call it just before ui_set_lights(), which does.
+void ui_set_light_entries(const ui_light_entry_t *entries, int n);
 // NULL empties the Transit tab (for example when the computer goes away).
 void ui_set_transit(const ui_transit_t *t);
 // NULL clears it (no usage, no sessions). Ages keep advancing on the board between messages.
