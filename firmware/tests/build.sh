@@ -63,6 +63,8 @@ gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../
     -o build/test_agents
 # When the board is quiet, asleep or lit (main/ui_screen.c: no LVGL, the time is the test's).
 gcc $FLAGS test_screen.c ../main/ui_screen.c -o build/test_screen
+# The web server's socket table: generations, deadlines, a full table (main/hub_sockets.c).
+gcc $FLAGS test_sockets.c ../main/hub_sockets.c -o build/test_sockets
 # The hub session: sign-in, pauses, pairing, takeover, stale sends (main/hub_session.c), with the
 # transport, pairing storage and the UI held in memory by the test.
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST -DPAIR_HOST_TEST test_session.c ../main/hub_session.c ../main/hub_messages.c \
@@ -85,6 +87,7 @@ build/test_model
 build/test_actions
 build/test_agents
 build/test_screen
+build/test_sockets
 build/test_session
 build/test_fixtures
 build/test_tls_identity
