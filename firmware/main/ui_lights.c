@@ -524,11 +524,12 @@ void ui_lights_colors(int i)
 // answer and tick; closed when the entries go (the computer left).
 #define EDIT_W     720
 #define EDIT_ROW_H UI_TAP_L
-#define EDIT_LIST_H 312  // a longer list scrolls
+#define EDIT_LIST_H 330  // a longer list scrolls
 static lv_obj_t *s_edit, *s_edit_list, *s_edit_line, *s_edit_none;
 static struct {
     lv_obj_t *row, *name, *detail, *sw;
     char id[24];
+    bool pending;  // as last painted: ui_pending is only called on a change
 } s_er[UI_MAX_LIGHT_ENTRIES];
 static int s_edit_n;
 
@@ -587,6 +588,7 @@ static void edit_rows_build(void)
     for (int k = 0; k < s_edit_n; k++) {
         const ui_light_entry_t *en = &g_ui.light_entries[k];
         snprintf(s_er[k].id, sizeof(s_er[k].id), "%s", en->id);
+        s_er[k].pending = false;
         lv_obj_t *row = ui_list_row(s_edit_list, en->name, edit_row_cb, (void *)(intptr_t)k);
         s_er[k].row = row;
         s_er[k].name = ui_row_title(row);
@@ -633,7 +635,10 @@ static void edit_paint(void)
         bool dim = full && !shows;  // switching it on would be the 7th
         blocked |= dim;
         ui_toggle_set(s_er[k].sw, shows);
-        ui_pending(s_er[k].sw, pending);
+        if (pending != s_er[k].pending) {
+            s_er[k].pending = pending;
+            ui_pending(s_er[k].sw, pending);
+        }
         lv_obj_set_style_opa(s_er[k].sw, dim ? LV_OPA_40 : LV_OPA_COVER, 0);
         ui_text_color(s_er[k].name, dim ? TK.text3 : TK.text);
         char buf[48] = "";
