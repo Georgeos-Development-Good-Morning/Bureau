@@ -4,6 +4,7 @@
 pub mod assemble;
 pub mod claude_hook;
 pub mod console;
+pub mod debug;
 pub mod doctor;
 pub mod firmware;
 pub mod github_http;

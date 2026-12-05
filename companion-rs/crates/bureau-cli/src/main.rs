@@ -58,6 +58,17 @@ enum Command {
     },
     /// The board's memory, uptime and Wi-Fi, from its last report
     BoardInfo,
+    /// Save what the board's screen shows (needs Debug pages on, in its Settings)
+    Screenshot {
+        /// Where to save it (default bureau-screenshot-<time>.png)
+        out: Option<std::path::PathBuf>,
+    },
+    /// The board's frame timing, touch, memory and stack numbers (needs Debug pages on)
+    Perf {
+        /// Print the board's JSON as it is
+        #[arg(long)]
+        json: bool,
+    },
     /// Check GitHub Releases for a newer installer (asks before installing)
     SelfUpdate {
         /// Only say whether there is one
@@ -159,6 +170,10 @@ async fn real_main() -> std::process::ExitCode {
             force,
             no_verify,
         }) => update_command(&dir, &host, port, &file, force, !no_verify).await,
+        Some(Command::Screenshot { out }) => {
+            debug_command(&dir, &host, port, Debug::Screenshot(out)).await
+        }
+        Some(Command::Perf { json }) => debug_command(&dir, &host, port, Debug::Perf(json)).await,
         Some(Command::CheckUpdate { board_version }) => {
             let get = match github_http::GithubHttp::new() {
                 Ok(g) => g,
@@ -234,6 +249,37 @@ async fn pair_command(
         )))
     };
     exit_code(pair::run(&options, dir, &keyring, &mut console::Stdio, &find).await)
+}
+
+enum Debug {
+    Screenshot(Option<std::path::PathBuf>),
+    Perf(bool),
+}
+
+/// Signs in with the saved credentials and runs one of the board's debug-page commands.
+async fn debug_command(
+    dir: &std::path::Path,
+    host: &str,
+    port: u16,
+    what: Debug,
+) -> std::process::ExitCode {
+    let creds = match credentials::load(dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("credentials: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let token = creds.token.expose().to_string();
+    let http = bureau_core::boardhttp::BoardHttp::new(host, port, creds);
+    let con = &mut console::Stdio;
+    exit_code(match what {
+        Debug::Screenshot(out) => {
+            let now = board_info::unix_now();
+            bureau_cli::debug::screenshot(&http, &token, out.as_deref(), now, con).await
+        }
+        Debug::Perf(json) => bureau_cli::debug::perf(&http, &token, json, con).await,
+    })
 }
 
 async fn update_command(
