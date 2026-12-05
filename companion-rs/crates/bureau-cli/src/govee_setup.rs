@@ -86,7 +86,11 @@ pub fn make_id(name: &str, taken: &[String]) -> String {
     }
     base.truncate(24);
     let base = base.trim_matches('-').to_string();
-    let base = if base.is_empty() { "light".into() } else { base };
+    let base = if base.is_empty() {
+        "light".into()
+    } else {
+        base
+    };
     let (mut id, mut n) = (base.clone(), 2);
     while taken.contains(&id) {
         id = format!("{base}-{n}");
@@ -140,7 +144,10 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
         Ok(b) => String::from_utf8_lossy(&b).into_owned(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
         Err(e) => {
-            con.say(&format!("can't read {}: {e}; nothing was changed", path.display()));
+            con.say(&format!(
+                "can't read {}: {e}; nothing was changed",
+                path.display()
+            ));
             return 0;
         }
     };
@@ -289,13 +296,19 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
     if let Err(e) = new_text.parse::<toml::Table>() {
         con.say(&format!(
             "couldn't write a valid {} ({}); nothing was changed",
-            path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
+            path.file_name()
+                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
             e.message()
         ));
         return 0;
     }
-    if let Err(e) = atomic::refuse_link(path).and_then(|()| atomic::write(path, new_text.as_bytes())) {
-        con.say(&format!("can't write {}: {e}; nothing was changed", path.display()));
+    if let Err(e) =
+        atomic::refuse_link(path).and_then(|()| atomic::write(path, new_text.as_bytes()))
+    {
+        con.say(&format!(
+            "can't write {}: {e}; nothing was changed",
+            path.display()
+        ));
         return 0;
     }
     con.say(&format!(
@@ -412,7 +425,10 @@ mod tests {
             &mut con,
         );
         let out = con.output();
-        assert!(out.contains("192.168.1.9      model H6008    device 1F:80:C5"), "{out}");
+        assert!(
+            out.contains("192.168.1.9      model H6008    device 1F:80:C5"),
+            "{out}"
+        );
         assert!(out.contains("signal -50 dBm  (Strip)"), "{out}");
         assert!(!out.contains('\x1b') && !out.contains('\r'));
         let mut con = Script::default();
@@ -443,13 +459,20 @@ mod tests {
         assert_eq!(list[0]["id"].as_str(), Some("desk-lamp"));
         assert_eq!(list[0]["kind"].as_str(), Some("govee"));
         assert_eq!(list[0]["device"].as_str(), Some("1F:80:C5:32:32:36:72:4E"));
-        assert!(!list[0].contains_key("ip"), "by device id, never the address");
+        assert!(
+            !list[0].contains_key("ip"),
+            "by device id, never the address"
+        );
         assert_eq!(list[1]["kind"].as_str(), Some("govee-ble"));
         assert_eq!(list[1]["address"].as_str(), Some("A4:C1:38:12:34:56"));
         assert_eq!(list[1]["sku"].as_str(), Some("H6102"));
         assert!(list[1]["name"].as_str().unwrap().len() <= 31);
         assert!(con.output().contains("shortened"), "{}", con.output());
-        assert!(con.output().contains("added 2 lights to"), "{}", con.output());
+        assert!(
+            con.output().contains("added 2 lights to"),
+            "{}",
+            con.output()
+        );
         // The board's own config is still readable by the companion.
         assert!(bureau_core::config::parse(&text).is_ok());
     }
@@ -480,7 +503,10 @@ mod tests {
         assert_eq!(n, 0);
         let out = con.output();
         assert!(out.contains("already set up as 'a'"), "{out}");
-        assert!(out.contains("set up as 'b' by address") && out.contains("device = \"CC:DD\""), "{out}");
+        assert!(
+            out.contains("set up as 'b' by address") && out.contains("device = \"CC:DD\""),
+            "{out}"
+        );
         assert!(out.contains("already set up as 'c'"), "{out}");
         assert!(out.contains("as 'a' over the LAN"), "{out}");
         assert!(out.contains("nothing added"), "{out}");
@@ -494,18 +520,34 @@ mod tests {
         let path = dir.path().join("config.toml");
         std::fs::write(&path, "[board\nhost =").unwrap();
         let mut con = Script::typing(&["x"]);
-        assert_eq!(add_lights(&[lan("10.0.0.1", "AA", "H")], &path, &mut con), 0);
-        assert!(con.output().contains("isn't valid TOML"), "{}", con.output());
+        assert_eq!(
+            add_lights(&[lan("10.0.0.1", "AA", "H")], &path, &mut con),
+            0
+        );
+        assert!(
+            con.output().contains("isn't valid TOML"),
+            "{}",
+            con.output()
+        );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "[board\nhost =");
 
         let mut six = String::new();
         for n in 0..MAX_LIGHTS {
-            six.push_str(&format!("[[lights]]\nid = \"l{n}\"\nkind = \"apple\"\nshortcut = \"s\"\n"));
+            six.push_str(&format!(
+                "[[lights]]\nid = \"l{n}\"\nkind = \"apple\"\nshortcut = \"s\"\n"
+            ));
         }
         std::fs::write(&path, &six).unwrap();
         let mut con = Script::typing(&["x"]);
-        assert_eq!(add_lights(&[lan("10.0.0.1", "AA", "H")], &path, &mut con), 0);
-        assert!(con.output().contains("the board shows up to 6 lights"), "{}", con.output());
+        assert_eq!(
+            add_lights(&[lan("10.0.0.1", "AA", "H")], &path, &mut con),
+            0
+        );
+        assert!(
+            con.output().contains("the board shows up to 6 lights"),
+            "{}",
+            con.output()
+        );
         assert!(con.asked.is_empty());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), six);
     }
@@ -515,12 +557,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("sub").join("config.toml");
         let mut con = Script::typing(&["Kid's \"lamp\"\\"]);
-        assert_eq!(add_lights(&[lan("10.0.0.1", "AA:01", "H")], &path, &mut con), 1);
+        assert_eq!(
+            add_lights(&[lan("10.0.0.1", "AA:01", "H")], &path, &mut con),
+            1
+        );
         let list = lights(&path);
         assert_eq!(list[0]["name"].as_str(), Some("Kid's \"lamp\"\\"));
         // Running again with the same light says it is known.
         let mut con = Script::default();
-        assert_eq!(add_lights(&[lan("10.0.0.1", "AA:01", "H")], &path, &mut con), 0);
+        assert_eq!(
+            add_lights(&[lan("10.0.0.1", "AA:01", "H")], &path, &mut con),
+            0
+        );
         assert!(con.output().contains("already set up"));
     }
 
@@ -548,10 +596,19 @@ mod tests {
         assert_eq!(run(true, &path, &ok, &mut con), 0);
         assert_eq!(lights(&path)[0]["id"].as_str(), Some("desk"));
 
-        let none = || Ok(ScanOutcome { lights: vec![], sent: 0 });
+        let none = || {
+            Ok(ScanOutcome {
+                lights: vec![],
+                sent: 0,
+            })
+        };
         let mut con = Script::default();
         assert_eq!(run(false, &path, &none, &mut con), 0);
-        assert!(con.output().contains("no scan went out"), "{}", con.output());
+        assert!(
+            con.output().contains("no scan went out"),
+            "{}",
+            con.output()
+        );
         assert!(con.output().contains("LAN Control"));
 
         let held = || Err(std::io::Error::from(std::io::ErrorKind::AddrInUse));

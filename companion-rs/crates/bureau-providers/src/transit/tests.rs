@@ -1221,9 +1221,10 @@ fn find_stops_stops_when_the_months_calls_are_spent_and_never_leaks_the_key() {
         ..config(r.dir.path())
     };
     let app = TransitApp::new(cfg, r.web.clone(), r.clock.clone());
-    r.web.queue(Ok(json!({"stops": [{"global_stop_id": "STM:1"}]})
-        .to_string()
-        .into_bytes()));
+    r.web
+        .queue(Ok(json!({"stops": [{"global_stop_id": "STM:1"}]})
+            .to_string()
+            .into_bytes()));
     let e = find_stops(&app, 1.0, 2.0, 400).unwrap_err();
     assert!(e.contains("monthly budget exhausted"), "{e}");
     assert_eq!(r.web.calls(), 1, "the second call was not made");

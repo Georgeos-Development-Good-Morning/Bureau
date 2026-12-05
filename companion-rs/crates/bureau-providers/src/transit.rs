@@ -1075,11 +1075,7 @@ impl TransitApp {
     }
 
     /// One GET of the API: the reply's body.
-    fn request_body(
-        &self,
-        endpoint: &str,
-        params: &[(&str, String)],
-    ) -> Result<Vec<u8>, Failure> {
+    fn request_body(&self, endpoint: &str, params: &[(&str, String)]) -> Result<Vec<u8>, Failure> {
         let query: Vec<String> = params
             .iter()
             .map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v)))

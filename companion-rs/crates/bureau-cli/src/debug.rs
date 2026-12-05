@@ -58,10 +58,7 @@ async fn get(
         }
     };
     if reply.status != 200 {
-        let why = printable(
-            &scrub(&String::from_utf8_lossy(&reply.body), &[token]),
-            200,
-        );
+        let why = printable(&scrub(&String::from_utf8_lossy(&reply.body), &[token]), 200);
         let hint = if reply.status == 403 {
             format!(" ({NOT_ON})")
         } else {
@@ -109,8 +106,9 @@ fn valid_bmp(bmp: &[u8]) -> bool {
 fn bmp_to_png(bmp: &[u8]) -> Option<Vec<u8>> {
     use image::ImageEncoder;
     let mut rgb = Vec::with_capacity(WIDTH * HEIGHT * 3);
-    for px in bmp[BMP_HEADER..].chunks_exact(2) {
-        let v = u16::from_le_bytes([px[0], px[1]]);
+    let (pixels, _) = bmp[BMP_HEADER..].as_chunks::<2>();
+    for px in pixels {
+        let v = u16::from_le_bytes(*px);
         let (r, g, b) = ((v >> 11) & 0x1F, (v >> 5) & 0x3F, v & 0x1F);
         // Bits repeated into the low ones, so full scale is 255.
         rgb.push(((r << 3) | (r >> 2)) as u8);
@@ -179,7 +177,9 @@ pub async fn screenshot(
 /// `1,234` of a whole number, `1,234.5` of one with a fraction digit (Python's `{:,}` / `{:,.1f}`).
 fn grouped(text: &str) -> String {
     let (sign, rest) = text.strip_prefix('-').map_or(("", text), |r| ("-", r));
-    let (whole, frac) = rest.split_once('.').map_or((rest, None), |(w, f)| (w, Some(f)));
+    let (whole, frac) = rest
+        .split_once('.')
+        .map_or((rest, None), |(w, f)| (w, Some(f)));
     let mut out = String::from(sign);
     for (i, c) in whole.chars().enumerate() {
         if i > 0 && (whole.len() - i) % 3 == 0 {
@@ -270,7 +270,10 @@ pub fn format_perf(d: &Map<String, Value>) -> String {
             n(t.get("last_age_s"))
         )
     } else {
-        format!("touch        {} presses; none since boot", n(t.get("count")))
+        format!(
+            "touch        {} presses; none since boot",
+            n(t.get("count"))
+        )
     });
     lines.push(format!(
         "internal RAM {} free, lowest {}, largest block {}",
@@ -315,12 +318,7 @@ fn pretty_ascii(v: &Value) -> String {
 }
 
 /// `bureau perf [--json]`: returns the exit code.
-pub async fn perf(
-    http: &BoardHttp,
-    token: &str,
-    as_json: bool,
-    con: &mut dyn Console,
-) -> i32 {
+pub async fn perf(http: &BoardHttp, token: &str, as_json: bool, con: &mut dyn Console) -> i32 {
     let Some(body) = get(http, token, "/debug/perf", MAX_JSON, con).await else {
         return 1;
     };
@@ -491,7 +489,11 @@ mod tests {
         );
         let img = image::open(&out).unwrap().to_rgb8();
         assert_eq!(img.dimensions(), (800, 480));
-        assert_eq!(img.get_pixel(0, 0).0, [255, 0, 0], "red, top-left (top-down)");
+        assert_eq!(
+            img.get_pixel(0, 0).0,
+            [255, 0, 0],
+            "red, top-left (top-down)"
+        );
         assert_eq!(img.get_pixel(799, 479).0, [0, 0, 255]);
         assert!(con.output().contains("saved"), "{}", con.output());
         assert!(!con.output().contains(TOKEN));
@@ -527,8 +529,14 @@ mod tests {
         let (on, _) = board(true, bmp, vec![]).await;
         let mut con = Script::default();
         assert_eq!(
-            screenshot(&http(on.port, "wrong-token"), "wrong-token", Some(&out), 0.0, &mut con)
-                .await,
+            screenshot(
+                &http(on.port, "wrong-token"),
+                "wrong-token",
+                Some(&out),
+                0.0,
+                &mut con
+            )
+            .await,
             1
         );
         assert!(con.output().contains("401"), "{}", con.output());
@@ -570,14 +578,29 @@ mod tests {
     async fn perf_prints_the_numbers_as_text() {
         let (server, _) = board(true, vec![], perf_json().to_string().into_bytes()).await;
         let mut con = Script::default();
-        assert_eq!(perf(&http(server.port, TOKEN), TOKEN, false, &mut con).await, 0);
+        assert_eq!(
+            perf(&http(server.port, TOKEN), TOKEN, false, &mut con).await,
+            0
+        );
         let out = con.output();
-        assert!(out.contains("firmware     1.2.3   up 3,600 s   reset poweron"), "{out}");
-        assert!(out.contains("frames       2.5 fps over 10 s (25 refreshes; 900 since boot)"), "{out}");
-        assert!(out.contains("refresh    avg 12.0 ms   max 41.0 ms"), "{out}");
+        assert!(
+            out.contains("firmware     1.2.3   up 3,600 s   reset poweron"),
+            "{out}"
+        );
+        assert!(
+            out.contains("frames       2.5 fps over 10 s (25 refreshes; 900 since boot)"),
+            "{out}"
+        );
+        assert!(
+            out.contains("refresh    avg 12.0 ms   max 41.0 ms"),
+            "{out}"
+        );
         assert!(out.contains("30 areas, 400 KiB"), "{out}");
         assert!(out.contains("last at (400, 240), 7 s ago"), "{out}");
-        assert!(out.contains("internal RAM 87.9 KiB free, lowest 78.1 KiB"), "{out}");
+        assert!(
+            out.contains("internal RAM 87.9 KiB free, lowest 78.1 KiB"),
+            "{out}"
+        );
         assert!(out.contains("PSRAM        4,882.8 KiB free"), "{out}");
         assert!(out.contains("LVGL objects 321   Wi-Fi -60 dBm"), "{out}");
     }
@@ -586,7 +609,10 @@ mod tests {
     fn missing_or_odd_values_show_as_a_dash_never_zero() {
         let d = json!({"firmware": "1", "frames": {"fps": "fast", "count": 2.5}, "rssi": null});
         let text = format_perf(d.as_object().unwrap());
-        assert!(text.contains("frames       \u{2014} fps over \u{2014} s (\u{2014} refreshes"), "{text}");
+        assert!(
+            text.contains("frames       \u{2014} fps over \u{2014} s (\u{2014} refreshes"),
+            "{text}"
+        );
         assert!(text.contains("none since boot"), "{text}");
         assert!(text.contains("internal RAM \u{2014} free"), "{text}");
         assert!(text.contains("Wi-Fi \u{2014} dBm"), "{text}");
@@ -598,7 +624,10 @@ mod tests {
         data["firmware"] = json!(format!("1.2.3 {TOKEN} \u{e9}\u{1f600}"));
         let (server, _) = board(true, vec![], data.to_string().into_bytes()).await;
         let mut con = Script::default();
-        assert_eq!(perf(&http(server.port, TOKEN), TOKEN, true, &mut con).await, 0);
+        assert_eq!(
+            perf(&http(server.port, TOKEN), TOKEN, true, &mut con).await,
+            0
+        );
         let out = con.output();
         assert!(out.is_ascii(), "{out}");
         assert!(out.contains("\\u00e9\\ud83d\\ude00"), "{out}");
@@ -610,7 +639,10 @@ mod tests {
     async fn perf_that_is_not_a_json_object_is_refused() {
         let (server, _) = board(true, vec![], b"[1,2]".to_vec()).await;
         let mut con = Script::default();
-        assert_eq!(perf(&http(server.port, TOKEN), TOKEN, false, &mut con).await, 1);
+        assert_eq!(
+            perf(&http(server.port, TOKEN), TOKEN, false, &mut con).await,
+            1
+        );
         assert!(con.output().contains("not the numbers expected"));
     }
 
@@ -618,6 +650,8 @@ mod tests {
     fn the_default_name_is_stamped_with_the_time() {
         let name = default_name(1_800_000_000.0);
         assert!(name.starts_with("bureau-screenshot-20"), "{name}");
-        assert!(name.ends_with(".png") && name.len() == "bureau-screenshot-20261205-143000.png".len());
+        assert!(
+            name.ends_with(".png") && name.len() == "bureau-screenshot-20261205-143000.png".len()
+        );
     }
 }

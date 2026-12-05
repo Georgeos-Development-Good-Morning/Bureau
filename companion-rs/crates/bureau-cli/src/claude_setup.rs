@@ -285,8 +285,7 @@ pub fn is_ours(handler: &Value, action: &str) -> bool {
     if action != STATUS_ACTION || args.first().map(String::as_str) != Some(action) {
         return false;
     }
-    (args.len() == 3 && args[1] == "--then")
-        || (args.len() == 2 && args[1].starts_with("--then="))
+    (args.len() == 3 && args[1] == "--then") || (args.len() == 2 && args[1].starts_with("--then="))
 }
 
 /// The wrapped command in `... claude-statusline --then '<cmd>'`, if any.
@@ -704,10 +703,12 @@ pub fn run(r: &Run<'_>, con: &mut dyn Console) -> i32 {
             con.say(
                 "\nMerge this into your settings.json (or run `bureau claude-setup --write`):\n",
             );
-            let text =
-                serde_json::to_string_pretty(&snippet(r.hook_cmd, r.status_cmd)).unwrap_or_default();
+            let text = serde_json::to_string_pretty(&snippet(r.hook_cmd, r.status_cmd))
+                .unwrap_or_default();
             con.say(&text);
-            con.say(&format!("\nThen turn it on in Bureau's config.toml:\n\n{ENABLE_HINT}"));
+            con.say(&format!(
+                "\nThen turn it on in Bureau's config.toml:\n\n{ENABLE_HINT}"
+            ));
         }
         return 0;
     }
@@ -757,7 +758,12 @@ mod tests {
         assert_eq!(hook, "/opt/bureau/bureau-cli claude-hook");
         let (new, _) = merge(&json!({}), &hook, &stat).unwrap();
         assert_eq!(new, snippet(&hook, &stat));
-        let events: Vec<&str> = new["hooks"].as_object().unwrap().keys().map(String::as_str).collect();
+        let events: Vec<&str> = new["hooks"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
         assert_eq!(events, EVENTS);
         assert_eq!(new["hooks"]["Stop"][0]["hooks"][0]["timeout"], 5);
     }
@@ -772,7 +778,10 @@ mod tests {
         let (once, _) = merge(&settings, &hook, &stat).unwrap();
         let (twice, notes) = merge(&once, &hook, &stat).unwrap();
         assert_eq!(once, twice);
-        assert!(notes.contains(&"hooks: already installed".to_string()), "{notes:?}");
+        assert!(
+            notes.contains(&"hooks: already installed".to_string()),
+            "{notes:?}"
+        );
         assert_eq!(once["model"], "opus");
         assert_eq!(once["hooks"]["Stop"][0], json!({"hooks": [mine]}));
         assert_eq!(once["hooks"]["Stop"].as_array().unwrap().len(), 2);
@@ -787,7 +796,12 @@ mod tests {
         let settings = json!({"statusLine": {"type": "command", "command": "~/bin/line.sh --x 'a b'", "padding": 0}});
         let (new, notes) = merge(&settings, &hook, &stat).unwrap();
         assert_eq!(new["statusLine"]["padding"], 0);
-        assert!(new["statusLine"]["command"].as_str().unwrap().starts_with(&format!("{stat} --then ")));
+        assert!(
+            new["statusLine"]["command"]
+                .as_str()
+                .unwrap()
+                .starts_with(&format!("{stat} --then "))
+        );
         assert!(notes.iter().any(|n| n.contains("already have one")));
         let (again, _) = merge(&new, &hook, &stat).unwrap();
         assert_eq!(again["statusLine"], new["statusLine"], "not wrapped twice");
@@ -822,7 +836,10 @@ mod tests {
             assert_eq!(groups.len(), 1, "{ev} duplicated");
             assert_eq!(groups[0]["hooks"][0]["command"], new.0.as_str());
         }
-        assert_eq!(out["statusLine"]["command"], format!("{} --then my-line.sh", new.1));
+        assert_eq!(
+            out["statusLine"]["command"],
+            format!("{} --then my-line.sh", new.1)
+        );
         assert!(notes.iter().any(|n| n.contains("updated")));
         let (again, notes2) = merge(&out, &new.0, &new.1).unwrap();
         assert_eq!(again, out);
@@ -831,8 +848,14 @@ mod tests {
 
     #[test]
     fn windows_commands_are_plain_when_safe_and_quoted_only_when_they_must_be() {
-        let (hook, _) = commands(Path::new(r"C:\Users\Me\AppData\Local\Programs\Bureau\bureau-cli.exe"), true);
-        assert_eq!(hook, "C:/Users/Me/AppData/Local/Programs/Bureau/bureau-cli.exe claude-hook");
+        let (hook, _) = commands(
+            Path::new(r"C:\Users\Me\AppData\Local\Programs\Bureau\bureau-cli.exe"),
+            true,
+        );
+        assert_eq!(
+            hook,
+            "C:/Users/Me/AppData/Local/Programs/Bureau/bureau-cli.exe claude-hook"
+        );
         assert!(!windows_needs_git_bash(&hook));
         let (hook, _) = commands(Path::new(r"C:\Users\Me Too\Bureau\bureau-cli.exe"), true);
         assert_eq!(hook, "'C:/Users/Me Too/Bureau/bureau-cli.exe' claude-hook");
@@ -862,29 +885,73 @@ mod tests {
         let h = |c: &str| json!({"type": "command", "command": c});
         // Our own, and what the Python companion wrote.
         assert!(is_ours(&h("/x/bureau-cli claude-hook"), HOOK_ACTION));
-        assert!(is_ours(&h("C:/x/Bureau/BUREAU-CLI.EXE claude-hook"), HOOK_ACTION));
-        assert!(is_ours(&h("/x/py/bin/python -P -m bureau claude-hook"), HOOK_ACTION));
-        assert!(is_ours(&h(r#""/opt/a b/python3.13" -m bureau claude-hook"#), HOOK_ACTION));
-        assert!(is_ours(&h("/x/bureau-cli claude-statusline --then 'a b'"), STATUS_ACTION));
-        assert!(is_ours(&h("/x/bureau-cli claude-statusline --then=x"), STATUS_ACTION));
+        assert!(is_ours(
+            &h("C:/x/Bureau/BUREAU-CLI.EXE claude-hook"),
+            HOOK_ACTION
+        ));
+        assert!(is_ours(
+            &h("/x/py/bin/python -P -m bureau claude-hook"),
+            HOOK_ACTION
+        ));
+        assert!(is_ours(
+            &h(r#""/opt/a b/python3.13" -m bureau claude-hook"#),
+            HOOK_ACTION
+        ));
+        assert!(is_ours(
+            &h("/x/bureau-cli claude-statusline --then 'a b'"),
+            STATUS_ACTION
+        ));
+        assert!(is_ours(
+            &h("/x/bureau-cli claude-statusline --then=x"),
+            STATUS_ACTION
+        ));
         // Someone else's.
-        assert!(!is_ours(&h("sh wrapper.sh --label 'bureau claude-hook'"), HOOK_ACTION));
-        assert!(!is_ours(&h("python -m bureau claude-hook; other"), HOOK_ACTION));
-        assert!(!is_ours(&h("/x/bureau-cli claude-hook && other"), HOOK_ACTION));
+        assert!(!is_ours(
+            &h("sh wrapper.sh --label 'bureau claude-hook'"),
+            HOOK_ACTION
+        ));
+        assert!(!is_ours(
+            &h("python -m bureau claude-hook; other"),
+            HOOK_ACTION
+        ));
+        assert!(!is_ours(
+            &h("/x/bureau-cli claude-hook && other"),
+            HOOK_ACTION
+        ));
         assert!(!is_ours(&h("/x/bureau-cli claude-hook extra"), HOOK_ACTION));
         assert!(!is_ours(&h("/x/bureau-cli claude-statusline"), HOOK_ACTION));
-        assert!(!is_ours(&h("/x/bureau-cli claude-hook --then x"), HOOK_ACTION));
-        assert!(!is_ours(&h("python claude-hook"), HOOK_ACTION), "python without -m bureau");
-        assert!(!is_ours(&h("/x/bureau-cli 'claude-hook"), HOOK_ACTION), "unclosed quote");
-        assert!(!is_ours(&json!({"type": "http", "command": "/x/bureau-cli claude-hook"}), HOOK_ACTION));
+        assert!(!is_ours(
+            &h("/x/bureau-cli claude-hook --then x"),
+            HOOK_ACTION
+        ));
+        assert!(
+            !is_ours(&h("python claude-hook"), HOOK_ACTION),
+            "python without -m bureau"
+        );
+        assert!(
+            !is_ours(&h("/x/bureau-cli 'claude-hook"), HOOK_ACTION),
+            "unclosed quote"
+        );
+        assert!(!is_ours(
+            &json!({"type": "http", "command": "/x/bureau-cli claude-hook"}),
+            HOOK_ACTION
+        ));
         assert!(!is_ours(&json!({"command": 5}), HOOK_ACTION));
         assert!(!is_ours(&json!("bureau-cli claude-hook"), HOOK_ACTION));
         // A foreign handler sitting beside a legacy one of ours stays, ours is rewritten.
         let (hook, stat) = cmds();
         let wrapper = h("sh wrapper.sh --label 'bureau claude-hook'");
         let legacy = h(r#""/opt/a b/python3.13" -m bureau claude-hook"#);
-        let (merged, _) = merge(&json!({"hooks": {"Stop": [{"hooks": [legacy, wrapper]}]}}), &hook, &stat).unwrap();
-        assert_eq!(merged["hooks"]["Stop"][0]["hooks"][0]["command"], hook.as_str());
+        let (merged, _) = merge(
+            &json!({"hooks": {"Stop": [{"hooks": [legacy, wrapper]}]}}),
+            &hook,
+            &stat,
+        )
+        .unwrap();
+        assert_eq!(
+            merged["hooks"]["Stop"][0]["hooks"][0]["command"],
+            hook.as_str()
+        );
         assert_eq!(merged["hooks"]["Stop"][0]["hooks"][1], wrapper);
     }
 
@@ -897,8 +964,14 @@ mod tests {
         for text in ["a b", "it's", "x;y", "$HOME `x`", "tab\there", "", "é"] {
             assert_eq!(shell_split(&shell_quote(text), false).unwrap(), [text]);
         }
-        assert_eq!(shell_split("a 'b c' \"d\\\"e\" f\\ g", false).unwrap(), ["a", "b c", "d\"e", "f g"]);
-        assert_eq!(shell_split("a;b && c", true).unwrap(), ["a", ";", "b", "&&", "c"]);
+        assert_eq!(
+            shell_split("a 'b c' \"d\\\"e\" f\\ g", false).unwrap(),
+            ["a", "b c", "d\"e", "f g"]
+        );
+        assert_eq!(
+            shell_split("a;b && c", true).unwrap(),
+            ["a", ";", "b", "&&", "c"]
+        );
         assert_eq!(shell_split("a;b", false).unwrap(), ["a;b"]);
         assert_eq!(shell_split("a ''", false).unwrap(), ["a", ""]);
         assert!(shell_split("a 'b", false).is_none());
@@ -950,21 +1023,31 @@ mod tests {
         assert_eq!(code, 0);
         assert_eq!(std::fs::read_to_string(&path).unwrap(), original);
         assert!(!spool.exists());
-        assert!(out.contains("\"statusLine\"") && out.contains("[claude]"), "{out}");
+        assert!(
+            out.contains("\"statusLine\"") && out.contains("[claude]"),
+            "{out}"
+        );
 
         let (code, out) = go(&path, &spool, true, false);
         assert_eq!(code, 0, "{out}");
         let b = backups(dir.path());
         assert_eq!(b.len(), 1);
         assert_eq!(std::fs::read_to_string(&b[0]).unwrap(), original);
-        let written: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let written: Value =
+            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(written["theme"], "dark");
         assert!(written["statusLine"].is_object());
         assert!(std::fs::read_to_string(&path).unwrap().ends_with("}\n"));
         assert!(spool.is_dir());
         assert_eq!(status(&path).hooks, EVENTS);
         assert_eq!(status(&path).statusline, "bureau");
-        assert!(!std::fs::read_dir(dir.path()).unwrap().flatten().any(|e| e.file_name().to_string_lossy().starts_with('.')), "a temp file was left");
+        assert!(
+            !std::fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().starts_with('.')),
+            "a temp file was left"
+        );
 
         let (code, out) = go(&path, &spool, true, false); // nothing to change
         assert_eq!(code, 0);
@@ -1008,7 +1091,10 @@ mod tests {
         // A hooks of the wrong shape: refused, file untouched.
         std::fs::write(&path, "{\"hooks\": {\"Stop\": 3}}").unwrap();
         assert_eq!(go(&path, &spool, true, false).0, 1);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "{\"hooks\": {\"Stop\": 3}}");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "{\"hooks\": {\"Stop\": 3}}"
+        );
     }
 
     #[test]
@@ -1017,7 +1103,9 @@ mod tests {
         let path = dir.path().join("settings.json");
         std::fs::write(&path, "{}").unwrap();
         let stamp = crate::local_stamp(T0);
-        let taken = dir.path().join(format!("settings.json.bureau-backup-{stamp}"));
+        let taken = dir
+            .path()
+            .join(format!("settings.json.bureau-backup-{stamp}"));
         std::fs::write(&taken, "previous").unwrap();
         let made = backup(&path, T0).unwrap();
         assert_eq!(std::fs::read_to_string(&taken).unwrap(), "previous");
@@ -1061,9 +1149,17 @@ mod tests {
             return; // symbolic links aren't available to this user
         }
         write_json(&link, &json!({"env": {"K": "é"}})).unwrap();
-        assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert!(
+            std::fs::symlink_metadata(&link)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         let text = std::fs::read_to_string(&real).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), json!({"env": {"K": "é"}}));
+        assert_eq!(
+            serde_json::from_str::<Value>(&text).unwrap(),
+            json!({"env": {"K": "é"}})
+        );
         assert!(text.contains('é'), "non-ASCII is kept as it is");
     }
 
@@ -1074,8 +1170,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (path, spool) = files(dir.path());
         assert_eq!(go(&path, &spool, true, false).0, 0);
-        assert_eq!(std::fs::metadata(&spool).unwrap().permissions().mode() & 0o077, 0);
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o077, 0);
+        assert_eq!(
+            std::fs::metadata(&spool).unwrap().permissions().mode() & 0o077,
+            0
+        );
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
+            0
+        );
     }
 
     #[cfg(unix)]
@@ -1090,7 +1192,10 @@ mod tests {
         assert!(spool_off(&spool).is_err());
         let path = dir.path().join("settings.json");
         assert_eq!(go(&path, &spool, true, false).0, 1);
-        assert!(!path.exists(), "nothing was written before the spool was refused");
+        assert!(
+            !path.exists(),
+            "nothing was written before the spool was refused"
+        );
     }
 
     #[test]
@@ -1103,7 +1208,10 @@ mod tests {
         let (hook, stat) = cmds();
         let mine = json!({"statusLine": {"type": "command", "command": "other.sh"}});
         std::fs::write(&path, mine.to_string()).unwrap();
-        assert_eq!(status(&path).statusline, "someone else's (usage not collected)");
+        assert_eq!(
+            status(&path).statusline,
+            "someone else's (usage not collected)"
+        );
         let (wrapped, _) = merge(&mine, &hook, &stat).unwrap();
         std::fs::write(&path, wrapped.to_string()).unwrap();
         assert_eq!(status(&path).statusline, "bureau (wrapping yours)");

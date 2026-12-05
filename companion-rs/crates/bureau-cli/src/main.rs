@@ -252,15 +252,14 @@ async fn real_main() -> std::process::ExitCode {
         }
         Some(Command::Init) => exit_code(bureau_cli::init::run(&dir, &mut console::Stdio)),
         Some(Command::TransitFind { place, radius }) => {
-            let web = match bureau_cli::web_http::HttpWeb::new(
-                bureau_providers::web::Service::Transit,
-            ) {
-                Ok(w) => w,
-                Err(e) => {
-                    eprintln!("{e}");
-                    return std::process::ExitCode::FAILURE;
-                }
-            };
+            let web =
+                match bureau_cli::web_http::HttpWeb::new(bureau_providers::web::Service::Transit) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return std::process::ExitCode::FAILURE;
+                    }
+                };
             let key = bureau_cli::secret("transit");
             exit_code(bureau_cli::transit_find::run(
                 &place,

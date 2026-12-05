@@ -8,9 +8,9 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use bureau_core::secrets::Token;
 use bureau_providers::transit::{STATE_FILE, TransitApp, TransitAppConfig, find_stops};
 use bureau_providers::web::{Clock, WebGet};
-use bureau_core::secrets::Token;
 
 use crate::console::Console;
 
@@ -59,7 +59,9 @@ pub fn run(
         }
     };
     if found.is_empty() {
-        con.say(&format!("no stops within {radius} m; try a bigger --radius"));
+        con.say(&format!(
+            "no stops within {radius} m; try a bigger --radius"
+        ));
         return 1;
     }
     for s in &found {
@@ -92,9 +94,11 @@ mod tests {
     use std::time::Duration;
 
     /// Answers each request from a list and keeps what was asked (url, headers).
+    type Request = (String, Vec<(String, String)>);
+
     struct Canned {
         replies: Mutex<Vec<Result<Vec<u8>, WebError>>>,
-        seen: Mutex<Vec<(String, Vec<(String, String)>)>>,
+        seen: Mutex<Vec<Request>>,
     }
 
     impl Canned {
@@ -116,7 +120,10 @@ mod tests {
         ) -> Result<Vec<u8>, WebError> {
             self.seen.lock().unwrap().push((
                 url.to_string(),
-                headers.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect(),
+                headers
+                    .iter()
+                    .map(|(a, b)| (a.to_string(), b.to_string()))
+                    .collect(),
             ));
             self.replies
                 .lock()
@@ -138,7 +145,9 @@ mod tests {
     fn places_are_two_numbers() {
         assert_eq!(parse_place("45.5017,-73.5673"), Some((45.5017, -73.5673)));
         assert_eq!(parse_place(" 45 , -73 "), Some((45.0, -73.0)));
-        for bad in ["", "45", "a,b", "1,2,3", "nan,1", "inf,inf", ",", "45.5;-73"] {
+        for bad in [
+            "", "45", "a,b", "1,2,3", "nan,1", "inf,inf", ",", "45.5;-73",
+        ] {
             assert_eq!(parse_place(bad), None, "{bad:?}");
         }
     }
@@ -155,18 +164,40 @@ mod tests {
                 {"global_stop_id": "STM:101878", "route_short_name": "24"}]})),
         ]);
         let mut con = Script::default();
-        let code = run("45.5017,-73.5673", 400, "k-SECRET-1", dir.path(), web.clone(), clock(), &mut con);
+        let code = run(
+            "45.5017,-73.5673",
+            400,
+            "k-SECRET-1",
+            dir.path(),
+            web.clone(),
+            clock(),
+            &mut con,
+        );
         assert_eq!(code, 0, "{}", con.output());
         let out = con.output();
         assert!(out.contains("   80 m  Sherbrooke / Berri #101878"), "{out}");
-        assert!(out.contains("         stop = \"STM:101878\"   routes: 117, 24"), "{out}");
+        assert!(
+            out.contains("         stop = \"STM:101878\"   routes: 117, 24"),
+            "{out}"
+        );
         assert!(out.contains("routes: (none in service now)"), "{out}");
-        assert!(out.contains("(2 Transit API calls used this month)"), "{out}");
+        assert!(
+            out.contains("(2 Transit API calls used this month)"),
+            "{out}"
+        );
         assert!(!out.contains("SECRET"));
         let seen = web.seen.lock().unwrap();
         assert_eq!(seen.len(), 2, "exactly two calls");
-        assert!(seen.iter().all(|(u, _)| u.starts_with("https://external.transitapp.com/v4/public/") && !u.contains("SECRET")));
-        assert!(seen[0].1.iter().any(|(n, v)| n == "apiKey" && v == "k-SECRET-1"));
+        assert!(seen.iter().all(
+            |(u, _)| u.starts_with("https://external.transitapp.com/v4/public/")
+                && !u.contains("SECRET")
+        ));
+        assert!(
+            seen[0]
+                .1
+                .iter()
+                .any(|(n, v)| n == "apiKey" && v == "k-SECRET-1")
+        );
     }
 
     #[test]
@@ -174,10 +205,16 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let web = Canned::new(vec![]);
         let mut con = Script::default();
-        assert_eq!(run("here", 400, "k", dir.path(), web.clone(), clock(), &mut con), 2);
+        assert_eq!(
+            run("here", 400, "k", dir.path(), web.clone(), clock(), &mut con),
+            2
+        );
         assert!(con.output().contains("latitude,longitude"));
         let mut con = Script::default();
-        assert_eq!(run("1,2", 400, "", dir.path(), web.clone(), clock(), &mut con), 1);
+        assert_eq!(
+            run("1,2", 400, "", dir.path(), web.clone(), clock(), &mut con),
+            1
+        );
         assert!(con.output().contains("set-transit-key"));
         assert!(web.seen.lock().unwrap().is_empty());
         assert!(!dir.path().join(STATE_FILE).exists());
@@ -188,17 +225,38 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut con = Script::default();
         let web = Canned::new(vec![json(serde_json::json!({"stops": []}))]);
-        assert_eq!(run("1,2", 250, "k-SECRET-1", dir.path(), web, clock(), &mut con), 1);
-        assert!(con.output().contains("no stops within 250 m; try a bigger --radius"), "{}", con.output());
+        assert_eq!(
+            run("1,2", 250, "k-SECRET-1", dir.path(), web, clock(), &mut con),
+            1
+        );
+        assert!(
+            con.output()
+                .contains("no stops within 250 m; try a bigger --radius"),
+            "{}",
+            con.output()
+        );
 
         let mut con = Script::default();
         let web = Canned::new(vec![Err(WebError::Status(401))]);
-        assert_eq!(run("1,2", 400, "k-SECRET-1", dir.path(), web, clock(), &mut con), 1);
-        assert!(con.output().contains("the Transit API didn't answer: HTTP 401"), "{}", con.output());
+        assert_eq!(
+            run("1,2", 400, "k-SECRET-1", dir.path(), web, clock(), &mut con),
+            1
+        );
+        assert!(
+            con.output()
+                .contains("the Transit API didn't answer: HTTP 401"),
+            "{}",
+            con.output()
+        );
 
         let mut con = Script::default();
-        let web = Canned::new(vec![Err(WebError::Failed("could not reach k-SECRET-1".into()))]);
-        assert_eq!(run("1,2", 400, "k-SECRET-1", dir.path(), web, clock(), &mut con), 1);
+        let web = Canned::new(vec![Err(WebError::Failed(
+            "could not reach k-SECRET-1".into(),
+        ))]);
+        assert_eq!(
+            run("1,2", 400, "k-SECRET-1", dir.path(), web, clock(), &mut con),
+            1
+        );
         assert!(!con.output().contains("SECRET"), "{}", con.output());
     }
 }

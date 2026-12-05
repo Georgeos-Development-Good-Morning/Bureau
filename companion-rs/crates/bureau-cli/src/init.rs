@@ -24,7 +24,10 @@ pub fn run(dir: &Path, con: &mut dyn Console) -> i32 {
     match create_private_file(&path) {
         Ok(mut file) => {
             let text = EXAMPLE.replace("\r\n", "\n");
-            if let Err(e) = file.write_all(text.as_bytes()).and_then(|()| file.sync_all()) {
+            if let Err(e) = file
+                .write_all(text.as_bytes())
+                .and_then(|()| file.sync_all())
+            {
                 drop(file);
                 let _ = std::fs::remove_file(&path);
                 eprintln!("can't write {}: {e}", path.display());
@@ -61,7 +64,11 @@ mod tests {
         assert_eq!(shortcuts.len(), 4);
         let mut sections: Vec<&String> = cfg.rest.keys().collect();
         sections.sort();
-        assert_eq!(sections, ["board", "shortcuts"], "the rest is commented out");
+        assert_eq!(
+            sections,
+            ["board", "shortcuts"],
+            "the rest is commented out"
+        );
         assert!(!EXAMPLE.contains("uv sync") && !EXAMPLE.contains("--extra"));
         // No secret-looking value: placeholders only.
         assert!(!EXAMPLE.contains("BEGIN"));
@@ -74,7 +81,10 @@ mod tests {
         let mut con = Script::default();
         assert_eq!(run(&sub, &mut con), 0);
         let path = sub.join("config.toml");
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), EXAMPLE.replace("\r\n", "\n"));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            EXAMPLE.replace("\r\n", "\n")
+        );
         assert!(con.output().starts_with("config: "), "{}", con.output());
         assert!(!con.output().contains("already"));
         assert!(bureau_core::private::is_owner_only(&path).unwrap());
@@ -82,8 +92,15 @@ mod tests {
         std::fs::write(&path, "[board]\nhost = \"mine\"\n").unwrap();
         let mut con = Script::default();
         assert_eq!(run(&sub, &mut con), 0);
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), "[board]\nhost = \"mine\"\n");
-        assert!(con.output().contains("already there; left as it is"), "{}", con.output());
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[board]\nhost = \"mine\"\n"
+        );
+        assert!(
+            con.output().contains("already there; left as it is"),
+            "{}",
+            con.output()
+        );
     }
 
     #[test]

@@ -199,7 +199,13 @@ mod tests {
         let (code, out) = go(&ext, &spool, true, false);
         assert_eq!(code, 0);
         assert!(out.contains("already installed"), "{out}");
-        assert_eq!(go(&ext, &spool, false, false).1.matches("already installed").count(), 1);
+        assert_eq!(
+            go(&ext, &spool, false, false)
+                .1
+                .matches("already installed")
+                .count(),
+            1
+        );
 
         let (code, out) = go(&ext, &spool, false, true);
         assert_eq!(code, 0);
@@ -212,7 +218,10 @@ mod tests {
         std::fs::write(&file, "// someone else's extension\n").unwrap();
         assert_eq!(go(&ext, &spool, true, false).0, 1);
         assert_eq!(go(&ext, &spool, true, true).0, 1);
-        assert_eq!(std::fs::read_to_string(&file).unwrap(), "// someone else's extension\n");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "// someone else's extension\n"
+        );
     }
 
     #[test]
@@ -246,7 +255,10 @@ mod tests {
     fn the_extension_takes_a_path_with_quotes_and_dollars_as_plain_text() {
         let weird = Path::new("/x/a\"b $(c)`d`/bureau-cli");
         let source = extension_source(weird);
-        assert!(source.contains(r#"const PROGRAM = "/x/a\"b $(c)`d`/bureau-cli";"#), "{source}");
+        assert!(
+            source.contains(r#"const PROGRAM = "/x/a\"b $(c)`d`/bureau-cli";"#),
+            "{source}"
+        );
     }
 
     #[cfg(unix)]
@@ -258,7 +270,12 @@ mod tests {
         let (path, target) = (ext.join(EXTENSION_FILE), tmp.path().join("missing"));
         std::os::unix::fs::symlink(&target, &path).unwrap();
         assert_eq!(go(&ext, &spool, true, false).0, 1);
-        assert!(std::fs::symlink_metadata(&path).unwrap().file_type().is_symlink());
+        assert!(
+            std::fs::symlink_metadata(&path)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert!(!target.exists());
 
         let tmp2 = tempfile::tempdir().unwrap();

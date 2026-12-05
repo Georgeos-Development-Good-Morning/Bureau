@@ -63,11 +63,20 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
         }
         None => println!("  no keychain support on this OS yet: use the environment variables"),
     }
-    match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
-        Ok(Some(_)) => println!("Companion   not running"),
-        Ok(None) => println!("Companion   running (companion.lock is held)"),
-        Err(e) => println!("Companion   {e}"),
-    }
+    let lock_held = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
+        Ok(Some(_)) => {
+            println!("Companion   not running");
+            false
+        }
+        Ok(None) => {
+            println!("Companion   running (companion.lock is held)");
+            true
+        }
+        Err(e) => {
+            println!("Companion   {e}");
+            false
+        }
+    };
     for id in risky_commands(&shortcuts(cfg)) {
         println!(
             "Shortcuts   warning: command shortcut {} runs an unquoted path with a space; quote the program",
@@ -75,6 +84,20 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
         );
     }
     for line in lights_lines(cfg) {
+        println!("{line}");
+    }
+    let now = bureau_core::board_info::unix_now();
+    let (board, diag) = crate::doctor_warnings::board_lines(dir, now);
+    for line in board {
+        println!("{line}");
+    }
+    for line in crate::doctor_warnings::warnings(
+        cfg,
+        diag.as_ref(),
+        lock_held,
+        &crate::doctor_warnings::System,
+        now,
+    ) {
         println!("{line}");
     }
     for line in claude_lines(dir, cfg) {
@@ -173,7 +196,10 @@ fn claude_hook_lines(settings: &Path) -> Vec<String> {
             if missing.is_empty() {
                 String::new()
             } else {
-                format!(" (missing: {}; run `bureau claude-setup`)", missing.join(", "))
+                format!(
+                    " (missing: {}; run `bureau claude-setup`)",
+                    missing.join(", ")
+                )
             }
         ),
         format!("Claude      status line: {}", st.statusline),
@@ -347,16 +373,22 @@ ip = \"10.0.0.2\"
     fn the_hook_lines_say_what_claude_code_has_and_what_is_missing() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("settings.json");
-        let none = claude_hook_lines(&path).join("
-");
+        let none = claude_hook_lines(&path).join(
+            "
+",
+        );
         assert!(none.contains("settings.json: not found"), "{none}");
-        assert!(none.contains("hooks installed: none (missing: SessionStart"), "{none}");
+        assert!(
+            none.contains("hooks installed: none (missing: SessionStart"),
+            "{none}"
+        );
         let (hook, stat) = crate::claude_setup::commands(Path::new("/x/bureau-cli"), false);
-        let (merged, _) =
-            crate::claude_setup::merge(&serde_json::json!({}), &hook, &stat).unwrap();
+        let (merged, _) = crate::claude_setup::merge(&serde_json::json!({}), &hook, &stat).unwrap();
         std::fs::write(&path, merged.to_string()).unwrap();
-        let all = claude_hook_lines(&path).join("
-");
+        let all = claude_hook_lines(&path).join(
+            "
+",
+        );
         assert!(all.contains("settings.json: found"), "{all}");
         assert!(all.contains("Stop") && !all.contains("missing"), "{all}");
         assert!(all.contains("status line: bureau"), "{all}");

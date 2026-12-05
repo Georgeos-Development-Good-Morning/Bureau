@@ -7,9 +7,10 @@ pub mod claude_setup;
 pub mod console;
 pub mod debug;
 pub mod doctor;
+pub mod doctor_warnings;
 pub mod firmware;
-pub mod govee_setup;
 pub mod github_http;
+pub mod govee_setup;
 pub mod init;
 pub mod installer;
 #[cfg(windows)]
@@ -28,7 +29,8 @@ use bureau_core::secrets::secret_value;
 
 /// `20261205-143000`: the local time at `now` (UNIX seconds), for file names.
 pub fn local_stamp(now: f64) -> String {
-    let wall = bureau_providers::localtime::Wall::at(now, &bureau_providers::localtime::system_zone());
+    let wall =
+        bureau_providers::localtime::Wall::at(now, &bureau_providers::localtime::system_zone());
     let secs = (wall.secs.floor() as i64).rem_euclid(60);
     format!(
         "{:04}{:02}{:02}-{:02}{:02}{:02}",
