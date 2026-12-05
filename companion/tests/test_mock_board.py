@@ -82,3 +82,26 @@ def test_brightness_zero_is_accepted_like_the_firmware():
     assert CHECKS["lights"]({"lights": [{**light, "brightness": 0}]}) == []
     assert CHECKS["lights"]({"lights": [{**light, "brightness": 101}]})
     assert CHECKS["lights"]({"lights": [{**light, "brightness": -1}]})
+
+
+def test_lights_group_and_all_are_checked():
+    check = CHECKS["lights"]
+    group = {"id": "living", "kind": "light", "on": True, "can_on_off": True,
+             "group": {"count": 2, "on": 1, "missing": 0}}
+    entry = {"id": "living", "name": "Living room", "hidden": False, "group": True}
+    assert check({"lights": [group]}) == []
+    assert check({"lights": [group], "all": [entry]}) == []
+    assert check({"lights": [group], "all": []}) == []
+    for bad in ({"count": 0, "on": 0, "missing": 0}, {"count": 9, "on": 0, "missing": 0},
+                {"count": 2, "on": 3, "missing": 0}, {"count": 2, "on": 0, "missing": -1},
+                {"count": 2, "on": 0}, {"count": "2", "on": 0, "missing": 0},
+                {"count": True, "on": 0, "missing": 0}, [2, 1, 0]):
+        assert check({"lights": [{**group, "group": bad}]}), bad
+    assert check({"lights": [{**group, "scenes": []}]})
+    assert check({"lights": [{**group, "via": "bluetooth"}]})
+    assert check({"lights": [], "all": {}})
+    assert check({"lights": [], "all": [entry] * 17})
+    assert check({"lights": [], "all": [entry] * 16}) == []
+    for bad in ({**entry, "id": "x" * 24}, {**entry, "id": "a	b"}, {**entry, "id": ""}, {**entry, "name": 3},
+                {**entry, "hidden": 0}, {**entry, "group": "yes"}, {"id": "a", "name": "A", "hidden": False}, "a"):
+        assert check({"lights": [], "all": [bad]}), bad

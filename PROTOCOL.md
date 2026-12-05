@@ -525,6 +525,49 @@ for lights set up by device id, once their model is known, and with a Govee API 
 scenes: the ones named in the light's `scenes` setting in config.toml, else the user's DIY
 scenes and then Govee's, up to 8.
 
+Groups (optional, older boards ignore it and show the entry as a plain light): an entry
+that stands for several lights, which the companion switches together, carries
+
+| Field   | Type   | Meaning |
+|---------|--------|---------|
+| `group` | object | `{ "count": 2, "on": 1, "missing": 0 }`: members (1–8), members on, members not answering (`on` and `missing` are 0 to `count`). |
+
+The rest of the entry is derived by the companion from the members that answer:
+
+- `on`: `true` when every reachable member is on, `false` when every reachable member is off,
+  `true` with `group.on` below `count - missing` when they differ. `null` with `link` when no
+  member answers (`"unreachable"`, unless every member is still `"searching"`); `null` without
+  `link` when a member can't report its state.
+- `brightness`: the average of the lit members that report one; absent when none does.
+- `can_on_off`: always `true` on a group. `can_color`: `true` when every member takes colours.
+- `color` / `kelvin`: only when every lit member shows the same value (within the tolerances
+  above); otherwise absent, which means unknown.
+- `scenes` and `via` are never on a group (a scene belongs to one light).
+
+An action on a group's id goes to every reachable member. `toggle` on a mixed group turns all
+members on; the board's group card never sends `toggle` but an explicit `<id>:off` (every
+reachable member is on) or `<id>:on`. `action_result` is `ok` when every member took it, else
+`ok:false` with `error` such as `"1 of 2 failed"`. The board treats an `on` request as
+settled when `group.on` equals `count - missing`, an `off` request when `group.on` is 0.
+
+Hiding (optional, only from companions that take `hide` and `show`): the top-level `all`
+lists every entry, shown or hidden, in order:
+
+```json
+"all": [ { "id": "living", "name": "Living room", "hidden": false, "group": true },
+         { "id": "attic", "name": "Attic", "hidden": true, "group": false } ]
+```
+
+Up to 16 entries `{ "id", "name", "hidden": bool, "group": bool }`; a companion sends no more,
+and a board ignores the ones past the 16th. `id` follows the rule for light ids above (an entry
+whose id breaks it is skipped by the board); `name` is cut like a light's. `lights` still holds
+only the entries that are shown (at most 6). A board that gets `all` shows an Edit button; one
+that doesn't (an older companion never sends it) shows none, and an older board ignores `all`.
+The board keeps `all` in memory only. Its switches send `<id>:hide` / `<id>:show` (see
+`action`, kind `light`); the companion then records the choice in its own settings
+(`[light_board] hidden`) and sends `lights` again, with `all`. `show` while 6 entries are shown
+is refused with `action_result` `error: "board full"`.
+
 ### `countdowns`
 
 ```json
@@ -756,7 +799,7 @@ is online), and for `pair`: `bad_code` (wrong code),
 | `agent`    | `show:<session id>` | Bring that agent session's terminal window to the front, with the id from `claude` `sessions` (only sent for a session with `can_show`). Result: `ok` means the window was raised; `unknown id` for a session the companion doesn't know, `not supported`, `not found` (the terminal is gone), `permission denied` (Windows refused to raise it), `too soon` (at most one a second). The board shows "Started" or "Failed · reason", like a shortcut. |
 | `alert`    | `<alert id>:<action id>` | Reserved, never sent: see `alert` (not implemented) |
 | `github`   | `pr:r0:41` | Open that pull request in the computer's browser, with the `id` from `github` `repos[].prs[]`. The companion looks the id up in the last `github` it sent and opens that pull request's URL itself (the same way it opens a `url` shortcut); `unknown id` for one it does not know (a list that changed since), `not supported` when it can't open a page. The board shows "Opened on computer" or "Failed · reason". |
-| `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `desk:rgb:FF7A00`, `desk:ct:2700`, `desk:scene:s0`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), set its colour (exactly 6 hex digits) or white (2000–9000 K; both only when `can_color`, and both turn the light on), start one of its `scenes`, run a scene button |
+| `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `desk:rgb:FF7A00`, `desk:ct:2700`, `desk:scene:s0`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), set its colour (exactly 6 hex digits) or white (2000–9000 K; both only when `can_color`, and both turn the light on), start one of its `scenes`, run a scene button; `<id>:hide` / `<id>:show` take an entry off the board or put it back (any id in `all`, see `lights`) |
 
 The board only ever *names* something: an `id` is looked up in the companion's
 own config (or, for `media`, must be one of the three commands, or `seek:` / `volume:`

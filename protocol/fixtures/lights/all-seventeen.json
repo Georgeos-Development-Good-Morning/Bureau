@@ -1,0 +1,154 @@
+{
+  "v": 1,
+  "type": "lights",
+  "data": {
+    "lights": [
+      {
+        "id": "l0",
+        "name": "Light 0",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      },
+      {
+        "id": "l1",
+        "name": "Light 1",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      },
+      {
+        "id": "l2",
+        "name": "Light 2",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      },
+      {
+        "id": "l3",
+        "name": "Light 3",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      },
+      {
+        "id": "l4",
+        "name": "Light 4",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      },
+      {
+        "id": "l5",
+        "name": "Light 5",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      }
+    ],
+    "all": [
+      {
+        "id": "l0",
+        "name": "Light 0",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "l1",
+        "name": "Light 1",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "l2",
+        "name": "Light 2",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "l3",
+        "name": "Light 3",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "l4",
+        "name": "Light 4",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "l5",
+        "name": "Light 5",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "l6",
+        "name": "Light 6",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l7",
+        "name": "Light 7",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l8",
+        "name": "Light 8",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l9",
+        "name": "Light 9",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l10",
+        "name": "Light 10",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l11",
+        "name": "Light 11",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l12",
+        "name": "Light 12",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l13",
+        "name": "Light 13",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l14",
+        "name": "Light 14",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l15",
+        "name": "Light 15",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l16",
+        "name": "Light 16",
+        "hidden": true,
+        "group": false
+      }
+    ]
+  }
+}

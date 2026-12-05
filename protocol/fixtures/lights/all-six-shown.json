@@ -1,0 +1,99 @@
+{
+  "v": 1,
+  "type": "lights",
+  "data": {
+    "lights": [
+      {
+        "id": "living",
+        "name": "Living room",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true,
+        "group": {
+          "count": 2,
+          "on": 0,
+          "missing": 0
+        }
+      },
+      {
+        "id": "desk",
+        "name": "Desk lamp",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      },
+      {
+        "id": "mom",
+        "name": "Mom",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      },
+      {
+        "id": "dad",
+        "name": "Dad",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      },
+      {
+        "id": "kitchen",
+        "name": "Kitchen",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      },
+      {
+        "id": "hall",
+        "name": "Hall",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      }
+    ],
+    "all": [
+      {
+        "id": "living",
+        "name": "Living room",
+        "hidden": false,
+        "group": true
+      },
+      {
+        "id": "desk",
+        "name": "Desk lamp",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "mom",
+        "name": "Mom",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "dad",
+        "name": "Dad",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "kitchen",
+        "name": "Kitchen",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "hall",
+        "name": "Hall",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "attic",
+        "name": "Attic",
+        "hidden": true,
+        "group": false
+      }
+    ]
+  }
+}

@@ -20,6 +20,8 @@ from bureau.tools.mock_board import CHECKS
 
 FIXTURES = Path(__file__).resolve().parents[2] / "protocol" / "fixtures"
 FILES = sorted(FIXTURES.glob("*/*.json"))
+# Examples of what the board tolerates but a companion must not send: the mock board flags them.
+TOLERATED = {"lights/all-seventeen": "at most 16 entries", "lights/all-bad-id": "the board drops"}
 
 
 def test_every_message_type_has_examples_and_a_check():
@@ -33,7 +35,12 @@ def test_fixture_is_a_message_the_board_accepts(path: Path):
     text = path.read_text(encoding="utf-8")
     msg = protocol.decode(text)                       # the envelope: v, type, data
     assert msg.v == protocol.VERSION and msg.type == path.parent.name
-    assert CHECKS[msg.type](msg.data) == []
+    problems = CHECKS[msg.type](msg.data)
+    key = f"{path.parent.name}/{path.stem}"
+    if key in TOLERATED:
+        assert problems and all(TOLERATED[key] in p for p in problems if "all[" in p or "entries" in p)
+    else:
+        assert problems == []
     # It survives the trip: what the companion would put on the wire reads back the same.
     assert protocol.decode(protocol.Message(msg.type, msg.data).encode()).data == json.loads(text)["data"]
     assert len(text.encode("utf-8")) <= 16 * 1024     # the board's text frame limit

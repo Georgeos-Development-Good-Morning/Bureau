@@ -102,6 +102,8 @@ LIGHT_LINKS = ("searching", "unreachable")
 COLOR = re.compile(r"#[0-9A-Fa-f]{6}")          # whole string: fullmatch
 SCENE_ID = re.compile(r"[A-Za-z0-9_-]{1,7}")
 LIGHT_SCENES = 8
+GROUP_MEMBERS = 8
+ALL_ENTRIES = 16        # the board keeps this many of `all` and ignores the rest
 
 
 def check_lights(data: dict) -> list[str]:
@@ -154,6 +156,54 @@ def check_lights(data: dict) -> list[str]:
                 problems.append(f"{where}.link unknown: {light['link']!r}")
             elif on is not None:
                 problems.append(f"{where}.link goes with on: null (no state known)")
+        if "group" in light:
+            problems += _check_group(where, light)
+    problems += _check_all(data)
+    return problems
+
+
+def _check_group(where: str, light: dict) -> list[str]:
+    group = light["group"]
+    if not isinstance(group, dict):
+        return [f"{where}.group must be an object"]
+    n = {k: group.get(k) for k in ("count", "on", "missing")}
+    if not all(isinstance(v, int) and not isinstance(v, bool) for v in n.values()):
+        return [f"{where}.group needs integer 'count', 'on' and 'missing'"]
+    problems = []
+    if not 1 <= n["count"] <= GROUP_MEMBERS:
+        problems.append(f"{where}.group.count must be 1-{GROUP_MEMBERS}")
+    for key in ("on", "missing"):
+        if not 0 <= n[key] <= n["count"]:
+            problems.append(f"{where}.group.{key} must be 0 to count")
+    if "scenes" in light or "via" in light:
+        problems.append(f"{where} is a group: no scenes or via")
+    return problems
+
+
+def _check_all(data: dict) -> list[str]:
+    """`all`: every entry, shown or hidden. A companion sends at most 16 (the board would keep the
+    first 16 and ignore the rest, and skip an entry whose id it can't send back), so more than that,
+    or such an id, is the companion's mistake here, as it is for `lights`."""
+    if "all" not in data:
+        return []
+    entries = data["all"]
+    if not isinstance(entries, list):
+        return ["'all' must be a list"]
+    problems = []
+    if len(entries) > ALL_ENTRIES:
+        problems.append(f"at most {ALL_ENTRIES} entries in 'all', got {len(entries)} (the board ignores the rest)")
+    for n, e in enumerate(entries):
+        where = f"all[{n}]"
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not e["id"]:
+            problems.append(f"{where} needs an 'id'")
+            continue
+        if not board_can_send_id(e["id"]):
+            problems.append(f"{where}.id is one the board drops (over {ID_MAX_BYTES} bytes, or control characters)")
+        if not isinstance(e.get("name"), str):
+            problems.append(f"{where}.name must be a string")
+        for key in ("hidden", "group"):
+            if not isinstance(e.get(key), bool):
+                problems.append(f"{where}.{key} must be true or false")
     return problems
 
 
