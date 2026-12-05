@@ -17,14 +17,16 @@ use std::time::{Duration, Instant};
 
 use bureau_core::config;
 use bureau_core::config_view::ConfigView;
-use bureau_core::credentials;
-use bureau_core::keyring::{CredentialStore, Keyring};
+use bureau_core::keyring::CredentialStore;
 use bureau_core::keyring_windows::WinCredStore;
 use bureau_core::light_layout::LayoutEdit;
+use bureau_core::link::BoardLink;
+use bureau_core::secrets::Secrets;
 use bureau_core::settings::{self, Place, Redacted, SettingsView};
 use bureau_core::status::{
     self, DONE, Done, Live, Reply, StatusInput, StatusView, UpdateView, UsageView,
 };
+use bureau_core::telemetry::Snapshot;
 use serde_json::Value;
 use tauri::State;
 
@@ -34,6 +36,10 @@ use crate::update_check;
 /// without a companion, a registry or a window (`controls.rs` is the real one).
 pub trait Controls: Send + Sync {
     fn live(&self) -> Live;
+    /// The running companion's session and feeds, for the Status page (none: empty).
+    fn snapshot(&self) -> Snapshot {
+        Snapshot::default()
+    }
     /// What this process costs now (nothing known: `UsageView::default()`).
     fn usage(&self) -> UsageView {
         UsageView::default()
@@ -64,22 +70,24 @@ pub enum Openable {
 pub struct Ctx<S: CredentialStore> {
     pub dir: PathBuf,
     pub version: &'static str,
-    pub keyring: Keyring<S>,
+    /// Where the integrations' keys are read from and saved to (`secrets::system()` in the app).
+    pub secrets: Secrets<S>,
     pub controls: Arc<dyn Controls>,
     pub update: Mutex<UpdateView>,
     /// Whether a board token and its certificate are saved (the real one reads the keychain).
     pub paired: Box<dyn Fn(&std::path::Path) -> bool + Send + Sync>,
     /// What `paired` said last, and when: the keychain is not read at every status poll.
     pub paired_seen: Mutex<Option<(Instant, bool)>>,
-    /// Held while config.toml or the keychain is changed, so two changes can't interleave their
-    /// read-modify-write and lose one.
+    /// Held while the window changes config.toml, so two of its changes can't interleave their
+    /// read-modify-write. Keychain writes go through `Secrets::save`, which has its own lock
+    /// (in this process only: `bureau pair` in another process is not excluded).
     pub write_lock: Mutex<()>,
     /// One update check at a time, and not again right after one.
     pub update_gate: Gate,
     /// One pause or resume at a time, and not again within a second.
     pub pause_gate: Gate,
-    /// Which secrets are saved, and when the keychain was last asked: `get_config` is not a
-    /// keychain read each time. A saved secret asks again.
+    /// Which secrets are saved, and when the secrets module was last asked: `get_config` is not
+    /// a keychain read each time (only a cache of `Secrets::saved`). A saved secret asks again.
     pub secrets_seen: Mutex<SecretsSeen>,
 }
 
@@ -129,8 +137,11 @@ impl Gate {
     }
 }
 
+/// Whether the Board link has credentials to sign in with (the board of config.toml; the
+/// defaults when it can't be read).
 pub fn real_paired(dir: &std::path::Path) -> bool {
-    credentials::load(dir).is_ok()
+    let board = config::load(dir).map(|c| c.board).unwrap_or_default();
+    BoardLink::new(dir, &board).is_paired()
 }
 
 fn now() -> f64 {
@@ -159,7 +170,7 @@ impl<S: CredentialStore> Ctx<S> {
             dir: &self.dir,
             now: now(),
             update,
-            live: bureau_core::telemetry::snapshot(),
+            live: self.controls.snapshot(),
             usage: self.controls.usage(),
         })
     }
@@ -182,19 +193,11 @@ impl<S: CredentialStore> Ctx<S> {
             return list.clone();
         }
         let list: Vec<(&'static str, bool)> = settings::secret_names()
-            .map(|n| (n, self.secret_saved(n)))
+            .filter_map(bureau_core::secrets::by_name)
+            .map(|s| (s.name, self.secrets.saved(s)))
             .collect();
         *seen = Some((Instant::now(), list.clone()));
         list
-    }
-
-    fn secret_saved(&self, name: &str) -> bool {
-        let Some(secret) = bureau_core::secrets::by_name(name) else {
-            return false;
-        };
-        let filled = |v: Option<String>| v.is_some_and(|v| !v.trim().is_empty());
-        filled(self.keyring.get(secret.keyring_user).ok().flatten())
-            || filled(bureau_core::secrets::env_secret(secret.env))
     }
 
     /// Pauses or resumes. Nothing happens if the companion is already as asked, or if a pause
@@ -288,10 +291,7 @@ impl<S: CredentialStore> Ctx<S> {
 
     /// Write-only: the value goes to the keychain and the reply says only that it did.
     pub fn set_secret(&self, name: &str, value: &Redacted<String>) -> Result<Done, String> {
-        {
-            let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-            settings::save_secret(&self.keyring, name, value).map_err(|e| e.to_string())?;
-        }
+        settings::save_secret(&self.secrets, name, value).map_err(|e| e.to_string())?;
         *self.paired_seen.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.secrets_seen.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.controls.restart_if_running();
@@ -462,9 +462,13 @@ mod tests {
         let ctx = Ctx {
             dir: dir.to_path_buf(),
             version: "0.3.0",
-            keyring: Keyring::new(
-                MemoryStore::default(),
-                bureau_core::secrets::KEYRING_SERVICE,
+            // never the real environment: a test machine's $BUREAU_GITHUB_TOKEN must not count
+            secrets: Secrets::new(
+                Some(bureau_core::keyring::Keyring::new(
+                    MemoryStore::default(),
+                    bureau_core::secrets::KEYRING_SERVICE,
+                )),
+                |_| None,
             ),
             controls: fake.clone(),
             update: Mutex::new(UpdateView::unknown()),
@@ -571,7 +575,10 @@ kind = \"govee\"
         assert_eq!(c.set_light_layout(&edit, None), Ok(DONE));
         assert_eq!(fake.restarts.load(Ordering::SeqCst), 1);
         let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
-        assert!(text.starts_with("# mine") && text.contains("light_groups"), "{text}");
+        assert!(
+            text.starts_with("# mine") && text.contains("light_groups"),
+            "{text}"
+        );
         let view = c.config_view().unwrap().layout;
         assert_eq!(view.entries.len(), 1);
         assert_eq!(view.entries[0].id, "pair");
@@ -695,7 +702,11 @@ kind = \"govee\"
         let saved = |c: &Ctx<MemoryStore>| c.config_view().unwrap().secrets.iter().any(|s| s.saved);
         assert!(!saved(&c));
         // written behind the window's back: not seen until the cache is stale or a save happens
-        c.keyring.set("github-token", "x-value-1234").unwrap();
+        c.secrets
+            .keyring()
+            .unwrap()
+            .set("github-token", "x-value-1234")
+            .unwrap();
         assert!(!saved(&c), "cached");
         c.set_secret("stm", &Redacted::new(SENTINEL.into()))
             .unwrap();
@@ -775,7 +786,12 @@ kind = \"govee\"
             Ok(DONE)
         );
         assert_eq!(
-            c.keyring.get("github-token").unwrap().as_deref(),
+            c.secrets
+                .keyring()
+                .unwrap()
+                .get("github-token")
+                .unwrap()
+                .as_deref(),
             Some(SENTINEL)
         );
         for bad in ["token", "nope"] {

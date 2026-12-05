@@ -152,7 +152,7 @@ fn taps_become_the_packets_govee_expects() {
         ("desk:bri:40", "brightness", json!({"value": 40})),
         ("desk:bri:0", "brightness", json!({"value": 1})),
     ] {
-        assert_eq!(l.handle(action), Ok(()), "{action}");
+        assert_eq!(l.handle(action, &|| true), Ok(()), "{action}");
         assert_eq!(
             fake.next(),
             json!({"msg": {"cmd": cmd, "data": data}}),
@@ -161,13 +161,13 @@ fn taps_become_the_packets_govee_expects() {
     }
     // The light's state is unknown (never heard from), so it is taken as off: a colour first
     // switches it on, then sets the colour.
-    assert_eq!(l.handle("desk:rgb:FF7A00"), Ok(()));
+    assert_eq!(l.handle("desk:rgb:FF7A00", &|| true), Ok(()));
     assert_eq!(fake.next()["msg"]["cmd"], "turn");
     assert_eq!(
         fake.next(),
         json!({"msg": {"cmd": "colorwc", "data": {"color": {"r": 255, "g": 122, "b": 0}, "colorTemInKelvin": 0}}})
     );
-    assert_eq!(l.handle("desk:ct:2700"), Ok(()));
+    assert_eq!(l.handle("desk:ct:2700", &|| true), Ok(()));
     assert_eq!(fake.next()["msg"]["cmd"], "turn");
     assert_eq!(
         fake.next(),
@@ -198,7 +198,7 @@ fn every_kind_answers_the_board_in_the_same_words() {
         ["desk", "tv", "strip"],
         "apple is refused here, an unknown kind too"
     );
-    let answer = |a: &str| l.handle(a).map_err(|e| e.0);
+    let answer = |a: &str| l.handle(a, &|| true).map_err(|e| e.0);
     assert_eq!(answer("desk:run"), Err("failed"));
     assert_eq!(answer("desk:bri:x"), Err("failed"));
     assert_eq!(answer("desk"), Err("failed"));
@@ -225,7 +225,11 @@ fn the_board_cannot_aim_a_tap_anywhere_but_at_a_configured_light() {
     let fake = Fake::new(None, None);
     let (l, g) = lights(vec![govee_at_ip("desk")], &fake);
     for evil in ["10.0.0.1:on", "127.0.0.1:on", "desk/../x:on", "DESK:on"] {
-        assert_eq!(l.handle(evil).map_err(|e| e.0), Err("unknown id"), "{evil}");
+        assert_eq!(
+            l.handle(evil, &|| true).map_err(|e| e.0),
+            Err("unknown id"),
+            "{evil}"
+        );
     }
     assert!(g.ip("10.0.0.1").is_none());
     fake.nothing_more();
@@ -261,7 +265,10 @@ fn a_light_found_by_device_id_is_followed_to_its_address() {
         &fake,
     );
     assert!(g.ip("lamp").is_none());
-    assert_eq!(l.handle("lamp:on").map_err(|e| e.0), Err("not found"));
+    assert_eq!(
+        l.handle("lamp:on", &|| true).map_err(|e| e.0),
+        Err("not found")
+    );
     l.start(); // the poll thread scans at once (nothing is known yet)
     fake.listener
         .store(g.local_port().unwrap(), Ordering::Relaxed);
@@ -272,7 +279,7 @@ fn a_light_found_by_device_id_is_followed_to_its_address() {
         (item["on"].clone(), item["kelvin"].clone()),
         (json!(false), json!(2700))
     );
-    assert_eq!(l.handle("lamp:on"), Ok(()));
+    assert_eq!(l.handle("lamp:on", &|| true), Ok(()));
 }
 
 #[test]
@@ -432,8 +439,11 @@ fn every_light_is_an_entry_but_the_board_is_sent_six() {
         6,
         "the board is sent six"
     );
-    assert_eq!(l.handle("l9:on").map_err(|e| e.0), Err("unknown id"));
-    assert_eq!(l.handle("l5:on"), Ok(()));
+    assert_eq!(
+        l.handle("l9:on", &|| true).map_err(|e| e.0),
+        Err("unknown id")
+    );
+    assert_eq!(l.handle("l5:on", &|| true), Ok(()));
 }
 
 #[test]
@@ -450,7 +460,10 @@ fn a_bluetooth_light_is_listed_unreachable_and_not_supported() {
         (item["via"].clone(), item["link"].clone()),
         (json!("bluetooth"), json!("unreachable"))
     );
-    assert_eq!(l.handle("strip:on").map_err(|e| e.0), Err("not supported"));
+    assert_eq!(
+        l.handle("strip:on", &|| true).map_err(|e| e.0),
+        Err("not supported")
+    );
 }
 
 /// PROTOCOL.md `lights`, as the Python mock board checks it (the parts this build can send).

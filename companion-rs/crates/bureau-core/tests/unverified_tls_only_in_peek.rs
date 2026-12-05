@@ -14,7 +14,7 @@
 //! What to do when this test fails:
 //!  * a word you did not mean to add: remove it; the TLS or HTTP client you are using is not
 //!    the one that is allowed for that job (the board: `tls.rs`/`link.rs`/`boardhttp.rs`; any
-//!    other host: a client of its own in `bureau-cli`, made with `github_http::build_client`);
+//!    other host: a client of its own in `bureau-runtime`, made with `github_http::build_client`);
 //!  * a new client on purpose (for example the self-update download of task C14): add one row to
 //!    `ALLOWED` with the file and every word it uses with its exact count, with a comment saying
 //!    which host it talks to, why that host is not the board, and what it trusts. The review of
@@ -39,7 +39,7 @@ const WORDS: &[&str] = &[
     "Client::builder",
     "reqwest::Client",
     "ClientBuilder",
-    // The shared builder and the alias of the type it returns (`bureau-cli/src/github_http.rs`):
+    // The shared builder and the alias of the type it returns (`bureau-runtime/src/github_http.rs`):
     // anyone who imports them holds a client that reaches any host, so they are counted too.
     "build_client",
     "build_pinned_client",
@@ -157,7 +157,7 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // `HttpClient` (the alias) and `build_client` (the builder) are defined here for
     // `web_http.rs` and `uptime_http.rs`.
     (
-        "bureau-cli/src/github_http.rs",
+        "bureau-runtime/src/github_http.rs",
         &[
             ("Client::builder", 1),
             ("reqwest::Client", 7),
@@ -182,7 +182,7 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // followed (the key is in a header). Its addresses are fixed to the services' hosts
     // (`HttpWeb::permitted`) and it carries no board token.
     (
-        "bureau-cli/src/web_http.rs",
+        "bureau-runtime/src/web_http.rs",
         &[("build_client", 3), ("HttpClient", 4), ("Policy::none(", 1)],
     ),
     // The calendar feeds of `[countdowns] urls` (`calendar_http.rs`, never the board): the shared
@@ -191,7 +191,7 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // to http), for the addresses the person copied from their calendar (any host, by design).
     // It sends no key and no token.
     (
-        "bureau-cli/src/calendar_http.rs",
+        "bureau-runtime/src/calendar_http.rs",
         &[
             ("build_client", 2),
             ("HttpClient", 2),
@@ -203,7 +203,7 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // asked to watch). Redirects are followed by hand, each hop judged by the addresses it
     // resolves to, and the connection goes only to those addresses. It sends no key and no token.
     (
-        "bureau-cli/src/uptime_http.rs",
+        "bureau-runtime/src/uptime_http.rs",
         &[("build_pinned_client", 4)],
     ),
     // The builder and the alias are defined here (and used by its own tests).
@@ -238,7 +238,7 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // `build_client` and `HttpClient` (the services' door, rerouted to a loopback server at the
     // last step), and a websocket client over an in-memory stream to a fake board.
     (
-        "bureau-cli/src/secrets_audit.rs",
+        "bureau-runtime/src/secrets_audit.rs",
         &[
             ("HttpClient", 2),
             ("build_client", 2),
@@ -647,16 +647,16 @@ fn the_scan_catches_each_setting_that_must_stay_and_each_knob() {
             "Policy::limited(9)",
         ),
         (
-            "bureau-cli/src/web_http.rs",
+            "bureau-runtime/src/web_http.rs",
             "Policy::none()",
             "Policy::limited(3)",
         ),
         (
-            "bureau-cli/src/web_http.rs",
+            "bureau-runtime/src/web_http.rs",
             "Policy::none()",
             "Policy::default()",
         ),
-        ("bureau-cli/src/github_http.rs", ".no_proxy()", ""),
+        ("bureau-runtime/src/github_http.rs", ".no_proxy()", ""),
     ] {
         assert!(
             !mutated(file, from, to).is_empty(),

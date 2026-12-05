@@ -10,7 +10,7 @@ use std::path::Path;
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
-use crate::atomic;
+use crate::config::edit::{EditError, IfMissing, edit};
 use crate::config::{self, CONFIG_FILE};
 use crate::lights::{LightConfig, MAX_LIGHTS, board_can_send_id};
 use crate::text::printable;
@@ -23,8 +23,6 @@ pub const MAX_ALL: usize = 16;
 const MAX_LIST: usize = 64;
 /// A group name is only shown (the board cuts it to 31 bytes); this just bounds what is stored.
 const NAME_MAX_BYTES: usize = 64;
-/// Biggest config.toml these helpers will edit.
-const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// One `[[light_groups]]` table.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -245,6 +243,23 @@ pub fn of_rest(rest: &toml::Table) -> Result<Layout, String> {
 }
 
 impl Layout {
+    /// The same problems as `warning`, one note per unknown id, so a change that fixes some of
+    /// them is not mistaken for one that adds a problem (`config::edit` compares notes).
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        for (key, list) in [("order", &self.board.order), ("hidden", &self.board.hidden)] {
+            for id in list {
+                if self.entries.iter().all(|e| &e.id != id) {
+                    notes.push(format!(
+                        "light_board.{key} names no light or group: {}",
+                        shown_id(id)
+                    ));
+                }
+            }
+        }
+        notes
+    }
+
     /// Every entry, shown or hidden, in board order (`entries()` of the spec).
     pub fn entries(&self) -> &[Entry] {
         &self.entries
@@ -542,31 +557,26 @@ impl std::fmt::Display for WriteError {
     }
 }
 
-fn read_config(path: &Path, may_be_missing: bool) -> Result<String, WriteError> {
-    atomic::refuse_link(path).map_err(|e| WriteError::Io(e.to_string()))?;
-    match crate::text::read_capped(path, MAX_CONFIG_BYTES) {
-        Some(t) => Ok(t),
-        None if !path.exists() && may_be_missing => Ok(String::new()),
-        None if !path.exists() => Err(WriteError::Io("there is no config.toml".into())),
-        None => Err(WriteError::Io(
-            "the file is too large or can't be read".into(),
-        )),
-    }
+fn written(r: Result<config::Config, EditError<String>>) -> Result<(), WriteError> {
+    r.map(drop).map_err(|e| match e {
+        EditError::Io(why) => WriteError::Io(why),
+        EditError::Change(why) | EditError::Invalid(why) => WriteError::Refused(why),
+    })
 }
 
-/// Records `id` as hidden or shown in the file at `path` (`dir/config.toml`), in one step, under
-/// the config lock. The file must exist, and a hidden id must be an entry of it.
+/// Records `id` as hidden or shown in the file at `path` (`dir/config.toml`), in one step
+/// (`config::edit`). The file must exist, and a hidden id must be an entry of it.
 pub fn write_hidden(path: &Path, id: &str, hidden: bool) -> Result<(), WriteError> {
-    let _editing = atomic::config_edit_lock(path).map_err(|e| WriteError::Io(e.to_string()))?;
-    let out = apply_hidden(&read_config(path, false)?, id, hidden).map_err(WriteError::Refused)?;
-    atomic::write(path, out.as_bytes()).map_err(|e| WriteError::Io(e.to_string()))
+    written(edit(path, IfMissing::Refuse, |text| {
+        apply_hidden(text, id, hidden)
+    }))
 }
 
-/// Replaces the layout in the file at `path`, in one step, under the config lock.
-pub fn write_layout(path: &Path, edit: &LayoutEdit) -> Result<(), WriteError> {
-    let _editing = atomic::config_edit_lock(path).map_err(|e| WriteError::Io(e.to_string()))?;
-    let out = apply_layout(&read_config(path, true)?, edit).map_err(WriteError::Refused)?;
-    atomic::write(path, out.as_bytes()).map_err(|e| WriteError::Io(e.to_string()))
+/// Replaces the layout in the file at `path`, in one step (`config::edit`).
+pub fn write_layout(path: &Path, layout: &LayoutEdit) -> Result<(), WriteError> {
+    written(edit(path, IfMissing::Empty, |text| {
+        apply_layout(text, layout)
+    }))
 }
 
 /// The file `write_hidden` and `write_layout` edit, in a config folder.

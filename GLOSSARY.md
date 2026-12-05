@@ -100,8 +100,12 @@ _Avoid_: request queue, pending flags
 ### In the companion
 
 **Feed**:
-One kind of message the companion keeps sending the board, with its own rhythm.
+One kind of message the companion keeps sending the board, with its own rhythm. An integration may own one or more; a feed is never the integration itself.
 _Avoid_: poller, loop, integration, provider
+
+**Integration**:
+The companion's module for one kind of thing it does for the board (stats, media, lights, Claude, transit, GitHub, countdowns, uptime, shortcuts): opened once from config.toml, the secrets, the internet and the OS's providers, or absent when not configured or not available, it offers the board its feeds, the capabilities they announce, and, if it takes actions, the handler for its kind of action with its own throttle. The assembly is a list of integrations; the router sends each action to its handler.
+_Avoid_: plugin, service, source (the part that fetches), feed (one kind of message)
 
 **Reporter**:
 A second computer (a Raspberry Pi, another PC) that signs in to the board with its own paired token and sends only its own machine stats, never taking the board from the main companion.
@@ -112,8 +116,12 @@ The one TLS check the companion makes: it accepts the board's saved certificate 
 _Avoid_: trust store, CA bundle, skip-verify
 
 **Board link**:
-The companion's one way of reaching the board: its address, the token and certificate it was paired with (read again before every connection), how a connection or request is made, and what a failure means.
+The companion's one way of reaching the board, built from the config folder and the board's address: it hands out a WebSocket or an HTTPS client that trusts the pinned certificate alone, reads the token and certificate again before every connection, and has one failure that says what to do about it (pair, wait, retry, fix). `bureau run`, probe, update, screenshot, perf, board-info and the tray's "paired?" all go through it; only pairing reaches the board without it.
 _Avoid_: board connection, client, board config
+
+**Runtime**:
+One running companion on this computer, as both programs start it (`bureau run` and the tray app): given the config folder, what config.toml says and a cancel signal, it takes the one-companion lock, connects, signs in, runs the feeds and reconnects, and reports what it is doing and why (signed in, busy, can't sign in because, stopped because). The programs only show what it reports.
+_Avoid_: daemon, service, main loop, run loop
 
 **Feed runner**:
 What runs every feed the same way during a session: when to read, when to send, what to do after a failure.
@@ -130,3 +138,23 @@ _Avoid_: artwork, thumbnail, image
 **Light kind**:
 A family of lights reached in the same way (Govee over the network, Govee over Bluetooth, an Apple Home shortcut).
 _Avoid_: light type, vendor, backend
+
+**Section reader**:
+The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it.
+_Avoid_: config parser, loader, `from_table`
+
+**Note**:
+What a section reader says about a value it couldn't use: the entry left out or the feature turned off. `bureau doctor` shows notes; a note never stops the companion (only a bad `[board]` does).
+_Avoid_: warning, error, skipped
+
+**Config edit**:
+The one way to change config.toml: under the config lock, read it safely, make the change keeping the person's comments, read the whole result again with every section reader, refuse it if it no longer loads or has a note the file didn't have, then replace the file in one step.
+_Avoid_: config write, save, patch
+
+**Secret**:
+An integration's key or the GitHub token, found by the secrets module: its environment variable, else the OS keychain, trimmed, and blank means not set. Never in config.toml. The board token is a secret too, read through its credential record.
+_Avoid_: credential (the board token's record), API key store, password
+
+**Usable light**:
+A configured light whose settings pass its kind's rules (`lights::check`: an address that parses, a device id or Bluetooth address written the one way). The board, `bureau doctor` and the settings window agree on which lights these are; whether this build can reach the kind is said on top.
+_Avoid_: valid light, claimed light, working light

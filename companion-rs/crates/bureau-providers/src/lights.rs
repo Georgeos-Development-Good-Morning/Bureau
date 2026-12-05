@@ -7,7 +7,6 @@
 //! at start-up, as Python does on any OS but macOS, M3). Lights the companion can't find are
 //! never shown as off.
 
-use std::num::NonZeroU32;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
@@ -17,9 +16,9 @@ use bureau_core::light_layout::{self, Entry, Layout, MAX_ALL};
 use bureau_core::lights::{
     KELVIN_MAX, KELVIN_MIN, LightConfig, MAX_LIGHTS, Request, Tap, parse_request,
 };
+use bureau_core::telemetry::LightRecord;
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
-use governor::{DefaultDirectRateLimiter, Quota};
 use serde_json::{Map, Value};
 
 use crate::govee::{GoveeLan, Hue, Ports};
@@ -39,8 +38,7 @@ pub struct Restore {
     pub hue: Hue,
 }
 
-pub const MISSING_SETTINGS: &str = "it is missing settings (govee needs device or ip; govee-ble \
-needs address; apple needs shortcut, or on + off)";
+pub use bureau_core::lights::MISSING_SETTINGS;
 
 /// One kind of light, as `Lights` sees it: the interface each adapter satisfies. An adapter
 /// holds the lights of its kind, what is known about them and whatever reaches them.
@@ -67,7 +65,7 @@ pub trait LightKind: Send + Sync {
         Ok(())
     }
 
-    /// Do it. Blocking work belongs here: the dispatcher calls it on a worker thread.
+    /// Do it. Blocking work belongs here: the lights' action handler calls it on a worker thread.
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError>;
 
     // Borrowing a light's colour for an alert: only for kinds that can put it back.
@@ -117,22 +115,10 @@ impl LightKind for Unsupported {
         self.kind
     }
 
+    /// The settings' rules first (`bureau_core::lights::check`), then whether this build refuses
+    /// the kind.
     fn claim(&self, c: &mut LightConfig) -> Option<String> {
-        let settings = match self.kind {
-            "govee-ble" => {
-                if !c.address.is_empty() && crate::govee_ble::parse_address(&c.address).is_none() {
-                    return Some(
-                        "its address is not a Bluetooth address (A4:C1:38:12:34:56)".into(),
-                    );
-                }
-                !c.address.is_empty()
-            }
-            _ => !c.shortcut.is_empty() || (!c.on.is_empty() && !c.off.is_empty()),
-        };
-        if !settings {
-            return Some(MISSING_SETTINGS.into());
-        }
-        self.refused.map(str::to_owned)
+        bureau_core::lights::check(c).or_else(|| self.refused.map(str::to_owned))
     }
 
     fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
@@ -201,10 +187,12 @@ impl Reading {
             });
         Self {
             on: item.get("on").and_then(Value::as_bool),
-            link: match item.get("link").and_then(Value::as_str) {
-                Some("searching") => Some(Link::Searching),
-                Some("unreachable") => Some(Link::Unreachable),
-                _ => None,
+            link: match item.get("link") {
+                None | Some(Value::Null) => None,
+                Some(v) if v.as_str() == Some("searching") => Some(Link::Searching),
+                // "unreachable", or a value no kind sends today: read as unreachable, never as
+                // found (unknown is never shown as fine).
+                Some(_) => Some(Link::Unreachable),
             },
             brightness: item
                 .get("brightness")
@@ -427,13 +415,6 @@ fn failed_of(n: usize, m: usize) -> ActionError {
 
 /// The board cuts a name to 31 bytes; `all` sends no more.
 const ALL_NAME_BYTES: usize = 31;
-/// Writes of `hide`/`show` that really change config.toml: a burst of 16, then one a second.
-const WRITE_BURST: u32 = 16;
-
-fn write_quota() -> Quota {
-    Quota::per_second(NonZeroU32::MIN).allow_burst(NonZeroU32::new(WRITE_BURST).unwrap())
-}
-
 pub struct Lights {
     kinds: Vec<Arc<dyn LightKind>>,
     /// Every usable light, in `[[lights]]` order, grouped or not.
@@ -445,9 +426,9 @@ pub struct Lights {
     /// board is not sent `all` (it would offer an Edit button that can't work).
     config_path: Option<PathBuf>,
     /// One `set_hidden` at a time, so its checks and its write see the same layout. The layout
-    /// lock itself is only taken to read or to swap, never across the file write.
+    /// lock itself is only taken to read or to swap, never across the file write. (Not a
+    /// throttle: how many writes the board may cause is the lights integration's allowance.)
     edit_gate: Mutex<()>,
-    writes: DefaultDirectRateLimiter,
     /// The board can name any id: a flood of unknown ones must not fill the log.
     warnings: WarnBudget,
 }
@@ -471,7 +452,10 @@ impl Lights {
         for mut c in configs {
             let problem = match kinds.iter().find(|k| k.kind() == c.kind) {
                 Some(k) => k.claim(&mut c),
-                None => Some(MISSING_SETTINGS.to_string()),
+                // a kind no adapter takes: `check` says why (an unknown kind)
+                None => Some(
+                    bureau_core::lights::check(&mut c).unwrap_or_else(|| MISSING_SETTINGS.into()),
+                ),
             };
             match problem {
                 Some(why) => tracing::warn!("light {}: {why}", printable(&c.id, 32)),
@@ -522,7 +506,6 @@ impl Lights {
             layout: RwLock::new(layout),
             config_path,
             edit_gate: Mutex::new(()),
-            writes: DefaultDirectRateLimiter::direct(write_quota()),
             warnings: WarnBudget::default(),
         }
     }
@@ -680,6 +663,50 @@ impl Lights {
         }
     }
 
+    /// What each entry on the board is, for the settings window's Status page: found (it answers),
+    /// searching, unreachable, or a scene button. From the same readings the board is sent
+    /// (`Reading`, the one reader of a kind's `link`), never read back from the message.
+    pub fn statuses(&self) -> Vec<LightRecord> {
+        self.statuses_at(Instant::now())
+    }
+
+    pub fn statuses_at(&self, now: Instant) -> Vec<LightRecord> {
+        let state = |link: Option<Link>| match link {
+            None => "found",
+            Some(Link::Searching) => "searching",
+            Some(Link::Unreachable) => "unreachable",
+        };
+        let layout = self.layout();
+        layout
+            .shown()
+            .iter()
+            .filter_map(|e| {
+                // The names the board is sent: a group's own, a light's from its settings.
+                let (name, state) = if e.group.is_some() {
+                    let readings: Vec<Reading> = self
+                        .members(e)
+                        .iter()
+                        .map(|c| Reading::from_item(&self.describe(c, now)))
+                        .collect();
+                    (&e.name, state(group_state(&readings).link))
+                } else {
+                    let c = self.light(&e.id)?;
+                    if c.is_scene() {
+                        (&c.name, "scene")
+                    } else {
+                        let link = Reading::from_item(&self.describe(c, now)).link;
+                        (&c.name, state(link))
+                    }
+                };
+                Some(LightRecord {
+                    id: printable(&e.id, 32),
+                    name: printable(name, 32),
+                    state,
+                })
+            })
+            .collect()
+    }
+
     /// `lights`: the first 6 entries not hidden, in the layout's order; and, when `hide`/`show`
     /// can be recorded, `all`: every entry up to 16, `hidden` meaning "not on the board" (also
     /// for an entry that is not hidden but past the sixth).
@@ -732,8 +759,12 @@ impl Lights {
     /// Reasons for the board: "unknown id" (no such entry), "not found" (a Govee light whose
     /// address isn't known yet), "failed" (it can't do that, so nothing was sent, or sending
     /// failed), "not supported" (a kind or action this build lacks), "board full" (`show` with
-    /// 6 entries shown), "N of M failed" (some members of a group didn't take it).
-    pub fn handle(&self, action: &str) -> Result<(), ActionError> {
+    /// 6 entries shown), "N of M failed" (some members of a group didn't take it), "too soon" (a
+    /// `hide`/`show` that would write when `may_write` says no).
+    ///
+    /// `may_write` is the caller's allowance of config.toml writes: asked only when a `hide` or
+    /// `show` would really change the file (see `set_hidden`).
+    pub fn handle(&self, action: &str, may_write: &dyn Fn() -> bool) -> Result<(), ActionError> {
         let (id, rest) = action.split_once(':').unwrap_or((action, ""));
         let entry = self.layout().entry(id).cloned();
         let Some(entry) = entry else {
@@ -748,7 +779,7 @@ impl Lights {
             ..
         }) = parse_request(rest)
         {
-            return self.set_hidden(&entry.id, !visible);
+            return self.set_hidden(&entry.id, !visible, may_write);
         }
         if entry.group.is_some() {
             return self.handle_group(&entry, rest);
@@ -829,9 +860,15 @@ impl Lights {
     /// Takes an entry off the board or puts it back, and records that in `config.toml`
     /// (`[light_board] hidden`). Ok too when nothing changes. `show` with 6 entries already on
     /// the board is "board full", before anything is written; an id that is no entry is
-    /// "unknown id". The feed sends `lights` again (the dispatcher refreshes after every light
-    /// action).
-    pub fn set_hidden(&self, id: &str, hidden: bool) -> Result<(), ActionError> {
+    /// "unknown id". The feed sends `lights` again (the lights' handler refreshes after every
+    /// light action). `may_write` is asked only once the change is known to write the file (a
+    /// no-op or a refusal costs nothing): false is "too soon".
+    pub fn set_hidden(
+        &self,
+        id: &str,
+        hidden: bool,
+        may_write: &dyn Fn() -> bool,
+    ) -> Result<(), ActionError> {
         let _one_at_a_time = self.edit_gate.lock().unwrap_or_else(|e| e.into_inner());
         {
             let layout = self.layout();
@@ -853,7 +890,7 @@ impl Lights {
             return Err(ActionError::new("not supported"));
         };
         // Only writes that happen are counted: a flood of them is "too soon", not of fsyncs.
-        if self.writes.check().is_err() {
+        if !may_write() {
             self.warnings
                 .warn(format_args!("too many hide/show writes"));
             return Err(ActionError::new("too soon"));
@@ -969,6 +1006,15 @@ mod tests {
     use serde_json::json;
     use std::sync::Mutex;
 
+    #[test]
+    fn a_link_value_no_kind_sends_reads_as_unreachable_never_found() {
+        let read = |v: Value| Reading::from_item(v.as_object().unwrap()).link;
+        assert_eq!(read(json!({"link": "glowing"})), Some(Link::Unreachable));
+        assert_eq!(read(json!({"link": 3})), Some(Link::Unreachable));
+        assert_eq!(read(json!({"link": "searching"})), Some(Link::Searching));
+        assert_eq!(read(json!({"on": true})), None);
+    }
+
     /// A kind that reaches nothing: records what it was told, can be "not found yet".
     #[derive(Default)]
     struct Probe {
@@ -1035,6 +1081,52 @@ mod tests {
     }
 
     #[test]
+    fn the_status_page_is_told_each_lights_state_from_its_reading() {
+        struct Lit;
+        impl LightKind for Lit {
+            fn kind(&self) -> &'static str {
+                "lit"
+            }
+            fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
+                let mut m = Map::new();
+                m.insert("on".into(), true.into());
+                m
+            }
+            fn tap(&self, _c: &LightConfig, _req: &Request) -> Result<(), ActionError> {
+                Ok(())
+            }
+        }
+        let l = Lights::new(
+            vec![
+                cfg("desk", "lit", ""),
+                cfg("lamp", "govee", "10.0.0.5"),
+                LightConfig {
+                    address: "A4:C1:38:12:34:56".into(),
+                    ..cfg("strip", "govee-ble", "")
+                },
+            ],
+            vec![
+                Arc::new(Lit),
+                Arc::new(Probe::default()),
+                Arc::new(Unsupported::govee_ble()),
+            ],
+        );
+        let got: Vec<(String, String, &str)> = l
+            .statuses()
+            .into_iter()
+            .map(|r| (r.id, r.name, r.state))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("desk".into(), "DESK".into(), "found"),
+                ("lamp".into(), "LAMP".into(), "searching"),
+                ("strip".into(), "STRIP".into(), "unreachable"),
+            ]
+        );
+    }
+
+    #[test]
     fn a_light_with_missing_settings_or_an_unknown_kind_is_left_out() {
         let l = lights(
             vec![
@@ -1069,8 +1161,14 @@ mod tests {
         };
         let l = lights(vec![ble, apple], Arc::default());
         assert_eq!(l.ids(), ["strip"]);
-        assert_eq!(l.handle("strip:on"), Err(ActionError::new("not supported")));
-        assert_eq!(l.handle("movie:run"), Err(ActionError::new("unknown id")));
+        assert_eq!(
+            l.handle("strip:on", &|| true),
+            Err(ActionError::new("not supported"))
+        );
+        assert_eq!(
+            l.handle("movie:run", &|| true),
+            Err(ActionError::new("unknown id"))
+        );
         let item = Value::Object(l.payload())["lights"][0].clone();
         assert!(
             item["on"].is_null(),
@@ -1089,7 +1187,7 @@ mod tests {
             ..Probe::default()
         });
         let l = lights(vec![cfg("tv", "govee", "10.0.0.5")], probe.clone());
-        let answer = |a: &str| l.handle(a).map_err(|e| e.0);
+        let answer = |a: &str| l.handle(a, &|| true).map_err(|e| e.0);
         assert_eq!(answer("nope:on"), Err("unknown id"));
         assert_eq!(answer(":on"), Err("unknown id"));
         assert_eq!(answer(""), Err("unknown id"));
@@ -1102,9 +1200,12 @@ mod tests {
         assert!(probe.taps.lock().unwrap().is_empty());
         let probe = Arc::new(Probe::default());
         let l = lights(vec![cfg("tv", "govee", "10.0.0.5")], probe.clone());
-        assert_eq!(l.handle("tv:dance").map_err(|e| e.0), Err("failed"));
-        assert_eq!(l.handle("tv"), Err(ActionError::new("failed")));
-        assert_eq!(l.handle("tv:bri:30"), Ok(()));
+        assert_eq!(
+            l.handle("tv:dance", &|| true).map_err(|e| e.0),
+            Err("failed")
+        );
+        assert_eq!(l.handle("tv", &|| true), Err(ActionError::new("failed")));
+        assert_eq!(l.handle("tv:bri:30", &|| true), Ok(()));
         assert_eq!(*probe.taps.lock().unwrap(), ["tv Some(Bri(30))"]);
     }
 
@@ -1218,8 +1319,11 @@ mod tests {
             l.payload().get("all").is_none(),
             "no all without a file to write"
         );
-        assert_eq!(l.handle("l9:on"), Err(ActionError::new("unknown id")));
-        assert_eq!(l.handle("l5:on"), Ok(()));
+        assert_eq!(
+            l.handle("l9:on", &|| true),
+            Err(ActionError::new("unknown id"))
+        );
+        assert_eq!(l.handle("l5:on", &|| true), Ok(()));
     }
 
     #[test]
@@ -1639,7 +1743,7 @@ mod group_tests {
     #[test]
     fn a_group_id_fans_out_to_every_reachable_member_at_once() {
         let w = world(3, PAIR, Fake::default());
-        assert_eq!(w.lights.handle("pair:bri:30"), Ok(()));
+        assert_eq!(w.lights.handle("pair:bri:30", &|| true), Ok(()));
         let mut taps = w.fake.taps.lock().unwrap().clone();
         taps.sort();
         assert_eq!(taps, ["l0 Some(Bri(30))", "l1 Some(Bri(30))"]);
@@ -1650,7 +1754,7 @@ mod group_tests {
         );
         // the id of a grouped light is not an entry
         assert_eq!(
-            w.lights.handle("l0:on"),
+            w.lights.handle("l0:on", &|| true),
             Err(ActionError::new("unknown id"))
         );
     }
@@ -1662,7 +1766,7 @@ mod group_tests {
             ..Fake::default()
         };
         let w = world(2, PAIR, fake);
-        assert_eq!(w.lights.handle("pair:off"), Ok(()));
+        assert_eq!(w.lights.handle("pair:off", &|| true), Ok(()));
         assert_eq!(*w.fake.taps.lock().unwrap(), ["l0 Some(Off)"]);
         let fake = Fake {
             lost: ["l0".to_string(), "l1".to_string()].into(),
@@ -1670,7 +1774,7 @@ mod group_tests {
         };
         let w = world(2, PAIR, fake);
         assert_eq!(
-            w.lights.handle("pair:on"),
+            w.lights.handle("pair:on", &|| true),
             Err(ActionError::new("not found"))
         );
         assert!(w.fake.taps.lock().unwrap().is_empty());
@@ -1684,7 +1788,7 @@ mod group_tests {
         };
         let w = world(3, PAIR, fake);
         assert_eq!(
-            w.lights.handle("pair:on"),
+            w.lights.handle("pair:on", &|| true),
             Err(ActionError::new("1 of 2 failed"))
         );
         assert_eq!(
@@ -1698,7 +1802,7 @@ mod group_tests {
         };
         let w = world(2, PAIR, fake);
         assert_eq!(
-            w.lights.handle("pair:on"),
+            w.lights.handle("pair:on", &|| true),
             Err(ActionError::new("2 of 2 failed"))
         );
         assert_eq!(failed_of(3, 8).0, "3 of 8 failed");
@@ -1711,7 +1815,7 @@ mod group_tests {
         let w = world(2, PAIR, Fake::default());
         let toggled = |w: &World| {
             w.fake.taps.lock().unwrap().clear();
-            w.lights.handle("pair:toggle").unwrap();
+            w.lights.handle("pair:toggle", &|| true).unwrap();
             let mut t = w.fake.taps.lock().unwrap().clone();
             t.sort();
             t
@@ -1734,14 +1838,14 @@ mod group_tests {
         let w = world(2, PAIR, Fake::default());
         w.fake.say("l0", json!({"on": true}));
         w.fake.say("l1", json!({})); // ready, but can't say whether it is on
-        w.lights.handle("pair:toggle").unwrap();
+        w.lights.handle("pair:toggle", &|| true).unwrap();
         let mut t = w.fake.taps.lock().unwrap().clone();
         t.sort();
         assert_eq!(t, ["l0 Some(Off)", "l1 Some(Off)"]);
         // nobody says anything: nothing is known to be on, so it is on
         w.fake.taps.lock().unwrap().clear();
         w.fake.say("l0", json!({}));
-        w.lights.handle("pair:toggle").unwrap();
+        w.lights.handle("pair:toggle", &|| true).unwrap();
         assert!(
             w.fake
                 .taps
@@ -1753,17 +1857,13 @@ mod group_tests {
     }
 
     #[test]
-    fn hide_and_show_writes_are_limited_to_a_burst_then_one_a_second() {
-        assert_eq!(WRITE_BURST, 16);
-        let mut w = world(7, "", Fake::default());
-        // the same limiter with a burst of 3 and no refill worth waiting for
-        w.lights.writes = DefaultDirectRateLimiter::direct(
-            Quota::with_period(Duration::from_secs(3600))
-                .unwrap()
-                .allow_burst(NonZeroU32::new(3).unwrap()),
-        );
+    fn a_write_the_allowance_refuses_is_too_soon_and_only_real_writes_ask_it() {
+        let w = world(7, "", Fake::default());
+        // an allowance of 3 writes
+        let asked = std::sync::atomic::AtomicU32::new(0);
+        let allow = || asked.fetch_add(1, std::sync::atomic::Ordering::SeqCst) < 3;
         let answers: Vec<_> = (0..6)
-            .map(|i| w.lights.set_hidden(&format!("l{i}"), true))
+            .map(|i| w.lights.set_hidden(&format!("l{i}"), true, &allow))
             .collect();
         assert_eq!(answers[..3], [Ok(()), Ok(()), Ok(())]);
         assert!(
@@ -1772,12 +1872,17 @@ mod group_tests {
                 .all(|a| *a == Err(ActionError::new("too soon"))),
             "{answers:?}"
         );
-        // no-ops don't use the allowance
-        let before = w.file();
+        // no-ops and refusals never ask it
+        let before = (w.file(), asked.load(std::sync::atomic::Ordering::SeqCst));
         for _ in 0..40 {
-            let _ = w.lights.set_hidden("nope", true);
+            let _ = w.lights.set_hidden("nope", true, &allow);
+            let _ = w.lights.set_hidden("l0", true, &allow);
+            let _ = w.lights.handle("l0:hide", &allow);
         }
-        assert_eq!(w.file(), before);
+        assert_eq!(
+            (w.file(), asked.load(std::sync::atomic::Ordering::SeqCst)),
+            before
+        );
     }
 
     #[test]
@@ -1832,10 +1937,10 @@ mod group_tests {
         )
         .unwrap();
         assert_eq!(
-            w.lights.handle("l1:hide"),
+            w.lights.handle("l1:hide", &|| true),
             Err(ActionError::new("unknown id"))
         );
-        assert_eq!(w.lights.handle("l0:hide"), Ok(()));
+        assert_eq!(w.lights.handle("l0:hide", &|| true), Ok(()));
     }
 
     #[test]
@@ -1843,7 +1948,7 @@ mod group_tests {
         let w = world(2, PAIR, Fake::default());
         for rest in ["scene:s1", "run", "dance", ""] {
             assert_eq!(
-                w.lights.handle(&format!("pair:{rest}")),
+                w.lights.handle(&format!("pair:{rest}"), &|| true),
                 Err(ActionError::new("failed")),
                 "{rest:?}"
             );
@@ -1855,7 +1960,7 @@ mod group_tests {
     fn hiding_writes_the_file_and_the_board_stops_hearing_of_the_entry() {
         let w = world(3, &format!("# mine\n{PAIR}"), Fake::default());
         assert_eq!(w.ids("lights"), ["l2", "pair"]);
-        assert_eq!(w.lights.handle("l2:hide"), Ok(()));
+        assert_eq!(w.lights.handle("l2:hide", &|| true), Ok(()));
         assert!(
             w.file().contains("# mine") && w.file().contains("hidden = [\"l2\"]"),
             "{}",
@@ -1868,9 +1973,9 @@ mod group_tests {
             true,
             "still in all, as hidden"
         );
-        assert_eq!(w.lights.handle("pair:hide"), Ok(()));
-        assert_eq!(w.lights.handle("pair:show"), Ok(()));
-        assert_eq!(w.lights.handle("l2:show"), Ok(()));
+        assert_eq!(w.lights.handle("pair:hide", &|| true), Ok(()));
+        assert_eq!(w.lights.handle("pair:show", &|| true), Ok(()));
+        assert_eq!(w.lights.handle("l2:show", &|| true), Ok(()));
         assert!(w.file().contains("hidden = []"), "{}", w.file());
         assert_eq!(w.ids("lights"), ["l2", "pair"]);
     }
@@ -1879,10 +1984,10 @@ mod group_tests {
     fn a_change_that_changes_nothing_is_ok_and_writes_nothing() {
         let w = world(2, "[light_board]\nhidden = [\"l1\"]\n", Fake::default());
         let before = w.file();
-        assert_eq!(w.lights.set_hidden("l1", true), Ok(()));
-        assert_eq!(w.lights.set_hidden("l0", false), Ok(()));
-        assert_eq!(w.lights.handle("l0:show"), Ok(()));
-        assert_eq!(w.lights.handle("l1:hide"), Ok(()));
+        assert_eq!(w.lights.set_hidden("l1", true, &|| true), Ok(()));
+        assert_eq!(w.lights.set_hidden("l0", false, &|| true), Ok(()));
+        assert_eq!(w.lights.handle("l0:show", &|| true), Ok(()));
+        assert_eq!(w.lights.handle("l1:hide", &|| true), Ok(()));
         assert_eq!(w.file(), before);
     }
 
@@ -1891,20 +1996,20 @@ mod group_tests {
         let w = world(7, "[light_board]\nhidden = [\"l6\"]\n", Fake::default());
         let before = w.file();
         assert_eq!(
-            w.lights.handle("l6:show"),
+            w.lights.handle("l6:show", &|| true),
             Err(ActionError::new("board full"))
         );
         assert_eq!(w.file(), before);
-        assert_eq!(w.lights.handle("l0:hide"), Ok(()));
-        assert_eq!(w.lights.handle("l6:show"), Ok(()));
+        assert_eq!(w.lights.handle("l0:hide", &|| true), Ok(()));
+        assert_eq!(w.lights.handle("l6:show", &|| true), Ok(()));
         assert_eq!(w.ids("lights"), ["l1", "l2", "l3", "l4", "l5", "l6"]);
         // an entry that is not hidden but has no room is "board full" too
         let w = world(7, "", Fake::default());
         assert_eq!(
-            w.lights.handle("l6:show"),
+            w.lights.handle("l6:show", &|| true),
             Err(ActionError::new("board full"))
         );
-        assert_eq!(w.lights.handle("l0:hide"), Ok(()));
+        assert_eq!(w.lights.handle("l0:hide", &|| true), Ok(()));
         assert_eq!(w.ids("lights").last().map(String::as_str), Some("l6"));
     }
 
@@ -1914,18 +2019,18 @@ mod group_tests {
         let before = w.file();
         for id in ["nope", "", "../../etc/passwd", "l0\nhidden", "pair"] {
             assert_eq!(
-                w.lights.handle(&format!("{id}:hide")),
+                w.lights.handle(&format!("{id}:hide"), &|| true),
                 Err(ActionError::new("unknown id")),
                 "{id:?}"
             );
         }
         assert_eq!(
-            w.lights.set_hidden("nope", true),
+            w.lights.set_hidden("nope", true, &|| true),
             Err(ActionError::new("unknown id"))
         );
         assert_eq!(w.file(), before);
         assert_eq!(
-            w.lights.handle("l0:hide:now"),
+            w.lights.handle("l0:hide:now", &|| true),
             Err(ActionError::new("failed"))
         );
     }
@@ -1942,7 +2047,10 @@ mod group_tests {
         }];
         let l = Lights::with_layout(configs, vec![fake], None, None);
         assert!(l.payload().get("all").is_none());
-        assert_eq!(l.handle("a:hide"), Err(ActionError::new("not supported")));
+        assert_eq!(
+            l.handle("a:hide", &|| true),
+            Err(ActionError::new("not supported"))
+        );
     }
 
     #[test]

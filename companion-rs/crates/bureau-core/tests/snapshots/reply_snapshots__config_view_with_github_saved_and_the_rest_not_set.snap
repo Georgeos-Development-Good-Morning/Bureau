@@ -14,7 +14,8 @@ expression: view
     {
       "id": "desk",
       "name": "Desk lamp",
-      "kind": "govee"
+      "kind": "govee",
+      "problem": null
     }
   ],
   "layout": {

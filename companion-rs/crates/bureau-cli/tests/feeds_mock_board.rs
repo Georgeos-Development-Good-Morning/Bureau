@@ -13,7 +13,7 @@ use bureau_core::cover::CoverSignal;
 use bureau_core::credentials::resolve;
 use bureau_core::feed::{FeedSet, spec};
 use bureau_core::lights::LightConfig;
-use bureau_core::link;
+use bureau_core::link::BoardLink;
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::session::{self, Extras};
 use bureau_core::tls::load_cert;
@@ -233,7 +233,10 @@ async fn lyrics_follow_the_media_message_and_the_mock_board_accepts_them() {
         capabilities: &caps,
         yield_: false,
     });
-    let ws = link::connect("127.0.0.1", port, &creds).await.unwrap();
+    let (ws, _) = BoardLink::with_credentials("127.0.0.1", port, creds)
+        .connect()
+        .await
+        .unwrap();
     let extras = Extras::new(None, Arc::new(CompanionHandler::new(signal)));
     let session = tokio::spawn(session::run(ws, h, "dev", feeds, extras));
     tokio::task::block_in_place(|| mock.drain(Duration::from_secs(6)));
@@ -351,7 +354,10 @@ async fn lights_with_cloud_scenes_pass_the_mock_boards_checks() {
         capabilities: &caps,
         yield_: false,
     });
-    let ws = link::connect("127.0.0.1", port, &creds).await.unwrap();
+    let (ws, _) = BoardLink::with_credentials("127.0.0.1", port, creds)
+        .connect()
+        .await
+        .unwrap();
     let extras = Extras::new(None, Arc::new(CompanionHandler::new(CoverSignal::new())));
     let session = tokio::spawn(session::run(ws, h, "dev", feeds, extras));
     tokio::task::block_in_place(|| mock.drain(Duration::from_secs(4)));

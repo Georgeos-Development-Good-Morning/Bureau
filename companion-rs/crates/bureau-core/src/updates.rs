@@ -9,8 +9,9 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::releases::{self, Get, Release, ReleaseError};
+use crate::releases::{self, Release, ReleaseError};
 use crate::text::printable;
+use crate::web::Web;
 
 pub const ASSET_NAME: &str = "bureau.bin";
 pub const STATE_FILE: &str = "updates-state.json";
@@ -43,37 +44,8 @@ fn outcome(kind: Kind, message: impl Into<String>, release: Option<Release>) -> 
     }
 }
 
-/// The two `[updates]` settings the commands of stage C read (config.py `UpdatesConfig`; the
-/// rest of the section is for the background offer, which is M2's).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Settings {
-    pub repo: String,
-    /// `firmware = false`: the companion never offers firmware to the board.
-    pub firmware: bool,
-}
-
-impl Settings {
-    pub fn from_config(cfg: &crate::config::Config) -> Self {
-        let up = cfg.rest.get("updates").and_then(toml::Value::as_table);
-        let truthy = |v: &toml::Value| match v {
-            toml::Value::Boolean(b) => *b,
-            toml::Value::Integer(n) => *n != 0,
-            toml::Value::Float(f) => *f != 0.0,
-            toml::Value::String(s) => !s.is_empty(),
-            toml::Value::Array(a) => !a.is_empty(),
-            toml::Value::Table(t) => !t.is_empty(),
-            toml::Value::Datetime(_) => true,
-        };
-        Self {
-            repo: match up.and_then(|t| t.get("repo")) {
-                None => RELEASES_REPO.to_string(),
-                Some(toml::Value::String(s)) => s.clone(),
-                Some(other) => other.to_string(),
-            },
-            firmware: up.and_then(|t| t.get("firmware")).is_none_or(truthy),
-        }
-    }
-}
+/// `[updates]` as the commands of stage C read it (`config::updates`).
+pub use crate::config::updates::UpdatesConfig as Settings;
 
 /// Versions answered "Not now" to, by the Python companion's offer.
 pub fn declined(dir: &Path, tag: &str) -> bool {
@@ -88,13 +60,13 @@ pub fn declined(dir: &Path, tag: &str) -> bool {
 }
 
 /// The newest published release that carries the firmware.
-pub async fn fetch_latest(get: &dyn Get, repo: &str, token: &str) -> Result<Release, ReleaseError> {
+pub async fn fetch_latest(get: &Web, repo: &str, token: &str) -> Result<Release, ReleaseError> {
     releases::latest(get, repo, token, &|name| name == ASSET_NAME, ASSET_NAME).await
 }
 
 /// Looks, and never touches the board. `available` when a strictly newer release exists.
 pub async fn find(
-    get: &dyn Get,
+    get: &Web,
     repo: &str,
     token: &str,
     board_version: Option<&str>,
@@ -171,28 +143,28 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::releases::{Fetched, GetError};
+    use crate::web::{WebError, WebGet};
     use std::collections::HashMap;
+    use std::sync::Arc;
     use std::time::Duration;
 
     struct Fake(HashMap<String, Vec<u8>>);
 
-    impl Get for Fake {
-        fn get<'a>(
-            &'a self,
-            url: &'a str,
-            _h: &'a [(&'a str, String)],
+    impl WebGet for Fake {
+        fn get(
+            &self,
+            url: &str,
+            _h: &[(&str, &str)],
             _m: usize,
             _t: Duration,
-        ) -> Fetched<'a> {
-            let a = self.0.get(url).cloned();
-            Box::pin(async move { a.ok_or(GetError::Status(404)) })
+        ) -> Result<Vec<u8>, WebError> {
+            self.0.get(url).cloned().ok_or(WebError::Status(404))
         }
     }
 
     const H: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
-    fn github(tags: &[&str]) -> Fake {
+    fn github(tags: &[&str]) -> Web {
         let rels: Vec<Value> = tags
             .iter()
             .map(|t| {
@@ -206,7 +178,7 @@ mod tests {
             "https://api.github.com/repos/o/r/releases?per_page=30".to_string(),
             serde_json::to_vec(&rels).unwrap(),
         );
-        Fake(m)
+        Arc::new(Fake(m))
     }
 
     #[tokio::test]
@@ -241,7 +213,14 @@ mod tests {
         );
         let o = find(&g, "o/r", "", Some("not-a-version"), dir.path()).await;
         assert_eq!(o.kind, Kind::Failed);
-        let o = find(&Fake(HashMap::new()), "o/r", "", Some("0.3.17"), dir.path()).await;
+        let o = find(
+            &(Arc::new(Fake(HashMap::new())) as Web),
+            "o/r",
+            "",
+            Some("0.3.17"),
+            dir.path(),
+        )
+        .await;
         assert_eq!(
             (o.kind, o.message.as_str()),
             (Kind::None, "no releases yet")
@@ -288,56 +267,6 @@ mod tests {
         assert!(!declined(dir.path(), "v0.3.18"));
         std::fs::write(dir.path().join(STATE_FILE), r#"{"declined":["v0.3.18"]}"#).unwrap();
         assert!(declined(dir.path(), "v0.3.18"));
-    }
-
-    #[test]
-    fn the_settings_default_to_this_projects_repo_and_firmware_offers_on() {
-        let s = |text: &str| Settings::from_config(&crate::config::parse(text).unwrap());
-        assert_eq!(
-            s(""),
-            Settings {
-                repo: RELEASES_REPO.into(),
-                firmware: true
-            }
-        );
-        assert_eq!(
-            s("[updates]
-repo = \"me/mine\"
-firmware = false
-"),
-            Settings {
-                repo: "me/mine".into(),
-                firmware: false
-            }
-        );
-        assert!(
-            s("[updates]
-interval_h = 3
-")
-            .firmware
-        );
-        assert!(
-            !s("[updates]
-firmware = 0
-")
-            .firmware,
-            "as Python's bool() reads it"
-        );
-        assert!(
-            s("[updates]
-firmware = \"no\"
-")
-            .firmware,
-            "a non-empty string is truthy there too"
-        );
-        assert_eq!(
-            s("[updates]
-repo = 5
-")
-            .repo,
-            "5",
-            "an odd value is kept as text and refused as a repo later"
-        );
     }
 
     #[test]

@@ -1,4 +1,4 @@
-//! Pause on the real companion loop (`bureau_cli::run::run`): its threads are gone after the
+//! Pause on the real companion (the Runtime, `bureau_runtime::start`): its threads are gone after the
 //! pause and come back on resume, and the lock is released in between. The unit tests in
 //! lifecycle.rs show the same with a stand-in loop; this one proves the real feeds' threads
 //! (the stats pollers) end with the runtime too.

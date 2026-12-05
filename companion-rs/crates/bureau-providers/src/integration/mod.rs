@@ -1,0 +1,246 @@
+//! Integrations (GLOSSARY.md): one module per kind of thing the companion does for the board —
+//! stats, media (with lyrics), lights, Claude, transit, GitHub, countdowns, uptime, shortcuts.
+//!
+//! Each has the same small interface. `open` is given the typed config (the section readers of
+//! `bureau_core::config`) and what it needs from outside (`Outside`: the config folder, secrets
+//! by name, the internet doors, the OS's providers) and returns nothing when that kind is not
+//! configured or not available here, else a live integration (`Integration`) offering its
+//! feeds, what it adds to `hello` beyond them, and, if it takes actions, the handler for its
+//! `ActionKind` with its own throttle. The assembly (bureau-runtime) is a list of these; the
+//! router (`crate::dispatch`) sends each action to the handler of its kind.
+//!
+//! Everything an integration builds once (sources with their caches and backoff, a handler's
+//! rate limits and stuck-worker lanes, a feed's refresher) lives as long as it does, so a board
+//! that reconnects gets no fresh allowances and no fresh request budget.
+//!
+//! The security rule holds in every handler: the board only names things; each handler looks the
+//! name up in the companion's own config or state, refuses one it doesn't know, and never runs,
+//! opens or writes anything the board sent.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use bureau_core::claude_tracker::{Focus, NoFocus};
+use bureau_core::feed::{FeedSpec, Refresher};
+use bureau_core::protocol::Message;
+use bureau_core::secrets::Token;
+
+use crate::dispatch::ActionHandler;
+use crate::media::MediaProvider;
+use crate::shortcut::{ShortcutRunner, UrlOpener};
+use crate::uptime::Probe;
+use crate::web::{Clock, Service, WebGet};
+
+pub mod claude;
+pub mod countdowns;
+pub mod github;
+pub mod lights;
+pub mod media;
+pub mod shortcuts;
+pub mod stats;
+pub mod transit;
+pub mod uptime;
+
+/// A live integration: what it gives each session, and the handler that outlives them.
+pub trait Integration: Send + Sync {
+    /// Its feeds, each with the refresher its handler uses to make it send now. Called once per
+    /// session; the specs capture the integration's long-lived sources.
+    fn feeds(&self) -> Vec<(FeedSpec, Refresher)> {
+        Vec::new()
+    }
+
+    /// What it adds to `hello` beyond what its feeds announce (`shortcuts`: a runner, no feed).
+    fn capabilities(&self) -> Vec<&'static str> {
+        Vec::new()
+    }
+
+    /// The handler for its kind of action, if it takes actions: the same one for every session.
+    fn handler(&self) -> Option<Arc<dyn ActionHandler>> {
+        None
+    }
+
+    /// A message the board gets before any feed's (the shortcuts' `config`).
+    fn config(&self) -> Option<Message> {
+        None
+    }
+}
+
+/// A web door for one service and the clock its source runs on, or why there is none.
+pub type Plumbing = Result<(Arc<dyn WebGet>, Arc<dyn Clock>), String>;
+
+/// The internet doors an integration may ask for, made only when one is wanted (a computer with
+/// no Transit settings never builds an HTTPS client). The real ones are bureau-runtime's
+/// (`web_http`, `calendar_http`, `uptime_http`); `offline()` refuses them all.
+pub struct Internet<'a> {
+    web: Box<dyn Fn(Service) -> Plumbing + 'a>,
+    calendars: Box<dyn Fn() -> Plumbing + 'a>,
+    probe: Box<dyn Fn() -> Result<Arc<dyn Probe>, String> + 'a>,
+}
+
+impl<'a> Internet<'a> {
+    /// No door at all.
+    pub fn offline() -> Self {
+        Self {
+            web: Box::new(|_| Err("offline".into())),
+            calendars: Box::new(|| Err("offline".into())),
+            probe: Box::new(|| Err("offline".into())),
+        }
+    }
+
+    /// The door to one service (its host alone, its own credential header).
+    pub fn with_web(mut self, web: impl Fn(Service) -> Plumbing + 'a) -> Self {
+        self.web = Box::new(web);
+        self
+    }
+
+    /// The door for calendar feeds (any https address, no credential).
+    pub fn with_calendars(mut self, calendars: impl Fn() -> Plumbing + 'a) -> Self {
+        self.calendars = Box::new(calendars);
+        self
+    }
+
+    /// What checks the websites of `[[sites]]`.
+    pub fn with_probe(mut self, probe: impl Fn() -> Result<Arc<dyn Probe>, String> + 'a) -> Self {
+        self.probe = Box::new(probe);
+        self
+    }
+
+    pub fn web(&self, service: Service) -> Plumbing {
+        (self.web)(service)
+    }
+
+    pub fn calendars(&self) -> Plumbing {
+        (self.calendars)()
+    }
+
+    pub fn probe(&self) -> Result<Arc<dyn Probe>, String> {
+        (self.probe)()
+    }
+}
+
+/// This OS's providers (GLOSSARY.md), each None where the OS has none yet.
+pub struct Os {
+    pub media: Option<Arc<dyn MediaProvider>>,
+    pub shortcuts: Option<Arc<dyn ShortcutRunner>>,
+    /// What opens a web page in the person's browser (a pull request).
+    pub urls: Option<Arc<dyn UrlOpener>>,
+    /// What finds and raises an agent session's terminal window.
+    pub focus: Arc<dyn Focus>,
+}
+
+impl Os {
+    /// No provider at all.
+    pub fn none() -> Self {
+        Self {
+            media: None,
+            shortcuts: None,
+            urls: None,
+            focus: Arc::new(NoFocus),
+        }
+    }
+
+    /// This OS's own.
+    pub fn system() -> Self {
+        Self {
+            media: crate::system_media(),
+            shortcuts: crate::system_shortcuts(),
+            urls: crate::system_url_opener(),
+            focus: crate::focus::system_focus(),
+        }
+    }
+}
+
+/// What an integration may need from outside config.toml.
+pub struct Outside<'a> {
+    /// The config folder (caches, the Claude spool, config.toml for the lights' hide/show).
+    pub dir: &'a Path,
+    /// A secret by its name (`bureau_core::secrets`): looked up only by an integration whose
+    /// section is in config.toml, and sent nowhere but its own service's door.
+    pub secret: &'a dyn Fn(&str) -> Token,
+    pub internet: Internet<'a>,
+    pub os: Os,
+}
+
+/// The notes a section reader left, in the log (`bureau doctor` shows them too).
+fn log_notes(notes: Vec<String>) {
+    for note in notes {
+        tracing::warn!("{note}");
+    }
+}
+
+/// What `hello` says for these integrations, in their order: every feed's capabilities, then
+/// what each adds beyond its feeds. (The assembly computes the same from the session's
+/// `FeedSet`; this is for a list on its own.)
+pub fn capabilities(list: &[&dyn Integration]) -> Vec<&'static str> {
+    let feeds =
+        bureau_core::feed::FeedSet::with_refreshers(list.iter().flat_map(|i| i.feeds()).collect());
+    let mut caps = feeds.capabilities();
+    caps.extend(list.iter().flat_map(|i| i.capabilities()));
+    caps
+}
+
+#[cfg(test)]
+pub(crate) mod testing {
+    //! What the integrations' tests share.
+
+    use super::*;
+    use crate::web::{SystemClock, WebError};
+
+    /// A web that answers nothing.
+    pub struct Silent;
+
+    impl WebGet for Silent {
+        fn get(
+            &self,
+            _url: &str,
+            _headers: &[(&str, &str)],
+            _max_bytes: usize,
+            _timeout: std::time::Duration,
+        ) -> Result<Vec<u8>, WebError> {
+            Err(WebError::Failed("silent".into()))
+        }
+    }
+
+    pub fn silent() -> Plumbing {
+        Ok((
+            Arc::new(Silent) as Arc<dyn WebGet>,
+            Arc::new(SystemClock::new()) as Arc<dyn Clock>,
+        ))
+    }
+
+    /// Every secret set to "k".
+    pub fn every_key(_: &str) -> Token {
+        Token::new("k")
+    }
+
+    /// No secret set.
+    pub fn no_key(_: &str) -> Token {
+        Token::new("")
+    }
+
+    pub fn outside<'a>(
+        dir: &'a Path,
+        secret: &'a dyn Fn(&str) -> Token,
+        internet: Internet<'a>,
+    ) -> Outside<'a> {
+        Outside {
+            dir,
+            secret,
+            internet,
+            os: Os::none(),
+        }
+    }
+
+    /// What one integration says in `hello`.
+    pub fn caps(i: &dyn Integration) -> Vec<&'static str> {
+        capabilities(&[i])
+    }
+
+    /// An action's answer through the handler alone.
+    pub async fn act(
+        h: &dyn ActionHandler,
+        id: &str,
+    ) -> Result<(), bureau_core::actions::ActionError> {
+        h.act(id).await
+    }
+}

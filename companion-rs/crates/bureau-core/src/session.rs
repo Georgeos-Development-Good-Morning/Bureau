@@ -51,19 +51,7 @@ pub struct SessionResult {
     pub welcome: Option<Welcome>,
 }
 
-fn describe_busy(code: &str, by: &str) -> String {
-    let who = if by.is_empty() {
-        "another companion".to_string()
-    } else {
-        format!("another companion (on {by})")
-    };
-    let verb = if code == "replaced" {
-        "took over"
-    } else {
-        "is using"
-    };
-    format!("{who} {verb} the board")
-}
+use crate::link::describe_busy;
 
 async fn send<S>(ws: &mut S, frame: Ws) -> Result<(), String>
 where
@@ -101,7 +89,15 @@ pub struct Extras {
     /// The budget for "bad message from board" lines. Made once by the caller and kept across
     /// sessions, so a board that reconnects after each burst does not get a fresh allowance.
     pub bad_messages: Arc<crate::throttle::WarnBudget>,
+    /// Where the session and its feeds are noted for the settings window: the running
+    /// companion's, kept across sessions.
+    pub telemetry: Arc<crate::telemetry::Telemetry>,
+    /// Told the board's welcome as soon as the session is signed in (the runtime's status).
+    pub on_welcome: Option<OnWelcome>,
 }
+
+/// What `Extras::on_welcome` holds.
+pub type OnWelcome = Arc<dyn Fn(&Welcome) + Send + Sync>;
 
 impl Extras {
     /// With a budget of its own; pass one made earlier with `with_bad_messages` to share it.
@@ -110,7 +106,19 @@ impl Extras {
             config,
             handler,
             bad_messages: Arc::default(),
+            telemetry: Arc::default(),
+            on_welcome: None,
         }
+    }
+
+    pub fn on_welcome(mut self, f: impl Fn(&Welcome) + Send + Sync + 'static) -> Self {
+        self.on_welcome = Some(Arc::new(f));
+        self
+    }
+
+    pub fn with_telemetry(mut self, telemetry: Arc<crate::telemetry::Telemetry>) -> Self {
+        self.telemetry = telemetry;
+        self
     }
 
     pub fn with_bad_messages(mut self, budget: Arc<crate::throttle::WarnBudget>) -> Self {
@@ -145,10 +153,20 @@ pub async fn run<S>(
 where
     S: Stream<Item = Result<Ws, WsError>> + Sink<Ws, Error = WsError> + Unpin,
 {
+    let feeds = feeds.noting_to(extras.telemetry.clone());
     run_with(ws, hello, token, extras, move |welcome, tx| {
         tokio::spawn(feeds.run(welcome, tx, log_troubles()))
     })
     .await
+}
+
+/// Aborts a task when dropped.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
 }
 
 /// `run`, with whatever produces the outgoing messages (`start`, given the welcome and the
@@ -202,7 +220,13 @@ where
     let started = Instant::now();
     // For the settings window's Status page: signed in from here until this function ends,
     // however it ends (an aborted task or a dropped runtime included).
-    let _signed_in = crate::telemetry::SessionGuard::start(welcome.firmware.as_deref());
+    let _signed_in = crate::telemetry::SessionGuard::start(
+        extras.telemetry.clone(),
+        welcome.firmware.as_deref(),
+    );
+    if let Some(told) = &extras.on_welcome {
+        told(&welcome);
+    }
     if let Some(config) = &extras.config
         && let Some(text) = within_frame_limit(config)
         && let Err(e) = send(&mut ws, Ws::text(text)).await
@@ -215,6 +239,9 @@ where
     }
     let (tx, mut rx) = mpsc::channel::<Outgoing>(32);
     let feeds_task = start(welcome.clone(), tx.clone());
+    // Ends the feeds when this session is dropped part-way (aborted by the runtime on cancel),
+    // not only on the normal path below: no feed keeps reading after its session is gone.
+    let _feeds_guard = AbortOnDrop(feeds_task.abort_handle());
     let mut ping = tokio::time::interval_at(started + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_heard = started;

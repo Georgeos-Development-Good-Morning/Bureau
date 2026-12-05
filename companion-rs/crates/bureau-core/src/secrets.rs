@@ -2,6 +2,8 @@
 
 use serde_json::Value;
 
+use crate::keyring::{CredentialStore, Keyring};
+
 pub const KEYRING_SERVICE: &str = "bureau";
 
 pub struct Secret {
@@ -11,39 +13,43 @@ pub struct Secret {
     pub label: &'static str,
 }
 
+/// The board's token (and pinned certificate's digest): read through `credentials`, written only
+/// by pairing.
+pub const TOKEN: Secret = Secret {
+    name: "token",
+    env: "BUREAU_TOKEN",
+    keyring_user: "board-token",
+    label: "board token",
+};
+pub const STM: Secret = Secret {
+    name: "stm",
+    env: "BUREAU_STM_KEY",
+    keyring_user: "stm-api-key",
+    label: "STM key",
+};
+pub const TRANSIT: Secret = Secret {
+    name: "transit",
+    env: "BUREAU_TRANSIT_KEY",
+    keyring_user: "transit-app-api-key",
+    label: "Transit key",
+};
+/// The GitHub token: the GitHub tab's, and the one the release checks send (the repository is
+/// private), whether or not config.toml has `[github]`.
+pub const GITHUB: Secret = Secret {
+    name: "github",
+    env: "BUREAU_GITHUB_TOKEN",
+    keyring_user: "github-token",
+    label: "GitHub token",
+};
+pub const GOVEE: Secret = Secret {
+    name: "govee",
+    env: "BUREAU_GOVEE_KEY",
+    keyring_user: "govee-api-key",
+    label: "Govee API key",
+};
+
 /// config.py SECRETS, same order.
-pub const SECRETS: &[Secret] = &[
-    Secret {
-        name: "token",
-        env: "BUREAU_TOKEN",
-        keyring_user: "board-token",
-        label: "board token",
-    },
-    Secret {
-        name: "stm",
-        env: "BUREAU_STM_KEY",
-        keyring_user: "stm-api-key",
-        label: "STM key",
-    },
-    Secret {
-        name: "transit",
-        env: "BUREAU_TRANSIT_KEY",
-        keyring_user: "transit-app-api-key",
-        label: "Transit key",
-    },
-    Secret {
-        name: "github",
-        env: "BUREAU_GITHUB_TOKEN",
-        keyring_user: "github-token",
-        label: "GitHub token",
-    },
-    Secret {
-        name: "govee",
-        env: "BUREAU_GOVEE_KEY",
-        keyring_user: "govee-api-key",
-        label: "Govee API key",
-    },
-];
+pub const SECRETS: &[Secret] = &[TOKEN, STM, TRANSIT, GITHUB, GOVEE];
 
 /// The secrets taken from the environment at startup (see `take_env_secrets`).
 static TAKEN: std::sync::OnceLock<Vec<(&'static str, String)>> = std::sync::OnceLock::new();
@@ -79,6 +85,121 @@ pub fn env_secret(name: &str) -> Option<String> {
             .map(|(_, v)| v.clone()),
         None => std::env::var(name).ok(),
     }
+}
+
+/// Where a secret's value comes from (`bureau doctor` says it; never the value).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Source {
+    /// Its environment variable, which beats the keychain.
+    Env(&'static str),
+    /// The OS keychain, under this target name.
+    Keychain(String),
+    Missing,
+}
+
+/// Looks an environment variable up by name.
+pub type EnvLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
+
+/// The one place that knows where a secret is: its environment variable, else the OS keychain.
+/// A value is trimmed, and one that is empty or only spaces counts as not set (in the variable
+/// and in the keychain). The keychain sits behind `CredentialStore` (`MemoryStore` in tests) and
+/// the environment is a function given at construction, so tests touch neither the real
+/// keychain nor the process environment. `system()` is the real one.
+pub struct Secrets<S> {
+    keyring: Option<Keyring<S>>,
+    env: Box<EnvLookup>,
+    /// `Keyring::set` reads, moves the previous holder aside, then writes: two saves at once
+    /// could lose one.
+    saving: std::sync::Mutex<()>,
+}
+
+impl<S: CredentialStore> Secrets<S> {
+    /// `keyring` None: this OS has no keychain support yet, only the variables work.
+    pub fn new(
+        keyring: Option<Keyring<S>>,
+        env: impl Fn(&str) -> Option<String> + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            keyring,
+            env: Box::new(env),
+            saving: std::sync::Mutex::new(()),
+        }
+    }
+
+    pub fn has_keychain(&self) -> bool {
+        self.keyring.is_some()
+    }
+
+    /// The keychain itself, for what is not a secret lookup (pairing's record, tests).
+    pub fn keyring(&self) -> Option<&Keyring<S>> {
+        self.keyring.as_ref()
+    }
+
+    /// The value and where it came from; `Missing` with an empty token when neither has it. The
+    /// keychain is read only when the variable is not set; `Err` only when that read fails.
+    pub fn find(&self, secret: &Secret) -> std::io::Result<(Token, Source)> {
+        let filled = |v: String| {
+            let t = v.trim();
+            (!t.is_empty()).then(|| t.to_string())
+        };
+        if let Some(v) = (self.env)(secret.env).and_then(filled) {
+            return Ok((Token::new(v), Source::Env(secret.env)));
+        }
+        let Some(keyring) = &self.keyring else {
+            return Ok((Token::new(""), Source::Missing));
+        };
+        Ok(match keyring.find(secret.keyring_user)? {
+            Some((value, target)) => match filled(value) {
+                Some(v) => (Token::new(v), Source::Keychain(target)),
+                None => (Token::new(""), Source::Missing),
+            },
+            None => (Token::new(""), Source::Missing),
+        })
+    }
+
+    /// The value, or an empty token when it is not set or the keychain can't be read.
+    pub fn value(&self, secret: &Secret) -> Token {
+        self.find(secret)
+            .map_or_else(|_| Token::new(""), |(token, _)| token)
+    }
+
+    /// `value` by the secret's name (`stm`, `transit`, `github`, `govee`); empty for an unknown
+    /// name.
+    pub fn value_of(&self, name: &str) -> Token {
+        by_name(name).map_or_else(|| Token::new(""), |s| self.value(s))
+    }
+
+    /// Whether it is set (in the variable or the keychain). A keychain that can't be read: no.
+    pub fn saved(&self, secret: &Secret) -> bool {
+        !self.value(secret).is_empty()
+    }
+
+    /// Where it comes from, for `bureau doctor`.
+    pub fn source(&self, secret: &Secret) -> std::io::Result<Source> {
+        self.find(secret).map(|(_, source)| source)
+    }
+
+    /// Stores `value` in the keychain under the name the Python companion uses. The caller
+    /// checks the value first (`settings::validate_secret`). A set variable still wins.
+    pub fn save(&self, secret: &Secret, value: &str) -> std::io::Result<()> {
+        let Some(keyring) = &self.keyring else {
+            return Err(std::io::Error::other("this OS has no keychain support yet"));
+        };
+        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        keyring.set(secret.keyring_user, value)
+    }
+}
+
+/// The store `system()` uses: Windows' Credential Manager; elsewhere none yet (M2/M3).
+#[cfg(windows)]
+pub type SystemStore = crate::keyring_windows::WinCredStore;
+#[cfg(not(windows))]
+pub type SystemStore = crate::keyring::MemoryStore;
+
+/// The real secrets: the variables `take_env_secrets` kept and this OS's keychain (with the
+/// service `keyring_service` names).
+pub fn system() -> Secrets<SystemStore> {
+    Secrets::new(crate::system_keyring(), env_secret)
 }
 
 /// A secret value. Its Debug output never shows it; call `expose()` only where it is sent.
@@ -166,15 +287,6 @@ pub fn by_name(name: &str) -> Option<&'static Secret> {
     SECRETS.iter().find(|s| s.name == name)
 }
 
-/// The value of a secret other than the board token: its environment variable if set and not
-/// empty, else what the keychain holds, else "" (config.get_secret).
-pub fn secret_value(env_value: Option<String>, stored: Option<String>) -> String {
-    env_value
-        .filter(|v| !v.is_empty())
-        .or(stored)
-        .unwrap_or_default()
-}
-
 /// A token is printable ASCII without spaces (what a header can carry, and what `resolve` accepts).
 pub fn valid_token(token: &str) -> bool {
     !token.is_empty() && token.bytes().all(|b| (33..127).contains(&b))
@@ -196,21 +308,83 @@ pub fn board_credential_json(token: &Token, transport: &str, cert_sha256: &str) 
 mod tests {
     use super::*;
 
+    use crate::keyring::MemoryStore;
+    use std::collections::HashMap;
+
+    fn with(env: &[(&'static str, &'static str)], kc: &[(&str, &str)]) -> Secrets<MemoryStore> {
+        let k = Keyring::new(MemoryStore::default(), KEYRING_SERVICE);
+        for (user, value) in kc {
+            k.set(user, value).unwrap();
+        }
+        let env: HashMap<&str, &str> = env.iter().copied().collect();
+        Secrets::new(Some(k), move |name| env.get(name).map(|v| v.to_string()))
+    }
+
     #[test]
-    fn secrets_are_found_by_name_and_env_beats_keychain() {
+    fn secrets_are_found_by_name() {
         assert_eq!(
             by_name("github").map(|s| (s.env, s.keyring_user)),
             Some(("BUREAU_GITHUB_TOKEN", "github-token"))
         );
         assert!(by_name("nope").is_none());
-        assert_eq!(secret_value(Some("env".into()), Some("kc".into())), "env");
-        assert_eq!(
-            secret_value(Some(String::new()), Some("kc".into())),
-            "kc",
-            "an empty variable is not set"
+    }
+
+    #[test]
+    fn the_variable_beats_the_keychain_and_both_are_trimmed() {
+        let s = with(
+            &[("BUREAU_GITHUB_TOKEN", "  env-1 ")],
+            &[("github-token", "kc-1")],
         );
-        assert_eq!(secret_value(None, Some("kc".into())), "kc");
-        assert_eq!(secret_value(None, None), "");
+        let (token, source) = s.find(&GITHUB).unwrap();
+        assert_eq!(
+            (token.expose(), source),
+            ("env-1", Source::Env("BUREAU_GITHUB_TOKEN"))
+        );
+        let s = with(&[], &[("github-token", " kc-1\n")]);
+        let (token, source) = s.find(&GITHUB).unwrap();
+        assert_eq!(token.expose(), "kc-1");
+        assert!(matches!(source, Source::Keychain(t) if t == "bureau"));
+        assert_eq!(s.value_of("github").expose(), "kc-1");
+        assert!(s.saved(&GITHUB) && !s.saved(&STM));
+    }
+
+    #[test]
+    fn a_variable_or_keychain_value_of_only_spaces_is_not_set() {
+        for env in ["", "   ", "\t\n"] {
+            let s = with(&[("BUREAU_STM_KEY", env)], &[("stm-api-key", "kc")]);
+            assert_eq!(s.value(&STM).expose(), "kc", "{env:?} falls through");
+            let s = with(&[("BUREAU_STM_KEY", env)], &[]);
+            assert_eq!(s.source(&STM).unwrap(), Source::Missing, "{env:?}");
+            assert!(!s.saved(&STM));
+        }
+        let s = with(&[], &[("stm-api-key", "  ")]);
+        assert_eq!(s.source(&STM).unwrap(), Source::Missing);
+    }
+
+    #[test]
+    fn without_a_keychain_only_the_variables_count_and_nothing_can_be_saved() {
+        let env = |n: &str| (n == "BUREAU_GOVEE_KEY").then(|| "gv".to_string());
+        let s: Secrets<MemoryStore> = Secrets::new(None, env);
+        assert!(!s.has_keychain());
+        assert_eq!(s.value(&GOVEE).expose(), "gv");
+        assert_eq!(s.source(&GITHUB).unwrap(), Source::Missing);
+        assert!(s.save(&GITHUB, "x").is_err());
+    }
+
+    #[test]
+    fn a_save_goes_to_the_keychain_and_a_set_variable_still_wins() {
+        let s = with(&[("BUREAU_TRANSIT_KEY", "env")], &[]);
+        s.save(&TRANSIT, "kc-2").unwrap();
+        assert_eq!(
+            s.keyring()
+                .unwrap()
+                .get("transit-app-api-key")
+                .unwrap()
+                .as_deref(),
+            Some("kc-2")
+        );
+        assert_eq!(s.value(&TRANSIT).expose(), "env");
+        assert_eq!(s.value_of("nope").expose(), "");
     }
 
     #[test]

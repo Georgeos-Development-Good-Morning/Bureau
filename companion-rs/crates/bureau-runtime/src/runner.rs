@@ -1,20 +1,23 @@
-//! `bureau run`: connect, run a session, decide what next (reconnect::next_step), repeat.
+//! The reconnect loop (app.py's main loop): connect through the Board link, run a session,
+//! decide what next (`reconnect::next_step`), say so (`Report`), repeat until cancelled.
 
-use std::path::Path;
+use std::path::PathBuf;
+use std::sync::Arc;
 
-use bureau_core::config::{BoardConfig, Config};
-use bureau_core::credentials::{self, LoadError};
-use bureau_core::link::{self, LinkError};
-use bureau_core::lock::{ALREADY_RUNNING, InstanceLock, LOCK_NAME};
+use bureau_core::config::Config;
+use bureau_core::link::{BoardLink, LinkError};
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::reconnect::{BACKOFF_START, Level, Outcome, next_step};
 use bureau_core::session::{self, End};
+use bureau_core::telemetry::Telemetry;
 use bureau_providers::{StatsFeed, system_late_stats_sources, system_stats_sources};
 
-use crate::assemble::Assembly;
 use std::time::Duration;
 
-use crate::{computer_name, os_name};
+use tokio_util::task::AbortOnDropHandle;
+
+use crate::assemble::Assembly;
+use crate::{Cancel, Report, Status, Stopped, computer_name, os_name};
 
 /// Opens the OS's counters once, off the async threads and within a limit: a wedged driver
 /// call costs one thread and the stats, not the whole companion. The result is shared by every
@@ -63,27 +66,12 @@ fn log(level: Option<Level>, text: &str) {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-enum AttemptError {
-    #[error(transparent)]
-    Credentials(#[from] LoadError),
-    #[error(transparent)]
-    Link(#[from] LinkError),
-}
-
 /// How long to wait before reading unusable saved credentials again (app.py's credentials state).
 const CREDENTIALS_RETRY: Duration = Duration::from_secs(5);
 
-/// Ctrl-C. If the signal can't be listened for, it never fires: no error is a reason to stop.
-async fn interrupted() {
-    match tokio::signal::ctrl_c().await {
-        Ok(()) => {}
-        Err(e) => {
-            tracing::debug!("can't listen for Ctrl-C: {e}");
-            std::future::pending::<()>().await;
-        }
-    }
-}
+/// How long a cancelled companion waits for its session's task to be gone (it is aborted, so
+/// this is the time to reach its next await) before it says it has stopped and lets the lock go.
+const SESSION_GONE_WAIT: Duration = Duration::from_secs(5);
 
 /// A welcome means the other companion let go of the board (or there never was one), so the
 /// deferring ends. Returns the new `yielding` and whether to say so (app.py clears `_yielding`
@@ -104,23 +92,48 @@ fn busy_level(last: &mut Option<String>, who: &str) -> Level {
     if repeat { Level::Debug } else { Level::Warn }
 }
 
-pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process::ExitCode {
-    // The working folder moves to the system folder next, so a relative config folder is made
-    // absolute first.
-    let dir = &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
-    bureau_providers::harden_process();
-    let _lock = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
-        Ok(Some(l)) => l,
-        Ok(None) => {
-            eprintln!("{ALREADY_RUNNING}");
-            return std::process::ExitCode::FAILURE;
-        }
-        Err(e) => {
-            eprintln!("couldn't take the companion lock: {e}");
-            return std::process::ExitCode::FAILURE;
-        }
+/// Runs until `cancel` fires. The caller holds the lock.
+pub(crate) async fn run(
+    dir: PathBuf,
+    cfg: Config,
+    link: BoardLink,
+    report: Report,
+    telemetry: Arc<Telemetry>,
+    cancel: Cancel,
+) -> Stopped {
+    // Each session's task holds a clone of `alive`. When the loop ends its session's task is
+    // aborted (`AbortOnDropHandle`); once every clone is dropped, the session and its feeds are
+    // gone, and only then is the end reported and the lock released: two companions never talk
+    // to the board at once, even for a moment.
+    let (alive, mut gone) = tokio::sync::mpsc::channel::<()>(1);
+    let why = run_loop(dir, cfg, link, report, telemetry, cancel, alive).await;
+    if tokio::time::timeout(SESSION_GONE_WAIT, gone.recv())
+        .await
+        .is_err()
+    {
+        tracing::warn!("the session didn't end in time");
+    }
+    why
+}
+
+async fn run_loop(
+    dir: PathBuf,
+    cfg: Config,
+    link: BoardLink,
+    report: Report,
+    telemetry: Arc<Telemetry>,
+    cancel: Cancel,
+    alive: tokio::sync::mpsc::Sender<()>,
+) -> Stopped {
+    let dir = &dir;
+    let mut assembly = tokio::select! {
+        stats = open_stats() => Assembly::new(stats, &cfg, dir),
+        () = cancel.cancelled() => return Stopped::Cancelled,
     };
-    let mut assembly = Assembly::new(open_stats().await, cfg, dir);
+    // The Status page asks the lights themselves (the one reader of their `link`).
+    if let Some(lights) = assembly.lights() {
+        telemetry.set_lights(Arc::new(move || lights.statuses()));
+    }
     let mut delay = BACKOFF_START;
     let mut yielding = false;
     let mut last_token: Option<String> = None;
@@ -128,17 +141,25 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
     let mut last_credentials_error: Option<String> = None;
     loop {
         let attempt = async {
-            let creds = credentials::load(dir)?;
+            // Opening the stats failed (or timed out) earlier: try again, once per session, and
+            // only with someone to sign in as. Unpaired, the attempts come every few seconds, and
+            // a wedged driver would keep a thread for each.
+            let paired = link.is_paired();
+            if !assembly.has_stats() && paired {
+                assembly.set_stats(open_stats().await);
+            }
+            // Unpaired, `connect` fails at once on the credentials: nothing to announce, so the
+            // status stays "can't sign in" and the log isn't filled every few seconds.
+            if paired {
+                report.set(Status::Connecting);
+                tracing::info!("connecting to {}", link.url());
+            }
+            // The token and certificate are read again for every connection.
+            let (ws, creds) = link.connect().await?;
             let changed = last_token
                 .as_deref()
                 .is_some_and(|t| t != creds.token.expose());
             last_token = Some(creds.token.expose().to_string());
-            // Opening the stats failed (or timed out) earlier: try again, once per session.
-            if !assembly.has_stats() {
-                assembly.set_stats(open_stats().await);
-            }
-            tracing::info!("connecting to {}", link::url(&board.host, board.tls_port));
-            let ws = link::connect(&board.host, board.tls_port, &creds).await?;
             // Connected before the capabilities are known: a source that is still opening (the
             // GPU) has had all this time, and is waited for only briefly from here.
             assembly.settle_stats(LATE_SOURCE_WAIT).await;
@@ -156,11 +177,25 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
             });
             // Its own task, so a panic in a session is a crash to log and retry, not the end.
             let token = creds.token.expose().to_string();
-            let (feeds, extras) = (parts.feeds, parts.extras);
-            let joined =
-                tokio::spawn(async move { session::run(ws, h, &token, feeds, extras).await }).await;
-            Ok::<_, AttemptError>((joined, changed))
+            let signed_in = report.clone();
+            let extras = parts
+                .extras
+                .with_telemetry(telemetry.clone())
+                .on_welcome(move |w| {
+                    signed_in.set(Status::SignedIn {
+                        firmware: w.firmware.clone(),
+                    });
+                });
+            let feeds = parts.feeds;
+            let alive = alive.clone();
+            let joined = AbortOnDropHandle::new(tokio::spawn(async move {
+                let _alive = alive;
+                session::run(ws, h, &token, feeds, extras).await
+            }))
+            .await;
+            Ok::<_, LinkError>((joined, changed))
         };
+        let mut refused: Option<String> = None;
         let (outcome, session_len, text, changed, welcomed) = tokio::select! {
             r = attempt => match r {
                 Ok((Ok(result), changed)) => {
@@ -168,7 +203,10 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
                     let (o, t) = match result.end {
                         End::Closed => (Outcome::Closed, "the board closed the connection".to_string()),
                         End::Busy(who) => (Outcome::Busy, who),
-                        End::Refused(code) => (Outcome::Auth, format!("refused: {code}")),
+                        End::Refused(code) => {
+                            refused = Some(code.clone());
+                            (Outcome::Auth, format!("refused: {code}"))
+                        }
                         End::Lost(why) => (Outcome::Lost, why),
                     };
                     (o, result.signed_in_for, t, changed, welcomed)
@@ -181,30 +219,31 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
                     false,
                 ),
                 // Only the pinned verifier refusing the board's certificate is "pair again".
-                Err(AttemptError::Link(e @ LinkError::Certificate)) => {
+                Err(e @ LinkError::Certificate) => {
                     (Outcome::Certificate, None, e.to_string(), false, false)
                 }
-                Err(AttemptError::Link(e)) => (Outcome::Lost, None, e.to_string(), false, false),
                 // Not the board's refusal: there is nothing to retry against yet. Say it once,
                 // look again soon (the person may be pairing right now).
-                Err(AttemptError::Credentials(e)) => {
+                Err(e) if e.is_credentials() => {
                     let text = format!("can't sign in: {e}");
                     if last_credentials_error.as_deref() != Some(&text) {
                         tracing::warn!("{text}");
                         last_credentials_error = Some(text);
                     }
+                    report.set(Status::CantSignIn(e));
                     tokio::select! {
                         () = tokio::time::sleep(CREDENTIALS_RETRY) => continue,
-                        () = interrupted() => {
+                        () = cancel.cancelled() => {
                             tracing::info!("stopping");
-                            return std::process::ExitCode::SUCCESS;
+                            return Stopped::Cancelled;
                         }
                     }
                 }
+                Err(e) => (Outcome::Lost, None, e.to_string(), false, false),
             },
-            () = interrupted() => {
+            () = cancel.cancelled() => {
                 tracing::info!("stopping");
-                return std::process::ExitCode::SUCCESS;
+                return Stopped::Cancelled;
             }
         };
         last_credentials_error = None;
@@ -235,11 +274,17 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
                 step.sleep.as_secs()
             );
         }
+        report.set(match outcome {
+            Outcome::Busy => Status::Busy(text),
+            Outcome::Auth => Status::CantSignIn(LinkError::Refused(refused.unwrap_or_default())),
+            Outcome::Certificate => Status::CantSignIn(LinkError::Certificate),
+            Outcome::Closed | Outcome::Lost | Outcome::Crashed => Status::Retrying(text),
+        });
         yielding = step.keep_yielding;
         delay = step.delay;
         tokio::select! {
             () = tokio::time::sleep(step.sleep) => {}
-            () = interrupted() => return std::process::ExitCode::SUCCESS,
+            () = cancel.cancelled() => return Stopped::Cancelled,
         }
     }
 }

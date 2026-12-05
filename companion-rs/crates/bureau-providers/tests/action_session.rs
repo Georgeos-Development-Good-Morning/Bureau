@@ -1,18 +1,20 @@
-//! A tap on the board over a real session: config first, then the action's answer, and the
-//! media feed is told to send now.
+//! A tap on the board over a real session, through the integrations and the router as the
+//! assembly wires them: config first, then the action's answer.
 
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bureau_core::config::parse;
 use bureau_core::cover::CoverSignal;
-use bureau_core::feed::{FeedSet, spec};
+use bureau_core::feed::FeedSet;
 use bureau_core::protocol::Message;
 use bureau_core::session::{self, End, Extras};
-use bureau_core::shortcuts::{config_message, shortcuts};
-use bureau_providers::dispatch::Dispatcher;
+use bureau_providers::dispatch::Router;
 use bureau_providers::handler::CompanionHandler;
-use bureau_providers::media::{MediaFeed, MediaProvider, MediaState, NowPlaying};
+use bureau_providers::integration::media::MediaIntegration;
+use bureau_providers::integration::shortcuts::ShortcutsIntegration;
+use bureau_providers::integration::{Integration, Internet, Os, Outside};
+use bureau_providers::media::{MediaProvider, NowPlaying};
 use bureau_providers::shortcut::ShortcutRunner;
 use futures_util::{SinkExt, StreamExt};
 use serde_json::json;
@@ -71,24 +73,27 @@ async fn a_tap_runs_the_configured_shortcut_and_is_answered() {
         "[[shortcuts]]\nid = \"notes\"\nlabel = \"Notes\"\nkind = \"app\"\ntarget = \"notepad\"\n",
     )
     .unwrap();
-    let list = shortcuts(&cfg);
-    let config = config_message(&list);
     let runner = Arc::new(Recorder::default());
     let player: Arc<dyn MediaProvider> = Arc::new(Player);
-    let (state, signal) = (MediaState::default(), CoverSignal::new());
-    let p = player.clone();
-    let (s2, g2) = (state.clone(), signal.clone());
-    let feeds = FeedSet::new(vec![spec(move || {
-        Box::new(MediaFeed::new(p.clone(), g2.clone(), s2.clone()))
-    })]);
-    let dispatcher = Dispatcher::new(
-        list,
-        runner.clone(),
-        Some(player),
-        state,
-        feeds.refresher("media"),
-    );
-    let handler = CompanionHandler::new(signal).with_dispatcher(Arc::new(dispatcher));
+    let signal = CoverSignal::new();
+    // The two integrations the assembly would make on an OS with a runner and a player.
+    let outside = Outside {
+        dir: std::path::Path::new("."),
+        secret: &|_| bureau_core::secrets::Token::new(""),
+        internet: Internet::offline(),
+        os: Os {
+            media: Some(player),
+            shortcuts: Some(runner.clone()),
+            ..Os::none()
+        },
+    };
+    let shortcuts = ShortcutsIntegration::open(&cfg, &outside).unwrap();
+    let media = MediaIntegration::open(&cfg, &outside, signal.clone()).unwrap();
+    let list: [&dyn Integration; 2] = [&media, &shortcuts];
+    let feeds = FeedSet::with_refreshers(list.iter().flat_map(|i| i.feeds()).collect());
+    let config = shortcuts.config();
+    let router = Router::new(list.iter().filter_map(|i| i.handler()).collect());
+    let handler = CompanionHandler::new(signal).with_router(Arc::new(router));
 
     let (a, b) = duplex(1 << 20);
     let client = WebSocketStream::from_raw_socket(a, Role::Client, None).await;
@@ -136,7 +141,7 @@ async fn a_tap_runs_the_configured_shortcut_and_is_answered() {
             hello,
             "t",
             feeds,
-            Extras::new(Some(config), Arc::new(handler)),
+            Extras::new(config, Arc::new(handler)),
         ),
     )
     .await

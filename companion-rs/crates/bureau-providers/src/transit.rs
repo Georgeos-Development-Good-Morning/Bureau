@@ -71,42 +71,9 @@ pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// A state file bigger than this is not ours.
 const MAX_STATE: u64 = 1024 * 1024;
 const LOCK_WAIT: Duration = Duration::from_secs(2);
-const DAYS: [&str; 7] = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AppStop {
-    /// Transit's global stop id, e.g. "STM:12345".
-    pub stop: String,
-    /// Route short name; empty = every route at that stop, one row each.
-    pub route: String,
-    /// Shown on the board; empty = the stop's name.
-    pub label: String,
-}
-
-impl AppStop {
-    pub fn new(stop: &str, route: &str, label: &str) -> Self {
-        Self {
-            stop: stop.into(),
-            route: route.into(),
-            label: label.into(),
-        }
-    }
-}
-
-/// Days of the week and minutes after midnight, local time; `end` is after `start`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Window {
-    /// Bit 0 = Monday ... bit 6 = Sunday.
-    pub days: u8,
-    pub start: u32,
-    pub end: u32,
-}
-
-impl Window {
-    fn on(&self, weekday: u32) -> bool {
-        self.days & (1 << weekday) != 0
-    }
-}
+use bureau_core::config::transit::TransitAppSection;
+pub use bureau_core::config::transit::{AppStop, Window, parse_window};
 
 #[derive(Debug, Clone)]
 pub struct TransitAppConfig {
@@ -138,209 +105,32 @@ impl Default for TransitAppConfig {
     }
 }
 
-/// A TOML value read as text, as Python's `str(x)` would for a scalar.
-pub(crate) fn scalar_text(v: &toml::Value) -> Option<String> {
-    match v {
-        toml::Value::String(s) => Some(s.clone()),
-        toml::Value::Integer(n) => Some(n.to_string()),
-        toml::Value::Float(f) => Some(f.to_string()),
-        toml::Value::Boolean(b) => Some(if *b { "True" } else { "False" }.to_string()),
-        _ => None,
-    }
-}
-
-/// `int(x)`: 1500, 1500.0 and "1500" all read as 1500.
-fn lenient_int(v: &toml::Value) -> Option<i64> {
-    match v {
-        toml::Value::Integer(n) => Some(*n),
-        toml::Value::Float(f) if f.is_finite() && f.abs() < 9e15 => Some(f.trunc() as i64),
-        toml::Value::String(s) => s.trim().parse().ok(),
-        _ => None,
-    }
-}
-
-fn lenient_float(v: &toml::Value) -> Option<f64> {
-    match v {
-        toml::Value::Integer(n) => Some(*n as f64),
-        toml::Value::Float(f) if f.is_finite() => Some(*f),
-        toml::Value::String(s) => s.trim().parse().ok().filter(|f: &f64| f.is_finite()),
-        _ => None,
-    }
-}
-
-/// `[[x.stops]]` tables of `stop`, `route`, `label`; one without a `stop` is left out (said in
-/// `skipped`).
-pub(crate) fn read_stops(
-    table: &toml::Table,
-    section: &str,
-    skipped: &mut Vec<String>,
-) -> Vec<AppStop> {
-    let Some(toml::Value::Array(items)) = table.get("stops") else {
-        return Vec::new();
-    };
-    let mut out = Vec::new();
-    for (n, item) in items.iter().enumerate() {
-        let text = |t: &toml::Table, k: &str| t.get(k).and_then(scalar_text).unwrap_or_default();
-        match item.as_table() {
-            Some(t) if t.contains_key("stop") && !text(t, "stop").is_empty() => out.push(AppStop {
-                stop: text(t, "stop"),
-                route: text(t, "route"),
-                label: text(t, "label"),
-            }),
-            _ => skipped.push(format!(
-                "[{section}] stop {}: it has no `stop`; it is left out",
-                n + 1
-            )),
-        }
-    }
-    out
-}
-
 impl TransitAppConfig {
-    /// The `[transit_app]` section of config.toml (the key comes from the keychain, passed in),
-    /// read as Python's config.py does. `Ok(None)`: no such section. `Err`: the section can't be
-    /// used and the Transit app is off: wrong hours must never turn into "all day", which would
-    /// spend the month's calls in a day. Problems that leave it usable go in `notes`.
-    pub fn from_table(
-        rest: &toml::Table,
+    /// `[transit_app]` as `config::transit` read it, with its key (from the keychain or the
+    /// environment) and the folder its budget is kept in. A missing key is said in `notes`.
+    pub fn from_section(
+        section: TransitAppSection,
         dir: &Path,
         key: Token,
         notes: &mut Vec<String>,
-    ) -> Result<Option<Self>, String> {
-        let Some(section) = rest.get("transit_app") else {
-            return Ok(None);
-        };
-        let Some(t) = section.as_table() else {
-            return Err("[transit_app] is not a table".into());
-        };
-        let hours: Vec<&toml::Value> = match t.get("hours") {
-            None => Vec::new(),
-            Some(toml::Value::Array(a)) => a.iter().collect(),
-            Some(one) => vec![one],
-        };
-        let mut windows = Vec::new();
-        for h in hours {
-            let text = scalar_text(h).ok_or_else(|| "transit hours must be text".to_string())?;
-            windows.push(parse_window(&text)?);
-        }
-        let defaults = Self::default();
-        let number = |name: &str| -> Option<&toml::Value> { t.get(name) };
-        let monthly_calls = match number("monthly_calls") {
-            None => defaults.monthly_calls,
-            Some(v) => lenient_int(v).map_or_else(
-                || {
-                    notes.push("[transit_app] monthly_calls is not a number; 1500 is used".into());
-                    defaults.monthly_calls
-                },
-                |n| n.max(1) as u64,
-            ),
-        };
-        let reserve = match number("reserve") {
-            None => defaults.reserve,
-            Some(v) => lenient_int(v).map_or_else(
-                || {
-                    notes.push("[transit_app] reserve is not a number; 50 is used".into());
-                    defaults.reserve
-                },
-                |n| n.max(0) as u64,
-            ),
-        };
-        let min_interval_s = match number("min_interval_s") {
-            None => defaults.min_interval_s,
-            Some(v) => lenient_float(v).map_or_else(
-                || {
-                    notes.push("[transit_app] min_interval_s is not a number; 180 is used".into());
-                    defaults.min_interval_s
-                },
-                |n| n.max(60.0),
-            ),
-        };
-        let metro = match t.get("metro") {
-            None => true,
-            Some(toml::Value::Boolean(b)) => *b,
-            Some(toml::Value::Integer(n)) => *n != 0,
-            Some(toml::Value::String(s)) => !s.is_empty(),
-            Some(_) => true,
-        };
+    ) -> Self {
         if key.is_empty() {
             notes.push("[transit_app] is set but there is no key; set $BUREAU_TRANSIT_KEY or store `transit-app-api-key` in the keychain".into());
         }
-        Ok(Some(Self {
+        Self {
             api_key: key,
-            stops: read_stops(t, "transit_app", notes),
-            windows,
-            monthly_calls,
-            reserve,
-            min_interval_s,
-            metro,
+            stops: section.stops,
+            windows: section.windows,
+            monthly_calls: section.monthly_calls,
+            reserve: section.reserve,
+            min_interval_s: section.min_interval_s,
+            metro: section.metro,
             state: Some(dir.join(STATE_FILE)),
-        }))
+        }
     }
 }
 
 // ---- the configured hours ----------------------------------------------------------------------
-
-/// "mon-fri 06:30-09:30", "sat,sun 10:00-14:00" or "07:00-19:00" (every day).
-pub fn parse_window(text: &str) -> Result<Window, String> {
-    let shape = || format!("transit hours {text:?}: expected something like 'mon-fri 06:30-09:30'");
-    let lower = text.to_lowercase();
-    let t = lower.trim();
-    let first_blank = t.find(char::is_whitespace);
-    let (days_text, times) = match first_blank {
-        Some(i)
-            if i > 0
-                && t[..i]
-                    .chars()
-                    .all(|c| c.is_ascii_lowercase() || c == ',' || c == '-') =>
-        {
-            (&t[..i], t[i..].trim_start())
-        }
-        _ => ("mon-sun", t),
-    };
-    // H:MM-H:MM, spaces allowed around the dash
-    fn clock(s: &str) -> Option<(u32, &str)> {
-        let digits = |s: &str, max: usize| -> Option<(u32, usize)> {
-            let n = s.bytes().take(max).take_while(u8::is_ascii_digit).count();
-            (n > 0).then(|| (s[..n].parse().unwrap_or(0), n))
-        };
-        let (h, hn) = digits(s, 2)?;
-        let rest = s[hn..].strip_prefix(':')?;
-        let (m, mn) = digits(rest, 2)?;
-        (mn == 2).then_some((h * 60 + m, &rest[mn..]))
-    }
-    let (start, rest) = clock(times).ok_or_else(shape)?;
-    let rest = rest.trim_start().strip_prefix('-').ok_or_else(shape)?;
-    let (end, rest) = clock(rest.trim_start()).ok_or_else(shape)?;
-    if !rest.trim().is_empty() {
-        return Err(shape());
-    }
-    let mut days = 0u8;
-    for part in days_text.split(',') {
-        let (a, b) = part.split_once('-').unwrap_or((part, ""));
-        let index = |d: &str| DAYS.iter().position(|x| *x == d);
-        let bad = || format!("transit hours {text:?}: days are mon, tue, wed, thu, fri, sat, sun");
-        let i = index(a).ok_or_else(bad)?;
-        let j = if b.is_empty() {
-            i
-        } else {
-            index(b).ok_or_else(bad)?
-        };
-        let span: Vec<usize> = if i <= j {
-            (i..=j).collect()
-        } else {
-            (i..7).chain(0..=j).collect()
-        };
-        for d in span {
-            days |= 1 << d;
-        }
-    }
-    if start >= end || end > 24 * 60 {
-        return Err(format!(
-            "transit hours {text:?}: the end must be after the start, on the same day"
-        ));
-    }
-    Ok(Window { days, start, end })
-}
 
 pub fn in_window(windows: &[Window], when: &Wall) -> bool {
     windows.is_empty()

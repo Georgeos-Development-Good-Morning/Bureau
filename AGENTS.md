@@ -12,9 +12,11 @@ PC companion (Rust, companion-rs/)  ── WebSocket v1, JSON + RGB565 binary �
                              link, session, reconnect, feeds                hub_server.c    web server: sockets, send queue (esp_http_server)
   crates/bureau-providers/   OS readings through each OS's own API          hub_session.c   who is signed in, what each frame does
                              (Windows today; macOS/Linux in M2/M3), and     hub_proto.c     parsers and checks (pure hub_parse_*)
-                             the integrations (GitHub, STM, Transit app,    hub_messages.c  one row per message type: parse, then store
-                             lights, calendars, uptime, lyrics)             ui_model.c      what the computer sent (g_ui); no LVGL
-  crates/bureau-cli/         the `bureau` binary                            ui*.c           LVGL UI (design system + pages; registry in ui_nav.c)
+                             one integration per kind (integration/:        hub_messages.c  one row per message type: parse, then store
+                             feeds, caps, action handler) and the router    ui_model.c      what the computer sent (g_ui); no LVGL
+  crates/bureau-runtime/     companion lock, reconnect loop, assembly,      ui*.c           LVGL UI (design system + pages; registry in ui_nav.c)
+                             internet doors; reports its Status
+  crates/bureau-cli/         the `bureau` binary (Runtime + Ctrl-C)
   crates/bureau-mock-board/  the fake board (binary + lib): its own         net.c           Wi-Fi + mDNS (_bureau._tcp)
                              CHECKS per message type, written from          ota.c, ota_ask.c  HTTP OTA with rollback; the "Allow?" question
                              PROTOCOL.md, `--tls`, update endpoints,        shopping*.c     list stored in NVS + phone web page
@@ -36,12 +38,21 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   (`hub_proto.c`), its `ui_set_*` and `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
   a Feed (`bureau-core/src/feed.rs` and the source in `bureau-providers`) and a check in
   `companion-rs/crates/bureau-mock-board/src/checks.rs` (`CHECKS`).
+- A new integration (Rust): `bureau-providers/src/integration/<kind>.rs` with
+  `open(config, outside) -> Option<Self>` and `impl Integration` (its feeds with their
+  refreshers, capabilities beyond them, the handler of its `ActionKind` with its own throttle on
+  a `lane::Lane`), and one line in the list of `Assembly::with` (`bureau-runtime/src/assemble.rs`,
+  in `hello`'s order). Its handler looks the board's id up in the companion's own config or state
+  and refuses any other; a kind with no handler is "not supported" by the router.
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
   `UI_TAB_*`, a line in `PAGES[]` (`ui_nav.c`), and the three build source lists.
 - A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
   positional) and its place in `section_build` (`ui_settings.c`); a test pins older positions.
 - A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
   `hub_server.c`. A new kind of light: a `LightKind` in `bureau-providers/src/lights.rs`.
+- Reaching the board (Rust): through the Board link (`bureau-core/src/link.rs`), which re-reads
+  the token and certificate and names the failure; a new reason the companion stops or can't sign
+  in: a `Status`/`Stopped` of `bureau-runtime`, shown by the programs, never printed by it.
 
 ## Build and test
 

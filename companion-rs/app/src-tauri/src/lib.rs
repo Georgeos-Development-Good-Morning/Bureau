@@ -66,16 +66,17 @@ pub fn run() -> ExitCode {
     };
     tauri::async_runtime::set(app_runtime.handle().clone());
 
-    let Some(keyring) = bureau_core::system_keyring() else {
+    let secrets = bureau_core::secrets::system();
+    if !secrets.has_keychain() {
         tracing::error!("no OS keychain on this platform");
         return ExitCode::FAILURE;
-    };
+    }
     let exe = std::env::current_exe().unwrap_or_default();
     let companion = lifecycle::Companion::new(&dir, lifecycle::real_runner(), tray::show_state);
     let ctx: Shared = Arc::new(Ctx {
         dir: dir.clone(),
         version: env!("CARGO_PKG_VERSION"),
-        keyring,
+        secrets,
         controls: Arc::new(controls::AppControls::new(
             companion.clone(),
             autostart::Autostart::system(),

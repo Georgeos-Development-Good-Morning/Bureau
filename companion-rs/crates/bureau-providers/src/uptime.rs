@@ -37,11 +37,7 @@ pub const PERIOD: Duration = Duration::from_secs(60);
 /// feeds.py PROVIDER_TIMEOUT_S.
 const FEED_TIMEOUT: Duration = Duration::from_secs(90);
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Site {
-    pub name: String,
-    pub url: String,
-}
+pub use bureau_core::config::sites::Site;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -161,31 +157,6 @@ impl Uptime {
 // ---- config ------------------------------------------------------------------------------------
 
 pub use bureau_core::text::hostname;
-
-/// The `[[sites]]` of config.toml: `url`, and `name` (the host by default). An entry with no
-/// `url` is left out with a note (Python's loader failed on it altogether).
-pub fn sites_from_table(rest: &toml::Table, notes: &mut Vec<String>) -> Vec<Site> {
-    let Some(list) = rest.get("sites").and_then(toml::Value::as_array) else {
-        return Vec::new();
-    };
-    let text = |v: &toml::Value| v.as_str().map_or_else(|| v.to_string(), str::to_owned);
-    let mut sites = Vec::new();
-    for (i, entry) in list.iter().enumerate() {
-        let Some(url) = entry.get("url") else {
-            notes.push(format!(
-                "[[sites]] entry {} has no url; it is left out",
-                i + 1
-            ));
-            continue;
-        };
-        let url = text(url);
-        let name = entry
-            .get("name")
-            .map_or_else(|| hostname(&url).unwrap_or_else(|| "site".into()), text);
-        sites.push(Site { name, url });
-    }
-    sites
-}
 
 /// Scheme, host and port only, for logs: "https://example.com/…" (uptime sites can carry a key
 /// in the path or query, or a login before the host). The login, the path, the query and the
@@ -468,23 +439,5 @@ mod tests {
         let long = redact_url(&format!("https://{}.example/", "a".repeat(400)));
         assert!(long.len() <= LOGGED_URL_MAX, "{}", long.len());
         assert!(!redact_url("https://example.com/a?key=SECRET").contains("SECRET"));
-    }
-
-    #[test]
-    fn the_sites_section_gives_names_and_urls() {
-        let table: toml::Table = "[[sites]]\nname = \"Client A\"\nurl = \"https://example.com\"\n\n[[sites]]\nurl = \"https://Shop.Example.org/x\"\n\n[[sites]]\nname = \"no url\"\n"
-            .parse()
-            .unwrap();
-        let mut notes = Vec::new();
-        let sites = sites_from_table(&table, &mut notes);
-        assert_eq!(
-            sites,
-            [
-                site("Client A", "https://example.com"),
-                site("shop.example.org", "https://Shop.Example.org/x"),
-            ]
-        );
-        assert_eq!(notes.len(), 1);
-        assert!(sites_from_table(&toml::Table::new(), &mut notes).is_empty());
     }
 }

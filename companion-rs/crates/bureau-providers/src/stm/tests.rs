@@ -534,19 +534,17 @@ fn a_server_error_is_retried_not_a_rejection() {
 }
 
 #[test]
-fn the_config_section_is_read_the_way_python_reads_it() {
-    let cfg: toml::Table = "[transit]\n[[transit.stops]]\nstop = 52552\nroute = 24\n"
-        .parse()
-        .unwrap();
+fn the_config_is_the_section_with_its_key() {
+    let cfg =
+        bureau_core::config::parse("[transit]\n[[transit.stops]]\nstop = 52552\nroute = 24\n")
+            .unwrap();
+    let section = cfg.transit(&mut Vec::new()).stm.unwrap();
     let mut notes = Vec::new();
-    let c = StmConfig::from_table(&cfg, Token::new("secret"), &mut notes);
+    let c = StmConfig::from_section(section.clone(), Token::new("secret"), &mut notes);
     assert!(notes.is_empty());
     assert!(c.metro && c.lang == "en");
     assert_eq!(c.stops, [stop("52552", "24", "")]);
-    // no [transit] section: off, whatever the key
-    let none = StmConfig::from_table(&toml::Table::new(), Token::new("secret"), &mut notes);
-    assert!(none.api_key.is_empty() && none.stops.is_empty());
     // a section but no key: it says so
-    StmConfig::from_table(&cfg, Token::new(""), &mut notes);
+    StmConfig::from_section(section, Token::new(""), &mut notes);
     assert!(notes.iter().any(|n| n.contains("no STM key")), "{notes:?}");
 }

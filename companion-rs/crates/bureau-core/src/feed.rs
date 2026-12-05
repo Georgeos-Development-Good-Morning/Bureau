@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use crate::protocol::{Message, Welcome};
 use crate::reconnect::Level;
+use crate::telemetry::{FeedsGuard, Telemetry};
 
 /// A failing network feed waits longer each time, up to this (feeds.py MAX_BACKOFF_S).
 pub const MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
@@ -108,10 +109,18 @@ where
 }
 
 /// Makes one feed send its next reading now, even if it equals the last (after an action).
-#[derive(Clone)]
+/// Made by whoever acts on what the feed reports (its integration), kept as long as that is, and
+/// handed to each session's `FeedSet` with the feed's spec (`FeedSet::with_refreshers`): the
+/// action and the feed share it without looking each other up by name. A refresh while no
+/// session runs makes the next session's feed resend once, nothing more.
+#[derive(Clone, Default)]
 pub struct Refresher(Arc<Notify>);
 
 impl Refresher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
     pub fn refresh(&self) {
         self.0.notify_one();
     }
@@ -128,24 +137,42 @@ struct Entry {
 /// The feeds of one session.
 pub struct FeedSet {
     entries: Vec<Entry>,
+    /// Where each read and failure is noted for the settings window.
+    telemetry: Arc<Telemetry>,
 }
 
 impl FeedSet {
+    /// Feeds that nothing asks to send early.
     pub fn new(specs: Vec<FeedSpec>) -> Self {
+        Self::with_refreshers(specs.into_iter().map(|s| (s, Refresher::new())).collect())
+    }
+
+    /// Each feed with the refresher that makes it send now (see `Refresher`).
+    pub fn with_refreshers(specs: Vec<(FeedSpec, Refresher)>) -> Self {
         let entries = specs
             .into_iter()
-            .map(|make| {
+            .map(|(make, refresh)| {
                 let feed = make();
                 Entry {
                     name: feed.name(),
                     caps: feed.capabilities(),
                     make,
                     first: Some(feed),
-                    refresh: Arc::new(Notify::new()),
+                    refresh: refresh.0,
                 }
             })
             .collect();
-        Self { entries }
+        Self {
+            entries,
+            telemetry: Arc::default(),
+        }
+    }
+
+    /// Notes what the feeds do in `telemetry` (the running companion's) instead of a record of
+    /// their own.
+    pub fn noting_to(mut self, telemetry: Arc<Telemetry>) -> Self {
+        self.telemetry = telemetry;
+        self
     }
 
     /// Everything the feeds add to `hello`.
@@ -156,13 +183,6 @@ impl FeedSet {
             .collect()
     }
 
-    pub fn refresher(&self, name: &str) -> Option<Refresher> {
-        self.entries
-            .iter()
-            .find(|e| e.name == name)
-            .map(|e| Refresher(e.refresh.clone()))
-    }
-
     /// Runs every feed until the receiving side (the session) is gone. `on_error` hears
     /// `Some(error)` for each failure and `None` after each good read.
     pub async fn run<F>(self, welcome: Welcome, tx: mpsc::Sender<Outgoing>, on_error: F)
@@ -170,7 +190,7 @@ impl FeedSet {
         F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
     {
         let names: Vec<&str> = self.entries.iter().map(|e| e.name).collect();
-        let _listed = crate::telemetry::FeedsGuard::start(&names);
+        let _listed = FeedsGuard::start(self.telemetry.clone(), &names);
         if self.entries.is_empty() {
             // Nothing to send on this computer: stay up, so the session doesn't read that as
             // "the feeds stopped".
@@ -185,6 +205,7 @@ impl FeedSet {
                 welcome.clone(),
                 tx.clone(),
                 on_error.clone(),
+                self.telemetry.clone(),
             ));
         }
         drop(tx);
@@ -205,8 +226,13 @@ pub fn backoff_delay(period: Duration, failures: u32) -> Duration {
         .min(MAX_BACKOFF.max(period))
 }
 
-async fn run_one<F>(entry: Entry, welcome: Welcome, tx: mpsc::Sender<Outgoing>, on_error: F)
-where
+async fn run_one<F>(
+    entry: Entry,
+    welcome: Welcome,
+    tx: mpsc::Sender<Outgoing>,
+    on_error: F,
+    telemetry: Arc<Telemetry>,
+) where
     F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
 {
     let Entry {
@@ -243,7 +269,7 @@ where
                 Ok(Ok(done)) => done,
                 Ok(Err(e)) => {
                     let why = format!("its worker failed: {e}; restarting");
-                    crate::telemetry::feed_failed(name, &why);
+                    telemetry.feed_failed(name, &why);
                     on_error(name, Some(&why));
                     break;
                 }
@@ -252,7 +278,7 @@ where
                         "didn't answer within {} s; restarting",
                         policy.timeout.as_secs()
                     );
-                    crate::telemetry::feed_failed(name, &why);
+                    telemetry.feed_failed(name, &why);
                     on_error(name, Some(&why));
                     stuck = Some(work);
                     break;
@@ -263,7 +289,7 @@ where
             match read {
                 Ok(Ok(payload)) => {
                     failures = 0;
-                    crate::telemetry::feed_read(name, payload.as_ref());
+                    telemetry.read_now(name, payload.as_ref());
                     on_error(name, None);
                     if let Some(map) = payload
                         && (policy.always || last.as_ref() != Some(&map))
@@ -285,15 +311,15 @@ where
                         failures += 1;
                         delay = backoff_delay(policy.period, failures);
                         let why = format!("{e} (next try in {} s)", delay.as_secs());
-                        crate::telemetry::feed_failed(name, &why);
+                        telemetry.feed_failed(name, &why);
                         on_error(name, Some(&why));
                     } else {
-                        crate::telemetry::feed_failed(name, &e);
+                        telemetry.feed_failed(name, &e);
                         on_error(name, Some(&e));
                     }
                 }
                 Err(_) => {
-                    crate::telemetry::feed_failed(name, "panicked");
+                    telemetry.feed_failed(name, "panicked");
                     on_error(name, Some("panicked"));
                 }
             }
@@ -581,14 +607,17 @@ mod tests {
             Arc::new(AtomicU32::new(0)),
         );
         let (r, s, e) = (reads.clone(), resends.clone(), ends.clone());
-        let set = FeedSet::new(vec![spec(move || {
-            Box::new(Hooks {
-                reads: r.clone(),
-                resends: s.clone(),
-                ends: e.clone(),
-            })
-        })]);
-        let refresher = set.refresher("hooks").unwrap();
+        let refresher = Refresher::new();
+        let set = FeedSet::with_refreshers(vec![(
+            spec(move || {
+                Box::new(Hooks {
+                    reads: r.clone(),
+                    resends: s.clone(),
+                    ends: e.clone(),
+                })
+            }),
+            refresher.clone(),
+        )]);
         let (tx, mut rx) = mpsc::channel(8);
         let (_log, on_error) = recorder();
         let task = tokio::spawn(set.run(welcome(), tx, on_error));
@@ -792,13 +821,13 @@ mod tests {
     async fn refresh_sends_the_next_reading_at_once_even_if_unchanged() {
         let (tx, mut rx) = mpsc::channel(8);
         let (_, on_error) = recorder();
-        let set = FeedSet::new(vec![script(
-            "media",
-            Policy::new(Duration::from_secs(1000)),
-            |_| Ok(Some(map(json!({"playing": false})))),
+        let refresher = Refresher::new();
+        let set = FeedSet::with_refreshers(vec![(
+            script("media", Policy::new(Duration::from_secs(1000)), |_| {
+                Ok(Some(map(json!({"playing": false}))))
+            }),
+            refresher.clone(),
         )]);
-        let refresher = set.refresher("media").unwrap();
-        assert!(set.refresher("nope").is_none());
         let t0 = Instant::now();
         let task = tokio::spawn(set.run(welcome(), tx, on_error));
         rx.recv().await.unwrap();

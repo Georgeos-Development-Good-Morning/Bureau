@@ -3,8 +3,9 @@
 use std::path::Path;
 
 use bureau_core::config::Config;
+use bureau_core::keyring::CredentialStore;
 use bureau_core::lock::{InstanceLock, LOCK_NAME};
-use bureau_core::secrets::SECRETS;
+use bureau_core::secrets::{SECRETS, Secrets, Source};
 use bureau_core::shortcuts::{Shortcut, ShortcutKind, shortcuts};
 use bureau_core::text::printable;
 use bureau_core::tls::{fingerprint, load_cert};
@@ -29,7 +30,7 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
         Ok(None) => println!("Certificate none saved: pair this computer"),
         Err(e) => println!("Certificate {e}"),
     }
-    match bureau_core::credentials::load(dir) {
+    match bureau_core::link::BoardLink::new(dir, &cfg.board).credentials() {
         Ok(_) => println!("Sign-in     ready (token matches the pinned certificate)"),
         Err(e) => println!("Sign-in     {e}"),
     }
@@ -42,26 +43,8 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
         Err(why) => println!("Keychain    {why}; no keychain is used"),
     }
     println!("Secrets");
-    match bureau_core::system_keyring() {
-        Some(k) => {
-            for s in SECRETS {
-                let state =
-                    if bureau_core::secrets::env_secret(s.env).is_some_and(|v| !v.is_empty()) {
-                        format!("from ${}", s.env)
-                    } else {
-                        // Only the target name is shown, never the value.
-                        match k.find(s.keyring_user) {
-                            Ok(Some((_, target))) => {
-                                format!("found (Credential Manager: {})", printable(&target, 128))
-                            }
-                            Ok(None) => "missing".into(),
-                            Err(e) => format!("unreadable: {e}"),
-                        }
-                    };
-                println!("  {:<14} {state}", s.label);
-            }
-        }
-        None => println!("  no keychain support on this OS yet: use the environment variables"),
+    for line in secret_lines(&bureau_core::secrets::system()) {
+        println!("{line}");
     }
     let lock_held = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
         Ok(Some(_)) => {
@@ -82,6 +65,9 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
             "Shortcuts   warning: command shortcut {} runs an unquoted path with a space; quote the program",
             printable(&id, 32)
         );
+    }
+    for line in config_lines(cfg) {
+        println!("{line}");
     }
     for line in lights_lines(cfg, cfg!(windows)) {
         println!("{line}");
@@ -111,37 +97,73 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
     std::process::ExitCode::SUCCESS
 }
 
+/// The `Secrets` lines: where each secret comes from (the variable beats the keychain), as the
+/// secrets module finds it. Only a variable's or a keychain target's name, never a value.
+fn secret_lines<S: CredentialStore>(secrets: &Secrets<S>) -> Vec<String> {
+    if !secrets.has_keychain() {
+        return vec!["  no keychain support on this OS yet: use the environment variables".into()];
+    }
+    SECRETS
+        .iter()
+        .map(|s| {
+            let state = match secrets.source(s) {
+                Ok(Source::Env(var)) => format!("from ${var}"),
+                Ok(Source::Keychain(target)) => {
+                    format!("found (Credential Manager: {})", printable(&target, 128))
+                }
+                Ok(Source::Missing) => "missing".into(),
+                Err(e) => format!("unreadable: {e}"),
+            };
+            format!("  {:<14} {state}", s.label)
+        })
+        .collect()
+}
+
+/// What the section readers had to say about config.toml outside the lights (which have their
+/// own lines): a feature a bad value turned off, an entry left out.
+fn config_lines(cfg: &Config) -> Vec<String> {
+    let mut notes = Vec::new();
+    cfg.github(&mut notes);
+    cfg.transit(&mut notes);
+    cfg.sites(&mut notes);
+    notes
+        .iter()
+        .map(|n| format!("Config      warning: {}", printable(n, 200)))
+        .collect()
+}
+
 /// The `Lights` lines: what is configured and how each light is reached. Nothing is sent to the
 /// network (no scan) and no Bluetooth is touched: `doctor` must not wake lights or answer for the
 /// running companion. `bluetooth`: this build drives Bluetooth lights on this OS.
 fn lights_lines(cfg: &Config, bluetooth: bool) -> Vec<String> {
-    let (list, skipped) = bureau_core::lights::lights(&cfg.rest);
+    let (list, skipped) = cfg.lights();
     if list.is_empty() && skipped.is_empty() {
         return vec!["Lights      none configured".into()];
     }
     let mut out = Vec::new();
     for c in &list {
-        let how = match c.kind.as_str() {
-            "govee" if !c.ip.is_empty() => format!("Govee at {}", printable(&c.ip, 45)),
-            "govee" if !c.device.is_empty() => "Govee, found by device id with a scan".into(),
-            "govee" => "Govee with no ip or device: not usable".into(),
-            "govee-ble" if bluetooth => match bureau_providers::govee_ble::parse_address(&c.address)
-            {
-                Some((_, address)) => format!("Govee over Bluetooth at {address}"),
-                None => "Govee over Bluetooth: its address is not a Bluetooth address (A4:C1:38:12:34:56): not usable".into(),
+        // The settings' rules are the companion's own (`lights::check`); what this build can
+        // reach is said on top.
+        let mut c = c.clone();
+        let how = match bureau_core::lights::check(&mut c) {
+            Some(why) => format!("not usable: {why}"),
+            None => match c.kind.as_str() {
+                "govee" if !c.ip.is_empty() => format!("Govee at {}", printable(&c.ip, 45)),
+                "govee" => "Govee, found by device id with a scan".into(),
+                "govee-ble" if bluetooth => format!("Govee over Bluetooth at {}", c.address),
+                "govee-ble" => "Govee over Bluetooth: not supported on this OS yet".into(),
+                _ => "Apple Home: not supported by this build yet".into(),
             },
-            "govee-ble" => "Govee over Bluetooth: not supported on this OS yet".into(),
-            "apple" => "Apple Home: not supported by this build yet".into(),
-            other => format!("unknown kind {}: not usable", printable(other, 24)),
         };
         out.push(format!("Lights      {}: {how}", printable(&c.id, 32)));
     }
     for why in &skipped {
         out.push(format!("Lights      warning: {}", printable(why, 160)));
     }
-    if list
+    if bureau_core::lights::usable(&list)
+        .0
         .iter()
-        .any(|c| c.kind == "govee" && c.ip.is_empty() && !c.device.is_empty())
+        .any(|c| c.kind == "govee" && c.ip.is_empty())
     {
         let mine = bureau_providers::govee::local_ipv4s();
         out.push(format!(
@@ -398,6 +420,80 @@ ip = \"10.0.0.2\"
                 )
                 .contains("Tailscale")
         );
+    }
+
+    /// doctor says a light is usable exactly when the companion uses it (`lights::check`, which
+    /// each kind's `claim` calls): a bad address is "not usable" here, not "Govee at ...".
+    #[test]
+    fn the_lights_lines_follow_the_companions_own_rules() {
+        let cfg = bureau_core::config::parse(
+            "[[lights]]\nid = \"tv\"\nkind = \"govee\"\nip = \"lamp.local\"\n[[lights]]\nid = \"x\"\nkind = \"hue\"\n[[lights]]\nid = \"a\"\nkind = \"apple\"\n[[lights]]\nid = \"b\"\nkind = \"apple\"\nshortcut = \"Bed\"\n",
+        )
+        .unwrap();
+        let lines = lights_lines(&cfg, true);
+        assert_eq!(
+            lines,
+            [
+                "Lights      tv: not usable: its ip is not an address",
+                "Lights      x: not usable: its kind \"hue\" is not govee, govee-ble or apple",
+                &format!(
+                    "Lights      a: not usable: {}",
+                    bureau_core::lights::MISSING_SETTINGS
+                ),
+                "Lights      b: Apple Home: not supported by this build yet",
+            ]
+        );
+        let usable: Vec<String> = bureau_core::lights::usable(&cfg.lights().0)
+            .0
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(usable, ["b"], "the same verdicts");
+    }
+
+    #[test]
+    fn the_config_lines_carry_the_section_notes() {
+        let cfg = bureau_core::config::parse(
+            "[transit_app]\nhours = \"whenever\"\n[github]\nrepos = [\"x\"]\n",
+        )
+        .unwrap();
+        let lines = config_lines(&cfg);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|l| l.starts_with("Config      warning: ")));
+        assert!(config_lines(&bureau_core::config::parse("").unwrap()).is_empty());
+    }
+
+    #[test]
+    fn the_secrets_lines_say_where_each_comes_from_and_never_a_value() {
+        use bureau_core::keyring::{Keyring, MemoryStore};
+        let k = Keyring::new(MemoryStore::default(), "bureau");
+        k.set("github-token", "SENTINEL-KC").unwrap();
+        k.set("stm-api-key", "   ").unwrap();
+        let env = |n: &str| match n {
+            "BUREAU_GOVEE_KEY" => Some(" SENTINEL-ENV ".to_string()),
+            "BUREAU_TRANSIT_KEY" => Some("  ".to_string()),
+            _ => None,
+        };
+        let text = secret_lines(&Secrets::new(Some(k), env)).join("\n");
+        assert!(
+            text.contains("GitHub token   found (Credential Manager:"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Govee API key  from $BUREAU_GOVEE_KEY"),
+            "{text}"
+        );
+        assert!(
+            text.contains("STM key        missing"),
+            "only spaces: {text}"
+        );
+        assert!(
+            text.contains("Transit key    missing"),
+            "only spaces: {text}"
+        );
+        assert!(!text.contains("SENTINEL"), "{text}");
+        let none: Secrets<MemoryStore> = Secrets::new(None, |_| None);
+        assert!(secret_lines(&none)[0].contains("no keychain support"));
     }
 
     #[test]

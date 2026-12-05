@@ -31,9 +31,10 @@ use crate::gtfs::{FeedMessage, read_feed};
 use crate::lenient::{self, Loose};
 use crate::transit::{
     AppStop, Departure, MAX_DEPARTURES, MAX_MINUTES, MAX_TEXT, METRO_LINES, TransitRead,
-    board_label, board_route, departure_json, line_json, read_stops,
+    board_label, board_route, departure_json, line_json,
 };
 use crate::web::{Backoff, Clock, WebError, WebGet};
+use bureau_core::config::transit::StmSection;
 
 pub const STATUS_URL: &str = "https://api.stm.info/pub/od/i3/v2/messages/etatservice";
 pub const TRIPS_URL: &str = "https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdates";
@@ -75,26 +76,16 @@ impl Default for StmConfig {
 }
 
 impl StmConfig {
-    /// The `[transit]` section of config.toml (the key comes from the keychain, passed in).
-    /// Without the section the source is off. Problems that leave it usable go in `notes`.
-    pub fn from_table(rest: &toml::Table, key: Token, notes: &mut Vec<String>) -> Self {
-        let Some(t) = rest.get("transit").and_then(toml::Value::as_table) else {
-            return Self::default();
-        };
+    /// `[transit]` as `config::transit` read it, with its key (from the keychain or the
+    /// environment). A missing key is said in `notes`.
+    pub fn from_section(section: StmSection, key: Token, notes: &mut Vec<String>) -> Self {
         if key.is_empty() {
             notes.push("[transit] is set but there is no STM key; set $BUREAU_STM_KEY or store `stm-api-key` in the keychain".into());
         }
-        let metro = match t.get("metro") {
-            None => true,
-            Some(toml::Value::Boolean(b)) => *b,
-            Some(toml::Value::Integer(n)) => *n != 0,
-            Some(toml::Value::String(s)) => !s.is_empty(),
-            Some(_) => true,
-        };
         Self {
             api_key: key,
-            metro,
-            stops: read_stops(t, "transit", notes),
+            metro: section.metro,
+            stops: section.stops,
             // The board is English only; an old [display] lang setting is ignored.
             lang: "en".into(),
         }
