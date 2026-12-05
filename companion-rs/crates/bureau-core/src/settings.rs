@@ -251,8 +251,9 @@ const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Checks and writes one setting that lives in config.toml, in one step. Returns the value kept.
 pub fn write_config(dir: &Path, setting: &Setting, checked: &Checked) -> Result<(), SettingError> {
-    let _editing = atomic::config_edit_lock();
     let path = dir.join(CONFIG_FILE);
+    let _editing =
+        atomic::config_edit_lock(&path).map_err(|e| SettingError::File(e.to_string()))?;
     atomic::refuse_link(&path).map_err(|e| SettingError::File(e.to_string()))?;
     let text = match crate::text::read_capped(&path, MAX_CONFIG_BYTES) {
         Some(t) => t,
@@ -719,10 +720,11 @@ repos = [\"x/y\"]  # mine
         write_config(dir.path(), s, &c).unwrap();
         let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
         assert_eq!(text, FILE.replace("firmware = true", "firmware = false"));
-        // no temporary file is left behind
+        // no temporary file is left behind (the lock file stays, empty, beside the config)
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "config.toml.lock")
             .collect();
         assert_eq!(names.len(), 1, "{names:?}");
     }

@@ -941,6 +941,30 @@ fn an_address_heard_twice_keeps_its_name_and_best_signal() {
 }
 
 #[test]
+fn a_busy_radio_cannot_crowd_out_a_named_light() {
+    let mut by_address = HashMap::new();
+    // Far more nameless advertisers than the scan keeps, then the light's named scan response.
+    for i in 0..(MAX_ADDRESSES as u64 * 3) {
+        merge_heard(&mut by_address, heard(0x1000 + i, "", -90));
+    }
+    assert_eq!(by_address.len(), MAX_ADDRESSES);
+    merge_heard(
+        &mut by_address,
+        heard(0xA4C138123456, "ihoment_H6159_1A2B", -60),
+    );
+    assert_eq!(by_address.len(), MAX_ADDRESSES);
+    // Many repeats of one address cost one entry, and the best signal stays.
+    for _ in 0..10_000 {
+        merge_heard(&mut by_address, heard(0xA4C138123456, "", -70));
+    }
+    merge_heard(&mut by_address, heard(0xA4C138123456, "", -40));
+    assert_eq!(by_address.len(), MAX_ADDRESSES);
+    let found = lights_heard(&by_address.into_values().collect::<Vec<_>>());
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].model.as_str(), found[0].rssi), ("H6159", -40));
+}
+
+#[test]
 fn a_hostile_name_is_cleaned_and_a_flood_is_capped() {
     let found = lights_heard(&[heard(1, "Govee_H6102_\u{1b}[31m\n12", -50)]);
     assert_eq!(found[0].name, "Govee_H6102_[31m12");

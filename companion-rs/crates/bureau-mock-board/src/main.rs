@@ -100,10 +100,22 @@ async fn main() {
             ..OtaOptions::default()
         },
     });
+    // Without `--tls-dir` the identity goes into a fresh private folder (not a name another
+    // account on this computer could guess and plant), removed when the mock board ends.
+    let mut scratch = None;
     let acceptor = args.tls.then(|| {
         let id = identity::make_identity("bureau");
         let folder = args.tls_dir.clone().unwrap_or_else(|| {
-            std::env::temp_dir().join(format!("bureau-mock-tls-{}", std::process::id()))
+            let dir = tempfile::Builder::new()
+                .prefix("bureau-mock-tls-")
+                .tempdir()
+                .unwrap_or_else(|e| {
+                    eprintln!("can't make a private folder for the identity: {e}");
+                    std::process::exit(2);
+                });
+            let path = dir.path().to_path_buf();
+            scratch = Some(dir);
+            path
         });
         if let Err(e) = id.write(&folder) {
             eprintln!("can't write the identity to {}: {e}", folder.display());
@@ -138,4 +150,5 @@ async fn main() {
         () = serve(board, listener, acceptor) => {}
         _ = tokio::signal::ctrl_c() => {}
     }
+    drop(scratch);
 }

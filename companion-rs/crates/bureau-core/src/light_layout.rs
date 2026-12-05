@@ -555,16 +555,16 @@ fn read_config(path: &Path, may_be_missing: bool) -> Result<String, WriteError> 
 }
 
 /// Records `id` as hidden or shown in the file at `path` (`dir/config.toml`), in one step, under
-/// the process-wide config lock. The file must exist, and a hidden id must be an entry of it.
+/// the config lock. The file must exist, and a hidden id must be an entry of it.
 pub fn write_hidden(path: &Path, id: &str, hidden: bool) -> Result<(), WriteError> {
-    let _editing = atomic::config_edit_lock();
+    let _editing = atomic::config_edit_lock(path).map_err(|e| WriteError::Io(e.to_string()))?;
     let out = apply_hidden(&read_config(path, false)?, id, hidden).map_err(WriteError::Refused)?;
     atomic::write(path, out.as_bytes()).map_err(|e| WriteError::Io(e.to_string()))
 }
 
 /// Replaces the layout in the file at `path`, in one step, under the config lock.
 pub fn write_layout(path: &Path, edit: &LayoutEdit) -> Result<(), WriteError> {
-    let _editing = atomic::config_edit_lock();
+    let _editing = atomic::config_edit_lock(path).map_err(|e| WriteError::Io(e.to_string()))?;
     let out = apply_layout(&read_config(path, true)?, edit).map_err(WriteError::Refused)?;
     atomic::write(path, out.as_bytes()).map_err(|e| WriteError::Io(e.to_string()))
 }

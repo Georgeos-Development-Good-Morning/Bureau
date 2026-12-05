@@ -9,7 +9,7 @@ use bureau_core::cover::{Cover, CoverSignal};
 use bureau_core::feed::{Feed, Outgoing, Payload, Policy};
 use bureau_core::poller::Poller;
 use bureau_core::protocol::Welcome;
-use bureau_core::text::clip_utf8;
+use bureau_core::text::{clip_utf8, printable};
 use serde_json::Value;
 
 pub const MEDIA_TIMEOUT: Duration = Duration::from_secs(6);
@@ -44,6 +44,9 @@ pub const POSITION_RESYNC: Duration = Duration::from_secs(30);
 /// web page can set a 4,096-unit title, which would push the message past its 16 KiB frame.
 pub const TITLE_MAX_BYTES: usize = 159;
 pub const APP_MAX_BYTES: usize = 64;
+/// The album is only used to match lyrics: a longer one is cut (and cleaned of control characters)
+/// before it is kept or put in a lookup address.
+pub const MAX_ALBUM_BYTES: usize = 200;
 
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct NowPlaying {
@@ -344,7 +347,11 @@ impl Feed for MediaFeed {
         self.read_now = Some(SentMedia {
             title: text("title"),
             artist: text("artist"),
-            album: np.album.clone(),
+            album: np
+                .album
+                .as_deref()
+                .map(|a| printable(a, MAX_ALBUM_BYTES))
+                .filter(|a| !a.is_empty()),
             duration_s: np.duration_s.unwrap_or(0),
             position_s: np.position_s.unwrap_or(0),
             playing: np.playing,
@@ -710,6 +717,25 @@ mod tests {
             (Some(&json!(200)), Some(&json!(true)))
         );
     }
+    #[test]
+    fn a_hostile_album_is_cleaned_and_clipped() {
+        let shared = MediaSent::default();
+        let fake = Arc::new(Fake {
+            now: Mutex::new(NowPlaying {
+                album: Some(format!("A\u{1b}[2J\r\n{}", "b".repeat(1000))),
+                ..playing("Song")
+            }),
+            art: None,
+        });
+        let mut f = MediaFeed::new(fake, CoverSignal::new(), MediaState::default())
+            .with_sent(shared.clone());
+        assert!(f.read().unwrap().is_some());
+        f.sent();
+        let album = shared.get().unwrap().album.unwrap();
+        assert!(album.len() <= MAX_ALBUM_BYTES && album.starts_with("A[2J"));
+        assert!(!album.contains(['\u{1b}', '\r', '\n']));
+    }
+
     #[test]
     fn what_was_read_and_sent_is_shared_for_the_lyrics() {
         let shared = MediaSent::default();

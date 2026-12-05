@@ -41,13 +41,33 @@ pub fn make_identity(hostname: &str) -> Identity {
     }
 }
 
+/// Writes `data` to `path` readable by its owner only (0600 on Unix, from the moment it exists).
+fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // A file that was already there keeps its old mode through `open`.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    file.write_all(data)
+}
+
 impl Identity {
     /// Writes `board.crt` and `board.keyfile` into `folder`; returns their paths.
     pub fn write(&self, folder: &Path) -> std::io::Result<(PathBuf, PathBuf)> {
         std::fs::create_dir_all(folder)?;
         let (crt, key) = (folder.join("board.crt"), folder.join("board.keyfile"));
-        std::fs::write(&crt, &self.cert_pem)?;
-        std::fs::write(&key, &self.key_pem)?;
+        write_private(&crt, self.cert_pem.as_bytes())?;
+        write_private(&key, self.key_pem.as_bytes())?;
         Ok((crt, key))
     }
 
