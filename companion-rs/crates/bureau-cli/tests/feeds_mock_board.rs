@@ -1,6 +1,5 @@
-//! The countdowns and lyrics feeds against the Python mock board over wss, which checks each
-//! message as the board would (`mock_board.CHECKS`). Needs uv: run with
-//! `cargo test -p bureau-cli -- --include-ignored`. The real lyrics service is never called: the
+//! The countdowns and lyrics feeds against the mock board (`bureau-mock-board`) over wss, which
+//! checks each message as the board would (`bureau_mock_board::checks`). The real lyrics service is never called: the
 //! lyrics test asks a fake LRCLIB.
 
 mod common;
@@ -69,7 +68,6 @@ fn run_for(secs: u64, config: &str) -> Mock {
 }
 
 #[test]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 fn run_sends_countdowns_the_mock_board_accepts() {
     // Dates only: no calendar address, so nothing is fetched. Two events out of order in the
     // file, one repeated, and one without a date (left out).
@@ -118,7 +116,6 @@ fn run_sends_countdowns_the_mock_board_accepts() {
 /// No `[countdowns]` events or feeds and `lyrics = false`: neither capability is sent and no such
 /// message is (hidden, never zero).
 #[test]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 fn run_without_countdowns_or_lyrics_sends_neither_capability_nor_message() {
     let mock = run_for(4, "[media]\nlyrics = false\n\n[countdowns]\ndays = 30\n");
     let caps = capabilities(&mock);
@@ -183,7 +180,6 @@ impl WebGet for FakeLrclib {
 /// The media feed and the lyrics feed built as `bureau run` builds them, over a made-up player and
 /// a fake LRCLIB, in a real session with the mock board.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 async fn lyrics_follow_the_media_message_and_the_mock_board_accepts_them() {
     let tmp = tempfile::tempdir().unwrap();
     let config_dir = tmp.path().join("config");

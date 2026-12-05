@@ -25,6 +25,8 @@ PC companion, Rust (companion-rs/, replacing companion/ by milestone M4)
   crates/bureau-core/        protocol, config, keychain, TLS pin, link, session, reconnect, feeds
   crates/bureau-providers/   OS readings through each OS's own API (Windows in M0)
   crates/bureau-cli/         the `bureau` binary
+  crates/bureau-mock-board/  the fake board (binary + lib): its own CHECKS per message type, written
+                             from PROTOCOL.md, `--tls`, update endpoints, /debug pages; no bureau-core
 ```
 
 - The board owns: shopping list, weather, settings, clock. These work with the PC off.
@@ -35,7 +37,8 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 
 - A new message: PROTOCOL.md, an example in `protocol/fixtures/<type>/`, its `hub_parse_*`
   (`hub_proto.c`), its `ui_set_*` and `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
-  a Feed (`feeds.py`, and in `companion-rs`) and a check in `mock_board.CHECKS`.
+  a Feed (`feeds.py`, and in `companion-rs`) and a check in `mock_board.CHECKS` (and in
+  `companion-rs/crates/bureau-mock-board/src/checks.rs`, until the Python one is deleted).
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
   `UI_TAB_*`, a line in `PAGES[]` (`ui_nav.c`), and the three build source lists.
 - A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
@@ -51,7 +54,7 @@ cd companion && uv sync && uv run pytest -q && uv run bureau doctor
 
 # Rust companion
 cd companion-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-cargo test -p bureau-cli -- --include-ignored   # + the end-to-end test against the Python mock board (needs uv)
+cargo test --workspace -- --include-ignored   # + the parity test of the Rust and Python mock boards (needs uv; goes with Python)
 
 # Firmware host tests (parsers, the hub session, the model, example messages; fuzzing, ASan/UBSan)
 firmware/tests/build.sh

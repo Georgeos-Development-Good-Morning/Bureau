@@ -206,7 +206,7 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // The builder and the alias are defined here (and used by its own tests).
     // `bureau pair`: the one caller of `peek_certificate` (a call and its `use`).
     ("bureau-cli/src/pair.rs", &[("peek_certificate", 2)]),
-    // The parity test pairs with the Python mock board on 127.0.0.1 the way `bureau pair` does:
+    // The pairing test pairs with the mock board on 127.0.0.1 the way `bureau pair` does:
     // one `use` and two calls (the helper `paired` and the fingerprint test). Test only, loopback.
     (
         "bureau-cli/tests/mock_pair_update.rs",
@@ -222,6 +222,14 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     (
         "bureau-core/tests/token_not_logged.rs",
         &[("client_async", 1), ("ws://", 1)],
+    ),
+    // The mock board's own session tests (`bureau-mock-board`, never shipped): a plaintext
+    // websocket client to the mock on 127.0.0.1 (a port the test just bound), to check the
+    // board's side of the conversation without TLS. It is not a companion, carries no real token
+    // and trusts nothing: there is nothing to pin. (TLS is covered by the end-to-end tests.)
+    (
+        "bureau-mock-board/tests/session.rs",
+        &[("connect_async", 1), ("ws://", 2)],
     ),
     // The secrets audit (task D9), test only, not shipped, loopback only: the program's own
     // `build_client` and `HttpClient` (the services' door, rerouted to a loopback server at the
@@ -379,7 +387,7 @@ fn the_only_caller_of_peek_certificate_is_bureau_pair() {
         let calls = text.matches("peek_certificate(").count();
         let allowed = match file.as_str() {
             "bureau-cli/src/pair.rs" => 1,
-            // The parity test against the Python mock board (loopback, test only).
+            // The mock-board end-to-end test (loopback, test only).
             "bureau-cli/tests/mock_pair_update.rs" => 2,
             // The definition and its own tests.
             "bureau-core/src/peek.rs" => calls,

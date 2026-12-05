@@ -11,6 +11,7 @@ Four things read these files, so both halves of the project agree on each messag
 | `firmware/tests/test_fixtures.c` | Every file goes through the board's own path (`hub_message_apply`: parse, then store) and is taken whole: nothing in it is dropped. |
 | `firmware/sim/sim.c` | The simulator draws its screens from them (`BUREAU_LIGHTS=color6` is `lights/color6.json`, `BUREAU_CLAUDE=mixed` is `claude/mixed.json`). |
 | `companion/tests/test_fixtures.py` | The mock board's check for the type (`mock_board.CHECKS`) finds nothing wrong. The same checks run on what the companion's integrations produce in every test (`tests/conftest.py`). |
+| `companion-rs/crates/bureau-mock-board/tests/fixtures.rs` | The Rust mock board's check for the type finds nothing wrong (same rule as `test_fixtures.py`, same `TOLERATED` cases). `tests/parity.rs` holds it to the Python board's verdicts on every example and tens of thousands of damaged copies, until Python is deleted. |
 | `companion-rs/crates/bureau-core/tests/fixtures.rs` | Every file decodes as a protocol message of its folder's type and survives a round trip. |
 | `companion-rs/crates/bureau-core/tests/tls_board_identities.rs` | `tls/`: real TLS 1.2 handshakes with the board's own identities through the companion's pinned verifier. |
 

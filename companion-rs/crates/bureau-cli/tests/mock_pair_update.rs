@@ -1,10 +1,10 @@
-//! Pairing and firmware updates against the Python mock board (`companion/src/bureau/tools/
-//! mock_board.py`): the Rust code and the Python board that stands in for the firmware agree on
+//! Pairing and firmware updates against the mock board (`crates/bureau-mock-board`): the Rust
+//! code and the fake board that stands in for the firmware agree on
 //! the certificate's fingerprint, the pairing conversation, the update conversation and what the
 //! board runs afterwards. Library level, with an in-memory keychain: the real Credential Manager
 //! is never touched, and no hardware is.
 //!
-//! Needs uv: run with `cargo test -p bureau-cli -- --include-ignored` (see tests/common).
+//! See tests/common for how the mock board is found and started.
 
 mod common;
 
@@ -61,7 +61,6 @@ async fn paired(mock: &Mock, dir: &std::path::Path) -> Credentials {
 }
 
 #[tokio::test]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 async fn pairing_agrees_with_the_mock_board() {
     let tmp = tempfile::tempdir().unwrap();
     let mock = start_mock(
@@ -183,7 +182,6 @@ async fn conversation(
 }
 
 #[tokio::test]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 async fn an_update_is_asked_allowed_installed_and_the_board_runs_it() {
     let tmp = tempfile::tempdir().unwrap();
     let mock = start_mock(
@@ -224,7 +222,6 @@ async fn an_update_is_asked_allowed_installed_and_the_board_runs_it() {
 }
 
 #[tokio::test]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 async fn the_boards_no_and_its_refusals_reach_the_client_as_the_firmware_words_them() {
     // Denied on the board.
     let tmp = tempfile::tempdir().unwrap();
@@ -284,7 +281,6 @@ async fn the_boards_no_and_its_refusals_reach_the_client_as_the_firmware_words_t
 }
 
 #[tokio::test]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 async fn a_board_that_rolls_back_is_seen_to_run_the_old_firmware() {
     let tmp = tempfile::tempdir().unwrap();
     let mock = start_mock(
@@ -322,7 +318,6 @@ async fn a_board_that_rolls_back_is_seen_to_run_the_old_firmware() {
 }
 
 #[tokio::test]
-#[ignore = "needs uv and the Python mock board; CI runs it with --include-ignored"]
 async fn the_pinned_certificate_is_all_the_update_trusts() {
     let tmp = tempfile::tempdir().unwrap();
     let a = start_mock(tmp.path(), true, &["--pair-code", CODE]);
