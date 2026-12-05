@@ -101,7 +101,7 @@ FunctionEnd
 ; person's own folder it is allowed only after asking, and never silently.
 Function CheckInstDir
   ${StrStr} $R0 "$INSTDIR" '"'
-  StrCpy $R1 $INSTDIR 2 1
+  StrCpy $R1 $INSTDIR 1 1
   StrCpy $R2 $INSTDIR 1 2
   ${If} $R0 != ""
   ${OrIf} $R1 != ":"
@@ -110,9 +110,10 @@ Function CheckInstDir
     MessageBox MB_OK|MB_ICONSTOP "The install folder must be a local folder such as C:\Users\you\AppData\Local\Programs\Bureau:$\r$\n$INSTDIR" /SD IDOK
     Abort "Bad install folder."
   ${EndIf}
-  StrLen $R3 "$PROFILE"
+  ; "$PROFILE\" with its separator, so C:\Users\you2\... is not taken as inside C:\Users\you.
+  StrLen $R3 "$PROFILE\"
   StrCpy $R4 $INSTDIR $R3
-  ${If} $R4 != $PROFILE
+  ${If} $R4 != "$PROFILE\"
     ${If} ${Silent}
       SetErrorLevel 4
       Abort "The install folder is outside your user folder; run the setup without /S to confirm it."
