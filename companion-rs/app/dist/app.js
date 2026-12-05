@@ -447,6 +447,9 @@ function newLayoutUi() {
     hidden: new Set(v.entries.filter((e) => e.hidden).map((e) => e.id)),
     maxShown: v.max_shown || 6,
     warning: v.warning,
+    base: v.fingerprint || null, // what the file said when this draft began (the save sends it back)
+    cut: v.cut || null, // set: the view could not show everything, so a save would rewrite the file
+    stale: false,
     dirty: false,
     list: h("div"),
     line: msgLine(),
@@ -525,12 +528,37 @@ function layoutEdit(ui) {
   };
 }
 
+const STALE_NOTE = "config.toml changed since this page loaded the lights. Discard your changes to load it again.";
+
 function markDirty(ui) {
   ui.dirty = true;
-  say(ui.line, "");
+  if (ui.stale) say(ui.line, STALE_NOTE, "err");
+  else say(ui.line, "");
 }
 
-/** Redraws the lists; `focusKey` names the control that should keep the focus. */
+/** Focuses the first of `keys` that is there and not disabled (a moved row may have lost a button). */
+function focusFirst(ui, keys) {
+  for (const key of [].concat(keys)) {
+    const el = [...ui.list.querySelectorAll("[data-key]")].find((x) => x.dataset.key === key);
+    if (el && !el.disabled) {
+      el.focus();
+      return;
+    }
+  }
+}
+
+/** The labels of a row that carry an entry's name, after a rename (no rebuild: focus stays). */
+function nameEntry(ui, id, name) {
+  const row = [...ui.list.querySelectorAll(".lay-row")].find((r) => r.dataset.id === id);
+  if (!row) return;
+  row.querySelector(".ename").textContent = text(name);
+  for (const [key, label] of [["up:", "Move " + name + " up"], ["down:", "Move " + name + " down"], ["show:", "Show " + name + " on the board"]]) {
+    const el = [...row.querySelectorAll("[data-key]")].find((x) => x.dataset.key === key + id);
+    if (el) el.setAttribute("aria-label", label);
+  }
+}
+
+/** Redraws the lists; `focusKey` (or a list of them, best first) names the control to focus. */
 function drawLayout(ui, focusKey) {
   normalizeLayout(ui);
   const shown = onBoard(ui);
@@ -556,10 +584,7 @@ function drawLayout(ui, focusKey) {
   groups.append(newGroupForm(ui));
 
   ui.list.replaceChildren(card, groups);
-  if (focusKey) {
-    const target = [...ui.list.querySelectorAll("[data-key]")].find((el) => el.dataset.key === focusKey);
-    if (target) target.focus();
-  }
+  if (focusKey) focusFirst(ui, focusKey);
 }
 
 function moveEntry(ui, id, to) {
@@ -575,14 +600,15 @@ let dragId = null;
 function entryRow(ui, id, i, shown) {
   const e = entryOf(ui, id);
   const row = h("div", "list-row lay-row");
-  row.draggable = true;
+  row.dataset.id = id;
   const handle = h("span", "handle", "⋮⋮");
   handle.setAttribute("aria-hidden", "true");
+  handle.draggable = true; // only the handle starts a drag; the arrows are the keyboard path
   const detail = e.group ? "Group of " + e.group.members.length + ": " + (e.group.members.map((m) => lightName(ui, m)).join(", ") || DASH) : "Light";
   const hiddenNote = e.hidden ? pill("Hidden", "") : shown.has(id) ? null : pill("Not on the board", "run");
   const up = button("↑", () => {
     moveEntry(ui, id, i - 1);
-    drawLayout(ui, "up:" + id);
+    drawLayout(ui, ["up:" + id, "down:" + id, "show:" + id]);
   });
   up.classList.add("sm");
   up.disabled = i === 0;
@@ -590,7 +616,7 @@ function entryRow(ui, id, i, shown) {
   up.dataset.key = "up:" + id;
   const down = button("↓", () => {
     moveEntry(ui, id, i + 1);
-    drawLayout(ui, "down:" + id);
+    drawLayout(ui, ["down:" + id, "up:" + id, "show:" + id]);
   });
   down.classList.add("sm");
   down.disabled = i === ui.order.length - 1;
@@ -608,15 +634,16 @@ function entryRow(ui, id, i, shown) {
     markDirty(ui);
     drawLayout(ui, "show:" + id);
   });
-  row.append(handle, h("div", "grow", h("div", "", text(e.name)), h("div", "small", detail)), ...(hiddenNote ? [hiddenNote] : []), h("span", "lay-ctl", up, down, sw));
+  row.append(handle, h("div", "grow", h("div", "ename", text(e.name)), h("div", "small", detail)), ...(hiddenNote ? [hiddenNote] : []), h("span", "lay-ctl", up, down, sw));
 
-  row.addEventListener("dragstart", (ev) => {
+  handle.addEventListener("dragstart", (ev) => {
     dragId = id;
     ev.dataTransfer.effectAllowed = "move";
     ev.dataTransfer.setData("text/plain", id);
+    ev.dataTransfer.setDragImage(row, 0, 0);
     row.classList.add("dragging");
   });
-  row.addEventListener("dragend", () => {
+  handle.addEventListener("dragend", () => {
     dragId = null;
     for (const r of ui.list.querySelectorAll(".lay-row")) r.classList.remove("dragging", "over-before", "over-after");
   });
@@ -640,7 +667,7 @@ function entryRow(ui, id, i, shown) {
     // the target's place once the dragged row is out of the list
     const without = ui.order.filter((x) => x !== dragged);
     moveEntry(ui, dragged, without.indexOf(id) + (after ? 1 : 0));
-    drawLayout(ui, "up:" + dragged);
+    drawLayout(ui, ["up:" + dragged, "down:" + dragged, "show:" + dragged]);
   });
   return row;
 }
@@ -652,6 +679,7 @@ function groupBox(ui, g) {
   name.autocomplete = "off";
   name.spellcheck = false;
   name.setAttribute("aria-label", "Name of group " + g.name);
+  name.dataset.key = "gname:" + g.id;
   const problem = h("p", "msg err");
   problem.setAttribute("role", "status");
   name.addEventListener("input", () => {
@@ -659,17 +687,21 @@ function groupBox(ui, g) {
     say(problem, why, "err");
     if (why === "") {
       g.name = name.value;
+      nameEntry(ui, g.id, g.name);
       markDirty(ui);
     }
   });
   name.addEventListener("change", () => {
+    // no rebuild here: it would swallow the click that caused the blur
     if (nameProblem(name.value) !== "") name.value = g.name;
     say(problem, "");
-    drawLayout(ui);
   });
   const del = button("Delete group", () => {
+    // its lights take the group's place in the order
+    const at = ui.order.indexOf(g.id);
     ui.groups = ui.groups.filter((x) => x !== g);
     ui.hidden.delete(g.id);
+    if (at >= 0) ui.order.splice(at, 1, ...g.members);
     markDirty(ui);
     drawLayout(ui, "newname");
   });
@@ -736,7 +768,7 @@ function newGroupForm(ui) {
     ui.groups.push({ id: id.value, name: name.value, members: [] });
     ui.order.push(id.value);
     markDirty(ui);
-    drawLayout(ui);
+    drawLayout(ui, "gname:" + id.value);
   });
   return h(
     "div",
@@ -748,6 +780,34 @@ function newGroupForm(ui) {
   );
 }
 
+let layoutChecking = false;
+
+/** When the window is used again: an untouched draft follows config.toml; an edited one is told. */
+async function checkLayoutChanged() {
+  const ui = layoutUi;
+  if (!ui || state.page !== "lights" || layoutChecking || !invoke) return;
+  layoutChecking = true;
+  try {
+    const fresh = await call("get_config");
+    if (layoutUi !== ui || state.page !== "lights") return;
+    if (!fresh.layout || fresh.layout.fingerprint === ui.base) return;
+    if (!ui.dirty) {
+      state.config = fresh;
+      layoutUi = null;
+      render(false);
+    } else {
+      ui.stale = true;
+      say(ui.line, STALE_NOTE, "err");
+    }
+  } catch (e) {
+    // the next focus tries again
+  } finally {
+    layoutChecking = false;
+  }
+}
+
+window.addEventListener("focus", checkLayoutChanged);
+
 function layoutEditor() {
   if (layoutUi === null) {
     layoutUi = newLayoutUi();
@@ -756,14 +816,20 @@ function layoutEditor() {
     const save = button(
       "Save layout",
       (b) => {
+        if (ui.cut) {
+          say(ui.line, ui.cut, "err");
+          return Promise.resolve();
+        }
         const empty = ui.groups.find((g) => g.members.length === 0);
         if (empty) {
           say(ui.line, "Group " + empty.name + " has no lights: pick one or delete it.", "err");
           return Promise.resolve();
         }
-        return run(b, ui.line, "set_light_layout", { layout: layoutEdit(ui) }, async () => {
+        return run(b, ui.line, "set_light_layout", { layout: layoutEdit(ui), base: ui.base }, async () => {
           await loadConfig();
           layoutUi = null;
+          // the person may have gone to another page while this ran
+          if (state.page !== "lights") return;
           render(false);
           say(layoutUi.line, "Saved. The companion reconnects in a moment.", "good");
         });
@@ -774,6 +840,7 @@ function layoutEditor() {
       layoutUi = null;
       render(false);
     });
+    if (ui.cut) say(ui.line, ui.cut, "err");
     ui.el = h("div", "", ui.list, h("div", "footer-row", h("span", "small", "Changes apply when you save."), h("span", "actions", discard, save)), ui.line);
   }
   return layoutUi.el;

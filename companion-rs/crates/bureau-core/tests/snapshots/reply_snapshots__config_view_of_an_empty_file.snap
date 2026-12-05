@@ -11,7 +11,9 @@ expression: "ConfigView::new(&config::parse(\"\").unwrap(), &|_| false)"
     "lights": [],
     "shown": 0,
     "max_shown": 6,
-    "warning": null
+    "warning": null,
+    "fingerprint": "fe9e7cde352b0f40",
+    "cut": null
   },
   "github": {
     "configured": false,

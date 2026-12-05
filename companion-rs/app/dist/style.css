@@ -164,13 +164,13 @@ h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; color: var(--text-stron
 .section { margin: 18px 0 8px; }
 .warn { color: var(--run); margin-top: 6px; }
 .lay-list { margin-top: 8px; }
-.lay-row { flex-wrap: wrap; cursor: grab; }
+.lay-row { flex-wrap: wrap; }
 .lay-ctl { display: flex; align-items: center; gap: 8px; flex: none; }
 .lay-row .grow { flex: 1 1 150px; }
 .lay-row.dragging { opacity: 0.4; }
 .lay-row.over-before { box-shadow: 0 -2px 0 var(--accent); }
 .lay-row.over-after { box-shadow: 0 2px 0 var(--accent); }
-.handle { color: var(--faint); letter-spacing: -2px; user-select: none; flex: none; width: 14px; }
+.handle { cursor: grab; color: var(--faint); letter-spacing: -2px; user-select: none; flex: none; width: 14px; }
 .btn.sm { padding: 3px 9px; min-width: 32px; }
 .group-box { border-top: 1px solid var(--line); margin-top: 12px; padding-top: 12px; }
 .group-box .field > .btn { flex: none; }

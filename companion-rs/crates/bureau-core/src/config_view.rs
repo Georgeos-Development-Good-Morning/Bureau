@@ -69,6 +69,13 @@ pub struct LayoutView {
     /// What reading the layout had to say (an id in `order` that names nothing, or why the
     /// layout could not be read).
     pub warning: Option<String>,
+    /// Sent back with a save (`set_light_layout`'s `base`): a layout that changed in between is
+    /// refused rather than overwritten.
+    pub fingerprint: String,
+    /// Set when this view had to cut or clean something (more lights than it lists, a group
+    /// name with characters it drops): saving from it would rewrite the file, so the window
+    /// does not offer to. The text says what to do.
+    pub cut: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -120,11 +127,31 @@ fn layout_view(rest: &toml::Table) -> LayoutView {
             return LayoutView {
                 max_shown: MAX_LIGHTS,
                 warning: Some(printable(&why, 200)),
+                cut: Some("The layout in config.toml can't be read; fix it there.".into()),
                 ..LayoutView::default()
             };
         }
     };
     let (configured, _skipped) = crate::lights::lights(rest);
+    // Saving writes back what the window was shown. So anything this view cuts (lights past
+    // MAX_LISTED) or cleans (`printable(name, 64)` drops characters and clips) must stop a save,
+    // or the save would quietly rewrite the file.
+    let cut = if configured.len() > MAX_LISTED {
+        Some(format!(
+            "More than {MAX_LISTED} lights are configured; edit the layout in config.toml."
+        ))
+    } else if layout
+        .groups
+        .iter()
+        .any(|g| printable(&g.name, 64) != g.name)
+    {
+        Some(
+            "A group name in config.toml has characters this window can't show; edit it there."
+                .into(),
+        )
+    } else {
+        None
+    };
     let lights = configured
         .iter()
         .take(MAX_LISTED)
@@ -162,6 +189,8 @@ fn layout_view(rest: &toml::Table) -> LayoutView {
         shown: layout.shown_count(),
         max_shown: MAX_LIGHTS,
         warning: layout.warning.clone(),
+        fingerprint: layout.fingerprint(),
+        cut,
     }
 }
 
@@ -462,6 +491,53 @@ url = "https://user:{SENTINEL}@blog.example:8443/a/b?token={SENTINEL}#x"
         assert!(v.warning.as_deref().unwrap().contains("nowhere"));
         let json = serde_json::to_string(&v).unwrap();
         assert!(!json.contains("10.9.8.7"), "{json}");
+    }
+
+    #[test]
+    fn more_than_six_switched_on_shows_all_and_counts_six_and_leaks_no_address() {
+        let mut text = String::new();
+        for i in 0..8 {
+            text += &format!(
+                "[[lights]]\nid = \"l{i}\"\nname = \"Lamp {i}\"\nkind = \"govee\"\nip = \"{SENTINEL}\"\n"
+            );
+        }
+        text += "[[light_groups]]\nid = \"pair\"\nname = \"Pair\"\nmembers = [\"l0\", \"l1\"]\n";
+        text += "[light_board]\nhidden = [\"gone\"]\n";
+        let v = view(&text, &|_| false).layout;
+        assert_eq!(v.entries.len(), 7);
+        assert!(v.entries.iter().all(|e| !e.hidden));
+        assert_eq!((v.shown, v.max_shown), (6, 6));
+        assert!(v.warning.as_deref().unwrap().contains("gone"));
+        assert!(v.cut.is_none());
+        let json = serde_json::to_string(&v).unwrap();
+        assert!(!json.contains(SENTINEL), "{json}");
+    }
+
+    #[test]
+    fn a_view_that_cut_or_cleaned_something_says_so_so_a_save_can_be_refused() {
+        let mut many = String::new();
+        for i in 0..(MAX_LISTED + 1) {
+            many += &format!("[[lights]]\nid = \"l{i}\"\nname = \"L\"\nkind = \"govee\"\n");
+        }
+        assert!(view(&many, &|_| false).layout.cut.is_some());
+        let odd = "[[lights]]\nid = \"a\"\nname = \"A\"\nkind = \"govee\"\n[[light_groups]]\nid = \"g\"\nname = \"Tab\\there\"\nmembers = [\"a\"]\n";
+        assert!(view(odd, &|_| false).layout.cut.is_some());
+        let fine = "[[lights]]\nid = \"a\"\nname = \"A\"\nkind = \"govee\"\n";
+        assert!(view(fine, &|_| false).layout.cut.is_none());
+    }
+
+    #[test]
+    fn the_fingerprint_follows_the_layout_and_nothing_else() {
+        let base = "[[lights]]\nid = \"a\"\nname = \"A\"\nkind = \"govee\"\nip = \"1.2.3.4\"\n";
+        let f = |t: &str| view(t, &|_| false).layout.fingerprint;
+        let one = f(base);
+        assert_eq!(
+            one,
+            f(&base.replace("1.2.3.4", "9.9.9.9")),
+            "addresses are not layout"
+        );
+        assert_ne!(one, f(&format!("{base}[light_board]\nhidden = [\"a\"]\n")));
+        assert_ne!(one, f(&format!("{base}[light_board]\norder = [\"a\"]\n")));
     }
 
     #[test]

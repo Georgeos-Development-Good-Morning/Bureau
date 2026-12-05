@@ -269,8 +269,18 @@ impl<S: CredentialStore> Ctx<S> {
 
     /// Replaces the lights' groups, order and hidden list (what the Lights page sends). The
     /// refusal text names the entry at fault and nothing has been written.
-    pub fn set_light_layout(&self, edit: &LayoutEdit) -> Result<Done, String> {
+    ///
+    /// `base` is the fingerprint of the layout the window started from (`LayoutView`). If the
+    /// file's layout is not that any more (edited by hand meanwhile) nothing is written.
+    pub fn set_light_layout(&self, edit: &LayoutEdit, base: Option<&str>) -> Result<Done, String> {
         let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(base) = base {
+            let cfg = config::load(&self.dir).map_err(|e| e.to_string())?;
+            let now = bureau_core::light_layout::of_rest(&cfg.rest)?.fingerprint();
+            if now != base {
+                return Err("config.toml changed since this page loaded the lights. Discard your changes to load it again.".into());
+            }
+        }
         settings::set_light_layout(&self.dir, edit).map_err(|e| e.to_string())?;
         self.controls.restart_if_running();
         Ok(DONE)
@@ -375,9 +385,10 @@ pub async fn set_setting(
 pub async fn set_light_layout(
     ctx: State<'_, Shared>,
     layout: LayoutEdit,
+    base: Option<String>,
 ) -> Result<Done, String> {
     let ctx = ctx.inner().clone();
-    reply(blocking(move || ctx.set_light_layout(&layout)).await??)
+    reply(blocking(move || ctx.set_light_layout(&layout, base.as_deref())).await??)
 }
 
 #[tauri::command]
@@ -557,7 +568,7 @@ kind = \"govee\"
             order: vec!["pair".into()],
             hidden: vec![],
         };
-        assert_eq!(c.set_light_layout(&edit), Ok(DONE));
+        assert_eq!(c.set_light_layout(&edit, None), Ok(DONE));
         assert_eq!(fake.restarts.load(Ordering::SeqCst), 1);
         let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
         assert!(text.starts_with("# mine") && text.contains("light_groups"), "{text}");
@@ -569,13 +580,45 @@ kind = \"govee\"
             groups: vec![group(&["a", "zz"])],
             ..LayoutEdit::default()
         };
-        let err = c.set_light_layout(&bad).unwrap_err();
+        let err = c.set_light_layout(&bad, None).unwrap_err();
         assert!(err.contains("zz"), "{err}");
         assert_eq!(fake.restarts.load(Ordering::SeqCst), 1);
         assert_eq!(
             std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
             text
         );
+    }
+
+    #[test]
+    fn a_save_from_a_stale_layout_is_refused_and_one_from_the_current_layout_goes_through() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = "[[lights]]\nid = \"a\"\nname = \"A\"\nkind = \"govee\"\n[[lights]]\nid = \"b\"\nname = \"B\"\nkind = \"govee\"\n";
+        std::fs::write(dir.path().join("config.toml"), file).unwrap();
+        let (c, fake) = ctx(dir.path());
+        let base = c.config_view().unwrap().layout.fingerprint;
+        let hide = |ids: &[&str]| LayoutEdit {
+            hidden: ids.iter().map(|m| m.to_string()).collect(),
+            ..LayoutEdit::default()
+        };
+        // someone hides b by hand after the window loaded
+        std::fs::write(
+            dir.path().join("config.toml"),
+            format!("{file}[light_board]\nhidden = [\"b\"]\n"),
+        )
+        .unwrap();
+        let before = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        let err = c.set_light_layout(&hide(&["a"]), Some(&base)).unwrap_err();
+        assert!(err.contains("changed"), "{err}");
+        assert_eq!(fake.restarts.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            before
+        );
+        // with the fingerprint of what is there now it goes through
+        let now = c.config_view().unwrap().layout.fingerprint;
+        assert_ne!(now, base);
+        assert_eq!(c.set_light_layout(&hide(&["a"]), Some(&now)), Ok(DONE));
+        assert_eq!(fake.restarts.load(Ordering::SeqCst), 1);
     }
 
     #[test]
