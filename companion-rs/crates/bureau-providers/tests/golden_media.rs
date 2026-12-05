@@ -1,4 +1,5 @@
 //! **golden**: NowPlaying's payload equals what Python's `NowPlaying.to_payload` gives.
+//! The recordings are frozen data from the Python companion 0.1.0; their script (`record.py`) was deleted in M4 step 7.
 
 use bureau_core::testing::{assert_json_eq, golden_dir};
 use bureau_providers::media::NowPlaying;

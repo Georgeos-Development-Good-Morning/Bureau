@@ -5,7 +5,7 @@ HTTP). The board now makes its own ECDSA P-256 key and self-signed certificate o
 (`firmware/main/tls_identity.c`) and serves `/ws`, `/update*` and `/debug/*` over HTTPS on port
 443. There is no certificate authority: `bureau pair` reads the certificate, the person compares
 its fingerprint with the one the board shows under the pairing code, and the companion saves it.
-From then on that certificate is the companion's only trust anchor (`companion/src/bureau/tls.py`),
+From then on that certificate is the companion's only trust anchor (`companion-rs/crates/bureau-core/src/tls.rs`),
 checked against a fixed name (`bureau-board.invalid`) that every board's certificate carries, so
 the board's DHCP address doesn't matter. docs/WSS_PLAN.md has the phases.
 

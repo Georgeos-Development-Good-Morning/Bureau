@@ -4,10 +4,10 @@
 //! Written from PROTOCOL.md (and checked against the firmware's parsers by the example messages
 //! in `protocol/fixtures/`), walking `serde_json::Value` by hand. It must never use the
 //! companion's own protocol types: the point is a second, independent reading of the contract.
-//! The Python board (`companion/src/bureau/tools/mock_board.py`) is the reference until it is
-//! deleted; the parity test in `tests/parity.rs` holds the two to the same verdicts.
+//! The Python board (deleted in M4 step 7) was the reference until then; a parity test held the
+//! two to the same verdicts over a corpus (recorded in docs/ENGINEERING_STATUS.md).
 //!
-//! Deliberate differences from the Python checks (Rust follows PROTOCOL.md; none is reachable by
+//! Deliberate differences from the Python checks (Rust follows PROTOCOL.md; none was reachable by
 //! the parity corpus, and `tests/checks.rs::text_shapes_are_exact` pins the first three):
 //! - Python's `$` in `ACCENT` and `SESSION_ID` (used with `.match`) also matches before a trailing
 //!   newline, so `"#1EBF57\n"` and `"3f2a91c0\n"` pass there. Here they are wrong.
