@@ -20,6 +20,7 @@ use toml_edit::{DocumentMut, Item, Table, value};
 use crate::atomic;
 use crate::config::{self, CONFIG_FILE, Config};
 use crate::keyring::{CredentialStore, Keyring};
+use crate::light_layout::{self, LayoutEdit};
 use crate::secrets::{self, Secret};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -262,6 +263,14 @@ pub fn write_config(dir: &Path, setting: &Setting, checked: &Checked) -> Result<
     atomic::write(&path, out.as_bytes()).map_err(|e| SettingError::File(e.to_string()))
 }
 
+/// The whole Lights layout the settings window wants (groups, order, hidden), checked with the
+/// rules start-up uses, written into `[[light_groups]]` and `[light_board]` with `toml_edit`
+/// (comments and the rest of the file kept) and parsed again before the file is replaced in one
+/// step. The running companion picks it up when the caller restarts the runner.
+pub fn set_light_layout(dir: &Path, edit: &LayoutEdit) -> Result<(), SettingError> {
+    light_layout::write_layout(&light_layout::config_path(dir), edit).map_err(SettingError::File)
+}
+
 fn config_bool(cfg: &Config, table: &str, name: &str, default: bool) -> bool {
     cfg.rest
         .get(table)
@@ -413,6 +422,67 @@ mod tests {
     fn set(text: &str, key: &str, v: Value) -> Result<String, SettingError> {
         let (s, c) = validate(key, &v)?;
         apply(text, s, &c)
+    }
+
+    #[test]
+    fn a_light_layout_is_written_checked_and_keeps_the_rest() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        let file = "# mine
+[[lights]]
+id = \"a\"
+kind = \"govee\"
+ip = \"10.0.0.1\"
+
+[[lights]]
+id = \"b\"
+kind = \"govee\"
+ip = \"10.0.0.2\"
+
+[updates]
+firmware = true # keep
+";
+        std::fs::write(&path, file).unwrap();
+        let group = |members: &[&str]| light_layout::LightGroup {
+            id: "pair".into(),
+            name: "Pair".into(),
+            members: members.iter().map(|m| m.to_string()).collect(),
+        };
+        let edit = LayoutEdit {
+            groups: vec![group(&["a", "b"])],
+            order: vec!["pair".into()],
+            hidden: vec![],
+        };
+        set_light_layout(dir.path(), &edit).unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            text.contains("# mine") && text.contains("firmware = true # keep"),
+            "{text}"
+        );
+        let cfg = config::parse(&text).unwrap();
+        assert_eq!(
+            light_layout::of_rest(&cfg.rest).unwrap().groups,
+            edit.groups
+        );
+        // the same rules as start-up: a refused layout leaves the file as it was
+        let bad = LayoutEdit {
+            groups: vec![group(&["a", "zz"])],
+            ..LayoutEdit::default()
+        };
+        let err = set_light_layout(dir.path(), &bad).unwrap_err();
+        assert!(
+            matches!(&err, SettingError::File(m) if m.contains("zz")),
+            "{err:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        // a window that sends nothing for a field means an empty one
+        let sent: LayoutEdit = serde_json::from_value(json!({"order": ["b"]})).unwrap();
+        set_light_layout(dir.path(), &sent).unwrap();
+        assert!(
+            !std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("light_groups")
+        );
     }
 
     #[test]

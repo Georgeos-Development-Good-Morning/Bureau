@@ -13,6 +13,7 @@ pub mod cover;
 pub mod credentials;
 pub mod diag;
 pub mod feed;
+pub mod light_layout;
 pub mod lights;
 pub mod link;
 pub mod lock;
