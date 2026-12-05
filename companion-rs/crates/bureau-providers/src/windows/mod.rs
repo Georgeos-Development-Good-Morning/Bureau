@@ -9,6 +9,7 @@ mod net;
 pub mod pdh;
 pub mod power;
 pub mod shortcuts;
+mod volume;
 
 use windows::Win32::Foundation::FILETIME;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};

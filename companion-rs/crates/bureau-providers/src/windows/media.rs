@@ -1,7 +1,7 @@
 //! System-wide now playing through Windows' media session API: Spotify, browsers, the Media
 //! Player app, anything in the volume flyout. Seeking works only where the session says it
-//! takes a new position. Volume is not offered here (Core Audio is another API; Python
-//! didn't either), so `can_volume` is never sent.
+//! takes a new position. Volume is the default output's master volume through Core Audio
+//! (`volume.rs`); with no output device, `can_volume` is not sent.
 
 use std::sync::{Mutex, OnceLock};
 
@@ -16,6 +16,7 @@ use windows::Win32::Foundation::RPC_E_CHANGED_MODE;
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
+use super::volume;
 use crate::media::{MediaProvider, NowPlaying, app_name};
 
 const TICKS_PER_S: i64 = 10_000_000; // WinRT TimeSpan: 100 ns
@@ -122,8 +123,15 @@ impl MediaProvider for WindowsMedia {
     }
 
     fn now_playing(&self) -> NowPlaying {
+        // The computer's volume is known with or without a track.
+        let volume = volume::read();
+        let sound = |mut np: NowPlaying| {
+            np.can_volume = volume.map(|_| true);
+            np.volume = volume;
+            np
+        };
         let Some(s) = self.session() else {
-            return NowPlaying::default();
+            return sound(NowPlaying::default());
         };
         let read = || -> windows::core::Result<NowPlaying> {
             let props = s.TryGetMediaPropertiesAsync()?.join()?;
@@ -154,9 +162,16 @@ impl MediaProvider for WindowsMedia {
                 ..NowPlaying::default()
             })
         };
-        read().unwrap_or_else(|e| {
+        sound(read().unwrap_or_else(|e| {
             tracing::debug!("media read failed: {e}");
             NowPlaying::default()
+        }))
+    }
+
+    fn set_volume(&self, percent: u32) -> Result<(), ActionError> {
+        volume::set(percent).map_err(|e| {
+            tracing::debug!("volume set failed: {e}");
+            ActionError::new("no output device")
         })
     }
 
