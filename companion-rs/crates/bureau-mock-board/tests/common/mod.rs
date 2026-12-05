@@ -1,4 +1,4 @@
-//! Shared by the fixture tests and the parity test: where the example messages are.
+//! Shared by the mock board's tests: where the example messages are.
 
 #![allow(dead_code)] // each test binary uses part of this
 

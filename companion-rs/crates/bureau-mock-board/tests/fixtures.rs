@@ -3,7 +3,7 @@
 //! Each file there is one message as the companion sends it. The firmware's host tests put every
 //! one through the board's parsers, and the simulator draws its screens from them. Here the check
 //! for each type must find nothing wrong with any of them, so the readers hold one shape per
-//! message. (The Rust twin of `companion/tests/test_fixtures.py`.)
+//! message. (This replaces the Python companion's `test_fixtures.py`.)
 
 use std::collections::BTreeSet;
 mod common;
