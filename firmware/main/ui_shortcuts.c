@@ -285,6 +285,8 @@ static void build(lv_obj_t *body)
     s_timer = lv_timer_create(timer_cb, 100, NULL);
     lv_timer_pause(s_timer);
     refresh();
+    // A rebuild (a theme change) draws what the ledger still holds for each key; keep it moving.
+    if (ui_actions_busy(UI_ACT_SHORTCUT)) lv_timer_resume(s_timer);
 }
 
 static void event(int ev)

@@ -326,6 +326,35 @@ static void test_full_ledger_drops_the_oldest(void)
     CHECK(state(UI_ACT_SHORTCUT, "vscode") == ACT_PENDING);
 }
 
+static void test_a_volume_drag_never_pushes_out_another_kind(void)
+{
+    reset();
+    ui_actions_send(UI_ACT_SHORTCUT, "vscode");
+    s_now += 10;
+    ui_actions_send(UI_ACT_GITHUB, "pr:r0#12");
+    s_now += 10;
+    char id[24];
+    for (int i = 0; i < 3 * UI_ACT_SLOTS; i++) {  // the player slow to answer: all still pending
+        snprintf(id, sizeof(id), "volume:%d", i);
+        ui_actions_send(UI_ACT_MEDIA, id);
+        s_now += 10;
+    }
+    CHECK(state(UI_ACT_SHORTCUT, "vscode") == ACT_PENDING && state(UI_ACT_GITHUB, "pr:r0#12") == ACT_PENDING);
+    snprintf(id, sizeof(id), "volume:%d", 3 * UI_ACT_SLOTS - 1);
+    CHECK(state(UI_ACT_MEDIA, id) == ACT_PENDING);
+    answer(UI_ACT_SHORTCUT, "vscode", true, NULL);
+    CHECK(s_heard && s_heard->state == ACT_DONE);
+    // With nothing of its own kind to drop, a send still takes the oldest pending of any kind.
+    reset();
+    for (int i = 0; i < UI_ACT_SLOTS; i++) {
+        snprintf(id, sizeof(id), "volume:%d", i);
+        ui_actions_send(UI_ACT_MEDIA, id);
+        s_now += 10;
+    }
+    ui_actions_send(UI_ACT_SHORTCUT, "vscode");
+    CHECK(state(UI_ACT_MEDIA, "volume:0") == ACT_NONE && state(UI_ACT_SHORTCUT, "vscode") == ACT_PENDING);
+}
+
 int main(void)
 {
     test_send_is_pending_and_sent();
@@ -341,6 +370,7 @@ int main(void)
     test_shortcut_outcomes_kept();
     test_not_the_ledgers();
     test_full_ledger_drops_the_oldest();
+    test_a_volume_drag_never_pushes_out_another_kind();
     printf("test_actions: %d checks passed\n", checks);
     return 0;
 }

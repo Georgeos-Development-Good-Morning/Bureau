@@ -72,11 +72,13 @@ static bool named(const ui_act_t *a, int kind, const char *id)
 }
 
 // The slot for a new entry: the one it replaces, else a free one, else the outcome kept longest,
-// else the oldest pending entry (its answer will be ignored).
+// else the oldest pending entry of its own kind, else the oldest pending entry of any kind (its
+// answer will be ignored). Own kind first: a volume drag sends several a second, and must not
+// push out a shortcut's or a pull request's wait for its answer.
 static ui_act_t *slot_for(int kind, const char *id)
 {
     uint32_t now = ui_model_now();
-    ui_act_t *free_slot = NULL, *oldest_done = NULL, *oldest = NULL;
+    ui_act_t *free_slot = NULL, *oldest_done = NULL, *oldest_mine = NULL, *oldest = NULL;
     for (int i = 0; i < UI_ACT_SLOTS; i++) {
         ui_act_t *a = &s_slot[i];
         if (a->state != ACT_NONE && a->kind == kind) {
@@ -87,11 +89,14 @@ static ui_act_t *slot_for(int kind, const char *id)
             if (!free_slot) free_slot = a;
         } else if (a->state != ACT_PENDING) {
             if (!oldest_done || now - a->at > now - oldest_done->at) oldest_done = a;
-        } else if (!oldest || now - a->sent > now - oldest->sent) {
-            oldest = a;
+        } else {
+            if (!oldest || now - a->sent > now - oldest->sent) oldest = a;
+            if (a->kind == kind && (!oldest_mine || now - a->sent > now - oldest_mine->sent)) oldest_mine = a;
         }
     }
-    return free_slot ? free_slot : oldest_done ? oldest_done : oldest;
+    if (free_slot) return free_slot;
+    if (oldest_done) return oldest_done;
+    return oldest_mine ? oldest_mine : oldest;
 }
 
 const ui_act_t *ui_actions_send(int kind, const char *id)
