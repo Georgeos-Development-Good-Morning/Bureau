@@ -336,11 +336,11 @@ int hub_json_int(const cJSON *obj, const char *key, int fallback, int lo, int hi
 
 // Copies the id of something the board names back in `action` (a shortcut, a light). False,
 // with dst left empty, unless the copy is the id byte for byte: one that is too long, isn't
-// UTF-8 or has control characters would be cut or altered, and every tap on it would then
+// UTF-8, is empty or has control characters would be cut or altered, and every tap on it would then
 // name something the companion has never heard of.
 static bool id_copy(char *dst, size_t cap, const char *id)
 {
-    if (id && strlen(id) < cap) {
+    if (id && id[0] && strlen(id) < cap) {
         hub_utf8_copy(dst, cap, id);
         if (strcmp(dst, id) == 0) return true;
     }
@@ -680,7 +680,7 @@ int hub_parse_light_entries(const cJSON *data, ui_light_entry_t *entries)
         if (n >= UI_MAX_LIGHT_ENTRIES) break;
         const char *id = str_of(item, "id"), *name = str_of(item, "name");
         ui_light_entry_t *e = &entries[n];
-        if (!id || !id[0] || !id_copy(e->id, sizeof(e->id), id)) continue;
+        if (!id_copy(e->id, sizeof(e->id), id)) continue;
         n++;
         hub_utf8_copy(e->name, sizeof(e->name), name ? name : id);
         e->hidden = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "hidden"));

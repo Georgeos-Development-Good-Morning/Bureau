@@ -65,7 +65,9 @@ const char *ui_taps_tap(int i, int verb, int on, int32_t arg);
 // A `lights` message came: settles every pending entry the new state answers; entries whose
 // light is gone are dropped. Returns a bit per light whose entry changed.
 uint8_t ui_taps_settle(void);
-// An `action_result` came: a refused colour, white or scene fails its entry. Returns the bits.
+// An `action_result` came: a refused colour, white or scene fails its entry, and so does any refused
+// request on a group (its reason is "1 of 2 failed"). A refused hide / show fails its slot too, and
+// counts in ui_taps_refusals(), but the returned bits are lights only: they never carry slot bits.
 uint8_t ui_taps_refuse(const ui_action_result_t *res);
 // Counts the refusals that changed an entry (ui_taps_refuse): a page that wants to redraw only
 // for those remembers the last value it saw, instead of redrawing for every action_result.
@@ -75,28 +77,43 @@ uint8_t ui_taps_tick(void);
 // The computer went away: nothing is pending any more.
 void ui_taps_clear(void);
 
-// ---- hide / show of an entry (g_ui.light_entries[i]) ------------------------------------------
+// ---- hide / show of an entry (Edit on the Lights page) ----------------------------------------
+// Requests are keyed by the entry's id, never by its place in g_ui.light_entries: a page built from
+// an older `all` can only ask about an entry that is there now, and a reordered, extended or
+// shortened `all` settles or keeps the right request. At most UI_VIS_SLOTS are in flight; each lives
+// until a later entries list shows the asked `hidden` (settled), the companion refuses it, or it
+// times out. An entry that disappears from `all` (or an `all` that stops coming) clears its request.
+#define UI_VIS_SLOTS 4
+
 typedef struct {
-    char id[24];                // the entry it was asked of
-    uint8_t state;              // TAP_NONE, TAP_PENDING or TAP_FAILED
-    bool want_hidden;           // what it asked for
-    bool refused;               // the companion said no (action_result), not a timeout
-    uint32_t at;
-    char sent[UI_ACT_ID_LEN];   // "desk:hide", to match its action_result
-    char reason[UI_ACT_ERROR_LEN];
+    char id[24];        // the entry it was asked of
+    uint8_t state;      // TAP_NONE (free), TAP_PENDING or TAP_FAILED
+    bool want_hidden;   // what it asked for
+    bool refused;       // failed because the companion said so (action_result), not a timeout
+    uint32_t at;        // ui_model_now() when it entered that state
 } ui_vis_tap_t;
 
-// Entry i's request (state TAP_NONE when none; never NULL for 0 <= i < UI_MAX_LIGHT_ENTRIES).
-const ui_vis_tap_t *ui_vis_tap(int i);
-bool ui_vis_pending(int i);
-// Hide (hidden = true) or show entry i. Returns the action ("desk:hide") for
-// hub_session_send_action("light", ...), valid until the next call, or NULL: no such entry, it
-// already is as asked, or the same request is already pending.
-const char *ui_taps_set_hidden(int i, bool hidden);
-// A later entries list shows the entry as asked: settled. An entry no longer listed is dropped.
-// Returns a bit per entry that changed. Called by ui_set_light_entries().
-uint16_t ui_taps_settle_visibility(void);
-// Pending requests time out ("No response", TAP_FAILED_MS) and outcomes expire. Returns the bits.
-// A refused hide/show (`action_result`, "board full") is taken by ui_taps_refuse(), which also
-// counts it in ui_taps_refusals().
-uint16_t ui_taps_tick_visibility(void);
+// The request for entry `id`: state TAP_NONE when there is none. Never NULL.
+const ui_vis_tap_t *ui_vis_tap(const char *id);
+bool ui_vis_pending(const char *id);
+// The companion's reason for the last refused hide / show ("board full"); "" when it gave none.
+const char *ui_vis_reason(void);
+
+// Hide (hidden = true) or show the entry `id`. Returns the action ("desk:hide") for
+// hub_session_send_action("light", ...), valid until the next call, or NULL:
+//
+//   id is not in g_ui.light_entries            nothing to ask
+//   the entry already is as asked              nothing to ask (unless a request for the other state is pending)
+//   the same request is already pending        a double tap is one request
+//   all UI_VIS_SLOTS are in use (other ids)    the page may show "Try again in a moment"
+const char *ui_taps_set_hidden(const char *id, bool hidden);
+// A later entries list came (ui_set_light_entries calls this): settles requests the list answers and
+// clears those whose entry is gone. Returns a bit per slot that changed (0 = nothing).
+uint8_t ui_taps_settle_visibility(void);
+// Time: a pending request fails after TAP_PENDING_MS ("No response": the model still holds what the
+// companion said) and the failure clears after TAP_FAILED_MS. Returns a bit per slot that changed.
+// ui_taps_busy() is true while any slot has a clock running: whoever owns the page's timer must call
+// this (as well as ui_taps_tick()) a few times a second until it is false (stage B2 wires it).
+// A refused hide / show (`action_result` "<id>:hide|show", ok:false, e.g. "board full") is taken by
+// ui_taps_refuse().
+uint8_t ui_taps_tick_visibility(void);

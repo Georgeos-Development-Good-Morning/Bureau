@@ -613,6 +613,12 @@ static void test_lists(void)
     CHECK(n == 1 && l[0].on == -1 && l[0].link == UI_LINK_UNREACHABLE && l[0].group_missing == 2);
     cJSON_Delete(j);
 
+    // An empty id can't be sent back as anything: the light is not shown (shortcuts and entries likewise).
+    j = parse("{\"lights\":[{\"id\":\"\",\"name\":\"Nameless\"},{\"id\":\"a\"}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 1 && !strcmp(l[0].id, "a"));
+    cJSON_Delete(j);
+
     // `all`: the entries of a companion that takes hide / show.
     ui_light_entry_t en[UI_MAX_LIGHT_ENTRIES];
     j = parse("{\"lights\":[]}");

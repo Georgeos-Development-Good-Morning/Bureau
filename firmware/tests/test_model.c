@@ -515,7 +515,37 @@ static void test_group_taps(void)
     CHECK(!ui_taps_pending(0));
 }
 
-// Hide / show: pending until a later `all` shows the asked `hidden`; "No response" after 5 s.
+// A refused request on a group fails at once with the reason ("1 of 2 failed"), whatever it asked.
+static void test_group_refusals(void)
+{
+    reset();
+    lights_msg(GROUP_MIXED);
+    ui_action_result_t res = {.kind = UI_ACT_LIGHT, .ok = false};
+    snprintf(res.error, sizeof(res.error), "%s", "1 of 3 failed");
+    CHECK(ui_taps_tap(0, TAP_SET, 1, 0) != NULL);
+    snprintf(res.id, sizeof(res.id), "%s", "living:on");
+    uint32_t refusals = ui_taps_refusals();
+    CHECK(ui_taps_refuse(&res) == 1);
+    CHECK(ui_tap(0)->state == TAP_FAILED && ui_tap(0)->refused && !strcmp(ui_tap(0)->reason, "1 of 3 failed"));
+    CHECK(ui_taps_refusals() == refusals + 1);
+    s_now += TAP_FAILED_MS;
+    ui_taps_tick();
+    CHECK(ui_taps_tap(0, TAP_BRI, -1, 30) != NULL);
+    snprintf(res.id, sizeof(res.id), "%s", "living:bri:30");
+    CHECK(ui_taps_refuse(&res) == 1 && ui_tap(0)->refused);
+    // A plain light's refused on / off still just waits (nothing says the light ignored it).
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_tap(0, TAP_SET, 0, 0) != NULL);
+    snprintf(res.id, sizeof(res.id), "%s", "desk:off");
+    CHECK(ui_taps_refuse(&res) == 0 && ui_taps_pending(0));
+    // A group that can't report (a member without state, link OK): any answer settles it as "Sent".
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":null,\"can_on_off\":true,\"group\":{\"count\":2,\"on\":0,\"missing\":0}}]}");
+    CHECK(ui_taps_tap(0, TAP_SET, 1, 0) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":null,\"can_on_off\":true,\"group\":{\"count\":2,\"on\":0,\"missing\":0}}]}");
+    CHECK(!ui_taps_pending(0) && ui_tap(0)->state == TAP_SENT);
+}
+
+// Hide / show: keyed by the entry's id; pending until a later `all` shows the asked `hidden`.
 static const char *ALL_SHOWN =
     "{\"lights\":[{\"id\":\"desk\",\"on\":true},{\"id\":\"mom\",\"on\":false}],"
     "\"all\":[{\"id\":\"desk\",\"name\":\"Desk\",\"hidden\":false,\"group\":false},"
@@ -526,63 +556,120 @@ static const char *ALL_MOM_HIDDEN =
     "\"all\":[{\"id\":\"desk\",\"name\":\"Desk\",\"hidden\":false,\"group\":false},"
     "{\"id\":\"mom\",\"name\":\"Mom\",\"hidden\":true,\"group\":false},"
     "{\"id\":\"dad\",\"name\":\"Dad\",\"hidden\":true,\"group\":false}]}";
+// The same list reordered, with an entry inserted in front and mom still shown.
+static const char *ALL_REORDERED =
+    "{\"lights\":[{\"id\":\"new\",\"on\":true}],"
+    "\"all\":[{\"id\":\"new\",\"name\":\"New\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"dad\",\"name\":\"Dad\",\"hidden\":true,\"group\":false},"
+    "{\"id\":\"mom\",\"name\":\"Mom\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"desk\",\"name\":\"Desk\",\"hidden\":false,\"group\":false}]}";
+static const char *ALL_REORDERED_MOM_HIDDEN =
+    "{\"lights\":[{\"id\":\"new\",\"on\":true}],"
+    "\"all\":[{\"id\":\"new\",\"name\":\"New\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"dad\",\"name\":\"Dad\",\"hidden\":true,\"group\":false},"
+    "{\"id\":\"mom\",\"name\":\"Mom\",\"hidden\":true,\"group\":false},"
+    "{\"id\":\"desk\",\"name\":\"Desk\",\"hidden\":false,\"group\":false}]}";
 
 static void test_visibility_taps(void)
 {
     reset();
-    CHECK(!g_ui.has_light_entries);
     lights_msg("{\"lights\":[{\"id\":\"desk\"}]}");
     CHECK(!g_ui.has_light_entries && g_ui.n_light_entries == 0);  // no `all`: no Edit
+    CHECK(ui_taps_set_hidden("desk", true) == NULL);               // nothing to ask about
     lights_msg(ALL_SHOWN);
     CHECK(g_ui.has_light_entries && g_ui.n_light_entries == 3 && g_ui.light_entries[2].hidden);
-    CHECK(ui_taps_set_hidden(3, true) == NULL && ui_taps_set_hidden(-1, true) == NULL);  // no such entry
-    CHECK(ui_taps_set_hidden(0, false) == NULL && !ui_taps_busy());                      // already as asked
-    const char *act = ui_taps_set_hidden(1, true);
-    CHECK(act && strcmp(act, "mom:hide") == 0 && ui_vis_pending(1) && !ui_vis_pending(0) && ui_taps_busy());
-    CHECK(ui_taps_set_hidden(1, true) == NULL);  // a double tap is one request
-    lights_msg(ALL_SHOWN);                       // the old list again: still waiting
-    CHECK(ui_vis_pending(1));
+    CHECK(ui_taps_set_hidden("nobody", true) == NULL && ui_taps_set_hidden(NULL, true) == NULL);
+    CHECK(ui_taps_set_hidden("desk", false) == NULL && !ui_taps_busy());  // already as asked
+    const char *act = ui_taps_set_hidden("mom", true);
+    CHECK(act && strcmp(act, "mom:hide") == 0 && ui_vis_pending("mom") && !ui_vis_pending("desk") && ui_taps_busy());
+    CHECK(ui_taps_set_hidden("mom", true) == NULL);  // a double tap is one request
+    lights_msg(ALL_SHOWN);                           // the old list again: still waiting
+    CHECK(ui_vis_pending("mom"));
     lights_msg(ALL_MOM_HIDDEN);
-    CHECK(!ui_vis_pending(1) && ui_vis_tap(1)->state == TAP_NONE && !ui_taps_busy());
+    CHECK(!ui_vis_pending("mom") && ui_vis_tap("mom")->state == TAP_NONE && !ui_taps_busy());
 
     // Nothing comes: "No response" after 5 s, gone after 6 more; the model still says what the companion said.
-    act = ui_taps_set_hidden(1, false);
+    act = ui_taps_set_hidden("mom", false);
     CHECK(act && strcmp(act, "mom:show") == 0);
     s_now += TAP_PENDING_MS - 1;
-    CHECK(ui_taps_tick_visibility() == 0 && ui_vis_pending(1));
+    CHECK(ui_taps_tick_visibility() == 0 && ui_vis_pending("mom"));
     s_now += 1;
-    CHECK(ui_taps_tick_visibility() == 2 && ui_vis_tap(1)->state == TAP_FAILED && !ui_vis_tap(1)->refused);
+    CHECK(ui_taps_tick_visibility() != 0 && ui_vis_tap("mom")->state == TAP_FAILED && !ui_vis_tap("mom")->refused);
     CHECK(g_ui.light_entries[1].hidden && ui_taps_busy());
+    CHECK(ui_taps_set_hidden("mom", false) != NULL && ui_vis_pending("mom"));  // may be tried again at once
+    s_now += TAP_PENDING_MS;
+    ui_taps_tick_visibility();
     s_now += TAP_FAILED_MS;
-    CHECK(ui_taps_tick_visibility() == 2 && !ui_taps_busy());
+    ui_taps_tick_visibility();
+    CHECK(!ui_taps_busy());
 
     // A refusal ("board full") fails it at once, with the companion's reason, and counts for pages.
-    CHECK(ui_taps_set_hidden(1, false) != NULL);
+    CHECK(ui_taps_set_hidden("mom", false) != NULL);
     uint32_t refusals = ui_taps_refusals();
     ui_action_result_t res = {.kind = UI_ACT_LIGHT, .ok = false};
-    snprintf(res.id, sizeof(res.id), "%s", "mom:show");
+    snprintf(res.id, sizeof(res.id), "%s", "mom:hide");  // not what was asked: ignored
     snprintf(res.error, sizeof(res.error), "%s", "board full");
     ui_taps_refuse(&res);
-    CHECK(ui_vis_tap(1)->state == TAP_FAILED && ui_vis_tap(1)->refused && !strcmp(ui_vis_tap(1)->reason, "board full"));
+    CHECK(ui_vis_pending("mom") && ui_taps_refusals() == refusals);
+    snprintf(res.id, sizeof(res.id), "%s", "mum:show");  // another entry: ignored
+    ui_taps_refuse(&res);
+    CHECK(ui_vis_pending("mom") && ui_taps_refusals() == refusals);
+    snprintf(res.id, sizeof(res.id), "%s", "mom:show");
+    CHECK(ui_taps_refuse(&res) == 0);  // the returned bits are lights only
+    CHECK(ui_vis_tap("mom")->state == TAP_FAILED && ui_vis_tap("mom")->refused && !strcmp(ui_vis_reason(), "board full"));
     CHECK(ui_taps_refusals() == refusals + 1);
 
-    // The entry gone from a later list, or `all` gone altogether, or the computer leaving: dropped.
+    // Reordered and extended while pending: the request follows the id, not the place.
     reset();
     lights_msg(ALL_SHOWN);
-    CHECK(ui_taps_set_hidden(2, false) != NULL);
+    CHECK(ui_taps_set_hidden("mom", true) != NULL);
+    lights_msg(ALL_REORDERED);  // mom is now third, and still shown: waiting
+    CHECK(ui_vis_pending("mom") && !ui_vis_pending("dad") && !ui_vis_pending("new"));
+    lights_msg(ALL_REORDERED_MOM_HIDDEN);
+    CHECK(!ui_taps_busy());
+    // The entry gone from a later list, or `all` gone altogether, or the computer leaving: cleared.
+    reset();
+    lights_msg(ALL_SHOWN);
+    CHECK(ui_taps_set_hidden("dad", false) != NULL);
     lights_msg("{\"lights\":[{\"id\":\"desk\"}],\"all\":[{\"id\":\"desk\",\"name\":\"Desk\"}]}");
     CHECK(!ui_taps_busy());
     lights_msg(ALL_SHOWN);
-    CHECK(ui_taps_set_hidden(2, false) != NULL);
-    lights_msg("{\"lights\":[{\"id\":\"desk\"}]}");
-    CHECK(!ui_taps_busy() && !g_ui.has_light_entries);
+    CHECK(ui_taps_set_hidden("dad", false) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"desk\"}]}");  // a `lights` without `all` while pending
+    CHECK(!ui_taps_busy() && !g_ui.has_light_entries && ui_vis_tap("dad")->state == TAP_NONE);
     lights_msg(ALL_SHOWN);
-    CHECK(ui_taps_set_hidden(2, false) != NULL);
+    CHECK(ui_taps_set_hidden("dad", false) != NULL);
     ui_model_forget_pc();
     CHECK(!ui_taps_busy() && !g_ui.has_light_entries && g_ui.n_light_entries == 0);
     // An empty `all` from a companion that takes hide / show still counts as having entries.
     lights_msg("{\"lights\":[],\"all\":[]}");
     CHECK(g_ui.has_light_entries && g_ui.n_light_entries == 0);
+
+    // Two at once, each settling on its own; a fifth finds every slot busy.
+    reset();
+    lights_msg(ALL_SHOWN);
+    CHECK(ui_taps_set_hidden("mom", true) != NULL && ui_taps_set_hidden("dad", false) != NULL);
+    CHECK(ui_vis_pending("mom") && ui_vis_pending("dad"));
+    lights_msg(ALL_MOM_HIDDEN);  // mom agrees, dad still hidden
+    CHECK(!ui_vis_pending("mom") && ui_vis_pending("dad"));
+    reset();
+    {
+        char all[1024] = "{\"lights\":[],\"all\":[";
+        for (int i = 0; i < 5; i++) {
+            char one[64];
+            snprintf(one, sizeof(one), "%s{\"id\":\"e%d\",\"name\":\"E\",\"hidden\":false}", i ? "," : "", i);
+            strcat(all, one);
+        }
+        strcat(all, "]}");
+        lights_msg(all);
+        for (int i = 0; i < UI_VIS_SLOTS; i++) {
+            char id[16];
+            snprintf(id, sizeof(id), "e%d", i);
+            CHECK(ui_taps_set_hidden(id, true) != NULL);
+        }
+        CHECK(ui_taps_set_hidden("e4", true) == NULL);               // all four slots busy
+        CHECK(ui_taps_set_hidden("e0", false) != NULL);              // an entry that has a slot may change its mind
+    }
 }
 
 // A scene the light doesn't have is refused before the tap waiting on that light changes.
@@ -666,6 +753,7 @@ int main(void)
     test_countdown_next();
     test_tap_bad_scene();
     test_group_taps();
+    test_group_refusals();
     test_visibility_taps();
     test_forget_pc();
     printf("model tests passed (%d checks)\n", checks);
