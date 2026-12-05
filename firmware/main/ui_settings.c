@@ -25,6 +25,7 @@
 #define RAIL_W   232
 #define RAIL_ROW 52  // seven sections fit the rail...
 #define RAIL_ROW_TIGHT 48  // ...eight (a board with a speaker adds Sound) fit at 48, no gap
+#define RAIL_GAP 2         // between the rows of seven
 #define PANE_X   (RAIL_W + UI_GAP)
 #define PANE_W   (UI_BODY_W - PANE_X)
 #define ROW_H    UI_TAP_L  // 56: a plain row
@@ -57,6 +58,13 @@ static const char *sec_name(int s)
     case SEC_PC: return "Computer";
     default: return "About";
     }
+}
+
+// A short name for each section, for ui_settings_rail_y() (the simulator's settings-<key> views).
+static const char *sec_key(int s)
+{
+    static const char *const KEYS[SEC_COUNT] = {"look", "home", "apps", "display", "sound", "wifi", "pc", "about"};
+    return KEYS[s];
 }
 
 // A switch's name and the line under it come from SETTINGS_INFO (settings.h).
@@ -752,6 +760,27 @@ static void rail_icon(lv_obj_t *row, int sec)
     lv_obj_center(ui_label(tile, FT.icon, fg, sym));
 }
 
+// The rail's rows: how many sections this board shows, and whether they need the tight rows.
+static int rail_shown(void)
+{
+    int shown = 0;
+    for (int s = 0; s < SEC_COUNT; s++) shown += sec_shown(s);
+    return shown;
+}
+static bool rail_tight(void) { return rail_shown() > 7; }
+
+int ui_settings_rail_y(const char *key)
+{
+    bool tight = rail_tight();
+    int h = tight ? RAIL_ROW_TIGHT : RAIL_ROW, gap = tight ? 0 : RAIL_GAP, pos = 0;
+    for (int s = 0; s < SEC_COUNT; s++) {
+        if (!sec_shown(s)) continue;
+        if (!strcmp(key, sec_key(s))) return UI_BODY_Y + UI_SP_S + pos * (h + gap) + h / 2;
+        pos++;
+    }
+    return -1;
+}
+
 static void build(lv_obj_t *body)
 {
     memset(s_switch, 0, sizeof(s_switch));
@@ -770,10 +799,8 @@ static void build(lv_obj_t *body)
     lv_obj_set_size(rail, RAIL_W, UI_BODY_H);
     lv_obj_set_style_pad_all(rail, UI_SP_S, 0);
     lv_obj_set_flex_flow(rail, LV_FLEX_FLOW_COLUMN);
-    int shown = 0;
-    for (int s = 0; s < SEC_COUNT; s++) shown += sec_shown(s);
-    bool tight = shown > 7;
-    lv_obj_set_style_pad_row(rail, tight ? 0 : 2, 0);
+    bool tight = rail_tight();
+    lv_obj_set_style_pad_row(rail, tight ? 0 : RAIL_GAP, 0);
     if (!sec_shown(s_sec)) s_sec = SEC_LOOK;
     for (int s = 0; s < SEC_COUNT; s++) {
         if (!sec_shown(s)) continue;
