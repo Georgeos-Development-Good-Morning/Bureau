@@ -241,6 +241,8 @@ struct Reroute {
     service: Service,
     client: HttpClient,
     port: u16,
+    /// The runtime it was made on, for a caller on a plain thread (the lights' scene fetcher).
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl Reroute {
@@ -249,6 +251,7 @@ impl Reroute {
             service,
             client: build_client(reqwest::redirect::Policy::none()).unwrap(),
             port,
+            runtime: tokio::runtime::Handle::try_current().ok(),
         }
     }
 }
@@ -286,7 +289,9 @@ impl WebGet for Reroute {
         let path = rest.find('/').map_or("/", |i| &rest[i..]);
         let url = format!("http://127.0.0.1:{}{path}", self.port);
         let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| WebError::Failed("no async runtime".into()))?;
+            .ok()
+            .or_else(|| self.runtime.clone())
+            .ok_or_else(|| WebError::Failed("no async runtime".into()))?;
         runtime.block_on(fetch_reply(
             &self.client,
             &WebRequest {
@@ -537,6 +542,68 @@ async fn lights(answers: bool) -> Run {
     }
 }
 
+/// The scenes of a Govee light (the cloud's list, then a tap on one) of one scenario: the real
+/// door and its rules, the Govee host swapped for a loopback server, the key from the keychain.
+async fn govee_scenes(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
+    let token = fake_for("token").unwrap();
+    let (port, heads) = serve(say, fake_for("govee").unwrap(), |path| {
+        if path.ends_with("/device/control") {
+            r#"{"code":200,"msg":"success"}"#.into()
+        } else {
+            r#"{"code":200,"payload":{"capabilities":[{"type":"devices.capabilities.dynamic_scene",
+                "instance":"lightScene","parameters":{"options":[{"name":"Sunrise","value":{"id":1,"paramId":2}}]}}]}}"#.into()
+        }
+    })
+    .await;
+    let cfg = parse(
+        "[[lights]]\nid = \"desk\"\nkind = \"govee\"\ndevice = \"AA:BB:CC:DD:EE:FF:00:11\"\n\
+         sku = \"H6008\"\nip = \"127.0.0.1\"\n",
+    )
+    .unwrap();
+    let cloud = crate::assemble::govee_cloud_source(&cfg, &key_from(keys), &|service| {
+        assert_eq!(service, Service::Govee);
+        let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, port));
+        Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
+    })
+    .expect("the Govee cloud is made");
+    let (configs, _) = bureau_core::lights::lights(&cfg.rest);
+    let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
+    let control = dead.local_addr().unwrap().port();
+    drop(dead); // nothing listens: the LAN commands go nowhere
+    let ports = Ports {
+        control,
+        listen: 0,
+        scan: format!("127.0.0.1:{control}").parse().unwrap(),
+        poll: Duration::from_millis(200),
+    };
+    let lights = Arc::new(Lights::with_cloud(configs, ports, Some(cloud)));
+    lights.start(); // starts the scene fetcher, which asks at once
+    let mut sid = None;
+    for _ in 0..40 {
+        let payload = lights.payload();
+        sid = payload["lights"][0]["scenes"][0]["id"]
+            .as_str()
+            .map(str::to_owned);
+        if sid.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    if let Some(sid) = sid {
+        let l = lights.clone();
+        let _ = tokio::task::spawn_blocking(move || l.handle(&format!("desk:scene:{sid}"))).await;
+    }
+    let l = lights.clone();
+    let feeds = feeds_of(vec![Box::new(move || Box::new(LightsFeed::new(l.clone())))]);
+    let board = session_for(feeds, token, 2).await;
+    let heads = heads.lock().unwrap().clone();
+    Run {
+        what: format!("Govee scenes, {say:?}"),
+        board,
+        heads,
+    }
+}
+
 // ---- the audit ------------------------------------------------------------------------------
 
 #[test]
@@ -589,6 +656,8 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
             let k = keys.clone();
             tasks.push(tokio::spawn(async move { stm(say, &k).await }));
             tasks.push(tokio::spawn(calendar(say)));
+            let k = keys.clone();
+            tasks.push(tokio::spawn(async move { govee_scenes(say, &k).await }));
         }
         tasks.push(tokio::spawn(lights(true)));
         tasks.push(tokio::spawn(lights(false)));
@@ -634,6 +703,7 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
         ("apikey: ", "transit"),
         ("apikey: ", "stm"),
         ("authorization: ", "github"),
+        ("govee-api-key: ", "govee"),
     ] {
         let value = fake_for(secret).unwrap().to_ascii_lowercase();
         assert!(
@@ -641,6 +711,12 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
                 || heads_lower.contains(&format!("{header}bearer {value}"))
                 || heads_lower.contains(&format!("{header}token {value}")),
             "the {secret} credential never reached its service: the audit would prove nothing"
+        );
+    }
+    for path in ["device/diy-scenes", "device/scenes", "device/control"] {
+        assert!(
+            heads.contains(&format!("POST /router/api/v1/{path} ")),
+            "Govee was never asked for {path}: the scenes audit would prove nothing"
         );
     }
     assert!(

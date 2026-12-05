@@ -15,8 +15,12 @@
 //! No light is ever shown as "off" because it wasn't found: without a recent answer its state
 //! is unknown (`on: null`, with a `link` saying why).
 //!
-//! Not yet (M4 parity): scenes (they come from Govee's cloud API). Bluetooth lights are `govee_ble.rs`. A
-//! `scene:` tap answers "not supported".
+//! Scenes don't exist in the LAN protocol: they come from Govee's cloud API (`govee_cloud.rs`),
+//! for lights set up by `device` id once their model is known (from the scan, or `sku`), and
+//! only with a Govee API key. A scene fetcher thread asks for each light's list (DIY scenes, then
+//! Govee's, filtered by the light's `scenes` setting), again every 6 hours, or 10 minutes after a
+//! failure; a failure keeps the list the board already has. A `scene:<id>` tap is looked up in
+//! that list only. Bluetooth lights are `govee_ble.rs`, with built-in scenes of their own.
 
 use std::collections::{BTreeSet, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, UdpSocket};
@@ -26,11 +30,12 @@ use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
 use bureau_core::lights::{KELVIN_MAX, KELVIN_MIN, LightConfig, Request, Tap};
-use bureau_core::text::printable;
+use bureau_core::text::{clip_utf8, printable};
 use bureau_core::throttle::WarnBudget;
 use serde_json::{Map, Value, json};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
+use crate::govee_cloud::{Scene, SceneCloud, pick_scenes};
 use crate::lights::{LightKind, Restore};
 
 pub const GOVEE_SCAN: SocketAddr =
@@ -47,6 +52,12 @@ pub const SCAN: Duration = Duration::from_secs(300);
 pub const LOST_SCAN: Duration = Duration::from_secs(15);
 /// After starting, a light that hasn't answered yet is "searching", then "unreachable".
 pub const SEARCH: Duration = Duration::from_secs(10);
+/// How often the scene fetcher looks for work.
+pub const SCENES_CHECK: Duration = Duration::from_secs(30);
+/// A light's scene list is fetched again after this long...
+pub const SCENES_REFRESH: Duration = Duration::from_secs(6 * 3600);
+/// ...or after this long when fetching it failed.
+pub const SCENES_RETRY: Duration = Duration::from_secs(600);
 
 const EMSGSIZE: [i32; 2] = [90, 10040]; // POSIX, WSAEMSGSIZE
 
@@ -288,6 +299,28 @@ struct Known {
     at: Instant,
 }
 
+/// The longest scene name the board is sent: it shows 23 bytes, and a frame of 6 lights with 8
+/// scenes each must stay under the 16 KB the board takes.
+const SCENE_NAME_BYTES: usize = 23;
+
+/// A scene as the board is offered it, made once when the list is fetched.
+#[derive(Debug, Clone)]
+struct Offered {
+    sid: String,
+    shown: String,
+    scene: Scene,
+}
+
+impl Offered {
+    fn new(scene: Scene) -> Self {
+        Self {
+            sid: scene.sid(),
+            shown: clip_utf8(&scene.name, SCENE_NAME_BYTES).to_string(),
+            scene,
+        }
+    }
+}
+
 #[derive(Default)]
 struct State {
     lights: Vec<LightConfig>,
@@ -295,6 +328,11 @@ struct State {
     /// follows whatever address its scan answers come from.
     ip: HashMap<String, IpAddr>,
     sku: HashMap<String, String>,
+    /// id -> what the board is offered, and when to fetch it again (cloud).
+    scenes: HashMap<String, Vec<Offered>>,
+    scenes_due: HashMap<String, Instant>,
+    /// The scene fetcher runs once per process.
+    fetching: bool,
     known: HashMap<String, Known>,
     /// When a light's address last changed (by a scan answer).
     moved_at: HashMap<String, Instant>,
@@ -338,6 +376,8 @@ struct Shared {
     warnings: WarnBudget,
     /// "No address to scan from" is said once, not every 15 s.
     no_adapter_said: AtomicBool,
+    /// Govee's cloud, for scenes: None without an API key.
+    cloud: Option<Arc<dyn SceneCloud>>,
 }
 
 struct StopOnDrop(Arc<Shared>);
@@ -354,6 +394,12 @@ pub struct GoveeLan {
 
 impl GoveeLan {
     pub fn new(ports: Ports) -> Self {
+        Self::with_cloud(ports, None)
+    }
+
+    /// With Govee's cloud for scenes (None: the lights have none, and a scene tap says "not
+    /// configured").
+    pub fn with_cloud(ports: Ports, cloud: Option<Arc<dyn SceneCloud>>) -> Self {
         let sender = UdpSocket::bind("0.0.0.0:0")
             .and_then(|s| {
                 s.set_write_timeout(Some(Duration::from_secs(1)))
@@ -369,6 +415,7 @@ impl GoveeLan {
             local_port: Mutex::new(None),
             warnings: WarnBudget::default(),
             no_adapter_said: AtomicBool::new(false),
+            cloud,
         });
         Self {
             _stop: StopOnDrop(shared.clone()),
@@ -398,6 +445,12 @@ impl GoveeLan {
     pub fn scan_if_due(&self, now: Instant) -> bool {
         self.shared.scan_if_due(now)
     }
+
+    /// Blocking (network): fetches the scene list of each light that is due and whose model is
+    /// known. What the fetcher thread does every `SCENES_CHECK`.
+    pub fn fetch_scenes(&self, now: Instant) {
+        self.shared.fetch_scenes(now);
+    }
 }
 
 impl Shared {
@@ -419,6 +472,84 @@ impl Shared {
 
     fn ip_of(&self, id: &str) -> Option<IpAddr> {
         self.lock().ip.get(id).copied()
+    }
+
+    /// Under one lock: whether the scene fetcher is to be started now (there is a cloud and a
+    /// light set up by device id, and it is not running). Not asked twice.
+    fn begin_fetching(&self) -> bool {
+        let mut st = self.lock();
+        let wanted = self.cloud.is_some() && st.lights.iter().any(|c| !c.device.is_empty());
+        wanted && !std::mem::replace(&mut st.fetching, true)
+    }
+
+    fn scene_loop(self: &Arc<Self>) {
+        while !self.stop.load(Ordering::Acquire) {
+            // The web door runs on the program's runtime; while the program is shutting down that
+            // can panic, and a fetcher about to be stopped anyway ends quietly.
+            let fetched = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                self.fetch_scenes(Instant::now());
+            }));
+            if fetched.is_err() {
+                return;
+            }
+            // In slices, so a stopped one ends soon.
+            let end = Instant::now() + SCENES_CHECK;
+            while Instant::now() < end && !self.stop.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+
+    /// Blocking (network). A failure is logged and tried again later, keeping the list the board
+    /// already has. A list that arrives replaces the old one even when nothing in it matches the
+    /// light's `scenes` setting (as in Python): the board then has none.
+    fn fetch_scenes(&self, now: Instant) {
+        let Some(cloud) = &self.cloud else {
+            return;
+        };
+        let lights = self.lock().lights.clone();
+        for c in &lights {
+            let (sku, due) = {
+                let st = self.lock();
+                (
+                    st.sku.get(&c.id).cloned().unwrap_or_default(),
+                    st.scenes_due.get(&c.id).copied(),
+                )
+            };
+            if c.device.is_empty() || sku.is_empty() || due.is_some_and(|due| now < due) {
+                continue;
+            }
+            let picked = match cloud.scenes(&sku, &c.device) {
+                Ok(all) => pick_scenes(&all, &c.scenes),
+                Err(why) => {
+                    // network, bad key, rate limit: keep what we had
+                    self.warnings.warn_from(
+                        "Govee",
+                        format_args!(
+                            "couldn't get the scenes of light {} from Govee: {}",
+                            printable(&c.id, 32),
+                            printable(&why, 120)
+                        ),
+                    );
+                    self.lock()
+                        .scenes_due
+                        .insert(c.id.clone(), now + SCENES_RETRY);
+                    continue;
+                }
+            };
+            if !c.scenes.is_empty() && picked.len() < c.scenes.len() {
+                self.warnings.warn(format_args!(
+                    "light {}: only {} of its {} configured scenes exist in Govee",
+                    printable(&c.id, 32),
+                    picked.len(),
+                    c.scenes.len()
+                ));
+            }
+            let mut st = self.lock();
+            st.scenes
+                .insert(c.id.clone(), picked.into_iter().map(Offered::new).collect());
+            st.scenes_due.insert(c.id.clone(), now + SCENES_REFRESH);
+        }
     }
 
     fn send(&self, light: &LightConfig, cmd: &str, data: Value) -> bool {
@@ -770,6 +901,18 @@ impl LightKind for GoveeLan {
             let s = shared.clone();
             std::thread::spawn(move || s.poll());
         }
+        if shared.begin_fetching() {
+            let s = shared.clone();
+            let spawned = std::thread::Builder::new()
+                .name("govee-scenes".into())
+                .spawn(move || s.scene_loop());
+            if let Err(e) = spawned {
+                shared.lock().fetching = false; // the next session's start() tries again
+                shared
+                    .warnings
+                    .warn(format_args!("can't start the Govee scene fetcher: {e}"));
+            }
+        }
     }
 
     fn describe(&self, c: &LightConfig, now: Instant) -> Map<String, Value> {
@@ -794,6 +937,13 @@ impl LightKind for GoveeLan {
                     .into(),
                 );
             }
+        }
+        if let Some(scenes) = st.scenes.get(&c.id).filter(|s| !s.is_empty()) {
+            let list: Vec<Value> = scenes
+                .iter()
+                .map(|s| json!({"id": s.sid, "name": s.shown}))
+                .collect();
+            out.insert("scenes".into(), list.into());
         }
         out
     }
@@ -831,11 +981,38 @@ impl LightKind for GoveeLan {
 
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
         let failed = ActionError::new("failed");
-        let Some(tap) = req.tap else {
-            // `scene:<id>`: scenes come from Govee's cloud, which is not in this build (M4).
-            return Err(ActionError::new("not supported"));
-        };
         let sh = &self.shared;
+        let Some(tap) = req.tap else {
+            let Some(wanted) = req.scene.as_deref() else {
+                return Err(failed); // a `hide` or `show`: `Lights` takes those, none gets here
+            };
+            // `scene:<id>`: the id is only looked up in this light's list, never acted on.
+            let (scene, sku) = {
+                let st = sh.lock();
+                (
+                    st.scenes
+                        .get(&c.id)
+                        .and_then(|l| l.iter().find(|s| s.sid == wanted))
+                        .map(|s| s.scene.clone()),
+                    st.sku.get(&c.id).cloned().unwrap_or_default(),
+                )
+            };
+            let (Some(cloud), Some(scene)) = (sh.cloud.as_ref(), scene) else {
+                sh.warnings.warn(format_args!(
+                    "light {} has no scene {}",
+                    printable(&c.id, 32),
+                    printable(wanted, 32)
+                ));
+                // A list the board showed before a refresh, or no Govee key: say which.
+                return Err(ActionError::new(if sh.cloud.is_some() {
+                    "unknown id"
+                } else {
+                    "not configured"
+                }));
+            };
+            // The light reports no scene: its next status says the rest.
+            return cloud.run_scene(&sku, &c.device, &scene);
+        };
         let mut st = sh.lock().known.get(&c.id).map_or(
             Status {
                 on: false,
@@ -1040,6 +1217,7 @@ mod tests {
             local_port: Mutex::new(None),
             warnings: WarnBudget::default(),
             no_adapter_said: AtomicBool::new(false),
+            cloud: None,
         };
         assert_eq!(shared.begin_start(), None, "no lights, nothing to start");
         shared.lock().lights = vec![LightConfig {
@@ -1087,5 +1265,318 @@ mod tests {
             String::from_utf8(scan_message()).unwrap(),
             r#"{"msg":{"cmd":"scan","data":{"account_topic":"reserve"}}}"#
         );
+    }
+
+    // ---- scenes (the cloud is a fake: nothing here reaches Govee) ----
+
+    use crate::govee_cloud::SceneKind;
+    use bureau_core::lights::parse_request;
+
+    #[derive(Default)]
+    struct FakeCloud {
+        available: Mutex<Vec<Scene>>,
+        ran: Mutex<Vec<(String, String, Scene)>>,
+        calls: Mutex<Vec<(String, String)>>,
+        fail: AtomicBool,
+        refuse: Mutex<Option<&'static str>>,
+    }
+
+    impl SceneCloud for FakeCloud {
+        fn scenes(&self, sku: &str, device: &str) -> Result<Vec<Scene>, String> {
+            self.calls.lock().unwrap().push((sku.into(), device.into()));
+            if self.fail.load(Ordering::Relaxed) {
+                return Err("network down".into());
+            }
+            Ok(self.available.lock().unwrap().clone())
+        }
+
+        fn run_scene(&self, sku: &str, device: &str, scene: &Scene) -> Result<(), ActionError> {
+            if let Some(reason) = *self.refuse.lock().unwrap() {
+                return Err(ActionError::new(reason));
+            }
+            self.ran
+                .lock()
+                .unwrap()
+                .push((sku.into(), device.into(), scene.clone()));
+            Ok(())
+        }
+    }
+
+    fn scene(name: &str, kind: SceneKind, value: Value) -> Scene {
+        Scene {
+            name: name.into(),
+            kind,
+            value,
+        }
+    }
+
+    fn sunrise() -> Scene {
+        scene("Sunrise", SceneKind::Light, json!({"id": 1, "paramId": 2}))
+    }
+
+    fn mine() -> Scene {
+        scene("Mine", SceneKind::Diy, json!(7))
+    }
+
+    /// The desk light (device id, address known) and a strip (address only).
+    fn setup(cloud: &Arc<FakeCloud>, desk: LightConfig) -> GoveeLan {
+        let govee = GoveeLan::with_cloud(
+            Ports {
+                control: 9,
+                listen: 0,
+                scan: "127.0.0.1:9".parse().unwrap(),
+                poll: Duration::from_secs(60),
+            },
+            Some(cloud.clone()),
+        );
+        let strip = LightConfig {
+            id: "strip".into(),
+            ip: "10.0.0.6".into(),
+            kind: "govee".into(),
+            ..LightConfig::default()
+        };
+        govee.adopt(&[desk, strip]);
+        govee
+    }
+
+    fn desk(extra: impl FnOnce(&mut LightConfig)) -> LightConfig {
+        let mut c = LightConfig {
+            id: "desk".into(),
+            kind: "govee".into(),
+            device: "AA:BB".into(),
+            ip: "10.0.0.5".into(),
+            ..LightConfig::default()
+        };
+        extra(&mut c);
+        c
+    }
+
+    fn scene_ids(govee: &GoveeLan, id: &str) -> Option<Vec<(String, String)>> {
+        let c = govee
+            .shared
+            .lock()
+            .lights
+            .iter()
+            .find(|c| c.id == id)?
+            .clone();
+        let described = govee.describe(&c, Instant::now());
+        described.get("scenes").map(|list| {
+            list.as_array()
+                .unwrap()
+                .iter()
+                .map(|s| {
+                    (
+                        s["id"].as_str().unwrap().to_string(),
+                        s["name"].as_str().unwrap().to_string(),
+                    )
+                })
+                .collect()
+        })
+    }
+
+    fn tap_scene(govee: &GoveeLan, id: &str, rest: &str) -> Result<(), ActionError> {
+        let c = govee
+            .shared
+            .lock()
+            .lights
+            .iter()
+            .find(|c| c.id == id)
+            .unwrap()
+            .clone();
+        govee.tap(&c, &parse_request(rest).unwrap())
+    }
+
+    #[test]
+    fn scenes_need_the_model_then_reach_the_board() {
+        let cloud = Arc::new(FakeCloud::default());
+        *cloud.available.lock().unwrap() = vec![sunrise(), mine()];
+        let govee = setup(&cloud, desk(|_| {}));
+        let t0 = Instant::now();
+        govee.fetch_scenes(t0);
+        assert!(
+            cloud.calls.lock().unwrap().is_empty(),
+            "the model isn't known yet"
+        );
+        // The scan answer names the model.
+        govee.received(
+            &msg("scan", json!({"device": "aa:bb", "sku": "H6008"})),
+            "10.0.0.5".parse().unwrap(),
+            t0,
+        );
+        govee.fetch_scenes(t0);
+        assert_eq!(
+            *cloud.calls.lock().unwrap(),
+            [("H6008".to_string(), "AA:BB".to_string())],
+            "the strip (no device id) is never asked about"
+        );
+        assert_eq!(
+            scene_ids(&govee, "desk").unwrap(),
+            [
+                (mine().sid(), "Mine".to_string()),
+                (sunrise().sid(), "Sunrise".to_string())
+            ]
+        );
+        assert!(scene_ids(&govee, "strip").is_none());
+
+        tap_scene(&govee, "desk", &format!("scene:{}", sunrise().sid())).unwrap();
+        assert_eq!(
+            *cloud.ran.lock().unwrap(),
+            [("H6008".to_string(), "AA:BB".to_string(), sunrise())]
+        );
+        for bad in [
+            "scene:s0".to_string(),
+            "scene:x1".to_string(),
+            "scene:".to_string(),
+            format!("scene:{}x", sunrise().sid()),
+        ] {
+            assert_eq!(
+                tap_scene(&govee, "desk", &bad),
+                Err(ActionError::new("unknown id")),
+                "{bad}"
+            );
+        }
+        assert_eq!(
+            tap_scene(&govee, "strip", &format!("scene:{}", sunrise().sid())),
+            Err(ActionError::new("unknown id"))
+        );
+        assert_eq!(cloud.ran.lock().unwrap().len(), 1);
+
+        // A refresh that reorders or replaces the list: the board's old ids name the same
+        // scenes, and an id for a scene that is gone is refused rather than starting another.
+        let aurora = scene("Aurora", SceneKind::Light, json!({"id": 5, "paramId": 6}));
+        *cloud.available.lock().unwrap() = vec![aurora, sunrise()];
+        govee.fetch_scenes(t0 + SCENES_REFRESH);
+        tap_scene(&govee, "desk", &format!("scene:{}", sunrise().sid())).unwrap();
+        assert_eq!(cloud.ran.lock().unwrap().last().unwrap().2, sunrise());
+        assert_eq!(
+            tap_scene(&govee, "desk", &format!("scene:{}", mine().sid())),
+            Err(ActionError::new("unknown id"))
+        );
+    }
+
+    #[test]
+    fn the_list_is_fetched_again_on_schedule_and_a_failure_keeps_it() {
+        let cloud = Arc::new(FakeCloud::default());
+        *cloud.available.lock().unwrap() = vec![sunrise()];
+        let govee = setup(&cloud, desk(|c| c.sku = "H6008".into()));
+        let t0 = Instant::now();
+        let calls = || cloud.calls.lock().unwrap().len();
+        govee.fetch_scenes(t0);
+        assert_eq!(calls(), 1, "a configured sku is enough");
+        govee.fetch_scenes(t0 + SCENES_REFRESH - Duration::from_secs(1));
+        assert_eq!(calls(), 1, "not due yet");
+        cloud.fail.store(true, Ordering::Relaxed);
+        govee.fetch_scenes(t0 + SCENES_REFRESH);
+        assert_eq!(calls(), 2);
+        assert!(
+            scene_ids(&govee, "desk").is_some(),
+            "a failure keeps the list"
+        );
+        govee.fetch_scenes(t0 + SCENES_REFRESH + SCENES_RETRY - Duration::from_secs(1));
+        assert_eq!(calls(), 2, "and waits before trying again");
+        cloud.fail.store(false, Ordering::Relaxed);
+        govee.fetch_scenes(t0 + SCENES_REFRESH + SCENES_RETRY);
+        assert_eq!(calls(), 3);
+    }
+
+    #[test]
+    fn a_failure_with_no_list_yet_offers_no_scenes_and_retries_in_ten_minutes() {
+        let cloud = Arc::new(FakeCloud::default());
+        cloud.fail.store(true, Ordering::Relaxed);
+        let govee = setup(&cloud, desk(|c| c.sku = "H6008".into()));
+        let t0 = Instant::now();
+        govee.fetch_scenes(t0);
+        assert!(scene_ids(&govee, "desk").is_none());
+        govee.fetch_scenes(t0 + SCENES_RETRY - Duration::from_secs(1));
+        assert_eq!(cloud.calls.lock().unwrap().len(), 1);
+        govee.fetch_scenes(t0 + SCENES_RETRY);
+        assert_eq!(cloud.calls.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn the_configured_scene_names_pick_and_order_the_list() {
+        let cloud = Arc::new(FakeCloud::default());
+        *cloud.available.lock().unwrap() = ["Sunrise", "Aurora", "Movie"]
+            .iter()
+            .enumerate()
+            .map(|(k, n)| scene(n, SceneKind::Light, json!(k)))
+            .collect();
+        let govee = setup(
+            &cloud,
+            desk(|c| {
+                c.sku = "H6076".into();
+                c.scenes = vec!["movie".into(), "Sunrise".into(), "Gone".into()];
+            }),
+        );
+        govee.fetch_scenes(Instant::now());
+        assert_eq!(
+            *cloud.calls.lock().unwrap(),
+            [("H6076".to_string(), "AA:BB".to_string())]
+        );
+        let names: Vec<String> = scene_ids(&govee, "desk")
+            .unwrap()
+            .into_iter()
+            .map(|(_, n)| n)
+            .collect();
+        assert_eq!(names, ["Movie", "Sunrise"]);
+    }
+
+    #[test]
+    fn a_scene_govee_refuses_is_reported_with_its_reason() {
+        let cloud = Arc::new(FakeCloud::default());
+        *cloud.available.lock().unwrap() = vec![sunrise()];
+        let govee = setup(&cloud, desk(|c| c.sku = "H6008".into()));
+        govee.fetch_scenes(Instant::now());
+        for reason in ["too soon", "permission denied", "failed", "timed out"] {
+            *cloud.refuse.lock().unwrap() = Some(reason);
+            assert_eq!(
+                tap_scene(&govee, "desk", &format!("scene:{}", sunrise().sid())),
+                Err(ActionError::new(reason))
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_key_there_are_no_scenes_and_a_tap_says_not_configured() {
+        let govee = GoveeLan::new(Ports::default());
+        govee.adopt(&[desk(|c| c.sku = "H6008".into())]);
+        govee.fetch_scenes(Instant::now());
+        assert!(scene_ids(&govee, "desk").is_none());
+        assert_eq!(
+            tap_scene(&govee, "desk", "scene:s000000"),
+            Err(ActionError::new("not configured"))
+        );
+        assert!(!govee.shared.begin_fetching(), "no cloud, no fetcher");
+    }
+
+    #[test]
+    fn the_fetcher_starts_once_and_only_for_a_light_set_up_by_device_id() {
+        let cloud = Arc::new(FakeCloud::default());
+        let govee = GoveeLan::with_cloud(Ports::default(), Some(cloud.clone()));
+        let by_ip = LightConfig {
+            id: "strip".into(),
+            ip: "10.0.0.6".into(),
+            ..LightConfig::default()
+        };
+        govee.adopt(std::slice::from_ref(&by_ip));
+        assert!(
+            !govee.shared.begin_fetching(),
+            "an ip alone has no device id to ask about"
+        );
+        govee.adopt(&[by_ip, desk(|_| {})]);
+        assert!(govee.shared.begin_fetching());
+        assert!(!govee.shared.begin_fetching(), "once");
+    }
+
+    #[test]
+    fn a_hide_request_that_reaches_the_kind_is_refused_not_run_as_a_scene() {
+        // (`Lights` takes hide and show itself; a group refuses a scene before any kind sees it.)
+        let cloud = Arc::new(FakeCloud::default());
+        let govee = setup(&cloud, desk(|c| c.sku = "H6008".into()));
+        assert_eq!(
+            tap_scene(&govee, "desk", "hide"),
+            Err(ActionError::new("failed"))
+        );
+        assert!(cloud.ran.lock().unwrap().is_empty());
     }
 }

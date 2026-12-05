@@ -7,6 +7,7 @@ pub mod focus;
 pub mod github;
 pub mod govee;
 pub mod govee_ble;
+pub mod govee_cloud;
 pub mod gpu_counters;
 pub mod gtfs;
 pub mod handler;

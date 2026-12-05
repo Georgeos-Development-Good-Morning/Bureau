@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use bureau_core::actions::ActionError;
 use bureau_core::lights::LightConfig;
 use bureau_providers::govee::{GoveeLan, Ports};
+use bureau_providers::govee_cloud::{Scene, SceneCloud, SceneKind};
 use bureau_providers::lights::{LightKind, Lights, Unsupported};
 use serde_json::{Value, json};
 
@@ -202,8 +204,8 @@ fn every_kind_answers_the_board_in_the_same_words() {
     assert_eq!(answer("desk"), Err("failed"));
     assert_eq!(
         answer("desk:scene:s1"),
-        Err("not supported"),
-        "scenes are cloud (M4)"
+        Err("not configured"),
+        "scenes are cloud: no Govee key, no scenes"
     );
     assert_eq!(answer("tv:on"), Err("not found"));
     assert_eq!(
@@ -677,5 +679,72 @@ fn a_scan_cannot_share_the_status_port_with_a_running_companion() {
             std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
         ),
         "{e:?}"
+    );
+}
+
+/// Govee's cloud with twelve scenes whose names are 64 emoji-heavy characters each.
+struct LongNames;
+
+impl SceneCloud for LongNames {
+    fn scenes(&self, _sku: &str, _device: &str) -> Result<Vec<Scene>, String> {
+        Ok((0..12)
+            .map(|k| Scene {
+                name: format!("{k:02}{}", "\u{1F305}".repeat(62)),
+                kind: SceneKind::Light,
+                value: json!(k),
+            })
+            .collect())
+    }
+
+    fn run_scene(&self, _: &str, _: &str, _: &Scene) -> Result<(), ActionError> {
+        Ok(())
+    }
+}
+
+/// The fullest `lights` message the board can be sent: 6 lights on the board with 8 scenes each
+/// of the longest names Govee can give, and the Edit list's 16 entries with long names. The board
+/// takes a text frame of 16 KB; over that, the Lights tab would get nothing at all.
+#[test]
+fn the_fullest_lights_frame_fits_what_the_board_takes() {
+    let fake = Fake::new(None, None);
+    let govee = Arc::new(GoveeLan::with_cloud(
+        ports(&fake),
+        Some(Arc::new(LongNames)),
+    ));
+    let kinds: Vec<Arc<dyn LightKind>> = vec![
+        govee.clone(),
+        Arc::new(Unsupported::govee_ble()),
+        Arc::new(Unsupported::apple()),
+    ];
+    let configs: Vec<LightConfig> = (0..16)
+        .map(|k| LightConfig {
+            name: "\u{1F305}".repeat(40),
+            device: format!("AA:{k:02X}"),
+            sku: "H6008".into(),
+            ip: "127.0.0.1".into(),
+            ..light(&format!("light-number-{k:02}"), "govee")
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let l = Lights::with_layout(configs, kinds, None, Some(dir.path().join("config.toml")));
+    govee.fetch_scenes(Instant::now());
+
+    let payload = l.payload();
+    let shown = payload["lights"].as_array().unwrap();
+    assert_eq!(shown.len(), 6);
+    for item in shown {
+        let scenes = item["scenes"].as_array().expect("scenes");
+        assert_eq!(scenes.len(), 8);
+        for s in scenes {
+            assert!(s["name"].as_str().unwrap().len() <= 23, "{s}");
+            assert!(s["id"].as_str().unwrap().len() <= 7, "{s}");
+        }
+    }
+    assert_eq!(payload["all"].as_array().unwrap().len(), 16);
+    let frame = bureau_core::protocol::Message::new("lights", payload).encode();
+    assert!(
+        frame.len() <= bureau_core::protocol::MAX_TEXT_FRAME,
+        "{} bytes",
+        frame.len()
     );
 }

@@ -1,9 +1,11 @@
-//! The door to the Transit app, STM and the GitHub API (net.py `http_get` / `http_request`, as
-//! the integrations use them): `bureau_providers::web::WebGet` over reqwest.
+//! The door to the Transit app, STM, the GitHub API, LRCLIB and Govee's developer API (net.py
+//! `http_get` / `http_request`, as the integrations use them): `bureau_providers::web::WebGet`
+//! over reqwest.
 //!
 //! One door is made for one service (`Service`): it answers for that service's host alone, and
 //! sends only the header that service takes (`apiKey` to Transit and STM, `Authorization` to
-//! GitHub), so a key made for one service can't be sent to another by a mistake in the caller.
+//! GitHub, `Govee-API-Key` to Govee), so a key made for one service can't be sent to another by
+//! a mistake in the caller.
 //!
 //! Like GitHub, these are on the internet, so the system's proxy is honoured (Python's urllib
 //! does the same; only the board is reached around it). What is held: https only, the
@@ -23,6 +25,9 @@ use crate::github_http::{HttpClient, build_client};
 pub struct HttpWeb {
     client: HttpClient,
     service: Service,
+    /// The runtime this door was made on, for a caller on a plain thread of no runtime's own
+    /// (the lights' scene fetcher).
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl HttpWeb {
@@ -31,7 +36,11 @@ impl HttpWeb {
     pub fn new(service: Service) -> Result<Self, String> {
         let client = build_client(Policy::none())
             .map_err(|e| format!("couldn't set up the HTTPS client: {}", e.without_url()))?;
-        Ok(Self { client, service })
+        Ok(Self {
+            client,
+            service,
+            runtime: tokio::runtime::Handle::try_current().ok(),
+        })
     }
 
     /// The hosts `service` answers on: `transit::API`, `stm::STATUS_URL`/`TRIPS_URL`,
@@ -42,6 +51,7 @@ impl HttpWeb {
             Service::Stm => &["api.stm.info"],
             Service::Github => &["api.github.com"],
             Service::Lrclib => &["lrclib.net"],
+            Service::Govee => &["openapi.api.govee.com"],
         }
     }
 
@@ -51,6 +61,7 @@ impl HttpWeb {
             Service::Transit | Service::Stm => Some("apikey"),
             Service::Github => Some("authorization"),
             Service::Lrclib => None,
+            Service::Govee => Some("govee-api-key"),
         }
     }
 
@@ -76,15 +87,19 @@ impl HttpWeb {
         Self::permitted(service, request.url)
             && request.headers.iter().all(|(name, _)| {
                 let name = name.to_ascii_lowercase();
-                !matches!(name.as_str(), "apikey" | "authorization") || Some(name.as_str()) == own
+                !matches!(name.as_str(), "apikey" | "authorization" | "govee-api-key")
+                    || Some(name.as_str()) == own
             })
     }
 
-    /// The exchange on the runtime this thread belongs to. Called from a worker thread that the
-    /// feed runner made with `spawn_blocking`, never from async code.
+    /// The exchange on the runtime this thread belongs to, else the one the door was made on.
+    /// Called from a worker thread (one the feed runner made with `spawn_blocking`, or a plain
+    /// thread), never from async code.
     fn exchange(&self, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
         let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| WebError::Failed("no async runtime to run the request on".into()))?;
+            .ok()
+            .or_else(|| self.runtime.clone())
+            .ok_or_else(|| WebError::Failed("no async runtime to run the request on".into()))?;
         runtime.block_on(fetch_reply(&self.client, request))
     }
 }
@@ -420,7 +435,7 @@ mod tests {
         );
     }
 
-    const SERVICES: [(Service, &[&str]); 4] = [
+    const SERVICES: [(Service, &[&str]); 5] = [
         (
             Service::Transit,
             &[
@@ -447,6 +462,13 @@ mod tests {
             &[
                 "https://lrclib.net/api/get?artist_name=Band&track_name=Song",
                 "https://lrclib.net/api/search?artist_name=Band&track_name=Song",
+            ],
+        ),
+        (
+            Service::Govee,
+            &[
+                "https://openapi.api.govee.com/router/api/v1/device/scenes",
+                "https://openapi.api.govee.com/router/api/v1/device/control",
             ],
         ),
     ];
@@ -482,6 +504,43 @@ mod tests {
                 assert!(!HttpWeb::permitted(service, &bad), "{service:?} {bad}");
             }
         }
+    }
+
+    /// The lights' scene fetcher is a plain thread, with no runtime of its own: the door runs the
+    /// exchange on the runtime it was made on.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_plain_thread_uses_the_runtime_the_door_was_made_on() {
+        let (port, heads) = serve(http("200 OK", "hello")).await;
+        let door = Arc::new(web()); // made here, on the runtime
+        let url = format!("http://127.0.0.1:{port}/x");
+        let thread = std::thread::spawn(move || {
+            assert!(
+                tokio::runtime::Handle::try_current().is_err(),
+                "this thread has no runtime"
+            );
+            door.exchange(&get_request(&url, &[]))
+        });
+        let reply = tokio::task::spawn_blocking(move || thread.join().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!((reply.status, reply.body.as_slice()), (200, &b"hello"[..]));
+        assert_eq!(heads.lock().unwrap().len(), 1);
+    }
+
+    /// A door made with no runtime, asked from a plain thread, has none to use: an error, not a
+    /// panic.
+    #[test]
+    fn a_door_made_outside_any_runtime_says_so_from_a_plain_thread() {
+        let door = web();
+        let reply =
+            std::thread::spawn(move || door.exchange(&get_request("http://127.0.0.1:1/x", &[])))
+                .join()
+                .unwrap();
+        assert!(
+            matches!(&reply, Err(WebError::Failed(m)) if m.contains("no async runtime")),
+            "{reply:?}"
+        );
     }
 
     #[tokio::test]
@@ -635,6 +694,30 @@ some text"
             Service::Lrclib,
             "https://lrclib.net:8443/api/get",
             &[]
+        ));
+
+        // Govee's key: its own door and host, never any other's, and no other key to it.
+        let govee = "https://openapi.api.govee.com/router/api/v1/device/scenes";
+        let govee_key = [("Govee-API-Key", "g")];
+        assert!(ask(Service::Govee, govee, &govee_key));
+        assert!(ask(Service::Govee, govee, &[("govee-api-key", "g")]));
+        assert!(ask(
+            Service::Govee,
+            govee,
+            &[("Content-Type", "application/json")]
+        ));
+        assert!(!ask(Service::Govee, govee, &token));
+        assert!(!ask(Service::Govee, govee, &key));
+        assert!(!ask(Service::Github, github, &govee_key));
+        assert!(!ask(Service::Transit, transit, &govee_key));
+        assert!(!ask(Service::Stm, stm, &[("GOVEE-API-KEY", "g")]));
+        assert!(!ask(Service::Lrclib, lrclib, &govee_key));
+        assert!(!ask(Service::Govee, github, &govee_key));
+        assert!(!ask(Service::Govee, lrclib, &[]));
+        assert!(!ask(
+            Service::Govee,
+            "https://openapi.api.govee.com.evil.example/x",
+            &govee_key
         ));
 
         // Headers that carry no credential are free.

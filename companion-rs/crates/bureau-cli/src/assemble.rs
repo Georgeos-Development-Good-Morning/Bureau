@@ -20,6 +20,7 @@ use bureau_providers::dispatch::Dispatcher;
 use bureau_providers::flash::FlashLights;
 use bureau_providers::focus::system_focus;
 use bureau_providers::github::{Github, GithubConfig, GithubFeed};
+use bureau_providers::govee_cloud::{GoveeCloud, SceneCloud};
 use bureau_providers::handler::CompanionHandler;
 use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::lyrics::{Lrclib, Lyrics, LyricsConfig, LyricsFeed};
@@ -101,8 +102,10 @@ impl Assembly {
         let uptime = uptime_source(cfg, &|| {
             Ok(Arc::new(crate::uptime_http::HttpProbe::new()?) as Arc<dyn Probe>)
         });
+        let govee_cloud =
+            govee_cloud_source(cfg, &|name| Token::new(crate::secret(name)), &plumbing);
         // A tap on a pull request is looked up in the GitHub source's own table.
-        let mut assembly = Self::with_parts(
+        let mut assembly = Self::build(
             stats,
             cfg,
             dir,
@@ -111,6 +114,7 @@ impl Assembly {
             system_focus(),
             transit,
             github,
+            govee_cloud,
         );
         assembly.uptime = uptime;
         assembly.lyrics = lyrics_source(cfg, dir, &plumbing);
@@ -123,7 +127,9 @@ impl Assembly {
         assembly
     }
 
-    #[allow(clippy::too_many_arguments)] // every source is one argument, so tests can leave any out
+    /// `build` with no Govee cloud: the lights have no scenes.
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
     fn with_parts(
         stats: Option<StatsFeed>,
         cfg: &Config,
@@ -133,6 +139,21 @@ impl Assembly {
         focus: Arc<dyn Focus>,
         transit: Option<Arc<dyn TransitRead>>,
         github: Option<Arc<Github>>,
+    ) -> Self {
+        Self::build(stats, cfg, dir, media, runner, focus, transit, github, None)
+    }
+
+    #[allow(clippy::too_many_arguments)] // every source is one argument, so tests can leave any out
+    fn build(
+        stats: Option<StatsFeed>,
+        cfg: &Config,
+        dir: &Path,
+        media: Option<Arc<dyn MediaProvider>>,
+        runner: Option<Arc<dyn ShortcutRunner>>,
+        focus: Arc<dyn Focus>,
+        transit: Option<Arc<dyn TransitRead>>,
+        github: Option<Arc<Github>>,
+        govee_cloud: Option<Arc<dyn SceneCloud>>,
     ) -> Self {
         let state = MediaState::default();
         let shortcuts = shortcuts(cfg);
@@ -149,6 +170,7 @@ impl Assembly {
             configs,
             layout,
             bureau_core::light_layout::config_path(dir),
+            govee_cloud,
         )))
         .filter(|l| !l.is_empty());
         let claude_cfg = ClaudeConfig::from_config(&cfg.rest, dir);
@@ -393,6 +415,36 @@ pub(crate) fn github_source(
         Ok((web, clock)) => Some(Arc::new(Github::new(config, web, clock))),
         Err(why) => {
             tracing::warn!("GitHub is off: {why}");
+            None
+        }
+    }
+}
+
+/// Govee's cloud, for the scenes of the lights: only when a Govee light is set up by device id
+/// (an `ip` alone has nothing to ask Govee about) and a Govee API key exists (`govee-api-key` in
+/// the keychain or `BUREAU_GOVEE_KEY`). The key is looked up only then, and goes nowhere but the
+/// header of a request to Govee's own host (`Service::Govee`). None: no scenes, and no HTTPS
+/// client is built.
+pub(crate) fn govee_cloud_source(
+    cfg: &Config,
+    key: &dyn Fn(&str) -> Token,
+    plumbing: &dyn Fn(Service) -> Plumbing,
+) -> Option<Arc<dyn SceneCloud>> {
+    let (configs, _skipped) = bureau_core::lights::lights(&cfg.rest);
+    if !configs
+        .iter()
+        .any(|c| c.kind == "govee" && !c.device.is_empty())
+    {
+        return None;
+    }
+    let key = key("govee");
+    if key.is_empty() {
+        return None;
+    }
+    match plumbing(Service::Govee) {
+        Ok((web, _clock)) => Some(Arc::new(GoveeCloud::new(key, web))),
+        Err(why) => {
+            tracing::warn!("light scenes are off: {why}");
             None
         }
     }
@@ -1266,5 +1318,59 @@ url = \"https://example.com\"
             bureau_providers::countdowns::CountdownsFeed::new(kept).capabilities(),
             ["countdowns"]
         );
+    }
+
+    // ---- Govee's cloud, for light scenes ---------------------------------------------------
+
+    /// (the cloud, whether the key was looked up, whether the HTTPS plumbing was made).
+    fn govee_cloud_for(text: &str, key: &str) -> (bool, bool, bool) {
+        let cfg = parse(text).unwrap();
+        let (asked, built) = (Cell::new(false), Cell::new(false));
+        let got = govee_cloud_source(
+            &cfg,
+            &|name| {
+                assert_eq!(name, "govee");
+                asked.set(true);
+                Token::new(key)
+            },
+            &|service| {
+                assert_eq!(service, Service::Govee, "Govee's door is Govee's");
+                built.set(true);
+                Ok((
+                    Arc::new(NoWeb) as Arc<dyn WebGet>,
+                    Arc::new(SystemClock::new()) as Arc<dyn Clock>,
+                ))
+            },
+        );
+        (got.is_some(), asked.get(), built.get())
+    }
+
+    const BY_DEVICE: &str = "[[lights]]\nid = \"desk\"\nkind = \"govee\"\ndevice = \"AA:BB\"\n";
+
+    #[test]
+    fn the_cloud_is_made_for_a_light_set_up_by_device_id_with_a_key() {
+        assert_eq!(govee_cloud_for(BY_DEVICE, "k"), (true, true, true));
+    }
+
+    #[test]
+    fn without_a_key_or_a_light_that_needs_one_nothing_is_looked_up_or_built() {
+        // No key: asked, nothing built.
+        assert_eq!(govee_cloud_for(BY_DEVICE, ""), (false, true, false));
+        // An ip alone has no device id to ask Govee about; Apple lights and no lights: the key is
+        // never even read.
+        for text in [
+            "[[lights]]\nid = \"d\"\nkind = \"govee\"\nip = \"10.0.0.5\"\n",
+            "[[lights]]\nid = \"b\"\nkind = \"apple\"\non = \"a\"\noff = \"b\"\n",
+            "",
+        ] {
+            assert_eq!(govee_cloud_for(text, "k"), (false, false, false), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_failing_https_client_leaves_the_lights_without_scenes() {
+        let cfg = parse(BY_DEVICE).unwrap();
+        let got = govee_cloud_source(&cfg, &|_| Token::new("k"), &|_| Err("no client".into()));
+        assert!(got.is_none());
     }
 }

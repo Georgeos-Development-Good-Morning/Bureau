@@ -12,11 +12,15 @@ use bureau_core::actions::{ActionError, MediaCommand};
 use bureau_core::cover::CoverSignal;
 use bureau_core::credentials::resolve;
 use bureau_core::feed::{FeedSet, spec};
+use bureau_core::lights::LightConfig;
 use bureau_core::link;
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::session::{self, Extras};
 use bureau_core::tls::load_cert;
+use bureau_providers::govee::Ports;
+use bureau_providers::govee_cloud::{Scene, SceneCloud, SceneKind};
 use bureau_providers::handler::CompanionHandler;
+use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::lyrics::{Lrclib, Lyrics, LyricsConfig, LyricsFeed};
 use bureau_providers::web::{SystemClock, WebError, WebGet};
 use bureau_providers::{MediaFeed, MediaProvider, MediaSent, MediaState, NowPlaying};
@@ -269,6 +273,104 @@ async fn lyrics_follow_the_media_message_and_the_mock_board_accepts_them() {
     assert!(
         asked[0].starts_with("https://lrclib.net/api/get?artist_name=Band&track_name=Song"),
         "{asked:?}"
+    );
+    assert!(
+        !all.contains("PROTOCOL VIOLATION"),
+        "the mock board found a problem:\n{all}"
+    );
+}
+
+/// Govee's cloud, answered from a table: the real one is never called.
+struct FakeGovee;
+
+impl SceneCloud for FakeGovee {
+    fn scenes(&self, _sku: &str, _device: &str) -> Result<Vec<Scene>, String> {
+        Ok(vec![
+            Scene {
+                name: "Sunrise".into(),
+                kind: SceneKind::Light,
+                value: serde_json::json!({"id": 1, "paramId": 2}),
+            },
+            Scene {
+                name: "Movie night".into(),
+                kind: SceneKind::Diy,
+                value: serde_json::json!(7),
+            },
+        ])
+    }
+
+    fn run_scene(&self, _: &str, _: &str, _: &Scene) -> Result<(), ActionError> {
+        Ok(())
+    }
+}
+
+/// A Govee light with cloud scenes, in a real session with the mock board: the `lights` message
+/// carries `scenes` (the user's own first) and the mock board's checks accept it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn lights_with_cloud_scenes_pass_the_mock_boards_checks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let mut mock = start_mock(tmp.path(), false, &["--token", "dev"]);
+    let (port, tls_dir) = (mock.port, mock.tls_dir.clone());
+    std::fs::copy(tls_dir.join("board.crt"), config_dir.join("board-cert.pem")).unwrap();
+    let (_, pin) = load_cert(&config_dir)
+        .unwrap()
+        .expect("the pinned certificate");
+    let creds = resolve(None, Some(pin), Some("dev".into())).unwrap();
+
+    // Loopback only: the light's address is a port nothing listens on.
+    let light = |id: &str, device: &str| LightConfig {
+        id: id.into(),
+        name: id.into(),
+        kind: "govee".into(),
+        device: device.into(),
+        sku: "H6008".into(),
+        ip: "127.0.0.1".into(),
+        ..LightConfig::default()
+    };
+    let ports = Ports {
+        control: 9,
+        listen: 0,
+        scan: "127.0.0.1:9".parse().unwrap(),
+        poll: Duration::from_millis(200),
+    };
+    let lights = Arc::new(Lights::with_cloud(
+        vec![light("desk", "AA:BB"), light("strip", "")],
+        ports,
+        Some(Arc::new(FakeGovee)),
+    ));
+    let l = lights.clone();
+    let feeds = FeedSet::new(vec![spec(move || Box::new(LightsFeed::new(l.clone())))]);
+    let caps = feeds.capabilities();
+    let h = hello(&Hello {
+        token: "dev",
+        version: env!("CARGO_PKG_VERSION"),
+        os: "linux",
+        computer: "test",
+        capabilities: &caps,
+        yield_: false,
+    });
+    let ws = link::connect("127.0.0.1", port, &creds).await.unwrap();
+    let extras = Extras::new(None, Arc::new(CompanionHandler::new(CoverSignal::new())));
+    let session = tokio::spawn(session::run(ws, h, "dev", feeds, extras));
+    tokio::task::block_in_place(|| mock.drain(Duration::from_secs(4)));
+    session.abort();
+
+    let all = mock.lines.join("\n");
+    let with_scenes = mock
+        .lines
+        .iter()
+        .rfind(|l| kind(l) == Some("lights") && l.contains("Movie night"))
+        .unwrap_or_else(|| panic!("no `lights` message with scenes:\n{all}"));
+    assert!(
+        with_scenes.find("Movie night") < with_scenes.find("Sunrise"),
+        "the user's own scene first: {with_scenes}"
+    );
+    assert_eq!(
+        with_scenes.matches("Sunrise").count(),
+        1,
+        "only the desk light (set up by device id) has scenes: {with_scenes}"
     );
     assert!(
         !all.contains("PROTOCOL VIOLATION"),

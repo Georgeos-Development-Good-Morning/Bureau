@@ -23,6 +23,7 @@ use governor::{DefaultDirectRateLimiter, Quota};
 use serde_json::{Map, Value};
 
 use crate::govee::{GoveeLan, Hue, Ports};
+use crate::govee_cloud::SceneCloud;
 
 /// Orange: an agent session needs you (lights.py `ALERT_RGB`)...
 pub const ALERT_RGB: (u8, u8, u8) = (255, 110, 0);
@@ -531,12 +532,14 @@ impl Lights {
         Self::with_ports(configs, Ports::default())
     }
 
+    /// `cloud` is Govee's cloud for scenes: None without an API key.
     pub fn system_with_layout(
         configs: Vec<LightConfig>,
         layout: Option<Layout>,
         config_path: PathBuf,
+        cloud: Option<Arc<dyn SceneCloud>>,
     ) -> Self {
-        Self::with_ports_and_layout(configs, Ports::default(), layout, Some(config_path))
+        Self::with_cloud_and_layout(configs, Ports::default(), cloud, layout, Some(config_path))
     }
 
     pub fn with_ports(configs: Vec<LightConfig>, ports: Ports) -> Self {
@@ -549,10 +552,28 @@ impl Lights {
         layout: Option<Layout>,
         config_path: Option<PathBuf>,
     ) -> Self {
+        Self::with_cloud_and_layout(configs, ports, None, layout, config_path)
+    }
+
+    pub fn with_cloud(
+        configs: Vec<LightConfig>,
+        ports: Ports,
+        cloud: Option<Arc<dyn SceneCloud>>,
+    ) -> Self {
+        Self::with_cloud_and_layout(configs, ports, cloud, None, None)
+    }
+
+    pub fn with_cloud_and_layout(
+        configs: Vec<LightConfig>,
+        ports: Ports,
+        cloud: Option<Arc<dyn SceneCloud>>,
+        layout: Option<Layout>,
+        config_path: Option<PathBuf>,
+    ) -> Self {
         Self::with_layout(
             configs,
             vec![
-                Arc::new(GoveeLan::new(ports)),
+                Arc::new(GoveeLan::with_cloud(ports, cloud)),
                 bluetooth_kind(),
                 Arc::new(Unsupported::apple()),
             ],

@@ -50,6 +50,8 @@ pub enum Service {
     Github,
     /// LRCLIB's synced lyrics (`lyrics::API`), asked with no credential at all.
     Lrclib,
+    /// Govee's developer API (`govee_cloud::API`), asked with a `Govee-API-Key` header.
+    Govee,
 }
 
 /// One GET: the reply's body, at most `max_bytes` of it, within `timeout` for the whole exchange.

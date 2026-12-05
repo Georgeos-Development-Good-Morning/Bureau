@@ -29,7 +29,7 @@ pub struct LightConfig {
     pub off: String,
     /// The model ("H6008"), found by the scan when not given.
     pub sku: String,
-    /// govee: the scenes to offer (cloud, M4); read so the file round-trips.
+    /// govee: the scenes to offer, by name (from Govee's cloud); empty: the first ones Govee lists.
     pub scenes: Vec<String>,
     /// govee-ble: the Bluetooth address, and its model's dialect (M4).
     pub address: String,
@@ -144,7 +144,7 @@ pub enum Tap {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub tap: Option<Tap>,
-    /// `scene:<scene id>`: only the cloud kind (M4) can start one.
+    /// `scene:<scene id>`: a Govee light (cloud scenes) or a Bluetooth light (built-in ones).
     pub scene: Option<String>,
     /// `show` (Some(true)) or `hide` (Some(false)): a change to the board's layout, which no
     /// light kind sees (`Lights` handles it).
