@@ -9,6 +9,7 @@
 #include "cJSON.h"
 #include "hub_messages.h"
 #include "hub_proto.h"
+#include "ui.h"
 #include "ui_model.h"
 #include "ui_taps.h"
 

@@ -26,7 +26,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "ui.h"
+#include "ui_types.h"
 
 // The life of an entry. ACT_UNSENT: asked for with the computer away, by a kind that is never
 // sent then (the tap is recorded so the page can say "Not sent").

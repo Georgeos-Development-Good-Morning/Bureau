@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "ui_agents.h"
+#include "ui.h"
 #include "ui_model.h"
 #include "ui_text.h"
 

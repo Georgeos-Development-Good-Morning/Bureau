@@ -4,6 +4,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ui.h"  // UI_TAB_*
+
 int ui_claude_since_msg(void) { return (int)((ui_model_now() - g_ui.claude_tick) / 1000); }
 
 int ui_claude_age(int age_s)

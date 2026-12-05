@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "ui_actions.h"
+#include "ui.h"
 #include "ui_taps.h"
 
 ui_model_t g_ui;

@@ -7,6 +7,7 @@
 #include <string.h>
 
 #include "ui_actions.h"
+#include "ui.h"
 #include "ui_model.h"
 #include "ui_taps.h"
 

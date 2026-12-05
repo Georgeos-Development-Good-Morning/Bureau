@@ -17,7 +17,7 @@
 #include <stdint.h>
 
 #include "settings.h"
-#include "ui.h"
+#include "ui_types.h"
 
 #define UI_TITLE_LEN 96
 #define UI_LYRIC_LEN 160  // one lyric line (the parser keeps up to HUB_LYRIC_TEXT_LEN bytes)
