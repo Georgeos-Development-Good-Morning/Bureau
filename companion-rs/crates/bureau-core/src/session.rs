@@ -18,8 +18,19 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// arrived for 40 s: Python websockets' ping_interval and ping_timeout (20 and 20).
 pub const PING_EVERY: Duration = Duration::from_secs(20);
 pub const SILENCE_LIMIT: Duration = Duration::from_secs(40);
-/// One frame must be accepted by the connection within this, or the board is lost.
-pub const SEND_TIMEOUT: Duration = Duration::from_secs(10);
+/// A small frame must be accepted by the connection within this, or the board is lost. 20 s,
+/// like Python websockets' ping timeout: at -75 dBm the board's Wi-Fi stalled a small frame for
+/// 10 s and then carried on, and a 10 s limit dropped the connection for it.
+pub const SEND_TIMEOUT: Duration = Duration::from_secs(20);
+/// A big frame gets one more second for every this many bytes. Over the board's weak Wi-Fi
+/// (-71 dBm) a 248 KB album cover took longer than 10 s while still moving, and a fixed limit
+/// dropped the connection on every cover (Python's websockets has no send deadline at all).
+pub const SLOW_LINK_BYTES_PER_S: usize = 8 * 1024;
+
+/// How long a frame of `len` bytes may take to be accepted before the board counts as lost.
+pub fn send_timeout(len: usize) -> Duration {
+    SEND_TIMEOUT + Duration::from_secs((len / SLOW_LINK_BYTES_PER_S) as u64)
+}
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum End {
@@ -58,12 +69,13 @@ async fn send<S>(ws: &mut S, frame: Ws) -> Result<(), String>
 where
     S: Sink<Ws, Error = WsError> + Unpin,
 {
-    match tokio::time::timeout(SEND_TIMEOUT, ws.send(frame)).await {
+    let limit = send_timeout(frame.len());
+    match tokio::time::timeout(limit, ws.send(frame)).await {
         Ok(Ok(())) => Ok(()),
         Ok(Err(e)) => Err(e.to_string()),
         Err(_) => Err(format!(
             "the board stopped accepting data for {} s",
-            SEND_TIMEOUT.as_secs()
+            limit.as_secs()
         )),
     }
 }
@@ -361,8 +373,20 @@ mod tests {
         assert!(Instant::now() - t0 >= Duration::from_secs(100));
     }
 
+    #[test]
+    fn a_big_frame_gets_longer_than_a_small_one() {
+        // A small frame: 20 s. A full-size cover (248 KB) over a weak link moves slowly but
+        // steadily; it gets 20 s plus 1 s per 8 KB.
+        assert_eq!(send_timeout(0), SEND_TIMEOUT);
+        assert_eq!(send_timeout(500), SEND_TIMEOUT);
+        assert_eq!(
+            send_timeout(248 * 1024),
+            SEND_TIMEOUT + Duration::from_secs(31)
+        );
+    }
+
     #[tokio::test(start_paused = true)]
-    async fn a_send_that_never_completes_is_lost_after_10_s() {
+    async fn a_send_that_never_completes_is_lost_after_its_deadline() {
         let (client, mut server) = pair(1024).await;
         let board = tokio::spawn(async move {
             let _hello = server.next().await;
@@ -392,11 +416,12 @@ mod tests {
         let End::Lost(why) = result.end else {
             panic!("expected Lost, got {:?}", result.end)
         };
-        assert!(why.contains("stopped accepting data for 10 s"), "{why}");
-        // the 10 s deadline, then at most the 2 s the polite close may take on a stuck pipe
+        // 64 KB: 20 s + 8 s, then at most the 2 s the polite close may take on a stuck pipe
+        let deadline = send_timeout(64 * 1024);
+        assert!(why.contains("stopped accepting data for 28 s"), "{why}");
         let took = Instant::now() - t0;
         assert!(
-            took >= SEND_TIMEOUT && took <= SEND_TIMEOUT + Duration::from_secs(2),
+            took >= deadline && took <= deadline + Duration::from_secs(2),
             "{took:?}"
         );
     }

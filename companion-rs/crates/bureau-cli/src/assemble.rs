@@ -162,7 +162,10 @@ impl Assembly {
         Self {
             stats,
             media,
-            signal: CoverSignal::new(),
+            signal: CoverSignal::from_saved(
+                bureau_core::board_info::read(&bureau_core::board_info::diag_path(dir)).as_ref(),
+                bureau_core::board_info::unix_now(),
+            ),
             state,
             shortcuts,
             runner,

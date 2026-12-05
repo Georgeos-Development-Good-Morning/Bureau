@@ -5,7 +5,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
+use serde_json::{Map, Value};
+
 use crate::art::{self, ART_SIZE};
+use crate::diag;
 
 pub const ART_RETRIES: u32 = 2; // more tries for a cover that failed to load...
 pub const ART_RETRY: Duration = Duration::from_secs(10); // ...at least this far apart
@@ -13,6 +16,8 @@ pub const WEAK_RSSI_DBM: i64 = -67; // below this, send small album art...
 pub const STRONG_RSSI_DBM: i64 = -62; // ...until the board's signal is back above this
 
 const NO_SIGNAL: i64 = i64::MIN;
+/// A saved signal older than this is not trusted: the board may have moved.
+const SAVED_SIGNAL_MAX_AGE_S: f64 = 3600.0;
 
 /// The board's Wi-Fi strength (its `diag`), handed from the task that hears it to the feed that
 /// sends covers. 248 KB frames over a poor link stalled the board's web server long enough to
@@ -24,6 +29,22 @@ impl CoverSignal {
     pub fn new() -> Self {
         Self(Arc::new(AtomicI64::new(NO_SIGNAL)))
     }
+    /// The signal the board last reported (its saved `board-diag.json`), when that is under an
+    /// hour old: a session's first cover goes out before the board's first `diag` can be read,
+    /// so without this a weak board got a full-size cover on every reconnect.
+    pub fn from_saved(saved: Option<&Map<String, Value>>, now: f64) -> Self {
+        let s = Self::new();
+        let Some(saved) = saved else { return s };
+        let age = saved
+            .get("received_at")
+            .and_then(Value::as_f64)
+            .map(|at| now - at);
+        if age.is_some_and(|a| (0.0..=SAVED_SIGNAL_MAX_AGE_S).contains(&a)) {
+            s.set(diag::rssi(&diag::clean_diag(saved)));
+        }
+        s
+    }
+
     pub fn set(&self, rssi: Option<i64>) {
         self.0.store(rssi.unwrap_or(NO_SIGNAL), Ordering::Relaxed);
     }
@@ -178,7 +199,55 @@ mod tests {
     use super::*;
     use crate::art::{ART_SIZE, ART_SIZE_LARGE, clear_frame};
     use image::{ImageFormat, Rgb, RgbImage};
+    use serde_json::json;
     use std::cell::Cell;
+
+    fn saved(json: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        json.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn a_recent_saved_signal_is_known_before_the_first_diag() {
+        let s = CoverSignal::from_saved(
+            Some(&saved(json!({"rssi": -71, "received_at": 1000}))),
+            1600.0,
+        );
+        assert_eq!(s.get(), Some(-71));
+    }
+
+    #[test]
+    fn an_old_missing_or_bad_saved_signal_is_unknown() {
+        let old = saved(json!({"rssi": -71, "received_at": 1000}));
+        assert_eq!(
+            CoverSignal::from_saved(Some(&old), 1000.0 + 3601.0).get(),
+            None
+        );
+        assert_eq!(CoverSignal::from_saved(None, 1000.0).get(), None);
+        let no_time = saved(json!({"rssi": -71}));
+        assert_eq!(CoverSignal::from_saved(Some(&no_time), 1000.0).get(), None);
+        let out_of_range = saved(json!({"rssi": 40, "received_at": 1000}));
+        assert_eq!(
+            CoverSignal::from_saved(Some(&out_of_range), 1000.0).get(),
+            None
+        );
+        let future = saved(json!({"rssi": -71, "received_at": 5000}));
+        assert_eq!(CoverSignal::from_saved(Some(&future), 1000.0).get(), None);
+    }
+
+    #[test]
+    fn the_first_cover_of_a_session_is_small_when_the_saved_signal_is_weak() {
+        let signal = CoverSignal::from_saved(
+            Some(&saved(json!({"rssi": -71, "received_at": 1000}))),
+            1000.0,
+        );
+        let mut c = Cover::new(signal);
+        c.begin(Some(u32::MAX));
+        let frame = c.frame(Some("t"), Some("a"), Instant::now(), || {
+            Some(png([200, 10, 10], 400, 400))
+        });
+        assert!(frame.is_some());
+        assert_eq!(c.size(), ART_SIZE);
+    }
 
     fn png(colour: [u8; 3], w: u32, h: u32) -> Vec<u8> {
         let mut out = std::io::Cursor::new(Vec::new());
