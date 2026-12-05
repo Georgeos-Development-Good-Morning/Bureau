@@ -131,7 +131,7 @@ pub fn app_name(aumid: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// Methods take `&self` and block: the feed calls them on poller threads, the dispatcher on a
+/// Methods take `&self` and block: the feed calls them on poller threads, the media action handler on a
 /// worker thread, each with its own time limit.
 pub trait MediaProvider: Send + Sync + 'static {
     /// `["media"]` when this machine can read what is playing, else empty.

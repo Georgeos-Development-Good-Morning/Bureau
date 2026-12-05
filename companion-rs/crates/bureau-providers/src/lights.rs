@@ -65,7 +65,7 @@ pub trait LightKind: Send + Sync {
         Ok(())
     }
 
-    /// Do it. Blocking work belongs here: the dispatcher calls it on a worker thread.
+    /// Do it. Blocking work belongs here: the lights' action handler calls it on a worker thread.
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError>;
 
     // Borrowing a light's colour for an alert: only for kinds that can put it back.
