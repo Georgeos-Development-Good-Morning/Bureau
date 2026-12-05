@@ -126,6 +126,9 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
             ("peek_certificate", 7),
         ],
     ),
+    // Not TLS: the test reads Tauri's `dangerousDisableAssetCspModification` key to check it is
+    // not set (the page's CSP must stay on).
+    ("../app/src-tauri/tests/web_page.rs", &[("dangerous", 1)]),
     // The board's websocket: TCP, then `TlsConnector` with `tls::client_config(pin)`, then
     // tungstenite over that stream (`client_async`, never `connect_async`, so never plaintext).
     (
@@ -299,6 +302,17 @@ fn workspace_sources() -> Vec<(String, String)> {
         if krate.join("build.rs").is_file() {
             files.push(krate.join("build.rs"));
         }
+    }
+    // The tray app (`companion-rs/app/src-tauri`) is not under `crates/` but is just as much the
+    // companion: it opens connections and reads secrets.
+    let tauri = crates.join("..").join("app").join("src-tauri");
+    for part in ["src", "tests"] {
+        if tauri.join(part).is_dir() {
+            sources(&tauri.join(part), &mut files);
+        }
+    }
+    if tauri.join("build.rs").is_file() {
+        files.push(tauri.join("build.rs"));
     }
     files
         .into_iter()
