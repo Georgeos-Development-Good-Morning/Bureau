@@ -77,16 +77,13 @@ async fn look(dir: &Path, current: &str) -> UpdateView {
         Ok(g) => g,
         Err(e) => return update_view(Err(UpdateError::Refused(e)), current),
     };
-    // The GitHub token (a private repository needs one) is read from the keychain only when
-    // config.toml has a `[github]` section, as for the firmware check (docs/REVIEW_2026-12-02.md):
-    // a config without one never causes a keychain read. The read is off the async threads.
-    let token = if cfg.rest.contains_key("github") {
-        tokio::task::spawn_blocking(bureau_cli::github_token)
-            .await
-            .unwrap_or_default()
-    } else {
-        String::new()
-    };
+    // The GitHub token: the repository is private, so its releases need it whether or not
+    // config.toml has `[github]` (only the GitHub tab needs that section), the same rule as
+    // `bureau check-update` and `bureau self-update` (docs/SECURITY.md). The read is off the
+    // async threads.
+    let token = tokio::task::spawn_blocking(bureau_cli::github_token)
+        .await
+        .unwrap_or_default();
     let skipped = selfupdate::load_state(dir)
         .get("skipped")
         .and_then(|v| v.as_str().map(str::to_string));

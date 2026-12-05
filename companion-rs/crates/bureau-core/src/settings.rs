@@ -19,9 +19,9 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::atomic;
 use crate::config::{self, CONFIG_FILE, Config};
-use crate::keyring::{CredentialStore, Keyring};
+use crate::keyring::CredentialStore;
 use crate::light_layout::{self, LayoutEdit};
-use crate::secrets::{self, Secret};
+use crate::secrets::{self, Secret, Secrets};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kind {
@@ -409,20 +409,20 @@ pub fn validate_secret(name: &str, value: &str) -> Result<&'static Secret, Secre
 
 /// Checks and stores a secret under the name the Python companion uses. Returns nothing.
 pub fn save_secret<S: CredentialStore>(
-    keyring: &Keyring<S>,
+    secrets: &Secrets<S>,
     name: &str,
     value: &Redacted<String>,
 ) -> Result<(), SecretError> {
     let secret = validate_secret(name, value.expose())?;
-    keyring
-        .set(secret.keyring_user, value.expose())
+    secrets
+        .save(secret, value.expose())
         .map_err(|e| SecretError::Keychain(e.to_string()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::keyring::MemoryStore;
+    use crate::keyring::{Keyring, MemoryStore};
     use serde_json::json;
 
     const FILE: &str = "# my Bureau settings\n\n[board]\nhost = \"192.168.1.27\"   # the desk board\ntls_port = 8443\n\n# shortcuts below\n[[shortcuts]]\nid = \"lock\"\nlabel = \"Lock\"\nkind = \"lock\"\n\n[updates]\nfirmware = true  # keep\n";
@@ -777,24 +777,28 @@ repos = [\"x/y\"]  # mine
             secret_names().collect::<Vec<_>>(),
             ["stm", "transit", "github", "govee"]
         );
-        let k = Keyring::new(MemoryStore::default(), secrets::KEYRING_SERVICE);
-        save_secret(&k, "transit", &Redacted::new("abc123-DEF".into())).unwrap();
+        let s = Secrets::new(
+            Some(Keyring::new(MemoryStore::default(), secrets::KEYRING_SERVICE)),
+            |_| None,
+        );
+        let k = s.keyring().unwrap();
+        save_secret(&s, "transit", &Redacted::new("abc123-DEF".into())).unwrap();
         assert_eq!(k.get("transit-app-api-key").unwrap().unwrap(), "abc123-DEF");
         for bad in ["", "has space", "new\nline", &"x".repeat(257), "é"] {
             assert_eq!(
-                save_secret(&k, "stm", &Redacted::new(bad.into())),
+                save_secret(&s, "stm", &Redacted::new(bad.into())),
                 Err(SecretError::Invalid),
                 "{bad:?}"
             );
         }
         assert!(k.get("stm-api-key").unwrap().is_none());
         assert!(matches!(
-            save_secret(&k, "token", &Redacted::new("abc".into())),
+            save_secret(&s, "token", &Redacted::new("abc".into())),
             Err(SecretError::Unknown(_))
         ));
         assert!(k.get("board-token").unwrap().is_none());
         assert!(matches!(
-            save_secret(&k, "nope", &Redacted::new("abc".into())),
+            save_secret(&s, "nope", &Redacted::new("abc".into())),
             Err(SecretError::Unknown(_))
         ));
     }

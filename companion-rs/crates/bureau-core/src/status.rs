@@ -363,9 +363,15 @@ mod tests {
             format!(r#"{{"firmware":"1.0","received_at":1.0,"token":"{SENTINEL}"}}"#),
         )
         .unwrap();
-        let keyring = Keyring::new(MemoryStore::default(), crate::secrets::KEYRING_SERVICE);
+        let secrets = crate::secrets::Secrets::new(
+            Some(Keyring::new(
+                MemoryStore::default(),
+                crate::secrets::KEYRING_SERVICE,
+            )),
+            |_| None,
+        );
         for name in settings::secret_names() {
-            settings::save_secret(&keyring, name, &Redacted::new(SENTINEL.into())).unwrap();
+            settings::save_secret(&secrets, name, &Redacted::new(SENTINEL.into())).unwrap();
         }
         let cfg = crate::config::load(dir.path()).unwrap();
         let replies: Vec<serde_json::Value> = vec![

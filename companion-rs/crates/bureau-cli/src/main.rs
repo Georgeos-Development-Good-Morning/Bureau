@@ -266,7 +266,10 @@ async fn real_main() -> std::process::ExitCode {
                         return std::process::ExitCode::FAILURE;
                     }
                 };
-            let key = bureau_cli::secret("transit");
+            let key = bureau_core::secrets::system()
+                .value(&bureau_core::secrets::TRANSIT)
+                .expose()
+                .to_string();
             exit_code(bureau_cli::transit_find::run(
                 &place,
                 radius,

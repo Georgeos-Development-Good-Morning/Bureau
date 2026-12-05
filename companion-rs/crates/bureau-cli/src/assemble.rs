@@ -97,13 +97,14 @@ impl Assembly {
             let web: Arc<dyn WebGet> = Arc::new(crate::web_http::HttpWeb::new(service)?);
             Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
         };
-        let transit = transit_source(cfg, dir, &|name| Token::new(crate::secret(name)), &plumbing);
-        let github = github_source(cfg, &|name| Token::new(crate::secret(name)), &plumbing);
+        let secrets = bureau_core::secrets::system();
+        let key = |name: &str| secrets.value_of(name);
+        let transit = transit_source(cfg, dir, &key, &plumbing);
+        let github = github_source(cfg, &key, &plumbing);
         let uptime = uptime_source(cfg, &|| {
             Ok(Arc::new(crate::uptime_http::HttpProbe::new()?) as Arc<dyn Probe>)
         });
-        let govee_cloud =
-            govee_cloud_source(cfg, &|name| Token::new(crate::secret(name)), &plumbing);
+        let govee_cloud = govee_cloud_source(cfg, &key, &plumbing);
         // A tap on a pull request is looked up in the GitHub source's own table.
         let mut assembly = Self::build(
             stats,

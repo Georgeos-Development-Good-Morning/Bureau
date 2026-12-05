@@ -4,7 +4,8 @@ use std::path::Path;
 
 use bureau_core::config::Config;
 use bureau_core::lock::{InstanceLock, LOCK_NAME};
-use bureau_core::secrets::SECRETS;
+use bureau_core::keyring::CredentialStore;
+use bureau_core::secrets::{SECRETS, Secrets, Source};
 use bureau_core::shortcuts::{Shortcut, ShortcutKind, shortcuts};
 use bureau_core::text::printable;
 use bureau_core::tls::{fingerprint, load_cert};
@@ -42,26 +43,8 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
         Err(why) => println!("Keychain    {why}; no keychain is used"),
     }
     println!("Secrets");
-    match bureau_core::system_keyring() {
-        Some(k) => {
-            for s in SECRETS {
-                let state =
-                    if bureau_core::secrets::env_secret(s.env).is_some_and(|v| !v.is_empty()) {
-                        format!("from ${}", s.env)
-                    } else {
-                        // Only the target name is shown, never the value.
-                        match k.find(s.keyring_user) {
-                            Ok(Some((_, target))) => {
-                                format!("found (Credential Manager: {})", printable(&target, 128))
-                            }
-                            Ok(None) => "missing".into(),
-                            Err(e) => format!("unreadable: {e}"),
-                        }
-                    };
-                println!("  {:<14} {state}", s.label);
-            }
-        }
-        None => println!("  no keychain support on this OS yet: use the environment variables"),
+    for line in secret_lines(&bureau_core::secrets::system()) {
+        println!("{line}");
     }
     let lock_held = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
         Ok(Some(_)) => {
@@ -109,6 +92,28 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
     readings();
     media();
     std::process::ExitCode::SUCCESS
+}
+
+/// The `Secrets` lines: where each secret comes from (the variable beats the keychain), as the
+/// secrets module finds it. Only a variable's or a keychain target's name, never a value.
+fn secret_lines<S: CredentialStore>(secrets: &Secrets<S>) -> Vec<String> {
+    if !secrets.has_keychain() {
+        return vec!["  no keychain support on this OS yet: use the environment variables".into()];
+    }
+    SECRETS
+        .iter()
+        .map(|s| {
+            let state = match secrets.source(s) {
+                Ok(Source::Env(var)) => format!("from ${var}"),
+                Ok(Source::Keychain(target)) => {
+                    format!("found (Credential Manager: {})", printable(&target, 128))
+                }
+                Ok(Source::Missing) => "missing".into(),
+                Err(e) => format!("unreadable: {e}"),
+            };
+            format!("  {:<14} {state}", s.label)
+        })
+        .collect()
 }
 
 /// The `Lights` lines: what is configured and how each light is reached. Nothing is sent to the
@@ -398,6 +403,27 @@ ip = \"10.0.0.2\"
                 )
                 .contains("Tailscale")
         );
+    }
+
+    #[test]
+    fn the_secrets_lines_say_where_each_comes_from_and_never_a_value() {
+        use bureau_core::keyring::{Keyring, MemoryStore};
+        let k = Keyring::new(MemoryStore::default(), "bureau");
+        k.set("github-token", "SENTINEL-KC").unwrap();
+        k.set("stm-api-key", "   ").unwrap();
+        let env = |n: &str| match n {
+            "BUREAU_GOVEE_KEY" => Some(" SENTINEL-ENV ".to_string()),
+            "BUREAU_TRANSIT_KEY" => Some("  ".to_string()),
+            _ => None,
+        };
+        let text = secret_lines(&Secrets::new(Some(k), env)).join("\n");
+        assert!(text.contains("GitHub token   found (Credential Manager:"), "{text}");
+        assert!(text.contains("Govee API key  from $BUREAU_GOVEE_KEY"), "{text}");
+        assert!(text.contains("STM key        missing"), "only spaces: {text}");
+        assert!(text.contains("Transit key    missing"), "only spaces: {text}");
+        assert!(!text.contains("SENTINEL"), "{text}");
+        let none: Secrets<MemoryStore> = Secrets::new(None, |_| None);
+        assert!(secret_lines(&none)[0].contains("no keychain support"));
     }
 
     #[test]

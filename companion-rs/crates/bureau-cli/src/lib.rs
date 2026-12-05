@@ -26,8 +26,6 @@ pub mod transit_find;
 pub mod uptime_http;
 pub mod web_http;
 
-use bureau_core::secrets::secret_value;
-
 /// `20261205-143000`: the local time at `now` (UNIX seconds), for file names.
 pub fn local_stamp(now: f64) -> String {
     let wall =
@@ -64,19 +62,12 @@ pub fn os_name() -> &'static str {
     }
 }
 
-/// $BUREAU_GITHUB_TOKEN, else the keychain's `github-token`: lets the releases of a private
-/// repository be read. Never printed.
+/// The GitHub token ($BUREAU_GITHUB_TOKEN, else the keychain's `github-token`): the releases of
+/// the private repository need it, so every release check reads it, whether or not config.toml
+/// has `[github]` (only the GitHub tab needs that section). Never printed.
 pub fn github_token() -> String {
-    secret("github")
-}
-
-/// The value of a secret named in `bureau_core::secrets::SECRETS` ("transit", "stm", "github"):
-/// its environment variable, else the keychain; empty when neither has it. Never printed.
-pub fn secret(name: &str) -> String {
-    let Some(secret) = bureau_core::secrets::by_name(name) else {
-        return String::new();
-    };
-    let stored =
-        bureau_core::system_keyring().and_then(|k| k.get(secret.keyring_user).ok().flatten());
-    secret_value(bureau_core::secrets::env_secret(secret.env), stored)
+    bureau_core::secrets::system()
+        .value(&bureau_core::secrets::GITHUB)
+        .expose()
+        .to_string()
 }

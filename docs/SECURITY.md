@@ -254,6 +254,24 @@ Networks entered on the screen are kept in NVS (`wifi_store.c`, up to 5, SSID
 blob when forgotten. The Wi-Fi driver's own copy is kept in RAM only
 (`WIFI_STORAGE_RAM`). NVS is not encrypted (see "Physical access").
 
+## The companion's secrets
+
+The Rust companion reads every secret (board token, STM, Transit, GitHub and Govee keys) through
+one module, `bureau_core::secrets::Secrets`: its environment variable (`BUREAU_TOKEN`,
+`BUREAU_GITHUB_TOKEN`, …) beats the OS keychain, values are trimmed, and one that is empty or only
+spaces counts as not set. The settings window writes keys to the keychain and never reads one back.
+
+**The GitHub token and release checks (changed 2026-12-05).** The 2026-12-02 review
+(docs/REVIEW_2026-12-02.md, "Low — companion") noted that private-repo firmware updates got the
+GitHub token only when config.toml had a `[github]` section, while self-update read the keychain
+directly. The rule is now one rule for every release check (`bureau check-update`,
+`bureau self-update` and the tray app's update check): they always read the GitHub token,
+because the release repository is private and its releases can't be listed without it. Only the
+GitHub tab (the feed) needs `[github]`. The release client (`bureau-cli/src/github_http.rs`)
+puts the token only in the `Authorization` header of requests to `api.github.com` and drops it on
+any redirect to another host; it is never logged, and a computer with no token saved simply
+checks without one.
+
 ## Reporting
 
 Open a private security advisory on the GitHub repository rather than a public

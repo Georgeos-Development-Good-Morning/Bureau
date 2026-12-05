@@ -6,7 +6,10 @@ use std::path::Path;
 
 use rustls::pki_types::CertificateDer;
 
-use crate::secrets::{CredentialError, SECRETS, Token, Transport, parse_board_credential};
+use crate::keyring::CredentialStore;
+use crate::secrets::{
+    CredentialError, Secrets, Source, TOKEN, Token, Transport, parse_board_credential,
+};
 use crate::tls::{CertError, load_cert, sha256_hex};
 
 #[derive(Debug, Clone)]
@@ -81,20 +84,24 @@ pub fn resolve(
 
 /// The credentials saved on this computer (config folder + OS keychain).
 pub fn load(dir: &Path) -> Result<Credentials, LoadError> {
+    load_with(dir, &crate::secrets::system())
+}
+
+/// `load` with the given secrets: `$BUREAU_TOKEN`, else the keychain's `board-token` record,
+/// as the secrets module finds them (the keychain is not read when the variable is set).
+pub fn load_with<S: CredentialStore>(
+    dir: &Path,
+    secrets: &Secrets<S>,
+) -> Result<Credentials, LoadError> {
     let pin = load_cert(dir)?.map(|(_, der)| der);
-    // From memory: `take_env_secrets` removed it from the environment at startup.
-    let env_token = crate::secrets::env_secret(SECRETS[0].env);
-    let stored = if env_token.as_deref().is_some_and(|t| !t.is_empty()) {
-        None
-    } else {
-        match crate::system_keyring() {
-            Some(k) => k
-                .get(SECRETS[0].keyring_user)
-                .map_err(|e| LoadError::Keychain(e.to_string()))?,
-            None => None,
-        }
-    };
-    resolve(stored.as_deref(), pin, env_token)
+    let (value, source) = secrets
+        .find(&TOKEN)
+        .map_err(|e| LoadError::Keychain(e.to_string()))?;
+    match source {
+        Source::Env(_) => resolve(None, pin, Some(value.expose().to_string())),
+        Source::Keychain(_) => resolve(Some(value.expose()), pin, None),
+        Source::Missing => resolve(None, pin, None),
+    }
 }
 
 #[cfg(test)]
@@ -167,5 +174,28 @@ mod tests {
             Err(LoadError::NoToken)
         ));
         assert!(resolve(None, Some(cert()), Some("has space".into())).is_err());
+    }
+
+    #[test]
+    fn load_takes_the_token_from_the_secrets_module() {
+        use crate::keyring::{Keyring, MemoryStore};
+        let dir = tempfile::tempdir().unwrap();
+        crate::tls::save_cert(dir.path(), &cert()).unwrap();
+        let ring = || Keyring::new(MemoryStore::default(), crate::secrets::KEYRING_SERVICE);
+        // the keychain's record, with the certificate it names
+        let k = ring();
+        k.set("board-token", &tls_record(&sha256_hex(&cert()))).unwrap();
+        let creds = load_with(dir.path(), &Secrets::new(Some(k), |_| None)).unwrap();
+        assert_eq!(creds.token.expose(), "good-token");
+        // a variable (trimmed) beats it; one of only spaces is not set
+        let env = |v: &'static str| {
+            move |n: &str| (n == "BUREAU_TOKEN").then(|| v.to_string())
+        };
+        let creds = load_with(dir.path(), &Secrets::new(Some(ring()), env(" env-token "))).unwrap();
+        assert_eq!(creds.token.expose(), "env-token");
+        assert!(matches!(
+            load_with(dir.path(), &Secrets::new(Some(ring()), env("  "))),
+            Err(LoadError::NoToken)
+        ));
     }
 }

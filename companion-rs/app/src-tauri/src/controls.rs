@@ -125,6 +125,7 @@ mod tests {
     use crate::commands::Ctx;
     use crate::lifecycle::Runner;
     use bureau_core::keyring::{Keyring, MemoryStore};
+    use bureau_core::secrets::Secrets;
     use serde_json::json;
     use std::path::Path;
     use std::sync::Mutex;
@@ -149,9 +150,12 @@ mod tests {
         let ctx = Ctx {
             dir: dir.to_path_buf(),
             version: "0.3.0",
-            keyring: Keyring::new(
-                MemoryStore::default(),
-                bureau_core::secrets::KEYRING_SERVICE,
+            secrets: Secrets::new(
+                Some(Keyring::new(
+                    MemoryStore::default(),
+                    bureau_core::secrets::KEYRING_SERVICE,
+                )),
+                |_| None,
             ),
             controls: controls.clone(),
             update: Mutex::new(bureau_core::status::UpdateView::unknown()),
