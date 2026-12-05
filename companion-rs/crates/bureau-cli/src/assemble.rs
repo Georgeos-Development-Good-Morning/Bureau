@@ -15,19 +15,21 @@ use bureau_core::secrets::Token;
 use bureau_core::session::Extras;
 use bureau_core::shortcuts::{Shortcut, config_message, shortcuts};
 use bureau_core::throttle::WarnBudget;
+use bureau_providers::countdowns::{CountdownConfig, Countdowns, CountdownsFeed};
 use bureau_providers::dispatch::Dispatcher;
 use bureau_providers::flash::FlashLights;
 use bureau_providers::focus::system_focus;
 use bureau_providers::github::{Github, GithubConfig, GithubFeed};
 use bureau_providers::handler::CompanionHandler;
 use bureau_providers::lights::{Lights, LightsFeed};
+use bureau_providers::lyrics::{Lrclib, Lyrics, LyricsConfig, LyricsFeed};
 use bureau_providers::shortcut::ShortcutRunner;
 use bureau_providers::stm::{StmConfig, StmTransit};
 use bureau_providers::transit::{TransitApp, TransitAppConfig, TransitFeed, TransitRead};
 use bureau_providers::uptime::{Probe, Uptime, UptimeFeed, sites_from_table};
 use bureau_providers::web::{Clock, Service, SystemClock, WebGet};
 use bureau_providers::{
-    MediaFeed, MediaProvider, MediaState, StatsFeed, system_media, system_shortcuts,
+    MediaFeed, MediaProvider, MediaSent, MediaState, StatsFeed, system_media, system_shortcuts,
 };
 
 pub struct Parts {
@@ -64,6 +66,16 @@ pub struct Assembly {
     /// The Agenda tab's website checks (`[[sites]]`), None when there are none: no `uptime`
     /// capability.
     uptime: Option<Arc<Uptime>>,
+    /// Synced lyrics (`[media] lyrics = true`), None otherwise: no `media.lyrics` capability and
+    /// no request to LRCLIB. Built once: its cache and backoff outlive a session.
+    lyrics: Option<Arc<Lyrics>>,
+    /// What the media feed has sent the board, for the lyrics feed (kept across sessions, like
+    /// `state`; the media feed clears it when a session begins).
+    media_sent: MediaSent,
+    /// The Agenda tab's countdowns (`[countdowns]`), None when there is nothing to count down to:
+    /// no `countdowns` capability. Built once: the calendars' last copies and their retry timers
+    /// outlive a session.
+    countdowns: Option<Arc<Countdowns>>,
     /// Built once: its rate limiter and stuck-worker gates must outlive a session, or a board
     /// that reconnects after each burst would get fresh allowances. Only the media refresher
     /// (tied to a session's feeds) is swapped in by `parts`.
@@ -101,6 +113,13 @@ impl Assembly {
             github,
         );
         assembly.uptime = uptime;
+        assembly.lyrics = lyrics_source(cfg, dir, &plumbing);
+        assembly.countdowns = countdowns_source(cfg, &|| {
+            Ok((
+                Arc::new(crate::calendar_http::HttpCalendar::new()?) as Arc<dyn WebGet>,
+                Arc::new(SystemClock::new()) as Arc<dyn Clock>,
+            ))
+        });
         assembly
     }
 
@@ -185,6 +204,9 @@ impl Assembly {
             transit,
             github,
             uptime: None,
+            lyrics: None,
+            media_sent: MediaSent::default(),
+            countdowns: None,
             dispatcher,
             handler_warnings: Arc::default(),
             bad_messages: Arc::default(),
@@ -218,9 +240,21 @@ impl Assembly {
         }
         if let Some(media) = &self.media {
             let (media, signal, state) = (media.clone(), self.signal.clone(), self.state.clone());
+            let sent = self.media_sent.clone();
+            let has_media = media.capabilities().contains(&"media");
             specs.push(spec(move || {
-                Box::new(MediaFeed::new(media.clone(), signal.clone(), state.clone()))
+                Box::new(
+                    MediaFeed::new(media.clone(), signal.clone(), state.clone())
+                        .with_sent(sent.clone()),
+                )
             }));
+            // Lyrics follow what the media feed has sent; without media there is nothing to follow.
+            if let Some(lyrics) = &self.lyrics {
+                let (lyrics, sent) = (lyrics.clone(), self.media_sent.clone());
+                specs.push(spec(move || {
+                    Box::new(LyricsFeed::new(lyrics.clone(), sent.clone(), has_media))
+                }));
+            }
         }
         if let Some(lights) = &self.lights {
             let lights = lights.clone();
@@ -243,6 +277,12 @@ impl Assembly {
         if let Some(github) = &self.github {
             let github = github.clone();
             specs.push(spec(move || Box::new(GithubFeed::new(github.clone()))));
+        }
+        if let Some(countdowns) = &self.countdowns {
+            let countdowns = countdowns.clone();
+            specs.push(spec(move || {
+                Box::new(CountdownsFeed::new(countdowns.clone()))
+            }));
         }
         if let Some(uptime) = &self.uptime {
             let uptime = uptime.clone();
@@ -355,6 +395,77 @@ pub(crate) fn github_source(
             tracing::warn!("GitHub is off: {why}");
             None
         }
+    }
+}
+
+/// Synced lyrics: `[media] lyrics = true` in config.toml. None when it is off (no HTTPS client is
+/// built then, and LRCLIB is never asked). The cache is `lyrics-cache.json` in `dir`.
+pub(crate) fn lyrics_source(
+    cfg: &Config,
+    dir: &Path,
+    plumbing: &dyn Fn(Service) -> Plumbing,
+) -> Option<Arc<Lyrics>> {
+    let config = LyricsConfig::from_table(&cfg.rest, dir);
+    if !config.enabled {
+        return None;
+    }
+    match plumbing(Service::Lrclib) {
+        Ok((web, clock)) => Some(Arc::new(Lyrics::new(
+            &config,
+            Box::new(Lrclib::new(web)),
+            clock,
+        ))),
+        Err(why) => {
+            tracing::warn!("lyrics are off: {why}");
+            None
+        }
+    }
+}
+
+/// The countdowns of `[countdowns]`: None when there is no calendar address and no date (no HTTPS
+/// client is built then).
+pub(crate) fn countdowns_source(
+    cfg: &Config,
+    plumbing: &dyn Fn() -> Plumbing,
+) -> Option<Arc<Countdowns>> {
+    let mut notes = Vec::new();
+    let config = CountdownConfig::from_table(&cfg.rest, &mut notes);
+    for note in notes {
+        tracing::warn!("{note}");
+    }
+    if config.urls.is_empty() && config.events.is_empty() {
+        return None;
+    }
+    // Dates written in config.toml need no network: only a feed address asks for a client.
+    let (web, clock) = if config.urls.is_empty() {
+        let web: Arc<dyn WebGet> = Arc::new(NoWeb);
+        (web, Arc::new(SystemClock::new()) as Arc<dyn Clock>)
+    } else {
+        match plumbing() {
+            Ok(p) => p,
+            Err(why) => {
+                tracing::warn!("the calendar feeds are off: {why}");
+                return None;
+            }
+        }
+    };
+    Some(Arc::new(Countdowns::new(config, web, clock)))
+}
+
+/// The web for a countdowns list with no calendar address: never asked.
+struct NoWeb;
+
+impl WebGet for NoWeb {
+    fn get(
+        &self,
+        _url: &str,
+        _headers: &[(&str, &str)],
+        _max_bytes: usize,
+        _timeout: std::time::Duration,
+    ) -> Result<Vec<u8>, bureau_providers::web::WebError> {
+        Err(bureau_providers::web::WebError::Failed(
+            "no web door here".into(),
+        ))
     }
 }
 
@@ -990,6 +1101,150 @@ url = \"https://example.com\"
         assert_eq!(
             serde_json::Value::Object(payload),
             json!({"sites": [{"name": "example.com", "up": true, "state": "up", "ms": 7}]})
+        );
+    }
+    // ---- lyrics and countdowns ----------------------------------------------------------
+
+    use bureau_core::actions::{ActionError, MediaCommand};
+    use bureau_providers::NowPlaying;
+
+    /// A player that says `media` and nothing is playing.
+    struct Player;
+
+    impl MediaProvider for Player {
+        fn capabilities(&self) -> Vec<&'static str> {
+            vec!["media"]
+        }
+        fn now_playing(&self) -> NowPlaying {
+            NowPlaying::default()
+        }
+        fn control(&self, _c: MediaCommand) -> Result<(), ActionError> {
+            Ok(())
+        }
+    }
+
+    fn lyrics_for(text: &str) -> (Option<Arc<Lyrics>>, Vec<Service>) {
+        let cfg = parse(text).unwrap();
+        let built = std::cell::RefCell::new(Vec::new());
+        let got = lyrics_source(&cfg, Path::new("."), &|service| {
+            built.borrow_mut().push(service);
+            Ok((
+                Arc::new(NoWeb) as Arc<dyn WebGet>,
+                Arc::new(SystemClock::new()) as Arc<dyn Clock>,
+            ))
+        });
+        (got, built.into_inner())
+    }
+
+    #[test]
+    fn lyrics_are_off_unless_the_setting_is_true_and_then_only_lrclibs_door_is_made() {
+        for off in [
+            "",
+            "[media]\n",
+            "[media]\nlyrics = false\n",
+            "[media]\nlyrics = \"yes\"\n",
+        ] {
+            let (none, built) = lyrics_for(off);
+            assert!(none.is_none() && built.is_empty(), "{off:?}");
+        }
+        let (some, built) = lyrics_for("[media]\nlyrics = true\n");
+        assert!(some.is_some_and(|l| l.enabled()));
+        assert_eq!(built, [Service::Lrclib]);
+        let none = lyrics_source(
+            &parse("[media]\nlyrics = true\n").unwrap(),
+            Path::new("."),
+            &|_| Err("no client".into()),
+        );
+        assert!(none.is_none(), "no HTTPS client: no lyrics, no crash");
+    }
+
+    fn assembly_with(text: &str, media: bool, lyrics: bool) -> Assembly {
+        let cfg = parse(text).unwrap();
+        let player: Option<Arc<dyn MediaProvider>> = media.then(|| Arc::new(Player) as _);
+        let mut asm = Assembly::with_parts(
+            None,
+            &cfg,
+            Path::new("."),
+            player,
+            None,
+            Arc::new(NoFocus),
+            None,
+            None,
+        );
+        if lyrics {
+            asm.lyrics = lyrics_source(&cfg, Path::new("."), &|_| {
+                Ok((
+                    Arc::new(NoWeb) as Arc<dyn WebGet>,
+                    Arc::new(SystemClock::new()) as Arc<dyn Clock>,
+                ))
+            });
+        }
+        asm
+    }
+
+    #[test]
+    fn media_lyrics_is_advertised_only_with_the_setting_and_a_player() {
+        let on = "[media]\nlyrics = true\n";
+        assert_eq!(
+            caps_of(&assembly_with(on, true, true)),
+            ["media", "media.art", "media.lyrics"]
+        );
+        assert_eq!(
+            caps_of(&assembly_with("", true, true)),
+            ["media", "media.art"]
+        );
+        assert!(
+            caps_of(&assembly_with(on, false, true)).is_empty(),
+            "no media here: no lyrics either"
+        );
+    }
+
+    fn countdowns_for(text: &str) -> (Option<Arc<Countdowns>>, bool) {
+        let cfg = parse(text).unwrap();
+        let built = Cell::new(false);
+        let got = countdowns_source(&cfg, &|| {
+            built.set(true);
+            Ok((
+                Arc::new(NoWeb) as Arc<dyn WebGet>,
+                Arc::new(SystemClock::new()) as Arc<dyn Clock>,
+            ))
+        });
+        (got, built.get())
+    }
+
+    #[test]
+    fn countdowns_need_a_feed_or_a_date_and_a_client_only_for_a_feed() {
+        let (none, built) = countdowns_for("");
+        assert!(none.is_none() && !built);
+        let (none, built) = countdowns_for("[countdowns]\ndays = 30\n");
+        assert!(none.is_none() && !built, "nothing to count down to");
+        let (none, _) = countdowns_for("[[countdowns.events]]\ntitle = \"x\"\n");
+        assert!(none.is_none(), "an event without a date is left out");
+        let (dates, built) = countdowns_for(
+            "[countdowns]\ndays = 2000000\n[[countdowns.events]]\ntitle = \"Launch\"\ndate = 2999-12-15\n",
+        );
+        assert!(dates.is_some() && !built, "dates need no network");
+        let (feed, built) = countdowns_for("[countdowns]\nurls = [\"https://x/a.ics\"]\n");
+        assert!(feed.is_some() && built);
+        let mut asm = with_config("", None);
+        asm.countdowns = dates;
+        assert_eq!(caps_of(&asm), ["countdowns"]);
+        use bureau_core::feed::Feed;
+        let mut f =
+            bureau_providers::countdowns::CountdownsFeed::new(asm.countdowns.clone().unwrap());
+        let p = f.read().unwrap().unwrap();
+        let event = &p["events"][0];
+        assert_eq!(
+            (event["title"].as_str(), event["date"].as_str()),
+            (Some("Launch"), Some("2999-12-15"))
+        );
+        let none = countdowns_source(
+            &parse("[countdowns]\nurls = [\"https://x\"]\n").unwrap(),
+            &|| Err("no client".into()),
+        );
+        assert!(
+            none.is_none(),
+            "no HTTPS client: no calendar feeds, no crash"
         );
     }
 }

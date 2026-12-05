@@ -1,0 +1,1354 @@
+//! Synced lyrics for the Music page, from LRCLIB (https://lrclib.net). Opt-in (lyrics.py).
+//!
+//! Off unless config.toml has `[media]` `lyrics = true`. When it is on, the artist, title, album
+//! and length of the track that is playing are sent to lrclib.net (over HTTPS) to look its lyrics
+//! up; nothing else leaves the computer. With it off, nothing here ever touches the network.
+//!
+//! - `parse_lrc`: LRC text -> timed lines (several timestamps per line, `[offset:]`, metadata tags
+//!   ignored). `line_at`: the line being sung at a position.
+//! - `LyricsStore`: what was found, per track: in memory and in a small file next to config.toml
+//!   (the same file as the Python companion's), least recently used first out (`MAX_TRACKS`). A
+//!   track with no synced lyrics is remembered too (`MISS_TTL_S`), so it is not asked about again
+//!   at every play.
+//! - `Lrclib`: the two requests (`/api/get`, then `/api/search`), over a `WebGet`.
+//! - `Lyrics`: the three together, blocking, with a backoff after a network error so a flaky link
+//!   is not hammered.
+//! - `LyricsFeed`: the line being sung and the next, sent when the line changes, kept in step with
+//!   what the media feed has *sent* (`MediaSent`).
+//!
+//! Only *synced* lyrics are used. Instrumental tracks and tracks with plain (unsynced) lyrics
+//! only show nothing: there is no line to follow, and a plain first line would just sit there.
+
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Receiver, TryRecvError};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use bureau_core::atomic;
+use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::protocol::Welcome;
+use bureau_core::text::{clip_utf8, printable};
+use serde_json::{Value, json};
+
+use crate::media::MediaSent;
+use crate::web::{Backoff, Clock, WebError, WebGet};
+
+pub const API: &str = "https://lrclib.net/api";
+/// No repo URL: it moves, and nothing personal.
+pub const USER_AGENT: &str = concat!("Bureau desk display (lyrics) ", env!("CARGO_PKG_VERSION"));
+/// Tracks kept on disk; the least recently used go first.
+pub const MAX_TRACKS: usize = 200;
+/// A track with no synced lyrics is looked up again after this.
+pub const MISS_TTL_S: f64 = 7.0 * 86400.0;
+/// ...and found lyrics are refreshed this often (they get corrected upstream).
+pub const FOUND_TTL_S: f64 = 90.0 * 86400.0;
+/// Lines per track.
+pub const MAX_LINES: usize = 600;
+/// Per lyric line kept (the board cuts it again to what it shows).
+pub const MAX_LINE_BYTES: usize = 200;
+pub const MAX_CACHE_BYTES: usize = 2 * MAX_TRACKS * MAX_LINES * (MAX_LINE_BYTES + 32);
+/// A lrclib reply is a few KB; this is generous.
+pub const MAX_REPLY_BYTES: usize = 512 * 1024;
+/// A search hit this far from the track's length is another recording.
+pub const DURATION_SLACK_S: f64 = 3.0;
+pub const TIMEOUT: Duration = Duration::from_secs(10);
+pub const ERROR_RETRY_S: f64 = 30.0;
+pub const ERROR_CAP_S: f64 = 15.0 * 60.0;
+pub const FILE_VERSION: i64 = 1;
+/// "used" is for eviction: no need to write it at every play.
+const USED_REFRESH_S: f64 = 3600.0;
+
+/// feeds.py LYRICS_PERIOD_S: how late a lyric line can be (it is sent only when the line changes).
+pub const PERIOD: Duration = Duration::from_millis(250);
+/// What is sent of a line (the board shows two lines of it at most).
+pub const LINE_BYTES: usize = 150;
+/// The player's position is whole seconds (cut, not rounded): half a second on average.
+const HEAD_S: f64 = 0.5;
+
+/// (start, text): seconds into the track.
+pub type Line = (f64, String);
+
+// ---- config --------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LyricsConfig {
+    pub enabled: bool,
+    /// None: in memory only.
+    pub cache: Option<PathBuf>,
+}
+
+impl LyricsConfig {
+    /// `[media]` `lyrics = true` (only the boolean true turns it on) in config.toml; the cache is
+    /// `lyrics-cache.json` in the config folder.
+    pub fn from_table(rest: &toml::Table, dir: &Path) -> Self {
+        let on = rest
+            .get("media")
+            .and_then(|m| m.get("lyrics"))
+            .and_then(toml::Value::as_bool)
+            == Some(true);
+        Self {
+            enabled: on,
+            cache: on.then(|| dir.join("lyrics-cache.json")),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TrackId {
+    pub artist: String,
+    pub title: String,
+    pub album: String,
+    pub duration_s: i64,
+}
+
+impl TrackId {
+    pub fn new(artist: &str, title: &str, album: &str, duration_s: i64) -> Self {
+        Self {
+            artist: artist.into(),
+            title: title.into(),
+            album: album.into(),
+            duration_s,
+        }
+    }
+
+    pub fn key(&self) -> String {
+        format!(
+            "{}\u{1f}{}\u{1f}{}",
+            self.artist.trim().to_lowercase(),
+            self.title.trim().to_lowercase(),
+            self.duration_s
+        )
+    }
+}
+
+// ---- LRC -----------------------------------------------------------------------------------------
+
+/// `<open>m:ss<.f><close>` at `pos` (m: 1-3 digits, ss: 1-2, f: 1-3, separated by `.` or `:`):
+/// the seconds it names and where it ends.
+fn stamp(b: &[u8], pos: usize, open: u8, close: u8) -> Option<(f64, usize)> {
+    fn digits(b: &[u8], from: usize, max: usize) -> Option<(usize, usize)> {
+        let n = b[from.min(b.len())..]
+            .iter()
+            .take(max)
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        (n > 0).then_some((from, from + n))
+    }
+    let num = |(from, to): (usize, usize)| -> f64 {
+        std::str::from_utf8(&b[from..to])
+            .ok()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0)
+    };
+    if b.get(pos) != Some(&open) {
+        return None;
+    }
+    let minutes = digits(b, pos + 1, 3)?;
+    if b.get(minutes.1) != Some(&b':') {
+        return None;
+    }
+    let seconds = digits(b, minutes.1 + 1, 2)?;
+    let mut end = seconds.1;
+    let mut frac = 0.0;
+    if matches!(b.get(end), Some(b'.' | b':'))
+        && let Some(f) = digits(b, end + 1, 3)
+    {
+        frac = num(f) / 10f64.powi((f.1 - f.0) as i32);
+        end = f.1;
+    }
+    (b.get(end) == Some(&close)).then(|| (num(minutes) * 60.0 + num(seconds) + frac, end + 1))
+}
+
+/// `[ar:Band]`: a metadata tag (name letters or `#`, a value with no `]`) and nothing else on
+/// the line.
+fn tag(raw: &str) -> Option<(&str, &str)> {
+    let inner = raw.strip_prefix('[')?.strip_suffix(']')?;
+    let (name, value) = inner.split_once(':')?;
+    (!name.is_empty()
+        && name.bytes().all(|c| c.is_ascii_alphabetic() || c == b'#')
+        && !value.contains(']'))
+    .then_some((name, value))
+}
+
+/// Timed lines, in time order. `[mm:ss.xx] text`; a line with several stamps (a chorus) is
+/// repeated at each; `[offset:+500]` (ms; positive = the lyrics come sooner) is applied; the other
+/// `[ar:...]` tags and per-word `<mm:ss.xx>` stamps are dropped. Lines with no stamp are ignored.
+pub fn parse_lrc(text: &str) -> Vec<Line> {
+    let mut offset = 0.0;
+    let mut out: Vec<Line> = Vec::new();
+    for raw in text.split(['\n', '\r']) {
+        let raw = raw.trim();
+        if let Some((name, value)) = tag(raw) {
+            if name.eq_ignore_ascii_case("offset")
+                && let Ok(ms) = value.trim().parse::<i64>()
+            {
+                offset = ms as f64 / 1000.0;
+            }
+            continue;
+        }
+        let b = raw.as_bytes();
+        let mut stamps = Vec::new();
+        let mut pos = 0;
+        while let Some((seconds, end)) = stamp(b, pos, b'[', b']') {
+            stamps.push(seconds);
+            pos = end;
+        }
+        if stamps.is_empty() {
+            continue;
+        }
+        let rest = &raw[pos..];
+        let mut words = String::with_capacity(rest.len());
+        let mut chars = rest.char_indices().peekable();
+        while let Some((i, c)) = chars.next() {
+            if c == '<'
+                && let Some((_, end)) = stamp(rest.as_bytes(), i, b'<', b'>')
+            {
+                while chars.next_if(|(j, _)| *j < end).is_some() {}
+                continue;
+            }
+            words.push(c);
+        }
+        let shown = printable(&words, usize::MAX);
+        let line = clip_utf8(shown.trim(), MAX_LINE_BYTES).to_string();
+        out.extend(stamps.iter().map(|s| ((s - offset).max(0.0), line.clone())));
+    }
+    out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    out.truncate(MAX_LINES);
+    out
+}
+
+/// (the line being sung at `position`, the next one with words). Before the first line the
+/// current one is blank and the next is the first; after the last the next is blank.
+pub fn line_at(lines: &[Line], position: f64) -> (String, String) {
+    let after = lines.partition_point(|(t, _)| *t <= position);
+    let current = after
+        .checked_sub(1)
+        .map(|i| lines[i].1.clone())
+        .unwrap_or_default();
+    let next = lines[after..]
+        .iter()
+        .map(|(_, text)| text)
+        .find(|text| !text.is_empty())
+        .cloned()
+        .unwrap_or_default();
+    (current, next)
+}
+
+// ---- the cache -----------------------------------------------------------------------------------
+
+struct Item {
+    at: f64,
+    used: f64,
+    /// None: no synced lyrics.
+    lines: Option<Vec<Line>>,
+}
+
+/// track key -> lines (or None: no synced lyrics). `get` returns (known, lines).
+pub struct LyricsStore {
+    path: Option<PathBuf>,
+    clock: Arc<dyn Clock>,
+    items: Mutex<Vec<(String, Item)>>,
+}
+
+fn finite(value: Option<&Value>) -> Option<f64> {
+    value?.as_f64().filter(|n| n.is_finite())
+}
+
+impl LyricsStore {
+    pub fn new(path: Option<PathBuf>, clock: Arc<dyn Clock>) -> Self {
+        let store = Self {
+            path,
+            clock,
+            items: Mutex::default(),
+        };
+        store.load();
+        store
+    }
+
+    fn items(&self) -> std::sync::MutexGuard<'_, Vec<(String, Item)>> {
+        self.items.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn load(&self) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let read = || -> std::io::Result<Option<Vec<u8>>> {
+            use std::io::Read;
+            atomic::refuse_link(path)?;
+            let mut data = Vec::new();
+            std::fs::File::open(path)?
+                .take(MAX_CACHE_BYTES as u64 + 1)
+                .read_to_end(&mut data)?;
+            Ok((data.len() <= MAX_CACHE_BYTES).then_some(data))
+        };
+        let data = match read() {
+            Ok(Some(data)) => data,
+            Ok(None) => return,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return,
+            Err(e) => {
+                tracing::warn!("lyrics cache not read ({e}); starting empty");
+                return;
+            }
+        };
+        let raw: Value = match serde_json::from_slice(&data) {
+            Ok(v) => v,
+            Err(e) => {
+                tracing::warn!("lyrics cache not read ({e}); starting empty");
+                return;
+            }
+        };
+        if raw.get("v").and_then(Value::as_i64) != Some(FILE_VERSION) {
+            return;
+        }
+        let Some(tracks) = raw.get("tracks").and_then(Value::as_object) else {
+            return;
+        };
+        let mut items = Vec::new();
+        for (key, item) in tracks.iter().take(MAX_TRACKS) {
+            let Some(item) = item.as_object() else {
+                continue;
+            };
+            let (Some(at), Some(used)) = (finite(item.get("at")), finite(item.get("used"))) else {
+                continue;
+            };
+            let lines = match item.get("lines") {
+                None | Some(Value::Null) => None,
+                Some(Value::Array(list)) => {
+                    let mut clean: Vec<Line> = list
+                        .iter()
+                        .take(MAX_LINES)
+                        .filter_map(|pair| {
+                            let pair = pair.as_array().filter(|p| p.len() == 2)?;
+                            let text = pair[1].as_str()?;
+                            let when = finite(pair.first()).filter(|w| *w >= 0.0)?;
+                            Some((when, text.to_string()))
+                        })
+                        .collect();
+                    clean
+                        .sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                    Some(clean)
+                }
+                Some(_) => continue,
+            };
+            items.push((key.clone(), Item { at, used, lines }));
+        }
+        *self.items() = items;
+    }
+
+    /// (known, lines): known false when the track was never looked up or the answer is too old.
+    pub fn get(&self, key: &str) -> (bool, Option<Vec<Line>>) {
+        let now = self.clock.now();
+        let mut items = self.items();
+        let Some(i) = items.iter().position(|(k, _)| k == key) else {
+            return (false, None);
+        };
+        let item = &mut items[i].1;
+        let ttl = if item.lines.is_none() {
+            MISS_TTL_S
+        } else {
+            FOUND_TTL_S
+        };
+        if now - item.at > ttl {
+            items.remove(i);
+            return (false, None);
+        }
+        let lines = item.lines.clone();
+        if now - item.used > USED_REFRESH_S {
+            item.used = now;
+            self.save(&items);
+        }
+        (true, lines)
+    }
+
+    pub fn put(&self, key: &str, lines: Option<Vec<Line>>) {
+        let now = self.clock.now();
+        let mut items = self.items();
+        let item = Item {
+            at: now,
+            used: now,
+            lines,
+        };
+        match items.iter_mut().find(|(k, _)| k == key) {
+            Some(slot) => slot.1 = item,
+            None => items.push((key.to_string(), item)),
+        }
+        if items.len() > MAX_TRACKS {
+            // The least recently used go first (ties: the older entry).
+            let mut order: Vec<usize> = (0..items.len()).collect();
+            order.sort_by(|a, b| {
+                items[*a]
+                    .1
+                    .used
+                    .partial_cmp(&items[*b].1.used)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let mut gone: Vec<usize> = order.into_iter().take(items.len() - MAX_TRACKS).collect();
+            gone.sort_unstable_by(|a, b| b.cmp(a));
+            for i in gone {
+                items.remove(i);
+            }
+        }
+        self.save(&items);
+    }
+
+    pub fn len(&self) -> usize {
+        self.items().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    fn save(&self, items: &[(String, Item)]) {
+        let Some(path) = &self.path else {
+            return;
+        };
+        let tracks: serde_json::Map<String, Value> = items
+            .iter()
+            .map(|(k, i)| {
+                let lines = i.lines.as_ref().map_or(Value::Null, |l| {
+                    Value::Array(l.iter().map(|(t, s)| json!([t, s])).collect())
+                });
+                (
+                    k.clone(),
+                    json!({"at": i.at, "used": i.used, "lines": lines}),
+                )
+            })
+            .collect();
+        let data = json!({"v": FILE_VERSION, "tracks": tracks});
+        let written = atomic::refuse_link(path)
+            .and_then(|()| atomic::write(path, data.to_string().as_bytes()));
+        if let Err(e) = written {
+            tracing::debug!("lyrics cache not written: {e}");
+        }
+    }
+}
+
+// ---- LRCLIB --------------------------------------------------------------------------------------
+
+/// Where lyrics come from. `Err`: trouble (network, bad reply); `Ok(None)`: none for this track.
+pub trait LyricsSource: Send + Sync {
+    fn find(&self, track: &TrackId) -> Result<Option<Vec<Line>>, String>;
+}
+
+pub struct Lrclib {
+    web: Arc<dyn WebGet>,
+}
+
+/// The track's synced lyrics text in one LRCLIB record, if it has any.
+fn synced(hit: &Value) -> Option<&str> {
+    let hit = hit.as_object()?;
+    let instrumental = match hit.get("instrumental") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(Value::Number(n)) => n.as_f64() != Some(0.0),
+        Some(Value::String(s)) => !s.is_empty(),
+        Some(Value::Array(a)) => !a.is_empty(),
+        Some(Value::Object(o)) => !o.is_empty(),
+    };
+    if instrumental {
+        return None;
+    }
+    hit.get("syncedLyrics")
+        .and_then(Value::as_str)
+        .filter(|t| !t.is_empty())
+}
+
+impl Lrclib {
+    pub fn new(web: Arc<dyn WebGet>) -> Self {
+        Self { web }
+    }
+
+    /// `Ok(None)` is a 404: "not found", not trouble. Empty and zero parameters are left out.
+    fn json(&self, path: &str, params: &[(&str, String)]) -> Result<Option<Value>, String> {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        for (name, value) in params {
+            if !value.is_empty() && value != "0" {
+                query.append_pair(name, value);
+            }
+        }
+        let url = format!("{API}/{path}?{}", query.finish());
+        match self.web.get(
+            &url,
+            &[("User-Agent", USER_AGENT)],
+            MAX_REPLY_BYTES,
+            TIMEOUT,
+        ) {
+            Ok(body) => serde_json::from_slice(&body)
+                .map(Some)
+                .map_err(|_| "LRCLIB's reply is not JSON".to_string()),
+            Err(WebError::Status(404)) => Ok(None),
+            Err(e) => Err(e.to_string()),
+        }
+    }
+}
+
+impl LyricsSource for Lrclib {
+    fn find(&self, track: &TrackId) -> Result<Option<Vec<Line>>, String> {
+        let mut hits: Vec<Value> = Vec::new();
+        if !track.album.is_empty() && track.duration_s != 0 {
+            let exact = self.json(
+                "get",
+                &[
+                    ("artist_name", track.artist.clone()),
+                    ("track_name", track.title.clone()),
+                    ("album_name", track.album.clone()),
+                    ("duration", track.duration_s.to_string()),
+                ],
+            )?;
+            hits.extend(exact);
+        }
+        if !hits.iter().any(|h| synced(h).is_some()) {
+            let found = self.json(
+                "search",
+                &[
+                    ("artist_name", track.artist.clone()),
+                    ("track_name", track.title.clone()),
+                ],
+            )?;
+            hits = match found {
+                Some(Value::Array(list)) => list,
+                _ => Vec::new(),
+            };
+            if track.duration_s != 0 {
+                let length = track.duration_s as f64;
+                let off = |h: &Value| {
+                    (h.get("duration").and_then(Value::as_f64)).map(|d| (d - length).abs())
+                };
+                hits.retain(|h| h.is_object() && off(h).is_some_and(|o| o <= DURATION_SLACK_S));
+                hits.sort_by(|a, b| {
+                    off(a)
+                        .partial_cmp(&off(b))
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            }
+        }
+        for hit in &hits {
+            if let Some(text) = synced(hit) {
+                let lines = parse_lrc(text);
+                if lines.iter().any(|(_, s)| !s.is_empty()) {
+                    return Ok(Some(lines));
+                }
+            }
+        }
+        Ok(None)
+    }
+}
+
+// ---- all three -----------------------------------------------------------------------------------
+
+/// `lookup(track)`: blocking. -> (done, lines): done false = could not ask now (error or backing
+/// off; try again later); lines None = this track has no synced lyrics.
+pub struct Lyrics {
+    enabled: bool,
+    source: Box<dyn LyricsSource>,
+    store: LyricsStore,
+    backoff: Mutex<Backoff>,
+    clock: Arc<dyn Clock>,
+}
+
+impl Lyrics {
+    pub fn new(
+        config: &LyricsConfig,
+        source: Box<dyn LyricsSource>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let cache = config.enabled.then(|| config.cache.clone()).flatten();
+        Self {
+            enabled: config.enabled,
+            source,
+            store: LyricsStore::new(cache, clock.clone()),
+            backoff: Mutex::new(Backoff::new(0.0, ERROR_RETRY_S, ERROR_CAP_S)),
+            clock,
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// False while backing off after an error: do not start a lookup.
+    pub fn ready(&self) -> bool {
+        self.backoff().ready(self.clock.mono())
+    }
+
+    fn backoff(&self) -> std::sync::MutexGuard<'_, Backoff> {
+        self.backoff.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn lookup(&self, track: &TrackId) -> (bool, Option<Vec<Line>>) {
+        if !self.enabled || track.title.is_empty() {
+            return (true, None);
+        }
+        let key = track.key();
+        let (known, lines) = self.store.get(&key);
+        if known {
+            return (true, lines);
+        }
+        if !self.ready() {
+            return (false, None);
+        }
+        match self.source.find(track) {
+            Ok(lines) => {
+                self.backoff().success(self.clock.mono());
+                self.store.put(&key, lines.clone());
+                (true, lines)
+            }
+            Err(why) => {
+                // network, bad JSON, a reply that is too big: not cached
+                let delay = self.backoff().failure(self.clock.mono());
+                tracing::info!("lyrics lookup failed ({why}); next try in {delay:.0} s");
+                (false, None)
+            }
+        }
+    }
+}
+
+// ---- the feed ------------------------------------------------------------------------------------
+
+type Resolved = (bool, Option<Vec<Line>>);
+
+struct Job {
+    key: String,
+    done: Receiver<Resolved>,
+}
+
+/// The line of lyrics being sung and the next one, sent when the line changes (feeds.py
+/// `LyricsFeed`).
+///
+/// The board is dumb: it shows what it is given. The position comes from the media feed's last
+/// *sent* message plus the time since (the player is only read every second or two), so lines
+/// change within `PERIOD` of when they should. Only runs when `[media] lyrics = true`; with it off
+/// the capability is not advertised and nothing here touches the network. The lookup runs on a
+/// worker of its own, one at a time, so a read never waits for it.
+pub struct LyricsFeed {
+    lyrics: Arc<Lyrics>,
+    sent: MediaSent,
+    /// This machine can read what is playing (the `media` capability).
+    media: bool,
+    now: Arc<dyn Fn() -> Instant + Send + Sync>,
+    key: Option<String>,
+    /// Of the current track; empty: none (yet).
+    lines: Vec<Line>,
+    resolved: bool,
+    job: Option<Job>,
+}
+
+impl LyricsFeed {
+    pub fn new(lyrics: Arc<Lyrics>, sent: MediaSent, media: bool) -> Self {
+        Self::with_clock(lyrics, sent, media, Arc::new(Instant::now))
+    }
+
+    pub fn with_clock(
+        lyrics: Arc<Lyrics>,
+        sent: MediaSent,
+        media: bool,
+        now: Arc<dyn Fn() -> Instant + Send + Sync>,
+    ) -> Self {
+        Self {
+            lyrics,
+            sent,
+            media,
+            now,
+            key: None,
+            lines: Vec::new(),
+            resolved: false,
+            job: None,
+        }
+    }
+
+    /// Starts the lookup on the runtime's blocking pool (the web door needs its runtime), or on a
+    /// thread of its own where there is none (tests).
+    fn start(&mut self, track: TrackId, key: String) {
+        let (tx, done) = mpsc::channel();
+        let lyrics = self.lyrics.clone();
+        let work = move || {
+            let result = catch_unwind(AssertUnwindSafe(|| lyrics.lookup(&track)));
+            let _ = tx.send(result.unwrap_or((false, None)));
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn_blocking(work);
+            }
+            Err(_) => {
+                std::thread::spawn(work);
+            }
+        }
+        self.job = Some(Job { key, done });
+    }
+}
+
+impl Feed for LyricsFeed {
+    fn name(&self) -> &'static str {
+        "lyrics"
+    }
+
+    fn policy(&self) -> Policy {
+        Policy {
+            steady: true,
+            ..Policy::new(PERIOD)
+        }
+    }
+
+    fn capabilities(&self) -> Vec<&'static str> {
+        if self.lyrics.enabled() && self.media {
+            vec!["media.lyrics"]
+        } else {
+            Vec::new()
+        }
+    }
+
+    fn begin(&mut self, _welcome: &Welcome) {
+        self.key = None;
+        self.lines.clear();
+        self.resolved = false;
+    }
+
+    fn read(&mut self) -> Result<Option<Payload>, String> {
+        let sent = self.sent.get();
+        let track = sent.as_ref().and_then(|s| {
+            let (title, artist) = (s.title.as_deref()?, s.artist.as_deref()?);
+            (!title.is_empty() && !artist.is_empty()).then(|| {
+                TrackId::new(
+                    artist,
+                    title,
+                    s.album.as_deref().unwrap_or(""),
+                    s.duration_s,
+                )
+            })
+        });
+        let key = track.as_ref().map(TrackId::key);
+        if key != self.key {
+            // a new track: nothing known about it yet
+            self.key = key.clone();
+            self.lines.clear();
+            self.resolved = false;
+        }
+        if let Some(job) = &self.job {
+            let answer = match job.done.try_recv() {
+                Ok(answer) => Some(answer),
+                Err(TryRecvError::Empty) => None,
+                Err(TryRecvError::Disconnected) => Some((false, None)),
+            };
+            if let Some((resolved, lines)) = answer {
+                let job = self.job.take();
+                if job.is_some_and(|j| Some(&j.key) == self.key.as_ref()) {
+                    self.resolved = resolved;
+                    self.lines = lines.unwrap_or_default();
+                }
+            }
+        }
+        if let (Some(track), Some(key)) = (track, key)
+            && !self.resolved
+            && self.job.is_none()
+            && self.lyrics.ready()
+        {
+            self.start(track, key);
+        }
+        let (mut line, mut next) = (String::new(), String::new());
+        if let (false, Some(sent)) = (self.lines.is_empty(), &sent) {
+            let mut position = sent.position_s as f64;
+            if sent.playing {
+                position += (self.now)()
+                    .saturating_duration_since(sent.at)
+                    .as_secs_f64()
+                    + HEAD_S;
+            }
+            let (current, upcoming) = line_at(&self.lines, position);
+            line = clip_utf8(&current, LINE_BYTES).to_string();
+            next = clip_utf8(&upcoming, LINE_BYTES).to_string();
+        }
+        let mut payload = Payload::new();
+        payload.insert("line".into(), line.into());
+        payload.insert("next".into(), next.into());
+        Ok(Some(payload))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::media::SentMedia;
+    use crate::web::fakes::{FakeClock, FakeWeb};
+
+    const LRC: &str = "[ar:Band]
+[ti:Song]
+[offset:+0]
+[00:01.00]one
+[00:03.50]two
+[00:05.00][00:09.00]chorus <00:05.20>word
+[00:07]
+[00:11.123]last
+no stamp here
+";
+
+    fn l(t: f64, s: &str) -> Line {
+        (t, s.to_string())
+    }
+
+    #[test]
+    fn the_lrc_parser_reads_stamps_choruses_and_word_times() {
+        assert_eq!(
+            parse_lrc(LRC),
+            vec![
+                l(1.0, "one"),
+                l(3.5, "two"),
+                l(5.0, "chorus word"),
+                l(7.0, ""),
+                l(9.0, "chorus word"),
+                l(11.123, "last"),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_lrc_offset_and_odd_input() {
+        assert_eq!(parse_lrc("[offset:500]\n[00:02.00]a"), vec![l(1.5, "a")]);
+        assert_eq!(parse_lrc("[offset:-500]\n[00:02.00]a"), vec![l(2.5, "a")]);
+        assert_eq!(parse_lrc("[offset:5000]\n[00:02.00]a"), vec![l(0.0, "a")]);
+        assert_eq!(parse_lrc("[offset:oops]\n[00:02.5]a"), vec![l(2.5, "a")]);
+        assert!(parse_lrc("").is_empty() && parse_lrc("just words").is_empty());
+        assert_eq!(
+            parse_lrc("[00:01.50]x\n[00:01.5]y"),
+            vec![l(1.5, "x"), l(1.5, "y")],
+            "the same time keeps the order"
+        );
+        // too many digits is not a stamp; colon and dot both separate the fraction
+        assert!(parse_lrc("[00:01.1234]x").is_empty());
+        assert_eq!(parse_lrc("[01:02:50]x"), vec![l(62.5, "x")]);
+        assert_eq!(
+            parse_lrc("[00:01.00]  spaced \u{200b}out  "),
+            vec![l(1.0, "spaced out")]
+        );
+        let long = &parse_lrc(&format!("[00:01.00]{}", "é".repeat(500)))[0].1;
+        assert!(long.len() <= MAX_LINE_BYTES && !long.is_empty());
+        let many: String = (0..5000)
+            .map(|i| format!("[00:{:02}.00]x\n", i % 60))
+            .collect();
+        assert_eq!(parse_lrc(&many).len(), MAX_LINES);
+        // carriage returns alone separate lines too
+        assert_eq!(
+            parse_lrc("[00:01.00]a\r[00:02.00]b"),
+            vec![l(1.0, "a"), l(2.0, "b")]
+        );
+    }
+
+    #[test]
+    fn line_at_follows_the_position() {
+        let lines = parse_lrc(LRC);
+        let at = |p| line_at(&lines, p);
+        assert_eq!(at(0.0), ("".into(), "one".into()));
+        assert_eq!(at(1.0), ("one".into(), "two".into()));
+        // the empty line is skipped as "next"
+        assert_eq!(at(6.0), ("chorus word".into(), "chorus word".into()));
+        assert_eq!(at(7.5), ("".into(), "chorus word".into()));
+        assert_eq!(at(999.0), ("last".into(), "".into()));
+    }
+
+    fn store_at(path: &Path, clock: &Arc<FakeClock>) -> LyricsStore {
+        LyricsStore::new(Some(path.to_path_buf()), clock.clone())
+    }
+
+    #[test]
+    fn the_store_is_lru_and_persists() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.json");
+        let clock = FakeClock::at(1000.0);
+        let store = store_at(&path, &clock);
+        for i in 0..MAX_TRACKS {
+            clock.advance_wall(4000.0); // the use time is only refreshed hourly
+            store.put(&format!("k{i}"), Some(vec![l(1.0, &i.to_string())]));
+        }
+        clock.advance_wall(4000.0);
+        assert!(store.get("k0").0, "k0 was used last: it survives...");
+        clock.advance_wall(4000.0);
+        store.put("new", None);
+        assert_eq!(store.len(), MAX_TRACKS);
+        assert!(!store.get("k1").0, "...and k1, the oldest unused, went");
+        let again = store_at(&path, &clock);
+        assert_eq!(again.get("new"), (true, None), "a miss is remembered too");
+        assert_eq!(again.get("k0"), (true, Some(vec![l(1.0, "0")])));
+    }
+
+    #[test]
+    fn the_store_expires_misses_and_survives_a_bad_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let clock = FakeClock::at(0.0);
+        let store = store_at(&dir.path().join("c.json"), &clock);
+        store.put("a", None);
+        store.put("b", Some(vec![l(1.0, "x")]));
+        clock.set(MISS_TTL_S + 1.0);
+        assert_eq!(store.get("a"), (false, None));
+        assert!(store.get("b").0);
+        clock.set(FOUND_TTL_S + 1.0);
+        assert_eq!(store.get("b"), (false, None));
+        let bad = dir.path().join("bad.json");
+        std::fs::write(&bad, "{not json").unwrap();
+        assert!(store_at(&bad, &clock).is_empty());
+    }
+
+    #[test]
+    fn the_store_reads_the_python_companions_file_and_filters_what_it_holds() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lyrics.json");
+        // the shape lyrics.py writes; the first track also has bad times and a third pair too many
+        std::fs::write(
+            &path,
+            r#"{"v":1,"tracks":{
+                "one":{"at":20,"used":20,"lines":[[-1,"neg"],[2,"second"],[1,"good"],[3,5],[4]]},
+                "gone":{"at":20,"used":20,"lines":"nope"},
+                "none":{"at":20,"used":20,"lines":null},
+                "bad":{"at":"x","used":20,"lines":null}}}"#,
+        )
+        .unwrap();
+        let clock = FakeClock::at(21.0);
+        let store = store_at(&path, &clock);
+        assert_eq!(store.len(), 2);
+        assert_eq!(
+            store.get("one"),
+            (true, Some(vec![l(1.0, "good"), l(2.0, "second")]))
+        );
+        assert_eq!(store.get("none"), (true, None));
+        std::fs::write(&path, r#"{"v":2,"tracks":{}}"#).unwrap();
+        assert!(
+            store_at(&path, &clock).is_empty(),
+            "another version is not read"
+        );
+        // what is written is what Python reads: v, tracks, at, used, lines as [t, text] pairs
+        store.put("two", Some(vec![l(1.5, "x")]));
+        let written: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(written["v"], json!(1));
+        assert_eq!(written["tracks"]["two"]["lines"], json!([[1.5, "x"]]));
+        assert_eq!(written["tracks"]["none"]["lines"], Value::Null);
+    }
+
+    #[test]
+    fn a_linked_cache_file_is_refused() {
+        #[cfg(unix)]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let real = dir.path().join("real.json");
+            std::fs::write(
+                &real,
+                r#"{"v":1,"tracks":{"k":{"at":1,"used":1,"lines":null}}}"#,
+            )
+            .unwrap();
+            let link = dir.path().join("link.json");
+            std::os::unix::fs::symlink(&real, &link).unwrap();
+            assert!(store_at(&link, &FakeClock::at(2.0)).is_empty());
+            let store = store_at(&link, &FakeClock::at(2.0));
+            store.put("x", None);
+            assert!(!std::fs::read_to_string(&real).unwrap().contains("\"x\""));
+        }
+    }
+
+    fn json_body(v: Value) -> Result<Vec<u8>, WebError> {
+        Ok(v.to_string().into_bytes())
+    }
+
+    fn track() -> TrackId {
+        TrackId::new("Band", "Song", "Album", 120)
+    }
+
+    fn path_of(url: &str) -> String {
+        url.split('?')
+            .next()
+            .unwrap()
+            .rsplit('/')
+            .next()
+            .unwrap()
+            .to_string()
+    }
+
+    #[test]
+    fn lrclib_asks_get_then_search_and_picks_the_nearest_synced_hit() {
+        let web = FakeWeb::new();
+        web.queue(Err(WebError::Status(404)));
+        web.queue(json_body(json!([
+            {"duration": 300, "syncedLyrics": "[00:01.00]far"},
+            {"duration": 121, "syncedLyrics": "[00:01.00]near"},
+            {"duration": 120, "plainLyrics": "plain only", "syncedLyrics": null},
+            {"duration": 120, "instrumental": true, "syncedLyrics": "[00:01.00]no"},
+        ])));
+        assert_eq!(
+            Lrclib::new(web.clone()).find(&track()),
+            Ok(Some(vec![l(1.0, "near")]))
+        );
+        let seen = web.seen.lock().unwrap();
+        let paths: Vec<_> = seen.iter().map(|s| path_of(&s.url)).collect();
+        assert_eq!(paths, ["get", "search"]);
+        assert_eq!(
+            seen[0].url,
+            "https://lrclib.net/api/get?artist_name=Band&track_name=Song&album_name=Album&duration=120"
+        );
+        assert_eq!(
+            seen[1].url,
+            "https://lrclib.net/api/search?artist_name=Band&track_name=Song"
+        );
+        let ua = &seen[0].headers;
+        assert_eq!(ua.len(), 1, "a user agent and nothing else");
+        assert!(ua[0].0 == "User-Agent" && ua[0].1.starts_with("Bureau desk display"));
+        assert!(!ua[0].1.contains("github"));
+        assert_eq!(seen[0].max_bytes, MAX_REPLY_BYTES);
+    }
+
+    #[test]
+    fn lrclib_get_hit_and_no_album() {
+        let web = FakeWeb::new();
+        web.always(json_body(json!({"syncedLyrics": "[00:02.00]hi"})));
+        assert_eq!(
+            Lrclib::new(web.clone()).find(&track()),
+            Ok(Some(vec![l(2.0, "hi")]))
+        );
+        assert_eq!(web.calls(), 1, "an exact hit needs no search");
+        let web = FakeWeb::new();
+        web.always(json_body(
+            json!([{"duration": 120, "syncedLyrics": "[00:02.00]hi"}]),
+        ));
+        let no_album = TrackId::new("Band", "Song", "", 0);
+        assert_eq!(
+            Lrclib::new(web.clone()).find(&no_album),
+            Ok(Some(vec![l(2.0, "hi")]))
+        );
+        assert_eq!(
+            path_of(&web.urls()[0]),
+            "search",
+            "no album: straight to the search"
+        );
+        // no length known: any hit will do, and the search says no duration
+        assert_eq!(web.urls().len(), 1);
+    }
+
+    #[test]
+    fn lrclib_nothing_synced_and_errors() {
+        let web = FakeWeb::new();
+        web.always(json_body(
+            json!({"instrumental": true, "syncedLyrics": null}),
+        ));
+        // no synced get hit: the search gets the same reply, which is not a list
+        assert_eq!(Lrclib::new(web).find(&track()), Ok(None));
+        let web = FakeWeb::new();
+        web.always(Err(WebError::Status(404)));
+        assert_eq!(Lrclib::new(web).find(&track()), Ok(None));
+        let web = FakeWeb::new();
+        web.always(Err(WebError::Status(500)));
+        assert_eq!(Lrclib::new(web).find(&track()), Err("HTTP 500".to_string()));
+        let web = FakeWeb::new();
+        web.always(Ok(b"<html>".to_vec()));
+        assert!(Lrclib::new(web).find(&track()).is_err());
+        // a synced record whose lines are all blank is no lyrics either
+        let web = FakeWeb::new();
+        web.always(json_body(json!({"syncedLyrics": "[00:01.00]\n[00:02.00]"})));
+        assert_eq!(Lrclib::new(web).find(&track()), Ok(None));
+    }
+
+    struct Source {
+        calls: Mutex<Vec<TrackId>>,
+        fail: Mutex<bool>,
+    }
+
+    impl LyricsSource for Arc<Source> {
+        fn find(&self, track: &TrackId) -> Result<Option<Vec<Line>>, String> {
+            self.calls.lock().unwrap().push(track.clone());
+            if *self.fail.lock().unwrap() {
+                return Err("down".into());
+            }
+            Ok((track.title == "Song").then(|| vec![l(1.0, "x")]))
+        }
+    }
+
+    fn source() -> Arc<Source> {
+        Arc::new(Source {
+            calls: Mutex::default(),
+            fail: Mutex::new(true),
+        })
+    }
+
+    fn lyrics_with(source: &Arc<Source>, clock: &Arc<FakeClock>, cache: Option<PathBuf>) -> Lyrics {
+        Lyrics::new(
+            &LyricsConfig {
+                enabled: true,
+                cache,
+            },
+            Box::new(source.clone()),
+            clock.clone(),
+        )
+    }
+
+    #[test]
+    fn the_service_caches_and_backs_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let (src, clock) = (source(), FakeClock::at(1.0e9));
+        let svc = lyrics_with(&src, &clock, Some(dir.path().join("c.json")));
+        let calls = || src.calls.lock().unwrap().len();
+        assert_eq!(svc.lookup(&track()), (false, None));
+        assert_eq!(calls(), 1);
+        assert!(!svc.ready());
+        assert_eq!(svc.lookup(&track()), (false, None));
+        assert_eq!(calls(), 1, "backing off: no request");
+        clock.advance(ERROR_RETRY_S + 1.0);
+        *src.fail.lock().unwrap() = false;
+        assert_eq!(svc.lookup(&track()), (true, Some(vec![l(1.0, "x")])));
+        assert_eq!(svc.lookup(&track()), (true, Some(vec![l(1.0, "x")])));
+        assert_eq!(calls(), 2, "from the cache");
+        let other = TrackId::new("Band", "Other", "", 10);
+        assert_eq!(svc.lookup(&other), (true, None), "a miss is cached");
+        assert_eq!(svc.lookup(&other), (true, None));
+        assert_eq!(calls(), 3);
+        assert!(dir.path().join("c.json").exists());
+    }
+
+    #[test]
+    fn off_the_service_never_asks_and_the_config_reads_only_true() {
+        let (src, clock) = (source(), FakeClock::at(0.0));
+        let off = Lyrics::new(&LyricsConfig::default(), Box::new(src.clone()), clock);
+        assert!(!off.enabled());
+        assert_eq!(off.lookup(&track()), (true, None));
+        assert!(src.calls.lock().unwrap().is_empty());
+
+        let dir = Path::new("/cfg");
+        let cfg = |text: &str| LyricsConfig::from_table(&text.parse().unwrap(), dir);
+        assert_eq!(cfg(""), LyricsConfig::default());
+        assert!(!cfg("[media]\nlyrics = \"yes\"").enabled);
+        assert!(!cfg("[media]\nlyrics = false").enabled);
+        assert!(!cfg("[media]\nlyrics = 1").enabled);
+        assert_eq!(
+            cfg("[media]\nlyrics = true"),
+            LyricsConfig {
+                enabled: true,
+                cache: Some(dir.join("lyrics-cache.json"))
+            }
+        );
+    }
+
+    // ---- the feed ---------------------------------------------------------------------------
+
+    struct Fixed(Mutex<Vec<TrackId>>, Option<Vec<Line>>);
+
+    impl LyricsSource for Arc<Fixed> {
+        fn find(&self, track: &TrackId) -> Result<Option<Vec<Line>>, String> {
+            self.0.lock().unwrap().push(track.clone());
+            Ok(self.1.clone())
+        }
+    }
+
+    struct Rig {
+        feed: LyricsFeed,
+        sent: MediaSent,
+        asked: Arc<Fixed>,
+        base: Instant,
+        offset: Arc<Mutex<f64>>,
+    }
+
+    fn rig(lines: Vec<Line>) -> Rig {
+        let asked = Arc::new(Fixed(Mutex::default(), Some(lines)));
+        let lyrics = Arc::new(Lyrics::new(
+            &LyricsConfig {
+                enabled: true,
+                cache: None,
+            },
+            Box::new(asked.clone()),
+            FakeClock::at(1.0e9),
+        ));
+        let (base, offset) = (Instant::now(), Arc::new(Mutex::new(0.0)));
+        let moved = offset.clone();
+        let now: Arc<dyn Fn() -> Instant + Send + Sync> =
+            Arc::new(move || base + Duration::from_secs_f64(*moved.lock().unwrap()));
+        let sent = MediaSent::default();
+        let feed = LyricsFeed::with_clock(lyrics, sent.clone(), true, now);
+        Rig {
+            feed,
+            sent,
+            asked,
+            base,
+            offset,
+        }
+    }
+
+    impl Rig {
+        fn say(&self, title: &str, position_s: i64, playing: bool) {
+            self.sent.set(Some(SentMedia {
+                title: Some(title.into()),
+                artist: Some("Band".into()),
+                album: Some("Album".into()),
+                duration_s: 120,
+                position_s,
+                playing,
+                at: self.base,
+            }));
+        }
+        fn move_on(&self, secs: f64) {
+            *self.offset.lock().unwrap() += secs;
+        }
+        fn read(&mut self) -> (String, String) {
+            let p = self.feed.read().unwrap().unwrap();
+            (
+                p["line"].as_str().unwrap().into(),
+                p["next"].as_str().unwrap().into(),
+            )
+        }
+        /// Reads until the lookup's answer is in (the worker is a thread).
+        fn read_until(&mut self, want: (&str, &str)) {
+            for _ in 0..200 {
+                let got = self.read();
+                if got == (want.0.to_string(), want.1.to_string()) {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("never read {want:?}, last {:?}", self.read());
+        }
+    }
+
+    fn pair(a: &str, b: &str) -> (String, String) {
+        (a.into(), b.into())
+    }
+
+    #[test]
+    fn the_feed_sends_the_line_when_it_changes_and_waits_for_the_media_message() {
+        let mut r = rig(parse_lrc("[00:02.00]one\n[00:04.00]two\n[00:06.00]three"));
+        assert_eq!(r.feed.capabilities(), vec!["media.lyrics"]);
+        assert_eq!(r.feed.policy().period, Duration::from_millis(250));
+        assert!(r.feed.policy().steady && !r.feed.policy().always);
+
+        // nothing is known until the board has the track: no lookup either
+        assert_eq!(r.read(), pair("", ""));
+        assert!(r.asked.0.lock().unwrap().is_empty());
+        r.say("Song", 0, true);
+        r.read_until(("", "one")); // before the first line: it is the next one
+        assert_eq!(
+            r.asked.0.lock().unwrap().as_slice(),
+            &[TrackId::new("Band", "Song", "Album", 120)]
+        );
+        r.move_on(1.6); // 0.5 s head + 1.6 s -> 2.1 s
+        assert_eq!(r.read(), pair("one", "two"));
+        r.move_on(4.0);
+        assert_eq!(r.read(), pair("three", ""));
+        r.say("Song", 0, false); // paused at 0: the line holds
+        r.move_on(100.0);
+        assert_eq!(r.read(), pair("", "one"));
+        assert_eq!(
+            r.asked.0.lock().unwrap().len(),
+            1,
+            "asked once for the track"
+        );
+    }
+
+    #[test]
+    fn a_new_track_resets_the_lines_until_its_own_arrive() {
+        let mut r = rig(parse_lrc("[00:00.00]now\n[00:50.00]later"));
+        r.say("Song", 0, false);
+        r.read_until(("now", "later"));
+        r.say("Other", 60, false);
+        // the lookup for "Other" is on its way: until it answers the board gets blanks
+        assert_eq!(r.read(), pair("", ""));
+        r.read_until(("later", ""));
+        let asked = r.asked.0.lock().unwrap();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[1].title, "Other");
+    }
+
+    #[test]
+    fn nothing_sent_means_nothing_to_follow_and_begin_forgets() {
+        let mut r = rig(parse_lrc("[00:00.00]now"));
+        r.say("Song", 0, false);
+        r.read_until(("now", ""));
+        r.sent.set(None); // a new session: the media feed has sent nothing yet
+        assert_eq!(r.read(), pair("", ""));
+        r.say("Song", 0, false);
+        r.feed.begin(&Welcome {
+            firmware: None,
+            art_max: None,
+        });
+        // the cached answer is used at once
+        r.read_until(("now", ""));
+        // no title or artist: no track
+        r.sent.set(Some(SentMedia {
+            title: Some("Song".into()),
+            artist: None,
+            album: None,
+            duration_s: 0,
+            position_s: 0,
+            playing: false,
+            at: r.base,
+        }));
+        assert_eq!(r.read(), pair("", ""));
+    }
+
+    #[test]
+    fn a_long_line_is_cut_to_what_the_board_takes() {
+        let mut r = rig(parse_lrc(&format!("[00:00.00]{}", "é".repeat(100))));
+        r.say("Song", 0, false);
+        let want = "é".repeat(75);
+        for _ in 0..200 {
+            let (line, _) = r.read();
+            if !line.is_empty() {
+                assert_eq!(line, want);
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("no line");
+    }
+
+    #[test]
+    fn the_capability_needs_the_setting_and_a_media_player() {
+        let off = Arc::new(Lyrics::new(
+            &LyricsConfig::default(),
+            Box::new(source()),
+            FakeClock::at(0.0),
+        ));
+        let none = LyricsFeed::new(off, MediaSent::default(), true);
+        assert!(none.capabilities().is_empty());
+        let on = rig(vec![]);
+        let no_media = LyricsFeed::new(on.feed.lyrics.clone(), MediaSent::default(), false);
+        assert!(
+            no_media.capabilities().is_empty(),
+            "no media here: no lyrics either"
+        );
+    }
+
+    #[test]
+    fn a_failed_lookup_is_tried_again_after_the_backoff() {
+        let src = source();
+        let clock = FakeClock::at(1.0e9);
+        let lyrics = Arc::new(lyrics_with(&src, &clock, None));
+        let sent = MediaSent::default();
+        let base = Instant::now();
+        sent.set(Some(SentMedia {
+            title: Some("Song".into()),
+            artist: Some("Band".into()),
+            album: None,
+            duration_s: 0,
+            position_s: 0,
+            playing: false,
+            at: base,
+        }));
+        let mut feed = LyricsFeed::new(lyrics, sent, true);
+        let calls = || src.calls.lock().unwrap().len();
+        feed.read().unwrap();
+        for _ in 0..200 {
+            if calls() == 1 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(calls(), 1);
+        std::thread::sleep(Duration::from_millis(100));
+        feed.read().unwrap();
+        feed.read().unwrap();
+        assert_eq!(calls(), 1, "backing off: no second lookup");
+        clock.advance(ERROR_RETRY_S + 1.0);
+        *src.fail.lock().unwrap() = false;
+        for _ in 0..200 {
+            let p = feed.read().unwrap().unwrap();
+            if p["next"] == json!("x") {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("the retry never answered");
+    }
+}

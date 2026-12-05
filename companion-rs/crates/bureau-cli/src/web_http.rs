@@ -41,14 +41,16 @@ impl HttpWeb {
             Service::Transit => &["external.transitapp.com"],
             Service::Stm => &["api.stm.info"],
             Service::Github => &["api.github.com"],
+            Service::Lrclib => &["lrclib.net"],
         }
     }
 
-    /// The header that carries `service`'s credential, and no other.
-    fn credential_header(service: Service) -> &'static str {
+    /// The header that carries `service`'s credential, and no other (None: it takes none).
+    fn credential_header(service: Service) -> Option<&'static str> {
         match service {
-            Service::Transit | Service::Stm => "apikey",
-            Service::Github => "authorization",
+            Service::Transit | Service::Stm => Some("apikey"),
+            Service::Github => Some("authorization"),
+            Service::Lrclib => None,
         }
     }
 
@@ -74,7 +76,7 @@ impl HttpWeb {
         Self::permitted(service, request.url)
             && request.headers.iter().all(|(name, _)| {
                 let name = name.to_ascii_lowercase();
-                !matches!(name.as_str(), "apikey" | "authorization") || name == own
+                !matches!(name.as_str(), "apikey" | "authorization") || Some(name.as_str()) == own
             })
     }
 
@@ -418,7 +420,7 @@ mod tests {
         );
     }
 
-    const SERVICES: [(Service, &[&str]); 3] = [
+    const SERVICES: [(Service, &[&str]); 4] = [
         (
             Service::Transit,
             &[
@@ -438,6 +440,13 @@ mod tests {
             &[
                 "https://api.github.com/graphql",
                 "https://api.github.com/search/issues?per_page=1&q=is%3Aopen",
+            ],
+        ),
+        (
+            Service::Lrclib,
+            &[
+                "https://lrclib.net/api/get?artist_name=Band&track_name=Song",
+                "https://lrclib.net/api/search?artist_name=Band&track_name=Song",
             ],
         ),
     ];
@@ -614,6 +623,19 @@ some text"
         // ...and not to the other one's host, whichever header names it.
         assert!(!ask(Service::Stm, transit, &key));
         assert!(!ask(Service::Transit, stm, &key));
+
+        // LRCLIB takes no credential: its door sends none, and only to its own host.
+        let lrclib = "https://lrclib.net/api/get?artist_name=Band";
+        assert!(ask(Service::Lrclib, lrclib, &[("User-Agent", "u")]));
+        assert!(!ask(Service::Lrclib, lrclib, &token));
+        assert!(!ask(Service::Lrclib, lrclib, &key));
+        assert!(!ask(Service::Lrclib, github, &[]));
+        assert!(!ask(Service::Github, lrclib, &token));
+        assert!(!ask(
+            Service::Lrclib,
+            "https://lrclib.net:8443/api/get",
+            &[]
+        ));
 
         // Headers that carry no credential are free.
         let plain = [("Accept", "a")];
