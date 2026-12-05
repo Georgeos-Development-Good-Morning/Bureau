@@ -18,6 +18,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bureau_core::feed::{Feed, Payload, Policy};
+use bureau_core::text::printable;
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
@@ -233,43 +234,33 @@ fn next_yearly(start: Date, today: Date) -> Date {
     })
 }
 
-/// ICS text -> (title, next date) for every event that has one today or later. `zone` is the
-/// local time zone (what a time in UTC or in another zone is turned into a date in).
-pub fn parse_ics(text: &str, today: Date, zone: &TimeZone) -> Vec<(String, Date)> {
-    // A long line is folded onto following lines that start with a space or tab. Unfolded in
-    // one pass: appending to the last line again and again copies it every time, and a hostile
-    // feed of a few MB of folded lines would keep a CPU busy for minutes.
-    let text = text.replace("\r\n", "\n").replace('\r', "\n");
-    let mut lines: Vec<String> = Vec::new();
-    for (i, raw) in text.split('\n').enumerate() {
-        match (i, raw.strip_prefix([' ', '\t'])) {
-            (1.., Some(more)) if !lines.is_empty() => {
-                if let Some(last) = lines.last_mut() {
-                    last.push_str(more);
-                }
-            }
-            _ => lines.push(raw.to_string()),
-        }
-    }
+struct Event {
+    title: Option<String>,
+    start: Option<Date>,
+    rrule: String,
+    status: String,
+}
 
-    struct Event {
-        title: Option<String>,
-        start: Option<Date>,
-        rrule: String,
-        status: String,
-    }
-    let mut events = Vec::new();
-    let mut current: Option<Event> = None;
-    for line in &lines {
+/// The events of an ICS text, one logical (unfolded) line at a time.
+struct IcsReader<'a> {
+    today: Date,
+    zone: &'a TimeZone,
+    events: Vec<(String, Date)>,
+    current: Option<Event>,
+}
+
+impl IcsReader<'_> {
+    fn line(&mut self, line: &str) {
+        let (today, zone) = (self.today, self.zone);
         if line == "BEGIN:VEVENT" {
-            current = Some(Event {
+            self.current = Some(Event {
                 title: None,
                 start: None,
                 rrule: String::new(),
                 status: String::new(),
             });
         } else if line == "END:VEVENT" {
-            if let Some(ev) = current.take()
+            if let Some(ev) = self.current.take()
                 && let Some(mut start) = ev.start
                 && ev.status != "CANCELLED"
             {
@@ -278,11 +269,11 @@ pub fn parse_ics(text: &str, today: Date, zone: &TimeZone) -> Vec<(String, Date)
                 }
                 if start >= today {
                     let title = ev.title.filter(|t| !t.is_empty());
-                    events.push((title.unwrap_or_else(|| "?".into()), start));
+                    self.events
+                        .push((title.unwrap_or_else(|| "?".into()), start));
                 }
             }
-            current = None;
-        } else if let Some(ev) = current.as_mut()
+        } else if let Some(ev) = self.current.as_mut()
             && let Some((head, value)) = line.split_once(':')
         {
             let mut parts = head.split(';');
@@ -300,7 +291,41 @@ pub fn parse_ics(text: &str, today: Date, zone: &TimeZone) -> Vec<(String, Date)
             }
         }
     }
-    events
+}
+
+/// ICS text -> (title, next date) for every event that has one today or later. `zone` is the
+/// local time zone (what a time in UTC or in another zone is turned into a date in).
+///
+/// A long line is folded onto following lines that start with a space or tab. The text is read
+/// once, a physical line at a time, holding only the logical line being put together (appending
+/// to the last line again and again would copy it every time, and a hostile feed of a few MB of
+/// folded lines, or of newlines, must not cost more than the feed's size).
+pub fn parse_ics(text: &str, today: Date, zone: &TimeZone) -> Vec<(String, Date)> {
+    let mut reader = IcsReader {
+        today,
+        zone,
+        events: Vec::new(),
+        current: None,
+    };
+    let mut pending: Option<String> = None;
+    // CRLF, LF and a lone CR all end a line.
+    let physical = text
+        .split('\n')
+        .flat_map(|chunk| chunk.strip_suffix('\r').unwrap_or(chunk).split('\r'));
+    for raw in physical {
+        match (raw.strip_prefix([' ', '\t']), pending.as_mut()) {
+            (Some(more), Some(line)) => line.push_str(more),
+            _ => {
+                if let Some(done) = pending.replace(raw.to_string()) {
+                    reader.line(&done);
+                }
+            }
+        }
+    }
+    if let Some(done) = pending {
+        reader.line(&done);
+    }
+    reader.events
 }
 
 /// The rows of the message: soonest first, within the look-ahead window, at most what the board
@@ -321,7 +346,7 @@ pub fn upcoming(events: &[(String, Date)], today: Date, days: i64) -> Vec<Value>
         }
         let ahead = (*when - today).get_days();
         rows.push(json!({
-            "title": title.chars().take(TITLE_CHARS).collect::<String>(),
+            "title": printable(title, usize::MAX).chars().take(TITLE_CHARS).collect::<String>(),
             "days": ahead,
             "date": when.to_string(),
         }));
@@ -788,7 +813,7 @@ END:VCALENDAR\r
     }
 
     #[test]
-    fn a_calendar_address_is_not_in_the_log_and_webcal_is_https() {
+    fn webcal_is_https_and_nothing_of_ours_is_sent() {
         let (c, web, _) = source(
             &["WebCal://calendar.example/private-path?key=private-key"],
             vec![],
@@ -804,6 +829,96 @@ END:VCALENDAR\r
             "no credential of ours is sent"
         );
         assert_eq!(web.seen.lock().unwrap()[0].max_bytes, 10 * 1024 * 1024);
+    }
+
+    #[derive(Clone, Default)]
+    struct Logged(Arc<Mutex<Vec<u8>>>);
+
+    impl std::io::Write for Logged {
+        fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(data);
+            Ok(data.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    /// What `read_on` logs for a feed at `url` that fails with `failure`.
+    fn log_of(url: &str, failure: WebError) -> String {
+        let (c, web, _) = source(&[url], vec![]);
+        web.always(Err(failure));
+        let logged = Logged::default();
+        let sink = logged.clone();
+        let subscriber = tracing_subscriber::fmt()
+            .with_writer(move || sink.clone())
+            .with_ansi(false)
+            .finish();
+        tracing::subscriber::with_default(subscriber, || {
+            assert_eq!(c.read_on(TODAY)["events"], json!([]));
+        });
+        let bytes = logged.0.lock().unwrap().clone();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    #[test]
+    fn a_failed_feed_is_logged_by_its_host_alone() {
+        let secret = "https://user:pw@calendar.example:8443/ical/private-path/basic.ics?key=private-key#frag";
+        // each way a feed can fail that names the host in its error text
+        for failure in [
+            WebError::Failed("calendar.example timed out".into()),
+            WebError::Failed("couldn't reach calendar.example".into()),
+            WebError::Failed(
+                "calendar.example redirected to somewhere that is not allowed, or too many times"
+                    .into(),
+            ),
+            WebError::Status(404),
+            WebError::Status(500),
+            WebError::Status(302),
+        ] {
+            for url in [secret, &secret.replace("https://", "webcal://")] {
+                let log = log_of(url, failure.clone());
+                assert!(
+                    log.contains("calendar feed 1 (") && log.contains("calendar.example:8443/…"),
+                    "the host is logged: {log}"
+                );
+                for hidden in [
+                    "private-path",
+                    "private-key",
+                    "basic.ics",
+                    "user",
+                    "pw@",
+                    "frag",
+                ] {
+                    assert!(!log.contains(hidden), "{hidden:?} in the log: {log}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn titles_are_printable_text() {
+        let events = vec![
+            ("Stand\u{1b}[31mup\u{202e}\u{200b} now".to_string(), TODAY),
+            ("tab\tand\u{7}bell".to_string(), TODAY),
+        ];
+        let rows = upcoming(&events, TODAY, 1);
+        let titles: Vec<_> = rows.iter().map(|r| r["title"].as_str().unwrap()).collect();
+        assert_eq!(titles, ["Stand[31mup now", "tabandbell"]);
+    }
+
+    #[test]
+    fn lone_carriage_returns_end_lines_and_newlines_cost_nothing() {
+        let cr = "BEGIN:VEVENT\rSUMMARY:Lone\rDTSTART;VALUE=DATE:20261224\rEND:VEVENT\r";
+        assert_eq!(parse(cr, TODAY), [("Lone".to_string(), d(2026, 12, 24))]);
+        // 10 MB of newlines (and of CRLFs) in one feed: read once, a line at a time
+        let started = std::time::Instant::now();
+        assert!(parse(&"\n".repeat(10 * 1024 * 1024), TODAY).is_empty());
+        assert!(parse(&"\r\n".repeat(5 * 1024 * 1024), TODAY).is_empty());
+        assert!(started.elapsed() < Duration::from_secs(5));
+        // a continuation after a blank line unfolds onto it, as in the text-wide unfolding
+        let gap = "BEGIN:VEVENT\n\nSUMMARY:Gap\n\n DTSTART;VALUE=DATE:20261224\nEND:VEVENT\n";
+        assert_eq!(parse(gap, TODAY), [("Gap".to_string(), d(2026, 12, 24))]);
     }
 
     #[test]

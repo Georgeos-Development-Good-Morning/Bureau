@@ -129,7 +129,7 @@ fn failed(host: &str, e: reqwest::Error) -> WebError {
     WebError::Failed(if e.is_timeout() {
         format!("{host} timed out")
     } else if e.is_redirect() {
-        format!("{host} sent a redirect, which is not followed")
+        format!("{host} redirected to somewhere that is not allowed, or too many times")
     } else if e.is_connect() {
         format!("couldn't reach {host}")
     } else if e.is_body() || e.is_decode() {

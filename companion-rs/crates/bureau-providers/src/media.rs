@@ -220,6 +220,8 @@ pub struct MediaFeed {
     /// For the lyrics: published by `after`, once something has been sent this session.
     shared: MediaSent,
     read_now: Option<SentMedia>,
+    /// The last reading was not sent because the board already shows it.
+    held_back: bool,
 }
 
 /// Whether `payload` says nothing the board doesn't already show, given `sent` at `sent_at`:
@@ -275,6 +277,7 @@ impl MediaFeed {
             playing: false,
             shared: MediaSent::default(),
             read_now: None,
+            held_back: false,
         }
     }
 
@@ -330,6 +333,7 @@ impl Feed for MediaFeed {
     }
     fn read(&mut self) -> Result<Option<Payload>, String> {
         self.read_now = None;
+        self.held_back = false;
         let np = self.now.poll(MEDIA_TIMEOUT)?;
         // `position_s: 0` is sent (Python leaves a zero position out): a deliberate change, the
         // board shows 0:00 for a track that has just begun instead of an unknown position.
@@ -370,16 +374,19 @@ impl Feed for MediaFeed {
             .as_ref()
             .is_some_and(|sent| board_already_shows(sent, &payload, now))
         {
+            self.held_back = true;
             return Ok(None);
         }
         self.sent = Some((payload.clone(), now));
         Ok(Some(payload))
     }
     fn after(&mut self) -> Vec<Outgoing> {
-        // Only what was read and sent counts for the lyrics (`sent` is set once a message went
-        // out this session; a reading the board already shows counts too).
-        if let Some(read) = self.read_now.take()
+        // A reading the board already shows (nothing to send) refreshes the lyrics' view here; one
+        // that is sent counts only once its message is queued (`sent`), so the lyrics can never
+        // run ahead of the `media` message.
+        if self.held_back
             && self.sent.is_some()
+            && let Some(read) = self.read_now.take()
         {
             self.shared.set(Some(read));
         }
@@ -388,6 +395,11 @@ impl Feed for MediaFeed {
             .map(Outgoing::Binary)
             .into_iter()
             .collect()
+    }
+    fn sent(&mut self) {
+        if let Some(read) = self.read_now.take() {
+            self.shared.set(Some(read));
+        }
     }
 }
 
@@ -718,9 +730,10 @@ mod tests {
         });
         assert_eq!(shared.get(), None, "nothing sent yet");
         assert!(f.read().unwrap().is_some());
-        // the message is on its way, but `after` has not run: not yet counted
-        assert_eq!(shared.get(), None);
+        // the message is not queued yet: not counted, whatever `after` does
         f.after();
+        assert_eq!(shared.get(), None);
+        f.sent();
         let got = shared.get().expect("sent");
         assert_eq!(
             (

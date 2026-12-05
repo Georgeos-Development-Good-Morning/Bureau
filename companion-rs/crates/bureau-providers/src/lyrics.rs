@@ -21,6 +21,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -465,7 +466,7 @@ impl Lrclib {
     fn json(&self, path: &str, params: &[(&str, String)]) -> Result<Option<Value>, String> {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         for (name, value) in params {
-            if !value.is_empty() && value != "0" {
+            if !value.is_empty() {
                 query.append_pair(name, value);
             }
         }
@@ -547,6 +548,17 @@ pub struct Lyrics {
     store: LyricsStore,
     backoff: Mutex<Backoff>,
     clock: Arc<dyn Clock>,
+    /// A lookup is running: one at a time, whichever feed (session) asked.
+    busy: AtomicBool,
+}
+
+/// Clears `busy` when a lookup ends, however it ends.
+struct Busy<'a>(&'a AtomicBool);
+
+impl Drop for Busy<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
 }
 
 impl Lyrics {
@@ -562,6 +574,7 @@ impl Lyrics {
             store: LyricsStore::new(cache, clock.clone()),
             backoff: Mutex::new(Backoff::new(0.0, ERROR_RETRY_S, ERROR_CAP_S)),
             clock,
+            busy: AtomicBool::new(false),
         }
     }
 
@@ -569,9 +582,9 @@ impl Lyrics {
         self.enabled
     }
 
-    /// False while backing off after an error: do not start a lookup.
+    /// False while backing off after an error, or while a lookup is running: do not start one.
     pub fn ready(&self) -> bool {
-        self.backoff().ready(self.clock.mono())
+        !self.busy.load(Ordering::SeqCst) && self.backoff().ready(self.clock.mono())
     }
 
     fn backoff(&self) -> std::sync::MutexGuard<'_, Backoff> {
@@ -587,9 +600,10 @@ impl Lyrics {
         if known {
             return (true, lines);
         }
-        if !self.ready() {
+        if !self.ready() || self.busy.swap(true, Ordering::SeqCst) {
             return (false, None);
         }
+        let _busy = Busy(&self.busy);
         match self.source.find(track) {
             Ok(lines) => {
                 self.backoff().success(self.clock.mono());
@@ -1291,6 +1305,114 @@ no stamp here
             std::thread::sleep(Duration::from_millis(10));
         }
         panic!("no line");
+    }
+
+    /// A source that waits at the gate for each lookup, and notes how many ran at once.
+    struct Slow {
+        asked: Mutex<Vec<String>>,
+        active: std::sync::atomic::AtomicU32,
+        most: std::sync::atomic::AtomicU32,
+        gate: Mutex<mpsc::Receiver<()>>,
+    }
+
+    impl LyricsSource for Arc<Slow> {
+        fn find(&self, track: &TrackId) -> Result<Option<Vec<Line>>, String> {
+            self.asked.lock().unwrap().push(track.title.clone());
+            let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.most.fetch_max(now, Ordering::SeqCst);
+            let _ = self
+                .gate
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+            self.active.fetch_sub(1, Ordering::SeqCst);
+            Ok(Some(vec![l(0.0, &format!("words of {}", track.title))]))
+        }
+    }
+
+    #[test]
+    fn one_lookup_runs_at_a_time_whatever_feed_asks_and_a_late_answer_is_not_the_new_tracks() {
+        let (open, gate) = mpsc::channel();
+        let slow = Arc::new(Slow {
+            asked: Mutex::default(),
+            active: Default::default(),
+            most: Default::default(),
+            gate: Mutex::new(gate),
+        });
+        let lyrics = Arc::new(Lyrics::new(
+            &LyricsConfig {
+                enabled: true,
+                cache: None,
+            },
+            Box::new(slow.clone()),
+            FakeClock::at(1.0e9),
+        ));
+        let sent = MediaSent::default();
+        let base = Instant::now();
+        let say = |title: &str| {
+            sent.set(Some(SentMedia {
+                title: Some(title.into()),
+                artist: Some("Band".into()),
+                album: None,
+                duration_s: 0,
+                position_s: 0,
+                playing: false,
+                at: base,
+            }));
+        };
+        let wait = |done: &mut dyn FnMut() -> bool| {
+            for _ in 0..300 {
+                if done() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            panic!("never happened");
+        };
+        let line = |p: Option<Payload>| p.unwrap()["line"].as_str().unwrap().to_string();
+
+        let mut first = LyricsFeed::new(lyrics.clone(), sent.clone(), true);
+        say("A");
+        first.read().unwrap(); // A's lookup starts and waits at the gate
+        wait(&mut || slow.asked.lock().unwrap().len() == 1);
+        // A session restart makes a second feed over the same service, for another track: it
+        // must wait for A's lookup, not start its own beside it.
+        let mut second = LyricsFeed::new(lyrics.clone(), sent.clone(), true);
+        say("B");
+        for _ in 0..5 {
+            second.read().unwrap();
+            first.read().unwrap();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(slow.asked.lock().unwrap().as_slice(), ["A"]);
+        assert!(!lyrics.ready(), "busy: no lookup is started");
+        // A finishes. Its words are not B's: the first feed drops them, then asks for B.
+        open.send(()).unwrap();
+        wait(&mut || lyrics.ready());
+        assert_eq!(line(first.read().unwrap()), "");
+        wait(&mut || {
+            first.read().unwrap();
+            slow.asked.lock().unwrap().len() == 2
+        });
+        open.send(()).unwrap();
+        wait(&mut || line(first.read().unwrap()) == "words of B");
+        assert_eq!(slow.asked.lock().unwrap().as_slice(), ["A", "B"]);
+        assert_eq!(slow.most.load(Ordering::SeqCst), 1, "never two at once");
+        // the second feed finds B in the cache and asks nobody
+        wait(&mut || line(second.read().unwrap()) == "words of B");
+        assert_eq!(slow.asked.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_title_that_is_the_number_zero_is_asked_for() {
+        let web = FakeWeb::new();
+        web.always(Err(WebError::Status(404)));
+        let zero = TrackId::new("0", "0", "", 0);
+        assert_eq!(Lrclib::new(web.clone()).find(&zero), Ok(None));
+        assert_eq!(
+            web.urls(),
+            ["https://lrclib.net/api/search?artist_name=0&track_name=0"]
+        );
     }
 
     #[test]

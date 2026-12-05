@@ -9,12 +9,15 @@
 //! sent** (the address itself is the secret: it is never logged, and an error text carries the
 //! host only). Like the other internet sources, the system's proxy is honoured.
 
+use std::net::IpAddr;
 use std::time::Duration;
 
 use bureau_providers::web::{Method, WebError, WebGet, WebRequest};
 use reqwest::redirect::Policy;
+use url::{Host, Url};
 
 use crate::github_http::{HttpClient, build_client};
+use crate::uptime_http::internal_ip;
 use crate::web_http::fetch_reply;
 
 /// net.py `_MAX_REDIRECTS`.
@@ -24,23 +27,46 @@ pub struct HttpCalendar {
     client: HttpClient,
 }
 
-fn policy() -> Policy {
-    Policy::custom(|attempt| {
-        let target = attempt.url().scheme().to_owned();
-        let came_over_tls = attempt
-            .previous()
-            .last()
-            .is_some_and(|u| u.scheme() == "https");
-        if attempt.previous().len() > MAX_REDIRECTS {
-            attempt.error("too many redirects")
-        } else if !matches!(target.as_str(), "http" | "https") {
-            attempt.error("redirected to something that is not a web address")
-        } else if came_over_tls && target == "http" {
-            attempt.error("redirected from https to http")
-        } else {
-            attempt.follow()
+/// Whether a redirect hop is refused, and why. `previous` is every address asked so far, the
+/// original first. A hop is refused when: it is the sixth, it leaves http(s), it goes from https
+/// down to http, or it leads to this computer or its own network (`localhost`, an IP literal that
+/// is internal) when the address the person gave was not itself inside the network (a public
+/// calendar must not send us to the router). A name that merely resolves to an internal address
+/// is not caught here: interim, see the uptime door's resolver for the full check.
+pub(crate) fn hop_refused(previous: &[Url], next: &Url) -> Option<&'static str> {
+    if previous.len() > MAX_REDIRECTS {
+        Some("too many redirects")
+    } else if !matches!(next.scheme(), "http" | "https") {
+        Some("redirected to something that is not a web address")
+    } else if next.scheme() == "http" && previous.last().is_some_and(|u| u.scheme() == "https") {
+        Some("redirected from https to http")
+    } else if internal(next) && !previous.first().is_some_and(internal) {
+        Some("redirected to an address inside this network")
+    } else {
+        None
+    }
+}
+
+/// `localhost` (and `*.localhost`) or an internal IP literal, as the uptime door judges one.
+fn internal(url: &Url) -> bool {
+    match url.host() {
+        Some(Host::Domain(name)) => {
+            let name = name.trim_end_matches('.').to_ascii_lowercase();
+            name == "localhost" || name.ends_with(".localhost")
         }
-    })
+        Some(Host::Ipv4(ip)) => internal_ip(IpAddr::V4(ip)),
+        Some(Host::Ipv6(ip)) => internal_ip(IpAddr::V6(ip)),
+        None => false,
+    }
+}
+
+fn policy() -> Policy {
+    Policy::custom(
+        |attempt| match hop_refused(attempt.previous(), attempt.url()) {
+            Some(why) => attempt.error(why),
+            None => attempt.follow(),
+        },
+    )
 }
 
 /// An http(s) address with a host.
@@ -99,16 +125,21 @@ impl WebGet for HttpCalendar {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     /// A server that answers by path: `/ok` a calendar, `/go` a redirect to `/ok`, `/loop` a
     /// redirect to itself, `/ftp` a redirect to an ftp address, `/big` a large body.
-    async fn serve() -> u16 {
+    async fn serve() -> (u16, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = count.clone();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             while let Ok((mut s, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let mut buf = vec![0u8; 8192];
                     let n = s.read(&mut buf).await.unwrap_or(0);
@@ -135,7 +166,7 @@ mod tests {
                 });
             }
         });
-        port
+        (port, count)
     }
 
     async fn ask(path: &str, port: u16, max: usize) -> Result<Vec<u8>, WebError> {
@@ -151,7 +182,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_feed_is_read_and_a_redirect_is_followed() {
-        let port = serve().await;
+        let (port, _) = serve().await;
         assert_eq!(
             ask("/ok", port, 1000).await.unwrap(),
             b"BEGIN:VCALENDAR\r\n"
@@ -165,10 +196,15 @@ mod tests {
 
     #[tokio::test]
     async fn redirects_are_bounded_and_stay_on_the_web() {
-        let port = serve().await;
+        let (port, count) = serve().await;
         assert!(
             ask("/loop", port, 1000).await.is_err(),
             "five redirects at most"
+        );
+        assert_eq!(
+            count.load(Ordering::SeqCst),
+            6,
+            "the address and five redirects, no more requests"
         );
         let e = ask("/ftp", port, 1000).await.unwrap_err().to_string();
         assert!(!e.contains("example.com/x.ics"), "{e}");
@@ -176,7 +212,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_reply_over_the_cap_is_refused() {
-        let port = serve().await;
+        let (port, _) = serve().await;
         assert!(ask("/big", port, 1000).await.is_err());
         assert_eq!(ask("/big", port, 10_000).await.unwrap().len(), 5000);
     }
@@ -218,6 +254,60 @@ mod tests {
         assert!(
             !e.contains("SECRET") && !e.contains("private-abc123"),
             "{e}"
+        );
+    }
+
+    fn u(text: &str) -> Url {
+        Url::parse(text).unwrap()
+    }
+
+    #[test]
+    fn a_redirect_hop_is_judged_by_where_it_goes() {
+        let public = [u("https://calendar.example/a.ics")];
+        let hop = |prev: &[Url], next: &str| hop_refused(prev, &u(next));
+        // ordinary hops
+        assert_eq!(hop(&public, "https://other.example/b.ics"), None);
+        assert_eq!(hop(&[u("http://a.example/")], "http://b.example/"), None);
+        assert_eq!(hop(&[u("http://a.example/")], "https://b.example/"), None);
+        // https down to http, and off the web
+        assert_eq!(
+            hop(&public, "http://calendar.example/a.ics"),
+            Some("redirected from https to http")
+        );
+        assert!(hop(&public, "ftp://calendar.example/a.ics").is_some());
+        assert!(hop(&public, "file:///etc/passwd").is_some());
+        // the sixth hop
+        let five: Vec<Url> = (0..5)
+            .map(|i| u(&format!("https://h{i}.example/")))
+            .collect();
+        assert_eq!(hop(&five, "https://h5.example/"), None);
+        let six: Vec<Url> = (0..6)
+            .map(|i| u(&format!("https://h{i}.example/")))
+            .collect();
+        assert_eq!(hop(&six, "https://h6.example/"), Some("too many redirects"));
+        // a public address may not send us inside this network
+        for inside in [
+            "https://localhost/a.ics",
+            "https://LOCALHOST./a.ics",
+            "https://cal.localhost/a.ics",
+            "https://127.0.0.1/a.ics",
+            "https://192.168.1.1/a.ics",
+            "https://10.0.0.5:8443/a.ics",
+            "https://[::1]/a.ics",
+            "https://[::ffff:127.0.0.1]/a.ics",
+        ] {
+            assert_eq!(
+                hop(&public, inside),
+                Some("redirected to an address inside this network"),
+                "{inside}"
+            );
+        }
+        // an address that is itself inside the network may redirect inside it
+        let home = [u("http://192.168.1.5:8080/cal.ics")];
+        assert_eq!(hop(&home, "http://192.168.1.6/cal.ics"), None);
+        assert_eq!(
+            hop(&[u("http://localhost:1/x")], "http://127.0.0.1:1/y"),
+            None
         );
     }
 }

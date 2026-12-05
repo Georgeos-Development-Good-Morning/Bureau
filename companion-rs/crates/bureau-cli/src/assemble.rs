@@ -249,10 +249,10 @@ impl Assembly {
                 )
             }));
             // Lyrics follow what the media feed has sent; without media there is nothing to follow.
-            if let Some(lyrics) = &self.lyrics {
+            if has_media && let Some(lyrics) = &self.lyrics {
                 let (lyrics, sent) = (lyrics.clone(), self.media_sent.clone());
                 specs.push(spec(move || {
-                    Box::new(LyricsFeed::new(lyrics.clone(), sent.clone(), has_media))
+                    Box::new(LyricsFeed::new(lyrics.clone(), sent.clone(), true))
                 }));
             }
         }
@@ -429,7 +429,7 @@ pub(crate) fn countdowns_source(
     plumbing: &dyn Fn() -> Plumbing,
 ) -> Option<Arc<Countdowns>> {
     let mut notes = Vec::new();
-    let config = CountdownConfig::from_table(&cfg.rest, &mut notes);
+    let mut config = CountdownConfig::from_table(&cfg.rest, &mut notes);
     for note in notes {
         tracing::warn!("{note}");
     }
@@ -444,8 +444,14 @@ pub(crate) fn countdowns_source(
         match plumbing() {
             Ok(p) => p,
             Err(why) => {
+                // The dates written in config.toml need no network and still count.
                 tracing::warn!("the calendar feeds are off: {why}");
-                return None;
+                config.urls.clear();
+                if config.events.is_empty() {
+                    return None;
+                }
+                let web: Arc<dyn WebGet> = Arc::new(NoWeb);
+                (web, Arc::new(SystemClock::new()) as Arc<dyn Clock>)
             }
         }
     };
@@ -1245,6 +1251,20 @@ url = \"https://example.com\"
         assert!(
             none.is_none(),
             "no HTTPS client: no calendar feeds, no crash"
+        );
+        // ...but the dates in config.toml survive it
+        let kept = countdowns_source(
+            &parse(
+                "[countdowns]\ndays = 2000000\nurls = [\"https://x\"]\n\
+                 [[countdowns.events]]\ntitle = \"Launch\"\ndate = 2999-12-15\n",
+            )
+            .unwrap(),
+            &|| Err("no client".into()),
+        )
+        .expect("the dates are still counted down to");
+        assert_eq!(
+            bureau_providers::countdowns::CountdownsFeed::new(kept).capabilities(),
+            ["countdowns"]
         );
     }
 }
