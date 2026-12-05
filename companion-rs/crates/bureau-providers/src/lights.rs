@@ -7,8 +7,9 @@
 //! "not supported" (M4); an Apple Home light is refused at start-up, as Python does on any OS
 //! but macOS (M3). Lights the companion can't find are never shown as off.
 
+use std::num::NonZeroU32;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
@@ -18,6 +19,7 @@ use bureau_core::lights::{
 };
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
+use governor::{DefaultDirectRateLimiter, Quota};
 use serde_json::{Map, Value};
 
 use crate::govee::{GoveeLan, Hue, Ports};
@@ -402,6 +404,15 @@ fn failed_of(n: usize, m: usize) -> ActionError {
     }
 }
 
+/// The board cuts a name to 31 bytes; `all` sends no more.
+const ALL_NAME_BYTES: usize = 31;
+/// Writes of `hide`/`show` that really change config.toml: a burst of 16, then one a second.
+const WRITE_BURST: u32 = 16;
+
+fn write_quota() -> Quota {
+    Quota::per_second(NonZeroU32::MIN).allow_burst(NonZeroU32::new(WRITE_BURST).unwrap())
+}
+
 pub struct Lights {
     kinds: Vec<Arc<dyn LightKind>>,
     /// Every usable light, in `[[lights]]` order, grouped or not.
@@ -412,6 +423,10 @@ pub struct Lights {
     /// `config.toml`, where `hide` and `show` are recorded. None: they are refused, and the
     /// board is not sent `all` (it would offer an Edit button that can't work).
     config_path: Option<PathBuf>,
+    /// One `set_hidden` at a time, so its checks and its write see the same layout. The layout
+    /// lock itself is only taken to read or to swap, never across the file write.
+    edit_gate: Mutex<()>,
+    writes: DefaultDirectRateLimiter,
     /// The board can name any id: a flood of unknown ones must not fill the log.
     warnings: WarnBudget,
 }
@@ -466,6 +481,12 @@ impl Lights {
                 left_out.join(", ")
             );
         }
+        if layout.entries().len() > MAX_ALL {
+            tracing::warn!(
+                "{} entries; the board's Edit list holds {MAX_ALL} (the ones on the board are always in it)",
+                layout.entries().len()
+            );
+        }
         for k in &kinds {
             let mine: Vec<LightConfig> = lights
                 .iter()
@@ -479,6 +500,8 @@ impl Lights {
             lights,
             layout: RwLock::new(layout),
             config_path,
+            edit_gate: Mutex::new(()),
+            writes: DefaultDirectRateLimiter::direct(write_quota()),
             warnings: WarnBudget::default(),
         }
     }
@@ -633,14 +656,23 @@ impl Lights {
             ),
         );
         if self.config_path.is_some() {
+            // At most 16, in order; when there are more, the ones on the board are kept and the
+            // last of the others make way.
+            let others_room = MAX_ALL.saturating_sub(shown.len());
+            let mut others = 0;
             let all = layout
                 .entries()
                 .iter()
-                .take(MAX_ALL)
+                .filter(|e| {
+                    shown.iter().any(|s| s.id == e.id) || {
+                        others += 1;
+                        others <= others_room
+                    }
+                })
                 .map(|e| {
                     serde_json::json!({
                         "id": e.id,
-                        "name": e.name,
+                        "name": bureau_core::text::clip_utf8(&e.name, ALL_NAME_BYTES),
                         "hidden": !shown.iter().any(|s| s.id == e.id),
                         "group": e.group.is_some(),
                     })
@@ -725,9 +757,13 @@ impl Lights {
             return Err(why);
         }
         if req.tap == Some(Tap::Toggle) {
-            let all_on = reachable
+            // Decided by the members that report a state: one that is ready but silent (it
+            // can't say) must not keep a lit group from being switched off.
+            let states: Vec<bool> = reachable
                 .iter()
-                .all(|(_, c)| Reading::from_item(&self.describe(c, now)).on == Some(true));
+                .filter_map(|(_, c)| Reading::from_item(&self.describe(c, now)).on)
+                .collect();
+            let all_on = !states.is_empty() && states.iter().all(|on| *on);
             req.tap = Some(if all_on { Tap::Off } else { Tap::On });
         }
         let results: Vec<Result<(), ActionError>> = std::thread::scope(|scope| {
@@ -755,28 +791,37 @@ impl Lights {
     /// "unknown id". The feed sends `lights` again (the dispatcher refreshes after every light
     /// action).
     pub fn set_hidden(&self, id: &str, hidden: bool) -> Result<(), ActionError> {
-        // Held across the write: two changes never overwrite each other's file.
-        let mut layout = self.layout.write().unwrap_or_else(|e| e.into_inner());
-        let Some(entry) = layout.entry(id) else {
-            return Err(ActionError::new("unknown id"));
-        };
-        if hidden {
-            if entry.hidden {
-                return Ok(()); // nothing to record
+        let _one_at_a_time = self.edit_gate.lock().unwrap_or_else(|e| e.into_inner());
+        {
+            let layout = self.layout();
+            let Some(entry) = layout.entry(id) else {
+                return Err(ActionError::new("unknown id"));
+            };
+            if hidden {
+                if entry.hidden {
+                    return Ok(()); // nothing to record
+                }
+            } else if layout.shown().iter().any(|e| e.id == id) {
+                return Ok(()); // already on the board
+            } else if layout.shown_count() >= MAX_LIGHTS {
+                // Also an entry that is not hidden but came after the sixth.
+                return Err(ActionError::new("board full"));
             }
-        } else if layout.shown().iter().any(|e| e.id == id) {
-            return Ok(()); // already on the board
-        } else if layout.shown_count() >= MAX_LIGHTS {
-            // Also an entry that is not hidden but came after the sixth.
-            return Err(ActionError::new("board full"));
         }
         let Some(path) = &self.config_path else {
             return Err(ActionError::new("not supported"));
         };
+        // Only writes that happen are counted: a flood of them is "too soon", not of fsyncs.
+        if self.writes.check().is_err() {
+            self.warnings
+                .warn(format_args!("too many hide/show writes"));
+            return Err(ActionError::new("too soon"));
+        }
         if let Err(e) = light_layout::write_hidden(path, id, hidden) {
             tracing::warn!("couldn't record the change to {}: {e}", printable(id, 32));
             return Err(ActionError::new("failed"));
         }
+        let mut layout = self.layout.write().unwrap_or_else(|e| e.into_inner());
         *layout = layout.with_hidden(id, hidden);
         Ok(())
     }
@@ -1624,6 +1669,99 @@ mod group_tests {
         );
         w.fake.say("l0", json!({"on": false}));
         assert_eq!(toggled(&w), ["l0 Some(On)", "l1 Some(On)"]);
+    }
+
+    #[test]
+    fn a_ready_but_silent_member_does_not_keep_a_lit_group_from_toggling_off() {
+        let w = world(2, PAIR, Fake::default());
+        w.fake.say("l0", json!({"on": true}));
+        w.fake.say("l1", json!({})); // ready, but can't say whether it is on
+        w.lights.handle("pair:toggle").unwrap();
+        let mut t = w.fake.taps.lock().unwrap().clone();
+        t.sort();
+        assert_eq!(t, ["l0 Some(Off)", "l1 Some(Off)"]);
+        // nobody says anything: nothing is known to be on, so it is on
+        w.fake.taps.lock().unwrap().clear();
+        w.fake.say("l0", json!({}));
+        w.lights.handle("pair:toggle").unwrap();
+        assert!(
+            w.fake
+                .taps
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|t| t.ends_with("Some(On)"))
+        );
+    }
+
+    #[test]
+    fn hide_and_show_writes_are_limited_to_a_burst_then_one_a_second() {
+        assert_eq!(WRITE_BURST, 16);
+        let mut w = world(7, "", Fake::default());
+        // the same limiter with a burst of 3 and no refill worth waiting for
+        w.lights.writes = DefaultDirectRateLimiter::direct(
+            Quota::with_period(Duration::from_secs(3600))
+                .unwrap()
+                .allow_burst(NonZeroU32::new(3).unwrap()),
+        );
+        let answers: Vec<_> = (0..6)
+            .map(|i| w.lights.set_hidden(&format!("l{i}"), true))
+            .collect();
+        assert_eq!(answers[..3], [Ok(()), Ok(()), Ok(())]);
+        assert!(
+            answers[3..]
+                .iter()
+                .all(|a| *a == Err(ActionError::new("too soon"))),
+            "{answers:?}"
+        );
+        // no-ops don't use the allowance
+        let before = w.file();
+        for _ in 0..40 {
+            let _ = w.lights.set_hidden("nope", true);
+        }
+        assert_eq!(w.file(), before);
+    }
+
+    #[test]
+    fn all_never_cuts_an_entry_on_the_board_and_names_are_cut_to_31_bytes() {
+        let hidden: Vec<String> = (0..16).map(|n| format!("\"l{n}\"")).collect();
+        let w = world(
+            20,
+            &format!("[light_board]\nhidden = [{}]\n", hidden.join(", ")),
+            Fake::default(),
+        );
+        let p = Value::Object(w.lights.payload());
+        let all = p["all"].as_array().unwrap();
+        assert_eq!(all.len(), 16);
+        for n in 16..20 {
+            assert!(
+                all.iter()
+                    .any(|e| e["id"] == format!("l{n}") && e["hidden"] == false),
+                "l{n} is on the board and must be in all"
+            );
+        }
+        // the entries stay in order
+        let ids: Vec<&str> = all.iter().map(|e| e["id"].as_str().unwrap()).collect();
+        assert_eq!(&ids[..2], ["l0", "l1"]);
+        assert_eq!(&ids[12..], ["l16", "l17", "l18", "l19"]);
+        let text = "[[lights]]\nid = \"a\"\nname = \"".to_string()
+            + &"é".repeat(20)
+            + "\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n";
+        std::fs::write(w.dir.path().join("config.toml"), &text).unwrap();
+        let cfg = bureau_core::config::parse(&text).unwrap();
+        let (configs, _) = bureau_core::lights::lights(&cfg.rest);
+        let l = Lights::with_layout(
+            configs,
+            vec![Arc::new(Fake::default())],
+            None,
+            Some(w.dir.path().join("config.toml")),
+        );
+        let name = Value::Object(l.payload())["all"][0]["name"].clone();
+        assert_eq!(
+            name.as_str().unwrap().len(),
+            30,
+            "cut on a character boundary"
+        );
     }
 
     #[test]

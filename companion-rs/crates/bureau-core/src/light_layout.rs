@@ -341,7 +341,44 @@ fn board_table(doc: &mut DocumentMut) -> Result<&mut dyn toml_edit::TableLike, S
         .ok_or_else(|| "[light_board] is not a table".to_string())
 }
 
+/// Makes `key` list `items`, editing the array already there when that is enough (items taken
+/// out, or added at the end) so comments inside a multi-line array stay; else it is rebuilt.
 fn set_list(section: &mut dyn toml_edit::TableLike, key: &str, items: &[String]) {
+    if let Some(old) = section.get_mut(key).and_then(Item::as_array_mut) {
+        let have: Vec<String> = old
+            .iter()
+            .filter_map(|v| v.as_str().map(str::to_string))
+            .collect();
+        if have.len() == old.len() {
+            if have == items {
+                return;
+            }
+            let kept: Vec<&String> = have.iter().filter(|h| items.contains(h)).collect();
+            let only_removed =
+                kept.len() == items.len() && kept.iter().zip(items).all(|(a, b)| *a == b);
+            if only_removed {
+                old.retain(|v| v.as_str().is_some_and(|s| items.iter().any(|i| i == s)));
+                // `["b", "a"]` minus "b" is `["a"]`, not `[ "a"]`
+                if let Some(first) = old.get_mut(0) {
+                    let blank = first
+                        .decor()
+                        .prefix()
+                        .and_then(|p| p.as_str())
+                        .is_some_and(|p| !p.is_empty() && p.trim().is_empty() && !p.contains('\n'));
+                    if blank {
+                        first.decor_mut().set_prefix("");
+                    }
+                }
+                return;
+            }
+            if items.len() > have.len() && items[..have.len()] == have[..] {
+                for extra in &items[have.len()..] {
+                    old.push(extra.as_str());
+                }
+                return;
+            }
+        }
+    }
     let mut new = string_array(items);
     // Keep the spacing and the comment at the end of the line, as `set_setting` does.
     if let Some(old) = section.get(key).and_then(Item::as_value) {
@@ -367,12 +404,23 @@ pub fn apply_hidden(text: &str, id: &str, hidden: bool) -> Result<String, String
                 .collect()
         })
         .unwrap_or_default();
-    list.retain(|h| h != id);
     if hidden {
-        list.push(id.to_string());
+        if !list.iter().any(|h| h == id) {
+            list.push(id.to_string());
+        }
+    } else {
+        list.retain(|h| h != id);
     }
     set_list(board_table(&mut doc)?, "hidden", &list);
-    checked(&doc)
+    let out = checked(&doc)?;
+    if hidden {
+        // The file as it is now, not the layout in memory (a hand edit may have changed it).
+        let cfg = config::parse(&out).map_err(|e| e.to_string())?;
+        if of_rest(&cfg.rest)?.entry(id).is_none() {
+            return Err("unknown id".into());
+        }
+    }
+    Ok(out)
 }
 
 fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
@@ -413,8 +461,8 @@ fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
 }
 
 /// `text` with `[[light_groups]]` and `[light_board]`'s `order` and `hidden` replaced by `edit`.
-/// The layout is checked against the file's `[[lights]]` with the rules start-up uses (`parse`),
-/// and the whole file is parsed again, before anything is returned.
+/// The result is parsed with `config::parse`, which holds the layout to the rules start-up
+/// uses, before anything is returned.
 pub fn apply_layout(text: &str, edit: &LayoutEdit) -> Result<String, String> {
     check_edit(edit)?;
     let mut doc = parse_doc(text)?;
@@ -438,32 +486,50 @@ pub fn apply_layout(text: &str, edit: &LayoutEdit) -> Result<String, String> {
     let section = board_table(&mut doc)?;
     set_list(section, "order", &edit.order);
     set_list(section, "hidden", &edit.hidden);
-    // Same rules as start-up, before the file is even rendered.
-    let out = checked(&doc)?;
-    let cfg = config::parse(&out).map_err(|e| e.to_string())?;
-    of_rest(&cfg.rest)?;
-    Ok(out)
+    checked(&doc)
 }
 
-fn read_config(path: &Path) -> Result<String, String> {
-    atomic::refuse_link(path).map_err(|e| e.to_string())?;
-    match crate::text::read_capped(path, MAX_CONFIG_BYTES) {
-        Some(t) => Ok(t),
-        None if !path.exists() => Ok(String::new()),
-        None => Err("the file is too large or can't be read".into()),
+/// Why a write did not happen: the rules refused it (the text names the entry), or the file
+/// could not be read or replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WriteError {
+    Refused(String),
+    Io(String),
+}
+
+impl std::fmt::Display for WriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            WriteError::Refused(t) | WriteError::Io(t) => f.write_str(t),
+        }
     }
 }
 
-/// Records `id` as hidden or shown in the file at `path` (`dir/config.toml`), in one step.
-pub fn write_hidden(path: &Path, id: &str, hidden: bool) -> Result<(), String> {
-    let out = apply_hidden(&read_config(path)?, id, hidden)?;
-    atomic::write(path, out.as_bytes()).map_err(|e| e.to_string())
+fn read_config(path: &Path, may_be_missing: bool) -> Result<String, WriteError> {
+    atomic::refuse_link(path).map_err(|e| WriteError::Io(e.to_string()))?;
+    match crate::text::read_capped(path, MAX_CONFIG_BYTES) {
+        Some(t) => Ok(t),
+        None if !path.exists() && may_be_missing => Ok(String::new()),
+        None if !path.exists() => Err(WriteError::Io("there is no config.toml".into())),
+        None => Err(WriteError::Io(
+            "the file is too large or can't be read".into(),
+        )),
+    }
 }
 
-/// Replaces the layout in the file at `path`, in one step.
-pub fn write_layout(path: &Path, edit: &LayoutEdit) -> Result<(), String> {
-    let out = apply_layout(&read_config(path)?, edit)?;
-    atomic::write(path, out.as_bytes()).map_err(|e| e.to_string())
+/// Records `id` as hidden or shown in the file at `path` (`dir/config.toml`), in one step, under
+/// the process-wide config lock. The file must exist, and a hidden id must be an entry of it.
+pub fn write_hidden(path: &Path, id: &str, hidden: bool) -> Result<(), WriteError> {
+    let _editing = atomic::config_edit_lock();
+    let out = apply_hidden(&read_config(path, false)?, id, hidden).map_err(WriteError::Refused)?;
+    atomic::write(path, out.as_bytes()).map_err(|e| WriteError::Io(e.to_string()))
+}
+
+/// Replaces the layout in the file at `path`, in one step, under the config lock.
+pub fn write_layout(path: &Path, edit: &LayoutEdit) -> Result<(), WriteError> {
+    let _editing = atomic::config_edit_lock();
+    let out = apply_layout(&read_config(path, true)?, edit).map_err(WriteError::Refused)?;
+    atomic::write(path, out.as_bytes()).map_err(|e| WriteError::Io(e.to_string()))
 }
 
 /// The file `write_hidden` and `write_layout` edit, in a config folder.
@@ -802,5 +868,89 @@ mod tests {
                 .unwrap()
                 .contains("order = [\"b\"]")
         );
+    }
+}
+
+#[cfg(test)]
+mod edit_tests {
+    use super::*;
+
+    const BASE: &str = "[[lights]]\nid = \"a\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n\n[[lights]]\nid = \"b\"\nkind = \"govee\"\nip = \"10.0.0.2\"\n\n[[lights]]\nid = \"c\"\nkind = \"govee\"\nip = \"10.0.0.3\"\n\n";
+
+    #[test]
+    fn comments_inside_a_multi_line_hidden_list_survive() {
+        let text = format!(
+            "{BASE}[light_board]\nhidden = [\n  # the attic\n  \"a\",\n  \"b\", # about b\n]\n"
+        );
+        let out = apply_hidden(&text, "c", true).unwrap();
+        assert!(
+            out.contains("# the attic") && out.contains("# about b"),
+            "{out}"
+        );
+        assert!(out.contains("\"c\""), "{out}");
+        let out = apply_hidden(&out, "b", false).unwrap();
+        assert!(out.contains("# the attic"), "{out}");
+        let cfg = config::parse(&out).unwrap();
+        assert_eq!(of_rest(&cfg.rest).unwrap().board.hidden, ["a", "c"]);
+        // a whole-layout write that only takes an entry off keeps them too
+        let edit = LayoutEdit {
+            hidden: vec!["a".into()],
+            ..LayoutEdit::default()
+        };
+        let out = apply_layout(&text, &edit).unwrap();
+        assert!(out.contains("# the attic"), "{out}");
+    }
+
+    #[test]
+    fn hiding_what_is_already_hidden_changes_nothing() {
+        let text = format!("{BASE}[light_board]\nhidden = [\"a\", \"b\"] # two\n");
+        assert_eq!(apply_hidden(&text, "a", true).unwrap(), text);
+    }
+
+    #[test]
+    fn hide_refuses_a_missing_file_and_an_id_the_file_does_not_have() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        assert!(matches!(
+            write_hidden(&path, "a", true),
+            Err(WriteError::Io(_))
+        ));
+        assert!(!path.exists(), "nothing was created");
+        std::fs::write(&path, BASE).unwrap();
+        let before = std::fs::read_to_string(&path).unwrap();
+        assert!(matches!(
+            write_hidden(&path, "gone", true),
+            Err(WriteError::Refused(m)) if m == "unknown id"
+        ));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    #[test]
+    fn board_and_settings_writes_at_once_lose_nothing() {
+        use crate::settings::{self, Checked};
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        std::fs::write(&path, BASE).unwrap();
+        let d = dir.path().to_path_buf();
+        let p2 = path.clone();
+        let hider = std::thread::spawn(move || {
+            for i in 0..40 {
+                write_hidden(&p2, "a", i % 2 == 0).unwrap();
+            }
+            write_hidden(&p2, "b", true).unwrap();
+        });
+        let setter = std::thread::spawn(move || {
+            let setting = settings::find("board.tls_port").unwrap();
+            for n in 0..40 {
+                settings::write_config(&d, setting, &Checked::Number(8000 + n)).unwrap();
+            }
+        });
+        hider.join().unwrap();
+        setter.join().unwrap();
+        let cfg = config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(cfg.board.tls_port, 8039, "the last settings write is there");
+        let l = of_rest(&cfg.rest).unwrap();
+        assert!(l.entry("b").unwrap().hidden, "the last hide is there");
+        assert!(!l.entry("a").unwrap().hidden, "a was shown last");
     }
 }

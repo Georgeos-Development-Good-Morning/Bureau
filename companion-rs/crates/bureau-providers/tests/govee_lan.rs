@@ -417,7 +417,7 @@ fn lights_set_up_by_ip_are_never_scanned_for() {
 }
 
 #[test]
-fn only_the_first_six_lights_are_kept() {
+fn every_light_is_an_entry_but_the_board_is_sent_six() {
     let fake = Fake::new(None, None);
     let configs: Vec<_> = (0..8).map(|n| govee_at_ip(&format!("l{n}"))).collect();
     let (l, _g) = lights(configs, &fake);

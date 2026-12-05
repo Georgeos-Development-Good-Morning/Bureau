@@ -559,7 +559,11 @@ lists every entry, shown or hidden, in order:
 ```
 
 Up to 16 entries `{ "id", "name", "hidden": bool, "group": bool }`; a companion sends no more,
-and a board ignores the ones past the 16th. `id` follows the rule for light ids above (an entry
+and a board ignores the ones past the 16th. A companion that has more than 16 keeps every entry
+that is on the board and drops the last of the others. `hidden` means "not on the board": an
+entry the user did not hide but that comes after the sixth shown is reported `hidden: true`, so
+the board's count of shown entries always matches `lights`, and hiding one of six lets the next
+one slide in. `id` follows the rule for light ids above (an entry
 whose id breaks it is skipped by the board); `name` is cut like a light's. `lights` still holds
 only the entries that are shown (at most 6). A board that gets `all` shows an Edit button; one
 that doesn't (an older companion never sends it) shows none, and an older board ignores `all`.

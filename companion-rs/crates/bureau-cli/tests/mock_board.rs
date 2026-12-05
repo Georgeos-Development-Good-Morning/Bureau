@@ -72,7 +72,12 @@ fn run_sends_a_lights_message_the_mock_board_accepts() {
         config_dir.join("config.toml"),
         format!(
             "[board]\nhost = \"127.0.0.1\"\ntls_port = {port}\n\n\
-             [[lights]]\nid = \"desk\"\nname = \"Desk lamp\"\nkind = \"govee\"\nip = \"127.0.0.1\"\n"
+             [[lights]]\nid = \"desk\"\nname = \"Desk lamp\"\nkind = \"govee\"\nip = \"127.0.0.1\"\n\n\
+             [[lights]]\nid = \"attic\"\nname = \"Attic\"\nkind = \"govee\"\nip = \"127.0.0.1\"\n\n\
+             [[lights]]\nid = \"lamp1\"\nkind = \"govee\"\nip = \"127.0.0.1\"\n\n\
+             [[lights]]\nid = \"lamp2\"\nkind = \"govee\"\nip = \"127.0.0.1\"\n\n\
+             [[light_groups]]\nid = \"living\"\nname = \"Living room\"\nmembers = [\"lamp1\", \"lamp2\"]\n\n\
+             [light_board]\nhidden = [\"attic\"]\n"
         ),
     )
     .unwrap();
@@ -104,6 +109,13 @@ fn run_sends_a_lights_message_the_mock_board_accepts() {
     assert!(
         !lights.is_empty(),
         "the mock board saw no `lights` message:\n{all}"
+    );
+    // A group and a hidden entry: the mock board's group and `all` checks see real output.
+    assert!(
+        mock.lines
+            .iter()
+            .any(|l| l.contains("lights ") && l.contains("Living room") && l.contains("Attic")),
+        "no `lights` message with the group and `all`:\n{all}"
     );
     assert!(
         !all.contains("PROTOCOL VIOLATION"),

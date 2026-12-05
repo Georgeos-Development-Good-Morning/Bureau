@@ -120,6 +120,9 @@ pub enum SettingError {
     },
     #[error("config.toml can't be edited: {0}")]
     File(String),
+    /// A light layout the rules refuse; the text names the entry.
+    #[error("{0}")]
+    Refused(String),
 }
 
 fn invalid<T>(setting: &Setting, why: &'static str) -> Result<T, SettingError> {
@@ -248,6 +251,7 @@ const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// Checks and writes one setting that lives in config.toml, in one step. Returns the value kept.
 pub fn write_config(dir: &Path, setting: &Setting, checked: &Checked) -> Result<(), SettingError> {
+    let _editing = atomic::config_edit_lock();
     let path = dir.join(CONFIG_FILE);
     atomic::refuse_link(&path).map_err(|e| SettingError::File(e.to_string()))?;
     let text = match crate::text::read_capped(&path, MAX_CONFIG_BYTES) {
@@ -268,7 +272,10 @@ pub fn write_config(dir: &Path, setting: &Setting, checked: &Checked) -> Result<
 /// (comments and the rest of the file kept) and parsed again before the file is replaced in one
 /// step. The running companion picks it up when the caller restarts the runner.
 pub fn set_light_layout(dir: &Path, edit: &LayoutEdit) -> Result<(), SettingError> {
-    light_layout::write_layout(&light_layout::config_path(dir), edit).map_err(SettingError::File)
+    light_layout::write_layout(&light_layout::config_path(dir), edit).map_err(|e| match e {
+        light_layout::WriteError::Refused(why) => SettingError::Refused(why),
+        light_layout::WriteError::Io(why) => SettingError::File(why),
+    })
 }
 
 fn config_bool(cfg: &Config, table: &str, name: &str, default: bool) -> bool {
@@ -471,7 +478,7 @@ firmware = true # keep
         };
         let err = set_light_layout(dir.path(), &bad).unwrap_err();
         assert!(
-            matches!(&err, SettingError::File(m) if m.contains("zz")),
+            matches!(&err, SettingError::Refused(m) if m.contains("zz")),
             "{err:?}"
         );
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);

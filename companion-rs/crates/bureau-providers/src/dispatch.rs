@@ -314,7 +314,9 @@ impl Dispatcher {
     /// `<light id>:<verb>`. Only the light's id is looked up, in the configured lights. Each
     /// light has a token bucket (a burst of 5, then 10 a second): a flood of taps is "too soon"
     /// instead of a flood of packets on the home network. The gate keeps a light that hangs
-    /// from piling up workers.
+    /// from piling up workers. A group's id is one tap here but fans out to up to 8 members, so
+    /// it multiplies the packets per tap by that. `hide`/`show` also have their own allowance
+    /// for writes that happen (`Lights::set_hidden`).
     async fn light(&self, id: &str) -> Result<(), ActionError> {
         let lights = self
             .lights
