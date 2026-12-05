@@ -1002,38 +1002,77 @@ fn printable_name(name: &str) -> String {
     name.chars().filter(|c| !c.is_control()).take(32).collect()
 }
 
+/// One scan keeps at most this many distinct addresses, so a busy radio can't use up the memory,
+/// nor crowd a light out by volume (see `merge_heard`).
+pub const MAX_ADDRESSES: usize = 1024;
+
+/// Folds one advertisement into what a scan has heard, one entry per address: the name (a light
+/// sends it in a scan response, so a nameless advertisement never erases it, and a Govee name
+/// wins over another) and the strongest signal. At `MAX_ADDRESSES` a new address is kept only
+/// when it is named like a Govee light, and then in place of an address that is not.
+pub fn merge_heard(by_address: &mut HashMap<u64, Heard>, h: Heard) {
+    let name = printable_name(&h.name);
+    if let Some(e) = by_address.get_mut(&h.address) {
+        if e.name.is_empty()
+            || (model_from_name(&e.name).is_empty() && !model_from_name(&name).is_empty())
+        {
+            e.name = name;
+        }
+        e.rssi = e.rssi.max(h.rssi);
+        return;
+    }
+    if by_address.len() >= MAX_ADDRESSES {
+        if model_from_name(&name).is_empty() {
+            return;
+        }
+        let Some(victim) = by_address
+            .iter()
+            .find(|(_, e)| model_from_name(&e.name).is_empty())
+            .map(|(a, _)| *a)
+        else {
+            return;
+        };
+        by_address.remove(&victim);
+    }
+    by_address.insert(
+        h.address,
+        Heard {
+            address: h.address,
+            name,
+            rssi: h.rssi,
+        },
+    );
+}
+
 /// What a scan heard -> the Govee lights among it, strongest signal first. A light is one whose
 /// name says so (`model_from_name`: "ihoment_H6159_1A2B", "Govee_...", "GBK_..."); the name and the
 /// strongest signal heard for an address are kept.
 pub fn lights_heard(heard: &[Heard]) -> Vec<BleLight> {
-    let mut by_address: HashMap<u64, (String, i32)> = HashMap::new();
+    let mut by_address: HashMap<u64, Heard> = HashMap::new();
     for h in heard {
-        let name = printable_name(&h.name);
-        let e = by_address
-            .entry(h.address)
-            .or_insert_with(|| (String::new(), i32::MIN));
-        if e.0.is_empty()
-            || (model_from_name(&e.0).is_empty() && !model_from_name(&name).is_empty())
-        {
-            e.0 = name;
-        }
-        e.1 = e.1.max(h.rssi);
+        merge_heard(&mut by_address, h.clone());
     }
     let mut out: Vec<BleLight> = by_address
-        .into_iter()
-        .filter_map(|(address, (name, rssi))| {
-            let model = model_from_name(&name);
-            if model.is_empty() {
-                return None;
-            }
-            let (_, address) = parse_address(&format!("{address:012X}"))?;
-            Some(BleLight {
-                address,
-                name,
-                model,
-                rssi,
-            })
-        })
+        .into_values()
+        .filter_map(
+            |Heard {
+                 address,
+                 name,
+                 rssi,
+             }| {
+                let model = model_from_name(&name);
+                if model.is_empty() {
+                    return None;
+                }
+                let (_, address) = parse_address(&format!("{address:012X}"))?;
+                Some(BleLight {
+                    address,
+                    name,
+                    model,
+                    rssi,
+                })
+            },
+        )
         .collect();
     out.sort_by(|a, b| b.rssi.cmp(&a.rssi).then_with(|| a.address.cmp(&b.address)));
     out.truncate(MAX_HEARD);

@@ -9,7 +9,7 @@
 //! removes the handler, turns the notification off and closes the device when dropped, also when
 //! a connect fails half way, so the Govee app can connect again.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -31,7 +31,7 @@ use windows::core::{GUID, Interface, Ref};
 
 use super::ensure_apartment;
 use crate::govee_ble::{
-    BleConnection, BleError, BleTransport, Frame, Heard, NOTIFY_CHAR, WRITE_CHAR,
+    BleConnection, BleError, BleTransport, Frame, Heard, NOTIFY_CHAR, WRITE_CHAR, merge_heard,
 };
 
 fn err(what: &str, e: windows::core::Error) -> BleError {
@@ -168,10 +168,10 @@ fn scan_for(address: u64, deadline: Instant) -> Result<(), BleError> {
 }
 
 /// Every advertisement heard in `wait` (an active scan, so names in scan responses arrive too).
-/// At most `MAX_ADVERTS` are kept, so a device flooding the air costs nothing.
+/// Folded as they arrive, one entry per address (`merge_heard`: the name if any, the strongest
+/// signal), so a device flooding the air costs nothing and can't crowd a light's scan response out.
 pub fn scan_adverts(wait: Duration) -> Result<Vec<Heard>, BleError> {
-    const MAX_ADVERTS: usize = 4096;
-    let heard: Arc<Mutex<Vec<Heard>>> = Arc::default();
+    let heard: Arc<Mutex<HashMap<u64, Heard>>> = Arc::default();
     let sink = heard.clone();
     watch(
         Instant::now() + wait,
@@ -186,18 +186,19 @@ pub fn scan_adverts(wait: Duration) -> Result<Vec<Heard>, BleError> {
                 .unwrap_or_default();
             let rssi = a.RawSignalStrengthInDBm().map_or(i32::MIN, i32::from);
             let mut v = sink.lock().unwrap_or_else(|e| e.into_inner());
-            if v.len() < MAX_ADVERTS {
-                v.push(Heard {
+            merge_heard(
+                &mut v,
+                Heard {
                     address,
                     name,
                     rssi,
-                });
-            }
+                },
+            );
         },
         || false,
     )?;
     let v = std::mem::take(&mut *heard.lock().unwrap_or_else(|e| e.into_inner()));
-    Ok(v)
+    Ok(v.into_values().collect())
 }
 
 /// The device, by address; scans for it first when Windows doesn't know it.
