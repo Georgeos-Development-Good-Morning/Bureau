@@ -973,5 +973,72 @@ impl LightKind for GoveeBle {
     }
 }
 
+// ---- finding lights (govee-scan --ble) ----------------------------------------------------------
+
+/// One advertisement the radio heard (a light sends its name in the scan response, so the same
+/// address can be heard several times, some of them without a name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Heard {
+    pub address: u64,
+    pub name: String,
+    pub rssi: i32,
+}
+
+/// A Govee light heard nearby.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BleLight {
+    /// "A4:C1:38:12:34:56".
+    pub address: String,
+    pub name: String,
+    pub model: String,
+    pub rssi: i32,
+}
+
+/// One scan keeps at most this many lights: anything nearby can advertise any name.
+pub const MAX_HEARD: usize = 64;
+
+/// A device-supplied name made safe to print: printable characters only, at most 32.
+fn printable_name(name: &str) -> String {
+    name.chars().filter(|c| !c.is_control()).take(32).collect()
+}
+
+/// What a scan heard -> the Govee lights among it, strongest signal first. A light is one whose
+/// name says so (`model_from_name`: "ihoment_H6159_1A2B", "Govee_...", "GBK_..."); the name and the
+/// strongest signal heard for an address are kept.
+pub fn lights_heard(heard: &[Heard]) -> Vec<BleLight> {
+    let mut by_address: HashMap<u64, (String, i32)> = HashMap::new();
+    for h in heard {
+        let name = printable_name(&h.name);
+        let e = by_address
+            .entry(h.address)
+            .or_insert_with(|| (String::new(), i32::MIN));
+        if e.0.is_empty()
+            || (model_from_name(&e.0).is_empty() && !model_from_name(&name).is_empty())
+        {
+            e.0 = name;
+        }
+        e.1 = e.1.max(h.rssi);
+    }
+    let mut out: Vec<BleLight> = by_address
+        .into_iter()
+        .filter_map(|(address, (name, rssi))| {
+            let model = model_from_name(&name);
+            if model.is_empty() {
+                return None;
+            }
+            let (_, address) = parse_address(&format!("{address:012X}"))?;
+            Some(BleLight {
+                address,
+                name,
+                model,
+                rssi,
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| b.rssi.cmp(&a.rssi).then_with(|| a.address.cmp(&b.address)));
+    out.truncate(MAX_HEARD);
+    out
+}
+
 #[cfg(test)]
 mod tests;

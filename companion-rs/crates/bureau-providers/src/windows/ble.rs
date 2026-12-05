@@ -30,7 +30,9 @@ use windows::Storage::Streams::{DataReader, DataWriter};
 use windows::core::{GUID, Interface, Ref};
 
 use super::ensure_apartment;
-use crate::govee_ble::{BleConnection, BleError, BleTransport, Frame, NOTIFY_CHAR, WRITE_CHAR};
+use crate::govee_ble::{
+    BleConnection, BleError, BleTransport, Frame, Heard, NOTIFY_CHAR, WRITE_CHAR,
+};
 
 fn err(what: &str, e: windows::core::Error) -> BleError {
     BleError(format!("{what}: {e}"))
@@ -101,25 +103,24 @@ impl BleTransport for WinBle {
     }
 }
 
-/// Windows only knows a device it has seen advertise lately; `FromBluetoothAddressAsync` answers
-/// null for any other. Listen for its advertisement (an active scan, as bleak does before it
-/// connects) until `deadline`. The watcher is stopped and its handler removed on every way out.
-fn scan_for(address: u64, deadline: Instant) -> Result<(), BleError> {
+/// Listens for advertisements (an active scan, as bleak does) until `done` says so or `deadline`
+/// passes; `on_ad` sees each one. Ok(true) when `done`, Ok(false) at the deadline. The watcher is
+/// stopped and its handler removed on every way out.
+fn watch(
+    deadline: Instant,
+    on_ad: impl Fn(&BluetoothLEAdvertisementReceivedEventArgs) + Send + Sync + 'static,
+    done: impl Fn() -> bool,
+) -> Result<bool, BleError> {
+    ensure_apartment();
     let watcher = BluetoothLEAdvertisementWatcher::new().map_err(|e| err("scan", e))?;
     watcher
         .SetScanningMode(BluetoothLEScanningMode::Active)
         .map_err(|e| err("scan", e))?;
-    let seen = Arc::new(AtomicBool::new(false));
-    let flag = seen.clone();
     let handler = TypedEventHandler::new(
         move |_: Ref<'_, BluetoothLEAdvertisementWatcher>,
               args: Ref<'_, BluetoothLEAdvertisementReceivedEventArgs>| {
-            if args
-                .as_ref()
-                .and_then(|a| a.BluetoothAddress().ok())
-                .is_some_and(|a| a == address)
-            {
-                flag.store(true, Ordering::SeqCst);
+            if let Some(a) = args.as_ref() {
+                on_ad(a);
             }
             Ok(())
         },
@@ -127,20 +128,76 @@ fn scan_for(address: u64, deadline: Instant) -> Result<(), BleError> {
     let token = watcher.Received(&handler).map_err(|e| err("scan", e))?;
     let result = (|| {
         watcher.Start().map_err(|e| err("scan", e))?;
-        while !seen.load(Ordering::SeqCst) {
+        loop {
+            if done() {
+                return Ok(true);
+            }
             if watcher.Status().ok() == Some(BluetoothLEAdvertisementWatcherStatus::Aborted) {
                 return Err(BleError("Bluetooth is off or has no adapter".into()));
             }
             if Instant::now() >= deadline {
-                return Err(BleError("not seen nearby".into()));
+                return Ok(false);
             }
             std::thread::sleep(Duration::from_millis(20));
         }
-        Ok(())
     })();
     let _ = watcher.Stop();
     let _ = watcher.RemoveReceived(token);
     result
+}
+
+/// Windows only knows a device it has seen advertise lately; `FromBluetoothAddressAsync` answers
+/// null for any other. Listen for its advertisement until `deadline`.
+fn scan_for(address: u64, deadline: Instant) -> Result<(), BleError> {
+    let seen = Arc::new(AtomicBool::new(false));
+    let flag = seen.clone();
+    let found = watch(
+        deadline,
+        move |a| {
+            if a.BluetoothAddress().is_ok_and(|x| x == address) {
+                flag.store(true, Ordering::SeqCst);
+            }
+        },
+        || seen.load(Ordering::SeqCst),
+    )?;
+    if found {
+        Ok(())
+    } else {
+        Err(BleError("not seen nearby".into()))
+    }
+}
+
+/// Every advertisement heard in `wait` (an active scan, so names in scan responses arrive too).
+/// At most `MAX_ADVERTS` are kept, so a device flooding the air costs nothing.
+pub fn scan_adverts(wait: Duration) -> Result<Vec<Heard>, BleError> {
+    const MAX_ADVERTS: usize = 4096;
+    let heard: Arc<Mutex<Vec<Heard>>> = Arc::default();
+    let sink = heard.clone();
+    watch(
+        Instant::now() + wait,
+        move |a| {
+            let Ok(address) = a.BluetoothAddress() else {
+                return;
+            };
+            let name = a
+                .Advertisement()
+                .and_then(|ad| ad.LocalName())
+                .map(|n| n.to_string_lossy())
+                .unwrap_or_default();
+            let rssi = a.RawSignalStrengthInDBm().map_or(i32::MIN, i32::from);
+            let mut v = sink.lock().unwrap_or_else(|e| e.into_inner());
+            if v.len() < MAX_ADVERTS {
+                v.push(Heard {
+                    address,
+                    name,
+                    rssi,
+                });
+            }
+        },
+        || false,
+    )?;
+    let v = std::mem::take(&mut *heard.lock().unwrap_or_else(|e| e.into_inner()));
+    Ok(v)
 }
 
 /// The device, by address; scans for it first when Windows doesn't know it.
@@ -354,6 +411,18 @@ impl BleConnection for WinConn {
 mod tests {
     use super::*;
     use crate::govee_ble::{Link, Timings, queries, valid};
+
+    /// Read-only: listens for advertisements for a few seconds and prints the Govee lights it
+    /// hears. Sends nothing, connects to nothing. Needs Bluetooth on.
+    #[test]
+    #[ignore = "needs a Bluetooth adapter"]
+    fn scan_hears_the_air() {
+        let heard = scan_adverts(Duration::from_secs(5)).expect("a Bluetooth adapter");
+        eprintln!("{} advertisements", heard.len());
+        for l in crate::govee_ble::lights_heard(&heard) {
+            eprintln!("{} {} {} dBm", l.address, l.model, l.rssi);
+        }
+    }
 
     /// Read-only, on real hardware: connects to the light named by BUREAU_BLE_TEST_ADDRESS
     /// (A4:C1:38:12:34:56), asks it for its power, brightness and mode (read requests: nothing

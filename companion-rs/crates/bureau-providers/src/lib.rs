@@ -32,6 +32,24 @@ pub use stats::*;
 #[cfg(windows)]
 pub mod windows;
 
+/// How long `govee-scan --ble` listens.
+pub const BLE_SCAN_WAIT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Govee lights advertising nearby, strongest first (Windows; elsewhere an explanation).
+pub fn scan_ble_lights(wait: std::time::Duration) -> Result<Vec<govee_ble::BleLight>, String> {
+    #[cfg(windows)]
+    {
+        windows::ble::scan_adverts(wait)
+            .map(|heard| govee_ble::lights_heard(&heard))
+            .map_err(|e| e.to_string())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = wait;
+        Err("Bluetooth scanning is Windows-only for now".into())
+    }
+}
+
 /// This OS's stats sources (M1: Windows; elsewhere none yet, so nothing is advertised).
 pub fn system_stats_sources() -> Vec<StatsSource> {
     #[cfg(windows)]
