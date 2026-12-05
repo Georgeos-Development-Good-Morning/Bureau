@@ -91,7 +91,7 @@ def test_lights_group_and_all_are_checked():
     entry = {"id": "living", "name": "Living room", "hidden": False, "group": True}
     assert check({"lights": [group]}) == []
     assert check({"lights": [group], "all": [entry]}) == []
-    assert check({"lights": [group], "all": []}) == []
+    assert check({"lights": [], "all": []}) == []
     for bad in ({"count": 0, "on": 0, "missing": 0}, {"count": 9, "on": 0, "missing": 0},
                 {"count": 2, "on": 3, "missing": 0}, {"count": 2, "on": 0, "missing": -1},
                 {"count": 2, "on": 0}, {"count": "2", "on": 0, "missing": 0},
@@ -105,3 +105,28 @@ def test_lights_group_and_all_are_checked():
     for bad in ({**entry, "id": "x" * 24}, {**entry, "id": "a	b"}, {**entry, "id": ""}, {**entry, "name": 3},
                 {**entry, "hidden": 0}, {**entry, "group": "yes"}, {"id": "a", "name": "A", "hidden": False}, "a"):
         assert check({"lights": [], "all": [bad]}), bad
+
+
+def test_lights_group_invariants_and_cross_checks():
+    check = CHECKS["lights"]
+    g = {"id": "g", "kind": "light", "on": True, "can_on_off": True, "group": {"count": 2, "on": 1, "missing": 0}}
+    def with_group(**kw):
+        group = kw.pop("group", g["group"])
+        return {"lights": [{**g, **kw, "group": group}]}
+    assert check(with_group(group={"count": 8, "on": 8, "missing": 0})) == []
+    assert check(with_group(on=None, link="unreachable", group={"count": 2, "on": 0, "missing": 2})) == []
+    assert check(with_group(group={"count": 3, "on": 2, "missing": 2}))              # on + missing > count
+    assert check(with_group(group={"count": 2, "on": 0, "missing": 2}))              # all missing but on: true
+    assert check(with_group(on=None, group={"count": 2, "on": 0, "missing": 2}))     # null without link
+    assert check(with_group(group={"count": 2, "on": 0, "missing": 0}))              # on: true, none on
+    assert check(with_group(on=False))                                               # off, one on
+    assert check(with_group(on=False, group={"count": 2, "on": 0, "missing": 0})) == []
+    assert check(with_group(kind="scene"))
+    assert check(with_group(kind="x"))
+    assert check({"lights": [{"id": "s", "kind": "scene", "group": {"count": 1, "on": 0, "missing": 0}}]})
+    entry = {"id": "g", "name": "G", "hidden": False, "group": True}
+    assert check({**with_group(), "all": [entry]}) == []
+    assert check({**with_group(), "all": [entry, entry]})                            # duplicate id
+    assert check({**with_group(), "all": []})                                        # shown but not listed
+    assert check({**with_group(), "all": [{**entry, "hidden": True}]})               # shown but hidden
+    assert check({**with_group(), "all": [{**entry, "group": False}]})               # group mark disagrees

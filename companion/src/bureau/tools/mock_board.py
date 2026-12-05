@@ -122,8 +122,8 @@ def check_lights(data: dict) -> list[str]:
         if not board_can_send_id(light["id"]):
             problems.append(f"{where}.id is one the board drops (over {ID_MAX_BYTES} bytes, or control characters)")
         if light.get("kind") == "scene":
-            if any(k in light for k in ("on", "link", "can_on_off", "can_color", "color", "kelvin", "scenes", "via")):
-                problems.append(f"{where} is a scene: no 'on', 'link', 'can_on_off', colour or scenes")
+            if any(k in light for k in ("on", "link", "can_on_off", "can_color", "color", "kelvin", "scenes", "via", "group")):
+                problems.append(f"{where} is a scene: no 'on', 'link', 'can_on_off', colour, scenes or group")
             continue
         on = light.get("on")
         if on is not None and not isinstance(on, bool):
@@ -159,6 +159,29 @@ def check_lights(data: dict) -> list[str]:
         if "group" in light:
             problems += _check_group(where, light)
     problems += _check_all(data)
+    if isinstance(data.get("all"), list):
+        problems += _check_lights_against_all(lights, data["all"])
+    return problems
+
+
+def _check_lights_against_all(lights: list, entries: list) -> list[str]:
+    """`lights` holds the shown entries of `all`, group marks agreeing. (An entry the board
+    would drop is already flagged on its own, so it is not flagged again here.)"""
+    problems = []
+    by_id: dict = {}
+    for e in entries:
+        if isinstance(e, dict) and isinstance(e.get("id"), str):
+            if e["id"] in by_id:
+                problems.append(f"'all' lists {e['id']!r} twice")
+            by_id.setdefault(e["id"], e)
+    for n, light in enumerate(lights):
+        if not isinstance(light, dict) or not isinstance(light.get("id"), str):
+            continue
+        e = by_id.get(light["id"])
+        if e is None or e.get("hidden") is not False:
+            problems.append(f"lights[{n}] is shown, so 'all' must list it with hidden: false")
+        elif ("group" in light) != (e.get("group") is True):
+            problems.append(f"lights[{n}] and 'all' disagree on whether {light['id']!r} is a group")
     return problems
 
 
@@ -177,6 +200,19 @@ def _check_group(where: str, light: dict) -> list[str]:
             problems.append(f"{where}.group.{key} must be 0 to count")
     if "scenes" in light or "via" in light:
         problems.append(f"{where} is a group: no scenes or via")
+    if light.get("kind") != "light":
+        problems.append(f"{where} is a group: its kind is 'light'")
+    if not problems:
+        # What the board's settle rule relies on: on needs count - missing members on, off needs none.
+        count, gon, missing, on = n["count"], n["on"], n["missing"], light.get("on")
+        if gon + missing > count:
+            problems.append(f"{where}.group: on + missing is more than count")
+        if missing == count and not (on is None and "link" in light):
+            problems.append(f"{where}: no member answers, so 'on' is null with a 'link'")
+        if on is True and gon == 0:
+            problems.append(f"{where}: on is true but group.on is 0")
+        if on is False and gon != 0:
+            problems.append(f"{where}: on is false but group.on is not 0")
     return problems
 
 

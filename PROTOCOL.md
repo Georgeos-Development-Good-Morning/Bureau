@@ -566,7 +566,9 @@ that doesn't (an older companion never sends it) shows none, and an older board 
 The board keeps `all` in memory only. Its switches send `<id>:hide` / `<id>:show` (see
 `action`, kind `light`); the companion then records the choice in its own settings
 (`[light_board] hidden`) and sends `lights` again, with `all`. `show` while 6 entries are shown
-is refused with `action_result` `error: "board full"`.
+is refused with `action_result` `error: "board full"`. Otherwise the result is `ok`, also when nothing
+changes (hiding an entry that is already hidden); an id not in `all` is `unknown id`. A group
+entry has `kind: "light"`, like any light.
 
 ### `countdowns`
 

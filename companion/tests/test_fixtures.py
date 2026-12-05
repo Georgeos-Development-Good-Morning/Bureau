@@ -30,6 +30,10 @@ def test_every_message_type_has_examples_and_a_check():
     assert all(any(FIXTURES.glob(f"{name}/*.json")) for name in CHECKS)
 
 
+def test_tolerated_fixtures_exist():
+    assert set(TOLERATED) <= {f"{p.parent.name}/{p.stem}" for p in FILES}
+
+
 @pytest.mark.parametrize("path", FILES, ids=lambda p: f"{p.parent.name}/{p.stem}")
 def test_fixture_is_a_message_the_board_accepts(path: Path):
     text = path.read_text(encoding="utf-8")
@@ -38,7 +42,7 @@ def test_fixture_is_a_message_the_board_accepts(path: Path):
     problems = CHECKS[msg.type](msg.data)
     key = f"{path.parent.name}/{path.stem}"
     if key in TOLERATED:
-        assert problems and all(TOLERATED[key] in p for p in problems if "all[" in p or "entries" in p)
+        assert problems and all(TOLERATED[key] in p for p in problems)
     else:
         assert problems == []
     # It survives the trip: what the companion would put on the wire reads back the same.
