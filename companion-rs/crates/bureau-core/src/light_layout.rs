@@ -354,6 +354,8 @@ fn set_list(section: &mut dyn toml_edit::TableLike, key: &str, items: &[String])
                 return;
             }
             let kept: Vec<&String> = have.iter().filter(|h| items.contains(h)).collect();
+            // (toml_edit gives a comment after a comma to the next item, so removing an item
+            // takes the comment above it too.)
             let only_removed =
                 kept.len() == items.len() && kept.iter().zip(items).all(|(a, b)| *a == b);
             if only_removed {
@@ -930,17 +932,22 @@ mod edit_tests {
         use crate::settings::{self, Checked};
         let dir = tempfile::tempdir().unwrap();
         let path = config_path(dir.path());
-        std::fs::write(&path, BASE).unwrap();
-        let d = dir.path().to_path_buf();
-        let p2 = path.clone();
+        // 40 distinct lights: the board hides each of them while the settings side writes.
+        let text: String = (0..40)
+            .map(|i| format!("[[lights]]\nid = \"l{i}\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n\n"))
+            .collect();
+        std::fs::write(&path, text).unwrap();
+        let start = std::sync::Arc::new(std::sync::Barrier::new(2));
+        let (d, p2, s1, s2) = (dir.path().to_path_buf(), path.clone(), start.clone(), start);
         let hider = std::thread::spawn(move || {
+            s1.wait();
             for i in 0..40 {
-                write_hidden(&p2, "a", i % 2 == 0).unwrap();
+                write_hidden(&p2, &format!("l{i}"), true).unwrap();
             }
-            write_hidden(&p2, "b", true).unwrap();
         });
         let setter = std::thread::spawn(move || {
             let setting = settings::find("board.tls_port").unwrap();
+            s2.wait();
             for n in 0..40 {
                 settings::write_config(&d, setting, &Checked::Number(8000 + n)).unwrap();
             }
@@ -948,9 +955,9 @@ mod edit_tests {
         hider.join().unwrap();
         setter.join().unwrap();
         let cfg = config::parse(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(cfg.board.tls_port, 8039, "the last settings write is there");
+        assert_eq!(cfg.board.tls_port, 8039, "the last settings write is kept");
         let l = of_rest(&cfg.rest).unwrap();
-        assert!(l.entry("b").unwrap().hidden, "the last hide is there");
-        assert!(!l.entry("a").unwrap().hidden, "a was shown last");
+        let hidden = l.entries().iter().filter(|e| e.hidden).count();
+        assert_eq!(hidden, 40, "every hide is kept");
     }
 }

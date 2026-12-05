@@ -817,9 +817,16 @@ impl Lights {
                 .warn(format_args!("too many hide/show writes"));
             return Err(ActionError::new("too soon"));
         }
-        if let Err(e) = light_layout::write_hidden(path, id, hidden) {
-            tracing::warn!("couldn't record the change to {}: {e}", printable(id, 32));
-            return Err(ActionError::new("failed"));
+        match light_layout::write_hidden(path, id, hidden) {
+            Ok(()) => {}
+            // the file, read again, has no such entry (a hand edit since start-up)
+            Err(light_layout::WriteError::Refused(why)) if why == "unknown id" => {
+                return Err(ActionError::new("unknown id"));
+            }
+            Err(e) => {
+                tracing::warn!("couldn't record the change to {}: {e}", printable(id, 32));
+                return Err(ActionError::new("failed"));
+            }
         }
         let mut layout = self.layout.write().unwrap_or_else(|e| e.into_inner());
         *layout = layout.with_hidden(id, hidden);
@@ -1762,6 +1769,22 @@ mod group_tests {
             30,
             "cut on a character boundary"
         );
+    }
+
+    #[test]
+    fn an_entry_the_file_no_longer_has_is_unknown_id_not_failed() {
+        let w = world(2, "", Fake::default());
+        // a hand edit takes l1 out of the file while the companion runs
+        std::fs::write(
+            w.dir.path().join("config.toml"),
+            "[[lights]]\nid = \"l0\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            w.lights.handle("l1:hide"),
+            Err(ActionError::new("unknown id"))
+        );
+        assert_eq!(w.lights.handle("l0:hide"), Ok(()));
     }
 
     #[test]
