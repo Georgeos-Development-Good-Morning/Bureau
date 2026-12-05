@@ -46,8 +46,9 @@ pub mod repos;
 pub const API: &str = "https://api.github.com";
 /// Columns in the board's chart.
 pub const WEEKS: usize = 20;
+use bureau_core::config::github::GithubSection;
 /// Repositories (tiles) on the board.
-pub const MAX_REPOS: usize = 6;
+pub use bureau_core::config::github::MAX_REPOS;
 /// Rows of the older `ci` list, which a board that predates the overview still draws.
 pub const CI_ROWS: usize = 4;
 /// Actions minutes are asked this often (they change slowly and the endpoint is a billing one).
@@ -123,67 +124,23 @@ impl Default for GithubConfig {
 }
 
 impl GithubConfig {
-    /// The `[github]` section (the token comes from the keychain or the environment, passed in).
-    /// Without the section there is nothing (and the token is never asked for, as in Python).
-    pub fn from_table(
-        rest: &toml::Table,
-        token: impl FnOnce() -> Token,
-        notes: &mut Vec<String>,
-    ) -> Self {
-        let Some(section) = rest.get("github") else {
-            return Self::default();
-        };
-        let token = token();
+    /// `[github]` as `config::github` read it, with the token (from the keychain or the
+    /// environment). A missing token is said in `notes`.
+    pub fn from_section(section: GithubSection, token: Token, notes: &mut Vec<String>) -> Self {
         if token.is_empty() {
             notes.push(
                 "[github] is set but there is no token; run `bureau set-github-token`".into(),
             );
         }
-        let repos = section
-            .get("repos")
-            .and_then(toml::Value::as_array)
-            .map(|list| {
-                list.iter()
-                    .map(|r| r.as_str().map_or_else(|| r.to_string(), str::to_owned))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let text = |key: &str| {
-            section
-                .get(key)
-                .and_then(toml::Value::as_str)
-                .map(|s| s.trim().to_owned())
-        };
-        // Empty means the `[updates]` repository, which is where the firmware comes from.
-        let firmware_repo = text("firmware_repo")
-            .filter(|s| !s.is_empty())
-            .or_else(|| {
-                rest.get("updates")
-                    .and_then(|u| u.get("repo"))
-                    .and_then(toml::Value::as_str)
-                    .map(|s| s.trim().to_owned())
-            })
-            .unwrap_or_default();
-        let included = section
-            .get("actions_included_minutes")
-            .and_then(toml::Value::as_integer)
-            .and_then(|n| u32::try_from(n).ok())
-            .filter(|n| *n <= 1_000_000_000);
         Self {
             token,
-            repos,
-            show_contributions: section
-                .get("show_contributions")
-                .and_then(toml::Value::as_bool)
-                .unwrap_or(true),
-            firmware_repo,
-            actions_included_minutes: included,
-            minutes_owner: text("minutes_owner").unwrap_or_default(),
+            repos: section.repos,
+            show_contributions: section.show_contributions,
+            firmware_repo: section.firmware_repo,
+            actions_included_minutes: section.actions_included_minutes,
+            minutes_owner: section.minutes_owner,
             detail: true,
-            minutes: section
-                .get("minutes")
-                .and_then(toml::Value::as_bool)
-                .unwrap_or(false),
+            minutes: section.minutes,
         }
     }
 }
@@ -400,18 +357,7 @@ pub fn pr_link(repo: &str, number: u64) -> Option<String> {
     (valid_repo(repo) && number > 0).then(|| format!("https://github.com/{repo}/pull/{number}"))
 }
 
-pub fn valid_repo(repo: &str) -> bool {
-    let word = |s: &str| {
-        !s.is_empty()
-            && s != "."
-            && s != ".."
-            && s.chars()
-                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '-'))
-    };
-    repo.split_once('/')
-        .is_some_and(|(owner, name)| word(owner) && word(name))
-        && !repo.contains("..")
-}
+pub use bureau_core::config::github::valid_repo;
 
 /// Python's `urllib.parse.quote` (with its default safe characters): everything but letters,
 /// digits and `_.-~/` is %-encoded.

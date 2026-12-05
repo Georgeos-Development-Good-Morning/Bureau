@@ -160,27 +160,7 @@ pub fn model_from_name(name: &str) -> String {
 
 /// "a4:c1:38:12:34:56" (or with dashes, or none) -> the address as the radio takes it, and its
 /// one written form "A4:C1:38:12:34:56".
-pub fn parse_address(text: &str) -> Option<(u64, String)> {
-    let text = text.trim();
-    // Separators, if any, sit between pairs.
-    let spaced = text
-        .chars()
-        .enumerate()
-        .all(|(i, c)| (c != ':' && c != '-') || i % 3 == 2);
-    let hex: String = text.chars().filter(|c| *c != ':' && *c != '-').collect();
-    if !spaced || hex.len() != 12 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    let n = u64::from_str_radix(&hex, 16).ok()?;
-    let upper = hex.to_ascii_uppercase();
-    let pretty = upper
-        .as_bytes()
-        .chunks(2)
-        .map(|p| String::from_utf8_lossy(p).into_owned())
-        .collect::<Vec<_>>()
-        .join(":");
-    Some((n, pretty))
-}
+pub use bureau_core::lights::bluetooth_address as parse_address;
 
 // ---- frames ------------------------------------------------------------------------------------
 
@@ -820,16 +800,7 @@ impl LightKind for GoveeBle {
     }
 
     fn claim(&self, c: &mut LightConfig) -> Option<String> {
-        if c.address.is_empty() {
-            return Some(crate::lights::MISSING_SETTINGS.into());
-        }
-        match parse_address(&c.address) {
-            Some((_, pretty)) => {
-                c.address = pretty;
-                None
-            }
-            None => Some("its address is not a Bluetooth address (A4:C1:38:12:34:56)".into()),
-        }
+        bureau_core::lights::check(c)
     }
 
     fn adopt(&self, lights: &[LightConfig]) {

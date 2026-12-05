@@ -34,36 +34,6 @@ fn commute() -> Vec<Window> {
 // ---- hours -------------------------------------------------------------------------------------
 
 #[test]
-fn window_forms() {
-    let w = parse_window("mon-fri 06:30-09:30").unwrap();
-    assert_eq!((w.days, w.start, w.end), (0b0011111, 390, 570));
-    assert_eq!(parse_window("07:00-19:00").unwrap().days, 0b1111111);
-    assert_eq!(parse_window("sat,sun 10:00-14:00").unwrap().days, 0b1100000);
-    assert_eq!(parse_window("fri-mon 08:00-09:00").unwrap().days, 0b1110001);
-    assert_eq!(parse_window("00:00-24:00").unwrap().end, 1440);
-    // spaces around the dash, capitals, one-digit hours
-    assert_eq!(parse_window(" MON  7:00 - 9:30 ").unwrap().start, 420);
-}
-
-#[test]
-fn bad_windows_are_refused_with_the_text() {
-    for bad in [
-        "",
-        "mon-fri",
-        "funday 06:00-07:00",
-        "09:00-08:00",
-        "mon 25:00-26:00",
-        "mon-fri-sun 06:00-07:00",
-        "mon, 06:00-07:00",
-        "06:00-07:00 extra",
-        "6:0-7:00",
-    ] {
-        let e = parse_window(bad).unwrap_err();
-        assert!(e.contains("transit hours"), "{bad:?}: {e}");
-    }
-}
-
-#[test]
 fn in_window_follows_the_week_and_the_day() {
     let c = commute();
     assert!(in_window(&c, &wall(2026, 11, 30, 7, 0))); // a Monday
@@ -965,33 +935,20 @@ fn a_reply_that_is_not_json_is_a_failure_not_a_crash() {
 
 // ---- config ------------------------------------------------------------------------------------
 
-fn section(text: &str) -> toml::Table {
-    text.parse().unwrap()
-}
-
 #[test]
-fn the_config_section_is_read_the_way_python_reads_it() {
-    let cfg = section(
-        r#"
-[transit_app]
-hours = ["mon-fri 06:30-09:30", "mon-fri 15:30-18:30"]
-monthly_calls = 1500
-
-[[transit_app.stops]]
-stop = "STM:52552"
-route = "24"
-label = "Sherbrooke O"
-"#,
-    );
+fn the_config_is_the_section_with_its_key_and_state_file() {
+    let cfg = bureau_core::config::parse(
+        "[transit_app]\nhours = [\"mon-fri 06:30-09:30\", \"mon-fri 15:30-18:30\"]\n[[transit_app.stops]]\nstop = \"STM:52552\"\nroute = \"24\"\nlabel = \"Sherbrooke O\"\n",
+    )
+    .unwrap();
+    let section = cfg.transit(&mut Vec::new()).app.unwrap();
     let mut notes = Vec::new();
-    let c = TransitAppConfig::from_table(
-        &cfg,
+    let c = TransitAppConfig::from_section(
+        section.clone(),
         Path::new("/cfg"),
         Token::new("secret-key"),
         &mut notes,
-    )
-    .unwrap()
-    .unwrap();
+    );
     assert!(notes.is_empty(), "{notes:?}");
     assert_eq!(c.windows, commute());
     assert_eq!(c.stops, [AppStop::new("STM:52552", "24", "Sherbrooke O")]);
@@ -1004,63 +961,8 @@ label = "Sherbrooke O"
         (1500, 50, 180.0, true)
     );
     assert!(!format!("{c:?}").contains("secret-key"));
-}
-
-#[test]
-fn hours_may_be_one_string_and_numbers_are_clamped() {
-    let cfg = section(
-        r#"
-[transit_app]
-hours = "07:00-19:00"
-monthly_calls = 0
-reserve = -4
-min_interval_s = "20"
-metro = false
-"#,
-    );
-    let c = TransitAppConfig::from_table(&cfg, Path::new("."), Token::new("k"), &mut Vec::new())
-        .unwrap()
-        .unwrap();
-    assert_eq!(c.windows.len(), 1);
-    assert_eq!(
-        (c.monthly_calls, c.reserve, c.min_interval_s, c.metro),
-        (1, 0, 60.0, false)
-    );
-}
-
-#[test]
-fn bad_hours_turn_the_source_off_not_into_all_day() {
-    let cfg = section("[transit_app]\nhours = [\"weekdays 7-9\"]\n");
-    let e = TransitAppConfig::from_table(&cfg, Path::new("."), Token::new("k"), &mut Vec::new())
-        .unwrap_err();
-    assert!(e.contains("transit hours"), "{e}");
-    let cfg = section("[transit_app]\nhours = [7]\n");
-    assert!(
-        TransitAppConfig::from_table(&cfg, Path::new("."), Token::new("k"), &mut Vec::new())
-            .is_err()
-    );
-}
-
-#[test]
-fn no_section_means_no_transit_app_and_a_missing_key_is_said() {
-    let none = section("[board]\nhost = \"x\"\n");
-    assert!(
-        TransitAppConfig::from_table(&none, Path::new("."), Token::new("k"), &mut Vec::new())
-            .unwrap()
-            .is_none()
-    );
-    let cfg = section(
-        "[transit_app]\n[[transit_app.stops]]\nstop = \"STM:1\"\n[[transit_app.stops]]\nroute = \"2\"\n",
-    );
-    let mut notes = Vec::new();
-    let c = TransitAppConfig::from_table(&cfg, Path::new("."), Token::new(""), &mut notes)
-        .unwrap()
-        .unwrap();
-    assert_eq!(c.stops.len(), 1);
-    assert_eq!(notes.len(), 2, "{notes:?}");
-    assert!(
-        notes.iter().any(|n| n.contains("no key")) && notes.iter().any(|n| n.contains("stop 2"))
-    );
+    TransitAppConfig::from_section(section, Path::new("."), Token::new(""), &mut notes);
+    assert!(notes.len() == 1 && notes[0].contains("no key"), "{notes:?}");
 }
 
 // ---- typed reading of odd replies ----------------------------------------------------------------

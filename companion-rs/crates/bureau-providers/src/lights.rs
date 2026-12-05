@@ -39,8 +39,7 @@ pub struct Restore {
     pub hue: Hue,
 }
 
-pub const MISSING_SETTINGS: &str = "it is missing settings (govee needs device or ip; govee-ble \
-needs address; apple needs shortcut, or on + off)";
+pub use bureau_core::lights::MISSING_SETTINGS;
 
 /// One kind of light, as `Lights` sees it: the interface each adapter satisfies. An adapter
 /// holds the lights of its kind, what is known about them and whatever reaches them.
@@ -117,22 +116,10 @@ impl LightKind for Unsupported {
         self.kind
     }
 
+    /// The settings' rules first (`bureau_core::lights::check`), then whether this build refuses
+    /// the kind.
     fn claim(&self, c: &mut LightConfig) -> Option<String> {
-        let settings = match self.kind {
-            "govee-ble" => {
-                if !c.address.is_empty() && crate::govee_ble::parse_address(&c.address).is_none() {
-                    return Some(
-                        "its address is not a Bluetooth address (A4:C1:38:12:34:56)".into(),
-                    );
-                }
-                !c.address.is_empty()
-            }
-            _ => !c.shortcut.is_empty() || (!c.on.is_empty() && !c.off.is_empty()),
-        };
-        if !settings {
-            return Some(MISSING_SETTINGS.into());
-        }
-        self.refused.map(str::to_owned)
+        bureau_core::lights::check(c).or_else(|| self.refused.map(str::to_owned))
     }
 
     fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
@@ -471,7 +458,10 @@ impl Lights {
         for mut c in configs {
             let problem = match kinds.iter().find(|k| k.kind() == c.kind) {
                 Some(k) => k.claim(&mut c),
-                None => Some(MISSING_SETTINGS.to_string()),
+                // a kind no adapter takes: `check` says why (an unknown kind)
+                None => Some(
+                    bureau_core::lights::check(&mut c).unwrap_or_else(|| MISSING_SETTINGS.into()),
+                ),
             };
             match problem {
                 Some(why) => tracing::warn!("light {}: {why}", printable(&c.id, 32)),

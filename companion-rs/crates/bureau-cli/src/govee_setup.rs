@@ -18,7 +18,8 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
-use bureau_core::atomic;
+use bureau_core::config::MAX_CONFIG_BYTES;
+use bureau_core::config::edit::{EditError, IfMissing, edit};
 use bureau_core::lights::{ID_MAX_BYTES, MAX_LIGHTS};
 use bureau_core::text::{clip_utf8, printable};
 use bureau_providers::govee::{
@@ -138,9 +139,6 @@ fn text_of(t: &toml::Table, key: &str) -> Option<String> {
         _ => None,
     }
 }
-
-/// config.toml is never read deeper than this (the same cap the settings window uses).
-const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 /// What the file already says about the lights, as lookups.
 struct Known {
@@ -344,119 +342,100 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
         return 0;
     }
 
-    // Second look, under the lock: the file as it is now.
-    let _edit = match atomic::config_edit_lock(path) {
-        Ok(g) => g,
-        Err(e) => {
+    // Second look, through `config::edit` (under the lock, the file as it is now): every
+    // decision is made again, the whole result must load and must not read worse (a new light
+    // the board would leave out, such as one whose id doesn't fit), else nothing is written.
+    enum Stop {
+        NotToml(String),
+        Nothing,
+    }
+    let mut said: Vec<String> = Vec::new();
+    let mut added = 0;
+    let result = edit(path, IfMissing::Empty, |text| {
+        let parsed: toml::Table = text
+            .parse()
+            .map_err(|e: toml::de::Error| Stop::NotToml(e.message().to_string()))?;
+        let known = Known::of(&parsed);
+        let mut taken = known.taken.clone();
+        let mut count = known.count;
+        let mut blocks: Vec<String> = Vec::new();
+        for (n, light) in found.iter().enumerate() {
+            let Some(name) = names.get(&n) else { continue };
+            match judge(light, &known, count, path) {
+                // Someone added it (or filled the file) while the person typed.
+                Verdict::Known(line) | Verdict::Full(line) => {
+                    said.push(line);
+                    continue;
+                }
+                Verdict::New(_) => {}
+            }
+            let id = make_id(name, &taken);
+            taken.push(id.clone());
+            count += 1;
+            let head = format!(
+                "[[lights]]\nid = {}\nname = {}\n",
+                toml_str(&id),
+                toml_str(name)
+            );
+            blocks.push(match light {
+                Found::Ble { model, address, .. } => format!(
+                    "{head}kind = \"govee-ble\"\naddress = {}\nsku = {}\n",
+                    toml_str(&normalize_device(address)),
+                    toml_str(model)
+                ),
+                Found::Lan { device, .. } => {
+                    format!("{head}kind = \"govee\"\ndevice = {}\n", toml_str(device))
+                }
+            });
+        }
+        if blocks.is_empty() {
+            return Err(Stop::Nothing);
+        }
+        added = blocks.len();
+        let sep = if text.is_empty() || text.ends_with("\n\n") {
+            ""
+        } else if text.ends_with('\n') {
+            "\n"
+        } else {
+            "\n\n"
+        };
+        Ok(format!("{text}{sep}{}", blocks.join("\n")))
+    });
+    for line in &said {
+        con.say(line);
+    }
+    match result {
+        Ok(_) => {}
+        Err(EditError::Change(Stop::Nothing)) => {
+            con.say("nothing added");
+            return 0;
+        }
+        Err(EditError::Change(Stop::NotToml(why))) => {
+            invalid(con, &why);
+            return 0;
+        }
+        Err(EditError::Io(e)) => {
             con.say(&format!(
                 "can't write {}: {e}; nothing was changed",
                 path.display()
             ));
             return 0;
         }
-    };
-    if let Err(e) = atomic::refuse_link(path) {
-        con.say(&format!(
-            "can't write {}: {e}; nothing was changed",
-            path.display()
-        ));
-        return 0;
-    }
-    let text = match read_config(path) {
-        Ok(t) => t,
-        Err(e) => {
-            cannot(con, &e);
+        Err(EditError::Invalid(e)) => {
+            con.say(&format!(
+                "couldn't write a valid {} ({}); nothing was changed",
+                file_name(path),
+                printable(&e, 200)
+            ));
             return 0;
         }
-    };
-    let parsed: toml::Table = match text.parse() {
-        Ok(t) => t,
-        Err(e) => {
-            invalid(con, e.message());
-            return 0;
-        }
-    };
-    let known = Known::of(&parsed);
-    let mut taken = known.taken.clone();
-    let mut count = known.count;
-    let mut blocks: Vec<String> = Vec::new();
-    for (n, light) in found.iter().enumerate() {
-        let Some(name) = names.get(&n) else { continue };
-        match judge(light, &known, count, path) {
-            // Someone added it (or filled the file) while the person typed.
-            Verdict::Known(line) | Verdict::Full(line) => {
-                con.say(&line);
-                continue;
-            }
-            Verdict::New(_) => {}
-        }
-        let id = make_id(name, &taken);
-        taken.push(id.clone());
-        count += 1;
-        let head = format!(
-            "[[lights]]\nid = {}\nname = {}\n",
-            toml_str(&id),
-            toml_str(name)
-        );
-        blocks.push(match light {
-            Found::Ble { model, address, .. } => format!(
-                "{head}kind = \"govee-ble\"\naddress = {}\nsku = {}\n",
-                toml_str(&normalize_device(address)),
-                toml_str(model)
-            ),
-            Found::Lan { device, .. } => {
-                format!("{head}kind = \"govee\"\ndevice = {}\n", toml_str(device))
-            }
-        });
-    }
-    if blocks.is_empty() {
-        con.say("nothing added");
-        return 0;
-    }
-    let sep = if text.is_empty() || text.ends_with("\n\n") {
-        ""
-    } else if text.ends_with('\n') {
-        "\n"
-    } else {
-        "\n\n"
-    };
-    let new_text = format!("{text}{sep}{}", blocks.join("\n"));
-    // Never leave a file the companion can't read: the companion's own check, not just TOML.
-    if let Err(e) = bureau_core::config::parse(&new_text) {
-        con.say(&format!(
-            "couldn't write a valid {} ({e}); nothing was changed",
-            file_name(path)
-        ));
-        return 0;
-    }
-    // ...and one that shows every light it already showed, plus the new ones: `parse` accepts an
-    // entry that `lights()` then leaves out (an id the board would drop), which must not be
-    // reported as added.
-    let skipped_in = |t: &str| {
-        t.parse::<toml::Table>()
-            .map_or(0, |t| bureau_core::lights::lights(&t).1.len())
-    };
-    if skipped_in(&new_text) > skipped_in(&text) {
-        con.say(&format!(
-            "a new light would be left out of {} (its id doesn't fit the board); nothing was changed",
-            file_name(path)
-        ));
-        return 0;
-    }
-    if let Err(e) = atomic::write(path, new_text.as_bytes()) {
-        con.say(&format!(
-            "can't write {}: {e}; nothing was changed",
-            path.display()
-        ));
-        return 0;
     }
     con.say(&format!(
-        "added {} light{} to {}. Restart the companion to see them on the board.",
-        blocks.len(),
-        if blocks.len() > 1 { "s" } else { "" },
+        "added {added} light{} to {}. Restart the companion to see them on the board.",
+        if added > 1 { "s" } else { "" },
         path.display()
     ));
-    blocks.len()
+    added
 }
 
 /// What the scan did, for `run`.

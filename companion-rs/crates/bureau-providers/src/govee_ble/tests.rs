@@ -210,33 +210,6 @@ fn status_from_real_replies() {
     assert!(!acked(&[h6102_ack_mode()], &power_frame(true)));
 }
 
-#[test]
-fn addresses_are_read_in_any_common_form() {
-    let n = 0xA4C1_3812_3456;
-    for s in [
-        "a4:c1:38:12:34:56",
-        "A4-C1-38-12-34-56",
-        "a4c138123456",
-        " A4:C1:38:12:34:56 ",
-    ] {
-        assert_eq!(
-            parse_address(s),
-            Some((n, "A4:C1:38:12:34:56".to_string())),
-            "{s}"
-        );
-    }
-    for s in [
-        "",
-        "A4:C1:38:12:34",
-        "A4:C1:38:12:34:5G",
-        "A4:C138:12:34:56",
-        "A4C1:38:12:34:56:",
-        "A4:C1:38:12:34:56:78",
-    ] {
-        assert_eq!(parse_address(s), None, "{s}");
-    }
-}
-
 // ---- a fake radio ---------------------------------------------------------------------------------
 
 #[derive(Default)]

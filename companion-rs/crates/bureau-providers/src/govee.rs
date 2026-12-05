@@ -85,9 +85,7 @@ pub fn colorwc_data(hue: Hue) -> Value {
 }
 
 /// Govee device ids look like "1F:80:C5:32:32:36:72:4E"; compared in one form.
-pub fn normalize_device(device: &str) -> String {
-    device.trim().to_uppercase().replace('-', ":")
-}
+pub use bureau_core::lights::normalize_device;
 
 /// A light's answer to a scan: (device id, model). The address the light reports is not used:
 /// the caller takes the address the answer came from, so a stray packet can't point commands
@@ -840,16 +838,7 @@ impl LightKind for GoveeLan {
     }
 
     fn claim(&self, c: &mut LightConfig) -> Option<String> {
-        if c.ip.is_empty() && c.device.is_empty() {
-            return Some(crate::lights::MISSING_SETTINGS.into());
-        }
-        if !c.device.is_empty() {
-            c.device = normalize_device(&c.device);
-        }
-        if !c.ip.is_empty() && c.ip.parse::<IpAddr>().is_err() {
-            return Some("its ip is not an address".into());
-        }
-        None
+        bureau_core::lights::check(c)
     }
 
     fn adopt(&self, lights: &[LightConfig]) {
@@ -1170,11 +1159,6 @@ mod tests {
         // A model name from the network can't carry escape sequences into the log.
         let raw = msg("scan", json!({"device": "AA", "sku": "H1\u{1b}[2J"}));
         assert_eq!(parse_scan(&raw).unwrap().1, "H1[2J");
-    }
-
-    #[test]
-    fn device_ids_are_compared_in_one_form() {
-        assert_eq!(normalize_device(" 1f-80-c5 "), "1F:80:C5");
     }
 
     #[test]

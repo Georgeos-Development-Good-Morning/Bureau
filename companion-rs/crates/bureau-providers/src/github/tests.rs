@@ -120,32 +120,6 @@ fn a_total_count_must_be_a_count() {
 }
 
 #[test]
-fn only_owner_slash_name_is_a_repo() {
-    for ok in ["me/app", "a-b/c_d.e", "Org/x"] {
-        assert!(valid_repo(ok), "{ok}");
-    }
-    for bad in [
-        "",
-        "app",
-        "me/",
-        "/app",
-        "a/b/c",
-        "me/app\n",
-        "me/ap p",
-        "../x",
-        "me/..",
-        "a/.",
-        "me/a..b",
-        "me/ä",
-        "me/app?x=1",
-        "me/app#",
-        "https://x/y",
-    ] {
-        assert!(!valid_repo(bad), "{bad:?}");
-    }
-}
-
-#[test]
 fn the_search_text_is_quoted_as_python_does() {
     assert_eq!(
         quote("is:open is:pr author:@me"),
@@ -814,28 +788,14 @@ fn a_reply_that_is_not_json_or_has_no_calendar_is_a_failure() {
 // ---- config ------------------------------------------------------------------------------------
 
 #[test]
-fn the_github_section_gives_repos_and_a_token_only_when_it_is_there() {
-    let table = |t: &str| t.parse::<toml::Table>().unwrap();
+fn a_section_without_a_token_says_so_and_never_shows_it() {
     let mut notes = Vec::new();
-    let cfg = GithubConfig::from_table(
-        &table("[other]\nx = 1\n"),
-        || panic!("not asked"),
-        &mut notes,
-    );
-    assert!(cfg.token.is_empty() && cfg.repos.is_empty() && notes.is_empty());
-
-    let cfg = GithubConfig::from_table(
-        &table("[github]\nrepos = [\"you/project\", 5]\n"),
-        || Token::new("t"),
-        &mut notes,
-    );
-    assert_eq!(cfg.repos, ["you/project", "5"], "like Python's str(r)");
-    assert!(notes.is_empty());
-
-    let cfg = GithubConfig::from_table(&table("[github]\n"), || Token::new(""), &mut notes);
-    assert!(cfg.repos.is_empty());
+    let cfg = GithubConfig::from_section(Default::default(), Token::new(""), &mut notes);
+    assert!(cfg.repos.is_empty() && cfg.token.is_empty());
     assert_eq!(notes.len(), 1);
     assert!(notes[0].contains("no token") && notes[0].contains("set-github-token"));
+    let cfg = GithubConfig::from_section(Default::default(), Token::new("ghp_x"), &mut notes);
+    assert_eq!(notes.len(), 1);
     assert!(!format!("{cfg:?}").contains("ghp_"));
 }
 

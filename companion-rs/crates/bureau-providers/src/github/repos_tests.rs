@@ -612,33 +612,30 @@ fn six_repositories_are_kept_and_the_older_list_has_four() {
     assert_eq!(out["repos"][5]["id"], "r5");
 }
 
+/// The settings window lists `github.repos` as the feed reads them (`config::github`): the same
+/// repositories, so a name past 100 characters a side or written with a space is left out of
+/// both, and the feed asks for exactly the ones the window shows.
 #[test]
-fn the_config_reads_the_new_keys_and_falls_back_to_the_updates_repo() {
-    let table = |t: &str| t.parse::<toml::Table>().unwrap();
+fn the_window_and_the_feed_agree_on_the_repositories() {
+    let long = format!("{}/{}", "o".repeat(100), "n".repeat(100));
+    let text = format!(
+        "[github]\nrepos = [\"me/app\", \"{}/x\", \" me/site\", \"{long}\", \"a..b/c\"]\n",
+        "o".repeat(101)
+    );
+    let cfg = bureau_core::config::parse(&text).unwrap();
+    let window = bureau_core::settings::SettingsView::new(&cfg, false).0["github.repos"].clone();
+    assert_eq!(window, json!(["me/app", long]));
     let mut notes = Vec::new();
-    let cfg = GithubConfig::from_table(
-        &table(
-            "[updates]\nrepo = \"me/bureau\"\n[github]\nrepos = [\"me/bureau\", \"me/site\"]\n\
-             show_contributions = false\nactions_included_minutes = 3000\nminutes_owner = \"corp\"\n\
-             minutes = true\n",
-        ),
-        || Token::new("t"),
-        &mut notes,
+    let section = cfg.github(&mut notes).unwrap();
+    assert_eq!(notes.len(), 3, "{notes:?}");
+    let config = GithubConfig::from_section(section, Token::new(TOKEN), &mut notes);
+    assert!(
+        config.detail && notes.len() == 3,
+        "a token: nothing more to say"
     );
-    assert_eq!(cfg.repos.len(), 2);
-    assert!(!cfg.show_contributions && cfg.detail);
-    assert_eq!(cfg.firmware_repo, "me/bureau", "empty = the [updates] repo");
-    assert_eq!(cfg.actions_included_minutes, Some(3000));
-    assert_eq!(cfg.minutes_owner, "corp");
-    assert!(cfg.minutes);
-    let cfg = GithubConfig::from_table(
-        &table("[github]\nfirmware_repo = \"me/fw\"\nactions_included_minutes = -5\n"),
-        || Token::new("t"),
-        &mut notes,
-    );
-    assert_eq!(cfg.firmware_repo, "me/fw");
-    assert!(cfg.show_contributions && cfg.actions_included_minutes.is_none());
-    assert!(!cfg.minutes, "the meter is opt-in");
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(NOW));
+    let out = read(&Github::new(config, web.clone(), clock.clone()));
+    assert_eq!(out["repos"].as_array().unwrap().len(), 2, "{out}");
 }
 
 // ---- the message, snapshotted --------------------------------------------------------------------

@@ -9,9 +9,10 @@ use std::sync::Arc;
 use bureau_core::board_info::DiagWriter;
 use bureau_core::claude_tracker::{AlertSink, Claude, ClaudeConfig, ClaudeFeed, Focus};
 use bureau_core::config::Config;
+use bureau_core::config::transit::TransitSource;
 use bureau_core::cover::CoverSignal;
 use bureau_core::feed::{FeedSet, spec};
-use bureau_core::secrets::Token;
+use bureau_core::secrets::{self, Token};
 use bureau_core::session::Extras;
 use bureau_core::shortcuts::{Shortcut, config_message, shortcuts};
 use bureau_core::throttle::WarnBudget;
@@ -27,7 +28,7 @@ use bureau_providers::lyrics::{Lrclib, Lyrics, LyricsConfig, LyricsFeed};
 use bureau_providers::shortcut::ShortcutRunner;
 use bureau_providers::stm::{StmConfig, StmTransit};
 use bureau_providers::transit::{TransitApp, TransitAppConfig, TransitFeed, TransitRead};
-use bureau_providers::uptime::{Probe, Uptime, UptimeFeed, sites_from_table};
+use bureau_providers::uptime::{Probe, Uptime, UptimeFeed};
 use bureau_providers::web::{Clock, Service, SystemClock, WebGet};
 use bureau_providers::{
     MediaFeed, MediaProvider, MediaSent, MediaState, StatsFeed, system_media, system_shortcuts,
@@ -340,10 +341,11 @@ impl Assembly {
 /// wanted (so that a computer with no Transit settings never builds an HTTPS client).
 pub(crate) type Plumbing = Result<(Arc<dyn WebGet>, Arc<dyn Clock>), String>;
 
-/// One source for the Transit tab: the Transit app's API when `[transit_app]` has a key and
-/// stops, else STM's (`[transit]`), as Python's Companion chooses. `key` looks a secret up by
-/// name (only asked for when its section is in config.toml). Anything wrong with the settings is
-/// logged here; a source with nothing to show is None.
+/// One source for the Transit tab, the one `TransitSection::source` names (the rule the settings
+/// window shows too): the Transit app's API when `[transit_app]` has a key and stops, else
+/// STM's (`[transit]`). `key` looks a secret up by name (only asked for when its section is in
+/// config.toml). Anything wrong with the settings is logged here; a source with nothing to show
+/// is None.
 pub(crate) fn transit_source(
     cfg: &Config,
     dir: &Path,
@@ -351,21 +353,19 @@ pub(crate) fn transit_source(
     plumbing: &dyn Fn(Service) -> Plumbing,
 ) -> Option<Arc<dyn TransitRead>> {
     let mut notes = Vec::new();
-    let app = if cfg.rest.contains_key("transit_app") {
-        match TransitAppConfig::from_table(&cfg.rest, dir, key("transit"), &mut notes) {
-            Ok(app) => app,
-            Err(why) => {
-                notes.push(format!("{why}; the Transit app source is off"));
-                None
-            }
-        }
-    } else {
-        None
-    };
-    let stm = cfg
-        .rest
-        .contains_key("transit")
-        .then(|| StmConfig::from_table(&cfg.rest, key("stm"), &mut notes));
+    let section = cfg.transit(&mut notes);
+    let app_key = section.app.as_ref().map(|_| key(secrets::TRANSIT.name));
+    let stm_key = section.stm.as_ref().map(|_| key(secrets::STM.name));
+    let saved = |k: &Option<Token>| k.as_ref().is_some_and(|k| !k.is_empty());
+    let source = section.source(saved(&app_key), saved(&stm_key));
+    let app = section
+        .app
+        .zip(app_key)
+        .map(|(app, k)| TransitAppConfig::from_section(app, dir, k, &mut notes));
+    let stm = section
+        .stm
+        .zip(stm_key)
+        .map(|(stm, k)| StmConfig::from_section(stm, k, &mut notes));
     for note in notes {
         tracing::warn!("{note}");
     }
@@ -373,9 +373,9 @@ pub(crate) fn transit_source(
         App(TransitAppConfig),
         Stm(StmConfig),
     }
-    let choice = match (app, stm) {
-        (Some(app), _) if !app.api_key.is_empty() && !app.stops.is_empty() => Choice::App(app),
-        (_, Some(stm)) => Choice::Stm(stm),
+    let choice = match (source, app, stm) {
+        (TransitSource::App, Some(app), _) => Choice::App(app),
+        (TransitSource::Stm, _, Some(stm)) => Choice::Stm(stm),
         _ => return None,
     };
     let service = match choice {
@@ -405,7 +405,13 @@ pub(crate) fn github_source(
     plumbing: &dyn Fn(Service) -> Plumbing,
 ) -> Option<Arc<Github>> {
     let mut notes = Vec::new();
-    let config = GithubConfig::from_table(&cfg.rest, || token("github"), &mut notes);
+    let Some(section) = cfg.github(&mut notes) else {
+        for note in notes {
+            tracing::warn!("{note}");
+        }
+        return None;
+    };
+    let config = GithubConfig::from_section(section, token(secrets::GITHUB.name), &mut notes);
     for note in notes {
         tracing::warn!("{note}");
     }
@@ -534,7 +540,7 @@ pub(crate) fn uptime_source(
     probe: &dyn Fn() -> Result<Arc<dyn Probe>, String>,
 ) -> Option<Arc<Uptime>> {
     let mut notes = Vec::new();
-    let sites = sites_from_table(&cfg.rest, &mut notes);
+    let sites = cfg.sites(&mut notes);
     for note in notes {
         tracing::warn!("{note}");
     }
@@ -957,6 +963,47 @@ enabled = 1
                 },
             );
             assert_eq!(asked.lock().unwrap().pop(), Some(want), "{text}");
+        }
+    }
+
+    /// The settings window's Transit label (`ConfigView`) names the source the companion runs,
+    /// for every mix of sections and saved keys: both come from `TransitSection::source`.
+    #[test]
+    fn the_window_names_the_transit_source_that_runs() {
+        let bad_hours =
+            "[transit_app]\nhours = \"whenever\"\n[[transit_app.stops]]\nstop = \"STM:1\"\n";
+        let quiet_stm = "[transit]\nmetro = false\n";
+        let both = format!("{APP}{STM}");
+        for text in [
+            "",
+            APP,
+            STM,
+            both.as_str(),
+            bad_hours,
+            quiet_stm,
+            "[transit_app]\n",
+        ] {
+            for keys in [&[][..], &["transit"], &["stm"], &["transit", "stm"]] {
+                let cfg = parse(text).unwrap();
+                let ran = Arc::new(Mutex::new(None::<Service>));
+                let seen = ran.clone();
+                let _ = transit_source(
+                    &cfg,
+                    Path::new("."),
+                    &|name| Token::new(if keys.contains(&name) { "k" } else { "" }),
+                    &move |service| {
+                        *seen.lock().unwrap() = Some(service);
+                        Err("stop here".into())
+                    },
+                );
+                let runs = match *ran.lock().unwrap() {
+                    Some(Service::Transit) => "Transit app",
+                    Some(Service::Stm) => "STM",
+                    _ => "none",
+                };
+                let view = bureau_core::config_view::ConfigView::new(&cfg, &|n| keys.contains(&n));
+                assert_eq!(view.transit.source, runs, "{text:?} with {keys:?}");
+            }
         }
     }
 

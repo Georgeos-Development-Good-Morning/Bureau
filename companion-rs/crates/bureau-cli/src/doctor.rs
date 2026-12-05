@@ -66,6 +66,9 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
             printable(&id, 32)
         );
     }
+    for line in config_lines(cfg) {
+        println!("{line}");
+    }
     for line in lights_lines(cfg, cfg!(windows)) {
         println!("{line}");
     }
@@ -116,37 +119,51 @@ fn secret_lines<S: CredentialStore>(secrets: &Secrets<S>) -> Vec<String> {
         .collect()
 }
 
+/// What the section readers had to say about config.toml outside the lights (which have their
+/// own lines): a feature a bad value turned off, an entry left out.
+fn config_lines(cfg: &Config) -> Vec<String> {
+    let mut notes = Vec::new();
+    cfg.github(&mut notes);
+    cfg.transit(&mut notes);
+    cfg.sites(&mut notes);
+    notes
+        .iter()
+        .map(|n| format!("Config      warning: {}", printable(n, 200)))
+        .collect()
+}
+
 /// The `Lights` lines: what is configured and how each light is reached. Nothing is sent to the
 /// network (no scan) and no Bluetooth is touched: `doctor` must not wake lights or answer for the
 /// running companion. `bluetooth`: this build drives Bluetooth lights on this OS.
 fn lights_lines(cfg: &Config, bluetooth: bool) -> Vec<String> {
-    let (list, skipped) = bureau_core::lights::lights(&cfg.rest);
+    let (list, skipped) = cfg.lights();
     if list.is_empty() && skipped.is_empty() {
         return vec!["Lights      none configured".into()];
     }
     let mut out = Vec::new();
     for c in &list {
-        let how = match c.kind.as_str() {
-            "govee" if !c.ip.is_empty() => format!("Govee at {}", printable(&c.ip, 45)),
-            "govee" if !c.device.is_empty() => "Govee, found by device id with a scan".into(),
-            "govee" => "Govee with no ip or device: not usable".into(),
-            "govee-ble" if bluetooth => match bureau_providers::govee_ble::parse_address(&c.address)
-            {
-                Some((_, address)) => format!("Govee over Bluetooth at {address}"),
-                None => "Govee over Bluetooth: its address is not a Bluetooth address (A4:C1:38:12:34:56): not usable".into(),
+        // The settings' rules are the companion's own (`lights::check`); what this build can
+        // reach is said on top.
+        let mut c = c.clone();
+        let how = match bureau_core::lights::check(&mut c) {
+            Some(why) => format!("not usable: {why}"),
+            None => match c.kind.as_str() {
+                "govee" if !c.ip.is_empty() => format!("Govee at {}", printable(&c.ip, 45)),
+                "govee" => "Govee, found by device id with a scan".into(),
+                "govee-ble" if bluetooth => format!("Govee over Bluetooth at {}", c.address),
+                "govee-ble" => "Govee over Bluetooth: not supported on this OS yet".into(),
+                _ => "Apple Home: not supported by this build yet".into(),
             },
-            "govee-ble" => "Govee over Bluetooth: not supported on this OS yet".into(),
-            "apple" => "Apple Home: not supported by this build yet".into(),
-            other => format!("unknown kind {}: not usable", printable(other, 24)),
         };
         out.push(format!("Lights      {}: {how}", printable(&c.id, 32)));
     }
     for why in &skipped {
         out.push(format!("Lights      warning: {}", printable(why, 160)));
     }
-    if list
+    if bureau_core::lights::usable(&list)
+        .0
         .iter()
-        .any(|c| c.kind == "govee" && c.ip.is_empty() && !c.device.is_empty())
+        .any(|c| c.kind == "govee" && c.ip.is_empty())
     {
         let mine = bureau_providers::govee::local_ipv4s();
         out.push(format!(
@@ -403,6 +420,47 @@ ip = \"10.0.0.2\"
                 )
                 .contains("Tailscale")
         );
+    }
+
+    /// doctor says a light is usable exactly when the companion uses it (`lights::check`, which
+    /// each kind's `claim` calls): a bad address is "not usable" here, not "Govee at ...".
+    #[test]
+    fn the_lights_lines_follow_the_companions_own_rules() {
+        let cfg = bureau_core::config::parse(
+            "[[lights]]\nid = \"tv\"\nkind = \"govee\"\nip = \"lamp.local\"\n[[lights]]\nid = \"x\"\nkind = \"hue\"\n[[lights]]\nid = \"a\"\nkind = \"apple\"\n[[lights]]\nid = \"b\"\nkind = \"apple\"\nshortcut = \"Bed\"\n",
+        )
+        .unwrap();
+        let lines = lights_lines(&cfg, true);
+        assert_eq!(
+            lines,
+            [
+                "Lights      tv: not usable: its ip is not an address",
+                "Lights      x: not usable: its kind \"hue\" is not govee, govee-ble or apple",
+                &format!(
+                    "Lights      a: not usable: {}",
+                    bureau_core::lights::MISSING_SETTINGS
+                ),
+                "Lights      b: Apple Home: not supported by this build yet",
+            ]
+        );
+        let usable: Vec<String> = bureau_core::lights::usable(&cfg.lights().0)
+            .0
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(usable, ["b"], "the same verdicts");
+    }
+
+    #[test]
+    fn the_config_lines_carry_the_section_notes() {
+        let cfg = bureau_core::config::parse(
+            "[transit_app]\nhours = \"whenever\"\n[github]\nrepos = [\"x\"]\n",
+        )
+        .unwrap();
+        let lines = config_lines(&cfg);
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines.iter().all(|l| l.starts_with("Config      warning: ")));
+        assert!(config_lines(&bureau_core::config::parse("").unwrap()).is_empty());
     }
 
     #[test]
