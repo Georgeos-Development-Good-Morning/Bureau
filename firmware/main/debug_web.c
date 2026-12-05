@@ -6,11 +6,11 @@
 
 #include "board.h"
 #include "cJSON.h"
+#include "diag.h"
 #include "display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "hub_proto.h"
-#include "hub_server.h"
 
 static const char *TAG = "debug";
 
@@ -61,7 +61,7 @@ esp_err_t debug_perf_handler(httpd_req_t *req)
 {
     httpd_resp_set_hdr(req, "X-Content-Type-Options", "nosniff");
     hub_diag_t d;
-    hub_server_collect_diag(&d);
+    diag_collect(&d);
     perf_snapshot_t p;
     display_perf_snapshot(&p);
     cJSON *root = cJSON_CreateObject();

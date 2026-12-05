@@ -25,10 +25,6 @@ void hub_server_recv_deadline(int fd, int64_t deadline_us);
 struct httpd_req;
 // A request header's value copied to `out` (cap bytes, "" when absent or too long). Web server task only.
 bool hub_server_req_hdr(struct httpd_req *req, const char *name, char *out, size_t cap);
-// The numbers of a `diag` message (uptime, heap, reset reason, ...). The web server task only
-// (it takes the display lock to count LVGL objects).
-#include "hub_proto.h"
-void hub_server_collect_diag(hub_diag_t *out);
 // True if `token` signs a companion in (the menuconfig token or a paired one, compared in
 // constant time). A wrong token pauses the address the request came from, and nobody else:
 // within a second, every check from that address fails (hub_auth_t). Web server task only.
