@@ -13,7 +13,7 @@ workspace = true
 bureau-core = { path = "../bureau-core" }
 bureau-providers = { path = "../bureau-providers" }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
-tokio-util = { version = "0.7.20", default-features = false }
+tokio-util = { version = "0.7.20", default-features = false, features = ["rt"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 tracing = "0.1.44"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "system-proxy"] }

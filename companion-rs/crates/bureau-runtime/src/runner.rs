@@ -14,6 +14,8 @@ use bureau_providers::{StatsFeed, system_late_stats_sources, system_stats_source
 
 use std::time::Duration;
 
+use tokio_util::task::AbortOnDropHandle;
+
 use crate::assemble::Assembly;
 use crate::{Cancel, Report, Status, Stopped, computer_name, os_name};
 
@@ -67,6 +69,10 @@ fn log(level: Option<Level>, text: &str) {
 /// How long to wait before reading unusable saved credentials again (app.py's credentials state).
 const CREDENTIALS_RETRY: Duration = Duration::from_secs(5);
 
+/// How long a cancelled companion waits for its session's task to be gone (it is aborted, so
+/// this is the time to reach its next await) before it says it has stopped and lets the lock go.
+const SESSION_GONE_WAIT: Duration = Duration::from_secs(5);
+
 /// A welcome means the other companion let go of the board (or there never was one), so the
 /// deferring ends. Returns the new `yielding` and whether to say so (app.py clears `_yielding`
 /// when `welcome` arrives).
@@ -94,6 +100,30 @@ pub(crate) async fn run(
     report: Report,
     telemetry: Arc<Telemetry>,
     cancel: Cancel,
+) -> Stopped {
+    // Each session's task holds a clone of `alive`. When the loop ends its session's task is
+    // aborted (`AbortOnDropHandle`); once every clone is dropped, the session and its feeds are
+    // gone, and only then is the end reported and the lock released: two companions never talk
+    // to the board at once, even for a moment.
+    let (alive, mut gone) = tokio::sync::mpsc::channel::<()>(1);
+    let why = run_loop(dir, cfg, link, report, telemetry, cancel, alive).await;
+    if tokio::time::timeout(SESSION_GONE_WAIT, gone.recv())
+        .await
+        .is_err()
+    {
+        tracing::warn!("the session didn't end in time");
+    }
+    why
+}
+
+async fn run_loop(
+    dir: PathBuf,
+    cfg: Config,
+    link: BoardLink,
+    report: Report,
+    telemetry: Arc<Telemetry>,
+    cancel: Cancel,
+    alive: tokio::sync::mpsc::Sender<()>,
 ) -> Stopped {
     let dir = &dir;
     let mut assembly = tokio::select! {
@@ -150,8 +180,12 @@ pub(crate) async fn run(
                     });
                 });
             let feeds = parts.feeds;
-            let joined =
-                tokio::spawn(async move { session::run(ws, h, &token, feeds, extras).await }).await;
+            let alive = alive.clone();
+            let joined = AbortOnDropHandle::new(tokio::spawn(async move {
+                let _alive = alive;
+                session::run(ws, h, &token, feeds, extras).await
+            }))
+            .await;
             Ok::<_, LinkError>((joined, changed))
         };
         let mut refused: Option<String> = None;

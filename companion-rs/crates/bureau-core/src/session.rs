@@ -215,6 +215,9 @@ where
         extras.telemetry.clone(),
         welcome.firmware.as_deref(),
     );
+    if let Some(told) = &extras.on_welcome {
+        told(&welcome);
+    }
     if let Some(config) = &extras.config
         && let Some(text) = within_frame_limit(config)
         && let Err(e) = send(&mut ws, Ws::text(text)).await

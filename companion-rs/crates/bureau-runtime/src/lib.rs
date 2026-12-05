@@ -210,11 +210,13 @@ where
     };
     let work = body(dir, report.clone(), telemetry.clone(), cancel);
     tokio::spawn(async move {
-        let _lock = lock; // held for as long as the companion runs
         // Its own task, so a panic in the loop is a reason to report, not a silent end.
         let why = tokio::spawn(work)
             .await
             .unwrap_or_else(|e| Stopped::Crashed(e.to_string()));
+        // Held for as long as the companion runs, and let go before the end is reported: who
+        // hears "stopped" may start another at once.
+        drop(lock);
         report.set(Status::Stopped(why));
     });
     Running {
