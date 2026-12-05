@@ -13,7 +13,7 @@
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
 #endif
-#include "hub_session.h"
+#include "ui_actions.h"
 #include "ui_internal.h"
 
 #define GH_CELL  16
@@ -301,7 +301,8 @@ static bool back(void)
     return true;
 }
 
-// A tap on a pull request: named to the companion by id, which opens it in the browser.
+// A tap on a pull request: named to the companion by id, which opens it in the browser. The
+// action ledger matches its answer (a toast) by id, and gives up after its wait (no toast).
 static void pr_cb(lv_event_t *e)
 {
     lv_indev_t *in = lv_indev_active();
@@ -309,25 +310,26 @@ static void pr_cb(lv_event_t *e)
     const ui_gh_repo_t *r = selected();
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (!r || i < 0 || i >= r->n_prs) return;
-    if (!g_ui.online) {
+    char id[UI_ACT_ID_LEN];
+    snprintf(id, sizeof(id), "pr:%s", r->prs[i].id);
+    if (ui_actions_send(UI_ACT_GITHUB, id)->state == ACT_UNSENT) {  // nothing goes out with the computer away
         ui_toast("Computer offline", TK.warn);
         return;
     }
-    char id[UI_ACT_ID_LEN];
-    snprintf(id, sizeof(id), "pr:%s", r->prs[i].id);
-    hub_session_send_action("github", id);
     ui_toast("Opening on your computer", TK.info);
 }
 
+// The answer to a pull request this board asked to open, built or not (a rebuild in between
+// doesn't lose it); an answer to anything else is not toasted.
 static void on_result(void)
 {
-    const ui_action_result_t *r = &g_ui.result;
-    if (r->kind != UI_ACT_GITHUB || !s_ov) return;
-    if (r->ok) {
+    const ui_act_t *a = ui_actions_answer();
+    if (!a || a->kind != UI_ACT_GITHUB) return;
+    if (a->state == ACT_DONE) {
         ui_toast("Opened on your computer", TK.ok);
     } else {
         char msg[64];
-        snprintf(msg, sizeof(msg), "Failed · %s", ui_reason_text(r->error));
+        snprintf(msg, sizeof(msg), "Failed · %s", ui_reason_text(a->reason));
         ui_toast(msg, TK.hot);
     }
 }
@@ -810,10 +812,12 @@ static void build(lv_obj_t *body)
 }
 
 // How long the computer has been there without sending anything, timed whether or not the
-// page is built: from the first event after boot, and again from each (re)connection.
+// page is built: from the first event after boot, and again from each (re)connection. And the
+// answer to an opened pull request, also built or not.
 static void model(int ev)
 {
     if (ev == UI_EV_ONLINE || !s_wait_from) s_wait_from = lv_tick_get() | 1;
+    if (ev == UI_EV_RESULT) on_result();
 }
 
 static void event(int ev)
@@ -821,7 +825,6 @@ static void event(int ev)
     switch (ev) {
     case UI_EV_GITHUB: refresh(); break;
     case UI_EV_ONLINE: refresh(); break;
-    case UI_EV_RESULT: on_result(); break;
     case UI_EV_TICK:
         if (!have_data()) empty_refresh();
         else if (s_shown && have_repos() && ++s_ticks % 30 == 0) refresh_view();  // the ages move on

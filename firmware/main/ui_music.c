@@ -34,7 +34,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "hub_session.h"
+#include "ui_actions.h"
 #include "ui_internal.h"
 
 #define ART   UI_ART  // scaled once when it arrives (ui.c), drawn 1:1
@@ -68,7 +68,7 @@ static const char *s_play_sym;
 
 static void media_cb(lv_event_t *e)
 {
-    hub_session_send_action("media", (const char *)lv_event_get_user_data(e));
+    ui_actions_send(UI_ACT_MEDIA, (const char *)lv_event_get_user_data(e));
 }
 
 static void set_text(lv_obj_t *l, const char *s)
@@ -591,18 +591,19 @@ static void build(lv_obj_t *body)
 }
 
 // A media control the player didn't take (seek, volume, play / pause...): say so once,
-// whether it came from here or from Home's tile, built or not.
+// whether it came from here or from Home's tile, built or not: the action ledger's answer to one
+// the board sent (its wait outlasts the companion's own 10 s limit, so "timed out" still shows).
 static void model(int ev)
 {
     if (ev != UI_EV_RESULT) return;
-    const ui_action_result_t *r = &g_ui.result;
+    const ui_act_t *a = ui_actions_answer();
     // Do not disturb: no pop-up (the controls already went back to what the player reports).
-    if (r->kind != UI_ACT_MEDIA || r->ok || ui_dnd_active()) return;
-    const char *what = strncmp(r->id, "seek:", 5) == 0     ? "Couldn't seek"
-                       : strncmp(r->id, "volume:", 7) == 0 ? "Volume not changed"
+    if (!a || a->kind != UI_ACT_MEDIA || a->state != ACT_REFUSED || ui_dnd_active()) return;
+    const char *what = strncmp(a->id, "seek:", 5) == 0     ? "Couldn't seek"
+                       : strncmp(a->id, "volume:", 7) == 0 ? "Volume not changed"
                                                            : "The player didn't respond";
     char msg[112];
-    const char *why = ui_reason_text(r->error);
+    const char *why = ui_reason_text(a->reason);
     if (why[0]) snprintf(msg, sizeof(msg), "%s · %s", what, why);
     else snprintf(msg, sizeof(msg), "%s", what);
     ui_toast(msg, TK.warn);

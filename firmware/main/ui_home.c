@@ -18,6 +18,7 @@
 #include "hub_session.h"
 #include "net.h"
 #include "shopping.h"
+#include "ui_actions.h"
 #include "ui_internal.h"
 #include "ui_layout.h"
 
@@ -283,7 +284,7 @@ static void weather_place(void)
 // ---- music ----------------------------------------------------------------------------------
 static void media_cb(lv_event_t *e)
 {
-    hub_session_send_action("media", (const char *)lv_event_get_user_data(e));
+    ui_actions_send(UI_ACT_MEDIA, (const char *)lv_event_get_user_data(e));
 }
 
 static void music_build(lv_obj_t *t, ui_pal_t p)

@@ -133,25 +133,6 @@ void ui_line_set(lv_obj_t *line, int x1, int y1, int x2, int y2);
 lv_obj_t *ui_scroller(lv_obj_t *parent);
 lv_obj_t *ui_scroll_pile(lv_obj_t *parent, int gap);
 
-// ---- requests -------------------------------------------------------------------------------
-// The life of something asked of the computer (a light toggle, a shortcut): pending until
-// the companion confirms it, then a short-lived outcome, then nothing. Each state turns into
-// rules[state].next after rules[state].ms (0: stays until set). The board never says "done"
-// for what it can't verify: such requests end as UI_REQ_SENT.
-enum { UI_REQ_NONE, UI_REQ_PENDING, UI_REQ_SENT, UI_REQ_CONFIRMED, UI_REQ_FAILED, UI_REQ_OFFLINE, UI_REQ_STATES };
-typedef struct {
-    uint16_t ms;
-    uint8_t next;
-} ui_req_rule_t;
-typedef struct {
-    uint8_t state;  // UI_REQ_*
-    uint32_t at;    // lv_tick when it entered that state
-} ui_req_t;
-void ui_req_set(ui_req_t *r, int state, uint32_t now);
-// Moves r on if its state has run out; true when it changed. Call it from a timer.
-bool ui_req_step(ui_req_t *r, const ui_req_rule_t rules[UI_REQ_STATES], uint32_t now);
-static inline bool ui_req_busy(const ui_req_t *r) { return r->state != UI_REQ_NONE; }
-
 // ---- states ---------------------------------------------------------------------------------
 // Centred icon, title and hint for "nothing here" or "waiting for...". Returns the column.
 lv_obj_t *ui_empty(lv_obj_t *parent, const char *symbol, const char *title, const char *hint);

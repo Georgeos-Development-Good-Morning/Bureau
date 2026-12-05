@@ -21,6 +21,7 @@
 //
 // A session the companion can find the terminal of (`can_show`) has a "Show" button: it asks the
 // computer to bring that window to the front and answers with a toast ("Started" / "Failed").
+// Its wait ("..." on the button) is the action ledger's (ui_actions.h): one at a time, 5 s.
 //
 // The board only shows state: it cannot answer a permission prompt or a question. A
 // session that waits for one is tinted amber here, gets a dot on the app, a line on Home and on
@@ -31,7 +32,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "hub_session.h"
+#include "ui_actions.h"
 #include "ui_internal.h"
 
 #define USAGE_W    320
@@ -42,7 +43,6 @@
 #define WEEK_GAP   4    // between the session meter's caption and the WEEKLY LIMITS heading
 #define BAR_H      10
 #define SHOW_W     76   // the "Show" button on a session row
-#define SHOW_WAIT_MS 5000
 #define CHART_H    96
 #define BAR_W      36
 #define BAR_GAP    6    // 7 bars of BAR_W: the card's inner width (USAGE_W - 2 * UI_PAD_CARD)
@@ -70,10 +70,8 @@ static lv_obj_t *s_bar[UI_CLAUDE_DAYS], *s_day[UI_CLAUDE_DAYS];
 static struct {
     lv_obj_t *dot, *name, *value;
 } s_model[UI_CLAUDE_MODELS];
-// The "Show" tap waiting for its action_result.
-static int s_show_row = -1;
-static uint32_t s_show_at;
-static char s_show_id[UI_ACT_ID_LEN], s_show_project[32];
+// The project of the last "Show" sent, for its toast (the ledger has one at a time).
+static char s_show_project[32];
 
 // ---- usage ---------------------------------------------------------------------------------
 // Laid out like Claude's own usage screen: "Current session", then the weekly limits for all
@@ -333,6 +331,23 @@ static void dots_run(int i, int state)
     }
 }
 
+// Is a "Show" for session s waiting for its answer (the action ledger)?
+static bool show_waiting(const ui_claude_session_t *s)
+{
+    if (!s->id[0]) return false;
+    char id[UI_ACT_ID_LEN];
+    snprintf(id, sizeof(id), "show:%s", s->id);
+    return ui_actions_find(UI_ACT_AGENT, id)->state == ACT_PENDING;
+}
+
+// Every row's "Show" / "...", after a send or an answer.
+static void show_texts_refresh(void)
+{
+    for (int i = 0; i < g_ui.claude.n_sessions && i < UI_CLAUDE_SESSIONS; i++) {
+        lv_label_set_text(s_row[i].show_text, show_waiting(&g_ui.claude.sessions[i]) ? "..." : "Show");
+    }
+}
+
 static void row_refresh(int i)
 {
     const ui_claude_session_t *s = &g_ui.claude.sessions[i];
@@ -388,7 +403,7 @@ static void row_refresh(int i)
     int room = chip_w + UI_SP_L + (can_show ? SHOW_W + UI_SP_S : 0);
     lv_obj_set_style_pad_right(s_row[i].name, room, 0);
     lv_obj_set_style_pad_right(s_row[i].detail, room, 0);
-    lv_label_set_text(s_row[i].show_text, s_show_row == i ? "..." : "Show");
+    lv_label_set_text(s_row[i].show_text, show_waiting(s) ? "..." : "Show");
     dots_run(i, st);
 }
 
@@ -399,31 +414,24 @@ static void show_cb(lv_event_t *e)
     const ui_claude_session_t *s = &g_ui.claude.sessions[i];
     if (!s->can_show || !s->id[0]) return;
     // Only the session's id goes out; the computer finds the window and refuses an id it doesn't know.
-    snprintf(s_show_id, sizeof(s_show_id), "show:%s", s->id);
+    char id[UI_ACT_ID_LEN];
+    snprintf(id, sizeof(id), "show:%s", s->id);
     snprintf(s_show_project, sizeof(s_show_project), "%s", s->project);
-    s_show_row = i;
-    s_show_at = lv_tick_get();
-    hub_session_send_action("agent", s_show_id);
-    row_refresh(i);  // pending: "..." until the computer answers
-}
-
-static void show_forget(void)
-{
-    int i = s_show_row;
-    s_show_row = -1;
-    if (i >= 0 && i < UI_CLAUDE_SESSIONS) lv_label_set_text(s_row[i].show_text, "Show");
+    ui_actions_send(UI_ACT_AGENT, id);  // forgets a "Show" still waiting on another row
+    show_texts_refresh();               // pending: "..." until the computer answers
 }
 
 // The companion's answer for a "Show": a toast, like a shortcut's "Started" / "Failed".
 static void on_result(void)
 {
-    const ui_action_result_t *r = &g_ui.result;
-    if (r->kind != UI_ACT_AGENT || s_show_row < 0 || strcmp(r->id, s_show_id) != 0) return;
+    const ui_act_t *a = ui_actions_answer();
+    if (!a || a->kind != UI_ACT_AGENT) return;
     char msg[80];
-    if (r->ok) snprintf(msg, sizeof(msg), s_show_project[0] ? "Started · %s" : "Started%s", s_show_project);
-    else snprintf(msg, sizeof(msg), r->error[0] ? "Failed · %s" : "Failed%s", ui_reason_text(r->error));
-    show_forget();
-    ui_toast(msg, r->ok ? TK.ok : TK.warn);
+    bool ok = a->state == ACT_DONE;
+    if (ok) snprintf(msg, sizeof(msg), s_show_project[0] ? "Started · %s" : "Started%s", s_show_project);
+    else snprintf(msg, sizeof(msg), a->reason[0] ? "Failed · %s" : "Failed%s", ui_reason_text(a->reason));
+    show_texts_refresh();
+    ui_toast(msg, ok ? TK.ok : TK.warn);
 }
 
 static void sessions_refresh(void)
@@ -465,10 +473,10 @@ static void refresh(void)
     sessions_refresh();
 }
 
-// Ages only: once a second while the page is open.
+// Ages, and a "Show" whose wait ran out in the action ledger ("Show" again, no toast): once a
+// second while the page is open.
 static void tick(void)
 {
-    if (s_show_row >= 0 && lv_tick_elaps(s_show_at) > SHOW_WAIT_MS) show_forget();  // no answer: just "Show" again
     usage_refresh();
     for (int i = 0; i < g_ui.claude.n_sessions; i++) row_refresh(i);
 }
@@ -603,7 +611,6 @@ static void tokens_build(lv_obj_t *card)
 static void build(lv_obj_t *body)
 {
     s_shown = false;
-    s_show_row = -1;
     s_count = ui_label(ui_nav_header_actions(UI_TAB_CLAUDE), FT.label, TK.text2, "");
 
     // Offline: the whole page says so.

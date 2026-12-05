@@ -21,6 +21,7 @@
 #include "hub_session.h"
 #include "shopping.h"
 #include "ota_consent.h"
+#include "ui_actions.h"
 #include "ui_internal.h"
 
 ui_art_t g_art;
@@ -709,7 +710,7 @@ void ui_media_seek(int seconds)
     if (!ui_model_seek(&seconds)) return;
     char id[24];
     snprintf(id, sizeof(id), "seek:%d", seconds);
-    hub_session_send_action("media", id);
+    ui_actions_send(UI_ACT_MEDIA, id);
     ui_nav_broadcast(UI_EV_MEDIA);
 }
 
@@ -718,7 +719,7 @@ void ui_media_volume(int pct)
     if (!ui_model_volume(&pct)) return;
     char id[24];
     snprintf(id, sizeof(id), "volume:%d", pct);
-    hub_session_send_action("media", id);
+    ui_actions_send(UI_ACT_MEDIA, id);
 }
 
 static int count_objs(lv_obj_t *o)

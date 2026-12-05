@@ -2,7 +2,8 @@
 // answers it or the wait is over.
 //
 // No LVGL in here (the host tests drive it, firmware/tests/test_actions.c), timed by
-// ui_model_now(). A page sends through ui_actions_send(), never hub_session_send_action():
+// ui_model_now(). A page sends through ui_actions_send(), never hub_session_send_action() (a
+// light excepted: the tap ledger hands the page the action to send):
 // the ledger sends the `action` and opens an entry (kind, id, when). The entry is settled by
 // an `action_result` with the same kind and id (done or refused), times out on its own, and
 // its outcome stays readable for a moment before the slot is free again. Pages only read it:

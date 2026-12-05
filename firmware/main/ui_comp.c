@@ -582,22 +582,6 @@ lv_obj_t *ui_scroll_pile(lv_obj_t *parent, int gap)
     return p;
 }
 
-// ---- requests -------------------------------------------------------------------------------
-void ui_req_set(ui_req_t *r, int state, uint32_t now)
-{
-    r->state = (uint8_t)(state >= 0 && state < UI_REQ_STATES ? state : UI_REQ_NONE);
-    r->at = now;
-}
-
-bool ui_req_step(ui_req_t *r, const ui_req_rule_t rules[UI_REQ_STATES], uint32_t now)
-{
-    if (r->state >= UI_REQ_STATES) r->state = UI_REQ_NONE;
-    const ui_req_rule_t *rule = &rules[r->state];
-    if (r->state == UI_REQ_NONE || rule->ms == 0 || now - r->at < rule->ms) return false;
-    ui_req_set(r, rule->next, now);
-    return true;
-}
-
 // ---- states ---------------------------------------------------------------------------------
 lv_obj_t *ui_empty(lv_obj_t *parent, const char *symbol, const char *title, const char *hint)
 {
