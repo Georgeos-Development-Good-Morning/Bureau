@@ -30,7 +30,7 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
         Ok(None) => println!("Certificate none saved: pair this computer"),
         Err(e) => println!("Certificate {e}"),
     }
-    match bureau_core::credentials::load(dir) {
+    match bureau_core::link::BoardLink::new(dir, &cfg.board).credentials() {
         Ok(_) => println!("Sign-in     ready (token matches the pinned certificate)"),
         Err(e) => println!("Sign-in     {e}"),
     }

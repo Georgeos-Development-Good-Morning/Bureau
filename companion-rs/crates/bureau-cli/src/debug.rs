@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use bureau_core::atomic;
-use bureau_core::boardhttp::{BoardHttp, HttpError};
+use bureau_core::boardhttp::BoardHttp;
 use bureau_core::link::LinkError;
 use bureau_core::text::{printable, scrub};
 use serde_json::{Map, Value};
@@ -42,7 +42,7 @@ async fn get(
 ) -> Option<Vec<u8>> {
     let reply = match http.get_keeping(path, &[], TIMEOUT, limit + 1).await {
         Ok(r) => r,
-        Err(HttpError::Link(LinkError::Certificate)) => {
+        Err(LinkError::Certificate) => {
             con.say(&format!(
                 "couldn't reach the board: {}",
                 LinkError::Certificate
@@ -460,7 +460,7 @@ mod tests {
     }
 
     fn http(port: u16, token: &str) -> BoardHttp {
-        BoardHttp::new(
+        bureau_core::link::BoardLink::with_credentials(
             "127.0.0.1",
             port,
             Credentials {
@@ -468,6 +468,8 @@ mod tests {
                 pin: fixture_cert("test"),
             },
         )
+        .http()
+        .unwrap()
     }
 
     #[tokio::test]

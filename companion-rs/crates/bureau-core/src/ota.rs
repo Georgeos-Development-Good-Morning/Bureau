@@ -19,10 +19,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
-use crate::boardhttp::{BoardHttp, HttpError};
-use crate::credentials::Credentials;
-use crate::link::{self, LinkError};
-use crate::protocol::{Hello, Message, Reply, classify_reply, hello};
+use crate::boardhttp::BoardHttp;
+use crate::link::{BoardLink, LinkError, Who};
 use crate::text::{printable, scrub};
 
 pub const ESP_IMAGE_MAGIC: u8 = 0xE9;
@@ -170,17 +168,17 @@ fn wait_seconds(v: Option<&Value>) -> f64 {
 }
 
 /// A board's text, made safe to show: the token scrubbed out, control characters dropped.
-fn board_text(creds: &Credentials, text: &str) -> String {
-    printable(&scrub(text, &[creds.token.expose()]), 200)
+fn board_text(http: &BoardHttp, text: &str) -> String {
+    printable(&scrub(text, &[http.token()]), 200)
         .trim()
         .to_string()
 }
 
-fn failure(http: &BoardHttp, creds: &Credentials, e: &HttpError) -> String {
+fn failure(http: &BoardHttp, e: &LinkError) -> String {
     match e {
-        HttpError::Link(LinkError::Certificate) => e.to_string(),
+        LinkError::Certificate => e.to_string(),
         other => {
-            board_text(creds, &other.to_string())
+            board_text(http, &other.to_string())
                 .replace('\n', " ")
                 .trim()
                 .to_string()
@@ -208,7 +206,6 @@ fn with_grant<'a>(
 /// question is on the board's screen. `poll` is how often the answer is looked for.
 pub async fn ask_board(
     http: &BoardHttp,
-    creds: &Credentials,
     p: &AskParams,
     poll: Duration,
     on_wait: &mut (dyn FnMut() + Send),
@@ -252,12 +249,12 @@ pub async fn ask_board(
         .await;
     let reply = match first {
         Ok(r) => r,
-        Err(e @ HttpError::Link(LinkError::Certificate)) => return Asked::Error(e.to_string()),
+        Err(e @ LinkError::Certificate) => return Asked::Error(e.to_string()),
         Err(e) => {
             return Asked::Unreachable(format!(
                 "can't reach the board at {} ({})",
                 http.host(),
-                failure(http, creds, &e)
+                failure(http, &e)
             ));
         }
     };
@@ -273,7 +270,7 @@ pub async fn ask_board(
         status => {
             return Asked::Error(format!(
                 "the board answered {status} {}",
-                board_text(creds, &body)
+                board_text(http, &body)
             ));
         }
     }
@@ -327,7 +324,7 @@ pub async fn ask_board(
             Err(e) => {
                 return Asked::Unreachable(format!(
                     "lost the board while waiting ({})",
-                    failure(http, creds, &e)
+                    failure(http, &e)
                 ));
             }
         };
@@ -336,7 +333,7 @@ pub async fn ask_board(
             return Asked::Error(format!(
                 "the board answered {} {}",
                 reply.status,
-                board_text(creds, &body)
+                board_text(http, &body)
             ));
         }
         state = match serde_json::from_str::<Value>(&body) {
@@ -365,7 +362,6 @@ pub enum Upload {
 #[allow(clippy::too_many_arguments)] // the plan's public shape
 pub async fn post_image(
     http: &BoardHttp,
-    creds: &Credentials,
     image: &[u8],
     grant: &str,
     force: bool,
@@ -391,9 +387,9 @@ pub async fn post_image(
         .await
     {
         Ok(r) => r,
-        Err(e) => return Upload::Failed(format!("update failed: {}", failure(http, creds, &e))),
+        Err(e) => return Upload::Failed(format!("update failed: {}", failure(http, &e))),
     };
-    let text = board_text(creds, &String::from_utf8_lossy(&reply.body));
+    let text = board_text(http, &String::from_utf8_lossy(&reply.body));
     match reply.status {
         200..=299 => Upload::Installed(if text.is_empty() { "done".into() } else { text }),
         400..=499 => Upload::Rejected(format!(
@@ -408,50 +404,34 @@ pub async fn post_image(
 /// over the pinned connection until it is welcomed or `within` is up. `Ok(None)`: it came back
 /// but told no version. This changes nothing on the board; it is only a read of `welcome`.
 pub async fn board_firmware(
-    host: &str,
-    port: u16,
-    creds: &Credentials,
+    link: &BoardLink,
     version: &str,
     computer: &str,
     within: Duration,
     retry_every: Duration,
 ) -> Result<Option<String>, String> {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message as Ws;
     let deadline = tokio::time::Instant::now() + within;
+    let who = Who {
+        version,
+        os: std::env::consts::OS,
+        computer,
+    };
     let mut last: String;
     loop {
         let attempt = async {
-            let mut ws = link::connect(host, port, creds)
-                .await
-                .map_err(|e| e.to_string())?;
-            let frame = hello(&Hello {
-                token: creds.token.expose(),
-                version,
-                os: std::env::consts::OS,
-                computer,
-                capabilities: &[],
-                yield_: true,
-            })
-            .encode();
-            ws.send(Ws::text(frame)).await.map_err(|e| e.to_string())?;
-            let text = loop {
-                match tokio::time::timeout(Duration::from_secs(5), ws.next()).await {
-                    Ok(Some(Ok(Ws::Ping(_) | Ws::Pong(_)))) => {}
-                    Ok(Some(Ok(Ws::Text(t)))) => break t.to_string(),
-                    _ => return Err("no welcome".to_string()),
-                }
-            };
-            let _ = ws.close(None).await;
-            match Message::decode(&text).map(|m| classify_reply(&m, &[creds.token.expose()])) {
-                Ok(Reply::Welcome(w)) => Ok(w.firmware),
+            // The credentials are read again for each attempt, as for every connection.
+            let (mut ws, creds) = link.connect().await.map_err(|e| e.to_string())?;
+            let said = BoardLink::hello_once(&mut ws, &creds, &who).await;
+            let _ = futures_util::SinkExt::close(&mut ws).await;
+            match said {
+                Ok(w) => Ok(w.firmware),
                 // Another companion has it: the token works and the board is up, but this
                 // says nothing about the firmware.
-                Ok(Reply::Busy { .. }) => Ok(None),
-                Ok(Reply::Refused { code }) => {
+                Err(LinkError::Busy { .. }) => Ok(None),
+                Err(LinkError::Refused(code)) => {
                     Err(format!("the board refused the sign-in: {code}"))
                 }
-                _ => Err("an answer that wasn't welcome".to_string()),
+                Err(e) => Err(e.to_string()),
             }
         };
         // The whole attempt (connect, send, wait, close) ends at the deadline: a board that
@@ -471,6 +451,8 @@ pub async fn board_firmware(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::credentials::Credentials;
+    use crate::protocol::Message;
     use crate::secrets::Token;
     use crate::testing::{HttpRequest, fixture_cert, http_board};
     use std::sync::{Arc, Mutex};
@@ -578,7 +560,6 @@ mod tests {
         let no = AtomicBool::new(false);
         let got = ask_board(
             &board(port),
-            &creds("test"),
             p,
             Duration::from_millis(10),
             &mut move || *w.lock().unwrap() += 1,
@@ -700,7 +681,6 @@ mod tests {
             Duration::from_secs(60),
             ask_board(
                 &board(server.port),
-                &creds("test"),
                 &params(),
                 Duration::from_secs(1),
                 &mut || {},
@@ -809,7 +789,6 @@ mod tests {
         let mut on_wait = move || c.store(true, Ordering::Relaxed);
         let got = ask_board(
             &board(server.port),
-            &creds("test"),
             &params(),
             Duration::from_millis(10),
             &mut on_wait,
@@ -820,7 +799,6 @@ mod tests {
         let before = AtomicBool::new(true);
         let none = ask_board(
             &board(server.port),
-            &creds("test"),
             &params(),
             Duration::from_millis(10),
             &mut || {},
@@ -838,7 +816,6 @@ mod tests {
         let no = AtomicBool::new(false);
         let got = post_image(
             &board(port),
-            &creds("test"),
             im,
             grant,
             force,
@@ -967,9 +944,7 @@ mod tests {
     async fn after_an_install_the_board_says_which_firmware_it_runs() {
         let server = welcoming(Some("0.3.18")).await;
         let got = board_firmware(
-            "127.0.0.1",
-            server.port,
-            &creds("test"),
+            &BoardLink::with_credentials("127.0.0.1", server.port, creds("test")),
             "0.3.0",
             "PC",
             Duration::from_secs(5),
@@ -979,9 +954,7 @@ mod tests {
         assert_eq!(got, Ok(Some("0.3.18".into())));
         let server = welcoming(None).await;
         let got = board_firmware(
-            "127.0.0.1",
-            server.port,
-            &creds("test"),
+            &BoardLink::with_credentials("127.0.0.1", server.port, creds("test")),
             "0.3.0",
             "PC",
             Duration::from_secs(5),
@@ -1013,9 +986,7 @@ mod tests {
         .await;
         let started = std::time::Instant::now();
         let got = board_firmware(
-            "127.0.0.1",
-            server.port,
-            &creds("test"),
+            &BoardLink::with_credentials("127.0.0.1", server.port, creds("test")),
             "0.3.0",
             "PC",
             Duration::from_millis(800),
@@ -1038,9 +1009,7 @@ mod tests {
         };
         let started = std::time::Instant::now();
         let got = board_firmware(
-            "127.0.0.1",
-            port,
-            &creds("test"),
+            &BoardLink::with_credentials("127.0.0.1", port, creds("test")),
             "0.3.0",
             "PC",
             Duration::from_millis(400),

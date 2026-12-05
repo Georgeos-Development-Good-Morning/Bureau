@@ -51,19 +51,7 @@ pub struct SessionResult {
     pub welcome: Option<Welcome>,
 }
 
-fn describe_busy(code: &str, by: &str) -> String {
-    let who = if by.is_empty() {
-        "another companion".to_string()
-    } else {
-        format!("another companion (on {by})")
-    };
-    let verb = if code == "replaced" {
-        "took over"
-    } else {
-        "is using"
-    };
-    format!("{who} {verb} the board")
-}
+use crate::link::describe_busy;
 
 async fn send<S>(ws: &mut S, frame: Ws) -> Result<(), String>
 where

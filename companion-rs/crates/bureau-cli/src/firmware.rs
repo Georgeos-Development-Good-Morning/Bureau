@@ -16,22 +16,22 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use bureau_core::board_info;
-use bureau_core::boardhttp::BoardHttp;
 use bureau_core::config::Config;
-use bureau_core::credentials::Credentials;
+use bureau_core::link::BoardLink;
 use bureau_core::ota::{
     self, AskParams, Asked, ImageProblem, Upload, ask_board, board_firmware, check_image,
     image_version, is_signed, post_image, sha256_hex,
 };
-use bureau_core::web::Web;
 use bureau_core::text::{clip_utf8, printable};
 use bureau_core::updates::{self, Settings};
+use bureau_core::web::Web;
 
 use crate::console::Console;
 
 pub struct UpdateParams<'a> {
-    pub host: &'a str,
-    pub port: u16,
+    /// The board, with the credentials it is reached with (read when the update starts, and
+    /// again for each sign-in that verifies).
+    pub link: BoardLink,
     pub file: &'a Path,
     pub force: bool,
     /// Ask the board which firmware it runs once it has restarted.
@@ -57,28 +57,13 @@ fn percent(sent: usize, total: usize) -> usize {
 
 /// Waits for the board to say it runs `expected`. `Ok(true)`: it does (or it came back and
 /// doesn't say, which is told); `Ok(false)`: it came back on something else.
-async fn confirm(
-    p: &UpdateParams<'_>,
-    creds: &Credentials,
-    expected: &str,
-    con: &mut dyn Console,
-) -> bool {
+async fn confirm(p: &UpdateParams<'_>, expected: &str, con: &mut dyn Console) -> bool {
     con.say("waiting for the board to restart...");
     let deadline = tokio::time::Instant::now() + p.verify_within;
     let mut last: Option<String> = None;
     loop {
         let left = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match board_firmware(
-            p.host,
-            p.port,
-            creds,
-            p.version,
-            p.computer,
-            left,
-            p.verify_every,
-        )
-        .await
-        {
+        match board_firmware(&p.link, p.version, p.computer, left, p.verify_every).await {
             Ok(Some(fw)) if fw == expected => {
                 con.say(&format!("the board is back on firmware {fw}."));
                 return true;
@@ -139,12 +124,14 @@ fn read_image(path: &Path) -> Result<Vec<u8>, ReadProblem> {
 }
 
 /// `bureau update`: returns the exit code.
-pub async fn update(
-    p: &UpdateParams<'_>,
-    creds: &Credentials,
-    con: &mut dyn Console,
-    cancel: &AtomicBool,
-) -> i32 {
+pub async fn update(p: &UpdateParams<'_>, con: &mut dyn Console, cancel: &AtomicBool) -> i32 {
+    let http = match p.link.http() {
+        Ok(h) => h,
+        Err(e) => {
+            con.say(&format!("credentials: {e}"));
+            return 1;
+        }
+    };
     let image = match read_image(p.file) {
         Ok(i) => i,
         Err(ReadProblem::Io(e)) => {
@@ -169,7 +156,6 @@ pub async fn update(
     if !is_signed(&image) {
         con.say("note: this image is not signed. Boards running signed-update firmware refuse it (see docs/SECURITY.md); others accept it.");
     }
-    let http = BoardHttp::new(p.host, p.port, creds.clone());
     let version = image_version(&image);
     let ask = AskParams {
         version: version.clone().unwrap_or_default(),
@@ -182,7 +168,7 @@ pub async fn update(
     // the tap, not after it is over.
     let asked = {
         let mut on_wait = || con.say("waiting for you to tap Allow on the board (60 s)...");
-        ask_board(&http, creds, &ask, p.poll, &mut on_wait, cancel).await
+        ask_board(&http, &ask, p.poll, &mut on_wait, cancel).await
     };
     let grant = match &asked {
         Asked::Allowed(g) => {
@@ -224,7 +210,6 @@ pub async fn update(
         };
         post_image(
             &http,
-            creds,
             &image,
             &grant,
             p.force,
@@ -239,7 +224,7 @@ pub async fn update(
             con.say(&text);
             match (p.verify, version) {
                 (true, Some(expected)) => {
-                    if confirm(p, creds, &expected, con).await {
+                    if confirm(p, &expected, con).await {
                         0
                     } else {
                         1
@@ -299,9 +284,10 @@ pub async fn check_update(
 mod tests {
     use super::*;
     use crate::console::Script;
-    use bureau_core::web::{WebError, WebGet};
+    use bureau_core::credentials::Credentials;
     use bureau_core::secrets::Token;
     use bureau_core::testing::{HttpRequest, dual_board, fixture_cert};
+    use bureau_core::web::{WebError, WebGet};
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -337,8 +323,7 @@ mod tests {
 
     fn params<'a>(f: &'a Fx, port: u16, verify: bool) -> UpdateParams<'a> {
         UpdateParams {
-            host: "127.0.0.1",
-            port,
+            link: BoardLink::with_credentials("127.0.0.1", port, creds()),
             file: &f.file,
             force: false,
             verify,
@@ -406,7 +391,6 @@ mod tests {
         let mut con = Script::default();
         let code = update(
             &params(&f, server.port, true),
-            &creds(),
             &mut con,
             &AtomicBool::new(false),
         )
@@ -479,10 +463,7 @@ mod tests {
         // Long enough for one whole attempt on a loaded machine: an attempt now ends at the deadline.
         p.verify_within = Duration::from_millis(1500);
         let mut con = Script::default();
-        assert_eq!(
-            update(&p, &creds(), &mut con, &AtomicBool::new(false)).await,
-            1
-        );
+        assert_eq!(update(&p, &mut con, &AtomicBool::new(false)).await, 1);
         assert!(
             con.output().contains("the board runs 0.3.17, not 0.3.18"),
             "{}",
@@ -498,7 +479,6 @@ mod tests {
         assert_eq!(
             update(
                 &params(&f, server.port, false),
-                &creds(),
                 &mut con,
                 &AtomicBool::new(false)
             )
@@ -530,7 +510,6 @@ mod tests {
         assert_eq!(
             update(
                 &params(&f, server.port, true),
-                &creds(),
                 &mut con,
                 &AtomicBool::new(false)
             )
@@ -568,7 +547,6 @@ mod tests {
         assert_eq!(
             update(
                 &params(&f, server.port, true),
-                &creds(),
                 &mut con,
                 &AtomicBool::new(false)
             )
@@ -609,7 +587,6 @@ mod tests {
         assert_eq!(
             update(
                 &params(&f, server.port, true),
-                &creds(),
                 &mut con,
                 &AtomicBool::new(false)
             )
@@ -647,7 +624,6 @@ mod tests {
             assert_eq!(
                 update(
                     &params(&f, server.port, true),
-                    &creds(),
                     &mut con,
                     &AtomicBool::new(false)
                 )
@@ -661,10 +637,7 @@ mod tests {
         let mut p = params(&gone, server.port, true);
         let missing = gone.dir.path().join("nope.bin");
         p.file = &missing;
-        assert_eq!(
-            update(&p, &creds(), &mut con, &AtomicBool::new(false)).await,
-            1
-        );
+        assert_eq!(update(&p, &mut con, &AtomicBool::new(false)).await, 1);
         assert!(con.output().starts_with("can't read "), "{}", con.output());
         assert!(log.lock().unwrap().is_empty(), "nothing reached the board");
     }
@@ -696,7 +669,6 @@ mod tests {
             assert_eq!(
                 update(
                     &params(&f, server.port, true),
-                    &creds(),
                     &mut con,
                     &AtomicBool::new(false)
                 )
@@ -721,13 +693,7 @@ mod tests {
         };
         let mut con = Script::default();
         assert_eq!(
-            update(
-                &params(&f, port, true),
-                &creds(),
-                &mut con,
-                &AtomicBool::new(false)
-            )
-            .await,
+            update(&params(&f, port, true), &mut con, &AtomicBool::new(false)).await,
             1
         );
         assert!(
@@ -756,7 +722,6 @@ mod tests {
         assert_eq!(
             update(
                 &params(&f, server.port, true),
-                &creds(),
                 &mut con,
                 &AtomicBool::new(false)
             )
@@ -813,7 +778,6 @@ mod tests {
         assert_eq!(
             update(
                 &params(&f, server.port, false),
-                &creds(),
                 &mut con,
                 &AtomicBool::new(false)
             )

@@ -2,6 +2,8 @@
 //! certificate alone (the rustls config of `tls::client_config`, handed over whole), the fixed
 //! name `bureau-board.invalid` resolved to the board's address by hand so the name checked is
 //! always the pinned one, the token in `X-Bureau-Token`, no redirects followed, no proxy.
+//! Handed out by the Board link (`BoardLink::http`), which reads the credentials for it; every
+//! failure is a `LinkError`.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -12,25 +14,12 @@ use reqwest::{Body, Client, Method};
 
 use crate::credentials::Credentials;
 use crate::link::{self, CONNECT_TIMEOUT, LinkError};
+
 use crate::tls::{self, is_certificate_error};
 
 /// What is kept of an answer's body (a message or a few dozen bytes of JSON).
 pub const BODY_LIMIT: usize = 2048;
 const WRITE_CHUNK: usize = 16 * 1024;
-
-#[derive(Debug, thiserror::Error)]
-pub enum HttpError {
-    #[error(transparent)]
-    Link(#[from] LinkError),
-    #[error("the board didn't finish answering within {} s", .0.as_secs())]
-    Timeout(Duration),
-    #[error("the connection broke: {0}")]
-    Io(String),
-    #[error("not sent: {0}")]
-    BadRequest(&'static str),
-    #[error("the board's answer wasn't usable HTTP: {0}")]
-    BadReply(&'static str),
-}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply {
@@ -64,7 +53,7 @@ fn is_ours(name: &str) -> bool {
 }
 
 impl BoardHttp {
-    pub fn new(host: &str, port: u16, creds: Credentials) -> Self {
+    pub(crate) fn new(host: &str, port: u16, creds: Credentials) -> Self {
         Self {
             host: host.to_string(),
             port,
@@ -74,6 +63,11 @@ impl BoardHttp {
 
     pub fn host(&self) -> &str {
         &self.host
+    }
+
+    /// The token this client signs its requests with (to scrub it out of what the board says).
+    pub fn token(&self) -> &str {
+        self.creds.token.expose()
     }
 
     fn authority(&self) -> String {
@@ -90,19 +84,19 @@ impl BoardHttp {
         }
     }
 
-    fn check(method: &str, path: &str, headers: &[(&str, &str)]) -> Result<Method, HttpError> {
+    fn check(method: &str, path: &str, headers: &[(&str, &str)]) -> Result<Method, LinkError> {
         if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
-            return Err(HttpError::BadRequest("invalid method"));
+            return Err(LinkError::BadRequest("invalid method"));
         }
         if !path.starts_with('/') || !clean(path) || path.contains(' ') {
-            return Err(HttpError::BadRequest("invalid path"));
+            return Err(LinkError::BadRequest("invalid path"));
         }
         for (name, value) in headers {
             if name.is_empty() || !clean(name) || name.contains(':') || !clean(value) {
-                return Err(HttpError::BadRequest("invalid header"));
+                return Err(LinkError::BadRequest("invalid header"));
             }
         }
-        Method::from_bytes(method.as_bytes()).map_err(|_| HttpError::BadRequest("invalid method"))
+        Method::from_bytes(method.as_bytes()).map_err(|_| LinkError::BadRequest("invalid method"))
     }
 
     /// One request, one answer, within `limit` in all. `body` goes out in pieces; `progress`
@@ -116,7 +110,7 @@ impl BoardHttp {
         body: &[u8],
         limit: Duration,
         progress: &mut (dyn FnMut(usize) + Send),
-    ) -> Result<Reply, HttpError> {
+    ) -> Result<Reply, LinkError> {
         self.request_keeping(method, path, headers, body, limit, BODY_LIMIT, progress)
             .await
     }
@@ -133,7 +127,7 @@ impl BoardHttp {
         limit: Duration,
         keep: usize,
         progress: &mut (dyn FnMut(usize) + Send),
-    ) -> Result<Reply, HttpError> {
+    ) -> Result<Reply, LinkError> {
         let method = Self::check(method, path, headers)?;
         let has_body = !body.is_empty() || method == Method::POST;
         let client = self.client(limit).await?;
@@ -177,7 +171,7 @@ impl BoardHttp {
             }
         })
         .await
-        .map_err(|_| HttpError::Timeout(limit))?;
+        .map_err(|_| LinkError::AnswerTimeout(limit))?;
         while let Ok(n) = rx.try_recv() {
             progress(n);
         }
@@ -190,7 +184,7 @@ impl BoardHttp {
         path: &str,
         headers: &[(&str, &str)],
         limit: Duration,
-    ) -> Result<Reply, HttpError> {
+    ) -> Result<Reply, LinkError> {
         self.request("GET", path, headers, &[], limit, &mut |_| {})
             .await
     }
@@ -203,14 +197,14 @@ impl BoardHttp {
         headers: &[(&str, &str)],
         limit: Duration,
         keep: usize,
-    ) -> Result<Reply, HttpError> {
+    ) -> Result<Reply, LinkError> {
         self.request_keeping("GET", path, headers, &[], limit, keep, &mut |_| {})
             .await
     }
 
     /// A client for one exchange: the pinned TLS config, the fixed name, no proxy, no redirects,
     /// no connection kept.
-    async fn client(&self, limit: Duration) -> Result<Client, HttpError> {
+    async fn client(&self, limit: Duration) -> Result<Client, LinkError> {
         let bare = link::bare(&self.host).to_string();
         let addrs: Vec<SocketAddr> = tokio::time::timeout(
             CONNECT_TIMEOUT,
@@ -221,7 +215,7 @@ impl BoardHttp {
         .map_err(|e| LinkError::Unreachable(e.to_string()))?
         .collect();
         if addrs.is_empty() {
-            return Err(LinkError::Unreachable("no address for the board".into()).into());
+            return Err(LinkError::Unreachable("no address for the board".into()));
         }
         let config = tls::client_config(self.creds.pin.clone())
             .map_err(|e| LinkError::Unreachable(e.to_string()))?;
@@ -235,7 +229,7 @@ impl BoardHttp {
             .read_timeout(limit)
             .pool_max_idle_per_host(0)
             .build()
-            .map_err(|e| LinkError::Unreachable(e.to_string()).into())
+            .map_err(|e| LinkError::Unreachable(e.to_string()))
     }
 }
 
@@ -256,28 +250,28 @@ fn upload(data: Arc<Vec<u8>>, tx: tokio::sync::mpsc::UnboundedSender<usize>) -> 
     Body::wrap_stream(pieces)
 }
 
-fn failed(e: reqwest::Error, limit: Duration) -> HttpError {
+fn failed(e: reqwest::Error, limit: Duration) -> LinkError {
     if is_certificate_error(&e) {
-        return LinkError::Certificate.into();
+        return LinkError::Certificate;
     }
     if e.is_timeout() {
         return if e.is_connect() {
-            LinkError::Timeout.into()
+            LinkError::Timeout
         } else {
-            HttpError::Timeout(limit)
+            LinkError::AnswerTimeout(limit)
         };
     }
     if e.is_connect() {
-        return LinkError::Unreachable(chain(&e)).into();
+        return LinkError::Unreachable(chain(&e));
     }
     let mut cur: Option<&(dyn std::error::Error + 'static)> = Some(&e);
     while let Some(err) = cur {
         if err.downcast_ref::<std::io::Error>().is_some() {
-            return HttpError::Io(chain(&e));
+            return LinkError::Broken(chain(&e));
         }
         cur = err.source();
     }
-    HttpError::BadReply("not a usable HTTP answer")
+    LinkError::BadReply("not a usable HTTP answer")
 }
 
 /// The error and its causes on one line (reqwest's own text hides them).
@@ -541,7 +535,7 @@ mod tests {
             .get("/x", &[], LIMIT)
             .await
             .unwrap_err();
-        assert!(matches!(e, HttpError::BadReply(_)), "{e:?}");
+        assert!(matches!(e, LinkError::BadReply(_)), "{e:?}");
     }
 
     #[tokio::test]
@@ -561,10 +555,7 @@ mod tests {
             .get("/update/request", &[], LIMIT)
             .await
             .unwrap_err();
-        assert!(
-            matches!(e, HttpError::Link(LinkError::Certificate)),
-            "{e:?}"
-        );
+        assert!(matches!(e, LinkError::Certificate), "{e:?}");
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(
             *bytes_after_handshake.lock().unwrap(),
@@ -584,7 +575,7 @@ mod tests {
             .get("/x", &[], Duration::from_millis(300))
             .await
             .unwrap_err();
-        assert!(matches!(e, HttpError::Timeout(_)), "{e:?}");
+        assert!(matches!(e, LinkError::AnswerTimeout(_)), "{e:?}");
     }
 
     #[tokio::test]
@@ -645,7 +636,7 @@ mod tests {
             .await;
         match r {
             Ok(reply) => assert_eq!(reply.status, 403),
-            Err(e) => assert!(matches!(e, HttpError::Io(_)), "{e:?}"),
+            Err(e) => assert!(matches!(e, LinkError::Broken(_)), "{e:?}"),
         }
     }
 
@@ -669,7 +660,7 @@ mod tests {
         ] {
             let e = b.get(path, &[header], LIMIT).await.unwrap_err();
             assert!(
-                matches!(e, HttpError::BadRequest(_)),
+                matches!(e, LinkError::BadRequest(_)),
                 "{path:?} {header:?}: {e:?}"
             );
         }
@@ -677,7 +668,7 @@ mod tests {
             .request("post", "/ok", &[], &[], LIMIT, &mut |_| {})
             .await
             .unwrap_err();
-        assert!(matches!(e, HttpError::BadRequest(_)));
+        assert!(matches!(e, LinkError::BadRequest(_)));
     }
 
     #[test]

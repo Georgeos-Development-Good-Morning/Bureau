@@ -120,8 +120,8 @@ pub mod fakes {
     //! A clock the test moves and a web the test fills, shared by the sources' tests.
 
     use super::*;
-    use std::time::Duration;
     use std::sync::Mutex;
+    use std::time::Duration;
 
     pub struct FakeClock {
         pub ts: Mutex<f64>,

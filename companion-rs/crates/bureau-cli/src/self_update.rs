@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use bureau_core::releases;
-use bureau_core::web::Web;
 use bureau_core::selfupdate::{self, Launch, NO_PUBLISHER, UPDATE_HINT};
 use bureau_core::text::printable;
+use bureau_core::web::Web;
 
 use crate::console::Console;
 
@@ -109,10 +109,10 @@ mod tests {
     use super::*;
     use crate::console::Script;
     use bureau_core::ota::sha256_hex;
-    use bureau_core::web::{WebError, WebGet};
     use bureau_core::selfupdate::{
         MANIFEST_NAME, MARKER_FILE, SIGNATURE_NAME, generate_key, sign_release,
     };
+    use bureau_core::web::{WebError, WebGet};
     use std::collections::HashMap;
     use std::sync::Mutex;
     use std::time::Duration;
@@ -205,7 +205,14 @@ mod tests {
         c.current = "0.4.0";
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, false, &world(&private, b"installer").web(), &launch, &mut con).await,
+            run(
+                &c,
+                false,
+                &world(&private, b"installer").web(),
+                &launch,
+                &mut con
+            )
+            .await,
             0
         );
         assert_eq!(
@@ -222,7 +229,14 @@ mod tests {
         let c = cx(&e, Some(&public));
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, true, &world(&private, b"installer").web(), &launch, &mut con).await,
+            run(
+                &c,
+                true,
+                &world(&private, b"installer").web(),
+                &launch,
+                &mut con
+            )
+            .await,
             0
         );
         assert_eq!(
@@ -284,7 +298,14 @@ mod tests {
                 Ok(None)
             };
             assert_eq!(
-                run(&c, false, &world(&private, b"installer").web(), &launch, &mut con).await,
+                run(
+                    &c,
+                    false,
+                    &world(&private, b"installer").web(),
+                    &launch,
+                    &mut con
+                )
+                .await,
                 0,
                 "{answer:?}"
             );
@@ -311,7 +332,14 @@ mod tests {
         let c = cx(&e, Some(&public));
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, false, &world(&private, b"installer").web(), &launch, &mut con).await,
+            run(
+                &c,
+                false,
+                &world(&private, b"installer").web(),
+                &launch,
+                &mut con
+            )
+            .await,
             0
         );
         assert!(con.output().ends_with(UPDATE_HINT), "{}", con.output());
@@ -326,7 +354,14 @@ mod tests {
         let c = cx(&e, None);
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, false, &world(&private, b"installer").web(), &launch, &mut con).await,
+            run(
+                &c,
+                false,
+                &world(&private, b"installer").web(),
+                &launch,
+                &mut con
+            )
+            .await,
             0
         );
         assert!(con.output().ends_with(NO_PUBLISHER), "{}", con.output());
@@ -382,7 +417,14 @@ mod tests {
         let c = cx(&e, Some(&public));
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, false, &world(&private, b"installer").web(), &launch, &mut con).await,
+            run(
+                &c,
+                false,
+                &world(&private, b"installer").web(),
+                &launch,
+                &mut con
+            )
+            .await,
             0
         );
         assert!(con.output().contains("is up to date"), "{}", con.output());

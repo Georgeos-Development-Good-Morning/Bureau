@@ -7,8 +7,8 @@
 use std::io;
 use std::sync::{Arc, Mutex};
 
-use bureau_core::boardhttp::BoardHttp;
 use bureau_core::credentials::Credentials;
+use bureau_core::link::BoardLink;
 use bureau_core::logging::subscriber;
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::secrets::Token;
@@ -75,7 +75,9 @@ async fn get_through_a_real_board() {
         token: Token::new(TOKEN),
         pin: fixture_cert("test"),
     };
-    let reply = BoardHttp::new("127.0.0.1", server.port, creds)
+    let reply = BoardLink::with_credentials("127.0.0.1", server.port, creds)
+        .http()
+        .unwrap()
         .get("/update/status", &[], std::time::Duration::from_secs(5))
         .await
         .unwrap();

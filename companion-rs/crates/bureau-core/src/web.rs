@@ -179,8 +179,14 @@ mod tests {
     async fn get_async_hands_the_request_over_whole_and_brings_the_answer_back() {
         let echo = Arc::new(Echo(Mutex::default()));
         let web: Web = echo.clone();
-        let got = get_async(&web, "https://x/a", &[("Accept", "json")], 10, Duration::from_secs(1))
-            .await;
+        let got = get_async(
+            &web,
+            "https://x/a",
+            &[("Accept", "json")],
+            10,
+            Duration::from_secs(1),
+        )
+        .await;
         assert_eq!(got, Ok(b"ok".to_vec()));
         let missing = get_async(&web, "https://x/missing", &[], 10, Duration::from_secs(1)).await;
         assert_eq!(missing, Err(WebError::Status(404)));

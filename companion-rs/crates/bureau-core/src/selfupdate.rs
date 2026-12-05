@@ -29,9 +29,9 @@ use serde_json::Value;
 
 use crate::atomic;
 use crate::releases::{self, Release, ReleaseError};
-use crate::web::Web;
 use crate::text::printable;
 use crate::tls::sha256_hex;
+use crate::web::Web;
 
 pub const MAX_BYTES: usize = 300 * 1024 * 1024;
 pub const MANIFEST_NAME: &str = "release-manifest.json";
@@ -499,11 +499,11 @@ pub async fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::{WebError, WebGet};
-    use std::sync::Arc;
     use crate::tls::hex;
+    use crate::web::{WebError, WebGet};
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use std::collections::HashMap;
+    use std::sync::Arc;
     use std::sync::Mutex;
 
     fn keypair() -> Ed25519KeyPair {
@@ -748,13 +748,24 @@ mod tests {
     async fn only_a_newer_release_that_was_not_skipped_is_offered() {
         let key = keypair();
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        assert!(check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().is_some());
         assert!(
-            check(&f.web(), "o/r", "", "0.4.0", None).await.unwrap().is_none(),
+            check(&f.web(), "o/r", "", "0.3.0", None)
+                .await
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            check(&f.web(), "o/r", "", "0.4.0", None)
+                .await
+                .unwrap()
+                .is_none(),
             "same version"
         );
         assert!(
-            check(&f.web(), "o/r", "", "0.5.0", None).await.unwrap().is_none(),
+            check(&f.web(), "o/r", "", "0.5.0", None)
+                .await
+                .unwrap()
+                .is_none(),
             "never a downgrade"
         );
         assert!(
@@ -765,7 +776,10 @@ mod tests {
             "skipped"
         );
         assert!(
-            check(&f.web(), "o/r", "", "junk", None).await.unwrap().is_none(),
+            check(&f.web(), "o/r", "", "junk", None)
+                .await
+                .unwrap()
+                .is_none(),
             "unreadable current: no guess"
         );
         assert!(
@@ -825,10 +839,23 @@ mod tests {
         tmp: &Path,
         l: &Launches,
     ) -> Result<PathBuf, UpdateError> {
-        let offer = check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().unwrap();
-        install(&f.web(), "o/r", "", key, &offer, "0.3.0", exe, tmp, &l.launch())
+        let offer = check(&f.web(), "o/r", "", "0.3.0", None)
             .await
-            .map(|started| started.path.clone())
+            .unwrap()
+            .unwrap();
+        install(
+            &f.web(),
+            "o/r",
+            "",
+            key,
+            &offer,
+            "0.3.0",
+            exe,
+            tmp,
+            &l.launch(),
+        )
+        .await
+        .map(|started| started.path.clone())
     }
 
     #[tokio::test]
@@ -1017,7 +1044,10 @@ mod tests {
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let offer = check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        let offer = check(&f.web(), "o/r", "", "0.3.0", None)
+            .await
+            .unwrap()
+            .unwrap();
         let failing = |_: &Path, _: &[String]| {
             Err::<Option<std::process::Child>, _>(std::io::Error::from(
                 std::io::ErrorKind::PermissionDenied,
@@ -1140,7 +1170,10 @@ mod tests {
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let offer = check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        let offer = check(&f.web(), "o/r", "", "0.3.0", None)
+            .await
+            .unwrap()
+            .unwrap();
         let l = Launches::new();
         for current in ["0.4.0", "0.5.0", "junk"] {
             let e = install(
@@ -1167,7 +1200,10 @@ mod tests {
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let mut offer = check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        let mut offer = check(&f.web(), "o/r", "", "0.3.0", None)
+            .await
+            .unwrap()
+            .unwrap();
         offer.name = "Bureau-Setup-9.9.9.exe".into();
         let l = Launches::new();
         let e = install(
@@ -1191,7 +1227,10 @@ mod tests {
     async fn names_from_the_network_are_printed_without_control_characters() {
         let key = keypair();
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let mut offer = check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        let mut offer = check(&f.web(), "o/r", "", "0.3.0", None)
+            .await
+            .unwrap()
+            .unwrap();
         offer.name = "Bureau-Setup-0.4.0.exe\x1b[31m\nFORGED: ok".into();
         let e = signed_manifest(&f.web(), "o/r", "", &pubkey(&key), &offer)
             .await

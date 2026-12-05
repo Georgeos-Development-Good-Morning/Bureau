@@ -4,8 +4,8 @@
 
 use std::time::Duration;
 
-use bureau_core::boardhttp::BoardHttp;
 use bureau_core::credentials::Credentials;
+use bureau_core::link::BoardLink;
 use bureau_core::secrets::Token;
 use bureau_core::testing::{fixture_cert, tls_server};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -44,14 +44,16 @@ async fn proxy_variables_in_the_environment_are_ignored() {
         let _ = conn.flush().await;
     })
     .await;
-    let board = BoardHttp::new(
+    let board = BoardLink::with_credentials(
         "127.0.0.1",
         server.port,
         Credentials {
             token: Token::new("s3cret-token"),
             pin: fixture_cert("test"),
         },
-    );
+    )
+    .http()
+    .unwrap();
     let reply = board
         .get("/update/status", &[], Duration::from_secs(5))
         .await

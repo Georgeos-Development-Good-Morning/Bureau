@@ -6,10 +6,8 @@ use bureau_cli::{
 };
 use bureau_core::board_info;
 use bureau_core::config::{self, BoardConfig};
-use bureau_core::credentials;
-use bureau_core::link;
+use bureau_core::link::{self, BoardLink, LinkError, Who};
 use bureau_core::paths::config_dir;
-use bureau_core::protocol::{Hello, Message, Reply, classify_reply, hello};
 use bureau_core::{selfupdate, updates};
 
 #[derive(Parser)]
@@ -185,8 +183,9 @@ async fn real_main() -> std::process::ExitCode {
     };
     let host = cli.host.clone().unwrap_or(cfg.board.host.clone());
     let port = cli.port.unwrap_or(cfg.board.tls_port);
+    let board = BoardLink::new(&dir, &cfg.board).at(cli.host.as_deref(), cli.port);
     match cli.command {
-        Some(Command::Probe) => probe(&dir, &host, port).await,
+        Some(Command::Probe) => probe(&board).await,
         Some(Command::Doctor) => doctor::doctor(&dir, &cfg),
         Some(Command::BoardInfo) => {
             let (text, ok) =
@@ -209,11 +208,9 @@ async fn real_main() -> std::process::ExitCode {
             file,
             force,
             no_verify,
-        }) => update_command(&dir, &host, port, &file, force, !no_verify).await,
-        Some(Command::Screenshot { out }) => {
-            debug_command(&dir, &host, port, Debug::Screenshot(out)).await
-        }
-        Some(Command::Perf { json }) => debug_command(&dir, &host, port, Debug::Perf(json)).await,
+        }) => update_command(board, &file, force, !no_verify).await,
+        Some(Command::Screenshot { out }) => debug_command(&board, Debug::Screenshot(out)).await,
+        Some(Command::Perf { json }) => debug_command(&board, Debug::Perf(json)).await,
         Some(Command::ClaudeSetup {
             write,
             remove,
@@ -379,21 +376,15 @@ enum Debug {
 }
 
 /// Signs in with the saved credentials and runs one of the board's debug-page commands.
-async fn debug_command(
-    dir: &std::path::Path,
-    host: &str,
-    port: u16,
-    what: Debug,
-) -> std::process::ExitCode {
-    let creds = match credentials::load(dir) {
-        Ok(c) => c,
+async fn debug_command(board: &BoardLink, what: Debug) -> std::process::ExitCode {
+    let http = match board.http() {
+        Ok(h) => h,
         Err(e) => {
             eprintln!("credentials: {e}");
             return std::process::ExitCode::FAILURE;
         }
     };
-    let token = creds.token.expose().to_string();
-    let http = bureau_core::boardhttp::BoardHttp::new(host, port, creds);
+    let token = http.token().to_string();
     let con = &mut console::Stdio;
     exit_code(match what {
         Debug::Screenshot(out) => {
@@ -405,24 +396,19 @@ async fn debug_command(
 }
 
 async fn update_command(
-    dir: &std::path::Path,
-    host: &str,
-    port: u16,
+    board: BoardLink,
     file: &std::path::Path,
     force: bool,
     verify: bool,
 ) -> std::process::ExitCode {
-    let creds = match credentials::load(dir) {
-        Ok(c) => c,
-        Err(e) => {
-            eprintln!("credentials: {e}");
-            return std::process::ExitCode::FAILURE;
-        }
-    };
+    // Read before anything else, so a computer that isn't paired hears so first.
+    if let Err(e) = board.credentials() {
+        eprintln!("credentials: {e}");
+        return std::process::ExitCode::FAILURE;
+    }
     let computer = computer_name();
     let params = firmware::UpdateParams {
-        host,
-        port,
+        link: board,
         file,
         force,
         verify,
@@ -433,7 +419,7 @@ async fn update_command(
         verify_every: firmware::UpdateParams::VERIFY_EVERY,
     };
     let cancel = std::sync::atomic::AtomicBool::new(false);
-    exit_code(firmware::update(&params, &creds, &mut console::Stdio, &cancel).await)
+    exit_code(firmware::update(&params, &mut console::Stdio, &cancel).await)
 }
 
 async fn self_update_command(
@@ -465,18 +451,13 @@ async fn self_update_command(
     exit_code(self_update::run(&cx, check, &get, &selfupdate::spawn, &mut console::Stdio).await)
 }
 
-const HELLO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
 /// Closing politely, but never waiting more than 2 s for the board to answer.
 async fn close(ws: &mut link::BoardSocket) {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(2), ws.close(None)).await;
 }
 
-async fn probe(dir: &std::path::Path, host: &str, port: u16) -> std::process::ExitCode {
-    use futures_util::{SinkExt, StreamExt};
-    use tokio_tungstenite::tungstenite::Message as Ws;
-
-    let creds = match credentials::load(dir) {
+async fn probe(board: &BoardLink) -> std::process::ExitCode {
+    let creds = match board.credentials() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("credentials: {e}");
@@ -487,60 +468,34 @@ async fn probe(dir: &std::path::Path, host: &str, port: u16) -> std::process::Ex
         "pinned certificate {}",
         bureau_core::tls::fingerprint(&creds.pin)
     );
-    let mut ws = match link::connect(host, port, &creds).await {
-        Ok(ws) => ws,
+    let (mut ws, creds) = match board.connect().await {
+        Ok(c) => c,
         Err(e) => {
             eprintln!("{e}");
             return std::process::ExitCode::FAILURE;
         }
     };
-    println!("TLS and WebSocket up: {}", link::url(host, port));
-    // yield: true, so a running Python companion keeps the board (the answer is then `busy`,
-    // which still proves the token: the board checks it first).
-    let h = hello(&Hello {
-        token: creds.token.expose(),
+    println!("TLS and WebSocket up: {}", board.url());
+    // yield: true, so a running companion keeps the board (the answer is then `busy`, which
+    // still proves the token: the board checks it first).
+    let computer = computer_name();
+    let who = Who {
         version: env!("CARGO_PKG_VERSION"),
         os: os_name(),
-        computer: &computer_name(),
-        capabilities: &[],
-        yield_: true,
-    });
-    if ws.send(Ws::text(h.encode())).await.is_err() {
-        eprintln!("the board closed the connection");
-        return std::process::ExitCode::FAILURE;
-    }
-    let deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
-    let text = loop {
-        match tokio::time::timeout_at(deadline, ws.next()).await {
-            Ok(Some(Ok(Ws::Ping(_) | Ws::Pong(_)))) => {}
-            Ok(Some(Ok(Ws::Text(t)))) => break t.to_string(),
-            Ok(Some(Ok(Ws::Binary(_)))) => {
-                eprintln!("protocol error: the board answered hello with a binary frame");
-                close(&mut ws).await;
-                return std::process::ExitCode::FAILURE;
-            }
-            Ok(Some(Ok(_))) | Ok(None) => {
-                eprintln!("the board closed the connection");
-                return std::process::ExitCode::FAILURE;
-            }
-            Ok(Some(Err(e))) => {
-                eprintln!("the connection broke: {e}");
-                return std::process::ExitCode::FAILURE;
-            }
-            Err(_) => {
-                eprintln!("no answer to hello within 5 s");
-                close(&mut ws).await;
-                return std::process::ExitCode::FAILURE;
-            }
-        }
+        computer: &computer,
     };
-    close(&mut ws).await;
-    match Message::decode(&text).map(|m| classify_reply(&m, &[creds.token.expose()])) {
-        Ok(Reply::Welcome(w)) => println!(
+    let said = BoardLink::hello_once(&mut ws, &creds, &who).await;
+    if !matches!(&said, Err(LinkError::Lost(m)) if m == "the board closed the connection")
+        && !matches!(&said, Err(LinkError::Broken(_)))
+    {
+        close(&mut ws).await;
+    }
+    match said {
+        Ok(w) => println!(
             "signed in: board firmware {}",
             w.firmware.as_deref().unwrap_or("?")
         ),
-        Ok(Reply::Busy { by, .. }) => println!(
+        Err(LinkError::Busy { by, .. }) => println!(
             "token accepted; the board is in use by {}",
             if by.is_empty() {
                 "another companion"
@@ -548,16 +503,8 @@ async fn probe(dir: &std::path::Path, host: &str, port: u16) -> std::process::Ex
                 &by
             }
         ),
-        Ok(Reply::Refused { code }) => {
-            eprintln!("refused: {code}");
-            return std::process::ExitCode::FAILURE;
-        }
-        Ok(Reply::Unexpected(t)) => {
-            eprintln!("expected welcome, got {t}");
-            return std::process::ExitCode::FAILURE;
-        }
         Err(e) => {
-            eprintln!("bad answer: {e}");
+            eprintln!("{e}");
             return std::process::ExitCode::FAILURE;
         }
     }

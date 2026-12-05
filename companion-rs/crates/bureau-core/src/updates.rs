@@ -10,8 +10,8 @@ use std::path::Path;
 use serde_json::Value;
 
 use crate::releases::{self, Release, ReleaseError};
-use crate::web::Web;
 use crate::text::printable;
+use crate::web::Web;
 
 pub const ASSET_NAME: &str = "bureau.bin";
 pub const STATE_FILE: &str = "updates-state.json";
@@ -144,8 +144,8 @@ pub fn report(
 mod tests {
     use super::*;
     use crate::web::{WebError, WebGet};
-    use std::sync::Arc;
     use std::collections::HashMap;
+    use std::sync::Arc;
     use std::time::Duration;
 
     struct Fake(HashMap<String, Vec<u8>>);
@@ -213,7 +213,14 @@ mod tests {
         );
         let o = find(&g, "o/r", "", Some("not-a-version"), dir.path()).await;
         assert_eq!(o.kind, Kind::Failed);
-        let o = find(&(Arc::new(Fake(HashMap::new())) as Web), "o/r", "", Some("0.3.17"), dir.path()).await;
+        let o = find(
+            &(Arc::new(Fake(HashMap::new())) as Web),
+            "o/r",
+            "",
+            Some("0.3.17"),
+            dir.path(),
+        )
+        .await;
         assert_eq!(
             (o.kind, o.message.as_str()),
             (Kind::None, "no releases yet")

@@ -11,10 +11,9 @@ mod common;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use bureau_core::boardhttp::BoardHttp;
 use bureau_core::credentials::{self, Credentials};
 use bureau_core::keyring::{Keyring, MemoryStore};
-use bureau_core::link;
+use bureau_core::link::{BoardLink, LinkError};
 use bureau_core::ota::{self, AskParams, Asked, Upload, board_firmware, sha256_hex};
 use bureau_core::pairing::{PairError, request_token, save_pairing};
 use bureau_core::peek::peek_certificate;
@@ -97,9 +96,7 @@ async fn pairing_agrees_with_the_mock_board() {
     assert_eq!(creds.token.expose().len(), 64);
     // The paired token signs in over the pinned connection: the board that issued it welcomes it.
     let fw = board_firmware(
-        "127.0.0.1",
-        mock.port,
-        &creds,
+        &BoardLink::with_credentials("127.0.0.1", mock.port, creds.clone()),
         "0.3.0",
         "TEST-PC",
         LIMIT,
@@ -131,7 +128,9 @@ async fn conversation(
     im: &[u8],
     force: bool,
 ) -> (Asked, Option<Upload>) {
-    let http = BoardHttp::new("127.0.0.1", mock.ota_port.unwrap(), creds.clone());
+    let http = BoardLink::with_credentials("127.0.0.1", mock.ota_port.unwrap(), creds.clone())
+        .http()
+        .unwrap();
     let ask = AskParams {
         version: ota::image_version(im).unwrap_or_default(),
         computer: "TEST-PC".into(),
@@ -140,20 +139,11 @@ async fn conversation(
         sha256: Some(sha256_hex(im)),
     };
     let cancel = AtomicBool::new(false);
-    let asked = ota::ask_board(
-        &http,
-        creds,
-        &ask,
-        Duration::from_millis(20),
-        &mut || {},
-        &cancel,
-    )
-    .await;
+    let asked = ota::ask_board(&http, &ask, Duration::from_millis(20), &mut || {}, &cancel).await;
     let upload = match &asked {
         Asked::Allowed(g) => Some(
             ota::post_image(
                 &http,
-                creds,
                 im,
                 g,
                 force,
@@ -166,7 +156,6 @@ async fn conversation(
         Asked::Unsupported => Some(
             ota::post_image(
                 &http,
-                creds,
                 im,
                 "",
                 force,
@@ -205,9 +194,7 @@ async fn an_update_is_asked_allowed_installed_and_the_board_runs_it() {
         "{upload:?}"
     );
     let fw = board_firmware(
-        "127.0.0.1",
-        mock.port,
-        &creds,
+        &BoardLink::with_credentials("127.0.0.1", mock.port, creds.clone()),
         "0.3.0",
         "TEST-PC",
         LIMIT,
@@ -301,9 +288,7 @@ async fn a_board_that_rolls_back_is_seen_to_run_the_old_firmware() {
         "the board took the upload: {upload:?}"
     );
     let fw = board_firmware(
-        "127.0.0.1",
-        mock.port,
-        &creds,
+        &BoardLink::with_credentials("127.0.0.1", mock.port, creds.clone()),
         "0.3.0",
         "TEST-PC",
         LIMIT,
@@ -325,17 +310,11 @@ async fn the_pinned_certificate_is_all_the_update_trusts() {
     // Another board (another certificate) on the same credentials: nothing is sent to it.
     let other_dir = tempfile::tempdir().unwrap();
     let b = start_mock(other_dir.path(), true, &["--pair-code", CODE]);
-    let http = BoardHttp::new("127.0.0.1", b.ota_port.unwrap(), creds.clone());
+    let http = BoardLink::with_credentials("127.0.0.1", b.ota_port.unwrap(), creds.clone())
+        .http()
+        .unwrap();
     let got = http
         .get("/update/status", &[], Duration::from_secs(5))
         .await;
-    assert!(
-        matches!(
-            got,
-            Err(bureau_core::boardhttp::HttpError::Link(
-                link::LinkError::Certificate
-            ))
-        ),
-        "{got:?}"
-    );
+    assert!(matches!(got, Err(LinkError::Certificate)), "{got:?}");
 }

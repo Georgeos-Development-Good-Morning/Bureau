@@ -3,8 +3,7 @@
 use std::path::Path;
 
 use bureau_core::config::{BoardConfig, Config};
-use bureau_core::credentials::{self, LoadError};
-use bureau_core::link::{self, LinkError};
+use bureau_core::link::{BoardLink, LinkError};
 use bureau_core::lock::{ALREADY_RUNNING, InstanceLock, LOCK_NAME};
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::reconnect::{BACKOFF_START, Level, Outcome, next_step};
@@ -63,14 +62,6 @@ fn log(level: Option<Level>, text: &str) {
     }
 }
 
-#[derive(Debug, thiserror::Error)]
-enum AttemptError {
-    #[error(transparent)]
-    Credentials(#[from] LoadError),
-    #[error(transparent)]
-    Link(#[from] LinkError),
-}
-
 /// How long to wait before reading unusable saved credentials again (app.py's credentials state).
 const CREDENTIALS_RETRY: Duration = Duration::from_secs(5);
 
@@ -120,6 +111,7 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
             return std::process::ExitCode::FAILURE;
         }
     };
+    let link = BoardLink::new(dir, board);
     let mut assembly = Assembly::new(open_stats().await, cfg, dir);
     let mut delay = BACKOFF_START;
     let mut yielding = false;
@@ -128,17 +120,17 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
     let mut last_credentials_error: Option<String> = None;
     loop {
         let attempt = async {
-            let creds = credentials::load(dir)?;
-            let changed = last_token
-                .as_deref()
-                .is_some_and(|t| t != creds.token.expose());
-            last_token = Some(creds.token.expose().to_string());
             // Opening the stats failed (or timed out) earlier: try again, once per session.
             if !assembly.has_stats() {
                 assembly.set_stats(open_stats().await);
             }
-            tracing::info!("connecting to {}", link::url(&board.host, board.tls_port));
-            let ws = link::connect(&board.host, board.tls_port, &creds).await?;
+            tracing::info!("connecting to {}", link.url());
+            // The token and certificate are read again for every connection.
+            let (ws, creds) = link.connect().await?;
+            let changed = last_token
+                .as_deref()
+                .is_some_and(|t| t != creds.token.expose());
+            last_token = Some(creds.token.expose().to_string());
             // Connected before the capabilities are known: a source that is still opening (the
             // GPU) has had all this time, and is waited for only briefly from here.
             assembly.settle_stats(LATE_SOURCE_WAIT).await;
@@ -159,7 +151,7 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
             let (feeds, extras) = (parts.feeds, parts.extras);
             let joined =
                 tokio::spawn(async move { session::run(ws, h, &token, feeds, extras).await }).await;
-            Ok::<_, AttemptError>((joined, changed))
+            Ok::<_, LinkError>((joined, changed))
         };
         let (outcome, session_len, text, changed, welcomed) = tokio::select! {
             r = attempt => match r {
@@ -181,13 +173,12 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
                     false,
                 ),
                 // Only the pinned verifier refusing the board's certificate is "pair again".
-                Err(AttemptError::Link(e @ LinkError::Certificate)) => {
+                Err(e @ LinkError::Certificate) => {
                     (Outcome::Certificate, None, e.to_string(), false, false)
                 }
-                Err(AttemptError::Link(e)) => (Outcome::Lost, None, e.to_string(), false, false),
                 // Not the board's refusal: there is nothing to retry against yet. Say it once,
                 // look again soon (the person may be pairing right now).
-                Err(AttemptError::Credentials(e)) => {
+                Err(e) if e.is_credentials() => {
                     let text = format!("can't sign in: {e}");
                     if last_credentials_error.as_deref() != Some(&text) {
                         tracing::warn!("{text}");
@@ -201,6 +192,7 @@ pub async fn run(dir: &Path, board: &BoardConfig, cfg: &Config) -> std::process:
                         }
                     }
                 }
+                Err(e) => (Outcome::Lost, None, e.to_string(), false, false),
             },
             () = interrupted() => {
                 tracing::info!("stopping");

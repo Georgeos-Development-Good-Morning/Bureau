@@ -1153,9 +1153,15 @@ mod tests {
         nosha.sha256 = None;
         let same_size = Fake::default().with(&nosha.url, Ok(b"FIRMWARE BYTES".to_vec()));
         assert!(
-            download(&same_size.web(), &nosha, "", 1 << 20, Duration::from_secs(5))
-                .await
-                .is_ok(),
+            download(
+                &same_size.web(),
+                &nosha,
+                "",
+                1 << 20,
+                Duration::from_secs(5)
+            )
+            .await
+            .is_ok(),
             "no hash known: size alone"
         );
     }
