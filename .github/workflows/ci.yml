@@ -164,9 +164,10 @@ jobs:
           BUREAU_REQUIRE_CARGO: '1'
 
   ui:
-    # The UI sources in the simulator: a preview image, then every view x {all, offline,
-    # bare} under AddressSanitizer + UBSan. Fails on any sanitizer report or crash
-    # (firmware/sim/asan_sweep.sh).
+    # The UI sources in the simulator: a preview image, then every scenario of
+    # firmware/sim/scenarios.txt under AddressSanitizer + UBSan (fails on any sanitizer report or
+    # crash, asan_sweep.sh), then the same scenarios compared with renders.sha256 (fails when a
+    # render changed and the change didn't bless it: `firmware/sim/sweep.sh --bless`).
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
@@ -184,6 +185,7 @@ jobs:
       - run: SIM_ASAN=1 firmware/sim/build.sh
       - run: firmware/sim/build/sim preview-en.ppm
       - run: firmware/sim/asan_sweep.sh
+      - run: firmware/sim/sweep.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: ui-preview
