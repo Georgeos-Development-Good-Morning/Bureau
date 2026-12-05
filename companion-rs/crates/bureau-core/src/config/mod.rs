@@ -174,7 +174,7 @@ impl Config {
         notes.extend(skipped);
         notes.extend(crate::lights::usable(&lights).1);
         if let Ok(layout) = crate::light_layout::of_rest(&self.rest) {
-            notes.extend(layout.warning);
+            notes.extend(layout.notes());
         }
         self.github(&mut notes);
         self.transit(&mut notes);

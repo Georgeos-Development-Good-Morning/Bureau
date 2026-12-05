@@ -53,10 +53,14 @@ fn read<E>(path: &Path, if_missing: IfMissing) -> Result<String, EditError<E>> {
     atomic::refuse_link(path).map_err(|e| EditError::Io(e.to_string()))?;
     match crate::text::read_capped(path, MAX_CONFIG_BYTES) {
         Some(t) => Ok(t),
-        None if !path.exists() => match if_missing {
-            IfMissing::Empty => Ok(String::new()),
-            IfMissing::Refuse => Err(EditError::Io("there is no config.toml".into())),
-        },
+        None if std::fs::symlink_metadata(path)
+            .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            match if_missing {
+                IfMissing::Empty => Ok(String::new()),
+                IfMissing::Refuse => Err(EditError::Io("there is no config.toml".into())),
+            }
+        }
         None => Err(EditError::Io(
             "config.toml is too large, isn't UTF-8 or can't be read".into(),
         )),
@@ -74,12 +78,21 @@ pub fn edit<E>(
     let _editing = atomic::config_edit_lock(path).map_err(|e| EditError::Io(e.to_string()))?;
     let text = read(path, if_missing)?;
     let out = change(&text).map_err(EditError::Change)?;
+    // Every later read is capped too: a result past the cap would lock the person out of edits.
+    if out.len() as u64 > MAX_CONFIG_BYTES {
+        return Err(EditError::Invalid(format!(
+            "the change would make config.toml larger than {} KB",
+            MAX_CONFIG_BYTES / 1024
+        )));
+    }
     let cfg = parse(&out).map_err(|e| EditError::Invalid(e.to_string()))?;
     // A file that didn't load can only get better; one that did must not read worse.
     if let Ok(before) = parse(&text) {
         let had = before.notes();
         if let Some(new) = cfg.notes().into_iter().find(|n| !had.contains(n)) {
-            return Err(EditError::Invalid(new));
+            return Err(EditError::Invalid(format!(
+                "the change would leave a new problem: {new}"
+            )));
         }
     }
     if out != text {
@@ -217,6 +230,50 @@ mod tests {
             edit(&path, IfMissing::Refuse, append("")),
             Err(EditError::Io(_))
         ));
+    }
+
+    #[test]
+    fn fixing_some_of_several_stale_layout_ids_is_not_a_new_problem() {
+        let (_d, path) = file("[light_board]\norder = [\"a\", \"b\"]\n");
+        let cfg = edit(&path, IfMissing::Refuse, |t: &str| {
+            Ok::<_, String>(t.replace("\"a\", ", ""))
+        })
+        .unwrap();
+        assert_eq!(
+            cfg.notes(),
+            ["light_board.order names no light or group: b"]
+        );
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "[light_board]\norder = [\"b\"]\n"
+        );
+    }
+
+    #[test]
+    fn a_new_problem_is_named_as_such() {
+        let (_d, path) = file("");
+        let e = edit(
+            &path,
+            IfMissing::Refuse,
+            append("[light_board]\norder = [\"x\"]\n"),
+        );
+        match e {
+            Err(EditError::Invalid(t)) => assert!(
+                t.starts_with("the change would leave a new problem: "),
+                "{t}"
+            ),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_result_past_the_size_cap_is_refused() {
+        let (_d, path) = file("");
+        let e = edit(&path, IfMissing::Refuse, |_: &str| {
+            Ok::<_, String>("#".repeat(MAX_CONFIG_BYTES as usize + 1))
+        });
+        assert!(matches!(e, Err(EditError::Invalid(_))), "{e:?}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "");
     }
 
     #[cfg(unix)]

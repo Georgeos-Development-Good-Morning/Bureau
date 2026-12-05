@@ -37,7 +37,8 @@ pub fn read(rest: &toml::Table) -> UpdatesConfig {
     UpdatesConfig {
         repo: match up.and_then(|t| t.get("repo")) {
             None => RELEASES_REPO.to_string(),
-            Some(toml::Value::String(s)) => s.clone(),
+            // Trimmed, as the GitHub section's firmware tile reads the same key.
+            Some(toml::Value::String(s)) => s.trim().to_string(),
             Some(other) => other.to_string(),
         },
         firmware: up.and_then(|t| t.get("firmware")).is_none_or(truthy),

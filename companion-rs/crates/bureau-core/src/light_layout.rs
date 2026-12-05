@@ -243,6 +243,23 @@ pub fn of_rest(rest: &toml::Table) -> Result<Layout, String> {
 }
 
 impl Layout {
+    /// The same problems as `warning`, one note per unknown id, so a change that fixes some of
+    /// them is not mistaken for one that adds a problem (`config::edit` compares notes).
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        for (key, list) in [("order", &self.board.order), ("hidden", &self.board.hidden)] {
+            for id in list {
+                if self.entries.iter().all(|e| &e.id != id) {
+                    notes.push(format!(
+                        "light_board.{key} names no light or group: {}",
+                        shown_id(id)
+                    ));
+                }
+            }
+        }
+        notes
+    }
+
     /// Every entry, shown or hidden, in board order (`entries()` of the spec).
     pub fn entries(&self) -> &[Entry] {
         &self.entries

@@ -30,7 +30,9 @@ pub struct LightConfigView {
     pub id: String,
     pub name: String,
     pub kind: String,
-    /// Why the companion leaves this light out (`lights::check`); None: its settings are fine.
+    /// What is wrong with this light's settings (`lights::check`); None: its settings are fine.
+    /// A light can still be left out for a kind this build can't drive (Apple, Bluetooth off
+    /// Windows), which is the light kind's to say, not the settings'.
     pub problem: Option<String>,
 }
 

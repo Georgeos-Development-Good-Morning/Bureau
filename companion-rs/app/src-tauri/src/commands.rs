@@ -73,8 +73,9 @@ pub struct Ctx<S: CredentialStore> {
     pub paired: Box<dyn Fn(&std::path::Path) -> bool + Send + Sync>,
     /// What `paired` said last, and when: the keychain is not read at every status poll.
     pub paired_seen: Mutex<Option<(Instant, bool)>>,
-    /// Held while config.toml or the keychain is changed, so two changes can't interleave their
-    /// read-modify-write and lose one.
+    /// Held while the window changes config.toml, so two of its changes can't interleave their
+    /// read-modify-write. Keychain writes go through `Secrets::save`, which has its own lock
+    /// (in this process only: `bureau pair` in another process is not excluded).
     pub write_lock: Mutex<()>,
     /// One update check at a time, and not again right after one.
     pub update_gate: Gate,
