@@ -94,8 +94,12 @@ Asked for on the board and not yet confirmed by the companion; shown as such, ne
 _Avoid_: optimistic, loading
 
 **Tap ledger**:
-The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Home and the Lights page only draw it.
+The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Home and the Lights page only draw it. It sits beside the action ledger, which holds every other action.
 _Avoid_: request queue, pending flags
+
+**Action ledger**:
+The model's record of every action the board sent except taps on lights: one entry per action (kind, id, when sent), settled done or refused by the `action_result` with the same kind and id, timed out on its own, each kind's rules in one table. Pages send through it and only draw it or react to its answer; the pending seek and volume stay the model's, settled by `media`. Pure, in `ui_actions.c`.
+_Avoid_: request tracker, result slot, pending flags
 
 **Screen state**:
 What the board decides about its own screen from the time, the settings and what is up: whether it is quiet (do not disturb, a focus session), asleep (dark), opening Standby, and how bright it is lit. Pure rules in `ui_screen.c`; `ui.c` holds the state and applies it.

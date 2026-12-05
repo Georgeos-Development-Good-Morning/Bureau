@@ -68,7 +68,9 @@
 // BUREAU_AFTER=5: then 5 s pass with no message from the companion (an unconfirmed seek reverts).
 // BUREAU_RESULT="kind,id,ok[,error]": after the tap, the companion answers with an action_result,
 // e.g. BUREAU_RESULT="shortcut,vscode,1" or "shortcut,deploy,0,not found" or "media,seek:120,0,timed out",
-// or for the Agents page's "Show" button "agent,show:3f2a91c0,1" / "agent,show:3f2a91c0,0,not found".
+// or for the Agents page's "Show" button "agent,show:3f2a91c0,1" / "agent,show:3f2a91c0,0,not found", or
+// for a pull request opened on the GitHub page "github,pr:<id>,1". Only an answer to an action the
+// tap sent shows anything (the action ledger matches it by kind and id).
 // BUREAU_SITES=failed: one site down and one whose check failed; "checkfailed": none down, two
 // checks failed (DNS / timeout on the companion's side).
 // BUREAU_ART=352: the cover arrives at 352 x 352 (art_max), drawn 1:1 on the Music page.
@@ -402,7 +404,7 @@ int main(int argc,char**argv){
   if(getenv("BUREAU_RESULT")){
     char kind[16]="",id[48]="",err[41]=""; int ok=1;
     if(sscanf(getenv("BUREAU_RESULT"),"%15[^,],%47[^,],%d,%40[^\n]",kind,id,&ok,err)>=3){
-      ui_action_result_t r={.kind=!strcmp(kind,"media")?UI_ACT_MEDIA:!strcmp(kind,"light")?UI_ACT_LIGHT:!strcmp(kind,"agent")?UI_ACT_AGENT:UI_ACT_SHORTCUT,.ok=ok!=0};
+      ui_action_result_t r={.kind=!strcmp(kind,"media")?UI_ACT_MEDIA:!strcmp(kind,"light")?UI_ACT_LIGHT:!strcmp(kind,"agent")?UI_ACT_AGENT:!strcmp(kind,"github")?UI_ACT_GITHUB:UI_ACT_SHORTCUT,.ok=ok!=0};
       snprintf(r.id,sizeof r.id,"%s",id); snprintf(r.error,sizeof r.error,"%s",err);
       ui_action_result(&r); run(30); } }
   if(getenv("BUREAU_PRESS") && sscanf(getenv("BUREAU_PRESS"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(15); }

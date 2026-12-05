@@ -3,6 +3,35 @@
 Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## The action ledger (2026-12-05, refactor/action-ledger)
+
+- **Moved:** every action but a light's is sent through `ui_actions_send()` (`ui_actions.c`, pure,
+  the model's clock), which records it until the `action_result` with the same kind and id settles
+  it (done / refused) or its wait runs out; each kind's wait, how long an outcome is kept, what a
+  new send replaces and whether it goes out offline are one table. Pages only draw it
+  (`ui_actions_find`) or react to `ui_actions_answer()` on `UI_EV_RESULT`; none reads `g_ui.result`.
+  Shortcuts' two `ui_req_t` per key (and `ui_req_*` in `ui_comp`), the Agents page's
+  `s_show_*` / `SHOW_WAIT_MS` and GitHub's unmatched toast are gone. The tap ledger stays beside it.
+  The pending seek / volume stay in `ui_model.c` (settled by `media`, not by an answer); a refused
+  seek or volume still ends them there whatever the ledger says, so they behave exactly as before.
+- **Changed on purpose:** GitHub toasts only the answer to a pull request it asked to open (by id),
+  waits 12 s (past the companion's own 10 s limit), and hears it built or not (page `model` hook).
+- **Kept as it was:** a second tap on a shortcut restarts its wait (its first answer counts for it);
+  one agent "Show" at a time, a new one forgets the other's answer; every media answer is heard
+  (each refusal toasts), with a 12 s wait so the companion's "timed out" still shows.
+- **Small differences, not reachable in normal use:** an answer for a media action the board never
+  sent, older than 12 s, or pushed out of the 16 slots (16 unanswered sends) is no longer toasted;
+  the "Show" wait survives a rebuild (theme change) instead of being dropped with its answer; a
+  second "Show" clears the first row's "..." at once instead of on the next 1 s tick.
+- **Tests:** `tests/test_actions.c` (160 checks): per kind send → pending, its answer settles,
+  another id / kind / a light is ignored, refusal with reason, timeout and late answer, two in
+  flight per kind's rule, offline ("Not sent"), shortcut outcome times, full ledger, clock wrap.
+- Checked: host tests; simulator sweep base 7882520 against the branch, 197 renders (16 views x
+  10 states and 37 action cases: shortcut taps / answers / late / offline / double, agent Show,
+  Music seek / play / refusals, GitHub pull requests, lights refusals), 194 identical; the 3 that
+  differ are the GitHub answer now toasted (`ok`, `fail`) and a media refusal for an action never
+  sent no longer toasted. Not flashed.
+
 ## Screen state behind a seam (2026-12-05, refactor/screen-state)
 
 - **Moved, no behaviour change:** the rules for do not disturb (the night schedule and the moon
