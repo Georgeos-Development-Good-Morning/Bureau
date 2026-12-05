@@ -2,7 +2,8 @@
 
 A touchscreen desk display for your computer and your day. Bureau runs on a
 Waveshare ESP32-S3-Touch-LCD-7 (7 inch, 800×480) and gets its data from a small
-Python companion app on Windows or macOS over your Wi-Fi. The UI is in English.
+companion app on Windows over your Wi-Fi (macOS and Linux companions are planned). The UI is
+in English.
 
 ![Bureau's Home screen in the Midnight theme](docs/preview-home.png)
 
@@ -106,12 +107,12 @@ work everywhere media is supported; the seek bar and the volume slider appear
 only when the computer can do them. A drag shows as pending until the computer
 confirms it, and springs back if it doesn't.
 
-| | Windows | macOS |
+| | Windows | macOS (companion planned, M2) |
 |---|---|---|
 | Now playing, play/pause, next, previous | any app using the system media controls | Spotify and Apple Music |
 | Seek | when the player allows it | yes |
 | Volume | not supported | yes (system output volume) |
-| Album art (`--extra art`) | yes | yes |
+| Album art | yes | yes |
 | Synced lyrics (opt-in, below) | yes (uses the album when the player gives it) | yes |
 
 ![Music page with lyrics](docs/preview-music-lyrics.png)
@@ -288,8 +289,8 @@ Each light then goes back to its own colour, and off again if it was off. At mos
 every 20 s however many sessions ask; the red is never dropped.
 
 ```bash
-uv run bureau claude-setup            # shows what it would add to ~/.claude/settings.json
-uv run bureau claude-setup --write    # adds it (backs up settings.json first)
+bureau claude-setup            # shows what it would add to ~/.claude/settings.json
+bureau claude-setup --write    # adds it (backs up settings.json first)
 ```
 
 then in `config.toml`:
@@ -313,8 +314,7 @@ transcripts are never stored or sent. Plan usage only appears on Pro/Max
 plans, after a session's first reply; until then it shows "—".
 
 On Windows, Claude Code runs hooks with Git Bash, or PowerShell when Git Bash
-is missing. `claude-setup` writes a command both can run, and warns when your
-Python path forces Git Bash. If you run the companion with
+is missing. `claude-setup` writes a command both can run (the path of `bureau-cli.exe`). If you run the companion with
 `BUREAU_CONFIG_DIR`, set it for Claude Code too.
 
 ### omp (oh-my-pi) agents
@@ -326,7 +326,7 @@ companion keeps sessions in `claude-state.json` next to `config.toml`, so restar
 drop them. A Claude Code session waiting for you stays up to 8 hours without an event.
 
 ```bash
-uv run bureau omp-setup --write    # writes ~/.omp/agent/extensions/bureau.ts
+bureau omp-setup --write    # writes ~/.omp/agent/extensions/bureau.ts
 ```
 
 with `[claude] enabled = true` as above; new omp sessions pick it up. The extension runs
@@ -377,101 +377,100 @@ Weather, the clock and the shopping list work from here on, with no computer.
 
 ### 4. Install the companion
 
-Needs [uv](https://docs.astral.sh/uv/).
+The companion is Rust (`companion-rs/`). On Windows it is the tray app `Bureau.exe` with a
+settings window, plus `bureau-cli.exe` for the command line. macOS and Linux companions are
+planned (milestones M2 and M3 of [ADR 0005](docs/adr/0005-companion-in-rust.md)); until then
+there is none for them.
+
+Build the per-user installer (no admin; needs WSL with Rust, NSIS and the Windows target, see
+[`companion-rs/installer/README.md`](companion-rs/installer/README.md)):
 
 ```bash
-cd companion
-uv sync --extra windows-media --extra nvidia --extra keys --extra art   # Windows
-uv sync --extra keys --extra art                                        # macOS
-uv run bureau init        # writes an example config.toml
-uv run bureau doctor      # shows what this machine supports
+companion-rs/installer/build.sh        # in WSL: target/installer/Bureau-Setup-<version>.exe and its .sha256
 ```
 
-Extras: `windows-media` (now playing on Windows), `nvidia` (NVIDIA GPU stats),
-`keys` (key-combo shortcuts), `art` (album art), `transit` (STM bus times).
+The installer adds a Start-menu entry and an optional login item; uninstalling removes them and
+leaves `%APPDATA%\bureau` (your config and pairing) alone. An installed Python app (the companion
+before M4) is migrated: the installer keeps a copy for rollback, removes it, and your config,
+pairing and keychain entries carry on unchanged (`companion-rs/installer/README.md`).
+
+For development, build and run the command line from `companion-rs/` (on Windows use WSL for
+`cargo`: antivirus tends to block build-script programs):
+
+```bash
+cd companion-rs
+cargo run -p bureau-cli -- init        # writes an example config.toml (never overwrites one)
+cargo run -p bureau-cli -- doctor      # shows what this machine supports
+```
+
+The examples below say `bureau <command>`; with the installer that is `bureau-cli.exe` in
+`%LOCALAPPDATA%\Programs\Bureau`, from a checkout `cargo run -p bureau-cli --`.
 
 ### 5. Pair
 
 ```bash
-uv run bureau pair        # finds the board over mDNS and asks for the code it shows
+bureau pair        # finds the board over mDNS and asks for the code it shows
 ```
 
 A board that nobody can sign in to shows the code by itself once Wi-Fi works;
 otherwise open Settings > Computer > Pair a computer. The token goes into the
-OS keychain. `bureau --host 192.168.1.50 pair` names the board if mDNS doesn't find
-it (global options go before the command); `--name`
+OS keychain, and the board's certificate is pinned (ADR 0003). `bureau --host 192.168.1.50 pair`
+names the board if mDNS doesn't find it (global options go before the command); `--name`
 changes what the board calls this computer.
 
 ### 6. Run it
 
+The tray app connects by itself; start it from the Start menu and turn on "Start at login" in
+its settings window. From a terminal:
+
 ```bash
-uv run bureau                      # connect and stream (Ctrl+C to stop)
-uv run bureau autostart --enable   # or start it at every login (no admin)
+bureau run         # connect and stream (Ctrl+C to stop); also the default command
 ```
 
-`autostart` installs a LaunchAgent on macOS, a per-user Run entry on Windows
-and a systemd user unit on Linux. `--status` says whether it is on, `--disable`
-removes it. `--tray` / `--no-tray` choose whether it starts the tray icon (below)
-or the plain companion; on Windows the tray is the default when the `tray` extra is installed.
+Only one companion runs per computer: `bureau run` and the tray app take a lock in the config
+folder, so a login item plus one started by hand cannot fight over the board.
 
-Only one companion runs per computer: `bureau run` and `bureau tray` take a lock in
-the config folder, so autostart plus one started by hand cannot fight over the board.
+### The tray app
 
-### Windows: tray icon and installer
-
-```powershell
-uv sync --extra tray              # pystray + pillow
-uv run bureau tray                # the companion with a tray icon
-```
-
-The icon colour shows the connection (green connected, amber connecting, orange board
-used by another companion, red problem). The menu has the status, Open config folder,
-Edit config, Restart companion, Pair... (opens a console), Start at login, and Quit.
-
-For a normal install without Python, build the installer (per user, no admin):
-
-```powershell
-powershell -ExecutionPolicy Bypass -File companion\release\build.ps1
-```
-
-This runs PyInstaller (`Bureau.exe` for the tray, `bureau-cli.exe` for the command line),
-then Inno Setup 6 (`winget install JRSoftware.InnoSetup`) to make
-`companion\release\dist\Bureau-Setup-<version>.exe` and its `.sha256`. Without Inno Setup
-you still get the app folder in `companion\release\build\dist\Bureau`. The installer adds a
-Start-menu entry and an optional login item; uninstalling removes the login item and leaves
-`%APPDATA%\bureau` (your config and pairing) alone. A manual CI run can build it too
-(tick "installer" in Actions > CI).
+The icon colour shows the connection. The menu has Open settings, Pause/Resume and Quit. The
+settings window shows the status, the config folder and the paired board, and takes the secrets
+(board token, STM key, Transit key, GitHub token, Govee key): they go to the OS keychain and are
+never shown again.
 
 **Updates.** The installed build checks GitHub Releases about every 6 hours and, when a
-newer installer exists, shows a notification and a menu item "Update to vX.Y.Z...". Nothing
-is downloaded until you confirm; the download is checked against the published sha256
-before it runs. `bureau self-update [--check]` does the same from a terminal. A checkout
-installed with uv is never updated this way (`git pull && uv sync`). In `config.toml`:
+newer installer exists, offers it. Nothing is downloaded until you confirm; the installer is
+verified against the release's signed manifest before it runs. `bureau self-update [--check]`
+does the same from a terminal. In `config.toml`:
 
 ```toml
 [updates]
-companion = true      # check and offer (default: on in the installer, off in a checkout)
+companion = true      # check and offer (default: on in the installer)
 interval_h = 6        # hours between checks
 # repo = "owner/name" # where releases come from (default Georgeos-Development-Good-Morning/Bureau)
 ```
 
 **Private repository:** GitHub only shows a private repository's releases to someone signed
-in. Store a token that can read the repository's contents (`bureau set-github-token`; a
-fine-grained token with *Contents: read-only* on this repository is enough). The firmware and
-companion updaters then read releases through the API with it. The token goes to
-`api.github.com` only and is dropped on the redirect to GitHub's file host.
+in. Store a token that can read the repository's contents (a GitHub token in the settings
+window or `BUREAU_GITHUB_TOKEN`; a fine-grained token with *Contents: read-only* on this
+repository is enough). The firmware and companion updaters then read releases through the API
+with it. The token goes to `api.github.com` only and is dropped on the redirect to GitHub's
+file host.
 
 ### Try it without hardware
 
+The Rust mock board checks every message the way the board would and prints it:
+
 ```bash
-cd companion
-uv run bureau-mock-board --token dev                        # terminal 1: a fake board
-BUREAU_TOKEN=dev uv run bureau --host localhost --port 8765 # terminal 2
+cd companion-rs
+cargo run -p bureau-mock-board -- --tls --tls-dir /tmp/mock --token dev --port 8765   # terminal 1
+# terminal 2: pin the mock's certificate, point the companion at it, and run
+mkdir -p /tmp/cfg && cp /tmp/mock/board.crt /tmp/cfg/board-cert.pem
+printf '[board]\nhost = "127.0.0.1"\ntls_port = 8765\n' > /tmp/cfg/config.toml
+BUREAU_CONFIG_DIR=/tmp/cfg BUREAU_TOKEN=dev cargo run -p bureau-cli -- run
 ```
 
-(PowerShell: `$env:BUREAU_TOKEN="dev"; uv run bureau --host localhost --port 8765`.)
-The mock board prints every message. `--pair-code 123456` lets you try
-`bureau --host localhost --port 8765 pair`.
+`--pair-code 123456` lets you try `bureau pair` against it (with `BUREAU_CONFIG_DIR` set the same
+way and `--host 127.0.0.1 --port 8765`).
 
 ## Configuration
 
@@ -496,7 +495,7 @@ icon = "code"
 id = "mute"
 label = "Mic mute"
 kind = "keys"
-target = "ctrl+shift+m" # needs --extra keys
+target = "ctrl+shift+m" # key-combo shortcuts
 ```
 
 The board picks each button's icon from words in its `id` (`github`, `code`,
@@ -507,7 +506,7 @@ a shell.
 ### Transit (STM)
 
 Get a free key at the [STM developer portal](https://portail.developpeurs.stm.info),
-then `uv sync --extra transit` and `uv run bureau set-stm-key`.
+then save it in the settings window of the tray app (or set `BUREAU_STM_KEY`).
 
 ```toml
 [transit]
@@ -520,8 +519,8 @@ label = "Sherbrooke O"
 ```
 
 **Or with a Transit app key** ([transitapp.com](https://transitapp.com) API, free keys allow
-1,500 calls a month): `uv run bureau set-transit-key`, then
-`uv run bureau transit-find 45.5017,-73.5673` (latitude,longitude; uses 2 calls) to list the
+1,500 calls a month): save the key in the settings window (or `BUREAU_TRANSIT_KEY`), then
+`bureau transit-find 45.5017,-73.5673` (latitude,longitude; uses 2 calls) to list the
 stops near you with their ids. One call covers every stop and returns up to 10 departures per
 route, and the companion counts the minutes down between calls. Calls happen only in `hours`,
 spread evenly over what is left of the month (never more often than every 3 minutes). The
@@ -543,7 +542,7 @@ label = "Sherbrooke O"
 ### GitHub
 
 Create a read-only [personal access token](https://github.com/settings/tokens)
-(grant private repositories if you want their CI), then `uv run bureau set-github-token`.
+(grant private repositories if you want their CI), then save it in the settings window (or `BUREAU_GITHUB_TOKEN`).
 
 ```toml
 [github]
@@ -553,7 +552,7 @@ repos = ["you/project"]   # up to 4 repositories whose latest CI run is shown
 ### Lights
 
 Govee: turn on **LAN Control** for each light in the Govee Home app, stop the
-companion if it is running, then run `uv run bureau govee-scan --add`. It finds
+companion if it is running, then run `bureau govee-scan --add`. It finds
 your lights, asks you to name each one and adds them to `config.toml`. Lights
 are saved by their device id, so the companion finds them again when your router
 gives them a new address; no fixed address needed. (`ip = "..."` instead of
@@ -561,15 +560,13 @@ gives them a new address; no fixed address needed. (`ip = "..."` instead of
 
 Colours and whites work over the LAN with nothing else to set up. Scenes (Govee's
 own and your DIY ones) only exist in Govee's cloud: get an API key in the Govee Home
-app (Profile > Settings > Apply for API Key), run `uv run bureau set-govee-key`, and
+app (Profile > Settings > Apply for API Key), save it in the settings window (or `BUREAU_GOVEE_KEY`), and
 the companion fetches the scene list of each light set up by device id (its model comes
 from the scan, or `sku = "H6008"`). The board offers the scenes you name, or else your
 DIY scenes and then Govee's, up to eight.
 
-Govee lights without LAN Control (many strips) work over the computer's Bluetooth: add
-`--extra bluetooth` to your usual `uv sync` (it removes extras you don't list, e.g.
-`uv sync --extra art --extra windows-media --extra bluetooth`), then run
-`uv run bureau govee-scan --ble --add`. Lights you
+Govee lights without LAN Control (many strips) work over the computer's Bluetooth (Windows):
+run `bureau govee-scan --ble --add`. Lights you
 already have over the LAN are skipped. They show and behave like the others (on/off,
 brightness, colours, whites; built-in scenes on the models whose codes are known) as
 long as the light is within Bluetooth range of the computer. The first tap after a
@@ -579,7 +576,7 @@ unofficial: it was checked on an H6102 strip, other models follow community capt
 and `dialect = "legacy" | "rgbic" | "rgbww"` overrides the guess for a model that
 ignores colours.
 
-Apple Home (Mac only): make shortcuts in the Shortcuts app and name them. Two
+Apple Home (Mac only, so not available until the macOS companion, M3): make shortcuts in the Shortcuts app and name them. Two
 shortcuts make a switch; one makes a scene button.
 
 ```toml
@@ -588,7 +585,7 @@ id = "desk"
 name = "Desk lamp"
 kind = "govee"
 device = "1F:80:C5:32:32:36:72:4E"   # written by `bureau govee-scan --add`
-scenes = ["Sunrise", "Aurora", "Movie night"]   # optional; needs `bureau set-govee-key`
+scenes = ["Sunrise", "Aurora", "Movie night"]   # optional; needs a Govee API key
 
 [[lights]]
 id = "bedroom"
@@ -640,10 +637,11 @@ title, album and length to lrclib.net.
 
 | Secret | Stored in | Environment override |
 |---|---|---|
-| Board token | OS keychain (`bureau pair` or `bureau set-token`) | `BUREAU_TOKEN` |
-| STM key | OS keychain (`bureau set-stm-key`) | `BUREAU_STM_KEY` |
-| Transit app key | OS keychain (`bureau set-transit-key`) | `BUREAU_TRANSIT_KEY` |
-| GitHub token | OS keychain (`bureau set-github-token`) | `BUREAU_GITHUB_TOKEN` |
+| Board token | OS keychain (`bureau pair`) | `BUREAU_TOKEN` |
+| STM key | OS keychain (settings window) | `BUREAU_STM_KEY` |
+| Transit app key | OS keychain (settings window) | `BUREAU_TRANSIT_KEY` |
+| GitHub token | OS keychain (settings window) | `BUREAU_GITHUB_TOKEN` |
+| Govee API key | OS keychain (settings window) | `BUREAU_GOVEE_KEY` |
 | Calendar feeds | `config.toml` (mode 600) | none |
 
 ### On the board
@@ -656,37 +654,33 @@ Everything else is in Settings on the screen.
 
 ## Command reference
 
-Run as `uv run bureau <command>` from `companion/` (or `bureau <command>` if
-installed). Global options: `--host`, `--port`, `-v`.
+Run as `bureau <command>` (`bureau-cli.exe` when installed, `cargo run -p bureau-cli --` from
+`companion-rs/`). Global options: `--host`, `--port`, `-v`. Start at login and the secrets
+(board token, STM, Transit, GitHub and Govee keys) are in the tray app's settings window.
 
 | Command | What it does |
 |---|---|
 | `bureau` / `bureau run` | Connect to the board and stream stats, media and integrations |
 | `bureau init` | Create an example `config.toml` |
-| `bureau pair [--name NAME] [--plaintext]` | Pair with the board using the code on its screen (`--plaintext` permits fallback for older boards without TLS) |
-| `bureau autostart [--enable \| --disable \| --status]` | Start at login (per user, no admin) |
+| `bureau pair [--name NAME]` | Pair with the board using the code on its screen (TLS is pinned; no plaintext fallback) |
 | `bureau doctor` | What this machine supports, sample payloads, Claude hooks, board health; never prints secrets |
 | `bureau board-info` | The board's firmware, uptime, reset reason, memory and Wi-Fi from its last report |
 | `bureau update FILE` | Send firmware to the board over Wi-Fi (after you tap Allow on the board) |
-| `bureau screenshot [OUT.png]` | Save what the board's screen shows (PNG with the `art` extra, else BMP). Needs Settings > Computer > Debug pages on; off by default |
+| `bureau screenshot [OUT.png]` | Save what the board's screen shows. Needs Settings > Computer > Debug pages on; off by default |
 | `bureau perf [--json]` | The board's frame timing, touch, heap and stack numbers (same switch) |
 | `bureau check-update` | Look for newer firmware on GitHub Releases; prints what it finds, installs nothing |
-| `bureau set-token` | Store a board token by hand (pairing is easier) |
-| `bureau set-stm-key` | Store the STM API key |
-| `bureau set-transit-key` | Store a Transit app API key |
 | `bureau transit-find LAT,LON` | List Transit stops near a place, with their ids (2 API calls) |
-| `bureau set-github-token` | Store a GitHub token |
-| `bureau set-govee-key` | Store a Govee API key (for light scenes; colours don't need it) |
 | `bureau govee-scan [--ble] [--add]` | Find Govee lights with LAN Control on (`--ble`: over Bluetooth, for lights without it); `--add` names them and adds them to the config |
 | `bureau claude-setup [--write] [--remove] [--settings PATH]` | Add or remove Bureau's Claude Code hooks |
 | `bureau claude-hook`, `bureau claude-statusline [--then CMD]` | Run by Claude Code, not by you |
 | `bureau omp-setup [--write] [--remove]` | Add or remove the omp extension that reports omp sessions |
-| `bureau-mock-board [--token T] [--port P] [--pair-code CODE] [--diag]` | A fake board for testing |
+| `bureau-mock-board [--token T] [--port P] [--pair-code CODE] [--tls --tls-dir DIR]` | A fake board for testing |
+| `bureau self-update [--check]` | Look for a newer companion installer and, after you confirm, run it |
 
 ### Firmware updates over Wi-Fi
 
 ```bash
-uv run bureau update firmware/build/bureau.bin
+bureau update firmware/build/bureau.bin
 ```
 
 The screen shows progress and the board restarts. The new image is only
@@ -750,24 +744,24 @@ threat model in [docs/SECURITY.md](docs/SECURITY.md)):
 ## Development
 
 ```
-PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 6.1, LVGL 9.2)
+PC companion (Rust)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 6.1, LVGL 9.2)
 ```
 
 - **[`firmware/`](firmware)**: C on ESP-IDF 6.1 and LVGL 9. UI (`ui*.c`,
   design system in `ui_theme.*` / `ui_comp.*`), WebSocket server (`hub_server.c`),
   sign-in rules (`hub_session.c`) and parsers (`hub_proto.c`), Wi-Fi and mDNS, OTA,
   shopping list, weather, pairing.
-- **[`companion/`](companion)**: Python. OS-specific stats and media live
-  behind small interfaces in `providers/` (`windows/`, `macos/`, `linux/`,
-  `common/` for integrations); a missing capability hides the widget.
+- **[`companion-rs/`](companion-rs)**: Rust. OS-specific stats and media live
+  in `bureau-providers` (Windows today), the integrations next to them; a
+  missing capability hides the widget.
 - **[`PROTOCOL.md`](PROTOCOL.md)**: the contract between them. Anything that
   speaks it can drive the board.
 - **[`AGENTS.md`](AGENTS.md)**: rules for changing the repository (design
   system, protocol, security, hardware budgets).
 
 ```bash
-# Companion tests
-cd companion && uv sync && uv run pytest -q
+# Companion tests (on Windows run cargo in WSL)
+cd companion-rs && cargo test --workspace
 
 # Firmware host tests: parsers, pairing, layout, fuzzing under ASan/UBSan
 firmware/tests/build.sh
@@ -795,8 +789,8 @@ The header of [`firmware/sim/sim.c`](firmware/sim/sim.c) lists every option
 **CI** (`.github/workflows/ci.yml`) uses Blacksmith Linux runners and GitHub-hosted
 Windows runners. It runs for pull requests and pushes to `main`, and by hand on any branch (Actions tab > CI > Run
 workflow, a tick box per half). An automatic run tests only the half whose files
-changed: for the companion, its tests and smoke tests on Windows and Linux (macOS on request,
-on a Blacksmith M4 runner: its minutes cost 20 times a Linux minute); for the firmware, the ESP-IDF build, the host tests,
+changed: for the Rust companion, fmt, clippy and tests on Linux and Windows (the Windows
+installer is built locally by `companion-rs/installer/build.sh`, not in CI); for the firmware, the ESP-IDF build, the host tests,
 a UI preview, the simulator under ASan/UBSan, and the signed-update profile
 (signed only on `main` when a `BUREAU_SIGNING_KEY` secret exists). A change to docs alone
 starts nothing, because a private repository's minutes are counted.
@@ -804,7 +798,7 @@ starts nothing, because a private repository's minutes are counted.
 ## Roadmap
 
 - [x] Protocol v1 with capability-based widgets
-- [x] Cross-platform companion (Windows, macOS), mock board, CI on Windows and Linux (macOS on request)
+- [x] Rust companion for Windows (tray app, installer), mock board, CI on Windows and Linux; the Python companion was removed in M4 (macOS and Linux companions: M2, M3)
 - [x] Redesigned UI: design system, bento Home, dock and All apps, three themes
 - [x] Standby clock (digital, analog, night, morning summary), do not disturb, System Performance mode
 - [x] Music with artwork colour, seek and volume; action results for shortcuts and media
@@ -813,7 +807,7 @@ starts nothing, because a private repository's minutes are counted.
 - [x] STM transit, GitHub, countdowns, site checks (down vs check failed)
 - [x] Claude Code: plan usage, session states, approval alerts
 - [x] Weather fetched by the board; screen sleep and night mode; OTA with rollback
-- [x] Pairing, on-screen Wi-Fi, `bureau autostart`, `bureau board-info`
+- [x] Pairing, on-screen Wi-Fi, start at login, `bureau board-info`
 - [x] Signed OTA updates as an opt-in profile
 - [ ] Validation on real hardware (performance, touch, OTA rollback, long runs)
 - [ ] Encrypted transport (TLS)

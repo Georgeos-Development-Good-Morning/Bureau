@@ -2,7 +2,7 @@
 //! errors the firmware answers), one companion at a time, the frame limits, and what is done with
 //! every message that arrives (print it, check it, remember a few facts).
 //!
-//! Mirrors `companion/src/bureau/tools/mock_board.py` line for line where it can, since that is
+//! Written to behave like the Python mock board it replaced (deleted in M4 step 7), since that is
 //! what the Rust end-to-end tests were written against; PROTOCOL.md is the contract.
 
 use std::collections::VecDeque;

@@ -3,6 +3,29 @@
 Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Rust companion M4 step 7: the Python companion removed (2026-12-05, feat/m4-remove-python)
+
+`companion/` (the Python companion, version 0.1.0), `companion-rs/tools/golden/record.py` and the parity test `bureau-mock-board/tests/parity.rs` are deleted; `git ls-files '*.py'` is empty. Python remains only inside the ESP-IDF CI jobs and firmware signing (`firmware/tools/signing.sh`), and as inline `python3 -c` JSON filters in two WSL helper scripts (`companion-rs/app/win-build.sh`, `companion-rs/scripts/win-test.sh`).
+
+**Inventory (every Python subcommand and feed against Rust, Windows):**
+
+| Python | Rust | Note |
+|---|---|---|
+| `run`, `init`, `pair`, `doctor`, `board-info`, `update`, `check-update`, `screenshot`, `perf`, `transit-find`, `govee-scan`, `claude-setup`, `omp-setup`, `claude-hook`, `claude-statusline`, `self-update` | same `bureau-cli` subcommands | `pair --plaintext` dropped on purpose (Rust requires the pinned TLS certificate, ADR 0003); `screenshot` is always PNG (no BMP fallback) |
+| `tray` | `Bureau.exe` (Tauri tray app) | |
+| `autostart` | tray setting "Start at login" and the installer's login item | no CLI command |
+| `set-token`, `set-stm-key`, `set-transit-key`, `set-github-token`, `set-govee-key` | settings window secret door; `BUREAU_*` environment variables | same keychain entries |
+| feeds stats, media, lyrics, transit (STM and Transit app), github, countdowns, uptime, lights (Govee LAN, BLE, cloud scenes), claude (and omp) | `impl Feed` in `bureau-core`/`bureau-providers` | Govee cloud scenes were the one gap, ported first (branch `feat/m4-govee-scenes`) |
+| Apple Home lights, macOS and Linux providers | none yet | M2 and M3 (ADR 0005); there is no supported companion for macOS or Linux until then (accepted) |
+| Inno Setup installer, PyInstaller | NSIS installer (`companion-rs/installer`) | the installer migrates an installed Python app (`migrate check/apply/cleanup`, `rollback`); kept |
+| Python mock board | `bureau-mock-board` | the parity test (Python and Rust boards agreeing over a corpus) passed before it was deleted; `tests/fixtures.rs` is the twin of `test_fixtures.py` and keeps `TOLERATED` |
+
+**Decisions.**
+- Golden recordings (`companion-rs/tests/golden/`) stay as frozen data, recorded from the Python companion 0.1.0; they cannot be re-recorded, and a test that differs deliberately says so in its own pinned list.
+- CI: the Python companion job, its path filter, setup-uv and the `companion` input are gone. The `macos` input only drove the Python companion's macOS matrix, so it went too. The `windows-installer` and `installer-draft` jobs built the PyInstaller/Inno installer; the Rust installer needs NSIS and WSL (`companion-rs/installer/build.sh`) and is built locally, so those jobs and the `installer` and `draft_release` inputs were removed. `release-draft.yml` already only built the firmware. A CI job for the Rust installer is future work.
+- `THIRD_PARTY_NOTICES.md` no longer lists the PyInstaller bundle.
+- Not run in this step: CI (minutes are counted), anything on a board.
+
 ## Rust companion M4 security review fixes (2026-12-05, feat/m4-security-fixes)
 
 - **Fixed:** `govee-scan --add` ids fit the board's 23 bytes with their `-2` suffix, and a write that `lights()` would leave a new light out of is refused instead of reported as added; the Bluetooth scan folds advertisements by address as they arrive (`merge_heard`, 1024 addresses) so a busy radio can't crowd out a light's named scan response; every config.toml writer (settings, hide/show, layout, `govee-scan --add`) takes an OS file lock `config.toml.lock` beside the file, waits up to 5 s and then says the file is busy; the track's album is clipped and cleaned, and lyric lines read back from the cache are cleaned; the unverified-TLS source guard also walks `app/src-tauri`; the mock board's and `Identity::write`'s temporary files are private and not predictable.

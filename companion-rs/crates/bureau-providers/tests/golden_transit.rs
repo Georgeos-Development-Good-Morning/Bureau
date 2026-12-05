@@ -1,5 +1,5 @@
 //! **golden**: the Rust Transit app and STM sources read and shape things as the Python ones do
-//! (`tools/golden/record.py transit`): the same replies in, the same rows, lines, minutes, hours
+//! (recorded by a script that was deleted in M4 step 7): the same replies in, the same rows, lines, minutes, hours
 //! and text out. The GTFS-realtime file is made by Python's protobuf library, so the field
 //! numbers `gtfs.rs` reads are checked against an implementation that is not ours.
 
@@ -140,7 +140,7 @@ fn hours_and_the_call_interval_match_python() {
 }
 
 /// Where `strip_html` is deliberately not Python's. The golden file is what the Python companion
-/// says (`tools/golden/record.py` rewrites it), so each difference is pinned here instead, with
+/// says (the recordings are frozen), so each difference is pinned here instead, with
 /// what Python says (`python`, as in the golden file) and what this one says (`rust`). A case
 /// that is listed must still be in the golden file and still differ from it, so a listing can't
 /// go stale; a case that differs and isn't listed fails.

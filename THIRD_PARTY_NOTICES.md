@@ -60,22 +60,12 @@ no Waveshare code is copied.
 
 ## Windows installer (companion)
 
-The Windows build of the companion (`companion/release/`, `Bureau-Setup-<version>.exe`) is made
-with PyInstaller and bundles the CPython runtime and the third-party Python packages the
-companion uses on Windows: websockets, psutil, keyring, Pillow, pystray, bleak,
-the winrt packages, gtfs-realtime-bindings, protobuf and their dependencies. Each keeps its own
-license.
+The Windows companion is Rust (`companion-rs/`), built into `Bureau.exe`, `bureau-cli.exe` and
+`Bureau-Setup-<version>.exe` by `companion-rs/installer/build.sh`. It statically links the
+crates listed in `companion-rs/Cargo.lock`, each under its own license (mostly MIT and
+Apache-2.0); run `cargo tree` there for the list.
 
-One of them is under the GNU Lesser General Public License v3.0:
-
-- pystray (https://pypi.org/project/pystray/, source at https://github.com/moses-palmer/pystray)
-
-It is bundled unmodified. Its source is on its PyPI page, and the companion's own
-source, which this repository holds, can be rebuilt with another version of it
-(`companion/release/build.ps1`).
-
-At build time `companion/release/collect_licenses.py` copies the license files of every
-bundled package and CPython's `LICENSE.txt` into a `licenses` folder next to `Bureau.exe`,
-with an index, `licenses/THIRD_PARTY_LICENSES.txt` (name, version, license, source link). The
-installer puts it in the install folder and adds a "Third-party licenses" Start-menu entry. The
-full GPL v3.0 text, which the LGPL v3.0 refers to, is pystray's `COPYING` in that folder.
+The earlier Python companion, removed in M4 (2026-12-05), was packaged with PyInstaller and
+bundled CPython and its packages, one of them (pystray) under the GNU LGPL v3.0. Installers
+built from it, if you still have one, carry their own `licenses` folder; this repository no
+longer holds that source except in git history.
