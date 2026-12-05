@@ -175,6 +175,82 @@ static void check_taken_whole(const char *type, const cJSON *data)
     }
 }
 
+// `<type>/full-slots.json` carries a string of exactly each slot's limit: the board keeps it whole,
+// and its buffer is that long (plus the terminator). The companion's tests check the same strings
+// against its own limits (companion-rs/crates/bureau-core/tests/board_slots.rs), so the two halves
+// can't drift apart unnoticed.
+static void check_slot_len(const char *stored, size_t len, const cJSON *item, const char *key)
+{
+    const cJSON *want = cJSON_GetObjectItemCaseSensitive(item, key);
+    CHECK(cJSON_IsString(want) && strlen(want->valuestring) == len);
+    CHECK(strcmp(stored, want->valuestring) == 0);  // not cut
+}
+#define SLOT(stored, item, key) check_slot_len((stored), sizeof(stored) - 1, (item), (key))
+
+static const cJSON *first(const cJSON *obj, const char *key)
+{
+    const cJSON *item = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(obj, key), 0);
+    CHECK(item != NULL);
+    return item;
+}
+
+static int s_full_slots;
+
+static void check_full_slots(const char *type, const cJSON *data)
+{
+    if (strcmp(type, "lights") == 0) {
+        const cJSON *l = first(data, "lights"), *a = first(data, "all");
+        CHECK(g_ui.n_lights == 1 && g_ui.lights[0].n_scenes == 1 && g_ui.n_light_entries == 1);
+        SLOT(g_ui.lights[0].id, l, "id");
+        SLOT(g_ui.lights[0].name, l, "name");
+        SLOT(g_ui.lights[0].scenes[0].name, first(l, "scenes"), "name");
+        SLOT(g_ui.light_entries[0].id, a, "id");
+        SLOT(g_ui.light_entries[0].name, a, "name");
+    } else if (strcmp(type, "config") == 0) {
+        const cJSON *s = first(data, "shortcuts");
+        CHECK(g_ui.n_shortcuts == 1);
+        SLOT(g_ui.shortcuts[0].id, s, "id");
+        SLOT(g_ui.shortcuts[0].label, s, "label");
+    } else if (strcmp(type, "claude") == 0) {
+        const cJSON *s = first(data, "sessions");
+        CHECK(g_ui.claude.n_sessions == 1);
+        SLOT(g_ui.claude.sessions[0].project, s, "project");
+        SLOT(g_ui.claude.sessions[0].detail, s, "detail");
+        SLOT(g_ui.claude.sessions[0].agent, s, "agent");
+        const cJSON *usage = cJSON_GetObjectItemCaseSensitive(data, "usage");
+        SLOT(g_ui.claude.model_label, cJSON_GetObjectItemCaseSensitive(usage, "seven_day_model"), "label");
+    } else if (strcmp(type, "github") == 0) {
+        const cJSON *r = first(data, "repos");
+        CHECK(g_ui.github.n_ci == 1 && g_ui.github.n_repos == 1 && g_ui.github.repos[0].n_prs == 1);
+        SLOT(g_ui.github.user, data, "user");
+        SLOT(g_ui.github.ci[0].repo, first(data, "ci"), "repo");
+        SLOT(g_ui.github.repos[0].name, r, "name");
+        SLOT(g_ui.github.repos[0].branch_name, cJSON_GetObjectItemCaseSensitive(r, "ci"), "branch_name");
+        SLOT(g_ui.github.repos[0].prs[0].title, first(r, "prs"), "title");
+        SLOT(g_ui.github.repos[0].release, r, "release");
+        const cJSON *fw = cJSON_GetObjectItemCaseSensitive(r, "firmware");
+        SLOT(g_ui.github.repos[0].fw_latest, fw, "latest");
+        SLOT(g_ui.github.repos[0].fw_board, fw, "board");
+    } else if (strcmp(type, "transit") == 0) {
+        const cJSON *d = first(data, "departures");
+        CHECK(g_ui.transit.n_deps == 1);
+        SLOT(g_ui.transit.deps[0].route, d, "route");
+        SLOT(g_ui.transit.deps[0].label, d, "label");
+    } else if (strcmp(type, "uptime") == 0) {
+        CHECK(g_ui.n_sites == 1);
+        SLOT(g_ui.sites[0].name, first(data, "sites"), "name");
+    } else if (strcmp(type, "lyrics") == 0) {
+        // PROTOCOL.md's 150 bytes, below what the board would keep (HUB_LYRIC_TEXT_LEN).
+        CHECK(150 < HUB_LYRIC_TEXT_LEN && 150 < UI_LYRIC_LEN);
+        check_slot_len(g_ui.lyrics.line, 150, data, "line");
+        check_slot_len(g_ui.lyrics.next, 150, data, "next");
+    } else if (strcmp(type, "action_result") == 0) {
+        SLOT(g_ui.result.error, data, "error");
+    } else {
+        CHECK(!"a full-slots example this test knows nothing about: add its slots");
+    }
+}
+
 static int one_fixture(const char *type, const char *path)
 {
     static char text[64 * 1024];
@@ -200,6 +276,10 @@ static int one_fixture(const char *type, const char *path)
     CHECK(hub_message_apply(type, data));
     CHECK(s_lock == 0);
     check_taken_whole(type, data);
+    if (strstr(path, "/full-slots.json")) {
+        check_full_slots(type, data);
+        s_full_slots++;
+    }
     // And gone again with the computer, unless it is kept on purpose.
     uint32_t cleared = ui_model_forget_pc();
     for (int k = 0; k < UI_PC_COUNT; k++) {
@@ -250,6 +330,8 @@ int main(void)
         CHECK(here > 0);
         files += here;
     }
+    s_file = FIXTURES;
+    CHECK(s_full_slots == 8);  // one per type that has a slot the companion fills
     printf("fixture tests passed (%d files, %d checks)\n", files, checks);
     return 0;
 }

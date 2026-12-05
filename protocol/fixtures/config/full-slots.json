@@ -1,0 +1,12 @@
+{
+  "v": 1,
+  "type": "config",
+  "data": {
+    "shortcuts": [
+      {
+        "id": "open-the-project-xxxxxx",
+        "label": "Open project ééééé"
+      }
+    ]
+  }
+}

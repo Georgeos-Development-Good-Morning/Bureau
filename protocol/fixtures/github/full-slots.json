@@ -1,0 +1,48 @@
+{
+  "v": 1,
+  "type": "github",
+  "data": {
+    "user": "octocat-xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+    "total": 10,
+    "streak": 1,
+    "weeks": [
+      "0120340"
+    ],
+    "ci": [
+      {
+        "repo": "bureau-xxxxxxxxxxxxxxxxxxxxxxxx",
+        "status": "success"
+      }
+    ],
+    "repos": [
+      {
+        "id": "r0",
+        "name": "bureau-xxxxxxxxxxxxxxxxxxxxxxxx",
+        "ci": {
+          "main": "success",
+          "branch": "running",
+          "branch_name": "feat/xxxxxxxxxxxxxxxxxx",
+          "age_s": 240
+        },
+        "prs_need_you": 1,
+        "issues_for_you": 0,
+        "prs": [
+          {
+            "id": "r0:41",
+            "number": 41,
+            "title": "Add the repository page éééééééééééx",
+            "ci": "success",
+            "review": "approved",
+            "age_s": 7200
+          }
+        ],
+        "release": "v0.4.xxxxxxxxxx",
+        "last_commit_age_s": 5400,
+        "firmware": {
+          "latest": "0.4.xxxxxxxxxxx",
+          "board": "0.3.xxxxxxxxxxx"
+        }
+      }
+    ]
+  }
+}

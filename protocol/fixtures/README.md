@@ -4,7 +4,7 @@ One file per example: `protocol/fixtures/<type>/<case>.json`, a whole message as
 companion sends it (`{"v": 1, "type": "<type>", "data": {...}}`, see `PROTOCOL.md`). The folder
 name is the message type.
 
-Five things read these files, so both halves of the project agree on each message's shape:
+Six things read these files, so both halves of the project agree on each message's shape:
 
 | Reader | What it checks |
 | --- | --- |
@@ -12,6 +12,7 @@ Five things read these files, so both halves of the project agree on each messag
 | `firmware/sim/sim.c` | The simulator draws its screens from them (`BUREAU_LIGHTS=color6` is `lights/color6.json`, `BUREAU_CLAUDE=mixed` is `claude/mixed.json`). |
 | `companion-rs/crates/bureau-mock-board/tests/fixtures.rs` | The mock board's check for the type (`CHECKS`) finds nothing wrong; a few examples are on purpose outside the check and listed in `TOLERATED` with the problem they must raise. |
 | `companion-rs/crates/bureau-core/tests/fixtures.rs` | Every file decodes as a protocol message of its folder's type and survives a round trip. |
+| `companion-rs/crates/bureau-core/tests/board_slots.rs` | `<type>/full-slots.json`: each text the board keeps is exactly as long as its slot in `bureau-core/src/board_slots.rs` (and the firmware's test above checks the board keeps it whole). |
 | `companion-rs/crates/bureau-core/tests/tls_board_identities.rs` | `tls/`: real TLS 1.2 handshakes with the board's own identities through the companion's pinned verifier. |
 
 ## Changing a message
