@@ -49,19 +49,34 @@ impl Host for System {
     }
 }
 
-/// Is this a companion: the tray app (`Bureau.exe`, as the installer names it) or `bureau run`
-/// (no subcommand means run). Not `bureau-cli.exe`, which runs for a moment at a time (the
-/// Claude hooks), and not `bureau doctor`/`screenshot`/... from a terminal: where the command
-/// line can't be read (Windows) only the tray app is counted, and a `bureau` whose command line
-/// is unknown is not.
+/// Is this a companion: the tray app (`Bureau.exe`) or `bureau run` (no subcommand means run).
+/// Not `bureau-cli.exe`, which runs for a moment at a time (the Claude hooks). Where the command
+/// line can't be read (Windows) `Bureau.exe` and `bureau.exe` both count, in any case (issue
+/// #10's pair); where it can, `bureau doctor`/`screenshot`/... from a terminal does not, and
+/// global options before the subcommand (`--host X`, `--port N`) are skipped.
 fn is_companion(p: &Process) -> bool {
     match &p.args {
         Some(args) => {
             p.name.eq_ignore_ascii_case("bureau")
-                && matches!(args.get(1).map(String::as_str), None | Some("run"))
+                && matches!(subcommand(args).as_deref(), None | Some("run"))
         }
-        None => p.name == "Bureau.exe",
+        None => p.name.eq_ignore_ascii_case("bureau.exe"),
     }
+}
+
+/// The first argument after the program that isn't a global option (as `claude_command` reads).
+fn subcommand(args: &[String]) -> Option<String> {
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "--host" | "--port" => {
+                rest.next();
+            }
+            a if a.starts_with("--host=") || a.starts_with("--port=") => {}
+            a => return Some(a.to_string()),
+        }
+    }
+    None
 }
 
 /// Two companions: `lock_held` (another process holds companion.lock) and more than one other
@@ -255,15 +270,22 @@ mod tests {
         ];
         let w = two_companions(true, Some(&linux), 99).unwrap();
         assert!(w.contains("2 Bureau programs") && w.contains("1, 2"), "{w}");
-        // The OS names a Windows dev build bureau.exe: not counted (one-shot or not, unknown).
-        assert_eq!(
-            two_companions(
-                true,
-                Some(&[proc(1, "bureau.exe"), proc(2, "bureau.exe")]),
-                99
-            ),
-            None
-        );
+        // Global options come before the subcommand.
+        let flags = [
+            with_args(1, &["bureau", "--host", "x", "run"]),
+            with_args(2, &["bureau", "--port=1", "--host=y"]),
+            with_args(3, &["bureau", "--host", "x", "doctor"]),
+        ];
+        assert!(two_companions(true, Some(&flags), 99).is_some());
+        assert_eq!(two_companions(true, Some(&flags[1..]), 99), None);
+        // Windows (no command line): the tray app and a bureau.exe, in any case, are issue #10's
+        // pair; the hooks' bureau-cli.exe is not.
+        let pair = [proc(1, "Bureau.exe"), proc(2, "bureau.exe")];
+        assert!(two_companions(true, Some(&pair), 99).is_some());
+        let loud = [proc(1, "BUREAU.EXE"), proc(2, "Bureau.exe")];
+        assert!(two_companions(true, Some(&loud), 99).is_some());
+        let hook = [proc(1, "Bureau.exe"), proc(2, "bureau-cli.exe")];
+        assert_eq!(two_companions(true, Some(&hook), 99), None);
     }
 
     #[test]

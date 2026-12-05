@@ -737,10 +737,15 @@ pub fn run(r: &Run<'_>, con: &mut dyn Console) -> i32 {
         }
         return 0;
     }
-    if has_big_number(&settings) {
+    // Only a file that would be rewritten has to survive the round trip.
+    if new != settings && has_big_number(&settings) {
+        let how = if r.undo {
+            "remove Bureau's hooks and status line by hand"
+        } else {
+            "merge by hand (run without --write to see what to add)"
+        };
         eprintln!(
-            "error: {} holds a number too big to be kept exactly (2^53 or more); merge by hand \
-             (run without --write to see what to add)",
+            "error: {} holds a number too big to be kept exactly (2^53 or more); {how}",
             r.path.display()
         );
         return 1;
@@ -1331,6 +1336,9 @@ mod tests {
         assert!(backups(dir.path()).is_empty() && !spool.exists());
         // A dry run still shows the snippet; and ordinary numbers (also 64-bit ones) are fine.
         assert_eq!(go(&path, &spool, false, false).0, 0);
+        // Nothing of ours in it: nothing would be rewritten, so removing is fine.
+        assert_eq!(go(&path, &spool, true, true).0, 0);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         std::fs::write(&path, "{\"n\": 18446744073709551615, \"f\": 1.5}").unwrap();
         assert_eq!(go(&path, &spool, true, false).0, 0);
         let kept = std::fs::read_to_string(&path).unwrap();
