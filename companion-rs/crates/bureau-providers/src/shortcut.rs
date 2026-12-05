@@ -77,8 +77,8 @@ pub fn unquoted_path_with_space(line: &str) -> bool {
 }
 
 /// Opens a web page in the person's browser (a pull request of the GitHub tab). The caller builds
-/// and checks the URL (`check_url`); nothing the board sent is ever opened. Nothing here goes
-/// through a shell.
+/// and checks the URL (`check_url`); nothing the board sent is ever opened. An implementation
+/// opens only an https web page, whatever it is handed. Nothing here goes through a shell.
 pub trait UrlOpener: Send + Sync + 'static {
     fn open_url(&self, url: &str) -> Result<(), ActionError>;
 }

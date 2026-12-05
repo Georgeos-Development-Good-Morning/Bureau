@@ -467,9 +467,15 @@ fn create_process(line: &str) -> Result<(), ActionError> {
     }
 }
 
-/// The same `ShellExecuteW` a `url` shortcut uses, for a page the companion built itself.
+/// The same `ShellExecuteW` a `url` shortcut uses, for a page the companion built itself. Checked
+/// again here, whoever the caller: `ShellExecuteW` "open" runs a path or a `file:` target, so only
+/// an https web page gets through.
 impl UrlOpener for WindowsShortcuts {
     fn open_url(&self, url: &str) -> Result<(), ActionError> {
+        let url = crate::shortcut::check_url(url)?;
+        if !url.to_ascii_lowercase().starts_with("https://") {
+            return Err(ActionError::new("failed"));
+        }
         shell_open(url)
     }
 }
