@@ -19,7 +19,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use bureau_core::atomic;
-use bureau_core::lights::MAX_LIGHTS;
+use bureau_core::lights::{ID_MAX_BYTES, MAX_LIGHTS};
 use bureau_core::text::{clip_utf8, printable};
 use bureau_providers::govee::{
     FoundLight, GOVEE_LISTEN_PORT, Ports, ScanOutcome, normalize_device, scan_lan,
@@ -71,7 +71,8 @@ fn toml_str(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// An id for a light called `name`: lower-case words joined with `-`, at most 24 characters,
+/// An id for a light called `name`: lower-case words joined with `-`, at most 23 bytes (the board's
+/// limit; ASCII, so a `-2` suffix is counted too),
 /// not one of `taken`.
 pub fn make_id(name: &str, taken: &[String]) -> String {
     let mut base = String::new();
@@ -87,16 +88,18 @@ pub fn make_id(name: &str, taken: &[String]) -> String {
             dash = true;
         }
     }
-    base.truncate(24);
-    let base = base.trim_matches('-').to_string();
+    let fit = |base: &str, room: usize| base[..base.len().min(room)].trim_matches('-').to_string();
+    let base = fit(&base, ID_MAX_BYTES);
     let base = if base.is_empty() {
         "light".into()
     } else {
         base
     };
-    let (mut id, mut n) = (base.clone(), 2);
+    let mut id = base.clone();
+    let mut n = 2;
     while taken.contains(&id) {
-        id = format!("{base}-{n}");
+        let suffix = format!("-{n}");
+        id = format!("{}{suffix}", fit(&base, ID_MAX_BYTES - suffix.len()));
         n += 1;
     }
     id
@@ -276,8 +279,10 @@ fn file_name(path: &Path) -> String {
 /// Asks for a name for each new light and appends it to config.toml. Returns how many were added.
 ///
 /// The questions come first, with no lock held (a person can take minutes). Then, under the
-/// edit lock, the file is read again and every decision is made again against what it says now,
-/// so an edit made while the person typed (the settings window, a hand edit) is kept.
+/// edit lock (in-process mutex plus an OS lock on `config.toml.lock`, which the settings window and
+/// the board's hide/show also take), the file is read again and every decision is made again
+/// against what it says now, so an edit made while the person typed through one of those is
+/// kept. A hand edit in a text editor takes no lock: it is only as safe as the editor's own save.
 pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize {
     if found.is_empty() {
         con.say(NO_LIGHTS);
@@ -340,7 +345,16 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
     }
 
     // Second look, under the lock: the file as it is now.
-    let _edit = atomic::config_edit_lock();
+    let _edit = match atomic::config_edit_lock(path) {
+        Ok(g) => g,
+        Err(e) => {
+            con.say(&format!(
+                "can't write {}: {e}; nothing was changed",
+                path.display()
+            ));
+            return 0;
+        }
+    };
     if let Err(e) = atomic::refuse_link(path) {
         con.say(&format!(
             "can't write {}: {e}; nothing was changed",
@@ -411,6 +425,20 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
     if let Err(e) = bureau_core::config::parse(&new_text) {
         con.say(&format!(
             "couldn't write a valid {} ({e}); nothing was changed",
+            file_name(path)
+        ));
+        return 0;
+    }
+    // ...and one that shows every light it already showed, plus the new ones: `parse` accepts an
+    // entry that `lights()` then leaves out (an id the board would drop), which must not be
+    // reported as added.
+    let skipped_in = |t: &str| {
+        t.parse::<toml::Table>()
+            .map_or(0, |t| bureau_core::lights::lights(&t).1.len())
+    };
+    if skipped_in(&new_text) > skipped_in(&text) {
+        con.say(&format!(
+            "a new light would be left out of {} (its id doesn't fit the board); nothing was changed",
             file_name(path)
         ));
         return 0;
@@ -563,7 +591,15 @@ mod tests {
         );
         assert_eq!(make_id("!!!", &[]), "light");
         assert_eq!(make_id("é", &[]), "light");
-        assert_eq!(make_id(&"a".repeat(40), &[]).len(), 24);
+        assert_eq!(make_id(&"a".repeat(40), &[]).len(), 23);
+        // What the board keeps is 23 bytes, the suffix included.
+        let long = make_id("Living room ceiling lamp one", &[]);
+        assert_eq!(long, "living-room-ceiling-lam");
+        let second = make_id("Living room ceiling lamp one", std::slice::from_ref(&long));
+        assert_eq!(second, "living-room-ceiling-l-2");
+        let third = make_id("Living room ceiling lamp one", &[long, second]);
+        assert_eq!(third, "living-room-ceiling-l-3");
+        assert!(bureau_core::lights::board_can_send_id(&third));
         assert_eq!(make_id("  -a--b- ", &[]), "a-b");
     }
 

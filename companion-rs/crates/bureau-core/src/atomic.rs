@@ -9,12 +9,62 @@ use std::path::Path;
 
 static CONFIG_EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
-/// The one lock every read-edit-replace of config.toml holds from the read to the rename
-/// (`settings::write_config`, `light_layout::write_hidden` and `write_layout`): two edits in
-/// this process, made by the settings window and by the board's hide/show, never lose one
-/// another's change. Not held across anything else; never take another lock while holding it.
-pub fn config_edit_lock() -> std::sync::MutexGuard<'static, ()> {
-    CONFIG_EDIT.lock().unwrap_or_else(|e| e.into_inner())
+/// How long an edit waits for another editor of the same file before giving up.
+const CONFIG_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// Held from the read to the rename of one config.toml edit: the process-wide mutex and an OS
+/// lock on a file beside it. Dropped, both are released (the OS also releases on a crash).
+pub struct ConfigEditGuard {
+    _file: fs::File,
+    _process: std::sync::MutexGuard<'static, ()>,
+}
+
+/// The one lock every read-edit-replace of the config file at `path` holds from the read to the
+/// rename (`settings::write_config`, `light_layout::write_hidden` and `write_layout`, and the
+/// CLI's `govee-scan --add`): edits made by the settings window, the board's hide/show and a
+/// `bureau` command running in another process never lose one another's change. The lock is a
+/// file of its own, `<name>.lock` beside the target (the target is replaced by rename, so it
+/// can't carry the lock). Waits up to five seconds, then says the file is busy. Not held across
+/// anything else; never take another lock while holding it.
+pub fn config_edit_lock(path: &Path) -> io::Result<ConfigEditGuard> {
+    let process = CONFIG_EDIT.lock().unwrap_or_else(|e| e.into_inner());
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".lock");
+    let lock = path.with_file_name(name);
+    if let Some(dir) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(dir)?;
+    }
+    refuse_link(&lock)?;
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&lock)?;
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("invalid config lock file"));
+    }
+    let deadline = std::time::Instant::now() + CONFIG_LOCK_WAIT;
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                return Ok(ConfigEditGuard {
+                    _file: file,
+                    _process: process,
+                });
+            }
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(io::Error::new(
+                    io::ErrorKind::WouldBlock,
+                    "the settings file is being changed by another Bureau program; try again in a moment",
+                ));
+            }
+            Err(fs::TryLockError::Error(e)) => return Err(e),
+        }
+    }
 }
 
 pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
@@ -108,6 +158,46 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"two, longer");
         let left: Vec<_> = fs::read_dir(dir.path()).unwrap().collect();
         assert_eq!(left.len(), 1, "a temporary file was left behind");
+    }
+
+    #[test]
+    fn the_config_lock_excludes_a_second_handle_on_the_same_file() {
+        // What a second process would do: open its own handle on the lock file and try.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let held = config_edit_lock(&path).unwrap();
+        let other = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(dir.path().join("config.toml.lock"))
+            .unwrap();
+        assert!(matches!(
+            other.try_lock(),
+            Err(fs::TryLockError::WouldBlock)
+        ));
+        drop(held);
+        assert!(other.try_lock().is_ok());
+    }
+
+    #[test]
+    fn the_config_lock_waits_then_reports_busy() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        // Another process's hold, taken through a handle of our own, without the mutex.
+        let lock = dir.path().join("config.toml.lock");
+        let foreign = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&lock)
+            .unwrap();
+        foreign.lock().unwrap();
+        let start = std::time::Instant::now();
+        let err = config_edit_lock(&path).err().unwrap();
+        assert_eq!(err.kind(), io::ErrorKind::WouldBlock);
+        assert!(start.elapsed() >= std::time::Duration::from_secs(4));
+        drop(foreign);
+        assert!(config_edit_lock(&path).is_ok());
     }
 
     #[test]
