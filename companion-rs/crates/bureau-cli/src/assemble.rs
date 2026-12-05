@@ -121,7 +121,17 @@ impl Assembly {
         for why in skipped {
             tracing::warn!("{why}");
         }
-        let lights = Some(Arc::new(Lights::system(configs))).filter(|l| !l.is_empty());
+        // Groups, order and hiding; config::parse already refused a bad layout, so the default
+        // here (no groups) is only for a Config built some other way.
+        let layout = bureau_core::light_layout::of_rest(&cfg.rest)
+            .map_err(|why| tracing::warn!("{why}"))
+            .ok();
+        let lights = Some(Arc::new(Lights::system_with_layout(
+            configs,
+            layout,
+            bureau_core::light_layout::config_path(dir),
+        )))
+        .filter(|l| !l.is_empty());
         let claude_cfg = ClaudeConfig::from_config(&cfg.rest, dir);
         let flash = FlashLights::new(
             lights.clone(),

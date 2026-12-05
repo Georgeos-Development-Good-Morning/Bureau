@@ -421,8 +421,16 @@ fn only_the_first_six_lights_are_kept() {
     let fake = Fake::new(None, None);
     let configs: Vec<_> = (0..8).map(|n| govee_at_ip(&format!("l{n}"))).collect();
     let (l, _g) = lights(configs, &fake);
-    assert_eq!(l.ids().len(), 6);
-    assert_eq!(l.handle("l6:on").map_err(|e| e.0), Err("unknown id"));
+    assert_eq!(l.ids().len(), 8, "every light is an entry");
+    assert_eq!(
+        Value::Object(l.payload())["lights"]
+            .as_array()
+            .unwrap()
+            .len(),
+        6,
+        "the board is sent six"
+    );
+    assert_eq!(l.handle("l9:on").map_err(|e| e.0), Err("unknown id"));
     assert_eq!(l.handle("l5:on"), Ok(()));
 }
 

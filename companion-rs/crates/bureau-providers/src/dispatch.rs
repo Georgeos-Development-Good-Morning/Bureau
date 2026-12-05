@@ -321,7 +321,7 @@ impl Dispatcher {
             .clone()
             .ok_or(ActionError::new("not supported"))?;
         let light_id = id.split_once(':').map_or(id, |(light, _)| light);
-        let configured = lights.ids().contains(&light_id);
+        let configured = lights.knows(light_id);
         // Refused for lack of a token before the gate is asked (governor only consumes, so a tap
         // the gate then refuses has spent one: only while a worker is stuck, and a token is a
         // tenth of a second). A made-up id is never given a bucket.
