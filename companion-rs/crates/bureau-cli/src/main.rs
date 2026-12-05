@@ -29,6 +29,25 @@ struct Cli {
 enum Command {
     /// Sign in once and report what the board answers (doesn't take the board from another companion)
     Probe,
+    /// Create an example config.toml (never overwrites one)
+    Init,
+    /// List Transit stops near a place, with their ids (uses 2 API calls)
+    TransitFind {
+        /// latitude,longitude, e.g. 45.5017,-73.5673
+        place: String,
+        /// Metres around the place (at most 1500)
+        #[arg(long, default_value_t = 400)]
+        radius: u32,
+    },
+    /// Find Govee lights on this network (needs LAN Control on)
+    GoveeScan {
+        /// Name the lights found and add them to config.toml
+        #[arg(long)]
+        add: bool,
+        /// Look over Bluetooth instead, for lights without LAN Control
+        #[arg(long)]
+        ble: bool,
+    },
     /// Connect to the board and keep sending (the default)
     Run,
     /// Show what this computer supports
@@ -58,6 +77,38 @@ enum Command {
     },
     /// The board's memory, uptime and Wi-Fi, from its last report
     BoardInfo,
+    /// Save what the board's screen shows (needs Debug pages on, in its Settings)
+    Screenshot {
+        /// Where to save it (default bureau-screenshot-<time>.png)
+        out: Option<std::path::PathBuf>,
+    },
+    /// The board's frame timing, touch, memory and stack numbers (needs Debug pages on)
+    Perf {
+        /// Print the board's JSON as it is
+        #[arg(long)]
+        json: bool,
+    },
+    /// Add Bureau's hooks and status line to Claude Code's settings.json
+    ClaudeSetup {
+        /// Change settings.json (a backup is made)
+        #[arg(long)]
+        write: bool,
+        /// Take Bureau's hooks out again
+        #[arg(long)]
+        remove: bool,
+        /// The settings.json to edit (default: ~/.claude/settings.json)
+        #[arg(long)]
+        settings: Option<String>,
+    },
+    /// Show omp agent sessions on the board's Claude Code page
+    OmpSetup {
+        /// Write the omp extension
+        #[arg(long)]
+        write: bool,
+        /// Delete it again
+        #[arg(long)]
+        remove: bool,
+    },
     /// Check GitHub Releases for a newer installer (asks before installing)
     SelfUpdate {
         /// Only say whether there is one
@@ -159,6 +210,87 @@ async fn real_main() -> std::process::ExitCode {
             force,
             no_verify,
         }) => update_command(&dir, &host, port, &file, force, !no_verify).await,
+        Some(Command::Screenshot { out }) => {
+            debug_command(&dir, &host, port, Debug::Screenshot(out)).await
+        }
+        Some(Command::Perf { json }) => debug_command(&dir, &host, port, Debug::Perf(json)).await,
+        Some(Command::ClaudeSetup {
+            write,
+            remove,
+            settings,
+        }) => {
+            let path = settings.as_deref().map_or_else(
+                bureau_cli::claude_setup::settings_path,
+                bureau_cli::omp_setup::expand_home,
+            );
+            let (hook_cmd, status_cmd) = bureau_cli::claude_setup::current_commands();
+            let spool = bureau_core::claude::spool_dir(&dir);
+            exit_code(bureau_cli::claude_setup::run(
+                &bureau_cli::claude_setup::Run {
+                    write,
+                    undo: remove,
+                    path: &path,
+                    spool: &spool,
+                    now: board_info::unix_now(),
+                    hook_cmd: &hook_cmd,
+                    status_cmd: &status_cmd,
+                    windows: cfg!(windows),
+                },
+                &mut console::Stdio,
+            ))
+        }
+        Some(Command::OmpSetup { write, remove }) => {
+            let exe = match std::env::current_exe() {
+                Ok(exe) => exe,
+                Err(e) => {
+                    eprintln!("can't tell where this program is, so can't write its path: {e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
+            exit_code(bureau_cli::omp_setup::run(
+                write,
+                remove,
+                &bureau_cli::omp_setup::extensions_dir(),
+                &bureau_core::claude::spool_dir(&dir),
+                &bureau_cli::claude_setup::hook_program(&exe),
+                &mut console::Stdio,
+            ))
+        }
+        Some(Command::Init) => exit_code(bureau_cli::init::run(&dir, &mut console::Stdio)),
+        Some(Command::TransitFind { place, radius }) => {
+            let web =
+                match bureau_cli::web_http::HttpWeb::new(bureau_providers::web::Service::Transit) {
+                    Ok(w) => w,
+                    Err(e) => {
+                        eprintln!("{e}");
+                        return std::process::ExitCode::FAILURE;
+                    }
+                };
+            let key = bureau_cli::secret("transit");
+            exit_code(bureau_cli::transit_find::run(
+                &place,
+                radius,
+                &key,
+                &dir,
+                std::sync::Arc::new(web),
+                std::sync::Arc::new(bureau_providers::web::SystemClock::new()),
+                &mut console::Stdio,
+            ))
+        }
+        Some(Command::GoveeScan { add, ble }) => {
+            if ble {
+                eprintln!(
+                    "bluetooth scanning isn't in this build yet; lights with LAN Control are found without --ble"
+                );
+                return std::process::ExitCode::FAILURE;
+            }
+            exit_code(bureau_cli::govee_setup::run(
+                add,
+                &dir.join(config::CONFIG_FILE),
+                &bureau_cli::govee_setup::lan_scan,
+                &mut console::Stdio,
+            ))
+        }
         Some(Command::CheckUpdate { board_version }) => {
             let get = match github_http::GithubHttp::new() {
                 Ok(g) => g,
@@ -234,6 +366,37 @@ async fn pair_command(
         )))
     };
     exit_code(pair::run(&options, dir, &keyring, &mut console::Stdio, &find).await)
+}
+
+enum Debug {
+    Screenshot(Option<std::path::PathBuf>),
+    Perf(bool),
+}
+
+/// Signs in with the saved credentials and runs one of the board's debug-page commands.
+async fn debug_command(
+    dir: &std::path::Path,
+    host: &str,
+    port: u16,
+    what: Debug,
+) -> std::process::ExitCode {
+    let creds = match credentials::load(dir) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("credentials: {e}");
+            return std::process::ExitCode::FAILURE;
+        }
+    };
+    let token = creds.token.expose().to_string();
+    let http = bureau_core::boardhttp::BoardHttp::new(host, port, creds);
+    let con = &mut console::Stdio;
+    exit_code(match what {
+        Debug::Screenshot(out) => {
+            let now = board_info::unix_now();
+            bureau_cli::debug::screenshot(&http, &token, out.as_deref(), now, con).await
+        }
+        Debug::Perf(json) => bureau_cli::debug::perf(&http, &token, json, con).await,
+    })
 }
 
 async fn update_command(

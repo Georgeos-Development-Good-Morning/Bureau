@@ -117,6 +117,23 @@ impl BoardHttp {
         limit: Duration,
         progress: &mut (dyn FnMut(usize) + Send),
     ) -> Result<Reply, HttpError> {
+        self.request_keeping(method, path, headers, body, limit, BODY_LIMIT, progress)
+            .await
+    }
+
+    /// `request` keeping up to `keep` bytes of the answer's body instead of `BODY_LIMIT` (the
+    /// debug screenshot is 750 KB). The rest of a longer body is not read.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn request_keeping(
+        &self,
+        method: &str,
+        path: &str,
+        headers: &[(&str, &str)],
+        body: &[u8],
+        limit: Duration,
+        keep: usize,
+        progress: &mut (dyn FnMut(usize) + Send),
+    ) -> Result<Reply, HttpError> {
         let method = Self::check(method, path, headers)?;
         let has_body = !body.is_empty() || method == Method::POST;
         let client = self.client(limit).await?;
@@ -140,13 +157,13 @@ impl BoardHttp {
             let status = resp.status().as_u16();
             let mut kept = Vec::new();
             if !(300..400).contains(&status) && status != 204 && status != 304 {
-                while kept.len() < BODY_LIMIT {
+                while kept.len() < keep {
                     match resp.chunk().await.map_err(|e| failed(e, limit))? {
                         Some(chunk) => kept.extend_from_slice(&chunk),
                         None => break,
                     }
                 }
-                kept.truncate(BODY_LIMIT); // enough is kept; the rest is not read
+                kept.truncate(keep); // enough is kept; the rest is not read
             }
             Ok(Reply { status, body: kept })
         };
@@ -175,6 +192,19 @@ impl BoardHttp {
         limit: Duration,
     ) -> Result<Reply, HttpError> {
         self.request("GET", path, headers, &[], limit, &mut |_| {})
+            .await
+    }
+
+    /// `get` keeping up to `keep` bytes of the body (a caller that asks for one more than its
+    /// maximum can tell that the answer was longer).
+    pub async fn get_keeping(
+        &self,
+        path: &str,
+        headers: &[(&str, &str)],
+        limit: Duration,
+        keep: usize,
+    ) -> Result<Reply, HttpError> {
+        self.request_keeping("GET", path, headers, &[], limit, keep, &mut |_| {})
             .await
     }
 

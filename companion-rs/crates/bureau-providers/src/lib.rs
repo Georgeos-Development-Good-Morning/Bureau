@@ -19,6 +19,7 @@ pub mod net;
 pub mod shortcut;
 pub mod stats;
 pub mod stm;
+pub mod sysinfo;
 pub mod transit;
 pub mod uptime;
 pub mod web;

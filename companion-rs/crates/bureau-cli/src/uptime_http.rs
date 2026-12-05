@@ -753,10 +753,18 @@ mod tests {
                 .name("pub.test", &[&["127.0.0.2"]])
                 .name("rebind.test", &[&["127.0.0.2"], &["127.0.0.1"]]),
         );
-        let (checked, checked_heads) =
-            serve_on("127.0.0.2:0", vec![http("200 OK", "", "ok")]).await;
-        // The address the name will answer with the second time, on the same port.
-        let other = TcpListener::bind(("127.0.0.1", checked)).await.unwrap();
+        // The address the name will answer with the second time must be on the same port. The
+        // OS picked that port for 127.0.0.2 alone, so another test may hold it on 127.0.0.1:
+        // pick again then.
+        let mut attempt = 0;
+        let (checked, checked_heads, other) = loop {
+            let (checked, heads) = serve_on("127.0.0.2:0", vec![http("200 OK", "", "ok")]).await;
+            match TcpListener::bind(("127.0.0.1", checked)).await {
+                Ok(other) => break (checked, heads, other),
+                Err(_) if attempt < 50 => attempt += 1,
+                Err(e) => panic!("no port free on both loopback addresses: {e}"),
+            }
+        };
         let hit = Arc::new(Mutex::new(0usize));
         let counted = hit.clone();
         tokio::spawn(async move {

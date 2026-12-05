@@ -1067,6 +1067,15 @@ impl TransitApp {
         endpoint: &str,
         params: &[(&str, String)],
     ) -> Result<StopDepartures, Failure> {
+        let body = self.request_body(endpoint, params)?;
+        lenient::from_slice(&body).map_err(|e| Failure {
+            text: format!("the reply is not JSON ({})", printable(&e.to_string(), 80)),
+            rejected: false,
+        })
+    }
+
+    /// One GET of the API: the reply's body.
+    fn request_body(&self, endpoint: &str, params: &[(&str, String)]) -> Result<Vec<u8>, Failure> {
         let query: Vec<String> = params
             .iter()
             .map(|(k, v)| format!("{}={}", urlencode(k), urlencode(v)))
@@ -1077,17 +1086,38 @@ impl TransitApp {
             ("apiKey", self.cfg.api_key.expose()),
             ("Accept-Language", "en"),
         ];
-        let body = self
-            .web
+        self.web
             .get(&url, &headers, MAX_REPLY, REQUEST_TIMEOUT)
             .map_err(|e| Failure {
                 rejected: e.is_rejection(),
                 text: self.safe(&e),
-            })?;
-        lenient::from_slice(&body).map_err(|e| Failure {
-            text: format!("the reply is not JSON ({})", printable(&e.to_string(), 80)),
-            rejected: false,
-        })
+            })
+    }
+
+    /// One API call that is not a scheduled refresh (`bureau transit-find`): counted against the
+    /// month's budget whether it works or not, and refused when the month's calls are spent.
+    /// The reply as JSON.
+    pub fn get(&self, endpoint: &str, params: &[(&str, String)]) -> Result<Value, String> {
+        {
+            let _held = lock_state(self.cfg.state.as_deref()).map_err(|e| Failure::from(e).text)?;
+            let mut inner = self.inner();
+            self.load(&mut inner);
+            let now = self.clock.now();
+            let wall = self.wall(now);
+            let used = if inner.month == wall.month_key() {
+                inner.calls
+            } else {
+                0
+            };
+            if used >= self.cfg.monthly_calls {
+                return Err("Transit monthly budget exhausted".into());
+            }
+            self.count_call(&mut inner, now);
+            self.save(&inner).map_err(|e| Failure::from(e).text)?;
+        }
+        let body = self.request_body(endpoint, params).map_err(|f| f.text)?;
+        serde_json::from_slice(&body)
+            .map_err(|e| format!("the reply is not JSON ({})", printable(&e.to_string(), 80)))
     }
 
     fn safe(&self, e: &WebError) -> String {
@@ -1206,6 +1236,111 @@ impl TransitRead for TransitApp {
         }
         payload
     }
+}
+
+/// A stop `bureau transit-find` found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundStop {
+    /// What goes in config.toml (`stop = "..."`).
+    pub id: String,
+    pub name: String,
+    pub code: String,
+    pub metres: i64,
+    pub routes: Vec<String>,
+}
+
+/// A JSON scalar that is "true" as Python reads it, as text: a non-empty string, or a number
+/// other than 0.
+fn truthy_text(v: Option<&Value>) -> Option<String> {
+    match v? {
+        Value::String(s) if !s.is_empty() => Some(s.clone()),
+        Value::Number(n) if n.as_f64().is_some_and(|f| f != 0.0) => Some(n.to_string()),
+        Value::Bool(true) => Some("True".into()),
+        _ => None,
+    }
+}
+
+/// Stops near a place with the routes at each: two calls (`nearby_stops`, then one
+/// `stop_departures` for all of them). For `bureau transit-find`. Text from the API is cleaned
+/// before it can reach the terminal.
+pub fn find_stops(
+    source: &TransitApp,
+    lat: f64,
+    lon: f64,
+    radius: u32,
+) -> Result<Vec<FoundStop>, String> {
+    let data = source.get(
+        "nearby_stops",
+        &[
+            ("lat", format!("{lat:?}")),
+            ("lon", format!("{lon:?}")),
+            ("max_distance", radius.min(1500).to_string()),
+        ],
+    )?;
+    let stops: Vec<&Map<String, Value>> = data
+        .get("stops")
+        .and_then(Value::as_array)
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_object)
+        .filter(|s| truthy_text(s.get("global_stop_id")).is_some())
+        .take(20)
+        .collect();
+    if stops.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ids: Vec<String> = stops
+        .iter()
+        .filter_map(|s| truthy_text(s.get("global_stop_id")))
+        .collect();
+    let deps = source.get(
+        "stop_departures",
+        &[
+            ("global_stop_ids", ids.join(",")),
+            ("max_num_departures", "1".into()),
+        ],
+    )?;
+    let mut routes: HashMap<String, Vec<String>> = HashMap::new();
+    for rd in deps
+        .get("route_departures")
+        .and_then(Value::as_array)
+        .map(|a| a.as_slice())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_object)
+    {
+        if let Some(name) = truthy_text(rd.get("route_short_name")) {
+            let stop = match rd.get("global_stop_id") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Null) | None => "None".into(),
+                Some(other) => other.to_string(),
+            };
+            routes.entry(stop).or_default().push(printable(&name, 32));
+        }
+    }
+    let text = |v: Option<&Value>, max: usize| match v {
+        Some(Value::String(s)) => printable(s, max),
+        Some(Value::Null) | None => String::new(),
+        Some(other) => printable(&other.to_string(), max),
+    };
+    Ok(stops
+        .iter()
+        .zip(ids)
+        .map(|(s, id)| FoundStop {
+            name: text(s.get("stop_name"), 120),
+            code: truthy_text(s.get("stop_code"))
+                .map(|c| printable(&c, 32))
+                .unwrap_or_default(),
+            metres: match s.get("distance") {
+                Some(Value::Number(n)) => n.as_f64().map_or(0, |f| f.trunc() as i64),
+                Some(Value::String(t)) => t.trim().parse::<f64>().map_or(0, |f| f.trunc() as i64),
+                _ => 0,
+            },
+            routes: routes.get(&id).cloned().unwrap_or_default(),
+            id: printable(&id, 120),
+        })
+        .collect())
 }
 
 /// Python's `urllib.parse.quote_plus`: letters, digits and `_.-~` as they are, a space as `+`,

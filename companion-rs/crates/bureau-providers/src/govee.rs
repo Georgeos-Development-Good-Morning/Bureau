@@ -586,6 +586,75 @@ impl Shared {
     }
 }
 
+/// A light that answered `scan_lan`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundLight {
+    /// The address the answer came from (not the one the light says).
+    pub ip: IpAddr,
+    /// The light's device id, which never changes.
+    pub device: String,
+    pub model: String,
+}
+
+/// What `scan_lan` heard, and how many scans went out (0: this computer has no home-network
+/// address to send from, so nothing could be found).
+#[derive(Debug, Default)]
+pub struct ScanOutcome {
+    pub lights: Vec<FoundLight>,
+    pub sent: usize,
+}
+
+/// A scan keeps at most this many lights: the board shows 6, and anything on the home network can
+/// answer with made-up device ids.
+pub const MAX_FOUND: usize = 64;
+
+/// `bureau govee-scan`: asks every Govee light on the network to identify itself and listens for
+/// `wait`. The scan goes out of each home-network adapter (`send_scan`); the lights answer on the
+/// status port, which this binds for itself alone: a running companion holds it, and then this
+/// fails with `AddrInUse` (or `PermissionDenied` on Windows) rather than share the answers.
+/// Answers from outside the home network are ignored, as the companion ignores them.
+pub fn scan_lan(ports: &Ports, wait: Duration) -> std::io::Result<ScanOutcome> {
+    let listener = bind_listener(ports.listen)?;
+    let sender = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
+    sender.set_multicast_ttl_v4(2)?;
+    let mut out = ScanOutcome {
+        sent: send_scan(&sender, ports.scan)?,
+        ..ScanOutcome::default()
+    };
+    let loopback = ports.scan.ip().is_loopback();
+    let end = Instant::now() + wait;
+    let mut buf = [0u8; 4096];
+    while Instant::now() < end {
+        let (n, from) = match listener.recv_from(&mut buf) {
+            Ok(x) => x,
+            Err(e) => match e.kind() {
+                std::io::ErrorKind::WouldBlock
+                | std::io::ErrorKind::TimedOut
+                | std::io::ErrorKind::ConnectionReset => continue,
+                _ if e.raw_os_error().is_some_and(|c| EMSGSIZE.contains(&c)) => continue,
+                _ => return Err(e),
+            },
+        };
+        if !accepted_source(from.ip(), loopback) {
+            continue;
+        }
+        if let Some((device, model)) = parse_scan(&buf[..n]) {
+            let light = FoundLight {
+                ip: from.ip(),
+                device,
+                model,
+            };
+            let full = out.lights.len() >= MAX_FOUND;
+            match out.lights.iter_mut().find(|l| l.device == light.device) {
+                Some(known) => *known = light,
+                None if full => {}
+                None => out.lights.push(light),
+            }
+        }
+    }
+    Ok(out)
+}
+
 /// The status listener's socket. Not shared with another program: a second one on this port
 /// (the Python companion) would split the lights' answers, or could read them. Windows needs
 /// SO_EXCLUSIVEADDRUSE for that; elsewhere a plain bind already refuses.

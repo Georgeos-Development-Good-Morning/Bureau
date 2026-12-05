@@ -27,6 +27,9 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 tracing = "0.1.44"
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
 url = { version = "2.5.9", default-features = false, features = ["std"] }
+serde_json = { workspace = true }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+toml = "1.2.3"
 rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -50,7 +53,6 @@ windows = { version = "0.101.0", features = ["Win32_System_LibraryLoader", "Win3
 
 [dev-dependencies]
 bureau-core = { path = "../bureau-core", features = ["testing"] }
-serde_json = { workspace = true }
 tempfile = "3.27.0"
 tracing-log = "0.2"
 

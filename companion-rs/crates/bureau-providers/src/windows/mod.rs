@@ -10,6 +10,7 @@ mod net;
 pub mod pdh;
 pub mod power;
 pub mod shortcuts;
+pub mod sysinfo;
 mod volume;
 
 use std::sync::OnceLock;
