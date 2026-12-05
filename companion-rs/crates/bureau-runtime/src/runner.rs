@@ -141,8 +141,10 @@ async fn run_loop(
     let mut last_credentials_error: Option<String> = None;
     loop {
         let attempt = async {
-            // Opening the stats failed (or timed out) earlier: try again, once per session.
-            if !assembly.has_stats() {
+            // Opening the stats failed (or timed out) earlier: try again, once per session, and
+            // only with someone to sign in as. Unpaired, the attempts come every few seconds, and
+            // a wedged driver would keep a thread for each.
+            if !assembly.has_stats() && link.is_paired() {
                 assembly.set_stats(open_stats().await);
             }
             report.set(Status::Connecting);
