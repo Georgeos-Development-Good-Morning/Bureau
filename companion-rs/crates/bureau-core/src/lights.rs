@@ -125,6 +125,94 @@ pub fn lights(rest: &toml::Table) -> (Vec<LightConfig>, Vec<String>) {
     (out, skipped)
 }
 
+/// Why a light of a known kind is left out when its kind's settings are missing.
+pub const MISSING_SETTINGS: &str = "it is missing settings (govee needs device or ip; govee-ble needs address; apple needs shortcut, or on + off)";
+
+/// The kinds of light config.toml may name.
+pub const KINDS: [&str; 3] = ["govee", "govee-ble", "apple"];
+
+/// A Govee device id as the scan reports it: upper case, `:` between the pairs.
+pub fn normalize_device(device: &str) -> String {
+    device.trim().to_uppercase().replace('-', ":")
+}
+
+/// A Bluetooth address written `A4:C1:38:12:34:56`, `a4-c1-38-12-34-56` or `A4C138123456`: the
+/// number and the address written the first way. None for anything else.
+pub fn bluetooth_address(text: &str) -> Option<(u64, String)> {
+    let text = text.trim();
+    // Separators, if any, sit between pairs.
+    let spaced = text
+        .chars()
+        .enumerate()
+        .all(|(i, c)| (c != ':' && c != '-') || i % 3 == 2);
+    let hex: String = text.chars().filter(|c| *c != ':' && *c != '-').collect();
+    if !spaced || hex.len() != 12 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let n = u64::from_str_radix(&hex, 16).ok()?;
+    let upper = hex.to_ascii_uppercase();
+    let pretty = upper
+        .as_bytes()
+        .chunks(2)
+        .map(|p| String::from_utf8_lossy(p).into_owned())
+        .collect::<Vec<_>>()
+        .join(":");
+    Some((n, pretty))
+}
+
+/// Whether a light's settings make it usable, by the rules of its kind, and tidies them (a
+/// device id and a Bluetooth address written the one way). None: usable; else why not. The one
+/// place these rules live: each kind's adapter (`LightKind::claim`), `bureau doctor`, the
+/// settings window and `Config::notes` all ask here. Whether this build can reach the kind at
+/// all (Apple Home, Bluetooth off Windows) is the adapter's to say, on top of this.
+pub fn check(c: &mut LightConfig) -> Option<String> {
+    match c.kind.as_str() {
+        "govee" => {
+            if c.ip.is_empty() && c.device.is_empty() {
+                return Some(MISSING_SETTINGS.into());
+            }
+            if !c.device.is_empty() {
+                c.device = normalize_device(&c.device);
+            }
+            if !c.ip.is_empty() && c.ip.parse::<std::net::IpAddr>().is_err() {
+                return Some("its ip is not an address".into());
+            }
+            None
+        }
+        "govee-ble" => {
+            if c.address.is_empty() {
+                return Some(MISSING_SETTINGS.into());
+            }
+            match bluetooth_address(&c.address) {
+                Some((_, pretty)) => {
+                    c.address = pretty;
+                    None
+                }
+                None => Some("its address is not a Bluetooth address (A4:C1:38:12:34:56)".into()),
+            }
+        }
+        "apple" => (c.shortcut.is_empty() && (c.on.is_empty() || c.off.is_empty()))
+            .then(|| MISSING_SETTINGS.into()),
+        other => Some(format!(
+            "its kind {:?} is not govee, govee-ble or apple",
+            printable(other, 24)
+        )),
+    }
+}
+
+/// The lights `check` keeps, tidied, and why each of the others is left out ("light <id>: ...").
+pub fn usable(lights: &[LightConfig]) -> (Vec<LightConfig>, Vec<String>) {
+    let (mut ok, mut why) = (Vec::new(), Vec::new());
+    for l in lights {
+        let mut l = l.clone();
+        match check(&mut l) {
+            None => ok.push(l),
+            Some(problem) => why.push(format!("light {}: {problem}", printable(&l.id, 32))),
+        }
+    }
+    (ok, why)
+}
+
 /// What the board asked a light to do: the part of a light action after `<id>:`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tap {
@@ -297,6 +385,94 @@ mod tests {
         assert!(!board_can_send_id(&"é".repeat(12))); // 12 characters, 24 bytes
         assert!(!board_can_send_id("desk\nlamp"));
         assert!(!board_can_send_id("a\u{7f}"));
+    }
+
+    #[test]
+    fn check_applies_each_kinds_rules_and_tidies() {
+        let light = |kind: &str, set: &dyn Fn(&mut LightConfig)| {
+            let mut c = LightConfig {
+                id: "x".into(),
+                kind: kind.into(),
+                ..LightConfig::default()
+            };
+            set(&mut c);
+            let why = check(&mut c);
+            (c, why)
+        };
+        let (c, why) = light("govee", &|c| c.device = " 1f-80-c5 ".into());
+        assert_eq!((c.device.as_str(), why), ("1F:80:C5", None));
+        assert_eq!(light("govee", &|c| c.ip = "10.0.0.2".into()).1, None);
+        assert_eq!(
+            light("govee", &|c| c.ip = "lamp.local".into()).1.as_deref(),
+            Some("its ip is not an address")
+        );
+        assert_eq!(light("govee", &|_| {}).1.as_deref(), Some(MISSING_SETTINGS));
+        assert_eq!(normalize_device(" 1f-80-c5 "), "1F:80:C5");
+        let (c, why) = light("govee-ble", &|c| c.address = "a4c138123456".into());
+        assert_eq!((c.address.as_str(), why), ("A4:C1:38:12:34:56", None));
+        assert!(
+            light("govee-ble", &|c| c.address = "nope".into())
+                .1
+                .unwrap()
+                .contains("Bluetooth")
+        );
+        assert_eq!(
+            light("govee-ble", &|_| {}).1.as_deref(),
+            Some(MISSING_SETTINGS)
+        );
+        assert_eq!(light("apple", &|c| c.shortcut = "Scene".into()).1, None);
+        assert_eq!(
+            light("apple", &|c| {
+                c.on = "a".into();
+                c.off = "b".into()
+            })
+            .1,
+            None
+        );
+        assert_eq!(
+            light("apple", &|c| c.on = "a".into()).1.as_deref(),
+            Some(MISSING_SETTINGS)
+        );
+        assert!(
+            light("hue", &|c| c.ip = "10.0.0.3".into())
+                .1
+                .unwrap()
+                .contains("\"hue\"")
+        );
+    }
+
+    #[test]
+    fn bluetooth_addresses_are_read_in_their_three_spellings() {
+        for s in [
+            "a4:c1:38:12:34:56",
+            "A4-C1-38-12-34-56",
+            "a4c138123456",
+            " A4:C1:38:12:34:56 ",
+        ] {
+            assert_eq!(
+                bluetooth_address(s),
+                Some((0xA4C1_3812_3456, "A4:C1:38:12:34:56".into())),
+                "{s}"
+            );
+        }
+        for s in [
+            "",
+            "A4:C1:38:12:34",
+            "A4:C1:38:12:34:5G",
+            "A4:C138:12:34:56",
+            "A4C1:38:12:34:56:",
+            "A4:C1:38:12:34:56:78",
+        ] {
+            assert_eq!(bluetooth_address(s), None, "{s}");
+        }
+    }
+
+    #[test]
+    fn usable_keeps_what_check_passes_and_names_the_rest() {
+        let cfg = parse("[[lights]]\nid = \"a\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n[[lights]]\nid = \"b\"\nkind = \"govee\"\nip = \"x\"\n").unwrap();
+        let (ok, why) = usable(&lights(&cfg.rest).0);
+        assert_eq!(ok.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["a"]);
+        assert_eq!(why, ["light b: its ip is not an address"]);
     }
 
     #[test]

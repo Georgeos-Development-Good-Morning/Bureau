@@ -9,6 +9,7 @@
 use serde::Serialize;
 
 use crate::config::Config;
+use crate::config::transit::TransitSource;
 use crate::light_layout;
 use crate::lights::MAX_LIGHTS;
 use crate::secrets;
@@ -29,6 +30,8 @@ pub struct LightConfigView {
     pub id: String,
     pub name: String,
     pub kind: String,
+    /// Why the companion leaves this light out (`lights::check`); None: its settings are fine.
+    pub problem: Option<String>,
 }
 
 /// A configured light as the layout editor needs it: the real id (it is sent back to name the
@@ -87,10 +90,12 @@ pub struct GithubView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct TransitView {
-    /// `Transit app`, `STM` or `none`.
+    /// The source the companion runs (`TransitSection::source`): `Transit app`, `STM` or `none`.
     pub source: &'static str,
+    /// The stops of that source (of `[transit_app]` when none runs, if it has any).
     pub stops: Vec<String>,
-    /// When it asks, as written ("mon-fri 06:30-09:30"); empty: no limit written.
+    /// When the Transit app asks, as written ("mon-fri 06:30-09:30"); empty: no limit written
+    /// or not the Transit app.
     pub hours: Vec<String>,
 }
 
@@ -251,66 +256,60 @@ impl ConfigView {
             })
             .take(MAX_LISTED)
             .collect();
-        let (configured, _skipped) = crate::lights::lights(rest);
+        let (configured, _skipped) = cfg.lights();
         let lights = configured
             .into_iter()
             .take(MAX_LISTED)
-            .map(|l| LightConfigView {
+            .map(|mut l| LightConfigView {
+                problem: crate::lights::check(&mut l).map(|p| printable(&p, 160)),
                 id: printable(&l.id, 32),
                 name: printable(&l.name, 40),
                 kind: printable(&l.kind, 16),
             })
             .collect();
-        let github_table = rest.get("github").and_then(toml::Value::as_table);
+        // The notes are `bureau doctor`'s to show; the window shows what is used.
+        let mut notes = Vec::new();
+        let github_section = cfg.github(&mut notes);
         let github = GithubView {
-            configured: rest.contains_key("github"),
-            repos: github_table
-                .and_then(|t| t.get("repos"))
-                .and_then(toml::Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(toml::Value::as_str)
-                .map(str::trim)
-                .filter(|r| settings::repo_ok(r))
-                .take(settings::MAX_REPOS)
-                .map(str::to_string)
-                .collect(),
+            configured: github_section.is_some(),
+            repos: github_section.map(|g| g.repos).unwrap_or_default(),
         };
-        let app = rest.get("transit_app").and_then(toml::Value::as_table);
-        let stops: Vec<String> = app
-            .map(|t| {
-                tables_in(t, "stops")
-                    .filter_map(|s| str_of(s, "label").or_else(|| str_of(s, "stop")))
-                    .take(MAX_LISTED)
-                    .map(|s| printable(&s, 40))
-                    .collect()
-            })
-            .unwrap_or_default();
-        let hours: Vec<String> = match app.and_then(|t| t.get("hours")) {
-            Some(toml::Value::String(h)) => vec![printable(h, 40)],
-            Some(toml::Value::Array(list)) => list
+        let transit = cfg.transit(&mut notes);
+        let source = transit.source(saved(secrets::TRANSIT.name), saved(secrets::STM.name));
+        let stop_names = |stops: &[crate::config::transit::AppStop]| -> Vec<String> {
+            stops
                 .iter()
-                .filter_map(toml::Value::as_str)
-                .take(MAX_LISTED)
-                .map(|h| printable(h, 40))
-                .collect(),
-            _ => Vec::new(),
-        };
-        let source = if !stops.is_empty() {
-            "Transit app"
-        } else if rest.contains_key("transit") {
-            "STM"
-        } else {
-            "none"
-        };
-        let websites = tables(rest, "sites")
-            .filter_map(|t| {
-                let url = str_of(t, "url")?;
-                let host = host_of(&url);
-                Some(SiteView {
-                    name: printable(&str_of(t, "name").unwrap_or_else(|| host.clone()), 40),
-                    host,
+                .map(|s| {
+                    if s.label.is_empty() {
+                        &s.stop
+                    } else {
+                        &s.label
+                    }
                 })
+                .take(MAX_LISTED)
+                .map(|s| printable(s, 40))
+                .collect()
+        };
+        let (stops, hours) = match (source, &transit.app, &transit.stm) {
+            (TransitSource::Stm, _, Some(stm)) | (TransitSource::None, None, Some(stm)) => {
+                (stop_names(&stm.stops), Vec::new())
+            }
+            (_, Some(app), _) => (
+                stop_names(&app.stops),
+                app.hours
+                    .iter()
+                    .take(MAX_LISTED)
+                    .map(|h| printable(h, 40))
+                    .collect(),
+            ),
+            _ => (Vec::new(), Vec::new()),
+        };
+        let websites = cfg
+            .sites(&mut notes)
+            .into_iter()
+            .map(|site| SiteView {
+                name: printable(&site.name, 40),
+                host: host_of(&site.url),
             })
             .take(MAX_LISTED)
             .collect();
@@ -328,7 +327,7 @@ impl ConfigView {
             layout: layout_view(rest),
             github,
             transit: TransitView {
-                source,
+                source: source.label(),
                 stops,
                 hours,
             },
@@ -336,14 +335,6 @@ impl ConfigView {
             secrets: secret_rows,
         }
     }
-}
-
-fn tables_in<'a>(t: &'a toml::Table, key: &str) -> impl Iterator<Item = &'a toml::Table> {
-    t.get(key)
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(toml::Value::as_table)
 }
 
 #[cfg(test)]
@@ -395,7 +386,7 @@ name = "Blog"
 url = "https://user:{SENTINEL}@blog.example:8443/a/b?token={SENTINEL}#x"
 "#
         );
-        let v = view(&text, &|n| n == "github");
+        let v = view(&text, &|n| n == "github" || n == "transit");
         assert_eq!(v.shortcuts[0].label, "Lock");
         assert_eq!(v.lights[0].name, "Desk lamp");
         assert_eq!(v.github.repos, ["octo/cat", "a/b"]);
@@ -455,7 +446,35 @@ url = "https://user:{SENTINEL}@blog.example:8443/a/b?token={SENTINEL}#x"
             "[github]\nrepos = [\"octo/cat\", \"../etc\", \"x y/z\", \"https://github.com/a/b\", \" a/b \", \"c/d\"]\n",
             &|_| false,
         );
-        assert_eq!(v.github.repos, ["octo/cat", "a/b", "c/d"]);
+        // " a/b " too: the feed takes a name as written, so the window does
+        assert_eq!(v.github.repos, ["octo/cat", "c/d"]);
+    }
+
+    #[test]
+    fn the_transit_label_is_the_source_that_runs_and_a_light_says_why_it_is_left_out() {
+        let app = "[transit_app]\n[[transit_app.stops]]\nstop = \"STM:1\"\n";
+        let both = format!("{app}[transit]\n[[transit.stops]]\nstop = \"52552\"\n");
+        assert_eq!(
+            view(app, &|_| false).transit.source,
+            "none",
+            "stops but no key"
+        );
+        let t = view(&both, &|n| n == "stm").transit;
+        assert_eq!((t.source, t.stops), ("STM", vec!["52552".to_string()]));
+        let t = view(&both, &|_| true).transit;
+        assert_eq!(
+            (t.source, t.stops),
+            ("Transit app", vec!["STM:1".to_string()])
+        );
+        let v = view(
+            "[[lights]]\nid = \"a\"\nkind = \"govee\"\nip = \"lamp\"\n[[lights]]\nid = \"b\"\nkind = \"govee\"\ndevice = \"aa-bb\"\n",
+            &|_| false,
+        );
+        assert_eq!(
+            v.lights[0].problem.as_deref(),
+            Some("its ip is not an address")
+        );
+        assert_eq!(v.lights[1].problem, None);
     }
 
     #[test]

@@ -4,10 +4,10 @@
 //! settings, each with a type, and a single write-only door for secrets. Everything here is plain
 //! functions with no UI in them: `app/src-tauri/src/commands.rs` only calls them.
 //!
-//! * `set_setting` edits `config.toml` with `toml_edit`: the person's comments, key order and
-//!   spacing survive, the file is replaced in one step (`atomic::write`), and it is parsed again
-//!   with `config::parse` before it is written, so a bad edit can never leave a file the
-//!   companion refuses to start with.
+//! * `set_setting` edits `config.toml` with `toml_edit` through `config::edit`: the person's
+//!   comments, key order and spacing survive, the file is replaced in one step, and the whole
+//!   result is read again with every section reader before it is written, so a bad edit can
+//!   never leave a file the companion refuses to start with.
 //! * Secrets (`stm`, `transit`, `github`, `govee`; never the board token, which only pairing
 //!   writes) go in the OS keychain and are never read back: no function here returns one.
 
@@ -17,8 +17,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, value};
 
-use crate::atomic;
-use crate::config::{self, CONFIG_FILE, Config};
+use crate::config::edit::{EditError, IfMissing, edit};
+use crate::config::{CONFIG_FILE, Config};
 use crate::keyring::CredentialStore;
 use crate::light_layout::{self, LayoutEdit};
 use crate::secrets::{self, Secret, Secrets};
@@ -35,7 +35,8 @@ pub enum Kind {
 }
 
 /// The most repositories the GitHub tab shows.
-pub const MAX_REPOS: usize = 6;
+pub use crate::config::github::MAX_REPOS;
+use crate::config::github::valid_repo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Place {
@@ -139,19 +140,6 @@ fn host_ok(h: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_' | b':'))
 }
 
-/// `owner/name` as GitHub spells them: letters, digits, `-`, `_` and `.` on both sides, each side
-/// 1 to 100 characters and not `.` or `..` (which would walk a path).
-pub fn repo_ok(r: &str) -> bool {
-    let part = |p: &str| {
-        (1..=100).contains(&p.len())
-            && p != "."
-            && p != ".."
-            && p.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
-    };
-    r.split_once('/').is_some_and(|(o, n)| part(o) && part(n))
-}
-
 /// The setting `key` and `value` as the web view sent them, checked against the allow-list.
 pub fn validate(key: &str, v: &Value) -> Result<(&'static Setting, Checked), SettingError> {
     let setting = find(key).ok_or_else(|| SettingError::Unknown(printable_key(key)))?;
@@ -169,7 +157,7 @@ pub fn validate(key: &str, v: &Value) -> Result<(&'static Setting, Checked), Set
             let mut repos: Vec<String> = Vec::new();
             for item in items {
                 match item.as_str().map(str::trim) {
-                    Some(r) if repo_ok(r) => {
+                    Some(r) if valid_repo(r) => {
                         if !repos.iter().any(|x| x == r) {
                             repos.push(r.to_string());
                         }
@@ -193,8 +181,8 @@ fn printable_key(key: &str) -> String {
 }
 
 /// `text` (the file as it is, or "") with `setting` set to `checked`. Comments and layout are
-/// kept; an existing value keeps its trailing comment. `Err` if the file isn't TOML, if
-/// the section is not a table, or if the result wouldn't load.
+/// kept; an existing value keeps its trailing comment. `Err` if the file isn't TOML or if
+/// the section is not a table (whether the result loads is `config::edit`'s to check).
 pub fn apply(text: &str, setting: &Setting, checked: &Checked) -> Result<String, SettingError> {
     let Place::Config { table, name } = setting.place else {
         return Err(SettingError::File(format!(
@@ -241,31 +229,19 @@ pub fn apply(text: &str, setting: &Setting, checked: &Checked) -> Result<String,
             section.insert(name, new);
         }
     }
-    let out = doc.to_string();
-    config::parse(&out).map_err(|e| SettingError::File(e.to_string()))?;
-    Ok(out)
+    Ok(doc.to_string())
 }
 
-/// Biggest config.toml this will edit.
-const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
-
-/// Checks and writes one setting that lives in config.toml, in one step. Returns the value kept.
+/// Checks and writes one setting that lives in config.toml, in one step (`config::edit`).
 pub fn write_config(dir: &Path, setting: &Setting, checked: &Checked) -> Result<(), SettingError> {
-    let path = dir.join(CONFIG_FILE);
-    let _editing =
-        atomic::config_edit_lock(&path).map_err(|e| SettingError::File(e.to_string()))?;
-    atomic::refuse_link(&path).map_err(|e| SettingError::File(e.to_string()))?;
-    let text = match crate::text::read_capped(&path, MAX_CONFIG_BYTES) {
-        Some(t) => t,
-        None if !path.exists() => String::new(),
-        None => {
-            return Err(SettingError::File(
-                "the file is too large or can't be read".into(),
-            ));
-        }
-    };
-    let out = apply(&text, setting, checked)?;
-    atomic::write(&path, out.as_bytes()).map_err(|e| SettingError::File(e.to_string()))
+    edit(&dir.join(CONFIG_FILE), IfMissing::Empty, |text| {
+        apply(text, setting, checked)
+    })
+    .map(drop)
+    .map_err(|e| match e {
+        EditError::Change(e) => e,
+        EditError::Io(why) | EditError::Invalid(why) => SettingError::File(why),
+    })
 }
 
 /// The whole Lights layout the settings window wants (groups, order, hidden), checked with the
@@ -277,19 +253,6 @@ pub fn set_light_layout(dir: &Path, edit: &LayoutEdit) -> Result<(), SettingErro
         light_layout::WriteError::Refused(why) => SettingError::Refused(why),
         light_layout::WriteError::Io(why) => SettingError::File(why),
     })
-}
-
-fn config_bool(cfg: &Config, table: &str, name: &str, default: bool) -> bool {
-    cfg.rest
-        .get(table)
-        .and_then(toml::Value::as_table)
-        .and_then(|t| t.get(name))
-        .map_or(default, |v| match v {
-            toml::Value::Boolean(b) => *b,
-            toml::Value::Integer(n) => *n != 0,
-            toml::Value::String(s) => !s.is_empty(),
-            _ => default,
-        })
 }
 
 /// What the settings window shows: every allow-listed setting with its effective value, and
@@ -306,7 +269,8 @@ impl SettingsView {
                 Place::Config { table, name } => match (table, name) {
                     ("board", "host") => Value::from(cfg.board.host.as_str()),
                     ("board", "tls_port") => Value::from(cfg.board.tls_port),
-                    ("updates", "firmware") => Value::from(config_bool(cfg, table, name, true)),
+                    // as the companion reads them (`config::updates`, `config::github`)
+                    ("updates", "firmware") => Value::from(cfg.updates().firmware),
                     // the Claude tracker is on only for a boolean `true` (claude_tracker.rs)
                     ("claude", "enabled") => Value::from(
                         cfg.rest
@@ -316,23 +280,11 @@ impl SettingsView {
                             == Some(&toml::Value::Boolean(true)),
                     ),
                     ("github", "repos") => Value::from(
-                        cfg.rest
-                            .get(table)
-                            .and_then(toml::Value::as_table)
-                            .and_then(|t| t.get(name))
-                            .and_then(toml::Value::as_array)
-                            .map(|l| {
-                                l.iter()
-                                    .filter_map(toml::Value::as_str)
-                                    .map(str::trim)
-                                    .filter(|r| repo_ok(r))
-                                    .take(MAX_REPOS)
-                                    .map(str::to_string)
-                                    .collect::<Vec<_>>()
-                            })
+                        cfg.github(&mut Vec::new())
+                            .map(|g| g.repos)
                             .unwrap_or_default(),
                     ),
-                    _ => Value::from(config_bool(cfg, table, name, false)),
+                    _ => Value::Null,
                 },
             };
             map.insert(s.key.to_string(), v);
@@ -422,6 +374,7 @@ pub fn save_secret<S: CredentialStore>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config;
     use crate::keyring::{Keyring, MemoryStore};
     use serde_json::json;
 
@@ -768,6 +721,32 @@ repos = [\"x/y\"]  # mine
         ] {
             let view = SettingsView::new(&config::parse(text).unwrap(), false);
             assert_eq!(view.0["claude.enabled"], want, "{text:?}");
+        }
+    }
+
+    /// The window shows `updates.firmware` as the commands that offer firmware read it
+    /// (`updates::Settings`), whatever the value's type: `0.0` and `[]` are off in both.
+    #[test]
+    fn the_firmware_switch_shows_what_the_companion_does() {
+        for (value, on) in [
+            ("0.0", false),
+            ("[]", false),
+            ("{}", false),
+            ("0", false),
+            ("\"\"", false),
+            ("false", false),
+            ("1.5", true),
+            ("[1]", true),
+            ("\"no\"", true),
+        ] {
+            let cfg = config::parse(&format!("[updates]\nfirmware = {value}\n")).unwrap();
+            let runs = crate::updates::Settings::from_config(&cfg).firmware;
+            assert_eq!(runs, on, "{value}");
+            assert_eq!(
+                SettingsView::new(&cfg, false).0["updates.firmware"],
+                json!(runs),
+                "{value}"
+            );
         }
     }
 

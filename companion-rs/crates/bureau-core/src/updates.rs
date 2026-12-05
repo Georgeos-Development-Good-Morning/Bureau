@@ -43,37 +43,8 @@ fn outcome(kind: Kind, message: impl Into<String>, release: Option<Release>) -> 
     }
 }
 
-/// The two `[updates]` settings the commands of stage C read (config.py `UpdatesConfig`; the
-/// rest of the section is for the background offer, which is M2's).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Settings {
-    pub repo: String,
-    /// `firmware = false`: the companion never offers firmware to the board.
-    pub firmware: bool,
-}
-
-impl Settings {
-    pub fn from_config(cfg: &crate::config::Config) -> Self {
-        let up = cfg.rest.get("updates").and_then(toml::Value::as_table);
-        let truthy = |v: &toml::Value| match v {
-            toml::Value::Boolean(b) => *b,
-            toml::Value::Integer(n) => *n != 0,
-            toml::Value::Float(f) => *f != 0.0,
-            toml::Value::String(s) => !s.is_empty(),
-            toml::Value::Array(a) => !a.is_empty(),
-            toml::Value::Table(t) => !t.is_empty(),
-            toml::Value::Datetime(_) => true,
-        };
-        Self {
-            repo: match up.and_then(|t| t.get("repo")) {
-                None => RELEASES_REPO.to_string(),
-                Some(toml::Value::String(s)) => s.clone(),
-                Some(other) => other.to_string(),
-            },
-            firmware: up.and_then(|t| t.get("firmware")).is_none_or(truthy),
-        }
-    }
-}
+/// `[updates]` as the commands of stage C read it (`config::updates`).
+pub use crate::config::updates::UpdatesConfig as Settings;
 
 /// Versions answered "Not now" to, by the Python companion's offer.
 pub fn declined(dir: &Path, tag: &str) -> bool {
@@ -288,56 +259,6 @@ mod tests {
         assert!(!declined(dir.path(), "v0.3.18"));
         std::fs::write(dir.path().join(STATE_FILE), r#"{"declined":["v0.3.18"]}"#).unwrap();
         assert!(declined(dir.path(), "v0.3.18"));
-    }
-
-    #[test]
-    fn the_settings_default_to_this_projects_repo_and_firmware_offers_on() {
-        let s = |text: &str| Settings::from_config(&crate::config::parse(text).unwrap());
-        assert_eq!(
-            s(""),
-            Settings {
-                repo: RELEASES_REPO.into(),
-                firmware: true
-            }
-        );
-        assert_eq!(
-            s("[updates]
-repo = \"me/mine\"
-firmware = false
-"),
-            Settings {
-                repo: "me/mine".into(),
-                firmware: false
-            }
-        );
-        assert!(
-            s("[updates]
-interval_h = 3
-")
-            .firmware
-        );
-        assert!(
-            !s("[updates]
-firmware = 0
-")
-            .firmware,
-            "as Python's bool() reads it"
-        );
-        assert!(
-            s("[updates]
-firmware = \"no\"
-")
-            .firmware,
-            "a non-empty string is truthy there too"
-        );
-        assert_eq!(
-            s("[updates]
-repo = 5
-")
-            .repo,
-            "5",
-            "an odd value is kept as text and refused as a repo later"
-        );
     }
 
     #[test]

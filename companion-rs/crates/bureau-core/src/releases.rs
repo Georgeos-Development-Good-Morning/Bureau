@@ -518,17 +518,8 @@ fn pick<'a>(
     )))
 }
 
-fn repo_ok(repo: &str) -> bool {
-    let part = |s: &str| {
-        s != "."
-            && s != ".."
-            && (1..=100).contains(&s.len())
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-    };
-    repo.split_once('/')
-        .is_some_and(|(a, b)| part(a) && part(b))
-}
+/// The one rule for `owner/name` (`config::github::valid_repo`).
+use crate::config::github::valid_repo as repo_ok;
 
 async fn file_get(
     get: &dyn Get,

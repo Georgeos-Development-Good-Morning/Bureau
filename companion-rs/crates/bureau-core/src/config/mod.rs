@@ -1,9 +1,28 @@
-//! config.toml. M0 reads `[board]`; every other section is kept as it is (later milestones read
-//! them) and is never an error, so the Python companion's file works unchanged.
+//! config.toml: the one module that reads it and the one way to change it.
+//!
+//! `[board]` is read at load and a bad value there is an error (the companion can't start
+//! without its board). Every other section is read by its own reader in this module (`github`,
+//! `transit`, `updates`, `sites`; `[[lights]]` in `crate::lights`, `[[light_groups]]` and
+//! `[light_board]` in `crate::light_layout`, `[claude]` in `crate::claude_tracker`): plain
+//! functions, TOML in and a typed value plus notes out, no I/O and no secrets. A bad value there
+//! turns that one feature off with a note (`Config::notes`, which `bureau doctor` shows), never
+//! the whole companion. The assembly, the providers, the settings window's views and doctor all
+//! read a section through the same reader, so they can't disagree about what it means.
+//!
+//! Writes go through `edit::edit` (lock, safe read, change, re-read with every reader, atomic
+//! replace).
 
 use std::path::Path;
 
+pub mod edit;
+pub mod github;
+pub mod sites;
+pub mod transit;
+pub mod updates;
+
 pub const CONFIG_FILE: &str = "config.toml";
+/// Biggest config.toml that is edited.
+pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardConfig {
@@ -119,6 +138,51 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     Ok(Config { board, rest })
 }
 
+impl Config {
+    /// `[updates]`.
+    pub fn updates(&self) -> updates::UpdatesConfig {
+        updates::read(&self.rest)
+    }
+
+    /// `[github]`; None without the section. What it leaves out goes in `notes`.
+    pub fn github(&self, notes: &mut Vec<String>) -> Option<github::GithubSection> {
+        github::read(&self.rest, notes)
+    }
+
+    /// `[transit_app]` and `[transit]`; `TransitSection::source` says which one runs.
+    pub fn transit(&self, notes: &mut Vec<String>) -> transit::TransitSection {
+        transit::read(&self.rest, notes)
+    }
+
+    /// `[[sites]]`.
+    pub fn sites(&self, notes: &mut Vec<String>) -> Vec<sites::Site> {
+        sites::read(&self.rest, notes)
+    }
+
+    /// `[[lights]]` whose ids the board keeps, in file order, and why each other is left out.
+    /// Whether each is usable is `crate::lights::check`'s to say.
+    pub fn lights(&self) -> (Vec<crate::lights::LightConfig>, Vec<String>) {
+        crate::lights::lights(&self.rest)
+    }
+
+    /// Everything the section readers had to say about this file, in section order: the
+    /// features a bad value turned off and the entries left out. `bureau doctor` shows them,
+    /// and `edit` refuses a change that adds one.
+    pub fn notes(&self) -> Vec<String> {
+        let mut notes = Vec::new();
+        let (lights, skipped) = self.lights();
+        notes.extend(skipped);
+        notes.extend(crate::lights::usable(&lights).1);
+        if let Ok(layout) = crate::light_layout::of_rest(&self.rest) {
+            notes.extend(layout.warning);
+        }
+        self.github(&mut notes);
+        self.transit(&mut notes);
+        self.sites(&mut notes);
+        notes
+    }
+}
+
 /// The config in `dir`, or the defaults when there is no config.toml yet.
 pub fn load(dir: &Path) -> Result<Config, ConfigError> {
     match std::fs::read_to_string(dir.join(CONFIG_FILE)) {
@@ -213,6 +277,30 @@ firmware = true
         let e = parse("[board]\nhost = \"\"").unwrap_err().to_string();
         assert!(e.contains("board.host"), "{e}");
         assert!(parse("[board\n").is_err());
+    }
+
+    #[test]
+    fn notes_gather_what_every_section_reader_left_out_and_a_good_file_has_none() {
+        assert!(
+            parse(FULL).unwrap().notes().is_empty(),
+            "{:?}",
+            parse(FULL).unwrap().notes()
+        );
+        let c = parse(
+            "[[lights]]\nid = \"desk\"\nkind = \"govee\"\nip = \"lamp\"\n[light_board]\norder = [\"nope\"]\n[github]\nrepos = [\"not a repo\"]\n[transit_app]\nhours = \"whenever\"\n[[sites]]\nname = \"x\"\n",
+        )
+        .unwrap();
+        let notes = c.notes();
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        for (note, says) in notes.iter().zip([
+            "light desk: its ip",
+            "light_board.order",
+            "[github] repos",
+            "Transit app source is off",
+            "[[sites]] entry 1",
+        ]) {
+            assert!(note.contains(says), "{note}");
+        }
     }
 
     #[test]
