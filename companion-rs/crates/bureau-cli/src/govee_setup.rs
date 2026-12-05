@@ -18,10 +18,11 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+use bureau_core::board_slots;
 use bureau_core::config::MAX_CONFIG_BYTES;
 use bureau_core::config::edit::{EditError, IfMissing, edit};
-use bureau_core::lights::{ID_MAX_BYTES, MAX_LIGHTS};
-use bureau_core::text::{clip_utf8, printable};
+use bureau_core::lights::MAX_LIGHTS;
+use bureau_core::text::printable;
 use bureau_providers::govee::{
     FoundLight, GOVEE_LISTEN_PORT, Ports, ScanOutcome, normalize_device, scan_lan,
 };
@@ -35,8 +36,6 @@ again: the lights answer on a port it also listens on. Lights without LAN Contro
 try `bureau govee-scan --ble`.";
 pub const NO_BLE_LIGHTS: &str = "no Govee lights heard over Bluetooth. Is Bluetooth on, and the light powered and \
 within a few metres?";
-/// The board keeps names up to 31 bytes of UTF-8.
-const NAME_BYTES: usize = 31;
 const SCAN_WAIT: Duration = Duration::from_secs(3);
 
 /// A light found by the scan.
@@ -72,8 +71,8 @@ fn toml_str(value: &str) -> String {
     serde_json::to_string(value).unwrap_or_else(|_| "\"\"".into())
 }
 
-/// An id for a light called `name`: lower-case words joined with `-`, at most 23 bytes (the board's
-/// limit; ASCII, so a `-2` suffix is counted too),
+/// An id for a light called `name`: lower-case words joined with `-`, fitted to the board's id slot
+/// (`board_slots::ID`; ASCII, so a `-2` suffix is counted too),
 /// not one of `taken`.
 pub fn make_id(name: &str, taken: &[String]) -> String {
     let mut base = String::new();
@@ -90,7 +89,7 @@ pub fn make_id(name: &str, taken: &[String]) -> String {
         }
     }
     let fit = |base: &str, room: usize| base[..base.len().min(room)].trim_matches('-').to_string();
-    let base = fit(&base, ID_MAX_BYTES);
+    let base = fit(&base, board_slots::ID);
     let base = if base.is_empty() {
         "light".into()
     } else {
@@ -100,7 +99,7 @@ pub fn make_id(name: &str, taken: &[String]) -> String {
     let mut n = 2;
     while taken.contains(&id) {
         let suffix = format!("-{n}");
-        id = format!("{}{suffix}", fit(&base, ID_MAX_BYTES - suffix.len()));
+        id = format!("{}{suffix}", fit(&base, board_slots::ID - suffix.len()));
         n += 1;
     }
     id
@@ -325,11 +324,13 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
                 if name.is_empty() {
                     continue;
                 }
-                if name.len() > NAME_BYTES {
-                    name = clip_utf8(&name, NAME_BYTES).trim_end().to_string();
+                if name.len() > board_slots::LIGHT_NAME {
+                    name = board_slots::fit(&name, board_slots::LIGHT_NAME)
+                        .trim_end()
+                        .to_string();
                     con.say(&format!(
                         "  shortened to '{}' to fit on the board",
-                        printable(&name, NAME_BYTES)
+                        printable(&name, board_slots::LIGHT_NAME)
                     ));
                 }
                 names.insert(n, name);
@@ -578,7 +579,7 @@ mod tests {
         assert_eq!(second, "living-room-ceiling-l-2");
         let third = make_id("Living room ceiling lamp one", &[long, second]);
         assert_eq!(third, "living-room-ceiling-l-3");
-        assert!(bureau_core::lights::board_can_send_id(&third));
+        assert!(bureau_core::board_slots::takes_id(&third));
         assert_eq!(make_id("  -a--b- ", &[]), "a-b");
     }
 

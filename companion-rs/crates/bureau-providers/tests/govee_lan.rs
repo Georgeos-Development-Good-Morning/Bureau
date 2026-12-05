@@ -475,7 +475,7 @@ fn problems(data: &Value) -> Vec<String> {
     }
     for (n, l) in lights.iter().enumerate() {
         let id = l["id"].as_str().unwrap_or("");
-        if id.is_empty() || !bureau_core::lights::board_can_send_id(id) {
+        if id.is_empty() || !bureau_core::board_slots::takes_id(id) {
             out.push(format!("lights[{n}].id"));
         }
         if l["kind"] != "light" {

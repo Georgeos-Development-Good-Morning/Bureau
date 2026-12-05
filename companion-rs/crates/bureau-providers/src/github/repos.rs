@@ -7,15 +7,11 @@
 
 use std::str::FromStr;
 
+use bureau_core::board_slots::{self, fit_printable};
 use bureau_core::text::printable;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-/// Byte limits of the board's copies (PROTOCOL.md).
-pub const NAME_MAX: usize = 31;
-pub const TITLE_MAX: usize = 47;
-pub const BRANCH_MAX: usize = 23;
-pub const TAG_MAX: usize = 15;
 /// Pull requests listed for a repository.
 pub const MAX_PRS: usize = 3;
 /// Open pull requests looked at to find those that need the user (newest first).
@@ -213,7 +209,10 @@ pub fn parse_repo(body: &[u8], login: &str) -> Result<RepoFacts, String> {
         );
         prs.push(PrFacts {
             number,
-            title: printable(text(node.get("title")).unwrap_or(""), TITLE_MAX),
+            title: fit_printable(
+                text(node.get("title")).unwrap_or(""),
+                board_slots::GITHUB_PR_TITLE,
+            ),
             draft,
             created: epoch(node.get("createdAt")),
             ci: rollup(state).into(),
@@ -232,7 +231,7 @@ pub fn parse_repo(body: &[u8], login: &str) -> Result<RepoFacts, String> {
                 .and_then(|t| t.get("committedDate")),
         ),
         release: text(repo.get("latestRelease").and_then(|r| r.get("tagName")))
-            .map(|t| printable(t, TAG_MAX)),
+            .map(|t| fit_printable(t, board_slots::GITHUB_TAG)),
         open: total(repo.get("open").and_then(|o| o.get("totalCount"))),
         assigned: total(repo.get("assigned").and_then(|o| o.get("totalCount"))),
         labels,
@@ -314,7 +313,10 @@ pub fn entry(
     let name = repo.rsplit('/').next().unwrap_or(repo);
     let mut e = Map::new();
     e.insert("id".into(), id.into());
-    e.insert("name".into(), printable(name, NAME_MAX).into());
+    e.insert(
+        "name".into(),
+        fit_printable(name, board_slots::GITHUB_REPO).into(),
+    );
     if let Some(runs) = runs {
         let default = facts
             .and_then(|f| f.default_branch.as_deref())
@@ -330,7 +332,7 @@ pub fn entry(
             ci.insert("branch".into(), o.state.clone().into());
             ci.insert(
                 "branch_name".into(),
-                printable(&o.branch, BRANCH_MAX).into(),
+                fit_printable(&o.branch, board_slots::GITHUB_BRANCH).into(),
             );
         }
         let newest = [main, other]
@@ -407,7 +409,7 @@ pub fn entry(
             let latest = tag.strip_prefix('v').unwrap_or(tag);
             e.insert(
                 "firmware".into(),
-                json!({"latest": printable(latest, TAG_MAX)}),
+                json!({"latest": fit_printable(latest, board_slots::GITHUB_TAG)}),
             );
         }
     }

@@ -31,6 +31,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bureau_core::board_slots::{self, fit_printable};
 use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::secrets::Token;
 use bureau_core::text::printable;
@@ -279,7 +280,7 @@ pub fn parse_contributions(data: &GraphqlReply) -> Result<Contributions, String>
         .map(|days| days.iter().map(|d| level(d.level.as_str())).collect())
         .collect();
     Ok(Contributions {
-        user: printable(&login_text(&viewer.login), USER_MAX),
+        user: fit_printable(&login_text(&viewer.login), board_slots::GITHUB_USER),
         total: cal.total.int(),
         streak,
         weeks,
@@ -344,11 +345,6 @@ pub fn parse_ci(data: &RunsReply) -> &'static str {
         _ => "unknown", // cancelled, skipped, neutral
     }
 }
-
-/// The most of a GitHub login the board keeps (PROTOCOL.md `github`: `user`).
-const USER_MAX: usize = 39;
-/// The most of a repository name the board keeps (PROTOCOL.md `github`: `ci[].repo`).
-const REPO_MAX: usize = 31;
 
 /// "owner/name" only: anything else would send the token to some other API path.
 /// The one place a pull request's address is made: https://github.com/<owner>/<name>/pull/<n>,
@@ -754,7 +750,7 @@ impl Github {
                     .to_owned()
             };
             if index < CI_ROWS {
-                ci.push(json!({"repo": printable(name, REPO_MAX), "status": status}));
+                ci.push(json!({"repo": fit_printable(name, board_slots::GITHUB_REPO), "status": status}));
             }
         }
         if !ci.is_empty() {

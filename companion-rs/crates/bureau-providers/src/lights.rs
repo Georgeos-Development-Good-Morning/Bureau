@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
+use bureau_core::board_slots::{self, COLOR_TOLERANCE, KELVIN_TOLERANCE};
 use bureau_core::light_layout::{self, Entry, Layout, MAX_ALL};
 use bureau_core::lights::{
     KELVIN_MAX, KELVIN_MIN, LightConfig, MAX_LIGHTS, Request, Tap, parse_request,
@@ -149,11 +150,6 @@ fn bluetooth_kind() -> Arc<dyn LightKind> {
     }
 }
 
-/// Per channel, as the board's `TAP_RGB_TOL`: Govee may round a colour it was asked for.
-pub const COLOR_TOL: u8 = 8;
-/// In kelvin, as the board's `TAP_CT_TOL`.
-pub const KELVIN_TOL: u16 = 100;
-
 /// What one member of a group reports (its `describe`, read back).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Reading {
@@ -268,7 +264,7 @@ impl GroupState {
 }
 
 fn close(a: u8, b: u8) -> bool {
-    a.abs_diff(b) <= COLOR_TOL
+    a.abs_diff(b) <= COLOR_TOLERANCE
 }
 
 /// Derives a group from its members (1 to 8 of them), row by row as PROTOCOL.md lists them.
@@ -321,7 +317,7 @@ pub fn group_state(members: &[Reading]) -> GroupState {
     });
     let kelvin = lit.first().and_then(|first| first.kelvin).filter(|k| {
         lit.iter()
-            .all(|m| m.kelvin.is_some_and(|x| x.abs_diff(*k) <= KELVIN_TOL))
+            .all(|m| m.kelvin.is_some_and(|x| x.abs_diff(*k) <= KELVIN_TOLERANCE))
     });
     GroupState {
         on,
@@ -413,8 +409,6 @@ fn failed_of(n: usize, m: usize) -> ActionError {
     }
 }
 
-/// The board cuts a name to 31 bytes; `all` sends no more.
-const ALL_NAME_BYTES: usize = 31;
 pub struct Lights {
     kinds: Vec<Arc<dyn LightKind>>,
     /// Every usable light, in `[[lights]]` order, grouped or not.
@@ -740,7 +734,7 @@ impl Lights {
                 .map(|e| {
                     serde_json::json!({
                         "id": e.id,
-                        "name": bureau_core::text::clip_utf8(&e.name, ALL_NAME_BYTES),
+                        "name": board_slots::fit(&e.name, board_slots::LIGHT_NAME),
                         "hidden": !shown.iter().any(|s| s.id == e.id),
                         "group": e.group.is_some(),
                     })
@@ -1533,10 +1527,10 @@ mod group_tests {
 
     #[test]
     fn row_colour_only_when_every_lit_member_agrees_within_the_tolerance() {
-        let g = group_state(&[red(200, lit(1)), red(200 - COLOR_TOL, lit(1))]);
+        let g = group_state(&[red(200, lit(1)), red(200 - COLOR_TOLERANCE, lit(1))]);
         assert_eq!(g.color, Some((200, 0, 0)));
         assert_eq!(g.kelvin, None);
-        let g = group_state(&[red(200, lit(1)), red(200 - COLOR_TOL - 1, lit(1))]);
+        let g = group_state(&[red(200, lit(1)), red(200 - COLOR_TOLERANCE - 1, lit(1))]);
         assert_eq!(g.color, None, "one step past the tolerance");
         // members that are off or not answering don't vote
         let g = group_state(&[red(200, lit(1)), red(10, dark()), away()]);
@@ -1549,10 +1543,13 @@ mod group_tests {
 
     #[test]
     fn row_white_only_when_every_lit_member_agrees_within_the_tolerance() {
-        let g = group_state(&[white(2700, lit(1)), white(2700 + KELVIN_TOL, lit(1))]);
+        let g = group_state(&[white(2700, lit(1)), white(2700 + KELVIN_TOLERANCE, lit(1))]);
         assert_eq!(g.kelvin, Some(2700));
         assert_eq!(g.color, None);
-        let g = group_state(&[white(2700, lit(1)), white(2700 + KELVIN_TOL + 1, lit(1))]);
+        let g = group_state(&[
+            white(2700, lit(1)),
+            white(2700 + KELVIN_TOLERANCE + 1, lit(1)),
+        ]);
         assert_eq!(g.kelvin, None);
         // a colour and a white together agree on neither
         let g = group_state(&[white(2700, lit(1)), red(200, lit(1))]);

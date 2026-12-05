@@ -19,6 +19,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use bureau_core::board_slots;
 use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::text::printable;
 use serde_json::{Value, json};
@@ -26,8 +27,6 @@ use url::Url;
 
 /// Rows on the board.
 pub const MAX_SITES: usize = 6;
-/// The most of a site's name the board keeps (its `name[32]`, with the terminator).
-pub const NAME_MAX: usize = 31;
 /// The most of an address that is logged.
 const LOGGED_URL_MAX: usize = 160;
 /// A check's whole limit (connect, redirects, first byte).
@@ -108,7 +107,7 @@ pub trait Probe: Send + Sync {
 /// One site's row in the `uptime` message.
 pub fn row(site: &Site, outcome: Outcome) -> Value {
     json!({
-        "name": printable(&site.name, NAME_MAX),
+        "name": board_slots::fit_printable(&site.name, board_slots::SITE_NAME),
         "up": outcome.state == State::Up,
         "state": outcome.state.as_str(),
         "ms": outcome.ms,
