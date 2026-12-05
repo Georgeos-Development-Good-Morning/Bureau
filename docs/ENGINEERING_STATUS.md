@@ -3,6 +3,16 @@
 Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Rust companion: the Runtime and the Board link (2026-12-05, refactor/runtime)
+
+Step B of the third architecture pass (`git log --oneline refactor/config-secrets..refactor/runtime`).
+
+- **Runtime** (`crates/bureau-runtime`, new): `start(dir, config, cancel) -> Running`. It owns the one-companion lock (the only place that decides "already running"), the reconnect loop (was `bureau-cli/src/run.rs`), the assembly and the internet doors (`web_http`, `github_http`, `calendar_http`, `uptime_http`, and the secrets audit with them). `Running` reports a `Status` (connecting, signed in, busy, can't sign in because of a `LinkError`, retrying, stopped because of a `Stopped`), the session's telemetry for the Status page (no longer a process global; the lights' states come from the lights' own readings), and how it ended. `bureau run` is the Runtime plus Ctrl-C and stderr; the tray app depends on bureau-runtime, not bureau-cli, and shows the Runtime's reason when the companion stops or can't start. A cancel aborts the session's task and waits for it before the lock is released and "stopped" said.
+- **Board link** (`bureau-core/src/link.rs`): `BoardLink::new(dir, &board).at(host, port)` hands out a WebSocket (`connect`) or the board's HTTPS client (`http`), re-reading the token and certificate each time, with one failure type `LinkError` and its `Remedy` (pair, wait, retry, fix). run, probe, update, screenshot, perf, board-info and the app's "paired?" all use it; `HttpError` is gone.
+- **One internet GET port** (`bureau-core/src/web.rs`, `WebGet`, re-exported by providers): the release lookups (`releases`, `selfupdate`, `updates`) use it instead of their own `Get`; `GithubHttp` implements it with its rules unchanged (the token only to `https://api.github.com`, dropped on a host change, 5 redirects, size caps).
+- **Behaviour changes:** the tray shows why the companion stopped (the Runtime's words, not "see bureau-tray.log"); with both a held lock and a broken config.toml the tray now reports the config error, not Blocked; "token changed" is decided after a connection succeeds; `board_firmware`'s errors use the Board link's words (e.g. "no answer to hello within 5 s" for "no welcome"); a light whose reading has an unknown `link` shows as found, not "unknown".
+- Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL), six Runtime tests against the Rust mock board; the tray app with clippy for windows-gnu. Not run: the tray app's window, the Windows-only app tests, a real board.
+
 ## Rust companion: one config module and one secrets module (2026-12-05, refactor/config-secrets)
 
 Step A of the third architecture pass (`git log --oneline dev..refactor/config-secrets`).

@@ -112,8 +112,12 @@ The one TLS check the companion makes: it accepts the board's saved certificate 
 _Avoid_: trust store, CA bundle, skip-verify
 
 **Board link**:
-The companion's one way of reaching the board: its address, the token and certificate it was paired with (read again before every connection), how a connection or request is made, and what a failure means.
+The companion's one way of reaching the board, built from the config folder and the board's address: it hands out a WebSocket or an HTTPS client that trusts the pinned certificate alone, reads the token and certificate again before every connection, and has one failure that says what to do about it (pair, wait, retry, fix). `bureau run`, probe, update, screenshot, perf, board-info and the tray's "paired?" all go through it; only pairing reaches the board without it.
 _Avoid_: board connection, client, board config
+
+**Runtime**:
+One running companion on this computer, as both programs start it (`bureau run` and the tray app): given the config folder, what config.toml says and a cancel signal, it takes the one-companion lock, connects, signs in, runs the feeds and reconnects, and reports what it is doing and why (signed in, busy, can't sign in because, stopped because). The programs only show what it reports.
+_Avoid_: daemon, service, main loop, run loop
 
 **Feed runner**:
 What runs every feed the same way during a session: when to read, when to send, what to do after a failure.

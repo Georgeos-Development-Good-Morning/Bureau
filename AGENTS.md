@@ -24,7 +24,9 @@ protocol/fixtures/  example messages read by every half's tests and the simulato
 PC companion, Rust (companion-rs/, replacing companion/ by milestone M4)
   crates/bureau-core/        protocol, config, keychain, TLS pin, link, session, reconnect, feeds
   crates/bureau-providers/   OS readings through each OS's own API (Windows in M0)
-  crates/bureau-cli/         the `bureau` binary
+  crates/bureau-runtime/     the Runtime: the companion lock, the reconnect loop, the assembly of
+                             feeds, the internet doors; reports its status (both programs use it)
+  crates/bureau-cli/         the `bureau` binary (`bureau run` = Runtime + Ctrl-C + stderr)
   crates/bureau-mock-board/  the fake board (binary + lib): its own CHECKS per message type, written
                              from PROTOCOL.md, `--tls`, update endpoints, /debug pages; no bureau-core
 ```
@@ -45,6 +47,9 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   positional) and its place in `section_build` (`ui_settings.c`); a test pins older positions.
 - A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
   `hub_server.c`. A new kind of light: a `LightKind` in `lights.py`.
+- Reaching the board (Rust): through the Board link (`bureau-core/src/link.rs`), which re-reads
+  the token and certificate and names the failure; a new reason the companion stops or can't sign
+  in: a `Status`/`Stopped` of `bureau-runtime`, shown by the programs, never printed by it.
 
 ## Build and test
 
