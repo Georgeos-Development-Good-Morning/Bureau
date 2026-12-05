@@ -100,8 +100,12 @@ _Avoid_: request queue, pending flags
 ### In the companion
 
 **Feed**:
-One kind of message the companion keeps sending the board, with its own rhythm.
+One kind of message the companion keeps sending the board, with its own rhythm. An integration may own one or more; a feed is never the integration itself.
 _Avoid_: poller, loop, integration, provider
+
+**Integration**:
+The companion's module for one kind of thing it does for the board (stats, media, lights, Claude, transit, GitHub, countdowns, uptime, shortcuts): opened once from config.toml, the secrets, the internet and the OS's providers, or absent when not configured or not available, it offers the board its feeds, the capabilities they announce, and, if it takes actions, the handler for its kind of action with its own throttle. The assembly is a list of integrations; the router sends each action to its handler.
+_Avoid_: plugin, service, source (the part that fetches), feed (one kind of message)
 
 **Reporter**:
 A second computer (a Raspberry Pi, another PC) that signs in to the board with its own paired token and sends only its own machine stats, never taking the board from the main companion.

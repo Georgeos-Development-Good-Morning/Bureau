@@ -23,9 +23,11 @@ protocol/fixtures/  example messages read by every half's tests and the simulato
 
 PC companion, Rust (companion-rs/, replacing companion/ by milestone M4)
   crates/bureau-core/        protocol, config, keychain, TLS pin, link, session, reconnect, feeds
-  crates/bureau-providers/   OS readings through each OS's own API (Windows in M0)
-  crates/bureau-runtime/     the Runtime: the companion lock, the reconnect loop, the assembly of
-                             feeds, the internet doors; reports its status (both programs use it)
+  crates/bureau-providers/   OS readings through each OS's own API (Windows in M0), the sources, and
+                             one integration per kind (integration/: feeds, capabilities, the
+                             action handler with its throttle) and the router of actions
+  crates/bureau-runtime/     the Runtime: the companion lock, the reconnect loop, the assembly (a
+                             list of integrations), the internet doors; reports its status
   crates/bureau-cli/         the `bureau` binary (`bureau run` = Runtime + Ctrl-C + stderr)
   crates/bureau-mock-board/  the fake board (binary + lib): its own CHECKS per message type, written
                              from PROTOCOL.md, `--tls`, update endpoints, /debug pages; no bureau-core
@@ -39,8 +41,15 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 
 - A new message: PROTOCOL.md, an example in `protocol/fixtures/<type>/`, its `hub_parse_*`
   (`hub_proto.c`), its `ui_set_*` and `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
-  a Feed (`feeds.py`, and in `companion-rs`) and a check in `mock_board.CHECKS` (and in
+  a Feed (`feeds.py`, and in `companion-rs`: the feed in its source's module, offered by its
+  integration) and a check in `mock_board.CHECKS` (and in
   `companion-rs/crates/bureau-mock-board/src/checks.rs`, until the Python one is deleted).
+- A new integration (Rust): `bureau-providers/src/integration/<kind>.rs` with
+  `open(config, outside) -> Option<Self>` and `impl Integration` (its feeds with their
+  refreshers, capabilities beyond them, the handler of its `ActionKind` with its own throttle on
+  a `lane::Lane`), and one line in the list of `Assembly::with` (`bureau-runtime/src/assemble.rs`,
+  in `hello`'s order). Its handler looks the board's id up in the companion's own config or state
+  and refuses any other; a kind with no handler is "not supported" by the router.
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
   `UI_TAB_*`, a line in `PAGES[]` (`ui_nav.c`), and the three build source lists.
 - A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
