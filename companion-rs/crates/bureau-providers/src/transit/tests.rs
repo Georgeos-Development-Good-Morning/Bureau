@@ -1104,3 +1104,139 @@ fn a_reply_with_odd_shapes_and_extra_fields_is_still_read() {
     );
     assert!(lenient::from_slice::<StopDepartures>(b"{\"route_departures\": [").is_err());
 }
+
+// ---- bureau transit-find ----------------------------------------------------------------------
+
+fn finder(r: &Rig) -> TransitApp {
+    // The user's hours don't matter to a lookup; the budget does.
+    let cfg = TransitAppConfig {
+        windows: Vec::new(),
+        ..config(r.dir.path())
+    };
+    TransitApp::new(cfg, r.web.clone(), r.clock.clone())
+}
+
+#[test]
+fn find_stops_makes_two_counted_calls_and_lists_the_routes_at_each() {
+    let r = rig(NOW);
+    r.web.queue(Ok(json!({"stops": [
+        {"global_stop_id": "STM:1", "stop_name": "Sherbrooke", "stop_code": "52552", "distance": 80},
+        {"global_stop_id": "STM:2", "stop_name": "Berri-UQAM", "distance": 300.9},
+        {"stop_name": "no id"}, "junk"]})
+    .to_string()
+    .into_bytes()));
+    r.web.queue(Ok(json!({"route_departures": [
+        {"global_stop_id": "STM:1", "route_short_name": "24"},
+        {"global_stop_id": "STM:2", "route_short_name": "1"},
+        {"global_stop_id": "STM:2", "route_short_name": "2"},
+        {"global_stop_id": "STM:2"}]})
+    .to_string()
+    .into_bytes()));
+    let app = finder(&r);
+    let found = find_stops(&app, 45.5, -73.5, 400).unwrap();
+    assert_eq!(
+        found,
+        [
+            FoundStop {
+                id: "STM:1".into(),
+                name: "Sherbrooke".into(),
+                code: "52552".into(),
+                metres: 80,
+                routes: vec!["24".into()]
+            },
+            FoundStop {
+                id: "STM:2".into(),
+                name: "Berri-UQAM".into(),
+                code: String::new(),
+                metres: 300,
+                routes: vec!["1".into(), "2".into()]
+            },
+        ]
+    );
+    assert_eq!(app.calls_this_month(), 2);
+    let urls = r.web.urls();
+    assert_eq!(urls.len(), 2);
+    assert!(
+        urls[0].contains("nearby_stops?lat=45.5&lon=-73.5&max_distance=400"),
+        "{urls:?}"
+    );
+    assert!(
+        urls[1].contains("stop_departures?global_stop_ids=STM%3A1%2CSTM%3A2&max_num_departures=1"),
+        "{urls:?}"
+    );
+    // The key travels in a header only.
+    assert!(urls.iter().all(|u| !u.contains("SECRET")));
+    let seen = r.web.seen.lock().unwrap();
+    assert!(
+        seen[0]
+            .headers
+            .iter()
+            .any(|(n, v)| n == "apiKey" && v == "k-SECRET-9")
+    );
+    // The budget was written down, so a later run (or the feed) counts them.
+    let state = std::fs::read_to_string(r.dir.path().join("state.json")).unwrap();
+    assert!(state.contains("\"calls\":2"), "{state}");
+}
+
+#[test]
+fn a_radius_over_1500_is_capped_and_no_stops_costs_one_call() {
+    let r = rig(NOW);
+    r.web.queue(Ok(br#"{"stops": []}"#.to_vec()));
+    let app = finder(&r);
+    assert_eq!(find_stops(&app, 0.0, 0.0, 99_999).unwrap(), []);
+    assert_eq!(app.calls_this_month(), 1);
+    assert!(
+        r.web.urls()[0].contains("lat=0.0&lon=0.0&max_distance=1500"),
+        "{:?}",
+        r.web.urls()
+    );
+}
+
+#[test]
+fn find_stops_cleans_what_the_api_says_before_it_can_reach_a_terminal() {
+    let r = rig(NOW);
+    r.web.queue(Ok(
+        json!({"stops": [{"global_stop_id": "id\u{1b}\r\n", "stop_name": "Stop\u{1b}\r\n"}]})
+            .to_string()
+            .into_bytes(),
+    ));
+    r.web.queue(Ok(json!({"route_departures": [
+        {"global_stop_id": "id\u{1b}\r\n", "route_short_name": "1\u{1b}\r\n"}]})
+    .to_string()
+    .into_bytes()));
+    let found = find_stops(&finder(&r), 0.0, 0.0, 400).unwrap();
+    assert_eq!(
+        (found[0].name.as_str(), found[0].id.as_str()),
+        ("Stop", "id")
+    );
+    assert_eq!(found[0].routes, ["1"]);
+}
+
+#[test]
+fn find_stops_stops_when_the_months_calls_are_spent_and_never_leaks_the_key() {
+    let r = rig(NOW);
+    let cfg = TransitAppConfig {
+        monthly_calls: 1,
+        windows: Vec::new(),
+        ..config(r.dir.path())
+    };
+    let app = TransitApp::new(cfg, r.web.clone(), r.clock.clone());
+    r.web.queue(Ok(json!({"stops": [{"global_stop_id": "STM:1"}]})
+        .to_string()
+        .into_bytes()));
+    let e = find_stops(&app, 1.0, 2.0, 400).unwrap_err();
+    assert!(e.contains("monthly budget exhausted"), "{e}");
+    assert_eq!(r.web.calls(), 1, "the second call was not made");
+    // A refused key and an unreadable reply are said without the key.
+    let r = rig(NOW);
+    r.web.always(Err(WebError::Status(401)));
+    let e = find_stops(&finder(&r), 1.0, 2.0, 400).unwrap_err();
+    assert!(e.contains("401") && !e.contains("SECRET"), "{e}");
+    let r = rig(NOW);
+    r.web.always(Ok(b"<html>".to_vec()));
+    assert!(
+        find_stops(&finder(&r), 1.0, 2.0, 400)
+            .unwrap_err()
+            .contains("not JSON")
+    );
+}

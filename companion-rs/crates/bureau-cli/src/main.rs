@@ -29,6 +29,25 @@ struct Cli {
 enum Command {
     /// Sign in once and report what the board answers (doesn't take the board from another companion)
     Probe,
+    /// Create an example config.toml (never overwrites one)
+    Init,
+    /// List Transit stops near a place, with their ids (uses 2 API calls)
+    TransitFind {
+        /// latitude,longitude, e.g. 45.5017,-73.5673
+        place: String,
+        /// Metres around the place (at most 1500)
+        #[arg(long, default_value_t = 400)]
+        radius: u32,
+    },
+    /// Find Govee lights on this network (needs LAN Control on)
+    GoveeScan {
+        /// Name the lights found and add them to config.toml
+        #[arg(long)]
+        add: bool,
+        /// Look over Bluetooth instead, for lights without LAN Control
+        #[arg(long)]
+        ble: bool,
+    },
     /// Connect to the board and keep sending (the default)
     Run,
     /// Show what this computer supports
@@ -228,6 +247,42 @@ async fn real_main() -> std::process::ExitCode {
                 &bureau_cli::omp_setup::extensions_dir(),
                 &bureau_core::claude::spool_dir(&dir),
                 &bureau_cli::claude_setup::hook_program(&exe),
+                &mut console::Stdio,
+            ))
+        }
+        Some(Command::Init) => exit_code(bureau_cli::init::run(&dir, &mut console::Stdio)),
+        Some(Command::TransitFind { place, radius }) => {
+            let web = match bureau_cli::web_http::HttpWeb::new(
+                bureau_providers::web::Service::Transit,
+            ) {
+                Ok(w) => w,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
+            let key = bureau_cli::secret("transit");
+            exit_code(bureau_cli::transit_find::run(
+                &place,
+                radius,
+                &key,
+                &dir,
+                std::sync::Arc::new(web),
+                std::sync::Arc::new(bureau_providers::web::SystemClock::new()),
+                &mut console::Stdio,
+            ))
+        }
+        Some(Command::GoveeScan { add, ble }) => {
+            if ble {
+                eprintln!(
+                    "bluetooth scanning isn't in this build yet; lights with LAN Control are found without --ble"
+                );
+                return std::process::ExitCode::FAILURE;
+            }
+            exit_code(bureau_cli::govee_setup::run(
+                add,
+                &dir.join(config::CONFIG_FILE),
+                &bureau_cli::govee_setup::lan_scan,
                 &mut console::Stdio,
             ))
         }

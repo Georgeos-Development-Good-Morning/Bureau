@@ -583,3 +583,75 @@ fn a_scan_never_reshuffles_the_lights() {
         assert_eq!(ids(&l), ["c", "a", "b"], "after {device} answered");
     }
 }
+
+// ---- bureau govee-scan ------------------------------------------------------------------------
+
+fn free_udp_port() -> u16 {
+    UdpSocket::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+#[test]
+fn a_scan_lists_the_lights_that_answer_once_each() {
+    let fake = Fake::new(None, Some(("1f:80:c5:32:32:36:72:4e", "H6008")));
+    let listen = free_udp_port();
+    fake.listener.store(listen, Ordering::Relaxed);
+    let ports = Ports {
+        listen,
+        ..ports(&fake)
+    };
+    let found = bureau_providers::govee::scan_lan(&ports, Duration::from_millis(600)).unwrap();
+    assert_eq!(found.sent, 1);
+    assert_eq!(found.lights.len(), 1, "{:?}", found.lights);
+    let light = &found.lights[0];
+    assert_eq!(light.device, "1F:80:C5:32:32:36:72:4E");
+    assert_eq!(light.model, "H6008");
+    assert_eq!(light.ip, "127.0.0.1".parse::<std::net::IpAddr>().unwrap());
+    let scan = fake.next();
+    assert_eq!(scan["msg"]["cmd"], "scan");
+}
+
+#[test]
+fn a_scan_with_no_answer_finds_nothing_and_says_it_was_sent() {
+    let fake = Fake::new(None, None);
+    let listen = free_udp_port();
+    fake.listener.store(listen, Ordering::Relaxed);
+    let ports = Ports {
+        listen,
+        ..ports(&fake)
+    };
+    let found = bureau_providers::govee::scan_lan(&ports, Duration::from_millis(300)).unwrap();
+    assert!(found.lights.is_empty());
+    assert_eq!(found.sent, 1);
+}
+
+#[test]
+fn a_scan_cannot_share_the_status_port_with_a_running_companion() {
+    let fake = Fake::new(None, None);
+    // Whoever holds the port first (the companion's listener) keeps it to itself.
+    let holder = socket2::Socket::new(
+        socket2::Domain::IPV4,
+        socket2::Type::DGRAM,
+        Some(socket2::Protocol::UDP),
+    )
+    .unwrap();
+    holder
+        .bind(&SocketAddr::from(([0, 0, 0, 0], 0)).into())
+        .unwrap();
+    let taken = holder.local_addr().unwrap().as_socket().unwrap().port();
+    let ports = Ports {
+        listen: taken,
+        ..ports(&fake)
+    };
+    let e = bureau_providers::govee::scan_lan(&ports, Duration::from_millis(100)).unwrap_err();
+    assert!(
+        matches!(
+            e.kind(),
+            std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+        ),
+        "{e:?}"
+    );
+}

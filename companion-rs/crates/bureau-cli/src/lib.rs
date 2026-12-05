@@ -8,7 +8,9 @@ pub mod console;
 pub mod debug;
 pub mod doctor;
 pub mod firmware;
+pub mod govee_setup;
 pub mod github_http;
+pub mod init;
 pub mod installer;
 #[cfg(windows)]
 pub mod installer_windows;
@@ -18,6 +20,7 @@ pub mod run;
 #[cfg(test)]
 mod secrets_audit;
 pub mod self_update;
+pub mod transit_find;
 pub mod uptime_http;
 pub mod web_http;
 

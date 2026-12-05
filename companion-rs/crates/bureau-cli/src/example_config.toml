@@ -1,0 +1,156 @@
+# Bureau companion config
+
+[board]
+host = "bureau.local"   # or the board's IP address
+port = 80
+# tls_port = 443        # the board's HTTPS port, used once `bureau pair` has saved its certificate
+
+# Up to 16 buttons on the board's shortcuts page.
+# kind: url | app | keys | command | lock
+[[shortcuts]]
+id = "github"
+label = "GitHub"
+kind = "url"
+target = "https://github.com/Terminator320"
+icon = "code"
+
+[[shortcuts]]
+id = "vscode"
+label = "VS Code"
+kind = "app"
+target = "code"          # Windows: "code" works if it's on PATH. Mac: "Visual Studio Code"
+icon = "terminal"
+
+[[shortcuts]]
+id = "mute"
+label = "Mic mute"
+kind = "keys"
+target = "ctrl+shift+m"
+icon = "mic_off"
+
+[[shortcuts]]
+id = "lock"
+label = "Lock"
+kind = "lock"
+icon = "lock"
+
+# Montréal transit (STM) on the board's Transit tab. To turn it on:
+#   1. get a free API key at https://portail.developpeurs.stm.info
+#   2. run: bureau set-stm-key
+#   3. remove the "# " in front of the lines below
+#
+# [transit]
+# metro = true              # status of the four metro lines
+#
+# [[transit.stops]]         # up to 6 rows in total
+# stop = "52552"            # the 5-digit code on the bus stop sign
+# route = "24"              # leave out to list every bus at that stop
+# label = "Sherbrooke O"
+
+# Or, with a Transit app API key (transitapp.com) instead of an STM one. Free keys allow
+# 1,500 calls a month, so departures are fetched only in the hours below, spread evenly
+# over the month (one call covers every stop), and counted down in between.
+#   1. run: bureau set-transit-key
+#   2. run: bureau transit-find 45.5017,-73.5673   (your latitude,longitude: lists nearby
+#      stops with their ids; uses 2 calls)
+#   3. remove the "# " in front of the lines below
+#
+# [transit_app]
+# hours = ["mon-fri 06:30-09:30", "mon-fri 15:30-18:30"]   # leave out for all day, every day
+# monthly_calls = 1500
+#
+# [[transit_app.stops]]     # up to 6 rows in total; a metro station also gives that line's status
+# stop = "STM:52552"        # the id `bureau transit-find` shows
+# route = "24"              # leave out to list every route at that stop
+# label = "Sherbrooke O"
+
+# GitHub tab: your contribution chart, open pull requests and issues, CI status.
+#   1. create a personal access token at https://github.com/settings/tokens (read-only is enough)
+#   2. run: bureau set-github-token
+#   3. remove the "# " in front of the lines below
+#
+# [github]
+# repos = ["you/project"]   # up to 4 repositories whose latest CI run is shown
+
+# Lights tab, up to 6 lights.
+#
+# Govee: turn on "LAN Control" for the light in the Govee Home app, then run
+# `bureau govee-scan --add`: it finds your lights, asks you to name them and
+# adds them here. Lights are found by device id, so their address can change.
+# [[lights]]
+# id = "desk"
+# name = "Desk lamp"
+# kind = "govee"
+# device = "1F:80:C5:32:32:36:72:4E"   # or ip = "192.168.1.50" for a fixed address
+# The board can also set a Govee light's colour. For its scenes as well, get an API
+# key (Govee Home app > Profile > Settings > Apply for API Key), run
+# `bureau set-govee-key`, and optionally pick which scenes the board offers (up to 8):
+# scenes = ["Sunrise", "Aurora", "Movie night"]   # leave out for the first ones Govee lists
+#
+# Govee lights without LAN Control, over this computer's Bluetooth (in range of it):
+# `bureau govee-scan --ble --add` writes these.
+# [[lights]]
+# id = "tv-strip"
+# name = "TV strip"
+# kind = "govee-ble"
+# address = "A4:C1:38:12:34:56"
+# sku = "H6102"
+#
+# Apple Home (Mac only): make shortcuts in the Shortcuts app that control your
+# lights, and name them here. Two shortcuts make a switch; one makes a scene button.
+# [[lights]]
+# id = "bedroom"
+# name = "Bedroom"
+# kind = "apple"
+# on = "Bedroom on"
+# off = "Bedroom off"
+#
+# [[lights]]
+# id = "movie"
+# name = "Movie time"
+# kind = "apple"
+# shortcut = "Movie time"
+
+# Agenda tab: days until deadlines and events.
+#
+# [countdowns]
+# urls = ["https://calendar.google.com/calendar/ical/.../basic.ics"]   # calendar feeds (ICS)
+# days = 90                 # how far ahead to look
+#
+# [[countdowns.events]]     # or write dates here
+# title = "Client launch"
+# date = 2026-12-15
+
+# Claude Code: plan usage and which sessions need you (permission, input).
+#   1. run: bureau claude-setup          (shows what it adds to ~/.claude/settings.json)
+#   2. run: bureau claude-setup --write  (adds it, keeping your hooks and status line)
+#   3. remove the "# " in front of the lines below
+#
+# [claude]
+# enabled = true
+# done_delay_s = 30       # a finished turn flashes the lights only if it still waits after this long
+# token_stats = true      # token totals on the Agents page, counted from ~/.claude/projects (counts only)
+
+# Synced lyrics on the Music page (off by default). Turning this on sends the artist, title,
+# album and length of what is playing to lrclib.net (https://lrclib.net), which has the lyrics;
+# nothing else is sent. Found lyrics are kept in lyrics-cache.json next to this file.
+#
+# [media]
+# lyrics = true
+
+# Agenda tab: are these websites up? Checked every minute, up to 6.
+#
+# [[sites]]
+# name = "Client A"
+# url = "https://example.com"
+
+# Firmware from GitHub Releases: a few times a day the companion looks for a newer version and,
+# if there is one, the board asks "Update available ... Install now?". Nothing is downloaded or
+# installed until you tap Install on the board. `bureau check-update` only prints what it finds.
+#
+# [updates]
+# firmware = true          # false: never look
+# interval_h = 6           # hours between looks (1-168), for the firmware and the companion
+# companion = true         # also offer new companion versions in the tray (on in the installed build)
+# repo = "owner/name"      # where releases are (the default is this project's)
+# signing_pubkey = "firmware-public.pem"  # require this ESP Secure Boot V2 key for firmware offers
