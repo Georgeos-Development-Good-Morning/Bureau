@@ -7,6 +7,16 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
 
+static CONFIG_EDIT: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// The one lock every read-edit-replace of config.toml holds from the read to the rename
+/// (`settings::write_config`, `light_layout::write_hidden` and `write_layout`): two edits in
+/// this process, made by the settings window and by the board's hide/show, never lose one
+/// another's change. Not held across anything else; never take another lock while holding it.
+pub fn config_edit_lock() -> std::sync::MutexGuard<'static, ()> {
+    CONFIG_EDIT.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 pub fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     let dir = path
         .parent()

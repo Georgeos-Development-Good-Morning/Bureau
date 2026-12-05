@@ -146,6 +146,9 @@ pub struct Request {
     pub tap: Option<Tap>,
     /// `scene:<scene id>`: only the cloud kind (M4) can start one.
     pub scene: Option<String>,
+    /// `show` (Some(true)) or `hide` (Some(false)): a change to the board's layout, which no
+    /// light kind sees (`Lights` handles it).
+    pub visible: Option<bool>,
 }
 
 /// ASCII digits only (`str::parse` on "²" would be refused anyway, but "+5" must not pass).
@@ -163,9 +166,15 @@ pub fn parse_request(rest: &str) -> Option<Request> {
         Some(Request {
             tap: Some(t),
             scene: None,
+            visible: None,
         })
     };
     match verb {
+        "hide" | "show" => (!rest.contains(':')).then_some(Request {
+            tap: None,
+            scene: None,
+            visible: Some(verb == "show"),
+        }),
         "toggle" | "on" | "off" => {
             if rest.contains(':') {
                 return None; // "toggle:1", "off:now"
@@ -196,6 +205,7 @@ pub fn parse_request(rest: &str) -> Option<Request> {
         "scene" => Some(Request {
             tap: None,
             scene: Some(arg.to_string()),
+            visible: None,
         }),
         _ => None,
     }
@@ -230,6 +240,18 @@ mod tests {
         let scene = parse_request("scene:s1a2b3c").unwrap();
         assert_eq!((scene.tap, scene.scene.as_deref()), (None, Some("s1a2b3c")));
         assert_eq!(parse_request("scene:").unwrap().scene.as_deref(), Some(""));
+    }
+
+    #[test]
+    fn hide_and_show_take_no_argument() {
+        for (rest, visible) in [("hide", false), ("show", true)] {
+            let r = parse_request(rest).unwrap();
+            assert_eq!((r.tap, r.scene, r.visible), (None, None, Some(visible)));
+        }
+        for rest in ["hide:1", "show:now", "Hide", "hide "] {
+            assert_eq!(parse_request(rest), None, "{rest:?}");
+        }
+        assert_eq!(parse_request("on").unwrap().visible, None);
     }
 
     #[test]

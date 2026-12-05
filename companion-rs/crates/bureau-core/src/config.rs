@@ -47,6 +47,9 @@ pub enum ConfigError {
         key: &'static str,
         why: &'static str,
     },
+    /// `[[light_groups]]` or `[light_board]`: the text names the entry at fault.
+    #[error("config.toml: {0}")]
+    Layout(String),
     #[error("couldn't read config.toml: {0}")]
     Io(#[from] std::io::Error),
 }
@@ -112,6 +115,7 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
         tls_port: port(&board_table, "board.tls_port", defaults.tls_port)?,
     };
     rest.insert("board".into(), toml::Value::Table(board_table)); // kept whole, like every section
+    crate::light_layout::of_rest(&rest).map_err(ConfigError::Layout)?;
     Ok(Config { board, rest })
 }
 
