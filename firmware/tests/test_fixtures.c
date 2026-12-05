@@ -25,6 +25,7 @@ uint32_t ui_model_now(void) { return 1000; }
 void ui_model_stored(int kind) { CHECK(s_lock == 1); s_stored[kind]++; }
 void display_lock(void) { s_lock++; }
 void display_unlock(void) { s_lock--; }
+void hub_session_send_action(const char *kind, const char *id) { (void)kind; (void)id; }  // ui_actions.c
 
 static int len_of(const cJSON *data, const char *key, int cap)
 {

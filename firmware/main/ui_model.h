@@ -4,6 +4,7 @@
 // goes in through the same ui_set_*() the web server calls, and the test reads g_ui.
 //
 //   ui_taps.c    the tap ledger: what was asked of a light and has not come back (no LVGL either).
+//   ui_actions.c the action ledger: every other action sent and not answered yet (no LVGL either).
 //   ui_model.c   stores what the computer says (ui_set_* for its messages), keeps a seek or
 //                volume change pending until the computer agrees, and forgets the computer's
 //                data when it goes away. One row per kind of data (UI_PC_*) says which event
@@ -64,7 +65,9 @@ typedef struct {
         bool active;
         char line[UI_LYRIC_LEN], next[UI_LYRIC_LEN];
     } lyrics;
-    ui_action_result_t result;  // the last `action_result` (UI_EV_RESULT)
+    // The last `action_result` (UI_EV_RESULT), as the companion sent it. Pages don't match it:
+    // they read what it settled in the action ledger (ui_actions_answer) or the tap ledger.
+    ui_action_result_t result;
 
     ui_weather_t weather;
     ui_shortcut_t shortcuts[UI_MAX_SHORTCUTS];
@@ -111,7 +114,7 @@ enum {
     UI_EV_LIGHTS,
     UI_EV_TRANSIT,
     UI_EV_CLAUDE,     // g_ui.claude changed
-    UI_EV_RESULT,     // g_ui.result: the companion answered an action
+    UI_EV_RESULT,     // the companion answered an action (ui_actions_answer(), ui_taps_refusals())
     UI_EV_SHOPPING,
     UI_EV_LAYOUT,     // capabilities or settings changed: show / hide parts
     UI_EV_TICK,       // once a second (clock, media position)

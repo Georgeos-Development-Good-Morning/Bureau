@@ -19,6 +19,7 @@ static uint32_t s_now = 1000;
 static bool s_avail[UI_TAB_COUNT];
 uint32_t ui_model_now(void) { return s_now; }
 void ui_model_stored(int kind) { (void)kind; }
+void hub_session_send_action(const char *kind, const char *id) { (void)kind; (void)id; }  // ui_actions.c
 bool ui_tab_available(int tab) { return tab >= 0 && tab < UI_TAB_COUNT && s_avail[tab]; }
 
 static void reset(void)
