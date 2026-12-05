@@ -324,7 +324,8 @@ impl LyricsStore {
                             let pair = pair.as_array().filter(|p| p.len() == 2)?;
                             let text = pair[1].as_str()?;
                             let when = finite(pair.first()).filter(|w| *w >= 0.0)?;
-                            Some((when, text.to_string()))
+                            let shown = printable(text, usize::MAX);
+                            Some((when, clip_utf8(shown.trim(), MAX_LINE_BYTES).to_string()))
                         })
                         .collect();
                     clean
@@ -936,6 +937,22 @@ no stamp here
         assert_eq!(written["v"], json!(1));
         assert_eq!(written["tracks"]["two"]["lines"], json!([[1.5, "x"]]));
         assert_eq!(written["tracks"]["none"]["lines"], Value::Null);
+    }
+
+    #[test]
+    fn cached_lines_are_cleaned_when_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("lyrics.json");
+        let long = "x".repeat(MAX_LINE_BYTES * 3);
+        let file = json!({"v": 1, "tracks": {"k": {"at": 1, "used": 1,
+            "lines": [[1.0, "a\u{1b}[31mred\r\n"], [2.0, long]]}}});
+        std::fs::write(&path, file.to_string()).unwrap();
+        let store = store_at(&path, &FakeClock::at(2.0));
+        let (known, lines) = store.get("k");
+        let lines = lines.unwrap();
+        assert!(known);
+        assert_eq!(lines[0].1, "a[31mred");
+        assert_eq!(lines[1].1.len(), MAX_LINE_BYTES);
     }
 
     #[test]
