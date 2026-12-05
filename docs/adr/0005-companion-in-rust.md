@@ -21,6 +21,13 @@ either can run (never both). It speaks only `wss://` with the pinned certificate
 computer paired before TLS pairs again. The design and milestones are in
 `docs/superpowers/specs/2026-12-03-rust-companion-design.md`.
 
+## Status
+
+Python removed in M4 step 7, 2026-12-05: `companion/`, the golden recorder and the parity test
+are gone. The Rust mock board (`companion-rs/crates/bureau-mock-board`) is now the protocol's
+reference fake board. Until M2/M3 there is no supported companion for macOS or Linux. The
+Consequences below are the original ones, kept as written.
+
 ## Consequences
 
 - The Python companion gets bug fixes only until M4 (right after M1) deletes it; new features are built in Rust.

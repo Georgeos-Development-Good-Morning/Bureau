@@ -6,7 +6,7 @@
 //! ([`checks::CHECKS`], one row per type) are an independent reading of the contract; the example
 //! messages in `protocol/fixtures/` must pass them (`tests/fixtures.rs`).
 //!
-//! This crate replaces `companion/src/bureau/tools/mock_board.py` (M4 step 6, ADR 0005). It does
+//! This crate replaced the Python mock board (M4 step 6, ADR 0005; deleted in step 7). It does
 //! not depend on `bureau-core`, on purpose: a check that shared the companion's types could share
 //! its mistakes.
 

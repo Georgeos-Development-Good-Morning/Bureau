@@ -114,7 +114,7 @@ menuconfig token is set, updates over Wi-Fi are refused (flash over USB).
 Code: `firmware/main/pair.c` (pure state machine, host-tested in
 `firmware/tests/test_security.c`), `hub_session.c` (`on_pair`, `check_token`; host-tested in
 `firmware/tests/test_session.c`),
-`companion/src/bureau/pairing.py`.
+`companion-rs/crates/bureau-core/src/pairing.rs`.
 
 ## Encrypted connections (TLS)
 
@@ -127,7 +127,7 @@ Computer and under the pairing code.
   the person says it matches the board's screen. It then pairs over `wss://` and saves the token
   with its expected pin in the OS keychain. The public certificate is stored next to `config.toml`.
   Current firmware requires TLS to issue a new token.
-- From then on the companion trusts that certificate alone (`companion/src/bureau/tls.py`):
+- From then on the companion trusts that certificate alone (`companion-rs/crates/bureau-core/src/tls.rs`):
   `CERT_REQUIRED`, TLS 1.2 or newer, strict X.509 checks, and the hostname checked against the
   fixed `bureau-board.invalid` in every board's certificate. The WebSocket, firmware updates and
   the debug pages all go over it, on port 443; the companion never falls back to port 80.

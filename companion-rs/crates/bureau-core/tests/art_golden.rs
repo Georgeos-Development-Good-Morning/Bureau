@@ -1,4 +1,6 @@
-//! **golden**: the Rust album-art code against what Pillow and art.py produced (recorded once).
+//! **golden**: the Rust album-art code against what Pillow and the Python art.py produced. The
+//! recordings are frozen data: the script that made them (`record.py`) was deleted with the
+//! Python companion in M4 step 7 (recorded from companion 0.1.0, git history before that commit).
 
 use bureau_core::art::{self, process};
 use bureau_core::testing::golden_dir;

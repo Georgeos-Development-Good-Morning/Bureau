@@ -72,7 +72,7 @@ A newly signed-in companion replacing the one in place, which is told so.
 _Avoid_: preemption, kick
 
 **Release**:
-A published GitHub release of the project's repository with the one file wanted from it (the board's `bureau.bin`, or the companion's installer), read by `releases.py` for both updates. Firmware and companion releases share the repository, so each update takes the newest release that carries its own file, not GitHub's single "latest".
+A published GitHub release of the project's repository with the one file wanted from it (the board's `bureau.bin`, or the companion's installer), read by `bureau-core/src/releases.rs` for both updates. Firmware and companion releases share the repository, so each update takes the newest release that carries its own file, not GitHub's single "latest".
 _Avoid_: update, version
 
 ### On the board

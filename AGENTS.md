@@ -7,31 +7,26 @@ repository is the source of truth; `PROTOCOL.md` is the wire contract;
 ## Architecture
 
 ```
-PC companion (Python, uv)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 6.1, LVGL 9.2)
-  companion/src/bureau/                                                firmware/main/
-    app.py        session: handshake, receive loop, reconnect           hub_server.c    web server: sockets, send queue (esp_http_server)
-    feeds.py      one Feed per outbound message, and the FeedRunner     hub_session.c   who is signed in, what each frame does
-    cover.py      album cover state (retries, size for the signal)      hub_proto.c     parsers and checks (pure hub_parse_*)
-    providers/    OS-specific stats/media (windows, macos, linux)       hub_messages.c  one row per message type: parse, then store
-      common/     integrations (github, stm, calendar, uptime, lights)  ui_model.c      what the computer sent (g_ui); no LVGL
-    art.py        album art → RGB565 + accent colour                    ui*.c           LVGL UI (design system + pages; registry in ui_nav.c)
-    tools/mock_board.py  protocol-level fake board (CHECKS per type)    net.c           Wi-Fi + mDNS (_bureau._tcp)
-                                                                        ota.c, ota_ask.c  HTTP OTA with rollback; the "Allow?" question
-                                                                        shopping*.c     list stored in NVS + phone web page
-                                                                        weather.c       board-side Open-Meteo fetch
+PC companion (Rust, companion-rs/)  ── WebSocket v1, JSON + RGB565 binary ──>  board (ESP32-S3, ESP-IDF 6.1, LVGL 9.2)
+  crates/bureau-core/        protocol, config, keychain, TLS pin,         firmware/main/
+                             link, session, reconnect, feeds                hub_server.c    web server: sockets, send queue (esp_http_server)
+  crates/bureau-providers/   OS readings through each OS's own API          hub_session.c   who is signed in, what each frame does
+                             (Windows today; macOS/Linux in M2/M3), and     hub_proto.c     parsers and checks (pure hub_parse_*)
+                             one integration per kind (integration/:        hub_messages.c  one row per message type: parse, then store
+                             feeds, caps, action handler) and the router    ui_model.c      what the computer sent (g_ui); no LVGL
+  crates/bureau-runtime/     companion lock, reconnect loop, assembly,      ui*.c           LVGL UI (design system + pages; registry in ui_nav.c)
+                             internet doors; reports its Status
+  crates/bureau-cli/         the `bureau` binary (Runtime + Ctrl-C)
+  crates/bureau-mock-board/  the fake board (binary + lib): its own         net.c           Wi-Fi + mDNS (_bureau._tcp)
+                             CHECKS per message type, written from          ota.c, ota_ask.c  HTTP OTA with rollback; the "Allow?" question
+                             PROTOCOL.md, `--tls`, update endpoints,        shopping*.c     list stored in NVS + phone web page
+                             /debug pages; no bureau-core                   weather.c       board-side Open-Meteo fetch
+  app/                       the tray app (Tauri, `Bureau.exe`), installer/ the NSIS installer
 protocol/fixtures/  example messages read by every half's tests and the simulator
-
-PC companion, Rust (companion-rs/, replacing companion/ by milestone M4)
-  crates/bureau-core/        protocol, config, keychain, TLS pin, link, session, reconnect, feeds
-  crates/bureau-providers/   OS readings through each OS's own API (Windows in M0), the sources, and
-                             one integration per kind (integration/: feeds, capabilities, the
-                             action handler with its throttle) and the router of actions
-  crates/bureau-runtime/     the Runtime: the companion lock, the reconnect loop, the assembly (a
-                             list of integrations), the internet doors; reports its status
-  crates/bureau-cli/         the `bureau` binary (`bureau run` = Runtime + Ctrl-C + stderr)
-  crates/bureau-mock-board/  the fake board (binary + lib): its own CHECKS per message type, written
-                             from PROTOCOL.md, `--tls`, update endpoints, /debug pages; no bureau-core
 ```
+
+The Python companion (`companion/`) was removed in M4 step 7 (ADR 0005). Until M2/M3 there is no
+supported companion for macOS or Linux (accepted trade-off, ADR 0005).
 
 - The board owns: shopping list, weather, settings, clock. These work with the PC off.
 - The companion owns everything that needs the PC or heavy parsing (STM feed, GitHub, calendars).
@@ -41,9 +36,8 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 
 - A new message: PROTOCOL.md, an example in `protocol/fixtures/<type>/`, its `hub_parse_*`
   (`hub_proto.c`), its `ui_set_*` and `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
-  a Feed (`feeds.py`, and in `companion-rs`: the feed in its source's module, offered by its
-  integration) and a check in `mock_board.CHECKS` (and in
-  `companion-rs/crates/bureau-mock-board/src/checks.rs`, until the Python one is deleted).
+  a Feed (`bureau-core/src/feed.rs` and the source in `bureau-providers`) and a check in
+  `companion-rs/crates/bureau-mock-board/src/checks.rs` (`CHECKS`).
 - A new integration (Rust): `bureau-providers/src/integration/<kind>.rs` with
   `open(config, outside) -> Option<Self>` and `impl Integration` (its feeds with their
   refreshers, capabilities beyond them, the handler of its `ActionKind` with its own throttle on
@@ -55,7 +49,7 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 - A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
   positional) and its place in `section_build` (`ui_settings.c`); a test pins older positions.
 - A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
-  `hub_server.c`. A new kind of light: a `LightKind` in `lights.py`.
+  `hub_server.c`. A new kind of light: a `LightKind` in `bureau-providers/src/lights.rs`.
 - Reaching the board (Rust): through the Board link (`bureau-core/src/link.rs`), which re-reads
   the token and certificate and names the failure; a new reason the companion stops or can't sign
   in: a `Status`/`Stopped` of `bureau-runtime`, shown by the programs, never printed by it.
@@ -63,12 +57,9 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 ## Build and test
 
 ```bash
-# Companion
-cd companion && uv sync && uv run pytest -q && uv run bureau doctor
-
 # Rust companion
 cd companion-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
-cargo test --workspace -- --include-ignored   # + the parity test of the Rust and Python mock boards (needs uv; goes with Python)
+cargo test --workspace -- --include-ignored   # + the tests that need a device or the network, if any; all end-to-end tests use the Rust mock board
 
 # Firmware host tests (parsers, the hub session, the model, example messages; fuzzing, ASan/UBSan)
 firmware/tests/build.sh
@@ -81,7 +72,6 @@ firmware/sim/build/sim out.ppm en [state] [tab]      # see sim.c header for stat
 cd firmware && idf.py set-target esp32s3 && idf.py build && idf.py size
 ```
 
-The Python companion takes bug fixes only; new companion features go in `companion-rs/` (ADR 0005).
 On Windows run cargo in WSL: antivirus blocks cargo's build-script exes.
 
 The firmware's version is `MAJOR.MINOR.BUILD`: `BUREAU_VERSION` in `firmware/CMakeLists.txt`
@@ -89,12 +79,12 @@ by hand, the build number from the commit (`firmware/version.cmake`). Nothing to
 change; `-DBUREAU_BUILD=N` for a test image.
 
 CI (`.github/workflows/ci.yml`) runs by itself for every pull request and every push to
-`main`, testing only the half whose files changed (`protocol/` or the workflow: all three halves); a
+`main`, testing only the half whose files changed (`protocol/` or the workflow: both halves); a
 change to docs alone starts nothing. The repository's Actions minutes are counted, so run
 the checks above first. To test a branch that has no pull request, start it by hand with the
 half that changed:
-`gh api -X POST repos/Georgeos-Development-Good-Morning/Bureau/actions/workflows/ci.yml/dispatches -f ref=<branch> -f 'inputs[companion]=false'`
-(inputs: `companion`, `companion_rs` (off unless set), `firmware`, `signed`, `macos`; `signed` builds that profile on any
+`gh api -X POST repos/Georgeos-Development-Good-Morning/Bureau/actions/workflows/ci.yml/dispatches -f ref=<branch> -f 'inputs[firmware]=false' -f 'inputs[companion_rs]=true'`
+(inputs: `companion_rs` (off unless set), `firmware`, `signed`; `signed` builds that profile on any
 branch, but only `main` signs it). Jobs that fail within seconds with no
 steps were refused by the account's billing, not by the code: say so, don't retry.
 
@@ -149,14 +139,14 @@ without explicit approval.
 - No secrets in logs, commits or screenshots (token, Wi-Fi password, API keys, calendar URLs).
 - Default/empty token disables sign-in and OTA.
 - Origin must match Host for browser-reachable endpoints (shopping API, WebSocket).
-- The companion reaches the board directly, never through the system's proxy (`proxy=None`,
-  an opener without proxies): `hello`, `pair` and the update's header carry the token.
-- The board is trusted by pinning its own certificate (`companion/src/bureau/tls.py` and `companion-rs/crates/bureau-core/src/tls.rs`, ADR 0003):
+- The companion reaches the board directly, never through the system's proxy (`reqwest` `no_proxy()`):
+  `hello`, `pair` and the update's header carry the token.
+- The board is trusted by pinning its own certificate (`companion-rs/crates/bureau-core/src/tls.rs`, ADR 0003):
   once saved, every connection is `wss://`/`https://` trusting that certificate alone, never a
   fallback to plaintext. The one place a certificate is read unverified is
-  `tls.peek_certificate()` at pairing, before anything is sent, for the person to compare its
+  `peek::peek_certificate()` (`bureau-core/src/peek.rs`) at pairing, before anything is sent, for the person to compare its
   fingerprint; nothing else may relax a TLS context.
-- No TLS verification bypasses. No `shell=True` with any externally influenced string.
+- No TLS verification bypasses. No shell with any externally influenced string.
   (One documented exception: `bureau claude-statusline --then` runs the user's own
   status-line command, copied from their `~/.claude/settings.json`, through a shell —
   exactly as Claude Code itself would.)

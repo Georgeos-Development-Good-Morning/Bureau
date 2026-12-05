@@ -9,7 +9,7 @@ settings window opened and closed many times, then a settling period.
 
 Starts the app with BUREAU_CONFIG_DIR and BUREAU_TOKEN set and a config.toml that points at
 127.0.0.1:<Port>, so it never touches the real config folder or Credential Manager. Point it at a
-mock board only (`python -m bureau.tools.mock_board --tls --tls-dir <dir> --port <Port>`; the
+mock board only (`bureau-mock-board --tls --tls-dir <dir> --port <Port>`, from `companion-rs`; the
 pinned certificate is <dir>\board.crt). The window is opened by starting the app a second time
 (it tells the running one to open settings) and closed with CloseMainWindow.
 

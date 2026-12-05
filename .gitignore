@@ -2,7 +2,6 @@
 __pycache__/
 *.pyc
 .venv/
-.pytest_cache/
 dist/
 
 # ESP-IDF
@@ -39,7 +38,3 @@ firmware/build-signed/
 # Local tooling state
 .claude/worktrees/
 .coverage
-
-# Windows installer build outputs
-companion/release/build/
-companion/release/dist/

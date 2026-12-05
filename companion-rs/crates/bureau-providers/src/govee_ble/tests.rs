@@ -696,7 +696,7 @@ fn hex(f: &Frame) -> String {
     f.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Whole frames, as companion/src/bureau/providers/common/govee_ble.py builds them, one per
+/// Whole frames, as the Python companion's govee_ble.py built them, one per
 /// builder and dialect (colour 255,122,0; whites 2700 K and 6500 K).
 #[test]
 fn every_frame_is_byte_for_byte_what_python_builds() {

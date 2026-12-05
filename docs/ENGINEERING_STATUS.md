@@ -32,6 +32,28 @@ Step A of the third architecture pass (`git log --oneline dev..refactor/config-s
 - **Drift fixed (behaviour now the companion's, shown the same in the window):** `updates.firmware = 0.0` or `[]` is off in the settings window too; GitHub repository names are 1-100 characters a side with no `..` in the window, the feed and the release checks (`releases.rs` had a third copy), and a name with spaces around it is left out of the window as the feed always did; the window's Transit label is the source that will run (the Transit app needs its key saved and stops, else STM needs its key and the metro or a stop), and its stops are that source's; "is this light usable" is `lights::check`, which each light kind's `claim`, doctor (a Govee `ip` that is not an address now reads "not usable") and the window (`problem` on each light) all call.
 - **Not moved:** `[countdowns]` and `[media] lyrics` readers stay in providers (no drift; countdowns would pull `jiff` into core); `[claude]` and `[[shortcuts]]` already lived in core. `Config::rest` is still public for the readers that take the raw table.
 - Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL); the tray app with clippy for windows-gnu. Not run: the tray app's window, a real keychain.
+## Rust companion M4 step 7: the Python companion removed (2026-12-05, feat/m4-remove-python)
+
+`companion/` (the Python companion, version 0.1.0), `companion-rs/tools/golden/record.py` and the parity test `bureau-mock-board/tests/parity.rs` are deleted; `git ls-files '*.py'` is empty. Python remains only inside the ESP-IDF CI jobs and firmware signing (`firmware/tools/signing.sh`), and as inline `python3 -c` JSON filters in two WSL helper scripts (`companion-rs/app/win-build.sh`, `companion-rs/scripts/win-test.sh`).
+
+**Inventory (every Python subcommand and feed against Rust, Windows):**
+
+| Python | Rust | Note |
+|---|---|---|
+| `run`, `init`, `pair`, `doctor`, `board-info`, `update`, `check-update`, `screenshot`, `perf`, `transit-find`, `govee-scan`, `claude-setup`, `omp-setup`, `claude-hook`, `claude-statusline`, `self-update` | same `bureau-cli` subcommands | `pair --plaintext` dropped on purpose (Rust requires the pinned TLS certificate, ADR 0003); `screenshot` is always PNG (no BMP fallback) |
+| `tray` | `Bureau.exe` (Tauri tray app) | |
+| `autostart` | tray setting "Start at login" and the installer's login item | no CLI command |
+| `set-token`, `set-stm-key`, `set-transit-key`, `set-github-token`, `set-govee-key` | settings window secret door; `BUREAU_*` environment variables | same keychain entries |
+| feeds stats, media, lyrics, transit (STM and Transit app), github, countdowns, uptime, lights (Govee LAN, BLE, cloud scenes), claude (and omp) | `impl Feed` in `bureau-core`/`bureau-providers` | Govee cloud scenes were the one gap, ported first (branch `feat/m4-govee-scenes`) |
+| Apple Home lights, macOS and Linux providers | none yet | M2 and M3 (ADR 0005); there is no supported companion for macOS or Linux until then (accepted) |
+| Inno Setup installer, PyInstaller | NSIS installer (`companion-rs/installer`) | the installer migrates an installed Python app (`migrate check/apply/cleanup`, `rollback`); kept |
+| Python mock board | `bureau-mock-board` | the parity test (Python and Rust boards agreeing over a corpus) passed before it was deleted; `tests/fixtures.rs` is the twin of `test_fixtures.py` and keeps `TOLERATED` |
+
+**Decisions.**
+- Golden recordings (`companion-rs/tests/golden/`) stay as frozen data, recorded from the Python companion 0.1.0; they cannot be re-recorded, and a test that differs deliberately says so in its own pinned list.
+- CI: the Python companion job, its path filter, setup-uv and the `companion` input are gone. The `macos` input only drove the Python companion's macOS matrix, so it went too. The `windows-installer` and `installer-draft` jobs built the PyInstaller/Inno installer; the Rust installer needs NSIS and WSL (`companion-rs/installer/build.sh`) and is built locally, so those jobs and the `installer` and `draft_release` inputs were removed. `release-draft.yml` already only built the firmware. A CI job for the Rust installer is future work.
+- `THIRD_PARTY_NOTICES.md` no longer lists the PyInstaller bundle.
+- Not run in this step: CI (minutes are counted), anything on a board.
 
 ## Rust companion M4 security review fixes (2026-12-05, feat/m4-security-fixes)
 
