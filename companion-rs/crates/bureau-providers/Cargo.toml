@@ -25,6 +25,8 @@ prost = { version = "0.14.6", default-features = false, features = ["derive", "s
 windows = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Networking_WinSock",
@@ -39,6 +41,7 @@ windows = { version = "0.101.0", features = [
     "Win32_System_WinRT",
     "Win32_Security",
     "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_Ole",
