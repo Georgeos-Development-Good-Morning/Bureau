@@ -9,14 +9,16 @@ use std::time::{Duration, Instant};
 use bureau_core::actions::{ActionError, ActionKind, RateLimiter};
 use bureau_core::config::Config;
 use bureau_core::protocol::Message;
-use bureau_core::shortcuts::{Shortcut, config_message, shortcuts};
+use bureau_core::shortcuts::{Shortcut, ShortcutKind, config_message, shortcuts};
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 
-use super::{Integration, Outside};
+use super::{Integration, Outside, Report};
 use crate::dispatch::{Acting, ActionHandler};
 use crate::lane::{ACTION_TIMEOUT, Lane};
-use crate::shortcut::ShortcutRunner;
+use crate::shortcut::{ShortcutRunner, unquoted_path_with_space};
+
+const NAME: &str = "Shortcuts";
 
 pub struct ShortcutsIntegration {
     runner: Arc<dyn ShortcutRunner>,
@@ -25,15 +27,45 @@ pub struct ShortcutsIntegration {
 }
 
 impl ShortcutsIntegration {
-    /// None on an OS with no shortcut runner.
-    pub fn open(cfg: &Config, outside: &Outside) -> Option<Self> {
-        let runner = outside.os.shortcuts.clone()?;
+    /// On wherever the OS has a shortcut runner, with how many shortcuts; a `command` whose
+    /// program is an unquoted path with a space is a warning (named by id, never its target).
+    pub fn report(cfg: &Config, outside: &Outside) -> Report {
+        if outside.os.shortcuts.is_none() {
+            return Report::unavailable(NAME, "not supported on this OS yet");
+        }
         let list = shortcuts(cfg);
-        Some(Self {
+        let n = list.len();
+        let risky = list
+            .iter()
+            .filter(|s| s.kind == ShortcutKind::Command && unquoted_path_with_space(&s.target))
+            .map(|s| {
+                format!(
+                    "command shortcut {} runs an unquoted path with a space; quote the program",
+                    printable(&s.id, 32)
+                )
+            })
+            .collect();
+        Report::on(
+            NAME,
+            vec![format!("{n} shortcut{}", if n == 1 { "" } else { "s" })],
+        )
+        .with_warnings(risky)
+    }
+
+    /// Absent on an OS with no shortcut runner.
+    pub fn open(cfg: &Config, outside: &Outside) -> (Report, Option<Self>) {
+        let report = Self::report(cfg, outside);
+        report.log_warnings();
+        let Some(runner) = outside.os.shortcuts.clone() else {
+            return (report, None);
+        };
+        let list = shortcuts(cfg);
+        let integration = Self {
             handler: Arc::new(ShortcutsHandler::new(list.clone(), runner.clone())),
             runner,
             list,
-        })
+        };
+        (report, Some(integration))
     }
 }
 
@@ -125,7 +157,6 @@ mod tests {
     use super::super::{Internet, Os};
     use super::*;
     use bureau_core::config::parse;
-    use bureau_core::shortcuts::ShortcutKind;
     use std::path::Path;
 
     #[derive(Default)]
@@ -185,7 +216,52 @@ mod tests {
                 ..Os::none()
             },
         };
-        ShortcutsIntegration::open(&cfg, &outside)
+        let (report, got) = ShortcutsIntegration::open(&cfg, &outside);
+        assert_eq!(report.is_on(), got.is_some(), "{report:?}");
+        got
+    }
+
+    /// How many, and each risky `command` by id only (never its target).
+    #[test]
+    fn the_report_counts_shortcuts_and_names_risky_commands_by_id_only() {
+        let report = |text: &str, runner: bool| {
+            let outside = Outside {
+                dir: Path::new("."),
+                secret: &every_key,
+                internet: Internet::offline(),
+                os: Os {
+                    shortcuts: runner
+                        .then(|| Arc::new(Runner::default()) as Arc<dyn ShortcutRunner>),
+                    ..Os::none()
+                },
+            };
+            ShortcutsIntegration::report(&parse(text).unwrap(), &outside)
+        };
+        assert_eq!(
+            report("", false),
+            Report::unavailable("Shortcuts", "not supported on this OS yet")
+        );
+        let r = report(
+            r#"[[shortcuts]]
+id = "bad"
+kind = "command"
+target = 'C:\Program Files\X\x.exe --a'
+[[shortcuts]]
+id = "good"
+kind = "command"
+target = '"C:\Program Files\X\x.exe" --a'
+[[shortcuts]]
+id = "app"
+kind = "app"
+target = 'C:\Program Files\X\x.exe'
+"#,
+            true,
+        );
+        assert_eq!(r.lines, ["3 shortcuts"]);
+        assert_eq!(
+            r.warnings,
+            ["command shortcut bad runs an unquoted path with a space; quote the program"]
+        );
     }
 
     #[test]

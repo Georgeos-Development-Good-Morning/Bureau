@@ -3,11 +3,15 @@
 //!
 //! Each has the same small interface. `open` is given the typed config (the section readers of
 //! `bureau_core::config`) and what it needs from outside (`Outside`: the config folder, secrets
-//! by name, the internet doors, the OS's providers) and returns nothing when that kind is not
-//! configured or not available here, else a live integration (`Integration`) offering its
-//! feeds, what it adds to `hello` beyond them, and, if it takes actions, the handler for its
-//! `ActionKind` with its own throttle. The assembly (bureau-runtime) is a list of these; the
-//! router (`crate::dispatch`) sends each action to the handler of its kind.
+//! by name, the internet doors, the OS's providers) and returns its `Report` — on, or absent
+//! with the reason (not configured, or not available on this computer), and the lines saying
+//! what it does — with, when it is on, a live integration (`Integration`) offering its feeds,
+//! what it adds to `hello` beyond them, and, if it takes actions, the handler for its
+//! `ActionKind` with its own throttle. Each `open` starts with its kind's `report`, which reads
+//! and decides but builds and starts nothing, so `bureau doctor` prints the companion's own
+//! decisions without waking a light or reading the Claude spool away. The assembly
+//! (bureau-runtime) is a list of these; the router (`crate::dispatch`) sends each action to the
+//! handler of its kind.
 //!
 //! Everything an integration builds once (sources with their caches and backoff, a handler's
 //! rate limits and stuck-worker lanes, a feed's refresher) lives as long as it does, so a board
@@ -161,10 +165,78 @@ pub struct Outside<'a> {
     pub os: Os,
 }
 
-/// The notes a section reader left, in the log (`bureau doctor` shows them too).
-fn log_notes(notes: Vec<String>) {
-    for note in notes {
-        tracing::warn!("{note}");
+/// Whether an integration runs, as its report says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum State {
+    On,
+    /// config.toml doesn't ask for it.
+    NotConfigured,
+    /// Asked for, but this computer can't run it: no provider on this OS, a key not saved,
+    /// nothing usable in its settings, no internet door.
+    Unavailable,
+}
+
+/// What opening an integration decided, in words a person reads (`bureau doctor`, the log, the
+/// tray app's `Running::integrations`): whether it runs and why not, what it does (each light
+/// and how it is reached), and what a bad value in its section turned off or left out. Never a
+/// secret's value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Report {
+    /// The integration's name as a person reads it ("Lights").
+    pub name: &'static str,
+    pub state: State,
+    /// What it does, or why it is absent; one line each.
+    pub lines: Vec<String>,
+    /// What its section readers left out or turned off (logged by `open`).
+    pub warnings: Vec<String>,
+}
+
+impl Report {
+    pub fn on(name: &'static str, lines: Vec<String>) -> Self {
+        Self::new(name, State::On, lines)
+    }
+
+    pub fn not_configured(name: &'static str, why: impl Into<String>) -> Self {
+        Self::new(name, State::NotConfigured, vec![why.into()])
+    }
+
+    pub fn unavailable(name: &'static str, why: impl Into<String>) -> Self {
+        Self::new(name, State::Unavailable, vec![why.into()])
+    }
+
+    pub fn new(name: &'static str, state: State, lines: Vec<String>) -> Self {
+        Self {
+            name,
+            state,
+            lines,
+            warnings: Vec::new(),
+        }
+    }
+
+    pub fn with_warnings(mut self, warnings: Vec<String>) -> Self {
+        self.warnings = warnings;
+        self
+    }
+
+    pub fn is_on(&self) -> bool {
+        self.state == State::On
+    }
+
+    /// Unavailable after all, for `why` (logged): `open`'s word when building failed after the
+    /// report said on (an internet door that couldn't be made, a source with nothing to show).
+    fn failed(mut self, why: impl Into<String>) -> Self {
+        let why = why.into();
+        tracing::warn!("{} is off: {why}", self.name);
+        self.state = State::Unavailable;
+        self.lines = vec![why];
+        self
+    }
+
+    /// The warnings, in the log: `open` says them at start-up, `bureau doctor` prints them.
+    fn log_warnings(&self) {
+        for note in &self.warnings {
+            tracing::warn!("{note}");
+        }
     }
 }
 

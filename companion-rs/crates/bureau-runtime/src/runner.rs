@@ -130,6 +130,7 @@ async fn run_loop(
         stats = open_stats() => Assembly::new(stats, &cfg, dir),
         () = cancel.cancelled() => return Stopped::Cancelled,
     };
+    report.integrations(assembly.reports().to_vec());
     // The Status page asks the lights themselves (the one reader of their `link`).
     if let Some(lights) = assembly.lights() {
         telemetry.set_lights(Arc::new(move || lights.statuses()));

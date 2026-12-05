@@ -87,8 +87,10 @@ async fn a_tap_runs_the_configured_shortcut_and_is_answered() {
             ..Os::none()
         },
     };
-    let shortcuts = ShortcutsIntegration::open(&cfg, &outside).unwrap();
-    let media = MediaIntegration::open(&cfg, &outside, signal.clone()).unwrap();
+    let shortcuts = ShortcutsIntegration::open(&cfg, &outside).1.unwrap();
+    let media = MediaIntegration::open(&cfg, &outside, signal.clone())
+        .1
+        .unwrap();
     let list: [&dyn Integration; 2] = [&media, &shortcuts];
     let feeds = FeedSet::with_refreshers(list.iter().flat_map(|i| i.feeds()).collect());
     let config = shortcuts.config();

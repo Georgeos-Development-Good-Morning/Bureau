@@ -16,12 +16,14 @@ use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use governor::{DefaultDirectRateLimiter, Quota};
 
-use super::{Integration, Outside};
+use super::{Integration, Outside, Report};
 use crate::dispatch::{Acting, ActionHandler};
 use crate::github::{Github, GithubConfig, GithubFeed};
 use crate::lane::{ACTION_TIMEOUT, Lane};
 use crate::shortcut::UrlOpener;
 use crate::web::Service;
+
+const NAME: &str = "GitHub";
 
 pub struct GithubIntegration {
     github: Arc<Github>,
@@ -29,30 +31,26 @@ pub struct GithubIntegration {
 }
 
 impl GithubIntegration {
-    /// `[github]` with a token (looked up only when the section is there); None otherwise, as in
-    /// Python (no `github` capability). Anything wrong with the settings is logged here.
-    pub fn open(cfg: &Config, outside: &Outside) -> Option<Self> {
-        let mut notes = Vec::new();
-        let section = cfg.github(&mut notes);
-        let Some(section) = section else {
-            super::log_notes(notes);
-            return None;
+    /// On with `[github]` and a token (looked up only when the section is there), with what it
+    /// reads. Only whether the token is saved is said.
+    pub fn report(cfg: &Config, outside: &Outside) -> Report {
+        plan(cfg, outside).0
+    }
+
+    /// `[github]` with a token; absent otherwise, as in Python (no `github` capability).
+    /// Anything wrong with the settings is logged here.
+    pub fn open(cfg: &Config, outside: &Outside) -> (Report, Option<Self>) {
+        let (report, config) = plan(cfg, outside);
+        report.log_warnings();
+        let Some(config) = config else {
+            return (report, None);
         };
-        let config =
-            GithubConfig::from_section(section, (outside.secret)(secrets::GITHUB.name), &mut notes);
-        super::log_notes(notes);
-        if config.token.is_empty() {
-            return None;
-        }
         match outside.internet.web(Service::Github) {
-            Ok((web, clock)) => Some(Self::of(
-                Arc::new(Github::new(config, web, clock)),
-                outside.os.urls.clone(),
-            )),
-            Err(why) => {
-                tracing::warn!("GitHub is off: {why}");
-                None
+            Ok((web, clock)) => {
+                let github = Arc::new(Github::new(config, web, clock));
+                (report, Some(Self::of(github, outside.os.urls.clone())))
             }
+            Err(why) => (report.failed(why), None),
         }
     }
 
@@ -146,6 +144,39 @@ impl ActionHandler for GithubHandler {
     }
 }
 
+/// The one decision `report` and `open` share: the report, and the settings when it is on.
+fn plan(cfg: &Config, outside: &Outside) -> (Report, Option<GithubConfig>) {
+    let mut notes = Vec::new();
+    let Some(section) = cfg.github(&mut notes) else {
+        let off = if notes.is_empty() {
+            Report::not_configured(NAME, "not configured ([github] in config.toml)")
+        } else {
+            Report::unavailable(NAME, "off: a bad value in its settings (see the warning)")
+        };
+        return (off.with_warnings(notes), None);
+    };
+    let config =
+        GithubConfig::from_section(section, (outside.secret)(secrets::GITHUB.name), &mut notes);
+    if config.token.is_empty() {
+        let off = Report::unavailable(NAME, format!("no {} saved", secrets::GITHUB.label));
+        return (off.with_warnings(notes), None);
+    }
+    let n = config.repos.len();
+    let line = format!(
+        "{n} repositor{}{}",
+        if n == 1 { "y" } else { "ies" },
+        if config.show_contributions {
+            ", and the year's contributions"
+        } else {
+            ""
+        }
+    );
+    (
+        Report::on(NAME, vec![line]).with_warnings(notes),
+        Some(config),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::testing::{act, caps, outside, silent};
@@ -171,7 +202,9 @@ mod tests {
             built.set(true);
             silent()
         });
-        let got = GithubIntegration::open(&cfg, &outside(Path::new("."), &secret, internet));
+        let (report, got) =
+            GithubIntegration::open(&cfg, &outside(Path::new("."), &secret, internet));
+        assert_eq!(report.is_on(), got.is_some(), "{report:?}");
         (got, asked.get(), built.get())
     }
 
@@ -193,11 +226,41 @@ mod tests {
         assert_eq!(caps(&some), ["github"]);
         assert_eq!(some.handler().unwrap().kind(), ActionKind::Github);
         let cfg = parse("[github]\n").unwrap();
-        let no_client = GithubIntegration::open(
+        let (report, no_client) = GithubIntegration::open(
             &cfg,
             &outside(Path::new("."), &|_| Token::new("t"), Internet::offline()),
         );
         assert!(no_client.is_none(), "no HTTPS client: no GitHub, no crash");
+        assert_eq!(report, Report::unavailable("GitHub", "offline"));
+    }
+
+    #[test]
+    fn the_report_says_what_it_reads_or_why_it_is_off() {
+        let report = |text: &str, token: &str| {
+            let secret = |_: &str| Token::new(token);
+            GithubIntegration::report(
+                &parse(text).unwrap(),
+                &outside(Path::new("."), &secret, Internet::offline()),
+            )
+        };
+        assert_eq!(
+            report("", "SENTINEL"),
+            Report::not_configured("GitHub", "not configured ([github] in config.toml)")
+        );
+        let none = report("[github]\n", "");
+        assert_eq!(none.state, super::super::State::Unavailable);
+        assert_eq!(none.lines, ["no GitHub token saved"]);
+        assert_eq!(none.warnings.len(), 1, "the reader's note: {none:?}");
+        let on = report("[github]\nrepos = [\"a/b\", \"c/d\"]\n", "SENTINEL");
+        assert!(on.is_on());
+        assert_eq!(on.lines, ["2 repositories, and the year's contributions"]);
+        assert!(!format!("{on:?}").contains("SENTINEL"));
+        let left_out = report("[github]\nrepos = [\"x\"]\n", "t");
+        assert_eq!(
+            left_out.lines,
+            ["0 repositories, and the year's contributions"]
+        );
+        assert_eq!(left_out.warnings.len(), 1, "{left_out:?}");
     }
 
     #[derive(Default)]
@@ -242,7 +305,7 @@ mod tests {
                 Internet::offline().with_web(|_| silent()),
             )
         };
-        let integration = GithubIntegration::open(&cfg, &outside).unwrap();
+        let integration = GithubIntegration::open(&cfg, &outside).1.unwrap();
         integration
             .github
             .list_pr_for_test("r0:41", "octo/demo", 41);

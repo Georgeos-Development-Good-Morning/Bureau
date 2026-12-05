@@ -70,6 +70,20 @@ fn silent() -> Plumbing {
 /// An assembly over `text` in `dir`: every secret set (or none), doors that answer nothing, a
 /// player and a shortcut runner if asked for.
 fn assembly(text: &str, dir: &Path, keys: bool, media: bool, runner: bool) -> Assembly {
+    with_outside(text, dir, keys, media, runner, |cfg, outside| {
+        Assembly::with(None, cfg, outside)
+    })
+}
+
+/// `f` over `text` and the outside `assembly` describes.
+fn with_outside<R>(
+    text: &str,
+    dir: &Path,
+    keys: bool,
+    media: bool,
+    runner: bool,
+    f: impl FnOnce(&Config, &Outside) -> R,
+) -> R {
     let cfg = parse(text).unwrap();
     let secret = move |_: &str| Token::new(if keys { "k" } else { "" });
     let outside = Outside {
@@ -85,7 +99,7 @@ fn assembly(text: &str, dir: &Path, keys: bool, media: bool, runner: bool) -> As
             ..Os::none()
         },
     };
-    Assembly::with(None, &cfg, &outside)
+    f(&cfg, &outside)
 }
 
 /// What `hello` says (as the reconnect loop puts it together).
@@ -401,4 +415,48 @@ fn the_shortcuts_config_goes_first_and_the_status_page_gets_the_lights() {
     assert!(without.lights().is_none());
     assert!(without.parts().extras.config.is_none());
     assert_eq!(hello_caps(&without), Vec::<&str>::new());
+}
+
+/// The assembly's reports are the integrations' own `report`s (what `bureau doctor` prints), in
+/// `hello`'s order, one per kind whether or not it is on; an integration is in exactly when its
+/// report says on.
+#[test]
+fn the_assembly_reports_what_the_dry_reports_say_for_every_config() {
+    for (name, text) in CONFIGS {
+        for (keys, media, runner) in [
+            (true, true, true),
+            (false, false, false),
+            (true, false, true),
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let (opened, dry, count) =
+                with_outside(text, dir.path(), keys, media, runner, |cfg, o| {
+                    let asm = Assembly::with(None, cfg, o);
+                    (
+                        asm.reports().to_vec(),
+                        reports(cfg, o),
+                        asm.integrations.len(),
+                    )
+                });
+            assert_eq!(
+                opened, dry,
+                "{name} (keys {keys}, media {media}, runner {runner})"
+            );
+            let names: Vec<_> = opened.iter().map(|r| r.name).collect();
+            assert_eq!(
+                names,
+                [
+                    "Media",
+                    "Lights",
+                    "Claude",
+                    "Transit",
+                    "GitHub",
+                    "Countdowns",
+                    "Uptime",
+                    "Shortcuts"
+                ]
+            );
+            assert_eq!(opened.iter().filter(|r| r.is_on()).count(), count, "{name}");
+        }
+    }
 }

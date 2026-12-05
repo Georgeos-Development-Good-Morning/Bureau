@@ -18,11 +18,13 @@ use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use governor::{DefaultDirectRateLimiter, Quota};
 
-use super::{Integration, Outside};
+use super::{Integration, Outside, Report};
 use crate::dispatch::{Acting, ActionHandler};
 use crate::flash::FlashLights;
 use crate::lane::{ACTION_TIMEOUT, Lane};
 use crate::lights::Lights;
+
+const NAME: &str = "Claude";
 
 pub struct ClaudeIntegration {
     claude: Arc<Claude>,
@@ -31,17 +33,48 @@ pub struct ClaudeIntegration {
 }
 
 impl ClaudeIntegration {
-    /// None unless `[claude] enabled = true` (the boolean). Starts the tracker: the hooks write
-    /// to its spool from now on. `lights` are the configured lights its `flash_lights` name.
-    pub fn open(cfg: &Config, outside: &Outside, lights: Option<Arc<Lights>>) -> Option<Self> {
+    /// On when `[claude] enabled = true` (the boolean), with the lights it flashes. Reads
+    /// nothing from the spool and makes no folder.
+    pub fn report(cfg: &Config, outside: &Outside) -> Report {
         let config = ClaudeConfig::from_config(&cfg.rest, outside.dir);
         if !config.enabled {
-            return None;
+            return Report::not_configured(
+                NAME,
+                "off ([claude] enabled = true in config.toml turns it on)",
+            );
         }
+        let mut lines = vec!["on: the agent sessions Claude Code's hooks record".to_string()];
+        if !config.flash_lights.is_empty() {
+            let ids: Vec<String> = config
+                .flash_lights
+                .iter()
+                .map(|id| printable(id, 32))
+                .collect();
+            lines.push(format!(
+                "flashes {} when a session needs you",
+                ids.join(", ")
+            ));
+        }
+        Report::on(NAME, lines)
+    }
+
+    /// Absent unless `[claude] enabled = true`. Starts the tracker: the hooks write to its
+    /// spool from now on. `lights` are the configured lights its `flash_lights` name.
+    pub fn open(
+        cfg: &Config,
+        outside: &Outside,
+        lights: Option<Arc<Lights>>,
+    ) -> (Report, Option<Self>) {
+        let report = Self::report(cfg, outside);
+        report.log_warnings();
+        if !report.is_on() {
+            return (report, None);
+        }
+        let config = ClaudeConfig::from_config(&cfg.rest, outside.dir);
         let flash = FlashLights::new(lights, config.flash_lights.clone(), config.usage_alert_pct);
         let claude = Arc::new(Claude::new(config, outside.os.focus.clone()));
         claude.start();
-        Some(Self::of(claude, flash))
+        (report, Some(Self::of(claude, flash)))
     }
 
     /// Over a tracker built some other way.
@@ -136,7 +169,36 @@ mod tests {
 
     fn open(dir: &std::path::Path, text: &str) -> Option<ClaudeIntegration> {
         let cfg = parse(text).unwrap();
-        ClaudeIntegration::open(&cfg, &outside(dir, &no_key, Internet::offline()), None)
+        ClaudeIntegration::open(&cfg, &outside(dir, &no_key, Internet::offline()), None).1
+    }
+
+    #[test]
+    fn the_report_says_on_with_the_lights_it_flashes_or_how_to_turn_it_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let report = |text: &str| {
+            let cfg = parse(text).unwrap();
+            ClaudeIntegration::report(&cfg, &outside(dir.path(), &no_key, Internet::offline()))
+        };
+        assert_eq!(
+            report("[claude]\nenabled = 1\n"),
+            Report::not_configured(
+                "Claude",
+                "off ([claude] enabled = true in config.toml turns it on)"
+            )
+        );
+        let on = report("[claude]\nenabled = true\nflash_lights = [\"desk\", \"tv\"]\n");
+        assert!(on.is_on());
+        assert_eq!(
+            on.lines,
+            [
+                "on: the agent sessions Claude Code's hooks record",
+                "flashes desk, tv when a session needs you"
+            ]
+        );
+        assert!(
+            !dir.path().join("claude-spool").exists(),
+            "the report makes no spool"
+        );
     }
 
     #[test]

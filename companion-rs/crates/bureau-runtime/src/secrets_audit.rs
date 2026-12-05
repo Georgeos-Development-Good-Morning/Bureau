@@ -429,10 +429,15 @@ async fn app_github_uptime(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
                 }),
             os: Os::none(),
         };
-        let transit =
-            TransitIntegration::open(&cfg, &outside).expect("the Transit app source is made");
-        let github = GithubIntegration::open(&cfg, &outside).expect("the GitHub source is made");
-        let uptime = UptimeIntegration::open(&cfg, &outside).expect("the uptime source is made");
+        let transit = TransitIntegration::open(&cfg, &outside)
+            .1
+            .expect("the Transit app source is made");
+        let github = GithubIntegration::open(&cfg, &outside)
+            .1
+            .expect("the GitHub source is made");
+        let uptime = UptimeIntegration::open(&cfg, &outside)
+            .1
+            .expect("the uptime source is made");
         feeds_of(&[&transit, &github, &uptime])
     };
     let board = session_for(feeds, token, 3).await;
@@ -467,7 +472,9 @@ async fn stm(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
             }),
             os: Os::none(),
         };
-        let stm = TransitIntegration::open(&cfg, &outside).expect("the STM source is made");
+        let stm = TransitIntegration::open(&cfg, &outside)
+            .1
+            .expect("the STM source is made");
         feeds_of(&[&stm])
     };
     let board = session_for(feeds, token, 2).await;
@@ -504,8 +511,9 @@ async fn calendar(say: Say) -> Run {
             }),
             os: Os::none(),
         };
-        let countdowns =
-            CountdownsIntegration::open(&cfg, &outside).expect("the countdowns source is made");
+        let countdowns = CountdownsIntegration::open(&cfg, &outside)
+            .1
+            .expect("the countdowns source is made");
         feeds_of(&[&countdowns])
     };
     let board = session_for(feeds, token, 2).await;

@@ -40,11 +40,15 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   a Feed (`bureau-core/src/feed.rs` and the source in `bureau-providers`) and a check in
   `companion-rs/crates/bureau-mock-board/src/checks.rs` (`CHECKS`).
 - A new integration (Rust): `bureau-providers/src/integration/<kind>.rs` with
-  `open(config, outside) -> Option<Self>` and `impl Integration` (its feeds with their
-  refreshers, capabilities beyond them, the handler of its `ActionKind` with its own throttle on
-  a `lane::Lane`), and one line in the list of `Assembly::with` (`bureau-runtime/src/assemble.rs`,
-  in `hello`'s order). Its handler looks the board's id up in the companion's own config or state
-  and refuses any other; a kind with no handler is "not supported" by the router.
+  `report(config, outside) -> Report` (on, or why absent: not configured / unavailable here, and
+  what it does; reads and decides, builds and starts nothing), `open(config, outside) ->
+  (Report, Option<Self>)` that starts from that report, and `impl Integration` (its feeds with
+  their refreshers, capabilities beyond them, the handler of its `ActionKind` with its own
+  throttle on a `lane::Lane`); one line in the list of `Assembly::with` and one in `reports`
+  (`bureau-runtime/src/assemble.rs`, in `hello`'s order); `bureau doctor` prints the report, so
+  it needs no lines of its own there. A test per integration: config → report. Its handler
+  looks the board's id up in the companion's own config or state and refuses any other; a kind
+  with no handler is "not supported" by the router.
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
   `UI_TAB_*`, a line in `PAGES[]` (`ui_nav.c`), and the three build source lists.
 - A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are

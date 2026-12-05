@@ -19,7 +19,7 @@ use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use governor::{DefaultDirectRateLimiter, DefaultKeyedRateLimiter, Quota};
 
-use super::{Integration, Outside};
+use super::{Integration, Outside, Report, State};
 use crate::dispatch::{Acting, ActionHandler};
 use crate::govee_cloud::{GoveeCloud, SceneCloud};
 use crate::lane::{ACTION_TIMEOUT, Lane};
@@ -44,6 +44,8 @@ fn write_quota() -> Quota {
     Quota::per_second(NonZeroU32::MIN).allow_burst(NonZeroU32::new(WRITE_BURST).unwrap())
 }
 
+const NAME: &str = "Lights";
+
 pub struct LightsIntegration {
     lights: Arc<Lights>,
     refresh: Refresher,
@@ -51,11 +53,66 @@ pub struct LightsIntegration {
 }
 
 impl LightsIntegration {
-    /// None when no configured light is usable here (no `lights` capability then). Built once:
-    /// the lights' sockets and what they have heard outlive a session.
-    pub fn open(cfg: &Config, outside: &Outside) -> Option<Self> {
+    /// Each configured light and how it is reached, or why it isn't used; on when one is
+    /// usable. Nothing is sent and no Bluetooth is touched (no scan): `bureau doctor` must not
+    /// wake lights or answer for the running companion. A scan's multicast route is said too.
+    pub fn report(cfg: &Config, _outside: &Outside) -> Report {
         let (configs, skipped) = cfg.lights();
-        super::log_notes(skipped);
+        if configs.is_empty() && skipped.is_empty() {
+            return Report::not_configured(NAME, "none configured");
+        }
+        let (mut lines, mut usable, mut scanned) = (Vec::new(), false, false);
+        for c in &configs {
+            let mut c = c.clone();
+            let how = match crate::lights::reach(&mut c) {
+                Ok(how) => {
+                    usable = true;
+                    scanned |= c.kind == "govee" && c.ip.is_empty();
+                    how
+                }
+                Err(why) => format!("not usable: {why}"),
+            };
+            lines.push(format!("{}: {how}", printable(&c.id, 32)));
+        }
+        if scanned {
+            let mine = crate::govee::local_ipv4s();
+            lines.push(format!(
+                "the scan goes out from {}",
+                if mine.is_empty() {
+                    "no home-network address (nothing will be found)".into()
+                } else {
+                    mine.iter()
+                        .map(ToString::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            ));
+            lines.push(
+                "a VPN such as Tailscale can capture multicast: if a light stays unreachable, give it an ip in config.toml"
+                    .into(),
+            );
+        }
+        if lines.is_empty() {
+            lines.push("none usable".into());
+        }
+        let state = if usable {
+            State::On
+        } else {
+            State::Unavailable
+        };
+        Report::new(NAME, state, lines)
+            .with_warnings(skipped.iter().map(|w| printable(w, 160)).collect())
+    }
+
+    /// Absent when no configured light is usable here (no `lights` capability then). Built
+    /// once: the lights' sockets and what they have heard outlive a session.
+    pub fn open(cfg: &Config, outside: &Outside) -> (Report, Option<Self>) {
+        let report = Self::report(cfg, outside);
+        report.log_warnings();
+        if !report.is_on() {
+            return (report, None);
+        }
+        let (configs, _) = cfg.lights();
         // Groups, order and hiding; config::parse already refused a bad layout, so the default
         // here (no groups) is only for a Config built some other way.
         let layout = bureau_core::light_layout::of_rest(&cfg.rest)
@@ -67,7 +124,10 @@ impl LightsIntegration {
             bureau_core::light_layout::config_path(outside.dir),
             govee_cloud(cfg, outside),
         );
-        Self::of(Arc::new(lights))
+        match Self::of(Arc::new(lights)) {
+            Some(lights) => (report, Some(lights)),
+            None => (report.failed("no light is usable"), None),
+        }
     }
 
     /// Over lights built some other way (other kinds, other ports); None when there are none.
@@ -237,7 +297,97 @@ mod tests {
 
     fn open(text: &str) -> Option<LightsIntegration> {
         let cfg = parse(text).unwrap();
-        LightsIntegration::open(&cfg, &outside(Path::new("."), &no_key, Internet::offline()))
+        LightsIntegration::open(&cfg, &outside(Path::new("."), &no_key, Internet::offline())).1
+    }
+
+    fn report(text: &str) -> Report {
+        let cfg = parse(text).unwrap();
+        LightsIntegration::report(&cfg, &outside(Path::new("."), &no_key, Internet::offline()))
+    }
+
+    /// Each light by id, how this build reaches it or why it doesn't, by the companion's own
+    /// rules (`lights::check` and the kinds' refusals): what `open` then builds.
+    #[test]
+    fn the_report_names_each_light_and_how_it_is_reached() {
+        assert_eq!(
+            report(""),
+            Report::not_configured("Lights", "none configured")
+        );
+        let r = report(
+            "[[lights]]\nid = \"tv\"\nkind = \"govee\"\nip = \"192.168.2.40\"\n\
+             [[lights]]\nid = \"lamp\"\nkind = \"govee\"\nip = \"lamp.local\"\n\
+             [[lights]]\nid = \"x\"\nkind = \"hue\"\n\
+             [[lights]]\nid = \"a\"\nkind = \"apple\"\n\
+             [[lights]]\nid = \"b\"\nkind = \"apple\"\nshortcut = \"Bed\"\n\
+             [[lights]]\nid = \"s\"\nkind = \"govee-ble\"\naddress = \"a4:c1:38:12:34:56\"\n\
+             [[lights]]\nid = \"t\"\nkind = \"govee-ble\"\naddress = \"A4:C1\"\n",
+        );
+        let ble = if cfg!(windows) {
+            "s: Govee over Bluetooth at A4:C1:38:12:34:56"
+        } else {
+            "s: Govee over Bluetooth: not supported on this OS yet"
+        };
+        assert_eq!(r.state, State::On);
+        assert_eq!(
+            r.lines,
+            [
+                "tv: Govee at 192.168.2.40",
+                "lamp: not usable: its ip is not an address",
+                "x: not usable: its kind \"hue\" is not govee, govee-ble or apple",
+                &format!("a: not usable: {}", bureau_core::lights::MISSING_SETTINGS),
+                "b: not usable: Apple Home shortcuts aren't supported by this companion yet (macOS, M3)",
+                ble,
+                "t: not usable: its address is not a Bluetooth address (A4:C1:38:12:34:56)",
+            ]
+        );
+        // The same verdicts as the lights `open` builds.
+        let cfg = parse(&format!(
+            "{DESK}[[lights]]\nid = \"b\"\nkind = \"apple\"\nshortcut = \"Bed\"\n"
+        ))
+        .unwrap();
+        let (r, lights) =
+            LightsIntegration::open(&cfg, &outside(Path::new("."), &no_key, Internet::offline()));
+        assert_eq!(
+            r.lines,
+            [
+                "desk: Govee at 127.0.0.1",
+                "b: not usable: Apple Home shortcuts aren't supported by this companion yet (macOS, M3)"
+            ]
+        );
+        assert_eq!(lights.unwrap().lights().ids(), ["desk"]);
+    }
+
+    /// Nothing usable: unavailable, with the reasons; an entry the reader left out is a warning.
+    #[test]
+    fn unusable_lights_are_unavailable_and_say_why() {
+        let r = report("[[lights]]\nid = \"x\"\nkind = \"govee\"\n");
+        assert_eq!(r.state, State::Unavailable);
+        assert_eq!(
+            r.lines,
+            [format!(
+                "x: not usable: {}",
+                bureau_core::lights::MISSING_SETTINGS
+            )]
+        );
+        let (r, none) = LightsIntegration::open(
+            &parse("[[lights]]\nid = \"x\"\nkind = \"govee\"\n").unwrap(),
+            &outside(Path::new("."), &no_key, Internet::offline()),
+        );
+        assert!(none.is_none() && r.state == State::Unavailable);
+        let r = report("[[lights]]\nkind = \"govee\"\nip = \"10.0.0.2\"\n");
+        assert_eq!(r.lines, ["none usable"]);
+        assert_eq!(r.warnings.len(), 1, "{r:?}");
+    }
+
+    /// A light found by scanning: where the scan goes out from, and the multicast trap. Lights set
+    /// up by address alone are never scanned for.
+    #[test]
+    fn a_scanned_light_explains_the_multicast_trap() {
+        let r = report(BY_DEVICE);
+        assert_eq!(r.lines[0], "desk: Govee, found by device id with a scan");
+        assert!(r.lines[1].starts_with("the scan goes out from "), "{r:?}");
+        assert!(r.lines[2].contains("Tailscale"), "{r:?}");
+        assert_eq!(report(DESK).lines, ["desk: Govee at 127.0.0.1"]);
     }
 
     #[test]

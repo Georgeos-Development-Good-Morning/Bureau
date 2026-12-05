@@ -5,30 +5,47 @@ use std::sync::Arc;
 use bureau_core::config::Config;
 use bureau_core::feed::{FeedSpec, Refresher, spec};
 
-use super::{Integration, Outside};
+use super::{Integration, Outside, Report};
 use crate::uptime::{Uptime, UptimeFeed};
+
+const NAME: &str = "Uptime";
 
 pub struct UptimeIntegration {
     source: Arc<Uptime>,
 }
 
 impl UptimeIntegration {
-    /// None when there are no sites (no HTTPS client is built then).
-    pub fn open(cfg: &Config, outside: &Outside) -> Option<Self> {
+    /// On with a site to check: how many.
+    pub fn report(cfg: &Config, _outside: &Outside) -> Report {
         let mut notes = Vec::new();
-        let sites = cfg.sites(&mut notes);
-        super::log_notes(notes);
-        if sites.is_empty() {
-            return None;
+        let n = cfg.sites(&mut notes).len();
+        let report = if n > 0 {
+            Report::on(
+                NAME,
+                vec![format!("{n} website{}", if n == 1 { "" } else { "s" })],
+            )
+        } else if notes.is_empty() {
+            Report::not_configured(NAME, "not configured ([[sites]] in config.toml)")
+        } else {
+            Report::unavailable(NAME, "no usable site (see the warning)")
+        };
+        report.with_warnings(notes)
+    }
+
+    /// Absent when there are no sites (no HTTPS client is built then).
+    pub fn open(cfg: &Config, outside: &Outside) -> (Report, Option<Self>) {
+        let report = Self::report(cfg, outside);
+        report.log_warnings();
+        if !report.is_on() {
+            return (report, None);
         }
+        let sites = cfg.sites(&mut Vec::new());
         match outside.internet.probe() {
-            Ok(probe) => Some(Self {
-                source: Arc::new(Uptime::new(sites, probe)),
-            }),
-            Err(why) => {
-                tracing::warn!("the uptime checks are off: {why}");
-                None
+            Ok(probe) => {
+                let source = Arc::new(Uptime::new(sites, probe));
+                (report, Some(Self { source }))
             }
+            Err(why) => (report.failed(why), None),
         }
     }
 }
@@ -75,7 +92,9 @@ mod tests {
             built.set(true);
             Ok(Arc::new(Always) as Arc<dyn Probe>)
         });
-        let got = UptimeIntegration::open(&cfg, &outside(Path::new("."), &no_key, internet));
+        let (report, got) =
+            UptimeIntegration::open(&cfg, &outside(Path::new("."), &no_key, internet));
+        assert_eq!(report.is_on(), got.is_some(), "{report:?}");
         (got, built.get())
     }
 
@@ -104,8 +123,30 @@ mod tests {
         let cfg = parse("[[sites]]\nurl = \"https://example.com\"\n").unwrap();
         assert!(
             UptimeIntegration::open(&cfg, &outside(Path::new("."), &no_key, Internet::offline()))
+                .1
                 .is_none(),
             "no client: no checks, no crash"
         );
+    }
+
+    #[test]
+    fn the_report_counts_the_sites_or_says_why_there_are_none() {
+        let report = |text: &str| {
+            UptimeIntegration::report(
+                &parse(text).unwrap(),
+                &outside(Path::new("."), &no_key, Internet::offline()),
+            )
+        };
+        assert_eq!(
+            report(""),
+            Report::not_configured("Uptime", "not configured ([[sites]] in config.toml)")
+        );
+        let two = report(
+            "[[sites]]\nurl = \"https://a.example\"\n[[sites]]\nurl = \"https://b.example\"\n",
+        );
+        assert_eq!(two.lines, ["2 websites"]);
+        let bad = report("[[sites]]\nname = \"no url\"\n");
+        assert_eq!(bad.state, super::super::State::Unavailable, "{bad:?}");
+        assert_eq!(bad.warnings.len(), 1);
     }
 }
