@@ -2,13 +2,14 @@
 //! after launch). It only looks: nothing is downloaded or run.
 
 use std::path::Path;
+use std::sync::Arc;
 
 use bureau_core::config;
 use bureau_core::releases::Release;
 use bureau_core::selfupdate::{self, UpdateError};
 use bureau_core::status::UpdateView;
 use bureau_core::text::printable;
-use tokio::runtime::Builder;
+use bureau_core::web::Web;
 
 /// The words for what `selfupdate::check` found. Nothing from GitHub is shown unclipped.
 pub fn update_view(found: Result<Option<Release>, UpdateError>, current: &str) -> UpdateView {
@@ -43,50 +44,37 @@ pub fn update_view(found: Result<Option<Release>, UpdateError>, current: &str) -
 
 /// Asks GitHub whether a newer installer exists. Only looks: nothing is downloaded or run.
 ///
-/// Runs on a thread and a small runtime of its own, both gone when it is done: the release
-/// lookup's `Get` is not `Sync`, so its future can't be spawned on the shared runtime, and the
-/// HTTP client and its connections have no reason to outlive the check.
+/// The files and the keychain are read on a blocking thread, and the HTTP client is made for
+/// this check alone: it and its connections have no reason to outlive it.
 pub async fn check_for_update(dir: &Path, current: &'static str) -> UpdateView {
     let dir = dir.to_path_buf();
-    let failed = |why: String| UpdateView {
-        state: "failed",
-        version: None,
-        message: format!("couldn't check for updates: {}", printable(&why, 160)),
-    };
-    let joined = tokio::task::spawn_blocking(move || {
-        match Builder::new_current_thread().enable_all().build() {
-            Ok(rt) => rt.block_on(look(&dir, current)),
-            Err(e) => failed(e.to_string()),
-        }
-    })
-    .await;
-    joined.unwrap_or_else(|_| UpdateView {
-        state: "failed",
-        version: None,
-        message: "couldn't check for updates: the check was interrupted".into(),
-    })
-}
-
-async fn look(dir: &Path, current: &str) -> UpdateView {
-    let cfg = match config::load(dir) {
-        Ok(c) => c,
-        Err(e) => return update_view(Err(UpdateError::Refused(e.to_string())), current),
-    };
-    let repo = bureau_core::updates::Settings::from_config(&cfg).repo;
-    let get = match bureau_cli::github_http::GithubHttp::new() {
-        Ok(g) => g,
-        Err(e) => return update_view(Err(UpdateError::Refused(e)), current),
-    };
     // The GitHub token: the repository is private, so its releases need it whether or not
     // config.toml has `[github]` (only the GitHub tab needs that section), the same rule as
-    // `bureau check-update` and `bureau self-update` (docs/SECURITY.md). The read is off the
-    // async threads.
-    let token = tokio::task::spawn_blocking(bureau_cli::github_token)
-        .await
-        .unwrap_or_default();
-    let skipped = selfupdate::load_state(dir)
-        .get("skipped")
-        .and_then(|v| v.as_str().map(str::to_string));
+    // `bureau check-update` and `bureau self-update` (docs/SECURITY.md).
+    let read = tokio::task::spawn_blocking(move || {
+        let cfg = config::load(&dir).map_err(|e| e.to_string())?;
+        let skipped = selfupdate::load_state(&dir)
+            .get("skipped")
+            .and_then(|v| v.as_str().map(str::to_string));
+        Ok::<_, String>((cfg, bureau_runtime::github_token(), skipped))
+    })
+    .await;
+    let (cfg, token, skipped) = match read {
+        Ok(Ok(read)) => read,
+        Ok(Err(e)) => return update_view(Err(UpdateError::Refused(e)), current),
+        Err(_) => {
+            return UpdateView {
+                state: "failed",
+                version: None,
+                message: "couldn't check for updates: the check was interrupted".into(),
+            };
+        }
+    };
+    let repo = bureau_core::updates::Settings::from_config(&cfg).repo;
+    let get: Web = match bureau_runtime::github_http::GithubHttp::new() {
+        Ok(g) => Arc::new(g),
+        Err(e) => return update_view(Err(UpdateError::Refused(e)), current),
+    };
     update_view(
         selfupdate::check(&get, &repo, &token, current, skipped.as_deref()).await,
         current,

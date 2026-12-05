@@ -17,15 +17,16 @@ use std::time::{Duration, Instant};
 
 use bureau_core::config;
 use bureau_core::config_view::ConfigView;
-use bureau_core::credentials;
 use bureau_core::keyring::CredentialStore;
 use bureau_core::keyring_windows::WinCredStore;
 use bureau_core::light_layout::LayoutEdit;
+use bureau_core::link::BoardLink;
 use bureau_core::secrets::Secrets;
 use bureau_core::settings::{self, Place, Redacted, SettingsView};
 use bureau_core::status::{
     self, DONE, Done, Live, Reply, StatusInput, StatusView, UpdateView, UsageView,
 };
+use bureau_core::telemetry::Snapshot;
 use serde_json::Value;
 use tauri::State;
 
@@ -35,6 +36,10 @@ use crate::update_check;
 /// without a companion, a registry or a window (`controls.rs` is the real one).
 pub trait Controls: Send + Sync {
     fn live(&self) -> Live;
+    /// The running companion's session and feeds, for the Status page (none: empty).
+    fn snapshot(&self) -> Snapshot {
+        Snapshot::default()
+    }
     /// What this process costs now (nothing known: `UsageView::default()`).
     fn usage(&self) -> UsageView {
         UsageView::default()
@@ -132,8 +137,11 @@ impl Gate {
     }
 }
 
+/// Whether the Board link has credentials to sign in with (the board of config.toml; the
+/// defaults when it can't be read).
 pub fn real_paired(dir: &std::path::Path) -> bool {
-    credentials::load(dir).is_ok()
+    let board = config::load(dir).map(|c| c.board).unwrap_or_default();
+    BoardLink::new(dir, &board).is_paired()
 }
 
 fn now() -> f64 {
@@ -162,7 +170,7 @@ impl<S: CredentialStore> Ctx<S> {
             dir: &self.dir,
             now: now(),
             update,
-            live: bureau_core::telemetry::snapshot(),
+            live: self.controls.snapshot(),
             usage: self.controls.usage(),
         })
     }

@@ -101,8 +101,9 @@ impl std::fmt::Display for Stopped {
     }
 }
 
-/// A started companion. Dropping it does not stop it: cancel the signal (or drop the Tokio
-/// runtime it runs on).
+/// A started companion; its clones watch the same one. Dropping it does not stop it: cancel the
+/// signal (or drop the Tokio runtime it runs on).
+#[derive(Clone)]
 pub struct Running {
     status: watch::Receiver<Status>,
     telemetry: Arc<Telemetry>,

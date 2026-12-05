@@ -366,7 +366,7 @@ fn assets_of(obj: &Value) -> Vec<&Value> {
 /// The release and any checksum assets still to be fetched (public url, api url).
 pub fn parse_release(
     obj: &Value,
-    pick_asset: &dyn Fn(&str) -> bool,
+    pick_asset: &(dyn Fn(&str) -> bool + Sync),
     want: &str,
 ) -> Result<(Release, Vec<(String, String)>), ReleaseError> {
     if !obj.is_object() {
@@ -460,7 +460,7 @@ pub fn parse_release(
 /// version first, the list's own order (newest first) between equal ones.
 fn pick<'a>(
     listing: &'a Value,
-    pick_asset: &dyn Fn(&str) -> bool,
+    pick_asset: &(dyn Fn(&str) -> bool + Sync),
     want: &str,
 ) -> Result<&'a Value, ReleaseError> {
     let Some(list) = listing.as_array() else {
@@ -533,7 +533,7 @@ pub async fn latest(
     get: &Web,
     repo: &str,
     token: &str,
-    pick_asset: &dyn Fn(&str) -> bool,
+    pick_asset: &(dyn Fn(&str) -> bool + Sync),
     want: &str,
 ) -> Result<Release, ReleaseError> {
     if !repo_ok(repo) {

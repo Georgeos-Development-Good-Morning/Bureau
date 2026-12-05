@@ -1,5 +1,5 @@
 # The tray app is its own workspace: Tauri's dependency tree (and its build scripts) stays out of
-# the companion's `cargo test --workspace`. It uses bureau-core and bureau-cli by path.
+# the companion's `cargo test --workspace`. It uses bureau-core, bureau-providers and bureau-runtime by path.
 # Built in WSL for x86_64-pc-windows-gnu (docs/adr/0006-tauri-build.md); see win-build.sh.
 [workspace]
 resolver = "3"

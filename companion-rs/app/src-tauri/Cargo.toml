@@ -29,7 +29,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 bureau-core = { path = "../../crates/bureau-core" }
-bureau-cli = { path = "../../crates/bureau-cli" }
+bureau-runtime = { path = "../../crates/bureau-runtime" }
 bureau-providers = { path = "../../crates/bureau-providers" }
 tauri = { version = "2", features = ["tray-icon"] }
 serde = { version = "1.0.229", features = ["derive"] }

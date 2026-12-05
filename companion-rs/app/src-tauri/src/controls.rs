@@ -77,6 +77,10 @@ impl Controls for AppControls {
         self.companion.live()
     }
 
+    fn snapshot(&self) -> bureau_core::telemetry::Snapshot {
+        self.companion.snapshot()
+    }
+
     fn usage(&self) -> UsageView {
         self.usage.view()
     }
@@ -131,7 +135,11 @@ mod tests {
     use std::sync::Mutex;
 
     fn ctx(dir: &Path, tag: &str) -> (Ctx<MemoryStore>, Arc<AppControls>) {
-        let runner: Runner = Arc::new(|_, _| Box::pin(std::future::pending::<String>()));
+        let runner: Runner = Arc::new(|dir, _, cancel| {
+            bureau_runtime::run_under_lock(&dir, cancel, |_, _, _, _| {
+                std::future::pending::<bureau_runtime::Stopped>()
+            })
+        });
         let controls = Arc::new(AppControls::with_delay(
             Companion::new(dir, runner, |_| {}),
             Autostart::at(&format!(
