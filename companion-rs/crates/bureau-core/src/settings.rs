@@ -778,7 +778,10 @@ repos = [\"x/y\"]  # mine
             ["stm", "transit", "github", "govee"]
         );
         let s = Secrets::new(
-            Some(Keyring::new(MemoryStore::default(), secrets::KEYRING_SERVICE)),
+            Some(Keyring::new(
+                MemoryStore::default(),
+                secrets::KEYRING_SERVICE,
+            )),
             |_| None,
         );
         let k = s.keyring().unwrap();

@@ -3,8 +3,8 @@
 use std::path::Path;
 
 use bureau_core::config::Config;
-use bureau_core::lock::{InstanceLock, LOCK_NAME};
 use bureau_core::keyring::CredentialStore;
+use bureau_core::lock::{InstanceLock, LOCK_NAME};
 use bureau_core::secrets::{SECRETS, Secrets, Source};
 use bureau_core::shortcuts::{Shortcut, ShortcutKind, shortcuts};
 use bureau_core::text::printable;
@@ -417,10 +417,22 @@ ip = \"10.0.0.2\"
             _ => None,
         };
         let text = secret_lines(&Secrets::new(Some(k), env)).join("\n");
-        assert!(text.contains("GitHub token   found (Credential Manager:"), "{text}");
-        assert!(text.contains("Govee API key  from $BUREAU_GOVEE_KEY"), "{text}");
-        assert!(text.contains("STM key        missing"), "only spaces: {text}");
-        assert!(text.contains("Transit key    missing"), "only spaces: {text}");
+        assert!(
+            text.contains("GitHub token   found (Credential Manager:"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Govee API key  from $BUREAU_GOVEE_KEY"),
+            "{text}"
+        );
+        assert!(
+            text.contains("STM key        missing"),
+            "only spaces: {text}"
+        );
+        assert!(
+            text.contains("Transit key    missing"),
+            "only spaces: {text}"
+        );
         assert!(!text.contains("SENTINEL"), "{text}");
         let none: Secrets<MemoryStore> = Secrets::new(None, |_| None);
         assert!(secret_lines(&none)[0].contains("no keychain support"));

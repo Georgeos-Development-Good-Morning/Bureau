@@ -184,13 +184,12 @@ mod tests {
         let ring = || Keyring::new(MemoryStore::default(), crate::secrets::KEYRING_SERVICE);
         // the keychain's record, with the certificate it names
         let k = ring();
-        k.set("board-token", &tls_record(&sha256_hex(&cert()))).unwrap();
+        k.set("board-token", &tls_record(&sha256_hex(&cert())))
+            .unwrap();
         let creds = load_with(dir.path(), &Secrets::new(Some(k), |_| None)).unwrap();
         assert_eq!(creds.token.expose(), "good-token");
         // a variable (trimmed) beats it; one of only spaces is not set
-        let env = |v: &'static str| {
-            move |n: &str| (n == "BUREAU_TOKEN").then(|| v.to_string())
-        };
+        let env = |v: &'static str| move |n: &str| (n == "BUREAU_TOKEN").then(|| v.to_string());
         let creds = load_with(dir.path(), &Secrets::new(Some(ring()), env(" env-token "))).unwrap();
         assert_eq!(creds.token.expose(), "env-token");
         assert!(matches!(

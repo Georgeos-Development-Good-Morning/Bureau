@@ -183,9 +183,7 @@ impl<S: CredentialStore> Secrets<S> {
     /// checks the value first (`settings::validate_secret`). A set variable still wins.
     pub fn save(&self, secret: &Secret, value: &str) -> std::io::Result<()> {
         let Some(keyring) = &self.keyring else {
-            return Err(std::io::Error::other(
-                "this OS has no keychain support yet",
-            ));
+            return Err(std::io::Error::other("this OS has no keychain support yet"));
         };
         let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         keyring.set(secret.keyring_user, value)
@@ -333,7 +331,10 @@ mod tests {
 
     #[test]
     fn the_variable_beats_the_keychain_and_both_are_trimmed() {
-        let s = with(&[("BUREAU_GITHUB_TOKEN", "  env-1 ")], &[("github-token", "kc-1")]);
+        let s = with(
+            &[("BUREAU_GITHUB_TOKEN", "  env-1 ")],
+            &[("github-token", "kc-1")],
+        );
         let (token, source) = s.find(&GITHUB).unwrap();
         assert_eq!(
             (token.expose(), source),
@@ -375,7 +376,11 @@ mod tests {
         let s = with(&[("BUREAU_TRANSIT_KEY", "env")], &[]);
         s.save(&TRANSIT, "kc-2").unwrap();
         assert_eq!(
-            s.keyring().unwrap().get("transit-app-api-key").unwrap().as_deref(),
+            s.keyring()
+                .unwrap()
+                .get("transit-app-api-key")
+                .unwrap()
+                .as_deref(),
             Some("kc-2")
         );
         assert_eq!(s.value(&TRANSIT).expose(), "env");
