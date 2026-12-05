@@ -28,20 +28,23 @@ use bureau_core::lights::LightConfig;
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::secrets::{KEYRING_SERVICE, SECRETS, Token, by_name};
 use bureau_core::session::{self, Extras, IgnoreBoard};
-use bureau_providers::countdowns::CountdownsFeed;
 use bureau_providers::govee::Ports;
 use bureau_providers::lights::{Lights, LightsFeed};
-use bureau_providers::transit::{TransitFeed, TransitRead};
-use bureau_providers::uptime::{Probe, UptimeFeed};
+use bureau_providers::uptime::Probe;
 use bureau_providers::web::{Clock, Service, SystemClock, WebError, WebGet, WebReply, WebRequest};
 use futures_util::{SinkExt, StreamExt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
-use crate::assemble::{countdowns_source, github_source, transit_source, uptime_source};
 use crate::github_http::{HttpClient, build_client};
 use crate::web_http::{HttpWeb, fetch_reply};
+use bureau_providers::integration::countdowns::CountdownsIntegration;
+use bureau_providers::integration::github::GithubIntegration;
+use bureau_providers::integration::lights::govee_cloud;
+use bureau_providers::integration::transit::TransitIntegration;
+use bureau_providers::integration::uptime::UptimeIntegration;
+use bureau_providers::integration::{Integration, Internet, Os, Outside};
 
 #[path = "../tests/common/fake_secrets.rs"]
 mod fake_secrets;
@@ -368,8 +371,12 @@ struct Run {
     heads: Vec<String>,
 }
 
-fn feeds_of(sources: Vec<Box<dyn Fn() -> Box<dyn Feed> + Send + Sync>>) -> FeedSet {
-    FeedSet::new(sources.into_iter().map(|f| spec(move || f())).collect())
+fn feeds_of(list: &[&dyn Integration]) -> FeedSet {
+    FeedSet::with_refreshers(list.iter().flat_map(|i| i.feeds()).collect())
+}
+
+fn feed_of(make: impl Fn() -> Box<dyn Feed> + Send + Sync + 'static) -> FeedSet {
+    FeedSet::new(vec![spec(make)])
 }
 
 /// The Transit app, GitHub and the uptime checks of one scenario in one session.
@@ -401,30 +408,34 @@ async fn app_github_uptime(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
         site_key_in_url()
     ))
     .unwrap();
-    let clock = || Arc::new(SystemClock::new()) as Arc<dyn Clock>;
-    let transit = transit_source(&cfg, dir.path(), &key_from(keys), &|service| {
-        let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, transit_port));
-        Ok((web, clock()))
-    });
-    let github = github_source(&cfg, &key_from(keys), &|service| {
-        let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, github_port));
-        Ok((web, clock()))
-    });
-    let uptime = uptime_source(&cfg, &|| {
-        Ok(Arc::new(crate::uptime_http::HttpProbe::new()?) as Arc<dyn Probe>)
-    });
-    let mut feeds: Vec<Box<dyn Fn() -> Box<dyn Feed> + Send + Sync>> = Vec::new();
-    let transit: Arc<dyn TransitRead> = transit.expect("the Transit app source is made");
-    feeds.push(Box::new(move || {
-        Box::new(TransitFeed::new(transit.clone()))
-    }));
-    let github = github.expect("the GitHub source is made");
-    feeds.push(Box::new(move || {
-        Box::new(bureau_providers::github::GithubFeed::new(github.clone()))
-    }));
-    let uptime = uptime.expect("the uptime source is made");
-    feeds.push(Box::new(move || Box::new(UptimeFeed::new(uptime.clone()))));
-    let board = session_for(feeds_of(feeds), token, 3).await;
+    let feeds = {
+        let clock = || Arc::new(SystemClock::new()) as Arc<dyn Clock>;
+        let secret = key_from(keys);
+        let outside = Outside {
+            dir: dir.path(),
+            secret: &secret,
+            internet: Internet::offline()
+                .with_web(|service| {
+                    let port = if service == Service::Github {
+                        github_port
+                    } else {
+                        transit_port
+                    };
+                    let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, port));
+                    Ok((web, clock()))
+                })
+                .with_probe(|| {
+                    Ok(Arc::new(crate::uptime_http::HttpProbe::new()?) as Arc<dyn Probe>)
+                }),
+            os: Os::none(),
+        };
+        let transit =
+            TransitIntegration::open(&cfg, &outside).expect("the Transit app source is made");
+        let github = GithubIntegration::open(&cfg, &outside).expect("the GitHub source is made");
+        let uptime = UptimeIntegration::open(&cfg, &outside).expect("the uptime source is made");
+        feeds_of(&[&transit, &github, &uptime])
+    };
+    let board = session_for(feeds, token, 3).await;
     let heads = [h1, h2, h3]
         .iter()
         .flat_map(|h| h.lock().unwrap().clone())
@@ -444,15 +455,21 @@ async fn stm(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
         parse("[transit]\nmetro = true\n[[transit.stops]]\nstop = \"52552\"\nroute = \"165\"\n")
             .unwrap();
     let dir = tempfile::tempdir().unwrap();
-    let source = transit_source(&cfg, dir.path(), &key_from(keys), &|service| {
-        assert_eq!(service, Service::Stm);
-        let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, port));
-        Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
-    })
-    .expect("the STM source is made");
-    let feeds = feeds_of(vec![Box::new(move || {
-        Box::new(TransitFeed::new(source.clone()))
-    })]);
+    let feeds = {
+        let secret = key_from(keys);
+        let outside = Outside {
+            dir: dir.path(),
+            secret: &secret,
+            internet: Internet::offline().with_web(|service| {
+                assert_eq!(service, Service::Stm);
+                let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, port));
+                Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
+            }),
+            os: Os::none(),
+        };
+        let stm = TransitIntegration::open(&cfg, &outside).expect("the STM source is made");
+        feeds_of(&[&stm])
+    };
     let board = session_for(feeds, token, 2).await;
     let heads = heads.lock().unwrap().clone();
     Run {
@@ -474,16 +491,23 @@ async fn calendar(say: Say) -> Run {
         site_key_in_url()
     ))
     .unwrap();
-    let source = countdowns_source(&cfg, &|| {
-        Ok((
-            Arc::new(crate::calendar_http::HttpCalendar::new()?) as Arc<dyn WebGet>,
-            Arc::new(SystemClock::new()) as Arc<dyn Clock>,
-        ))
-    })
-    .expect("the countdowns source is made");
-    let feeds = feeds_of(vec![Box::new(move || {
-        Box::new(CountdownsFeed::new(source.clone()))
-    })]);
+    let feeds = {
+        let no_secret = |_: &str| Token::new("");
+        let outside = Outside {
+            dir: std::path::Path::new("."),
+            secret: &no_secret,
+            internet: Internet::offline().with_calendars(|| {
+                Ok((
+                    Arc::new(crate::calendar_http::HttpCalendar::new()?) as Arc<dyn WebGet>,
+                    Arc::new(SystemClock::new()) as Arc<dyn Clock>,
+                ))
+            }),
+            os: Os::none(),
+        };
+        let countdowns =
+            CountdownsIntegration::open(&cfg, &outside).expect("the countdowns source is made");
+        feeds_of(&[&countdowns])
+    };
     let board = session_for(feeds, token, 2).await;
     let heads = heads.lock().unwrap().clone();
     Run {
@@ -536,7 +560,7 @@ async fn lights(answers: bool) -> Run {
     let _ = lights.handle("desk:on", &|| true);
     let _ = lights.handle("desk:rgb:FF7A00", &|| true);
     let l = lights.clone();
-    let feeds = feeds_of(vec![Box::new(move || Box::new(LightsFeed::new(l.clone())))]);
+    let feeds = feed_of(move || Box::new(LightsFeed::new(l.clone())));
     let board = session_for(feeds, token, 2).await;
     stop.store(true, std::sync::atomic::Ordering::Relaxed);
     let heads = seen.lock().unwrap().clone();
@@ -568,12 +592,20 @@ async fn govee_scenes(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
          sku = \"H6008\"\nip = \"127.0.0.1\"\n",
     )
     .unwrap();
-    let cloud = crate::assemble::govee_cloud_source(&cfg, &key_from(keys), &|service| {
-        assert_eq!(service, Service::Govee);
-        let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, port));
-        Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
-    })
-    .expect("the Govee cloud is made");
+    let cloud = {
+        let secret = key_from(keys);
+        let outside = Outside {
+            dir: std::path::Path::new("."),
+            secret: &secret,
+            internet: Internet::offline().with_web(|service| {
+                assert_eq!(service, Service::Govee);
+                let web: Arc<dyn WebGet> = Arc::new(Reroute::new(service, port));
+                Ok((web, Arc::new(SystemClock::new()) as Arc<dyn Clock>))
+            }),
+            os: Os::none(),
+        };
+        govee_cloud(&cfg, &outside).expect("the Govee cloud is made")
+    };
     let (configs, _) = bureau_core::lights::lights(&cfg.rest);
     let dead = UdpSocket::bind("127.0.0.1:0").unwrap();
     let control = dead.local_addr().unwrap().port();
@@ -604,7 +636,7 @@ async fn govee_scenes(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
                 .await;
     }
     let l = lights.clone();
-    let feeds = feeds_of(vec![Box::new(move || Box::new(LightsFeed::new(l.clone())))]);
+    let feeds = feed_of(move || Box::new(LightsFeed::new(l.clone())));
     let board = session_for(feeds, token, 2).await;
     let heads = heads.lock().unwrap().clone();
     Run {
