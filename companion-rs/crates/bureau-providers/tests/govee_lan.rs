@@ -202,8 +202,8 @@ fn every_kind_answers_the_board_in_the_same_words() {
     assert_eq!(answer("desk"), Err("failed"));
     assert_eq!(
         answer("desk:scene:s1"),
-        Err("not supported"),
-        "scenes are cloud (M4)"
+        Err("not configured"),
+        "scenes are cloud: no Govee key, no scenes"
     );
     assert_eq!(answer("tv:on"), Err("not found"));
     assert_eq!(
