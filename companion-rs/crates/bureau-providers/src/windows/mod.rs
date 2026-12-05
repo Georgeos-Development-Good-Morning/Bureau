@@ -1,5 +1,6 @@
 //! Stats through the Windows API.
 
+pub(crate) mod ble;
 mod d3dkmt;
 mod disk;
 pub mod focus;

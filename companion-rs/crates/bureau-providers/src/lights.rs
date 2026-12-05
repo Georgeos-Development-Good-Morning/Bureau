@@ -2,10 +2,10 @@
 //! about them (`payload`) and its taps (`handle`). What a kind of light can do, and how it is
 //! reached, is its adapter's business (`LightKind`).
 //!
-//! Kinds: `govee` (LAN, `govee.rs`), `govee-ble` and `apple`. The last two stay in the model but
-//! this build can't reach them: a Bluetooth light is listed as unreachable and answers
-//! "not supported" (M4); an Apple Home light is refused at start-up, as Python does on any OS
-//! but macOS (M3). Lights the companion can't find are never shown as off.
+//! Kinds: `govee` (LAN, `govee.rs`), `govee-ble` (Bluetooth, `govee_ble.rs`; on Windows only so
+//! far, elsewhere it is listed as unreachable and answers "not supported") and `apple` (refused
+//! at start-up, as Python does on any OS but macOS, M3). Lights the companion can't find are
+//! never shown as off.
 
 use std::num::NonZeroU32;
 use std::path::PathBuf;
@@ -139,6 +139,19 @@ impl LightKind for Unsupported {
 
     fn tap(&self, _c: &LightConfig, _req: &Request) -> Result<(), ActionError> {
         Err(ActionError::new("not supported"))
+    }
+}
+
+/// Bluetooth lights: through Windows' own Bluetooth where there is one; elsewhere this build
+/// can't reach them (M2 and M3 bring macOS and Linux).
+fn bluetooth_kind() -> Arc<dyn LightKind> {
+    #[cfg(windows)]
+    {
+        Arc::new(crate::govee_ble::GoveeBle::system())
+    }
+    #[cfg(not(windows))]
+    {
+        Arc::new(Unsupported::govee_ble())
     }
 }
 
@@ -533,7 +546,7 @@ impl Lights {
             configs,
             vec![
                 Arc::new(GoveeLan::new(ports)),
-                Arc::new(Unsupported::govee_ble()),
+                bluetooth_kind(),
                 Arc::new(Unsupported::apple()),
             ],
             layout,

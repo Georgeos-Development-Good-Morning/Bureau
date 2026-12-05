@@ -98,7 +98,10 @@ fn lights_lines(cfg: &Config) -> Vec<String> {
             "govee" if !c.ip.is_empty() => format!("Govee at {}", printable(&c.ip, 45)),
             "govee" if !c.device.is_empty() => "Govee, found by device id with a scan".into(),
             "govee" => "Govee with no ip or device: not usable".into(),
-            "govee-ble" => "Govee over Bluetooth: not supported by this build yet".into(),
+            "govee-ble" if cfg!(windows) => {
+                format!("Govee over Bluetooth at {}", printable(&c.address, 17))
+            }
+            "govee-ble" => "Govee over Bluetooth: not supported on this OS yet".into(),
             "apple" => "Apple Home: not supported by this build yet".into(),
             other => format!("unknown kind {}: not usable", printable(other, 24)),
         };
