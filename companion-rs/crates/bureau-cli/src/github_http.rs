@@ -1,4 +1,4 @@
-//! The one door to GitHub (releases.py `http_get`): `releases::Get` over reqwest.
+//! The door to GitHub's releases (releases.py `http_get`): `web::WebGet` over reqwest.
 //!
 //! Unlike the board, GitHub is on the internet, so the system's proxy is honoured. What is held
 //! the same: https only, GitHub's hosts only (also after a redirect), TLS verified against the
@@ -7,7 +7,8 @@
 
 use std::time::Duration;
 
-use bureau_core::releases::{self, Fetched, Get, GetError};
+use bureau_core::releases;
+use bureau_core::web::{WebError, WebGet};
 use reqwest::redirect::Policy;
 
 const USER_AGENT: &str = concat!("bureau/", env!("CARGO_PKG_VERSION"));
@@ -19,6 +20,8 @@ pub(crate) type HttpClient = reqwest::Client;
 
 pub struct GithubHttp {
     client: reqwest::Client,
+    /// The runtime this door was made on, for a caller on a plain thread of no runtime's own.
+    runtime: Option<tokio::runtime::Handle>,
 }
 
 fn redirect_allowed(url: &reqwest::Url, hops: usize) -> bool {
@@ -72,13 +75,16 @@ impl GithubHttp {
     pub fn new() -> Result<Self, String> {
         let client = build_client(github_only_policy())
             .map_err(|e| format!("couldn't set up the HTTPS client: {}", e.without_url()))?;
-        Ok(Self { client })
+        Ok(Self {
+            client,
+            runtime: tokio::runtime::Handle::try_current().ok(),
+        })
     }
 }
 
-fn failed(e: reqwest::Error) -> GetError {
+fn failed(e: reqwest::Error) -> WebError {
     let e = e.without_url(); // nothing in an error text should carry an address or a token
-    GetError::Failed(if e.is_timeout() {
+    WebError::Failed(if e.is_timeout() {
         "GitHub timed out".into()
     } else if e.is_redirect() {
         "redirected to a host that isn't GitHub's".into()
@@ -99,20 +105,20 @@ fn failed(e: reqwest::Error) -> GetError {
 async fn fetch(
     client: &reqwest::Client,
     url: &str,
-    headers: &[(&str, String)],
+    headers: &[(&str, &str)],
     max_bytes: usize,
     timeout: Duration,
-) -> Result<Vec<u8>, GetError> {
+) -> Result<Vec<u8>, WebError> {
     let exchange = async {
         let mut request = client.get(url);
         for (name, value) in headers {
-            request = request.header(*name, value);
+            request = request.header(*name, *value);
         }
         let mut reply = request.send().await.map_err(failed)?;
         if !reply.status().is_success() {
-            return Err(GetError::Status(reply.status().as_u16()));
+            return Err(WebError::Status(reply.status().as_u16()));
         }
-        let over = || GetError::Failed(format!("reply is over {} KB", max_bytes / 1024));
+        let over = || WebError::Failed(format!("reply is over {} KB", max_bytes / 1024));
         if reply.content_length().is_some_and(|n| n > max_bytes as u64) {
             return Err(over());
         }
@@ -127,11 +133,11 @@ async fn fetch(
     };
     tokio::time::timeout(timeout, exchange)
         .await
-        .map_err(|_| GetError::Failed("GitHub timed out".into()))?
+        .map_err(|_| WebError::Failed("GitHub timed out".into()))?
 }
 
 /// The token goes to the API and nowhere else.
-fn visible_headers<'a>(url: &str, headers: &[(&'a str, String)]) -> Vec<(&'a str, String)> {
+fn visible_headers<'a>(url: &str, headers: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
     let to_api = releases::is_api_url(url);
     headers
         .iter()
@@ -140,23 +146,27 @@ fn visible_headers<'a>(url: &str, headers: &[(&'a str, String)]) -> Vec<(&'a str
         .collect()
 }
 
-impl Get for GithubHttp {
-    fn get<'a>(
-        &'a self,
-        url: &'a str,
-        headers: &'a [(&'a str, String)],
+impl WebGet for GithubHttp {
+    /// Blocking: called from a worker thread (the release checks go through `web::get_async`),
+    /// never from async code.
+    fn get(
+        &self,
+        url: &str,
+        headers: &[(&str, &str)],
         max_bytes: usize,
         timeout: Duration,
-    ) -> Fetched<'a> {
-        Box::pin(async move {
-            if !releases::allowed_start(url) {
-                return Err(GetError::Failed(
-                    "refusing to fetch that address: not GitHub".into(),
-                ));
-            }
-            let kept = visible_headers(url, headers);
-            fetch(&self.client, url, &kept, max_bytes, timeout).await
-        })
+    ) -> Result<Vec<u8>, WebError> {
+        if !releases::allowed_start(url) {
+            return Err(WebError::Failed(
+                "refusing to fetch that address: not GitHub".into(),
+            ));
+        }
+        let kept = visible_headers(url, headers);
+        let runtime = tokio::runtime::Handle::try_current()
+            .ok()
+            .or_else(|| self.runtime.clone())
+            .ok_or_else(|| WebError::Failed("no async runtime to run the request on".into()))?;
+        runtime.block_on(fetch(&self.client, url, &kept, max_bytes, timeout))
     }
 }
 
@@ -208,7 +218,7 @@ mod tests {
         let got = fetch(
             &client().client,
             &url,
-            &[("Accept", "text/plain".into())],
+            &[("Accept", "text/plain")],
             100,
             Duration::from_secs(5),
         )
@@ -228,7 +238,7 @@ mod tests {
         let url = format!("http://127.0.0.1:{port}/x");
         assert_eq!(
             fetch(&client().client, &url, &[], 100, Duration::from_secs(5)).await,
-            Err(GetError::Status(404))
+            Err(WebError::Status(404))
         );
         let (port, _) = serve(http("200 OK", &"x".repeat(5000))).await;
         let url = format!("http://127.0.0.1:{port}/x");
@@ -236,7 +246,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(&e, GetError::Failed(m) if m.contains("over 1 KB")),
+            matches!(&e, WebError::Failed(m) if m.contains("over 1 KB")),
             "{e:?}"
         );
         // No Content-Length: the cap still holds while reading.
@@ -251,7 +261,7 @@ mod tests {
             .await
             .unwrap_err();
         assert!(
-            matches!(&e, GetError::Failed(m) if m.contains("over 1 KB")),
+            matches!(&e, WebError::Failed(m) if m.contains("over 1 KB")),
             "{e:?}"
         );
     }
@@ -266,7 +276,7 @@ mod tests {
         let e = fetch(&client().client, &url, &[], 1000, Duration::from_secs(5))
             .await
             .unwrap_err();
-        assert!(matches!(e, GetError::Failed(_)), "{e:?}");
+        assert!(matches!(e, WebError::Failed(_)), "{e:?}");
     }
 
     #[tokio::test]
@@ -291,7 +301,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert_eq!(e, GetError::Failed("GitHub timed out".into()));
+        assert_eq!(e, WebError::Failed("GitHub timed out".into()));
         assert!(started.elapsed() < Duration::from_secs(5));
     }
 
@@ -304,12 +314,9 @@ mod tests {
             "https://github.com.evil.example/x",
             "http://127.0.0.1:1/x",
         ] {
-            let e = g
-                .get(url, &[], 10, Duration::from_secs(1))
-                .await
-                .unwrap_err();
+            let e = g.get(url, &[], 10, Duration::from_secs(1)).unwrap_err();
             assert!(
-                matches!(&e, GetError::Failed(m) if m.contains("not GitHub")),
+                matches!(&e, WebError::Failed(m) if m.contains("not GitHub")),
                 "{url}: {e:?}"
             );
         }
@@ -343,9 +350,9 @@ mod tests {
     #[test]
     fn the_token_is_dropped_for_every_host_but_the_api() {
         let headers = [
-            ("Authorization", "Bearer t".to_string()),
-            ("authorization", "Bearer u".to_string()),
-            ("Accept", "a".to_string()),
+            ("Authorization", "Bearer t"),
+            ("authorization", "Bearer u"),
+            ("Accept", "a"),
         ];
         let names = |url: &str| {
             visible_headers(url, &headers)
@@ -375,8 +382,8 @@ mod tests {
         .await
     }
 
-    fn token_headers() -> Vec<(&'static str, String)> {
-        vec![("Authorization", "Bearer SECRET-TOKEN".to_string())]
+    fn token_headers() -> Vec<(&'static str, &'static str)> {
+        vec![("Authorization", "Bearer SECRET-TOKEN")]
     }
 
     /// The real client refuses to follow a redirect to a host that isn't GitHub's, so the second
@@ -397,7 +404,7 @@ mod tests {
         .await
         .unwrap_err();
         assert!(
-            matches!(&e, GetError::Failed(m) if m.contains("isn't GitHub")),
+            matches!(&e, WebError::Failed(m) if m.contains("isn't GitHub")),
             "{e:?}"
         );
         assert_eq!(

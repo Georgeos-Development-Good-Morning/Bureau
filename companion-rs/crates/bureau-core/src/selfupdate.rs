@@ -28,7 +28,8 @@ use std::time::Duration;
 use serde_json::Value;
 
 use crate::atomic;
-use crate::releases::{self, Get, Release, ReleaseError};
+use crate::releases::{self, Release, ReleaseError};
+use crate::web::Web;
 use crate::text::printable;
 use crate::tls::sha256_hex;
 
@@ -128,7 +129,7 @@ pub fn skip_version(dir: &Path, version: &str) -> std::io::Result<()> {
 /// An Offer when a strictly newer, not skipped release with an installer exists. Downloads
 /// nothing. None when there is nothing to offer.
 pub async fn check(
-    get: &dyn Get,
+    get: &Web,
     repo: &str,
     token: &str,
     current: &str,
@@ -218,7 +219,7 @@ pub fn verify_manifest(
 }
 
 async fn small_file(
-    get: &dyn Get,
+    get: &Web,
     repo: &str,
     token: &str,
     name: &'static str,
@@ -233,7 +234,7 @@ async fn small_file(
 
 /// The signed manifest of the release `offer` came from.
 pub async fn signed_manifest(
-    get: &dyn Get,
+    get: &Web,
     repo: &str,
     token: &str,
     key: &[u8; 32],
@@ -434,7 +435,7 @@ fn stage_and_start(
 /// the installer isn't named for the release's own version.
 #[allow(clippy::too_many_arguments)] // the callers and tests pass the pieces separately
 pub async fn install(
-    get: &dyn Get,
+    get: &Web,
     repo: &str,
     token: &str,
     key: Option<&[u8; 32]>,
@@ -498,7 +499,8 @@ pub async fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::releases::{Fetched, GetError};
+    use crate::web::{WebError, WebGet};
+    use std::sync::Arc;
     use crate::tls::hex;
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use std::collections::HashMap;
@@ -689,23 +691,29 @@ mod tests {
 
     // ---- a fake GitHub ------------------------------------------------------------------
 
-    #[derive(Default)]
+    /// Clones share their calls, so a test keeps one and hands the door (`web`) to the code.
+    #[derive(Default, Clone)]
     struct Fake {
         answers: HashMap<String, Vec<u8>>,
-        calls: Mutex<Vec<String>>,
+        calls: Arc<Mutex<Vec<String>>>,
     }
 
-    impl Get for Fake {
-        fn get<'a>(
-            &'a self,
-            url: &'a str,
-            _h: &'a [(&'a str, String)],
+    impl Fake {
+        fn web(&self) -> Web {
+            Arc::new(self.clone())
+        }
+    }
+
+    impl WebGet for Fake {
+        fn get(
+            &self,
+            url: &str,
+            _h: &[(&str, &str)],
             _m: usize,
             _t: Duration,
-        ) -> Fetched<'a> {
+        ) -> Result<Vec<u8>, WebError> {
             self.calls.lock().unwrap().push(url.to_string());
-            let a = self.answers.get(url).cloned();
-            Box::pin(async move { a.ok_or(GetError::Status(404)) })
+            self.answers.get(url).cloned().ok_or(WebError::Status(404))
         }
     }
 
@@ -740,28 +748,28 @@ mod tests {
     async fn only_a_newer_release_that_was_not_skipped_is_offered() {
         let key = keypair();
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        assert!(check(&f, "o/r", "", "0.3.0", None).await.unwrap().is_some());
+        assert!(check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().is_some());
         assert!(
-            check(&f, "o/r", "", "0.4.0", None).await.unwrap().is_none(),
+            check(&f.web(), "o/r", "", "0.4.0", None).await.unwrap().is_none(),
             "same version"
         );
         assert!(
-            check(&f, "o/r", "", "0.5.0", None).await.unwrap().is_none(),
+            check(&f.web(), "o/r", "", "0.5.0", None).await.unwrap().is_none(),
             "never a downgrade"
         );
         assert!(
-            check(&f, "o/r", "", "0.3.0", Some("0.4.0"))
+            check(&f.web(), "o/r", "", "0.3.0", Some("0.4.0"))
                 .await
                 .unwrap()
                 .is_none(),
             "skipped"
         );
         assert!(
-            check(&f, "o/r", "", "junk", None).await.unwrap().is_none(),
+            check(&f.web(), "o/r", "", "junk", None).await.unwrap().is_none(),
             "unreadable current: no guess"
         );
         assert!(
-            check(&Fake::default(), "o/r", "", "0.3.0", None)
+            check(&Fake::default().web(), "o/r", "", "0.3.0", None)
                 .await
                 .unwrap()
                 .is_none(),
@@ -817,8 +825,8 @@ mod tests {
         tmp: &Path,
         l: &Launches,
     ) -> Result<PathBuf, UpdateError> {
-        let offer = check(f, "o/r", "", "0.3.0", None).await.unwrap().unwrap();
-        install(f, "o/r", "", key, &offer, "0.3.0", exe, tmp, &l.launch())
+        let offer = check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        install(&f.web(), "o/r", "", key, &offer, "0.3.0", exe, tmp, &l.launch())
             .await
             .map(|started| started.path.clone())
     }
@@ -1009,14 +1017,14 @@ mod tests {
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let offer = check(&f, "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        let offer = check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().unwrap();
         let failing = |_: &Path, _: &[String]| {
             Err::<Option<std::process::Child>, _>(std::io::Error::from(
                 std::io::ErrorKind::PermissionDenied,
             ))
         };
         let e = install(
-            &f,
+            &f.web(),
             "o/r",
             "",
             Some(&pubkey(&key)),
@@ -1132,11 +1140,11 @@ mod tests {
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let offer = check(&f, "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        let offer = check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().unwrap();
         let l = Launches::new();
         for current in ["0.4.0", "0.5.0", "junk"] {
             let e = install(
-                &f,
+                &f.web(),
                 "o/r",
                 "",
                 Some(&pubkey(&key)),
@@ -1159,11 +1167,11 @@ mod tests {
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let mut offer = check(&f, "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        let mut offer = check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().unwrap();
         offer.name = "Bureau-Setup-9.9.9.exe".into();
         let l = Launches::new();
         let e = install(
-            &f,
+            &f.web(),
             "o/r",
             "",
             Some(&pubkey(&key)),
@@ -1183,9 +1191,9 @@ mod tests {
     async fn names_from_the_network_are_printed_without_control_characters() {
         let key = keypair();
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let mut offer = check(&f, "o/r", "", "0.3.0", None).await.unwrap().unwrap();
+        let mut offer = check(&f.web(), "o/r", "", "0.3.0", None).await.unwrap().unwrap();
         offer.name = "Bureau-Setup-0.4.0.exe\x1b[31m\nFORGED: ok".into();
-        let e = signed_manifest(&f, "o/r", "", &pubkey(&key), &offer)
+        let e = signed_manifest(&f.web(), "o/r", "", &pubkey(&key), &offer)
             .await
             .unwrap_err();
         let text = e.to_string();

@@ -23,7 +23,7 @@ use bureau_core::ota::{
     self, AskParams, Asked, ImageProblem, Upload, ask_board, board_firmware, check_image,
     image_version, is_signed, post_image, sha256_hex,
 };
-use bureau_core::releases::Get;
+use bureau_core::web::Web;
 use bureau_core::text::{clip_utf8, printable};
 use bureau_core::updates::{self, Settings};
 
@@ -264,7 +264,7 @@ pub async fn update(
 pub async fn check_update(
     dir: &Path,
     cfg: &Config,
-    get: &dyn Get,
+    get: &Web,
     github_token: &str,
     board_version: Option<&str>,
     con: &mut dyn Console,
@@ -299,7 +299,7 @@ pub async fn check_update(
 mod tests {
     use super::*;
     use crate::console::Script;
-    use bureau_core::releases::{Fetched, GetError};
+    use bureau_core::web::{WebError, WebGet};
     use bureau_core::secrets::Token;
     use bureau_core::testing::{HttpRequest, dual_board, fixture_cert};
     use std::collections::HashMap;
@@ -848,26 +848,25 @@ mod tests {
 
     struct Github(HashMap<String, Vec<u8>>);
 
-    impl Get for Github {
-        fn get<'a>(
-            &'a self,
-            url: &'a str,
-            _h: &'a [(&'a str, String)],
+    impl WebGet for Github {
+        fn get(
+            &self,
+            url: &str,
+            _h: &[(&str, &str)],
             _m: usize,
             _t: Duration,
-        ) -> Fetched<'a> {
-            let a = self.0.get(url).cloned();
-            Box::pin(async move { a.ok_or(GetError::Status(404)) })
+        ) -> Result<Vec<u8>, WebError> {
+            self.0.get(url).cloned().ok_or(WebError::Status(404))
         }
     }
 
-    fn github(tag: &str) -> Github {
+    fn github(tag: &str) -> Web {
         let rel = serde_json::json!([{"tag_name": tag, "assets": [{"name": "bureau.bin", "size": 5,
             "browser_download_url": format!("https://github.com/Georgeos-Development-Good-Morning/Bureau/releases/download/{tag}/bureau.bin"),
             "digest": format!("sha256:{}", "1".repeat(64))}]}]);
         let mut m = HashMap::new();
         m.insert("https://api.github.com/repos/Georgeos-Development-Good-Morning/Bureau/releases?per_page=30".to_string(), serde_json::to_vec(&rel).unwrap());
-        Github(m)
+        std::sync::Arc::new(Github(m))
     }
 
     #[tokio::test]

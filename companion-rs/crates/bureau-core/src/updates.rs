@@ -9,7 +9,8 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use crate::releases::{self, Get, Release, ReleaseError};
+use crate::releases::{self, Release, ReleaseError};
+use crate::web::Web;
 use crate::text::printable;
 
 pub const ASSET_NAME: &str = "bureau.bin";
@@ -59,13 +60,13 @@ pub fn declined(dir: &Path, tag: &str) -> bool {
 }
 
 /// The newest published release that carries the firmware.
-pub async fn fetch_latest(get: &dyn Get, repo: &str, token: &str) -> Result<Release, ReleaseError> {
+pub async fn fetch_latest(get: &Web, repo: &str, token: &str) -> Result<Release, ReleaseError> {
     releases::latest(get, repo, token, &|name| name == ASSET_NAME, ASSET_NAME).await
 }
 
 /// Looks, and never touches the board. `available` when a strictly newer release exists.
 pub async fn find(
-    get: &dyn Get,
+    get: &Web,
     repo: &str,
     token: &str,
     board_version: Option<&str>,
@@ -142,28 +143,28 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::releases::{Fetched, GetError};
+    use crate::web::{WebError, WebGet};
+    use std::sync::Arc;
     use std::collections::HashMap;
     use std::time::Duration;
 
     struct Fake(HashMap<String, Vec<u8>>);
 
-    impl Get for Fake {
-        fn get<'a>(
-            &'a self,
-            url: &'a str,
-            _h: &'a [(&'a str, String)],
+    impl WebGet for Fake {
+        fn get(
+            &self,
+            url: &str,
+            _h: &[(&str, &str)],
             _m: usize,
             _t: Duration,
-        ) -> Fetched<'a> {
-            let a = self.0.get(url).cloned();
-            Box::pin(async move { a.ok_or(GetError::Status(404)) })
+        ) -> Result<Vec<u8>, WebError> {
+            self.0.get(url).cloned().ok_or(WebError::Status(404))
         }
     }
 
     const H: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
-    fn github(tags: &[&str]) -> Fake {
+    fn github(tags: &[&str]) -> Web {
         let rels: Vec<Value> = tags
             .iter()
             .map(|t| {
@@ -177,7 +178,7 @@ mod tests {
             "https://api.github.com/repos/o/r/releases?per_page=30".to_string(),
             serde_json::to_vec(&rels).unwrap(),
         );
-        Fake(m)
+        Arc::new(Fake(m))
     }
 
     #[tokio::test]
@@ -212,7 +213,7 @@ mod tests {
         );
         let o = find(&g, "o/r", "", Some("not-a-version"), dir.path()).await;
         assert_eq!(o.kind, Kind::Failed);
-        let o = find(&Fake(HashMap::new()), "o/r", "", Some("0.3.17"), dir.path()).await;
+        let o = find(&(Arc::new(Fake(HashMap::new())) as Web), "o/r", "", Some("0.3.17"), dir.path()).await;
         assert_eq!(
             (o.kind, o.message.as_str()),
             (Kind::None, "no releases yet")

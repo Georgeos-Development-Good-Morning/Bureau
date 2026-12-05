@@ -42,6 +42,7 @@ pub mod text;
 pub mod throttle;
 pub mod tls;
 pub mod updates;
+pub mod web;
 
 pub mod keyring;
 #[cfg(windows)]

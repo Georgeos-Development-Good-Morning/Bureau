@@ -297,8 +297,8 @@ async fn real_main() -> std::process::ExitCode {
             ))
         }
         Some(Command::CheckUpdate { board_version }) => {
-            let get = match github_http::GithubHttp::new() {
-                Ok(g) => g,
+            let get: bureau_core::web::Web = match github_http::GithubHttp::new() {
+                Ok(g) => std::sync::Arc::new(g),
                 Err(e) => {
                     eprintln!("{e}");
                     return std::process::ExitCode::FAILURE;
@@ -455,8 +455,8 @@ async fn self_update_command(
         tmp: &tmp,
         key: key.as_ref(),
     };
-    let get = match github_http::GithubHttp::new() {
-        Ok(g) => g,
+    let get: bureau_core::web::Web = match github_http::GithubHttp::new() {
+        Ok(g) => std::sync::Arc::new(g),
         Err(e) => {
             eprintln!("{e}");
             return std::process::ExitCode::FAILURE;

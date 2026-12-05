@@ -6,37 +6,13 @@
 //! moves when the test says. The real `WebGet` is in `bureau-cli` (`web_http.rs`): the only
 //! place a network client is built for these services.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use jiff::tz::TimeZone;
 
 use crate::localtime;
 
-/// Why a request gave nothing. The text never carries the request's address or any header.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WebError {
-    /// The service answered, with this HTTP status (anything but 2xx; a redirect is one: the
-    /// services are asked with the key in a header, which no redirect is allowed to carry).
-    Status(u16),
-    /// No answer worth having: unreachable, too slow, too big, cut short, refused here.
-    Failed(String),
-}
-
-impl std::fmt::Display for WebError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            WebError::Status(code) => write!(f, "HTTP {code}"),
-            WebError::Failed(why) => f.write_str(why),
-        }
-    }
-}
-
-impl WebError {
-    /// The service refused the key (or the account): asking again will not change that.
-    pub fn is_rejection(&self) -> bool {
-        matches!(self, WebError::Status(401 | 403))
-    }
-}
+pub use bureau_core::web::{Method, Web, WebError, WebGet, WebReply, WebRequest};
 
 /// The web services this program asks. A web door is made for one of them and answers for its
 /// host alone, so a key made for one is never sent to another.
@@ -52,83 +28,6 @@ pub enum Service {
     Lrclib,
     /// Govee's developer API (`govee_cloud::API`), asked with a `Govee-API-Key` header.
     Govee,
-}
-
-/// One GET: the reply's body, at most `max_bytes` of it, within `timeout` for the whole exchange.
-/// Blocking; the feeds call it on a worker thread.
-pub trait WebGet: Send + Sync {
-    fn get(
-        &self,
-        url: &str,
-        headers: &[(&str, &str)],
-        max_bytes: usize,
-        timeout: Duration,
-    ) -> Result<Vec<u8>, WebError>;
-
-    /// The general form: a body may be sent, and every HTTP status comes back as a reply (an
-    /// `Err` is only for an exchange that gave no answer). The default is `get` for a GET, with
-    /// no headers back, and refuses a POST; the real door and test fakes override it.
-    fn call(&self, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
-        if request.method != Method::Get || request.body.is_some() {
-            return Err(WebError::Failed("this web door only does GET".into()));
-        }
-        match self.get(
-            request.url,
-            request.headers,
-            request.max_bytes,
-            request.timeout,
-        ) {
-            Ok(body) => Ok(WebReply {
-                status: 200,
-                headers: Vec::new(),
-                body,
-            }),
-            Err(WebError::Status(status)) => Ok(WebReply {
-                status,
-                ..WebReply::default()
-            }),
-            Err(e) => Err(e),
-        }
-    }
-}
-
-/// How a request is sent.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Method {
-    Get,
-    Post,
-}
-
-/// A request that needs more than `WebGet::get`: a body to send, or the reply's status and headers
-/// back (GitHub: GraphQL is a POST, `ETag` and the rate-limit headers are in the reply).
-#[derive(Debug, Clone, Copy)]
-pub struct WebRequest<'a> {
-    pub method: Method,
-    pub url: &'a str,
-    pub headers: &'a [(&'a str, &'a str)],
-    pub body: Option<&'a [u8]>,
-    pub max_bytes: usize,
-    pub timeout: Duration,
-}
-
-/// The answer to a `WebRequest`: the status whatever it is (the caller decides what a 304, a 401
-/// or a 429 means), the reply's headers (names in lower case), and the body, which is read only
-/// for a 2xx status (any other status has an empty body).
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct WebReply {
-    pub status: u16,
-    pub headers: Vec<(String, String)>,
-    pub body: Vec<u8>,
-}
-
-impl WebReply {
-    /// The first header called `name` (give it in lower case).
-    pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(n, _)| n == name)
-            .map(|(_, v)| v.as_str())
-    }
 }
 
 /// Time as the integrations need it.
@@ -221,6 +120,7 @@ pub mod fakes {
     //! A clock the test moves and a web the test fills, shared by the sources' tests.
 
     use super::*;
+    use std::time::Duration;
     use std::sync::Mutex;
 
     pub struct FakeClock {

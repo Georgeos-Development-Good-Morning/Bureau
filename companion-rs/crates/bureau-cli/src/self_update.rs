@@ -3,7 +3,8 @@
 
 use std::path::Path;
 
-use bureau_core::releases::{self, Get};
+use bureau_core::releases;
+use bureau_core::web::Web;
 use bureau_core::selfupdate::{self, Launch, NO_PUBLISHER, UPDATE_HINT};
 use bureau_core::text::printable;
 
@@ -27,7 +28,7 @@ pub struct Context<'a> {
 pub async fn run(
     cx: &Context<'_>,
     check_only: bool,
-    get: &dyn Get,
+    get: &Web,
     launch: Launch<'_>,
     con: &mut dyn Console,
 ) -> i32 {
@@ -108,7 +109,7 @@ mod tests {
     use super::*;
     use crate::console::Script;
     use bureau_core::ota::sha256_hex;
-    use bureau_core::releases::{Fetched, GetError};
+    use bureau_core::web::{WebError, WebGet};
     use bureau_core::selfupdate::{
         MANIFEST_NAME, MARKER_FILE, SIGNATURE_NAME, generate_key, sign_release,
     };
@@ -118,16 +119,21 @@ mod tests {
 
     struct Github(HashMap<String, Vec<u8>>);
 
-    impl Get for Github {
-        fn get<'a>(
-            &'a self,
-            url: &'a str,
-            _h: &'a [(&'a str, String)],
+    impl Github {
+        fn web(&self) -> Web {
+            std::sync::Arc::new(Github(self.0.clone()))
+        }
+    }
+
+    impl WebGet for Github {
+        fn get(
+            &self,
+            url: &str,
+            _h: &[(&str, &str)],
             _m: usize,
             _t: Duration,
-        ) -> Fetched<'a> {
-            let a = self.0.get(url).cloned();
-            Box::pin(async move { a.ok_or(GetError::Status(404)) })
+        ) -> Result<Vec<u8>, WebError> {
+            self.0.get(url).cloned().ok_or(WebError::Status(404))
         }
     }
 
@@ -199,7 +205,7 @@ mod tests {
         c.current = "0.4.0";
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, false, &world(&private, b"installer"), &launch, &mut con).await,
+            run(&c, false, &world(&private, b"installer").web(), &launch, &mut con).await,
             0
         );
         assert_eq!(
@@ -216,7 +222,7 @@ mod tests {
         let c = cx(&e, Some(&public));
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, true, &world(&private, b"installer"), &launch, &mut con).await,
+            run(&c, true, &world(&private, b"installer").web(), &launch, &mut con).await,
             0
         );
         assert_eq!(
@@ -260,7 +266,7 @@ mod tests {
             let mut con = Script::default();
             let c = cx(&e, Some(&public));
             let g = with_page(world(&private, b"installer"), page);
-            assert_eq!(run(&c, true, &g, &launch, &mut con).await, 0);
+            assert_eq!(run(&c, true, &g.web(), &launch, &mut con).await, 0);
             assert_eq!(con.said, [want], "{page:?}");
         }
     }
@@ -278,7 +284,7 @@ mod tests {
                 Ok(None)
             };
             assert_eq!(
-                run(&c, false, &world(&private, b"installer"), &launch, &mut con).await,
+                run(&c, false, &world(&private, b"installer").web(), &launch, &mut con).await,
                 0,
                 "{answer:?}"
             );
@@ -305,7 +311,7 @@ mod tests {
         let c = cx(&e, Some(&public));
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, false, &world(&private, b"installer"), &launch, &mut con).await,
+            run(&c, false, &world(&private, b"installer").web(), &launch, &mut con).await,
             0
         );
         assert!(con.output().ends_with(UPDATE_HINT), "{}", con.output());
@@ -320,7 +326,7 @@ mod tests {
         let c = cx(&e, None);
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, false, &world(&private, b"installer"), &launch, &mut con).await,
+            run(&c, false, &world(&private, b"installer").web(), &launch, &mut con).await,
             0
         );
         assert!(con.output().ends_with(NO_PUBLISHER), "{}", con.output());
@@ -336,7 +342,7 @@ mod tests {
         let c = cx(&e, Some(&public));
         let launch = |_: &Path, _: &[String]| panic!("must not run");
         assert_eq!(
-            run(&c, false, &world(&thief, b"evil"), &launch, &mut con).await,
+            run(&c, false, &world(&thief, b"evil").web(), &launch, &mut con).await,
             1
         );
         assert!(
@@ -356,7 +362,7 @@ mod tests {
         c.repo = "not a repo";
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, true, &Github(HashMap::new()), &launch, &mut con).await,
+            run(&c, true, &Github(HashMap::new()).web(), &launch, &mut con).await,
             1
         );
         assert!(
@@ -376,7 +382,7 @@ mod tests {
         let c = cx(&e, Some(&public));
         let launch = |_: &Path, _: &[String]| panic!("nothing to run");
         assert_eq!(
-            run(&c, false, &world(&private, b"installer"), &launch, &mut con).await,
+            run(&c, false, &world(&private, b"installer").web(), &launch, &mut con).await,
             0
         );
         assert!(con.output().contains("is up to date"), "{}", con.output());

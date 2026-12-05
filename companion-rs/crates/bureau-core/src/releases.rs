@@ -1,6 +1,6 @@
 //! GitHub Releases, one way (releases.py): what the firmware check and the companion's own
-//! update both do before they diverge. No network here: `Get` is the one door, and
-//! `bureau-cli`'s `github_http.rs` is what stands behind it.
+//! update both do before they diverge. No network here: `web::WebGet` is the one door, and
+//! `bureau-runtime`'s `github_http.rs` is what stands behind it.
 //!
 //! The rules, in one place:
 //!
@@ -8,7 +8,7 @@
 //!   at the newest `PER_PAGE` releases and takes the highest version among those that are
 //!   published (not a draft, not a pre-release) and carry its file.
 //! - Hosts. The first request goes to github.com or api.github.com over https. A redirect may
-//!   also go to `*.githubusercontent.com`, still https only (that guard is `Get`'s to keep:
+//!   also go to `*.githubusercontent.com`, still https only (that guard is the door's to keep:
 //!   `allowed_redirect`).
 //! - The token (a parameter; nothing here looks one up) is sent to api.github.com only. With
 //!   one, a file is read through the API (`Accept: application/octet-stream`), which is what
@@ -19,13 +19,12 @@
 //! - Versions: `v1.2.3`, `1.2`, `1.2.3-rc1`, `1.2.3+build` read; a `-suffix` sorts below the same
 //!   number without it; anything else is unreadable, and an unreadable version is never newer.
 
-use std::future::Future;
-use std::pin::Pin;
 use std::time::Duration;
 
 use serde_json::Value;
 
 use crate::text::printable;
+use crate::web::{Web, WebError, get_async};
 
 pub const API: &str = "https://api.github.com";
 pub const API_HOST: &str = "api.github.com";
@@ -70,26 +69,12 @@ pub struct Release {
     pub page: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum GetError {
-    #[error("GitHub answered {0}")]
-    Status(u16),
-    #[error("{0}")]
-    Failed(String),
-}
-
-pub type Fetched<'a> = Pin<Box<dyn Future<Output = Result<Vec<u8>, GetError>> + Send + 'a>>;
-
-/// A GET to GitHub: https only, GitHub's hosts only, size capped, TLS verified, bounded by one
-/// deadline across redirects and body reads, the token dropped on any host but api.github.com.
-pub trait Get: Send + Sync {
-    fn get<'a>(
-        &'a self,
-        url: &'a str,
-        headers: &'a [(&'a str, String)],
-        max_bytes: usize,
-        timeout: Duration,
-    ) -> Fetched<'a>;
+/// What a failed request to GitHub says: its status as GitHub's answer, else the door's text.
+fn github_said(e: &WebError) -> String {
+    match e {
+        WebError::Status(code) => format!("GitHub answered {code}"),
+        WebError::Failed(why) => why.clone(),
+    }
 }
 
 // ---- versions -----------------------------------------------------------------------------
@@ -522,21 +507,22 @@ fn pick<'a>(
 use crate::config::github::valid_repo as repo_ok;
 
 async fn file_get(
-    get: &dyn Get,
+    get: &Web,
     public: &str,
     api: &str,
     token: &str,
     max: usize,
     timeout: Duration,
-) -> Result<Vec<u8>, GetError> {
+) -> Result<Vec<u8>, WebError> {
     if !token.is_empty() && !api.is_empty() {
+        let bearer = format!("Bearer {token}");
         let headers = [
-            ("Accept", "application/octet-stream".to_string()),
-            ("Authorization", format!("Bearer {token}")),
+            ("Accept", "application/octet-stream"),
+            ("Authorization", bearer.as_str()),
         ];
-        return get.get(api, &headers, max, timeout).await;
+        return get_async(get, api, &headers, max, timeout).await;
     }
-    get.get(public, &[], max, timeout).await
+    get_async(get, public, &[], max, timeout).await
 }
 
 const GET_TIMEOUT: Duration = Duration::from_secs(30);
@@ -544,7 +530,7 @@ const GET_TIMEOUT: Duration = Duration::from_secs(30);
 /// The newest published release with the one file `pick_asset(name)` says yes to, out of the
 /// repository's newest `PER_PAGE` releases.
 pub async fn latest(
-    get: &dyn Get,
+    get: &Web,
     repo: &str,
     token: &str,
     pick_asset: &dyn Fn(&str) -> bool,
@@ -556,20 +542,21 @@ pub async fn latest(
             printable(repo, 60)
         ));
     }
+    let bearer = format!("Bearer {token}");
     let mut headers = vec![
-        ("Accept", "application/vnd.github+json".to_string()),
-        ("X-GitHub-Api-Version", "2022-11-28".to_string()),
+        ("Accept", "application/vnd.github+json"),
+        ("X-GitHub-Api-Version", "2022-11-28"),
     ];
     if !token.is_empty() {
-        headers.push(("Authorization", format!("Bearer {token}")));
+        headers.push(("Authorization", bearer.as_str()));
     }
     let url = format!("{API}/repos/{repo}/releases?per_page={PER_PAGE}");
-    let body = match get.get(&url, &headers, MAX_LIST_BYTES, GET_TIMEOUT).await {
+    let body = match get_async(get, &url, &headers, MAX_LIST_BYTES, GET_TIMEOUT).await {
         Ok(b) => b,
-        Err(GetError::Status(404)) => {
+        Err(WebError::Status(404)) => {
             return Err(ReleaseError::NoRelease("no releases yet".into()));
         }
-        Err(e) => return bad(e.to_string()),
+        Err(e) => return bad(github_said(&e)),
     };
     let Ok(listing) = serde_json::from_slice::<Value>(&body) else {
         return bad("GitHub's answer wasn't JSON");
@@ -597,7 +584,7 @@ pub async fn latest(
 /// The release's file, checked: size cap (`max_bytes`, or the published size when smaller), the
 /// published size exactly, and its SHA-256 when one is known.
 pub async fn download(
-    get: &dyn Get,
+    get: &Web,
     rel: &Release,
     token: &str,
     max_bytes: usize,
@@ -610,7 +597,7 @@ pub async fn download(
     };
     let data = file_get(get, &rel.url, &rel.api_url, token, cap, timeout)
         .await
-        .map_err(|e| ReleaseError::Bad(e.to_string()))?;
+        .map_err(|e| ReleaseError::Bad(github_said(&e)))?;
     if data.len() > cap {
         return bad(format!(
             "{} exceeds the download limit",
@@ -639,9 +626,10 @@ pub async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::web::WebGet;
     use serde_json::json;
     use std::collections::HashMap;
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     #[test]
     fn versions_read_like_the_python_companion_reads_them() {
@@ -956,47 +944,50 @@ mod tests {
     type Call = (String, Vec<(String, String)>, usize);
 
     /// What a test GitHub says: url -> body or status, and every call made.
-    #[derive(Default)]
+    /// Clones share their calls, so a test keeps one and hands the door (`web`) to the code.
+    #[derive(Default, Clone)]
     struct Fake {
-        answers: HashMap<String, Result<Vec<u8>, GetError>>,
-        calls: Mutex<Vec<Call>>,
+        answers: HashMap<String, Result<Vec<u8>, WebError>>,
+        calls: Arc<Mutex<Vec<Call>>>,
     }
 
     impl Fake {
-        fn with(mut self, url: &str, body: Result<Vec<u8>, GetError>) -> Self {
+        fn with(mut self, url: &str, body: Result<Vec<u8>, WebError>) -> Self {
             self.answers.insert(url.to_string(), body);
             self
         }
+
+        fn web(&self) -> Web {
+            Arc::new(self.clone())
+        }
     }
 
-    impl Get for Fake {
-        fn get<'a>(
-            &'a self,
-            url: &'a str,
-            headers: &'a [(&'a str, String)],
+    impl WebGet for Fake {
+        fn get(
+            &self,
+            url: &str,
+            headers: &[(&str, &str)],
             max_bytes: usize,
             _t: Duration,
-        ) -> Fetched<'a> {
+        ) -> Result<Vec<u8>, WebError> {
             self.calls.lock().unwrap().push((
                 url.to_string(),
                 headers
                     .iter()
-                    .map(|(n, v)| (n.to_string(), v.clone()))
+                    .map(|(n, v)| (n.to_string(), v.to_string()))
                     .collect(),
                 max_bytes,
             ));
-            let answer = self
-                .answers
+            self.answers
                 .get(url)
                 .cloned()
-                .unwrap_or(Err(GetError::Status(404)));
-            Box::pin(async move { answer })
+                .unwrap_or(Err(WebError::Status(404)))
         }
     }
 
     const LIST: &str = "https://api.github.com/repos/o/r/releases?per_page=30";
 
-    fn listing(releases: Vec<Value>) -> Result<Vec<u8>, GetError> {
+    fn listing(releases: Vec<Value>) -> Result<Vec<u8>, WebError> {
         Ok(serde_json::to_vec(&releases).unwrap())
     }
 
@@ -1005,7 +996,7 @@ mod tests {
         let mut a = asset("bureau.bin", 10);
         a["digest"] = json!(format!("sha256:{H1}"));
         let fake = Fake::default().with(LIST, listing(vec![release("v0.3.18", vec![a])]));
-        let rel = latest(&fake, "o/r", "ghp_secret", &is_bin, "bureau.bin")
+        let rel = latest(&fake.web(), "o/r", "ghp_secret", &is_bin, "bureau.bin")
             .await
             .unwrap();
         assert_eq!(rel.tag, "v0.3.18");
@@ -1021,7 +1012,7 @@ mod tests {
     #[tokio::test]
     async fn no_token_means_no_authorization_header() {
         let fake = Fake::default().with(LIST, listing(vec![]));
-        let _ = latest(&fake, "o/r", "", &is_bin, "x").await;
+        let _ = latest(&fake.web(), "o/r", "", &is_bin, "x").await;
         assert!(
             !fake.calls.lock().unwrap()[0]
                 .1
@@ -1032,23 +1023,23 @@ mod tests {
 
     #[tokio::test]
     async fn a_repository_without_releases_is_not_an_error_to_report_loudly() {
-        let fake = Fake::default().with(LIST, Err(GetError::Status(404)));
+        let fake = Fake::default().with(LIST, Err(WebError::Status(404)));
         assert!(matches!(
-            latest(&fake, "o/r", "", &is_bin, "x").await,
+            latest(&fake.web(), "o/r", "", &is_bin, "x").await,
             Err(ReleaseError::NoRelease(_))
         ));
         let fake = Fake::default().with(LIST, listing(vec![]));
         assert!(matches!(
-            latest(&fake, "o/r", "", &is_bin, "x").await,
+            latest(&fake.web(), "o/r", "", &is_bin, "x").await,
             Err(ReleaseError::NoRelease(_))
         ));
-        let fake = Fake::default().with(LIST, Err(GetError::Status(500)));
+        let fake = Fake::default().with(LIST, Err(WebError::Status(500)));
         assert!(
-            matches!(latest(&fake, "o/r", "", &is_bin, "x").await, Err(ReleaseError::Bad(m)) if m.contains("500"))
+            matches!(latest(&fake.web(), "o/r", "", &is_bin, "x").await, Err(ReleaseError::Bad(m)) if m.contains("500"))
         );
         let fake = Fake::default().with(LIST, Ok(b"<html>".to_vec()));
         assert!(
-            matches!(latest(&fake, "o/r", "", &is_bin, "x").await, Err(ReleaseError::Bad(m)) if m.contains("JSON"))
+            matches!(latest(&fake.web(), "o/r", "", &is_bin, "x").await, Err(ReleaseError::Bad(m)) if m.contains("JSON"))
         );
     }
 
@@ -1058,7 +1049,7 @@ mod tests {
         for repo in ["", "o", "o/r/x", "o r/x", "../x", "o/r?x=1", "o/"] {
             assert!(
                 matches!(
-                    latest(&fake, repo, "", &is_bin, "x").await,
+                    latest(&fake.web(), repo, "", &is_bin, "x").await,
                     Err(ReleaseError::Bad(_))
                 ),
                 "{repo:?}"
@@ -1077,7 +1068,7 @@ mod tests {
         let fake = Fake::default()
             .with(LIST, listing(vec![r]))
             .with(side, Ok(format!("{H1}  bureau.bin\n").into_bytes()));
-        let rel = latest(&fake, "o/r", "", &is_bin, "bureau.bin")
+        let rel = latest(&fake.web(), "o/r", "", &is_bin, "bureau.bin")
             .await
             .unwrap();
         assert_eq!(rel.sha256.as_deref(), Some(H1));
@@ -1094,7 +1085,7 @@ mod tests {
                 "https://api.github.com/repos/o/r/releases/assets/13",
                 Ok(H1.as_bytes().to_vec()),
             );
-        let rel = latest(&fake, "o/r", "tok", &is_bin, "bureau.bin")
+        let rel = latest(&fake.web(), "o/r", "tok", &is_bin, "bureau.bin")
             .await
             .unwrap();
         assert_eq!(rel.sha256.as_deref(), Some(H1));
@@ -1112,7 +1103,7 @@ mod tests {
             )]),
         );
         assert!(
-            latest(&fake, "o/r", "", &is_bin, "bureau.bin")
+            latest(&fake.web(), "o/r", "", &is_bin, "bureau.bin")
                 .await
                 .is_err()
         );
@@ -1137,7 +1128,7 @@ mod tests {
         let rel = rel_for(&data);
         let ok = Fake::default().with(&rel.url, Ok(data.clone()));
         assert_eq!(
-            download(&ok, &rel, "", 1 << 20, Duration::from_secs(5))
+            download(&ok.web(), &rel, "", 1 << 20, Duration::from_secs(5))
                 .await
                 .unwrap(),
             data
@@ -1154,7 +1145,7 @@ mod tests {
         ] {
             let fake = Fake::default().with(&rel.url, Ok(wrong));
             assert!(matches!(
-                download(&fake, &rel, "", 1 << 20, Duration::from_secs(5)).await,
+                download(&fake.web(), &rel, "", 1 << 20, Duration::from_secs(5)).await,
                 Err(ReleaseError::Bad(_))
             ));
         }
@@ -1162,7 +1153,7 @@ mod tests {
         nosha.sha256 = None;
         let same_size = Fake::default().with(&nosha.url, Ok(b"FIRMWARE BYTES".to_vec()));
         assert!(
-            download(&same_size, &nosha, "", 1 << 20, Duration::from_secs(5))
+            download(&same_size.web(), &nosha, "", 1 << 20, Duration::from_secs(5))
                 .await
                 .is_ok(),
             "no hash known: size alone"
@@ -1174,7 +1165,7 @@ mod tests {
         let data = b"firmware bytes".to_vec();
         let rel = rel_for(&data);
         let fake = Fake::default().with(&rel.api_url, Ok(data.clone()));
-        download(&fake, &rel, "tok", 1 << 20, Duration::from_secs(5))
+        download(&fake.web(), &rel, "tok", 1 << 20, Duration::from_secs(5))
             .await
             .unwrap();
         let calls = fake.calls.lock().unwrap();
@@ -1191,7 +1182,7 @@ mod tests {
         let data = vec![7u8; 100];
         let rel = rel_for(&data);
         let fake = Fake::default().with(&rel.url, Ok(data));
-        let _ = download(&fake, &rel, "", 50, Duration::from_secs(5)).await;
+        let _ = download(&fake.web(), &rel, "", 50, Duration::from_secs(5)).await;
         assert_eq!(fake.calls.lock().unwrap()[0].2, 50);
     }
 
@@ -1214,7 +1205,7 @@ mod tests {
         for size in [u64::MAX, u64::MAX - 100, u64::MAX - SLACK_BYTES + 1] {
             rel.size = size;
             let fake = Fake::default().with(&rel.url, Ok(data.clone()));
-            let e = download(&fake, &rel, "", 1 << 20, Duration::from_secs(5))
+            let e = download(&fake.web(), &rel, "", 1 << 20, Duration::from_secs(5))
                 .await
                 .unwrap_err();
             assert!(matches!(e, ReleaseError::Bad(_)), "{size}: {e:?}");
@@ -1233,7 +1224,7 @@ mod tests {
         rel.name = "bureau.bin\x1b[2J\nFORGED".into();
         rel.size = 3; // not what arrives: the error names the file
         let fake = Fake::default().with(&rel.url, Ok(data));
-        let e = download(&fake, &rel, "", 1 << 20, Duration::from_secs(5))
+        let e = download(&fake.web(), &rel, "", 1 << 20, Duration::from_secs(5))
             .await
             .unwrap_err();
         let text = e.to_string();
