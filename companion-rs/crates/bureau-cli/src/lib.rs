@@ -2,6 +2,7 @@
 //! (companion-rs/app) are both thin shells over what is here.
 
 pub mod assemble;
+pub mod calendar_http;
 pub mod claude_hook;
 pub mod claude_setup;
 pub mod console;

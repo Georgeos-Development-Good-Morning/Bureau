@@ -48,6 +48,8 @@ pub enum Service {
     Stm,
     /// The GitHub API (`github::API`), asked with an `Authorization` header (the token).
     Github,
+    /// LRCLIB's synced lyrics (`lyrics::API`), asked with no credential at all.
+    Lrclib,
 }
 
 /// One GET: the reply's body, at most `max_bytes` of it, within `timeout` for the whole exchange.

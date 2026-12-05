@@ -28,6 +28,7 @@ use bureau_core::lights::LightConfig;
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::secrets::{KEYRING_SERVICE, SECRETS, Token, by_name};
 use bureau_core::session::{self, Extras, IgnoreBoard};
+use bureau_providers::countdowns::CountdownsFeed;
 use bureau_providers::govee::Ports;
 use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::transit::{TransitFeed, TransitRead};
@@ -38,7 +39,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
-use crate::assemble::{github_source, transit_source, uptime_source};
+use crate::assemble::{countdowns_source, github_source, transit_source, uptime_source};
 use crate::github_http::{HttpClient, build_client};
 use crate::web_http::{HttpWeb, fetch_reply};
 
@@ -129,6 +130,7 @@ fn every_secret_has_a_fake() {
 enum Say {
     Ok,
     Unauthorized,
+    NotFound,
     ServerError,
     Redirect,
     /// 200 with every secret written into the body and the headers, as a careless service
@@ -136,9 +138,10 @@ enum Say {
     Echo,
 }
 
-const SCENARIOS: [Say; 5] = [
+const SCENARIOS: [Say; 6] = [
     Say::Ok,
     Say::Unauthorized,
+    Say::NotFound,
     Say::ServerError,
     Say::Redirect,
     Say::Echo,
@@ -162,6 +165,11 @@ fn answer(say: Say, path: &str, port: u16, own: &str, ok: &dyn Fn(&str) -> Strin
             "401 Unauthorized",
             &format!("X-Debug: {secrets}\r\nWWW-Authenticate: Bearer realm=\"{secrets}\"\r\n"),
             &format!("{{\"message\":\"Bad credentials {secrets}\"}}"),
+        ),
+        Say::NotFound => reply(
+            "404 Not Found",
+            &format!("X-Debug: {secrets}\r\n"),
+            &format!("no such calendar {secrets}"),
         ),
         Say::ServerError => reply(
             "500 Internal Server Error",
@@ -441,6 +449,37 @@ async fn stm(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
     }
 }
 
+/// The calendar feeds of `[countdowns]` of one scenario: the address (the secret) has a key in
+/// its path and in its query, like a Google calendar's private address.
+async fn calendar(say: Say) -> Run {
+    let token = fake_for("token").unwrap();
+    let ics = "BEGIN:VCALENDAR\r\nBEGIN:VEVENT\r\nSUMMARY:Launch\r\nDTSTART;VALUE=DATE:29991215\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+    let (port, heads) = serve(say, fake_secrets::SITE_KEY, move |_| ics.to_string()).await;
+    let cfg = parse(&format!(
+        "[countdowns]\ndays = 2000000\nurls = [\"http://127.0.0.1:{port}/ical/{}/basic.ics?key={}\"]\n",
+        site_key_in_url(),
+        site_key_in_url()
+    ))
+    .unwrap();
+    let source = countdowns_source(&cfg, &|| {
+        Ok((
+            Arc::new(crate::calendar_http::HttpCalendar::new()?) as Arc<dyn WebGet>,
+            Arc::new(SystemClock::new()) as Arc<dyn Clock>,
+        ))
+    })
+    .expect("the countdowns source is made");
+    let feeds = feeds_of(vec![Box::new(move || {
+        Box::new(CountdownsFeed::new(source.clone()))
+    })]);
+    let board = session_for(feeds, token, 2).await;
+    let heads = heads.lock().unwrap().clone();
+    Run {
+        what: format!("calendar feed, {say:?}"),
+        board,
+        heads,
+    }
+}
+
 /// A Govee light at 127.0.0.1: one that answers (as far as a fake does) and one with nothing
 /// listening, each tapped once.
 async fn lights(answers: bool) -> Run {
@@ -549,6 +588,7 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
             ));
             let k = keys.clone();
             tasks.push(tokio::spawn(async move { stm(say, &k).await }));
+            tasks.push(tokio::spawn(calendar(say)));
         }
         tasks.push(tokio::spawn(lights(true)));
         tasks.push(tokio::spawn(lights(false)));
@@ -608,6 +648,14 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
         "the uptime check never asked for the address with its key"
     );
     assert!(
+        heads.contains(&format!("/ical/{}/basic.ics", site_key_in_url())),
+        "the calendar feed never asked for its address"
+    );
+    assert!(
+        log.contains("calendar feed 1 (http://127.0.0.1:"),
+        "a failing calendar feed is logged by its host:\n{log}"
+    );
+    assert!(
         log.contains("connected to board"),
         "the log shows the sessions:\n{log}"
     );
@@ -637,6 +685,10 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
     assert!(
         all_sent.contains("\"type\":\"uptime\""),
         "the uptime feed sent nothing"
+    );
+    assert!(
+        all_sent.contains("\"type\":\"countdowns\""),
+        "the countdowns feed sent nothing"
     );
 }
 

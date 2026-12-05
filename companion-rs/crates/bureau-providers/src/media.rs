@@ -172,6 +172,38 @@ impl MediaState {
     }
 }
 
+/// What the board was last given about the track, as the lyrics feed needs it (feeds.py
+/// `MediaFeed.sent`, `.sent_at`, `.album`): the position was true at `at`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentMedia {
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    pub album: Option<String>,
+    pub duration_s: i64,
+    pub position_s: i64,
+    pub playing: bool,
+    /// When the player was read.
+    pub at: Instant,
+}
+
+/// Shared between the media feed (which writes it) and the lyrics feed (which reads it). Only
+/// what was read *and* sent counts: a new track's lines must not reach the board before its
+/// `media` message does (the board drops lyrics on a new track). None: nothing sent yet this
+/// session.
+#[derive(Clone, Default)]
+pub struct MediaSent(Arc<Mutex<Option<SentMedia>>>);
+
+impl MediaSent {
+    pub fn get(&self) -> Option<SentMedia> {
+        self.0.lock().ok().and_then(|g| g.clone())
+    }
+    pub fn set(&self, sent: Option<SentMedia>) {
+        if let Ok(mut g) = self.0.lock() {
+            *g = sent;
+        }
+    }
+}
+
 /// Now playing, sent when it changes, with the track's cover after it (feeds.py `MediaFeed`).
 pub struct MediaFeed {
     caps: Vec<&'static str>,
@@ -185,6 +217,11 @@ pub struct MediaFeed {
     sent: Option<(Payload, Instant)>,
     /// The last reading said a track is playing (decides how soon to look again).
     playing: bool,
+    /// For the lyrics: published by `after`, once something has been sent this session.
+    shared: MediaSent,
+    read_now: Option<SentMedia>,
+    /// The last reading was not sent because the board already shows it.
+    held_back: bool,
 }
 
 /// Whether `payload` says nothing the board doesn't already show, given `sent` at `sent_at`:
@@ -238,7 +275,16 @@ impl MediaFeed {
             art_timeout: ART_TIMEOUT,
             sent: None,
             playing: false,
+            shared: MediaSent::default(),
+            read_now: None,
+            held_back: false,
         }
+    }
+
+    /// Publishes what the board was given to `shared` (the lyrics feed's view of the track).
+    pub fn with_sent(mut self, shared: MediaSent) -> Self {
+        self.shared = shared;
+        self
     }
 
     #[cfg(test)]
@@ -273,6 +319,7 @@ impl Feed for MediaFeed {
         // No session: the player is not asked, the cover and the player's thread are let go.
         self.now.pause();
         self.art.pause();
+        self.shared.set(None);
     }
     fn capabilities(&self) -> Vec<&'static str> {
         self.caps.clone()
@@ -280,15 +327,29 @@ impl Feed for MediaFeed {
     fn begin(&mut self, welcome: &Welcome) {
         self.frame = None;
         self.sent = None; // a board that just connected has nothing
+        self.read_now = None;
+        self.shared.set(None);
         self.cover.begin(welcome.art_max);
     }
     fn read(&mut self) -> Result<Option<Payload>, String> {
+        self.read_now = None;
+        self.held_back = false;
         let np = self.now.poll(MEDIA_TIMEOUT)?;
         // `position_s: 0` is sent (Python leaves a zero position out): a deliberate change, the
         // board shows 0:00 for a track that has just begun instead of an unknown position.
         let mut payload = np.to_payload();
         self.playing = np.playing;
         self.state.set(&payload);
+        let text = |key: &str| payload.get(key).and_then(Value::as_str).map(String::from);
+        self.read_now = Some(SentMedia {
+            title: text("title"),
+            artist: text("artist"),
+            album: np.album.clone(),
+            duration_s: np.duration_s.unwrap_or(0),
+            position_s: np.position_s.unwrap_or(0),
+            playing: np.playing,
+            at: Instant::now(),
+        });
         let (art, art_timeout) = (&mut self.art, self.art_timeout);
         self.frame = self.cover.frame(
             np.title.as_deref(),
@@ -313,17 +374,32 @@ impl Feed for MediaFeed {
             .as_ref()
             .is_some_and(|sent| board_already_shows(sent, &payload, now))
         {
+            self.held_back = true;
             return Ok(None);
         }
         self.sent = Some((payload.clone(), now));
         Ok(Some(payload))
     }
     fn after(&mut self) -> Vec<Outgoing> {
+        // A reading the board already shows (nothing to send) refreshes the lyrics' view here; one
+        // that is sent counts only once its message is queued (`sent`), so the lyrics can never
+        // run ahead of the `media` message.
+        if self.held_back
+            && self.sent.is_some()
+            && let Some(read) = self.read_now.take()
+        {
+            self.shared.set(Some(read));
+        }
         self.frame
             .take()
             .map(Outgoing::Binary)
             .into_iter()
             .collect()
+    }
+    fn sent(&mut self) {
+        if let Some(read) = self.read_now.take() {
+            self.shared.set(Some(read));
+        }
     }
 }
 
@@ -633,5 +709,59 @@ mod tests {
             (seen.get("duration_s"), seen.get("can_seek")),
             (Some(&json!(200)), Some(&json!(true)))
         );
+    }
+    #[test]
+    fn what_was_read_and_sent_is_shared_for_the_lyrics() {
+        let shared = MediaSent::default();
+        let fake = Arc::new(Fake {
+            now: Mutex::new(NowPlaying {
+                album: Some("Album".into()),
+                position_s: Some(5),
+                duration_s: Some(200),
+                ..playing("Song")
+            }),
+            art: None,
+        });
+        let mut f = MediaFeed::new(fake.clone(), CoverSignal::new(), MediaState::default())
+            .with_sent(shared.clone());
+        f.begin(&Welcome {
+            firmware: None,
+            art_max: None,
+        });
+        assert_eq!(shared.get(), None, "nothing sent yet");
+        assert!(f.read().unwrap().is_some());
+        // the message is not queued yet: not counted, whatever `after` does
+        f.after();
+        assert_eq!(shared.get(), None);
+        f.sent();
+        let got = shared.get().expect("sent");
+        assert_eq!(
+            (
+                got.title.as_deref(),
+                got.artist.as_deref(),
+                got.album.as_deref()
+            ),
+            (Some("Song"), Some("Band"), Some("Album"))
+        );
+        assert_eq!(
+            (got.position_s, got.duration_s, got.playing),
+            (5, 200, true)
+        );
+        // the board already shows the next reading: nothing is sent, and it is still counted
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(f.read().unwrap().is_none());
+        f.after();
+        assert!(
+            shared.get().unwrap().at > got.at,
+            "the newer reading's time"
+        );
+        // a new session: the board has nothing, and neither has the lyrics' view
+        f.begin(&Welcome {
+            firmware: None,
+            art_max: None,
+        });
+        assert_eq!(shared.get(), None);
+        f.end();
+        assert_eq!(shared.get(), None);
     }
 }

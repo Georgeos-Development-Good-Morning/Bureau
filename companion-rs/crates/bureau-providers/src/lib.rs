@@ -1,5 +1,6 @@
 //! What the companion reads from this computer, through the OS's own API.
 
+pub mod countdowns;
 pub mod dispatch;
 pub mod flash;
 pub mod focus;
@@ -14,6 +15,7 @@ pub mod launch;
 pub mod lenient;
 pub mod lights;
 pub mod localtime;
+pub mod lyrics;
 pub mod media;
 pub mod net;
 pub mod shortcut;
@@ -24,7 +26,7 @@ pub mod transit;
 pub mod uptime;
 pub mod web;
 
-pub use media::{MediaFeed, MediaProvider, MediaState, NowPlaying};
+pub use media::{MediaFeed, MediaProvider, MediaSent, MediaState, NowPlaying, SentMedia};
 pub use stats::*;
 
 #[cfg(windows)]

@@ -135,7 +135,7 @@ fn internal_v6(ip: Ipv6Addr) -> bool {
         || (s[0] == 0x2001 && s[1] == 0) // Teredo: hides an IPv4 address
 }
 
-fn internal_ip(ip: IpAddr) -> bool {
+pub(crate) fn internal_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => internal_v4(v4),
         IpAddr::V6(v6) => internal_v6(v6),

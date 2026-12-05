@@ -77,6 +77,11 @@ pub trait Feed: Send + 'static {
     fn after(&mut self) -> Vec<Outgoing> {
         Vec::new()
     }
+    /// This round's JSON message is on its way to the session (the runner has queued it). Called
+    /// only when `read` returned a payload that was sent, after `after`; a feed whose view of
+    /// "what the board has" must not run ahead of the message itself (the lyrics follow media)
+    /// publishes it here.
+    fn sent(&mut self) {}
     /// The wait before the next round, when it depends on what the feed last read (media: slower
     /// while nothing plays). `None`: `policy().period`.
     fn pace(&self) -> Option<Duration> {
@@ -272,6 +277,7 @@ where
                             feed.end();
                             return;
                         }
+                        feed.sent();
                     }
                 }
                 Ok(Err(e)) => {
@@ -492,6 +498,17 @@ mod tests {
         panic!("the condition never came true");
     }
 
+    /// Like `until`, for a test on the real clock (a feed's blocking worker needs real time).
+    async fn soon(mut done: impl FnMut() -> bool) {
+        for _ in 0..400 {
+            if done() {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!("the condition never came true");
+    }
+
     #[test]
     fn backoff_doubles_and_is_capped() {
         let s = Duration::from_secs;
@@ -641,6 +658,76 @@ mod tests {
         );
         drop(rx);
         task.await.unwrap();
+    }
+
+    /// Notes each hook in a shared log.
+    struct Hooked {
+        calls: u32,
+        log: Log,
+    }
+    impl Feed for Hooked {
+        fn name(&self) -> &'static str {
+            "media"
+        }
+        fn policy(&self) -> Policy {
+            Policy::new(Duration::from_millis(5))
+        }
+        fn capabilities(&self) -> Vec<&'static str> {
+            vec![]
+        }
+        fn read(&mut self) -> Result<Option<Payload>, String> {
+            self.calls += 1;
+            self.log.lock().unwrap().push(format!("read{}", self.calls));
+            Ok(match self.calls {
+                1 | 2 => Some(map(json!({"v": 1}))), // the second is unchanged: not sent
+                3 => Some(map(json!({"v": 2}))),
+                _ => None,
+            })
+        }
+        fn after(&mut self) -> Vec<Outgoing> {
+            self.log.lock().unwrap().push("after".into());
+            Vec::new()
+        }
+        fn sent(&mut self) {
+            self.log.lock().unwrap().push("sent".into());
+        }
+    }
+
+    #[tokio::test]
+    async fn the_feed_is_told_when_its_message_has_been_queued_and_only_then() {
+        let (tx, mut rx) = mpsc::channel(1);
+        let (_, on_error) = recorder();
+        let log: Log = Arc::default();
+        let seen = log.clone();
+        let set = FeedSet::new(vec![spec(move || {
+            Box::new(Hooked {
+                calls: 0,
+                log: seen.clone(),
+            })
+        })]);
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        // The first message is queued and nobody has taken it: the feed hears `sent` now.
+        soon(|| log.lock().unwrap().iter().any(|e| e == "sent")).await;
+        assert!(
+            rx.try_recv().is_ok(),
+            "the message was queued before `sent`"
+        );
+        soon(|| log.lock().unwrap().iter().any(|e| e == "read4")).await;
+        let _ = rx.try_recv();
+        soon(|| log.lock().unwrap().len() >= 11).await;
+        drop(rx);
+        task.await.unwrap();
+        let log = log.lock().unwrap().clone();
+        assert_eq!(
+            log[..11],
+            [
+                "read1", "after", "sent", // sent
+                "read2", "after", // unchanged: not sent, so no `sent`
+                "read3", "after", "sent", // sent
+                "read4", "after", // nothing to send
+                "read5",
+            ]
+        );
     }
 
     #[tokio::test(start_paused = true)]

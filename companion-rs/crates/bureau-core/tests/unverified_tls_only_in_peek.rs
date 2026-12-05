@@ -182,6 +182,19 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         "bureau-cli/src/web_http.rs",
         &[("build_client", 3), ("HttpClient", 4), ("Policy::none(", 1)],
     ),
+    // The calendar feeds of `[countdowns] urls` (`calendar_http.rs`, never the board): the shared
+    // `build_client` (system roots and proxy, TLS verified, no fallback client) with its own
+    // redirect policy (`Policy::custom`: five hops at most, http(s) only, never from https down
+    // to http), for the addresses the person copied from their calendar (any host, by design).
+    // It sends no key and no token.
+    (
+        "bureau-cli/src/calendar_http.rs",
+        &[
+            ("build_client", 2),
+            ("HttpClient", 2),
+            ("Policy::custom(", 1),
+        ],
+    ),
     // The website checks (`uptime_http.rs`, never the board): `build_pinned_client`, one client per
     // hop, for the user's own `[[sites]]` urls (any host, by design: they are what the person
     // asked to watch). Redirects are followed by hand, each hop judged by the addresses it

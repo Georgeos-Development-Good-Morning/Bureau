@@ -61,6 +61,8 @@ windows = { version = "0.101.0", features = [
 # The tests name zones (America/Toronto) on every OS, with or without a system database.
 jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
 tempfile = "3.27.0"
+# Captures what the sources log, to prove an address never reaches it.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
 bureau-core = { path = "../bureau-core", features = ["testing"] }
 image = { version = "0.25.10", default-features = false, features = ["png"] }
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
