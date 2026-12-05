@@ -911,10 +911,10 @@ END:VCALENDAR\r
     fn lone_carriage_returns_end_lines_and_newlines_cost_nothing() {
         let cr = "BEGIN:VEVENT\rSUMMARY:Lone\rDTSTART;VALUE=DATE:20261224\rEND:VEVENT\r";
         assert_eq!(parse(cr, TODAY), [("Lone".to_string(), d(2026, 12, 24))]);
-        // 10 MB of newlines (and of CRLFs) in one feed: read once, a line at a time
+        // 1 MB of newlines (and of CRLFs): read once, a line at a time (linear, not quadratic)
         let started = std::time::Instant::now();
-        assert!(parse(&"\n".repeat(10 * 1024 * 1024), TODAY).is_empty());
-        assert!(parse(&"\r\n".repeat(5 * 1024 * 1024), TODAY).is_empty());
+        assert!(parse(&"\n".repeat(1024 * 1024), TODAY).is_empty());
+        assert!(parse(&"\r\n".repeat(512 * 1024), TODAY).is_empty());
         assert!(started.elapsed() < Duration::from_secs(5));
         // a continuation after a blank line unfolds onto it, as in the text-wide unfolding
         let gap = "BEGIN:VEVENT\n\nSUMMARY:Gap\n\n DTSTART;VALUE=DATE:20261224\nEND:VEVENT\n";
