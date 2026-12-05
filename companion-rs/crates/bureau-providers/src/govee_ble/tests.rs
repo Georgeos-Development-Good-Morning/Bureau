@@ -874,7 +874,11 @@ fn start_runs_one_poller_the_poller_closes_idle_links_and_dropping_stops_it() {
     while radio.connects.load(Ordering::SeqCst) == 0 && Instant::now() < until {
         std::thread::sleep(Duration::from_millis(5));
     }
-    std::thread::sleep(Duration::from_millis(100));
+    // The state is read just after the connect.
+    let until = Instant::now() + Duration::from_secs(5);
+    while item(&k, &c).get("on").is_none() && Instant::now() < until {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert_eq!(k.shared.pollers.load(Ordering::SeqCst), 1, "one poller");
     assert!(item(&k, &c).get("on").is_some(), "it read the state");
     // The poller lets idle links go: 30 ms idle in these timings, and its tick is a second.

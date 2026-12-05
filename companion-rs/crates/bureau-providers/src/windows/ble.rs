@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 
 use windows::Devices::Bluetooth::Advertisement::{
     BluetoothLEAdvertisementReceivedEventArgs, BluetoothLEAdvertisementWatcher,
-    BluetoothLEScanningMode,
+    BluetoothLEAdvertisementWatcherStatus, BluetoothLEScanningMode,
 };
 use windows::Devices::Bluetooth::GenericAttributeProfile::{
     GattCharacteristic, GattClientCharacteristicConfigurationDescriptorValue,
@@ -128,6 +128,9 @@ fn scan_for(address: u64, deadline: Instant) -> Result<(), BleError> {
     let result = (|| {
         watcher.Start().map_err(|e| err("scan", e))?;
         while !seen.load(Ordering::SeqCst) {
+            if watcher.Status().ok() == Some(BluetoothLEAdvertisementWatcherStatus::Aborted) {
+                return Err(BleError("Bluetooth is off or has no adapter".into()));
+            }
             if Instant::now() >= deadline {
                 return Err(BleError("not seen nearby".into()));
             }
