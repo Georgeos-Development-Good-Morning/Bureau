@@ -97,6 +97,10 @@ _Avoid_: optimistic, loading
 The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Home and the Lights page only draw it. It sits beside the action ledger, which holds every other action.
 _Avoid_: request queue, pending flags
 
+**Light view**:
+How a light reads on the board, worked out from the light in the model and its tap ledger entry: the line under its name and its tone, which control it gets (a brightness bar, a power button, On and Off, or a hint when it is away), whether it offers colours and scenes, and what a tap on it asks (a group is never toggled). The Lights page's cards, Home's light chips and the Edit sheet only paint it. Pure, in `ui_light_view.c`.
+_Avoid_: light state, light model, card logic
+
 **Action ledger**:
 The model's record of every action the board sent except taps on lights: one entry per action (kind, id, when sent), settled done or refused by the `action_result` with the same kind and id, timed out on its own, each kind's rules in one table. Pages send through it and only draw it or react to its answer; the pending seek and volume stay the model's, settled by `media`. Pure, in `ui_actions.c`.
 _Avoid_: request tracker, result slot, pending flags

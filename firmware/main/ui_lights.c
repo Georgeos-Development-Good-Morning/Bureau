@@ -50,6 +50,7 @@
 
 #include "hub_session.h"
 #include "ui_internal.h"
+#include "ui_light_view.h"
 #include "ui_taps.h"
 
 #define SCENE_H    64   // the scene row
@@ -130,20 +131,9 @@ static int32_t shown_rgb(const ui_light_t *l)
     return -1;
 }
 
-// A group's scenes are never offered: they belong to one lamp.
-static int scene_count(const ui_light_t *l) { return l->group_count ? 0 : l->n_scenes; }
-
-// Every member of the group that answers is on (and some answer): a tap asks for off.
-static bool group_all_on(const ui_light_t *l)
-{
-    return l->group_on > 0 && l->group_on >= l->group_count - l->group_missing;
-}
-
-// Has colours or scenes to offer, and can be asked now.
-static bool look_ok(const ui_light_t *l)
-{
-    return g_ui.online && !l->scene && l->link == UI_LINK_OK && (l->can_color || scene_count(l) > 0);
-}
+// What a light offers and how it reads are the light view's (ui_light_view.h); this page paints them.
+static int scene_count(const ui_light_t *l) { return ui_light_scene_count(l); }
+static bool look_ok(const ui_light_t *l) { return ui_light_has_looks(l, g_ui.online); }
 
 // The stacked-bulb badge of a group: two bulbs, the front one over the back one. A round dot of
 // `size` px; ui_lights.c colours it (badge_color).
@@ -202,10 +192,7 @@ static void show_light(int i)
 static void request(int i, int verb, int on, int32_t arg)
 {
     uint8_t before = ui_taps_pending_mask();
-    if (verb == TAP_TOGGLE && i >= 0 && i < g_ui.n_lights && g_ui.lights[i].group_count) {
-        verb = TAP_SET;  // a group is never toggled: "off" when all that answer are on, else "on"
-        on = !group_all_on(&g_ui.lights[i]);
-    }
+    if (i >= 0 && i < g_ui.n_lights) ui_light_group_rule(&g_ui.lights[i], &verb, &on);  // a group is never toggled
     const char *action = ui_taps_tap(i, verb, on, arg);
     if (!action) return;  // ignored: a second tap while the first is pending
     hub_session_send_action("light", action);
@@ -290,11 +277,10 @@ static bool was_swipe(void)
 // fail), just say why. Returns true when it said so. Home's tile uses it too.
 bool ui_lights_explain(const ui_light_t *l)
 {
-    if (l->on >= 0 || l->link == UI_LINK_OK) return false;
     char msg[96];
-    if (l->link == UI_LINK_SEARCHING) snprintf(msg, sizeof(msg), "Still looking for %s", l->name);
-    else snprintf(msg, sizeof(msg), "%s isn't responding", l->name);
-    ui_toast(msg, l->link == UI_LINK_SEARCHING ? TK.stale : TK.warn);
+    bool searching;
+    if (!ui_light_explain(l, msg, sizeof(msg), &searching)) return false;
+    ui_toast(msg, searching ? TK.stale : TK.warn);
     return true;
 }
 
@@ -303,9 +289,10 @@ static void toggle_cb(lv_event_t *e)
     int i = ((card_t *)lv_event_get_user_data(e))->light;
     if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
     const ui_light_t *l = &g_ui.lights[i];
-    if (ui_lights_explain(l)) return;
-    if (l->on < 0 && l->can_on_off) return;  // On / Off buttons instead: a tap on the card would be a guess
-    request(i, TAP_TOGGLE, l->on < 0 ? -1 : !l->on, 0);
+    ui_light_tap_t tap = ui_light_tap(l);
+    if (tap.what == UI_LIGHT_TAP_EXPLAIN) ui_lights_explain(l);
+    // UI_LIGHT_TAP_CHOOSE: the On / Off buttons decide; a tap on the card would be a guess.
+    if (tap.what == UI_LIGHT_TAP_ASK) request(i, tap.verb, tap.on, 0);
 }
 
 // The level inside the fill once it is wide enough, else just after its end.
@@ -549,11 +536,7 @@ static void edit_close(void)
 }
 
 // Shown on the board once the pending request (if any) is answered.
-static bool entry_shown(const ui_light_entry_t *e)
-{
-    const ui_vis_tap_t *v = ui_vis_tap(e->id);
-    return v->state == TAP_PENDING ? !v->want_hidden : !e->hidden;
-}
+static bool entry_shown(const ui_light_entry_t *e) { return ui_light_entry_shown(e, ui_vis_tap(e->id)); }
 
 static void edit_row_cb(lv_event_t *e)
 {
@@ -630,31 +613,19 @@ static void edit_paint(void)
     bool full = shown >= UI_MAX_LIGHTS, blocked = false;
     for (int k = 0; k < s_edit_n; k++) {
         const ui_light_entry_t *en = &g_ui.light_entries[k];
-        const ui_vis_tap_t *v = ui_vis_tap(en->id);
-        bool pending = v->state == TAP_PENDING, shows = entry_shown(en);
-        bool dim = full && !shows;  // switching it on would be the 7th
+        ui_light_entry_view_t ev;
+        ui_light_entry_view(en, ui_vis_tap(en->id), ui_vis_reason(), &ev);
+        bool dim = full && !ev.shown;  // switching it on would be the 7th
         blocked |= dim;
-        ui_toggle_set(s_er[k].sw, shows);
-        if (pending != s_er[k].pending) {
-            s_er[k].pending = pending;
-            ui_pending(s_er[k].sw, pending);
+        ui_toggle_set(s_er[k].sw, ev.shown);
+        if (ev.pending != s_er[k].pending) {
+            s_er[k].pending = ev.pending;
+            ui_pending(s_er[k].sw, ev.pending);
         }
         lv_obj_set_style_opa(s_er[k].sw, dim ? LV_OPA_40 : LV_OPA_COVER, 0);
         ui_text_color(s_er[k].name, dim ? TK.text3 : TK.text);
-        char buf[48] = "";
-        uint32_t col = TK.text2;
-        if (pending) {
-            snprintf(buf, sizeof(buf), "%s", v->want_hidden ? "Hiding…" : "Showing…");
-            col = TK.accent;
-        } else if (v->state == TAP_FAILED) {
-            const char *why = v->refused ? ui_reason_text(ui_vis_reason()) : "";
-            if (!v->refused) snprintf(buf, sizeof(buf), "%s", "No response");
-            else if (why[0]) snprintf(buf, sizeof(buf), "%s", why);
-            else snprintf(buf, sizeof(buf), "%s", "Failed");
-            if (buf[0] >= 'a' && buf[0] <= 'z') buf[0] = (char)(buf[0] - 'a' + 'A');
-            col = TK.hot;
-        }
-        if (strcmp(lv_label_get_text(s_er[k].detail), buf) != 0) lv_label_set_text(s_er[k].detail, buf);
+        uint32_t col = ev.tone == UI_LIGHT_TONE_PENDING ? TK.accent : ev.tone == UI_LIGHT_TONE_FAILED ? TK.hot : TK.text2;
+        if (strcmp(lv_label_get_text(s_er[k].detail), ev.detail) != 0) lv_label_set_text(s_er[k].detail, ev.detail);
         ui_text_color(s_er[k].detail, col);
     }
     ui_show(s_edit_line, full && blocked);
@@ -687,14 +658,8 @@ static void all_off_cb(lv_event_t *e)
 {
     (void)e;
     for (int i = 0; i < g_ui.n_lights; i++) {
-        const ui_light_t *l = &g_ui.lights[i];
-        if (l->scene || ui_tap(i)->state == TAP_PENDING) continue;
-        // "off" where the companion takes it: never flips a light that turned off meanwhile,
-        // and reaches switches whose state isn't known.
-        if (l->group_count) {
-            if (l->on == 1) request(i, TAP_SET, 0, 0);  // never a toggle
-        } else if (l->can_on_off && (l->on == 1 || (l->on < 0 && l->link == UI_LINK_OK))) request(i, TAP_SET, 0, 0);
-        else if (l->on == 1) request(i, TAP_TOGGLE, 0, 0);
+        int verb;
+        if (ui_light_all_off(&g_ui.lights[i], ui_tap(i)->state == TAP_PENDING, &verb)) request(i, verb, 0, 0);
     }
 }
 
@@ -909,10 +874,9 @@ static void card_show(card_t *c)
     int i = c->light;
     if (i < 0 || i >= g_ui.n_lights) return;
     const ui_light_t *l = &g_ui.lights[i];
-    const ui_tap_t *r = ui_tap(i);
-    bool lit = l->on == 1, unknown = l->on < 0, pending = r->state == TAP_PENDING;
-    bool dimmable = l->brightness >= 0;
-    bool away = unknown && l->link != UI_LINK_OK;  // searching for it, or it isn't responding
+    ui_light_view_t v;
+    ui_light_view(l, ui_tap(i), g_ui.online, &v);
+    bool lit = v.lit, unknown = v.unknown;
 
     lpal_t p = lpal(lit);
     ui_press_style(c->card, p.bg, p.press);
@@ -953,53 +917,21 @@ static void card_show(card_t *c)
     }
     c->was_lit = lit;
     // Waiting for the companion: the bulb breathes.
-    ui_pending(c->disc, pending);
+    ui_pending(c->disc, v.pending);
 
     if (strcmp(lv_label_get_text(c->name), l->name) != 0) lv_label_set_text(c->name, l->name);
 
-    char sub[64];
-    uint32_t sub_c = p.text2;
-    if (pending) {
-        if (r->verb == TAP_BRI) snprintf(sub, sizeof(sub), "Setting %d %%…", (int)r->arg);
-        else if (r->verb == TAP_RGB) snprintf(sub, sizeof(sub), "%s", "Setting colour…");
-        else if (r->verb == TAP_CT) snprintf(sub, sizeof(sub), "%s", "Setting white…");
-        else snprintf(sub, sizeof(sub), "%s", r->on == 1 ? "Turning on…"
-                                              : r->on == 0 ? "Turning off…"
-                                                           : "Sending…");
-        sub_c = lit && TK.fill_tiles ? p.text : TK.accent;
-    } else if (r->state == TAP_FAILED) {
-        // No confirmation in time, or the companion said the light didn't take it.
-        if (!r->refused) snprintf(sub, sizeof(sub), "%s", "No response");
-        else if (r->reason[0]) snprintf(sub, sizeof(sub), "%s · %s", "Failed", ui_reason_text(r->reason));
-        else snprintf(sub, sizeof(sub), "%s", "Failed");
-        sub_c = lit && TK.fill_tiles ? p.text : TK.hot;
-    } else if (r->state == TAP_SENT) {
-        if (r->verb == TAP_SCENE) snprintf(sub, sizeof(sub), "%s · %s", r->label, "Sent");
-        else snprintf(sub, sizeof(sub), "%s", "Sent");
-    } else if (unknown && l->link == UI_LINK_SEARCHING) {
-        snprintf(sub, sizeof(sub), "%s", "Searching…");
-        sub_c = TK.stale;
-    } else if (unknown && l->link == UI_LINK_UNREACHABLE) {
-        snprintf(sub, sizeof(sub), "%s", "Not responding");
-        sub_c = TK.stale;
-    } else if (unknown) {
-        snprintf(sub, sizeof(sub), "%s", "Unverifiable");
-        sub_c = TK.text3;
-    } else if (l->group_count && l->group_missing > 0 && l->group_missing < l->group_count) {
-        // Some members don't answer; the card still controls the others.
-        snprintf(sub, sizeof(sub), "%d not responding", (int)l->group_missing);
-        sub_c = lit ? p.text2 : TK.stale;
-    } else if (l->group_count && l->group_on > 0 && l->group_on < l->group_count) {
-        snprintf(sub, sizeof(sub), "%d of %d on", (int)l->group_on, (int)l->group_count);
-        sub_c = p.hi;
-    } else if (lit && dimmable) {
-        snprintf(sub, sizeof(sub), "%s · %d %%", "On", l->brightness);
-        sub_c = p.hi;
-    } else {
-        snprintf(sub, sizeof(sub), "%s", lit ? "On" : "Off");
-        if (lit) sub_c = p.hi;
+    // The caption's tone as this card's colour: a lit Aurora card keeps its own ink.
+    uint32_t sub_c;
+    switch (v.tone) {
+    case UI_LIGHT_TONE_HI: sub_c = p.hi; break;
+    case UI_LIGHT_TONE_PENDING: sub_c = lit && TK.fill_tiles ? p.text : TK.accent; break;
+    case UI_LIGHT_TONE_FAILED: sub_c = lit && TK.fill_tiles ? p.text : TK.hot; break;
+    case UI_LIGHT_TONE_STALE: sub_c = lit ? p.text2 : TK.stale; break;  // a lit group with members away
+    case UI_LIGHT_TONE_UNKNOWN: sub_c = TK.text3; break;
+    default: sub_c = p.text2; break;
     }
-    lv_label_set_text(c->sub, sub);
+    lv_label_set_text(c->sub, v.caption);
     ui_text_color(c->sub, sub_c);
 
     ui_show(c->grp, l->group_count > 0);
@@ -1007,22 +939,15 @@ static void card_show(card_t *c)
         badge_color(c->grp, lit ? p.text : TK.text3, lit ? p.bg : ui_ink_on(TK.text3));
         lv_obj_set_style_border_color(c->grp, UI_HEX(p.bg), 0);
     }
-    ui_show(c->mark, unknown && l->link == UI_LINK_UNREACHABLE);
+    ui_show(c->mark, v.mark);
     lv_obj_set_style_border_color(c->mark, UI_HEX(p.bg), 0);  // a ring of card around the dot
-    ui_show(c->hint, away);
-    if (away) {
-        // A Bluetooth light (through the computer) has no LAN Control to check.
-        const char *hint = l->link == UI_LINK_SEARCHING
-                               ? (l->bluetooth ? "Looking for it over Bluetooth." : "Looking for it on your network.")
-                           : l->bluetooth ? "Check it's on, near the computer, and not in use by the Govee app."
-                                          : "Check it's plugged in and LAN Control is on in the Govee app.";
-        if (strcmp(lv_label_get_text(c->hint), hint) != 0) lv_label_set_text(c->hint, hint);
-    }
-    bool two = unknown && !away && l->can_on_off;  // On / Off rather than a guess
-    ui_show(c->slider, dimmable && !away && !two);
-    ui_show(c->power, !dimmable && !away && !two);
+    ui_show(c->hint, v.hint != NULL);
+    if (v.hint && strcmp(lv_label_get_text(c->hint), v.hint) != 0) lv_label_set_text(c->hint, v.hint);
+    bool two = v.control == UI_LIGHT_CTRL_ON_OFF;
+    ui_show(c->slider, v.control == UI_LIGHT_CTRL_BAR);
+    ui_show(c->power, v.control == UI_LIGHT_CTRL_POWER);
     // The colour button takes the end of the bar's row.
-    bool look = !two && look_ok(l);
+    bool look = v.looks;
     ui_show(c->look, look);
     int ctrl_w = look ? c->cw - CTRL_H - UI_SP_S : c->cw;
     if (ctrl_w != c->ctrl_w) {
@@ -1041,38 +966,33 @@ static void card_show(card_t *c)
         } else {
             ui_icon_color(c->look_icon, p.btn_fg);
         }
-        ui_pending(c->look_dot, pending && (r->verb == TAP_RGB || r->verb == TAP_CT));
+        ui_pending(c->look_dot, v.look_pending);
     }
     for (int k = 0; k < 2; k++) {
         ui_show(c->set[k], two);
         if (!two) continue;
         // The one just asked for stands out while its request is out.
-        bool asked = (pending || r->state == TAP_SENT) && r->verb == TAP_SET && r->on == k;
+        bool asked = v.asked == k;
         ui_press_style(c->set[k], asked ? TK.accent : p.btn, asked ? TK.accent_press : p.btn_press);
         ui_text_color(lv_obj_get_child(c->set[k], 0), asked ? TK.on_accent : p.btn_fg);
     }
-    if (dimmable) {
+    if (l->brightness >= 0) {
         // Off: the bar keeps the level the light will come back at, in grey.
-        bool fill_lit = lit || (pending && r->verb == TAP_BRI);
-        lpal_t f = lpal(fill_lit);
+        lpal_t f = lpal(v.level_lit);
         lv_obj_set_style_bg_color(c->slider, UI_HEX(f.fill), LV_PART_INDICATOR);
         lv_obj_set_style_bg_color(c->slider, UI_HEX(f.grip), LV_PART_KNOB);
         lv_obj_set_style_bg_color(c->slider, UI_HEX(p.track), LV_PART_MAIN);
-        // Leave the bar alone under a finger; while a level is pending, show the asked level.
+        // Leave the bar alone under a finger.
         if (!lv_obj_has_state(c->slider, LV_STATE_PRESSED)) {
-            int v = pending && r->verb == TAP_BRI ? (int)r->arg : l->brightness;
-            if (v < 1) v = 1;
-            lv_slider_set_value(c->slider, v, LV_ANIM_OFF);
-            slider_text_set(c, v, fill_lit);
+            lv_slider_set_value(c->slider, v.level, LV_ANIM_OFF);
+            slider_text_set(c, v.level, v.level_lit);
         }
     } else {
         ui_press_style(c->power, p.btn, p.btn_press);
         lv_obj_t *row = lv_obj_get_child(c->power, 0);
         ui_text_color(lv_obj_get_child(row, 0), p.btn_fg);
         ui_text_color(c->power_text, p.btn_fg);
-        lv_label_set_text(c->power_text, lit && (!l->group_count || group_all_on(l)) ? "Turn off"
-                                         : unknown ? "Switch"
-                                                   : "Turn on");
+        lv_label_set_text(c->power_text, v.power_text);
     }
 }
 
@@ -1100,19 +1020,8 @@ static void scene_show(scene_t *s)
 
 static void refresh(void)
 {
-    int nl = 0, ns = 0, on = 0, known = 0, lost = 0;  // known: not being looked for or out of reach
-    for (int i = 0; i < g_ui.n_lights; i++) {
-        const ui_light_t *l = &g_ui.lights[i];
-        if (l->scene) {
-            ns++;
-            continue;
-        }
-        nl++;
-        on += l->on == 1;
-        bool away = l->on < 0 && l->link != UI_LINK_OK;
-        known += !away;
-        lost += away && l->link == UI_LINK_UNREACHABLE;
-    }
+    ui_lights_tally_t tally = ui_lights_tally(g_ui.lights, g_ui.n_lights);
+    int nl = tally.lights, ns = tally.scenes;
     bool none = g_ui.n_lights == 0;
     bool all_hidden = g_ui.has_light_entries && g_ui.n_light_entries > 0;  // lights exist, none is shown
     ui_show(s_empty, none && g_ui.online && !all_hidden);
@@ -1140,15 +1049,10 @@ static void refresh(void)
     }
     // Header: how many are on (of those that can say), how many aren't responding, and a
     // way to switch them all off.
-    char head[64] = "", tail[40] = "";
-    if (known > 0) {
-        snprintf(head, sizeof(head), "%d of %d on", on, known);
-    }
-    if (lost > 0) {
-        snprintf(tail, sizeof(tail), "%d not responding", lost);
-    }
-    lv_label_set_text_fmt(s_summary, "%s%s%s", head, head[0] && tail[0] ? " · " : "", tail);
-    ui_show(s_all_off, on > 0);
+    char head[80];
+    ui_lights_tally_text(&tally, head, sizeof(head));
+    lv_label_set_text(s_summary, head);
+    ui_show(s_all_off, tally.on > 0);
     sheet_check();
     edit_paint();
 }

@@ -21,6 +21,7 @@
 #include "ui_actions.h"
 #include "ui_internal.h"
 #include "ui_layout.h"
+#include "ui_light_view.h"
 
 enum { T_CLOCK, T_WEATHER, T_MUSIC, T_CONNECT, T_SYSTEM, T_CLAUDE, T_AGENDA, T_TRANSIT, T_LIGHTS, T_SHOPPING, T_COUNT };
 
@@ -806,10 +807,14 @@ static void chip_cb(lv_event_t *e)
         ui_toast(l->name, TK.id[UI_ID_LIGHTS]);
         return;
     }
-    if (ui_lights_explain(l)) return;  // being looked for / not responding: say so, send nothing
+    ui_light_tap_t tap = ui_light_tap(l);
+    if (tap.what == UI_LIGHT_TAP_EXPLAIN) {  // being looked for / not responding: say so, send nothing
+        ui_lights_explain(l);
+        return;
+    }
     // State unknown with On / Off on the Lights page (an Apple switch): a toggle here would be a
     // guess, so open the page where the choice is explicit.
-    if (l->on < 0 && l->can_on_off) {
+    if (tap.what == UI_LIGHT_TAP_CHOOSE) {
         ui_nav_show(UI_TAB_LIGHTS, true);
         return;
     }
@@ -852,10 +857,8 @@ static void lights_place(void)
 static void lights_refresh(void)
 {
     ui_pal_t p = s_tile[T_LIGHTS].pal;
-    int on = 0;
-    for (int i = 0; i < g_ui.n_lights; i++) on += !g_ui.lights[i].scene && g_ui.lights[i].on == 1;
     char buf[48];
-    snprintf(buf, sizeof(buf), "%s · %d %s", "Lights", on, "on");
+    snprintf(buf, sizeof(buf), "%s · %d %s", "Lights", ui_lights_tally(g_ui.lights, g_ui.n_lights).on, "on");
     set_text(s_li_caption, buf);
     uint32_t ident = TK.id[UI_ID_LIGHTS];
     for (int i = 0; i < HOME_LIGHTS; i++) {
@@ -863,24 +866,26 @@ static void lights_refresh(void)
         ui_show(s_li_chip[i], shown);
         if (!shown) continue;
         const ui_light_t *l = &g_ui.lights[i];
-        bool lit = !l->scene && l->on == 1;
+        ui_light_view_t v;  // the chip paints the light view: lit, unknown (fainter), not responding
+        ui_light_view(l, ui_tap(i), g_ui.online, &v);
+        bool lit = v.lit;
         uint32_t bg, fg;
         if (TK.fill_tiles) {
             bg = lit ? 0xFFFFFF : p.btn;
             fg = lit ? 0x17162A : p.fg2;
         } else if (TK.dark) {
             bg = lit ? ui_mix(ident, TK.surface, 22) : TK.surface2;
-            fg = lit ? ident : l->on < 0 && !l->scene ? TK.text3 : TK.text2;
+            fg = lit ? ident : v.unknown ? TK.text3 : TK.text2;
         } else {
             bg = lit ? ui_mix(ident, 0xFFFFFF, 18) : TK.surface2;
-            fg = lit ? ui_mix(ident, 0x000000, 80) : l->on < 0 && !l->scene ? TK.text3 : TK.text2;
+            fg = lit ? ui_mix(ident, 0x000000, 80) : v.unknown ? TK.text3 : TK.text2;
         }
         ui_press_style(s_li_chip[i], bg, TK.fill_tiles ? ui_mix(0x000000, bg, 12) : TK.press);
         ui_text_color(s_li_name[i], fg);
         set_text(s_li_name[i], l->name);
-        ui_show(s_li_mark[i], !l->scene && l->on < 0 && l->link == UI_LINK_UNREACHABLE);
+        ui_show(s_li_mark[i], v.mark);
         // Tapped but not confirmed yet: the chip breathes (or stays dimmed without animations).
-        ui_pending(s_li_chip[i], ui_taps_pending(i));
+        ui_pending(s_li_chip[i], v.pending);
     }
 }
 
