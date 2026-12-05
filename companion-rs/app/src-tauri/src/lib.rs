@@ -101,6 +101,7 @@ pub fn run() -> ExitCode {
             commands::get_status,
             commands::get_settings,
             commands::set_setting,
+            commands::set_light_layout,
             commands::check_update_now,
             commands::set_secret,
             commands::get_config,

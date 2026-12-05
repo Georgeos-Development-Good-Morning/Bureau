@@ -6,6 +6,7 @@
     "allow-get-status",
     "allow-get-settings",
     "allow-set-setting",
+    "allow-set-light-layout",
     "allow-check-update-now",
     "allow-set-secret",
     "allow-get-config",

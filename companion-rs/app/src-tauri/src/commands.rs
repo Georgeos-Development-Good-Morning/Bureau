@@ -20,6 +20,7 @@ use bureau_core::config_view::ConfigView;
 use bureau_core::credentials;
 use bureau_core::keyring::{CredentialStore, Keyring};
 use bureau_core::keyring_windows::WinCredStore;
+use bureau_core::light_layout::LayoutEdit;
 use bureau_core::settings::{self, Place, Redacted, SettingsView};
 use bureau_core::status::{
     self, DONE, Done, Live, Reply, StatusInput, StatusView, UpdateView, UsageView,
@@ -266,6 +267,15 @@ impl<S: CredentialStore> Ctx<S> {
         Ok(DONE)
     }
 
+    /// Replaces the lights' groups, order and hidden list (what the Lights page sends). The
+    /// refusal text names the entry at fault and nothing has been written.
+    pub fn set_light_layout(&self, edit: &LayoutEdit) -> Result<Done, String> {
+        let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        settings::set_light_layout(&self.dir, edit).map_err(|e| e.to_string())?;
+        self.controls.restart_if_running();
+        Ok(DONE)
+    }
+
     /// Write-only: the value goes to the keychain and the reply says only that it did.
     pub fn set_secret(&self, name: &str, value: &Redacted<String>) -> Result<Done, String> {
         {
@@ -359,6 +369,15 @@ pub async fn set_setting(
 ) -> Result<Done, String> {
     let ctx = ctx.inner().clone();
     reply(blocking(move || ctx.set_setting(&key, &value)).await??)
+}
+
+#[tauri::command]
+pub async fn set_light_layout(
+    ctx: State<'_, Shared>,
+    layout: LayoutEdit,
+) -> Result<Done, String> {
+    let ctx = ctx.inner().clone();
+    reply(blocking(move || ctx.set_light_layout(&layout)).await??)
 }
 
 #[tauri::command]
@@ -511,6 +530,52 @@ mod tests {
             text
         );
         assert_eq!(c.settings().unwrap().0["board.host"], "5.6.7.8");
+    }
+
+    #[test]
+    fn set_light_layout_writes_the_file_and_restarts_and_a_refusal_changes_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = "# mine
+[[lights]]
+id = \"a\"
+name = \"A\"
+kind = \"govee\"
+[[lights]]
+id = \"b\"
+name = \"B\"
+kind = \"govee\"
+";
+        std::fs::write(dir.path().join("config.toml"), file).unwrap();
+        let (c, fake) = ctx(dir.path());
+        let group = |members: &[&str]| bureau_core::light_layout::LightGroup {
+            id: "pair".into(),
+            name: "Pair".into(),
+            members: members.iter().map(|m| m.to_string()).collect(),
+        };
+        let edit = LayoutEdit {
+            groups: vec![group(&["a", "b"])],
+            order: vec!["pair".into()],
+            hidden: vec![],
+        };
+        assert_eq!(c.set_light_layout(&edit), Ok(DONE));
+        assert_eq!(fake.restarts.load(Ordering::SeqCst), 1);
+        let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
+        assert!(text.starts_with("# mine") && text.contains("light_groups"), "{text}");
+        let view = c.config_view().unwrap().layout;
+        assert_eq!(view.entries.len(), 1);
+        assert_eq!(view.entries[0].id, "pair");
+        // a member that is not a light: refused with the entry named, file and runner untouched
+        let bad = LayoutEdit {
+            groups: vec![group(&["a", "zz"])],
+            ..LayoutEdit::default()
+        };
+        let err = c.set_light_layout(&bad).unwrap_err();
+        assert!(err.contains("zz"), "{err}");
+        assert_eq!(fake.restarts.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            text
+        );
     }
 
     #[test]

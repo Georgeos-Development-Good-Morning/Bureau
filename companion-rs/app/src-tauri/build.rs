@@ -22,6 +22,7 @@ fn main() {
         "get_status",
         "get_settings",
         "set_setting",
+        "set_light_layout",
         "check_update_now",
         "set_secret",
         "get_config",
