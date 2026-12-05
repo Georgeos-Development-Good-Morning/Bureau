@@ -171,7 +171,7 @@ impl MediaProvider for WindowsMedia {
     fn set_volume(&self, percent: u32) -> Result<(), ActionError> {
         volume::set(percent).map_err(|e| {
             tracing::debug!("volume set failed: {e}");
-            ActionError::new("no output device")
+            ActionError::new("volume unavailable")
         })
     }
 

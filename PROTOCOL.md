@@ -203,9 +203,10 @@ Seeking and volume (optional, backward compatible; absent means "can't" / "unkno
 
 A companion sends `true` only where the OS really supports it: today `can_seek` for
 Spotify and Apple Music on macOS (AppleScript `player position`) and for Windows media
-sessions that report `IsPlaybackPositionEnabled`; `can_volume` on macOS and on Windows
-(Core Audio, default output device) when the output has a volume. The board shows the seek knob and the volume slider only when the
-matching flag is `true`; without them the Music page looks as it always did.
+sessions that report `IsPlaybackPositionEnabled`; `can_volume` on macOS and on
+Windows (Core Audio, default output device) when the output has a volume. The board shows
+the seek knob and the volume slider only when the matching flag is `true`; without them
+the Music page looks as it always did.
 
 `accent` (optional, string) is a colour taken from the current track's album
 art, for tinting the Music tab, so the board never has to look at pixels:
