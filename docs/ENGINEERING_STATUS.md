@@ -3,6 +3,20 @@
 Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Wire types out of ui.h (2026-12-05, refactor/wire-types)
+
+- **Moved, no behaviour change:** the data each message carries (`ui_stats_t` ... `ui_shortcut_t`,
+  `CAP_*`, `UI_ACT_*`, `UI_CI_*` and the other enums and size macros) left `ui.h` for
+  `ui_types.h`, which has no UI in it. `ui.h` includes it and keeps the UI commands (`ui_set_*`,
+  `ui_init`, `UI_TAB_*`, ...), so its includers are unchanged. `hub_proto.h`, `weather.h`,
+  `ui_model.h`, `ui_taps.h` and `ui_actions.h` include `ui_types.h`: the parsers (`hub_proto.c`,
+  `weather_parse`), the tap and action ledgers no longer see `ui.h`. Files that call or define UI
+  commands include `ui.h` themselves: `ui_model.c` (it defines the model's `ui_set_*`),
+  `ui_agents.c` (`UI_TAB_*`), `weather.c`'s fetching task (`ui_set_weather`) and four tests.
+- Checked: host tests; `gcc -MM` shows `ui.h` only under `ui_model.c` of the parser/model files;
+  simulator renders (24: 12 views x states all/offline, `BUREAU_CLOCK=9:41`) base a2643f9 against the
+  branch, all identical; `idf.py build` clean. Not flashed.
+
 ## The action ledger (2026-12-05, refactor/action-ledger)
 
 - **Moved:** every action but a light's is sent through `ui_actions_send()` (`ui_actions.c`, pure,

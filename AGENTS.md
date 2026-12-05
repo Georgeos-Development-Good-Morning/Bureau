@@ -35,8 +35,8 @@ PC companion, Rust (companion-rs/, replacing companion/ by milestone M4)
 
 Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 
-- A new message: PROTOCOL.md, an example in `protocol/fixtures/<type>/`, its `hub_parse_*`
-  (`hub_proto.c`), its `ui_set_*` and `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
+- A new message: PROTOCOL.md, an example in `protocol/fixtures/<type>/`, its data type
+  (`ui_types.h`, no UI in it), its `hub_parse_*` (`hub_proto.c`), its `ui_set_*` (`ui.h`) and `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
   a Feed (`feeds.py`, and in `companion-rs`) and a check in `mock_board.CHECKS` (and in
   `companion-rs/crates/bureau-mock-board/src/checks.rs`, until the Python one is deleted).
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
