@@ -20,8 +20,8 @@ use bureau_core::config_view::ConfigView;
 use bureau_core::credentials;
 use bureau_core::keyring::CredentialStore;
 use bureau_core::keyring_windows::WinCredStore;
-use bureau_core::secrets::Secrets;
 use bureau_core::light_layout::LayoutEdit;
+use bureau_core::secrets::Secrets;
 use bureau_core::settings::{self, Place, Redacted, SettingsView};
 use bureau_core::status::{
     self, DONE, Done, Live, Reply, StatusInput, StatusView, UpdateView, UsageView,
@@ -566,7 +566,10 @@ kind = \"govee\"
         assert_eq!(c.set_light_layout(&edit, None), Ok(DONE));
         assert_eq!(fake.restarts.load(Ordering::SeqCst), 1);
         let text = std::fs::read_to_string(dir.path().join("config.toml")).unwrap();
-        assert!(text.starts_with("# mine") && text.contains("light_groups"), "{text}");
+        assert!(
+            text.starts_with("# mine") && text.contains("light_groups"),
+            "{text}"
+        );
         let view = c.config_view().unwrap().layout;
         assert_eq!(view.entries.len(), 1);
         assert_eq!(view.entries[0].id, "pair");
@@ -774,7 +777,12 @@ kind = \"govee\"
             Ok(DONE)
         );
         assert_eq!(
-            c.secrets.keyring().unwrap().get("github-token").unwrap().as_deref(),
+            c.secrets
+                .keyring()
+                .unwrap()
+                .get("github-token")
+                .unwrap()
+                .as_deref(),
             Some(SENTINEL)
         );
         for bad in ["token", "nope"] {
