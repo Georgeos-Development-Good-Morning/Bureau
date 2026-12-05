@@ -114,6 +114,33 @@ static void test_focus(void)
     CHECK(ui_screen_focus_celebrates(false));
 }
 
+// A 25-minute session, nobody touches the board, Standby opens after its 2 minutes, and the
+// session runs out under it: quiet goes off, with no celebration, and Standby stays open.
+static void test_focus_ends_during_standby(void)
+{
+    ui_screen_t s;
+    ui_screen_init(&s);
+    ui_screen_start(&s, 0);
+    uint32_t t0 = 1000 * S;
+    ui_screen_focus_start(&s, t0, 25);
+    CHECK(ui_screen_dnd_update(&s, UI_DND_OFF, false) && s.dnd);
+    ui_screen_in_t in = base(t0 + 2 * MIN + S);
+    in.idle_ms = 2 * MIN + S;
+    CHECK(ui_screen_sleep(&s, &in).open_standby);
+    CHECK(!ui_screen_alert_wakes(&s, false, false));            // quiet while it runs
+    in.standby_shown = true;
+    in.now = t0 + 25 * MIN;
+    in.idle_ms = 25 * MIN;
+    ui_screen_decision_t d = ui_screen_sleep(&s, &in);
+    CHECK(!d.asleep && !d.open_standby);                        // Standby is up, the screen lit
+    CHECK(ui_screen_focus_due(&s, in.now));
+    ui_screen_focus_end(&s);
+    CHECK(ui_screen_dnd_update(&s, UI_DND_OFF, false) && !s.dnd);
+    CHECK(!ui_screen_focus_celebrates(in.standby_shown));
+    CHECK(ui_screen_alert_wakes(&s, false, false));
+    CHECK(ui_screen_backlight(&s, -1, false, 80, 20) == 80);
+}
+
 static void test_wake_hold_and_idle_off(void)
 {
     ui_screen_t s;
@@ -135,9 +162,11 @@ static void test_wake_hold_and_idle_off(void)
     // A touch wakes it, and it stays lit for the wake hold whatever the rules say.
     in.idle_ms = 11 * MIN;
     ui_screen_sleep(&s, &in);
+    CHECK(ui_screen_backlight(&s, -1, false, 80, 20) == 0);
     in.idle_ms = 0;
     d = ui_screen_sleep(&s, &in);
     CHECK(!d.asleep && d.changed);
+    CHECK(ui_screen_backlight(&s, -1, false, 80, 20) == 80);
     in.off_at_night = true;
     in.night = true;
     in.idle_ms = UI_SCREEN_WAKE_HOLD_MS - 1;
@@ -178,17 +207,21 @@ static void test_update_and_allow(void)
     in.online = false;
     in.now += 30 * MIN;
     CHECK(!ui_screen_sleep(&s, &in).asleep);
+    CHECK(ui_screen_backlight(&s, -1, true, 80, 20) == 20);     // lit at the night level
     // Done: the rules apply again.
     in.updating = false;
     CHECK(ui_screen_sleep(&s, &in).asleep);
+    CHECK(ui_screen_backlight(&s, -1, true, 80, 20) == 0);
 
     // The "Allow?" question wakes a dark screen and keeps it lit; Standby does not cover it.
     in.asking = true;
     d = ui_screen_sleep(&s, &in);
     CHECK(!d.asleep && d.changed && !d.open_standby);
+    CHECK(ui_screen_backlight(&s, -1, true, 80, 20) == 20);
     in.asking = false;
     d = ui_screen_sleep(&s, &in);
     CHECK(d.asleep && d.changed);
+    CHECK(ui_screen_backlight(&s, -1, true, 80, 20) == 0);
 }
 
 static void test_sleep_with_pc(void)
@@ -204,11 +237,13 @@ static void test_sleep_with_pc(void)
     CHECK(!ui_screen_sleep(&s, &in).asleep);
     in.now += 1;
     CHECK(ui_screen_sleep(&s, &in).asleep);
+    CHECK(ui_screen_backlight(&s, -1, false, 80, 20) == 0);
     // It comes back: lit at once.
     in.online = true;
     in.now += 5 * S;
     ui_screen_decision_t d = ui_screen_sleep(&s, &in);
     CHECK(!d.asleep && d.changed);
+    CHECK(ui_screen_backlight(&s, -1, false, 80, 20) == 80);
     // It goes away again: five minutes from the last time it was seen.
     uint32_t seen = in.now;
     in.online = false;
@@ -291,6 +326,7 @@ int main(void)
     test_dnd_night_toggle();
     test_dnd_modes();
     test_focus();
+    test_focus_ends_during_standby();
     test_wake_hold_and_idle_off();
     test_update_and_allow();
     test_sleep_with_pc();
