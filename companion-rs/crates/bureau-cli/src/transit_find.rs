@@ -14,11 +14,12 @@ use bureau_providers::web::{Clock, WebGet};
 
 use crate::console::Console;
 
-/// "45.5017,-73.5673" (spaces allowed) as latitude and longitude.
+/// "45.5017,-73.5673" (spaces allowed) as latitude and longitude, within -90..90 and -180..180.
 pub fn parse_place(text: &str) -> Option<(f64, f64)> {
     let (lat, lon) = text.split_once(',')?;
     let num = |t: &str| t.trim().parse::<f64>().ok().filter(|f| f.is_finite());
-    Some((num(lat)?, num(lon)?))
+    let (lat, lon) = (num(lat)?, num(lon)?);
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lon)).then_some((lat, lon))
 }
 
 /// Returns the exit code. `key` is empty when none is set.
@@ -145,8 +146,10 @@ mod tests {
     fn places_are_two_numbers() {
         assert_eq!(parse_place("45.5017,-73.5673"), Some((45.5017, -73.5673)));
         assert_eq!(parse_place(" 45 , -73 "), Some((45.0, -73.0)));
+        assert_eq!(parse_place("-90,180"), Some((-90.0, 180.0)));
         for bad in [
-            "", "45", "a,b", "1,2,3", "nan,1", "inf,inf", ",", "45.5;-73",
+            "", "45", "a,b", "1,2,3", "nan,1", "inf,inf", ",", "45.5;-73", "91,0", "-90.5,0",
+            "0,181", "0,-180.1", "1e9,1e9",
         ] {
             assert_eq!(parse_place(bad), None, "{bad:?}");
         }

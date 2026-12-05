@@ -604,6 +604,10 @@ pub struct ScanOutcome {
     pub sent: usize,
 }
 
+/// A scan keeps at most this many lights: the board shows 6, and anything on the home network can
+/// answer with made-up device ids.
+pub const MAX_FOUND: usize = 64;
+
 /// `bureau govee-scan`: asks every Govee light on the network to identify itself and listens for
 /// `wait`. The scan goes out of each home-network adapter (`send_scan`); the lights answer on the
 /// status port, which this binds for itself alone: a running companion holds it, and then this
@@ -640,8 +644,10 @@ pub fn scan_lan(ports: &Ports, wait: Duration) -> std::io::Result<ScanOutcome> {
                 device,
                 model,
             };
+            let full = out.lights.len() >= MAX_FOUND;
             match out.lights.iter_mut().find(|l| l.device == light.device) {
                 Some(known) => *known = light,
+                None if full => {}
                 None => out.lights.push(light),
             }
         }

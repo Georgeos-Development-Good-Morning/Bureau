@@ -11,6 +11,9 @@ use std::net::Ipv4Addr;
 pub struct Process {
     pub pid: u32,
     pub name: String,
+    /// Its command line (the program's own path first) where the OS lets us read it cheaply
+    /// (Linux); None elsewhere.
+    pub args: Option<Vec<String>>,
 }
 
 /// A network adapter.
@@ -118,9 +121,20 @@ pub fn processes_in(proc: &std::path::Path) -> Option<Vec<Process>> {
             continue;
         };
         if let Ok(name) = std::fs::read_to_string(entry.path().join("comm")) {
+            // NUL-separated; empty for a kernel thread or a process we may not look into.
+            let args = std::fs::read(entry.path().join("cmdline"))
+                .ok()
+                .filter(|b| !b.is_empty())
+                .map(|b| {
+                    b.split(|&c| c == 0)
+                        .filter(|a| !a.is_empty())
+                        .map(|a| String::from_utf8_lossy(a).into_owned())
+                        .collect()
+                });
             out.push(Process {
                 pid,
                 name: name.trim_end().to_string(),
+                args,
             });
         }
     }
@@ -223,6 +237,11 @@ down0\t000000E0\t00000000\t0000\t0\t0\t0\t000000FF\t0\t0\t0
             std::fs::create_dir(dir.path().join(pid)).unwrap();
             std::fs::write(dir.path().join(pid).join("comm"), name).unwrap();
         }
+        std::fs::write(
+            dir.path().join("12").join("cmdline"),
+            b"/opt/bureau\0run\0--x\0",
+        )
+        .unwrap();
         std::fs::create_dir(dir.path().join("self")).unwrap();
         std::fs::create_dir(dir.path().join("77")).unwrap(); // gone before its name was read
         let mut got = processes_in(dir.path()).unwrap();
@@ -232,11 +251,13 @@ down0\t000000E0\t00000000\t0000\t0\t0\t0\t000000FF\t0\t0\t0
             [
                 Process {
                     pid: 12,
-                    name: "bureau".into()
+                    name: "bureau".into(),
+                    args: Some(vec!["/opt/bureau".into(), "run".into(), "--x".into()])
                 },
                 Process {
                     pid: 300,
-                    name: "Bureau.exe".into()
+                    name: "Bureau.exe".into(),
+                    args: None
                 }
             ]
         );

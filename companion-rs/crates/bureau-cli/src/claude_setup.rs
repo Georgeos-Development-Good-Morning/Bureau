@@ -247,6 +247,10 @@ pub fn is_ours(handler: &Value, action: &str) -> bool {
     let Some(parts) = shell_split(command, true).filter(|p| !p.is_empty()) else {
         return false;
     };
+    // `$HOME/bureau-cli` or `` `x`/bureau `` is a shell expansion, not a program we wrote.
+    if parts[0].contains(['$', '`']) {
+        return false;
+    }
     let exe = parts[0]
         .rsplit('/')
         .next()
@@ -291,15 +295,13 @@ pub fn is_ours(handler: &Value, action: &str) -> bool {
 /// The wrapped command in `... claude-statusline --then '<cmd>'`, if any.
 fn then_of(command: &str) -> Option<String> {
     let parts = shell_split(command, false)?;
-    for (i, part) in parts.iter().enumerate() {
-        if part == "--then" && i + 1 < parts.len() {
-            return Some(parts[i + 1].clone());
-        }
-        if let Some(rest) = part.strip_prefix("--then=") {
-            return Some(rest.to_string());
-        }
+    // Only what follows the action word: `claude-statusline --then <cmd>`.
+    let at = parts.iter().position(|p| p == STATUS_ACTION)?;
+    let next = parts.get(at + 1)?;
+    if next == "--then" {
+        return parts.get(at + 2).cloned();
     }
-    None
+    next.strip_prefix("--then=").map(str::to_string)
 }
 
 fn hooks_of(group: &Value) -> Option<&Vec<Value>> {
@@ -449,24 +451,26 @@ pub fn remove(settings: &Value) -> Result<(Value, Vec<String>), SetupError> {
                 continue;
             };
             let mut kept_groups = Vec::new();
+            let (before_event, had_groups) = (removed, !groups.is_empty());
             for mut group in groups {
                 if let Some(Value::Array(list)) = group.get_mut("hooks") {
                     let before = list.len();
                     list.retain(|h| !is_ours(h, HOOK_ACTION));
                     removed += before - list.len();
-                    if list.is_empty() {
+                    // Only a group that we emptied goes; the person's own empty one stays.
+                    if list.is_empty() && before > 0 {
                         continue;
                     }
                 }
                 kept_groups.push(group);
             }
-            if kept_groups.is_empty() {
+            if kept_groups.is_empty() && had_groups && removed > before_event {
                 hooks.shift_remove(&event);
             } else {
                 hooks.insert(event, Value::Array(kept_groups));
             }
         }
-        if hooks.is_empty() {
+        if hooks.is_empty() && removed > 0 {
             out.shift_remove("hooks");
         }
     }
@@ -538,6 +542,11 @@ pub fn status(path: &Path) -> Status {
 
 /// settings.json as JSON: None when there is no file; an error text when it can't be used.
 fn read_settings(path: &Path) -> Result<Option<Value>, String> {
+    Ok(read_settings_raw(path)?.map(|(value, _)| value))
+}
+
+/// The same, with the exact bytes that were parsed (what a backup must hold).
+fn read_settings_raw(path: &Path) -> Result<Option<(Value, Vec<u8>)>, String> {
     let meta = match std::fs::metadata(path) {
         Ok(m) => m,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -547,10 +556,26 @@ fn read_settings(path: &Path) -> Result<Option<Value>, String> {
         return Err("too big to be a settings file".into());
     }
     let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
-    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
-    serde_json::from_str::<Value>(&text)
-        .map(Some)
-        .map_err(|e| e.to_string())
+    let text = std::str::from_utf8(&bytes).map_err(|e| e.to_string())?;
+    let value = serde_json::from_str::<Value>(text).map_err(|e| e.to_string())?;
+    Ok(Some((value, bytes)))
+}
+
+/// A whole number of 2^53 or more that was read as a float (it didn't fit 64 bits): writing it
+/// back would change it.
+fn has_big_number(v: &Value) -> bool {
+    const LIMIT: f64 = 9_007_199_254_740_992.0; // 2^53
+    match v {
+        Value::Number(n) => {
+            !n.is_i64()
+                && !n.is_u64()
+                && n.as_f64()
+                    .is_some_and(|f| f.fract() == 0.0 && f.abs() >= LIMIT)
+        }
+        Value::Array(a) => a.iter().any(has_big_number),
+        Value::Object(o) => o.values().any(has_big_number),
+        _ => false,
+    }
 }
 
 // ---- files ----------------------------------------------------------------------------------
@@ -617,13 +642,12 @@ pub fn spool_off(spool: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// A copy of `path` named `<name>.bureau-backup-<time>` (`-1`, `-2` ... if that exists), owner-only,
+/// A copy of `data` (the bytes that were read from `path`) named `<name>.bureau-backup-<time>` (`-1`, `-2` ... if that exists), owner-only,
 /// never over a file that is there.
-pub fn backup(path: &Path, now: f64) -> std::io::Result<PathBuf> {
+pub fn backup(path: &Path, data: &[u8], now: f64) -> std::io::Result<PathBuf> {
     let stamp = crate::local_stamp(now);
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let base = format!("{name}.bureau-backup-{stamp}");
-    let data = std::fs::read(path)?;
     for n in 0.. {
         let target = path.with_file_name(if n == 0 {
             base.clone()
@@ -633,7 +657,7 @@ pub fn backup(path: &Path, now: f64) -> std::io::Result<PathBuf> {
         match bureau_core::private::create_private_file(&target) {
             Ok(mut file) => {
                 use std::io::Write;
-                if let Err(e) = file.write_all(&data).and_then(|()| file.sync_all()) {
+                if let Err(e) = file.write_all(data).and_then(|()| file.sync_all()) {
                     drop(file);
                     let _ = std::fs::remove_file(&target);
                     return Err(e);
@@ -663,8 +687,9 @@ const ENABLE_HINT: &str = "[claude]\nenabled = true";
 
 /// `bureau claude-setup`: returns the exit code.
 pub fn run(r: &Run<'_>, con: &mut dyn Console) -> i32 {
-    let settings = match read_settings(r.path) {
-        Ok(s) => s.unwrap_or_else(|| Value::Object(Map::new())),
+    let (settings, original) = match read_settings_raw(r.path) {
+        Ok(Some((s, bytes))) => (s, Some(bytes)),
+        Ok(None) => (Value::Object(Map::new()), None),
         Err(why) => {
             eprintln!(
                 "error: {} is not valid JSON ({why}); fix it first",
@@ -712,11 +737,33 @@ pub fn run(r: &Run<'_>, con: &mut dyn Console) -> i32 {
         }
         return 0;
     }
+    if has_big_number(&settings) {
+        eprintln!(
+            "error: {} holds a number too big to be kept exactly (2^53 or more); merge by hand \
+             (run without --write to see what to add)",
+            r.path.display()
+        );
+        return 1;
+    }
     let done = (|| -> std::io::Result<()> {
         atomic::refuse_link(r.spool)?;
         if new != settings {
-            if r.path.exists() {
-                con.say(&format!("  backup: {}", backup(r.path, r.now)?.display()));
+            // Nothing is written over a file that changed since it was read.
+            let now_bytes = match std::fs::read(r.path) {
+                Ok(b) => Some(b),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(e) => return Err(e),
+            };
+            if now_bytes != original {
+                return Err(std::io::Error::other(
+                    "settings.json changed while it was being edited; nothing was written, run again",
+                ));
+            }
+            if let Some(bytes) = &original {
+                con.say(&format!(
+                    "  backup: {}",
+                    backup(r.path, bytes, r.now)?.display()
+                ));
             }
             write_json(r.path, &new)?;
             con.say("  settings.json updated");
@@ -1107,7 +1154,7 @@ mod tests {
             .path()
             .join(format!("settings.json.bureau-backup-{stamp}"));
         std::fs::write(&taken, "previous").unwrap();
-        let made = backup(&path, T0).unwrap();
+        let made = backup(&path, &std::fs::read(&path).unwrap(), T0).unwrap();
         assert_eq!(std::fs::read_to_string(&taken).unwrap(), "previous");
         assert_eq!(std::fs::read_to_string(&made).unwrap(), "{}");
         assert!(made.to_string_lossy().ends_with("-1"));
@@ -1215,5 +1262,87 @@ mod tests {
         let (wrapped, _) = merge(&mine, &hook, &stat).unwrap();
         std::fs::write(&path, wrapped.to_string()).unwrap();
         assert_eq!(status(&path).statusline, "bureau (wrapping yours)");
+    }
+
+    #[test]
+    fn remove_drops_only_what_it_emptied_not_the_persons_own_empty_entries() {
+        let (hook, stat) = cmds();
+        let settings = json!({"hooks": {
+            "Stop": [{"hooks": []}],
+            "Notification": []}});
+        let (merged, _) = merge(&settings, &hook, &stat).unwrap();
+        let (back, _) = remove(&merged).unwrap();
+        assert_eq!(back["hooks"]["Stop"], json!([{"hooks": []}]));
+        assert_eq!(
+            back["hooks"].get("Notification"),
+            None,
+            "ours was alone there"
+        );
+        // Entries that were empty before Bureau came are left as they were.
+        let own = json!({"hooks": {"Notification": [], "Stop": [{"hooks": []}]}});
+        let (none_of_ours, _) = remove(&own).unwrap();
+        assert_eq!(none_of_ours, own);
+        // With none of ours in it, an empty `hooks` stays as the person wrote it.
+        let (same, _) = remove(&json!({"hooks": {}})).unwrap();
+        assert_eq!(same, json!({"hooks": {}}));
+    }
+
+    #[test]
+    fn a_program_word_with_a_shell_expansion_is_not_ours() {
+        for cmd in [
+            "$HOME/bureau-cli claude-hook",
+            "`pwd`/bureau-cli claude-hook",
+            "${X}/bureau claude-hook",
+        ] {
+            assert!(
+                !is_ours(&json!({"type": "command", "command": cmd}), HOOK_ACTION),
+                "{cmd}"
+            );
+        }
+        assert!(is_ours(
+            &json!({"type": "command", "command": "/opt/bureau-cli claude-hook"}),
+            HOOK_ACTION
+        ));
+    }
+
+    #[test]
+    fn the_wrapped_command_is_only_read_after_the_action_word() {
+        let c = "/opt/bureau-cli claude-statusline --then 'echo hi'";
+        assert_eq!(then_of(c).as_deref(), Some("echo hi"));
+        assert_eq!(
+            then_of("/opt/bureau-cli claude-statusline --then=foo").as_deref(),
+            Some("foo")
+        );
+        // A `--then` before the action (an argument of the program) is not the wrapped command.
+        assert_eq!(then_of("/opt/bureau-cli --then x claude-statusline"), None);
+        assert_eq!(then_of("/opt/bureau-cli claude-statusline"), None);
+        assert_eq!(then_of("/opt/bureau-cli claude-statusline --then"), None);
+    }
+
+    #[test]
+    fn a_number_too_big_to_keep_exactly_is_refused_with_merge_by_hand() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, spool) = files(dir.path());
+        let text = "{\"big\": 123456789012345678901234567890, \"theme\": \"dark\"}";
+        std::fs::write(&path, text).unwrap();
+        let (code, _) = go(&path, &spool, true, false);
+        assert_eq!(code, 1);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        assert!(backups(dir.path()).is_empty() && !spool.exists());
+        // A dry run still shows the snippet; and ordinary numbers (also 64-bit ones) are fine.
+        assert_eq!(go(&path, &spool, false, false).0, 0);
+        std::fs::write(&path, "{\"n\": 18446744073709551615, \"f\": 1.5}").unwrap();
+        assert_eq!(go(&path, &spool, true, false).0, 0);
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert!(kept.contains("18446744073709551615"), "{kept}");
+    }
+
+    #[test]
+    fn the_backup_holds_the_bytes_that_were_parsed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(&path, b"changed since the read").unwrap();
+        let made = backup(&path, b"{\"as\": \"parsed\"}", T0).unwrap();
+        assert_eq!(std::fs::read(&made).unwrap(), b"{\"as\": \"parsed\"}");
     }
 }

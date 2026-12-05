@@ -615,6 +615,29 @@ fn a_scan_lists_the_lights_that_answer_once_each() {
 }
 
 #[test]
+fn a_scan_keeps_a_bounded_number_of_lights_however_many_answer() {
+    let fake = Fake::new(None, None);
+    let listen = free_udp_port();
+    fake.listener.store(listen, Ordering::Relaxed);
+    let ports = Ports {
+        listen,
+        ..ports(&fake)
+    };
+    let sender = std::thread::spawn(move || {
+        let sock = UdpSocket::bind("127.0.0.1:0").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        for n in 0..200 {
+            let m = json!({"msg": {"cmd": "scan", "data": {"device": format!("AA:{n:02}"), "sku": "H"}}});
+            let _ = sock.send_to(m.to_string().as_bytes(), ("127.0.0.1", listen));
+        }
+    });
+    let found = bureau_providers::govee::scan_lan(&ports, Duration::from_millis(800)).unwrap();
+    sender.join().unwrap();
+    assert!(!found.lights.is_empty());
+    assert!(found.lights.len() <= bureau_providers::govee::MAX_FOUND);
+}
+
+#[test]
 fn a_scan_with_no_answer_finds_nothing_and_says_it_was_sent() {
     let fake = Fake::new(None, None);
     let listen = free_udp_port();

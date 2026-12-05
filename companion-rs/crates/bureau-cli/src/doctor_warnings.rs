@@ -49,11 +49,19 @@ impl Host for System {
     }
 }
 
-/// Is this a program that can be a companion: the tray app or `bureau run` (`Bureau.exe`,
-/// `bureau.exe`, `bureau`). Not `bureau-cli.exe`, which runs for a moment at a time (the Claude
-/// hooks, `doctor` itself).
-fn is_companion_program(name: &str) -> bool {
-    matches!(name.to_lowercase().as_str(), "bureau.exe" | "bureau")
+/// Is this a companion: the tray app (`Bureau.exe`, as the installer names it) or `bureau run`
+/// (no subcommand means run). Not `bureau-cli.exe`, which runs for a moment at a time (the
+/// Claude hooks), and not `bureau doctor`/`screenshot`/... from a terminal: where the command
+/// line can't be read (Windows) only the tray app is counted, and a `bureau` whose command line
+/// is unknown is not.
+fn is_companion(p: &Process) -> bool {
+    match &p.args {
+        Some(args) => {
+            p.name.eq_ignore_ascii_case("bureau")
+                && matches!(args.get(1).map(String::as_str), None | Some("run"))
+        }
+        None => p.name == "Bureau.exe",
+    }
 }
 
 /// Two companions: `lock_held` (another process holds companion.lock) and more than one other
@@ -66,7 +74,7 @@ pub fn two_companions(
 ) -> Option<String> {
     let others: Vec<u32> = processes?
         .iter()
-        .filter(|p| p.pid != own_pid && is_companion_program(&p.name))
+        .filter(|p| p.pid != own_pid && is_companion(p))
         .map(|p| p.pid)
         .collect();
     if !lock_held || others.len() < 2 {
@@ -182,6 +190,15 @@ mod tests {
         Process {
             pid,
             name: name.into(),
+            args: None,
+        }
+    }
+
+    fn with_args(pid: u32, args: &[&str]) -> Process {
+        Process {
+            pid,
+            name: "bureau".into(),
+            args: Some(args.iter().map(|a| a.to_string()).collect()),
         }
     }
 
@@ -207,7 +224,7 @@ mod tests {
     fn two_companions_need_the_lock_held_and_two_other_bureau_programs() {
         let both = [
             proc(10, "Bureau.exe"),
-            proc(20, "bureau.exe"),
+            with_args(20, &["/opt/bureau"]),
             proc(5, "chrome.exe"),
         ];
         let w = two_companions(true, Some(&both), 99).unwrap();
@@ -215,7 +232,7 @@ mod tests {
             w.contains("2 Bureau programs") && w.contains("10, 20"),
             "{w}"
         );
-        // Doctor itself (bureau.exe) is not another companion.
+        // Doctor itself is not another companion.
         assert_eq!(two_companions(true, Some(&both), 20), None);
         // A normal single companion; the hook program that runs for a moment; no lock held.
         let one = [
@@ -227,8 +244,26 @@ mod tests {
         assert_eq!(two_companions(false, Some(&both), 99), None);
         // The OS can't list programs: no claim.
         assert_eq!(two_companions(true, None, 99), None);
-        // Linux names, any case.
-        assert!(two_companions(true, Some(&[proc(1, "bureau"), proc(2, "BUREAU")]), 99).is_some());
+        // Linux: `bureau` and `bureau run` count; a one-shot command from a terminal does not,
+        // nor does a `bureau` whose command line couldn't be read.
+        let linux = [
+            with_args(1, &["/opt/bureau", "run"]),
+            with_args(2, &["bureau"]),
+            with_args(3, &["bureau", "doctor"]),
+            with_args(4, &["bureau", "screenshot", "--out", "x.png"]),
+            proc(6, "bureau"),
+        ];
+        let w = two_companions(true, Some(&linux), 99).unwrap();
+        assert!(w.contains("2 Bureau programs") && w.contains("1, 2"), "{w}");
+        // The OS names a Windows dev build bureau.exe: not counted (one-shot or not, unknown).
+        assert_eq!(
+            two_companions(
+                true,
+                Some(&[proc(1, "bureau.exe"), proc(2, "bureau.exe")]),
+                99
+            ),
+            None
+        );
     }
 
     #[test]
@@ -323,7 +358,7 @@ mod tests {
     #[test]
     fn all_three_come_out_in_order_and_a_healthy_machine_says_nothing() {
         let host = Fake {
-            procs: Some(vec![proc(10, "Bureau.exe"), proc(11, "bureau.exe")]),
+            procs: Some(vec![proc(10, "Bureau.exe"), proc(11, "Bureau.exe")]),
             nic: Some(tailscale()),
         };
         let weak = diag(json!({"rssi": -80, "received_at": 0}));

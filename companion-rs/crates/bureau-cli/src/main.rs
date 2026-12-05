@@ -240,7 +240,13 @@ async fn real_main() -> std::process::ExitCode {
             ))
         }
         Some(Command::OmpSetup { write, remove }) => {
-            let exe = std::env::current_exe().unwrap_or_default();
+            let exe = match std::env::current_exe() {
+                Ok(exe) => exe,
+                Err(e) => {
+                    eprintln!("can't tell where this program is, so can't write its path: {e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
             exit_code(bureau_cli::omp_setup::run(
                 write,
                 remove,

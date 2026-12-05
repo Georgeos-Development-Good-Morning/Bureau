@@ -31,6 +31,7 @@ pub fn processes() -> Option<Vec<Process>> {
             out.push(Process {
                 pid: entry.th32ProcessID,
                 name: text(&entry.szExeFile),
+                args: None,
             });
             more = Process32NextW(snap, &mut entry).is_ok();
         }

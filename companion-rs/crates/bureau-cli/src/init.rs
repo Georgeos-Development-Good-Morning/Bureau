@@ -36,6 +36,10 @@ pub fn run(dir: &Path, con: &mut dyn Console) -> i32 {
             con.say(&format!("config: {}", path.display()));
             0
         }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && !path.is_file() => {
+            eprintln!("{} exists but is not a file; move it away", path.display());
+            1
+        }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
             con.say(&format!(
                 "config: {} (already there; left as it is)",
@@ -108,9 +112,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         std::fs::create_dir(dir.path().join("config.toml")).unwrap();
         let mut con = Script::default();
-        // A directory is "already there": nothing is written over it.
-        let code = run(dir.path(), &mut con);
-        assert!(code == 0 || code == 1);
+        // A directory is not a config: nothing is written over it, and it is an error.
+        assert_eq!(run(dir.path(), &mut con), 1);
         assert!(dir.path().join("config.toml").is_dir());
     }
 }
