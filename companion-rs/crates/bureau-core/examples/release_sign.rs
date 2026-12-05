@@ -1,4 +1,5 @@
-//! The publisher's tool for the companion's signed releases (selfupdate.rs). Run on the
+//! The publisher's tool for the companion's signed releases (`release_signing.rs`, verified by
+//! `selfupdate.rs`; the shipped programs don't carry the signing half). Run on the
 //! publisher's own computer; the private key never goes in the repository or into CI logs.
 //!
 //!   cargo run -p bureau-core --example release_sign -- keygen [--force-insecure-path] <private-key-file>
@@ -22,7 +23,8 @@
 use std::path::Path;
 
 use bureau_core::private;
-use bureau_core::selfupdate::{MANIFEST_NAME, SIGNATURE_NAME, generate_key, sign_release};
+use bureau_core::release_signing::{generate_key, sign_release};
+use bureau_core::selfupdate::{MANIFEST_NAME, SIGNATURE_NAME};
 use bureau_core::tls::hex;
 
 /// Where a new key may be written: not in a git work tree, and not (without the flag) on a
