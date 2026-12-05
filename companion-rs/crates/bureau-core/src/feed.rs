@@ -12,6 +12,7 @@ use tokio::time::Instant;
 
 use crate::protocol::{Message, Welcome};
 use crate::reconnect::Level;
+use crate::telemetry::{FeedsGuard, Telemetry};
 
 /// A failing network feed waits longer each time, up to this (feeds.py MAX_BACKOFF_S).
 pub const MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
@@ -128,6 +129,8 @@ struct Entry {
 /// The feeds of one session.
 pub struct FeedSet {
     entries: Vec<Entry>,
+    /// Where each read and failure is noted for the settings window.
+    telemetry: Arc<Telemetry>,
 }
 
 impl FeedSet {
@@ -145,7 +148,17 @@ impl FeedSet {
                 }
             })
             .collect();
-        Self { entries }
+        Self {
+            entries,
+            telemetry: Arc::default(),
+        }
+    }
+
+    /// Notes what the feeds do in `telemetry` (the running companion's) instead of a record of
+    /// their own.
+    pub fn noting_to(mut self, telemetry: Arc<Telemetry>) -> Self {
+        self.telemetry = telemetry;
+        self
     }
 
     /// Everything the feeds add to `hello`.
@@ -170,7 +183,7 @@ impl FeedSet {
         F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
     {
         let names: Vec<&str> = self.entries.iter().map(|e| e.name).collect();
-        let _listed = crate::telemetry::FeedsGuard::start(&names);
+        let _listed = FeedsGuard::start(self.telemetry.clone(), &names);
         if self.entries.is_empty() {
             // Nothing to send on this computer: stay up, so the session doesn't read that as
             // "the feeds stopped".
@@ -185,6 +198,7 @@ impl FeedSet {
                 welcome.clone(),
                 tx.clone(),
                 on_error.clone(),
+                self.telemetry.clone(),
             ));
         }
         drop(tx);
@@ -205,8 +219,13 @@ pub fn backoff_delay(period: Duration, failures: u32) -> Duration {
         .min(MAX_BACKOFF.max(period))
 }
 
-async fn run_one<F>(entry: Entry, welcome: Welcome, tx: mpsc::Sender<Outgoing>, on_error: F)
-where
+async fn run_one<F>(
+    entry: Entry,
+    welcome: Welcome,
+    tx: mpsc::Sender<Outgoing>,
+    on_error: F,
+    telemetry: Arc<Telemetry>,
+) where
     F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
 {
     let Entry {
@@ -243,7 +262,7 @@ where
                 Ok(Ok(done)) => done,
                 Ok(Err(e)) => {
                     let why = format!("its worker failed: {e}; restarting");
-                    crate::telemetry::feed_failed(name, &why);
+                    telemetry.feed_failed(name, &why);
                     on_error(name, Some(&why));
                     break;
                 }
@@ -252,7 +271,7 @@ where
                         "didn't answer within {} s; restarting",
                         policy.timeout.as_secs()
                     );
-                    crate::telemetry::feed_failed(name, &why);
+                    telemetry.feed_failed(name, &why);
                     on_error(name, Some(&why));
                     stuck = Some(work);
                     break;
@@ -263,7 +282,7 @@ where
             match read {
                 Ok(Ok(payload)) => {
                     failures = 0;
-                    crate::telemetry::feed_read(name, payload.as_ref());
+                    telemetry.read_now(name, payload.as_ref());
                     on_error(name, None);
                     if let Some(map) = payload
                         && (policy.always || last.as_ref() != Some(&map))
@@ -285,15 +304,15 @@ where
                         failures += 1;
                         delay = backoff_delay(policy.period, failures);
                         let why = format!("{e} (next try in {} s)", delay.as_secs());
-                        crate::telemetry::feed_failed(name, &why);
+                        telemetry.feed_failed(name, &why);
                         on_error(name, Some(&why));
                     } else {
-                        crate::telemetry::feed_failed(name, &e);
+                        telemetry.feed_failed(name, &e);
                         on_error(name, Some(&e));
                     }
                 }
                 Err(_) => {
-                    crate::telemetry::feed_failed(name, "panicked");
+                    telemetry.feed_failed(name, "panicked");
                     on_error(name, Some("panicked"));
                 }
             }

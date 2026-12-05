@@ -3,12 +3,14 @@
 //! read something, whether it is in trouble, and a few words about what it read.
 //!
 //! Only facts the companion already has: `session.rs` and `feed.rs` note them as they go, and
-//! nothing here is read from the network or the disk. One registry for the process (the tray app
-//! runs one companion at a time); `snapshot` is what the window gets. Nothing in it is a
-//! secret: names of feeds, counts, the board's firmware text and error lines that the log
-//! already carries (cleaned with `printable`).
+//! nothing here is read from the network or the disk. One `Telemetry` per running companion: the
+//! runtime makes it, hands it to each session (`session::Extras`), and its handle's status is
+//! `snapshot`. The lights' states are asked of the lights themselves (`with_lights`), not read
+//! back from the message sent to the board. Nothing in it is a secret: names of feeds, counts,
+//! the board's firmware text and error lines that the log already carries (cleaned with
+//! `printable`).
 
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -41,11 +43,24 @@ struct Inner {
     connected_at: Option<f64>,
     firmware: Option<String>,
     feeds: Vec<FeedRecord>,
-    lights: Vec<LightRecord>,
 }
 
-#[derive(Debug, Default)]
-pub struct Telemetry(Mutex<Inner>);
+/// Where the lights' states come from: the companion's own lights (`Lights::statuses`).
+pub type LightsSource = Arc<dyn Fn() -> Vec<LightRecord> + Send + Sync>;
+
+#[derive(Default)]
+pub struct Telemetry {
+    inner: Mutex<Inner>,
+    lights: Option<LightsSource>,
+}
+
+impl std::fmt::Debug for Telemetry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Telemetry")
+            .field("inner", &self.inner)
+            .finish_non_exhaustive()
+    }
+}
 
 /// What the window shows, with ages worked out at `now`.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -72,8 +87,16 @@ fn now() -> f64 {
 }
 
 impl Telemetry {
+    /// With the lights' states asked of `source` while the lights feed runs.
+    pub fn with_lights(source: LightsSource) -> Self {
+        Self {
+            inner: Mutex::default(),
+            lights: Some(source),
+        }
+    }
+
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     pub fn session_started(&self, at: f64, firmware: Option<&str>) {
@@ -87,7 +110,6 @@ impl Telemetry {
         let mut s = self.lock();
         s.connected_at = None;
         s.feeds.clear();
-        s.lights.clear();
     }
 
     /// The feeds of a new session, none of which has read anything yet.
@@ -102,18 +124,15 @@ impl Telemetry {
                 detail: None,
             })
             .collect();
-        s.lights.clear();
     }
 
     pub fn feeds_ended(&self) {
-        let mut s = self.lock();
-        s.feeds.clear();
-        s.lights.clear();
+        self.lock().feeds.clear();
     }
 
     /// A good read at `at`; `payload` is what it produced (None: nothing to send this round).
     pub fn feed_read(&self, name: &str, at: f64, payload: Option<&serde_json::Map<String, Value>>) {
-        let (detail, lights) = payload.map_or((None, None), |p| describe(name, p));
+        let detail = payload.and_then(|p| describe(name, p));
         let mut s = self.lock();
         if let Some(f) = s.feeds.iter_mut().find(|f| f.name == name) {
             f.last_ok = Some(at);
@@ -121,9 +140,6 @@ impl Telemetry {
             if payload.is_some() {
                 f.detail = detail;
             }
-        }
-        if let Some(lights) = lights {
-            s.lights = lights;
         }
     }
 
@@ -137,30 +153,58 @@ impl Telemetry {
     pub fn snapshot(&self, at: f64) -> Snapshot {
         let s = self.lock();
         let age = |t: f64| (at - t).max(0.0) as u64;
+        // The lights are told once their feed has read them in this session.
+        let lights_read = s
+            .feeds
+            .iter()
+            .any(|f| f.name == "lights" && f.last_ok.is_some());
+        let lights = match (&self.lights, lights_read) {
+            (Some(source), true) => source(),
+            _ => Vec::new(),
+        };
+        let mut feeds: Vec<FeedSnapshot> = s
+            .feeds
+            .iter()
+            .map(|f| FeedSnapshot {
+                name: f.name.clone(),
+                last_ok_age_s: f.last_ok.map(age),
+                error: f.error.clone(),
+                detail: f.detail.clone(),
+            })
+            .collect();
+        if lights_read && let Some(f) = feeds.iter_mut().find(|f| f.name == "lights") {
+            f.detail = lights_detail(&lights);
+        }
         Snapshot {
             connected_for_s: s.connected_at.map(age),
             firmware: s.firmware.clone(),
-            feeds: s
-                .feeds
-                .iter()
-                .map(|f| FeedSnapshot {
-                    name: f.name.clone(),
-                    last_ok_age_s: f.last_ok.map(age),
-                    error: f.error.clone(),
-                    detail: f.detail.clone(),
-                })
-                .collect(),
-            lights: s.lights.clone(),
+            feeds,
+            lights,
         }
     }
 }
 
-/// A few words about a reading, and (for the lights feed) each light's state. Only feeds whose
-/// payload says something useful have a detail.
-fn describe(
-    name: &str,
-    payload: &serde_json::Map<String, Value>,
-) -> (Option<String>, Option<Vec<LightRecord>>) {
+/// "1 found, 2 searching": how many lights are in each state (None when there are none).
+pub fn lights_detail(lights: &[LightRecord]) -> Option<String> {
+    let count = |state: &str| lights.iter().filter(|l| l.state == state).count();
+    let (found, searching, unreachable) =
+        (count("found"), count("searching"), count("unreachable"));
+    let mut parts = Vec::new();
+    if found > 0 {
+        parts.push(format!("{found} found"));
+    }
+    if searching > 0 {
+        parts.push(format!("{searching} searching"));
+    }
+    if unreachable > 0 {
+        parts.push(format!("{unreachable} unreachable"));
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
+/// A few words about a reading. Only feeds whose payload says something useful have a detail
+/// (the lights' is worked out from the lights themselves, in `snapshot`).
+fn describe(name: &str, payload: &serde_json::Map<String, Value>) -> Option<String> {
     match name {
         "media" => {
             let title = payload
@@ -172,117 +216,55 @@ fn describe(
                 (_, true) => "Paused",
                 _ => "Nothing playing",
             };
-            (Some(text.into()), None)
+            Some(text.into())
         }
-        "lights" => {
-            let lights = lights_of(payload);
-            let count = |state: &str| lights.iter().filter(|l| l.state == state).count();
-            let (found, searching, unreachable) =
-                (count("found"), count("searching"), count("unreachable"));
-            let mut parts = Vec::new();
-            if found > 0 {
-                parts.push(format!("{found} found"));
-            }
-            if searching > 0 {
-                parts.push(format!("{searching} searching"));
-            }
-            if unreachable > 0 {
-                parts.push(format!("{unreachable} unreachable"));
-            }
-            let detail = (!parts.is_empty()).then(|| parts.join(", "));
-            (detail, Some(lights))
-        }
-        _ => (None, None),
+        _ => None,
     }
-}
-
-fn lights_of(payload: &serde_json::Map<String, Value>) -> Vec<LightRecord> {
-    let Some(list) = payload.get("lights").and_then(Value::as_array) else {
-        return Vec::new();
-    };
-    list.iter()
-        .filter_map(|item| {
-            let item = item.as_object()?;
-            let text = |k: &str| {
-                item.get(k)
-                    .and_then(Value::as_str)
-                    .map(|s| printable(s, 32))
-            };
-            let id = text("id")?;
-            let state = if item.get("kind").and_then(Value::as_str) == Some("scene") {
-                "scene"
-            } else {
-                match item.get("link").and_then(Value::as_str) {
-                    None => "found",
-                    Some("searching") => "searching",
-                    Some("unreachable") => "unreachable",
-                    Some(_) => "unknown",
-                }
-            };
-            Some(LightRecord {
-                name: text("name").unwrap_or_else(|| id.clone()),
-                id,
-                state,
-            })
-        })
-        .collect()
-}
-
-static GLOBAL: Telemetry = Telemetry(Mutex::new(Inner {
-    connected_at: None,
-    firmware: None,
-    feeds: Vec::new(),
-    lights: Vec::new(),
-}));
-
-/// The registry of this process.
-pub fn global() -> &'static Telemetry {
-    &GLOBAL
 }
 
 /// Notes a signed-in session until the guard is dropped (also when the session's task is
 /// aborted or its runtime is dropped).
-pub struct SessionGuard;
+pub struct SessionGuard(Arc<Telemetry>);
 
 impl SessionGuard {
-    pub fn start(firmware: Option<&str>) -> Self {
-        global().session_started(now(), firmware);
-        Self
+    pub fn start(telemetry: Arc<Telemetry>, firmware: Option<&str>) -> Self {
+        telemetry.session_started(now(), firmware);
+        Self(telemetry)
     }
 }
 
 impl Drop for SessionGuard {
     fn drop(&mut self) {
-        global().session_ended();
+        self.0.session_ended();
     }
 }
 
 /// Notes the feeds of a session until the guard is dropped.
-pub struct FeedsGuard;
+pub struct FeedsGuard(Arc<Telemetry>);
 
 impl FeedsGuard {
-    pub fn start(names: &[&str]) -> Self {
-        global().feeds_begin(names);
-        Self
+    pub fn start(telemetry: Arc<Telemetry>, names: &[&str]) -> Self {
+        telemetry.feeds_begin(names);
+        Self(telemetry)
     }
 }
 
 impl Drop for FeedsGuard {
     fn drop(&mut self) {
-        global().feeds_ended();
+        self.0.feeds_ended();
     }
 }
 
-pub fn feed_read(name: &str, payload: Option<&serde_json::Map<String, Value>>) {
-    global().feed_read(name, now(), payload);
-}
+impl Telemetry {
+    /// A good read now.
+    pub fn read_now(&self, name: &str, payload: Option<&serde_json::Map<String, Value>>) {
+        self.feed_read(name, now(), payload);
+    }
 
-pub fn feed_failed(name: &str, why: &str) {
-    global().feed_failed(name, why);
-}
-
-pub fn snapshot() -> Snapshot {
-    global().snapshot(now())
+    /// What the window shows now.
+    pub fn snapshot_now(&self) -> Snapshot {
+        self.snapshot(now())
+    }
 }
 
 #[cfg(test)]
@@ -348,32 +330,39 @@ mod tests {
     }
 
     #[test]
-    fn the_lights_feed_says_which_lights_were_found() {
-        let t = Telemetry::default();
+    fn the_lights_are_asked_of_the_lights_once_their_feed_has_read() {
+        let record = |id: &str, state| LightRecord {
+            id: id.into(),
+            name: id.into(),
+            state,
+        };
+        let lights = vec![
+            record("desk", "found"),
+            record("strip", "searching"),
+            record("tv", "unreachable"),
+            record("movie", "scene"),
+        ];
+        let given = lights.clone();
+        let t = Telemetry::with_lights(Arc::new(move || given.clone()));
         t.feeds_begin(&["lights"]);
-        let payload = map(json!({"lights": [
-            {"id": "desk", "name": "Desk lamp", "kind": "light", "on": true},
-            {"id": "strip", "name": "Strip", "kind": "light", "link": "searching"},
-            {"id": "tv", "name": "TV", "kind": "light", "link": "unreachable"},
-            {"id": "movie", "name": "Movie", "kind": "scene"},
-            {"id": "odd", "name": "Odd", "kind": "light", "link": "weird"},
-            {"name": "no id"}
-        ]}));
-        t.feed_read("lights", 1.0, Some(&payload));
-        let s = t.snapshot(1.0);
-        assert_eq!(
-            s.lights.iter().map(|l| l.state).collect::<Vec<_>>(),
-            ["found", "searching", "unreachable", "scene", "unknown"]
+        assert!(
+            t.snapshot(1.0).lights.is_empty(),
+            "not before the first read"
         );
+        t.feed_read("lights", 1.0, Some(&map(json!({"lights": []}))));
+        let s = t.snapshot(1.0);
+        assert_eq!(s.lights, lights);
         assert_eq!(
             s.feeds[0].detail.as_deref(),
             Some("1 found, 1 searching, 1 unreachable")
         );
+        t.feeds_ended();
+        assert!(t.snapshot(2.0).lights.is_empty(), "nor after the session");
     }
 
     #[test]
     fn media_detail_is_playing_paused_or_nothing() {
-        let d = |v: Value| describe("media", &map(v)).0.unwrap();
+        let d = |v: Value| describe("media", &map(v)).unwrap();
         assert_eq!(d(json!({"playing": true, "title": "x"})), "Playing");
         assert_eq!(d(json!({"playing": false, "title": "x"})), "Paused");
         assert_eq!(d(json!({"playing": false})), "Nothing playing");

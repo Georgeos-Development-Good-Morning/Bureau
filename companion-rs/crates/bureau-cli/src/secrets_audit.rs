@@ -311,6 +311,14 @@ struct Board {
 }
 
 /// Runs `feeds` in a real session for `secs` seconds, then the board closes.
+/// What the settings window reads while the audit's sessions run: one record they all note in,
+/// as a running companion's sessions do.
+fn window_record() -> &'static Arc<bureau_core::telemetry::Telemetry> {
+    static WINDOW: std::sync::OnceLock<Arc<bureau_core::telemetry::Telemetry>> =
+        std::sync::OnceLock::new();
+    WINDOW.get_or_init(Arc::default)
+}
+
 async fn session_for(feeds: FeedSet, token: &str, secs: u64) -> Board {
     let (a, b) = tokio::io::duplex(1 << 20);
     let server = tokio::spawn(async move {
@@ -346,7 +354,7 @@ async fn session_for(feeds: FeedSet, token: &str, secs: u64) -> Board {
         capabilities: &caps,
         yield_: false,
     });
-    let extras = Extras::new(None, Arc::new(IgnoreBoard));
+    let extras = Extras::new(None, Arc::new(IgnoreBoard)).with_telemetry(window_record().clone());
     let _ = session::run(ws, h, token, feeds, extras).await;
     server.await.unwrap()
 }
@@ -626,7 +634,7 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
             use std::io::Write as _;
             let mut seen = seen;
             loop {
-                let live = bureau_core::telemetry::snapshot();
+                let live = window_record().snapshot_now();
                 let reply = bureau_core::status::status(bureau_core::status::StatusInput {
                     version: "0.3.0",
                     state: bureau_core::status::RunState::Running,

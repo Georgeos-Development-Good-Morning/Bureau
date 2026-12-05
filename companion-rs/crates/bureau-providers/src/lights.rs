@@ -17,6 +17,7 @@ use bureau_core::light_layout::{self, Entry, Layout, MAX_ALL};
 use bureau_core::lights::{
     KELVIN_MAX, KELVIN_MIN, LightConfig, MAX_LIGHTS, Request, Tap, parse_request,
 };
+use bureau_core::telemetry::LightRecord;
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use governor::{DefaultDirectRateLimiter, Quota};
@@ -670,6 +671,50 @@ impl Lights {
         }
     }
 
+    /// What each entry on the board is, for the settings window's Status page: found (it answers),
+    /// searching, unreachable, or a scene button. From the same readings the board is sent
+    /// (`Reading`, the one reader of a kind's `link`), never read back from the message.
+    pub fn statuses(&self) -> Vec<LightRecord> {
+        self.statuses_at(Instant::now())
+    }
+
+    pub fn statuses_at(&self, now: Instant) -> Vec<LightRecord> {
+        let state = |link: Option<Link>| match link {
+            None => "found",
+            Some(Link::Searching) => "searching",
+            Some(Link::Unreachable) => "unreachable",
+        };
+        let layout = self.layout();
+        layout
+            .shown()
+            .iter()
+            .filter_map(|e| {
+                // The names the board is sent: a group's own, a light's from its settings.
+                let (name, state) = if e.group.is_some() {
+                    let readings: Vec<Reading> = self
+                        .members(e)
+                        .iter()
+                        .map(|c| Reading::from_item(&self.describe(c, now)))
+                        .collect();
+                    (&e.name, state(group_state(&readings).link))
+                } else {
+                    let c = self.light(&e.id)?;
+                    if c.is_scene() {
+                        (&c.name, "scene")
+                    } else {
+                        let link = Reading::from_item(&self.describe(c, now)).link;
+                        (&c.name, state(link))
+                    }
+                };
+                Some(LightRecord {
+                    id: printable(&e.id, 32),
+                    name: printable(name, 32),
+                    state,
+                })
+            })
+            .collect()
+    }
+
     /// `lights`: the first 6 entries not hidden, in the layout's order; and, when `hide`/`show`
     /// can be recorded, `all`: every entry up to 16, `hidden` meaning "not on the board" (also
     /// for an entry that is not hidden but past the sixth).
@@ -1021,6 +1066,52 @@ mod tests {
             Value::Object(l.payload()),
             json!({"lights": [{"id": "desk", "name": "DESK", "kind": "light", "on": null,
                                "can_on_off": true, "link": "searching"}]})
+        );
+    }
+
+    #[test]
+    fn the_status_page_is_told_each_lights_state_from_its_reading() {
+        struct Lit;
+        impl LightKind for Lit {
+            fn kind(&self) -> &'static str {
+                "lit"
+            }
+            fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
+                let mut m = Map::new();
+                m.insert("on".into(), true.into());
+                m
+            }
+            fn tap(&self, _c: &LightConfig, _req: &Request) -> Result<(), ActionError> {
+                Ok(())
+            }
+        }
+        let l = Lights::new(
+            vec![
+                cfg("desk", "lit", ""),
+                cfg("lamp", "govee", "10.0.0.5"),
+                LightConfig {
+                    address: "A4:C1:38:12:34:56".into(),
+                    ..cfg("strip", "govee-ble", "")
+                },
+            ],
+            vec![
+                Arc::new(Lit),
+                Arc::new(Probe::default()),
+                Arc::new(Unsupported::govee_ble()),
+            ],
+        );
+        let got: Vec<(String, String, &str)> = l
+            .statuses()
+            .into_iter()
+            .map(|r| (r.id, r.name, r.state))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("desk".into(), "DESK".into(), "found"),
+                ("lamp".into(), "LAMP".into(), "searching"),
+                ("strip".into(), "STRIP".into(), "unreachable"),
+            ]
         );
     }
 

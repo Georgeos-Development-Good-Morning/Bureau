@@ -89,6 +89,9 @@ pub struct Extras {
     /// The budget for "bad message from board" lines. Made once by the caller and kept across
     /// sessions, so a board that reconnects after each burst does not get a fresh allowance.
     pub bad_messages: Arc<crate::throttle::WarnBudget>,
+    /// Where the session and its feeds are noted for the settings window: the running
+    /// companion's, kept across sessions.
+    pub telemetry: Arc<crate::telemetry::Telemetry>,
 }
 
 impl Extras {
@@ -98,7 +101,13 @@ impl Extras {
             config,
             handler,
             bad_messages: Arc::default(),
+            telemetry: Arc::default(),
         }
+    }
+
+    pub fn with_telemetry(mut self, telemetry: Arc<crate::telemetry::Telemetry>) -> Self {
+        self.telemetry = telemetry;
+        self
     }
 
     pub fn with_bad_messages(mut self, budget: Arc<crate::throttle::WarnBudget>) -> Self {
@@ -133,6 +142,7 @@ pub async fn run<S>(
 where
     S: Stream<Item = Result<Ws, WsError>> + Sink<Ws, Error = WsError> + Unpin,
 {
+    let feeds = feeds.noting_to(extras.telemetry.clone());
     run_with(ws, hello, token, extras, move |welcome, tx| {
         tokio::spawn(feeds.run(welcome, tx, log_troubles()))
     })
@@ -190,7 +200,10 @@ where
     let started = Instant::now();
     // For the settings window's Status page: signed in from here until this function ends,
     // however it ends (an aborted task or a dropped runtime included).
-    let _signed_in = crate::telemetry::SessionGuard::start(welcome.firmware.as_deref());
+    let _signed_in = crate::telemetry::SessionGuard::start(
+        extras.telemetry.clone(),
+        welcome.firmware.as_deref(),
+    );
     if let Some(config) = &extras.config
         && let Some(text) = within_frame_limit(config)
         && let Err(e) = send(&mut ws, Ws::text(text)).await
