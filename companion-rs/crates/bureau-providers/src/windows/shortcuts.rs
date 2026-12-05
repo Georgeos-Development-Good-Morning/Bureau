@@ -54,7 +54,7 @@ use crate::launch::{
     app_path_allowed, check_command_line, env_block, has_stream_marker, is_absolute_windows,
     is_bare_name, is_native_program, search_dirs, vk_if_unshifted,
 };
-use crate::shortcut::{ShortcutRunner, first_arg};
+use crate::shortcut::{ShortcutRunner, UrlOpener, first_arg};
 
 pub struct WindowsShortcuts;
 
@@ -464,6 +464,13 @@ fn create_process(line: &str) -> Result<(), ActionError> {
             Ok(())
         }
         Err(e) => Err(reason_for(e.code().0 as u32)),
+    }
+}
+
+/// The same `ShellExecuteW` a `url` shortcut uses, for a page the companion built itself.
+impl UrlOpener for WindowsShortcuts {
+    fn open_url(&self, url: &str) -> Result<(), ActionError> {
+        shell_open(url)
     }
 }
 

@@ -11,7 +11,9 @@ pub mod govee_cloud;
 pub mod gpu_counters;
 pub mod gtfs;
 pub mod handler;
+pub mod integration;
 pub mod keys;
+pub mod lane;
 pub mod launch;
 pub mod lenient;
 pub mod lights;
@@ -143,6 +145,19 @@ pub fn system_shortcuts() -> Option<std::sync::Arc<dyn shortcut::ShortcutRunner>
     {
         // Idempotent (a `Once`): nothing is launched before the process is hardened, even if
         // the caller forgot `harden_process`.
+        harden_process();
+        Some(std::sync::Arc::new(windows::shortcuts::WindowsShortcuts))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// What opens a web page in the person's browser on this OS (M1: Windows).
+pub fn system_url_opener() -> Option<std::sync::Arc<dyn shortcut::UrlOpener>> {
+    #[cfg(windows)]
+    {
         harden_process();
         Some(std::sync::Arc::new(windows::shortcuts::WindowsShortcuts))
     }

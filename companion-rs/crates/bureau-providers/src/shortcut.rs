@@ -76,6 +76,13 @@ pub fn unquoted_path_with_space(line: &str) -> bool {
         .is_some_and(|end| line[..end].contains([' ', '\t']))
 }
 
+/// Opens a web page in the person's browser (a pull request of the GitHub tab). The caller builds
+/// and checks the URL (`check_url`); nothing the board sent is ever opened. Nothing here goes
+/// through a shell.
+pub trait UrlOpener: Send + Sync + 'static {
+    fn open_url(&self, url: &str) -> Result<(), ActionError>;
+}
+
 /// `run` only means the shortcut started (the browser was asked, the process was created): the
 /// board says "Started", never "Done". Nothing here goes through a shell.
 pub trait ShortcutRunner: Send + Sync + 'static {

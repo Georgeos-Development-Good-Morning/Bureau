@@ -868,6 +868,14 @@ impl Github {
         let (repo, number) = self.inner().pr_urls.get(id).cloned()?;
         pr_link(&repo, number)
     }
+
+    /// As if the last message had listed this pull request under `id`.
+    #[cfg(test)]
+    pub(crate) fn list_pr_for_test(&self, id: &str, repo: &str, number: u64) {
+        self.inner()
+            .pr_urls
+            .insert(id.to_string(), (repo.to_string(), number));
+    }
 }
 
 /// Sends the reading every five minutes, changed or not (the board shows how old it is). The

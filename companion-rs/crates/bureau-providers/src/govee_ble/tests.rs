@@ -677,7 +677,7 @@ fn a_bluetooth_light_in_a_group_is_driven_like_the_others() {
     assert_eq!(both["link"], "searching");
     assert!(both.get("via").is_none());
     // A tap on the group reaches both lights, one after the other on the one radio.
-    assert_eq!(lights.handle("both:on"), Ok(()));
+    assert_eq!(lights.handle("both:on", &|| true), Ok(()));
     let writes = radio.sent.lock().unwrap().clone();
     assert_eq!(writes.len(), 2);
     assert_ne!(writes[0].0, writes[1].0);
@@ -687,7 +687,7 @@ fn a_bluetooth_light_in_a_group_is_driven_like_the_others() {
     // Out of range: no member could be told.
     radio.reachable.store(false, Ordering::SeqCst);
     assert_eq!(
-        lights.handle("both:off"),
+        lights.handle("both:off", &|| true),
         Err(ActionError::new("2 of 2 failed"))
     );
 }

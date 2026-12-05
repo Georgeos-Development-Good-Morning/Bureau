@@ -533,8 +533,8 @@ async fn lights(answers: bool) -> Run {
     };
     let lights = Arc::new(Lights::with_ports(vec![light], ports));
     lights.start();
-    let _ = lights.handle("desk:on");
-    let _ = lights.handle("desk:rgb:FF7A00");
+    let _ = lights.handle("desk:on", &|| true);
+    let _ = lights.handle("desk:rgb:FF7A00", &|| true);
     let l = lights.clone();
     let feeds = feeds_of(vec![Box::new(move || Box::new(LightsFeed::new(l.clone())))]);
     let board = session_for(feeds, token, 2).await;
@@ -599,7 +599,9 @@ async fn govee_scenes(say: Say, keys: &Arc<Keyring<MemoryStore>>) -> Run {
     }
     if let Some(sid) = sid {
         let l = lights.clone();
-        let _ = tokio::task::spawn_blocking(move || l.handle(&format!("desk:scene:{sid}"))).await;
+        let _ =
+            tokio::task::spawn_blocking(move || l.handle(&format!("desk:scene:{sid}"), &|| true))
+                .await;
     }
     let l = lights.clone();
     let feeds = feeds_of(vec![Box::new(move || Box::new(LightsFeed::new(l.clone())))]);

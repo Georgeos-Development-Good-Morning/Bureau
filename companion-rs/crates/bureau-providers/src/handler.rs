@@ -12,7 +12,7 @@ use bureau_core::throttle::WarnBudget;
 use serde_json::{Map, Value};
 use tokio::sync::{Semaphore, mpsc};
 
-use crate::dispatch::Dispatcher;
+use crate::dispatch::Router;
 
 /// Actions being carried out at once. The board sends a few a second at most; more than this
 /// is a flood, answered "too soon" instead of spawning a task for each.
@@ -23,7 +23,7 @@ type DiagSink = Box<dyn Fn(&Map<String, Value>) + Send + Sync>;
 pub struct CompanionHandler {
     signal: CoverSignal,
     diag_sink: Option<DiagSink>,
-    dispatcher: Option<Arc<Dispatcher>>,
+    router: Option<Arc<Router>>,
     in_flight: Arc<Semaphore>,
     warnings: Arc<WarnBudget>,
 }
@@ -33,15 +33,15 @@ impl CompanionHandler {
         Self {
             signal,
             diag_sink: None,
-            dispatcher: None,
+            router: None,
             in_flight: Arc::new(Semaphore::new(MAX_ACTIONS_IN_FLIGHT)),
             warnings: Arc::default(),
         }
     }
 
     /// Without one, `action` messages are ignored (nothing to carry them out).
-    pub fn with_dispatcher(mut self, d: Arc<Dispatcher>) -> Self {
-        self.dispatcher = Some(d);
+    pub fn with_router(mut self, r: Arc<Router>) -> Self {
+        self.router = Some(r);
         self
     }
 
@@ -79,10 +79,9 @@ impl BoardHandler for CompanionHandler {
                 }
             }
             "action" => {
-                let (Some(d), Some(req)) = (
-                    self.dispatcher.clone(),
-                    parse_action(&msg.data, &self.warnings),
-                ) else {
+                let (Some(d), Some(req)) =
+                    (self.router.clone(), parse_action(&msg.data, &self.warnings))
+                else {
                     return;
                 };
                 let Ok(permit) = self.in_flight.clone().try_acquire_owned() else {
@@ -143,11 +142,11 @@ mod tests {
 
     #[tokio::test]
     async fn an_action_is_answered_on_the_outgoing_channel() {
-        use crate::dispatch::Dispatcher;
-        use crate::media::MediaState;
+        use crate::integration::shortcuts::ShortcutsHandler;
         let runner = std::sync::Arc::new(crate::shortcut::tests_support::NoopRunner);
-        let d = Dispatcher::new(vec![], runner, None, MediaState::default(), None);
-        let h = CompanionHandler::new(CoverSignal::new()).with_dispatcher(std::sync::Arc::new(d));
+        let shortcuts = Arc::new(ShortcutsHandler::new(vec![], runner));
+        let h = CompanionHandler::new(CoverSignal::new())
+            .with_router(Arc::new(Router::new(vec![shortcuts])));
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
         h.handle(msg("action", json!({"kind": "shortcut", "id": "nope"})), tx);
         let Outgoing::Json(reply) =
@@ -164,8 +163,7 @@ mod tests {
 
     #[tokio::test]
     async fn actions_over_the_limit_get_too_soon_at_once() {
-        use crate::dispatch::Dispatcher;
-        use crate::media::MediaState;
+        use crate::integration::shortcuts::ShortcutsHandler;
         use crate::shortcut::ShortcutRunner;
         use bureau_core::shortcuts::{Shortcut, ShortcutKind};
 
@@ -198,15 +196,12 @@ mod tests {
             target: "x".into(),
             icon: String::new(),
         };
-        let d = Dispatcher::new(
+        let shortcuts = Arc::new(ShortcutsHandler::new(
             vec![app("a"), app("b")],
             std::sync::Arc::new(Slow),
-            None,
-            MediaState::default(),
-            None,
-        );
+        ));
         let h = CompanionHandler::new(CoverSignal::new())
-            .with_dispatcher(std::sync::Arc::new(d))
+            .with_router(Arc::new(Router::new(vec![shortcuts])))
             .with_max_in_flight(1);
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
         h.handle(
@@ -239,16 +234,41 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn an_alert_or_a_malformed_action_gets_no_reply() {
-        let h = CompanionHandler::new(CoverSignal::new());
+    async fn an_alert_a_kind_nobody_knows_or_a_malformed_action_gets_no_reply() {
+        // Unknown kinds are ignored, as PROTOCOL.md says of anything unknown, router or not.
+        let h = CompanionHandler::new(CoverSignal::new())
+            .with_router(Arc::new(Router::new(Vec::new())));
         let (tx, mut rx) = tokio::sync::mpsc::channel(4);
         h.handle(
             msg("action", json!({"kind": "alert", "id": "dismiss"})),
             tx.clone(),
         );
+        h.handle(
+            msg("action", json!({"kind": "teleport", "id": "x"})),
+            tx.clone(),
+        );
         h.handle(msg("action", json!({"kind": 3})), tx);
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         assert!(rx.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_known_kind_nothing_here_handles_is_not_supported() {
+        let h = CompanionHandler::new(CoverSignal::new())
+            .with_router(Arc::new(Router::new(Vec::new())));
+        let (tx, mut rx) = tokio::sync::mpsc::channel(4);
+        h.handle(
+            msg("action", json!({"kind": "github", "id": "pr:r0:1"})),
+            tx,
+        );
+        let got = tokio::time::timeout(std::time::Duration::from_secs(2), rx.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let Outgoing::Json(reply) = got else {
+            panic!("a JSON reply")
+        };
+        assert_eq!(reply.data["error"], json!("not supported"));
     }
 
     #[test]
