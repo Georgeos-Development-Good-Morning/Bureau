@@ -80,7 +80,13 @@ pub struct Dispatcher {
     timeout: Duration,
     shortcut_gate: Gate,
     media_gate: Gate,
-    lights_gate: Gate,
+    /// One per configured entry (light or group) and one for layout changes (`hide`/`show`), so
+    /// a slow light (a Bluetooth tap takes seconds) never makes another one time out. A group's
+    /// fan-out to its members runs inside the group's worker and takes no other gate: a member
+    /// is never an entry of its own, so there is nothing to wait on and no deadlock.
+    layout_gate: Gate,
+    unknown_light_gate: Gate,
+    lights_gates: Mutex<std::collections::HashMap<String, Gate>>,
     agent_gate: Gate,
     /// One per configured light (an id the board makes up gets none).
     light_taps: DefaultKeyedRateLimiter<String>,
@@ -171,7 +177,9 @@ impl Dispatcher {
             timeout: ACTION_TIMEOUT,
             shortcut_gate: Gate::default(),
             media_gate: Gate::default(),
-            lights_gate: Gate::default(),
+            layout_gate: Gate::default(),
+            unknown_light_gate: Gate::default(),
+            lights_gates: Mutex::new(std::collections::HashMap::new()),
             agent_gate: Gate::default(),
             light_taps: DefaultKeyedRateLimiter::keyed(light_quota()),
             warnings: WarnBudget::default(),
@@ -334,7 +342,22 @@ impl Dispatcher {
             ));
             return Err(ActionError::new("too soon"));
         }
-        let permit = self.enter(&self.lights_gate)?;
+        let verb = id.split_once(':').map_or("", |(_, v)| v);
+        let gate = if matches!(verb, "hide" | "show") {
+            // Layout writes keep their own lane.
+            self.layout_gate.clone()
+        } else if configured {
+            self.lights_gates
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .entry(light_id.to_string())
+                .or_default()
+                .clone()
+        } else {
+            // An id nobody configured is refused at once; it gets no entry of its own.
+            self.unknown_light_gate.clone()
+        };
+        let permit = self.enter(&gate)?;
         let action = id.to_string();
         let result = self.blocking(permit, move || lights.handle(&action)).await;
         let refresh = self
@@ -804,6 +827,8 @@ mod tests {
     struct Bulb {
         taps: Mutex<Vec<String>>,
         slow: bool,
+        /// Only this light is slow.
+        slow_id: Option<&'static str>,
     }
     impl crate::lights::LightKind for Bulb {
         fn kind(&self) -> &'static str {
@@ -821,7 +846,7 @@ mod tests {
             c: &bureau_core::lights::LightConfig,
             req: &bureau_core::lights::Request,
         ) -> Result<(), ActionError> {
-            if self.slow {
+            if self.slow || self.slow_id == Some(c.id.as_str()) {
                 std::thread::sleep(Duration::from_millis(400));
             }
             self.taps
@@ -930,5 +955,38 @@ mod tests {
         assert_eq!(second["error"], json!("timed out"));
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert_eq!(bulb.taps.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_slow_light_does_not_make_another_light_or_a_layout_change_time_out() {
+        let bulb = Arc::new(Bulb {
+            slow_id: Some("strip"),
+            ..Bulb::default()
+        });
+        let cfg = |id: &str| bureau_core::lights::LightConfig {
+            id: id.into(),
+            name: id.into(),
+            kind: "govee".into(),
+            ..Default::default()
+        };
+        let lights = Lights::new(vec![cfg("strip"), cfg("desk")], vec![bulb.clone()]);
+        let d = Arc::new(
+            dispatcher(Runner::default(), None, MediaState::default())
+                .with_lights(Arc::new(lights)),
+        );
+        let slow = {
+            let d = d.clone();
+            tokio::spawn(async move { d.handle(req(ActionKind::Light, "strip:on")).await })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        let desk = result(d.handle(req(ActionKind::Light, "desk:on")).await);
+        assert_eq!(desk["ok"], json!(true), "{desk}");
+        // a layout change has its own lane (it is refused for its own reasons, not as stuck)
+        let hide = result(d.handle(req(ActionKind::Light, "desk:hide")).await);
+        assert_ne!(hide["error"], json!("timed out"), "{hide}");
+        // the same light is still held by its own worker
+        let again = result(d.handle(req(ActionKind::Light, "strip:off")).await);
+        assert_eq!(again["error"], json!("timed out"));
+        let _ = slow.await;
     }
 }

@@ -15,7 +15,7 @@
 //! No light is ever shown as "off" because it wasn't found: without a recent answer its state
 //! is unknown (`on: null`, with a `link` saying why).
 //!
-//! Not in M1 (M4 parity): scenes (they come from Govee's cloud API) and Bluetooth lights. A
+//! Not yet (M4 parity): scenes (they come from Govee's cloud API). Bluetooth lights are `govee_ble.rs`. A
 //! `scene:` tap answers "not supported".
 
 use std::collections::{BTreeSet, HashMap};

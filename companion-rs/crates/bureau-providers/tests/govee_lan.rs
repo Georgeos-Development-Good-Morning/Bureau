@@ -506,12 +506,13 @@ fn the_lights_message_follows_the_protocol_and_the_fixtures() {
         govee_at_ip("desk"),
         govee_by_device("lamp", "AA:BB"),
         LightConfig {
-            address: "A4:C1".into(),
+            address: "A4:C1:38:12:34:56".into(),
             ..light("strip", "govee-ble")
         },
     ];
     let (l, g) = lights(configs, &fake);
-    // Give "desk" a known state, "lamp" none, "strip" is never found.
+    // Give "desk" a known state, "lamp" none, "strip" (Bluetooth: unreachable
+    // or searching, never found, never on) has nothing known yet.
     let status = json!({"msg": {"cmd": "devStatus", "data": {"onOff": 1, "brightness": 0, "colorTemInKelvin": 12000, "color": {"r": 1, "g": 2, "b": 3}}}});
     g.received(
         status.to_string().as_bytes(),
