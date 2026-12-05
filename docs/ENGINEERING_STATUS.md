@@ -3,6 +3,30 @@
 Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Screen state behind a seam (2026-12-05, refactor/screen-state)
+
+- **Moved, no behaviour change:** the rules for do not disturb (the night schedule and the moon
+  button's override until the night starts or ends), focus sessions, screen sleep (sleep with the
+  computer, off at night, idle-off, the 60 s wake hold, the update screen and the "Allow?" question
+  keeping it lit), when Standby opens, the backlight level and whether an alert may light the
+  screen are in `ui_screen.c` (pure: time and settings passed in, memory in a `ui_screen_t` that
+  `ui.c` holds). `ui.c`'s `sleep_cb`, `dnd_check`, focus functions and `bl_wanted` only gather
+  inputs and apply the result (wake catcher, render pause, backlight, Standby, toast and chime).
+  `g_ui.dnd`, `dnd_override`, `focus_on`, `focus_end` left the model; pages ask
+  `ui_dnd_active()` / `ui_focus_active()`.
+- **Tests:** `tests/test_screen.c` (89 checks): night schedule with the override, modes, focus
+  sessions (rounding, clamping, clock wrap, ending under Standby), wake hold, idle-off, held
+  overlays, update and "Allow?", sleep with the computer (also across the clock's wrap), Standby
+  opening, backlight in each case, alerts.
+- **Kept as it was (noted, not changed):** a screen woken by a rule going away (the computer
+  coming back, the night ending) opens Standby on the next tick when the idle time is past its
+  minutes; "held" (performance mode, set-up) keeps idle-off away but not off at night or sleep
+  with the computer.
+- Checked: host tests, a simulator render sweep (212 renders: every view x 10 states plus do not
+  disturb, Standby, idle-off, brightness, off at night, sleep with the computer, update, "Allow?"
+  and Claude alert cases, `BUREAU_CLOCK=9:41`/`23:30`) base 2724b4a against the branch, all
+  identical. Not flashed.
+
 ## Rust companion M4 security review fixes (2026-12-05, feat/m4-security-fixes)
 
 - **Fixed:** `govee-scan --add` ids fit the board's 23 bytes with their `-2` suffix, and a write that `lights()` would leave a new light out of is refused instead of reported as added; the Bluetooth scan folds advertisements by address as they arrive (`merge_heard`, 1024 addresses) so a busy radio can't crowd out a light's named scan response; every config.toml writer (settings, hide/show, layout, `govee-scan --add`) takes an OS file lock `config.toml.lock` beside the file, waits up to 5 s and then says the file is busy; the track's album is clipped and cleaned, and lyric lines read back from the cache are cleaned; the unverified-TLS source guard also walks `app/src-tauri`; the mock board's and `Identity::write`'s temporary files are private and not predictable.

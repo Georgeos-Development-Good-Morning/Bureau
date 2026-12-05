@@ -97,6 +97,10 @@ _Avoid_: optimistic, loading
 The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Home and the Lights page only draw it.
 _Avoid_: request queue, pending flags
 
+**Screen state**:
+What the board decides about its own screen from the time, the settings and what is up: whether it is quiet (do not disturb, a focus session), asleep (dark), opening Standby, and how bright it is lit. Pure rules in `ui_screen.c`; `ui.c` holds the state and applies it.
+_Avoid_: power state, sleep manager, display mode
+
 ### In the companion
 
 **Feed**:
