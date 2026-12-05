@@ -133,145 +133,258 @@ fn text_of(t: &toml::Table, key: &str) -> Option<String> {
     }
 }
 
+/// config.toml is never read deeper than this (the same cap the settings window uses).
+const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+
+/// What the file already says about the lights, as lookups.
+struct Known {
+    count: usize,
+    taken: Vec<String>,
+    by_device: HashMap<String, String>,
+    by_ip: HashMap<String, String>,
+    by_address: HashMap<String, String>,
+}
+
+impl Known {
+    fn of(parsed: &toml::Table) -> Self {
+        let tables = |key: &str| -> Vec<&toml::Table> {
+            parsed
+                .get(key)
+                .and_then(toml::Value::as_array)
+                .map(|a| a.iter().filter_map(toml::Value::as_table).collect())
+                .unwrap_or_default()
+        };
+        let existing = tables("lights");
+        let id_text = |x: &&toml::Table| match x.get("id") {
+            Some(toml::Value::String(s)) => s.clone(),
+            Some(other) => other.to_string(),
+            None => String::new(),
+        };
+        // Light ids and group ids share one namespace: a clash makes the file unreadable.
+        let taken: Vec<String> = existing
+            .iter()
+            .map(id_text)
+            .chain(tables("light_groups").iter().map(id_text))
+            .collect();
+        let id_of = |x: &toml::Table| text_of(x, "id").unwrap_or_else(|| "?".into());
+        let kind =
+            |x: &toml::Table, k: &str| x.get("kind").and_then(toml::Value::as_str) == Some(k);
+        Known {
+            count: existing.len(),
+            taken,
+            by_device: existing
+                .iter()
+                .filter(|x| kind(x, "govee"))
+                .filter_map(|x| Some((normalize_device(&text_of(x, "device")?), id_of(x))))
+                .collect(),
+            by_ip: existing
+                .iter()
+                .filter(|x| kind(x, "govee") && text_of(x, "device").is_none())
+                .filter_map(|x| Some((text_of(x, "ip")?, id_of(x))))
+                .collect(),
+            by_address: existing
+                .iter()
+                .filter(|x| kind(x, "govee-ble"))
+                .filter_map(|x| Some((normalize_device(&text_of(x, "address")?), id_of(x))))
+                .collect(),
+        }
+    }
+}
+
+/// What to do about one found light.
+enum Verdict {
+    /// Already in the file (the line to say).
+    Known(String),
+    /// The file is full.
+    Full(String),
+    /// New: its label for the question.
+    New(String),
+}
+
+fn label_of(light: &Found) -> (String, Option<String>) {
+    match light {
+        Found::Ble { address, model, .. } => (
+            format!("{} {}", printable(model, 32), printable(address, 64)),
+            Some(normalize_device(address)),
+        ),
+        Found::Lan { ip, model, .. } => (
+            format!("{} at {}", printable(model, 32), printable(ip, 64)),
+            None,
+        ),
+    }
+}
+
+/// One light against what the file says; `count` is how many lights the file would hold by now.
+fn judge(light: &Found, known: &Known, count: usize, path: &Path) -> Verdict {
+    let (label, address) = label_of(light);
+    match (light, &address) {
+        (Found::Ble { .. }, Some(address)) => {
+            if let Some(id) = known.by_address.get(address) {
+                return Verdict::Known(format!("{label} is already set up as '{id}'"));
+            }
+            // A LAN light's device id is two bytes and then its Bluetooth address.
+            if let Some(id) = known
+                .by_device
+                .iter()
+                .find(|(dev, _)| dev.ends_with(address.as_str()))
+                .map(|(_, id)| id)
+            {
+                return Verdict::Known(format!(
+                    "{label} is already set up as '{id}' over the LAN (better: no Bluetooth needed)"
+                ));
+            }
+        }
+        (Found::Lan { ip, device, .. }, _) => {
+            if let Some(id) = known.by_device.get(device) {
+                return Verdict::Known(format!("{label} is already set up as '{id}'"));
+            }
+            if let Some(id) = known.by_ip.get(ip) {
+                return Verdict::Known(format!(
+                    "{label} is set up as '{id}' by address. Add\n    device = {}\n  to it in {} so it keeps working if the address changes.",
+                    toml_str(&printable(device, 64)),
+                    file_name(path)
+                ));
+            }
+        }
+        _ => {}
+    }
+    if count >= MAX_LIGHTS {
+        return Verdict::Full(format!(
+            "the board shows up to {MAX_LIGHTS} lights; {label} was left out"
+        ));
+    }
+    Verdict::New(label)
+}
+
+/// The file's text, strictly (capped, UTF-8); a file that isn't there yet is empty.
+fn read_config(path: &Path) -> Result<String, String> {
+    match bureau_core::text::read_capped(path, MAX_CONFIG_BYTES) {
+        Some(t) => Ok(t),
+        None if !path.exists() => Ok(String::new()),
+        None => Err("it is too large, isn't UTF-8 or can't be read".into()),
+    }
+}
+
+fn file_name(path: &Path) -> String {
+    path.file_name()
+        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
+}
+
 /// Asks for a name for each new light and appends it to config.toml. Returns how many were added.
+///
+/// The questions come first, with no lock held (a person can take minutes). Then, under the
+/// edit lock, the file is read again and every decision is made again against what it says now,
+/// so an edit made while the person typed (the settings window, a hand edit) is kept.
 pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize {
     if found.is_empty() {
         con.say(NO_LIGHTS);
         return 0;
     }
-    let _edit = atomic::config_edit_lock();
-    let text = match std::fs::read(path) {
-        Ok(b) => String::from_utf8_lossy(&b).into_owned(),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+    let cannot = |con: &mut dyn Console, why: &str| {
+        con.say(&format!(
+            "can't read {}: {why}; nothing was changed",
+            path.display()
+        ));
+    };
+    let invalid = |con: &mut dyn Console, why: &str| {
+        con.say(&format!(
+            "{} isn't valid TOML ({why}); fix it first, nothing was changed",
+            path.display()
+        ));
+    };
+    // First look: which lights are news, and what to call them.
+    let first = match read_config(path) {
+        Ok(t) => t,
         Err(e) => {
-            con.say(&format!(
-                "can't read {}: {e}; nothing was changed",
-                path.display()
-            ));
+            cannot(con, &e);
+            return 0;
+        }
+    };
+    if let Err(e) = bureau_core::config::parse(&first) {
+        invalid(con, &e.to_string());
+        return 0;
+    }
+    let parsed: toml::Table = first.parse().unwrap_or_default();
+    let known = Known::of(&parsed);
+    let mut names: HashMap<usize, String> = HashMap::new();
+    let mut count = known.count;
+    for (n, light) in found.iter().enumerate() {
+        match judge(light, &known, count, path) {
+            Verdict::Known(line) | Verdict::Full(line) => con.say(&line),
+            Verdict::New(label) => {
+                let mut name = con
+                    .ask(&format!("Name for {label} (Enter to skip): "))
+                    .trim()
+                    .to_string();
+                if name.is_empty() {
+                    continue;
+                }
+                if name.len() > NAME_BYTES {
+                    name = clip_utf8(&name, NAME_BYTES).trim_end().to_string();
+                    con.say(&format!(
+                        "  shortened to '{}' to fit on the board",
+                        printable(&name, NAME_BYTES)
+                    ));
+                }
+                names.insert(n, name);
+                count += 1;
+            }
+        }
+    }
+    if names.is_empty() {
+        con.say("nothing added");
+        return 0;
+    }
+
+    // Second look, under the lock: the file as it is now.
+    let _edit = atomic::config_edit_lock();
+    if let Err(e) = atomic::refuse_link(path) {
+        con.say(&format!(
+            "can't write {}: {e}; nothing was changed",
+            path.display()
+        ));
+        return 0;
+    }
+    let text = match read_config(path) {
+        Ok(t) => t,
+        Err(e) => {
+            cannot(con, &e);
             return 0;
         }
     };
     let parsed: toml::Table = match text.parse() {
         Ok(t) => t,
         Err(e) => {
-            con.say(&format!(
-                "{} isn't valid TOML ({}); fix it first, nothing was changed",
-                path.display(),
-                e.message()
-            ));
+            invalid(con, e.message());
             return 0;
         }
     };
-    let existing: Vec<&toml::Table> = parsed
-        .get("lights")
-        .and_then(toml::Value::as_array)
-        .map(|a| a.iter().filter_map(toml::Value::as_table).collect())
-        .unwrap_or_default();
-    let mut taken: Vec<String> = existing
-        .iter()
-        .map(|x| match x.get("id") {
-            Some(toml::Value::String(s)) => s.clone(),
-            Some(other) => other.to_string(),
-            None => String::new(),
-        })
-        .collect();
-    let id_of = |x: &toml::Table| text_of(x, "id").unwrap_or_else(|| "?".into());
-    let kind = |x: &toml::Table, k: &str| x.get("kind").and_then(toml::Value::as_str) == Some(k);
-    let by_device: HashMap<String, String> = existing
-        .iter()
-        .filter(|x| kind(x, "govee"))
-        .filter_map(|x| Some((normalize_device(&text_of(x, "device")?), id_of(x))))
-        .collect();
-    let by_ip: HashMap<String, String> = existing
-        .iter()
-        .filter(|x| kind(x, "govee") && text_of(x, "device").is_none())
-        .filter_map(|x| Some((text_of(x, "ip")?, id_of(x))))
-        .collect();
-    let by_address: HashMap<String, String> = existing
-        .iter()
-        .filter(|x| kind(x, "govee-ble"))
-        .filter_map(|x| Some((normalize_device(&text_of(x, "address")?), id_of(x))))
-        .collect();
-    let mut count = existing.len();
-
+    let known = Known::of(&parsed);
+    let mut taken = known.taken.clone();
+    let mut count = known.count;
     let mut blocks: Vec<String> = Vec::new();
-    for light in found {
-        let (label, address) = match light {
-            Found::Ble { address, model, .. } => (
-                format!("{} {}", printable(model, 32), printable(address, 64)),
-                Some(normalize_device(address)),
-            ),
-            Found::Lan { ip, model, .. } => (
-                format!("{} at {}", printable(model, 32), printable(ip, 64)),
-                None,
-            ),
-        };
-        match (light, &address) {
-            (Found::Ble { .. }, Some(address)) => {
-                if let Some(id) = by_address.get(address) {
-                    con.say(&format!("{label} is already set up as '{id}'"));
-                    continue;
-                }
-                // A LAN light's device id is two bytes and then its Bluetooth address.
-                if let Some(id) = by_device
-                    .iter()
-                    .find(|(dev, _)| dev.ends_with(address.as_str()))
-                    .map(|(_, id)| id)
-                {
-                    con.say(&format!(
-                        "{label} is already set up as '{id}' over the LAN (better: no Bluetooth needed)"
-                    ));
-                    continue;
-                }
+    for (n, light) in found.iter().enumerate() {
+        let Some(name) = names.get(&n) else { continue };
+        match judge(light, &known, count, path) {
+            // Someone added it (or filled the file) while the person typed.
+            Verdict::Known(line) | Verdict::Full(line) => {
+                con.say(&line);
+                continue;
             }
-            (Found::Lan { ip, device, .. }, _) => {
-                if let Some(id) = by_device.get(device) {
-                    con.say(&format!("{label} is already set up as '{id}'"));
-                    continue;
-                }
-                if let Some(id) = by_ip.get(ip) {
-                    con.say(&format!(
-                        "{label} is set up as '{id}' by address. Add\n    device = {}\n  to it in {} so it keeps working if the address changes.",
-                        toml_str(&printable(device, 64)),
-                        path.file_name().map_or_else(String::new, |n| n.to_string_lossy().into_owned())
-                    ));
-                    continue;
-                }
-            }
-            _ => {}
+            Verdict::New(_) => {}
         }
-        if count >= MAX_LIGHTS {
-            con.say(&format!(
-                "the board shows up to {MAX_LIGHTS} lights; {label} was left out"
-            ));
-            continue;
-        }
-        let mut name = con
-            .ask(&format!("Name for {label} (Enter to skip): "))
-            .trim()
-            .to_string();
-        if name.is_empty() {
-            continue;
-        }
-        if name.len() > NAME_BYTES {
-            name = clip_utf8(&name, NAME_BYTES).trim_end().to_string();
-            con.say(&format!(
-                "  shortened to '{}' to fit on the board",
-                printable(&name, NAME_BYTES)
-            ));
-        }
-        let id = make_id(&name, &taken);
+        let id = make_id(name, &taken);
         taken.push(id.clone());
         count += 1;
         let head = format!(
             "[[lights]]\nid = {}\nname = {}\n",
             toml_str(&id),
-            toml_str(&name)
+            toml_str(name)
         );
         blocks.push(match light {
-            Found::Ble { model, .. } => format!(
+            Found::Ble { model, address, .. } => format!(
                 "{head}kind = \"govee-ble\"\naddress = {}\nsku = {}\n",
-                toml_str(address.as_deref().unwrap_or_default()),
+                toml_str(&normalize_device(address)),
                 toml_str(model)
             ),
             Found::Lan { device, .. } => {
@@ -279,7 +392,6 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
             }
         });
     }
-
     if blocks.is_empty() {
         con.say("nothing added");
         return 0;
@@ -292,19 +404,15 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
         "\n\n"
     };
     let new_text = format!("{text}{sep}{}", blocks.join("\n"));
-    // Never leave a file the companion can't read.
-    if let Err(e) = new_text.parse::<toml::Table>() {
+    // Never leave a file the companion can't read: the companion's own check, not just TOML.
+    if let Err(e) = bureau_core::config::parse(&new_text) {
         con.say(&format!(
-            "couldn't write a valid {} ({}); nothing was changed",
-            path.file_name()
-                .map_or_else(String::new, |n| n.to_string_lossy().into_owned()),
-            e.message()
+            "couldn't write a valid {} ({e}); nothing was changed",
+            file_name(path)
         ));
         return 0;
     }
-    if let Err(e) =
-        atomic::refuse_link(path).and_then(|()| atomic::write(path, new_text.as_bytes()))
-    {
+    if let Err(e) = atomic::write(path, new_text.as_bytes()) {
         con.say(&format!(
             "can't write {}: {e}; nothing was changed",
             path.display()
@@ -550,6 +658,103 @@ mod tests {
         );
         assert!(con.asked.is_empty());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), six);
+    }
+
+    #[test]
+    fn a_light_named_like_a_group_gets_another_id_and_the_file_loads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(
+            &path,
+            "[[lights]]\nid = \"a\"\nname = \"A\"\nkind = \"apple\"\nshortcut = \"s\"\n\
+             [[light_groups]]\nid = \"desk\"\nname = \"Desk\"\nmembers = [\"a\"]\n",
+        )
+        .unwrap();
+        let mut con = Script::typing(&["Desk"]);
+        assert_eq!(
+            add_lights(&[lan("10.0.0.1", "AA:01", "H")], &path, &mut con),
+            1,
+            "{}",
+            con.output()
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(lights(&path)[1]["id"].as_str(), Some("desk-2"));
+        assert!(bureau_core::config::parse(&text).is_ok());
+    }
+
+    /// Plays the person, and edits the file while they "type".
+    struct Meddler {
+        inner: Script,
+        path: std::path::PathBuf,
+        edit: Option<String>,
+    }
+
+    impl Console for Meddler {
+        fn ask(&mut self, prompt: &str) -> String {
+            if let Some(edit) = self.edit.take() {
+                let mut text = std::fs::read_to_string(&self.path).unwrap();
+                text.push_str(&edit);
+                std::fs::write(&self.path, text).unwrap();
+            }
+            self.inner.ask(prompt)
+        }
+        fn say(&mut self, line: &str) {
+            self.inner.say(line);
+        }
+        fn progress(&mut self, text: &str) {
+            self.inner.progress(text);
+        }
+    }
+
+    #[test]
+    fn an_edit_made_while_the_person_types_survives_and_ids_are_redone() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "[board]\nhost = \"192.168.1.27\"\n").unwrap();
+        let mut con = Meddler {
+            inner: Script::typing(&["Desk", "Other"]),
+            path: path.clone(),
+            edit: Some("# kept\n[[lights]]\nid = \"desk\"\nname = \"Mine\"\nkind = \"apple\"\nshortcut = \"s\"\n"
+                .into()),
+        };
+        // A light called "desk" is written by hand during the first question.
+        let n = add_lights(
+            &[lan("10.0.0.1", "AA:01", "H"), lan("10.0.0.2", "AA:02", "H")],
+            &path,
+            &mut con,
+        );
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("# kept"), "{text}");
+        assert_eq!(n, 2, "{}", con.inner.output());
+        assert!(bureau_core::config::parse(&text).is_ok(), "{text}");
+        let ids: Vec<String> = lights(&path)
+            .iter()
+            .map(|l| l["id"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(ids[0], "desk", "the hand-written light is first: {ids:?}");
+        assert!(ids.iter().any(|i| i == "desk-2"), "{ids:?}");
+    }
+
+    #[test]
+    fn a_light_added_by_hand_while_the_person_types_is_not_added_twice() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        std::fs::write(&path, "").unwrap();
+        let mut con = Meddler {
+            inner: Script::typing(&["Desk"]),
+            path: path.clone(),
+            edit: Some("[[lights]]\nid = \"mine\"\nkind = \"govee\"\ndevice = \"AA:01\"\n".into()),
+        };
+        assert_eq!(
+            add_lights(&[lan("10.0.0.1", "AA:01", "H")], &path, &mut con),
+            0
+        );
+        assert_eq!(lights(&path).len(), 1);
+        assert!(
+            con.inner.output().contains("already set up as 'mine'"),
+            "{}",
+            con.inner.output()
+        );
     }
 
     #[test]
