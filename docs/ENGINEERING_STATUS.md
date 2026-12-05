@@ -32,6 +32,72 @@ Step A of the third architecture pass (`git log --oneline dev..refactor/config-s
 - **Drift fixed (behaviour now the companion's, shown the same in the window):** `updates.firmware = 0.0` or `[]` is off in the settings window too; GitHub repository names are 1-100 characters a side with no `..` in the window, the feed and the release checks (`releases.rs` had a third copy), and a name with spaces around it is left out of the window as the feed always did; the window's Transit label is the source that will run (the Transit app needs its key saved and stops, else STM needs its key and the metro or a stop), and its stops are that source's; "is this light usable" is `lights::check`, which each light kind's `claim`, doctor (a Govee `ip` that is not an address now reads "not usable") and the window (`problem` on each light) all call.
 - **Not moved:** `[countdowns]` and `[media] lyrics` readers stay in providers (no drift; countdowns would pull `jiff` into core); `[claude]` and `[[shortcuts]]` already lived in core. `Config::rest` is still public for the readers that take the raw table.
 - Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL); the tray app with clippy for windows-gnu. Not run: the tray app's window, a real keychain.
+## Wire types out of ui.h (2026-12-05, refactor/wire-types)
+
+- **Moved, no behaviour change:** the data each message carries (`ui_stats_t` ... `ui_shortcut_t`,
+  `CAP_*`, `UI_ACT_*`, `UI_CI_*` and the other enums and size macros) left `ui.h` for
+  `ui_types.h`, which has no UI in it. `ui.h` includes it and keeps the UI commands (`ui_set_*`,
+  `ui_init`, `UI_TAB_*`, ...), so its includers are unchanged. `hub_proto.h`, `weather.h`,
+  `ui_model.h`, `ui_taps.h` and `ui_actions.h` include `ui_types.h`: the parsers (`hub_proto.c`,
+  `weather_parse`), the tap and action ledgers no longer see `ui.h`. Files that call or define UI
+  commands include `ui.h` themselves: `ui_model.c` (it defines the model's `ui_set_*`),
+  `ui_agents.c` (`UI_TAB_*`), `weather.c`'s fetching task (`ui_set_weather`) and four tests.
+- Checked: host tests; `gcc -MM` shows `ui.h` only under `ui_model.c` of the parser/model files;
+  simulator renders (24: 12 views x states all/offline, `BUREAU_CLOCK=9:41`) base a2643f9 against the
+  branch, all identical; `idf.py build` clean. Not flashed.
+
+## The action ledger (2026-12-05, refactor/action-ledger)
+
+- **Moved:** every action but a light's is sent through `ui_actions_send()` (`ui_actions.c`, pure,
+  the model's clock), which records it until the `action_result` with the same kind and id settles
+  it (done / refused) or its wait runs out; each kind's wait, how long an outcome is kept, what a
+  new send replaces and whether it goes out offline are one table. Pages only draw it
+  (`ui_actions_find`) or react to `ui_actions_answer()` on `UI_EV_RESULT`; none reads `g_ui.result`.
+  Shortcuts' two `ui_req_t` per key (and `ui_req_*` in `ui_comp`), the Agents page's
+  `s_show_*` / `SHOW_WAIT_MS` and GitHub's unmatched toast are gone. The tap ledger stays beside it.
+  The pending seek / volume stay in `ui_model.c` (settled by `media`, not by an answer); a refused
+  seek or volume still ends them there whatever the ledger says, so they behave exactly as before.
+- **Changed on purpose:** GitHub toasts only the answer to a pull request it asked to open (by id),
+  waits 12 s (past the companion's own 10 s limit), and hears it built or not (page `model` hook).
+- **Kept as it was:** a second tap on a shortcut restarts its wait (its first answer counts for it);
+  one agent "Show" at a time, a new one forgets the other's answer; every media answer is heard
+  (each refusal toasts), with a 12 s wait so the companion's "timed out" still shows.
+- **Small differences, not reachable in normal use:** an answer for a media action the board never
+  sent, older than 12 s, or pushed out of the 16 slots (16 unanswered sends) is no longer toasted;
+  the "Show" wait survives a rebuild (theme change) instead of being dropped with its answer; a
+  second "Show" clears the first row's "..." at once instead of on the next 1 s tick.
+- **Tests:** `tests/test_actions.c` (160 checks): per kind send → pending, its answer settles,
+  another id / kind / a light is ignored, refusal with reason, timeout and late answer, two in
+  flight per kind's rule, offline ("Not sent"), shortcut outcome times, full ledger, clock wrap.
+- Checked: host tests; simulator sweep base 7882520 against the branch, 197 renders (16 views x
+  10 states and 37 action cases: shortcut taps / answers / late / offline / double, agent Show,
+  Music seek / play / refusals, GitHub pull requests, lights refusals), 194 identical; the 3 that
+  differ are the GitHub answer now toasted (`ok`, `fail`) and a media refusal for an action never
+  sent no longer toasted. Not flashed.
+
+## Screen state behind a seam (2026-12-05, refactor/screen-state)
+
+- **Moved, no behaviour change:** the rules for do not disturb (the night schedule and the moon
+  button's override until the night starts or ends), focus sessions, screen sleep (sleep with the
+  computer, off at night, idle-off, the 60 s wake hold, the update screen and the "Allow?" question
+  keeping it lit), when Standby opens, the backlight level and whether an alert may light the
+  screen are in `ui_screen.c` (pure: time and settings passed in, memory in a `ui_screen_t` that
+  `ui.c` holds). `ui.c`'s `sleep_cb`, `dnd_check`, focus functions and `bl_wanted` only gather
+  inputs and apply the result (wake catcher, render pause, backlight, Standby, toast and chime).
+  `g_ui.dnd`, `dnd_override`, `focus_on`, `focus_end` left the model; pages ask
+  `ui_dnd_active()` / `ui_focus_active()`.
+- **Tests:** `tests/test_screen.c` (89 checks): night schedule with the override, modes, focus
+  sessions (rounding, clamping, clock wrap, ending under Standby), wake hold, idle-off, held
+  overlays, update and "Allow?", sleep with the computer (also across the clock's wrap), Standby
+  opening, backlight in each case, alerts.
+- **Kept as it was (noted, not changed):** a screen woken by a rule going away (the computer
+  coming back, the night ending) opens Standby on the next tick when the idle time is past its
+  minutes; "held" (performance mode, set-up) keeps idle-off away but not off at night or sleep
+  with the computer.
+- Checked: host tests, a simulator render sweep (212 renders: every view x 10 states plus do not
+  disturb, Standby, idle-off, brightness, off at night, sleep with the computer, update, "Allow?"
+  and Claude alert cases, `BUREAU_CLOCK=9:41`/`23:30`) base 2724b4a against the branch, all
+  identical. Not flashed.
 ## Rust companion M4 step 7: the Python companion removed (2026-12-05, feat/m4-remove-python)
 
 `companion/` (the Python companion, version 0.1.0), `companion-rs/tools/golden/record.py` and the parity test `bureau-mock-board/tests/parity.rs` are deleted; `git ls-files '*.py'` is empty. Python remains only inside the ESP-IDF CI jobs and firmware signing (`firmware/tools/signing.sh`), and as inline `python3 -c` JSON filters in two WSL helper scripts (`companion-rs/app/win-build.sh`, `companion-rs/scripts/win-test.sh`).

@@ -11,6 +11,7 @@
 #include "cJSON.h"
 #include "hub_session.h"
 #include "pair.h"
+#include "ui.h"
 #include "ui_model.h"
 
 static int checks;

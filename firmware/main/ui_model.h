@@ -4,6 +4,7 @@
 // goes in through the same ui_set_*() the web server calls, and the test reads g_ui.
 //
 //   ui_taps.c    the tap ledger: what was asked of a light and has not come back (no LVGL either).
+//   ui_actions.c the action ledger: every other action sent and not answered yet (no LVGL either).
 //   ui_model.c   stores what the computer says (ui_set_* for its messages), keeps a seek or
 //                volume change pending until the computer agrees, and forgets the computer's
 //                data when it goes away. One row per kind of data (UI_PC_*) says which event
@@ -16,7 +17,7 @@
 #include <stdint.h>
 
 #include "settings.h"
-#include "ui.h"
+#include "ui_types.h"
 
 #define UI_TITLE_LEN 96
 #define UI_LYRIC_LEN 160  // one lyric line (the parser keeps up to HUB_LYRIC_TEXT_LEN bytes)
@@ -64,7 +65,9 @@ typedef struct {
         bool active;
         char line[UI_LYRIC_LEN], next[UI_LYRIC_LEN];
     } lyrics;
-    ui_action_result_t result;  // the last `action_result` (UI_EV_RESULT)
+    // The last `action_result` (UI_EV_RESULT), as the companion sent it. Pages don't match it:
+    // they read what it settled in the action ledger (ui_actions_answer) or the tap ledger.
+    ui_action_result_t result;
 
     ui_weather_t weather;
     ui_shortcut_t shortcuts[UI_MAX_SHORTCUTS];
@@ -92,10 +95,7 @@ typedef struct {
     // Something full-screen is up: no Standby (nor screen-off) on idle. One UI_HOLD_* bit per
     // owner, each setting and clearing only its own (set-up can close over the self-test).
     uint8_t hold_ambient;
-    bool dnd;           // do not disturb is in effect now (ui_dnd_active(); UI_EV_DND when it flips)
-    int8_t dnd_override;  // night schedule only: -1 none, 0 / 1 forced off / on until the night starts or ends
-    bool focus_on;        // a focus session is running (ui_focus_*): do not disturb until it ends
-    uint32_t focus_end;   // tick when it ends
+    // Do not disturb and focus sessions are the screen state's (ui_screen.h), held by ui.c.
 } ui_model_t;
 
 extern ui_model_t g_ui;
@@ -114,7 +114,7 @@ enum {
     UI_EV_LIGHTS,
     UI_EV_TRANSIT,
     UI_EV_CLAUDE,     // g_ui.claude changed
-    UI_EV_RESULT,     // g_ui.result: the companion answered an action
+    UI_EV_RESULT,     // the companion answered an action (ui_actions_answer(), ui_taps_refusals())
     UI_EV_SHOPPING,
     UI_EV_LAYOUT,     // capabilities or settings changed: show / hide parts
     UI_EV_TICK,       // once a second (clock, media position)
@@ -123,8 +123,8 @@ enum {
     UI_EV_SHOW,       // this page was just opened (only sent to that page)
     UI_EV_HIDE,       // this page was just left (only sent to that page)
     UI_EV_DESTROY,    // about to delete every object: stop timers, forget pointers
-    UI_EV_DND,        // do not disturb started or ended (g_ui.dnd)
-    UI_EV_FOCUS,      // a focus session started, ended or was stopped (g_ui.focus_on)
+    UI_EV_DND,        // do not disturb started or ended (ui_dnd_active())
+    UI_EV_FOCUS,      // a focus session started, ended or was stopped (ui_focus_active())
 };
 
 // ---- what the computer sends ----------------------------------------------------------------

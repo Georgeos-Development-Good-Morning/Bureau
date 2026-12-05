@@ -5,6 +5,8 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ui_actions.h"
+#include "ui.h"
 #include "ui_taps.h"
 
 ui_model_t g_ui;
@@ -186,10 +188,13 @@ void ui_action_result(const ui_action_result_t *r)
 {
     if (!r || !r->id[0]) return;
     g_ui.result = *r;
-    ui_taps_refuse(r);
+    ui_taps_refuse(r);    // a light: the tap ledger
+    ui_actions_settle(r);  // any other kind: the action ledger (the pages read ui_actions_answer())
     if (r->kind == UI_ACT_MEDIA && !r->ok) {
         // The player didn't take it: stop pretending and go back to its last word. Waiting
-        // for the next `media` message isn't enough: a paused player sends none.
+        // for the next `media` message isn't enough: a paused player sends none. A seek or
+        // volume shown pending is the model's (settled by `media`), so the refusal ends it here,
+        // as before the action ledger, whether or not the ledger still had it waiting.
         if (strncmp(r->id, "seek:", 5) == 0 && g_ui.media.seek_pending) seek_revert();
         if (strncmp(r->id, "volume:", 7) == 0 && g_ui.media.vol_pending) volume_revert();
     }

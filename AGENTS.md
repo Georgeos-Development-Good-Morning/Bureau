@@ -34,8 +34,9 @@ supported companion for macOS or Linux (accepted trade-off, ADR 0005).
 
 Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 
-- A new message: PROTOCOL.md, an example in `protocol/fixtures/<type>/`, its `hub_parse_*`
-  (`hub_proto.c`), its `ui_set_*` and `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
+- A new message: PROTOCOL.md, an example in `protocol/fixtures/<type>/`, its data type
+  (`ui_types.h`, no UI in it), its `hub_parse_*` (`hub_proto.c`), its `ui_set_*` (`ui.h`) and
+  `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
   a Feed (`bureau-core/src/feed.rs` and the source in `bureau-providers`) and a check in
   `companion-rs/crates/bureau-mock-board/src/checks.rs` (`CHECKS`).
 - A new integration (Rust): `bureau-providers/src/integration/<kind>.rs` with

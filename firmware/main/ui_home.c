@@ -18,6 +18,7 @@
 #include "hub_session.h"
 #include "net.h"
 #include "shopping.h"
+#include "ui_actions.h"
 #include "ui_internal.h"
 #include "ui_layout.h"
 
@@ -121,7 +122,7 @@ static void focus_stop_ok(void *user)
 // Also from the moon button: during a session, do not disturb is the session's.
 static void focus_open(void)
 {
-    if (g_ui.focus_on) {
+    if (ui_focus_active()) {
         char left[40];
         ui_focus_text(left, sizeof(left), false);
         ui_dialog("Stop focusing?", left, "Stop",
@@ -283,7 +284,7 @@ static void weather_place(void)
 // ---- music ----------------------------------------------------------------------------------
 static void media_cb(lv_event_t *e)
 {
-    hub_session_send_action("media", (const char *)lv_event_get_user_data(e));
+    ui_actions_send(UI_ACT_MEDIA, (const char *)lv_event_get_user_data(e));
 }
 
 static void music_build(lv_obj_t *t, ui_pal_t p)
@@ -1036,7 +1037,7 @@ static void status_refresh(void)
 static void dnd_cb(lv_event_t *e)
 {
     (void)e;
-    if (g_ui.focus_on) focus_open();  // the session holds do not disturb: offer to end it
+    if (ui_focus_active()) focus_open();  // the session holds do not disturb: offer to end it
     else ui_dnd_toggle();
 }
 
@@ -1201,7 +1202,7 @@ static void home_event(int ev)
     case UI_EV_ACCENT: music_paint(); break;
     case UI_EV_TICK:
         clock_refresh();
-        if (g_ui.focus_on) status_refresh();  // its minutes count down (the text only changes once a minute)
+        if (ui_focus_active()) status_refresh();  // its minutes count down (the text only changes once a minute)
         if (g_ui.media.playing) music_refresh();
         if (s_tile[T_CLAUDE].on) {
             // A finished turn leaves Home after 15 minutes (ui_claude_waiting), without a message.

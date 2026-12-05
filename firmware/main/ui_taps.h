@@ -18,7 +18,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
-#include "ui.h"
+#include "ui_types.h"
 
 // What was asked. TAP_SET is "on" / "off" (the `on` argument), TAP_TOGGLE flips, TAP_RUN and
 // TAP_SCENE start a scene (nothing reports back: they only ever read "sent").

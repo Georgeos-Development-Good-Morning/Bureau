@@ -9,6 +9,7 @@
 #include "cJSON.h"
 #include "hub_messages.h"
 #include "hub_proto.h"
+#include "ui.h"
 #include "ui_model.h"
 #include "ui_taps.h"
 
@@ -30,6 +31,8 @@ void ui_model_stored(int kind)
 }
 void display_lock(void) { s_lock++; }
 void display_unlock(void) { s_lock--; }
+// The action ledger sends through the hub session (ui_actions.c); nothing here sends.
+void hub_session_send_action(const char *kind, const char *id) { (void)kind; (void)id; }
 
 static void reset(void)
 {

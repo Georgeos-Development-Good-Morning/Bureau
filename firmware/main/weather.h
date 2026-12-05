@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#include "ui.h"
+#include "ui_types.h"
 
 // Starts a background task that fetches the weather and the forecast from Open-Meteo
 // (https://open-meteo.com, no API key) for Home, Standby and the Weather page. The

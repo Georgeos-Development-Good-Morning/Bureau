@@ -10,7 +10,7 @@
 #include <stdint.h>
 
 #include "perf.h"
-#include "ui.h"
+#include "ui_types.h"
 
 struct cJSON;
 
