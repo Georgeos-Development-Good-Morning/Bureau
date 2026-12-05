@@ -300,6 +300,41 @@ impl Layout {
     pub fn shown_count(&self) -> usize {
         self.shown().len()
     }
+
+    /// A short fingerprint of what the file says (groups, `order`, `hidden`), for the settings
+    /// window to send back with a save: a layout changed by hand in between no longer matches,
+    /// and the save is refused instead of overwriting it. Not a secret and not a security check.
+    pub fn fingerprint(&self) -> String {
+        let mut text = String::new();
+        let mut add = |s: &str| {
+            text.push_str(&s.len().to_string());
+            text.push(':');
+            text.push_str(s);
+        };
+        for g in &self.groups {
+            add("g");
+            add(&g.id);
+            add(&g.name);
+            for m in &g.members {
+                add(m);
+            }
+        }
+        add("o");
+        for id in &self.board.order {
+            add(id);
+        }
+        add("h");
+        for id in &self.board.hidden {
+            add(id);
+        }
+        // FNV-1a, 64 bits
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for b in text.bytes() {
+            hash ^= u64::from(b);
+            hash = hash.wrapping_mul(0x0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    }
 }
 
 // ---- writing --------------------------------------------------------------------------------
