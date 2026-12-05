@@ -279,10 +279,12 @@ async fn real_main() -> std::process::ExitCode {
         }
         Some(Command::GoveeScan { add, ble }) => {
             if ble {
-                eprintln!(
-                    "bluetooth scanning isn't in this build yet; lights with LAN Control are found without --ble"
-                );
-                return std::process::ExitCode::FAILURE;
+                return exit_code(bureau_cli::govee_setup::run_ble(
+                    add,
+                    &dir.join(config::CONFIG_FILE),
+                    &bureau_cli::govee_setup::ble_scan,
+                    &mut console::Stdio,
+                ));
             }
             exit_code(bureau_cli::govee_setup::run(
                 add,

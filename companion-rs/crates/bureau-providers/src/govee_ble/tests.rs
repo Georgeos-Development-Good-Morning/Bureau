@@ -896,3 +896,56 @@ fn start_runs_one_poller_the_poller_closes_idle_links_and_dropping_stops_it() {
     }
     assert_eq!(Arc::strong_count(&shared), 1, "the poll thread ended");
 }
+
+fn heard(address: u64, name: &str, rssi: i32) -> Heard {
+    Heard {
+        address,
+        name: name.into(),
+        rssi,
+    }
+}
+
+#[test]
+fn only_govee_named_devices_are_lights_strongest_first() {
+    let found = lights_heard(&[
+        heard(0xA4C138123456, "ihoment_H6159_1A2B", -70),
+        heard(0xA4C1389F1C00, "GBK_H6181_9F1C", -40),
+        heard(0x112233445566, "JBL Flip 5", -30),
+        heard(0x112233445577, "", -20),
+        heard(0xA4C138000001, "Govee_H6102_3456", -55),
+    ]);
+    let seen: Vec<_> = found
+        .iter()
+        .map(|l| (l.address.as_str(), l.model.as_str(), l.rssi))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("A4:C1:38:9F:1C:00", "H6181", -40),
+            ("A4:C1:38:00:00:01", "H6102", -55),
+            ("A4:C1:38:12:34:56", "H6159", -70),
+        ]
+    );
+}
+
+#[test]
+fn an_address_heard_twice_keeps_its_name_and_best_signal() {
+    let found = lights_heard(&[
+        heard(0xA4C138123456, "", -80),
+        heard(0xA4C138123456, "ihoment_H6159_1A2B", -60),
+        heard(0xA4C138123456, "", -45),
+    ]);
+    assert_eq!(found.len(), 1);
+    assert_eq!((found[0].model.as_str(), found[0].rssi), ("H6159", -45));
+    assert_eq!(found[0].name, "ihoment_H6159_1A2B");
+}
+
+#[test]
+fn a_hostile_name_is_cleaned_and_a_flood_is_capped() {
+    let found = lights_heard(&[heard(1, "Govee_H6102_\u{1b}[31m\n12", -50)]);
+    assert_eq!(found[0].name, "Govee_H6102_[31m12");
+    let many: Vec<Heard> = (0..200u64)
+        .map(|i| heard(i + 1, "Govee_H6102_0000", -50))
+        .collect();
+    assert_eq!(lights_heard(&many).len(), MAX_HEARD);
+}

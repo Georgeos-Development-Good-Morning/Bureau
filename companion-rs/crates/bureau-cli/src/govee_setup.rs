@@ -24,6 +24,7 @@ use bureau_core::text::{clip_utf8, printable};
 use bureau_providers::govee::{
     FoundLight, GOVEE_LISTEN_PORT, Ports, ScanOutcome, normalize_device, scan_lan,
 };
+use bureau_providers::govee_ble::BleLight;
 
 use crate::console::Console;
 
@@ -31,6 +32,8 @@ pub const NO_LIGHTS: &str = "no lights answered. In the Govee Home app, open eac
 LAN Control (not every model has it). If the companion is running, stop it and try \
 again: the lights answer on a port it also listens on. Lights without LAN Control: \
 try `bureau govee-scan --ble`.";
+pub const NO_BLE_LIGHTS: &str = "no Govee lights heard over Bluetooth. Is Bluetooth on, and the light powered and \
+within a few metres?";
 /// The board keeps names up to 31 bytes of UTF-8.
 const NAME_BYTES: usize = 31;
 const SCAN_WAIT: Duration = Duration::from_secs(3);
@@ -431,6 +434,14 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
 /// What the scan did, for `run`.
 pub type Scan<'a> = &'a dyn Fn() -> std::io::Result<ScanOutcome>;
 
+/// What the Bluetooth scan did, for `run_ble`: the lights heard, or why it couldn't listen.
+pub type BleScan<'a> = &'a dyn Fn() -> Result<Vec<BleLight>, String>;
+
+/// The real Bluetooth scan: listens for `BLE_SCAN_WAIT`. Windows only for now.
+pub fn ble_scan() -> Result<Vec<BleLight>, String> {
+    bureau_providers::scan_ble_lights(bureau_providers::BLE_SCAN_WAIT)
+}
+
 /// The real scan: the multicast address and the lights' answer port.
 pub fn lan_scan() -> std::io::Result<ScanOutcome> {
     scan_lan(&Ports::default(), SCAN_WAIT)
@@ -471,6 +482,41 @@ pub fn run(add: bool, config_path: &Path, scan: Scan<'_>, con: &mut dyn Console)
         if !found.is_empty() {
             con.say("run `bureau govee-scan --add` to name them and add them to config.toml");
         }
+    }
+    0
+}
+
+impl From<&BleLight> for Found {
+    fn from(l: &BleLight) -> Self {
+        Found::Ble {
+            address: l.address.clone(),
+            name: l.name.clone(),
+            model: l.model.clone(),
+            rssi: l.rssi,
+        }
+    }
+}
+
+/// `bureau govee-scan --ble [--add]`: returns the exit code. Nothing is sent to any light; the
+/// scan only listens. `--add` goes through the same safe path as the LAN one (`add_lights`).
+pub fn run_ble(add: bool, config_path: &Path, scan: BleScan<'_>, con: &mut dyn Console) -> i32 {
+    let lights = match scan() {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("couldn't scan for lights: {e}");
+            return 1;
+        }
+    };
+    if lights.is_empty() {
+        eprintln!("{NO_BLE_LIGHTS}");
+        return 1;
+    }
+    let found: Vec<Found> = lights.iter().map(Found::from).collect();
+    if add {
+        add_lights(&found, config_path, con);
+    } else {
+        print_found(&found, con);
+        con.say("run `bureau govee-scan --ble --add` to name them and add them to config.toml");
     }
     0
 }
@@ -822,5 +868,60 @@ mod tests {
         let other = || Err(std::io::Error::other("no route"));
         assert_eq!(run(true, &path, &other, &mut con), 1);
         assert!(con.said.is_empty());
+    }
+
+    fn heard_light(address: &str, name: &str, model: &str) -> BleLight {
+        BleLight {
+            address: address.into(),
+            name: name.into(),
+            model: model.into(),
+            rssi: -48,
+        }
+    }
+
+    #[test]
+    fn the_ble_scan_prints_or_adds_with_address_and_model() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let ok = || {
+            Ok(vec![heard_light(
+                "A4:C1:38:12:34:56",
+                "ihoment_H6159_1A2B",
+                "H6159",
+            )])
+        };
+        let mut con = Script::default();
+        assert_eq!(run_ble(false, &path, &ok, &mut con), 0);
+        let out = con.output();
+        assert!(
+            out.contains("A4:C1:38:12:34:56  model H6159    signal -48 dBm  (ihoment_H6159_1A2B)"),
+            "{out}"
+        );
+        assert!(out.contains("run `bureau govee-scan --ble --add`"), "{out}");
+        assert!(!path.exists(), "a plain scan writes nothing");
+
+        let mut con = Script::typing(&["Strip"]);
+        assert_eq!(run_ble(true, &path, &ok, &mut con), 0);
+        let l = &lights(&path)[0];
+        assert_eq!(l["kind"].as_str(), Some("govee-ble"));
+        assert_eq!(l["address"].as_str(), Some("A4:C1:38:12:34:56"));
+        assert_eq!(l["sku"].as_str(), Some("H6159"));
+        // Again: it is already there, nothing more is asked or written.
+        let mut con = Script::default();
+        assert_eq!(run_ble(true, &path, &ok, &mut con), 0);
+        assert!(con.output().contains("already set up"), "{}", con.output());
+        assert_eq!(lights(&path).len(), 1);
+    }
+
+    #[test]
+    fn the_ble_scan_names_its_trouble_and_exits_1() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut con = Script::default();
+        let none = || Ok(vec![]);
+        assert_eq!(run_ble(false, &path, &none, &mut con), 1);
+        let off = || Err("Bluetooth is off or has no adapter".to_string());
+        assert_eq!(run_ble(true, &path, &off, &mut con), 1);
+        assert!(con.said.is_empty() && !path.exists());
     }
 }
