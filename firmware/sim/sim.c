@@ -35,6 +35,8 @@
 // one and can't reach the other (`link` in PROTOCOL.md). "link3": only the first three lights (tall
 // cards); "none": no lights at all (the empty page); "onoff3": three tall cards, the third an
 // Apple switch with On / Off buttons.
+// BUREAU_LIGHTS=group-mixed|group-partly-missing|group-unreachable (a group card), all-one|all-five|all-six-shown|all-hidden|all-long (the
+// Edit button and sheet; tap it with BUREAU_SEQ=tap:745:31, a switch at e.g. tap:600:324; BUREAU_RESULT="light,hall:show,0,board full").
 // BUREAU_LIGHTS=color: the desk lamp takes colours (orange, 0xFF7A00) and has 6 scenes (one with a
 // 23-byte name), the TV strip takes colours and shows a warm white (2700 K), no scenes; the bedroom
 // light can't change colour; plus an Apple scene button (3 tall cards). "color6": six short cards

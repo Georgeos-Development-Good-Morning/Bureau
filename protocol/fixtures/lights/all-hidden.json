@@ -1,0 +1,21 @@
+{
+  "v": 1,
+  "type": "lights",
+  "data": {
+    "lights": [],
+    "all": [
+      {
+        "id": "desk",
+        "name": "Desk lamp",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "living",
+        "name": "Living room",
+        "hidden": true,
+        "group": true
+      }
+    ]
+  }
+}

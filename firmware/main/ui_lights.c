@@ -19,6 +19,20 @@
 // Off, when the companion takes those (`can_on_off`): a single "Switch" would be a
 // guess. The card itself does nothing then; the buttons are the controls.
 //
+// A group (`group` in PROTOCOL.md: Govee lights the companion switches as one) is a card like a
+// light's, with a stacked-bulb badge on the bulb and a subtitle that says how its members stand:
+// "1 of 2 on" when they differ, "1 not responding" when some (not all) don't answer; a group
+// none of whose members answers reads like an unreachable light. A tap never toggles: it asks
+// for "off" when every member that answers is on, else "on" (the power button's label says which).
+// Its colour sheet has no scenes.
+//
+// Edit (when the companion sent `all`, g_ui.has_light_entries): a button in the header, beside
+// "All off" (no light's slot is taken), opens a sheet listing every entry with a show/hide switch.
+// A switch asks (ui_taps_set_hidden), reads "Showing…" / "Hiding…" until a `lights` message
+// agrees, and "No response" or the companion's reason on failure, then shows what the companion
+// last said. With 6 shown the switches that would show one more are dimmed and the sheet says
+// "Hide one first".
+//
 // Layout: 1-3 lights in one row of tall cards, 4-6 in two rows (3 + 2 for five,
 // the second row's cards wider, so there is never a hole). Scenes sit in their own
 // row of pill buttons at the bottom.
@@ -45,6 +59,8 @@
 typedef struct {
     lv_obj_t *card, *halo2, *halo, *disc, *icon, *name, *sub;
     lv_obj_t *slider, *power, *power_text;
+    int grp_size;
+    lv_obj_t *grp;          // a group: the stacked-bulb badge (children: back bulb, front bulb)
     lv_obj_t *mark, *hint;  // not responding: a dot on the bulb; searching / not responding: what to do
     lv_obj_t *set[2];       // state unknown: [0] Off, [1] On
     lv_obj_t *look, *look_dot, *look_icon;  // the colour button: the colour shown, or a sparkle
@@ -64,7 +80,7 @@ static card_t s_card[UI_MAX_LIGHTS];
 static scene_t s_scene[UI_MAX_LIGHTS];
 static int s_cards_built, s_scenes_built;  // pools: built on first need, reused after
 static int s_layout_lights = -1, s_layout_scenes = -1;
-static lv_obj_t *s_body, *s_empty, *s_offline, *s_summary, *s_all_off;
+static lv_obj_t *s_body, *s_empty, *s_offline, *s_hidden, *s_summary, *s_all_off, *s_edit_btn;
 static lv_timer_t *s_timer;
 
 static void card_show(card_t *c);
@@ -114,10 +130,46 @@ static int32_t shown_rgb(const ui_light_t *l)
     return -1;
 }
 
+// A group's scenes are never offered: they belong to one lamp.
+static int scene_count(const ui_light_t *l) { return l->group_count ? 0 : l->n_scenes; }
+
+// Every member of the group that answers is on (and some answer): a tap asks for off.
+static bool group_all_on(const ui_light_t *l)
+{
+    return l->group_on > 0 && l->group_on >= l->group_count - l->group_missing;
+}
+
 // Has colours or scenes to offer, and can be asked now.
 static bool look_ok(const ui_light_t *l)
 {
-    return g_ui.online && !l->scene && l->link == UI_LINK_OK && (l->can_color || l->n_scenes > 0);
+    return g_ui.online && !l->scene && l->link == UI_LINK_OK && (l->can_color || scene_count(l) > 0);
+}
+
+// The stacked-bulb badge of a group: two bulbs, the front one over the back one. A round dot of
+// `size` px; ui_lights.c colours it (badge_color).
+static void group_badge_fill(lv_obj_t *b, int inner)
+{
+    lv_obj_clean(b);
+    int icon = inner * 62 / 100, off = inner / 7;
+    lv_obj_t *back = ui_icon(b, UI_GLYPH_BULB, icon, TK.text3);
+    lv_obj_align(back, LV_ALIGN_CENTER, off, -off);
+    lv_obj_t *front = ui_icon(b, UI_GLYPH_BULB, icon, TK.text);
+    lv_obj_align(front, LV_ALIGN_CENTER, -off, off);
+}
+
+static lv_obj_t *group_badge(lv_obj_t *parent, int size)
+{
+    lv_obj_t *b = ui_dot(parent, size, TK.surface2);
+    lv_obj_remove_flag(b, LV_OBJ_FLAG_CLICKABLE);
+    group_badge_fill(b, size);
+    return b;
+}
+
+static void badge_color(lv_obj_t *b, uint32_t bg, uint32_t fg)
+{
+    ui_bg(b, bg);
+    ui_icon_color(lv_obj_get_child(b, 0), ui_mix(fg, bg, 55));  // the back bulb a step fainter
+    ui_icon_color(lv_obj_get_child(b, 1), fg);
 }
 
 // ---- requests -------------------------------------------------------------------------------
@@ -125,6 +177,7 @@ static bool look_ok(const ui_light_t *l)
 // a tap on Home's chip and one on this page read the same. This page draws it, and owns the
 // timer that lets entries time out.
 static void timer_cb(lv_timer_t *t);
+static void edit_paint(void);
 
 // Requests are timed whether or not the page is built (a Home tile can start one), so the
 // timer belongs to the model: made on first need, paused while idle, never deleted.
@@ -149,6 +202,10 @@ static void show_light(int i)
 static void request(int i, int verb, int on, int32_t arg)
 {
     uint8_t before = ui_taps_pending_mask();
+    if (verb == TAP_TOGGLE && i >= 0 && i < g_ui.n_lights && g_ui.lights[i].group_count) {
+        verb = TAP_SET;  // a group is never toggled: "off" when all that answer are on, else "on"
+        on = !group_all_on(&g_ui.lights[i]);
+    }
     const char *action = ui_taps_tap(i, verb, on, arg);
     if (!action) return;  // ignored: a second tap while the first is pending
     hub_session_send_action("light", action);
@@ -168,6 +225,7 @@ static void timer_cb(lv_timer_t *t)
         if (((changed >> i) & 1) && i < g_ui.n_lights) show_light(i);
     }
     if (ui_taps_pending_mask() != before) ui_nav_broadcast(UI_EV_LIGHTS);
+    if (ui_taps_tick_visibility()) edit_paint();  // a hide / show timed out or its failure cleared
     if (!ui_taps_busy()) lv_timer_pause(t);
 }
 
@@ -346,7 +404,7 @@ static void sheet_check(void)
     int i = s_sheet_light;
     const ui_light_t *l = i >= 0 && i < g_ui.n_lights ? &g_ui.lights[i] : NULL;
     if (!l || strcmp(l->id, s_sheet_id) != 0 || !look_ok(l) || l->can_color != s_sheet_color ||
-        l->n_scenes != s_sheet_scenes)
+        scene_count(l) != s_sheet_scenes)
         sheet_close();
     else sheet_paint();
 }
@@ -363,7 +421,7 @@ static void pick_cb(lv_event_t *e)
         if (l->can_color) request(i, TAP_RGB, -1, (int32_t)PRESETS[k]);
     } else if (k < PICK_SCENE) {
         if (l->can_color) request(i, TAP_CT, -1, WHITES[k - PICK_WHITE].kelvin);
-    } else if (k - PICK_SCENE < l->n_scenes) {
+    } else if (k - PICK_SCENE < scene_count(l)) {
         request(i, TAP_SCENE, -1, k - PICK_SCENE);
     }
 }
@@ -379,7 +437,7 @@ static void sheet_open(int i)
     lv_obj_add_event_cb(s_sheet, sheet_gone, LV_EVENT_DELETE, NULL);
     s_sheet_light = i;
     s_sheet_color = l->can_color;
-    s_sheet_scenes = l->n_scenes;
+    s_sheet_scenes = scene_count(l);
     snprintf(s_sheet_id, sizeof(s_sheet_id), "%s", l->id);
     if (l->can_color) {
         lv_obj_t *row = ui_hbox(body, 0);
@@ -420,7 +478,7 @@ static void sheet_open(int i)
             s_white[k] = b;
         }
     }
-    int n = l->n_scenes < UI_LIGHT_SCENES ? l->n_scenes : UI_LIGHT_SCENES;
+    int n = scene_count(l) < UI_LIGHT_SCENES ? scene_count(l) : UI_LIGHT_SCENES;
     if (n > 0) {
         lv_obj_t *wrap = ui_scroller(body);
         lv_obj_set_size(wrap, LV_PCT(100), LV_SIZE_CONTENT);
@@ -460,6 +518,166 @@ void ui_lights_colors(int i)
     if (s_body && i >= 0 && i < g_ui.n_lights && look_ok(&g_ui.lights[i])) sheet_open(i);
 }
 
+// ---- edit sheet -------------------------------------------------------------------------------
+// Every entry the companion knows (g_ui.light_entries), each with a show / hide switch. Built on
+// open, its rows rebuilt when the list changes under it, repainted on every `lights` message,
+// answer and tick; closed when the entries go (the computer left).
+#define EDIT_W     720
+#define EDIT_ROW_H UI_TAP_L
+#define EDIT_LIST_H 312  // a longer list scrolls
+static lv_obj_t *s_edit, *s_edit_list, *s_edit_line, *s_edit_none;
+static struct {
+    lv_obj_t *row, *name, *detail, *sw;
+    char id[24];
+} s_er[UI_MAX_LIGHT_ENTRIES];
+static int s_edit_n;
+
+static void edit_gone(lv_event_t *e)
+{
+    if (lv_event_get_target(e) != s_edit) return;
+    s_edit = s_edit_list = s_edit_line = s_edit_none = NULL;
+    s_edit_n = 0;
+}
+
+static void edit_close(void)
+{
+    if (!s_edit) return;
+    ui_sheet_close(s_edit);
+    s_edit = s_edit_list = s_edit_line = s_edit_none = NULL;
+    s_edit_n = 0;
+}
+
+// Shown on the board once the pending request (if any) is answered.
+static bool entry_shown(const ui_light_entry_t *e)
+{
+    const ui_vis_tap_t *v = ui_vis_tap(e->id);
+    return v->state == TAP_PENDING ? !v->want_hidden : !e->hidden;
+}
+
+static void edit_row_cb(lv_event_t *e)
+{
+    int k = (int)(intptr_t)lv_event_get_user_data(e);
+    if (was_swipe() || !s_edit || k < 0 || k >= s_edit_n || k >= g_ui.n_light_entries) return;
+    const ui_light_entry_t *en = NULL;  // by id: the list may have changed under the sheet
+    for (int j = 0; j < g_ui.n_light_entries; j++) {
+        if (strcmp(g_ui.light_entries[j].id, s_er[k].id) == 0) en = &g_ui.light_entries[j];
+    }
+    if (!en) return;
+    int shown = 0;
+    for (int j = 0; j < g_ui.n_light_entries; j++) shown += entry_shown(&g_ui.light_entries[j]);
+    bool now = entry_shown(en);
+    if (!now && shown >= UI_MAX_LIGHTS) return;  // dimmed: "Hide one first"
+    const char *action = ui_taps_set_hidden(en->id, now);
+    if (!action) {
+        // Only a full ledger is worth saying; the other refusals (already as asked, or in flight) are quiet.
+        if (ui_vis_tap(en->id)->state == TAP_NONE && en->hidden != now) ui_toast("Try again in a moment", TK.stale);
+        return;
+    }
+    hub_session_send_action("light", action);
+    timer_wake();
+    edit_paint();
+}
+
+// One row per entry of the list as it is now: [group badge] name . detail . switch.
+static void edit_rows_build(void)
+{
+    lv_obj_clean(s_edit_list);
+    s_edit_n = g_ui.n_light_entries;
+    int w_row = EDIT_W - 2 * UI_SP_XL - 2 * UI_SP_M, base_w = w_row - 52 - 150 - 3 * UI_SP_S;
+    for (int k = 0; k < s_edit_n; k++) {
+        const ui_light_entry_t *en = &g_ui.light_entries[k];
+        snprintf(s_er[k].id, sizeof(s_er[k].id), "%s", en->id);
+        lv_obj_t *row = ui_list_row(s_edit_list, en->name, edit_row_cb, (void *)(intptr_t)k);
+        s_er[k].row = row;
+        s_er[k].name = ui_row_title(row);
+        s_er[k].detail = ui_row_detail(row);  // the row's second child: made before the badge and the switch
+        int x = 0;
+        if (en->group) {
+            lv_obj_t *b = group_badge(row, 40);
+            lv_obj_align(b, LV_ALIGN_LEFT_MID, 0, 0);
+            badge_color(b, TK.surface2, TK.text2);
+            x = 40 + UI_SP_S;
+        }
+        lv_obj_align(s_er[k].name, LV_ALIGN_LEFT_MID, x, 0);
+        ui_one_line(s_er[k].name, base_w - x);
+        s_er[k].sw = ui_toggle(row, !en->hidden);
+        lv_obj_align(s_er[k].sw, LV_ALIGN_RIGHT_MID, 0, 0);
+        lv_obj_align(s_er[k].detail, LV_ALIGN_RIGHT_MID, -(52 + UI_SP_S), 0);
+        lv_obj_set_width(s_er[k].detail, 150);
+        lv_obj_set_style_text_align(s_er[k].detail, LV_TEXT_ALIGN_RIGHT, 0);
+        lv_label_set_long_mode(s_er[k].detail, LV_LABEL_LONG_DOT);
+    }
+    int h = s_edit_n * EDIT_ROW_H + (s_edit_n > 0 ? (s_edit_n - 1) * UI_SP_XS : 0);
+    lv_obj_set_height(s_edit_list, h > EDIT_LIST_H ? EDIT_LIST_H : h);
+    ui_show(s_edit_list, s_edit_n > 0);
+    ui_show(s_edit_none, s_edit_n == 0);
+}
+
+static void edit_paint(void)
+{
+    if (!s_edit) return;
+    if (!g_ui.has_light_entries) {
+        edit_close();
+        return;
+    }
+    bool same = s_edit_n == g_ui.n_light_entries;
+    for (int k = 0; same && k < s_edit_n; k++) same = strcmp(s_er[k].id, g_ui.light_entries[k].id) == 0;
+    if (!same) edit_rows_build();
+    int shown = 0;
+    for (int k = 0; k < s_edit_n; k++) shown += entry_shown(&g_ui.light_entries[k]);
+    bool full = shown >= UI_MAX_LIGHTS, blocked = false;
+    for (int k = 0; k < s_edit_n; k++) {
+        const ui_light_entry_t *en = &g_ui.light_entries[k];
+        const ui_vis_tap_t *v = ui_vis_tap(en->id);
+        bool pending = v->state == TAP_PENDING, shows = entry_shown(en);
+        bool dim = full && !shows;  // switching it on would be the 7th
+        blocked |= dim;
+        ui_toggle_set(s_er[k].sw, shows);
+        ui_pending(s_er[k].sw, pending);
+        lv_obj_set_style_opa(s_er[k].sw, dim ? LV_OPA_40 : LV_OPA_COVER, 0);
+        ui_text_color(s_er[k].name, dim ? TK.text3 : TK.text);
+        char buf[48] = "";
+        uint32_t col = TK.text2;
+        if (pending) {
+            snprintf(buf, sizeof(buf), "%s", v->want_hidden ? "Hiding…" : "Showing…");
+            col = TK.accent;
+        } else if (v->state == TAP_FAILED) {
+            const char *why = v->refused ? ui_reason_text(ui_vis_reason()) : "";
+            if (!v->refused) snprintf(buf, sizeof(buf), "%s", "No response");
+            else if (why[0]) snprintf(buf, sizeof(buf), "%s", why);
+            else snprintf(buf, sizeof(buf), "%s", "Failed");
+            if (buf[0] >= 'a' && buf[0] <= 'z') buf[0] = (char)(buf[0] - 'a' + 'A');
+            col = TK.hot;
+        }
+        if (strcmp(lv_label_get_text(s_er[k].detail), buf) != 0) lv_label_set_text(s_er[k].detail, buf);
+        ui_text_color(s_er[k].detail, col);
+    }
+    ui_show(s_edit_line, full && blocked);
+}
+
+static void edit_open(void)
+{
+    sheet_close();
+    edit_close();
+    if (!g_ui.has_light_entries) return;
+    lv_obj_t *body;
+    s_edit = ui_sheet("Edit lights", EDIT_W, &body);
+    lv_obj_add_event_cb(s_edit, edit_gone, LV_EVENT_DELETE, NULL);
+    s_edit_line = ui_label(body, FT.label, TK.text2, "Hide one first");
+    s_edit_none = ui_label(body, FT.body, TK.text2, "Nothing to show or hide.");
+    s_edit_list = ui_scroll_pile(body, UI_SP_XS);
+    lv_obj_set_width(s_edit_list, LV_PCT(100));
+    s_edit_n = -1;  // not built yet
+    edit_rows_build();
+    edit_paint();
+}
+
+static void edit_cb(lv_event_t *e)
+{
+    (void)e;
+    if (!was_swipe()) edit_open();
+}
+
 static void all_off_cb(lv_event_t *e)
 {
     (void)e;
@@ -468,7 +686,9 @@ static void all_off_cb(lv_event_t *e)
         if (l->scene || ui_tap(i)->state == TAP_PENDING) continue;
         // "off" where the companion takes it: never flips a light that turned off meanwhile,
         // and reaches switches whose state isn't known.
-        if (l->can_on_off && (l->on == 1 || (l->on < 0 && l->link == UI_LINK_OK))) request(i, TAP_SET, 0, 0);
+        if (l->group_count) {
+            if (l->on == 1) request(i, TAP_SET, 0, 0);  // never a toggle
+        } else if (l->can_on_off && (l->on == 1 || (l->on < 0 && l->link == UI_LINK_OK))) request(i, TAP_SET, 0, 0);
         else if (l->on == 1) request(i, TAP_TOGGLE, 0, 0);
     }
 }
@@ -544,8 +764,13 @@ static card_t *card_get(int k)
     lv_label_set_long_mode(c->hint, LV_LABEL_LONG_WRAP);
     c->mark = ui_dot(c->card, 16, TK.warn);
     lv_obj_set_style_border_width(c->mark, 3, 0);
+    c->grp = group_badge(c->card, 56);
+    c->grp_size = 56;
+    group_badge_fill(c->grp, 50);
+    lv_obj_set_style_border_width(c->grp, 3, 0);
     ui_show(c->hint, false);
     ui_show(c->mark, false);
+    ui_show(c->grp, false);
     return c;
 }
 
@@ -566,6 +791,14 @@ static scene_t *scene_get(int k)
     s->name = ui_label(s->btn, FT.heading, TK.text, "");
     lv_label_set_long_mode(s->name, LV_LABEL_LONG_DOT);
     return s;
+}
+
+// Sizes the group badge (a ring of 3 px around the bulbs) and its two bulbs.
+static void card_badge_size(card_t *c, int size)
+{
+    lv_obj_set_size(c->grp, size, size);
+    if (c->grp_size != size) group_badge_fill(c->grp, size - 6);  // the bulbs are drawn for one size
+    c->grp_size = size;
 }
 
 // Places a card's parts for its size: a big bulb in the middle of a tall card, a
@@ -612,6 +845,9 @@ static void card_place(card_t *c, int x, int y, int w, int h)
         // On the bulb's rim, at about 1:30 (d/2 · 0.7 from the centre).
         lv_obj_set_size(c->mark, 22, 22);
         lv_obj_set_pos(c->mark, cx + d * 35 / 100 - 11, cy - d * 35 / 100 - 11);
+        // A group's badge on the opposite rim, at about 4:30.
+        card_badge_size(c, 56);
+        lv_obj_set_pos(c->grp, cx + d * 35 / 100 - 22, cy + d * 35 / 100 - 22);
     } else {
         lv_obj_set_size(c->disc, 48, 48);
         lv_obj_set_pos(c->disc, 0, 0);
@@ -623,6 +859,8 @@ static void card_place(card_t *c, int x, int y, int w, int h)
         card_icon(c, 26);
         lv_obj_set_size(c->mark, 16, 16);
         lv_obj_set_pos(c->mark, 34, -2);
+        card_badge_size(c, 36);
+        lv_obj_set_pos(c->grp, 27, 25);
     }
 }
 
@@ -742,6 +980,13 @@ static void card_show(card_t *c)
     } else if (unknown) {
         snprintf(sub, sizeof(sub), "%s", "Unverifiable");
         sub_c = TK.text3;
+    } else if (l->group_count && l->group_missing > 0 && l->group_missing < l->group_count) {
+        // Some members don't answer; the card still controls the others.
+        snprintf(sub, sizeof(sub), "%d not responding", (int)l->group_missing);
+        sub_c = lit ? p.text2 : TK.stale;
+    } else if (l->group_count && l->group_on > 0 && l->group_on < l->group_count) {
+        snprintf(sub, sizeof(sub), "%d of %d on", (int)l->group_on, (int)l->group_count);
+        sub_c = p.hi;
     } else if (lit && dimmable) {
         snprintf(sub, sizeof(sub), "%s · %d %%", "On", l->brightness);
         sub_c = p.hi;
@@ -752,6 +997,11 @@ static void card_show(card_t *c)
     lv_label_set_text(c->sub, sub);
     ui_text_color(c->sub, sub_c);
 
+    ui_show(c->grp, l->group_count > 0);
+    if (l->group_count) {
+        badge_color(c->grp, lit ? p.text : TK.text3, lit ? p.bg : ui_ink_on(TK.text3));
+        lv_obj_set_style_border_color(c->grp, UI_HEX(p.bg), 0);
+    }
     ui_show(c->mark, unknown && l->link == UI_LINK_UNREACHABLE);
     lv_obj_set_style_border_color(c->mark, UI_HEX(p.bg), 0);  // a ring of card around the dot
     ui_show(c->hint, away);
@@ -815,7 +1065,7 @@ static void card_show(card_t *c)
         lv_obj_t *row = lv_obj_get_child(c->power, 0);
         ui_text_color(lv_obj_get_child(row, 0), p.btn_fg);
         ui_text_color(c->power_text, p.btn_fg);
-        lv_label_set_text(c->power_text, lit       ? "Turn off"
+        lv_label_set_text(c->power_text, lit && (!l->group_count || group_all_on(l)) ? "Turn off"
                                          : unknown ? "Switch"
                                                    : "Turn on");
     }
@@ -859,7 +1109,10 @@ static void refresh(void)
         lost += away && l->link == UI_LINK_UNREACHABLE;
     }
     bool none = g_ui.n_lights == 0;
-    ui_show(s_empty, none && g_ui.online);
+    bool all_hidden = g_ui.has_light_entries && g_ui.n_light_entries > 0;  // lights exist, none is shown
+    ui_show(s_empty, none && g_ui.online && !all_hidden);
+    ui_show(s_hidden, none && g_ui.online && all_hidden);
+    ui_show(s_edit_btn, g_ui.has_light_entries);
     ui_show(s_offline, none && !g_ui.online);
     layout(nl, ns);
     int kl = 0, ks = 0;
@@ -892,6 +1145,7 @@ static void refresh(void)
     lv_label_set_text_fmt(s_summary, "%s%s%s", head, head[0] && tail[0] ? " · " : "", tail);
     ui_show(s_all_off, on > 0);
     sheet_check();
+    edit_paint();
 }
 
 // ---- page -----------------------------------------------------------------------------------
@@ -905,11 +1159,15 @@ static void build(lv_obj_t *body)
     s_all_off = ui_button(actions, "All off", UI_BTN_SECONDARY, all_off_cb, NULL);
     lv_obj_set_style_text_font(ui_btn_label(s_all_off), FT.label, 0);
     lv_obj_set_style_bg_color(s_all_off, UI_HEX(TK.surface), 0);
+    s_edit_btn = ui_button(actions, "Edit", UI_BTN_SECONDARY, edit_cb, NULL);
+    lv_obj_set_style_text_font(ui_btn_label(s_edit_btn), FT.label, 0);
+    lv_obj_set_style_bg_color(s_edit_btn, UI_HEX(TK.surface), 0);
 
     s_empty = ui_empty(body, LV_SYMBOL_POWER, "No lights yet",
                        // The command on a line of its own: LVGL may break a line at any hyphen.
                        "To add Govee lights, run this on your computer:\nbureau govee-scan --add\n"
                           "Apple Home lights and scenes go in its config.toml.");
+    s_hidden = ui_empty(body, LV_SYMBOL_POWER, "All lights are hidden", "Tap Edit to show one.");
     s_offline = ui_empty(body, LV_SYMBOL_POWER, "Computer offline",
                          "Lights are switched through the Bureau app on your computer.");
     // Requests are the model's (ui_taps.h): they outlive a rebuild and run while the page is not built.
@@ -936,12 +1194,17 @@ static void event(int ev)
         break;
     }
     case UI_EV_ONLINE: refresh(); break;
-    case UI_EV_HIDE: sheet_close(); break;
+    case UI_EV_HIDE:
+        sheet_close();
+        edit_close();
+        break;
     case UI_EV_DESTROY:
         s_cards_built = s_scenes_built = 0;  // the objects go; the timer and requests stay
         s_body = NULL;
         s_sheet = NULL;  // ui_overlays_clear() deletes it
         s_sheet_light = -1;
+        s_edit = s_edit_list = s_edit_line = s_edit_none = NULL;
+        s_edit_n = 0;
         break;
     default: break;
     }
