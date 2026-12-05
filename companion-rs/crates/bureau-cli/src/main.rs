@@ -1,11 +1,10 @@
 use clap::{Parser, Subcommand};
 
 use bureau_cli::{
-    claude_hook, computer_name, console, doctor, firmware, github_http, github_token, os_name,
-    pair, run, self_update,
+    claude_hook, computer_name, console, doctor, firmware, github_token, os_name, pair, self_update,
 };
 use bureau_core::board_info;
-use bureau_core::config::{self, BoardConfig};
+use bureau_core::config;
 use bureau_core::link::{self, BoardLink, LinkError, Who};
 use bureau_core::paths::config_dir;
 use bureau_core::{selfupdate, updates};
@@ -182,7 +181,6 @@ async fn real_main() -> std::process::ExitCode {
         }
     };
     let host = cli.host.clone().unwrap_or(cfg.board.host.clone());
-    let port = cli.port.unwrap_or(cfg.board.tls_port);
     let board = BoardLink::new(&dir, &cfg.board).at(cli.host.as_deref(), cli.port);
     match cli.command {
         Some(Command::Probe) => probe(&board).await,
@@ -255,14 +253,15 @@ async fn real_main() -> std::process::ExitCode {
         }
         Some(Command::Init) => exit_code(bureau_cli::init::run(&dir, &mut console::Stdio)),
         Some(Command::TransitFind { place, radius }) => {
-            let web =
-                match bureau_cli::web_http::HttpWeb::new(bureau_providers::web::Service::Transit) {
-                    Ok(w) => w,
-                    Err(e) => {
-                        eprintln!("{e}");
-                        return std::process::ExitCode::FAILURE;
-                    }
-                };
+            let web = match bureau_runtime::web_http::HttpWeb::new(
+                bureau_providers::web::Service::Transit,
+            ) {
+                Ok(w) => w,
+                Err(e) => {
+                    eprintln!("{e}");
+                    return std::process::ExitCode::FAILURE;
+                }
+            };
             let key = bureau_core::secrets::system()
                 .value(&bureau_core::secrets::TRANSIT)
                 .expose()
@@ -294,7 +293,7 @@ async fn real_main() -> std::process::ExitCode {
             ))
         }
         Some(Command::CheckUpdate { board_version }) => {
-            let get: bureau_core::web::Web = match github_http::GithubHttp::new() {
+            let get: bureau_core::web::Web = match bureau_runtime::github_http::GithubHttp::new() {
                 Ok(g) => std::sync::Arc::new(g),
                 Err(e) => {
                     eprintln!("{e}");
@@ -322,13 +321,31 @@ async fn real_main() -> std::process::ExitCode {
                 .collect();
             claude_hook::statusline_main(&args)
         }
-        None | Some(Command::Run) => {
-            let board = BoardConfig {
-                host,
-                tls_port: port,
-                ..cfg.board.clone()
-            };
-            run::run(&dir, &board, &cfg).await
+        None | Some(Command::Run) => run_command(&dir, cfg, board).await,
+    }
+}
+
+/// `bureau run`: the Runtime until Ctrl-C. The reasons it ends that aren't Ctrl-C go to stderr.
+async fn run_command(
+    dir: &std::path::Path,
+    cfg: config::Config,
+    board: BoardLink,
+) -> std::process::ExitCode {
+    let cancel = bureau_runtime::Cancel::new();
+    let on_ctrl_c = cancel.clone();
+    tokio::spawn(async move {
+        match tokio::signal::ctrl_c().await {
+            Ok(()) => on_ctrl_c.cancel(),
+            // It never fires then: no error is a reason to stop.
+            Err(e) => tracing::debug!("can't listen for Ctrl-C: {e}"),
+        }
+    });
+    let running = bureau_runtime::start_with(dir, cfg, board, cancel);
+    match running.stopped().await {
+        bureau_runtime::Stopped::Cancelled => std::process::ExitCode::SUCCESS,
+        why => {
+            eprintln!("{why}");
+            std::process::ExitCode::FAILURE
         }
     }
 }
@@ -441,7 +458,7 @@ async fn self_update_command(
         tmp: &tmp,
         key: key.as_ref(),
     };
-    let get: bureau_core::web::Web = match github_http::GithubHttp::new() {
+    let get: bureau_core::web::Web = match bureau_runtime::github_http::GithubHttp::new() {
         Ok(g) => std::sync::Arc::new(g),
         Err(e) => {
             eprintln!("{e}");

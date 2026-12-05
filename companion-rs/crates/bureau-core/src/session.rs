@@ -92,7 +92,12 @@ pub struct Extras {
     /// Where the session and its feeds are noted for the settings window: the running
     /// companion's, kept across sessions.
     pub telemetry: Arc<crate::telemetry::Telemetry>,
+    /// Told the board's welcome as soon as the session is signed in (the runtime's status).
+    pub on_welcome: Option<OnWelcome>,
 }
+
+/// What `Extras::on_welcome` holds.
+pub type OnWelcome = Arc<dyn Fn(&Welcome) + Send + Sync>;
 
 impl Extras {
     /// With a budget of its own; pass one made earlier with `with_bad_messages` to share it.
@@ -102,7 +107,13 @@ impl Extras {
             handler,
             bad_messages: Arc::default(),
             telemetry: Arc::default(),
+            on_welcome: None,
         }
+    }
+
+    pub fn on_welcome(mut self, f: impl Fn(&Welcome) + Send + Sync + 'static) -> Self {
+        self.on_welcome = Some(Arc::new(f));
+        self
     }
 
     pub fn with_telemetry(mut self, telemetry: Arc<crate::telemetry::Telemetry>) -> Self {

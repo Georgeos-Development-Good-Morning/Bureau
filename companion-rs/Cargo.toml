@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/bureau-core", "crates/bureau-providers", "crates/bureau-cli", "crates/bureau-mock-board"]
+members = ["crates/bureau-core", "crates/bureau-providers", "crates/bureau-runtime", "crates/bureau-cli", "crates/bureau-mock-board"]
 
 [workspace.package]
 version = "0.3.0"

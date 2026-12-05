@@ -1,0 +1,28 @@
+[package]
+name = "bureau-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The running companion: one per computer, the reconnect loop, the assembly and the internet adapters"
+
+[lints]
+workspace = true
+
+[dependencies]
+bureau-core = { path = "../bureau-core" }
+bureau-providers = { path = "../bureau-providers" }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "net", "sync"] }
+tokio-util = { version = "0.7.20", default-features = false }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+tracing = "0.1.44"
+reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "system-proxy"] }
+url = { version = "2.5.9", default-features = false, features = ["std"] }
+serde_json = { workspace = true }
+rustls = { version = "0.23.47", default-features = false, features = ["ring", "std", "tls12"] }
+
+[dev-dependencies]
+bureau-core = { path = "../bureau-core", features = ["testing"] }
+tempfile = "3.27.0"
+tracing-log = "0.2"
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "handshake"] }

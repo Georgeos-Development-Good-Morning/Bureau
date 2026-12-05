@@ -13,7 +13,7 @@
 //! the environment, so the keychain is not asked.
 
 mod common;
-#[path = "common/fake_secrets.rs"]
+#[path = "../../bureau-runtime/tests/common/fake_secrets.rs"]
 mod fake_secrets;
 
 use std::io::Read;

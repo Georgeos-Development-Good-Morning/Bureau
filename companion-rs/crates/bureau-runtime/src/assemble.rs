@@ -238,6 +238,11 @@ impl Assembly {
         }
     }
 
+    /// The lights of config.toml, when there are any (the Status page asks them their states).
+    pub fn lights(&self) -> Option<Arc<Lights>> {
+        self.lights.clone()
+    }
+
     pub fn has_stats(&self) -> bool {
         self.stats.is_some()
     }

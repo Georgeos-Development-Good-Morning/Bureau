@@ -267,7 +267,7 @@ GitHub token only when config.toml had a `[github]` section, while self-update r
 directly. The rule is now one rule for every release check (`bureau check-update`,
 `bureau self-update` and the tray app's update check): they always read the GitHub token,
 because the release repository is private and its releases can't be listed without it. Only the
-GitHub tab (the feed) needs `[github]`. The release client (`bureau-cli/src/github_http.rs`)
+GitHub tab (the feed) needs `[github]`. The release client (`bureau-runtime/src/github_http.rs`)
 puts the token only in the `Authorization` header of requests to `api.github.com` and drops it on
 any redirect to another host; it is never logged, and a computer with no token saved simply
 checks without one.

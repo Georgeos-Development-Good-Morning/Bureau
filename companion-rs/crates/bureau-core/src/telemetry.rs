@@ -5,12 +5,12 @@
 //! Only facts the companion already has: `session.rs` and `feed.rs` note them as they go, and
 //! nothing here is read from the network or the disk. One `Telemetry` per running companion: the
 //! runtime makes it, hands it to each session (`session::Extras`), and its handle's status is
-//! `snapshot`. The lights' states are asked of the lights themselves (`with_lights`), not read
+//! `snapshot`. The lights' states are asked of the lights themselves (`set_lights`), not read
 //! back from the message sent to the board. Nothing in it is a secret: names of feeds, counts,
 //! the board's firmware text and error lines that the log already carries (cleaned with
 //! `printable`).
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -51,7 +51,7 @@ pub type LightsSource = Arc<dyn Fn() -> Vec<LightRecord> + Send + Sync>;
 #[derive(Default)]
 pub struct Telemetry {
     inner: Mutex<Inner>,
-    lights: Option<LightsSource>,
+    lights: OnceLock<LightsSource>,
 }
 
 impl std::fmt::Debug for Telemetry {
@@ -87,12 +87,10 @@ fn now() -> f64 {
 }
 
 impl Telemetry {
-    /// With the lights' states asked of `source` while the lights feed runs.
-    pub fn with_lights(source: LightsSource) -> Self {
-        Self {
-            inner: Mutex::default(),
-            lights: Some(source),
-        }
+    /// From now on the lights' states are asked of `source` while the lights feed runs (once:
+    /// a second source is ignored).
+    pub fn set_lights(&self, source: LightsSource) {
+        let _ = self.lights.set(source);
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
@@ -158,7 +156,7 @@ impl Telemetry {
             .feeds
             .iter()
             .any(|f| f.name == "lights" && f.last_ok.is_some());
-        let lights = match (&self.lights, lights_read) {
+        let lights = match (self.lights.get(), lights_read) {
             (Some(source), true) => source(),
             _ => Vec::new(),
         };
@@ -343,7 +341,8 @@ mod tests {
             record("movie", "scene"),
         ];
         let given = lights.clone();
-        let t = Telemetry::with_lights(Arc::new(move || given.clone()));
+        let t = Telemetry::default();
+        t.set_lights(Arc::new(move || given.clone()));
         t.feeds_begin(&["lights"]);
         assert!(
             t.snapshot(1.0).lights.is_empty(),
