@@ -58,6 +58,8 @@ gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main
 # no LVGL; the model's clock is the test's).
 gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_model.c ../main/ui_taps.c -lm \
     -o build/test_agents
+# When the board is quiet, asleep or lit (main/ui_screen.c: no LVGL, the time is the test's).
+gcc $FLAGS test_screen.c ../main/ui_screen.c -o build/test_screen
 # The hub session: sign-in, pauses, pairing, takeover, stale sends (main/hub_session.c), with the
 # transport, pairing storage and the UI held in memory by the test.
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST -DPAIR_HOST_TEST test_session.c ../main/hub_session.c ../main/hub_messages.c \
@@ -78,6 +80,7 @@ build/test_settings
 build/test_weather
 build/test_model
 build/test_agents
+build/test_screen
 build/test_session
 build/test_fixtures
 build/test_tls_identity
