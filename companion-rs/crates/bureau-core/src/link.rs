@@ -182,7 +182,9 @@ impl BoardLink {
     /// and the OS keychain (or `$BUREAU_TOKEN`).
     pub fn new(dir: &Path, board: &BoardConfig) -> Self {
         Self {
-            dir: dir.to_path_buf(),
+            // Absolute now: the companion moves its working folder to the system folder before
+            // it connects (`harden_process`), and a relative folder would then name another one.
+            dir: std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf()),
             host: board.host.clone(),
             port: board.tls_port,
             read: Arc::new(credentials::load),
@@ -423,6 +425,15 @@ mod tests {
             tls_port: port,
             ..BoardConfig::default()
         }
+    }
+
+    #[test]
+    fn a_relative_config_folder_is_made_absolute_when_the_link_is_made() {
+        // The companion moves its working folder before connecting; the link must still name
+        // the folder the person gave.
+        let link = BoardLink::new(Path::new("cfg"), &board(1));
+        assert!(link.dir.is_absolute(), "{:?}", link.dir);
+        assert!(link.dir.ends_with("cfg"));
     }
 
     /// A link to `port` reading its credentials from `dir` and a keychain holding `record`.

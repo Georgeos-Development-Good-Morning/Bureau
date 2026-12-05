@@ -160,6 +160,15 @@ where
     .await
 }
 
+/// Aborts a task when dropped.
+struct AbortOnDrop(tokio::task::AbortHandle);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
 /// `run`, with whatever produces the outgoing messages (`start`, given the welcome and the
 /// channel's sender) left to the caller, so tests can drive the connection without feeds.
 async fn run_with<S>(
@@ -230,6 +239,9 @@ where
     }
     let (tx, mut rx) = mpsc::channel::<Outgoing>(32);
     let feeds_task = start(welcome.clone(), tx.clone());
+    // Ends the feeds when this session is dropped part-way (aborted by the runtime on cancel),
+    // not only on the normal path below: no feed keeps reading after its session is gone.
+    let _feeds_guard = AbortOnDrop(feeds_task.abort_handle());
     let mut ping = tokio::time::interval_at(started + PING_EVERY, PING_EVERY);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut last_heard = started;

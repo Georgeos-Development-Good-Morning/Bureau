@@ -189,10 +189,12 @@ impl Reading {
             });
         Self {
             on: item.get("on").and_then(Value::as_bool),
-            link: match item.get("link").and_then(Value::as_str) {
-                Some("searching") => Some(Link::Searching),
-                Some("unreachable") => Some(Link::Unreachable),
-                _ => None,
+            link: match item.get("link") {
+                None | Some(Value::Null) => None,
+                Some(v) if v.as_str() == Some("searching") => Some(Link::Searching),
+                // "unreachable", or a value no kind sends today: read as unreachable, never as
+                // found (unknown is never shown as fine).
+                Some(_) => Some(Link::Unreachable),
             },
             brightness: item
                 .get("brightness")
@@ -1003,6 +1005,15 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::sync::Mutex;
+
+    #[test]
+    fn a_link_value_no_kind_sends_reads_as_unreachable_never_found() {
+        let read = |v: Value| Reading::from_item(v.as_object().unwrap()).link;
+        assert_eq!(read(json!({"link": "glowing"})), Some(Link::Unreachable));
+        assert_eq!(read(json!({"link": 3})), Some(Link::Unreachable));
+        assert_eq!(read(json!({"link": "searching"})), Some(Link::Searching));
+        assert_eq!(read(json!({"on": true})), None);
+    }
 
     /// A kind that reaches nothing: records what it was told, can be "not found yet".
     #[derive(Default)]

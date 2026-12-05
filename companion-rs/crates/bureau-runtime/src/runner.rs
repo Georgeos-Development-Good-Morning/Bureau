@@ -144,11 +144,16 @@ async fn run_loop(
             // Opening the stats failed (or timed out) earlier: try again, once per session, and
             // only with someone to sign in as. Unpaired, the attempts come every few seconds, and
             // a wedged driver would keep a thread for each.
-            if !assembly.has_stats() && link.is_paired() {
+            let paired = link.is_paired();
+            if !assembly.has_stats() && paired {
                 assembly.set_stats(open_stats().await);
             }
-            report.set(Status::Connecting);
-            tracing::info!("connecting to {}", link.url());
+            // Unpaired, `connect` fails at once on the credentials: nothing to announce, so the
+            // status stays "can't sign in" and the log isn't filled every few seconds.
+            if paired {
+                report.set(Status::Connecting);
+                tracing::info!("connecting to {}", link.url());
+            }
             // The token and certificate are read again for every connection.
             let (ws, creds) = link.connect().await?;
             let changed = last_token

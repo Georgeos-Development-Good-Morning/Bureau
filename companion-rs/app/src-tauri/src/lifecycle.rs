@@ -120,11 +120,13 @@ impl Companion {
     /// still winding down is waited for first (at most `WIND_DOWN`).
     pub fn start(self: &Arc<Self>) {
         let mut inner = lock(&self.inner);
+        // A new generation before the old companion is stopped (as `pause` does), so its
+        // watcher, seeing it end, knows it is no longer current and doesn't say "stopped".
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         self.stop_locked(&mut inner);
         if let Some(thread) = inner.winding_down.take() {
             let _ = thread.join();
         }
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
         let cfg = match config::load(&self.dir) {
             Ok(c) => c,
             Err(e) => {
