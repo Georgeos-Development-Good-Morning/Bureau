@@ -131,17 +131,7 @@ fn bmp_to_png(bmp: &[u8]) -> Option<Vec<u8>> {
 
 /// `bureau-screenshot-20261205-143000.png`, from the local time `now` (UNIX seconds).
 pub fn default_name(now: f64) -> String {
-    let wall = bureau_providers::localtime::Wall::at(now, &bureau_providers::localtime::system_zone());
-    let secs = (wall.secs.floor() as i64).rem_euclid(60);
-    format!(
-        "bureau-screenshot-{:04}{:02}{:02}-{:02}{:02}{:02}.png",
-        wall.year,
-        wall.month,
-        wall.day,
-        wall.minute_of_day / 60,
-        wall.minute_of_day % 60,
-        secs
-    )
+    format!("bureau-screenshot-{}.png", crate::local_stamp(now))
 }
 
 /// `bureau screenshot`: returns the exit code.

@@ -80,6 +80,9 @@ pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
     for line in claude_lines(dir, cfg) {
         println!("{line}");
     }
+    for line in claude_hook_lines(&crate::claude_setup::settings_path()) {
+        println!("{line}");
+    }
     readings();
     media();
     std::process::ExitCode::SUCCESS
@@ -145,6 +148,36 @@ fn claude_lines(dir: &Path, cfg: &Config) -> Vec<String> {
         .into_iter()
         .map(|(k, v)| format!("Claude      {k}: {v}"))
         .collect()
+}
+
+/// Whether Claude Code's settings.json has Bureau's hooks and status line (read only).
+fn claude_hook_lines(settings: &Path) -> Vec<String> {
+    use crate::claude_setup::{EVENTS, status};
+    let st = status(settings);
+    let missing: Vec<&str> = EVENTS
+        .into_iter()
+        .filter(|e| !st.hooks.contains(e))
+        .collect();
+    vec![
+        format!(
+            "Claude      Claude Code settings.json: {}",
+            printable(&st.settings, 64)
+        ),
+        format!(
+            "Claude      hooks installed: {}{}",
+            if st.hooks.is_empty() {
+                "none".to_string()
+            } else {
+                st.hooks.join(", ")
+            },
+            if missing.is_empty() {
+                String::new()
+            } else {
+                format!(" (missing: {}; run `bureau claude-setup`)", missing.join(", "))
+            }
+        ),
+        format!("Claude      status line: {}", st.statusline),
+    ]
 }
 
 /// Ids of `command` shortcuts whose program is an unquoted path with spaces (never the target).
@@ -308,6 +341,25 @@ ip = \"10.0.0.2\"
                 )
                 .contains("Tailscale")
         );
+    }
+
+    #[test]
+    fn the_hook_lines_say_what_claude_code_has_and_what_is_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        let none = claude_hook_lines(&path).join("
+");
+        assert!(none.contains("settings.json: not found"), "{none}");
+        assert!(none.contains("hooks installed: none (missing: SessionStart"), "{none}");
+        let (hook, stat) = crate::claude_setup::commands(Path::new("/x/bureau-cli"), false);
+        let (merged, _) =
+            crate::claude_setup::merge(&serde_json::json!({}), &hook, &stat).unwrap();
+        std::fs::write(&path, merged.to_string()).unwrap();
+        let all = claude_hook_lines(&path).join("
+");
+        assert!(all.contains("settings.json: found"), "{all}");
+        assert!(all.contains("Stop") && !all.contains("missing"), "{all}");
+        assert!(all.contains("status line: bureau"), "{all}");
     }
 
     #[test]

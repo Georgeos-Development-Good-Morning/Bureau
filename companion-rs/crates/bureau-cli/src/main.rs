@@ -69,6 +69,27 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Add Bureau's hooks and status line to Claude Code's settings.json
+    ClaudeSetup {
+        /// Change settings.json (a backup is made)
+        #[arg(long)]
+        write: bool,
+        /// Take Bureau's hooks out again
+        #[arg(long)]
+        remove: bool,
+        /// The settings.json to edit (default: ~/.claude/settings.json)
+        #[arg(long)]
+        settings: Option<String>,
+    },
+    /// Show omp agent sessions on the board's Claude Code page
+    OmpSetup {
+        /// Write the omp extension
+        #[arg(long)]
+        write: bool,
+        /// Delete it again
+        #[arg(long)]
+        remove: bool,
+    },
     /// Check GitHub Releases for a newer installer (asks before installing)
     SelfUpdate {
         /// Only say whether there is one
@@ -174,6 +195,42 @@ async fn real_main() -> std::process::ExitCode {
             debug_command(&dir, &host, port, Debug::Screenshot(out)).await
         }
         Some(Command::Perf { json }) => debug_command(&dir, &host, port, Debug::Perf(json)).await,
+        Some(Command::ClaudeSetup {
+            write,
+            remove,
+            settings,
+        }) => {
+            let path = settings.as_deref().map_or_else(
+                bureau_cli::claude_setup::settings_path,
+                bureau_cli::omp_setup::expand_home,
+            );
+            let (hook_cmd, status_cmd) = bureau_cli::claude_setup::current_commands();
+            let spool = bureau_core::claude::spool_dir(&dir);
+            exit_code(bureau_cli::claude_setup::run(
+                &bureau_cli::claude_setup::Run {
+                    write,
+                    undo: remove,
+                    path: &path,
+                    spool: &spool,
+                    now: board_info::unix_now(),
+                    hook_cmd: &hook_cmd,
+                    status_cmd: &status_cmd,
+                    windows: cfg!(windows),
+                },
+                &mut console::Stdio,
+            ))
+        }
+        Some(Command::OmpSetup { write, remove }) => {
+            let exe = std::env::current_exe().unwrap_or_default();
+            exit_code(bureau_cli::omp_setup::run(
+                write,
+                remove,
+                &bureau_cli::omp_setup::extensions_dir(),
+                &bureau_core::claude::spool_dir(&dir),
+                &bureau_cli::claude_setup::hook_program(&exe),
+                &mut console::Stdio,
+            ))
+        }
         Some(Command::CheckUpdate { board_version }) => {
             let get = match github_http::GithubHttp::new() {
                 Ok(g) => g,

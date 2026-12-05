@@ -3,6 +3,7 @@
 
 pub mod assemble;
 pub mod claude_hook;
+pub mod claude_setup;
 pub mod console;
 pub mod debug;
 pub mod doctor;
@@ -11,6 +12,7 @@ pub mod github_http;
 pub mod installer;
 #[cfg(windows)]
 pub mod installer_windows;
+pub mod omp_setup;
 pub mod pair;
 pub mod run;
 #[cfg(test)]
@@ -20,6 +22,21 @@ pub mod uptime_http;
 pub mod web_http;
 
 use bureau_core::secrets::secret_value;
+
+/// `20261205-143000`: the local time at `now` (UNIX seconds), for file names.
+pub fn local_stamp(now: f64) -> String {
+    let wall = bureau_providers::localtime::Wall::at(now, &bureau_providers::localtime::system_zone());
+    let secs = (wall.secs.floor() as i64).rem_euclid(60);
+    format!(
+        "{:04}{:02}{:02}-{:02}{:02}{:02}",
+        wall.year,
+        wall.month,
+        wall.day,
+        wall.minute_of_day / 60,
+        wall.minute_of_day % 60,
+        secs
+    )
+}
 
 pub fn computer_name() -> String {
     std::env::var("COMPUTERNAME")
