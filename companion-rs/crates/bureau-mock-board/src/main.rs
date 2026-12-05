@@ -17,6 +17,7 @@ use tokio::net::TcpListener;
 #[derive(Parser)]
 #[command(about = "Fake Bureau board for testing")]
 struct Args {
+    /// Port to listen on (0: the system chooses; the line "mock board on ..." names it)
     #[arg(long, default_value_t = 8765)]
     port: u16,
     /// Address to listen on
@@ -124,12 +125,15 @@ async fn main() {
     };
     if let Some(port) = args.ota_port {
         let listener = bind(port).await;
+        // the bound port: `--ota-port 0` lets the system choose
+        let bound = listener.local_addr().map_or(port, |a| a.port());
         tokio::spawn(serve(board.clone(), listener, acceptor.clone()));
-        println!("update endpoints on https://{host}:{port}");
+        println!("update endpoints on https://{host}:{bound}");
     }
     let listener = bind(args.port).await;
+    let bound = listener.local_addr().map_or(args.port, |a| a.port());
     let scheme = if acceptor.is_some() { "wss" } else { "ws" };
-    println!("mock board on {scheme}://{host}:{}/ws", args.port);
+    println!("mock board on {scheme}://{host}:{bound}/ws");
     tokio::select! {
         () = serve(board, listener, acceptor) => {}
         _ = tokio::signal::ctrl_c() => {}

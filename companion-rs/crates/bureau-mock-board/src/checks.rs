@@ -6,6 +6,17 @@
 //! companion's own protocol types: the point is a second, independent reading of the contract.
 //! The Python board (`companion/src/bureau/tools/mock_board.py`) is the reference until it is
 //! deleted; the parity test in `tests/parity.rs` holds the two to the same verdicts.
+//!
+//! Deliberate differences from the Python checks (Rust follows PROTOCOL.md; none is reachable by
+//! the parity corpus, and `tests/checks.rs::text_shapes_are_exact` pins the first three):
+//! - Python's `$` in `ACCENT` and `SESSION_ID` (used with `.match`) also matches before a trailing
+//!   newline, so `"#1EBF57\n"` and `"3f2a91c0\n"` pass there. Here they are wrong.
+//! - Python's `\d` in the countdown date matches any Unicode digit. Here only ASCII 0-9.
+//! - Python integers have no size limit. serde_json reads an integer beyond `u64` as a float, so
+//!   every whole-number check rejects it (the ranges that matter are far below that).
+//! - What is not valid JSON for serde never reaches a check: `NaN`, `Infinity`, `1e400` and
+//!   lone surrogate escapes (`"\ud800"`) are accepted by Python's `json.loads`, but here the
+//!   message fails to decode and is reported as "not a valid JSON message".
 
 use serde_json::{Map, Value};
 

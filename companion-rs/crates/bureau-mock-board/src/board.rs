@@ -413,14 +413,20 @@ fn push<T>(q: &mut VecDeque<T>, item: T) {
 }
 
 /// The next text or binary frame, skipping control frames; `None` once the peer is gone.
-async fn next_frame<S>(ws: &mut WebSocketStream<S>) -> Option<Frame>
+async fn next_frame<S>(board: &Board, ws: &mut WebSocketStream<S>) -> Option<Frame>
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     loop {
         match ws.next().await? {
             Ok(f @ (Frame::Text(_) | Frame::Binary(_))) => return Some(f),
-            Ok(Frame::Close(_)) | Err(_) => return None,
+            Ok(Frame::Close(_)) => return None,
+            Err(tokio_tungstenite::tungstenite::Error::Capacity(e)) => {
+                // Far past any limit of the board's (1 MiB is only this mock's ceiling): it drops it.
+                board.violations("frame", vec![format!("frame over 1 MiB ({e})")]);
+                return None;
+            }
+            Err(_) => return None,
             Ok(_) => {}
         }
     }
@@ -441,7 +447,7 @@ where
 {
     // The first frame: empty ones are ignored.
     let first = loop {
-        match next_frame(&mut ws).await {
+        match next_frame(&board, &mut ws).await {
             None => return,
             Some(f) if is_empty(&f) => {}
             Some(f) => break f,
@@ -588,7 +594,7 @@ where
                 let tap = encode("action", json!({"kind": "media", "id": "play_pause"}));
                 if ws.send(Frame::text(tap)).await.is_err() { break; }
             }
-            frame = next_frame(&mut ws) => {
+            frame = next_frame(&board, &mut ws) => {
                 let Some(frame) = frame else { break };
                 if board.state().current.as_ref().map(|c| c.id) != Some(my_id) {
                     break; // replaced: the board no longer listens to it

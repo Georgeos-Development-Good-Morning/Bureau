@@ -34,7 +34,9 @@ pub async fn serve(board: Shared, listener: TcpListener, tls: Option<TlsAcceptor
         tokio::spawn(async move {
             match tls {
                 Some(acceptor) => {
-                    if let Ok(stream) = acceptor.accept(tcp).await {
+                    // a client that never finishes the handshake is let go
+                    let shaken = tokio::time::timeout(http::SETUP_TIMEOUT, acceptor.accept(tcp));
+                    if let Ok(Ok(stream)) = shaken.await {
                         http::serve_conn(board, stream).await;
                     }
                 }

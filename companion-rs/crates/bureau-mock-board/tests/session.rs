@@ -669,3 +669,17 @@ async fn a_denied_question_is_refused_and_can_cool_down() {
     let (status, _, _) = http(port, "POST", "/update/request", &[tok], b"").await;
     assert_eq!(status, 429);
 }
+
+#[tokio::test]
+async fn a_message_far_over_any_limit_is_a_violation_too() {
+    let (board, port) = start(Options::default()).await;
+    let mut ws = signed_in(port).await;
+    let _ = ws.send(Message::text("x".repeat(2 * 1024 * 1024))).await;
+    assert!(next(&mut ws).await.is_none());
+    settle(&board, 1).await;
+    assert!(
+        board.problems().iter().any(|p| p.contains("over 1 MiB")),
+        "{:?}",
+        board.problems()
+    );
+}

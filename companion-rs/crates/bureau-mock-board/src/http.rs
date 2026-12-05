@@ -23,6 +23,8 @@ const DESC_OFFSET: usize = 32;
 const DESC_END: usize = 32 + 256;
 const MAX_BODY: usize = 16 * 1024 * 1024;
 const MAX_HEAD: usize = 64 * 1024;
+/// How long a new connection has to finish its TLS handshake and send its request head.
+pub const SETUP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 pub struct OtaState {
     /// Headers of each `/update/request`, lower-case names.
@@ -515,7 +517,7 @@ pub async fn serve_conn<S>(board: Shared, mut stream: S)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let Some(head) = read_head(&mut stream).await else {
+    let Ok(Some(head)) = tokio::time::timeout(SETUP_TIMEOUT, read_head(&mut stream)).await else {
         return;
     };
     let upgrade = head

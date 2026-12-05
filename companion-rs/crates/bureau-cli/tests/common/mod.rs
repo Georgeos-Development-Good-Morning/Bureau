@@ -1,8 +1,10 @@
 //! Starting the mock board (`crates/bureau-mock-board`) as a separate process, for the tests that
 //! run against it. No Python: the binary is the one cargo builds
-//! (`cargo build -p bureau-mock-board` runs here, once per test process, and is a no-op when
-//! `cargo test --workspace` has built it already: `CARGO_BIN_EXE_*` only exists for a package's
-//! own binaries, and the mock board is a package of its own, free of the companion's code).
+//! (`cargo build --workspace --bins` runs here, once per test process: `CARGO_BIN_EXE_*` only
+//! exists for a package's own binaries, and the mock board is a package of its own, free of the
+//! companion's code. The whole workspace is built, not `-p bureau-mock-board`, because with
+//! resolver 3 the features of a single package differ from the unified ones of `cargo test
+//! --workspace`, and the build would redo work instead of finding it fresh.)
 //! BUREAU_MOCK_BOARD overrides the command (it may carry arguments).
 
 #![allow(dead_code)] // each test file uses part of this
@@ -17,12 +19,15 @@ pub fn repo() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..")
 }
 
-pub fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+/// The port in a line like `mock board on wss://127.0.0.1:41519/ws` (the mock binds port 0 and
+/// says which one it got, so no port is picked here and then lost to another process).
+fn port_in(line: &str) -> Option<u16> {
+    line.rsplit_once(':')?
+        .1
+        .trim_end_matches("/ws")
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Kills the child on drop. On Unix the mock board (`group`) runs in its own process group and
@@ -93,8 +98,8 @@ pub fn mock_binary() -> PathBuf {
             .args([
                 "build",
                 "--quiet",
-                "-p",
-                "bureau-mock-board",
+                "--workspace",
+                "--bins",
                 "--message-format=json",
             ])
             .current_dir(env!("CARGO_MANIFEST_DIR"))
@@ -119,8 +124,6 @@ pub fn mock_binary() -> PathBuf {
 /// Starts the mock over TLS in `dir` with `extra` arguments and waits until it is listening.
 pub fn start_mock(dir: &std::path::Path, ota: bool, extra: &[&str]) -> Mock {
     let tls_dir = dir.join("tls");
-    let port = free_port();
-    let ota_port = ota.then(free_port);
     let cmd =
         std::env::var("BUREAU_MOCK_BOARD").unwrap_or_else(|_| mock_binary().display().to_string());
     let mut parts = cmd.split_whitespace();
@@ -130,12 +133,12 @@ pub fn start_mock(dir: &std::path::Path, ota: bool, extra: &[&str]) -> Mock {
     mock.args(parts)
         .args(["--tls", "--tls-dir"])
         .arg(&tls_dir)
-        .args(["--port", &port.to_string()])
+        .args(["--port", "0"])
         .args(extra)
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    if let Some(p) = ota_port {
-        mock.args(["--ota-port", &p.to_string()]);
+    if ota {
+        mock.args(["--ota-port", "0"]);
     }
     let mut proc = Kill {
         child: mock.spawn().expect("start the mock board"),
@@ -152,12 +155,21 @@ pub fn start_mock(dir: &std::path::Path, ota: bool, extra: &[&str]) -> Mock {
     let deadline = Instant::now() + Duration::from_secs(30);
     let ready = |lines: &[String]| {
         lines.iter().any(|l| l.starts_with("mock board on"))
-            && (ota_port.is_none() || lines.iter().any(|l| l.starts_with("update endpoints on")))
+            && (!ota || lines.iter().any(|l| l.starts_with("update endpoints on")))
     };
     while !ready(&lines) {
         let left = deadline.saturating_duration_since(Instant::now());
         lines.push(rx.recv_timeout(left).expect("the mock board didn't start"));
     }
+    let port_of = |prefix: &str| {
+        lines
+            .iter()
+            .find(|l| l.starts_with(prefix))
+            .and_then(|l| port_in(l))
+            .unwrap_or_else(|| panic!("no port in the mock's {prefix:?} line: {lines:?}"))
+    };
+    let port = port_of("mock board on");
+    let ota_port = ota.then(|| port_of("update endpoints on"));
     Mock {
         proc,
         port,
