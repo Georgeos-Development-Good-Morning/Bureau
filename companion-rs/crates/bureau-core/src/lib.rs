@@ -4,6 +4,7 @@ pub mod actions;
 pub mod art;
 pub mod atomic;
 pub mod board_info;
+pub mod board_slots;
 pub mod boardhttp;
 pub mod claude;
 pub mod claude_tracker;

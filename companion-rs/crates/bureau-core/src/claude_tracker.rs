@@ -34,10 +34,11 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value, json};
 
 use crate::actions::ActionError;
+use crate::board_slots::{AGENT_DETAIL, AGENT_MODEL_LABEL, AGENT_NAME, AGENT_PROJECT};
 use crate::claude::{
-    AGENT_MAX_BYTES, Event, MAX_AGE_S, MAX_FILE_BYTES, MAX_SPOOL_SCAN, PIDS_MAX, PROJECT_MAX_BYTES,
-    STATUS_EVENT, TOOL_MAX_BYTES, WINDOWS, Window, clip_text, is_link, is_session_id, number,
-    parse_event, prune, refuse_link, session_id8, spool_dir,
+    Event, MAX_AGE_S, MAX_FILE_BYTES, MAX_SPOOL_SCAN, PIDS_MAX, STATUS_EVENT, WINDOWS, Window,
+    clip_text, is_link, is_session_id, number, parse_event, prune, refuse_link, session_id8,
+    spool_dir,
 };
 use crate::feed::{Feed, Payload, Policy};
 use crate::protocol::Welcome;
@@ -71,7 +72,6 @@ pub const USAGE_ALERT_GAP_S: f64 = 20.0;
 /// could otherwise land keystrokes meant for a permission prompt).
 pub const SHOW_GAP: Duration = Duration::from_secs(5);
 pub const MODEL_WINDOW: &str = "seven_day_model";
-const LABEL_MAX_BYTES: usize = 31;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -381,12 +381,12 @@ fn session_from_state(row: &Value) -> Option<Session> {
         .unwrap_or_default();
     Some(Session {
         id: id.to_string(),
-        project: text("project", PROJECT_MAX_BYTES)?,
+        project: text("project", AGENT_PROJECT)?,
         state,
-        detail: text("detail", TOOL_MAX_BYTES)?,
+        detail: text("detail", AGENT_DETAIL)?,
         since: number(row.get("since")?)?,
         last: number(row.get("last")?)?,
-        agent: text("agent", AGENT_MAX_BYTES)?,
+        agent: text("agent", AGENT_NAME)?,
         pids,
         acked,
         pid_times,
@@ -538,7 +538,7 @@ impl Tracker {
             && let Some(w) = window_ok(model)
             && let Some(label) = model.get("label").and_then(Value::as_str)
         {
-            self.model_usage = Some((w, clip_text(label, LABEL_MAX_BYTES)));
+            self.model_usage = Some((w, clip_text(label, AGENT_MODEL_LABEL)));
             self.model_ts = mts;
         }
         self.usage_alerted_for = raw.get("usage_alerted_for").and_then(number);
@@ -2315,11 +2315,11 @@ mod tests {
         t.start().unwrap();
         let s = t.sessions.get(SID).unwrap();
         let project = s.project.as_deref().unwrap();
-        assert!(project.len() <= PROJECT_MAX_BYTES, "{project:?}");
+        assert!(project.len() <= AGENT_PROJECT, "{project:?}");
         assert!(project.chars().all(|c| !c.is_control()), "{project:?}");
         assert!(project.starts_with('a'));
         let detail = s.detail.as_deref().unwrap();
-        assert!(detail.len() <= TOOL_MAX_BYTES, "{detail:?}");
+        assert!(detail.len() <= AGENT_DETAIL, "{detail:?}");
         assert!(detail.chars().all(|c| !c.is_control()), "{detail:?}");
         assert_eq!(s.agent, None, "nothing printable left");
     }
