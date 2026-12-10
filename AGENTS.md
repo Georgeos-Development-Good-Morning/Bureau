@@ -46,7 +46,7 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   their refreshers, capabilities beyond them, the handler of its `ActionKind` with its own
   throttle on a `lane::Lane`); one line in the list of `Assembly::with` and one in `reports`
   (`bureau-runtime/src/assemble.rs`, in `hello`'s order); `bureau doctor` prints the report, so
-  it needs no lines of its own there. A test per integration: config → report. Its handler
+  it needs no lines of its own there (Media and Claude add live readings after theirs). A test per integration: config → report. Its handler
   looks the board's id up in the companion's own config or state and refuses any other; a kind
   with no handler is "not supported" by the router.
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a

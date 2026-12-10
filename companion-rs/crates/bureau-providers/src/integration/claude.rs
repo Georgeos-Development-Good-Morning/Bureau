@@ -24,7 +24,8 @@ use crate::flash::FlashLights;
 use crate::lane::{ACTION_TIMEOUT, Lane};
 use crate::lights::Lights;
 
-const NAME: &str = "Claude";
+/// The name its report carries (`bureau doctor` finds the report by it).
+pub const NAME: &str = "Claude";
 
 pub struct ClaudeIntegration {
     claude: Arc<Claude>,

@@ -1,7 +1,26 @@
 # Engineering status
 
-Last updated 2026-12-02. Nothing below has been run on a physical board unless it
+Last updated 2026-12-10. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
+
+## Integration reports (2026-12-10, refactor/integration-reports)
+
+Step 3 of the fourth architecture pass.
+
+- Each integration's `report(config, outside)` reads and decides, building and starting nothing:
+  on, not configured, or unavailable on this computer, with lines saying what it does or why
+  not, and the warnings its section readers left. `open` starts from it and returns it with the
+  live integration. The assembly keeps the reports (`Running::integrations` for the tray app,
+  no new UI) and `bureau doctor` prints them instead of working each decision out again.
+- `doctor` now also reports Transit, GitHub, Countdowns, Uptime and Shortcuts (it was silent on
+  them); the lines it printed before say the same. Compared before/after on Linux with a test
+  config.
+- `doctor` makes the config folder absolute first: opening the OS's providers moves a Windows
+  process's working folder to the system's (found in review).
+- Verified: fmt, clippy, every workspace test; the tray app's clippy for x86_64-pc-windows-gnu.
+- Left as is: the lights decision still exists in two forms (`lights::reach` for the report,
+  each kind's `claim` for the running list; they agree today, and a test compares them on two
+  configs); `doctor` prints all at once after the readings' and media's waits.
 
 ## Rust companion: one integration per kind, a router of actions (2026-12-05, refactor/integrations)
 

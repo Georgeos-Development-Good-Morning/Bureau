@@ -16,9 +16,14 @@ use bureau_core::secrets::{SECRETS, Secrets, Source};
 use bureau_core::text::printable;
 use bureau_core::tls::{fingerprint, load_cert};
 use bureau_providers::integration::Report;
+use bureau_providers::integration::claude::NAME as CLAUDE;
+use bureau_providers::integration::media::NAME as MEDIA;
 use bureau_providers::{NowPlaying, Stats, system_stats_sources};
 
 pub fn doctor(dir: &Path, cfg: &Config) -> Vec<String> {
+    // Opening the OS's providers hardens the process, which on Windows moves the working folder
+    // to the system's: a relative config folder ($BUREAU_CONFIG_DIR) must be resolved first.
+    let dir = &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
     let reports = bureau_runtime::assemble::system_reports(cfg, dir);
     let on = |name: &str| reports.iter().any(|r| r.name == name && r.is_on());
     let (companion, lock_held) = companion_line(dir);
@@ -31,13 +36,13 @@ pub fn doctor(dir: &Path, cfg: &Config) -> Vec<String> {
         &crate::doctor_warnings::System,
         now,
     );
-    let mut claude = if on("Claude") {
+    let mut claude = if on(CLAUDE) {
         spool_lines(dir, cfg)
     } else {
         Vec::new()
     };
     claude.extend(claude_hook_lines(&crate::claude_setup::settings_path()));
-    let media = if on("Media") { media_now() } else { Vec::new() };
+    let media = if on(MEDIA) { media_now() } else { Vec::new() };
     lines(&Sections {
         head: head_lines(dir, cfg),
         secrets: secret_lines(&bureau_core::secrets::system()),
@@ -46,7 +51,7 @@ pub fn doctor(dir: &Path, cfg: &Config) -> Vec<String> {
         warnings,
         readings: readings(),
         reports,
-        after: vec![("Media", media), ("Claude", claude)],
+        after: vec![(MEDIA, media), (CLAUDE, claude)],
     })
 }
 
@@ -360,7 +365,7 @@ mod tests {
                  [[lights]]\nid = \"b\"\nkind = \"apple\"\nshortcut = \"Bed\"\n\
                  [github]\nrepos = [\"x\"]\n[[sites]]\nurl = \"https://example.com\"\n",
             ),
-            after: vec![("Claude", vec!["Claude      hooks installed: none".into()])],
+            after: vec![(CLAUDE, vec!["Claude      hooks installed: none".into()])],
         };
         assert_eq!(
             lines(&s),

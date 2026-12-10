@@ -20,7 +20,8 @@ use crate::lyrics::{Lrclib, Lyrics, LyricsConfig, LyricsFeed};
 use crate::media::{MediaFeed, MediaProvider, MediaSent, MediaState};
 use crate::web::Service;
 
-const NAME: &str = "Media";
+/// The name its report carries (`bureau doctor` finds the report by it).
+pub const NAME: &str = "Media";
 
 pub struct MediaIntegration {
     provider: Arc<dyn MediaProvider>,
