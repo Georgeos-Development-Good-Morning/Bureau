@@ -488,9 +488,11 @@ companion doesn't have. `name` is only shown; it is cut to 31 bytes.
 
 "Control characters", for every id the board sends back (lights, groups, shortcuts), means
 C0 (U+0000–U+001F), DEL (U+007F) and C1 (U+0080–U+009F). The companion never sends an id
-with any of them; the board drops C0 and DEL itself. Each text limit in this document is a
-slot of the board's (`companion-rs/crates/bureau-core/src/board_slots.rs`), and
-`protocol/fixtures/<type>/full-slots.json` carries a value of exactly each one.
+with any of them. The board itself refuses an id with C0 (except a line feed) or DEL, and lets C1
+through. The companion's text limits are slots of the board's
+(`companion-rs/crates/bureau-core/src/board_slots.rs`); for most message types,
+`protocol/fixtures/<type>/full-slots.json` carries a value of exactly each limit (not yet for
+`media`, `countdowns`, transit lines or token model names: see docs/ENGINEERING_STATUS.md).
 
 `can_on_off` (optional, lights only): the companion takes `<id>:on` and `<id>:off`
 actions as well as `<id>:toggle`. The board then shows a light whose state isn't

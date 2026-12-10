@@ -10,7 +10,7 @@ use bureau_core::cover::{Cover, CoverSignal};
 use bureau_core::feed::{Feed, Outgoing, Payload, Policy};
 use bureau_core::poller::Poller;
 use bureau_core::protocol::Welcome;
-use bureau_core::text::{clip_utf8, printable};
+use bureau_core::text::printable;
 use serde_json::Value;
 
 pub const MEDIA_TIMEOUT: Duration = Duration::from_secs(6);
@@ -86,7 +86,7 @@ impl NowPlaying {
             ("app", &self.app, APP_MAX_BYTES),
         ] {
             if let Some(v) = value {
-                out.insert(key.into(), clip_utf8(v, max).into());
+                out.insert(key.into(), board_slots::fit(v, max).into());
             }
         }
         for (key, value) in [

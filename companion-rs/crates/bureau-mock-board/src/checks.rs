@@ -49,9 +49,13 @@ pub fn check_for(kind: &str) -> Option<Check> {
     CHECKS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
 }
 
-/// Whether the board keeps this id: at most 23 bytes of UTF-8, no control characters.
+/// Whether the companion may send this id (PROTOCOL.md `lights`): at most 23 bytes of UTF-8 and
+/// no control character, C0, DEL or C1 (U+0080 to U+009F).
 pub fn board_can_send_id(s: &str) -> bool {
-    s.len() <= ID_MAX_BYTES && !s.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7F)
+    s.len() <= ID_MAX_BYTES
+        && !s
+            .chars()
+            .any(|c| (c as u32) < 0x20 || (0x7F..=0x9F).contains(&(c as u32)))
 }
 
 // ---- small readers over JSON values -------------------------------------------------------------

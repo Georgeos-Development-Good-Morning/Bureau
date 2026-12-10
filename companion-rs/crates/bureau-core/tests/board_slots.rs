@@ -19,7 +19,12 @@ fn fixtures_dir() -> PathBuf {
 const SLOTS: &[(&str, &str, usize, bool)] = &[
     ("lights", "/lights/0/id", slots::ID, true),
     ("lights", "/lights/0/name", slots::LIGHT_NAME, false),
-    ("lights", "/lights/0/scenes/0/name", slots::SCENE_NAME, false),
+    (
+        "lights",
+        "/lights/0/scenes/0/name",
+        slots::SCENE_NAME,
+        false,
+    ),
     ("lights", "/all/0/id", slots::ID, true),
     ("lights", "/all/0/name", slots::LIGHT_NAME, false),
     ("config", "/shortcuts/0/id", slots::ID, true),
@@ -27,17 +32,52 @@ const SLOTS: &[(&str, &str, usize, bool)] = &[
     ("claude", "/sessions/0/project", slots::AGENT_PROJECT, false),
     ("claude", "/sessions/0/detail", slots::AGENT_DETAIL, false),
     ("claude", "/sessions/0/agent", slots::AGENT_NAME, false),
-    ("claude", "/usage/seven_day_model/label", slots::AGENT_MODEL_LABEL, false),
+    (
+        "claude",
+        "/usage/seven_day_model/label",
+        slots::AGENT_MODEL_LABEL,
+        false,
+    ),
     ("github", "/user", slots::GITHUB_USER, false),
     ("github", "/ci/0/repo", slots::GITHUB_REPO, false),
     ("github", "/repos/0/name", slots::GITHUB_REPO, false),
-    ("github", "/repos/0/ci/branch_name", slots::GITHUB_BRANCH, false),
-    ("github", "/repos/0/prs/0/title", slots::GITHUB_PR_TITLE, false),
+    (
+        "github",
+        "/repos/0/ci/branch_name",
+        slots::GITHUB_BRANCH,
+        false,
+    ),
+    (
+        "github",
+        "/repos/0/prs/0/title",
+        slots::GITHUB_PR_TITLE,
+        false,
+    ),
     ("github", "/repos/0/release", slots::GITHUB_TAG, false),
-    ("github", "/repos/0/firmware/latest", slots::GITHUB_TAG, false),
-    ("github", "/repos/0/firmware/board", slots::GITHUB_TAG, false),
-    ("transit", "/departures/0/route", slots::TRANSIT_ROUTE, false),
-    ("transit", "/departures/0/label", slots::TRANSIT_LABEL, false),
+    (
+        "github",
+        "/repos/0/firmware/latest",
+        slots::GITHUB_TAG,
+        false,
+    ),
+    (
+        "github",
+        "/repos/0/firmware/board",
+        slots::GITHUB_TAG,
+        false,
+    ),
+    (
+        "transit",
+        "/departures/0/route",
+        slots::TRANSIT_ROUTE,
+        false,
+    ),
+    (
+        "transit",
+        "/departures/0/label",
+        slots::TRANSIT_LABEL,
+        false,
+    ),
     ("uptime", "/sites/0/name", slots::SITE_NAME, false),
     ("lyrics", "/line", slots::LYRIC_LINE, false),
     ("lyrics", "/next", slots::LYRIC_LINE, false),
@@ -65,7 +105,10 @@ fn every_full_slot_example_is_exactly_the_slots_limit() {
         assert_eq!(slots::fit(text, *slot), text, "{kind}{pointer}");
         if *is_id {
             assert!(takes_id(text), "{kind}{pointer}: {text:?}");
-            assert!(!takes_id(&format!("{text}x")), "{kind}{pointer}: one byte over");
+            assert!(
+                !takes_id(&format!("{text}x")),
+                "{kind}{pointer}: one byte over"
+            );
         }
     }
 }

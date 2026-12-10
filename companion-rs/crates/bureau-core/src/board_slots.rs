@@ -22,6 +22,11 @@ use crate::text::{clip_utf8, printable};
 /// `ui_light_entry_t.id[24]`).
 pub const ID: usize = 23;
 
+// ---- the companion itself (`hello`, `pair`) ----------------------------------------------
+
+/// The computer's name, shown on the board's companion card (`HUB_COMPUTER_LEN`, `hub_proto.h`).
+pub const COMPUTER_NAME: usize = 31;
+
 // ---- lights -------------------------------------------------------------------------------
 
 /// A light's or a group's name on its card and in `all` (`name[32]`).
