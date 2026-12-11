@@ -14,6 +14,11 @@ release-signing = []
 [lints]
 workspace = true
 
+# The publisher's signing tool: built only with the signing side switched on.
+[[example]]
+name = "release_sign"
+required-features = ["release-signing"]
+
 [dependencies]
 base64 = "0.23.1"
 html-escape = { version = "0.3.1", default-features = false }

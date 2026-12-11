@@ -13,7 +13,13 @@ Step 4 of the fourth architecture pass (`git log --oneline dev..refactor/compani
 - `bureau check-update` and `bureau self-update` make the GitHub door one way (`GithubHttp::web()`, error printed once in `github_door`); the tray uses `GithubHttp::web()` too.
 - Tests: the check, skip and ladder in `companion_update`; the state files in `update_state`; the CLI's tests keep the words, the release page filter, the yes/no question and the exit codes (the ladder is driven through `Facts`, not the real OS). Removed CLI tests whose policy is now covered in core: skipped version, not installed, no key (now one table over the three refusals).
 - **Behaviour changes:** none intended. The tray reads the skipped version inside the check (a capped file of a few bytes) rather than on its blocking thread with the config.
-- Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL).
+- Checked (2026-12-11): fmt, clippy `-D warnings`, `cargo test --workspace` (WSL); the tray app's
+  clippy for x86_64-pc-windows-gnu. Security review (fable): nothing serious; signature checks,
+  version comparison and downloads unchanged. On its advice the `release_sign` example requires
+  `release-signing`, and `installer/build.sh` refuses to build if a shipped program's normal
+  dependencies switch the feature on (`cargo tree -e features,normal`).
+- Left (pre-existing, low): a skip matches the version string (`0.4` vs `0.4.0`); a signed
+  pre-release re-marked as a release would be offered; the installer is held in memory.
 
 ## Rust companion: one integration per kind, a router of actions (2026-12-05, refactor/integrations)
 
