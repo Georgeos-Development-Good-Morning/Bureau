@@ -49,7 +49,7 @@ time_t time(time_t*t){
   if(dt && sscanf(dt,"%d-%d-%d",&y,&mo,&d)==3){  // that calendar day, at the real time of day
     struct tm tm; localtime_r(&now,&tm); tm.tm_year=y-1900; tm.tm_mon=mo-1; tm.tm_mday=d; tm.tm_isdst=-1; now=mktime(&tm); }
   if(getenv("BUREAU_DAYS")) now+=(time_t)atoi(getenv("BUREAU_DAYS"))*86400;  // another day (Home's greetings)
-  if(c && sscanf(c,"%d:%d",&h,&m)==2){ struct tm tm; localtime_r(&now,&tm); tm.tm_hour=h; tm.tm_min=m; tm.tm_sec=0; now=mktime(&tm); }
+  if(c && sscanf(c,"%d:%d",&h,&m)==2){ struct tm tm; localtime_r(&now,&tm); tm.tm_hour=h; tm.tm_min=m; tm.tm_sec=0; tm.tm_isdst=-1; now=mktime(&tm); }
   if(t) *t=now;
   return now; }
 static int count_objs(lv_obj_t*o){ int n=1; for(uint32_t i=0;i<lv_obj_get_child_count(o);i++) n+=count_objs(lv_obj_get_child(o,i)); return n; }

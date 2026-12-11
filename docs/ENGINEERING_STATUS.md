@@ -3,6 +3,27 @@
 Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Simulator scenarios and the render sweep (2026-12-11, refactor/sim-scenarios)
+
+Step 1 of the fourth architecture pass.
+
+- `firmware/sim/scenarios.txt`: every simulator render as one named line (name, state, view,
+  `VAR=value`s), with the states, views and settings explained at its top (was ~50 `getenv`s
+  explained only in `sim.c`'s header). 408 scenarios.
+- `firmware/sim/sweep.sh` renders them all in parallel under a clean environment and compares
+  each image's sha256 with the committed `renders.sha256`; `--bless` rewrites it, `--only`
+  narrows, `--sim` takes another binary (a "before" copy), `--asan` runs the sanitizer build
+  instead (`asan_sweep.sh` is now a wrapper). `BUREAU_DATE` (new) and `BUREAU_CLOCK` freeze the
+  day and the hour, so renders are the same on any day.
+- The settings rail's geometry comes from `ui_settings.c` (`ui_internal.h`) instead of a copy in
+  `sim.c`; the firmware's behaviour and RAM are unchanged.
+- CI's `ui` job runs the sweep after the ASan sweep.
+- Verified: two sweeps identical and equal to `renders.sha256`; the ASan sweep clean (408
+  renders); `firmware/tests/build.sh` passes. Review fixes (Antigravity): `--only --bless` could
+  skip writing the file and still say it had; `--sim` outside `build/` couldn't find the example
+  messages; settings could glob; `BUREAU_CLOCK` could land an hour off on a DST day.
+- Used for step 2 (light view): 408 renders before and after, byte-identical.
+
 ## Rust companion: one integration per kind, a router of actions (2026-12-05, refactor/integrations)
 
 Step C of the third architecture pass (`git log --oneline refactor/runtime..refactor/integrations`).

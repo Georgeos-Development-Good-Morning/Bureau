@@ -25,12 +25,14 @@ cd "$(dirname "$0")"
 # Every scenario sees this day and time unless its line says otherwise: renders are the same
 # on any day (countdowns, greetings and the weather's hours follow the date and the clock).
 DEFAULTS=(BUREAU_DATE=2026-12-05 BUREAU_CLOCK=9:41)
+# The example messages, wherever the simulator binary is (--sim may name a copy elsewhere).
+DEFAULTS+=(BUREAU_FIXTURES="$(cd ../../protocol/fixtures && pwd)")
 
-bless=0 asan=0 only="" jobs="$(nproc 2>/dev/null || echo 4)" sim=build/sim
+bless=0 asan=0 only="" jobs="$(nproc 2>/dev/null || echo 4)" sim=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --bless) bless=1 ;;
-    --asan) asan=1 sim=build/sim_asan ;;
+    --asan) asan=1 ;;
     --only) only="${2:?--only needs a pattern}"; shift ;;
     -j) jobs="${2:?-j needs a number}"; shift ;;
     --sim) sim="${2:?--sim needs a path}"; shift ;;
@@ -38,6 +40,7 @@ while [ $# -gt 0 ]; do
   esac
   shift
 done
+[ -n "$sim" ] || { [ "$asan" = 1 ] && sim=build/sim_asan || sim=build/sim; }
 if [ ! -x "$sim" ]; then
   if [ "$asan" = 1 ]; then echo "no $sim: run SIM_ASAN=1 ./build.sh first" >&2; else echo "no $sim: run ./build.sh first" >&2; fi
   exit 2
@@ -62,6 +65,7 @@ dupes="$(printf '%s\n' "${names[@]}" | sort | uniq -d)"
 
 render() {  # index
   local i=$1 name=${names[$1]} vars=() kv
+  local -; set -f  # a value with * or ? is not a file pattern
   for kv in ${settings[$i]}; do vars+=("${kv//%20/ }"); done
   env -i PATH="$PATH" ASAN_OPTIONS="${ASAN_OPTIONS:-}" UBSAN_OPTIONS="${UBSAN_OPTIONS:-}" \
     "${DEFAULTS[@]}" "${vars[@]}" \
@@ -116,7 +120,7 @@ if [ "$bless" = 1 ]; then
   sed 's/\r$//' scenarios.txt | while read -r name _; do
     case "$name" in ''|'#'*) continue ;; esac
     sum="${results[$name]:-${blessed[$name]:-}}"
-    [ -n "$sum" ] && echo "$sum  $name"
+    if [ -n "$sum" ]; then echo "$sum  $name"; fi
   done >renders.sha256.new && mv renders.sha256.new renders.sha256
   echo "sweep: blessed $n renders into renders.sha256"
   exit 0
