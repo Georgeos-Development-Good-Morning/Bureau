@@ -139,8 +139,9 @@ void ui_rebuild(void);
 void ui_settings_changed(void);
 // Gives a wake-up touch priority over overlays while the display is asleep.
 void ui_keep_wake_catcher_on_top(void);
-// Saves immediately and schedules a retry if storage fails.
-void ui_settings_save_now(void);
+// Saves SETTINGS_SAVE_DELAY_MS after the last change, as the switches do (NVS is small: a run of
+// slider releases or choices is one write). A restart calls ui_settings_flush() first.
+void ui_settings_save_soon(void);
 // The middle of a Settings section's row on the rail, in screen pixels (y), as the page lays
 // it out on this board ("look", "home", "apps", "display", "sound", "wifi", "pc", "about");
 // -1 for another word or a section this board doesn't show. The simulator taps it.
