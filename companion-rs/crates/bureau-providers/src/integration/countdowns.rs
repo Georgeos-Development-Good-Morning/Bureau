@@ -8,24 +8,44 @@ use std::sync::Arc;
 use bureau_core::config::Config;
 use bureau_core::feed::{FeedSpec, Refresher, spec};
 
-use super::{Integration, Outside};
+use super::{Integration, Outside, Report};
 use crate::countdowns::{CountdownConfig, Countdowns, CountdownsFeed};
 use crate::web::{Clock, SystemClock, WebError, WebGet};
+
+const NAME: &str = "Countdowns";
 
 pub struct CountdownsIntegration {
     source: Arc<Countdowns>,
 }
 
 impl CountdownsIntegration {
-    /// None when there is no calendar address and no date. Only a calendar address asks for the
-    /// calendars' door; without one (or when it can't be made) the dates still count.
-    pub fn open(cfg: &Config, outside: &Outside) -> Option<Self> {
+    /// On with a calendar feed or a date: how many of each (never a calendar's address, which
+    /// is private).
+    pub fn report(cfg: &Config, _outside: &Outside) -> Report {
         let mut notes = Vec::new();
-        let mut config = CountdownConfig::from_table(&cfg.rest, &mut notes);
-        super::log_notes(notes);
-        if config.urls.is_empty() && config.events.is_empty() {
-            return None;
+        let config = CountdownConfig::from_table(&cfg.rest, &mut notes);
+        let report = if !config.urls.is_empty() || !config.events.is_empty() {
+            Report::on(NAME, vec![counted(config.urls.len(), config.events.len())])
+        } else if cfg.rest.contains_key("countdowns") {
+            Report::unavailable(
+                NAME,
+                "nothing to count down to: no calendar feed and no date",
+            )
+        } else {
+            Report::not_configured(NAME, "not configured ([countdowns] in config.toml)")
+        };
+        report.with_warnings(notes)
+    }
+
+    /// Absent when there is no calendar address and no date. Only a calendar address asks for
+    /// the calendars' door; without one (or when it can't be made) the dates still count.
+    pub fn open(cfg: &Config, outside: &Outside) -> (Report, Option<Self>) {
+        let mut report = Self::report(cfg, outside);
+        report.log_warnings();
+        if !report.is_on() {
+            return (report, None);
         }
+        let mut config = CountdownConfig::from_table(&cfg.rest, &mut Vec::new());
         let offline = || {
             (
                 Arc::new(NoWeb) as Arc<dyn WebGet>,
@@ -39,19 +59,32 @@ impl CountdownsIntegration {
                 Ok(p) => p,
                 Err(why) => {
                     // The dates written in config.toml need no network and still count.
-                    tracing::warn!("the calendar feeds are off: {why}");
                     config.urls.clear();
                     if config.events.is_empty() {
-                        return None;
+                        return (report.failed(format!("no calendar feed: {why}")), None);
                     }
+                    tracing::warn!("the calendar feeds are off: {why}");
+                    report.lines = vec![format!(
+                        "{}; the calendar feeds are off: {why}",
+                        counted(0, config.events.len())
+                    )];
                     offline()
                 }
             }
         };
-        Some(Self {
-            source: Arc::new(Countdowns::new(config, web, clock)),
-        })
+        let source = Arc::new(Countdowns::new(config, web, clock));
+        (report, Some(Self { source }))
     }
+}
+
+/// "2 calendar feeds, 1 date".
+fn counted(feeds: usize, dates: usize) -> String {
+    let s = |n: usize| if n == 1 { "" } else { "s" };
+    format!(
+        "{feeds} calendar feed{}, {dates} date{}",
+        s(feeds),
+        s(dates)
+    )
 }
 
 impl Integration for CountdownsIntegration {
@@ -96,7 +129,9 @@ mod tests {
             built.set(true);
             silent()
         });
-        let got = CountdownsIntegration::open(&cfg, &outside(Path::new("."), &no_key, internet));
+        let (report, got) =
+            CountdownsIntegration::open(&cfg, &outside(Path::new("."), &no_key, internet));
+        assert_eq!(report.is_on(), got.is_some(), "{report:?}");
         (got, built.get())
     }
 
@@ -126,6 +161,42 @@ mod tests {
         );
     }
 
+    /// How many feeds and dates, never a calendar's address; a list with nothing in it says so.
+    #[test]
+    fn the_report_counts_feeds_and_dates_and_never_shows_an_address() {
+        let report = |text: &str| {
+            CountdownsIntegration::report(
+                &parse(text).unwrap(),
+                &outside(Path::new("."), &no_key, Internet::offline()),
+            )
+        };
+        assert_eq!(
+            report(""),
+            Report::not_configured("Countdowns", "not configured ([countdowns] in config.toml)")
+        );
+        let empty = report("[countdowns]\ndays = 30\n");
+        assert_eq!(empty.state, super::super::State::Unavailable);
+        let both = report(
+            &format!("{DATES}[[countdowns.events]]\ntitle = \"B\"\ndate = 2999-12-16\n").replace(
+                "days = 2000000",
+                "days = 2000000\nurls = [\"https://private.example/SECRET.ics\"]",
+            ),
+        );
+        assert_eq!(both.lines, ["1 calendar feed, 2 dates"]);
+        assert!(!format!("{both:?}").contains("SECRET"));
+        // No door for the feeds: the dates alone, and why.
+        let (r, kept) = CountdownsIntegration::open(
+            &parse(&DATES.replace("days = 2000000", "days = 2000000\nurls = [\"https://x\"]"))
+                .unwrap(),
+            &outside(Path::new("."), &no_key, Internet::offline()),
+        );
+        assert!(kept.is_some());
+        assert_eq!(
+            r.lines,
+            ["0 calendar feeds, 1 date; the calendar feeds are off: offline"]
+        );
+    }
+
     #[test]
     fn without_a_client_the_feeds_are_off_but_the_dates_still_count() {
         let open_offline = |text: &str| {
@@ -133,6 +204,7 @@ mod tests {
                 &parse(text).unwrap(),
                 &outside(Path::new("."), &no_key, Internet::offline()),
             )
+            .1
         };
         assert!(
             open_offline("[countdowns]\nurls = [\"https://x\"]\n").is_none(),

@@ -1,4 +1,11 @@
 //! `bureau doctor`: what this computer has, without printing any secret.
+//!
+//! What each integration does, or why it is absent, is the integration's own report
+//! (`bureau_runtime::assemble::system_reports`: the companion's decisions, made without building
+//! or starting anything); doctor adds only what is not about an integration (the board, the
+//! certificate, the secrets, the lock, the system's warnings, the readings) and the live looks
+//! that follow a report (what is playing, the Claude spool). `doctor` returns the lines; the
+//! caller prints them.
 
 use std::path::Path;
 
@@ -6,95 +13,142 @@ use bureau_core::config::Config;
 use bureau_core::keyring::CredentialStore;
 use bureau_core::lock::{InstanceLock, LOCK_NAME};
 use bureau_core::secrets::{SECRETS, Secrets, Source};
-use bureau_core::shortcuts::{Shortcut, ShortcutKind, shortcuts};
 use bureau_core::text::printable;
 use bureau_core::tls::{fingerprint, load_cert};
-use bureau_providers::shortcut::unquoted_path_with_space;
+use bureau_providers::integration::Report;
+use bureau_providers::integration::claude::NAME as CLAUDE;
+use bureau_providers::integration::media::NAME as MEDIA;
 use bureau_providers::{NowPlaying, Stats, system_stats_sources};
 
-pub fn doctor(dir: &Path, cfg: &Config) -> std::process::ExitCode {
-    println!(
-        "Bureau {} ({} {})",
-        env!("CARGO_PKG_VERSION"),
-        crate::os_name(),
-        std::env::consts::ARCH
-    );
-    println!("Config      {}", printable(&dir.display().to_string(), 260));
-    println!(
-        "Board       {} (encrypted port {})",
-        printable(&cfg.board.host, 253),
-        cfg.board.tls_port
-    );
-    match load_cert(dir) {
-        Ok(Some((_, der))) => println!("Certificate pinned, fingerprint {}", fingerprint(&der)),
-        Ok(None) => println!("Certificate none saved: pair this computer"),
-        Err(e) => println!("Certificate {e}"),
-    }
-    match bureau_core::link::BoardLink::new(dir, &cfg.board).credentials() {
-        Ok(_) => println!("Sign-in     ready (token matches the pinned certificate)"),
-        Err(e) => println!("Sign-in     {e}"),
-    }
-    match bureau_core::keyring_service() {
-        Ok(service) if service != bureau_core::secrets::KEYRING_SERVICE => println!(
-            "Keychain    service {} (BUREAU_KEYRING_SERVICE), not the real one",
-            printable(&service, 64)
-        ),
-        Ok(_) => {}
-        Err(why) => println!("Keychain    {why}; no keychain is used"),
-    }
-    println!("Secrets");
-    for line in secret_lines(&bureau_core::secrets::system()) {
-        println!("{line}");
-    }
-    let lock_held = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
-        Ok(Some(_)) => {
-            println!("Companion   not running");
-            false
-        }
-        Ok(None) => {
-            println!("Companion   running (companion.lock is held)");
-            true
-        }
-        Err(e) => {
-            println!("Companion   {e}");
-            false
-        }
-    };
-    for id in risky_commands(&shortcuts(cfg)) {
-        println!(
-            "Shortcuts   warning: command shortcut {} runs an unquoted path with a space; quote the program",
-            printable(&id, 32)
-        );
-    }
-    for line in config_lines(cfg) {
-        println!("{line}");
-    }
-    for line in lights_lines(cfg, cfg!(windows)) {
-        println!("{line}");
-    }
+pub fn doctor(dir: &Path, cfg: &Config) -> Vec<String> {
+    // Opening the OS's providers hardens the process, which on Windows moves the working folder
+    // to the system's: a relative config folder ($BUREAU_CONFIG_DIR) must be resolved first.
+    let dir = &std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+    let reports = bureau_runtime::assemble::system_reports(cfg, dir);
+    let on = |name: &str| reports.iter().any(|r| r.name == name && r.is_on());
+    let (companion, lock_held) = companion_line(dir);
     let now = bureau_core::board_info::unix_now();
     let (board, diag) = crate::doctor_warnings::board_lines(dir, now);
-    for line in board {
-        println!("{line}");
-    }
-    for line in crate::doctor_warnings::warnings(
+    let warnings = crate::doctor_warnings::warnings(
         cfg,
         diag.as_ref(),
         lock_held,
         &crate::doctor_warnings::System,
         now,
-    ) {
-        println!("{line}");
+    );
+    let mut claude = if on(CLAUDE) {
+        spool_lines(dir, cfg)
+    } else {
+        Vec::new()
+    };
+    claude.extend(claude_hook_lines(&crate::claude_setup::settings_path()));
+    let media = if on(MEDIA) { media_now() } else { Vec::new() };
+    lines(&Sections {
+        head: head_lines(dir, cfg),
+        secrets: secret_lines(&bureau_core::secrets::system()),
+        companion,
+        board,
+        warnings,
+        readings: readings(),
+        reports,
+        after: vec![(MEDIA, media), (CLAUDE, claude)],
+    })
+}
+
+/// What doctor found, section by section, before it is laid out.
+struct Sections {
+    /// The version, the config folder, the board, its certificate, sign-in, the keychain.
+    head: Vec<String>,
+    secrets: Vec<String>,
+    companion: String,
+    /// The board's last report.
+    board: Vec<String>,
+    /// What the system does to the companion (two companions, a weak signal, a VPN).
+    warnings: Vec<String>,
+    /// This computer's readings (the stats).
+    readings: Vec<String>,
+    /// Each integration's report, in `hello`'s order.
+    reports: Vec<Report>,
+    /// Lines that follow an integration's report, by its name.
+    after: Vec<(&'static str, Vec<String>)>,
+}
+
+/// doctor's output, in its order: what is not about an integration, then the readings, then
+/// each integration (its lines, its warnings, what follows it).
+fn lines(s: &Sections) -> Vec<String> {
+    let mut out = s.head.clone();
+    out.push("Secrets".into());
+    out.extend(s.secrets.iter().cloned());
+    out.push(s.companion.clone());
+    out.extend(s.board.iter().cloned());
+    out.extend(s.warnings.iter().cloned());
+    out.extend(s.readings.iter().cloned());
+    for r in &s.reports {
+        out.extend(report_lines(r));
+        if let Some((_, after)) = s.after.iter().find(|(name, _)| *name == r.name) {
+            out.extend(after.iter().cloned());
+        }
     }
-    for line in claude_lines(dir, cfg) {
-        println!("{line}");
+    out
+}
+
+/// One integration's report as doctor's lines: "Lights      desk: Govee at 192.168.2.40".
+fn report_lines(r: &Report) -> Vec<String> {
+    let lines = r.lines.iter().map(|l| printable(l, 200));
+    let warnings = r
+        .warnings
+        .iter()
+        .map(|w| format!("warning: {}", printable(w, 200)));
+    lines
+        .chain(warnings)
+        .map(|l| format!("{:<11} {l}", r.name))
+        .collect()
+}
+
+fn head_lines(dir: &Path, cfg: &Config) -> Vec<String> {
+    let mut out = vec![
+        format!(
+            "Bureau {} ({} {})",
+            env!("CARGO_PKG_VERSION"),
+            crate::os_name(),
+            std::env::consts::ARCH
+        ),
+        format!("Config      {}", printable(&dir.display().to_string(), 260)),
+        format!(
+            "Board       {} (encrypted port {})",
+            printable(&cfg.board.host, 253),
+            cfg.board.tls_port
+        ),
+    ];
+    out.push(match load_cert(dir) {
+        Ok(Some((_, der))) => format!("Certificate pinned, fingerprint {}", fingerprint(&der)),
+        Ok(None) => "Certificate none saved: pair this computer".into(),
+        Err(e) => format!("Certificate {e}"),
+    });
+    out.push(
+        match bureau_core::link::BoardLink::new(dir, &cfg.board).credentials() {
+            Ok(_) => "Sign-in     ready (token matches the pinned certificate)".into(),
+            Err(e) => format!("Sign-in     {e}"),
+        },
+    );
+    match bureau_core::keyring_service() {
+        Ok(service) if service != bureau_core::secrets::KEYRING_SERVICE => out.push(format!(
+            "Keychain    service {} (BUREAU_KEYRING_SERVICE), not the real one",
+            printable(&service, 64)
+        )),
+        Ok(_) => {}
+        Err(why) => out.push(format!("Keychain    {why}; no keychain is used")),
     }
-    for line in claude_hook_lines(&crate::claude_setup::settings_path()) {
-        println!("{line}");
+    out
+}
+
+/// Whether a companion holds the lock (doctor takes it for a moment when none does).
+fn companion_line(dir: &Path) -> (String, bool) {
+    match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
+        Ok(Some(_)) => ("Companion   not running".into(), false),
+        Ok(None) => ("Companion   running (companion.lock is held)".into(), true),
+        Err(e) => (format!("Companion   {e}"), false),
     }
-    readings();
-    media();
-    std::process::ExitCode::SUCCESS
 }
 
 /// The `Secrets` lines: where each secret comes from (the variable beats the keychain), as the
@@ -119,81 +173,13 @@ fn secret_lines<S: CredentialStore>(secrets: &Secrets<S>) -> Vec<String> {
         .collect()
 }
 
-/// What the section readers had to say about config.toml outside the lights (which have their
-/// own lines): a feature a bad value turned off, an entry left out.
-fn config_lines(cfg: &Config) -> Vec<String> {
-    let mut notes = Vec::new();
-    cfg.github(&mut notes);
-    cfg.transit(&mut notes);
-    cfg.sites(&mut notes);
-    notes
-        .iter()
-        .map(|n| format!("Config      warning: {}", printable(n, 200)))
-        .collect()
-}
-
-/// The `Lights` lines: what is configured and how each light is reached. Nothing is sent to the
-/// network (no scan) and no Bluetooth is touched: `doctor` must not wake lights or answer for the
-/// running companion. `bluetooth`: this build drives Bluetooth lights on this OS.
-fn lights_lines(cfg: &Config, bluetooth: bool) -> Vec<String> {
-    let (list, skipped) = cfg.lights();
-    if list.is_empty() && skipped.is_empty() {
-        return vec!["Lights      none configured".into()];
-    }
-    let mut out = Vec::new();
-    for c in &list {
-        // The settings' rules are the companion's own (`lights::check`); what this build can
-        // reach is said on top.
-        let mut c = c.clone();
-        let how = match bureau_core::lights::check(&mut c) {
-            Some(why) => format!("not usable: {why}"),
-            None => match c.kind.as_str() {
-                "govee" if !c.ip.is_empty() => format!("Govee at {}", printable(&c.ip, 45)),
-                "govee" => "Govee, found by device id with a scan".into(),
-                "govee-ble" if bluetooth => format!("Govee over Bluetooth at {}", c.address),
-                "govee-ble" => "Govee over Bluetooth: not supported on this OS yet".into(),
-                _ => "Apple Home: not supported by this build yet".into(),
-            },
-        };
-        out.push(format!("Lights      {}: {how}", printable(&c.id, 32)));
-    }
-    for why in &skipped {
-        out.push(format!("Lights      warning: {}", printable(why, 160)));
-    }
-    if bureau_core::lights::usable(&list)
-        .0
-        .iter()
-        .any(|c| c.kind == "govee" && c.ip.is_empty())
-    {
-        let mine = bureau_providers::govee::local_ipv4s();
-        out.push(format!(
-            "Lights      the scan goes out from {}",
-            if mine.is_empty() {
-                "no home-network address (nothing will be found)".into()
-            } else {
-                mine.iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
-        ));
-        out.push(
-            "Lights      a VPN such as Tailscale can capture multicast: if a light stays unreachable, give it an ip in config.toml"
-                .into(),
-        );
-    }
-    out
-}
-
-/// The `Claude` lines: whether the hooks have a spool to write to, and what is waiting in it,
-/// without reading it away.
-fn claude_lines(dir: &Path, cfg: &Config) -> Vec<String> {
+/// What is waiting in the Claude spool, without reading it away (Claude is on).
+fn spool_lines(dir: &Path, cfg: &Config) -> Vec<String> {
     use bureau_core::claude_tracker::{ClaudeConfig, NoFocus, Tracker};
-    let claude = ClaudeConfig::from_config(&cfg.rest, dir);
-    if !claude.enabled {
-        return vec!["Claude      off ([claude] enabled = true in config.toml turns it on)".into()];
-    }
-    let tracker = Tracker::new(claude, std::sync::Arc::new(NoFocus));
+    let tracker = Tracker::new(
+        ClaudeConfig::from_config(&cfg.rest, dir),
+        std::sync::Arc::new(NoFocus),
+    );
     tracker
         .doctor(bureau_core::claude::now_seconds())
         .into_iter()
@@ -234,30 +220,23 @@ fn claude_hook_lines(settings: &Path) -> Vec<String> {
     ]
 }
 
-/// Ids of `command` shortcuts whose program is an unquoted path with spaces (never the target).
-fn risky_commands(list: &[Shortcut]) -> Vec<String> {
-    list.iter()
-        .filter(|s| s.kind == ShortcutKind::Command && unquoted_path_with_space(&s.target))
-        .map(|s| s.id.clone())
-        .collect()
-}
-
 /// What this computer reports, with one sample of each value. Two reads a second apart, as the
 /// rates (CPU, network, GPU) need a first sample to compare with.
-fn readings() {
+fn readings() -> Vec<String> {
+    let mut out = Vec::new();
     let mut sources = system_stats_sources();
     let caps: Vec<_> = sources
         .iter()
         .flat_map(|s| s.provider.capabilities())
         .collect();
-    println!(
+    out.push(format!(
         "Readings    {}",
         if caps.is_empty() {
             "none on this OS yet".into()
         } else {
             caps.join(", ")
         }
-    );
+    ));
     let mut stats = Stats::default();
     for round in 0..2 {
         if round == 1 {
@@ -271,37 +250,37 @@ fn readings() {
     let n = |v: Option<f64>, unit: &str| v.map_or_else(|| "—".into(), |v| format!("{v:.1}{unit}"));
     let w = |v: Option<u64>, unit: &str| v.map_or_else(|| "—".into(), |v| format!("{v}{unit}"));
     if let Some(cpu) = stats.cpu {
-        println!("  CPU         {}", n(cpu.load, " %"));
+        out.push(format!("  CPU         {}", n(cpu.load, " %")));
     }
     if let Some(ram) = stats.ram {
-        println!(
+        out.push(format!(
             "  RAM         {} / {}",
             w(ram.used_mb, ""),
             w(ram.total_mb, " MB")
-        );
+        ));
     }
     if let Some(d) = stats.disk {
-        println!(
+        out.push(format!(
             "  Disk        {} / {}",
             n(d.used_gb, ""),
             n(d.total_gb, " GB")
-        );
+        ));
     }
     if let Some(net) = stats.net {
-        println!(
+        out.push(format!(
             "  Network     up {}, down {}",
             n(net.up_kbps, " kbit/s"),
             n(net.down_kbps, " kbit/s")
-        );
+        ));
     }
     if let Some(g) = stats.gpu {
-        println!(
+        out.push(format!(
             "  GPU         load {}, memory {} / {}, temperature {}",
             n(g.load, " %"),
             w(g.vram_used_mb, ""),
             w(g.vram_total_mb, " MB"),
             n(g.temp, " °C")
-        );
+        ));
     }
     for (cap, what) in [
         ("stats.disk", "disk"),
@@ -309,23 +288,26 @@ fn readings() {
         ("stats.gpu", "GPU"),
     ] {
         if !caps.contains(&cap) {
-            println!("  {what:<11} not available on this computer (hidden on the board)");
+            out.push(format!(
+                "  {what:<11} not available on this computer (hidden on the board)"
+            ));
         }
     }
+    out
 }
 
-/// What is playing (read once), so a wrong player or an empty reading is visible without the board.
-fn media() {
+/// What is playing (read once; media is on), so a wrong player or an empty reading is visible
+/// without the board.
+fn media_now() -> Vec<String> {
     let Some(provider) = bureau_providers::system_media() else {
-        println!("Media       not supported on this OS yet");
-        return;
+        return Vec::new();
     };
     // Through a poller with a limit: a wedged media service must not hang `bureau doctor`.
     let mut poller = bureau_core::poller::Poller::new("media", move || provider.now_playing());
-    match poller.poll(bureau_providers::media::MEDIA_TIMEOUT) {
-        Ok(np) => println!("{}", media_line(&np)),
-        Err(e) => println!("Media       no answer ({})", printable(&e, 96)),
-    }
+    vec![match poller.poll(bureau_providers::media::MEDIA_TIMEOUT) {
+        Ok(np) => media_line(&np),
+        Err(e) => format!("Media       no answer ({})", printable(&e, 96)),
+    }]
 }
 
 /// The `Media` line. Title, artist and app name are set by whatever app is playing, so they are
@@ -349,118 +331,79 @@ fn media_line(np: &NowPlaying) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bureau_providers::integration::{Internet, Os, Outside};
 
-    #[test]
-    fn the_lights_lines_name_ids_and_kinds_and_explain_the_multicast_trap() {
-        let cfg = bureau_core::config::parse(
-            "[[lights]]
-id = \"desk\"
-kind = \"govee\"
-device = \"AA:BB\"
-             [[lights]]
-id = \"tv\"
-kind = \"govee\"
-ip = \"192.168.2.40\"
-             [[lights]]
-id = \"s\"
-kind = \"govee-ble\"
-address = \"a4:c1:38:12:34:56\"
-",
-        )
-        .unwrap();
-        let text = lights_lines(&cfg, false).join(
-            "
-",
-        );
-        assert!(text.contains("desk: Govee, found by device id"), "{text}");
-        assert!(text.contains("tv: Govee at 192.168.2.40"), "{text}");
-        assert!(text.contains("Bluetooth: not supported"), "{text}");
-        // Where Bluetooth lights work, the address is shown in its one form; a bad one is flagged.
-        let on = lights_lines(&cfg, true).join(
-            "
-",
-        );
-        assert!(
-            on.contains("s: Govee over Bluetooth at A4:C1:38:12:34:56"),
-            "{on}"
-        );
-        let bad = bureau_core::config::parse(
-            "[[lights]]
-id = \"s\"
-kind = \"govee-ble\"
-address = \"A4:C1\"
-",
-        )
-        .unwrap();
-        let bad = lights_lines(&bad, true).join(
-            "
-",
-        );
-        assert!(
-            bad.contains("not a Bluetooth address") && bad.contains("not usable"),
-            "{bad}"
-        );
-        assert!(text.contains("Tailscale"), "{text}");
-        let none = bureau_core::config::parse("").unwrap();
-        assert_eq!(lights_lines(&none, false), ["Lights      none configured"]);
-        // Lights set up by address alone are never scanned for: no multicast note.
-        let ip_only = bureau_core::config::parse(
-            "[[lights]]
-id = \"tv\"
-kind = \"govee\"
-ip = \"10.0.0.2\"
-",
-        )
-        .unwrap();
-        assert!(
-            !lights_lines(&ip_only, false)
-                .join(
-                    "
-"
-                )
-                .contains("Tailscale")
-        );
+    /// Each integration's report from a test config (no key saved, no OS provider), as doctor
+    /// prints them.
+    fn reports(text: &str) -> Vec<Report> {
+        let cfg = bureau_core::config::parse(text).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let none = |_: &str| bureau_core::secrets::Token::new("");
+        let outside = Outside {
+            dir: dir.path(),
+            secret: &none,
+            internet: Internet::offline(),
+            os: Os::none(),
+        };
+        bureau_runtime::assemble::reports(&cfg, &outside)
     }
 
-    /// doctor says a light is usable exactly when the companion uses it (`lights::check`, which
-    /// each kind's `claim` calls): a bad address is "not usable" here, not "Govee at ...".
+    /// The whole of doctor's output in its order: what is not about an integration, the
+    /// readings, then every integration in `hello`'s order with its lines, its warnings and what
+    /// follows it.
     #[test]
-    fn the_lights_lines_follow_the_companions_own_rules() {
-        let cfg = bureau_core::config::parse(
-            "[[lights]]\nid = \"tv\"\nkind = \"govee\"\nip = \"lamp.local\"\n[[lights]]\nid = \"x\"\nkind = \"hue\"\n[[lights]]\nid = \"a\"\nkind = \"apple\"\n[[lights]]\nid = \"b\"\nkind = \"apple\"\nshortcut = \"Bed\"\n",
-        )
-        .unwrap();
-        let lines = lights_lines(&cfg, true);
+    fn doctor_lays_out_the_sections_and_every_integrations_report_in_order() {
+        let s = Sections {
+            head: vec!["Bureau 0.3.0 (linux x86_64)".into()],
+            secrets: vec!["  GitHub token   missing".into()],
+            companion: "Companion   not running".into(),
+            board: vec!["Board report none".into()],
+            warnings: vec!["Warning     w".into()],
+            readings: vec!["Readings    none on this OS yet".into()],
+            reports: reports(
+                "[[lights]]\nid = \"tv\"\nkind = \"govee\"\nip = \"192.168.2.40\"\n\
+                 [[lights]]\nid = \"b\"\nkind = \"apple\"\nshortcut = \"Bed\"\n\
+                 [github]\nrepos = [\"x\"]\n[[sites]]\nurl = \"https://example.com\"\n",
+            ),
+            after: vec![(CLAUDE, vec!["Claude      hooks installed: none".into()])],
+        };
         assert_eq!(
-            lines,
+            lines(&s),
             [
-                "Lights      tv: not usable: its ip is not an address",
-                "Lights      x: not usable: its kind \"hue\" is not govee, govee-ble or apple",
-                &format!(
-                    "Lights      a: not usable: {}",
-                    bureau_core::lights::MISSING_SETTINGS
-                ),
-                "Lights      b: Apple Home: not supported by this build yet",
+                "Bureau 0.3.0 (linux x86_64)",
+                "Secrets",
+                "  GitHub token   missing",
+                "Companion   not running",
+                "Board report none",
+                "Warning     w",
+                "Readings    none on this OS yet",
+                "Media       not supported on this OS yet",
+                "Lights      tv: Govee at 192.168.2.40",
+                "Lights      b: not usable: Apple Home shortcuts aren't supported by this companion yet (macOS, M3)",
+                "Claude      off ([claude] enabled = true in config.toml turns it on)",
+                "Claude      hooks installed: none",
+                "Transit     not configured ([transit_app] or [transit] in config.toml)",
+                "GitHub      no GitHub token saved",
+                "GitHub      warning: [github] repos: \"x\" is not owner/name; it is left out",
+                "GitHub      warning: [github] is set but there is no token; run `bureau set-github-token`",
+                "Countdowns  not configured ([countdowns] in config.toml)",
+                "Uptime      1 website",
+                "Shortcuts   not supported on this OS yet",
             ]
         );
-        let usable: Vec<String> = bureau_core::lights::usable(&cfg.lights().0)
-            .0
-            .into_iter()
-            .map(|l| l.id)
-            .collect();
-        assert_eq!(usable, ["b"], "the same verdicts");
     }
 
     #[test]
-    fn the_config_lines_carry_the_section_notes() {
-        let cfg = bureau_core::config::parse(
-            "[transit_app]\nhours = \"whenever\"\n[github]\nrepos = [\"x\"]\n",
-        )
-        .unwrap();
-        let lines = config_lines(&cfg);
-        assert_eq!(lines.len(), 2, "{lines:?}");
-        assert!(lines.iter().all(|l| l.starts_with("Config      warning: ")));
-        assert!(config_lines(&bureau_core::config::parse("").unwrap()).is_empty());
+    fn report_lines_cannot_move_the_cursor_or_forge_lines() {
+        let r = Report::on("Lights", vec!["a\r\nSign-in     ready\x1b[2J".into()])
+            .with_warnings(vec!["b\nc".into()]);
+        assert_eq!(
+            report_lines(&r),
+            [
+                "Lights      aSign-in     ready[2J",
+                "Lights      warning: bc"
+            ]
+        );
     }
 
     #[test]
@@ -519,31 +462,6 @@ ip = \"10.0.0.2\"
         assert!(all.contains("settings.json: found"), "{all}");
         assert!(all.contains("Stop") && !all.contains("missing"), "{all}");
         assert!(all.contains("status line: bureau"), "{all}");
-    }
-
-    #[test]
-    fn doctor_names_risky_command_shortcuts_by_id_only() {
-        let mk = |id: &str, kind, target: &str| Shortcut {
-            id: id.into(),
-            label: id.into(),
-            kind,
-            target: target.into(),
-            icon: String::new(),
-        };
-        let list = [
-            mk(
-                "bad",
-                ShortcutKind::Command,
-                r"C:\Program Files\X\x.exe --a",
-            ),
-            mk(
-                "good",
-                ShortcutKind::Command,
-                r#""C:\Program Files\X\x.exe" --a"#,
-            ),
-            mk("app", ShortcutKind::App, r"C:\Program Files\X\x.exe"),
-        ];
-        assert_eq!(risky_commands(&list), ["bad"]);
     }
 
     #[test]

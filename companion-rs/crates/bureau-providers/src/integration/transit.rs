@@ -11,43 +11,31 @@ use bureau_core::config::transit::TransitSource;
 use bureau_core::feed::{FeedSpec, Refresher, spec};
 use bureau_core::secrets::{self, Token};
 
-use super::{Integration, Outside};
+use super::{Integration, Outside, Report};
 use crate::stm::{StmConfig, StmTransit};
 use crate::transit::{TransitApp, TransitAppConfig, TransitFeed, TransitRead};
 use crate::web::Service;
+
+const NAME: &str = "Transit";
 
 pub struct TransitIntegration {
     source: Arc<dyn TransitRead>,
 }
 
 impl TransitIntegration {
-    /// None when neither source has a key and something to show. A key is looked up only when
-    /// its section is in config.toml. Anything wrong with the settings is logged here.
-    pub fn open(cfg: &Config, outside: &Outside) -> Option<Self> {
-        let mut notes = Vec::new();
-        let section = cfg.transit(&mut notes);
-        let key = |name| (outside.secret)(name);
-        let app_key = section.app.as_ref().map(|_| key(secrets::TRANSIT.name));
-        let stm_key = section.stm.as_ref().map(|_| key(secrets::STM.name));
-        let saved = |k: &Option<Token>| k.as_ref().is_some_and(|k| !k.is_empty());
-        let source = section.source(saved(&app_key), saved(&stm_key));
-        let app = section
-            .app
-            .zip(app_key)
-            .map(|(app, k)| TransitAppConfig::from_section(app, outside.dir, k, &mut notes));
-        let stm = section
-            .stm
-            .zip(stm_key)
-            .map(|(stm, k)| StmConfig::from_section(stm, k, &mut notes));
-        super::log_notes(notes);
-        enum Choice {
-            App(TransitAppConfig),
-            Stm(StmConfig),
-        }
-        let choice = match (source, app, stm) {
-            (TransitSource::App, Some(app), _) => Choice::App(app),
-            (TransitSource::Stm, _, Some(stm)) => Choice::Stm(stm),
-            _ => return None,
+    /// Which source runs (`TransitSection::source`), or why neither does. A key is looked up
+    /// only when its section is in config.toml, and only whether it is saved is said.
+    pub fn report(cfg: &Config, outside: &Outside) -> Report {
+        plan(cfg, outside).0
+    }
+
+    /// Absent when neither source has a key and something to show. A key is looked up only
+    /// when its section is in config.toml. Anything wrong with the settings is logged here.
+    pub fn open(cfg: &Config, outside: &Outside) -> (Report, Option<Self>) {
+        let (report, choice) = plan(cfg, outside);
+        report.log_warnings();
+        let Some(choice) = choice else {
+            return (report, None);
         };
         let service = match choice {
             Choice::App(_) => Service::Transit,
@@ -55,22 +43,100 @@ impl TransitIntegration {
         };
         let (web, clock) = match outside.internet.web(service) {
             Ok(p) => p,
-            Err(why) => {
-                tracing::warn!("Transit is off: {why}");
-                return None;
-            }
+            Err(why) => return (report.failed(why), None),
         };
         let source: Arc<dyn TransitRead> = match choice {
             Choice::App(app) => Arc::new(TransitApp::new(app, web, clock)),
             Choice::Stm(stm) => Arc::new(StmTransit::new(stm, web, clock)),
         };
-        source.available().then_some(Self { source })
+        if !source.available() {
+            return (report.failed("its source has nothing to show"), None);
+        }
+        (report, Some(Self { source }))
     }
 
     /// The source it reads.
     pub fn source(&self) -> Arc<dyn TransitRead> {
         self.source.clone()
     }
+}
+
+/// The source that runs, with its settings and key.
+enum Choice {
+    App(TransitAppConfig),
+    Stm(StmConfig),
+}
+
+/// The one decision `report` and `open` share: the report, and the source when it is on.
+fn plan(cfg: &Config, outside: &Outside) -> (Report, Option<Choice>) {
+    let mut notes = Vec::new();
+    let section = cfg.transit(&mut notes);
+    if section.app.is_none() && section.stm.is_none() {
+        let off = if notes.is_empty() {
+            Report::not_configured(
+                NAME,
+                "not configured ([transit_app] or [transit] in config.toml)",
+            )
+        } else {
+            Report::unavailable(NAME, "off: a bad value in its settings (see the warning)")
+        };
+        return (off.with_warnings(notes), None);
+    }
+    let key = |name| (outside.secret)(name);
+    let app_key = section.app.as_ref().map(|_| key(secrets::TRANSIT.name));
+    let stm_key = section.stm.as_ref().map(|_| key(secrets::STM.name));
+    let saved = |k: &Option<Token>| k.as_ref().is_some_and(|k| !k.is_empty());
+    let (app_saved, stm_saved) = (saved(&app_key), saved(&stm_key));
+    let source = section.source(app_saved, stm_saved);
+    let app = section
+        .app
+        .zip(app_key)
+        .map(|(app, k)| TransitAppConfig::from_section(app, outside.dir, k, &mut notes));
+    let stm = section
+        .stm
+        .zip(stm_key)
+        .map(|(stm, k)| StmConfig::from_section(stm, k, &mut notes));
+    let stops = |n: usize| format!("{n} stop{}", if n == 1 { "" } else { "s" });
+    let (report, choice) = match (source, app, stm) {
+        (TransitSource::App, Some(app), _) => (
+            Report::on(
+                NAME,
+                vec![format!("the Transit app, {}", stops(app.stops.len()))],
+            ),
+            Choice::App(app),
+        ),
+        (TransitSource::Stm, _, Some(stm)) => (
+            Report::on(
+                NAME,
+                vec![format!(
+                    "STM, {}{}",
+                    stops(stm.stops.len()),
+                    if stm.metro { " and the metro" } else { "" }
+                )],
+            ),
+            Choice::Stm(stm),
+        ),
+        (_, app, stm) => {
+            let mut why = Vec::new();
+            if app.is_some() {
+                why.push(if app_saved {
+                    "the Transit app has no stops".to_string()
+                } else {
+                    format!("the Transit app has no {}", secrets::TRANSIT.label)
+                });
+            }
+            if stm.is_some() {
+                why.push(if stm_saved {
+                    "STM has neither the metro nor a stop".to_string()
+                } else {
+                    format!("STM has no {}", secrets::STM.label)
+                });
+            }
+            let off = Report::unavailable(NAME, why.join("; "));
+            return (off.with_warnings(notes), None);
+        }
+    };
+    (report.with_warnings(notes), Some(choice))
 }
 
 impl Integration for TransitIntegration {
@@ -86,7 +152,7 @@ impl Integration for TransitIntegration {
 #[cfg(test)]
 mod tests {
     use super::super::testing::{caps, outside};
-    use super::super::{Internet, Plumbing};
+    use super::super::{Internet, Plumbing, State};
     use super::*;
     use crate::web::{Clock, SystemClock, WebError, WebGet};
     use bureau_core::config::parse;
@@ -130,7 +196,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let secret = |name: &str| Token::new(if keys.contains(&name) { "k" } else { "" });
         let internet = Internet::offline().with_web(|_| door(web));
-        TransitIntegration::open(&cfg, &outside(dir.path(), &secret, internet))
+        TransitIntegration::open(&cfg, &outside(dir.path(), &secret, internet)).1
     }
 
     /// The service whose door the integration asked for (the door then refuses).
@@ -143,7 +209,9 @@ mod tests {
             Err("stop here".into())
         });
         assert!(
-            TransitIntegration::open(&cfg, &outside(Path::new("."), &secret, internet)).is_none(),
+            TransitIntegration::open(&cfg, &outside(Path::new("."), &secret, internet))
+                .1
+                .is_none(),
             "no HTTPS client means no transit and no crash"
         );
         asked.into_inner().unwrap()
@@ -177,6 +245,55 @@ mod tests {
             web.urls.lock().unwrap().is_empty(),
             "choosing a source asks nothing"
         );
+    }
+
+    /// The source that runs or why none does, without a key's value; the section's notes are
+    /// its warnings.
+    #[test]
+    fn the_report_names_the_source_or_why_there_is_none() {
+        let report = |text: &str, keys: &[&str]| {
+            let secret =
+                |name: &str| Token::new(if keys.contains(&name) { "SENTINEL" } else { "" });
+            let cfg = parse(text).unwrap();
+            TransitIntegration::report(&cfg, &outside(Path::new("."), &secret, Internet::offline()))
+        };
+        assert_eq!(
+            report("", &["transit"]),
+            Report::not_configured(
+                "Transit",
+                "not configured ([transit_app] or [transit] in config.toml)"
+            )
+        );
+        let app = report(APP, &["transit"]);
+        assert_eq!(app.lines, ["the Transit app, 1 stop"]);
+        assert!(app.is_on() && app.warnings.is_empty());
+        let both = format!("{APP}{STM}");
+        let stm = report(&both, &["stm"]);
+        assert_eq!(stm.lines, ["STM, 0 stops and the metro"]);
+        assert_eq!(
+            stm.warnings.len(),
+            1,
+            "the Transit app's missing key: {stm:?}"
+        );
+        let none = report(&both, &[]);
+        assert_eq!(none.state, State::Unavailable);
+        assert_eq!(
+            none.lines,
+            ["the Transit app has no Transit key; STM has no STM key"]
+        );
+        assert_eq!(
+            report("[transit_app]\n", &["transit"]).lines,
+            ["the Transit app has no stops"]
+        );
+        let bad = report(
+            "[transit_app]\nhours = [\"weekdays 7-9\"]\n[[transit_app.stops]]\nstop = \"STM:1\"\n",
+            &["transit"],
+        );
+        assert_eq!(bad.state, State::Unavailable, "{bad:?}");
+        assert!(!bad.warnings.is_empty());
+        for r in [app, stm, none, bad] {
+            assert!(!format!("{r:?}").contains("SENTINEL"));
+        }
     }
 
     #[test]

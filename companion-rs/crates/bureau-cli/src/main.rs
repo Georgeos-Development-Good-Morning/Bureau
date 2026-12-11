@@ -184,7 +184,12 @@ async fn real_main() -> std::process::ExitCode {
     let board = BoardLink::new(&dir, &cfg.board).at(cli.host.as_deref(), cli.port);
     match cli.command {
         Some(Command::Probe) => probe(&board).await,
-        Some(Command::Doctor) => doctor::doctor(&dir, &cfg),
+        Some(Command::Doctor) => {
+            for line in doctor::doctor(&dir, &cfg) {
+                println!("{line}");
+            }
+            std::process::ExitCode::SUCCESS
+        }
         Some(Command::BoardInfo) => {
             let (text, ok) =
                 board_info::report(&board_info::diag_path(&dir), board_info::unix_now());

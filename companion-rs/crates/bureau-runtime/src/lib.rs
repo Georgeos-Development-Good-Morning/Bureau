@@ -16,12 +16,13 @@
 //! Terminal concerns stay with the command line: Ctrl-C (it cancels), printing, exit codes.
 
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use bureau_core::config::Config;
 use bureau_core::link::{BoardLink, LinkError};
 use bureau_core::lock::{ALREADY_RUNNING, InstanceLock, LOCK_NAME};
 use bureau_core::telemetry::{Snapshot, Telemetry};
+use bureau_providers::integration::Report as IntegrationReport;
 use tokio::sync::watch;
 
 pub mod assemble;
@@ -107,7 +108,11 @@ impl std::fmt::Display for Stopped {
 pub struct Running {
     status: watch::Receiver<Status>,
     telemetry: Arc<Telemetry>,
+    integrations: Integrations,
 }
+
+/// What opening each integration said, once the assembly is made.
+type Integrations = Arc<Mutex<Vec<IntegrationReport>>>;
 
 impl Running {
     /// What it is doing now.
@@ -124,6 +129,15 @@ impl Running {
     /// signed in, each feed's last read and trouble, the lights' states.
     pub fn live(&self) -> Snapshot {
         self.telemetry.snapshot_now()
+    }
+
+    /// What each integration does, or why it is absent (not configured, not available on this
+    /// computer), in `hello`'s order; empty until the companion has opened them, after `Starting`.
+    pub fn integrations(&self) -> Vec<IntegrationReport> {
+        self.integrations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
 
     /// Waits for it to end and says why. A runtime dropped under it counts as cancelled.
@@ -160,12 +174,15 @@ pub fn start_with(dir: &Path, config: Config, link: BoardLink, cancel: Cancel) -
 
 /// What the loop is given to say what it is doing.
 #[derive(Clone)]
-pub struct Report(Arc<watch::Sender<Status>>);
+pub struct Report {
+    status: Arc<watch::Sender<Status>>,
+    integrations: Integrations,
+}
 
 impl Report {
     /// Says `status`, unless it is already the one said (a repeat wakes no one).
     pub fn set(&self, status: Status) {
-        self.0.send_if_modified(|now| {
+        self.status.send_if_modified(|now| {
             if *now == status {
                 false
             } else {
@@ -173,6 +190,11 @@ impl Report {
                 true
             }
         });
+    }
+
+    /// Says what opening the integrations said (`Running::integrations`).
+    pub fn integrations(&self, reports: Vec<IntegrationReport>) {
+        *self.integrations.lock().unwrap_or_else(|e| e.into_inner()) = reports;
     }
 }
 
@@ -189,7 +211,11 @@ where
     let dir = absolute(dir);
     bureau_providers::harden_process();
     let (tx, rx) = watch::channel(Status::Starting);
-    let report = Report(Arc::new(tx));
+    let integrations = Integrations::default();
+    let report = Report {
+        status: Arc::new(tx),
+        integrations: integrations.clone(),
+    };
     let telemetry = Arc::new(Telemetry::default());
     let lock = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
         Ok(Some(l)) => l,
@@ -198,6 +224,7 @@ where
             return Running {
                 status: rx,
                 telemetry,
+                integrations,
             };
         }
         Err(e) => {
@@ -205,6 +232,7 @@ where
             return Running {
                 status: rx,
                 telemetry,
+                integrations,
             };
         }
     };
@@ -224,6 +252,7 @@ where
     Running {
         status: rx,
         telemetry,
+        integrations,
     }
 }
 

@@ -123,6 +123,15 @@ async fn it_signs_in_and_says_so_and_a_cancel_stops_it_cleanly() {
     assert_eq!(live.firmware.as_deref(), Some("mock"));
     assert!(live.connected_for_s.is_some(), "the session is noted");
     assert!(lock_is_held(&dir), "it holds companion.lock while it runs");
+    let claude = running
+        .integrations()
+        .into_iter()
+        .find(|r| r.name == "Claude")
+        .expect("every integration's report, on or not");
+    assert_eq!(
+        claude.state,
+        bureau_providers::integration::State::NotConfigured
+    );
 
     cancel.cancel();
     assert_eq!(stopped(&running).await, Stopped::Cancelled);

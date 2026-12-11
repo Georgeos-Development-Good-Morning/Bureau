@@ -13,12 +13,15 @@ use bureau_core::cover::CoverSignal;
 use bureau_core::feed::{FeedSpec, Refresher, spec};
 use bureau_core::throttle::WarnBudget;
 
-use super::{Integration, Outside};
+use super::{Integration, Outside, Report};
 use crate::dispatch::{Acting, ActionHandler};
 use crate::lane::{ACTION_TIMEOUT, Lane};
 use crate::lyrics::{Lrclib, Lyrics, LyricsConfig, LyricsFeed};
 use crate::media::{MediaFeed, MediaProvider, MediaSent, MediaState};
 use crate::web::Service;
+
+/// The name its report carries (`bureau doctor` finds the report by it).
+pub const NAME: &str = "Media";
 
 pub struct MediaIntegration {
     provider: Arc<dyn MediaProvider>,
@@ -34,19 +37,39 @@ pub struct MediaIntegration {
 }
 
 impl MediaIntegration {
-    /// None on an OS with no media provider. `signal` is the covers' signal strength (the board's
-    /// `diag` sets it).
-    pub fn open(cfg: &Config, outside: &Outside, signal: CoverSignal) -> Option<Self> {
-        let provider = outside.os.media.clone()?;
-        // Lyrics follow what the media feed has sent; without media there is nothing to follow.
-        let has_media = provider.capabilities().contains(&"media");
-        let lyrics = if has_media {
+    /// On wherever the OS has a media provider, with whether synced lyrics follow it.
+    pub fn report(cfg: &Config, outside: &Outside) -> Report {
+        let Some(provider) = &outside.os.media else {
+            return Report::unavailable(NAME, "not supported on this OS yet");
+        };
+        let wanted = LyricsConfig::from_table(&cfg.rest, outside.dir).enabled;
+        let line = match (wanted, follows(provider.as_ref())) {
+            (true, true) => "synced lyrics from LRCLIB",
+            (true, false) => "no lyrics: this OS's player doesn't say what is playing",
+            (false, _) => "no lyrics ([media] lyrics = true in config.toml turns them on)",
+        };
+        Report::on(NAME, vec![line.into()])
+    }
+
+    /// Absent on an OS with no media provider. `signal` is the covers' signal strength (the
+    /// board's `diag` sets it).
+    pub fn open(cfg: &Config, outside: &Outside, signal: CoverSignal) -> (Report, Option<Self>) {
+        let mut report = Self::report(cfg, outside);
+        report.log_warnings();
+        let Some(provider) = outside.os.media.clone().filter(|_| report.is_on()) else {
+            return (report, None);
+        };
+        let lyrics = if follows(provider.as_ref()) {
             lyrics(cfg, outside)
         } else {
             None
         };
+        if lyrics.is_none() && report.lines == ["synced lyrics from LRCLIB"] {
+            report.lines =
+                vec!["no lyrics: LRCLIB can't be reached from here (see the log)".into()];
+        }
         let (state, refresh) = (MediaState::default(), Refresher::new());
-        Some(Self {
+        let integration = Some(Self {
             handler: Arc::new(MediaHandler::new(
                 provider.clone(),
                 state.clone(),
@@ -58,8 +81,14 @@ impl MediaIntegration {
             sent: MediaSent::default(),
             lyrics,
             refresh,
-        })
+        });
+        (report, integration)
     }
+}
+
+/// Lyrics follow what the media feed has sent; without `media` there is nothing to follow.
+fn follows(provider: &dyn MediaProvider) -> bool {
+    provider.capabilities().contains(&"media")
 }
 
 /// Synced lyrics: `[media] lyrics = true`. None when it is off (no HTTPS client is built then,
@@ -216,12 +245,48 @@ mod tests {
                 ..Os::none()
             },
         };
-        let got = MediaIntegration::open(&cfg, &outside, CoverSignal::new());
+        let (report, got) = MediaIntegration::open(&cfg, &outside, CoverSignal::new());
         drop(outside);
+        assert_eq!(report.is_on(), got.is_some(), "{report:?}");
         (got, asked.into_inner().unwrap())
     }
 
     const LYRICS: &str = "[media]\nlyrics = true\n";
+
+    #[test]
+    fn the_report_says_whether_there_is_a_player_and_lyrics() {
+        let report = |text: &str, player: Option<Player>| {
+            let outside = Outside {
+                os: Os {
+                    media: player.map(|p| Arc::new(p) as Arc<dyn MediaProvider>),
+                    ..Os::none()
+                },
+                ..super::super::testing::outside(Path::new("."), &every_key, Internet::offline())
+            };
+            MediaIntegration::report(&parse(text).unwrap(), &outside)
+        };
+        assert_eq!(
+            report(LYRICS, None),
+            Report::unavailable("Media", "not supported on this OS yet")
+        );
+        let lines = |text, player| report(text, Some(player)).lines;
+        assert_eq!(
+            lines(LYRICS, Player::default()),
+            ["synced lyrics from LRCLIB"]
+        );
+        assert_eq!(
+            lines("", Player::default()),
+            ["no lyrics ([media] lyrics = true in config.toml turns them on)"]
+        );
+        let mute = Player {
+            mute: true,
+            ..Player::default()
+        };
+        assert_eq!(
+            lines(LYRICS, mute),
+            ["no lyrics: this OS's player doesn't say what is playing"]
+        );
+    }
 
     #[test]
     fn media_needs_a_provider_and_lyrics_need_the_setting_and_media() {
@@ -266,7 +331,12 @@ mod tests {
                 ..Os::none()
             },
         };
-        let m = MediaIntegration::open(&cfg, &outside, CoverSignal::new()).unwrap();
+        let (report, m) = MediaIntegration::open(&cfg, &outside, CoverSignal::new());
+        let m = m.unwrap();
+        assert_eq!(
+            report.lines,
+            ["no lyrics: LRCLIB can't be reached from here (see the log)"]
+        );
         assert_eq!(
             caps(&m),
             ["media", "media.art"],

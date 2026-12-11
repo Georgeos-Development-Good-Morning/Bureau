@@ -150,6 +150,28 @@ fn bluetooth_kind() -> Arc<dyn LightKind> {
     }
 }
 
+/// Whether `bluetooth_kind` reaches the lights (its `cfg(windows)`).
+const BLUETOOTH: bool = cfg!(windows);
+
+/// How this build reaches a light (the lights' report says it), or why it doesn't take it: the
+/// same verdict as the claim of the kinds `with_cloud_and_layout` builds (Govee's and the
+/// Bluetooth kind's are `lights::check`, Apple Home is refused), without building them.
+pub fn reach(c: &mut LightConfig) -> Result<String, String> {
+    let refused = match c.kind.as_str() {
+        "apple" => Unsupported::apple().claim(c),
+        _ => bureau_core::lights::check(c),
+    };
+    if let Some(why) = refused {
+        return Err(why);
+    }
+    Ok(match c.kind.as_str() {
+        "govee" if !c.ip.is_empty() => format!("Govee at {}", printable(&c.ip, 45)),
+        "govee" => "Govee, found by device id with a scan".into(),
+        _ if BLUETOOTH => format!("Govee over Bluetooth at {}", c.address),
+        _ => "Govee over Bluetooth: not supported on this OS yet".into(),
+    })
+}
+
 /// What one member of a group reports (its `describe`, read back).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct Reading {

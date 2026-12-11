@@ -1,6 +1,8 @@
 //! What a session is made of: a list of integrations (`bureau_providers::integration`), each
 //! made once from config.toml and what it needs from outside, and the router their action
-//! handlers are registered in.
+//! handlers are registered in. Opening each also gives its report (GLOSSARY.md "Integration
+//! report"); the assembly keeps them all, absent ones too, in `hello`'s order (`reports`), and
+//! `reports()` gives the same list without opening anything, for `bureau doctor`.
 //!
 //! Everything here outlives a session: the integrations' sources and handlers (a board that
 //! reconnects gets no fresh allowances), the log budgets, the `diag` writer. Each session gets a
@@ -27,7 +29,7 @@ use bureau_providers::integration::shortcuts::ShortcutsIntegration;
 use bureau_providers::integration::stats::StatsIntegration;
 use bureau_providers::integration::transit::TransitIntegration;
 use bureau_providers::integration::uptime::UptimeIntegration;
-use bureau_providers::integration::{Integration, Internet, Os, Outside};
+use bureau_providers::integration::{Integration, Internet, Os, Outside, Report};
 use bureau_providers::lights::Lights;
 use bureau_providers::uptime::Probe;
 use bureau_providers::web::{Clock, SystemClock, WebGet};
@@ -44,6 +46,8 @@ pub struct Assembly {
     stats: Option<StatsFeed>,
     /// Every other integration this computer has, in the order `hello` lists them.
     integrations: Vec<Box<dyn Integration>>,
+    /// What opening each said, in the same order, the absent ones too.
+    reports: Vec<Report>,
     /// The lights, when there are any (the Status page asks them their states).
     lights: Option<Arc<Lights>>,
     /// The covers' signal strength, which the board's `diag` sets.
@@ -94,8 +98,8 @@ impl Assembly {
             bureau_core::board_info::unix_now(),
         );
         let lights = LightsIntegration::open(cfg, outside);
-        let lights_of = lights.as_ref().map(LightsIntegration::lights);
-        let integrations: Vec<Box<dyn Integration>> = [
+        let lights_of = lights.1.as_ref().map(LightsIntegration::lights);
+        let opened = [
             boxed(MediaIntegration::open(cfg, outside, signal.clone())),
             boxed(lights),
             boxed(ClaudeIntegration::open(cfg, outside, lights_of.clone())),
@@ -104,14 +108,14 @@ impl Assembly {
             boxed(CountdownsIntegration::open(cfg, outside)),
             boxed(UptimeIntegration::open(cfg, outside)),
             boxed(ShortcutsIntegration::open(cfg, outside)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
+        ];
+        let (reports, integrations): (Vec<Report>, Vec<_>) = opened.into_iter().unzip();
+        let integrations: Vec<Box<dyn Integration>> = integrations.into_iter().flatten().collect();
         let router = Router::new(integrations.iter().filter_map(|i| i.handler()).collect());
         Self {
             stats,
             integrations,
+            reports,
             lights: lights_of,
             signal,
             router: Arc::new(router),
@@ -119,6 +123,12 @@ impl Assembly {
             bad_messages: Arc::default(),
             diag: Arc::new(DiagWriter::new(dir)),
         }
+    }
+
+    /// What opening each integration said, in `hello`'s order: on, or why absent, and what it
+    /// does (stats, opened by the caller, is not among them).
+    pub fn reports(&self) -> &[Report] {
+        &self.reports
     }
 
     /// The lights of config.toml, when there are any (the Status page asks them their states).
@@ -168,8 +178,40 @@ impl Assembly {
     }
 }
 
-fn boxed<I: Integration + 'static>(i: Option<I>) -> Option<Box<dyn Integration>> {
-    i.map(|i| Box::new(i) as Box<dyn Integration>)
+fn boxed<I: Integration + 'static>(
+    (report, i): (Report, Option<I>),
+) -> (Report, Option<Box<dyn Integration>>) {
+    (report, i.map(|i| Box::new(i) as Box<dyn Integration>))
+}
+
+/// What each integration `cfg` and `outside` make would say, in `hello`'s order, and the same
+/// list as `Assembly::with` (its test holds them together): their `report`s, which build and start
+/// nothing (`bureau doctor`).
+pub fn reports(cfg: &Config, outside: &Outside) -> Vec<Report> {
+    vec![
+        MediaIntegration::report(cfg, outside),
+        LightsIntegration::report(cfg, outside),
+        ClaudeIntegration::report(cfg, outside),
+        TransitIntegration::report(cfg, outside),
+        GithubIntegration::report(cfg, outside),
+        CountdownsIntegration::report(cfg, outside),
+        UptimeIntegration::report(cfg, outside),
+        ShortcutsIntegration::report(cfg, outside),
+    ]
+}
+
+/// `reports` on this computer: the system's secrets (whether each is saved) and this OS's
+/// providers; no internet door is made. `dir` is the config folder.
+pub fn system_reports(cfg: &Config, dir: &Path) -> Vec<Report> {
+    let secrets = bureau_core::secrets::system();
+    let secret = |name: &str| secrets.value_of(name);
+    let outside = Outside {
+        dir,
+        secret: &secret,
+        internet: Internet::offline(),
+        os: Os::system(),
+    };
+    reports(cfg, &outside)
 }
 
 #[cfg(test)]
