@@ -240,6 +240,15 @@ impl BoardLink {
         Ok((self.read)(&self.dir)?)
     }
 
+    /// `credentials`, read on a blocking thread (a keychain read can block): for async code.
+    pub async fn read_credentials(&self) -> Result<Credentials, LinkError> {
+        let (read, dir) = (Arc::clone(&self.read), self.dir.clone());
+        match tokio::task::spawn_blocking(move || read(&dir)).await {
+            Ok(read) => Ok(read?),
+            Err(_) => Err(LinkError::Keychain("the read was interrupted".into())),
+        }
+    }
+
     /// Whether this computer has usable credentials for the board (the settings window's
     /// "paired?"). Reads the keychain.
     pub fn is_paired(&self) -> bool {
@@ -249,7 +258,16 @@ impl BoardLink {
     /// A WebSocket to the board, over TLS trusting the pinned certificate alone, and the
     /// credentials read for it (the session signs in with its token).
     pub async fn connect(&self) -> Result<(BoardSocket, Credentials), LinkError> {
-        let creds = self.credentials()?;
+        let creds = self.read_credentials().await?;
+        self.connect_as(creds).await
+    }
+
+    /// `connect` with credentials just read by `read_credentials` (a caller that also needs
+    /// them before connecting reads the keychain once, not twice).
+    pub async fn connect_as(
+        &self,
+        creds: Credentials,
+    ) -> Result<(BoardSocket, Credentials), LinkError> {
         let ws = connect_pinned(&self.host, self.port, &creds.pin).await?;
         Ok((ws, creds))
     }
@@ -558,6 +576,30 @@ mod tests {
         let link = link.with_secrets(Secrets::new(Some(ring), |_| None));
         assert_eq!(link.credentials().unwrap().token.expose(), "good-token");
         assert!(link.is_paired());
+    }
+
+    /// An async caller reads the keychain on a blocking thread, once per call.
+    #[tokio::test]
+    async fn credentials_for_async_code_are_read_off_the_async_thread() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let reads = Arc::new(AtomicU32::new(0));
+        let elsewhere = Arc::new(AtomicU32::new(0));
+        let caller = std::thread::current().id();
+        let (r, e) = (reads.clone(), elsewhere.clone());
+        let mut link = BoardLink::with_credentials("127.0.0.1", free_port(), creds());
+        link.read = Arc::new(move |_| {
+            r.fetch_add(1, Ordering::SeqCst);
+            if std::thread::current().id() != caller {
+                e.fetch_add(1, Ordering::SeqCst);
+            }
+            Ok(creds())
+        });
+        let got = link.read_credentials().await.unwrap();
+        assert_eq!(got.token.expose(), creds().token.expose());
+        // Nobody listens on the port: the connection fails, but nothing is read again.
+        assert!(link.connect_as(got).await.is_err());
+        assert_eq!(reads.load(Ordering::SeqCst), 1);
+        assert_eq!(elsewhere.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]

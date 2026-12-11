@@ -322,32 +322,40 @@ impl Started {
     }
 }
 
-/// Stage the installer, check the file on disk (not the downloaded copy) against the signed
-/// manifest through a handle that is kept open, and start it. What is checked is what was read
-/// through that handle, and while the handle is open (on Windows) no other program can change or
-/// delete the file; this is not a promise about anything that happens once the handle is
-/// closed, so the handle goes to the caller, who keeps it until the installer has exited.
-fn stage_and_start(
-    data: &[u8],
-    manifest: &Manifest,
-    dest: &Path,
-    own_dir: &Path,
-    launch: Launch<'_>,
-) -> Result<Started, UpdateError> {
+fn io_error(e: std::io::Error) -> UpdateError {
+    UpdateError::Io(e.kind().to_string())
+}
+
+/// Stage the installer and check the file on disk (not the downloaded copy) against the signed
+/// manifest through a handle that is kept open; the handle is returned for `start`. What is
+/// checked is what was read through that handle, and while the handle is open (on Windows) no
+/// other program can change or delete the file; this is not a promise about anything that
+/// happens once the handle is closed, so the handle goes to the caller, who keeps it until the
+/// installer has exited. Blocking (writes, reads and hashes up to `MAX_BYTES`).
+fn stage(data: &[u8], manifest: &Manifest, dest: &Path) -> Result<std::fs::File, UpdateError> {
     use std::io::Read;
-    let io = |e: std::io::Error| UpdateError::Io(e.kind().to_string());
-    atomic::write(dest, data).map_err(io)?;
-    let mut held = open_held(dest).map_err(io)?;
+    atomic::write(dest, data).map_err(io_error)?;
+    let mut held = open_held(dest).map_err(io_error)?;
     let mut staged = Vec::new();
     (&mut held)
         .take(manifest.size.saturating_add(1))
         .read_to_end(&mut staged)
-        .map_err(io)?;
+        .map_err(io_error)?;
     if staged.len() as u64 != manifest.size || sha256_hex(&staged) != manifest.sha256 {
         return refuse("the installer changed on disk before it could be started: not installed");
     }
+    Ok(held)
+}
+
+/// Start the installer `stage` checked, still held through `held`.
+fn start(
+    dest: &Path,
+    held: std::fs::File,
+    own_dir: &Path,
+    launch: Launch<'_>,
+) -> Result<Started, UpdateError> {
     let (path, args) = installer_command(dest, own_dir);
-    let child = launch(&path, &args).map_err(io)?;
+    let child = launch(&path, &args).map_err(io_error)?;
     Ok(Started {
         path,
         _held: held,
@@ -399,18 +407,25 @@ pub async fn install(
             .saturating_add(4096),
     );
     let data = releases::download(get, offer, token, max, DOWNLOAD_TIMEOUT).await?;
-    if data.len() as u64 != manifest.size || sha256_hex(&data) != manifest.sha256 {
-        return refuse("the installer is not the one the publisher signed: not installed");
-    }
-    let staging = staging_dir(tmp).map_err(|e| UpdateError::Io(e.to_string()))?;
-    let dest = staging.join(&offer.name);
-    match stage_and_start(
-        &data,
-        &manifest,
-        &dest,
-        exe.parent().unwrap_or(Path::new("")),
-        launch,
-    ) {
+    // Hashing and staging up to MAX_BYTES is blocking work: not on an async thread.
+    let (tmp, name) = (tmp.to_path_buf(), offer.name.clone());
+    let (staging, dest, held) = tokio::task::spawn_blocking(move || {
+        if data.len() as u64 != manifest.size || sha256_hex(&data) != manifest.sha256 {
+            return refuse("the installer is not the one the publisher signed: not installed");
+        }
+        let staging = staging_dir(&tmp).map_err(|e| UpdateError::Io(e.to_string()))?;
+        let dest = staging.join(&name);
+        match stage(&data, &manifest, &dest) {
+            Ok(held) => Ok((staging, dest, held)),
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&staging);
+                Err(e)
+            }
+        }
+    })
+    .await
+    .map_err(|_| UpdateError::Io("the staging was interrupted".into()))??;
+    match start(&dest, held, exe.parent().unwrap_or(Path::new("")), launch) {
         Ok(started) => Ok(started),
         Err(e) => {
             let _ = std::fs::remove_dir_all(&staging);
@@ -427,6 +442,17 @@ mod tests {
     use std::collections::HashMap;
     use std::sync::Arc;
     use std::sync::Mutex;
+
+    /// What `install` does after its checks, minus the blocking thread.
+    fn stage_and_start(
+        data: &[u8],
+        manifest: &Manifest,
+        dest: &Path,
+        own_dir: &Path,
+        launch: Launch<'_>,
+    ) -> Result<Started, UpdateError> {
+        stage(data, manifest, dest).and_then(|held| start(dest, held, own_dir, launch))
+    }
 
     fn keypair() -> Ed25519KeyPair {
         let rng = ring::rand::SystemRandom::new();
@@ -924,24 +950,13 @@ mod tests {
         };
         let dest = dir.path().join("Bureau-Setup-1.0.0.exe");
         // What reaches the disk is not what the manifest describes: never started.
-        let e = stage_and_start(
-            b"other bytes",
-            &m(b"signed bytes"),
-            &dest,
-            Path::new("C:/Bureau"),
-            &launch,
-        )
-        .unwrap_err();
+        let own = Path::new("C:/Bureau");
+        let e =
+            stage_and_start(b"other bytes", &m(b"signed bytes"), &dest, own, &launch).unwrap_err();
         assert!(matches!(e, UpdateError::Refused(_)), "{e}");
         assert_eq!(*started.lock().unwrap(), 0);
-        let held = stage_and_start(
-            b"signed bytes",
-            &m(b"signed bytes"),
-            &dest,
-            Path::new("C:/Bureau"),
-            &launch,
-        )
-        .unwrap();
+        let held =
+            stage_and_start(b"signed bytes", &m(b"signed bytes"), &dest, own, &launch).unwrap();
         assert_eq!(*started.lock().unwrap(), 1);
         assert_eq!(held.path, dest);
         assert_eq!(
