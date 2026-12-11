@@ -19,7 +19,11 @@ Step 6 of the fourth architecture pass.
 - **Tests:** `tests/test_sockets.c`: a recycled fd is not shut down by a stale generation (same
   or other listener), generation 0 and a NULL owner never shut anything, deadlines due at the
   deadline and named again until the close, cleared on sign-in and gone with the close, a full
-  table refuses without disturbing what it holds, closes of sockets never registered.
+  table refuses without disturbing what it holds, closes of sockets never registered,
+  and a generation never 0 when the counter wraps (found in review).
+- **Verified (2026-12-11):** firmware host tests; `idf.py build` with no warnings in `main/`;
+  `idf.py size` DIRAM 159,350 B, the same as `dev` (flash code +336 B). AGENTS.md's 157,830 B
+  baseline predates pass 3.
 
 ## Rust companion: one integration per kind, a router of actions (2026-12-05, refactor/integrations)
 

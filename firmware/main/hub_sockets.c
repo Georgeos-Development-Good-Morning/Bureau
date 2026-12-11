@@ -16,7 +16,8 @@ uint64_t hub_sockets_add(hub_sockets_t *t, int fd, void *owner)
     if (!owner) return 0;
     for (size_t i = 0; i < HUB_SOCKETS_MAX; i++) {
         if (t->s[i].owner) continue;
-        t->s[i] = (hub_socket_t){.fd = fd, .owner = owner, .conn_gen = ++t->seq};
+        if (++t->seq == 0) t->seq = 1;   // 0 means "no connection": never hand it out
+        t->s[i] = (hub_socket_t){.fd = fd, .owner = owner, .conn_gen = t->seq};
         return t->s[i].conn_gen;
     }
     return 0;

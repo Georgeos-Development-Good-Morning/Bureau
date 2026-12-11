@@ -154,6 +154,16 @@ static void test_full(void)
     CHECK(hub_sockets_add(&t, 201, HTTP) == 0);
 }
 
+static void test_generation_wraps(void)
+{
+    // After the last generation comes 1, never 0 (0 means "no connection").
+    hub_sockets_t t = {.seq = UINT64_MAX - 1};
+    CHECK(hub_sockets_add(&t, 60, HTTP) == UINT64_MAX);
+    uint64_t g = hub_sockets_add(&t, 61, HTTP);
+    CHECK(g == 1);
+    CHECK(hub_sockets_may_shut(&t, 61, HTTP, 1));
+}
+
 int main(void)
 {
     test_add_find();
@@ -161,6 +171,7 @@ int main(void)
     test_forget_unregistered();
     test_deadlines();
     test_full();
+    test_generation_wraps();
     printf("test_sockets: %d checks passed\n", checks);
     return 0;
 }
