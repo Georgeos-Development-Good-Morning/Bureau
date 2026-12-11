@@ -509,14 +509,20 @@ mod tests {
         let cover = 248 * 1024;
         assert!(send_timeout(cover) > Duration::from_secs(45));
         let t0 = Instant::now();
-        let result = run_with(slow, hello_msg(), "tok-en-value", extras(), move |_w, tx| {
-            tokio::spawn(async move {
-                // At 30 s, 10 s after the last pong: the send ends at 75 s, past 20 + 40.
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                tx.send(Outgoing::Binary(vec![7u8; cover])).await.unwrap();
-                tx.closed().await;
-            })
-        })
+        let result = run_with(
+            slow,
+            hello_msg(),
+            "tok-en-value",
+            extras(),
+            move |_w, tx| {
+                tokio::spawn(async move {
+                    // At 30 s, 10 s after the last pong: the send ends at 75 s, past 20 + 40.
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    tx.send(Outgoing::Binary(vec![7u8; cover])).await.unwrap();
+                    tx.closed().await;
+                })
+            },
+        )
         .await;
         board.abort();
         assert_eq!(result.end, End::Closed);
