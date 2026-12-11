@@ -256,7 +256,7 @@ typedef struct {
 } ui_claude_window_t;
 
 typedef struct {
-    char id[9];        // first 8 hex characters of the session id (tracking only)
+    char id[9];        // first 8 hex characters of the session id; named back in show:<id>, "" if cut
     char project[32];  // "" = unknown
     char agent[16];    // which AI tool ("Claude Code", "omp"); "" = not sent (older companion)
     int state;         // UI_CLAUDE_*

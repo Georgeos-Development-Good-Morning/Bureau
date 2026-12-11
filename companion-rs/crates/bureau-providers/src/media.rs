@@ -694,7 +694,7 @@ mod tests {
         };
         let p = np.to_payload();
         let len = |k: &str| p[k].as_str().unwrap().len();
-        assert_eq!((len("title"), len("artist"), len("app")), (158, 159, 64));
+        assert_eq!((len("title"), len("artist"), len("app")), (94, 95, 64));
         assert!(Value::Object(p).to_string().len() < 1024);
     }
 

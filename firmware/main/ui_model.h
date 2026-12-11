@@ -19,7 +19,7 @@
 #include "settings.h"
 #include "ui_types.h"
 
-#define UI_TITLE_LEN 96
+#define UI_TITLE_LEN 96  // a track's title or artist; the companion's board_slots::MEDIA_TEXT is 95
 #define UI_LYRIC_LEN 160  // one lyric line (the parser keeps up to HUB_LYRIC_TEXT_LEN bytes)
 #define UI_CHART_POINTS 60  // samples kept for the System charts and Home's sparkline
 

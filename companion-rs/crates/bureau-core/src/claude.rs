@@ -23,7 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
-use crate::board_slots::{AGENT_DETAIL, AGENT_NAME, AGENT_PROJECT};
+use crate::board_slots::{AGENT_DETAIL, AGENT_NAME, AGENT_PROJECT, AGENT_SESSION_ID};
 use crate::text::printable;
 
 pub const SPOOL_VERSION: u64 = 1;
@@ -86,9 +86,9 @@ pub fn session_id8(value: &Value) -> Option<String> {
         .trim()
         .to_lowercase()
         .chars()
-        .take(8)
+        .take(AGENT_SESSION_ID)
         .collect();
-    (head.len() == 8
+    (head.len() == AGENT_SESSION_ID
         && head
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
@@ -98,7 +98,7 @@ pub fn session_id8(value: &Value) -> Option<String> {
 /// Is `text` exactly what `session_id8` would make of it: 8 lower-case hex characters?
 /// (What the board may name in `show:<id>`.)
 pub fn is_session_id(text: &str) -> bool {
-    text.len() == 8
+    text.len() == AGENT_SESSION_ID
         && text
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

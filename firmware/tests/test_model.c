@@ -83,6 +83,19 @@ static void test_messages_reach_the_model(void)
     CHECK(strcmp(g_ui.media.artist, "Band") == 0 && g_ui.media.pos_s == 10 && g_ui.media.dur_s == 200);
     CHECK(g_ui.media.can_seek && g_ui.media.can_volume && g_ui.media.volume == 40);
     CHECK(s_stored[UI_PC_MEDIA] == 1);
+    {
+        // The parser keeps 159 bytes; the model 95, cut at a whole character, never inside one:
+        // 79 two-byte "é" then "a" would be cut after half an "é" at 95 bytes.
+        char title[200], msg[512];
+        size_t n = 0;
+        for (int i = 0; i < 79; i++) n += (size_t)snprintf(title + n, sizeof(title) - n, "\xc3\xa9");
+        snprintf(title + n, sizeof(title) - n, "a");
+        snprintf(msg, sizeof(msg), "{\"playing\":true,\"title\":\"%s\",\"artist\":\"x%s\"}", title, title);
+        CHECK(send("media", msg));
+        CHECK(strlen(g_ui.media.title) == 94 && strncmp(g_ui.media.title, title, 94) == 0);
+        CHECK(strlen(g_ui.media.artist) == 95 && g_ui.media.artist[0] == 'x');  // "x" + 47 "é"
+        CHECK(send("media", MEDIA_PLAYING));
+    }
 
     CHECK(send("lyrics", "{\"line\":\"Hello\",\"next\":\"World\"}"));
     CHECK(g_ui.lyrics.active && strcmp(g_ui.lyrics.line, "Hello") == 0 && strcmp(g_ui.lyrics.next, "World") == 0);

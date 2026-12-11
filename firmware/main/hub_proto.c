@@ -201,7 +201,7 @@ bool hub_json_depth_ok(const char *text, size_t len, int max_depth)
         } else if (c == '[' || c == '{') {
             if (++depth > max_depth) return false;
         } else if (c == ']' || c == '}') {
-            depth--;
+            if (--depth < 0) return false;  // a close with nothing open: `]][[` must not pass
         }
     }
     return true;
@@ -842,12 +842,14 @@ void hub_parse_claude(const cJSON *data, ui_claude_t *c)
                    *agent = str_of(item, "agent");
         ui_claude_session_t *s = &c->sessions[c->n_sessions++];
         s->state = st;
-        if (id) hub_utf8_copy(s->id, sizeof(s->id), id);
+        // The board names this id back in `show:<id>`: only one that survives the copy
+        // byte for byte is kept (as a light's); otherwise the row stays, without Show.
+        bool id_ok = id_copy(s->id, sizeof(s->id), id);
         if (project) hub_utf8_copy(s->project, sizeof(s->project), project);
         if (detail) hub_utf8_copy(s->detail, sizeof(s->detail), detail);
         if (agent) hub_utf8_copy(s->agent, sizeof(s->agent), agent);
         s->age_s = int_or(item, "age_s", -1, 0, BIG);
-        s->can_show = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "can_show"));
+        s->can_show = id_ok && cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "can_show"));
     }
 }
 

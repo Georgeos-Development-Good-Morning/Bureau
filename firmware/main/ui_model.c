@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hub_proto.h"
 #include "ui_actions.h"
 #include "ui.h"
 #include "ui_taps.h"
@@ -65,8 +66,9 @@ static void volume_revert(void)
 void ui_set_media(const ui_media_t *m)
 {
     bool has_track = m && m->title && *m->title;
+    // The parser keeps HUB_MEDIA_TEXT_LEN; the model keeps less: cut at a whole character.
     char title[UI_TITLE_LEN];
-    snprintf(title, sizeof(title), "%s", has_track ? m->title : "");
+    hub_utf8_copy(title, sizeof(title), has_track ? m->title : "");
     bool same_track = has_track && g_ui.media.has_track && strcmp(title, g_ui.media.title) == 0;
     int pos = has_track ? m->position_s : 0;
     if (pos < 0) pos = 0;
@@ -92,8 +94,8 @@ void ui_set_media(const ui_media_t *m)
         }
     }
     g_ui.media.has_track = has_track;
-    snprintf(g_ui.media.title, sizeof(g_ui.media.title), "%s", title);
-    snprintf(g_ui.media.artist, sizeof(g_ui.media.artist), "%s", has_track && m->artist ? m->artist : "");
+    memcpy(g_ui.media.title, title, sizeof(title));
+    hub_utf8_copy(g_ui.media.artist, sizeof(g_ui.media.artist), has_track && m->artist ? m->artist : "");
     g_ui.media.pos_s = pos;
     g_ui.media.dur_s = has_track ? m->duration_s : 0;
     // Volume is the computer's, so it is known with or without a track.
