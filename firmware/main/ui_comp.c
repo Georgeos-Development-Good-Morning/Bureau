@@ -422,13 +422,12 @@ lv_obj_t *ui_toggle(lv_obj_t *parent, bool on)
     lv_obj_t *sw = lv_switch_create(parent);
     lv_obj_set_size(sw, 52, 30);
     lv_obj_remove_flag(sw, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(sw, UI_HEX(TK.surface2), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(sw, UI_HEX(TK.toggle_off), LV_PART_MAIN);
     lv_obj_set_style_bg_color(sw, UI_HEX(TK.accent), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(sw, UI_HEX(TK.dark ? TK.text : 0xFFFFFF), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(sw, UI_HEX(TK.knob), LV_PART_KNOB);
     lv_obj_set_style_pad_all(sw, -3, LV_PART_KNOB);
     lv_obj_set_style_shadow_width(sw, 0, LV_PART_KNOB);
-    lv_obj_set_style_anim_duration(sw, ANIM ? 180 : 0, 0);
-    if (!TK.dark) lv_obj_set_style_bg_color(sw, UI_HEX(0xCDD3DC), LV_PART_MAIN);
+    lv_obj_set_style_anim_duration(sw, ANIM ? UI_DUR_TOGGLE : 0, 0);
     ui_toggle_set(sw, on);
     return sw;
 }
@@ -446,15 +445,15 @@ lv_obj_t *ui_slider(lv_obj_t *parent, uint32_t color, int min, int max)
     lv_obj_set_height(s, 8);
     lv_obj_set_ext_click_area(s, 20);                       // easy to grab
     lv_obj_remove_flag(s, LV_OBJ_FLAG_GESTURE_BUBBLE);      // dragging it must not change page
-    lv_obj_set_style_bg_color(s, UI_HEX(TK.dark ? TK.surface2 : 0xD5DAE3), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s, UI_HEX(TK.slider_off), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(s, UI_HEX(color), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s, UI_HEX(TK.dark ? TK.text : 0xFFFFFF), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(s, UI_HEX(TK.knob), LV_PART_KNOB);
     lv_obj_set_style_pad_all(s, 8, LV_PART_KNOB);
     lv_obj_set_style_shadow_width(s, 0, LV_PART_KNOB);
     if (!TK.dark) {
         lv_obj_set_style_border_width(s, 1, LV_PART_KNOB);
-        lv_obj_set_style_border_color(s, UI_HEX(0xC5CBD5), LV_PART_KNOB);
+        lv_obj_set_style_border_color(s, UI_HEX(TK.knob_line), LV_PART_KNOB);
     }
     return s;
 }

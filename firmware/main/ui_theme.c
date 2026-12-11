@@ -19,6 +19,7 @@ static const ui_theme_t MIDNIGHT = {
     .ok = 0x3DD68C, .warn = 0xF5A524, .hot = 0xF2555A, .info = 0x6EA2FF, .stale = 0x5C636E,
     .metric = {0x4FD1C5, 0xA48BFF, 0x6EA2FF},
     .sun = 0xFFC83D, .moon = 0xDDE2EA, .cloud = 0xAEB7C5, .rain = 0x6EA2FF,
+    .toggle_off = 0x23272F, .slider_off = 0x23272F, .knob = 0xF2F3F5, .knob_line = 0x23272F,
     .scrim = 0x000000, .scrim_opa = LV_OPA_60,
     .id = {
         [UI_ID_HOME] = 0xF2F3F5, [UI_ID_CLOCK] = 0xF2F3F5, [UI_ID_WEATHER] = 0x67B7FF,
@@ -38,6 +39,7 @@ static const ui_theme_t AURORA = {
     .ok = 0x56E39A, .warn = 0xFFB23F, .hot = 0xFF5C6C, .info = 0x4CC6FF, .stale = 0x666991,
     .metric = {0xFF5C8D, 0x56E39A, 0x4CC6FF},
     .sun = 0xFFD45C, .moon = 0xFFFFFF, .cloud = 0xFFFFFF, .rain = 0xFFFFFF,
+    .toggle_off = 0x2C2E50, .slider_off = 0x2C2E50, .knob = 0xFFFFFF, .knob_line = 0x2C2E50,
     .scrim = 0x05060F, .scrim_opa = LV_OPA_60,
     .id = {
         [UI_ID_HOME] = 0xF7F0E4, [UI_ID_CLOCK] = 0xF7F0E4, [UI_ID_WEATHER] = 0x5AA5FB,
@@ -57,6 +59,7 @@ static const ui_theme_t FROST = {
     .ok = 0x168C57, .warn = 0xC77A00, .hot = 0xD93B40, .info = 0x2F6BEA, .stale = 0x9AA1AC,
     .metric = {0x0E9C93, 0x7B5CF0, 0x2F6BEA},
     .sun = 0xF5A800, .moon = 0x8D97AA, .cloud = 0xA9B3C3, .rain = 0x2F6BEA,
+    .toggle_off = 0xCDD3DC, .slider_off = 0xD5DAE3, .knob = 0xFFFFFF, .knob_line = 0xC5CBD5,
     .scrim = 0x1A1F2B, .scrim_opa = LV_OPA_40,
     .id = {
         [UI_ID_HOME] = 0x12151B, [UI_ID_CLOCK] = 0x12151B, [UI_ID_WEATHER] = 0x1F7FD6,

@@ -60,6 +60,10 @@ typedef struct {
     // Weather glyphs.
     uint32_t sun, moon, cloud, rain;
 
+    // Switches and sliders: a switch's track when off, a slider's empty track, the knob on
+    // both, and the knob's edge (drawn on light themes only, where white meets white).
+    uint32_t toggle_off, slider_off, knob, knob_line;
+
     uint32_t scrim;  // behind sheets and dialogs, drawn at scrim_opa
     uint8_t scrim_opa;
 
@@ -111,6 +115,8 @@ extern ui_fonts_t FT;  // the type scale
 #define UI_R_TILE 24  // Home tiles
 #define UI_R_CARD 20  // cards on app pages
 #define UI_R_CHIP 14  // chips, list rows, small buttons
+#define UI_R_THUMB 16  // a small album cover (Home's music tile)
+#define UI_R_ART   28  // the large album cover (Music)
 #define UI_R_FULL LV_RADIUS_CIRCLE
 
 #define UI_PAD_TILE 18  // inside a tile
@@ -119,6 +125,9 @@ extern ui_fonts_t FT;  // the type scale
 #define UI_TAP    48  // smallest touch target
 #define UI_TAP_L  56  // comfortable round button
 #define UI_TAP_XL 72  // hero button (play)
+
+#define UI_RING_W   3  // a selection ring's width (the chosen colour swatch)
+#define UI_RING_PAD 3  // and its gap to what it circles
 
 #define UI_ICON_S 14
 #define UI_ICON_M 24
@@ -137,6 +146,10 @@ extern ui_fonts_t FT;  // the type scale
 #define UI_DUR_SLOW  450  // numbers counting, colour changes
 #define UI_DUR_PULSE 900  // breathing dots (one way)
 #define UI_DUR_PENDING 500  // a request waiting for its answer breathes faster (one way)
+#define UI_DUR_TOGGLE 180  // a switch's knob sliding across
+#define UI_DUR_REVEAL 700  // a chart drawing itself in (GitHub's contribution grid)
+#define UI_DUR_DOTS   420  // "working" dots: each fades in, out, then rests this long
+#define UI_DUR_DOTS_STEP 280  // and starts this long after the one before
 
 // ---- charts ---------------------------------------------------------------------------------
 #define UI_CHART_LINE_W 2  // (UI_CHART_POINTS, how many samples are kept, is the model's: ui_model.h)

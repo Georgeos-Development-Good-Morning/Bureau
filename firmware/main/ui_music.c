@@ -496,7 +496,7 @@ static void build(lv_obj_t *body)
     s_frame = ui_box(body);
     lv_obj_set_pos(s_frame, ART_X, ART_Y);
     lv_obj_set_size(s_frame, ART, ART);
-    lv_obj_set_style_radius(s_frame, 28, 0);
+    lv_obj_set_style_radius(s_frame, UI_R_ART, 0);
     lv_obj_set_style_clip_corner(s_frame, true, 0);
     s_art = lv_image_create(s_frame);
     lv_obj_set_size(s_art, ART, ART);
