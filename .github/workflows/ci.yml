@@ -7,11 +7,13 @@ name: CI
 #
 # Minutes are counted: Linux runs on Blacksmith, Windows on GitHub's own runners (x2). So an
 # automatic run only does the half that changed (the `changes` job below):
-# firmware/ -> the firmware jobs, companion-rs/ -> the Rust companion jobs (Linux 3, Windows 5
-# x2), protocol/ or this file -> both. A push that touches none of them (docs, README) starts
-# nothing. With both halves a run is about 27 minutes of quota: companion-rs 13 (Linux 3,
-# Windows 5 x2), firmware 5, the signed profile 5, host tests 1, the simulator 3. A hand-started
-# run leaves companion-rs out unless its box is ticked.
+# firmware/ -> the firmware jobs, companion-rs/ (the tray app in companion-rs/app/ too) -> the
+# Rust companion jobs, protocol/, PROTOCOL.md or this file -> both. A push that touches none of
+# them (docs, README) starts nothing. With both halves a run is about 22 minutes of quota before
+# the cargo cache is warm: companion-rs 13 (Linux 3, Windows 5 x2; the tray app adds to the
+# Windows job), firmware 5, host tests 1, the simulator 3. The signed-update profile (5 more)
+# is built only for a push to main or by hand with `signed` ticked. A hand-started run leaves
+# companion-rs out unless its box is ticked.
 # Python is installed only inside the ESP-IDF jobs and the firmware signer (ESP-IDF's own tools).
 # The Windows installer is built by `companion-rs/installer/build.sh` (WSL), not here.
 on:
@@ -20,6 +22,7 @@ on:
       - companion-rs/**
       - firmware/**
       - protocol/**
+      - PROTOCOL.md
       - .github/workflows/ci.yml
   push:
     branches: [main]
@@ -27,6 +30,7 @@ on:
       - companion-rs/**
       - firmware/**
       - protocol/**
+      - PROTOCOL.md
       - .github/workflows/ci.yml
   workflow_dispatch:
     inputs:
@@ -39,7 +43,7 @@ on:
         type: boolean
         default: true
       signed:
-        description: Also build the signed-update firmware profile (signed on main only)
+        description: Also build the signed-update firmware profile (signed on main only; automatic runs build it only for a push to main)
         type: boolean
         default: true
 
@@ -78,7 +82,7 @@ jobs:
             echo "no diff for $BASE...$HEAD: testing both halves"
             files=".github/workflows/ci.yml"
           fi
-          both=false; grep -qE '^(protocol/|\.github/workflows/ci\.yml$)' <<<"$files" && both=true
+          both=false; grep -qE '^(protocol/|PROTOCOL\.md$|\.github/workflows/ci\.yml$)' <<<"$files" && both=true
           firmware=$both;  grep -q '^firmware/'  <<<"$files" && firmware=true
           companion_rs=$both; grep -q '^companion-rs/' <<<"$files" && companion_rs=true
           echo "firmware=$firmware companion_rs=$companion_rs"
@@ -93,7 +97,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [blacksmith-4vcpu-ubuntu-2404, windows-2025]
+        include:
+          - os: blacksmith-4vcpu-ubuntu-2404
+            cache_workspaces: companion-rs -> target
+          # Windows also checks the tray app, its own workspace (companion-rs/app, Tauri).
+          - os: windows-2025
+            cache_workspaces: |
+              companion-rs -> target
+              companion-rs/app -> target
     defaults:
       run:
         working-directory: companion-rs
@@ -103,10 +114,26 @@ jobs:
           persist-credentials: false
       # With no arguments rustup installs what rust-toolchain.toml names (1.100.0, rustfmt, clippy).
       - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          workspaces: ${{ matrix.cache_workspaces }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       # The end-to-end tests start the Rust mock board (crates/bureau-mock-board).
       - run: cargo test --workspace -- --include-ignored
+      # The tray app (Bureau.exe), built here with the runner's MSVC toolchain; locally it is
+      # cross-built from WSL for x86_64-pc-windows-gnu (app/win-build.sh). The toolchain file in
+      # companion-rs/ applies (rustup reads it from the working directory). One command a step:
+      # PowerShell would not stop a multi-line step at a failing command.
+      - name: Tray app - fmt
+        if: runner.os == 'Windows'
+        run: cargo fmt --all --check --manifest-path app/Cargo.toml
+      - name: Tray app - clippy
+        if: runner.os == 'Windows'
+        run: cargo clippy --manifest-path app/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Tray app - tests
+        if: runner.os == 'Windows'
+        run: cargo test --manifest-path app/Cargo.toml --workspace
       - name: Raspberry Pi build (aarch64, CLI only)
         if: runner.os == 'Linux'
         env:
@@ -159,6 +186,9 @@ jobs:
       # The Rust TLS test needs cargo; with no arguments rustup installs rust-toolchain.toml's.
       - run: rustup toolchain install
         working-directory: companion-rs
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          workspaces: companion-rs -> target
       - run: firmware/tests/build.sh
         env:
           BUREAU_REQUIRE_CARGO: '1'
@@ -193,10 +223,11 @@ jobs:
 
   firmware-signed:
     # The opt-in signed-update profile (firmware/sdkconfig.signed, docs/SECURITY.md), built
-    # unsigned so it keeps compiling on every branch and pull request. On main (a push, or by
-    # hand with `signed` ticked) the image goes on to firmware-sign. This job never sees the key.
+    # unsigned. To save minutes it runs only for a push to main that changes the firmware, or by
+    # hand with `firmware` and `signed` ticked (on any branch); pull requests don't build it. On
+    # main the image goes on to firmware-sign. This job never sees the key.
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.signed || needs.changes.outputs.firmware == 'true') }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.signed || github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.firmware == 'true') }}
     runs-on: blacksmith-4vcpu-ubuntu-2404
     outputs:
       tag: ${{ steps.version.outputs.tag }}
@@ -257,6 +288,12 @@ jobs:
         if: env.HAS_KEY != 'true'
         run: |
           echo "::notice::No BUREAU_SIGNING_KEY secret - the signed-update profile was built, not signed."
+      - name: Signing key pin
+        # The pin is an independent check that the secret is the expected key. Main's CI warns
+        # without it; the Draft release workflow refuses to sign.
+        if: env.HAS_KEY == 'true' && vars.BUREAU_SIGNING_PUBKEY_SHA256 == ''
+        run: |
+          echo "::warning::BUREAU_SIGNING_PUBKEY_SHA256 is not set, so the signing key is not checked against a pin. Set it to the SHA-256 of the key's DER SubjectPublicKeyInfo: gh variable set BUREAU_SIGNING_PUBKEY_SHA256 --body \"\$(openssl pkey -pubin -in bureau-public.pem -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)\" (docs/SECURITY.md)."
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         if: env.HAS_KEY == 'true'
         with:
@@ -372,7 +409,7 @@ jobs:
               "$signer" sign_data --version 2 --keyfile /work/key.pem --output "/out/$2" /in/bureau.bin
               "$signer" verify_signature --version 2 --keyfile /work/public.pem "/out/$2"
             ' bash "$EXPECTED_PUBKEY_SHA256" bureau-signed.bin
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         if: env.HAS_KEY == 'true'
         with:
           name: firmware-signed

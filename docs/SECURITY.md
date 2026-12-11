@@ -232,8 +232,13 @@ Repository owner setup:
    ```
 
    Both signing jobs log the public-key digest and stop before signing if it
-   differs from the configured value. An unset variable leaves this independent
-   check disabled.
+   differs from the configured value. With the variable unset, the Draft release
+   workflow refuses to sign (it fails with this command); main's CI signs with a
+   warning instead, so its builds keep going.
+
+   ```bash
+   gh variable set BUREAU_SIGNING_PUBKEY_SHA256 --body <the 64-character digest>
+   ```
 
 ### Verified so far (2026-11-25, in a container, no hardware)
 

@@ -1,0 +1,20 @@
+# cargo-deny, advisories only (.github/workflows/audit.yml runs `cargo deny check advisories`
+# weekly on this workspace and on app/, which has its own deny.toml). Licenses, bans and
+# sources are not enforced yet.
+
+[graph]
+# The targets the companion is built for: Windows, Linux and the Raspberry Pi (CLI).
+targets = [
+    "x86_64-pc-windows-msvc",
+    "x86_64-pc-windows-gnu",
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+]
+all-features = true
+
+[advisories]
+# Vulnerabilities always fail. Unmaintained crates fail only when they are our own direct
+# dependencies; deeper in the tree they are someone else's to replace. Yanked: a warning.
+unmaintained = "workspace"
+yanked = "warn"
+ignore = []

@@ -3,6 +3,20 @@
 Last updated 2026-12-10. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## CI and repository settings (2026-12-11, fix/ci-infra)
+
+Not run in CI yet (no run was started from this branch); the YAML parses and `cargo deny` was run locally.
+
+- **Tray app in CI**: the Windows `companion-rs` job now runs `cargo fmt`, `clippy -D warnings` and `cargo test` on `companion-rs/app` (MSVC, natively; locally it is still cross-built for gnu). First time its tests (`app/src-tauri/tests`, including `tray_window.rs`, which starts the real exe) run on a CI runner.
+- **Cargo cache**: `Swatinem/rust-cache` v2.9.3 on both `companion-rs` jobs (Windows also caches `app/target`) and on `firmware-host-tests`.
+- **Signed profile**: `firmware-signed` runs only for a push to `main` that changes the firmware, or by hand with `signed`; pull requests no longer build it (~5 min each).
+- **Path filters**: `PROTOCOL.md` runs both halves, like `protocol/`.
+- **Signing key pin**: the Draft release workflow refuses to sign without `BUREAU_SIGNING_PUBKEY_SHA256` (still unset in the repository: set it before the next release, docs/SECURITY.md); main's CI warns instead.
+- **Pins**: the two remaining `actions/upload-artifact` v4 pins are now v7, like the rest.
+- **Dependabot**: cargo updates for both workspaces (minor/patch grouped, weekly) and action updates, all against `dev`.
+- **Advisories**: new weekly `audit.yml` (`cargo deny check advisories`, cargo-deny 0.22.2 via `EmbarkStudios/cargo-deny-action` v2.1.5) with an advisories-only `deny.toml` per workspace. **It fails today**: `serde_json` 1.0.154 has RUSTSEC-2026-0649, -0650 and -0659 (fixed in ≥ 1.0.157) in both lockfiles; `serde`/`serde_core`/`serde_derive` 1.0.229 are yanked (a warning).
+- **.gitignore**: `.archify/`, `/companion/`. **.gitattributes**: `* text=auto eol=lf` and binary types; the index was already LF, so renormalizing changes no file.
+
 ## The Claude tracker, split (2026-12-11, refactor/claude-tracker-split)
 
 `bureau-core/src/claude_tracker.rs` (2,529 lines) is now the folder `claude_tracker/`. This is a pure move: `Tracker`'s interface, every public item and path (`bureau_core::claude_tracker::{Tracker, ClaudeConfig, Focus, NoFocus, State, Claude, ClaudeFeed, AlertSink, Forecast, forecast, …}`), behaviour, log wording and the state file's format are unchanged.
