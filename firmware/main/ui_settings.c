@@ -12,6 +12,7 @@
 #include "hub_server.h"
 #include "net.h"
 #include "pair.h"
+#include "shopping.h"
 #include "tls_identity.h"
 #include "ui_internal.h"
 #include "ui_setup.h"
@@ -475,8 +476,13 @@ static void unpair_cb(lv_event_t *e)
 static void renew_ok(void *user)
 {
     (void)user;
-    if (!ui_settings_flush() || !tls_identity_renew()) {
-        ui_toast("Could not save the identity change", TK.warn);
+    if (!ui_settings_flush() || !shop_store_flush()) {
+        ui_toast("Could not save the board's settings", TK.warn);
+        pc_refresh();
+        return;
+    }
+    if (!tls_identity_renew()) {
+        ui_toast("Couldn't make a new identity. Restart the board and try again.", TK.warn);
         pc_refresh();
         return;
     }

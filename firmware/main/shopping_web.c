@@ -70,33 +70,50 @@ static bool write_nvs(const char *buf, size_t len)
 
 #define SAVE_DELAY_MS 3000  // edits closer together than this are saved once
 
-static SemaphoreHandle_t s_save_lock;  // guards s_pending
+static SemaphoreHandle_t s_save_lock;  // guards s_pending, s_pending_dirty and s_saved
 static TaskHandle_t s_save_task;
 static char s_pending[SHOP_STORE_MAX];
 static size_t s_pending_len;
+static bool s_pending_dirty;  // s_pending holds a list not yet written
 
-static void save_if_changed(const char *buf, size_t len)
+static bool save_if_changed(const char *buf, size_t len)
 {
-    if (len == s_saved_len && memcmp(buf, s_saved, len) == 0) return;
-    if (write_nvs(buf, len)) {
-        memcpy(s_saved, buf, len);
-        s_saved_len = len;
-    }
+    if (len == s_saved_len && memcmp(buf, s_saved, len) == 0) return true;
+    if (!write_nvs(buf, len)) return false;
+    memcpy(s_saved, buf, len);
+    s_saved_len = len;
+    return true;
+}
+
+// With s_save_lock held: the pending list, written (or kept pending if that failed).
+static bool save_pending_locked(void)
+{
+    if (!s_pending_dirty) return true;
+    bool ok = save_if_changed(s_pending, s_pending_len);
+    if (ok) s_pending_dirty = false;
+    return ok;
 }
 
 static void save_task(void *arg)
 {
-    static char buf[SHOP_STORE_MAX];
     while (true) {
         ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
         vTaskDelay(pdMS_TO_TICKS(SAVE_DELAY_MS));
         ulTaskNotifyTake(pdTRUE, 0);  // edits made meanwhile are in s_pending too
+        // Held while writing, so a flush before a restart can't race this write.
         xSemaphoreTake(s_save_lock, portMAX_DELAY);
-        size_t len = s_pending_len;
-        memcpy(buf, s_pending, len);
+        save_pending_locked();
         xSemaphoreGive(s_save_lock);
-        save_if_changed(buf, len);
     }
+}
+
+bool shop_store_flush(void)
+{
+    if (!s_save_task) return true;  // nothing is ever held back without the task
+    xSemaphoreTake(s_save_lock, portMAX_DELAY);
+    bool ok = save_pending_locked();
+    xSemaphoreGive(s_save_lock);
+    return ok;
 }
 
 // Called by shopping.c with display_lock() held, which also serialises the set-up here.
@@ -123,6 +140,7 @@ void shop_store_save(const char *buf, size_t len)
     xSemaphoreTake(s_save_lock, portMAX_DELAY);
     memcpy(s_pending, buf, len);
     s_pending_len = len;
+    s_pending_dirty = true;
     xSemaphoreGive(s_save_lock);
     xTaskNotifyGive(s_save_task);
 }

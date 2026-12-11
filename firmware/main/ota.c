@@ -35,6 +35,7 @@
 #include "sdkconfig.h"
 #include "psa/crypto.h"
 #include "settings.h"
+#include "shopping.h"
 #include "ui.h"
 
 static const char *TAG = "ota";
@@ -267,8 +268,10 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
     if (esp_ota_end(handle) != ESP_OK) return fail_write(req, HTTPD_400_BAD_REQUEST, INVALID_IMAGE);
     display_lock();
     bool saved = ui_settings_flush();
+    bool list_saved = shop_store_flush();  // the shopping list's last edits, held ~3 s
     display_unlock();
     if (!saved) return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't save board settings");
+    if (!list_saved) return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't save the shopping list");
     if (esp_ota_set_boot_partition(slot) != ESP_OK) {
         return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't switch firmware slot");
     }
