@@ -27,7 +27,7 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 /// dropped the connection on every cover (Python's websockets has no send deadline at all).
 pub const SLOW_LINK_BYTES_PER_S: usize = 8 * 1024;
 /// When a session ends, how long its feeds have to see it and finish (each feed's `end()`)
-/// before their task is aborted.
+/// before their task is aborted. A feed still mid-read then is aborted without `end()`.
 pub const FEEDS_END_GRACE: Duration = Duration::from_secs(1);
 
 /// How long a frame of `len` bytes may take to be accepted before the board counts as lost.

@@ -147,11 +147,14 @@ async fn run_loop(
             // a wedged driver would keep a thread for each.
             // The token and certificate, read once for this attempt and on a blocking thread
             // (a keychain read can block); a new connection reads them again.
-            let creds = link.read_credentials().await;
-            let paired = creds.is_ok();
-            if !assembly.has_stats() && paired {
+            let mut creds = link.read_credentials().await;
+            if !assembly.has_stats() && creds.is_ok() {
                 assembly.set_stats(open_stats().await);
+                // Opening the stats can take up to STATS_OPEN_LIMIT: read again, so a pairing
+                // made meanwhile signs in with its new token, not the one read before.
+                creds = link.read_credentials().await;
             }
+            let paired = creds.is_ok();
             // Unpaired, `connect` fails at once on the credentials: nothing to announce, so the
             // status stays "can't sign in" and the log isn't filled every few seconds.
             if paired {
