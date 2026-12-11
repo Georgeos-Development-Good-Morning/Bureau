@@ -1,6 +1,11 @@
 //! The companion's own update from GitHub Releases: ask first, never silent (selfupdate.py),
 //! with the one thing the Python companion lacked: a pinned publisher.
 //!
+//! This module is what is trusted and how: the signed manifest, its verification, staging and
+//! starting the installer. What the programs ask (skipped version, the check, may this copy
+//! install here) is `companion_update.rs`; the publisher's signing half is `release_signing.rs`,
+//! a dev-only feature the shipped programs don't carry.
+//!
 //! The Python companion verified an Authenticode signer it had no value for, so in practice it
 //! installed nothing (or, with `BUREAU_ALLOW_UNSIGNED_UPDATE`, anything GitHub served). Here the
 //! trust anchor is an Ed25519 public key compiled into the program (`PUBLISHER_KEY`, set at
@@ -37,14 +42,11 @@ pub const MAX_BYTES: usize = 300 * 1024 * 1024;
 pub const MANIFEST_NAME: &str = "release-manifest.json";
 pub const SIGNATURE_NAME: &str = "release-manifest.json.sig";
 pub const MARKER_FILE: &str = "installed.marker";
-pub const STATE_FILE: &str = "update-state.json";
 pub const INSTALLER_ARGS: [&str; 2] = ["/S", "/UPDATE=1"];
 pub const UPDATE_HINT: &str =
     "this copy of Bureau wasn't installed by its installer: update it the way you installed it";
 pub const NO_PUBLISHER: &str = "this build has no release key compiled in (BUREAU_RELEASE_PUBKEY), so it can't check who published an update; download the installer from the release page";
 const MANIFEST_LIMIT: usize = 4096;
-/// `update-state.json` holds one skipped version: anything bigger is not ours.
-const STATE_LIMIT: u64 = 16 * 1024;
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// The publisher's Ed25519 public key (64 hex digits), fixed when this program was built.
@@ -109,43 +111,10 @@ fn plain_name(name: &str) -> bool {
     !name.is_empty() && !name.contains(['/', '\\', ':', '\0']) && name != "." && name != ".."
 }
 
-// ---- state -----------------------------------------------------------------------------
-
-pub fn load_state(dir: &Path) -> Value {
-    crate::text::read_capped(&dir.join(STATE_FILE), STATE_LIMIT)
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .filter(Value::is_object)
-        .unwrap_or_else(|| Value::Object(Default::default()))
-}
-
-pub fn skip_version(dir: &Path, version: &str) -> std::io::Result<()> {
-    let mut state = load_state(dir);
-    state["skipped"] = Value::from(version);
-    atomic::write(&dir.join(STATE_FILE), state.to_string().as_bytes())
-}
-
-// ---- asking GitHub ---------------------------------------------------------------------
-
-/// An Offer when a strictly newer, not skipped release with an installer exists. Downloads
-/// nothing. None when there is nothing to offer.
-pub async fn check(
-    get: &Web,
-    repo: &str,
-    token: &str,
-    current: &str,
-    skipped: Option<&str>,
-) -> Result<Option<Release>, UpdateError> {
-    let offer = match releases::latest(get, repo, token, &is_installer, "installer").await {
-        Ok(o) => o,
-        Err(ReleaseError::NoRelease(_)) => return Ok(None),
-        Err(e) => return Err(e.into()),
-    };
-    if !releases::is_newer(Some(&offer.version), Some(current))
-        || skipped == Some(offer.version.as_str())
-    {
-        return Ok(None);
-    }
-    Ok(Some(offer))
+/// `asset` may be release `tag`'s installer: an installer's name, a plain file name, named for
+/// that tag's version. The one rule for signing (`release_signing`), verifying and installing.
+pub fn usable_installer_name(asset: &str, tag: &str) -> bool {
+    is_installer(asset) && plain_name(asset) && installer_matches_tag(asset, tag)
 }
 
 // ---- the signed manifest ---------------------------------------------------------------
@@ -204,9 +173,8 @@ pub fn verify_manifest(
     if !version_ok
         || !sha_ok
         || size == 0
-        || !plain_name(&asset)
         || releases::parse_version(&tag).is_none()
-        || !installer_matches_tag(&asset, &tag)
+        || !usable_installer_name(&asset, &tag)
     {
         return refuse("the signed release manifest has values that can't be used");
     }
@@ -255,48 +223,6 @@ pub async fn signed_manifest(
         ));
     }
     Ok(m)
-}
-
-// ---- signing (the publisher's side) ---------------------------------------------------
-
-/// A new Ed25519 key: its PKCS#8 private bytes (to keep secret, offline) and the 32-byte public
-/// key to compile in as `BUREAU_RELEASE_PUBKEY` (as hex).
-pub fn generate_key() -> Result<(Vec<u8>, [u8; 32]), UpdateError> {
-    use ring::signature::KeyPair;
-    let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new())
-        .map_err(|_| UpdateError::Refused("couldn't generate a key".into()))?;
-    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref())
-        .map_err(|_| UpdateError::Refused("couldn't read the key just generated".into()))?;
-    let mut public = [0u8; 32];
-    public.copy_from_slice(pair.public_key().as_ref());
-    Ok((pkcs8.as_ref().to_vec(), public))
-}
-
-/// The two files a release needs next to its installer: the manifest and its signature
-/// (base64). `installer` is the file that will be attached; the manifest names it by size and hash.
-pub fn sign_release(
-    pkcs8: &[u8],
-    tag: &str,
-    asset: &str,
-    installer: &[u8],
-) -> Result<(Vec<u8>, String), UpdateError> {
-    let pair = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8)
-        .map_err(|_| UpdateError::Refused("that isn't an Ed25519 private key (PKCS#8)".into()))?;
-    if releases::parse_version(tag).is_none()
-        || !is_installer(asset)
-        || !plain_name(asset)
-        || !installer_matches_tag(asset, tag)
-        || installer.is_empty()
-    {
-        return refuse(
-            "a release needs a version tag (v1.2.3), an installer named Bureau-Setup-<that version>.exe, and the installer's bytes",
-        );
-    }
-    let manifest = serde_json::json!({"v": 1, "tag": tag, "asset": asset, "size": installer.len(), "sha256": sha256_hex(installer)})
-        .to_string()
-        .into_bytes();
-    let signature = crate::tls::base64_encode(pair.sign(&manifest).as_ref());
-    Ok((manifest, signature))
 }
 
 // ---- installing (only after a yes) -----------------------------------------------------
@@ -460,10 +386,7 @@ pub async fn install(
             printable(current, 40)
         ));
     }
-    if !is_installer(&offer.name)
-        || !plain_name(&offer.name)
-        || !installer_matches_tag(&offer.name, &offer.tag)
-    {
+    if !usable_installer_name(&offer.name, &offer.tag) {
         return refuse("bad asset name");
     }
     let manifest = signed_manifest(get, repo, token, key, offer).await?;
@@ -499,7 +422,6 @@ pub async fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tls::hex;
     use crate::web::{WebError, WebGet};
     use ring::signature::{Ed25519KeyPair, KeyPair};
     use std::collections::HashMap;
@@ -524,30 +446,6 @@ mod tests {
 
     fn pubkey(k: &Ed25519KeyPair) -> [u8; 32] {
         k.public_key().as_ref().try_into().unwrap()
-    }
-
-    #[test]
-    fn what_the_publisher_signs_is_what_a_companion_accepts() {
-        let (private, public) = generate_key().unwrap();
-        assert_eq!(
-            parse_key(&hex(&public)),
-            Some(public),
-            "the printed key is the one to compile in"
-        );
-        let (manifest, signature) =
-            sign_release(&private, "v0.4.0", "Bureau-Setup-0.4.0.exe", b"installer").unwrap();
-        let got = verify_manifest(&public, &manifest, &signature).unwrap();
-        assert_eq!(
-            (got.tag.as_str(), got.asset.as_str(), got.size),
-            ("v0.4.0", "Bureau-Setup-0.4.0.exe", 9)
-        );
-        let (_, other_public) = generate_key().unwrap();
-        assert!(verify_manifest(&other_public, &manifest, &signature).is_err());
-        // Nothing unusable gets signed.
-        assert!(sign_release(&private, "latest", "Bureau-Setup-0.4.0.exe", b"x").is_err());
-        assert!(sign_release(&private, "v1.0.0", "evil.exe", b"x").is_err());
-        assert!(sign_release(&private, "v1.0.0", "Bureau-Setup-1.0.0.exe", b"").is_err());
-        assert!(sign_release(b"not a key", "v1.0.0", "Bureau-Setup-1.0.0.exe", b"x").is_err());
     }
 
     #[test]
@@ -744,67 +642,6 @@ mod tests {
         f
     }
 
-    #[tokio::test]
-    async fn only_a_newer_release_that_was_not_skipped_is_offered() {
-        let key = keypair();
-        let f = world(&key, "v0.4.0", b"installer", b"installer");
-        assert!(
-            check(&f.web(), "o/r", "", "0.3.0", None)
-                .await
-                .unwrap()
-                .is_some()
-        );
-        assert!(
-            check(&f.web(), "o/r", "", "0.4.0", None)
-                .await
-                .unwrap()
-                .is_none(),
-            "same version"
-        );
-        assert!(
-            check(&f.web(), "o/r", "", "0.5.0", None)
-                .await
-                .unwrap()
-                .is_none(),
-            "never a downgrade"
-        );
-        assert!(
-            check(&f.web(), "o/r", "", "0.3.0", Some("0.4.0"))
-                .await
-                .unwrap()
-                .is_none(),
-            "skipped"
-        );
-        assert!(
-            check(&f.web(), "o/r", "", "junk", None)
-                .await
-                .unwrap()
-                .is_none(),
-            "unreadable current: no guess"
-        );
-        assert!(
-            check(&Fake::default().web(), "o/r", "", "0.3.0", None)
-                .await
-                .unwrap()
-                .is_none(),
-            "no releases"
-        );
-    }
-
-    #[test]
-    fn a_skipped_version_is_remembered() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(load_state(dir.path()), serde_json::json!({}));
-        skip_version(dir.path(), "0.4.0").unwrap();
-        assert_eq!(load_state(dir.path())["skipped"], "0.4.0");
-        std::fs::write(dir.path().join(STATE_FILE), "[1,2]").unwrap();
-        assert_eq!(
-            load_state(dir.path()),
-            serde_json::json!({}),
-            "garbage is no state"
-        );
-    }
-
     fn installed_exe(dir: &Path) -> PathBuf {
         std::fs::write(dir.join(MARKER_FILE), "").unwrap();
         dir.join("Bureau.exe")
@@ -832,6 +669,13 @@ mod tests {
         }
     }
 
+    /// The release the companion would offer (`companion_update::check` without the version rules).
+    async fn offer(f: &Fake) -> Release {
+        releases::latest(&f.web(), "o/r", "", &is_installer, "installer")
+            .await
+            .unwrap()
+    }
+
     async fn try_install(
         f: &Fake,
         key: Option<&[u8; 32]>,
@@ -839,10 +683,7 @@ mod tests {
         tmp: &Path,
         l: &Launches,
     ) -> Result<PathBuf, UpdateError> {
-        let offer = check(&f.web(), "o/r", "", "0.3.0", None)
-            .await
-            .unwrap()
-            .unwrap();
+        let offer = offer(f).await;
         install(
             &f.web(),
             "o/r",
@@ -1044,10 +885,7 @@ mod tests {
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let offer = check(&f.web(), "o/r", "", "0.3.0", None)
-            .await
-            .unwrap()
-            .unwrap();
+        let offer = offer(&f).await;
         let failing = |_: &Path, _: &[String]| {
             Err::<Option<std::process::Child>, _>(std::io::Error::from(
                 std::io::ErrorKind::PermissionDenied,
@@ -1149,31 +987,12 @@ mod tests {
         }
     }
 
-    #[test]
-    fn the_name_must_fit_the_tag_when_signing_and_when_verifying() {
-        let (private, public) = generate_key().unwrap();
-        // Signing: another version's name, or one that isn't an installer, is refused.
-        assert!(sign_release(&private, "v0.4.0", "Bureau-Setup-0.5.0.exe", b"x").is_err());
-        assert!(sign_release(&private, "v0.4.0", "Bureau-Setup-0.4.0.exe", b"x").is_ok());
-        // Verifying: a manifest signed by the right key but naming another version's installer.
-        let pair = Ed25519KeyPair::from_pkcs8(&private).unwrap();
-        let bytes = manifest_json("v0.4.0", "Bureau-Setup-0.3.0.exe", b"x");
-        let sig = b64(pair.sign(&bytes).as_ref());
-        assert!(matches!(
-            verify_manifest(&public, &bytes, &sig),
-            Err(UpdateError::Refused(_))
-        ));
-    }
-
     #[tokio::test]
     async fn a_release_that_is_not_newer_than_the_running_program_is_never_installed() {
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let offer = check(&f.web(), "o/r", "", "0.3.0", None)
-            .await
-            .unwrap()
-            .unwrap();
+        let offer = offer(&f).await;
         let l = Launches::new();
         for current in ["0.4.0", "0.5.0", "junk"] {
             let e = install(
@@ -1200,10 +1019,7 @@ mod tests {
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let mut offer = check(&f.web(), "o/r", "", "0.3.0", None)
-            .await
-            .unwrap()
-            .unwrap();
+        let mut offer = offer(&f).await;
         offer.name = "Bureau-Setup-9.9.9.exe".into();
         let l = Launches::new();
         let e = install(
@@ -1227,10 +1043,7 @@ mod tests {
     async fn names_from_the_network_are_printed_without_control_characters() {
         let key = keypair();
         let f = world(&key, "v0.4.0", b"installer", b"installer");
-        let mut offer = check(&f.web(), "o/r", "", "0.3.0", None)
-            .await
-            .unwrap()
-            .unwrap();
+        let mut offer = offer(&f).await;
         offer.name = "Bureau-Setup-0.4.0.exe\x1b[31m\nFORGED: ok".into();
         let e = signed_manifest(&f.web(), "o/r", "", &pubkey(&key), &offer)
             .await
@@ -1241,19 +1054,6 @@ mod tests {
             !text.contains(['\x1b', '\n', '\r']),
             "no control character: {text:?}"
         );
-    }
-
-    #[test]
-    fn a_state_file_that_is_too_big_is_not_state() {
-        let dir = tempfile::tempdir().unwrap();
-        let big = format!(
-            "{{\"skipped\":\"0.4.0\",\"pad\":\"{}\"}}",
-            "x".repeat(STATE_LIMIT as usize)
-        );
-        std::fs::write(dir.path().join(STATE_FILE), big).unwrap();
-        assert_eq!(load_state(dir.path()), serde_json::json!({}));
-        std::fs::write(dir.path().join(STATE_FILE), r#"{"skipped":"0.4.0"}"#).unwrap();
-        assert_eq!(load_state(dir.path())["skipped"], "0.4.0");
     }
 
     #[cfg(unix)]

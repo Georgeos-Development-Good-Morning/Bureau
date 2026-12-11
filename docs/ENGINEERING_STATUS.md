@@ -3,6 +3,24 @@
 Last updated 2026-12-10. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Rust companion: one Companion update module (2026-12-05, refactor/companion-update)
+
+Step 4 of the fourth architecture pass (`git log --oneline dev..refactor/companion-update`).
+
+- **Companion update** (`bureau-core/src/companion_update.rs`, GLOSSARY.md "Companion update"): `skipped(dir)` / `skip(dir, version)`; `CompanionUpdate { get, repo, token, dir, current }` with `check()` (the newest Release carrying the installer, strictly newer than `current`, not the skipped version; was `selfupdate::check`'s five arguments plus a copied `load_state(..).get("skipped")` in the CLI and the tray) and `install(offer, &Installer { exe, tmp, key, launch })` (`selfupdate::install`, unchanged, every check kept); `verdict(Facts { installed, publisher_key, elevated }) -> Verdict` (`Offer`, `NotInstalled`, `NoPublisherKey`, `Elevated`, in that ladder order, with `reason()` in the words the CLI printed and `is_failure()` for the exit code; was inline in `bureau-cli/src/self_update.rs`). `Facts::of(&installer)` reads the marker, the compiled-in key and the elevation. `bureau self-update` and the tray only render these; the tray still only looks (no install UI).
+- **One state reader** (`bureau-core/src/update_state.rs`): `read(dir, name)` / `set(dir, name, key, value)` with the one 16 KiB cap, for `update-state.json` (skipped) and `updates-state.json` (declined, `updates::declined`). File names and formats on disk unchanged.
+- **Signing out of the shipped library:** `generate_key` and `sign_release` moved from `selfupdate.rs` to `bureau-core/src/release_signing.rs` behind the `release-signing` feature, enabled only by dev-dependencies (bureau-core's own, so `cargo run -p bureau-core --example release_sign` works as before, and bureau-cli's for its tests); the `bureau` binary and the tray carry only the verifier. The installer-name rule is one function, `selfupdate::usable_installer_name`, used by signing, `verify_manifest` and `install`.
+- `bureau check-update` and `bureau self-update` make the GitHub door one way (`GithubHttp::web()`, error printed once in `github_door`); the tray uses `GithubHttp::web()` too.
+- Tests: the check, skip and ladder in `companion_update`; the state files in `update_state`; the CLI's tests keep the words, the release page filter, the yes/no question and the exit codes (the ladder is driven through `Facts`, not the real OS). Removed CLI tests whose policy is now covered in core: skipped version, not installed, no key (now one table over the three refusals).
+- **Behaviour changes:** none intended. The tray reads the skipped version inside the check (a capped file of a few bytes) rather than on its blocking thread with the config.
+- Checked (2026-12-11): fmt, clippy `-D warnings`, `cargo test --workspace` (WSL); the tray app's
+  clippy for x86_64-pc-windows-gnu. Security review (fable): nothing serious; signature checks,
+  version comparison and downloads unchanged. On its advice the `release_sign` example requires
+  `release-signing`, and `installer/build.sh` refuses to build if a shipped program's normal
+  dependencies switch the feature on (`cargo tree -e features,normal`).
+- Left (pre-existing, low): a skip matches the version string (`0.4` vs `0.4.0`); a signed
+  pre-release re-marked as a release would be offered; the installer is held in memory.
+
 ## Integration reports (2026-12-10, refactor/integration-reports)
 
 Step 3 of the fourth architecture pass.

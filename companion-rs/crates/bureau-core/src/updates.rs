@@ -3,7 +3,7 @@
 //!
 //! Not in stage C: the companion's background offer to the board (updates.py `Updater.run`),
 //! which belongs with the tray in M2. This reads `updates-state.json` (the versions a person
-//! answered "Not now" to) so the two companions agree while both exist, and writes nothing.
+//! answered "Not now" to, through `update_state`) and writes nothing.
 
 use std::path::Path;
 
@@ -11,12 +11,10 @@ use serde_json::Value;
 
 use crate::releases::{self, Release, ReleaseError};
 use crate::text::printable;
+use crate::update_state;
 use crate::web::Web;
 
 pub const ASSET_NAME: &str = "bureau.bin";
-pub const STATE_FILE: &str = "updates-state.json";
-/// The Python companion's state file is a few versions long; more than this isn't it.
-const STATE_LIMIT: u64 = 16 * 1024;
 pub const RELEASES_REPO: &str = "Georgeos-Development-Good-Morning/Bureau";
 
 /// `none` no release, `current`, `declined`, `available`, `failed`.
@@ -49,14 +47,10 @@ pub use crate::config::updates::UpdatesConfig as Settings;
 
 /// Versions answered "Not now" to, by the Python companion's offer.
 pub fn declined(dir: &Path, tag: &str) -> bool {
-    crate::text::read_capped(&dir.join(STATE_FILE), STATE_LIMIT)
-        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
-        .and_then(|v| {
-            v.get("declined")
-                .and_then(Value::as_array)
-                .map(|a| a.iter().any(|t| t == tag))
-        })
-        .unwrap_or(false)
+    update_state::read(dir, update_state::FIRMWARE_FILE)
+        .get("declined")
+        .and_then(Value::as_array)
+        .is_some_and(|a| a.iter().any(|t| t == tag))
 }
 
 /// The newest published release that carries the firmware.
@@ -143,6 +137,7 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::update_state::{FIRMWARE_FILE as STATE_FILE, LIMIT as STATE_LIMIT};
     use crate::web::{WebError, WebGet};
     use std::collections::HashMap;
     use std::sync::Arc;

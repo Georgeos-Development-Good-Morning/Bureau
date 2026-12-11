@@ -139,6 +139,10 @@ _Avoid_: board connection, client, board config
 One running companion on this computer, as both programs start it (`bureau run` and the tray app): given the config folder, what config.toml says and a cancel signal, it takes the one-companion lock, connects, signs in, runs the feeds and reconnects, and reports what it is doing and why (signed in, busy, can't sign in because, stopped because). The programs only show what it reports.
 _Avoid_: daemon, service, main loop, run loop
 
+**Companion update**:
+The companion's own update, as `bureau self-update` and the tray both see it (`bureau-core/src/companion_update.rs`): the version a person skipped, the check (the newest Release carrying the installer, if newer than this program and not skipped), and the verdict on this computer: offer it, or can't install here (not put there by the installer; running elevated), or needs a publisher key compiled in. The programs only put its answers in words; what is trusted and how the installer is verified and started is `selfupdate.rs`. Not the board's firmware update, which the board installs after asking.
+_Avoid_: self-update policy, auto-update, upgrade
+
 **Feed runner**:
 What runs every feed the same way during a session: when to read, when to send, what to do after a failure.
 _Avoid_: scheduler, session loop

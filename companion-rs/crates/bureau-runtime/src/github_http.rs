@@ -80,6 +80,12 @@ impl GithubHttp {
             runtime: tokio::runtime::Handle::try_current().ok(),
         })
     }
+
+    /// The door as the release checks take it (`web::Web`): `bureau check-update`,
+    /// `bureau self-update` and the tray's update check.
+    pub fn web() -> Result<bureau_core::web::Web, String> {
+        Self::new().map(|g| std::sync::Arc::new(g) as bureau_core::web::Web)
+    }
 }
 
 fn failed(e: reqwest::Error) -> WebError {

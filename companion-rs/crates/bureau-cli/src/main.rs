@@ -4,6 +4,7 @@ use bureau_cli::{
     claude_hook, computer_name, console, doctor, firmware, github_token, os_name, pair, self_update,
 };
 use bureau_core::board_info;
+use bureau_core::companion_update::{CompanionUpdate, Facts, Installer};
 use bureau_core::config;
 use bureau_core::link::{self, BoardLink, LinkError, Who};
 use bureau_core::paths::config_dir;
@@ -298,12 +299,8 @@ async fn real_main() -> std::process::ExitCode {
             ))
         }
         Some(Command::CheckUpdate { board_version }) => {
-            let get: bureau_core::web::Web = match bureau_runtime::github_http::GithubHttp::new() {
-                Ok(g) => std::sync::Arc::new(g),
-                Err(e) => {
-                    eprintln!("{e}");
-                    return std::process::ExitCode::FAILURE;
-                }
+            let Some(get) = github_door() else {
+                return std::process::ExitCode::FAILURE;
             };
             let code = firmware::check_update(
                 &dir,
@@ -454,23 +451,35 @@ async fn self_update_command(
     // Never the shared temporary folder: the installer is staged in this user's own data folder.
     let tmp = bureau_core::private::updates_dir();
     let (token, key) = (github_token(), selfupdate::publisher_key());
-    let cx = self_update::Context {
-        dir,
-        repo: &settings.repo,
-        token: &token,
-        current: env!("CARGO_PKG_VERSION"),
+    let Some(get) = github_door() else {
+        return std::process::ExitCode::FAILURE;
+    };
+    let installer = Installer {
         exe: &exe,
         tmp: &tmp,
         key: key.as_ref(),
+        launch: &selfupdate::spawn,
     };
-    let get: bureau_core::web::Web = match bureau_runtime::github_http::GithubHttp::new() {
-        Ok(g) => std::sync::Arc::new(g),
-        Err(e) => {
-            eprintln!("{e}");
-            return std::process::ExitCode::FAILURE;
-        }
+    let cx = self_update::Context {
+        update: CompanionUpdate {
+            get: &get,
+            repo: &settings.repo,
+            token: &token,
+            dir,
+            current: env!("CARGO_PKG_VERSION"),
+        },
+        facts: Facts::of(&installer),
+        installer,
     };
-    exit_code(self_update::run(&cx, check, &get, &selfupdate::spawn, &mut console::Stdio).await)
+    exit_code(self_update::run(&cx, check, &mut console::Stdio).await)
+}
+
+/// The door to GitHub's releases for `check-update` and `self-update`; None (the reason printed)
+/// when it can't be made.
+fn github_door() -> Option<bureau_core::web::Web> {
+    bureau_runtime::github_http::GithubHttp::web()
+        .map_err(|e| eprintln!("{e}"))
+        .ok()
 }
 
 /// Closing politely, but never waiting more than 2 s for the board to answer.

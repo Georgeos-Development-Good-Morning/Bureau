@@ -7,9 +7,17 @@ rust-version.workspace = true
 
 [features]
 testing = []
+# The publisher's side of companion releases (`release_signing`): the dev tool and tests only,
+# never the shipped programs.
+release-signing = []
 
 [lints]
 workspace = true
+
+# The publisher's signing tool: built only with the signing side switched on.
+[[example]]
+name = "release_sign"
+required-features = ["release-signing"]
 
 [dependencies]
 base64 = "0.23.1"
@@ -40,6 +48,6 @@ windows = { version = "0.101.0", features = ["Win32_Foundation", "Win32_Security
 
 [dev-dependencies]
 # Integration tests need `testing` even when this package is tested alone (`-p bureau-core`).
-bureau-core = { path = ".", features = ["testing"] }
+bureau-core = { path = ".", features = ["testing", "release-signing"] }
 tokio = { version = "1.54.1", features = ["test-util"] }
 insta = { version = "=1.43.2", features = ["json"] }

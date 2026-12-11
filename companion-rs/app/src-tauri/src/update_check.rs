@@ -2,16 +2,16 @@
 //! after launch). It only looks: nothing is downloaded or run.
 
 use std::path::Path;
-use std::sync::Arc;
 
+use bureau_core::companion_update::CompanionUpdate;
 use bureau_core::config;
 use bureau_core::releases::Release;
-use bureau_core::selfupdate::{self, UpdateError};
+use bureau_core::selfupdate::UpdateError;
 use bureau_core::status::UpdateView;
 use bureau_core::text::printable;
 use bureau_core::web::Web;
 
-/// The words for what `selfupdate::check` found. Nothing from GitHub is shown unclipped.
+/// The words for what the Companion update's check found. Nothing from GitHub is shown unclipped.
 pub fn update_view(found: Result<Option<Release>, UpdateError>, current: &str) -> UpdateView {
     match found {
         Ok(Some(offer)) => UpdateView {
@@ -44,22 +44,20 @@ pub fn update_view(found: Result<Option<Release>, UpdateError>, current: &str) -
 
 /// Asks GitHub whether a newer installer exists. Only looks: nothing is downloaded or run.
 ///
-/// The files and the keychain are read on a blocking thread, and the HTTP client is made for
-/// this check alone: it and its connections have no reason to outlive it.
+/// The config and the keychain are read on a blocking thread (the skipped version, a few bytes, by
+/// the check itself), and the HTTP client is made for this check alone: it and its connections
+/// have no reason to outlive it.
 pub async fn check_for_update(dir: &Path, current: &'static str) -> UpdateView {
-    let dir = dir.to_path_buf();
+    let owned = dir.to_path_buf();
     // The GitHub token: the repository is private, so its releases need it whether or not
     // config.toml has `[github]` (only the GitHub tab needs that section), the same rule as
     // `bureau check-update` and `bureau self-update` (docs/SECURITY.md).
     let read = tokio::task::spawn_blocking(move || {
-        let cfg = config::load(&dir).map_err(|e| e.to_string())?;
-        let skipped = selfupdate::load_state(&dir)
-            .get("skipped")
-            .and_then(|v| v.as_str().map(str::to_string));
-        Ok::<_, String>((cfg, bureau_runtime::github_token(), skipped))
+        let cfg = config::load(&owned).map_err(|e| e.to_string())?;
+        Ok::<_, String>((cfg, bureau_runtime::github_token()))
     })
     .await;
-    let (cfg, token, skipped) = match read {
+    let (cfg, token) = match read {
         Ok(Ok(read)) => read,
         Ok(Err(e)) => return update_view(Err(UpdateError::Refused(e)), current),
         Err(_) => {
@@ -71,14 +69,18 @@ pub async fn check_for_update(dir: &Path, current: &'static str) -> UpdateView {
         }
     };
     let repo = bureau_core::updates::Settings::from_config(&cfg).repo;
-    let get: Web = match bureau_runtime::github_http::GithubHttp::new() {
-        Ok(g) => Arc::new(g),
+    let get: Web = match bureau_runtime::github_http::GithubHttp::web() {
+        Ok(g) => g,
         Err(e) => return update_view(Err(UpdateError::Refused(e)), current),
     };
-    update_view(
-        selfupdate::check(&get, &repo, &token, current, skipped.as_deref()).await,
+    let update = CompanionUpdate {
+        get: &get,
+        repo: &repo,
+        token: &token,
+        dir,
         current,
-    )
+    };
+    update_view(update.check().await, current)
 }
 
 #[cfg(test)]

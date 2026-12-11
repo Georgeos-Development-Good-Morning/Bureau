@@ -8,6 +8,7 @@ pub mod board_slots;
 pub mod boardhttp;
 pub mod claude;
 pub mod claude_tracker;
+pub mod companion_update;
 pub mod config;
 pub mod config_view;
 pub mod cover;
@@ -29,6 +30,8 @@ pub mod poller;
 pub mod private;
 pub mod protocol;
 pub mod reconnect;
+#[cfg(feature = "release-signing")]
+pub mod release_signing;
 pub mod releases;
 pub mod secrets;
 pub mod selfupdate;
@@ -42,6 +45,7 @@ pub mod testing;
 pub mod text;
 pub mod throttle;
 pub mod tls;
+pub mod update_state;
 pub mod updates;
 pub mod web;
 
