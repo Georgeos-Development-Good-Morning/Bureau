@@ -35,6 +35,9 @@ FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -I../main -Ibuild/c
 # The parsers and checks (main/hub_proto.c) and the route table (main/hub_routes.c; sdkconfig from the sim).
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_hub.c ../main/hub_proto.c ../main/hub_routes.c ../main/perf.c \
     build/cJSON/cJSON.c -lm -o build/test_hub
+# The route table against the handlers of each build: shopping on (the sim's sdkconfig) and off.
+gcc $FLAGS -I../sim/stub test_routes.c ../main/hub_routes.c -o build/test_routes
+gcc $FLAGS -Istub_noshop test_routes.c ../main/hub_routes.c -o build/test_routes_noshop
 # Who may install firmware, and when (main/ota_consent.c: the board's "Allow?" logic).
 gcc $FLAGS -DHUB_HOST_TEST test_ota_consent.c ../main/ota_consent.c ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_ota_consent
@@ -81,6 +84,8 @@ gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_fixtures.c ../main/ui_model.c ../m
 gcc $FLAGS $MBEDTLS_INC -DTLS_IDENTITY_HOST_TEST test_tls_identity.c ../main/tls_identity.c $MBEDTLS_LIB \
     -o build/test_tls_identity
 build/test_hub
+build/test_routes
+build/test_routes_noshop
 build/test_ota_consent
 build/test_security
 build/test_perf

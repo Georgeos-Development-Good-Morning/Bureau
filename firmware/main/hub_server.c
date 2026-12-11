@@ -346,6 +346,11 @@ static bool register_routes(httpd_handle_t server, bool tls)
     for (size_t i = 0; i < HUB_ROUTE_COUNT; i++) {
         const hub_route_t *r = &HUB_ROUTES[i];
         if (!route_served(r, tls)) continue;
+        if (!HANDLERS[r->handler]) {  // a row for a feature this build left out (test_routes.c)
+            ESP_LOGE(TAG, "%s has no handler in this build: not served", r->path);
+            ok = false;
+            continue;
+        }
         httpd_uri_t uri = {.uri = r->path, .method = r->post ? HTTP_POST : HTTP_GET, .handler = route_dispatch,
                            .user_ctx = (void *)r};
         if (r->websocket) {
