@@ -70,7 +70,7 @@ cargo test --workspace -- --include-ignored   # + the tests that need a device o
 
 # Tray app (its own workspace, companion-rs/app; Windows only, cross-built in WSL, docs/adr/0006-tauri-build.md)
 cd companion-rs && cargo fmt --all --check --manifest-path app/Cargo.toml
-cargo clippy --manifest-path app/src-tauri/Cargo.toml --target x86_64-pc-windows-gnu -- -D warnings
+cargo clippy --manifest-path app/Cargo.toml --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
 app/win-build.sh     # Bureau.exe and its test exes in target/win/app/; run each app-*.exe from Windows there
 
 # Firmware host tests (parsers, the hub session, the model, example messages; fuzzing, ASan/UBSan)
@@ -103,7 +103,7 @@ half that changed:
 (inputs: `companion_rs` (off unless set), `firmware`, `signed`; `signed` builds that profile on any
 branch, but only `main` signs it). `.github/workflows/audit.yml` runs `cargo deny check advisories`
 on both Cargo.lock files every Monday (and by hand); each workspace's `deny.toml` checks advisories
-only. Dependabot proposes action and cargo updates against `dev`. Jobs that fail within seconds with no
+only. Dependabot proposes action and cargo version updates against `dev` (security updates go to `main`). Jobs that fail within seconds with no
 steps were refused by the account's billing, not by the code: say so, don't retry.
 
 On a network that blocks `dl.espressif.com` / the component registry, install
