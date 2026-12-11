@@ -271,7 +271,7 @@ impl SettingsView {
                     ("board", "tls_port") => Value::from(cfg.board.tls_port),
                     // as the companion reads them (`config::updates`, `config::github`)
                     ("updates", "firmware") => Value::from(cfg.updates().firmware),
-                    // the Claude tracker is on only for a boolean `true` (claude_tracker.rs)
+                    // the Claude tracker is on only for a boolean `true` (claude_tracker/mod.rs)
                     ("claude", "enabled") => Value::from(
                         cfg.rest
                             .get(table)

@@ -1,0 +1,886 @@
+//! What each AI agent session is doing, and Claude's plan usage (providers/common/claude.py
+//! `ClaudeTracker`). The hooks (`claude.rs`) drop small files in a spool folder; this drains it
+//! once a second and keeps a state per session:
+//!
+//! ```text
+//! UserPromptSubmit                                     -> working
+//! PermissionRequest / Notification(permission_prompt)  -> permission (detail: tool name)
+//! PermissionRequest(AskUserQuestion) / Notification(elicitation_dialog) -> question
+//! PostToolUse (after a permission or question)         -> working
+//! Notification(idle_prompt)                            -> input
+//! Stop                                                 -> done (dropped after 10 min)
+//! SessionEnd                                           -> removed
+//! ```
+//!
+//! A session that has only started (no prompt yet) isn't shown. Sessions with no event for 30
+//! minutes are dropped (a session waiting for you, 8 hours). Spool files are distrusted: bigger
+//! than 4 KB, malformed, from the future or older than 30 minutes, they are ignored, and every
+//! file is deleted once read. The sessions are also kept in `claude-state.json` (the Python
+//! companion's file, in its format) so a restart doesn't forget a session that is waiting.
+//!
+//! Unlike Python this keeps at most `MAX_TRACKED` sessions (a flood of made-up session ids from
+//! the spool can't make the companion grow without bound) and reads the state file at most
+//! `STATE_MAX_BYTES` deep.
+//!
+//! Not ported yet: the token totals (`claude_tokens.py`) and the extra usage source (omp).
+//!
+//! Here: the public surface (`Tracker`, its config, `Focus`, `Claude`, `ClaudeFeed`) and what the
+//! board is sent. The sessions (spool, state machine, alerts, the terminal in front) are in
+//! `sessions`, the plan usage's pace and forecast in `usage`, the state file in `store`.
+
+use std::collections::{BTreeMap, HashMap};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use serde_json::{Map, Value, json};
+
+use crate::actions::ActionError;
+use crate::claude::{WINDOWS, Window, refuse_link, spool_dir};
+use crate::feed::{Feed, Payload, Policy};
+use crate::protocol::Welcome;
+
+/// Rows on the board.
+pub const MAX_SESSIONS: usize = 4;
+/// Spool files read per drain.
+pub const MAX_PER_TICK: usize = 200;
+/// Beyond this, the oldest are deleted unread.
+pub const MAX_SPOOL_FILES: usize = 2000;
+pub const DONE_TTL_S: f64 = 10.0 * 60.0;
+/// A session waiting for you stays this long without an event.
+pub const IDLE_MAX_AGE_S: f64 = 8.0 * 3600.0;
+/// A light alert for a wait older than this (replayed) is skipped.
+pub const ALERT_FRESH_S: f64 = 60.0;
+pub const RESEND_S: f64 = 60.0;
+/// Clock skew allowed for an event's timestamp.
+pub const FUTURE_SLACK_S: f64 = 300.0;
+pub const PRUNE_EVERY_S: f64 = 60.0;
+/// Sessions kept at all; beyond it the one longest silent is let go (a session with nothing to
+/// show first).
+pub const MAX_TRACKED: usize = 256;
+pub const STATE_MAX_BYTES: u64 = 1 << 20;
+const MAX_ALERTS: usize = 256;
+pub const DEFAULT_AGENT: &str = "Claude";
+/// Two usage alerts are at least this far apart (reading time), however the window's reset time
+/// moves: a reading that alternates between two reset times must not make the lights flash again
+/// and again.
+pub const USAGE_ALERT_GAP_S: f64 = 20.0;
+/// The same session's terminal is raised at most this often (a board that asks every second
+/// could otherwise land keystrokes meant for a permission prompt).
+pub const SHOW_GAP: Duration = Duration::from_secs(5);
+pub const MODEL_WINDOW: &str = "seven_day_model";
+
+mod sessions;
+mod store;
+#[cfg(test)]
+mod test_support;
+mod usage;
+
+pub use sessions::State;
+pub use usage::{Forecast, forecast};
+
+use sessions::Session;
+
+/// Which terminal window a session is in: for "Show on PC" and for noticing that you are
+/// already looking at it. The real one is Windows only; elsewhere nothing is available.
+pub trait Focus: Send + Sync {
+    fn available(&self) -> bool;
+    /// The process that owns the window in front.
+    fn foreground_pid(&self) -> Option<u32>;
+    /// Is `pid` still the process the hook saw (same creation time)?
+    fn matches_process(&self, pid: u32, times: &BTreeMap<String, u64>) -> bool;
+    /// The real thing only believes a process id that has a recorded creation time.
+    fn needs_times(&self) -> bool {
+        true
+    }
+    /// Brings the terminal window of a process chain to the front. Blocking.
+    fn show(&self, pids: &[u32], times: &BTreeMap<String, u64>) -> Result<(), ActionError>;
+}
+
+/// No window support: no "Show" button, and the foreground check never clears anything.
+pub struct NoFocus;
+
+impl Focus for NoFocus {
+    fn available(&self) -> bool {
+        false
+    }
+    fn foreground_pid(&self) -> Option<u32> {
+        None
+    }
+    fn matches_process(&self, _pid: u32, _times: &BTreeMap<String, u64>) -> bool {
+        false
+    }
+    fn show(&self, _pids: &[u32], _times: &BTreeMap<String, u64>) -> Result<(), ActionError> {
+        Err(ActionError::new("not supported"))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ClaudeConfig {
+    pub enabled: bool,
+    pub spool: PathBuf,
+    /// Where sessions and usage are kept between restarts; None: in memory only.
+    pub state: Option<PathBuf>,
+    /// When a session starts needing you, these lights change colour for 5 s (`flash_on`: for
+    /// which states).
+    pub flash_lights: Vec<String>,
+    pub flash_on: Vec<State>,
+    /// The current session (5-hour window) reaching this % flashes them red, once per window;
+    /// 0: never.
+    pub usage_alert_pct: u32,
+    /// A finished turn flashes the lights only if still waiting this many seconds later and
+    /// its terminal isn't in front; permission requests and questions flash at once.
+    pub done_delay_s: f64,
+}
+
+impl ClaudeConfig {
+    pub const DEFAULT_DONE_DELAY_S: f64 = 30.0;
+
+    pub fn new(spool: PathBuf) -> Self {
+        Self {
+            enabled: true,
+            spool,
+            state: None,
+            flash_lights: Vec::new(),
+            flash_on: vec![State::Permission, State::Question, State::Input],
+            usage_alert_pct: 0,
+            done_delay_s: Self::DEFAULT_DONE_DELAY_S,
+        }
+    }
+
+    /// The `[claude]` table of config.toml, read as config.py does. `dir` is the config folder.
+    pub fn from_config(rest: &toml::Table, dir: &Path) -> Self {
+        let mut cfg = Self::new(spool_dir(dir));
+        let table = rest.get("claude").and_then(toml::Value::as_table);
+        let Some(table) = table.filter(|t| t.get("enabled") == Some(&toml::Value::Boolean(true)))
+        else {
+            cfg.enabled = false;
+            return cfg;
+        };
+        cfg.state = Some(dir.join("claude-state.json"));
+        cfg.flash_lights = match table.get("flash_lights") {
+            Some(toml::Value::String(s)) if !s.is_empty() => vec![s.clone()], // "desk" means ["desk"]
+            Some(toml::Value::Array(a)) => a
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            _ => Vec::new(),
+        };
+        if let Some(v) = table.get("flash_on") {
+            cfg.flash_on = v
+                .as_array()
+                .map(|a| a.iter().filter_map(|s| s.as_str()).collect::<Vec<_>>())
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(State::parse)
+                .filter(|s| matches!(s, State::Permission | State::Question | State::Input))
+                .collect();
+        }
+        if !cfg.flash_lights.is_empty() {
+            let pct = match table.get("usage_alert_pct") {
+                Some(toml::Value::Integer(n)) => *n,
+                Some(toml::Value::Float(f)) if f.is_finite() => f.trunc() as i64,
+                _ => 90,
+            };
+            cfg.usage_alert_pct = pct.clamp(0, 100) as u32;
+        }
+        cfg.done_delay_s = match table.get("done_delay_s") {
+            Some(toml::Value::Integer(n)) => (*n as f64).clamp(0.0, 3600.0),
+            Some(toml::Value::Float(f)) if f.is_finite() => f.clamp(0.0, 3600.0),
+            _ => Self::DEFAULT_DONE_DELAY_S,
+        };
+        cfg
+    }
+}
+
+pub struct Tracker {
+    config: ClaudeConfig,
+    focus: Arc<dyn Focus>,
+    sessions: HashMap<String, Session>,
+    /// The plan-wide windows.
+    usage: Vec<(String, Window)>,
+    usage_ts: f64,
+    /// A weekly limit on one model: only another source reports it, kept on its own.
+    model_usage: Option<(Window, String)>,
+    model_ts: f64,
+    last_event: Option<f64>,
+    started: bool,
+    last_sig: Option<String>,
+    last_sent: f64,
+    last_prune: f64,
+    /// (session, state, when) that started needing you.
+    alerts: Vec<(String, State, f64)>,
+    usage_alert: bool,
+    usage_alerted_for: Option<f64>,
+    /// When (reading time) the last usage alert was raised; not kept between restarts.
+    usage_alert_ts: Option<f64>,
+    hist: HashMap<String, Vec<(f64, f64, f64)>>,
+}
+
+impl Tracker {
+    pub fn new(config: ClaudeConfig, focus: Arc<dyn Focus>) -> Self {
+        Self {
+            config,
+            focus,
+            sessions: HashMap::new(),
+            usage: Vec::new(),
+            usage_ts: 0.0,
+            model_usage: None,
+            model_ts: 0.0,
+            last_event: None,
+            started: false,
+            last_sig: None,
+            last_sent: 0.0,
+            last_prune: f64::NEG_INFINITY,
+            alerts: Vec::new(),
+            usage_alert: false,
+            usage_alerted_for: None,
+            usage_alert_ts: None,
+            hist: HashMap::new(),
+        }
+    }
+
+    pub fn capabilities(&self) -> Vec<&'static str> {
+        if self.config.enabled {
+            vec!["claude"]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn spool(&self) -> &Path {
+        &self.config.spool
+    }
+
+    /// Makes the spool folder (owner-only) so the hooks start writing, and picks up the
+    /// sessions and usage the companion knew before it restarted.
+    pub fn start(&mut self) -> std::io::Result<()> {
+        self.started = true;
+        let spool = &self.config.spool;
+        refuse_link(spool)?;
+        if !spool.exists() {
+            if let Err(e) = crate::private::create_private_dir(spool)
+                && !spool.is_dir()
+            {
+                return Err(e);
+            }
+            refuse_link(spool)?;
+        }
+        self.load_state();
+        Ok(())
+    }
+
+    // ---- payload ------------------------------------------------------------------
+    /// The `claude` message's data, per PROTOCOL.md.
+    pub fn payload(&self, now: f64) -> Payload {
+        let mut shown: Vec<(State, &Session)> = self
+            .sessions
+            .values()
+            .filter(|s| s.state.is_some())
+            .map(|s| (self.shown_state(s), s))
+            .collect();
+        // Most urgent state first; waiting ones longest-waiting first, the others newest first.
+        shown.sort_by(|a, b| {
+            let key = |(state, s): &(State, &Session)| {
+                let since = if state.rank() <= State::Input.rank() {
+                    s.since
+                } else {
+                    -s.since
+                };
+                (state.rank(), since)
+            };
+            let (ka, kb) = (key(a), key(b));
+            ka.0.cmp(&kb.0)
+                .then(ka.1.partial_cmp(&kb.1).unwrap_or(std::cmp::Ordering::Equal))
+                .then_with(|| a.1.id.cmp(&b.1.id))
+        });
+        let mut sessions = Vec::new();
+        for (state, s) in shown.into_iter().take(MAX_SESSIONS) {
+            let mut row = Map::new();
+            row.insert("id".into(), s.id.clone().into());
+            row.insert(
+                "agent".into(),
+                s.agent
+                    .clone()
+                    .unwrap_or_else(|| DEFAULT_AGENT.into())
+                    .into(),
+            );
+            if let Some(p) = &s.project {
+                row.insert("project".into(), p.clone().into());
+            }
+            row.insert("state".into(), state.as_str().into());
+            if state == State::Permission
+                && let Some(d) = &s.detail
+            {
+                row.insert("detail".into(), d.clone().into());
+            }
+            row.insert("age_s".into(), age(now - s.since).into());
+            if self.can_show(s) {
+                row.insert("can_show".into(), true.into()); // "Show on PC" can find its window
+            }
+            sessions.push(Value::Object(row));
+        }
+        let mut data = Map::new();
+        let mut usage = Map::new();
+        for window in WINDOWS {
+            let Some((_, w)) = self.usage.iter().find(|(k, _)| k == window) else {
+                continue;
+            };
+            if w.resets_at > now {
+                let mut entry = Map::new();
+                entry.insert("pct".into(), (w.pct.round_ties_even() as i64).into());
+                entry.insert("resets_in_s".into(), ((w.resets_at - now) as i64).into());
+                self.add_pace(&mut entry, window, w, now);
+                usage.insert(window.into(), Value::Object(entry));
+            }
+        }
+        let plan_known = !usage.is_empty();
+        if let Some((m, label)) = &self.model_usage
+            && m.resets_at > now
+            && !label.is_empty()
+        {
+            usage.insert(
+                MODEL_WINDOW.into(),
+                json!({"label": label, "pct": m.pct.round_ties_even() as i64,
+                       "resets_in_s": (m.resets_at - now) as i64}),
+            );
+        }
+        if !usage.is_empty() {
+            let since = if plan_known {
+                self.usage_ts
+            } else {
+                self.model_ts
+            };
+            usage.insert("age_s".into(), age(now - since).into());
+            data.insert("usage".into(), Value::Object(usage));
+        }
+        data.insert("sessions".into(), Value::Array(sessions));
+        data
+    }
+
+    /// The payload minus the ever-changing ages, to tell a real change from time passing.
+    fn signature(data: &Payload) -> String {
+        let usage: Value = data
+            .get("usage")
+            .and_then(Value::as_object)
+            .map(|u| {
+                Value::Object(
+                    u.iter()
+                        .filter(|(k, _)| k.as_str() != "age_s")
+                        .map(|(k, v)| (k.clone(), v.get("pct").cloned().unwrap_or(Value::Null)))
+                        .collect(),
+                )
+            })
+            .unwrap_or_else(|| json!({}));
+        let rows: Vec<Value> = data["sessions"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .map(|r| {
+                        Value::Object(
+                            r.as_object()
+                                .into_iter()
+                                .flatten()
+                                .filter(|(k, _)| k.as_str() != "age_s")
+                                .map(|(k, v)| (k.clone(), v.clone()))
+                                .collect(),
+                        )
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        json!([usage, rows]).to_string()
+    }
+
+    /// Blocking (local files). The payload to send now, or None when nothing changed and the
+    /// last one went out less than a minute ago.
+    pub fn update(&mut self, now: f64) -> Option<Payload> {
+        if !self.started
+            && let Err(e) = self.start()
+        {
+            tracing::debug!("claude spool: {:?}", e.kind());
+        }
+        self.drain(now, true);
+        self.expire(now);
+        self.check_focus();
+        let data = self.payload(now);
+        let sig = Self::signature(&data);
+        if self.last_sig.as_deref() == Some(sig.as_str()) && now - self.last_sent < RESEND_S {
+            return None;
+        }
+        self.last_sig = Some(sig);
+        self.last_sent = now;
+        self.save_state(); // something changed: a restart picks up from here
+        Some(data)
+    }
+
+    /// A new connection: the next `update` sends whatever the state is.
+    pub fn resend(&mut self) {
+        self.last_sig = None;
+    }
+
+    /// For `bureau doctor`: how the spool looks, without consuming it.
+    pub fn doctor(&self, now: f64) -> Vec<(&'static str, String)> {
+        let mut out = vec![(
+            "spool exists",
+            if self.config.spool.is_dir() {
+                "yes"
+            } else {
+                "no"
+            }
+            .to_string(),
+        )];
+        if !self.config.spool.is_dir() {
+            return out;
+        }
+        let mut peek = Tracker::new(self.config.clone(), Arc::new(NoFocus));
+        peek.config.state = None;
+        peek.drain(now, false);
+        peek.expire(now);
+        let pending = fs::read_dir(&self.config.spool)
+            .map(|d| {
+                d.flatten()
+                    .filter(|e| e.file_name().to_string_lossy().ends_with(".json"))
+                    .count()
+            })
+            .unwrap_or(0);
+        out.push(("pending events", pending.to_string()));
+        out.push((
+            "last event",
+            peek.last_event
+                .map_or("none in the last 30 min".to_string(), |t| {
+                    format!("{} s ago", (now - t).max(0.0) as i64)
+                }),
+        ));
+        let data = peek.payload(now);
+        out.push((
+            "sessions",
+            data["sessions"].as_array().map_or(0, Vec::len).to_string(),
+        ));
+        out.push(("usage known", data.contains_key("usage").to_string()));
+        out
+    }
+}
+
+fn age(seconds: f64) -> i64 {
+    (seconds as i64).max(0)
+}
+
+/// The tracker shared by the feed (once a second) and the `agent` action.
+pub struct Claude {
+    tracker: Mutex<Tracker>,
+    focus: Arc<dyn Focus>,
+    enabled: bool,
+    /// When each session was last shown (only sessions this tracker knows get an entry).
+    shown: Mutex<HashMap<String, Instant>>,
+}
+
+impl Claude {
+    pub fn new(config: ClaudeConfig, focus: Arc<dyn Focus>) -> Self {
+        Self {
+            enabled: config.enabled,
+            tracker: Mutex::new(Tracker::new(config, focus.clone())),
+            focus,
+            shown: Mutex::default(),
+        }
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.enabled
+    }
+
+    pub fn lock(&self) -> MutexGuard<'_, Tracker> {
+        self.tracker.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Makes the spool folder now, so the hooks write from the first moment.
+    pub fn start(&self) {
+        if let Err(e) = self.lock().start() {
+            tracing::warn!("couldn't prepare the claude spool folder: {:?}", e.kind());
+        }
+    }
+
+    /// "Show on PC". Blocking. The window is found from the process ids this session's own hooks
+    /// recorded, never from anything the board sent (it names only the session).
+    pub fn show(&self, sid: &str) -> Result<(), ActionError> {
+        self.show_at(sid, Instant::now())
+    }
+
+    /// `show` at a given moment. The same session is shown at most once per `SHOW_GAP`: "too
+    /// soon" otherwise.
+    fn show_at(&self, sid: &str, now: Instant) -> Result<(), ActionError> {
+        let (pids, times) = self.lock().show_target(sid)?;
+        {
+            let mut shown = self.shown.lock().unwrap_or_else(|e| e.into_inner());
+            if shown
+                .get(sid)
+                .is_some_and(|t| now.saturating_duration_since(*t) < SHOW_GAP)
+            {
+                return Err(ActionError::new("too soon"));
+            }
+            shown.retain(|_, t| now.saturating_duration_since(*t) < SHOW_GAP);
+            shown.insert(sid.to_string(), now);
+        }
+        // Not under the lock: raising a window can take a moment.
+        self.focus.show(&pids, &times)
+    }
+}
+
+/// Hands each round's alerts on: `(session, state)` pairs and whether the usage line was reached.
+pub type AlertSink = Arc<dyn Fn(&[(String, State)], bool) + Send + Sync>;
+
+/// Agent sessions and usage. Local files only, so every second; the tracker returns nothing
+/// when there is nothing new (feeds.py `ClaudeFeed`). Each round also hands its alerts on.
+pub struct ClaudeFeed {
+    claude: Arc<Claude>,
+    alert: Option<AlertSink>,
+}
+
+impl ClaudeFeed {
+    pub fn new(claude: Arc<Claude>, alert: Option<AlertSink>) -> Self {
+        Self { claude, alert }
+    }
+}
+
+impl Feed for ClaudeFeed {
+    fn name(&self) -> &'static str {
+        "claude"
+    }
+
+    fn policy(&self) -> Policy {
+        Policy {
+            always: true,
+            ..Policy::new(Duration::from_secs(1))
+        }
+    }
+
+    fn capabilities(&self) -> Vec<&'static str> {
+        self.claude.lock().capabilities()
+    }
+
+    fn begin(&mut self, _welcome: &Welcome) {
+        self.claude.lock().resend();
+    }
+
+    fn read(&mut self) -> Result<Option<Payload>, String> {
+        Ok(self.claude.lock().update(crate::claude::now_seconds()))
+    }
+
+    fn after(&mut self) -> Vec<crate::feed::Outgoing> {
+        let (alerts, usage) = {
+            let mut t = self.claude.lock();
+            let now = crate::claude::now_seconds();
+            (t.take_alerts(now), t.take_usage_alert())
+        };
+        if let Some(sink) = &self.alert {
+            let alerts: Vec<(String, State)> = alerts;
+            sink(&alerts, usage);
+        }
+        Vec::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::test_support::*;
+    use super::*;
+    use crate::claude::{Chain, Event};
+
+    #[test]
+    fn urgent_sessions_come_first_and_only_four_are_shown() {
+        let mut t = tracker(Path::new("."));
+        let add = |t: &mut Tracker, sid: &str, name: &str, ts: f64, tool: Option<&str>| {
+            t.apply(&Event {
+                ts,
+                event: name.into(),
+                session: Some(sid.into()),
+                tool: tool.map(Into::into),
+                ..Event::default()
+            });
+        };
+        add(&mut t, "aaaaaaa1", "UserPromptSubmit", T0, None);
+        add(&mut t, "aaaaaaa2", "UserPromptSubmit", T0 + 1.0, None);
+        add(&mut t, "aaaaaaa3", "Stop", T0 + 2.0, None);
+        add(
+            &mut t,
+            "aaaaaaa4",
+            "PermissionRequest",
+            T0 + 3.0,
+            Some("Bash"),
+        );
+        add(
+            &mut t,
+            "aaaaaaa5",
+            "PermissionRequest",
+            T0 + 4.0,
+            Some("AskUserQuestion"),
+        );
+        let ids: Vec<String> = rows(&t, T0 + 5.0)
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().into())
+            .collect();
+        // permission, question, then working newest first; the done one is cut
+        assert_eq!(ids, ["aaaaaaa4", "aaaaaaa5", "aaaaaaa2", "aaaaaaa1"]);
+    }
+
+    #[test]
+    fn nothing_new_is_sent_only_once_a_minute() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = tracker(dir.path());
+        assert_eq!(
+            t.update(T0).map(Value::Object),
+            Some(json!({"sessions": []}))
+        );
+        assert!(t.update(T0 + 1.0).is_none());
+        emit(dir.path(), "UserPromptSubmit", T0 + 2.0, json!({}));
+        assert_eq!(
+            t.update(T0 + 2.0).unwrap()["sessions"][0]["state"],
+            "working"
+        );
+        assert!(t.update(T0 + 3.0).is_none(), "only the age changed");
+        assert!(t.update(T0 + 62.0).is_some(), "a minute since the last one");
+        t.resend();
+        assert!(t.update(T0 + 63.0).is_some(), "a new connection");
+    }
+
+    #[test]
+    fn the_tracker_makes_a_private_spool() {
+        let dir = tempfile::tempdir().unwrap();
+        let spool = dir.path().join("s");
+        let mut t = tracker(&spool);
+        assert!(t.update(T0).is_some());
+        assert!(spool.is_dir());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&spool).unwrap().permissions().mode() & 0o077,
+                0
+            );
+        }
+    }
+
+    #[test]
+    fn the_same_session_is_shown_at_most_once_every_five_seconds() {
+        let focus = FakeFocus::new();
+        let mut cfg = config(Path::new("."));
+        cfg.state = None;
+        let claude = Claude::new(cfg, focus.clone());
+        {
+            let mut t = claude.lock();
+            for sid in [SID, "aaaaaaa2"] {
+                t.apply(&Event {
+                    session: Some(sid.into()),
+                    pids: Some(vec![10]),
+                    ..ev("PermissionRequest", T0, |e| e.tool = Some("Bash".into()))
+                });
+            }
+        }
+        let t0 = Instant::now();
+        assert_eq!(claude.show_at(SID, t0), Ok(()));
+        assert_eq!(
+            claude.show_at(SID, t0 + Duration::from_secs(1)),
+            Err(ActionError::new("too soon"))
+        );
+        assert_eq!(
+            claude.show_at(SID, t0 + Duration::from_millis(4999)),
+            Err(ActionError::new("too soon")),
+            "asking again does not extend the wait"
+        );
+        assert_eq!(
+            claude.show_at("aaaaaaa2", t0 + Duration::from_secs(1)),
+            Ok(()),
+            "another session is independent"
+        );
+        assert_eq!(claude.show_at(SID, t0 + Duration::from_secs(5)), Ok(()));
+        assert_eq!(focus.shown.lock().unwrap().len(), 3);
+        assert_eq!(
+            claude.show_at("deadbeef", t0),
+            Err(ActionError::new("unknown id")),
+            "unknown ids leave no entry"
+        );
+        assert_eq!(claude.shown.lock().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn show_looks_the_session_up_and_hands_its_windows_to_the_focus() {
+        let focus = FakeFocus::new();
+        let mut cfg = config(Path::new("."));
+        cfg.state = None;
+        let claude = Claude::new(cfg, focus.clone());
+        {
+            let mut t = claude.lock();
+            t.apply(&ev("PermissionRequest", T0, |e| {
+                e.tool = Some("Bash".into());
+                e.pids = Some(vec![10, 20, 30]);
+            }));
+            t.apply(&Event {
+                session: Some("aaaaaaa2".into()),
+                tool: Some("Bash".into()),
+                ..ev("PermissionRequest", T0, |_| {}) // no pids recorded
+            });
+        }
+        assert_eq!(claude.show(SID), Ok(()));
+        assert_eq!(*focus.shown.lock().unwrap(), [vec![10, 20, 30]]);
+        assert_eq!(claude.show("deadbeef"), Err(ActionError::new("unknown id")));
+        assert_eq!(
+            claude.show("aaaaaaa2"),
+            Err(ActionError::new("not supported"))
+        );
+        // malformed ids never reach the table
+        for bad in [
+            "",
+            "1E98F4C7",
+            "1e98f4c7-aaaa",
+            "../../x",
+            "1e98f4c",
+            " 1e98f4c7",
+        ] {
+            assert_eq!(
+                claude.show(bad),
+                Err(ActionError::new("unknown id")),
+                "{bad:?}"
+            );
+        }
+        assert_eq!(focus.shown.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn what_focus_refuses_reaches_the_board() {
+        let focus = Arc::new(FakeFocus {
+            front: Mutex::new(None),
+            can: true,
+            shown: Mutex::default(),
+            result: Err(ActionError::new("not found")),
+        });
+        let claude = Claude::new(config(Path::new(".")), focus);
+        claude
+            .lock()
+            .apply(&ev("Stop", T0, |e| e.pids = Some(vec![5])));
+        assert_eq!(claude.show(SID), Err(ActionError::new("not found")));
+    }
+
+    fn cfg_of(text: &str) -> ClaudeConfig {
+        let table: toml::Table = text.parse().unwrap();
+        ClaudeConfig::from_config(&table, Path::new("/cfg"))
+    }
+
+    #[test]
+    fn the_config_section_is_read_as_python_reads_it() {
+        let off = cfg_of("");
+        assert!(!off.enabled && off.state.is_none());
+        assert!(
+            !cfg_of("[claude]\nenabled = \"yes\"\n").enabled,
+            "only true turns it on"
+        );
+        let on = cfg_of("[claude]\nenabled = true\n");
+        assert!(on.enabled);
+        assert_eq!(on.spool, Path::new("/cfg").join("claude-spool"));
+        assert_eq!(on.state, Some(Path::new("/cfg").join("claude-state.json")));
+        assert_eq!(
+            (on.usage_alert_pct, on.done_delay_s),
+            (0, 30.0),
+            "no lights: no usage alert"
+        );
+        assert_eq!(
+            on.flash_on,
+            [State::Permission, State::Question, State::Input]
+        );
+
+        let full = cfg_of(
+            "[claude]\nenabled = true\nflash_lights = \"desk\"\nflash_on = [\"input\", \"nonsense\", \"done\"]\n\
+             done_delay_s = 99999\n",
+        );
+        assert_eq!(full.flash_lights, ["desk"]);
+        assert_eq!(full.flash_on, [State::Input]);
+        assert_eq!((full.usage_alert_pct, full.done_delay_s), (90, 3600.0));
+        let some = cfg_of(
+            "[claude]\nenabled = true\nflash_lights = [\"a\", \"\", 3, \"b\"]\nusage_alert_pct = 250\ndone_delay_s = -5\n",
+        );
+        assert_eq!(some.flash_lights, ["a", "b"]);
+        assert_eq!((some.usage_alert_pct, some.done_delay_s), (100, 0.0));
+        assert_eq!(
+            cfg_of("[claude]\nenabled = true\ndone_delay_s = true\n").done_delay_s,
+            30.0
+        );
+        let never =
+            cfg_of("[claude]\nenabled = true\nflash_lights = [\"a\"]\nusage_alert_pct = 0\n");
+        assert_eq!(never.usage_alert_pct, 0);
+    }
+
+    #[test]
+    fn the_capability_is_advertised_only_when_enabled() {
+        let on = Tracker::new(config(Path::new(".")), Arc::new(NoFocus));
+        assert_eq!(on.capabilities(), ["claude"]);
+        let mut cfg = config(Path::new("."));
+        cfg.enabled = false;
+        assert!(
+            Tracker::new(cfg, Arc::new(NoFocus))
+                .capabilities()
+                .is_empty()
+        );
+    }
+
+    type Seen = Vec<(Vec<(String, State)>, bool)>;
+
+    #[test]
+    fn the_feed_sends_the_payload_and_hands_alerts_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = config(dir.path());
+        cfg.flash_lights = vec!["desk".into()];
+        let claude = Arc::new(Claude::new(cfg, Arc::new(NoFocus)));
+        let seen: Arc<Mutex<Seen>> = Arc::default();
+        let sink: AlertSink = {
+            let seen = seen.clone();
+            Arc::new(move |a, u| seen.lock().unwrap().push((a.to_vec(), u)))
+        };
+        let mut feed = ClaudeFeed::new(claude, Some(sink));
+        assert_eq!(feed.name(), "claude");
+        assert_eq!(feed.capabilities(), ["claude"]);
+        assert!(feed.policy().always);
+        assert!(feed.read().unwrap().is_some());
+        // a permission request written just now is applied and alerts at once
+        let now = crate::claude::now_seconds();
+        emit(
+            dir.path(),
+            "PermissionRequest",
+            now,
+            json!({"tool_name": "Bash"}),
+        );
+        let data = feed.read().unwrap().unwrap();
+        assert_eq!(data["sessions"][0]["state"], "permission");
+        feed.after();
+        assert_eq!(
+            seen.lock().unwrap()[0].0,
+            [(SID.to_string(), State::Permission)]
+        );
+        assert!(feed.read().unwrap().is_none(), "nothing new");
+        feed.begin(&Welcome {
+            firmware: None,
+            art_max: None,
+        });
+        assert!(
+            feed.read().unwrap().is_some(),
+            "a new connection hears it again"
+        );
+    }
+
+    #[test]
+    fn doctor_looks_at_the_spool_without_consuming_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let t = tracker(dir.path());
+        emit(dir.path(), "UserPromptSubmit", T0, json!({}));
+        let got = t.doctor(T0 + 5.0);
+        let get = |k: &str| got.iter().find(|(n, _)| *n == k).unwrap().1.clone();
+        assert_eq!(
+            (get("pending events").as_str(), get("sessions").as_str()),
+            ("1", "1")
+        );
+        assert_eq!(get("last event"), "5 s ago");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "still there");
+        let _ = Chain::default();
+    }
+}

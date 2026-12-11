@@ -3,6 +3,17 @@
 Last updated 2026-12-10. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## The Claude tracker, split (2026-12-11, refactor/claude-tracker-split)
+
+`bureau-core/src/claude_tracker.rs` (2,529 lines) is now the folder `claude_tracker/`. This is a pure move: `Tracker`'s interface, every public item and path (`bureau_core::claude_tracker::{Tracker, ClaudeConfig, Focus, NoFocus, State, Claude, ClaudeFeed, AlertSink, Forecast, forecast, …}`), behaviour, log wording and the state file's format are unchanged.
+
+- **`mod.rs`**: the public surface (constants, `Focus`/`NoFocus`, `ClaudeConfig`, the `Tracker` struct with `new`/`start`/`payload`/`update`/`resend`/`doctor`, `Claude`, `ClaudeFeed`), with the end-to-end tests (payload order, resend, private spool, "Show on PC", config, capability, feed, doctor).
+- **`sessions.rs`**: `State`, `Session`, reading a spool file, and `Tracker`'s `drain`/`apply`/`expire`, which session needs you (alerts, the terminal in front, `show_target`), with their tests.
+- **`usage.rs`**: pace (`pace_of`), `Forecast`/`forecast`, the readings history and the usage alert, with their tests.
+- **`store.rs`**: the state file: `load_state`/`save_state` and the row converters (`session_from_state`/`session_to_state`, `state_pids`, `window_ok`/`window_value`, used only there), with the restart tests.
+- **`test_support.rs`** (tests only): `FakeFocus` and the helpers the tests share.
+- Tests: bureau-core 540 before (507 unit + 33 integration; 47 tracker tests), 540 after, all 47 tracker tests kept unchanged. Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL).
+
 ## The light view (2026-12-05, refactor/light-view)
 
 Step 2 of the fourth architecture pass (`git log --oneline dev..refactor/light-view`).
