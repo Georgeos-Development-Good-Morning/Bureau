@@ -3,6 +3,30 @@
 Last updated 2026-12-10. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## The light view (2026-12-05, refactor/light-view)
+
+Step 2 of the fourth architecture pass (`git log --oneline dev..refactor/light-view`).
+
+- **Light view** (`firmware/main/ui_light_view.c/.h`, GLOSSARY.md "Light view"; no LVGL): from a light in
+  the model and its tap ledger entry it answers how the light reads: the caption ("Setting 50 %…",
+  "Searching…", "Unverifiable", "1 not responding", "1 of 2 on", "On · 80 %") and its tone, the
+  control (bar, power button with its "Turn on / Turn off / Switch", On and Off, or the hint when
+  away), the warning dot, whether it offers colours and scenes, the bar's level, and which On / Off
+  button stands out. Also what a tap asks (`ui_light_tap`: ask, explain, or let the On / Off
+  buttons decide), the group rule (`ui_light_group_rule`: a group is never toggled), what "All
+  off" asks of each light, the explaining toast's words, the Lights header ("2 of 3 on · 1 not
+  responding") and the Edit sheet's rows ("Hiding…", "No response", the reason).
+- `ui_lights.c` (cards, header, Edit sheet, colour sheet's checks) and `ui_home.c` (light chips,
+  their caption, a chip's tap) only paint its answer and turn tones into theme colours. No static
+  RAM added (the answer lives on the caller's stack; its strings are literals in flash).
+- **No behaviour change, verified (2026-12-11):** the 408 renders of `firmware/sim/scenarios.txt`
+  (52 of them lights) are byte-identical from `dev`'s simulator and this branch's. Host tests pass
+  under ASan/UBSan (light view: 237 checks, with four cases added in review). `idf.py size`: DIRAM
+  159,350 B, the same as `dev`; flash code 504 B smaller.
+- Tests: `firmware/tests/test_light_view.c` (a table of light + tap -> caption / tone / control,
+  then hints, looks, the bar, On / Off, the tap and group rules, All off, the header and the Edit
+  rows), in `tests/build.sh` with ASan/UBSan.
+
 ## Rust companion: one Companion update module (2026-12-05, refactor/companion-update)
 
 Step 4 of the fourth architecture pass (`git log --oneline dev..refactor/companion-update`).
