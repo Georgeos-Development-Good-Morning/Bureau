@@ -10,8 +10,9 @@ name: Draft release
 #
 # The image is the signed-update profile (firmware/sdkconfig.signed), signed with the
 # BUREAU_SIGNING_KEY secret (an RSA-3072 PEM from `firmware/tools/signing.sh keygen`) and checked
-# before it is attached. Started from another branch, or without that secret, the run fails: it
-# never drafts an unsigned image.
+# before it is attached. Started from another branch, without that secret, or without the
+# BUREAU_SIGNING_PUBKEY_SHA256 variable (the key's pinned public-key digest), the run fails: it
+# never drafts an unsigned image or one signed with an unchecked key.
 # A board on the default profile takes this image too and runs the signed profile from then on;
 # one already on it takes only images signed with the same key (docs/SECURITY.md).
 #
@@ -99,6 +100,15 @@ jobs:
         run: |
           echo "::error::No BUREAU_SIGNING_KEY secret: release images are signed (docs/SECURITY.md). Add the key, then run this again."
           exit 1
+      - name: The signing key is pinned
+        # The secret is checked against this independently set digest before anything is signed.
+        env:
+          EXPECTED_PUBKEY_SHA256: ${{ vars.BUREAU_SIGNING_PUBKEY_SHA256 }}
+        run: |
+          if [[ ! "$EXPECTED_PUBKEY_SHA256" =~ ^[0-9a-fA-F]{64}$ ]]; then
+            echo "::error::The repository variable BUREAU_SIGNING_PUBKEY_SHA256 is not set to a 64-character hex SHA-256, so the signing key can't be checked. From the known-good public key (firmware/tools/signing.sh pubkey <key.pem> bureau-public.pem), compute the SHA-256 of its DER SubjectPublicKeyInfo with: openssl pkey -pubin -in bureau-public.pem -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1 ; then set it: gh variable set BUREAU_SIGNING_PUBKEY_SHA256 --body <that sha256> (docs/SECURITY.md). Run this again afterwards."
+            exit 1
+          fi
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
         with:
           name: firmware-unsigned
@@ -204,13 +214,13 @@ jobs:
           der = public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
           digest = hashlib.sha256(der).hexdigest()
           print("Signing public key SHA-256 (SPKI DER): " + digest, flush=True)
-          if sys.argv[1] and digest != sys.argv[1].lower():
+          if digest != sys.argv[1].lower():
               raise SystemExit("Signing key does not match BUREAU_SIGNING_PUBKEY_SHA256")
           PY
               "$signer" sign_data --version 2 --keyfile /work/key.pem --output "/out/$2" /in/bureau.bin
               "$signer" verify_signature --version 2 --keyfile /work/public.pem "/out/$2"
             ' bash "$EXPECTED_PUBKEY_SHA256" bureau.bin
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: firmware-release
           path: ${{ runner.temp }}/out/bureau.bin

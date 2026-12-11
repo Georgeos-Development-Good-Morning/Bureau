@@ -1,0 +1,38 @@
+name: Rust advisories
+
+# Once a week (and by hand: Actions tab > Rust advisories > Run workflow), checks both Rust
+# lockfiles, companion-rs/Cargo.lock and companion-rs/app/Cargo.lock, against the RustSec
+# advisory database with `cargo deny check advisories`. Advisories only: each workspace's
+# deny.toml says which targets count and leaves licenses, bans and sources unchecked.
+# A new advisory fails the run even when nothing in the repository changed; that is the point.
+# Nothing is compiled, so there is no cargo cache: the job reads Cargo.lock and the database.
+on:
+  schedule:
+    - cron: '17 6 * * 1'   # Mondays 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  advisories:
+    name: advisories (${{ matrix.workspace }})
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    strategy:
+      fail-fast: false
+      matrix:
+        workspace: [companion-rs, companion-rs/app]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      # The action's image pins cargo-deny 0.22.2 (its Dockerfile). The config is named explicitly.
+      # rust-version: the action runs cargo-deny from the repository root, where companion-rs's
+      # rust-toolchain.toml does not apply, so the toolchain is named here (keep it in step).
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa  # v2.1.5
+        with:
+          manifest-path: ${{ matrix.workspace }}/Cargo.toml
+          arguments: --all-features --config ${{ matrix.workspace }}/deny.toml
+          command: check
+          command-arguments: advisories
+          rust-version: 1.100.0

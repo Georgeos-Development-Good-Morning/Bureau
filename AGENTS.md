@@ -68,6 +68,11 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 cd companion-rs && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 cargo test --workspace -- --include-ignored   # + the tests that need a device or the network, if any; all end-to-end tests use the Rust mock board
 
+# Tray app (its own workspace, companion-rs/app; Windows only, cross-built in WSL, docs/adr/0006-tauri-build.md)
+cd companion-rs && cargo fmt --all --check --manifest-path app/Cargo.toml
+cargo clippy --manifest-path app/Cargo.toml --workspace --all-targets --target x86_64-pc-windows-gnu -- -D warnings
+app/win-build.sh     # Bureau.exe and its test exes in target/win/app/; run each app-*.exe from Windows there
+
 # Firmware host tests (parsers, the hub session, the model, example messages; fuzzing, ASan/UBSan)
 firmware/tests/build.sh
 
@@ -88,13 +93,17 @@ by hand, the build number from the commit (`firmware/version.cmake`). Nothing to
 change; `-DBUREAU_BUILD=N` for a test image.
 
 CI (`.github/workflows/ci.yml`) runs by itself for every pull request and every push to
-`main`, testing only the half whose files changed (`protocol/` or the workflow: both halves); a
-change to docs alone starts nothing. The repository's Actions minutes are counted, so run
+`main`, testing only the half whose files changed (`protocol/`, `PROTOCOL.md` or the workflow:
+both halves; the Windows companion job also checks and tests the tray app, natively with MSVC); a
+change to docs alone starts nothing. The signed-update firmware profile is built only for a push
+to `main` or by hand with `signed`, not for pull requests. The repository's Actions minutes are counted, so run
 the checks above first. To test a branch that has no pull request, start it by hand with the
 half that changed:
 `gh api -X POST repos/Georgeos-Development-Good-Morning/Bureau/actions/workflows/ci.yml/dispatches -f ref=<branch> -f 'inputs[firmware]=false' -f 'inputs[companion_rs]=true'`
 (inputs: `companion_rs` (off unless set), `firmware`, `signed`; `signed` builds that profile on any
-branch, but only `main` signs it). Jobs that fail within seconds with no
+branch, but only `main` signs it). `.github/workflows/audit.yml` runs `cargo deny check advisories`
+on both Cargo.lock files every Monday (and by hand); each workspace's `deny.toml` checks advisories
+only. Dependabot proposes action and cargo version updates against `dev` (security updates go to `main`). Jobs that fail within seconds with no
 steps were refused by the account's billing, not by the code: say so, don't retry.
 
 On a network that blocks `dl.espressif.com` / the component registry, install
