@@ -18,7 +18,7 @@ use crate::dispatch::Router;
 /// is a flood, answered "too soon" instead of spawning a task for each.
 pub const MAX_ACTIONS_IN_FLIGHT: usize = 8;
 
-type DiagSink = Box<dyn Fn(&Map<String, Value>) + Send + Sync>;
+type DiagSink = Arc<dyn Fn(&Map<String, Value>) + Send + Sync>;
 
 pub struct CompanionHandler {
     signal: CoverSignal,
@@ -57,7 +57,8 @@ impl CompanionHandler {
         self
     }
 
-    /// Called with each cleaned `diag` (stage C writes `board-diag.json` from it).
+    /// Called with each cleaned `diag` (stage C writes `board-diag.json` from it), on a blocking
+    /// thread: it may write a file.
     pub fn with_diag_sink(mut self, sink: DiagSink) -> Self {
         self.diag_sink = Some(sink);
         self
@@ -75,7 +76,10 @@ impl BoardHandler for CompanionHandler {
                 self.signal.set(rssi(&clean));
                 tracing::debug!("board diag received");
                 if let Some(sink) = &self.diag_sink {
-                    sink(&clean);
+                    // A file write (fsync, rename retries) is not for the session's task. Not
+                    // waited for: the sink limits its own writes.
+                    let sink = Arc::clone(sink);
+                    drop(tokio::task::spawn_blocking(move || sink(&clean)));
                 }
             }
             "action" => {
@@ -117,13 +121,14 @@ mod tests {
         Message::new(kind, data.as_object().unwrap().clone())
     }
 
-    #[test]
-    fn a_diag_feeds_the_covers_signal_and_the_sink() {
+    #[tokio::test]
+    async fn a_diag_feeds_the_covers_signal_and_the_sink() {
         let signal = CoverSignal::new();
-        let kept = std::sync::Arc::new(std::sync::Mutex::new(None));
-        let sink = kept.clone();
-        let h = CompanionHandler::new(signal.clone()).with_diag_sink(Box::new(move |d| {
-            *sink.lock().unwrap() = Some(d.clone());
+        let (kept_tx, kept_rx) = std::sync::mpsc::channel();
+        let session_thread = std::thread::current().id();
+        let h = CompanionHandler::new(signal.clone()).with_diag_sink(Arc::new(move |d| {
+            let elsewhere = std::thread::current().id() != session_thread;
+            let _ = kept_tx.send((d.clone(), elsewhere));
         }));
         let (tx, _rx) = tokio::sync::mpsc::channel(1);
         h.handle(
@@ -135,7 +140,10 @@ mod tests {
         // the next frame call applies the signal
         let _ = cover.frame(None, None, std::time::Instant::now(), || None);
         assert_eq!(cover.size(), bureau_core::art::ART_SIZE);
-        let d = kept.lock().unwrap().clone().unwrap();
+        let (d, elsewhere) = kept_rx
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(elsewhere, "the sink runs off the session's thread");
         assert_eq!(d.get("rssi"), Some(&json!(-72)));
         assert!(d.get("evil").is_none());
     }

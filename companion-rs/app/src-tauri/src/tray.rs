@@ -10,7 +10,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, Wry};
 
-use crate::lifecycle::Companion;
+use crate::commands::Shared;
 
 pub const SETTINGS_LABEL: &str = "settings";
 
@@ -101,15 +101,10 @@ pub fn open_settings(app: &AppHandle) {
     }
 }
 
-pub fn build(app: &tauri::App, companion: Arc<Companion>) -> tauri::Result<()> {
+pub fn build(app: &tauri::App, ctx: Shared) -> tauri::Result<()> {
+    let state = ctx.controls.live().state;
     let open = MenuItem::with_id(app, "open", "Open settings", true, None::<&str>)?;
-    let pause = MenuItem::with_id(
-        app,
-        "pause",
-        menu_text(companion.live().state),
-        true,
-        None::<&str>,
-    )?;
+    let pause = MenuItem::with_id(app, "pause", menu_text(state), true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &pause, &quit])?;
     let icon = app
@@ -118,17 +113,18 @@ pub fn build(app: &tauri::App, companion: Arc<Companion>) -> tauri::Result<()> {
         .ok_or_else(|| tauri::Error::AssetNotFound("icon".into()))?;
     let tray = TrayIconBuilder::new()
         .icon(icon)
-        .tooltip(tooltip(companion.live().state))
+        .tooltip(tooltip(state))
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(move |app, event| match event.id().as_ref() {
             "open" => open_settings(app),
             "pause" => {
-                if companion.live().state == RunState::Running {
-                    companion.pause();
-                } else {
-                    companion.start();
-                }
+                // As the window's button: through the pause gate, and off the UI thread (a
+                // resume joins the old runtime, which can take seconds).
+                let ctx = Arc::clone(&ctx);
+                drop(tauri::async_runtime::spawn_blocking(move || {
+                    ctx.toggle_paused();
+                }));
             }
             "quit" => app.exit(0),
             _ => {}

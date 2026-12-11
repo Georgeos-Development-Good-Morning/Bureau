@@ -24,6 +24,26 @@ use tokio::sync::watch;
 
 use commands::{Ctx, Shared};
 
+/// Notes where each panic happened in the tray log, then runs the default hook. Only the place:
+/// the message can carry text from outside (a reading, a reply) that the log must not hold.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let thread = std::thread::current();
+        let thread = thread.name().unwrap_or("unnamed");
+        match info.location() {
+            Some(at) => tracing::error!(
+                "panic at {}:{}:{} (thread {thread})",
+                at.file(),
+                at.line(),
+                at.column()
+            ),
+            None => tracing::error!("panic at an unknown place (thread {thread})"),
+        }
+        default(info);
+    }));
+}
+
 /// Starts the tray app and returns when it ends.
 pub fn run() -> ExitCode {
     // First, while the process has one thread (see `take_env_secrets`).
@@ -32,6 +52,7 @@ pub fn run() -> ExitCode {
     let dir = std::path::absolute(&dir).unwrap_or(dir);
     let _ = std::fs::create_dir_all(&dir);
     bureau_core::logging::init_logging_to(logfile::LogFile::open(&dir.join(logfile::LOG_NAME)));
+    log_panics();
 
     let instance = single::mutex_name(&dir);
     let _single = match single::acquire(&instance) {
@@ -95,6 +116,7 @@ pub fn run() -> ExitCode {
     let instance_name = instance.clone();
     let setup_companion = companion.clone();
     let setup_ctx = ctx.clone();
+    let tray_ctx = ctx.clone();
     let runtime_handle = app_runtime.handle().clone();
     let built = tauri::Builder::default()
         .manage(ctx)
@@ -112,7 +134,7 @@ pub fn run() -> ExitCode {
             commands::open_config_file,
         ])
         .setup(move |app| {
-            tray::build(app, setup_companion.clone())?;
+            tray::build(app, tray_ctx.clone())?;
             let (quit_handle, open_handle) = (app.handle().clone(), app.handle().clone());
             if let Err(e) = hidden_window::spawn(
                 &instance_name,

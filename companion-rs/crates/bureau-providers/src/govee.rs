@@ -677,6 +677,25 @@ impl Shared {
         true
     }
 
+    fn note_port(&self, sock: &UdpSocket) {
+        *self.local_port.lock().unwrap_or_else(|e| e.into_inner()) =
+            sock.local_addr().ok().map(|a| a.port());
+    }
+
+    fn listen_failed(&self, e: &std::io::Error) {
+        self.lock().listening = false; // the next session's start() tries again
+        let port = self.ports.listen;
+        if port_in_use(e) {
+            self.warnings.warn(format_args!(
+                "port {port} is in use by another program; lights will show no state"
+            ));
+        } else {
+            self.warnings.warn(format_args!(
+                "can't listen for Govee status on port {port} ({e}); lights will show no state"
+            ));
+        }
+    }
+
     fn listen(self: &Arc<Self>, sock: UdpSocket) {
         let mut buf = [0u8; 4096];
         while !self.stop.load(Ordering::Acquire) {
@@ -784,8 +803,37 @@ pub fn scan_lan(ports: &Ports, wait: Duration) -> std::io::Result<ScanOutcome> {
     Ok(out)
 }
 
+/// How many times, and how far apart, the status port is asked for again when it is in use: the
+/// listener of a companion that just stopped keeps it until its next read timeout (500 ms).
+const BIND_TRIES: u32 = 5;
+const BIND_RETRY_EVERY: Duration = Duration::from_millis(250);
+
+/// Another program (or this one's previous listener) holds the port: `AddrInUse`, or
+/// `PermissionDenied` on Windows (SO_EXCLUSIVEADDRUSE).
+fn port_in_use(e: &std::io::Error) -> bool {
+    matches!(
+        e.kind(),
+        std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
+    )
+}
+
+/// `bind_listener`, asked again up to `tries` more times `every` apart while the port is in use.
+/// Blocks: not for an async thread.
+fn bind_listener_retrying(port: u16, tries: u32, every: Duration) -> std::io::Result<UdpSocket> {
+    let mut left = tries;
+    loop {
+        match bind_listener(port) {
+            Err(e) if port_in_use(&e) && left > 0 => {
+                left -= 1;
+                std::thread::sleep(every);
+            }
+            bound => return bound,
+        }
+    }
+}
+
 /// The status listener's socket. Not shared with another program: a second one on this port
-/// (the Python companion) would split the lights' answers, or could read them. Windows needs
+/// (another companion) would split the lights' answers, or could read them. Windows needs
 /// SO_EXCLUSIVEADDRUSE for that; elsewhere a plain bind already refuses.
 fn bind_listener(port: u16) -> std::io::Result<UdpSocket> {
     let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
@@ -864,27 +912,25 @@ impl LightKind for GoveeLan {
         };
         match bind_listener(shared.ports.listen) {
             Ok(sock) => {
-                *shared.local_port.lock().unwrap_or_else(|e| e.into_inner()) =
-                    sock.local_addr().ok().map(|a| a.port());
+                shared.note_port(&sock); // known once `start` returns
                 let s = shared.clone();
                 std::thread::spawn(move || s.listen(sock));
             }
-            Err(e) => {
-                shared.lock().listening = false; // the next session's start() tries again
-                let port = shared.ports.listen;
-                if matches!(
-                    e.kind(),
-                    std::io::ErrorKind::AddrInUse | std::io::ErrorKind::PermissionDenied
-                ) {
-                    shared.warnings.warn(format_args!(
-                        "port {port} is in use (is the Python companion running?); lights will show no state"
-                    ));
-                } else {
-                    shared.warnings.warn(format_args!(
-                        "can't listen for Govee status on port {port} ({e}); lights will show no state"
-                    ));
-                }
+            // Right after a restart the previous listener can still hold the port until its next
+            // read timeout: try again for a moment, on a thread (`start` must not block).
+            Err(e) if port_in_use(&e) => {
+                let s = shared.clone();
+                std::thread::spawn(move || {
+                    match bind_listener_retrying(s.ports.listen, BIND_TRIES, BIND_RETRY_EVERY) {
+                        Ok(sock) => {
+                            s.note_port(&sock);
+                            s.listen(sock);
+                        }
+                        Err(e) => s.listen_failed(&e),
+                    }
+                });
             }
+            Err(e) => shared.listen_failed(&e),
         }
         if poll {
             let s = shared.clone();
@@ -1056,6 +1102,31 @@ mod tests {
 
     fn msg(cmd: &str, data: Value) -> Vec<u8> {
         govee_message(cmd, data)
+    }
+
+    /// After a restart the old listener lets go of the port within its 500 ms read timeout:
+    /// the new one gets it by asking again, and gives up only on a port that stays taken.
+    #[test]
+    fn the_status_port_is_asked_for_again_while_a_previous_listener_lets_go() {
+        let held = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = held.local_addr().unwrap().port();
+        let e = bind_listener(port).unwrap_err();
+        assert!(port_in_use(&e), "{e}");
+        let gone = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            drop(held);
+        });
+        let sock = bind_listener_retrying(port, BIND_TRIES, BIND_RETRY_EVERY).unwrap();
+        assert_eq!(sock.local_addr().unwrap().port(), port);
+        gone.join().unwrap();
+        drop(sock);
+
+        let kept = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        let port = kept.local_addr().unwrap().port();
+        let started = Instant::now();
+        let e = bind_listener_retrying(port, 2, Duration::from_millis(10)).unwrap_err();
+        assert!(port_in_use(&e), "{e}");
+        assert!(started.elapsed() >= Duration::from_millis(20));
     }
 
     #[test]

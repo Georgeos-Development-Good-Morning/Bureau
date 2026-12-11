@@ -119,21 +119,32 @@ impl Gate {
         }
     }
 
-    /// True if the action may start now (it is then running until `leave`).
-    pub fn enter(&self, now: Instant) -> bool {
+    /// Some if the action may start now: it is then running until the guard is dropped, however
+    /// the caller ends (an early return, a panic, a cancelled future).
+    pub fn enter(&self, now: Instant) -> Option<GateGuard<'_>> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let too_soon =
             s.1.is_some_and(|t| now.saturating_duration_since(t) < self.min);
         if s.0 || too_soon {
-            return false;
+            return None;
         }
         s.0 = true;
-        true
+        Some(GateGuard(self))
     }
 
-    pub fn leave(&self, now: Instant) {
+    fn leave(&self, now: Instant) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         *s = (false, Some(now));
+    }
+}
+
+/// The action `Gate::enter` let in is running while this lives; dropping it ends the action
+/// (and starts the gate's minimum interval).
+pub struct GateGuard<'a>(&'a Gate);
+
+impl Drop for GateGuard<'_> {
+    fn drop(&mut self) {
+        self.0.leave(Instant::now());
     }
 }
 
@@ -209,12 +220,22 @@ impl<S: CredentialStore> Ctx<S> {
         } else {
             state == status::RunState::Running
         };
-        if already || !self.pause_gate.enter(Instant::now()) {
+        if already {
             return DONE;
         }
+        let Some(_running) = self.pause_gate.enter(Instant::now()) else {
+            return DONE;
+        };
         self.controls.set_paused(paused);
-        self.pause_gate.leave(Instant::now());
         DONE
+    }
+
+    /// The tray menu's Pause/Resume: pauses a running companion, starts any other. Goes through
+    /// `set_paused`, so the same gate applies as to the window's button. Blocks (a resume joins
+    /// the old runtime): call it off the UI thread.
+    pub fn toggle_paused(&self) -> Done {
+        let running = self.controls.live().state == status::RunState::Running;
+        self.set_paused(running)
     }
 
     /// Looks again for lights by running the companion again (a new session scans).
@@ -301,16 +322,15 @@ impl<S: CredentialStore> Ctx<S> {
     /// Checks for a newer installer. While a check runs, or within `UPDATE_MIN_INTERVAL` of the
     /// last one, the last result is returned and nothing is fetched.
     pub async fn check_update_now(&self) -> UpdateView {
-        if !self.update_gate.enter(Instant::now()) {
+        let Some(_checking) = self.update_gate.enter(Instant::now()) else {
             return self
                 .update
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-        }
+        };
         let view = update_check::check_for_update(&self.dir, self.version).await;
         *self.update.lock().unwrap_or_else(|e| e.into_inner()) = view.clone();
-        self.update_gate.leave(Instant::now());
         view
     }
 }
@@ -486,11 +506,48 @@ mod tests {
     fn the_gate_allows_one_run_at_a_time_and_not_again_too_soon() {
         let g = Gate::new(Duration::from_secs(30));
         let t0 = Instant::now();
-        assert!(g.enter(t0));
-        assert!(!g.enter(t0), "already running");
-        g.leave(t0);
-        assert!(!g.enter(t0 + Duration::from_secs(29)), "too soon");
-        assert!(g.enter(t0 + Duration::from_secs(31)));
+        let running = g.enter(t0);
+        assert!(running.is_some());
+        assert!(g.enter(t0).is_none(), "already running");
+        drop(running); // leaves at the real now, which is >= t0
+        let left = Instant::now();
+        assert!(
+            g.enter(left + Duration::from_secs(29)).is_none(),
+            "too soon"
+        );
+        assert!(g.enter(left + Duration::from_secs(31)).is_some());
+    }
+
+    #[test]
+    fn a_gate_left_by_a_panic_lets_the_next_run_in() {
+        let g = Gate::new(Duration::ZERO);
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _running = g.enter(Instant::now()).unwrap();
+            panic!("the action failed");
+        }));
+        assert!(caught.is_err());
+        assert!(g.enter(Instant::now()).is_some(), "the gate was left");
+    }
+
+    #[test]
+    fn the_tray_toggle_pauses_and_resumes_through_the_same_gate() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut c, fake) = ctx(dir.path());
+        c.toggle_paused();
+        assert!(
+            fake.paused.load(Ordering::SeqCst),
+            "running: the menu pauses"
+        );
+        c.toggle_paused();
+        assert!(
+            !fake.paused.load(Ordering::SeqCst),
+            "paused: the menu resumes"
+        );
+        c.pause_gate = Gate::new(Duration::from_secs(60));
+        c.toggle_paused();
+        c.toggle_paused(); // within the gate's interval: ignored, as from the window
+        assert!(fake.paused.load(Ordering::SeqCst));
+        assert_eq!(fake.pause_calls.load(Ordering::SeqCst), 3);
     }
 
     #[test]

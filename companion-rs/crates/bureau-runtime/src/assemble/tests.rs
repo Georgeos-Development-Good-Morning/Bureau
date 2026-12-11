@@ -360,8 +360,8 @@ async fn each_action_reaches_its_integrations_handler_and_others_are_not_support
     }
 }
 
-#[test]
-fn the_board_reports_its_diag_for_board_info() {
+#[tokio::test]
+async fn the_board_reports_its_diag_for_board_info() {
     let dir = tempfile::tempdir().unwrap();
     let asm = assembly("", dir.path(), false, false, false);
     let (tx, _rx) = tokio::sync::mpsc::channel(2);
@@ -370,8 +370,17 @@ fn the_board_reports_its_diag_for_board_info() {
         bureau_core::protocol::Message::new("diag", data.as_object().unwrap().clone()),
         tx,
     );
-    let saved =
-        bureau_core::board_info::read(&bureau_core::board_info::diag_path(dir.path())).unwrap();
+    // Written on a blocking thread, not by the session's task: waited for.
+    let path = bureau_core::board_info::diag_path(dir.path());
+    let mut saved = None;
+    for _ in 0..500 {
+        saved = bureau_core::board_info::read(&path);
+        if saved.is_some() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    let saved = saved.expect("board-diag.json written");
     assert_eq!(saved["firmware"], json!("0.3.17"));
     assert_eq!(saved["rssi"], json!(-61));
     assert!(saved.contains_key("received_at"));

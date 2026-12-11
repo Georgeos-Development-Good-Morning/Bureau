@@ -75,6 +75,9 @@ impl Identity {
         fingerprint(&self.cert_der)
     }
 
+    // ring, as the companion (`bureau_core::tls::provider`, which says why the deprecation is
+    // allowed); not called from there because this crate deliberately has no bureau-core.
+    #[allow(deprecated)]
     pub fn acceptor(&self) -> TlsAcceptor {
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let config = rustls::ServerConfig::builder_with_provider(provider)

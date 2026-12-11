@@ -26,6 +26,9 @@ pub const SEND_TIMEOUT: Duration = Duration::from_secs(20);
 /// (-71 dBm) a 248 KB album cover took longer than 10 s while still moving, and a fixed limit
 /// dropped the connection on every cover (Python's websockets has no send deadline at all).
 pub const SLOW_LINK_BYTES_PER_S: usize = 8 * 1024;
+/// When a session ends, how long its feeds have to see it and finish (each feed's `end()`)
+/// before their task is aborted. A feed still mid-read then is aborted without `end()`.
+pub const FEEDS_END_GRACE: Duration = Duration::from_secs(1);
 
 /// How long a frame of `len` bytes may take to be accepted before the board counts as lost.
 pub fn send_timeout(len: usize) -> Duration {
@@ -66,6 +69,21 @@ where
             limit.as_secs()
         )),
     }
+}
+
+/// `send`, with the time it took not counted as silence from the board. Nothing is read while a
+/// frame is being sent, and a big one (a 248 KB cover on weak Wi-Fi) can take tens of seconds, so
+/// `last_heard` is moved on by however long the send took. Only that long, not to "now": a ping
+/// goes into the socket's buffer at once even when the board is hung, so a finished send proves
+/// nothing by itself, while one that took long was being taken in by the board.
+async fn send_unheard<S>(ws: &mut S, frame: Ws, last_heard: &mut Instant) -> Result<(), String>
+where
+    S: Sink<Ws, Error = WsError> + Unpin,
+{
+    let began = Instant::now();
+    send(ws, frame).await?;
+    *last_heard += began.elapsed();
+    Ok(())
 }
 
 /// What the companion does with the messages the board sends after `welcome` (everything
@@ -247,31 +265,17 @@ where
     let mut last_heard = started;
     let bad_messages = extras.bad_messages.clone();
     let mut feeds_task = feeds_task;
+    let mut feeds_done = false;
     let end = loop {
+        // Biased: whatever the board sent while a frame was going out is read before the
+        // silence limit is looked at.
         tokio::select! {
+            biased;
             // The session holds its own sender, so a feeds task that died would otherwise go
             // unnoticed: the board would just stop receiving.
-            _ = &mut feeds_task => break End::Lost("feeds stopped".into()),
-            out = rx.recv() => {
-                let Some(out) = out else { break End::Closed };
-                let frame = match out {
-                    Outgoing::Json(m) => {
-                        let Some(text) = within_frame_limit(&m) else { continue };
-                        Ws::text(text)
-                    }
-                    Outgoing::Binary(b) => Ws::binary(b),
-                };
-                if let Err(e) = send(&mut ws, frame).await {
-                    break End::Lost(e);
-                }
-            }
-            _ = ping.tick() => {
-                if let Err(e) = send(&mut ws, Ws::Ping(Default::default())).await {
-                    break End::Lost(e);
-                }
-            }
-            () = tokio::time::sleep_until(last_heard + SILENCE_LIMIT) => {
-                break End::Lost(format!("no answer from the board for {} s", SILENCE_LIMIT.as_secs()));
+            _ = &mut feeds_task => {
+                feeds_done = true;
+                break End::Lost("feeds stopped".into());
             }
             incoming = ws.next() => {
                 if matches!(incoming, Some(Ok(_))) {
@@ -291,11 +295,40 @@ where
                     Some(Ok(_)) => {} // ping/pong are answered by tungstenite; binary isn't expected
                 }
             }
+            out = rx.recv() => {
+                let Some(out) = out else { break End::Closed };
+                let frame = match out {
+                    Outgoing::Json(m) => {
+                        let Some(text) = within_frame_limit(&m) else { continue };
+                        Ws::text(text)
+                    }
+                    Outgoing::Binary(b) => Ws::binary(b),
+                };
+                if let Err(e) = send_unheard(&mut ws, frame, &mut last_heard).await {
+                    break End::Lost(e);
+                }
+            }
+            _ = ping.tick() => {
+                if let Err(e) = send_unheard(&mut ws, Ws::Ping(Default::default()), &mut last_heard).await {
+                    break End::Lost(e);
+                }
+            }
+            () = tokio::time::sleep_until(last_heard + SILENCE_LIMIT) => {
+                break End::Lost(format!("no answer from the board for {} s", SILENCE_LIMIT.as_secs()));
+            }
         }
     };
     drop(rx);
     drop(tx);
-    feeds_task.abort();
+    // The feeds see the channel close and end themselves (each feed's `end()`), unless one is
+    // in the middle of a read: they get a moment, then are aborted.
+    if !feeds_done
+        && tokio::time::timeout(FEEDS_END_GRACE, &mut feeds_task)
+            .await
+            .is_err()
+    {
+        feeds_task.abort();
+    }
     let _ = tokio::time::timeout(Duration::from_secs(2), SinkExt::close(&mut ws)).await;
     SessionResult {
         end,
@@ -337,8 +370,7 @@ mod tests {
     async fn idle_session(ws: Mem) -> SessionResult {
         run_with(ws, hello_msg(), "tok-en-value", extras(), |_welcome, tx| {
             tokio::spawn(async move {
-                let _tx = tx;
-                std::future::pending::<()>().await;
+                tx.closed().await;
             })
         })
         .await
@@ -400,6 +432,143 @@ mod tests {
         assert!(Instant::now() - t0 >= Duration::from_secs(100));
     }
 
+    /// A connection whose sending side takes `delay` to finish any frame over `big` bytes, as a
+    /// cover does over the board's weak Wi-Fi. Reading is untouched.
+    struct SlowSend {
+        inner: Mem,
+        big: usize,
+        delay: Duration,
+        waiting: Option<std::pin::Pin<Box<tokio::time::Sleep>>>,
+    }
+
+    impl Stream for SlowSend {
+        type Item = Result<Ws, WsError>;
+        fn poll_next(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Option<Self::Item>> {
+            std::pin::Pin::new(&mut self.get_mut().inner).poll_next(cx)
+        }
+    }
+
+    impl Sink<Ws> for SlowSend {
+        type Error = WsError;
+        fn poll_ready(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), WsError>> {
+            std::pin::Pin::new(&mut self.get_mut().inner).poll_ready(cx)
+        }
+        fn start_send(self: std::pin::Pin<&mut Self>, item: Ws) -> Result<(), WsError> {
+            let me = self.get_mut();
+            if item.len() > me.big {
+                me.waiting = Some(Box::pin(tokio::time::sleep(me.delay)));
+            }
+            std::pin::Pin::new(&mut me.inner).start_send(item)
+        }
+        fn poll_flush(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), WsError>> {
+            let me = self.get_mut();
+            if let Some(wait) = me.waiting.as_mut() {
+                std::task::ready!(std::future::Future::poll(wait.as_mut(), cx));
+                me.waiting = None;
+            }
+            std::pin::Pin::new(&mut me.inner).poll_flush(cx)
+        }
+        fn poll_close(
+            self: std::pin::Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<Result<(), WsError>> {
+            std::pin::Pin::new(&mut self.get_mut().inner).poll_close(cx)
+        }
+    }
+
+    /// Nothing is read while a cover goes out; the 45 s it takes are not 45 s of silence from a
+    /// board that answers every ping.
+    #[tokio::test(start_paused = true)]
+    async fn a_slow_big_send_does_not_count_as_silence() {
+        let (client, mut server) = pair(64 * 1024).await;
+        let board = tokio::spawn(async move {
+            let _hello = server.next().await;
+            server.send(welcome_frame()).await.unwrap();
+            // Reading answers each ping; after 150 s the board closes.
+            let _ = tokio::time::timeout(Duration::from_secs(150), async {
+                while server.next().await.is_some() {}
+            })
+            .await;
+            let _ = server.close(None).await;
+        });
+        let slow = SlowSend {
+            inner: client,
+            big: 64 * 1024,
+            delay: Duration::from_secs(45),
+            waiting: None,
+        };
+        let cover = 248 * 1024;
+        assert!(send_timeout(cover) > Duration::from_secs(45));
+        let t0 = Instant::now();
+        let result = run_with(
+            slow,
+            hello_msg(),
+            "tok-en-value",
+            extras(),
+            move |_w, tx| {
+                tokio::spawn(async move {
+                    // At 30 s, 10 s after the last pong: the send ends at 75 s, past 20 + 40.
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    tx.send(Outgoing::Binary(vec![7u8; cover])).await.unwrap();
+                    tx.closed().await;
+                })
+            },
+        )
+        .await;
+        board.abort();
+        assert_eq!(result.end, End::Closed);
+        assert!(Instant::now() - t0 >= Duration::from_secs(150));
+    }
+
+    /// When the session ends its feeds are told (each feed's `end()`), not just aborted.
+    #[tokio::test(start_paused = true)]
+    async fn the_feeds_are_ended_when_the_session_ends() {
+        use crate::feed::{Feed, FeedSet, Payload, Policy, spec};
+        use std::sync::atomic::{AtomicU32, Ordering};
+        struct Quiet(Arc<AtomicU32>);
+        impl Feed for Quiet {
+            fn name(&self) -> &'static str {
+                "quiet"
+            }
+            fn policy(&self) -> Policy {
+                Policy::new(Duration::from_secs(60))
+            }
+            fn capabilities(&self) -> Vec<&'static str> {
+                Vec::new()
+            }
+            fn read(&mut self) -> Result<Option<Payload>, String> {
+                Ok(None)
+            }
+            fn end(&mut self) {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let ended = Arc::new(AtomicU32::new(0));
+        let made = ended.clone();
+        let feeds = FeedSet::new(vec![spec(move || Box::new(Quiet(made.clone())))]);
+        let (client, mut server) = pair(64 * 1024).await;
+        let board = tokio::spawn(async move {
+            let _hello = server.next().await;
+            server.send(welcome_frame()).await.unwrap();
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            let _ = server.close(None).await;
+            while server.next().await.is_some() {}
+        });
+        let result = run(client, hello_msg(), "tok-en-value", feeds, extras()).await;
+        board.abort();
+        assert_eq!(result.end, End::Closed);
+        assert_eq!(ended.load(Ordering::SeqCst), 1, "end() ran once");
+    }
+
     #[test]
     fn a_big_frame_gets_longer_than_a_small_one() {
         // A small frame: 20 s. A full-size cover (248 KB) over a weak link moves slowly but
@@ -431,8 +600,8 @@ mod tests {
                 let big = vec![0u8; 64 * 1024];
                 tokio::spawn(async move {
                     let _ = tx.send(Outgoing::Binary(big)).await;
-                    let _ = tx_out.send(tx).await; // keeps the sender alive
-                    std::future::pending::<()>().await;
+                    let _ = tx_out.send(tx.clone()).await; // keeps the sender alive
+                    tx.closed().await;
                 })
             },
         ));
@@ -472,7 +641,7 @@ mod tests {
         let result = run_with(client, hello_msg(), "tok-en-value", extras, |_w, tx| {
             tokio::spawn(async move {
                 tx.send(Outgoing::Binary(vec![1, 2, 3])).await.unwrap();
-                std::future::pending::<()>().await;
+                tx.closed().await;
             })
         })
         .await;
@@ -509,7 +678,7 @@ mod tests {
                 tx.send(Outgoing::Json(media("small".into())))
                     .await
                     .unwrap();
-                std::future::pending::<()>().await;
+                tx.closed().await;
             })
         })
         .await;
@@ -548,8 +717,7 @@ mod tests {
             move |w, tx| {
                 let _ = seen_tx.send(w);
                 tokio::spawn(async move {
-                    let _tx = tx;
-                    std::future::pending::<()>().await;
+                    tx.closed().await;
                 })
             },
         )
@@ -582,8 +750,7 @@ mod tests {
             let extras = Extras::new(None, Arc::new(IgnoreBoard)).with_bad_messages(budget.clone());
             let result = run_with(client, hello_msg(), "tok-en-value", extras, |_w, tx| {
                 tokio::spawn(async move {
-                    let _tx = tx;
-                    std::future::pending::<()>().await;
+                    tx.closed().await;
                 })
             })
             .await;
@@ -628,8 +795,7 @@ mod tests {
         let extras = Extras::new(None, Arc::new(Echo));
         let result = run_with(client, hello_msg(), "tok-en-value", extras, |_w, tx| {
             tokio::spawn(async move {
-                let _tx = tx;
-                std::future::pending::<()>().await;
+                tx.closed().await;
             })
         })
         .await;

@@ -51,7 +51,7 @@ pub(crate) fn build_pinned_client(
 
 fn base_builder(policy: Policy) -> reqwest::ClientBuilder {
     // reqwest is built without a bundled TLS provider: use the one this program uses.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = std::sync::Arc::unwrap_or_clone(bureau_core::tls::provider()).install_default();
     reqwest::Client::builder()
         .redirect(policy)
         // reqwest's default sets `Referer` to the page that redirected, which would hand the
@@ -334,7 +334,7 @@ mod tests {
         let provider =
             rustls::crypto::CryptoProvider::get_default().expect("a provider is installed");
         // ring's suites, not another backend's: the system-roots path verifies with this one.
-        let ring = rustls::crypto::ring::default_provider();
+        let ring = bureau_core::tls::provider();
         assert_eq!(provider.cipher_suites.len(), ring.cipher_suites.len());
         assert_eq!(
             provider.cipher_suites[0].suite(),

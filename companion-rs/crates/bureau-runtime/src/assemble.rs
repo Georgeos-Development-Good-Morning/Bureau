@@ -167,7 +167,7 @@ impl Assembly {
         let diag = self.diag.clone();
         let handler = CompanionHandler::new(self.signal.clone())
             .with_warnings(self.handler_warnings.clone())
-            .with_diag_sink(Box::new(move |clean| diag.record(clean)))
+            .with_diag_sink(Arc::new(move |clean| diag.record(clean)))
             .with_router(self.router.clone());
         Parts {
             feeds,

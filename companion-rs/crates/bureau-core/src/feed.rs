@@ -192,10 +192,9 @@ impl FeedSet {
         let names: Vec<&str> = self.entries.iter().map(|e| e.name).collect();
         let _listed = FeedsGuard::start(self.telemetry.clone(), &names);
         if self.entries.is_empty() {
-            // Nothing to send on this computer: stay up, so the session doesn't read that as
-            // "the feeds stopped".
-            drop(tx);
-            std::future::pending::<()>().await;
+            // Nothing to send on this computer: stay up until the session ends, so it doesn't
+            // read this as "the feeds stopped".
+            tx.closed().await;
             return;
         }
         let mut tasks = JoinSet::new();
