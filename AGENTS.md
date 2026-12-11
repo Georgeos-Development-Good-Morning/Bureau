@@ -113,7 +113,7 @@ without explicit approval.
 - No clock chip, audio, backlight dimming or battery sense: `board_caps()` reports only
   `BOARD_CAP_SD`. Keep UI for the other caps hidden behind them (`BUREAU_CAPS=all` in the sim).
 - `idf.py size` always shows the 16 KB IRAM row at 100%: overflow IRAM code spills into
-  DIRAM. The real internal-RAM budget is DIRAM (157,830 B used / 183,930 B free static, ESP-IDF 6.1.1, 2026-12-05). Avoid new `IRAM_ATTR`
+  DIRAM. The real internal-RAM budget is DIRAM (159,350 B used / 182,410 B free static, ESP-IDF 6.1.1, 2026-12-11). Avoid new `IRAM_ATTR`
   code; it costs DIRAM. (`CONFIG_ESP_WIFI_RX_IRAM_OPT=n` would free ~10 KB, unmeasured on hardware.)
 - LVGL heap lives in PSRAM (`lv_mem_psram.c`).
 - Software rendering only: no blur, no per-frame full-screen redraws, avoid transform-scale
