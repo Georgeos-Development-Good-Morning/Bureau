@@ -29,6 +29,14 @@ pub enum CertError {
     Malformed,
 }
 
+/// The one TLS provider the companion uses, everywhere: ring's. Every TLS context (the board
+/// pin here, reqwest's for GitHub and the internet) is made from this.
+///
+/// rustls 0.23.48 deprecates `ring::default_provider` only because ring has no post-quantum
+/// key exchange, and offers no other way to build a ring provider (its parts are private). The
+/// board's TLS (mbedTLS) has no post-quantum groups either, and aws-lc is not wanted (a C/CMake
+/// build for the Windows cross-compile), so ring stays, allowed here and nowhere else.
+#[allow(deprecated)]
 pub fn provider() -> Arc<CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
