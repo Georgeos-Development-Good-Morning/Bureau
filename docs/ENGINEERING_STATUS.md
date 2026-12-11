@@ -19,9 +19,10 @@ Step 2 of the fourth architecture pass (`git log --oneline dev..refactor/light-v
 - `ui_lights.c` (cards, header, Edit sheet, colour sheet's checks) and `ui_home.c` (light chips,
   their caption, a chip's tap) only paint its answer and turn tones into theme colours. No static
   RAM added (the answer lives on the caller's stack; its strings are literals in flash).
-- **No behaviour change:** simulator renders before and after are byte-identical (see the
-  commit message for the sweep: every light fixture x theme x state on Home and Lights, plus
-  taps, timeouts, refusals, the colour and Edit sheets, drags, All off).
+- **No behaviour change, verified (2026-12-11):** the 408 renders of `firmware/sim/scenarios.txt`
+  (52 of them lights) are byte-identical from `dev`'s simulator and this branch's. Host tests pass
+  under ASan/UBSan (light view: 237 checks, with four cases added in review). `idf.py size`: DIRAM
+  159,350 B, the same as `dev`; flash code 504 B smaller.
 - Tests: `firmware/tests/test_light_view.c` (a table of light + tap -> caption / tone / control,
   then hints, looks, the bar, On / Off, the tap and group rules, All off, the header and the Edit
   rows), in `tests/build.sh` with ASan/UBSan.
