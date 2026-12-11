@@ -29,8 +29,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
+use bureau_core::board_slots;
 use bureau_core::lights::{KELVIN_MAX, KELVIN_MIN, LightConfig, Request, Tap};
-use bureau_core::text::{clip_utf8, printable};
+use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use serde_json::{Map, Value, json};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
@@ -297,9 +298,8 @@ struct Known {
     at: Instant,
 }
 
-/// The longest scene name the board is sent: it shows 23 bytes, and a frame of 6 lights with 8
-/// scenes each must stay under the 16 KB the board takes.
-const SCENE_NAME_BYTES: usize = 23;
+// A scene's name is sent no longer than the board keeps (`board_slots::SCENE_NAME`): a frame of 6
+// lights with 8 scenes each must stay under the 16 KB the board takes.
 
 /// A scene as the board is offered it, made once when the list is fetched.
 #[derive(Debug, Clone)]
@@ -313,7 +313,7 @@ impl Offered {
     fn new(scene: Scene) -> Self {
         Self {
             sid: scene.sid(),
-            shown: clip_utf8(&scene.name, SCENE_NAME_BYTES).to_string(),
+            shown: board_slots::fit(&scene.name, board_slots::SCENE_NAME).to_string(),
             scene,
         }
     }

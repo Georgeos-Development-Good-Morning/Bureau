@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value, json};
 
-use crate::text::{clip_utf8, printable, scrub};
+use crate::text::{printable, scrub};
 
 pub const VERSION: u64 = 1;
 /// The board closes the connection on a larger text frame (PROTOCOL.md "Frame limits").
@@ -137,7 +137,10 @@ pub fn hello(h: &Hello) -> Message {
     companion.insert("version".into(), h.version.into());
     companion.insert("os".into(), h.os.into());
     if !h.computer.is_empty() {
-        companion.insert("computer".into(), clip_utf8(h.computer, 31).into());
+        companion.insert(
+            "computer".into(),
+            crate::board_slots::fit(h.computer, crate::board_slots::COMPUTER_NAME).into(),
+        );
     }
     let mut data = Map::new();
     data.insert("token".into(), h.token.into());

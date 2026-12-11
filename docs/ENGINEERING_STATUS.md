@@ -3,6 +3,16 @@
 Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Rust companion: the board's slots in one module (2026-12-05, refactor/board-slots)
+
+Step 5 of the fourth architecture pass (`git log --oneline dev..refactor/board-slots`).
+
+- **`bureau-core/src/board_slots.rs`** (GLOSSARY.md "Board slot"): every text limit the companion fills, named after what the board stores (`ID`, `LIGHT_NAME`, `SCENE_NAME`, `SHORTCUT_LABEL`, `MEDIA_TEXT`, `LYRIC_LINE`, `AGENT_PROJECT`/`DETAIL`/`NAME`/`MODEL_LABEL`, `GITHUB_*`, `TRANSIT_ROUTE`/`LABEL`, `SITE_NAME`, `ACTION_ERROR`) and the light tolerances (`COLOR_TOLERANCE`, `KELVIN_TOLERANCE`, the board's `TAP_RGB_TOL`/`TAP_CT_TOL`); `takes_id` (can the board name this id back), `fit` and `fit_printable` (cut at a whole character). The constants that were re-declared in lights, light layout, shortcuts, Claude, the Claude tracker, actions, the providers' lights, Govee, media, lyrics, GitHub, transit, uptime and `govee_setup` are gone. The mock board keeps its own copy (it must not trust what it checks).
+- **Cross-check**: `protocol/fixtures/<type>/full-slots.json` for lights, config, claude, github, transit, uptime, lyrics and action_result, each string exactly at its limit. `firmware/tests/test_fixtures.c` (`check_full_slots`) checks the board keeps each whole and that its buffer is that size; `bureau-core/tests/board_slots.rs` checks each equals the module's limit.
+- **Behaviour changes:** the id rule now refuses every control character, C1 (U+0080–U+009F) included, everywhere: a `[[lights]]` id or a `[[light_groups]]` id with one is left out / refused, and so is one named in a layout edit from the board (before: only C0 and DEL; shortcuts already refused C1). PROTOCOL.md says what "control characters" means. A model label read back from the Claude state file is cut to 15 bytes (was 31; PROTOCOL.md and the board's `model_label[16]` say 15).
+- Not changed, noted: the parser keeps 159 bytes of a track's title (`HUB_MEDIA_TEXT_LEN`) but the model stores 95 (`UI_TITLE_LEN`, by `snprintf`, which can cut inside a character), so `media` has no full-slots example; the companion still sends 159. Light card names are sent whole (the board cuts them; `all` is cut here). The firmware's `id_copy` keeps a `\n` in an id and lets C1 through (PROTOCOL.md says so; the companion and the mock board refuse both). Still outside the module: `countdowns` cuts its titles at 60 characters, not bytes (the board keeps 63 bytes), and transit lines and token model names have no slot or full-slots example yet. `COMPUTER_NAME` was added after review.
+- Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL), `firmware/tests/build.sh` (WSL).
+
 ## Rust companion: one integration per kind, a router of actions (2026-12-05, refactor/integrations)
 
 Step C of the third architecture pass (`git log --oneline refactor/runtime..refactor/integrations`).

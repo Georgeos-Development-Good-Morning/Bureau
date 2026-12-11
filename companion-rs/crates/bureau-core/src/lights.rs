@@ -2,6 +2,7 @@
 //! one file serves both companions) and the grammar of what the board may ask a light to do
 //! (lights.py `parse_tap`). Pure: nothing here touches the network.
 
+use crate::board_slots;
 use crate::text::printable;
 
 /// Cards on the board: PROTOCOL.md `lights`.
@@ -9,8 +10,6 @@ pub const MAX_LIGHTS: usize = 6;
 /// The whites the board can ask for (Govee's LAN range).
 pub const KELVIN_MIN: u16 = 2000;
 pub const KELVIN_MAX: u16 = 9000;
-/// PROTOCOL.md: an id the board keeps is at most this many bytes of UTF-8.
-pub const ID_MAX_BYTES: usize = 23;
 
 /// One `[[lights]]` table. Which fields matter depends on `kind` (`govee`, `govee-ble`, `apple`).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -41,11 +40,6 @@ impl LightConfig {
     pub fn is_scene(&self) -> bool {
         self.kind == "apple" && !self.shortcut.is_empty()
     }
-}
-
-/// Whether the board keeps this id: at most 23 bytes of UTF-8, no control characters.
-pub fn board_can_send_id(id: &str) -> bool {
-    id.len() <= ID_MAX_BYTES && !id.chars().any(|c| (c as u32) < 0x20 || c as u32 == 0x7F)
 }
 
 /// What a `[[lights]]` value reads as: a string as it is, any other scalar as text (Python's
@@ -95,11 +89,12 @@ pub fn lights(rest: &toml::Table) -> (Vec<LightConfig>, Vec<String>) {
             skipped.push(format!("light {n}: it has no id; it is left out"));
             continue;
         }
-        if !board_can_send_id(&id) {
+        if !board_slots::takes_id(&id) {
             // The board drops such a light (PROTOCOL.md, `lights`), so it would never show.
             skipped.push(format!(
-                "light {n} ({}): its id is over 23 bytes or has control characters, which the board drops; it is left out",
-                printable(&format!("{:?}", text(t, "name")), 64)
+                "light {n} ({}): its id is over {} bytes or has control characters, which the board drops; it is left out",
+                printable(&format!("{:?}", text(t, "name")), 64),
+                board_slots::ID
             ));
             continue;
         }
@@ -379,15 +374,6 @@ mod tests {
     }
 
     #[test]
-    fn the_id_rule_is_bytes_not_characters() {
-        assert!(board_can_send_id(&"a".repeat(23)));
-        assert!(!board_can_send_id(&"a".repeat(24)));
-        assert!(!board_can_send_id(&"é".repeat(12))); // 12 characters, 24 bytes
-        assert!(!board_can_send_id("desk\nlamp"));
-        assert!(!board_can_send_id("a\u{7f}"));
-    }
-
-    #[test]
     fn check_applies_each_kinds_rules_and_tidies() {
         let light = |kind: &str, set: &dyn Fn(&mut LightConfig)| {
             let mut c = LightConfig {
@@ -519,19 +505,29 @@ off = "Bed off"
 
     #[test]
     fn lights_the_board_drops_are_left_out_with_a_reason() {
-        let toml: String = [("a".repeat(23), "n1"), ("a".repeat(24), "n2"), ("é".repeat(12), "n3")]
-            .iter()
+        let toml: String = [
+            ("a".repeat(23), "n1"),
+            ("a".repeat(24), "n2"),
+            ("é".repeat(12), "n3"),
+            // a C1 control character (U+0085), written as TOML's escape
+            ("desk\\u0085".to_string(), "n4"),
+        ]
+        .iter()
             .map(|(id, name)| format!("[[lights]]\nid = \"{id}\"\nname = \"{name}\"\nkind = \"govee\"\nip = \"10.0.0.1\"\n"))
             .collect();
         let (list, skipped) = lights(&parse(&toml).unwrap().rest);
         assert_eq!(list.len(), 1);
-        assert_eq!(skipped.len(), 2);
+        assert_eq!(skipped.len(), 3);
         assert!(
             skipped[0].contains("light 2") && skipped[0].contains("n2"),
             "{skipped:?}"
         );
         assert!(
             skipped[1].contains("light 3") && skipped[1].contains("n3"),
+            "{skipped:?}"
+        );
+        assert!(
+            skipped[2].contains("light 4") && skipped[2].contains("n4"),
             "{skipped:?}"
         );
     }

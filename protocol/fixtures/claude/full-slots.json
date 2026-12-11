@@ -1,0 +1,28 @@
+{
+  "v": 1,
+  "type": "claude",
+  "data": {
+    "usage": {
+      "five_hour": {
+        "pct": 42,
+        "resets_in_s": 7800
+      },
+      "seven_day_model": {
+        "label": "Fable ééééx",
+        "pct": 3,
+        "resets_in_s": 399600
+      },
+      "age_s": 35
+    },
+    "sessions": [
+      {
+        "id": "3f2a91c0",
+        "state": "permission",
+        "project": "bureau éééééééééééé",
+        "agent": "Claude éééé",
+        "detail": "mcp__docs__xxxxxxxxxxxx",
+        "age_s": 4
+      }
+    ]
+  }
+}

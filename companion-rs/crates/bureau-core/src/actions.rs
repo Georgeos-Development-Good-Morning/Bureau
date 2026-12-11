@@ -452,9 +452,12 @@ mod tests {
     }
 
     #[test]
-    fn every_reason_fits_the_boards_40_bytes() {
+    fn every_reason_fits_the_boards_slot() {
         for r in REASONS {
-            assert!(r.len() <= 40 && r.is_ascii(), "{r}");
+            assert!(
+                r.len() <= crate::board_slots::ACTION_ERROR && r.is_ascii(),
+                "{r}"
+            );
         }
     }
 }

@@ -10,9 +10,10 @@ use std::path::Path;
 
 use toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
 
+use crate::board_slots::{self, takes_id};
 use crate::config::edit::{EditError, IfMissing, edit};
 use crate::config::{self, CONFIG_FILE};
-use crate::lights::{LightConfig, MAX_LIGHTS, board_can_send_id};
+use crate::lights::{LightConfig, MAX_LIGHTS};
 use crate::text::printable;
 
 /// Members of one group.
@@ -21,7 +22,8 @@ pub const MAX_MEMBERS: usize = 8;
 pub const MAX_ALL: usize = 16;
 /// The most a settings write may carry in one list: far above any real layout.
 const MAX_LIST: usize = 64;
-/// A group name is only shown (the board cuts it to 31 bytes); this just bounds what is stored.
+/// A group name is only shown (the board cuts it to `board_slots::LIGHT_NAME`); this just bounds
+/// what is stored.
 const NAME_MAX_BYTES: usize = 64;
 
 /// One `[[light_groups]]` table.
@@ -134,9 +136,10 @@ pub fn parse(rest: &toml::Table, lights: &[LightConfig]) -> Result<Layout, Strin
     let mut grouped: Vec<(&str, &str)> = Vec::new(); // (light, the group that took it)
     for g in &groups {
         let id = shown_id(&g.id);
-        if !board_can_send_id(&g.id) {
+        if !takes_id(&g.id) {
             return Err(format!(
-                "light group {id}: its id is over 23 bytes or has control characters, which the board drops"
+                "light group {id}: its id is over {} bytes or has control characters, which the board drops",
+                board_slots::ID
             ));
         }
         if lights.iter().any(|l| l.id == g.id) {
@@ -481,7 +484,7 @@ fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
             return Err(format!("{what} is too long"));
         }
         for id in list {
-            if id.is_empty() || !board_can_send_id(id) {
+            if id.is_empty() || !takes_id(id) {
                 return Err(format!("{what} has an id the board can't keep"));
             }
         }
@@ -494,9 +497,10 @@ fn check_edit(edit: &LayoutEdit) -> Result<(), String> {
     ids(&edit.hidden, "hidden")?;
     for g in &edit.groups {
         let id = shown_id(&g.id);
-        if g.id.is_empty() || !board_can_send_id(&g.id) {
+        if g.id.is_empty() || !takes_id(&g.id) {
             return Err(format!(
-                "light group {id}: its id is empty, over 23 bytes or has control characters"
+                "light group {id}: its id is empty, over {} bytes or has control characters",
+                board_slots::ID
             ));
         }
         if g.name.trim().is_empty()
@@ -734,6 +738,9 @@ mod tests {
         ))
         .unwrap_err();
         assert!(e.contains("over 23 bytes"), "{e}");
+        // a C1 control character (U+0085) is a control character too
+        let e = layout("[[light_groups]]\nid = \"g\\u0085\"\nmembers = [\"a\"]\n").unwrap_err();
+        assert!(e.contains("control characters"), "{e}");
         let e = layout("[[light_groups]]\nid = \"g\"\nmembers = [\"a\",\"b\",\"c\",\"d\",\"a1\",\"a2\",\"a3\",\"a4\",\"a5\"]\n").unwrap_err();
         // nine names, but `a1` is not a light: the count is checked first
         assert!(e.contains("9 members, at most 8"), "{e}");

@@ -3,15 +3,12 @@
 
 use serde_json::{Map, Value, json};
 
+use crate::board_slots::{self, fit, takes_id};
 use crate::config::Config;
 use crate::protocol::Message;
-use crate::text::{clip_utf8, printable};
+use crate::text::printable;
 
 pub const MAX_SHORTCUTS: usize = 16;
-
-/// PROTOCOL.md `config`: an id the board can show is at most 23 bytes, and a label is cut to 23.
-pub const MAX_ID_BYTES: usize = 23;
-pub const MAX_LABEL_BYTES: usize = 23;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ShortcutKind {
@@ -94,18 +91,19 @@ pub fn shortcuts(cfg: &Config) -> Vec<Shortcut> {
         .collect()
 }
 
-/// PROTOCOL.md `config`: what the board's shortcut page shows. The board hides an id over 23
-/// bytes or with control characters, so those are left out here (and logged); label and icon
-/// are cut to 23 bytes, so the message stays small whatever `config.toml` holds.
+/// PROTOCOL.md `config`: what the board's shortcut page shows. The board hides an id it can't
+/// take (`board_slots::takes_id`), so those are left out here (and logged); label and icon are
+/// cut to `board_slots::SHORTCUT_LABEL`, so the message stays small whatever `config.toml` holds.
 pub fn config_message(list: &[Shortcut]) -> Message {
     let shortcuts: Vec<Value> = list
         .iter()
         .filter(|s| {
-            let ok = s.id.len() <= MAX_ID_BYTES && !s.id.chars().any(char::is_control);
+            let ok = takes_id(&s.id);
             if !ok {
                 tracing::warn!(
-                    "shortcut {} has an id the board cannot show (over {MAX_ID_BYTES} bytes or a control character): not sent",
-                    printable(&s.id, 32)
+                    "shortcut {} has an id the board cannot show (over {} bytes or a control character): not sent",
+                    printable(&s.id, 32),
+                    board_slots::ID
                 );
             }
             ok
@@ -113,8 +111,8 @@ pub fn config_message(list: &[Shortcut]) -> Message {
         .map(|s| {
             json!({
                 "id": s.id,
-                "label": clip_utf8(&s.label, MAX_LABEL_BYTES),
-                "icon": clip_utf8(&s.icon, MAX_LABEL_BYTES),
+                "label": fit(&s.label, board_slots::SHORTCUT_LABEL),
+                "icon": fit(&s.icon, board_slots::SHORTCUT_LABEL),
             })
         })
         .collect();

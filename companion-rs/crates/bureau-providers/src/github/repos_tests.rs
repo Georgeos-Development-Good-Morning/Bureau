@@ -146,7 +146,7 @@ fn a_title_is_cut_in_bytes_at_a_character_boundary_and_stripped_of_control_chara
     let f = repos::parse_repo(v.to_string().as_bytes(), "octo").unwrap();
     let title = &f.prs[0].title;
     assert!(
-        title.len() <= repos::TITLE_MAX && !title.contains('\u{1b}'),
+        title.len() <= board_slots::GITHUB_PR_TITLE && !title.contains('\u{1b}'),
         "{title}"
     );
     assert!(title.chars().all(|c| c == 'é'));
@@ -274,10 +274,10 @@ fn names_and_branches_are_cut_to_the_boards_limits() {
         first.branch = long.clone();
     }
     let e = repos::entry("r0", &format!("me/{long}"), None, Some(&r), NOW, false);
-    assert_eq!(e["name"].as_str().unwrap().len(), repos::NAME_MAX);
+    assert_eq!(e["name"].as_str().unwrap().len(), board_slots::GITHUB_REPO);
     assert_eq!(
         e["ci"]["branch_name"].as_str().unwrap().len(),
-        repos::BRANCH_MAX
+        board_slots::GITHUB_BRANCH
     );
 }
 

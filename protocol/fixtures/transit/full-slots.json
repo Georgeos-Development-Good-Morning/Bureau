@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "type": "transit",
+  "data": {
+    "lines": [
+      {
+        "id": "1",
+        "status": "normal"
+      }
+    ],
+    "departures": [
+      {
+        "route": "1xxxxxx",
+        "label": "Côte-des-Neiges ééééééééééé",
+        "minutes": [
+          3,
+          12
+        ]
+      }
+    ]
+  }
+}

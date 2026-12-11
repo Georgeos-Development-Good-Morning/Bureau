@@ -5,11 +5,12 @@ use std::time::{Duration, Instant};
 
 use bureau_core::actions::{ActionError, MediaCommand};
 use bureau_core::art;
+use bureau_core::board_slots;
 use bureau_core::cover::{Cover, CoverSignal};
 use bureau_core::feed::{Feed, Outgoing, Payload, Policy};
 use bureau_core::poller::Poller;
 use bureau_core::protocol::Welcome;
-use bureau_core::text::{clip_utf8, printable};
+use bureau_core::text::printable;
 use serde_json::Value;
 
 pub const MEDIA_TIMEOUT: Duration = Duration::from_secs(6);
@@ -40,9 +41,8 @@ pub const POSITION_SLACK_S: i64 = 2;
 /// the computer's clock never agree exactly) is pulled back within a few seconds of the player.
 pub const POSITION_RESYNC: Duration = Duration::from_secs(30);
 
-/// The board's `HUB_MEDIA_TEXT_LEN` is 160 (with the terminator): longer text is cut here, and a
-/// web page can set a 4,096-unit title, which would push the message past its 16 KiB frame.
-pub const TITLE_MAX_BYTES: usize = 159;
+/// Title and artist are cut to what the board keeps (`board_slots::MEDIA_TEXT`): a web page can
+/// set a 4,096-unit title, which would push the message past its 16 KiB frame.
 pub const APP_MAX_BYTES: usize = 64;
 /// The album is only used to match lyrics: a longer one is cut (and cleaned of control characters)
 /// before it is kept or put in a lookup address.
@@ -81,12 +81,12 @@ impl NowPlaying {
         }
         out.insert("playing".into(), self.playing.into());
         for (key, value, max) in [
-            ("title", &self.title, TITLE_MAX_BYTES),
-            ("artist", &self.artist, TITLE_MAX_BYTES),
+            ("title", &self.title, board_slots::MEDIA_TEXT),
+            ("artist", &self.artist, board_slots::MEDIA_TEXT),
             ("app", &self.app, APP_MAX_BYTES),
         ] {
             if let Some(v) = value {
-                out.insert(key.into(), clip_utf8(v, max).into());
+                out.insert(key.into(), board_slots::fit(v, max).into());
             }
         }
         for (key, value) in [

@@ -1,0 +1,31 @@
+{
+  "v": 1,
+  "type": "lights",
+  "data": {
+    "lights": [
+      {
+        "id": "living-room-lamp-xxxxxx",
+        "name": "Living room lamp ééééééé",
+        "kind": "light",
+        "on": true,
+        "brightness": 60,
+        "can_color": true,
+        "color": "#FF7A00",
+        "scenes": [
+          {
+            "id": "s1a2b3c",
+            "name": "Sunset éééééééé"
+          }
+        ]
+      }
+    ],
+    "all": [
+      {
+        "id": "living-room-lamp-xxxxxx",
+        "name": "Living room lamp ééééééé",
+        "hidden": false,
+        "group": false
+      }
+    ]
+  }
+}

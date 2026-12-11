@@ -38,7 +38,9 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   (`ui_types.h`, no UI in it), its `hub_parse_*` (`hub_proto.c`), its `ui_set_*` (`ui.h`) and
   `UI_PC_*` row (`ui_model.c`), a row in `hub_messages.c`,
   a Feed (`bureau-core/src/feed.rs` and the source in `bureau-providers`) and a check in
-  `companion-rs/crates/bureau-mock-board/src/checks.rs` (`CHECKS`).
+  `companion-rs/crates/bureau-mock-board/src/checks.rs` (`CHECKS`). Each new text field the
+  board keeps: its slot in `bureau-core/src/board_slots.rs` and a value of exactly that length
+  in `protocol/fixtures/<type>/full-slots.json`, checked by both halves' tests.
 - A new integration (Rust): `bureau-providers/src/integration/<kind>.rs` with
   `open(config, outside) -> Option<Self>` and `impl Integration` (its feeds with their
   refreshers, capabilities beyond them, the handler of its `ActionKind` with its own throttle on

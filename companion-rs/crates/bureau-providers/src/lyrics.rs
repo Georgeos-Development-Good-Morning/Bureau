@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bureau_core::atomic;
+use bureau_core::board_slots;
 use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::protocol::Welcome;
 use bureau_core::text::{clip_utf8, printable};
@@ -62,8 +63,6 @@ const USED_REFRESH_S: f64 = 3600.0;
 
 /// feeds.py LYRICS_PERIOD_S: how late a lyric line can be (it is sent only when the line changes).
 pub const PERIOD: Duration = Duration::from_millis(250);
-/// What is sent of a line (the board shows two lines of it at most).
-pub const LINE_BYTES: usize = 150;
 /// The player's position is whole seconds (cut, not rounded): half a second on average.
 const HEAD_S: f64 = 0.5;
 
@@ -772,8 +771,9 @@ impl Feed for LyricsFeed {
                     + HEAD_S;
             }
             let (current, upcoming) = line_at(&self.lines, position);
-            line = clip_utf8(&current, LINE_BYTES).to_string();
-            next = clip_utf8(&upcoming, LINE_BYTES).to_string();
+            // What is sent of a line (the board shows two lines of it at most).
+            line = board_slots::fit(&current, board_slots::LYRIC_LINE).to_string();
+            next = board_slots::fit(&upcoming, board_slots::LYRIC_LINE).to_string();
         }
         let mut payload = Payload::new();
         payload.insert("line".into(), line.into());

@@ -23,6 +23,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
 
+use crate::board_slots::{AGENT_DETAIL, AGENT_NAME, AGENT_PROJECT};
 use crate::text::printable;
 
 pub const SPOOL_VERSION: u64 = 1;
@@ -32,11 +33,6 @@ pub const MAX_FILE_BYTES: usize = 4096;
 pub const MAX_AGE_S: f64 = 30.0 * 60.0;
 /// A hook's stdin can carry a whole tool output; bigger is drained and dropped.
 pub const MAX_STDIN_BYTES: usize = 8 << 20;
-pub const PROJECT_MAX_BYTES: usize = 31;
-/// The board keeps 23 bytes (`detail[24]`).
-pub const TOOL_MAX_BYTES: usize = 23;
-/// Which AI tool the session belongs to; the board keeps 15 (`agent[16]`).
-pub const AGENT_MAX_BYTES: usize = 15;
 /// Hooks also clear stale files now and then (the companion may not be running).
 pub const PRUNE_ONE_IN: u32 = 50;
 pub const MAX_SPOOL_SCAN: usize = 4096;
@@ -76,10 +72,10 @@ pub fn spool_dir(config_dir: &Path) -> PathBuf {
 
 // ---- field cleaning ---------------------------------------------------------------------
 
-/// Printable text, at most `max_bytes` of UTF-8, never cut inside a character (`clip_utf8`).
+/// Printable text, trimmed, fitted to a slot of `max_bytes` (`board_slots::fit`).
 pub fn clip_text(text: &str, max_bytes: usize) -> String {
     let kept = printable(text, usize::MAX);
-    let clipped = crate::text::clip_utf8(kept.trim(), max_bytes);
+    let clipped = crate::board_slots::fit(kept.trim(), max_bytes);
     clipped.trim_end().to_string()
 }
 
@@ -108,11 +104,11 @@ pub fn is_session_id(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-/// Last path component of a working directory (POSIX or Windows), at most 31 bytes.
+/// Last path component of a working directory (POSIX or Windows), fitted to its slot.
 pub fn project_name(cwd: &Value) -> Option<String> {
     let path = cwd.as_str()?.replace('\\', "/");
     let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
-    let clipped = clip_text(last, PROJECT_MAX_BYTES);
+    let clipped = clip_text(last, AGENT_PROJECT);
     (!clipped.is_empty()).then_some(clipped)
 }
 
@@ -210,7 +206,7 @@ pub fn hook_event(
     }
     // Not sent by Claude Code (its sessions are named "Claude" by the companion); other AI
     // tools feeding this hook name themselves ("omp").
-    if let Some(agent) = obj.get("agent").and_then(|a| token(a, AGENT_MAX_BYTES)) {
+    if let Some(agent) = obj.get("agent").and_then(|a| token(a, AGENT_NAME)) {
         ev.insert("agent".into(), agent.into());
     }
     if let Some(chain) = chain
@@ -232,7 +228,7 @@ pub fn hook_event(
         }
     }
     if name == "PermissionRequest" || name == "PostToolUse" {
-        if let Some(tool) = obj.get("tool_name").and_then(|t| token(t, TOOL_MAX_BYTES)) {
+        if let Some(tool) = obj.get("tool_name").and_then(|t| token(t, AGENT_DETAIL)) {
             ev.insert("tool".into(), tool.into());
         }
     } else if name == "Notification"
@@ -548,9 +544,9 @@ pub fn parse_event(raw: &[u8]) -> Option<Event> {
             .map(|s| clip_text(s, max))
             .filter(|s| !s.is_empty())
     };
-    ev.project = text("project", PROJECT_MAX_BYTES);
-    ev.tool = text("tool", TOOL_MAX_BYTES);
-    ev.agent = text("agent", AGENT_MAX_BYTES);
+    ev.project = text("project", AGENT_PROJECT);
+    ev.tool = text("tool", AGENT_DETAIL);
+    ev.agent = text("agent", AGENT_NAME);
     ev.notification_type = obj
         .get("notification_type")
         .and_then(Value::as_str)

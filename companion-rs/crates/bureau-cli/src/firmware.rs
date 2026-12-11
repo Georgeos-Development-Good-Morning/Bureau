@@ -22,7 +22,7 @@ use bureau_core::ota::{
     self, AskParams, Asked, ImageProblem, Upload, ask_board, board_firmware, check_image,
     image_version, is_signed, post_image, sha256_hex,
 };
-use bureau_core::text::{clip_utf8, printable};
+use bureau_core::text::printable;
 use bureau_core::updates::{self, Settings};
 use bureau_core::web::Web;
 
@@ -159,7 +159,11 @@ pub async fn update(p: &UpdateParams<'_>, con: &mut dyn Console, cancel: &Atomic
     let version = image_version(&image);
     let ask = AskParams {
         version: version.clone().unwrap_or_default(),
-        computer: clip_utf8(p.computer, 31).to_string(),
+        computer: bureau_core::board_slots::fit(
+            p.computer,
+            bureau_core::board_slots::COMPUTER_NAME,
+        )
+        .to_string(),
         force: p.force,
         source: String::new(),
         sha256: Some(sha256_hex(&image)),

@@ -25,6 +25,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bureau_core::atomic;
+use bureau_core::board_slots;
 use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::secrets::Token;
 use bureau_core::text::{printable, read_capped, scrub, strip_html};
@@ -64,9 +65,6 @@ const MAX_TIMESTAMP: f64 = 253_402_300_799.0;
 /// The reply of one call (every configured stop, ten departures a route) is a few tens of KB;
 /// this is far above that and far below anything that would hurt (Python's cap is 8 MiB).
 pub const MAX_REPLY: usize = 1024 * 1024;
-/// What the board keeps of a route name and of a label, in bytes (PROTOCOL.md `transit`).
-pub const MAX_ROUTE_BYTES: usize = 7;
-pub const MAX_LABEL_BYTES: usize = 39;
 pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 /// A state file bigger than this is not ours.
 const MAX_STATE: u64 = 1024 * 1024;
@@ -191,14 +189,14 @@ pub struct Line {
     pub text: Option<String>,
 }
 
-/// A route name as the board takes it: printable characters only, at most `MAX_ROUTE_BYTES`.
+/// A route name as the board takes it: printable characters only, fitted to its slot.
 pub(crate) fn board_route(text: &str) -> String {
-    printable(text, MAX_ROUTE_BYTES)
+    board_slots::fit_printable(text, board_slots::TRANSIT_ROUTE)
 }
 
-/// A row's label as the board takes it: printable characters only, at most `MAX_LABEL_BYTES`.
+/// A row's label as the board takes it: printable characters only, fitted to its slot.
 pub(crate) fn board_label(text: &str) -> String {
-    printable(text, MAX_LABEL_BYTES)
+    board_slots::fit_printable(text, board_slots::TRANSIT_LABEL)
 }
 
 /// What a `stop_departures` reply says, read as far as it is used (`lenient`): the routes at

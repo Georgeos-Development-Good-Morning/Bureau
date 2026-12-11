@@ -135,6 +135,10 @@ _Avoid_: daemon, service, main loop, run loop
 What runs every feed the same way during a session: when to read, when to send, what to do after a failure.
 _Avoid_: scheduler, session loop
 
+**Board slot**:
+How much of one text the board keeps (a light's name, a session's project, an id it names back), in bytes of UTF-8: its buffer's size less the terminator. The companion's limits are in `board_slots.rs`, with the one rule for which ids the board can take back (at most 23 bytes, no control character) and fitting text to a slot at a whole character; a `full-slots.json` example per message type (most of them so far) holds a value of exactly each limit, which both halves' tests check.
+_Avoid_: max length, cap, buffer size (the buffer has the terminator too)
+
 **Provider**:
 The part that reads something from the computer's operating system (stats, media, shortcuts), one per OS.
 _Avoid_: driver, backend, adapter
