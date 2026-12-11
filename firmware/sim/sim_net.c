@@ -1,18 +1,8 @@
 // Simulator stand-ins for net.c (Wi-Fi) and the board half of pair.c, so the
 // set-up screens (ui_setup.c) and Settings' Wi-Fi / Computer sections render
-// without a radio. Scripted with environment variables:
-//
-//   BUREAU_WIFI=off            not connected (default: connected to "Maison Tremblay")
-//   BUREAU_WIFI_SCAN=none|wait no network in range | the scan never finishes ("Looking...")
-//   BUREAU_WIFI_JOIN=ok|bad|notfound|fail   how a join ends (default ok)
-//   BUREAU_WIFI_SAVED=0        no saved networks
-//   BUREAU_PAIR=code|expired|locked|done|need   pairing state (need: nothing can sign in,
-//                              so the code opens by itself once Wi-Fi is up)
-//   BUREAU_PAIRED=0            no paired computers
-//   BUREAU_FP=none             no TLS identity (default: a made-up fingerprint)
-//
-// Tabs handled by sim_setup_tab(): wifi, wifi-scanning, wifi-empty, wifi-pass, wifi-pass-shown,
-// wifi-connecting, wifi-fail, wifi-fail-notfound, wifi-fail-timeout, pair, settings-wifi, settings-pc.
+// without a radio. Scripted with environment variables (BUREAU_WIFI*, BUREAU_RSSI,
+// BUREAU_PAIR, BUREAU_PAIRED, BUREAU_FP) and the views of sim_setup_tab(), all listed at the
+// top of scenarios.txt.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +12,7 @@
 #include "pair.h"
 #include "tls_identity.h"
 #include "ui.h"
+#include "ui_internal.h"
 #include "ui_setup.h"
 #include "wifi_store.h"
 
@@ -203,9 +194,8 @@ int sim_setup_tab(const char *tab, int *tx, int *ty)
     }
     if (!strcmp(tab, "settings-wifi") || !strcmp(tab, "settings-pc")) {
         ui_show_tab(UI_TAB_SETTINGS);
-        extern int sim_rail_y(const char *sec);  // sim.c: the rail row, for this board's sections
         *tx = 120;
-        *ty = sim_rail_y(tab + 9);
+        *ty = ui_settings_rail_y(tab + 9);  // the rail row, for this board's sections
         return 1;
     }
     return 0;

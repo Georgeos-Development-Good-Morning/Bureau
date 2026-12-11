@@ -1,0 +1,542 @@
+# The simulator's scenarios: one named render per line, read by sweep.sh and asan_sweep.sh.
+#
+#   name  state  view  [VAR=value ...]
+#
+# Fields are separated by spaces. A value holds no spaces: write "%20" for one. Lines starting
+# with # and blank lines are skipped. Names are unique; they name build/sweep/<name>.ppm and the
+# line of renders.sha256. A scenario runs as
+#
+#   env -i BUREAU_DATE=2026-12-05 BUREAU_CLOCK=9:41 VAR=value... build/sim <name>.ppm en <state> <view>
+#
+# so its own settings win over those two defaults. To render one by hand, copy its line into
+# that command (from firmware/sim, after ./build.sh).
+#
+# ---- state (the third argument) -------------------------------------------------------------
+#   all      everything on (the default)            mac      no GPU
+#   idle     nothing playing                         busy     high load
+#   bare     stats only (CPU and RAM)                offline  no computer connected
+#   stale    stats arrive, then the computer goes away for 4 minutes ("last seen")
+#   extreme  100 % everywhere, 105 °C, 9999 Mb/s, an empty disk, an 80-character title
+#   notemp   no temperatures                         paused   the track is paused
+#   unknown  no network speeds, and two countdowns (the soonest among them) without days
+#   tour     visit every page, one frame every 40 ms (<name>-000.ppm, ...): not in the table
+#   watch    stay on the view and write 8 s of frames: not in the table
+#
+# ---- view (the fourth argument) -------------------------------------------------------------
+#   A page by its key: home system music shortcuts lights shopping transit agenda github claude
+#   weather settings. Also: apps (Home with the "All apps" sheet open), ambient (Standby: a long
+#   press on the clock), perf (System's performance mode), selftest (Settings > About >
+#   Hardware test), settings-look|home|apps|display|sound|about (that Settings section; sound
+#   only with a speaker), and the set-up screens of sim_net.c: wifi, wifi-scanning, wifi-empty,
+#   wifi-pass, wifi-pass-shown, wifi-connecting, wifi-fail, wifi-fail-notfound,
+#   wifi-fail-timeout, pair, settings-wifi, settings-pc.
+#
+# ---- time ------------------------------------------------------------------------------------
+#   BUREAU_DATE=2026-12-05   the calendar day (default here; unset: today)
+#   BUREAU_CLOCK=9:41        the time of day, frozen (default here; unset: the real time)
+#   BUREAU_DAYS=3            3 days after that (e.g. another day's greeting)
+#   BUREAU_AGE=200           200 s pass with no message before the image (before Standby opens,
+#                            with "ambient": its morning bus card shows stale data)
+#   BUREAU_WAIT=400          400 more seconds pass before the image
+#   BUREAU_AFTER=5           5 s with no message after BUREAU_DRAG (an unconfirmed seek reverts)
+#
+# ---- what the computer sends (example messages in protocol/fixtures) -------------------------
+#   BUREAU_FIXTURES=dir      read the example messages from another folder
+#   BUREAU_LIGHTS=name       protocol/fixtures/lights/<name>.json (default home): link (two lights
+#                            unknown: still looking / can't reach), link3, none (empty page),
+#                            onoff3 (an Apple switch), group-*, all-* (the Edit sheet: tap it with
+#                            BUREAU_SEQ=tap:745:31), color, color6, color6link, color8, colorlink,
+#                            bluetooth
+#   BUREAU_BLE=1             the TV strip and the bedroom light are Bluetooth lights (`via`)
+#   BUREAU_CLAUDE=name       announces `claude` and sends protocol/fixtures/claude/<name>.json
+#                            (none working permission question question1 input mixed nousage
+#                            stale four tokens extreme; another word: usage only). The claude
+#                            view alone means mixed. Tokens: tap the pill (BUREAU_TAP=720,96)
+#   BUREAU_CLAUDE_SEQ=repeat|new|away   3 s later: the same message, a new session waiting for
+#                            approval, or the computer leaves
+#   BUREAU_GITHUB=name       protocol/fixtures/github/<name>.json (default typical)
+#   BUREAU_SITES=failed|checkfailed   one site's check failed / two checks failed (default:
+#                            one site down)
+#   BUREAU_LYRICS=name       the `lyrics` capability and protocol/fixtures/lyrics/<name>.json
+#   BUREAU_SEEK=1            the player can seek       BUREAU_VOLUME=62   the computer's volume
+#   BUREAU_ACCENT=E0603A     the track's artwork accent (RRGGBB; 0: none)
+#   BUREAU_ART=0|352         no album cover / a 352 x 352 one (default 200)
+#   BUREAU_NEXT=1            with watch: a new track after 2 s (BUREAU_NEXT_ACCENT), paused at 5 s
+#   BUREAU_AGENDA=long       three events today and tomorrow with very long titles
+#   BUREAU_WX=code,is_day    another weather icon (95,1: a storm)
+#   BUREAU_WXDATA=none|current|extreme   no weather / only now, high and low / 46 °C next to
+#                            -39 °C, a gale, UV 12, a downpour, every day a storm
+#   BUREAU_RESULT=kind,id,ok[,error]   after the tap, the companion answers with an
+#                            action_result (e.g. shortcut,deploy,0,not%20found); only an answer to
+#                            an action the tap sent shows anything (the action ledger)
+#   BUREAU_UPDATE=42         the firmware update screen at 42 %
+#   BUREAU_ASK=plain|older|github      the "Allow?" question (BUREAU_ASK_WAIT=ms lets time pass)
+#
+# ---- what is on the board ---------------------------------------------------------------------
+#   BUREAU_THEME=midnight|aurora|frost   BUREAU_FACE=digital|analog (Standby's clock)
+#   BUREAU_SHOP=0            an empty shopping list
+#   BUREAU_OFF=0,3           those settings flipped (numbers in SETTINGS_LIST order, settings.h)
+#   BUREAU_DND=1|night       do not disturb on, or at night (23:00-7:00)
+#   BUREAU_IDLE=1            Standby opens by itself after idle minutes (BUREAU_STANDBY=5)
+#   BUREAU_IDLE_OFF=10       the screen turns off after 10 idle minutes (with BUREAU_WAIT, prints
+#                            the areas drawn while waiting)
+#   BUREAU_BRIGHT=80,20      saved brightness and night brightness   BUREAU_VOL=40  the volume
+#   BUREAU_CAPS=7|all        sim_board.c: the 7 inch (default: microSD only) or every optional
+#                            cap (backlight level, clock chip, speaker, mics, battery); a dimming
+#                            backlight darkens the image
+#   BUREAU_BATTERY=57[,charging]   BUREAU_MIC=1200 (peak, default 900)   BUREAU_SD=0 (no card)
+#   BUREAU_RTC=off|+3        the clock chip doesn't answer / runs 3 s ahead
+#   BUREAU_WAV=out.wav       each sound played is also written there
+#   BUREAU_WIFI=off  BUREAU_WIFI_SCAN=none|wait  BUREAU_WIFI_JOIN=ok|bad|notfound|fail
+#   BUREAU_WIFI_SAVED=0  BUREAU_RSSI=-58  BUREAU_PAIR=code|expired|locked|done|need
+#   BUREAU_PAIRED=0  BUREAU_FP=none      sim_net.c: Wi-Fi, pairing and the board's identity
+#
+# ---- a finger ----------------------------------------------------------------------------------
+#   BUREAU_TAP=x,y           taps there after the view is shown
+#   BUREAU_PRESS=x,y         holds a finger there while the image is written
+#   BUREAU_DRAG=x0,y0,x1,y1  presses, slides and stays down (BUREAU_DRAG_UP=1: lifts first)
+#   BUREAU_SCROLL=9999       scrolls the first list with more below that far down
+#   BUREAU_SEQ=a,b,...       then, 0.6 s apart: a page key, apps / close (the sheet), a theme
+#                            name, off / on (the computer leaves / comes back and sends everything
+#                            again), tap:x:y, tapq:x:y (no wait), wait:s, ms:N, lit (the TV strip
+#                            turns on, image mid warm-up), focus:N (a focus session), colors:N
+#                            (light N's colour sheet), shows:RRGGBB / white:K (the first light
+#                            reports that colour / white). Prints every page's object count.
+
+# Every page x every state.
+home-all                             all      home
+home-offline                         offline  home
+home-bare                            bare     home
+home-mac                             mac      home
+home-idle                            idle     home
+home-busy                            busy     home
+home-stale                           stale    home
+home-extreme                         extreme  home
+home-notemp                          notemp   home
+home-paused                          paused   home
+home-unknown                         unknown  home
+system-all                           all      system
+system-offline                       offline  system
+system-bare                          bare     system
+system-mac                           mac      system
+system-idle                          idle     system
+system-busy                          busy     system
+system-stale                         stale    system
+system-extreme                       extreme  system
+system-notemp                        notemp   system
+system-paused                        paused   system
+system-unknown                       unknown  system
+music-all                            all      music
+music-offline                        offline  music
+music-bare                           bare     music
+music-mac                            mac      music
+music-idle                           idle     music
+music-busy                           busy     music
+music-stale                          stale    music
+music-extreme                        extreme  music
+music-notemp                         notemp   music
+music-paused                         paused   music
+music-unknown                        unknown  music
+shortcuts-all                        all      shortcuts
+shortcuts-offline                    offline  shortcuts
+shortcuts-bare                       bare     shortcuts
+shortcuts-mac                        mac      shortcuts
+shortcuts-idle                       idle     shortcuts
+shortcuts-busy                       busy     shortcuts
+shortcuts-stale                      stale    shortcuts
+shortcuts-extreme                    extreme  shortcuts
+shortcuts-notemp                     notemp   shortcuts
+shortcuts-paused                     paused   shortcuts
+shortcuts-unknown                    unknown  shortcuts
+lights-all                           all      lights
+lights-offline                       offline  lights
+lights-bare                          bare     lights
+lights-mac                           mac      lights
+lights-idle                          idle     lights
+lights-busy                          busy     lights
+lights-stale                         stale    lights
+lights-extreme                       extreme  lights
+lights-notemp                        notemp   lights
+lights-paused                        paused   lights
+lights-unknown                       unknown  lights
+shopping-all                         all      shopping
+shopping-offline                     offline  shopping
+shopping-bare                        bare     shopping
+shopping-mac                         mac      shopping
+shopping-idle                        idle     shopping
+shopping-busy                        busy     shopping
+shopping-stale                       stale    shopping
+shopping-extreme                     extreme  shopping
+shopping-notemp                      notemp   shopping
+shopping-paused                      paused   shopping
+shopping-unknown                     unknown  shopping
+transit-all                          all      transit
+transit-offline                      offline  transit
+transit-bare                         bare     transit
+transit-mac                          mac      transit
+transit-idle                         idle     transit
+transit-busy                         busy     transit
+transit-stale                        stale    transit
+transit-extreme                      extreme  transit
+transit-notemp                       notemp   transit
+transit-paused                       paused   transit
+transit-unknown                      unknown  transit
+agenda-all                           all      agenda
+agenda-offline                       offline  agenda
+agenda-bare                          bare     agenda
+agenda-mac                           mac      agenda
+agenda-idle                          idle     agenda
+agenda-busy                          busy     agenda
+agenda-stale                         stale    agenda
+agenda-extreme                       extreme  agenda
+agenda-notemp                        notemp   agenda
+agenda-paused                        paused   agenda
+agenda-unknown                       unknown  agenda
+github-all                           all      github
+github-offline                       offline  github
+github-bare                          bare     github
+github-mac                           mac      github
+github-idle                          idle     github
+github-busy                          busy     github
+github-stale                         stale    github
+github-extreme                       extreme  github
+github-notemp                        notemp   github
+github-paused                        paused   github
+github-unknown                       unknown  github
+claude-all                           all      claude
+claude-offline                       offline  claude
+claude-bare                          bare     claude
+claude-mac                           mac      claude
+claude-idle                          idle     claude
+claude-busy                          busy     claude
+claude-stale                         stale    claude
+claude-extreme                       extreme  claude
+claude-notemp                        notemp   claude
+claude-paused                        paused   claude
+claude-unknown                       unknown  claude
+weather-all                          all      weather
+weather-offline                      offline  weather
+weather-bare                         bare     weather
+weather-mac                          mac      weather
+weather-idle                         idle     weather
+weather-busy                         busy     weather
+weather-stale                        stale    weather
+weather-extreme                      extreme  weather
+weather-notemp                       notemp   weather
+weather-paused                       paused   weather
+weather-unknown                      unknown  weather
+settings-all                         all      settings
+settings-offline                     offline  settings
+settings-bare                        bare     settings
+settings-mac                         mac      settings
+settings-idle                        idle     settings
+settings-busy                        busy     settings
+settings-stale                       stale    settings
+settings-extreme                     extreme  settings
+settings-notemp                      notemp   settings
+settings-paused                      paused   settings
+settings-unknown                     unknown  settings
+apps-all                             all      apps
+apps-offline                         offline  apps
+apps-bare                            bare     apps
+apps-mac                             mac      apps
+apps-idle                            idle     apps
+apps-busy                            busy     apps
+apps-stale                           stale    apps
+apps-extreme                         extreme  apps
+apps-notemp                          notemp   apps
+apps-paused                          paused   apps
+apps-unknown                         unknown  apps
+ambient-all                          all      ambient
+ambient-offline                      offline  ambient
+ambient-bare                         bare     ambient
+ambient-mac                          mac      ambient
+ambient-idle                         idle     ambient
+ambient-busy                         busy     ambient
+ambient-stale                        stale    ambient
+ambient-extreme                      extreme  ambient
+ambient-notemp                       notemp   ambient
+ambient-paused                       paused   ambient
+ambient-unknown                      unknown  ambient
+perf-all                             all      perf
+perf-offline                         offline  perf
+perf-bare                            bare     perf
+perf-mac                             mac      perf
+perf-idle                            idle     perf
+perf-busy                            busy     perf
+perf-stale                           stale    perf
+perf-extreme                         extreme  perf
+perf-notemp                          notemp   perf
+perf-paused                          paused   perf
+perf-unknown                         unknown  perf
+selftest-all                         all      selftest
+selftest-offline                     offline  selftest
+selftest-bare                        bare     selftest
+selftest-mac                         mac      selftest
+selftest-idle                        idle     selftest
+selftest-busy                        busy     selftest
+selftest-stale                       stale    selftest
+selftest-extreme                     extreme  selftest
+selftest-notemp                      notemp   selftest
+selftest-paused                      paused   selftest
+selftest-unknown                     unknown  selftest
+
+# Settings' sections (Sound needs a speaker) and the set-up screens (sim_net.c).
+settings-look-all                    all      settings-look
+settings-look-offline                offline  settings-look
+settings-home-all                    all      settings-home
+settings-home-offline                offline  settings-home
+settings-apps-all                    all      settings-apps
+settings-apps-offline                offline  settings-apps
+settings-display-all                 all      settings-display
+settings-display-offline             offline  settings-display
+settings-about-all                   all      settings-about
+settings-about-offline               offline  settings-about
+settings-sound-all                   all      settings-sound       BUREAU_CAPS=all
+settings-look-all-caps               all      settings-look        BUREAU_CAPS=all
+settings-about-all-caps              all      settings-about       BUREAU_CAPS=all
+setup-wifi                           all      wifi
+setup-wifi-scanning                  all      wifi-scanning
+setup-wifi-empty                     all      wifi-empty
+setup-wifi-pass                      all      wifi-pass
+setup-wifi-pass-shown                all      wifi-pass-shown
+setup-wifi-connecting                all      wifi-connecting
+setup-wifi-fail                      all      wifi-fail
+setup-wifi-fail-notfound             all      wifi-fail-notfound
+setup-wifi-fail-timeout              all      wifi-fail-timeout
+setup-pair                           all      pair
+setup-settings-wifi                  all      settings-wifi
+setup-settings-pc                    all      settings-pc
+setup-settings-wifi-off              all      settings-wifi        BUREAU_WIFI=off BUREAU_WIFI_SAVED=0
+setup-settings-pc-none               all      settings-pc          BUREAU_PAIRED=0 BUREAU_FP=none
+setup-pair-expired                   all      pair                 BUREAU_PAIR=expired
+setup-pair-locked                    all      pair                 BUREAU_PAIR=locked
+
+# Themes.
+theme-aurora-home                    all      home                 BUREAU_THEME=aurora
+theme-aurora-system                  all      system               BUREAU_THEME=aurora
+theme-aurora-music                   all      music                BUREAU_THEME=aurora
+theme-aurora-lights                  all      lights               BUREAU_THEME=aurora
+theme-aurora-weather                 all      weather              BUREAU_THEME=aurora
+theme-aurora-settings                all      settings             BUREAU_THEME=aurora
+theme-aurora-ambient                 all      ambient              BUREAU_THEME=aurora
+theme-aurora-claude                  all      claude               BUREAU_THEME=aurora
+theme-aurora-shopping                all      shopping             BUREAU_THEME=aurora
+theme-aurora-github                  all      github               BUREAU_THEME=aurora
+theme-frost-home                     all      home                 BUREAU_THEME=frost
+theme-frost-system                   all      system               BUREAU_THEME=frost
+theme-frost-music                    all      music                BUREAU_THEME=frost
+theme-frost-lights                   all      lights               BUREAU_THEME=frost
+theme-frost-weather                  all      weather              BUREAU_THEME=frost
+theme-frost-settings                 all      settings             BUREAU_THEME=frost
+theme-frost-ambient                  all      ambient              BUREAU_THEME=frost
+theme-frost-claude                   all      claude               BUREAU_THEME=frost
+theme-frost-shopping                 all      shopping             BUREAU_THEME=frost
+theme-frost-github                   all      github               BUREAU_THEME=frost
+theme-frost-offline                  offline  home                 BUREAU_THEME=frost
+
+# Lights: every example message, Bluetooth, the colour sheet, the Edit sheet, a light warming up.
+lights-all-bad-id                    all      lights               BUREAU_LIGHTS=all-bad-id
+lights-all-five                      all      lights               BUREAU_LIGHTS=all-five
+lights-all-hidden                    all      lights               BUREAU_LIGHTS=all-hidden
+lights-all-long                      all      lights               BUREAU_LIGHTS=all-long
+lights-all-one                       all      lights               BUREAU_LIGHTS=all-one
+lights-all-seventeen                 all      lights               BUREAU_LIGHTS=all-seventeen
+lights-all-six-shown                 all      lights               BUREAU_LIGHTS=all-six-shown
+lights-bluetooth                     all      lights               BUREAU_LIGHTS=bluetooth
+lights-color                         all      lights               BUREAU_LIGHTS=color
+lights-color6                        all      lights               BUREAU_LIGHTS=color6
+lights-color6link                    all      lights               BUREAU_LIGHTS=color6link
+lights-color8                        all      lights               BUREAU_LIGHTS=color8
+lights-colorlink                     all      lights               BUREAU_LIGHTS=colorlink
+lights-group-mixed                   all      lights               BUREAU_LIGHTS=group-mixed
+lights-group-partly-missing          all      lights               BUREAU_LIGHTS=group-partly-missing
+lights-group-unreachable             all      lights               BUREAU_LIGHTS=group-unreachable
+lights-home                          all      lights               BUREAU_LIGHTS=home
+lights-link                          all      lights               BUREAU_LIGHTS=link
+lights-link3                         all      lights               BUREAU_LIGHTS=link3
+lights-none                          all      lights               BUREAU_LIGHTS=none
+lights-onoff3                        all      lights               BUREAU_LIGHTS=onoff3
+lights-home-on-home                  all      home                 BUREAU_LIGHTS=link
+lights-ble-colorlink                 all      lights               BUREAU_LIGHTS=colorlink BUREAU_BLE=1
+lights-ble-link                      all      lights               BUREAU_LIGHTS=link BUREAU_BLE=1
+lights-color-sheet                   all      lights               BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,frost,midnight
+lights-color6-sheet                  all      lights               BUREAU_LIGHTS=color6 BUREAU_SEQ=colors:0,frost,midnight
+lights-color8-sheet                  all      lights               BUREAU_LIGHTS=color8 BUREAU_SEQ=colors:0,frost,midnight
+lights-colorlink-sheet               all      lights               BUREAU_LIGHTS=colorlink BUREAU_SEQ=colors:0,frost,midnight
+lights-color-shelf                   all      lights               BUREAU_LIGHTS=color6 BUREAU_SEQ=colors:4
+lights-color-red                     all      lights               BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,tap:92:170,shows:FD2C20
+lights-color-white                   all      lights               BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,white:2700
+lights-scene-refused                 all      lights               BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,tap:122:308 BUREAU_RESULT=light,desk:scene:s1a2b3c,0,unknown%20id
+lights-color-offline                 all      lights               BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,off,wait:20
+lights-edit-sheet                    all      lights               BUREAU_LIGHTS=all-five BUREAU_SEQ=tap:745:31
+lights-edit-full                     all      lights               BUREAU_LIGHTS=all-six-shown BUREAU_SEQ=tap:745:31 BUREAU_RESULT=light,hall:show,0,board%20full
+lights-lit                           all      lights               BUREAU_SEQ=lit
+lights-onoff3-tap                    all      lights               BUREAU_LIGHTS=onoff3 BUREAU_SEQ=tap:600:324
+
+# Agents (Claude Code): every example message, toasts, what happens next.
+claude-msg-none                      all      claude               BUREAU_CLAUDE=none
+claude-msg-working                   all      claude               BUREAU_CLAUDE=working
+claude-msg-permission                all      claude               BUREAU_CLAUDE=permission
+claude-msg-question                  all      claude               BUREAU_CLAUDE=question
+claude-msg-question1                 all      claude               BUREAU_CLAUDE=question1
+claude-msg-input                     all      claude               BUREAU_CLAUDE=input
+claude-msg-mixed                     all      claude               BUREAU_CLAUDE=mixed
+claude-msg-nousage                   all      claude               BUREAU_CLAUDE=nousage
+claude-msg-stale                     all      claude               BUREAU_CLAUDE=stale
+claude-msg-four                      all      claude               BUREAU_CLAUDE=four
+claude-msg-tokens                    all      claude               BUREAU_CLAUDE=tokens
+claude-msg-extreme                   all      claude               BUREAU_CLAUDE=extreme
+claude-msg-usage                     all      claude               BUREAU_CLAUDE=usage
+claude-permission-on-home            all      home                 BUREAU_CLAUDE=permission
+claude-question-on-home              all      home                 BUREAU_CLAUDE=question
+claude-working-on-home               all      home                 BUREAU_CLAUDE=working
+claude-tokens-pill                   all      claude               BUREAU_CLAUDE=tokens BUREAU_TAP=720,96
+claude-seq-repeat                    all      home                 BUREAU_CLAUDE=permission BUREAU_CLAUDE_SEQ=repeat
+claude-seq-new                       all      home                 BUREAU_CLAUDE=permission BUREAU_CLAUDE_SEQ=new
+claude-seq-away                      all      home                 BUREAU_CLAUDE=permission BUREAU_CLAUDE_SEQ=away
+claude-show-ok                       all      claude               BUREAU_CLAUDE=tokens BUREAU_RESULT=agent,show:3f2a91c0,1
+
+# Sites (uptime) and countdowns.
+sites-failed-home                    all      home                 BUREAU_SITES=failed
+sites-failed-agenda                  all      agenda               BUREAU_SITES=failed
+sites-checkfailed-home               all      home                 BUREAU_SITES=checkfailed
+sites-checkfailed-agenda             all      agenda               BUREAU_SITES=checkfailed
+agenda-long-home                     all      home                 BUREAU_AGENDA=long
+agenda-long-agenda                   all      agenda               BUREAU_AGENDA=long
+days-3-home                          all      home                 BUREAU_DAYS=3
+days-3-agenda                        all      agenda               BUREAU_DAYS=3
+
+# GitHub: every example message.
+github-typical                       all      github               BUREAU_GITHUB=typical
+github-repos                         all      github               BUREAU_GITHUB=repos
+github-repos-one                     all      github               BUREAU_GITHUB=repos-one
+github-repos-six                     all      github               BUREAU_GITHUB=repos-six
+github-repos-unknown                 all      github               BUREAU_GITHUB=repos-unknown
+github-repos-extreme                 all      github               BUREAU_GITHUB=repos-extreme
+github-empty                         all      github               BUREAU_GITHUB=empty
+github-ci-unknown                    all      github               BUREAU_GITHUB=ci-unknown
+github-counts-unknown                all      github               BUREAU_GITHUB=counts-unknown
+github-repos-home                    all      home                 BUREAU_GITHUB=repos
+
+# Weather.
+weather-none-weather                 all      weather              BUREAU_WXDATA=none
+weather-none-home                    all      home                 BUREAU_WXDATA=none
+weather-none-ambient                 all      ambient              BUREAU_WXDATA=none
+weather-current-weather              all      weather              BUREAU_WXDATA=current
+weather-current-home                 all      home                 BUREAU_WXDATA=current
+weather-current-ambient              all      ambient              BUREAU_WXDATA=current
+weather-extreme-weather              all      weather              BUREAU_WXDATA=extreme
+weather-extreme-home                 all      home                 BUREAU_WXDATA=extreme
+weather-extreme-ambient              all      ambient              BUREAU_WXDATA=extreme
+weather-storm-home                   all      home                 BUREAU_WX=95,1
+weather-night-weather                all      weather              BUREAU_CLOCK=22:15
+
+# Music: lyrics, seeking, volume, covers, accents.
+music-lyrics-line                    all      music                BUREAU_LYRICS=line
+music-lyrics-long                    all      music                BUREAU_LYRICS=long
+music-lyrics-gap                     all      music                BUREAU_LYRICS=gap
+music-seek-volume                    all      music                BUREAU_SEEK=1 BUREAU_VOLUME=62
+music-idle-volume                    idle     music                BUREAU_VOLUME=62
+music-noart                          all      music                BUREAU_ART=0
+music-art352                         all      music                BUREAU_ART=352
+music-accent                         all      music                BUREAU_ACCENT=E0603A
+music-noaccent                       all      music                BUREAU_ACCENT=0
+music-drag                           all      music                BUREAU_SEEK=1 BUREAU_DRAG=300,400,500,400
+music-drag-up                        all      music                BUREAU_SEEK=1 BUREAU_DRAG=300,400,500,400 BUREAU_DRAG_UP=1
+music-drag-revert                    all      music                BUREAU_SEEK=1 BUREAU_DRAG=300,400,500,400 BUREAU_DRAG_UP=1 BUREAU_AFTER=5
+
+# Shortcuts and shopping.
+shortcuts-ok                         all      shortcuts            BUREAU_RESULT=shortcut,vscode,1
+shortcuts-refused                    all      shortcuts            BUREAU_RESULT=shortcut,deploy,0,not%20found
+shopping-empty                       all      shopping             BUREAU_SHOP=0
+shopping-empty-home                  all      home                 BUREAU_SHOP=0
+
+# Updates, the "Allow?" question, press feedback, scrolling.
+update-42                            all      home                 BUREAU_UPDATE=42
+ask-plain                            all      home                 BUREAU_ASK=plain
+ask-older                            all      home                 BUREAU_ASK=older
+ask-github                           all      home                 BUREAU_ASK=github
+press-home                           all      home                 BUREAU_PRESS=400,300
+settings-scrolled                    all      settings             BUREAU_SCROLL=9999
+
+# Standby: faces, morning summary, stale bus data, long titles, turned off, night.
+morning-digital-all                  all      ambient              BUREAU_CLOCK=7:30 BUREAU_FACE=digital
+morning-age-digital-all              all      ambient              BUREAU_CLOCK=7:30 BUREAU_AGE=200 BUREAU_AGENDA=long BUREAU_FACE=digital
+morning-analog-all                   all      ambient              BUREAU_CLOCK=7:30 BUREAU_FACE=analog
+morning-age-analog-all               all      ambient              BUREAU_CLOCK=7:30 BUREAU_AGE=200 BUREAU_AGENDA=long BUREAU_FACE=analog
+morning-empty-all                    all      ambient              BUREAU_CLOCK=7:30 BUREAU_SHOP=0 BUREAU_OFF=0
+morning-seq-all                      all      ambient              BUREAU_CLOCK=7:30 BUREAU_SEQ=off,wait:3,on,frost,midnight
+morning-digital-offline              offline  ambient              BUREAU_CLOCK=7:30 BUREAU_FACE=digital
+morning-age-digital-offline          offline  ambient              BUREAU_CLOCK=7:30 BUREAU_AGE=200 BUREAU_AGENDA=long BUREAU_FACE=digital
+morning-analog-offline               offline  ambient              BUREAU_CLOCK=7:30 BUREAU_FACE=analog
+morning-age-analog-offline           offline  ambient              BUREAU_CLOCK=7:30 BUREAU_AGE=200 BUREAU_AGENDA=long BUREAU_FACE=analog
+morning-empty-offline                offline  ambient              BUREAU_CLOCK=7:30 BUREAU_SHOP=0 BUREAU_OFF=0
+morning-seq-offline                  offline  ambient              BUREAU_CLOCK=7:30 BUREAU_SEQ=off,wait:3,on,frost,midnight
+morning-digital-bare                 bare     ambient              BUREAU_CLOCK=7:30 BUREAU_FACE=digital
+morning-age-digital-bare             bare     ambient              BUREAU_CLOCK=7:30 BUREAU_AGE=200 BUREAU_AGENDA=long BUREAU_FACE=digital
+morning-analog-bare                  bare     ambient              BUREAU_CLOCK=7:30 BUREAU_FACE=analog
+morning-age-analog-bare              bare     ambient              BUREAU_CLOCK=7:30 BUREAU_AGE=200 BUREAU_AGENDA=long BUREAU_FACE=analog
+morning-empty-bare                   bare     ambient              BUREAU_CLOCK=7:30 BUREAU_SHOP=0 BUREAU_OFF=0
+morning-seq-bare                     bare     ambient              BUREAU_CLOCK=7:30 BUREAU_SEQ=off,wait:3,on,frost,midnight
+ambient-analog                       all      ambient              BUREAU_FACE=analog
+ambient-idle-opens                   all      home                 BUREAU_IDLE=1 BUREAU_WAIT=130
+ambient-morning-off                  all      ambient              BUREAU_CLOCK=7:30 BUREAU_OFF=25
+
+# Do not disturb.
+dnd-home-all                         all      home                 BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-settings-all                     all      settings             BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-apps-all                         all      apps                 BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-claude-all                       all      claude               BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-ambient-all                      all      ambient              BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-tap-all                          all      home                 BUREAU_CLOCK=23:30 BUREAU_DND=night BUREAU_TAP=760,432
+dnd-settings-drag-all                all      settings             BUREAU_TAP=100,260 BUREAU_DRAG=500,420,500,120
+dnd-home-offline                     offline  home                 BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-settings-offline                 offline  settings             BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-apps-offline                     offline  apps                 BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-claude-offline                   offline  claude               BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-ambient-offline                  offline  ambient              BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-tap-offline                      offline  home                 BUREAU_CLOCK=23:30 BUREAU_DND=night BUREAU_TAP=760,432
+dnd-settings-drag-offline            offline  settings             BUREAU_TAP=100,260 BUREAU_DRAG=500,420,500,120
+dnd-home-bare                        bare     home                 BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-settings-bare                    bare     settings             BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-apps-bare                        bare     apps                 BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-claude-bare                      bare     claude               BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-ambient-bare                     bare     ambient              BUREAU_DND=1 BUREAU_CLAUDE=permission
+dnd-tap-bare                         bare     home                 BUREAU_CLOCK=23:30 BUREAU_DND=night BUREAU_TAP=760,432
+dnd-settings-drag-bare               bare     settings             BUREAU_TAP=100,260 BUREAU_DRAG=500,420,500,120
+
+# Board hardware (sim_board.c): the 7 inch and every optional cap.
+board-7-settings-display             all      settings-display     BUREAU_CAPS=7 BUREAU_SCROLL=9999
+board-7-settings-about               all      settings-about       BUREAU_CAPS=7 BUREAU_SCROLL=9999
+board-7-selftest                     all      selftest             BUREAU_CAPS=7 BUREAU_SCROLL=9999
+board-7-selftest-touch               all      selftest             BUREAU_CAPS=7 BUREAU_BATTERY=57,charging BUREAU_PRESS=150,250
+board-7-selftest-backlight           all      selftest             BUREAU_CAPS=7 BUREAU_TAP=710,298 BUREAU_WAIT=1
+board-7-selftest-seq                 all      selftest             BUREAU_CAPS=7 BUREAU_SEQ=tap:710:298,frost,midnight,tap:40:32,wait:3
+board-7-claude                       all      home                 BUREAU_CAPS=7 BUREAU_CLAUDE=permission
+board-7-home                         all      home                 BUREAU_CAPS=7
+board-all-settings-display           all      settings-display     BUREAU_CAPS=all BUREAU_SCROLL=9999
+board-all-settings-about             all      settings-about       BUREAU_CAPS=all BUREAU_SCROLL=9999
+board-all-selftest                   all      selftest             BUREAU_CAPS=all BUREAU_SCROLL=9999
+board-all-selftest-touch             all      selftest             BUREAU_CAPS=all BUREAU_BATTERY=57,charging BUREAU_PRESS=150,250
+board-all-selftest-backlight         all      selftest             BUREAU_CAPS=all BUREAU_TAP=710,298 BUREAU_WAIT=1
+board-all-selftest-seq               all      selftest             BUREAU_CAPS=all BUREAU_SEQ=tap:710:298,frost,midnight,tap:40:32,wait:3
+board-all-claude                     all      home                 BUREAU_CAPS=all BUREAU_CLAUDE=permission
+board-all-home                       all      home                 BUREAU_CAPS=all
+board-all-sound                      all      settings-sound       BUREAU_CAPS=all BUREAU_SCROLL=9999 BUREAU_TAP=690,366
+board-all-sound-off                  all      settings-sound       BUREAU_CAPS=all BUREAU_OFF=26 BUREAU_DRAG=640,190,520,190
+board-all-bright-drag                all      settings-display     BUREAU_CAPS=all BUREAU_DRAG=740,305,560,305 BUREAU_DRAG_UP=1
+board-all-selftest-clock             all      selftest             BUREAU_CAPS=all BUREAU_RTC=off BUREAU_SCROLL=200 BUREAU_TAP=705,325
+board-all-selftest-tone              all      selftest             BUREAU_CAPS=all BUREAU_MIC=0 BUREAU_SCROLL=9999 BUREAU_TAP=700,72
+board-all-night                      all      ambient              BUREAU_CAPS=all BUREAU_CLOCK=23:30 BUREAU_OFF=17 BUREAU_WAIT=70
+board-all-battery                    all      home                 BUREAU_CAPS=all BUREAU_BATTERY=57
+board-all-dim                        all      home                 BUREAU_CAPS=all BUREAU_BRIGHT=40,20
+board-all-idle-off                   all      home                 BUREAU_CAPS=all BUREAU_IDLE_OFF=10 BUREAU_WAIT=700
+
+# Sequences: tabs, sheets, themes, the computer leaving and coming back.
+seq-tour                             all      home                 BUREAU_SEQ=music,lights,off,aurora,on,home
+seq-every-page                       all      home                 BUREAU_SEQ=system,music,shortcuts,lights,shopping,transit,agenda,github,claude,weather,settings,home
+seq-apps-close                       all      home                 BUREAU_SEQ=apps,close,frost,apps
+seq-offline-online                   all      music                BUREAU_SEQ=off,wait:5,on
+seq-focus                            all      home                 BUREAU_SEQ=focus:25,wait:2
+seq-claude-theme                     all      claude               BUREAU_CLAUDE=mixed BUREAU_SEQ=aurora,off,on,midnight

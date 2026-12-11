@@ -105,6 +105,10 @@ _Avoid_: request tracker, result slot, pending flags
 What the board decides about its own screen from the time, the settings and what is up: whether it is quiet (do not disturb, a focus session), asleep (dark), opening Standby, and how bright it is lit. Pure rules in `ui_screen.c`; `ui.c` holds the state and applies it.
 _Avoid_: power state, sleep manager, display mode
 
+**Scenario**:
+One named render of the simulator: a state, a view and its `BUREAU_*` settings, one line of `firmware/sim/scenarios.txt`, at a frozen day and time (`BUREAU_DATE`, `BUREAU_CLOCK`). `sweep.sh` renders them all and compares each image with its line in `renders.sha256`.
+_Avoid_: test case, shot, sweep entry
+
 ### In the companion
 
 **Feed**:

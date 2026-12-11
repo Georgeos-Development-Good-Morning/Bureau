@@ -141,6 +141,10 @@ void ui_settings_changed(void);
 void ui_keep_wake_catcher_on_top(void);
 // Saves immediately and schedules a retry if storage fails.
 void ui_settings_save_now(void);
+// The middle of a Settings section's row on the rail, in screen pixels (y), as the page lays
+// it out on this board ("look", "home", "apps", "display", "sound", "wifi", "pc", "about");
+// -1 for another word or a section this board doesn't show. The simulator taps it.
+int ui_settings_rail_y(const char *key);
 // Theme from the saved settings.
 int ui_settings_theme(void);
 void ui_settings_set_theme(int theme);

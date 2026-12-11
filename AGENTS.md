@@ -69,7 +69,9 @@ firmware/tests/build.sh
 
 # UI simulator (same ui*.c as the firmware) → PPM screenshots
 firmware/sim/build.sh
-firmware/sim/build/sim out.ppm en [state] [tab]      # see sim.c header for states/env vars
+firmware/sim/build/sim out.ppm en [state] [view]     # states, views, env vars: top of firmware/sim/scenarios.txt
+firmware/sim/sweep.sh            # renders every scenario; lists those whose pixels differ from renders.sha256
+firmware/sim/sweep.sh --bless    # after a UI change you meant: rewrite renders.sha256, commit it with the change
 
 # Firmware (needs ESP-IDF v6.1; built with 6.1.1)
 cd firmware && idf.py set-target esp32s3 && idf.py build && idf.py size
@@ -136,6 +138,8 @@ without explicit approval.
 - The UI is English only (French was removed 2026-11-27); write strings as plain literals.
 - Respect the Animations setting. A wake-up touch must not activate a control.
 - UI changes are not done until rendered in the simulator and inspected (minimal caps, offline, empty and extreme data).
+  `firmware/sim/sweep.sh` names every scenario whose pixels changed (open `build/sweep/<name>.ppm`);
+  a refactor changes none. A new view or state gets a line in `scenarios.txt`.
 
 ## Security requirements
 
