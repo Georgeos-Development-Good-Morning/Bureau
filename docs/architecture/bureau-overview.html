@@ -4,9 +4,9 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="color-scheme" content="dark light">
-  <meta name="generator" content="archify 3.3.3">
+  <meta name="generator" content="archify 3.3.4">
   <meta name="archify-reader-contract" content="declared-wide-v1">
-  <title>Bureau system overview Diagram</title>
+  <title>Bureau: the board, the companion and who talks to what Diagram</title>
   <script>
     // Resolve the theme before first paint so light-preference users don't
     // see a dark flash. The toolbar script below re-applies with UI state.
@@ -6260,19 +6260,19 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
            data-preset-badge-blueprint="BLUEPRINT / REV 01"
            data-preset-badge-editorial="EDITORIAL / FIELD NOTE">
         <div class="pulse-dot"></div>
-        <h1>Bureau system overview</h1>
+        <h1>Bureau: the board, the companion and who talks to what</h1>
       </div>
     </div>
 
-    <script id="archify-explanations-data" type="application/json">{"ext":"GitHub REST API, the STM's open-data endpoints, Govee lights (LAN UDP, optional cloud key) and the spool files Claude Code's hooks write via `bureau claude-hook`. All are reached by the companion, never by the board.","integrations":"Built once per Companion from the user's config: transit, GitHub, lights, countdowns, uptime and the Claude session tracker. Each one is polled by its own feed.","providers":"The only place that checks sys.platform: psutil stats plus GPU, and Windows/macOS media and shortcut runners (Linux has no media).","feeds":"Each active feed reads its source and sends a message only when the payload changed (stats always, every second, as the heartbeat). A feed's failure is logged and backed off; only a dead socket ends the session.","csession":"Connects with proxy=None, sends hello (token + capabilities), waits for welcome, sends config, then runs the feeds and a receive loop. Board actions only name configured ids; nothing the board sends is executed.","server":"One httpd serves /ws (Origin must match Host), the phone shopping page at /, POST /update for OTA, and a 60 s diag timer. Sends go through a queued work item.","hsession":"Checks the token in constant time (paired or menuconfig), pauses a wrong-guessing address, handles busy/replaced between companions, records capabilities and replies welcome. Signed-in text frames go to the message table.","messages":"One row per message type: a pure hub_parse_* (clamped numbers, hub_utf8_copy strings, depth ≤ 16) then a ui_set_* store under the display lock.","model":"What the computer last sent, plus capabilities. Cleared when the companion goes offline (no message for 5 s).","weather":"A board task fetches Open-Meteo for the configured latitude/longitude and stores it with ui_set_weather. Works with the PC off.","pages":"Home, System, Music, Shortcuts, Lights, Shopping, Transit, Agenda, GitHub, Claude, Weather, Settings. A page whose capability is missing is hidden.","panel":"The LVGL task flushes rendered areas to the RGB panel; touch input comes back from the GT911."}</script>
+    <script id="archify-explanations-data" type="application/json">{"phone":"The board serves a small shopping-list page and JSON API on port 80, so a phone can edit the list without the companion and without a certificate warning.","hubserver":"esp_http_server with TLS on 443 (/ws, /update*, /debug/*) and plain HTTP on 80 (shopping page; /ws only for companions paired before TLS). It reads WebSocket frames and hands them to the hub session.","hubsession":"Decides who is signed in. Before hello only hello and pair are accepted; hello is checked against the paired tokens in constant time, capabilities are applied, and welcome is sent. A later hello replaces the old companion (error replaced). It also sends the board's action messages.","hubmessages":"One row per message type the companion may send once signed in: parse, then store. Unknown types are ignored on purpose.","hubproto":"Pure parsers with host tests: numbers clamped, strings copied as UTF-8 into fixed slots, JSON depth limited to 16.","uimodel":"Everything the computer sent and the board's own data, in memory. No LVGL here; the pages draw from it.","uipages":"Home, System, Music, Shortcuts, Lights, Shopping, Transit, Agenda, GitHub, Claude, Weather, Settings. A page shows only when its capability was announced in hello. A tap becomes an action naming a configured id.","boardnet":"Joins Wi-Fi, advertises _bureau._tcp on port 80 with TXT tls=443, and sets the clock from NTP servers.","ota":"POST /update/request shows a full-screen Allow? question; POST /update writes the image to the spare slot, with rollback if the new image is not confirmed healthy.","shopping":"Kept on the board and edited from the screen or the phone page. Works with the PC off.","weather":"The board fetches its own forecast from Open-Meteo over HTTPS and stores it in the model. Works with the PC off.","nvs":"24 KB of flash for what the board keeps across restarts: the settings bits, the shopping list and the list of paired computers' tokens.","cli":"The command-line program. `bureau run` starts the Runtime; `bureau pair` finds the board over mDNS and pairs; `bureau update` sends firmware; `bureau claude-hook` is what Claude Code's hooks run.","tray":"The Windows tray app runs the same Runtime as `bureau run` and shows its Status. The NSIS installer puts Bureau.exe and bureau-cli.exe on the PC.","runtime":"One running companion: takes companion.lock, connects through the Board link, sends hello with the assembly's capabilities, runs the session, decides what next and reports its Status. Owns the real HTTP doors (web_http, github_http, calendar_http, uptime_http).","core":"The protocol types, config.toml section readers, keychain access, the Board link (re-reads token and pinned certificate before every connection), the pinned verifier, the session and the feed runner.","providers":"One integration per kind (media, lights, Claude, transit, GitHub, countdowns, uptime, shortcuts) plus stats. Each offers feeds and capabilities and, if it takes actions, a handler that looks the board's id up in the companion's own config.","keychain":"The board token and integration secrets live in the OS keychain (or an environment variable), never in config.toml. The pinned certificate is a file in the config folder.","mockboard":"A fake board written from PROTOCOL.md, with its own check per message type and no dependency on bureau-core. Every end-to-end test connects to it instead of hardware.","claudecode":"Claude Code's hooks run `bureau claude-hook`, which drops one small file into the spool folder; the Claude integration reads the spool and sends `claude`.","webapis":"GitHub (the GitHub tab and Releases for updates), STM and Transit app departures, calendar feeds for countdowns and websites for uptime. All are reached by the companion, never by the board."}</script>
 
-    <script id="archify-source-evidence-data" type="application/json">{"schemaVersion":1,"verified":true,"repository":{"url":"https://github.com/Georgeos-Development-Good-Morning/Bureau","revision":"6feff6d1c0810bea280255e037ce5cbdff7a895d","shortRevision":"6feff6d","label":"Georgeos-Development-Good-Morning/Bureau","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/tree/6feff6d1c0810bea280255e037ce5cbdff7a895d"},"referenceCount":24,"nodes":{"ext":[{"path":"companion/src/bureau/providers/common/github.py","line":22,"endLine":22,"label":"GitHub API","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/companion/src/bureau/providers/common/github.py#L22"},{"path":"companion/src/bureau/providers/common/transit_stm.py","line":27,"endLine":28,"label":"STM endpoints","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/companion/src/bureau/providers/common/transit_stm.py#L27-L28"},{"path":"companion/src/bureau/claude_hook.py","line":1,"endLine":20,"label":"Claude hook spool","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/companion/src/bureau/claude_hook.py#L1-L20"}],"integrations":[{"path":"companion/src/bureau/app.py","line":157,"endLine":170,"label":"built from config","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/companion/src/bureau/app.py#L157-L170"}],"providers":[{"path":"companion/src/bureau/providers/__init__.py","line":39,"endLine":63,"label":"per-OS selection","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/companion/src/bureau/providers/__init__.py#L39-L63"}],"feeds":[{"path":"companion/src/bureau/feeds.py","line":135,"endLine":180,"label":"FeedRunner.run","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/companion/src/bureau/feeds.py#L135-L180"},{"path":"companion/src/bureau/app.py","line":188,"endLine":202,"label":"feed list","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/companion/src/bureau/app.py#L188-L202"}],"csession":[{"path":"companion/src/bureau/app.py","line":364,"endLine":416,"label":"hello → welcome → feeds","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/companion/src/bureau/app.py#L364-L416"},{"path":"companion/src/bureau/app.py","line":236,"endLine":262,"label":"handle action","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/companion/src/bureau/app.py#L236-L262"},{"path":"companion/src/bureau/app.py","line":477,"endLine":494,"label":"connect loop","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/companion/src/bureau/app.py#L477-L494"}],"server":[{"path":"firmware/main/hub_server.c","line":298,"endLine":337,"label":"start + routes","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/hub_server.c#L298-L337"},{"path":"firmware/main/hub_server.c","line":178,"endLine":206,"label":"ws_handler","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/hub_server.c#L178-L206"}],"hsession":[{"path":"firmware/main/hub_session.c","line":191,"endLine":251,"label":"on_hello","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/hub_session.c#L191-L251"},{"path":"firmware/main/hub_session.c","line":275,"endLine":304,"label":"text dispatch","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/hub_session.c#L275-L304"}],"messages":[{"path":"firmware/main/hub_messages.c","line":95,"endLine":124,"label":"MESSAGES[] table","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/hub_messages.c#L95-L124"},{"path":"firmware/main/hub_proto.c","line":360,"endLine":360,"label":"hub_parse_stats","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/hub_proto.c#L360"}],"model":[{"path":"firmware/main/ui_model.c","line":8,"endLine":18,"label":"g_ui + ui_set_stats","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/ui_model.c#L8-L18"},{"path":"firmware/main/ui.c","line":748,"endLine":767,"label":"1 s tick, offline","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/ui.c#L748-L767"}],"weather":[{"path":"firmware/main/weather.c","line":155,"endLine":160,"label":"Open-Meteo URL","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/weather.c#L155-L160"},{"path":"firmware/main/weather.c","line":206,"endLine":224,"label":"store + task","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/weather.c#L206-L224"}],"pages":[{"path":"firmware/main/ui_nav.c","line":9,"endLine":16,"label":"page registry","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/ui_nav.c#L9-L16"},{"path":"firmware/main/ui_shortcuts.c","line":123,"endLine":123,"label":"tap → action","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/ui_shortcuts.c#L123"}],"panel":[{"path":"firmware/main/display.c","line":40,"endLine":44,"label":"flush_cb","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/display.c#L40-L44"},{"path":"firmware/main/display.c","line":133,"endLine":156,"label":"LVGL task","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/6feff6d1c0810bea280255e037ce5cbdff7a895d/firmware/main/display.c#L133-L156"}]}}</script>
+    <script id="archify-source-evidence-data" type="application/json">{"schemaVersion":1,"verified":true,"repository":{"url":"https://github.com/Georgeos-Development-Good-Morning/Bureau","revision":"2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d","shortRevision":"2dcf66d","label":"Georgeos-Development-Good-Morning/Bureau","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/tree/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d"},"referenceCount":50,"nodes":{"phone":[{"path":"firmware/main/hub_routes.c","line":18,"endLine":20,"label":"/ and /api/shopping","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/hub_routes.c#L18-L20"},{"path":"PROTOCOL.md","line":857,"endLine":860,"label":"Shopping list (HTTP)","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/PROTOCOL.md?plain=1#L857-L860"}],"hubserver":[{"path":"firmware/main/hub_server.c","line":367,"endLine":418,"label":"ws_handler","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/hub_server.c#L367-L418"},{"path":"firmware/main/hub_server.c","line":527,"endLine":548,"label":"TLS listener :443","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/hub_server.c#L527-L548"},{"path":"firmware/main/hub_routes.c","line":16,"endLine":26,"label":"route table","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/hub_routes.c#L16-L26"}],"hubsession":[{"path":"firmware/main/hub_session.c","line":211,"endLine":275,"label":"on_hello → welcome","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/hub_session.c#L211-L275"},{"path":"firmware/main/hub_session.c","line":301,"endLine":339,"label":"hub_session_text","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/hub_session.c#L301-L339"},{"path":"firmware/main/hub_session.c","line":127,"endLine":141,"label":"send action","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/hub_session.c#L127-L141"}],"hubmessages":[{"path":"firmware/main/hub_messages.c","line":106,"endLine":122,"label":"MESSAGES[]","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/hub_messages.c#L106-L122"}],"hubproto":[{"path":"firmware/main/hub_proto.c","line":380,"endLine":410,"label":"hub_parse_stats","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/hub_proto.c#L380-L410"},{"path":"firmware/main/hub_proto.c","line":854,"endLine":877,"label":"hub_parse_action_result","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/hub_proto.c#L854-L877"}],"uimodel":[{"path":"firmware/main/ui_model.c","line":12,"endLine":30,"label":"g_ui, ui_set_stats","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/ui_model.c#L12-L30"}],"uipages":[{"path":"firmware/main/ui_nav.c","line":9,"endLine":16,"label":"PAGES[]","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/ui_nav.c#L9-L16"},{"path":"firmware/main/ui_actions.c","line":116,"endLine":116,"label":"sends an action","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/ui_actions.c#L116"}],"boardnet":[{"path":"firmware/main/net.c","line":433,"endLine":446,"label":"mDNS advertise","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/net.c#L433-L446"},{"path":"firmware/main/net.c","line":472,"endLine":472,"label":"SNTP servers","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/net.c#L472"}],"ota":[{"path":"firmware/main/ota_ask.c","line":141,"endLine":175,"label":"/update/request","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/ota_ask.c#L141-L175"},{"path":"firmware/main/ota.c","line":126,"endLine":130,"label":"/update handler","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/ota.c#L126-L130"},{"path":"firmware/main/ota.c","line":313,"endLine":315,"label":"confirm healthy","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/ota.c#L313-L315"}],"shopping":[{"path":"firmware/main/shopping_web.c","line":167,"endLine":200,"label":"page + API handlers","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/shopping_web.c#L167-L200"},{"path":"firmware/main/shopping_web.c","line":60,"endLine":66,"label":"saved to NVS","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/shopping_web.c#L60-L66"}],"weather":[{"path":"firmware/main/weather.c","line":159,"endLine":180,"label":"Open-Meteo fetch","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/weather.c#L159-L180"},{"path":"firmware/main/weather.c","line":200,"endLine":220,"label":"ui_set_weather","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/weather.c#L200-L220"}],"nvs":[{"path":"firmware/main/settings.c","line":65,"endLine":69,"label":"settings","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/settings.c#L65-L69"},{"path":"firmware/main/pair.c","line":203,"endLine":203,"label":"paired tokens","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/pair.c#L203"}],"openmeteo":[{"path":"firmware/main/weather.c","line":159,"endLine":159,"label":"api.open-meteo.com","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/firmware/main/weather.c#L159"}],"cli":[{"path":"companion-rs/crates/bureau-cli/src/main.rs","line":373,"endLine":389,"label":"pair with mDNS","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-cli/src/main.rs#L373-L389"},{"path":"companion-rs/crates/bureau-cli/src/pair.rs","line":1,"endLine":8,"label":"bureau pair","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-cli/src/pair.rs#L1-L8"}],"tray":[{"path":"companion-rs/app/src-tauri/src/lifecycle.rs","line":1,"endLine":37,"label":"starts the Runtime","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/app/src-tauri/src/lifecycle.rs#L1-L37"},{"path":"companion-rs/installer/bureau.nsi","line":51,"endLine":52,"label":"installer","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/installer/bureau.nsi#L51-L52"}],"runtime":[{"path":"companion-rs/crates/bureau-runtime/src/lib.rs","line":1,"endLine":16,"label":"the Runtime","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-runtime/src/lib.rs#L1-L16"},{"path":"companion-rs/crates/bureau-runtime/src/runner.rs","line":129,"endLine":197,"label":"connect, hello, session","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-runtime/src/runner.rs#L129-L197"},{"path":"companion-rs/crates/bureau-runtime/src/web_http.rs","line":45,"endLine":55,"label":"allowed hosts","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-runtime/src/web_http.rs#L45-L55"}],"core":[{"path":"companion-rs/crates/bureau-core/src/link.rs","line":1,"endLine":8,"label":"Board link","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-core/src/link.rs#L1-L8"},{"path":"companion-rs/crates/bureau-core/src/tls.rs","line":1,"endLine":3,"label":"pinned trust","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-core/src/tls.rs#L1-L3"},{"path":"companion-rs/crates/bureau-core/src/session.rs","line":146,"endLine":162,"label":"session::run","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-core/src/session.rs#L146-L162"}],"providers":[{"path":"companion-rs/crates/bureau-providers/src/integration/mod.rs","line":1,"endLine":22,"label":"integrations","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-providers/src/integration/mod.rs#L1-L22"},{"path":"companion-rs/crates/bureau-providers/src/dispatch.rs","line":1,"endLine":7,"label":"router","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-providers/src/dispatch.rs#L1-L7"}],"keychain":[{"path":"companion-rs/crates/bureau-core/src/credentials.rs","line":86,"endLine":92,"label":"credentials::load","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-core/src/credentials.rs#L86-L92"},{"path":"companion-rs/crates/bureau-core/src/tls.rs","line":58,"endLine":60,"label":"load_cert","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-core/src/tls.rs#L58-L60"}],"mockboard":[{"path":"companion-rs/crates/bureau-mock-board/src/lib.rs","line":1,"endLine":4,"label":"fake board","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-mock-board/src/lib.rs#L1-L4"},{"path":"companion-rs/crates/bureau-mock-board/src/checks.rs","line":1,"endLine":4,"label":"CHECKS","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-mock-board/src/checks.rs#L1-L4"}],"claudecode":[{"path":"companion-rs/crates/bureau-cli/src/claude_hook.rs","line":1,"endLine":4,"label":"claude-hook","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-cli/src/claude_hook.rs#L1-L4"},{"path":"companion-rs/crates/bureau-providers/src/integration/claude.rs","line":1,"endLine":3,"label":"Claude integration","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-providers/src/integration/claude.rs#L1-L3"}],"webapis":[{"path":"companion-rs/crates/bureau-runtime/src/web_http.rs","line":45,"endLine":55,"label":"service hosts","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-runtime/src/web_http.rs#L45-L55"},{"path":"companion-rs/crates/bureau-runtime/src/calendar_http.rs","line":1,"endLine":10,"label":"calendar door","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-runtime/src/calendar_http.rs#L1-L10"},{"path":"companion-rs/crates/bureau-providers/src/github.rs","line":1,"endLine":4,"label":"GitHub","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-providers/src/github.rs#L1-L4"}],"lights":[{"path":"companion-rs/crates/bureau-providers/src/govee.rs","line":1,"endLine":4,"label":"LAN","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-providers/src/govee.rs#L1-L4"},{"path":"companion-rs/crates/bureau-providers/src/govee_ble.rs","line":1,"endLine":2,"label":"Bluetooth","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-providers/src/govee_ble.rs#L1-L2"},{"path":"companion-rs/crates/bureau-providers/src/govee_cloud.rs","line":1,"endLine":4,"label":"cloud scenes","href":"https://github.com/Georgeos-Development-Good-Morning/Bureau/blob/2dcf66ddd57a0bcbe6bd194cf7570882d5fc655d/companion-rs/crates/bureau-providers/src/govee_cloud.rs#L1-L4"}]}}</script>
     <script id="archify-i18n-data" type="application/json">{"locale":"en","messages":{"viewer.kind.frontend":"Frontend","viewer.kind.backend":"Backend","viewer.kind.database":"Database","viewer.kind.cloud":"Cloud","viewer.kind.security":"Security","viewer.kind.messagebus":"Message bus","viewer.kind.external":"External","viewer.kind.neutral":"Neutral","viewer.kind.node":"Node","viewer.kind.start":"Start","viewer.kind.active":"Active","viewer.kind.waiting":"Waiting","viewer.kind.decision":"Decision","viewer.kind.success":"Success","viewer.kind.failure":"Failure","viewer.toolbar.actions":"Diagram actions","viewer.diagnosis.button":"Code Analysis","viewer.diagnosis.title":"Architecture Diagnosis","viewer.diagnosis.local":"Built into Archify, runs locally","viewer.diagnosis.starMapTitle":"Radial star map","viewer.diagnosis.starMap":"Explore dependencies across files and functions in a radial star map.","viewer.diagnosis.modelTitle":"Rotatable 3D model","viewer.diagnosis.model":"Rotate a 3D model to see how modules connect.","viewer.diagnosis.countsTitle":"Issues per component","viewer.diagnosis.counts":"See issue counts on each component in this diagram, including the most crowded areas, dependency cycles, and dependencies the diagram doesn’t show.","viewer.diagnosis.findingsTitle":"Source and AI fixes","viewer.diagnosis.findings":"Open the source behind each finding and hand it to an AI as a fix task.","viewer.diagnosis.ask":"Ask your AI assistant:","viewer.diagnosis.prompt":"Use Archify to create an architecture diagram for this project and start Architecture Diagnosis.","viewer.diagnosis.copy":"Copy prompt","viewer.theme.toggle.title":"Toggle theme (T)","viewer.theme.toggle":"Toggle color theme","viewer.theme.dark":"Dark","viewer.theme.light":"Light","viewer.preset.choose.title":"Choose visual style (S cycles)","viewer.preset.choose":"Choose visual style","viewer.preset.style":"Style","viewer.preset.menu":"Visual style","viewer.preset.identity":"Visual identity","viewer.preset.cycles":"to cycle","viewer.preset.classic":"Classic","viewer.preset.classic.short":"Classic","viewer.preset.classic.hint":"Stable technical default","viewer.preset.flow":"Signal Flow","viewer.preset.flow.short":"Flow","viewer.preset.flow.hint":"Motion-forward presentation","viewer.preset.blueprint":"Blueprint","viewer.preset.blueprint.hint":"Engineering review","viewer.preset.editorial":"Editorial","viewer.preset.editorial.hint":"Publication and launch notes","viewer.preset.badge.signalFlow":"SIGNAL FLOW","viewer.preset.badge.blueprint":"BLUEPRINT / REV 01","viewer.preset.badge.editorial":"EDITORIAL / FIELD NOTE","viewer.preset.badge.editorialPlate":"ARCHIFY / PLATE 04","viewer.preset.current":"Visual style: {style}. Choose visual style","viewer.motion.live":"Live","viewer.motion.still":"Still","viewer.motion.pause":"Pause motion","viewer.motion.resume":"Resume motion","viewer.motion.reduced":"Motion paused by reduced-motion preference","viewer.motion.hidden":"Motion paused while this page is hidden","viewer.motion.yielding":"Pause motion; currently yielding to {owner}","viewer.motion.yielding.title":"Live preview enabled · yielding to {owner}","viewer.owner.route":"Route Probe","viewer.owner.lens":"Semantic Lens","viewer.owner.relationship":"Relationship Preview","viewer.owner.intent":"Intent Trace","viewer.owner.focus":"semantic focus","viewer.owner.legend":"legend preview","viewer.owner.reader":"reader interaction","viewer.present.enter":"Enter presentation stage","viewer.present.enter.title":"Presentation stage (F)","viewer.present.exit":"Exit presentation stage","viewer.present.exit.title":"Exit presentation stage (F or Escape)","viewer.present.present":"Present","viewer.present.exit.label":"Exit","viewer.export.button":"Export","viewer.export.button.title":"Export diagram (E)","viewer.export.diagram":"Export diagram","viewer.export.menu":"Export","viewer.export.subtitle":"Portable, clean outputs","viewer.export.share":"Share","viewer.export.shareCard":"Share Card","viewer.export.routeShareCard":"Route Share Card","viewer.export.reachShareCard":"Reach Share Card","viewer.export.copyDiagram":"Copy diagram","viewer.export.clipboardPng":"PNG to clipboard","viewer.export.raster":"Raster images","viewer.export.image":"Image","viewer.export.lossless":"Lossless image","viewer.export.compact":"Compact image","viewer.export.modern":"Modern image","viewer.export.vectorMotion":"Vector and motion","viewer.export.vectorMotion.heading":"Vector \u0026 motion","viewer.export.editable":"Editable vector","viewer.export.svg.auto":"SVG · Auto","viewer.export.svg.auto.hint":"Matches host theme","viewer.export.svg.light":"SVG · Light","viewer.export.svg.light.hint":"Always light","viewer.export.svg.dark":"SVG · Dark","viewer.export.svg.dark.hint":"Always dark","viewer.export.motion6s":"6s motion","viewer.export.unsupported":"Not supported by this browser","viewer.export.clipboardUnsupported":"Clipboard image write not supported by this browser","viewer.export.clipboardUnsupported.short":"Clipboard image write not supported in this browser.","viewer.export.motionUnavailable":"Motion capture unavailable in this browser","viewer.export.webmUnavailable":"WebM unavailable in this browser","viewer.export.failed":"Export failed: {message}","viewer.export.unknownVariant":"Unknown Share Card variant: {variant}","viewer.export.routeRequired":"Trace a route before exporting a Route Share Card","viewer.export.reachRequired":"Trace authored reach before exporting a Reach Share Card","viewer.export.unknown":"unknown","viewer.export.routeFailed":"Route Share Card export failed: {message}","viewer.export.reachFailed":"Reach Share Card export failed: {message}","viewer.export.copyFailed":"Copy failed: {message}","viewer.export.copiedPng":"Copied PNG to clipboard","viewer.export.downloadedRoute":"Downloaded Route Share Card","viewer.export.downloadedReach":"Downloaded Reach Share Card","viewer.export.downloadedWebm":"Downloaded WebM","viewer.export.recording":"Recording 6 seconds of motion…","viewer.export.card.routeSummary.one":"Path: {source} → {target} · {count} step","viewer.export.card.routeSummary.other":"Path: {source} → {target} · {count} steps","viewer.export.card.reachSummary":"Authored {direction} from {origin} · {nodes} · {links} · max {hops}","viewer.export.card.node.one":"{count} node","viewer.export.card.node.other":"{count} nodes","viewer.export.card.link.one":"{count} link","viewer.export.card.link.other":"{count} links","viewer.export.card.hop.one":"{count} hop","viewer.export.card.hop.other":"{count} hops","viewer.export.card.routeBadge":"ARCHIFY · ROUTE · {hops}","viewer.export.card.reachBadge":"ARCHIFY · {direction} REACH","viewer.export.direction.upstream":"Upstream","viewer.export.direction.downstream":"Downstream","viewer.export.error.canvasUnavailable":"Canvas unavailable for {label}","viewer.export.error.contextUnavailable":"2D canvas context unavailable for {label}","viewer.export.error.toBlobUnavailable":"canvas.toBlob unavailable for {label}","viewer.export.error.toBlobNull":"canvas.toBlob returned no data for {label}","viewer.export.error.variantsCombined":"Share Card variants cannot be combined","viewer.export.error.viewerState":"Share Card export could not remove temporary viewer state","viewer.export.error.routeState":"Route Card export could not preserve the resolved route safely","viewer.export.error.reachState":"Reach Card export could not preserve authored reach safely","viewer.export.error.webmRequirements":"WebM motion export requires a trace animation and browser MediaRecorder support","viewer.export.error.mediaRecorder":"MediaRecorder failed","viewer.export.error.emptyWebm":"MediaRecorder produced an empty WebM","viewer.export.error.webmBackground":"SVG background could not be loaded for WebM export","viewer.guide.title":"Explore this system","viewer.focus.selectedNodes":"{count} selected nodes","viewer.guide.eyebrow":"Diagram guide","viewer.guide.close":"Close diagram guide","viewer.guide.inspecting":"Inspecting compiled semantics","viewer.guide.actions":"Diagram exploration actions","viewer.guide.find":"Find any node","viewer.guide.find.hint":"Search labels, responsibilities, kinds, and stable IDs.","viewer.guide.route":"Trace a route","viewer.guide.route.aria":"Trace a directed route","viewer.guide.route.hint":"Ask how two semantic nodes connect in authored direction.","viewer.guide.map":"See the whole system","viewer.guide.map.hint":"Open Semantic Radar with a live viewport and stable nodes.","viewer.guide.lens":"Compare semantic kinds","viewer.guide.lens.hint":"Count roles, reveal their traffic, and compare direct authored links.","viewer.guide.present":"Enter Presentation Stage","viewer.guide.present.hint":"Give the live diagram the viewport without changing export.","viewer.guide.shortcuts":"Additional keyboard shortcuts","viewer.guide.shortcut.export":"Export","viewer.guide.shortcut.theme":"Theme","viewer.guide.shortcut.style":"Style","viewer.guide.shortcut.reset":"Reset","viewer.guide.shortcut.zoomIn":"Zoom in","viewer.guide.shortcut.zoomOut":"Zoom out","viewer.guide.shortcut.close":"Close","viewer.guide.credit":"Find Archify useful? A star on GitHub helps","viewer.guide.star":"Star","viewer.feedback.label":"Feedback and support","viewer.feedback.tagline":"Turn anything you want to understand, plan, or share into an interactive visual.","viewer.feedback.trigger":"Feedback","viewer.feedback.issue":"Open an issue","viewer.feedback.issueHint":"Bug report or suggestion","viewer.feedback.email":"Send email","viewer.feedback.copyEmail":"Copy email address","viewer.feedback.starPrompt":"If Archify helped you","viewer.feedback.star":"Star","viewer.feedback.starLabel":"Star Archify on GitHub","viewer.feedback.starTitle":"Support Archify on GitHub","viewer.feedback.starBody":"Every star helps us keep building and sharing it openly.","viewer.guide.facts":"{nodes} · {relationships}","viewer.guide.fact.node.one":"{count} semantic node","viewer.guide.fact.node.other":"{count} semantic nodes","viewer.guide.fact.relationship.one":"{count} relationship","viewer.guide.fact.relationship.other":"{count} relationships","viewer.guide.open":"Open diagram guide","viewer.finder.title":"Find a node","viewer.finder.close":"Close node finder","viewer.finder.placeholder":"Search labels or IDs","viewer.finder.search":"Search diagram nodes","viewer.finder.results":"Diagram nodes","viewer.finder.empty":"No matching nodes","viewer.finder.result.focus":"Focus {label}","viewer.finder.result.routeStart":"Choose {label} as route start","viewer.finder.result.routeTarget":"Choose {label} as route destination, {links}","viewer.finder.status.empty":"No matching nodes","viewer.finder.status.count.one":"{count} matching node","viewer.finder.status.count.other":"{count} matching nodes","viewer.finder.noun.nodes":"nodes","viewer.finder.link.one":"{count} link","viewer.finder.link.other":"{count} links","viewer.finder.result.focus.one":"Focus {label}, {count} related connection","viewer.finder.result.focus.other":"Focus {label}, {count} related connections","viewer.finder.status.filtered":"{visible} of {available} {noun}","viewer.finder.status.all":"{available} {noun}","viewer.passport.eyebrow":"Semantic passport","viewer.passport.metadata":"Node metadata","viewer.passport.evidence":"Verified source evidence","viewer.passport.verified":"Verified source","viewer.passport.verificationScope":"Verified against local Git at the pinned revision. Remote access has not been checked.","viewer.passport.payload":"Payload","viewer.passport.payload.role.request":"Request","viewer.passport.payload.role.response":"Response","viewer.passport.payload.role.flow":"Flow","viewer.passport.payload.diff":"{added} added · {removed} removed · {modified} changed · {unchanged} unchanged","viewer.passport.payload.unchanged":"{count} unchanged fields","viewer.passport.payload.sample":"Sample payload (read-only)","viewer.passport.payload.after":"Payload after this change (read-only)","viewer.passport.payload.before":"Payload before this change (read-only)","viewer.passport.payload.field.added":"Added {path}: {after}","viewer.passport.payload.field.removed":"Removed {path}: {before}","viewer.passport.payload.field.modified":"Changed {path}: {before} → {after}","viewer.passport.payload.field.unchanged":"{path}: {after}","viewer.passport.reach":"Authored reach","viewer.passport.reach.trace":"Trace authored reachability","viewer.passport.upstream":"Upstream","viewer.passport.downstream":"Downstream","viewer.passport.upstream.trace":"Trace upstream authored reachability","viewer.passport.downstream.trace":"Trace downstream authored reachability","viewer.passport.close":"Close semantic passport","viewer.passport.move":"Move semantic passport. Drag, use arrow keys, or press Home to reset.","viewer.passport.copy":"Copy link","viewer.passport.copy.focus":"Copy link to focused node","viewer.passport.relations":"Relations","viewer.passport.relations.show":"Show connected relationships","viewer.passport.relations.hide":"Hide connected relationships","viewer.passport.relations.list":"Connected relationships","viewer.passport.copyRelation":"Copy relation","viewer.passport.copyNode":"Copy node","viewer.passport.copyPinned":"Copy link to pinned relationship","viewer.passport.copySource":"Copy link to source node","viewer.passport.copy.focused.success":"Focused node link copied","viewer.passport.copy.pinned.success":"Pinned relationship link copied","viewer.passport.copy.focused.failed":"Could not copy focused node link","viewer.passport.copy.pinned.failed":"Could not copy pinned relationship link","viewer.passport.relationship.none":"No connected relationships","viewer.passport.relationship.count.one":"{count} relation","viewer.passport.relationship.count.other":"{count} relations","viewer.passport.relationship.show.one":"Show {count} connected relationship","viewer.passport.relationship.show.other":"Show {count} connected relationships","viewer.passport.relationship.summary":"{out} outgoing · {in} incoming{loops}","viewer.passport.relationship.loops":" · {count} loop","viewer.passport.relationship.explorer":"Direct relationship explorer","viewer.passport.relationship.help":"Use arrow keys to explore relationships. Press Enter or Space to pin details; Escape clears.","viewer.passport.relationship.loopsBack":"loops back","viewer.passport.relationship.connectsTo":"connects to","viewer.passport.relationship.connectsFrom":"connects from","viewer.passport.relationship.pinned":"Pinned relationship · {from} → {to} · {label}","viewer.passport.relationship.inspect":"Inspect relationship {index} of {total}: {from} to {to}, {label}. Press Enter for details.","viewer.passport.relationship.group.out":"Outgoing","viewer.passport.relationship.group.in":"Incoming","viewer.passport.relationship.group.loop":"Self loops","viewer.passport.relationship.row":"{group}: {relationship}, {neighbor}","viewer.passport.relationship.direction.out":"OUT →","viewer.passport.relationship.direction.in":"← IN","viewer.passport.relationship.direction.loop":"LOOP","viewer.passport.sourceCount.one":"{count} verified source reference","viewer.passport.sourceCount.other":"{count} verified source references","viewer.passport.repository.open":"Open verified repository revision {revision}","viewer.passport.source.open":"Open verified source {path} at revision {revision}","viewer.passport.source.openLink":"Open ↗","viewer.passport.reach.upstream.one":"Trace {count} upstream authored node","viewer.passport.reach.upstream.other":"Trace {count} upstream authored nodes","viewer.passport.reach.downstream.one":"Trace {count} downstream authored node","viewer.passport.reach.downstream.other":"Trace {count} downstream authored nodes","viewer.passport.reach.noUpstream":"No upstream authored nodes","viewer.passport.reach.noDownstream":"No downstream authored nodes","viewer.passport.reach.status":"{direction} · {nodes} nodes · {links} links · max {hops} hops","viewer.route.eyebrow":"Path","viewer.route.start":"Click where the path starts","viewer.route.start.find":"Find start","viewer.route.start.find.aria":"Find a route start","viewer.route.copy":"Copy link","viewer.route.copy.aria":"Copy link to traced route","viewer.route.clear":"Clear","viewer.route.clear.aria":"Clear route probe","viewer.route.traced":"Path","viewer.route.pickTwo":"Click two nodes on the diagram","viewer.route.pickOne":"Click a node on the diagram","viewer.route.controls":"Route journey controls","viewer.route.previous":"Previous route position","viewer.route.play":"Play route journey","viewer.route.pause":"Pause route journey","viewer.route.replay":"Replay route journey","viewer.route.next":"Next route position","viewer.route.journey":"Journey","viewer.route.pause.label":"Pause","viewer.route.replay.label":"Replay","viewer.route.overview":"Overview","viewer.route.overview.aria":"Show complete route overview","viewer.route.instructions":"Click a start, then an end. Paths follow the arrows.","viewer.route.destination":"Where does the path from {label} end?","viewer.route.destination.find":"Find target","viewer.route.destination.find.aria":"Find a reachable route destination","viewer.route.differentDestination":"Choose a different destination","viewer.route.distinct":"Pick two different nodes.","viewer.route.unreachable":"Cannot reach {label} from here","viewer.route.unreachable.detail":"{target} cannot be reached from {source} along the arrows. Pick a highlighted node.","viewer.route.start.instructions":"Next, pick the end. Only nodes you can reach will light up.","viewer.route.copy.success":"Traced route link copied","viewer.route.copy.failed":"Could not copy traced route link","viewer.route.position":"Route position {index} of {total}: {label}","viewer.route.step":"Step {index} of {total} · {phase} · {label}","viewer.route.motionRequired":"Automatic journey requires Live motion","viewer.route.trigger.clear":"Clear traced route","viewer.route.overview.status":"{nodes} · {hops} · shortest path","viewer.route.overview.node.one":"{count} node","viewer.route.overview.node.other":"{count} nodes","viewer.route.overview.hop.one":"{count} step","viewer.route.overview.hop.other":"{count} steps","viewer.route.phase.playing":"Playing","viewer.route.phase.complete":"Complete","viewer.route.phase.inspecting":"Inspecting","viewer.route.destination.count.one":"{count} reachable node is highlighted. Click it.","viewer.route.destination.count.other":"{count} reachable nodes are highlighted. Click one.","viewer.route.noOutgoing":"No arrows lead out of this node. Clear it and pick another start.","viewer.route.result.title":"{source} to {target}","viewer.route.finder.source.title":"Choose route start","viewer.route.finder.source.placeholder":"Search route sources","viewer.route.finder.source.empty":"No matching route sources","viewer.route.finder.source.results":"Nodes that can start a route","viewer.route.finder.source.noun":"route sources","viewer.route.finder.source.badge":"start","viewer.route.finder.target.title":"Destination from {label}","viewer.route.finder.target.placeholder":"Search reachable destinations","viewer.route.finder.target.empty":"No matching reachable destinations","viewer.route.finder.target.results":"Reachable route destinations","viewer.route.finder.target.noun":"reachable destinations","viewer.route.hop.one":"{count} hop","viewer.route.hop.other":"{count} hops","viewer.lens.eyebrow":"Semantic lens","viewer.lens.title":"Compare system roles","viewer.lens.close":"Close semantic lens","viewer.lens.instruction":"Choose up to two semantic kinds. One reveals its real traffic; two compare only direct authored relationships.","viewer.lens.kinds":"Semantic kinds","viewer.lens.choose":"Choose a kind to inspect its nodes and touching relationships.","viewer.lens.copy":"Copy link to semantic lens","viewer.lens.clear":"Clear semantic lens","viewer.lens.open":"Open semantic lens","viewer.lens.openActive":"Open active semantic lens","viewer.lens.legend":"Semantic legend","viewer.lens.legend.inspect.one":"Inspect {label}, {count} node","viewer.lens.legend.inspect.other":"Inspect {label}, {count} nodes","viewer.lens.kind.count.one":"{label}, {count} node","viewer.lens.kind.count.other":"{label}, {count} nodes","viewer.lens.compare.one":"{first} → {second}: {forward} · {second} → {first}: {reverse} · {count} direct relationship","viewer.lens.compare.other":"{first} → {second}: {forward} · {second} → {first}: {reverse} · {count} direct relationships","viewer.lens.single":"{nodes} · {relationships} · connected peers remain visible","viewer.lens.node.one":"{count} {label} node","viewer.lens.node.other":"{count} {label} nodes","viewer.lens.relationship.one":"{count} touching relationship","viewer.lens.relationship.other":"{count} touching relationships","viewer.radar.title":"Semantic radar","viewer.radar.building":"Building overview","viewer.radar.openFull":"Open full semantic radar","viewer.radar.open":"Open radar","viewer.radar.close":"Close semantic radar","viewer.radar.surface":"Diagram overview. Click a node to focus it, or use arrow keys to pan.","viewer.radar.click":"Click node","viewer.radar.drag":"Drag to pan","viewer.radar.space":"Semantic radar needs more MAP space.","viewer.radar.nodes":"Semantic diagram radar nodes","viewer.radar.focus":"Focus {label} from Semantic Radar","viewer.radar.status":"{count} nodes · {viewport}","viewer.radar.fullMap":"{count} nodes · full map","viewer.radar.compacted":"Radar compacted to avoid covering the Semantic Passport or MAP controls.","viewer.radar.cancelWaiting":"Cancel semantic radar waiting for more MAP space","viewer.radar.needsSpace":"Semantic radar needs more visible MAP space","viewer.radar.viewport.full":"full map","viewer.radar.viewport.width":"{percent}% width","viewer.radar.viewport.scale":"{percent}% viewport","viewer.nav.controls":"Diagram view controls","viewer.nav.route":"Trace a directed route","viewer.nav.route.title":"Trace route (R)","viewer.nav.route.short":"ROUTE","viewer.nav.radar":"Open semantic radar","viewer.nav.radar.title":"Semantic radar (M)","viewer.nav.radar.short":"MAP","viewer.nav.lens":"Open semantic lens","viewer.nav.lens.title":"Semantic lens (L)","viewer.nav.lens.short":"LENS","viewer.nav.find":"Find a node","viewer.nav.find.title":"Find a node (/)","viewer.outline.title":"Node index","viewer.rail.show":"Notes \u0026 index","viewer.rail.controls":"Side panel","viewer.rail.collapse":"Collapse side panel","viewer.rail.bottom":"Move panel below the diagram","viewer.rail.right":"Move panel beside the diagram","viewer.nav.guide":"Open diagram guide","viewer.nav.guide.title":"Diagram guide (?)","viewer.nav.zoomOut":"Zoom out","viewer.nav.zoomOut.title":"Zoom out (-)","viewer.nav.reset":"Reset diagram view","viewer.nav.reset.title":"Reset view (0)","viewer.nav.read":"READ","viewer.nav.zoomIn":"Zoom in","viewer.nav.zoomIn.title":"Zoom in (+)","viewer.nav.camera":"{hint}. Reset diagram view","viewer.nav.camera.title":"{semantic}{hint} · reset view (0)","viewer.nav.camera.semantic":"Semantic camera active · ","viewer.nav.level.map":"MAP","viewer.nav.level.read":"READ","viewer.nav.level.full":"FULL","viewer.nav.level.auto":"AUTO","viewer.nav.detail.map":"Zoom in to reveal relationship labels and node context","viewer.nav.detail.read":"Zoom in again to reveal tags and annotations","viewer.nav.detail.full":"Full diagram detail","viewer.intent.summary":"{label}. {out} outgoing, {in} incoming{loops}. {total} connections. Press Enter for details.","viewer.intent.loops":", {count} self loop","viewer.common.copied":"Copied","viewer.common.copyFailed":"Copy failed","viewer.common.copyLink":"Copy link","viewer.common.clear":"Clear","viewer.common.close":"Close","viewer.passport.explain":"Explain","viewer.passport.explain.show":"Show the explanation for this node","viewer.passport.explanation":"Explanation","viewer.passport.explanation.back":"{label} explanation. Activate to return to the passport","viewer.passport.explanation.backLink":"Back to passport","viewer.passport.drilldowns":"Child diagrams","viewer.passport.drilldowns.list":"Open a child diagram","viewer.passport.drilldowns.hint":"Ctrl+click or double-click opens the first entry","viewer.passport.drilldowns.open":"Open {label}","viewer.passport.back":"Back to parent","viewer.passport.back.aria":"Return to the parent diagram","viewer.nav.back":"Back","viewer.nav.back.title":"Return to the parent diagram"}}</script>
     <!-- Main Diagram -->
     <div class="diagram-container" data-detail-level="read"
          data-preset-badge-editorial-plate="ARCHIFY / PLATE 04">
-      <svg viewBox="0 0 1231 872" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" data-reader-primary-text="14">
-        <title id="archify-diagram-title">Bureau system overview</title>
+      <svg viewBox="0 0 1390 772" role="img" lang="en" aria-labelledby="archify-diagram-title archify-diagram-description" data-animation="trace" data-preset="classic" data-quality-profile="showcase" data-node-ui="" data-reader-fit="intrinsic-height" data-reader-min-text="7.5" data-reader-primary-text="14">
+        <title id="archify-diagram-title">Bureau: the board, the companion and who talks to what</title>
         <desc id="archify-diagram-description">An architecture diagram generated by Archify.</desc>
         <!-- Definitions -->
         <defs>
@@ -6318,325 +6318,511 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         <rect width="100%" height="100%" fill="url(#grid)" />
 
         <!-- Boundaries (behind everything) -->
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="PC · companion (Python)" x="310" y="30" width="850" height="274" rx="12" class="c-region" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="0" data-composition-frame-label="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)" x="688" y="130" width="662" height="474" rx="12" class="c-region" stroke-width="1"/>
 
-        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="1" data-composition-frame-label="Board · ESP32-S3 firmware" x="10" y="390" width="1150" height="274" rx="12" class="c-region" stroke-width="1"/>
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="security-group" data-composition-frame-id="1" data-composition-frame-label="Board-owned: works with the PC off" x="1140" y="250" width="210" height="354" rx="8" class="c-security-group" stroke-width="1"/>
+
+        <rect data-graph-role="structural-frame" data-composition-frame-kind="region" data-composition-frame-id="2" data-composition-frame-label="Companion · Windows PC (Rust)" x="10" y="130" width="436" height="354" rx="12" class="c-region" stroke-width="1"/>
 
         <!-- Connection paths (before components for correct z-order) -->
         <g data-graph-role="automatic-crossover" style="--step:0">
-          <path data-graph-role="automatic-crossover-underlay" d="M 230 92 L 340 92" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="ext" data-edge-to="integrations" data-edge-label="HTTPS · UDP · spool" data-edge-key="0" data-edge-id="ext-int" data-composition-points="230,92;340,92" data-composition-crossover="halo" data-composition-independent="true" d="M 230 92 L 340 92" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 190 305 L 266 305" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="tray" data-edge-to="runtime" data-edge-label="start" data-edge-key="0" data-edge-id="c-tray-runtime" data-composition-points="190,305;266,305" data-composition-crossover="halo" data-composition-independent="true" d="M 190 305 L 266 305" class="a-default" data-animate="edge" style="--step:0" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:1">
-          <path data-graph-role="automatic-crossover-underlay" d="M 514 124 L 514 148 Q 514 156 522 156 L 640 156" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="integrations" data-edge-to="feeds" data-edge-label="polled" data-edge-key="1" data-edge-id="int-feeds" data-composition-points="514,124;514,156;640,156" data-composition-crossover="halo" data-composition-independent="true" d="M 514 124 L 514 148 Q 514 156 522 156 L 640 156" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 190 432 L 220 432 Q 228 432 228 424 L 228 327 Q 228 319 236 319 L 266 319" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="cli" data-edge-to="runtime" data-edge-key="1" data-edge-id="c-cli-runtime" data-composition-points="190,432;228,432;228,319;266,319" data-composition-crossover="halo" data-composition-independent="true" d="M 190 432 L 220 432 Q 228 432 228 424 L 228 327 Q 228 319 236 319 L 266 319" class="a-default" data-animate="edge" style="--step:1" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:2">
-          <path data-graph-role="automatic-crossover-underlay" d="M 530 236 L 648 236 Q 656 236 656 228 L 656 204" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="providers" data-edge-to="feeds" data-edge-label="stats · now playing" data-edge-key="2" data-edge-id="prov-feeds" data-composition-points="530,236;656,236;656,204" data-composition-crossover="halo" data-composition-independent="true" d="M 530 236 L 648 236 Q 656 236 656 228 L 656 204" class="a-emphasis" data-animate="edge" style="--step:2" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 341 280 L 341 224" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="runtime" data-edge-to="core" data-edge-label="Board link" data-edge-key="2" data-edge-id="c-runtime-core" data-composition-points="341,280;341,224" data-composition-crossover="halo" data-composition-independent="true" d="M 341 280 L 341 224" class="a-emphasis" data-animate="edge" style="--step:2" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:3">
-          <path data-graph-role="automatic-crossover-underlay" d="M 830 163.95 L 940 163.95" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="feeds" data-edge-to="csession" data-edge-label="messages" data-edge-key="3" data-edge-id="feeds-sess" data-composition-points="830,163.95;940,163.95" data-composition-crossover="halo" data-composition-independent="true" d="M 830 163.95 L 940 163.95" class="a-emphasis" data-animate="edge" style="--step:3" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 266 192 L 190 192" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="core" data-edge-to="keychain" data-edge-key="3" data-edge-id="c-core-keychain" data-composition-points="266,192;190,192" data-composition-crossover="halo" data-composition-independent="true" d="M 266 192 L 190 192" class="a-default" data-animate="edge" style="--step:3" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:4">
-          <path data-graph-role="automatic-crossover-underlay" d="M 1043.05 204 L 1043.05 420" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="csession" data-edge-to="server" data-edge-label="WebSocket v1 · JSON + RGB565" data-edge-key="4" data-edge-id="ws" data-composition-points="1043.05,204;1043.05,420" data-composition-crossover="halo" data-composition-independent="true" d="M 1043.05 204 L 1043.05 420" class="a-emphasis" data-animate="edge" style="--step:4" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 416 192 L 718 192" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="core" data-edge-to="hubserver" data-edge-label="wss · pinned cert" data-edge-key="4" data-edge-id="c-core-board" data-composition-points="416,192;718,192" data-composition-crossover="halo" data-composition-independent="true" d="M 416 192 L 718 192" class="a-security" data-animate="edge" style="--step:4" stroke-width="1.5" marker-end="url(#arrowhead-security)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:5">
-          <path data-graph-role="automatic-crossover-underlay" d="M 940 452 L 830 452" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="server" data-edge-to="hsession" data-edge-label="frames" data-edge-key="5" data-edge-id="srv-hs" data-composition-points="940,452;830,452" data-composition-crossover="halo" data-composition-independent="true" d="M 940 452 L 830 452" class="a-emphasis" data-animate="edge" style="--step:5" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 341 344 L 341 400" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="runtime" data-edge-to="providers" data-edge-label="assembly" data-edge-key="5" data-edge-id="c-runtime-providers" data-composition-points="341,344;341,400" data-composition-crossover="halo" data-composition-independent="true" d="M 341 344 L 341 400" class="a-default" data-animate="edge" style="--step:5" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:6">
-          <path data-graph-role="automatic-crossover-underlay" d="M 640 452 L 530 452" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="hsession" data-edge-to="messages" data-edge-label="signed in only" data-edge-key="6" data-edge-id="hs-msg" data-composition-points="640,452;530,452" data-composition-crossover="halo" data-composition-independent="true" d="M 640 452 L 530 452" class="a-security" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#arrowhead-security)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 416 312 L 492 312" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="runtime" data-edge-to="webapis" data-edge-label="HTTPS" data-edge-key="6" data-edge-id="c-runtime-web" data-composition-points="416,312;492,312" data-composition-crossover="halo" data-composition-independent="true" d="M 416 312 L 492 312" class="a-default" data-animate="edge" style="--step:6" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:7">
-          <path data-graph-role="automatic-crossover-underlay" d="M 435 484 L 435 580" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="messages" data-edge-to="model" data-edge-label="ui_set_*" data-edge-key="7" data-edge-id="msg-model" data-composition-points="435,484;435,580" data-composition-crossover="halo" data-composition-independent="true" d="M 435 484 L 435 580" class="a-emphasis" data-animate="edge" style="--step:7" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 416 432 L 492 432" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="providers" data-edge-to="lights" data-edge-label="LAN, BLE" data-edge-key="7" data-edge-id="c-providers-lights" data-composition-points="416,432;492,432" data-composition-crossover="halo" data-composition-independent="true" d="M 416 432 L 492 432" class="a-default" data-animate="edge" style="--step:7" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:8">
-          <path data-graph-role="automatic-crossover-underlay" d="M 230 612 L 340 612" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="weather" data-edge-to="model" data-edge-label="ui_set_weather" data-edge-key="8" data-edge-id="wx-model" data-composition-points="230,612;340,612" data-composition-crossover="halo" data-composition-independent="true" d="M 230 612 L 340 612" class="a-default" data-animate="edge" style="--step:8" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 115 520 L 115 464" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="claudecode" data-edge-to="cli" data-edge-label="claude-hook" data-edge-key="8" data-edge-id="c-claude-cli" data-composition-points="115,520;115,464" data-composition-crossover="halo" data-composition-independent="true" d="M 115 520 L 115 464" class="a-dashed" data-animate="edge" style="--step:8" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:9">
-          <path data-graph-role="automatic-crossover-underlay" d="M 530 612 L 640 612" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="model" data-edge-to="pages" data-edge-label="rendered from" data-edge-key="9" data-edge-id="model-pages" data-composition-points="530,612;640,612" data-composition-crossover="halo" data-composition-independent="true" d="M 530 612 L 640 612" class="a-emphasis" data-animate="edge" style="--step:9" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 416 176 L 500 176 Q 508 176 508 168 L 508 104" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="core" data-edge-to="mockboard" data-edge-label="tests" data-edge-key="9" data-edge-id="c-mock-core" data-composition-points="416,176;508,176;508,104" data-composition-crossover="halo" data-composition-independent="true" d="M 416 176 L 500 176 Q 508 176 508 168 L 508 104" class="a-dashed" data-animate="edge" style="--step:9" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:10">
-          <path data-graph-role="automatic-crossover-underlay" d="M 830 612 L 940 612" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="pages" data-edge-to="panel" data-edge-label="flush" data-edge-key="10" data-edge-id="pages-panel" data-composition-points="830,612;940,612" data-composition-crossover="halo" data-composition-independent="true" d="M 830 612 L 940 612" class="a-emphasis" data-animate="edge" style="--step:10" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 1245 640 L 1245 584" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="phone" data-edge-to="shopping" data-edge-label="HTTP :80" data-edge-key="10" data-edge-id="c-phone-server" data-composition-points="1245,640;1245,584" data-composition-crossover="halo" data-composition-independent="true" d="M 1245 640 L 1245 584" class="a-default" data-animate="edge" style="--step:10" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:11">
-          <path data-graph-role="automatic-crossover-underlay" d="M 1035 644 L 1035 740" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="panel" data-edge-to="user" data-edge-label="shows" data-edge-key="11" data-edge-id="panel-user" data-composition-points="1035,644;1035,740" data-composition-crossover="halo" data-composition-independent="true" d="M 1035 644 L 1035 740" class="a-default" data-animate="edge" style="--step:11" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 793 224 L 793 280" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="hubserver" data-edge-to="hubsession" data-edge-label="frames" data-edge-key="11" data-edge-id="c-server-session" data-composition-points="793,224;793,280" data-composition-crossover="halo" data-composition-independent="true" d="M 793 224 L 793 280" class="a-emphasis" data-animate="edge" style="--step:11" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:12">
-          <path data-graph-role="automatic-crossover-underlay" d="M 735 580 L 735 484" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="pages" data-edge-to="hsession" data-edge-label="tap → action {kind, id}" data-edge-key="12" data-edge-id="act" data-composition-points="735,580;735,484" data-composition-crossover="halo" data-composition-independent="true" d="M 735 580 L 735 484" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 793 344 L 793 400" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="hubsession" data-edge-to="hubmessages" data-edge-label="signed in" data-edge-key="12" data-edge-id="c-session-messages" data-composition-points="793,344;793,400" data-composition-crossover="halo" data-composition-independent="true" d="M 793 344 L 793 400" class="a-emphasis" data-animate="edge" style="--step:12" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:13">
-          <path data-graph-role="automatic-crossover-underlay" d="M 1114 420 L 1114 204" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="server" data-edge-to="csession" data-edge-label="action · diag" data-edge-key="13" data-edge-id="act-back" data-composition-points="1114,420;1114,204" data-composition-crossover="halo" data-composition-independent="true" d="M 1114 420 L 1114 204" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 793 464 L 793 520" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="hubmessages" data-edge-to="hubproto" data-edge-label="parse" data-edge-key="13" data-edge-id="c-messages-proto" data-composition-points="793,464;793,520" data-composition-crossover="halo" data-composition-independent="true" d="M 793 464 L 793 520" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
         <g data-graph-role="automatic-crossover" style="--step:14">
-          <path data-graph-role="automatic-crossover-underlay" d="M 956 204 L 956 251 Q 956 259 948 259 L 530 259" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
-          <path data-edge-from="csession" data-edge-to="providers" data-edge-label="run configured id" data-edge-key="14" data-edge-id="run" data-composition-points="956,204;956,259;530,259" data-composition-crossover="halo" data-composition-independent="true" d="M 956 204 L 956 251 Q 956 259 948 259 L 530 259" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+          <path data-graph-role="automatic-crossover-underlay" d="M 868 432 L 944 432" fill="none" stroke="var(--mask)" stroke-width="5.8" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="hubmessages" data-edge-to="uimodel" data-edge-label="ui_set_*" data-edge-key="14" data-edge-id="c-messages-model" data-composition-points="868,432;944,432" data-composition-crossover="halo" data-composition-independent="true" d="M 868 432 L 944 432" class="a-emphasis" data-animate="edge" style="--step:12" stroke-width="1.8" marker-end="url(#arrowhead-emphasis)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:15">
+          <path data-graph-role="automatic-crossover-underlay" d="M 1019 400 L 1019 344" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="uimodel" data-edge-to="uipages" data-edge-label="draw" data-edge-key="15" data-edge-id="c-model-pages" data-composition-points="1019,400;1019,344" data-composition-crossover="halo" data-composition-independent="true" d="M 1019 400 L 1019 344" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:16">
+          <path data-graph-role="automatic-crossover-underlay" d="M 944 312 L 868 312" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="uipages" data-edge-to="hubsession" data-edge-label="action" data-edge-key="16" data-edge-id="c-pages-session" data-composition-points="944,312;868,312" data-composition-crossover="halo" data-composition-independent="true" d="M 944 312 L 868 312" class="a-dashed" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead-dashed)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:17">
+          <path data-graph-role="automatic-crossover-underlay" d="M 868 192 L 944 192" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="hubserver" data-edge-to="ota" data-edge-label="/update*" data-edge-key="17" data-edge-id="c-server-ota" data-composition-points="868,192;944,192" data-composition-crossover="halo" data-composition-independent="true" d="M 868 192 L 944 192" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:18">
+          <path data-graph-role="automatic-crossover-underlay" d="M 1245 520 L 1245 464" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="shopping" data-edge-to="nvs" data-edge-label="save" data-edge-key="18" data-edge-id="c-shopping-nvs" data-composition-points="1245,520;1245,464" data-composition-crossover="halo" data-composition-independent="true" d="M 1245 520 L 1245 464" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:19">
+          <path data-graph-role="automatic-crossover-underlay" d="M 1245 280 L 1245 104" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="weather" data-edge-to="openmeteo" data-edge-label="HTTPS" data-edge-key="19" data-edge-id="c-weather-openmeteo" data-composition-points="1245,280;1245,104" data-composition-crossover="halo" data-composition-independent="true" d="M 1245 280 L 1245 104" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
+        </g>
+        <g data-graph-role="automatic-crossover" style="--step:20">
+          <path data-graph-role="automatic-crossover-underlay" d="M 1170 312 L 1140 312 Q 1132 312 1132 320 L 1132 424 Q 1132 432 1124 432 L 1094 432" fill="none" stroke="var(--mask)" stroke-width="5.5" stroke-linecap="round" stroke-linejoin="round" pointer-events="none"/>
+          <path data-edge-from="weather" data-edge-to="uimodel" data-edge-label="forecast" data-edge-key="20" data-edge-id="c-weather-model" data-composition-points="1170,312;1132,312;1132,432;1094,432" data-composition-crossover="halo" data-composition-independent="true" d="M 1170 312 L 1140 312 Q 1132 312 1132 320 L 1132 424 Q 1132 432 1124 432 L 1094 432" class="a-default" data-animate="edge" style="--step:12" stroke-width="1.5" marker-end="url(#arrowhead)"/>
         </g>
 
         <!-- Components -->
-        <g id="node-ext" data-node-id="ext" data-node-label="Outside sources" tabindex="0" role="button" aria-label="Focus Outside sources, GitHub · STM · Govee · Claude Code, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="GitHub · STM · Govee · Claude Code" data-node-context="Architecture component">
-          <title>Outside sources · GitHub · STM · Govee · Claude Code · Architecture component</title>
-          <rect x="40" y="60" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="40" y="60" width="190" height="64" rx="8" class="c-external" data-animate="node" style="--step:0" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(46 66) scale(0.6875)">
+        <g id="node-phone" data-node-id="phone" data-node-label="Phone browser" tabindex="0" role="button" aria-label="Focus Phone browser, shopping page, no app, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="shopping page, no app" data-node-context="Architecture component">
+          <title>Phone browser · shopping page, no app · Architecture component</title>
+          <rect x="1170" y="640" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="1170" y="640" width="150" height="64" rx="8" class="c-external" data-animate="node" style="--step:10" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(1176 646) scale(0.6875)">
             <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="135" y="90" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Outside sources</text>
-        <text data-detail="context" x="135" y="106" class="t-muted" font-size="8.9" text-anchor="middle">GitHub · STM · Govee · Claude Code</text>
+          <text data-node-label="" data-detail-anchor="" x="1245" y="670" class="t-primary" font-size="13" font-weight="600" text-anchor="middle">Phone browser</text>
+        <text data-detail="context" x="1245" y="686" class="t-muted" font-size="10.5" text-anchor="middle">shopping page, no app</text>
         </g>
 
-        <g id="node-integrations" data-node-id="integrations" data-node-label="Integrations" tabindex="0" role="button" aria-label="Focus Integrations, transit · github · lights · claude, PC · companion (Python)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="transit · github · lights · claude" data-node-context="PC · companion (Python)">
-          <title>Integrations · transit · github · lights · claude · PC · companion (Python)</title>
-          <rect x="340" y="60" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="340" y="60" width="190" height="64" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(346 66) scale(0.6875)">
+        <g id="node-hubserver" data-node-id="hubserver" data-node-label="Web server" tabindex="0" role="button" aria-label="Focus Web server, hub_server.c · :443 / :80, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="hub_server.c · :443 / :80" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)">
+          <title>Web server · hub_server.c · :443 / :80 · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)</title>
+          <rect x="718" y="160" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="718" y="160" width="150" height="64" rx="8" class="c-backend" data-animate="node" style="--step:5" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(724 166) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="435" y="90" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Integrations</text>
-        <text data-detail="context" x="435" y="106" class="t-muted" font-size="8.9" text-anchor="middle">transit · github · lights · claude</text>
+          <text data-node-label="" data-detail-anchor="" x="793" y="190" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Web server</text>
+        <text data-detail="context" x="793" y="206" class="t-muted" font-size="9.4" text-anchor="middle">hub_server.c · :443 / :80</text>
         </g>
 
-        <g id="node-providers" data-node-id="providers" data-node-label="OS providers" tabindex="0" role="button" aria-label="Focus OS providers, stats · media · shortcuts, PC · companion (Python)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="stats · media · shortcuts" data-node-context="PC · companion (Python)">
-          <title>OS providers · stats · media · shortcuts · PC · companion (Python)</title>
-          <rect x="340" y="220" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="340" y="220" width="190" height="64" rx="8" class="c-backend" data-animate="node" style="--step:2" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(346 226) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="435" y="250" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">OS providers</text>
-        <text data-detail="context" x="435" y="266" class="t-muted" font-size="10.5" text-anchor="middle">stats · media · shortcuts</text>
-        </g>
-
-        <g id="node-feeds" data-node-id="feeds" data-node-label="FeedRunner" tabindex="0" role="button" aria-label="Focus FeedRunner, one Feed per message type, PC · companion (Python)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="one Feed per message type" data-node-context="PC · companion (Python)">
-          <title>FeedRunner · one Feed per message type · PC · companion (Python)</title>
-          <rect x="640" y="140" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="640" y="140" width="190" height="64" rx="8" class="c-backend" data-animate="node" style="--step:2" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(646 146) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="735" y="170" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">FeedRunner</text>
-        <text data-detail="context" x="735" y="186" class="t-muted" font-size="10.5" text-anchor="middle">one Feed per message type</text>
-        </g>
-
-        <g id="node-csession" data-node-id="csession" data-node-label="Companion session" tabindex="0" role="button" aria-label="Focus Companion session, app.py · reconnect + backoff, PC · companion (Python)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="app.py · reconnect + backoff" data-node-context="PC · companion (Python)">
-          <title>Companion session · app.py · reconnect + backoff · PC · companion (Python)</title>
-          <rect x="940" y="140" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="940" y="140" width="190" height="64" rx="8" class="c-backend" data-animate="node" style="--step:4" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(946 146) scale(0.6875)">
-            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="1035" y="170" class="t-primary" font-size="13.9" font-weight="600" text-anchor="middle">Companion session</text>
-        <text data-detail="context" x="1035" y="186" class="t-muted" font-size="10.5" text-anchor="middle">app.py · reconnect + backoff</text>
-        </g>
-
-        <g id="node-server" data-node-id="server" data-node-label="Web server :80" tabindex="0" role="button" aria-label="Focus Web server :80, esp_http_server · /ws, Board · ESP32-S3 firmware" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="esp_http_server · /ws" data-node-context="Board · ESP32-S3 firmware">
-          <title>Web server :80 · esp_http_server · /ws · Board · ESP32-S3 firmware</title>
-          <rect x="940" y="420" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="940" y="420" width="190" height="64" rx="8" class="c-cloud" data-animate="node" style="--step:5" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="cloud" class="semantic-sigil s-cloud" transform="translate(946 426) scale(0.6875)">
-            <path d="M4.3 12.5h7.3a2.4 2.4 0 0 0 .2-4.8 4 4 0 0 0-7.5-1.3A3.1 3.1 0 0 0 4.3 12.5Z"/>
-          </g>
-          <text data-node-label="" data-detail-anchor="" x="1035" y="450" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Web server :80</text>
-        <text data-detail="context" x="1035" y="466" class="t-muted" font-size="10.5" text-anchor="middle">esp_http_server · /ws</text>
-        </g>
-
-        <g id="node-hsession" data-node-id="hsession" data-node-label="Hub session" tabindex="0" role="button" aria-label="Focus Hub session, sign-in · token · caps, Board · ESP32-S3 firmware" aria-pressed="false" data-node-kind="security" data-node-sublabel="sign-in · token · caps" data-node-context="Board · ESP32-S3 firmware">
-          <title>Hub session · sign-in · token · caps · Board · ESP32-S3 firmware</title>
-          <rect x="640" y="420" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="640" y="420" width="190" height="64" rx="8" class="c-security" data-animate="node" style="--step:6" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(646 426) scale(0.6875)">
+        <g id="node-hubsession" data-node-id="hubsession" data-node-label="Hub session" tabindex="0" role="button" aria-label="Focus Hub session, hub_session.c · sign-in, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)" aria-pressed="false" data-node-kind="security" data-node-sublabel="hub_session.c · sign-in" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)">
+          <title>Hub session · hub_session.c · sign-in · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)</title>
+          <rect x="718" y="280" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="718" y="280" width="150" height="64" rx="8" class="c-security" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(724 286) scale(0.6875)">
             <path d="M8 2.2 13 4v3.5c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V4Z"/>
             <path d="m5.8 8 1.5 1.5 3-3"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="735" y="450" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Hub session</text>
-        <text data-detail="context" x="735" y="466" class="t-muted" font-size="10.5" text-anchor="middle">sign-in · token · caps</text>
+          <text data-node-label="" data-detail-anchor="" x="793" y="310" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Hub session</text>
+        <text data-detail="context" x="793" y="326" class="t-muted" font-size="10.2" text-anchor="middle">hub_session.c · sign-in</text>
         </g>
 
-        <g id="node-messages" data-node-id="messages" data-node-label="Parsers + dispatch" tabindex="0" role="button" aria-label="Focus Parsers + dispatch, hub_parse_* · MESSAGES[], Board · ESP32-S3 firmware" aria-pressed="false" data-node-kind="backend" data-node-sublabel="hub_parse_* · MESSAGES[]" data-node-context="Board · ESP32-S3 firmware">
-          <title>Parsers + dispatch · hub_parse_* · MESSAGES[] · Board · ESP32-S3 firmware</title>
-          <rect x="340" y="420" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="340" y="420" width="190" height="64" rx="8" class="c-backend" data-animate="node" style="--step:7" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(346 426) scale(0.6875)">
+        <g id="node-hubmessages" data-node-id="hubmessages" data-node-label="Message table" tabindex="0" role="button" aria-label="Focus Message table, hub_messages.c · 1 row/type, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="hub_messages.c · 1 row/type" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)">
+          <title>Message table · hub_messages.c · 1 row/type · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)</title>
+          <rect x="718" y="400" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="718" y="400" width="150" height="64" rx="8" class="c-backend" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(724 406) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="435" y="450" class="t-primary" font-size="13.1" font-weight="600" text-anchor="middle">Parsers + dispatch</text>
-        <text data-detail="context" x="435" y="466" class="t-muted" font-size="10.5" text-anchor="middle">hub_parse_* · MESSAGES[]</text>
+          <text data-node-label="" data-detail-anchor="" x="793" y="430" class="t-primary" font-size="13" font-weight="600" text-anchor="middle">Message table</text>
+        <text data-detail="context" x="793" y="446" class="t-muted" font-size="8.7" text-anchor="middle">hub_messages.c · 1 row/type</text>
         </g>
 
-        <g id="node-model" data-node-id="model" data-node-label="UI model g_ui" tabindex="0" role="button" aria-label="Focus UI model g_ui, in RAM · no LVGL, Board · ESP32-S3 firmware" aria-pressed="false" data-node-kind="database" data-node-sublabel="in RAM · no LVGL" data-node-context="Board · ESP32-S3 firmware">
-          <title>UI model g_ui · in RAM · no LVGL · Board · ESP32-S3 firmware</title>
-          <rect x="340" y="580" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="340" y="580" width="190" height="64" rx="8" class="c-database" data-animate="node" style="--step:8" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(346 586) scale(0.6875)">
+        <g id="node-hubproto" data-node-id="hubproto" data-node-label="Parsers" tabindex="0" role="button" aria-label="Focus Parsers, hub_proto.c · hub_parse_*, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)" aria-pressed="false" data-node-kind="security" data-node-sublabel="hub_proto.c · hub_parse_*" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)">
+          <title>Parsers · hub_proto.c · hub_parse_* · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)</title>
+          <rect x="718" y="520" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="718" y="520" width="150" height="64" rx="8" class="c-security" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(724 526) scale(0.6875)">
+            <path d="M8 2.2 13 4v3.5c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V4Z"/>
+            <path d="m5.8 8 1.5 1.5 3-3"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="793" y="550" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Parsers</text>
+        <text data-detail="context" x="793" y="566" class="t-muted" font-size="9.4" text-anchor="middle">hub_proto.c · hub_parse_*</text>
+        </g>
+
+        <g id="node-uimodel" data-node-id="uimodel" data-node-label="Model (g_ui)" tabindex="0" role="button" aria-label="Focus Model (g_ui), ui_model.c · g_ui, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)" aria-pressed="false" data-node-kind="database" data-node-sublabel="ui_model.c · g_ui" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)">
+          <title>Model (g_ui) · ui_model.c · g_ui · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)</title>
+          <rect x="944" y="400" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="944" y="400" width="150" height="64" rx="8" class="c-database" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(950 406) scale(0.6875)">
             <ellipse cx="8" cy="4" rx="5" ry="2"/>
             <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="435" y="610" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">UI model g_ui</text>
-        <text data-detail="context" x="435" y="626" class="t-muted" font-size="10.5" text-anchor="middle">in RAM · no LVGL</text>
+          <text data-node-label="" data-detail-anchor="" x="1019" y="430" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Model (g_ui)</text>
+        <text data-detail="context" x="1019" y="446" class="t-muted" font-size="10.5" text-anchor="middle">ui_model.c · g_ui</text>
         </g>
 
-        <g id="node-weather" data-node-id="weather" data-node-label="Weather task" tabindex="0" role="button" aria-label="Focus Weather task, Open-Meteo · board-owned, Board · ESP32-S3 firmware" aria-pressed="false" data-node-kind="backend" data-node-sublabel="Open-Meteo · board-owned" data-node-context="Board · ESP32-S3 firmware">
-          <title>Weather task · Open-Meteo · board-owned · Board · ESP32-S3 firmware</title>
-          <rect x="40" y="580" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="40" y="580" width="190" height="64" rx="8" class="c-backend" data-animate="node" style="--step:8" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(46 586) scale(0.6875)">
+        <g id="node-uipages" data-node-id="uipages" data-node-label="LVGL pages" tabindex="0" role="button" aria-label="Focus LVGL pages, ui_*.c · PAGES[] in ui_nav, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="ui_*.c · PAGES[] in ui_nav" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)">
+          <title>LVGL pages · ui_*.c · PAGES[] in ui_nav · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)</title>
+          <rect x="944" y="280" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="944" y="280" width="150" height="64" rx="8" class="c-frontend" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(950 286) scale(0.6875)">
+            <rect x="2" y="3" width="12" height="10" rx="2"/>
+            <path d="M2 6.5h12"/>
+            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
+            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="1019" y="310" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">LVGL pages</text>
+        <text data-detail="context" x="1019" y="326" class="t-muted" font-size="9.1" text-anchor="middle">ui_*.c · PAGES[] in ui_nav</text>
+        </g>
+
+        <g id="node-boardnet" data-node-id="boardnet" data-node-label="Wi-Fi, mDNS, clock" tabindex="0" role="button" aria-label="Focus Wi-Fi, mDNS, clock, net.c · mDNS, SNTP, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)" aria-pressed="false" data-node-kind="cloud" data-node-sublabel="net.c · mDNS, SNTP" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)">
+          <title>Wi-Fi, mDNS, clock · net.c · mDNS, SNTP · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)</title>
+          <rect x="944" y="520" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="944" y="520" width="150" height="64" rx="8" class="c-cloud" data-animate="node" style="--step:7" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="cloud" class="semantic-sigil s-cloud" transform="translate(950 526) scale(0.6875)">
+            <path d="M4.3 12.5h7.3a2.4 2.4 0 0 0 .2-4.8 4 4 0 0 0-7.5-1.3A3.1 3.1 0 0 0 4.3 12.5Z"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="1019" y="550" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">Wi-Fi, mDNS, clock</text>
+        <text data-detail="context" x="1019" y="566" class="t-muted" font-size="10.5" text-anchor="middle">net.c · mDNS, SNTP</text>
+        </g>
+
+        <g id="node-ota" data-node-id="ota" data-node-label="Firmware update" tabindex="0" role="button" aria-label="Focus Firmware update, ota.c · asks Allow?, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)" aria-pressed="false" data-node-kind="security" data-node-sublabel="ota.c · asks Allow?" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)">
+          <title>Firmware update · ota.c · asks Allow? · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)</title>
+          <rect x="944" y="160" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="944" y="160" width="150" height="64" rx="8" class="c-security" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(950 166) scale(0.6875)">
+            <path d="M8 2.2 13 4v3.5c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V4Z"/>
+            <path d="m5.8 8 1.5 1.5 3-3"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="1019" y="190" class="t-primary" font-size="11.3" font-weight="600" text-anchor="middle">Firmware update</text>
+        <text data-detail="context" x="1019" y="206" class="t-muted" font-size="10.5" text-anchor="middle">ota.c · asks Allow?</text>
+        </g>
+
+        <g id="node-shopping" data-node-id="shopping" data-node-label="Shopping list" tabindex="0" role="button" aria-label="Focus Shopping list, shopping*.c · phone page, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL) › Board-owned: works with the PC off" aria-pressed="false" data-node-kind="backend" data-node-sublabel="shopping*.c · phone page" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL) › Board-owned: works with the PC off">
+          <title>Shopping list · shopping*.c · phone page · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL) › Board-owned: works with the PC off</title>
+          <rect x="1170" y="520" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="1170" y="520" width="150" height="64" rx="8" class="c-backend" data-animate="node" style="--step:11" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(1176 526) scale(0.6875)">
             <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="135" y="610" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Weather task</text>
-        <text data-detail="context" x="135" y="626" class="t-muted" font-size="10.5" text-anchor="middle">Open-Meteo · board-owned</text>
+          <text data-node-label="" data-detail-anchor="" x="1245" y="550" class="t-primary" font-size="13" font-weight="600" text-anchor="middle">Shopping list</text>
+        <text data-detail="context" x="1245" y="566" class="t-muted" font-size="9.8" text-anchor="middle">shopping*.c · phone page</text>
         </g>
 
-        <g id="node-pages" data-node-id="pages" data-node-label="LVGL pages" tabindex="0" role="button" aria-label="Focus LVGL pages, PAGES[] · 12 apps, Board · ESP32-S3 firmware" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="PAGES[] · 12 apps" data-node-context="Board · ESP32-S3 firmware">
-          <title>LVGL pages · PAGES[] · 12 apps · Board · ESP32-S3 firmware</title>
-          <rect x="640" y="580" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="640" y="580" width="190" height="64" rx="8" class="c-frontend" data-animate="node" style="--step:10" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(646 586) scale(0.6875)">
-            <rect x="2" y="3" width="12" height="10" rx="2"/>
-            <path d="M2 6.5h12"/>
-            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
-            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
+        <g id="node-weather" data-node-id="weather" data-node-label="Weather" tabindex="0" role="button" aria-label="Focus Weather, weather.c · Open-Meteo, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL) › Board-owned: works with the PC off" aria-pressed="false" data-node-kind="backend" data-node-sublabel="weather.c · Open-Meteo" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL) › Board-owned: works with the PC off">
+          <title>Weather · weather.c · Open-Meteo · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL) › Board-owned: works with the PC off</title>
+          <rect x="1170" y="280" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="1170" y="280" width="150" height="64" rx="8" class="c-backend" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(1176 286) scale(0.6875)">
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="735" y="610" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">LVGL pages</text>
-        <text data-detail="context" x="735" y="626" class="t-muted" font-size="10.5" text-anchor="middle">PAGES[] · 12 apps</text>
+          <text data-node-label="" data-detail-anchor="" x="1245" y="310" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Weather</text>
+        <text data-detail="context" x="1245" y="326" class="t-muted" font-size="10.5" text-anchor="middle">weather.c · Open-Meteo</text>
         </g>
 
-        <g id="node-panel" data-node-id="panel" data-node-label="7&quot; panel 800×480" tabindex="0" role="button" aria-label="Focus 7&quot; panel 800×480, RGB565 · GT911 touch, Board · ESP32-S3 firmware" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="RGB565 · GT911 touch" data-node-context="Board · ESP32-S3 firmware">
-          <title>7&quot; panel 800×480 · RGB565 · GT911 touch · Board · ESP32-S3 firmware</title>
-          <rect x="940" y="580" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="940" y="580" width="190" height="64" rx="8" class="c-frontend" data-animate="node" style="--step:11" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(946 586) scale(0.6875)">
-            <rect x="2" y="3" width="12" height="10" rx="2"/>
-            <path d="M2 6.5h12"/>
-            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
-            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
+        <g id="node-nvs" data-node-id="nvs" data-node-label="NVS flash" tabindex="0" role="button" aria-label="Focus NVS flash, settings, list, tokens, Board · ESP32-S3 firmware (C, ESP-IDF, LVGL) › Board-owned: works with the PC off" aria-pressed="false" data-node-kind="database" data-node-sublabel="settings, list, tokens" data-node-context="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL) › Board-owned: works with the PC off">
+          <title>NVS flash · settings, list, tokens · Board · ESP32-S3 firmware (C, ESP-IDF, LVGL) › Board-owned: works with the PC off</title>
+          <rect x="1170" y="400" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="1170" y="400" width="150" height="64" rx="8" class="c-database" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(1176 406) scale(0.6875)">
+            <ellipse cx="8" cy="4" rx="5" ry="2"/>
+            <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="1035" y="610" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">7&quot; panel 800×480</text>
-        <text data-detail="context" x="1035" y="626" class="t-muted" font-size="10.5" text-anchor="middle">RGB565 · GT911 touch</text>
+          <text data-node-label="" data-detail-anchor="" x="1245" y="430" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">NVS flash</text>
+        <text data-detail="context" x="1245" y="446" class="t-muted" font-size="10.5" text-anchor="middle">settings, list, tokens</text>
         </g>
 
-        <g id="node-user" data-node-id="user" data-node-label="You at the desk" tabindex="0" role="button" aria-label="Focus You at the desk, reads · taps, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="reads · taps" data-node-context="Architecture component">
-          <title>You at the desk · reads · taps · Architecture component</title>
-          <rect x="940" y="740" width="190" height="64" rx="8" class="c-mask"/>
-          <rect x="940" y="740" width="190" height="64" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
-          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(946 746) scale(0.6875)">
+        <g id="node-openmeteo" data-node-id="openmeteo" data-node-label="Open-Meteo" tabindex="0" role="button" aria-label="Focus Open-Meteo, forecast API, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="forecast API" data-node-context="Architecture component">
+          <title>Open-Meteo · forecast API · Architecture component</title>
+          <rect x="1170" y="40" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="1170" y="40" width="150" height="64" rx="8" class="c-external" data-animate="node" style="--step:12" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(1176 46) scale(0.6875)">
             <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
             <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
           </g>
-          <text data-node-label="" data-detail-anchor="" x="1035" y="770" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">You at the desk</text>
-        <text data-detail="context" x="1035" y="786" class="t-muted" font-size="10.5" text-anchor="middle">reads · taps</text>
+          <text data-node-label="" data-detail-anchor="" x="1245" y="70" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Open-Meteo</text>
+        <text data-detail="context" x="1245" y="86" class="t-muted" font-size="10.5" text-anchor="middle">forecast API</text>
+        </g>
+
+        <g id="node-cli" data-node-id="cli" data-node-label="bureau-cli" tabindex="0" role="button" aria-label="Focus bureau-cli, run, pair, update, doctor, Companion · Windows PC (Rust)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="run, pair, update, doctor" data-node-context="Companion · Windows PC (Rust)">
+          <title>bureau-cli · run, pair, update, doctor · Companion · Windows PC (Rust)</title>
+          <rect x="40" y="400" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="40" y="400" width="150" height="64" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(46 406) scale(0.6875)">
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="115" y="430" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">bureau-cli</text>
+        <text data-detail="context" x="115" y="446" class="t-muted" font-size="9.4" text-anchor="middle">run, pair, update, doctor</text>
+        </g>
+
+        <g id="node-tray" data-node-id="tray" data-node-label="Tray app" tabindex="0" role="button" aria-label="Focus Tray app, Bureau.exe + NSIS installer, Companion · Windows PC (Rust)" aria-pressed="false" data-node-kind="frontend" data-node-sublabel="Bureau.exe + NSIS installer" data-node-context="Companion · Windows PC (Rust)">
+          <title>Tray app · Bureau.exe + NSIS installer · Companion · Windows PC (Rust)</title>
+          <rect x="40" y="280" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="40" y="280" width="150" height="64" rx="8" class="c-frontend" data-animate="node" style="--step:0" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="frontend" class="semantic-sigil s-frontend" transform="translate(46 286) scale(0.6875)">
+            <rect x="2" y="3" width="12" height="10" rx="2"/>
+            <path d="M2 6.5h12"/>
+            <circle cx="4.1" cy="4.8" r=".7" class="sigil-fill"/>
+            <circle cx="6.3" cy="4.8" r=".7" class="sigil-fill"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="115" y="310" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Tray app</text>
+        <text data-detail="context" x="115" y="326" class="t-muted" font-size="8.7" text-anchor="middle">Bureau.exe + NSIS installer</text>
+        </g>
+
+<a class="archify-drilldown-link" data-archify-drilldown="1" href="bureau-session.html" aria-label="A companion connecting and working">
+                <g id="node-runtime" data-node-id="runtime" data-node-label="bureau-runtime" tabindex="0" role="button" aria-label="Focus bureau-runtime, lock, reconnect, doors, Companion · Windows PC (Rust)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="lock, reconnect, doors" data-node-context="Companion · Windows PC (Rust)" data-node-drilldowns="[{&quot;href&quot;:&quot;bureau-session.html&quot;,&quot;label&quot;:&quot;A companion connecting and working&quot;,&quot;diagram_type&quot;:&quot;sequence&quot;}]">
+          <title>bureau-runtime · lock, reconnect, doors · Companion · Windows PC (Rust)</title>
+          <rect x="266" y="280" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="266" y="280" width="150" height="64" rx="8" class="c-backend" data-animate="node" style="--step:1" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(272 286) scale(0.6875)">
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="341" y="310" class="t-primary" font-size="12.1" font-weight="600" text-anchor="middle">bureau-runtime</text>
+        <text data-detail="context" x="341" y="326" class="t-muted" font-size="9" text-anchor="middle">lock, reconnect, doors</text>
+          <g class="archify-drilldown-mark" data-detail="fine" transform="translate(405 333)" aria-hidden="true">
+          <circle r="6" class="archify-drilldown-mark-disc"/>
+          <path d="M-1.8 -1.6 L2.4 0 L-1.8 1.6" fill="none" class="archify-drilldown-mark-arrow"/>
+        </g>
+        </g>
+        </a>
+
+        <g id="node-core" data-node-id="core" data-node-label="bureau-core" tabindex="0" role="button" aria-label="Focus bureau-core, protocol, link, pinned TLS, Companion · Windows PC (Rust)" aria-pressed="false" data-node-kind="security" data-node-sublabel="protocol, link, pinned TLS" data-node-context="Companion · Windows PC (Rust)">
+          <title>bureau-core · protocol, link, pinned TLS · Companion · Windows PC (Rust)</title>
+          <rect x="266" y="160" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="266" y="160" width="150" height="64" rx="8" class="c-security" data-animate="node" style="--step:3" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="security" class="semantic-sigil s-security" transform="translate(272 166) scale(0.6875)">
+            <path d="M8 2.2 13 4v3.5c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V4Z"/>
+            <path d="m5.8 8 1.5 1.5 3-3"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="341" y="190" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">bureau-core</text>
+        <text data-detail="context" x="341" y="206" class="t-muted" font-size="9.1" text-anchor="middle">protocol, link, pinned TLS</text>
+        </g>
+
+<a class="archify-drilldown-link" data-archify-drilldown="1" href="bureau-change.html" aria-label="Where a change goes">
+                <g id="node-providers" data-node-id="providers" data-node-label="bureau-providers" tabindex="0" role="button" aria-label="Focus bureau-providers, integrations, router, Companion · Windows PC (Rust)" aria-pressed="false" data-node-kind="backend" data-node-sublabel="integrations, router" data-node-context="Companion · Windows PC (Rust)" data-node-drilldowns="[{&quot;href&quot;:&quot;bureau-change.html&quot;,&quot;label&quot;:&quot;Where a change goes&quot;,&quot;diagram_type&quot;:&quot;workflow&quot;}]">
+          <title>bureau-providers · integrations, router · Companion · Windows PC (Rust)</title>
+          <rect x="266" y="400" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="266" y="400" width="150" height="64" rx="8" class="c-backend" data-animate="node" style="--step:6" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="backend" class="semantic-sigil s-backend" transform="translate(272 406) scale(0.6875)">
+            <path d="M6 3 3 8l3 5M10 3l3 5-3 5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="341" y="430" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">bureau-providers</text>
+        <text data-detail="context" x="341" y="446" class="t-muted" font-size="9" text-anchor="middle">integrations, router</text>
+          <g class="archify-drilldown-mark" data-detail="fine" transform="translate(405 453)" aria-hidden="true">
+          <circle r="6" class="archify-drilldown-mark-disc"/>
+          <path d="M-1.8 -1.6 L2.4 0 L-1.8 1.6" fill="none" class="archify-drilldown-mark-arrow"/>
+        </g>
+        </g>
+        </a>
+
+        <g id="node-keychain" data-node-id="keychain" data-node-label="OS keychain" tabindex="0" role="button" aria-label="Focus OS keychain, board token, API keys, Companion · Windows PC (Rust)" aria-pressed="false" data-node-kind="database" data-node-sublabel="board token, API keys" data-node-context="Companion · Windows PC (Rust)">
+          <title>OS keychain · board token, API keys · Companion · Windows PC (Rust)</title>
+          <rect x="40" y="160" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="40" y="160" width="150" height="64" rx="8" class="c-database" data-animate="node" style="--step:4" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="database" class="semantic-sigil s-database" transform="translate(46 166) scale(0.6875)">
+            <ellipse cx="8" cy="4" rx="5" ry="2"/>
+            <path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="115" y="190" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">OS keychain</text>
+        <text data-detail="context" x="115" y="206" class="t-muted" font-size="10.5" text-anchor="middle">board token, API keys</text>
+        </g>
+
+        <g id="node-mockboard" data-node-id="mockboard" data-node-label="bureau-mock-board" tabindex="0" role="button" aria-label="Focus bureau-mock-board, fake board for tests, Architecture component" aria-pressed="false" data-node-kind="messagebus" data-node-sublabel="fake board for tests" data-node-context="Architecture component">
+          <title>bureau-mock-board · fake board for tests · Architecture component</title>
+          <rect x="492" y="40" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="492" y="40" width="150" height="64" rx="8" class="c-messagebus" data-animate="node" style="--step:10" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="messagebus" class="semantic-sigil s-messagebus" transform="translate(498 46) scale(0.6875)">
+            <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/>
+            <circle cx="5" cy="4.5" r="1" class="sigil-fill"/>
+            <circle cx="10.5" cy="8" r="1" class="sigil-fill"/>
+            <circle cx="7" cy="11.5" r="1" class="sigil-fill"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="567" y="70" class="t-primary" font-size="11" font-weight="600" text-anchor="middle">bureau-mock-board</text>
+        <text data-detail="context" x="567" y="86" class="t-muted" font-size="10.5" text-anchor="middle">fake board for tests</text>
+        </g>
+
+        <g id="node-claudecode" data-node-id="claudecode" data-node-label="Claude Code" tabindex="0" role="button" aria-label="Focus Claude Code, hooks on this PC, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="hooks on this PC" data-node-context="Architecture component">
+          <title>Claude Code · hooks on this PC · Architecture component</title>
+          <rect x="40" y="520" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="40" y="520" width="150" height="64" rx="8" class="c-external" data-animate="node" style="--step:8" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(46 526) scale(0.6875)">
+            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
+            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="115" y="550" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Claude Code</text>
+        <text data-detail="context" x="115" y="566" class="t-muted" font-size="10.5" text-anchor="middle">hooks on this PC</text>
+        </g>
+
+        <g id="node-webapis" data-node-id="webapis" data-node-label="Web services" tabindex="0" role="button" aria-label="Focus Web services, GitHub, STM, calendars…, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="GitHub, STM, calendars…" data-node-context="Architecture component">
+          <title>Web services · GitHub, STM, calendars… · Architecture component</title>
+          <rect x="492" y="280" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="492" y="280" width="150" height="64" rx="8" class="c-external" data-animate="node" style="--step:7" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(498 286) scale(0.6875)">
+            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
+            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="567" y="310" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Web services</text>
+        <text data-detail="context" x="567" y="326" class="t-muted" font-size="9" text-anchor="middle">GitHub, STM, calendars…</text>
+        </g>
+
+        <g id="node-lights" data-node-id="lights" data-node-label="Govee lights" tabindex="0" role="button" aria-label="Focus Govee lights, Govee LAN, BLE, cloud, Architecture component" aria-pressed="false" data-node-kind="external" data-node-sublabel="Govee LAN, BLE, cloud" data-node-context="Architecture component">
+          <title>Govee lights · Govee LAN, BLE, cloud · Architecture component</title>
+          <rect x="492" y="400" width="150" height="64" rx="8" class="c-mask"/>
+          <rect x="492" y="400" width="150" height="64" rx="8" class="c-external" data-animate="node" style="--step:8" stroke-width="1.5"/>
+          <g aria-hidden="true" data-semantic-sigil="external" class="semantic-sigil s-external" transform="translate(498 406) scale(0.6875)">
+            <rect x="2.5" y="5" width="8.5" height="8" rx="1.5"/>
+            <path d="M8 2.5h5.5V8M13.5 2.5 7.5 8.5"/>
+          </g>
+          <text data-node-label="" data-detail-anchor="" x="567" y="430" class="t-primary" font-size="14" font-weight="600" text-anchor="middle">Govee lights</text>
+        <text data-detail="context" x="567" y="446" class="t-muted" font-size="10.5" text-anchor="middle">Govee LAN, BLE, cloud</text>
         </g>
 
         <!-- Connection labels -->
-        <g data-detail="context" data-edge-from="ext" data-edge-to="integrations" data-edge-label="HTTPS · UDP · spool" data-edge-key="0" data-edge-id="ext-int">
-          <rect x="234.4" y="72" width="101.2" height="14" rx="3" class="c-mask"/>
-          <text x="285" y="82" class="t-edge-default" font-size="10" font-weight="500" textLength="97.2" lengthAdjust="spacingAndGlyphs" text-anchor="middle">HTTPS · UDP · spool</text>
+        <g data-detail="context" data-edge-from="tray" data-edge-to="runtime" data-edge-label="start" data-edge-key="0" data-edge-id="c-tray-runtime">
+          <rect x="211" y="285" width="34" height="14" rx="3" class="c-mask"/>
+          <text x="228" y="295" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">start</text>
         </g>
-        <g data-detail="context" data-edge-from="integrations" data-edge-to="feeds" data-edge-label="polled" data-edge-key="1" data-edge-id="int-feeds">
-          <rect x="557.6" y="136" width="38.8" height="14" rx="3" class="c-mask"/>
-          <text x="577" y="146" class="t-edge-default" font-size="10" font-weight="500" textLength="34.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">polled</text>
+
+        <g data-detail="context" data-edge-from="runtime" data-edge-to="core" data-edge-label="Board link" data-edge-key="2" data-edge-id="c-runtime-core">
+          <rect x="312" y="260" width="58" height="14" rx="3" class="c-mask"/>
+          <text x="341" y="270" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="54" lengthAdjust="spacingAndGlyphs" text-anchor="middle">Board link</text>
         </g>
-        <g data-detail="context" data-edge-from="providers" data-edge-to="feeds" data-edge-label="stats · now playing" data-edge-key="2" data-edge-id="prov-feeds">
-          <rect x="542.4" y="216" width="101.2" height="14" rx="3" class="c-mask"/>
-          <text x="593" y="226" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="97.2" lengthAdjust="spacingAndGlyphs" text-anchor="middle">stats · now playing</text>
+
+        <g data-detail="context" data-edge-from="core" data-edge-to="hubserver" data-edge-label="wss · pinned cert" data-edge-key="4" data-edge-id="c-core-board">
+          <rect x="521.2" y="198" width="91.6" height="14" rx="3" class="c-mask"/>
+          <text x="567" y="208" class="t-edge-security" font-size="10" font-weight="500" textLength="87.6" lengthAdjust="spacingAndGlyphs" text-anchor="middle">wss · pinned cert</text>
         </g>
-        <g data-detail="context" data-edge-from="feeds" data-edge-to="csession" data-edge-label="messages" data-edge-key="3" data-edge-id="feeds-sess">
-          <rect x="860.8" y="143.95" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="885" y="153.95" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">messages</text>
+        <g data-detail="context" data-edge-from="runtime" data-edge-to="providers" data-edge-label="assembly" data-edge-key="5" data-edge-id="c-runtime-providers">
+          <rect x="286.6" y="365" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="310.8" y="375" class="t-edge-default" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">assembly</text>
         </g>
-        <g data-detail="context" data-edge-from="csession" data-edge-to="server" data-edge-label="WebSocket v1 · JSON + RGB565" data-edge-key="4" data-edge-id="ws">
-          <rect x="892.6499999999999" y="305" width="144.4" height="14" rx="3" class="c-mask"/>
-          <text x="964.8499999999999" y="315" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="140.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">WebSocket v1 · JSON + RGB565</text>
+        <g data-detail="context" data-edge-from="runtime" data-edge-to="webapis" data-edge-label="HTTPS" data-edge-key="6" data-edge-id="c-runtime-web">
+          <rect x="437" y="292" width="34" height="14" rx="3" class="c-mask"/>
+          <text x="454" y="302" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">HTTPS</text>
         </g>
-        <g data-detail="context" data-edge-from="server" data-edge-to="hsession" data-edge-label="frames" data-edge-key="5" data-edge-id="srv-hs">
-          <rect x="865.6" y="432" width="38.8" height="14" rx="3" class="c-mask"/>
-          <text x="885" y="442" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="34.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">frames</text>
+        <g data-detail="context" data-edge-from="providers" data-edge-to="lights" data-edge-label="LAN, BLE" data-edge-key="7" data-edge-id="c-providers-lights">
+          <rect x="429.8" y="412" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="454" y="422" class="t-edge-default" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">LAN, BLE</text>
         </g>
-        <g data-detail="context" data-edge-from="hsession" data-edge-to="messages" data-edge-label="signed in only" data-edge-key="6" data-edge-id="hs-msg">
-          <rect x="546.4" y="432" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="585" y="442" class="t-edge-security" font-size="10" font-weight="500" textLength="73.2" lengthAdjust="spacingAndGlyphs" text-anchor="middle">signed in only</text>
+        <g data-detail="context" data-edge-from="claudecode" data-edge-to="cli" data-edge-label="claude-hook" data-edge-key="8" data-edge-id="c-claude-cli">
+          <rect x="83.6" y="500" width="62.8" height="14" rx="3" class="c-mask"/>
+          <text x="115" y="510" class="t-edge-dashed" font-size="10" font-weight="500" textLength="58.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">claude-hook</text>
         </g>
-        <g data-detail="context" data-edge-from="messages" data-edge-to="model" data-edge-label="ui_set_*" data-edge-key="7" data-edge-id="msg-model">
-          <rect x="380.6" y="525" width="48.4" height="14" rx="3" class="c-mask"/>
-          <text x="404.8" y="535" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">ui_set_*</text>
+        <g data-detail="context" data-edge-from="core" data-edge-to="mockboard" data-edge-label="tests" data-edge-key="9" data-edge-id="c-mock-core">
+          <rect x="491" y="120" width="34" height="14" rx="3" class="c-mask"/>
+          <text x="508" y="130" class="t-edge-dashed" font-size="10" font-weight="500" text-anchor="middle">tests</text>
         </g>
-        <g data-detail="context" data-edge-from="weather" data-edge-to="model" data-edge-label="ui_set_weather" data-edge-key="8" data-edge-id="wx-model">
-          <rect x="246.4" y="592" width="77.2" height="14" rx="3" class="c-mask"/>
-          <text x="285" y="602" class="t-edge-default" font-size="10" font-weight="500" textLength="73.2" lengthAdjust="spacingAndGlyphs" text-anchor="middle">ui_set_weather</text>
+        <g data-detail="context" data-edge-from="phone" data-edge-to="shopping" data-edge-label="HTTP :80" data-edge-key="10" data-edge-id="c-phone-server">
+          <rect x="1220.8" y="620" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="1245" y="630" class="t-edge-default" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">HTTP :80</text>
         </g>
-        <g data-detail="context" data-edge-from="model" data-edge-to="pages" data-edge-label="rendered from" data-edge-key="9" data-edge-id="model-pages">
-          <rect x="548.8" y="592" width="72.4" height="14" rx="3" class="c-mask"/>
-          <text x="585" y="602" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="68.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">rendered from</text>
+        <g data-detail="context" data-edge-from="hubserver" data-edge-to="hubsession" data-edge-label="frames" data-edge-key="11" data-edge-id="c-server-session">
+          <rect x="748.2" y="245" width="38.8" height="14" rx="3" class="c-mask"/>
+          <text x="767.6" y="255" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="34.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">frames</text>
         </g>
-        <g data-detail="context" data-edge-from="pages" data-edge-to="panel" data-edge-label="flush" data-edge-key="10" data-edge-id="pages-panel">
-          <rect x="868" y="592" width="34" height="14" rx="3" class="c-mask"/>
-          <text x="885" y="602" class="t-edge-emphasis" font-size="10" font-weight="500" text-anchor="middle">flush</text>
+        <g data-detail="context" data-edge-from="hubsession" data-edge-to="hubmessages" data-edge-label="signed in" data-edge-key="12" data-edge-id="c-session-messages">
+          <rect x="733.8" y="365" width="53.199999999999996" height="14" rx="3" class="c-mask"/>
+          <text x="760.4" y="375" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="49.199999999999996" lengthAdjust="spacingAndGlyphs" text-anchor="middle">signed in</text>
         </g>
-        <g data-detail="context" data-edge-from="panel" data-edge-to="user" data-edge-label="shows" data-edge-key="11" data-edge-id="panel-user">
-          <rect x="995" y="685" width="34" height="14" rx="3" class="c-mask"/>
-          <text x="1012" y="695" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">shows</text>
+        <g data-detail="context" data-edge-from="hubmessages" data-edge-to="hubproto" data-edge-label="parse" data-edge-key="13" data-edge-id="c-messages-proto">
+          <rect x="753" y="485" width="34" height="14" rx="3" class="c-mask"/>
+          <text x="770" y="495" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">parse</text>
         </g>
-        <g data-detail="context" data-edge-from="pages" data-edge-to="hsession" data-edge-label="tap → action {kind, id}" data-edge-key="12" data-edge-id="act">
-          <rect x="674.8" y="560" width="120.39999999999999" height="14" rx="3" class="c-mask"/>
-          <text x="735" y="570" class="t-edge-dashed" font-size="8.1" font-weight="500" text-anchor="middle">tap → action {kind, id}</text>
+        <g data-detail="context" data-edge-from="hubmessages" data-edge-to="uimodel" data-edge-label="ui_set_*" data-edge-key="14" data-edge-id="c-messages-model">
+          <rect x="881.8" y="412" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="906" y="422" class="t-edge-emphasis" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">ui_set_*</text>
         </g>
-        <g data-detail="context" data-edge-from="server" data-edge-to="csession" data-edge-label="action · diag" data-edge-key="13" data-edge-id="act-back">
-          <rect x="1115.6052980132504" y="307.94117647058806" width="72.4" height="14" rx="3" class="c-mask"/>
-          <text x="1151.8052980132504" y="317.94117647058806" class="t-edge-dashed" font-size="10" font-weight="500" textLength="68.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">action · diag</text>
+        <g data-detail="context" data-edge-from="uimodel" data-edge-to="uipages" data-edge-label="draw" data-edge-key="15" data-edge-id="c-model-pages">
+          <rect x="1004" y="380" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="1019" y="390" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">draw</text>
         </g>
-        <g data-detail="context" data-edge-from="csession" data-edge-to="providers" data-edge-label="run configured id" data-edge-key="14" data-edge-id="run">
-          <rect x="697.2" y="239" width="91.6" height="14" rx="3" class="c-mask"/>
-          <text x="743" y="249" class="t-edge-dashed" font-size="10" font-weight="500" textLength="87.6" lengthAdjust="spacingAndGlyphs" text-anchor="middle">run configured id</text>
+        <g data-detail="context" data-edge-from="uipages" data-edge-to="hubsession" data-edge-label="action" data-edge-key="16" data-edge-id="c-pages-session">
+          <rect x="886.6" y="292" width="38.8" height="14" rx="3" class="c-mask"/>
+          <text x="906" y="302" class="t-edge-dashed" font-size="10" font-weight="500" textLength="34.8" lengthAdjust="spacingAndGlyphs" text-anchor="middle">action</text>
+        </g>
+        <g data-detail="context" data-edge-from="hubserver" data-edge-to="ota" data-edge-label="/update*" data-edge-key="17" data-edge-id="c-server-ota">
+          <rect x="881.8" y="172" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="906" y="182" class="t-edge-default" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">/update*</text>
+        </g>
+        <g data-detail="context" data-edge-from="shopping" data-edge-to="nvs" data-edge-label="save" data-edge-key="18" data-edge-id="c-shopping-nvs">
+          <rect x="1230" y="500" width="30" height="14" rx="3" class="c-mask"/>
+          <text x="1245" y="510" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">save</text>
+        </g>
+        <g data-detail="context" data-edge-from="weather" data-edge-to="openmeteo" data-edge-label="HTTPS" data-edge-key="19" data-edge-id="c-weather-openmeteo">
+          <rect x="1205" y="185" width="34" height="14" rx="3" class="c-mask"/>
+          <text x="1222" y="195" class="t-edge-default" font-size="10" font-weight="500" text-anchor="middle">HTTPS</text>
+        </g>
+        <g data-detail="context" data-edge-from="weather" data-edge-to="uimodel" data-edge-label="forecast" data-edge-key="20" data-edge-id="c-weather-model">
+          <rect x="1107.8" y="352" width="48.4" height="14" rx="3" class="c-mask"/>
+          <text x="1132" y="362" class="t-edge-default" font-size="10" font-weight="500" textLength="44.4" lengthAdjust="spacingAndGlyphs" text-anchor="middle">forecast</text>
         </g>
 
         <!-- Boundary labels (foreground masks keep routes out of titles) -->
-        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="PC · companion (Python)">
-          <rect data-graph-role="structural-frame-label-mask" x="314" y="40" width="134.2" height="16" rx="3" class="c-mask"/>
-          <text data-boundary-label="" x="318" y="53" class="t-cloud" font-size="9" font-weight="600">PC · companion (Python)</text>
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="0" data-composition-frame-kind="region" data-composition-frame-label="Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)">
+          <rect data-graph-role="structural-frame-label-mask" x="692" y="140" width="247.6" height="16" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="696" y="153" class="t-cloud" font-size="9" font-weight="600">Board · ESP32-S3 firmware (C, ESP-IDF, LVGL)</text>
         </g>
 
-        <g data-graph-role="structural-frame-label" data-composition-frame-id="1" data-composition-frame-kind="region" data-composition-frame-label="Board · ESP32-S3 firmware">
-          <rect data-graph-role="structural-frame-label-mask" x="14" y="400" width="145" height="16" rx="3" class="c-mask"/>
-          <text data-boundary-label="" x="18" y="413" class="t-cloud" font-size="9" font-weight="600">Board · ESP32-S3 firmware</text>
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="1" data-composition-frame-kind="security-group" data-composition-frame-label="Board-owned: works with the PC off">
+          <rect data-graph-role="structural-frame-label-mask" x="1144" y="260" width="193.6" height="16" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="1148" y="273" class="t-security" font-size="9" font-weight="600">Board-owned: works with the PC off</text>
+        </g>
+
+        <g data-graph-role="structural-frame-label" data-composition-frame-id="2" data-composition-frame-kind="region" data-composition-frame-label="Companion · Windows PC (Rust)">
+          <rect data-graph-role="structural-frame-label-mask" x="14" y="140" width="166.6" height="16" rx="3" class="c-mask"/>
+          <text data-boundary-label="" x="18" y="153" class="t-cloud" font-size="9" font-weight="600">Companion · Windows PC (Rust)</text>
         </g>
 
         <!-- Legend -->
         <g data-legend="" data-legend-bridge="">
-          <text x="40" y="836" class="t-primary" font-size="12" font-weight="650">Legend</text>
-          <g data-legend-semantic-kind="frontend" data-legend-kind="frontend" data-legend-label="Frontend" data-legend-x="40" data-legend-baseline="856" data-legend-width="93">
-            <rect x="40" y="847" width="16" height="10" rx="2.5" class="c-frontend" stroke-width="1"/>
-            <text x="62" y="856" class="t-muted" font-size="10" font-weight="500">Frontend</text>
+          <text x="40" y="736" class="t-primary" font-size="12" font-weight="650">Legend</text>
+          <g data-legend-semantic-kind="frontend" data-legend-kind="frontend" data-legend-label="Frontend" data-legend-x="40" data-legend-baseline="756" data-legend-width="93">
+            <rect x="40" y="747" width="16" height="10" rx="2.5" class="c-frontend" stroke-width="1"/>
+            <text x="62" y="756" class="t-muted" font-size="10" font-weight="500">Frontend</text>
           </g>
-          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="Backend" data-legend-x="155" data-legend-baseline="856" data-legend-width="87">
-            <rect x="155" y="847" width="16" height="10" rx="2.5" class="c-backend" stroke-width="1"/>
-            <text x="177" y="856" class="t-muted" font-size="10" font-weight="500">Backend</text>
+          <g data-legend-semantic-kind="backend" data-legend-kind="backend" data-legend-label="Backend" data-legend-x="155" data-legend-baseline="756" data-legend-width="87">
+            <rect x="155" y="747" width="16" height="10" rx="2.5" class="c-backend" stroke-width="1"/>
+            <text x="177" y="756" class="t-muted" font-size="10" font-weight="500">Backend</text>
           </g>
-          <g data-legend-semantic-kind="database" data-legend-kind="database" data-legend-label="Database" data-legend-x="264" data-legend-baseline="856" data-legend-width="93">
-            <rect x="264" y="847" width="16" height="10" rx="2.5" class="c-database" stroke-width="1"/>
-            <text x="286" y="856" class="t-muted" font-size="10" font-weight="500">Database</text>
+          <g data-legend-semantic-kind="database" data-legend-kind="database" data-legend-label="Database" data-legend-x="264" data-legend-baseline="756" data-legend-width="93">
+            <rect x="264" y="747" width="16" height="10" rx="2.5" class="c-database" stroke-width="1"/>
+            <text x="286" y="756" class="t-muted" font-size="10" font-weight="500">Database</text>
           </g>
-          <g data-legend-semantic-kind="cloud" data-legend-kind="cloud" data-legend-label="Cloud" data-legend-x="379" data-legend-baseline="856" data-legend-width="74">
-            <rect x="379" y="847" width="16" height="10" rx="2.5" class="c-cloud" stroke-width="1"/>
-            <text x="401" y="856" class="t-muted" font-size="10" font-weight="500">Cloud</text>
+          <g data-legend-semantic-kind="cloud" data-legend-kind="cloud" data-legend-label="Cloud" data-legend-x="379" data-legend-baseline="756" data-legend-width="74">
+            <rect x="379" y="747" width="16" height="10" rx="2.5" class="c-cloud" stroke-width="1"/>
+            <text x="401" y="756" class="t-muted" font-size="10" font-weight="500">Cloud</text>
           </g>
-          <g data-legend-semantic-kind="security" data-legend-kind="security" data-legend-label="Security" data-legend-x="475" data-legend-baseline="856" data-legend-width="93">
-            <rect x="475" y="847" width="16" height="10" rx="2.5" class="c-security" stroke-width="1"/>
-            <text x="497" y="856" class="t-muted" font-size="10" font-weight="500">Security</text>
+          <g data-legend-semantic-kind="security" data-legend-kind="security" data-legend-label="Security" data-legend-x="475" data-legend-baseline="756" data-legend-width="93">
+            <rect x="475" y="747" width="16" height="10" rx="2.5" class="c-security" stroke-width="1"/>
+            <text x="497" y="756" class="t-muted" font-size="10" font-weight="500">Security</text>
           </g>
-          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="External" data-legend-x="590" data-legend-baseline="856" data-legend-width="93">
-            <rect x="590" y="847" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
-            <text x="612" y="856" class="t-muted" font-size="10" font-weight="500">External</text>
+          <g data-legend-semantic-kind="messagebus" data-legend-kind="messagebus" data-legend-label="Message bus" data-legend-x="590" data-legend-baseline="756" data-legend-width="112">
+            <rect x="590" y="747" width="16" height="10" rx="2.5" class="c-messagebus" stroke-width="1"/>
+            <text x="612" y="756" class="t-muted" font-size="10" font-weight="500">Message bus</text>
+          </g>
+          <g data-legend-semantic-kind="external" data-legend-kind="external" data-legend-label="External" data-legend-x="724" data-legend-baseline="756" data-legend-width="93">
+            <rect x="724" y="747" width="16" height="10" rx="2.5" class="c-external" stroke-width="1"/>
+            <text x="746" y="756" class="t-muted" font-size="10" font-weight="500">External</text>
           </g>
         </g>
       </svg>
@@ -6840,13 +7026,13 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
     <div class="cards">
       <div class="card">
         <div class="card-header">
-          <div class="card-dot cyan"></div>
+          <div class="card-dot emerald"></div>
           <h3>Who owns what</h3>
         </div>
         <ul>
-          <li>Board: clock, weather, shopping list (NVS), settings: work with the PC off</li>
-          <li>Companion: anything needing the PC or heavy parsing</li>
-          <li>Missing capability in hello → page hidden, never zero</li>
+          <li>Board: shopping list, weather, settings, clock (work with the PC off)</li>
+          <li>Companion: everything that needs the PC or the internet</li>
+          <li>A capability missing from hello hides its page; never shown as 0</li>
         </ul>
       </div>
 
@@ -6856,21 +7042,20 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
           <h3>Trust</h3>
         </div>
         <ul>
-          <li>Token in hello; wrong guess pauses that address 1 s</li>
-          <li>Plaintext ws and OTA on the LAN (known trade-off)</li>
-          <li>Board only names ids; companion never executes board input</li>
+          <li>Pairing: the person compares the certificate fingerprint, then trades the code for a token</li>
+          <li>After that: wss:// trusting that one certificate, no plaintext fallback</li>
+          <li>The board only names ids; the companion looks them up in its own config</li>
         </ul>
       </div>
 
       <div class="card">
         <div class="card-header">
-          <div class="card-dot amber"></div>
-          <h3>Not drawn</h3>
+          <div class="card-dot cyan"></div>
+          <h3>Drill down</h3>
         </div>
         <ul>
-          <li>Phone shopping page at / on the same web server</li>
-          <li>OTA: companion asks, board shows Allow?, then POST /update</li>
-          <li>Pairing finds the board via mDNS _bureau._tcp</li>
+          <li>bureau-runtime → the connect-and-work sequence</li>
+          <li>bureau-providers → where a change goes</li>
         </ul>
       </div>
     </div>
@@ -6937,7 +7122,101 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
         </button>
       </div>
     </details>
-  </footer>
+  <!-- archify-update-notice:start --><style data-archify-update-notice-style="">.archify-update-notice{display:flex;justify-content:center;box-sizing:border-box;width:100%;margin:16px 0 20px;grid-column:1/-1;flex:1 0 100%;font:500 11px/1.45 ui-sans-serif,system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;letter-spacing:0;text-align:center}
+.page-feedback>.archify-update-notice{margin:0}
+.archify-update-notice[data-header]{position:absolute;width:max-content;margin:0;z-index:10}
+.archify-update-notice__pill{display:flex;flex-wrap:wrap;align-items:center;justify-content:center;column-gap:8px;row-gap:2px;box-sizing:border-box;width:max-content;max-width:calc(100% - 32px);padding:2px 2px 2px 12px;border:1px solid rgba(100,116,139,.30);border-radius:14px;background:rgba(255,255,255,.88);color:#475569}
+.archify-update-notice[data-header] .archify-update-notice__pill{flex-wrap:nowrap;max-width:none;white-space:nowrap}
+.archify-update-notice__link,.archify-update-notice__copy{color:#0f766e;text-decoration:underline;text-underline-offset:2px}
+.archify-update-notice__copy{font:inherit;background:none;border:0;padding:0;cursor:pointer}
+.archify-update-notice__close{display:inline-flex;align-items:center;justify-content:center;width:24px;height:24px;border-radius:999px;color:#64748b;cursor:pointer;font-size:14px;line-height:1}
+.archify-update-notice__close:hover{background:rgba(100,116,139,.16)}
+.archify-update-notice__close:focus-within{outline:2px solid currentColor;outline-offset:1px}
+.archify-update-notice__dismiss{position:absolute;width:1px;height:1px;margin:0;opacity:0;pointer-events:none}
+.archify-update-notice:has(.archify-update-notice__dismiss:checked){display:none}
+html[data-theme="dark"] .archify-update-notice__pill{background:rgba(15,23,42,.80);color:#cbd5e1;border-color:rgba(148,163,184,.28)}
+html[data-theme="dark"] :is(.archify-update-notice__link,.archify-update-notice__copy){color:#5eead4}
+html[data-theme="dark"] .archify-update-notice__close{color:#94a3b8}
+@media (prefers-color-scheme:dark){html:not([data-theme]) .archify-update-notice__pill{background:rgba(15,23,42,.80);color:#cbd5e1;border-color:rgba(148,163,184,.28)}html:not([data-theme]) :is(.archify-update-notice__link,.archify-update-notice__copy){color:#5eead4}}
+html .archify-update-notice[data-header] .archify-update-notice__pill{border-color:color-mix(in srgb,var(--panel-border,#94a3b8) 85%,transparent);background:color-mix(in srgb,var(--panel,#fff) 78%,transparent);box-shadow:0 1px 2px rgba(15,23,42,.04),0 8px 20px -14px rgba(15,23,42,.22);backdrop-filter:blur(12px)}
+html[data-present="true"] .archify-update-notice,html[data-embed="true"] .archify-update-notice{display:none}
+@media (min-width:1080px){html:not([data-present="true"], [data-embed="true"]):has(.archify-update-notice[data-viewer]) .header-row{width:fit-content;max-width:100%}}
+@media print{.archify-update-notice{display:none!important}}</style>
+<div class="archify-update-notice no-print" data-archify-update-notice="" data-installed-version="3.3.4" data-available-version="3.3.5" role="note" aria-label="Archify update"><div class="archify-update-notice__pill"><span class="archify-update-notice__text">↑ Archify 3.3.5 available</span><button class="archify-update-notice__copy" type="button" hidden data-prompt="Update my installed Archify skill to 3.3.5 (confirm my current install method and scope first, then follow https://archify.si/llms.txt)." data-copied-label="Copied for Agent"><span aria-live="polite">Copy update prompt</span></button><a class="archify-update-notice__link" href="https://github.com/tt-a1i/archify/releases/tag/v3.3.5" target="_blank" rel="noopener noreferrer">Notes</a><label class="archify-update-notice__close" title="Dismiss update notice"><input class="archify-update-notice__dismiss" type="checkbox" aria-label="Dismiss update notice"><span aria-hidden="true">×</span></label></div><script>(() => {
+  const notice = document.currentScript.parentElement;
+  const copy = notice.querySelector('.archify-update-notice__copy');
+  const label = copy.firstElementChild;
+  const originalLabel = label.textContent;
+  let resetLabel;
+  copy.hidden = false;
+  copy.addEventListener('click', async () => {
+    const prompt = copy.dataset.prompt;
+    try {
+      await navigator.clipboard.writeText(prompt);
+    } catch {
+      const textarea = document.createElement('textarea');
+      textarea.value = prompt;
+      textarea.readOnly = true;
+      textarea.style.cssText = 'position:fixed;inset:0 auto auto 0;opacity:0';
+      document.body.append(textarea);
+      textarea.focus({ preventScroll: true });
+      textarea.select();
+      try {
+        if (!document.execCommand('copy')) return;
+      } catch {
+        return;
+      } finally {
+        textarea.remove();
+        copy.focus({ preventScroll: true });
+      }
+    }
+    label.textContent = copy.dataset.copiedLabel;
+    copy.dataset.copied = 'true';
+    clearTimeout(resetLabel);
+    resetLabel = setTimeout(() => {
+      label.textContent = originalLabel;
+      delete copy.dataset.copied;
+    }, 2000);
+  });
+
+  const header = document.querySelector('.header');
+  const toolbar = document.querySelector('.toolbar');
+  const title = header?.querySelector('h1');
+  const root = document.documentElement;
+  if (!title || !toolbar || root.matches('[data-archify-artifact="explainer"], [data-hosted="explainer"]')) return;
+  const row = title.closest('.header-row') || title;
+  const footer = notice.parentElement;
+  notice.dataset.viewer = '';
+  const wide = matchMedia('(min-width: 1080px)');
+  const pill = notice.firstElementChild;
+  function dock() {
+    if (!notice.isConnected) {
+      observer.disconnect();
+      return;
+    }
+    const box = pill.getBoundingClientRect();
+    if (!box.width) return;
+    const heading = row.getBoundingClientRect();
+    const left = Math.max(heading.right, title.getBoundingClientRect().right) + 12;
+    const right = toolbar.getBoundingClientRect().left - 12;
+    if (!wide.matches || right - left < box.width) {
+      if (notice.hasAttribute('data-header')) {
+        delete notice.dataset.header;
+        footer.append(notice);
+      }
+      return;
+    }
+    notice.style.left = (left + (right - left - box.width) / 2 + scrollX) + 'px';
+    notice.style.top = (heading.top + (heading.height - box.height) / 2 + scrollY) + 'px';
+    if (!notice.hasAttribute('data-header')) {
+      notice.dataset.header = '';
+      document.body.append(notice);
+    }
+  }
+  const observer = new ResizeObserver(() => requestAnimationFrame(dock));
+  for (const element of new Set([root, header, row, title, toolbar, pill])) observer.observe(element);
+})();</script></div><!-- archify-update-notice:end -->
+</footer>
 
   <dialog id="code-analysis-dialog" class="no-print" aria-labelledby="code-analysis-title">
     <header class="analysis-info-header">

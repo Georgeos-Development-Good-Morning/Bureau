@@ -5,6 +5,8 @@ Waveshare ESP32-S3-Touch-LCD-7 (7 inch, 800×480) and gets its data from a small
 companion app on Windows over your Wi-Fi (macOS and Linux companions are planned). The UI is
 in English.
 
+New to the code? [docs/architecture/README.md](docs/architecture/README.md) has three diagrams of how it fits together.
+
 ![Bureau's Home screen in the Midnight theme](docs/preview-home.png)
 
 The Home screen is a grid of tiles: clock, weather, now playing, PC load, the
