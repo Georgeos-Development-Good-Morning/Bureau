@@ -21,7 +21,7 @@
 #include <unistd.h>
 
 #include "debug_web.h"
-#include "display.h"
+#include "diag.h"
 #include "esp_app_desc.h"
 #include "esp_heap_caps.h"
 #include "esp_http_server.h"
@@ -29,12 +29,12 @@
 #include "esp_log.h"
 #include "esp_system.h"
 #include "esp_timer.h"
-#include "esp_wifi.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "hub_session.h"
 #include "hub_routes.h"
+#include "hub_sockets.h"
 #include "net.h"
 #include "ota.h"
 #include "ota_ask.h"
@@ -43,7 +43,6 @@
 #include "shopping_web.h"
 #include "settings.h"
 #include "tls_identity.h"
-#include "ui.h"
 #include "ui_model.h"
 
 static const char *TAG = "hub";
@@ -57,55 +56,39 @@ static SemaphoreHandle_t s_session_lock;
 static void session_lock(void) { xSemaphoreTakeRecursive(s_session_lock, portMAX_DELAY); }
 static void session_unlock(void) { xSemaphoreGiveRecursive(s_session_lock); }
 
-// The deadline timer and both server tasks share the socket table. The mutex
-// keeps shutdown and removal ordered so shutdown cannot hit a recycled fd.
-#define MAX_OWNED 16
+// The deadline timer and both server tasks share the socket table (hub_sockets.c: its rules
+// have host tests). The mutex keeps shutdown and removal ordered so shutdown cannot hit a
+// recycled fd: every shutdown happens with it held.
 #define PREAUTH_TIMEOUT_US (5 * 1000 * 1000)
-typedef struct {
-    int fd;
-    httpd_handle_t hd;
-    uint64_t conn_gen;
-    int64_t deadline_us;
-} owned_socket_t;
-
-static owned_socket_t s_owned[MAX_OWNED];
+static hub_sockets_t s_owned;
 static SemaphoreHandle_t s_owned_lock;
-static uint64_t s_conn_seq;
 
-static owned_socket_t *find_owned(int fd, httpd_handle_t hd)
-{
-    for (size_t i = 0; i < MAX_OWNED; i++) {
-        if (s_owned[i].hd && s_owned[i].fd == fd && (!hd || s_owned[i].hd == hd)) return &s_owned[i];
-    }
-    return NULL;
-}
-
-static owned_socket_t socket_owner(int fd)
+static hub_socket_t socket_owner(int fd)
 {
     xSemaphoreTake(s_owned_lock, portMAX_DELAY);
-    const owned_socket_t *sock = find_owned(fd, NULL);
-    owned_socket_t copy = sock ? *sock : (owned_socket_t){0};
+    hub_socket_t copy = hub_sockets_find(&s_owned, fd);
     xSemaphoreGive(s_owned_lock);
     return copy;
 }
 
 static uint64_t fd_conn_gen(int fd, httpd_handle_t hd)
 {
-    owned_socket_t sock = socket_owner(fd);
-    return sock.hd == hd ? sock.conn_gen : 0;
+    hub_socket_t sock = socket_owner(fd);
+    return sock.owner == hd ? sock.conn_gen : 0;
 }
+
+static void shut_fd(int fd) { shutdown(fd, SHUT_RDWR); }
 
 static void shutdown_owned(int fd, httpd_handle_t hd, uint64_t conn_gen)
 {
     xSemaphoreTake(s_owned_lock, portMAX_DELAY);
-    const owned_socket_t *sock = find_owned(fd, hd);
-    if (sock && conn_gen && sock->conn_gen == conn_gen) shutdown(fd, SHUT_RDWR);
+    if (hub_sockets_may_shut(&s_owned, fd, hd, conn_gen)) shut_fd(fd);
     xSemaphoreGive(s_owned_lock);
 }
 
 bool hub_port_is_tls(int fd)
 {
-    return s_tls && socket_owner(fd).hd == s_tls;
+    return s_tls && socket_owner(fd).owner == s_tls;
 }
 
 uint64_t hub_port_conn_gen(int fd) { return socket_owner(fd).conn_gen; }
@@ -113,8 +96,7 @@ uint64_t hub_port_conn_gen(int fd) { return socket_owner(fd).conn_gen; }
 void hub_server_recv_deadline(int fd, int64_t deadline_us)
 {
     xSemaphoreTake(s_owned_lock, portMAX_DELAY);
-    owned_socket_t *sock = find_owned(fd, NULL);
-    if (sock) sock->deadline_us = deadline_us;
+    hub_sockets_set_deadline(&s_owned, fd, deadline_us);
     xSemaphoreGive(s_owned_lock);
 }
 
@@ -198,12 +180,12 @@ static void send_work(void *arg)
 void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
 {
     if (fd < 0) return;
-    owned_socket_t sock = socket_owner(fd);
+    hub_socket_t sock = socket_owner(fd);
     if (!sock.conn_gen) return;
     bool queued = false;
     send_job_t *job = json ? malloc(sizeof(send_job_t) + len + 1) : NULL;
     if (job) {
-        job->hd = sock.hd;
+        job->hd = sock.owner;
         job->conn_gen = sock.conn_gen;
         job->fd = fd;
         job->close_after = close_after;
@@ -211,20 +193,20 @@ void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool 
         job->session = session;
         job->len = len;
         memcpy(job->data, json, len + 1);
-        queued = httpd_queue_work(sock.hd, send_work, job) == ESP_OK;
+        queued = httpd_queue_work(sock.owner, send_work, job) == ESP_OK;
         if (!queued) {
             hub_memzero(job->data, len + 1);
             free(job);
         }
     }
     // Out of memory: the message is lost, but a socket meant to close still closes.
-    if (!queued && close_after) shutdown_owned(fd, sock.hd, sock.conn_gen);
+    if (!queued && close_after) shutdown_owned(fd, sock.owner, sock.conn_gen);
 }
 
 void hub_port_close(int fd)
 {
-    owned_socket_t sock = socket_owner(fd);
-    shutdown_owned(fd, sock.hd, sock.conn_gen);
+    hub_socket_t sock = socket_owner(fd);
+    shutdown_owned(fd, sock.owner, sock.conn_gen);
 }
 
 void hub_port_trust(int fd) { hub_server_trust_socket(fd); }
@@ -427,9 +409,7 @@ static esp_err_t ws_handler(httpd_req_t *req)
 static void on_close(httpd_handle_t hd, int fd)
 {
     xSemaphoreTake(s_owned_lock, portMAX_DELAY);
-    owned_socket_t *sock = find_owned(fd, hd);
-    bool owned = sock != NULL;
-    if (sock) *sock = (owned_socket_t){0};
+    bool owned = hub_sockets_forget(&s_owned, fd, hd);
     xSemaphoreGive(s_owned_lock);
     // A failed TLS handshake (or rejected on_open) calls close_fn before the fd
     // is registered here, and httpd's accept error path closes new_fd itself.
@@ -453,7 +433,7 @@ static bool s_revalidate_pending;
 void hub_server_revalidate(void)
 {
     if (!s_server) return;
-    httpd_handle_t hd = socket_owner(hub_session_client_fd()).hd;
+    httpd_handle_t hd = socket_owner(hub_session_client_fd()).owner;
     if (hd && httpd_queue_work(hd, revalidate_work, NULL) != ESP_OK) {
         __atomic_store_n(&s_revalidate_pending, true, __ATOMIC_RELEASE);
     }
@@ -464,12 +444,7 @@ static void deadline_timer_cb(void *arg)
     (void)arg;
     int64_t now = esp_timer_get_time();
     xSemaphoreTake(s_owned_lock, portMAX_DELAY);
-    for (size_t i = 0; i < MAX_OWNED; i++) {
-        owned_socket_t *sock = &s_owned[i];
-        if (sock->deadline_us && now >= sock->deadline_us) {
-            shutdown(sock->fd, SHUT_RDWR);
-        }
-    }
+    hub_sockets_expire(&s_owned, now, shut_fd);
     xSemaphoreGive(s_owned_lock);
     if (__atomic_exchange_n(&s_revalidate_pending, false, __ATOMIC_ACQ_REL)) hub_server_revalidate();
 }
@@ -477,28 +452,8 @@ static void deadline_timer_cb(void *arg)
 // ---- diagnostics -------------------------------------------------------------------
 // The session says when a `diag` is due. Collected in the web server task (queued from a
 // timer) so counting LVGL objects can take the display lock the way the message handlers do.
+// The numbers come from diag.c.
 #define DIAG_POLL_US  (5 * 1000 * 1000)
-
-void hub_server_collect_diag(hub_diag_t *out)
-{
-    hub_diag_t d = {
-        .firmware = esp_app_get_description()->version,
-        .uptime_s = (uint32_t)(esp_timer_get_time() / 1000000),
-        .internal_free = heap_caps_get_free_size(MALLOC_CAP_INTERNAL),
-        .internal_min_free = heap_caps_get_minimum_free_size(MALLOC_CAP_INTERNAL),
-        .internal_largest = heap_caps_get_largest_free_block(MALLOC_CAP_INTERNAL),
-        .psram_free = heap_caps_get_free_size(MALLOC_CAP_SPIRAM),
-        .psram_min_free = heap_caps_get_minimum_free_size(MALLOC_CAP_SPIRAM),
-        .reset_reason = (int)esp_reset_reason(),
-        .stack_free = (int)uxTaskGetStackHighWaterMark(NULL),  // bytes on ESP-IDF
-    };
-    wifi_ap_record_t ap;
-    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK) d.rssi = ap.rssi;
-    display_lock();
-    d.lv_objects = ui_obj_count();
-    display_unlock();
-    *out = d;
-}
 
 static void diag_work(void *arg)
 {
@@ -508,7 +463,7 @@ static void diag_work(void *arg)
     session_unlock();
     if (!due) return;
     hub_diag_t d;
-    hub_server_collect_diag(&d);   // takes the display lock: not under session_lock
+    diag_collect(&d);   // takes the display lock: not under session_lock
     session_lock();
     hub_session_send_diag(&d);
     session_unlock();
@@ -519,10 +474,6 @@ static void diag_timer_cb(void *arg)
     (void)arg;
     if (s_server && hub_session_signed_in()) httpd_queue_work(s_server, diag_work, NULL);
 }
-
-// hub_reset_reason_name() lists esp_reset_reason_t in order.
-_Static_assert(ESP_RST_POWERON == 1 && ESP_RST_PANIC == 4 && ESP_RST_BROWNOUT == 9 && ESP_RST_CPU_LOCKUP == 15,
-               "esp_reset_reason_t changed: update hub_reset_reason_name()");
 
 bool hub_server_running(void)
 {
@@ -547,18 +498,12 @@ static void sock_recv_timeout(int fd, int s)
 
 static esp_err_t on_open(httpd_handle_t hd, int fd)
 {
-    bool added = false;
     xSemaphoreTake(s_owned_lock, portMAX_DELAY);
-    for (size_t i = 0; i < MAX_OWNED; i++) {
-        if (s_owned[i].hd) continue;
-        s_owned[i] = (owned_socket_t){.fd = fd, .hd = hd, .conn_gen = ++s_conn_seq};
-        added = true;
-        break;
-    }
+    bool added = hub_sockets_add(&s_owned, fd, hd) != 0;
     xSemaphoreGive(s_owned_lock);
     if (!added) return ESP_FAIL;
     int client = hub_session_client_fd();
-    if (client >= 0 && socket_owner(client).hd == hd) httpd_sess_update_lru_counter(hd, client);
+    if (client >= 0 && socket_owner(client).owner == hd) httpd_sess_update_lru_counter(hd, client);
     sock_recv_timeout(fd, PREAUTH_WAIT_S);
     return ESP_OK;
 }

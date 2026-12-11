@@ -3,6 +3,28 @@
 Last updated 2026-12-02. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## The web server's socket table, pure and tested (2026-12-05, refactor/hub-sockets)
+
+Step 6 of the fourth architecture pass.
+
+- **Moved, no behaviour change:** the 16-slot table of {fd, listener, connection generation,
+  receive deadline} left `hub_server.c` for `hub_sockets.c` (pure: no ESP-IDF, no lock, time
+  passed in). `hub_server.c` keeps the mutex and calls `shutdown()` itself, with the mutex held,
+  when `hub_sockets_may_shut()` says the generation is still current or `hub_sockets_expire()`
+  names a socket past its deadline; `on_close` asks `hub_sockets_forget()` whether the socket was
+  ever its. Same size in RAM, no `IRAM_ATTR`.
+- **Moved:** `hub_server_collect_diag()` is `diag_collect()` in `diag.c` (beside `perf.c`, which
+  stays pure); `diag_work` and GET /debug/perf call it, the numbers are the same.
+  `ota_ask.c` now includes `hub_proto.h` itself (it came through `hub_server.h`).
+- **Tests:** `tests/test_sockets.c`: a recycled fd is not shut down by a stale generation (same
+  or other listener), generation 0 and a NULL owner never shut anything, deadlines due at the
+  deadline and named again until the close, cleared on sign-in and gone with the close, a full
+  table refuses without disturbing what it holds, closes of sockets never registered,
+  and a generation never 0 when the counter wraps (found in review).
+- **Verified (2026-12-11):** firmware host tests; `idf.py build` with no warnings in `main/`;
+  `idf.py size` DIRAM 159,350 B, the same as `dev` (flash code +336 B). AGENTS.md's 157,830 B
+  baseline predates pass 3.
+
 ## Simulator scenarios and the render sweep (2026-12-11, refactor/sim-scenarios)
 
 Step 1 of the fourth architecture pass.
