@@ -472,7 +472,15 @@ static void diag_work(void *arg)
 static void diag_timer_cb(void *arg)
 {
     (void)arg;
-    if (s_server && hub_session_signed_in()) httpd_queue_work(s_server, diag_work, NULL);
+    if (!s_server) return;
+    // On the signed-in companion's own server (the HTTPS one, for a paired computer): diag_collect
+    // reads the stack left in the task it runs in, which must be the task serving that companion.
+    session_lock();
+    int client = hub_session_client_fd();
+    session_unlock();
+    if (client < 0) return;
+    httpd_handle_t hd = socket_owner(client).owner;
+    if (hd) httpd_queue_work(hd, diag_work, NULL);
 }
 
 bool hub_server_running(void)
