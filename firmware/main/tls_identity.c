@@ -214,6 +214,8 @@ bool tls_identity_renew(void)
 {
     // The saved identity goes first: if it can't be erased, the paired computers are kept (they
     // still trust the certificate being served) rather than left unpaired with the old one.
+    // If the erase works but forgetting them fails, false: pairing stays off and the old tokens
+    // stay saved until a restart (a new identity) and another "Make new identity" finish it.
     nvs_handle_t h;
     if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) return false;  // nothing changed
     esp_err_t key = nvs_erase_key(h, "tls_key");

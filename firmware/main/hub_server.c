@@ -480,9 +480,10 @@ static void diag_timer_cb(void *arg)
     if (!s_server) return;
     // On the signed-in companion's own server (the HTTPS one, for a paired computer): diag_collect
     // reads the stack left in the task it runs in, which must be the task serving that companion.
-    session_lock();
+    // Read without session_lock, as hub_server_revalidate() does: this runs in the esp_timer task,
+    // which must not wait behind a server task's message (the 250 ms deadline timer shares it).
+    // A socket number reused between this read and the lookup costs one wrong stack reading.
     int client = hub_session_client_fd();
-    session_unlock();
     if (client < 0) return;
     httpd_handle_t hd = socket_owner(client).owner;
     if (hd) httpd_queue_work(hd, diag_work, NULL);

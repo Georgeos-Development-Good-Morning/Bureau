@@ -70,11 +70,16 @@ static bool write_nvs(const char *buf, size_t len)
 
 #define SAVE_DELAY_MS 3000  // edits closer together than this are saved once
 
-static SemaphoreHandle_t s_save_lock;  // guards s_pending, s_pending_dirty and s_saved
+// Two locks, always taken in this order: s_write_lock (one NVS write at a time, and s_saved),
+// then s_save_lock (the pending copy only, so an edit never waits for a flash write).
+static SemaphoreHandle_t s_write_lock;
+static SemaphoreHandle_t s_save_lock;  // guards s_pending, s_pending_len and s_pending_dirty
 static TaskHandle_t s_save_task;
 static char s_pending[SHOP_STORE_MAX];
 static size_t s_pending_len;
 static bool s_pending_dirty;  // s_pending holds a list not yet written
+static char s_writing[SHOP_STORE_MAX];  // the list being written; s_write_lock
+static bool s_direct_unsaved;  // without the task, the last direct write failed
 
 static bool save_if_changed(const char *buf, size_t len)
 {
@@ -85,12 +90,27 @@ static bool save_if_changed(const char *buf, size_t len)
     return true;
 }
 
-// With s_save_lock held: the pending list, written (or kept pending if that failed).
-static bool save_pending_locked(void)
+// With s_write_lock held: the pending list is copied out under s_save_lock and written outside
+// it; if the write fails and no newer edit came meanwhile, it stays pending.
+static bool save_pending(void)
 {
-    if (!s_pending_dirty) return true;
-    bool ok = save_if_changed(s_pending, s_pending_len);
-    if (ok) s_pending_dirty = false;
+    xSemaphoreTake(s_save_lock, portMAX_DELAY);
+    bool dirty = s_pending_dirty;
+    size_t len = s_pending_len;
+    if (dirty) memcpy(s_writing, s_pending, len);
+    s_pending_dirty = false;
+    xSemaphoreGive(s_save_lock);
+    if (!dirty) return true;
+    bool ok = save_if_changed(s_writing, len);
+    if (!ok) {
+        xSemaphoreTake(s_save_lock, portMAX_DELAY);
+        if (!s_pending_dirty) {
+            memcpy(s_pending, s_writing, len);
+            s_pending_len = len;
+            s_pending_dirty = true;
+        }
+        xSemaphoreGive(s_save_lock);
+    }
     return ok;
 }
 
@@ -101,18 +121,18 @@ static void save_task(void *arg)
         vTaskDelay(pdMS_TO_TICKS(SAVE_DELAY_MS));
         ulTaskNotifyTake(pdTRUE, 0);  // edits made meanwhile are in s_pending too
         // Held while writing, so a flush before a restart can't race this write.
-        xSemaphoreTake(s_save_lock, portMAX_DELAY);
-        save_pending_locked();
-        xSemaphoreGive(s_save_lock);
+        xSemaphoreTake(s_write_lock, portMAX_DELAY);
+        save_pending();
+        xSemaphoreGive(s_write_lock);
     }
 }
 
 bool shop_store_flush(void)
 {
-    if (!s_save_task) return true;  // nothing is ever held back without the task
-    xSemaphoreTake(s_save_lock, portMAX_DELAY);
-    bool ok = save_pending_locked();
-    xSemaphoreGive(s_save_lock);
+    if (!s_save_task) return !s_direct_unsaved;  // nothing is held back without the task
+    xSemaphoreTake(s_write_lock, portMAX_DELAY);
+    bool ok = save_pending();
+    xSemaphoreGive(s_write_lock);
     return ok;
 }
 
@@ -124,16 +144,20 @@ void shop_store_save(const char *buf, size_t len)
         static int64_t next_attempt_us;
         int64_t now = esp_timer_get_time();
         if (now < next_attempt_us) {
-            save_if_changed(buf, len);
+            s_direct_unsaved = !save_if_changed(buf, len);
             return;
         }
         s_save_lock = xSemaphoreCreateMutex();
-        if (!s_save_lock || xTaskCreate(save_task, "shop_save", 3072, NULL, 2, &s_save_task) != pdPASS) {
+        s_write_lock = xSemaphoreCreateMutex();
+        if (!s_save_lock || !s_write_lock
+            || xTaskCreate(save_task, "shop_save", 3072, NULL, 2, &s_save_task) != pdPASS) {
             if (s_save_lock) vSemaphoreDelete(s_save_lock);
+            if (s_write_lock) vSemaphoreDelete(s_write_lock);
             s_save_lock = NULL;
+            s_write_lock = NULL;
             s_save_task = NULL;
             next_attempt_us = now + SAVE_DELAY_MS * 1000LL;
-            save_if_changed(buf, len);
+            s_direct_unsaved = !save_if_changed(buf, len);
             return;
         }
     }

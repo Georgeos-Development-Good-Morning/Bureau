@@ -279,6 +279,12 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
     ESP_LOGI(TAG, "update written to %s (%u bytes), restarting", slot->label, (unsigned)done);
     httpd_resp_sendstr(req, "updated; the board is restarting\n");
     vTaskDelay(pdMS_TO_TICKS(800));  // let the reply leave before the radio goes down
+    // An edit made in this last second is still held back: save it too (best effort, the image
+    // is already chosen).
+    display_lock();
+    ui_settings_flush();
+    shop_store_flush();
+    display_unlock();
     esp_restart();
     return ESP_OK;
 }

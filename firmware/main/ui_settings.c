@@ -476,8 +476,13 @@ static void unpair_cb(lv_event_t *e)
 static void renew_ok(void *user)
 {
     (void)user;
-    if (!ui_settings_flush() || !shop_store_flush()) {
+    if (!ui_settings_flush()) {
         ui_toast("Could not save the board's settings", TK.warn);
+        pc_refresh();
+        return;
+    }
+    if (!shop_store_flush()) {
+        ui_toast("Could not save the shopping list", TK.warn);
         pc_refresh();
         return;
     }
