@@ -5,6 +5,16 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p build
+# --depth 16: render in RGB565 like the panel (LV_COLOR_DEPTH 16), into build/sim16 (and with
+# SIM_ASAN=1 build/sim16_asan), with its own LVGL build; sweep.sh --depth 16 runs it. The default
+# (32) is what renders.sha256 holds.
+DEPTH=32
+if [ "${1:-}" = --depth ]; then DEPTH="${2:-}"; fi
+case "$DEPTH" in
+  32) SUF="" DEPTH_FLAG="" ;;
+  16) SUF=16 DEPTH_FLAG="-DLV_COLOR_DEPTH=16" ;;
+  *) echo "--depth takes 16 or 32" >&2; exit 2 ;;
+esac
 [ -d build/lvgl ] || git clone -q --depth 1 --branch v9.2.2 https://github.com/lvgl/lvgl.git build/lvgl
 # cJSON, for the example messages (protocol/fixtures): the same release as the firmware uses
 # (dependencies.lock).
@@ -15,14 +25,15 @@ if [ "$(git -C build/cJSON rev-parse HEAD)" != c859b25da02955fef659d658b8f324b5c
   echo "Stale or modified build/cJSON: remove it and rerun to clone v1.7.19." >&2
   exit 1
 fi
-FLAGS="-O1 -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -Ibuild/cJSON -I../main"
+FLAGS="-O1 $DEPTH_FLAG -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -Ibuild/cJSON -I../main"
 # Again whenever lv_conf.h changes (a feature switched on needs its sources compiled in).
-if [ ! -f build/liblvgl.a ] || [ lv_conf.h -nt build/liblvgl.a ]; then
+LIB=build/liblvgl$SUF.a
+if [ ! -f $LIB ] || [ lv_conf.h -nt $LIB ]; then
   echo "compiling LVGL (once, ~1 min)..."
-  rm -f build/liblvgl.a
-  (cd build && rm -rf obj && mkdir -p obj && cd obj && \
+  rm -f $LIB
+  (cd build && rm -rf obj$SUF && mkdir -p obj$SUF && cd obj$SUF && \
     for f in $(find ../lvgl/src -name '*.c'); do gcc $FLAGS -I../.. -I../../stub -I../lvgl -w -c "$f" -o "$(echo "$f" | tr '/.' '__').o"; done && \
-    ar rcs ../liblvgl.a *.o)
+    ar rcs ../liblvgl$SUF.a *.o)
 fi
 # Embed the fonts the same way ESP-IDF's EMBED_FILES does.
 (cd ../main/fonts && ld -r -b binary -o ../../sim/build/fonts.o Inter-Medium.ttf Inter-SemiBold.ttf 2>/dev/null) || {
@@ -33,12 +44,12 @@ UI_SRCS="../main/ui.c ../main/ui_model.c ../main/ui_theme.c ../main/ui_comp.c ..
   ../main/ui_sound.c ../main/ui_selftest.c ../main/ui_weather.c ../main/ota_consent.c ../main/ui_taps.c ../main/ui_light_view.c ../main/ui_claude_view.c ../main/ui_ambient_view.c ../main/ui_actions.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_screen.c"
 # What the computer sends goes through the board's own parsers and message table.
 MSG_SRCS="../main/hub_messages.c ../main/hub_proto.c build/cJSON/cJSON.c"
-gcc $FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS $MSG_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim
+gcc $FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS $MSG_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o $LIB -lm -o build/sim$SUF
 gcc -Wall -I../main test_shopping.c ../main/shopping.c -o build/test_shopping && build/test_shopping
-echo "built: ./build/sim preview.ppm [en|fr] [state] [tab|apps]"
+echo "built: ./build/sim$SUF preview.ppm [en|fr] [state] [tab|apps]"
 # SIM_ASAN=1: also build build/sim_asan with AddressSanitizer + UBSan (the UI sources only).
 if [ "${SIM_ASAN:-0}" = 1 ]; then
-  gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -Ibuild/cJSON -I../main \
-    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS $MSG_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o build/liblvgl.a -lm -o build/sim_asan
-  echo "built: ./build/sim_asan (ASan + UBSan)"
+  gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $DEPTH_FLAG -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -Ibuild/cJSON -I../main \
+    -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS $MSG_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o $LIB -lm -o build/sim${SUF}_asan
+  echo "built: ./build/sim${SUF}_asan (ASan + UBSan)"
 fi

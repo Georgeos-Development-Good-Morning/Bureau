@@ -65,7 +65,15 @@ static long sim_flushes;  // areas drawn (BUREAU_IDLE_OFF: shows that nothing is
 static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*px){
   sim_flushes++;
   int w=lv_area_get_width(a);
+#if LV_COLOR_DEPTH == 16
+  // RGB565, as the panel takes it (build.sh --depth 16): widened to 8 bits a channel for the image.
+  const uint16_t*p16=(const uint16_t*)px;
+  for(int y=a->y1;y<=a->y2;y++) for(int x=0;x<w;x++){
+    uint16_t c=p16[(y-a->y1)*w+x]; uint32_t r=(c>>11)&31,g=(c>>5)&63,b=c&31;
+    fb[y*800+a->x1+x]=((r<<3|r>>2)<<16)|((g<<2|g>>4)<<8)|(b<<3|b>>2); }
+#else
   for(int y=a->y1;y<=a->y2;y++) memcpy(&fb[y*800+a->x1], px+(y-a->y1)*w*4, w*4);
+#endif
   lv_display_flush_ready(d);
 }
 // A scripted finger, so taps can be tested: BUREAU_TAP="x,y" taps that point before the image is written.
