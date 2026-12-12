@@ -32,6 +32,9 @@
 // comes back. The analog face lists the same things beside the dial. The cards change
 // at most once a minute, with the clock, whatever arrives in between.
 //
+// The words, tones and row positions are the ambient view's (ui_ambient_view.h); this file
+// builds the objects, measures text and paints the answer.
+//
 // Cheap on purpose: built when opened and deleted when closed; it changes at
 // most once a second (the analog second hand, whose object only covers the
 // hand) and otherwise once a minute (the time label). Nothing animates.
@@ -40,21 +43,23 @@
 #include <time.h>
 
 #include "shopping.h"
+#include "ui_ambient_view.h"
 #include "ui_internal.h"
 
 #define DIAL    368
 #define DIAL_CX (48 + DIAL / 2)
 #define DIAL_CY 240
 
-enum { C_WEATHER, C_AGENDA, C_MUSIC, C_COUNT };
+enum { C_WEATHER = UI_AMB_C_WEATHER, C_AGENDA = UI_AMB_C_AGENDA, C_MUSIC = UI_AMB_C_MUSIC, C_COUNT = UI_AMB_C_COUNT };
 
 typedef struct {
     lv_obj_t *box, *icon, *line1, *line2, *art;
 } comp_t;
 
 // Morning summary cards.
-enum { M_WEATHER, M_AGENDA, M_BUS, M_SHOP, M_COUNT };
-#define M_ROWS 3
+enum { M_WEATHER = UI_AMB_M_WEATHER, M_AGENDA = UI_AMB_M_AGENDA, M_BUS = UI_AMB_M_BUS, M_SHOP = UI_AMB_M_SHOP,
+       M_COUNT = UI_AMB_M_COUNT };
+#define M_ROWS UI_AMB_M_ROWS
 typedef struct {
     lv_obj_t *box, *icon, *cap, *main, *unit, *sub, *sub2;
     lv_obj_t *row[M_ROWS], *when[M_ROWS];
@@ -90,6 +95,31 @@ static void set_text(lv_obj_t *l, const char *s)
     if (strcmp(lv_label_get_text(l), s) != 0) lv_label_set_text(l, s);
 }
 
+// What the ambient view needs besides the model, as things are now.
+static ui_ambient_in_t inputs(void)
+{
+    ui_ambient_in_t in = {
+        .m = &g_ui, .night = A.night, .morning = A.morning, .analog = A.analog,
+        .agenda = ui_tab_available(UI_TAB_AGENDA), .transit = ui_tab_available(UI_TAB_TRANSIT),
+        .shopping = ui_tab_available(UI_TAB_SHOPPING), .transit_age_s = ui_transit_age_s(),
+        .next = ui_countdown_next(), .art = g_art.thumb.data != NULL,
+        .shop_count = shopping_count(), .shop_item = shopping_item,
+    };
+    return in;
+}
+
+// A tone of the ambient view in this Standby's palette.
+static uint32_t tone_color(uint8_t tone)
+{
+    switch (tone) {
+    case UI_AMB_TONE_FG2: return A.pal.fg2;
+    case UI_AMB_TONE_FG3: return A.pal.fg3;
+    case UI_AMB_TONE_HOT: return A.pal.hot;
+    case UI_AMB_TONE_ALERT: return A.pal.alert;
+    default: return A.pal.fg;
+    }
+}
+
 // ---- clock ----------------------------------------------------------------------------------
 static void hand(lv_obj_t *h, int deg, int len, int tail)
 {
@@ -101,35 +131,13 @@ static void hand(lv_obj_t *h, int deg, int len, int tail)
 
 static void date_refresh(const struct tm *tm)
 {
-    char buf[96];
-    if (tm->tm_year < 120) {
-        set_text(A.date, "Setting the clock...");
-        if (A.date2) set_text(A.date2, "");
-        return;
-    }
-    char focus[40];
+    char focus[40] = "", line1[96], line2[96];
     // A focus session counts down where the greeting goes (short beside the dial: a big font).
-    ui_focus_text(focus, sizeof(focus), A.analog);
-    if (A.morning && A.analog) {
-        // Beside the dial: the greeting, then the whole date.
-        set_text(A.date, focus[0] ? focus : "Good morning");
-        snprintf(buf, sizeof(buf), "%s, %s %d", ui_weekday(tm->tm_wday), ui_month(tm->tm_mon), tm->tm_mday);
-        set_text(A.date2, buf);
-        return;
-    }
-    if (A.analog) {
-        // Two lines beside the dial: the weekday (or the focus session), then the date.
-        snprintf(buf, sizeof(buf), "%s", focus[0] ? focus : ui_weekday(tm->tm_wday));
-        set_text(A.date, buf);
-        snprintf(buf, sizeof(buf), "%s %d", ui_month(tm->tm_mon), tm->tm_mday);
-        set_text(A.date2, buf);
-        return;
-    }
-    char hi[48];
-    if (focus[0]) snprintf(hi, sizeof(hi), "%s · ", focus);
-    else snprintf(hi, sizeof(hi), "%s", A.morning ? "Good morning · " : "");
-    snprintf(buf, sizeof(buf), "%s%s, %s %d", hi, ui_weekday(tm->tm_wday), ui_month(tm->tm_mon), tm->tm_mday);
-    set_text(A.date, buf);
+    if (tm->tm_year >= 120) ui_focus_text(focus, sizeof(focus), A.analog);
+    ui_ambient_in_t in = inputs();
+    ui_ambient_date(&in, tm, focus, line1, sizeof(line1), line2, sizeof(line2));
+    set_text(A.date, line1);
+    if (A.date2) set_text(A.date2, line2);
 }
 
 static void clock_refresh(void)
@@ -140,14 +148,16 @@ static void clock_refresh(void)
     bool set = tm.tm_year >= 120;
     int minute = set ? tm.tm_hour * 60 + tm.tm_min : -1;
     if (A.analog) {
+        int hour_deg, min_deg, sec_deg;
+        ui_ambient_hands(&tm, &hour_deg, &min_deg, &sec_deg);
         // The second hand moves every second; the others only when the minute turns.
-        if (A.sec && set && tm.tm_sec != A.last_sec) hand(A.sec, tm.tm_sec * 6, 164, 30);
+        if (A.sec && set && tm.tm_sec != A.last_sec) hand(A.sec, sec_deg, 164, 30);
         A.last_sec = tm.tm_sec;
         if (minute == A.last_min) return;
         A.last_min = minute;
         if (set) {
-            hand(A.hour, (tm.tm_hour % 12) * 30 + tm.tm_min / 2, 104, 18);
-            hand(A.min, tm.tm_min * 6, 152, 22);
+            hand(A.hour, hour_deg, 104, 18);
+            hand(A.min, min_deg, 152, 22);
         }
         ui_show(A.hour, set);
         ui_show(A.min, set);
@@ -175,16 +185,6 @@ static void clock_refresh(void)
 }
 
 // ---- complications: weather, next event, what is playing ------------------------------------
-static bool comp_wanted(int i)
-{
-    switch (i) {
-    case C_WEATHER: return g_ui.weather.valid && g_ui.set.on[SET_HOME_WEATHER];
-    case C_AGENDA: return ui_tab_available(UI_TAB_AGENDA) && g_ui.n_countdowns > 0;
-    case C_MUSIC: return g_ui.media.has_track && g_ui.media.playing;
-    default: return false;
-    }
-}
-
 static void comp_make(comp_t *c, int i)
 {
     c->box = ui_box(A.root);
@@ -212,41 +212,28 @@ static void comp_make(comp_t *c, int i)
     c->line2 = ui_label(c->box, FT.label, A.pal.fg2, "");
 }
 
-static void comp_refresh(int i)
+static void comp_refresh(int i, const ui_ambient_comp_t *v)
 {
     comp_t *c = &A.c[i];
-    char buf[96];
-    if (!comp_wanted(i)) return;
     if (i == C_WEATHER) {
-        const ui_weather_t *w = &g_ui.weather;
-        bool known = w->code >= 0;  // the forecast may leave the conditions out
-        int kind = known ? ui_wx_kind(w->code) : -1;
-        int key = known ? kind * 2 + w->is_day : 99;  // 99: no icon
         // At night the coloured icon stays out: dim red text only.
-        if (!A.night && A.wx_drawn != key) {
-            A.wx_drawn = key;
-            if (known) ui_wx_icon(c->icon, 56, kind, w->is_day, A.pal.bg);
+        if (!A.night && A.wx_drawn != v->wx_key) {
+            A.wx_drawn = v->wx_key;
+            if (v->wx_kind >= 0) ui_wx_icon(c->icon, 56, v->wx_kind, v->wx_day, A.pal.bg);
             else lv_obj_clean(c->icon);
         }
-        snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
-        set_text(c->line1, buf);
-        set_text(c->line2, known ? ui_wx_text(kind) : UI_DASH);
+        set_text(c->line1, v->line1);
+        set_text(c->line2, v->line2);
     } else if (i == C_AGENDA) {
-        const ui_countdown_t *e = ui_countdown_next();
-        set_text(c->line1, e->title);
-        if (e->days < 0) snprintf(buf, sizeof(buf), "%s", UI_DASH);  // unknown
-        else if (e->days == 0) snprintf(buf, sizeof(buf), "%s", "Today");
-        else if (e->days == 1) snprintf(buf, sizeof(buf), "%s", "Tomorrow");
-        else snprintf(buf, sizeof(buf), "In %d days", e->days);
-        set_text(c->line2, buf);
-        lv_obj_set_style_text_color(c->line2, UI_HEX(e->days == 0 && !A.night ? A.pal.hot : A.pal.fg2), 0);
+        set_text(c->line1, v->line1);
+        set_text(c->line2, v->line2);
+        lv_obj_set_style_text_color(c->line2, UI_HEX(tone_color(v->line2_tone)), 0);
     } else {
-        set_text(c->line1, g_ui.media.title);
-        set_text(c->line2, g_ui.media.artist);
-        bool art = !A.night && g_art.thumb.data;
-        if (art) lv_image_set_src(lv_obj_get_child(c->art, 0), &g_art.thumb);
-        ui_show(c->art, art);
-        ui_show(c->icon, !art);
+        set_text(c->line1, v->line1);
+        set_text(c->line2, v->line2);
+        if (v->art) lv_image_set_src(lv_obj_get_child(c->art, 0), &g_art.thumb);
+        ui_show(c->art, v->art);
+        ui_show(c->icon, !v->art);
     }
 }
 
@@ -266,34 +253,32 @@ static int comp_text_w(const comp_t *c)
 // its text (within reason), or a column beside the dial.
 static void comp_layout(void)
 {
-    int shown[C_COUNT], n = 0, natural[C_COUNT], total = 0;
+    ui_ambient_in_t in = inputs();
+    int shown[C_COUNT], n = 0, natural[C_COUNT], xs[C_COUNT], ws[C_COUNT];
     for (int i = 0; i < C_COUNT; i++) {
-        bool on = comp_wanted(i) && !A.summary;
-        ui_show(A.c[i].box, on);
-        if (!on) continue;
-        comp_refresh(i);
+        ui_ambient_comp_t v;
+        ui_ambient_comp(&in, i, A.summary, &v);
+        ui_show(A.c[i].box, v.shown);
+        if (!v.shown) continue;
+        comp_refresh(i, &v);
         shown[n++] = i;
     }
-    const int gap = 56, room = UI_SCREEN_W - 2 * 48;
     for (int k = 0; k < n; k++) {
         const comp_t *c = &A.c[shown[k]];
         bool icon = !(shown[k] == C_WEATHER && A.night);
         int iw = !icon ? 0 : shown[k] == C_MUSIC ? UI_THUMB + 16 : 56 + 14;
         natural[k] = iw + comp_text_w(c) + 4;
-        if (natural[k] > 320) natural[k] = 320;
-        total += natural[k];
     }
-    int avail = room - (n - 1) * gap, x = 0;
-    if (!A.analog) x = (UI_SCREEN_W - (total < avail ? total : avail) - (n - 1) * gap) / 2;
+    if (!A.analog) ui_ambient_comp_row(natural, n, UI_SCREEN_W, xs, ws);
     for (int k = 0; k < 2; k++) ui_show(A.div[k], false);
     for (int k = 0; k < n; k++) {
         comp_t *c = &A.c[shown[k]];
         bool icon = !(shown[k] == C_WEATHER && A.night);
         int iw = !icon ? 0 : shown[k] == C_MUSIC ? UI_THUMB + 16 : 56 + 14;
-        int w, y, h = shown[k] == C_MUSIC ? UI_THUMB : 64;
+        int x, w, y, h = shown[k] == C_MUSIC ? UI_THUMB : 64;
         if (A.analog) {
             // A column beside the dial, centred with the date above it.
-            int top = (UI_SCREEN_H - (118 + n * 92 - 20)) / 2;
+            int top = ui_ambient_column_top(n, UI_SCREEN_H);
             if (k == 0) {
                 lv_obj_set_y(A.date, top);
                 lv_obj_set_y(A.date2, top + 42);
@@ -303,12 +288,13 @@ static void comp_layout(void)
             w = UI_SCREEN_W - x - 32;
             y = top + 118 + k * 92;
         } else {
-            w = total <= avail ? natural[k] : natural[k] * avail / total;
+            x = xs[k];
+            w = ws[k];
             y = 352 + (UI_THUMB - h) / 2;
             if (k > 0) {
                 lv_obj_t *d = A.div[k - 1];
                 ui_show(d, true);
-                lv_obj_set_pos(d, x - gap / 2 - 1, 352 + (UI_THUMB - 48) / 2);
+                lv_obj_set_pos(d, x - UI_AMB_COMP_GAP / 2 - 1, 352 + (UI_THUMB - 48) / 2);
             }
         }
         lv_obj_set_pos(c->box, x, y);
@@ -320,49 +306,13 @@ static void comp_layout(void)
         int ty = (h - h1 - h2 - 2) / 2;
         lv_obj_set_pos(c->line1, iw, ty);
         lv_obj_set_pos(c->line2, iw, ty + h1 + 2);
-        if (!A.analog) x += w + gap;
     }
 }
 
 // ---- morning summary ------------------------------------------------------------------------
-#define M_MARGIN 24
-#define M_GAP    12
 #define M_H      150  // a card (digital)
 #define M_Y      (UI_SCREEN_H - 32 - M_H)
 #define M_COL_X  470  // the column beside the dial (analog)
-
-static const ui_transit_dep_t *bus_next(void)
-{
-    if (!g_ui.online || !ui_tab_available(UI_TAB_TRANSIT) || !g_ui.set.on[SET_TRANSIT_BUSES]) return NULL;
-    const ui_transit_dep_t *best = NULL;
-    for (int i = 0; i < g_ui.transit.n_deps; i++) {
-        const ui_transit_dep_t *d = &g_ui.transit.deps[i];
-        if (d->n_minutes && (!best || d->minutes[0] < best->minutes[0])) best = d;
-    }
-    return best;
-}
-
-// Today's and tomorrow's events, soonest first (at most M_ROWS); returns how many. An event
-// whose days are unknown is neither.
-static int agenda_soon(const ui_countdown_t *out[M_ROWS])
-{
-    int n = 0;
-    if (!ui_tab_available(UI_TAB_AGENDA)) return 0;
-    for (int day = 0; day <= 1; day++) {
-        for (int i = 0; i < g_ui.n_countdowns && n < M_ROWS; i++) {
-            if (g_ui.countdowns[i].days == day) out[n++] = &g_ui.countdowns[i];
-        }
-    }
-    return n;
-}
-
-static int shop_left(void)
-{
-    if (!ui_tab_available(UI_TAB_SHOPPING)) return 0;
-    int left = 0;
-    for (int i = 0; i < shopping_count(); i++) left += !shopping_item(i)->done;
-    return left;
-}
 
 static void card_make(card_t *c, int i)
 {
@@ -395,144 +345,51 @@ static void card_make(card_t *c, int i)
     c->sub2 = A.analog ? NULL : ui_label(c->box, FT.caption, p->fg2, "");
 }
 
-// Fills card i from g_ui; false when it has nothing to say.
+// Fills card i from the ambient view; false when it has nothing to say.
 static bool card_fill(int i)
 {
     card_t *c = &A.m[i];
     const ui_ambient_pal_t *p = &A.pal;
-    char buf[96], b2[144];
-    switch (i) {
-    case M_WEATHER: {
-        const ui_weather_t *w = &g_ui.weather;
-        if (!w->valid || !g_ui.set.on[SET_HOME_WEATHER]) return false;
-        bool known = w->code >= 0;
-        int kind = known ? ui_wx_kind(w->code) : -1;
-        int key = known ? kind * 2 + w->is_day : 99;  // 99: no icon
-        if (A.m_wx_drawn != key) {
-            A.m_wx_drawn = key;
-            lv_obj_clean(c->icon);
-            if (known) ui_wx_icon(c->icon, A.analog ? 44 : 36, kind, w->is_day, A.analog ? p->bg : p->dial);
-        }
-        const char *cond = known ? ui_wx_text(kind) : UI_DASH;
-        char hi[16], lo[16];
-        ui_degrees_text(hi, sizeof(hi), w->high);
-        ui_degrees_text(lo, sizeof(lo), w->low);
-        if (c->cap) set_text(c->cap, "WEATHER");
-        char high[16], low[16];
-        ui_wx_temperature(high, sizeof(high), w->high);
-        ui_wx_temperature(low, sizeof(low), w->low);
-        snprintf(b2, sizeof(b2), "High %s \u00b7 Low %s", high, low);
-        if (A.analog) {
-            snprintf(buf, sizeof(buf), "%d° · %s", ui_degrees(w->temp), cond);
-            set_text(c->main, buf);
-            set_text(c->sub, b2);
-        } else {
-            snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
-            set_text(c->main, buf);
-            set_text(c->sub, cond);
-            set_text(c->sub2, b2);
-        }
-        set_text(c->unit, "");
-        return true;
+    ui_ambient_in_t in = inputs();
+    ui_ambient_card_t v;
+    ui_ambient_card(&in, i, &v);
+    if (!v.on) return false;
+    if (i == M_WEATHER && A.m_wx_drawn != v.wx_key) {
+        A.m_wx_drawn = v.wx_key;
+        lv_obj_clean(c->icon);
+        if (v.wx_kind >= 0) ui_wx_icon(c->icon, A.analog ? 44 : 36, v.wx_kind, v.wx_day, A.analog ? p->bg : p->dial);
     }
-    case M_AGENDA: {
-        const ui_countdown_t *e[M_ROWS];
-        int n = agenda_soon(e);
-        if (!n) return false;
-        // Digital: the day is the heading, and tomorrow's events get their own heading under
-        // today's (the titles keep the card's width). Analog: the day right of each title.
-        bool today = e[0]->days == 0;
-        if (c->cap) {
-            set_text(c->cap, today ? "TODAY" : "TOMORROW");
-            ui_text_color(c->cap, today ? p->hot : p->fg2);
-        }
+    if (c->cap) {
+        set_text(c->cap, v.cap);
+        ui_text_color(c->cap, tone_color(v.cap_tone));
+    }
+    if (i == M_AGENDA) {
         for (int k = 0; k < M_ROWS; k++) {
-            bool on = k < n;
+            bool on = k < v.n_rows;
             ui_show(c->row[k], on);
             if (!on) {
                 ui_show(c->when[k], false);
                 continue;
             }
-            set_text(c->row[k], e[k]->title);
-            bool t = e[k]->days == 0;
-            bool heading = !A.analog && k > 0 && t != (e[k - 1]->days == 0);
-            ui_show(c->when[k], A.analog || heading);
-            if (A.analog) {
-                set_text(c->when[k], t ? "Today" : "Tomorrow");
-                ui_text_color(c->when[k], t ? p->hot : p->fg2);
-            } else if (heading) {
-                set_text(c->when[k], "TOMORROW");
+            set_text(c->row[k], v.row[k].title);
+            ui_show(c->when[k], v.row[k].when_shown);
+            if (v.row[k].when) {
+                set_text(c->when[k], v.row[k].when);
+                ui_text_color(c->when[k], tone_color(v.row[k].when_tone));
             }
         }
         return true;
     }
-    case M_BUS: {
-        const ui_transit_dep_t *d = bus_next();
-        if (!d) return false;
-        int age = ui_transit_age_s();
-        bool stale = age >= UI_TRANSIT_STALE_S;
-        if (c->cap) {
-            snprintf(buf, sizeof(buf), "BUS %s", d->route);
-            set_text(c->cap, buf);
-        }
-        bool now = d->minutes[0] < 1;
-        char mins[16];
-        if (now) snprintf(mins, sizeof(mins), "%s", "Now");
-        else snprintf(mins, sizeof(mins), "%d", d->minutes[0]);
-        if (A.analog) {
-            if (now) snprintf(buf, sizeof(buf), "%s · %s", d->route, mins);
-            else snprintf(buf, sizeof(buf), "%s · %s min", d->route, mins);
-            set_text(c->main, buf);
-            set_text(c->unit, "");
-        } else {
-            set_text(c->main, mins);
-            set_text(c->unit, now ? "" : "min");
-        }
-        // Old data: the minutes go grey and the card says how old they are.
-        ui_text_color(c->main, stale ? p->fg3 : p->fg);
-        if (stale) snprintf(buf, sizeof(buf), "%d min old", age / 60);
-        else if (d->n_minutes >= 2) snprintf(buf, sizeof(buf), "%s %d min", "then", d->minutes[1]);
-        else buf[0] = 0;
-        if (A.analog) {
-            snprintf(b2, sizeof(b2), "%s%s%s", d->label, buf[0] ? " · " : "", buf);
-            set_text(c->sub, b2);
-        } else {
-            set_text(c->sub, d->label);
-            set_text(c->sub2, buf);
-            ui_text_color(c->sub2, stale ? p->alert : p->fg2);
-        }
-        return true;
+    set_text(c->main, v.main);
+    ui_text_color(c->main, tone_color(v.main_tone));
+    set_text(c->unit, v.unit);
+    set_text(c->sub, v.sub);
+    ui_text_color(c->sub, tone_color(v.sub_tone));
+    if (c->sub2) {
+        set_text(c->sub2, v.sub2);
+        ui_text_color(c->sub2, tone_color(v.sub2_tone));
     }
-    default: {
-        int left = shop_left();
-        if (!left) return false;
-        if (c->cap) set_text(c->cap, "SHOPPING");
-        // A peek at the list: the first things on it.
-        int len = 0;
-        b2[0] = 0;
-        for (int k = 0, shown = 0; k < shopping_count() && shown < 3; k++) {
-            const shop_item_t *it = shopping_item(k);
-            if (it->done) continue;
-            len += snprintf(b2 + len, sizeof(b2) - len, "%s%s", shown ? ", " : "", it->text);
-            if (len >= (int)sizeof(b2)) len = sizeof(b2) - 1;
-            shown++;
-        }
-        if (A.analog) {
-            snprintf(buf, sizeof(buf), "%d to buy", left);
-            set_text(c->main, buf);
-            set_text(c->unit, "");
-            set_text(c->sub, b2);
-        } else {
-            snprintf(buf, sizeof(buf), "%d", left);
-            set_text(c->main, buf);
-            set_text(c->unit, "");
-            set_text(c->sub, "to buy");
-            ui_text_color(c->sub, p->fg2);
-            set_text(c->sub2, b2);
-        }
-        return true;
-    }
-    }
+    return true;
 }
 
 static int text_h(const lv_font_t *f) { return lv_font_get_line_height(f); }
@@ -646,22 +503,13 @@ static void summary_refresh(void)
         return;
     }
     // Digital: a row of cards under the clock, by weight, at most 300 wide, centred.
-    static const int WEIGHT[M_COUNT] = {11, 13, 10, 8};
-    int sum = 0;
-    for (int k = 0; k < n; k++) sum += WEIGHT[shown[k]];
-    int room = UI_SCREEN_W - 2 * M_MARGIN - (n - 1) * M_GAP, used = 0, ws[M_COUNT];
-    for (int k = 0; k < n; k++) {
-        ws[k] = room * WEIGHT[shown[k]] / sum;
-        if (ws[k] > 300) ws[k] = 300;
-        used += ws[k];
-    }
-    int x = (UI_SCREEN_W - used - (n - 1) * M_GAP) / 2;
+    int xs[M_COUNT], ws[M_COUNT];
+    ui_ambient_card_row(shown, n, UI_SCREEN_W, xs, ws);
     for (int k = 0; k < n; k++) {
         card_t *c = &A.m[shown[k]];
-        lv_obj_set_pos(c->box, x, M_Y);
+        lv_obj_set_pos(c->box, xs[k], M_Y);
         lv_obj_set_size(c->box, ws[k], M_H);
         card_place_digital(c, shown[k], ws[k]);
-        x += ws[k] + M_GAP;
     }
 }
 
@@ -677,7 +525,7 @@ static void alert_refresh(void)
 {
     // Do not disturb: no alert line, a moon in the corner instead (the Claude page still says it).
     ui_show(A.moon, ui_dnd_active());
-    int i = g_ui.online && ui_tab_available(UI_TAB_CLAUDE) && !ui_dnd_active() ? ui_claude_waiting(false) : -1;
+    int i = ui_ambient_alert(g_ui.online, ui_tab_available(UI_TAB_CLAUDE), ui_dnd_active(), ui_claude_waiting(false));
     ui_show(A.alert, i >= 0);
     if (i < 0) return;
     char buf[96];

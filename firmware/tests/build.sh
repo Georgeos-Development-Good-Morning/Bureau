@@ -71,6 +71,10 @@ gcc $FLAGS test_screen.c ../main/ui_screen.c -o build/test_screen
 # How a light reads and what a tap on it asks (main/ui_light_view.c: no LVGL; ui_text.c for the
 # reasons; sdkconfig from the sim).
 gcc $FLAGS -I../sim/stub test_light_view.c ../main/ui_light_view.c ../main/ui_text.c -lm -o build/test_light_view
+# How the Agents page and Standby read (main/ui_claude_view.c, ui_ambient_view.c: no LVGL; ui_text.c
+# for the words; sdkconfig from the sim).
+gcc $FLAGS -I../sim/stub test_claude_view.c ../main/ui_claude_view.c ../main/ui_text.c -lm -o build/test_claude_view
+gcc $FLAGS -I../sim/stub test_ambient_view.c ../main/ui_ambient_view.c ../main/ui_text.c -lm -o build/test_ambient_view
 # The web server's socket table: generations, deadlines, a full table (main/hub_sockets.c).
 gcc $FLAGS test_sockets.c ../main/hub_sockets.c -o build/test_sockets
 # The hub session: sign-in, pauses, pairing, takeover, stale sends (main/hub_session.c), with the
@@ -98,6 +102,8 @@ build/test_actions
 build/test_agents
 build/test_screen
 build/test_light_view
+build/test_claude_view
+build/test_ambient_view
 build/test_sockets
 build/test_session
 build/test_fixtures

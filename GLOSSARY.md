@@ -101,6 +101,14 @@ _Avoid_: request queue, pending flags
 How a light reads on the board, worked out from the light in the model and its tap ledger entry: the line under its name and its tone, which control it gets (a brightness bar, a power button, On and Off, or a hint when it is away), whether it offers colours and scenes, and what a tap on it asks (a group is never toggled). The Lights page's cards, Home's light chips and the Edit sheet only paint it. Pure, in `ui_light_view.c`.
 _Avoid_: light state, light model, card logic
 
+**Claude view**:
+How the Agents page reads, worked out from the `claude` message in the model, the ages the page advanced and the time now: each meter's texts, value and tone and the forecast under it, the token chart's bars and day letters, each session row's chip, detail line and Show button, the header's count, the empty state's hint and a Show's toast. The page only paints it. Pure, in `ui_claude_view.c`.
+_Avoid_: usage logic, agents model
+
+**Ambient view**:
+What Standby says, worked out from the model, the time and what the page knows (night, morning, analog, which apps are shown): the date lines, the hands' angles, each complication's lines and tone, each morning card's texts and tones, whether the alert line names a session, and where the complications and the cards go in their row. Standby only paints it and measures text. Pure, in `ui_ambient_view.c`.
+_Avoid_: standby logic, ambient model
+
 **Action ledger**:
 The model's record of every action the board sent except taps on lights: one entry per action (kind, id, when sent), settled done or refused by the `action_result` with the same kind and id, timed out on its own, each kind's rules in one table. Pages send through it and only draw it or react to its answer; the pending seek and volume stay the model's, settled by `media`. Pure, in `ui_actions.c`.
 _Avoid_: request tracker, result slot, pending flags
