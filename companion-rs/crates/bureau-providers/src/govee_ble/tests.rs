@@ -610,25 +610,28 @@ fn a_busy_radio_makes_a_short_exchange_give_up_in_time() {
 #[test]
 fn a_tap_waiting_for_the_radio_goes_before_a_status_read() {
     let radio = Radio::new();
-    radio.connect_ms.store(600, Ordering::SeqCst);
+    // The read and the tap must both queue while the first connection still holds the radio;
+    // 2 s leaves room for threads that start late on a loaded machine (600 ms was not enough);
+    // three connects in a row then take 6 s, inside each exchange's 10 s.
+    radio.connect_ms.store(2000, Ordering::SeqCst);
     *radio.status.lock().unwrap() = vec![h6102_power_on()];
     let link = Arc::new(Link::new(Arc::new(radio.clone()), FAST));
     let first = {
         let link = link.clone();
         std::thread::spawn(move || {
-            link.exchange(ADDR, &[power_frame(true)], Duration::from_secs(5))
+            link.exchange(ADDR, &[power_frame(true)], Duration::from_secs(10))
         })
     };
     std::thread::sleep(Duration::from_millis(50));
     let read = {
         let link = link.clone();
-        std::thread::spawn(move || link.exchange(ADDR + 1, &queries(), Duration::from_secs(5)))
+        std::thread::spawn(move || link.exchange(ADDR + 1, &queries(), Duration::from_secs(10)))
     };
     std::thread::sleep(Duration::from_millis(100));
     let tapped = {
         let link = link.clone();
         std::thread::spawn(move || {
-            link.exchange(ADDR + 2, &[power_frame(false)], Duration::from_secs(5))
+            link.exchange(ADDR + 2, &[power_frame(false)], Duration::from_secs(10))
         })
     };
     for h in [first, read, tapped] {
