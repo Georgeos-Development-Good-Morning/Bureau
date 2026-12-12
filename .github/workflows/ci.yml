@@ -121,8 +121,10 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-      # The end-to-end tests start the Rust mock board (crates/bureau-mock-board).
-      - run: cargo test --workspace -- --include-ignored
+      # The end-to-end tests start the Rust mock board (crates/bureau-mock-board). The ignored tests
+      # need a device (Bluetooth adapter, audio output, a Govee light, starting winver.exe): a
+      # runner has none, so they are run by hand (`-- --include-ignored`, AGENTS.md), not here.
+      - run: cargo test --workspace
       # The tray app (Bureau.exe), built here with the runner's MSVC toolchain; locally it is
       # cross-built from WSL for x86_64-pc-windows-gnu (app/win-build.sh). The toolchain file in
       # companion-rs/ applies (rustup reads it from the working directory). One command a step:
