@@ -378,8 +378,9 @@ pub async fn install(
     exe: &Path,
     tmp: &Path,
     launch: Launch<'_>,
+    elevated: bool,
 ) -> Result<Started, UpdateError> {
-    crate::private::refuse_if_elevated(crate::private::is_elevated())
+    crate::private::refuse_if_elevated(elevated)
         .map_err(|e| UpdateError::Refused(e.to_string()))?;
     if !is_installed_build(exe) {
         return refuse(UPDATE_HINT);
@@ -720,9 +721,38 @@ mod tests {
             exe,
             tmp,
             &l.launch(),
+            false,
         )
         .await
         .map(|started| started.path.clone())
+    }
+
+    #[tokio::test]
+    async fn an_elevated_process_installs_nothing() {
+        let key = keypair();
+        let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let f = world(&key, "v0.4.0", b"installer bytes", b"installer bytes");
+        let l = Launches::new();
+        let offer = offer(&f).await;
+        let e = install(
+            &f.web(),
+            "o/r",
+            "",
+            Some(&pubkey(&key)),
+            &offer,
+            "0.3.0",
+            &installed_exe(app.path()),
+            tmp.path(),
+            &l.launch(),
+            true,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&e, UpdateError::Refused(m) if m == crate::private::ELEVATED_REFUSAL),
+            "{e}"
+        );
+        assert!(l.0.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -927,6 +957,7 @@ mod tests {
             &installed_exe(app.path()),
             tmp.path(),
             &failing,
+            false,
         )
         .await
         .unwrap_err();
@@ -1020,6 +1051,7 @@ mod tests {
                 &installed_exe(app.path()),
                 tmp.path(),
                 &l.launch(),
+                false,
             )
             .await
             .unwrap_err();
@@ -1047,6 +1079,7 @@ mod tests {
             &installed_exe(app.path()),
             tmp.path(),
             &l.launch(),
+            false,
         )
         .await
         .unwrap_err();

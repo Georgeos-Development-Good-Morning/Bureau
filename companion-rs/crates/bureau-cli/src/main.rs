@@ -459,6 +459,7 @@ async fn self_update_command(
         tmp: &tmp,
         key: key.as_ref(),
         launch: &selfupdate::spawn,
+        elevated: bureau_core::private::is_elevated(),
     };
     let cx = self_update::Context {
         update: CompanionUpdate {
