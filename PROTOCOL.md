@@ -907,7 +907,10 @@ checks from the paused address return `401` on either listener.
 Firmware built with the opt-in signed-update profile (`firmware/sdkconfig.signed`)
 also refuses, with `400`, any image not signed (RSA-3072, ESP-IDF Secure Boot V2
 signature format) with the same key as the firmware it is running. See
-docs/SECURITY.md.
+docs/SECURITY.md. Independently of the board's profile, a companion sends an image it
+downloaded from GitHub only if that image's signature block verifies against the release key
+pinned in the companion (docs/SECURITY.md, "The companion checks images from GitHub"); images a
+person picks from disk are sent as they are.
 
 An image older than the running firmware (by the `MAJOR.MINOR.BUILD` version in its app
 description) gets `400` unless the board approved a downgrade (`bureau update --force`).

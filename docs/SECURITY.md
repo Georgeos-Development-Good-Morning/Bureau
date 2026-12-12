@@ -199,6 +199,40 @@ the board shows "Firmware updates: Signature checked" with this profile, and
 Keep the key out of the repository (`.gitignore` covers `*.pem`, `firmware/keys/`),
 back it up offline, and treat it like a password.
 
+### The companion checks images from GitHub
+
+A board on the default profile checks no signature, so it would install whatever a companion
+sends it. An image a person picked from their own disk (`bureau update <file>`) stays their
+choice: unsigned developer images are allowed, with a note. An image the companion **downloaded
+from GitHub releases** is held to more: `bureau_core::updates::download_image` (the only way such
+an image reaches a board) verifies its signature block (`bureau_core::firmware_signature`) before
+anything is sent, and refuses with "not sent to the board: …" otherwise:
+
+- the image is whole 4 KB sectors and its last sector starts with an RSA signature block
+  (magic `0xE7`, version `0x02`) whose CRC-32 is right;
+- the block's SHA-256 is that of everything before the signature sector;
+- the SHA-256 of the block's public key, as a DER SubjectPublicKeyInfo, equals the digest pinned
+  at build time, and
+- the RSA-PSS signature (SHA-256, MGF1, 32-byte salt) verifies with that key (`ring`).
+
+**Where the expected key comes from.** The same digest the release workflows check the signing
+key against: the repository variable `BUREAU_SIGNING_PUBKEY_SHA256`. The companion reads it at
+**build time** from the environment variable of the same name (`option_env!`, like the
+self-update key `BUREAU_RELEASE_PUBKEY`). The public key itself needs no copy in the repository:
+every signature block carries the key, and the pin decides whether it is ours. A companion built
+without the variable downloads no firmware from GitHub at all (it says why), so a forgotten
+setting fails closed. To make GitHub updates verifiable:
+
+```bash
+tools/signing.sh pubkey ~/secure/bureau-signing.pem bureau-public.pem
+digest="$(openssl pkey -pubin -in bureau-public.pem -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)"
+gh variable set BUREAU_SIGNING_PUBKEY_SHA256 --body "$digest"     # the workflows' pin
+BUREAU_SIGNING_PUBKEY_SHA256="$digest" cargo build --release ...  # every companion build that ships
+```
+
+Tests use two images signed by `espsecure` with throwaway keys whose private halves were
+discarded (`companion-rs/crates/bureau-core/tests/fixtures/firmware_signature/`).
+
 ### CI
 
 The `firmware-signed` job in `.github/workflows/ci.yml` always builds the

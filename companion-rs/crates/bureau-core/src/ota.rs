@@ -72,7 +72,7 @@ pub fn image_version(image: &[u8]) -> Option<String> {
     ok.then_some(text)
 }
 
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ImageProblem {
     #[error("the file is empty")]
     Empty,

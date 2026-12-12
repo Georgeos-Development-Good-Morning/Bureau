@@ -706,7 +706,13 @@ publishes one) and sent. Not now is remembered for that version (`updates-state.
 `config.toml`). Release images are the signed-update profile, signed with the repository's
 `BUREAU_SIGNING_KEY` (the "Draft release" workflow won't draft one without it): a board on the
 default profile that installs one moves to the signed profile, and from then on takes only
-images signed with that key. Settings, in `config.toml`:
+images signed with that key. An image from GitHub is also checked by the companion before it
+is sent: it must carry a valid signature by the key whose SHA-256 the companion was built with
+(`BUREAU_SIGNING_PUBKEY_SHA256`, docs/SECURITY.md); an unsigned image, one signed with another
+key, or a companion built without that digest sends nothing. An image you pick from your own disk
+(`bureau update <file>`) is not held to this. (The Rust companion doesn't make the background
+offer yet; `bureau_core::updates::download_image` is the only download it will use.) Settings, in
+`config.toml`:
 
 ```toml
 [updates]
