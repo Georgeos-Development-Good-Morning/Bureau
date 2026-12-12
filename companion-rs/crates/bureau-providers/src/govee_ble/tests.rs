@@ -622,7 +622,11 @@ fn a_tap_waiting_for_the_radio_goes_before_a_status_read() {
             link.exchange(ADDR, &[power_frame(true)], Duration::from_secs(10))
         })
     };
-    std::thread::sleep(Duration::from_millis(50));
+    // The first exchange holds the radio before the others are started (a fixed sleep let a
+    // late-starting thread lose the radio to the read on a loaded machine).
+    while radio.attempts.load(Ordering::SeqCst) == 0 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     let read = {
         let link = link.clone();
         std::thread::spawn(move || link.exchange(ADDR + 1, &queries(), Duration::from_secs(10)))
