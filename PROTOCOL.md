@@ -698,9 +698,11 @@ id is longer (or isn't valid UTF-8) is not shown at all, and doesn't count
 towards the 6, for the reason given under `lights`. `label` is optional (the id
 is shown without one) and cut to 23 bytes.
 
-`icon` is accepted but **currently ignored** by the board: it draws an icon
-when the `id` contains a word it knows (`code`, `terminal`, `lock`, `mute`,
-`git`, `browser`, `music`, …) and the label's initial otherwise.
+`icon` is **legacy**: the companion still sends it (from `[[shortcuts]] icon`, cut
+to 23 bytes) but the board never reads it (`hub_parse_shortcuts` keeps only `id` and
+`label`), and the example messages in `protocol/fixtures/config/` leave it out. The
+board draws an icon when the `id` contains a word it knows (`code`, `terminal`,
+`lock`, `mute`, `git`, `browser`, `music`, …) and the label's initial otherwise.
 
 ### `pair`
 

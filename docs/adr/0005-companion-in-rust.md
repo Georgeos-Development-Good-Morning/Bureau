@@ -28,6 +28,12 @@ are gone. The Rust mock board (`companion-rs/crates/bureau-mock-board`) is now t
 reference fake board. Until M2/M3 there is no supported companion for macOS or Linux. The
 Consequences below are the original ones, kept as written.
 
+2026-12-12: the mock board's port to Rust (M4 step 6, `companion-rs/crates/bureau-mock-board`)
+is done. It has its own `CHECKS` per message type and `BOARD_CHECKS` for what the board sends,
+written from PROTOCOL.md, `--tls`, the update endpoints and the debug pages, and deliberately no
+`bureau-core` dependency. Every end-to-end test uses it; the Python mock board went with
+`companion/`.
+
 ## Consequences
 
 - The Python companion gets bug fixes only until M4 (right after M1) deletes it; new features are built in Rust.

@@ -84,8 +84,10 @@ switch is on: leave it off when not debugging.
   on the board's own screen and lets the board issue grants automatically.
 - Updates found on GitHub Releases by the companion (`[updates]` in `config.toml`) are only
   *offered*: the board asks first, and the image is downloaded after the tap (https, GitHub's
-  hosts only, exact published size, SHA-256 when published; all in `releases.py`, shared with the
-  companion's own update). Release images are built with the signed-update
+  hosts only, exact published size, SHA-256 when published; all in
+  `companion-rs/crates/bureau-core/src/releases.rs`, shared with the companion's own update, and
+  the image's signature checked by `updates::download_image`, below). The Rust companion has no
+  background offer yet (M2); `bureau check-update` only looks. Release images are built with the signed-update
   profile and signed with the repository's `BUREAU_SIGNING_KEY` by the "Draft release" workflow,
   from `main` only (it fails rather than draft an unsigned image), so a board running that
   profile with the same key takes them, and a board on the default profile that installs one
@@ -253,8 +255,10 @@ discarded (`companion-rs/crates/bureau-core/tests/fixtures/firmware_signature/`)
 
 ### CI
 
-The `firmware-signed` job in `.github/workflows/ci.yml` always builds the
-profile, unsigned, so it keeps compiling on every branch and pull request. Only
+The profile is opt-in: `firmware/sdkconfig.signed` is never used by a plain `idf.py build`.
+The `firmware-signed` job in `.github/workflows/ci.yml` builds the profile, unsigned, only for a
+push to `main` that changes the firmware, or for a run started by hand with `signed` ticked (on any
+branch); pull requests don't build it (since 2026-12-11). Only
 on `main` (a push, or a run started by hand from `main` with `signed` ticked)
 does the image go on to the `firmware-sign` job, which signs it with the
 `BUREAU_SIGNING_KEY` secret (the PEM's contents), verifies it and uploads

@@ -1,9 +1,46 @@
 # Engineering status
 
-Last updated 2026-12-11. Nothing below has been run on a physical board unless it
-says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
+Last updated 2026-12-12. Nothing below has been run on a physical board unless it
+says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
+newest first; the branches they name are merged and deleted.
 
-## Firmware security fixes (2026-12-11, fix/firmware-security)
+## Baseline (2026-12-12)
+
+`idf.py size`, ESP-IDF 6.1.1, `dev` with every fix branch merged: DIRAM 159,638 B used /
+182,122 free; Flash Code 1,281,072 B; total image 1,895,330 B (7 MB OTA slot). The 16 KB IRAM row
+always reads 100 % (AGENTS.md). Earlier sizes are in git history; entries below give only what a
+change added.
+
+## Board tests owed (2026-12-12)
+
+Everything merged into `dev` since the last flash (architecture passes 3 and 4, the 2026-12-11/12
+fixes) has run only in host tests, the simulator and ESP-IDF builds. These need the physical
+board:
+
+- Sleep, Standby and wake on the real panel: a wake-up touch activates nothing, an alert lights a
+  dark screen, night-mode legibility (#6).
+- OTA rollback end to end (#5), and why the restart after a Wi-Fi OTA reports `reset_reason`
+  "wdt" rather than "software" (seen 2026-11-28 and 2026-11-29).
+- Overnight run: heap and stacks after hours, reconnects, no unexplained reset (#4; one
+  "poweron" reset of 2026-11-28 is still unexplained).
+- Touch accuracy, frame times and tearing during transitions (#11).
+- Wi-Fi recovery after a router restart (#12).
+- Plaintext off on port 80: a companion paired before TLS gets `403` there and must pair again;
+  a socket that never signs in (or trickles a TLS handshake) is closed after 5 s.
+- The shopping page on Android Chrome and iOS Safari with that 5 s deadline (a poll racing the
+  board closing an idle preconnected socket shows the error banner).
+- What `bureau update` says when the board refuses an upload mid-way (the close may arrive as a
+  reset).
+- From the firmware fixes of 2026-12-11: `diag` freeing stacks from the right server task, the
+  shopping list saved before an update's restart, "Make new identity" erasing first.
+- Wi-Fi throughput with and without `CONFIG_ESP_WIFI_RX_IRAM_OPT=n` (branch `perf/wifi-rx-iram`,
+  not merged; would free ~10 KB of DIRAM).
+- The signed-update profile on hardware (docs/SECURITY.md, "Verified so far", lists the bench
+  test).
+- The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
+  three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
+
+## Firmware security fixes (2026-12-11, merged into dev 2026-12-12)
 
 Not flashed. Verified: firmware host tests (`firmware/tests/build.sh`, exit 0; new `test_ota_check` 75 checks, `test_sockets` 297, routes 74/56), simulator sweep (408 renders, 0 changed) and ASan sweep (408, 0 failed), the Rust workspace (fmt, clippy `-D warnings`, 1,261 tests, 0 failed), ESP-IDF 6.1.1 build (exit 0, no warnings in `main/`). Not verified: anything on a board (a trickling peer, a refused port-80 companion, an update).
 
@@ -11,7 +48,7 @@ Not flashed. Verified: firmware host tests (`firmware/tests/build.sh`, exit 0; n
 2. **Unsigned replies close** (`hub_server.c`): the shopping page's replies carry `Connection: close` and are closed after (`httpd_sess_trigger_close`: httpd ignores the header itself); refusals, an unknown path (own 404 handler) and a plain GET on `/ws` say so and return `ESP_FAIL` (closed).
 3. **OTA decisions pure** (`ota_check.c/.h`, new): `ota_admit_decide` (on trial / no slot / size), `ota_grant_path` and `ota_downgrade_ok` (the grant), `ota_image_check` (project, approved version, no downgrade), `ota_digest_check`, `ota_retry_wait_s`. `ota.c` asserts the description offsets against ESP-IDF's structs at build time. Table tests in `test_ota_check.c`. **Bug fixed:** `refuse_unconfirmed` (esp_ota_begin refused, firmware on trial) answered `ESP_OK`, so httpd read the rest of the upload (up to 7 MB) on a trusted socket; it now closes like every refusal.
 4. **Plaintext off** (`hub_routes.c`): `PLAIN_WS`, `PLAIN_UPDATE`, `PLAIN_DEBUG` false (WSS plan phase 6). Port 80 serves the shopping page only and answers `/ws`, `/update*`, `/debug/*` with `403` naming https and `bureau pair` (`hub_route_plain_refusal`), then closes. `test_routes.c` pins it (port 80: 3 routes with shopping, 0 without; :443: 6). Port 80's `max_uri_handlers` is at least 1. The Rust companion needs no change: it refuses a saved plaintext record ("pair again") and never connects `ws://`. The mock board serves one port (no separate port 80); only its `--pair-code` help text changed.
-- **Size** (ESP-IDF 6.1.1): DIRAM 159,638 B used / 182,122 free (+256 B on dev: the handshake table, 16 × 16 B in `.bss`); Flash Code 1,280,696 (+1,328); total image 1,894,794.
+- **Size**: +256 B of DIRAM (the handshake table, 16 × 16 B in `.bss`), +1.3 KB of flash code.
 - **Races considered:** the timer reads the TLS server's socket list without httpd's lock; a number
   closed and reused between that read and the mutex is safe because every httpd close calls
   `on_close`, which drops the number's clock under the mutex, so a reused number starts a new 5 s
@@ -23,18 +60,14 @@ Not flashed. Verified: firmware host tests (`firmware/tests/build.sh`, exit 0; n
   body on `/update/request` close at once (`ESP_FAIL`) instead of leaving httpd to drain a body;
   SECURITY.md and PROTOCOL.md give the real worst case on 443 (~15 s: handshake, upgrade,
   `hello`); a peer-chosen URI is logged cut to 64 bytes; `hub_sockets.h` has `#pragma once` again.
-  Size after review: DIRAM 159,638 B used / 182,122 free; Flash Code 1,280,720. To check on the
-  board: the shopping page on Android Chrome and iOS Safari (a 5 s poll could race the board
-  closing an idle preconnected socket: a failed tick shows the error banner), and what
-  `bureau update` says when an upload is refused mid-way (the close may arrive as a reset).
+  The board checks this leaves are in "Board tests owed" at the top.
 
-## Firmware signature check, Claude and ambient views, 16-bit simulator (2026-12-12, fix/signature-and-views)
+## Firmware signature check, Claude and ambient views, 16-bit simulator (2026-12-12, merged into dev 2026-12-12)
 
 Not flashed. Verified: the Rust workspace (fmt, clippy `-D warnings`, 1,267 tests, 0 failed) and the
 tray app (fmt, clippy for `x86_64-pc-windows-gnu`); firmware host tests (`firmware/tests/build.sh`,
 exit 0); simulator sweep (408 renders, 0 changed) and ASan sweep (408, 0 failed); ESP-IDF 6.1.1
-build: DIRAM 159,382 B used / 182,378 free (unchanged), Flash Code 1,279,740 (+372), total image
-1,893,694.
+build (no DIRAM added, +372 B of flash code).
 
 1. **The companion checks the signature of firmware from GitHub** (`bureau-core/src/firmware_signature.rs`,
    `updates::download_image`): ESP-IDF's Secure Boot V2 RSA block (magic, version, CRC-32, image
@@ -58,7 +91,7 @@ build: DIRAM 159,382 B used / 182,378 free (unchanged), Flash Code 1,279,740 (+3
    on crashes or sanitizer reports; `--bless` writes it if wanted. The default (32 bit,
    `renders.sha256`) is unchanged.
 
-## Protocol gaps: board messages and full slots (2026-12-11, fix/protocol-gaps)
+## Protocol gaps: board messages and full slots (2026-12-11, merged into dev 2026-12-12)
 
 Test-side and companion changes only; `firmware/main` is untouched (no ESP-IDF build needed, nothing to flash). Verified: firmware host tests (`firmware/tests/build.sh`, exit 0: session 328 → 658 checks, fixtures 79 → 80 files, 1,944 → 1,981 checks), the Rust workspace (fmt, clippy `-D warnings`, 1,261 → 1,271 tests, 0 failed), simulator sweep (408 renders, 0 changed: no example the simulator draws changed) and ASan sweep (408 renders, 0 failed).
 
@@ -67,9 +100,9 @@ Test-side and companion changes only; `firmware/main` is untouched (no ESP-IDF b
 3. **Companion fits them**: countdown titles to 63 bytes (were 60 characters: up to 240 bytes), a metro line's `id`/`text` in `transit::line_json` (text was 120 characters: up to 480 bytes), a pull request whose `<repo>:<number>` id would pass 15 bytes is left out (the board would drop it). Token totals are not ported to Rust yet, so `AGENT_TOKEN_MODEL` has no producer. `bureau pair` explains `pair_storage` and `tls_required` instead of a generic refusal.
 - Seen once under load, not from this change: `integration::lights::tests::hide_and_show_go_through_the_handlers_write_allowance` got 18 writes inside its one-second allowance (timing-dependent); it passed on the rerun.
 
-## Firmware fixes from review (2026-12-11, fix/firmware-small)
+## Firmware fixes from review (2026-12-11, merged into dev 2026-12-12)
 
-Not flashed. Verified: firmware host tests (`firmware/tests/build.sh`, exit 0), simulator sweep (408 renders, 0 changed: no render moved), ASan sweep (408 renders, 0 failed), the Rust workspace (fmt, clippy `-D warnings`, 1,257 tests, 0 failed), ESP-IDF 6.1.1 build: **not finished**. A clean build was stopped at the one-hour limit at step 1304 of 1525, with no errors, before any `main/` source was compiled. So the firmware's own changes (`hub_server.c`, `ota.c`, `shopping_web.c`, `tls_identity.c`, `ui_*.c`) have not been compiled for the board, and DIRAM and flash were not measured (baseline 159,350 B DIRAM). Run `ninja -C firmware/build -j 6` (it resumes) and then `idf.py size`.
+Not flashed. Verified: firmware host tests (`firmware/tests/build.sh`, exit 0), simulator sweep (408 renders, 0 changed: no render moved), ASan sweep (408 renders, 0 failed), the Rust workspace (fmt, clippy `-D warnings`, 1,257 tests, 0 failed), ESP-IDF 6.1.1 build after review (below).
 
 1. **Claude session id kept only whole** (`hub_proto.c` `hub_parse_claude`): the id is named back in `show:<id>`, so it goes through `id_copy` like a light's; one that can't be kept byte for byte is cleared with `can_show`, the row stays. Tests in `test_hub.c` (8 bytes kept, 9 dropped, a control byte dropped, no id → no Show); `claude/full-slots.json`'s id checked by both halves, new slot `board_slots::AGENT_SESSION_ID` (8), used by `claude::session_id8`/`is_session_id`.
 2. **Shopping list saved before a restart**: `shop_store_flush()` (`shopping.h`, `shopping_web.c`) writes a save still held back (~3 s); the update (`ota.c`) and "Make new identity" (`ui_settings.c`) call it beside `ui_settings_flush()`. The save task now writes under its lock (no race with a flush; its 1.9 KB static copy is gone). Not host-testable (NVS, FreeRTOS); the sim stubs it.
@@ -89,14 +122,13 @@ Not flashed. Verified: firmware host tests (`firmware/tests/build.sh`, exit 0), 
   esp_timer task must not wait behind a server task); a failed direct save (no save task) makes
   `shop_store_flush()` report false; the identity toast names the shopping list when that failed;
   PROTOCOL.md says a session `id` is kept only whole.
-- **Size** (ESP-IDF 6.1.1, after review): DIRAM 159,382 B used / 182,378 free (+32 B on dev);
-  Flash Code 1,279,368 (+396); total image 1,893,434. Fonts 16/20/48 off changed nothing: the
-  linker already dropped them. Host tests, sim sweep (408, 0 changed) and ASan sweep (408, 0
+- **Size** (ESP-IDF 6.1.1, after review): +32 B of DIRAM, +396 B of flash code. Fonts 16/20/48
+  off changed nothing: the linker already dropped them. Host tests, sim sweep (408, 0 changed) and ASan sweep (408, 0
   failed) re-run after review.
 
-## Companion runtime fixes (2026-12-11, fix/companion-runtime)
+## Companion runtime fixes (2026-12-11, merged into dev 2026-12-12)
 
-Review findings in the Rust companion (`git log --oneline dev..fix/companion-runtime`). Not run against a board.
+Review findings in the Rust companion. Not run against a board.
 
 - **No `panic = "abort"` in the tray** (`app/Cargo.toml`): it made every `catch_unwind` safety net (feeds, poller, lanes, runner, runtime) end the whole tray. `run()` (`app/src-tauri/src/lib.rs`) installs a panic hook that writes the panic's location and thread (never its message, which can carry outside text) to `bureau-tray.log`, then runs the default hook.
 - **A slow send is not silence** (`bureau-core/src/session.rs`): nothing is read while a frame goes out, so a 45 s cover could be followed at once by "no answer from the board for 40 s". Each send now moves `last_heard` on by however long it took (not to "now": a ping enters the socket buffer at once even when the board is hung, so the dead-board test still ends at exactly 40 s), and the select is `biased` with the board's frames read before the silence limit. Test: `a_slow_big_send_does_not_count_as_silence` (a sink that takes 45 s for a 248 KB frame; fails on the old code with `Lost("no answer…")`).
@@ -107,9 +139,9 @@ Review findings in the Rust companion (`git log --oneline dev..fix/companion-run
 - **One TLS provider**: `bureau_core::tls::provider()` is used by `github_http` too. Both lockfiles now lock rustls 0.23.48; that release deprecates `ring::default_provider` (no post-quantum groups) and offers no other way to build a ring provider (its parts are private), so the deprecation is allowed in that one function. The mock board keeps its own call with the same allow, because it deliberately has no bureau-core dependency. Ring stays; no aws-lc.
 - Checked in WSL: `cargo fmt --all --check`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace` (1,261 passed, 0 failed); tray: `cargo fmt --check`, `cargo clippy --locked --target x86_64-pc-windows-gnu --all-targets -- -D warnings` with no warnings, and its 44 unit tests run on Windows (with `WebView2Loader.dll` next to the test exe).
 
-## CI and repository settings (2026-12-11, fix/ci-infra)
+## CI and repository settings (2026-12-11, merged into dev 2026-12-12)
 
-Not run in CI yet (no run was started from this branch); the YAML parses and `cargo deny` was run locally.
+Not run in CI before the merge (no run was started from the branch); the YAML parses and `cargo deny` was run locally.
 
 - **Tray app in CI**: the Windows `companion-rs` job now runs `cargo fmt`, `clippy -D warnings` and `cargo test` on `companion-rs/app` (MSVC, natively; locally it is still cross-built for gnu). First time its tests (`app/src-tauri/tests`, including `tray_window.rs`, which starts the real exe) run on a CI runner.
 - **Cargo cache**: `Swatinem/rust-cache` v2.9.3 on both `companion-rs` jobs (Windows also caches `app/target`) and on `firmware-host-tests`.
@@ -118,10 +150,10 @@ Not run in CI yet (no run was started from this branch); the YAML parses and `ca
 - **Signing key pin**: the Draft release workflow refuses to sign without `BUREAU_SIGNING_PUBKEY_SHA256` (still unset in the repository: set it before the next release, docs/SECURITY.md); main's CI warns instead.
 - **Pins**: the two remaining `actions/upload-artifact` v4 pins are now v7, like the rest.
 - **Dependabot**: cargo updates for both workspaces (minor/patch grouped, weekly) and action updates, all against `dev`.
-- **Advisories**: new weekly `audit.yml` (`cargo deny check advisories`, cargo-deny 0.22.2 via `EmbarkStudios/cargo-deny-action` v2.1.5) with an advisories-only `deny.toml` per workspace. **It fails today**: `serde_json` 1.0.154 has RUSTSEC-2026-0649, -0650 and -0659 (fixed in ≥ 1.0.157) in both lockfiles; `serde`/`serde_core`/`serde_derive` 1.0.229 are yanked (a warning).
+- **Advisories**: new weekly `audit.yml` (`cargo deny check advisories`, cargo-deny 0.22.2 via `EmbarkStudios/cargo-deny-action` v2.1.5) with an advisories-only `deny.toml` per workspace. It failed at first: `serde_json` 1.0.154 had RUSTSEC-2026-0649, -0650 and -0659; both lockfiles are now on 1.0.157 (`5cf2d20`). `serde`/`serde_core`/`serde_derive` 1.0.229 are yanked (a warning, still so).
 - **.gitignore**: `.archify/`, `/companion/`. **.gitattributes**: `* text=auto eol=lf` and binary types; the index was already LF, so renormalizing changes no file.
 
-## The Claude tracker, split (2026-12-11, refactor/claude-tracker-split)
+## The Claude tracker, split (2026-12-11, merged into dev 2026-12-11)
 
 `bureau-core/src/claude_tracker.rs` (2,529 lines) is now the folder `claude_tracker/`. This is a pure move: `Tracker`'s interface, every public item and path (`bureau_core::claude_tracker::{Tracker, ClaudeConfig, Focus, NoFocus, State, Claude, ClaudeFeed, AlertSink, Forecast, forecast, …}`), behaviour, log wording and the state file's format are unchanged.
 
@@ -132,9 +164,9 @@ Not run in CI yet (no run was started from this branch); the YAML parses and `ca
 - **`test_support.rs`** (tests only): `FakeFocus` and the helpers the tests share.
 - Tests: bureau-core 540 before (507 unit + 33 integration; 47 tracker tests), 540 after, all 47 tracker tests kept unchanged. Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL).
 
-## The light view (2026-12-05, refactor/light-view)
+## The light view (2026-12-05, merged into dev 2026-12-11)
 
-Step 2 of the fourth architecture pass (`git log --oneline dev..refactor/light-view`).
+Step 2 of the fourth architecture pass.
 
 - **Light view** (`firmware/main/ui_light_view.c/.h`, GLOSSARY.md "Light view"; no LVGL): from a light in
   the model and its tap ledger entry it answers how the light reads: the caption ("Setting 50 %…",
@@ -150,15 +182,15 @@ Step 2 of the fourth architecture pass (`git log --oneline dev..refactor/light-v
   RAM added (the answer lives on the caller's stack; its strings are literals in flash).
 - **No behaviour change, verified (2026-12-11):** the 408 renders of `firmware/sim/scenarios.txt`
   (52 of them lights) are byte-identical from `dev`'s simulator and this branch's. Host tests pass
-  under ASan/UBSan (light view: 237 checks, with four cases added in review). `idf.py size`: DIRAM
-  159,350 B, the same as `dev`; flash code 504 B smaller.
+  under ASan/UBSan (light view: 237 checks, with four cases added in review). `idf.py size`: no DIRAM
+  added; flash code 504 B smaller.
 - Tests: `firmware/tests/test_light_view.c` (a table of light + tap -> caption / tone / control,
   then hints, looks, the bar, On / Off, the tap and group rules, All off, the header and the Edit
   rows), in `tests/build.sh` with ASan/UBSan.
 
-## Rust companion: one Companion update module (2026-12-05, refactor/companion-update)
+## Rust companion: one Companion update module (2026-12-05, merged into dev 2026-12-11)
 
-Step 4 of the fourth architecture pass (`git log --oneline dev..refactor/companion-update`).
+Step 4 of the fourth architecture pass.
 
 - **Companion update** (`bureau-core/src/companion_update.rs`, GLOSSARY.md "Companion update"): `skipped(dir)` / `skip(dir, version)`; `CompanionUpdate { get, repo, token, dir, current }` with `check()` (the newest Release carrying the installer, strictly newer than `current`, not the skipped version; was `selfupdate::check`'s five arguments plus a copied `load_state(..).get("skipped")` in the CLI and the tray) and `install(offer, &Installer { exe, tmp, key, launch })` (`selfupdate::install`, unchanged, every check kept); `verdict(Facts { installed, publisher_key, elevated }) -> Verdict` (`Offer`, `NotInstalled`, `NoPublisherKey`, `Elevated`, in that ladder order, with `reason()` in the words the CLI printed and `is_failure()` for the exit code; was inline in `bureau-cli/src/self_update.rs`). `Facts::of(&installer)` reads the marker, the compiled-in key and the elevation. `bureau self-update` and the tray only render these; the tray still only looks (no install UI).
 - **One state reader** (`bureau-core/src/update_state.rs`): `read(dir, name)` / `set(dir, name, key, value)` with the one 16 KiB cap, for `update-state.json` (skipped) and `updates-state.json` (declined, `updates::declined`). File names and formats on disk unchanged.
@@ -174,7 +206,7 @@ Step 4 of the fourth architecture pass (`git log --oneline dev..refactor/compani
 - Left (pre-existing, low): a skip matches the version string (`0.4` vs `0.4.0`); a signed
   pre-release re-marked as a release would be offered; the installer is held in memory.
 
-## Integration reports (2026-12-10, refactor/integration-reports)
+## Integration reports (2026-12-10, merged into dev 2026-12-11)
 
 Step 3 of the fourth architecture pass.
 
@@ -193,7 +225,7 @@ Step 3 of the fourth architecture pass.
   each kind's `claim` for the running list; they agree today, and a test compares them on two
   configs); `doctor` prints all at once after the readings' and media's waits.
 
-## The web server's socket table, pure and tested (2026-12-05, refactor/hub-sockets)
+## The web server's socket table, pure and tested (2026-12-05, merged into dev 2026-12-11)
 
 Step 6 of the fourth architecture pass.
 
@@ -212,10 +244,9 @@ Step 6 of the fourth architecture pass.
   table refuses without disturbing what it holds, closes of sockets never registered,
   and a generation never 0 when the counter wraps (found in review).
 - **Verified (2026-12-11):** firmware host tests; `idf.py build` with no warnings in `main/`;
-  `idf.py size` DIRAM 159,350 B, the same as `dev` (flash code +336 B). AGENTS.md's 157,830 B
-  baseline predates pass 3.
+  `idf.py size`: no DIRAM added (flash code +336 B).
 
-## Simulator scenarios and the render sweep (2026-12-11, refactor/sim-scenarios)
+## Simulator scenarios and the render sweep (2026-12-11, merged into dev 2026-12-11)
 
 Step 1 of the fourth architecture pass.
 
@@ -236,19 +267,19 @@ Step 1 of the fourth architecture pass.
   messages; settings could glob; `BUREAU_CLOCK` could land an hour off on a DST day.
 - Used for step 2 (light view): 408 renders before and after, byte-identical.
 
-## Rust companion: the board's slots in one module (2026-12-05, refactor/board-slots)
+## Rust companion: the board's slots in one module (2026-12-05, merged into dev 2026-12-11)
 
-Step 5 of the fourth architecture pass (`git log --oneline dev..refactor/board-slots`).
+Step 5 of the fourth architecture pass.
 
 - **`bureau-core/src/board_slots.rs`** (GLOSSARY.md "Board slot"): every text limit the companion fills, named after what the board stores (`ID`, `LIGHT_NAME`, `SCENE_NAME`, `SHORTCUT_LABEL`, `MEDIA_TEXT`, `LYRIC_LINE`, `AGENT_PROJECT`/`DETAIL`/`NAME`/`MODEL_LABEL`, `GITHUB_*`, `TRANSIT_ROUTE`/`LABEL`, `SITE_NAME`, `ACTION_ERROR`) and the light tolerances (`COLOR_TOLERANCE`, `KELVIN_TOLERANCE`, the board's `TAP_RGB_TOL`/`TAP_CT_TOL`); `takes_id` (can the board name this id back), `fit` and `fit_printable` (cut at a whole character). The constants that were re-declared in lights, light layout, shortcuts, Claude, the Claude tracker, actions, the providers' lights, Govee, media, lyrics, GitHub, transit, uptime and `govee_setup` are gone. The mock board keeps its own copy (it must not trust what it checks).
 - **Cross-check**: `protocol/fixtures/<type>/full-slots.json` for lights, config, claude, github, transit, uptime, lyrics and action_result, each string exactly at its limit. `firmware/tests/test_fixtures.c` (`check_full_slots`) checks the board keeps each whole and that its buffer is that size; `bureau-core/tests/board_slots.rs` checks each equals the module's limit.
 - **Behaviour changes:** the id rule now refuses every control character, C1 (U+0080–U+009F) included, everywhere: a `[[lights]]` id or a `[[light_groups]]` id with one is left out / refused, and so is one named in a layout edit from the board (before: only C0 and DEL; shortcuts already refused C1). PROTOCOL.md says what "control characters" means. A model label read back from the Claude state file is cut to 15 bytes (was 31; PROTOCOL.md and the board's `model_label[16]` say 15).
-- Not changed, noted: ~~the parser keeps 159 bytes of a track's title (`HUB_MEDIA_TEXT_LEN`) but the model stores 95 (`UI_TITLE_LEN`, by `snprintf`, which can cut inside a character), so `media` has no full-slots example; the companion still sends 159~~ (fixed 2026-12-11, fix/firmware-small: the model copies with `hub_utf8_copy`, `MEDIA_TEXT` is 95, `media/full-slots.json` checks both halves). Light card names are sent whole (the board cuts them; `all` is cut here). The firmware's `id_copy` keeps a `\n` in an id and lets C1 through (PROTOCOL.md says so; the companion and the mock board refuse both). Still outside the module: `countdowns` cuts its titles at 60 characters, not bytes (the board keeps 63 bytes), and transit lines and token model names have no slot or full-slots example yet. `COMPUTER_NAME` was added after review.
+- Not changed, noted: ~~the parser keeps 159 bytes of a track's title (`HUB_MEDIA_TEXT_LEN`) but the model stores 95 (`UI_TITLE_LEN`, by `snprintf`, which can cut inside a character), so `media` has no full-slots example; the companion still sends 159~~ (fixed 2026-12-11, firmware fixes from review: the model copies with `hub_utf8_copy`, `MEDIA_TEXT` is 95, `media/full-slots.json` checks both halves). Light card names are sent whole (the board cuts them; `all` is cut here). The firmware's `id_copy` keeps a `\n` in an id and lets C1 through (PROTOCOL.md says so; the companion and the mock board refuse both). Still outside the module: `countdowns` cuts its titles at 60 characters, not bytes (the board keeps 63 bytes), and transit lines and token model names have no slot or full-slots example yet. `COMPUTER_NAME` was added after review.
 - Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL), `firmware/tests/build.sh` (WSL).
 
-## Rust companion: one integration per kind, a router of actions (2026-12-05, refactor/integrations)
+## Rust companion: one integration per kind, a router of actions (2026-12-05, merged into dev 2026-12-05)
 
-Step C of the third architecture pass (`git log --oneline refactor/runtime..refactor/integrations`).
+Step C of the third architecture pass.
 
 - **Integrations** (`bureau-providers/src/integration/`, GLOSSARY.md "Integration"): stats, media (with lyrics), lights, Claude (with the flash lights), transit, GitHub, countdowns, uptime, shortcuts. Each has `open(config, outside) -> Option<Self>` (`Outside`: the config folder, secrets by name, the internet doors `Internet`, the OS's providers `Os`) and the one interface `Integration`: its feeds with their refreshers, capabilities beyond its feeds, the handler of its `ActionKind`, a config message. They live in bureau-providers because the sources, their section readers and the `WebGet` port are there; bureau-runtime keeps the real doors (`web_http`, `calendar_http`, `uptime_http`) and the list (`Assembly::with`, in `hello`'s order). The per-source functions of `assemble.rs` and its `with_parts` wiring tests are gone; each integration's module tests config → none / capabilities / feed / handler, and the handler's throttle and refusals.
 - **Router** (`dispatch::Router`): an action's kind → the handler its integration registered; a kind with no handler is "not supported". `lane::Lane` is the one helper for "one blocking worker per lane, a time limit, refuse while stuck" every handler uses. Throttles, unchanged in numbers and words: shortcuts `RateLimiter` (1 s gap, 5 in 10 s) and one lane; media one lane; agent and GitHub one a second (governor) and one lane each; lights 5-tap burst then 10 a second per light, a lane per entry plus one for hide/show and one for unknown ids, and the hide/show write allowance (16, then one a second), now all in `LightsHandler` (`Lights` asks the caller's `may_write` only when a write would happen; its edit lock stays, as correctness, not a throttle). Each handler now has its own log budget (was one for all).
@@ -256,9 +287,9 @@ Step C of the third architecture pass (`git log --oneline refactor/runtime..refa
 - **Behaviour changes:** "open PR" works wherever GitHub is configured and the OS can open a page (its own `UrlOpener`, the same `ShellExecuteW`), no longer through the shortcut runner; without an opener it is "not supported" before the once-a-second allowance is spent. An action of a kind nothing here handles is answered "not supported" (before: `shortcut` without a runner and `agent` without `[claude]` and `github` without `[github]` said "unknown id", and with no runner, lights or Claude at all no answer came). Media controls work wherever a media provider exists, runner or not. Lyrics' HTTPS door is built only when there is `media` for them to follow. Capabilities in `hello` are unchanged: `assemble/tests.rs` holds a table recorded from the old assembly (15 configs x secrets x player x runner) and the new one must match it.
 - Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL); the tray app with clippy for windows-gnu. Not run: a real board, the Windows-only tests.
 
-## Rust companion: the Runtime and the Board link (2026-12-05, refactor/runtime)
+## Rust companion: the Runtime and the Board link (2026-12-05, merged into dev 2026-12-05)
 
-Step B of the third architecture pass (`git log --oneline refactor/config-secrets..refactor/runtime`).
+Step B of the third architecture pass.
 
 - **Runtime** (`crates/bureau-runtime`, new): `start(dir, config, cancel) -> Running`. It owns the one-companion lock (the only place that decides "already running"), the reconnect loop (was `bureau-cli/src/run.rs`), the assembly and the internet doors (`web_http`, `github_http`, `calendar_http`, `uptime_http`, and the secrets audit with them). `Running` reports a `Status` (connecting, signed in, busy, can't sign in because of a `LinkError`, retrying, stopped because of a `Stopped`), the session's telemetry for the Status page (no longer a process global; the lights' states come from the lights' own readings), and how it ended. `bureau run` is the Runtime plus Ctrl-C and stderr; the tray app depends on bureau-runtime, not bureau-cli, and shows the Runtime's reason when the companion stops or can't start. A cancel aborts the session's task and waits for it before the lock is released and "stopped" said.
 - **Board link** (`bureau-core/src/link.rs`): `BoardLink::new(dir, &board).at(host, port)` hands out a WebSocket (`connect`) or the board's HTTPS client (`http`), re-reading the token and certificate each time, with one failure type `LinkError` and its `Remedy` (pair, wait, retry, fix). run, probe, update, screenshot, perf, board-info and the app's "paired?" all use it; `HttpError` is gone.
@@ -266,16 +297,16 @@ Step B of the third architecture pass (`git log --oneline refactor/config-secret
 - **Behaviour changes:** the tray shows why the companion stopped (the Runtime's words, not "see bureau-tray.log"); with both a held lock and a broken config.toml the tray now reports the config error, not Blocked; "token changed" is decided after a connection succeeds; `board_firmware`'s errors use the Board link's words (e.g. "no answer to hello within 5 s" for "no welcome"); a light whose reading has an unknown `link` shows as found, not "unknown".
 - Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL), six Runtime tests against the Rust mock board; the tray app with clippy for windows-gnu. Not run: the tray app's window, the Windows-only app tests, a real board.
 
-## Rust companion: one config module and one secrets module (2026-12-05, refactor/config-secrets)
+## Rust companion: one config module and one secrets module (2026-12-05, merged into dev 2026-12-05)
 
-Step A of the third architecture pass (`git log --oneline dev..refactor/config-secrets`).
+Step A of the third architecture pass.
 
 - **Secrets** (`bureau-core/src/secrets.rs`, `Secrets` behind the `CredentialStore` seam, environment injected): value, saved, source (variable / keychain target / missing, which doctor prints) and save, serialised. Variables beat the keychain everywhere and are trimmed; a blank one is not set. The four copies of that rule are gone (CLI `secret()`, `credentials::load`, doctor, the tray app's `secret_saved`); the app's 30 s cache wraps `Secrets::saved`. The GitHub token is read for every release check whether or not `[github]` exists (docs/SECURITY.md says why).
 - **Config** (`bureau-core/src/config/`): one section reader per section (`github`, `transit`, `updates`, `sites`; `[[lights]]` stays in `lights.rs`), TOML in, typed value and notes out, no I/O and no secrets. Providers build their configs from these (`GithubConfig::from_section`, `TransitAppConfig::from_section`, `StmConfig::from_section`, `Site`); the settings window's views, doctor (new `Config` lines for the notes), the update commands and the assembly read the same sections. `config::edit::edit` is the one write path for the settings window, the board's hide/show, the Lights layout and `govee-scan --add`: lock, capped and link-refusing read, change, the whole result read again, refused if it doesn't load or reads worse (a note the file didn't have), atomic replace.
 - **Drift fixed (behaviour now the companion's, shown the same in the window):** `updates.firmware = 0.0` or `[]` is off in the settings window too; GitHub repository names are 1-100 characters a side with no `..` in the window, the feed and the release checks (`releases.rs` had a third copy), and a name with spaces around it is left out of the window as the feed always did; the window's Transit label is the source that will run (the Transit app needs its key saved and stops, else STM needs its key and the metro or a stop), and its stops are that source's; "is this light usable" is `lights::check`, which each light kind's `claim`, doctor (a Govee `ip` that is not an address now reads "not usable") and the window (`problem` on each light) all call.
 - **Not moved:** `[countdowns]` and `[media] lyrics` readers stay in providers (no drift; countdowns would pull `jiff` into core); `[claude]` and `[[shortcuts]]` already lived in core. `Config::rest` is still public for the readers that take the raw table.
 - Checked: fmt, clippy `-D warnings`, `cargo test --workspace` (WSL); the tray app with clippy for windows-gnu. Not run: the tray app's window, a real keychain.
-## Wire types out of ui.h (2026-12-05, refactor/wire-types)
+## Wire types out of ui.h (2026-12-05, merged into dev 2026-12-05)
 
 - **Moved, no behaviour change:** the data each message carries (`ui_stats_t` ... `ui_shortcut_t`,
   `CAP_*`, `UI_ACT_*`, `UI_CI_*` and the other enums and size macros) left `ui.h` for
@@ -289,7 +320,7 @@ Step A of the third architecture pass (`git log --oneline dev..refactor/config-s
   simulator renders (24: 12 views x states all/offline, `BUREAU_CLOCK=9:41`) base a2643f9 against the
   branch, all identical; `idf.py build` clean. Not flashed.
 
-## The action ledger (2026-12-05, refactor/action-ledger)
+## The action ledger (2026-12-05, merged into dev 2026-12-05)
 
 - **Moved:** every action but a light's is sent through `ui_actions_send()` (`ui_actions.c`, pure,
   the model's clock), which records it until the `action_result` with the same kind and id settles
@@ -318,7 +349,7 @@ Step A of the third architecture pass (`git log --oneline dev..refactor/config-s
   differ are the GitHub answer now toasted (`ok`, `fail`) and a media refusal for an action never
   sent no longer toasted. Not flashed.
 
-## Screen state behind a seam (2026-12-05, refactor/screen-state)
+## Screen state behind a seam (2026-12-05, merged into dev 2026-12-05)
 
 - **Moved, no behaviour change:** the rules for do not disturb (the night schedule and the moon
   button's override until the night starts or ends), focus sessions, screen sleep (sleep with the
@@ -341,7 +372,7 @@ Step A of the third architecture pass (`git log --oneline dev..refactor/config-s
   disturb, Standby, idle-off, brightness, off at night, sleep with the computer, update, "Allow?"
   and Claude alert cases, `BUREAU_CLOCK=9:41`/`23:30`) base 2724b4a against the branch, all
   identical. Not flashed.
-## Rust companion M4 step 7: the Python companion removed (2026-12-05, feat/m4-remove-python)
+## Rust companion M4 step 7: the Python companion removed (2026-12-05, merged into dev 2026-12-05)
 
 `companion/` (the Python companion, version 0.1.0), `companion-rs/tools/golden/record.py` and the parity test `bureau-mock-board/tests/parity.rs` are deleted; `git ls-files '*.py'` is empty. Python remains only inside the ESP-IDF CI jobs and firmware signing (`firmware/tools/signing.sh`), and as inline `python3 -c` JSON filters in two WSL helper scripts (`companion-rs/app/win-build.sh`, `companion-rs/scripts/win-test.sh`).
 
@@ -353,7 +384,7 @@ Step A of the third architecture pass (`git log --oneline dev..refactor/config-s
 | `tray` | `Bureau.exe` (Tauri tray app) | |
 | `autostart` | tray setting "Start at login" and the installer's login item | no CLI command |
 | `set-token`, `set-stm-key`, `set-transit-key`, `set-github-token`, `set-govee-key` | settings window secret door; `BUREAU_*` environment variables | same keychain entries |
-| feeds stats, media, lyrics, transit (STM and Transit app), github, countdowns, uptime, lights (Govee LAN, BLE, cloud scenes), claude (and omp) | `impl Feed` in `bureau-core`/`bureau-providers` | Govee cloud scenes were the one gap, ported first (branch `feat/m4-govee-scenes`) |
+| feeds stats, media, lyrics, transit (STM and Transit app), github, countdowns, uptime, lights (Govee LAN, BLE, cloud scenes), claude (and omp) | `impl Feed` in `bureau-core`/`bureau-providers` | Govee cloud scenes were the one gap, ported first |
 | Apple Home lights, macOS and Linux providers | none yet | M2 and M3 (ADR 0005); there is no supported companion for macOS or Linux until then (accepted) |
 | Inno Setup installer, PyInstaller | NSIS installer (`companion-rs/installer`) | the installer migrates an installed Python app (`migrate check/apply/cleanup`, `rollback`); kept |
 | Python mock board | `bureau-mock-board` | the parity test (Python and Rust boards agreeing over a corpus) passed before it was deleted; `tests/fixtures.rs` is the twin of `test_fixtures.py` and keeps `TOLERATED` |
@@ -364,20 +395,20 @@ Step A of the third architecture pass (`git log --oneline dev..refactor/config-s
 - `THIRD_PARTY_NOTICES.md` no longer lists the PyInstaller bundle.
 - Not run in this step: CI (minutes are counted), anything on a board.
 
-## Rust companion M4 security review fixes (2026-12-05, feat/m4-security-fixes)
+## Rust companion M4 security review fixes (2026-12-05, merged into dev 2026-12-05)
 
 - **Fixed:** `govee-scan --add` ids fit the board's 23 bytes with their `-2` suffix, and a write that `lights()` would leave a new light out of is refused instead of reported as added; the Bluetooth scan folds advertisements by address as they arrive (`merge_heard`, 1024 addresses) so a busy radio can't crowd out a light's named scan response; every config.toml writer (settings, hide/show, layout, `govee-scan --add`) takes an OS file lock `config.toml.lock` beside the file, waits up to 5 s and then says the file is busy; the track's album is clipped and cleaned, and lyric lines read back from the cache are cleaned; the unverified-TLS source guard also walks `app/src-tauri`; the mock board's and `Identity::write`'s temporary files are private and not predictable.
 - **Known trade-off (calendar redirects):** the calendar door judges redirect hops by IP literal and `localhost` only; a name that resolves to an internal address is not caught. The uptime door's check needs `build_pinned_client`, which bypasses the system proxy (a proxy would resolve the name itself), and calendar feeds must keep honouring the proxy like the other internet doors, so the check was not copied. A calendar address the person gave is trusted not to send their companion to the router by a DNS trick; the reply is capped and parsed as a calendar, and nothing of ours is sent.
 
-## Rust companion M4, steps 2-4: the commands still missing (2026-12-05, feat/m4-commands)
+## Rust companion M4, steps 2-4: the commands still missing (2026-12-05, merged into dev 2026-12-05)
 
-- **Ported** (one commit each, `git log --oneline 4ffe9df..HEAD`): `screenshot` and `perf` (`debug.rs`, over `BoardHttp`, so the pinned certificate, no proxy, no redirect; the screenshot is always PNG for a `.png` name, there is no Pillow fallback); `claude-setup [--write] [--remove] [--settings P]` and `omp-setup [--write] [--remove]` (`claude_setup.rs`, `omp_setup.rs`; same merge rules as Python, a backup before every write, atomic replace, refuses a settings.json that is not a JSON object, never follows a linked spool folder; the commands written are the path of the running `bureau-cli`); `transit-find` (`transit_find.rs`, 2 counted calls through `TransitApp::get`); `govee-scan [--add]` (`govee_setup.rs`, `govee::scan_lan`); `init` (`init.rs`, never overwrites); `doctor` warnings and a hooks section (`doctor_warnings.rs`, `bureau_providers::sysinfo`).
+- **Ported** (one commit each): `screenshot` and `perf` (`debug.rs`, over `BoardHttp`, so the pinned certificate, no proxy, no redirect; the screenshot is always PNG for a `.png` name, there is no Pillow fallback); `claude-setup [--write] [--remove] [--settings P]` and `omp-setup [--write] [--remove]` (`claude_setup.rs`, `omp_setup.rs`; same merge rules as Python, a backup before every write, atomic replace, refuses a settings.json that is not a JSON object, never follows a linked spool folder; the commands written are the path of the running `bureau-cli`); `transit-find` (`transit_find.rs`, 2 counted calls through `TransitApp::get`); `govee-scan [--add]` (`govee_setup.rs`, `govee::scan_lan`); `init` (`init.rs`, never overwrites); `doctor` warnings and a hooks section (`doctor_warnings.rs`, `bureau_providers::sysinfo`).
 - **Covered by the tray app, not ported as CLI commands:** `autostart` (a tray setting), `set-*-key` (`set-token`, `set-stm-key`, `set-transit-key`, `set-github-token`, `set-govee-key`: the settings window's secret door; the keychain entries are the ones Python wrote) and `tray` (`Bureau.exe` is the tray app). `govee-scan --ble` is accepted and says Bluetooth scanning is not in this build yet (M4 step 1 owns it).
 - **Doctor warnings (issue #10):** two companions (companion.lock is held and two or more programs named `Bureau.exe`/`bureau.exe`/`bureau` run besides doctor itself; `bureau-cli.exe`, which the hooks start, is not counted), the board's last saved `diag` below -67 dBm (with how long ago it was reported), and multicast leaving through a VPN-looking adapter (Windows: `GetBestInterface` for 239.255.255.250, then the adapter's name and type; Linux: `/proc/net/route`) while a Govee light is configured by device id (a light with an `ip` is never scanned for). Bureau's own scan goes out of each home-network address, so the VPN warning says lights are normally still found and what to do if one is not. Doctor also prints the board's last report (as Python's did) and the Claude Code hooks installed in settings.json. All three decisions are plain functions with tests; the Windows API calls compile (clippy windows-gnu) but were not run here.
 - **Differences from Python, on purpose:** the hook commands run `bureau-cli` itself, not `python -P -m bureau` (a Python-style command already in settings.json is recognised and rewritten); `claude-setup` hooks the seven events Python hooks (not `SubagentStop`); JSON integers beyond 64 bits in settings.json are not kept exactly; `govee-scan` needs port 4002 to itself (a running companion holds it, and it says so instead of finding nothing) and ignores answers from outside the home network, like the companion; `init` on an existing config says so; the `omp` extension names its program `PROGRAM` and runs it without a shell.
 - Checked: fmt, clippy `-D warnings` (Linux and windows-gnu), `cargo test --workspace`, `cargo test -p bureau-cli -- --include-ignored` (against the Python mock board). Not run: anything against the real board, the real Transit API or the real lights; the Windows-only `sysinfo` calls; `govee-scan` on a real network.
 
-## Rust companion M4: Govee cloud scenes (2026-12-05, feat/m4-govee-scenes)
+## Rust companion M4: Govee cloud scenes (2026-12-05, merged into dev 2026-12-05)
 
 The last Python feature with no Rust equivalent (found while taking inventory for step 7; the 2026-12-03 spec puts "cloud scenes" in scope).
 
@@ -407,7 +438,7 @@ Measured with `scripts/measure-companion.ps1` on the development PC (release win
 
 ## Rust companion stage D: lights, Claude, Transit, STM, GitHub, uptime, secrets audit (2026-12-04, dev)
 
-- What it built, one task per commit (`git log --oneline 25cd11e..HEAD`): **D1** the `[[lights]]` model, the `light` action and the `lights` feed (`LightKind` trait; Python's config and answers); **D2** Govee LAN (multicast scan from every home-network address, status listener, unicast control on 4003); **D3** the Claude tracker, `claude-hook`, `claude-statusline [--then]` and the flash lights, writing the files the Python companion writes; **D4** "Show on PC" (find the terminal window from the pids the hook recorded, raise it); **D5** the Transit app source on a monthly call budget (`transit-app-state.json`, with a lock); **D6** STM metro status and bus departures (GTFS-realtime); **D7** the GitHub feed (contributions, open work, CI, ETag, rate-limit holds); **D8** the website uptime checks of the Agenda tab; **D9** the secrets audit.
+- What it built, one task per commit: **D1** the `[[lights]]` model, the `light` action and the `lights` feed (`LightKind` trait; Python's config and answers); **D2** Govee LAN (multicast scan from every home-network address, status listener, unicast control on 4003); **D3** the Claude tracker, `claude-hook`, `claude-statusline [--then]` and the flash lights, writing the files the Python companion writes; **D4** "Show on PC" (find the terminal window from the pids the hook recorded, raise it); **D5** the Transit app source on a monthly call budget (`transit-app-state.json`, with a lock); **D6** STM metro status and bus departures (GTFS-realtime); **D7** the GitHub feed (contributions, open work, CI, ETag, rate-limit holds); **D8** the website uptime checks of the Agenda tab; **D9** the secrets audit.
 - **D8 decision: match Python.** `common/uptime.py` is the Agenda tab's website checker, not the PC's own uptime, so that is what the `uptime` message carries (`[[sites]]`, up/down/error, 6 sites, 5 redirects). No `GetTickCount64`.
 - **D9, the secrets audit.** Every secret of `SECRETS` gets a made-up value, and so does the key inside an uptime address; each is searched for as is, percent-encoded, hex, JSON-escaped and as base64 at every alignment. `bureau-runtime/src/secrets_audit.rs` runs each feed (Transit app, STM, GitHub, uptime, lights) in a real session against an in-process fake board, under the program's own logging filter at TRACE for every target, against loopback servers that answer 200, 401, 500, a redirect, and a reply that echoes the credential; the log and what reached the board must hold none (credentials come from an in-memory keychain). `tests/secrets_never_appear.rs` starts `bureau doctor` and `bureau run` as processes with every secret in the environment and `RUST_LOG=trace`. A control logs each form on purpose and expects it found; a test fails if a secret is added to `SECRETS` with no fake. Adding a secret, a feed or a log line that carries one is now caught by the build.
 - Libraries added in this stage: `prost` (GTFS-realtime messages by derive, no protoc), `socket2` (Govee's multicast and exclusive listener), `jiff` (local time and zones; the tzdb is bundled on Windows only), `url` (`redact_url`, `hostname`, the redirect guard), `html-escape` (`strip_html` entities), `governor` (the per-light and agent rate limits), `serde` with derive and `toml` in `bureau-providers` (typed replies and config), and more `windows` features (job objects for the program launcher, window focus). Stage C's `hickory-proto`, `reqwest` and `base64` serve it too. Several came as replacements for hand-written code, each with its deliberate differences from Python written in its commit: typed `serde` replies instead of walking a `Value` (`lenient.rs` keeps the old forgiveness; a repeated key is now an error); `jiff` for the calendar (Python's naive wall-clock arithmetic is kept, so the golden hours test is unchanged); `html-escape` (a `<` that cannot start a tag is text; a numeric reference that is not a character stays as typed); `url::Url` in `redact_url`; `governor` for the tap and `show` buckets (it only consumes, so a tap the stuck-worker gate refuses has spent a token). Kept hand-written on purpose: `actions::RateLimiter` (peek before the gate, record after; a sliding window) and `throttle::WarnBudget` (a "suppressed N more" summary).
@@ -459,7 +490,8 @@ code, the security pass's version was kept, so some items below did not land as 
 
 - **Web side:** on port 80 `/update*` run the Host check (421 before any token), which stops a
   DNS-rebinding page from pausing its computer's address; a plaintext companion must reach the
-  board by its IP, `<hostname>` or `<hostname>.local`. Over TLS any name works (the certificate
+  board by its IP, `<hostname>` or `<hostname>.local`. (Port 80 serves no `/update*` since
+  2026-12-11.) Over TLS any name works (the certificate
   already stops a rebinding page). LRU purge is off: each
   listener has one spare socket and, when it fills, closes its oldest socket that hasn't signed
   in, never the companion's (18 of 20 lwIP sockets). The route data lives in `hub_routes.c` and
@@ -490,8 +522,7 @@ code, the security pass's version was kept, so some items below did not land as 
 
 Checks after the last edit: companion `pytest` 717 passed, 18 skipped, 1 xpassed (Windows);
 `firmware/tests/build.sh` all pass (hub 2,398,415, model 577, fixtures 54 files / 988,
-ota_consent 60, agents 84, weather 41, the rest unchanged); `idf.py build` no warnings, image
-1,866,976 B, DIRAM 151,702 used / 190,058 free; `asan_sweep.sh` 120 renders, 0 failed, plus the
+ota_consent 60, agents 84, weather 41, the rest unchanged); `idf.py build` no warnings; `asan_sweep.sh` 120 renders, 0 failed, plus the
 `unknown` state and weather/accent cases under ASan; 96 standard renders byte-identical to
 4b0d61a (the changes only show with missing data); `unknown` renders inspected.
 
@@ -510,7 +541,8 @@ The High and Medium findings of `docs/REVIEW_2026-12-02.md`, one commit each. No
   code; no checkout keeps credentials; `firmware/dependencies.lock` is committed. **Owner step:**
   limit the `signing` environment to `main` and move `BUREAU_SIGNING_KEY` into it.
 - **Pairing (M3):** with a board certificate saved, `bureau pair` refuses to go without TLS
-  unless `--plaintext` is given (which forgets the certificate).
+  unless `--plaintext` is given (which forgets the certificate). (Python companion; the Rust
+  `bureau pair` has no `--plaintext`.)
 - **Port 80 routes (M4):** each listener's `max_uri_handlers` comes from the route table (9 on
   :80 with shopping, 6 on :443), a failed registration is logged, and `/ws` is gated by its own row.
 - **All apps (M5):** the sheet adds columns when two rows aren't enough: 11 apps are 6 + 5 with
@@ -527,7 +559,7 @@ The High and Medium findings of `docs/REVIEW_2026-12-02.md`, one commit each. No
   `licenses/` (Start-menu entry); THIRD_PARTY_NOTICES has an installer section and `board_7.c`.
 
 Checks after the last edit: companion `pytest` 688 passed, 18 skipped, 1 xpassed (Windows);
-`idf.py build` with no warnings, image 1,863,808 B, DIRAM 151,574 used / 190,186 free;
+`idf.py build` with no warnings;
 `asan_sweep.sh` 120 renders, 0 failed; All apps rendered with 11, 10 and 4 apps. The firmware
 host tests were not re-run: none of the changed firmware files is built by them. CI on the PR
 (run 46903177090): every job that ran passed; signing and the installer were skipped as designed.
@@ -569,8 +601,8 @@ docs/WSS_PLAN.md phases 1 to 5; ADR 0003.
   first start after Wi-Fi is up, DER in NVS (`tls_key`, `tls_crt`, one write per identity),
   fingerprint in Settings > Computer and under the pairing code, "New identity" (forget + restart).
   `CONFIG_MBEDTLS_X509_CREATE_C` / `CRT_WRITE_C` on.
-- **HTTPS on 443** (`hub_server.c`, esp_https_server): `/ws`, `/update*`, `/debug/*`; port 80 keeps
-  the shopping page and, until phase 6, the old paths. mDNS TXT `tls=443`. Two server tasks now
+- **HTTPS on 443** (`hub_server.c`, esp_https_server): `/ws`, `/update*`, `/debug/*`; port 80 kept
+  the shopping page and, until phase 6 (2026-12-11), the old paths. mDNS TXT `tls=443`. Two server tasks now
   reach the session, so every call into it from `hub_server.c` takes one recursive mutex (the
   session itself is unchanged, ADR 0001 still holds for it); sockets are written from their own
   server's task (an fd -> server table set in open_fn / close_fn). `ota_ask_init()` sets up once;
@@ -587,11 +619,8 @@ skipped (24 new TLS tests, identities made per test, none committed); `asan_swee
 renders, 0 failed; simulator renders of the pairing screen and Settings > Computer (with and
 without an identity); `idf.py build` with no warnings.
 
-| Build (ESP-IDF 6.1.1) | Image | Flash code | DIRAM used / free |
-| --- | --- | --- | --- |
-| Before (0.2.8021) | 1,846,070 B | 1,239,092 B | 149,422 / 192,338 |
-| + identity and UI | 1,855,946 B | 1,247,704 B | 150,670 / 191,090 |
-| + HTTPS server | 1,862,630 B | 1,252,932 B | 151,278 / 190,482 |
+Size: the identity, its UI and the HTTPS server added about 16.6 KB of image and 1.9 KB of
+DIRAM.
 
 **Not verified on the board**: key generation time on the S3 (logged at start), the handshake
 time (must stay well inside the 5 s offline rule on reconnect), runtime internal heap with the
@@ -610,8 +639,7 @@ PROTOCOL.md "Debug pages", docs/SECURITY.md. Idea from Desk Hub (MIT), code writ
 Verified: host tests (`test_hub` gate / BMP header / perf JSON, new `test_perf`, `test_settings`),
 companion tests against a fake board (BMP to PNG checked pixel by pixel), simulator render of
 Settings > Computer with the switch off and on, `idf.py build` with the new files. Size: image
-1,835,186 B (+4.6 KB), DIRAM 148,318 used / 193,442 free (+608 B, all `.bss`/`.data`; no new
-`IRAM_ATTR`).
++4.6 KB, DIRAM +608 B (all `.bss`/`.data`; no new `IRAM_ATTR`).
 
 **Not verified on the board:** that the frame buffer pointer from `esp_lcd_rgb_panel_get_frame_buffer`
 holds the picture as LVGL wrote it (byte order, no bounce-buffer surprise), that streaming 768 KB
@@ -731,20 +759,8 @@ Not run on the board: host tests, simulator renders and ESP-IDF 6.1.1 builds onl
 - For the board: the next image installed reports `0.2.8005` or later. After that, an image
   built before this change (0.2.0, 0.2.1) is refused without `bureau update --force`.
 
-**CI (#3): rewritten, and refused by the account**
-- `ci.yml` uses GitHub's own runners, runs by itself on pull requests and pushes to `main`
-  (only the half whose files changed; docs alone start nothing) and by hand on any branch
-  with a tick box per half (companion, firmware, signed profile, macOS), builds with the ESP-IDF 6.1.1 image,
-  checks the image's version against the commit, and installs with `uv sync --locked`. The
-  preview and the sanitizer sweep share one job.
-- It has still never completed a run. Run 46427226296 (on `claude/codebase-setup-qbl660`) ended in two seconds
-  with GitHub's own message: "The job was not started because recent account payments have
-  failed or your spending limit needs to be increased" (Settings > Billing & plans). That
-  is for the account's owner to sort out; nothing in the repository can.
-- Until then, what CI would run was run here instead: from a clean clone, the companion's
-  steps, `firmware/tests/build.sh`, the simulator build, the preview and `asan_sweep.sh`;
-  and both firmware builds with a native ESP-IDF 6.1.1 (the image's version). Not run:
-  Windows and macOS, and the builds inside the Docker image itself.
+**CI (#3)**: `ci.yml` moved to GitHub's own runners; the account's billing refused its jobs at
+first, and the first complete runs came on 2026-12-01. How CI runs today is in AGENTS.md.
 
 **Tooling**
 - The cloud environment's setup script installed ESP-IDF 5.5, which cannot build this
@@ -754,11 +770,6 @@ Not run on the board: host tests, simulator renders and ESP-IDF 6.1.1 builds onl
 Checks after the last edit: companion `pytest` 436 passed, 18 skipped (Linux);
 `firmware/tests/build.sh` nine programs pass (model 429, security 376,708 checks);
 `asan_sweep.sh` 120 renders, 0 failed; `idf.py build` with no warnings.
-
-| Build (ESP-IDF 6.1.1) | Image | Flash code | DIRAM used / free |
-| --- | --- | --- | --- |
-| After the pass (0.2.8005) | 1,830,544 B | 1,225,796 B | 147,710 / 194,050 |
-| Signed-update profile | 1,900,544 B | | |
 
 ## Architecture pass (2026-11-29, merged as PR #18)
 
@@ -823,11 +834,6 @@ Checks after the last edit: companion `pytest` 433 passed, 16 skipped;
 checks); 431 simulator renders byte-identical to the build before the pass (every view and
 state, the light / agent / site / music options, scripted sequences); `asan_sweep.sh` 120
 renders, 0 failed; `idf.py build` with no warnings.
-
-| Build | Image | Flash code | DIRAM used / free |
-| --- | --- | --- | --- |
-| Before (0.2.1, `cb73591`) | 1,829,690 B | 1,225,336 B | 150,254 / 191,506 |
-| After the pass | 1,830,450 B | 1,225,696 B | 147,710 / 194,050 |
 
 Found by the new model test, not caused by the pass: if the player stops accepting seeks
 while a seek is pending, the position shown stays at the asked-for value until the next
@@ -923,7 +929,7 @@ the overnight run (#4).
 
 Checks after the last edit: companion `pytest` 280 passed, 16 skipped; `firmware/tests/build.sh`
 2,376,679 hub + 376,687 security + 66 shopping + 139,629 layout + 16 settings checks; simulator
-builds (`-Wall -Wextra`); ESP-IDF build 0 warnings, image 1,815,408 B (7 MB slot, 75 % free).
+builds (`-Wall -Wextra`); ESP-IDF build 0 warnings.
 
 **Firmware**
 - The WebSocket's Origin/Host check never ran: ESP-IDF doesn't call a WebSocket URI handler for
@@ -988,13 +994,14 @@ builds (`-Wall -Wextra`); ESP-IDF build 0 warnings, image 1,815,408 B (7 MB slot
   note says how to open Standby.
 - `.gitattributes` keeps `*.sh` LF (a Windows checkout broke `tests/build.sh` and `sim/build.sh`
   under WSL).
-- CI has not run since 2026-11-25: its Blacksmith runners need an organisation (#3).
-  (2026-11-30: on GitHub's runners now, but the account refuses the jobs; see the top.)
 
 Not done on purpose, hardware-gated: panel pixel clock while dark (#8), a `screen` message so
 the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
 
 ## Completed
+
+Older work, kept as history. Companion items here describe the Python companion (`companion/`,
+removed 2026-12-05, ADR 0005); their Rust equivalents are in the M4 inventory above.
 
 **Security and reliability (firmware)**
 - JSON nesting depth bounded before parsing (an unauthenticated client could overflow
@@ -1019,14 +1026,9 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
 - On-screen Wi-Fi: up to 5 saved networks (`wifi_store.c`, NVS, never logged), tried in
   range by last success then RSSI, menuconfig network last; set-up screen (scan, keyboard,
   connecting/failure states) from Settings > Wi-Fi and by itself after 30 s without a network.
-- Companion `bureau autostart --enable/--disable/--status` (LaunchAgent / HKCU Run with
-  pythonw / systemd user unit; no admin; `--tray` starts the tray).
-- Companion tray icon (`bureau tray`, pystray; asyncio in a worker thread), one-companion lock
-  (`single_instance.py`, also taken by `bureau run`), ask-first self-update from GitHub Releases
-  (`selfupdate.py`, `bureau self-update`), Windows installer (`companion/release`: PyInstaller +
-  Inno Setup). Verified: unit tests, PyInstaller build and `bureau-cli.exe doctor`. Not verified:
-  the setup .exe itself (needs Inno Setup), a real tray session, an update against a real release
-  (none exist yet), macOS packaging. Unsigned exe: SmartScreen will warn.
+- The Python companion's autostart, tray icon, one-companion lock, ask-first self-update and
+  PyInstaller/Inno Setup installer: replaced by the Rust tray app (`Bureau.exe`, "Start at
+  login"), `bureau-runtime`'s lock, `bureau self-update` and the NSIS installer.
 - OTA: Bureau project-name check, streamed erase, stall abort, image confirmed only after
   Wi-Fi + server up for 30 s (rollback enabled). Refuses an image with a lower version than
   the running firmware (400) unless `bureau update --force`. Since 2026-11-30 the version's
@@ -1105,8 +1107,7 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
   real colour. Simulator: `BUREAU_LIGHTS=color|color6|color8|colorlink`, `BUREAU_SEQ`
   tokens `colors:N`, `shows:RRGGBB`, `white:K`; renders checked in all three themes
   (sheet, 8 scenes of 23 bytes, colours only, unknown colour, unreachable, offline, empty).
-  `asan_sweep.sh` now covers these (120 renders, 0 failed). `idf.py build` OK (DIRAM
-  191.5 KB free). On the board 2026-11-28: Wi-Fi OTA failed at -65 dBm (connection reset,
+  `asan_sweep.sh` now covers these (120 renders, 0 failed). `idf.py build` OK. On the board 2026-11-28: Wi-Fi OTA failed at -65 dBm (connection reset,
   not installed); USB flash (COM8, NVS kept) boots, `reset_reason` "usb", companion
   reconnects. Of the 5 configured Govee lights only `desk` (H6046) is in the account behind
   the API key, so only it gets scenes; the others get colours only.
@@ -1188,7 +1189,7 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
 - 16 MB flash (ESP32-S3N16R8 detected on the board; schematic V1.2 shows N8R8, docs/BOARD.md
   covers 8 MB units): two 7 MB OTA slots in `partitions.csv`.
 - ESP-IDF 6.1: cJSON comes from `espressif/cjson`; the RGB panel config uses
-  `in/out_color_format` instead of `bits_per_pixel`. 0 warnings, image 1,830,816 B.
+  `in/out_color_format` instead of `bits_per_pixel`. 0 warnings.
 - First flash on the board (2026-11-27): boots, GT911 at 0x5d, Wi-Fi up. The demo firmware had
   USB_SEL high (USB port dead); after one flash over UART1 the USB port enumerates.
 - No RTC: the PCF85063A driver and its host tests were removed; `board_rtc_get/set()` return
@@ -1236,9 +1237,9 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
   (`ui_chip_*`), brightness fill slider (`ui_fill_slider*`), request tracker with timeouts
   (`ui_req_*`, used by Lights and Shortcuts), scroll pile (`ui_scroller`, `ui_scroll_pile`);
   the page-local copies are gone. Verified pixel-identical on 83 simulator renders.
-- Battery groundwork: `board_power_get()` (`board_7.c`, "not present" on this board);
-  Home shows level / charging right of the dock only when a battery is reported
-  (simulator: `BUREAU_BATTERY=57,charging`). The backlight is on/off only (docs/HARDWARE.md).
+- No battery sense on this board: `board_power_get()` (`board_7.c`) reports none, so Home's
+  battery indicator is never shown here; it stays behind `BOARD_CAP_BATTERY_LEVEL` (simulator:
+  `BUREAU_BATTERY=57,charging`). The backlight is on/off only (docs/HARDWARE.md).
 
 **Do not disturb and morning summary (firmware, board-side, no protocol change)**
 - Do not disturb: Settings > Screen & clock > Do not disturb (Off / On / At night, reusing
@@ -1281,68 +1282,44 @@ the companion holds covers while dark (#7), Wi-Fi power save while dark (#9).
 - Page: 243 objects (both forecast views are built; the weather icons are most of it),
   built when first opened. Simulator: tab `weather`, `BUREAU_WXDATA=none|current|extreme`;
   `BUREAU_TAP=726,32` picks 7 days.
-- ESP-IDF 6.1.1 build: image 1,823,934 B, DIRAM 145,614 used / 196,146 free. The first
-  version (two strips) ran on the board 2026-11-28; the charts haven't yet.
+- The first version (two strips) ran on the board 2026-11-28; the charts haven't yet.
 
-## Test results (2026-11-25, this container)
+## LVGL object counts (simulator, 2026-11-25)
 
-| Check | Result |
-|---|---|
-| `companion: uv run pytest -q` | 136 passed |
-| `firmware/tests/build.sh` (ASan/UBSan, fuzzing) | 1,935,415 hub + 227,030 security + 66 shopping + 139,629 layout checks pass |
-| `firmware/sim/build.sh` (incl. `test_shopping`) | builds with `-Wall -Wextra`, tests pass |
-| ASan simulator sweep: 14 views × {all, offline, bare}, FR; 83-render reference set | clean |
-| ASan sweep with morning summary (both faces, stale, long titles, empty, offline/online/theme/language sequence) and do not disturb (5 views, night override tap, settings): 162 renders | clean |
-| Pixel diff before/after do not disturb + morning summary (130 renders: Home ×3 themes × 4 states, every page, Settings, Standby ×2 faces ×3 themes, night, Claude) | only the moon button (48×48 at 736,408) on Home, and Standby inside 6:00–10:00 (morning summary); Standby with `SET_MORNING` off: 0 px |
-| ASan random sweep (`BUREAU_SEQ`: 1,100 runs of random page orders, theme / language switches with some pages built, offline / online, taps) | clean |
-| Pixel diff before/after the UI refactor + lazy pages (83 renders, `compare -metric AE`) | 0 px (the battery render differs on purpose) |
-| ESP-IDF v6.1 `idf.py build` (esp32s3) | 0 warnings |
-
-## Performance baselines (static, from `idf.py size`)
-
-| Build | Image | DIRAM used / free |
-|---|---|---|
-| Before this work (f0b8463) | 1,622,923 B | 133,231 / 208,529 |
-| Before lazy pages (10c7685) | 1,724,495 B | 147,487 / 194,273 |
-| Lazy pages (c64ed8e) | 1,726,599 B (+2 KB) | 147,503 / 194,257 |
-| Now (do not disturb + morning summary) | 1,733,731 B (+7.1 KB) | 147,935 / 193,825 |
-
-OTA slot is 7 MB. LVGL object counts (simulator, everything connected):
+Everything connected (sizes: "Baseline" at the top):
 237 on screen at boot (Home 151 incl. the moon button + dock/sheet; was 1,085 with every page built), 1,087 with
 every page opened. Per page: System 62 (112 in Performance mode), Music 50, Shortcuts 74,
 Lights 97, Shopping 68 (192 with 40 items), Transit 123, Agenda 116, GitHub 74, Claude 88,
 Settings 101, Standby 24–47, 79–89 with the morning summary (top layer, only while shown). Offline boot: 227.
 
 Not measured (needs hardware): frame time of page/sheet transitions, touch latency,
-heap/PSRAM at runtime, largest free block, task stack high-water marks, boot and
-reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
+heap/PSRAM at runtime over hours, boot and reconnect time (see "Board tests owed").
 
 ## Known issues and technical debt
 
-- CI runs (first complete runs 2026-12-01, automatically on pull requests and pushes to `main`).
-- Port 80 is plaintext for the shopping page only (WSS plan phase 6 done 2026-12-11,
-  fix/firmware-security): `/ws`, `/update*`, `/debug/*` there get `403`; a companion paired before
-  TLS must pair again. The plan's "Encrypted connections only" switch and `426` were not built:
+- Port 80 is plaintext for the phone's shopping page only (WSS plan phase 6, merged into dev
+  2026-12-12): `/ws`, `/update*`, `/debug/*` there get `403`; a companion paired before TLS must
+  pair again. The shopping page over HTTPS is issue #15's later phase. The plan's "Encrypted connections only" switch and `426` were not built:
   the refusal is unconditional.
 - Pairing trusts on first use: an active attacker during the two-minute window is caught only by
-  the person comparing fingerprints (a PAKE would close it; WSS plan, "Later").
+  the person comparing fingerprints (a PAKE would close it; WSS plan, "Later"; #15).
 - Govee LAN is unauthenticated: a LAN host that silences a light can claim its address.
 - Developer builds are unsigned; release images are signed once the `BUREAU_SIGNING_KEY` secret
   exists. The signed-update profile is untested on hardware (docs/SECURITY.md lists the bench test).
 - Physical access: NVS (Wi-Fi passwords, tokens) is not encrypted; no Secure Boot.
 - Hidden-SSID networks can't be added on screen (only via the menuconfig network).
-  The keyboard is QWERTY with digits on the first layer (no AZERTY layout).
+  The keyboard is QWERTY with digits on the first layer (no AZERTY layout). (#13)
 - Wi-Fi auto-connect, pairing over a real socket and the set-up screens on the panel are
   verified in host tests / simulator only.
 - Calendar URLs stored in plain text in `config.toml` (mode 600, warning if readable).
-- Morning window fixed at 6:00–10:00 (on/off only).
+- Morning window fixed at 6:00–10:00 (on/off only) (#14).
 - Do not disturb's night override is not saved: a restart during the night goes back to the
   schedule. The morning agenda card shows at most 3 events and drops the third when it has
   to fit a "TOMORROW" heading (digital face).
 - Pages, once opened, stay built until the next theme change (no idle eviction).
-  Worst case is the old all-built count (~1,090 objects).
-- The battery indicator and the lazy first-open of a page are unmeasured on hardware
-  (first-open build time on the ESP32-S3 is a few LVGL object creations, not profiled).
+  Worst case is the old all-built count (~1,090 objects) (#14).
+- The lazy first-open of a page is unmeasured on hardware (first-open build time on the
+  ESP32-S3 is a few LVGL object creations, not profiled).
 
 ## Architectural decisions
 
@@ -1351,11 +1328,3 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 - Themes swap tokens and rebuild pages from the shared model (`g_ui`); pages never hold
   colours or strings across a rebuild.
 - Artwork colour extraction happens on the companion, not the ESP32.
-
-## Remaining hardware validation
-
-Display performance and tearing during transitions, touch accuracy and gesture conflicts
-(sliders vs page swipes), Standby/sleep/wake behaviour, OTA update + rollback end to end,
-long-running heap stability, Wi-Fi reconnection after router restart, night-mode legibility.
-Done on 2026-11-27: USB flashing, Wi-Fi OTA, boot, sign-in, two companions, weak-Wi-Fi recovery (see
-"On the board" above).

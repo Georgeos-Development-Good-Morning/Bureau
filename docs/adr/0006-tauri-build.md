@@ -1,7 +1,7 @@
 # 0006: How the tray app is built
 
 Date: 2026-12-04 (result of the M1 spike, Task 2; details and numbers in
-`companion-rs/spikes/tauri-gnu/FINDINGS.md`).
+`companion-rs/spikes/archive/tauri-gnu/FINDINGS.md`).
 
 ## Result of the spike
 

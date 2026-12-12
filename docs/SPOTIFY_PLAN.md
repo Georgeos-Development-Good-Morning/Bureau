@@ -2,6 +2,12 @@
 
 Status: not started (written 2026-11-28).
 
+Note (2026-12-12): the companion steps below name files of the Python companion, removed on
+2026-12-05 (ADR 0005). In the Rust companion they become an integration in
+`companion-rs/crates/bureau-providers/src/integration/`, a section reader in
+`bureau-core/src/config/`, and checks in the Rust mock board
+(`companion-rs/crates/bureau-mock-board/src/checks.rs`); AGENTS.md says where each part goes.
+
 ## Goal
 
 Browse your Spotify playlists, liked songs and recently played on the board's Music
