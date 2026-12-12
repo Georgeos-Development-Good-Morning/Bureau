@@ -633,12 +633,19 @@ mod tests {
         for i in &ids {
             answers.push(act(&h, &format!("{i}:hide")).await);
         }
+        // The exact allowance (16, then one a second) is pinned with a fake clock in
+        // `hide_and_show_writes_hold_a_burst_of_16_then_one_a_second`. Here, on the real clock, a
+        // loaded machine can take over a second for these writes and earn one more each second:
+        // so only "the handler is held back by it" is checked.
         assert!(answers[..16].iter().all(Result::is_ok), "{answers:?}");
+        let too_soon = Err(ActionError::new("too soon"));
         assert!(
-            answers[16..]
-                .iter()
-                .all(|a| *a == Err(ActionError::new("too soon"))),
-            "the 17th write within the second: {answers:?}"
+            answers[16..].iter().all(|a| a.is_ok() || *a == too_soon),
+            "{answers:?}"
+        );
+        assert!(
+            answers[16..].contains(&too_soon),
+            "writes past the burst are refused: {answers:?}"
         );
         // hiding again changes nothing, writes nothing, and is not refused
         assert_eq!(act(&h, "l0:hide").await, Ok(()));
