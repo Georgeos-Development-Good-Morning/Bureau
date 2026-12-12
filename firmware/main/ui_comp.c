@@ -965,34 +965,6 @@ void ui_eq_run(ui_eq_t *eq, bool on)
 }
 
 // ---- weather --------------------------------------------------------------------------------
-int ui_wx_kind(int code)
-{
-    if (code < 0 || code > 99) return UI_WX_UNKNOWN;
-    if (code <= 1) return UI_WX_CLEAR;
-    if (code == 2) return UI_WX_PARTLY;
-    if (code == 3) return UI_WX_CLOUDY;
-    if (code <= 48) return UI_WX_FOG;
-    if (code <= 57) return UI_WX_DRIZZLE;
-    if (code <= 67) return UI_WX_RAIN;
-    if (code <= 77) return UI_WX_SNOW;
-    if (code <= 82) return UI_WX_RAIN;  // rain showers
-    if (code <= 86) return UI_WX_SNOW;  // snow showers
-    return UI_WX_STORM;
-}
-
-void ui_wx_temperature(char *buf, size_t n, float celsius)
-{
-    if (isfinite(celsius) && celsius > UI_WX_NONE / 2) snprintf(buf, n, "%d°", ui_degrees(celsius));
-    else snprintf(buf, n, "%s", UI_DASH);
-}
-
-const char *ui_wx_text(int kind)
-{
-    static const char *const en[8] = {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"};
-    if (kind < 0 || kind > 7) return UI_DASH;
-    return en[kind];
-}
-
 // Positions and sizes are designed for a 72 px box and scaled to `size`.
 static int S_(int v, int size) { return v * size / 72; }
 #define SH(x, y, w, h, c) ui_rect(box, S_(x, size), S_(y, size), S_(w, size), S_(h, size), c, UI_R_FULL)

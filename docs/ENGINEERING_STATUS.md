@@ -3,6 +3,36 @@
 Last updated 2026-12-11. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Firmware signature check, Claude and ambient views, 16-bit simulator (2026-12-12, fix/signature-and-views)
+
+Not flashed. Verified: the Rust workspace (fmt, clippy `-D warnings`, 1,267 tests, 0 failed) and the
+tray app (fmt, clippy for `x86_64-pc-windows-gnu`); firmware host tests (`firmware/tests/build.sh`,
+exit 0); simulator sweep (408 renders, 0 changed) and ASan sweep (408, 0 failed); ESP-IDF 6.1.1
+build: DIRAM 159,382 B used / 182,378 free (unchanged), Flash Code 1,279,740 (+372), total image
+1,893,694.
+
+1. **The companion checks the signature of firmware from GitHub** (`bureau-core/src/firmware_signature.rs`,
+   `updates::download_image`): ESP-IDF's Secure Boot V2 RSA block (magic, version, CRC-32, image
+   digest, RSA-3072 key, RSA-PSS SHA-256 with `ring`) against a key pinned at build time, the SHA-256
+   of its DER SubjectPublicKeyInfo from `BUREAU_SIGNING_PUBKEY_SHA256` (the same digest the release
+   workflows check the signing key against). Without the pin nothing is downloaded. Images picked
+   from disk are unchanged. Tests: two images signed by `espsecure` with throwaway keys (private
+   halves discarded), refused when an image byte, the signature, the CRC or the key is changed,
+   the block is missing or cut short. **Not wired to anything yet:** the Rust companion has no
+   background firmware offer (M2), so `download_image` is the download that offer must use.
+   **To do (owner):** set the repository variable, and build shipped companions with the same value
+   in the environment (docs/SECURITY.md, "The companion checks images from GitHub").
+2. **Claude and ambient views** (`ui_claude_view.c/.h`, `ui_ambient_view.c/.h`, GLOSSARY.md): the
+   Agents page's and Standby's decisions without LVGL; the pages paint them. Table tests
+   `tests/test_claude_view.c` (202 checks) and `tests/test_ambient_view.c` (138), ASan/UBSan.
+   `ui_wx_kind/text/temperature` moved to `ui_text.c`; `UI_USAGE_WARN/HOT` to `ui_claude_view.h`;
+   `UI_TRANSIT_STALE_S` to `ui_model.h`. No render changed.
+3. **16-bit simulator** (`sim/build.sh --depth 16`, `sim/sweep.sh --depth 16`): LVGL at
+   `LV_COLOR_DEPTH 16` (RGB565, as the panel) into `build/sim16` / `build/sim16_asan`, its own
+   `liblvgl16.a`. No `renders16.sha256` is committed: without one the sweep renders and fails only
+   on crashes or sanitizer reports; `--bless` writes it if wanted. The default (32 bit,
+   `renders.sha256`) is unchanged.
+
 ## Protocol gaps: board messages and full slots (2026-12-11, fix/protocol-gaps)
 
 Test-side and companion changes only; `firmware/main` is untouched (no ESP-IDF build needed, nothing to flash). Verified: firmware host tests (`firmware/tests/build.sh`, exit 0: session 328 → 658 checks, fixtures 79 → 80 files, 1,944 → 1,981 checks), the Rust workspace (fmt, clippy `-D warnings`, 1,261 → 1,271 tests, 0 failed), simulator sweep (408 renders, 0 changed: no example the simulator draws changed) and ASan sweep (408 renders, 0 failed).

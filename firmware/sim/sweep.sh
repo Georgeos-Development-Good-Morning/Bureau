@@ -13,6 +13,9 @@
 #                  the other lines of renders.sha256 as they were
 #   -j N           N renders at a time (default: the number of processors)
 #   --sim PATH     another simulator binary (e.g. a copy of build/sim from before a change)
+#   --depth 16     the RGB565 build (build.sh --depth 16: build/sim16, build/sim16_asan), as the
+#                  panel draws; compared with renders16.sha256 when that file exists (--bless
+#                  writes it), else only rendered and checked for failures. Default 32.
 #
 # The images and each scenario's output stay in build/sweep/<name>.ppm and .log, so a changed
 # one can be opened. Exit status: 0 = every scenario rendered (and, when comparing, no pixel
@@ -28,7 +31,7 @@ DEFAULTS=(BUREAU_DATE=2026-12-05 BUREAU_CLOCK=9:41)
 # The example messages, wherever the simulator binary is (--sim may name a copy elsewhere).
 DEFAULTS+=(BUREAU_FIXTURES="$(cd ../../protocol/fixtures && pwd)")
 
-bless=0 asan=0 only="" jobs="$(nproc 2>/dev/null || echo 4)" sim=""
+bless=0 asan=0 only="" jobs="$(nproc 2>/dev/null || echo 4)" sim="" depth=32
 while [ $# -gt 0 ]; do
   case "$1" in
     --bless) bless=1 ;;
@@ -36,15 +39,25 @@ while [ $# -gt 0 ]; do
     --only) only="${2:?--only needs a pattern}"; shift ;;
     -j) jobs="${2:?-j needs a number}"; shift ;;
     --sim) sim="${2:?--sim needs a path}"; shift ;;
+    --depth) depth="${2:?--depth needs 16 or 32}"; shift ;;
     *) echo "unknown option $1 (see the top of sweep.sh)" >&2; exit 2 ;;
   esac
   shift
 done
-[ -n "$sim" ] || { [ "$asan" = 1 ] && sim=build/sim_asan || sim=build/sim; }
+case "$depth" in
+  32) suf="" sums=renders.sha256 ;;
+  16) suf=16 sums=renders16.sha256 ;;
+  *) echo "--depth takes 16 or 32" >&2; exit 2 ;;
+esac
+dopt=""; [ "$depth" = 16 ] && dopt=" --depth 16"
+[ -n "$sim" ] || { [ "$asan" = 1 ] && sim=build/sim${suf}_asan || sim=build/sim$suf; }
 if [ ! -x "$sim" ]; then
-  if [ "$asan" = 1 ]; then echo "no $sim: run SIM_ASAN=1 ./build.sh first" >&2; else echo "no $sim: run ./build.sh first" >&2; fi
+  if [ "$asan" = 1 ]; then echo "no $sim: run SIM_ASAN=1 ./build.sh$dopt first" >&2; else echo "no $sim: run ./build.sh$dopt first" >&2; fi
   exit 2
 fi
+# 16 bit without a baseline yet: render and look for failures, compare nothing.
+compare=1
+[ "$depth" = 16 ] && [ "$bless" = 0 ] && [ ! -f "$sums" ] && compare=0
 [ "$bless" = 1 ] && [ "$asan" = 1 ] && { echo "--bless compares images; --asan doesn't make any" >&2; exit 2; }
 sim="$(cd "$(dirname "$sim")" && pwd)/$(basename "$sim")"
 
@@ -89,8 +102,8 @@ wait
 failed=0 changed=() new=()
 declare -A results=()
 declare -A blessed=()
-if [ -f renders.sha256 ]; then
-  while read -r sum name; do [ -n "$name" ] && blessed[$name]=$sum; done < <(sed 's/\r$//' renders.sha256)
+if [ -f "$sums" ]; then
+  while read -r sum name; do [ -n "$name" ] && blessed[$name]=$sum; done < <(sed 's/\r$//' "$sums")
 fi
 for i in "${!names[@]}"; do
   name=${names[$i]} log="$out/${names[$i]}.log"
@@ -113,26 +126,30 @@ if [ "$asan" = 1 ]; then
   echo "asan sweep: $n renders, $failed failed"
   [ "$failed" -eq 0 ]; exit
 fi
+if [ "$compare" = 0 ]; then
+  echo "sweep: $n renders at 16 bit, $failed failed (no $sums to compare with: --bless writes it)"
+  [ "$failed" -eq 0 ]; exit
+fi
 if [ "$bless" = 1 ]; then
-  [ "$failed" -eq 0 ] || { echo "sweep: $failed of $n scenarios failed; renders.sha256 left as it was"; exit 1; }
+  [ "$failed" -eq 0 ] || { echo "sweep: $failed of $n scenarios failed; $sums left as it was"; exit 1; }
   # One line per scenario of the table, in its order: this run's sum, or (outside --only) the
-  # line renders.sha256 already had.
+  # line $sums already had.
   sed 's/\r$//' scenarios.txt | while read -r name _; do
     case "$name" in ''|'#'*) continue ;; esac
     sum="${results[$name]:-${blessed[$name]:-}}"
     if [ -n "$sum" ]; then echo "$sum  $name"; fi
-  done >renders.sha256.new && mv renders.sha256.new renders.sha256
-  echo "sweep: blessed $n renders into renders.sha256"
+  done >"$sums.new" && mv "$sums.new" "$sums"
+  echo "sweep: blessed $n renders into $sums"
   exit 0
 fi
-# Lines of renders.sha256 whose scenario is no longer in the table.
+# Lines of $sums whose scenario is no longer in the table.
 gone=()
 if [ -z "$only" ]; then
   declare -A present=(); for name in "${names[@]}"; do present[$name]=1; done
   for name in "${!blessed[@]}"; do [ -n "${present[$name]:-}" ] || gone+=("$name"); done
 fi
 for name in "${changed[@]}"; do echo "changed: $name ($out/$name.ppm)"; done
-for name in "${new[@]}"; do echo "new (not in renders.sha256): $name"; done
+for name in "${new[@]}"; do echo "new (not in $sums): $name"; done
 for name in "${gone[@]}"; do echo "gone from scenarios.txt: $name"; done
 echo "sweep: $n renders, ${#changed[@]} changed, ${#new[@]} new, ${#gone[@]} gone, $failed failed"
 [ "$failed" -eq 0 ] && [ ${#changed[@]} -eq 0 ] && [ ${#new[@]} -eq 0 ] && [ ${#gone[@]} -eq 0 ]

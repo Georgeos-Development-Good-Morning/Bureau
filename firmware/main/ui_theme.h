@@ -157,9 +157,7 @@ extern ui_fonts_t FT;  // the type scale
 // ---- load thresholds ------------------------------------------------------------------------
 #define UI_LOAD_WARN 80
 #define UI_LOAD_HOT  92
-// Plan usage (Claude): a window nearly used up is a warning, not yet an emergency at 92.
-#define UI_USAGE_WARN 80
-#define UI_USAGE_HOT  95
+// Plan usage (Claude): UI_USAGE_WARN / UI_USAGE_HOT, in ui_claude_view.h (pure).
 
 // The em dash shown for a value that is unknown or unavailable (never "0").
 #define UI_DASH "\xE2\x80\x94"

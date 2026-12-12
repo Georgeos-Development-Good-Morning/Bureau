@@ -15,6 +15,7 @@ pub mod cover;
 pub mod credentials;
 pub mod diag;
 pub mod feed;
+pub mod firmware_signature;
 pub mod light_layout;
 pub mod lights;
 pub mod link;

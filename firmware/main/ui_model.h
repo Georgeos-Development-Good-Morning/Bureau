@@ -155,6 +155,9 @@ uint32_t ui_model_forget_pc(void);
 // (days < 0) only when no other is known. NULL when there are none.
 const ui_countdown_t *ui_countdown_next(void);
 
+// Bus times older than this (seconds since the last `transit`) go grey and say how old they are.
+#define UI_TRANSIT_STALE_S 150
+
 // Music: a seek / volume change asked for on the board. Clamps the value and marks it pending;
 // false when the player can't do it (nothing changes, nothing should be sent).
 #define UI_SEEK_PENDING_MS 4000

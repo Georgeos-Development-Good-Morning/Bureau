@@ -6,9 +6,12 @@
 //! answered "Not now" to, through `update_state`) and writes nothing.
 
 use std::path::Path;
+use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::firmware_signature::{self, SignatureError};
+use crate::ota::{self, ImageProblem};
 use crate::releases::{self, Release, ReleaseError};
 use crate::text::printable;
 use crate::update_state;
@@ -56,6 +59,79 @@ pub fn declined(dir: &Path, tag: &str) -> bool {
 /// The newest published release that carries the firmware.
 pub async fn fetch_latest(get: &Web, repo: &str, token: &str) -> Result<Release, ReleaseError> {
     releases::latest(get, repo, token, &|name| name == ASSET_NAME, ASSET_NAME).await
+}
+
+/// How long downloading a release's image may take.
+pub const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(180);
+
+/// Why a release's image is not sent to the board.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FetchError {
+    #[error("couldn't download the firmware: {0}")]
+    Download(ReleaseError),
+    #[error("not sent to the board: the downloaded file {0}")]
+    Image(ImageProblem),
+    #[error("not sent to the board: {0}")]
+    Signature(SignatureError),
+    #[error("not sent to the board: release {release} holds firmware {}", image.as_deref().unwrap_or("of no known version"))]
+    Version {
+        release: String,
+        image: Option<String>,
+    },
+}
+
+/// A firmware image from GitHub that passed every check of [`download_image`]. Only this type
+/// comes out of a download, so code that sends a GitHub image can ask for it and can't be handed
+/// unchecked bytes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedImage(Vec<u8>);
+
+impl VerifiedImage {
+    pub fn bytes(&self) -> &[u8] {
+        &self.0
+    }
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
+/// The release's firmware image, downloaded and checked: GitHub's size and digest, that it is
+/// firmware, and that it is signed with Bureau's release key ([`firmware_signature`], the key's
+/// digest compiled in). The only way an image from GitHub reaches a board: unlike an image a
+/// person chose from their own disk (`bureau update <file>`, unsigned developer images allowed),
+/// one found online is never sent unsigned or signed with another key.
+/// The image must also say it is the release's version: a valid signature proves who signed it,
+/// not which build, so an older signed image put under a newer tag is refused.
+pub async fn download_image(
+    get: &Web,
+    rel: &Release,
+    token: &str,
+) -> Result<VerifiedImage, FetchError> {
+    download_image_pinned(get, rel, token, firmware_signature::PINNED_KEY_SHA256).await
+}
+
+/// [`download_image`] with the pin given (tests; not public, so no caller picks its own pin).
+pub(crate) async fn download_image_pinned(
+    get: &Web,
+    rel: &Release,
+    token: &str,
+    pin: Option<&str>,
+) -> Result<VerifiedImage, FetchError> {
+    // Refused before anything is downloaded: without a pin nothing could be trusted.
+    let pin = firmware_signature::parse_pin(pin).map_err(FetchError::Signature)?;
+    let image = releases::download(get, rel, token, ota::SLOT_BYTES, DOWNLOAD_TIMEOUT)
+        .await
+        .map_err(FetchError::Download)?;
+    ota::check_image(&image).map_err(FetchError::Image)?;
+    firmware_signature::verify(&image, &pin).map_err(FetchError::Signature)?;
+    let version = ota::image_version(&image);
+    if version.as_deref() != Some(rel.version.as_str()) {
+        return Err(FetchError::Version {
+            release: rel.tag.clone(),
+            image: version,
+        });
+    }
+    Ok(VerifiedImage(image))
 }
 
 /// Looks, and never touches the board. `available` when a strictly newer release exists.
@@ -314,5 +390,106 @@ mod tests {
             "board's version unknown (run the companion for a minute, or pass --board-version)"
         );
         assert_eq!((lines.len(), code), (3, 1));
+    }
+
+    const SIGNED_A: &[u8] =
+        include_bytes!("../tests/fixtures/firmware_signature/test-key-a-signed.bin");
+    const SIGNED_B: &[u8] =
+        include_bytes!("../tests/fixtures/firmware_signature/test-key-b-signed.bin");
+    const KEY_A: &str = "e7b15803f05c3e4833c70023fc55429bb8205ac52ddb491d21e6ad242bf730ab";
+
+    /// A release whose bureau.bin is `bytes`, served by a fake GitHub.
+    fn served(bytes: &[u8]) -> (Web, Release) {
+        let url = "https://github.com/o/r/releases/download/v9.9.1/bureau.bin".to_string();
+        let rel = Release {
+            tag: "v9.9.1".into(),
+            version: "9.9.1".into(),
+            name: ASSET_NAME.into(),
+            url: url.clone(),
+            size: bytes.len() as u64,
+            sha256: Some(ota::sha256_hex(bytes)),
+            api_url: String::new(),
+            page: String::new(),
+        };
+        let mut m = HashMap::new();
+        m.insert(url, bytes.to_vec());
+        (Arc::new(Fake(m)), rel)
+    }
+
+    #[tokio::test]
+    async fn an_image_from_github_is_sent_only_when_signed_with_the_pinned_key() {
+        let (g, rel) = served(SIGNED_A);
+        assert_eq!(
+            download_image_pinned(&g, &rel, "", Some(KEY_A))
+                .await
+                .map(VerifiedImage::into_bytes)
+                .as_deref(),
+            Ok(SIGNED_A)
+        );
+        // Signed, but not the release's version (an older signed build under a newer tag).
+        let (g, mut older) = served(SIGNED_A);
+        older.tag = "v9.9.2".into();
+        older.version = "9.9.2".into();
+        let e = download_image_pinned(&g, &older, "", Some(KEY_A))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            e,
+            FetchError::Version {
+                release: "v9.9.2".into(),
+                image: Some("9.9.1".into())
+            }
+        );
+        assert_eq!(
+            e.to_string(),
+            "not sent to the board: release v9.9.2 holds firmware 9.9.1"
+        );
+        // Signed by someone else: GitHub's digest matches, the key doesn't.
+        let (g, rel) = served(SIGNED_B);
+        let e = download_image_pinned(&g, &rel, "", Some(KEY_A))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(e, FetchError::Signature(SignatureError::WrongKey { .. })),
+            "{e}"
+        );
+        assert!(e.to_string().starts_with("not sent to the board: "), "{e}");
+        // Unsigned: a developer image is fine from disk, never from GitHub.
+        let unsigned = &SIGNED_A[..SIGNED_A.len() - firmware_signature::SECTOR];
+        let (g, rel) = served(unsigned);
+        assert_eq!(
+            download_image_pinned(&g, &rel, "", Some(KEY_A)).await,
+            Err(FetchError::Signature(SignatureError::Unsigned))
+        );
+        // Not firmware at all.
+        let (g, rel) = served(b"MZ not firmware");
+        assert_eq!(
+            download_image_pinned(&g, &rel, "", Some(KEY_A)).await,
+            Err(FetchError::Image(ImageProblem::NotFirmware))
+        );
+        // A build without the pin downloads nothing: there is no fetch for the fake to answer.
+        let (g, rel) = served(SIGNED_A);
+        let empty: Web = Arc::new(Fake(HashMap::new()));
+        for pin in [None, Some("")] {
+            let e = download_image_pinned(&empty, &rel, "", pin)
+                .await
+                .unwrap_err();
+            assert_eq!(e, FetchError::Signature(SignatureError::NoPin));
+            assert!(
+                e.to_string().contains("BUREAU_SIGNING_PUBKEY_SHA256"),
+                "{e}"
+            );
+        }
+        assert_eq!(
+            download_image_pinned(&g, &rel, "", Some("not hex")).await,
+            Err(FetchError::Signature(SignatureError::BadPin))
+        );
+        // GitHub's own digest still counts first.
+        let mut wrong = rel.clone();
+        wrong.sha256 = Some(H.into());
+        assert!(matches!(
+            download_image_pinned(&g, &wrong, "", Some(KEY_A)).await,
+            Err(FetchError::Download(_))
+        ));
     }
 }
