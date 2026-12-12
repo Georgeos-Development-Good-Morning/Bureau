@@ -454,12 +454,20 @@ pub fn countdown(rows: &[Row], now: f64, age: f64) -> Vec<Departure> {
     out
 }
 
+/// A metro line as the board keeps it: `id` and `text` fitted to their slots (bytes, at a whole
+/// character), as the board would cut them.
 pub fn line_json(id: &str, status: &str, text: Option<&str>) -> Value {
     let mut m = Map::new();
-    m.insert("id".into(), id.into());
+    m.insert(
+        "id".into(),
+        board_slots::fit(id, board_slots::TRANSIT_LINE_ID).into(),
+    );
     m.insert("status".into(), status.into());
     if let Some(text) = text {
-        m.insert("text".into(), text.into());
+        m.insert(
+            "text".into(),
+            board_slots::fit(text, board_slots::TRANSIT_LINE_TEXT).into(),
+        );
     }
     Value::Object(m)
 }

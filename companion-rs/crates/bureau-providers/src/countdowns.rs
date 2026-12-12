@@ -17,8 +17,8 @@ use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bureau_core::board_slots;
 use bureau_core::feed::{Feed, Payload, Policy};
-use bureau_core::text::printable;
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{Span, Timestamp};
@@ -37,8 +37,6 @@ pub const RETRY_CAP_S: f64 = FETCH_PERIOD_S;
 /// net.py `MAX_BYTES`: nothing the companion fetches is legitimately bigger.
 pub const MAX_BYTES: usize = 10 * 1024 * 1024;
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
-/// What the board shows of a title.
-const TITLE_CHARS: usize = 60;
 /// feeds.py COUNTDOWNS_PERIOD_S: every reading is sent, changed or not.
 pub const PERIOD: Duration = Duration::from_secs(600);
 /// feeds.py PROVIDER_TIMEOUT_S (each request has its own 20 s limit; several feeds in a row).
@@ -346,7 +344,7 @@ pub fn upcoming(events: &[(String, Date)], today: Date, days: i64) -> Vec<Value>
         }
         let ahead = (*when - today).get_days();
         rows.push(json!({
-            "title": printable(title, usize::MAX).chars().take(TITLE_CHARS).collect::<String>(),
+            "title": board_slots::fit_printable(title, board_slots::COUNTDOWN_TITLE),
             "days": ahead,
             "date": when.to_string(),
         }));
@@ -609,15 +607,19 @@ END:VCALENDAR\r
         assert_eq!(upcoming(&many, TODAY, 3).len(), 4);
         assert!(upcoming(&many, TODAY, -1).is_empty());
         assert_eq!(upcoming(&many, TODAY, i64::MAX).len(), 6);
-        // long titles are cut by characters
+        // long titles are fitted to the board's slot: bytes, at a whole character
         let long = vec![("é".repeat(100), TODAY)];
         assert_eq!(
-            upcoming(&long, TODAY, 1)[0]["title"]
+            upcoming(&long, TODAY, 1)[0]["title"].as_str().unwrap(),
+            "é".repeat(31)
+        );
+        let ascii = vec![("x".repeat(100), TODAY)];
+        assert_eq!(
+            upcoming(&ascii, TODAY, 1)[0]["title"]
                 .as_str()
                 .unwrap()
-                .chars()
-                .count(),
-            60
+                .len(),
+            board_slots::COUNTDOWN_TITLE
         );
     }
 

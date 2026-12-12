@@ -204,6 +204,7 @@ static void check_full_slots(const char *type, const cJSON *data)
         SLOT(g_ui.lights[0].id, l, "id");
         SLOT(g_ui.lights[0].name, l, "name");
         SLOT(g_ui.lights[0].scenes[0].name, first(l, "scenes"), "name");
+        SLOT(g_ui.lights[0].scenes[0].id, first(l, "scenes"), "id");  // named back: kept only whole
         SLOT(g_ui.light_entries[0].id, a, "id");
         SLOT(g_ui.light_entries[0].name, a, "name");
     } else if (strcmp(type, "config") == 0) {
@@ -220,23 +221,33 @@ static void check_full_slots(const char *type, const cJSON *data)
         SLOT(g_ui.claude.sessions[0].agent, s, "agent");
         const cJSON *usage = cJSON_GetObjectItemCaseSensitive(data, "usage");
         SLOT(g_ui.claude.model_label, cJSON_GetObjectItemCaseSensitive(usage, "seven_day_model"), "label");
+        const cJSON *tokens = cJSON_GetObjectItemCaseSensitive(data, "tokens");
+        CHECK(g_ui.claude.tokens_known && g_ui.claude.n_models == 1);
+        SLOT(g_ui.claude.models[0].name, first(tokens, "models"), "name");
     } else if (strcmp(type, "github") == 0) {
         const cJSON *r = first(data, "repos");
         CHECK(g_ui.github.n_ci == 1 && g_ui.github.n_repos == 1 && g_ui.github.repos[0].n_prs == 1);
         SLOT(g_ui.github.user, data, "user");
         SLOT(g_ui.github.ci[0].repo, first(data, "ci"), "repo");
+        SLOT(g_ui.github.repos[0].id, r, "id");  // kept only whole
         SLOT(g_ui.github.repos[0].name, r, "name");
         SLOT(g_ui.github.repos[0].branch_name, cJSON_GetObjectItemCaseSensitive(r, "ci"), "branch_name");
         SLOT(g_ui.github.repos[0].prs[0].title, first(r, "prs"), "title");
+        SLOT(g_ui.github.repos[0].prs[0].id, first(r, "prs"), "id");  // named back in pr:<id>: kept only whole
         SLOT(g_ui.github.repos[0].release, r, "release");
         const cJSON *fw = cJSON_GetObjectItemCaseSensitive(r, "firmware");
         SLOT(g_ui.github.repos[0].fw_latest, fw, "latest");
         SLOT(g_ui.github.repos[0].fw_board, fw, "board");
     } else if (strcmp(type, "transit") == 0) {
-        const cJSON *d = first(data, "departures");
-        CHECK(g_ui.transit.n_deps == 1);
+        const cJSON *d = first(data, "departures"), *line = first(data, "lines");
+        CHECK(g_ui.transit.n_deps == 1 && g_ui.transit.n_lines == 1);
+        SLOT(g_ui.transit.lines[0].id, line, "id");
+        SLOT(g_ui.transit.lines[0].text, line, "text");
         SLOT(g_ui.transit.deps[0].route, d, "route");
         SLOT(g_ui.transit.deps[0].label, d, "label");
+    } else if (strcmp(type, "countdowns") == 0) {
+        CHECK(g_ui.n_countdowns == 1);
+        SLOT(g_ui.countdowns[0].title, first(data, "events"), "title");
     } else if (strcmp(type, "uptime") == 0) {
         CHECK(g_ui.n_sites == 1);
         SLOT(g_ui.sites[0].name, first(data, "sites"), "name");
@@ -306,6 +317,7 @@ int main(void)
     while ((e = readdir(root)) != NULL) {
         if (strchr(e->d_name, '.')) continue;  // README.md, and . and ..: not a message type's folder
         if (strcmp(e->d_name, "tls") == 0) continue;  // certificates for the TLS test, not messages
+        if (strcmp(e->d_name, "board") == 0) continue;  // what the board sends: test_session.c
         bool known = false;
         for (size_t i = 0; i < sizeof(TYPES) / sizeof(TYPES[0]); i++) known |= strcmp(e->d_name, TYPES[i]) == 0;
         s_file = e->d_name;
@@ -335,7 +347,7 @@ int main(void)
         files += here;
     }
     s_file = FIXTURES;
-    CHECK(s_full_slots == 9);  // one per type that has a slot the companion fills
+    CHECK(s_full_slots == 10);  // one per type that has a slot the companion fills
     printf("fixture tests passed (%d files, %d checks)\n", files, checks);
     return 0;
 }

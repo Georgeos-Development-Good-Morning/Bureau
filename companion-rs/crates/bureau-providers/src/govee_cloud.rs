@@ -421,7 +421,7 @@ mod tests {
             a.sid(),
             scene("Sunrise", SceneKind::Light, json!({"id": 1, "paramId": 3})).sid()
         );
-        assert_eq!(a.sid().len(), 7);
+        assert_eq!(a.sid().len(), bureau_core::board_slots::SCENE_ID);
         assert!(a.sid().bytes().all(|b| b.is_ascii_alphanumeric()));
     }
 
