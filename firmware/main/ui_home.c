@@ -290,13 +290,13 @@ static void media_cb(lv_event_t *e)
 
 static void music_build(lv_obj_t *t, ui_pal_t p)
 {
-    s_art_ph = ui_rect(t, 0, 0, UI_THUMB, UI_THUMB, p.track, 16);
+    s_art_ph = ui_rect(t, 0, 0, UI_THUMB, UI_THUMB, p.track, UI_R_THUMB);
     s_art_ph_icon = ui_label(s_art_ph, FT.icon, p.hi, LV_SYMBOL_AUDIO);
     lv_obj_center(s_art_ph_icon);
     s_art = lv_image_create(t);
     lv_obj_set_pos(s_art, 0, 0);
     lv_obj_set_size(s_art, UI_THUMB, UI_THUMB);
-    lv_obj_set_style_radius(s_art, 16, 0);
+    lv_obj_set_style_radius(s_art, UI_R_THUMB, 0);
     lv_obj_set_style_clip_corner(s_art, true, 0);
     lv_obj_add_flag(s_art, LV_OBJ_FLAG_HIDDEN);
 
@@ -742,7 +742,7 @@ static void transit_build(lv_obj_t *t, ui_pal_t p)
     lv_obj_set_pos(s_tr_glyph, 0, 1);
     s_tr_chip = ui_rect(t, 32, -1, 44, 26, TK.fill_tiles ? p.fg : ui_mix(p.hi, p.bg, 20), 8);
     lv_obj_set_width(s_tr_chip, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_hor(s_tr_chip, 8, 0);
+    lv_obj_set_style_pad_hor(s_tr_chip, UI_SP_S, 0);
     s_tr_route = ui_label(s_tr_chip, FT.caption, TK.fill_tiles ? p.bg : p.hi, "");
     lv_obj_center(s_tr_route);
     ui_metric_make(&s_tr_min, t, FT.hero, FT.label, p.fg);

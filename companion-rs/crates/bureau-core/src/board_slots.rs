@@ -46,8 +46,9 @@ pub const SHORTCUT_LABEL: usize = 23;
 
 // ---- media and lyrics ---------------------------------------------------------------------
 
-/// A track's title or artist as the parser keeps it (`HUB_MEDIA_TEXT_LEN`).
-pub const MEDIA_TEXT: usize = 159;
+/// A track's title or artist as the board keeps it (`UI_TITLE_LEN`, `ui_model.h`: `title[96]`,
+/// `artist[96]`; the parser's `HUB_MEDIA_TEXT_LEN` keeps more, the model cuts it).
+pub const MEDIA_TEXT: usize = 95;
 /// A lyric line: PROTOCOL.md `lyrics` says at most 150 (the board would keep 159,
 /// `HUB_LYRIC_TEXT_LEN`), which keeps each message small.
 pub const LYRIC_LINE: usize = 150;
@@ -62,6 +63,9 @@ pub const AGENT_DETAIL: usize = 23;
 pub const AGENT_NAME: usize = 15;
 /// The model a weekly limit is on (`model_label[16]`).
 pub const AGENT_MODEL_LABEL: usize = 15;
+/// A session's short id, named back in `show:<id>` (`ui_claude_session_t.id[9]`): the board
+/// keeps it only whole, so it is exactly this long (`claude::session_id8`).
+pub const AGENT_SESSION_ID: usize = 8;
 
 // ---- GitHub -------------------------------------------------------------------------------
 

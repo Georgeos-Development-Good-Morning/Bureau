@@ -19,6 +19,7 @@
 #include "hub_messages.h"
 size_t shop_store_load(char*buf,size_t cap){ return 0; }
 void shop_store_save(const char*buf,size_t len){ printf("list saved (%d bytes)\n",(int)len); }
+bool shop_store_flush(void){ return true; }
 static bool sim_ambient_idle;
 void settings_load(settings_t*s){ settings_defaults(s);
   s->on[SET_AMBIENT]=sim_ambient_idle;

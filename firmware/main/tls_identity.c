@@ -212,18 +212,22 @@ bool tls_identity_pairing_ready(void)
 
 bool tls_identity_renew(void)
 {
-    __atomic_store_n(&s_persisted, false, __ATOMIC_RELEASE);
-    bool forgotten = pair_forget_all();
-    hub_server_revalidate();
-    if (!forgotten) return false;
-
+    // The saved identity goes first: if it can't be erased, the paired computers are kept (they
+    // still trust the certificate being served) rather than left unpaired with the old one.
+    // If the erase works but forgetting them fails, false: pairing stays off and the old tokens
+    // stay saved until a restart (a new identity) and another "Make new identity" finish it.
     nvs_handle_t h;
-    if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) return false;
+    if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) return false;  // nothing changed
     esp_err_t key = nvs_erase_key(h, "tls_key");
     esp_err_t crt = nvs_erase_key(h, "tls_crt");
-    bool ok = (key == ESP_OK || key == ESP_ERR_NVS_NOT_FOUND) &&
-              (crt == ESP_OK || crt == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(h) == ESP_OK;
+    bool erased = (key == ESP_OK || key == ESP_ERR_NVS_NOT_FOUND) &&
+                  (crt == ESP_OK || crt == ESP_ERR_NVS_NOT_FOUND) && nvs_commit(h) == ESP_OK;
     nvs_close(h);
-    return ok;
+    // From here what is saved may no longer be what is served (half erased, or gone): no new
+    // pairing until the restart makes and saves a new identity.
+    __atomic_store_n(&s_persisted, false, __ATOMIC_RELEASE);
+    bool forgotten = erased && pair_forget_all();
+    hub_server_revalidate();
+    return forgotten;
 }
 #endif

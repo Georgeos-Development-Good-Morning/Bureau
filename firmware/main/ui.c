@@ -70,7 +70,7 @@ void ui_settings_set_theme(int theme)
     if (theme == ui_settings_theme()) return;
     __atomic_store_n(&g_ui.set.on[SET_THEME_AURORA], theme == UI_THEME_AURORA, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ui.set.on[SET_THEME_FROST], theme == UI_THEME_FROST, __ATOMIC_RELEASE);
-    ui_settings_save_now();
+    ui_settings_save_soon();
     ui_rebuild();
 }
 
@@ -106,16 +106,15 @@ static void schedule_settings_save(void)
     lv_timer_resume(s_save_timer);
 }
 
-void ui_settings_save_now(void)
+void ui_settings_save_soon(void)
 {
     s_save_dirty = true;
-    if (!ui_settings_flush()) schedule_settings_save();
+    schedule_settings_save();
 }
 
 void ui_settings_changed(void)
 {
-    s_save_dirty = true;
-    schedule_settings_save();
+    ui_settings_save_soon();
     ui_nav_broadcast(UI_EV_LAYOUT);
     ui_nav_layout();
 }
@@ -143,7 +142,7 @@ void ui_dnd_set_mode(int mode)
     __atomic_store_n(&g_ui.set.on[SET_DND], mode == UI_DND_ON, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ui.set.on[SET_DND_NIGHT], mode == UI_DND_NIGHT, __ATOMIC_RELEASE);
     ui_screen_dnd_mode_set(&s_screen);
-    ui_settings_save_now();
+    ui_settings_save_soon();
     dnd_check();
 }
 

@@ -118,7 +118,7 @@ static void anim_refresh(bool opened)
         lv_anim_set_var(&a, s_grid);
         lv_anim_set_exec_cb(&a, cols_cb);
         lv_anim_set_values(&a, 0, UI_GH_WEEKS);
-        lv_anim_set_duration(&a, 700);
+        lv_anim_set_duration(&a, UI_DUR_REVEAL);
         lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
         lv_anim_start(&a);
     } else if (!lv_anim_get(s_grid, cols_cb)) {
@@ -609,8 +609,8 @@ static void views_build(lv_obj_t *body)
         lv_obj_t *c = ui_card(s_ov);
         lv_obj_set_size(c, sw, STRIP_H);
         lv_obj_set_pos(c, i * (sw + UI_GAP), 0);
-        lv_obj_set_style_pad_all(c, 12, 0);
-        lv_obj_set_style_pad_hor(c, 16, 0);
+        lv_obj_set_style_pad_all(c, UI_SP_M, 0);
+        lv_obj_set_style_pad_hor(c, UI_SP_L, 0);
         s_sum_v[i] = ui_label(c, FT.metric, TK.text3, UI_DASH);
         lv_obj_set_pos(s_sum_v[i], 0, 0);
         s_sum_c[i] = ui_label(c, FT.caption, TK.text2, SUM[i]);

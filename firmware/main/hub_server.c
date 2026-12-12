@@ -346,6 +346,11 @@ static bool register_routes(httpd_handle_t server, bool tls)
     for (size_t i = 0; i < HUB_ROUTE_COUNT; i++) {
         const hub_route_t *r = &HUB_ROUTES[i];
         if (!route_served(r, tls)) continue;
+        if (!HANDLERS[r->handler]) {  // a row for a feature this build left out (test_routes.c)
+            ESP_LOGE(TAG, "%s has no handler in this build: not served", r->path);
+            ok = false;
+            continue;
+        }
         httpd_uri_t uri = {.uri = r->path, .method = r->post ? HTTP_POST : HTTP_GET, .handler = route_dispatch,
                            .user_ctx = (void *)r};
         if (r->websocket) {
@@ -472,7 +477,16 @@ static void diag_work(void *arg)
 static void diag_timer_cb(void *arg)
 {
     (void)arg;
-    if (s_server && hub_session_signed_in()) httpd_queue_work(s_server, diag_work, NULL);
+    if (!s_server) return;
+    // On the signed-in companion's own server (the HTTPS one, for a paired computer): diag_collect
+    // reads the stack left in the task it runs in, which must be the task serving that companion.
+    // Read without session_lock, as hub_server_revalidate() does: this runs in the esp_timer task,
+    // which must not wait behind a server task's message (the 250 ms deadline timer shares it).
+    // A socket number reused between this read and the lookup costs one wrong stack reading.
+    int client = hub_session_client_fd();
+    if (client < 0) return;
+    httpd_handle_t hd = socket_owner(client).owner;
+    if (hd) httpd_queue_work(hd, diag_work, NULL);
 }
 
 bool hub_server_running(void)

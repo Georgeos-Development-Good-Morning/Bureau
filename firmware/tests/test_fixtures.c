@@ -214,6 +214,7 @@ static void check_full_slots(const char *type, const cJSON *data)
     } else if (strcmp(type, "claude") == 0) {
         const cJSON *s = first(data, "sessions");
         CHECK(g_ui.claude.n_sessions == 1);
+        SLOT(g_ui.claude.sessions[0].id, s, "id");  // named back in show:<id>: kept only whole
         SLOT(g_ui.claude.sessions[0].project, s, "project");
         SLOT(g_ui.claude.sessions[0].detail, s, "detail");
         SLOT(g_ui.claude.sessions[0].agent, s, "agent");
@@ -239,6 +240,9 @@ static void check_full_slots(const char *type, const cJSON *data)
     } else if (strcmp(type, "uptime") == 0) {
         CHECK(g_ui.n_sites == 1);
         SLOT(g_ui.sites[0].name, first(data, "sites"), "name");
+    } else if (strcmp(type, "media") == 0) {
+        SLOT(g_ui.media.title, data, "title");  // the model's 95, below the parser's 159
+        SLOT(g_ui.media.artist, data, "artist");
     } else if (strcmp(type, "lyrics") == 0) {
         // PROTOCOL.md's 150 bytes, below what the board would keep (HUB_LYRIC_TEXT_LEN).
         CHECK(150 < HUB_LYRIC_TEXT_LEN && 150 < UI_LYRIC_LEN);
@@ -331,7 +335,7 @@ int main(void)
         files += here;
     }
     s_file = FIXTURES;
-    CHECK(s_full_slots == 8);  // one per type that has a slot the companion fills
+    CHECK(s_full_slots == 9);  // one per type that has a slot the companion fills
     printf("fixture tests passed (%d files, %d checks)\n", files, checks);
     return 0;
 }

@@ -35,6 +35,7 @@
 #include "sdkconfig.h"
 #include "psa/crypto.h"
 #include "settings.h"
+#include "shopping.h"
 #include "ui.h"
 
 static const char *TAG = "ota";
@@ -267,8 +268,10 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
     if (esp_ota_end(handle) != ESP_OK) return fail_write(req, HTTPD_400_BAD_REQUEST, INVALID_IMAGE);
     display_lock();
     bool saved = ui_settings_flush();
+    bool list_saved = shop_store_flush();  // the shopping list's last edits, held ~3 s
     display_unlock();
     if (!saved) return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't save board settings");
+    if (!list_saved) return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't save the shopping list");
     if (esp_ota_set_boot_partition(slot) != ESP_OK) {
         return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't switch firmware slot");
     }
@@ -276,6 +279,12 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
     ESP_LOGI(TAG, "update written to %s (%u bytes), restarting", slot->label, (unsigned)done);
     httpd_resp_sendstr(req, "updated; the board is restarting\n");
     vTaskDelay(pdMS_TO_TICKS(800));  // let the reply leave before the radio goes down
+    // An edit made in this last second is still held back: save it too (best effort, the image
+    // is already chosen).
+    display_lock();
+    ui_settings_flush();
+    shop_store_flush();
+    display_unlock();
     esp_restart();
     return ESP_OK;
 }

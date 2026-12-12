@@ -372,7 +372,7 @@ static void sheet_paint(void)
     for (int k = 0; k < N_PRESETS; k++) {
         if (!s_swatch[k]) continue;
         bool sel = l->color >= 0 && ui_taps_rgb_near(l->color, (int32_t)PRESETS[k]);
-        lv_obj_set_style_outline_width(s_swatch[k], sel ? 3 : 0, 0);
+        lv_obj_set_style_outline_width(s_swatch[k], sel ? UI_RING_W : 0, 0);
         ui_show(s_tick[k], sel);
     }
     for (int k = 0; k < N_WHITES; k++) {
@@ -429,7 +429,7 @@ static void sheet_open(int i)
     if (l->can_color) {
         lv_obj_t *row = ui_hbox(body, 0);
         lv_obj_set_width(row, LV_PCT(100));
-        lv_obj_set_style_pad_ver(row, 6, 0);  // room for the ring around the chosen one
+        lv_obj_set_style_pad_ver(row, UI_RING_W + UI_RING_PAD, 0);  // room for the ring around the chosen one
         lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
         for (int k = 0; k < N_PRESETS; k++) {
             lv_obj_t *b = ui_box(row);
@@ -439,7 +439,7 @@ static void sheet_open(int i)
             lv_obj_add_event_cb(b, pick_cb, LV_EVENT_CLICKED, (void *)(intptr_t)k);
             ui_press_style(b, PRESETS[k], ui_mix(PRESETS[k], TK.surface, 70));
             lv_obj_set_style_outline_color(b, UI_HEX(TK.text), 0);
-            lv_obj_set_style_outline_pad(b, 3, 0);
+            lv_obj_set_style_outline_pad(b, UI_RING_PAD, 0);
             s_tick[k] = ui_label(b, FT.icon, ui_ink_on(PRESETS[k]), LV_SYMBOL_OK);
             lv_obj_center(s_tick[k]);
             s_swatch[k] = b;

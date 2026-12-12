@@ -320,10 +320,10 @@ static void dots_run(int i, int state)
         lv_anim_set_var(&a, d);
         lv_anim_set_exec_cb(&a, ui_anim_bg_opa_cb);
         lv_anim_set_values(&a, LV_OPA_30, LV_OPA_COVER);
-        lv_anim_set_duration(&a, 420);
-        lv_anim_set_playback_duration(&a, 420);
-        lv_anim_set_repeat_delay(&a, 420);  // one full cycle is 3 x 420 ms: the dots go one after another
-        lv_anim_set_delay(&a, k * 280);
+        lv_anim_set_duration(&a, UI_DUR_DOTS);
+        lv_anim_set_playback_duration(&a, UI_DUR_DOTS);
+        lv_anim_set_repeat_delay(&a, UI_DUR_DOTS);  // a full cycle is 3 x UI_DUR_DOTS: the dots go one after another
+        lv_anim_set_delay(&a, k * UI_DUR_DOTS_STEP);
         lv_anim_set_repeat_count(&a, LV_ANIM_REPEAT_INFINITE);
         lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
         lv_anim_set_early_apply(&a, true);

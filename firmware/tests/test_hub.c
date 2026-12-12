@@ -113,6 +113,13 @@ static void test_depth(void)
     CHECK(hub_json_depth_ok(s, strlen(s), 2));
     // The length limit is honoured.
     CHECK(hub_json_depth_ok(deep, 16, 16));
+    // A close with nothing open never lets the count go below 0: `]]]][[[[...` was as deep
+    // as its opens minus four, so 20 levels passed a limit of 16.
+    char under[64];
+    memset(under, ']', 4); memset(under + 4, '[', 20); memset(under + 24, ']', 20); under[44] = 0;
+    CHECK(!hub_json_depth_ok(under, strlen(under), 16));
+    CHECK(!hub_json_depth_ok("]", 1, 16) && !hub_json_depth_ok("{}}", 3, 16) && !hub_json_depth_ok("[]][", 4, 16));
+    CHECK(hub_json_depth_ok("[][]{}", 6, 1));
 
     // A 0 byte ends nothing: cJSON is given the frame's length, takes the 0 for white space
     // and parses on. "[", 0, then 900 more levels fits in a frame sent before signing in.
@@ -853,7 +860,8 @@ static void test_claude(void)
               "{\"state\":\"working\",\"id\":\"fifth\"}]}");
     hub_parse_claude(j, &c);
     CHECK(c.n_sessions == UI_CLAUDE_SESSIONS);
-    CHECK(c.sessions[0].state == UI_CLAUDE_INPUT && !strcmp(c.sessions[0].id, "01234567") && c.sessions[0].age_s == 0);
+    // An id too long to keep whole is dropped, not cut: the board names it back in show:<id>.
+    CHECK(c.sessions[0].state == UI_CLAUDE_INPUT && c.sessions[0].id[0] == 0 && c.sessions[0].age_s == 0);
     CHECK(strlen(c.sessions[0].project) == 31 && strlen(c.sessions[0].detail) == 23);
     CHECK(c.sessions[1].state == UI_CLAUDE_DONE && c.sessions[1].id[0] == 0 && c.sessions[1].age_s == -1);  // 1e400 is inf
     CHECK(c.sessions[2].state == UI_CLAUDE_WORKING && c.sessions[2].project[0] == 0);
@@ -947,11 +955,23 @@ static void test_claude_extras(void)
     cJSON_Delete(j);
 
     // can_show: only a real true.
-    j = parse("{\"sessions\":[{\"state\":\"working\",\"can_show\":true},{\"state\":\"done\",\"can_show\":false},"
-              "{\"state\":\"done\",\"can_show\":1},{\"state\":\"done\",\"can_show\":\"true\"},{\"state\":\"done\"}]}");
+    j = parse("{\"sessions\":[{\"id\":\"a1\",\"state\":\"working\",\"can_show\":true},{\"id\":\"a2\",\"state\":\"done\",\"can_show\":false},"
+              "{\"id\":\"a3\",\"state\":\"done\",\"can_show\":1},{\"id\":\"a4\",\"state\":\"done\",\"can_show\":\"true\"},{\"state\":\"done\"}]}");
     hub_parse_claude(j, &c);
     CHECK(c.n_sessions == UI_CLAUDE_SESSIONS && c.sessions[0].can_show && !c.sessions[1].can_show);
     CHECK(!c.sessions[2].can_show && !c.sessions[3].can_show);
+    cJSON_Delete(j);
+    // Show names the id back: with no id, or one the board could not keep whole, the row stays
+    // without Show. 8 bytes fit id[9]; 9 don't; an invalid byte would come back changed.
+    j = parse("{\"sessions\":[{\"id\":\"3f2a91c0\",\"state\":\"working\",\"can_show\":true},"
+              "{\"id\":\"3f2a91c0e\",\"state\":\"working\",\"project\":\"p\",\"can_show\":true},"
+              "{\"id\":\"ab\\u0007c\",\"state\":\"done\",\"can_show\":true},"
+              "{\"state\":\"done\",\"can_show\":true}]}");
+    hub_parse_claude(j, &c);
+    CHECK(c.n_sessions == 4 && c.sessions[0].can_show && !strcmp(c.sessions[0].id, "3f2a91c0"));
+    CHECK(!c.sessions[1].can_show && c.sessions[1].id[0] == 0 && !strcmp(c.sessions[1].project, "p"));
+    CHECK(!c.sessions[2].can_show && c.sessions[2].id[0] == 0);
+    CHECK(!c.sessions[3].can_show && c.sessions[3].id[0] == 0);
     cJSON_Delete(j);
 
     // Fuzz: well-formed shapes with odd values.

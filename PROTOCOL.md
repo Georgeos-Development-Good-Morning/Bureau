@@ -316,7 +316,9 @@ capability keep their first name, `claude`. Sent when anything changes and at le
   - `models`: optional, up to 3 `{ "name", "tokens" }` by their total over those 7 days
     (`name` ≤ 15 bytes, e.g. `Opus 4.5`).
 - `sessions`: up to 4, most urgent first (`permission`, `question`, `input`, `working`, `done`).
-  - `id`: first 8 hex characters of the session id (opaque, for tracking only).
+  - `id`: first 8 hex characters of the session id, named back in `show:<id>`. The board keeps
+    it only whole: one longer than 8 bytes or with a control character is dropped (the session
+    is still shown, without its Show button).
   - `agent`: optional, ≤ 15 bytes: which AI tool the session belongs to (`Claude` for
     Claude Code, `omp`). Shown next to the session; older boards ignore it, older companions
     don't send it.

@@ -12,6 +12,7 @@
 #include "hub_server.h"
 #include "net.h"
 #include "pair.h"
+#include "shopping.h"
 #include "tls_identity.h"
 #include "ui_internal.h"
 #include "ui_setup.h"
@@ -167,7 +168,7 @@ static void level_cb(lv_event_t *e)
         ui_backlight_preview(released ? -1 : g_ui.set.num[k]);
     }
     if (!released) return;
-    ui_settings_save_now();  // once, when the finger lifts
+    ui_settings_save_soon();  // when the finger lifts, coalesced with the next few changes
     if (k == SETN_VOLUME) ui_sound_play(UI_SOUND_DONE, g_ui.set.num[k]);
 }
 
@@ -241,7 +242,7 @@ static int minutes_index(const uint8_t *vals, int n, int v)
 static void minutes_set(int k, const uint8_t *vals, int i)
 {
     g_ui.set.num[k] = settings_num_clamp(k, vals[i]);
-    ui_settings_save_now();
+    ui_settings_save_soon();
 }
 
 static void idle_off_cb(lv_event_t *e) { minutes_set(SETN_IDLE_OFF_MIN, IDLE_OFF_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
@@ -475,8 +476,18 @@ static void unpair_cb(lv_event_t *e)
 static void renew_ok(void *user)
 {
     (void)user;
-    if (!ui_settings_flush() || !tls_identity_renew()) {
-        ui_toast("Could not save the identity change", TK.warn);
+    if (!ui_settings_flush()) {
+        ui_toast("Could not save the board's settings", TK.warn);
+        pc_refresh();
+        return;
+    }
+    if (!shop_store_flush()) {
+        ui_toast("Could not save the shopping list", TK.warn);
+        pc_refresh();
+        return;
+    }
+    if (!tls_identity_renew()) {
+        ui_toast("Couldn't make a new identity. Restart the board and try again.", TK.warn);
         pc_refresh();
         return;
     }
