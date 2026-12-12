@@ -7,7 +7,7 @@ newest first; the branches they name are merged and deleted.
 ## Baseline (2026-12-12)
 
 `idf.py size`, ESP-IDF 6.1.1, `dev` with every fix branch merged: DIRAM 159,638 B used /
-182,122 free; Flash Code 1,280,720 B; total image 1,894,850 B (7 MB OTA slot). The 16 KB IRAM row
+182,122 free; Flash Code 1,281,072 B; total image 1,895,330 B (7 MB OTA slot). The 16 KB IRAM row
 always reads 100 % (AGENTS.md). Earlier sizes are in git history; entries below give only what a
 change added.
 
