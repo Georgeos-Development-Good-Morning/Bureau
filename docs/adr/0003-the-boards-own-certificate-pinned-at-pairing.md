@@ -43,3 +43,14 @@ the board's DHCP address doesn't matter. docs/WSS_PLAN.md has the phases.
   certificate it has had: pairing with an older, plaintext board needs a restart.
 - The only unverified TLS read in the companion is `tls.peek_certificate()` at pairing, before
   anything is sent; AGENTS.md says so.
+
+## Revisit (2026-12-12)
+
+- Plaintext port 80 for the companion is off by default (plan phase 6, `PLAIN_*` false in
+  `firmware/main/hub_routes.c`, pinned by `test_routes.c`): `/ws`, `/update*` and `/debug/*` on
+  port 80 get `403` naming https and `bureau pair`. A companion paired before TLS must pair
+  again. Port 80 serves the phone's shopping page only, still plain HTTP (issue #15's later phase).
+- Trust on first use at pairing remains: the fingerprint comparison still stands in for a PAKE.
+- The Python names above (`board.py`, `tls.peek_certificate()`) are now the Rust companion's
+  Board link (`companion-rs/crates/bureau-core/src/link.rs`) and `peek::peek_certificate()`
+  (`bureau-core/src/peek.rs`).
