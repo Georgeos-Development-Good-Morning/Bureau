@@ -771,7 +771,7 @@ and the mock board's checks for them find nothing wrong.
 
 ```json
 { "v": 1, "type": "welcome",
-  "data": { "firmware": "0.1.0", "screen": { "w": 800, "h": 480 }, "art_max": 352 } }
+  "data": { "firmware": "0.4.8117", "screen": { "w": 800, "h": 480 }, "art_max": 352 } }
 ```
 
 `art_max` (optional): the largest album-art side this board accepts (see "Binary frames").
@@ -845,7 +845,7 @@ Board health, for `bureau board-info`. Sent a few seconds after `welcome`, then 
 
 ```json
 { "v": 1, "type": "diag",
-  "data": { "firmware": "0.1.0", "uptime_s": 3600,
+  "data": { "firmware": "0.4.8117", "uptime_s": 3600,
             "heap": { "internal_free": 61234, "internal_min_free": 40112, "internal_largest": 30720,
                       "psram_free": 6815744, "psram_min_free": 6291456 },
             "httpd_stack_free": 2100, "lv_objects": 1075, "rssi": -58, "reset_reason": "poweron" } }

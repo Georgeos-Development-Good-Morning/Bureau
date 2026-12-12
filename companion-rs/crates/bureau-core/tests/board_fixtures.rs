@@ -5,7 +5,8 @@
 //! the board's own builders and must get the file back exactly (`firmware/tests/test_session.c`,
 //! `test_board_fixtures`); the mock board's checks find nothing wrong with any of them
 //! (`bureau-mock-board/tests/board_fixtures.rs`). Here each goes through the parser the companion
-//! uses for that type and every field it carries comes out as sent: nothing dropped, nothing cut.
+//! uses for that type and every field the companion reads comes out as sent: nothing cut. (It
+//! doesn't read `welcome.screen`; `read_pair_reply` is checked on the pairing codes only.)
 
 use std::fs;
 use std::path::PathBuf;

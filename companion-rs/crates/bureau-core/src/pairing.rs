@@ -50,7 +50,7 @@ fn explain(code: &str) -> Option<&'static str> {
             "the board could not save the pairing (its flash refused). Restart the board and run `bureau pair` again."
         }
         "tls_required" => {
-            "the board pairs only over its secure connection; update the companion and run `bureau pair` again."
+            "the board pairs only over its secure port; run `bureau pair` again so it pairs over https."
         }
         _ => return None,
     })

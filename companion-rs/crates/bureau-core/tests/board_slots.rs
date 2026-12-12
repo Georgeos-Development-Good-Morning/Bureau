@@ -226,6 +226,8 @@ fn every_full_slot_example_is_listed() {
     }
 }
 
+/// Sees only the fields some example carries: a text field with no example anywhere (today
+/// `hello`'s `companion.computer`, slot `COMPUTER_NAME`, has no fixture folder) is outside it.
 #[test]
 fn every_text_field_in_the_examples_has_a_slot() {
     // A string any example carries is either text the board keeps (a row in SLOTS, so its
