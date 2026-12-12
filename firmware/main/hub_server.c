@@ -4,9 +4,9 @@
 // frames and hands them to the session (hub_session.c), and writes what the session queues.
 // It decides nothing about the protocol.
 //
-// Two servers: HTTP on port 80 (the phone's shopping page, and until plaintext is switched off
-// also /ws, /update and /debug) and HTTPS on 443 with the board's own certificate
-// (tls_identity.c) for /ws, /update and /debug. Which route each serves, and who may call it,
+// Two servers: HTTP on port 80 (the phone's shopping page only; /ws, /update and /debug get a
+// refusal there) and HTTPS on 443 with the board's own certificate (tls_identity.c) for /ws,
+// /update and /debug. Which route each serves, and who may call it,
 // is one table (HUB_ROUTES, hub_routes.c) and one decision (hub_route_gate, docs/adr/0004).
 // Each server runs its own task, so every call into the
 // session goes through session_lock: the session is single-threaded by contract (docs/adr/0001)
@@ -59,6 +59,13 @@ static void session_unlock(void) { xSemaphoreGiveRecursive(s_session_lock); }
 // The deadline timer and both server tasks share the socket table (hub_sockets.c: its rules
 // have host tests). The mutex keeps shutdown and removal ordered so shutdown cannot hit a
 // recycled fd: every shutdown happens with it held.
+//
+// Each server has one task, and httpd's receive timeout (SO_RCVTIMEO) restarts with every byte:
+// a peer that trickles a request line, a header or a frame a byte at a time holds the task for as
+// long as it likes. So every socket gets an absolute deadline when it opens (and the HTTPS
+// listener's sockets one for their handshake, before they open); the 250 ms timer shuts a socket
+// whose deadline passed, which wakes the blocked recv (lwIP posts to its receive box). Signing in
+// (a hello, or a token on /update and /debug) clears it (hub_server_trust_socket).
 #define PREAUTH_TIMEOUT_US (5 * 1000 * 1000)
 static hub_sockets_t s_owned;
 static SemaphoreHandle_t s_owned_lock;
@@ -304,6 +311,7 @@ static bool route_enter(httpd_req_t *req, const hub_route_t *route)
     hub_gate_t g = hub_route_gate(&in, token_from_header, req);
     if (g.status == 0) return true;
     ESP_LOGW(TAG, "%s refused (%d): %s", route->path, g.status, g.why);
+    httpd_resp_set_hdr(req, "Connection", "close");  // and closed: the handler returns ESP_FAIL
     if (g.status == 403) httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, g.why);
     else if (g.status == 401) httpd_resp_send_err(req, HTTPD_401_UNAUTHORIZED, g.why);
     else {
@@ -314,12 +322,38 @@ static bool route_enter(httpd_req_t *req, const hub_route_t *route)
     return false;
 }
 
-// What every route but the WebSocket is registered with: the gate, then the route's handler.
+// What every route but the WebSocket is registered with: the gate, then the route's handler. A
+// token route signs the socket in; a reply to someone not signed in closes it (its deadline
+// would otherwise only end an idle keep-alive later).
 static esp_err_t route_dispatch(httpd_req_t *req)
 {
     const hub_route_t *route = req->user_ctx;
     if (!route_enter(req, route)) return ESP_FAIL;
-    return HANDLERS[route->handler](req);
+    int fd = httpd_req_to_sockfd(req);
+    hub_after_gate_t after = hub_route_after_gate(route->kind);
+    if (after == HUB_AFTER_TRUST) hub_server_trust_socket(fd);
+    if (after == HUB_AFTER_CLOSE) httpd_resp_set_hdr(req, "Connection", "close");
+    esp_err_t err = HANDLERS[route->handler](req);
+    // esp_http_server doesn't act on the header itself; queued, the close runs after this request.
+    if (after == HUB_AFTER_CLOSE && err == ESP_OK) httpd_sess_trigger_close(req->handle, fd);
+    return err;
+}
+
+// What a listener answers for a path it has no route for. Port 80 names the reason for the
+// routes only :443 serves (a computer paired before TLS still knocks there); either way the
+// socket is closed (ESP_FAIL), as httpd's own 404 does.
+static esp_err_t not_found(httpd_req_t *req, httpd_err_code_t code)
+{
+    (void)code;
+    const char *why = req->handle == s_server ? hub_route_plain_refusal(req->uri) : NULL;
+    httpd_resp_set_hdr(req, "Connection", "close");
+    if (why) {
+        ESP_LOGW(TAG, "%s refused on :80: %s", req->uri, why);
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, why);
+    } else {
+        httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "no such page");
+    }
+    return ESP_FAIL;
 }
 
 // Browsers let any web page open a WebSocket to any host but always say which page did it; the
@@ -372,7 +406,11 @@ static bool register_routes(httpd_handle_t server, bool tls)
 static esp_err_t ws_handler(httpd_req_t *req)
 {
     // A plain GET without the WebSocket upgrade (handshakes never reach this handler).
-    if (req->method == HTTP_GET) return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "WebSocket only");
+    if (req->method == HTTP_GET) {
+        httpd_resp_set_hdr(req, "Connection", "close");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "WebSocket only");
+        return ESP_FAIL;  // closed
+    }
     int fd = httpd_req_to_sockfd(req);
     int64_t deadline = socket_owner(fd).deadline_us;
     if (deadline && esp_timer_get_time() >= deadline) return ESP_FAIL;
@@ -415,6 +453,9 @@ static void on_close(httpd_handle_t hd, int fd)
 {
     xSemaphoreTake(s_owned_lock, portMAX_DELAY);
     bool owned = hub_sockets_forget(&s_owned, fd, hd);
+    // A failed handshake comes here before httpd closes the fd: the deadline timer (which shuts
+    // under this mutex) is done with this number before it can be reused.
+    hub_sockets_handshake_end(&s_owned, fd);
     xSemaphoreGive(s_owned_lock);
     // A failed TLS handshake (or rejected on_open) calls close_fn before the fd
     // is registered here, and httpd's accept error path closes new_fd itself.
@@ -448,8 +489,16 @@ static void deadline_timer_cb(void *arg)
 {
     (void)arg;
     int64_t now = esp_timer_get_time();
+    // The HTTPS listener's sockets, handshaking ones included (httpd lists a socket from accept,
+    // before its open_fn runs the handshake). Read unlocked, as httpd offers it; a number listed
+    // here that closes before the mutex is taken is only ever shut after it has been listed
+    // without a close for PREAUTH_TIMEOUT_US (on_close restarts its clock under the mutex).
+    int tls_fds[HUB_SOCKETS_MAX];
+    size_t tls_n = HUB_SOCKETS_MAX;
+    if (!s_tls || httpd_get_client_list(s_tls, &tls_n, tls_fds) != ESP_OK) tls_n = 0;
     xSemaphoreTake(s_owned_lock, portMAX_DELAY);
     hub_sockets_expire(&s_owned, now, shut_fd);
+    hub_sockets_handshakes(&s_owned, tls_fds, tls_n, now, PREAUTH_TIMEOUT_US, shut_fd);
     xSemaphoreGive(s_owned_lock);
     if (__atomic_exchange_n(&s_revalidate_pending, false, __ATOMIC_ACQ_REL)) hub_server_revalidate();
 }
@@ -498,7 +547,8 @@ bool hub_server_running(void)
 // than 5 s mid-frame, which dropped the companion ("error in recv : 11"); a Wi-Fi OTA upload
 // at -76 dBm needed the same. But httpd has one task: a peer that announces a frame and then
 // sends nothing holds every other socket for the whole timeout. So a socket starts on the short
-// one and gets the long one only once it has signed in (hello, or the OTA token).
+// one, and on a deadline (PREAUTH_TIMEOUT_US from on_open: the timeout alone restarts with each
+// byte), and gets the long one with no deadline only once it has signed in (hello, or a token).
 #define RECV_WAIT_S    12
 #define PREAUTH_WAIT_S 5
 // The HTTPS server's task stack (internal RAM): a TLS handshake needs more than plain HTTP's 8 KB.
@@ -514,6 +564,7 @@ static esp_err_t on_open(httpd_handle_t hd, int fd)
 {
     xSemaphoreTake(s_owned_lock, portMAX_DELAY);
     bool added = hub_sockets_add(&s_owned, fd, hd) != 0;
+    if (added) hub_sockets_set_deadline(&s_owned, fd, esp_timer_get_time() + PREAUTH_TIMEOUT_US);
     xSemaphoreGive(s_owned_lock);
     if (!added) return ESP_FAIL;
     int client = hub_session_client_fd();
@@ -557,6 +608,7 @@ static bool start_tls(void)
         ESP_LOGE(TAG, "https server failed to start (%s)", esp_err_to_name(err));
         return false;
     }
+    httpd_register_err_handler(s_tls, HTTPD_404_NOT_FOUND, not_found);
     if (!register_routes(s_tls, true)) return false;
     net_advertise_tls(443);
     ESP_LOGI(TAG, "listening on :443 (TLS)");
@@ -594,11 +646,13 @@ void hub_server_start(void)
     cfg.max_open_sockets = 6;  // the companion, plus a phone browser on the shopping page
     cfg.recv_wait_timeout = PREAUTH_WAIT_S;
     cfg.send_wait_timeout = RECV_WAIT_S;
-    cfg.max_uri_handlers = hub_route_slots(false);
+    size_t plain_routes = hub_route_slots(false);
+    cfg.max_uri_handlers = plain_routes ? plain_routes : 1;  // none without the shopping page; httpd wants one
     if (httpd_start(&s_server, &cfg) != ESP_OK) {
         ESP_LOGE(TAG, "http server failed to start");
         return;
     }
+    httpd_register_err_handler(s_server, HTTPD_404_NOT_FOUND, not_found);
     bool http_ok = register_routes(s_server, false);
     bool tls_ok = start_tls();
     static const esp_timer_create_args_t diag_args = {.callback = diag_timer_cb, .name = "hub_diag"};
