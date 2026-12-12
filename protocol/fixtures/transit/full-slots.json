@@ -4,8 +4,9 @@
   "data": {
     "lines": [
       {
-        "id": "1",
-        "status": "normal"
+        "id": "12x",
+        "status": "alert",
+        "text": "Service disruption between Berri-UQAM and Longueuil ééééééééééé xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
       }
     ],
     "departures": [

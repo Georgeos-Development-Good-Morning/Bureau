@@ -369,7 +369,8 @@ hides its half of the tab.
 - `lines`: `id` is the metro line number (`1`, `2`, `4`, `5` in Montréal).
   `status` is `normal`, `alert` or `unknown`; `text` says what is wrong, already
   in English (French when STM has no English text). The board keeps the first 4
-  lines, `id` up to 3 bytes and `text` up to 255 bytes of UTF-8.
+  lines, `id` up to 3 bytes and `text` up to 255 bytes of UTF-8; the companion fits
+  both to those bytes before sending.
 - `departures`: at most 6. `minutes` holds up to 3 whole minutes from now,
   soonest first; an empty list means nothing is coming. The board keeps `route` up
   to 7 bytes and `label` up to 39 bytes of UTF-8.
@@ -440,7 +441,8 @@ chart, `counts`, `ci`), so an older companion changes nothing.
     `issues_for_you`: open issues labelled `ready-for-human` plus those assigned to the user.
     Counts are 0 to 10^9.
   - `prs`: up to 3 of those pull requests, newest first. `id` is `<repo id>:<number>` (1-15
-    ASCII letters, digits, `:`, `-`, `_`; else the entry is dropped); `title` 47 bytes; `ci` as above;
+    ASCII letters, digits, `:`, `-`, `_`; else the entry is dropped, so the companion leaves out
+    a pull request whose id would be longer); `title` 47 bytes; `ci` as above;
     `review` is `approved`, `changes`, `review` (a review is needed), `draft` or `none`;
     `age_s` as above. Tapping one sends `action` `github` / `pr:<id>`.
   - `labels`: `open` (open issues), `assigned` (assigned to the user), and the triage label
@@ -595,8 +597,8 @@ entry has `kind: "light"`, like any light.
 Up to 6, soonest first. `days` is whole days from today (`0` = today); past events are
 left out, so it is never negative. An event without a `days` number is shown with "—"
 (the companion always sends it). The board keeps `title` up to 63 bytes of UTF-8, cut at
-a character boundary; the companion clips titles to 60 characters, which can be more
-than 63 bytes outside ASCII.
+a character boundary; the companion fits titles to those 63 bytes itself (at a whole
+character), so what it sends is what the board shows.
 
 ### `uptime`
 
@@ -760,11 +762,16 @@ What the board does with a frame that isn't a cover it can show:
 
 ## Board → companion
 
+Every message below has example files in
+[`protocol/fixtures/board/<type>/`](protocol/fixtures/README.md). The firmware's host tests build
+each one with the board's own code and must get the file back exactly; the companion parses them,
+and the mock board's checks for them find nothing wrong.
+
 ### `welcome`
 
 ```json
 { "v": 1, "type": "welcome",
-  "data": { "firmware": "0.1.0", "screen": { "w": 800, "h": 480 }, "art_max": 352 } }
+  "data": { "firmware": "0.4.8117", "screen": { "w": 800, "h": 480 }, "art_max": 352 } }
 ```
 
 `art_max` (optional): the largest album-art side this board accepts (see "Binary frames").
@@ -838,7 +845,7 @@ Board health, for `bureau board-info`. Sent a few seconds after `welcome`, then 
 
 ```json
 { "v": 1, "type": "diag",
-  "data": { "firmware": "0.1.0", "uptime_s": 3600,
+  "data": { "firmware": "0.4.8117", "uptime_s": 3600,
             "heap": { "internal_free": 61234, "internal_min_free": 40112, "internal_largest": 30720,
                       "psram_free": 6815744, "psram_min_free": 6291456 },
             "httpd_stack_free": 2100, "lv_objects": 1075, "rssi": -58, "reset_reason": "poweron" } }

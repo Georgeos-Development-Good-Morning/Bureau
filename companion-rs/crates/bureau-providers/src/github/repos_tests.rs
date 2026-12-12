@@ -281,6 +281,24 @@ fn names_and_branches_are_cut_to_the_boards_limits() {
     );
 }
 
+#[test]
+fn a_pull_request_whose_id_would_not_fit_the_board_is_left_out() {
+    // `r0:` and 12 digits is the longest id the board keeps (15 bytes); it drops a longer one,
+    // and a pull request it lists must be one a tap can name back.
+    let mut f = facts();
+    f.prs[0].number = 999_999_999_999;
+    f.prs[1].number = 1_000_000_000_000;
+    let e = repos::entry("r0", "me/app", Some(&f), None, NOW, false);
+    let ids: Vec<_> = e["prs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p["id"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, ["r0:999999999999", "r0:37"]);
+    assert_eq!(ids[0].len(), board_slots::GITHUB_PR_ID);
+}
+
 // ---- the source: a fake web door -------------------------------------------------------------
 
 #[derive(Debug, Clone)]

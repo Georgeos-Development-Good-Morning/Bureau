@@ -44,6 +44,25 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("action_result", check_action_result),
 ];
 
+/// One row per message type the board sends (PROTOCOL.md "Board → companion"): what the mock
+/// board sends must pass these, and so must `protocol/fixtures/board/<type>/`, which the firmware's
+/// host tests build with the board's own code.
+pub const BOARD_CHECKS: &[(&str, Check)] = &[
+    ("welcome", check_welcome),
+    ("paired", check_paired),
+    ("error", check_error),
+    ("action", check_action),
+    ("diag", check_diag),
+];
+
+/// The check for a message the board sends.
+pub fn board_check_for(kind: &str) -> Option<Check> {
+    BOARD_CHECKS
+        .iter()
+        .find(|(k, _)| *k == kind)
+        .map(|(_, f)| *f)
+}
+
 /// The check for `kind`, if there is one (an unknown type is ignored, as the board ignores it).
 pub fn check_for(kind: &str) -> Option<Check> {
     CHECKS.iter().find(|(k, _)| *k == kind).map(|(_, f)| *f)
@@ -1166,6 +1185,198 @@ pub fn check_config(data: &Data) -> Problems {
                 p.push(format!("{at}.{key} must be a string"));
             }
         }
+    }
+    p
+}
+
+// ---- what the board sends ----------------------------------------------------------------------
+
+/// Fields of `data` not in `known`: a board message carries nothing PROTOCOL.md does not name.
+fn unknown_fields(data: &Data, known: &[&str]) -> Problems {
+    data.keys()
+        .filter(|k| !known.contains(&k.as_str()))
+        .map(|k| format!("'{k}' is not a field of this message"))
+        .collect()
+}
+
+pub fn check_welcome(data: &Data) -> Problems {
+    let mut p = unknown_fields(data, &["firmware", "screen", "art_max"]);
+    if !string(data.get("firmware")).is_some_and(|s| !s.is_empty()) {
+        p.push("'firmware' must be the board's version".into());
+    }
+    let screen_ok = data
+        .get("screen")
+        .and_then(Value::as_object)
+        .is_some_and(|s| {
+            whole(s.get("w"), Some(1), None) && whole(s.get("h"), Some(1), None) && s.len() == 2
+        });
+    if !screen_ok {
+        p.push("'screen' must be {\"w\", \"h\"} in pixels".into());
+    }
+    if data.contains_key("art_max") && !whole(data.get("art_max"), Some(1), Some(65535)) {
+        p.push("'art_max' must be the largest cover side, in pixels".into());
+    }
+    p
+}
+
+pub fn check_paired(data: &Data) -> Problems {
+    let mut p = unknown_fields(data, &["token", "board"]);
+    let hex64 = string(data.get("token")).is_some_and(|t| {
+        t.len() == 64 && t.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+    });
+    if !hex64 {
+        p.push("'token' must be 64 lower-case hex digits".into());
+    }
+    let name_ok = data
+        .get("board")
+        .and_then(Value::as_object)
+        .is_some_and(|b| b.len() == 1 && string(b.get("name")).is_some_and(|n| !n.is_empty()));
+    if !name_ok {
+        p.push("'board' must be {\"name\": the board's mDNS hostname}".into());
+    }
+    p
+}
+
+/// PROTOCOL.md `error`: every code the board sends.
+pub const ERROR_CODES: [&str; 10] = [
+    "bad_token",
+    "bad_version",
+    "hello_required",
+    "replaced",
+    "busy",
+    "bad_code",
+    "pair_closed",
+    "pair_locked",
+    "pair_storage",
+    "tls_required",
+];
+
+pub fn check_error(data: &Data) -> Problems {
+    let mut p = unknown_fields(data, &["code", "by", "message"]);
+    let code = string(data.get("code")).unwrap_or_default();
+    if !ERROR_CODES.contains(&code) {
+        p.push(format!("'code' unknown: {}", repr(data.get("code"))));
+    }
+    if let Some(by) = data.get("by") {
+        if !["replaced", "busy"].contains(&code) {
+            p.push("'by' comes only with replaced and busy".into());
+        }
+        if !string(Some(by)).is_some_and(|s| !s.is_empty() && s.len() <= 31) {
+            p.push("'by' must be a computer's name of 1-31 bytes".into());
+        }
+    }
+    if data.contains_key("message") && string(data.get("message")).is_none() {
+        p.push("'message' must be a string".into());
+    }
+    p
+}
+
+pub fn check_action(data: &Data) -> Problems {
+    let mut p = unknown_fields(data, &["kind", "id"]);
+    let kind = string(data.get("kind")).unwrap_or_default();
+    if !ACTION_KINDS.contains(&kind) {
+        p.push(format!("'kind' unknown: {}", repr(data.get("kind"))));
+    }
+    let id = string(data.get("id")).unwrap_or_default();
+    if id.is_empty() || id.chars().any(char::is_control) {
+        p.push("'id' must name something, with no control character".into());
+    }
+    let digits =
+        |s: &str, max: usize| (1..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
+    let ok = match kind {
+        "media" => {
+            ["play_pause", "next", "prev"].contains(&id)
+                || id.strip_prefix("seek:").is_some_and(|n| digits(n, 6))
+                || id.strip_prefix("volume:").is_some_and(|n| digits(n, 6))
+        }
+        "agent" => id.strip_prefix("show:").is_some_and(is_session_id),
+        "github" => id
+            .strip_prefix("pr:")
+            .is_some_and(|i| has_all(i, |c| id_chars(c) || c == ':', 1, 15)),
+        "light" => id
+            .split_once(':')
+            .is_some_and(|(light, _)| !light.is_empty() && board_can_send_id(light)),
+        "shortcut" => board_can_send_id(id),
+        _ => true,
+    };
+    if !ok {
+        p.push(format!(
+            "'id' is not a {kind} id PROTOCOL.md names: {}",
+            repr(data.get("id"))
+        ));
+    }
+    p
+}
+
+/// PROTOCOL.md `diag` `reset_reason`.
+const RESET_REASONS: [&str; 16] = [
+    "poweron",
+    "external",
+    "software",
+    "panic",
+    "int_wdt",
+    "task_wdt",
+    "wdt",
+    "deepsleep",
+    "brownout",
+    "sdio",
+    "usb",
+    "jtag",
+    "efuse",
+    "power_glitch",
+    "cpu_lockup",
+    "unknown",
+];
+
+pub fn check_diag(data: &Data) -> Problems {
+    // Every field is optional (missing means unknown); those present are of their kind.
+    let mut p = unknown_fields(
+        data,
+        &[
+            "firmware",
+            "uptime_s",
+            "heap",
+            "httpd_stack_free",
+            "lv_objects",
+            "rssi",
+            "reset_reason",
+        ],
+    );
+    if data.contains_key("firmware") && !text(data.get("firmware"), 31) {
+        p.push("'firmware' must be a version of at most 31 bytes".into());
+    }
+    for key in ["uptime_s", "httpd_stack_free", "lv_objects"] {
+        if data.contains_key(key) && !whole(data.get(key), Some(0), None) {
+            p.push(format!("'{key}' must be a whole number, 0 or more"));
+        }
+    }
+    if data.contains_key("rssi") && !whole(data.get("rssi"), Some(-127), Some(-1)) {
+        p.push("'rssi' must be dBm, below 0".into());
+    }
+    if let Some(reason) = data.get("reset_reason")
+        && !string(Some(reason)).is_some_and(|r| RESET_REASONS.contains(&r))
+    {
+        p.push(format!("'reset_reason' unknown: {}", repr(Some(reason))));
+    }
+    match data.get("heap") {
+        None => {}
+        Some(Value::Object(heap)) => {
+            const HEAP: [&str; 5] = [
+                "internal_free",
+                "internal_min_free",
+                "internal_largest",
+                "psram_free",
+                "psram_min_free",
+            ];
+            for (key, v) in heap {
+                if !HEAP.contains(&key.as_str()) {
+                    p.push(format!("'heap.{key}' is not a field of diag"));
+                } else if !whole(Some(v), Some(0), None) {
+                    p.push(format!("'heap.{key}' must be bytes, 0 or more"));
+                }
+            }
+        }
+        Some(_) => p.push("'heap' must be an object".into()),
     }
     p
 }

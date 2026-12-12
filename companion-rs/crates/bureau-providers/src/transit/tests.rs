@@ -1143,3 +1143,18 @@ fn find_stops_stops_when_the_months_calls_are_spent_and_never_leaks_the_key() {
             .contains("not JSON")
     );
 }
+
+#[test]
+fn a_line_is_fitted_to_the_boards_slots() {
+    // STM's text is cut to MAX_TEXT characters, which outside ASCII can be far more than the
+    // 255 bytes the board keeps (up to 4 bytes each): the line is fitted by bytes, at a whole
+    // character.
+    let long = "€".repeat(MAX_TEXT);
+    let line = line_json("1234", "alert", Some(&long));
+    assert_eq!(line["id"], "123");
+    let text = line["text"].as_str().unwrap();
+    assert_eq!(text, "€".repeat(85)); // 3 bytes each: 255
+    assert!(text.len() <= board_slots::TRANSIT_LINE_TEXT);
+    let short = line_json("1", "normal", None);
+    assert_eq!(short, json!({"id": "1", "status": "normal"}));
+}

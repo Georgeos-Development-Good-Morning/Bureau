@@ -33,6 +33,9 @@ pub const COMPUTER_NAME: usize = 31;
 pub const LIGHT_NAME: usize = 31;
 /// A light's own scene, as its button shows it (`ui_light_scene_t.name[24]`).
 pub const SCENE_NAME: usize = 23;
+/// A scene's id, named back in `<light>:scene:<id>` (`ui_light_scene_t.id[8]`): the board keeps
+/// it only whole (1-7 ASCII letters, digits, `-` or `_`), so it is never longer.
+pub const SCENE_ID: usize = 7;
 /// How far a colour the light reports may be from the one asked for, per channel, and still be
 /// the one asked for (the board's `TAP_RGB_TOL`, `ui_taps.h`): Govee may round a colour.
 pub const COLOR_TOLERANCE: u8 = 8;
@@ -63,12 +66,19 @@ pub const AGENT_DETAIL: usize = 23;
 pub const AGENT_NAME: usize = 15;
 /// The model a weekly limit is on (`model_label[16]`).
 pub const AGENT_MODEL_LABEL: usize = 15;
+/// A model's name in the token totals (`tokens.models[].name`, `ui_claude_model_t.name[16]`).
+pub const AGENT_TOKEN_MODEL: usize = 15;
 /// A session's short id, named back in `show:<id>` (`ui_claude_session_t.id[9]`): the board
 /// keeps it only whole, so it is exactly this long (`claude::session_id8`).
 pub const AGENT_SESSION_ID: usize = 8;
 
 // ---- GitHub -------------------------------------------------------------------------------
 
+/// A repository's short id (`UI_GH_ID_LEN`, `ui_gh_repo_t.id[8]`): kept only whole.
+pub const GITHUB_REPO_ID: usize = 7;
+/// A pull request's id, `<repo id>:<number>`, named back in `pr:<id>` (`UI_GH_PR_ID`,
+/// `ui_gh_pr_t.id[16]`): the board drops a longer one, so it is never sent.
+pub const GITHUB_PR_ID: usize = 15;
 /// The user's login (`user[40]`).
 pub const GITHUB_USER: usize = 39;
 /// A repository's name, on its tile and in `ci` (`name[32]`, `ci[].repo[32]`).
@@ -80,12 +90,18 @@ pub const GITHUB_BRANCH: usize = 23;
 /// A release's tag or a firmware version (`release[16]`, `fw_latest[16]`, `fw_board[16]`).
 pub const GITHUB_TAG: usize = 15;
 
-// ---- transit, uptime, action results ------------------------------------------------------
+// ---- transit, countdowns, uptime, action results ------------------------------------------
 
 /// A departure's route (`route[8]`).
 pub const TRANSIT_ROUTE: usize = 7;
 /// A departure's label (`label[40]`).
 pub const TRANSIT_LABEL: usize = 39;
+/// A metro line's id (`ui_transit_line_t.id[4]`).
+pub const TRANSIT_LINE_ID: usize = 3;
+/// What is wrong on a metro line (`ui_transit_line_t.text[256]`).
+pub const TRANSIT_LINE_TEXT: usize = 255;
+/// A countdown's title (`ui_countdown_t.title[64]`).
+pub const COUNTDOWN_TITLE: usize = 63;
 /// A watched site's name (`name[32]`).
 pub const SITE_NAME: usize = 31;
 /// Why an action failed (`UI_ACT_ERROR_LEN`).

@@ -13,9 +13,29 @@ pub fn files() -> Vec<(String, PathBuf)> {
     let mut out = vec![];
     for dir in std::fs::read_dir(fixtures_dir()).unwrap().flatten() {
         let kind = dir.file_name().to_string_lossy().into_owned();
-        if !dir.path().is_dir() || kind == "tls" {
-            continue; // tls: certificates, not messages
+        if !dir.path().is_dir() || kind == "tls" || kind == "board" {
+            continue; // tls: certificates, not messages; board: what the board sends
         }
+        for f in std::fs::read_dir(dir.path()).unwrap().flatten() {
+            let path = f.path();
+            if path.extension().is_some_and(|e| e == "json") {
+                let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+                out.push((format!("{kind}/{stem}"), path));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// `(type/name, path)` of every example message the board sends (`protocol/fixtures/board/`), sorted.
+pub fn board_files() -> Vec<(String, PathBuf)> {
+    let mut out = vec![];
+    for dir in std::fs::read_dir(fixtures_dir().join("board"))
+        .unwrap()
+        .flatten()
+    {
+        let kind = dir.file_name().to_string_lossy().into_owned();
         for f in std::fs::read_dir(dir.path()).unwrap().flatten() {
             let path = f.path();
             if path.extension().is_some_and(|e| e == "json") {

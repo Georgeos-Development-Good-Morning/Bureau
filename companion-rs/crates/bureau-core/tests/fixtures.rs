@@ -12,7 +12,10 @@ fn every_fixture_decodes_and_round_trips() {
     let mut count = 0;
     for kind_dir in fs::read_dir(fixtures_dir()).unwrap() {
         let kind_dir = kind_dir.unwrap().path();
-        if !kind_dir.is_dir() || kind_dir.file_name().unwrap() == "tls" {
+        // tls: certificates; board: what the board sends (tests/board_fixtures.rs)
+        if !kind_dir.is_dir()
+            || ["tls", "board"].contains(&kind_dir.file_name().unwrap().to_str().unwrap())
+        {
             continue;
         }
         let kind = kind_dir.file_name().unwrap().to_str().unwrap().to_string();

@@ -30,7 +30,7 @@ One unit of the protocol with a type and data, sent in either direction.
 _Avoid_: packet, event, frame (a frame is how a message travels)
 
 **Example message**:
-A message written down as the companion would send it, kept where both halves test against it.
+A message written down as the companion would send it (`protocol/fixtures/<type>/`), or as the board would (`protocol/fixtures/board/<type>/`), kept where both halves test against it.
 _Avoid_: fixture, sample, golden file
 
 **Message table**:
@@ -152,7 +152,7 @@ What runs every feed the same way during a session: when to read, when to send, 
 _Avoid_: scheduler, session loop
 
 **Board slot**:
-How much of one text the board keeps (a light's name, a session's project, an id it names back), in bytes of UTF-8: its buffer's size less the terminator. The companion's limits are in `board_slots.rs`, with the one rule for which ids the board can take back (at most 23 bytes, no control character) and fitting text to a slot at a whole character; a `full-slots.json` example per message type (most of them so far) holds a value of exactly each limit, which both halves' tests check.
+How much of one text the board keeps (a light's name, a session's project, an id it names back), in bytes of UTF-8: its buffer's size less the terminator. The companion's limits are in `board_slots.rs`, with the one rule for which ids the board can take back (at most 23 bytes, no control character) and fitting text to a slot at a whole character; a `full-slots.json` example per message type with text holds a value of exactly each limit, which both halves' tests check, and a test fails for any string in an example that is neither a slot nor listed as not one (`NOT_SLOTS`: words from a fixed set, dates, colours).
 _Avoid_: max length, cap, buffer size (the buffer has the terminator too)
 
 **Provider**:

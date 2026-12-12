@@ -4,6 +4,7 @@
 // session would send comes out of an in-memory transport: this file stands in for
 // hub_server.c at the transport seam (hub_port_*), for pair.c's board half, for display.c's
 // lock and for the LVGL side of the UI. Run by build.sh.
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -105,11 +106,13 @@ static pair_sm_t s_sm;
 static pair_list_t s_list;
 static int s_tokens;
 static uint32_t s_epoch;
+static bool s_storage_fails;  // the flash refuses the new pairing
 uint32_t pair_cred_epoch(void) { return s_epoch; }
 
 pair_result_t pair_attempt(const char *code, const char *name, char token_out[PAIR_TOKEN_HEX + 1])
 {
     pair_result_t r = pair_sm_try(&s_sm, code, s_now);
+    if (r == PAIR_OK && s_storage_fails) return PAIR_STORAGE;
     if (r == PAIR_OK) {
         uint8_t raw[PAIR_TOKEN_BYTES];
         memset(raw, 0x10 + ++s_tokens, sizeof(raw));
@@ -158,6 +161,7 @@ static void reset_with(const hub_session_config_t *cfg)
     memset(&s_list, 0, sizeof(s_list));
     s_tokens = 0;
     s_epoch = 0;
+    s_storage_fails = false;
     memset(&g_ui, 0, sizeof(g_ui));
     s_caps = 0;
     s_caps_sets = s_art_sets = 0;
@@ -605,6 +609,210 @@ static void test_diag_once_a_minute(void)
     CHECK(s_n_got[6] == 1 && !hub_session_diag_due());
 }
 
+
+// ---- what the board sends, against protocol/fixtures/board/<type>/<case>.json ------------------
+// Each example is built here by the real builders (hub_session.c's envelope and its senders,
+// hub_proto.c's hub_diag_fill) from the example's own values, through the same scenario that makes
+// the board send it, and must come out equal: same fields, same types, same values. The companion's
+// tests parse the same files (bureau-core/tests/board_fixtures.rs) and the mock board checks them
+// (bureau-mock-board/tests/board_fixtures.rs), so a field changed on one side fails the others.
+#define BOARD_FIXTURES "../../protocol/fixtures/board"
+
+static cJSON *read_json(const char *path)
+{
+    static char text[16 * 1024];
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    CHECK(n > 0 && n < sizeof(text) - 1);
+    text[n] = 0;
+    cJSON *v = cJSON_ParseWithLength(text, n);
+    CHECK(v != NULL);
+    return v;
+}
+
+static const char *str_in(const cJSON *obj, const char *key)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+static int int_in(const cJSON *obj, const char *key, int missing)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsNumber(v) ? v->valueint : missing;
+}
+
+// The last message that reached `fd`.
+static const cJSON *last_got(int fd)
+{
+    CHECK(s_n_got[fd] > 0);
+    return s_got[fd][s_n_got[fd] - 1];
+}
+
+// `error`: the scenario that makes the board send this code (and name `by`, for the two that do).
+static const cJSON *board_error(const char *code, const char *by)
+{
+    if (strcmp(code, "bad_token") == 0) {
+        reset();
+        hello_as(5, "guess", "x", false);
+    } else if (strcmp(code, "bad_version") == 0) {
+        reset();
+        frame(5, "{\"v\":2,\"type\":\"hello\",\"data\":{\"token\":\"secret-token\"}}");
+    } else if (strcmp(code, "hello_required") == 0) {
+        reset();
+        frame(5, "{\"v\":1,\"type\":\"stats\",\"data\":{}}");
+    } else if (strcmp(code, "replaced") == 0) {
+        CHECK(by != NULL);
+        reset();
+        hello_as(5, "secret-token", "desk", false);
+        hello_as(6, "secret-token", by, false);
+    } else if (strcmp(code, "busy") == 0) {
+        CHECK(by != NULL);
+        reset();
+        hello_as(6, "secret-token", by, false);
+        hello_as(5, "secret-token", "laptop", true);
+    } else if (strcmp(code, "tls_required") == 0) {
+        reset();
+        CHECK(pair_sm_open(&s_sm, "424242", s_now));
+        s_tls[5] = false;
+        frame(5, pair_frame("424242"));
+    } else if (strcmp(code, "bad_code") == 0) {
+        reset();
+        CHECK(pair_sm_open(&s_sm, "424242", s_now));
+        frame(5, pair_frame("000000"));
+    } else if (strcmp(code, "pair_closed") == 0) {
+        reset();
+        frame(5, pair_frame("424242"));
+    } else if (strcmp(code, "pair_locked") == 0) {
+        reset();
+        CHECK(pair_sm_open(&s_sm, "424242", s_now));
+        for (int fd = 6; fd < 6 + PAIR_MAX_FAILS - 1; fd++) frame(fd, pair_frame("000000"));  // each from its own address
+        frame(5, pair_frame("000000"));
+    } else if (strcmp(code, "pair_storage") == 0) {
+        reset();
+        CHECK(pair_sm_open(&s_sm, "424242", s_now));
+        s_storage_fails = true;
+        frame(5, pair_frame("424242"));
+    } else {
+        CHECK(!"an error code with no scenario here: add one");
+    }
+    CHECK(s_closed[5]);  // after an error the board hangs up
+    return last_got(5);
+}
+
+static const cJSON *board_built(const char *type, const cJSON *data)
+{
+    if (strcmp(type, "welcome") == 0) {
+        static hub_session_config_t cfg;
+        cfg = CFG;
+        cfg.firmware = str_in(data, "firmware");
+        CHECK(cfg.firmware != NULL);
+        reset_with(&cfg);
+        hello(5);
+        return last_got(5);
+    }
+    if (strcmp(type, "paired") == 0) {
+        static hub_session_config_t cfg;
+        cfg = CFG;
+        cfg.hostname = str_in(cJSON_GetObjectItemCaseSensitive(data, "board"), "name");
+        CHECK(cfg.hostname != NULL);
+        reset_with(&cfg);
+        CHECK(pair_sm_open(&s_sm, "424242", s_now));
+        frame(5, pair_frame("424242"));  // the first token here is 32 bytes of 0x11
+        return last_got(5);
+    }
+    if (strcmp(type, "error") == 0) {
+        const char *code = str_in(data, "code");
+        CHECK(code != NULL);
+        return board_error(code, str_in(data, "by"));
+    }
+    if (strcmp(type, "action") == 0) {
+        const char *kind = str_in(data, "kind"), *id = str_in(data, "id");
+        CHECK(kind && id);
+        reset();
+        hello(5);
+        hub_session_send_action(kind, id);
+        run();
+        return last_got(5);
+    }
+    if (strcmp(type, "diag") == 0) {
+        const cJSON *heap = cJSON_GetObjectItemCaseSensitive(data, "heap");
+        hub_diag_t d = {
+            .firmware = str_in(data, "firmware"),
+            .uptime_s = (uint32_t)int_in(data, "uptime_s", 0),
+            .internal_free = (uint32_t)int_in(heap, "internal_free", 0),
+            .internal_min_free = (uint32_t)int_in(heap, "internal_min_free", 0),
+            .internal_largest = (uint32_t)int_in(heap, "internal_largest", 0),
+            .psram_free = (uint32_t)int_in(heap, "psram_free", 0),
+            .psram_min_free = (uint32_t)int_in(heap, "psram_min_free", 0),
+            .lv_objects = int_in(data, "lv_objects", -1),
+            .rssi = int_in(data, "rssi", 0),
+            .stack_free = int_in(data, "httpd_stack_free", -1),
+            .reset_reason = -1,
+        };
+        const char *reason = str_in(data, "reset_reason");
+        CHECK(reason != NULL);
+        for (int r = 0; r < 64 && d.reset_reason < 0; r++) {
+            if (strcmp(hub_reset_reason_name(r), reason) == 0) d.reset_reason = r;
+        }
+        CHECK(d.reset_reason >= 0);  // a reason the board names
+        reset();
+        hello(5);
+        hub_session_send_diag(&d);
+        run();
+        return last_got(5);
+    }
+    CHECK(!"a board message type with no builder here: add it");
+    return NULL;
+}
+
+static void test_board_fixtures(void)
+{
+    static const char *const TYPES[] = {"welcome", "paired", "error", "action", "diag"};
+    int seen[5] = {0}, files = 0;
+    DIR *root = opendir(BOARD_FIXTURES);
+    CHECK(root != NULL);
+    struct dirent *e;
+    while ((e = readdir(root)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        int t = -1;
+        for (int i = 0; i < 5; i++) {
+            if (strcmp(e->d_name, TYPES[i]) == 0) t = i;
+        }
+        if (t < 0) fprintf(stderr, "board fixture folder %s: a type the board does not send\n", e->d_name);
+        CHECK(t >= 0);
+        char dir[64];
+        snprintf(dir, sizeof(dir), BOARD_FIXTURES "/%s", TYPES[t]);
+        DIR *d = opendir(dir);
+        CHECK(d != NULL);
+        struct dirent *f;
+        while ((f = readdir(d)) != NULL) {
+            size_t len = strlen(f->d_name);
+            if (len < 6 || strcmp(f->d_name + len - 5, ".json") != 0) continue;
+            char path[sizeof(dir) + sizeof(f->d_name) + 1];
+            snprintf(path, sizeof(path), "%s/%s", dir, f->d_name);
+            cJSON *want = read_json(path);
+            CHECK(strcmp(str_in(want, "type") ? str_in(want, "type") : "", TYPES[t]) == 0);
+            const cJSON *got = board_built(TYPES[t], cJSON_GetObjectItemCaseSensitive(want, "data"));
+            if (!cJSON_Compare(got, want, true)) {
+                char *g = cJSON_PrintUnformatted(got);
+                fprintf(stderr, "%s: the board builds %s\n", path, g);
+                free(g);
+            }
+            CHECK(cJSON_Compare(got, want, true));
+            cJSON_Delete(want);
+            seen[t]++;
+            files++;
+        }
+        closedir(d);
+    }
+    closedir(root);
+    for (int i = 0; i < 5; i++) CHECK(seen[i] > 0);  // every message the board sends has an example
+    CHECK(files >= 15);
+}
+
 int main(void)
 {
     test_hello_signs_in();
@@ -623,6 +831,7 @@ int main(void)
     test_pairing_again_signs_out_the_computer_it_pushes_off();
     test_request_tokens_pause_their_own_sender();
     test_diag_once_a_minute();
+    test_board_fixtures();
     reset();  // frees what the last test left queued or received
     printf("session tests passed (%d checks)\n", checks);
     return 0;

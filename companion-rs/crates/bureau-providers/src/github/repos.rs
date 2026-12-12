@@ -361,12 +361,16 @@ pub fn entry(
                 cap(ready.saturating_add(other)).into(),
             );
         }
+        // A pull request's id is named back in `pr:<id>`: the board drops one longer than its
+        // slot, so such a pull request (a number of more than a dozen digits) is not sent.
         let prs: Vec<Value> = f
             .prs
             .iter()
-            .map(|p| {
+            .map(|p| (p, format!("{id}:{}", p.number)))
+            .filter(|(_, pr_id)| pr_id.len() <= board_slots::GITHUB_PR_ID)
+            .map(|(p, pr_id)| {
                 let mut o = json!({
-                    "id": format!("{id}:{}", p.number),
+                    "id": pr_id,
                     "number": p.number,
                     "title": p.title,
                     "ci": p.ci,

@@ -16,7 +16,7 @@
     ],
     "repos": [
       {
-        "id": "r0",
+        "id": "r0xxxxx",
         "name": "bureau-xxxxxxxxxxxxxxxxxxxxxxxx",
         "ci": {
           "main": "success",
@@ -28,8 +28,8 @@
         "issues_for_you": 0,
         "prs": [
           {
-            "id": "r0:41",
-            "number": 41,
+            "id": "r0xxxxx:1234567",
+            "number": 1234567,
             "title": "Add the repository page éééééééééééx",
             "ci": "success",
             "review": "approved",

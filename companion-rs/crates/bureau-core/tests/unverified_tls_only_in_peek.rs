@@ -234,6 +234,12 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         "bureau-mock-board/tests/session.rs",
         &[("connect_async", 1), ("ws://", 2)],
     ),
+    // The same for what the mock board sends, against the board's example messages: plain
+    // `ws://` to an in-process mock board on loopback, no TLS context.
+    (
+        "bureau-mock-board/tests/board_fixtures.rs",
+        &[("connect_async", 1), ("ws://", 1)],
+    ),
     // The secrets audit (task D9), test only, not shipped, loopback only: the program's own
     // `build_client` and `HttpClient` (the services' door, rerouted to a loopback server at the
     // last step), and a websocket client over an in-memory stream to a fake board.
