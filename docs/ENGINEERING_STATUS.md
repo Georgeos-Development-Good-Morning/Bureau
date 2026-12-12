@@ -19,6 +19,14 @@ Not flashed. Verified: firmware host tests (`firmware/tests/build.sh`, exit 0; n
   `on_close`). Not reachable today: on :443 an `on_open` failure (table full, 16 slots vs 11
   sockets) is ignored by esp_https_server, and `on_close` would then not close that fd.
 
+- **After review (fable, security):** the shopping command's refusals (too long, 429) and a
+  body on `/update/request` close at once (`ESP_FAIL`) instead of leaving httpd to drain a body;
+  SECURITY.md and PROTOCOL.md give the real worst case on 443 (~15 s: handshake, upgrade,
+  `hello`); a peer-chosen URI is logged cut to 64 bytes; `hub_sockets.h` has `#pragma once` again.
+  Size after review: DIRAM 159,638 B used / 182,122 free; Flash Code 1,280,720. To check on the
+  board: the shopping page on Android Chrome and iOS Safari (a 5 s poll could race the board
+  closing an idle preconnected socket: a failed tick shows the error banner), and what
+  `bureau update` says when an upload is refused mid-way (the close may arrive as a reset).
 ## Firmware fixes from review (2026-12-11, fix/firmware-small)
 
 Not flashed. Verified: firmware host tests (`firmware/tests/build.sh`, exit 0), simulator sweep (408 renders, 0 changed: no render moved), ASan sweep (408 renders, 0 failed), the Rust workspace (fmt, clippy `-D warnings`, 1,257 tests, 0 failed), ESP-IDF 6.1.1 build: **not finished**. A clean build was stopped at the one-hour limit at step 1304 of 1525, with no errors, before any `main/` source was compiled. So the firmware's own changes (`hub_server.c`, `ota.c`, `shopping_web.c`, `tls_identity.c`, `ui_*.c`) have not been compiled for the board, and DIRAM and flash were not measured (baseline 159,350 B DIRAM). Run `ninja -C firmware/build -j 6` (it resumes) and then `idf.py size`.

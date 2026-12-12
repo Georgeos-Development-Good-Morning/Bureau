@@ -142,6 +142,12 @@ static esp_err_t refuse_request(httpd_req_t *req, oc_req_t r)
 esp_err_t ota_ask_request_handler(httpd_req_t *req)
 {
     char computer[64], version[OC_VERSION_LEN] = "", digest[OC_SHA256_LEN] = "", id[OC_ID_LEN];
+    if (req->content_len > 0) {
+        // No body is expected; refusing it and closing keeps httpd from draining one, so every
+        // ESP_OK below leaves nothing unread.
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no body expected");
+        return ESP_FAIL;
+    }
     hub_server_req_hdr(req, "X-Bureau-Computer", computer, sizeof(computer));
     esp_err_t ver_err = httpd_req_get_hdr_value_str(req, "X-Bureau-Version", version, sizeof(version));
     if (ver_err != ESP_OK && ver_err != ESP_ERR_NOT_FOUND) {

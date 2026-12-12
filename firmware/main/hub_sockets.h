@@ -15,6 +15,7 @@
 // reach a peer that trickles its ClientHello. The table also times those: the deadline timer
 // passes the listener's open sockets (httpd_get_client_list) to hub_sockets_handshakes(), which
 // times each one not registered from the first look that saw it.
+#pragma once
 
 #include <stdbool.h>
 #include <stddef.h>

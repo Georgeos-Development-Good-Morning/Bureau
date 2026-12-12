@@ -348,7 +348,7 @@ static esp_err_t not_found(httpd_req_t *req, httpd_err_code_t code)
     const char *why = req->handle == s_server ? hub_route_plain_refusal(req->uri) : NULL;
     httpd_resp_set_hdr(req, "Connection", "close");
     if (why) {
-        ESP_LOGW(TAG, "%s refused on :80: %s", req->uri, why);
+        ESP_LOGW(TAG, "%.64s refused on :80: %s", req->uri, why);  // the peer chose the URI
         httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, why);
     } else {
         httpd_resp_send_err(req, HTTPD_404_NOT_FOUND, "no such page");

@@ -45,7 +45,9 @@ switch is on: leave it off when not debugging.
   had TLS gets `403` naming https and `bureau pair`, and must pair again. The shopping page stays
   on plain HTTP by design (no password; a phone browser would warn about the self-signed
   certificate). Anyone on the LAN can still read and edit the list.
-- **A slow sender holds a server task for at most ~5 s.** Each listener has one task, and the
+- **A slow sender holds a server task for at most ~5 s on port 80, ~15 s on 443** (5 s for the
+  TLS handshake, 5 s from its end to the WebSocket upgrade, a fresh 5 s from the upgrade for its
+  `hello`; back-to-back connections can keep the TLS task busy that long each time). Each listener has one task, and the
   socket receive timeout restarts with every byte, so a peer could trickle a request (or a TLS
   ClientHello) for hours. Every socket now has an absolute 5 s deadline until it signs in (port 80
   and 443 from `on_open`; 443's handshake timed from the first 250 ms look that lists it), and a

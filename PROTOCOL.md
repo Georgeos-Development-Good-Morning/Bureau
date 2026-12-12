@@ -17,7 +17,7 @@ that speaks this protocol can drive it.
 - Over port 80 traffic is **not encrypted**; no companion route is served there. A companion that
   has the board's certificate never uses it, and one paired before TLS must pair again.
 - Every socket, on either port, has 5 s from opening (on 443: from the start of its TLS handshake,
-  and again from its end) to sign in, with a `hello` or a request carrying the token; until then it
+  again from its end, and once more from a WebSocket upgrade) to sign in, with a `hello` or a request carrying the token; until then it
   is closed at that deadline whatever it is sending. A reply to a request that didn't sign in (the
   shopping page, a refusal, an unknown path) carries `Connection: close` and the board closes the
   socket after it.

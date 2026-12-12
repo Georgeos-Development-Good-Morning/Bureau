@@ -233,12 +233,16 @@ static bool rate_ok(void)
 esp_err_t shopping_command_handler(httpd_req_t *req)
 {
     if (!rate_ok()) {
+        // ESP_FAIL after a refusal: httpd closes now instead of draining the unread body (a
+        // close queued for later could land on the next connection in this session slot).
         httpd_resp_set_status(req, "429 Too Many Requests");
-        return httpd_resp_sendstr(req, "slow down");
+        httpd_resp_sendstr(req, "slow down");
+        return ESP_FAIL;
     }
     char body[8 + 4 * SHOP_TEXT_LEN];
     if (req->content_len >= sizeof(body)) {
-        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "too long");
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "too long");
+        return ESP_FAIL;
     }
     size_t got = 0;
     while (got < req->content_len) {
