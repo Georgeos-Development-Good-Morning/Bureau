@@ -14,6 +14,7 @@
 #include "freertos/task.h"
 #include "hub_proto.h"
 #include "hub_server.h"
+#include "ota_check.h"
 #include "ota_consent.h"
 #include "settings.h"
 #include "ui.h"
@@ -141,6 +142,12 @@ static esp_err_t refuse_request(httpd_req_t *req, oc_req_t r)
 esp_err_t ota_ask_request_handler(httpd_req_t *req)
 {
     char computer[64], version[OC_VERSION_LEN] = "", digest[OC_SHA256_LEN] = "", id[OC_ID_LEN];
+    if (req->content_len > 0) {
+        // No body is expected; refusing it and closing keeps httpd from draining one, so every
+        // ESP_OK below leaves nothing unread.
+        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "no body expected");
+        return ESP_FAIL;
+    }
     hub_server_req_hdr(req, "X-Bureau-Computer", computer, sizeof(computer));
     esp_err_t ver_err = httpd_req_get_hdr_value_str(req, "X-Bureau-Version", version, sizeof(version));
     if (ver_err != ESP_OK && ver_err != ESP_ERR_NOT_FOUND) {
@@ -222,19 +229,29 @@ bool ota_ask_admit(httpd_req_t *req, bool forced, oc_grant_t *out)
 {
     char grant[OC_ID_LEN];
     esp_err_t err = httpd_req_get_hdr_value_str(req, "X-Bureau-Grant", grant, sizeof(grant));
-    if (err != ESP_ERR_NOT_FOUND) {
+    ota_grant_hdr_t hdr = err == ESP_ERR_NOT_FOUND ? OTA_GRANT_ABSENT : err == ESP_OK ? OTA_GRANT_PRESENT : OTA_GRANT_UNREADABLE;
+    bool confirm = settings_on(SET_CONFIRM_UPDATES);
+    switch (ota_grant_path(hdr, confirm, forced)) {
+    case OTA_PATH_SPEND: {
         oc_lock();
-        bool ok = err == ESP_OK && oc_consume(&s_oc, now_ms(), hub_server_req_peer(req), grant,
-                                              settings_on(SET_CONFIRM_UPDATES), out);
+        bool ok = oc_consume(&s_oc, now_ms(), hub_server_req_peer(req), grant, confirm, out);
         oc_unlock();
         if (!ok) {
             httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "not allowed on the board (ask again)");
             return false;
         }
-    } else if (settings_on(SET_CONFIRM_UPDATES) || forced) {
-        if (!legacy_wait(req, forced, out)) return false;
+        break;
     }
-    if (forced && !out->allow_downgrade) {
+    case OTA_PATH_REFUSE:
+        httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "not allowed on the board (ask again)");
+        return false;
+    case OTA_PATH_ASK:
+        if (!legacy_wait(req, forced, out)) return false;
+        break;
+    case OTA_PATH_NONE:
+        break;
+    }
+    if (!ota_downgrade_ok(forced, out)) {
         httpd_resp_send_err(req, HTTPD_403_FORBIDDEN, "downgrade was not approved on the board");
         return false;
     }

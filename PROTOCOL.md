@@ -7,13 +7,20 @@ that speaks this protocol can drive it.
 ## Transport
 
 - The board runs a WebSocket server at `wss://<hostname>.local/ws` on port 443 (default
-  hostname: `bureau`), with its own self-signed certificate; see "TLS" below. Until plaintext is
-  switched off (docs/WSS_PLAN.md, phase 6) the same endpoint also answers at
-  `ws://<hostname>.local/ws` on port 80, for companions paired before the board had TLS.
+  hostname: `bureau`), with its own self-signed certificate; see "TLS" below. Port 80 serves only
+  the phone's shopping page: `/ws`, `/update*` and `/debug/*` there get `403` with
+  `Connection: close` and a reason that names https and `bureau pair` (docs/WSS_PLAN.md, phase 6;
+  firmware before it also answered `ws://<hostname>.local/ws` on port 80).
 - It advertises the mDNS service `_bureau._tcp` on port 80, with a TXT entry `tls=443` when its
   HTTPS server is up. Boards from before TLS send no `tls` entry.
 - Messages are UTF-8 JSON text frames. Images (album art) travel as binary frames; see "Binary frames".
-- Over port 80 traffic is **not encrypted**. A companion that has the board's certificate never uses it.
+- Over port 80 traffic is **not encrypted**; no companion route is served there. A companion that
+  has the board's certificate never uses it, and one paired before TLS must pair again.
+- Every socket, on either port, has 5 s from opening (on 443: from the start of its TLS handshake,
+  again from its end, and once more from a WebSocket upgrade) to sign in, with a `hello` or a request carrying the token; until then it
+  is closed at that deadline whatever it is sending. A reply to a request that didn't sign in (the
+  shopping page, a refusal, an unknown path) carries `Connection: close` and the board closes the
+  socket after it.
 
 ### TLS
 
@@ -713,8 +720,8 @@ computer with the board:
 The board answers `paired` or `error`, then closes the connection either way;
 the companion reconnects with a `hello` carrying the new token. Rules:
 
-- The board answers `error` with `tls_required` to a plaintext `pair` on port 80.
-  Pair on the TLS listener to receive a token.
+- Pairing happens on the TLS listener only. Port 80 has no `/ws` (the handshake gets `403`);
+  firmware from before that answered a plaintext `pair` with `error` `tls_required`.
 - A code works only while it is on the board's screen, for 2 minutes, once.
   Closing the screen ends it.
 - After 5 wrong codes the code is burned and no new one can be shown for 60 s
@@ -728,8 +735,8 @@ the companion reconnects with a `hello` carrying the new token. Rules:
   configured `tls_port`), `bureau pair` first reads the certificate the board presents, prints its
   fingerprint and asks the person to confirm it matches the one under the code on the board's
   screen. It then sends `pair` over `wss://` trusting that certificate alone and binds the
-  saved token to the pin. If TLS is unavailable, `bureau pair` requires explicit
-  `--plaintext` for compatibility with older firmware that allows pairing on port 80.
+  saved token to the pin. If TLS is unavailable, `bureau pair` refuses: there is no plaintext
+  pairing (ADR 0003).
 
 ## Binary frames
 
@@ -902,8 +909,10 @@ spare firmware slot, checks it, replies, and restarts. A wrong token gets `401`;
 a board with no token at all gets `403`. The update routes reject browser requests
 carrying `Origin`, `Sec-Fetch-Mode` or `Sec-Fetch-Site` with `403`. A body that
 isn't firmware for this board gets `400`. A companion with
-the board's certificate sends all of this over HTTPS on port 443 (see "TLS"); over port 80
-it is not encrypted. Only one image is written at a time: another `POST /update` meanwhile
+the board's certificate sends all of this over HTTPS on port 443 (see "TLS"); port 80 answers
+`/update*` with `403` (secure connection needed). The request's token signs its socket in (no
+5 s deadline; a 12 s receive timeout), so a slow upload isn't cut. A refused upload is closed,
+never read to its end. Only one image is written at a time: another `POST /update` meanwhile
 gets `409 another update is being installed`. While the running image is pending
 rollback verification, `POST /update` returns `503 Service Unavailable` before it
 consumes a grant. Retry after the board finishes confirming the running image.
@@ -967,8 +976,7 @@ the board's Wi-Fi settings (they are only changed on the screen), so nothing els
 Two read-only pages for a paired computer, **off by default**: the "Debug pages" switch in the
 board's Settings > Computer turns them on (saved on the board like the other settings). Both
 are `GET`s with the companion token in `X-Bureau-Token`, as for `/update`.
-TLS-paired companions use HTTPS on port 443. Port 80 still serves the same debug routes
-over plaintext for legacy companions, where both the token and response are visible on the LAN.
+Served over HTTPS on port 443 only; port 80 answers them with `403`.
 Fetched with
 `bureau screenshot [out.png]` and `bureau perf [--json]`. The idea comes from Desk Hub's
 `/debug/screenshot` and `/debug/perf` (https://github.com/zacharyinserra/deskhub, MIT).

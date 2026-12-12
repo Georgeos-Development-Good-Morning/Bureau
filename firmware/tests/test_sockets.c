@@ -164,6 +164,71 @@ static void test_generation_wraps(void)
     CHECK(hub_sockets_may_shut(&t, 61, HTTP, 1));
 }
 
+static void looks(hub_sockets_t *t, const int *fds, size_t n, int64_t now)
+{
+    shut_n = 0;
+    hub_sockets_handshakes(t, fds, n, now, 5000, shut);
+}
+
+static void test_handshakes(void)
+{
+    hub_sockets_t t = {0};
+    // Two sockets in their handshake, one already handed over (registered).
+    hub_sockets_add(&t, 40, TLS);
+    const int fds[] = {40, 41, 42};
+    looks(&t, fds, 3, 1000);       // first seen: the clocks start
+    CHECK(shut_n == 0);
+    looks(&t, fds, 3, 5999);
+    CHECK(shut_n == 0);
+    looks(&t, fds, 3, 6000);       // 5000 after the first look: both, never the registered one
+    CHECK(shut_n == 2 && was_shut(41) && was_shut(42) && !was_shut(40));
+    // 41's handshake ends (registered by on_open): no longer timed, even when listed.
+    hub_sockets_add(&t, 41, TLS);
+    looks(&t, fds, 3, 7000);
+    CHECK(shut_n == 1 && was_shut(42));
+    // 42 closes (on_close): its number, reused by a new connection, starts a new clock.
+    hub_sockets_handshake_end(&t, 42);
+    looks(&t, fds, 3, 7000);
+    CHECK(shut_n == 0);
+    looks(&t, fds, 3, 11999);
+    CHECK(shut_n == 0);
+    looks(&t, fds, 3, 12000);
+    CHECK(shut_n == 1 && was_shut(42));
+    // Not listed on one look (closed without a call here): forgotten, and timed afresh.
+    looks(&t, fds, 2, 13000);
+    CHECK(shut_n == 0);
+    looks(&t, fds, 3, 13000);
+    CHECK(shut_n == 0);
+    looks(&t, fds, 3, 17999);
+    CHECK(shut_n == 0);
+    // A registered socket that closes and comes back in a handshake is timed from then.
+    CHECK(hub_sockets_forget(&t, 41, TLS));
+    hub_sockets_handshake_end(&t, 41);
+    looks(&t, fds, 3, 18000);
+    CHECK(shut_n == 1 && was_shut(42));
+    looks(&t, fds, 3, 23000);
+    CHECK(shut_n == 2 && was_shut(41) && was_shut(42));
+    // The same number registered by the other listener is not in a handshake here.
+    hub_sockets_t u = {0};
+    hub_sockets_add(&u, 43, HTTP);
+    const int other[] = {43, -1};
+    looks(&u, other, 2, 0);
+    looks(&u, other, 2, 100000);
+    CHECK(shut_n == 0);
+    // More sockets than the table holds: the rest are timed once a slot frees.
+    hub_sockets_t v = {0};
+    int many[HUB_SOCKETS_MAX + 1];
+    for (int i = 0; i <= HUB_SOCKETS_MAX; i++) many[i] = 100 + i;
+    looks(&v, many, HUB_SOCKETS_MAX + 1, 0);
+    looks(&v, many, HUB_SOCKETS_MAX + 1, 5000);
+    CHECK(shut_n == HUB_SOCKETS_MAX && !was_shut(100 + HUB_SOCKETS_MAX));
+    looks(&v, many + 1, HUB_SOCKETS_MAX, 5000);   // 100 gone: the last one takes its slot
+    looks(&v, many + 1, HUB_SOCKETS_MAX, 9999);
+    CHECK(shut_n == HUB_SOCKETS_MAX - 1 && !was_shut(100 + HUB_SOCKETS_MAX));
+    looks(&v, many + 1, HUB_SOCKETS_MAX, 10000);
+    CHECK(shut_n == HUB_SOCKETS_MAX && was_shut(100 + HUB_SOCKETS_MAX));
+}
+
 int main(void)
 {
     test_add_find();
@@ -172,6 +237,7 @@ int main(void)
     test_deadlines();
     test_full();
     test_generation_wraps();
+    test_handshakes();
     printf("test_sockets: %d checks passed\n", checks);
     return 0;
 }

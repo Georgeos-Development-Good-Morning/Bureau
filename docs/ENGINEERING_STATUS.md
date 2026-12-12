@@ -3,6 +3,31 @@
 Last updated 2026-12-11. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build.
 
+## Firmware security fixes (2026-12-11, fix/firmware-security)
+
+Not flashed. Verified: firmware host tests (`firmware/tests/build.sh`, exit 0; new `test_ota_check` 75 checks, `test_sockets` 297, routes 74/56), simulator sweep (408 renders, 0 changed) and ASan sweep (408, 0 failed), the Rust workspace (fmt, clippy `-D warnings`, 1,261 tests, 0 failed), ESP-IDF 6.1.1 build (exit 0, no warnings in `main/`). Not verified: anything on a board (a trickling peer, a refused port-80 companion, an update).
+
+1. **Every socket on a deadline** (`hub_server.c`, `hub_sockets.c`). esp_http_server's `SO_RCVTIMEO` restarts with each byte (`httpd_parse.c` `read_block`), so a peer trickling a request line, header or frame held a server's one task for as long as it liked; `lru_purge_enable` can't help, it only runs at the next accept. Now `on_open` gives every socket on both listeners `PREAUTH_TIMEOUT_US` (5 s); the 250 ms timer shuts it (lwIP wakes the blocked recv). Signing in clears it as before (`hub_server_trust_socket`: a hello, or now any `/update*`/`/debug/*` request past the gate, `hub_route_after_gate`). On :443 the handshake runs before `on_open` (`https_server.c` `httpd_ssl_open`; `tls_handshake_timeout_ms` is only checked between handshake steps, and a trickled ClientHello stays inside one): the timer reads the listener's sockets (`httpd_get_client_list`, which lists a socket from accept) and `hub_sockets_handshakes` shuts one unregistered for 5 s; `on_close` restarts the clock of its number under the table's mutex (a failed handshake's `close_fn` runs before httpd closes the fd). Tests in `test_sockets.c`.
+2. **Unsigned replies close** (`hub_server.c`): the shopping page's replies carry `Connection: close` and are closed after (`httpd_sess_trigger_close`: httpd ignores the header itself); refusals, an unknown path (own 404 handler) and a plain GET on `/ws` say so and return `ESP_FAIL` (closed).
+3. **OTA decisions pure** (`ota_check.c/.h`, new): `ota_admit_decide` (on trial / no slot / size), `ota_grant_path` and `ota_downgrade_ok` (the grant), `ota_image_check` (project, approved version, no downgrade), `ota_digest_check`, `ota_retry_wait_s`. `ota.c` asserts the description offsets against ESP-IDF's structs at build time. Table tests in `test_ota_check.c`. **Bug fixed:** `refuse_unconfirmed` (esp_ota_begin refused, firmware on trial) answered `ESP_OK`, so httpd read the rest of the upload (up to 7 MB) on a trusted socket; it now closes like every refusal.
+4. **Plaintext off** (`hub_routes.c`): `PLAIN_WS`, `PLAIN_UPDATE`, `PLAIN_DEBUG` false (WSS plan phase 6). Port 80 serves the shopping page only and answers `/ws`, `/update*`, `/debug/*` with `403` naming https and `bureau pair` (`hub_route_plain_refusal`), then closes. `test_routes.c` pins it (port 80: 3 routes with shopping, 0 without; :443: 6). Port 80's `max_uri_handlers` is at least 1. The Rust companion needs no change: it refuses a saved plaintext record ("pair again") and never connects `ws://`. The mock board serves one port (no separate port 80); only its `--pair-code` help text changed.
+- **Size** (ESP-IDF 6.1.1): DIRAM 159,638 B used / 182,122 free (+256 B on dev: the handshake table, 16 × 16 B in `.bss`); Flash Code 1,280,696 (+1,328); total image 1,894,794.
+- **Races considered:** the timer reads the TLS server's socket list without httpd's lock; a number
+  closed and reused between that read and the mutex is safe because every httpd close calls
+  `on_close`, which drops the number's clock under the mutex, so a reused number starts a new 5 s
+  and a shutdown always hits the socket that was timed (still open: httpd closes it after
+  `on_close`). Not reachable today: on :443 an `on_open` failure (table full, 16 slots vs 11
+  sockets) is ignored by esp_https_server, and `on_close` would then not close that fd.
+
+- **After review (fable, security):** the shopping command's refusals (too long, 429) and a
+  body on `/update/request` close at once (`ESP_FAIL`) instead of leaving httpd to drain a body;
+  SECURITY.md and PROTOCOL.md give the real worst case on 443 (~15 s: handshake, upgrade,
+  `hello`); a peer-chosen URI is logged cut to 64 bytes; `hub_sockets.h` has `#pragma once` again.
+  Size after review: DIRAM 159,638 B used / 182,122 free; Flash Code 1,280,720. To check on the
+  board: the shopping page on Android Chrome and iOS Safari (a 5 s poll could race the board
+  closing an idle preconnected socket: a failed tick shows the error banner), and what
+  `bureau update` says when an upload is refused mid-way (the close may arrive as a reset).
+
 ## Firmware signature check, Claude and ambient views, 16-bit simulator (2026-12-12, fix/signature-and-views)
 
 Not flashed. Verified: the Rust workspace (fmt, clippy `-D warnings`, 1,267 tests, 0 failed) and the
@@ -1295,9 +1320,10 @@ reconnect time, Wi-Fi throughput with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`.
 ## Known issues and technical debt
 
 - CI runs (first complete runs 2026-12-01, automatically on pull requests and pushes to `main`).
-- Port 80 is still plaintext: the shopping page always, and `/ws`, `/update`, `/debug` for a
-  companion paired before the board had TLS, whose token still travels in clear until it pairs
-  again. Switching that off is WSS plan phase 6 (a release later).
+- Port 80 is plaintext for the shopping page only (WSS plan phase 6 done 2026-12-11,
+  fix/firmware-security): `/ws`, `/update*`, `/debug/*` there get `403`; a companion paired before
+  TLS must pair again. The plan's "Encrypted connections only" switch and `426` were not built:
+  the refusal is unconditional.
 - Pairing trusts on first use: an active attacker during the two-minute window is caught only by
   the person comparing fingerprints (a PAKE would close it; WSS plan, "Later").
 - Govee LAN is unauthenticated: a LAN host that silences a light can claim its address.

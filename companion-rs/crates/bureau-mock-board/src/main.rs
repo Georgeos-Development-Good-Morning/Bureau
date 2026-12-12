@@ -40,7 +40,7 @@ struct Args {
     /// The firmware version `welcome` names (an update changes it)
     #[arg(long, default_value = "mock")]
     firmware: String,
-    /// Use this 6-digit pairing code (pass --plaintext to bureau pair when TLS is off)
+    /// Use this 6-digit pairing code (`bureau pair` needs --tls: it never pairs in plaintext)
     #[arg(long)]
     pair_code: Option<String>,
     /// Serve wss:// and https:// with a throwaway certificate like the board's

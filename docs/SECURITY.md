@@ -21,7 +21,7 @@ countdown titles, Claude Code project names). The companion's own secrets
 | Anyone on the LAN, or a web page, asking for the **debug pages** (`GET /debug/screenshot`, `/debug/perf`) | see what is on the screen (calendar titles, project names), probe the board | off by default (Settings > Computer > Debug pages, a switch someone at the desk must flip); then a paired computer's token (same constant-time check and 1 s pause as `/update`), refused when no computer is paired, `Host` must be the board's, and an `Origin` must equal `Host` (a plain browser can't send the token header cross-site anyway) |
 | Another device on the LAN, not in the browser | guess the token | 32-byte random tokens from pairing; constant-time compare; 1 s lockout after each wrong token |
 | …during pairing | guess the 6-digit code | only while the code is on screen (someone is at the desk), 2 min, single use, 5 wrong codes burn it and lock pairing for 60 s; 1 s pause after each wrong code. A guesser has ≤ 5 tries per code: 5 in 1,000,000 |
-| …sniffing traffic | read the token, the data | a computer paired over TLS: everything to and from it is encrypted, and the board's certificate is the only one it trusts (see "Encrypted connections"). A computer paired before the board had TLS still talks plaintext on port 80 until it pairs again |
+| …sniffing traffic | read the token, the data | a computer paired over TLS: everything to and from it is encrypted, and the board's certificate is the only one it trusts (see "Encrypted connections"). A computer paired before the board had TLS is refused on port 80 (`403`, no companion route is served there) until it pairs again; the Rust companion refuses its saved plaintext record itself ("pair again") |
 | …in the middle, actively | pose as the board | after pairing: no (the companion trusts only the certificate it saved). During the two-minute pairing window: the person compares the fingerprint on the board with the one `bureau pair` prints |
 | …holding a sniffed token | push firmware over Wi-Fi | with the **signed-update profile**: only images signed with your key are accepted |
 | Someone with the board in their hands | anything | **not defended**: USB flashing, flash read-out |
@@ -40,11 +40,20 @@ switch is on: leave it off when not debugging.
 
 **Not protected (known, accepted trade-offs).**
 
-- **Port 80 is still plaintext** until it is switched off (docs/WSS_PLAN.md, phase 6): the
-  shopping page always, and `/ws`, `/update` and `/debug` for companions paired before the board
-  had TLS. Such a companion's token travels in clear as before; pairing again over TLS replaces
-  it. The shopping page stays on plain HTTP by design (no password; a phone browser would warn
-  about the self-signed certificate).
+- **Port 80 is plaintext, for the shopping page only.** `/ws`, `/update*` and `/debug/*` are
+  not served there (docs/WSS_PLAN.md, phase 6, 2026-12-11): a companion paired before the board
+  had TLS gets `403` naming https and `bureau pair`, and must pair again. The shopping page stays
+  on plain HTTP by design (no password; a phone browser would warn about the self-signed
+  certificate). Anyone on the LAN can still read and edit the list.
+- **A slow sender holds a server task for at most ~5 s on port 80, ~15 s on 443** (5 s for the
+  TLS handshake, 5 s from its end to the WebSocket upgrade, a fresh 5 s from the upgrade for its
+  `hello`; back-to-back connections can keep the TLS task busy that long each time). Each listener has one task, and the
+  socket receive timeout restarts with every byte, so a peer could trickle a request (or a TLS
+  ClientHello) for hours. Every socket now has an absolute 5 s deadline until it signs in (port 80
+  and 443 from `on_open`; 443's handshake timed from the first 250 ms look that lists it), and a
+  reply to a request that didn't sign in closes its socket. A signed-in companion or upload has no
+  deadline (`hub_server.c`, `hub_sockets.c`). Many peers in turn can still keep the shopping page
+  slow; that is the LAN's to defend.
 - **Pairing trusts on first use.** A short code can't stop an active attacker who sits between
   the computer and the board during the pairing window and presents their own certificate; the
   fingerprint comparison is what catches that, so do look. A PAKE keyed by the code would close

@@ -18,7 +18,7 @@ PC companion (Rust, companion-rs/)  ── WebSocket v1, JSON + RGB565 binary �
                              internet doors; reports its Status
   crates/bureau-cli/         the `bureau` binary (Runtime + Ctrl-C)
   crates/bureau-mock-board/  the fake board (binary + lib): its own         net.c           Wi-Fi + mDNS (_bureau._tcp)
-                             CHECKS per message type, written from          ota.c, ota_ask.c  HTTP OTA with rollback; the "Allow?" question
+                             CHECKS per message type, written from          ota*.c          HTTP OTA with rollback; the "Allow?" question; ota_check.c its pure checks
                              PROTOCOL.md, `--tls`, update endpoints,        shopping*.c     list stored in NVS + phone web page
                              /debug pages; no bureau-core                   weather.c       board-side Open-Meteo fetch
   app/                       the tray app (Tauri, `Bureau.exe`), installer/ the NSIS installer
@@ -170,8 +170,9 @@ without explicit approval.
   (One documented exception: `bureau claude-statusline --then` runs the user's own
   status-line command, copied from their `~/.claude/settings.json`, through a shell —
   exactly as Claude Code itself would.)
-- Known open trade-offs (port 80 still plaintext for companions paired before TLS, trust on
-  first use at pairing, unsigned developer images) are listed in `docs/ENGINEERING_STATUS.md`.
+- Port 80 serves the shopping page only (`PLAIN_*` false in `hub_routes.c`; `test_routes.c` pins
+  it). Known open trade-offs (the plaintext shopping page, trust on first use at pairing, unsigned
+  developer images) are listed in `docs/ENGINEERING_STATUS.md`.
 
 ## Agent skills
 
