@@ -41,6 +41,9 @@ gcc $FLAGS -Istub_noshop test_routes.c ../main/hub_routes.c -o build/test_routes
 # Who may install firmware, and when (main/ota_consent.c: the board's "Allow?" logic).
 gcc $FLAGS -DHUB_HOST_TEST test_ota_consent.c ../main/ota_consent.c ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_ota_consent
+# What POST /update decides: may the upload start, the grant's path, the image's checks (main/ota_check.c).
+gcc $FLAGS -DHUB_HOST_TEST test_ota_check.c ../main/ota_check.c ../main/hub_proto.c build/cJSON/cJSON.c -lm \
+    -o build/test_ota_check
 # Pairing, the Host check and saved Wi-Fi networks (main/pair.c, hub_proto.c, wifi_store.c).
 gcc $FLAGS -DHUB_HOST_TEST -DPAIR_HOST_TEST -DWIFI_STORE_HOST_TEST test_security.c ../main/pair.c ../main/wifi_store.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_security
@@ -87,6 +90,7 @@ build/test_hub
 build/test_routes
 build/test_routes_noshop
 build/test_ota_consent
+build/test_ota_check
 build/test_security
 build/test_perf
 build/test_shopping_cmd

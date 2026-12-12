@@ -13,6 +13,7 @@
 // hub_server.c), and a new firmware confirms itself once it has run for a while.
 #include "ota.h"
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -32,6 +33,7 @@
 #include "hub_server.h"
 #include "net.h"
 #include "ota_ask.h"
+#include "ota_check.h"
 #include "sdkconfig.h"
 #include "psa/crypto.h"
 #include "settings.h"
@@ -43,9 +45,17 @@ static const char *TAG = "ota";
 #define CHUNK 4096
 #define TRANSFER_LIMIT_US (180LL * 1000 * 1000)
 #define MAX_TIMEOUTS 6        // x the signed-in socket's 12 s receive timeout (hub_server.c): ~72 s of silence
-#define CONFIRM_AFTER_S 30    // a new firmware must run this long, on Wi-Fi, before it is kept
-// Enough of the image to read its app description (esp_app_desc_t).
-#define DESC_END (sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t) + sizeof(esp_app_desc_t))
+// ota_check.c reads the app description by these offsets: they must be ESP-IDF's.
+_Static_assert(sizeof(esp_image_header_t) == OTA_IMAGE_HEADER_LEN, "esp_image_header_t");
+_Static_assert(sizeof(esp_image_segment_header_t) == OTA_SEGMENT_HEADER_LEN, "esp_image_segment_header_t");
+_Static_assert(sizeof(esp_app_desc_t) == OTA_DESC_LEN, "esp_app_desc_t");
+_Static_assert(offsetof(esp_app_desc_t, magic_word) == OTA_DESC_MAGIC_AT, "magic_word");
+_Static_assert(offsetof(esp_app_desc_t, version) == OTA_DESC_VERSION_AT, "version");
+_Static_assert(sizeof(((esp_app_desc_t *)0)->version) == OTA_DESC_VERSION_LEN, "version size");
+_Static_assert(offsetof(esp_app_desc_t, project_name) == OTA_DESC_PROJECT_AT, "project_name");
+_Static_assert(sizeof(((esp_app_desc_t *)0)->project_name) == OTA_DESC_PROJECT_LEN, "project_name size");
+_Static_assert(ESP_APP_DESC_MAGIC_WORD == OTA_DESC_MAGIC, "ESP_APP_DESC_MAGIC_WORD");
+_Static_assert(CHUNK >= OTA_DESC_END, "the first chunk holds the app description");
 
 static volatile bool s_writing;  // an image is being written (by whichever server's task got here first)
 
@@ -73,34 +83,6 @@ static esp_err_t fail_write(httpd_req_t *req, httpd_err_code_t code, const char 
     return refuse(req, code, why);
 }
 
-// A Bureau image? esp_ota_end() checks the chip and the image's integrity but
-// would happily accept firmware from any other ESP-IDF project.
-static bool same_project(const char *img, size_t len)
-{
-    if (len < DESC_END) return false;
-    esp_app_desc_t desc;
-    memcpy(&desc, img + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), sizeof(desc));
-    const esp_app_desc_t *mine = esp_app_get_description();
-    return desc.magic_word == ESP_APP_DESC_MAGIC_WORD &&
-           strncmp(desc.project_name, mine->project_name, sizeof(desc.project_name)) == 0;
-}
-
-static const char *version_error(const char *img, const oc_grant_t *grant)
-{
-    esp_app_desc_t desc;
-    memcpy(&desc, img + sizeof(esp_image_header_t) + sizeof(esp_image_segment_header_t), sizeof(desc));
-    char theirs[sizeof(desc.version) + 1] = "", ours[sizeof(desc.version) + 1] = "";
-    memcpy(theirs, desc.version, sizeof(desc.version));
-    memcpy(ours, esp_app_get_description()->version, sizeof(desc.version));
-    if (grant->expected_version[0] && strcmp(theirs, grant->expected_version) != 0) {
-        return "firmware version differs from the approved version";
-    }
-    if (!grant->allow_downgrade && !hub_version_not_older(theirs, ours)) {
-        return "older than this firmware: request downgrade approval with bureau update --force";
-    }
-    return NULL;
-}
-
 #ifdef CONFIG_SECURE_SIGNED_ON_UPDATE_NO_SECURE_BOOT
 #define INVALID_IMAGE "not signed with this board's key (or damaged)"
 #else
@@ -109,17 +91,24 @@ static const char *version_error(const char *img, const oc_grant_t *grant)
 
 static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, const oc_grant_t *grant);
 
-// The running firmware is still on trial (just updated, not yet confirmed): esp_ota_begin()
-// would refuse, and the Allow tap would be wasted. Says when to try again.
+// esp_ota_begin() refused: the running firmware is still on trial (just updated, not yet
+// confirmed). Says when to try again. Closed like every other refusal: answering ESP_OK let httpd
+// read the rest of the upload (up to a slot's 7 MB) into the void, holding its one task.
 static esp_err_t refuse_unconfirmed(httpd_req_t *req)
 {
-    int64_t up_s = esp_timer_get_time() / 1000000;
-    int wait_s = up_s < CONFIRM_AFTER_S ? (int)(CONFIRM_AFTER_S - up_s) + 5 : 10;
     char why[96];
-    snprintf(why, sizeof(why), "the board just updated; try again in %d s\n", wait_s);
+    snprintf(why, sizeof(why), "the board just updated; try again in %d s\n",
+             ota_retry_wait_s(esp_timer_get_time() / 1000000));
     ESP_LOGW(TAG, "update refused: running firmware not confirmed yet");
     httpd_resp_set_status(req, "503 Service Unavailable");
-    return httpd_resp_sendstr(req, why);
+    httpd_resp_set_hdr(req, "Connection", "close");
+    httpd_resp_sendstr(req, why);
+    return ESP_FAIL;
+}
+
+static httpd_err_code_t err_code(int status)
+{
+    return status == 500 ? HTTPD_500_INTERNAL_SERVER_ERROR : HTTPD_400_BAD_REQUEST;
 }
 
 // POST /update: the body is the image. Headers: X-Bureau-Grant (from /update/request),
@@ -127,21 +116,26 @@ static esp_err_t refuse_unconfirmed(httpd_req_t *req)
 esp_err_t ota_update_handler(httpd_req_t *req)
 {
     esp_ota_img_states_t ota_state;
-    if (esp_ota_get_state_partition(esp_ota_get_running_partition(), &ota_state) == ESP_OK &&
-        ota_state == ESP_OTA_IMG_PENDING_VERIFY) {
+    const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
+    ota_admit_in_t in = {
+        .pending_verify = esp_ota_get_state_partition(esp_ota_get_running_partition(), &ota_state) == ESP_OK &&
+                          ota_state == ESP_OTA_IMG_PENDING_VERIFY,
+        .have_slot = slot != NULL,
+        .slot_size = slot ? slot->size : 0,
+        .content_len = req->content_len,
+    };
+    ota_verdict_t v = ota_admit_decide(&in);
+    if (v.status == 503) {
         httpd_resp_set_status(req, "503 Service Unavailable");
         httpd_resp_set_hdr(req, "Connection", "close");
-        httpd_resp_sendstr(req, "board is still confirming the current firmware; try again in a moment");
+        httpd_resp_sendstr(req, v.why);
         return ESP_FAIL;
     }
+    if (v.status) return refuse(req, err_code(v.status), v.why);
     char force[4];
     bool forced = hub_server_req_hdr(req, "X-Bureau-Force", force, sizeof(force)) && strcmp(force, "1") == 0;
-    hub_server_trust_socket(httpd_req_to_sockfd(req));  // the image may stall over weak Wi-Fi
-    const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
-    if (!slot) return refuse(req, HTTPD_500_INTERNAL_SERVER_ERROR, "no spare firmware slot");
-    if (req->content_len < DESC_END || req->content_len > slot->size) {
-        return refuse(req, HTTPD_400_BAD_REQUEST, "wrong size for a firmware file");
-    }
+    // The socket is signed in (the route gate checked the token, hub_server.c trusted it): the
+    // image may stall over weak Wi-Fi for the long receive timeout, without a deadline.
     // One image at a time: with two servers (HTTP and HTTPS) two uploads could otherwise write the
     // same spare slot at once. (Before, the web server's single task made that impossible.)
     if (__atomic_exchange_n(&s_writing, true, __ATOMIC_ACQ_REL)) {
@@ -202,16 +196,12 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
         }
         timeouts = 0;
         have += (size_t)got;
-        if (done == 0 && have < DESC_END) continue;
-        if (done == 0 && !same_project(buf, have)) {
-            why = "not Bureau firmware";
-            err = ESP_ERR_INVALID_ARG;
-            break;
-        }
+        if (done == 0 && have < OTA_DESC_END) continue;
         if (done == 0) {
-            const char *version_problem = version_error(buf, grant);
-            if (version_problem) {
-                why = version_problem;
+            const esp_app_desc_t *mine = esp_app_get_description();
+            const char *problem = ota_image_check((const uint8_t *)buf, have, mine->project_name, mine->version, grant);
+            if (problem) {
+                why = problem;
                 err = ESP_ERR_INVALID_ARG;
                 break;
             }
@@ -236,16 +226,10 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
         if (psa_hash_finish(&hash, digest, sizeof(digest), &hashed) != PSA_SUCCESS || hashed != sizeof(digest)) {
             why = "couldn't hash firmware";
             err = ESP_FAIL;
-        } else if (grant->expected_sha256[0]) {
-            static const char hex[] = "0123456789abcdef";
-            char actual[OC_SHA256_LEN];
-            for (size_t i = 0; i < sizeof(digest); i++) {
-                actual[2 * i] = hex[digest[i] >> 4];
-                actual[2 * i + 1] = hex[digest[i] & 15];
-            }
-            actual[sizeof(actual) - 1] = 0;
-            if (!hub_token_equal(actual, grant->expected_sha256)) {
-                why = "firmware SHA-256 differs from the approved digest";
+        } else {
+            const char *mismatch = ota_digest_check(digest, grant);
+            if (mismatch) {
+                why = mismatch;
                 err = ESP_ERR_INVALID_ARG;
             }
         }
@@ -298,7 +282,7 @@ static void confirm_task(void *arg)
     // then the slot stays "unconfirmed", and any restart (a crash included)
     // makes the bootloader go back to the old firmware.
     while (!net_connected() || !hub_server_running() ||
-           esp_timer_get_time() < (int64_t)CONFIRM_AFTER_S * 1000000) {
+           esp_timer_get_time() < (int64_t)OTA_CONFIRM_AFTER_S * 1000000) {
         vTaskDelay(pdMS_TO_TICKS(1000));
     }
     const esp_partition_t *running = esp_ota_get_running_partition();
