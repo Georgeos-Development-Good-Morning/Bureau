@@ -489,12 +489,7 @@ where
         .and_then(Value::as_str)
         .is_some_and(|t| same_secret(t, &board.state().token));
     if !token_ok {
-        let _ = ws
-            .send(error_frame(
-                "bad_token",
-                Some(("message", "token mismatch")),
-            ))
-            .await;
+        let _ = ws.send(error_frame("bad_token", None)).await;
         board.log("rejected: bad token");
         return;
     }

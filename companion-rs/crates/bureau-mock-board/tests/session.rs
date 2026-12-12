@@ -126,7 +126,10 @@ async fn the_first_message_decides() {
         (kind.as_str(), data["code"].as_str()),
         ("error", Some("bad_token"))
     );
-    assert_eq!(data["message"], "token mismatch");
+    assert!(
+        data.get("message").is_none(),
+        "the firmware never sends one: {data}"
+    );
 
     let mut ws = connect(port).await;
     ws.send(envelope("stats", json!({}))).await.unwrap();

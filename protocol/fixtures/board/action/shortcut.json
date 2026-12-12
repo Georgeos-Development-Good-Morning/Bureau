@@ -1,0 +1,8 @@
+{
+  "v": 1,
+  "type": "action",
+  "data": {
+    "kind": "shortcut",
+    "id": "vscode"
+  }
+}

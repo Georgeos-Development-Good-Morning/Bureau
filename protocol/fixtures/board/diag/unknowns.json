@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "type": "diag",
+  "data": {
+    "firmware": "0.4.8117",
+    "uptime_s": 12,
+    "heap": {
+      "internal_free": 61234,
+      "internal_min_free": 40112,
+      "internal_largest": 30720,
+      "psram_free": 0,
+      "psram_min_free": 0
+    },
+    "reset_reason": "unknown"
+  }
+}

@@ -46,6 +46,12 @@ fn explain(code: &str) -> Option<&'static str> {
         "hello_required" => {
             "the board's firmware is too old to pair; set a token with `bureau set-token` instead."
         }
+        "pair_storage" => {
+            "the board could not save the pairing (its flash refused). Restart the board and run `bureau pair` again."
+        }
+        "tls_required" => {
+            "the board pairs only over its secure connection; update the companion and run `bureau pair` again."
+        }
         _ => return None,
     })
 }
@@ -134,6 +140,12 @@ pub async fn request_token(
     .map_err(|_| PairError::Unreachable("the board didn't answer".into()))??;
     let reply = Message::decode(&text)
         .map_err(|_| PairError::BadReply("unexpected answer from the board"))?;
+    read_pair_reply(&reply)
+}
+
+/// The board's answer to `pair` (PROTOCOL.md `paired`, or `error`): the token it handed out, or
+/// why it refused.
+pub fn read_pair_reply(reply: &Message) -> Result<Token, PairError> {
     if reply.kind == "error" {
         let code = reply
             .data
@@ -385,6 +397,8 @@ mod tests {
             "pair_locked",
             "bad_version",
             "hello_required",
+            "pair_storage",
+            "tls_required",
         ] {
             let reply: &'static str = Box::leak(
                 format!(r#"{{"v":1,"type":"error","data":{{"code":"{code}"}}}}"#).into_boxed_str(),
@@ -399,7 +413,7 @@ mod tests {
         }
         let (server, _) = fake_board(
             "test",
-            Some(r#"{"v":1,"type":"error","data":{"code":"pair_storage"}}"#),
+            Some(r#"{"v":1,"type":"error","data":{"code":"from_the_future"}}"#),
         )
         .await;
         let e = pair(&server, "test", "482913").await.unwrap_err();
