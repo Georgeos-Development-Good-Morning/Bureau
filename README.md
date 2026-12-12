@@ -737,11 +737,11 @@ threat model in [docs/SECURITY.md](docs/SECURITY.md)):
 - **Encrypted connections.** The board makes its own certificate; `bureau pair`
   saves it after you compare fingerprints, and from then on the companion talks
   to the board only over `wss://` / `https://`, trusting that certificate alone
-  (docs/SECURITY.md, "Encrypted connections"). A computer paired before the
-  board had TLS can still use plain port 80. Current firmware requires TLS for
-  new pairings. Pair with the current firmware to replace a legacy token.
+  (docs/SECURITY.md, "Encrypted connections"). Port 80 serves only the shopping
+  page: a computer paired before the board had TLS is refused there and must
+  pair again (`bureau pair`).
 - Not protected: physical access (NVS is not encrypted), the plaintext port 80
-  (the shopping page, and older pairings), and the unpassworded shopping list.
+  shopping page, and the unpassworded shopping list.
 
 ## Development
 

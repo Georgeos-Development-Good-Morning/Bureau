@@ -172,6 +172,10 @@ Independent of TLS; do it first.
 
 ## Phase 6: plaintext off (S, a release later)
 
+Done 2026-12-11 (fix/firmware-security) in its simplest form: the three `PLAIN_*` values (now in
+`hub_routes.c`) are false, port 80 answers those paths with `403` and a reason naming https and
+`bureau pair`, unconditionally. The switch and `426` below were not built.
+
 - Mechanism (ADR 0004): the `plain` column of `ROUTES[]` in `hub_server.c` (`PLAIN_WS`,
   `PLAIN_UPDATE`, `PLAIN_DEBUG`). False means the route is not registered on port 80 and the
   gate refuses it there (403; use 426 for `/update*` by changing one line in `hub_route_gate`).
