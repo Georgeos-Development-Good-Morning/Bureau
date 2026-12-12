@@ -69,6 +69,8 @@ pub enum SignatureError {
     WrongKey { found: String },
     #[error("the image's signature doesn't verify with the key it names")]
     BadSignature,
+    #[error("the image's signature sector holds more than one signature block")]
+    TrailingData,
 }
 
 /// What a valid signature says.
@@ -104,7 +106,8 @@ pub fn parse_pin(text: Option<&str>) -> Result<[u8; 32], SignatureError> {
 /// SubjectPublicKeyInfo). Cheap checks first; the RSA one last.
 pub fn verify(image: &[u8], pin: &[u8; 32]) -> Result<Verified, SignatureError> {
     if image.len() < 2 * SECTOR || !image.len().is_multiple_of(SECTOR) {
-        return Err(if image.len() < SECTOR || image.is_empty() {
+        // One sector or less can't hold an image and its signature sector, whatever its size.
+        return Err(if image.len() <= SECTOR {
             SignatureError::Unsigned
         } else {
             SignatureError::NotSectors
@@ -117,6 +120,11 @@ pub fn verify(image: &[u8], pin: &[u8; 32]) -> Result<Verified, SignatureError> 
     }
     if block[1] != VERSION_RSA {
         return Err(SignatureError::NotRsa(block[1]));
+    }
+    // The rest of the sector is erased flash (0xFF), as espsecure leaves it: nothing there is
+    // signed, so nothing may be (one key per release; a second block is refused too).
+    if sector[BLOCK_LEN..].iter().any(|&b| b != 0xFF) {
+        return Err(SignatureError::TrailingData);
     }
     let stored_crc = u32::from_le_bytes(block[CRC_AT..CRC_AT + 4].try_into().expect("4 bytes"));
     if crc32(&block[..CRC_AT]) != stored_crc {
@@ -281,6 +289,15 @@ mod tests {
                 },
                 KEY_A,
                 SignatureError::BadSignature,
+            ),
+            (
+                "bytes after the signature block",
+                |im| {
+                    let b = block_start(im);
+                    im[b + BLOCK_LEN + 100] = 0;
+                },
+                KEY_A,
+                SignatureError::TrailingData,
             ),
             (
                 "tampered signature, CRC rewritten",

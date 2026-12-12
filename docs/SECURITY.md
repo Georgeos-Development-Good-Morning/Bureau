@@ -212,8 +212,17 @@ anything is sent, and refuses with "not sent to the board: …" otherwise:
   (magic `0xE7`, version `0x02`) whose CRC-32 is right;
 - the block's SHA-256 is that of everything before the signature sector;
 - the SHA-256 of the block's public key, as a DER SubjectPublicKeyInfo, equals the digest pinned
-  at build time, and
-- the RSA-PSS signature (SHA-256, MGF1, 32-byte salt) verifies with that key (`ring`).
+  at build time;
+- the RSA-PSS signature (SHA-256, MGF1, 32-byte salt) verifies with that key (`ring`);
+- the rest of the signature sector is erased (0xFF): nothing unsigned rides along, and a second
+  signature block is refused (one key per release);
+- the image's own version is the release's: a valid signature proves who signed, not which
+  build, so an older signed image put under a newer tag is refused.
+
+It returns a `VerifiedImage`, not bytes, so code that sends a GitHub image can require one; the
+variant that takes its pin as an argument is test-only (`pub(crate)`). When the firmware offer
+is wired (M2), its caller must also refuse a version not newer than the board's, and the release
+companion's build should fail when `BUREAU_SIGNING_PUBKEY_SHA256` is missing.
 
 **Where the expected key comes from.** The same digest the release workflows check the signing
 key against: the repository variable `BUREAU_SIGNING_PUBKEY_SHA256`. The companion reads it at
