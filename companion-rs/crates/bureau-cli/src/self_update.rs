@@ -173,6 +173,7 @@ mod tests {
                 tmp: tmp.path(),
                 key: Some(&public),
                 launch,
+                elevated: facts.elevated,
             },
             facts,
         };

@@ -90,6 +90,7 @@ impl CompanionUpdate<'_> {
             here.exe,
             here.tmp,
             here.launch,
+            here.elevated,
         )
         .await
     }
@@ -105,6 +106,9 @@ pub struct Installer<'a> {
     pub key: Option<&'a [u8; 32]>,
     /// How the installer is started (`selfupdate::spawn`; tests pass their own).
     pub launch: Launch<'a>,
+    /// This process runs with administrator rights (`private::is_elevated()`; tests pass their
+    /// own, since CI runners are elevated). `install` refuses when it is.
+    pub elevated: bool,
 }
 
 // ---- may this copy install it? ---------------------------------------------------------
@@ -126,7 +130,7 @@ impl Facts {
         Self {
             installed: selfupdate::is_installed_build(installer.exe),
             publisher_key: installer.key.is_some(),
-            elevated: crate::private::is_elevated(),
+            elevated: installer.elevated,
         }
     }
 }
@@ -372,10 +376,11 @@ mod tests {
             tmp: app.path(),
             key: None,
             launch: &launch,
+            elevated: false,
         };
         let facts = Facts::of(&here);
         assert!(!facts.installed && !facts.publisher_key);
-        assert_eq!(facts.elevated, crate::private::is_elevated());
+        assert_eq!(facts.elevated, here.elevated);
         std::fs::write(app.path().join(MARKER_FILE), "").unwrap();
         here.key = Some(&key);
         let facts = Facts::of(&here);
@@ -402,6 +407,7 @@ mod tests {
             tmp: tmp.path(),
             key: Some(&public),
             launch: &launch,
+            elevated: false,
         };
         let g = world(&private, "v0.4.0", b"installer");
         let web = g.web();
