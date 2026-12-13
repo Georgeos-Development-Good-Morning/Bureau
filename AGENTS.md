@@ -88,6 +88,15 @@ cd firmware && idf.py set-target esp32s3 && idf.py build && idf.py size
 
 On Windows run cargo in WSL: antivirus blocks cargo's build-script exes.
 
+Or run CI's Linux checks in Docker, from Git Bash, WSL, Linux or macOS (`docker/dev.Dockerfile`:
+Ubuntu 24.04 like CI, the Rust toolchain from `rust-toolchain.toml`; the firmware in CI's pinned
+ESP-IDF image). `scripts/docker.sh` with no arguments lists its commands: `host-tests`, `sim
+[sweep args]`, `ui`, `companion`, `firmware` (into `firmware/build-docker/`), `firmware-signed`,
+`ci` (all of them), `shell`, `run CMD`. It builds in a volume (a Windows mount is ~10x slower) and
+copies the outputs back where the native scripts put them (sweep images, `renders.sha256` after
+`--bless`, the firmware image).
+Flashing, the tray app's Windows tests and device tests stay on the host.
+
 The firmware's version is `MAJOR.MINOR.BUILD`: `BUREAU_VERSION` in `firmware/CMakeLists.txt`
 by hand, the build number from the commit (`firmware/version.cmake`). Nothing to bump per
 change; `-DBUREAU_BUILD=N` for a test image.
