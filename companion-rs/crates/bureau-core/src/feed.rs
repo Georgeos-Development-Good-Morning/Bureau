@@ -311,7 +311,7 @@ async fn run_one<F>(
                     Err(_) => return, // never closed
                 },
                 () = tokio::time::sleep(RESTART_PAUSE) => {
-                    on_error(name, Some("still stuck; waiting for it before a restart"));
+                    on_error(name, Some("its last read isn't over; waiting for it before a restart"));
                 }
                 () = tx.closed() => return,
             }
@@ -1104,7 +1104,7 @@ mod tests {
             log.lock()
                 .unwrap()
                 .iter()
-                .any(|l| l.starts_with("stats: still stuck"))
+                .any(|l| l.starts_with("stats: its last read"))
         })
         .await;
         assert_eq!((instances.load(SeqCst), begins.load(SeqCst)), (1, 1));

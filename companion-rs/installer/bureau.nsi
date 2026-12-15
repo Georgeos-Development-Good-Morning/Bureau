@@ -234,6 +234,8 @@ Section "Bureau" SecMain
   ${EndIf}
   CreateShortCut "$SMPROGRAMS\Bureau\Pair with the board.lnk" "$INSTDIR\bureau-cli.exe" "pair"
   CreateShortCut "$SMPROGRAMS\Bureau\Uninstall Bureau.lnk" "$INSTDIR\uninstall.exe"
+  ; Made by a setup up to 0.3.x that replaced the old Python app; its command is gone.
+  Delete "$SMPROGRAMS\Bureau\Return to the Python version.lnk"
 SectionEnd
 
 Section "Start Bureau when I sign in" SecAutostart

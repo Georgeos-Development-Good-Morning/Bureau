@@ -45,7 +45,9 @@ enum Since {
     Nothing,
     /// On, or a brightness: it gets its own colour back and stays on.
     WantedOn,
-    /// Off, a toggle (its outcome is the light's to know), a colour or a scene: hands off.
+    /// Off: it gets its own colour back, or it would come on in the alert's, and is off again.
+    WantedOff,
+    /// A toggle (its outcome is the light's to know), a colour or a scene: hands off.
     Theirs,
 }
 
@@ -53,6 +55,7 @@ impl Since {
     fn then(self, req: &Request) -> Self {
         match req.tap {
             Some(Tap::On | Tap::Bri(_)) if self != Since::Theirs => Since::WantedOn,
+            Some(Tap::Off) if self != Since::Theirs => Since::WantedOff,
             _ => Since::Theirs,
         }
     }
@@ -815,6 +818,7 @@ impl Lights {
                 let off = match borrowed().get(&light.id) {
                     Some(Since::Theirs) => continue,
                     Some(Since::WantedOn) => false,
+                    Some(Since::WantedOff) => true,
                     Some(Since::Nothing) | None => !st.on,
                 };
                 kind.show(light, st.hue);
@@ -1181,14 +1185,24 @@ mod tests {
             on,
             hue: Hue::Color(1, 2, 3),
         };
-        for (was_on, tap, put_back) in [
-            (true, "desk:off", &[][..]),
-            (true, "desk:toggle", &[]),
-            (true, "desk:rgb:00FF00", &[]),
-            (true, "desk:scene:s1", &[]),
-            (true, "desk:bri:20", &["desk show Color(1, 2, 3)"]),
-            (false, "desk:on", &["desk show Color(1, 2, 3)"]),
-            (false, "desk:bri:20", &["desk show Color(1, 2, 3)"]),
+        for (was_on, taps, put_back) in [
+            (
+                true,
+                &["desk:off"][..],
+                &["desk show Color(1, 2, 3)", "desk switch false"][..],
+            ),
+            (
+                true,
+                &["desk:off", "desk:on"],
+                &["desk show Color(1, 2, 3)"],
+            ),
+            (true, &["desk:rgb:00FF00", "desk:off"], &[]),
+            (true, &["desk:toggle"], &[]),
+            (true, &["desk:rgb:00FF00"], &[]),
+            (true, &["desk:scene:s1"], &[]),
+            (true, &["desk:bri:20"], &["desk show Color(1, 2, 3)"]),
+            (false, &["desk:on"], &["desk show Color(1, 2, 3)"]),
+            (false, &["desk:bri:20"], &["desk show Color(1, 2, 3)"]),
         ] {
             let kind = Arc::new(Borrowed {
                 known: [("desk", st(was_on))].into(),
@@ -1197,13 +1211,15 @@ mod tests {
             let l = Lights::new(vec![cfg("desk", "govee", "10.0.0.5")], vec![kind.clone()]);
             let sleep = |d: Duration| {
                 if d == ALERT_HOLD {
-                    l.handle(tap, &|| true).unwrap();
+                    for tap in taps {
+                        l.handle(tap, &|| true).unwrap();
+                    }
                     kind.log.lock().unwrap().clear();
                 }
             };
             l.alert(&["desk".into()], ALERT_RGB, ALERT_HOLD, &sleep);
             let want = [put_back, put_back].concat();
-            assert_eq!(*kind.log.lock().unwrap(), want, "{tap}");
+            assert_eq!(*kind.log.lock().unwrap(), want, "{taps:?}");
             assert!(l.borrowed.lock().unwrap().is_empty(), "given back");
         }
     }

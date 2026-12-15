@@ -7,6 +7,9 @@ install that is already there (the Run entry, shortcuts and Claude hook commands
 
 Refuses to run as administrator (setup and uninstaller).
 
+It doesn't look for the old Python app: where that is still installed, uninstall it first. A copy a
+0.3.x setup kept of it in `%LOCALAPPDATA%\Bureau\rollback` can be deleted by hand.
+
 Arguments: `/S` `/SILENT` `/VERYSILENT` (no windows), `/UPDATE=1` (close the running app first and
 start it again after), `/DIR=<folder>` (the self-update passes its own folder; the folder must be a local
 absolute path with no `..` in it, and outside your user folder it is refused in silent mode and asked about otherwise); `/SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` are
