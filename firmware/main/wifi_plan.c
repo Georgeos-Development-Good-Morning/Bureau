@@ -86,7 +86,6 @@ bool wifi_plan_offer_setup(wifi_plan_t *p, const wifi_list_t *l, uint32_t now_ms
 
 wifi_keep_t wifi_plan_connected(wifi_plan_t *p, wifi_list_t *l, const wifi_try_t *t, bool wpa3)
 {
-    p->ever = true;
     p->backoff_s = 1;
     uint8_t auth = t->authmode;
     bool pmf = t->pmf_required;
@@ -94,9 +93,10 @@ wifi_keep_t wifi_plan_connected(wifi_plan_t *p, wifi_list_t *l, const wifi_try_t
         auth = WIFI_MIN_WPA3;
         pmf = true;
     }
-    if (t->from == WIFI_FROM_MENUCONFIG) return WIFI_KEEP_AS_IS;  // it is in the firmware already
     bool joined = t->from == WIFI_FROM_SETUP;
     if (joined && !wifi_list_put(l, t->ssid, t->pass)) return WIFI_KEEP_REFUSED;
+    p->ever = true;  // not for a refused one: no later round can try it, so set-up may be needed
+    if (t->from == WIFI_FROM_MENUCONFIG) return WIFI_KEEP_AS_IS;  // it is in the firmware already
     bool changed = wifi_list_mark_ok(l, t->ssid) || joined;
     int i = wifi_list_find(l, t->ssid);
     if (i < 0) return WIFI_KEEP_AS_IS;  // forgotten while it connected

@@ -171,6 +171,13 @@ static void test_offer(uint32_t t0)
         wifi_plan_lost(&p);
         CHECK(!wifi_plan_offer_setup(&p, &l, t0 + 100 * AFTER));
     }
+    // One that connected but could not be kept is gone with the connection: set-up is still offered.
+    wifi_plan_init(&p, "", "", AFTER, t0);
+    wifi_plan_join(&p, &l, "Cafe", "cafepass1", WIFI_MIN_WPA2, &t);
+    t.ssid[0] = 0;  // a name the list refuses
+    CHECK(wifi_plan_connected(&p, &l, &t, false) == WIFI_KEEP_REFUSED);
+    wifi_plan_lost(&p);
+    CHECK(wifi_plan_offer_setup(&p, &l, t0 + AFTER));
 }
 
 int main(void)

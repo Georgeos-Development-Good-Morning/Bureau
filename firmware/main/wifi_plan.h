@@ -27,7 +27,7 @@ typedef struct {
 typedef struct {
     const char *menu_ssid, *menu_pass;  // the network set in menuconfig; "" = none
     uint32_t start_ms, setup_after_ms;
-    bool ever;     // connected at least once since start-up
+    bool ever;     // connected at least once since start-up, to a network it can try again
     bool offered;  // set-up, once per start-up
     uint8_t backoff_s;
     // The round under way: `order` indexes the saved list; after it comes the menuconfig network.
