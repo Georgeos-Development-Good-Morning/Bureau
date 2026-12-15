@@ -171,11 +171,18 @@ int sim_setup_tab(const char *tab, int *tx, int *ty)
     if (!strncmp(tab, "wifi-pass", 9)) {
         ui_setup_wifi_show(UI_WIFI_PASSWORD, "Bell 291", 0);
         lv_obj_t *ta = find_class(lv_layer_top(), &lv_textarea_class);
-        if (ta) lv_textarea_set_text(ta, "maple-syrup-42");
+        if (ta && strcmp(tab, "wifi-pass-empty")) lv_textarea_set_text(ta, "maple-syrup-42");
         if (ta && !strcmp(tab, "wifi-pass-shown")) {
             lv_obj_t *eye = lv_obj_get_sibling(ta, 1);
             if (eye) lv_obj_send_event(eye, LV_EVENT_CLICKED, NULL);
         }
+        return 1;
+    }
+    // A hidden network: its name; its password (Next pressed); not found.
+    if (!strncmp(tab, "wifi-hidden", 11)) {
+        ui_setup_wifi_show(UI_WIFI_HIDDEN, strcmp(tab, "wifi-hidden-empty") ? "Chalet-Arriere" : "", 0);
+        lv_obj_t *ta = find_class(lv_layer_top(), &lv_textarea_class);
+        if (ta && !strncmp(tab, "wifi-hidden-pass", 16)) lv_obj_send_event(ta, LV_EVENT_READY, NULL);
         return 1;
     }
     if (!strcmp(tab, "wifi-connecting")) {

@@ -71,7 +71,8 @@ enum { SETS_LOOK, SETS_HOME, SETS_APPS, SETS_DISPLAY, SETS_SOUND, SETS_COMPUTER 
     X(SET_TAB_WEATHER,    NULL,                       NULL,                                          true,  -1,               SETS_APPS) \
     X(SET_CONFIRM_UPDATES, "Confirm updates here",    "Ask here before a computer installs firmware", true, -1,               SETS_COMPUTER) /* on by default */ \
     /* Bits from 32 on are saved in a second word ("set_bits2"); older firmware ignores it. */ \
-    X(SET_DEBUG,          "Debug pages",              "Lets a paired computer fetch screenshots",    false, -1,               SETS_COMPUTER) /* GET /debug/screenshot and /debug/perf; off by default */
+    X(SET_DEBUG,          "Debug pages",              "Lets a paired computer fetch screenshots",    false, -1,               SETS_COMPUTER) /* GET /debug/screenshot and /debug/perf; off by default */ \
+    X(SET_AZERTY,         NULL,                       NULL,                                          false, -1,               SETS_DISPLAY) /* the on-screen keyboards; switched by their own key (ui_setup.c) */
 
 enum {
 #define SETTINGS_ENUM_ROW(key, name, hint, on, parent, sec) key,

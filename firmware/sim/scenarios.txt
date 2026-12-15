@@ -28,8 +28,8 @@
 #   press on the clock), perf (System's performance mode), selftest (Settings > About >
 #   Hardware test), settings-look|home|apps|display|sound|about (that Settings section; sound
 #   only with a speaker), and the set-up screens of sim_net.c: wifi, wifi-scanning, wifi-empty,
-#   wifi-pass, wifi-pass-shown, wifi-connecting, wifi-fail, wifi-fail-notfound,
-#   wifi-fail-timeout, pair, settings-wifi, settings-pc.
+#   wifi-pass, wifi-pass-shown, wifi-pass-empty, wifi-connecting, wifi-fail, wifi-fail-notfound,
+#   wifi-fail-timeout, wifi-hidden, wifi-hidden-empty, wifi-hidden-pass, pair, settings-wifi, settings-pc.
 #
 # ---- time ------------------------------------------------------------------------------------
 #   BUREAU_DATE=2026-12-05   the calendar day (default here; unset: today)
@@ -306,6 +306,17 @@ setup-wifi-connecting                all      wifi-connecting
 setup-wifi-fail                      all      wifi-fail
 setup-wifi-fail-notfound             all      wifi-fail-notfound
 setup-wifi-fail-timeout              all      wifi-fail-timeout
+setup-wifi-typed                     all      wifi-pass-empty      BUREAU_SEQ=tap:50:232,tap:128:232,tap:205:232,tap:282:232,tap:360:232,tap:437:232,tap:540:96
+setup-wifi-hidden                    all      wifi-hidden
+setup-wifi-hidden-empty              all      wifi-hidden-empty
+setup-wifi-hidden-pass               all      wifi-hidden-pass
+setup-wifi-hidden-notfound           all      wifi-hidden-pass     BUREAU_WIFI_JOIN=notfound BUREAU_SEQ=tap:700:100,wait:2
+setup-wifi-scrolled                  all      wifi                 BUREAU_SCROLL=9999
+setup-wifi-azerty                    all      wifi-pass            BUREAU_OFF=33
+setup-wifi-azerty-upper              all      wifi-pass            BUREAU_OFF=33 BUREAU_TAP=60,380
+setup-wifi-symbols                   all      wifi-pass            BUREAU_TAP=60,440
+setup-shop-azerty                    all      shopping             BUREAU_OFF=33 BUREAU_SEQ=tap:745:31
+setup-shop-qwerty                    all      shopping             BUREAU_SEQ=tap:745:31
 setup-pair                           all      pair
 setup-settings-wifi                  all      settings-wifi
 setup-settings-pc                    all      settings-pc

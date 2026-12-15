@@ -450,6 +450,9 @@ static void test_wifi(void)
     CHECK(wifi_auth_for_join("1234567890123", WIFI_MIN_WPA3, true, WIFI_MIN_WPA2, false, true, &pmf) == WIFI_MIN_WPA3 && pmf);
     CHECK(wifi_auth_for_join("", WIFI_MIN_OPEN, false, WIFI_MIN_OPEN, false, false, &pmf) == WIFI_MIN_OPEN && !pmf);
 
+    // A hidden network: no scan saw it, so the password alone says how strong it must be.
+    CHECK(wifi_auth_for_join("password9", WIFI_MIN_OPEN, false, WIFI_MIN_OPEN, false, false, &pmf) == WIFI_MIN_WPA2 && !pmf);
+
     CHECK(l.n == 3 && wifi_list_find(&l, "Office") == 1);
     CHECK(wifi_list_put(&l, "Home", "newpassword"));  // update, no duplicate
     CHECK(l.n == 3 && !strcmp(l.net[0].pass, "newpassword"));

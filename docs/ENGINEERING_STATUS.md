@@ -83,6 +83,20 @@ Not on the board yet: host tests, the simulator and the mock board only.
   AddressSanitizer is quiet.
 - Owed on the board: memory before and after, and how long a page takes to open again.
 
+## Set-up screen: hidden networks, AZERTY, a doubled key (2026-12-15, branch feat/setup-hidden-azerty, #13)
+
+- **Hidden networks:** "Hidden network" at the end of the Wi-Fi list asks for the name, then the
+  password (empty: an open network). `net.c` is unchanged: it already tries saved networks a scan
+  does not show, and without a scan the password decides the weakest security accepted (WPA2 from
+  8 characters). When no network answers, "Try again" goes back to the name.
+- **AZERTY:** a key on each on-screen keyboard (Wi-Fi and shopping) switches the letters; kept as
+  `SET_AZERTY` (position 33, off: QWERTY).
+- **Fixed: a password's sixth character was typed twice.** Five characters are a valid (WEP)
+  password, six are not, so Connect went off while the finger was still on the key; LVGL 9.2 resets
+  every touch when any object is disabled, and the key counted as pressed again. `ui_enable()` now
+  uses LVGL's disabled state only for the object under the finger. Scenario `setup-wifi-typed`.
+- Checked in the simulator, with real taps. Owed on the board: joining a hidden network.
+
 ## Board session and companion fixes (2026-12-14, merged into dev 2026-12-14)
 
 `dev` f9909c5 was installed on the board over Wi-Fi (0.2.8310) with the companion built from it.
@@ -1370,8 +1384,7 @@ heap/PSRAM at runtime over hours, boot and reconnect time (see "Board tests owed
 - Developer builds are unsigned; release images are signed once the `BUREAU_SIGNING_KEY` secret
   exists. The signed-update profile is untested on hardware (docs/SECURITY.md lists the bench test).
 - Physical access: NVS (Wi-Fi passwords, tokens) is not encrypted; no Secure Boot.
-- Hidden-SSID networks can't be added on screen (only via the menuconfig network).
-  The keyboard is QWERTY with digits on the first layer (no AZERTY layout). (#13)
+- A hidden network whose name has accented letters can't be typed (the Wi-Fi keyboard has none).
 - Wi-Fi auto-connect, pairing over a real socket and the set-up screens on the panel are
   verified in host tests / simulator only.
 - Calendar URLs stored in plain text in `config.toml` (mode 600, warning if readable).
