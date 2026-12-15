@@ -45,6 +45,7 @@ board:
 ## Architecture pass 5, firmware (2026-12-15, branch refactor/pass5-firmware)
 
 Host tests, the simulator and an ESP-IDF build only; nothing here has run on the board.
+`idf.py size`: DIRAM 159,798 B used before (257ef98), 159,878 after (+80); image +992 B.
 
 ### 5. Wi-Fi plan
 
