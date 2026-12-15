@@ -33,6 +33,8 @@ const MAX_BYTES: usize = 1 << 20;
 pub const MAX_SCENES: usize = 8;
 /// Characters; the board cuts it shorter.
 const NAME_MAX: usize = 64;
+/// Characters of Govee's own message kept for the log.
+const REFUSAL_MAX: usize = 60;
 /// Under the companion's 10 s action timeout.
 const TIMEOUT: Duration = Duration::from_secs(8);
 
@@ -209,6 +211,22 @@ impl Fail {
     }
 }
 
+/// `Govee refused it (code 400: device not found)`: what Govee says in a 200 reply's body, for
+/// the log. Its text is cleaned, cut short and never carries the key.
+fn refusal(value: &Value, code: Option<i64>, key: &str) -> String {
+    let said = ["msg", "message"]
+        .iter()
+        .find_map(|k| value.get(*k).and_then(Value::as_str))
+        .map(|m| printable(&bureau_core::text::scrub(m, &[key]), REFUSAL_MAX))
+        .filter(|m| !m.trim().is_empty());
+    match (code, said) {
+        (Some(c), Some(m)) => format!("Govee refused it (code {c}: {})", m.trim()),
+        (Some(c), None) => format!("Govee refused it (code {c})"),
+        (None, Some(m)) => format!("Govee refused it (no code: {})", m.trim()),
+        (None, None) => "Govee refused it (no code)".into(),
+    }
+}
+
 pub struct GoveeCloud {
     key: Token,
     web: Arc<dyn WebGet>,
@@ -279,7 +297,10 @@ impl GoveeCloud {
         match code {
             Some(200) => Ok(value),
             Some(429) => Err(Fail::new("too soon", "too soon (code 429)")),
-            _ => Err(Fail::new("failed", "Govee refused it")),
+            _ => Err(Fail::new(
+                "failed",
+                refusal(&value, code, self.key.expose()),
+            )),
         }
     }
 }
@@ -629,5 +650,21 @@ mod tests {
             .scenes("H", "D")
             .unwrap_err();
         assert!(err.starts_with("too soon") && !err.contains(KEY), "{err}");
+    }
+
+    #[test]
+    fn a_refusal_says_govees_code_and_message_without_the_key() {
+        let say = |v: Value| {
+            let code = v.get("code").and_then(Value::as_i64);
+            refusal(&v, code, KEY)
+        };
+        assert_eq!(
+            say(json!({"code": 400, "message": "bad\u{1b}[31m sku"})),
+            "Govee refused it (code 400: bad[31m sku)"
+        );
+        assert_eq!(say(json!({})), "Govee refused it (no code)");
+        let echoed = say(json!({"code": 400, "msg": format!("key {KEY} is odd")}));
+        assert!(!echoed.contains(KEY), "{echoed}");
+        assert!(say(json!({"code": 1, "msg": "x".repeat(500)})).len() < 100);
     }
 }
