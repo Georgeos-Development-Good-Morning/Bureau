@@ -73,6 +73,7 @@ pub const MODEL_WINDOW: &str = "seven_day_model";
 
 mod sessions;
 mod store;
+pub mod t3;
 #[cfg(test)]
 mod test_support;
 mod usage;
@@ -132,6 +133,8 @@ pub struct ClaudeConfig {
     /// A finished turn flashes the lights only if still waiting this many seconds later and
     /// its terminal isn't in front; permission requests and questions flash at once.
     pub done_delay_s: f64,
+    /// T3 Code's provider logs, read for plan usage when no status line draws (`t3`); None: off.
+    pub t3_logs: Option<PathBuf>,
 }
 
 impl ClaudeConfig {
@@ -146,6 +149,7 @@ impl ClaudeConfig {
             flash_on: vec![State::Permission, State::Question, State::Input],
             usage_alert_pct: 0,
             done_delay_s: Self::DEFAULT_DONE_DELAY_S,
+            t3_logs: None,
         }
     }
 
@@ -192,6 +196,13 @@ impl ClaudeConfig {
             Some(toml::Value::Float(f)) if f.is_finite() => f.clamp(0.0, 3600.0),
             _ => Self::DEFAULT_DONE_DELAY_S,
         };
+        // On unless `usage_from_t3 = false`; `t3_logs` names another folder.
+        if table.get("usage_from_t3") != Some(&toml::Value::Boolean(false)) {
+            cfg.t3_logs = match table.get("t3_logs") {
+                Some(toml::Value::String(s)) if !s.is_empty() => Some(PathBuf::from(s)),
+                _ => crate::paths::home_dir().map(|h| t3::default_dir(&h)),
+            };
+        }
         cfg
     }
 }
@@ -207,6 +218,9 @@ pub struct Tracker {
     model_usage: Option<(Window, String)>,
     model_ts: f64,
     last_event: Option<f64>,
+    /// When T3 Code's logs were last looked at, and the time of the newest reading found there.
+    last_t3_read: f64,
+    t3_reading: Option<f64>,
     started: bool,
     last_sig: Option<String>,
     last_sent: f64,
@@ -231,6 +245,8 @@ impl Tracker {
             model_usage: None,
             model_ts: 0.0,
             last_event: None,
+            last_t3_read: f64::NEG_INFINITY,
+            t3_reading: None,
             started: false,
             last_sig: None,
             last_sent: 0.0,
@@ -404,6 +420,7 @@ impl Tracker {
             tracing::debug!("claude spool: {:?}", e.kind());
         }
         self.drain(now, true);
+        self.read_t3(now);
         self.expire(now);
         self.check_focus();
         let data = self.payload(now);
@@ -415,6 +432,40 @@ impl Tracker {
         self.last_sent = now;
         self.save_state(); // something changed: a restart picks up from here
         Some(data)
+    }
+
+    /// A reading of the plan's windows (status line or T3 Code), taken as the current usage.
+    fn take_usage(&mut self, plan: Vec<(String, Window)>, ts: f64) {
+        if plan.is_empty() {
+            return;
+        }
+        self.check_usage_alert(&plan, ts);
+        self.note_history(&plan, ts);
+        self.usage = plan;
+        self.usage_ts = ts;
+    }
+
+    /// Blocking (local files). Every `t3::READ_EVERY_S`, T3 Code's newest usage reading, if it
+    /// is newer than what the tracker has (a status line may have said more lately) and not
+    /// from the future.
+    fn read_t3(&mut self, now: f64) {
+        let Some(dir) = self.config.t3_logs.clone() else {
+            return;
+        };
+        if now - self.last_t3_read < t3::READ_EVERY_S {
+            return;
+        }
+        self.last_t3_read = now;
+        let Some((ts, plan)) = t3::latest_usage(&dir) else {
+            return;
+        };
+        if ts > now + 300.0 {
+            return;
+        }
+        self.t3_reading = Some(self.t3_reading.unwrap_or(ts).max(ts));
+        if ts > self.usage_ts {
+            self.take_usage(plan, ts);
+        }
     }
 
     /// A new connection: the next `update` sends whatever the state is.
@@ -441,6 +492,7 @@ impl Tracker {
         let mut peek = Tracker::new(self.config.clone(), Arc::new(NoFocus));
         peek.load_state();
         peek.drain(now, false);
+        peek.read_t3(now);
         peek.expire(now);
         // The state file keeps no event time of its own: its newest session's is the last one.
         let kept = peek.sessions.values().map(|s| s.last).reduce(f64::max);
@@ -469,6 +521,14 @@ impl Tracker {
             data["sessions"].as_array().map_or(0, Vec::len).to_string(),
         ));
         out.push(("usage known", data.contains_key("usage").to_string()));
+        out.push((
+            "usage from T3 Code",
+            match (&self.config.t3_logs, peek.t3_reading) {
+                (None, _) => "off".to_string(),
+                (Some(_), Some(t)) => format!("read {} s ago", (now - t).max(0.0) as i64),
+                (Some(dir), None) => format!("no reading in {}", dir.display()),
+            },
+        ));
         out
     }
 }

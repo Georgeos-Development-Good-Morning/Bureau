@@ -57,10 +57,52 @@ pub fn config_dir_from(get: impl Fn(&str) -> Option<OsString>, os: Os) -> PathBu
     }
 }
 
+/// The person's home folder (`USERPROFILE` then `HOME` on Windows, the other way elsewhere), if
+/// either is set and not empty.
+pub fn home_dir() -> Option<PathBuf> {
+    home_dir_from(|name| std::env::var_os(name), Os::current())
+}
+
+pub fn home_dir_from(get: impl Fn(&str) -> Option<OsString>, os: Os) -> Option<PathBuf> {
+    let var = |name: &str| get(name).filter(|v| !v.is_empty()).map(PathBuf::from);
+    let (first, second) = if os == Os::Windows {
+        ("USERPROFILE", "HOME")
+    } else {
+        ("HOME", "USERPROFILE")
+    };
+    var(first).or_else(|| var(second))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::HashMap;
+
+    #[test]
+    fn home_dir_prefers_each_systems_own_variable_and_skips_empty_ones() {
+        let get = |env: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                env.iter()
+                    .find(|(k, _)| *k == name)
+                    .map(|(_, v)| OsString::from(v))
+            }
+        };
+        let both: &[(&str, &str)] = &[("USERPROFILE", "C:/Users/me"), ("HOME", "/h")];
+        assert_eq!(
+            home_dir_from(get(both), Os::Windows),
+            Some(PathBuf::from("C:/Users/me"))
+        );
+        assert_eq!(
+            home_dir_from(get(both), Os::Linux),
+            Some(PathBuf::from("/h"))
+        );
+        let empty: &[(&str, &str)] = &[("USERPROFILE", ""), ("HOME", "/h")];
+        assert_eq!(
+            home_dir_from(get(empty), Os::Windows),
+            Some(PathBuf::from("/h"))
+        );
+        assert_eq!(home_dir_from(get(&[]), Os::MacOs), None);
+    }
     use std::path::Path;
 
     fn dir(env: &[(&str, &str)], os: Os) -> PathBuf {
