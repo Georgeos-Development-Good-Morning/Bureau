@@ -8,8 +8,10 @@
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
-#include "hub_proto.h"  // hub_memzero()
+#include "freertos/task.h"
+#include "hub_proto.h"  // hub_memzero(), hub_token_is_default()
 #include "nvs.h"
+#include "nvs_blob.h"
 #include "sdkconfig.h"
 #include "tls_identity.h"
 
@@ -27,15 +29,34 @@ static void unlock(void) { xSemaphoreGive(s_lock); }
 // Written only when a computer is paired or forgotten: rare, so no coalescing is needed.
 static bool save_list(const pair_list_t *list)
 {
-    nvs_handle_t h;
-    if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) {
-        ESP_LOGW(TAG, "can't open storage, pairing not saved");
-        return false;
+    return nvs_blob_save("paired", list, sizeof(*list), "the paired computers");
+}
+
+// Exists only while a removal is unsaved: until it is, a restart would let that computer back in.
+// A task of its own: a flash write needs more stack than the esp_timer task has to spare, and
+// would hold up the sockets' deadlines there.
+static bool s_retrying;
+
+static void retry_task(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        lock();
+        int32_t wait = pair_book_retry(&s_book, (uint32_t)now_ms());
+        if (wait < 0) s_retrying = false;
+        unlock();
+        if (wait < 0) break;
+        vTaskDelay(pdMS_TO_TICKS(wait) + 1);  // + 1: never short of a tick
     }
-    bool ok = nvs_set_blob(h, "paired", list, sizeof(*list)) == ESP_OK && nvs_commit(h) == ESP_OK;
-    if (!ok) ESP_LOGW(TAG, "paired computers not saved");
-    nvs_close(h);
-    return ok;
+    vTaskDelete(NULL);
+}
+
+// After every removal, with the lock held.
+static void retry_soon(void)
+{
+    if (pair_book_retry(&s_book, (uint32_t)now_ms()) < 0 || s_retrying) return;
+    // No memory for it: pair_flush() still tries.
+    s_retrying = xTaskCreate(retry_task, "pair_save", 4096, NULL, 2, NULL) == pdPASS;
 }
 
 uint32_t pair_cred_epoch(void) { return pair_book_epoch(&s_book); }
@@ -95,6 +116,7 @@ bool pair_forget(const char *name)
 {
     lock();
     bool ok = pair_book_forget(&s_book, name);
+    retry_soon();
     unlock();
     return ok;
 }
@@ -103,17 +125,25 @@ bool pair_forget_all(void)
 {
     lock();
     bool ok = pair_book_forget_all(&s_book);
+    retry_soon();
     unlock();
     return ok;
 }
 
+void pair_flush(void)
+{
+    lock();
+    bool ok = pair_book_flush(&s_book);
+    unlock();
+    if (!ok) ESP_LOGW(TAG, "an unpaired computer could not be removed from flash");
+}
+
 bool pair_no_credentials(void)
 {
-    bool kconfig_default = CONFIG_BUREAU_TOKEN[0] == 0 || strcmp(CONFIG_BUREAU_TOKEN, "change-me") == 0;
     lock();
     bool none = pair_book_empty(&s_book);
     unlock();
-    return kconfig_default && none;
+    return hub_token_is_default(CONFIG_BUREAU_TOKEN) && none;
 }
 
 pair_result_t pair_attempt(const char *code, const char *name, char token_out[PAIR_TOKEN_HEX + 1])

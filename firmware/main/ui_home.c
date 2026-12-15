@@ -510,10 +510,7 @@ static int system_slots(int which[3], float pct[3], const char *name[3])
         which[n] = 2; pct[n] = have ? s->gpu_load : -1; name[n++] = "GPU";
     } else if (g_ui.caps & CAP_STATS_DISK) {
         which[n] = 2;
-        pct[n] = have && s->disk_total_gb > 0 ? 100.0f * s->disk_used_gb / s->disk_total_gb : -1;
-        if (have && s->disk_total_gb > 0) {
-            pct[n] = pct[n] > 100.0f ? 100.0f : pct[n] >= 0.0f ? pct[n] : 0.0f;
-        }
+        pct[n] = have ? ui_disk_pct(s) : -1;
         name[n++] = "Disk";
     }
     return n;
@@ -537,7 +534,7 @@ static void system_refresh(void)
         ui_arc_set(s_ring[i], pct[i] < 0 ? 0 : (int)(pct[i] + 0.5f));
         char buf[16];
         if (pct[i] >= 0) snprintf(buf, sizeof(buf), "%d%%", (int)(pct[i] + 0.5f) > 100 ? 100 : (int)(pct[i] + 0.5f));
-        ui_value_text(s_ring_val[i], pct[i] >= 0 ? buf : NULL, TK.fill_tiles ? c : c);
+        ui_value_text(s_ring_val[i], pct[i] >= 0 ? buf : NULL, c);
         set_text(s_ring_name[i], name[i]);
         lv_obj_set_y(s_ring_val[i], top + i * step);
         lv_obj_set_y(s_ring_name[i], top + i * step + 23);

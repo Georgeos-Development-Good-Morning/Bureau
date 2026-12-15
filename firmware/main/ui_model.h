@@ -156,6 +156,9 @@ uint32_t ui_model_forget_pc(void);
 // (days < 0) only when no other is known. NULL when there are none.
 const ui_countdown_t *ui_countdown_next(void);
 
+// How full the disk is, 0-100; -1 when its size or what is used is unknown.
+float ui_disk_pct(const ui_stats_t *s);
+
 // Music: a seek / volume change asked for on the board. Clamps the value and marks it pending;
 // false when the player can't do it (nothing changes, nothing should be sent).
 #define UI_SEEK_PENDING_MS 4000

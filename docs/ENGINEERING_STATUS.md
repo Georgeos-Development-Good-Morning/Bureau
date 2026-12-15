@@ -42,6 +42,47 @@ board:
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
 
+## Audit fixes, firmware (2026-12-15, branch fix/audit-firmware)
+
+Host tests, the simulator and an ESP-IDF build only; nothing here has run on the board.
+`idf.py size`: DIRAM 160,054 B used, 181,706 free (+176 over pass 5); image 1,901,358 B.
+
+- **Fixed: after a power cut the board could wait for ever on its own set-up screen.** A router
+  slower than `BUREAU_WIFI_SETUP_AFTER_S` (30 s) made the board open Wi-Fi set-up, which stopped
+  its tries. They now go on behind a set-up screen nobody touches; a touch pauses them until 60 s
+  after the last one. A screen the board opened closes when one connects, unless it is in use or past its list. The
+  one offer is used only if the screen really opened, and a network forgotten during a round no
+  longer makes it try the wrong one. Rules and tests: `wifi_plan.c`, `test_wifi_plan.c`.
+- **Fixed: an unpaired computer whose removal the flash refused came back after a restart.** The
+  pairing book tries the save again (2 s, then up to once a minute, on a task that exists only
+  meanwhile) and before a restart, which a failure doesn't refuse: that could block a repairing
+  update.
+- **Fixed: memory, video memory or disk in use that the computer can't read showed 0**; it is a
+  dash, on Home and System. The "peak" under the network chart goes with its numbers.
+- **Fixed: the phone's shopping page cleared a text the board had not added.** A refusal has a
+  status (400, 409, 413, 429: PROTOCOL.md), and the page keeps the text and says why. Item ids
+  start at a random number each start, so a page left open can't change another item.
+- A network name that isn't UTF-8 is drawn readable, and joined by its raw bytes. A token header
+  too long to be a token pauses its sender like any wrong one.
+- A kind of data without its event fails `test_model.c`; a switch without its row in Settings
+  fails the simulator (`ui_settings_unplaced()`).
+- Not changed: an SNTP start on every new address (ESP-IDF's `esp_netif_sntp_start()` stops and
+  starts again, with no error), and `tls_identity.c`'s own save (two values, one commit).
+
+Board checks owed:
+
+1. Router and board off, then on together with the router slower than 30 s: set-up opens by
+   itself, then closes by itself once the network is back.
+2. The same, touching the set-up screen meanwhile: it stays open and its list holds still; left
+   alone for a minute, the board connects and the list closes.
+3. A saved network forgotten while the board is looking for one; a join typed during a round.
+4. With the pairing code on the screen when the 30 s are up: set-up is offered afterwards.
+5. On a real phone (Android Chrome, iOS Safari): an add to a full list, many fast taps, the board
+   unplugged. The message shows and the text stays.
+6. A phone page left open over a board restart: ticking an old row changes nothing.
+7. "Make new identity" and an update still restart normally (they also try the pairing save
+   once more).
+
 ## Audit fixes, companion half (2026-12-15, branch fix/audit-companion)
 
 Not run against the board, GitHub or a light: Linux tests and the tray app's Windows cross-check
@@ -1511,7 +1552,7 @@ heap/PSRAM at runtime over hours, boot and reconnect time (see "Board tests owed
 
 ## Architectural decisions
 
-- Hybrid of the three concepts in `firmware/sim/concepts/`: Concept B's bento + dock,
+- Hybrid of three concepts (sources in git history, `firmware/sim/concepts/` before 2026-12-15): Concept B's bento + dock,
   Concept A's typographic restraint as the default theme, Concept C's load-reactive gauges.
 - Themes swap tokens and rebuild pages from the shared model (`g_ui`); pages never hold
   colours or strings across a rebuild.

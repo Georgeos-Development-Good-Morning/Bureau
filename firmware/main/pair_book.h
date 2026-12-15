@@ -4,7 +4,8 @@
 // once. After PAIR_MAX_FAILS wrong codes the code is burned and no new one can be shown for
 // PAIR_LOCK_MS. A computer pairing again under its name replaces its old entry; one more than
 // PAIR_MAX_COMPANIONS pushes the oldest off. Forgetting a computer denies it at once, even when
-// the save fails (it stays listed, so it can be tried again); a pairing counts only once saved.
+// the save fails: it then stays listed, and the save is tried again by itself, for a restart
+// would let that computer back in. A pairing counts only once saved.
 //
 // Pure: pair.c has the lock, the random numbers, the clock and the flash, and the host tests
 // (test_security.c, test_session.c) run these same rules. Its one seam is the save callback.
@@ -14,6 +15,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include "pending_save.h"
+
 #define PAIR_CODE_LEN       6
 #define PAIR_VALID_MS       120000  // a code is good for 2 minutes
 #define PAIR_MAX_FAILS      5       // wrong codes before the code is burned
@@ -22,6 +25,7 @@
 #define PAIR_TOKEN_HEX      (2 * PAIR_TOKEN_BYTES)
 #define PAIR_MAX_COMPANIONS 4
 #define PAIR_NAME_LEN       32      // bytes, including the final 0
+#define PAIR_RETRY_MS       2000    // a removal the flash refused is first written again after this
 
 // ---- the code on the screen ------------------------------------------------------------
 typedef enum {
@@ -80,6 +84,7 @@ typedef struct {
     bool just_paired;
     char paired_name[PAIR_NAME_LEN];
     pair_save_fn save;
+    pending_save_t retry;               // when a revocation the flash refused is written again
 } pair_book_t;
 
 typedef struct {
@@ -117,5 +122,10 @@ int pair_book_names(const pair_book_t *b, char names[][PAIR_NAME_LEN], int max);
 // False if absent or the save failed (denied all the same).
 bool pair_book_forget(pair_book_t *b, const char *name);
 bool pair_book_forget_all(pair_book_t *b);
+// Call after any change and when the time it last gave is up: saves a removal the flash refused
+// once that is due. ms until the next try, -1 when every removal is saved.
+int32_t pair_book_retry(pair_book_t *b, uint32_t now_ms);
+// Before a restart: saves such a removal now. False when it still can't be.
+bool pair_book_flush(pair_book_t *b);
 // No paired computer can sign in.
 bool pair_book_empty(const pair_book_t *b);

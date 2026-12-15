@@ -9,7 +9,8 @@
 // What is refused, before these handlers run (the route gate, hub_proto.h): any request whose
 // Host header isn't the board's own name or address (421: a site that re-pointed its domain at
 // the board, "DNS rebinding"), and POSTs sent by a page from another site (a browser's Origin
-// header must match the Host). Here: more than a few commands a second, and long bodies.
+// header must match the Host). Here, with a status and a sentence: more than a few commands a
+// second (429), a long body (413), and an add with no text (400) or to a full list (409).
 // The list is kept in flash by shop_store.c.
 #include "shopping_web.h"
 
@@ -87,32 +88,46 @@ static bool rate_ok(void)
     return hub_rate_take(&rate, esp_timer_get_time(), 10, 500000);
 }
 
+static esp_err_t refuse(httpd_req_t *req, const char *status, const char *why)
+{
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_type(req, "text/plain");
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    return httpd_resp_sendstr(req, why);
+}
+
+// A body longer than a command is still read up to this, so that its sender hears why it was
+// refused; past it the connection is just closed.
+#define BODY_READ_MAX 2048
+
+// The whole body is read before any answer, a refusal included: closing a socket with bytes
+// unread resets it, and the phone can lose the answer. Every answer then goes the same way
+// (ESP_OK: route_dispatch closes the connection after it).
 esp_err_t shopping_command_handler(httpd_req_t *req)
 {
-    if (!rate_ok()) {
-        // ESP_FAIL after a refusal: httpd closes now instead of draining the unread body (a
-        // close queued for later could land on the next connection in this session slot).
-        httpd_resp_set_status(req, "429 Too Many Requests");
-        httpd_resp_sendstr(req, "slow down");
-        return ESP_FAIL;
-    }
     char body[8 + 4 * SHOP_TEXT_LEN];
-    if (req->content_len >= sizeof(body)) {
-        httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "too long");
+    size_t left = req->content_len, got = 0;
+    bool fits = left < sizeof(body);
+    if (left > BODY_READ_MAX) {
+        refuse(req, "413 Content Too Large", "too long");
         return ESP_FAIL;
     }
-    size_t got = 0;
-    while (got < req->content_len) {
-        int n = httpd_req_recv(req, body + got, req->content_len - got);
-        if (n == HTTPD_SOCK_ERR_TIMEOUT) return httpd_resp_send_408(req);
-        if (n <= 0) return ESP_FAIL;
+    while (left > 0) {
+        int n = httpd_req_recv(req, fits ? body + got : body, left < sizeof(body) ? left : sizeof(body));
+        if (n == HTTPD_SOCK_ERR_TIMEOUT) httpd_resp_send_408(req);
+        if (n <= 0) return ESP_FAIL;  // the rest is not coming: closed now
         got += (size_t)n;
+        left -= (size_t)n;
     }
+    if (!rate_ok()) return refuse(req, "429 Too Many Requests", "slow down");
+    if (!fits) return refuse(req, "413 Content Too Large", "too long");
     body[got] = 0;
 
     display_lock();
-    if (shopping_command(body)) ui_shopping_changed();
-    char *json = list_json();
+    shop_result_t r = shopping_command(body);
+    if (r == SHOP_CHANGED) ui_shopping_changed();
+    const char *why, *status = shopping_refusal(r, &why);
+    char *json = status ? NULL : list_json();
     display_unlock();
-    return send_json(req, json);
+    return status ? refuse(req, status, why) : send_json(req, json);
 }

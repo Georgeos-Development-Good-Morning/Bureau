@@ -1,6 +1,7 @@
 // Wi-Fi plan: which network to try next and how, how long to wait after a round that failed, what
-// a connection teaches, and when to offer the set-up screen. The rounds the board makes by itself
-// and the joins from the set-up screen both go through it.
+// a connection teaches, when to offer the set-up screen, and when the rounds wait for the person
+// using it. The rounds the board makes by itself and the joins from the set-up screen both go
+// through it.
 //
 // net.c is the radio: it scans, makes each attempt, reports how it went, and owns the list's lock
 // and its saving. Pure: no radio, clock or flash (firmware/tests/test_wifi_plan.c).
@@ -12,6 +13,7 @@
 #include "wifi_store.h"
 
 #define WIFI_BACKOFF_MAX_S 30
+#define WIFI_SETUP_HOLD_MS 60000  // the rounds wait this long after a touch on the set-up screen
 
 typedef enum { WIFI_FROM_SAVED, WIFI_FROM_MENUCONFIG, WIFI_FROM_SETUP } wifi_from_t;
 
@@ -29,9 +31,13 @@ typedef struct {
     uint32_t start_ms, setup_after_ms;
     bool ever;     // connected at least once since start-up, to a network it can try again
     bool offered;  // set-up, once per start-up
+    // The set-up screen: open, opened by the board and not by someone, and a touch is recent.
+    bool setup_open, setup_offered, setup_held;
+    uint32_t touched_ms;  // while setup_held
     uint8_t backoff_s;
-    // The round under way: `order` indexes the saved list; after it comes the menuconfig network.
-    int8_t order[WIFI_STORE_MAX];
+    // The round under way, by name: forgetting a network meanwhile moves the others in the list.
+    // After them comes the menuconfig network.
+    char order[WIFI_STORE_MAX][WIFI_SSID_MAX + 1];
     uint8_t n, next;
 } wifi_plan_t;
 
@@ -53,10 +59,22 @@ uint32_t wifi_plan_wait_ms(wifi_plan_t *p);
 // menuconfig's. `scanned_auth`: the WIFI_MIN_* the scan saw.
 void wifi_plan_join(const wifi_plan_t *p, const wifi_list_t *l, const char *ssid, const char *typed,
                     uint8_t scanned_auth, wifi_try_t *out);
-// True when the set-up screen should be offered now, once per start-up: there is no network to
-// try, or a round failed and nothing has connected for setup_after_ms. Ask only when the screen
-// can open, for the one offer is then used.
-bool wifi_plan_offer_setup(wifi_plan_t *p, const wifi_list_t *l, uint32_t now_ms);
+// True when the set-up screen should be offered now: there is no network to try, or a round failed
+// and nothing has connected for setup_after_ms. Until wifi_plan_offered(): it may not be able to
+// open now.
+bool wifi_plan_offer_due(const wifi_plan_t *p, const wifi_list_t *l, uint32_t now_ms);
+void wifi_plan_offered(wifi_plan_t *p);  // it is on the screen: the one offer per start-up is used
+
+// The screen opened; `by_itself`: it was offered, nobody asked for it.
+void wifi_plan_setup_opened(wifi_plan_t *p, bool by_itself, uint32_t now_ms);
+void wifi_plan_setup_touched(wifi_plan_t *p, uint32_t now_ms);
+void wifi_plan_setup_closed(wifi_plan_t *p);
+// How long the rounds still wait for the person using the screen; 0: go on. A screen the board
+// opened and nobody touched doesn't hold them: after a power cut the router may just be slower
+// than the board.
+uint32_t wifi_plan_hold_ms(wifi_plan_t *p, uint32_t now_ms);
+// A round connected: true when the screen may close, because nobody asked for it or is using it.
+bool wifi_plan_setup_done(const wifi_plan_t *p);
 
 // ---- what happened ---------------------------------------------------------------------------------
 typedef enum { WIFI_KEEP_AS_IS, WIFI_KEEP_SAVE, WIFI_KEEP_REFUSED } wifi_keep_t;

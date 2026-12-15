@@ -276,9 +276,11 @@ static bool token_from_header(void *ctx)
 {
     httpd_req_t *req = ctx;
     char token[sizeof(CONFIG_BUREAU_TOKEN) > 80 ? sizeof(CONFIG_BUREAU_TOKEN) : 80] = "";
-    // a wrong token pauses this sender only
-    bool ok = httpd_req_get_hdr_value_str(req, "X-Bureau-Token", token, sizeof(token)) == ESP_OK &&
-              hub_server_req_token_ok(req, token);
+    esp_err_t err = httpd_req_get_hdr_value_str(req, "X-Bureau-Token", token, sizeof(token));
+    if (err == ESP_ERR_NOT_FOUND) return false;  // none sent: nothing was guessed
+    // A wrong token pauses this sender only. One too long to be a token (NULL) is wrong as well:
+    // left out, it would be a guess that costs nothing.
+    bool ok = hub_server_req_token_ok(req, err == ESP_OK ? token : NULL);
     hub_memzero(token, sizeof(token));
     return ok;
 }

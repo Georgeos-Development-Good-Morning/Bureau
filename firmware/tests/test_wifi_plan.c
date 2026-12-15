@@ -43,6 +43,20 @@ static void test_round(void)
     wifi_plan_round(&p, &l, seen, 2);
     CHECK(wifi_plan_next(&p, &l, &t) && wifi_list_forget(&l, "Office"));
     CHECK(wifi_plan_next(&p, &l, &t) && t.from == WIFI_FROM_MENUCONFIG);
+    // One forgotten after it was tried moves the others up the list: none of them is skipped, nor
+    // tried twice.
+    wifi_list_t five = {.version = WIFI_STORE_VERSION};
+    static const char *const N[] = {"A", "B", "C", "D", "E"};
+    for (int i = 4; i >= 0; i--) CHECK(wifi_list_put(&five, N[i], "password1"));
+    for (int i = 4; i >= 0; i--) CHECK(wifi_list_mark_ok(&five, N[i]));  // tried in the order A to E
+    wifi_plan_init(&p, "", "", AFTER, 0);
+    wifi_plan_round(&p, &five, NULL, 0);
+    CHECK(wifi_plan_next(&p, &five, &t) && !strcmp(t.ssid, "A"));
+    CHECK(wifi_plan_next(&p, &five, &t) && !strcmp(t.ssid, "B"));
+    CHECK(wifi_list_forget(&five, "E") && wifi_list_forget(&five, "B"));
+    CHECK(wifi_plan_next(&p, &five, &t) && !strcmp(t.ssid, "C"));
+    CHECK(wifi_plan_next(&p, &five, &t) && !strcmp(t.ssid, "D"));
+    CHECK(!wifi_plan_next(&p, &five, &t));
     // A short name and password leave nothing of a longer one behind them.
     wifi_plan_init(&p, "F", "abcde", AFTER, 0);
     wifi_list_t none = {.version = WIFI_STORE_VERSION};
@@ -146,6 +160,14 @@ static void test_waits(void)
     CHECK(wifi_plan_wait_ms(&p) == 1000);
 }
 
+// Asked the way net.c does when the screen can open: offered, and the one offer is used.
+static bool offer(wifi_plan_t *p, const wifi_list_t *l, uint32_t now)
+{
+    if (!wifi_plan_offer_due(p, l, now)) return false;
+    wifi_plan_offered(p);
+    return true;
+}
+
 static void test_offer(uint32_t t0)
 {
     wifi_plan_t p;
@@ -153,13 +175,17 @@ static void test_offer(uint32_t t0)
     wifi_list_t l = list(), none = {.version = WIFI_STORE_VERSION};
     // No network: at once, once.
     wifi_plan_init(&p, "", "", AFTER, t0);
-    CHECK(wifi_plan_offer_setup(&p, &none, t0) && !wifi_plan_offer_setup(&p, &none, t0 + 1));
+    CHECK(offer(&p, &none, t0) && !offer(&p, &none, t0 + 1));
     // Networks that don't answer: after the delay, once.
     wifi_plan_init(&p, "", "", AFTER, t0);
-    CHECK(!wifi_plan_offer_setup(&p, &l, t0 + AFTER - 1));
-    CHECK(wifi_plan_offer_setup(&p, &l, t0 + AFTER) && !wifi_plan_offer_setup(&p, &l, t0 + 2 * AFTER));
+    CHECK(!offer(&p, &l, t0 + AFTER - 1));
+    CHECK(offer(&p, &l, t0 + AFTER) && !offer(&p, &l, t0 + 2 * AFTER));
     wifi_plan_init(&p, "Factory", "factorypw", AFTER, t0);
-    CHECK(!wifi_plan_offer_setup(&p, &none, t0) && wifi_plan_offer_setup(&p, &none, t0 + AFTER));
+    CHECK(!offer(&p, &none, t0) && offer(&p, &none, t0 + AFTER));
+    // The screen could not open (pairing was up): still due, until it did.
+    wifi_plan_init(&p, "", "", AFTER, t0);
+    for (int i = 0; i < 5; i++) CHECK(wifi_plan_offer_due(&p, &l, t0 + AFTER + i * 10000u));
+    CHECK(offer(&p, &l, t0 + 2 * AFTER) && !wifi_plan_offer_due(&p, &l, t0 + 3 * AFTER));
     // Once one has worked, a failed round later is an outage, not a board to set up: however it
     // connected, by itself or from the set-up screen.
     for (int from_setup = 0; from_setup < 2; from_setup++) {
@@ -169,7 +195,7 @@ static void test_offer(uint32_t t0)
         else CHECK(wifi_plan_next(&p, &l, &t));
         CHECK(wifi_plan_connected(&p, &l, &t, false) != WIFI_KEEP_REFUSED);
         wifi_plan_lost(&p);
-        CHECK(!wifi_plan_offer_setup(&p, &l, t0 + 100 * AFTER));
+        CHECK(!offer(&p, &l, t0 + 100 * AFTER));
     }
     // One that connected but could not be kept is gone with the connection: set-up is still offered.
     wifi_plan_init(&p, "", "", AFTER, t0);
@@ -177,7 +203,76 @@ static void test_offer(uint32_t t0)
     t.ssid[0] = 0;  // a name the list refuses
     CHECK(wifi_plan_connected(&p, &l, &t, false) == WIFI_KEEP_REFUSED);
     wifi_plan_lost(&p);
-    CHECK(wifi_plan_offer_setup(&p, &l, t0 + AFTER));
+    CHECK(offer(&p, &l, t0 + AFTER));
+}
+
+// The router starts slower than the board after a power cut: the board offers set-up, and the
+// saved network, once it answers, is joined without anyone closing that screen.
+static void test_slow_router(uint32_t t0)
+{
+    wifi_plan_t p;
+    wifi_try_t t;
+    wifi_list_t l = list();
+    wifi_plan_init(&p, "", "", AFTER, t0);
+    uint32_t now = t0;
+    bool offered = false;
+    for (int round = 0; round < 20; round++) {
+        CHECK(wifi_plan_hold_ms(&p, now) == 0);  // never held: nobody is there
+        wifi_plan_round(&p, &l, NULL, 0);
+        while (wifi_plan_next(&p, &l, &t)) now += 5000;  // none answers
+        if (offer(&p, &l, now)) {
+            CHECK(!offered);
+            offered = true;
+            wifi_plan_setup_opened(&p, true, now);
+        }
+        now += wifi_plan_wait_ms(&p);
+    }
+    CHECK(offered);
+    // The router is back.
+    wifi_plan_round(&p, &l, NULL, 0);
+    CHECK(wifi_plan_next(&p, &l, &t) && wifi_plan_connected(&p, &l, &t, false) != WIFI_KEEP_REFUSED);
+    CHECK(wifi_plan_setup_done(&p));
+    wifi_plan_setup_closed(&p);
+    CHECK(!wifi_plan_setup_done(&p) && wifi_plan_hold_ms(&p, now) == 0);
+    // Lost again: the rounds go on, with no screen.
+    wifi_plan_lost(&p);
+    CHECK(wifi_plan_hold_ms(&p, now) == 0 && !offer(&p, &l, now + 100 * AFTER));
+}
+
+// Someone using the screen, whoever opened it, holds the rounds until a minute after the last touch.
+static void test_setup_in_use(uint32_t t0)
+{
+    for (int by_itself = 0; by_itself < 2; by_itself++) {
+        wifi_plan_t p;
+        wifi_plan_init(&p, "", "", AFTER, t0);
+        uint32_t now = t0 + AFTER;
+        wifi_plan_setup_opened(&p, by_itself, now);
+        // Opening it by hand is already a touch.
+        CHECK(wifi_plan_hold_ms(&p, now) == (by_itself ? 0 : WIFI_SETUP_HOLD_MS));
+        CHECK(wifi_plan_setup_done(&p) == (bool)by_itself);
+        now += 10000;
+        wifi_plan_setup_touched(&p, now);
+        CHECK(wifi_plan_hold_ms(&p, now) == WIFI_SETUP_HOLD_MS);
+        now += 50000;
+        CHECK(wifi_plan_hold_ms(&p, now) == WIFI_SETUP_HOLD_MS - 50000);
+        wifi_plan_setup_touched(&p, now);  // each touch starts the minute again
+        CHECK(wifi_plan_hold_ms(&p, now + WIFI_SETUP_HOLD_MS - 1) == 1);
+        // They left it open: the rounds go on, and the screen stays to show what came of them.
+        now += WIFI_SETUP_HOLD_MS;
+        CHECK(!wifi_plan_setup_done(&p));
+        CHECK(wifi_plan_hold_ms(&p, now) == 0);
+        // One touch doesn't keep a screen the board opened for good; one somebody opened stays.
+        CHECK(wifi_plan_setup_done(&p) == (bool)by_itself);
+        // 49.7 days later, when the clock has come round to that touch.
+        CHECK(wifi_plan_hold_ms(&p, now - WIFI_SETUP_HOLD_MS + 5) == 0);
+        wifi_plan_setup_touched(&p, now);
+        CHECK(wifi_plan_hold_ms(&p, now) == WIFI_SETUP_HOLD_MS);
+        wifi_plan_setup_closed(&p);
+        CHECK(wifi_plan_hold_ms(&p, now) == 0 && !wifi_plan_setup_done(&p));
+        // Opened by the board later: the earlier use doesn't count.
+        wifi_plan_setup_opened(&p, true, now);
+        CHECK(wifi_plan_hold_ms(&p, now) == 0 && wifi_plan_setup_done(&p));
+    }
 }
 
 int main(void)
@@ -186,8 +281,15 @@ int main(void)
     test_join();
     test_connected();
     test_waits();
-    test_offer(0);
-    test_offer(0xFFFFFF00u);  // the clock wraps
+    // The second start: the clock wraps on the way.
+    for (int i = 0; i < 2; i++) {
+        uint32_t t0 = i ? 0xFFFFFF00u : 0;
+        test_offer(t0);
+        test_slow_router(t0);
+        test_setup_in_use(t0);
+    }
+    test_slow_router(0u - AFTER - 10000);
+    test_setup_in_use(0u - AFTER - 70000);
     printf("test_wifi_plan: %d checks passed\n", checks);
     return 0;
 }

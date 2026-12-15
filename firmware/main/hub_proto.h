@@ -26,11 +26,15 @@ void hub_memzero(void *p, size_t n);
 // Fixed-bound comparison of credentials up to 80 bytes.
 // An empty credential never matches.
 bool hub_token_equal(const char *got, const char *want);
+// The menuconfig token when nobody set one: empty or "change-me". It signs nobody in.
+bool hub_token_is_default(const char *token);
 
 // Copies UTF-8 text: invalid bytes become '?', control characters other than
 // '\n' become spaces, and text that doesn't fit is cut between characters.
 // Always 0-terminates when cap > 0. Returns the length written.
 size_t hub_utf8_copy(char *dst, size_t cap, const char *src);
+// The same for text that is one line (a name, a shopping item): '\n' becomes a space too.
+size_t hub_utf8_line(char *dst, size_t cap, const char *src);
 
 // False if the JSON text nests arrays/objects deeper than max_depth anywhere in its
 // `len` bytes (a 0 byte doesn't end it: it doesn't end cJSON_ParseWithLength() either).

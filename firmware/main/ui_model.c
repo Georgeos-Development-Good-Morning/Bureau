@@ -54,6 +54,13 @@ void ui_set_stats(const ui_stats_t *s)
     ui_model_stored(UI_PC_STATS);
 }
 
+float ui_disk_pct(const ui_stats_t *s)
+{
+    if (s->disk_total_gb <= 0 || s->disk_used_gb < 0) return -1;
+    float p = 100.0f * s->disk_used_gb / s->disk_total_gb;
+    return p > 100 ? 100 : p;
+}
+
 static void clear_stats(void) { g_ui.have_stats = false; }  // the last numbers stay: "last seen"
 
 // ---- media ------------------------------------------------------------------------------------
@@ -297,7 +304,7 @@ void ui_set_github(const ui_github_t *g)
 {
     if (g) g_ui.github = *g;
     else clear_github();
-    // Ages arrive as of sending; the page adds the time since now (ui_github_age).
+    // Ages arrive as of sending; the page adds the time since now (ui_github_age_text).
     g_ui.github_tick = ui_model_now();
     ui_model_stored(UI_PC_GITHUB);
 }
@@ -336,7 +343,7 @@ void ui_set_claude(const ui_claude_t *c)
 static const struct {
     uint8_t ev;
     void (*clear)(void);
-} KINDS[UI_PC_COUNT] = {
+} KINDS[] = {
     [UI_PC_STATS]      = {UI_EV_STATS, clear_stats},
     [UI_PC_MEDIA]      = {UI_EV_MEDIA, clear_media},
     [UI_PC_LYRICS]     = {UI_EV_MEDIA, clear_lyrics},
@@ -349,6 +356,9 @@ static const struct {
     [UI_PC_COUNTDOWNS] = {UI_EV_AGENDA, clear_countdowns},
     [UI_PC_SITES]      = {UI_EV_AGENDA, clear_sites},
 };
+// Catches a last kind without a row; one missing in the middle would tell the pages about stats
+// (event 0), which test_model.c catches.
+_Static_assert(sizeof(KINDS) / sizeof(KINDS[0]) == UI_PC_COUNT, "every UI_PC_* has a row in KINDS");
 
 int ui_pc_event(int kind) { return KINDS[kind].ev; }
 

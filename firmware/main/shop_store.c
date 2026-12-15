@@ -4,16 +4,14 @@
 // the flash once (pending_save.h, which also says when a failed write is tried again).
 #include <string.h>
 
-#include "esp_log.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
 #include "nvs.h"
+#include "nvs_blob.h"
 #include "pending_save.h"
 #include "shopping.h"
-
-static const char *TAG = "shopping";
 
 // What flash holds now, so that saving the same list again is skipped.
 static char s_saved[SHOP_STORE_MAX];
@@ -31,19 +29,6 @@ size_t shop_store_load(char *buf, size_t cap)
         s_saved_len = len;
     }
     return len;
-}
-
-static bool write_nvs(const char *buf, size_t len)
-{
-    nvs_handle_t h;
-    if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) {
-        ESP_LOGW(TAG, "can't open storage, list not saved");
-        return false;
-    }
-    bool ok = nvs_set_blob(h, "shopping", buf, len) == ESP_OK && nvs_commit(h) == ESP_OK;
-    if (!ok) ESP_LOGW(TAG, "list not saved");
-    nvs_close(h);
-    return ok;
 }
 
 #define SAVE_DELAY_MS 3000  // edits closer together than this are saved once
@@ -66,7 +51,7 @@ static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
 static bool save_if_changed(const char *buf, size_t len)
 {
     if (len == s_saved_len && memcmp(buf, s_saved, len) == 0) return true;
-    if (!write_nvs(buf, len)) {
+    if (!nvs_blob_save("shopping", buf, len, "the shopping list")) {
         s_saved_len = (size_t)-1;  // the old list or this one: flash may have kept either
         return false;
     }

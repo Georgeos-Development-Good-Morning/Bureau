@@ -165,11 +165,6 @@ void hub_session_set_screen(bool on)
 
 // ---- receiving -----------------------------------------------------------------
 
-static bool kconfig_token_is_default(void)
-{
-    return s_cfg.token[0] == 0 || strcmp(s_cfg.token, "change-me") == 0;
-}
-
 // Two kinds of token sign in: the one set in menuconfig (unless it is empty or
 // "change-me", which anyone could guess) and those handed out by pairing.
 // Both are always checked, each in constant time. After a wrong one, the peer that
@@ -180,7 +175,7 @@ static hub_token_result_t check_token(uint32_t peer, const char *got)
 {
     if (!got) got = "";  // no token is a wrong token
     bool matches_kconfig = hub_token_equal(got, s_cfg.token);
-    bool ok = matches_kconfig && !kconfig_token_is_default();
+    bool ok = matches_kconfig && !hub_token_is_default(s_cfg.token);
     ok |= pair_token_ok(got);
     return hub_auth_attempt(&s_auth, peer, hub_port_now_ms(), ok);
 }
@@ -274,7 +269,7 @@ static void on_hello(int fd, int v, const cJSON *data)
     if (old >= 0 && old != fd) send_error_by(old, "replaced", hello.computer);
     memcpy(s_client_computer, hello.computer, sizeof(s_client_computer));
     const char *tok = hub_hello_token(data);
-    s_client_kconfig = !kconfig_token_is_default() && hub_token_equal(tok ? tok : "", s_cfg.token);
+    s_client_kconfig = !hub_token_is_default(s_cfg.token) && hub_token_equal(tok ? tok : "", s_cfg.token);
     s_client_epoch = epoch;
     hub_memzero(s_client_token, sizeof(s_client_token));
     hub_utf8_copy(s_client_token, sizeof(s_client_token), s_client_kconfig || !tok ? "" : tok);

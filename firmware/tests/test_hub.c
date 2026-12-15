@@ -25,6 +25,7 @@ static void test_token(void)
     CHECK(!hub_token_equal("secreT", "secret"));
     CHECK(!hub_token_equal("secre", "secret"));
     CHECK(!hub_token_equal("secret1", "secret"));
+    CHECK(hub_token_is_default("") && hub_token_is_default("change-me") && !hub_token_is_default("change-me2"));
     CHECK(!hub_token_equal("", "secret"));
     CHECK(!hub_token_equal("", ""));      // an empty token never signs anyone in
     CHECK(!hub_token_equal("x", ""));
@@ -65,6 +66,8 @@ static void test_utf8(void)
     char b[8];
     CHECK(hub_utf8_copy(b, sizeof(b), "abc") == 3 && !strcmp(b, "abc"));
     CHECK(hub_utf8_copy(b, sizeof(b), NULL) == 0 && !strcmp(b, ""));
+    CHECK(hub_utf8_line(b, sizeof(b), "a\nb") == 3 && !strcmp(b, "a b"));  // one line, for a name
+    CHECK(hub_utf8_line(b, sizeof(b), NULL) == 0 && !strcmp(b, ""));
     // 7 bytes fit; "é" is 2 bytes, so 3 of them (6 bytes) fit, the 4th doesn't.
     CHECK(hub_utf8_copy(b, sizeof(b), "éééé") == 6 && !strcmp(b, "ééé"));
     CHECK(hub_utf8_copy(b, sizeof(b), "abcde€") == 5 && !strcmp(b, "abcde"));  // € is 3 bytes
@@ -448,8 +451,20 @@ static void test_stats(void)
     hub_parse_stats(j, &s);
     CHECK(s.ram_pct == 100 && s.cpu_load == -1);
     cJSON_Delete(j);
+    // The total is known, what is used isn't: unknown, never an empty disk or no memory in use.
+    j = parse("{\"ram\":{\"used_mb\":null,\"total_mb\":32768},\"gpu\":{\"vram_used_mb\":null,\"vram_total_mb\":8192},"
+              "\"disk\":{\"total_gb\":953.8}}");
+    hub_parse_stats(j, &s);
+    CHECK(s.ram_used_mb == -1 && s.ram_total_mb == 32768 && s.ram_pct == -1);
+    CHECK(s.vram_used_mb == -1 && s.vram_total_mb == 8192);
+    CHECK(s.disk_used_gb == -1 && s.disk_total_gb > 953);
+    cJSON_Delete(j);
+    j = parse("{\"ram\":{\"used_mb\":0,\"total_mb\":100},\"disk\":{\"used_gb\":-3,\"total_gb\":100}}");
+    hub_parse_stats(j, &s);
+    CHECK(s.ram_used_mb == 0 && s.ram_pct == 0 && s.disk_used_gb == 0);  // a real 0 stays 0
+    cJSON_Delete(j);
     hub_parse_stats(NULL, &s);
-    CHECK(s.ram_pct == -1 && s.gpu_load == -1);
+    CHECK(s.ram_pct == -1 && s.gpu_load == -1 && s.ram_used_mb == -1 && s.disk_used_gb == -1);
 }
 
 static void test_lists(void)

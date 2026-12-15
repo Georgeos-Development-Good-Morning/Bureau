@@ -124,14 +124,11 @@ extern ui_fonts_t FT;  // the type scale
 
 #define UI_TAP    48  // smallest touch target
 #define UI_TAP_L  56  // comfortable round button
-#define UI_TAP_XL 72  // hero button (play)
 
 #define UI_RING_W   3  // a selection ring's width (the chosen colour swatch)
 #define UI_RING_PAD 3  // and its gap to what it circles
 
-#define UI_ICON_S 14
 #define UI_ICON_M 24
-#define UI_ICON_L 32
 
 // App page frame: a header bar (back button + title + actions), then the body.
 #define UI_HEADER_H 64
@@ -141,7 +138,6 @@ extern ui_fonts_t FT;  // the type scale
 #define UI_BODY_H   (UI_SCREEN_H - UI_HEADER_H - UI_MARGIN)  // 400
 
 // ---- motion (ms) ----------------------------------------------------------------------------
-#define UI_DUR_FAST  150  // press feedback
 #define UI_DUR       240  // page and sheet transitions
 #define UI_DUR_SLOW  450  // numbers counting, colour changes
 #define UI_DUR_PULSE 900  // breathing dots (one way)
@@ -168,7 +164,6 @@ void ui_theme_init(int theme);
 // Loads another theme's tokens into TK. The caller rebuilds the screens (ui_rebuild()).
 void ui_theme_load(int theme);
 int ui_theme_current(void);
-const char *ui_theme_name(int theme);
 
 ui_pal_t ui_pal(int identity);
 

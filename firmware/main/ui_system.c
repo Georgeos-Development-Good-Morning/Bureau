@@ -86,11 +86,15 @@ static const ui_stats_t *stats(bool *stale)
     return g_ui.have_stats || g_ui.stats_ever ? &g_ui.stats : NULL;
 }
 
-static float disk_pct(const ui_stats_t *s)
+static float disk_pct(const ui_stats_t *s) { return s ? ui_disk_pct(s) : -1; }
+
+// "541 GB free", "" when it can't be told.
+static void disk_free_text(const ui_stats_t *s, char *buf, int n)
 {
-    if (!s || s->disk_total_gb <= 0) return -1;
-    float p = 100.0f * s->disk_used_gb / s->disk_total_gb;
-    return p < 0 ? 0 : p > 100 ? 100 : p;
+    buf[0] = 0;
+    if (disk_pct(s) < 0) return;
+    float free_gb = s->disk_total_gb - s->disk_used_gb;
+    snprintf(buf, n, "%d GB free", (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
 }
 
 static float kind_pct(int k, const ui_stats_t *s)
@@ -126,21 +130,28 @@ static int hist_avg(const uint8_t *h)
     return n ? (sum + n / 2) / n : -1;
 }
 
-// "14.2 / 32 GB", "avg 31 %"... what goes under a gauge's number.
+// "14.2 / 32 GB", "avg 31 %"... what goes under a gauge's number. A dash for the part that is
+// unknown ("— / 32 GB").
+static void memory_text(int used_mb, int total_mb, char *buf, int n)
+{
+    if (used_mb < 0) snprintf(buf, n, "%s / %d GB", UI_DASH, (total_mb + 512) / 1024);
+    else snprintf(buf, n, "%.1f / %d GB", used_mb / 1024.0f, (total_mb + 512) / 1024);
+}
+
 static void kind_sub(int k, const ui_stats_t *s, char *buf, int n)
 {
-    const char *gb = "GB";
     buf[0] = 0;
     if (!s) return;
     if (k == K_CPU) {
         int avg = hist_avg(g_ui.hist[0]);
         if (avg >= 0) snprintf(buf, n, "avg %d %%", avg);
     } else if (k == K_RAM && s->ram_total_mb > 0) {
-        snprintf(buf, n, "%.1f / %d %s", s->ram_used_mb / 1024.0f, (s->ram_total_mb + 512) / 1024, gb);
+        memory_text(s->ram_used_mb, s->ram_total_mb, buf, n);
     } else if (k == K_GPU && s->vram_total_mb > 0) {
-        snprintf(buf, n, "%.1f / %d %s", s->vram_used_mb / 1024.0f, (s->vram_total_mb + 512) / 1024, gb);
+        memory_text(s->vram_used_mb, s->vram_total_mb, buf, n);
     } else if (k == K_DISK && s->disk_total_gb > 0) {
-        snprintf(buf, n, "%d / %d %s", (int)(s->disk_used_gb + 0.5f), (int)(s->disk_total_gb + 0.5f), gb);
+        if (s->disk_used_gb < 0) snprintf(buf, n, "%s / %d GB", UI_DASH, (int)(s->disk_total_gb + 0.5f));
+        else snprintf(buf, n, "%d / %d GB", (int)(s->disk_used_gb + 0.5f), (int)(s->disk_total_gb + 0.5f));
     }
 }
 
@@ -304,13 +315,10 @@ static void gauge_refresh(gauge_t *g, const ui_stats_t *s, bool stale)
         ui_chart_history(g->spark, g->ser, g_ui.hist[g->kind]);
         lv_chart_set_series_color(g->spark, g->ser, UI_HEX(stale ? TK.stale : c));
         lv_chart_refresh(g->spark);
-    } else if (s && s->disk_total_gb > 0) {
-        float free_gb = s->disk_total_gb - s->disk_used_gb;
-        snprintf(buf, sizeof(buf), "%d GB free", (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
+    } else {
+        disk_free_text(s, buf, sizeof(buf));
         set_text(g->foot, buf);
         ui_text_color(g->foot, stale ? TK.text3 : TK.text);
-    } else {
-        set_text(g->foot, "");
     }
 }
 
@@ -375,7 +383,6 @@ static void net_refresh(const ui_stats_t *s, bool stale)
         ui_value_text(s_down, NULL, TK.text);
         ui_value_text(s_up, NULL, TK.text);
         ui_show(s_down_unit, false);
-        set_text(s_peak, "");
     } else {
         // A speed below 0 is unknown (the computer sent none): a dash, and a gap in the chart.
         bool down = s->net_down_kbps >= 0, up = s->net_up_kbps >= 0;
@@ -405,6 +412,8 @@ static void net_refresh(const ui_stats_t *s, bool stale)
         ui_rate_text(peak, num, sizeof(num), &unit);
         snprintf(buf, sizeof(buf), "peak %s %s", num, unit);
         set_text(s_peak, buf);
+    } else {
+        set_text(s_peak, "");  // a quiet minute has no peak: not the one before it
     }
     float scale = peak < 100 ? 100 : peak;
     for (int k = 0; k < 2; k++) {
@@ -425,7 +434,12 @@ static void disk_refresh(const ui_stats_t *s, bool stale)
     char buf[40];
     float pct = disk_pct(s);
     if (pct < 0) {
-        ui_value_text(s_disk_used, NULL, TK.text);
+        if (s && s->disk_total_gb > 0) {  // only the used part is unknown
+            char total[16];
+            ui_thousands((int)(s->disk_total_gb + 0.5f), total, sizeof(total));
+            snprintf(buf, sizeof(buf), "%s / %s %s", UI_DASH, total, gb);
+        }
+        ui_value_text(s_disk_used, s && s->disk_total_gb > 0 ? buf : NULL, stale ? TK.text3 : TK.text);
         set_text(s_disk_pct, "");
         set_text(s_disk_free, "");
         lv_bar_set_value(s_disk_bar, 0, LV_ANIM_OFF);
@@ -438,8 +452,7 @@ static void disk_refresh(const ui_stats_t *s, bool stale)
     ui_thousands((int)(s->disk_total_gb + 0.5f), total, sizeof(total));
     snprintf(buf, sizeof(buf), "%s / %s %s", used, total, gb);
     ui_value_text(s_disk_used, buf, stale ? TK.text3 : TK.text);
-    float free_gb = s->disk_total_gb - s->disk_used_gb;
-    snprintf(buf, sizeof(buf), "%d GB free", (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
+    disk_free_text(s, buf, sizeof(buf));
     set_text(s_disk_free, buf);
     uint32_t c = stale ? TK.stale : pct >= 95 ? TK.hot : pct >= 85 ? TK.warn : TK.id[UI_ID_SYSTEM];
     lv_obj_set_style_bg_color(s_disk_bar, UI_HEX(c), LV_PART_INDICATOR);
@@ -642,9 +655,8 @@ static void perf_col_refresh(perf_col_t *c, const ui_stats_t *s, bool stale)
     }
     kind_sub(c->kind, s, buf, sizeof(buf));
     set_text(c->sub, buf);
-    if (c->extra && s && s->disk_total_gb > 0) {
-        float free_gb = s->disk_total_gb - s->disk_used_gb;
-        snprintf(buf, sizeof(buf), "%d GB free", (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
+    if (c->extra) {
+        disk_free_text(s, buf, sizeof(buf));
         set_text(c->extra, buf);
         ui_text_color(c->extra, stale ? TK.text3 : TK.text);
     }

@@ -207,6 +207,20 @@ static void test_stats_history(void)
     CHECK(g_ui.net_hist[0][0] == 6 && g_ui.net_hist[1][UI_CHART_POINTS - 1] == -1);
 }
 
+static void test_disk_pct(void)
+{
+    ui_stats_t s = {.disk_used_gb = 250, .disk_total_gb = 1000};
+    CHECK(ui_disk_pct(&s) == 25);
+    s.disk_used_gb = 1200;
+    CHECK(ui_disk_pct(&s) == 100);
+    s.disk_used_gb = 0;
+    CHECK(ui_disk_pct(&s) == 0);
+    s.disk_used_gb = -1;  // unknown: not an empty disk
+    CHECK(ui_disk_pct(&s) == -1);
+    s = (ui_stats_t){.disk_used_gb = 5};
+    CHECK(ui_disk_pct(&s) == -1);
+}
+
 // While the screen is dark the computer sends `stats` every 2 s instead of every second. The
 // charts show the last minute, one sample a second: such a message fills both of its seconds.
 static void test_stats_every_two_seconds_still_fill_a_minute(void)
@@ -718,6 +732,19 @@ static void test_tap_bad_scene(void)
     CHECK(strcmp(ui_tap(0)->sent, "desk:bri:40") == 0 && ui_tap(0)->label[0] == 0);
 }
 
+// Each kind tells the pages with its own event. A new kind needs its line here too.
+static void test_each_kind_has_its_event(void)
+{
+    static const struct { int kind, ev; } WANT[] = {
+        {UI_PC_STATS, UI_EV_STATS},   {UI_PC_MEDIA, UI_EV_MEDIA},           {UI_PC_LYRICS, UI_EV_MEDIA},
+        {UI_PC_SHORTCUTS, UI_EV_SHORTCUTS}, {UI_PC_RESULT, UI_EV_RESULT},   {UI_PC_TRANSIT, UI_EV_TRANSIT},
+        {UI_PC_GITHUB, UI_EV_GITHUB}, {UI_PC_CLAUDE, UI_EV_CLAUDE},         {UI_PC_LIGHTS, UI_EV_LIGHTS},
+        {UI_PC_COUNTDOWNS, UI_EV_AGENDA},   {UI_PC_SITES, UI_EV_AGENDA},
+    };
+    CHECK(sizeof(WANT) / sizeof(WANT[0]) == UI_PC_COUNT);
+    for (int i = 0; i < UI_PC_COUNT; i++) CHECK(WANT[i].kind == i && ui_pc_event(i) == WANT[i].ev);
+}
+
 // ---- the computer goes away -------------------------------------------------------------------
 static void test_forget_pc(void)
 {
@@ -778,6 +805,7 @@ int main(void)
     test_lists_are_capped();
     test_stats_history();
     test_stats_every_two_seconds_still_fill_a_minute();
+    test_disk_pct();
     test_seek_pending();
     test_seek_never_confirmed();
     test_seek_ends_with_the_track_or_a_refusal();
@@ -791,6 +819,7 @@ int main(void)
     test_group_taps();
     test_group_refusals();
     test_visibility_taps();
+    test_each_kind_has_its_event();
     test_forget_pc();
     printf("model tests passed (%d checks)\n", checks);
     return 0;

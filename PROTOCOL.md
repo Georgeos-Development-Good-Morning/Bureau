@@ -804,8 +804,8 @@ The answer to a right `pair` code:
 
 - `token`: 32 random bytes from the board's hardware RNG (`esp_fill_random`), as
   64 lower-case hex digits. The board keeps it in its flash (NVS); the companion
-  keeps it in the OS keychain. It is sent once, in the clear, like every message
-  here (see docs/SECURITY.md).
+  keeps it in the OS keychain. It is sent once, and only over TLS (`pair` on any
+  other connection gets `tls_required`; see docs/SECURITY.md).
 - `board.name`: the board's mDNS hostname.
 
 ### `error`
@@ -914,8 +914,20 @@ and API for its shopping list, so a phone can edit it without the companion.
 
 Commands are plain text, with a tab between the word and its argument:
 `add<TAB>text`, `toggle<TAB>id`, `remove<TAB>id`, `clear` (removes ticked items).
-An item's `id` never changes; its position can. Text is cut to 47 bytes and the
-list holds 40 items; an `add` beyond that is ignored.
+An item's `id` (1 to 65535) never changes while the board runs; its position can. Ids start
+at a random number each time the board starts, so one from before a restart almost never names another item.
+A command about an item that is gone, or an unknown one, changes nothing and gets the list.
+Text is cut to 47 bytes and the list holds 40 items. A command that is refused gets a status
+and one plain sentence instead of the list, and changes nothing:
+
+| Status | Why |
+|---|---|
+| 400 | `add` with no text |
+| 409 | `add` to a full list |
+| 413 | The body is longer than 199 bytes |
+| 429 | Too fast: after 10 commands at once, 2 a second, all phones together |
+
+Every answer of the page and its API closes the connection.
 
 These requests need **no token**. Anyone on the network can read and edit the list.
 
@@ -1014,16 +1026,20 @@ Fetched with
 
 | Answer | When |
 |---|---|
-| `403 switched off (Settings > Computer)` | the switch is off (checked first) |
+| `403 this needs a secure connection (https on port 443): …` | on port 80 (checked first) |
+| `403 switched off (Settings > Computer)` | the switch is off |
 | `403 not from a web page` | `Host` isn't the board's (as under "Host header"), or `Origin` doesn't match the scheme, host and effective port of the request |
 | `403 pair a computer first` | no computer is paired (the menuconfig default token doesn't count) |
 | `401 bad token` | missing or wrong token; a wrong one starts the same 1 s pause as under `/update` |
+| `403 screen is showing sensitive input` | `/debug/screenshot` while a Wi-Fi password or a pairing code is on the screen |
 
 `GET /debug/screenshot` answers `image/bmp`, chunked: 800 x 480, 16 bits per pixel RGB565
 (`BI_BITFIELDS`, masks `F800 07E0 001F`), top-down rows (negative height), 66 bytes of header
 and then the 768,000 bytes of the panel's frame buffer, 8 rows at a time, each chunk copied
 under the display lock. Nothing is copied to a second full-size buffer. A screen that is
-animating can show a seam between chunks. It shows everything on the screen.
+animating can show a seam between chunks. It shows everything on the screen,
+except that a screen with a Wi-Fi password or a pairing code is refused (one that opens
+mid-picture ends the answer early).
 
 `GET /debug/perf` answers `application/json`: the numbers of `diag` (`firmware`, `uptime_s`,
 `heap`, `reset_reason`, `httpd_stack_free`, `lv_objects`, `rssi`) plus

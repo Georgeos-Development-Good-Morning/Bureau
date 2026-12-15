@@ -2,8 +2,8 @@
 // MIT License, Copyright (c) 2026 Desk Hub contributors. See THIRD_PARTY_NOTICES.md.
 //
 // LVGL glue: draw buffer, flush to the RGB panel, GT911 touch, and the LVGL task.
-// Desk Hub's screen-sleep, night mode, remote taps and perf counters were left
-// out to keep this small; add them back when needed.
+// Also here: when the screen shows a secret (no screenshot, no touch position kept)
+// and the timing behind /debug/perf. Screen sleep and brightness are ui_screen.c's.
 #include "display.h"
 
 #include "board.h"

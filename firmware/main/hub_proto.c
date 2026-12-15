@@ -20,6 +20,11 @@ void hub_memzero(void *p, size_t n)
     while (n--) *bytes++ = 0;
 }
 
+bool hub_token_is_default(const char *token)
+{
+    return token[0] == 0 || strcmp(token, "change-me") == 0;
+}
+
 bool hub_token_equal(const char *got, const char *want)
 {
     // Once a terminator is read, keep reading that byte so short strings
@@ -46,7 +51,7 @@ bool hub_token_equal(const char *got, const char *want)
 }
 
 // ---- the pause after a wrong token ----------------------------------------------------
-// See hub_server.h. A slot is in use only while its peer is paused.
+// See hub_auth_t in hub_proto.h. A slot is in use only while its peer is paused.
 
 bool hub_auth_paused(hub_auth_t *a, uint32_t addr, uint32_t now_ms)
 {
@@ -146,6 +151,15 @@ size_t hub_utf8_copy(char *dst, size_t cap, const char *src)
         }
     }
     dst[n] = 0;
+    return n;
+}
+
+size_t hub_utf8_line(char *dst, size_t cap, const char *src)
+{
+    size_t n = hub_utf8_copy(dst, cap, src);
+    for (size_t i = 0; i < n; i++) {
+        if (dst[i] == '\n') dst[i] = ' ';
+    }
     return n;
 }
 
@@ -388,18 +402,18 @@ void hub_parse_stats(const cJSON *data, ui_stats_t *s)
     *s = (ui_stats_t){
         .cpu_load = num_or(cpu, "load", -1, -1, 100),
         .cpu_temp = num_or(cpu, "temp", -1, -1, 1000),
-        .ram_used_mb = int_or(ram, "used_mb", 0, 0, BIG),
+        .ram_used_mb = int_or(ram, "used_mb", -1, 0, BIG),
         .ram_total_mb = int_or(ram, "total_mb", 0, 0, BIG),
         .gpu_load = num_or(gpu, "load", -1, -1, 100),
         .gpu_temp = num_or(gpu, "temp", -1, -1, 1000),
-        .vram_used_mb = int_or(gpu, "vram_used_mb", 0, 0, BIG),
+        .vram_used_mb = int_or(gpu, "vram_used_mb", -1, 0, BIG),
         .vram_total_mb = int_or(gpu, "vram_total_mb", 0, 0, BIG),
         .net_down_kbps = num_or(net, "down_kbps", -1, 0, 1e9f),   // null or missing: unknown (-1)
         .net_up_kbps = num_or(net, "up_kbps", -1, 0, 1e9f),
-        .disk_used_gb = num_or(disk, "used_gb", 0, 0, 1e9f),
+        .disk_used_gb = num_or(disk, "used_gb", -1, 0, 1e9f),
         .disk_total_gb = num_or(disk, "total_gb", 0, 0, 1e9f),
     };
-    if (s->ram_total_mb > 0) {
+    if (s->ram_total_mb > 0 && s->ram_used_mb >= 0) {
         float pct = 100.0f * (float)s->ram_used_mb / (float)s->ram_total_mb;
         s->ram_pct = pct > 100 ? 100 : pct;
     } else {

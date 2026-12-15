@@ -25,12 +25,16 @@ static const char *env(const char *k, const char *def)
 static bool on(void) { return strcmp(env("BUREAU_WIFI", "on"), "off") != 0; }
 
 bool net_connected(void) { return on(); }
-bool net_time_valid(void) { return true; }
 const char *net_ip(void) { return on() ? "192.168.1.42" : ""; }
-void net_ssid(char *out, int cap) { snprintf(out, (size_t)cap, "%s", on() ? "Maison Tremblay" : ""); }
+// BUREAU_WIFI_BYTES=1: the network in use has a name that isn't UTF-8 (a Latin-1 "é", a newline),
+// as an access point may send it.
+static const char *here(void) { return atoi(env("BUREAU_WIFI_BYTES", "0")) ? "Caf\xE9 du coin\n5 \xFF" : "Maison Tremblay"; }
+void net_ssid(char *out, int cap) { snprintf(out, (size_t)cap, "%s", on() ? here() : ""); }
 // BUREAU_RSSI=-72 pretends a weak signal (Home's connect tile, Settings > Wi-Fi).
 int net_rssi(void) { return on() ? atoi(env("BUREAU_RSSI", "-58")) : 0; }
-void net_setup_active(bool active) { printf("wifi setup %s\n", active ? "open" : "closed"); }
+void net_setup_opened(bool by_itself) { printf("wifi setup open%s\n", by_itself ? " (offered)" : ""); }
+void net_setup_touched(void) { printf("wifi setup touched\n"); }
+void net_setup_closed(void) { printf("wifi setup closed\n"); }
 void net_ui_ready(void) {}
 
 static const net_ap_t APS[] = {
@@ -47,7 +51,12 @@ static void scan_done(lv_timer_t *t)
 {
     (void)t;
     if (!strcmp(env("BUREAU_WIFI_SCAN", ""), "none")) ui_wifi_scan_done(NULL, 0);
-    else ui_wifi_scan_done(APS, (int)(sizeof(APS) / sizeof(APS[0])));
+    else {
+        net_ap_t aps[sizeof(APS) / sizeof(APS[0])];
+        memcpy(aps, APS, sizeof(aps));
+        snprintf(aps[0].ssid, sizeof(aps[0].ssid), "%s", here());
+        ui_wifi_scan_done(aps, (int)(sizeof(aps) / sizeof(aps[0])));
+    }
 }
 
 void net_scan(void)
@@ -86,6 +95,7 @@ int net_saved(char ssids[][NET_SSID_LEN], int max)
     if (s_n_saved < 0) s_n_saved = atoi(env("BUREAU_WIFI_SAVED", "3"));
     int n = s_n_saved < max ? s_n_saved : max;
     for (int i = 0; i < n; i++) memcpy(ssids[i], s_saved[i], NET_SSID_LEN);
+    if (n > 0) snprintf(ssids[0], NET_SSID_LEN, "%s", here());
     return n;
 }
 
@@ -145,6 +155,7 @@ bool pair_forget(const char *name)
     return true;
 }
 
+void pair_flush(void) {}
 bool pair_no_credentials(void) { return !strcmp(env("BUREAU_PAIR", ""), "need"); }
 
 // ---- tabs -----------------------------------------------------------------------------------------

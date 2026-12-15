@@ -148,6 +148,9 @@ void ui_settings_save_soon(void);
 // it out on this board ("look", "home", "apps", "display", "sound", "wifi", "pc", "about");
 // -1 for another word or a section this board doesn't show. The simulator taps it.
 int ui_settings_rail_y(const char *key);
+// The name of a switch the open section should list (its SETS_* in settings.h) and doesn't, or
+// NULL. For the simulator, which fails on it: a switch added without its row in section_build.
+const char *ui_settings_unplaced(void);
 // Theme from the saved settings.
 int ui_settings_theme(void);
 void ui_settings_set_theme(int theme);
@@ -169,8 +172,8 @@ bool ui_tab_needs_pc(int tab);
 // "Do not disturb". Nothing is hidden: pages and dots still say what needs attention.
 // Settings picks Off / On / During the night hours (SET_DND, SET_DND_NIGHT); Home's moon
 // button toggles it. Under the night schedule that toggle lasts until the night starts or
-// ends (not saved); otherwise it switches between Off and On (saved). The rules are in
-// ui_screen.c (UI_DND_OFF / UI_DND_ON / UI_DND_NIGHT are there).
+// ends, over a restart too (settings_t.dnd_hold); otherwise it switches between Off and On
+// (saved). The rules are in ui_screen.c (UI_DND_OFF / UI_DND_ON / UI_DND_NIGHT are there).
 int ui_dnd_mode(void);
 void ui_dnd_set_mode(int mode);
 void ui_dnd_toggle(void);
@@ -195,8 +198,6 @@ bool ui_board_has(uint32_t cap);
 // level the settings ask for (with a fade). On boards that don't dim, 0 is off and anything
 // else is on.
 void ui_backlight_preview(int pct);
-// The brightness settings changed: fade to the new level.
-void ui_backlight_refresh(void);
 // The screen is off (sleep with the computer, off at night): the next touch only wakes it.
 bool ui_screen_asleep(void);
 

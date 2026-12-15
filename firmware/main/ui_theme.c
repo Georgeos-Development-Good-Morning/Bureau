@@ -107,11 +107,6 @@ void ui_theme_load(int theme)
 
 int ui_theme_current(void) { return s_theme < 0 ? UI_THEME_MIDNIGHT : s_theme; }
 
-const char *ui_theme_name(int theme)
-{
-    return theme >= 0 && theme < UI_THEME_COUNT ? THEMES[theme]->name : "";
-}
-
 uint32_t ui_mix(uint32_t a, uint32_t b, int pct_a)
 {
     if (pct_a <= 0) return b;

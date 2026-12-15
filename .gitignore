@@ -23,7 +23,6 @@ config.toml
 
 .DS_Store
 firmware/tests/build/
-firmware/sim/concepts/build/
 
 # Signing keys for signed OTA updates (docs/SECURITY.md): never commit them.
 *.pem

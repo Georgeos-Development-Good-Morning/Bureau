@@ -381,14 +381,8 @@ void ui_btn_colors(lv_obj_t *btn, uint32_t bg, uint32_t fg, uint32_t pressed)
 
 static void btn_kind(lv_obj_t *b, int kind)
 {
-    switch (kind) {
-    case UI_BTN_PRIMARY: ui_btn_colors(b, TK.accent, TK.on_accent, TK.accent_press); break;
-    case UI_BTN_SECONDARY: ui_btn_colors(b, TK.surface2, TK.text, TK.press); break;
-    default:
-        ui_btn_colors(b, TK.surface, TK.text, TK.press);
-        lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
-        break;
-    }
+    if (kind == UI_BTN_PRIMARY) ui_btn_colors(b, TK.accent, TK.on_accent, TK.accent_press);
+    else ui_btn_colors(b, TK.surface2, TK.text, TK.press);
 }
 
 lv_obj_t *ui_icon_btn(lv_obj_t *parent, const char *symbol, int size, int kind, lv_event_cb_t cb, void *user)

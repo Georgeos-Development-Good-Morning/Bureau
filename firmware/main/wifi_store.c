@@ -207,6 +207,7 @@ int wifi_list_order(const wifi_list_t *l, const wifi_seen_t *seen, int n_seen, i
 // ---- NVS --------------------------------------------------------------------------------------
 #include "esp_log.h"
 #include "nvs.h"
+#include "nvs_blob.h"
 
 static const char *TAG = "wifi_store";
 
@@ -230,14 +231,6 @@ void wifi_store_load(wifi_list_t *l)
 // network connected), so flash sees a handful of writes, not one per boot.
 bool wifi_store_save(const wifi_list_t *l)
 {
-    nvs_handle_t h;
-    if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) {
-        ESP_LOGW(TAG, "can't open storage, networks not saved");
-        return false;
-    }
-    bool ok = nvs_set_blob(h, "wifi_nets", l, sizeof(*l)) == ESP_OK && nvs_commit(h) == ESP_OK;
-    if (!ok) ESP_LOGW(TAG, "networks not saved");
-    nvs_close(h);
-    return ok;
+    return nvs_blob_save("wifi_nets", l, sizeof(*l), "the Wi-Fi networks");
 }
 #endif
