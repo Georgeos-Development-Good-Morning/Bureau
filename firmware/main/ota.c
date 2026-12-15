@@ -286,13 +286,26 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
 // docs/ENGINEERING_STATUS.md). On trial it restarts the board, after a time nothing legitimate
 // should come near: TLS handshakes and page builds are seconds at most, and no update is written then.
 #define TRIAL_WDT_S 30
+#ifdef CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU0
+#define WDT_CPU0 (1 << 0)
+#else
+#define WDT_CPU0 0
+#endif
+#ifdef CONFIG_ESP_TASK_WDT_CHECK_IDLE_TASK_CPU1
+#define WDT_CPU1 (1 << 1)
+#else
+#define WDT_CPU1 0
+#endif
+#define WDT_IDLE_CORES (WDT_CPU0 | WDT_CPU1)  // as sdkconfig has it
+
+static bool s_trial;  // since start-up: a state that can't be read later doesn't end the trial
 static bool s_trial_wdt;
 
 static void trial_watchdog(bool on)
 {
     const esp_task_wdt_config_t cfg = {
         .timeout_ms = (on ? TRIAL_WDT_S : CONFIG_ESP_TASK_WDT_TIMEOUT_S) * 1000,
-        .idle_core_mask = (1 << portNUM_PROCESSORS) - 1,  // as sdkconfig has it: both
+        .idle_core_mask = WDT_IDLE_CORES,
         .trigger_panic = on,
     };
     esp_err_t err = esp_task_wdt_reconfigure(&cfg);
@@ -302,7 +315,8 @@ static void trial_watchdog(bool on)
 
 void ota_trial_begin(void)
 {
-    if (on_trial()) trial_watchdog(true);
+    s_trial = on_trial();
+    if (s_trial) trial_watchdog(true);
 }
 
 static void confirm_task(void *arg)
@@ -314,9 +328,15 @@ static void confirm_task(void *arg)
     // while, so that one which crashes soon after starting is not kept. Until
     // then the slot stays "unconfirmed", and any restart (a crash included)
     // makes the bootloader go back to the old firmware.
-    while (on_trial()) {
+    // A screen that hangs without keeping a core busy (waiting on a lock, say) is nothing the
+    // watchdog sees: the restart is made here.
+    while (s_trial) {
         ota_health_t h = {.ui_beat_s = display_ui_beat_s(), .connected = net_connected(), .serving = hub_server_running()};
         h.up_s = (uint32_t)(esp_timer_get_time() / 1000000);  // after the beat, so never before it
+        if (ota_trial_failed(&h)) {
+            ESP_LOGE(TAG, "the new firmware's screen hangs: going back to the old one");
+            esp_restart();
+        }
         if (!ota_confirm_ok(&h)) {
             vTaskDelay(pdMS_TO_TICKS(1000));
             continue;

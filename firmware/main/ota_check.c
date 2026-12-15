@@ -85,6 +85,11 @@ bool ota_confirm_ok(const ota_health_t *h)
     return h->up_s >= OTA_CONFIRM_AFTER_S && h->connected && h->serving && ota_ui_alive(h->up_s, h->ui_beat_s);
 }
 
+bool ota_trial_failed(const ota_health_t *h)
+{
+    return h->up_s >= OTA_FAIL_AFTER_S && h->up_s - h->ui_beat_s > OTA_UI_HUNG_S;  // a beat of 0: it never ran
+}
+
 int ota_retry_wait_s(int64_t up_s)
 {
     return up_s >= 0 && up_s < OTA_CONFIRM_AFTER_S ? (int)(OTA_CONFIRM_AFTER_S - up_s) + 5 : 10;

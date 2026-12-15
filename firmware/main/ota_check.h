@@ -93,6 +93,13 @@ bool ota_ui_alive(uint32_t now_s, uint32_t beat_s);
 // its screen works now. False only means "not yet": nothing is rolled back for it.
 bool ota_confirm_ok(const ota_health_t *h);
 
+// Far past anything a working UI does (a page or a first render takes seconds at most).
+#define OTA_UI_HUNG_S 60
+#define OTA_FAIL_AFTER_S 120  // ...and a slow start gets this long
+// Is the screen of the firmware on trial hung for good? Restarting then brings the old one back.
+// Nothing else about it counts: without Wi-Fi it just stays on trial.
+bool ota_trial_failed(const ota_health_t *h);
+
 // After esp_ota_begin() refused because the running firmware is still on trial: seconds to wait
 // before trying again, from the time since start-up.
 int ota_retry_wait_s(int64_t up_s);

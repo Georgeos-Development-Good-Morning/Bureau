@@ -216,6 +216,21 @@ static void test_confirm(void)
     h.ui_beat_s = 100;
     CHECK(ota_confirm_ok(&h));
 
+    // Hung for a minute, once it had two to start: given up. Wi-Fi has no say in it.
+    for (int online = 0; online < 2; online++) {
+        ota_health_t t = {.up_s = 10000, .ui_beat_s = 10000 - OTA_UI_HUNG_S, .connected = online, .serving = online};
+        CHECK(!ota_trial_failed(&t));
+        t.ui_beat_s--;
+        CHECK(ota_trial_failed(&t) && !ota_confirm_ok(&t));
+        t.ui_beat_s = t.up_s;
+        CHECK(!ota_trial_failed(&t));
+        t.ui_beat_s = 0;  // it never started
+        t.up_s = OTA_FAIL_AFTER_S - 1;
+        CHECK(!ota_trial_failed(&t));
+        t.up_s++;
+        CHECK(ota_trial_failed(&t));
+    }
+
     CHECK(!ota_ui_alive(3, 0) && ota_ui_alive(3, 3));
     CHECK(ota_ui_alive(50 + OTA_UI_ALIVE_S, 50) && !ota_ui_alive(51 + OTA_UI_ALIVE_S, 50));
     CHECK(ota_ui_alive(1, 0xFFFFFFFEu) && !ota_ui_alive(10, 0xFFFFFFFEu));  // over the clock's wrap

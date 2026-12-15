@@ -30,6 +30,7 @@ void app_main(void)
     // The board's TLS key, made on the first start: after Wi-Fi, whose radio makes the RNG truly
     // random (before it, esp_fill_random() is only pseudo-random). Before the web server.
     tls_identity_init();
+    ota_confirm_when_healthy();  // before the screen: it also restarts one that never gets going
     ESP_ERROR_CHECK(display_start());
 
     display_lock();
@@ -39,7 +40,6 @@ void app_main(void)
     net_ui_ready();  // from now on Wi-Fi may open its set-up screen
 
     hub_server_start();
-    ota_confirm_when_healthy();
 #ifdef CONFIG_BUREAU_WEATHER
     weather_start();
 #endif
