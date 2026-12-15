@@ -280,16 +280,9 @@ impl SettingsView {
                 Place::Config { table, name } => match (table, name) {
                     ("board", "host") => Value::from(cfg.board.host.as_str()),
                     ("board", "tls_port") => Value::from(cfg.board.tls_port),
-                    // as the companion reads them (`config::updates`, `config::github`)
+                    // as the companion reads them (`config::updates`, `config::github`, `config::claude`)
                     ("updates", "firmware") => Value::from(cfg.updates().firmware),
-                    // the Claude tracker is on only for a boolean `true` (claude_tracker/mod.rs)
-                    ("claude", "enabled") => Value::from(
-                        cfg.rest
-                            .get(table)
-                            .and_then(toml::Value::as_table)
-                            .and_then(|t| t.get(name))
-                            == Some(&toml::Value::Boolean(true)),
-                    ),
+                    ("claude", "enabled") => Value::from(cfg.claude(&mut Vec::new()).enabled),
                     ("github", "repos") => Value::from(
                         cfg.github(&mut Vec::new())
                             .map(|g| g.repos)
@@ -670,6 +663,26 @@ repos = [\"x/y\"]  # mine
         .unwrap();
         assert!(config::parse(&out).is_ok());
         assert!(out.contains("firmware = false"), "{out}");
+    }
+
+    /// A note the file already had must not stop the window's switches.
+    #[test]
+    fn a_setting_is_written_over_mistakes_made_by_hand_elsewhere() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        std::fs::write(
+            &path,
+            "[claude]\nflash_on = [\"nonsense\"]\nflash_lights = \"gone\"\n[[shortcuts]]\nkind = \"teleport\"\n",
+        )
+        .unwrap();
+        let (s, c) = validate("claude.enabled", &json!(true)).unwrap();
+        write_config(dir.path(), s, &c).unwrap();
+        assert!(
+            config::load(dir.path())
+                .unwrap()
+                .claude(&mut vec![])
+                .enabled
+        );
     }
 
     #[test]
