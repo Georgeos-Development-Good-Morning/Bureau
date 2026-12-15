@@ -400,7 +400,7 @@ enum Debug {
 
 /// Signs in with the saved credentials and runs one of the board's debug-page commands.
 async fn debug_command(board: &BoardLink, what: Debug) -> std::process::ExitCode {
-    let http = match board.http() {
+    let http = match board.http().await {
         Ok(h) => h,
         Err(e) => {
             eprintln!("credentials: {e}");
@@ -425,7 +425,7 @@ async fn update_command(
     verify: bool,
 ) -> std::process::ExitCode {
     // Read before anything else, so a computer that isn't paired hears so first.
-    if let Err(e) = board.credentials() {
+    if let Err(e) = board.read_credentials().await {
         eprintln!("credentials: {e}");
         return std::process::ExitCode::FAILURE;
     }
@@ -493,7 +493,7 @@ async fn close(ws: &mut link::BoardSocket) {
 }
 
 async fn probe(board: &BoardLink) -> std::process::ExitCode {
-    let creds = match board.credentials() {
+    let creds = match board.read_credentials().await {
         Ok(c) => c,
         Err(e) => {
             eprintln!("credentials: {e}");

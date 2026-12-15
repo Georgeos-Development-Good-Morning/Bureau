@@ -123,7 +123,7 @@ fn read_image(path: &Path) -> Result<Vec<u8>, ReadProblem> {
 
 /// `bureau update`: returns the exit code.
 pub async fn update(p: &UpdateParams<'_>, con: &mut dyn Console, cancel: &AtomicBool) -> i32 {
-    let http = match p.link.http() {
+    let http = match p.link.http().await {
         Ok(h) => h,
         Err(e) => {
             con.say(&format!("credentials: {e}"));

@@ -100,10 +100,24 @@ fn port(table: &toml::Table, name: &'static str, default: u16) -> Result<u16, Co
     }
 }
 
+/// What is wrong with `text`, for a person: the line and the parser's own general words. Never the
+/// error's `Display`, which prints the line itself: config.toml holds calendar addresses whose
+/// path is a secret, and this reaches the log, `doctor` and the settings window.
+pub fn toml_fault(text: &str, message: &str, at: Option<std::ops::Range<usize>>) -> String {
+    let before = at.and_then(|at| text.as_bytes().get(..at.start));
+    match before {
+        Some(b) => {
+            let line = 1 + b.iter().filter(|c| **c == b'\n').count();
+            format!("line {line}: {message}")
+        }
+        None => message.to_owned(),
+    }
+}
+
 pub fn parse(text: &str) -> Result<Config, ConfigError> {
     let mut rest: toml::Table = text
         .parse()
-        .map_err(|e: toml::de::Error| ConfigError::Toml(e.message().to_string()))?;
+        .map_err(|e: toml::de::Error| ConfigError::Toml(toml_fault(text, e.message(), e.span())))?;
     let board_table = match rest.remove("board") {
         None => toml::Table::new(),
         Some(toml::Value::Table(t)) => t,
@@ -208,6 +222,46 @@ pub fn load(dir: &Path) -> Result<Config, ConfigError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every way of breaking the line of a secret address, read by each of the parsers whose
+    /// error a person sees.
+    #[test]
+    fn a_broken_line_is_named_by_its_number_never_by_what_it_says() {
+        let url = "https://calendar.example/private-SECRET/basic.ics";
+        for broken in [
+            format!("urls = [\"{url}]"),
+            format!("urls = [{url}]"),
+            format!("urls = {url}"),
+            format!("urls = \"{url}\" \"{url}\""),
+            format!("urls = \"\\q{url}\""),
+            url.to_string(),
+            format!("\"{url}\""),
+            format!("urls = ['{url}'"),
+            format!("\"{url}\" = 1\n\"{url}\" = 2"),
+            format!("[\"{url}\"]\n[\"{url}\"]"),
+            format!("[\"{url}\""),
+            format!("a = 1\na.\"{url}\" = 2"),
+        ] {
+            let text = format!("# é\n[countdowns]\n{broken}\n");
+            let mut said = vec![
+                parse(&text).unwrap_err().to_string(),
+                format!("{:?}", parse(&text).unwrap_err()),
+            ];
+            let hidden = crate::light_layout::apply_hidden(&text, "desk", true).unwrap_err();
+            said.push(format!("{hidden:?}"));
+            let (setting, checked) =
+                crate::settings::validate("github.repos", &serde_json::json!(["me/repo"])).unwrap();
+            let refused = crate::settings::apply(&text, setting, &checked).unwrap_err();
+            said.push(format!("{refused:?}"));
+            for said in said {
+                assert!(!said.contains("SECRET"), "{broken}: {said}");
+                assert!(!said.contains("calendar.example"), "{broken}: {said}");
+                assert!(said.contains("line "), "{broken}: {said}");
+            }
+        }
+        let e = parse("[board]\nhost = \"x\"\ntls_port = = 1\n").unwrap_err();
+        assert!(e.to_string().contains("TOML: line 3: "), "{e}");
+    }
 
     const FULL: &str = r#"
 [board]

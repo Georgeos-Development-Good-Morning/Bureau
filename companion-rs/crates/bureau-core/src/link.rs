@@ -293,8 +293,12 @@ impl BoardLink {
     }
 
     /// An HTTPS client for the board's update and debug endpoints, with the credentials read now.
-    pub fn http(&self) -> Result<BoardHttp, LinkError> {
-        Ok(BoardHttp::new(&self.host, self.port, self.credentials()?))
+    pub async fn http(&self) -> Result<BoardHttp, LinkError> {
+        Ok(BoardHttp::new(
+            &self.host,
+            self.port,
+            self.read_credentials().await?,
+        ))
     }
 
     /// Signs in on `ws` without taking the board from anyone (`yield`, no capabilities) and
@@ -657,6 +661,7 @@ mod tests {
         assert_eq!(e.remedy(), Remedy::Pair);
         assert!(
             link.http()
+                .await
                 .unwrap()
                 .get("/x", &[], Duration::from_secs(5))
                 .await

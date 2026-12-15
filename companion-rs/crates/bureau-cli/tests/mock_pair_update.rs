@@ -130,6 +130,7 @@ async fn conversation(
 ) -> (Asked, Option<Upload>) {
     let http = BoardLink::with_credentials("127.0.0.1", mock.ota_port.unwrap(), creds.clone())
         .http()
+        .await
         .unwrap();
     let ask = AskParams {
         version: ota::image_version(im).unwrap_or_default(),
@@ -312,6 +313,7 @@ async fn the_pinned_certificate_is_all_the_update_trusts() {
     let b = start_mock(other_dir.path(), true, &["--pair-code", CODE]);
     let http = BoardLink::with_credentials("127.0.0.1", b.ota_port.unwrap(), creds.clone())
         .http()
+        .await
         .unwrap();
     let got = http
         .get("/update/status", &[], Duration::from_secs(5))
