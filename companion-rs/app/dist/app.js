@@ -131,6 +131,12 @@ function button(label, onClick, primary) {
   return b;
 }
 
+/** After a save: shows what was saved, as the companion tidied it. Not over something typed
+ * meanwhile, nor when the settings couldn't be read back. */
+function refreshField(input, sent, saved) {
+  if (state.errors.settings === "" && input.value === sent) input.value = saved;
+}
+
 /** A switch bound to an allow-listed setting. */
 function toggle(key, label, line) {
   const b = h("button", "tog");
@@ -330,6 +336,7 @@ function buildStatus() {
 /** The one live thing on the Board page. Only it is drawn when a status poll arrives: drawing the
  * page again would throw away what is typed in the form. */
 function drawPaired() {
+  if (!state.pairedBox) return; // a poll came while the page was still loading: it draws it itself
   const paired = state.status && state.status.paired;
   state.pairedBox.replaceChildren(pill(paired ? "Paired" : "Not paired", paired ? "ok" : "run"));
 }
@@ -352,12 +359,17 @@ function buildBoard() {
   port.setAttribute("aria-label", "TLS port");
   const save = button(
     "Save",
-    (b) =>
+    (b) => {
+      const sent = [host.value, port.value];
       // One change: a refused port must not leave the new host saved.
-      run(b, line, "set_setting", { key: "board", value: { host: host.value, tls_port: Number(port.value) } }, async () => {
+      return run(b, line, "set_setting", { key: "board", value: { host: sent[0], tls_port: Number(sent[1]) } }, async () => {
         await loadSettings();
+        const now = state.settings || {};
+        refreshField(host, sent[0], now["board.host"] || "");
+        refreshField(port, sent[1], now["board.tls_port"] || "");
         say(line, "Saved. The companion reconnects in a moment.", "good");
-      }),
+      });
+    },
     true
   );
   state.pairedBox = h("span");
@@ -904,10 +916,12 @@ function buildGithub() {
   const save = button(
     "Save",
     (b) => {
-      const list = input.value.split(",").map((r) => r.trim()).filter((r) => r.length > 0);
+      const sent = input.value;
+      const list = sent.split(",").map((r) => r.trim()).filter((r) => r.length > 0);
       return run(b, line, "set_setting", { key: "github.repos", value: list }, async () => {
         await loadSettings();
         await loadConfig();
+        refreshField(input, sent, ((state.settings && state.settings["github.repos"]) || []).join(", "));
         say(line, "Saved. The companion reconnects in a moment.", "good");
       });
     },
