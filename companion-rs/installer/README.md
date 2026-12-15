@@ -13,6 +13,11 @@ start it again after), `/DIR=<folder>` (the self-update passes its own folder; t
 absolute path, and outside your user folder it is refused in silent mode and asked about otherwise); `/SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` are
 accepted and ignored.
 
+A program file that is in use (Claude Code's hooks run `bureau-cli.exe` on every prompt and tool
+call) is tried again for about 10 seconds (`replace_file.nsh`). If it stays locked the setup stops
+with exit code 6, says which file, and after `/UPDATE=1` starts the installed Bureau again.
+`bureau-cli.exe` is replaced first, so stopping there leaves the old version whole.
+
 All decisions are in `bureau-cli` (`installer.rs`, `bureau_core::migrate`), tested without
 running any installer; `bureau.nsi` only calls them:
 

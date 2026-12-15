@@ -345,6 +345,16 @@ mod tests {
         has(&format!("EXIT_MIGRATED {EXIT_MIGRATED}"));
         has(&format!("EXIT_LEFT_ALONE {EXIT_LEFT_ALONE}"));
         has(bureau_core::selfupdate::DIR_ARG);
+        // Program files go through the retry: a plain `File` skips a locked one silently. The
+        // one Claude Code's hooks keep running comes first.
+        assert!(!nsi.contains("File \"/oname=$INSTDIR"));
+        assert!(!nsi.contains("  File \"${STAGE}"));
+        let at = |name: &str| {
+            nsi.find(&format!("${{ReplaceFile}} \"${{STAGE}}\\{name}\""))
+                .unwrap_or_else(|| panic!("{name} is not installed with ReplaceFile"))
+        };
+        assert!(at("bureau-cli.exe") < at("Bureau.exe"));
+        assert!(at("Bureau.exe") < at("WebView2Loader.dll"));
         // The self-update's arguments (stage C) and the marker it looks for.
         for arg in bureau_core::selfupdate::INSTALLER_ARGS {
             has(arg.split('=').next().unwrap());
