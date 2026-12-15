@@ -58,8 +58,8 @@ bool ui_taps_busy(void);             // any entry still has a clock running
 
 // A tap on light i (g_ui.lights[i]). Returns the action to send to the companion
 // (hub_session_send_action("light", ...)), valid until the next call, or NULL when the tap is
-// ignored: no such light, or the same toggle / on / off is already pending (a second tap would
-// send another toggle and undo the first).
+// ignored: no such light, the same toggle / on / off is already pending (a second tap would
+// send another toggle and undo the first), or the scene was just run (it still reads "Sent").
 const char *ui_taps_tap(int i, int verb, int on, int32_t arg);
 
 // A `lights` message came: settles every pending entry the new state answers; entries whose

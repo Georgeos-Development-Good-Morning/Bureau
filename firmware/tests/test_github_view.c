@@ -196,7 +196,12 @@ static void test_firmware(void)
     CHECK(ui_github_firmware("0.4.9", "0.4.12") == UI_GH_FW_CURRENT);  // numbers, not text
     CHECK(ui_github_firmware("0.5", "0.4.12") == UI_GH_FW_UPDATE);
     CHECK(ui_github_firmware("1.0.0", "0.9.9") == UI_GH_FW_UPDATE);
-    CHECK(ui_github_firmware("nonsense", "0.4.12") == UI_GH_FW_CURRENT);
+    // A tag that is no version says nothing about the board's: never "Up to date".
+    static const char *const NO_VERSION[] = {"nonsense", "", "v", "latest", "release-0.9", ".5", "-1.0", "vv1.0"};
+    for (size_t i = 0; i < sizeof(NO_VERSION) / sizeof(NO_VERSION[0]); i++) {
+        CHECK(ui_github_firmware(NO_VERSION[i], "0.4.12") == UI_GH_FW_UNKNOWN);
+        CHECK(ui_github_firmware("0.4.12", NO_VERSION[i]) == UI_GH_FW_UNKNOWN);
+    }
     CHECK(ui_github_firmware("99999999999999999999.0", "0.1") == UI_GH_FW_UPDATE);
 }
 

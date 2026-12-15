@@ -56,14 +56,15 @@
 #   BUREAU_CLAUDE_SEQ=repeat|new|away   3 s later: the same message, a new session waiting for
 #                            approval, or the computer leaves
 #   BUREAU_GITHUB=name       protocol/fixtures/github/<name>.json (default typical)
-#   BUREAU_SITES=failed|checkfailed   one site's check failed / two checks failed (default:
-#                            one site down)
+#   BUREAU_SITES=failed|checkfailed|nonechecked   one site's check failed / two checks failed /
+#                            all of them failed (default: one site down)
 #   BUREAU_LYRICS=name       the `lyrics` capability and protocol/fixtures/lyrics/<name>.json
 #   BUREAU_SEEK=1            the player can seek       BUREAU_VOLUME=62   the computer's volume
 #   BUREAU_ACCENT=E0603A     the track's artwork accent (RRGGBB; 0: none)
 #   BUREAU_ART=0|352         no album cover / a 352 x 352 one (default 200)
 #   BUREAU_NEXT=1            with watch: a new track after 2 s (BUREAU_NEXT_ACCENT), paused at 5 s
-#   BUREAU_AGENDA=long       three events today and tomorrow with very long titles
+#   BUREAU_AGENDA=long|nodate|none   three events today and tomorrow with very long titles / two
+#                            events without their date / no events
 #   BUREAU_WX=code,is_day    another weather icon (95,1: a storm)
 #   BUREAU_WXDATA=none|current|extreme   no weather / only now, high and low / 46 °C next to
 #                            -39 °C, a gale, UV 12, a downpour, every day a storm
@@ -395,6 +396,9 @@ lights-color-shelf                   all      lights               BUREAU_LIGHTS
 lights-color-red                     all      lights               BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,tap:92:170,shows:FD2C20
 lights-color-white                   all      lights               BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,white:2700
 lights-scene-refused                 all      lights               BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,tap:122:308 BUREAU_RESULT=light,desk:scene:s1a2b3c,0,unknown%20id
+# A scene run from Home goes through the tap ledger: the Lights page says Sent; a double tap, once.
+home-scene-chip                      all      home                 BUREAU_LIGHTS=color
+lights-scene-from-home               all      home                 BUREAU_LIGHTS=color BUREAU_SEQ=tap:719:349,lights
 lights-color-offline                 all      lights               BUREAU_LIGHTS=color BUREAU_SEQ=colors:0,off,wait:20
 lights-edit-sheet                    all      lights               BUREAU_LIGHTS=all-five BUREAU_SEQ=tap:745:31
 lights-edit-full                     all      lights               BUREAU_LIGHTS=all-six-shown BUREAU_SEQ=tap:745:31 BUREAU_RESULT=light,hall:show,0,board%20full
@@ -429,8 +433,14 @@ sites-failed-home                    all      home                 BUREAU_SITES=
 sites-failed-agenda                  all      agenda               BUREAU_SITES=failed
 sites-checkfailed-home               all      home                 BUREAU_SITES=checkfailed
 sites-checkfailed-agenda             all      agenda               BUREAU_SITES=checkfailed
+# No check worked: how many answer isn't known, never "0 up".
+sites-nonechecked-home               all      home                 BUREAU_SITES=nonechecked BUREAU_AGENDA=none
+sites-nonechecked-home-aurora        all      home                 BUREAU_SITES=nonechecked BUREAU_AGENDA=none BUREAU_THEME=aurora
+sites-nonechecked-agenda             all      agenda               BUREAU_SITES=nonechecked
 agenda-long-home                     all      home                 BUREAU_AGENDA=long
 agenda-long-agenda                   all      agenda               BUREAU_AGENDA=long
+# Countdowns sent without a date: a dash on the leaf, not day 0.
+agenda-nodate-agenda                 all      agenda               BUREAU_AGENDA=nodate
 days-3-home                          all      home                 BUREAU_DAYS=3
 days-3-agenda                        all      agenda               BUREAU_DAYS=3
 
@@ -446,6 +456,8 @@ github-repos-extreme                 all      github               BUREAU_GITHUB
 github-empty                         all      github               BUREAU_GITHUB=empty
 github-ci-unknown                    all      github               BUREAU_GITHUB=ci-unknown
 github-counts-unknown                all      github               BUREAU_GITHUB=counts-unknown
+# The latest release's tag is a word: whether the board is up to date isn't known.
+github-release-no-version            all      github               BUREAU_GITHUB=release-no-version BUREAU_TAP=100,230
 github-repos-home                    all      home                 BUREAU_GITHUB=repos
 
 # Weather.

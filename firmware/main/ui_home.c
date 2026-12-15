@@ -696,9 +696,14 @@ static void agenda_refresh(void)
         ui_show(s_ag_num.value, true);
         lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
         ui_metric_pos(&s_ag_num, -2, 16);
-        snprintf(buf, sizeof(buf), "%d", down ? down : up);
-        ui_metric_set(&s_ag_num, buf, down ? "down" : "up");
-        ui_metric_color(&s_ag_num, down ? (TK.fill_tiles ? p.fg : TK.hot) : p.fg);
+        if (!down && !up) {  // no check worked: nobody knows, which is not "0 up"
+            ui_metric_set(&s_ag_num, NULL, NULL);
+            if (TK.fill_tiles) ui_text_color(s_ag_num.value, p.fg2);  // text3 is lost on a filled tile
+        } else {
+            snprintf(buf, sizeof(buf), "%d", down ? down : up);
+            ui_metric_set(&s_ag_num, buf, down ? "down" : "up");
+            ui_metric_color(&s_ag_num, down ? (TK.fill_tiles ? p.fg : TK.hot) : p.fg);
+        }
         // A failed check is not "down" and not "answering" either.
         char sub[48];
         if (down) snprintf(sub, sizeof(sub), "%s", g_ui.sites[first_down].name);
@@ -781,13 +786,6 @@ static void transit_place(void)
 // ---- lights ---------------------------------------------------------------------------------
 #define LI_PAD PAD_ROW2
 
-static void light_send(const ui_light_t *l, const char *what)
-{
-    char id[48];
-    snprintf(id, sizeof(id), "%s:%s", l->id, what);
-    hub_session_send_action("light", id);
-}  // only for scenes (the tap ledger handles every light)
-
 static void lights_refresh(void);
 
 static void chip_cb(lv_event_t *e)
@@ -796,7 +794,8 @@ static void chip_cb(lv_event_t *e)
     if (i >= g_ui.n_lights) return;
     ui_light_t *l = &g_ui.lights[i];
     if (l->scene) {
-        light_send(l, "run");
+        if (ui_tap(i)->state == TAP_SENT) return;  // just sent: a double tap runs it once
+        ui_lights_ask(i, TAP_RUN, -1);  // through the ledger, so the Lights page says "Sent" too
         ui_toast(l->name, TK.id[UI_ID_LIGHTS]);
         return;
     }
@@ -808,7 +807,7 @@ static void chip_cb(lv_event_t *e)
     // State unknown with On / Off on the Lights page (an Apple switch): a toggle here would be a
     // guess, so open the page where the choice is explicit.
     if (tap.what == UI_LIGHT_TAP_CHOOSE) {
-        ui_nav_show(UI_TAB_LIGHTS, true);
+        ui_nav_show(UI_TAB_LIGHTS);
         return;
     }
     // The chip keeps showing the reported state and pulses until the companion confirms the
@@ -957,7 +956,7 @@ static int s_status_tab = -1;
 static void status_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_status_tab >= 0) ui_nav_show(s_status_tab, true);
+    if (s_status_tab >= 0) ui_nav_show(s_status_tab);
 }
 
 // One line left of the dock: the connection, or the one thing that needs

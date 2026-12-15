@@ -145,9 +145,16 @@ static int ver_num(const char *s, int part)
     return n < 0 ? 0 : n > 999999 ? 999999 : (int)n;
 }
 
+// "0.4.12", "v0.5": a number where the major goes. A tag like "latest" names no version.
+static bool is_version(const char *s)
+{
+    if (*s == 'v' || *s == 'V') s++;
+    return *s >= '0' && *s <= '9';
+}
+
 int ui_github_firmware(const char *latest, const char *board)
 {
-    if (!board[0]) return UI_GH_FW_UNKNOWN;
+    if (!is_version(latest) || !is_version(board)) return UI_GH_FW_UNKNOWN;
     for (int k = 0; k < 3; k++) {
         int x = ver_num(latest, k), y = ver_num(board, k);
         if (x != y) return x > y ? UI_GH_FW_UPDATE : UI_GH_FW_CURRENT;

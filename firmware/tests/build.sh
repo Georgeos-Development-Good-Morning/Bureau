@@ -85,7 +85,8 @@ gcc $FLAGS -I../sim/stub test_light_view.c ../main/ui_light_view.c ../main/ui_te
 # How the Agents page and Standby read (main/ui_claude_view.c, ui_ambient_view.c: no LVGL; ui_text.c
 # for the words; sdkconfig from the sim).
 gcc $FLAGS -I../sim/stub test_claude_view.c ../main/ui_claude_view.c ../main/ui_text.c -lm -o build/test_claude_view
-gcc $FLAGS -I../sim/stub test_ambient_view.c ../main/ui_ambient_view.c ../main/ui_transit_view.c ../main/ui_text.c -lm -o build/test_ambient_view
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_ambient_view.c ../main/ui_ambient_view.c ../main/ui_transit_view.c ../main/ui_text.c \
+    ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_ambient_view
 # How metro lines and bus times read, on Transit, Home and Standby (main/ui_transit_view.c).
 gcc $FLAGS -I../sim/stub test_transit_view.c ../main/ui_transit_view.c -o build/test_transit_view
 # The GitHub page's totals, tiles and CI, and which repositories fail (main/ui_github_view.c).

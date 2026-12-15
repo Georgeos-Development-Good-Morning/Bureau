@@ -214,10 +214,14 @@ int main(int argc,char**argv){
     strcpy(cd[2].title,"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"); cd[2].days=1; }
   for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; }
   if(!strcmp(st,"unknown")){ cd[0].days=-1; cd[2].days=-1; }
-  // BUREAU_SITES=failed: one check itself failed; checkfailed: two (protocol/fixtures/uptime).
+  // BUREAU_AGENDA=nodate: the first came without its date, the fourth with nothing but its title.
+  if(getenv("BUREAU_AGENDA") && !strcmp(getenv("BUREAU_AGENDA"),"nodate")){ cd[0].month=cd[0].day=cd[3].month=cd[3].day=0; cd[3].days=-1; }
+  // BUREAU_SITES=failed: one check itself failed; checkfailed: two; nonechecked: all (protocol/fixtures/uptime).
   const char*sites=getenv("BUREAU_SITES");
-  const char*up=sites && !strcmp(sites,"failed") ? "check-failed" : sites && !strcmp(sites,"checkfailed") ? "checks-failed" : "one-down";
-  if(online){ ui_set_countdowns(cd,6); fx_once("uptime",up); }
+  const char*up=sites && !strcmp(sites,"failed") ? "check-failed" : sites && !strcmp(sites,"checkfailed") ? "checks-failed" : sites && !strcmp(sites,"nonechecked") ? "none-checked" : "one-down";
+  // BUREAU_AGENDA=none: no countdowns, so Home's tile is about the websites.
+  int n_cd=getenv("BUREAU_AGENDA") && !strcmp(getenv("BUREAU_AGENDA"),"none") ? 0 : 6;
+  if(online){ ui_set_countdowns(cd,n_cd); fx_once("uptime",up); }
   if(online && (!getenv("BUREAU_ART") || atoi(getenv("BUREAU_ART")))){
     // A made-up cover: a sunset gradient with a sun (200 px, or 352 with BUREAU_ART=352).
     static uint16_t art[352*352];
@@ -295,7 +299,7 @@ int main(int argc,char**argv){
       if(!strcmp(tk,"off")) online=false;
       if(!strcmp(tk,"on")){ online=true; run(110);  // the 1 s tick notices, then the companion says hello
         ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); fx_once("config","shortcuts"); fx_once("transit","disruption"); fx_once("github",gh_name());
-        fx_apply(lights); ui_set_countdowns(cd,6); fx_once("uptime",up); ui_set_stats(&s); fx_apply(med); }
+        fx_apply(lights); ui_set_countdowns(cd,n_cd); fx_once("uptime",up); ui_set_stats(&s); fx_apply(med); }
       if(sscanf(tk,"tap:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; }
       if(sscanf(tk,"wait:%d",&x)==1) run(x*100);
       if(!strncmp(tk,"stats:",6)) for(int i=0;i<60;i++) fx_once("stats",tk+6);  // a minute of that example

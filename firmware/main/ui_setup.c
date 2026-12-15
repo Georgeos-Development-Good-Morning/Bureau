@@ -1016,12 +1016,14 @@ void ui_setup_close(void)
 
 void ui_setup_wifi_show(int screen, const char *ssid, int fail_reason)
 {
+    if (s_mode == MODE_PAIR) pair_leave();
+    hook_touches();
     if (ssid) strlcpy(s_ssid, ssid, sizeof(s_ssid));
     s_secure = true;
     s_authmode = WIFI_MIN_WPA2;
     s_hidden = screen == UI_WIFI_HIDDEN;
     s_fail = fail_reason;
-    if (!s_root) net_setup_opened(false);
+    if (s_mode != MODE_WIFI) net_setup_opened(false);
     wifi_screen(screen);
 }
 

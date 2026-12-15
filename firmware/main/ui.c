@@ -665,7 +665,7 @@ static void rebuild_now(void *unused)
     s_accent_mix = 256;
     s_accent_now = s_accent_to = accent_target();
     build_all();
-    ui_nav_show(tab, false);
+    ui_nav_show(tab);
     if (update_shown) ui_show_update(0);
     if (ask_shown) ask_build();   // a theme change: the same question, in the new colours
 }
@@ -696,7 +696,7 @@ void ui_init(void)
     s_accent_now = s_accent_to = s_accent_from = accent_target();
 
     build_all();
-    ui_nav_show(UI_TAB_HOME, false);
+    ui_nav_show(UI_TAB_HOME);
 
     lv_timer_create(tick_cb, 1000, NULL);
 
@@ -905,7 +905,7 @@ void ui_set_weather(const ui_weather_t *w)
 
 void ui_shopping_changed(void) { ui_nav_broadcast(UI_EV_SHOPPING); }
 
-void ui_show_tab(int tab) { ui_nav_show(tab, true); }
+void ui_show_tab(int tab) { ui_nav_show(tab); }
 
 void ui_show_launcher(bool open) { ui_nav_launcher(open); }
 

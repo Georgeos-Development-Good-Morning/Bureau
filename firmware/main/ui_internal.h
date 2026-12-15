@@ -105,7 +105,7 @@ void ui_nav_build(lv_obj_t *scr);  // Home, its dock, the sheet (other pages: ui
 void ui_nav_ensure(int tab);
 bool ui_nav_built(int tab);
 lv_obj_t *ui_nav_root(int tab);    // the page's full-screen root; NULL while not built
-void ui_nav_show(int tab, bool animate);
+void ui_nav_show(int tab);
 int ui_nav_tab(void);
 // Shown: its switch is on, the computer announced a capability it needs, and its own
 // condition holds. A missing capability hides a page; it never shows it empty.

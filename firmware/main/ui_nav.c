@@ -118,7 +118,7 @@ static int dock_index(int tab)
     return -1;
 }
 
-static void show(int tab, bool animate, int from_side)
+void ui_nav_show(int tab)
 {
     if (!ui_tab_available(tab)) tab = UI_TAB_HOME;
     ui_nav_ensure(tab);
@@ -137,14 +137,7 @@ static void show(int tab, bool animate, int from_side)
     if (!was_shown && PAGES[tab]->event) PAGES[tab]->event(UI_EV_SHOW);
     // No slide: moving the whole page redraws all 800x480 pixels in software every frame, which
     // only managed a few frames in 240 ms on the board and looked choppy (2026-11-27). An instant
-    // switch looks crisp. `animate` and `from_side` are kept for callers.
-    (void)animate;
-    (void)from_side;
-}
-
-void ui_nav_show(int tab, bool animate)
-{
-    show(tab, animate, tab == UI_TAB_HOME ? -1 : 1);
+    // switch looks crisp.
 }
 
 void ui_open_tab_cb(lv_event_t *e)
@@ -152,7 +145,7 @@ void ui_open_tab_cb(lv_event_t *e)
     // A swipe that started on a tile is not a tap on it.
     lv_indev_t *in = lv_indev_active();
     if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;
-    ui_nav_show((int)(intptr_t)lv_event_get_user_data(e), true);
+    ui_nav_show((int)(intptr_t)lv_event_get_user_data(e));
 }
 
 // Left / right moves along the dock's apps (Home first). From a page that is
@@ -177,10 +170,10 @@ static void gesture_cb(lv_event_t *e)
     int i = dock_index(s_tab);
     int step = dir == LV_DIR_LEFT ? 1 : -1;
     if (i < 0) {
-        if (step < 0) show(UI_TAB_HOME, true, -1);
+        if (step < 0) ui_nav_show(UI_TAB_HOME);
     } else {
         int j = i + step;
-        if (j >= 0 && j < DOCK_APPS + 1 && s_dock_tab[j] >= 0) show(s_dock_tab[j], true, step);
+        if (j >= 0 && j < DOCK_APPS + 1 && s_dock_tab[j] >= 0) ui_nav_show(s_dock_tab[j]);
     }
     lv_indev_wait_release(in);  // the swipe must not also tap what it started on
 }
@@ -190,7 +183,7 @@ static void back_cb(lv_event_t *e)
 {
     (void)e;
     if (s_tab >= 0 && s_tab < UI_TAB_COUNT && PAGES[s_tab]->back && PAGES[s_tab]->back()) return;
-    show(UI_TAB_HOME, true, -1);
+    ui_nav_show(UI_TAB_HOME);
 }
 
 static lv_obj_t *page_frame(lv_obj_t *scr, int tab)
@@ -235,7 +228,7 @@ static void dock_cb(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (s_dock_tab[i] < 0) ui_nav_launcher(!s_sheet_open);
-    else ui_nav_show(s_dock_tab[i], true);
+    else ui_nav_show(s_dock_tab[i]);
 }
 
 static lv_obj_t *badge(lv_obj_t *parent, int size)
@@ -342,7 +335,7 @@ static void app_cb(lv_event_t *e)
 {
     int tab = (int)(intptr_t)lv_event_get_user_data(e);
     ui_nav_launcher(false);
-    ui_nav_show(tab, true);
+    ui_nav_show(tab);
 }
 
 static void scrim_cb(lv_event_t *e)
@@ -516,5 +509,5 @@ void ui_nav_layout(void)
     dock_refresh();
     sheet_refresh();
     ui_nav_badges();
-    if (!ui_tab_available(s_tab)) show(UI_TAB_HOME, false, 0);
+    if (!ui_tab_available(s_tab)) ui_nav_show(UI_TAB_HOME);
 }

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "hub_proto.h"
 #include "ui_text.h"
 #include "ui_transit_view.h"
 
@@ -231,13 +232,14 @@ void ui_ambient_card(const ui_ambient_in_t *in, int i, ui_ambient_card_t *c)
         snprintf(c->cap, sizeof(c->cap), "%s", "SHOPPING");
         // A peek at the list: the first things on it.
         char b2[144];
-        int len = 0;
+        size_t len = 0;
         b2[0] = 0;
         for (int k = 0, shown = 0; k < in->shop_count && shown < 3; k++) {
             const shop_item_t *it = in->shop_item(k);
             if (it->done) continue;
-            len += snprintf(b2 + len, sizeof(b2) - len, "%s%s", shown ? ", " : "", it->text);
-            if (len >= (int)sizeof(b2)) len = sizeof(b2) - 1;
+            // Three full items don't quite fit: the last is cut between characters.
+            if (shown) len += hub_utf8_copy(b2 + len, sizeof(b2) - len, ", ");
+            len += hub_utf8_copy(b2 + len, sizeof(b2) - len, it->text);
             shown++;
         }
         if (in->analog) {
