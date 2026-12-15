@@ -26,7 +26,7 @@ struct httpd_req;
 // A request header's value copied to `out` (cap bytes, "" when absent or too long). Web server task only.
 bool hub_server_req_hdr(struct httpd_req *req, const char *name, char *out, size_t cap);
 // True if `token` signs a companion in (the menuconfig token or a paired one, compared in
-// constant time). A wrong token pauses the address the request came from, and nobody else:
+// constant time). A wrong token (NULL too) pauses the address the request came from, and nobody else:
 // within a second, every check from that address fails (hub_auth_t). Web server task only.
 bool hub_server_req_token_ok(struct httpd_req *req, const char *token);
 // The address the request came from, as hub_port_peer() gives it (0 = unknown). Web server task only.

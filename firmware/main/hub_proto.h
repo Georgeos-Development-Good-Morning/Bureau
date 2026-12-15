@@ -26,6 +26,8 @@ void hub_memzero(void *p, size_t n);
 // Fixed-bound comparison of credentials up to 80 bytes.
 // An empty credential never matches.
 bool hub_token_equal(const char *got, const char *want);
+// The menuconfig token when nobody set one: empty or "change-me". It signs nobody in.
+bool hub_token_is_default(const char *token);
 
 // Copies UTF-8 text: invalid bytes become '?', control characters other than
 // '\n' become spaces, and text that doesn't fit is cut between characters.

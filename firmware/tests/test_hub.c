@@ -25,6 +25,7 @@ static void test_token(void)
     CHECK(!hub_token_equal("secreT", "secret"));
     CHECK(!hub_token_equal("secre", "secret"));
     CHECK(!hub_token_equal("secret1", "secret"));
+    CHECK(hub_token_is_default("") && hub_token_is_default("change-me") && !hub_token_is_default("change-me2"));
     CHECK(!hub_token_equal("", "secret"));
     CHECK(!hub_token_equal("", ""));      // an empty token never signs anyone in
     CHECK(!hub_token_equal("x", ""));

@@ -24,9 +24,12 @@ void pair_status(pair_status_t *st);
 
 // The paired computers' names (oldest first). Returns how many.
 int pair_names(char names[][PAIR_NAME_LEN], int max);
-// Removes by name under the storage lock. False if absent or the save failed.
+// Removes by name under the storage lock. False if absent or the save failed: denied all the
+// same, and saved again by itself until that works.
 bool pair_forget(const char *name);
 bool pair_forget_all(void);
+// Before a restart (ui_save_all()): saves a removal still waiting. False if it can't be.
+bool pair_flush(void);
 
 // True when nothing can sign in: no companion token in menuconfig (empty or
 // "change-me") and no paired computer.

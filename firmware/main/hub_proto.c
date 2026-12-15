@@ -20,6 +20,11 @@ void hub_memzero(void *p, size_t n)
     while (n--) *bytes++ = 0;
 }
 
+bool hub_token_is_default(const char *token)
+{
+    return token[0] == 0 || strcmp(token, "change-me") == 0;
+}
+
 bool hub_token_equal(const char *got, const char *want)
 {
     // Once a terminator is read, keep reading that byte so short strings

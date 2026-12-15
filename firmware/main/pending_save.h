@@ -4,7 +4,7 @@
 // time after the first or the last, and a write that fails is tried again by itself, less and
 // less often. This keeps only that: what is dirty, when the next write is due, what a write's
 // result means. The settings (ui.c) and the shopping list (shop_store.c) each have one, with their
-// own copy of the data, timer and locks. Pure: the clock is the caller's (firmware/tests/
+// own copy of the data, timer and locks; the pairing book has one for a removal that failed. Pure: the clock is the caller's (firmware/tests/
 // test_pending_save.c).
 #pragma once
 

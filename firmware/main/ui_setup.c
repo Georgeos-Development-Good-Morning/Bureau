@@ -789,6 +789,13 @@ static void wifi_screen(int screen)
 // ---- pairing --------------------------------------------------------------------------------------
 enum { PAIR_SHOW_CODE, PAIR_SHOW_EXPIRED, PAIR_SHOW_LOCKED, PAIR_SHOW_DONE };
 
+static int pair_show(const pair_status_t *st)
+{
+    if (st->just_paired) return PAIR_SHOW_DONE;
+    if (st->locked) return PAIR_SHOW_LOCKED;
+    return st->active && s_code[0] ? PAIR_SHOW_CODE : PAIR_SHOW_EXPIRED;
+}
+
 static void new_code_cb(lv_event_t *e)
 {
     (void)e;
@@ -821,8 +828,7 @@ static void pair_refresh(void)
     if (s_mode != MODE_PAIR || !s_root) return;
     pair_status_t st;
     pair_status(&st);
-    int show = st.just_paired ? PAIR_SHOW_DONE : st.locked ? PAIR_SHOW_LOCKED : st.active && s_code[0] ? PAIR_SHOW_CODE
-                                                                                                       : PAIR_SHOW_EXPIRED;
+    int show = pair_show(&st);
     if (show != PAIR_SHOW_CODE) hub_memzero(s_code, sizeof(s_code));
     if (show != s_pair_shown) {
         s_pair_shown = show;
@@ -851,8 +857,7 @@ static void pair_build(void)
     pair_status_t st;
     pair_status(&st);
     if (s_pair_shown < 0) {
-        s_pair_shown = st.just_paired ? PAIR_SHOW_DONE : st.locked ? PAIR_SHOW_LOCKED
-                                                       : st.active && s_code[0] ? PAIR_SHOW_CODE : PAIR_SHOW_EXPIRED;
+        s_pair_shown = pair_show(&st);
     }
     int lw = LEFT_W + 40;
 

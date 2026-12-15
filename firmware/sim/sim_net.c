@@ -155,6 +155,7 @@ bool pair_forget(const char *name)
     return true;
 }
 
+bool pair_flush(void) { return true; }
 bool pair_no_credentials(void) { return !strcmp(env("BUREAU_PAIR", ""), "need"); }
 
 // ---- tabs -----------------------------------------------------------------------------------------

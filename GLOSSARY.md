@@ -216,7 +216,7 @@ An integration's key or the GitHub token, found by the secrets module: its envir
 _Avoid_: credential (the board token's record), API key store, password
 
 **Pending save**:
-When something edited on the board is due in flash: a run of edits is one write, a failed write is tried again by itself (3 s at first, at most a minute apart), an edit made during a write is still to come. The settings and the shopping list each have one; `ui_save_all()` writes both before a restart. Pure, in `pending_save.c`; it holds neither the data nor a lock.
+When something edited on the board is due in flash: a run of edits is one write, a failed write is tried again by itself (3 s at first, at most a minute apart), an edit made during a write is still to come. The settings and the shopping list each have one, and the pairing book one for an unpaired computer whose removal the flash refused; `ui_save_all()` writes all three before a restart. Pure, in `pending_save.c`; it holds neither the data nor a lock.
 _Avoid_: dirty flag, write-behind, autosave
 
 **Wi-Fi plan**:

@@ -20,6 +20,7 @@
 #include "board_power.h"
 #include "hub_session.h"
 #include "ota_consent.h"
+#include "pair.h"
 #include "pending_save.h"
 #include "shopping.h"
 #include "ui_actions.h"
@@ -126,7 +127,8 @@ const char *ui_save_all(void)
 {
     bool settings = settings_flush();
     bool list = shop_store_flush();
-    return !settings ? "the board's settings" : !list ? "the shopping list" : NULL;
+    bool paired = pair_flush();
+    return !settings ? "the board's settings" : !list ? "the shopping list" : !paired ? "the paired computers" : NULL;
 }
 
 void ui_settings_changed(void)

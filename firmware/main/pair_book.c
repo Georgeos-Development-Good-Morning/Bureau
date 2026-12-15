@@ -145,11 +145,14 @@ bool pair_list_valid(const pair_list_t *l)
 }
 
 // ---- the book ---------------------------------------------------------------------------------
+static const pending_save_t RETRY_IDLE = PENDING_SAVE_INIT(PAIR_RETRY_MS, false);
+
 void pair_book_init(pair_book_t *b, const pair_list_t *saved, pair_save_fn save)
 {
     memset(b, 0, sizeof(*b));
     if (pair_list_valid(saved)) b->list = *saved;
     b->save = save;
+    b->retry = RETRY_IDLE;
 }
 
 // Read without the caller's lock (the hub session compares it on every frame), so atomic.
@@ -263,6 +266,44 @@ bool pair_book_forget_all(pair_book_t *b)
     for (int i = 0; i < b->list.n; i++) b->revoked[i] = true;
     static const pair_list_t EMPTY;
     return replace_list(b, &EMPTY);
+}
+
+static bool removal_unsaved(const pair_book_t *b)
+{
+    for (int i = 0; i < b->list.n; i++) {
+        if (b->revoked[i]) return true;
+    }
+    return false;
+}
+
+bool pair_book_flush(pair_book_t *b)
+{
+    if (removal_unsaved(b)) {
+        pair_list_t next;
+        active_list(b, &next);
+        bool ok = replace_list(b, &next);
+        hub_memzero(&next, sizeof(next));
+        if (!ok) return false;
+    }
+    b->retry = RETRY_IDLE;
+    return true;
+}
+
+int32_t pair_book_retry(pair_book_t *b, uint32_t now_ms)
+{
+    if (!removal_unsaved(b)) {  // none, or a later save took it along
+        b->retry = RETRY_IDLE;
+        return -1;
+    }
+    if (!b->retry.dirty) {  // its first save has just failed
+        pending_save_edited(&b->retry, now_ms);
+        pending_save_done(&b->retry, now_ms, false);
+    } else if (pending_save_due_ms(&b->retry, now_ms) == 0) {
+        pending_save_begin(&b->retry);
+        if (pair_book_flush(b)) return -1;
+        pending_save_done(&b->retry, now_ms, false);
+    }
+    return pending_save_due_ms(&b->retry, now_ms);
 }
 
 bool pair_book_empty(const pair_book_t *b)

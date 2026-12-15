@@ -45,7 +45,7 @@ gcc $FLAGS -DHUB_HOST_TEST test_ota_consent.c ../main/ota_consent.c ../main/hub_
 gcc $FLAGS -DHUB_HOST_TEST test_ota_check.c ../main/ota_check.c ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_ota_check
 # Pairing, the Host check and saved Wi-Fi networks (main/pair_book.c, hub_proto.c, wifi_store.c).
-gcc $FLAGS -DHUB_HOST_TEST -DWIFI_STORE_HOST_TEST test_security.c ../main/pair_book.c ../main/wifi_store.c \
+gcc $FLAGS -DHUB_HOST_TEST -DWIFI_STORE_HOST_TEST test_security.c ../main/pair_book.c ../main/pending_save.c ../main/wifi_store.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_security
 # Which Wi-Fi network to try next, and when set-up is offered (main/wifi_plan.c).
 gcc $FLAGS -DWIFI_STORE_HOST_TEST test_wifi_plan.c ../main/wifi_plan.c ../main/wifi_store.c -o build/test_wifi_plan
@@ -56,7 +56,7 @@ gcc $FLAGS -DHUB_HOST_TEST test_shopping_cmd.c ../main/shopping.c ../main/hub_pr
 gcc $FLAGS test_pending_save.c ../main/pending_save.c -o build/test_pending_save
 # The list in flash: coalesced saves, failed writes, the flush before a restart (main/shop_store.c,
 # over a flash, a clock and a task the test holds: stub_rtos/).
-gcc $FLAGS -Istub_rtos test_shop_store.c ../main/shop_store.c ../main/pending_save.c -o build/test_shop_store
+gcc $FLAGS -Istub_rtos test_shop_store.c ../main/shop_store.c ../main/nvs_blob.c ../main/pending_save.c -o build/test_shop_store
 # Home's board and the balanced grid (main/ui_layout.c: no LVGL).
 gcc $FLAGS test_layout.c ../main/ui_layout.c -o build/test_layout
 # Number settings read back from any firmware's saved blob (main/settings.h; sdkconfig from the sim).
@@ -95,7 +95,7 @@ gcc $FLAGS test_sockets.c ../main/hub_sockets.c -o build/test_sockets
 # The hub session: sign-in, pauses, pairing, takeover, stale sends (main/hub_session.c), with the
 # transport, pairing storage and the UI held in memory by the test.
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_session.c ../main/hub_session.c ../main/hub_messages.c \
-    ../main/hub_proto.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c ../main/pair_book.c build/cJSON/cJSON.c -lm -o build/test_session
+    ../main/hub_proto.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c ../main/pair_book.c ../main/pending_save.c build/cJSON/cJSON.c -lm -o build/test_session
 # Every example message in protocol/fixtures through the board's message path (hub_messages.c).
 gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_fixtures.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c ../main/hub_messages.c ../main/hub_proto.c \
     build/cJSON/cJSON.c -lm -o build/test_fixtures

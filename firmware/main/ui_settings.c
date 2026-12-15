@@ -470,7 +470,7 @@ static void pair_cb(lv_event_t *e)
 static void unpair_ok(void *user)
 {
     (void)user;
-    if (!pair_forget(s_unpair)) ui_toast("Could not save the removal", TK.warn);
+    if (!pair_forget(s_unpair)) ui_toast("Unpaired, but not saved yet. The board keeps trying.", TK.warn);
     hub_server_revalidate();
     s_unpair[0] = 0;
     pc_refresh();
