@@ -328,6 +328,20 @@ puts the token only in the `Authorization` header of requests to `api.github.com
 any redirect to another host; it is never logged, and a computer with no token saved simply
 checks without one.
 
+## Addresses the companion asks
+
+**Calendars (changed 2026-12-15).** The companion reads the calendar addresses in `[countdowns]
+urls`, wherever they are: one that the person typed may be on their own network (a Nextcloud at
+home), and may redirect inside it. A public one may not lead the companion inside: every redirect
+is judged by the addresses its name resolves to, not by how it is written, and the connection goes
+only to the addresses that were checked (`bureau-runtime/src/calendar_http.rs`, the same check as
+the website checks'). Behind a system proxy, which looks the name up again, this holds only as far
+as both get the same answer.
+
+**Lights.** A light's address in config.toml must be on the home network (private or link-local
+IPv4) or this computer; any other is refused with a note, so a light command never goes to the
+internet.
+
 ## Reporting
 
 Open a private security advisory on the GitHub repository rather than a public

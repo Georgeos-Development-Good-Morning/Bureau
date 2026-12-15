@@ -39,7 +39,18 @@ impl HttpExchange {
     /// With `policy` for redirects. If the client can't be built there is none (the text carries
     /// no address): never a default one, which would follow any redirect, anywhere.
     pub fn new(policy: Policy) -> Result<Self, String> {
-        let client = base_builder(policy)
+        Self::build(base_builder(policy))
+    }
+
+    /// For one hop of a door that follows redirects itself (`calendar_http`): no redirect is
+    /// followed, and `domain` is reached only at `addrs`, the addresses the door checked. Behind
+    /// a system proxy it is the proxy that looks the name up.
+    pub fn pinned(domain: &str, addrs: &[std::net::SocketAddr]) -> Result<Self, String> {
+        Self::build(base_builder(Policy::none()).resolve_to_addrs(domain, addrs))
+    }
+
+    fn build(builder: reqwest::ClientBuilder) -> Result<Self, String> {
+        let client = builder
             .build()
             .map_err(|e| format!("couldn't set up the HTTPS client: {}", e.without_url()))?;
         Ok(Self {

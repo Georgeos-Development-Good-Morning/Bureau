@@ -163,16 +163,16 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         &[
             ("HttpExchange", 7),
             ("Client::builder", 1),
-            ("reqwest::Client", 4),
-            ("ClientBuilder", 1),
+            ("reqwest::Client", 5),
+            ("ClientBuilder", 2),
             ("build_pinned_client", 1),
             // `build_pinned_client`: no proxy (a proxy would look the name up itself), no
-            // redirect followed, the addresses fixed to those the caller checked. The second
-            // `Policy::none()` is the module's own tests'.
+            // redirect followed, the addresses fixed to those the caller checked.
+            // `HttpExchange::pinned` (the calendar's hops) fixes them too, but keeps the proxy.
             ("no_proxy", 1),
-            ("Policy::none(", 2),
+            ("Policy::none(", 3),
             (".redirect(", 1),
-            (".resolve_to_addrs(", 1),
+            (".resolve_to_addrs(", 2),
         ],
     ),
     // GitHub (releases): redirects only to GitHub's hosts (`Policy::custom`; the second one is a
@@ -188,13 +188,13 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         "bureau-runtime/src/web_http.rs",
         &[("HttpExchange", 3), ("Policy::none(", 1)],
     ),
-    // The calendar feeds of `[countdowns] urls` (`calendar_http.rs`): its own redirect policy
-    // (`Policy::custom`: five hops at most, http(s) only, never from https down to http), for the
-    // addresses the person copied from their calendar (any host, by design). It sends no key and
-    // no token.
+    // The calendar feeds of `[countdowns] urls` (`calendar_http.rs`): `Policy::none()`, the
+    // redirects followed by hand (five at most, http(s) only, never from https down to http,
+    // never from a public host to an address inside the network), for the addresses the person
+    // copied from their calendar (any host, by design). It sends no key and no token.
     (
         "bureau-runtime/src/calendar_http.rs",
-        &[("HttpExchange", 3), ("Policy::custom(", 1)],
+        &[("HttpExchange", 5), ("Policy::none(", 1)],
     ),
     // The website checks (`uptime_http.rs`, never the board): `build_pinned_client`, one client per
     // hop, for the user's own `[[sites]]` urls (any host, by design: they are what the person
