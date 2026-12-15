@@ -28,7 +28,6 @@ pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BoardConfig {
     pub host: String,
-    pub port: u16,
     pub tls_port: u16,
 }
 
@@ -36,7 +35,6 @@ impl Default for BoardConfig {
     fn default() -> Self {
         Self {
             host: "bureau.local".into(),
-            port: 80,
             tls_port: 443,
         }
     }
@@ -131,7 +129,6 @@ pub fn parse(text: &str) -> Result<Config, ConfigError> {
     };
     let board = BoardConfig {
         host,
-        port: port(&board_table, "board.port", defaults.port)?,
         tls_port: port(&board_table, "board.tls_port", defaults.tls_port)?,
     };
     rest.insert("board".into(), toml::Value::Table(board_table)); // kept whole, like every section
@@ -241,7 +238,7 @@ device = "1F:80:C5:32:32:36:72:4E"
 enabled = true
 
 [updates]
-firmware = true
+repo = "you/bureau"
 "#;
 
     #[test]
@@ -251,7 +248,6 @@ firmware = true
             c.board,
             BoardConfig {
                 host: "192.168.1.27".into(),
-                port: 80,
                 tls_port: 8443
             }
         );
@@ -274,22 +270,39 @@ firmware = true
 
     #[test]
     fn ports_are_as_lenient_as_pythons_int() {
-        let b = parse("[board]\nport = \"8080\"\ntls_port = 8443.0")
-            .unwrap()
-            .board;
-        assert_eq!((b.port, b.tls_port), (8080, 8443));
+        let b = parse("[board]\ntls_port = 8443.0").unwrap().board;
+        assert_eq!(b.tls_port, 8443);
+        let b = parse("[board]\ntls_port = \"8080\"").unwrap().board;
+        assert_eq!(b.tls_port, 8080);
         for bad in ["\"abc\"", "80.5", "0", "65536", "-1", "true"] {
-            let e = parse(&format!("[board]\nport = {bad}"))
+            let e = parse(&format!("[board]\ntls_port = {bad}"))
                 .unwrap_err()
                 .to_string();
-            assert!(e.contains("board.port"), "{bad}: {e}");
+            assert!(e.contains("board.tls_port"), "{bad}: {e}");
+        }
+    }
+
+    /// Keys older versions wrote or documented. Nothing reads them, so no value of theirs may
+    /// stop the companion.
+    #[test]
+    fn keys_nothing_reads_any_more_load_whatever_they_hold() {
+        for old in [
+            "[board]\nport = 80\n",
+            "[board]\nport = 70000\n",
+            "[board]\nport = \"abc\"\n",
+            "[updates]\nfirmware = false\ninterval_h = 6\ncompanion = true\nsigning_pubkey = \"k.pem\"\n",
+            "[updates]\nfirmware = []\ninterval_h = \"x\"\n",
+        ] {
+            let c = parse(old).unwrap_or_else(|e| panic!("{old}: {e}"));
+            assert_eq!(c.board, BoardConfig::default());
+            assert!(c.notes().is_empty(), "{old}: {:?}", c.notes());
         }
     }
 
     #[test]
     fn bad_values_name_the_key() {
-        let e = parse("[board]\nport = 70000").unwrap_err().to_string();
-        assert!(e.contains("board.port"), "{e}");
+        let e = parse("[board]\ntls_port = 70000").unwrap_err().to_string();
+        assert!(e.contains("board.tls_port"), "{e}");
         let e = parse("[board]\nhost = \"\"").unwrap_err().to_string();
         assert!(e.contains("board.host"), "{e}");
         assert!(parse("[board\n").is_err());

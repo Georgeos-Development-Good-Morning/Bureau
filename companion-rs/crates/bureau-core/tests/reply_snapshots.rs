@@ -101,8 +101,6 @@ const FILE: &str = r#"
 [board]
 host = "192.168.1.27"
 tls_port = 8443
-[updates]
-firmware = false
 [claude]
 enabled = true
 [github]

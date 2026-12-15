@@ -1084,7 +1084,7 @@ mod edit_tests {
             let setting = settings::find("board.tls_port").unwrap();
             s2.wait();
             for n in 0..40 {
-                settings::write_config(&d, setting, &Checked::Number(8000 + n)).unwrap();
+                settings::write_config(&d, &[(setting, Checked::Number(8000 + n))]).unwrap();
             }
         });
         hider.join().unwrap();

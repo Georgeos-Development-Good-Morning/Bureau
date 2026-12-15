@@ -270,14 +270,8 @@ pub async fn check_update(
             (fw, "its last report to the companion")
         }
     };
-    let out = updates::find(get, &settings.repo, github_token, version.as_deref(), dir).await;
-    let (lines, code) = updates::report(
-        &settings.repo,
-        version.as_deref(),
-        source,
-        &out,
-        settings.firmware,
-    );
+    let out = updates::find(get, &settings.repo, github_token, version.as_deref()).await;
+    let (lines, code) = updates::report(&settings.repo, version.as_deref(), source, &out);
     for line in lines {
         con.say(&line);
     }
@@ -836,7 +830,7 @@ mod tests {
                 "releases from Georgeos-Development-Good-Morning/Bureau",
                 "board runs 0.3.17 (its last report to the companion)",
                 "v0.3.18 is available (the board runs 0.3.17)",
-                "not installed: the companion offers it to the board, and the board asks you first",
+                "not installed: download bureau.bin from the release, then run `bureau update <bureau.bin>` (the board asks you first)",
             ]
         );
     }
