@@ -35,6 +35,7 @@ CRCCheck on
 !include "FileFunc.nsh"
 !include "LogicLib.nsh"
 !include "StrFunc.nsh"
+!include "replace_file.nsh"
 ${StrStr}
 
 !insertmacro GetParameters
@@ -45,6 +46,7 @@ ${StrStr}
 !define RUN_KEY "Software\Microsoft\Windows\CurrentVersion\Run"
 !define REPO "https://github.com/Georgeos-Development-Good-Morning/Bureau"
 !define EXIT_APP_RUNNING 3
+!define EXIT_FILE_LOCKED 6
 !define EXIT_MIGRATED 20
 !define EXIT_LEFT_ALONE 21
 
@@ -187,6 +189,18 @@ Function .onInit
   Call CheckInstDir
 FunctionEnd
 
+; A program file stayed locked: say so and stop (Abort ends the install, so the marker, the
+; registry and the shortcuts are not touched). An update closed the app: start it again.
+!macro REPLACE_FAILED PATH
+  SetErrorLevel ${EXIT_FILE_LOCKED}
+  MessageBox MB_OK|MB_ICONSTOP "Another program is using this file, so it could not be replaced:$\r$\n${PATH}$\r$\n$\r$\nClose Claude Code sessions and run this setup again." /SD IDOK
+  ${If} $IsUpdate == 1
+  ${AndIf} ${FileExists} "$INSTDIR\Bureau.exe"
+    Exec '"$INSTDIR\Bureau.exe"'
+  ${EndIf}
+  Abort "Could not replace ${PATH}: it is in use."
+!macroend
+
 Section "Bureau" SecMain
   SectionIn RO
   InitPluginsDir
@@ -234,12 +248,13 @@ Section "Bureau" SecMain
     Abort "Migration stopped."
   ${EndIf}
 
-  ; 3. The files.
+  ; 3. The files. bureau-cli.exe first: Claude Code's hooks run it all the time, so it is the one
+  ; that may stay locked, and stopping there leaves the installed version whole.
   SetOutPath "$INSTDIR"
-  File "${STAGE}\Bureau.exe"
-  File "/oname=$INSTDIR\bureau-cli.exe" "${STAGE}\bureau-cli.exe"
+  ${ReplaceFile} "${STAGE}\bureau-cli.exe" "$INSTDIR\bureau-cli.exe"
+  ${ReplaceFile} "${STAGE}\Bureau.exe" "$INSTDIR\Bureau.exe"
   !if /FileExists "${STAGE}\WebView2Loader.dll"
-    File "${STAGE}\WebView2Loader.dll"
+    ${ReplaceFile} "${STAGE}\WebView2Loader.dll" "$INSTDIR\WebView2Loader.dll"
   !endif
   ; Only a program with this file beside it updates itself.
   FileOpen $0 "$INSTDIR\installed.marker" w

@@ -1,6 +1,6 @@
 # Engineering status
 
-Last updated 2026-12-12. Nothing below has been run on a physical board unless it
+Last updated 2026-12-14. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
 
@@ -39,6 +39,26 @@ board:
   test).
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
+
+## Board session and companion fixes (2026-12-14, merged into dev 2026-12-14)
+
+`dev` f9909c5 was installed on the board over Wi-Fi (0.2.8310) with the companion built from it.
+Seen on the real board: the update went through and the restart reported `software` (not `wdt`);
+port 80 serves only the shopping page (`/ws`, `/update*`, `/debug/*` get `403`); idle and trickled
+connections on 80 and 443 (a trickled ClientHello too) closed after 5.2-5.5 s; the companion
+reconnected 10 s after a restart. The other checks under "Board tests owed" are still owed.
+
+1. **Doctor's Claude lines** read `claude-state.json` as well as the spool, which a running
+   companion empties at once (it always said "last event: none", 0 sessions).
+2. **Plan usage from T3 Code's logs** (`claude_tracker/t3.rs`): T3 draws no status line. Checked on
+   the owner's PC. The log is T3's own format, not a documented one; the weekly limit for one model
+   has no name there and is not read.
+3. **Installer: locked files** (`installer/replace_file.nsh`): Claude Code's hooks keep
+   `bureau-cli.exe` running, and a silent install (self-update too) skipped it without a word, leaving
+   the old one. Program files are now retried for about 10 s, `bureau-cli.exe` first; still locked:
+   exit 6, and an update starts the installed app again. **Compiled, not yet run on Windows** (the
+   antivirus blocked the test program): run `Bureau-Setup /S /UPDATE=1` once with a Claude session
+   busy, and compare the installed `bureau-cli.exe` with `target/installer/stage`.
 
 ## Firmware security fixes (2026-12-11, merged into dev 2026-12-12)
 
