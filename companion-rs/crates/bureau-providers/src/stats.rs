@@ -405,9 +405,12 @@ impl Feed for StatsFeed {
         //   period would stretch that minute.
         // The saving is in the cost of a round instead (cheaper reads, see windows/), and in
         // nothing running between sessions (`end`).
+        // With the board's screen dark nobody sees either: every 2 s, which still leaves room for
+        // one late message within the 5 s (the board counts such a message as two samples).
         Policy {
             always: true,
             steady: true,
+            dark: Some(Duration::from_secs(2)),
             ..Policy::new(Duration::from_secs(1))
         }
     }
@@ -646,6 +649,9 @@ pub(crate) mod tests {
         assert_eq!(data["cpu"]["load"], json!(1.0));
         assert_eq!(data["gpu"]["load"], json!(61.0));
         assert!(feed.policy().always && feed.policy().steady);
+        // Half the messages in the dark, and still two within the board's 5 s.
+        assert_eq!(feed.policy().period, Duration::from_secs(1));
+        assert_eq!(feed.policy().dark, Some(Duration::from_secs(2)));
     }
 
     #[test]
@@ -686,6 +692,7 @@ pub(crate) mod tests {
         let welcome = Welcome {
             firmware: None,
             art_max: None,
+            screen_on: true,
         };
         // a first session: no baseline round (the sources prime themselves when opened)
         feed.begin(&welcome);

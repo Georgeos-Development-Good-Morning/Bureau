@@ -128,7 +128,14 @@ bool pair_token_ok(const char *token) { return pair_list_match(&s_list, token); 
 static int s_lock, s_caps_sets, s_art_sets, s_art_w, s_art_h;
 static uint32_t s_caps;
 static bool s_unlocked_ui_call;
-void display_lock(void) { s_lock++; }
+static bool s_sleeps_before_lock;  // the UI task had the display lock and put the screen to sleep
+void display_lock(void)
+{
+    s_lock++;
+    if (!s_sleeps_before_lock) return;
+    s_sleeps_before_lock = false;
+    hub_session_set_screen(false);
+}
 void display_unlock(void) { s_lock--; }
 uint32_t ui_model_now(void) { return s_now; }
 void ui_model_stored(int kind) { (void)kind; if (!s_lock) s_unlocked_ui_call = true; }
@@ -165,7 +172,7 @@ static void reset_with(const hub_session_config_t *cfg)
     memset(&g_ui, 0, sizeof(g_ui));
     s_caps = 0;
     s_caps_sets = s_art_sets = 0;
-    s_unlocked_ui_call = false;
+    s_unlocked_ui_call = s_sleeps_before_lock = false;
     hub_session_init(cfg);
 }
 static void reset(void) { reset_with(&CFG); }
@@ -598,7 +605,9 @@ static void test_diag_once_a_minute(void)
     hub_diag_t d = {.firmware = "9.9.9", .uptime_s = 42, .lv_objects = -1, .stack_free = -1};
     hub_session_send_diag(&d);
     run();
-    CHECK(s_n_got[5] == 2 && strcmp(type_of(5, 1), "diag") == 0 && strcmp(data_str(5, 1, "firmware"), "9.9.9") == 0);
+    // With it the screen's state again, in case the message about its last change was lost.
+    CHECK(s_n_got[5] == 3 && strcmp(type_of(5, 1), "screen") == 0);
+    CHECK(strcmp(type_of(5, 2), "diag") == 0 && strcmp(data_str(5, 2, "firmware"), "9.9.9") == 0);
     // Another companion gets one straight away.
     hello_as(6, "secret-token", "laptop", false);
     CHECK(hub_session_diag_due() && !hub_session_diag_due());
@@ -609,6 +618,62 @@ static void test_diag_once_a_minute(void)
     CHECK(s_n_got[6] == 1 && !hub_session_diag_due());
 }
 
+
+// ---- the screen going dark --------------------------------------------------------------------
+static bool screen_on(const cJSON *obj)
+{
+    const cJSON *on = cJSON_GetObjectItemCaseSensitive(obj, "on");
+    CHECK(cJSON_IsBool(on));
+    return cJSON_IsTrue(on);
+}
+static const cJSON *data_of(int fd, int i) { return cJSON_GetObjectItemCaseSensitive(s_got[fd][i], "data"); }
+static bool welcome_screen_on(int fd)
+{
+    CHECK(s_n_got[fd] > 0 && strcmp(type_of(fd, 0), "welcome") == 0);
+    return screen_on(cJSON_GetObjectItemCaseSensitive(data_of(fd, 0), "screen"));
+}
+
+static void test_the_companion_is_told_when_the_screen_goes_dark(void)
+{
+    reset();
+    hello(5);
+    CHECK(welcome_screen_on(5));
+    hub_session_set_screen(false);
+    run();
+    CHECK(s_n_got[5] == 2 && strcmp(type_of(5, 1), "screen") == 0 && !screen_on(data_of(5, 1)));
+    hub_session_set_screen(false);  // no change: nothing to say
+    run();
+    CHECK(s_n_got[5] == 2);
+    hub_session_set_screen(true);
+    run();
+    CHECK(s_n_got[5] == 3 && strcmp(type_of(5, 2), "screen") == 0 && screen_on(data_of(5, 2)));
+}
+
+static void test_a_companion_signing_in_to_a_dark_board_is_told_in_welcome(void)
+{
+    reset();
+    hub_session_set_screen(false);  // nobody to tell
+    CHECK(s_queued == 0);
+    hello(5);
+    CHECK(s_n_got[5] == 1 && !welcome_screen_on(5));
+    // The computer left, and the screen came on meanwhile.
+    sock_close(5);
+    hub_session_set_screen(true);
+    CHECK(s_queued == 0);
+    hello(6);
+    CHECK(s_n_got[6] == 1 && welcome_screen_on(6));
+}
+
+// The companion must hear `welcome` first. The screen can go dark between the token being
+// accepted and `welcome` being queued (the sign-in waits for the display lock there).
+static void test_the_screen_going_dark_during_a_sign_in_is_in_its_welcome(void)
+{
+    reset();
+    s_sleeps_before_lock = true;
+    hello(5);
+    CHECK(!s_sleeps_before_lock);
+    CHECK(s_n_got[5] == 1 && !welcome_screen_on(5));
+}
 
 // ---- what the board sends, against protocol/fixtures/board/<type>/<case>.json ------------------
 // Each example is built here by the real builders (hub_session.c's envelope and its senders,
@@ -710,7 +775,16 @@ static const cJSON *board_built(const char *type, const cJSON *data)
         cfg.firmware = str_in(data, "firmware");
         CHECK(cfg.firmware != NULL);
         reset_with(&cfg);
+        hub_session_set_screen(screen_on(cJSON_GetObjectItemCaseSensitive(data, "screen")));
         hello(5);
+        return last_got(5);
+    }
+    if (strcmp(type, "screen") == 0) {
+        reset();
+        hub_session_set_screen(!screen_on(data));
+        hello(5);
+        hub_session_set_screen(screen_on(data));
+        run();
         return last_got(5);
     }
     if (strcmp(type, "paired") == 0) {
@@ -770,15 +844,16 @@ static const cJSON *board_built(const char *type, const cJSON *data)
 
 static void test_board_fixtures(void)
 {
-    static const char *const TYPES[] = {"welcome", "paired", "error", "action", "diag"};
-    int seen[5] = {0}, files = 0;
+    static const char *const TYPES[] = {"welcome", "paired", "error", "action", "diag", "screen"};
+    enum { N_TYPES = sizeof(TYPES) / sizeof(TYPES[0]) };
+    int seen[N_TYPES] = {0}, files = 0;
     DIR *root = opendir(BOARD_FIXTURES);
     CHECK(root != NULL);
     struct dirent *e;
     while ((e = readdir(root)) != NULL) {
         if (e->d_name[0] == '.') continue;
         int t = -1;
-        for (int i = 0; i < 5; i++) {
+        for (int i = 0; i < N_TYPES; i++) {
             if (strcmp(e->d_name, TYPES[i]) == 0) t = i;
         }
         if (t < 0) fprintf(stderr, "board fixture folder %s: a type the board does not send\n", e->d_name);
@@ -809,7 +884,7 @@ static void test_board_fixtures(void)
         closedir(d);
     }
     closedir(root);
-    for (int i = 0; i < 5; i++) CHECK(seen[i] > 0);  // every message the board sends has an example
+    for (int i = 0; i < N_TYPES; i++) CHECK(seen[i] > 0);  // every message the board sends has an example
     CHECK(files >= 15);
 }
 
@@ -831,6 +906,9 @@ int main(void)
     test_pairing_again_signs_out_the_computer_it_pushes_off();
     test_request_tokens_pause_their_own_sender();
     test_diag_once_a_minute();
+    test_the_companion_is_told_when_the_screen_goes_dark();
+    test_a_companion_signing_in_to_a_dark_board_is_told_in_welcome();
+    test_the_screen_going_dark_during_a_sign_in_is_in_its_welcome();
     test_board_fixtures();
     reset();  // frees what the last test left queued or received
     printf("session tests passed (%d checks)\n", checks);

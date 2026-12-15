@@ -34,6 +34,9 @@ struct Args {
     /// art_max in welcome (0: leave it out, like old firmware)
     #[arg(long, default_value_t = 352)]
     art_max: u32,
+    /// The screen is dark at first, and lights up after N seconds
+    #[arg(long, default_value_t = 0.0)]
+    dark_for: f64,
     /// Send a sample `diag` after welcome
     #[arg(long)]
     diag: bool,
@@ -100,6 +103,17 @@ async fn main() {
             ..OtaOptions::default()
         },
     });
+    if args.dark_for > 0.0 {
+        board.set_screen(false);
+        let (board, after) = (
+            board.clone(),
+            std::time::Duration::from_secs_f64(args.dark_for),
+        );
+        tokio::spawn(async move {
+            tokio::time::sleep(after).await;
+            board.set_screen(true);
+        });
+    }
     // Without `--tls-dir` the identity goes into a fresh private folder (not a name another
     // account on this computer could guess and plant), removed when the mock board ends.
     let mut scratch = None;

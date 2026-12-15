@@ -23,12 +23,9 @@ bool settings_on(int key)
 static uint32_t elapsed(uint32_t since) { return ui_model_now() - since; }
 
 // ---- stats ------------------------------------------------------------------------------------
-void ui_set_stats(const ui_stats_t *s)
+// One second of the charts' last minute: the model's last UI_CHART_POINTS samples move on by one.
+static void chart_second(const ui_stats_t *s)
 {
-    g_ui.stats = *s;
-    g_ui.have_stats = true;
-    g_ui.stats_ever = true;
-    g_ui.stats_tick = ui_model_now();
     const float net[2] = {s->net_down_kbps, s->net_up_kbps};
     for (int i = 0; i < 2; i++) {
         memmove(g_ui.net_hist[i], g_ui.net_hist[i] + 1, (UI_CHART_POINTS - 1) * sizeof(float));
@@ -40,6 +37,20 @@ void ui_set_stats(const ui_stats_t *s)
         int v = pct[i] < 0 ? 255 : (int)(pct[i] + 0.5f);
         g_ui.hist[i][UI_CHART_POINTS - 1] = (uint8_t)(v > 100 && v != 255 ? 100 : v);
     }
+}
+
+void ui_set_stats(const ui_stats_t *s)
+{
+    // Every second, or every 2 s while the screen is dark (PROTOCOL.md `screen`): then it stands
+    // for both seconds. A longer gap is a computer that was away, not a slower one.
+    uint32_t gap = elapsed(g_ui.stats_tick);
+    bool two = g_ui.have_stats && gap >= 1700 && gap <= 3000;
+    g_ui.stats = *s;
+    g_ui.have_stats = true;
+    g_ui.stats_ever = true;
+    g_ui.stats_tick = ui_model_now();
+    if (two) chart_second(s);
+    chart_second(s);
     ui_model_stored(UI_PC_STATS);
 }
 

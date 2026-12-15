@@ -1,12 +1,12 @@
 //! What the board sends, as the companion reads it.
 //!
 //! `protocol/fixtures/board/<type>/<case>.json` holds one message per file as the board sends it
-//! (`welcome`, `paired`, `error`, `action`, `diag`). The firmware's host tests build each one with
+//! (`welcome`, `screen`, `paired`, `error`, `action`, `diag`). The firmware's host tests build each one with
 //! the board's own builders and must get the file back exactly (`firmware/tests/test_session.c`,
 //! `test_board_fixtures`); the mock board's checks find nothing wrong with any of them
 //! (`bureau-mock-board/tests/board_fixtures.rs`). Here each goes through the parser the companion
 //! uses for that type and every field the companion reads comes out as sent: nothing cut. (It
-//! doesn't read `welcome.screen`; `read_pair_reply` is checked on the pairing codes only.)
+//! doesn't read `welcome.screen`'s size; `read_pair_reply` is checked on the pairing codes only.)
 
 use std::fs;
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ use std::path::PathBuf;
 use bureau_core::actions::{ActionKind, parse_action, parse_media_id};
 use bureau_core::diag::clean_diag;
 use bureau_core::pairing::{PairError, read_pair_reply};
-use bureau_core::protocol::{Message, Reply, Welcome, classify_reply};
+use bureau_core::protocol::{Message, Reply, Welcome, classify_reply, screen_change};
 use bureau_core::throttle::WarnBudget;
 use serde_json::Value;
 
@@ -55,10 +55,11 @@ fn text<'a>(m: &'a Message, key: &str) -> &'a str {
 fn every_message_the_board_sends_has_examples() {
     let kinds: std::collections::BTreeSet<String> =
         examples().into_iter().map(|(k, ..)| k).collect();
-    let want: std::collections::BTreeSet<String> = ["action", "diag", "error", "paired", "welcome"]
-        .into_iter()
-        .map(String::from)
-        .collect();
+    let want: std::collections::BTreeSet<String> =
+        ["action", "diag", "error", "paired", "screen", "welcome"]
+            .into_iter()
+            .map(String::from)
+            .collect();
     assert_eq!(kinds, want);
 }
 
@@ -72,9 +73,13 @@ fn every_board_example_is_read_whole() {
                 let want = Welcome {
                     firmware: Some(text(&m, "firmware").to_string()),
                     art_max: m.data["art_max"].as_u64().map(|n| n as u32),
+                    screen_on: m.data["screen"]["on"].as_bool().unwrap(),
                 };
                 assert!(want.art_max.is_some(), "{at}: the board sends art_max");
                 assert_eq!(classify_reply(&m, &[]), Reply::Welcome(want), "{at}");
+            }
+            "screen" => {
+                assert_eq!(screen_change(&m), m.data["on"].as_bool(), "{at}");
             }
             "error" => {
                 let code = text(&m, "code").to_string();

@@ -214,7 +214,11 @@ pub struct MediaFeed {
     art: Poller<Option<Vec<u8>>>,
     cover: Cover,
     state: MediaState,
+    /// A cover to send: after this round, or once the board's screen is lit again.
     frame: Option<Vec<u8>>,
+    /// The board's screen is lit. In the dark covers wait: 248 KB each, and over weak Wi-Fi a
+    /// run of them stalled the board's web server, for a picture nobody sees.
+    lit: bool,
     art_timeout: Duration,
     /// What the board was last given, and when: the board's count of the position continues from it.
     sent: Option<(Payload, Instant)>,
@@ -275,6 +279,7 @@ impl MediaFeed {
             cover: Cover::new(signal),
             state,
             frame: None,
+            lit: true,
             art_timeout: ART_TIMEOUT,
             sent: None,
             playing: false,
@@ -309,6 +314,7 @@ impl Feed for MediaFeed {
         Policy {
             timeout: Duration::from_secs(25),
             always: true,
+            dark: Some(PLAYING_POLL),
             ..Policy::new(PLAYING_POLL)
         }
     }
@@ -334,6 +340,9 @@ impl Feed for MediaFeed {
         self.shared.set(None);
         self.cover.begin(welcome.art_max);
     }
+    fn screen(&mut self, on: bool) {
+        self.lit = on;
+    }
     fn read(&mut self) -> Result<Option<Payload>, String> {
         self.read_now = None;
         self.held_back = false;
@@ -358,7 +367,7 @@ impl Feed for MediaFeed {
             at: Instant::now(),
         });
         let (art, art_timeout) = (&mut self.art, self.art_timeout);
-        self.frame = self.cover.frame(
+        let frame = self.cover.frame(
             np.title.as_deref(),
             np.artist.as_deref(),
             Instant::now(),
@@ -370,6 +379,9 @@ impl Feed for MediaFeed {
                     .filter(|b| b.len() <= art::MAX_COVER_BYTES)
             },
         );
+        if frame.is_some() {
+            self.frame = frame; // in place of one still held for an earlier track
+        }
         if let Some(accent) = &self.cover.accent
             && np.title.as_deref().is_some_and(|t| !t.is_empty())
         {
@@ -396,6 +408,9 @@ impl Feed for MediaFeed {
             && let Some(read) = self.read_now.take()
         {
             self.shared.set(Some(read));
+        }
+        if !self.lit {
+            return Vec::new();
         }
         self.frame
             .take()
@@ -485,6 +500,7 @@ mod tests {
         f.begin(&Welcome {
             firmware: None,
             art_max: Some(352),
+            screen_on: true,
         });
         let payload = f.read().unwrap().unwrap();
         assert_eq!(payload["title"], json!("Song"));
@@ -500,12 +516,60 @@ mod tests {
         assert!(f.after().is_empty());
     }
 
+    /// While the board is dark the words go out but the cover waits; the last one goes on waking.
+    #[test]
+    fn a_cover_waits_while_the_board_is_dark() {
+        let welcome = Welcome {
+            firmware: None,
+            art_max: Some(352),
+            screen_on: false,
+        };
+        let full = |out: Vec<Outgoing>| match &out[..] {
+            [Outgoing::Binary(b)] => b.len() == 8 + 352 * 352 * 2,
+            other => panic!("one cover, not {other:?}"),
+        };
+        let (mut f, fake) = feed(playing("One"), Some(png()));
+        f.begin(&welcome);
+        f.screen(false);
+        let payload = f.read().unwrap().unwrap();
+        assert_eq!(payload["title"], json!("One"));
+        assert_eq!(payload["accent"], json!("#1EBF57"), "known already");
+        assert!(f.after().is_empty(), "the cover is held");
+        // Another track, still dark: its cover replaces the one held, and outlasts quiet rounds.
+        *fake.now.lock().unwrap() = playing("Two");
+        assert_eq!(f.read().unwrap().unwrap()["title"], json!("Two"));
+        assert!(f.after().is_empty());
+        assert!(f.read().unwrap().is_none() && f.after().is_empty());
+        // Awake: one cover, once, though there is no news about the track.
+        f.screen(true);
+        assert!(f.read().unwrap().is_none());
+        assert!(full(f.after()), "the held cover");
+        assert!(f.read().unwrap().is_none() && f.after().is_empty());
+
+        // The session ends with one held: the next session starts from its own.
+        f.screen(false);
+        *fake.now.lock().unwrap() = playing("Three");
+        f.read().unwrap();
+        assert!(f.after().is_empty());
+        f.begin(&welcome);
+        f.screen(true);
+        f.read().unwrap();
+        assert!(full(f.after()), "one cover, not two");
+    }
+
+    #[test]
+    fn the_player_is_asked_every_two_seconds_at_most_in_the_dark() {
+        let (f, _) = feed(NowPlaying::default(), None);
+        assert_eq!(f.policy().dark, Some(Duration::from_secs(2)));
+    }
+
     #[test]
     fn nothing_playing_sends_playing_false_and_a_blank_cover_once() {
         let (mut f, _) = feed(NowPlaying::default(), None);
         f.begin(&Welcome {
             firmware: None,
             art_max: None,
+            screen_on: true,
         });
         let payload = f.read().unwrap().unwrap();
         assert_eq!(Value::Object(payload), json!({"playing": false}));
@@ -582,6 +646,7 @@ mod tests {
         f.begin(&Welcome {
             firmware: None,
             art_max: None,
+            screen_on: true,
         });
         assert!(f.read().unwrap().is_some(), "the first reading");
         // a second later the player says 11: the board counted that itself
@@ -617,6 +682,7 @@ mod tests {
         let welcome = Welcome {
             firmware: None,
             art_max: None,
+            screen_on: true,
         };
         f.begin(&welcome);
         assert!(f.read().unwrap().is_some());
@@ -753,6 +819,7 @@ mod tests {
         f.begin(&Welcome {
             firmware: None,
             art_max: None,
+            screen_on: true,
         });
         assert_eq!(shared.get(), None, "nothing sent yet");
         assert!(f.read().unwrap().is_some());
@@ -785,6 +852,7 @@ mod tests {
         f.begin(&Welcome {
             firmware: None,
             art_max: None,
+            screen_on: true,
         });
         assert_eq!(shared.get(), None);
         f.end();

@@ -86,10 +86,12 @@ companion                         board
     |  <--- action ----------------  |   user tapped something
     |  ---- action_result -------->  |   what became of it (optional)
     |  <--- diag ------------------  |   board health, every 60 s
+    |  <--- screen ----------------  |   the screen went dark or came back on
 ```
 
 - The board treats the companion as **offline** after 5 s without any message.
-  The companion sends `stats` every second, which doubles as a heartbeat.
+  The companion sends `stats` every second (every 2 s while the board's screen is dark, see
+  `screen`), which doubles as a heartbeat.
 - Only one companion at a time. A new successful `hello` replaces the old connection,
   and the board tells the old one with `error` `replaced` (naming the new computer in
   `by`, when it sent `companion.computer`) before closing it.
@@ -184,6 +186,9 @@ Percentages are 0–100. Unknown values are `null`.
 
 The board shows an unknown value as "—", never as 0. For `net`, an `up_kbps` or
 `down_kbps` that is `null` or missing is unknown too (its chart gets a gap).
+
+The board's charts hold one sample a second. A message 1.7 to 3 s after the last one fills two
+of them, so the last minute stays a minute while a companion sends every 2 s.
 
 ### `media`
 
@@ -780,8 +785,11 @@ and the mock board's checks for them find nothing wrong.
 
 ```json
 { "v": 1, "type": "welcome",
-  "data": { "firmware": "0.4.8117", "screen": { "w": 800, "h": 480 }, "art_max": 352 } }
+  "data": { "firmware": "0.4.8117", "screen": { "w": 800, "h": 480, "on": true }, "art_max": 352 } }
 ```
+
+`screen.on` (optional): whether the screen is lit now; see `screen`. Absent on older firmware,
+which never says: the companion then counts it as lit.
 
 `art_max` (optional): the largest album-art side this board accepts (see "Binary frames").
 
@@ -871,6 +879,26 @@ Board health, for `bureau board-info`. Sent a few seconds after `welcome`, then 
 
 The companion keeps the last one (in `board-diag.json` in its config folder) and
 otherwise ignores it; nothing in it is secret.
+
+### `screen`
+
+```json
+{ "v": 1, "type": "screen", "data": { "on": false } }
+```
+
+The board's screen went dark (`false`: asleep, at night, idle) or came back on (`true`). Sent on
+each change, never before `welcome`, whose `screen.on` gives the state at sign-in. It is repeated
+with every `diag`, in case one was lost, so the same value twice in a row is normal.
+
+While the screen is dark the companion:
+
+- holds album covers back (only the latest is kept), and sends that one on waking;
+- sends `stats` every 2 s instead of every second, still well inside the board's 5 s;
+- asks the media player at most every 2 s;
+- sends every other message as usual (an agent asking for you in `claude` may light the screen).
+
+When the screen comes back on it sends `stats`, any `media` news and the held cover at once. A
+companion may ignore `screen` and send as if the screen were always lit.
 
 ## Shopping list (HTTP)
 

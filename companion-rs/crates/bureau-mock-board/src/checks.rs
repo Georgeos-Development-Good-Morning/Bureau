@@ -53,6 +53,7 @@ pub const BOARD_CHECKS: &[(&str, Check)] = &[
     ("error", check_error),
     ("action", check_action),
     ("diag", check_diag),
+    ("screen", check_screen),
 ];
 
 /// The check for a message the board sends.
@@ -1208,13 +1209,24 @@ pub fn check_welcome(data: &Data) -> Problems {
         .get("screen")
         .and_then(Value::as_object)
         .is_some_and(|s| {
-            whole(s.get("w"), Some(1), None) && whole(s.get("h"), Some(1), None) && s.len() == 2
+            whole(s.get("w"), Some(1), None)
+                && whole(s.get("h"), Some(1), None)
+                && s.keys().all(|k| ["w", "h", "on"].contains(&k.as_str()))
+                && (!s.contains_key("on") || is_bool(s.get("on")))
         });
     if !screen_ok {
-        p.push("'screen' must be {\"w\", \"h\"} in pixels".into());
+        p.push("'screen' must be {\"w\", \"h\"} in pixels, and \"on\" true or false".into());
     }
     if data.contains_key("art_max") && !whole(data.get("art_max"), Some(1), Some(65535)) {
         p.push("'art_max' must be the largest cover side, in pixels".into());
+    }
+    p
+}
+
+pub fn check_screen(data: &Data) -> Problems {
+    let mut p = unknown_fields(data, &["on"]);
+    if !is_bool(data.get("on")) {
+        p.push("'on' must be true or false".into());
     }
     p
 }
