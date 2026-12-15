@@ -30,6 +30,13 @@ fi
 MBEDTLS_INC="-I$M/include -I$M/tf-psa-crypto/include -I$M/tf-psa-crypto/drivers/builtin/include -I$M/build/include \
   -I$M/build/tf-psa-crypto/include"
 MBEDTLS_LIB="$M/build/library/libmbedx509.a $M/build/library/libtfpsacrypto.a"
+# Pins written in more than one place (the ESP-IDF image, the firmware signer) are the same.
+bash ../../scripts/check-pins.sh
+# The build number (firmware/version.cmake): whole hours from 2026-01-01 UTC to the commit.
+for c in 1767225600=0.2.0 1767229199=0.2.0 1767229200=0.2.1 1797292800=0.2.8352; do
+  got="$(cmake -DBUREAU_VERSION=0.2 -DBUREAU_COMMIT_TIME="${c%=*}" -P ../version.cmake 2>&1)"
+  [ "$got" = "${c#*=}" ] || { echo "version.cmake: a commit at ${c%=*} gave $got, not ${c#*=}" >&2; exit 1; }
+done
 SAN="-fsanitize=address,undefined -fno-sanitize-recover=all"
 FLAGS="-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -I../main -Ibuild/cJSON $SAN"
 # The parsers and checks (main/hub_proto.c) and the route table (main/hub_routes.c; sdkconfig from the sim).
