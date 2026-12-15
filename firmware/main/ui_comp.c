@@ -82,7 +82,10 @@ void ui_enable(lv_obj_t *obj, bool enabled)
         lv_obj_remove_state(obj, LV_STATE_DISABLED);
         lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     } else {
-        lv_obj_add_state(obj, LV_STATE_DISABLED);
+        // LVGL 9.2 resets every touch in progress when an object gets this state, not only a touch
+        // on that object: a key still held would type again (a password's sixth character, as
+        // Connect goes off). So only to drop the tap on this very object.
+        if (lv_obj_has_state(obj, LV_STATE_PRESSED)) lv_obj_add_state(obj, LV_STATE_DISABLED);
         lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     }
     lv_obj_set_style_opa(obj, enabled ? LV_OPA_COVER : LV_OPA_40, 0);
