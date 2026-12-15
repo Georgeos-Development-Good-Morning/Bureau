@@ -422,7 +422,9 @@ impl Tracker {
         self.last_sig = None;
     }
 
-    /// For `bureau doctor`: how the spool looks, without consuming it.
+    /// For `bureau doctor`: how the spool looks, without consuming it. A running companion
+    /// empties the spool within a second and keeps what it learned in the state file, so the
+    /// peek starts from that file (read only: nothing here saves) and adds what is still pending.
     pub fn doctor(&self, now: f64) -> Vec<(&'static str, String)> {
         let mut out = vec![(
             "spool exists",
@@ -437,9 +439,15 @@ impl Tracker {
             return out;
         }
         let mut peek = Tracker::new(self.config.clone(), Arc::new(NoFocus));
-        peek.config.state = None;
+        peek.load_state();
         peek.drain(now, false);
         peek.expire(now);
+        // The state file keeps no event time of its own: its newest session's is the last one.
+        let kept = peek.sessions.values().map(|s| s.last).reduce(f64::max);
+        peek.last_event = match (peek.last_event, kept) {
+            (Some(a), Some(b)) => Some(a.max(b)),
+            (a, b) => a.or(b),
+        };
         let pending = fs::read_dir(&self.config.spool)
             .map(|d| {
                 d.flatten()

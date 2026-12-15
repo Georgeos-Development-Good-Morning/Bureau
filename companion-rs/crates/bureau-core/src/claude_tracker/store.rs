@@ -236,6 +236,35 @@ mod tests {
     }
 
     #[test]
+    fn doctor_sees_what_the_running_companion_kept_after_it_emptied_the_spool() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = with_state(dir.path());
+        let mut running = Tracker::new(cfg.clone(), Arc::new(NoFocus));
+        running.start().unwrap();
+        emit(&cfg.spool, "UserPromptSubmit", T0, json!({}));
+        assert!(running.update(T0 + 1.0).is_some());
+        assert_eq!(
+            fs::read_dir(&cfg.spool).unwrap().count(),
+            0,
+            "spool emptied"
+        );
+        // `bureau doctor` runs in another process while the companion runs
+        let doctor = Tracker::new(cfg.clone(), Arc::new(NoFocus));
+        let got = doctor.doctor(T0 + 30.0);
+        let get = |k: &str| got.iter().find(|(n, _)| *n == k).unwrap().1.clone();
+        assert_eq!(get("pending events"), "0");
+        assert_eq!(get("sessions"), "1");
+        assert_eq!(get("last event"), "30 s ago");
+        let saved = fs::read(cfg.state.as_ref().unwrap()).unwrap();
+        let _ = doctor.doctor(T0 + 40.0);
+        assert_eq!(
+            fs::read(cfg.state.as_ref().unwrap()).unwrap(),
+            saved,
+            "doctor writes nothing"
+        );
+    }
+
+    #[test]
     fn pids_survive_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let cfg = with_state(dir.path());
