@@ -541,7 +541,7 @@ void net_join(const char *ssid, const char *pass, uint8_t authmode)
 {
     lock();
     s_req.join = true;
-    s_req.use_saved = pass == NULL;
+    s_req.use_saved = wifi_join_uses_saved(pass);
     s_req.authmode = authmode;
     strlcpy(s_req.ssid, ssid ? ssid : "", sizeof(s_req.ssid));
     memset(s_req.pass, 0, sizeof(s_req.pass));

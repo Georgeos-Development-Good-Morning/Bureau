@@ -452,6 +452,8 @@ static void test_wifi(void)
 
     // A hidden network: no scan saw it, so the password alone says how strong it must be.
     CHECK(wifi_auth_for_join("password9", WIFI_MIN_OPEN, false, WIFI_MIN_OPEN, false, false, &pmf) == WIFI_MIN_WPA2 && !pmf);
+    // No password typed: the saved one, so a secured network is never joined, or saved again, as open.
+    CHECK(wifi_join_uses_saved(NULL) && wifi_join_uses_saved("") && !wifi_join_uses_saved("password9"));
 
     CHECK(l.n == 3 && wifi_list_find(&l, "Office") == 1);
     CHECK(wifi_list_put(&l, "Home", "newpassword"));  // update, no duplicate

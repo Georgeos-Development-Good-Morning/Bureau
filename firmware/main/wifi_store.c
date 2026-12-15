@@ -83,6 +83,11 @@ uint8_t wifi_auth_for_join(const char *pass, uint8_t scanned_auth, bool has_save
     return auth;
 }
 
+bool wifi_join_uses_saved(const char *pass)
+{
+    return !pass || !pass[0];
+}
+
 int wifi_list_find(const wifi_list_t *l, const char *ssid)
 {
     if (!l || !ssid) return -1;

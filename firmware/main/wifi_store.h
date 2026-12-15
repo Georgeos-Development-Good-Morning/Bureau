@@ -39,6 +39,9 @@ bool wifi_pass_valid(const char *pass);
 uint8_t wifi_default_auth(const char *pass);
 uint8_t wifi_auth_for_join(const char *pass, uint8_t scanned_auth, bool has_saved,
                            uint8_t saved_auth, bool saved_pmf, bool use_saved, bool *pmf_required);
+// A join with no password typed (none asked for, or left empty for a hidden network) uses the saved
+// one if there is one: an open network with a saved network's name must not replace it.
+bool wifi_join_uses_saved(const char *pass);
 
 int wifi_list_find(const wifi_list_t *l, const char *ssid);
 // Adds a network or changes its password. When the list is full, the network

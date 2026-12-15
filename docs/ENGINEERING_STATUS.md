@@ -86,7 +86,8 @@ Not on the board yet: host tests, the simulator and the mock board only.
 ## Set-up screen: hidden networks, AZERTY, a doubled key (2026-12-15, branch feat/setup-hidden-azerty, #13)
 
 - **Hidden networks:** "Hidden network" at the end of the Wi-Fi list asks for the name, then the
-  password (empty: an open network). `net.c` is unchanged: it already tries saved networks a scan
+  password (empty: the saved one if there is one, else an open network, so an open network with a
+  saved name cannot replace it: `wifi_join_uses_saved`). `net.c` already tries saved networks a scan
   does not show, and without a scan the password decides the weakest security accepted (WPA2 from
   8 characters). When no network answers, "Try again" goes back to the name.
 - **AZERTY:** a key on each on-screen keyboard (Wi-Fi and shopping) switches the letters; kept as
