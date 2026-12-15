@@ -448,8 +448,20 @@ static void test_stats(void)
     hub_parse_stats(j, &s);
     CHECK(s.ram_pct == 100 && s.cpu_load == -1);
     cJSON_Delete(j);
+    // The total is known, what is used isn't: unknown, never an empty disk or no memory in use.
+    j = parse("{\"ram\":{\"used_mb\":null,\"total_mb\":32768},\"gpu\":{\"vram_used_mb\":null,\"vram_total_mb\":8192},"
+              "\"disk\":{\"total_gb\":953.8}}");
+    hub_parse_stats(j, &s);
+    CHECK(s.ram_used_mb == -1 && s.ram_total_mb == 32768 && s.ram_pct == -1);
+    CHECK(s.vram_used_mb == -1 && s.vram_total_mb == 8192);
+    CHECK(s.disk_used_gb == -1 && s.disk_total_gb > 953);
+    cJSON_Delete(j);
+    j = parse("{\"ram\":{\"used_mb\":0,\"total_mb\":100},\"disk\":{\"used_gb\":-3,\"total_gb\":100}}");
+    hub_parse_stats(j, &s);
+    CHECK(s.ram_used_mb == 0 && s.ram_pct == 0 && s.disk_used_gb == 0);  // a real 0 stays 0
+    cJSON_Delete(j);
     hub_parse_stats(NULL, &s);
-    CHECK(s.ram_pct == -1 && s.gpu_load == -1);
+    CHECK(s.ram_pct == -1 && s.gpu_load == -1 && s.ram_used_mb == -1 && s.disk_used_gb == -1);
 }
 
 static void test_lists(void)

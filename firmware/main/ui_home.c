@@ -510,10 +510,7 @@ static int system_slots(int which[3], float pct[3], const char *name[3])
         which[n] = 2; pct[n] = have ? s->gpu_load : -1; name[n++] = "GPU";
     } else if (g_ui.caps & CAP_STATS_DISK) {
         which[n] = 2;
-        pct[n] = have && s->disk_total_gb > 0 ? 100.0f * s->disk_used_gb / s->disk_total_gb : -1;
-        if (have && s->disk_total_gb > 0) {
-            pct[n] = pct[n] > 100.0f ? 100.0f : pct[n] >= 0.0f ? pct[n] : 0.0f;
-        }
+        pct[n] = have ? ui_disk_pct(s) : -1;
         name[n++] = "Disk";
     }
     return n;

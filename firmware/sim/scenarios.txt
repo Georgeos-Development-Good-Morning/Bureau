@@ -48,9 +48,10 @@
 #                            BUREAU_SEQ=tap:745:31), color, color6, color6link, color8, colorlink,
 #                            bluetooth
 #   BUREAU_BLE=1             the TV strip and the bedroom light are Bluetooth lights (`via`)
+#   BUREAU_STATS=name        after the usual minute, a minute of protocol/fixtures/stats/<name>.json
 #   BUREAU_CLAUDE=name       announces `claude` and sends protocol/fixtures/claude/<name>.json
 #                            (none working permission question question1 input mixed nousage
-#                            stale four tokens extreme; another word: usage only). The claude
+#                            stale four tokens extreme usage-only). The claude
 #                            view alone means mixed. Tokens: tap the pill (BUREAU_TAP=720,96)
 #   BUREAU_CLAUDE_SEQ=repeat|new|away   3 s later: the same message, a new session waiting for
 #                            approval, or the computer leaves
@@ -101,7 +102,8 @@
 #   BUREAU_SCROLL=9999       scrolls the first list with more below that far down
 #   BUREAU_SEQ=a,b,...       then, 0.6 s apart: a page key, apps / close (the sheet), a theme
 #                            name, off / on (the computer leaves / comes back and sends everything
-#                            again), tap:x:y, tapq:x:y (no wait), wait:s, ms:N, lit (the TV strip
+#                            again), stats:name (a minute of protocol/fixtures/stats/<name>.json),
+#                            tap:x:y, tapq:x:y (no wait), wait:s, ms:N, lit (the TV strip
 #                            turns on, image mid warm-up), focus:N (a focus session), colors:N
 #                            (light N's colour sheet), shows:RRGGBB / white:K (the first light
 #                            reports that colour / white). Prints every page's object count.
@@ -111,6 +113,7 @@ home-all                             all      home
 home-offline                         offline  home
 home-bare                            bare     home
 home-mac                             mac      home
+home-used-unknown-mac                mac      home                 BUREAU_STATS=used-unknown
 home-idle                            idle     home
 home-busy                            busy     home
 home-stale                           stale    home
@@ -133,6 +136,9 @@ system-extreme                       extreme  system
 system-notemp                        notemp   system
 system-paused                        paused   system
 system-unknown                       unknown  system
+system-used-unknown                  all      system               BUREAU_STATS=used-unknown
+system-used-unknown-mac              mac      system               BUREAU_STATS=used-unknown
+system-no-net-after                  all      system               BUREAU_SEQ=stats:cpu-and-ram-only
 music-all                            all      music
 music-offline                        offline  music
 music-bare                           bare     music
@@ -276,6 +282,7 @@ perf-extreme                         extreme  perf
 perf-notemp                          notemp   perf
 perf-paused                          paused   perf
 perf-unknown                         unknown  perf
+perf-used-unknown-mac                mac      perf                 BUREAU_STATS=used-unknown
 selftest-all                         all      selftest
 selftest-offline                     offline  selftest
 selftest-bare                        bare     selftest
@@ -407,7 +414,7 @@ claude-msg-stale                     all      claude               BUREAU_CLAUDE
 claude-msg-four                      all      claude               BUREAU_CLAUDE=four
 claude-msg-tokens                    all      claude               BUREAU_CLAUDE=tokens
 claude-msg-extreme                   all      claude               BUREAU_CLAUDE=extreme
-claude-msg-usage                     all      claude               BUREAU_CLAUDE=usage
+claude-msg-usage                     all      claude               BUREAU_CLAUDE=usage-only
 claude-permission-on-home            all      home                 BUREAU_CLAUDE=permission
 claude-question-on-home              all      home                 BUREAU_CLAUDE=question
 claude-working-on-home               all      home                 BUREAU_CLAUDE=working

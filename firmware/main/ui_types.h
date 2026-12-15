@@ -29,12 +29,12 @@ typedef struct {
     float cpu_load;        // 0-100, <0 = unknown
     float cpu_temp;        // deg C, <0 = unknown
     float ram_pct;         // 0-100, <0 = unknown
-    int ram_used_mb, ram_total_mb;
+    int ram_used_mb, ram_total_mb;    // used < 0 = unknown, total <= 0 = unknown
     float gpu_load;        // 0-100, <0 = unknown
     float gpu_temp;        // deg C, <0 = unknown
-    int vram_used_mb, vram_total_mb;
+    int vram_used_mb, vram_total_mb;  // the same
     float net_down_kbps, net_up_kbps;
-    float disk_used_gb, disk_total_gb;  // total <= 0 = unknown
+    float disk_used_gb, disk_total_gb;  // the same
 } ui_stats_t;
 
 typedef struct {

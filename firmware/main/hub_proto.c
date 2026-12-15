@@ -388,18 +388,18 @@ void hub_parse_stats(const cJSON *data, ui_stats_t *s)
     *s = (ui_stats_t){
         .cpu_load = num_or(cpu, "load", -1, -1, 100),
         .cpu_temp = num_or(cpu, "temp", -1, -1, 1000),
-        .ram_used_mb = int_or(ram, "used_mb", 0, 0, BIG),
+        .ram_used_mb = int_or(ram, "used_mb", -1, 0, BIG),
         .ram_total_mb = int_or(ram, "total_mb", 0, 0, BIG),
         .gpu_load = num_or(gpu, "load", -1, -1, 100),
         .gpu_temp = num_or(gpu, "temp", -1, -1, 1000),
-        .vram_used_mb = int_or(gpu, "vram_used_mb", 0, 0, BIG),
+        .vram_used_mb = int_or(gpu, "vram_used_mb", -1, 0, BIG),
         .vram_total_mb = int_or(gpu, "vram_total_mb", 0, 0, BIG),
         .net_down_kbps = num_or(net, "down_kbps", -1, 0, 1e9f),   // null or missing: unknown (-1)
         .net_up_kbps = num_or(net, "up_kbps", -1, 0, 1e9f),
-        .disk_used_gb = num_or(disk, "used_gb", 0, 0, 1e9f),
+        .disk_used_gb = num_or(disk, "used_gb", -1, 0, 1e9f),
         .disk_total_gb = num_or(disk, "total_gb", 0, 0, 1e9f),
     };
-    if (s->ram_total_mb > 0) {
+    if (s->ram_total_mb > 0 && s->ram_used_mb >= 0) {
         float pct = 100.0f * (float)s->ram_used_mb / (float)s->ram_total_mb;
         s->ram_pct = pct > 100 ? 100 : pct;
     } else {

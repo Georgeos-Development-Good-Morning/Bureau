@@ -240,6 +240,8 @@ int main(int argc,char**argv){
       fx_apply(none); cJSON_Delete(none); }
     else { fx_apply(med); if(getenv("BUREAU_LYRICS")) fx_once("lyrics",getenv("BUREAU_LYRICS")); }
   }
+  // BUREAU_STATS names one of protocol/fixtures/stats: after the usual minute, a minute of it.
+  if(online && getenv("BUREAU_STATS")) for(int i=0;i<60;i++) fx_once("stats",getenv("BUREAU_STATS"));
   if(!strcmp(st,"stale")){ online=false; run(150); run(24000); }
   const char*cl=getenv("BUREAU_CLAUDE"); if(!cl && !strcmp(tabarg,"claude")) cl="mixed";
   if(cl) ui_set_capabilities(caps|CAP_CLAUDE);
@@ -249,11 +251,7 @@ int main(int argc,char**argv){
   if(ui_tab_by_key(tabarg)>=0){ shown_tab=ui_tab_by_key(tabarg); ui_show_tab(shown_tab); }
   if(!strcmp(tabarg,"perf")){ ui_show_tab(UI_TAB_SYSTEM); shown_tab=UI_TAB_SYSTEM; }
   if(cl && online){
-    // BUREAU_CLAUDE names one of protocol/fixtures/claude; any other word: usage and no sessions.
-    static const char*const known[]={"working","permission","question","question1","input","mixed","nousage","none","stale","four","tokens","extreme"};
-    const char*cf="usage-only";
-    for(size_t i=0;i<sizeof known/sizeof*known;i++) if(!strcmp(cl,known[i])) cf=known[i];
-    cJSON*c=fx("claude",cf);
+    cJSON*c=fx("claude",cl);  // BUREAU_CLAUDE: a file of protocol/fixtures/claude, or an error
     fx_apply(c);
     // BUREAU_CLAUDE_SEQ: 3 s later the same message again (no second toast), "new" a second
     // session that starts waiting for approval (a toast for it), "away" the computer leaves.
@@ -279,7 +277,7 @@ int main(int argc,char**argv){
            ui_tab_key(shown_tab),ui_page_obj_count(shown_tab),count_objs(lv_layer_top())-1,count_objs(scr)); }
   // BUREAU_SEQ="music,lights,off,aurora,on,home": then do these in order, 0.6 s apart: open a tab
   // (its name), "apps" / "close" (the sheet), a theme name, "off" / "on" (the computer
-  // leaves / comes back and sends everything again), "tap:x:y", "wait:s", "lit", "ms:N", "focus:N", "tapq:x:y" (a tap,
+  // leaves / comes back and sends everything again), "tap:x:y", "wait:s", "stats:name" (as BUREAU_STATS), "lit", "ms:N", "focus:N", "tapq:x:y" (a tap,
   // no wait after; see the loop), "colors:N" (light N's colour sheet, as if its colour button were tapped),
   // "shows:RRGGBB" / "white:K" (the companion reports the first light showing that colour / white).
   // Then prints every page's
@@ -300,6 +298,7 @@ int main(int argc,char**argv){
         fx_apply(lights); ui_set_countdowns(cd,6); fx_once("uptime",up); ui_set_stats(&s); fx_apply(med); }
       if(sscanf(tk,"tap:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; }
       if(sscanf(tk,"wait:%d",&x)==1) run(x*100);
+      if(!strncmp(tk,"stats:",6)) for(int i=0;i<60;i++) fx_once("stats",tk+6);  // a minute of that example
       // "lit": the companion reports the TV strip on (80 %), and the image is taken 250 ms later,
       // mid warm-up. "ms:N": N ms pass. Neither waits the usual 0.6 s afterwards.
       if(!strcmp(tk,"lit")){ cJSON*l=cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights"),1);

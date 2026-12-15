@@ -54,6 +54,13 @@ void ui_set_stats(const ui_stats_t *s)
     ui_model_stored(UI_PC_STATS);
 }
 
+float ui_disk_pct(const ui_stats_t *s)
+{
+    if (s->disk_total_gb <= 0 || s->disk_used_gb < 0) return -1;
+    float p = 100.0f * s->disk_used_gb / s->disk_total_gb;
+    return p > 100 ? 100 : p;
+}
+
 static void clear_stats(void) { g_ui.have_stats = false; }  // the last numbers stay: "last seen"
 
 // ---- media ------------------------------------------------------------------------------------

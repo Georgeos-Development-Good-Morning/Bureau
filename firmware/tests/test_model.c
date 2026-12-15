@@ -207,6 +207,20 @@ static void test_stats_history(void)
     CHECK(g_ui.net_hist[0][0] == 6 && g_ui.net_hist[1][UI_CHART_POINTS - 1] == -1);
 }
 
+static void test_disk_pct(void)
+{
+    ui_stats_t s = {.disk_used_gb = 250, .disk_total_gb = 1000};
+    CHECK(ui_disk_pct(&s) == 25);
+    s.disk_used_gb = 1200;
+    CHECK(ui_disk_pct(&s) == 100);
+    s.disk_used_gb = 0;
+    CHECK(ui_disk_pct(&s) == 0);
+    s.disk_used_gb = -1;  // unknown: not an empty disk
+    CHECK(ui_disk_pct(&s) == -1);
+    s = (ui_stats_t){.disk_used_gb = 5};
+    CHECK(ui_disk_pct(&s) == -1);
+}
+
 // While the screen is dark the computer sends `stats` every 2 s instead of every second. The
 // charts show the last minute, one sample a second: such a message fills both of its seconds.
 static void test_stats_every_two_seconds_still_fill_a_minute(void)
@@ -778,6 +792,7 @@ int main(void)
     test_lists_are_capped();
     test_stats_history();
     test_stats_every_two_seconds_still_fill_a_minute();
+    test_disk_pct();
     test_seek_pending();
     test_seek_never_confirmed();
     test_seek_ends_with_the_track_or_a_refusal();
