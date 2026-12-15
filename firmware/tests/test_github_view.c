@@ -107,6 +107,27 @@ static void test_sums(void)
     reset();
     repo("a", UI_CI_UNKNOWN, UI_CI_UNKNOWN, -1, -1);
     for (int i = 0; i < UI_GH_SUM_COUNT; i++) CHECK(!sum(i).known && !sum(i).of[0]);
+    // Some could not be read: what is known is a lower bound, and "none" isn't known at all.
+    reset();
+    repo("a", UI_CI_SUCCESS, UI_CI_UNKNOWN, 2, 0);
+    repo("b", UI_CI_UNKNOWN, UI_CI_UNKNOWN, -1, -1);
+    s = sum(UI_GH_SUM_PRS);
+    CHECK_STR(s.value, "2+");
+    CHECK(s.known && s.tone == UI_GH_TONE_WARN);
+    CHECK(!sum(UI_GH_SUM_ISSUES).known);
+    // CI is often unknown for good (a repository without any): say how many it is out of, and
+    // don't call it all well.
+    s = sum(UI_GH_SUM_CI);
+    CHECK_STR(s.value, "0");
+    CHECK_STR(s.of, "of 1 known");
+    CHECK(s.known && s.tone == UI_GH_TONE_TEXT);
+    g.repos[0].ci_main = UI_CI_FAILURE;
+    s = sum(UI_GH_SUM_CI);
+    CHECK_STR(s.value, "1");
+    CHECK_STR(s.of, "of 1 known");
+    CHECK(s.tone == UI_GH_TONE_HOT);
+    g.repos[0].prs_need_you = 1000000000;
+    CHECK_STR(sum(UI_GH_SUM_PRS).value, "99,999+");  // one "+" is enough
     // Six of the largest counts the parser lets through.
     reset();
     for (int i = 0; i < UI_GH_TILES; i++) repo("x", UI_CI_FAILURE, UI_CI_FAILURE, 1000000000, 1000000000);

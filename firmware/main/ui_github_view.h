@@ -53,8 +53,8 @@ int ui_github_failing(const ui_github_t *g, const char **name);
 enum { UI_GH_SUM_PRS, UI_GH_SUM_CI, UI_GH_SUM_ISSUES, UI_GH_SUM_MINUTES, UI_GH_SUM_COUNT };
 typedef struct {
     bool known;      // else a dash
-    char value[24];
-    char of[32];     // beside the value, smaller: "/ 3,000"; "" for none
+    char value[24];  // "3"; "3+" when a repository's part of it could not be read
+    char of[32];     // beside the value, smaller: "/ 3,000", "of 4 known" (CI); "" for none
     uint8_t tone;
 } ui_github_sum_t;
 // One of the totals over all the repositories (UI_GH_SUM_*).

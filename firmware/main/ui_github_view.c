@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #include "ui_text.h"
 
@@ -99,8 +100,17 @@ void ui_github_sum(const ui_github_t *g, int which, ui_github_sum_t *s)
     }
     s->known = known > 0;
     ui_github_count_text(s->value, sizeof(s->value), sum);
+    if (known && known < g->n_repos) {
+        // Some could not be read: the total must not look complete.
+        if (which == UI_GH_SUM_CI) {
+            snprintf(s->of, sizeof(s->of), "of %d known", known);
+        } else {
+            s->known = sum > 0;  // "none" isn't known
+            if (sum <= BIG_COUNT) strcat(s->value, "+");
+        }
+    }
     s->tone = which == UI_GH_SUM_PRS  ? (sum ? UI_GH_TONE_WARN : UI_GH_TONE_TEXT)
-              : which == UI_GH_SUM_CI ? (sum ? UI_GH_TONE_HOT : UI_GH_TONE_OK)
+              : which == UI_GH_SUM_CI ? (sum ? UI_GH_TONE_HOT : s->of[0] ? UI_GH_TONE_TEXT : UI_GH_TONE_OK)
                                       : (sum ? UI_GH_TONE_TEXT : UI_GH_TONE_PLAIN);
 }
 

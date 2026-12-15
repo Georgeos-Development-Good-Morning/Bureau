@@ -430,6 +430,8 @@ github-repos                         all      github               BUREAU_GITHUB
 github-repos-one                     all      github               BUREAU_GITHUB=repos-one
 github-repos-six                     all      github               BUREAU_GITHUB=repos-six
 github-repos-unknown                 all      github               BUREAU_GITHUB=repos-unknown
+# One of three repositories could not be read: no total may look complete.
+github-repos-partial                 all      github               BUREAU_GITHUB=repos-partial
 github-repos-extreme                 all      github               BUREAU_GITHUB=repos-extreme
 github-empty                         all      github               BUREAU_GITHUB=empty
 github-ci-unknown                    all      github               BUREAU_GITHUB=ci-unknown

@@ -46,6 +46,18 @@ board:
 
 Host tests, the simulator and an ESP-IDF build only; nothing here has run on the board.
 
+### 3. GitHub view
+
+- `ui_github_view.c` (pure): what the page shows at all, the totals, the tiles, the CI words, the
+  firmware comparison, and the one rule for a failing repository.
+- **Fixed: a failure in repository five or six never alerted on Home.** The alert read the older
+  `ci` list (four repositories, any branch's last run); it now asks the same rule as the page: the
+  default branch, of all six. So a failing feature branch alone no longer alerts. From a
+  companion that sends no repositories the list still counts.
+- **Fixed: a total that left out an unreadable repository looked complete.** PRs and issues show
+  "3+" (a dash when the known part is 0), CI "0 of 2 known", and not in green. Scenario
+  `github-repos-partial`, example message `github/repos-partial.json`.
+
 ### 2. Transit view
 
 - `ui_transit_view.c` (pure) answers for the Transit page, Home, Standby and the alert line: the
