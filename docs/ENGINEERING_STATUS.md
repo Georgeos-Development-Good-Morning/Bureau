@@ -1,6 +1,6 @@
 # Engineering status
 
-Last updated 2026-12-14. Nothing below has been run on a physical board unless it
+Last updated 2026-12-15. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
 
@@ -41,6 +41,62 @@ board:
   dark before and after, and the time from a wake-up touch to the fresh cover.
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
+
+## Audit fixes, firmware, second batch (2026-12-15, branch fix/audit-firmware-2)
+
+Host tests, the simulator and ESP-IDF builds only; nothing here has run on the board.
+`idf.py size`: DIRAM 160,070 B used, 181,690 free (+16 over 86b4c2a); image 1,903,730 B (+2,036).
+
+- **Fixed: an update whose screen hangs was kept.** A new firmware is confirmed only once LVGL's
+  timers have also run in the last 5 s (`ota_confirm_ok`, `test_ota_check.c`); they run with the
+  screen dark too (read in the code, not seen on the board). "Not yet" rolls nothing back by
+  itself: the next restart does.
+- **The task watchdog restarts the board only while a firmware is on trial**, after 30 s
+  (`ota_trial_begin`), and that restart rolls back. It watches both idle tasks, so it catches a
+  task that spins, not one that is blocked; a blocked screen is never confirmed, and goes at the
+  next restart. Confirmed firmware keeps ESP-IDF's 5 s watchdog, which only logs
+  (`CONFIG_ESP_TASK_WDT_PANIC` off): nobody has measured the longest busy stretch on the board (an
+  update's flash writes, TLS handshakes, building a page), and a wrong guess would restart a
+  healthy board.
+- **Fixed: ages and the idle time started again after 49.7 days**, which also lit the screen.
+  Every age on the 32-bit clock goes through `ui_age.h` and stops at 30 days.
+- **Fixed: unknown shown as known.** Sites that all failed to be checked (Home, "0 up"), a
+  countdown without a date (Agenda, day 0) are dashes; a release tag that is no version reads
+  "Version unknown", not "Up to date".
+- **Fixed: a scene tapped on Home went round the list of taps**, so a double tap sent it twice. It
+  says "Sent", and a second tap within 2.5 s does nothing, there and on Lights. "Sent" on Lights
+  also drew a box for a sign its font lacks.
+- **Fixed:** the shopping peek cut inside a UTF-8 character; `ui_setup_wifi_show()` (the
+  simulator's only) left the pairing code's screen without closing it. `ui_nav.c` lost two unused
+  parameters. PROTOCOL.md states the media title and artist limit (95 bytes).
+- **One source each** for the ESP-IDF image (`firmware/tools/idf-image.txt`) and the build number
+  (`version.cmake`, given `-DBUREAU_COMMIT_TIME`). The signer's packages stay copied in the
+  workflows, whose signing job has no checkout; `scripts/check-pins.sh`, run by the host tests,
+  fails when the copies differ. `docker/dev.Dockerfile` pins rustup-init by version and SHA-256.
+  The image, `scripts/docker.sh` and the workflows have not been run since.
+
+**Stack protector: measured, not enabled.** The same commit, ESP-IDF 6.1.1:
+
+| `CONFIG_COMPILER_STACK_CHECK_MODE_` | DIRAM used | IRAM row | Flash code | Image |
+|---|---|---|---|---|
+| `NONE` (today) | 160,070 B | 16,384 B (full) | 1,286,772 B | 1,903,730 B |
+| `NORM` | 160,670 B (+600) | 16,384 B (full) | 1,303,112 B (+16,340) | 1,920,658 B (+16,928) |
+| `STRONG` | 163,974 B (+3,904) | 16,384 B (full) | 1,340,252 B (+53,480) | 1,961,102 B (+57,372) |
+
+Recommended: `NORM`, once check 4 below passes. It guards the functions with a character buffer of
+8 bytes or more, which is where text from the network is copied, for 600 B of DIRAM. `STRONG`
+guards every function with a local array or a local whose address is taken, for 6.5 times as much.
+Both fit. Each guarded call also takes a little more stack and time, which these figures don't show.
+
+Board checks owed:
+
+1. An update from this firmware to a newer one is confirmed ("firmware confirmed" in the log, about
+   30 s after Wi-Fi is back), once with the screen lit and once with it dark.
+2. A test image whose LVGL task spins restarts after about 30 s and the old firmware comes back; one
+   whose LVGL task is blocked is never confirmed, and the old firmware comes back at a restart.
+3. Whether the 5 s watchdog ever logs in normal use (an update's upload, several TLS handshakes at
+   once, the heaviest pages). If it never does, the panic can be turned on for good.
+4. Frame time and the tasks' free stack (`diag`) with `NORM` against without, before it is enabled.
 
 ## Audit fixes, firmware (2026-12-15, branch fix/audit-firmware)
 
@@ -1264,7 +1320,7 @@ removed 2026-12-05, ADR 0005); their Rust equivalents are in the M4 inventory ab
   PyInstaller/Inno Setup installer: replaced by the Rust tray app (`Bureau.exe`, "Start at
   login"), `bureau-runtime`'s lock, `bureau self-update` and the NSIS installer.
 - OTA: Bureau project-name check, streamed erase, stall abort, image confirmed only after
-  Wi-Fi + server up for 30 s (rollback enabled). Refuses an image with a lower version than
+  30 s with Wi-Fi, the server and LVGL's timers running (rollback enabled). Refuses an image with a lower version than
   the running firmware (400) unless `bureau update --force`. Since 2026-11-30 the version's
   build number follows the commit (`version.cmake`), so an older commit is older. Run on the board 2026-11-29 (unsigned build, hand-numbered versions):
   a 0.2.0 image was refused without `--force` and accepted with it, and the board ended on 0.2.1.
