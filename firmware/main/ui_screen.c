@@ -1,6 +1,8 @@
 // The screen state's rules (ui_screen.h). Pure: ui.c passes in the time and what it read.
 #include "ui_screen.h"
 
+#include "ui_age.h"
+
 #define MIN_MS (60u * 1000u)
 
 void ui_screen_init(ui_screen_t *s)
@@ -83,12 +85,29 @@ bool ui_screen_focus_due(const ui_screen_t *s, uint32_t now)
 bool ui_screen_focus_celebrates(bool standby_shown) { return !standby_shown; }
 
 // ---- sleep and Standby ----------------------------------------------------------------------
+// LVGL's idle time is an age in 32-bit milliseconds too: after 49.7 days without a touch it starts
+// again at 0, which looks like a touch. The moment of the last touch (now - idle) tells them
+// apart: the clock coming round leaves it where it was.
+static uint32_t idle_held(ui_screen_t *s, uint32_t now, uint32_t idle_ms)
+{
+    uint32_t touched = now - idle_ms;
+    // The caller reads its two clocks one after the other: a little off is the same touch.
+    uint32_t off = touched - s->touched_at, slack = UI_SCREEN_TOUCH_SLACK_MS;
+    if (off > slack && off < 0u - slack) {
+        s->touched_at = touched;
+        s->idle_long = false;
+    }
+    if (idle_ms >= UI_AGE_MAX_MS) s->idle_long = true;
+    return s->idle_long ? UI_AGE_MAX_MS : idle_ms;
+}
+
 ui_screen_decision_t ui_screen_sleep(ui_screen_t *s, const ui_screen_in_t *in)
 {
     if (in->online) s->offline_since = in->now;
-    uint32_t idle = in->idle_ms;
+    ui_age_hold(in->now, &s->offline_since);
+    uint32_t idle = idle_held(s, in->now, in->idle_ms);
     uint32_t idle_off = in->idle_off_min * MIN_MS;  // 0: never
-    bool sleep = (in->sleep_with_pc && (uint32_t)(in->now - s->offline_since) > (uint32_t)UI_SCREEN_SLEEP_AFTER_MS) ||
+    bool sleep = (in->sleep_with_pc && ui_age_ms(in->now, s->offline_since) > (uint32_t)UI_SCREEN_SLEEP_AFTER_MS) ||
                  (in->off_at_night && in->night) ||
                  // Performance mode is watched without touching it: it keeps the screen on.
                  (idle_off && !in->held && idle > idle_off);

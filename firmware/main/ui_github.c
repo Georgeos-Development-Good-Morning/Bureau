@@ -14,6 +14,7 @@
 #include "esp_app_desc.h"
 #endif
 #include "ui_actions.h"
+#include "ui_age.h"
 #include "ui_github_view.h"
 #include "ui_internal.h"
 
@@ -141,7 +142,7 @@ static uint32_t tone_color(uint8_t tone)
 
 static int page_state(void)
 {
-    return ui_github_page(&g_ui.github, g_ui.online, s_wait_from ? lv_tick_elaps(s_wait_from) : 0);
+    return ui_github_page(&g_ui.github, g_ui.online, s_wait_from ? ui_age_ms(lv_tick_get(), s_wait_from) : 0);
 }
 
 // Nothing to show: say which of the three reasons it most likely is.
@@ -235,7 +236,7 @@ static lv_obj_t *s_fw_card, *s_fw_head, *s_fw_name[3], *s_fw_val[3];
 static ui_chip_t s_fw_chip;
 
 // Ages are as of the message: the time since it came is added.
-static int since_s(void) { return (int)((ui_model_now() - g_ui.github_tick) / 1000); }
+static int since_s(void) { return ui_age_s(ui_model_now(), g_ui.github_tick); }
 
 static void age_text(char *buf, int n, int age_s) { ui_github_age_text(buf, n, age_s, since_s()); }
 
@@ -722,6 +723,7 @@ static void build(lv_obj_t *body)
 static void model(int ev)
 {
     if (ev == UI_EV_ONLINE || !s_wait_from) s_wait_from = lv_tick_get() | 1;
+    ui_age_hold(lv_tick_get(), &s_wait_from);  // UI_EV_TICK comes every second
     if (ev == UI_EV_RESULT) on_result();
 }
 

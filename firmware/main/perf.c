@@ -3,6 +3,8 @@
 
 #include <string.h>
 
+#include "ui_age.h"
+
 void perf_init(perf_t *p)
 {
     memset(p, 0, sizeof(*p));
@@ -56,6 +58,7 @@ void perf_clear_touch(perf_t *p)
 void perf_note_touch(perf_t *p, uint32_t now_ms, bool down, int x, int y)
 {
     if (down && !p->down) p->touches++;
+    ui_age_hold(now_ms, &p->last_touch_ms);
     if (down) {
         p->last_x = x;
         p->last_y = y;
@@ -89,7 +92,7 @@ void perf_snapshot(const perf_t *p, uint32_t now_ms, perf_snapshot_t *o)
     o->touches = p->touches;
     o->last_x = p->touched ? p->last_x : -1;
     o->last_y = p->touched ? p->last_y : -1;
-    o->last_touch_age_s = p->touched ? (int)((now_ms - p->last_touch_ms) / 1000) : -1;
+    o->last_touch_age_s = p->touched ? ui_age_s(now_ms, p->last_touch_ms) : -1;
     o->handler_us_max = p->handler_us_max;
     o->frames_total = p->frames_total;
 }

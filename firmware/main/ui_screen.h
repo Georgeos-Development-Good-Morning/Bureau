@@ -13,6 +13,7 @@
 
 #define UI_SCREEN_SLEEP_AFTER_MS (5 * 60 * 1000)  // "Sleep with PC": this long after the computer went away
 #define UI_SCREEN_WAKE_HOLD_MS   (60 * 1000)      // a touch (or a Claude alert) keeps the screen on this long
+#define UI_SCREEN_TOUCH_SLACK_MS 100              // two readings of one touch's time may differ by this
 #define UI_FOCUS_MAX_MIN         180              // a focus session is 1 to this many minutes
 
 // Do not disturb, as Settings sets it (SET_DND, SET_DND_NIGHT).
@@ -21,6 +22,8 @@ enum { UI_DND_OFF, UI_DND_ON, UI_DND_NIGHT };
 typedef struct {
     bool asleep;             // the screen is dark (the next touch only wakes it)
     uint32_t offline_since;  // when the computer was last seen
+    uint32_t touched_at;     // when the last touch was
+    bool idle_long;          // ...and that was over UI_AGE_MAX_MS ago (the idle time may have come round)
     bool dnd;                // do not disturb is in effect now
     int8_t dnd_override;     // night schedule only: -1 none, 0 / 1 forced off / on until the night starts or ends
     bool night_was;          // the night hours, as last seen (their start or end drops the override)
