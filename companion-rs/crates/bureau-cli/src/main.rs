@@ -520,9 +520,7 @@ async fn probe(board: &BoardLink) -> std::process::ExitCode {
         computer: &computer,
     };
     let said = BoardLink::hello_once(&mut ws, &creds, &who).await;
-    if !matches!(&said, Err(LinkError::Lost(m)) if m == "the board closed the connection")
-        && !matches!(&said, Err(LinkError::Broken(_)))
-    {
+    if !matches!(&said, Err(LinkError::Closed | LinkError::Broken(_))) {
         close(&mut ws).await;
     }
     match said {

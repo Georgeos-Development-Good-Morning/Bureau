@@ -288,6 +288,7 @@ pub fn set_light_layout(
 ) -> Result<(), SettingError> {
     light_layout::write_layout(&light_layout::config_path(dir), edit, base).map_err(|e| match e {
         light_layout::WriteError::Refused(why) => SettingError::Refused(why),
+        e @ light_layout::WriteError::UnknownId => SettingError::Refused(e.to_string()),
         light_layout::WriteError::Stale => SettingError::StaleLayout,
         light_layout::WriteError::Io(why) => SettingError::File(why),
     })

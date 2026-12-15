@@ -720,7 +720,7 @@ impl Lights {
         match light_layout::write_hidden(path, id, hidden) {
             Ok(()) => {}
             // the file, read again, has no such entry (a hand edit since start-up)
-            Err(light_layout::WriteError::Refused(why)) if why == "unknown id" => {
+            Err(light_layout::WriteError::UnknownId) => {
                 return Err(ActionError::new("unknown id"));
             }
             Err(e) => {
