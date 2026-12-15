@@ -132,7 +132,6 @@ mod tests {
     use bureau_core::secrets::Secrets;
     use serde_json::json;
     use std::path::Path;
-    use std::sync::Mutex;
 
     fn ctx(dir: &Path, tag: &str) -> (Ctx<MemoryStore>, Arc<AppControls>) {
         let runner: Runner = Arc::new(|dir, _, cancel| {
@@ -155,25 +154,19 @@ mod tests {
                 .key()
                 .starts_with(r"Software\BureauTest\")
         );
-        let ctx = Ctx {
-            dir: dir.to_path_buf(),
-            version: "0.3.0",
-            secrets: Secrets::new(
+        let ctx = Ctx::new(
+            dir,
+            "0.3.0",
+            Secrets::new(
                 Some(Keyring::new(
                     MemoryStore::default(),
                     bureau_core::secrets::KEYRING_SERVICE,
                 )),
                 |_| None,
             ),
-            controls: controls.clone(),
-            update: Mutex::new(bureau_core::status::UpdateView::unknown()),
-            paired: Box::new(|_| false),
-            paired_seen: Mutex::new(None),
-            write_lock: Mutex::new(()),
-            update_gate: crate::commands::Gate::new(Duration::ZERO),
-            pause_gate: crate::commands::Gate::new(Duration::ZERO),
-            secrets_seen: Mutex::new(None),
-        };
+            controls.clone(),
+            Box::new(|_| false),
+        );
         (ctx, controls)
     }
 

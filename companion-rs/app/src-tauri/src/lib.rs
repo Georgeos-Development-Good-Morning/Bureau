@@ -5,6 +5,7 @@
 pub mod autostart;
 pub mod commands;
 pub mod controls;
+mod expiring;
 pub mod hidden_window;
 pub mod lifecycle;
 pub mod logfile;
@@ -15,9 +16,8 @@ pub mod update_check;
 pub mod usage;
 
 use std::process::ExitCode;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use bureau_core::status::UpdateView;
 use tauri::RunEvent;
 use tokio::runtime::Builder;
 use tokio::sync::watch;
@@ -94,23 +94,17 @@ pub fn run() -> ExitCode {
     }
     let exe = std::env::current_exe().unwrap_or_default();
     let companion = lifecycle::Companion::new(&dir, lifecycle::real_runner(), tray::show_state);
-    let ctx: Shared = Arc::new(Ctx {
-        dir: dir.clone(),
-        version: env!("CARGO_PKG_VERSION"),
+    let ctx: Shared = Arc::new(Ctx::new(
+        &dir,
+        env!("CARGO_PKG_VERSION"),
         secrets,
-        controls: Arc::new(controls::AppControls::new(
+        Arc::new(controls::AppControls::new(
             companion.clone(),
             autostart::Autostart::system(),
             exe,
         )),
-        update: Mutex::new(UpdateView::unknown()),
-        paired: Box::new(commands::real_paired),
-        paired_seen: Mutex::new(None),
-        write_lock: Mutex::new(()),
-        update_gate: commands::Gate::new(commands::UPDATE_MIN_INTERVAL),
-        pause_gate: commands::Gate::new(commands::PAUSE_MIN_INTERVAL),
-        secrets_seen: Mutex::new(None),
-    });
+        Box::new(commands::real_paired),
+    ));
     let (cancel_tx, cancel_rx) = watch::channel(false);
 
     let instance_name = instance.clone();
