@@ -113,6 +113,10 @@ _Avoid_: usage logic, agents model
 What Standby says, worked out from the model, the time and what the page knows (night, morning, analog, which apps are shown): the date lines, the hands' angles, each complication's lines and tone, each morning card's texts and tones, whether the alert line names a session, and where the complications and the cards go in their row. Standby only paints it and measures text. Pure, in `ui_ambient_view.c`.
 _Avoid_: standby logic, ambient model
 
+**Transit view**:
+How bus times and metro lines read on the board, worked out from the model and the age of its last `transit` message: which bus leaves first, the words for its minutes and for the ones after, when they are out of date (grey, with how old they are), and each metro line's name, status and alert. The Transit page, Home's tile, Standby's bus card and the alert line only paint it. Pure, in `ui_transit_view.c`.
+_Avoid_: bus logic, departures model
+
 **Action ledger**:
 The model's record of every action the board sent except taps on lights: one entry per action (kind, id, when sent), settled done or refused by the `action_result` with the same kind and id, timed out on its own, each kind's rules in one table. Pages send through it and only draw it or react to its answer; the pending seek and volume stay the model's, settled by `media`. Pure, in `ui_actions.c`.
 _Avoid_: request tracker, result slot, pending flags

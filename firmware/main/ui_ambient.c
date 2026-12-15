@@ -45,6 +45,7 @@
 #include "shopping.h"
 #include "ui_ambient_view.h"
 #include "ui_internal.h"
+#include "ui_transit_view.h"
 
 #define DIAL    368
 #define DIAL_CX (48 + DIAL / 2)
@@ -101,7 +102,7 @@ static ui_ambient_in_t inputs(void)
     ui_ambient_in_t in = {
         .m = &g_ui, .night = A.night, .morning = A.morning, .analog = A.analog,
         .agenda = ui_tab_available(UI_TAB_AGENDA), .transit = ui_tab_available(UI_TAB_TRANSIT),
-        .shopping = ui_tab_available(UI_TAB_SHOPPING), .transit_age_s = ui_transit_age_s(),
+        .shopping = ui_tab_available(UI_TAB_SHOPPING), .transit_age_s = ui_transit_age_s(&g_ui, ui_model_now()),
         .next = ui_countdown_next(), .art = g_art.thumb.data != NULL,
         .shop_count = shopping_count(), .shop_item = shopping_item,
     };

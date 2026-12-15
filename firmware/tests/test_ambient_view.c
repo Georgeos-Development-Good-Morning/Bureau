@@ -9,6 +9,7 @@
 #include "ui_ambient_view.h"
 #include "ui_model.h"
 #include "ui_text.h"
+#include "ui_transit_view.h"
 
 // ui_text.c reads its settings (the temperature unit) from the model.
 ui_model_t g_ui;

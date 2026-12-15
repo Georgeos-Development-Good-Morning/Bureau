@@ -66,7 +66,7 @@ gcc $FLAGS -I../sim/stub test_actions.c ../main/ui_actions.c ../main/ui_model.c 
     build/cJSON/cJSON.c -lm -o build/test_actions
 # The words and numbers on the screen and the agents' attention rules (main/ui_text.c, ui_agents.c:
 # no LVGL; the model's clock is the test's).
-gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c \
+gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_transit_view.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_agents
 # When the board is quiet, asleep or lit (main/ui_screen.c: no LVGL, the time is the test's).
@@ -77,7 +77,9 @@ gcc $FLAGS -I../sim/stub test_light_view.c ../main/ui_light_view.c ../main/ui_te
 # How the Agents page and Standby read (main/ui_claude_view.c, ui_ambient_view.c: no LVGL; ui_text.c
 # for the words; sdkconfig from the sim).
 gcc $FLAGS -I../sim/stub test_claude_view.c ../main/ui_claude_view.c ../main/ui_text.c -lm -o build/test_claude_view
-gcc $FLAGS -I../sim/stub test_ambient_view.c ../main/ui_ambient_view.c ../main/ui_text.c -lm -o build/test_ambient_view
+gcc $FLAGS -I../sim/stub test_ambient_view.c ../main/ui_ambient_view.c ../main/ui_transit_view.c ../main/ui_text.c -lm -o build/test_ambient_view
+# How metro lines and bus times read, on Transit, Home and Standby (main/ui_transit_view.c).
+gcc $FLAGS -I../sim/stub test_transit_view.c ../main/ui_transit_view.c -o build/test_transit_view
 # The web server's socket table: generations, deadlines, a full table (main/hub_sockets.c).
 gcc $FLAGS test_sockets.c ../main/hub_sockets.c -o build/test_sockets
 # The hub session: sign-in, pauses, pairing, takeover, stale sends (main/hub_session.c), with the
@@ -108,6 +110,7 @@ build/test_screen
 build/test_light_view
 build/test_claude_view
 build/test_ambient_view
+build/test_transit_view
 build/test_sockets
 build/test_session
 build/test_fixtures

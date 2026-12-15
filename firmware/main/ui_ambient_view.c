@@ -5,6 +5,7 @@
 #include <string.h>
 
 #include "ui_text.h"
+#include "ui_transit_view.h"
 
 #define DASH "\xE2\x80\x94"  // UI_DASH
 
@@ -114,14 +115,7 @@ int ui_ambient_column_top(int n, int screen_h) { return (screen_h - (118 + n * 9
 // ---- the morning summary -----------------------------------------------------------------------
 static const ui_transit_dep_t *bus_next(const ui_ambient_in_t *in)
 {
-    const ui_model_t *m = in->m;
-    if (!m->online || !in->transit || !m->set.on[SET_TRANSIT_BUSES]) return NULL;
-    const ui_transit_dep_t *best = NULL;
-    for (int i = 0; i < m->transit.n_deps; i++) {
-        const ui_transit_dep_t *d = &m->transit.deps[i];
-        if (d->n_minutes && (!best || d->minutes[0] < best->minutes[0])) best = d;
-    }
-    return best;
+    return in->m->online && in->transit ? ui_transit_next(in->m) : NULL;
 }
 
 // Today's and tomorrow's events, soonest first (at most UI_AMB_M_ROWS); returns how many. An
@@ -209,31 +203,24 @@ void ui_ambient_card(const ui_ambient_in_t *in, int i, ui_ambient_card_t *c)
     case UI_AMB_M_BUS: {
         const ui_transit_dep_t *d = bus_next(in);
         if (!d) return;
-        int age = in->transit_age_s;
-        bool stale = age >= UI_TRANSIT_STALE_S;
+        ui_transit_bus_t b;
+        ui_transit_bus(d, in->transit_age_s, 1, &b);
         snprintf(c->cap, sizeof(c->cap), "BUS %s", d->route);
-        bool now = d->minutes[0] < 1;
-        char mins[16], buf[96];
-        if (now) snprintf(mins, sizeof(mins), "%s", "Now");
-        else snprintf(mins, sizeof(mins), "%d", d->minutes[0]);
         if (in->analog) {
-            if (now) snprintf(c->main, sizeof(c->main), "%s · %s", d->route, mins);
-            else snprintf(c->main, sizeof(c->main), "%s · %s min", d->route, mins);
+            snprintf(c->main, sizeof(c->main), "%s · %s%s", d->route, b.min, b.unit ? " min" : "");
         } else {
-            snprintf(c->main, sizeof(c->main), "%s", mins);
-            snprintf(c->unit, sizeof(c->unit), "%s", now ? "" : "min");
+            snprintf(c->main, sizeof(c->main), "%s", b.min);
+            snprintf(c->unit, sizeof(c->unit), "%s", b.unit ? "min" : "");
         }
         // Old data: the minutes go grey and the card says how old they are.
-        c->main_tone = stale ? UI_AMB_TONE_FG3 : UI_AMB_TONE_FG;
-        if (stale) snprintf(buf, sizeof(buf), "%d min old", age / 60);
-        else if (d->n_minutes >= 2) snprintf(buf, sizeof(buf), "%s %d min", "then", d->minutes[1]);
-        else buf[0] = 0;
+        c->main_tone = b.stale ? UI_AMB_TONE_FG3 : UI_AMB_TONE_FG;
+        const char *more = b.stale ? b.old : b.then;
         if (in->analog) {
-            snprintf(c->sub, sizeof(c->sub), "%s%s%s", d->label, buf[0] ? " · " : "", buf);
+            snprintf(c->sub, sizeof(c->sub), "%s%s%s", d->label, more[0] ? " · " : "", more);
         } else {
             snprintf(c->sub, sizeof(c->sub), "%s", d->label);
-            snprintf(c->sub2, sizeof(c->sub2), "%s", buf);
-            c->sub2_tone = stale ? UI_AMB_TONE_ALERT : UI_AMB_TONE_FG2;
+            snprintf(c->sub2, sizeof(c->sub2), "%s", more);
+            c->sub2_tone = b.stale ? UI_AMB_TONE_ALERT : UI_AMB_TONE_FG2;
         }
         c->on = true;
         return;

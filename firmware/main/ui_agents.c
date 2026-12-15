@@ -1,5 +1,6 @@
 // The attention rules (ui_agents.h). No LVGL.
 #include "ui_agents.h"
+#include "ui_transit_view.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -84,22 +85,13 @@ static int ci_failing(void)
     return -1;
 }
 
-static int metro_alert(void)
-{
-    if (!g_ui.set.on[SET_TRANSIT_METRO]) return -1;
-    for (int i = 0; i < g_ui.transit.n_lines; i++) {
-        if (g_ui.transit.lines[i].status == UI_LINE_ALERT) return i;
-    }
-    return -1;
-}
-
 bool ui_attention(int tab)
 {
     if (!g_ui.online || !ui_tab_available(tab)) return false;
     switch (tab) {
     case UI_TAB_AGENDA: return site_down() >= 0;
     case UI_TAB_GITHUB: return ci_failing() >= 0;
-    case UI_TAB_TRANSIT: return metro_alert() >= 0;
+    case UI_TAB_TRANSIT: return ui_transit_alert(&g_ui) >= 0;
     case UI_TAB_CLAUDE: return ui_claude_waiting(false) >= 0;
     default: return false;
     }
@@ -108,8 +100,6 @@ bool ui_attention(int tab)
 const char *ui_attention_text(int *tab)
 {
     static char buf[80];
-    static const char *const LINE_EN[] = {"Green", "Orange", "Yellow", "Blue"};
-    static const char *const IDS[] = {"1", "2", "4", "5"};
     int i;
     // A Claude session blocked on a permission prompt or a question comes first: someone has
     // to answer it.
@@ -122,11 +112,8 @@ const char *ui_attention_text(int *tab)
     } else if (ui_attention(UI_TAB_GITHUB) && (i = ci_failing()) >= 0) {
         snprintf(buf, sizeof(buf), "CI failing: %s", g_ui.github.ci[i].repo);
         *tab = UI_TAB_GITHUB;
-    } else if (ui_attention(UI_TAB_TRANSIT) && (i = metro_alert()) >= 0) {
-        int k = 0;
-        while (k < 4 && strcmp(IDS[k], g_ui.transit.lines[i].id) != 0) k++;
-        if (k < 4) snprintf(buf, sizeof(buf), "%s line disrupted", LINE_EN[k]);
-        else snprintf(buf, sizeof(buf), "Metro disrupted");
+    } else if (ui_attention(UI_TAB_TRANSIT) && (i = ui_transit_alert(&g_ui)) >= 0) {
+        ui_transit_alert_text(&g_ui, i, buf, sizeof(buf));
         *tab = UI_TAB_TRANSIT;
     } else if (g_ui.online && ui_tab_available(UI_TAB_CLAUDE) && (i = ui_claude_waiting(true)) >= 0) {
         // Finished and waiting for a reply: worth a line, not a dot.

@@ -108,7 +108,7 @@ static void test_messages_reach_the_model(void)
     CHECK(send("transit", "{\"lines\":[{\"id\":\"1\",\"status\":\"normal\"}],"
                           "\"departures\":[{\"route\":\"51\",\"label\":\"West\",\"minutes\":[3,12]}]}"));
     CHECK(g_ui.transit.n_lines == 1 && g_ui.transit.n_deps == 1 && g_ui.transit.deps[0].minutes[0] == 3);
-    CHECK(s_stored[UI_PC_TRANSIT] == 1);
+    CHECK(s_stored[UI_PC_TRANSIT] == 1 && g_ui.transit_tick == (s_now | 1));
 
     CHECK(send("github", "{\"user\":\"octo\",\"total\":120,\"streak\":4,\"counts\":{\"prs\":2}}"));
     CHECK(strcmp(g_ui.github.user, "octo") == 0 && g_ui.github.total == 120 && g_ui.github.prs == 2);
@@ -738,7 +738,7 @@ static void test_forget_pc(void)
     CHECK(!g_ui.media.can_seek && !g_ui.media.can_volume && g_ui.media.volume == -1);
     CHECK(!g_ui.media.seek_pending && !g_ui.media.vol_pending);
     CHECK(!g_ui.lyrics.active && !g_ui.lyrics.line[0] && !g_ui.lyrics.next[0]);
-    CHECK(g_ui.transit.n_lines == 0 && g_ui.transit.n_deps == 0);
+    CHECK(g_ui.transit.n_lines == 0 && g_ui.transit.n_deps == 0 && g_ui.transit_tick == 0);
     CHECK(g_ui.github.user[0] == 0 && g_ui.github.total == 0);
     CHECK(g_ui.claude.n_sessions == 0 && !g_ui.claude.five_hour.known);
     CHECK(g_ui.n_lights == 0 && ui_taps_pending_mask() == 0 && !ui_taps_busy() && g_ui.n_countdowns == 0 && g_ui.n_sites == 0);

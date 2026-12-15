@@ -183,9 +183,6 @@ int ui_focus_left_s(void);  // seconds left, -1 when no session
 // "Focus · 18 min left" (short: "Focus · 18 min"), "" when no session.
 void ui_focus_text(char *buf, int n, bool short_form);
 bool ui_dnd_active(void);  // do not disturb is in effect now (UI_EV_DND when it flips)
-// Seconds since the last transit message (kept by ui_transit.c's model); -1 when none.
-int ui_transit_age_s(void);
-// UI_TRANSIT_STALE_S (150 s): ui_model.h.
 // ---- board hardware (board_caps.h) ---------------------------------------------------------
 // The board's optional hardware (BOARD_CAP_*): controls for what it lacks are not shown.
 bool ui_board_has(uint32_t cap);

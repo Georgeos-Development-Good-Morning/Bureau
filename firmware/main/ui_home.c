@@ -20,6 +20,7 @@
 #include "shopping.h"
 #include "ui_actions.h"
 #include "ui_internal.h"
+#include "ui_transit_view.h"
 #include "ui_layout.h"
 #include "ui_light_view.h"
 
@@ -725,17 +726,6 @@ static lv_obj_t *bus_glyph(lv_obj_t *parent, uint32_t c, uint32_t hole)
     return g;
 }
 
-static const ui_transit_dep_t *transit_next(void)
-{
-    if (!g_ui.set.on[SET_TRANSIT_BUSES]) return NULL;
-    const ui_transit_dep_t *best = NULL;
-    for (int i = 0; i < g_ui.transit.n_deps; i++) {
-        const ui_transit_dep_t *d = &g_ui.transit.deps[i];
-        if (d->n_minutes && (!best || d->minutes[0] < best->minutes[0])) best = d;
-    }
-    return best;
-}
-
 static void transit_build(lv_obj_t *t, ui_pal_t p)
 {
     s_tr_glyph = bus_glyph(t, p.hi, p.bg);
@@ -755,26 +745,17 @@ static void transit_build(lv_obj_t *t, ui_pal_t p)
 
 static void transit_refresh(void)
 {
-    const ui_transit_dep_t *d = transit_next();
+    const ui_transit_dep_t *d = ui_transit_next(&g_ui);
     if (!d) return;
-    char buf[48];
+    ui_transit_bus_t b;
+    ui_transit_bus(d, 0, 2, &b);
     set_text(s_tr_route, d->route);
-    lv_obj_set_style_text_font(s_tr_min.value, d->minutes[0] < 1 ? FT.metric : FT.hero, 0);
-    if (d->minutes[0] < 1) {
-        // Arriving: a word, not "<1".
-        ui_metric_set(&s_tr_min, "Now", NULL);
-        ui_metric_pos(&s_tr_min, 0, 28);
-    } else {
-        ui_metric_pos(&s_tr_min, -2, 16);
-        snprintf(buf, sizeof(buf), "%d", d->minutes[0]);
-        ui_metric_set(&s_tr_min, buf, "min");
-    }
-    ui_metric_color(&s_tr_min, d->minutes[0] <= 1 && !TK.fill_tiles ? TK.ok : s_tile[T_TRANSIT].pal.fg);
+    lv_obj_set_style_text_font(s_tr_min.value, b.unit ? FT.hero : FT.metric, 0);  // "Now" is a word
+    ui_metric_pos(&s_tr_min, b.unit ? -2 : 0, b.unit ? 16 : 28);
+    ui_metric_set(&s_tr_min, b.min, b.unit ? "min" : NULL);
+    ui_metric_color(&s_tr_min, b.tone == UI_BUS_TONE_NOW && !TK.fill_tiles ? TK.ok : s_tile[T_TRANSIT].pal.fg);
     set_text(s_tr_dest, d->label);
-    if (d->n_minutes >= 3) snprintf(buf, sizeof(buf), "%s %d, %d min", "then", d->minutes[1], d->minutes[2]);
-    else if (d->n_minutes == 2) snprintf(buf, sizeof(buf), "%s %d min", "then", d->minutes[1]);
-    else buf[0] = 0;
-    set_text(s_tr_then, buf);
+    set_text(s_tr_then, b.then);
 }
 
 static void transit_place(void)
@@ -1106,7 +1087,7 @@ static void battery_refresh(void)
 // ---- layout ---------------------------------------------------------------------------------
 static bool transit_has(void)
 {
-    return ui_tab_available(UI_TAB_TRANSIT) && transit_next() != NULL;
+    return ui_tab_available(UI_TAB_TRANSIT) && ui_transit_next(&g_ui) != NULL;
 }
 
 static void layout(void)

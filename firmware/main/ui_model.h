@@ -85,6 +85,7 @@ typedef struct {
     bool has_light_entries;  // the last `lights` had `all`, even an empty one: show Edit
     // Taps on a light that the companion has not confirmed yet are in the tap ledger (ui_taps.h).
     ui_transit_t transit;
+    uint32_t transit_tick;  // tick when g_ui.transit arrived (never 0); 0: none since the computer connected
     ui_claude_t claude;
     uint32_t claude_tick;  // tick when g_ui.claude arrived: ages advance from there
     struct {
@@ -154,9 +155,6 @@ uint32_t ui_model_forget_pc(void);
 // The countdown to show as "up next": the fewest days left; one whose days are unknown
 // (days < 0) only when no other is known. NULL when there are none.
 const ui_countdown_t *ui_countdown_next(void);
-
-// Bus times older than this (seconds since the last `transit`) go grey and say how old they are.
-#define UI_TRANSIT_STALE_S 150
 
 // Music: a seek / volume change asked for on the board. Clamps the value and marks it pending;
 // false when the player can't do it (nothing changes, nothing should be sent).
