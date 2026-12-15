@@ -12,19 +12,18 @@
 use std::net::IpAddr;
 use std::time::Duration;
 
-use bureau_providers::web::{Method, WebError, WebGet, WebRequest};
+use bureau_providers::web::{WebError, WebGet, WebRequest};
 use reqwest::redirect::Policy;
 use url::{Host, Url};
 
-use crate::github_http::{HttpClient, build_client};
+use crate::http_exchange::HttpExchange;
 use crate::uptime_http::internal_ip;
-use crate::web_http::fetch_reply;
 
 /// net.py `_MAX_REDIRECTS`.
 const MAX_REDIRECTS: usize = 5;
 
 pub struct HttpCalendar {
-    client: HttpClient,
+    exchange: HttpExchange,
 }
 
 /// Whether a redirect hop is refused, and why. `previous` is every address asked so far, the
@@ -78,13 +77,9 @@ fn permitted(url: &str) -> bool {
 impl HttpCalendar {
     /// Fails (with a text that carries no address) if the HTTP client can't be built.
     pub fn new() -> Result<Self, String> {
-        Self::with_policy(policy())
-    }
-
-    fn with_policy(policy: Policy) -> Result<Self, String> {
-        let client = build_client(policy)
-            .map_err(|e| format!("couldn't set up the HTTPS client: {}", e.without_url()))?;
-        Ok(Self { client })
+        Ok(Self {
+            exchange: HttpExchange::new(policy())?,
+        })
     }
 }
 
@@ -103,22 +98,9 @@ impl WebGet for HttpCalendar {
                 "refusing to fetch that address: not http or https".into(),
             ));
         }
-        let runtime = tokio::runtime::Handle::try_current()
-            .map_err(|_| WebError::Failed("no async runtime to run the request on".into()))?;
-        let request = WebRequest {
-            method: Method::Get,
-            url,
-            headers,
-            body: None,
-            max_bytes,
-            timeout,
-        };
-        let reply = runtime.block_on(fetch_reply(&self.client, &request))?;
-        if (200..300).contains(&reply.status) {
-            Ok(reply.body)
-        } else {
-            Err(WebError::Status(reply.status))
-        }
+        self.exchange
+            .ask(&WebRequest::get(url, headers, max_bytes, timeout))?
+            .into_body()
     }
 }
 
@@ -207,6 +189,10 @@ mod tests {
             "the address and five redirects, no more requests"
         );
         let e = ask("/ftp", port, 1000).await.unwrap_err().to_string();
+        assert_eq!(
+            e,
+            "127.0.0.1 redirected to somewhere that is not allowed, or too many times"
+        );
         assert!(!e.contains("example.com/x.ics"), "{e}");
     }
 
