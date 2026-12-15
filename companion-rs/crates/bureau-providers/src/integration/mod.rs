@@ -240,17 +240,6 @@ impl Report {
     }
 }
 
-/// What `hello` says for these integrations, in their order: every feed's capabilities, then
-/// what each adds beyond its feeds. (The assembly computes the same from the session's
-/// `FeedSet`; this is for a list on its own.)
-pub fn capabilities(list: &[&dyn Integration]) -> Vec<&'static str> {
-    let feeds =
-        bureau_core::feed::FeedSet::with_refreshers(list.iter().flat_map(|i| i.feeds()).collect());
-    let mut caps = feeds.capabilities();
-    caps.extend(list.iter().flat_map(|i| i.capabilities()));
-    caps
-}
-
 #[cfg(test)]
 pub(crate) mod testing {
     //! What the integrations' tests share.
@@ -305,7 +294,10 @@ pub(crate) mod testing {
 
     /// What one integration says in `hello`.
     pub fn caps(i: &dyn Integration) -> Vec<&'static str> {
-        capabilities(&[i])
+        let feeds = bureau_core::feed::FeedSet::with_refreshers(i.feeds());
+        let mut caps = feeds.capabilities();
+        caps.extend(i.capabilities());
+        caps
     }
 
     /// An action's answer through the handler alone.

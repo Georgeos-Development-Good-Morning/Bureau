@@ -1,5 +1,5 @@
-//! Finding a board on the network: a one-shot mDNS query for `_bureau._tcp` (RFC 6762), as
-//! pairing.py does it. One UDP query to the multicast group of our own, then the answers are
+//! Finding a board on the network: a one-shot mDNS query for `_bureau._tcp` (RFC 6762).
+//! One UDP query to the multicast group of our own, then the answers are
 //! read for a moment; `hickory-proto` (messages only: no resolver, no runtime) builds the query
 //! and parses the answers. Everything in an answer comes from any host on the LAN, so a packet
 //! that does not parse is ignored, the records read are bounded, and names are made printable

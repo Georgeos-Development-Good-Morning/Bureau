@@ -75,7 +75,6 @@ const fn config_key(
 pub const SETTINGS: &[Setting] = &[
     config_key("board.host", "board", "host", Kind::Host),
     config_key("board.tls_port", "board", "tls_port", Kind::Port),
-    config_key("updates.firmware", "updates", "firmware", Kind::Bool),
     config_key("claude.enabled", "claude", "enabled", Kind::Bool),
     config_key("github.repos", "github", "repos", Kind::Repos),
     Setting {
@@ -178,6 +177,26 @@ pub fn validate(key: &str, v: &Value) -> Result<(&'static Setting, Checked), Set
     Ok((setting, checked))
 }
 
+/// The key under which the Board page sends the address: `{"host": ..., "tls_port": ...}`.
+const BOARD: &str = "board";
+
+/// What the web view asked to change, checked: one setting, or the board's host and port
+/// together (`BOARD`). They are one address: saving the host and then refusing the port would
+/// leave the companion looking for the board where it isn't.
+pub fn validate_change(
+    key: &str,
+    v: &Value,
+) -> Result<Vec<(&'static Setting, Checked)>, SettingError> {
+    if key != BOARD {
+        return validate(key, v).map(|c| vec![c]);
+    }
+    let part = |name| v.get(name).unwrap_or(&Value::Null);
+    Ok(vec![
+        validate("board.host", part("host"))?,
+        validate("board.tls_port", part("tls_port"))?,
+    ])
+}
+
 /// A key the web view sent, safe to put in a message.
 fn printable_key(key: &str) -> String {
     crate::text::printable(key, 40)
@@ -235,10 +254,18 @@ pub fn apply(text: &str, setting: &Setting, checked: &Checked) -> Result<String,
     Ok(doc.to_string())
 }
 
-/// Checks and writes one setting that lives in config.toml, in one step (`config::edit`).
-pub fn write_config(dir: &Path, setting: &Setting, checked: &Checked) -> Result<(), SettingError> {
+/// Checks and writes settings that live in config.toml, all of them or none, in one step
+/// (`config::edit`).
+pub fn write_config(
+    dir: &Path,
+    changes: &[(&'static Setting, Checked)],
+) -> Result<(), SettingError> {
     edit(&dir.join(CONFIG_FILE), IfMissing::Empty, |text| {
-        apply(text, setting, checked)
+        changes
+            .iter()
+            .try_fold(text.to_string(), |t, (setting, checked)| {
+                apply(&t, setting, checked)
+            })
     })
     .map(drop)
     .map_err(|e| match e {
@@ -261,6 +288,7 @@ pub fn set_light_layout(
 ) -> Result<(), SettingError> {
     light_layout::write_layout(&light_layout::config_path(dir), edit, base).map_err(|e| match e {
         light_layout::WriteError::Refused(why) => SettingError::Refused(why),
+        e @ light_layout::WriteError::UnknownId => SettingError::Refused(e.to_string()),
         light_layout::WriteError::Stale => SettingError::StaleLayout,
         light_layout::WriteError::Io(why) => SettingError::File(why),
     })
@@ -280,8 +308,7 @@ impl SettingsView {
                 Place::Config { table, name } => match (table, name) {
                     ("board", "host") => Value::from(cfg.board.host.as_str()),
                     ("board", "tls_port") => Value::from(cfg.board.tls_port),
-                    // as the companion reads them (`config::updates`, `config::github`, `config::claude`)
-                    ("updates", "firmware") => Value::from(cfg.updates().firmware),
+                    // as the companion reads them (`config::github`, `config::claude`)
                     ("claude", "enabled") => Value::from(cfg.claude(&mut Vec::new()).enabled),
                     ("github", "repos") => Value::from(
                         cfg.github(&mut Vec::new())
@@ -382,7 +409,7 @@ mod tests {
     use crate::keyring::{Keyring, MemoryStore};
     use serde_json::json;
 
-    const FILE: &str = "# my Bureau settings\n\n[board]\nhost = \"192.168.1.27\"   # the desk board\ntls_port = 8443\n\n# shortcuts below\n[[shortcuts]]\nid = \"lock\"\nlabel = \"Lock\"\nkind = \"lock\"\n\n[updates]\nfirmware = true  # keep\n";
+    const FILE: &str = "# my Bureau settings\n\n[board]\nhost = \"192.168.1.27\"   # the desk board\ntls_port = 8443\n\n# shortcuts below\n[[shortcuts]]\nid = \"lock\"\nlabel = \"Lock\"\nkind = \"lock\"\n\n[claude]\nenabled = true  # keep\n";
 
     fn set(text: &str, key: &str, v: Value) -> Result<String, SettingError> {
         let (s, c) = validate(key, &v)?;
@@ -616,8 +643,8 @@ repos = [\"x/y\"]  # mine
             FILE.replace("\"192.168.1.27\"", "\"10.0.0.5\""),
             "only the one value changed, with its trailing comment"
         );
-        let out = set(FILE, "updates.firmware", json!(false)).unwrap();
-        assert!(out.contains("firmware = false  # keep"), "{out}");
+        let out = set(FILE, "claude.enabled", json!(false)).unwrap();
+        assert!(out.contains("enabled = false  # keep"), "{out}");
         assert!(out.contains("# shortcuts below") && out.contains("[[shortcuts]]"));
     }
 
@@ -633,9 +660,9 @@ repos = [\"x/y\"]  # mine
         .unwrap();
         assert!(out.starts_with("# note\n"));
         assert_eq!(config::parse(&out).unwrap().board.tls_port, 444);
-        let out = set(FILE, "claude.enabled", json!(true)).unwrap();
+        let out = set(FILE, "github.repos", json!(["a/b"])).unwrap();
         assert!(
-            out.contains("[claude]") && out.contains("enabled = true"),
+            out.contains("[github]") && out.contains("repos = [\"a/b\"]"),
             "{out}"
         );
         assert!(out.contains("# the desk board"));
@@ -656,13 +683,13 @@ repos = [\"x/y\"]  # mine
     #[test]
     fn inline_tables_are_edited_in_place() {
         let out = set(
-            "updates = { firmware = true }\n",
-            "updates.firmware",
+            "claude = { enabled = true }\n",
+            "claude.enabled",
             json!(false),
         )
         .unwrap();
         assert!(config::parse(&out).is_ok());
-        assert!(out.contains("firmware = false"), "{out}");
+        assert!(out.contains("enabled = false"), "{out}");
     }
 
     /// A note the file already had must not stop the window's switches.
@@ -675,8 +702,8 @@ repos = [\"x/y\"]  # mine
             "[claude]\nflash_on = [\"nonsense\"]\nflash_lights = \"gone\"\n[[shortcuts]]\nkind = \"teleport\"\n",
         )
         .unwrap();
-        let (s, c) = validate("claude.enabled", &json!(true)).unwrap();
-        write_config(dir.path(), s, &c).unwrap();
+        let change = validate_change("claude.enabled", &json!(true)).unwrap();
+        write_config(dir.path(), &change).unwrap();
         assert!(
             config::load(dir.path())
                 .unwrap()
@@ -688,15 +715,15 @@ repos = [\"x/y\"]  # mine
     #[test]
     fn writes_the_file_atomically_and_creates_it() {
         let dir = tempfile::tempdir().unwrap();
-        let (s, c) = validate("board.host", &json!("desk.local")).unwrap();
-        write_config(dir.path(), s, &c).unwrap();
+        let change = validate_change("board.host", &json!("desk.local")).unwrap();
+        write_config(dir.path(), &change).unwrap();
         let cfg = config::load(dir.path()).unwrap();
         assert_eq!(cfg.board.host, "desk.local");
         std::fs::write(dir.path().join(CONFIG_FILE), FILE).unwrap();
-        let (s, c) = validate("updates.firmware", &json!(false)).unwrap();
-        write_config(dir.path(), s, &c).unwrap();
+        let change = validate_change("claude.enabled", &json!(false)).unwrap();
+        write_config(dir.path(), &change).unwrap();
         let text = std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap();
-        assert_eq!(text, FILE.replace("firmware = true", "firmware = false"));
+        assert_eq!(text, FILE.replace("enabled = true", "enabled = false"));
         // no temporary file is left behind (the lock file stays, empty, beside the config)
         let names: Vec<_> = std::fs::read_dir(dir.path())
             .unwrap()
@@ -707,11 +734,36 @@ repos = [\"x/y\"]  # mine
     }
 
     #[test]
+    fn the_boards_host_and_port_are_saved_together_or_not_at_all() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(CONFIG_FILE);
+        std::fs::write(&path, FILE).unwrap();
+        for bad in [
+            json!({"host": "10.0.0.5", "tls_port": 0}),
+            json!({"host": "10.0.0.5", "tls_port": null}),
+            json!({"host": "10.0.0.5"}),
+            json!({"host": "a b", "tls_port": 443}),
+            json!({"tls_port": 443}),
+            json!("10.0.0.5"),
+        ] {
+            assert!(validate_change("board", &bad).is_err(), "{bad}");
+        }
+        let good = json!({"host": "10.0.0.5", "tls_port": 444});
+        write_config(dir.path(), &validate_change("board", &good).unwrap()).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            FILE.replace("192.168.1.27", "10.0.0.5")
+                .replace("8443", "444"),
+            "both changed, the comments kept"
+        );
+    }
+
+    #[test]
     fn a_broken_file_is_not_rewritten() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join(CONFIG_FILE), "[board\n").unwrap();
-        let (s, c) = validate("board.host", &json!("x")).unwrap();
-        assert!(write_config(dir.path(), s, &c).is_err());
+        let change = validate_change("board.host", &json!("x")).unwrap();
+        assert!(write_config(dir.path(), &change).is_err());
         assert_eq!(
             std::fs::read_to_string(dir.path().join(CONFIG_FILE)).unwrap(),
             "[board\n"
@@ -728,7 +780,7 @@ repos = [\"x/y\"]  # mine
         let json = serde_json::to_value(&view).unwrap();
         assert_eq!(
             json,
-            json!({"board.host":"h","board.tls_port":443,"updates.firmware":true,
+            json!({"board.host":"h","board.tls_port":443,
                    "claude.enabled":true,"github.repos":[],"app.autostart":true})
         );
         assert!(!json.to_string().contains("SECRETCAL"));
@@ -745,32 +797,6 @@ repos = [\"x/y\"]  # mine
         ] {
             let view = SettingsView::new(&config::parse(text).unwrap(), false);
             assert_eq!(view.0["claude.enabled"], want, "{text:?}");
-        }
-    }
-
-    /// The window shows `updates.firmware` as the commands that offer firmware read it
-    /// (`updates::Settings`), whatever the value's type: `0.0` and `[]` are off in both.
-    #[test]
-    fn the_firmware_switch_shows_what_the_companion_does() {
-        for (value, on) in [
-            ("0.0", false),
-            ("[]", false),
-            ("{}", false),
-            ("0", false),
-            ("\"\"", false),
-            ("false", false),
-            ("1.5", true),
-            ("[1]", true),
-            ("\"no\"", true),
-        ] {
-            let cfg = config::parse(&format!("[updates]\nfirmware = {value}\n")).unwrap();
-            let runs = crate::updates::Settings::from_config(&cfg).firmware;
-            assert_eq!(runs, on, "{value}");
-            assert_eq!(
-                SettingsView::new(&cfg, false).0["updates.firmware"],
-                json!(runs),
-                "{value}"
-            );
         }
     }
 

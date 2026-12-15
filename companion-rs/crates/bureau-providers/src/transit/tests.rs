@@ -1,6 +1,5 @@
 //! Transit app source: hours, the call budget, parsing and countdown, with no network (a fake
-//! web and a clock the test moves). Ported from companion/tests/test_transit_app.py and the
-//! hardening tests that go with it.
+//! web and a clock the test moves).
 
 use super::*;
 use crate::localtime::days_from_civil;

@@ -433,6 +433,31 @@ fn taps_are_confirmed_by_the_lights_acks() {
     assert!(radio.writes().is_empty());
 }
 
+/// Nothing is known of a light until it is first heard: a toggle then asks it, or a light that is
+/// on would be told to turn on.
+#[test]
+fn the_first_toggle_asks_the_light_whether_it_is_on() {
+    for (is_on, after) in [(1, false), (0, true)] {
+        let radio = Radio::new();
+        let c = strip("H6102");
+        let k = kind(&radio, &c);
+        *radio.status.lock().unwrap() = vec![frame(READ, CMD_POWER, &[is_on])];
+        assert_eq!(tap(&k, &c, "toggle"), Ok(()));
+        assert_eq!(radio.writes().last(), Some(&power_frame(after)));
+        assert_eq!(item(&k, &c)["on"], after);
+        // known now: the next one doesn't ask
+        radio.sent.lock().unwrap().clear();
+        assert_eq!(tap(&k, &c, "toggle"), Ok(()));
+        assert_eq!(radio.writes(), [power_frame(!after)]);
+    }
+    // It doesn't say: taken to be off, as a light nobody has heard from is.
+    let radio = Radio::new();
+    let c = strip("H6102");
+    let k = kind(&radio, &c);
+    assert_eq!(tap(&k, &c, "toggle"), Ok(()));
+    assert_eq!(radio.writes().last(), Some(&power_frame(true)));
+}
+
 #[test]
 fn an_rgbww_light_offers_and_starts_scenes() {
     let radio = Radio::new();

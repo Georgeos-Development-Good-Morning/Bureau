@@ -5,7 +5,6 @@ expression: "SettingsView::new(&cfg, true)"
 {
   "board.host": "192.168.1.27",
   "board.tls_port": 8443,
-  "updates.firmware": false,
   "claude.enabled": true,
   "github.repos": [
     "octo/cat"

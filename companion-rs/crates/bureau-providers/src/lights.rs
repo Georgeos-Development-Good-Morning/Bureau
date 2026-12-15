@@ -1,4 +1,4 @@
-//! The lights, whatever their kind (lights.py `Lights` and `LightKind`): what the board is told
+//! The lights, whatever their kind: what the board is told
 //! about them (`payload`) and its taps (`handle`). What a kind of light can do, and how it is
 //! reached, is its adapter's business (`LightKind`).
 //!
@@ -24,7 +24,7 @@ use crate::govee::{GoveeLan, Hue, Ports};
 use crate::govee_cloud::SceneCloud;
 use crate::light_reading::{Description, Link, Reading, group_state};
 
-/// Orange: an agent session needs you (lights.py `ALERT_RGB`)...
+/// Orange: an agent session needs you...
 pub const ALERT_RGB: (u8, u8, u8) = (255, 110, 0);
 /// ...for this long, before the light goes back to its own colour.
 pub const ALERT_HOLD: Duration = Duration::from_secs(5);
@@ -720,7 +720,7 @@ impl Lights {
         match light_layout::write_hidden(path, id, hidden) {
             Ok(()) => {}
             // the file, read again, has no such entry (a hand edit since start-up)
-            Err(light_layout::WriteError::Refused(why)) if why == "unknown id" => {
+            Err(light_layout::WriteError::UnknownId) => {
                 return Err(ActionError::new("unknown id"));
             }
             Err(e) => {
@@ -738,7 +738,7 @@ impl Lights {
     /// Turns these lights `rgb` for `hold`, then puts each back: its own colour or white
     /// temperature, and off again if it was off (brightness untouched). Blocking, `hold` and a
     /// bit. A light whose state or colour isn't known (not answering, an Apple light) is left
-    /// alone: it couldn't be put back. Returns the ids that changed (lights.py `alert`).
+    /// alone: it couldn't be put back. Returns the ids that changed.
     pub fn alert(
         &self,
         ids: &[String],
@@ -783,7 +783,7 @@ impl Lights {
     }
 }
 
-/// The lights' state, sent when it changes (feeds.py `LightsFeed`); at once after a tap, through
+/// The lights' state, sent when it changes; at once after a tap, through
 /// the feed's `Refresher`.
 pub struct LightsFeed {
     lights: Arc<Lights>,

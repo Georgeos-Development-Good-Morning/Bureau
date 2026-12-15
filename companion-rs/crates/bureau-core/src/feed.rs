@@ -1,4 +1,4 @@
-//! One Feed per outbound message type, each on its own period (feeds.py `Feed` + `FeedRunner`).
+//! One Feed per outbound message type, each on its own period.
 
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -14,7 +14,7 @@ use crate::protocol::{Message, Welcome};
 use crate::reconnect::Level;
 use crate::telemetry::{FeedsGuard, Telemetry};
 
-/// A failing network feed waits longer each time, up to this (feeds.py MAX_BACKOFF_S).
+/// A failing network feed waits longer each time, up to this.
 pub const MAX_BACKOFF: Duration = Duration::from_secs(15 * 60);
 /// A feed that stalled is made again after this pause.
 pub const RESTART_PAUSE: Duration = Duration::from_secs(5);
@@ -409,7 +409,7 @@ async fn pause(tx: &mpsc::Sender<Outgoing>) -> bool {
     }
 }
 
-/// Logs a part going wrong (or recovering) once, not every second (feeds.py `Troubles`).
+/// Logs a part going wrong (or recovering) once, not every second.
 #[derive(Debug, Default)]
 pub struct Troubles {
     failing: HashMap<&'static str, String>,

@@ -1,4 +1,4 @@
-//! Montréal transit (STM): metro line status and next bus departures (transit_stm.py).
+//! Montréal transit (STM): metro line status and next bus departures.
 //!
 //! Two STM endpoints, both needing the free API key from the STM developer portal:
 //!
@@ -61,7 +61,6 @@ pub struct StmConfig {
     /// `stop` is the code on the bus stop sign, e.g. "52552"; `route` the bus number (empty =
     /// every bus there); `label` what the board shows (empty = "#52552").
     pub stops: Vec<AppStop>,
-    pub lang: String,
 }
 
 impl Default for StmConfig {
@@ -70,7 +69,6 @@ impl Default for StmConfig {
             api_key: Token::new(""),
             metro: true,
             stops: Vec::new(),
-            lang: "en".into(),
         }
     }
 }
@@ -80,14 +78,12 @@ impl StmConfig {
     /// environment). A missing key is said in `notes`.
     pub fn from_section(section: StmSection, key: Token, notes: &mut Vec<String>) -> Self {
         if key.is_empty() {
-            notes.push("[transit] is set but there is no STM key; set $BUREAU_STM_KEY or store `stm-api-key` in the keychain".into());
+            notes.push("[transit] is set but there is no STM key; save one on the Keys & tokens page of Bureau's settings, or set $BUREAU_STM_KEY".into());
         }
         Self {
             api_key: key,
             metro: section.metro,
             stops: section.stops,
-            // The board is English only; an old [display] lang setting is ignored.
-            lang: "en".into(),
         }
     }
 }
@@ -139,16 +135,16 @@ struct Translation {
     text: Loose,
 }
 
-/// The text in `lang` from STM's `[{"language": .., "text": ..}]` lists (French, then English,
-/// when there is none), without markup.
-fn text(entries: &[Option<Translation>], lang: &str) -> String {
+/// The English text from STM's `[{"language": .., "text": ..}]` lists (the board is in English),
+/// or the French when there is none, without markup.
+fn text(entries: &[Option<Translation>]) -> String {
     let mut by_lang = std::collections::HashMap::new();
     for e in entries.iter().flatten() {
         if let (Some(l), Some(t)) = (e.language.as_str(), e.text.as_str()) {
             by_lang.insert(l, t);
         }
     }
-    let raw = [lang, "fr", "en"]
+    let raw = ["en", "fr"]
         .iter()
         .filter_map(|l| by_lang.get(l).copied())
         .find(|t| !t.is_empty())
@@ -162,7 +158,7 @@ fn is_normal(text: &str) -> bool {
 }
 
 /// The service-status JSON -> one entry per metro line: normal, alert (with text) or unknown.
-pub fn parse_status(data: &StatusReply, lang: &str) -> Vec<StmLine> {
+pub fn parse_status(data: &StatusReply) -> Vec<StmLine> {
     let mut found: std::collections::HashMap<String, Status> = std::collections::HashMap::new();
     for alert in data.alerts.iter().flatten() {
         // A line-wide message names exactly one thing: the line. Messages about a stop or a bus
@@ -174,9 +170,9 @@ pub fn parse_status(data: &StatusReply, lang: &str) -> Vec<StmLine> {
         if !METRO_LINES.contains(&line.as_str()) {
             continue;
         }
-        let mut body = text(&alert.description_texts, lang);
+        let mut body = text(&alert.description_texts);
         if body.is_empty() {
-            body = text(&alert.header_texts, lang);
+            body = text(&alert.header_texts);
         }
         if body.is_empty() {
             continue;
@@ -334,7 +330,7 @@ impl StmTransit {
             text: format!("the reply is not JSON ({})", printable(&e.to_string(), 80)),
             rejected: false,
         })?;
-        Ok(parse_status(&data, &self.cfg.lang))
+        Ok(parse_status(&data))
     }
 
     fn fetch_departures(&self, now: f64) -> Result<Vec<Departure>, Failure> {

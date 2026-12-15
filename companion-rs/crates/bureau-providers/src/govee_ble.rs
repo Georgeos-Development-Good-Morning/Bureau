@@ -1,5 +1,4 @@
-//! Govee lights over Bluetooth, for the models that have no LAN Control (govee_ble.py and
-//! lights.py `GoveeBle`).
+//! Govee lights over Bluetooth, for the models that have no LAN Control.
 //!
 //! Govee doesn't document its Bluetooth protocol; what is here comes from the community's
 //! captures of the Govee app (Mezzle/govee-bluetooth, Beshelmek/govee_ble_lights, both MIT),
@@ -89,6 +88,8 @@ pub const BACKOFF_MAX: Duration = Duration::from_secs(120);
 pub const IDLE: Duration = Duration::from_secs(15);
 /// How long a whole exchange may take, queueing and connecting included.
 pub const EXCHANGE: Duration = Duration::from_millis(9500);
+/// What a toggle that has to ask for the light's state first keeps of that for itself.
+const TOGGLE_RESERVE: Duration = Duration::from_secs(2);
 /// The answers a connection keeps.
 pub const MAX_REPLIES: usize = 16;
 
@@ -471,8 +472,19 @@ impl Link {
         frames: &[Frame],
         timeout: Duration,
     ) -> Option<Vec<Frame>> {
-        let deadline = Instant::now() + timeout;
         let tap = frames.iter().any(|f| f[0] == WRITE);
+        self.exchange_for(tap, address, frames, timeout)
+    }
+
+    /// `exchange`, ahead of the status reads when `tap`, whatever it sends.
+    fn exchange_for(
+        &self,
+        tap: bool,
+        address: u64,
+        frames: &[Frame],
+        timeout: Duration,
+    ) -> Option<Vec<Frame>> {
+        let deadline = Instant::now() + timeout;
         let mut conns = self.acquire(tap, deadline)?;
         match self.talk(&mut conns, address, frames, deadline) {
             Ok(replies) => Some(replies),
@@ -704,12 +716,17 @@ impl Shared {
     /// Blocking: asks one light for its state; returns how long it is now left alone for (zero:
     /// it answered).
     fn read(&self, c: &LightConfig) -> Duration {
+        self.read_for(false, c, EXCHANGE)
+    }
+
+    /// `read` within `timeout`; `tap` when a tap waits for the answer.
+    fn read_for(&self, tap: bool, c: &LightConfig, timeout: Duration) -> Duration {
         let Some(addr) = self.address(c) else {
             return Duration::ZERO;
         };
         let p = profile_for(&c.sku, &c.dialect);
         let acked_before = self.state().book.entry(c.id.clone()).or_default().acked;
-        let replies = self.link.exchange(addr, &queries(), EXCHANGE);
+        let replies = self.link.exchange_for(tap, addr, &queries(), timeout);
         let status = parse_status(&replies.unwrap_or_default(), p);
         let mut st = self.state();
         let book = st.book.entry(c.id.clone()).or_default();
@@ -860,18 +877,20 @@ impl LightKind for GoveeBle {
             return Err(failed());
         };
         let p = profile_for(&c.sku, &c.dialect);
-        let mut k = sh
-            .state()
-            .book
-            .get(&c.id)
-            .and_then(|b| b.known)
-            .unwrap_or(Known {
-                on: false,
-                brightness: 100,
-                mode: None,
-                hue: None,
-                at: Instant::now(),
-            });
+        let until = Instant::now() + EXCHANGE;
+        let known = || sh.state().book.get(&c.id).and_then(|b| b.known);
+        if req.tap == Some(Tap::Toggle) && known().is_none() {
+            // Never heard from: ask first, or a light that is on is told to turn on. If it
+            // doesn't say, it is taken to be off. The connection stays open for the tap.
+            sh.read_for(true, c, EXCHANGE - TOGGLE_RESERVE);
+        }
+        let mut k = known().unwrap_or(Known {
+            on: false,
+            brightness: 100,
+            mode: None,
+            hue: None,
+            at: Instant::now(),
+        });
         let mut frames: Vec<Frame> = Vec::new();
         let mut switches = false;
         if let Some(wanted) = req.scene.as_deref() {
@@ -914,7 +933,11 @@ impl LightKind for GoveeBle {
             frames.insert(0, power_frame(true));
             k.on = true;
         }
-        let Some(replies) = sh.link.exchange(addr, &frames, EXCHANGE) else {
+        let Some(replies) = sh.link.exchange(
+            addr,
+            &frames,
+            until.saturating_duration_since(Instant::now()),
+        ) else {
             // out of range, switched off at the wall, Bluetooth off
             return Err(ActionError::new("not found"));
         };

@@ -110,7 +110,7 @@ work everywhere media is supported; the seek bar and the volume slider appear
 only when the computer can do them. A drag shows as pending until the computer
 confirms it, and springs back if it doesn't.
 
-| | Windows | macOS (companion planned, M2) |
+| | Windows | macOS (companion planned, M3) |
 |---|---|---|
 | Now playing, play/pause, next, previous | any app using the system media controls | Spotify and Apple Music |
 | Seek | when the player allows it | yes |
@@ -218,7 +218,7 @@ an outage.
 
 Contribution chart for the last 20 weeks, the year's total and your streak;
 open pull requests, reviews waiting on you and assigned issues; and the latest
-CI run of up to four repositories. Refreshes every five minutes.
+CI run of up to six repositories. Refreshes every five minutes.
 
 ### Settings
 
@@ -331,7 +331,8 @@ omp sessions show on the same page, marked `omp`: **Working** during a turn,
 **Has a question** while the `ask` tool waits for you, **Waiting for you** between turns. An
 open session stays on the board (the extension repeats its state every 5 minutes), and the
 companion keeps sessions in `claude-state.json` next to `config.toml`, so restarting it doesn't
-drop them. A Claude Code session waiting for you stays up to 8 hours without an event.
+drop them. A session waiting for you (a permission, a question or its next prompt) stays up to
+8 hours without an event; any other goes after 30 minutes.
 
 ```bash
 bureau omp-setup --write    # writes ~/.omp/agent/extensions/bureau.ts
@@ -342,9 +343,8 @@ with `[claude] enabled = true` as above; new omp sessions pick it up. The extens
 id, the folder name, the tool name, `agent: "omp"`). Subagents are left out, and omp's tool
 approval prompts have no extension event, so they don't show. `bureau omp-setup --remove --write`
 deletes it. Another AI tool can join the same way: pipe Claude-shaped hook events with its own
-`agent` name into `bureau claude-hook`. Note that `bureau claude-setup --remove --write` deletes
-the folder these events go through, so it stops omp reporting too (`omp-setup --write` makes it
-again).
+`agent` name into `bureau claude-hook`. `bureau claude-setup --remove --write` leaves the folder
+these events go through alone while the omp extension is installed.
 
 ## Getting started
 
@@ -386,7 +386,7 @@ Weather, the clock and the shopping list work from here on, with no computer.
 ### 4. Install the companion
 
 The companion is Rust (`companion-rs/`). On Windows it is the tray app `Bureau.exe` with a
-settings window, plus `bureau-cli.exe` for the command line. macOS and Linux companions are
+settings window, plus `bureau-cli.exe` for the command line. Linux and macOS companions are
 planned (milestones M2 and M3 of [ADR 0005](docs/adr/0005-companion-in-rust.md)); until then
 there is none for them.
 
@@ -422,14 +422,14 @@ bureau pair        # finds the board over mDNS and asks for the code it shows
 
 A board that nobody can sign in to shows the code by itself once Wi-Fi works;
 otherwise open Settings > Computer > Pair a computer. The token goes into the
-OS keychain, and the board's certificate is pinned (ADR 0003). `bureau --host 192.168.1.50 pair`
-names the board if mDNS doesn't find it (global options go before the command); `--name`
+OS keychain, and the board's certificate is pinned (ADR 0003). `bureau pair --host 192.168.1.50`
+names the board if mDNS doesn't find it; `--name`
 changes what the board calls this computer.
 
 ### 6. Run it
 
-The tray app connects by itself; start it from the Start menu and turn on "Start at login" in
-its settings window. From a terminal:
+The tray app connects by itself; start it from the Start menu and turn on "Start with Windows" on
+the Updates page of its settings. From a terminal:
 
 ```bash
 bureau run         # connect and stream (Ctrl+C to stop); also the default command
@@ -440,27 +440,26 @@ folder, so a login item plus one started by hand cannot fight over the board.
 
 ### The tray app
 
-The icon colour shows the connection. The menu has Open settings, Pause/Resume and Quit. The
-settings window shows the status, the config folder and the paired board, and takes the secrets
-(board token, STM key, Transit key, GitHub token, Govee key): they go to the OS keychain and are
-never shown again.
+Its tooltip and menu say whether the board is connected. The menu has Open settings, Pause/Resume and Quit. The
+settings window shows the status and the paired board, edits most of `config.toml`, and takes the
+STM, Transit and Govee keys and the GitHub token: they go to the OS keychain and are never shown
+again. (The board's token comes from pairing only.)
 
-**Updates.** The installed build checks GitHub Releases about every 6 hours and, when a
-newer installer exists, offers it. Nothing is downloaded until you confirm; the installer is
-verified against the release's signed manifest before it runs. `bureau self-update [--check]`
-does the same from a terminal. In `config.toml`:
+**Updates.** A minute after it starts, the tray app looks once at GitHub Releases; the Updates
+page says what it found and has "Check now". It only tells you. To install a new version, run
+`bureau self-update` in a terminal (`--check` only looks): it downloads nothing until you confirm,
+and checks the installer against the release's signed manifest before it runs. Releases come from
+this project unless `config.toml` says otherwise:
 
 ```toml
 [updates]
-companion = true      # check and offer (default: on in the installer)
-interval_h = 6        # hours between checks
-# repo = "owner/name" # where releases come from (default Georgeos-Development-Good-Morning/Bureau)
+repo = "owner/name"
 ```
 
 **Private repository:** GitHub only shows a private repository's releases to someone signed
 in. Store a token that can read the repository's contents (a GitHub token in the settings
 window or `BUREAU_GITHUB_TOKEN`; a fine-grained token with *Contents: read-only* on this
-repository is enough). The firmware and companion updaters then read releases through the API
+repository is enough). `bureau check-update` and the companion's own update then read releases through the API
 with it. The token goes to `api.github.com` only and is dropped on the redirect to GitHub's
 file host.
 
@@ -489,7 +488,6 @@ pages without configuration stay hidden.
 ```toml
 [board]
 host = "bureau.local"   # or the board's IP address
-port = 80
 
 # Up to 16. kind: url | app | keys | command | lock
 [[shortcuts]]
@@ -554,7 +552,7 @@ Create a read-only [personal access token](https://github.com/settings/tokens)
 
 ```toml
 [github]
-repos = ["you/project"]   # up to 4 repositories whose latest CI run is shown
+repos = ["you/project"]   # up to 6 repositories
 ```
 
 ### Lights
@@ -663,14 +661,15 @@ Everything else is in Settings on the screen.
 ## Command reference
 
 Run as `bureau <command>` (`bureau-cli.exe` when installed, `cargo run -p bureau-cli --` from
-`companion-rs/`). Global options: `--host`, `--port`, `-v`. Start at login and the secrets
-(board token, STM, Transit, GitHub and Govee keys) are in the tray app's settings window.
+`companion-rs/`). Global options: `--host`, `--port`. Start with Windows and the keys
+(STM, Transit, GitHub and Govee) are in the tray app's settings window.
 
 | Command | What it does |
 |---|---|
 | `bureau` / `bureau run` | Connect to the board and stream stats, media and integrations |
 | `bureau init` | Create an example `config.toml` |
 | `bureau pair [--name NAME]` | Pair with the board using the code on its screen (TLS is pinned; no plaintext fallback) |
+| `bureau probe` | Sign in once and say what the board answers, without taking it from a running companion |
 | `bureau doctor` | What this machine supports, sample payloads, Claude hooks, board health; never prints secrets |
 | `bureau board-info` | The board's firmware, uptime, reset reason, memory and Wi-Fi from its last report |
 | `bureau update FILE` | Send firmware to the board over Wi-Fi (after you tap Allow on the board) |
@@ -704,36 +703,18 @@ next update (from then on) needs the tap. Turn the question off in Settings > Co
 "Confirm updates here". If the board can't be reached, `bureau update` says so and sends
 nothing; no firmware image is ever queued.
 
-**Updates from GitHub Releases.** While connected, the companion looks at the project's latest
-release at connect and every 6 hours, and offers a strictly newer `bureau.bin` to the board:
-"Update available: vX.Y.Z (from GitHub). Install now?" (Install / Not now). Only after Install
-is the image downloaded (https from github.com, size cap, SHA-256 checked when the release
-publishes one) and sent. Not now is remembered for that version (`updates-state.json` next to
-`config.toml`). Release images are the signed-update profile, signed with the repository's
-`BUREAU_SIGNING_KEY` (the "Draft release" workflow won't draft one without it): a board on the
-default profile that installs one moves to the signed profile, and from then on takes only
-images signed with that key. An image from GitHub is also checked by the companion before it
-is sent: it must carry a valid signature by the key whose SHA-256 the companion was built with
-(`BUREAU_SIGNING_PUBKEY_SHA256`, docs/SECURITY.md); an unsigned image, one signed with another
-key, or a companion built without that digest sends nothing. An image you pick from your own disk
-(`bureau update <file>`) is not held to this. (The Rust companion doesn't make the background
-offer yet; `bureau_core::updates::download_image` is the only download it will use.) Settings, in
-`config.toml`:
-
-```toml
-[updates]
-firmware = true        # false: never look
-interval_h = 6
-repo = "owner/name"    # where releases come from (default: this project's)
-```
+**Newer firmware on GitHub Releases.** `bureau check-update` says whether there is one; it installs
+nothing, and neither the companion nor the board looks by itself. Download `bureau.bin` from the
+release and send it with `bureau update`. Release images are the signed-update profile, signed with
+the repository's `BUREAU_SIGNING_KEY` (the "Draft release" workflow won't draft one without it): a
+board on the default profile that installs one moves to the signed profile, and from then on takes
+only images signed with that key.
 
 ## Security
 
 Bureau is built for a home or office LAN you trust. In short (details and the
 threat model in [docs/SECURITY.md](docs/SECURITY.md)):
 
-- **Plain `ws://` and HTTP on the LAN.** Anyone who can sniff your network can
-  read the data and the token. TLS is future work.
 - **Pairing** replaces typed tokens: a 6-digit code shown on the board (2
   minutes, single use, locks after 5 wrong tries) gets a 32-byte random token
   from the board's hardware RNG, stored in the OS keychain. A default or empty
@@ -812,7 +793,7 @@ starts nothing, because a private repository's minutes are counted.
 ## Roadmap
 
 - [x] Protocol v1 with capability-based widgets
-- [x] Rust companion for Windows (tray app, installer), mock board, CI on Windows and Linux; the Python companion was removed in M4 (macOS and Linux companions: M2, M3)
+- [x] Rust companion for Windows (tray app, installer), mock board, CI on Windows and Linux; the Python companion was removed in M4 (Linux and macOS companions: M2, M3)
 - [x] Redesigned UI: design system, bento Home, dock and All apps, three themes
 - [x] Standby clock (digital, analog, night, morning summary), do not disturb, System Performance mode
 - [x] Music with artwork colour, seek and volume; action results for shortcuts and media
@@ -824,7 +805,7 @@ starts nothing, because a private repository's minutes are counted.
 - [x] Pairing, on-screen Wi-Fi, start at login, `bureau board-info`
 - [x] Signed OTA updates as an opt-in profile
 - [ ] Validation on real hardware (performance, touch, OTA rollback, long runs)
-- [ ] Encrypted transport (TLS)
+- [x] Encrypted connections between the companion and the board (TLS, pinned certificate)
 - [x] Windows installer, tray icon and ask-first self-update (macOS: not yet)
 - [ ] Pick Spotify playlists and devices from the board ([plan](docs/SPOTIFY_PLAN.md))
 
@@ -852,8 +833,8 @@ Run the board on a battery, away from the desk. Options are compared in
   Wi-Fi set-up is verified in the simulator and host tests only.
 - **Windows:** no volume control (the companion would need the Core Audio COM
   interfaces). Claude Code hooks are covered by CI smoke tests, not by daily use.
-- **Linux:** a development target. Stats and shortcuts work; there is no now
-  playing or media control.
+- **macOS and Linux:** no companion yet. The command line builds on Linux for development, with
+  no computer readings, media control or shortcuts.
 - **Backlight is on/off only** on the ESP32-S3-Touch-LCD-7, so there is no dimming.
 - **No clock chip:** after a power cut the time is unknown until Wi-Fi is back.
 - Album art, transit, GitHub, lights, Agenda and Claude Code need the computer

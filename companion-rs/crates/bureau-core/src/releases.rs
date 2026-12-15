@@ -1,4 +1,4 @@
-//! GitHub Releases, one way (releases.py): what the firmware check and the companion's own
+//! GitHub Releases, one way: what the firmware check and the companion's own
 //! update both do before they diverge. No network here: `web::WebGet` is the one door, and
 //! `bureau-runtime`'s `github_http.rs` is what stands behind it.
 //!

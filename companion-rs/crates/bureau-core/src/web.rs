@@ -1,4 +1,4 @@
-//! The one way the companion asks the internet for something (net.py `http_get`): `WebGet`, a
+//! The one way the companion asks the internet for something: `WebGet`, a
 //! blocking request with a size cap and one deadline for the whole exchange. The integrations
 //! (Transit, STM, GitHub, LRCLIB, Govee, calendars, uptime) and the release checks (`releases`)
 //! all take it, so their tests run against recorded replies.
@@ -113,8 +113,8 @@ impl<'a> WebRequest<'a> {
 }
 
 /// The answer to a `WebRequest`: the status whatever it is (the caller decides what a 304, a 401
-/// or a 429 means), the reply's headers (names in lower case), and the body, which is read only
-/// for a 2xx status (any other status has an empty body).
+/// or a 429 means), the reply's headers (names in lower case), and the body, which is read
+/// for a 2xx status only (but a 403 may carry the start of its text; any other is empty).
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WebReply {
     pub status: u16,

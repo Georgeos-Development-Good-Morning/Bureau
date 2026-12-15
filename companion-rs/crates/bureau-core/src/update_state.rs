@@ -1,11 +1,8 @@
-//! The two small files the updates keep in the config folder, read one way.
-//!
-//! - `update-state.json` (the companion's own update): `{"skipped": "<version>"}`, the one
+//! The small file the companion's own update keeps in the config folder:
+//! `update-state.json` (the companion's own update): `{"skipped": "<version>"}`, the one
 //!   version a person chose to skip (`companion_update::skip`).
-//! - `updates-state.json` (firmware offers, written by the Python companion's offer loop):
-//!   `{"declined": ["<tag>", ...], ...}`, the versions answered "Not now" (`updates::declined`).
 //!
-//! The names and formats are fixed: existing users' files must keep working. Each is a few dozen
+//! The name and format are fixed: existing users' files must keep working. It is a few dozen
 //! bytes; one bigger than `LIMIT` is not ours and counts as no state, as does anything that is
 //! not a JSON object.
 
@@ -17,9 +14,7 @@ use crate::atomic;
 
 /// The companion's own update: the skipped version.
 pub const COMPANION_FILE: &str = "update-state.json";
-/// Firmware offers: the declined versions.
-pub const FIRMWARE_FILE: &str = "updates-state.json";
-/// Either file holds a few versions; more than this isn't one of them.
+/// The file holds a version; more than this isn't one of them.
 pub const LIMIT: u64 = 16 * 1024;
 
 /// The file `name` in `dir` as a JSON object, or an empty object when it is missing, too big,
@@ -46,16 +41,15 @@ mod tests {
     #[test]
     fn missing_garbage_or_too_big_is_no_state() {
         let dir = tempfile::tempdir().unwrap();
-        for name in [COMPANION_FILE, FIRMWARE_FILE] {
-            assert_eq!(read(dir.path(), name), serde_json::json!({}), "missing");
-            for bad in ["garbage", "[1,2]", "\"x\"", ""] {
-                std::fs::write(dir.path().join(name), bad).unwrap();
-                assert_eq!(read(dir.path(), name), serde_json::json!({}), "{bad:?}");
-            }
-            let big = format!("{{\"pad\":\"{}\"}}", "x".repeat(LIMIT as usize));
-            std::fs::write(dir.path().join(name), big).unwrap();
-            assert_eq!(read(dir.path(), name), serde_json::json!({}), "too big");
+        let name = COMPANION_FILE;
+        assert_eq!(read(dir.path(), name), serde_json::json!({}), "missing");
+        for bad in ["garbage", "[1,2]", "\"x\"", ""] {
+            std::fs::write(dir.path().join(name), bad).unwrap();
+            assert_eq!(read(dir.path(), name), serde_json::json!({}), "{bad:?}");
         }
+        let big = format!("{{\"pad\":\"{}\"}}", "x".repeat(LIMIT as usize));
+        std::fs::write(dir.path().join(name), big).unwrap();
+        assert_eq!(read(dir.path(), name), serde_json::json!({}), "too big");
     }
 
     #[test]

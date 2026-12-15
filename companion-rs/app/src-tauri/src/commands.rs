@@ -283,20 +283,19 @@ impl<S: CredentialStore> Ctx<S> {
     }
 
     pub fn set_setting(&self, key: &str, value: &Value) -> Result<Done, String> {
-        let (setting, checked) = settings::validate(key, value).map_err(|e| e.to_string())?;
-        match setting.place {
-            Place::Autostart => {
-                let on = matches!(checked, settings::Checked::Bool(true));
-                self.controls
-                    .set_autostart(on)
-                    .map_err(|e| format!("couldn't change the start-with-Windows setting: {e}"))?;
-            }
-            Place::Config { .. } => {
-                let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-                settings::write_config(&self.dir, setting, &checked).map_err(|e| e.to_string())?;
-                self.controls.restart_if_running();
-            }
+        let changes = settings::validate_change(key, value).map_err(|e| e.to_string())?;
+        if let [(setting, checked)] = changes.as_slice()
+            && setting.place == Place::Autostart
+        {
+            let on = *checked == settings::Checked::Bool(true);
+            self.controls
+                .set_autostart(on)
+                .map_err(|e| format!("couldn't change the start-with-Windows setting: {e}"))?;
+            return Ok(DONE);
         }
+        let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
+        settings::write_config(&self.dir, &changes).map_err(|e| e.to_string())?;
+        self.controls.restart_if_running();
         Ok(DONE)
     }
 
@@ -604,6 +603,29 @@ mod tests {
             text
         );
         assert_eq!(c.settings().unwrap().0["board.host"], "5.6.7.8");
+    }
+
+    #[test]
+    fn the_board_page_saves_host_and_port_in_one_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = "[board]\nhost = \"1.2.3.4\"\ntls_port = 443\n";
+        std::fs::write(dir.path().join("config.toml"), file).unwrap();
+        let (c, fake) = ctx(dir.path());
+        let bad = json!({"host": "5.6.7.8", "tls_port": 0});
+        assert!(c.set_setting("board", &bad).is_err());
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("config.toml")).unwrap(),
+            file
+        );
+        assert_eq!(fake.restarts.load(Ordering::SeqCst), 0);
+        let good = json!({"host": "5.6.7.8", "tls_port": 444});
+        assert_eq!(c.set_setting("board", &good), Ok(DONE));
+        assert_eq!(fake.restarts.load(Ordering::SeqCst), 1, "one restart");
+        let s = c.settings().unwrap().0;
+        assert_eq!(
+            (&s["board.host"], &s["board.tls_port"]),
+            (&json!("5.6.7.8"), &json!(444))
+        );
     }
 
     #[test]

@@ -1,5 +1,5 @@
 //! Replace a file in one step: write a private temporary file beside it, then rename it over the
-//! target (paths.py `atomic_write_bytes`). A reader sees the old file or the new one, never half.
+//! target. A reader sees the old file or the new one, never half.
 //! The temporary file and the replacing rename come from `tempfile` (on Windows its `persist` is
 //! `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`, as `std::fs::rename` was).
 
@@ -117,7 +117,7 @@ fn persist_retrying(mut file: tempfile::NamedTempFile, path: &Path) -> io::Resul
     unreachable!("the loop returns on success and on the last failed try")
 }
 
-/// Refuses a path that is a link (net.py `refuse_link`): a symbolic link, or on Windows any
+/// Refuses a path that is a link: a symbolic link, or on Windows any
 /// other reparse point such as a junction. A path that does not exist is fine. For files the
 /// companion keeps next to config.toml, which someone else with write access to that folder could
 /// point somewhere else.

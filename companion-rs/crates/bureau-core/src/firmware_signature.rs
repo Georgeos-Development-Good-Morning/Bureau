@@ -1,5 +1,8 @@
-//! The signature on a board firmware image, checked by the companion before an image downloaded
-//! from GitHub goes anywhere near a board (docs/SECURITY.md, "Signed firmware updates").
+//! The signature on a board firmware image: what an image downloaded from GitHub must pass before
+//! it goes anywhere near a board (docs/SECURITY.md, "Signed firmware updates").
+//!
+//! Nothing calls it today: the companion downloads no firmware. It is kept for the firmware offer;
+//! the download that used it (`updates::download_image`) was last in commit 988a5e3.
 //!
 //! The format is ESP-IDF's Secure Boot V2 RSA one, as `espsecure sign_data --version 2` writes it
 //! and `esp_ota_end()` reads it on a board running the signed-update profile

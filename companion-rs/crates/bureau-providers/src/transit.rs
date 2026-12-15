@@ -1,5 +1,5 @@
-//! Transit departures from the Transit app's API (transitapp.com), on a small call budget
-//! (transit_app.py). Another source for the board's Transit tab, for people with a Transit API
+//! Transit departures from the Transit app's API (transitapp.com), on a small call budget.
+//! Another source for the board's Transit tab, for people with a Transit API
 //! key instead of an STM one. A free key comes with a monthly quota (1,500 calls), far too few
 //! to ask once a minute, so this source spends calls carefully:
 //!
@@ -113,7 +113,7 @@ impl TransitAppConfig {
         notes: &mut Vec<String>,
     ) -> Self {
         if key.is_empty() {
-            notes.push("[transit_app] is set but there is no key; set $BUREAU_TRANSIT_KEY or store `transit-app-api-key` in the keychain".into());
+            notes.push("[transit_app] is set but there is no key; save one on the Keys & tokens page of Bureau's settings, or set $BUREAU_TRANSIT_KEY".into());
         }
         Self {
             api_key: key,
@@ -498,7 +498,7 @@ impl TransitFeed {
     }
 }
 
-/// feeds.py PROVIDER_TIMEOUT_S: a read has its own 20 s limit per request, this is for the feed.
+/// Each request has its own 20 s limit; this is for the whole read.
 const FEED_TIMEOUT: Duration = Duration::from_secs(90);
 
 impl Feed for TransitFeed {

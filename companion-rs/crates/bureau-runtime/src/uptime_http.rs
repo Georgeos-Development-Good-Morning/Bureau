@@ -1,4 +1,4 @@
-//! The door to the websites of the Agenda tab's uptime list (uptime.py `check`): a
+//! The door to the websites of the Agenda tab's uptime list: a
 //! `bureau_providers::uptime::Probe` over reqwest.
 //!
 //! These are the user's own sites, on any host, so unlike the services' door (`web_http.rs`) it
@@ -33,7 +33,6 @@ use url::{Host, Url};
 use crate::http_exchange::build_pinned_client;
 
 const USER_AGENT: &str = "bureau-uptime";
-/// uptime.py / net.py `_MAX_REDIRECTS`.
 const MAX_REDIRECTS: usize = 5;
 
 /// What a name lookup answers: the addresses, in the order given.
@@ -290,7 +289,7 @@ async fn attempt(door: &Door, url: &str) -> State {
     classify(Failure::BadReply)
 }
 
-/// What a reqwest error means for the check (uptime.py `classify`): found by walking the error's
+/// What a reqwest error means for the check: found by walking the error's
 /// causes for the I/O error kind, a TLS error, or the words of a name lookup failure.
 fn failure_of(e: &reqwest::Error) -> Failure {
     if e.is_timeout() {

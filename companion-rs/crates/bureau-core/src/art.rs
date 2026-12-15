@@ -1,4 +1,4 @@
-//! Album art for the board, sent as a binary WebSocket frame, and its accent colour (art.py).
+//! Album art for the board, sent as a binary WebSocket frame, and its accent colour.
 //!
 //! The board is too slow to decode a JPEG comfortably, so the companion crops the cover square,
 //! shrinks it and sends raw RGB565 (PROTOCOL.md "Binary frames"). The decode is the `image`
@@ -371,7 +371,7 @@ fn open(bytes: &[u8]) -> Result<(impl ImageDecoder + '_, u32, u32), Refusal> {
     let reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|_| Refusal::NotACover)?;
-    // Only the common cover formats go through a decoder (art.py COVER_FORMATS).
+    // Only the common cover formats go through a decoder.
     if !matches!(
         reader.format(),
         Some(

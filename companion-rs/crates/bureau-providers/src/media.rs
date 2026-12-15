@@ -65,7 +65,7 @@ pub struct NowPlaying {
 }
 
 impl NowPlaying {
-    /// base.py `NowPlaying.to_payload`.
+    /// The `media` message's data.
     pub fn to_payload(&self) -> Payload {
         // The computer's volume is known with or without a track.
         let mut sound = Payload::new();
@@ -175,8 +175,8 @@ impl MediaState {
     }
 }
 
-/// What the board was last given about the track, as the lyrics feed needs it (feeds.py
-/// `MediaFeed.sent`, `.sent_at`, `.album`): the position was true at `at`.
+/// What the board was last given about the track, as the lyrics feed needs it:
+/// the position was true at `at`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SentMedia {
     pub title: Option<String>,
@@ -207,7 +207,7 @@ impl MediaSent {
     }
 }
 
-/// Now playing, sent when it changes, with the track's cover after it (feeds.py `MediaFeed`).
+/// Now playing, sent when it changes, with the track's cover after it.
 pub struct MediaFeed {
     caps: Vec<&'static str>,
     now: Poller<NowPlaying>,

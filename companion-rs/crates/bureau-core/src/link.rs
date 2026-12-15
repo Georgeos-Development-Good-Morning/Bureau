@@ -62,6 +62,9 @@ pub enum LinkError {
     /// else than `welcome`, or nothing in time).
     #[error("{0}")]
     Lost(String),
+    /// The board hung up during the sign-in.
+    #[error("the board closed the connection")]
+    Closed,
     #[error("the board didn't answer within {} s", CONNECT_TIMEOUT.as_secs())]
     Timeout,
     #[error("couldn't reach the board: {0}")]
@@ -100,6 +103,7 @@ impl LinkError {
             | LinkError::Refused(_) => Remedy::Pair,
             LinkError::Busy { .. } => Remedy::Wait,
             LinkError::Lost(_)
+            | LinkError::Closed
             | LinkError::Timeout
             | LinkError::Unreachable(_)
             | LinkError::AnswerTimeout(_)
@@ -296,10 +300,9 @@ impl BoardLink {
             capabilities: &[],
             yield_: true,
         });
-        let closed = || LinkError::Lost("the board closed the connection".into());
         ws.send(Ws::text(frame.encode()))
             .await
-            .map_err(|_| closed())?;
+            .map_err(|_| LinkError::Closed)?;
         let deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
         let text = loop {
             match tokio::time::timeout_at(deadline, ws.next()).await {
@@ -310,7 +313,7 @@ impl BoardLink {
                         "protocol error: the board answered hello with a binary frame".into(),
                     ));
                 }
-                Ok(Some(Ok(_)) | None) => return Err(closed()),
+                Ok(Some(Ok(_)) | None) => return Err(LinkError::Closed),
                 Ok(Some(Err(e))) => return Err(LinkError::Broken(e.to_string())),
                 Err(_) => {
                     return Err(LinkError::Lost(format!(
@@ -441,7 +444,6 @@ mod tests {
         BoardConfig {
             host: "127.0.0.1".into(),
             tls_port: port,
-            ..BoardConfig::default()
         }
     }
 
@@ -740,7 +742,7 @@ mod tests {
         let s = answering(None).await;
         let e = hello_to(&s).await.unwrap_err();
         assert!(
-            matches!(e, LinkError::Lost(_) | LinkError::Broken(_)),
+            matches!(e, LinkError::Closed | LinkError::Broken(_)),
             "{e:?}"
         );
         assert_eq!(e.remedy(), Remedy::Retry);

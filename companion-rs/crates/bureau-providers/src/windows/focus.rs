@@ -1,4 +1,4 @@
-//! Window focus through the Windows API (window_focus.py): the foreground window, the windows
+//! Window focus through the Windows API: the foreground window, the windows
 //! of some processes, and bringing one to the front. The deciding logic is in `crate::focus`.
 //!
 //! Process ids come from a file the companion distrusts (and ultimately from nothing the board

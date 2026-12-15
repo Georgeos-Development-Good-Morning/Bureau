@@ -18,6 +18,11 @@ call) is tried again for about 10 seconds (`replace_file.nsh`). If it stays lock
 with exit code 6, says which file, and after `/UPDATE=1` starts the installed Bureau again.
 `bureau-cli.exe` is replaced first, so stopping there leaves the old version whole.
 
+Exit codes: 0 done, 1 the migration stopped, 3 a running Bureau did not close, 4 the install folder
+was refused (not a local absolute path, or outside your user folder in silent mode; `bureau
+self-update` explains this one), 5 run as administrator, 6 a program file stayed in use, 21 a Python
+install it does not trust.
+
 All decisions are in `bureau-cli` (`installer.rs`, `bureau_core::migrate`), tested without
 running any installer; `bureau.nsi` only calls them:
 

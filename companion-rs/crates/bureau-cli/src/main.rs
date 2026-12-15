@@ -232,6 +232,9 @@ async fn real_main() -> std::process::ExitCode {
                     undo: remove,
                     path: &path,
                     spool: &spool,
+                    omp: bureau_cli::omp_setup::is_installed(
+                        &bureau_cli::omp_setup::extensions_dir(),
+                    ),
                     now: board_info::unix_now(),
                     hook_cmd: &hook_cmd,
                     status_cmd: &status_cmd,
@@ -517,9 +520,7 @@ async fn probe(board: &BoardLink) -> std::process::ExitCode {
         computer: &computer,
     };
     let said = BoardLink::hello_once(&mut ws, &creds, &who).await;
-    if !matches!(&said, Err(LinkError::Lost(m)) if m == "the board closed the connection")
-        && !matches!(&said, Err(LinkError::Broken(_)))
-    {
+    if !matches!(&said, Err(LinkError::Closed | LinkError::Broken(_))) {
         close(&mut ws).await;
     }
     match said {
@@ -541,4 +542,77 @@ async fn probe(board: &BoardLink) -> std::process::ExitCode {
         }
     }
     std::process::ExitCode::SUCCESS
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::Path;
+
+    /// The command each "bureau <command>" in `text` names, wherever the text tells someone to
+    /// run one.
+    fn named(text: &str) -> Vec<&str> {
+        let runs = [
+            "`bureau ",
+            "`bureau-cli ",
+            "run bureau-cli ",
+            "run: bureau ",
+        ];
+        runs.iter()
+            .flat_map(|run| text.split(run).skip(1))
+            .map(|rest| {
+                let end = rest.find(|c: char| !(c.is_ascii_lowercase() || c == '-'));
+                &rest[..end.unwrap_or(rest.len())]
+            })
+            .filter(|word| !word.is_empty() && !word.starts_with('-'))
+            .collect()
+    }
+
+    fn read_all(dir: &Path, out: &mut Vec<(std::path::PathBuf, String)>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                read_all(&path, out);
+            } else if let Ok(text) = std::fs::read_to_string(&path) {
+                out.push((path, text));
+            }
+        }
+    }
+
+    /// Every command a message, the settings window or the example config tells someone to run
+    /// exists. (Comments are read too: they should name real commands as well.)
+    #[test]
+    fn every_command_the_texts_name_exists() {
+        use clap::CommandFactory;
+        let mut known: Vec<String> = Cli::command()
+            .get_subcommands()
+            .map(|c| c.get_name().to_string())
+            .collect();
+        // What the installer runs (`bureau_cli::installer`), not in the help.
+        known.extend(["migrate", "rollback", "stop-app", "shortcut"].map(String::from));
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = Vec::new();
+        for dir in [
+            "bureau-cli",
+            "bureau-core",
+            "bureau-providers",
+            "bureau-runtime",
+        ] {
+            read_all(&root.join("crates").join(dir).join("src"), &mut files);
+        }
+        read_all(&root.join("app/src-tauri/src"), &mut files);
+        read_all(&root.join("app/dist"), &mut files);
+        let mut seen = 0;
+        let mut wrong = Vec::new();
+        for (path, text) in &files {
+            for name in named(text) {
+                seen += 1;
+                if !known.iter().any(|k| k == name) {
+                    wrong.push(format!("{}: bureau {name}", path.display()));
+                }
+            }
+        }
+        assert!(seen > 100, "{seen}: the texts were not found");
+        assert!(wrong.is_empty(), "{wrong:#?}");
+    }
 }

@@ -1,4 +1,4 @@
-//! Send new firmware to the board over Wi-Fi (ota.py): the same three-step conversation, none of
+//! Send new firmware to the board over Wi-Fi: the same three-step conversation, none of
 //! which holds a connection open while someone decides.
 //!
 //! 1. `POST /update/request` says who is asking and which version; the board puts "Allow?" on

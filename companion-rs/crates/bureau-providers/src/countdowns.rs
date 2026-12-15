@@ -1,4 +1,4 @@
-//! Countdowns: days until upcoming events, from calendar feeds and the config (countdowns.py).
+//! Countdowns: days until upcoming events, from calendar feeds and the config.
 //!
 //! Events come from two places:
 //!
@@ -34,12 +34,12 @@ pub const FETCH_PERIOD_S: f64 = 30.0 * 60.0;
 pub const RETRY_S: f64 = 60.0;
 /// ...up to the normal period.
 pub const RETRY_CAP_S: f64 = FETCH_PERIOD_S;
-/// net.py `MAX_BYTES`: nothing the companion fetches is legitimately bigger.
+/// Nothing the companion fetches is legitimately bigger.
 pub const MAX_BYTES: usize = 10 * 1024 * 1024;
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
-/// feeds.py COUNTDOWNS_PERIOD_S: every reading is sent, changed or not.
+/// Every reading is sent, changed or not.
 pub const PERIOD: Duration = Duration::from_secs(600);
-/// feeds.py PROVIDER_TIMEOUT_S (each request has its own 20 s limit; several feeds in a row).
+/// Each request has its own 20 s limit; this is for several feeds in a row.
 const FEED_TIMEOUT: Duration = Duration::from_secs(90);
 /// How far ahead to look, unless config.toml says.
 pub const DEFAULT_DAYS: i64 = 90;
@@ -66,7 +66,7 @@ impl Default for CountdownConfig {
 }
 
 /// A date as config.toml gives it: a TOML date (or date-time, of which the date counts), or text
-/// `2026-12-15` (config.py: `date.fromisoformat`).
+/// `2026-12-15`.
 fn config_date(value: &toml::Value) -> Option<Date> {
     match value {
         toml::Value::Datetime(dt) => {
@@ -215,21 +215,17 @@ fn start_date(tzid: Option<&str>, value: &str, zone: &TimeZone) -> Option<Date> 
     Some(when.date()) // unknown zone: treat as local time
 }
 
-/// The next date of a yearly event that began on `start`, from `today` on.
+/// The next date of a yearly event that began on `start`, from `today` on. One on 29 February
+/// falls on 1 March in a common year.
 fn next_yearly(start: Date, today: Date) -> Date {
-    let on_year = |year: i16| start.with().year(year).build().ok();
-    let rolled = on_year(today.year()).and_then(|d| {
-        if d < today {
-            on_year(today.year().checked_add(1)?)
-        } else {
-            Some(d)
-        }
-    });
-    rolled.unwrap_or_else(|| {
-        // 29 February in a non-leap year
-        let year = today.year() + i16::from((today.month(), today.day()) > (2, 28));
-        Date::new(year, 3, 1).unwrap_or(today)
-    })
+    let in_year = |year: i16| {
+        let same_day = start.with().year(year).build();
+        same_day.or_else(|_| Date::new(year, 3, 1)).ok()
+    };
+    let this_year = in_year(today.year()).filter(|d| *d >= today);
+    this_year
+        .or_else(|| in_year(today.year().checked_add(1)?))
+        .unwrap_or(today)
 }
 
 struct Event {
@@ -675,6 +671,15 @@ END:VCALENDAR\r
             parse(leap, d(2028, 3, 10)),
             [("Leap".to_string(), d(2029, 3, 1))]
         );
+        // on that 1 March it is today, and after it the next one may be a real 29 February
+        assert_eq!(
+            parse(leap, d(2027, 3, 1)),
+            [("Leap".to_string(), d(2027, 3, 1))]
+        );
+        assert_eq!(
+            parse(leap, d(2027, 3, 2)),
+            [("Leap".to_string(), d(2028, 2, 29))]
+        );
         // a yearly date later this year stays this year's
         let birthday = "BEGIN:VEVENT\nSUMMARY:B\nDTSTART;VALUE=DATE:19800601\nRRULE:FREQ=YEARLY;INTERVAL=1\nEND:VEVENT\n";
         assert_eq!(
@@ -770,7 +775,7 @@ END:VCALENDAR\r
 
     #[test]
     fn a_feed_is_fetched_on_the_first_read_whatever_the_uptime() {
-        // Regression (feeds.py): the cache started at "fetched at monotonic 0.0", so a machine
+        // Regression: the cache started at "fetched at monotonic 0.0", so a machine
         // booted less than 30 minutes ago showed no calendar events for half an hour.
         for boot in [0.0, 5.0, 1799.0, 1.0e6] {
             let (c, web, clock) = source(&["https://x/cal.ics"], vec![]);
