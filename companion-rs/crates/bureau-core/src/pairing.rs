@@ -15,6 +15,7 @@ use futures_util::{SinkExt, StreamExt};
 use rustls::pki_types::CertificateDer;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
+use crate::credentials::Credentials;
 use crate::keyring::{CredentialStore, Keyring};
 use crate::link::{self, LinkError};
 use crate::lock::InstanceLock;
@@ -228,6 +229,39 @@ fn seal_legacy<S: CredentialStore>(
         (false, None) => ("plaintext", String::new()),
     };
     store_record(keyring, &old.token, transport, &digest).map_err(prepare)
+}
+
+/// After a sign-in with `used`: a bare token (saved before the board had TLS) that is still the
+/// saved one gets the record every new pairing has, bound to the certificate the board has just
+/// proven and accepted it under. From then on it can't go out under another certificate. Nobody
+/// is locked out: the pair that is bound is the pair that worked. True if it was bound now.
+pub fn bind_legacy<S: CredentialStore>(
+    dir: &Path,
+    used: &Credentials,
+    keyring: &Keyring<S>,
+) -> Result<bool, SaveError> {
+    let prepare = |e: &dyn std::fmt::Display| SaveError::Prepare(e.to_string());
+    let is_bare = || -> std::io::Result<bool> {
+        let raw = keyring.get(SECRETS[0].keyring_user)?.unwrap_or_default();
+        Ok(parse_board_credential(&raw)
+            .is_ok_and(|c| c.transport == Transport::Legacy && c.token == used.token))
+    };
+    if !is_bare().map_err(|e| prepare(&e))? {
+        return Ok(false);
+    }
+    let _lock = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
+        Ok(Some(lock)) => lock,
+        Ok(None) => return Err(SaveError::Busy),
+        Err(e) => return Err(prepare(&e)),
+    };
+    // Looked at again under the lock: a pairing may have replaced both.
+    let pin = load_cert(dir).map_err(|e| prepare(&e))?;
+    if pin.is_none_or(|(_, der)| der != used.pin) || !is_bare().map_err(|e| prepare(&e))? {
+        return Ok(false);
+    }
+    store_record(keyring, &used.token, "tls", &sha256_hex(&used.pin))
+        .map_err(|e| SaveError::Keychain(e.to_string()))?;
+    Ok(true)
 }
 
 /// Saves the pairing: the certificate next to config.toml first, then the keychain record
@@ -652,6 +686,34 @@ mod tests {
             "the old token is now bound to the old pin"
         );
         assert_eq!(load_cert(dir.path()).unwrap().unwrap().1, old);
+    }
+
+    #[test]
+    fn a_bare_token_is_bound_to_the_certificate_it_signed_in_under() {
+        let dir = tempfile::tempdir().unwrap();
+        let (mine, other) = (fixture_cert("test"), fixture_cert("other"));
+        tls::save_cert(dir.path(), &mine).unwrap();
+        let probe = Arc::new(Probe::new(dir.path(), usize::MAX));
+        let save = |v: &str| probe.inner.write("bureau", "board-token", v).unwrap();
+        let used = |token: &str, pin: &CertificateDer<'static>| Credentials {
+            token: Token::new(token),
+            pin: pin.clone(),
+        };
+        save("old-bare-token");
+        // Another token (a variable's) or another certificate signed in: nothing is known of
+        // the saved pair, so it stays as it is.
+        for u in [used("env-token", &mine), used("old-bare-token", &other)] {
+            assert!(!bind_legacy(dir.path(), &u, &ring(&probe)).unwrap());
+            assert_eq!(stored(&probe).as_deref(), Some("old-bare-token"));
+        }
+        let worked = used("old-bare-token", &mine);
+        assert!(bind_legacy(dir.path(), &worked, &ring(&probe)).unwrap());
+        let raw = stored(&probe).unwrap();
+        let again = resolve(Some(&raw), Some(mine.clone()), None).unwrap();
+        assert_eq!(again.token.expose(), "old-bare-token", "it still signs in");
+        assert!(resolve(Some(&raw), Some(other), None).is_err(), "now bound");
+        // Once is enough.
+        assert!(!bind_legacy(dir.path(), &worked, &ring(&probe)).unwrap());
     }
 
     #[test]

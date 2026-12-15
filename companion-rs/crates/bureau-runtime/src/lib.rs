@@ -219,7 +219,7 @@ where
         integrations: integrations.clone(),
     };
     let telemetry = Arc::new(Telemetry::default());
-    let lock = match InstanceLock::acquire(&dir.join(LOCK_NAME)) {
+    let lock = match InstanceLock::acquire_to_run(&dir.join(LOCK_NAME)) {
         Ok(Some(l)) => l,
         Ok(None) => {
             report.set(Status::Stopped(Stopped::AlreadyRunning));

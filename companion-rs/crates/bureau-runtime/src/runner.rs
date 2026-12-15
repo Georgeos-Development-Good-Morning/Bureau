@@ -155,6 +155,7 @@ async fn run_loop(
             // Its own task, so a panic in a session is a crash to log and retry, not the end.
             let token = creds.token.expose().to_string();
             let signed_in = report.clone();
+            let link = link.clone();
             let extras = parts
                 .extras
                 .with_telemetry(telemetry.clone())
@@ -162,6 +163,9 @@ async fn run_loop(
                     signed_in.set(Status::SignedIn {
                         firmware: w.firmware.clone(),
                     });
+                    // The keychain can block; nothing waits for this.
+                    let (link, creds) = (link.clone(), creds.clone());
+                    drop(tokio::task::spawn_blocking(move || link.signed_in(&creds)));
                 });
             let feeds = parts.feeds;
             let alive = alive.clone();

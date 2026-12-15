@@ -3,6 +3,7 @@
 use std::fs::{File, OpenOptions, TryLockError};
 use std::io::{self, Write};
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 pub const LOCK_NAME: &str = "companion.lock";
 
@@ -13,7 +14,24 @@ pub struct InstanceLock {
     _file: File, // the OS releases the lock when this closes
 }
 
+/// How long `acquire_to_run` goes on trying: far longer than a look takes.
+const LOOK: Duration = Duration::from_millis(500);
+
 impl InstanceLock {
+    /// `acquire` for a companion that is starting: `bureau doctor` finds out whether one runs by
+    /// taking this lock for a moment, which must not make a real start give up.
+    pub fn acquire_to_run(path: &Path) -> io::Result<Option<Self>> {
+        let deadline = Instant::now() + LOOK;
+        loop {
+            match Self::acquire(path)? {
+                None if Instant::now() < deadline => {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                answer => return Ok(answer),
+            }
+        }
+    }
+
     /// Some(lock) when this process now holds it; None when another companion does.
     pub fn acquire(path: &Path) -> io::Result<Option<Self>> {
         if let Some(parent) = path.parent() {
@@ -60,6 +78,21 @@ mod tests {
             InstanceLock::acquire(&path).unwrap().is_some(),
             "free again once released"
         );
+    }
+
+    #[test]
+    fn a_start_outlasts_a_look_but_not_a_running_companion() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join(LOCK_NAME);
+        let look = InstanceLock::acquire(&path).unwrap();
+        let doctor = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            drop(look);
+        });
+        let running = InstanceLock::acquire_to_run(&path).unwrap();
+        assert!(running.is_some());
+        doctor.join().unwrap();
+        assert!(InstanceLock::acquire_to_run(&path).unwrap().is_none());
     }
 
     /// single_instance.py locks one byte with `msvcrt.locking`, which is `LockFile(h, 0, 0, 1, 0)`.

@@ -15,6 +15,7 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message as Ws;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 
@@ -149,7 +150,7 @@ pub(crate) fn describe_busy(code: &str, by: &str) -> String {
     format!("{who} {verb} the board")
 }
 
-/// How long `hello_once` waits for the board's answer.
+/// How long the board may take to answer `hello`.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Who is asking, for a sign-in that only looks (`hello_once`).
@@ -163,6 +164,9 @@ pub struct Who<'a> {
 /// Where the token and certificate are read from, before every connection.
 type ReadCredentials = Arc<dyn Fn(&Path) -> Result<Credentials, LoadError> + Send + Sync>;
 
+/// What to do with credentials the board has just accepted (`pairing::bind_legacy`).
+type KeepCredentials = Arc<dyn Fn(&Path, &Credentials) + Send + Sync>;
+
 /// The board this computer was paired with: where it is, and how its credentials are read.
 #[derive(Clone)]
 pub struct BoardLink {
@@ -170,6 +174,7 @@ pub struct BoardLink {
     host: String,
     port: u16,
     read: ReadCredentials,
+    accepted: KeepCredentials,
 }
 
 impl std::fmt::Debug for BoardLink {
@@ -192,6 +197,7 @@ impl BoardLink {
             host: board.host.clone(),
             port: board.tls_port,
             read: Arc::new(credentials::load),
+            accepted: Arc::new(|dir, creds| bind(dir, creds, &crate::secrets::system())),
         }
     }
 
@@ -212,7 +218,10 @@ impl BoardLink {
     where
         S: CredentialStore + Send + Sync + 'static,
     {
+        let secrets = Arc::new(secrets);
+        let same = secrets.clone();
         self.read = Arc::new(move |dir| credentials::load_with(dir, &secrets));
+        self.accepted = Arc::new(move |dir, creds| bind(dir, creds, &same));
         self
     }
 
@@ -223,6 +232,7 @@ impl BoardLink {
             host: host.to_string(),
             port,
             read: Arc::new(move |_| Ok(creds.clone())),
+            accepted: Arc::new(|_, _| {}),
         }
     }
 
@@ -251,6 +261,12 @@ impl BoardLink {
             Ok(read) => Ok(read?),
             Err(_) => Err(LinkError::Keychain("the read was interrupted".into())),
         }
+    }
+
+    /// The board signed this computer in with `creds`: a token saved without a certificate is
+    /// bound to the one it was used with. Reads (and may write) the keychain, so it blocks.
+    pub fn signed_in(&self, creds: &Credentials) {
+        (self.accepted)(&self.dir, creds);
     }
 
     /// Whether this computer has usable credentials for the board (the settings window's
@@ -289,8 +305,7 @@ impl BoardLink {
         creds: &Credentials,
         who: &Who<'_>,
     ) -> Result<Welcome, LinkError> {
-        use futures_util::{SinkExt, StreamExt};
-        use tokio_tungstenite::tungstenite::Message as Ws;
+        use futures_util::SinkExt;
         let token = creds.token.expose();
         let frame = hello(&Hello {
             token,
@@ -303,33 +318,56 @@ impl BoardLink {
         ws.send(Ws::text(frame.encode()))
             .await
             .map_err(|_| LinkError::Closed)?;
-        let deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
-        let text = loop {
-            match tokio::time::timeout_at(deadline, ws.next()).await {
-                Ok(Some(Ok(Ws::Ping(_) | Ws::Pong(_)))) => {}
-                Ok(Some(Ok(Ws::Text(t)))) => break t.to_string(),
-                Ok(Some(Ok(Ws::Binary(_)))) => {
-                    return Err(LinkError::Lost(
-                        "protocol error: the board answered hello with a binary frame".into(),
-                    ));
-                }
-                Ok(Some(Ok(_)) | None) => return Err(LinkError::Closed),
-                Ok(Some(Err(e))) => return Err(LinkError::Broken(e.to_string())),
-                Err(_) => {
-                    return Err(LinkError::Lost(format!(
-                        "no answer to hello within {} s",
-                        HELLO_TIMEOUT.as_secs()
-                    )));
-                }
+        answer_to_hello(ws, token).await
+    }
+}
+
+/// `pairing::bind_legacy`, with what went wrong in the log: the old record keeps working, so it
+/// is tried again at the next sign-in.
+fn bind<S: CredentialStore>(dir: &Path, creds: &Credentials, secrets: &Secrets<S>) {
+    let Some(keyring) = secrets.keyring() else {
+        return;
+    };
+    match crate::pairing::bind_legacy(dir, creds, keyring) {
+        Ok(true) => tracing::info!("the saved token is now bound to the board's certificate"),
+        Ok(false) => {}
+        Err(e) => tracing::debug!("the saved token was not bound to its certificate: {e}"),
+    }
+}
+
+/// What the board says to a `hello` just sent: the one reading of it, for `hello_once` and the
+/// session.
+pub(crate) async fn answer_to_hello<S>(ws: &mut S, token: &str) -> Result<Welcome, LinkError>
+where
+    S: futures_util::Stream<Item = Result<Ws, tokio_tungstenite::tungstenite::Error>> + Unpin,
+{
+    use futures_util::StreamExt;
+    let deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
+    let text = loop {
+        match tokio::time::timeout_at(deadline, ws.next()).await {
+            Ok(Some(Ok(Ws::Ping(_) | Ws::Pong(_)))) => {}
+            Ok(Some(Ok(Ws::Text(t)))) => break t.to_string(),
+            Ok(Some(Ok(Ws::Binary(_)))) => {
+                return Err(LinkError::Lost(
+                    "protocol error: the board answered hello with a binary frame".into(),
+                ));
             }
-        };
-        match Message::decode(&text).map(|m| classify_reply(&m, &[token])) {
-            Ok(Reply::Welcome(w)) => Ok(w),
-            Ok(Reply::Busy { code, by }) => Err(LinkError::Busy { code, by }),
-            Ok(Reply::Refused { code }) => Err(LinkError::Refused(code)),
-            Ok(Reply::Unexpected(t)) => Err(LinkError::Lost(format!("expected welcome, got {t}"))),
-            Err(e) => Err(LinkError::Lost(format!("bad answer: {e}"))),
+            Ok(Some(Ok(_)) | None) => return Err(LinkError::Closed),
+            Ok(Some(Err(e))) => return Err(LinkError::Broken(e.to_string())),
+            Err(_) => {
+                return Err(LinkError::Lost(format!(
+                    "no answer to hello within {} s",
+                    HELLO_TIMEOUT.as_secs()
+                )));
+            }
         }
+    };
+    match Message::decode(&text).map(|m| classify_reply(&m, &[token])) {
+        Ok(Reply::Welcome(w)) => Ok(w),
+        Ok(Reply::Busy { code, by }) => Err(LinkError::Busy { code, by }),
+        Ok(Reply::Refused { code }) => Err(LinkError::Refused(code)),
+        Ok(Reply::Unexpected(t)) => Err(LinkError::Lost(format!("expected welcome, got {t}"))),
+        Err(e) => Err(LinkError::Lost(format!("bad answer: {e}"))),
     }
 }
 
@@ -420,7 +458,6 @@ mod tests {
     use crate::tls::{save_cert, sha256_hex};
     use futures_util::{SinkExt, StreamExt};
     use rustls::pki_types::CertificateDer;
-    use tokio_tungstenite::tungstenite::Message as Ws;
 
     fn creds() -> Credentials {
         Credentials {

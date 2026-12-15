@@ -13,7 +13,6 @@ use tokio_tungstenite::tungstenite::Message as Ws;
 use crate::feed::{FeedSet, Outgoing, log_troubles};
 use crate::protocol::{MAX_TEXT_FRAME, Message, Reply, Welcome, classify_reply, screen_change};
 
-pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// A WebSocket ping every 20 s, and the board is lost when nothing at all (a pong included) has
 /// arrived for 40 s: Python websockets' ping_interval and ping_timeout (20 and 20).
 pub const PING_EVERY: Duration = Duration::from_secs(20);
@@ -54,7 +53,7 @@ pub struct SessionResult {
     pub welcome: Option<Welcome>,
 }
 
-use crate::link::describe_busy;
+use crate::link::{LinkError, answer_to_hello, describe_busy};
 
 async fn send<S>(ws: &mut S, frame: Ws) -> Result<(), String>
 where
@@ -214,29 +213,15 @@ where
     if let Err(e) = send(&mut ws, Ws::text(hello.encode())).await {
         return not_signed_in(End::Lost(e));
     }
-    let deadline = tokio::time::Instant::now() + HELLO_TIMEOUT;
-    let first = loop {
-        match tokio::time::timeout_at(deadline, ws.next()).await {
-            Ok(Some(Ok(Ws::Ping(_) | Ws::Pong(_)))) => {}
-            Ok(Some(Ok(Ws::Text(t)))) => break t.to_string(),
-            Ok(Some(Ok(Ws::Binary(_)))) => {
-                return not_signed_in(End::Lost("expected welcome, got a binary frame".into()));
-            }
-            Ok(Some(Ok(_))) | Ok(None) => {
-                return not_signed_in(End::Lost("the board closed the connection".into()));
-            }
-            Ok(Some(Err(e))) => return not_signed_in(End::Lost(e.to_string())),
-            Err(_) => return not_signed_in(End::Lost("no answer to hello within 5 s".into())),
+    let welcome = match answer_to_hello(&mut ws, token).await {
+        Ok(w) => w,
+        Err(e) => {
+            return not_signed_in(match e {
+                LinkError::Busy { .. } => End::Busy(e.to_string()),
+                LinkError::Refused(code) => End::Refused(code),
+                other => End::Lost(other.to_string()),
+            });
         }
-    };
-    let welcome = match Message::decode(&first).map(|m| classify_reply(&m, &[token])) {
-        Ok(Reply::Welcome(w)) => w,
-        Ok(Reply::Busy { code, by }) => return not_signed_in(End::Busy(describe_busy(&code, &by))),
-        Ok(Reply::Refused { code }) => return not_signed_in(End::Refused(code)),
-        Ok(Reply::Unexpected(t)) => {
-            return not_signed_in(End::Lost(format!("expected welcome, got {t}")));
-        }
-        Err(e) => return not_signed_in(End::Lost(e.to_string())),
     };
     tracing::info!(
         "connected to board (firmware {})",

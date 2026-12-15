@@ -561,35 +561,8 @@ fn lock_state(path: Option<&Path>) -> io::Result<StateLock> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".lock");
     let lock = path.with_file_name(name);
-    if let Some(dir) = lock.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    atomic::refuse_link(&lock)?;
-    let file = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open(&lock)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::Error::other("invalid Transit budget lock"));
-    }
-    let deadline = std::time::Instant::now() + LOCK_WAIT;
-    loop {
-        match file.try_lock() {
-            Ok(()) => return Ok(StateLock(Some(file))),
-            Err(std::fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            Err(std::fs::TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "the Transit budget file is busy",
-                ));
-            }
-            Err(std::fs::TryLockError::Error(e)) => return Err(e),
-        }
-    }
+    atomic::lock_file(&lock, LOCK_WAIT, "the Transit budget file is busy")
+        .map(|file| StateLock(Some(file)))
 }
 
 /// Why a refresh gave nothing.
