@@ -10,9 +10,10 @@ use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
 pub const ART_SIZE: u16 = 200; // for boards that don't say how big they take
 pub const ART_SIZE_LARGE: u16 = 352; // the Music page's artwork size
-pub const MAX_PIXELS: u64 = 25_000_000;
-/// Longest side and widest aspect ratio taken. Python's art.py has only `MAX_PIXELS`; these
-/// are a deliberate difference: no real cover is 64:1 or over 16384 px on a side.
+/// Most pixels decoded: 4000 x 4000. Streaming apps and browsers send 300 to 640 px, shops sell
+/// 1400 to 3000, and a scan in a local file is the largest seen. A bigger one shows no cover.
+pub const MAX_PIXELS: u64 = 16_000_000;
+/// Longest side and widest aspect ratio taken: no real cover is 64:1 or over 16384 px on a side.
 pub const MAX_SIDE: u32 = 16_384;
 pub const MAX_ASPECT: u32 = 64;
 pub const MAX_COVER_BYTES: usize = 16 << 20;
@@ -396,6 +397,12 @@ fn open(bytes: &[u8]) -> Result<(impl ImageDecoder + '_, u32, u32), Refusal> {
     Ok((decoder, w, h))
 }
 
+/// How many pixels a decode of this cover would cost, from its header; None for one we refuse.
+pub fn pixels(bytes: &[u8]) -> Option<u64> {
+    let (_, w, h) = open(bytes).ok()?;
+    Some(u64::from(w) * u64::from(h))
+}
+
 fn decode(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
     let (mut decoder, w, h) = open(bytes).ok()?;
     let mut limits = Limits::default();
@@ -409,10 +416,10 @@ fn decode(bytes: &[u8]) -> Option<(Vec<u8>, usize, usize)> {
 /// what isn't an image we take.
 ///
 /// Bounds, because the bytes come from whatever app is playing: at most `MAX_COVER_BYTES`
-/// (16 MiB) of input; a header that claims more than `MAX_PIXELS` (25 Mpx, so 100 MB of RGBA
+/// (16 MiB) of input; a header that claims more than `MAX_PIXELS` (16 Mpx, so 64 MB of RGBA
 /// at most) is refused before any pixel is decoded; the decoder may allocate at most 256 MiB;
 /// a side over 16384 px or an aspect ratio over 64:1 is refused too; the resize reads only the rows of the crop window, so its memory is proportional to the output size and the crop (at most 352 x 352 output). Time is
-/// the decode of at most 25 Mpx (about a second or two), run on the feed's own thread.
+/// the decode of at most 16 Mpx (about a second), run on the feed's own thread.
 pub fn process(image: &[u8], size: u16, want_frame: bool) -> Processed {
     let Some((rgb, w, h)) = decode(image) else {
         return Processed {

@@ -338,6 +338,29 @@ fn a_stale_feed_is_never_shown_as_nothing_coming() {
     );
 }
 
+#[test]
+fn a_feed_from_the_future_is_refused_and_a_clock_a_little_off_is_not() {
+    let (stm, web, clock) = rig(false, vec![stop("52552", "24", "Home")]);
+    *web.trips.lock().unwrap() = Ok(feed(vec![("24", vec![])], Some(NOW as u64 + 3600)));
+    assert!(stm.read().is_empty(), "it would never grow stale");
+    clock.advance(200.0);
+    *web.trips.lock().unwrap() = Ok(feed(vec![("24", vec![])], Some(clock.now() as u64 + 60)));
+    assert!(stm.read().contains_key("departures"));
+}
+
+#[test]
+fn a_feed_with_far_too_many_times_for_a_stop_is_refused() {
+    let trip = || ("24", vec![stu("52552", at(5.0), false); 1000]);
+    let trips = crate::gtfs::MAX_KEPT / 1000;
+    let full = feed((0..trips).map(|_| trip()).collect(), Some(NOW as u64));
+    assert!(read_feed(&full, &only_52552).is_ok());
+    let over = feed((0..=trips).map(|_| trip()).collect(), Some(NOW as u64));
+    assert_eq!(
+        read_feed(&over, &only_52552).unwrap_err(),
+        crate::gtfs::FeedError::TooManyStopTimes
+    );
+}
+
 /// A top-level `entity` field (number 2) holding `body`.
 fn raw_entity(body: &[u8]) -> Vec<u8> {
     let mut out = vec![0x12];

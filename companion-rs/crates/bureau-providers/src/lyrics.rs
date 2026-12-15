@@ -45,11 +45,13 @@ pub const MAX_TRACKS: usize = 200;
 pub const MISS_TTL_S: f64 = 7.0 * 86400.0;
 /// ...and found lyrics are refreshed this often (they get corrected upstream).
 pub const FOUND_TTL_S: f64 = 90.0 * 86400.0;
-/// Lines per track.
-pub const MAX_LINES: usize = 600;
+/// Lines per track (a long song has 150).
+pub const MAX_LINES: usize = 400;
 /// Per lyric line kept (the board cuts it again to what it shows).
 pub const MAX_LINE_BYTES: usize = 200;
-pub const MAX_CACHE_BYTES: usize = 2 * MAX_TRACKS * MAX_LINES * (MAX_LINE_BYTES + 32);
+/// The cache file: 200 ordinary tracks are well under 1 MB. Over this the least recently used
+/// tracks go too, and a file that is already bigger is not read: the next save replaces it.
+pub const MAX_CACHE_BYTES: usize = 2 * 1024 * 1024;
 /// A lrclib reply is a few KB; this is generous.
 pub const MAX_REPLY_BYTES: usize = 512 * 1024;
 /// A search hit this far from the track's length is another recording.
@@ -191,7 +193,9 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
         let mut stamps = Vec::new();
         let mut pos = 0;
         while let Some((seconds, end)) = stamp(b, pos, b'[', b']') {
-            stamps.push(seconds);
+            if stamps.len() < MAX_LINES {
+                stamps.push(seconds);
+            }
             pos = end;
         }
         if stamps.is_empty() {
@@ -211,10 +215,14 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
         }
         let shown = printable(&words, usize::MAX);
         let line = clip_utf8(shown.trim(), MAX_LINE_BYTES).to_string();
+        if out.len() > 4 * MAX_LINES {
+            break; // no song: a reply made to be large
+        }
         out.extend(stamps.iter().map(|s| ((s - offset).max(0.0), line.clone())));
     }
     out.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     out.truncate(MAX_LINES);
+    out.shrink_to_fit();
     out
 }
 
@@ -242,6 +250,20 @@ struct Item {
     used: f64,
     /// None: no synced lyrics.
     lines: Option<Vec<Line>>,
+}
+
+impl Item {
+    fn json(&self) -> Value {
+        let lines = self.lines.as_ref().map_or(Value::Null, |l| {
+            Value::Array(l.iter().map(|(t, s)| json!([t, s])).collect())
+        });
+        json!({"at": self.at, "used": self.used, "lines": lines})
+    }
+
+    /// What it takes in the file, with its key and the `:` and `,`.
+    fn bytes(&self, key: &str) -> usize {
+        json!(key).to_string().len() + self.json().to_string().len() + 2
+    }
 }
 
 /// track key -> lines (or None: no synced lyrics). `get` returns (known, lines).
@@ -375,21 +397,16 @@ impl LyricsStore {
             Some(slot) => slot.1 = item,
             None => items.push((key.to_string(), item)),
         }
-        if items.len() > MAX_TRACKS {
+        let mut bytes: usize = items.iter().map(|(k, i)| i.bytes(k)).sum();
+        while items.len() > MAX_TRACKS || bytes > MAX_CACHE_BYTES - 64 {
             // The least recently used go first (ties: the older entry).
-            let mut order: Vec<usize> = (0..items.len()).collect();
-            order.sort_by(|a, b| {
-                items[*a]
-                    .1
-                    .used
-                    .partial_cmp(&items[*b].1.used)
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
-            let mut gone: Vec<usize> = order.into_iter().take(items.len() - MAX_TRACKS).collect();
-            gone.sort_unstable_by(|a, b| b.cmp(a));
-            for i in gone {
-                items.remove(i);
-            }
+            let Some(oldest) =
+                (0..items.len()).min_by(|a, b| items[*a].1.used.total_cmp(&items[*b].1.used))
+            else {
+                break;
+            };
+            let (key, item) = items.remove(oldest);
+            bytes -= item.bytes(&key);
         }
         self.save(&items);
     }
@@ -406,18 +423,8 @@ impl LyricsStore {
         let Some(path) = &self.path else {
             return;
         };
-        let tracks: serde_json::Map<String, Value> = items
-            .iter()
-            .map(|(k, i)| {
-                let lines = i.lines.as_ref().map_or(Value::Null, |l| {
-                    Value::Array(l.iter().map(|(t, s)| json!([t, s])).collect())
-                });
-                (
-                    k.clone(),
-                    json!({"at": i.at, "used": i.used, "lines": lines}),
-                )
-            })
-            .collect();
+        let tracks: serde_json::Map<String, Value> =
+            items.iter().map(|(k, i)| (k.clone(), i.json())).collect();
         let data = json!({"v": FILE_VERSION, "tracks": tracks});
         let written = atomic::refuse_link(path)
             .and_then(|()| atomic::write(path, data.to_string().as_bytes()));
@@ -884,6 +891,38 @@ no stamp here
         let again = store_at(&path, &clock);
         assert_eq!(again.get("new"), (true, None), "a miss is remembered too");
         assert_eq!(again.get("k0"), (true, Some(vec![l(1.0, "0")])));
+    }
+
+    #[test]
+    fn the_cache_file_stays_small_and_loads_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.json");
+        let clock = FakeClock::at(1000.0);
+        let store = store_at(&path, &clock);
+        let long: Vec<Line> = (0..MAX_LINES)
+            .map(|i| l(i as f64, &"\"x".repeat(MAX_LINE_BYTES / 2)))
+            .collect();
+        for i in 0..40 {
+            clock.advance_wall(1.0);
+            store.put(&format!("k{i}"), Some(long.clone()));
+        }
+        assert!(std::fs::metadata(&path).unwrap().len() <= MAX_CACHE_BYTES as u64);
+        let again = store_at(&path, &clock);
+        assert!(again.len() > 5, "{}", again.len());
+        assert_eq!(again.get("k39"), (true, Some(long)), "the newest stays");
+        assert!(!again.get("k0").0);
+        // A file from before this limit: not read, and replaced by the next save.
+        std::fs::write(&path, vec![b' '; MAX_CACHE_BYTES + 1]).unwrap();
+        let fresh = store_at(&path, &clock);
+        assert!(fresh.is_empty());
+        fresh.put("new", None);
+        assert!(std::fs::metadata(&path).unwrap().len() < 200);
+    }
+
+    #[test]
+    fn a_reply_made_to_be_large_is_cut_to_a_song() {
+        let stamps = "[00:01.00]".repeat(50_000);
+        assert_eq!(parse_lrc(&format!("{stamps}x")).len(), MAX_LINES);
     }
 
     #[test]

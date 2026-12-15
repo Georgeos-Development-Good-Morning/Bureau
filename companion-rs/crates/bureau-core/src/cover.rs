@@ -1,6 +1,7 @@
 //! The album cover the board is showing: which track it belongs to, how big this board takes
 //! it over this link, and when a cover that failed to load is tried again.
 
+use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
@@ -61,6 +62,20 @@ impl Default for CoverSignal {
 
 type Track = (Option<String>, Option<String>);
 
+/// A cover this large takes a noticeable moment to decode...
+const BIG_COVER: u64 = 4_000_000;
+/// ...so someone skipping through tracks has at most one decoded per this long; the board shows
+/// no cover until then.
+const BIG_COVER_GAP: Duration = Duration::from_secs(3);
+
+/// What the last decode made, for the next track of the same album.
+struct Made {
+    /// Of the image's bytes, and the size it was made for.
+    key: (u64, usize, u16),
+    frame: Vec<u8>,
+    accent: Option<String>,
+}
+
 pub struct Cover {
     /// The accent colour of the cover the board has.
     pub accent: Option<String>,
@@ -71,6 +86,11 @@ pub struct Cover {
     track: Option<Track>,
     tries: u32,
     retry_at: Option<Instant>,
+    made: Option<Made>,
+    /// No big cover is decoded before this.
+    big_at: Option<Instant>,
+    /// This track's cover waits for `big_at`.
+    held: bool,
     /// A size change was already logged at info this session (the board drives these).
     logged_change: bool,
 }
@@ -86,6 +106,9 @@ impl Cover {
             track: None,
             tries: 0,
             retry_at: None,
+            made: None,
+            big_at: None,
+            held: false,
             logged_change: false,
         }
     }
@@ -156,7 +179,12 @@ impl Cover {
         if self.track.as_ref() == Some(&track) {
             // The cover failed to load: a few more tries for this track, spaced out.
             let due = self.retry_at.is_some_and(|t| now >= t);
-            if !(0 < self.tries && self.tries <= ART_RETRIES && due) {
+            let due = if self.held {
+                self.big_at.is_none_or(|t| now >= t)
+            } else {
+                0 < self.tries && self.tries <= ART_RETRIES && due
+            };
+            if !due {
                 return None;
             }
             retry = true;
@@ -164,16 +192,13 @@ impl Cover {
             self.tries = 0;
         }
         self.track = Some(track);
+        self.held = false;
         if !retry {
             self.accent = None;
         }
         let has_title = title.is_some_and(|t| !t.is_empty());
         let encoded = if has_title {
-            artwork().and_then(|image| {
-                let done = art::process(&image, self.size, true);
-                self.accent = done.accent;
-                done.frame
-            })
+            artwork().and_then(|image| self.encode(&image, now))
         } else {
             None
         };
@@ -181,7 +206,7 @@ impl Cover {
             self.tries = 0;
             return Some(frame);
         }
-        if has_title && self.tries <= ART_RETRIES {
+        if !self.held && has_title && self.tries <= ART_RETRIES {
             self.tries += 1;
             self.retry_at = Some(now + ART_RETRY);
         }
@@ -192,12 +217,41 @@ impl Cover {
             Some(art::clear_frame())
         }
     }
+
+    /// The frame of this image (and `self.accent`), decoded only if the last one was another:
+    /// the tracks of an album bring the same cover each time. None for what is no cover, and for
+    /// a big one that has to wait (`self.held`).
+    fn encode(&mut self, image: &[u8], now: Instant) -> Option<Vec<u8>> {
+        let mut hasher = std::hash::DefaultHasher::new();
+        image.hash(&mut hasher);
+        let key = (hasher.finish(), image.len(), self.size);
+        if let Some(made) = self.made.as_ref().filter(|m| m.key == key) {
+            self.accent.clone_from(&made.accent);
+            return Some(made.frame.clone());
+        }
+        if art::pixels(image).is_some_and(|n| n > BIG_COVER) {
+            if self.big_at.is_some_and(|t| now < t) {
+                self.held = true;
+                return None;
+            }
+            self.big_at = Some(now + BIG_COVER_GAP);
+        }
+        let done = art::process(image, self.size, true);
+        self.accent.clone_from(&done.accent);
+        let frame = done.frame?;
+        self.made = Some(Made {
+            key,
+            frame: frame.clone(),
+            accent: done.accent,
+        });
+        Some(frame)
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::art::{ART_SIZE, ART_SIZE_LARGE, clear_frame};
+    use crate::art::{ART_SIZE, ART_SIZE_LARGE, clear_frame, rgb565};
     use image::{ImageFormat, Rgb, RgbImage};
     use serde_json::json;
     use std::cell::Cell;
@@ -304,6 +358,43 @@ mod tests {
         a: &Artwork,
     ) -> Option<Vec<u8>> {
         c.frame(track.0, track.1, now, || a.get())
+    }
+
+    #[test]
+    fn skipping_through_big_covers_decodes_one_at_a_time_and_never_shows_the_wrong_one() {
+        let big = |colour| Artwork::new(Some(png(colour, 2100, 2000)));
+        let (one, two, small) = (
+            big([200, 10, 10]),
+            big([10, 10, 200]),
+            Artwork::new(Some(png([10, 200, 10], 64, 64))),
+        );
+        let mut c = Cover::new(CoverSignal::new());
+        let t = Instant::now();
+        let s = Duration::from_secs;
+        assert!(ask(&mut c, (Some("1"), None), t, &one).unwrap().len() > 8);
+        // the next big one, at once: no cover for now, not the last track's
+        let second = (Some("2"), None);
+        assert_eq!(ask(&mut c, second, t + s(1), &two), Some(clear_frame()));
+        assert_eq!(c.accent, None);
+        assert_eq!(ask(&mut c, second, t + s(2), &two), None);
+        let shown = ask(&mut c, second, t + s(4), &two).expect("its turn");
+        assert_eq!(&shown[8..10], &rgb565(1, 1, &[10, 10, 200])[8..]);
+        // a small one never waits
+        let third = ask(&mut c, (Some("3"), None), t + s(5), &small).unwrap();
+        assert!(third.len() > 8);
+    }
+
+    #[test]
+    fn the_next_track_of_an_album_reuses_the_decoded_cover() {
+        let album = Artwork::new(Some(png([200, 10, 10], 2100, 2000)));
+        let mut c = Cover::new(CoverSignal::new());
+        let t = Instant::now();
+        let first = ask(&mut c, (Some("1"), None), t, &album).unwrap();
+        let accent = c.accent.clone();
+        assert!(accent.is_some());
+        let next = ask(&mut c, (Some("2"), None), t, &album);
+        assert_eq!(next, Some(first), "no wait: nothing to decode");
+        assert_eq!(c.accent, accent);
     }
 
     #[test]

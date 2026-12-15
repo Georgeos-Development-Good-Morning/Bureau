@@ -216,7 +216,8 @@ fn names_file(line: &str, name: &str) -> bool {
         if before && after {
             return true;
         }
-        from = start + 1;
+        // Past the name's first character, whole: it may be more than one byte.
+        from = start + n.chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -628,6 +629,12 @@ mod tests {
     use super::*;
     use crate::testing::FakeReleases;
     use serde_json::json;
+
+    #[test]
+    fn a_name_that_starts_with_an_accent_is_looked_for_without_a_panic() {
+        assert!(!names_file("abc xé.zip", "é.zip"));
+        assert!(names_file("abc xé.zip é.zip", "é.zip"));
+    }
 
     #[test]
     fn versions_read_like_the_python_companion_reads_them() {
