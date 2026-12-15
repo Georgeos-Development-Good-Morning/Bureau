@@ -2,6 +2,7 @@
 #include "display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "hub_server.h"
 #include "net.h"
 #include "nvs_flash.h"
@@ -31,7 +32,7 @@ void app_main(void)
     ESP_ERROR_CHECK(display_start());
 
     display_lock();
-    shopping_init();
+    shopping_init((uint16_t)esp_random());
     ui_init();
     display_unlock();
     net_ui_ready();  // from now on Wi-Fi may open its set-up screen

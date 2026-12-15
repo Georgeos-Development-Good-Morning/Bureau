@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "board_caps.h"
+#include "hub_proto.h"
 #include "hub_server.h"
 #include "net.h"
 #include "pair.h"
@@ -391,7 +392,7 @@ static void forget_cb(lv_event_t *e)
     if (!ssid) return;
     strlcpy(s_forget, ssid, sizeof(s_forget));
     char t[NET_SSID_LEN + 24], shown[NET_SSID_LEN];
-    ui_ssid_text(shown, s_forget);
+    hub_utf8_line(shown, sizeof(shown), s_forget);
     snprintf(t, sizeof(t), "Forget \xE2\x80\x9C%s\xE2\x80\x9D?", shown);
     ui_dialog(t, "Bureau won't join it again until you type its password.",
               "Forget", "Cancel", forget_ok, NULL);
@@ -426,7 +427,7 @@ static void wifi_refresh(void)
     char ssid[NET_SSID_LEN], shown[NET_SSID_LEN];
     net_ssid(ssid, sizeof(ssid));
     bool on = net_connected() && ssid[0];
-    ui_ssid_text(shown, ssid);
+    hub_utf8_line(shown, sizeof(shown), ssid);
     lv_obj_t *t = ui_row_title(s_wifi_cur);
     lv_label_set_text(t, on ? shown : "Not connected");
     ui_text_color(t, on ? TK.text : TK.text3);
@@ -446,7 +447,7 @@ static void wifi_refresh(void)
     char names[WIFI_STORE_MAX][NET_SSID_LEN];
     int n = net_saved(names, WIFI_STORE_MAX);
     for (int i = 0; i < n; i++) {
-        ui_ssid_text(shown, names[i]);
+        hub_utf8_line(shown, sizeof(shown), names[i]);
         named_row(s_wifi_saved, shown, names[i], "Forget", forget_cb);
     }
     if (n == 0) {

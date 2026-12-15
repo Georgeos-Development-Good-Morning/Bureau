@@ -913,8 +913,20 @@ and API for its shopping list, so a phone can edit it without the companion.
 
 Commands are plain text, with a tab between the word and its argument:
 `add<TAB>text`, `toggle<TAB>id`, `remove<TAB>id`, `clear` (removes ticked items).
-An item's `id` never changes; its position can. Text is cut to 47 bytes and the
-list holds 40 items; an `add` beyond that is ignored.
+An item's `id` (1 to 65535) never changes while the board runs; its position can. Ids start
+at a random number each time the board starts, so one from before a restart almost never names another item.
+A command about an item that is gone, or an unknown one, changes nothing and gets the list.
+Text is cut to 47 bytes and the list holds 40 items. A command that is refused gets a status
+and one plain sentence instead of the list, and changes nothing:
+
+| Status | Why |
+|---|---|
+| 400 | `add` with no text |
+| 409 | `add` to a full list |
+| 413 | The body is longer than 199 bytes |
+| 429 | Too fast: after 10 commands at once, 2 a second, all phones together |
+
+Every answer of the page and its API closes the connection.
 
 These requests need **no token**. Anyone on the network can read and edit the list.
 

@@ -17,10 +17,6 @@ void ui_setup_event(int ev);
 // step that was open is built again.
 void ui_setup_rebuilt(void);
 
-// A network name to show: a name is any 32 bytes, so what isn't text becomes "?" (a control
-// character, a space). Joining and forgetting keep the bytes themselves. `out`: NET_SSID_LEN.
-void ui_ssid_text(char *out, const char *ssid);
-
 // Settings (ui_settings.c) refreshes its Wi-Fi and Computer sections.
 void ui_settings_net_changed(void);
 

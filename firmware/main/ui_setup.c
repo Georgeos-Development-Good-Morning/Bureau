@@ -145,14 +145,7 @@ static lv_obj_t *bars(lv_obj_t *parent, int rssi, uint32_t on, uint32_t off)
 }
 
 // ---- Wi-Fi: list -------------------------------------------------------------------------------
-void ui_ssid_text(char *out, const char *ssid)
-{
-    hub_utf8_copy(out, NET_SSID_LEN, ssid);
-    for (char *c = out; *c; c++) {
-        if (*c == '\n') *c = ' ';  // the one control character hub_utf8_copy() keeps
-    }
-}
-
+// A network's name is any 32 bytes: shown through hub_utf8_line(), joined with the bytes themselves.
 static void status_refresh(void)
 {
     if (!s_status) return;
@@ -160,7 +153,7 @@ static void status_refresh(void)
     net_ssid(ssid, sizeof(ssid));
     if (net_connected() && ssid[0]) {
         char name[NET_SSID_LEN];
-        ui_ssid_text(name, ssid);
+        hub_utf8_line(name, sizeof(name), ssid);
         snprintf(text, sizeof(text), "Connected to %s", name);
         ui_pill_set(s_status, TK.ok, text);
     } else {
@@ -245,7 +238,7 @@ static void list_fill(void)
         lv_obj_add_event_cb(r, row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_obj_align(bars(r, a->rssi, here ? TK.accent : TK.text, TK.dark ? TK.surface2 : TK.line), LV_ALIGN_LEFT_MID, 0, 0);
         char shown[NET_SSID_LEN];
-        ui_ssid_text(shown, a->ssid);
+        hub_utf8_line(shown, sizeof(shown), a->ssid);
         lv_obj_t *name = ui_label(r, here ? FT.heading : FT.body, TK.text, shown);
         int right = (a->secure ? 28 : 0) + (here || a->saved ? 120 : 0);
         ui_one_line(name, RIGHT_W - 2 * UI_SP_S - 2 * UI_SP_M - 40 - right);
@@ -592,7 +585,7 @@ static void style_keyboard(lv_obj_t *kb)
 static void build_password(void)
 {
     char title[NET_SSID_LEN + 8], name[NET_SSID_LEN];
-    ui_ssid_text(name, s_ssid);
+    hub_utf8_line(name, sizeof(name), s_ssid);
     snprintf(title, sizeof(title), "\xE2\x80\x9C%s\xE2\x80\x9D", name);
     lv_obj_t *body = frame(title, UI_GLYPH_LOCK, false);
     s_show_pass = false;
@@ -637,7 +630,7 @@ static void shop_add(void)
     while (n > 0 && a[n - 1] == ' ') a[--n] = '\0';
     if (!*a) return;
     char msg[SHOP_TEXT_LEN + 32];
-    if (shopping_add(a)) {
+    if (shopping_add(a) == SHOP_CHANGED) {
         ui_nav_broadcast(UI_EV_SHOPPING);
         snprintf(msg, sizeof(msg), "Added \xE2\x80\x9C%s\xE2\x80\x9D", a);
         ui_toast(msg, TK.id[UI_ID_SHOPPING]);
@@ -722,7 +715,7 @@ static void build_connecting(void)
     lv_obj_t *sp = busy(col, 72);
     lv_obj_set_style_margin_bottom(sp, UI_SP_S, 0);
     char text[NET_SSID_LEN + 40], name[NET_SSID_LEN];
-    ui_ssid_text(name, s_ssid);
+    hub_utf8_line(name, sizeof(name), s_ssid);
     snprintf(text, sizeof(text), "Connecting to \xE2\x80\x9C%s\xE2\x80\x9D…", name);
     lv_obj_t *t = ui_label(col, FT.title, TK.text, text);
     ui_one_line(t, 700);
@@ -756,7 +749,7 @@ static void build_failed(void)
     lv_obj_center(ui_label(ring, FT.icon_lg, TK.hot, LV_SYMBOL_WARNING));
     lv_obj_set_style_margin_bottom(ring, UI_SP_S, 0);
     char text[NET_SSID_LEN + 48], name[NET_SSID_LEN];
-    ui_ssid_text(name, s_ssid);
+    hub_utf8_line(name, sizeof(name), s_ssid);
     snprintf(text, sizeof(text), "Couldn't join \xE2\x80\x9C%s\xE2\x80\x9D", name);
     lv_obj_t *t = ui_label(col, FT.title, TK.text, text);
     ui_one_line(t, 700);
@@ -1084,7 +1077,7 @@ void ui_wifi_join_done(int result, const char *ssid)
         bool first = s_first_run;
         ui_setup_close();
         char t[NET_SSID_LEN + 32], name[NET_SSID_LEN];
-        ui_ssid_text(name, ssid);
+        hub_utf8_line(name, sizeof(name), ssid);
         snprintf(t, sizeof(t), "Connected to %s", name);
         if (result == NET_JOIN_NOT_SAVED) ui_toast("Connected, but the network could not be saved", TK.warn);
         else ui_toast(t, TK.ok);

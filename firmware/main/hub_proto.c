@@ -149,6 +149,15 @@ size_t hub_utf8_copy(char *dst, size_t cap, const char *src)
     return n;
 }
 
+size_t hub_utf8_line(char *dst, size_t cap, const char *src)
+{
+    size_t n = hub_utf8_copy(dst, cap, src);
+    for (size_t i = 0; i < n; i++) {
+        if (dst[i] == '\n') dst[i] = ' ';
+    }
+    return n;
+}
+
 // "MAJOR[.MINOR[.PATCH]]": digits only, at most 5 per part, at most 3 parts.
 static bool version_parse(const char *s, unsigned long out[3])
 {

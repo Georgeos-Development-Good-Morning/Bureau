@@ -50,7 +50,8 @@ gcc $FLAGS -DHUB_HOST_TEST -DWIFI_STORE_HOST_TEST test_security.c ../main/pair_b
 # Which Wi-Fi network to try next, and when set-up is offered (main/wifi_plan.c).
 gcc $FLAGS -DWIFI_STORE_HOST_TEST test_wifi_plan.c ../main/wifi_plan.c ../main/wifi_store.c -o build/test_wifi_plan
 gcc $FLAGS test_perf.c ../main/perf.c -o build/test_perf
-gcc $FLAGS test_shopping_cmd.c ../main/shopping.c -o build/test_shopping_cmd
+gcc $FLAGS -DHUB_HOST_TEST test_shopping_cmd.c ../main/shopping.c ../main/hub_proto.c build/cJSON/cJSON.c -lm \
+    -o build/test_shopping_cmd
 # When an edit is due in flash, and again after a failed write (main/pending_save.c).
 gcc $FLAGS test_pending_save.c ../main/pending_save.c -o build/test_pending_save
 # The list in flash: coalesced saves, failed writes, the flush before a restart (main/shop_store.c,

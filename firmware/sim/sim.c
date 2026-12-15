@@ -133,7 +133,7 @@ int main(int argc,char**argv){
   lv_indev_t*in=lv_indev_create(); lv_indev_set_type(in,LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(in,touch);
   const char*tabarg = argc>4 ? argv[4] : "";
   sim_ambient_idle = getenv("BUREAU_IDLE") && atoi(getenv("BUREAU_IDLE"));
-  shopping_init();
+  shopping_init(1);
   if(!getenv("BUREAU_SHOP") || atoi(getenv("BUREAU_SHOP"))){
     static const char*const things[]={"Milk","Eggs","Sourdough bread","Coffee beans","Tomatoes","Olive oil","Dish soap","Bananas","Crème fraîche"};
     for(int i=0;i<9;i++) shopping_add(things[i]);

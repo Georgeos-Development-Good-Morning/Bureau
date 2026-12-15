@@ -52,7 +52,10 @@
 <script>
 const T = { title: "Shopping list", add: "Add", item: "Add an item", empty: "Your list is empty.",
             left: n => n + " left to get", clear: "Remove ticked items", remove: "Remove",
-            error: "Can't reach the display. Retrying…" };
+            offline: "Can't reach the display. Retrying…", unsent: "Can't reach the display. Try again in a moment.",
+            refused: { 400: "There is nothing to add.", 409: "The list is full. Remove an item first.",
+                       413: "That is too long for the list.", 429: "That was too fast. Wait a moment and try again." },
+            other: status => "The display refused that (" + status + ")." };
 const $ = id => document.getElementById(id);
 $("title").textContent = T.title;
 $("add").textContent = T.add;
@@ -60,10 +63,14 @@ $("new").placeholder = T.item;
 $("new").setAttribute("aria-label", T.item);
 $("empty").textContent = T.empty;
 $("clear").textContent = T.clear;
-$("error").textContent = T.error;
+
+function say(text) {
+  $("error").textContent = text;
+  $("error").hidden = !text;
+}
+let refused = false;  // the message is about the last command: the next poll leaves it there
 
 function show(items) {
-  $("error").hidden = true;
   const list = $("list");
   list.textContent = "";
   for (const it of items) {
@@ -96,26 +103,35 @@ function show(items) {
   $("clear").hidden = left === items.length;
 }
 
-async function call(options) {
+// Runs one request and shows the list it answers with. Returns what went wrong, "" when nothing.
+async function call(options, unreachable) {
   try {
     const r = await fetch("api/shopping", options);
-    if (!r.ok) throw new Error(r.status);
+    if (!r.ok) return T.refused[r.status] || T.other(r.status);
     show((await r.json()).items);
-    return true;
+    return "";
   } catch (e) {
-    $("error").hidden = false;
-    return false;
+    return unreachable;
   }
 }
-const send = command => call({ method: "POST", body: command });
-const refresh = () => call({ cache: "no-store" });
+async function send(command) {
+  const problem = await call({ method: "POST", body: command }, T.unsent);
+  refused = problem !== "";
+  say(problem);
+  return !problem;
+}
+async function refresh() {
+  const problem = await call({ cache: "no-store" }, T.offline);
+  if (!refused) say(problem);
+}
 
 $("form").onsubmit = async e => {
   e.preventDefault();
   const text = $("new").value.trim();
-  if (text && await send("add\t" + text)) $("new").value = "";
+  if (text && await send("add\t" + text)) $("new").value = "";  // refused: the text stays, to try again
   $("new").focus();
 };
+$("new").oninput = () => { if (refused) { refused = false; say(""); } };
 $("clear").onclick = () => send("clear");
 
 refresh();

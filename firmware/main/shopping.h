@@ -20,18 +20,29 @@ typedef struct {
     char text[SHOP_TEXT_LEN];
 } shop_item_t;
 
-void shopping_init(void);  // loads the saved list
+// Loads the saved list. Its items get new ids, counting from `first_id`: a random one at each
+// start, so that a phone page left open from before a restart can't name another item.
+void shopping_init(uint16_t first_id);
 int shopping_count(void);
 const shop_item_t *shopping_item(int index);
 
+// What a command did.
+typedef enum {
+    SHOP_SAME,     // nothing: no such item (any more), nothing ticked to clear, not a command
+    SHOP_CHANGED,  // the list changed, and is being saved
+    SHOP_FULL,     // not added: SHOP_MAX_ITEMS already
+    SHOP_EMPTY,    // not added: no text
+} shop_result_t;
+shop_result_t shopping_add(const char *text);
 // Each returns true if the list changed (and was saved).
-bool shopping_add(const char *text);  // false if empty or the list is full
 bool shopping_toggle(uint16_t id);
 bool shopping_remove(uint16_t id);
 bool shopping_clear_done(void);
 // One command from the web page, modified in place: "add\ttext", "toggle\tid",
 // "remove\tid" or "clear" (see shopping_web.c). Anything else changes nothing.
-bool shopping_command(char *cmd);
+shop_result_t shopping_command(char *cmd);
+// The HTTP status to refuse a command with, and a sentence; NULL when it is answered with the list.
+const char *shopping_refusal(shop_result_t r, const char **why);
 
 // Storage, provided by the platform (flash on the board, memory in the simulator).
 // The list is saved as text, one item per line: '1' or '0' (ticked or not), then the item.

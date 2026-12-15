@@ -77,10 +77,7 @@ oc_req_t oc_request(oc_t *c, uint64_t now, uint32_t peer, const char *id, const 
     c->github = github;
     memset(c->id, 0, sizeof(c->id));
     strncpy(c->id, id ? id : "", sizeof(c->id) - 1);
-    hub_utf8_copy(c->computer, sizeof(c->computer), computer ? computer : "");
-    for (char *p = c->computer; *p; p++) {
-        if (*p == '\n') *p = ' ';  // hub_utf8_copy keeps newlines; a name is one line
-    }
+    hub_utf8_line(c->computer, sizeof(c->computer), computer);
     memset(c->version, 0, sizeof(c->version));
     copy_version(c->version, sizeof(c->version), version);
     memset(c->sha256, 0, sizeof(c->sha256));

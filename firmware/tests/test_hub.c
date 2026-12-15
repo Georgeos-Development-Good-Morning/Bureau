@@ -65,6 +65,8 @@ static void test_utf8(void)
     char b[8];
     CHECK(hub_utf8_copy(b, sizeof(b), "abc") == 3 && !strcmp(b, "abc"));
     CHECK(hub_utf8_copy(b, sizeof(b), NULL) == 0 && !strcmp(b, ""));
+    CHECK(hub_utf8_line(b, sizeof(b), "a\nb") == 3 && !strcmp(b, "a b"));  // one line, for a name
+    CHECK(hub_utf8_line(b, sizeof(b), NULL) == 0 && !strcmp(b, ""));
     // 7 bytes fit; "é" is 2 bytes, so 3 of them (6 bytes) fit, the 4th doesn't.
     CHECK(hub_utf8_copy(b, sizeof(b), "éééé") == 6 && !strcmp(b, "ééé"));
     CHECK(hub_utf8_copy(b, sizeof(b), "abcde€") == 5 && !strcmp(b, "abcde"));  // € is 3 bytes
