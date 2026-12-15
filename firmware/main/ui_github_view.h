@@ -46,7 +46,8 @@ void ui_github_age_text(char *buf, int n, int age_s, int since_s);
 // ---- the repositories ------------------------------------------------------------------------
 // The CI state a repository stands for: a failing default branch wins, then a run in progress.
 int ui_github_repo_ci(const ui_gh_repo_t *r);
-// How many are failing; `name` (may be NULL) gets the first one's, else NULL.
+// How many are failing, by that rule (from an older companion: by its `ci` list, all it sends);
+// `name` (may be NULL) gets the first one's, else NULL.
 int ui_github_failing(const ui_github_t *g, const char **name);
 
 enum { UI_GH_SUM_PRS, UI_GH_SUM_CI, UI_GH_SUM_ISSUES, UI_GH_SUM_MINUTES, UI_GH_SUM_COUNT };

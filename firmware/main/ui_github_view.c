@@ -61,9 +61,11 @@ int ui_github_failing(const ui_github_t *g, const char **name)
 {
     int n = 0;
     const char *first = NULL;
-    for (int i = 0; i < g->n_repos; i++) {
-        if (ui_github_repo_ci(&g->repos[i]) != UI_CI_FAILURE) continue;
-        if (!n++) first = g->repos[i].name;
+    // The `ci` list is for a board without the repositories: four of them, any branch's last run.
+    bool repos = g->n_repos > 0;
+    for (int i = 0; i < (repos ? g->n_repos : g->n_ci); i++) {
+        if ((repos ? ui_github_repo_ci(&g->repos[i]) : g->ci[i].status) != UI_CI_FAILURE) continue;
+        if (!n++) first = repos ? g->repos[i].name : g->ci[i].repo;
     }
     if (name) *name = first;
     return n;

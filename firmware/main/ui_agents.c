@@ -1,11 +1,12 @@
 // The attention rules (ui_agents.h). No LVGL.
 #include "ui_agents.h"
-#include "ui_transit_view.h"
 
 #include <stdio.h>
 #include <string.h>
 
 #include "ui.h"  // UI_TAB_*
+#include "ui_github_view.h"
+#include "ui_transit_view.h"
 
 int ui_claude_since_msg(void) { return (int)((ui_model_now() - g_ui.claude_tick) / 1000); }
 
@@ -77,20 +78,12 @@ static int site_down(void)
     return -1;
 }
 
-static int ci_failing(void)
-{
-    for (int i = 0; i < g_ui.github.n_ci; i++) {
-        if (g_ui.github.ci[i].status == UI_CI_FAILURE) return i;
-    }
-    return -1;
-}
-
 bool ui_attention(int tab)
 {
     if (!g_ui.online || !ui_tab_available(tab)) return false;
     switch (tab) {
     case UI_TAB_AGENDA: return site_down() >= 0;
-    case UI_TAB_GITHUB: return ci_failing() >= 0;
+    case UI_TAB_GITHUB: return ui_github_failing(&g_ui.github, NULL) > 0;
     case UI_TAB_TRANSIT: return ui_transit_alert(&g_ui) >= 0;
     case UI_TAB_CLAUDE: return ui_claude_waiting(false) >= 0;
     default: return false;
@@ -100,6 +93,7 @@ bool ui_attention(int tab)
 const char *ui_attention_text(int *tab)
 {
     static char buf[80];
+    const char *repo;
     int i;
     // A Claude session blocked on a permission prompt or a question comes first: someone has
     // to answer it.
@@ -109,8 +103,8 @@ const char *ui_attention_text(int *tab)
     } else if (ui_attention(UI_TAB_AGENDA) && (i = site_down()) >= 0) {
         snprintf(buf, sizeof(buf), "%s is down", g_ui.sites[i].name);
         *tab = UI_TAB_AGENDA;
-    } else if (ui_attention(UI_TAB_GITHUB) && (i = ci_failing()) >= 0) {
-        snprintf(buf, sizeof(buf), "CI failing: %s", g_ui.github.ci[i].repo);
+    } else if (ui_attention(UI_TAB_GITHUB) && ui_github_failing(&g_ui.github, &repo) > 0) {
+        snprintf(buf, sizeof(buf), "CI failing: %s", repo);
         *tab = UI_TAB_GITHUB;
     } else if (ui_attention(UI_TAB_TRANSIT) && (i = ui_transit_alert(&g_ui)) >= 0) {
         ui_transit_alert_text(&g_ui, i, buf, sizeof(buf));
