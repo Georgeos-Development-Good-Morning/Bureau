@@ -27,11 +27,14 @@ void settings_load(settings_t*s){ settings_defaults(s);
   const char*th=getenv("BUREAU_THEME");
   if(th){ s->on[SET_THEME_AURORA]=!strcmp(th,"aurora"); s->on[SET_THEME_FROST]=!strcmp(th,"frost"); }
   const char*dnd=getenv("BUREAU_DND");
-  if(dnd){ s->on[SET_DND]=!strcmp(dnd,"1")||!strcmp(dnd,"on"); s->on[SET_DND_NIGHT]=!strcmp(dnd,"night"); }
+  if(dnd){ s->on[SET_DND]=!strcmp(dnd,"1")||!strcmp(dnd,"on"); s->on[SET_DND_NIGHT]=!strncmp(dnd,"night",5);
+    if(!strcmp(dnd,"nightoff")) s->dnd_hold=((int64_t)time(NULL)+3600)*2; }  // turned off for this night, before a restart
   for(const char*p=getenv("BUREAU_OFF"); p&&*p; p=strchr(p,',')?strchr(p,',')+1:""){ int i=atoi(p); if(i>=0&&i<SET_COUNT) s->on[i]=!s->on[i]; }
   int day,night; if(getenv("BUREAU_BRIGHT")){ int n=sscanf(getenv("BUREAU_BRIGHT"),"%d,%d",&day,&night);
     if(n>=1){ s->num[SETN_BRIGHTNESS]=settings_num_clamp(SETN_BRIGHTNESS,day); }
     if(n==2) s->num[SETN_NIGHT_BRIGHTNESS]=settings_num_clamp(SETN_NIGHT_BRIGHTNESS,night); }
+  if(getenv("BUREAU_MORNING")){ int a,b; if(sscanf(getenv("BUREAU_MORNING"),"%d,%d",&a,&b)==2){
+    s->num[SETN_MORNING_START]=settings_num_clamp(SETN_MORNING_START,a); s->num[SETN_MORNING_END]=settings_num_clamp(SETN_MORNING_END,b); } }
   if(getenv("BUREAU_VOL")) s->num[SETN_VOLUME]=settings_num_clamp(SETN_VOLUME,atoi(getenv("BUREAU_VOL")));
   if(getenv("BUREAU_IDLE_OFF")) s->num[SETN_IDLE_OFF_MIN]=settings_num_clamp(SETN_IDLE_OFF_MIN,atoi(getenv("BUREAU_IDLE_OFF")));
   if(getenv("BUREAU_STANDBY")) s->num[SETN_STANDBY_MIN]=settings_num_clamp(SETN_STANDBY_MIN,atoi(getenv("BUREAU_STANDBY"))); }

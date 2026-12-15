@@ -76,7 +76,9 @@
 #   BUREAU_THEME=midnight|aurora|frost   BUREAU_FACE=digital|analog (Standby's clock)
 #   BUREAU_SHOP=0            an empty shopping list
 #   BUREAU_OFF=0,3           those settings flipped (numbers in SETTINGS_LIST order, settings.h)
-#   BUREAU_DND=1|night       do not disturb on, or at night (23:00-7:00)
+#   BUREAU_DND=1|night|nightoff   do not disturb on, at night (23:00-7:00), or at night but
+#                            turned off for this one before a restart
+#   BUREAU_MORNING=8,12      the morning summary's hours
 #   BUREAU_IDLE=1            Standby opens by itself after idle minutes (BUREAU_STANDBY=5)
 #   BUREAU_IDLE_OFF=10       the screen turns off after 10 idle minutes (with BUREAU_WAIT, prints
 #                            the areas drawn while waiting)
@@ -479,6 +481,12 @@ morning-analog-bare                  bare     ambient              BUREAU_CLOCK=
 morning-age-analog-bare              bare     ambient              BUREAU_CLOCK=7:30 BUREAU_AGE=200 BUREAU_AGENDA=long BUREAU_FACE=analog
 morning-empty-bare                   bare     ambient              BUREAU_CLOCK=7:30 BUREAU_SHOP=0 BUREAU_OFF=0
 morning-seq-bare                     bare     ambient              BUREAU_CLOCK=7:30 BUREAU_SEQ=off,wait:3,on,frost,midnight
+morning-late                         all      ambient              BUREAU_CLOCK=11:30 BUREAU_MORNING=8,12
+morning-not-yet                      all      ambient              BUREAU_CLOCK=7:30 BUREAU_MORNING=8,12
+night-dnd                            all      home                 BUREAU_CLOCK=23:30 BUREAU_DND=night
+night-dnd-off                        all      home                 BUREAU_CLOCK=23:30 BUREAU_DND=nightoff
+settings-standby                     all      settings-display     BUREAU_SCROLL=9999
+settings-standby-off                 all      settings-display     BUREAU_OFF=25 BUREAU_SCROLL=9999
 ambient-analog                       all      ambient              BUREAU_FACE=analog
 ambient-idle-opens                   all      home                 BUREAU_IDLE=1 BUREAU_WAIT=130
 ambient-morning-off                  all      ambient              BUREAU_CLOCK=7:30 BUREAU_OFF=25
@@ -538,5 +546,9 @@ seq-tour                             all      home                 BUREAU_SEQ=mu
 seq-every-page                       all      home                 BUREAU_SEQ=system,music,shortcuts,lights,shopping,transit,agenda,github,claude,weather,settings,home
 seq-apps-close                       all      home                 BUREAU_SEQ=apps,close,frost,apps
 seq-offline-online                   all      music                BUREAU_SEQ=off,wait:5,on
+seq-evict-all                        all      home                 BUREAU_CLAUDE=mixed BUREAU_SEQ=system,music,shortcuts,lights,shopping,transit,agenda,github,claude,weather,settings,home,wait:720
+seq-evict-lights                     all      home                 BUREAU_SEQ=lights,home,wait:700,off,wait:3,on,lights
+seq-evict-claude                     all      home                 BUREAU_CLAUDE=mixed BUREAU_SEQ=claude,home,wait:700,off,wait:3,on,claude
+seq-evict-settings                   all      settings-display     BUREAU_SEQ=home,wait:700,settings
 seq-focus                            all      home                 BUREAU_SEQ=focus:25,wait:2
 seq-claude-theme                     all      claude               BUREAU_CLAUDE=mixed BUREAU_SEQ=aurora,off,on,midnight

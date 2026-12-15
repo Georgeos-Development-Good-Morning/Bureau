@@ -29,6 +29,7 @@ static lv_obj_t *s_sheet, *s_panel, *s_app[UI_TAB_COUNT], *s_app_badge[UI_TAB_CO
 static int s_tab;
 static bool s_sheet_open;
 static bool s_ready[UI_TAB_COUNT];  // built (and done building): it gets `event` calls
+static uint32_t s_seen[UI_TAB_COUNT];  // when each built page was last on screen (LVGL's clock)
 static lv_obj_t *s_scr;
 
 // ---- registry ---------------------------------------------------------------------------
@@ -470,6 +471,22 @@ void ui_nav_ensure(int tab)
     PAGES[tab]->build(body);
     if (tab == UI_TAB_HOME) dock_build(body);
     s_ready[tab] = true;
+    s_seen[tab] = lv_tick_get();
+}
+
+// Frees a page nobody opened for UI_PAGE_KEEP_MS; opening it builds it again (as the first time).
+// Home stays: every visit ends there. One page a second at most, so freeing is never felt.
+void ui_nav_evict(void)
+{
+    if (s_tab >= 0 && s_tab < UI_TAB_COUNT) s_seen[s_tab] = lv_tick_get();
+    for (int i = 0; i < UI_TAB_COUNT; i++) {
+        if (i == UI_TAB_HOME || i == s_tab || !s_ready[i] || lv_tick_elaps(s_seen[i]) < UI_PAGE_KEEP_MS) continue;
+        if (PAGES[i]->event) PAGES[i]->event(UI_EV_DESTROY);
+        s_ready[i] = false;
+        lv_obj_delete(s_root[i]);
+        s_root[i] = s_title[i] = s_actions[i] = NULL;
+        return;
+    }
 }
 
 void ui_nav_build(lv_obj_t *scr)

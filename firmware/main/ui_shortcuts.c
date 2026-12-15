@@ -35,9 +35,9 @@ typedef struct {
     int glyph_id;  // what `glyph` shows: a UI_GLYPH_* or -1 for a letter
     uint32_t color;
     int look;      // LOOK_* the chip was last drawn with
-} key_t;
+} shortcut_key_t;
 
-static key_t s_key[UI_MAX_SHORTCUTS];
+static shortcut_key_t s_key[UI_MAX_SHORTCUTS];
 static int s_built;  // keys built so far (a pool reused by every update)
 static int s_layout_n = -1;
 static lv_obj_t *s_body, *s_empty, *s_status;
@@ -86,7 +86,7 @@ static int look_of(int i, const char **reason)
 
 static void key_feedback(int i)
 {
-    key_t *k = &s_key[i];
+    shortcut_key_t *k = &s_key[i];
     const char *reason;
     int look = look_of(i, &reason);
     k->look = look;
@@ -154,9 +154,9 @@ static void on_result(void)
 }
 
 // ---- keys -----------------------------------------------------------------------------------
-static key_t *key_get(int i)
+static shortcut_key_t *key_get(int i)
 {
-    key_t *k = &s_key[i];
+    shortcut_key_t *k = &s_key[i];
     if (i < s_built) return k;
     s_built = i + 1;
     memset(k, 0, sizeof(*k));
@@ -192,7 +192,7 @@ static void layout(int n)
     int area_h = rows == 1 ? (n == 1 ? 260 : UI_BODY_H - 40) : UI_BODY_H;
     int y0 = (UI_BODY_H - area_h) / 2;
     for (int i = 0; i < n; i++) {
-        key_t *k = key_get(i);
+        shortcut_key_t *k = key_get(i);
         ui_cell_t c = ui_grid_cell(n, i, UI_BODY_W, area_h, UI_GAP);
         if (n == 1) c.w = 360, c.x = (UI_BODY_W - c.w) / 2;
         int w = c.w, h = c.h;
@@ -209,7 +209,7 @@ static void layout(int n)
 static void key_show(int i)
 {
     static const int IDS[] = {UI_ID_WEATHER, UI_ID_MUSIC, UI_ID_TRANSIT, UI_ID_LIGHTS, UI_ID_AGENDA, UI_ID_SHOPPING};
-    key_t *k = &s_key[i];
+    shortcut_key_t *k = &s_key[i];
     const ui_shortcut_t *sc = &g_ui.shortcuts[i];
     uint32_t color = TK.id[IDS[i % 6]];
     k->color = color;

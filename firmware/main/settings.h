@@ -18,9 +18,7 @@
 // APPEND ONLY: saved values are matched by position (bit i of the saved words is row i), so
 // a row never moves or goes; test_settings.c pins the older positions.
 //
-// The numbers a hint shows come from menuconfig (the night hours) and UI_MORNING_*.
-#define UI_MORNING_START 6
-#define UI_MORNING_END   10
+// The numbers a hint shows come from menuconfig (the night hours).
 #define SETTINGS_XSTR_(x) #x
 #define SETTINGS_XSTR(x) SETTINGS_XSTR_(x)
 #ifdef CONFIG_BUREAU_ANIMATIONS
@@ -33,7 +31,6 @@
 #else
 #define SETTINGS_DEF_24H false
 #endif
-#define SETTINGS_MORNING_TEXT SETTINGS_XSTR(UI_MORNING_START) ":00 to " SETTINGS_XSTR(UI_MORNING_END) ":00: weather, agenda, bus, list"
 #define SETTINGS_NIGHT_TEXT SETTINGS_XSTR(CONFIG_BUREAU_NIGHT_START) ":00 to " SETTINGS_XSTR(CONFIG_BUREAU_NIGHT_END) ":00"
 
 // Settings sections (the rail in ui_settings.c lists them in this order).
@@ -66,7 +63,7 @@ enum { SETS_LOOK, SETS_HOME, SETS_APPS, SETS_DISPLAY, SETS_SOUND, SETS_COMPUTER 
     X(SET_TAB_CLAUDE,     NULL,                       NULL,                                          true,  -1,               SETS_APPS) \
     X(SET_DND,            NULL,                       NULL,                                          false, -1,               SETS_DISPLAY) /* do not disturb, always */ \
     X(SET_DND_NIGHT,      NULL,                       NULL,                                          false, -1,               SETS_DISPLAY) /* during the night hours (SET_DND wins) */ \
-    X(SET_MORNING,        "Morning summary",          SETTINGS_MORNING_TEXT,                         true,  -1,               SETS_DISPLAY) /* Standby's morning summary */ \
+    X(SET_MORNING,        "Morning summary",          "Weather, agenda, bus and list on Standby",     true,  -1,               SETS_DISPLAY) /* Standby's morning summary */ \
     X(SET_SOUND,          "Sounds",                   "Chimes from the board's speaker",             true,  -1,               SETS_SOUND) /* boards with BOARD_CAP_SPEAKER */ \
     X(SET_SOUND_CLAUDE,   "Agent chime",              "When a session waits for your answer",        true,  SET_SOUND,        SETS_SOUND) \
     X(SET_SOUND_TOUCH,    "Touch clicks",             "A short click on each tap",                   false, SET_SOUND,        SETS_SOUND) \
@@ -104,12 +101,17 @@ enum {
     SETN_VOLUME,            // speaker volume, percent
     SETN_IDLE_OFF_MIN,      // screen off after this many minutes without a touch; 0 = never
     SETN_STANDBY_MIN,       // Standby opens after this many minutes without a touch
+    SETN_MORNING_START,     // Standby's morning summary: from this hour...
+    SETN_MORNING_END,       // ...until this one (their ranges don't overlap: never empty)
     SETN_COUNT
 };
 
 typedef struct {
     bool on[SET_COUNT];
     uint8_t num[SETN_COUNT];
+    // Not a choice but kept with them: the moon button's "just this night" (ui_screen_dnd_hold),
+    // so a restart doesn't end it. 0: none.
+    int64_t dnd_hold;
 } settings_t;
 
 // Each number's range and default.
@@ -123,6 +125,8 @@ static const settings_num_range_t SETTINGS_NUM_RANGE[SETN_COUNT] = {
     [SETN_VOLUME] = {0, 100, 60},
     [SETN_IDLE_OFF_MIN] = {0, 240, 0},
     [SETN_STANDBY_MIN] = {1, 60, 2},
+    [SETN_MORNING_START] = {0, 8, 6},
+    [SETN_MORNING_END] = {9, 18, 10},
 };
 
 static inline uint8_t settings_num_clamp(int k, int v)
@@ -147,6 +151,7 @@ static inline void settings_defaults(settings_t *s)
 {
     for (int i = 0; i < SET_COUNT; i++) s->on[i] = SETTINGS_INFO[i].on;
     for (int i = 0; i < SETN_COUNT; i++) s->num[i] = SETTINGS_NUM_RANGE[i].def;
+    s->dnd_hold = 0;
 }
 
 // ---- how the switches are saved (pure: settings.c only moves the words to and from NVS) -----

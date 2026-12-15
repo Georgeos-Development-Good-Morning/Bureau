@@ -17,7 +17,7 @@
 // ("bureau needs approval · Bash"), in amber (dim red at night), and nothing else changes.
 // Under do not disturb that line stays away and a small moon sits in the top-right corner.
 //
-// Morning summary (SET_MORNING, UI_MORNING_START..END, never at night): the bottom row
+// Morning summary (SET_MORNING, SETN_MORNING_START..END, never at night): the bottom row
 // becomes a set of cards, greeting and date on top:
 //
 //   Good morning · Wednesday, November 25

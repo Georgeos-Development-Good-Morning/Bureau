@@ -59,6 +59,43 @@ static void test_dnd_night_toggle(void)
     CHECK(s.dnd_override == -1 && ui_screen_dnd_compute(&s, UI_DND_NIGHT, true));
 }
 
+// "Just this night" outlives a restart: what is saved says which way and until when.
+static void test_dnd_hold_over_a_restart(void)
+{
+    const int64_t NOW = 1796860800, END = NOW + 6 * 3600;  // the night ends in 6 hours
+    ui_screen_t s;
+    ui_screen_init(&s);
+    CHECK(ui_screen_dnd_hold(&s, END) == 0);  // no override: nothing to save
+    ui_screen_dnd_update(&s, UI_DND_NIGHT, true);
+    ui_screen_dnd_toggle(&s, UI_DND_NIGHT);
+    int64_t off = ui_screen_dnd_hold(&s, END);
+    CHECK(off != 0 && ui_screen_dnd_hold(&s, 0) == 0);  // the clock isn't set: no end to save
+
+    // A restart later that night: still off, and the first update doesn't drop it.
+    ui_screen_init(&s);
+    ui_screen_dnd_restore(&s, off, NOW + 3600, true);
+    CHECK(!ui_screen_dnd_update(&s, UI_DND_NIGHT, true) && !s.dnd);
+    // The night ends as always, and the next one is quiet again.
+    CHECK(!ui_screen_dnd_update(&s, UI_DND_NIGHT, false) && s.dnd_override == -1);
+    CHECK(ui_screen_dnd_update(&s, UI_DND_NIGHT, true) && s.dnd);
+
+    // The other way: quiet by day, until the night starts.
+    ui_screen_init(&s);
+    ui_screen_dnd_toggle(&s, UI_DND_NIGHT);
+    int64_t on = ui_screen_dnd_hold(&s, END);
+    ui_screen_init(&s);
+    ui_screen_dnd_restore(&s, on, NOW, false);
+    CHECK(ui_screen_dnd_update(&s, UI_DND_NIGHT, false) && s.dnd);
+
+    // Over by the time the board is back (or a saved time that makes no sense): the schedule.
+    const struct { int64_t hold, now; } gone[] = {{off, END}, {off, END + 86400}, {0, NOW}, {off, NOW - 30 * 86400}, {-5, NOW}};
+    for (size_t i = 0; i < sizeof(gone) / sizeof(gone[0]); i++) {
+        ui_screen_init(&s);
+        ui_screen_dnd_restore(&s, gone[i].hold, gone[i].now, true);
+        CHECK(s.dnd_override == -1 && ui_screen_dnd_compute(&s, UI_DND_NIGHT, true));
+    }
+}
+
 static void test_dnd_modes(void)
 {
     ui_screen_t s;
@@ -324,6 +361,7 @@ static void test_backlight_and_alerts(void)
 int main(void)
 {
     test_dnd_night_toggle();
+    test_dnd_hold_over_a_restart();
     test_dnd_modes();
     test_focus();
     test_focus_ends_during_standby();

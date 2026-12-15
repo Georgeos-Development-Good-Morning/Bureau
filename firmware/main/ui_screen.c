@@ -43,6 +43,20 @@ int ui_screen_dnd_toggle(ui_screen_t *s, int mode)
 
 void ui_screen_dnd_mode_set(ui_screen_t *s) { s->dnd_override = -1; }
 
+int64_t ui_screen_dnd_hold(const ui_screen_t *s, int64_t until)
+{
+    return s->dnd_override < 0 || until <= 0 ? 0 : until * 2 + s->dnd_override;
+}
+
+void ui_screen_dnd_restore(ui_screen_t *s, int64_t hold, int64_t now, bool night)
+{
+    int64_t until = hold / 2;
+    // The night hours start or end within a day: a later end is no time this board saved.
+    if (hold <= 0 || until <= now || until - now > 25 * 3600) return;
+    s->dnd_override = (int8_t)(hold % 2);
+    s->night_was = night;  // so the next update doesn't take this for the night starting
+}
+
 // ---- focus sessions -------------------------------------------------------------------------
 void ui_screen_focus_start(ui_screen_t *s, uint32_t now, int minutes)
 {

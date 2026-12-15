@@ -7,6 +7,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <time.h>
 
 struct tm;
 
@@ -48,8 +49,10 @@ void ui_duration_text(char *buf, int n, int seconds, bool short_form);
 bool ui_night_hour(int hour);
 // ...and the clock is set.
 bool ui_night_now(void);
-// Standby's morning summary is due: SET_MORNING, the clock is set, between UI_MORNING_START and
-// UI_MORNING_END (settings.h), and not during the night hours (the night face wins).
+// When the night hours next start or end, on the hour; 0 before the clock is set.
+time_t ui_night_next_change(time_t now);
+// Standby's morning summary is due: SET_MORNING, the clock is set, between SETN_MORNING_START and
+// SETN_MORNING_END (settings.h), and not during the night hours (the night face wins).
 bool ui_morning_hour(int hour);
 bool ui_morning_now(void);
 
