@@ -99,17 +99,19 @@ Function RefuseElevated
   ${EndIf}
 FunctionEnd
 
-; $INSTDIR must be a plain local absolute path (X:\...), with no quote in it; outside the
-; person's own folder it is allowed only after asking, and never silently.
+; $INSTDIR must be a plain local absolute path (X:\...), with no quote in it and no "..", which
+; could lead out of the person's own folder after the check below; outside the person's own folder it is allowed only after asking, and never silently.
 Function CheckInstDir
   ${StrStr} $R0 "$INSTDIR" '"'
+  ${StrStr} $R5 "$INSTDIR" ".."
   StrCpy $R1 $INSTDIR 1 1
   StrCpy $R2 $INSTDIR 1 2
   ${If} $R0 != ""
   ${OrIf} $R1 != ":"
   ${OrIf} $R2 != "\"
+  ${OrIf} $R5 != ""
     SetErrorLevel 4
-    MessageBox MB_OK|MB_ICONSTOP "The install folder must be a local folder such as C:\Users\you\AppData\Local\Programs\Bureau:$\r$\n$INSTDIR" /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "The install folder must be a local folder such as C:\Users\you\AppData\Local\Programs\Bureau, with no .. in it:$\r$\n$INSTDIR" /SD IDOK
     Abort "Bad install folder."
   ${EndIf}
   ; "$PROFILE\" with its separator, so C:\Users\you2\... is not taken as inside C:\Users\you.
@@ -244,7 +246,7 @@ Section "Bureau" SecMain
     Abort "An untrusted Python install is registered."
   ${ElseIf} $0 != 0
     SetErrorLevel 1
-    MessageBox MB_OK|MB_ICONSTOP "Bureau could not move from the Python version (see the details above). Your settings are untouched." /SD IDOK
+    MessageBox MB_OK|MB_ICONSTOP "Bureau could not move from the Python version (see the details above). Your settings are untouched. Run this setup again to try once more." /SD IDOK
     Abort "Migration stopped."
   ${EndIf}
 

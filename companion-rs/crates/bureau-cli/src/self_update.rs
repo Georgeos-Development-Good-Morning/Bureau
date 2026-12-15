@@ -18,7 +18,7 @@ pub struct Context<'a> {
 }
 
 /// What to do about `selfupdate::EXIT_BAD_FOLDER`.
-const BAD_FOLDER: &str = "Bureau is installed outside your user folder, and an update without windows can't ask you to confirm that. Nothing was changed: download the installer from the release page and run it yourself.";
+const BAD_FOLDER: &str = "The installer refused Bureau's folder: it is outside your user folder, which an update without windows can't ask you to confirm, or it is not a plain local path (a network folder, or one with \"..\" in it). Nothing was changed: download the installer from the release page and run it yourself.";
 
 /// Returns the exit code.
 pub async fn run(cx: &Context<'_>, check_only: bool, con: &mut dyn Console) -> i32 {
@@ -330,6 +330,7 @@ mod tests {
         );
         let out = con.output();
         assert!(out.contains("outside your user folder"), "{out}");
+        assert!(out.contains("not a plain local path"), "{out}");
     }
 
     #[tokio::test]

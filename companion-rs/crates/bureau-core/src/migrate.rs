@@ -59,6 +59,8 @@ pub const RUST_FILES: [&str; 5] = [
 pub const RUST_ONLY_SHORTCUTS: [&str; 1] = [ROLLBACK_SHORTCUT];
 
 const MANIFEST: &str = "rollback.json";
+/// An earlier copy that was not of the app being migrated: this and a number, beside `rollback`.
+const OLDER_COPY: &str = "rollback.older-";
 const BUNDLE_APP: &str = "python";
 const BUNDLE_MENU: &str = "startmenu";
 /// The Start menu folder the Inno script's `{group}` is.
@@ -70,14 +72,10 @@ const SKIP_IN_CONFIG: [&str; 1] = ["companion.lock"];
 pub enum MigrateError {
     #[error("the Python Bureau is still running ({0}); close it and run the installer again")]
     AppRunning(String),
-    #[error(
-        "a copy of an earlier Python install is still in {0}; run `bureau-cli migrate cleanup --force` first"
-    )]
-    StaleRollback(PathBuf),
     #[error("couldn't keep a copy of the Python app, so nothing was removed: {0}")]
     BackupFailed(String),
     #[error(
-        "the Python uninstaller failed ({0}); the copy in {1} can bring it back (`bureau-cli rollback`)"
+        "the Python uninstaller failed ({0}); a whole copy of the app is in {1}; run this setup again to finish"
     )]
     UninstallFailed(String, PathBuf),
     #[error("no copy of the Python app to go back to")]
@@ -271,6 +269,15 @@ fn is_inno_uninstaller_name(name: &str) -> bool {
 /// `UninstallString` is run only after these checks; they narrow what a changed registry value
 /// can make the installer run, they do not make an attacker who can write HKCU harmless.
 pub fn detect(reg: &dyn Registry) -> Result<Option<PythonInstall>, String> {
+    detect_with_copy(reg, None)
+}
+
+/// `detect`, given the whole copy an earlier migration kept: an uninstaller that failed half way
+/// may have removed `Bureau.exe` already, and the copy then says it was the Python app.
+fn detect_with_copy(
+    reg: &dyn Registry,
+    copy: Option<&RollbackInfo>,
+) -> Result<Option<PythonInstall>, String> {
     let Some(location) = reg.read(INNO_UNINSTALL_KEY, "InstallLocation") else {
         return Ok(None);
     };
@@ -319,7 +326,8 @@ pub fn detect(reg: &dyn Registry) -> Result<Option<PythonInstall>, String> {
             uninstaller.display()
         ));
     }
-    if !dir.join("Bureau.exe").is_file() {
+    let known = copy.is_some_and(|c| same_path(Path::new(&c.original_dir), &dir));
+    if !known && !dir.join("Bureau.exe").is_file() {
         return Err(format!(
             "{} has no Bureau.exe, so it is not the Python app; left alone",
             dir.display()
@@ -407,21 +415,66 @@ fn config_hashes(config: &Path) -> io::Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
-/// Puts `from` at `to`. If `to` is a program that is running (a file that can't be replaced),
-/// it is renamed aside to `<name>.old` first: Windows allows renaming a running exe.
-fn place(from: &Path, to: &Path) -> io::Result<()> {
-    if let Some(parent) = to.parent() {
-        fs::create_dir_all(parent)?;
+/// `<path>.old`, where a file that is being replaced waits.
+fn aside(path: &Path) -> PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".old");
+    PathBuf::from(name)
+}
+
+/// Replaces the Rust files in `dir` by the Python ones of `app`, all or nothing. Everything is
+/// copied beside its place first (a full disk stops it there, with nothing changed), then each
+/// old file is renamed aside (Windows allows that for a running exe) and each new one renamed in;
+/// a step that fails puts the old files back.
+fn swap_in(app: &Path, info: &RollbackInfo, dir: &Path) -> io::Result<()> {
+    let staged = dir.join("rollback.new");
+    let stage = || -> io::Result<()> {
+        if staged.exists() {
+            fs::remove_dir_all(&staged)?; // an earlier try's
+        }
+        for (rel, _) in &info.files {
+            let to = staged.join(rel);
+            fs::create_dir_all(to.parent().unwrap_or(&staged))?;
+            fs::copy(app.join(rel), to)?;
+        }
+        Ok(())
+    };
+    let mut moved = Vec::new();
+    let mut placed = Vec::new();
+    let mut swap = || -> io::Result<()> {
+        let names = RUST_FILES
+            .into_iter()
+            .chain(info.files.iter().map(|(rel, _)| rel.as_str()));
+        for old in names.map(|name| dir.join(name)) {
+            if old.is_file() {
+                let _ = fs::remove_file(aside(&old));
+                fs::rename(&old, aside(&old))?;
+                moved.push(old);
+            }
+        }
+        for (rel, _) in &info.files {
+            let to = dir.join(rel);
+            fs::create_dir_all(to.parent().unwrap_or(dir))?;
+            fs::rename(staged.join(rel), &to)?;
+            placed.push(to);
+        }
+        Ok(())
+    };
+    let done = stage().and_then(|()| swap());
+    if done.is_err() {
+        for new in &placed {
+            let _ = fs::remove_file(new);
+        }
+        for old in &moved {
+            let _ = fs::rename(aside(old), old);
+        }
+    } else {
+        for old in &moved {
+            let _ = fs::remove_file(aside(old)); // a running program's stays until it ends
+        }
     }
-    if fs::copy(from, to).is_ok() {
-        return Ok(());
-    }
-    let mut aside = to.as_os_str().to_owned();
-    aside.push(".old");
-    let aside = PathBuf::from(aside);
-    let _ = fs::remove_file(&aside);
-    fs::rename(to, &aside)?;
-    fs::copy(from, to).map(|_| ())
+    let _ = fs::remove_dir_all(&staged);
+    done
 }
 
 /// Removes `path` if it is there; a running exe is renamed aside instead.
@@ -430,11 +483,8 @@ fn remove_or_aside(path: &Path) -> io::Result<()> {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
         Err(_) => {
-            let mut aside = path.as_os_str().to_owned();
-            aside.push(".old");
-            let aside = PathBuf::from(aside);
-            let _ = fs::remove_file(&aside);
-            fs::rename(path, aside)
+            let _ = fs::remove_file(aside(path));
+            fs::rename(path, aside(path))
         }
     }
 }
@@ -448,6 +498,11 @@ pub fn read_info(dirs: &Dirs) -> Result<RollbackInfo, MigrateError> {
     let text = fs::read_to_string(dirs.rollback().join(MANIFEST))
         .map_err(|_| MigrateError::NoRollbackCopy)?;
     serde_json::from_str(&text).map_err(|e| MigrateError::DamagedRollbackCopy(e.to_string()))
+}
+
+fn write_info(dirs: &Dirs, info: &RollbackInfo) -> io::Result<()> {
+    let json = serde_json::to_vec_pretty(info).map_err(io::Error::other)?;
+    crate::atomic::write(&dirs.rollback().join(MANIFEST), &json)
 }
 
 /// A path as `copy_tree` writes them: `/`-separated plain names, nothing that could leave the
@@ -514,7 +569,11 @@ pub struct Env<'a> {
 }
 
 pub fn migrate(env: &mut Env<'_>) -> Result<Migration, MigrateError> {
-    let found = match detect(env.registry) {
+    // The copy an earlier run kept, if it is whole (that run's uninstaller failed).
+    let kept = read_info(env.dirs)
+        .ok()
+        .filter(|info| verify_bundle(env.dirs, info).is_ok());
+    let found = match detect_with_copy(env.registry, kept.as_ref()) {
         Ok(Some(f)) => f,
         Ok(None) => return Ok(Migration::NothingToMigrate(None)),
         Err(why) => {
@@ -528,9 +587,14 @@ pub fn migrate(env: &mut Env<'_>) -> Result<Migration, MigrateError> {
         found.dir.display()
     ));
     let rollback = env.dirs.rollback();
-    if rollback.exists() {
-        return Err(MigrateError::StaleRollback(rollback));
-    }
+    // The kept copy is used again only if it is of this very app: the folder may hold less than
+    // the copy by now (a half-finished uninstall), so it must not be replaced by a new one.
+    let installed = found.dir.join("Bureau.exe");
+    let kept = kept.filter(|info| {
+        same_path(Path::new(&info.original_dir), &found.dir)
+            && (!installed.exists()
+                || sha256_file(&installed).is_ok_and(|hash| hash == info.exe_sha256))
+    });
 
     // 1. Close the Python app. Until it has ended, nothing is copied or removed.
     match env.stopper.stop(&found.dir.join("Bureau.exe")) {
@@ -570,10 +634,29 @@ pub fn migrate(env: &mut Env<'_>) -> Result<Migration, MigrateError> {
         };
         let json = serde_json::to_vec_pretty(&info).map_err(|e| e.to_string())?;
         fs::write(temp.join(MANIFEST), json).map_err(|e| e.to_string())?;
+        // Another app's copy (or a damaged one) is set aside, never deleted here: it may be the
+        // only one. `cleanup` removes it with the new copy.
+        if rollback.exists() {
+            let aside = (1..)
+                .map(|n| env.dirs.data.join(format!("{OLDER_COPY}{n}")))
+                .find(|p| !p.exists())
+                .ok_or("no free name for the older copy")?;
+            fs::rename(&rollback, aside).map_err(|e| e.to_string())?;
+        }
         fs::rename(&temp, &rollback).map_err(|e| e.to_string())?;
         Ok(info)
     };
-    let info = match build() {
+    let again = |mut info: RollbackInfo| -> Result<RollbackInfo, String> {
+        // Its 24 hours start now, and autostart is what it was before the failed uninstaller
+        // (which removes the entry) or has been turned on since.
+        info.created_unix = env.now_unix;
+        info.autostart = info
+            .autostart
+            .or_else(|| env.registry.read(RUN_KEY, RUN_VALUE));
+        write_info(env.dirs, &info).map_err(|e| e.to_string())?;
+        Ok(info)
+    };
+    let info = match kept.map_or_else(build, again) {
         Ok(i) => i,
         Err(why) => {
             let _ = fs::remove_dir_all(&temp);
@@ -668,14 +751,7 @@ pub fn rollback(
     }
     let had_run_value = registry.read(RUN_KEY, RUN_VALUE).is_some();
 
-    // The Rust files go (a running one is renamed aside); then the Python files come back.
-    for name in RUST_FILES {
-        remove_or_aside(&dir.join(name))?;
-    }
-    let app = dirs.rollback().join(BUNDLE_APP);
-    for (rel, _) in &info.files {
-        place(&app.join(rel), &dir.join(rel))?;
-    }
+    swap_in(&dirs.rollback().join(BUNDLE_APP), &info, &dir)?;
     let menu = dirs.rollback().join(BUNDLE_MENU);
     if menu.is_dir() {
         copy_tree(&menu, &dirs.menu_group())?;
@@ -753,6 +829,13 @@ pub fn cleanup(dirs: &Dirs, now_unix: u64, force: bool) -> Result<Cleanup, Migra
         }
     }
     fs::remove_dir_all(&rollback)?;
+    for entry in fs::read_dir(&dirs.data)?.flatten() {
+        let name = entry.file_name();
+        let number = name.to_str().and_then(|n| n.strip_prefix(OLDER_COPY));
+        if number.is_some_and(|n| n.parse::<u32>().is_ok()) {
+            fs::remove_dir_all(entry.path())?;
+        }
+    }
     remove_rust_only_shortcuts(dirs);
     Ok(Cleanup::Removed)
 }
@@ -987,16 +1070,63 @@ mod tests {
     }
 
     #[test]
-    fn an_older_rollback_copy_is_never_overwritten() {
+    fn a_copy_that_is_not_of_this_app_is_kept_beside_the_new_one() {
         let mut w = world(false);
-        write(&w.dirs.rollback().join(MANIFEST), "{}");
+        for (n, aside) in ["rollback.older-1", "rollback.older-2"].iter().enumerate() {
+            let _ = fs::remove_dir_all(w.dirs.rollback());
+            write(&w.dirs.rollback().join(MANIFEST), &format!("{{{n}"));
+            // The uninstaller fails, so the Python app is still there for the second time.
+            assert!(go(&mut w, StopResult::NotRunning, 2).1);
+            assert_eq!(
+                fs::read_to_string(w.dirs.data.join(aside).join(MANIFEST)).unwrap(),
+                format!("{{{n}")
+            );
+            verify_bundle(&w.dirs, &read_info(&w.dirs).unwrap()).unwrap();
+        }
+        // They go when the copy goes, not before.
+        assert_eq!(cleanup(&w.dirs, 1_000_100, true).unwrap(), Cleanup::Removed);
+        assert!(!w.dirs.data.join("rollback.older-1").exists());
+        assert!(!w.dirs.data.join("rollback.older-2").exists());
+    }
+
+    #[test]
+    fn the_setup_can_be_run_again_after_the_uninstaller_failed() {
+        let mut w = world(true);
+        let python = tree(&w.python);
+        assert!(go(&mut w, StopResult::NotRunning, 2).0.is_err());
+        // An old copy's age must not count: it is what `cleanup` goes by.
+        let mut info = read_info(&w.dirs).unwrap();
+        info.created_unix = 5;
+        write_info(&w.dirs, &info).unwrap();
         let (r, ran, _) = go(&mut w, StopResult::NotRunning, 0);
-        assert!(matches!(r, Err(MigrateError::StaleRollback(_))));
-        assert!(!ran);
-        assert_eq!(
-            fs::read_to_string(w.dirs.rollback().join(MANIFEST)).unwrap(),
-            "{}"
+        assert!(matches!(r, Ok(Migration::Migrated { .. })), "{r:?}");
+        assert!(ran);
+        assert_eq!(tree(&w.dirs.rollback().join(BUNDLE_APP)), python);
+        assert_eq!(read_info(&w.dirs).unwrap().created_unix, 1_000_000);
+    }
+
+    #[test]
+    fn a_half_finished_uninstall_is_finished_without_losing_the_whole_copy() {
+        let mut w = world(true);
+        let python = tree(&w.python);
+        assert!(go(&mut w, StopResult::NotRunning, 2).0.is_err());
+        // It had removed the program, its library and the autostart entry before it failed.
+        fs::remove_file(w.python.join("Bureau.exe")).unwrap();
+        fs::remove_dir_all(w.python.join("_internal")).unwrap();
+        w.reg.delete_value(RUN_KEY, RUN_VALUE).unwrap();
+        let (r, ran, _) = go(&mut w, StopResult::NotRunning, 0);
+        assert!(
+            matches!(
+                r,
+                Ok(Migration::Migrated {
+                    autostart_restored: true,
+                    ..
+                })
+            ),
+            "{r:?}"
         );
+        assert!(ran);
+        assert_eq!(tree(&w.dirs.rollback().join(BUNDLE_APP)), python);
     }
 
     #[test]
@@ -1006,7 +1136,9 @@ mod tests {
         assert!(ran);
         let err = r.unwrap_err();
         assert!(matches!(err, MigrateError::UninstallFailed(..)), "{err}");
-        assert!(err.to_string().contains("bureau-cli rollback"));
+        // No `bureau-cli` is installed at this point: the advice must work without one.
+        assert!(err.to_string().contains("run this setup again"), "{err}");
+        assert!(!err.to_string().contains("bureau-cli"), "{err}");
         verify_bundle(&w.dirs, &read_info(&w.dirs).unwrap()).unwrap();
     }
 
@@ -1202,6 +1334,38 @@ mod tests {
             "rust"
         );
         assert!(w.dirs.rollback().exists());
+    }
+
+    #[test]
+    fn a_rollback_that_cannot_finish_leaves_the_new_app_whole() {
+        let mut w = world(true);
+        go(&mut w, StopResult::NotRunning, 0).0.unwrap();
+        install_rust(&w);
+        // A file where the Python app needs a folder: placing `_internal/...` fails half way.
+        write(&w.python.join("_internal"), "in the way");
+        let before = tree(&w.python);
+        let r = rollback(
+            &w.dirs,
+            &mut w.reg,
+            &Quiet,
+            &w.python.join("Bureau.exe"),
+            &mut |_| {},
+        );
+        assert!(matches!(r, Err(MigrateError::Io(_))), "{r:?}");
+        assert_eq!(tree(&w.python), before);
+        assert!(w.dirs.rollback().exists());
+        // With the obstacle gone the same rollback works.
+        fs::remove_file(w.python.join("_internal")).unwrap();
+        rollback(
+            &w.dirs,
+            &mut w.reg,
+            &Quiet,
+            &w.python.join("Bureau.exe"),
+            &mut |_| {},
+        )
+        .unwrap();
+        assert!(!w.dirs.rollback().exists());
+        assert!(w.python.join("_internal/lib/x.pyd").exists());
     }
 
     #[test]

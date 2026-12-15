@@ -360,6 +360,9 @@ mod tests {
             has(arg.split('=').next().unwrap());
         }
         has(bureau_core::selfupdate::MARKER_FILE);
+        // The install folder may not climb out of where it seems to be.
+        has("${StrStr} $R5 \"$INSTDIR\" \"..\"");
+        has("${OrIf} $R5 != \"\"");
         // Non-solid compression.
         assert!(nsi.lines().any(|l| l.starts_with("SetCompressor lzma")));
         assert!(!nsi.contains("SetCompressor /SOLID"));

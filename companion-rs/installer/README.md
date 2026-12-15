@@ -10,7 +10,7 @@ Refuses to run as administrator (setup, uninstaller, `migrate apply`, `rollback`
 
 Arguments: `/S` `/SILENT` `/VERYSILENT` (no windows), `/UPDATE=1` (close the running app first and
 start it again after), `/DIR=<folder>` (the self-update passes its own folder; the folder must be a local
-absolute path, and outside your user folder it is refused in silent mode and asked about otherwise); `/SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` are
+absolute path with no `..` in it, and outside your user folder it is refused in silent mode and asked about otherwise); `/SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS` are
 accepted and ignored.
 
 A program file that is in use (Claude Code's hooks run `bureau-cli.exe` on every prompt and tool
@@ -19,7 +19,7 @@ with exit code 6, says which file, and after `/UPDATE=1` starts the installed Bu
 `bureau-cli.exe` is replaced first, so stopping there leaves the old version whole.
 
 Exit codes: 0 done, 1 the migration stopped, 3 a running Bureau did not close, 4 the install folder
-was refused (not a local absolute path, or outside your user folder in silent mode; `bureau
+was refused (not a local absolute path, a `..` in it, or outside your user folder in silent mode; `bureau
 self-update` explains this one), 5 run as administrator, 6 a program file stayed in use, 21 a Python
 install it does not trust.
 
@@ -30,8 +30,8 @@ running any installer; `bureau.nsi` only calls them:
 |---|---|
 | `bureau-cli stop-app --exe P` | `WM_CLOSE` to the `BureauCompanionTray` window **owned by the program at P** (title alone is never enough); waits for the process to end. The class is only checked when `--class` is given; the installer doesn't give it, because the Python tray's class differs, so the program path identifies either. Exit 3 if it won't close. |
 | `bureau-cli migrate check` | Says whether a Python install is registered. Changes nothing. |
-| `bureau-cli migrate apply --exe P` | Closes the Python tray, keeps a verified copy of the Python app in `%LOCALAPPDATA%\Bureau\rollback\` (no copy of the settings: nothing writes them, and their hashes are compared before and after), runs the Inno uninstaller quietly, puts the Run entry back (pointing at P) if it was on. Exit 20 when it migrated, 21 when a registered Python install doesn't look like ours (not a local absolute folder, not `unins<3 digits>.exe` in that folder, no `Bureau.exe`): left alone and the installer stops. A registry entry whose folder is gone is ignored. Skipped by the installer on updates and over an existing Rust install. Stops before changing anything if the app won't close or the copy fails. The config, pinned certificate and keychain are never written. |
-| `bureau-cli rollback` | Closes Bureau, removes the Rust files, restores the Python files (only plain relative paths from the manifest, only into the folder of the Bureau.exe being replaced), Start menu folder and Apps & features entry from the copy, sets autostart to the Python exe if either app had it on, then deletes the copy. |
+| `bureau-cli migrate apply --exe P` | Closes the Python tray, keeps a verified copy of the Python app in `%LOCALAPPDATA%\Bureau\rollback\` (no copy of the settings: nothing writes them, and their hashes are compared before and after), runs the Inno uninstaller quietly, puts the Run entry back (pointing at P) if it was on. Exit 20 when it migrated, 21 when a registered Python install doesn't look like ours (not a local absolute folder, not `unins<3 digits>.exe` in that folder, no `Bureau.exe`): left alone and the installer stops. A registry entry whose folder is gone is ignored. Skipped by the installer on updates and over an existing Rust install. Stops before changing anything if the app won't close or the copy fails. If the Inno uninstaller fails, running the setup again finishes the job with the copy it kept; a copy that isn't of this app is set aside as `rollback.older-N`, not deleted. The config, pinned certificate and keychain are never written. |
+| `bureau-cli rollback` | Closes Bureau, replaces the Rust files by the Python ones, all or nothing (only plain relative paths from the manifest, only into the folder of the Bureau.exe being replaced), Start menu folder and Apps & features entry from the copy, sets autostart to the Python exe if either app had it on, then deletes the copy. |
 | `bureau-cli migrate cleanup [--force]` | Deletes the copy once it is 24 hours old (or now). The tray app does this by itself at start and every 6 hours. |
 | `bureau-cli shortcut --lnk L --target T` | Writes a `.lnk` carrying the AppUserModelID `dev.bureau.companion`. |
 
