@@ -22,7 +22,7 @@
 //! the spool can't make the companion grow without bound) and reads the state file at most
 //! `STATE_MAX_BYTES` deep.
 //!
-//! Not ported yet: the token totals (`claude_tokens.py`) and the extra usage source (omp).
+//! Not ported yet: the extra usage source (omp).
 //!
 //! Here: the public surface (`Tracker`, its config, `Focus`, `Claude`, `ClaudeFeed`) and what the
 //! board is sent. The sessions (spool, state machine, alerts, the terminal in front) are in
@@ -76,6 +76,7 @@ mod store;
 pub mod t3;
 #[cfg(test)]
 mod test_support;
+pub mod tokens;
 mod usage;
 
 pub use sessions::State;
@@ -135,6 +136,8 @@ pub struct ClaudeConfig {
     pub done_delay_s: f64,
     /// T3 Code's provider logs, read for plan usage when no status line draws (`t3`); None: off.
     pub t3_logs: Option<PathBuf>,
+    /// Claude Code's transcripts, read for the token totals (`tokens`); None: off.
+    pub transcripts: Option<PathBuf>,
 }
 
 impl ClaudeConfig {
@@ -150,6 +153,7 @@ impl ClaudeConfig {
             usage_alert_pct: 0,
             done_delay_s: Self::DEFAULT_DONE_DELAY_S,
             t3_logs: None,
+            transcripts: None,
         }
     }
 
@@ -196,6 +200,10 @@ impl ClaudeConfig {
             Some(toml::Value::Float(f)) if f.is_finite() => f.clamp(0.0, 3600.0),
             _ => Self::DEFAULT_DONE_DELAY_S,
         };
+        // On unless `token_stats = false`.
+        if table.get("token_stats") != Some(&toml::Value::Boolean(false)) {
+            cfg.transcripts = tokens::default_root();
+        }
         // On unless `usage_from_t3 = false`; `t3_logs` names another folder.
         if table.get("usage_from_t3") != Some(&toml::Value::Boolean(false)) {
             cfg.t3_logs = match table.get("t3_logs") {
@@ -221,6 +229,8 @@ pub struct Tracker {
     /// When T3 Code's logs were last looked at, and the time of the newest reading found there.
     last_t3_read: f64,
     t3_reading: Option<f64>,
+    /// Token totals from Claude Code's transcripts; None: off.
+    tokens: Option<tokens::TokenStats>,
     started: bool,
     last_sig: Option<String>,
     last_sent: f64,
@@ -237,6 +247,7 @@ pub struct Tracker {
 impl Tracker {
     pub fn new(config: ClaudeConfig, focus: Arc<dyn Focus>) -> Self {
         Self {
+            tokens: config.transcripts.clone().map(tokens::TokenStats::new),
             config,
             focus,
             sessions: HashMap::new(),
@@ -373,6 +384,9 @@ impl Tracker {
             usage.insert("age_s".into(), age(now - since).into());
             data.insert("usage".into(), Value::Object(usage));
         }
+        if let Some(tokens) = self.tokens.as_ref().and_then(|t| t.snapshot(now)) {
+            data.insert("tokens".into(), tokens);
+        }
         data.insert("sessions".into(), Value::Array(sessions));
         data
     }
@@ -408,7 +422,7 @@ impl Tracker {
                     .collect()
             })
             .unwrap_or_default();
-        json!([usage, rows]).to_string()
+        json!([usage, rows, data.get("tokens")]).to_string()
     }
 
     /// Blocking (local files). The payload to send now, or None when nothing changed and the
@@ -421,6 +435,9 @@ impl Tracker {
         }
         self.drain(now, true);
         self.read_t3(now);
+        if let Some(tokens) = &mut self.tokens {
+            tokens.update(now);
+        }
         self.expire(now);
         self.check_focus();
         let data = self.payload(now);
@@ -527,6 +544,15 @@ impl Tracker {
                 (None, _) => "off".to_string(),
                 (Some(_), Some(t)) => format!("read {} s ago", (now - t).max(0.0) as i64),
                 (Some(dir), None) => format!("no reading in {}", dir.display()),
+            },
+        ));
+        // Not read here: the first read takes seconds.
+        out.push((
+            "token totals",
+            match &self.config.transcripts {
+                None => "off".to_string(),
+                Some(dir) if dir.is_dir() => format!("on, from {}", dir.display()),
+                Some(dir) => format!("no transcripts in {}", dir.display()),
             },
         ));
         out

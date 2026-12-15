@@ -23,6 +23,8 @@ required-features = ["release-signing"]
 base64 = "0.23.1"
 html-escape = { version = "0.3.1", default-features = false }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
+# The computer's local days, for the token totals (as bureau-providers has it).
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
 hickory-proto = { version = "0.26.4", default-features = false, features = ["std", "mdns"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "gif", "bmp", "tiff", "webp"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "stream"] }
