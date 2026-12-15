@@ -40,6 +40,18 @@ board:
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
 
+## Token totals in the Rust companion (2026-12-14, branch feat/token-totals)
+
+`[claude] token_stats` did nothing since the Python companion went: `claude_tracker/tokens.rs` is
+`claude_tokens.py` ported. `claude` carries `tokens` again, so the Agents page shows its Tokens pill.
+
+- Read on a thread of its own, every 30 s, from where the last read stopped. The first read covers
+  a week of transcripts (350 MB on the owner's PC); nothing is sent until it is done, because half
+  a total would be a wrong number. Later reads only list the folder (37 ms there).
+- A response is written about twice, in resumed sessions' files too: counted once, by its message
+  and request ids. On the owner's PC the week's totals equal an independent count of the same files.
+- `bureau doctor` says where the transcripts are, without reading them.
+
 ## Board session and companion fixes (2026-12-14, merged into dev 2026-12-14)
 
 `dev` f9909c5 was installed on the board over Wi-Fi (0.2.8310) with the companion built from it.
