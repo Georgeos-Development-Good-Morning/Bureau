@@ -21,9 +21,22 @@ fn not_found(e: &windows::core::Error) -> bool {
     e.code() == ERROR_NOT_FOUND.to_hresult()
 }
 
+/// How long a save waits for another program's.
+const LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
 pub struct WinCredStore;
 
 impl CredentialStore for WinCredStore {
+    /// A file beside config.toml: every Bureau program of this person uses the same folder.
+    fn lock(&self) -> io::Result<Option<std::fs::File>> {
+        crate::atomic::lock_file(
+            &crate::paths::config_dir().join("keychain.lock"),
+            LOCK_WAIT,
+            "another Bureau program is saving to the keychain; try again in a moment",
+        )
+        .map(Some)
+    }
+
     fn read(&self, target: &str) -> io::Result<Option<StoredCred>> {
         let t = wide(target);
         let mut p: *mut CREDENTIALW = std::ptr::null_mut();

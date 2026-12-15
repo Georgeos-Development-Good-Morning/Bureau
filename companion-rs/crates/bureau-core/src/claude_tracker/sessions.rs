@@ -81,6 +81,23 @@ pub(super) struct Session {
     pub(super) acked: Option<f64>,
     /// Windows creation time of each usable pid.
     pub(super) pid_times: BTreeMap<String, u64>,
+    /// The agent's own process (id, creation time), once two events have told it apart.
+    pub(super) owner: Option<(u32, u64)>,
+}
+
+/// The nearest process two chains of hook parents share, with its creation time. Each hook may
+/// run in a shell of its own that ends with it; what the hooks of one session have in common
+/// first is the agent.
+fn shared_parent(
+    pids: &[u32],
+    times: &BTreeMap<String, u64>,
+    before: &BTreeMap<String, u64>,
+) -> Option<(u32, u64)> {
+    pids.iter().find_map(|pid| {
+        let key = pid.to_string();
+        let created = *times.get(&key)?;
+        (before.get(&key) == Some(&created)).then_some((*pid, created))
+    })
 }
 
 /// One spool file: only a regular file (not a link) of at most `MAX_FILE_BYTES`.
@@ -194,6 +211,7 @@ impl Tracker {
                     pids: None,
                     acked: None,
                     pid_times: BTreeMap::new(),
+                    owner: None,
                 },
             );
         }
@@ -208,8 +226,11 @@ impl Tracker {
             s.agent = Some(a.clone());
         }
         if let Some(pids) = &ev.pids {
+            let times = ev.pid_times.clone().unwrap_or_default();
+            // None for a session resumed in another terminal, until its next event.
+            s.owner = shared_parent(pids, &times, &s.pid_times);
             s.pids = Some(pids.clone());
-            s.pid_times = ev.pid_times.clone().unwrap_or_default();
+            s.pid_times = times;
         }
         s.last = s.last.max(ts);
         let mut new_alert = None;
@@ -286,10 +307,15 @@ impl Tracker {
     }
 
     pub fn expire(&mut self, now: f64) {
+        let focus = self.focus.clone();
         self.sessions.retain(|_, s| {
             // A session waiting for you can sit untouched for hours (Claude Code sends nothing
             // meanwhile); anything else that falls silent that long has ended without saying so.
             let max_age = if s.state.is_some_and(State::waits_for_you) {
+                // ...unless its agent crashed or was closed: nobody is left to answer.
+                if s.owner.is_some_and(|(pid, at)| focus.ended(pid, at)) {
+                    return false;
+                }
                 IDLE_MAX_AGE_S
             } else {
                 MAX_AGE_S
@@ -409,6 +435,52 @@ mod tests {
     use super::super::*;
     use super::*;
     use crate::claude::{hook_event, write_event};
+
+    #[test]
+    fn a_waiting_session_goes_once_its_own_process_has_ended() {
+        let focus = FakeFocus::new();
+        let mut t = with_focus(focus.clone(), 0.0);
+        let chain = |pids: [u32; 3]| {
+            move |e: &mut Event| {
+                e.pids = Some(pids.to_vec());
+                e.pid_times = Some(
+                    pids.iter()
+                        .map(|p| (p.to_string(), u64::from(*p)))
+                        .collect(),
+                );
+            }
+        };
+        // 7: the agent, 9: its terminal, 100 and 101: the shells the hooks ran in.
+        t.apply(&ev("UserPromptSubmit", T0, chain([100, 7, 9])));
+        t.apply(&ev("PermissionRequest", T0 + 1.0, chain([101, 7, 9])));
+        focus.ended.lock().unwrap().extend([100, 101]);
+        t.expire(T0 + 3600.0);
+        assert_eq!(rows(&t, T0 + 3600.0).len(), 1, "a hook's shell always ends");
+        focus.ended.lock().unwrap().push(7);
+        t.expire(T0 + 3601.0);
+        assert!(rows(&t, T0 + 3601.0).is_empty());
+    }
+
+    #[test]
+    fn a_waiting_session_whose_process_is_not_known_stays() {
+        let focus = FakeFocus::new();
+        focus.ended.lock().unwrap().extend([7, 9]);
+        let mut t = with_focus(focus, 0.0);
+        // One event alone doesn't tell the agent from a hook's shell...
+        t.apply(&ev("PermissionRequest", T0, |e| {
+            e.pids = Some(vec![7, 9]);
+            e.pid_times = Some([("7".into(), 1), ("9".into(), 1)].into());
+        }));
+        t.expire(T0 + 60.0);
+        assert_eq!(rows(&t, T0 + 60.0).len(), 1);
+        // ...and an id that another process has now is not the same parent.
+        t.apply(&ev("PermissionRequest", T0 + 61.0, |e| {
+            e.pids = Some(vec![7, 9]);
+            e.pid_times = Some([("7".into(), 2), ("9".into(), 2)].into());
+        }));
+        t.expire(T0 + 62.0);
+        assert_eq!(rows(&t, T0 + 62.0).len(), 1);
+    }
 
     #[test]
     fn the_state_machine_follows_the_hooks() {
@@ -770,6 +842,7 @@ mod tests {
     #[test]
     fn without_window_support_nothing_is_cleared() {
         let focus = Arc::new(FakeFocus {
+            ended: Mutex::default(),
             front: Mutex::new(Some(600)),
             can: false,
             shown: Mutex::default(),

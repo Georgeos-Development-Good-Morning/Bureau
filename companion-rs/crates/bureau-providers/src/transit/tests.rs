@@ -828,6 +828,28 @@ fn a_state_file_that_python_wrote_is_read() {
     assert_eq!(app.calls_this_month(), 12);
 }
 
+#[test]
+fn a_budget_that_cannot_be_read_just_now_skips_the_round_and_is_left_alone() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    let path = r.dir.path().join("state.json");
+    // A folder in the file's place can be opened or not, but never read: an I/O error, as a
+    // file held by the antivirus or a disk error gives.
+    std::fs::create_dir(&path).unwrap();
+    let app = again(&r);
+    assert_eq!(app.calls_this_month(), 0, "not counted as spent");
+    assert!(app.read().is_empty());
+    assert!(app.get("nearby_stops", &[]).is_err());
+    assert_eq!(r.web.calls(), 0, "no call without knowing the budget");
+    assert!(path.is_dir(), "nothing written in its place");
+    // Readable again, with the month's count as it was: the calls go on from there.
+    std::fs::remove_dir(&path).unwrap();
+    std::fs::write(&path, r#"{"month": "2026-11", "calls": 7}"#).unwrap();
+    r.clock.advance(RETRY_CAP_S);
+    app.read();
+    assert_eq!((r.web.calls(), app.calls_this_month()), (1, 8));
+}
+
 #[cfg(unix)]
 #[test]
 fn a_linked_state_file_is_never_followed() {

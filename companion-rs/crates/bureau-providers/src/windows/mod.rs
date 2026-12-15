@@ -14,12 +14,15 @@ pub mod sysinfo;
 mod volume;
 
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{FILETIME, RPC_E_CHANGED_MODE};
+use windows::Foundation::{AsyncStatus, IAsyncInfo, IAsyncOperation};
+use windows::Win32::Foundation::{E_ABORT, ERROR_TIMEOUT, FILETIME, RPC_E_CHANGED_MODE};
 use windows::Win32::System::Com::CoIncrementMTAUsage;
 use windows::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
 use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
+use windows::core::Interface;
 
 use crate::{
     Cpu, LateSource, Stats, StatsSource, TryProvider, cpu_load, from_try, processor_utility, ram_mb,
@@ -51,6 +54,30 @@ pub(crate) fn ensure_apartment() {
             tracing::debug!("CoIncrementMTAUsage: {e}");
         }
     });
+}
+
+/// Waits for a WinRT operation until `deadline` and cancels it if it isn't done by then
+/// (`ERROR_TIMEOUT`): `join()` has no limit, and an app that stops answering would hold its thread
+/// for ever. A null result (Windows' "found nothing") is an error with a success code; a
+/// cancelled operation is `E_ABORT`.
+pub(crate) fn wait_until<T: windows::core::RuntimeType + 'static>(
+    op: &IAsyncOperation<T>,
+    deadline: Instant,
+) -> windows::core::Result<T> {
+    let info: IAsyncInfo = op.cast()?;
+    loop {
+        match info.Status()? {
+            AsyncStatus::Started => {}
+            AsyncStatus::Completed => return op.GetResults(),
+            AsyncStatus::Canceled => return Err(E_ABORT.into()),
+            _ => return Err(info.ErrorCode()?.into()),
+        }
+        if Instant::now() >= deadline {
+            let _ = info.Cancel();
+            return Err(ERROR_TIMEOUT.to_hresult().into());
+        }
+        std::thread::sleep(Duration::from_millis(15));
+    }
 }
 
 fn ticks(ft: FILETIME) -> u64 {

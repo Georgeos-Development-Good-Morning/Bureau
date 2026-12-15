@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
-use tokio::sync::{Notify, mpsc, watch};
+use tokio::sync::{Notify, Semaphore, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -134,6 +134,23 @@ impl Refresher {
     }
 }
 
+/// One turn per feed, by name: whoever reads for it holds the turn, and a read that hangs keeps
+/// it when its session ends. Made once by the program and given to every session's `FeedSet`
+/// (`taking_turns`), so reconnecting never starts a second read beside a hung one (each would
+/// hold another blocking thread).
+#[derive(Clone, Default)]
+pub struct Turns(Arc<Mutex<HashMap<&'static str, Arc<Semaphore>>>>);
+
+impl Turns {
+    fn of(&self, name: &'static str) -> Arc<Semaphore> {
+        let mut turns = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        turns
+            .entry(name)
+            .or_insert_with(|| Arc::new(Semaphore::new(1)))
+            .clone()
+    }
+}
+
 struct Entry {
     name: &'static str,
     caps: Vec<&'static str>,
@@ -149,6 +166,7 @@ pub struct FeedSet {
     telemetry: Arc<Telemetry>,
     /// Whether the board's screen is lit, as the session last heard.
     screen: watch::Sender<bool>,
+    turns: Turns,
 }
 
 impl FeedSet {
@@ -176,7 +194,14 @@ impl FeedSet {
             entries,
             telemetry: Arc::default(),
             screen: watch::Sender::new(true),
+            turns: Turns::default(),
         }
+    }
+
+    /// Takes each feed's turn from `turns` (the program's) instead of this session's own.
+    pub fn taking_turns(mut self, turns: Turns) -> Self {
+        self.turns = turns;
+        self
     }
 
     /// Notes what the feeds do in `telemetry` (the running companion's) instead of a record of
@@ -216,6 +241,7 @@ impl FeedSet {
         }
         let mut tasks = JoinSet::new();
         for entry in self.entries {
+            let entry_name = entry.name;
             tasks.spawn(run_one(
                 entry,
                 welcome.clone(),
@@ -223,6 +249,7 @@ impl FeedSet {
                 on_error.clone(),
                 self.telemetry.clone(),
                 self.screen.subscribe(),
+                self.turns.of(entry_name),
             ));
         }
         drop(tx);
@@ -250,6 +277,7 @@ async fn run_one<F>(
     on_error: F,
     telemetry: Arc<Telemetry>,
     mut screen: watch::Receiver<bool>,
+    turn: Arc<Semaphore>,
 ) where
     F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
 {
@@ -260,20 +288,57 @@ async fn run_one<F>(
         refresh,
         ..
     } = entry;
+    let failed = |why: &str| {
+        telemetry.feed_failed(name, why);
+        on_error(name, Some(why));
+    };
+    // The session is over: the feed may let go of things, and may even panic doing it.
+    let end = |mut feed: Box<dyn Feed>| {
+        if caught(|| feed.end()).is_none() {
+            failed(PANICKED);
+        }
+    };
+    let mut again = false; // a feed made again waits a little first
     loop {
-        // One pass of this loop is one life of the feed object.
-        let mut feed = first.take().unwrap_or_else(|| make());
-        feed.begin(&welcome);
-        let policy = feed.policy();
-        // A read that overran: its worker is waited for before the feed is made again, so a
-        // feed that hangs every time holds one blocking thread, not one more per restart.
-        let mut stuck: Option<tokio::task::JoinHandle<Round>> = None;
+        // One pass of this loop is one life of the feed object. It starts when the feed has its
+        // turn: a read that overran (in this session or the one before) still holds it, so a
+        // feed that hangs every time costs one blocking thread, not one more per restart.
+        let mut my_turn = loop {
+            tokio::select! {
+                biased;
+                permit = turn.clone().acquire_owned() => match permit {
+                    Ok(permit) => break permit,
+                    Err(_) => return, // never closed
+                },
+                () = tokio::time::sleep(RESTART_PAUSE) => {
+                    on_error(name, Some("still stuck; waiting for it before a restart"));
+                }
+                () = tx.closed() => return,
+            }
+        };
+        if again && !pause(&tx).await {
+            return;
+        }
+        again = true;
+        let made = caught(|| {
+            let mut feed = first.take().unwrap_or_else(|| make());
+            feed.begin(&welcome);
+            let policy = feed.policy();
+            (feed, policy)
+        });
+        let Some((mut feed, policy)) = made else {
+            failed(PANICKED);
+            continue;
+        };
         let mut last: Option<Payload> = None;
         let mut failures: u32 = 0;
         loop {
             let started = Instant::now();
             let lit = *screen.borrow_and_update();
-            feed.screen(lit);
+            if caught(|| feed.screen(lit)).is_none() {
+                failed(PANICKED);
+                break;
+            }
             // The feed goes to a worker thread and comes back with its result, so a panic is
             // caught and a hang costs only this feed (which is then made again).
             let mut work = tokio::task::spawn_blocking(move || {
@@ -283,29 +348,29 @@ async fn run_one<F>(
                 } else {
                     Vec::new()
                 };
-                (feed, read, extra)
+                (feed, read, extra, my_turn)
             });
-            let (back, read, extra) = match tokio::time::timeout(policy.timeout, &mut work).await {
-                Ok(Ok(done)) => done,
-                Ok(Err(e)) => {
-                    let why = format!("its worker failed: {e}; restarting");
-                    telemetry.feed_failed(name, &why);
-                    on_error(name, Some(&why));
-                    break;
-                }
-                Err(_) => {
-                    let why = format!(
-                        "didn't answer within {} s; restarting",
-                        policy.timeout.as_secs()
-                    );
-                    telemetry.feed_failed(name, &why);
-                    on_error(name, Some(&why));
-                    stuck = Some(work);
-                    break;
-                }
+            let (back, read, extra, turn_back) =
+                match tokio::time::timeout(policy.timeout, &mut work).await {
+                    Ok(Ok(done)) => done,
+                    Ok(Err(e)) => {
+                        failed(&format!("its worker failed: {e}; restarting"));
+                        break;
+                    }
+                    Err(_) => {
+                        failed(&format!(
+                            "didn't answer within {} s; restarting",
+                            policy.timeout.as_secs()
+                        ));
+                        break;
+                    }
+                };
+            (feed, my_turn) = (back, turn_back);
+            let Some(pace) = caught(|| feed.pace()) else {
+                failed(PANICKED);
+                break;
             };
-            feed = back;
-            let mut delay = feed.pace().unwrap_or(policy.period);
+            let mut delay = pace.unwrap_or(policy.period);
             match read {
                 Ok(Ok(payload)) => {
                     failures = 0;
@@ -320,35 +385,32 @@ async fn run_one<F>(
                             .await
                             .is_err()
                         {
-                            feed.end();
+                            end(feed);
                             return;
                         }
-                        feed.sent();
+                        if caught(|| feed.sent()).is_none() {
+                            failed(PANICKED);
+                            break;
+                        }
                     }
                 }
                 Ok(Err(e)) => {
                     if policy.backoff {
                         failures += 1;
                         delay = backoff_delay(policy.period, failures);
-                        let why = format!("{e} (next try in {} s)", delay.as_secs());
-                        telemetry.feed_failed(name, &why);
-                        on_error(name, Some(&why));
+                        failed(&format!("{e} (next try in {} s)", delay.as_secs()));
                     } else {
-                        telemetry.feed_failed(name, &e);
-                        on_error(name, Some(&e));
+                        failed(&e);
                     }
                 }
-                Err(_) => {
-                    telemetry.feed_failed(name, "panicked");
-                    on_error(name, Some("panicked"));
-                }
+                Err(_) => failed(PANICKED),
             }
             if let (false, Some(dark)) = (lit, policy.dark) {
                 delay = delay.max(dark);
             }
             for out in extra {
                 if tx.send(out).await.is_err() {
-                    feed.end();
+                    end(feed);
                     return;
                 }
             }
@@ -357,49 +419,41 @@ async fn run_one<F>(
             }
             let next = tokio::time::sleep(delay);
             tokio::pin!(next);
-            loop {
+            let whole = loop {
                 tokio::select! {
-                    () = &mut next => break,
+                    () = &mut next => break true,
                     () = refresh.notified() => {
                         last = None;
-                        feed.resend();
-                        break;
+                        break caught(|| feed.resend()).is_some();
                     }
                     Ok(()) = screen.changed() => {
                         // Lit again after a round that held back: the rest goes out now. (A screen
                         // going dark is for the next round, which comes when it was due.)
                         if !lit && policy.dark.is_some() && *screen.borrow() {
-                            break;
+                            break true;
                         }
                     }
                     () = tx.closed() => {
-                        feed.end();
+                        end(feed);
                         return;
                     }
                 }
+            };
+            if !whole {
+                failed(PANICKED);
+                break;
             }
-        }
-        while let Some(old) = stuck.as_mut() {
-            tokio::select! {
-                _ = old => stuck = None,
-                () = tokio::time::sleep(RESTART_PAUSE) => {
-                    on_error(name, Some("still stuck; waiting for it before a restart"));
-                }
-                () = tx.closed() => return,
-            }
-        }
-        if !pause(&tx).await {
-            return;
         }
     }
 }
 
-/// What one round of a feed's worker gives back: the feed itself, its read, what follows it.
-type Round = (
-    Box<dyn Feed>,
-    std::thread::Result<Result<Option<Payload>, String>>,
-    Vec<Outgoing>,
-);
+const PANICKED: &str = "panicked";
+
+/// Runs one of a feed's hooks; `None` if it panicked. The runner calls them on its own task,
+/// where a panic would end the feed for the rest of the session; the feed is made again instead.
+fn caught<R>(hook: impl FnOnce() -> R) -> Option<R> {
+    catch_unwind(AssertUnwindSafe(hook)).ok()
+}
 
 /// The pause before a feed is made again; false if the session ended meanwhile.
 async fn pause(tx: &mpsc::Sender<Outgoing>) -> bool {
@@ -1066,6 +1120,123 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+    }
+
+    /// Reconnecting while a read hangs must not start another one, whatever the number of sessions.
+    #[tokio::test]
+    async fn a_read_hung_in_one_session_is_not_joined_by_another_in_the_next() {
+        let reads = Arc::new(AtomicU32::new(0));
+        let (release, hung) = std::sync::mpsc::channel::<()>();
+        let hung = Arc::new(Mutex::new(hung));
+        let seen = reads.clone();
+        let make = script("stats", always(1), move |_| {
+            if seen.fetch_add(1, SeqCst) == 0 {
+                let _ = hung.lock().unwrap().recv();
+            }
+            Ok(Some(map(json!({}))))
+        });
+        let turns = Turns::default();
+        let session = || {
+            let (tx, rx) = mpsc::channel(8);
+            let (_, on_error) = recorder();
+            let set = FeedSet::new(vec![make.clone()]).taking_turns(turns.clone());
+            (tokio::spawn(set.run(welcome(), tx, on_error)), rx)
+        };
+        let (first, _rx) = session();
+        soon(|| reads.load(SeqCst) == 1).await;
+        first.abort(); // the connection was lost
+        for _ in 0..3 {
+            let (task, _rx) = session();
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            assert_eq!(reads.load(SeqCst), 1, "the hung read is still the only one");
+            task.abort();
+        }
+        release.send(()).unwrap();
+        let (_task, mut rx) = session();
+        assert_eq!(kind(&rx.recv().await.unwrap()), "stats");
+    }
+
+    /// Panics in one hook the first time it is made, and works after that.
+    struct Clumsy {
+        hook: &'static str,
+        first: bool,
+    }
+    impl Clumsy {
+        fn at(&self, hook: &str) {
+            assert!(!(self.first && self.hook == hook), "deliberate panic");
+        }
+    }
+    impl Feed for Clumsy {
+        fn name(&self) -> &'static str {
+            "clumsy"
+        }
+        fn policy(&self) -> Policy {
+            self.at("policy");
+            always(1)
+        }
+        fn capabilities(&self) -> Vec<&'static str> {
+            vec![]
+        }
+        fn begin(&mut self, _w: &Welcome) {
+            self.at("begin");
+        }
+        fn screen(&mut self, _on: bool) {
+            self.at("screen");
+        }
+        fn read(&mut self) -> Result<Option<Payload>, String> {
+            Ok(Some(map(json!({"first": self.first}))))
+        }
+        fn sent(&mut self) {
+            self.at("sent");
+        }
+        fn pace(&self) -> Option<Duration> {
+            self.at("pace");
+            None
+        }
+        fn resend(&mut self) {
+            self.at("resend");
+        }
+        fn end(&mut self) {
+            self.at("end");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_hook_that_panics_is_reported_and_the_feed_made_again() {
+        for hook in ["policy", "begin", "screen", "sent", "pace", "resend", "end"] {
+            let made = Arc::new(AtomicU32::new(0));
+            let refresher = Refresher::new();
+            let set = FeedSet::with_refreshers(vec![(
+                spec(move || {
+                    let first = made.fetch_add(1, SeqCst) == 0;
+                    Box::new(Clumsy { hook, first })
+                }),
+                refresher.clone(),
+            )]);
+            let (tx, mut rx) = mpsc::channel(8);
+            let (log, on_error) = recorder();
+            let task = tokio::spawn(set.run(welcome(), tx, on_error));
+            let mut second = hook == "end"; // that one panics only when the session is over
+            for _ in 0..10 {
+                if second {
+                    break;
+                }
+                refresher.refresh();
+                let out = tokio::time::timeout(Duration::from_secs(60), rx.recv()).await;
+                let Ok(Some(Outgoing::Json(m))) = out else {
+                    panic!("{hook}: the feed is gone: {out:?}")
+                };
+                second = m.data["first"] == json!(false);
+            }
+            assert!(second, "{hook}: it was never made again");
+            drop(rx);
+            task.await.unwrap();
+            let log = log.lock().unwrap();
+            assert!(
+                log.iter().any(|l| l == "clumsy: panicked"),
+                "{hook}: {log:?}"
+            );
+        }
     }
 
     #[test]

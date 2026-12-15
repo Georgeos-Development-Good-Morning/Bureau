@@ -42,8 +42,9 @@ pub const MAX_BYTES: usize = 300 * 1024 * 1024;
 pub const MANIFEST_NAME: &str = "release-manifest.json";
 pub const SIGNATURE_NAME: &str = "release-manifest.json.sig";
 pub const MARKER_FILE: &str = "installed.marker";
-/// The installer's exit code for an install folder it refuses (`CheckInstDir`, bureau.nsi): here
-/// always one outside the person's own folder, which a silent install can't ask about.
+/// The installer's exit code for an install folder it refuses (`CheckInstDir`, bureau.nsi): one
+/// outside the person's own folder, which a silent install can't ask about, or not a plain local
+/// path.
 pub const EXIT_BAD_FOLDER: i32 = 4;
 pub const INSTALLER_ARGS: [&str; 2] = ["/S", "/UPDATE=1"];
 pub const UPDATE_HINT: &str =

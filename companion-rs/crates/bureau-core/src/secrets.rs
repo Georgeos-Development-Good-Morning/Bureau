@@ -108,9 +108,6 @@ pub type EnvLookup = dyn Fn(&str) -> Option<String> + Send + Sync;
 pub struct Secrets<S> {
     keyring: Option<Keyring<S>>,
     env: Box<EnvLookup>,
-    /// `Keyring::set` reads, moves the previous holder aside, then writes: two saves at once
-    /// could lose one.
-    saving: std::sync::Mutex<()>,
 }
 
 impl<S: CredentialStore> Secrets<S> {
@@ -122,7 +119,6 @@ impl<S: CredentialStore> Secrets<S> {
         Self {
             keyring,
             env: Box::new(env),
-            saving: std::sync::Mutex::new(()),
         }
     }
 
@@ -185,7 +181,6 @@ impl<S: CredentialStore> Secrets<S> {
         let Some(keyring) = &self.keyring else {
             return Err(std::io::Error::other("this OS has no keychain support yet"));
         };
-        let _one = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         keyring.set(secret.keyring_user, value)
     }
 }

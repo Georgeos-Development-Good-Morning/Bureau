@@ -73,6 +73,11 @@ fn session_from_state(row: &Value) -> Option<Session> {
             times
         })
         .unwrap_or_default();
+    // Optional: a file written before this was kept has none.
+    let owner = row.get("owner").and_then(|o| {
+        let pid = u32::try_from(o.get(0)?.as_u64()?).ok()?;
+        Some((pid, o.get(1)?.as_u64()?))
+    });
     Some(Session {
         id: id.to_string(),
         project: text("project", AGENT_PROJECT)?,
@@ -84,11 +89,12 @@ fn session_from_state(row: &Value) -> Option<Session> {
         pids,
         acked,
         pid_times,
+        owner,
     })
 }
 
 fn session_to_state(s: &Session) -> Value {
-    json!({
+    let mut row = json!({
         "id": s.id,
         "project": s.project,
         "state": s.state.map(State::as_str),
@@ -99,7 +105,11 @@ fn session_to_state(s: &Session) -> Value {
         "pids": s.pids,
         "acked": s.acked,
         "pid_times": s.pids.as_ref().map(|_| s.pid_times.clone()),
-    })
+    });
+    if let Some(owner) = s.owner {
+        row["owner"] = json!(owner);
+    }
+    row
 }
 
 fn window_value(w: &Window) -> Value {

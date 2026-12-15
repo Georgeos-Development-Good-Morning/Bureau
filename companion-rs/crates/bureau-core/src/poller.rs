@@ -3,7 +3,7 @@
 //! answer is what the next `finish` returns, and no second read is started meanwhile.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,9 @@ pub struct Poller<T: Send + 'static> {
     read: Reader<T>,
     /// None while paused (no thread exists), or if no thread could be started.
     worker: Option<Worker<T>>,
+    /// The answer end of a thread let go by `pause` in the middle of a read: until it ends, no
+    /// other thread is started (it would only wait for the reader, one more each time).
+    leaving: Option<Receiver<Result<T, String>>>,
     pending: bool,
     /// The read in flight was asked for before the current question: its answer is for an
     /// older one (a cover of the previous track) and is dropped.
@@ -37,6 +40,7 @@ impl<T: Send + 'static> Poller<T> {
             name: name.into(),
             read: Arc::new(Mutex::new(Box::new(read))),
             worker: None,
+            leaving: None,
             pending: false,
             stale: false,
         }
@@ -50,8 +54,6 @@ impl<T: Send + 'static> Poller<T> {
             .name("bureau-poller".into())
             .spawn(move || {
                 while wanted.recv().is_ok() {
-                    // A reader still running for a thread that was paused holds the lock: this
-                    // one waits its turn, so the reader never runs twice at once.
                     let r = catch_unwind(AssertUnwindSafe(|| {
                         let mut f = read.lock().unwrap_or_else(|e| e.into_inner());
                         (*f)()
@@ -79,6 +81,12 @@ impl<T: Send + 'static> Poller<T> {
         if self.pending {
             return;
         }
+        if let Some(old) = &self.leaving {
+            if matches!(old.try_recv(), Err(TryRecvError::Empty)) {
+                return; // `finish` waits for it
+            }
+            self.leaving = None;
+        }
         if self.worker.is_none() {
             self.worker = self.spawn();
         }
@@ -95,7 +103,11 @@ impl<T: Send + 'static> Poller<T> {
     /// caller has no use for readings (no board session). A read in flight finishes on its own
     /// and its answer is dropped.
     pub fn pause(&mut self) {
-        self.worker = None;
+        if let Some(worker) = self.worker.take()
+            && self.pending
+        {
+            self.leaving = Some(worker.result);
+        }
         self.pending = false;
         self.stale = false;
     }
@@ -109,6 +121,14 @@ impl<T: Send + 'static> Poller<T> {
     pub fn finish(&mut self, deadline: Instant) -> Result<T, String> {
         loop {
             let left = deadline.saturating_duration_since(Instant::now());
+            if let Some(old) = &self.leaving {
+                if matches!(old.recv_timeout(left), Err(RecvTimeoutError::Timeout)) {
+                    return Err(format!("{} took longer than allowed", self.name));
+                }
+                self.leaving = None;
+                self.start();
+                continue;
+            }
             let Some(worker) = &self.worker else {
                 self.pending = false;
                 self.stale = false;
@@ -260,6 +280,25 @@ mod tests {
         );
         // resumed: the same reader (its counter carries on), a new thread
         assert_eq!(p.poll(Duration::from_secs(2)), Ok(1));
+        assert!(p.is_running());
+    }
+
+    /// A reader that hangs, paused and resumed by every reconnect: one thread, not one each.
+    #[test]
+    fn no_thread_is_added_while_the_old_one_still_holds_the_reader() {
+        let (release, hung) = mpsc::channel::<()>();
+        let mut p = Poller::new("hung", move || {
+            let _ = hung.recv();
+            3
+        });
+        assert!(p.poll(Duration::from_millis(20)).is_err());
+        for _ in 0..3 {
+            p.pause();
+            assert!(p.poll(Duration::from_millis(20)).is_err());
+            assert!(!p.is_running(), "a second thread would wait for the first");
+        }
+        drop(release); // it lets go at last: its answer is dropped, a fresh read is made
+        assert_eq!(p.poll(Duration::from_secs(3)), Ok(3));
         assert!(p.is_running());
     }
 

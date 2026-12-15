@@ -372,7 +372,7 @@ fn string_array(items: &[String]) -> Array {
 
 fn parse_doc(text: &str) -> Result<DocumentMut, String> {
     text.parse()
-        .map_err(|e: toml_edit::TomlError| e.message().to_string())
+        .map_err(|e: toml_edit::TomlError| config::toml_fault(text, e.message(), e.span()))
 }
 
 /// The text must still load, layout rules included, or nothing is written.

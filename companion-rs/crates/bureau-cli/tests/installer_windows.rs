@@ -1,5 +1,5 @@
 //! Windows-only checks of the installer helpers against the real OS, on harmless things only:
-//! a registry key under `HKCU\Software\BureauTest`, shortcuts in a temp folder, and a window this
+//! shortcuts in a temp folder, and a window this
 //! test creates itself (with a unique title, never the tray's real one). Built in WSL with
 //! `scripts/win-test.sh bureau-cli` and run from `target\win\f\`.
 #![cfg(windows)]
@@ -7,10 +7,8 @@
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use bureau_cli::installer_windows::{
-    HkcuRegistry, ShortcutSpec, WindowStopper, create_shortcut, shortcut_aumid,
-};
-use bureau_core::migrate::{AppStopper, Registry, StopResult};
+use bureau_cli::installer_windows::{ShortcutSpec, WindowStopper, create_shortcut, shortcut_aumid};
+use bureau_core::installed::{AppStopper, StopResult};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -18,26 +16,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
     RegisterClassExW, TranslateMessage, WM_CLOSE, WNDCLASSEXW, WS_OVERLAPPED,
 };
 use windows::core::{PCWSTR, w};
-
-#[test]
-fn the_registry_wrapper_reads_writes_lists_and_deletes() {
-    let mut reg = HkcuRegistry::under_test_root(&format!("reg-{}", std::process::id()));
-    assert_eq!(reg.read(r"A\B", "x"), None);
-    reg.write(r"A\B", "x", "1").unwrap();
-    reg.write(r"A\B", "y", r#""C:\p q\Bureau.exe""#).unwrap();
-    assert_eq!(reg.read(r"A\B", "y").unwrap(), r#""C:\p q\Bureau.exe""#);
-    let mut values = reg.values(r"A\B");
-    values.sort();
-    assert_eq!(values.len(), 2);
-    assert_eq!(values[0], ("x".to_string(), "1".to_string()));
-    reg.delete_value(r"A\B", "x").unwrap();
-    reg.delete_value(r"A\B", "nope").unwrap();
-    assert_eq!(reg.read(r"A\B", "x"), None);
-    reg.delete_key(r"A\B").unwrap();
-    reg.delete_key(r"A\B").unwrap(); // already gone is fine
-    assert!(reg.values(r"A\B").is_empty());
-    reg.remove_test_tree();
-}
 
 #[test]
 fn a_shortcut_carries_its_target_and_app_user_model_id() {

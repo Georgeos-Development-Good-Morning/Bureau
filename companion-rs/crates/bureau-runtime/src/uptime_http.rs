@@ -44,7 +44,7 @@ pub(crate) trait Resolve: Send + Sync {
 }
 
 /// The operating system's resolver.
-struct SystemResolver;
+pub(crate) struct SystemResolver;
 
 impl Resolve for SystemResolver {
     fn lookup<'a>(&'a self, host: &'a str, port: u16) -> Lookup<'a> {
@@ -57,9 +57,9 @@ impl Resolve for SystemResolver {
 
 /// What a check needs besides the address: the resolver and the verdict on an address.
 #[derive(Clone)]
-struct Door {
-    resolver: Arc<dyn Resolve>,
-    internal: fn(IpAddr) -> bool,
+pub(crate) struct Door {
+    pub resolver: Arc<dyn Resolve>,
+    pub internal: fn(IpAddr) -> bool,
 }
 
 pub struct HttpProbe {
@@ -146,7 +146,7 @@ fn is_web(url: &Url) -> bool {
 }
 
 /// The addresses `url`'s host stands for: an IP literal is itself, a name is looked up (once).
-async fn addresses(door: &Door, url: &Url) -> io::Result<Vec<IpAddr>> {
+pub(crate) async fn addresses(door: &Door, url: &Url) -> io::Result<Vec<IpAddr>> {
     let port = url.port_or_known_default().unwrap_or(80);
     match url.host() {
         Some(Host::Ipv4(ip)) => Ok(vec![IpAddr::V4(ip)]),

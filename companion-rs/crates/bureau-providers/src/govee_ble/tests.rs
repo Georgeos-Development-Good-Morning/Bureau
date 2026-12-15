@@ -459,6 +459,40 @@ fn the_first_toggle_asks_the_light_whether_it_is_on() {
 }
 
 #[test]
+fn two_quick_toggles_undo_each_other() {
+    let radio = Radio::new();
+    let c = strip("H6102");
+    let k = kind(&radio, &c);
+    *radio.status.lock().unwrap() = vec![frame(READ, CMD_POWER, &[0])];
+    radio.connect_ms.store(50, Ordering::SeqCst);
+    // Never heard from, then known to be off: each time the second starts from the first's end.
+    for _ in 0..2 {
+        radio.sent.lock().unwrap().clear();
+        radio.gone.store(true, Ordering::SeqCst); // a new connection, so the first takes a while
+        std::thread::scope(|s| {
+            for _ in 0..2 {
+                s.spawn(|| assert_eq!(tap(&k, &c, "toggle"), Ok(())));
+            }
+        });
+        let mut sent = radio.writes();
+        sent.retain(|f| f[0] == WRITE);
+        assert_eq!(sent, [power_frame(true), power_frame(false)]);
+    }
+}
+
+#[test]
+fn a_toggles_own_unanswered_question_does_not_slow_the_poll() {
+    let radio = Radio::new();
+    radio.reachable.store(false, Ordering::SeqCst);
+    let c = strip("H6102");
+    let k = kind(&radio, &c);
+    for _ in 0..3 {
+        assert!(tap(&k, &c, "toggle").is_err());
+    }
+    assert_eq!(k.read(&c), POLL, "the poll's first failure");
+}
+
+#[test]
 fn an_rgbww_light_offers_and_starts_scenes() {
     let radio = Radio::new();
     let c = strip("H6181");

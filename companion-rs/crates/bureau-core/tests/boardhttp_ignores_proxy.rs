@@ -53,6 +53,7 @@ async fn proxy_variables_in_the_environment_are_ignored() {
         },
     )
     .http()
+    .await
     .unwrap();
     let reply = board
         .get("/update/status", &[], Duration::from_secs(5))

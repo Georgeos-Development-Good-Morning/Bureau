@@ -77,6 +77,7 @@ async fn get_through_a_real_board() {
     };
     let reply = BoardLink::with_credentials("127.0.0.1", server.port, creds)
         .http()
+        .await
         .unwrap()
         .get("/update/status", &[], std::time::Duration::from_secs(5))
         .await

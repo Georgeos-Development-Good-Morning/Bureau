@@ -25,11 +25,12 @@ use windows::Devices::Bluetooth::GenericAttributeProfile::{
 use windows::Devices::Bluetooth::{
     BluetoothCacheMode, BluetoothConnectionStatus, BluetoothLEDevice,
 };
-use windows::Foundation::{AsyncStatus, IAsyncInfo, IAsyncOperation, IClosable, TypedEventHandler};
+use windows::Foundation::{IAsyncOperation, IClosable, TypedEventHandler};
 use windows::Storage::Streams::{DataReader, DataWriter};
+use windows::Win32::Foundation::{E_ABORT, ERROR_TIMEOUT};
 use windows::core::{GUID, Interface, Ref};
 
-use super::ensure_apartment;
+use super::{ensure_apartment, wait_until};
 use crate::govee_ble::{
     BleConnection, BleError, BleTransport, Frame, Heard, NOTIFY_CHAR, WRITE_CHAR, merge_heard,
 };
@@ -46,39 +47,24 @@ fn timed_out(e: &BleError) -> bool {
     e.0.ends_with(TIMED_OUT)
 }
 
-/// Waits for an operation until `deadline`; cancels it if it isn't done by then. A null result
-/// (Windows' "found nothing", which arrives as an error with a success code) is `NOTHING`.
+/// `wait_until`, with its outcomes in this module's words. A null result (Windows' "found
+/// nothing") is `NOTHING`.
 fn wait<T: windows::core::RuntimeType + 'static>(
     what: &str,
     op: &IAsyncOperation<T>,
     deadline: Instant,
 ) -> Result<T, BleError> {
-    let info: IAsyncInfo = op.cast().map_err(|e| err(what, e))?;
-    loop {
-        match info.Status().map_err(|e| err(what, e))? {
-            AsyncStatus::Started => {}
-            AsyncStatus::Completed => {
-                return op.GetResults().map_err(|e| {
-                    if e.code().is_ok() {
-                        BleError(format!("{what}: {NOTHING}"))
-                    } else {
-                        err(what, e)
-                    }
-                });
-            }
-            AsyncStatus::Canceled => return Err(BleError(format!("{what}: cancelled"))),
-            _ => {
-                return Err(info
-                    .ErrorCode()
-                    .map_or_else(|e| err(what, e), |c| err(what, c.into())));
-            }
+    wait_until(op, deadline).map_err(|e| {
+        if e.code() == ERROR_TIMEOUT.to_hresult() {
+            BleError(format!("{what}: {TIMED_OUT}"))
+        } else if e.code() == E_ABORT {
+            BleError(format!("{what}: cancelled"))
+        } else if e.code().is_ok() {
+            BleError(format!("{what}: {NOTHING}"))
+        } else {
+            err(what, e)
         }
-        if Instant::now() >= deadline {
-            let _ = info.Cancel();
-            return Err(BleError(format!("{what}: {TIMED_OUT}")));
-        }
-        std::thread::sleep(Duration::from_millis(15));
-    }
+    })
 }
 
 /// Windows' Bluetooth LE, as `govee_ble::Link` uses it.

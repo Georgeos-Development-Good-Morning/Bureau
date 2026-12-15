@@ -33,7 +33,7 @@ use std::path::{Path, PathBuf};
 
 use bureau_core::atomic;
 
-use crate::claude_setup::spool_on;
+use crate::claude_setup::{spool_off, spool_on};
 use crate::console::Console;
 
 pub const EXTENSION_FILE: &str = "bureau.ts";
@@ -96,12 +96,15 @@ pub fn is_installed(dir: &Path) -> bool {
 }
 
 /// `bureau omp-setup`: returns the exit code. `dir` is omp's extensions folder, `spool` the
-/// Claude hooks' spool.
+/// Claude hooks' spool, `claude` whether Claude Code's hooks or status line still report through
+/// it.
+#[allow(clippy::too_many_arguments)]
 pub fn run(
     write: bool,
     undo: bool,
     dir: &Path,
     spool: &Path,
+    claude: bool,
     exe: &Path,
     con: &mut dyn Console,
 ) -> i32 {
@@ -139,6 +142,11 @@ pub fn run(
             return 1;
         }
         con.say("  removed (new omp sessions no longer report to the board)");
+        // Nobody reports any more: what they left goes too, as with `claude-setup --remove`.
+        if !claude && let Err(e) = spool_off(spool) {
+            eprintln!("error: {e}");
+            return 1;
+        }
         return 0;
     }
 
@@ -187,9 +195,33 @@ mod tests {
     }
 
     fn go(dir: &Path, spool: &Path, write: bool, undo: bool) -> (i32, String) {
+        with_claude(true, dir, spool, write, undo)
+    }
+
+    fn with_claude(
+        claude: bool,
+        dir: &Path,
+        spool: &Path,
+        write: bool,
+        undo: bool,
+    ) -> (i32, String) {
         let mut con = Script::default();
-        let code = run(write, undo, dir, spool, &exe(), &mut con);
+        let code = run(write, undo, dir, spool, claude, &exe(), &mut con);
         (code, con.output())
+    }
+
+    #[test]
+    fn removing_the_last_reporter_clears_the_spool() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (ext, spool) = (tmp.path().join("extensions"), tmp.path().join("spool"));
+        assert_eq!(go(&ext, &spool, true, false).0, 0);
+        assert_eq!(with_claude(false, &ext, &spool, false, true).0, 0);
+        assert!(spool.is_dir(), "a dry run");
+        assert_eq!(go(&ext, &spool, true, true).0, 0);
+        assert!(spool.is_dir(), "Claude Code still reports");
+        assert_eq!(go(&ext, &spool, true, false).0, 0);
+        assert_eq!(with_claude(false, &ext, &spool, true, true).0, 0);
+        assert!(!spool.exists());
     }
 
     #[test]
@@ -242,7 +274,7 @@ mod tests {
         assert_eq!(go(&ext, &spool, true, false).0, 0);
         let mut con = Script::default();
         let moved = Path::new(r"C:\Users\me\AppData\Local\Programs\Bureau\bureau-cli.exe");
-        assert_eq!(run(true, false, &ext, &spool, moved, &mut con), 0);
+        assert_eq!(run(true, false, &ext, &spool, true, moved, &mut con), 0);
         let text = std::fs::read_to_string(ext.join(EXTENSION_FILE)).unwrap();
         assert!(text.contains(r#"const PROGRAM = "C:\\Users\\me\\AppData\\Local\\Programs\\Bureau\\bureau-cli.exe";"#), "{text}");
         assert!(con.output().contains("written"), "{}", con.output());

@@ -362,6 +362,13 @@ impl StmTransit {
                 (age / 60.0) as u64
             )));
         }
+        // One from the future would never grow stale. A clock a little off is fine.
+        if age < -DEPARTURES_STALE_S {
+            return Err(refuse(format!(
+                "the trip updates are dated {} min in the future (or this computer's clock is behind)",
+                (-age / 60.0) as u64
+            )));
+        }
         Ok(parse_departures(&feed, &self.cfg.stops, now))
     }
 

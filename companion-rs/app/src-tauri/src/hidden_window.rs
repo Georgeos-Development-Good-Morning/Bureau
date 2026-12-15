@@ -8,7 +8,7 @@
 //! It also takes one registered message, "open the settings window": a second launch of the app
 //! (the Start menu entry again) sends it to the instance that is already running and leaves.
 //! The message's name carries the single-instance name, so it reaches only the instance of the
-//! same config folder (the Python app's window has the same title and ignores it).
+//! same config folder.
 
 use std::io;
 use std::sync::OnceLock;
@@ -25,7 +25,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use windows::core::BOOL;
 use windows::core::{PCWSTR, w};
 
-pub const TITLE: &str = "BureauCompanionTray";
+pub use bureau_core::installed::TRAY_WINDOW_TITLE as TITLE;
 
 /// What to do when Windows or the installer asks the app to end (the app's clean exit).
 static ON_QUIT: OnceLock<Box<dyn Fn() + Send + Sync>> = OnceLock::new();

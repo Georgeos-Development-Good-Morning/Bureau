@@ -4,18 +4,26 @@
 //! (`volume.rs`); with no output device, `can_volume` is not sent.
 
 use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use bureau_core::actions::{ActionError, MediaCommand};
+use windows::Foundation::IAsyncOperation;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
 use windows::Storage::Streams::DataReader;
+use windows::core::Interface;
 
-use super::{ensure_apartment, volume};
+use super::{ensure_apartment, volume, wait_until};
 use crate::media::{MediaProvider, NowPlaying, app_name};
 
+/// How long the player may take over one question or one command, all its steps together: under
+/// the media feed's own limit (6 s), so a player that hangs gives its thread back.
+const ANSWER_TIME: Duration = Duration::from_secs(5);
+/// The same for a cover (the feed waits 12 s).
+const COVER_TIME: Duration = Duration::from_secs(10);
 const TICKS_PER_S: i64 = 10_000_000; // WinRT TimeSpan: 100 ns
 
 pub struct WindowsMedia {
@@ -40,7 +48,7 @@ impl WindowsMedia {
     /// recovered. When the manager can't give a session because its service went away
     /// (`manager_is_gone`: Explorer restarted) it is dropped, so the next call asks for a fresh
     /// one; when nothing is playing it is kept, as asking for a new one every poll is costly.
-    fn session(&self) -> Option<Session> {
+    fn session(&self, deadline: Instant) -> Option<Session> {
         ensure_apartment();
         let cached = self
             .manager
@@ -50,7 +58,7 @@ impl WindowsMedia {
         let manager = match cached {
             Some(m) => m,
             None => {
-                let m = Manager::RequestAsync().ok()?.join().ok()?;
+                let m = wait_until(&Manager::RequestAsync().ok()?, deadline).ok()?;
                 *self.manager.lock().unwrap_or_else(|e| e.into_inner()) = Some(m.clone());
                 m
             }
@@ -64,6 +72,15 @@ impl WindowsMedia {
                 None
             }
         }
+    }
+}
+
+/// What the board hears when the player didn't take a command.
+fn refusal(e: &windows::core::Error) -> &'static str {
+    if e.code() == windows::Win32::Foundation::ERROR_TIMEOUT.to_hresult() {
+        "timed out"
+    } else {
+        "player refused"
     }
 }
 
@@ -100,11 +117,12 @@ impl MediaProvider for WindowsMedia {
             np.volume = volume;
             np
         };
-        let Some(s) = self.session() else {
+        let deadline = Instant::now() + ANSWER_TIME;
+        let Some(s) = self.session(deadline) else {
             return sound(NowPlaying::default());
         };
         let read = || -> windows::core::Result<NowPlaying> {
-            let props = s.TryGetMediaPropertiesAsync()?.join()?;
+            let props = wait_until(&s.TryGetMediaPropertiesAsync()?, deadline)?;
             let info = s.GetPlaybackInfo()?;
             let timeline = s.GetTimelineProperties()?;
             let text = |h: windows::core::Result<windows::core::HSTRING>| {
@@ -146,14 +164,17 @@ impl MediaProvider for WindowsMedia {
     }
 
     fn control(&self, command: MediaCommand) -> Result<(), ActionError> {
-        let s = self.session().ok_or(ActionError::new("no player"))?;
+        let deadline = Instant::now() + ANSWER_TIME;
+        let s = self
+            .session(deadline)
+            .ok_or(ActionError::new("no player"))?;
         let taken = match command {
             MediaCommand::PlayPause => s.TryTogglePlayPauseAsync(),
             MediaCommand::Next => s.TrySkipNextAsync(),
             MediaCommand::Prev => s.TrySkipPreviousAsync(),
         }
-        .and_then(|a| a.join())
-        .map_err(|_| ActionError::new("player refused"))?;
+        .and_then(|a| wait_until(&a, deadline))
+        .map_err(|e| ActionError::new(refusal(&e)))?;
         if taken {
             Ok(())
         } else {
@@ -162,7 +183,10 @@ impl MediaProvider for WindowsMedia {
     }
 
     fn seek(&self, to: u32) -> Result<(), ActionError> {
-        let s = self.session().ok_or(ActionError::new("no player"))?;
+        let deadline = Instant::now() + ANSWER_TIME;
+        let s = self
+            .session(deadline)
+            .ok_or(ActionError::new("no player"))?;
         let can = s
             .GetPlaybackInfo()
             .and_then(|i| i.Controls())
@@ -179,25 +203,29 @@ impl MediaProvider for WindowsMedia {
         let ticks = seek_ticks(start, to).ok_or(ActionError::new("out of range"))?;
         match s
             .TryChangePlaybackPositionAsync(ticks)
-            .and_then(|a| a.join())
+            .and_then(|a| wait_until(&a, deadline))
         {
             Ok(true) => Ok(()),
-            _ => Err(ActionError::new("player refused")),
+            Err(e) => Err(ActionError::new(refusal(&e))),
+            Ok(false) => Err(ActionError::new("player refused")),
         }
     }
 
     /// Windows hands the cover over as a stream; copy it into memory.
     fn artwork(&self) -> Option<Vec<u8>> {
-        let s = self.session()?;
-        let props = s.TryGetMediaPropertiesAsync().ok()?.join().ok()?;
-        let stream = props.Thumbnail().ok()?.OpenReadAsync().ok()?.join().ok()?;
+        let deadline = Instant::now() + COVER_TIME;
+        let s = self.session(deadline)?;
+        let props = wait_until(&s.TryGetMediaPropertiesAsync().ok()?, deadline).ok()?;
+        let open = props.Thumbnail().ok()?.OpenReadAsync().ok()?;
+        let stream = wait_until(&open, deadline).ok()?;
         let size = stream.Size().ok()?;
         if size == 0 || size > bureau_core::art::MAX_COVER_BYTES as u64 {
             return None; // the app says how big; don't allocate whatever it says
         }
         let reader = DataReader::CreateDataReader(&stream.GetInputStreamAt(0).ok()?).ok()?;
         // Size the buffer from what was really loaded, not from what the stream said.
-        let loaded = reader.LoadAsync(size as u32).ok()?.join().ok()? as usize;
+        let load: IAsyncOperation<u32> = reader.LoadAsync(size as u32).ok()?.cast().ok()?;
+        let loaded = wait_until(&load, deadline).ok()? as usize;
         if loaded == 0 || loaded > size as usize {
             return None;
         }

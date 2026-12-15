@@ -17,7 +17,7 @@ use super::{Integration, Outside, Report};
 use crate::dispatch::{Acting, ActionHandler};
 use crate::lane::{ACTION_TIMEOUT, Lane};
 use crate::lyrics::{Lrclib, Lyrics, LyricsConfig, LyricsFeed};
-use crate::media::{MediaFeed, MediaProvider, MediaSent, MediaState};
+use crate::media::{MediaFeed, MediaProvider, MediaReads, MediaSent, MediaState};
 use crate::web::Service;
 
 /// The name its report carries (`bureau doctor` finds the report by it).
@@ -25,6 +25,7 @@ pub const NAME: &str = "Media";
 
 pub struct MediaIntegration {
     provider: Arc<dyn MediaProvider>,
+    reads: MediaReads,
     signal: CoverSignal,
     state: MediaState,
     /// What the media feed has sent the board, for the lyrics feed (the media feed clears it when
@@ -71,6 +72,7 @@ impl MediaIntegration {
                 state.clone(),
                 refresh.clone(),
             )),
+            reads: MediaReads::new(provider.clone()),
             provider,
             signal,
             state,
@@ -118,11 +120,12 @@ impl Integration for MediaIntegration {
             self.signal.clone(),
             self.state.clone(),
         );
-        let sent = self.sent.clone();
+        let (sent, reads) = (self.sent.clone(), self.reads.clone());
         let mut feeds = vec![(
             spec(move || {
                 Box::new(
                     MediaFeed::new(provider.clone(), signal.clone(), state.clone())
+                        .reading_through(reads.clone())
                         .with_sent(sent.clone()),
                 )
             }),
@@ -204,7 +207,8 @@ mod tests {
     use bureau_core::config::parse;
     use serde_json::json;
     use std::path::Path;
-    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Mutex, mpsc};
 
     #[derive(Default)]
     struct Player {
@@ -342,6 +346,49 @@ mod tests {
             ["media", "media.art"],
             "no HTTPS client: no lyrics, no crash, media still there"
         );
+    }
+
+    /// A player that hangs, over several sessions' feeds: asked once, on one thread.
+    #[test]
+    fn every_session_asks_the_player_through_the_same_threads() {
+        struct Hung(Arc<AtomicU32>, Mutex<mpsc::Receiver<()>>);
+        impl MediaProvider for Hung {
+            fn capabilities(&self) -> Vec<&'static str> {
+                vec!["media"]
+            }
+            fn now_playing(&self) -> NowPlaying {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                let _ = self.1.lock().map(|r| r.recv());
+                NowPlaying::default()
+            }
+            fn control(&self, _: MediaCommand) -> Result<(), ActionError> {
+                Ok(())
+            }
+        }
+        let (asked, (release, hung)) = (Arc::new(AtomicU32::new(0)), mpsc::channel());
+        let player: Arc<dyn MediaProvider> = Arc::new(Hung(asked.clone(), Mutex::new(hung)));
+        let cfg = parse("").unwrap();
+        let outside = Outside {
+            os: Os {
+                media: Some(player),
+                ..Os::none()
+            },
+            ..super::super::testing::outside(Path::new("."), &every_key, Internet::offline())
+        };
+        let m = MediaIntegration::open(&cfg, &outside, CoverSignal::new());
+        let m = m.1.unwrap();
+        let sessions: Vec<_> = (0..3)
+            .map(|_| {
+                let mut feed = (m.feeds()[0].0)();
+                std::thread::spawn(move || feed.read().map(|_| ()))
+            })
+            .collect();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        drop(release);
+        for s in sessions {
+            s.join().unwrap().unwrap();
+        }
     }
 
     fn handler(player: Arc<Player>, state: MediaState) -> MediaHandler {

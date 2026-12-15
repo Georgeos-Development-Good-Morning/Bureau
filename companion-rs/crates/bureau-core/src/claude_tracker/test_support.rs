@@ -18,6 +18,7 @@ pub(super) const SID: &str = "1e98f4c7";
 pub(super) struct FakeFocus {
     pub(super) front: Mutex<Option<u32>>,
     pub(super) can: bool,
+    pub(super) ended: Mutex<Vec<u32>>,
     pub(super) shown: Mutex<Vec<Vec<u32>>>,
     pub(super) result: Result<(), ActionError>,
 }
@@ -27,6 +28,7 @@ impl FakeFocus {
         Arc::new(Self {
             front: Mutex::new(None),
             can: true,
+            ended: Mutex::default(),
             shown: Mutex::default(),
             result: Ok(()),
         })
@@ -42,6 +44,9 @@ impl Focus for FakeFocus {
     }
     fn matches_process(&self, _pid: u32, _times: &BTreeMap<String, u64>) -> bool {
         true
+    }
+    fn ended(&self, pid: u32, _created: u64) -> bool {
+        self.ended.lock().unwrap().contains(&pid)
     }
     fn needs_times(&self) -> bool {
         false

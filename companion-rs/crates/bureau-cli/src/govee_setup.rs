@@ -19,8 +19,8 @@ use std::path::Path;
 use std::time::Duration;
 
 use bureau_core::board_slots;
-use bureau_core::config::MAX_CONFIG_BYTES;
 use bureau_core::config::edit::{EditError, IfMissing, edit};
+use bureau_core::config::{MAX_CONFIG_BYTES, toml_fault};
 use bureau_core::lights::{Heard, Known, MAX_LIGHTS, SetUp};
 use bureau_core::text::printable;
 use bureau_providers::govee::{
@@ -283,7 +283,7 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
     let result = edit(path, IfMissing::Empty, |text| {
         let parsed: toml::Table = text
             .parse()
-            .map_err(|e: toml::de::Error| Stop::NotToml(e.message().to_string()))?;
+            .map_err(|e: toml::de::Error| Stop::NotToml(toml_fault(text, e.message(), e.span())))?;
         let known = Known::read(&parsed);
         let mut taken = known.taken.clone();
         let mut cards = known.cards;

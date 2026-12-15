@@ -5,86 +5,127 @@
 //! the services' door (`web_http.rs`) this one is not limited to a list of hosts. What is held:
 //! http(s) only (a `file:` or `ftp:` address is never read), TLS verified against the system's
 //! roots, at most five redirects, every hop http(s) and never from https down to http, no
-//! `Referer`, the reply capped, one deadline for the whole exchange, **no credential of ours
+//! redirect from a public calendar to an address inside this network (below), no `Referer`, the reply capped, one deadline for the whole exchange, **no credential of ours
 //! sent** (the address itself is the secret: it is never logged, and an error text carries the
 //! host only). Like the other internet sources, the system's proxy is honoured.
+//!
+//! Redirects are followed by hand. As in the uptime door, each hop is judged by the addresses its
+//! host resolves to, and the connection goes only to those. The address the person typed may be
+//! on their own network (a Nextcloud at home), and may then redirect inside it; a public one may
+//! not send us there. Behind a system proxy the proxy looks the name up again, so there the
+//! check holds only as far as both get the same answer.
 
-use std::net::IpAddr;
-use std::time::Duration;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use bureau_providers::web::{WebError, WebGet, WebRequest};
 use reqwest::redirect::Policy;
 use url::{Host, Url};
 
 use crate::http_exchange::HttpExchange;
-use crate::uptime_http::internal_ip;
+use crate::uptime_http::{Door, SystemResolver, addresses, internal_ip};
 
 const MAX_REDIRECTS: usize = 5;
 
 pub struct HttpCalendar {
+    /// For an address with no name to pin (an IP literal, or a name only the proxy knows).
     exchange: HttpExchange,
+    door: Door,
 }
 
-/// Whether a redirect hop is refused, and why. `previous` is every address asked so far, the
-/// original first. A hop is refused when: it is the sixth, it leaves http(s), it goes from https
-/// down to http, or it leads to this computer or its own network (`localhost`, an IP literal that
-/// is internal) when the address the person gave was not itself inside the network (a public
-/// calendar must not send us to the router). A name that merely resolves to an internal address
-/// is not caught here: interim, see the uptime door's resolver for the full check.
-pub(crate) fn hop_refused(previous: &[Url], next: &Url) -> Option<&'static str> {
-    if previous.len() > MAX_REDIRECTS {
-        Some("too many redirects")
-    } else if !matches!(next.scheme(), "http" | "https") {
-        Some("redirected to something that is not a web address")
-    } else if next.scheme() == "http" && previous.last().is_some_and(|u| u.scheme() == "https") {
-        Some("redirected from https to http")
-    } else if internal(next) && !previous.first().is_some_and(internal) {
-        Some("redirected to an address inside this network")
-    } else {
-        None
-    }
-}
-
-/// `localhost` (and `*.localhost`) or an internal IP literal, as the uptime door judges one.
-fn internal(url: &Url) -> bool {
-    match url.host() {
-        Some(Host::Domain(name)) => {
-            let name = name.trim_end_matches('.').to_ascii_lowercase();
-            name == "localhost" || name.ends_with(".localhost")
-        }
-        Some(Host::Ipv4(ip)) => internal_ip(IpAddr::V4(ip)),
-        Some(Host::Ipv6(ip)) => internal_ip(IpAddr::V6(ip)),
-        None => false,
-    }
-}
-
-fn policy() -> Policy {
-    Policy::custom(
-        |attempt| match hop_refused(attempt.previous(), attempt.url()) {
-            Some(why) => attempt.error(why),
-            None => attempt.follow(),
-        },
-    )
+/// The address the person gave, as it was found at the first hop.
+struct Given {
+    host: String,
+    addrs: Vec<IpAddr>,
+    /// Every address of it is inside this network: a calendar at home.
+    home: bool,
 }
 
 /// An http(s) address with a host.
-fn permitted(url: &str) -> bool {
-    reqwest::Url::parse(url)
-        .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+fn permitted(url: &str) -> Option<Url> {
+    Url::parse(url)
+        .ok()
+        .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+}
+
+/// Whether what a redirect names may be asked at all, whatever it resolves to.
+fn hop_permitted(from: &Url, to: &Url) -> bool {
+    permitted(to.as_str()).is_some() && !(from.scheme() == "https" && to.scheme() == "http")
 }
 
 impl HttpCalendar {
     /// Fails (with a text that carries no address) if the HTTP client can't be built.
     pub fn new() -> Result<Self, String> {
         Ok(Self {
-            exchange: HttpExchange::new(policy())?,
+            exchange: HttpExchange::new(Policy::none())?,
+            door: Door {
+                resolver: Arc::new(SystemResolver),
+                internal: internal_ip,
+            },
         })
+    }
+
+    /// The exchange for this hop. `given` is None for the first one, which fills it.
+    fn hop(
+        &self,
+        url: &Url,
+        given: &mut Option<Given>,
+        left: Duration,
+    ) -> Result<HttpExchange, WebError> {
+        let host = url.host_str().unwrap_or("the calendar").to_owned();
+        let found = || -> Result<Vec<IpAddr>, WebError> {
+            let runtime = tokio::runtime::Handle::try_current()
+                .map_err(|_| WebError::Failed("no async runtime to run the request on".into()))?;
+            Ok(runtime
+                .block_on(async { tokio::time::timeout(left, addresses(&self.door, url)).await })
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default())
+        };
+        let addrs = match given {
+            // The person's own host, again: the addresses it had, not a new answer. That lets a
+            // home server with both a home and a public address redirect to itself, and stops a
+            // public name that changes its answer between two hops.
+            Some(g) if g.host == host => g.addrs.clone(),
+            Some(g) => {
+                let addrs = found()?;
+                if addrs.is_empty() {
+                    return Err(WebError::Failed(format!("couldn't find {host}")));
+                }
+                if !g.home && addrs.iter().any(|ip| (self.door.internal)(*ip)) {
+                    return Err(WebError::Failed(
+                        "the calendar redirected to an address inside this network".into(),
+                    ));
+                }
+                addrs
+            }
+            None => {
+                let addrs = found()?;
+                *given = Some(Given {
+                    host,
+                    home: !addrs.is_empty() && addrs.iter().all(|ip| (self.door.internal)(*ip)),
+                    addrs: addrs.clone(),
+                });
+                addrs
+            }
+        };
+        match url.host() {
+            Some(Host::Domain(name)) if !addrs.is_empty() => {
+                let port = url.port_or_known_default().unwrap_or(443);
+                let addrs: Vec<SocketAddr> =
+                    addrs.iter().map(|ip| SocketAddr::new(*ip, port)).collect();
+                HttpExchange::pinned(name, &addrs).map_err(WebError::Failed)
+            }
+            _ => Ok(self.exchange.clone()),
+        }
     }
 }
 
 impl WebGet for HttpCalendar {
     /// Called from a worker thread that the feed runner made with `spawn_blocking`, never from
-    /// async code. Any `headers` are sent as given (the countdowns send none).
+    /// async code. Any `headers` go to the address given only, not to where it redirects (the
+    /// countdowns send none).
     fn get(
         &self,
         url: &str,
@@ -92,21 +133,52 @@ impl WebGet for HttpCalendar {
         max_bytes: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, WebError> {
-        if !permitted(url) {
+        let Some(mut current) = permitted(url) else {
             return Err(WebError::Failed(
                 "refusing to fetch that address: not http or https".into(),
             ));
+        };
+        let who = current.host_str().unwrap_or("the calendar").to_owned();
+        let strayed = || {
+            WebError::Failed(format!(
+                "{who} redirected to somewhere that is not allowed, or too many times"
+            ))
+        };
+        let until = Instant::now() + timeout;
+        let left = || until.saturating_duration_since(Instant::now());
+        let mut given = None;
+        let mut headers = headers;
+        for _ in 0..=MAX_REDIRECTS {
+            let exchange = self.hop(&current, &mut given, left())?;
+            let reply = exchange.ask(&WebRequest::get(
+                current.as_str(),
+                headers,
+                max_bytes,
+                left(),
+            ))?;
+            let to = reply
+                .header("location")
+                .filter(|_| matches!(reply.status, 301 | 302 | 303 | 307 | 308));
+            let Some(to) = to else {
+                return reply.into_body();
+            };
+            current = current
+                .join(to)
+                .ok()
+                .filter(|to| hop_permitted(&current, to))
+                .ok_or_else(strayed)?;
+            headers = &[];
         }
-        self.exchange
-            .ask(&WebRequest::get(url, headers, max_bytes, timeout))?
-            .into_body()
+        Err(strayed())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use crate::uptime_http::{Lookup, Resolve};
+    use std::collections::HashMap;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
@@ -212,12 +284,14 @@ mod tests {
             "not a url",
             "data:text/plain,BEGIN:VCALENDAR",
         ] {
-            assert!(!permitted(url), "{url}");
+            assert!(permitted(url).is_none(), "{url}");
         }
-        assert!(permitted(
-            "https://calendar.google.com/calendar/ical/x/private-abc/basic.ics"
-        ));
-        assert!(permitted("http://192.168.1.5:8080/cal.ics"));
+        for url in [
+            "https://calendar.google.com/calendar/ical/x/private-abc/basic.ics",
+            "http://192.168.1.5:8080/cal.ics",
+        ] {
+            assert!(permitted(url).is_some(), "{url}");
+        }
         let e = HttpCalendar::new()
             .unwrap()
             .get("file:///etc/passwd", &[], 10, Duration::from_secs(1))
@@ -247,52 +321,130 @@ mod tests {
     }
 
     #[test]
-    fn a_redirect_hop_is_judged_by_where_it_goes() {
-        let public = [u("https://calendar.example/a.ics")];
-        let hop = |prev: &[Url], next: &str| hop_refused(prev, &u(next));
-        // ordinary hops
-        assert_eq!(hop(&public, "https://other.example/b.ics"), None);
-        assert_eq!(hop(&[u("http://a.example/")], "http://b.example/"), None);
-        assert_eq!(hop(&[u("http://a.example/")], "https://b.example/"), None);
-        // https down to http, and off the web
-        assert_eq!(
-            hop(&public, "http://calendar.example/a.ics"),
-            Some("redirected from https to http")
-        );
-        assert!(hop(&public, "ftp://calendar.example/a.ics").is_some());
-        assert!(hop(&public, "file:///etc/passwd").is_some());
-        // the sixth hop
-        let five: Vec<Url> = (0..5)
-            .map(|i| u(&format!("https://h{i}.example/")))
-            .collect();
-        assert_eq!(hop(&five, "https://h5.example/"), None);
-        let six: Vec<Url> = (0..6)
-            .map(|i| u(&format!("https://h{i}.example/")))
-            .collect();
-        assert_eq!(hop(&six, "https://h6.example/"), Some("too many redirects"));
-        // a public address may not send us inside this network
-        for inside in [
-            "https://localhost/a.ics",
-            "https://LOCALHOST./a.ics",
-            "https://cal.localhost/a.ics",
-            "https://127.0.0.1/a.ics",
-            "https://192.168.1.1/a.ics",
-            "https://10.0.0.5:8443/a.ics",
-            "https://[::1]/a.ics",
-            "https://[::ffff:127.0.0.1]/a.ics",
-        ] {
+    fn a_redirect_never_leaves_the_web_or_goes_down_to_http() {
+        let hop = |from: &str, to: &str| hop_permitted(&u(from), &u(to));
+        assert!(hop("https://a.example/a.ics", "https://b.example/b.ics"));
+        assert!(hop("http://a.example/", "http://b.example/"));
+        assert!(hop("http://a.example/", "https://b.example/"));
+        assert!(!hop("https://a.example/a.ics", "http://a.example/a.ics"));
+        assert!(!hop("https://a.example/a.ics", "ftp://a.example/a.ics"));
+        assert!(!hop("https://a.example/a.ics", "file:///etc/passwd"));
+    }
+
+    /// Names by table; each lookup of a name takes the next of its answers (the last repeats).
+    struct Names(Mutex<HashMap<&'static str, Vec<&'static str>>>);
+
+    impl Resolve for Names {
+        fn lookup<'a>(&'a self, host: &'a str, _port: u16) -> Lookup<'a> {
+            let mut names = self.0.lock().unwrap();
+            let found = names.get_mut(host).map(|a| match a.len() {
+                1 => a[0],
+                _ => a.remove(0),
+            });
+            let found: Vec<IpAddr> = found
+                .unwrap_or_default()
+                .split_whitespace()
+                .map(|a| a.parse().unwrap())
+                .collect();
+            Box::pin(async move { Ok(found) })
+        }
+    }
+
+    /// Reads `url` where 127.0.0.2 stands for a public address and every other internal address
+    /// is what it is.
+    async fn read(names: &[(&'static str, &[&'static str])], url: String) -> Result<(), String> {
+        let names = names.iter().map(|(n, a)| (*n, a.to_vec())).collect();
+        tokio::task::spawn_blocking(move || {
+            let mut door = HttpCalendar::new().unwrap();
+            door.door = Door {
+                resolver: Arc::new(Names(Mutex::new(names))),
+                internal: |ip| ip.to_string() != "127.0.0.2" && internal_ip(ip),
+            };
+            door.get(&url, &[], 1000, Duration::from_secs(5))
+                .map(drop)
+                .map_err(|e| e.to_string())
+        })
+        .await
+        .unwrap()
+    }
+
+    /// A server on every loopback address: `/to/<address>` redirects there.
+    async fn anywhere() -> (u16, Arc<AtomicUsize>) {
+        let count = Arc::new(AtomicUsize::new(0));
+        let counted = count.clone();
+        let listener = TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut s, _)) = listener.accept().await {
+                counted.fetch_add(1, Ordering::SeqCst);
+                let mut buf = vec![0u8; 8192];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let reply = match path.strip_prefix("/to/") {
+                    Some(host) => format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{host}:{port}/ok\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    ),
+                    None => "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                        .to_string(),
+                };
+                let _ = s.write_all(reply.as_bytes()).await;
+                let _ = s.shutdown().await;
+            }
+        });
+        (port, count)
+    }
+
+    #[tokio::test]
+    async fn a_public_calendar_may_not_lead_inside_the_network_whatever_the_name() {
+        let names: &[(&str, &[&str])] = &[
+            ("public.example", &["127.0.0.2"]),
+            ("other.example", &["127.0.0.2"]),
+            ("router.example", &["127.0.0.1"]),
+            ("mixed.example", &["127.0.0.2 192.168.1.1"]),
+        ];
+        let (port, count) = anywhere().await;
+        let from = |to: &str| format!("http://public.example:{port}/to/{to}");
+        assert_eq!(read(names, from("other.example")).await, Ok(()));
+        for inside in ["router.example", "mixed.example", "127.0.0.1", "[::1]"] {
+            count.store(0, Ordering::SeqCst);
             assert_eq!(
-                hop(&public, inside),
-                Some("redirected to an address inside this network"),
+                read(names, from(inside)).await,
+                Err("the calendar redirected to an address inside this network".into()),
                 "{inside}"
             );
+            assert_eq!(count.load(Ordering::SeqCst), 1, "{inside} was not asked");
         }
-        // an address that is itself inside the network may redirect inside it
-        let home = [u("http://192.168.1.5:8080/cal.ics")];
-        assert_eq!(hop(&home, "http://192.168.1.6/cal.ics"), None);
-        assert_eq!(
-            hop(&[u("http://localhost:1/x")], "http://127.0.0.1:1/y"),
-            None
-        );
+        assert!(read(names, from("nowhere.example")).await.is_err());
+    }
+
+    #[tokio::test]
+    async fn a_calendar_at_home_works_and_may_redirect_at_home() {
+        let names: &[(&str, &[&str])] = &[
+            ("nextcloud.lan", &["127.0.0.1"]),
+            ("cloud.lan", &["127.0.0.1"]),
+            // a home server that also has a public address
+            ("both.example", &["127.0.0.1 127.0.0.2"]),
+        ];
+        let (port, _) = anywhere().await;
+        for url in [
+            "nextcloud.lan/ok",
+            "nextcloud.lan/to/cloud.lan",
+            "127.0.0.1/to/127.0.0.1",
+            "both.example/to/both.example",
+        ] {
+            let url = url.replacen('/', &format!(":{port}/"), 1);
+            assert_eq!(read(names, format!("http://{url}")).await, Ok(()), "{url}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_public_name_that_changes_its_answer_is_asked_where_it_was() {
+        // The second answer is a port nobody listens on at that address: only the first works.
+        let names: &[(&str, &[&str])] = &[("public.example", &["127.0.0.2", "192.168.255.254"])];
+        let (port, count) = anywhere().await;
+        let url = format!("http://public.example:{port}/to/public.example");
+        assert_eq!(read(names, url).await, Ok(()));
+        assert_eq!(count.load(Ordering::SeqCst), 2);
     }
 }

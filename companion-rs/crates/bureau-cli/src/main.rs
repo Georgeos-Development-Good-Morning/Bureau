@@ -151,8 +151,7 @@ fn main() -> std::process::ExitCode {
     if let Some(code) = claude_command(&args) {
         return code;
     }
-    // First, while the process has one thread: what the companion (or the Inno uninstaller the
-    // installer helper starts) runs must not inherit its secrets (see `take_env_secrets`).
+    // First, while the process has one thread: what the companion runs must not inherit its secrets (see `take_env_secrets`).
     bureau_core::secrets::take_env_secrets();
     // The installer's helpers: no config, no logging, no runtime.
     if let Some(code) = bureau_cli::installer::dispatch(&args) {
@@ -256,6 +255,7 @@ async fn real_main() -> std::process::ExitCode {
                 remove,
                 &bureau_cli::omp_setup::extensions_dir(),
                 &bureau_core::claude::spool_dir(&dir),
+                bureau_cli::claude_setup::reports(&bureau_cli::claude_setup::settings_path()),
                 &bureau_cli::claude_setup::hook_program(&exe),
                 &mut console::Stdio,
             ))
@@ -399,7 +399,7 @@ enum Debug {
 
 /// Signs in with the saved credentials and runs one of the board's debug-page commands.
 async fn debug_command(board: &BoardLink, what: Debug) -> std::process::ExitCode {
-    let http = match board.http() {
+    let http = match board.http().await {
         Ok(h) => h,
         Err(e) => {
             eprintln!("credentials: {e}");
@@ -424,7 +424,7 @@ async fn update_command(
     verify: bool,
 ) -> std::process::ExitCode {
     // Read before anything else, so a computer that isn't paired hears so first.
-    if let Err(e) = board.credentials() {
+    if let Err(e) = board.read_credentials().await {
         eprintln!("credentials: {e}");
         return std::process::ExitCode::FAILURE;
     }
@@ -492,7 +492,7 @@ async fn close(ws: &mut link::BoardSocket) {
 }
 
 async fn probe(board: &BoardLink) -> std::process::ExitCode {
-    let creds = match board.credentials() {
+    let creds = match board.read_credentials().await {
         Ok(c) => c,
         Err(e) => {
             eprintln!("credentials: {e}");
@@ -589,7 +589,7 @@ mod tests {
             .map(|c| c.get_name().to_string())
             .collect();
         // What the installer runs (`bureau_cli::installer`), not in the help.
-        known.extend(["migrate", "rollback", "stop-app", "shortcut"].map(String::from));
+        known.extend(["stop-app", "shortcut"].map(String::from));
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         let mut files = Vec::new();
         for dir in [

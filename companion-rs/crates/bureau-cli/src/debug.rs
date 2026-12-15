@@ -459,7 +459,7 @@ mod tests {
         (String::from_utf8_lossy(&buf).into_owned(), buf.len())
     }
 
-    fn http(port: u16, token: &str) -> BoardHttp {
+    async fn http(port: u16, token: &str) -> BoardHttp {
         bureau_core::link::BoardLink::with_credentials(
             "127.0.0.1",
             port,
@@ -469,6 +469,7 @@ mod tests {
             },
         )
         .http()
+        .await
         .unwrap()
     }
 
@@ -483,7 +484,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("shot.png");
         let mut con = Script::default();
-        let code = screenshot(&http(server.port, TOKEN), TOKEN, Some(&out), 0.0, &mut con).await;
+        let code = screenshot(
+            &http(server.port, TOKEN).await,
+            TOKEN,
+            Some(&out),
+            0.0,
+            &mut con,
+        )
+        .await;
         assert_eq!(code, 0, "{}", con.output());
         assert_eq!(
             *seen.lock().unwrap(),
@@ -508,7 +516,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let out = dir.path().join("raw.bmp");
         let mut con = Script::default();
-        let code = screenshot(&http(server.port, TOKEN), TOKEN, Some(&out), 0.0, &mut con).await;
+        let code = screenshot(
+            &http(server.port, TOKEN).await,
+            TOKEN,
+            Some(&out),
+            0.0,
+            &mut con,
+        )
+        .await;
         assert_eq!(code, 0);
         assert_eq!(std::fs::read(&out).unwrap(), bmp);
     }
@@ -522,7 +537,14 @@ mod tests {
         let (off, _) = board(false, bmp.clone(), vec![]).await;
         let mut con = Script::default();
         assert_eq!(
-            screenshot(&http(off.port, TOKEN), TOKEN, Some(&out), 0.0, &mut con).await,
+            screenshot(
+                &http(off.port, TOKEN).await,
+                TOKEN,
+                Some(&out),
+                0.0,
+                &mut con
+            )
+            .await,
             1
         );
         assert!(con.output().contains("403"), "{}", con.output());
@@ -532,7 +554,7 @@ mod tests {
         let mut con = Script::default();
         assert_eq!(
             screenshot(
-                &http(on.port, "wrong-token"),
+                &http(on.port, "wrong-token").await,
                 "wrong-token",
                 Some(&out),
                 0.0,
@@ -547,7 +569,14 @@ mod tests {
         let (junk, _) = board(true, vec![0u8; 1000], vec![]).await;
         let mut con = Script::default();
         assert_eq!(
-            screenshot(&http(junk.port, TOKEN), TOKEN, Some(&out), 0.0, &mut con).await,
+            screenshot(
+                &http(junk.port, TOKEN).await,
+                TOKEN,
+                Some(&out),
+                0.0,
+                &mut con
+            )
+            .await,
             1
         );
         assert!(con.output().contains("not an image"), "{}", con.output());
@@ -555,7 +584,14 @@ mod tests {
         let (big, _) = board(true, vec![0u8; MAX_BMP + 5000], vec![]).await;
         let mut con = Script::default();
         assert_eq!(
-            screenshot(&http(big.port, TOKEN), TOKEN, Some(&out), 0.0, &mut con).await,
+            screenshot(
+                &http(big.port, TOKEN).await,
+                TOKEN,
+                Some(&out),
+                0.0,
+                &mut con
+            )
+            .await,
             1
         );
         assert!(con.output().contains("too big"), "{}", con.output());
@@ -568,7 +604,10 @@ mod tests {
         let port = dead.local_addr().unwrap().port();
         drop(dead);
         let mut con = Script::default();
-        assert_eq!(perf(&http(port, TOKEN), TOKEN, false, &mut con).await, 1);
+        assert_eq!(
+            perf(&http(port, TOKEN).await, TOKEN, false, &mut con).await,
+            1
+        );
         assert!(
             con.output().starts_with("couldn't reach the board"),
             "{}",
@@ -581,7 +620,7 @@ mod tests {
         let (server, _) = board(true, vec![], perf_json().to_string().into_bytes()).await;
         let mut con = Script::default();
         assert_eq!(
-            perf(&http(server.port, TOKEN), TOKEN, false, &mut con).await,
+            perf(&http(server.port, TOKEN).await, TOKEN, false, &mut con).await,
             0
         );
         let out = con.output();
@@ -627,7 +666,7 @@ mod tests {
         let (server, _) = board(true, vec![], data.to_string().into_bytes()).await;
         let mut con = Script::default();
         assert_eq!(
-            perf(&http(server.port, TOKEN), TOKEN, true, &mut con).await,
+            perf(&http(server.port, TOKEN).await, TOKEN, true, &mut con).await,
             0
         );
         let out = con.output();
@@ -642,7 +681,7 @@ mod tests {
         let (server, _) = board(true, vec![], b"[1,2]".to_vec()).await;
         let mut con = Script::default();
         assert_eq!(
-            perf(&http(server.port, TOKEN), TOKEN, false, &mut con).await,
+            perf(&http(server.port, TOKEN).await, TOKEN, false, &mut con).await,
             1
         );
         assert!(con.output().contains("not the numbers expected"));

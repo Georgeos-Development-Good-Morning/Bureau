@@ -19,6 +19,9 @@ pub const MAX_ENTITY_BYTES: usize = 256 * 1024;
 /// More entities than this in one feed and the feed is refused (the whole bus network of a big
 /// city is a few thousand trips).
 pub const MAX_ENTITIES: usize = 20_000;
+/// More stop times than this at the wanted stops and the feed is refused: a trip passes a stop
+/// once or twice, and few of the network's trips pass any one stop.
+pub const MAX_KEPT: usize = 20_000;
 
 #[derive(Clone, PartialEq, Message)]
 pub struct FeedMessage {
@@ -95,6 +98,8 @@ pub enum FeedError {
     EntityTooBig,
     /// More than `MAX_ENTITIES` entities.
     TooManyEntities,
+    /// More than `MAX_KEPT` stop times at the wanted stops.
+    TooManyStopTimes,
 }
 
 impl std::fmt::Display for FeedError {
@@ -103,6 +108,7 @@ impl std::fmt::Display for FeedError {
             Self::Malformed => "the reply is not a GTFS-realtime feed",
             Self::EntityTooBig => "the feed has an entity that is far too big",
             Self::TooManyEntities => "the feed has far too many entities",
+            Self::TooManyStopTimes => "the feed has far too many times for one stop",
         })
     }
 }
@@ -116,7 +122,7 @@ impl std::fmt::Display for FeedError {
 pub fn read_feed(bytes: &[u8], wanted: &dyn Fn(&str) -> bool) -> Result<FeedMessage, FeedError> {
     let mut buf = bytes;
     let mut feed = FeedMessage::default();
-    let mut seen = 0usize;
+    let (mut seen, mut kept) = (0usize, 0usize);
     while buf.has_remaining() {
         let (tag, wire) = decode_key(&mut buf).map_err(|_| FeedError::Malformed)?;
         match (tag, wire) {
@@ -147,6 +153,12 @@ pub fn read_feed(bytes: &[u8], wanted: &dyn Fn(&str) -> bool) -> Result<FeedMess
                     update
                         .stop_time_update
                         .retain(|s| s.stop_id.as_deref().is_some_and(wanted));
+                    kept += update.stop_time_update.len();
+                    if kept > MAX_KEPT {
+                        return Err(FeedError::TooManyStopTimes);
+                    }
+                    // `retain` keeps the room of everything it dropped.
+                    update.stop_time_update.shrink_to_fit();
                     if !update.stop_time_update.is_empty() {
                         feed.entity.push(entity);
                     }

@@ -22,7 +22,7 @@
 //! app can reach the light too. Nothing is sent to keep it alive in between.
 
 use std::collections::hash_map::Entry;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
@@ -685,6 +685,35 @@ struct Shared {
     pollers: AtomicUsize,
     wake: Condvar,
     wake_lock: Mutex<()>,
+    /// The lights a tap is under way for.
+    tapped: Mutex<HashSet<String>>,
+}
+
+/// One tap at a time per light, from what it reads of the state to its acknowledgement: two
+/// toggles that both start from "off" would both send "on".
+struct Turn<'a> {
+    shared: &'a Shared,
+    id: &'a str,
+}
+
+impl<'a> Turn<'a> {
+    fn take(shared: &'a Shared, id: &'a str, until: Instant) -> Option<Self> {
+        loop {
+            if shared.tapped().insert(id.to_owned()) {
+                return Some(Self { shared, id });
+            }
+            if Instant::now() >= until {
+                return None;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        self.shared.tapped().remove(self.id);
+    }
 }
 
 /// When the kind is dropped (the companion stops), the poll ends and every light is let go.
@@ -702,6 +731,10 @@ impl Drop for StopOnDrop {
 impl Shared {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn tapped(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.tapped.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     fn address(&self, c: &LightConfig) -> Option<u64> {
@@ -731,6 +764,11 @@ impl Shared {
         let mut st = self.state();
         let book = st.book.entry(c.id.clone()).or_default();
         if status.on.is_none() {
+            if tap {
+                // Not one of the poll's: someone tapping a light that is away doesn't make the
+                // poll slower to notice it is back.
+                return Duration::ZERO;
+            }
             return book.read_failed(Instant::now());
         }
         book.read_ok(&status, acked_before, Instant::now());
@@ -786,6 +824,7 @@ impl GoveeBle {
             pollers: AtomicUsize::new(0),
             wake: Condvar::new(),
             wake_lock: Mutex::new(()),
+            tapped: Mutex::default(),
         });
         Self {
             _stop: StopOnDrop(shared.clone()),
@@ -878,11 +917,15 @@ impl LightKind for GoveeBle {
         };
         let p = profile_for(&c.sku, &c.dialect);
         let until = Instant::now() + EXCHANGE;
+        let Some(_turn) = Turn::take(sh, &c.id, until) else {
+            return Err(ActionError::new("not found"));
+        };
         let known = || sh.state().book.get(&c.id).and_then(|b| b.known);
         if req.tap == Some(Tap::Toggle) && known().is_none() {
             // Never heard from: ask first, or a light that is on is told to turn on. If it
             // doesn't say, it is taken to be off. The connection stays open for the tap.
-            sh.read_for(true, c, EXCHANGE - TOGGLE_RESERVE);
+            let left = until.saturating_duration_since(Instant::now());
+            sh.read_for(true, c, left.saturating_sub(TOGGLE_RESERVE));
         }
         let mut k = known().unwrap_or(Known {
             on: false,

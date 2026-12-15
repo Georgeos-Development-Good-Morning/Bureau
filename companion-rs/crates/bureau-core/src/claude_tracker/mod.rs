@@ -13,7 +13,8 @@
 //! ```
 //!
 //! A session that has only started (no prompt yet) isn't shown. Sessions with no event for 30
-//! minutes are dropped (a session waiting for you, 8 hours). Spool files are distrusted: bigger
+//! minutes are dropped (a session waiting for you, 8 hours, or once its process is known to have
+//! ended: a crash says no `SessionEnd`). Spool files are distrusted: bigger
 //! than 4 KB, malformed, from the future or older than 30 minutes, they are ignored, and every
 //! file is deleted once read. The sessions are also kept in `claude-state.json` (the Python
 //! companion's file, in its format) so a restart doesn't forget a session that is waiting.
@@ -89,6 +90,11 @@ pub trait Focus: Send + Sync {
     fn foreground_pid(&self) -> Option<u32>;
     /// Is `pid` still the process the hook saw (same creation time)?
     fn matches_process(&self, pid: u32, times: &BTreeMap<String, u64>) -> bool;
+    /// Has the process with this id and creation time certainly ended? False when it can't be
+    /// told.
+    fn ended(&self, _pid: u32, _created: u64) -> bool {
+        false
+    }
     /// The real thing only believes a process id that has a recorded creation time.
     fn needs_times(&self) -> bool {
         true
@@ -790,6 +796,7 @@ mod tests {
     #[test]
     fn what_focus_refuses_reaches_the_board() {
         let focus = Arc::new(FakeFocus {
+            ended: Mutex::default(),
             front: Mutex::new(None),
             can: true,
             shown: Mutex::default(),

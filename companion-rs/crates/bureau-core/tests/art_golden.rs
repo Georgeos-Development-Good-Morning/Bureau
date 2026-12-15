@@ -129,7 +129,7 @@ fn a_jpeg_cover_is_close_to_pillows() {
     }
 }
 
-/// A flat-colour 6000 x 6000 grey PNG: 36 Mpx, over the 25 Mpx limit, yet small as a file (a
+/// A flat-colour 6000 x 6000 grey PNG: 36 Mpx, over the 16 Mpx limit, yet small as a file (a
 /// real decode would allocate 36 MB and succeed, so only the size check can refuse it).
 #[test]
 fn a_decode_bomb_is_refused_before_it_is_decoded() {

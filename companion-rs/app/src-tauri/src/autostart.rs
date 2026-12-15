@@ -11,8 +11,7 @@ use windows::Win32::System::Registry::{
 };
 use windows::core::PCWSTR;
 
-pub const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-pub const VALUE_NAME: &str = "Bureau";
+pub use bureau_core::installed::{RUN_KEY, RUN_VALUE as VALUE_NAME};
 const TEST_ROOT: &str = r"Software\BureauTest";
 const TEST_ROOT_PREFIX: &str = r"Software\BureauTest\";
 

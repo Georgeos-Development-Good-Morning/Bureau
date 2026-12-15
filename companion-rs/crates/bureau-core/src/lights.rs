@@ -161,6 +161,12 @@ pub fn bluetooth_address(text: &str) -> Option<(u64, String)> {
     Some((n, pretty))
 }
 
+/// Where a light can be: a private or link-local address, as commands sent to any other would
+/// leave the home. (Or this computer itself: the tests' lights, and nothing leaves either.)
+fn at_home(ip: std::net::Ipv4Addr) -> bool {
+    ip.is_private() || ip.is_link_local() || ip.is_loopback()
+}
+
 /// Whether a light's settings make it usable, by the rules of its kind, and tidies them (a
 /// device id and a Bluetooth address written the one way). None: usable; else why not. The one
 /// place these rules live: each kind's adapter (`LightKind::claim`), `bureau doctor`, the
@@ -175,10 +181,17 @@ pub fn check(c: &mut LightConfig) -> Option<String> {
             if !c.device.is_empty() {
                 c.device = normalize_device(&c.device);
             }
-            if !c.ip.is_empty() && c.ip.parse::<std::net::IpAddr>().is_err() {
-                return Some("its ip is not an address".into());
+            if c.ip.is_empty() {
+                return None;
             }
-            None
+            match c.ip.parse::<std::net::IpAddr>() {
+                Err(_) => Some("its ip is not an address".into()),
+                Ok(std::net::IpAddr::V4(ip)) if at_home(ip) => None,
+                Ok(_) => Some(
+                    "its ip is not on the home network (10.x, 172.16-31.x, 192.168.x or 169.254.x)"
+                        .into(),
+                ),
+            }
         }
         "govee-ble" => {
             if c.address.is_empty() {
@@ -383,17 +396,17 @@ pub fn parse_request(rest: &str) -> Option<Request> {
             scene: None,
             visible: Some(verb == "show"),
         }),
-        "toggle" | "on" | "off" => {
+        "toggle" | "on" | "off" | "run" => {
             if rest.contains(':') {
                 return None; // "toggle:1", "off:now"
             }
             tap(match verb {
                 "toggle" => Tap::Toggle,
                 "on" => Tap::On,
-                _ => Tap::Off,
+                "off" => Tap::Off,
+                _ => Tap::Run,
             })
         }
-        "run" => tap(Tap::Run),
         "bri" => tap(Tap::Bri(digits(arg, 3)?.clamp(1, 100) as u8)),
         "rgb" => {
             let hex = |i: usize| u8::from_str_radix(arg.get(i..i + 2)?, 16).ok();
@@ -469,6 +482,8 @@ mod tests {
             "dance",
             "off:now",
             "toggle:1",
+            "run:anything",
+            "run:",
             "bri:",
             "bri:1000",
             "bri:-1",
@@ -494,8 +509,32 @@ mod tests {
     }
 
     #[test]
-    fn run_ignores_what_follows_it_as_python_does() {
-        assert_eq!(tap("run:anything"), Some(Tap::Run));
+    fn a_lights_ip_is_on_the_home_network() {
+        let why = |ip: &str| {
+            check(&mut LightConfig {
+                kind: "govee".into(),
+                ip: ip.into(),
+                ..LightConfig::default()
+            })
+        };
+        for ok in ["10.0.0.2", "172.31.0.9", "192.168.1.5", "169.254.3.4"] {
+            assert_eq!(why(ok), None, "{ok}");
+        }
+        for bad in [
+            "8.8.8.8",
+            "100.64.0.1",
+            "172.32.0.1",
+            "0.0.0.0",
+            "255.255.255.255",
+            "239.255.255.250",
+            "fe80::1",
+            "::1",
+        ] {
+            assert!(
+                why(bad).is_some_and(|w| w.contains("home network")),
+                "{bad}"
+            );
+        }
     }
 
     #[test]

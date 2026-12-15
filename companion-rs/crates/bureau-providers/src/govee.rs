@@ -191,6 +191,9 @@ pub fn parse_status(raw: &[u8]) -> Option<Status> {
     })
 }
 
+/// A scan stays on this network: no router passes it on.
+const SCAN_TTL: u32 = 1;
+
 fn on_home_net(ip: Ipv4Addr) -> bool {
     ip.is_private() // 10/8, 172.16/12, 192.168/16
 }
@@ -663,7 +666,7 @@ impl Shared {
         // From a socket of its own: send_scan changes the multicast adapter, which must not
         // touch the listening socket. Lights answer on port 4002 whatever the source port.
         let result = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP)).and_then(|s| {
-            s.set_multicast_ttl_v4(1)?; // the home network only
+            s.set_multicast_ttl_v4(SCAN_TTL)?;
             send_scan(&s, self.ports.scan)
         });
         match result {
@@ -769,7 +772,7 @@ pub const MAX_FOUND: usize = 64;
 pub fn scan_lan(ports: &Ports, wait: Duration) -> std::io::Result<ScanOutcome> {
     let listener = bind_listener(ports.listen)?;
     let sender = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    sender.set_multicast_ttl_v4(2)?;
+    sender.set_multicast_ttl_v4(SCAN_TTL)?;
     let mut out = ScanOutcome {
         sent: send_scan(&sender, ports.scan)?,
         ..ScanOutcome::default()

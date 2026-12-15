@@ -1,6 +1,6 @@
 # Engineering status
 
-Last updated 2026-12-14. Nothing below has been run on a physical board unless it
+Last updated 2026-12-15. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
 
@@ -82,6 +82,33 @@ Board checks owed:
 6. A phone page left open over a board restart: ticking an old row changes nothing.
 7. "Make new identity" and an update still restart normally (they also try the pairing save
    once more).
+
+## Audit fixes, companion half, second batch (2026-12-15, branch fix/audit-companion-2)
+
+Not run against the board, GitHub or a light, and no installer was run: Linux tests and the Windows
+cross-checks only.
+
+- **Moving over from the Python companion removed (2026-12-15).** No computer runs it any more, so
+  `bureau-cli migrate` and `rollback`, the installer's step for it, the copy kept for a way back and
+  the tray app's cleanup of that copy are gone (last in 0a18f84). What closing the running app and
+  the shortcut need is in `bureau-core/src/installed.rs`. Config, pairing, keychain entries, saved
+  state and autostart are read as before.
+- **Feeds.** A read that hangs is waited for, never joined by another, also across reconnects; a
+  hook that panics is caught. Media, Bluetooth and volume calls have deadlines.
+- **Files.** An unreadable Transit budget skips the round instead of counting the month as spent;
+  `board-info.json` is written at most every 5 s; two programs saving keychain entries at once lose
+  none; a token from before pinning is tied to a certificate only once the board accepts it.
+- **Lights.** A tap made while the lights flash stands. A light's address must be on the home
+  network. Two quick toggles of a Bluetooth light undo each other.
+- **Calendars.** Every redirect is judged by the addresses it resolves to (docs/SECURITY.md).
+- **Bounds.** Covers up to 16 Mpx, a large one decoded at most every 3 s (no cover meanwhile), an
+  album's cover once; 400 lyric lines a track and a 2 MB cache (a bigger file starts again empty);
+  20,000 stop times; STM data dated in the future is refused.
+- **Agents.** A session waiting for the person goes once its own process has ended (Windows, and
+  once two hook events have told that process apart); otherwise it still stays 8 hours.
+  `omp-setup --remove` clears the spool when Claude Code's hooks are gone too.
+- **Settings window and messages.** Saved fields show what was saved; a config.toml error names the
+  line and never shows its content.
 
 ## Audit fixes, companion half (2026-12-15, branch fix/audit-companion)
 

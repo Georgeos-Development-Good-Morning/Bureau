@@ -18,7 +18,7 @@ use serde_json::Value;
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::config::edit::{EditError, IfMissing, edit};
-use crate::config::{CONFIG_FILE, Config};
+use crate::config::{self, CONFIG_FILE, Config};
 use crate::keyring::CredentialStore;
 use crate::light_layout::{self, LayoutEdit};
 use crate::secrets::{self, Secret, Secrets};
@@ -212,9 +212,9 @@ pub fn apply(text: &str, setting: &Setting, checked: &Checked) -> Result<String,
             setting.key
         )));
     };
-    let mut doc: DocumentMut = text
-        .parse()
-        .map_err(|e: toml_edit::TomlError| SettingError::File(e.message().to_string()))?;
+    let mut doc: DocumentMut = text.parse().map_err(|e: toml_edit::TomlError| {
+        SettingError::File(config::toml_fault(text, e.message(), e.span()))
+    })?;
     let new = match checked {
         Checked::Text(t) => value(t.as_str()),
         Checked::Number(n) => value(*n),

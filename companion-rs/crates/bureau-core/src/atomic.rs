@@ -30,37 +30,43 @@ pub fn config_edit_lock(path: &Path) -> io::Result<ConfigEditGuard> {
     let process = CONFIG_EDIT.lock().unwrap_or_else(|e| e.into_inner());
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".lock");
-    let lock = path.with_file_name(name);
+    let file = lock_file(
+        &path.with_file_name(name),
+        CONFIG_LOCK_WAIT,
+        "the settings file is being changed by another Bureau program; try again in a moment",
+    )?;
+    Ok(ConfigEditGuard {
+        _file: file,
+        _process: process,
+    })
+}
+
+/// Takes the OS lock on the file at `lock` (made if needed, never followed through a link),
+/// waiting up to `wait` for another holder, in this process or another; then it fails with `busy`.
+/// Closing the file, or a crash, lets it go.
+pub fn lock_file(lock: &Path, wait: std::time::Duration, busy: &str) -> io::Result<fs::File> {
     if let Some(dir) = lock.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
     }
-    refuse_link(&lock)?;
+    refuse_link(lock)?;
     let file = fs::OpenOptions::new()
         .read(true)
         .write(true)
         .create(true)
         .truncate(false)
-        .open(&lock)?;
+        .open(lock)?;
     if !file.metadata()?.is_file() {
-        return Err(io::Error::other("invalid config lock file"));
+        return Err(io::Error::other("the lock file is not a plain file"));
     }
-    let deadline = std::time::Instant::now() + CONFIG_LOCK_WAIT;
+    let deadline = std::time::Instant::now() + wait;
     loop {
         match file.try_lock() {
-            Ok(()) => {
-                return Ok(ConfigEditGuard {
-                    _file: file,
-                    _process: process,
-                });
-            }
+            Ok(()) => return Ok(file),
             Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             Err(fs::TryLockError::WouldBlock) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::WouldBlock,
-                    "the settings file is being changed by another Bureau program; try again in a moment",
-                ));
+                return Err(io::Error::new(io::ErrorKind::WouldBlock, busy));
             }
             Err(fs::TryLockError::Error(e)) => return Err(e),
         }
