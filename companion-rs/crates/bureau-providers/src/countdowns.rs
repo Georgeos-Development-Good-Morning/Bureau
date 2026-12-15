@@ -215,21 +215,17 @@ fn start_date(tzid: Option<&str>, value: &str, zone: &TimeZone) -> Option<Date> 
     Some(when.date()) // unknown zone: treat as local time
 }
 
-/// The next date of a yearly event that began on `start`, from `today` on.
+/// The next date of a yearly event that began on `start`, from `today` on. One on 29 February
+/// falls on 1 March in a common year.
 fn next_yearly(start: Date, today: Date) -> Date {
-    let on_year = |year: i16| start.with().year(year).build().ok();
-    let rolled = on_year(today.year()).and_then(|d| {
-        if d < today {
-            on_year(today.year().checked_add(1)?)
-        } else {
-            Some(d)
-        }
-    });
-    rolled.unwrap_or_else(|| {
-        // 29 February in a non-leap year
-        let year = today.year() + i16::from((today.month(), today.day()) > (2, 28));
-        Date::new(year, 3, 1).unwrap_or(today)
-    })
+    let in_year = |year: i16| {
+        let same_day = start.with().year(year).build();
+        same_day.or_else(|_| Date::new(year, 3, 1)).ok()
+    };
+    let this_year = in_year(today.year()).filter(|d| *d >= today);
+    this_year
+        .or_else(|| in_year(today.year().checked_add(1)?))
+        .unwrap_or(today)
 }
 
 struct Event {
@@ -674,6 +670,15 @@ END:VCALENDAR\r
         assert_eq!(
             parse(leap, d(2028, 3, 10)),
             [("Leap".to_string(), d(2029, 3, 1))]
+        );
+        // on that 1 March it is today, and after it the next one may be a real 29 February
+        assert_eq!(
+            parse(leap, d(2027, 3, 1)),
+            [("Leap".to_string(), d(2027, 3, 1))]
+        );
+        assert_eq!(
+            parse(leap, d(2027, 3, 2)),
+            [("Leap".to_string(), d(2028, 2, 29))]
         );
         // a yearly date later this year stays this year's
         let birthday = "BEGIN:VEVENT\nSUMMARY:B\nDTSTART;VALUE=DATE:19800601\nRRULE:FREQ=YEARLY;INTERVAL=1\nEND:VEVENT\n";
