@@ -453,12 +453,8 @@ mod tests {
         fn kind(&self) -> &'static str {
             "govee"
         }
-        fn describe(
-            &self,
-            _c: &LightConfig,
-            _now: Instant,
-        ) -> serde_json::Map<String, serde_json::Value> {
-            serde_json::Map::new()
+        fn describe(&self, _c: &LightConfig, _now: Instant) -> crate::light_reading::Description {
+            Default::default()
         }
         fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
             if self.slow || self.slow_id == Some(c.id.as_str()) {

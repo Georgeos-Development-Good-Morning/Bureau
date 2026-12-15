@@ -7,11 +7,11 @@
 //!
 //! - the one-companion rule: `companion.lock` is taken here and nowhere else, and "another
 //!   companion is already running" is a `Stopped` reason, never a line on stderr;
-//! - the reconnect loop (`runner`): the Board link, the session, what to do next
-//!   (`reconnect::next_step`), every line it logs;
+//! - the reconnect loop (`runner`): the Board link and the session; what to show, log and wait
+//!   for after each ending is `reconnect`'s;
 //! - the assembly of a session's feeds (`assemble`);
 //! - the internet adapters, the real `web::WebGet` doors (`web_http`, `github_http`,
-//!   `calendar_http`, `uptime_http`).
+//!   `calendar_http`, `uptime_http`); all but the last share one `http_exchange`.
 //!
 //! Terminal concerns stay with the command line: Ctrl-C (it cancels), printing, exit codes.
 
@@ -28,6 +28,8 @@ use tokio::sync::watch;
 pub mod assemble;
 pub mod calendar_http;
 pub mod github_http;
+mod http_exchange;
+mod reconnect;
 mod runner;
 #[cfg(test)]
 mod secrets_audit;

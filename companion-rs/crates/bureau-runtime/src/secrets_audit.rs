@@ -37,8 +37,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
-use crate::github_http::{HttpClient, build_client};
-use crate::web_http::{HttpWeb, fetch_reply};
+use crate::http_exchange::HttpExchange;
+use crate::web_http::HttpWeb;
 use bureau_providers::integration::countdowns::CountdownsIntegration;
 use bureau_providers::integration::github::GithubIntegration;
 use bureau_providers::integration::lights::govee_cloud;
@@ -242,19 +242,16 @@ async fn serve(
 /// service's host swapped for a loopback server at the last step.
 struct Reroute {
     service: Service,
-    client: HttpClient,
+    exchange: HttpExchange,
     port: u16,
-    /// The runtime it was made on, for a caller on a plain thread (the lights' scene fetcher).
-    runtime: Option<tokio::runtime::Handle>,
 }
 
 impl Reroute {
     fn new(service: Service, port: u16) -> Self {
         Self {
             service,
-            client: build_client(reqwest::redirect::Policy::none()).unwrap(),
+            exchange: HttpExchange::new(reqwest::redirect::Policy::none()).unwrap(),
             port,
-            runtime: tokio::runtime::Handle::try_current().ok(),
         }
     }
 }
@@ -267,19 +264,8 @@ impl WebGet for Reroute {
         max_bytes: usize,
         timeout: Duration,
     ) -> Result<Vec<u8>, WebError> {
-        let reply = self.call(&WebRequest {
-            method: bureau_providers::web::Method::Get,
-            url,
-            headers,
-            body: None,
-            max_bytes,
-            timeout,
-        })?;
-        if (200..300).contains(&reply.status) {
-            Ok(reply.body)
-        } else {
-            Err(WebError::Status(reply.status))
-        }
+        self.call(&WebRequest::get(url, headers, max_bytes, timeout))?
+            .into_body()
     }
 
     fn call(&self, request: &WebRequest<'_>) -> Result<WebReply, WebError> {
@@ -291,17 +277,10 @@ impl WebGet for Reroute {
         let rest = request.url.split_once("://").unwrap().1;
         let path = rest.find('/').map_or("/", |i| &rest[i..]);
         let url = format!("http://127.0.0.1:{}{path}", self.port);
-        let runtime = tokio::runtime::Handle::try_current()
-            .ok()
-            .or_else(|| self.runtime.clone())
-            .ok_or_else(|| WebError::Failed("no async runtime".into()))?;
-        runtime.block_on(fetch_reply(
-            &self.client,
-            &WebRequest {
-                url: &url,
-                ..*request
-            },
-        ))
+        self.exchange.ask(&WebRequest {
+            url: &url,
+            ..*request
+        })
     }
 }
 

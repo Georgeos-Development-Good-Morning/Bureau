@@ -30,7 +30,7 @@ use bureau_providers::uptime::{
 use tokio::task::JoinSet;
 use url::{Host, Url};
 
-use crate::github_http::build_pinned_client;
+use crate::http_exchange::build_pinned_client;
 
 const USER_AGENT: &str = "bureau-uptime";
 /// uptime.py / net.py `_MAX_REDIRECTS`.

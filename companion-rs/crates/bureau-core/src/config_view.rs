@@ -23,6 +23,8 @@ pub struct ShortcutView {
     pub id: String,
     pub label: String,
     pub kind: String,
+    /// What is wrong with the entry (`shortcuts::read`), such as why the board doesn't get it.
+    pub problem: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -201,22 +203,6 @@ fn layout_view(rest: &toml::Table) -> LayoutView {
     }
 }
 
-fn str_of(t: &toml::Table, key: &str) -> Option<String> {
-    match t.get(key)? {
-        toml::Value::String(s) => Some(s.clone()),
-        toml::Value::Integer(n) => Some(n.to_string()),
-        _ => None,
-    }
-}
-
-fn tables<'a>(rest: &'a toml::Table, key: &str) -> impl Iterator<Item = &'a toml::Table> {
-    rest.get(key)
-        .and_then(toml::Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(toml::Value::as_table)
-}
-
 /// What shows where a host is unknown or isn't plain.
 const DASH: &str = "\u{2014}";
 
@@ -247,16 +233,15 @@ impl ConfigView {
     /// `saved(name)` says whether the secret `name` is in the keychain or the environment.
     pub fn new(cfg: &Config, saved: &dyn Fn(&str) -> bool) -> Self {
         let rest = &cfg.rest;
-        let shortcuts = tables(rest, "shortcuts")
-            .filter_map(|t| {
-                let id = str_of(t, "id").filter(|s| !s.is_empty())?;
-                Some(ShortcutView {
-                    label: printable(&str_of(t, "label").unwrap_or_else(|| id.clone()), 40),
-                    kind: printable(&str_of(t, "kind").unwrap_or_default(), 16),
-                    id: printable(&id, 32),
-                })
-            })
+        let shortcuts = crate::shortcuts::read(rest)
+            .into_iter()
             .take(MAX_LISTED)
+            .map(|e| ShortcutView {
+                id: printable(&e.id, 32),
+                label: printable(&e.label, 40),
+                kind: printable(&e.kind, 16),
+                problem: e.note.map(|n| printable(&n, 160)),
+            })
             .collect();
         let (configured, _skipped) = cfg.lights();
         let lights = configured
@@ -400,6 +385,38 @@ url = "https://user:{SENTINEL}@blog.example:8443/a/b?token={SENTINEL}#x"
         let json = serde_json::to_string(&v).unwrap();
         assert!(!json.contains(SENTINEL), "{json}");
         assert!(!json.contains("10.9.8.7"), "{json}");
+    }
+
+    /// The window and the board go by one reader: what the board doesn't get is listed with the
+    /// reason, never as if it were on it.
+    #[test]
+    fn a_shortcut_the_board_does_not_get_is_listed_with_the_reason() {
+        let mut text = format!(
+            "[[shortcuts]]\nid = 5\nlabel = \"Five\"\nkind = \"url\"\ntarget = \"{SENTINEL}\"\n\
+             [[shortcuts]]\nlabel = \"No id\"\nkind = \"url\"\ntarget = \"{SENTINEL}\"\n"
+        );
+        for i in 3..=17 {
+            text += &format!("[[shortcuts]]\nid = \"s{i}\"\nkind = \"lock\"\n");
+        }
+        let cfg = crate::config::parse(&text).unwrap();
+        let v = ConfigView::new(&cfg, &|_| false);
+        let on_board = cfg.shortcuts(&mut Vec::new());
+        assert_eq!(v.shortcuts.len(), 17);
+        let fine: Vec<&str> = v
+            .shortcuts
+            .iter()
+            .filter(|s| s.problem.is_none())
+            .map(|s| s.id.as_str())
+            .collect();
+        assert_eq!(
+            fine,
+            on_board.iter().map(|s| s.id.as_str()).collect::<Vec<_>>()
+        );
+        assert_eq!(v.shortcuts[0].label, "Five");
+        assert!(v.shortcuts[1].problem.as_deref().unwrap().contains("no id"));
+        assert!(v.shortcuts[16].problem.as_deref().unwrap().contains("16"));
+        let json = serde_json::to_string(&v).unwrap();
+        assert!(!json.contains(SENTINEL), "{json}");
     }
 
     #[test]

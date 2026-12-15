@@ -94,6 +94,24 @@ pub struct WebRequest<'a> {
     pub timeout: Duration,
 }
 
+impl<'a> WebRequest<'a> {
+    pub fn get(
+        url: &'a str,
+        headers: &'a [(&'a str, &'a str)],
+        max_bytes: usize,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            method: Method::Get,
+            url,
+            headers,
+            body: None,
+            max_bytes,
+            timeout,
+        }
+    }
+}
+
 /// The answer to a `WebRequest`: the status whatever it is (the caller decides what a 304, a 401
 /// or a 429 means), the reply's headers (names in lower case), and the body, which is read only
 /// for a 2xx status (any other status has an empty body).
@@ -105,6 +123,15 @@ pub struct WebReply {
 }
 
 impl WebReply {
+    /// The body of a 2xx; any other status as the error `WebGet::get` gives for it.
+    pub fn into_body(self) -> Result<Vec<u8>, WebError> {
+        if (200..300).contains(&self.status) {
+            Ok(self.body)
+        } else {
+            Err(WebError::Status(self.status))
+        }
+    }
+
     /// The first header called `name` (give it in lower case).
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers

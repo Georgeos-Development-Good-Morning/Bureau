@@ -69,6 +69,29 @@ fn scene_names(t: &toml::Table) -> Vec<String> {
     }
 }
 
+/// One `[[lights]]` table as it is written, usable or not (no `id`: an empty one).
+fn entry(t: &toml::Table) -> LightConfig {
+    let id = text(t, "id");
+    LightConfig {
+        name: if t.contains_key("name") {
+            text(t, "name")
+        } else {
+            id.clone()
+        },
+        kind: text(t, "kind"),
+        ip: text(t, "ip"),
+        device: text(t, "device"),
+        shortcut: text(t, "shortcut"),
+        on: text(t, "on"),
+        off: text(t, "off"),
+        sku: text(t, "sku"),
+        scenes: scene_names(t),
+        address: text(t, "address"),
+        dialect: text(t, "dialect"),
+        id,
+    }
+}
+
 /// The `[[lights]]` of the config, in order, and why each unusable entry was left out (the same
 /// text is logged). A light whose id the board would drop (over 23 bytes, control characters)
 /// is left out: it would never show. A table with no `id` is left out too (Python refused the
@@ -84,12 +107,12 @@ pub fn lights(rest: &toml::Table) -> (Vec<LightConfig>, Vec<String>) {
             skipped.push(format!("light {n}: not a table; it is left out"));
             continue;
         };
-        let id = text(t, "id");
-        if !t.contains_key("id") || id.is_empty() {
+        let light = entry(t);
+        if light.id.is_empty() {
             skipped.push(format!("light {n}: it has no id; it is left out"));
             continue;
         }
-        if !board_slots::takes_id(&id) {
+        if !board_slots::takes_id(&light.id) {
             // The board drops such a light (PROTOCOL.md, `lights`), so it would never show.
             skipped.push(format!(
                 "light {n} ({}): its id is over {} bytes or has control characters, which the board drops; it is left out",
@@ -98,24 +121,7 @@ pub fn lights(rest: &toml::Table) -> (Vec<LightConfig>, Vec<String>) {
             ));
             continue;
         }
-        out.push(LightConfig {
-            name: if t.contains_key("name") {
-                text(t, "name")
-            } else {
-                id.clone()
-            },
-            kind: text(t, "kind"),
-            ip: text(t, "ip"),
-            device: text(t, "device"),
-            shortcut: text(t, "shortcut"),
-            on: text(t, "on"),
-            off: text(t, "off"),
-            sku: text(t, "sku"),
-            scenes: scene_names(t),
-            address: text(t, "address"),
-            dialect: text(t, "dialect"),
-            id,
-        });
+        out.push(light);
     }
     (out, skipped)
 }
@@ -206,6 +212,125 @@ pub fn usable(lights: &[LightConfig]) -> (Vec<LightConfig>, Vec<String>) {
         }
     }
     (ok, why)
+}
+
+/// A Govee light as a scan heard it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Heard<'a> {
+    /// On the network: the address it answered from and its device id.
+    Lan { ip: &'a str, device: &'a str },
+    /// Over Bluetooth.
+    Bluetooth { address: &'a str },
+}
+
+/// How config.toml already has a light that was heard, with the id it has there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SetUp {
+    /// The same way.
+    Same(String),
+    /// On the network, but by its address alone, which the router may change.
+    ByIp(String),
+    /// Heard over Bluetooth; set up on the network.
+    OverLan(String),
+    /// Heard on the network; set up over Bluetooth.
+    OverBluetooth(String),
+}
+
+/// What config.toml has, for adding a light to it (`bureau govee-scan --add`): whether a light
+/// that was heard is in there already, which ids are taken and how much room the board has. It
+/// reads the entries as `lights` and `check` do, so however an address is written, the light the
+/// companion would reach by it is the light found here.
+pub struct Known {
+    /// Every entry, tidied where its settings allow. The unusable ones too: a light with a
+    /// mistake in its entry is to be mended, not added a second time.
+    lights: Vec<LightConfig>,
+    /// The ids a new light can't have: of every light, usable or not, and of every group (they
+    /// share one namespace, and a clash makes the file unreadable).
+    pub taken: Vec<String>,
+    /// How many of the board's `MAX_LIGHTS` cards are in use. Not the number of lights: a group
+    /// is one card, and a hidden or unusable light has none.
+    pub cards: usize,
+}
+
+fn tables<'a>(rest: &'a toml::Table, key: &str) -> impl Iterator<Item = &'a toml::Table> {
+    rest.get(key)
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(toml::Value::as_table)
+}
+
+/// A Bluetooth address in the one spelling addresses are compared in.
+fn spelled(address: &str) -> String {
+    bluetooth_address(address).map_or_else(|| normalize_device(address), |(_, pretty)| pretty)
+}
+
+/// A Govee light's device id is two bytes and then its Bluetooth address. An entry whose address
+/// isn't one matches nothing: the end of an id alone could be any light's.
+fn same_light(device: &str, address: &str) -> bool {
+    bluetooth_address(address).is_some_and(|(_, pretty)| device.ends_with(&pretty))
+}
+
+impl Known {
+    pub fn read(rest: &toml::Table) -> Self {
+        let lights: Vec<LightConfig> = tables(rest, "lights")
+            .map(|t| {
+                let mut light = entry(t);
+                check(&mut light); // for the tidying; unusable ones count too
+                light
+            })
+            .collect();
+        let taken = lights
+            .iter()
+            .map(|l| l.id.clone())
+            .chain(tables(rest, "light_groups").map(|t| text(t, "id")))
+            .collect();
+        // A layout that can't be read stops the companion: there is no board to fill.
+        let cards = crate::light_layout::of_rest(rest).map_or(0, |mut layout| {
+            let usable = usable(&self::lights(rest).0).0;
+            layout.retain_lights(&|id| usable.iter().any(|l| l.id == id));
+            layout.shown_count()
+        });
+        Self {
+            lights,
+            taken,
+            cards,
+        }
+    }
+
+    /// The entry that is this light, if there is one.
+    pub fn find(&self, heard: &Heard) -> Option<SetUp> {
+        let first = |kind: &str, is: &dyn Fn(&LightConfig) -> bool| {
+            let found = self.lights.iter().find(|l| l.kind == kind && is(l))?;
+            Some(if found.id.is_empty() {
+                "?".to_string()
+            } else {
+                found.id.clone()
+            })
+        };
+        match *heard {
+            Heard::Bluetooth { address } => {
+                let address = spelled(address);
+                first("govee-ble", &|l| spelled(&l.address) == address)
+                    .map(SetUp::Same)
+                    .or_else(|| {
+                        first("govee", &|l| same_light(&l.device, &address)).map(SetUp::OverLan)
+                    })
+            }
+            Heard::Lan { ip, device } => {
+                let device = normalize_device(device);
+                first("govee", &|l| !device.is_empty() && l.device == device)
+                    .map(SetUp::Same)
+                    .or_else(|| {
+                        first("govee", &|l| l.device.is_empty() && l.ip == ip).map(SetUp::ByIp)
+                    })
+                    .or_else(|| {
+                        first("govee-ble", &|l| same_light(&device, &l.address))
+                            .map(SetUp::OverBluetooth)
+                    })
+            }
+        }
+    }
 }
 
 /// What the board asked a light to do: the part of a light action after `<id>:`.
@@ -459,6 +584,109 @@ mod tests {
         let (ok, why) = usable(&lights(&cfg.rest).0);
         assert_eq!(ok.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["a"]);
         assert_eq!(why, ["light b: its ip is not an address"]);
+    }
+
+    fn known(text: &str) -> Known {
+        Known::read(&parse(text).unwrap().rest)
+    }
+
+    #[test]
+    fn a_heard_light_is_found_however_its_entry_is_written() {
+        let found = Known::read(
+            &r#"
+[[lights]]
+id = "lan"
+kind = "govee"
+device = "1f-80-a4:c1:38:00:00:01"
+[[lights]]
+id = "ip"
+kind = "govee"
+ip = "192.168.1.20"
+[[lights]]
+id = "strip"
+kind = "govee-ble"
+address = "A4C138123456"
+[[lights]]
+id = 7
+kind = "govee"
+device = "AA:07"
+ip = "not an address"
+[[lights]]
+kind = "govee"
+device = "AA:08"
+"#
+            .parse()
+            .unwrap(),
+        );
+        let lan = |device| found.find(&Heard::Lan { ip: "", device });
+        let ble = |address| found.find(&Heard::Bluetooth { address });
+        assert_eq!(
+            lan("1F:80:A4:C1:38:00:00:01"),
+            Some(SetUp::Same("lan".into()))
+        );
+        assert_eq!(
+            found.find(&Heard::Lan {
+                ip: "192.168.1.20",
+                device: "CC:DD"
+            }),
+            Some(SetUp::ByIp("ip".into()))
+        );
+        assert_eq!(ble("a4:c1:38:12:34:56"), Some(SetUp::Same("strip".into())));
+        // one light, two ways to reach it: its device id ends with its Bluetooth address
+        assert_eq!(ble("A4:C1:38:00:00:01"), Some(SetUp::OverLan("lan".into())));
+        assert_eq!(
+            lan("1F:80:A4:C1:38:12:34:56"),
+            Some(SetUp::OverBluetooth("strip".into()))
+        );
+        // entries the companion leaves out are still that light
+        assert_eq!(lan("AA:07"), Some(SetUp::Same("7".into())));
+        assert_eq!(lan("AA:08"), Some(SetUp::Same("?".into())), "it has no id");
+        assert_eq!(lan("AA:09"), None);
+        assert_eq!(ble("A4:C1:38:12:34:57"), None);
+        assert_eq!(known("").find(&Heard::Lan { ip: "", device: "" }), None);
+    }
+
+    #[test]
+    fn a_broken_bluetooth_address_does_not_hide_a_new_light() {
+        let found = known("[[lights]]\nid = \"b\"\nkind = \"govee-ble\"\naddress = \"56\"\n");
+        let device = "1F:80:A4:C1:38:12:34:56";
+        assert_eq!(found.find(&Heard::Lan { ip: "", device }), None);
+    }
+
+    #[test]
+    fn taken_ids_are_those_of_every_entry_and_cards_those_the_board_shows() {
+        let long = "x".repeat(24);
+        let k = known(&format!(
+            r#"
+[[lights]]
+id = "a"
+kind = "govee"
+ip = "10.0.0.1"
+[[lights]]
+id = "b"
+kind = "govee"
+ip = "10.0.0.2"
+[[lights]]
+id = "c"
+kind = "govee"
+ip = "10.0.0.3"
+[[lights]]
+id = "broken"
+kind = "govee"
+ip = "lamp"
+[[lights]]
+id = "{long}"
+kind = "govee"
+ip = "10.0.0.4"
+[[light_groups]]
+id = "g"
+members = ["a", "b"]
+[light_board]
+hidden = ["c"]
+"#
+        ));
+        assert_eq!(k.taken, ["a", "b", "c", "broken", long.as_str(), "g"]);
+        assert_eq!(k.cards, 1, "only the group is on the board");
     }
 
     #[test]

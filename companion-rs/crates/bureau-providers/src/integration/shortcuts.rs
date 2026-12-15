@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use bureau_core::actions::{ActionError, ActionKind, RateLimiter};
 use bureau_core::config::Config;
 use bureau_core::protocol::Message;
-use bureau_core::shortcuts::{Shortcut, ShortcutKind, config_message, shortcuts};
+use bureau_core::shortcuts::{Shortcut, ShortcutKind, config_message};
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 
@@ -27,29 +27,31 @@ pub struct ShortcutsIntegration {
 }
 
 impl ShortcutsIntegration {
-    /// On wherever the OS has a shortcut runner, with how many shortcuts; a `command` whose
-    /// program is an unquoted path with a space is a warning (named by id, never its target).
+    /// On wherever the OS has a shortcut runner, with how many shortcuts; what the reader noted,
+    /// and a `command` whose program is an unquoted path with a space, are warnings (named by id,
+    /// never their target).
     pub fn report(cfg: &Config, outside: &Outside) -> Report {
         if outside.os.shortcuts.is_none() {
             return Report::unavailable(NAME, "not supported on this OS yet");
         }
-        let list = shortcuts(cfg);
+        let mut warnings = Vec::new();
+        let list = cfg.shortcuts(&mut warnings);
         let n = list.len();
-        let risky = list
-            .iter()
-            .filter(|s| s.kind == ShortcutKind::Command && unquoted_path_with_space(&s.target))
-            .map(|s| {
-                format!(
-                    "command shortcut {} runs an unquoted path with a space; quote the program",
-                    printable(&s.id, 32)
-                )
-            })
-            .collect();
+        warnings.extend(
+            list.iter()
+                .filter(|s| s.kind == ShortcutKind::Command && unquoted_path_with_space(&s.target))
+                .map(|s| {
+                    format!(
+                        "command shortcut {} runs an unquoted path with a space; quote the program",
+                        printable(&s.id, 32)
+                    )
+                }),
+        );
         Report::on(
             NAME,
             vec![format!("{n} shortcut{}", if n == 1 { "" } else { "s" })],
         )
-        .with_warnings(risky)
+        .with_warnings(warnings)
     }
 
     /// Absent on an OS with no shortcut runner.
@@ -59,7 +61,7 @@ impl ShortcutsIntegration {
         let Some(runner) = outside.os.shortcuts.clone() else {
             return (report, None);
         };
-        let list = shortcuts(cfg);
+        let list = cfg.shortcuts(&mut Vec::new()); // the report has the notes
         let integration = Self {
             handler: Arc::new(ShortcutsHandler::new(list.clone(), runner.clone())),
             runner,
@@ -254,13 +256,19 @@ target = '"C:\Program Files\X\x.exe" --a'
 id = "app"
 kind = "app"
 target = 'C:\Program Files\X\x.exe'
+[[shortcuts]]
+kind = "url"
+target = "https://x.example/?key=SECRET"
 "#,
             true,
         );
         assert_eq!(r.lines, ["3 shortcuts"]);
         assert_eq!(
             r.warnings,
-            ["command shortcut bad runs an unquoted path with a space; quote the program"]
+            [
+                "shortcut 4: it has no id (text in quotes); it is left out",
+                "command shortcut bad runs an unquoted path with a space; quote the program"
+            ]
         );
     }
 

@@ -64,7 +64,7 @@ mod tests {
         let cfg = bureau_core::config::parse(EXAMPLE).expect("the example must parse");
         assert_eq!(cfg.board.host, "bureau.local");
         // Four sample shortcuts; everything else is commented out.
-        let shortcuts = bureau_core::shortcuts::shortcuts(&cfg);
+        let shortcuts = cfg.shortcuts(&mut Vec::new());
         assert_eq!(shortcuts.len(), 4);
         let mut sections: Vec<&String> = cfg.rest.keys().collect();
         sections.sort();

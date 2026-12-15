@@ -2,8 +2,8 @@
 //!
 //! `[board]` is read at load and a bad value there is an error (the companion can't start
 //! without its board). Every other section is read by its own reader in this module (`github`,
-//! `transit`, `updates`, `sites`; `[[lights]]` in `crate::lights`, `[[light_groups]]` and
-//! `[light_board]` in `crate::light_layout`, `[claude]` in `crate::claude_tracker`): plain
+//! `transit`, `updates`, `sites`, `claude`; `[[lights]]` in `crate::lights`, `[[light_groups]]` and
+//! `[light_board]` in `crate::light_layout`, `[[shortcuts]]` in `crate::shortcuts`): plain
 //! functions, TOML in and a typed value plus notes out, no I/O and no secrets. A bad value there
 //! turns that one feature off with a note (`Config::notes`, which `bureau doctor` shows), never
 //! the whole companion. The assembly, the providers, the settings window's views and doctor all
@@ -14,6 +14,7 @@
 
 use std::path::Path;
 
+pub mod claude;
 pub mod edit;
 pub mod github;
 pub mod sites;
@@ -165,6 +166,19 @@ impl Config {
         crate::lights::lights(&self.rest)
     }
 
+    /// `[claude]`; off without the section.
+    pub fn claude(&self, notes: &mut Vec<String>) -> claude::ClaudeSection {
+        claude::read(&self.rest, notes)
+    }
+
+    /// The `[[shortcuts]]` the board is given, in file order. `crate::shortcuts::read` also has
+    /// the entries left out (the settings window shows them).
+    pub fn shortcuts(&self, notes: &mut Vec<String>) -> Vec<crate::shortcuts::Shortcut> {
+        let entries = crate::shortcuts::read(&self.rest);
+        notes.extend(entries.iter().filter_map(|e| e.note.clone()));
+        entries.into_iter().filter_map(|e| e.shortcut).collect()
+    }
+
     /// Everything the section readers had to say about this file, in section order: the
     /// features a bad value turned off and the entries left out. `bureau doctor` shows them,
     /// and `edit` refuses a change that adds one.
@@ -179,6 +193,8 @@ impl Config {
         self.github(&mut notes);
         self.transit(&mut notes);
         self.sites(&mut notes);
+        self.claude(&mut notes);
+        self.shortcuts(&mut notes);
         notes
     }
 }
@@ -287,17 +303,19 @@ firmware = true
             parse(FULL).unwrap().notes()
         );
         let c = parse(
-            "[[lights]]\nid = \"desk\"\nkind = \"govee\"\nip = \"lamp\"\n[light_board]\norder = [\"nope\"]\n[github]\nrepos = [\"not a repo\"]\n[transit_app]\nhours = \"whenever\"\n[[sites]]\nname = \"x\"\n",
+            "[[lights]]\nid = \"desk\"\nkind = \"govee\"\nip = \"lamp\"\n[light_board]\norder = [\"nope\"]\n[github]\nrepos = [\"not a repo\"]\n[transit_app]\nhours = \"whenever\"\n[[sites]]\nname = \"x\"\n[claude]\nflash_on = 1\n[[shortcuts]]\nkind = \"lock\"\n",
         )
         .unwrap();
         let notes = c.notes();
-        assert_eq!(notes.len(), 5, "{notes:?}");
+        assert_eq!(notes.len(), 7, "{notes:?}");
         for (note, says) in notes.iter().zip([
             "light desk: its ip",
             "light_board.order",
             "[github] repos",
             "Transit app source is off",
             "[[sites]] entry 1",
+            "[claude] flash_on",
+            "shortcut 1: it has no id",
         ]) {
             assert!(note.contains(says), "{note}");
         }

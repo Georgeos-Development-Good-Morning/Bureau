@@ -861,7 +861,7 @@ function listRow(name, detail) {
 
 function buildShortcuts() {
   const line = msgLine();
-  const rows = ((state.config && state.config.shortcuts) || []).map((s) => listRow(s.label, s.kind + " · id " + s.id));
+  const rows = ((state.config && state.config.shortcuts) || []).map((s) => listRow(s.label, s.problem || s.kind + " · id " + s.id));
   return h("div", "", ...readOnly(rows, "No shortcuts in config.toml yet.", line));
 }
 

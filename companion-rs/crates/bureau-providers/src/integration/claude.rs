@@ -34,15 +34,17 @@ pub struct ClaudeIntegration {
 }
 
 impl ClaudeIntegration {
-    /// On when `[claude] enabled = true` (the boolean), with the lights it flashes. Reads
-    /// nothing from the spool and makes no folder.
-    pub fn report(cfg: &Config, outside: &Outside) -> Report {
-        let config = ClaudeConfig::from_config(&cfg.rest, outside.dir);
+    /// On when `[claude] enabled = true` (the boolean), with the lights it flashes and the
+    /// reader's notes about them. Reads nothing from the spool and makes no folder.
+    pub fn report(cfg: &Config, _outside: &Outside) -> Report {
+        let mut notes = Vec::new();
+        let config = cfg.claude(&mut notes);
         if !config.enabled {
             return Report::not_configured(
                 NAME,
                 "off ([claude] enabled = true in config.toml turns it on)",
-            );
+            )
+            .with_warnings(notes);
         }
         let mut lines = vec!["on: the agent sessions Claude Code's hooks record".to_string()];
         if !config.flash_lights.is_empty() {
@@ -56,7 +58,7 @@ impl ClaudeIntegration {
                 ids.join(", ")
             ));
         }
-        Report::on(NAME, lines)
+        Report::on(NAME, lines).with_warnings(notes)
     }
 
     /// Absent unless `[claude] enabled = true`. Starts the tracker: the hooks write to its
@@ -196,6 +198,13 @@ mod tests {
                 "flashes desk, tv when a session needs you"
             ]
         );
+        assert_eq!(
+            on.warnings.len(),
+            2,
+            "neither light is configured: {:?}",
+            on.warnings
+        );
+        assert!(on.warnings[0].contains("names no light: desk"));
         assert!(
             !dir.path().join("claude-spool").exists(),
             "the report makes no spool"

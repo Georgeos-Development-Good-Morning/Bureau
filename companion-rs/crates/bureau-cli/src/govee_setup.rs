@@ -21,7 +21,7 @@ use std::time::Duration;
 use bureau_core::board_slots;
 use bureau_core::config::MAX_CONFIG_BYTES;
 use bureau_core::config::edit::{EditError, IfMissing, edit};
-use bureau_core::lights::MAX_LIGHTS;
+use bureau_core::lights::{Heard, Known, MAX_LIGHTS, SetUp};
 use bureau_core::text::printable;
 use bureau_providers::govee::{
     FoundLight, GOVEE_LISTEN_PORT, Ports, ScanOutcome, normalize_device, scan_lan,
@@ -132,131 +132,59 @@ pub fn print_found(found: &[Found], con: &mut dyn Console) {
     }
 }
 
-fn text_of(t: &toml::Table, key: &str) -> Option<String> {
-    match t.get(key)? {
-        toml::Value::String(s) if !s.is_empty() => Some(s.clone()),
-        _ => None,
-    }
-}
-
-/// What the file already says about the lights, as lookups.
-struct Known {
-    count: usize,
-    taken: Vec<String>,
-    by_device: HashMap<String, String>,
-    by_ip: HashMap<String, String>,
-    by_address: HashMap<String, String>,
-}
-
-impl Known {
-    fn of(parsed: &toml::Table) -> Self {
-        let tables = |key: &str| -> Vec<&toml::Table> {
-            parsed
-                .get(key)
-                .and_then(toml::Value::as_array)
-                .map(|a| a.iter().filter_map(toml::Value::as_table).collect())
-                .unwrap_or_default()
-        };
-        let existing = tables("lights");
-        let id_text = |x: &&toml::Table| match x.get("id") {
-            Some(toml::Value::String(s)) => s.clone(),
-            Some(other) => other.to_string(),
-            None => String::new(),
-        };
-        // Light ids and group ids share one namespace: a clash makes the file unreadable.
-        let taken: Vec<String> = existing
-            .iter()
-            .map(id_text)
-            .chain(tables("light_groups").iter().map(id_text))
-            .collect();
-        let id_of = |x: &toml::Table| text_of(x, "id").unwrap_or_else(|| "?".into());
-        let kind =
-            |x: &toml::Table, k: &str| x.get("kind").and_then(toml::Value::as_str) == Some(k);
-        Known {
-            count: existing.len(),
-            taken,
-            by_device: existing
-                .iter()
-                .filter(|x| kind(x, "govee"))
-                .filter_map(|x| Some((normalize_device(&text_of(x, "device")?), id_of(x))))
-                .collect(),
-            by_ip: existing
-                .iter()
-                .filter(|x| kind(x, "govee") && text_of(x, "device").is_none())
-                .filter_map(|x| Some((text_of(x, "ip")?, id_of(x))))
-                .collect(),
-            by_address: existing
-                .iter()
-                .filter(|x| kind(x, "govee-ble"))
-                .filter_map(|x| Some((normalize_device(&text_of(x, "address")?), id_of(x))))
-                .collect(),
-        }
-    }
-}
-
 /// What to do about one found light.
 enum Verdict {
     /// Already in the file (the line to say).
     Known(String),
-    /// The file is full.
+    /// The board is full.
     Full(String),
     /// New: its label for the question.
     New(String),
 }
 
-fn label_of(light: &Found) -> (String, Option<String>) {
+fn label_of(light: &Found) -> String {
     match light {
-        Found::Ble { address, model, .. } => (
-            format!("{} {}", printable(model, 32), printable(address, 64)),
-            Some(normalize_device(address)),
-        ),
-        Found::Lan { ip, model, .. } => (
-            format!("{} at {}", printable(model, 32), printable(ip, 64)),
-            None,
-        ),
+        Found::Ble { address, model, .. } => {
+            format!("{} {}", printable(model, 32), printable(address, 64))
+        }
+        Found::Lan { ip, model, .. } => {
+            format!("{} at {}", printable(model, 32), printable(ip, 64))
+        }
     }
 }
 
-/// One light against what the file says; `count` is how many lights the file would hold by now.
-fn judge(light: &Found, known: &Known, count: usize, path: &Path) -> Verdict {
-    let (label, address) = label_of(light);
-    match (light, &address) {
-        (Found::Ble { .. }, Some(address)) => {
-            if let Some(id) = known.by_address.get(address) {
-                return Verdict::Known(format!("{label} is already set up as '{id}'"));
-            }
-            // A LAN light's device id is two bytes and then its Bluetooth address.
-            if let Some(id) = known
-                .by_device
-                .iter()
-                .find(|(dev, _)| dev.ends_with(address.as_str()))
-                .map(|(_, id)| id)
-            {
-                return Verdict::Known(format!(
-                    "{label} is already set up as '{id}' over the LAN (better: no Bluetooth needed)"
-                ));
-            }
-        }
-        (Found::Lan { ip, device, .. }, _) => {
-            if let Some(id) = known.by_device.get(device) {
-                return Verdict::Known(format!("{label} is already set up as '{id}'"));
-            }
-            if let Some(id) = known.by_ip.get(ip) {
-                return Verdict::Known(format!(
-                    "{label} is set up as '{id}' by address. Add\n    device = {}\n  to it in {} so it keeps working if the address changes.",
-                    toml_str(&printable(device, 64)),
-                    file_name(path)
-                ));
-            }
-        }
-        _ => {}
+fn heard(light: &Found) -> Heard<'_> {
+    match light {
+        Found::Ble { address, .. } => Heard::Bluetooth { address },
+        Found::Lan { ip, device, .. } => Heard::Lan { ip, device },
     }
-    if count >= MAX_LIGHTS {
-        return Verdict::Full(format!(
-            "the board shows up to {MAX_LIGHTS} lights; {label} was left out"
-        ));
+}
+
+/// One light against what the file says; `cards` is how many the board would show by now.
+fn judge(light: &Found, known: &Known, cards: usize, path: &Path) -> Verdict {
+    let label = label_of(light);
+    let device = match light {
+        Found::Lan { device, .. } => toml_str(&printable(device, 64)),
+        Found::Ble { .. } => String::new(),
+    };
+    match known.find(&heard(light)) {
+        Some(SetUp::Same(id)) => Verdict::Known(format!("{label} is already set up as '{id}'")),
+        Some(SetUp::OverLan(id)) => Verdict::Known(format!(
+            "{label} is already set up as '{id}' over the LAN (better: no Bluetooth needed)"
+        )),
+        Some(SetUp::OverBluetooth(id)) => Verdict::Known(format!(
+            "{label} is already set up as '{id}' over Bluetooth. To use the LAN instead (better), replace its kind and address in {} with\n    kind = \"govee\"\n    device = {device}",
+            file_name(path)
+        )),
+        Some(SetUp::ByIp(id)) => Verdict::Known(format!(
+            "{label} is set up as '{id}' by address. Add\n    device = {device}\n  to it in {} so it keeps working if the address changes.",
+            file_name(path)
+        )),
+        None if cards >= MAX_LIGHTS => Verdict::Full(format!(
+            "the board shows up to {MAX_LIGHTS} lights; {label} was left out (group some or hide one to make room)"
+        )),
+        None => Verdict::New(label),
     }
-    Verdict::New(label)
 }
 
 /// The file's text, strictly (capped, UTF-8); a file that isn't there yet is empty.
@@ -310,11 +238,11 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
         return 0;
     }
     let parsed: toml::Table = first.parse().unwrap_or_default();
-    let known = Known::of(&parsed);
+    let known = Known::read(&parsed);
     let mut names: HashMap<usize, String> = HashMap::new();
-    let mut count = known.count;
+    let mut cards = known.cards;
     for (n, light) in found.iter().enumerate() {
-        match judge(light, &known, count, path) {
+        match judge(light, &known, cards, path) {
             Verdict::Known(line) | Verdict::Full(line) => con.say(&line),
             Verdict::New(label) => {
                 let mut name = con
@@ -334,7 +262,7 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
                     ));
                 }
                 names.insert(n, name);
-                count += 1;
+                cards += 1;
             }
         }
     }
@@ -356,14 +284,14 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
         let parsed: toml::Table = text
             .parse()
             .map_err(|e: toml::de::Error| Stop::NotToml(e.message().to_string()))?;
-        let known = Known::of(&parsed);
+        let known = Known::read(&parsed);
         let mut taken = known.taken.clone();
-        let mut count = known.count;
+        let mut cards = known.cards;
         let mut blocks: Vec<String> = Vec::new();
         for (n, light) in found.iter().enumerate() {
             let Some(name) = names.get(&n) else { continue };
-            match judge(light, &known, count, path) {
-                // Someone added it (or filled the file) while the person typed.
+            match judge(light, &known, cards, path) {
+                // Someone added it (or filled the board) while the person typed.
                 Verdict::Known(line) | Verdict::Full(line) => {
                     said.push(line);
                     continue;
@@ -372,7 +300,7 @@ pub fn add_lights(found: &[Found], path: &Path, con: &mut dyn Console) -> usize 
             }
             let id = make_id(name, &taken);
             taken.push(id.clone());
-            count += 1;
+            cards += 1;
             let head = format!(
                 "[[lights]]\nid = {}\nname = {}\n",
                 toml_str(&id),
@@ -682,6 +610,61 @@ mod tests {
         assert!(out.contains("nothing added"), "{out}");
         assert!(con.asked.is_empty(), "nobody was asked about a known light");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    /// However the person wrote it, as long as the companion reads it (`lights::check`).
+    #[test]
+    fn a_light_written_another_way_the_companion_reads_is_not_offered_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        for address in ["A4C138123456", "a4-c1-38-12-34-56", " a4:c1:38:12:34:56 "] {
+            std::fs::write(
+                &path,
+                format!(
+                    "[[lights]]\nid = \"strip\"\nkind = \"govee-ble\"\naddress = \"{address}\"\n"
+                ),
+            )
+            .unwrap();
+            let mut con = Script::typing(&["Again"]);
+            let found = [ble("A4:C1:38:12:34:56", "x")];
+            assert_eq!(add_lights(&found, &path, &mut con), 0, "{address}");
+            assert!(con.asked.is_empty(), "{address}: {:?}", con.asked);
+            assert!(con.output().contains("already set up as 'strip'"));
+        }
+    }
+
+    /// The limit is the board's cards, not the file's lights: a group is one card, a hidden light
+    /// none.
+    #[test]
+    fn lights_in_groups_or_hidden_leave_room_for_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("config.toml");
+        let mut text = String::new();
+        for n in 0..MAX_LIGHTS + 1 {
+            text.push_str(&format!(
+                "[[lights]]\nid = \"l{n}\"\nkind = \"apple\"\nshortcut = \"s\"\n"
+            ));
+        }
+        text.push_str(
+            "[[light_groups]]\nid = \"g\"\nmembers = [\"l0\", \"l1\"]\n\
+             [light_board]\nhidden = [\"l2\"]\n",
+        );
+        std::fs::write(&path, &text).unwrap(); // 7 lights, 5 cards
+        let mut con = Script::typing(&["New", "One too many"]);
+        let found = [lan("10.0.0.1", "AA:01", "H"), lan("10.0.0.2", "AA:02", "H")];
+        assert_eq!(add_lights(&found, &path, &mut con), 1, "{}", con.output());
+        assert!(
+            con.output().contains("the board shows up to 6 lights"),
+            "{}",
+            con.output()
+        );
+        let cfg = bureau_core::config::load(dir.path()).unwrap();
+        let layout = bureau_core::light_layout::of_rest(&cfg.rest).unwrap();
+        assert!(
+            layout.shown().iter().any(|e| e.id == "new"),
+            "the new light has a card: {:?}",
+            layout.shown()
+        );
     }
 
     #[test]

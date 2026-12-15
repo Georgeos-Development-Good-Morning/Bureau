@@ -108,10 +108,10 @@ impl FlashLights {
 mod tests {
     use super::*;
     use crate::govee::Hue;
+    use crate::light_reading::Description;
     use crate::lights::{LightKind, Restore};
     use bureau_core::actions::ActionError;
     use bureau_core::lights::{LightConfig, Request};
-    use serde_json::{Map, Value};
 
     /// Knows every light's colour; remembers the colours it was told to show.
     #[derive(Default)]
@@ -120,8 +120,8 @@ mod tests {
         fn kind(&self) -> &'static str {
             "govee"
         }
-        fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
-            Map::new()
+        fn describe(&self, _c: &LightConfig, _now: Instant) -> Description {
+            Description::default()
         }
         fn tap(&self, _c: &LightConfig, _r: &Request) -> Result<(), ActionError> {
             Ok(())

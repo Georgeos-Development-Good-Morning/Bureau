@@ -1,10 +1,12 @@
 //! The shortcuts `config.toml` defines (`[[shortcuts]]`, at most 16) and the `config` message
 //! that tells the board their ids, labels and icons. Targets stay on this computer.
+//!
+//! `read` is the one reader: the board, the shortcut runner, the settings window and
+//! `bureau doctor` all go by what it says of an entry.
 
 use serde_json::{Map, Value, json};
 
 use crate::board_slots::{self, fit, takes_id};
-use crate::config::Config;
 use crate::protocol::Message;
 use crate::text::printable;
 
@@ -32,6 +34,9 @@ impl ShortcutKind {
             _ => Self::Unknown,
         }
     }
+
+    /// The kinds config.toml may name.
+    const WRITTEN: &str = "url, keys, command, app or lock";
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -57,57 +62,110 @@ impl std::fmt::Debug for Shortcut {
     }
 }
 
-/// The first 16 `[[shortcuts]]` tables, minus any with no `id` or `kind` (Python refused the
-/// whole file there; skipping one button is kinder and the log says which).
-pub fn shortcuts(cfg: &Config) -> Vec<Shortcut> {
-    let Some(Value::Array(items)) = cfg
-        .rest
-        .get("shortcuts")
-        .map(|v| serde_json::to_value(v).unwrap_or_default())
-    else {
+/// One `[[shortcuts]]` table as it was read: what the settings window lists, whether or not the
+/// board gets it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// As written; empty when there is none.
+    pub id: String,
+    /// The id when there is no label.
+    pub label: String,
+    /// As written, also when it is no kind there is.
+    pub kind: String,
+    /// None: left out, and `note` says why.
+    pub shortcut: Option<Shortcut>,
+    /// What is wrong with it. Never its target: that can hold a key or a command line.
+    pub note: Option<String>,
+}
+
+/// Every `[[shortcuts]]` table, in file order. Left out: one past the 16th, one with no `id` or
+/// `kind` (both text), and one whose id the board can't take. A kind this companion doesn't know
+/// is kept, with a note: the board shows the button and a tap answers "not supported".
+pub fn read(rest: &toml::Table) -> Vec<Entry> {
+    let Some(items) = rest.get("shortcuts").and_then(toml::Value::as_array) else {
         return Vec::new();
     };
-    let text =
-        |t: &Map<String, Value>, k: &str| t.get(k).and_then(Value::as_str).map(str::to_owned);
     items
         .iter()
-        .take(MAX_SHORTCUTS)
         .enumerate()
-        .filter_map(|(i, v)| {
-            let t = v.as_object()?;
-            let (Some(id), Some(kind)) = (text(t, "id").filter(|s| !s.is_empty()), text(t, "kind"))
-            else {
-                tracing::warn!("shortcut #{} has no id or kind: skipped", i + 1);
-                return None;
-            };
-            Some(Shortcut {
-                label: text(t, "label").unwrap_or_else(|| id.clone()),
-                kind: ShortcutKind::parse(&kind),
-                target: text(t, "target").unwrap_or_default(),
-                icon: text(t, "icon").unwrap_or_default(),
-                id,
-            })
-        })
+        .map(|(i, item)| entry(i, item))
         .collect()
 }
 
-/// PROTOCOL.md `config`: what the board's shortcut page shows. The board hides an id it can't
-/// take (`board_slots::takes_id`), so those are left out here (and logged); label and icon are
-/// cut to `board_slots::SHORTCUT_LABEL`, so the message stays small whatever `config.toml` holds.
+fn entry(index: usize, item: &toml::Value) -> Entry {
+    let n = index + 1;
+    let empty = toml::Table::new();
+    let t = item.as_table().unwrap_or(&empty);
+    let text = |key: &str| t.get(key).and_then(toml::Value::as_str).map(str::to_owned);
+    // For the window: a number where text belongs is still worth showing.
+    let shown = |key: &str| match t.get(key) {
+        Some(toml::Value::Integer(n)) => n.to_string(),
+        _ => text(key).unwrap_or_default(),
+    };
+    let id = text("id").unwrap_or_default();
+    let kind = text("kind");
+    let left_out = if item.as_table().is_none() {
+        Some(format!("shortcut {n}: not a table; it is left out"))
+    } else if id.is_empty() {
+        Some(format!(
+            "shortcut {n}: it has no id (text in quotes); it is left out"
+        ))
+    } else if !takes_id(&id) {
+        Some(format!(
+            "shortcut {n} ({}): its id is over {} bytes or has control characters, which the board drops; it is left out",
+            printable(&id, 32),
+            board_slots::ID
+        ))
+    } else if kind.is_none() {
+        Some(format!(
+            "shortcut {n} ({}): it has no kind ({}); it is left out",
+            printable(&id, 32),
+            ShortcutKind::WRITTEN
+        ))
+    } else if index >= MAX_SHORTCUTS {
+        Some(format!(
+            "shortcut {n} ({}): the board takes {MAX_SHORTCUTS}; it is left out",
+            printable(&id, 32)
+        ))
+    } else {
+        None
+    };
+    let label = text("label");
+    let shortcut = left_out.is_none().then(|| Shortcut {
+        label: label.clone().unwrap_or_else(|| id.clone()),
+        kind: ShortcutKind::parse(kind.as_deref().unwrap_or_default()),
+        target: text("target").unwrap_or_default(),
+        icon: text("icon").unwrap_or_default(),
+        id: id.clone(),
+    });
+    let unknown = shortcut
+        .as_ref()
+        .filter(|s| s.kind == ShortcutKind::Unknown)
+        .map(|_| {
+            format!(
+                "shortcut {n} ({}): its kind is not {}; a tap on it does nothing",
+                printable(&id, 32),
+                ShortcutKind::WRITTEN
+            )
+        });
+    let id = shown("id");
+    Entry {
+        label: Some(shown("label"))
+            .filter(|l| !l.is_empty())
+            .unwrap_or_else(|| id.clone()),
+        kind: shown("kind"),
+        id,
+        note: left_out.or(unknown),
+        shortcut,
+    }
+}
+
+/// PROTOCOL.md `config`: what the board's shortcut page shows (`read` left out the ids it can't
+/// take). Label and icon are cut to `board_slots::SHORTCUT_LABEL`, so the message stays small
+/// whatever `config.toml` holds.
 pub fn config_message(list: &[Shortcut]) -> Message {
     let shortcuts: Vec<Value> = list
         .iter()
-        .filter(|s| {
-            let ok = takes_id(&s.id);
-            if !ok {
-                tracing::warn!(
-                    "shortcut {} has an id the board cannot show (over {} bytes or a control character): not sent",
-                    printable(&s.id, 32),
-                    board_slots::ID
-                );
-            }
-            ok
-        })
         .map(|s| {
             json!({
                 "id": s.id,
@@ -124,8 +182,12 @@ pub fn config_message(list: &[Shortcut]) -> Message {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::parse;
+    use crate::config::{Config, parse};
     use serde_json::json;
+
+    fn shortcuts(cfg: &Config) -> Vec<Shortcut> {
+        cfg.shortcuts(&mut Vec::new())
+    }
 
     const TOML: &str = r#"
 [[shortcuts]]
@@ -270,22 +332,76 @@ kind = "teleport"
     }
 
     #[test]
-    fn ids_the_board_would_hide_are_not_sent() {
-        let list = vec![
-            sc("ok", "A"),
-            sc(&"x".repeat(23), "exactly 23"),
-            sc(&"x".repeat(24), "too long"),
-            sc("a\nb", "newline"),
-            sc("a\u{7f}b", "delete"),
-        ];
-        let m = config_message(&list);
-        let ids: Vec<&str> = m.data["shortcuts"]
+    fn every_entry_left_out_has_a_note_that_never_holds_its_target() {
+        let long = "x".repeat(24);
+        let fits = "x".repeat(23);
+        let text = format!(
+            r#"
+[[shortcuts]]
+id = "{fits}"
+kind = "lock"
+[[shortcuts]]
+id = "{long}"
+kind = "url"
+target = "SECRET"
+[[shortcuts]]
+id = "a\u007fb"
+kind = "url"
+target = "SECRET"
+[[shortcuts]]
+id = 5
+label = "Five"
+kind = "url"
+target = "SECRET"
+[[shortcuts]]
+id = "nokind"
+target = "SECRET"
+[[shortcuts]]
+id = "odd"
+kind = "teleport"
+target = "SECRET"
+"#
+        );
+        let cfg = parse(&text).unwrap();
+        let mut notes = Vec::new();
+        let sent = config_message(&cfg.shortcuts(&mut notes));
+        let ids: Vec<&str> = sent.data["shortcuts"]
             .as_array()
             .unwrap()
             .iter()
             .map(|i| i["id"].as_str().unwrap())
             .collect();
-        assert_eq!(ids, ["ok", "xxxxxxxxxxxxxxxxxxxxxxx"]);
+        assert_eq!(ids, [fits.as_str(), "odd"]);
+        for (note, says) in notes.iter().zip([
+            "shortcut 2 (xxxxxxxxxxxxxxxxxxxxxxxx): its id is over 23 bytes",
+            "shortcut 3 (ab): its id is over 23 bytes or has control characters",
+            "shortcut 4: it has no id (text in quotes)",
+            "shortcut 5 (nokind): it has no kind",
+            "shortcut 6 (odd): its kind is not url, keys, command, app or lock; a tap",
+        ]) {
+            assert!(note.starts_with(says), "{note}");
+        }
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        assert!(!notes.join("").contains("SECRET"), "{notes:?}");
+        assert!(!format!("{:?}", read(&cfg.rest)).contains("SECRET"));
+        let five = &read(&cfg.rest)[3];
+        assert_eq!((five.id.as_str(), five.label.as_str()), ("5", "Five"));
+        assert!(five.shortcut.is_none());
+    }
+
+    #[test]
+    fn the_seventeenth_is_listed_with_the_reason_it_is_left_out() {
+        let many: String = (1..=18)
+            .map(|i| format!("[[shortcuts]]\nid = \"s{i}\"\nkind = \"lock\"\n"))
+            .collect();
+        let entries = read(&parse(&many).unwrap().rest);
+        assert_eq!(entries.len(), 18);
+        assert!(entries[..16].iter().all(|e| e.note.is_none()));
+        assert_eq!(
+            entries[16].note.as_deref(),
+            Some("shortcut 17 (s17): the board takes 16; it is left out")
+        );
+        assert!(entries[17].shortcut.is_none());
     }
 
     #[test]

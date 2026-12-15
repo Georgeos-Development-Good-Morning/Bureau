@@ -20,11 +20,15 @@ nsis=$(makensis -VERSION | sed 's/^v//')
 version=$(sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' Cargo.toml | head -1 | tr -d '\r')
 [ -n "$version" ] || { echo "no workspace version in Cargo.toml" >&2; exit 1; }
 
-# The publisher's signing side never ships: refuse to build if a shipped program would carry it.
+# The publisher's signing side and the test fakes (bureau-core's `testing`) never ship: refuse to
+# build if a shipped program would carry either.
 for manifest in Cargo.toml app/src-tauri/Cargo.toml; do
   tree=$(cargo tree --locked --manifest-path "$manifest" --target $triple -e features,normal -i bureau-core)
   if grep -q 'release-signing' <<<"$tree"; then
     echo "release-signing is on in a shipped program ($manifest)" >&2; exit 1
+  fi
+  if grep -q 'feature "testing"' <<<"$tree"; then
+    echo "bureau-core's testing is on in a shipped program ($manifest)" >&2; exit 1
   fi
 done
 

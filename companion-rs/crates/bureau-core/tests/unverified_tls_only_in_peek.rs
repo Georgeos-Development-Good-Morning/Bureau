@@ -2,9 +2,9 @@
 //! over anything but the pinned connection. This is an allow-list, not a tripwire: it counts, in
 //! every Rust source of the workspace (`src/` with its `tests/` folders, `examples/`, `tests/`,
 //! `build.rs`; test code included), every word that builds or configures a TLS context or a
-//! network client (including the shared builder `build_client` and its alias `HttpClient`, which
-//! are how the code outside `github_http.rs` makes a client), and each (file, word) pair must match `ALLOWED` exactly. A word in a file that
-//! is not listed, or a different count, fails the test.
+//! network client (including `HttpExchange`, which is how the code outside `http_exchange.rs`
+//! holds one), and each (file, word) pair must match `ALLOWED` exactly. A word in a file that is
+//! not listed, or a different count, fails the test.
 //!
 //! Words are counted anywhere in the text (comments and tests too, no cut at the first
 //! `#[cfg(test)]`), so code after a test module, in a `tests/` folder or in `build.rs` is
@@ -14,7 +14,7 @@
 //! What to do when this test fails:
 //!  * a word you did not mean to add: remove it; the TLS or HTTP client you are using is not
 //!    the one that is allowed for that job (the board: `tls.rs`/`link.rs`/`boardhttp.rs`; any
-//!    other host: a client of its own in `bureau-runtime`, made with `github_http::build_client`);
+//!    other host: a door of its own in `bureau-runtime`, over `http_exchange::HttpExchange`);
 //!  * a new client on purpose (for example the self-update download of task C14): add one row to
 //!    `ALLOWED` with the file and every word it uses with its exact count, with a comment saying
 //!    which host it talks to, why that host is not the board, and what it trusts. The review of
@@ -39,8 +39,10 @@ const WORDS: &[&str] = &[
     "Client::builder",
     "reqwest::Client",
     "ClientBuilder",
-    // The shared builder and the alias of the type it returns (`bureau-runtime/src/github_http.rs`):
-    // anyone who imports them holds a client that reaches any host, so they are counted too.
+    // The shared exchange (`bureau-runtime/src/http_exchange.rs`): anyone who holds one can ask any
+    // host, so it is counted too. `build_client` and `HttpClient` are what it replaced, still
+    // counted so that neither comes back unseen.
+    "HttpExchange",
     "build_client",
     "build_pinned_client",
     "HttpClient",
@@ -150,53 +152,49 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
             (".resolve_to_addrs(", 1),
         ],
     ),
-    // GitHub (releases), never the board: reqwest with the system's roots, which is right for a
-    // public host; redirects only to GitHub's hosts. It carries no board token. A client that
-    // can't be built is an error: there is no `Client::new()` fallback (that word is counted
-    // everywhere and allowed nowhere).
-    // `HttpClient` (the alias) and `build_client` (the builder) are defined here for
-    // `web_http.rs` and `uptime_http.rs`.
+    // The internet doors' one client and its settings, never for the board: reqwest with the
+    // system's roots and proxy, which is right for public hosts. It carries no board token and
+    // has no opinion on where a request goes: each door below refuses what is not its own first.
+    // A client that can't be built is an error: there is no `Client::new()` fallback (that word
+    // is counted everywhere and allowed nowhere). The client is a private field: the other files
+    // hold an `HttpExchange`, counted in each of them.
     (
-        "bureau-runtime/src/github_http.rs",
+        "bureau-runtime/src/http_exchange.rs",
         &[
+            ("HttpExchange", 7),
             ("Client::builder", 1),
-            ("reqwest::Client", 7),
+            ("reqwest::Client", 4),
             ("ClientBuilder", 1),
-            ("build_client", 4),
             ("build_pinned_client", 1),
-            ("HttpClient", 1),
             // `build_pinned_client`: no proxy (a proxy would look the name up itself), no
-            // redirect followed, the addresses fixed to those the caller checked.
+            // redirect followed, the addresses fixed to those the caller checked. The second
+            // `Policy::none()` is the module's own tests'.
             ("no_proxy", 1),
-            ("Policy::none(", 1),
-            ("Policy::custom(", 2),
+            ("Policy::none(", 2),
             (".redirect(", 1),
             (".resolve_to_addrs(", 1),
         ],
     ),
-    // The shared builder (`build_client`) and the alias of its type (`HttpClient`) are counted in
-    // every file, so a new client made through them is as visible as one made with reqwest.
-    // The Transit app, STM and GitHub's API (`web_http.rs`, never the board): no client of its
-    // own; it takes `github_http::build_client` (the builder that can't fall back to a default
-    // client) with `Policy::none()`: the system's roots and proxy, TLS verified, no redirect
-    // followed (the key is in a header). Its addresses are fixed to the services' hosts
-    // (`HttpWeb::permitted`) and it carries no board token.
+    // GitHub (releases): redirects only to GitHub's hosts (`Policy::custom`; the second one is a
+    // test's, which follows loopback).
+    (
+        "bureau-runtime/src/github_http.rs",
+        &[("HttpExchange", 4), ("Policy::custom(", 2)],
+    ),
+    // The Transit app, STM, LRCLIB, Govee and GitHub's API (`web_http.rs`): `Policy::none()`, no
+    // redirect followed (the key is in a header). Its addresses are fixed to the services' hosts
+    // (`HttpWeb::permitted`).
     (
         "bureau-runtime/src/web_http.rs",
-        &[("build_client", 3), ("HttpClient", 4), ("Policy::none(", 1)],
+        &[("HttpExchange", 3), ("Policy::none(", 1)],
     ),
-    // The calendar feeds of `[countdowns] urls` (`calendar_http.rs`, never the board): the shared
-    // `build_client` (system roots and proxy, TLS verified, no fallback client) with its own
-    // redirect policy (`Policy::custom`: five hops at most, http(s) only, never from https down
-    // to http), for the addresses the person copied from their calendar (any host, by design).
-    // It sends no key and no token.
+    // The calendar feeds of `[countdowns] urls` (`calendar_http.rs`): its own redirect policy
+    // (`Policy::custom`: five hops at most, http(s) only, never from https down to http), for the
+    // addresses the person copied from their calendar (any host, by design). It sends no key and
+    // no token.
     (
         "bureau-runtime/src/calendar_http.rs",
-        &[
-            ("build_client", 2),
-            ("HttpClient", 2),
-            ("Policy::custom(", 1),
-        ],
+        &[("HttpExchange", 3), ("Policy::custom(", 1)],
     ),
     // The website checks (`uptime_http.rs`, never the board): `build_pinned_client`, one client per
     // hop, for the user's own `[[sites]]` urls (any host, by design: they are what the person
@@ -206,7 +204,6 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         "bureau-runtime/src/uptime_http.rs",
         &[("build_pinned_client", 4)],
     ),
-    // The builder and the alias are defined here (and used by its own tests).
     // `bureau pair`: the one caller of `peek_certificate` (a call and its `use`).
     ("bureau-cli/src/pair.rs", &[("peek_certificate", 2)]),
     // The pairing test pairs with the mock board on 127.0.0.1 the way `bureau pair` does:
@@ -241,13 +238,11 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         &[("connect_async", 1), ("ws://", 1)],
     ),
     // The secrets audit (task D9), test only, not shipped, loopback only: the program's own
-    // `build_client` and `HttpClient` (the services' door, rerouted to a loopback server at the
-    // last step), and a websocket client over an in-memory stream to a fake board.
+    // `HttpExchange` (the services' door, rerouted to a loopback server at the last step), and a websocket client over an in-memory stream to a fake board.
     (
         "bureau-runtime/src/secrets_audit.rs",
         &[
-            ("HttpClient", 2),
-            ("build_client", 2),
+            ("HttpExchange", 3),
             ("client_async", 1),
             ("ws://", 1),
             ("Policy::none(", 1),
@@ -484,16 +479,18 @@ fn the_scan_catches_each_kind_of_evasion() {
     flagged("let c = reqwest::Client::new();", "reqwest::Client");
     // The fallback that github_http.rs used to have: a default client, from a `use`d name too.
     flagged("let c = Client::new();", "Client::new");
-    // The shared builder and its alias: a client made through them, from any file, is counted.
+    // The shared exchange, from any file, under any name it is imported as.
+    flagged(
+        "let e = HttpExchange::new(Policy::none())?;",
+        "HttpExchange",
+    );
+    flagged(
+        "use crate::http_exchange::HttpExchange as E;",
+        "HttpExchange",
+    );
+    flagged("struct S { e: HttpExchange }", "HttpExchange");
+    // What it replaced.
     flagged("let c = build_client(Policy::none())?;", "build_client");
-    flagged(
-        "use crate::github_http::{HttpClient, build_client};",
-        "HttpClient",
-    );
-    flagged(
-        "use crate::github_http::build_client as mk;",
-        "build_client",
-    );
     flagged("struct S { c: HttpClient }", "HttpClient");
     flagged("let b: reqwest::ClientBuilder = make();", "ClientBuilder");
     flagged("use reqwest::{Client as C, Url};", "reqwest::{");
@@ -579,24 +576,23 @@ fn code_after_a_test_module_and_in_other_places_is_still_counted() {
 }
 
 #[test]
-fn a_new_use_of_the_shared_client_builder_fails_until_it_is_listed() {
-    let uses = "use crate::github_http::{HttpClient, build_client};
-fn f() { let _ = build_client(p); }
+fn a_new_use_of_the_shared_exchange_fails_until_it_is_listed() {
+    let uses = "use crate::http_exchange::HttpExchange;
+fn f() { let _ = HttpExchange::new(p); }
 ";
     let files = vec![("bureau-cli/src/new_feed.rs".to_string(), uses.to_string())];
-    // An unlisted file that imports the builder is refused, for each word.
+    // An unlisted file that takes it is refused.
     let p = problems(&files, &[]);
-    assert!(p.iter().any(|l| l.contains("build_client")), "{p:?}");
-    assert!(p.iter().any(|l| l.contains("HttpClient")), "{p:?}");
-    // Listed with the exact counts, it passes; one more use does not.
+    assert!(p.iter().any(|l| l.contains("HttpExchange")), "{p:?}");
+    // Listed with the exact count, it passes; one more use does not.
     let row = [(
         "bureau-cli/src/new_feed.rs",
-        &[("build_client", 2usize), ("HttpClient", 1usize)][..],
+        &[("HttpExchange", 2usize)][..],
     )];
     assert!(problems(&files, &row).is_empty());
     let more = vec![(
         "bureau-cli/src/new_feed.rs".to_string(),
-        format!("{uses}fn g() {{ let _ = build_client(q); }}"),
+        format!("{uses}fn g() {{ let _ = HttpExchange::new(q); }}"),
     )];
     let p = problems(&more, &row);
     assert!(
@@ -662,7 +658,17 @@ fn the_scan_catches_each_setting_that_must_stay_and_each_knob() {
             "Policy::none()",
             "Policy::default()",
         ),
-        ("bureau-runtime/src/github_http.rs", ".no_proxy()", ""),
+        ("bureau-runtime/src/http_exchange.rs", ".no_proxy()", ""),
+        (
+            "bureau-runtime/src/http_exchange.rs",
+            ".redirect(policy)",
+            "",
+        ),
+        (
+            "bureau-runtime/src/github_http.rs",
+            "Policy::custom(",
+            "Policy::limited(",
+        ),
     ] {
         assert!(
             !mutated(file, from, to).is_empty(),

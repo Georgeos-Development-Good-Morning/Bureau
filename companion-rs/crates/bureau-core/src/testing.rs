@@ -2,6 +2,9 @@
 
 use serde_json::{Number, Value};
 
+mod fake_releases;
+pub use fake_releases::{Asked, FakeReleases};
+
 /// JSON with every number as f64, so `61` and `61.0` compare equal (Python writes
 /// `61.0` for a float that is whole; the Rust side may write either). Object order never
 /// matters to `Value`'s equality.

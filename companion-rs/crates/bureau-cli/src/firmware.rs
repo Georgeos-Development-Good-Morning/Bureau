@@ -290,9 +290,7 @@ mod tests {
     use crate::console::Script;
     use bureau_core::credentials::Credentials;
     use bureau_core::secrets::Token;
-    use bureau_core::testing::{HttpRequest, dual_board, fixture_cert};
-    use bureau_core::web::{WebError, WebGet};
-    use std::collections::HashMap;
+    use bureau_core::testing::{FakeReleases, HttpRequest, dual_board, fixture_cert};
     use std::sync::{Arc, Mutex};
 
     const GRANT: &str = "0123456789abcdef";
@@ -814,27 +812,10 @@ mod tests {
 
     // ---- check-update -----------------------------------------------------------------------
 
-    struct Github(HashMap<String, Vec<u8>>);
-
-    impl WebGet for Github {
-        fn get(
-            &self,
-            url: &str,
-            _h: &[(&str, &str)],
-            _m: usize,
-            _t: Duration,
-        ) -> Result<Vec<u8>, WebError> {
-            self.0.get(url).cloned().ok_or(WebError::Status(404))
-        }
-    }
-
     fn github(tag: &str) -> Web {
-        let rel = serde_json::json!([{"tag_name": tag, "assets": [{"name": "bureau.bin", "size": 5,
-            "browser_download_url": format!("https://github.com/Georgeos-Development-Good-Morning/Bureau/releases/download/{tag}/bureau.bin"),
-            "digest": format!("sha256:{}", "1".repeat(64))}]}]);
-        let mut m = HashMap::new();
-        m.insert("https://api.github.com/repos/Georgeos-Development-Good-Morning/Bureau/releases?per_page=30".to_string(), serde_json::to_vec(&rel).unwrap());
-        std::sync::Arc::new(Github(m))
+        FakeReleases::of("Georgeos-Development-Good-Morning/Bureau")
+            .publish(tag, &[("bureau.bin", b"image")])
+            .web()
     }
 
     #[tokio::test]

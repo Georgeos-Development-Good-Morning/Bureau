@@ -141,7 +141,7 @@ pub struct ClaudeConfig {
 }
 
 impl ClaudeConfig {
-    pub const DEFAULT_DONE_DELAY_S: f64 = 30.0;
+    pub const DEFAULT_DONE_DELAY_S: f64 = crate::config::claude::DEFAULT_DONE_DELAY_S;
 
     pub fn new(spool: PathBuf) -> Self {
         Self {
@@ -157,58 +157,27 @@ impl ClaudeConfig {
         }
     }
 
-    /// The `[claude]` table of config.toml, read as config.py does. `dir` is the config folder.
+    /// The `[claude]` of config.toml (`config::claude` reads it, and has the notes), with the
+    /// folders it stands for. `dir` is the config folder.
     pub fn from_config(rest: &toml::Table, dir: &Path) -> Self {
+        let section = crate::config::claude::read(rest, &mut Vec::new());
         let mut cfg = Self::new(spool_dir(dir));
-        let table = rest.get("claude").and_then(toml::Value::as_table);
-        let Some(table) = table.filter(|t| t.get("enabled") == Some(&toml::Value::Boolean(true)))
-        else {
+        if !section.enabled {
             cfg.enabled = false;
             return cfg;
-        };
+        }
         cfg.state = Some(dir.join("claude-state.json"));
-        cfg.flash_lights = match table.get("flash_lights") {
-            Some(toml::Value::String(s)) if !s.is_empty() => vec![s.clone()], // "desk" means ["desk"]
-            Some(toml::Value::Array(a)) => a
-                .iter()
-                .filter_map(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(str::to_owned)
-                .collect(),
-            _ => Vec::new(),
-        };
-        if let Some(v) = table.get("flash_on") {
-            cfg.flash_on = v
-                .as_array()
-                .map(|a| a.iter().filter_map(|s| s.as_str()).collect::<Vec<_>>())
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(State::parse)
-                .filter(|s| matches!(s, State::Permission | State::Question | State::Input))
-                .collect();
-        }
-        if !cfg.flash_lights.is_empty() {
-            let pct = match table.get("usage_alert_pct") {
-                Some(toml::Value::Integer(n)) => *n,
-                Some(toml::Value::Float(f)) if f.is_finite() => f.trunc() as i64,
-                _ => 90,
-            };
-            cfg.usage_alert_pct = pct.clamp(0, 100) as u32;
-        }
-        cfg.done_delay_s = match table.get("done_delay_s") {
-            Some(toml::Value::Integer(n)) => (*n as f64).clamp(0.0, 3600.0),
-            Some(toml::Value::Float(f)) if f.is_finite() => f.clamp(0.0, 3600.0),
-            _ => Self::DEFAULT_DONE_DELAY_S,
-        };
-        // On unless `token_stats = false`.
-        if table.get("token_stats") != Some(&toml::Value::Boolean(false)) {
+        cfg.flash_lights = section.flash_lights;
+        cfg.flash_on = section.flash_on;
+        cfg.usage_alert_pct = section.usage_alert_pct;
+        cfg.done_delay_s = section.done_delay_s;
+        if section.token_stats {
             cfg.transcripts = tokens::default_root();
         }
-        // On unless `usage_from_t3 = false`; `t3_logs` names another folder.
-        if table.get("usage_from_t3") != Some(&toml::Value::Boolean(false)) {
-            cfg.t3_logs = match table.get("t3_logs") {
-                Some(toml::Value::String(s)) if !s.is_empty() => Some(PathBuf::from(s)),
-                _ => crate::paths::home_dir().map(|h| t3::default_dir(&h)),
+        if section.usage_from_t3 {
+            cfg.t3_logs = match section.t3_logs {
+                Some(folder) => Some(PathBuf::from(folder)),
+                None => crate::paths::home_dir().map(|h| t3::default_dir(&h)),
             };
         }
         cfg

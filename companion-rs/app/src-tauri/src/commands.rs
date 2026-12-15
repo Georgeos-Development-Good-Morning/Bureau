@@ -22,7 +22,7 @@ use bureau_core::keyring_windows::WinCredStore;
 use bureau_core::light_layout::LayoutEdit;
 use bureau_core::link::BoardLink;
 use bureau_core::secrets::Secrets;
-use bureau_core::settings::{self, Place, Redacted, SettingsView};
+use bureau_core::settings::{self, Place, Redacted, SettingError, SettingsView};
 use bureau_core::status::{
     self, DONE, Done, Live, Reply, StatusInput, StatusView, UpdateView, UsageView,
 };
@@ -30,6 +30,7 @@ use bureau_core::telemetry::Snapshot;
 use serde_json::Value;
 use tauri::State;
 
+use crate::expiring::Expiring;
 use crate::update_check;
 
 /// What the commands need from the running app, behind a trait so the logic here is tested
@@ -68,51 +69,49 @@ pub enum Openable {
 /// Everything a command needs, injectable so the logic runs in tests with a temporary folder,
 /// an in-memory keychain and a test registry key.
 pub struct Ctx<S: CredentialStore> {
-    pub dir: PathBuf,
-    pub version: &'static str,
+    dir: PathBuf,
+    version: &'static str,
     /// Where the integrations' keys are read from and saved to (`secrets::system()` in the app).
-    pub secrets: Secrets<S>,
+    secrets: Secrets<S>,
     pub controls: Arc<dyn Controls>,
-    pub update: Mutex<UpdateView>,
-    /// Whether a board token and its certificate are saved (the real one reads the keychain).
-    pub paired: Box<dyn Fn(&std::path::Path) -> bool + Send + Sync>,
-    /// What `paired` said last, and when: the keychain is not read at every status poll.
-    pub paired_seen: Mutex<Option<(Instant, bool)>>,
+    update: Mutex<UpdateView>,
+    paired: Paired,
+    /// What `paired` said last: the keychain is not read at every status poll.
+    paired_seen: Expiring<bool>,
     /// Held while the window changes config.toml, so two of its changes can't interleave their
     /// read-modify-write. Keychain writes go through `Secrets::save`, which has its own lock
     /// (in this process only: `bureau pair` in another process is not excluded).
-    pub write_lock: Mutex<()>,
+    write_lock: Mutex<()>,
     /// One update check at a time, and not again right after one.
-    pub update_gate: Gate,
+    update_gate: Gate,
     /// One pause or resume at a time, and not again within a second.
-    pub pause_gate: Gate,
-    /// Which secrets are saved, and when the secrets module was last asked: `get_config` is not
-    /// a keychain read each time (only a cache of `Secrets::saved`). A saved secret asks again.
-    pub secrets_seen: Mutex<SecretsSeen>,
+    pause_gate: Gate,
+    /// Which secrets are saved, by name: `get_config` is not a keychain read each time (only a
+    /// cache of `Secrets::saved`).
+    secrets_seen: Expiring<Vec<(&'static str, bool)>>,
 }
 
-/// When the keychain was last asked which secrets are saved, and the answer.
-pub type SecretsSeen = Option<(Instant, Vec<(&'static str, bool)>)>;
+/// Whether a board token and its certificate are saved for this folder (the real one,
+/// `real_paired`, reads the keychain).
+pub type Paired = Box<dyn Fn(&Path) -> bool + Send + Sync>;
 
-/// How long `get_config` trusts what the keychain said about saved secrets.
-pub const SECRETS_FRESH: Duration = Duration::from_secs(30);
+/// How long what the keychain said is trusted: whether the board is paired and which secrets are
+/// saved. A secret saved here asks again at once; a pairing done with the command line shows up
+/// within this.
+const KEYCHAIN_FRESH: Duration = Duration::from_secs(30);
 /// The least time between two pauses or resumes.
-pub const PAUSE_MIN_INTERVAL: Duration = Duration::from_secs(1);
-
-/// How long `paired` is trusted before the keychain is asked again (a pairing done with the
-/// command line shows up within this).
-pub const PAIRED_FRESH: Duration = Duration::from_secs(30);
+const PAUSE_MIN_INTERVAL: Duration = Duration::from_secs(1);
 /// The least time between two update checks.
-pub const UPDATE_MIN_INTERVAL: Duration = Duration::from_secs(30);
+const UPDATE_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
 /// Single-flight and a minimum interval for an action that costs a network call.
-pub struct Gate {
+struct Gate {
     min: Duration,
     state: Mutex<(bool, Option<Instant>)>,
 }
 
 impl Gate {
-    pub fn new(min: Duration) -> Self {
+    fn new(min: Duration) -> Self {
         Self {
             min,
             state: Mutex::new((false, None)),
@@ -121,7 +120,7 @@ impl Gate {
 
     /// Some if the action may start now: it is then running until the guard is dropped, however
     /// the caller ends (an early return, a panic, a cancelled future).
-    pub fn enter(&self, now: Instant) -> Option<GateGuard<'_>> {
+    fn enter(&self, now: Instant) -> Option<GateGuard<'_>> {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let too_soon =
             s.1.is_some_and(|t| now.saturating_duration_since(t) < self.min);
@@ -140,7 +139,7 @@ impl Gate {
 
 /// The action `Gate::enter` let in is running while this lives; dropping it ends the action
 /// (and starts the gate's minimum interval).
-pub struct GateGuard<'a>(&'a Gate);
+struct GateGuard<'a>(&'a Gate);
 
 impl Drop for GateGuard<'_> {
     fn drop(&mut self) {
@@ -150,7 +149,7 @@ impl Drop for GateGuard<'_> {
 
 /// Whether the Board link has credentials to sign in with (the board of config.toml; the
 /// defaults when it can't be read).
-pub fn real_paired(dir: &std::path::Path) -> bool {
+pub fn real_paired(dir: &Path) -> bool {
     let board = config::load(dir).map(|c| c.board).unwrap_or_default();
     BoardLink::new(dir, &board).is_paired()
 }
@@ -162,6 +161,29 @@ fn now() -> f64 {
 }
 
 impl<S: CredentialStore> Ctx<S> {
+    /// For the companion whose config is in `dir`, with nothing asked of the keychain yet.
+    pub fn new(
+        dir: &Path,
+        version: &'static str,
+        secrets: Secrets<S>,
+        controls: Arc<dyn Controls>,
+        paired: Paired,
+    ) -> Self {
+        Self {
+            dir: dir.to_path_buf(),
+            version,
+            secrets,
+            controls,
+            update: Mutex::new(UpdateView::unknown()),
+            paired,
+            paired_seen: Expiring::new(KEYCHAIN_FRESH),
+            write_lock: Mutex::new(()),
+            update_gate: Gate::new(UPDATE_MIN_INTERVAL),
+            pause_gate: Gate::new(PAUSE_MIN_INTERVAL),
+            secrets_seen: Expiring::new(KEYCHAIN_FRESH),
+        }
+    }
+
     pub fn status(&self) -> StatusView {
         let live = self.controls.live();
         let host = config::load(&self.dir)
@@ -195,20 +217,14 @@ impl<S: CredentialStore> Ctx<S> {
         }))
     }
 
-    /// Whether each secret is saved, from the keychain at most every `SECRETS_FRESH`.
+    /// Whether each secret is saved, from the keychain at most every `KEYCHAIN_FRESH`.
     fn secrets_saved(&self) -> Vec<(&'static str, bool)> {
-        let mut seen = self.secrets_seen.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, list)) = seen.as_ref()
-            && at.elapsed() < SECRETS_FRESH
-        {
-            return list.clone();
-        }
-        let list: Vec<(&'static str, bool)> = settings::secret_names()
-            .filter_map(bureau_core::secrets::by_name)
-            .map(|s| (s.name, self.secrets.saved(s)))
-            .collect();
-        *seen = Some((Instant::now(), list.clone()));
-        list
+        self.secrets_seen.get(Instant::now(), || {
+            settings::secret_names()
+                .filter_map(bureau_core::secrets::by_name)
+                .map(|s| (s.name, self.secrets.saved(s)))
+                .collect()
+        })
     }
 
     /// Pauses or resumes. Nothing happens if the companion is already as asked, or if a pause
@@ -257,15 +273,8 @@ impl<S: CredentialStore> Ctx<S> {
     }
 
     fn paired_cached(&self) -> bool {
-        let mut seen = self.paired_seen.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, value)) = *seen
-            && at.elapsed() < PAIRED_FRESH
-        {
-            return value;
-        }
-        let value = (self.paired)(&self.dir);
-        *seen = Some((Instant::now(), value));
-        value
+        self.paired_seen
+            .get(Instant::now(), || (self.paired)(&self.dir))
     }
 
     pub fn settings(&self) -> Result<SettingsView, String> {
@@ -295,17 +304,14 @@ impl<S: CredentialStore> Ctx<S> {
     /// refusal text names the entry at fault and nothing has been written.
     ///
     /// `base` is the fingerprint of the layout the window started from (`LayoutView`). If the
-    /// file's layout is not that any more (edited by hand meanwhile) nothing is written.
+    /// file's layout is not that any more (edited by hand, or an entry hidden on the board)
+    /// nothing is written.
     pub fn set_light_layout(&self, edit: &LayoutEdit, base: Option<&str>) -> Result<Done, String> {
         let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(base) = base {
-            let cfg = config::load(&self.dir).map_err(|e| e.to_string())?;
-            let now = bureau_core::light_layout::of_rest(&cfg.rest)?.fingerprint();
-            if now != base {
-                return Err("config.toml changed since this page loaded the lights. Discard your changes to load it again.".into());
-            }
-        }
-        settings::set_light_layout(&self.dir, edit).map_err(|e| e.to_string())?;
+        settings::set_light_layout(&self.dir, edit, base).map_err(|e| match e {
+            SettingError::StaleLayout => "config.toml changed since this page loaded the lights. Discard your changes to load it again.".into(),
+            e => e.to_string(),
+        })?;
         self.controls.restart_if_running();
         Ok(DONE)
     }
@@ -313,8 +319,8 @@ impl<S: CredentialStore> Ctx<S> {
     /// Write-only: the value goes to the keychain and the reply says only that it did.
     pub fn set_secret(&self, name: &str, value: &Redacted<String>) -> Result<Done, String> {
         settings::save_secret(&self.secrets, name, value).map_err(|e| e.to_string())?;
-        *self.paired_seen.lock().unwrap_or_else(|e| e.into_inner()) = None;
-        *self.secrets_seen.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        self.paired_seen.forget();
+        self.secrets_seen.forget();
         self.controls.restart_if_running();
         Ok(DONE)
     }
@@ -479,26 +485,22 @@ mod tests {
 
     fn ctx(dir: &Path) -> (Ctx<MemoryStore>, Arc<Fake>) {
         let fake = Arc::new(Fake::default());
-        let ctx = Ctx {
-            dir: dir.to_path_buf(),
-            version: "0.3.0",
+        let mut ctx = Ctx::new(
+            dir,
+            "0.3.0",
             // never the real environment: a test machine's $BUREAU_GITHUB_TOKEN must not count
-            secrets: Secrets::new(
+            Secrets::new(
                 Some(bureau_core::keyring::Keyring::new(
                     MemoryStore::default(),
                     bureau_core::secrets::KEYRING_SERVICE,
                 )),
                 |_| None,
             ),
-            controls: fake.clone(),
-            update: Mutex::new(UpdateView::unknown()),
-            paired: Box::new(|_| false),
-            paired_seen: Mutex::new(None),
-            write_lock: Mutex::new(()),
-            update_gate: Gate::new(UPDATE_MIN_INTERVAL),
-            pause_gate: Gate::new(Duration::ZERO),
-            secrets_seen: Mutex::new(None),
-        };
+            fake.clone(),
+            Box::new(|_| false),
+        );
+        // A test pauses and resumes at once; the ones about the interval set their own.
+        ctx.pause_gate = Gate::new(Duration::ZERO);
         (ctx, fake)
     }
 
@@ -767,18 +769,13 @@ kind = \"govee\"
         assert!(!saved(&c), "cached");
         c.set_secret("stm", &Redacted::new(SENTINEL.into()))
             .unwrap();
-        assert!(saved(&c), "a save asks again");
-        *c.secrets_seen.lock().unwrap() = Some((
-            Instant::now() - SECRETS_FRESH - Duration::from_secs(1),
-            vec![],
-        ));
-        assert!(
-            c.config_view()
-                .unwrap()
-                .secrets
-                .iter()
-                .any(|s| s.name == "github" && s.saved)
-        );
+        let view = c.config_view().unwrap();
+        for name in ["github", "stm"] {
+            assert!(
+                view.secrets.iter().any(|s| s.name == name && s.saved),
+                "a save asks again about every secret: {name}"
+            );
+        }
     }
 
     #[test]

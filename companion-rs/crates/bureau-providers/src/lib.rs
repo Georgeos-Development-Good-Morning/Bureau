@@ -16,6 +16,7 @@ pub mod keys;
 pub mod lane;
 pub mod launch;
 pub mod lenient;
+pub mod light_reading;
 pub mod lights;
 pub mod localtime;
 pub mod lyrics;
