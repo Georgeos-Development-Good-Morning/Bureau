@@ -117,6 +117,10 @@ home-extreme                         extreme  home
 home-notemp                          notemp   home
 home-paused                          paused   home
 home-unknown                         unknown  home
+# Bus times 200 s old: Home greys them and says how old they are, as Transit and Standby do.
+home-transit-old                     all      home                 BUREAU_AGE=200
+home-transit-old-aurora              all      home                 BUREAU_AGE=200 BUREAU_THEME=aurora
+home-transit-old-frost               all      home                 BUREAU_AGE=200 BUREAU_THEME=frost
 system-all                           all      system
 system-offline                       offline  system
 system-bare                          bare     system

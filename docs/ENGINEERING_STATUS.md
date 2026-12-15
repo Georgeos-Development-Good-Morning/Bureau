@@ -46,6 +46,15 @@ board:
 
 Host tests, the simulator and an ESP-IDF build only; nothing here has run on the board.
 
+### 2. Transit view
+
+- `ui_transit_view.c` (pure) answers for the Transit page, Home, Standby and the alert line: the
+  soonest bus, the words for its minutes, what is out of date, the metro lines' names and alerts.
+  The arrival tick is the model's (`transit_tick`).
+- **Fixed: Home showed old bus times as if they were live.** From 150 s (`UI_TRANSIT_STALE_S`) the
+  minutes go grey and the line under them says "3 min old", also when nothing is sent (Home's tick).
+  Scenarios `home-transit-old*`.
+
 ### 1. Pairing book
 
 - `pair_book.c` holds every rule about who may sign in (code, revocations, replacing, failed saves,

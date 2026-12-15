@@ -73,6 +73,7 @@ static ui_metric_t s_ag_num;
 // transit
 static lv_obj_t *s_tr_glyph, *s_tr_chip, *s_tr_route, *s_tr_dest, *s_tr_then;
 static ui_metric_t s_tr_min;
+static int s_tr_old;  // minutes the times shown are out of date by, 0 while they are fresh
 // lights
 #define HOME_LIGHTS 4
 static lv_obj_t *s_li_caption, *s_li_chip[HOME_LIGHTS], *s_li_name[HOME_LIGHTS];
@@ -748,14 +749,28 @@ static void transit_refresh(void)
     const ui_transit_dep_t *d = ui_transit_next(&g_ui);
     if (!d) return;
     ui_transit_bus_t b;
-    ui_transit_bus(d, 0, 2, &b);
+    int age = ui_transit_age_s(&g_ui, ui_model_now());
+    ui_transit_bus(d, age, 2, &b);
+    s_tr_old = b.stale ? age / 60 : 0;
     set_text(s_tr_route, d->route);
     lv_obj_set_style_text_font(s_tr_min.value, b.unit ? FT.hero : FT.metric, 0);  // "Now" is a word
     ui_metric_pos(&s_tr_min, b.unit ? -2 : 0, b.unit ? 16 : 28);
     ui_metric_set(&s_tr_min, b.min, b.unit ? "min" : NULL);
-    ui_metric_color(&s_tr_min, b.tone == UI_BUS_TONE_NOW && !TK.fill_tiles ? TK.ok : s_tile[T_TRANSIT].pal.fg);
+    // Out-of-date minutes go grey and the line under them says how old they are.
+    ui_pal_t *p = &s_tile[T_TRANSIT].pal;
+    ui_metric_color(&s_tr_min, b.stale                                         ? (TK.fill_tiles ? p->fg2 : TK.text3)
+                               : b.tone == UI_BUS_TONE_NOW && !TK.fill_tiles ? TK.ok
+                                                                             : p->fg);
+    ui_text_color(s_tr_then, b.stale && !TK.fill_tiles ? TK.warn : p->fg2);
     set_text(s_tr_dest, d->label);
-    set_text(s_tr_then, b.then);
+    set_text(s_tr_then, b.stale ? b.old : b.then);
+}
+
+// Nothing is sent when times grow old, so the second's tick looks.
+static void transit_tick(void)
+{
+    int age = ui_transit_age_s(&g_ui, ui_model_now());
+    if ((age >= UI_TRANSIT_STALE_S ? age / 60 : 0) != s_tr_old) transit_refresh();
 }
 
 static void transit_place(void)
@@ -1190,6 +1205,7 @@ static void home_event(int ev)
         clock_refresh();
         if (ui_focus_active()) status_refresh();  // its minutes count down (the text only changes once a minute)
         if (g_ui.media.playing) music_refresh();
+        if (s_tile[T_TRANSIT].on) transit_tick();
         if (s_tile[T_CLAUDE].on) {
             // A finished turn leaves Home after 15 minutes (ui_claude_waiting), without a message.
             if (ui_claude_waiting(true) < 0) refresh_all();
