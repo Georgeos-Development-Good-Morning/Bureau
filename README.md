@@ -855,7 +855,6 @@ Run the board on a battery, away from the desk. Options are compared in
   playing or media control.
 - **Backlight is on/off only** on the ESP32-S3-Touch-LCD-7, so there is no dimming.
 - **No clock chip:** after a power cut the time is unknown until Wi-Fi is back.
-- Hidden Wi-Fi networks can't be added on screen, and the keyboard is QWERTY.
 - Album art, transit, GitHub, lights, Agenda and Claude Code need the computer
   on and the companion running.
 

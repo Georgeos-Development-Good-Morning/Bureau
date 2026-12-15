@@ -1,5 +1,5 @@
-// Full-screen set-up screens on the top layer: Wi-Fi (scan, password with an
-// on-screen keyboard, connecting, failure) and pairing a computer (the 6-digit
+// Full-screen set-up screens on the top layer: Wi-Fi (scan, a hidden network's
+// name, password with an on-screen keyboard, connecting, failure) and pairing a computer (the 6-digit
 // code). Opened from Settings, and by themselves on a first start (no working
 // network; no way for a computer to sign in).
 #pragma once
@@ -22,5 +22,5 @@ void ui_setup_rebuilt(void);
 void ui_settings_net_changed(void);
 
 // For the simulator: show one Wi-Fi screen directly.
-enum { UI_WIFI_LIST, UI_WIFI_PASSWORD, UI_WIFI_CONNECTING, UI_WIFI_FAILED };
+enum { UI_WIFI_LIST, UI_WIFI_PASSWORD, UI_WIFI_CONNECTING, UI_WIFI_FAILED, UI_WIFI_HIDDEN };
 void ui_setup_wifi_show(int screen, const char *ssid, int fail_reason);
