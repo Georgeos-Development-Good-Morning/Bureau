@@ -264,12 +264,14 @@ does the image go on to the `firmware-sign` job, which signs it with the
 `BUREAU_SIGNING_KEY` secret (the PEM's contents), verifies it and uploads
 `bureau-signed.bin`; without the secret it only prints a notice. The "Draft
 release" workflow (`release-draft.yml`) follows the same rule and fails when
-started from any other branch. Normal CI never needs the secret.
+started from any other branch. Both sign through one reusable workflow,
+`sign-firmware.yml`, so main's CI exercises what a release uses. Normal CI never
+needs the secret.
 
 The signed-profile builders use a digest-pinned ESP-IDF image and verify the
-dependency lock and generated signing settings. The checkout-free signing jobs
-check the image's embedded project and version. They install the PyPI
-hash-locked tools in a keyless step, then sign and verify in a container with
+dependency lock and generated signing settings. The checkout-free signing job
+checks the image's embedded project and version. It installs the PyPI
+hash-locked tools in a keyless step, then signs and verifies in a container with
 networking disabled. The draft job receives only the signed release image.
 
 Repository owner setup:
@@ -277,7 +279,9 @@ Repository owner setup:
 1. Create the `signing` Environment in Settings > Environments. Restrict
    deployment branches to `main` and move `BUREAU_SIGNING_KEY` into that
    Environment's secrets. Restrict the Windows installer's `release`
-   Environment to `main` as well.
+   Environment to `main` as well. Until the key is moved and the repository secret
+   deleted, a workflow pushed to any branch can read it: the restriction covers only
+   the Environment's own secrets.
 2. From the known-good public key, independently calculate the SHA-256 of its
    DER-encoded SubjectPublicKeyInfo. Set the 64-character hex digest as the
    repository Actions variable `BUREAU_SIGNING_PUBKEY_SHA256`.
@@ -287,7 +291,7 @@ Repository owner setup:
    openssl pkey -pubin -in bureau-public.pem -outform DER | openssl dgst -sha256
    ```
 
-   Both signing jobs log the public-key digest and stop before signing if it
+   The signing job logs the public-key digest and stops before signing if it
    differs from the configured value. With the variable unset, the Draft release
    workflow refuses to sign (it fails with this command); main's CI signs with a
    warning instead, so its builds keep going.
