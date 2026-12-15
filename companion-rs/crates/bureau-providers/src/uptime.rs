@@ -13,7 +13,7 @@
 //!
 //! `up` (true only for "up") is still sent for boards that don't know `state`.
 //!
-//! The deciding is pure and tested here. Asking the sites is the `Probe` (`bureau-cli`'s
+//! The deciding is pure and tested here. Asking the sites is the `Probe` (`bureau-runtime`'s
 //! `uptime_http.rs`), which tells what went wrong as a `Failure`.
 
 use std::sync::Arc;

@@ -8,8 +8,8 @@
 //! it runs, so "installed" and "rolled back" don't look the same.
 //!
 //! These commands flash a real board. They are never run by a test against real hardware: tests
-//! use a fake board in this process (bureau-core's `testing::dual_board`) or the Python mock
-//! board, and a person runs them against hardware only when they have said so.
+//! use a fake board in this process (bureau-core's `testing::dual_board`) or the mock board
+//! (`bureau-mock-board`), and a person runs them against hardware only when they have said so.
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;

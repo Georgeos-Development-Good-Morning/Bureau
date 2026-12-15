@@ -3,7 +3,7 @@
 //!
 //! The service sources (Transit, STM) take a `WebGet` and a `Clock` instead of making requests and
 //! reading the time themselves, so their tests run against recorded replies and a clock that
-//! moves when the test says. The real `WebGet` is in `bureau-cli` (`web_http.rs`): the only
+//! moves when the test says. The real `WebGet` is in `bureau-runtime` (`web_http.rs`): the only
 //! place a network client is built for these services.
 
 use std::time::Instant;
