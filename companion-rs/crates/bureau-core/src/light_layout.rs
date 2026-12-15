@@ -545,11 +545,12 @@ pub fn apply_layout(text: &str, edit: &LayoutEdit) -> Result<String, String> {
     checked(&doc)
 }
 
-/// Why a write did not happen: the rules refused it (the text names the entry), or the file
-/// could not be read or replaced.
+/// Why a write did not happen: the rules refused it (the text names the entry), the layout is no
+/// longer the one the edit started from, or the file could not be read or replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
     Refused(String),
+    Stale,
     Io(String),
 }
 
@@ -557,14 +558,16 @@ impl std::fmt::Display for WriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WriteError::Refused(t) | WriteError::Io(t) => f.write_str(t),
+            WriteError::Stale => f.write_str("the lights' layout changed since it was read"),
         }
     }
 }
 
-fn written(r: Result<config::Config, EditError<String>>) -> Result<(), WriteError> {
+fn written(r: Result<config::Config, EditError<WriteError>>) -> Result<(), WriteError> {
     r.map(drop).map_err(|e| match e {
         EditError::Io(why) => WriteError::Io(why),
-        EditError::Change(why) | EditError::Invalid(why) => WriteError::Refused(why),
+        EditError::Change(why) => why,
+        EditError::Invalid(why) => WriteError::Refused(why),
     })
 }
 
@@ -572,14 +575,33 @@ fn written(r: Result<config::Config, EditError<String>>) -> Result<(), WriteErro
 /// (`config::edit`). The file must exist, and a hidden id must be an entry of it.
 pub fn write_hidden(path: &Path, id: &str, hidden: bool) -> Result<(), WriteError> {
     written(edit(path, IfMissing::Refuse, |text| {
-        apply_hidden(text, id, hidden)
+        apply_hidden(text, id, hidden).map_err(WriteError::Refused)
     }))
 }
 
 /// Replaces the layout in the file at `path`, in one step (`config::edit`).
-pub fn write_layout(path: &Path, layout: &LayoutEdit) -> Result<(), WriteError> {
+///
+/// `base` is the `Layout::fingerprint` the edit was made from: if the file's layout is another
+/// one by now (an entry hidden on the board, a hand edit), this is `WriteError::Stale` and
+/// nothing is written. Compared here, under the edit lock, because a comparison made before
+/// taking it would miss a change that lands in between. None: replaces whatever is there.
+pub fn write_layout(
+    path: &Path,
+    layout: &LayoutEdit,
+    base: Option<&str>,
+) -> Result<(), WriteError> {
     written(edit(path, IfMissing::Empty, |text| {
-        apply_layout(text, layout)
+        if let Some(base) = base {
+            let now = config::parse(text).map_err(|e| WriteError::Refused(e.to_string()))?;
+            if of_rest(&now.rest)
+                .map_err(WriteError::Refused)?
+                .fingerprint()
+                != base
+            {
+                return Err(WriteError::Stale);
+            }
+        }
+        apply_layout(text, layout).map_err(WriteError::Refused)
     }))
 }
 
@@ -907,7 +929,7 @@ mod tests {
             }],
             ..LayoutEdit::default()
         };
-        assert!(write_layout(&path, &bad).is_err());
+        assert!(write_layout(&path, &bad, None).is_err());
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "untouched");
         write_layout(
             &path,
@@ -915,6 +937,7 @@ mod tests {
                 order: vec!["b".into()],
                 ..LayoutEdit::default()
             },
+            None,
         )
         .unwrap();
         assert!(
@@ -977,6 +1000,66 @@ mod edit_tests {
             Err(WriteError::Refused(m)) if m == "unknown id"
         ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
+    }
+
+    fn fingerprint_of(path: &Path) -> String {
+        let cfg = config::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+        of_rest(&cfg.rest).unwrap().fingerprint()
+    }
+
+    fn hiding(ids: &[&str]) -> LayoutEdit {
+        LayoutEdit {
+            hidden: ids.iter().map(|i| i.to_string()).collect(),
+            ..LayoutEdit::default()
+        }
+    }
+
+    #[test]
+    fn a_layout_made_from_an_older_one_is_refused_and_the_file_is_left_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        std::fs::write(&path, BASE).unwrap();
+        let base = fingerprint_of(&path);
+        // the board hides b after the window read the layout
+        write_hidden(&path, "b", true).unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert_eq!(
+            write_layout(&path, &hiding(&["a"]), Some(&base)),
+            Err(WriteError::Stale)
+        );
+        assert_eq!(std::fs::read(&path).unwrap(), before, "byte for byte");
+        // from what the file says now, or with no base at all, it goes through
+        write_layout(&path, &hiding(&["a"]), Some(&fingerprint_of(&path))).unwrap();
+        write_layout(&path, &hiding(&["c"]), None).unwrap();
+        // a file that isn't there has the empty layout
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(
+            write_layout(&path, &hiding(&[]), Some(&base)),
+            Ok(()),
+            "BASE has no layout tables either"
+        );
+    }
+
+    /// The comparison belongs under the edit lock: a hide that holds the lock when the save
+    /// comes must be seen by it, not overwritten.
+    #[test]
+    fn a_hide_that_lands_while_the_save_waits_for_the_lock_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = config_path(dir.path());
+        std::fs::write(&path, BASE).unwrap();
+        let base = fingerprint_of(&path);
+        let editing = crate::atomic::config_edit_lock(&path).unwrap();
+        let saving = {
+            let path = path.clone();
+            std::thread::spawn(move || write_layout(&path, &hiding(&["a"]), Some(&base)))
+        };
+        // Long enough for the save to be waiting; were it slower, the test could only pass.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let hidden = apply_hidden(BASE, "b", true).unwrap();
+        std::fs::write(&path, &hidden).unwrap();
+        drop(editing);
+        assert_eq!(saving.join().unwrap(), Err(WriteError::Stale));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), hidden);
     }
 
     #[test]

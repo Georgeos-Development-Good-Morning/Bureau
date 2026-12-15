@@ -124,6 +124,9 @@ pub enum SettingError {
     /// A light layout the rules refuse; the text names the entry.
     #[error("{0}")]
     Refused(String),
+    /// A light layout made from one the file no longer has.
+    #[error("the lights' layout in config.toml changed since it was read")]
+    StaleLayout,
 }
 
 fn invalid<T>(setting: &Setting, why: &'static str) -> Result<T, SettingError> {
@@ -248,9 +251,17 @@ pub fn write_config(dir: &Path, setting: &Setting, checked: &Checked) -> Result<
 /// rules start-up uses, written into `[[light_groups]]` and `[light_board]` with `toml_edit`
 /// (comments and the rest of the file kept) and parsed again before the file is replaced in one
 /// step. The running companion picks it up when the caller restarts the runner.
-pub fn set_light_layout(dir: &Path, edit: &LayoutEdit) -> Result<(), SettingError> {
-    light_layout::write_layout(&light_layout::config_path(dir), edit).map_err(|e| match e {
+///
+/// `base` is the fingerprint of the layout the edit started from (`Layout::fingerprint`); None
+/// writes whatever the file says. Any other layout there by now is `StaleLayout`.
+pub fn set_light_layout(
+    dir: &Path,
+    edit: &LayoutEdit,
+    base: Option<&str>,
+) -> Result<(), SettingError> {
+    light_layout::write_layout(&light_layout::config_path(dir), edit, base).map_err(|e| match e {
         light_layout::WriteError::Refused(why) => SettingError::Refused(why),
+        light_layout::WriteError::Stale => SettingError::StaleLayout,
         light_layout::WriteError::Io(why) => SettingError::File(why),
     })
 }
@@ -414,7 +425,7 @@ firmware = true # keep
             order: vec!["pair".into()],
             hidden: vec![],
         };
-        set_light_layout(dir.path(), &edit).unwrap();
+        set_light_layout(dir.path(), &edit, None).unwrap();
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(
             text.contains("# mine") && text.contains("firmware = true # keep"),
@@ -430,7 +441,7 @@ firmware = true # keep
             groups: vec![group(&["a", "zz"])],
             ..LayoutEdit::default()
         };
-        let err = set_light_layout(dir.path(), &bad).unwrap_err();
+        let err = set_light_layout(dir.path(), &bad, None).unwrap_err();
         assert!(
             matches!(&err, SettingError::Refused(m) if m.contains("zz")),
             "{err:?}"
@@ -438,7 +449,7 @@ firmware = true # keep
         assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
         // a window that sends nothing for a field means an empty one
         let sent: LayoutEdit = serde_json::from_value(json!({"order": ["b"]})).unwrap();
-        set_light_layout(dir.path(), &sent).unwrap();
+        set_light_layout(dir.path(), &sent, None).unwrap();
         assert!(
             !std::fs::read_to_string(&path)
                 .unwrap()

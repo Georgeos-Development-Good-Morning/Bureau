@@ -22,7 +22,7 @@ use bureau_core::keyring_windows::WinCredStore;
 use bureau_core::light_layout::LayoutEdit;
 use bureau_core::link::BoardLink;
 use bureau_core::secrets::Secrets;
-use bureau_core::settings::{self, Place, Redacted, SettingsView};
+use bureau_core::settings::{self, Place, Redacted, SettingError, SettingsView};
 use bureau_core::status::{
     self, DONE, Done, Live, Reply, StatusInput, StatusView, UpdateView, UsageView,
 };
@@ -295,17 +295,14 @@ impl<S: CredentialStore> Ctx<S> {
     /// refusal text names the entry at fault and nothing has been written.
     ///
     /// `base` is the fingerprint of the layout the window started from (`LayoutView`). If the
-    /// file's layout is not that any more (edited by hand meanwhile) nothing is written.
+    /// file's layout is not that any more (edited by hand, or an entry hidden on the board)
+    /// nothing is written.
     pub fn set_light_layout(&self, edit: &LayoutEdit, base: Option<&str>) -> Result<Done, String> {
         let _writing = self.write_lock.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(base) = base {
-            let cfg = config::load(&self.dir).map_err(|e| e.to_string())?;
-            let now = bureau_core::light_layout::of_rest(&cfg.rest)?.fingerprint();
-            if now != base {
-                return Err("config.toml changed since this page loaded the lights. Discard your changes to load it again.".into());
-            }
-        }
-        settings::set_light_layout(&self.dir, edit).map_err(|e| e.to_string())?;
+        settings::set_light_layout(&self.dir, edit, base).map_err(|e| match e {
+            SettingError::StaleLayout => "config.toml changed since this page loaded the lights. Discard your changes to load it again.".into(),
+            e => e.to_string(),
+        })?;
         self.controls.restart_if_running();
         Ok(DONE)
     }
