@@ -256,6 +256,7 @@ async fn real_main() -> std::process::ExitCode {
                 remove,
                 &bureau_cli::omp_setup::extensions_dir(),
                 &bureau_core::claude::spool_dir(&dir),
+                bureau_cli::claude_setup::reports(&bureau_cli::claude_setup::settings_path()),
                 &bureau_cli::claude_setup::hook_program(&exe),
                 &mut console::Stdio,
             ))

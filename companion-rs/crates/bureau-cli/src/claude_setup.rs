@@ -540,6 +540,13 @@ pub fn status(path: &Path) -> Status {
     }
 }
 
+/// Whether Claude Code reports to Bureau from these settings. A file that can't be read is taken
+/// to: it can't be told, and `omp-setup --remove` must not clear what is still in use.
+pub fn reports(path: &Path) -> bool {
+    let s = status(path);
+    s.settings == "unreadable" || !s.hooks.is_empty() || s.statusline.starts_with("bureau")
+}
+
 /// settings.json as JSON: None when there is no file; an error text when it can't be used.
 fn read_settings(path: &Path) -> Result<Option<Value>, String> {
     Ok(read_settings_raw(path)?.map(|(value, _)| value))
@@ -808,6 +815,20 @@ mod tests {
 
     fn cmds() -> (String, String) {
         commands(Path::new("/opt/bureau/bureau-cli"), false)
+    }
+
+    #[test]
+    fn claude_reports_while_anything_of_ours_is_in_its_settings() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        assert!(!reports(&path));
+        std::fs::write(&path, r#"{"hooks": {}}"#).unwrap();
+        assert!(!reports(&path));
+        let (hook, line) = cmds();
+        std::fs::write(&path, snippet(&hook, &line).to_string()).unwrap();
+        assert!(reports(&path));
+        std::fs::write(&path, "{ not json").unwrap();
+        assert!(reports(&path), "can't be told");
     }
 
     #[test]

@@ -10,13 +10,15 @@ use std::ffi::c_void;
 
 use bureau_core::actions::ActionError;
 use bureau_core::claude_tracker::Focus;
-use windows::Win32::Foundation::{CloseHandle, FILETIME, HWND, LPARAM};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_INVALID_PARAMETER, FILETIME, HWND, LPARAM, STILL_ACTIVE,
+};
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
 };
 use windows::Win32::System::Threading::{
-    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, GetProcessTimes, OpenProcess,
-    PROCESS_QUERY_LIMITED_INFORMATION,
+    AttachThreadInput, GetCurrentProcessId, GetCurrentThreadId, GetExitCodeProcess,
+    GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AllowSetForegroundWindow, BringWindowToTop, EnumWindows, GW_OWNER, GWL_EXSTYLE,
@@ -73,6 +75,24 @@ pub fn process_creation_time(pid: u32) -> Option<u64> {
         let _ = CloseHandle(handle);
         got.ok()?;
         Some((u64::from(created.dwHighDateTime) << 32) | u64::from(created.dwLowDateTime))
+    }
+}
+
+/// Has the process that had this id and creation time certainly ended? Not when Windows won't
+/// say (a process we may not ask about).
+pub fn process_ended(pid: u32, created: u64) -> bool {
+    // SAFETY: the handle is closed below; the exit code is on our stack.
+    unsafe {
+        let handle = match OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) {
+            Ok(h) => h,
+            // What Windows answers for an id no process has.
+            Err(e) => return e.code() == ERROR_INVALID_PARAMETER.to_hresult(),
+        };
+        // A process that has ended stays there while anyone holds a handle to it.
+        let mut code = 0u32;
+        let exited = GetExitCodeProcess(handle, &mut code).is_ok() && code != STILL_ACTIVE.0 as u32;
+        let _ = CloseHandle(handle);
+        exited || process_creation_time(pid).is_some_and(|now| now != created)
     }
 }
 
@@ -227,6 +247,10 @@ impl Focus for WindowFocus {
         matches_process(pid, times)
     }
 
+    fn ended(&self, pid: u32, created: u64) -> bool {
+        process_ended(pid, created)
+    }
+
     fn show(&self, pids: &[u32], times: &BTreeMap<String, u64>) -> Result<(), ActionError> {
         show(pids, times)
     }
@@ -300,6 +324,13 @@ mod tests {
             "no recorded time: no match"
         );
         assert_eq!(process_creation_time(0xFFFF_FFF0), None);
+        let created = process_creation_time(pid).unwrap();
+        assert!(!process_ended(pid, created));
+        assert!(
+            process_ended(pid, created + 1),
+            "another process has its id now"
+        );
+        assert!(process_ended(0xFFFF_FFF0, created));
     }
 
     #[test]
