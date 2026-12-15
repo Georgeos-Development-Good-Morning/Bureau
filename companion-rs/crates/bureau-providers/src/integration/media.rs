@@ -42,8 +42,7 @@ impl MediaIntegration {
         let Some(provider) = &outside.os.media else {
             return Report::unavailable(NAME, "not supported on this OS yet");
         };
-        let wanted = LyricsConfig::from_table(&cfg.rest, outside.dir).enabled;
-        let line = match (wanted, follows(provider.as_ref())) {
+        let line = match (wants_lyrics(cfg, outside), follows(provider.as_ref())) {
             (true, true) => "synced lyrics from LRCLIB",
             (true, false) => "no lyrics: this OS's player doesn't say what is playing",
             (false, _) => "no lyrics ([media] lyrics = true in config.toml turns them on)",
@@ -59,12 +58,9 @@ impl MediaIntegration {
         let Some(provider) = outside.os.media.clone().filter(|_| report.is_on()) else {
             return (report, None);
         };
-        let lyrics = if follows(provider.as_ref()) {
-            lyrics(cfg, outside)
-        } else {
-            None
-        };
-        if lyrics.is_none() && report.lines == ["synced lyrics from LRCLIB"] {
+        let wanted = wants_lyrics(cfg, outside) && follows(provider.as_ref());
+        let lyrics = wanted.then(|| lyrics(cfg, outside)).flatten();
+        if wanted && lyrics.is_none() {
             report.lines =
                 vec!["no lyrics: LRCLIB can't be reached from here (see the log)".into()];
         }
@@ -84,6 +80,10 @@ impl MediaIntegration {
         });
         (report, integration)
     }
+}
+
+fn wants_lyrics(cfg: &Config, outside: &Outside) -> bool {
+    LyricsConfig::from_table(&cfg.rest, outside.dir).enabled
 }
 
 /// Lyrics follow what the media feed has sent; without `media` there is nothing to follow.

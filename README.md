@@ -440,7 +440,7 @@ folder, so a login item plus one started by hand cannot fight over the board.
 
 ### The tray app
 
-The icon colour shows the connection. The menu has Open settings, Pause/Resume and Quit. The
+Its tooltip and menu say whether the board is connected. The menu has Open settings, Pause/Resume and Quit. The
 settings window shows the status and the paired board, edits most of `config.toml`, and takes the
 STM, Transit and Govee keys and the GitHub token: they go to the OS keychain and are never shown
 again. (The board's token comes from pairing only.)
