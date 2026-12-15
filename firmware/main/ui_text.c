@@ -158,7 +158,24 @@ bool ui_night_now(void)
     return ui_night_hour(tm.tm_hour);
 }
 
-bool ui_morning_hour(int h) { return h >= UI_MORNING_START && h < UI_MORNING_END; }
+time_t ui_night_next_change(time_t now)
+{
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (tm.tm_year < 120) return 0;
+    bool night = ui_night_hour(tm.tm_hour);
+    for (int i = 1; i <= 24; i++) {
+        struct tm t = tm;
+        t.tm_hour += i;
+        t.tm_min = t.tm_sec = 0;
+        t.tm_isdst = -1;
+        time_t at = mktime(&t);
+        if (ui_night_hour(t.tm_hour) != night) return at;
+    }
+    return 0;  // the night starts and ends at the same hour: it never changes
+}
+
+bool ui_morning_hour(int h) { return h >= g_ui.set.num[SETN_MORNING_START] && h < g_ui.set.num[SETN_MORNING_END]; }
 
 bool ui_morning_now(void)
 {

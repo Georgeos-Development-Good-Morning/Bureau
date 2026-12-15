@@ -108,6 +108,19 @@ static void test_text(void)
     // Night hours (menuconfig: 23 to 7 in the host build) span midnight; mornings are 6 to 10.
     CHECK(ui_night_hour(23) && ui_night_hour(0) && ui_night_hour(6) && !ui_night_hour(7) && !ui_night_hour(22));
     CHECK(!ui_morning_hour(5) && ui_morning_hour(6) && ui_morning_hour(9) && !ui_morning_hour(10));
+    g_ui.set.num[SETN_MORNING_START] = 8;
+    g_ui.set.num[SETN_MORNING_END] = 12;
+    CHECK(!ui_morning_hour(7) && ui_morning_hour(8) && ui_morning_hour(11) && !ui_morning_hour(12));
+    settings_defaults(&g_ui.set);
+
+    // When the night next starts or ends: on the hour, across midnight; 0 before the clock is set.
+    struct { int h, m, day, to_h; } next[] = {{23, 0, 1, 7}, {23, 59, 1, 7}, {0, 5, 0, 7}, {6, 59, 0, 7}, {7, 0, 0, 23}, {14, 30, 0, 23}};
+    for (size_t i = 0; i < sizeof(next) / sizeof(next[0]); i++) {
+        struct tm a = {.tm_year = 126, .tm_mon = 11, .tm_mday = 31, .tm_hour = next[i].h, .tm_min = next[i].m, .tm_sec = 12, .tm_isdst = -1};
+        struct tm z = {.tm_year = 126, .tm_mon = 11, .tm_mday = 31 + next[i].day, .tm_hour = next[i].to_h, .tm_isdst = -1};
+        CHECK(ui_night_next_change(mktime(&a)) == mktime(&z));
+    }
+    CHECK(ui_night_next_change(1000) == 0);
 
     // Greetings by the time of day, with a little personality at a few moments of the week.
     t = at(2026, 3, 0, 3);

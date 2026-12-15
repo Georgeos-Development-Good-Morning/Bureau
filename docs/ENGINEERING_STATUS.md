@@ -40,6 +40,18 @@ board:
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
 
+## Small board fixes (2026-12-15, branch feat/small-ux, #14)
+
+- **Morning summary hours:** Settings > Screen & clock > "From" 6, 7 or 8 and "Until" 9 to 12
+  (`SETN_MORNING_START`, `SETN_MORNING_END`; 6 to 10 until changed). The night face still wins.
+- **Do not disturb over a restart:** the moon button's "just this night" is saved with the hour it
+  ends (`dnd_hold` in NVS, one write per tap) and put back once the clock is set.
+- **Unused pages are freed:** a page not opened for 10 minutes is deleted (`ui_nav_evict`, one a
+  second; Home stays) and built again when opened. Simulator, every page opened, then 12 minutes
+  on Home: 1,640 objects before, 257 after. Every page opened again looks as it did, and
+  AddressSanitizer is quiet.
+- Owed on the board: memory before and after, and how long a page takes to open again.
+
 ## Board session and companion fixes (2026-12-14, merged into dev 2026-12-14)
 
 `dev` f9909c5 was installed on the board over Wi-Fi (0.2.8310) with the companion built from it.
@@ -1332,12 +1344,8 @@ heap/PSRAM at runtime over hours, boot and reconnect time (see "Board tests owed
 - Wi-Fi auto-connect, pairing over a real socket and the set-up screens on the panel are
   verified in host tests / simulator only.
 - Calendar URLs stored in plain text in `config.toml` (mode 600, warning if readable).
-- Morning window fixed at 6:00–10:00 (on/off only) (#14).
-- Do not disturb's night override is not saved: a restart during the night goes back to the
-  schedule. The morning agenda card shows at most 3 events and drops the third when it has
+- The night hours themselves are still set in menuconfig only. The morning agenda card shows at most 3 events and drops the third when it has
   to fit a "TOMORROW" heading (digital face).
-- Pages, once opened, stay built until the next theme change (no idle eviction).
-  Worst case is the old all-built count (~1,090 objects) (#14).
 - The lazy first-open of a page is unmeasured on hardware (first-open build time on the
   ESP32-S3 is a few LVGL object creations, not profiled).
 

@@ -39,12 +39,18 @@ bool ui_screen_dnd_compute(const ui_screen_t *s, int mode, bool night);
 // Every second and after a change: the night hours starting or ending drop the override, then
 // s->dnd follows the rules. True when it flipped (the pages are told).
 bool ui_screen_dnd_update(ui_screen_t *s, int mode, bool night);
-// Home's moon button. Under the night schedule it flips this night only (the override; not
-// saved) and returns UI_DND_NIGHT. Otherwise it returns the mode to switch to: Off when quiet
+// Home's moon button. Under the night schedule it flips this night only (the override) and
+// returns UI_DND_NIGHT. Otherwise it returns the mode to switch to: Off when quiet
 // now, else On.
 int ui_screen_dnd_toggle(ui_screen_t *s, int mode);
 // Settings picked a mode: the override of the night schedule goes.
 void ui_screen_dnd_mode_set(ui_screen_t *s);
+
+// The override as one number to save, so it outlives a restart: which way, and `until` (when the
+// night next starts or ends, in seconds since 1970). 0: no override, or no known end.
+int64_t ui_screen_dnd_hold(const ui_screen_t *s, int64_t until);
+// Puts a saved one back, once the clock is set, unless its time has passed.
+void ui_screen_dnd_restore(ui_screen_t *s, int64_t hold, int64_t now, bool night);
 
 // ---- focus sessions -------------------------------------------------------------------------
 // Starts one of `minutes` (clamped to 1-UI_FOCUS_MAX_MIN) from now.

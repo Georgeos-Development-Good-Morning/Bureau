@@ -41,7 +41,11 @@ int main(void)
     // Positions the saved bits depend on: never move.
     CHECK(SET_HOME_WEATHER == 0 && SET_TAB_SHORTCUTS == 5 && SET_THEME_FROST == 19 && SET_DND == 23);
     CHECK(SETTINGS_INFO[SET_NIGHT_OFF].hint && strstr(SETTINGS_INFO[SET_NIGHT_OFF].hint, "23:00 to 7:00"));
-    CHECK(strstr(SETTINGS_INFO[SET_MORNING].hint, "6:00 to 10:00"));
+    // The morning summary's hours: 6 to 10 until chosen, appended, and never an empty window.
+    CHECK(SETN_STANDBY_MIN == 4 && SETN_MORNING_START == 5 && SETN_MORNING_END == 6 && SETN_COUNT == 7);
+    CHECK(s.dnd_hold == 0);
+    CHECK(s.num[SETN_MORNING_START] == 6 && s.num[SETN_MORNING_END] == 10);
+    CHECK(SETTINGS_NUM_RANGE[SETN_MORNING_START].max < SETTINGS_NUM_RANGE[SETN_MORNING_END].min);
     CHECK(SETTINGS_INFO[SET_CLAUDE_ALERTS].parent == SET_TAB_CLAUDE && SETTINGS_INFO[SET_SOUND_TOUCH].parent == SET_SOUND);
 
     // Saving and reading back: pack, then unpack, is the identity.

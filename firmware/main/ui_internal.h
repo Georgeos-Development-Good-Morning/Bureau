@@ -98,6 +98,8 @@ extern const ui_page_t ui_page_home, ui_page_system, ui_page_music, ui_page_shor
 #define UI_HOME_DOCK_H 64
 
 // ---- navigation (ui_nav.c) -----------------------------------------------------------------
+#define UI_PAGE_KEEP_MS (10 * 60 * 1000)  // a page not opened for this long is freed
+void ui_nav_evict(void);           // every second: frees one such page
 void ui_nav_build(lv_obj_t *scr);  // Home, its dock, the sheet (other pages: ui_nav_ensure)
 // Builds a page if it isn't yet (ui_nav_show does this). Safe from an event handler.
 void ui_nav_ensure(int tab);

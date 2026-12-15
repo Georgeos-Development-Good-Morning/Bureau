@@ -128,9 +128,21 @@ int ui_dnd_mode(void)
 
 bool ui_dnd_active(void) { return s_screen.dnd; }
 
+// The moon button's "just this night" from before a restart, once the clock is set (there is no
+// clock chip: after a power cut that is when the network answers).
+static void dnd_restore(void)
+{
+    static bool s_done;
+    time_t now = time(NULL);
+    if (s_done || !ui_night_next_change(now)) return;
+    s_done = true;
+    ui_screen_dnd_restore(&s_screen, g_ui.set.dnd_hold, now, ui_night_now());
+}
+
 // Every second and after a change: tells everyone when do not disturb starts or ends.
 static void dnd_check(void)
 {
+    dnd_restore();
     if (!ui_screen_dnd_update(&s_screen, ui_dnd_mode(), ui_night_now())) return;
     if (!s_built) return;
     ui_nav_broadcast(UI_EV_DND);
@@ -142,6 +154,7 @@ void ui_dnd_set_mode(int mode)
     __atomic_store_n(&g_ui.set.on[SET_DND], mode == UI_DND_ON, __ATOMIC_RELEASE);
     __atomic_store_n(&g_ui.set.on[SET_DND_NIGHT], mode == UI_DND_NIGHT, __ATOMIC_RELEASE);
     ui_screen_dnd_mode_set(&s_screen);
+    g_ui.set.dnd_hold = 0;
     ui_settings_save_soon();
     dnd_check();
 }
@@ -150,8 +163,14 @@ void ui_dnd_toggle(void)
 {
     int mode = ui_dnd_mode();
     int next = ui_screen_dnd_toggle(&s_screen, mode);
-    if (mode == UI_DND_NIGHT) dnd_check();  // just this night (or this day) the other way
-    else ui_dnd_set_mode(next);
+    if (mode != UI_DND_NIGHT) {
+        ui_dnd_set_mode(next);
+        return;
+    }
+    // Just this night (or this day) the other way, over a restart too.
+    g_ui.set.dnd_hold = ui_screen_dnd_hold(&s_screen, ui_night_next_change(time(NULL)));
+    ui_settings_save_soon();
+    dnd_check();
 }
 
 // ---- focus sessions ------------------------------------------------------------------------
@@ -590,6 +609,7 @@ static void tick_cb(lv_timer_t *t)
     if (ui_screen_focus_due(&s_screen, lv_tick_get())) focus_finish(true);
     dnd_check();
     ui_nav_broadcast(UI_EV_TICK);
+    if (t) ui_nav_evict();  // from the timer only: no page's own event is running
 }
 
 // ---- building -------------------------------------------------------------------------------
@@ -649,6 +669,7 @@ void ui_init(void)
     g_ui.caps = CAP_STATS_CPU | CAP_STATS_RAM;
     g_ui.media.volume = g_ui.media.reported_vol = -1;
     ui_screen_init(&s_screen);
+    dnd_restore();
     // As before: set straight, nobody told; the night hours are first noted by the next tick.
     s_screen.dnd = ui_screen_dnd_compute(&s_screen, ui_dnd_mode(), ui_night_now());
     g_ui.online = hub_session_online();

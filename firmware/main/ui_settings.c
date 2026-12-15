@@ -41,6 +41,7 @@ static lv_obj_t *s_rail_row[SEC_COUNT], *s_pane, *s_page[SEC_COUNT];
 static lv_obj_t *s_switch[SET_COUNT], *s_row[SET_COUNT];
 static lv_obj_t *s_about_ip, *s_about_pc, *s_about_pc_dot;
 static lv_obj_t *s_dnd_seg;  // Off / On / At night
+static lv_obj_t *s_morning_from, *s_morning_to;  // the morning summary's hours
 static lv_obj_t *s_standby_after;  // Standby's delay row (greyed while Standby is off)
 static lv_obj_t *s_level[SETN_COUNT], *s_level_row[SETN_COUNT], *s_sound_test;
 static lv_obj_t *s_wifi_cur, *s_wifi_saved, *s_pc_list, *s_pc_state, *s_pc_dot;
@@ -87,6 +88,8 @@ static void dependent_rows_enable(void)
     // Rows that only matter while the row above them is on. (The clock face doesn't wait for
     // Standby when idle: holding Home's clock opens Standby either way.)
     if (s_standby_after) ui_enable(s_standby_after, g_ui.set.on[SET_AMBIENT]);
+    if (s_morning_from) ui_enable(s_morning_from, g_ui.set.on[SET_MORNING]);
+    if (s_morning_to) ui_enable(s_morning_to, g_ui.set.on[SET_MORNING]);
     // A switch that only matters with another one is greyed while that one is off.
     for (int i = 0; i < SET_COUNT; i++) {
         int parent = SETTINGS_INFO[i].parent;
@@ -223,14 +226,18 @@ static void dnd_group(lv_obj_t *p)
     lv_obj_set_style_pad_top(h, UI_SP_S, 0);
 }
 
-// ---- minute choices (screen off when idle, Standby delay) --------------------------------
+// ---- choices of a number (minutes: screen off when idle, Standby delay; hours: the morning summary) ----
 static const uint8_t IDLE_OFF_MIN[] = {0, 10, 30, 60};
 static const char *const IDLE_OFF_TXT[] = {"Never", "10 min", "30 min", "1 hour"};
 static const uint8_t STANDBY_MIN[] = {1, 2, 5, 10};
 static const char *const STANDBY_TXT[] = {"1 min", "2 min", "5 min", "10 min"};
+static const uint8_t MORNING_FROM[] = {6, 7, 8};
+static const char *const MORNING_FROM_TXT[] = {"6:00", "7:00", "8:00"};
+static const uint8_t MORNING_TO[] = {9, 10, 11, 12};
+static const char *const MORNING_TO_TXT[] = {"9:00", "10:00", "11:00", "12:00"};
 
 // The choice closest to the saved number (a newer firmware may have saved another value).
-static int minutes_index(const uint8_t *vals, int n, int v)
+static int choice_index(const uint8_t *vals, int n, int v)
 {
     int best = 0;
     for (int i = 1; i < n; i++) {
@@ -239,18 +246,20 @@ static int minutes_index(const uint8_t *vals, int n, int v)
     return best;
 }
 
-static void minutes_set(int k, const uint8_t *vals, int i)
+static void choice_set(int k, const uint8_t *vals, int i)
 {
     g_ui.set.num[k] = settings_num_clamp(k, vals[i]);
     ui_settings_save_soon();
 }
 
-static void idle_off_cb(lv_event_t *e) { minutes_set(SETN_IDLE_OFF_MIN, IDLE_OFF_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
-static void standby_cb(lv_event_t *e) { minutes_set(SETN_STANDBY_MIN, STANDBY_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
+static void idle_off_cb(lv_event_t *e) { choice_set(SETN_IDLE_OFF_MIN, IDLE_OFF_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
+static void standby_cb(lv_event_t *e) { choice_set(SETN_STANDBY_MIN, STANDBY_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
+static void morning_from_cb(lv_event_t *e) { choice_set(SETN_MORNING_START, MORNING_FROM, (int)(intptr_t)lv_event_get_user_data(e)); }
+static void morning_to_cb(lv_event_t *e) { choice_set(SETN_MORNING_END, MORNING_TO, (int)(intptr_t)lv_event_get_user_data(e)); }
 
-// A name (and hint) above a row of choices; the four choices are each a full-height tap target.
+// A name (and hint) above a row of choices; each choice is a full-height tap target.
 // `indent` nests it under the row before, as row() does.
-static lv_obj_t *minutes_row(lv_obj_t *card, const char *name, const char *hint, int k, const uint8_t *vals,
+static lv_obj_t *choice_row(lv_obj_t *card, const char *name, const char *hint, int k, const uint8_t *vals,
                              const char *const *txt, int n, lv_event_cb_t cb, bool indent)
 {
     lv_obj_t *box = ui_box(card);
@@ -262,7 +271,7 @@ static lv_obj_t *minutes_row(lv_obj_t *card, const char *name, const char *hint,
     lv_obj_set_style_pad_row(box, UI_SP_XS, 0);
     ui_label(box, FT.body, TK.text, name);
     if (hint) ui_label(box, FT.caption, TK.text2, hint);
-    lv_obj_t *seg = ui_segmented(box, txt, n, minutes_index(vals, n, g_ui.set.num[k]), cb);
+    lv_obj_t *seg = ui_segmented(box, txt, n, choice_index(vals, n, g_ui.set.num[k]), cb);
     lv_obj_set_style_margin_top(seg, UI_SP_XS, 0);
     return box;
 }
@@ -612,14 +621,18 @@ static lv_obj_t *section_build(int sec)
                      CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
             level_row(s, SETN_NIGHT_BRIGHTNESS, "Night brightness", night);
         }
-        minutes_row(s, "Turn off when idle", "A touch or an agent alert turns it back on", SETN_IDLE_OFF_MIN,
+        choice_row(s, "Turn off when idle", "A touch or an agent alert turns it back on", SETN_IDLE_OFF_MIN,
                     IDLE_OFF_MIN, IDLE_OFF_TXT, 4, idle_off_cb, false);
         dnd_group(p);
         lv_obj_t *sb = group(p, "STANDBY");
         row(sb, SET_AMBIENT, false);
-        s_standby_after = minutes_row(sb, "Opens after", NULL, SETN_STANDBY_MIN, STANDBY_MIN, STANDBY_TXT, 4, standby_cb, true);
+        s_standby_after = choice_row(sb, "Opens after", NULL, SETN_STANDBY_MIN, STANDBY_MIN, STANDBY_TXT, 4, standby_cb, true);
         row(sb, SET_AMBIENT_ANALOG, false);
         row(sb, SET_MORNING, false);
+        static char until_night[48];
+        snprintf(until_night, sizeof(until_night), "The night clock stays until %d:00", CONFIG_BUREAU_NIGHT_END);
+        s_morning_from = choice_row(sb, "From", until_night, SETN_MORNING_START, MORNING_FROM, MORNING_FROM_TXT, 3, morning_from_cb, true);
+        s_morning_to = choice_row(sb, "Until", NULL, SETN_MORNING_END, MORNING_TO, MORNING_TO_TXT, 4, morning_to_cb, true);
         dependent_rows_enable();
         note(p, "A touch wakes the screen without pressing anything. Hold the clock on Home for Standby.");
         break;
@@ -802,7 +815,7 @@ static void build(lv_obj_t *body)
     memset(s_level_row, 0, sizeof(s_level_row));
     s_sound_test = NULL;
     s_dnd_seg = NULL;
-    s_standby_after = NULL;
+    s_standby_after = s_morning_from = s_morning_to = NULL;
     s_about_ip = s_about_pc = s_about_pc_dot = NULL;
     s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;
 
@@ -855,7 +868,7 @@ static void event(int ev)
         memset(s_level_row, 0, sizeof(s_level_row));
         s_sound_test = NULL;
         s_dnd_seg = NULL;
-        s_standby_after = NULL;
+        s_standby_after = s_morning_from = s_morning_to = NULL;
         memset(s_row, 0, sizeof(s_row));
         memset(s_switch, 0, sizeof(s_switch));
         s_about_ip = s_about_pc = s_about_pc_dot = NULL;

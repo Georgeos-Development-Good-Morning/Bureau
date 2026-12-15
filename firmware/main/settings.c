@@ -5,6 +5,7 @@
 // its own bits from "set_bits" and keeps going: a rollback loses nothing). Number settings (SETN_*) are one byte each
 // in a blob ("set_nums") whose length says how many were saved: a firmware
 // without them never reads it, and one with more keeps defaults for the rest.
+// "dnd_hold" is settings_t.dnd_hold, written when the moon button is tapped under the night schedule.
 #include "settings.h"
 
 #include <stdint.h>
@@ -22,6 +23,8 @@ static uint64_t s_saved_bits;
 static bool s_saved_known;
 static uint8_t s_saved_nums[SETN_COUNT];
 static bool s_nums_known;
+static int64_t s_saved_hold;
+static bool s_hold_known = true;  // nothing saved reads as 0
 
 void settings_load(settings_t *s)
 {
@@ -46,6 +49,8 @@ void settings_load(settings_t *s)
         memcpy(s_saved_nums, s->num, sizeof(s_saved_nums));
         s_nums_known = len == SETN_COUNT;
     }
+    if (nvs_get_i64(h, "dnd_hold", &s->dnd_hold) != ESP_OK) s->dnd_hold = 0;
+    s_saved_hold = s->dnd_hold;
     nvs_close(h);
 }
 
@@ -54,7 +59,8 @@ bool settings_save(const settings_t *s)
     uint64_t bits = settings_pack(s);
     bool bits_same = s_saved_known && bits == s_saved_bits;
     bool nums_same = s_nums_known && memcmp(s->num, s_saved_nums, sizeof(s_saved_nums)) == 0;
-    if (bits_same && nums_same) return true;
+    bool hold_same = s_hold_known && s->dnd_hold == s_saved_hold;
+    if (bits_same && nums_same && hold_same) return true;
     nvs_handle_t h;
     if (nvs_open("bureau", NVS_READWRITE, &h) != ESP_OK) {
         ESP_LOGW(TAG, "can't open storage, settings not saved");
@@ -67,15 +73,18 @@ bool settings_save(const settings_t *s)
         ok &= nvs_set_u8(h, "set_count", SET_COUNT) == ESP_OK;
     }
     if (!nums_same) ok &= nvs_set_blob(h, "set_nums", s->num, sizeof(s->num)) == ESP_OK;
+    if (!hold_same) ok &= nvs_set_i64(h, "dnd_hold", s->dnd_hold) == ESP_OK;
     ok &= nvs_commit(h) == ESP_OK;
     if (!ok) {
-        s_saved_known = s_nums_known = false;  // a partial save may have changed a key
+        s_saved_known = s_nums_known = s_hold_known = false;  // a partial save may have changed a key
         ESP_LOGW(TAG, "settings not saved");
     } else {
         s_saved_bits = bits;
         s_saved_known = true;
         memcpy(s_saved_nums, s->num, sizeof(s_saved_nums));
         s_nums_known = true;
+        s_saved_hold = s->dnd_hold;
+        s_hold_known = true;
     }
     nvs_close(h);
     return ok;

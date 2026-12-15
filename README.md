@@ -66,18 +66,19 @@ itself after two idle minutes (Settings > Screen & clock). It has a digital and
 an analog face, and turns dim red on black during the night hours. Tapping it
 returns to Home without pressing anything underneath.
 
-Between 6:00 and 10:00 Standby becomes a **morning summary**: the weather and
+In the morning (6:00 to 10:00, or the hours you pick) Standby becomes a **morning summary**: the weather and
 today's high and low, today's and tomorrow's events, the first bus, and how many
 things are left on the shopping list. Pieces with nothing to show are left out,
 and with the computer off it keeps what the board knows itself (weather,
-shopping). Turn it off in Settings > Standby.
+shopping). Turn it off or pick its hours in Settings > Screen & clock.
 
 ### Do not disturb
 
 ![Home with do not disturb on](docs/preview-dnd.png)
 
 The moon button right of the dock turns **do not disturb** on and off; Settings >
-Screen & clock can also turn it on during the night hours. While it is on,
+Screen & clock can also turn it on during the night hours. Tapped during the night
+hours it changes that night only, even if the board restarts. While it is on,
 nothing pops up (no agent approval toast, no media errors) and the dots on
 apps turn grey, but nothing is hidden: a session waiting for approval still shows
 on its tile and on the Agents page.
