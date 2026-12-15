@@ -28,7 +28,7 @@ use bureau_core::atomic;
 use bureau_core::board_slots;
 use bureau_core::feed::{Feed, Payload, Policy};
 use bureau_core::secrets::Token;
-use bureau_core::text::{printable, read_capped, scrub, strip_html};
+use bureau_core::text::{printable, scrub, strip_html};
 use bureau_core::throttle::WarnBudget;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -540,6 +540,16 @@ struct Inner {
     disabled: bool,
 }
 
+/// The state file's bytes, a little more than `MAX_STATE` at most.
+fn read_state(path: &Path) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    File::open(path)?
+        .take(MAX_STATE + 1)
+        .read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 /// Holds the budget file's lock (a file of its own beside it) until dropped; with no state file
 /// there is nothing to lock.
 struct StateLock(#[allow(dead_code)] Option<File>);
@@ -624,7 +634,11 @@ impl TransitApp {
             }),
         };
         match lock_state(app.cfg.state.as_deref()) {
-            Ok(_held) => app.load(&mut app.inner()),
+            Ok(_held) => {
+                if let Err(e) = app.load(&mut app.inner()) {
+                    tracing::debug!("transit budget not read: {}", e.kind());
+                }
+            }
             Err(e) => tracing::debug!("transit budget not read: {}", e.kind()),
         }
         app
@@ -649,23 +663,26 @@ impl TransitApp {
     }
 
     /// The budget and the last reading, from the file beside config.toml. What isn't valid is
-    /// ignored; a file that can't be read at all leaves things as they are.
-    fn load(&self, inner: &mut Inner) {
-        let Some(path) = &self.cfg.state else { return };
-        if atomic::refuse_link(path).is_err() {
-            return;
-        }
-        let Some(text) = read_capped(path, MAX_STATE) else {
-            if path.exists() {
-                self.warn_from_state("saved state is unreadable");
-                self.assume_spent(inner);
-            }
-            return;
+    /// ignored, and a file with no readable budget in it costs the month (`assume_spent`). `Err`
+    /// when the file is there and couldn't be read just now (held by the antivirus, a disk
+    /// error): nothing is known and nothing is changed, so the caller must not spend a call.
+    fn load(&self, inner: &mut Inner) -> io::Result<()> {
+        let Some(path) = &self.cfg.state else {
+            return Ok(());
         };
-        let Ok(Value::Object(s)) = serde_json::from_str::<Value>(&text) else {
+        atomic::refuse_link(path)?;
+        let bytes = match read_state(path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        let state = (bytes.len() as u64 <= MAX_STATE) // bigger than any of ours
+            .then(|| serde_json::from_slice::<Value>(&bytes).ok())
+            .flatten();
+        let Some(Value::Object(s)) = state else {
             self.warn_from_state("saved state is invalid");
             self.assume_spent(inner);
-            return;
+            return Ok(());
         };
         let mut unreadable_budget = false;
         if let (Some(Value::String(month)), Some(calls)) =
@@ -755,10 +772,10 @@ impl TransitApp {
         } else if from_the_future {
             let _ = self.save(inner);
         }
+        Ok(())
     }
 
-    /// A state file that is there but whose budget can't be read: a file that is not ours, or
-    /// damaged. Starting from zero calls would let it be used to overspend the month's quota, and
+    /// A state file that was read but holds no budget: a file that is not ours, or damaged. Starting from zero calls would let it be used to overspend the month's quota, and
     /// refusing until it is "rewritten" would never end (a refused source never saves). So the
     /// month is counted as spent, the file is rewritten that way, and calls resume next month
     /// (or at once if the person deletes the file).
@@ -848,7 +865,7 @@ impl TransitApp {
         }
         let _held = lock_state(self.cfg.state.as_deref())?;
         let mut inner = self.inner();
-        self.load(&mut inner);
+        self.load(&mut inner)?;
         let now = self.clock.now();
         if !self.due(&inner, now) {
             return Ok(None);
@@ -897,7 +914,7 @@ impl TransitApp {
         {
             let _held = lock_state(self.cfg.state.as_deref()).map_err(|e| Failure::from(e).text)?;
             let mut inner = self.inner();
-            self.load(&mut inner);
+            self.load(&mut inner).map_err(|e| Failure::from(e).text)?;
             let now = self.clock.now();
             let wall = self.wall(now);
             let used = if inner.month == wall.month_key() {
@@ -947,14 +964,18 @@ impl TransitApp {
         };
         let _held = lock_state(self.cfg.state.as_deref())?;
         let mut inner = self.inner();
-        // Keep reservations made while the request was on its way.
-        self.load(&mut inner);
+        // Keep reservations made while the request was on its way. If they can't be read, the
+        // departures are shown but the file is left alone.
+        let kept = self.load(&mut inner);
         if now >= inner.fetched_at {
             inner.rows = rows;
             inner.lines = lines;
             inner.fetched_at = now;
-            self.save(&inner)?;
+            if kept.is_ok() {
+                self.save(&inner)?;
+            }
         }
+        kept?;
         inner.backoff.success(self.clock.mono());
         Ok(())
     }

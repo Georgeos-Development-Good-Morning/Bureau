@@ -5,7 +5,7 @@
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{Map, Value};
@@ -18,6 +18,8 @@ pub const DIAG_FILE: &str = "board-diag.json";
 pub const STALE_S: i64 = 180;
 /// The same firmware and reset reason are not written again within this long.
 const REWRITE_AFTER: Duration = Duration::from_secs(30);
+/// The least time between two writes, whatever changed.
+const WRITE_GAP: Duration = Duration::from_secs(5);
 /// A report is a few hundred bytes; a file bigger than this is not one (and is not read whole).
 const MAX_FILE_BYTES: u64 = 16 * 1024;
 const DASH: &str = "\u{2014}";
@@ -172,12 +174,28 @@ pub fn report(path: &Path, now: f64) -> (String, bool) {
 type Written = (Option<Value>, Option<Value>, Instant);
 
 /// Keeps the board's last `diag` where `board-info` reads it. Called with each cleaned `diag`
-/// (`diag::clean_diag`); writes at most every 30 s unless the firmware or the reset reason
-/// changed, so a board that sends every minute costs one small write a minute.
+/// (`diag::clean_diag`); the same firmware and reset reason are written at most every 30 s, and
+/// anything at most every `WRITE_GAP`, one write at a time: each is flushed to the disk, and the
+/// board chooses what it sends. A report that came too soon is written when the gap is over,
+/// unless a later one takes its place.
 pub struct DiagWriter {
-    path: PathBuf,
+    file: Arc<DiagFile>,
     clock: Box<dyn Fn() -> f64 + Send + Sync>,
-    last: Mutex<Option<Written>>,
+}
+
+struct DiagFile {
+    path: PathBuf,
+    gap: Duration,
+    state: Mutex<DiagState>,
+}
+
+#[derive(Default)]
+struct DiagState {
+    last: Option<Written>,
+    /// Waiting for its turn.
+    next: Option<Map<String, Value>>,
+    /// Somebody is writing, or waiting to: they take `next` when they are done.
+    busy: bool,
 }
 
 impl DiagWriter {
@@ -187,10 +205,19 @@ impl DiagWriter {
 
     pub fn with_clock(dir: &Path, clock: Box<dyn Fn() -> f64 + Send + Sync>) -> Self {
         Self {
-            path: diag_path(dir),
+            file: Arc::new(DiagFile {
+                path: diag_path(dir),
+                gap: WRITE_GAP,
+                state: Mutex::default(),
+            }),
             clock,
-            last: Mutex::new(None),
         }
+    }
+
+    #[cfg(test)]
+    fn with_gap(mut self, gap: Duration) -> Self {
+        Arc::get_mut(&mut self.file).unwrap().gap = gap;
+        self
     }
 
     pub fn record(&self, clean: &Map<String, Value>) {
@@ -199,28 +226,77 @@ impl DiagWriter {
         }
         let mut diag = clean.clone();
         diag.insert("received_at".into(), Value::from((self.clock)() as i64));
-        let identity = (
-            diag.get("firmware").cloned(),
-            diag.get("reset_reason").cloned(),
-        );
-        let now = Instant::now();
-        {
-            let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((f, r, at)) = last.as_ref()
-                && (f, r) == (&identity.0, &identity.1)
-                && now.duration_since(*at) < REWRITE_AFTER
-            {
+        let wait = {
+            let mut state = self.file.state();
+            let since = state.last.as_ref().map(|(f, r, at)| {
+                let same = (f.as_ref(), r.as_ref()) == identity(&diag);
+                (same, at.elapsed())
+            });
+            if state.next.is_none() && since.is_some_and(|(same, t)| same && t < REWRITE_AFTER) {
                 return;
             }
-            *last = Some((identity.0, identity.1, now));
+            state.next = Some(diag);
+            if state.busy {
+                return;
+            }
+            state.busy = true;
+            since.map_or(Duration::ZERO, |(_, t)| self.file.gap.saturating_sub(t))
+        };
+        self.file.clone().write_after(wait);
+    }
+}
+
+/// What makes a report news.
+fn identity(diag: &Map<String, Value>) -> (Option<&Value>, Option<&Value>) {
+    (diag.get("firmware"), diag.get("reset_reason"))
+}
+
+impl DiagFile {
+    fn state(&self) -> std::sync::MutexGuard<'_, DiagState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Writes what is waiting, at once or after `wait` on a thread of its own (a plain one: the
+    /// program's end doesn't wait for it). The caller has set `busy`.
+    fn write_after(self: Arc<Self>, wait: Duration) {
+        if wait.is_zero() {
+            return self.write();
         }
+        let file = self.clone();
+        let started = std::thread::Builder::new()
+            .name("bureau-diag".into())
+            .spawn(move || {
+                std::thread::sleep(wait);
+                file.write();
+            });
+        if started.is_err() {
+            self.state().busy = false; // the next report tries again
+        }
+    }
+
+    fn write(self: Arc<Self>) {
+        let Some(diag) = self.state().next.take() else {
+            self.state().busy = false;
+            return;
+        };
+        let (firmware, reset) = identity(&diag);
+        let written = (firmware.cloned(), reset.cloned(), Instant::now());
+        self.state().last = Some(written);
         let mut text = serde_json::to_string_pretty(&Value::Object(diag)).unwrap_or_default();
         text.push('\n');
-        if text.len() as u64 > MAX_FILE_BYTES {
-            return;
-        }
-        if let Err(e) = atomic::write(&self.path, text.as_bytes()) {
+        if text.len() as u64 <= MAX_FILE_BYTES
+            && let Err(e) = atomic::write(&self.path, text.as_bytes())
+        {
             tracing::warn!("couldn't save {DIAG_FILE}: {e}");
+        }
+        let more = {
+            let mut state = self.state();
+            state.busy = state.next.is_some();
+            state.busy
+        };
+        if more {
+            let gap = self.gap.max(Duration::from_millis(1)); // never on the caller's thread
+            self.write_after(gap);
         }
     }
 }
@@ -381,7 +457,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let now = std::sync::Arc::new(Mutex::new(1000.0));
         let n = now.clone();
-        let writer = DiagWriter::with_clock(dir.path(), Box::new(move || *n.lock().unwrap()));
+        let writer = DiagWriter::with_clock(dir.path(), Box::new(move || *n.lock().unwrap()))
+            .with_gap(Duration::ZERO);
         let mut clean = sample();
         clean.remove("received_at");
         writer.record(&clean);
@@ -401,6 +478,31 @@ mod tests {
             (saved.get("received_at"), saved.get("reset_reason")),
             (Some(&json!(1010)), Some(&json!("panic")))
         );
+    }
+
+    /// A board whose firmware text alternates (a bug, or malice) must not make the computer write
+    /// and flush a file for every message.
+    #[test]
+    fn a_board_that_changes_its_story_every_message_costs_few_writes_and_the_last_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = diag_path(dir.path());
+        let writer = DiagWriter::new(dir.path()).with_gap(Duration::from_millis(300));
+        let mut clean = sample();
+        let mut seen = std::collections::HashSet::new();
+        for n in 0..200 {
+            clean.insert("firmware".into(), json!(format!("0.3.{n}")));
+            writer.record(&clean);
+            seen.insert(std::fs::read_to_string(&path).unwrap());
+        }
+        assert_eq!(seen.len(), 1, "one write, then the gap");
+        let last = || read(&path).unwrap().get("firmware").cloned();
+        for _ in 0..100 {
+            if last() == Some(json!("0.3.199")) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        panic!("the last report was not saved: {:?}", last());
     }
 
     #[test]
