@@ -56,9 +56,9 @@ reconnected 10 s after a restart. The other checks under "Board tests owed" are 
 3. **Installer: locked files** (`installer/replace_file.nsh`): Claude Code's hooks keep
    `bureau-cli.exe` running, and a silent install (self-update too) skipped it without a word, leaving
    the old one. Program files are now retried for about 10 s, `bureau-cli.exe` first; still locked:
-   exit 6, and an update starts the installed app again. **Compiled, not yet run on Windows** (the
-   antivirus blocked the test program): run `Bureau-Setup /S /UPDATE=1` once with a Claude session
-   busy, and compare the installed `bureau-cli.exe` with `target/installer/stage`.
+   exit 6, and an update starts the installed app again. Run on the owner's PC with the
+   real setup (`/S /UPDATE=1`): file locked for 5 s, it waited and installed (exit 0); locked past
+   the limit, exit 6 after 12.5 s and Bureau started again.
 
 ## Firmware security fixes (2026-12-11, merged into dev 2026-12-12)
 
