@@ -5,7 +5,8 @@
     "firmware": "0.4.8117",
     "screen": {
       "w": 800,
-      "h": 480
+      "h": 480,
+      "on": true
     },
     "art_max": 352
   }

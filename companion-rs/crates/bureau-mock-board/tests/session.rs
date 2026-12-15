@@ -96,7 +96,7 @@ async fn hello_is_answered_with_welcome() {
     assert_eq!(kind, "welcome");
     assert_eq!(data["firmware"], "0.3.17");
     assert_eq!(data["art_max"], 352);
-    assert_eq!(data["screen"], json!({"w": 800, "h": 480}));
+    assert_eq!(data["screen"], json!({"w": 800, "h": 480, "on": true}));
     assert_eq!(next(&mut ws).await.unwrap().0, "diag");
     let lines = board.lines().join("\n");
     assert!(lines.contains("hello from bureau 9.9 on test"), "{lines}");

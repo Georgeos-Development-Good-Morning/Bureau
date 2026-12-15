@@ -12,9 +12,10 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::sync::OnceLock;
 use std::time::Duration;
 
-use bureau_mock_board::board::{decode, sample_diag};
+use bureau_mock_board::board::{Shared, decode, sample_diag};
 use bureau_mock_board::checks::{BOARD_CHECKS, ERROR_CODES, board_check_for};
 use bureau_mock_board::{Board, Options, serve};
 use common::board_files;
@@ -96,6 +97,14 @@ fn every_error_code_has_an_example() {
 fn the_checks_find_what_is_wrong() {
     let bad = |kind: &str, data: Value| board_check_for(kind).unwrap()(data.as_object().unwrap());
     assert!(!bad("welcome", json!({"firmware": "1", "screen": {"w": 800}})).is_empty());
+    let screen = |on: Value| json!({"firmware": "1", "screen": {"w": 800, "h": 480, "on": on}});
+    assert!(bad("welcome", screen(json!(false))).is_empty());
+    assert!(!bad("welcome", screen(json!(1))).is_empty());
+    let older = json!({"firmware": "1", "screen": {"w": 800, "h": 480}});
+    assert!(bad("welcome", older).is_empty(), "`on` is optional");
+    assert!(!bad("screen", json!({})).is_empty(), "but not in `screen`");
+    assert!(!bad("screen", json!({"on": "yes"})).is_empty());
+    assert!(!bad("screen", json!({"on": true, "dim": 1})).is_empty());
     assert!(!bad("paired", json!({"token": "ABC", "board": {"name": "b"}})).is_empty());
     assert!(!bad("error", json!({"code": "bad_token", "by": "PC"})).is_empty());
     assert!(!bad("error", json!({"code": "nope"})).is_empty());
@@ -110,15 +119,15 @@ fn the_checks_find_what_is_wrong() {
 
 // ---- what the mock board sends ----------------------------------------------------------------
 
-async fn start(opts: Options) -> u16 {
+async fn start(opts: Options) -> (Shared, u16) {
     let board = Board::new(Options {
         quiet: true,
         ..opts
     });
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    tokio::spawn(serve(board, listener, None));
-    port
+    tokio::spawn(serve(board.clone(), listener, None));
+    (board, port)
 }
 
 async fn connect(port: u16) -> Ws {
@@ -149,6 +158,10 @@ fn pair(code: &str) -> Message {
 
 /// The next text message, which must be one the board may send and shaped like an example.
 async fn next_checked(ws: &mut Ws) -> (String, Value) {
+    // Read once: on a slow disk, reading them for each message took longer than the 5 s after
+    // which the mock board counts a companion as gone.
+    static EXAMPLES: OnceLock<Vec<(String, String, Value)>> = OnceLock::new();
+    let examples = EXAMPLES.get_or_init(examples);
     loop {
         let frame = tokio::time::timeout(Duration::from_secs(5), ws.next())
             .await
@@ -162,7 +175,7 @@ async fn next_checked(ws: &mut Ws) -> (String, Value) {
         assert!(problems.is_empty(), "mock {kind}: {problems:?}");
         let data = Value::Object(data);
         assert!(
-            examples()
+            examples
                 .iter()
                 .any(|(k, _, want)| *k == kind && same_shape(&data, want)),
             "mock {kind} {data} has the shape of no example in protocol/fixtures/board/{kind}/"
@@ -173,7 +186,7 @@ async fn next_checked(ws: &mut Ws) -> (String, Value) {
 
 #[tokio::test]
 async fn what_the_mock_board_sends_is_shaped_like_the_examples() {
-    let port = start(Options {
+    let (board, port) = start(Options {
         diag: Some(sample_diag()),
         tap_every: 0.05,
         pair_code: Some("482913".into()),
@@ -222,11 +235,29 @@ async fn what_the_mock_board_sends_is_shaped_like_the_examples() {
     for _ in 0..3 {
         note(next_checked(&mut desk).await);
     }
+    // The screen goes dark: said once.
+    board.set_screen(false);
+    board.set_screen(false);
+    loop {
+        let (kind, data) = next_checked(&mut desk).await;
+        if kind == "screen" {
+            assert_eq!(data["on"], false);
+            note((kind, data));
+            break;
+        }
+    }
     // Another computer takes over: desk is told who; desk, offering to wait, is told it is busy.
     let mut laptop = connect(port).await;
     laptop.send(hello(&token, "LAPTOP", false)).await.unwrap();
+    let (kind, data) = next_checked(&mut laptop).await;
+    assert_eq!(
+        (kind.as_str(), &data["screen"]["on"]),
+        ("welcome", &json!(false)),
+        "a dark board says so in welcome"
+    );
     loop {
         let (kind, data) = next_checked(&mut desk).await;
+        assert_ne!(kind, "screen", "no change, nothing said");
         if kind == "error" {
             assert_eq!(data["by"], "LAPTOP");
             note((kind, data));
@@ -243,6 +274,7 @@ async fn what_the_mock_board_sends_is_shaped_like_the_examples() {
         "welcome",
         "diag",
         "action",
+        "screen",
         "paired",
         "error:bad_token",
         "error:hello_required",

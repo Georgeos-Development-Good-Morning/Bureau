@@ -108,6 +108,8 @@ impl Default for Options {
 enum Control {
     /// Another computer took the board: tell this one and close.
     Replaced { by: String },
+    /// The screen went dark or lit up.
+    Screen(bool),
 }
 
 struct Current {
@@ -124,6 +126,8 @@ pub struct State {
     current: Option<Current>,
     next_id: u64,
     last_rx: Instant,
+    /// The screen is lit (`Board::set_screen`).
+    pub screen_on: bool,
     /// The Music tab's current tint; `None` is the default.
     pub accent: Option<String>,
     pub problems: VecDeque<String>,
@@ -226,6 +230,7 @@ impl Board {
             current: None,
             next_id: 0,
             last_rx: Instant::now(),
+            screen_on: true,
             accent: None,
             problems: VecDeque::new(),
             lines: VecDeque::new(),
@@ -241,6 +246,20 @@ impl Board {
 
     pub fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The screen goes dark or lights up: the signed-in companion is told, when it is a change.
+    pub fn set_screen(&self, on: bool) {
+        let mut st = self.state();
+        if st.screen_on == on {
+            return;
+        }
+        st.screen_on = on;
+        if let Some(cur) = &st.current {
+            let _ = cur.tx.send(Control::Screen(on));
+        }
+        drop(st);
+        self.log(&format!("-> screen {}", if on { "on" } else { "off" }));
     }
 
     /// Prints a line (unless quiet) and keeps it for a test to read.
@@ -554,8 +573,11 @@ where
         _ => vec![],
     };
     board.log(&format!("capabilities: {}", caps.join(", ")));
-    let mut welcome = json!({"firmware": board.state().firmware.clone(),
-                             "screen": {"w": 800, "h": 480}});
+    let mut welcome = {
+        let st = board.state();
+        json!({"firmware": st.firmware.clone(),
+               "screen": {"w": 800, "h": 480, "on": st.screen_on}})
+    };
     if let Some(m) = board.opts.art_max {
         welcome["art_max"] = Value::from(m);
     }
@@ -577,6 +599,11 @@ where
     loop {
         tokio::select! {
             ctl = rx.recv() => {
+                if let Some(Control::Screen(on)) = ctl {
+                    let frame = Frame::text(encode("screen", json!({ "on": on })));
+                    if ws.send(frame).await.is_err() { break; }
+                    continue;
+                }
                 if let Some(Control::Replaced { by }) = ctl {
                     let extra = (!by.is_empty()).then_some(("by", by.as_str()));
                     let _ = ws.send(error_frame("replaced", extra)).await;

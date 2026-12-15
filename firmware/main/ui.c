@@ -513,6 +513,7 @@ static void sleep_cb(lv_timer_t *t)
     if (d.open_standby) ui_ambient_show(true);
     if (d.changed) {
         bool sleep = d.asleep;
+        hub_session_set_screen(!sleep);  // on wake before the redraw: the cover is on its way sooner
         // An invisible sheet over everything while the screen is off, so the touch
         // that wakes it doesn't also press whatever is underneath.
         if (sleep) ui_keep_wake_catcher_on_top();

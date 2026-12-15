@@ -207,6 +207,25 @@ static void test_stats_history(void)
     CHECK(g_ui.net_hist[0][0] == 6 && g_ui.net_hist[1][UI_CHART_POINTS - 1] == -1);
 }
 
+// While the screen is dark the computer sends `stats` every 2 s instead of every second. The
+// charts show the last minute, one sample a second: such a message fills both of its seconds.
+static void test_stats_every_two_seconds_still_fill_a_minute(void)
+{
+    reset();
+    memset(g_ui.hist, 255, sizeof(g_ui.hist));
+    const struct { uint32_t after; int cpu; } SENT[] = {{0, 10}, {1000, 20}, {2000, 30}, {1300, 40}, {60000, 50}};
+    for (size_t i = 0; i < sizeof(SENT) / sizeof(SENT[0]); i++) {
+        s_now += SENT[i].after;
+        ui_stats_t s = {.cpu_load = (float)SENT[i].cpu, .ram_pct = -1, .gpu_load = -1, .net_down_kbps = (float)SENT[i].cpu, .net_up_kbps = -1};
+        ui_set_stats(&s);
+    }
+    // Only the 2 s one counts twice: a late one doesn't, nor the first after the computer was away.
+    const int WANT[] = {255, 10, 20, 30, 30, 40, 50};
+    const int N = sizeof(WANT) / sizeof(WANT[0]);
+    for (int i = 0; i < N; i++) CHECK(g_ui.hist[0][UI_CHART_POINTS - N + i] == WANT[i]);
+    for (int i = 1; i < N; i++) CHECK(g_ui.net_hist[0][UI_CHART_POINTS - N + i] == WANT[i]);
+}
+
 // "Up next": the fewest days left; unknown days (< 0) only when nothing else is known.
 static void test_countdown_next(void)
 {
@@ -758,6 +777,7 @@ int main(void)
     test_unknown_and_rejected_messages_change_nothing();
     test_lists_are_capped();
     test_stats_history();
+    test_stats_every_two_seconds_still_fill_a_minute();
     test_seek_pending();
     test_seek_never_confirmed();
     test_seek_ends_with_the_track_or_a_refusal();

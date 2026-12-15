@@ -1292,6 +1292,7 @@ no stamp here
         r.feed.begin(&Welcome {
             firmware: None,
             art_max: None,
+            screen_on: true,
         });
         // the cached answer is used at once
         r.read_until(("now", ""));

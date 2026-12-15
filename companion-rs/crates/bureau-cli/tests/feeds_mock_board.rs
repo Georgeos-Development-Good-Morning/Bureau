@@ -23,7 +23,10 @@ use bureau_providers::handler::CompanionHandler;
 use bureau_providers::lights::{Lights, LightsFeed};
 use bureau_providers::lyrics::{Lrclib, Lyrics, LyricsConfig, LyricsFeed};
 use bureau_providers::web::{SystemClock, WebError, WebGet};
-use bureau_providers::{MediaFeed, MediaProvider, MediaSent, MediaState, NowPlaying};
+use bureau_providers::{
+    Cpu, MediaFeed, MediaProvider, MediaSent, MediaState, NowPlaying, Stats, StatsFeed,
+    StatsProvider, StatsSource,
+};
 use common::{Kill, Mock, start_mock};
 
 /// Days to look ahead for the countdowns test: its events are far in the future, so the test
@@ -160,6 +163,93 @@ impl MediaProvider for Player {
     fn control(&self, _c: MediaCommand) -> Result<(), ActionError> {
         Ok(())
     }
+}
+
+/// Counts up each second, and has a cover.
+struct Cpu1;
+impl StatsProvider for Cpu1 {
+    fn capabilities(&self) -> Vec<&'static str> {
+        vec!["stats.cpu"]
+    }
+    fn read(&mut self) -> Stats {
+        Stats {
+            cpu: Some(Cpu {
+                load: Some(1.0),
+                temp: None,
+            }),
+            ..Stats::default()
+        }
+    }
+}
+
+/// A board whose screen is dark for the first 5 s: `stats` comes every 2 s and the cover waits;
+/// when the screen lights up the cover goes out at once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_dark_board_gets_fewer_stats_and_its_cover_on_waking() {
+    let tmp = tempfile::tempdir().unwrap();
+    let config_dir = tmp.path().join("config");
+    std::fs::create_dir_all(&config_dir).unwrap();
+    let args = ["--token", "dev", "--dark-for", "5"];
+    let mut mock = start_mock(tmp.path(), false, &args);
+    std::fs::copy(
+        mock.tls_dir.join("board.crt"),
+        config_dir.join("board-cert.pem"),
+    )
+    .unwrap();
+    let (_, pin) = load_cert(&config_dir).unwrap().expect("the certificate");
+    let creds = resolve(None, Some(pin), Some("dev".into())).unwrap();
+    let player: Arc<dyn MediaProvider> = Arc::new(Player {
+        since: Instant::now(),
+    });
+    let signal = CoverSignal::new();
+    let s = signal.clone();
+    let feeds = FeedSet::new(vec![
+        spec(|| {
+            Box::new(StatsFeed::new(vec![StatsSource {
+                name: "t",
+                provider: Box::new(Cpu1),
+            }]))
+        }),
+        spec(move || {
+            Box::new(MediaFeed::new(
+                player.clone(),
+                s.clone(),
+                MediaState::default(),
+            ))
+        }),
+    ]);
+    let h = hello(&Hello {
+        token: "dev",
+        version: env!("CARGO_PKG_VERSION"),
+        os: "linux",
+        computer: "test",
+        capabilities: &feeds.capabilities(),
+        yield_: false,
+    });
+    let (ws, _) = BoardLink::with_credentials("127.0.0.1", mock.port, creds)
+        .connect()
+        .await
+        .unwrap();
+    let extras = Extras::new(None, Arc::new(CompanionHandler::new(signal)));
+    let session = tokio::spawn(session::run(ws, h, "dev", feeds, extras));
+    tokio::task::block_in_place(|| mock.drain(Duration::from_secs(8)));
+    session.abort();
+
+    let all = mock.lines.join("\n");
+    let lit = mock
+        .lines
+        .iter()
+        .position(|l| l.contains("-> screen on"))
+        .unwrap_or_else(|| panic!("the screen never came on:\n{all}"));
+    let (dark, awake) = mock.lines.split_at(lit);
+    let count = |lines: &[String], k: &str| lines.iter().filter(|l| kind(l) == Some(k)).count();
+    assert_eq!(count(dark, "media"), 1, "the track is told:\n{all}");
+    assert_eq!(count(dark, "binary"), 0, "the cover waits:\n{all}");
+    let stats = count(dark, "stats");
+    assert!((2..=3).contains(&stats), "{stats} stats in 5 s:\n{all}");
+    assert_eq!(count(awake, "binary"), 1, "the cover on waking:\n{all}");
+    assert!(count(awake, "stats") >= 3, "every second again:\n{all}");
+    assert!(!all.contains("PROTOCOL VIOLATION"), "{all}");
 }
 
 /// LRCLIB's `/api/get`, answered with one synced record; keeps what it was asked.

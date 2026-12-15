@@ -4,14 +4,14 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use futures_util::{Sink, SinkExt, Stream, StreamExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 use tokio_tungstenite::tungstenite::Error as WsError;
 use tokio_tungstenite::tungstenite::Message as Ws;
 
 use crate::feed::{FeedSet, Outgoing, log_troubles};
-use crate::protocol::{MAX_TEXT_FRAME, Message, Reply, Welcome, classify_reply};
+use crate::protocol::{MAX_TEXT_FRAME, Message, Reply, Welcome, classify_reply, screen_change};
 
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(5);
 /// A WebSocket ping every 20 s, and the board is lost when nothing at all (a pong included) has
@@ -87,7 +87,8 @@ where
 }
 
 /// What the companion does with the messages the board sends after `welcome` (everything
-/// except the `busy`/`replaced` errors, which end the session): `diag`, `action`.
+/// except the `busy`/`replaced` errors, which end the session, and `screen`, which is for the
+/// feeds): `diag`, `action`.
 /// `handle` must not block: do the work on another task and put any answer into `out`.
 pub trait BoardHandler: Send + Sync + 'static {
     fn handle(&self, msg: Message, out: mpsc::Sender<Outgoing>);
@@ -112,6 +113,9 @@ pub struct Extras {
     pub telemetry: Arc<crate::telemetry::Telemetry>,
     /// Told the board's welcome as soon as the session is signed in (the runtime's status).
     pub on_welcome: Option<OnWelcome>,
+    /// Whether the board's screen is lit, as this session last heard (`welcome`, `screen`). The
+    /// feeds follow it.
+    screen: watch::Sender<bool>,
 }
 
 /// What `Extras::on_welcome` holds.
@@ -126,6 +130,7 @@ impl Extras {
             bad_messages: Arc::default(),
             telemetry: Arc::default(),
             on_welcome: None,
+            screen: watch::Sender::new(true),
         }
     }
 
@@ -171,7 +176,9 @@ pub async fn run<S>(
 where
     S: Stream<Item = Result<Ws, WsError>> + Sink<Ws, Error = WsError> + Unpin,
 {
-    let feeds = feeds.noting_to(extras.telemetry.clone());
+    let feeds = feeds
+        .noting_to(extras.telemetry.clone())
+        .watching(extras.screen.clone());
     run_with(ws, hello, token, extras, move |welcome, tx| {
         tokio::spawn(feeds.run(welcome, tx, log_troubles()))
     })
@@ -235,6 +242,7 @@ where
         "connected to board (firmware {})",
         welcome.firmware.as_deref().unwrap_or("?")
     );
+    extras.screen.send_replace(welcome.screen_on);
     let started = Instant::now();
     // For the settings window's Status page: signed in from here until this function ends,
     // however it ends (an aborted task or a dropped runtime included).
@@ -288,6 +296,12 @@ where
                     Some(Ok(Ws::Text(text))) => match Message::decode(&text) {
                         Ok(m) => match classify_reply(&m, &[token]) {
                             Reply::Busy { code, by } => break End::Busy(describe_busy(&code, &by)),
+                            _ if m.kind == "screen" => {
+                                if let Some(on) = screen_change(&m) {
+                                    tracing::debug!("the board's screen is {}", if on { "on" } else { "dark" });
+                                    extras.screen.send_replace(on);
+                                }
+                            }
                             _ => extras.handler.handle(m, tx.clone()),
                         },
                         Err(e) => bad_messages.warn(format_args!("bad message from board: {e}")),
@@ -567,6 +581,78 @@ mod tests {
         board.abort();
         assert_eq!(result.end, End::Closed);
         assert_eq!(ended.load(Ordering::SeqCst), 1, "end() ran once");
+    }
+
+    /// What each feed is told of the screen: `welcome`'s word, then each `screen`.
+    #[tokio::test(start_paused = true)]
+    async fn the_feeds_are_told_whether_the_boards_screen_is_on() {
+        use crate::feed::{Feed, FeedSet, Payload, Policy, spec};
+        struct Eyes(bool);
+        impl Feed for Eyes {
+            fn name(&self) -> &'static str {
+                "eyes"
+            }
+            fn policy(&self) -> Policy {
+                Policy {
+                    dark: Some(Duration::from_secs(1)),
+                    ..Policy::new(Duration::from_secs(1))
+                }
+            }
+            fn capabilities(&self) -> Vec<&'static str> {
+                Vec::new()
+            }
+            fn screen(&mut self, on: bool) {
+                self.0 = on;
+            }
+            fn read(&mut self) -> Result<Option<Payload>, String> {
+                Ok(json!({"lit": self.0}).as_object().cloned())
+            }
+        }
+        struct Nothing;
+        impl BoardHandler for Nothing {
+            fn handle(&self, m: Message, _out: mpsc::Sender<Outgoing>) {
+                panic!("{} is the session's own", m.kind);
+            }
+        }
+        for (welcome, first) in [
+            (json!({"screen": {"w": 800, "h": 480, "on": false}}), false),
+            (json!({}), true), // older firmware
+        ] {
+            let (client, mut server) = pair(64 * 1024).await;
+            let board = tokio::spawn(async move {
+                let frame = |kind: &str, data: serde_json::Value| {
+                    Ws::text(Message::new(kind, data.as_object().unwrap().clone()).encode())
+                };
+                let _hello = server.next().await;
+                server.send(frame("welcome", welcome)).await.unwrap();
+                let mut said = vec![];
+                for next in [
+                    json!({"on": !first}),
+                    json!({"on": 1}),
+                    json!({"on": first}),
+                ] {
+                    // Sent only when it changes, so each is one change the feed was told of.
+                    if next != json!({"on": 1}) {
+                        let Some(Ok(Ws::Text(t))) = server.next().await else {
+                            panic!("a message")
+                        };
+                        said.push(Message::decode(&t).unwrap().data["lit"].clone());
+                    }
+                    server.send(frame("screen", next)).await.unwrap();
+                }
+                let Some(Ok(Ws::Text(t))) = server.next().await else {
+                    panic!("a message")
+                };
+                said.push(Message::decode(&t).unwrap().data["lit"].clone());
+                let _ = server.close(None).await;
+                said
+            });
+            let feeds = FeedSet::new(vec![spec(|| Box::new(Eyes(true)))]);
+            let extras = Extras::new(None, Arc::new(Nothing));
+            let result = run(client, hello_msg(), "tok-en-value", feeds, extras).await;
+            assert_eq!(result.end, End::Closed);
+            assert_eq!(board.await.unwrap(), [first, !first, first]);
+        }
     }
 
     #[test]

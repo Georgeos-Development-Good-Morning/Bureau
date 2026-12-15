@@ -39,6 +39,10 @@ static bool s_client_kconfig;
 static char s_client_token[PAIR_TOKEN_HEX + 1];
 static uint32_t s_client_epoch;
 static _Atomic uint32_t s_last_rx_ms;
+// Both under the display lock. `s_welcomed` is the session whose `welcome` is queued: the screen's
+// changes go to that one only, so the companion never hears `screen` before `welcome`.
+static bool s_screen_on = true;
+static uint32_t s_welcomed;
 static hub_auth_t s_auth;            // who is paused after a wrong token; web server task only
 
 #define DIAG_EVERY_MS (60 * 1000)
@@ -54,6 +58,8 @@ void hub_session_init(const hub_session_config_t *cfg)
     s_client_kconfig = false;
     hub_memzero(s_client_token, sizeof(s_client_token));
     s_last_rx_ms = 0;
+    s_screen_on = true;
+    s_welcomed = 0;
     memset(&s_auth, 0, sizeof(s_auth));
     s_diag_fd = -1;
     s_diag_ms = 0;
@@ -136,6 +142,25 @@ void hub_session_send_action(const char *kind, const char *id)
     uint32_t session = s_session;
     int fd = s_client;
     send_to_companion(fd, session, msg);
+}
+
+// `screen`, to the companion that has had its `welcome`. The display lock is held.
+static void send_screen(void)
+{
+    uint32_t session = s_session;
+    int fd = s_client;
+    if (fd < 0 || session != s_welcomed) return;  // its `welcome` will say
+    cJSON *data;
+    cJSON *msg = envelope("screen", &data);
+    cJSON_AddBoolToObject(data, "on", s_screen_on);
+    send_to_companion(fd, session, msg);
+}
+
+void hub_session_set_screen(bool on)
+{
+    if (on == s_screen_on) return;
+    s_screen_on = on;
+    send_screen();
 }
 
 // ---- receiving -----------------------------------------------------------------
@@ -262,16 +287,18 @@ static void on_hello(int fd, int v, const cJSON *data)
     uint32_t caps = hub_parse_caps(cJSON_GetObjectItemCaseSensitive(data, "capabilities"));
     display_lock();
     ui_set_capabilities(caps);
-    display_unlock();
-
+    // `welcome` is built and queued under the same lock: see s_welcomed.
     cJSON *wdata;
     cJSON *msg = envelope("welcome", &wdata);
     cJSON_AddStringToObject(wdata, "firmware", s_cfg.firmware);
     cJSON *screen = cJSON_AddObjectToObject(wdata, "screen");
     cJSON_AddNumberToObject(screen, "w", 800);
     cJSON_AddNumberToObject(screen, "h", 480);
+    cJSON_AddBoolToObject(screen, "on", s_screen_on);
     cJSON_AddNumberToObject(wdata, "art_max", HUB_ART_MAX_SIDE);  // covers up to this side are drawn 1:1
     send_to_companion(fd, s_session, msg);
+    s_welcomed = s_session;
+    display_unlock();
 }
 
 bool hub_session_frame_ok(int fd, bool binary, size_t len)
@@ -379,6 +406,11 @@ bool hub_session_diag_due(void)
 
 void hub_session_send_diag(const hub_diag_t *d)
 {
+    // Queueing a frame can fail (no memory) and nothing says so. A lost "on" would leave the
+    // companion holding covers back, so the state goes out again with every `diag`.
+    display_lock();
+    send_screen();
+    display_unlock();
     cJSON *data;
     cJSON *msg = envelope("diag", &data);
     hub_diag_fill(data, d);

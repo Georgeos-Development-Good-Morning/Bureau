@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde_json::{Map, Value};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::JoinSet;
 use tokio::time::Instant;
 
@@ -49,6 +49,10 @@ pub struct Policy {
     pub backoff: bool,
     /// The period runs from a round's start, not its end (the heartbeat).
     pub steady: bool,
+    /// While the board's screen is dark: at least this long between rounds, and one at once when
+    /// it lights up again. `None`: the screen makes no difference. Not for a feed that asks the
+    /// internet: every touch that wakes the board would then be a request.
+    pub dark: Option<Duration>,
 }
 
 impl Policy {
@@ -59,6 +63,7 @@ impl Policy {
             always: false,
             backoff: false,
             steady: false,
+            dark: None,
         }
     }
 }
@@ -71,6 +76,9 @@ pub trait Feed: Send + 'static {
     fn capabilities(&self) -> Vec<&'static str>;
     /// A session began: the board (maybe just restarted) has nothing yet. Must not block.
     fn begin(&mut self, _welcome: &Welcome) {}
+    /// Before every read: whether the board's screen is lit (a feed may hold back what is only
+    /// worth sending when someone can see it).
+    fn screen(&mut self, _on: bool) {}
     /// This round's payload; `None` when there is nothing to send. Runs on a worker thread, so
     /// it may block, up to `policy().timeout`.
     fn read(&mut self) -> Result<Option<Payload>, String>;
@@ -139,6 +147,8 @@ pub struct FeedSet {
     entries: Vec<Entry>,
     /// Where each read and failure is noted for the settings window.
     telemetry: Arc<Telemetry>,
+    /// Whether the board's screen is lit, as the session last heard.
+    screen: watch::Sender<bool>,
 }
 
 impl FeedSet {
@@ -165,6 +175,7 @@ impl FeedSet {
         Self {
             entries,
             telemetry: Arc::default(),
+            screen: watch::Sender::new(true),
         }
     }
 
@@ -172,6 +183,12 @@ impl FeedSet {
     /// their own.
     pub fn noting_to(mut self, telemetry: Arc<Telemetry>) -> Self {
         self.telemetry = telemetry;
+        self
+    }
+
+    /// Follows the board's screen in `screen` (the session's) instead of one that is always lit.
+    pub fn watching(mut self, screen: watch::Sender<bool>) -> Self {
+        self.screen = screen;
         self
     }
 
@@ -205,6 +222,7 @@ impl FeedSet {
                 tx.clone(),
                 on_error.clone(),
                 self.telemetry.clone(),
+                self.screen.subscribe(),
             ));
         }
         drop(tx);
@@ -231,6 +249,7 @@ async fn run_one<F>(
     tx: mpsc::Sender<Outgoing>,
     on_error: F,
     telemetry: Arc<Telemetry>,
+    mut screen: watch::Receiver<bool>,
 ) where
     F: Fn(&'static str, Option<&str>) + Send + Sync + Clone + 'static,
 {
@@ -253,6 +272,8 @@ async fn run_one<F>(
         let mut failures: u32 = 0;
         loop {
             let started = Instant::now();
+            let lit = *screen.borrow_and_update();
+            feed.screen(lit);
             // The feed goes to a worker thread and comes back with its result, so a panic is
             // caught and a hang costs only this feed (which is then made again).
             let mut work = tokio::task::spawn_blocking(move || {
@@ -322,6 +343,9 @@ async fn run_one<F>(
                     on_error(name, Some("panicked"));
                 }
             }
+            if let (false, Some(dark)) = (lit, policy.dark) {
+                delay = delay.max(dark);
+            }
             for out in extra {
                 if tx.send(out).await.is_err() {
                     feed.end();
@@ -331,15 +355,27 @@ async fn run_one<F>(
             if policy.steady {
                 delay = delay.saturating_sub(started.elapsed());
             }
-            tokio::select! {
-                () = tokio::time::sleep(delay) => {}
-                () = refresh.notified() => {
-                    last = None;
-                    feed.resend();
-                }
-                () = tx.closed() => {
-                    feed.end();
-                    return;
+            let next = tokio::time::sleep(delay);
+            tokio::pin!(next);
+            loop {
+                tokio::select! {
+                    () = &mut next => break,
+                    () = refresh.notified() => {
+                        last = None;
+                        feed.resend();
+                        break;
+                    }
+                    Ok(()) = screen.changed() => {
+                        // Lit again after a round that held back: the rest goes out now. (A screen
+                        // going dark is for the next round, which comes when it was due.)
+                        if !lit && policy.dark.is_some() && *screen.borrow() {
+                            break;
+                        }
+                    }
+                    () = tx.closed() => {
+                        feed.end();
+                        return;
+                    }
                 }
             }
         }
@@ -503,6 +539,7 @@ mod tests {
         Welcome {
             firmware: None,
             art_max: None,
+            screen_on: true,
         }
     }
 
@@ -632,6 +669,108 @@ mod tests {
         drop(rx);
         task.await.unwrap();
         assert_eq!(ends.load(SeqCst), 1, "the session ended");
+    }
+
+    /// Sends what it was last told of the board's screen.
+    struct Eyes {
+        policy: Policy,
+        lit: Option<bool>,
+    }
+    impl Feed for Eyes {
+        fn name(&self) -> &'static str {
+            "eyes"
+        }
+        fn policy(&self) -> Policy {
+            self.policy
+        }
+        fn capabilities(&self) -> Vec<&'static str> {
+            vec![]
+        }
+        fn screen(&mut self, on: bool) {
+            self.lit = Some(on);
+        }
+        fn read(&mut self) -> Result<Option<Payload>, String> {
+            Ok(Some(map(json!({"lit": self.lit}))))
+        }
+    }
+    fn eyes(policy: Policy) -> FeedSpec {
+        spec(move || Box::new(Eyes { policy, lit: None }))
+    }
+    fn rests_in_the_dark() -> Policy {
+        Policy {
+            dark: Some(Duration::from_secs(2)),
+            ..always(1)
+        }
+    }
+
+    /// When each message came (ms since the start) and what it said of the screen.
+    async fn watched(
+        policy: Policy,
+        lit: bool,
+        changes: &[(u64, bool)],
+        until_ms: u64,
+    ) -> Vec<(u64, bool)> {
+        let screen = watch::Sender::new(lit);
+        let (tx, mut rx) = mpsc::channel(64);
+        let (_, on_error) = recorder();
+        let set = FeedSet::new(vec![eyes(policy)]).watching(screen.clone());
+        let t0 = Instant::now();
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        let changes = changes.to_vec();
+        tokio::spawn(async move {
+            for (at, on) in changes {
+                tokio::time::sleep_until(t0 + Duration::from_millis(at)).await;
+                screen.send_replace(on);
+            }
+        });
+        let mut got = vec![];
+        while let Ok(Some(Outgoing::Json(m))) =
+            tokio::time::timeout_at(t0 + Duration::from_millis(until_ms), rx.recv()).await
+        {
+            got.push((
+                t0.elapsed().as_millis() as u64,
+                m.data["lit"].as_bool().expect("told before the read"),
+            ));
+        }
+        drop(rx);
+        task.await.unwrap();
+        got
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_feed_that_rests_runs_slower_in_the_dark_and_at_once_on_waking() {
+        assert_eq!(
+            watched(rests_in_the_dark(), false, &[(2500, true)], 4000).await,
+            [(0, false), (2000, false), (2500, true), (3500, true)]
+        );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_screen_going_dark_hurries_nothing() {
+        assert_eq!(
+            watched(rests_in_the_dark(), true, &[(500, false)], 4000).await,
+            [(0, true), (1000, false), (3000, false)]
+        );
+        // Dark and lit again between two rounds: nothing was held back, so nothing is owed.
+        assert_eq!(
+            watched(
+                rests_in_the_dark(),
+                true,
+                &[(300, false), (600, true)],
+                2500
+            )
+            .await,
+            [(0, true), (1000, true), (2000, true)]
+        );
+    }
+
+    /// A feed that asks the internet must not be run by every touch that wakes the board.
+    #[tokio::test(start_paused = true)]
+    async fn a_feed_that_does_not_rest_keeps_its_own_time() {
+        assert_eq!(
+            watched(always(3), false, &[(1000, true), (2000, false)], 7000).await,
+            [(0, false), (3000, false), (6000, false)]
+        );
     }
 
     #[tokio::test(start_paused = true)]

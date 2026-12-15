@@ -929,6 +929,7 @@ mod tests {
         feed.begin(&Welcome {
             firmware: None,
             art_max: None,
+            screen_on: true,
         });
         assert!(
             feed.read().unwrap().is_some(),

@@ -156,6 +156,8 @@ pub fn hello(h: &Hello) -> Message {
 pub struct Welcome {
     pub firmware: Option<String>,
     pub art_max: Option<u32>,
+    /// The board's screen is lit. True for a board that doesn't say (older firmware).
+    pub screen_on: bool,
 }
 
 /// The board's answer to `hello`, or an `error` it sends later in a session.
@@ -172,6 +174,14 @@ pub enum Reply {
         code: String,
     },
     Unexpected(String),
+}
+
+/// The board's `screen` message: its screen went dark (`false`) or came back on.
+/// `None` for any other message, and for one that doesn't say which.
+pub fn screen_change(m: &Message) -> Option<bool> {
+    (m.kind == "screen")
+        .then(|| m.data.get("on").and_then(Value::as_bool))
+        .flatten()
 }
 
 /// `secrets` are scrubbed from every board string before it is clipped, so a token the board
@@ -191,6 +201,12 @@ pub fn classify_reply(m: &Message, secrets: &[&str]) -> Reply {
                 .get("art_max")
                 .and_then(Value::as_u64)
                 .and_then(|n| u32::try_from(n).ok()),
+            screen_on: m
+                .data
+                .get("screen")
+                .and_then(|s| s.get("on"))
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
         }),
         "error" => {
             let code = text("code", 40).unwrap_or_default();
@@ -210,7 +226,6 @@ pub fn classify_reply(m: &Message, secrets: &[&str]) -> Reply {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn debug_output_never_shows_the_token() {
@@ -305,6 +320,31 @@ mod tests {
     }
 
     #[test]
+    fn the_screen_is_read_from_welcome_and_from_screen() {
+        let on = |data: Value| {
+            let m = Message::new("welcome", data.as_object().unwrap().clone());
+            let Reply::Welcome(w) = classify_reply(&m, &[]) else {
+                panic!("a welcome")
+            };
+            w.screen_on
+        };
+        assert!(!on(json!({"screen": {"w": 800, "h": 480, "on": false}})));
+        assert!(on(json!({"screen": {"w": 800, "h": 480, "on": true}})));
+        // Not said, or not a bool: lit, so nothing is held back from a board that didn't ask.
+        assert!(on(json!({"screen": {"w": 800, "h": 480}})));
+        assert!(on(json!({"screen": {"on": 0}})) && on(json!({"screen": false})) && on(json!({})));
+
+        let screen = |kind: &str, data: Value| {
+            screen_change(&Message::new(kind, data.as_object().unwrap().clone()))
+        };
+        assert_eq!(screen("screen", json!({"on": false})), Some(false));
+        assert_eq!(screen("screen", json!({"on": true, "new": 1})), Some(true));
+        assert_eq!(screen("screen", json!({"on": "no"})), None);
+        assert_eq!(screen("screen", json!({})), None);
+        assert_eq!(screen("diag", json!({"on": false})), None);
+    }
+
+    #[test]
     fn replies_are_classified() {
         let w = Message::decode(
             r#"{"v":1,"type":"welcome","data":{"firmware":"0.2.8110","art_max":352}}"#,
@@ -314,7 +354,8 @@ mod tests {
             classify_reply(&w, &[]),
             Reply::Welcome(Welcome {
                 firmware: Some("0.2.8110".into()),
-                art_max: Some(352)
+                art_max: Some(352),
+                screen_on: true, // a board that doesn't say (before `welcome.screen.on`)
             })
         );
         let busy =

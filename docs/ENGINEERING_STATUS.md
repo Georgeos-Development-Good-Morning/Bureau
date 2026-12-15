@@ -37,8 +37,27 @@ board:
   not merged; would free ~10 KB of DIRAM).
 - The signed-update profile on hardware (docs/SECURITY.md, "Verified so far", lists the bench
   test).
+- The dark screen (#7, "The companion is told when the screen is dark" below): bytes a minute while
+  dark before and after, and the time from a wake-up touch to the fresh cover.
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
+
+## The companion is told when the screen is dark (2026-12-14, branch feat/screen-dark, #7)
+
+Not on the board yet: host tests, the simulator and the mock board only.
+
+- **Board:** `screen {"on"}` on each sleep and wake (`ui.c` → `hub_session_set_screen`), and
+  `welcome.screen.on`. Queued under the display lock and only for a session whose `welcome` is
+  queued: the sign-in waits for that lock, and a companion that hears `screen` first drops the
+  connection. Repeated with each `diag`, because a frame that can't be queued is lost silently.
+- **Companion:** `Policy::dark` is a feed's slowest pace while the screen is dark (`stats`, `media`:
+  2 s); such a feed, and no other, runs at once on waking, so a wake never spends a Transit or
+  GitHub request. The media feed keeps the latest cover until then. Boards that don't say are
+  treated as lit.
+- **Charts:** one `stats` message is one sample of "the last minute", so the board counts one that
+  comes about 2 s after the last as two (`ui_set_stats`).
+- `bureau-mock-board --dark-for N` starts dark; `feeds_mock_board.rs` runs the real feeds
+  against it.
 
 ## Board session and companion fixes (2026-12-14, merged into dev 2026-12-14)
 
