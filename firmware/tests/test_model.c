@@ -732,6 +732,19 @@ static void test_tap_bad_scene(void)
     CHECK(strcmp(ui_tap(0)->sent, "desk:bri:40") == 0 && ui_tap(0)->label[0] == 0);
 }
 
+// Each kind tells the pages with its own event. A new kind needs its line here too.
+static void test_each_kind_has_its_event(void)
+{
+    static const struct { int kind, ev; } WANT[] = {
+        {UI_PC_STATS, UI_EV_STATS},   {UI_PC_MEDIA, UI_EV_MEDIA},           {UI_PC_LYRICS, UI_EV_MEDIA},
+        {UI_PC_SHORTCUTS, UI_EV_SHORTCUTS}, {UI_PC_RESULT, UI_EV_RESULT},   {UI_PC_TRANSIT, UI_EV_TRANSIT},
+        {UI_PC_GITHUB, UI_EV_GITHUB}, {UI_PC_CLAUDE, UI_EV_CLAUDE},         {UI_PC_LIGHTS, UI_EV_LIGHTS},
+        {UI_PC_COUNTDOWNS, UI_EV_AGENDA},   {UI_PC_SITES, UI_EV_AGENDA},
+    };
+    CHECK(sizeof(WANT) / sizeof(WANT[0]) == UI_PC_COUNT);
+    for (int i = 0; i < UI_PC_COUNT; i++) CHECK(WANT[i].kind == i && ui_pc_event(i) == WANT[i].ev);
+}
+
 // ---- the computer goes away -------------------------------------------------------------------
 static void test_forget_pc(void)
 {
@@ -806,6 +819,7 @@ int main(void)
     test_group_taps();
     test_group_refusals();
     test_visibility_taps();
+    test_each_kind_has_its_event();
     test_forget_pc();
     printf("model tests passed (%d checks)\n", checks);
     return 0;

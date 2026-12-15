@@ -45,7 +45,7 @@ UI_SRCS="../main/ui.c ../main/ui_model.c ../main/ui_theme.c ../main/ui_comp.c ..
 # What the computer sends goes through the board's own parsers and message table.
 MSG_SRCS="../main/hub_messages.c ../main/hub_proto.c build/cJSON/cJSON.c"
 gcc $FLAGS -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers sim.c sim_net.c sim_board.c $UI_SRCS $MSG_SRCS ../main/shopping.c ../main/wifi_store.c build/fonts.o $LIB -lm -o build/sim$SUF
-echo "built: ./build/sim$SUF preview.ppm [en|fr] [state] [tab|apps]"
+echo "built: ./build/sim$SUF preview.ppm en [state] [view]"
 # SIM_ASAN=1: also build build/sim_asan with AddressSanitizer + UBSan (the UI sources only).
 if [ "${SIM_ASAN:-0}" = 1 ]; then
   gcc -O1 -g -fsanitize=address,undefined -fno-omit-frame-pointer $DEPTH_FLAG -DWIFI_STORE_HOST_TEST -DLV_CONF_INCLUDE_SIMPLE -I. -Istub -Ibuild/lvgl -Ibuild/cJSON -I../main \

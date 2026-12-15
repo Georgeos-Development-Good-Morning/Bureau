@@ -51,7 +51,7 @@ bool hub_token_equal(const char *got, const char *want)
 }
 
 // ---- the pause after a wrong token ----------------------------------------------------
-// See hub_server.h. A slot is in use only while its peer is paused.
+// See hub_auth_t in hub_proto.h. A slot is in use only while its peer is paused.
 
 bool hub_auth_paused(hub_auth_t *a, uint32_t addr, uint32_t now_ms)
 {

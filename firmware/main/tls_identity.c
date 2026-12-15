@@ -151,7 +151,7 @@ static bool load(void)
     return true;
 }
 
-// Written once per identity: at the first start, or after tls_identity_forget().
+// Written once per identity: at the first start, or after tls_identity_renew() and its restart.
 static bool save(void)
 {
     nvs_handle_t h;

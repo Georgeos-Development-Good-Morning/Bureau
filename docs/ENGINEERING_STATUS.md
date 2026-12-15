@@ -1485,7 +1485,7 @@ heap/PSRAM at runtime over hours, boot and reconnect time (see "Board tests owed
 
 ## Architectural decisions
 
-- Hybrid of the three concepts in `firmware/sim/concepts/`: Concept B's bento + dock,
+- Hybrid of three concepts (sources in git history, `firmware/sim/concepts/` before 2026-12-15): Concept B's bento + dock,
   Concept A's typographic restraint as the default theme, Concept C's load-reactive gauges.
 - Themes swap tokens and rebuild pages from the shared model (`g_ui`); pages never hold
   colours or strings across a rebuild.

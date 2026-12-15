@@ -92,7 +92,6 @@ void ui_chart_history(lv_obj_t *chart, lv_chart_series_t *ser, const uint8_t *hi
 enum {
     UI_BTN_PRIMARY,    // the one main action: accent fill
     UI_BTN_SECONDARY,  // TK.surface2 fill
-    UI_BTN_GHOST,      // no fill until pressed
 };
 // A round icon button (size >= UI_TAP). Returns the button; its label is ui_btn_label().
 lv_obj_t *ui_icon_btn(lv_obj_t *parent, const char *symbol, int size, int kind, lv_event_cb_t cb, void *user);

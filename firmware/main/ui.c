@@ -6,10 +6,11 @@
 // navigation in ui_nav.c, and each page in its own ui_<page>.c. See
 // ui_internal.h for how they fit together.
 //
-// Kept cheap to draw on the ESP32-S3: flat fills (no shadows, blur or opacity
-// layers), no scaled images, colour-only press feedback. Animations move or
-// recolour small objects; the page slide and the sheet are short and, like
-// every other animation, follow the Animations setting.
+// Kept cheap to draw on the ESP32-S3: flat fills, or a small still gradient on a
+// tile; no shadows or blur; covers arrive at the size they are shown; a press only
+// changes colour; what is drawn half transparent (an opacity layer) is small, like a
+// disabled row. Animations move or recolour small objects; the page slide and
+// the sheet are short. All of them follow the Animations setting.
 #include "ui.h"
 
 #include <stdio.h>
@@ -35,7 +36,6 @@ static ui_screen_t s_screen;
 static uint32_t s_accent_from, s_accent_to, s_accent_now;
 static int s_accent_mix = 256;  // 0-256: how far from s_accent_from to s_accent_to
 
-// ---- small shared helpers ---------------------------------------------------------------
 // ---- agents (the rules are in ui_agents.c; this is what shows them) ---------------------------
 static void wake_for_alert(void);
 
@@ -349,8 +349,6 @@ void ui_backlight_preview(int pct)
     s_bl_preview = pct < 0 ? -1 : pct;
     bl_apply(pct < 0);  // a slider being dragged follows the finger; letting go fades back
 }
-
-void ui_backlight_refresh(void) { bl_apply(true); }
 
 // While the screen is dark nothing is drawn: stats, covers and the clock still update the
 // objects, but with invalidation off nothing becomes dirty, so LVGL's refresh timer stays

@@ -196,8 +196,8 @@ static inline void settings_unpack(settings_t *s, uint64_t bits, int count)
     for (int i = 0; i < SET_COUNT && i < count; i++) s->on[i] = (bits >> i) & 1;
 }
 
-// A switch's state, from any task: a plain read of one byte the UI task writes, which cannot
-// tear on the ESP32 (a stale value for a moment is harmless to every reader).
+// A switch's state, from any task: an atomic read of one byte the UI task writes (a stale value
+// for a moment is harmless to every reader).
 bool settings_on(int key);
 
 // Defaults, then whatever was saved.

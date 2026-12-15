@@ -66,7 +66,7 @@ static void lock(void) { xSemaphoreTake(s_mx, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mx); }
 
 // ---- events ----------------------------------------------------------------------------------
-// Each SNTP sync also sets the battery-backed clock, which board_init() reads at the next boot.
+// Each SNTP sync also sets the clock chip of a board that has one (board_caps.h); this one doesn't.
 static void on_time_sync(struct timeval *tv)
 {
     if (tv && board_rtc_set(tv->tv_sec)) ESP_LOGI(TAG, "RTC set from SNTP");
@@ -468,8 +468,6 @@ void net_start(void)
 }
 
 bool net_connected(void) { return s_connected; }
-
-bool net_time_valid(void) { return time(NULL) > 1700000000; }
 
 void net_ip_copy(char *out, size_t cap)
 {

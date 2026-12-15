@@ -20,7 +20,6 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
-#include "net.h"
 #endif
 
 #define RAIL_W   232
@@ -714,7 +713,7 @@ static lv_obj_t *section_build(int sec)
         lv_obj_t *url = info_row(g2, "Shopping list", "http://" CONFIG_BUREAU_HOSTNAME ".local");
         ui_text_color(url, TK.accent);
 #endif
-        note(p, "Language and shortcuts are set in the Bureau app on your computer.");
+        note(p, "Shortcuts are set in the Bureau app on your computer.");
         about_refresh();
         break;
     }
@@ -808,6 +807,18 @@ int ui_settings_rail_y(const char *key)
     return -1;
 }
 
+const char *ui_settings_unplaced(void)
+{
+    static const int SEC[] = {[SETS_LOOK] = SEC_LOOK,   [SETS_HOME] = SEC_HOME, [SETS_APPS] = SEC_APPS,
+                              [SETS_DISPLAY] = SEC_DISPLAY, [SETS_SOUND] = SEC_SOUND, [SETS_COMPUTER] = SEC_PC};
+    for (int i = 0; i < SET_COUNT; i++) {
+        // One without a name has a control of its own (theme, do not disturb, keyboard) or its
+        // page is not in this build.
+        if (SEC[SETTINGS_INFO[i].section] == s_sec && s_page[s_sec] && !s_row[i] && name_of(i)[0]) return name_of(i);
+    }
+    return NULL;
+}
+
 static void build(lv_obj_t *body)
 {
     memset(s_switch, 0, sizeof(s_switch));
@@ -872,6 +883,7 @@ static void event(int ev)
         s_sound_test = NULL;
         s_dnd_seg = NULL;
         s_standby_after = s_morning_from = s_morning_to = NULL;
+        memset(s_page, 0, sizeof(s_page));
         memset(s_row, 0, sizeof(s_row));
         memset(s_switch, 0, sizeof(s_switch));
         s_about_ip = s_about_pc = s_about_pc_dot = NULL;

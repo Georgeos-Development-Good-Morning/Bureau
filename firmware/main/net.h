@@ -17,7 +17,6 @@
 // networks go on being tried behind it until someone touches it.
 void net_start(void);
 bool net_connected(void);
-bool net_time_valid(void);
 #define NET_IP_LEN 16
 void net_ip_copy(char *out, size_t cap);
 const char *net_ip(void);  // UI snapshot, call only under the display lock

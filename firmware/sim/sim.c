@@ -347,7 +347,7 @@ int main(int argc,char**argv){
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }
   // BUREAU_ASK=plain|older|github shows the "Allow?" question for a firmware update (BUREAU_ASK_WAIT=ms lets time pass).
   if(getenv("BUREAU_ASK")){ const char *a=getenv("BUREAU_ASK"); bool gh=!strcmp(a,"github");
-    ui_update_ask("DESKTOP-PC", gh?"1.4.0":"1.4.0", !strcmp(a,"older"), gh, NULL); run(getenv("BUREAU_ASK_WAIT")?atoi(getenv("BUREAU_ASK_WAIT")):20); }
+    ui_update_ask("DESKTOP-PC", "1.4.0", !strcmp(a,"older"), gh, NULL); run(getenv("BUREAU_ASK_WAIT")?atoi(getenv("BUREAU_ASK_WAIT")):20); }
   if(!strcmp(st,"watch")){  // stay on this tab and record 8 seconds
     char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
     if(getenv("BUREAU_NEXT")){  // a new track after 2 s, then pause after 5 s
@@ -365,5 +365,6 @@ int main(int argc,char**argv){
     }
     return 0;
   }
+  const char *lost=ui_settings_unplaced(); if(lost){ fprintf(stderr,"the switch \"%s\" has no row in its Settings section (section_build)\n",lost); return 2; }
   dump(argv[1]);
   return 0;}

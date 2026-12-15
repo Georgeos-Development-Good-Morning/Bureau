@@ -534,7 +534,7 @@ static void system_refresh(void)
         ui_arc_set(s_ring[i], pct[i] < 0 ? 0 : (int)(pct[i] + 0.5f));
         char buf[16];
         if (pct[i] >= 0) snprintf(buf, sizeof(buf), "%d%%", (int)(pct[i] + 0.5f) > 100 ? 100 : (int)(pct[i] + 0.5f));
-        ui_value_text(s_ring_val[i], pct[i] >= 0 ? buf : NULL, TK.fill_tiles ? c : c);
+        ui_value_text(s_ring_val[i], pct[i] >= 0 ? buf : NULL, c);
         set_text(s_ring_name[i], name[i]);
         lv_obj_set_y(s_ring_val[i], top + i * step);
         lv_obj_set_y(s_ring_name[i], top + i * step + 23);

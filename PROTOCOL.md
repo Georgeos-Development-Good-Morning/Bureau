@@ -803,8 +803,8 @@ The answer to a right `pair` code:
 
 - `token`: 32 random bytes from the board's hardware RNG (`esp_fill_random`), as
   64 lower-case hex digits. The board keeps it in its flash (NVS); the companion
-  keeps it in the OS keychain. It is sent once, in the clear, like every message
-  here (see docs/SECURITY.md).
+  keeps it in the OS keychain. It is sent once, and only over TLS (`pair` on any
+  other connection gets `tls_required`; see docs/SECURITY.md).
 - `board.name`: the board's mDNS hostname.
 
 ### `error`
@@ -1025,16 +1025,20 @@ Fetched with
 
 | Answer | When |
 |---|---|
-| `403 switched off (Settings > Computer)` | the switch is off (checked first) |
+| `403 this needs a secure connection (https on port 443): …` | on port 80 (checked first) |
+| `403 switched off (Settings > Computer)` | the switch is off |
 | `403 not from a web page` | `Host` isn't the board's (as under "Host header"), or `Origin` doesn't match the scheme, host and effective port of the request |
 | `403 pair a computer first` | no computer is paired (the menuconfig default token doesn't count) |
 | `401 bad token` | missing or wrong token; a wrong one starts the same 1 s pause as under `/update` |
+| `403 screen is showing sensitive input` | `/debug/screenshot` while a Wi-Fi password or a pairing code is on the screen |
 
 `GET /debug/screenshot` answers `image/bmp`, chunked: 800 x 480, 16 bits per pixel RGB565
 (`BI_BITFIELDS`, masks `F800 07E0 001F`), top-down rows (negative height), 66 bytes of header
 and then the 768,000 bytes of the panel's frame buffer, 8 rows at a time, each chunk copied
 under the display lock. Nothing is copied to a second full-size buffer. A screen that is
-animating can show a seam between chunks. It shows everything on the screen.
+animating can show a seam between chunks. It shows everything on the screen,
+except that a screen with a Wi-Fi password or a pairing code is refused (one that opens
+mid-picture ends the answer early).
 
 `GET /debug/perf` answers `application/json`: the numbers of `diag` (`firmware`, `uptime_s`,
 `heap`, `reset_reason`, `httpd_stack_free`, `lv_objects`, `rssi`) plus
