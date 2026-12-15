@@ -175,8 +175,20 @@ _Avoid_: artwork, thumbnail, image
 A family of lights reached in the same way (Govee over the network, Govee over Bluetooth, an Apple Home shortcut).
 _Avoid_: light type, vendor, backend
 
+**Light reading**:
+What the companion knows of one light now, typed (`light_reading.rs`): its state with how fresh it is (online, searching or unreachable, one rule with each light kind's own times) and what it can be asked. A group's is worked out from its members'. Only its one writer turns it into the board's JSON.
+_Avoid_: light state, status map, describe
+
+**Reconnect**:
+What the Runtime remembers between sessions and decides when one ends (`bureau-runtime/src/reconnect.rs`): the status to show, what to log (the same news once), how long to wait, and whether to yield to another companion. No sockets or clock, so whole sequences are tests; the backoff table is `next_step` in `bureau-core`.
+_Avoid_: retry loop, backoff (the waiting part only)
+
+**Internet door**:
+The one way to one kind of internet host (releases, a service, a calendar, a watched site): it refuses what is not its own before anything is sent and sets which redirects are followed. The request itself is the shared HTTP exchange (`http_exchange.rs`: client, deadline, size cap, error words); the watched sites keep their own, as each hop is judged by address. Never the board's, which is the Board link.
+_Avoid_: HTTP client, fetcher, API wrapper
+
 **Section reader**:
-The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it.
+The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`, `[[shortcuts]]`, `[claude]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it.
 _Avoid_: config parser, loader, `from_table`
 
 **Note**:

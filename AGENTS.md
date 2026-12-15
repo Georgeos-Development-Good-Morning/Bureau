@@ -56,7 +56,10 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 - A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
   positional) and its place in `section_build` (`ui_settings.c`); a test pins older positions.
 - A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
-  `hub_server.c`. A new kind of light: a `LightKind` in `bureau-providers/src/lights.rs`.
+  `hub_server.c`. A new kind of light: a `LightKind` in `bureau-providers/src/lights.rs`,
+  which answers with a typed `Description` (`light_reading.rs` alone writes the board's JSON).
+- A new internet host: a door in `bureau-runtime` that refuses every other address, over
+  `http_exchange::HttpExchange`, with its row in `bureau-core/tests/unverified_tls_only_in_peek.rs`.
 - Reaching the board (Rust): through the Board link (`bureau-core/src/link.rs`), which re-reads
   the token and certificate and names the failure; a new reason the companion stops or can't sign
   in: a `Status`/`Stopped` of `bureau-runtime`, shown by the programs, never printed by it.

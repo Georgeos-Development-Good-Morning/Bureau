@@ -42,6 +42,33 @@ board:
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
 
+## Architecture pass 5, companion half (2026-12-15, branch refactor/pass5-companion)
+
+Not run against the board: Linux tests and the tray app's Windows cross-check only. What the board
+is sent has not changed (the lights' JSON is pinned by tests that passed on the old code first).
+Newest first:
+
+- **Tray commands.** `Ctx::new` builds what the window's commands need, the same for the app and the
+  tests; its gates and caches are private, and the two 30 s keychain caches are one `Expiring`.
+- **`FakeReleases`** (bureau-core's `testing` feature) replaces six hand-built fake GitHubs in the
+  update tests. `installer/build.sh` now also refuses a shipped program with `testing` on.
+- **One HTTP exchange** behind the GitHub, services and calendar doors (`http_exchange.rs`). Each
+  door keeps its allow-list, redirect policy and error words. The client is private there, and the
+  TLS allow-list counts `HttpExchange` in every file that holds one. The calendar door can now also
+  be asked from a plain thread, like the others.
+- **Reconnect module.** Fixed: after a credentials failure, the same other companion found on the
+  board again was logged as old news (at debug level).
+- **Typed light readings**, one freshness rule and one writer of the board's JSON (lights, groups).
+- **Section readers for `[[shortcuts]]` and `[claude]`.** Fixed: the settings window listed
+  shortcuts the board never gets (20 against 14 for one file). It now shows why each is left out,
+  and `bureau doctor` says so too, naming the shortcut and never its target. A bad `flash_on` or
+  `flash_lights` gets a note.
+- **`govee-scan --add`** recognises a light already set up whatever way its address is written, and
+  over the other link. Its limit is the board's 6 cards, not 6 `[[lights]]`: grouped and hidden
+  lights take no card of their own.
+- **Lights layout.** Fixed: a light hidden on the board while the window saved its layout was shown
+  again. The check that the layout is still the one the window loaded is now inside the config edit.
+
 ## Token totals in the Rust companion (2026-12-14, branch feat/token-totals)
 
 `[claude] token_stats` did nothing since the Python companion went: `claude_tracker/tokens.rs` is
