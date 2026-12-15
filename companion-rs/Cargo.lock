@@ -199,7 +199,6 @@ dependencies = [
  "toml",
  "tracing",
  "windows",
- "windows-registry",
  "winresource",
 ]
 

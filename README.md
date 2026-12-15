@@ -398,9 +398,7 @@ companion-rs/installer/build.sh        # in WSL: target/installer/Bureau-Setup-<
 ```
 
 The installer adds a Start-menu entry and an optional login item; uninstalling removes them and
-leaves `%APPDATA%\bureau` (your config and pairing) alone. An installed Python app (the companion
-before M4) is migrated: the installer keeps a copy for rollback, removes it, and your config,
-pairing and keychain entries carry on unchanged (`companion-rs/installer/README.md`).
+leaves `%APPDATA%\bureau` (your config and pairing) alone.
 
 For development, build and run the command line from `companion-rs/` (on Windows use WSL for
 `cargo`: antivirus tends to block build-script programs):

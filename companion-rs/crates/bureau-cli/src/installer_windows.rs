@@ -1,14 +1,11 @@
-//! The Windows side of the installer helpers: the per-user registry, closing a running tray by
-//! its window and its program, running the Inno uninstaller, and a shortcut that carries an
-//! AppUserModelID. Each is a small function; the decisions are in `bureau_core::migrate`.
+//! The Windows side of the installer helpers: closing a running tray by its window and its
+//! program, and a shortcut that carries an AppUserModelID.
 
 use std::io;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use bureau_core::migrate::{
-    AppStopper, INNO_UNINSTALL_KEY, Registry, StopResult, Uninstaller, same_path,
-};
+use bureau_core::installed::{AppStopper, StopResult, same_path};
 use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, PROPERTYKEY, WAIT_OBJECT_0};
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
@@ -27,108 +24,6 @@ use windows::core::{BOOL, Interface, PCWSTR, PWSTR};
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-// ---- Registry ------------------------------------------------------------------------------
-
-/// HKCU through Microsoft's `windows-registry` crate. With a prefix every key is read and
-/// written under `<prefix>\<key>` instead, so tests use `Software\BureauTest\...` and never the
-/// real keys.
-#[derive(Clone)]
-pub struct HkcuRegistry {
-    prefix: Option<String>,
-}
-
-const TEST_ROOT: &str = r"Software\BureauTest\";
-
-impl HkcuRegistry {
-    pub fn system() -> Self {
-        Self { prefix: None }
-    }
-
-    pub fn under_test_root(sub: &str) -> Self {
-        assert!(!sub.is_empty() && !sub.contains(".."), "a plain name");
-        Self {
-            prefix: Some(format!("{TEST_ROOT}{sub}")),
-        }
-    }
-
-    fn path(&self, key: &str) -> String {
-        match &self.prefix {
-            Some(p) => format!("{p}\\{key}"),
-            None => key.to_string(),
-        }
-    }
-
-    /// Removes everything a test made.
-    pub fn remove_test_tree(&self) {
-        if let Some(p) = self.prefix.as_ref().filter(|p| p.starts_with(TEST_ROOT)) {
-            let _ = windows_registry::CURRENT_USER.remove_tree(p);
-        }
-    }
-}
-
-// `windows-registry` has its own copy of the error type, so these are macros over any of them.
-macro_rules! not_found {
-    ($e:expr) => {{
-        // ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND as HRESULTs.
-        let code = $e.code().0 as u32;
-        code == 0x8007_0002 || code == 0x8007_0003
-    }};
-}
-
-macro_rules! reg_err {
-    ($e:expr) => {
-        io::Error::other($e.to_string())
-    };
-}
-
-impl Registry for HkcuRegistry {
-    fn read(&self, key: &str, name: &str) -> Option<String> {
-        let key = windows_registry::CURRENT_USER.open(self.path(key)).ok()?;
-        key.get_string(name).ok()
-    }
-
-    fn write(&mut self, key: &str, name: &str, value: &str) -> io::Result<()> {
-        let key = windows_registry::CURRENT_USER
-            .create(self.path(key))
-            .map_err(|e| reg_err!(e))?;
-        key.set_string(name, value).map_err(|e| reg_err!(e))
-    }
-
-    fn delete_value(&mut self, key: &str, name: &str) -> io::Result<()> {
-        let Ok(key) = windows_registry::CURRENT_USER
-            .options()
-            .write()
-            .open(self.path(key))
-        else {
-            return Ok(());
-        };
-        match key.remove_value(name) {
-            Err(e) if !not_found!(e) => Err(reg_err!(e)),
-            _ => Ok(()),
-        }
-    }
-
-    fn delete_key(&mut self, key: &str) -> io::Result<()> {
-        match windows_registry::CURRENT_USER.remove_tree(self.path(key)) {
-            Err(e) if !not_found!(e) => Err(reg_err!(e)),
-            _ => Ok(()),
-        }
-    }
-
-    fn values(&self, key: &str) -> Vec<(String, String)> {
-        let Ok(key) = windows_registry::CURRENT_USER.open(self.path(key)) else {
-            return Vec::new();
-        };
-        let Ok(values) = key.values() else {
-            return Vec::new();
-        };
-        // Only string values come back (the typed read fails for the others).
-        values
-            .filter_map(|(name, _)| key.get_string(&name).ok().map(|v| (name, v)))
-            .collect()
-    }
 }
 
 // ---- Closing a running tray ----------------------------------------------------------------
@@ -214,8 +109,8 @@ unsafe extern "system" fn visit(hwnd: HWND, lparam: LPARAM) -> BOOL {
 /// Closes the tray of one exe: finds top-level windows with `title` (and `class`, when given)
 /// owned by a process whose image is `exe`, sends them `WM_CLOSE` and waits for that process to
 /// end. A window of the same title that belongs to any other program is left alone. The class
-/// is only checked when given: the installer does not give it, because the Python tray's
-/// class differs from the Rust tray's, and the program path is what identifies either.
+/// is only checked when given (the installer does not give it): the program path is what
+/// identifies the app.
 pub struct WindowStopper {
     pub title: String,
     pub class: Option<String>,
@@ -250,48 +145,6 @@ impl AppStopper for WindowStopper {
             }
         }
         StopResult::Stopped
-    }
-}
-
-// ---- The Inno uninstaller ------------------------------------------------------------------
-
-/// Runs `unins000.exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART` and then waits until the
-/// uninstall entry is gone from the registry: Inno's uninstaller hands its work to a copy of
-/// itself, so the process ending is not the end of the uninstall.
-pub struct InnoUninstaller {
-    pub registry: HkcuRegistry,
-    pub wait: Duration,
-}
-
-impl Uninstaller for InnoUninstaller {
-    fn run(&self, uninstaller: &Path) -> io::Result<i32> {
-        // No shell, fixed arguments, the path was checked to be a `unins*.exe` in the install
-        // folder by `migrate::detect`.
-        let status = std::process::Command::new(uninstaller)
-            .args(["/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"])
-            .status()?;
-        let code = status.code().unwrap_or(-1);
-        if code != 0 {
-            return Ok(code);
-        }
-        let deadline = Instant::now() + self.wait;
-        while self
-            .registry
-            .read(INNO_UNINSTALL_KEY, "UninstallString")
-            .is_some()
-        {
-            if Instant::now() >= deadline {
-                return Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    format!(
-                        "the uninstall didn't finish within {} s",
-                        self.wait.as_secs()
-                    ),
-                ));
-            }
-            std::thread::sleep(Duration::from_millis(500));
-        }
-        Ok(0)
     }
 }
 
