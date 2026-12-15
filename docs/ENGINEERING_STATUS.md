@@ -42,6 +42,31 @@ board:
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
 
+## Audit fixes, companion half (2026-12-15, branch fix/audit-companion)
+
+Not run against the board, GitHub or a light: Linux tests and the tray app's Windows cross-check
+only (its own tests, `lifecycle.rs` among them, run in CI or from Windows).
+
+- **Firmware offers dropped.** The settings window, example config and README promised them; nothing
+  made them. `updates.firmware`, `interval_h`, `companion` and `signing_pubkey` are no longer
+  documented; a config that has them still loads. `bureau check-update` stays. The verified
+  download (`updates::download_image`, `VerifiedImage`, the remembered "Not now") had no caller and
+  was last in 988a5e3, for whoever builds the offer. `firmware_signature.rs` is kept, with no
+  caller but its tests.
+- **Agent sessions.** One that waits for the person (permission, question, next prompt) stays 8
+  hours, any other 30 minutes. `claude-setup --remove` no longer stops omp's reports.
+- **Settings window.** The Board page keeps what is being typed and saves host and port together;
+  a load error shows on every page; saving one key keeps the others typed.
+- **`self-update`** clears the staging folders earlier updates left (a day old, its own only) and
+  explains a refused install folder (exit code 4).
+- **Fixed:** a pause during a restart was undone; the first toggle of a Bluetooth light that was on
+  turned it on again; a yearly 29 February was a year off on 1 March; GitHub's secondary rate limit
+  went unnoticed (its text was dropped with the body of the 403).
+- **Texts** named commands that never existed in Rust (`set-token`, `set-github-token`...). A test
+  in `bureau-cli/src/main.rs` checks every `bureau <command>` the sources name.
+- `[board] port` is no longer read. Dead code removed (GitHub's CI-only reading, STM's language,
+  the `tauri-gnu` spike but its findings).
+
 ## Architecture pass 5, firmware (2026-12-15, merged into dev 2026-12-15)
 
 Host tests, the simulator and an ESP-IDF build only; nothing here has run on the board.
