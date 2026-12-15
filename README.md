@@ -262,9 +262,13 @@ each marked with its tool (Claude, omp): **Needs approval**, **Has a question**,
 pops up once as a toast (Settings > Apps > Agents > Alerts turns that off) and
 puts a tile and a status line on Home, and a line on Standby. The board only
 shows state: it can't approve or answer anything. The config section, capability and
-message are still called `claude`. Usage comes from omp when it is installed and signed in to
-a Claude plan (`omp usage`, read every 2 minutes; only the percentages and reset times, never
-the account), or from Claude Code's status line; `[claude] omp_usage = false` turns omp's off.
+message are still called `claude`. Usage comes from Claude Code's status line, and, when you
+use Claude through T3 Code (which draws no status line), from the
+`rate_limit_event` lines T3 logs in `~/.t3/userdata/logs/provider/` (the tail of the newest
+few logs, read every 30 s; only the two windows' percentages and reset times). The newer
+reading wins. `[claude] usage_from_t3 = false` turns T3's off; `t3_logs = "..."` names another
+folder. That log is T3's own, not a documented format: a reading that doesn't parse leaves
+usage unknown ("—"), never 0. The weekly limit for one model is not read from either yet.
 
 **Pace, tokens and Show.**
 - Under each plan bar the board says where it is heading, worked out on the computer from the
@@ -312,7 +316,8 @@ Privacy: the hooks write small files into a private folder next to
 `config.toml`; nothing listens on the network. Only the event name, a short
 session id, the project folder's name, the tool name of a permission request
 and the usage numbers are kept. Prompts, commands, file contents and
-transcripts are never stored or sent. Plan usage only appears on Pro/Max
+transcripts are never stored or sent. T3 Code's logs hold whole conversations: Bureau parses
+only their `rate_limit_event` lines and keeps only the usage numbers. Plan usage only appears on Pro/Max
 plans, after a session's first reply; until then it shows "—".
 
 On Windows, Claude Code runs hooks with Git Bash, or PowerShell when Git Bash

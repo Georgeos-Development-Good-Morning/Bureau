@@ -130,6 +130,7 @@ icon = "lock"
 # enabled = true
 # done_delay_s = 30       # a finished turn flashes the lights only if it still waits after this long
 # token_stats = true      # token totals on the Agents page, counted from ~/.claude/projects (counts only)
+# usage_from_t3 = false   # plan usage is also read from T3 Code's logs (~/.t3/userdata/logs/provider); on by default
 
 # Synced lyrics on the Music page (off by default). Turning this on sends the artist, title,
 # album and length of what is playing to lrclib.net (https://lrclib.net), which has the lyrics;

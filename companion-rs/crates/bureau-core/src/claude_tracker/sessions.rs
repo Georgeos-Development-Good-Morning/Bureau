@@ -165,11 +165,8 @@ impl Tracker {
                     .filter(|(k, _)| k != MODEL_WINDOW)
                     .cloned()
                     .collect();
-                if !plan.is_empty() && ts >= self.usage_ts {
-                    self.check_usage_alert(&plan, ts);
-                    self.note_history(&plan, ts);
-                    self.usage = plan;
-                    self.usage_ts = ts;
+                if ts >= self.usage_ts {
+                    self.take_usage(plan, ts);
                 }
             }
             if let Some(s) = sid.as_ref().and_then(|id| self.sessions.get_mut(id)) {
