@@ -185,6 +185,42 @@ static void test_retry(void)
     for (size_t i = 0; i < N(cases); i++) CHECK(ota_retry_wait_s(cases[i].up_s) == cases[i].wait_s);
 }
 
+// A new firmware is kept only with a working UI: before, one whose screen hung was kept for good.
+static void test_confirm(void)
+{
+    ota_health_t h = {.up_s = OTA_CONFIRM_AFTER_S, .ui_beat_s = OTA_CONFIRM_AFTER_S - 1, .connected = true, .serving = true};
+    CHECK(ota_confirm_ok(&h));
+    h.up_s--;
+    CHECK(!ota_confirm_ok(&h));  // too soon
+    h.up_s++;
+    h.connected = false;
+    CHECK(!ota_confirm_ok(&h));
+    h.connected = true;
+    h.serving = false;
+    CHECK(!ota_confirm_ok(&h));
+    h.serving = true;
+    // The UI beat until second 20, then hung: never kept, however long it runs.
+    h.ui_beat_s = 20;
+    static const uint32_t later[] = {30, 60, 3600, 4294967, 4294967 + 20, 4294967 + 25, 400000000};
+    for (size_t i = 0; i < N(later); i++) {
+        h.up_s = later[i];
+        CHECK(!ota_confirm_ok(&h));
+    }
+    h.ui_beat_s = 0;  // it never started
+    h.up_s = 31;
+    CHECK(!ota_confirm_ok(&h));
+    // A UI busy for a moment is only confirmed later: the next beat is enough.
+    h.up_s = 100;
+    h.ui_beat_s = 94;
+    CHECK(!ota_confirm_ok(&h));
+    h.ui_beat_s = 100;
+    CHECK(ota_confirm_ok(&h));
+
+    CHECK(!ota_ui_alive(3, 0) && ota_ui_alive(3, 3));
+    CHECK(ota_ui_alive(50 + OTA_UI_ALIVE_S, 50) && !ota_ui_alive(51 + OTA_UI_ALIVE_S, 50));
+    CHECK(ota_ui_alive(1, 0xFFFFFFFEu) && !ota_ui_alive(10, 0xFFFFFFFEu));  // over the clock's wrap
+}
+
 int main(void)
 {
     test_admit();
@@ -192,6 +228,7 @@ int main(void)
     test_image();
     test_digest();
     test_retry();
+    test_confirm();
     printf("test_ota_check: %d checks passed\n", checks);
     return 0;
 }

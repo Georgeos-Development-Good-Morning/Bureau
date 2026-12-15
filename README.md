@@ -691,7 +691,7 @@ bureau update firmware/build/bureau.bin
 ```
 
 The screen shows progress and the board restarts. The new image is only
-confirmed after it gets back on Wi-Fi and runs for 30 seconds; otherwise the
+confirmed after it gets back on Wi-Fi and runs for 30 seconds with its screen working; otherwise the
 board returns to the previous one at its next restart. Updates need a paired
 computer or a menuconfig token.
 

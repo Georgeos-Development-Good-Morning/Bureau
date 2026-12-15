@@ -76,6 +76,23 @@ const char *ota_image_check(const uint8_t *img, size_t len, const char *my_proje
 // NULL when it matches or none was named, else why not.
 const char *ota_digest_check(const uint8_t digest[32], const oc_grant_t *grant);
 
+// What the board knows of itself while a new firmware is on trial. Seconds since start-up: a
+// 32-bit millisecond clock would come round after 49.7 days and make a UI hung that long look alive.
+typedef struct {
+    uint32_t up_s;
+    uint32_t ui_beat_s;  // when LVGL's timers last ran (display_ui_beat_s); 0: never
+    bool connected;      // on Wi-Fi
+    bool serving;        // the web server is up
+} ota_health_t;
+
+#define OTA_UI_ALIVE_S 5  // the UI beats every second, dark or lit; building a page takes less than this
+
+// Have LVGL's timers run lately?
+bool ota_ui_alive(uint32_t now_s, uint32_t beat_s);
+// May the firmware on trial be kept? It ran long enough, another update could be sent to it, and
+// its screen works now. False only means "not yet": nothing is rolled back for it.
+bool ota_confirm_ok(const ota_health_t *h);
+
 // After esp_ota_begin() refused because the running firmware is still on trial: seconds to wait
 // before trying again, from the time since start-up.
 int ota_retry_wait_s(int64_t up_s);
