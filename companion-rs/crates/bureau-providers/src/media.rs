@@ -207,11 +207,33 @@ impl MediaSent {
     }
 }
 
+/// The two threads that ask the player (what is playing, its cover). Each session has a
+/// `MediaFeed` of its own over the same reads, so a player that hangs holds these two, however
+/// often the board reconnects.
+#[derive(Clone)]
+pub struct MediaReads {
+    now: Arc<Mutex<Poller<NowPlaying>>>,
+    art: Arc<Mutex<Poller<Option<Vec<u8>>>>>,
+}
+
+impl MediaReads {
+    pub fn new(provider: Arc<dyn MediaProvider>) -> Self {
+        let (p1, p2) = (provider.clone(), provider);
+        Self {
+            now: Arc::new(Mutex::new(Poller::new("media", move || p1.now_playing()))),
+            art: Arc::new(Mutex::new(Poller::new("media cover", move || p2.artwork()))),
+        }
+    }
+}
+
+fn locked<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Now playing, sent when it changes, with the track's cover after it.
 pub struct MediaFeed {
     caps: Vec<&'static str>,
-    now: Poller<NowPlaying>,
-    art: Poller<Option<Vec<u8>>>,
+    reads: MediaReads,
     cover: Cover,
     state: MediaState,
     /// A cover to send: after this round, or once the board's screen is lit again.
@@ -271,11 +293,9 @@ impl MediaFeed {
         if caps.contains(&"media") {
             caps.push("media.art"); // the image decoder is built in: art is always possible
         }
-        let (p1, p2) = (provider.clone(), provider);
         Self {
             caps,
-            now: Poller::new("media", move || p1.now_playing()),
-            art: Poller::new("media cover", move || p2.artwork()),
+            reads: MediaReads::new(provider),
             cover: Cover::new(signal),
             state,
             frame: None,
@@ -292,6 +312,12 @@ impl MediaFeed {
     /// Publishes what the board was given to `shared` (the lyrics feed's view of the track).
     pub fn with_sent(mut self, shared: MediaSent) -> Self {
         self.shared = shared;
+        self
+    }
+
+    /// Asks the player through `reads` (the integration's) instead of threads of its own.
+    pub fn reading_through(mut self, reads: MediaReads) -> Self {
+        self.reads = reads;
         self
     }
 
@@ -326,8 +352,8 @@ impl Feed for MediaFeed {
     }
     fn end(&mut self) {
         // No session: the player is not asked, the cover and the player's thread are let go.
-        self.now.pause();
-        self.art.pause();
+        locked(&self.reads.now).pause();
+        locked(&self.reads.art).pause();
         self.shared.set(None);
     }
     fn capabilities(&self) -> Vec<&'static str> {
@@ -346,7 +372,7 @@ impl Feed for MediaFeed {
     fn read(&mut self) -> Result<Option<Payload>, String> {
         self.read_now = None;
         self.held_back = false;
-        let np = self.now.poll(MEDIA_TIMEOUT)?;
+        let np = locked(&self.reads.now).poll(MEDIA_TIMEOUT)?;
         // `position_s: 0` is sent (Python leaves a zero position out): a deliberate change, the
         // board shows 0:00 for a track that has just begun instead of an unknown position.
         let mut payload = np.to_payload();
@@ -366,14 +392,15 @@ impl Feed for MediaFeed {
             playing: np.playing,
             at: Instant::now(),
         });
-        let (art, art_timeout) = (&mut self.art, self.art_timeout);
+        let (art, art_timeout) = (&self.reads.art, self.art_timeout);
         let frame = self.cover.frame(
             np.title.as_deref(),
             np.artist.as_deref(),
             Instant::now(),
             || {
                 // `poll_fresh`: a cover that came in late for the previous track is not this one's.
-                art.poll_fresh(art_timeout)
+                locked(art)
+                    .poll_fresh(art_timeout)
                     .ok()
                     .flatten()
                     .filter(|b| b.len() <= art::MAX_COVER_BYTES)
@@ -686,12 +713,12 @@ mod tests {
         };
         f.begin(&welcome);
         assert!(f.read().unwrap().is_some());
-        assert!(f.now.is_running());
+        assert!(locked(&f.reads.now).is_running());
         f.end();
-        assert!(!f.now.is_running() && !f.art.is_running());
+        assert!(!locked(&f.reads.now).is_running() && !locked(&f.reads.art).is_running());
         f.begin(&welcome);
         assert!(f.read().unwrap().is_some(), "a new session starts afresh");
-        assert!(f.now.is_running());
+        assert!(locked(&f.reads.now).is_running());
     }
 
     #[test]

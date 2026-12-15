@@ -14,7 +14,7 @@ use std::sync::Arc;
 use bureau_core::board_info::DiagWriter;
 use bureau_core::config::Config;
 use bureau_core::cover::CoverSignal;
-use bureau_core::feed::FeedSet;
+use bureau_core::feed::{FeedSet, Turns};
 use bureau_core::session::Extras;
 use bureau_core::throttle::WarnBudget;
 use bureau_providers::StatsFeed;
@@ -61,6 +61,8 @@ pub struct Assembly {
     /// Keeps the board's last `diag` in `board-diag.json` (`bureau board-info` reads it). One for
     /// the life of the program, so its "not again within 30 s" memory spans reconnects.
     diag: Arc<DiagWriter>,
+    /// The feeds' turns: a read that hangs in one session is waited for in the next.
+    turns: Turns,
 }
 
 impl Assembly {
@@ -122,6 +124,7 @@ impl Assembly {
             handler_warnings: Arc::default(),
             bad_messages: Arc::default(),
             diag: Arc::new(DiagWriter::new(dir)),
+            turns: Turns::default(),
         }
     }
 
@@ -161,7 +164,8 @@ impl Assembly {
             .map(|s| s as &dyn Integration)
             .chain(self.integrations.iter().map(|i| i.as_ref()))
             .collect();
-        let feeds = FeedSet::with_refreshers(list.iter().flat_map(|i| i.feeds()).collect());
+        let feeds = FeedSet::with_refreshers(list.iter().flat_map(|i| i.feeds()).collect())
+            .taking_turns(self.turns.clone());
         let extra_caps = list.iter().flat_map(|i| i.capabilities()).collect();
         let config = list.iter().find_map(|i| i.config());
         let diag = self.diag.clone();

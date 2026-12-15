@@ -39,14 +39,26 @@ fn ensure_com() {
     });
 }
 
+/// The default output's volume, asked for every time (the person may change the output). The
+/// enumerator is kept for the thread: the media poller comes here every second, and only a call
+/// that failed is a reason to make another.
 fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
+    thread_local! {
+        static DEVICES: std::cell::RefCell<Option<IMMDeviceEnumerator>> =
+            const { std::cell::RefCell::new(None) };
+    }
     ensure_com();
+    let kept = DEVICES.take();
     // SAFETY: COM calls on interfaces we own; the out pointers are filled by the callee.
     unsafe {
-        let enumerator: IMMDeviceEnumerator =
-            CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-        let device = enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
-        device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)
+        let devices: IMMDeviceEnumerator = match kept {
+            Some(d) => d,
+            None => CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?,
+        };
+        let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+        let volume = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?;
+        DEVICES.set(Some(devices));
+        Ok(volume)
     }
 }
 
