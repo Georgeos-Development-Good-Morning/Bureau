@@ -265,9 +265,10 @@ fn spelled(address: &str) -> String {
     bluetooth_address(address).map_or_else(|| normalize_device(address), |(_, pretty)| pretty)
 }
 
-/// A Govee light's device id is two bytes and then its Bluetooth address.
+/// A Govee light's device id is two bytes and then its Bluetooth address. An entry whose address
+/// isn't one matches nothing: the end of an id alone could be any light's.
 fn same_light(device: &str, address: &str) -> bool {
-    !address.is_empty() && device.ends_with(address)
+    bluetooth_address(address).is_some_and(|(_, pretty)| device.ends_with(&pretty))
 }
 
 impl Known {
@@ -324,7 +325,7 @@ impl Known {
                         first("govee", &|l| l.device.is_empty() && l.ip == ip).map(SetUp::ByIp)
                     })
                     .or_else(|| {
-                        first("govee-ble", &|l| same_light(&device, &spelled(&l.address)))
+                        first("govee-ble", &|l| same_light(&device, &l.address))
                             .map(SetUp::OverBluetooth)
                     })
             }
@@ -643,6 +644,13 @@ device = "AA:08"
         assert_eq!(lan("AA:09"), None);
         assert_eq!(ble("A4:C1:38:12:34:57"), None);
         assert_eq!(known("").find(&Heard::Lan { ip: "", device: "" }), None);
+    }
+
+    #[test]
+    fn a_broken_bluetooth_address_does_not_hide_a_new_light() {
+        let found = known("[[lights]]\nid = \"b\"\nkind = \"govee-ble\"\naddress = \"56\"\n");
+        let device = "1F:80:A4:C1:38:12:34:56";
+        assert_eq!(found.find(&Heard::Lan { ip: "", device }), None);
     }
 
     #[test]
