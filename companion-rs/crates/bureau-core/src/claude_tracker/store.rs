@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use super::sessions::{Session, State};
 use super::{MAX_TRACKED, STATE_MAX_BYTES, Tracker};
-use crate::board_slots::{AGENT_DETAIL, AGENT_MODEL_LABEL, AGENT_NAME, AGENT_PROJECT};
+use crate::board_slots::{AGENT_DETAIL, AGENT_NAME, AGENT_PROJECT};
 use crate::claude::{PIDS_MAX, WINDOWS, Window, clip_text, number, refuse_link, session_id8};
 
 fn window_ok(w: &Value) -> Option<Window> {
@@ -150,15 +150,6 @@ impl Tracker {
                 self.usage_ts = ts;
             }
         }
-        let mts = raw.get("model_ts").and_then(number);
-        if let (Some(model), Some(mts)) = (raw.get("model_usage"), mts)
-            && mts > self.model_ts
-            && let Some(w) = window_ok(model)
-            && let Some(label) = model.get("label").and_then(Value::as_str)
-        {
-            self.model_usage = Some((w, clip_text(label, AGENT_MODEL_LABEL)));
-            self.model_ts = mts;
-        }
         self.usage_alerted_for = raw.get("usage_alerted_for").and_then(number);
     }
 
@@ -178,14 +169,9 @@ impl Tracker {
                     .collect(),
             )
         };
-        let model = self
-            .model_usage
-            .as_ref()
-            .map(|(w, label)| json!({"pct": w.pct, "resets_at": w.resets_at, "label": label}));
         let data = json!({
             "sessions": sessions.into_iter().map(session_to_state).collect::<Vec<_>>(),
             "usage": usage, "usage_ts": self.usage_ts,
-            "model_usage": model, "model_ts": self.model_ts,
             "usage_alerted_for": self.usage_alerted_for,
         });
         let result = refuse_link(path)
@@ -399,7 +385,9 @@ mod tests {
                    "usage": {"five_hour": {"pct": "42", "resets_at": T0 + 9.0},
                              "seven_day": {"pct": 9.0, "resets_at": T0 + 900.0}},
                    "usage_ts": T0,
-                   "model_usage": {"pct": 1.0, "resets_at": T0 + 900.0}, "model_ts": T0})
+                   // older versions wrote this; nothing reads it any more
+                   "model_usage": {"pct": 1.0, "resets_at": T0 + 900.0, "label": "Opus"},
+                   "model_ts": T0})
             .to_string(),
         )
         .unwrap();

@@ -331,7 +331,8 @@ omp sessions show on the same page, marked `omp`: **Working** during a turn,
 **Has a question** while the `ask` tool waits for you, **Waiting for you** between turns. An
 open session stays on the board (the extension repeats its state every 5 minutes), and the
 companion keeps sessions in `claude-state.json` next to `config.toml`, so restarting it doesn't
-drop them. A Claude Code session waiting for you stays up to 8 hours without an event.
+drop them. A session waiting for you (a permission, a question or its next prompt) stays up to
+8 hours without an event; any other goes after 30 minutes.
 
 ```bash
 bureau omp-setup --write    # writes ~/.omp/agent/extensions/bureau.ts
@@ -342,9 +343,8 @@ with `[claude] enabled = true` as above; new omp sessions pick it up. The extens
 id, the folder name, the tool name, `agent: "omp"`). Subagents are left out, and omp's tool
 approval prompts have no extension event, so they don't show. `bureau omp-setup --remove --write`
 deletes it. Another AI tool can join the same way: pipe Claude-shaped hook events with its own
-`agent` name into `bureau claude-hook`. Note that `bureau claude-setup --remove --write` deletes
-the folder these events go through, so it stops omp reporting too (`omp-setup --write` makes it
-again).
+`agent` name into `bureau claude-hook`. `bureau claude-setup --remove --write` leaves the folder
+these events go through alone while the omp extension is installed.
 
 ## Getting started
 

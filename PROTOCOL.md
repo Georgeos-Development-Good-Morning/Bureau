@@ -351,7 +351,8 @@ capability keep their first name, `claude`. Sent when anything changes and at le
     has been in front, because it no longer needs you; `permission` and `question` stay
     until answered.
 - An empty `sessions` array means no active session. Sessions are dropped after
-  they end or after 30 minutes without any event.
+  they end, or after 30 minutes without any event; one that waits for you
+  (`permission`, `question`, `input`) stays up to 8 hours.
 - The board cannot answer a permission prompt or a question; it only shows state, and can ask
   the computer to bring a session's terminal to the front (`can_show`).
 

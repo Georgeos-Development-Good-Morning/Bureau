@@ -677,6 +677,8 @@ pub struct Run<'a> {
     pub undo: bool,
     pub path: &'a Path,
     pub spool: &'a Path,
+    /// omp's extension is installed (`omp_setup::is_installed`): it reports through the same spool.
+    pub omp: bool,
     pub now: f64,
     pub hook_cmd: &'a str,
     pub status_cmd: &'a str,
@@ -775,7 +777,11 @@ pub fn run(r: &Run<'_>, con: &mut dyn Console) -> i32 {
         } else {
             con.say("  settings.json already up to date");
         }
-        if r.undo {
+        if r.undo && r.omp {
+            // omp's sessions come through the same folder.
+            con.say("  omp sessions are still reported (`bureau omp-setup --remove --write` stops them)");
+            Ok(())
+        } else if r.undo {
             spool_off(r.spool)
         } else {
             spool_on(r.spool)
@@ -1035,6 +1041,10 @@ mod tests {
     }
 
     fn go(path: &Path, spool: &Path, write: bool, undo: bool) -> (i32, String) {
+        go_with_omp(path, spool, write, undo, false)
+    }
+
+    fn go_with_omp(path: &Path, spool: &Path, write: bool, undo: bool, omp: bool) -> (i32, String) {
         let (hook, stat) = cmds();
         let mut con = Script::default();
         let code = run(
@@ -1043,6 +1053,7 @@ mod tests {
                 undo,
                 path,
                 spool,
+                omp,
                 now: T0,
                 hook_cmd: &hook,
                 status_cmd: &stat,
@@ -1184,6 +1195,23 @@ mod tests {
         spool_off(&spool).unwrap();
         assert!(!spool.exists());
         spool_off(&spool).unwrap(); // already gone
+    }
+
+    /// The spool is shared: taking Claude Code's hooks out must not stop omp's sessions.
+    #[test]
+    fn remove_leaves_the_spool_to_omp_when_its_extension_is_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let (path, spool) = files(dir.path());
+        assert_eq!(go(&path, &spool, true, false).0, 0);
+        let event = spool.join("00000000000000000001-0123abcd.json");
+        std::fs::write(&event, "{}").unwrap();
+        let (code, out) = go_with_omp(&path, &spool, true, true, true);
+        assert_eq!(code, 0);
+        assert!(event.exists() && !spool.join(DISABLED_MARKER).exists());
+        assert!(out.contains("omp"), "{out}");
+        // Without omp the same command still clears it.
+        assert_eq!(go(&path, &spool, true, true).0, 0);
+        assert!(!spool.exists());
     }
 
     #[test]

@@ -232,6 +232,9 @@ async fn real_main() -> std::process::ExitCode {
                     undo: remove,
                     path: &path,
                     spool: &spool,
+                    omp: bureau_cli::omp_setup::is_installed(
+                        &bureau_cli::omp_setup::extensions_dir(),
+                    ),
                     now: board_info::unix_now(),
                     hook_cmd: &hook_cmd,
                     status_cmd: &status_cmd,

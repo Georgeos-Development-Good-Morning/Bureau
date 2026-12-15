@@ -22,8 +22,6 @@
 //! the spool can't make the companion grow without bound) and reads the state file at most
 //! `STATE_MAX_BYTES` deep.
 //!
-//! Not ported yet: the extra usage source (omp).
-//!
 //! Here: the public surface (`Tracker`, its config, `Focus`, `Claude`, `ClaudeFeed`) and what the
 //! board is sent. The sessions (spool, state machine, alerts, the terminal in front) are in
 //! `sessions`, the plan usage's pace and forecast in `usage`, the state file in `store`.
@@ -69,7 +67,6 @@ pub const USAGE_ALERT_GAP_S: f64 = 20.0;
 /// The same session's terminal is raised at most this often (a board that asks every second
 /// could otherwise land keystrokes meant for a permission prompt).
 pub const SHOW_GAP: Duration = Duration::from_secs(5);
-pub const MODEL_WINDOW: &str = "seven_day_model";
 
 mod sessions;
 mod store;
@@ -191,9 +188,6 @@ pub struct Tracker {
     /// The plan-wide windows.
     usage: Vec<(String, Window)>,
     usage_ts: f64,
-    /// A weekly limit on one model: only another source reports it, kept on its own.
-    model_usage: Option<(Window, String)>,
-    model_ts: f64,
     last_event: Option<f64>,
     /// When T3 Code's logs were last looked at, and the time of the newest reading found there.
     last_t3_read: f64,
@@ -222,8 +216,6 @@ impl Tracker {
             sessions: HashMap::new(),
             usage: Vec::new(),
             usage_ts: 0.0,
-            model_usage: None,
-            model_ts: 0.0,
             last_event: None,
             last_t3_read: f64::NEG_INFINITY,
             t3_reading: None,
@@ -333,24 +325,8 @@ impl Tracker {
                 usage.insert(window.into(), Value::Object(entry));
             }
         }
-        let plan_known = !usage.is_empty();
-        if let Some((m, label)) = &self.model_usage
-            && m.resets_at > now
-            && !label.is_empty()
-        {
-            usage.insert(
-                MODEL_WINDOW.into(),
-                json!({"label": label, "pct": m.pct.round_ties_even() as i64,
-                       "resets_in_s": (m.resets_at - now) as i64}),
-            );
-        }
         if !usage.is_empty() {
-            let since = if plan_known {
-                self.usage_ts
-            } else {
-                self.model_ts
-            };
-            usage.insert("age_s".into(), age(now - since).into());
+            usage.insert("age_s".into(), age(now - self.usage_ts).into());
             data.insert("usage".into(), Value::Object(usage));
         }
         if let Some(tokens) = self.tokens.as_ref().and_then(|t| t.snapshot(now)) {
@@ -445,7 +421,7 @@ impl Tracker {
         let Some((ts, plan)) = t3::latest_usage(&dir) else {
             return;
         };
-        if ts > now + 300.0 {
+        if ts > now + FUTURE_SLACK_S {
             return;
         }
         self.t3_reading = Some(self.t3_reading.unwrap_or(ts).max(ts));
@@ -496,10 +472,10 @@ impl Tracker {
         out.push(("pending events", pending.to_string()));
         out.push((
             "last event",
-            peek.last_event
-                .map_or("none in the last 30 min".to_string(), |t| {
-                    format!("{} s ago", (now - t).max(0.0) as i64)
-                }),
+            peek.last_event.map_or(
+                "none in the last 30 min, and no session waiting for you".to_string(),
+                |t| format!("{} s ago", (now - t).max(0.0) as i64),
+            ),
         ));
         let data = peek.payload(now);
         out.push((
@@ -650,7 +626,7 @@ impl Feed for ClaudeFeed {
 mod tests {
     use super::test_support::*;
     use super::*;
-    use crate::claude::{Chain, Event};
+    use crate::claude::Event;
 
     #[test]
     fn urgent_sessions_come_first_and_only_four_are_shown() {
@@ -945,6 +921,5 @@ mod tests {
         );
         assert_eq!(get("last event"), "5 s ago");
         assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1, "still there");
-        let _ = Chain::default();
     }
 }
