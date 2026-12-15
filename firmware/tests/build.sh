@@ -49,6 +49,11 @@ gcc $FLAGS -DHUB_HOST_TEST -DWIFI_STORE_HOST_TEST test_security.c ../main/pair_b
     ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_security
 gcc $FLAGS test_perf.c ../main/perf.c -o build/test_perf
 gcc $FLAGS test_shopping_cmd.c ../main/shopping.c -o build/test_shopping_cmd
+# When an edit is due in flash, and again after a failed write (main/pending_save.c).
+gcc $FLAGS test_pending_save.c ../main/pending_save.c -o build/test_pending_save
+# The list in flash: coalesced saves, failed writes, the flush before a restart (main/shop_store.c,
+# over a flash, a clock and a task the test holds: stub_rtos/).
+gcc $FLAGS -Istub_rtos test_shop_store.c ../main/shop_store.c ../main/pending_save.c -o build/test_shop_store
 # Home's board and the balanced grid (main/ui_layout.c: no LVGL).
 gcc $FLAGS test_layout.c ../main/ui_layout.c -o build/test_layout
 # Number settings read back from any firmware's saved blob (main/settings.h; sdkconfig from the sim).
@@ -102,6 +107,8 @@ build/test_ota_check
 build/test_security
 build/test_perf
 build/test_shopping_cmd
+build/test_pending_save
+build/test_shop_store
 build/test_layout
 build/test_settings
 build/test_weather

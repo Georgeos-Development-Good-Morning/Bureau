@@ -203,6 +203,10 @@ _Avoid_: config write, save, patch
 An integration's key or the GitHub token, found by the secrets module: its environment variable, else the OS keychain, trimmed, and blank means not set. Never in config.toml. The board token is a secret too, read through its credential record.
 _Avoid_: credential (the board token's record), API key store, password
 
+**Pending save**:
+When something edited on the board is due in flash: a run of edits is one write, a failed write is tried again by itself (3 s at first, at most a minute apart), an edit made during a write is still to come. The settings and the shopping list each have one; `ui_save_all()` writes both before a restart. Pure, in `pending_save.c`; it holds neither the data nor a lock.
+_Avoid_: dirty flag, write-behind, autosave
+
 **Usable light**:
 A configured light whose settings pass its kind's rules (`lights::check`: an address that parses, a device id or Bluetooth address written the one way). The board, `bureau doctor` and the settings window agree on which lights these are; whether this build can reach the kind is said on top.
 _Avoid_: valid light, claimed light, working light

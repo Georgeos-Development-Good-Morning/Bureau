@@ -37,6 +37,6 @@ bool shopping_command(char *cmd);
 // The list is saved as text, one item per line: '1' or '0' (ticked or not), then the item.
 size_t shop_store_load(char *buf, size_t cap);  // returns the number of bytes read
 void shop_store_save(const char *buf, size_t len);  // may wait a moment to coalesce edits
-// Writes a save still waiting, now. Every restart the firmware makes itself calls it first (with
-// ui_settings_flush()). Returns false if it could not be written.
+// Writes a save still waiting, now (before a restart: ui_save_all()). False if it could not be
+// written; it is then still waiting.
 bool shop_store_flush(void);
