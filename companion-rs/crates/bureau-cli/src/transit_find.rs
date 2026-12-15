@@ -37,7 +37,7 @@ pub fn run(
         return 2;
     };
     if key.is_empty() {
-        con.say("no Transit API key yet; run `bureau set-transit-key` first");
+        con.say("no Transit API key yet; save one on the Keys & tokens page of Bureau's settings, or set $BUREAU_TRANSIT_KEY");
         return 1;
     }
     let source = TransitApp::new(
@@ -218,7 +218,7 @@ mod tests {
             run("1,2", 400, "", dir.path(), web.clone(), clock(), &mut con),
             1
         );
-        assert!(con.output().contains("set-transit-key"));
+        assert!(con.output().contains("$BUREAU_TRANSIT_KEY"));
         assert!(web.seen.lock().unwrap().is_empty());
         assert!(!dir.path().join(STATE_FILE).exists());
     }

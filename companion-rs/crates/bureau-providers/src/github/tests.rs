@@ -782,7 +782,7 @@ fn a_section_without_a_token_says_so_and_never_shows_it() {
     let cfg = GithubConfig::from_section(Default::default(), Token::new(""), &mut notes);
     assert!(cfg.repos.is_empty() && cfg.token.is_empty());
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].contains("no token") && notes[0].contains("set-github-token"));
+    assert!(notes[0].contains("no token") && notes[0].contains("$BUREAU_GITHUB_TOKEN"));
     let cfg = GithubConfig::from_section(Default::default(), Token::new("ghp_x"), &mut notes);
     assert_eq!(notes.len(), 1);
     assert!(!format!("{cfg:?}").contains("ghp_"));

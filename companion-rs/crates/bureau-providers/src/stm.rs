@@ -78,7 +78,7 @@ impl StmConfig {
     /// environment). A missing key is said in `notes`.
     pub fn from_section(section: StmSection, key: Token, notes: &mut Vec<String>) -> Self {
         if key.is_empty() {
-            notes.push("[transit] is set but there is no STM key; set $BUREAU_STM_KEY or store `stm-api-key` in the keychain".into());
+            notes.push("[transit] is set but there is no STM key; save one on the Keys & tokens page of Bureau's settings, or set $BUREAU_STM_KEY".into());
         }
         Self {
             api_key: key,

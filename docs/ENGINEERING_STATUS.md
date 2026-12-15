@@ -244,7 +244,8 @@ build (no DIRAM added, +372 B of flash code).
    from disk are unchanged. Tests: two images signed by `espsecure` with throwaway keys (private
    halves discarded), refused when an image byte, the signature, the CRC or the key is changed,
    the block is missing or cut short. **Not wired to anything yet:** the Rust companion has no
-   background firmware offer (M2), so `download_image` is the download that offer must use.
+   background firmware offer, so `download_image` was removed on 2026-12-15 (last in 988a5e3; the
+   signature check itself is kept).
    **To do (owner):** set the repository variable, and build shipped companions with the same value
    in the environment (docs/SECURITY.md, "The companion checks images from GitHub").
 2. **Claude and ambient views** (`ui_claude_view.c/.h`, `ui_ambient_view.c/.h`, GLOSSARY.md): the

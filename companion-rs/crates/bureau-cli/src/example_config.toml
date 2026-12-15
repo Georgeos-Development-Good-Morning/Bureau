@@ -2,7 +2,6 @@
 
 [board]
 host = "bureau.local"   # or the board's IP address
-port = 80
 # tls_port = 443        # the board's HTTPS port, used once `bureau pair` has saved its certificate
 
 # Up to 16 buttons on the board's shortcuts page.
@@ -36,7 +35,7 @@ icon = "lock"
 
 # Montréal transit (STM) on the board's Transit tab. To turn it on:
 #   1. get a free API key at https://portail.developpeurs.stm.info
-#   2. run: bureau set-stm-key
+#   2. save it on the Keys & tokens page of Bureau's settings (or set BUREAU_STM_KEY)
 #   3. remove the "# " in front of the lines below
 #
 # [transit]
@@ -50,7 +49,7 @@ icon = "lock"
 # Or, with a Transit app API key (transitapp.com) instead of an STM one. Free keys allow
 # 1,500 calls a month, so departures are fetched only in the hours below, spread evenly
 # over the month (one call covers every stop), and counted down in between.
-#   1. run: bureau set-transit-key
+#   1. save it on the Keys & tokens page of Bureau's settings (or set BUREAU_TRANSIT_KEY)
 #   2. run: bureau transit-find 45.5017,-73.5673   (your latitude,longitude: lists nearby
 #      stops with their ids; uses 2 calls)
 #   3. remove the "# " in front of the lines below
@@ -66,11 +65,11 @@ icon = "lock"
 
 # GitHub tab: your contribution chart, open pull requests and issues, CI status.
 #   1. create a personal access token at https://github.com/settings/tokens (read-only is enough)
-#   2. run: bureau set-github-token
+#   2. save it on the Keys & tokens page of Bureau's settings (or set BUREAU_GITHUB_TOKEN)
 #   3. remove the "# " in front of the lines below
 #
 # [github]
-# repos = ["you/project"]   # up to 4 repositories whose latest CI run is shown
+# repos = ["you/project"]   # up to 6 repositories
 
 # Lights tab, up to 6 lights.
 #
@@ -83,8 +82,9 @@ icon = "lock"
 # kind = "govee"
 # device = "1F:80:C5:32:32:36:72:4E"   # or ip = "192.168.1.50" for a fixed address
 # The board can also set a Govee light's colour. For its scenes as well, get an API
-# key (Govee Home app > Profile > Settings > Apply for API Key), run
-# `bureau set-govee-key`, and optionally pick which scenes the board offers (up to 8):
+# key (Govee Home app > Profile > Settings > Apply for API Key), save it on the Keys & tokens page of
+# Bureau's settings (or set BUREAU_GOVEE_KEY), and optionally pick which scenes the board
+# offers (up to 8):
 # scenes = ["Sunrise", "Aurora", "Movie night"]   # leave out for the first ones Govee lists
 #
 # Govee lights without LAN Control, over this computer's Bluetooth (in range of it):
@@ -145,13 +145,8 @@ icon = "lock"
 # name = "Client A"
 # url = "https://example.com"
 
-# Firmware from GitHub Releases: a few times a day the companion looks for a newer version and,
-# if there is one, the board asks "Update available ... Install now?". Nothing is downloaded or
-# installed until you tap Install on the board. `bureau check-update` only prints what it finds.
+# Where `bureau check-update` (board firmware) and `bureau self-update` (this program) look for
+# new versions. The default is this project's releases.
 #
 # [updates]
-# firmware = true          # false: never look
-# interval_h = 6           # hours between looks (1-168), for the firmware and the companion
-# companion = true         # also offer new companion versions in the tray (on in the installed build)
-# repo = "owner/name"      # where releases are (the default is this project's)
-# signing_pubkey = "firmware-public.pem"  # require this ESP Secure Boot V2 key for firmware offers
+# repo = "owner/name"

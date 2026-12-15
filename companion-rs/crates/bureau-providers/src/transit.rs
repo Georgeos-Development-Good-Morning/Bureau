@@ -113,7 +113,7 @@ impl TransitAppConfig {
         notes: &mut Vec<String>,
     ) -> Self {
         if key.is_empty() {
-            notes.push("[transit_app] is set but there is no key; set $BUREAU_TRANSIT_KEY or store `transit-app-api-key` in the keychain".into());
+            notes.push("[transit_app] is set but there is no key; save one on the Keys & tokens page of Bureau's settings, or set $BUREAU_TRANSIT_KEY".into());
         }
         Self {
             api_key: key,

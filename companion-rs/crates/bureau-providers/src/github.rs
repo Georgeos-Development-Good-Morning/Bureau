@@ -127,7 +127,7 @@ impl GithubConfig {
     pub fn from_section(section: GithubSection, token: Token, notes: &mut Vec<String>) -> Self {
         if token.is_empty() {
             notes.push(
-                "[github] is set but there is no token; run `bureau set-github-token`".into(),
+                "[github] is set but there is no token; save one on the Keys & tokens page of Bureau's settings, or set $BUREAU_GITHUB_TOKEN".into(),
             );
         }
         Self {

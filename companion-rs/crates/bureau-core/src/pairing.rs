@@ -44,7 +44,7 @@ fn explain(code: &str) -> Option<&'static str> {
             "the board speaks another protocol version; update the board or the companion."
         }
         "hello_required" => {
-            "the board's firmware is too old to pair; set a token with `bureau set-token` instead."
+            "the board's firmware is too old to pair. Update it over USB (README, \"Flash the firmware\"), then run `bureau pair` again."
         }
         "pair_storage" => {
             "the board could not save the pairing (its flash refused). Restart the board and run `bureau pair` again."

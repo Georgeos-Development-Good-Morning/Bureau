@@ -82,12 +82,9 @@ switch is on: leave it off when not debugging.
   A request carrying a version or SHA-256 digest binds the grant to that version or digest.
   The board checks the supplied values against the upload. Switching confirmation off is done
   on the board's own screen and lets the board issue grants automatically.
-- Updates found on GitHub Releases by the companion (`[updates]` in `config.toml`) are only
-  *offered*: the board asks first, and the image is downloaded after the tap (https, GitHub's
-  hosts only, exact published size, SHA-256 when published; all in
-  `companion-rs/crates/bureau-core/src/releases.rs`, shared with the companion's own update, and
-  the image's signature checked by `updates::download_image`, below). The Rust companion has no
-  background offer yet (M2); `bureau check-update` only looks. Release images are built with the signed-update
+- The companion never downloads or offers board firmware by itself: `bureau check-update` only
+  says whether GitHub Releases has a newer one, and a person installs it with
+  `bureau update <file>`. Release images are built with the signed-update
   profile and signed with the repository's `BUREAU_SIGNING_KEY` by the "Draft release" workflow,
   from `main` only (it fails rather than draft an unsigned image), so a board running that
   profile with the same key takes them, and a board on the default profile that installs one
@@ -114,7 +111,7 @@ The board makes the token; nobody types or copies a secret.
 2. On the computer: `bureau pair`. It finds the board over mDNS (`_bureau._tcp`;
    `--host` to name one), asks for the code, and stores the new token in the OS
    keychain (Windows Credential Manager, macOS Keychain, Secret Service).
-3. `bureau run` (or `bureau autostart --enable`).
+3. Start Bureau from the Start menu (its settings have "Start with Windows"), or `bureau run`.
 
 Details: [PROTOCOL.md](../PROTOCOL.md) (`pair`, `paired`). The board keeps up to
 4 computers (Settings > Computer lists them, with Unpair). The menuconfig token
@@ -210,14 +207,15 @@ the board shows "Firmware updates: Signature checked" with this profile, and
 Keep the key out of the repository (`.gitignore` covers `*.pem`, `firmware/keys/`),
 back it up offline, and treat it like a password.
 
-### The companion checks images from GitHub
+### Checking an image from GitHub (not in use)
 
 A board on the default profile checks no signature, so it would install whatever a companion
 sends it. An image a person picked from their own disk (`bureau update <file>`) stays their
-choice: unsigned developer images are allowed, with a note. An image the companion **downloaded
-from GitHub releases** is held to more: `bureau_core::updates::download_image` (the only way such
-an image reaches a board) verifies its signature block (`bureau_core::firmware_signature`) before
-anything is sent, and refuses with "not sent to the board: …" otherwise:
+choice: unsigned developer images are allowed, with a note. The companion downloads no firmware
+from GitHub. If it ever does, the image must first pass `bureau_core::firmware_signature`, which
+is kept for that. The download that used it (`updates::download_image`, which also checked the
+size, the published SHA-256 and the version) had no caller and was removed; it is in commit
+988a5e3. What was required of such an image:
 
 - the image is whole 4 KB sectors and its last sector starts with an RSA signature block
   (magic `0xE7`, version `0x02`) whose CRC-32 is right;
@@ -230,18 +228,15 @@ anything is sent, and refuses with "not sent to the board: …" otherwise:
 - the image's own version is the release's: a valid signature proves who signed, not which
   build, so an older signed image put under a newer tag is refused.
 
-It returns a `VerifiedImage`, not bytes, so code that sends a GitHub image can require one; the
-variant that takes its pin as an argument is test-only (`pub(crate)`). When the firmware offer
-is wired (M2), its caller must also refuse a version not newer than the board's, and the release
-companion's build should fail when `BUREAU_SIGNING_PUBKEY_SHA256` is missing.
+An offer must also refuse a version not newer than the board's, and the release companion's build
+should then fail when `BUREAU_SIGNING_PUBKEY_SHA256` is missing.
 
 **Where the expected key comes from.** The same digest the release workflows check the signing
 key against: the repository variable `BUREAU_SIGNING_PUBKEY_SHA256`. The companion reads it at
 **build time** from the environment variable of the same name (`option_env!`, like the
 self-update key `BUREAU_RELEASE_PUBKEY`). The public key itself needs no copy in the repository:
-every signature block carries the key, and the pin decides whether it is ours. A companion built
-without the variable downloads no firmware from GitHub at all (it says why), so a forgotten
-setting fails closed. To make GitHub updates verifiable:
+every signature block carries the key, and the pin decides whether it is ours. Without the
+variable no image passes, so a forgotten setting fails closed. To set it:
 
 ```bash
 tools/signing.sh pubkey ~/secure/bureau-signing.pem bureau-public.pem
