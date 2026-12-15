@@ -90,6 +90,7 @@
 #   BUREAU_RTC=off|+3        the clock chip doesn't answer / runs 3 s ahead
 #   BUREAU_WAV=out.wav       each sound played is also written there
 #   BUREAU_WIFI=off  BUREAU_WIFI_SCAN=none|wait  BUREAU_WIFI_JOIN=ok|bad|notfound|fail
+#   BUREAU_WIFI_BYTES=1  the network in use has a name that isn't UTF-8
 #   BUREAU_WIFI_SAVED=0  BUREAU_RSSI=-58  BUREAU_PAIR=code|expired|locked|done|need
 #   BUREAU_PAIRED=0  BUREAU_FP=none      sim_net.c: Wi-Fi, pairing and the board's identity
 #
@@ -302,6 +303,7 @@ settings-sound-all                   all      settings-sound       BUREAU_CAPS=a
 settings-look-all-caps               all      settings-look        BUREAU_CAPS=all
 settings-about-all-caps              all      settings-about       BUREAU_CAPS=all
 setup-wifi                           all      wifi
+setup-wifi-bytes                     all      wifi                 BUREAU_WIFI_BYTES=1
 setup-wifi-scanning                  all      wifi-scanning
 setup-wifi-empty                     all      wifi-empty
 setup-wifi-pass                      all      wifi-pass
@@ -323,6 +325,7 @@ setup-shop-azerty                    all      shopping             BUREAU_OFF=33
 setup-shop-qwerty                    all      shopping             BUREAU_SEQ=tap:745:31
 setup-pair                           all      pair
 setup-settings-wifi                  all      settings-wifi
+setup-settings-wifi-bytes            all      settings-wifi        BUREAU_WIFI_BYTES=1
 setup-settings-pc                    all      settings-pc
 setup-settings-wifi-off              all      settings-wifi        BUREAU_WIFI=off BUREAU_WIFI_SAVED=0
 setup-settings-pc-none               all      settings-pc          BUREAU_PAIRED=0 BUREAU_FP=none

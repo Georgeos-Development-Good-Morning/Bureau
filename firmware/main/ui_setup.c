@@ -32,7 +32,7 @@ static bool s_first_run;
 // Wi-Fi
 static net_ap_t *s_aps;  // NET_SCAN_MAX, in the LVGL heap (PSRAM) once the first scan arrives
 static int s_n_aps;
-static bool s_scanned, s_scanning;
+static bool s_scanned;
 static char s_ssid[NET_SSID_LEN];
 static bool s_secure;
 static bool s_hidden;  // the name was typed: no scan shows this network
@@ -145,13 +145,23 @@ static lv_obj_t *bars(lv_obj_t *parent, int rssi, uint32_t on, uint32_t off)
 }
 
 // ---- Wi-Fi: list -------------------------------------------------------------------------------
+void ui_ssid_text(char *out, const char *ssid)
+{
+    hub_utf8_copy(out, NET_SSID_LEN, ssid);
+    for (char *c = out; *c; c++) {
+        if (*c == '\n') *c = ' ';  // the one control character hub_utf8_copy() keeps
+    }
+}
+
 static void status_refresh(void)
 {
     if (!s_status) return;
     char ssid[NET_SSID_LEN], text[NET_SSID_LEN + 40];
     net_ssid(ssid, sizeof(ssid));
     if (net_connected() && ssid[0]) {
-        snprintf(text, sizeof(text), "Connected to %s", ssid);
+        char name[NET_SSID_LEN];
+        ui_ssid_text(name, ssid);
+        snprintf(text, sizeof(text), "Connected to %s", name);
         ui_pill_set(s_status, TK.ok, text);
     } else {
         ui_pill_set(s_status, TK.text3, "Not connected");
@@ -234,7 +244,9 @@ static void list_fill(void)
         ui_press_style(r, TK.surface, TK.press);
         lv_obj_add_event_cb(r, row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_obj_align(bars(r, a->rssi, here ? TK.accent : TK.text, TK.dark ? TK.surface2 : TK.line), LV_ALIGN_LEFT_MID, 0, 0);
-        lv_obj_t *name = ui_label(r, here ? FT.heading : FT.body, TK.text, a->ssid);
+        char shown[NET_SSID_LEN];
+        ui_ssid_text(shown, a->ssid);
+        lv_obj_t *name = ui_label(r, here ? FT.heading : FT.body, TK.text, shown);
         int right = (a->secure ? 28 : 0) + (here || a->saved ? 120 : 0);
         ui_one_line(name, RIGHT_W - 2 * UI_SP_S - 2 * UI_SP_M - 40 - right);
         lv_obj_align(name, LV_ALIGN_LEFT_MID, 40, 0);
@@ -252,7 +264,6 @@ static void list_fill(void)
 static void rescan_cb(lv_event_t *e)
 {
     (void)e;
-    s_scanning = true;
     s_scanned = false;
     list_fill();
     net_scan();
@@ -580,8 +591,9 @@ static void style_keyboard(lv_obj_t *kb)
 
 static void build_password(void)
 {
-    char title[NET_SSID_LEN + 8];
-    snprintf(title, sizeof(title), "\xE2\x80\x9C%s\xE2\x80\x9D", s_ssid);
+    char title[NET_SSID_LEN + 8], name[NET_SSID_LEN];
+    ui_ssid_text(name, s_ssid);
+    snprintf(title, sizeof(title), "\xE2\x80\x9C%s\xE2\x80\x9D", name);
     lv_obj_t *body = frame(title, UI_GLYPH_LOCK, false);
     s_show_pass = false;
 
@@ -690,7 +702,7 @@ static void pair_leave(void)
 void ui_setup_shop_open(void)
 {
     if (s_mode == MODE_PAIR) pair_leave();
-    if (s_mode == MODE_WIFI) net_setup_active(false);
+    if (s_mode == MODE_WIFI) net_setup_closed();
     s_mode = MODE_SHOP;
     shop_build();
 }
@@ -709,8 +721,9 @@ static void build_connecting(void)
     lv_obj_t *col = centre_column(frame("Wi-Fi", UI_GLYPH_WIFI, true));
     lv_obj_t *sp = busy(col, 72);
     lv_obj_set_style_margin_bottom(sp, UI_SP_S, 0);
-    char text[NET_SSID_LEN + 40];
-    snprintf(text, sizeof(text), "Connecting to \xE2\x80\x9C%s\xE2\x80\x9D…", s_ssid);
+    char text[NET_SSID_LEN + 40], name[NET_SSID_LEN];
+    ui_ssid_text(name, s_ssid);
+    snprintf(text, sizeof(text), "Connecting to \xE2\x80\x9C%s\xE2\x80\x9D…", name);
     lv_obj_t *t = ui_label(col, FT.title, TK.text, text);
     ui_one_line(t, 700);
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
@@ -742,8 +755,9 @@ static void build_failed(void)
     lv_obj_t *ring = ui_rect(col, 0, 0, 80, 80, ui_mix(TK.hot, TK.bg, 18), UI_R_FULL);
     lv_obj_center(ui_label(ring, FT.icon_lg, TK.hot, LV_SYMBOL_WARNING));
     lv_obj_set_style_margin_bottom(ring, UI_SP_S, 0);
-    char text[NET_SSID_LEN + 48];
-    snprintf(text, sizeof(text), "Couldn't join \xE2\x80\x9C%s\xE2\x80\x9D", s_ssid);
+    char text[NET_SSID_LEN + 48], name[NET_SSID_LEN];
+    ui_ssid_text(name, s_ssid);
+    snprintf(text, sizeof(text), "Couldn't join \xE2\x80\x9C%s\xE2\x80\x9D", name);
     lv_obj_t *t = ui_label(col, FT.title, TK.text, text);
     ui_one_line(t, 700);
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
@@ -943,20 +957,38 @@ static void pair_build(void)
 }
 
 // ---- public -------------------------------------------------------------------------------------
+// Anyone touching the Wi-Fi screens, wherever on them (keyboard keys, scrolling): the board's own
+// attempts wait for them (wifi_plan.h).
+static void touch_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_mode == MODE_WIFI) net_setup_touched();
+}
+
+static void hook_touches(void)
+{
+    static bool s_hooked;
+    if (s_hooked) return;
+    s_hooked = true;
+    for (lv_indev_t *in = lv_indev_get_next(NULL); in; in = lv_indev_get_next(in)) {
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) lv_indev_add_event_cb(in, touch_cb, LV_EVENT_PRESSED, NULL);
+    }
+}
+
 void ui_setup_wifi_open(bool first_run)
 {
     if (s_mode == MODE_PAIR) pair_leave();
+    hook_touches();
     s_first_run = first_run;
     s_scanned = false;
-    s_scanning = true;
-    net_setup_active(true);
+    net_setup_opened(first_run);
     wifi_screen(UI_WIFI_LIST);
     net_scan();
 }
 
 void ui_setup_pair_open(void)
 {
-    if (s_mode == MODE_WIFI) net_setup_active(false);
+    if (s_mode == MODE_WIFI) net_setup_closed();
     s_mode = MODE_PAIR;
     s_pair_offered = true;  // opened once, by hand or by itself: never pushed again this boot
     if (!pair_open(s_code)) hub_memzero(s_code, sizeof(s_code));  // locked out: the screen says so
@@ -978,13 +1010,11 @@ static void delete_root(void)
 void ui_setup_close(void)
 {
     if (s_mode == MODE_PAIR) pair_leave();  // the code stops working the moment it leaves the screen
-    if (s_mode == MODE_WIFI) net_setup_active(false);
+    if (s_mode == MODE_WIFI) net_setup_closed();
     hub_memzero(s_code, sizeof(s_code));
     s_mode = MODE_NONE;
     delete_root();
 }
-
-bool ui_setup_is_open(void) { return s_root != NULL; }
 
 void ui_setup_wifi_show(int screen, const char *ssid, int fail_reason)
 {
@@ -993,7 +1023,7 @@ void ui_setup_wifi_show(int screen, const char *ssid, int fail_reason)
     s_authmode = WIFI_MIN_WPA2;
     s_hidden = screen == UI_WIFI_HIDDEN;
     s_fail = fail_reason;
-    if (!s_root) net_setup_active(true);
+    if (!s_root) net_setup_opened(false);
     wifi_screen(screen);
 }
 
@@ -1044,7 +1074,6 @@ void ui_wifi_scan_done(const net_ap_t *aps, int n)
     if (n) memcpy(s_aps, aps, (size_t)n * sizeof(s_aps[0]));
     s_n_aps = n;
     s_scanned = true;
-    s_scanning = false;
     if (s_mode == MODE_WIFI && s_screen == UI_WIFI_LIST) list_fill();
 }
 
@@ -1054,8 +1083,9 @@ void ui_wifi_join_done(int result, const char *ssid)
     if (result == NET_JOIN_OK || result == NET_JOIN_NOT_SAVED) {
         bool first = s_first_run;
         ui_setup_close();
-        char t[NET_SSID_LEN + 32];
-        snprintf(t, sizeof(t), "Connected to %s", ssid);
+        char t[NET_SSID_LEN + 32], name[NET_SSID_LEN];
+        ui_ssid_text(name, ssid);
+        snprintf(t, sizeof(t), "Connected to %s", name);
         if (result == NET_JOIN_NOT_SAVED) ui_toast("Connected, but the network could not be saved", TK.warn);
         else ui_toast(t, TK.ok);
         if (first && pair_no_credentials()) ui_setup_pair_open();
@@ -1065,16 +1095,31 @@ void ui_wifi_join_done(int result, const char *ssid)
     wifi_screen(UI_WIFI_FAILED);
 }
 
-void ui_wifi_offer_setup(void)
+bool ui_wifi_offer_setup(void)
 {
-    if (s_root) return;  // something is already up (pairing, or the user is in Wi-Fi set-up)
+    if (s_mode == MODE_WIFI) return true;  // someone opened it already: no need for an offer
+    if (s_root || ui_selftest_is_open()) return false;  // pairing, typing an item, the hardware test
     ui_ambient_show(false);
     ui_setup_wifi_open(true);
+    return true;
+}
+
+void ui_wifi_offer_over(void)
+{
+    if (s_mode == MODE_WIFI) ui_setup_close();
 }
 
 void ui_wifi_changed(void)
 {
     status_refresh();
-    if (s_mode == MODE_WIFI && s_screen == UI_WIFI_LIST && s_scanned) list_fill();
+    if (s_mode == MODE_WIFI && s_screen == UI_WIFI_LIST && s_scanned) {
+        // The same networks, one marked differently: the list stays where it was scrolled to.
+        int32_t y = s_list ? lv_obj_get_scroll_y(s_list) : 0;
+        list_fill();
+        if (y > 0) {
+            lv_obj_update_layout(s_list);
+            lv_obj_scroll_to_y(s_list, y, LV_ANIM_OFF);
+        }
+    }
     ui_settings_net_changed();
 }

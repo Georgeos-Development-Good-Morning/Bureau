@@ -390,8 +390,9 @@ static void forget_cb(lv_event_t *e)
     const char *ssid = lv_event_get_user_data(e);
     if (!ssid) return;
     strlcpy(s_forget, ssid, sizeof(s_forget));
-    char t[NET_SSID_LEN + 24];
-    snprintf(t, sizeof(t), "Forget \xE2\x80\x9C%s\xE2\x80\x9D?", s_forget);
+    char t[NET_SSID_LEN + 24], shown[NET_SSID_LEN];
+    ui_ssid_text(shown, s_forget);
+    snprintf(t, sizeof(t), "Forget \xE2\x80\x9C%s\xE2\x80\x9D?", shown);
     ui_dialog(t, "Bureau won't join it again until you type its password.",
               "Forget", "Cancel", forget_ok, NULL);
 }
@@ -410,23 +411,24 @@ static lv_obj_t *button_row(lv_obj_t *parent, const char *name, const char *btn,
 static void name_free(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
 
 // A button row for a saved network or a paired computer. The button's user data is a copy of
-// the full name, freed with the row: the title may be cut short with "...", and the list may
-// change order while the row is on screen.
-static void named_row(lv_obj_t *parent, const char *name, const char *btn, lv_event_cb_t cb)
+// the full name, freed with the row: the title (`shown`) may be cut short with "...", and the
+// list may change order while the row is on screen.
+static void named_row(lv_obj_t *parent, const char *shown, const char *name, const char *btn, lv_event_cb_t cb)
 {
     char *copy = lv_strdup(name);
-    lv_obj_t *r = button_row(parent, name, btn, cb, copy);   // no copy: the button does nothing
+    lv_obj_t *r = button_row(parent, shown, btn, cb, copy);   // no copy: the button does nothing
     if (copy) lv_obj_add_event_cb(r, name_free, LV_EVENT_DELETE, copy);
 }
 
 static void wifi_refresh(void)
 {
     if (!s_wifi_cur) return;
-    char ssid[NET_SSID_LEN];
+    char ssid[NET_SSID_LEN], shown[NET_SSID_LEN];
     net_ssid(ssid, sizeof(ssid));
     bool on = net_connected() && ssid[0];
+    ui_ssid_text(shown, ssid);
     lv_obj_t *t = ui_row_title(s_wifi_cur);
-    lv_label_set_text(t, on ? ssid : "Not connected");
+    lv_label_set_text(t, on ? shown : "Not connected");
     ui_text_color(t, on ? TK.text : TK.text3);
     const char *ip = net_ip();
     char detail[64];
@@ -443,7 +445,10 @@ static void wifi_refresh(void)
     lv_obj_clean(s_wifi_saved);
     char names[WIFI_STORE_MAX][NET_SSID_LEN];
     int n = net_saved(names, WIFI_STORE_MAX);
-    for (int i = 0; i < n; i++) named_row(s_wifi_saved, names[i], "Forget", forget_cb);
+    for (int i = 0; i < n; i++) {
+        ui_ssid_text(shown, names[i]);
+        named_row(s_wifi_saved, shown, names[i], "Forget", forget_cb);
+    }
     if (n == 0) {
         lv_obj_t *r = ui_list_row(s_wifi_saved, "None yet", NULL, NULL);
         ui_text_color(ui_row_title(r), TK.text3);
@@ -514,7 +519,7 @@ static void pc_refresh(void)
     lv_obj_clean(s_pc_list);
     char names[PAIR_MAX_COMPANIONS][PAIR_NAME_LEN];
     int n = pair_names(names, PAIR_MAX_COMPANIONS);
-    for (int i = 0; i < n; i++) named_row(s_pc_list, names[i], "Unpair", unpair_cb);
+    for (int i = 0; i < n; i++) named_row(s_pc_list, names[i], names[i], "Unpair", unpair_cb);
     if (n == 0) {
         lv_obj_t *r = ui_list_row(s_pc_list, "None yet", NULL, NULL);
         ui_text_color(ui_row_title(r), TK.text3);

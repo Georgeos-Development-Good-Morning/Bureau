@@ -31,15 +31,15 @@ void wifi_plan_round(wifi_plan_t *p, const wifi_list_t *l, const wifi_seen_t *se
 {
     int order[WIFI_STORE_MAX];
     p->n = (uint8_t)wifi_list_order(l, seen, n_seen, order);
-    for (int i = 0; i < p->n; i++) p->order[i] = (int8_t)order[i];
+    for (int i = 0; i < p->n; i++) memcpy(p->order[i], l->net[order[i]].ssid, sizeof(p->order[i]));
     p->next = 0;
 }
 
 bool wifi_plan_next(wifi_plan_t *p, const wifi_list_t *l, wifi_try_t *out)
 {
     while (p->next < p->n) {
-        int i = p->order[p->next++];
-        if (i >= l->n) continue;  // forgotten meanwhile
+        int i = wifi_list_find(l, p->order[p->next++]);
+        if (i < 0) continue;  // forgotten meanwhile
         fill(out, l->net[i].ssid, l->net[i].pass, WIFI_FROM_SAVED);
         out->authmode = l->net[i].authmode;
         out->pmf_required = l->net[i].pmf_required;
@@ -76,13 +76,39 @@ void wifi_plan_join(const wifi_plan_t *p, const wifi_list_t *l, const char *ssid
                                        saved && saved->pmf_required, use_saved, &out->pmf_required);
 }
 
-bool wifi_plan_offer_setup(wifi_plan_t *p, const wifi_list_t *l, uint32_t now_ms)
+bool wifi_plan_offer_due(const wifi_plan_t *p, const wifi_list_t *l, uint32_t now_ms)
 {
     if (p->offered) return false;
-    if (wifi_plan_any(p, l) && (p->ever || now_ms - p->start_ms < p->setup_after_ms)) return false;
-    p->offered = true;
-    return true;
+    return !wifi_plan_any(p, l) || (!p->ever && now_ms - p->start_ms >= p->setup_after_ms);
 }
+
+void wifi_plan_offered(wifi_plan_t *p) { p->offered = true; }
+
+void wifi_plan_setup_opened(wifi_plan_t *p, bool by_itself, uint32_t now_ms)
+{
+    p->setup_open = true;
+    p->setup_used = p->setup_held = false;
+    if (!by_itself) wifi_plan_setup_touched(p, now_ms);
+}
+
+void wifi_plan_setup_touched(wifi_plan_t *p, uint32_t now_ms)
+{
+    p->setup_used = p->setup_held = true;
+    p->touched_ms = now_ms;
+}
+
+void wifi_plan_setup_closed(wifi_plan_t *p) { p->setup_open = p->setup_used = p->setup_held = false; }
+
+uint32_t wifi_plan_hold_ms(wifi_plan_t *p, uint32_t now_ms)
+{
+    if (!p->setup_held) return 0;
+    uint32_t since = now_ms - p->touched_ms;
+    if (since < WIFI_SETUP_HOLD_MS) return WIFI_SETUP_HOLD_MS - since;
+    p->setup_held = false;  // over for good, also once the clock has come round again
+    return 0;
+}
+
+bool wifi_plan_setup_done(const wifi_plan_t *p) { return p->setup_open && !p->setup_used; }
 
 wifi_keep_t wifi_plan_connected(wifi_plan_t *p, wifi_list_t *l, const wifi_try_t *t, bool wpa3)
 {
