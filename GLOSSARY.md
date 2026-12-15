@@ -207,6 +207,10 @@ _Avoid_: credential (the board token's record), API key store, password
 When something edited on the board is due in flash: a run of edits is one write, a failed write is tried again by itself (3 s at first, at most a minute apart), an edit made during a write is still to come. The settings and the shopping list each have one; `ui_save_all()` writes both before a restart. Pure, in `pending_save.c`; it holds neither the data nor a lock.
 _Avoid_: dirty flag, write-behind, autosave
 
+**Wi-Fi plan**:
+The board's rules for joining a network, for the rounds it makes by itself and the joins from the set-up screen alike: which to try next and with which password, how long to wait after a round that failed, what a connection teaches (WPA3), and when to offer set-up, once per start-up. Pure, in `wifi_plan.c`; `net.c` is the radio and owns the saved list's lock.
+_Avoid_: connection manager, roaming, Wi-Fi state machine
+
 **Usable light**:
 A configured light whose settings pass its kind's rules (`lights::check`: an address that parses, a device id or Bluetooth address written the one way). The board, `bureau doctor` and the settings window agree on which lights these are; whether this build can reach the kind is said on top.
 _Avoid_: valid light, claimed light, working light

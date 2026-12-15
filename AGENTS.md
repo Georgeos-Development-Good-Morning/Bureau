@@ -17,9 +17,9 @@ PC companion (Rust, companion-rs/)  ── WebSocket v1, JSON + RGB565 binary �
   crates/bureau-runtime/     companion lock, reconnect loop, assembly,      ui*.c           LVGL UI (design system + pages; registry in ui_nav.c)
                              internet doors; reports its Status
   crates/bureau-cli/         the `bureau` binary (Runtime + Ctrl-C)
-  crates/bureau-mock-board/  the fake board (binary + lib): its own         net.c           Wi-Fi + mDNS (_bureau._tcp)
+  crates/bureau-mock-board/  the fake board (binary + lib): its own         net.c           the Wi-Fi radio + mDNS; wifi_plan.c what to try next (pure)
                              CHECKS per message type, written from          ota*.c          HTTP OTA with rollback; the "Allow?" question; ota_check.c its pure checks
-                             PROTOCOL.md, `--tls`, update endpoints,        shopping*.c     list stored in NVS + phone web page
+                             PROTOCOL.md, `--tls`, update endpoints,        shopping*.c     the list + phone web page; shop_store.c keeps it in NVS
                              /debug pages; no bureau-core                   weather.c       board-side Open-Meteo fetch
   app/                       the tray app (Tauri, `Bureau.exe`), installer/ the NSIS installer
 protocol/fixtures/  example messages read by every half's tests and the simulator
@@ -56,7 +56,7 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
 - A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
   positional) and its place in `section_build` (`ui_settings.c`); a test pins older positions.
 - A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
-  `hub_server.c`. A new kind of light: a `LightKind` in `bureau-providers/src/lights.rs`.
+  `hub_server.c`; who may sign in: `pair_book.c`, not `pair.c`. A new kind of light: a `LightKind` in `bureau-providers/src/lights.rs`.
 - Reaching the board (Rust): through the Board link (`bureau-core/src/link.rs`), which re-reads
   the token and certificate and names the failure; a new reason the companion stops or can't sign
   in: a `Status`/`Stopped` of `bureau-runtime`, shown by the programs, never printed by it.
@@ -136,7 +136,8 @@ without explicit approval.
 - LVGL heap lives in PSRAM (`lv_mem_psram.c`).
 - Software rendering only: no blur, no per-frame full-screen redraws, avoid transform-scale
   animations, keep gradients small and static, prefer reusing objects to rebuilding.
-- NVS is 24 KB: coalesce writes, never write on every UI event.
+- NVS is 24 KB: coalesce writes, never write on every UI event (`pending_save.h`). A restart the
+  firmware makes itself calls `ui_save_all()` first.
 
 ## Protocol conventions
 

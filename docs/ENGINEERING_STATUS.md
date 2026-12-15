@@ -46,6 +46,19 @@ board:
 
 Host tests, the simulator and an ESP-IDF build only; nothing here has run on the board.
 
+### 5. Wi-Fi plan
+
+- `wifi_plan.c` (pure) chooses every attempt, for the automatic rounds and the joins from the
+  set-up screen; `net.c` is the radio. The net task's stack now holds one copy of a password, not
+  two, wiped after each attempt. No password typed still means the saved one, never an open
+  network in its place.
+- **Fixed: a join from the set-up screen did not count as "has connected".** If that screen had
+  been opened by hand before the board offered it, one failed round days later (a router
+  restarting) put set-up over the page. Test: `test_offer` in `tests/test_wifi_plan.c`.
+- Board checks owed: start-up with the saved network; a join from the set-up screen with a typed
+  password and with the saved one; the router restarted (reconnects by itself, no set-up screen);
+  the first-run offer with no saved network.
+
 ### 4. Pending save
 
 - `pending_save.c` (pure) says when an edit is due in flash and what a write's result means; the
