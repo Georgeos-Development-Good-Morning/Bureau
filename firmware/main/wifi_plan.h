@@ -31,8 +31,8 @@ typedef struct {
     uint32_t start_ms, setup_after_ms;
     bool ever;     // connected at least once since start-up, to a network it can try again
     bool offered;  // set-up, once per start-up
-    // The set-up screen: open, opened by someone or touched since, and a touch is recent.
-    bool setup_open, setup_used, setup_held;
+    // The set-up screen: open, opened by the board and not by someone, and a touch is recent.
+    bool setup_open, setup_offered, setup_held;
     uint32_t touched_ms;  // while setup_held
     uint8_t backoff_s;
     // The round under way, by name: forgetting a network meanwhile moves the others in the list.
@@ -73,7 +73,7 @@ void wifi_plan_setup_closed(wifi_plan_t *p);
 // opened and nobody touched doesn't hold them: after a power cut the router may just be slower
 // than the board.
 uint32_t wifi_plan_hold_ms(wifi_plan_t *p, uint32_t now_ms);
-// A round connected: true when the screen should close, because nobody asked for it or used it.
+// A round connected: true when the screen may close, because nobody asked for it or is using it.
 bool wifi_plan_setup_done(const wifi_plan_t *p);
 
 // ---- what happened ---------------------------------------------------------------------------------

@@ -87,17 +87,18 @@ void wifi_plan_offered(wifi_plan_t *p) { p->offered = true; }
 void wifi_plan_setup_opened(wifi_plan_t *p, bool by_itself, uint32_t now_ms)
 {
     p->setup_open = true;
-    p->setup_used = p->setup_held = false;
+    p->setup_offered = by_itself;
+    p->setup_held = false;
     if (!by_itself) wifi_plan_setup_touched(p, now_ms);
 }
 
 void wifi_plan_setup_touched(wifi_plan_t *p, uint32_t now_ms)
 {
-    p->setup_used = p->setup_held = true;
+    p->setup_held = true;
     p->touched_ms = now_ms;
 }
 
-void wifi_plan_setup_closed(wifi_plan_t *p) { p->setup_open = p->setup_used = p->setup_held = false; }
+void wifi_plan_setup_closed(wifi_plan_t *p) { p->setup_open = p->setup_offered = p->setup_held = false; }
 
 uint32_t wifi_plan_hold_ms(wifi_plan_t *p, uint32_t now_ms)
 {
@@ -108,7 +109,7 @@ uint32_t wifi_plan_hold_ms(wifi_plan_t *p, uint32_t now_ms)
     return 0;
 }
 
-bool wifi_plan_setup_done(const wifi_plan_t *p) { return p->setup_open && !p->setup_used; }
+bool wifi_plan_setup_done(const wifi_plan_t *p) { return p->setup_offered && !p->setup_held; }
 
 wifi_keep_t wifi_plan_connected(wifi_plan_t *p, wifi_list_t *l, const wifi_try_t *t, bool wpa3)
 {

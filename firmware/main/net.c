@@ -370,7 +370,7 @@ static void net_task(void *arg)
             // Wait for the link to drop, or for the set-up screen.
             EventBits_t got = xEventGroupWaitBits(s_ev, EV_DISCONNECTED | EV_REQUEST, pdFALSE, pdFALSE, portMAX_DELAY);
             if (got & EV_DISCONNECTED) {
-                xEventGroupClearBits(s_ev, EV_DISCONNECTED);
+                xEventGroupClearBits(s_ev, EV_DISCONNECTED | EV_SCREEN);
                 ESP_LOGW(TAG, "wifi disconnected (reason %d)", s_reason);
                 lock();
                 s_cur[0] = 0;

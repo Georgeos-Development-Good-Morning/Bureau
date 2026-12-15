@@ -50,11 +50,13 @@ Host tests, the simulator and an ESP-IDF build only; nothing here has run on the
 - **Fixed: after a power cut the board could wait for ever on its own set-up screen.** A router
   slower than `BUREAU_WIFI_SETUP_AFTER_S` (30 s) made the board open Wi-Fi set-up, which stopped
   its tries. They now go on behind a set-up screen nobody touches; a touch pauses them until 60 s
-  after the last one. A screen the board opened and nobody touched closes when one connects. The
+  after the last one. A screen the board opened closes when one connects, unless it is in use or past its list. The
   one offer is used only if the screen really opened, and a network forgotten during a round no
   longer makes it try the wrong one. Rules and tests: `wifi_plan.c`, `test_wifi_plan.c`.
 - **Fixed: an unpaired computer whose removal the flash refused came back after a restart.** The
-  pairing book tries the save again (2 s, then up to once a minute) and before a restart.
+  pairing book tries the save again (2 s, then up to once a minute, on a task that exists only
+  meanwhile) and before a restart, which a failure doesn't refuse: that could block a repairing
+  update.
 - **Fixed: memory, video memory or disk in use that the computer can't read showed 0**; it is a
   dash, on Home and System. The "peak" under the network chart goes with its numbers.
 - **Fixed: the phone's shopping page cleared a text the board had not added.** A refusal has a

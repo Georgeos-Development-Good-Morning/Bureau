@@ -1104,7 +1104,16 @@ bool ui_wifi_offer_setup(void)
 
 void ui_wifi_offer_over(void)
 {
-    if (s_mode == MODE_WIFI) ui_setup_close();
+    // Past the list someone has picked a network or typed something: theirs to close.
+    if (s_mode == MODE_WIFI && s_screen == UI_WIFI_LIST) ui_setup_close();
+}
+
+// On the UI task: a layout pass is too deep for the net task's stack.
+static void list_scroll_back(void *y)
+{
+    if (s_mode != MODE_WIFI || s_screen != UI_WIFI_LIST || !s_list) return;
+    lv_obj_update_layout(s_list);
+    lv_obj_scroll_to_y(s_list, (int32_t)(intptr_t)y, LV_ANIM_OFF);
 }
 
 void ui_wifi_changed(void)
@@ -1114,10 +1123,7 @@ void ui_wifi_changed(void)
         // The same networks, one marked differently: the list stays where it was scrolled to.
         int32_t y = s_list ? lv_obj_get_scroll_y(s_list) : 0;
         list_fill();
-        if (y > 0) {
-            lv_obj_update_layout(s_list);
-            lv_obj_scroll_to_y(s_list, y, LV_ANIM_OFF);
-        }
+        if (y > 0) lv_async_call(list_scroll_back, (void *)(intptr_t)y);
     }
     ui_settings_net_changed();
 }

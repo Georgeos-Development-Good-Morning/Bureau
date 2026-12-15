@@ -14,7 +14,8 @@ enum { UI_TAB_HOME, UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_LIGHTS
 void ui_init(void);
 // Writes every edit still waiting (settings, the shopping list, an unpaired computer) to flash now. Every restart the
 // firmware makes itself calls it first. NULL: all saved; else what could not be ("the shopping
-// list"). The caller holds the display lock.
+// list"); an unpaired computer only gets one more try (pair_flush()). The caller holds the display
+// lock.
 const char *ui_save_all(void);
 void ui_set_capabilities(uint32_t caps);
 void ui_set_stats(const ui_stats_t *s);

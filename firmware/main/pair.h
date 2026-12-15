@@ -28,8 +28,10 @@ int pair_names(char names[][PAIR_NAME_LEN], int max);
 // same, and saved again by itself until that works.
 bool pair_forget(const char *name);
 bool pair_forget_all(void);
-// Before a restart (ui_save_all()): saves a removal still waiting. False if it can't be.
-bool pair_flush(void);
+// Before a restart (ui_save_all()): tries once more to save a removal still waiting. A failure is
+// only logged: refusing the restart would not help, since a power cut undoes the removal too, and
+// it could refuse the update that repairs the board.
+void pair_flush(void);
 
 // True when nothing can sign in: no companion token in menuconfig (empty or
 // "change-me") and no paired computer.

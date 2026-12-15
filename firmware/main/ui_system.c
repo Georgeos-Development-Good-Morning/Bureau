@@ -434,7 +434,12 @@ static void disk_refresh(const ui_stats_t *s, bool stale)
     char buf[40];
     float pct = disk_pct(s);
     if (pct < 0) {
-        ui_value_text(s_disk_used, NULL, TK.text);
+        if (s && s->disk_total_gb > 0) {  // only the used part is unknown
+            char total[16];
+            ui_thousands((int)(s->disk_total_gb + 0.5f), total, sizeof(total));
+            snprintf(buf, sizeof(buf), "%s / %s %s", UI_DASH, total, gb);
+        }
+        ui_value_text(s_disk_used, s && s->disk_total_gb > 0 ? buf : NULL, stale ? TK.text3 : TK.text);
         set_text(s_disk_pct, "");
         set_text(s_disk_free, "");
         lv_bar_set_value(s_disk_bar, 0, LV_ANIM_OFF);

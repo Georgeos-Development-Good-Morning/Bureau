@@ -259,8 +259,10 @@ static void test_setup_in_use(uint32_t t0)
         CHECK(wifi_plan_hold_ms(&p, now + WIFI_SETUP_HOLD_MS - 1) == 1);
         // They left it open: the rounds go on, and the screen stays to show what came of them.
         now += WIFI_SETUP_HOLD_MS;
-        CHECK(wifi_plan_hold_ms(&p, now) == 0);
         CHECK(!wifi_plan_setup_done(&p));
+        CHECK(wifi_plan_hold_ms(&p, now) == 0);
+        // One touch doesn't keep a screen the board opened for good; one somebody opened stays.
+        CHECK(wifi_plan_setup_done(&p) == (bool)by_itself);
         // 49.7 days later, when the clock has come round to that touch.
         CHECK(wifi_plan_hold_ms(&p, now - WIFI_SETUP_HOLD_MS + 5) == 0);
         wifi_plan_setup_touched(&p, now);

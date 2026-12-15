@@ -127,8 +127,8 @@ const char *ui_save_all(void)
 {
     bool settings = settings_flush();
     bool list = shop_store_flush();
-    bool paired = pair_flush();
-    return !settings ? "the board's settings" : !list ? "the shopping list" : !paired ? "the paired computers" : NULL;
+    pair_flush();
+    return !settings ? "the board's settings" : !list ? "the shopping list" : NULL;
 }
 
 void ui_settings_changed(void)
