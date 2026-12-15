@@ -75,6 +75,16 @@ const char *ota_digest_check(const uint8_t digest[32], const oc_grant_t *grant)
     return hub_token_equal(actual, grant->expected_sha256) ? NULL : "firmware SHA-256 differs from the approved digest";
 }
 
+bool ota_ui_alive(uint32_t now_s, uint32_t beat_s)
+{
+    return beat_s != 0 && now_s - beat_s <= OTA_UI_ALIVE_S;
+}
+
+bool ota_confirm_ok(const ota_health_t *h)
+{
+    return h->up_s >= OTA_CONFIRM_AFTER_S && h->connected && h->serving && ota_ui_alive(h->up_s, h->ui_beat_s);
+}
+
 int ota_retry_wait_s(int64_t up_s)
 {
     return up_s >= 0 && up_s < OTA_CONFIRM_AFTER_S ? (int)(OTA_CONFIRM_AFTER_S - up_s) + 5 : 10;

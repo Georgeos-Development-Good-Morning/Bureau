@@ -67,6 +67,8 @@ const char *ui_taps_tap(int i, int verb, int on, int32_t arg)
         if (verb == TAP_TOGGLE && t->verb == TAP_TOGGLE) return NULL;  // a double tap is one request
         if (verb == TAP_SET && t->verb == TAP_SET && t->on == on) return NULL;
     }
+    // A scene is never pending: while it still reads "Sent" a second tap is a double tap.
+    if (verb == TAP_RUN && t->state == TAP_SENT && t->verb == TAP_RUN) return NULL;
     const ui_light_t *l = &g_ui.lights[i];
     // A scene the light doesn't have is refused before anything changes.
     if (verb == TAP_SCENE && (arg < 0 || arg >= l->n_scenes)) return NULL;

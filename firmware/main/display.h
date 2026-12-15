@@ -2,6 +2,7 @@
 #pragma once
 
 #include <stdbool.h>
+#include <stdint.h>
 
 #include "esp_err.h"
 #include "perf.h"
@@ -16,6 +17,10 @@ void display_unlock(void);
 // Debug reads stay blocked until the panel has redrawn after leaving the screen.
 void display_set_sensitive(bool on);
 bool display_is_sensitive(void);
+
+// When LVGL's timers last ran, in seconds since start-up; 0: never. They run every second while the
+// LVGL task is alive, screen dark or lit (a dark screen only stops the drawing). Any task.
+uint32_t display_ui_beat_s(void);
 
 // For the debug pages (debug_web.c). Any task.
 // Frame timing and touch counters (perf.h).

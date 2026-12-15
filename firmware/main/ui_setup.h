@@ -20,6 +20,6 @@ void ui_setup_rebuilt(void);
 // Settings (ui_settings.c) refreshes its Wi-Fi and Computer sections.
 void ui_settings_net_changed(void);
 
-// For the simulator: show one Wi-Fi screen directly.
+// For the simulator (the firmware never calls it): show one Wi-Fi screen directly.
 enum { UI_WIFI_LIST, UI_WIFI_PASSWORD, UI_WIFI_CONNECTING, UI_WIFI_FAILED, UI_WIFI_HIDDEN };
 void ui_setup_wifi_show(int screen, const char *ssid, int fail_reason);

@@ -167,7 +167,8 @@ bool ui_model_seek(int *seconds);
 bool ui_model_volume(int *pct);
 // Once a second (`second` false when called outside the 1 s timer: no second is added). Advances
 // the position of a playing track, and drops a seek or volume change the computer never
-// confirmed. True when it dropped one (the pages need UI_EV_MEDIA).
+// confirmed. True when it dropped one (the pages need UI_EV_MEDIA). Keeps the messages' ages from
+// coming round with the clock (ui_age.h).
 bool ui_model_tick(bool second);
 
 // ---- the seam to whoever shows the model ---------------------------------------------------

@@ -22,12 +22,15 @@ RUN apt-get update -qq \
 
 # Rust where every user can read it; the registry and git caches are volumes (scripts/docker.sh)
 # made writable for any uid, so a container run as the caller's uid on Linux can fill them.
-# rustup-init is downloaded and checked against its published sha256, then run (no curl | sh).
+# rustup-init is one pinned version, checked against its sha256 here, then run (no curl | sh). To
+# change it: the version from static.rust-lang.org/rustup/release-stable.toml, the sha256 from
+# static.rust-lang.org/rustup/archive/<version>/x86_64-unknown-linux-gnu/rustup-init.sha256.
 ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo
 ENV PATH=/usr/local/cargo/bin:$PATH
 RUN cd /tmp \
- && url=https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init \
- && curl -fsSLO "$url" && curl -fsSL "$url.sha256" | sed 's| .*|  rustup-init|' | sha256sum -c - \
+ && version=1.29.3 sha256=b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55 \
+ && curl -fsSLO "https://static.rust-lang.org/rustup/archive/$version/x86_64-unknown-linux-gnu/rustup-init" \
+ && echo "$sha256  rustup-init" | sha256sum -c - \
  && chmod +x rustup-init \
  && ./rustup-init -y -q --no-modify-path --profile minimal --default-toolchain "$RUST_TOOLCHAIN" -c rustfmt,clippy \
  && rm rustup-init \

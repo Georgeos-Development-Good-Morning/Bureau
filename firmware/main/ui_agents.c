@@ -5,16 +5,17 @@
 #include <string.h>
 
 #include "ui.h"  // UI_TAB_*
+#include "ui_age.h"
 #include "ui_github_view.h"
 #include "ui_transit_view.h"
 
-int ui_claude_since_msg(void) { return (int)((ui_model_now() - g_ui.claude_tick) / 1000); }
+int ui_claude_since_msg(void) { return ui_age_s(ui_model_now(), g_ui.claude_tick); }
 
 int ui_claude_age(int age_s)
 {
     if (age_s < 0) return -1;
-    uint32_t more = (ui_model_now() - g_ui.claude_tick) / 1000;
-    return age_s > 1000000000 - (int)more ? 1000000000 : age_s + (int)more;
+    int more = ui_claude_since_msg();
+    return age_s > 1000000000 - more ? 1000000000 : age_s + more;
 }
 
 int ui_claude_waiting(bool with_input)

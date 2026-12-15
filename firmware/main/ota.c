@@ -10,7 +10,7 @@
 //
 // Before an image is taken, someone at the board says yes ("Allow?", ota_ask.h). This file starts
 // from there: POST /update takes the image (who may call it is the route gate's business,
-// hub_server.c), and a new firmware confirms itself once it has run for a while.
+// hub_server.c), and a new firmware confirms itself once it has run for a while with a working screen.
 #include "ota.h"
 
 #include <stddef.h>
@@ -26,6 +26,7 @@
 #include "esp_ota_ops.h"
 #include "esp_random.h"
 #include "esp_system.h"
+#include "esp_task_wdt.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -57,6 +58,15 @@ _Static_assert(ESP_APP_DESC_MAGIC_WORD == OTA_DESC_MAGIC, "ESP_APP_DESC_MAGIC_WO
 _Static_assert(CHUNK >= OTA_DESC_END, "the first chunk holds the app description");
 
 static volatile bool s_writing;  // an image is being written (by whichever server's task got here first)
+
+// The firmware that runs was just installed and has not been kept yet: any restart now makes the
+// bootloader go back to the old one.
+static bool on_trial(void)
+{
+    const esp_partition_t *running = esp_ota_get_running_partition();
+    esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
+    return running && esp_ota_get_state_partition(running, &st) == ESP_OK && st == ESP_OTA_IMG_PENDING_VERIFY;
+}
 
 static void show(int pct)
 {
@@ -114,11 +124,9 @@ static httpd_err_code_t err_code(int status)
 // X-Bureau-Force: 1 needs a grant that permitted a downgrade.
 esp_err_t ota_update_handler(httpd_req_t *req)
 {
-    esp_ota_img_states_t ota_state;
     const esp_partition_t *slot = esp_ota_get_next_update_partition(NULL);
     ota_admit_in_t in = {
-        .pending_verify = esp_ota_get_state_partition(esp_ota_get_running_partition(), &ota_state) == ESP_OK &&
-                          ota_state == ESP_OTA_IMG_PENDING_VERIFY,
+        .pending_verify = on_trial(),
         .have_slot = slot != NULL,
         .slot_size = slot ? slot->size : 0,
         .content_len = req->content_len,
@@ -273,24 +281,45 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
     return ESP_OK;
 }
 
+// ESP-IDF's task watchdog watches both cores' idle tasks: it fires when something keeps a core
+// busy without a pause, and normally only logs that (CONFIG_ESP_TASK_WDT_PANIC is off; why is in
+// docs/ENGINEERING_STATUS.md). On trial it restarts the board, after a time nothing legitimate
+// should come near: TLS handshakes and page builds are seconds at most, and no update is written then.
+#define TRIAL_WDT_S 30
+static bool s_trial_wdt;
+
+static void trial_watchdog(bool on)
+{
+    const esp_task_wdt_config_t cfg = {
+        .timeout_ms = (on ? TRIAL_WDT_S : CONFIG_ESP_TASK_WDT_TIMEOUT_S) * 1000,
+        .idle_core_mask = (1 << portNUM_PROCESSORS) - 1,  // as sdkconfig has it: both
+        .trigger_panic = on,
+    };
+    esp_err_t err = esp_task_wdt_reconfigure(&cfg);
+    if (err != ESP_OK) ESP_LOGW(TAG, "couldn't set the watchdog (%s)", esp_err_to_name(err));
+    else s_trial_wdt = on;
+}
+
+void ota_trial_begin(void)
+{
+    if (on_trial()) trial_watchdog(true);
+}
+
 static void confirm_task(void *arg)
 {
     (void)arg;
     // Being back on Wi-Fi with the web server up means another update can be
-    // sent, so this firmware is safe to keep. It must also have run for a
+    // sent, and LVGL's timers running means the screen isn't hung (ota_confirm_ok), so this
+    // firmware is safe to keep. It must also have run for a
     // while, so that one which crashes soon after starting is not kept. Until
     // then the slot stays "unconfirmed", and any restart (a crash included)
     // makes the bootloader go back to the old firmware.
-    while (!net_connected() || !hub_server_running() ||
-           esp_timer_get_time() < (int64_t)OTA_CONFIRM_AFTER_S * 1000000) {
-        vTaskDelay(pdMS_TO_TICKS(1000));
-    }
-    const esp_partition_t *running = esp_ota_get_running_partition();
-    for (;;) {
-        esp_ota_img_states_t st = ESP_OTA_IMG_UNDEFINED;
-        if (!running || esp_ota_get_state_partition(running, &st) != ESP_OK ||
-            st != ESP_OTA_IMG_PENDING_VERIFY) {
-            break;
+    while (on_trial()) {
+        ota_health_t h = {.ui_beat_s = display_ui_beat_s(), .connected = net_connected(), .serving = hub_server_running()};
+        h.up_s = (uint32_t)(esp_timer_get_time() / 1000000);  // after the beat, so never before it
+        if (!ota_confirm_ok(&h)) {
+            vTaskDelay(pdMS_TO_TICKS(1000));
+            continue;
         }
         esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
         if (err == ESP_OK) {
@@ -300,6 +329,7 @@ static void confirm_task(void *arg)
         ESP_LOGW(TAG, "firmware confirm failed (%s); retrying", esp_err_to_name(err));
         vTaskDelay(pdMS_TO_TICKS(5000));
     }
+    if (s_trial_wdt) trial_watchdog(false);
     vTaskDelete(NULL);
 }
 

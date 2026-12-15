@@ -4,11 +4,13 @@
 #include <stdio.h>
 #include <string.h>
 
+#include "ui_age.h"
+
 #define DASH "\xE2\x80\x94"  // UI_DASH
 
 int ui_transit_age_s(const ui_model_t *m, uint32_t now)
 {
-    return m->transit_tick ? (int)((now - m->transit_tick) / 1000) : -1;
+    return m->transit_tick ? ui_age_s(now, m->transit_tick) : -1;
 }
 
 // ---- buses -----------------------------------------------------------------------------------

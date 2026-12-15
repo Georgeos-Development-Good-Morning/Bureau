@@ -8,6 +8,7 @@
 #include "hub_proto.h"
 #include "ui_actions.h"
 #include "ui.h"
+#include "ui_age.h"
 #include "ui_taps.h"
 
 ui_model_t g_ui;
@@ -70,7 +71,7 @@ static void clear_stats(void) { g_ui.have_stats = false; }  // the last numbers 
 static void seek_revert(void)
 {
     int pos = g_ui.media.reported_pos;
-    if (g_ui.media.playing) pos += (int)(elapsed(g_ui.media.reported_tick) / 1000);
+    if (g_ui.media.playing) pos += ui_age_s(ui_model_now(), g_ui.media.reported_tick);
     g_ui.media.pos_s = pos > g_ui.media.dur_s ? g_ui.media.dur_s : pos;
     g_ui.media.seek_pending = false;
 }
@@ -182,8 +183,20 @@ bool ui_model_volume(int *pct)
     return true;
 }
 
+// The ages read from these never come round with the clock (ui_age.h). A transit_tick of 0 is "none".
+static void hold_ages(void)
+{
+    uint32_t now = ui_model_now();
+    ui_age_hold(now, &g_ui.stats_tick);
+    ui_age_hold(now, &g_ui.media.reported_tick);
+    ui_age_hold(now, &g_ui.github_tick);
+    ui_age_hold(now, &g_ui.claude_tick);
+    if (g_ui.transit_tick) ui_age_hold(now, &g_ui.transit_tick);
+}
+
 bool ui_model_tick(bool second)
 {
+    hold_ages();
     // The companion only sends `media` when something changes, so the board
     // advances the position itself between messages.
     if (second && g_ui.media.playing && g_ui.media.dur_s > 0 && g_ui.media.pos_s < g_ui.media.dur_s) {

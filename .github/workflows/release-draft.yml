@@ -50,10 +50,11 @@ jobs:
           persist-credentials: false
       - name: Build firmware (signed-update profile)
         env:
-          IDF_IMAGE: espressif/idf@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
           BUILD_OVERRIDE: ${{ inputs.build_number }}
         run: |
           set -euo pipefail
+          IDF_IMAGE=$(cat firmware/tools/idf-image.txt)
+          [[ "$IDF_IMAGE" =~ ^espressif/idf@sha256:[0-9a-f]{64}$ ]]
           mkdir -p firmware/build
           args=(-D SDKCONFIG=build/sdkconfig -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.signed')
           if [[ -n "$BUILD_OVERRIDE" ]]; then

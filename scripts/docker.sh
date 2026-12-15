@@ -61,8 +61,9 @@ TTY_ARGS=()
 RUST_TOOLCHAIN="$(sed -n 's/^channel *= *"\(.*\)"/\1/p' companion-rs/rust-toolchain.toml)"
 [ -n "$RUST_TOOLCHAIN" ] || { echo "no channel in companion-rs/rust-toolchain.toml" >&2; exit 1; }
 DEV_IMAGE="bureau-dev:$RUST_TOOLCHAIN-$(sha256sum docker/dev.Dockerfile | cut -c1-12)"
-# ESP-IDF v6.1.1, the digest CI's signed-profile job pins (.github/workflows/ci.yml): keep them equal.
-IDF_IMAGE=espressif/idf@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
+# ESP-IDF v6.1.1, the image CI's signed-profile job and the release build read too.
+IDF_IMAGE="$(tr -d '\r\n' < firmware/tools/idf-image.txt)"
+[[ "$IDF_IMAGE" =~ ^espressif/idf@sha256:[0-9a-f]{64}$ ]] || { echo "firmware/tools/idf-image.txt: not a pinned image" >&2; exit 1; }
 
 dev_image() {
   if [ "${1:-}" = force ] || ! "$DOCKER" image inspect "$DEV_IMAGE" >/dev/null 2>&1; then
@@ -93,8 +94,9 @@ dev() {
 }
 
 # Runs idf.py in the ESP-IDF image in /work/firmware (after dev's copy in), with its own build
-# dir. The build number is the commit's (firmware/version.cmake), worked out here since the
-# volume has no .git. Root inside; on Linux the volume's files go back to the caller's uid.
+# dir. The build number is the commit's: firmware/version.cmake is given its time, since the
+# volume has no .git (and an empty BUREAU_BUILD: an older run may have left one in the cache).
+# Root inside; on Linux the volume's files go back to the caller's uid.
 idf() {
   local build_dir=$1; shift
   local owner="" commit_time
@@ -107,7 +109,7 @@ idf() {
     -e IDF_TARGET=esp32s3 -e OWNER="$owner" \
     "$IDF_IMAGE" bash -euc '
       trap "[ -z \"\$OWNER\" ] || chown -R \"\$OWNER\" /work/firmware" EXIT
-      idf.py "$@"' bash -B "$build_dir" -DBUREAU_BUILD=$(( (commit_time - 1767225600) / 3600 )) "$@"
+      idf.py "$@"' bash -B "$build_dir" -DBUREAU_BUILD= -DBUREAU_COMMIT_TIME="$commit_time" "$@"
 }
 
 # Copies a firmware build's outputs back (images, ELF, map, flash args, sdkconfig, the project

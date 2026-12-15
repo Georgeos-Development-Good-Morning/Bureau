@@ -7,10 +7,12 @@
 #include <string.h>
 #include <time.h>
 
+#include "ui_age.h"
 #include "ui_agents.h"
 #include "ui.h"
 #include "ui_model.h"
 #include "ui_text.h"
+#include "ui_transit_view.h"
 
 static int checks;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
@@ -223,6 +225,47 @@ static void test_claude_age_and_waiting(void)
     CHECK(strcmp(ui_claude_name(0), "omp") == 0);
 }
 
+// Ages stop at 30 days: after 49.7 the 32-bit clock comes round and they used to start again at 0.
+static void test_ages_never_come_round(void)
+{
+    CHECK(ui_age_s(5999, 1000) == 4 && ui_age_s(1000, 1000) == 0 && ui_age_ms(1500, 1000) == 500);
+    CHECK(ui_age_s(4000, 0xFFFFFFFFu - 999) == 5);  // a short one over the wrap
+    CHECK(ui_age_s(0xF0000000u, 0) == (int)(UI_AGE_MAX_MS / 1000));
+    uint32_t t = 2;
+    ui_age_hold(UI_AGE_MAX_MS + 1, &t);
+    CHECK(t == 2);  // not old enough to move
+    ui_age_hold(UI_AGE_MAX_MS + 4, &t);
+    CHECK(t == 5);
+    t = 0xFFFFFFF0u;
+    ui_age_hold(UI_AGE_MAX_MS, &t);
+    CHECK(t == 1);  // never moved to 0
+    // A tick kept as `now | 1` is 1 ms ahead: just now, and not moved.
+    t = 1000 | 1;
+    CHECK(ui_age_ms(1000, t) == 0 && ui_age_s(1000, t) == 0);
+    ui_age_hold(1000, &t);
+    CHECK(t == 1001);
+
+    // Everything came once, then nothing for 110 days of the 1 s tick (an hour a step here).
+    const uint32_t HOUR = 3600u * 1000;
+    reset();
+    s_now = 5001;
+    arrives();
+    g_ui.stats_tick = g_ui.github_tick = g_ui.transit_tick = g_ui.media.reported_tick = s_now;
+    for (uint32_t h = 1; h <= 110 * 24; h++) {
+        s_now += HOUR;
+        ui_model_tick(true);
+        int want = h < 30 * 24 ? (int)(h * 3600) : (int)(UI_AGE_MAX_MS / 1000);
+        const int ages[] = {ui_claude_since_msg(), ui_transit_age_s(&g_ui, s_now), ui_age_s(s_now, g_ui.stats_tick),
+                            ui_age_s(s_now, g_ui.github_tick), ui_age_s(s_now, g_ui.media.reported_tick)};
+        for (size_t i = 0; i < sizeof(ages) / sizeof(ages[0]); i++) CHECK(ages[i] <= want && ages[i] >= want - 1);
+        CHECK(ui_claude_age(10) >= want);
+    }
+    // No transit data stays "none", however long the board runs.
+    g_ui.transit_tick = 0;
+    ui_model_tick(true);
+    CHECK(ui_transit_age_s(&g_ui, s_now) == -1);
+}
+
 static void test_alert_once_per_blocked_session(void)
 {
     reset();
@@ -330,6 +373,7 @@ int main(void)
 {
     test_text();
     test_claude_age_and_waiting();
+    test_ages_never_come_round();
     test_alert_once_per_blocked_session();
     test_attention();
     printf("agents and text tests passed (%d checks)\n", checks);

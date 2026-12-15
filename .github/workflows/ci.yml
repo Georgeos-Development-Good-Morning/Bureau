@@ -166,12 +166,13 @@ jobs:
       - name: The component manager left dependencies.lock alone
         run: git diff --exit-code firmware/dependencies.lock
       - name: The image's version follows the commit
-        # firmware/version.cmake: MAJOR.MINOR.<hours from 2026-01-01 UTC to the commit>.
+        # What firmware/version.cmake makes of this commit's time (firmware/tests/build.sh tests its sum).
         run: |
+          set -euo pipefail
           got=$(python3 -c 'import json; print(json.load(open("firmware/build/project_description.json"))["project_version"])')
-          build=$(( ($(git log -1 --format=%ct HEAD) - 1767225600) / 3600 ))
-          echo "image version $got, this commit's build number $build"
-          [[ "$got" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.$build$ ]]
+          want=$(cmake -DBUREAU_VERSION="${got%.*}" -DBUREAU_COMMIT_TIME="$(git log -1 --format=%ct HEAD)" -P firmware/version.cmake 2>&1)
+          echo "image version $got, this commit's version $want"
+          [[ "$got" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$ && "$got" == "$want" ]]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: firmware
@@ -241,10 +242,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Build (signed-update profile)
-        env:
-          IDF_IMAGE: espressif/idf@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
         run: |
           set -euo pipefail
+          IDF_IMAGE=$(cat firmware/tools/idf-image.txt)
+          [[ "$IDF_IMAGE" =~ ^espressif/idf@sha256:[0-9a-f]{64}$ ]]
           mkdir -p firmware/build
           args=(-D SDKCONFIG=build/sdkconfig -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.signed')
           docker run --rm --env IDF_TARGET=esp32s3 \

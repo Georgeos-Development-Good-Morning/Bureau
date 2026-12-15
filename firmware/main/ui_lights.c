@@ -1006,9 +1006,7 @@ static void scene_show(scene_t *s)
     ui_icon_color(s->icon, sent ? TK.ok : TK.accent);
     // A scene reports nothing back, so the most it can say is "Sent".
     if (sent) {
-        char buf[64];
-        snprintf(buf, sizeof(buf), "%s  " LV_SYMBOL_OK, "Sent");
-        lv_label_set_text(s->name, buf);
+        lv_label_set_text(s->name, "Sent");  // no tick: the text fonts have no symbols
     } else {
         lv_label_set_text(s->name, g_ui.lights[i].name);
     }

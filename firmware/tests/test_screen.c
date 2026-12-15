@@ -304,6 +304,40 @@ static void test_sleep_with_pc(void)
     CHECK(ui_screen_sleep(&s, &in).asleep);
 }
 
+#define DAY (24u * 60u * MIN)
+// Nobody touches the board and the computer stays away for over 49.7 days: LVGL's idle time and
+// the clock both come round, which used to light the screen for a minute (and five).
+static void test_dark_past_the_clocks_wrap(void)
+{
+    for (int with_pc = 0; with_pc < 2; with_pc++) {
+        ui_screen_t s;
+        ui_screen_init(&s);
+        const uint32_t t0 = 7 * DAY + 123;  // the last touch, and the last of the computer
+        ui_screen_start(&s, t0);
+        ui_screen_in_t in = base(t0);
+        in.standby_on = false;
+        in.online = false;
+        in.sleep_with_pc = with_pc;
+        in.idle_off_min = with_pc ? 0 : 10;
+        bool dark = false;
+        for (uint64_t ms = 0; ms < 110ull * DAY; ms += 20 * S) {
+            in.now = (uint32_t)(t0 + ms);
+            in.idle_ms = (uint32_t)(ms + ms / S % 4);  // read just after `now`: up to 3 ms more
+            bool asleep = ui_screen_sleep(&s, &in).asleep;
+            CHECK(asleep || !dark);
+            dark = asleep;
+        }
+        CHECK(dark);
+        // A touch still wakes it, and the rules start over from there.
+        in.now += 5 * S;
+        in.idle_ms = 0;
+        CHECK(!ui_screen_sleep(&s, &in).asleep);
+        in.now += 11 * MIN;
+        in.idle_ms = 11 * MIN;
+        CHECK(ui_screen_sleep(&s, &in).asleep);
+    }
+}
+
 static void test_standby(void)
 {
     ui_screen_t s;
@@ -368,6 +402,7 @@ int main(void)
     test_wake_hold_and_idle_off();
     test_update_and_allow();
     test_sleep_with_pc();
+    test_dark_past_the_clocks_wrap();
     test_standby();
     test_backlight_and_alerts();
     printf("screen: %d checks passed\n", checks);

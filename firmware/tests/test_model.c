@@ -475,6 +475,17 @@ static void test_taps(void)
     s_now += TAP_FAILED_MS;
     CHECK(ui_taps_tick() == 3 && !ui_taps_busy());
 
+    // A scene reads "Sent" for a while: until then a second tap is a double tap, and runs nothing.
+    lights_msg("{\"lights\":[{\"id\":\"movie\",\"name\":\"Movie time\",\"kind\":\"scene\"}]}");
+    act = ui_taps_tap(0, TAP_RUN, -1, 0);
+    CHECK(act && strcmp(act, "movie:run") == 0 && ui_tap(0)->state == TAP_SENT && !ui_taps_pending(0));
+    s_now += 300;
+    CHECK(ui_taps_tap(0, TAP_RUN, -1, 0) == NULL);
+    s_now += TAP_SENT_MS - 300;
+    CHECK(ui_taps_tick() == 1 && ui_taps_tap(0, TAP_RUN, -1, 0) != NULL);  // again on purpose
+    s_now += TAP_SENT_MS;
+    ui_taps_tick();
+
     // A colour: pending until the light shows it (within the tolerance), refused by the companion.
     lights_msg("{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"can_color\":true,\"color\":\"#FFFFFF\"}]}");
     act = ui_taps_tap(0, TAP_RGB, -1, 0xFF7A00);

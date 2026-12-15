@@ -330,6 +330,19 @@ static void test_cards(void)
     in.shop_count = 4;
     ui_ambient_card(&in, UI_AMB_M_SHOP, &c);
     CHECK(strlen(c.sub) == 143);  // 47 + ", " + 47 + ", " + 45: the 144-byte peek, cut
+    // ...and the cut falls between characters: here it would land inside the third item's 23rd "é".
+    char accents[SHOP_TEXT_LEN] = "";
+    for (int i = 0; i < 23; i++) strcat(accents, "é");
+    const char *utf8[] = {longest, longest, accents};
+    shop(3, utf8, open);
+    in.shop_count = 3;
+    ui_ambient_card(&in, UI_AMB_M_SHOP, &c);
+    CHECK(strlen(c.sub) == 98 + 44 && strcmp(c.sub + strlen(c.sub) - 2, "é") == 0);
+    in.analog = false;
+    ui_ambient_card(&in, UI_AMB_M_SHOP, &c);
+    CHECK(strlen(c.sub2) == 98 + 44 && strcmp(c.sub2 + strlen(c.sub2) - 2, "é") == 0);
+    in.analog = true;
+    in.shop_count = 4;
     // All done: nothing to say.
     const bool all[] = {true, true, true, true};
     shop(4, big, all);

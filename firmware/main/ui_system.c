@@ -19,6 +19,7 @@
 #include <string.h>
 #include <math.h>
 
+#include "ui_age.h"
 #include "ui_internal.h"
 
 enum { K_NONE = -1, K_CPU, K_RAM, K_GPU, K_DISK };
@@ -182,10 +183,10 @@ static void pill_text(char *buf, int n, uint32_t *color)
         snprintf(buf, n, "%s", "Waiting for the computer");
         *color = TK.warn;
     } else if (stale) {
-        uint32_t min = lv_tick_elaps(g_ui.stats_tick) / 60000;
+        int min = ui_age_s(lv_tick_get(), g_ui.stats_tick) / 60;
         if (min < 1) snprintf(buf, n, "%s", "Last seen just now");
-        else if (min < 60) snprintf(buf, n, "Last seen %d min ago", (int)min);
-        else snprintf(buf, n, "Last seen %d h ago", (int)(min / 60));
+        else if (min < 60) snprintf(buf, n, "Last seen %d min ago", min);
+        else snprintf(buf, n, "Last seen %d h ago", min / 60);
         *color = TK.stale;
     } else {
         static const char *const EN[3] = {"Calm", "Busy", "High load"};
