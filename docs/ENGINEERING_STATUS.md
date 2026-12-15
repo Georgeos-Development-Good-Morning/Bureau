@@ -42,6 +42,68 @@ board:
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
 
+## Architecture pass 5, firmware (2026-12-15, branch refactor/pass5-firmware)
+
+Host tests, the simulator and an ESP-IDF build only; nothing here has run on the board.
+`idf.py size`: DIRAM 159,798 B used before (257ef98), 159,878 after (+80); image +992 B.
+
+### 5. Wi-Fi plan
+
+- `wifi_plan.c` (pure) chooses every attempt, for the automatic rounds and the joins from the
+  set-up screen; `net.c` is the radio. The net task's stack now holds one copy of a password, not
+  two, wiped after each attempt. No password typed still means the saved one, never an open
+  network in its place.
+- **Fixed: a join from the set-up screen did not count as "has connected".** If that screen had
+  been opened by hand before the board offered it, one failed round days later (a router
+  restarting) put set-up over the page. Test: `test_offer` in `tests/test_wifi_plan.c`.
+- Board checks owed: start-up with the saved network; a join from the set-up screen with a typed
+  password and with the saved one; the router restarted (reconnects by itself, no set-up screen);
+  the first-run offer with no saved network.
+
+### 4. Pending save
+
+- `pending_save.c` (pure) says when an edit is due in flash and what a write's result means; the
+  settings (`ui.c`) and the shopping list use it. The list's storage moved out of `shopping_web.c`
+  into `shop_store.c`, which `tests/test_shop_store.c` runs over a stub flash, clock and task.
+- **Fixed: a shopping save that failed was not tried again until the next edit.** It now is, after
+  3 s, then 6, 12 ... 60 s. The settings, already tried again every 2 s, back off the same way.
+- **Fixed: after a failed commit the board still trusted its copy of what flash held**, so going
+  back to the earlier list was skipped as "already saved" while flash could hold the other one.
+- `ui_save_all()` replaces the paired flushes before a restart (the update, twice, and "Make new
+  identity"). It tries both even when the first fails, and names what could not be saved.
+- Board checks owed: a setting and a shopping item changed just before an update's restart, and
+  before "Make new identity", are there afterwards.
+
+### 3. GitHub view
+
+- `ui_github_view.c` (pure): what the page shows at all, the totals, the tiles, the CI words, the
+  firmware comparison, and the one rule for a failing repository.
+- **Fixed: a failure in repository five or six never alerted on Home.** The alert read the older
+  `ci` list (four repositories, any branch's last run); it now asks the same rule as the page: the
+  default branch, of all six. So a failing feature branch alone no longer alerts. From a
+  companion that sends no repositories the list still counts.
+- **Fixed: a total that left out an unreadable repository looked complete.** PRs and issues show
+  "3+" (a dash when the known part is 0), CI "0 of 2 known", and not in green. Scenario
+  `github-repos-partial`, example message `github/repos-partial.json`.
+
+### 2. Transit view
+
+- `ui_transit_view.c` (pure) answers for the Transit page, Home, Standby and the alert line: the
+  soonest bus, the words for its minutes, what is out of date, the metro lines' names and alerts.
+  The arrival tick is the model's (`transit_tick`).
+- **Fixed: Home showed old bus times as if they were live.** From 150 s (`UI_TRANSIT_STALE_S`) the
+  minutes go grey and the line under them says "3 min old", also when nothing is sent (Home's tick).
+  Scenarios `home-transit-old*`.
+
+### 1. Pairing book
+
+- `pair_book.c` holds every rule about who may sign in (code, revocations, replacing, failed saves,
+  epoch) behind a save callback; `pair.c` keeps the lock, random numbers, TLS-ready check, NVS and
+  logging. Before, those rules were compiled out of the host tests, the tests checked a token
+  comparison the board didn't use, and `test_session.c` had a third copy: it now runs the real book.
+- The saved list's layout is unchanged, and pinned by a static assertion.
+- Owed on the board: after the update, a computer paired before still signs in; pair one, unpair it.
+
 ## Token totals in the Rust companion (2026-12-14, branch feat/token-totals)
 
 `[claude] token_stats` did nothing since the Python companion went: `claude_tracker/tokens.rs` is

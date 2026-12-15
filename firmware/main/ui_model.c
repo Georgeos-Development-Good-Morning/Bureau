@@ -302,12 +302,20 @@ void ui_set_github(const ui_github_t *g)
     ui_model_stored(UI_PC_GITHUB);
 }
 
-static void clear_transit(void) { memset(&g_ui.transit, 0, sizeof(g_ui.transit)); }
+static void clear_transit(void)
+{
+    memset(&g_ui.transit, 0, sizeof(g_ui.transit));
+    g_ui.transit_tick = 0;  // what comes after reconnecting is "waiting", not "unavailable"
+}
 
 void ui_set_transit(const ui_transit_t *t)
 {
-    if (t) g_ui.transit = *t;
-    else clear_transit();
+    if (t) {
+        g_ui.transit = *t;
+        g_ui.transit_tick = ui_model_now() | 1;
+    } else {
+        clear_transit();
+    }
     ui_model_stored(UI_PC_TRANSIT);
 }
 

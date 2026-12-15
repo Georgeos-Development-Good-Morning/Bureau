@@ -2,7 +2,7 @@
 // pairing, which of two companions keeps the board, and that nothing queued for one session
 // reaches another. Frames go in as JSON text, the way the board gets them, and what the
 // session would send comes out of an in-memory transport: this file stands in for
-// hub_server.c at the transport seam (hub_port_*), for pair.c's board half, for display.c's
+// hub_server.c at the transport seam (hub_port_*), for pair.c (around the real pairing book), for display.c's
 // lock and for the LVGL side of the UI. Run by build.sh.
 #include <dirent.h>
 #include <stdio.h>
@@ -101,28 +101,21 @@ static void sock_reopen(int fd)
     s_conn_gen[fd] = ++s_conn_seq;
 }
 
-// ---- pair.c's board half, in memory -----------------------------------------------------------
-static pair_sm_t s_sm;
-static pair_list_t s_list;
+// ---- pairing: the real book (pair_book.c), with its flash in memory ----------------------------
+static pair_book_t s_book;
 static int s_tokens;
-static uint32_t s_epoch;
-static bool s_storage_fails;  // the flash refuses the new pairing
-uint32_t pair_cred_epoch(void) { return s_epoch; }
-
+static bool s_storage_fails;  // the flash refuses the write
+static bool flash_save(const pair_list_t *l) { (void)l; return !s_storage_fails; }
+uint32_t pair_cred_epoch(void) { return pair_book_epoch(&s_book); }
+bool pair_token_ok(const char *token) { return pair_book_token_ok(&s_book, token); }
 pair_result_t pair_attempt(const char *code, const char *name, char token_out[PAIR_TOKEN_HEX + 1])
 {
-    pair_result_t r = pair_sm_try(&s_sm, code, s_now);
-    if (r == PAIR_OK && s_storage_fails) return PAIR_STORAGE;
-    if (r == PAIR_OK) {
-        uint8_t raw[PAIR_TOKEN_BYTES];
-        memset(raw, 0x10 + ++s_tokens, sizeof(raw));
-        pair_token_hex(raw, token_out);
-        pair_list_add(&s_list, name, token_out);
-        s_epoch++;
-    }
+    uint8_t raw[PAIR_TOKEN_BYTES];
+    memset(raw, 0x11 + s_tokens, sizeof(raw));
+    pair_result_t r = pair_book_attempt(&s_book, code, name, raw, s_now, token_out);
+    if (r == PAIR_OK) s_tokens++;
     return r;
 }
-bool pair_token_ok(const char *token) { return pair_list_match(&s_list, token); }
 
 // ---- the UI, without LVGL -------------------------------------------------------------------
 static int s_lock, s_caps_sets, s_art_sets, s_art_w, s_art_h;
@@ -164,10 +157,8 @@ static void reset_with(const hub_session_config_t *cfg)
     }
     s_revalidate = false;
     s_now = 100000;
-    memset(&s_sm, 0, sizeof(s_sm));
-    memset(&s_list, 0, sizeof(s_list));
+    pair_book_init(&s_book, NULL, flash_save);
     s_tokens = 0;
-    s_epoch = 0;
     s_storage_fails = false;
     memset(&g_ui, 0, sizeof(g_ui));
     s_caps = 0;
@@ -459,21 +450,21 @@ static void test_pairing(void)
     frame(5, pair_frame("123456"));
     CHECK(got_error(5, 0, "pair_closed") && s_closed[5]);
 
-    CHECK(pair_sm_open(&s_sm, "424242", s_now));
+    CHECK(pair_book_open(&s_book, "424242", s_now));
     // A wrong code is answered, and pauses its sender like a wrong token: the next try from
     // that address gets no answer at all.
     frame(6, pair_frame("000000"));
     CHECK(got_error(6, 0, "bad_code") && s_closed[6]);
     s_peer[7] = s_peer[6];
     frame(7, pair_frame("424242"));
-    CHECK(s_n_got[7] == 0 && s_closed[7] && s_list.n == 0);
+    CHECK(s_n_got[7] == 0 && s_closed[7] && s_book.list.n == 0);
 
     // The right code from a computer that has not guessed: a token of its own, and goodbye.
     frame(8, pair_frame("424242"));
-    CHECK(strcmp(type_of(8, 0), "paired") == 0 && s_closed[8] && s_list.n == 1);
+    CHECK(strcmp(type_of(8, 0), "paired") == 0 && s_closed[8] && s_book.list.n == 1);
     char token[PAIR_TOKEN_HEX + 1];
     snprintf(token, sizeof(token), "%s", data_str(8, 0, "token"));
-    CHECK(strlen(token) == PAIR_TOKEN_HEX && strcmp(s_list.c[0].name, "Laptop") == 0);
+    CHECK(strlen(token) == PAIR_TOKEN_HEX && strcmp(s_book.list.c[0].name, "Laptop") == 0);
     const cJSON *board = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(s_got[8][0], "data"), "board");
     CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(board, "name")->valuestring, "bureau") == 0);
     // The code is used up.
@@ -485,8 +476,7 @@ static void test_pairing(void)
     CHECK(strcmp(type_of(10, 0), "welcome") == 0 && hub_session_signed_in());
 
     // The computer is forgotten (Settings > Computer > Unpair): its session is told and ended.
-    CHECK(pair_list_remove(&s_list, 0));
-    s_epoch++;
+    CHECK(pair_book_forget(&s_book, "Laptop"));
     // No async revalidation has run yet. The next frame still checks revocation.
     hub_session_send_action("media", "next");
     const char *stats = "{\"v\":1,\"type\":\"stats\",\"data\":{\"cpu\":{\"load\":50}}}";
@@ -500,16 +490,34 @@ static void test_pairing(void)
     CHECK(s_queued == 0);
 }
 
+// The flash refuses the removal: the board says so, but the computer's session ends all the same.
+static void test_forgetting_ends_the_session_even_unsaved(void)
+{
+    reset();
+    CHECK(pair_book_open(&s_book, "424242", s_now));
+    frame(5, pair_frame("424242"));
+    char token[PAIR_TOKEN_HEX + 1];
+    snprintf(token, sizeof(token), "%s", data_str(5, 0, "token"));
+    hello_as(6, token, "Laptop", false);
+    CHECK(hub_session_signed_in());
+    s_storage_fails = true;
+    CHECK(!pair_book_forget(&s_book, "Laptop"));
+    hub_session_revalidate();
+    run();
+    CHECK(got_error(6, 1, "bad_token") && s_closed[6] && !hub_session_signed_in());
+    hello_as(7, token, "Laptop", false);
+    CHECK(got_error(7, 0, "bad_token") && !hub_session_signed_in());
+}
+
 static void test_queued_send_revalidates_credentials(void)
 {
     reset();
-    CHECK(pair_sm_open(&s_sm, "424242", s_now));
+    CHECK(pair_book_open(&s_book, "424242", s_now));
     frame(5, pair_frame("424242"));
     hello_as(6, data_str(5, 0, "token"), "Laptop", false);
     CHECK(hub_session_signed_in());
     hub_session_send_action("media", "next");
-    CHECK(pair_list_remove(&s_list, 0));
-    s_epoch++;
+    CHECK(pair_book_forget(&s_book, "Laptop"));
     run();
     CHECK(s_n_got[6] == 2 && got_error(6, 1, "bad_token") && s_closed[6]);
     CHECK(!hub_session_signed_in());
@@ -518,16 +526,16 @@ static void test_queued_send_revalidates_credentials(void)
 static void test_pairing_requires_tls_and_does_not_leak_to_recycled_socket(void)
 {
     reset();
-    CHECK(pair_sm_open(&s_sm, "424242", s_now));
+    CHECK(pair_book_open(&s_book, "424242", s_now));
     s_tls[5] = false;
     frame(5, pair_frame("424242"));
     CHECK(got_error(5, 0, "tls_required") && s_closed[5]);
-    CHECK(s_sm.active && s_sm.fails == 0 && s_list.n == 0);
+    CHECK(s_book.code.active && s_book.code.fails == 0 && s_book.list.n == 0);
 
     sock_reopen(5);
     CHECK(s_tls[5]);
     frame_only(5, pair_frame("424242"));
-    CHECK(s_queued == 1 && s_queue[0].close_after && s_list.n == 1 && !s_sm.active);
+    CHECK(s_queued == 1 && s_queue[0].close_after && s_book.list.n == 1 && !s_book.code.active);
     sock_close(5);
     sock_reopen(5);
     run();
@@ -545,13 +553,13 @@ static void test_pairing_again_signs_out_the_computer_it_pushes_off(void)
 
     // Signed in with a paired token; then the same computer name pairs again, which replaces
     // its entry: the session using the old token is ended once `paired` is on its way.
-    CHECK(pair_sm_open(&s_sm, "111111", s_now));
+    CHECK(pair_book_open(&s_book, "111111", s_now));
     frame(6, pair_frame("111111"));
     char old_token[PAIR_TOKEN_HEX + 1];
     snprintf(old_token, sizeof(old_token), "%s", data_str(6, 0, "token"));
     hello_as(7, old_token, "laptop", false);
     CHECK(strcmp(type_of(7, 0), "welcome") == 0 && s_closed[5]);  // (it replaced the first one)
-    CHECK(pair_sm_open(&s_sm, "222222", s_now));
+    CHECK(pair_book_open(&s_book, "222222", s_now));
     frame(8, pair_frame("222222"));
     CHECK(strcmp(type_of(8, 0), "paired") == 0 && strcmp(data_str(8, 0, "token"), old_token) != 0);
     CHECK(got_error(7, 1, "bad_token") && s_closed[7] && !hub_session_signed_in());
@@ -740,24 +748,24 @@ static const cJSON *board_error(const char *code, const char *by)
         hello_as(5, "secret-token", "laptop", true);
     } else if (strcmp(code, "tls_required") == 0) {
         reset();
-        CHECK(pair_sm_open(&s_sm, "424242", s_now));
+        CHECK(pair_book_open(&s_book, "424242", s_now));
         s_tls[5] = false;
         frame(5, pair_frame("424242"));
     } else if (strcmp(code, "bad_code") == 0) {
         reset();
-        CHECK(pair_sm_open(&s_sm, "424242", s_now));
+        CHECK(pair_book_open(&s_book, "424242", s_now));
         frame(5, pair_frame("000000"));
     } else if (strcmp(code, "pair_closed") == 0) {
         reset();
         frame(5, pair_frame("424242"));
     } else if (strcmp(code, "pair_locked") == 0) {
         reset();
-        CHECK(pair_sm_open(&s_sm, "424242", s_now));
+        CHECK(pair_book_open(&s_book, "424242", s_now));
         for (int fd = 6; fd < 6 + PAIR_MAX_FAILS - 1; fd++) frame(fd, pair_frame("000000"));  // each from its own address
         frame(5, pair_frame("000000"));
     } else if (strcmp(code, "pair_storage") == 0) {
         reset();
-        CHECK(pair_sm_open(&s_sm, "424242", s_now));
+        CHECK(pair_book_open(&s_book, "424242", s_now));
         s_storage_fails = true;
         frame(5, pair_frame("424242"));
     } else {
@@ -793,7 +801,7 @@ static const cJSON *board_built(const char *type, const cJSON *data)
         cfg.hostname = str_in(cJSON_GetObjectItemCaseSensitive(data, "board"), "name");
         CHECK(cfg.hostname != NULL);
         reset_with(&cfg);
-        CHECK(pair_sm_open(&s_sm, "424242", s_now));
+        CHECK(pair_book_open(&s_book, "424242", s_now));
         frame(5, pair_frame("424242"));  // the first token here is 32 bytes of 0x11
         return last_got(5);
     }
@@ -901,6 +909,7 @@ int main(void)
     test_frame_limits();
     test_images_and_staying_online();
     test_pairing();
+    test_forgetting_ends_the_session_even_unsaved();
     test_pairing_requires_tls_and_does_not_leak_to_recycled_socket();
     test_queued_send_revalidates_credentials();
     test_pairing_again_signs_out_the_computer_it_pushes_off();

@@ -117,6 +117,10 @@ home-extreme                         extreme  home
 home-notemp                          notemp   home
 home-paused                          paused   home
 home-unknown                         unknown  home
+# Bus times 200 s old: Home greys them and says how old they are, as Transit and Standby do.
+home-transit-old                     all      home                 BUREAU_AGE=200
+home-transit-old-aurora              all      home                 BUREAU_AGE=200 BUREAU_THEME=aurora
+home-transit-old-frost               all      home                 BUREAU_AGE=200 BUREAU_THEME=frost
 system-all                           all      system
 system-offline                       offline  system
 system-bare                          bare     system
@@ -426,6 +430,8 @@ github-repos                         all      github               BUREAU_GITHUB
 github-repos-one                     all      github               BUREAU_GITHUB=repos-one
 github-repos-six                     all      github               BUREAU_GITHUB=repos-six
 github-repos-unknown                 all      github               BUREAU_GITHUB=repos-unknown
+# One of three repositories could not be read: no total may look complete.
+github-repos-partial                 all      github               BUREAU_GITHUB=repos-partial
 github-repos-extreme                 all      github               BUREAU_GITHUB=repos-extreme
 github-empty                         all      github               BUREAU_GITHUB=empty
 github-ci-unknown                    all      github               BUREAU_GITHUB=ci-unknown

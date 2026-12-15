@@ -142,7 +142,7 @@ void ui_settings_changed(void);
 // Gives a wake-up touch priority over overlays while the display is asleep.
 void ui_keep_wake_catcher_on_top(void);
 // Saves SETTINGS_SAVE_DELAY_MS after the last change, as the switches do (NVS is small: a run of
-// slider releases or choices is one write). A restart calls ui_settings_flush() first.
+// slider releases or choices is one write). A restart calls ui_save_all() first.
 void ui_settings_save_soon(void);
 // The middle of a Settings section's row on the rail, in screen pixels (y), as the page lays
 // it out on this board ("look", "home", "apps", "display", "sound", "wifi", "pc", "about");
@@ -183,9 +183,6 @@ int ui_focus_left_s(void);  // seconds left, -1 when no session
 // "Focus · 18 min left" (short: "Focus · 18 min"), "" when no session.
 void ui_focus_text(char *buf, int n, bool short_form);
 bool ui_dnd_active(void);  // do not disturb is in effect now (UI_EV_DND when it flips)
-// Seconds since the last transit message (kept by ui_transit.c's model); -1 when none.
-int ui_transit_age_s(void);
-// UI_TRANSIT_STALE_S (150 s): ui_model.h.
 // ---- board hardware (board_caps.h) ---------------------------------------------------------
 // The board's optional hardware (BOARD_CAP_*): controls for what it lacks are not shown.
 bool ui_board_has(uint32_t cap);

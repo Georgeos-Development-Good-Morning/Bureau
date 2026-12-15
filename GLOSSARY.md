@@ -55,6 +55,10 @@ _Avoid_: connection, server, hub
 Giving a computer a token of its own by typing the code the board shows.
 _Avoid_: registration, enrolment, linking
 
+**Pairing book**:
+The board's rules for which computers may sign in: the code on the screen, the list of paired computers, who was forgotten (denied at once, even when the flash refuses the save), who is replaced or pushed off, and the number that moves when any of it changes. Its one seam is a save callback. Pure, in `pair_book.c`; `pair.c` adds the lock, the random numbers, the clock and NVS.
+_Avoid_: credential store, pairing list, token table
+
 **Board identity**:
 The board's own TLS key and self-signed certificate, made on its first start; "New identity" replaces it, and every computer then pairs again.
 _Avoid_: board key, server certificate, CA
@@ -108,6 +112,14 @@ _Avoid_: usage logic, agents model
 **Ambient view**:
 What Standby says, worked out from the model, the time and what the page knows (night, morning, analog, which apps are shown): the date lines, the hands' angles, each complication's lines and tone, each morning card's texts and tones, whether the alert line names a session, and where the complications and the cards go in their row. Standby only paints it and measures text. Pure, in `ui_ambient_view.c`.
 _Avoid_: standby logic, ambient model
+
+**Transit view**:
+How bus times and metro lines read on the board, worked out from the model and the age of its last `transit` message: which bus leaves first, the words for its minutes and for the ones after, when they are out of date (grey, with how old they are), and each metro line's name, status and alert. The Transit page, Home's tile, Standby's bus card and the alert line only paint it. Pure, in `ui_transit_view.c`.
+_Avoid_: bus logic, departures model
+
+**GitHub view**:
+How the GitHub page reads, worked out from the `github` message in the model and the time since it came: whether it shows the repositories, the older chart or why it is empty, the strip of totals, each repository's tile, the words and tones of CI, and whether the board's firmware is behind its release. It also says which repositories are failing (their default branch is), for the page and for Home's alert line alike. Pure, in `ui_github_view.c`.
+_Avoid_: repo model, GitHub logic
 
 **Action ledger**:
 The model's record of every action the board sent except taps on lights: one entry per action (kind, id, when sent), settled done or refused by the `action_result` with the same kind and id, timed out on its own, each kind's rules in one table. Pages send through it and only draw it or react to its answer; the pending seek and volume stay the model's, settled by `media`. Pure, in `ui_actions.c`.
@@ -190,6 +202,14 @@ _Avoid_: config write, save, patch
 **Secret**:
 An integration's key or the GitHub token, found by the secrets module: its environment variable, else the OS keychain, trimmed, and blank means not set. Never in config.toml. The board token is a secret too, read through its credential record.
 _Avoid_: credential (the board token's record), API key store, password
+
+**Pending save**:
+When something edited on the board is due in flash: a run of edits is one write, a failed write is tried again by itself (3 s at first, at most a minute apart), an edit made during a write is still to come. The settings and the shopping list each have one; `ui_save_all()` writes both before a restart. Pure, in `pending_save.c`; it holds neither the data nor a lock.
+_Avoid_: dirty flag, write-behind, autosave
+
+**Wi-Fi plan**:
+The board's rules for joining a network, for the rounds it makes by itself and the joins from the set-up screen alike: which to try next and with which password, how long to wait after a round that failed, what a connection teaches (WPA3), and when to offer set-up, once per start-up. Pure, in `wifi_plan.c`; `net.c` is the radio and owns the saved list's lock.
+_Avoid_: connection manager, roaming, Wi-Fi state machine
 
 **Usable light**:
 A configured light whose settings pass its kind's rules (`lights::check`: an address that parses, a device id or Bluetooth address written the one way). The board, `bureau doctor` and the settings window agree on which lights these are; whether this build can reach the kind is said on top.

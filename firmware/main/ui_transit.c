@@ -5,22 +5,21 @@
 // What is shown is only what the companion sent: line status (with the full
 // disruption text a tap away) and bus predictions. The board never makes up a
 // metro time. Predictions are "minutes from when they were sent", so once they
-// are older than STALE_MS they turn grey and say how old they are.
+// are older than UI_TRANSIT_STALE_S they turn grey and say how old they are. The words and
+// what counts as old are the transit view's (ui_transit_view.c), shared with Home and Standby.
 #include <stdio.h>
 #include <string.h>
 
 #include "ui_internal.h"
+#include "ui_transit_view.h"
 
-// The four metro lines, in the order they are listed, with their map colours.
-static const char *const LINE_ID[UI_TRANSIT_LINES] = {"1", "2", "4", "5"};
+// The metro lines' map colours, in the order of UI_METRO_ID.
 static const uint32_t LINE_COLOR[UI_TRANSIT_LINES] = {0x2DBE60, 0xF08A24, 0xFFD91A, 0x2E9BE6};
-static const char *const LINE_EN[UI_TRANSIT_LINES] = {"Green", "Orange", "Yellow", "Blue"};
 
 #define ROAD_W   400
 #define ROAD_X   (UI_SCREEN_W - UI_MARGIN - ROAD_W)  // where the header puts the road
 #define BUS_W    70
 #define BUS_STOP (ROAD_W - 46 - BUS_W)  // where the bus waits: just before the sign
-#define STALE_MS (UI_TRANSIT_STALE_S * 1000)  // sent about once a minute: older than this is out of date
 #define DEP_H    56
 
 typedef struct {
@@ -37,7 +36,6 @@ static ui_chip_t s_fresh;  // "Live" / "4 min old"
 static line_row_t s_line[UI_TRANSIT_LINES];
 static dep_row_t s_dep[UI_TRANSIT_DEPS];
 static bool s_bus_driving, s_shown, s_stale;
-static uint32_t s_rx_at;  // when the last transit message came (0: none since going offline / boot)
 
 static void bus_arrive(lv_anim_t *done);
 static void opa_cb(void *obj, int32_t v) { lv_obj_set_style_opa(obj, (lv_opa_t)v, 0); }
@@ -81,18 +79,11 @@ static void bus_arrive(lv_anim_t *done)
     lv_anim_start(&a);
 }
 
-static const ui_transit_line_t *line_of(int i)
-{
-    for (int k = 0; k < g_ui.transit.n_lines; k++) {
-        if (strcmp(g_ui.transit.lines[k].id, LINE_ID[i]) == 0) return &g_ui.transit.lines[k];
-    }
-    return NULL;
-}
-
 static int line_status(int i)
 {
-    const ui_transit_line_t *l = line_of(i);
-    return l ? l->status : UI_LINE_UNKNOWN;
+    ui_transit_metro_t v;
+    ui_transit_metro(&g_ui.transit, i, &v);
+    return v.status;
 }
 
 // Starts or stops the animations so they match what is on screen: the bus
@@ -167,52 +158,50 @@ static void line_cb(lv_event_t *e)
     lv_indev_t *in = lv_indev_active();
     if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;
     int i = (int)(intptr_t)lv_event_get_user_data(e);
-    const ui_transit_line_t *l = line_of(i);
-    if (!l || l->status != UI_LINE_ALERT) return;
+    ui_transit_metro_t v;
+    ui_transit_metro(&g_ui.transit, i, &v);
+    if (v.status != UI_LINE_ALERT) return;
     char title[48];
-    snprintf(title, sizeof(title), "%s line", LINE_EN[i]);
-    ui_dialog(title, l->text[0] ? l->text : "Service disrupted.", "Close", NULL,
+    snprintf(title, sizeof(title), "%s line", UI_METRO_NAME[i]);
+    ui_dialog(title, v.line->text[0] ? v.line->text : "Service disrupted.", "Close", NULL,
               NULL, NULL);
 }
 
 // ---- refresh --------------------------------------------------------------------------------
-static void when_text(char *buf, size_t n, int m)
+static int age_s(void) { return ui_transit_age_s(&g_ui, ui_model_now()); }
+
+static void dep_colors(int i, uint8_t tone)
 {
-    if (m < 1) snprintf(buf, n, "%s", "Now");
-    else snprintf(buf, n, "%d min", m);
+    ui_text_color(s_dep[i].next, tone == UI_BUS_TONE_GREY ? TK.text3 : tone == UI_BUS_TONE_NOW ? TK.ok : TK.text);
+    ui_text_color(s_dep[i].later, s_stale ? TK.text3 : TK.text2);
 }
 
 // "Live", or how old the predictions are once they are out of date.
 static void fresh_refresh(void)
 {
-    uint32_t age = s_rx_at ? lv_tick_elaps(s_rx_at) : 0;
-    bool stale = s_rx_at && age >= STALE_MS;
     char buf[48];
-    if (stale) snprintf(buf, sizeof(buf), "%d min old", (int)(age / 60000));
-    else snprintf(buf, sizeof(buf), "%s", "Live");
+    bool stale = ui_transit_fresh_text(buf, sizeof(buf), age_s());
     ui_chip_set(&s_fresh, stale ? TK.warn : TK.ok, buf, stale ? TK.warn : TK.text2);
-    if (stale != s_stale) {
-        s_stale = stale;
-        // Out-of-date times are greyed out (the rows repaint below).
-        for (int i = 0; i < g_ui.transit.n_deps && i < UI_TRANSIT_DEPS; i++) {
-            const ui_transit_dep_t *d = &g_ui.transit.deps[i];
-            ui_text_color(s_dep[i].next, stale || !d->n_minutes ? TK.text3 : d->minutes[0] <= 1 ? TK.ok : TK.text);
-            ui_text_color(s_dep[i].later, stale ? TK.text3 : TK.text2);
-        }
+    if (stale == s_stale) return;
+    s_stale = stale;
+    for (int i = 0; i < g_ui.transit.n_deps && i < UI_TRANSIT_DEPS; i++) {
+        ui_transit_bus_t b;
+        ui_transit_bus(&g_ui.transit.deps[i], age_s(), 2, &b);
+        dep_colors(i, b.tone);
     }
 }
 
 static void refresh(void)
 {
     const ui_transit_t *tr = &g_ui.transit;
+    s_stale = age_s() >= UI_TRANSIT_STALE_S;
     for (int i = 0; i < UI_TRANSIT_LINES; i++) {
         line_row_t *r = &s_line[i];
-        const ui_transit_line_t *line = line_of(i);
-        int status = line ? line->status : UI_LINE_UNKNOWN;
+        ui_transit_metro_t v;
+        ui_transit_metro(tr, i, &v);
+        int status = v.status;
         bool alert = status == UI_LINE_ALERT;
-        lv_label_set_text(r->status, alert                      ? (line->text[0] ? line->text : "Disrupted")
-                                     : status == UI_LINE_NORMAL ? "Normal service"
-                                                                : "Status unavailable");
+        lv_label_set_text(r->status, v.text);
         ui_text_color(r->status, alert ? TK.warn : status == UI_LINE_NORMAL ? TK.ok : TK.text3);
         // A disruption gets two lines and a way to read the rest.
         int lh = lv_font_get_line_height(FT.caption);
@@ -231,24 +220,16 @@ static void refresh(void)
         ui_show(r->row, i < tr->n_deps);
         if (i >= tr->n_deps) continue;
         const ui_transit_dep_t *d = &tr->deps[i];
-        char buf[48];
+        ui_transit_bus_t b;
+        ui_transit_bus(d, age_s(), 2, &b);
         lv_label_set_text(r->route, d->route);
         lv_label_set_text(r->label, d->label);
         // Soonest time large; the next one or two small underneath, with their unit.
-        if (d->n_minutes == 0) lv_label_set_text(r->next, UI_DASH);
-        else {
-            when_text(buf, sizeof(buf), d->minutes[0]);
-            lv_label_set_text(r->next, buf);
-        }
-        if (d->n_minutes >= 3) snprintf(buf, sizeof(buf), "%s %d, %d min", "then", d->minutes[1], d->minutes[2]);
-        else if (d->n_minutes == 2) snprintf(buf, sizeof(buf), "%s %d min", "then", d->minutes[1]);
-        else if (d->n_minutes == 0) snprintf(buf, sizeof(buf), "%s", "none coming");
-        else buf[0] = 0;
-        lv_label_set_text(r->later, buf);
-        bool two = buf[0] != 0;
-        lv_obj_align(r->next, LV_ALIGN_RIGHT_MID, 0, two ? -10 : 0);
-        ui_text_color(r->next, s_stale || !d->n_minutes ? TK.text3 : d->minutes[0] <= 1 ? TK.ok : TK.text);
-        ui_text_color(r->later, s_stale ? TK.text3 : TK.text2);
+        lv_label_set_text_fmt(r->next, "%s%s", b.min, b.unit ? " min" : "");
+        const char *later = d->n_minutes ? b.then : "none coming";
+        lv_label_set_text(r->later, later);
+        lv_obj_align(r->next, LV_ALIGN_RIGHT_MID, 0, later[0] ? -10 : 0);
+        dep_colors(i, b.tone);
     }
 
     // Each half can be switched off in Settings; one the companion didn't send stays hidden.
@@ -260,8 +241,8 @@ static void refresh(void)
     // Nothing to show: offline, not heard from yet, or the feed sent nothing.
     bool none = !metro && !buses;
     ui_show(s_offline, none && !g_ui.online);
-    ui_show(s_waiting, none && g_ui.online && !s_rx_at);
-    ui_show(s_nodata, none && g_ui.online && s_rx_at);
+    ui_show(s_waiting, none && g_ui.online && !g_ui.transit_tick);
+    ui_show(s_nodata, none && g_ui.online && g_ui.transit_tick);
     // The destination gets whatever width the card has (more when the metro is hidden).
     lv_obj_update_layout(s_buses);
     int w = lv_obj_get_content_width(s_buses);
@@ -277,7 +258,6 @@ static void refresh(void)
 static void build(lv_obj_t *body)
 {
     s_bus_driving = s_shown = s_stale = false;
-    if (!s_rx_at && (g_ui.transit.n_lines || g_ui.transit.n_deps)) s_rx_at = lv_tick_get() | 1;
     for (int i = 0; i < UI_TRANSIT_LINES; i++) s_line[i].anim = LINE_ANIM_NONE;
     s_waiting = ui_empty(body, LV_SYMBOL_GPS, "Waiting for transit data",
                          "The computer sends it about once a minute.");
@@ -323,14 +303,14 @@ static void build(lv_obj_t *body)
         lv_obj_add_event_cb(r->row, line_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         r->disc = ui_dot(r->row, 40, LINE_COLOR[i]);
         lv_obj_set_pos(r->disc, 0, 0);
-        lv_obj_center(ui_label(r->disc, FT.heading, 0x111111, LINE_ID[i]));
+        lv_obj_center(ui_label(r->disc, FT.heading, 0x111111, UI_METRO_ID[i]));
         // To the right of the name: a short track with a train on it.
         r->track = ui_box(r->row);
         lv_obj_set_size(r->track, 80, 10);
         lv_obj_align(r->track, LV_ALIGN_TOP_RIGHT, 0, 8);
         ui_rect(r->track, 0, 4, 80, 2, TK.surface2, 0);
         r->train = ui_rect(r->track, 28, 0, 24, 10, LINE_COLOR[i], UI_R_FULL);
-        r->name = ui_label(r->row, FT.heading, TK.text, LINE_EN[i]);
+        r->name = ui_label(r->row, FT.heading, TK.text, UI_METRO_NAME[i]);
         lv_obj_set_pos(r->name, 54, -1);
         // "Details ›" where the train would be.
         r->more = ui_label(r->row, FT.caption, TK.text2, "Details \xE2\x80\xBA");
@@ -370,24 +350,11 @@ static void build(lv_obj_t *body)
     refresh();
 }
 
-// When the data came, kept whether or not the page is built (and across rebuilds).
-static void model(int ev)
-{
-    if (ev == UI_EV_TRANSIT) s_rx_at = lv_tick_get() | 1;  // 0 means "nothing yet"
-    // What comes after reconnecting is "waiting", not "unavailable".
-    if (ev == UI_EV_ONLINE && !g_ui.online) s_rx_at = 0;
-}
-
-int ui_transit_age_s(void) { return s_rx_at ? (int)(lv_tick_elaps(s_rx_at) / 1000) : -1; }
-
 static void event(int ev)
 {
     switch (ev) {
     case UI_EV_TRANSIT:
-        s_stale = false;
-        refresh();
-        break;
-    case UI_EV_ONLINE: refresh(); break;
+    case UI_EV_ONLINE:
     case UI_EV_LAYOUT: refresh(); break;
     case UI_EV_TICK:
         if (g_ui.transit.n_deps) fresh_refresh();
@@ -407,5 +374,5 @@ static bool available(void) { return g_ui.set.on[SET_TRANSIT_METRO] || g_ui.set.
 const ui_page_t ui_page_transit = {
     .name = "Transit", .key = "transit", .glyph = UI_GLYPH_BUS, .identity = UI_ID_TRANSIT,
     .setting = SET_TAB_TRANSIT, .caps = CAP_TRANSIT, .dock_rank = 5,
-    .build = build, .event = event, .model = model, .available = available,
+    .build = build, .event = event, .available = available,
 };

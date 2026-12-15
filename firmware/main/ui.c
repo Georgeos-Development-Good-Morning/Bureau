@@ -19,8 +19,9 @@
 #include "board_caps.h"
 #include "board_power.h"
 #include "hub_session.h"
-#include "shopping.h"
 #include "ota_consent.h"
+#include "pending_save.h"
+#include "shopping.h"
 #include "ui_actions.h"
 #include "ui_internal.h"
 
@@ -77,39 +78,55 @@ void ui_settings_set_theme(int theme)
 static void accent_retarget(bool animate);
 
 // A run of toggles is one write: the save waits until SETTINGS_SAVE_DELAY_MS after the last
-// change (NVS is small and wears; settings_save skips what did not change). A power cut in
-// that window loses only those last taps. The restarts the firmware makes itself (an update,
-// a new identity) can follow a tap closely, so they call ui_settings_flush() first.
+// change (NVS is small and wears; settings_save skips what did not change), and is tried again
+// if it fails (pending_save.h). A power cut in that window loses only those last taps.
 #define SETTINGS_SAVE_DELAY_MS 2000
 static lv_timer_t *s_save_timer;
-static bool s_save_dirty;
+static pending_save_t s_save = PENDING_SAVE_INIT(SETTINGS_SAVE_DELAY_MS, true);
 
-bool ui_settings_flush(void)
+static void save_timer_cb(lv_timer_t *t);
+static void arm_settings_save(void)
 {
-    if (s_save_dirty && !settings_save(&g_ui.set)) return false;
-    s_save_dirty = false;
-    if (s_save_timer) lv_timer_pause(s_save_timer);
-    return true;
+    int32_t due = pending_save_due_ms(&s_save, lv_tick_get());
+    if (!s_save_timer && due >= 0) s_save_timer = lv_timer_create(save_timer_cb, SETTINGS_SAVE_DELAY_MS, NULL);
+    if (!s_save_timer) return;
+    if (due < 0) {
+        lv_timer_pause(s_save_timer);
+        return;
+    }
+    lv_timer_set_period(s_save_timer, (uint32_t)due);
+    lv_timer_reset(s_save_timer);
+    lv_timer_resume(s_save_timer);
+}
+
+static bool settings_flush(void)
+{
+    bool ok = true;
+    if (pending_save_begin(&s_save)) {
+        ok = settings_save(&g_ui.set);
+        pending_save_done(&s_save, lv_tick_get(), ok);
+    }
+    arm_settings_save();
+    return ok;
 }
 
 static void save_timer_cb(lv_timer_t *t)
 {
     (void)t;
-    ui_settings_flush();
-}
-
-static void schedule_settings_save(void)
-{
-    if (!s_save_timer) s_save_timer = lv_timer_create(save_timer_cb, SETTINGS_SAVE_DELAY_MS, NULL);
-    if (!s_save_timer) return;
-    lv_timer_reset(s_save_timer);
-    lv_timer_resume(s_save_timer);
+    settings_flush();
 }
 
 void ui_settings_save_soon(void)
 {
-    s_save_dirty = true;
-    schedule_settings_save();
+    pending_save_edited(&s_save, lv_tick_get());
+    arm_settings_save();
+}
+
+const char *ui_save_all(void)
+{
+    bool settings = settings_flush();
+    bool list = shop_store_flush();
+    return !settings ? "the board's settings" : !list ? "the shopping list" : NULL;
 }
 
 void ui_settings_changed(void)

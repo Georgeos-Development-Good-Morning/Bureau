@@ -282,6 +282,22 @@ static void test_attention(void)
     g_ui.n_sites = 0;
     t = ui_attention_text(&tab);
     CHECK(strcmp(t, "CI failing: bureau") == 0 && tab == UI_TAB_GITHUB);
+    // A companion that sends repositories: theirs count, all six of them (the older `ci` list
+    // stops at four), and as their tiles say it: the default branch, not any branch's last run.
+    g_ui.github.n_repos = UI_GH_TILES;
+    for (int i = 0; i < UI_GH_TILES; i++) {
+        snprintf(g_ui.github.repos[i].name, sizeof(g_ui.github.repos[i].name), "repo%d", i + 1);
+        g_ui.github.repos[i].ci_main = UI_CI_SUCCESS;
+    }
+    g_ui.github.repos[5].ci_main = UI_CI_FAILURE;
+    g_ui.github.ci[0].status = UI_CI_SUCCESS;
+    CHECK(ui_attention(UI_TAB_GITHUB));
+    t = ui_attention_text(&tab);
+    CHECK(strcmp(t, "CI failing: repo6") == 0 && tab == UI_TAB_GITHUB);
+    g_ui.github.repos[5].ci_main = UI_CI_SUCCESS;
+    g_ui.github.ci[0].status = UI_CI_FAILURE;  // a branch's run
+    CHECK(!ui_attention(UI_TAB_GITHUB) && ui_attention_text(&tab) == NULL);
+    g_ui.github.n_repos = 0;
     g_ui.transit.n_lines = 1;
     snprintf(g_ui.transit.lines[0].id, sizeof(g_ui.transit.lines[0].id), "2");
     g_ui.transit.lines[0].status = UI_LINE_ALERT;

@@ -12,7 +12,6 @@
 #include "hub_server.h"
 #include "net.h"
 #include "pair.h"
-#include "shopping.h"
 #include "tls_identity.h"
 #include "ui_internal.h"
 #include "ui_setup.h"
@@ -485,13 +484,11 @@ static void unpair_cb(lv_event_t *e)
 static void renew_ok(void *user)
 {
     (void)user;
-    if (!ui_settings_flush()) {
-        ui_toast("Could not save the board's settings", TK.warn);
-        pc_refresh();
-        return;
-    }
-    if (!shop_store_flush()) {
-        ui_toast("Could not save the shopping list", TK.warn);
+    const char *unsaved = ui_save_all();
+    if (unsaved) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Could not save %s", unsaved);
+        ui_toast(msg, TK.warn);
         pc_refresh();
         return;
     }
