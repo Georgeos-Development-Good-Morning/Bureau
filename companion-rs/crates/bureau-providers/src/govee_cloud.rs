@@ -1,4 +1,4 @@
-//! Govee's cloud API, for the one thing the LAN protocol can't do: scenes (govee_cloud.py).
+//! Govee's cloud API, for the one thing the LAN protocol can't do: scenes.
 //!
 //! Colours, whites, brightness and on/off go straight to the light over the local network
 //! (`govee.rs`). Scenes (Sunrise, Aurora, the user's own DIY scenes) only exist in Govee's cloud,

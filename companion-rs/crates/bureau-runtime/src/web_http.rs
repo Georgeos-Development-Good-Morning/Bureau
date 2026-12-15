@@ -1,14 +1,13 @@
-//! The door to the Transit app, STM, the GitHub API, LRCLIB and Govee's developer API (net.py
-//! `http_get` / `http_request`, as the integrations use them): `bureau_providers::web::WebGet`
-//! over reqwest.
+//! The door to the Transit app, STM, the GitHub API, LRCLIB and Govee's developer API:
+//! `bureau_providers::web::WebGet` over reqwest.
 //!
 //! One door is made for one service (`Service`): it answers for that service's host alone, and
 //! sends only the header that service takes (`apiKey` to Transit and STM, `Authorization` to
-//! GitHub, `Govee-API-Key` to Govee), so a key made for one service can't be sent to another by
+//! GitHub, `Govee-API-Key` to Govee, none to LRCLIB), so a key made for one service can't be sent to another by
 //! a mistake in the caller.
 //!
-//! Like GitHub, these are on the internet, so the system's proxy is honoured (Python's urllib
-//! does the same; only the board is reached around it). What is held: https only, the
+//! These are on the internet, so the system's proxy is honoured (only the board is reached
+//! around it). What is held: https only, the
 //! service's own host only, TLS verified against the system's roots, **no redirect is ever
 //! followed** (the key travels in a header, and a redirect could carry it to another host), the
 //! reply capped, one deadline for the whole exchange, and an error text that never carries the
@@ -36,8 +35,7 @@ impl HttpWeb {
         })
     }
 
-    /// The hosts `service` answers on: `transit::API`, `stm::STATUS_URL`/`TRIPS_URL`,
-    /// `github::API`.
+    /// The hosts `service` answers on: those of its own addresses (named at each `Service`).
     fn hosts(service: Service) -> &'static [&'static str] {
         match service {
             Service::Transit => &["external.transitapp.com"],

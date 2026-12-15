@@ -21,10 +21,10 @@ fn raw_readings_shape_like_python() {
         let (before, after, dt) = (&i["net"][0], &i["net"][1], i["net"][2].as_f64().unwrap());
         let got = Stats {
             cpu: Some(Cpu {
-                load: Some(shape_cpu(i["cpu"].as_f64().unwrap())),
+                load: Some(round1(i["cpu"].as_f64().unwrap())),
                 temp: None,
             }),
-            ram: Some(shape_ram(u(&mem[0]), u(&mem[1]))),
+            ram: Some(ram_mb(u(&mem[0]), u(&mem[1]))),
             disk: Some(shape_disk(u(&disk[0]), u(&disk[1]))),
             // One interface carrying psutil's totals: (received, sent) before and after.
             net: Some(net_rate(

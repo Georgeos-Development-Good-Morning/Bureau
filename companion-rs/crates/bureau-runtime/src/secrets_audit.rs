@@ -2,7 +2,7 @@
 //! the integrations meet.
 //!
 //! Every secret of `bureau_core::secrets::SECRETS` gets a made-up value (`fake_secrets`), kept
-//! in an in-memory keychain and handed out the way `main::secret` hands out the real ones. Then
+//! in an in-memory keychain and handed out the way `bureau_core::secrets::Secrets` hands out the real ones. Then
 //! each integration feed (the Transit app, STM, GitHub, the uptime checks, the lights) runs
 //! inside a real session against an in-process fake board, under the program's own logging
 //! filter (`bureau_core::logging::subscriber`) at TRACE for every target, against loopback
@@ -93,7 +93,7 @@ fn capture() -> &'static Buf {
 
 // ---- the made-up keychain ------------------------------------------------------------------
 
-/// A keychain holding every fake, looked up as `main::secret` looks up the real one.
+/// A keychain holding every fake, looked up as `Secrets` looks up the real one.
 fn keychain() -> Arc<Keyring<MemoryStore>> {
     let k = Keyring::new(MemoryStore::default(), KEYRING_SERVICE);
     for s in SECRETS {

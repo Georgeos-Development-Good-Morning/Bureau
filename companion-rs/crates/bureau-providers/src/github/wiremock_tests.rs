@@ -79,7 +79,6 @@ fn source_with(server: &MockServer, clock: &Arc<FakeClock>, minutes: bool) -> Ar
         GithubConfig {
             token: Token::new(TOKEN),
             repos: vec!["me/app".into()],
-            detail: true,
             minutes,
             ..GithubConfig::default()
         },

@@ -1,4 +1,4 @@
-//! The companion's own update from GitHub Releases: ask first, never silent (selfupdate.py),
+//! The companion's own update from GitHub Releases: ask first, never silent,
 //! with the one thing the Python companion lacked: a pinned publisher.
 //!
 //! This module is what is trusted and how: the signed manifest, its verification, staging and
@@ -42,6 +42,9 @@ pub const MAX_BYTES: usize = 300 * 1024 * 1024;
 pub const MANIFEST_NAME: &str = "release-manifest.json";
 pub const SIGNATURE_NAME: &str = "release-manifest.json.sig";
 pub const MARKER_FILE: &str = "installed.marker";
+/// The installer's exit code for an install folder it refuses (`CheckInstDir`, bureau.nsi): here
+/// always one outside the person's own folder, which a silent install can't ask about.
+pub const EXIT_BAD_FOLDER: i32 = 4;
 pub const INSTALLER_ARGS: [&str; 2] = ["/S", "/UPDATE=1"];
 pub const UPDATE_HINT: &str =
     "this copy of Bureau wasn't installed by its installer: update it the way you installed it";
@@ -280,7 +283,7 @@ fn staging_dir(parent: &Path) -> std::io::Result<PathBuf> {
         ring::rand::SystemRandom::new()
             .fill(&mut random)
             .map_err(|_| std::io::Error::other("no random numbers"))?;
-        let dir = parent.join(format!("u-{}", crate::tls::hex(&random)));
+        let dir = parent.join(format!("{STAGING_PREFIX}{}", crate::tls::hex(&random)));
         match crate::private::create_private_dir(&dir) {
             Ok(()) => return Ok(dir),
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -288,6 +291,57 @@ fn staging_dir(parent: &Path) -> std::io::Result<PathBuf> {
         }
     }
     Err(std::io::Error::other("no free staging folder"))
+}
+
+/// The start of a staging folder's name; 32 hex digits follow.
+const STAGING_PREFIX: &str = "u-";
+/// A staging folder younger than this may belong to an update that is running now.
+const STAGING_STALE: Duration = Duration::from_secs(24 * 3600);
+
+/// Deletes the staging folders earlier updates left in `parent`: the installer closes the
+/// program that started it, so nothing is running to tidy up after it. Only a folder that
+/// `staging_dir` could have made (its name, not a link, plain files only) and that is
+/// `STAGING_STALE` old. An installer still running holds its file open, so on Windows its folder
+/// survives whatever its age. Best effort: a folder that won't go is left for next time.
+fn sweep_staging(parent: &Path, now: std::time::SystemTime) {
+    if atomic::refuse_link(parent).is_err() {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return;
+    };
+    for dir in entries.flatten() {
+        let ours = dir
+            .file_name()
+            .to_str()
+            .and_then(|n| n.strip_prefix(STAGING_PREFIX))
+            .is_some_and(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()));
+        let dir = dir.path();
+        let stale = || {
+            let made = std::fs::symlink_metadata(&dir).ok()?.modified().ok()?;
+            now.duration_since(made).ok()
+        };
+        if ours
+            && atomic::refuse_link(&dir).is_ok()
+            && stale().is_some_and(|age| age >= STAGING_STALE)
+        {
+            remove_staging(&dir);
+        }
+    }
+}
+
+/// Deletes `dir` and the plain files in it, or nothing if it holds anything else.
+fn remove_staging(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let files: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let plain = |p: &PathBuf| {
+        atomic::refuse_link(p).is_ok() && std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+    };
+    if files.iter().all(plain) && files.iter().all(|p| std::fs::remove_file(p).is_ok()) {
+        let _ = std::fs::remove_dir(dir);
+    }
 }
 
 /// Opens the staged installer for reading. On Windows (read-only sharing) no other program can
@@ -414,6 +468,7 @@ pub async fn install(
         if data.len() as u64 != manifest.size || sha256_hex(&data) != manifest.sha256 {
             return refuse("the installer is not the one the publisher signed: not installed");
         }
+        sweep_staging(&tmp, std::time::SystemTime::now());
         let staging = staging_dir(&tmp).map_err(|e| UpdateError::Io(e.to_string()))?;
         let dest = staging.join(&name);
         match stage(&data, &manifest, &dest) {
@@ -915,6 +970,79 @@ mod tests {
         .unwrap_err();
         assert!(matches!(e, UpdateError::Io(_)), "{e}");
         assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+    }
+
+    /// The installer closes the program that started it, so nobody is left to delete its folder:
+    /// the next update does.
+    #[cfg(unix)] // ages a folder by its handle, which Windows doesn't open this way
+    #[tokio::test]
+    async fn an_install_clears_what_earlier_ones_left_and_nothing_else() {
+        let key = keypair();
+        let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let old = std::time::SystemTime::now() - Duration::from_secs(2 * 24 * 3600);
+        let folder = |name: &str, age: Option<std::time::SystemTime>| {
+            let dir = tmp.path().join(name);
+            std::fs::create_dir(&dir).unwrap();
+            std::fs::write(dir.join("Bureau-Setup-0.2.0.exe"), "old").unwrap();
+            if let Some(t) = age {
+                std::fs::File::open(&dir).unwrap().set_modified(t).unwrap();
+            }
+            dir
+        };
+        let stale = folder(&format!("u-{}", "a".repeat(32)), Some(old));
+        let in_use = folder(&format!("u-{}", "b".repeat(32)), None);
+        let other = folder("u-mine", Some(old));
+        let nested = folder(&format!("u-{}", "c".repeat(32)), None);
+        std::fs::create_dir(nested.join("sub")).unwrap();
+        std::fs::File::open(&nested)
+            .unwrap()
+            .set_modified(old)
+            .unwrap();
+        let (link, target) = {
+            let target = app.path().join("photos");
+            std::fs::create_dir(&target).unwrap();
+            std::fs::write(target.join("a.jpg"), "x").unwrap();
+            std::fs::File::open(&target)
+                .unwrap()
+                .set_modified(old)
+                .unwrap();
+            let link = tmp.path().join(format!("u-{}", "d".repeat(32)));
+            std::os::unix::fs::symlink(&target, &link).unwrap();
+            (link, target)
+        };
+        let f = world(&key, "v0.4.0", b"installer", b"installer");
+        let l = Launches::new();
+        let path = try_install(
+            &f,
+            Some(&pubkey(&key)),
+            &installed_exe(app.path()),
+            tmp.path(),
+            &l,
+        )
+        .await
+        .unwrap();
+        assert!(!stale.exists(), "an earlier update's folder goes");
+        assert!(path.is_file(), "this update's stays");
+        assert!(in_use.exists(), "a recent one may still be running");
+        assert!(other.exists() && nested.exists(), "not made by this code");
+        assert!(
+            link.symlink_metadata().is_ok() && target.join("a.jpg").exists(),
+            "a link is not followed"
+        );
+    }
+
+    #[test]
+    fn a_staging_folder_is_swept_only_once_it_is_old() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = staging_dir(tmp.path()).unwrap();
+        std::fs::write(dir.join("Bureau-Setup-0.2.0.exe"), "old").unwrap();
+        let now = std::time::SystemTime::now();
+        sweep_staging(tmp.path(), now);
+        sweep_staging(tmp.path(), now + STAGING_STALE / 2);
+        assert!(dir.exists());
+        sweep_staging(tmp.path(), now + STAGING_STALE * 2);
+        assert!(!dir.exists());
+        sweep_staging(&tmp.path().join("missing"), now); // the first update: nothing to do
     }
 
     #[test]

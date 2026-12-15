@@ -122,10 +122,10 @@ mod tests {
         let cfg = edit(
             &path,
             IfMissing::Refuse,
-            append("[updates]\nfirmware = false\n"),
+            append("[updates]\nrepo = \"me/mine\"\n"),
         )
         .unwrap();
-        assert!(!cfg.updates().firmware);
+        assert_eq!(cfg.updates().repo, "me/mine");
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(
             text.starts_with("# mine\n[board]\nhost = \"desk\" # here\n"),
@@ -139,7 +139,7 @@ mod tests {
         let (_d, path) = file(before);
         for bad in [
             "[board\n",
-            "[transit_app]\nhours = \"whenever\"\n[board]\nport = 0\n",
+            "[transit_app]\nhours = \"whenever\"\n[board]\ntls_port = 0\n",
         ] {
             let e = edit(&path, IfMissing::Refuse, |_: &str| {
                 Ok::<_, String>(bad.to_string())
@@ -169,7 +169,7 @@ mod tests {
             edit(
                 &path,
                 IfMissing::Refuse,
-                append("[updates]\nfirmware = true\n")
+                append("[updates]\nrepo = \"me/mine\"\n")
             )
             .is_ok()
         );

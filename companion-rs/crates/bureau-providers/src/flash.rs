@@ -1,4 +1,4 @@
-//! The lights that turn a colour when an agent session needs you (app.py `_light_alert`):
+//! The lights that turn a colour when an agent session needs you:
 //! orange when a session starts needing you, red when the current session's usage reaches
 //! `usage_alert_pct`, for a few seconds, then back to their own colour. The flash runs on its own
 //! thread so nothing else waits for it.

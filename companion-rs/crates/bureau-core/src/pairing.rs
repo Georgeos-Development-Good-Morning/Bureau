@@ -1,4 +1,4 @@
-//! `bureau pair`, the parts that touch the board and the disk (pairing.py): the `pair` exchange
+//! `bureau pair`, the parts that touch the board and the disk: the `pair` exchange
 //! over the pinned connection, and saving what it returns.
 //!
 //! Trust on first use, exactly as the Python companion does it: the person compares the
@@ -28,7 +28,7 @@ use crate::tls::{self, CERT_FILE, load_cert, sha256_hex};
 pub const PAIR_TIMEOUT: Duration = Duration::from_secs(10);
 pub const LOCK_NAME: &str = "pairing.lock";
 
-/// What the board's `error` codes mean to a person (pairing.py ERRORS).
+/// What the board's `error` codes mean to a person.
 fn explain(code: &str) -> Option<&'static str> {
     Some(match code {
         "bad_code" => {
@@ -44,7 +44,7 @@ fn explain(code: &str) -> Option<&'static str> {
             "the board speaks another protocol version; update the board or the companion."
         }
         "hello_required" => {
-            "the board's firmware is too old to pair; set a token with `bureau set-token` instead."
+            "the board's firmware is too old to pair. Update it over USB (README, \"Flash the firmware\"), then run `bureau pair` again."
         }
         "pair_storage" => {
             "the board could not save the pairing (its flash refused). Restart the board and run `bureau pair` again."

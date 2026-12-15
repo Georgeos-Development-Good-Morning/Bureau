@@ -445,8 +445,9 @@ fn set_list(section: &mut dyn toml_edit::TableLike, key: &str, items: &[String])
 /// `text` with `id` added to or taken out of `[light_board] hidden`. Comments and the rest of
 /// the file are kept. Whether `id` names an entry is the caller's business (the board only ever
 /// gets to name one that exists).
-pub fn apply_hidden(text: &str, id: &str, hidden: bool) -> Result<String, String> {
-    let mut doc = parse_doc(text)?;
+pub fn apply_hidden(text: &str, id: &str, hidden: bool) -> Result<String, WriteError> {
+    use WriteError::Refused;
+    let mut doc = parse_doc(text).map_err(Refused)?;
     let mut list: Vec<String> = doc
         .get("light_board")
         .and_then(Item::as_table_like)
@@ -466,13 +467,15 @@ pub fn apply_hidden(text: &str, id: &str, hidden: bool) -> Result<String, String
     } else {
         list.retain(|h| h != id);
     }
-    set_list(board_table(&mut doc)?, "hidden", &list);
-    let out = checked(&doc)?;
+    let table = board_table(&mut doc).map_err(Refused)?;
+    set_list(table, "hidden", &list);
+    let out = checked(&doc).map_err(Refused)?;
     if hidden {
         // The file as it is now, not the layout in memory (a hand edit may have changed it).
-        let cfg = config::parse(&out).map_err(|e| e.to_string())?;
-        if of_rest(&cfg.rest)?.entry(id).is_none() {
-            return Err("unknown id".into());
+        let cfg = config::parse(&out).map_err(|e| Refused(e.to_string()))?;
+        let layout = of_rest(&cfg.rest).map_err(Refused)?;
+        if layout.entry(id).is_none() {
+            return Err(WriteError::UnknownId);
         }
     }
     Ok(out)
@@ -550,6 +553,8 @@ pub fn apply_layout(text: &str, edit: &LayoutEdit) -> Result<String, String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteError {
     Refused(String),
+    /// The file has no entry with this id.
+    UnknownId,
     Stale,
     Io(String),
 }
@@ -558,6 +563,7 @@ impl std::fmt::Display for WriteError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             WriteError::Refused(t) | WriteError::Io(t) => f.write_str(t),
+            WriteError::UnknownId => f.write_str("unknown id"),
             WriteError::Stale => f.write_str("the lights' layout changed since it was read"),
         }
     }
@@ -575,7 +581,7 @@ fn written(r: Result<config::Config, EditError<WriteError>>) -> Result<(), Write
 /// (`config::edit`). The file must exist, and a hidden id must be an entry of it.
 pub fn write_hidden(path: &Path, id: &str, hidden: bool) -> Result<(), WriteError> {
     written(edit(path, IfMissing::Refuse, |text| {
-        apply_hidden(text, id, hidden).map_err(WriteError::Refused)
+        apply_hidden(text, id, hidden)
     }))
 }
 
@@ -997,7 +1003,7 @@ mod edit_tests {
         let before = std::fs::read_to_string(&path).unwrap();
         assert!(matches!(
             write_hidden(&path, "gone", true),
-            Err(WriteError::Refused(m)) if m == "unknown id"
+            Err(WriteError::UnknownId)
         ));
         assert_eq!(std::fs::read_to_string(&path).unwrap(), before);
     }
@@ -1084,7 +1090,7 @@ mod edit_tests {
             let setting = settings::find("board.tls_port").unwrap();
             s2.wait();
             for n in 0..40 {
-                settings::write_config(&d, setting, &Checked::Number(8000 + n)).unwrap();
+                settings::write_config(&d, &[(setting, Checked::Number(8000 + n))]).unwrap();
             }
         });
         hider.join().unwrap();

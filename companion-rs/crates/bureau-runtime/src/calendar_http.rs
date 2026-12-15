@@ -1,4 +1,4 @@
-//! The door to the calendar feeds of `[countdowns] urls` (countdowns.py `_get`): a
+//! The door to the calendar feeds of `[countdowns] urls`: a
 //! `bureau_providers::web::WebGet` over reqwest.
 //!
 //! A calendar feed is an address the person copied from their calendar, on any host, so unlike
@@ -19,7 +19,6 @@ use url::{Host, Url};
 use crate::http_exchange::HttpExchange;
 use crate::uptime_http::internal_ip;
 
-/// net.py `_MAX_REDIRECTS`.
 const MAX_REDIRECTS: usize = 5;
 
 pub struct HttpCalendar {

@@ -1,4 +1,4 @@
-//! `bureau govee-scan [--add]` (govee_setup.py, and `govee-scan` in __main__.py): find Govee
+//! `bureau govee-scan [--add]`: find Govee
 //! lights on this network and add them to config.toml.
 //!
 //! LAN lights are written with their device id, not their address, so the companion keeps finding
@@ -593,7 +593,7 @@ mod tests {
                 lan("192.168.1.9", "1F:80:C5:32:32:36:72:4E", "H6008"),
                 lan("192.168.1.20", "CC:DD", "H6008"),
                 ble("A4:C1:38:00:00:01", "x"),
-                ble("32:32:36:72:4E", "y"),
+                ble("C5:32:32:36:72:4E", "y"),
             ],
             &path,
             &mut con,

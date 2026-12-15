@@ -258,7 +258,7 @@ pub fn parse_repo(body: &[u8], login: &str) -> Result<RepoFacts, String> {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Run {
     pub branch: String,
-    /// success | failure | running | unknown (as `parse_ci` words it).
+    /// success | failure | running | unknown.
     pub state: String,
     /// Epoch seconds the run started (or was created).
     pub at: Option<f64>,
@@ -425,7 +425,7 @@ pub fn legacy_status(runs: &[Run]) -> &str {
     runs.first().map_or("unknown", |r| r.state.as_str())
 }
 
-/// Seconds of a month's start and the `year`/`month` of `now` (UTC), for the usage query.
+/// The `year` and `month` of `now` (UTC), for the usage query.
 pub fn year_month(now: f64) -> (i16, i8) {
     let t = jiff::Timestamp::from_second(now as i64).unwrap_or(jiff::Timestamp::UNIX_EPOCH);
     let d = jiff::tz::TimeZone::UTC.to_datetime(t).date();

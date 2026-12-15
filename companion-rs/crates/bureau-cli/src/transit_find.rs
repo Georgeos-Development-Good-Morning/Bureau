@@ -1,4 +1,4 @@
-//! `bureau transit-find LAT,LON [--radius M]` (`transit_find` in __main__.py): Transit stops near
+//! `bureau transit-find LAT,LON [--radius M]`: Transit stops near
 //! a place, their routes and the id to put in config.toml. Two API calls, counted against the
 //! month's budget in `transit-app-state.json` like any other (the budget is 1,500 a month).
 //!
@@ -37,7 +37,7 @@ pub fn run(
         return 2;
     };
     if key.is_empty() {
-        con.say("no Transit API key yet; run `bureau set-transit-key` first");
+        con.say("no Transit API key yet; save one on the Keys & tokens page of Bureau's settings, or set $BUREAU_TRANSIT_KEY");
         return 1;
     }
     let source = TransitApp::new(
@@ -218,7 +218,7 @@ mod tests {
             run("1,2", 400, "", dir.path(), web.clone(), clock(), &mut con),
             1
         );
-        assert!(con.output().contains("set-transit-key"));
+        assert!(con.output().contains("$BUREAU_TRANSIT_KEY"));
         assert!(web.seen.lock().unwrap().is_empty());
         assert!(!dir.path().join(STATE_FILE).exists());
     }

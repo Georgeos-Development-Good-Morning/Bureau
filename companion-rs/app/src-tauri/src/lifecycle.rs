@@ -119,11 +119,23 @@ impl Companion {
     /// Starts (or restarts) the companion. Never blocks for long: a paused runtime that is
     /// still winding down is waited for first (at most `WIND_DOWN`).
     pub fn start(self: &Arc<Self>) {
+        self.start_locked(&mut lock(&self.inner));
+    }
+
+    /// Starts it again unless it is paused. Asked under the same lock `pause` takes: asked before
+    /// it, a pause in between would be undone.
+    pub fn restart_unless_paused(self: &Arc<Self>) {
         let mut inner = lock(&self.inner);
+        if self.live().state != RunState::Paused {
+            self.start_locked(&mut inner);
+        }
+    }
+
+    fn start_locked(self: &Arc<Self>, inner: &mut Inner) {
         // A new generation before the old companion is stopped (as `pause` does), so its
         // watcher, seeing it end, knows it is no longer current and doesn't say "stopped".
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        self.stop_locked(&mut inner);
+        self.stop_locked(inner);
         if let Some(thread) = inner.winding_down.take() {
             let _ = thread.join();
         }
@@ -333,6 +345,30 @@ mod tests {
                 RunState::Paused
             ]
         );
+    }
+
+    #[test]
+    fn a_pause_that_comes_before_a_restart_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = companion(dir.path(), forever(Arc::new(()), Arc::default()));
+        c.start();
+        // A pause under way: it holds the lock, and has not said "paused" yet.
+        let mut inner = lock(&c.inner);
+        let restart = {
+            let c = c.clone();
+            std::thread::spawn(move || c.restart_unless_paused())
+        };
+        std::thread::sleep(Duration::from_millis(100)); // the restart is waiting by now
+        c.stop_locked(&mut inner);
+        Companion::set(&c.live, &*c.on_change, RunState::Paused, "");
+        drop(inner);
+        restart.join().unwrap();
+        assert_eq!(c.live().state, RunState::Paused);
+
+        c.start();
+        c.restart_unless_paused();
+        assert_eq!(c.live().state, RunState::Running);
+        c.shutdown();
     }
 
     #[test]

@@ -413,7 +413,6 @@ fn source(web: &Arc<Fake>, clock: &Arc<FakeClock>, repos: &[&str]) -> Github {
         GithubConfig {
             token: Token::new(TOKEN),
             repos: repos.iter().map(|r| (*r).to_owned()).collect(),
-            detail: true,
             actions_included_minutes: Some(3000),
             minutes: true,
             firmware_repo: "me/app".into(),
@@ -575,7 +574,6 @@ fn an_organization_is_read_through_its_own_endpoint_and_the_owner_can_be_chosen(
         GithubConfig {
             token: Token::new(TOKEN),
             repos: vec!["me/app".into()],
-            detail: true,
             minutes_owner: "corp".into(),
             minutes: true,
             ..GithubConfig::default()
@@ -603,7 +601,6 @@ fn contributions_can_be_left_out_but_the_user_stays() {
         GithubConfig {
             token: Token::new(TOKEN),
             repos: vec!["me/app".into()],
-            detail: true,
             show_contributions: false,
             ..GithubConfig::default()
         },
@@ -647,10 +644,7 @@ fn the_window_and_the_feed_agree_on_the_repositories() {
     let section = cfg.github(&mut notes).unwrap();
     assert_eq!(notes.len(), 3, "{notes:?}");
     let config = GithubConfig::from_section(section, Token::new(TOKEN), &mut notes);
-    assert!(
-        config.detail && notes.len() == 3,
-        "a token: nothing more to say"
-    );
+    assert_eq!(notes.len(), 3, "a token: nothing more to say");
     let (web, clock) = (Fake::new(github_says), FakeClock::at(NOW));
     let out = read(&Github::new(config, web.clone(), clock.clone()));
     assert_eq!(out["repos"].as_array().unwrap().len(), 2, "{out}");
@@ -668,23 +662,6 @@ fn snapshot_of_the_message_with_repos_and_minutes() {
 
 /// Without them (no repositories listed, as for a companion before the overview): the message an
 /// older board draws, unchanged.
-#[test]
-fn snapshot_of_the_message_without_repos_or_minutes() {
-    let (web, clock) = (Fake::new(github_says), FakeClock::at(NOW));
-    let gh = Github::new(
-        GithubConfig {
-            token: Token::new(TOKEN),
-            repos: vec!["me/app".into()],
-            ..GithubConfig::default()
-        },
-        web.clone(),
-        clock.clone(),
-    );
-    let out = read(&gh);
-    assert!(out.get("repos").is_none() && out.get("minutes").is_none());
-    insta::assert_json_snapshot!("github_message_without_repos_or_minutes", out);
-}
-
 // ---- minutes are opt-in; a refused billing request is local; the worst case fits --------------
 
 #[test]
@@ -694,7 +671,6 @@ fn minutes_are_not_asked_for_unless_the_config_says_so() {
         GithubConfig {
             token: Token::new(TOKEN),
             repos: vec!["me/app".into()],
-            detail: true,
             ..GithubConfig::default()
         },
         web.clone(),

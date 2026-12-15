@@ -13,6 +13,11 @@ use reqwest::redirect::Policy;
 
 const USER_AGENT: &str = concat!("bureau/", env!("CARGO_PKG_VERSION"));
 
+/// How much of a 403's text is read, and for how long: GitHub names its secondary rate limit
+/// there, often with no header that does.
+const REFUSAL_TEXT: usize = 4096;
+const REFUSAL_WAIT: std::time::Duration = std::time::Duration::from_secs(2);
+
 #[derive(Clone)]
 pub(crate) struct HttpExchange {
     client: reqwest::Client,
@@ -51,8 +56,8 @@ impl HttpExchange {
     }
 
     /// The exchange, with no check of where the request goes: the door does that first. Every
-    /// status is a reply; the body is read (and capped) for a 2xx only, so an error status never
-    /// costs a download.
+    /// status is a reply; the body is read (and capped) for a 2xx, and the start of it for a 403
+    /// (`REFUSAL_TEXT`), so an error status never costs a download.
     ///
     /// Blocking: called from a worker thread (one made with `spawn_blocking`, or a plain one),
     /// never from async code.
@@ -101,6 +106,18 @@ impl HttpExchange {
                     return Err(over());
                 }
             }
+        } else if status == 403 {
+            // Best effort: the status is the answer, with or without its text.
+            let _ = tokio::time::timeout(REFUSAL_WAIT, async {
+                while let Ok(Some(chunk)) = reply.chunk().await {
+                    let room = REFUSAL_TEXT - body.len();
+                    body.extend_from_slice(&chunk[..chunk.len().min(room)]);
+                    if body.len() == REFUSAL_TEXT {
+                        break;
+                    }
+                }
+            })
+            .await;
         }
         Ok(WebReply {
             status,
@@ -319,6 +336,26 @@ mod tests {
         .await
         .unwrap()
         .unwrap()
+    }
+
+    /// GitHub says only in the text of a 403 that it is a rate limit (its secondary one).
+    #[tokio::test]
+    async fn the_start_of_a_403_s_text_comes_back_and_no_other_error_s() {
+        let get = async |reply: Vec<u8>| {
+            let (port, _) = serve(reply).await;
+            send(Method::Get, format!("http://127.0.0.1:{port}/"), &[], None).await
+        };
+        let limit = "You have exceeded a secondary rate limit.";
+        let reply = get(http("403 Forbidden", limit)).await;
+        assert_eq!((reply.status, reply.body), (403, limit.into()));
+        let reply = get(http("403 Forbidden", &"x".repeat(100_000))).await;
+        assert_eq!((reply.status, reply.body.len()), (403, REFUSAL_TEXT));
+        // cut short: still a 403
+        let cut = b"HTTP/1.1 403 Forbidden\r\nContent-Length: 100\r\n\r\nabc".to_vec();
+        let reply = get(cut).await;
+        assert_eq!((reply.status, reply.body), (403, b"abc".to_vec()));
+        let reply = get(http("500 Internal Server Error", limit)).await;
+        assert_eq!((reply.status, reply.body), (500, Vec::new()));
     }
 
     #[tokio::test]

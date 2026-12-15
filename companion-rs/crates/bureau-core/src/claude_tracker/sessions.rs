@@ -7,11 +7,11 @@ use std::path::Path;
 
 use super::{
     ALERT_FRESH_S, DONE_TTL_S, FUTURE_SLACK_S, IDLE_MAX_AGE_S, MAX_ALERTS, MAX_PER_TICK,
-    MAX_SPOOL_FILES, MAX_TRACKED, MODEL_WINDOW, PRUNE_EVERY_S, Tracker,
+    MAX_SPOOL_FILES, MAX_TRACKED, PRUNE_EVERY_S, Tracker,
 };
 use crate::actions::ActionError;
 use crate::claude::{
-    Event, MAX_AGE_S, MAX_FILE_BYTES, MAX_SPOOL_SCAN, STATUS_EVENT, Window, is_link, is_session_id,
+    Event, MAX_AGE_S, MAX_FILE_BYTES, MAX_SPOOL_SCAN, STATUS_EVENT, is_link, is_session_id,
     parse_event, prune, refuse_link,
 };
 
@@ -54,6 +54,11 @@ impl State {
     /// Someone has to answer.
     fn waiting(self) -> bool {
         matches!(self, Self::Permission | Self::Question)
+    }
+
+    /// Nothing happens until you come back: an answer, or the next prompt.
+    fn waits_for_you(self) -> bool {
+        self.waiting() || self == Self::Input
     }
 }
 
@@ -159,15 +164,10 @@ impl Tracker {
         self.last_event = Some(self.last_event.unwrap_or(ts).max(ts));
         let sid = ev.session.clone();
         if name == STATUS_EVENT {
-            if let Some(limits) = &ev.rate_limits {
-                let plan: Vec<(String, Window)> = limits
-                    .iter()
-                    .filter(|(k, _)| k != MODEL_WINDOW)
-                    .cloned()
-                    .collect();
-                if ts >= self.usage_ts {
-                    self.take_usage(plan, ts);
-                }
+            if let Some(limits) = &ev.rate_limits
+                && ts >= self.usage_ts
+            {
+                self.take_usage(limits.clone(), ts);
             }
             if let Some(s) = sid.as_ref().and_then(|id| self.sessions.get_mut(id)) {
                 s.last = s.last.max(ts);
@@ -289,7 +289,7 @@ impl Tracker {
         self.sessions.retain(|_, s| {
             // A session waiting for you can sit untouched for hours (Claude Code sends nothing
             // meanwhile); anything else that falls silent that long has ended without saying so.
-            let max_age = if s.state == Some(State::Input) {
+            let max_age = if s.state.is_some_and(State::waits_for_you) {
                 IDLE_MAX_AGE_S
             } else {
                 MAX_AGE_S
@@ -530,6 +530,20 @@ mod tests {
         assert_eq!(rows(&t, late)[0]["state"], "input");
         t.expire(T0 + 60.0 + IDLE_MAX_AGE_S + 1.0);
         assert!(t.sessions.is_empty());
+    }
+
+    /// Claude Code says nothing while it waits for an answer, and you may be away for hours.
+    #[test]
+    fn a_question_or_a_permission_request_waits_as_long_as_a_finished_turn() {
+        for (tool, state) in [("Bash", "permission"), ("AskUserQuestion", "question")] {
+            let mut t = tracker(Path::new("."));
+            t.apply(&ev("PermissionRequest", T0, |e| e.tool = Some(tool.into())));
+            let late = T0 + IDLE_MAX_AGE_S - 1.0;
+            t.expire(late);
+            assert_eq!(rows(&t, late)[0]["state"], state);
+            t.expire(T0 + IDLE_MAX_AGE_S + 1.0);
+            assert!(t.sessions.is_empty(), "{state}");
+        }
     }
 
     #[test]

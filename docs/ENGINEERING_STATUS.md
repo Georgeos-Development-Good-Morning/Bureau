@@ -74,14 +74,39 @@ Board checks owed:
 1. Router and board off, then on together with the router slower than 30 s: set-up opens by
    itself, then closes by itself once the network is back.
 2. The same, touching the set-up screen meanwhile: it stays open and its list holds still; left
-   alone for a minute, the board connects and the screen shows it.
+   alone for a minute, the board connects and the list closes.
 3. A saved network forgotten while the board is looking for one; a join typed during a round.
 4. With the pairing code on the screen when the 30 s are up: set-up is offered afterwards.
 5. On a real phone (Android Chrome, iOS Safari): an add to a full list, many fast taps, the board
    unplugged. The message shows and the text stays.
 6. A phone page left open over a board restart: ticking an old row changes nothing.
-7. "Make new identity" and an update still restart normally (they now also wait for the pairing
-   save).
+7. "Make new identity" and an update still restart normally (they also try the pairing save
+   once more).
+
+## Audit fixes, companion half (2026-12-15, branch fix/audit-companion)
+
+Not run against the board, GitHub or a light: Linux tests and the tray app's Windows cross-check
+only (its own tests, `lifecycle.rs` among them, run in CI or from Windows).
+
+- **Firmware offers dropped.** The settings window, example config and README promised them; nothing
+  made them. `updates.firmware`, `interval_h`, `companion` and `signing_pubkey` are no longer
+  documented; a config that has them still loads. `bureau check-update` stays. The verified
+  download (`updates::download_image`, `VerifiedImage`, the remembered "Not now") had no caller and
+  was last in 988a5e3, for whoever builds the offer. `firmware_signature.rs` is kept, with no
+  caller but its tests.
+- **Agent sessions.** One that waits for the person (permission, question, next prompt) stays 8
+  hours, any other 30 minutes. `claude-setup --remove` no longer stops omp's reports.
+- **Settings window.** The Board page keeps what is being typed and saves host and port together;
+  a load error shows on every page; saving one key keeps the others typed.
+- **`self-update`** clears the staging folders earlier updates left (a day old, its own only) and
+  explains a refused install folder (exit code 4).
+- **Fixed:** a pause during a restart was undone; the first toggle of a Bluetooth light that was on
+  turned it on again; a yearly 29 February was a year off on 1 March; GitHub's secondary rate limit
+  went unnoticed (its text was dropped with the body of the 403).
+- **Texts** named commands that never existed in Rust (`set-token`, `set-github-token`...). A test
+  in `bureau-cli/src/main.rs` checks every `bureau <command>` the sources name.
+- `[board] port` is no longer read. Dead code removed (GitHub's CI-only reading, STM's language,
+  the `tauri-gnu` spike but its findings).
 
 ## Architecture pass 5, firmware (2026-12-15, merged into dev 2026-12-15)
 
@@ -285,7 +310,8 @@ build (no DIRAM added, +372 B of flash code).
    from disk are unchanged. Tests: two images signed by `espsecure` with throwaway keys (private
    halves discarded), refused when an image byte, the signature, the CRC or the key is changed,
    the block is missing or cut short. **Not wired to anything yet:** the Rust companion has no
-   background firmware offer (M2), so `download_image` is the download that offer must use.
+   background firmware offer, so `download_image` was removed on 2026-12-15 (last in 988a5e3; the
+   signature check itself is kept).
    **To do (owner):** set the repository variable, and build shipped companions with the same value
    in the environment (docs/SECURITY.md, "The companion checks images from GitHub").
 2. **Claude and ambient views** (`ui_claude_view.c/.h`, `ui_ambient_view.c/.h`, GLOSSARY.md): the

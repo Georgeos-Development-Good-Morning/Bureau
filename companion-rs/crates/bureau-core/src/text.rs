@@ -63,7 +63,7 @@ fn opens_tag(next: Option<char>) -> bool {
     next.is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, '/' | '!' | '?'))
 }
 
-/// An alert's text without its markup (net.py `strip_html`): tags dropped, entities decoded
+/// An alert's text without its markup: tags dropped, entities decoded
 /// after that (so escaped markup stays text), whitespace collapsed, at most `max_len`
 /// characters (the last one an ellipsis when it was cut). Looks at the first 8192 characters
 /// only and does work proportional to what it keeps, so a hostile alert of ten thousand `<`

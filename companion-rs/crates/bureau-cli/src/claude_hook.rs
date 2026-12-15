@@ -1,4 +1,4 @@
-//! `bureau claude-hook` and `bureau claude-statusline` (claude_hook.py): what Claude Code runs on
+//! `bureau claude-hook` and `bureau claude-statusline`: what Claude Code runs on
 //! every prompt, tool call and status-line refresh. They read stdin, drop at most one small file
 //! into the spool folder (`bureau_core::claude`), and never get in Claude's way: the hook prints
 //! nothing and always exits 0; the status line always prints a line.

@@ -1,4 +1,4 @@
-//! `bureau omp-setup` (omp_setup.py): show omp (oh-my-pi) agent sessions on the board's Agents
+//! `bureau omp-setup`: show omp (oh-my-pi) agent sessions on the board's Agents
 //! page.
 //!
 //! Writes one small omp extension (`bureau.ts` in omp's user extensions folder, the text is
@@ -17,7 +17,7 @@
 //!
 //! An open session is waiting for you between turns, so it stays on the board: every
 //! `HEARTBEAT_MIN` minutes the extension sends its last state again. That also brings it back
-//! after the companion restarts (the companion keeps sessions in memory only).
+//! when the companion has missed an event.
 //!
 //! Only the main agent counts (subagents and advisors are skipped). What leaves omp is the event
 //! name, a SHA-256 of the session id, the project folder's name and the tool name; prompts, tool
@@ -38,7 +38,8 @@ use crate::console::Console;
 
 pub const EXTENSION_FILE: &str = "bureau.ts";
 const MARK: &str = "Written by `bureau omp-setup`";
-/// The companion forgets a session after 30 min without an event.
+/// The companion forgets a working session after 30 minutes without an event (one that waits for
+/// you, after 8 hours).
 const HEARTBEAT_MIN: u64 = 5;
 const TEMPLATE: &str = include_str!("omp_extension.ts");
 
@@ -85,6 +86,15 @@ pub fn extension_source(exe: &Path) -> String {
         .replace("__PROGRAM__", &program)
 }
 
+fn is_ours(text: &str) -> bool {
+    text.starts_with(&format!("// {MARK} "))
+}
+
+/// Bureau's extension is in `dir` (omp's extensions folder).
+pub fn is_installed(dir: &Path) -> bool {
+    std::fs::read(dir.join(EXTENSION_FILE)).is_ok_and(|b| is_ours(&String::from_utf8_lossy(&b)))
+}
+
 /// `bureau omp-setup`: returns the exit code. `dir` is omp's extensions folder, `spool` the
 /// Claude hooks' spool.
 pub fn run(
@@ -110,7 +120,7 @@ pub fn run(
             return 1;
         }
     };
-    let ours = existing.starts_with(&format!("// {MARK} "));
+    let ours = is_ours(&existing);
     if path.exists() && !ours {
         eprintln!("error: that file isn't Bureau's; move it away first");
         return 1;
@@ -189,10 +199,10 @@ mod tests {
         let file = ext.join(EXTENSION_FILE);
 
         assert_eq!(go(&ext, &spool, false, false).0, 0); // a dry run
-        assert!(!file.exists() && !spool.exists());
+        assert!(!file.exists() && !spool.exists() && !is_installed(&ext));
 
         assert_eq!(go(&ext, &spool, true, false).0, 0);
-        assert!(file.is_file());
+        assert!(file.is_file() && is_installed(&ext));
         // Without the spool `claude-hook` drops every event (omp set up before Claude).
         assert!(spool.is_dir());
 
@@ -216,6 +226,7 @@ mod tests {
 
         std::fs::create_dir_all(&ext).unwrap();
         std::fs::write(&file, "// someone else's extension\n").unwrap();
+        assert!(!is_installed(&ext));
         assert_eq!(go(&ext, &spool, true, false).0, 1);
         assert_eq!(go(&ext, &spool, true, true).0, 1);
         assert_eq!(

@@ -1,4 +1,4 @@
-//! Which terminal window a session lives in (window_focus.py): is it in front, and bring it to the
+//! Which terminal window a session lives in: is it in front, and bring it to the
 //! front. The OS calls are in `windows/focus.rs`; what decides which window, and which processes
 //! a hook records, is here and tested on every OS.
 //!

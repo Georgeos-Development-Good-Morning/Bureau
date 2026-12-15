@@ -1,5 +1,5 @@
 //! GitHub parsing, ETags, rate limits and the 401 stop, with recorded-shape replies and a fake
-//! web door (never the real API). Parsing ported from companion/tests/test_github_lights.py.
+//! web door (never the real API).
 
 use super::*;
 use crate::web::fakes::FakeClock;
@@ -35,10 +35,6 @@ fn parse_contributions(v: &Value) -> Result<Contributions, String> {
 
 fn total_count(v: &Value) -> Result<u64, String> {
     super::total_count(&crate::lenient::from_value(v))
-}
-
-fn parse_ci(v: &Value) -> &'static str {
-    super::parse_ci(&crate::lenient::from_value(v))
 }
 
 #[test]
@@ -84,23 +80,6 @@ fn contributions_keep_only_the_last_20_weeks_and_junk_is_an_error_not_zeros() {
         parse_contributions(&json!({"errors": [{"message": "API rate limit\u{1b}[31m exceeded"}]}))
             .unwrap_err();
     assert!(e.contains("rate limit") && !e.contains('\u{1b}'), "{e}");
-}
-
-#[test]
-fn ci_status() {
-    let run = |status: &str, conclusion: Value| json!({"workflow_runs": [{"status": status, "conclusion": conclusion}]});
-    assert_eq!(parse_ci(&run("completed", json!("success"))), "success");
-    assert_eq!(parse_ci(&run("completed", json!("failure"))), "failure");
-    assert_eq!(parse_ci(&run("completed", json!("timed_out"))), "failure");
-    assert_eq!(
-        parse_ci(&run("completed", json!("startup_failure"))),
-        "failure"
-    );
-    assert_eq!(parse_ci(&run("completed", json!("cancelled"))), "unknown");
-    assert_eq!(parse_ci(&run("in_progress", Value::Null)), "running");
-    assert_eq!(parse_ci(&run("queued", Value::Null)), "running");
-    assert_eq!(parse_ci(&json!({"workflow_runs": []})), "unknown");
-    assert_eq!(parse_ci(&Value::Null), "unknown");
 }
 
 #[test]
@@ -239,8 +218,18 @@ fn source(web: &Arc<Fake>, clock: &Arc<FakeClock>, repos: &[&str]) -> Github {
     )
 }
 
-/// What GitHub says: a calendar, counts by search, CI by repo.
+fn asks_for_a_repo(a: &Asked) -> bool {
+    a.body.as_deref().unwrap_or("").contains("repository(owner")
+}
+
+/// What GitHub says: a calendar, counts by search, CI and facts by repo.
 fn github_says(a: &Asked) -> Result<WebReply, WebError> {
+    if asks_for_a_repo(a) {
+        if a.body.as_deref().unwrap_or("").contains("broken") {
+            return status(404, &[]);
+        }
+        return ok(&super::repos_tests::repo_reply());
+    }
     if a.url.ends_with("/graphql") {
         return ok(&calendar(&[1, 2]));
     }
@@ -262,7 +251,10 @@ fn github_says(a: &Asked) -> Result<WebReply, WebError> {
 #[test]
 fn a_read_makes_the_payload_and_leaves_out_what_failed() {
     let (web, clock) = (Fake::new(github_says), FakeClock::at(1_000.0));
-    let out = source(&web, &clock, &["me/app", "me/broken"]).read();
+    let mut out = source(&web, &clock, &["me/app", "me/broken"]).read();
+    let repos = out.remove("repos").unwrap();
+    assert_eq!(repos[0]["prs_need_you"], json!(3));
+    assert_eq!(repos[1], json!({"id": "r1", "name": "broken"}));
     assert_eq!(
         Value::Object(out),
         json!({
@@ -278,7 +270,7 @@ fn every_request_carries_the_token_in_a_header_and_nowhere_else() {
     let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
     source(&web, &clock, &["me/app"]).read();
     let all = web.asked();
-    assert_eq!(all.len(), 1 + 3 + 1);
+    assert_eq!(all.len(), 1 + 3 + 2);
     for a in &all {
         assert!(a.url.starts_with("https://api.github.com/"), "{}", a.url);
         assert_eq!(
@@ -304,11 +296,7 @@ fn every_request_carries_the_token_in_a_header_and_nowhere_else() {
             .url
             .contains("/search/issues?per_page=1&q=is%3Aopen%20is%3Apr%20author%3A%40me")
     );
-    assert!(
-        all[4]
-            .url
-            .ends_with("/repos/me/app/actions/runs?per_page=1")
-    );
+    assert!(all[4].url.contains("/repos/me/app/actions/runs?per_page="));
 }
 
 #[test]
@@ -367,7 +355,7 @@ fn a_304_keeps_the_value_and_only_the_rest_parts_are_conditional() {
 
     web.answer(|a| {
         if a.url.ends_with("/graphql") {
-            ok(&calendar(&[1, 2]))
+            github_says(a)
         } else {
             status(304, &[])
         }
@@ -376,10 +364,10 @@ fn a_304_keeps_the_value_and_only_the_rest_parts_are_conditional() {
     let second = gh.read();
     assert_eq!(first, second, "a 304 gives the held values back");
     let asked = web.asked();
-    let again = &asked[5..];
-    assert_eq!(again.len(), 5);
+    let again = &asked[6..];
+    assert_eq!(again.len(), 6);
     assert!(
-        again[0].header("if-none-match").is_none(),
+        again[0].header("if-none-match").is_none() && again[5].header("if-none-match").is_none(),
         "GraphQL is never conditional"
     );
     assert_eq!(again[1].header("if-none-match"), Some("\"s1\""));
@@ -424,8 +412,9 @@ fn a_304_for_something_never_held_is_a_failure_not_a_value() {
 fn a_401_stops_the_feed_after_one_request_and_it_stays_stopped() {
     let (web, clock) = (Fake::new(|_| status(401, &[])), FakeClock::at(0.0));
     let gh = source(&web, &clock, &["me/app"]);
-    // Nothing is known: only the CI row, as "unknown" (never a made-up success).
-    let nothing = json!({"ci": [{"repo": "app", "status": "unknown"}]});
+    // Nothing is known: only the repository's name, its CI "unknown" (never a made-up success).
+    let nothing = json!({"ci": [{"repo": "app", "status": "unknown"}],
+                         "repos": [{"id": "r0", "name": "app"}]});
     assert_eq!(Value::Object(gh.read()), nothing);
     assert_eq!(
         web.count(),
@@ -561,7 +550,7 @@ fn a_plain_403_fails_only_its_own_part() {
     let out = gh.read();
     assert_eq!(
         web.count(),
-        1 + 3 + 2,
+        1 + 3 + 2 * 2,
         "the chart, the searches, and both repos: nothing was held back"
     );
     assert_eq!(out["counts"]["prs"], json!(3));
@@ -640,18 +629,18 @@ fn what_was_read_less_than_a_minute_ago_is_served_without_asking() {
     let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
     let gh = source(&web, &clock, &["me/app"]);
     let first = gh.read();
-    assert_eq!(web.count(), 1 + 3 + 1);
+    assert_eq!(web.count(), 1 + 3 + 2);
     for _ in 0..5 {
         clock.advance(10.0);
         assert_eq!(gh.read(), first, "the same values");
     }
-    assert_eq!(web.count(), 5, "50 s after the read: nothing was asked");
+    assert_eq!(web.count(), 6, "50 s after the read: nothing was asked");
     clock.advance(FRESH_S - 50.0 - 0.5);
     gh.read();
-    assert_eq!(web.count(), 5, "59.5 s: still held");
+    assert_eq!(web.count(), 6, "59.5 s: still held");
     clock.advance(1.0);
     gh.read();
-    assert_eq!(web.count(), 10, "past the minute everything is asked again");
+    assert_eq!(web.count(), 12, "past the minute everything is asked again");
 }
 
 /// Only what was read is held: a part that failed is asked again on the next round.
@@ -669,10 +658,10 @@ fn a_part_that_failed_is_not_held() {
     );
     let gh = source(&web, &clock, &["me/app"]);
     gh.read();
-    assert_eq!(web.count(), 5);
+    assert_eq!(web.count(), 6);
     clock.advance(10.0);
     let out = gh.read();
-    assert_eq!(web.count(), 6, "only the failed CI row was asked again");
+    assert_eq!(web.count(), 7, "only the failed CI row was asked again");
     assert_eq!(out["ci"], json!([{"repo": "app", "status": "unknown"}]));
 }
 
@@ -793,7 +782,7 @@ fn a_section_without_a_token_says_so_and_never_shows_it() {
     let cfg = GithubConfig::from_section(Default::default(), Token::new(""), &mut notes);
     assert!(cfg.repos.is_empty() && cfg.token.is_empty());
     assert_eq!(notes.len(), 1);
-    assert!(notes[0].contains("no token") && notes[0].contains("set-github-token"));
+    assert!(notes[0].contains("no token") && notes[0].contains("$BUREAU_GITHUB_TOKEN"));
     let cfg = GithubConfig::from_section(Default::default(), Token::new("ghp_x"), &mut notes);
     assert_eq!(notes.len(), 1);
     assert!(!format!("{cfg:?}").contains("ghp_"));

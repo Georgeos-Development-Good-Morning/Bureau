@@ -1,10 +1,11 @@
-//! `bureau self-update [--check]` (selfupdate.py `main`): asks the Companion update
+//! `bureau self-update [--check]`: asks the Companion update
 //! (`bureau_core::companion_update`) what there is and whether this copy may install it, says so,
 //! and only after a yes has it download, verify the publisher's signature and start the installer.
 //! The decisions are the module's; this file puts them in words and asks the question.
 
 use bureau_core::companion_update::{self, CompanionUpdate, Facts, Installer, Verdict};
 use bureau_core::releases;
+use bureau_core::selfupdate;
 use bureau_core::text::printable;
 
 use crate::console::Console;
@@ -15,6 +16,9 @@ pub struct Context<'a> {
     /// This computer's facts for the verdict (`Facts::of(&installer)`; tests pass their own).
     pub facts: Facts,
 }
+
+/// What to do about `selfupdate::EXIT_BAD_FOLDER`.
+const BAD_FOLDER: &str = "Bureau is installed outside your user folder, and an update without windows can't ask you to confirm that. Nothing was changed: download the installer from the release page and run it yourself.";
 
 /// Returns the exit code.
 pub async fn run(cx: &Context<'_>, check_only: bool, con: &mut dyn Console) -> i32 {
@@ -64,6 +68,9 @@ pub async fn run(cx: &Context<'_>, check_only: bool, con: &mut dyn Console) -> i
             match started.wait() {
                 Ok(Some(status)) if !status.success() => {
                     con.say(&format!("the installer ended with {status}"));
+                    if status.code() == Some(selfupdate::EXIT_BAD_FOLDER) {
+                        con.say(BAD_FOLDER);
+                    }
                     1
                 }
                 _ => 0,
@@ -304,6 +311,25 @@ mod tests {
             "{}",
             con.output()
         );
+    }
+
+    #[cfg(unix)] // any program that ends with code 4 stands in for the installer
+    #[tokio::test]
+    async fn an_install_folder_the_installer_refuses_is_explained() {
+        let mut con = Script::typing(&["y"]);
+        let g = world(&keys().0, PAGE);
+        let refusing = |_: &Path, _: &[String]| {
+            std::process::Command::new("sh")
+                .args(["-c", "exit 4"])
+                .spawn()
+                .map(Some)
+        };
+        assert_eq!(
+            self_update(&g, "0.3.0", MAY, false, &mut con, &refusing).await,
+            1
+        );
+        let out = con.output();
+        assert!(out.contains("outside your user folder"), "{out}");
     }
 
     #[tokio::test]

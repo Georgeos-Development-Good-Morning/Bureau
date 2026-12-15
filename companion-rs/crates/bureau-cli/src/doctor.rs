@@ -385,7 +385,7 @@ mod tests {
                 "Transit     not configured ([transit_app] or [transit] in config.toml)",
                 "GitHub      no GitHub token saved",
                 "GitHub      warning: [github] repos: \"x\" is not owner/name; it is left out",
-                "GitHub      warning: [github] is set but there is no token; run `bureau set-github-token`",
+                "GitHub      warning: [github] is set but there is no token; save one on the Keys & tokens page of Bureau's settings, or set $BUREAU_GITHUB_TOKEN",
                 "Countdowns  not configured ([countdowns] in config.toml)",
                 "Uptime      1 website",
                 "Shortcuts   not supported on this OS yet",

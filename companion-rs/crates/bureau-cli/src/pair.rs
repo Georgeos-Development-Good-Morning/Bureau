@@ -1,4 +1,4 @@
-//! `bureau pair` (pairing.py `run`): find the board, show its certificate's fingerprint for the
+//! `bureau pair`: find the board, show its certificate's fingerprint for the
 //! person to compare with the board's screen, ask for the code, trade it for a token over a
 //! connection that trusts that certificate alone, and save both.
 //!

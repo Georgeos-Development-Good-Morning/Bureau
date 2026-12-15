@@ -1,4 +1,4 @@
-//! The Claude Code side of the `claude` integration (claude_hook.py): what `bureau claude-hook`
+//! The Claude Code side of the `claude` integration: what `bureau claude-hook`
 //! and `bureau claude-statusline` write, and how the companion reads it back.
 //!
 //! Each run writes at most one small JSON file into the spool folder (`claude-spool` in the
@@ -287,7 +287,7 @@ pub fn default_line(obj: &Value) -> String {
 
 // ---- the spool --------------------------------------------------------------------------
 
-/// Also catches Windows junctions and other reparse points (net.py `is_link`).
+/// Also catches Windows junctions and other reparse points.
 pub fn is_link(meta: &fs::Metadata) -> bool {
     #[cfg(windows)]
     {
@@ -465,7 +465,7 @@ pub fn parse_json(raw: &[u8]) -> Option<Value> {
     serde_json::from_str(&String::from_utf8_lossy(raw)).ok()
 }
 
-// ---- reading an event back (providers/common/claude.py parse_event) ----------------------
+// ---- reading an event back ----------------------
 
 /// One plan window as the status line reported it.
 #[derive(Debug, Clone, PartialEq)]

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bureau_core::status::{Live, RunState, UsageView};
+use bureau_core::status::{Live, UsageView};
 
 use crate::autostart::Autostart;
 use crate::commands::{Controls, Openable};
@@ -103,11 +103,8 @@ impl Controls for AppControls {
 
     fn restart_if_running(&self) {
         let companion = self.companion.clone();
-        self.restart.request(move || {
-            if companion.live().state != RunState::Paused {
-                companion.start();
-            }
-        });
+        self.restart
+            .request(move || companion.restart_unless_paused());
     }
 
     fn autostart_enabled(&self) -> bool {
@@ -130,6 +127,7 @@ mod tests {
     use crate::lifecycle::Runner;
     use bureau_core::keyring::{Keyring, MemoryStore};
     use bureau_core::secrets::Secrets;
+    use bureau_core::status::RunState;
     use serde_json::json;
     use std::path::Path;
 

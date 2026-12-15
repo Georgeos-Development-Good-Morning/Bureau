@@ -1,4 +1,4 @@
-//! `bureau screenshot [out.png]` and `bureau perf` (debug.py): the board's debug pages.
+//! `bureau screenshot [out.png]` and `bureau perf`: the board's debug pages.
 //!
 //! They only answer while "Debug pages" is switched on in the board's Settings > Computer (off by
 //! default), and only to a paired computer's token (`X-Bureau-Token`, as for `bureau update`). A

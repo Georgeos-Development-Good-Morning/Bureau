@@ -29,6 +29,8 @@ const FEED_LABELS = {
   transit: "Transit",
   github: "GitHub",
   uptime: "Websites",
+  countdowns: "Countdowns",
+  lyrics: "Lyrics",
 };
 
 const state = {
@@ -36,10 +38,11 @@ const state = {
   status: null,
   settings: null,
   config: null,
-  error: "",
+  // What couldn't be loaded, and why; each entry is cleared by its own next success.
+  errors: { status: "", settings: "", config: "" },
   updateView: null,
-  busy: new Set(),
   liveBox: null,
+  pairedBox: null,
 };
 
 // ---- small helpers ------------------------------------------------------------------------
@@ -142,7 +145,7 @@ function toggle(key, label, line) {
     try {
       await call("set_setting", { key, value: want });
       b.setAttribute("aria-checked", String(want));
-      state.settings[key] = want;
+      if (state.settings) state.settings[key] = want; // null when the settings couldn't be loaded
       say(line, "Saved.", "good");
     } catch (e) {
       say(line, errorText(e), "err");
@@ -159,33 +162,28 @@ function editConfigButton(line) {
 
 // ---- loading ------------------------------------------------------------------------------
 
-async function loadStatus() {
-  if (!invoke) {
-    state.error = "The companion is not reachable from this page.";
-    return;
-  }
+/** Loads `state[name]` with `command`; a failure keeps what was there and is shown on every page. */
+async function load(name, command) {
   try {
-    state.status = await call("get_status");
-    state.error = "";
+    state[name] = await call(command);
+    state.errors[name] = "";
   } catch (e) {
-    state.error = errorText(e);
+    state.errors[name] = errorText(e);
   }
+  drawErrors();
 }
 
-async function loadSettings() {
-  try {
-    state.settings = await call("get_settings");
-  } catch (e) {
-    state.error = errorText(e);
-  }
-}
+const loadStatus = () => load("status", "get_status");
+const loadSettings = () => load("settings", "get_settings");
+const loadConfig = () => load("config", "get_config");
 
-async function loadConfig() {
-  try {
-    state.config = await call("get_config");
-  } catch (e) {
-    state.error = errorText(e);
-  }
+/** Above every page's content; a page being drawn again doesn't touch it. */
+const errorLine = msgLine();
+
+function drawErrors() {
+  // A broken config.toml fails two of them with the same words: say them once.
+  const all = [...new Set(Object.values(state.errors).filter((e) => e !== ""))].join(" ");
+  if (errorLine.textContent !== all) say(errorLine, all, "err");
 }
 
 // ---- the sidebar --------------------------------------------------------------------------
@@ -199,7 +197,7 @@ function connection() {
         return { label: "Connected", kind: "ok", lead: "Connected to your board. This page updates every couple of seconds." };
       }
       if (!s.paired) {
-        return { label: "Not paired", kind: "run", lead: "This computer isn't paired with a board yet. Run bureau pair." };
+        return { label: "Not paired", kind: "run", lead: "This computer isn't paired with a board yet. Use Start menu > Bureau > Pair with the board, or run bureau-cli pair." };
       }
       return { label: "Connecting…", kind: "run", lead: "Looking for your board." };
     case "paused":
@@ -221,6 +219,7 @@ function show(page) {
   if (!Object.hasOwn(PAGES, page)) page = "status";
   state.page = page;
   layoutUi = null; // a page opened again starts from the file
+  say(statusLine, "");
   for (const b of document.querySelectorAll(".nav")) {
     b.classList.toggle("on", b.dataset.page === page);
     if (b.dataset.page === page) b.setAttribute("aria-current", "page");
@@ -236,18 +235,22 @@ async function render(fresh) {
   if (fresh) {
     // What a page needs is loaded when it opens, not at every status poll.
     const needs = [];
-    if (page !== "status" && !state.settings) needs.push(loadSettings());
-    else if (fresh && page !== "status") needs.push(loadSettings());
+    if (page !== "status") needs.push(loadSettings());
     if (["lights", "shortcuts", "github", "transit", "websites", "keys"].includes(page)) needs.push(loadConfig());
     if (needs.length) await Promise.all(needs);
     if (state.page !== page) return; // the person moved on meanwhile
   }
   document.getElementById("lead").textContent = page === "status" ? connection().lead : def.lead;
   const root = document.getElementById("page");
-  root.replaceChildren(def.build());
+  drawErrors();
+  root.replaceChildren(errorLine, def.build());
 }
 
 // ---- Status -------------------------------------------------------------------------------
+
+/** What the Status page's buttons answered. One element for good: the page is drawn again every
+ * two seconds, and a message made with it would be gone before it is read. */
+const statusLine = msgLine();
 
 function feedRow(f) {
   const kind = f.error ? "bad" : f.last_ok_age_s === null ? "run" : "ok";
@@ -265,7 +268,7 @@ function buildStatus() {
   const s = state.status;
   const wrap = h("div");
   if (!s) {
-    wrap.append(h("p", "msg err", state.error || "Waiting for the companion…"));
+    if (!state.errors.status) wrap.append(h("p", "msg", "Waiting for the companion…"));
     return wrap;
   }
   const c = connection();
@@ -300,7 +303,7 @@ function buildStatus() {
   for (const f of s.feeds) card.append(feedRow(f));
   wrap.append(card);
 
-  const line = msgLine();
+  const line = statusLine;
   const paused = s.state === "paused";
   const pauseBtn = button(s.state === "running" ? "Pause" : "Resume", (b) =>
     run(b, line, "set_paused", { paused: s.state === "running" }, async () => {
@@ -319,11 +322,17 @@ function buildStatus() {
     ),
     line
   );
-  if (state.error) wrap.append(h("p", "msg err", state.error));
   return wrap;
 }
 
 // ---- Board --------------------------------------------------------------------------------
+
+/** The one live thing on the Board page. Only it is drawn when a status poll arrives: drawing the
+ * page again would throw away what is typed in the form. */
+function drawPaired() {
+  const paired = state.status && state.status.paired;
+  state.pairedBox.replaceChildren(pill(paired ? "Paired" : "Not paired", paired ? "ok" : "run"));
+}
 
 function buildBoard() {
   const wrap = h("div");
@@ -344,15 +353,15 @@ function buildBoard() {
   const save = button(
     "Save",
     (b) =>
-      run(b, line, "set_setting", { key: "board.host", value: host.value }, async () => {
-        await call("set_setting", { key: "board.tls_port", value: Number(port.value) });
+      // One change: a refused port must not leave the new host saved.
+      run(b, line, "set_setting", { key: "board", value: { host: host.value, tls_port: Number(port.value) } }, async () => {
         await loadSettings();
         say(line, "Saved. The companion reconnects in a moment.", "good");
       }),
     true
   );
-  const firmwareLine = msgLine();
-  const paired = state.status && state.status.paired;
+  state.pairedBox = h("span");
+  drawPaired();
   wrap.append(
     h(
       "div",
@@ -365,13 +374,7 @@ function buildBoard() {
     h(
       "div",
       "card",
-      h("div", "row", h("span", "", "Firmware updates", h("div", "small", "Offer new board firmware when one is released.")), toggle("updates.firmware", "Firmware updates", firmwareLine)),
-      firmwareLine
-    ),
-    h(
-      "div",
-      "card",
-      h("div", "row", h("span", "", "Paired with the board", h("div", "small", "The token itself is never shown.")), pill(paired ? "Paired" : "Not paired", paired ? "ok" : "run"))
+      h("div", "row", h("span", "", "Paired with the board", h("div", "small", "The token itself is never shown.")), state.pairedBox)
     )
   );
   return wrap;
@@ -448,7 +451,8 @@ function newLayoutUi() {
     maxShown: v.max_shown || 6,
     warning: v.warning,
     base: v.fingerprint || null, // what the file said when this draft began (the save sends it back)
-    cut: v.cut || null, // set: the view could not show everything, so a save would rewrite the file
+    // set: the view could not show everything, so a save would rewrite the file
+    cut: v.cut || (state.config ? null : "The lights couldn't be loaded, so the layout can't be saved."),
     stale: false,
     dirty: false,
     list: h("div"),
@@ -493,7 +497,7 @@ function onBoard(ui) {
 function idProblem(ui, id, except) {
   if (id.length === 0) return "Give the group an id.";
   if (byteLength(id) > MAX_ID_BYTES) return "The id is over " + MAX_ID_BYTES + " bytes.";
-  if (/[\u0000-\u001f\u007f]/.test(id)) return "The id has control characters.";
+  if (/[\u0000-\u001f\u007f-\u009f]/.test(id)) return "The id has control characters.";
   if (ui.lights.some((l) => l.id === id)) return "That id is already a light's.";
   if (ui.groups.some((g) => g.id === id && g !== except)) return "Another group already has that id.";
   return "";
@@ -909,6 +913,8 @@ function buildGithub() {
     },
     true
   );
+  // The field would be empty for want of the list, not because there is none: a save would clear it.
+  save.disabled = !state.settings;
   wrap.append(
     h(
       "div",
@@ -930,7 +936,7 @@ function buildClaude() {
   return h(
     "div",
     "",
-    h("div", "card", h("div", "row", h("span", "", "Show Claude Code sessions", h("div", "small", "Needs the hooks from bureau claude-hook; see the README.")), toggle("claude.enabled", "Claude Code on the board", line)), line),
+    h("div", "card", h("div", "row", h("span", "", "Show Claude Code sessions", h("div", "small", "Needs Bureau's hooks in Claude Code: run bureau-cli claude-setup --write once.")), toggle("claude.enabled", "Claude Code on the board", line)), line),
     h("div", "footer-row", h("span", "small", "Which lights flash and the usage alert are in config.toml."), h("span", "actions", editConfigButton(line)))
   );
 }
@@ -943,8 +949,13 @@ function keyRow(secret) {
   input.type = "password";
   input.autocomplete = "off";
   input.spellcheck = false;
-  input.placeholder = secret.saved ? "Replace the saved value" : "Paste it here";
   input.setAttribute("aria-label", secret.label);
+  const saved = h("span");
+  const draw = (s) => {
+    input.placeholder = s.saved ? "Replace the saved value" : "Paste it here";
+    saved.replaceChildren(pill(s.saved ? "Saved" : "Not set", s.saved ? "ok" : ""));
+  };
+  draw(secret);
   const save = button(
     "Save",
     (b) => {
@@ -955,18 +966,19 @@ function keyRow(secret) {
       return run(b, line, "set_secret", { name: secret.name, value: input.value }, async () => {
         input.value = "";
         await loadConfig();
-        render(false);
+        // Only this row: the others may hold a key that is typed and not saved yet.
+        draw(((state.config && state.config.secrets) || []).find((s) => s.name === secret.name) || secret);
+        say(line, "Saved.", "good");
       });
     },
     true
   );
-  return h("div", "card", h("div", "row", h("span", "card-title", secret.label), pill(secret.saved ? "Saved" : "Not set", secret.saved ? "ok" : "")), h("div", "field", input, save), line);
+  return h("div", "card", h("div", "row", h("span", "card-title", secret.label), saved), h("div", "field", input, save), line);
 }
 
 function buildKeys() {
   const wrap = h("div");
   const secrets = (state.config && state.config.secrets) || [];
-  if (secrets.length === 0) wrap.append(h("p", "msg", "Loading…"));
   for (const s of secrets) wrap.append(keyRow(s));
   wrap.append(h("p", "small", "The board's own token is set by pairing and can't be changed here."));
   return wrap;
@@ -990,7 +1002,13 @@ function buildUpdates() {
     "div",
     "",
     h("div", "card", h("div", "row", h("span", "", "Version", h("div", "small", "Bureau companion")), h("span", "big", s ? s.version : DASH))),
-    h("div", "card", h("div", "row", h("span", "", "Updates", result), check), line),
+    h(
+      "div",
+      "card",
+      h("div", "row", h("span", "", "Updates", result), check),
+      h("div", "small", "To install one, run bureau-cli self-update in a terminal. It checks the publisher's signature and asks first. (bureau-cli.exe is in %LOCALAPPDATA%\\Programs\\Bureau.)"),
+      line
+    ),
     h("div", "card", h("div", "row", h("span", "", "Start with Windows", h("div", "small", "Starts this app in the tray when you sign in.")), toggle("app.autostart", "Start with Windows", autoLine)), autoLine)
   );
 }
@@ -1007,10 +1025,7 @@ async function tick() {
     // Only the found list is live; the layout being edited is never rebuilt under the person.
     drawLiveLights();
   } else if (state.page === "board") {
-    // This page shows a little live data (paired); it is rebuilt only when nothing in it is
-    // being typed into.
-    const active = document.activeElement;
-    if (!(active && active.tagName === "INPUT")) render(false);
+    drawPaired();
   }
 }
 

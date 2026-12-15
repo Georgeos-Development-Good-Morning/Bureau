@@ -351,7 +351,8 @@ capability keep their first name, `claude`. Sent when anything changes and at le
     has been in front, because it no longer needs you; `permission` and `question` stay
     until answered.
 - An empty `sessions` array means no active session. Sessions are dropped after
-  they end or after 30 minutes without any event.
+  they end, or after 30 minutes without any event; one that waits for you
+  (`permission`, `question`, `input`) stays up to 8 hours.
 - The board cannot answer a permission prompt or a question; it only shows state, and can ask
   the computer to bring a session's terminal to the front (`can_show`).
 
@@ -737,7 +738,7 @@ the companion reconnects with a `hello` carrying the new token. Rules:
 - The board keeps up to 4 paired computers; a fifth replaces the oldest. A
   computer can be unpaired on the board (Settings > Computer).
 - `bureau pair` finds the board with an mDNS query for `_bureau._tcp`, asks for
-  the code and stores the token in the OS keychain (as `bureau set-token` does).
+  the code and stores the token in the OS keychain.
 - Over TLS: when the board's mDNS record says `tls=<port>` (or, without mDNS, it answers on the
   configured `tls_port`), `bureau pair` first reads the certificate the board presents, prints its
   fingerprint and asks the person to confirm it matches the one under the code on the board's
