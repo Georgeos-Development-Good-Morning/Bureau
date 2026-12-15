@@ -213,43 +213,17 @@ pub fn report(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::testing::FakeReleases;
     use crate::update_state::{FIRMWARE_FILE as STATE_FILE, LIMIT as STATE_LIMIT};
-    use crate::web::{WebError, WebGet};
-    use std::collections::HashMap;
-    use std::sync::Arc;
-    use std::time::Duration;
-
-    struct Fake(HashMap<String, Vec<u8>>);
-
-    impl WebGet for Fake {
-        fn get(
-            &self,
-            url: &str,
-            _h: &[(&str, &str)],
-            _m: usize,
-            _t: Duration,
-        ) -> Result<Vec<u8>, WebError> {
-            self.0.get(url).cloned().ok_or(WebError::Status(404))
-        }
-    }
 
     const H: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
     fn github(tags: &[&str]) -> Web {
-        let rels: Vec<Value> = tags
-            .iter()
-            .map(|t| {
-                serde_json::json!({"tag_name": t, "assets": [{"name": "bureau.bin", "size": 5,
-                    "browser_download_url": format!("https://github.com/o/r/releases/download/{t}/bureau.bin"),
-                    "digest": format!("sha256:{H}")}]})
+        tags.iter()
+            .fold(FakeReleases::default(), |g, tag| {
+                g.publish(tag, &[(ASSET_NAME, b"image")])
             })
-            .collect();
-        let mut m = HashMap::new();
-        m.insert(
-            "https://api.github.com/repos/o/r/releases?per_page=30".to_string(),
-            serde_json::to_vec(&rels).unwrap(),
-        );
-        Arc::new(Fake(m))
+            .web()
     }
 
     #[tokio::test]
@@ -285,7 +259,7 @@ mod tests {
         let o = find(&g, "o/r", "", Some("not-a-version"), dir.path()).await;
         assert_eq!(o.kind, Kind::Failed);
         let o = find(
-            &(Arc::new(Fake(HashMap::new())) as Web),
+            &FakeReleases::default().web(),
             "o/r",
             "",
             Some("0.3.17"),
@@ -400,20 +374,18 @@ mod tests {
 
     /// A release whose bureau.bin is `bytes`, served by a fake GitHub.
     fn served(bytes: &[u8]) -> (Web, Release) {
-        let url = "https://github.com/o/r/releases/download/v9.9.1/bureau.bin".to_string();
+        let github = FakeReleases::default().publish("v9.9.1", &[(ASSET_NAME, bytes)]);
         let rel = Release {
             tag: "v9.9.1".into(),
             version: "9.9.1".into(),
             name: ASSET_NAME.into(),
-            url: url.clone(),
+            url: github.file_url("v9.9.1", ASSET_NAME),
             size: bytes.len() as u64,
             sha256: Some(ota::sha256_hex(bytes)),
             api_url: String::new(),
             page: String::new(),
         };
-        let mut m = HashMap::new();
-        m.insert(url, bytes.to_vec());
-        (Arc::new(Fake(m)), rel)
+        (github.web(), rel)
     }
 
     #[tokio::test]
@@ -469,7 +441,7 @@ mod tests {
         );
         // A build without the pin downloads nothing: there is no fetch for the fake to answer.
         let (g, rel) = served(SIGNED_A);
-        let empty: Web = Arc::new(Fake(HashMap::new()));
+        let empty = FakeReleases::default().web();
         for pin in [None, Some("")] {
             let e = download_image_pinned(&empty, &rel, "", pin)
                 .await

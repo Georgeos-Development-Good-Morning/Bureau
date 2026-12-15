@@ -438,10 +438,8 @@ pub async fn install(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::web::{WebError, WebGet};
+    use crate::testing::FakeReleases;
     use ring::signature::{Ed25519KeyPair, KeyPair};
-    use std::collections::HashMap;
-    use std::sync::Arc;
     use std::sync::Mutex;
 
     /// What `install` does after its checks, minus the blocking thread.
@@ -614,59 +612,24 @@ mod tests {
         )));
     }
 
-    // ---- a fake GitHub ------------------------------------------------------------------
-
-    /// Clones share their calls, so a test keeps one and hands the door (`web`) to the code.
-    #[derive(Default, Clone)]
-    struct Fake {
-        answers: HashMap<String, Vec<u8>>,
-        calls: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl Fake {
-        fn web(&self) -> Web {
-            Arc::new(self.clone())
-        }
-    }
-
-    impl WebGet for Fake {
-        fn get(
-            &self,
-            url: &str,
-            _h: &[(&str, &str)],
-            _m: usize,
-            _t: Duration,
-        ) -> Result<Vec<u8>, WebError> {
-            self.calls.lock().unwrap().push(url.to_string());
-            self.answers.get(url).cloned().ok_or(WebError::Status(404))
-        }
-    }
-
-    const LIST: &str = "https://api.github.com/repos/o/r/releases?per_page=30";
-
-    fn dl(tag: &str, name: &str) -> String {
-        format!("https://github.com/o/r/releases/download/{tag}/{name}")
-    }
-
-    fn asset(tag: &str, name: &str, body: &[u8]) -> Value {
-        serde_json::json!({"name": name, "size": body.len(), "browser_download_url": dl(tag, name),
-                           "digest": format!("sha256:{}", sha256_hex(body))})
-    }
-
     /// A repository whose newest release is `tag` with the installer, a manifest and its signature.
-    fn world(key: &Ed25519KeyPair, tag: &str, installer: &[u8], manifest_for: &[u8]) -> Fake {
+    fn world(
+        key: &Ed25519KeyPair,
+        tag: &str,
+        installer: &[u8],
+        manifest_for: &[u8],
+    ) -> FakeReleases {
         let name = format!("Bureau-Setup-{}.exe", tag.trim_start_matches('v'));
         let manifest = manifest_json(tag, &name, manifest_for);
         let sig = b64(key.sign(&manifest).as_ref()).into_bytes();
-        let rel = serde_json::json!({"tag_name": tag, "html_url": "https://github.com/o/r/releases/tag/x", "assets": [
-            asset(tag, &name, installer), asset(tag, MANIFEST_NAME, &manifest), asset(tag, SIGNATURE_NAME, &sig)]});
-        let mut f = Fake::default();
-        f.answers
-            .insert(LIST.into(), serde_json::to_vec(&vec![rel]).unwrap());
-        f.answers.insert(dl(tag, &name), installer.to_vec());
-        f.answers.insert(dl(tag, MANIFEST_NAME), manifest);
-        f.answers.insert(dl(tag, SIGNATURE_NAME), sig);
-        f
+        FakeReleases::default().publish(
+            tag,
+            &[
+                (&name, installer),
+                (MANIFEST_NAME, &manifest),
+                (SIGNATURE_NAME, &sig),
+            ],
+        )
     }
 
     fn installed_exe(dir: &Path) -> PathBuf {
@@ -697,14 +660,14 @@ mod tests {
     }
 
     /// The release the companion would offer (`companion_update::check` without the version rules).
-    async fn offer(f: &Fake) -> Release {
+    async fn offer(f: &FakeReleases) -> Release {
         releases::latest(&f.web(), "o/r", "", &is_installer, "installer")
             .await
             .unwrap()
     }
 
     async fn try_install(
-        f: &Fake,
+        f: &FakeReleases,
         key: Option<&[u8; 32]>,
         exe: &Path,
         tmp: &Path,
@@ -846,11 +809,8 @@ mod tests {
     async fn a_release_without_a_manifest_is_never_started() {
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let mut f = world(&key, "v0.4.0", b"installer", b"installer");
-        let name = "Bureau-Setup-0.4.0.exe";
-        let rel = serde_json::json!({"tag_name": "v0.4.0", "assets": [asset("v0.4.0", name, b"installer")]});
-        f.answers
-            .insert(LIST.into(), serde_json::to_vec(&vec![rel]).unwrap());
+        let f = world(&key, "v0.4.0", b"installer", b"installer")
+            .publish("v0.4.0", &[("Bureau-Setup-0.4.0.exe", b"installer")]);
         let l = Launches::new();
         assert!(
             try_install(
@@ -871,16 +831,8 @@ mod tests {
         // v0.4.0 has the installer only; an older v0.3.9 carries a (genuine) manifest and signature.
         let key = keypair();
         let (app, tmp) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
-        let old = world(&key, "v0.3.9", b"old installer", b"old installer");
-        let old_list: Vec<Value> = serde_json::from_slice(&old.answers[LIST]).unwrap();
-        let new_rel = serde_json::json!({"tag_name": "v0.4.0", "assets": [asset("v0.4.0", "Bureau-Setup-0.4.0.exe", b"evil")]});
-        let mut f = old;
-        f.answers.insert(
-            LIST.into(),
-            serde_json::to_vec(&vec![new_rel, old_list[0].clone()]).unwrap(),
-        );
-        f.answers
-            .insert(dl("v0.4.0", "Bureau-Setup-0.4.0.exe"), b"evil".to_vec());
+        let f = world(&key, "v0.3.9", b"old installer", b"old installer")
+            .publish("v0.4.0", &[("Bureau-Setup-0.4.0.exe", b"evil")]);
         let l = Launches::new();
         let e = try_install(
             &f,
@@ -906,7 +858,7 @@ mod tests {
             .unwrap_err();
         assert!(e.to_string().contains("BUREAU_RELEASE_PUBKEY"), "{e}");
         assert!(l.0.lock().unwrap().is_empty());
-        let calls = f.calls.lock().unwrap().len();
+        let calls = f.asked().len();
         assert_eq!(
             calls, 1,
             "only the check asked GitHub anything: nothing was downloaded"

@@ -292,7 +292,7 @@ mod tests {
     use super::testing::{ask, http, serve};
     use super::*;
     use std::time::Duration;
-    use tokio::io::AsyncWriteExt;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
 
     const LONG: Duration = Duration::from_secs(5);
@@ -370,6 +370,8 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             let (mut s, _) = listener.accept().await.unwrap();
+            // Read first: an answer that arrives before its request is another error.
+            let _ = s.read(&mut [0u8; 8192]).await;
             let _ = s
                 .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc")
                 .await;

@@ -184,60 +184,22 @@ mod tests {
     use super::*;
     use crate::release_signing::{generate_key, sign_release};
     use crate::selfupdate::{MANIFEST_NAME, MARKER_FILE, SIGNATURE_NAME};
-    use crate::tls::sha256_hex;
-    use crate::web::{WebError, WebGet};
-    use std::collections::HashMap;
+    use crate::testing::FakeReleases;
     use std::path::PathBuf;
-    use std::sync::{Arc, Mutex};
-    use std::time::Duration;
-
-    /// A fake GitHub. Clones share their calls.
-    #[derive(Default, Clone)]
-    struct Github {
-        answers: HashMap<String, Vec<u8>>,
-        calls: Arc<Mutex<Vec<String>>>,
-    }
-
-    impl Github {
-        fn web(&self) -> Web {
-            Arc::new(self.clone())
-        }
-    }
-
-    impl WebGet for Github {
-        fn get(
-            &self,
-            url: &str,
-            _h: &[(&str, &str)],
-            _m: usize,
-            _t: Duration,
-        ) -> Result<Vec<u8>, WebError> {
-            self.calls.lock().unwrap().push(url.to_string());
-            self.answers.get(url).cloned().ok_or(WebError::Status(404))
-        }
-    }
-
-    const LIST: &str = "https://api.github.com/repos/o/r/releases?per_page=30";
-
-    fn dl(tag: &str, name: &str) -> String {
-        format!("https://github.com/o/r/releases/download/{tag}/{name}")
-    }
+    use std::sync::Mutex;
 
     /// The newest release is `tag`, its installer signed with `private`.
-    fn world(private: &[u8], tag: &str, installer: &[u8]) -> Github {
+    fn world(private: &[u8], tag: &str, installer: &[u8]) -> FakeReleases {
         let name = format!("Bureau-Setup-{}.exe", tag.trim_start_matches('v'));
         let (manifest, sig) = sign_release(private, tag, &name, installer).unwrap();
-        let sig = sig.into_bytes();
-        let asset = |n: &str, body: &[u8]| serde_json::json!({"name": n, "size": body.len(), "browser_download_url": dl(tag, n), "digest": format!("sha256:{}", sha256_hex(body))});
-        let rel = serde_json::json!([{"tag_name": tag, "html_url": format!("https://github.com/o/r/releases/tag/{tag}"),
-            "assets": [asset(&name, installer), asset(MANIFEST_NAME, &manifest), asset(SIGNATURE_NAME, &sig)]}]);
-        let mut g = Github::default();
-        g.answers
-            .insert(LIST.into(), serde_json::to_vec(&rel).unwrap());
-        g.answers.insert(dl(tag, &name), installer.to_vec());
-        g.answers.insert(dl(tag, MANIFEST_NAME), manifest);
-        g.answers.insert(dl(tag, SIGNATURE_NAME), sig);
-        g
+        FakeReleases::default().publish(
+            tag,
+            &[
+                (&name, installer),
+                (MANIFEST_NAME, &manifest),
+                (SIGNATURE_NAME, sig.as_bytes()),
+            ],
+        )
     }
 
     fn update<'a>(get: &'a Web, dir: &'a Path, current: &'a str) -> CompanionUpdate<'a> {
@@ -250,7 +212,7 @@ mod tests {
         }
     }
 
-    async fn offered(g: &Github, dir: &Path, current: &str) -> Option<String> {
+    async fn offered(g: &FakeReleases, dir: &Path, current: &str) -> Option<String> {
         let web = g.web();
         update(&web, dir, current)
             .check()
@@ -280,7 +242,7 @@ mod tests {
             "unreadable current: no guess"
         );
         assert_eq!(
-            offered(&Github::default(), dir.path(), "0.3.0").await,
+            offered(&FakeReleases::default(), dir.path(), "0.3.0").await,
             None,
             "no releases"
         );
@@ -298,7 +260,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_check_is_an_error_not_nothing_to_offer() {
         let dir = tempfile::tempdir().unwrap();
-        let web = Github::default().web();
+        let web = FakeReleases::default().web();
         let mut u = update(&web, dir.path(), "0.3.0");
         u.repo = "not a repo";
         let e = u.check().await.unwrap_err();
@@ -431,10 +393,10 @@ mod tests {
         );
         // Without a key: refused before anything is downloaded.
         let no_key = Installer { key: None, ..here };
-        let before = g.calls.lock().unwrap().len();
+        let before = g.asked().len();
         let e = u.install(&offer, &no_key).await.unwrap_err();
         assert!(e.to_string().contains("BUREAU_RELEASE_PUBKEY"), "{e}");
-        assert_eq!(g.calls.lock().unwrap().len(), before);
+        assert_eq!(g.asked().len(), before);
         assert_eq!(launched.lock().unwrap().len(), 1);
     }
 }

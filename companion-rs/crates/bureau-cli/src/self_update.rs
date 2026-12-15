@@ -82,57 +82,27 @@ pub async fn run(cx: &Context<'_>, check_only: bool, con: &mut dyn Console) -> i
 mod tests {
     use super::*;
     use crate::console::Script;
-    use bureau_core::ota::sha256_hex;
     use bureau_core::release_signing::{generate_key, sign_release};
     use bureau_core::selfupdate::{
         MANIFEST_NAME, MARKER_FILE, NO_PUBLISHER, SIGNATURE_NAME, UPDATE_HINT,
     };
-    use bureau_core::web::{Web, WebError, WebGet};
-    use std::collections::HashMap;
+    use bureau_core::testing::FakeReleases;
     use std::path::Path;
     use std::sync::Mutex;
-    use std::time::Duration;
-
-    struct Github(HashMap<String, Vec<u8>>);
-
-    impl Github {
-        fn web(&self) -> Web {
-            std::sync::Arc::new(Github(self.0.clone()))
-        }
-    }
-
-    impl WebGet for Github {
-        fn get(
-            &self,
-            url: &str,
-            _h: &[(&str, &str)],
-            _m: usize,
-            _t: Duration,
-        ) -> Result<Vec<u8>, WebError> {
-            self.0.get(url).cloned().ok_or(WebError::Status(404))
-        }
-    }
-
-    const LIST: &str = "https://api.github.com/repos/o/r/releases?per_page=30";
-
-    fn dl(name: &str) -> String {
-        format!("https://github.com/o/r/releases/download/v0.4.0/{name}")
-    }
 
     /// The newest release is v0.4.0, signed with `private`, its page `page`.
-    fn world(private: &[u8], page: &str) -> Github {
+    fn world(private: &[u8], page: &str) -> FakeReleases {
         let (name, installer) = ("Bureau-Setup-0.4.0.exe", b"installer");
         let (manifest, sig) = sign_release(private, "v0.4.0", name, installer).unwrap();
-        let sig = sig.into_bytes();
-        let asset = |n: &str, body: &[u8]| serde_json::json!({"name": n, "size": body.len(), "browser_download_url": dl(n), "digest": format!("sha256:{}", sha256_hex(body))});
-        let rel = serde_json::json!([{"tag_name": "v0.4.0", "html_url": page,
-            "assets": [asset(name, installer), asset(MANIFEST_NAME, &manifest), asset(SIGNATURE_NAME, &sig)]}]);
-        let mut m = HashMap::new();
-        m.insert(LIST.to_string(), serde_json::to_vec(&rel).unwrap());
-        m.insert(dl(name), installer.to_vec());
-        m.insert(dl(MANIFEST_NAME), manifest);
-        m.insert(dl(SIGNATURE_NAME), sig);
-        Github(m)
+        FakeReleases::default().publish_with_page(
+            "v0.4.0",
+            page,
+            &[
+                (name, installer),
+                (MANIFEST_NAME, &manifest),
+                (SIGNATURE_NAME, sig.as_bytes()),
+            ],
+        )
     }
 
     const PAGE: &str = "https://github.com/o/r/releases/tag/v0.4.0";
@@ -144,7 +114,7 @@ mod tests {
 
     /// Runs `bureau self-update` against `g` with this computer's `facts`.
     async fn self_update(
-        g: &Github,
+        g: &FakeReleases,
         current: &str,
         facts: Facts,
         check_only: bool,
@@ -340,18 +310,10 @@ mod tests {
     async fn a_failed_check_is_reported_with_exit_1() {
         let mut con = Script::default();
         // An answer that isn't a release list: the check failed, it isn't "up to date".
-        let mut broken = HashMap::new();
-        broken.insert(LIST.to_string(), b"<html>".to_vec());
+        let g = FakeReleases::default();
+        let broken = g.clone().saying(&g.list_url(), Ok(b"<html>".to_vec()));
         assert_eq!(
-            self_update(
-                &Github(broken),
-                "0.3.0",
-                MAY,
-                true,
-                &mut con,
-                &nothing_to_run
-            )
-            .await,
+            self_update(&broken, "0.3.0", MAY, true, &mut con, &nothing_to_run).await,
             1
         );
         assert!(
