@@ -37,7 +37,6 @@
 #include "sdkconfig.h"
 #include "psa/crypto.h"
 #include "settings.h"
-#include "shopping.h"
 #include "ui.h"
 
 static const char *TAG = "ota";
@@ -251,11 +250,13 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
     // With the signed profile it also checks the signature against the running firmware's key.
     if (esp_ota_end(handle) != ESP_OK) return fail_write(req, HTTPD_400_BAD_REQUEST, INVALID_IMAGE);
     display_lock();
-    bool saved = ui_settings_flush();
-    bool list_saved = shop_store_flush();  // the shopping list's last edits, held ~3 s
+    const char *unsaved = ui_save_all();
     display_unlock();
-    if (!saved) return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't save board settings");
-    if (!list_saved) return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't save the shopping list");
+    if (unsaved) {
+        char problem[64];
+        snprintf(problem, sizeof(problem), "couldn't save %s", unsaved);
+        return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, problem);
+    }
     if (esp_ota_set_boot_partition(slot) != ESP_OK) {
         return fail_write(req, HTTPD_500_INTERNAL_SERVER_ERROR, "couldn't switch firmware slot");
     }
@@ -266,8 +267,7 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
     // An edit made in this last second is still held back: save it too (best effort, the image
     // is already chosen).
     display_lock();
-    ui_settings_flush();
-    shop_store_flush();
+    ui_save_all();
     display_unlock();
     esp_restart();
     return ESP_OK;

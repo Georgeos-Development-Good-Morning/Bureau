@@ -46,6 +46,20 @@ board:
 
 Host tests, the simulator and an ESP-IDF build only; nothing here has run on the board.
 
+### 4. Pending save
+
+- `pending_save.c` (pure) says when an edit is due in flash and what a write's result means; the
+  settings (`ui.c`) and the shopping list use it. The list's storage moved out of `shopping_web.c`
+  into `shop_store.c`, which `tests/test_shop_store.c` runs over a stub flash, clock and task.
+- **Fixed: a shopping save that failed was not tried again until the next edit.** It now is, after
+  3 s, then 6, 12 ... 60 s. The settings, already tried again every 2 s, back off the same way.
+- **Fixed: after a failed commit the board still trusted its copy of what flash held**, so going
+  back to the earlier list was skipped as "already saved" while flash could hold the other one.
+- `ui_save_all()` replaces the paired flushes before a restart (the update, twice, and "Make new
+  identity"). It tries both even when the first fails, and names what could not be saved.
+- Board checks owed: a setting and a shopping item changed just before an update's restart, and
+  before "Make new identity", are there afterwards.
+
 ### 3. GitHub view
 
 - `ui_github_view.c` (pure): what the page shows at all, the totals, the tiles, the CI words, the
