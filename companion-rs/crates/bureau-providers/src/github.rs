@@ -102,8 +102,6 @@ pub struct GithubConfig {
     pub actions_included_minutes: Option<u32>,
     /// Whose Actions minutes to read ("" = the owner of the first listed repository).
     pub minutes_owner: String,
-    /// Read each repository in full (the overview and repository pages), not only its CI.
-    pub detail: bool,
     /// Show the month's Actions minutes. Off unless asked for: it needs a classic token and
     /// costs an hourly account lookup and billing request.
     pub minutes: bool,
@@ -118,7 +116,6 @@ impl Default for GithubConfig {
             firmware_repo: String::new(),
             actions_included_minutes: None,
             minutes_owner: String::new(),
-            detail: false,
             minutes: false,
         }
     }
@@ -140,7 +137,6 @@ impl GithubConfig {
             firmware_repo: section.firmware_repo,
             actions_included_minutes: section.actions_included_minutes,
             minutes_owner: section.minutes_owner,
-            detail: true,
             minutes: section.minutes,
         }
     }
@@ -313,46 +309,13 @@ pub fn total_count(data: &SearchReply) -> Result<u64, String> {
         .ok_or_else(|| "GitHub search sent no total_count".into())
 }
 
-/// The latest workflow runs of a repo, newest first (asked for one).
-#[derive(Debug, Default, Deserialize)]
-pub struct RunsReply {
-    #[serde(default, deserialize_with = "lenient::list")]
-    workflow_runs: Vec<Option<Run>>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-struct Run {
-    #[serde(default)]
-    status: Loose,
-    #[serde(default)]
-    conclusion: Loose,
-}
-
-/// Latest workflow run of a repo -> success | failure | running | unknown.
-pub fn parse_ci(data: &RunsReply) -> &'static str {
-    let Some(run) = data.workflow_runs.first() else {
-        return "unknown";
-    };
-    // A first entry that isn't an object has no status, so it is not a finished run.
-    let default = Run::default();
-    let run = run.as_ref().unwrap_or(&default);
-    if run.status.as_str() != Some("completed") {
-        return "running"; // queued, in_progress, waiting...
-    }
-    match run.conclusion.as_str() {
-        Some("success") => "success",
-        Some("failure" | "timed_out" | "startup_failure") => "failure",
-        _ => "unknown", // cancelled, skipped, neutral
-    }
-}
-
-/// "owner/name" only: anything else would send the token to some other API path.
 /// The one place a pull request's address is made: https://github.com/<owner>/<name>/pull/<n>,
 /// from a repository that passes `valid_repo` and a number, and nothing else.
 pub fn pr_link(repo: &str, number: u64) -> Option<String> {
     (valid_repo(repo) && number > 0).then(|| format!("https://github.com/{repo}/pull/{number}"))
 }
 
+/// "owner/name" only: anything else would send the token to some other API path.
 pub use bureau_core::config::github::valid_repo;
 
 /// Python's `urllib.parse.quote` (with its default safe characters): everything but letters,
@@ -420,8 +383,8 @@ struct Inner {
     disabled: bool,
     /// No calls before this `Clock::mono`.
     held_until: f64,
-    /// The last message's pull requests: id -> URL (built here, never taken from GitHub).
-    /// Board id -> (configured repository, number): the URL is built from these when asked.
+    /// The last message's pull requests: board id -> (configured repository, number). The URL is
+    /// built from these when asked, never taken from GitHub.
     pr_urls: HashMap<String, (String, u64)>,
     /// The month's Actions minutes: when last asked (`Clock::mono`) and what it said.
     minutes: Option<(f64, Option<u64>)>,
@@ -445,7 +408,6 @@ pub struct Github {
     firmware_repo: String,
     included: Option<u32>,
     minutes_owner: String,
-    detail: bool,
     minutes_meter: bool,
     web: Arc<dyn WebGet>,
     clock: Arc<dyn Clock>,
@@ -494,7 +456,6 @@ impl Github {
             firmware_repo: config.firmware_repo,
             included: config.actions_included_minutes,
             minutes_owner: config.minutes_owner,
-            detail: config.detail,
             minutes_meter: config.minutes,
             web,
             clock,
@@ -716,40 +677,23 @@ impl Github {
         let now = self.clock.now();
         for (index, repo) in self.repos.iter().enumerate() {
             let name = repo.rsplit('/').next().unwrap_or(repo);
-            let status = if self.detail {
-                let runs = self.runs(repo);
-                let status = runs.as_deref().map_or("unknown", repos::legacy_status);
-                let facts = login.as_deref().and_then(|me| self.facts(repo, me));
-                let id = repos::short_id(index);
-                let is_fw =
-                    !self.firmware_repo.is_empty() && self.firmware_repo.eq_ignore_ascii_case(repo);
-                entries.push(repos::entry(
-                    &id,
-                    repo,
-                    facts.as_ref(),
-                    runs.as_deref(),
-                    now,
-                    is_fw,
-                ));
-                for pr in facts.iter().flat_map(|f| &f.prs) {
-                    urls.insert(format!("{id}:{}", pr.number), (repo.clone(), pr.number));
-                }
-                status.to_owned()
-            } else {
-                let path = format!("/repos/{repo}/actions/runs?per_page=1");
-                let status = self.part(
-                    &format!("ci:{repo}"),
-                    &format!("CI status for {repo}"),
-                    &path,
-                    None,
-                    &|body| Ok(Value::from(parse_ci(&reply_of(body)?))),
-                );
-                status
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .unwrap_or("unknown")
-                    .to_owned()
-            };
+            let runs = self.runs(repo);
+            let status = runs.as_deref().map_or("unknown", repos::legacy_status);
+            let facts = login.as_deref().and_then(|me| self.facts(repo, me));
+            let id = repos::short_id(index);
+            let is_fw =
+                !self.firmware_repo.is_empty() && self.firmware_repo.eq_ignore_ascii_case(repo);
+            entries.push(repos::entry(
+                &id,
+                repo,
+                facts.as_ref(),
+                runs.as_deref(),
+                now,
+                is_fw,
+            ));
+            for pr in facts.iter().flat_map(|f| &f.prs) {
+                urls.insert(format!("{id}:{}", pr.number), (repo.clone(), pr.number));
+            }
             if index < CI_ROWS {
                 ci.push(json!({"repo": fit_printable(name, board_slots::GITHUB_REPO), "status": status}));
             }
@@ -761,8 +705,7 @@ impl Github {
             payload.insert("repos".into(), entries.into());
             self.inner().pr_urls = urls;
         }
-        if self.detail
-            && self.minutes_meter
+        if self.minutes_meter
             && let Some(minutes) = self.minutes()
         {
             payload.insert("minutes".into(), json!({"github": minutes}));

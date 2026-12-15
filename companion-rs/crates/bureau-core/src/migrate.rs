@@ -359,13 +359,7 @@ fn sha256_file(path: &Path) -> io::Result<String> {
 /// Copies `src` into `dst` (created). Symbolic links are skipped, never followed. Returns the
 /// files copied as (path relative to `src` with `/`, size).
 fn copy_tree(src: &Path, dst: &Path) -> io::Result<Vec<(String, u64)>> {
-    fn walk(
-        src: &Path,
-        dst: &Path,
-        rel: &str,
-        out: &mut Vec<(String, u64)>,
-        skip: &dyn Fn(&str) -> bool,
-    ) -> io::Result<()> {
+    fn walk(src: &Path, dst: &Path, rel: &str, out: &mut Vec<(String, u64)>) -> io::Result<()> {
         fs::create_dir_all(dst)?;
         for entry in fs::read_dir(src)? {
             let entry = entry?;
@@ -375,15 +369,12 @@ fn copy_tree(src: &Path, dst: &Path) -> io::Result<Vec<(String, u64)>> {
             } else {
                 format!("{rel}/{name}")
             };
-            if skip(&rel_path) {
-                continue;
-            }
             let meta = fs::symlink_metadata(entry.path())?;
             if meta.file_type().is_symlink() {
                 continue;
             }
             if meta.is_dir() {
-                walk(&entry.path(), &dst.join(&name), &rel_path, out, skip)?;
+                walk(&entry.path(), &dst.join(&name), &rel_path, out)?;
             } else if meta.is_file() {
                 let size = fs::copy(entry.path(), dst.join(&name))?;
                 out.push((rel_path, size));
@@ -392,7 +383,7 @@ fn copy_tree(src: &Path, dst: &Path) -> io::Result<Vec<(String, u64)>> {
         Ok(())
     }
     let mut out = Vec::new();
-    walk(src, dst, "", &mut out, &|_| false)?;
+    walk(src, dst, "", &mut out)?;
     out.sort();
     Ok(out)
 }

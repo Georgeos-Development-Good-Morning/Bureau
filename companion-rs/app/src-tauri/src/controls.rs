@@ -103,7 +103,8 @@ impl Controls for AppControls {
 
     fn restart_if_running(&self) {
         let companion = self.companion.clone();
-        self.restart.request(move || companion.restart_unless_paused());
+        self.restart
+            .request(move || companion.restart_unless_paused());
     }
 
     fn autostart_enabled(&self) -> bool {

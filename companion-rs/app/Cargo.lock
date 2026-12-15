@@ -197,7 +197,6 @@ dependencies = [
  "bureau-core",
  "bureau-providers",
  "bureau-runtime",
- "serde",
  "serde_json",
  "tauri",
  "tauri-build",

@@ -118,10 +118,6 @@ impl Stats {
     }
 }
 
-pub fn shape_cpu(load: f64) -> f64 {
-    round1(load)
-}
-
 /// Percent busy between two (idle, kernel, user) samples; kernel time includes idle time.
 pub fn cpu_load(prev: (u64, u64, u64), now: (u64, u64, u64)) -> Option<f64> {
     let idle = now.0.saturating_sub(prev.0);
@@ -140,7 +136,6 @@ pub fn ram_mb(total_bytes: u64, available_bytes: u64) -> Ram {
         total_mb: Some(total_bytes / MB),
     }
 }
-pub use ram_mb as shape_ram;
 
 pub fn shape_disk(used_bytes: u64, total_bytes: u64) -> Disk {
     const GB: f64 = 1024.0 * 1024.0 * 1024.0;

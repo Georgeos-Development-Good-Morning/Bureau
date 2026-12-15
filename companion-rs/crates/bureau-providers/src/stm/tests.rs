@@ -12,8 +12,8 @@ use serde_json::json;
 const NOW: f64 = 1_800_000_000.0;
 
 /// The tests write the status reply as a JSON value; this reads it the way the code reads a body.
-fn parse_status(data: &serde_json::Value, lang: &str) -> Vec<StmLine> {
-    super::parse_status(&crate::lenient::from_value(data), lang)
+fn parse_status(data: &serde_json::Value) -> Vec<StmLine> {
+    super::parse_status(&crate::lenient::from_value(data))
 }
 
 fn stu(stop: &str, when: i64, arrival: bool) -> StopTimeUpdate {
@@ -136,7 +136,7 @@ fn status_is_normal_alert_or_unknown() {
         {"informed_entities": [{"route_short_name": "4"}, {"stop_code": "10118"}],
          "description_texts": [{"language": "en", "text": "Elevator out of service"}]},
     ]});
-    let en = parse_status(&data, "en");
+    let en = parse_status(&data);
     let status: Vec<(&str, &Status)> = en.iter().map(|l| (l.id.as_str(), &l.status)).collect();
     assert_eq!(
         status,
@@ -150,14 +150,21 @@ fn status_is_normal_alert_or_unknown() {
             ("5", &Status::Normal),
         ]
     );
-    let fr = parse_status(&data, "fr");
-    assert!(matches!(&fr[1].status, Status::Alert(t) if t.starts_with("Interruption de service")));
+    // French when STM sent nothing else
+    let fr = parse_status(&json!({"alerts": [
+        {"informed_entities": [{"route_short_name": "2"}],
+         "description_texts": [{"language": "fr", "text": "Interruption de service"}]},
+    ]}));
+    assert_eq!(
+        fr[1].status,
+        Status::Alert("Interruption de service".into())
+    );
 }
 
 #[test]
 fn an_alert_wins_over_normal_and_long_text_is_cut() {
     let data = json!({"alerts": [alert("1", "Normal métro service", None), alert("1", &"x".repeat(300), None)]});
-    let Status::Alert(text) = &parse_status(&data, "en")[0].status else {
+    let Status::Alert(text) = &parse_status(&data)[0].status else {
         panic!("an alert")
     };
     assert_eq!(text.chars().count(), 120);
@@ -173,7 +180,7 @@ fn junk_status_is_four_unknowns() {
         json!({"alerts": null}),
         json!({"alerts": ["x", {}]}),
     ] {
-        let lines = parse_status(&junk, "en");
+        let lines = parse_status(&junk);
         assert_eq!(lines.len(), 4);
         assert!(lines.iter().all(|l| l.status == Status::Unknown), "{junk}");
     }
@@ -228,7 +235,6 @@ fn rig(metro: bool, stops: Vec<AppStop>) -> (StmTransit, Arc<ByUrl>, Arc<FakeClo
         api_key: Token::new("stm-KEY-123"),
         metro,
         stops,
-        lang: "en".into(),
     };
     (StmTransit::new(cfg, web.clone(), clock.clone()), web, clock)
 }
@@ -252,7 +258,6 @@ fn the_capability_needs_a_key_and_something_to_show() {
         api_key: key(),
         metro: false,
         stops: vec![stop("1", "", "")],
-        ..Default::default()
     }));
 }
 
@@ -542,7 +547,7 @@ fn the_config_is_the_section_with_its_key() {
     let mut notes = Vec::new();
     let c = StmConfig::from_section(section.clone(), Token::new("secret"), &mut notes);
     assert!(notes.is_empty());
-    assert!(c.metro && c.lang == "en");
+    assert!(c.metro);
     assert_eq!(c.stops, [stop("52552", "24", "")]);
     // a section but no key: it says so
     StmConfig::from_section(section, Token::new(""), &mut notes);

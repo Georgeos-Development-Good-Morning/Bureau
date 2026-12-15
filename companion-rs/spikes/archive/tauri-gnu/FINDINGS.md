@@ -6,6 +6,8 @@ no apt packages added (mingw-w64 and `windres` were already installed), no `taur
 Cold build 1 min 56 s, exe 3.4 MB (release, `opt-level = "s"`, LTO, strip, panic abort).
 No STOP condition was hit.
 
+The spike's own code was deleted with the 2026-12-15 audit; it was last in 988a5e3.
+
 ## Checks
 
 | Question | Result |

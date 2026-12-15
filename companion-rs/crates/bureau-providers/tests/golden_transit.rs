@@ -270,10 +270,17 @@ fn bus_departures_from_a_gtfs_realtime_file_match_python() {
 #[test]
 fn metro_status_matches_python() {
     let data = load("transit_stm.json");
-    let cases = data["status"].as_array().unwrap();
-    assert!(cases.len() >= 12);
+    // The recordings in French are from when the companion had a language setting.
+    let english = |c: &&Value| c["lang"] == "en";
+    let cases: Vec<&Value> = data["status"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(english)
+        .collect();
+    assert!(cases.len() >= 6);
     for c in cases {
-        let got: Value = stm::parse_status(&from_value(&c["data"]), c["lang"].as_str().unwrap())
+        let got: Value = stm::parse_status(&from_value(&c["data"]))
             .iter()
             .map(|l| match &l.status {
                 Status::Normal => line_json(&l.id, "normal", None),
