@@ -42,6 +42,30 @@ board:
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
 
+## The programs as they ship (2026-12-15, branches fix/audit-review-2 and fix/ship-hardening)
+
+Read from the built files (`bureau.bin`, `Bureau.exe`, `bureau-cli.exe`, the installer), not run.
+
+- No secret, personal path, private key or test key in any of them. The Rust programs carry the
+  build machine's source paths (panic messages), nothing more.
+- The Windows programs have ASLR and DEP. Control Flow Guard is off (the gnu toolchain has none)
+  and nothing is Authenticode-signed, so Windows shows an unknown publisher.
+- The firmware keeps memory protection on, verifies every certificate, and has no core dump or
+  runtime GDB stub. Off since now: TLS 1.2's plain RSA key exchange and renegotiation, mDNS's
+  serial console commands.
+- `cargo deny check advisories`: no known vulnerability in either Cargo.lock. `serde` 1.0.229 had
+  been yanked: 1.0.230 now. The weekly `audit.yml` only starts once it is on `main`.
+- **A new firmware on trial is given up** (restart, so the old one returns) when its screen has
+  not run for 60 s, from 2 minutes after the start: a UI waiting on a lock starves no core, so the
+  task watchdog doesn't see it. `ota_trial_failed`, `test_ota_check.c`.
+- **Why the task watchdog only logs outside the trial** (`CONFIG_ESP_TASK_WDT_PANIC` off): its
+  5 s can pass while flash is erased or a full screen is drawn, which nobody has measured on the
+  board, and a restart there would lose more than the pause. On trial it is 30 s and restarts.
+
+Board checks owed: weather still loads and the companion still connects (the TLS options); an
+update is confirmed after 30 s; a test image whose UI task blocks returns to the old firmware
+after about 2 minutes, and one that spins after about 30 s.
+
 ## Audit fixes, firmware (2026-12-15, branch fix/audit-firmware)
 
 Host tests, the simulator and an ESP-IDF build only; nothing here has run on the board.

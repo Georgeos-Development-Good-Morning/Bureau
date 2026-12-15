@@ -38,6 +38,12 @@ CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
 CONFIG_MBEDTLS_X509_CREATE_C=y
 CONFIG_MBEDTLS_X509_CRT_WRITE_C=y
 CONFIG_MBEDTLS_X509_CSR_WRITE_C=n
+# Not needed by the companion (ECDHE) or the weather service, and the weaker parts of TLS 1.2: a
+# session key sent under the server's RSA key (no forward secrecy), and renegotiation.
+CONFIG_MBEDTLS_KEY_EXCHANGE_RSA=n
+CONFIG_MBEDTLS_SSL_RENEGOTIATION=n
+# No serial console commands.
+CONFIG_MDNS_ENABLE_CONSOLE_CLI=n
 # HTTPS on 443 with that certificate (hub_server.c). Two web servers: HTTP 6 sockets + 3 of its
 # own, HTTPS 3 + 3, plus weather's client, mDNS and SNTP: 20 leaves room.
 CONFIG_ESP_HTTPS_SERVER_ENABLE=y
