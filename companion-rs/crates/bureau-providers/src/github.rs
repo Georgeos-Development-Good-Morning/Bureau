@@ -562,7 +562,8 @@ impl Github {
         // A 403 holds the whole feed only when it is a rate limit: exhausted quota or a
         // `retry-after` (`hold_for`), or a body that says "secondary rate limit". Otherwise it is
         // that one request's permission problem (a private repo), and the next part is asked.
-        // (The real web door keeps no body for a non-2xx status, so there the headers decide.)
+        // (The secondary limit can come with neither header, so the web door reads the start of a
+        // 403's text.)
         let wait = hold_for(&reply, self.clock.now()).or_else(|| {
             (reply.status == 403 && says_secondary_limit(&reply.body)).then_some(DEFAULT_HOLD_S)
         });
