@@ -200,7 +200,9 @@ of them, so the last minute stays a minute while a companion sends every 2 s.
 }
 ```
 
-`app` (the player's name) is optional; the board ignores it.
+`app` (the player's name) is optional; the board ignores it. `title` and `artist` are at most 95
+bytes of UTF-8 each: the board keeps that much and cuts a longer one at a whole character. The
+companion cuts them itself before sending.
 
 `{"playing": false}` with no track fields means nothing is playing (it may still carry
 `can_volume` and `volume`, which belong to the computer, not the track).
@@ -507,9 +509,8 @@ companion doesn't have. `name` is only shown; it is cut to 31 bytes.
 C0 (U+0000–U+001F), DEL (U+007F) and C1 (U+0080–U+009F). The companion never sends an id
 with any of them. The board itself refuses an id with C0 (except a line feed) or DEL, and lets C1
 through. The companion's text limits are slots of the board's
-(`companion-rs/crates/bureau-core/src/board_slots.rs`); for most message types,
-`protocol/fixtures/<type>/full-slots.json` carries a value of exactly each limit (not yet for
-`media`, `countdowns`, transit lines or token model names: see docs/ENGINEERING_STATUS.md).
+(`companion-rs/crates/bureau-core/src/board_slots.rs`); for every message type with text the board keeps,
+`protocol/fixtures/<type>/full-slots.json` has a value of exactly each limit.
 
 `can_on_off` (optional, lights only): the companion takes `<id>:on` and `<id>:off`
 actions as well as `<id>:toggle`. The board then shows a light whose state isn't
