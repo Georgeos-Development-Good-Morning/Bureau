@@ -1,6 +1,6 @@
 //! What the reconnect loop does after each attempt, as a pure function (no sockets, no clock):
 //! how long to wait, what to show, how loudly to log, whether to keep deferring to another
-//! companion. A port of app.py `next_step`.
+//! companion.
 
 use std::time::Duration;
 

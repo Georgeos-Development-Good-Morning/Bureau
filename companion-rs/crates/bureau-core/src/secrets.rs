@@ -48,7 +48,7 @@ pub const GOVEE: Secret = Secret {
     label: "Govee API key",
 };
 
-/// config.py SECRETS, same order.
+/// Every secret, in the order `bureau doctor` and the settings window list them.
 pub const SECRETS: &[Secret] = &[TOKEN, STM, TRANSIT, GITHUB, GOVEE];
 
 /// The secrets taken from the environment at startup (see `take_env_secrets`).

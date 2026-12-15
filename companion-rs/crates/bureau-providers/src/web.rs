@@ -1,5 +1,5 @@
 //! What the integrations that talk to a web service share: one blocking request, the clock, and
-//! when to try again after a failure (net.py `http_get` and `Backoff`).
+//! when to try again after a failure.
 //!
 //! The service sources (Transit, STM) take a `WebGet` and a `Clock` instead of making requests and
 //! reading the time themselves, so their tests run against recorded replies and a clock that

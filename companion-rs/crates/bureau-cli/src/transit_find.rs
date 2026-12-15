@@ -1,4 +1,4 @@
-//! `bureau transit-find LAT,LON [--radius M]` (`transit_find` in __main__.py): Transit stops near
+//! `bureau transit-find LAT,LON [--radius M]`: Transit stops near
 //! a place, their routes and the id to put in config.toml. Two API calls, counted against the
 //! month's budget in `transit-app-state.json` like any other (the budget is 1,500 a month).
 //!

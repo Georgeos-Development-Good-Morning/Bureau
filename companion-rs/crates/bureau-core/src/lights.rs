@@ -1,6 +1,6 @@
-//! The lights `config.toml` defines (`[[lights]]`, read exactly as Python's config.py does, so
-//! one file serves both companions) and the grammar of what the board may ask a light to do
-//! (lights.py `parse_tap`). Pure: nothing here touches the network.
+//! The lights `config.toml` defines (`[[lights]]`, read as the Python companion
+//! did, so its files still work) and the grammar of what the board may ask a light to do.
+//! Pure: nothing here touches the network.
 
 use crate::board_slots;
 use crate::text::printable;

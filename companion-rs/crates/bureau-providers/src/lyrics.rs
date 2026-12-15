@@ -1,4 +1,4 @@
-//! Synced lyrics for the Music page, from LRCLIB (https://lrclib.net). Opt-in (lyrics.py).
+//! Synced lyrics for the Music page, from LRCLIB (https://lrclib.net). Opt-in.
 //!
 //! Off unless config.toml has `[media]` `lyrics = true`. When it is on, the artist, title, album
 //! and length of the track that is playing are sent to lrclib.net (over HTTPS) to look its lyrics
@@ -61,7 +61,7 @@ pub const FILE_VERSION: i64 = 1;
 /// "used" is for eviction: no need to write it at every play.
 const USED_REFRESH_S: f64 = 3600.0;
 
-/// feeds.py LYRICS_PERIOD_S: how late a lyric line can be (it is sent only when the line changes).
+/// How late a lyric line can be (it is sent only when the line changes).
 pub const PERIOD: Duration = Duration::from_millis(250);
 /// The player's position is whole seconds (cut, not rounded): half a second on average.
 const HEAD_S: f64 = 0.5;
@@ -629,8 +629,7 @@ struct Job {
     done: Receiver<Resolved>,
 }
 
-/// The line of lyrics being sung and the next one, sent when the line changes (feeds.py
-/// `LyricsFeed`).
+/// The line of lyrics being sung and the next one, sent when the line changes.
 ///
 /// The board is dumb: it shows what it is given. The position comes from the media feed's last
 /// *sent* message plus the time since (the player is only read every second or two), so lines

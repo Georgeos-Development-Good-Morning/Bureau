@@ -1,4 +1,4 @@
-//! Govee lights over the local network ("LAN Control"): JSON over UDP (lights.py `GoveeLan`).
+//! Govee lights over the local network ("LAN Control"): JSON over UDP.
 //!
 //! Commands go to the light on port 4003; the light answers a status request on port 4002. A
 //! scan sent to the multicast group 239.255.255.250:4001 makes every light answer, also on

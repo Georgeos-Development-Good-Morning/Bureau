@@ -1,4 +1,4 @@
-//! `bureau self-update [--check]` (selfupdate.py `main`): asks the Companion update
+//! `bureau self-update [--check]`: asks the Companion update
 //! (`bureau_core::companion_update`) what there is and whether this copy may install it, says so,
 //! and only after a yes has it download, verify the publisher's signature and start the installer.
 //! The decisions are the module's; this file puts them in words and asks the question.

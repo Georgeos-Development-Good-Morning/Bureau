@@ -1,5 +1,4 @@
 //! STM: parsing, caching, staleness and the key, with a fake web and a clock the test moves.
-//! Ported from companion/tests/test_transit.py and the STM cases of test_hardening.py.
 
 use super::*;
 use crate::gtfs::{

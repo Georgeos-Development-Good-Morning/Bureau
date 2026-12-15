@@ -1,4 +1,4 @@
-//! The one way the companion asks the internet for something (net.py `http_get`): `WebGet`, a
+//! The one way the companion asks the internet for something: `WebGet`, a
 //! blocking request with a size cap and one deadline for the whole exchange. The integrations
 //! (Transit, STM, GitHub, LRCLIB, Govee, calendars, uptime) and the release checks (`releases`)
 //! all take it, so their tests run against recorded replies.

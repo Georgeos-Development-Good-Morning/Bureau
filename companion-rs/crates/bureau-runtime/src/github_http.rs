@@ -1,4 +1,4 @@
-//! The door to GitHub's releases (releases.py `http_get`): `web::WebGet` over reqwest.
+//! The door to GitHub's releases: `web::WebGet` over reqwest.
 //!
 //! Unlike the board, GitHub is on the internet, so the system's proxy is honoured. What is held
 //! the same: https only, GitHub's hosts only (also after a redirect), TLS verified against the

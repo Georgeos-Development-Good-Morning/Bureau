@@ -1,4 +1,4 @@
-//! `bureau board-info` and the file behind it (board_info.py, app.py `on_diag`): the board sends
+//! `bureau board-info` and the file behind it: the board sends
 //! `diag` every minute while connected; the running companion keeps the last one in
 //! `board-diag.json` in its config folder, and `board-info` reads that file, so it works without
 //! a second connection to the board. Unknown values show as "—", never 0.

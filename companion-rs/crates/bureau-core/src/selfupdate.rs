@@ -1,4 +1,4 @@
-//! The companion's own update from GitHub Releases: ask first, never silent (selfupdate.py),
+//! The companion's own update from GitHub Releases: ask first, never silent,
 //! with the one thing the Python companion lacked: a pinned publisher.
 //!
 //! This module is what is trusted and how: the signed manifest, its verification, staging and

@@ -1,6 +1,5 @@
-//! The door to the Transit app, STM, the GitHub API, LRCLIB and Govee's developer API (net.py
-//! `http_get` / `http_request`, as the integrations use them): `bureau_providers::web::WebGet`
-//! over reqwest.
+//! The door to the Transit app, STM, the GitHub API, LRCLIB and Govee's developer API:
+//! `bureau_providers::web::WebGet` over reqwest.
 //!
 //! One door is made for one service (`Service`): it answers for that service's host alone, and
 //! sends only the header that service takes (`apiKey` to Transit and STM, `Authorization` to

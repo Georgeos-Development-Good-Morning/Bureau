@@ -1,5 +1,5 @@
 //! GitHub parsing, ETags, rate limits and the 401 stop, with recorded-shape replies and a fake
-//! web door (never the real API). Parsing ported from companion/tests/test_github_lights.py.
+//! web door (never the real API).
 
 use super::*;
 use crate::web::fakes::FakeClock;

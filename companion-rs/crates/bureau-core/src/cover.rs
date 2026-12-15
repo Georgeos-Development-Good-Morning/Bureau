@@ -1,5 +1,5 @@
 //! The album cover the board is showing: which track it belongs to, how big this board takes
-//! it over this link, and when a cover that failed to load is tried again (cover.py).
+//! it over this link, and when a cover that failed to load is tried again.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI64, Ordering};

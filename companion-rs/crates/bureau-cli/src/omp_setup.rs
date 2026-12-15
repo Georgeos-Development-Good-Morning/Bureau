@@ -1,4 +1,4 @@
-//! `bureau omp-setup` (omp_setup.py): show omp (oh-my-pi) agent sessions on the board's Agents
+//! `bureau omp-setup`: show omp (oh-my-pi) agent sessions on the board's Agents
 //! page.
 //!
 //! Writes one small omp extension (`bureau.ts` in omp's user extensions folder, the text is

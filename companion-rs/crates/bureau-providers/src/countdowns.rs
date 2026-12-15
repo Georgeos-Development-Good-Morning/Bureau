@@ -1,4 +1,4 @@
-//! Countdowns: days until upcoming events, from calendar feeds and the config (countdowns.py).
+//! Countdowns: days until upcoming events, from calendar feeds and the config.
 //!
 //! Events come from two places:
 //!
@@ -34,12 +34,12 @@ pub const FETCH_PERIOD_S: f64 = 30.0 * 60.0;
 pub const RETRY_S: f64 = 60.0;
 /// ...up to the normal period.
 pub const RETRY_CAP_S: f64 = FETCH_PERIOD_S;
-/// net.py `MAX_BYTES`: nothing the companion fetches is legitimately bigger.
+/// Nothing the companion fetches is legitimately bigger.
 pub const MAX_BYTES: usize = 10 * 1024 * 1024;
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
-/// feeds.py COUNTDOWNS_PERIOD_S: every reading is sent, changed or not.
+/// Every reading is sent, changed or not.
 pub const PERIOD: Duration = Duration::from_secs(600);
-/// feeds.py PROVIDER_TIMEOUT_S (each request has its own 20 s limit; several feeds in a row).
+/// Each request has its own 20 s limit; this is for several feeds in a row.
 const FEED_TIMEOUT: Duration = Duration::from_secs(90);
 /// How far ahead to look, unless config.toml says.
 pub const DEFAULT_DAYS: i64 = 90;
@@ -66,7 +66,7 @@ impl Default for CountdownConfig {
 }
 
 /// A date as config.toml gives it: a TOML date (or date-time, of which the date counts), or text
-/// `2026-12-15` (config.py: `date.fromisoformat`).
+/// `2026-12-15`.
 fn config_date(value: &toml::Value) -> Option<Date> {
     match value {
         toml::Value::Datetime(dt) => {
@@ -775,7 +775,7 @@ END:VCALENDAR\r
 
     #[test]
     fn a_feed_is_fetched_on_the_first_read_whatever_the_uptime() {
-        // Regression (feeds.py): the cache started at "fetched at monotonic 0.0", so a machine
+        // Regression: the cache started at "fetched at monotonic 0.0", so a machine
         // booted less than 30 minutes ago showed no calendar events for half an hour.
         for boot in [0.0, 5.0, 1799.0, 1.0e6] {
             let (c, web, clock) = source(&["https://x/cal.ics"], vec![]);

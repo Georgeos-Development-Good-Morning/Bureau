@@ -1,4 +1,4 @@
-//! The reconnect loop (app.py's main loop): connect through the Board link, run a session, tell
+//! The reconnect loop: connect through the Board link, run a session, tell
 //! `Reconnect` how it ended, say and wait what it answers, repeat until cancelled.
 
 use std::path::PathBuf;

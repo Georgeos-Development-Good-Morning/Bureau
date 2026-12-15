@@ -1,4 +1,4 @@
-//! The board's `diag` (PROTOCOL.md): the known fields, checked (app.py `clean_diag`).
+//! The board's `diag` (PROTOCOL.md): the known fields, checked.
 
 use serde_json::{Map, Value};
 

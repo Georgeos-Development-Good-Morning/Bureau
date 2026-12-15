@@ -1,4 +1,4 @@
-//! GitHub for the board's GitHub tab: contribution chart, open work, CI status (github.py).
+//! GitHub for the board's GitHub tab: contribution chart, open work, CI status.
 //!
 //! Uses a personal access token (classic or fine-grained, read-only is enough). Everything is
 //! about "the person the token belongs to", so no username is needed.
@@ -57,7 +57,7 @@ const MINUTES_PERIOD_S: f64 = 60.0 * 60.0;
 /// A part that fails keeps its last good value this long.
 pub const STALE_S: f64 = 60.0 * 60.0;
 const MAX_BYTES: usize = 4 << 20;
-/// One request's limit (net.py's default is 20 s).
+/// One request's limit.
 const TIMEOUT: Duration = Duration::from_secs(20);
 /// The longest a rate limit holds the feed back, whatever the headers say.
 const MAX_HOLD_S: f64 = 60.0 * 60.0;
@@ -830,9 +830,8 @@ impl GithubFeed {
     }
 }
 
-/// feeds.py GITHUB_PERIOD_S.
 pub const PERIOD: Duration = Duration::from_secs(300);
-/// feeds.py PROVIDER_TIMEOUT_S: a read has its own 20 s limit per request, this is for the feed.
+/// Each request has its own 20 s limit; this is for the whole read.
 const FEED_TIMEOUT: Duration = Duration::from_secs(90);
 
 impl Feed for GithubFeed {

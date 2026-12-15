@@ -1,4 +1,4 @@
-//! Carrying out what the board asked for, and the answer it gets back (app.py `_act`): a router
+//! Carrying out what the board asked for, and the answer it gets back: a router
 //! from an action's kind to the handler its integration registered.
 //!
 //! The router knows no kind of action. Each handler (`integration::*`) looks the board's id up

@@ -1,5 +1,5 @@
-//! What each AI agent session is doing, and Claude's plan usage (providers/common/claude.py
-//! `ClaudeTracker`). The hooks (`claude.rs`) drop small files in a spool folder; this drains it
+//! What each AI agent session is doing, and Claude's plan usage.
+//! The hooks (`claude.rs`) drop small files in a spool folder; this drains it
 //! once a second and keeps a state per session:
 //!
 //! ```text
@@ -572,7 +572,7 @@ impl Claude {
 pub type AlertSink = Arc<dyn Fn(&[(String, State)], bool) + Send + Sync>;
 
 /// Agent sessions and usage. Local files only, so every second; the tracker returns nothing
-/// when there is nothing new (feeds.py `ClaudeFeed`). Each round also hands its alerts on.
+/// when there is nothing new. Each round also hands its alerts on.
 pub struct ClaudeFeed {
     claude: Arc<Claude>,
     alert: Option<AlertSink>,

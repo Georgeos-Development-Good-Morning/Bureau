@@ -1,5 +1,4 @@
-//! Govee lights over Bluetooth, for the models that have no LAN Control (govee_ble.py and
-//! lights.py `GoveeBle`).
+//! Govee lights over Bluetooth, for the models that have no LAN Control.
 //!
 //! Govee doesn't document its Bluetooth protocol; what is here comes from the community's
 //! captures of the Govee app (Mezzle/govee-bluetooth, Beshelmek/govee_ble_lights, both MIT),

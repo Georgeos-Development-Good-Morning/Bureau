@@ -1,4 +1,4 @@
-//! Site uptime: is each website answering, and how fast (uptime.py). The Agenda tab's
+//! Site uptime: is each website answering, and how fast. The Agenda tab's
 //! "are these websites up?" list: the `uptime` message, not the computer's own uptime.
 //!
 //! Each site gets a `state` (PROTOCOL.md, `uptime`):
@@ -31,9 +31,7 @@ pub const MAX_SITES: usize = 6;
 const LOGGED_URL_MAX: usize = 160;
 /// A check's whole limit (connect, redirects, first byte).
 pub const TIMEOUT: Duration = Duration::from_secs(10);
-/// feeds.py UPTIME_PERIOD_S.
 pub const PERIOD: Duration = Duration::from_secs(60);
-/// feeds.py PROVIDER_TIMEOUT_S.
 const FEED_TIMEOUT: Duration = Duration::from_secs(90);
 
 pub use bureau_core::config::sites::Site;
@@ -74,7 +72,7 @@ pub enum Failure {
     Other,
 }
 
-/// "down" or "error" for a failed check (uptime.py `classify`).
+/// "down" or "error" for a failed check.
 pub fn classify(failure: Failure) -> State {
     match failure {
         Failure::Refused | Failure::Tls | Failure::BadReply => State::Down,
@@ -160,7 +158,7 @@ pub use bureau_core::text::hostname;
 /// Scheme, host and port only, for logs: "https://example.com/…" (uptime sites can carry a key
 /// in the path or query, or a login before the host). The login, the path, the query and the
 /// fragment are dropped, with "/…" saying there was more; an address that can't be read is
-/// "<url>". redact.py `redact_url`. The text is printable and short, as it comes from a file.
+/// "<url>". The text is printable and short, as it comes from a file.
 pub fn redact_url(url: &str) -> String {
     let Ok(parsed) = Url::parse(url) else {
         return "<url>".into();
@@ -245,7 +243,6 @@ mod tests {
 
     #[test]
     fn what_went_wrong_decides_down_or_error() {
-        // The same table as companion/tests/test_actions_media.py `test_uptime_classification`.
         use Failure::*;
         for (failure, state) in [
             (Refused, State::Down),

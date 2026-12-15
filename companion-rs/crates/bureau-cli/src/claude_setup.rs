@@ -1,4 +1,4 @@
-//! `bureau claude-setup` (claude_setup.py): add (or remove) Bureau's hooks and status line in
+//! `bureau claude-setup`: add (or remove) Bureau's hooks and status line in
 //! Claude Code's settings.json.
 //!
 //! Shows what it would change and writes nothing unless given `--write`. Existing hooks are kept

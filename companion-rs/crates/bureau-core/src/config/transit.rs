@@ -1,5 +1,4 @@
-//! `[transit_app]` (the Transit app's API) and `[transit]` (STM's), read as Python's config.py
-//! reads them, and the one rule for which of the two the Transit tab runs (`TransitSection::
+//! `[transit_app]` (the Transit app's API) and `[transit]` (STM's), and the one rule for which of the two the Transit tab runs (`TransitSection::
 //! source`), used by the assembly and the settings window alike. The keys are secrets: whether
 //! each is saved is an input here, never looked up.
 

@@ -1,5 +1,5 @@
-//! A blocking read on a worker thread of its own: one at a time, with a time limit
-//! (feeds.py `Poller`). A read that overruns is not cancelled (a thread can't be); its late
+//! A blocking read on a worker thread of its own: one at a time, with a time limit.
+//! A read that overruns is not cancelled (a thread can't be); its late
 //! answer is what the next `finish` returns, and no second read is started meanwhile.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};

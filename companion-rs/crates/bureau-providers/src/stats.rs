@@ -9,7 +9,7 @@ use bureau_core::poller::Poller;
 use bureau_core::protocol::Welcome;
 use serde_json::{Value, json};
 
-/// A source that takes longer than this gives its last numbers instead (feeds.py).
+/// A source that takes longer than this gives its last numbers instead.
 pub const STATS_READ_TIMEOUT: Duration = Duration::from_millis(800);
 /// A source silent this long is sent as unknown (null), not as its last numbers.
 pub const STATS_STALE: Duration = Duration::from_secs(10);
@@ -73,7 +73,7 @@ impl Stats {
         self.gpu = other.gpu.or(self.gpu);
     }
 
-    /// The same sections, every value unknown (feeds.py `_null_like`).
+    /// The same sections, every value unknown.
     pub fn nulled(&self) -> Stats {
         Stats {
             cpu: self.cpu.map(|_| Cpu::default()),
@@ -254,7 +254,7 @@ struct Inner {
     trouble: Trouble,
 }
 
-/// The heartbeat: every source once a second, never late (feeds.py `StatsFeed`).
+/// The heartbeat: every source once a second, never late.
 ///
 /// The sources, their threads and their last numbers live behind a shared handle: cloning a
 /// `StatsFeed` gives another feed over the same parts, so a feed that is made again (after a

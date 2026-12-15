@@ -1,4 +1,4 @@
-//! Montréal transit (STM): metro line status and next bus departures (transit_stm.py).
+//! Montréal transit (STM): metro line status and next bus departures.
 //!
 //! Two STM endpoints, both needing the free API key from the STM developer portal:
 //!
