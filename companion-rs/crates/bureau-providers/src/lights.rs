@@ -12,11 +12,9 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
-use bureau_core::board_slots::{self, COLOR_TOLERANCE, KELVIN_TOLERANCE};
+use bureau_core::board_slots;
 use bureau_core::light_layout::{self, Entry, Layout, MAX_ALL};
-use bureau_core::lights::{
-    KELVIN_MAX, KELVIN_MIN, LightConfig, MAX_LIGHTS, Request, Tap, parse_request,
-};
+use bureau_core::lights::{LightConfig, MAX_LIGHTS, Request, Tap, parse_request};
 use bureau_core::telemetry::LightRecord;
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
@@ -24,6 +22,7 @@ use serde_json::{Map, Value};
 
 use crate::govee::{GoveeLan, Hue, Ports};
 use crate::govee_cloud::SceneCloud;
+use crate::light_reading::{Description, Link, Reading, group_state};
 
 /// Orange: an agent session needs you (lights.py `ALERT_RGB`)...
 pub const ALERT_RGB: (u8, u8, u8) = (255, 110, 0);
@@ -58,8 +57,8 @@ pub trait LightKind: Send + Sync {
     /// not block.
     fn start(&self) {}
 
-    /// What the board is told about this light, on top of its id, name and unknown `on`.
-    fn describe(&self, c: &LightConfig, now: Instant) -> Map<String, Value>;
+    /// What the board is told about this light, on top of its id and name.
+    fn describe(&self, c: &LightConfig, now: Instant) -> Description;
 
     /// Ok, or why no tap can reach this light right now.
     fn ready(&self, _c: &LightConfig) -> Result<(), ActionError> {
@@ -122,14 +121,13 @@ impl LightKind for Unsupported {
         bureau_core::lights::check(c).or_else(|| self.refused.map(str::to_owned))
     }
 
-    fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
-        let mut out = Map::new();
-        if let Some(via) = self.via {
-            out.insert("via".into(), via.into());
+    fn describe(&self, _c: &LightConfig, _now: Instant) -> Description {
+        Description {
+            // Never found, so never shown as on or off.
+            reading: Reading::away(Link::Unreachable),
+            via: self.via,
+            ..Description::default()
         }
-        // Never found, so never shown as on or off.
-        out.insert("link".into(), "unreachable".into());
-        out
     }
 
     fn tap(&self, _c: &LightConfig, _req: &Request) -> Result<(), ActionError> {
@@ -170,189 +168,6 @@ pub fn reach(c: &mut LightConfig) -> Result<String, String> {
         _ if BLUETOOTH => format!("Govee over Bluetooth at {}", c.address),
         _ => "Govee over Bluetooth: not supported on this OS yet".into(),
     })
-}
-
-/// What one member of a group reports (its `describe`, read back).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Reading {
-    /// Some: it reports a state.
-    pub on: Option<bool>,
-    /// With `on` None: `searching` or `unreachable`. None with `on` None: it can't report one.
-    pub link: Option<Link>,
-    pub brightness: Option<u8>,
-    pub can_color: bool,
-    pub color: Option<(u8, u8, u8)>,
-    pub kelvin: Option<u16>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Link {
-    Searching,
-    Unreachable,
-}
-
-impl Reading {
-    /// Reads what a `LightKind::describe` put in an entry.
-    pub fn from_item(item: &Map<String, Value>) -> Self {
-        let color = item
-            .get("color")
-            .and_then(Value::as_str)
-            .and_then(|c| c.strip_prefix('#'))
-            .filter(|h| h.len() == 6 && h.bytes().all(|b| b.is_ascii_hexdigit()))
-            .and_then(|h| {
-                let byte = |i: usize| u8::from_str_radix(&h[i..i + 2], 16).ok();
-                Some((byte(0)?, byte(2)?, byte(4)?))
-            });
-        Self {
-            on: item.get("on").and_then(Value::as_bool),
-            link: match item.get("link") {
-                None | Some(Value::Null) => None,
-                Some(v) if v.as_str() == Some("searching") => Some(Link::Searching),
-                // "unreachable", or a value no kind sends today: read as unreachable, never as
-                // found (unknown is never shown as fine).
-                Some(_) => Some(Link::Unreachable),
-            },
-            brightness: item
-                .get("brightness")
-                .and_then(Value::as_u64)
-                .map(|b| b.clamp(1, 100) as u8),
-            can_color: item.get("can_color").and_then(Value::as_bool) == Some(true),
-            color,
-            kelvin: item
-                .get("kelvin")
-                .and_then(Value::as_u64)
-                .map(|k| k.clamp(u64::from(KELVIN_MIN), u64::from(KELVIN_MAX)) as u16),
-        }
-    }
-
-    /// A member that answers with a state.
-    fn reachable(&self) -> bool {
-        self.on.is_some()
-    }
-}
-
-/// What a group of lights is, from what its members report (spec section 2, PROTOCOL.md
-/// `lights`, Groups).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct GroupState {
-    /// None: unknown (`link` says why, or nothing does when a member can't report a state).
-    pub on: Option<bool>,
-    pub link: Option<Link>,
-    pub brightness: Option<u8>,
-    /// Always true: the companion switches each member its own way.
-    pub can_on_off: bool,
-    pub can_color: bool,
-    pub color: Option<(u8, u8, u8)>,
-    pub kelvin: Option<u16>,
-    pub count: u8,
-    /// Members on.
-    pub members_on: u8,
-    /// Members that don't answer.
-    pub missing: u8,
-}
-
-impl GroupState {
-    /// The `group` object and the group's ordinary fields, as a `lights` entry carries them
-    /// (beside `id`, `name` and `kind`). Never `scenes` or `via`.
-    pub fn write_into(&self, item: &mut Map<String, Value>) {
-        item.insert("on".into(), self.on.map_or(Value::Null, Value::Bool));
-        if let Some(link) = self.link {
-            item.insert(
-                "link".into(),
-                match link {
-                    Link::Searching => "searching",
-                    Link::Unreachable => "unreachable",
-                }
-                .into(),
-            );
-        }
-        if let Some(b) = self.brightness {
-            item.insert("brightness".into(), b.into());
-        }
-        item.insert("can_on_off".into(), self.can_on_off.into());
-        if self.can_color {
-            item.insert("can_color".into(), true.into());
-        }
-        if let Some((r, g, b)) = self.color {
-            item.insert("color".into(), format!("#{r:02X}{g:02X}{b:02X}").into());
-        } else if let Some(k) = self.kelvin {
-            item.insert("kelvin".into(), k.into());
-        }
-        item.insert(
-            "group".into(),
-            serde_json::json!({"count": self.count, "on": self.members_on, "missing": self.missing}),
-        );
-    }
-}
-
-fn close(a: u8, b: u8) -> bool {
-    a.abs_diff(b) <= COLOR_TOLERANCE
-}
-
-/// Derives a group from its members (1 to 8 of them), row by row as PROTOCOL.md lists them.
-pub fn group_state(members: &[Reading]) -> GroupState {
-    let count = members.len().min(usize::from(u8::MAX)) as u8;
-    let reachable: Vec<&Reading> = members.iter().filter(|m| m.reachable()).collect();
-    let missing = members
-        .iter()
-        .filter(|m| !m.reachable() && m.link.is_some())
-        .count() as u8;
-    let lit: Vec<&Reading> = reachable
-        .iter()
-        .copied()
-        .filter(|m| m.on == Some(true))
-        .collect();
-    let members_on = lit.len() as u8;
-    // `on`, and `link` when no member answers.
-    let (on, link) = if members.iter().any(|m| !m.reachable() && m.link.is_none()) {
-        (None, None) // a member can't report a state: nothing can be said
-    } else if reachable.is_empty() {
-        let all_searching =
-            !members.is_empty() && members.iter().all(|m| m.link == Some(Link::Searching));
-        (
-            None,
-            Some(if all_searching {
-                Link::Searching
-            } else {
-                Link::Unreachable
-            }),
-        )
-    } else {
-        // every reachable member on: true; all off: false; mixed: true (group.on tells)
-        (Some(!lit.is_empty()), None)
-    };
-    let lit_brightness: Vec<u32> = lit
-        .iter()
-        .filter_map(|m| m.brightness.map(u32::from))
-        .collect();
-    let brightness = (!lit_brightness.is_empty()).then(|| {
-        let sum: u32 = lit_brightness.iter().sum();
-        let n = lit_brightness.len() as u32;
-        ((sum + n / 2) / n).clamp(1, 100) as u8
-    });
-    // colour / white: only when every lit member shows the same one
-    let color = lit.first().and_then(|first| first.color).filter(|c| {
-        lit.iter().all(|m| {
-            m.color
-                .is_some_and(|x| close(x.0, c.0) && close(x.1, c.1) && close(x.2, c.2))
-        })
-    });
-    let kelvin = lit.first().and_then(|first| first.kelvin).filter(|k| {
-        lit.iter()
-            .all(|m| m.kelvin.is_some_and(|x| x.abs_diff(*k) <= KELVIN_TOLERANCE))
-    });
-    GroupState {
-        on,
-        link,
-        brightness,
-        can_on_off: true,
-        can_color: !members.is_empty() && members.iter().all(|m| m.can_color),
-        color,
-        kelvin,
-        count,
-        members_on,
-        missing,
-    }
 }
 
 /// `N of M failed` as the board shows it (N and M up to 8, the most members a group has).
@@ -622,10 +437,10 @@ impl Lights {
         self.payload_at(Instant::now())
     }
 
-    /// What one member reports; a scene button reports nothing.
-    fn describe(&self, c: &LightConfig, now: Instant) -> Map<String, Value> {
+    /// What one light says of itself; a scene button has no state to report.
+    fn describe(&self, c: &LightConfig, now: Instant) -> Description {
         if c.is_scene() {
-            return Map::new();
+            return Description::default();
         }
         self.kind_of(c)
             .map(|k| k.describe(c, now))
@@ -640,9 +455,7 @@ impl Lights {
             item.insert("kind".into(), "scene".into());
         } else {
             item.insert("kind".into(), "light".into());
-            item.insert("on".into(), Value::Null);
-            item.insert("can_on_off".into(), true.into());
-            item.extend(self.describe(c, now));
+            self.describe(c, now).write_into(&mut item);
         }
         item
     }
@@ -655,17 +468,19 @@ impl Lights {
             .collect()
     }
 
-    fn group_item(&self, e: &Entry, now: Instant) -> Map<String, Value> {
-        let readings: Vec<Reading> = self
-            .members(e)
+    fn readings(&self, e: &Entry, now: Instant) -> Vec<Reading> {
+        self.members(e)
             .iter()
-            .map(|c| Reading::from_item(&self.describe(c, now)))
-            .collect();
+            .map(|c| self.describe(c, now).reading)
+            .collect()
+    }
+
+    fn group_item(&self, e: &Entry, now: Instant) -> Map<String, Value> {
         let mut item = Map::new();
         item.insert("id".into(), e.id.clone().into());
         item.insert("name".into(), e.name.clone().into());
         item.insert("kind".into(), "light".into());
-        group_state(&readings).write_into(&mut item);
+        group_state(&self.readings(e, now)).write_into(&mut item);
         item
     }
 
@@ -680,18 +495,14 @@ impl Lights {
     }
 
     /// What each entry on the board is, for the settings window's Status page: found (it answers),
-    /// searching, unreachable, or a scene button. From the same readings the board is sent
-    /// (`Reading`, the one reader of a kind's `link`), never read back from the message.
+    /// searching, unreachable, or a scene button. From the same readings the board is sent, never
+    /// read back from the message.
     pub fn statuses(&self) -> Vec<LightRecord> {
         self.statuses_at(Instant::now())
     }
 
     pub fn statuses_at(&self, now: Instant) -> Vec<LightRecord> {
-        let state = |link: Option<Link>| match link {
-            None => "found",
-            Some(Link::Searching) => "searching",
-            Some(Link::Unreachable) => "unreachable",
-        };
+        let state = |link: Option<Link>| link.map_or("found", Link::word);
         let layout = self.layout();
         layout
             .shown()
@@ -699,19 +510,14 @@ impl Lights {
             .filter_map(|e| {
                 // The names the board is sent: a group's own, a light's from its settings.
                 let (name, state) = if e.group.is_some() {
-                    let readings: Vec<Reading> = self
-                        .members(e)
-                        .iter()
-                        .map(|c| Reading::from_item(&self.describe(c, now)))
-                        .collect();
-                    (&e.name, state(group_state(&readings).link))
+                    let group = group_state(&self.readings(e, now));
+                    (&e.name, state(group.reading.link))
                 } else {
                     let c = self.light(&e.id)?;
                     if c.is_scene() {
                         (&c.name, "scene")
                     } else {
-                        let link = Reading::from_item(&self.describe(c, now)).link;
-                        (&c.name, state(link))
+                        (&c.name, state(self.describe(c, now).reading.link))
                     }
                 };
                 Some(LightRecord {
@@ -849,7 +655,7 @@ impl Lights {
             // can't say) must not keep a lit group from being switched off.
             let states: Vec<bool> = reachable
                 .iter()
-                .filter_map(|(_, c)| Reading::from_item(&self.describe(c, now)).on)
+                .filter_map(|(_, c)| self.describe(c, now).reading.on)
                 .collect();
             let all_on = !states.is_empty() && states.iter().all(|on| *on);
             req.tap = Some(if all_on { Tap::Off } else { Tap::On });
@@ -1022,15 +828,6 @@ mod tests {
     use serde_json::json;
     use std::sync::Mutex;
 
-    #[test]
-    fn a_link_value_no_kind_sends_reads_as_unreachable_never_found() {
-        let read = |v: Value| Reading::from_item(v.as_object().unwrap()).link;
-        assert_eq!(read(json!({"link": "glowing"})), Some(Link::Unreachable));
-        assert_eq!(read(json!({"link": 3})), Some(Link::Unreachable));
-        assert_eq!(read(json!({"link": "searching"})), Some(Link::Searching));
-        assert_eq!(read(json!({"on": true})), None);
-    }
-
     /// A kind that reaches nothing: records what it was told, can be "not found yet".
     #[derive(Default)]
     struct Probe {
@@ -1044,10 +841,11 @@ mod tests {
         fn claim(&self, c: &mut LightConfig) -> Option<String> {
             c.ip.is_empty().then(|| MISSING_SETTINGS.to_string())
         }
-        fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
-            let mut m = Map::new();
-            m.insert("link".into(), "searching".into());
-            m
+        fn describe(&self, _c: &LightConfig, _now: Instant) -> Description {
+            Description {
+                reading: Reading::away(Link::Searching),
+                ..Description::default()
+            }
         }
         fn ready(&self, _c: &LightConfig) -> Result<(), ActionError> {
             if self.lost {
@@ -1103,10 +901,14 @@ mod tests {
             fn kind(&self) -> &'static str {
                 "lit"
             }
-            fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
-                let mut m = Map::new();
-                m.insert("on".into(), true.into());
-                m
+            fn describe(&self, _c: &LightConfig, _now: Instant) -> Description {
+                Description {
+                    reading: Reading {
+                        on: Some(true),
+                        ..Reading::default()
+                    },
+                    ..Description::default()
+                }
             }
             fn tap(&self, _c: &LightConfig, _req: &Request) -> Result<(), ActionError> {
                 Ok(())
@@ -1196,6 +998,19 @@ mod tests {
         );
     }
 
+    /// Exactly what the board is sent, key by key: which keys there are and in what order.
+    #[test]
+    fn what_the_board_is_sent_about_a_light_this_build_cannot_reach_is_pinned() {
+        let ble = LightConfig {
+            address: "A4:C1:38:12:34:56".into(),
+            ..cfg("strip", "govee-ble", "")
+        };
+        assert_eq!(
+            serde_json::to_string(&lights(vec![ble], Arc::default()).payload()).unwrap(),
+            r#"{"lights":[{"id":"strip","name":"STRIP","kind":"light","on":null,"can_on_off":true,"via":"bluetooth","link":"unreachable"}]}"#
+        );
+    }
+
     #[test]
     fn a_tap_says_unknown_id_then_not_found_then_failed() {
         let probe = Arc::new(Probe {
@@ -1235,8 +1050,8 @@ mod tests {
         fn kind(&self) -> &'static str {
             "govee"
         }
-        fn describe(&self, _c: &LightConfig, _now: Instant) -> Map<String, Value> {
-            Map::new()
+        fn describe(&self, _c: &LightConfig, _now: Instant) -> Description {
+            Description::default()
         }
         fn tap(&self, _c: &LightConfig, _req: &Request) -> Result<(), ActionError> {
             Ok(())
@@ -1405,216 +1220,12 @@ mod group_tests {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    fn lit(bri: u8) -> Reading {
-        Reading {
-            on: Some(true),
-            brightness: Some(bri),
-            can_color: true,
-            ..Reading::default()
-        }
-    }
-    fn dark() -> Reading {
-        Reading {
-            on: Some(false),
-            brightness: Some(50),
-            can_color: true,
-            ..Reading::default()
-        }
-    }
-    fn away() -> Reading {
-        Reading {
-            link: Some(Link::Unreachable),
-            can_color: true,
-            ..Reading::default()
-        }
-    }
-    fn searching() -> Reading {
-        Reading {
-            link: Some(Link::Searching),
-            can_color: true,
-            ..Reading::default()
-        }
-    }
-    fn red(r: u8, mut m: Reading) -> Reading {
-        m.color = Some((r, 0, 0));
-        m
-    }
-    fn white(k: u16, mut m: Reading) -> Reading {
-        m.kelvin = Some(k);
-        m
-    }
-
-    // ---- group_state: one test per derivation row ----------------------------------------
-
-    #[test]
-    fn row_every_reachable_member_on() {
-        let g = group_state(&[lit(40), lit(60)]);
-        assert_eq!((g.on, g.link), (Some(true), None));
-        assert_eq!((g.count, g.members_on, g.missing), (2, 2, 0));
-    }
-
-    #[test]
-    fn row_every_reachable_member_off() {
-        let g = group_state(&[dark(), dark()]);
-        assert_eq!((g.on, g.link), (Some(false), None));
-        assert_eq!((g.count, g.members_on, g.missing), (2, 0, 0));
-    }
-
-    #[test]
-    fn row_mixed_is_on_with_fewer_members_on_than_reachable() {
-        let g = group_state(&[lit(40), dark()]);
-        assert_eq!(g.on, Some(true));
-        assert_eq!((g.count, g.members_on, g.missing), (2, 1, 0));
-        assert!(g.members_on < g.count - g.missing);
-    }
-
-    #[test]
-    fn row_a_member_not_answering_is_counted_and_left_out_of_on() {
-        let g = group_state(&[lit(40), away()]);
-        assert_eq!((g.on, g.link), (Some(true), None));
-        assert_eq!((g.count, g.members_on, g.missing), (2, 1, 1));
-        assert_eq!(
-            g.members_on,
-            g.count - g.missing,
-            "settled for an on request"
-        );
-        let g = group_state(&[dark(), away(), searching()]);
-        assert_eq!((g.on, g.missing), (Some(false), 2));
-    }
-
-    #[test]
-    fn row_no_member_answering_is_unknown_and_unreachable() {
-        let g = group_state(&[away(), away()]);
-        assert_eq!((g.on, g.link), (None, Some(Link::Unreachable)));
-        assert_eq!((g.count, g.members_on, g.missing), (2, 0, 2));
-    }
-
-    #[test]
-    fn row_searching_only_while_every_member_still_is() {
-        assert_eq!(
-            group_state(&[searching(), searching()]).link,
-            Some(Link::Searching)
-        );
-        assert_eq!(
-            group_state(&[searching(), away()]).link,
-            Some(Link::Unreachable)
-        );
-    }
-
-    #[test]
-    fn row_a_member_that_cannot_report_leaves_on_unknown_without_a_link() {
-        let apple = Reading::default();
-        for members in [[lit(40), apple], [away(), apple], [apple, apple]] {
-            let g = group_state(&members);
-            assert_eq!((g.on, g.link), (None, None), "{members:?}");
-        }
-        assert_eq!(group_state(&[lit(40), Reading::default()]).members_on, 1);
-    }
-
-    #[test]
-    fn row_brightness_is_the_average_of_the_lit_members_that_report_one() {
-        assert_eq!(
-            group_state(&[lit(40), lit(61)]).brightness,
-            Some(51),
-            "rounded"
-        );
-        // an off member, one that doesn't answer, and a lit one without a value are left out
-        let no_bri = Reading {
-            on: Some(true),
-            ..Reading::default()
-        };
-        assert_eq!(
-            group_state(&[lit(30), dark(), away(), no_bri]).brightness,
-            Some(30)
-        );
-        assert_eq!(group_state(&[dark(), dark()]).brightness, None);
-        assert_eq!(group_state(&[no_bri, no_bri]).brightness, None);
-    }
-
-    #[test]
-    fn row_a_group_can_always_switch() {
-        assert!(group_state(&[away(), away()]).can_on_off);
-        assert!(group_state(&[Reading::default()]).can_on_off);
-    }
-
-    #[test]
-    fn row_a_group_takes_colours_only_when_every_member_does() {
-        assert!(group_state(&[lit(1), dark(), away()]).can_color);
-        let plain = Reading {
-            can_color: false,
-            ..lit(1)
-        };
-        assert!(!group_state(&[lit(1), plain]).can_color);
-    }
-
-    #[test]
-    fn row_colour_only_when_every_lit_member_agrees_within_the_tolerance() {
-        let g = group_state(&[red(200, lit(1)), red(200 - COLOR_TOLERANCE, lit(1))]);
-        assert_eq!(g.color, Some((200, 0, 0)));
-        assert_eq!(g.kelvin, None);
-        let g = group_state(&[red(200, lit(1)), red(200 - COLOR_TOLERANCE - 1, lit(1))]);
-        assert_eq!(g.color, None, "one step past the tolerance");
-        // members that are off or not answering don't vote
-        let g = group_state(&[red(200, lit(1)), red(10, dark()), away()]);
-        assert_eq!(g.color, Some((200, 0, 0)));
-        // a lit member with no colour known: unknown, never black
-        assert_eq!(group_state(&[red(200, lit(1)), lit(1)]).color, None);
-        // nobody lit: nothing to agree on
-        assert_eq!(group_state(&[red(200, dark()), dark()]).color, None);
-    }
-
-    #[test]
-    fn row_white_only_when_every_lit_member_agrees_within_the_tolerance() {
-        let g = group_state(&[white(2700, lit(1)), white(2700 + KELVIN_TOLERANCE, lit(1))]);
-        assert_eq!(g.kelvin, Some(2700));
-        assert_eq!(g.color, None);
-        let g = group_state(&[
-            white(2700, lit(1)),
-            white(2700 + KELVIN_TOLERANCE + 1, lit(1)),
-        ]);
-        assert_eq!(g.kelvin, None);
-        // a colour and a white together agree on neither
-        let g = group_state(&[white(2700, lit(1)), red(200, lit(1))]);
-        assert_eq!((g.color, g.kelvin), (None, None));
-    }
-
-    #[test]
-    fn row_a_group_never_carries_scenes_or_via() {
-        let mut item = Map::new();
-        group_state(&[red(200, lit(70)), lit(70)]).write_into(&mut item);
-        assert!(!item.contains_key("scenes") && !item.contains_key("via"));
-        let mut item = Map::new();
-        group_state(&[red(200, lit(70)), red(200, lit(50))]).write_into(&mut item);
-        assert_eq!(
-            Value::Object(item),
-            json!({"on": true, "brightness": 60, "can_on_off": true, "can_color": true,
-                   "color": "#C80000", "group": {"count": 2, "on": 2, "missing": 0}})
-        );
-    }
-
-    #[test]
-    fn a_reading_comes_back_from_describe() {
-        let item = json!({"on": true, "brightness": 80, "can_color": true, "color": "#FF7A00"});
-        let r = Reading::from_item(item.as_object().unwrap());
-        assert_eq!(
-            (r.on, r.brightness, r.can_color, r.color),
-            (Some(true), Some(80), true, Some((255, 122, 0)))
-        );
-        let item = json!({"link": "searching", "kelvin": 99999});
-        let r = Reading::from_item(item.as_object().unwrap());
-        assert_eq!(
-            (r.on, r.link, r.kelvin),
-            (None, Some(Link::Searching), Some(9000))
-        );
-        assert_eq!(Reading::from_item(&Map::new()), Reading::default());
-    }
-
     // ---- Lights: layout, fan-out, hide and show -------------------------------------------
 
     /// Reports what it is told per light, reaches nothing, and records what it is asked.
     #[derive(Default)]
     struct Fake {
-        state: Mutex<HashMap<String, Map<String, Value>>>,
+        state: Mutex<HashMap<String, Reading>>,
         lost: HashSet<String>,
         fail: HashSet<String>,
         taps: Mutex<Vec<String>>,
@@ -1622,24 +1233,27 @@ mod group_tests {
         peak: AtomicUsize,
     }
     impl Fake {
-        fn say(&self, id: &str, item: Value) {
-            self.state
-                .lock()
-                .unwrap()
-                .insert(id.into(), item.as_object().unwrap().clone());
+        /// `on` None: it is there, but can't say whether it is on.
+        fn say(&self, id: &str, on: Option<bool>, brightness: Option<u8>) {
+            let reading = Reading {
+                on,
+                brightness,
+                ..Reading::default()
+            };
+            self.state.lock().unwrap().insert(id.into(), reading);
         }
     }
     impl LightKind for Fake {
         fn kind(&self) -> &'static str {
             "govee"
         }
-        fn describe(&self, c: &LightConfig, _now: Instant) -> Map<String, Value> {
-            self.state
-                .lock()
-                .unwrap()
-                .get(&c.id)
-                .cloned()
-                .unwrap_or_else(|| json!({"link": "unreachable"}).as_object().unwrap().clone())
+        fn describe(&self, c: &LightConfig, _now: Instant) -> Description {
+            let state = self.state.lock().unwrap();
+            let reading = state.get(&c.id).copied();
+            Description {
+                reading: reading.unwrap_or(Reading::away(Link::Unreachable)),
+                ..Description::default()
+            }
         }
         fn ready(&self, c: &LightConfig) -> Result<(), ActionError> {
             if self.lost.contains(&c.id) {
@@ -1720,8 +1334,8 @@ mod group_tests {
             &format!("{PAIR}[light_board]\norder = [\"l3\", \"pair\"]\nhidden = [\"l2\"]\n"),
             Fake::default(),
         );
-        w.fake.say("l0", json!({"on": true, "brightness": 40}));
-        w.fake.say("l1", json!({"on": false, "brightness": 90}));
+        w.fake.say("l0", Some(true), Some(40));
+        w.fake.say("l1", Some(false), Some(90));
         let p = Value::Object(w.lights.payload());
         assert_eq!(
             w.ids("lights"),
@@ -1839,31 +1453,31 @@ mod group_tests {
             t.sort();
             t
         };
-        w.fake.say("l0", json!({"on": true}));
-        w.fake.say("l1", json!({"on": true}));
+        w.fake.say("l0", Some(true), None);
+        w.fake.say("l1", Some(true), None);
         assert_eq!(toggled(&w), ["l0 Some(Off)", "l1 Some(Off)"]);
-        w.fake.say("l1", json!({"on": false}));
+        w.fake.say("l1", Some(false), None);
         assert_eq!(
             toggled(&w),
             ["l0 Some(On)", "l1 Some(On)"],
             "mixed turns all on"
         );
-        w.fake.say("l0", json!({"on": false}));
+        w.fake.say("l0", Some(false), None);
         assert_eq!(toggled(&w), ["l0 Some(On)", "l1 Some(On)"]);
     }
 
     #[test]
     fn a_ready_but_silent_member_does_not_keep_a_lit_group_from_toggling_off() {
         let w = world(2, PAIR, Fake::default());
-        w.fake.say("l0", json!({"on": true}));
-        w.fake.say("l1", json!({})); // ready, but can't say whether it is on
+        w.fake.say("l0", Some(true), None);
+        w.fake.say("l1", None, None); // ready, but can't say whether it is on
         w.lights.handle("pair:toggle", &|| true).unwrap();
         let mut t = w.fake.taps.lock().unwrap().clone();
         t.sort();
         assert_eq!(t, ["l0 Some(Off)", "l1 Some(Off)"]);
         // nobody says anything: nothing is known to be on, so it is on
         w.fake.taps.lock().unwrap().clear();
-        w.fake.say("l0", json!({}));
+        w.fake.say("l0", None, None);
         w.lights.handle("pair:toggle", &|| true).unwrap();
         assert!(
             w.fake
@@ -2086,7 +1700,7 @@ mod group_tests {
             fn claim(&self, c: &mut LightConfig) -> Option<String> {
                 c.ip.is_empty().then(|| MISSING_SETTINGS.to_string())
             }
-            fn describe(&self, c: &LightConfig, now: Instant) -> Map<String, Value> {
+            fn describe(&self, c: &LightConfig, now: Instant) -> Description {
                 self.0.describe(c, now)
             }
             fn tap(&self, c: &LightConfig, r: &Request) -> Result<(), ActionError> {

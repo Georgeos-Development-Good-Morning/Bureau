@@ -29,10 +29,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, TryLockError};
 use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
-use bureau_core::lights::{KELVIN_MAX, KELVIN_MIN, LightConfig, Request, Tap};
-use serde_json::{Map, Value};
+use bureau_core::lights::{LightConfig, Request, Tap};
 
-use crate::govee::Hue;
+use crate::govee::{Hue, Status};
+use crate::light_reading::{Description, Freshness, Reading, SceneChoice};
 use crate::lights::LightKind;
 
 /// The characteristic frames are written to, and the one the light answers on.
@@ -80,6 +80,10 @@ pub const LEGACY_SCENES: &[(&str, u16)] = &[
 pub const POLL: Duration = Duration::from_secs(30);
 pub const STALE: Duration = Duration::from_secs(100);
 pub const SEARCH: Duration = Duration::from_secs(45);
+const FRESHNESS: Freshness = Freshness {
+    stale: STALE,
+    search: SEARCH,
+};
 pub const BACKOFF_MAX: Duration = Duration::from_secs(120);
 /// A connection nobody used for this long is closed.
 pub const IDLE: Duration = Duration::from_secs(15);
@@ -573,6 +577,16 @@ struct Known {
     at: Instant,
 }
 
+impl Known {
+    fn status(&self) -> Status {
+        Status {
+            on: self.on,
+            brightness: self.brightness,
+            hue: self.hue,
+        }
+    }
+}
+
 #[derive(Default)]
 struct Book {
     known: Option<Known>,
@@ -780,20 +794,6 @@ impl GoveeBle {
     }
 }
 
-fn shown(k: &Known, out: &mut Map<String, Value>) {
-    out.insert("on".into(), k.on.into());
-    out.insert("brightness".into(), k.brightness.into());
-    match k.hue {
-        Some(Hue::Kelvin(v)) => {
-            out.insert("kelvin".into(), v.clamp(KELVIN_MIN, KELVIN_MAX).into());
-        }
-        Some(Hue::Color(r, g, b)) => {
-            out.insert("color".into(), format!("#{r:02X}{g:02X}{b:02X}").into());
-        }
-        None => {}
-    }
-}
-
 impl LightKind for GoveeBle {
     fn kind(&self) -> &'static str {
         "govee-ble"
@@ -830,39 +830,26 @@ impl LightKind for GoveeBle {
         }
     }
 
-    fn describe(&self, c: &LightConfig, now: Instant) -> Map<String, Value> {
-        // `via`: the board then suggests checking Bluetooth, not LAN Control.
-        let mut out = Map::new();
-        out.insert("can_color".into(), true.into());
-        out.insert("via".into(), "bluetooth".into());
-        {
-            let st = self.shared.state();
-            let known = st.book.get(&c.id).and_then(|b| b.known);
-            match known {
-                Some(k) if now.saturating_duration_since(k.at) < STALE => shown(&k, &mut out),
-                known => {
-                    let searching = known.is_none()
-                        && st
-                            .started_at
-                            .is_none_or(|t| now.saturating_duration_since(t) < SEARCH);
-                    let link = if searching {
-                        "searching"
-                    } else {
-                        "unreachable"
-                    };
-                    out.insert("link".into(), link.into());
-                }
-            }
-        }
-        let scenes = profile_for(&c.sku, &c.dialect).scenes();
-        if !scenes.is_empty() {
-            let list: Vec<Value> = scenes
+    fn describe(&self, c: &LightConfig, now: Instant) -> Description {
+        let st = self.shared.state();
+        let known = st.book.get(&c.id).and_then(|b| b.known);
+        let known = known.map(|k| (k.status(), k.at));
+        Description {
+            reading: Reading {
+                can_color: true,
+                ..FRESHNESS.reading(known, st.started_at, now)
+            },
+            // The board then suggests checking Bluetooth, not LAN Control.
+            via: Some("bluetooth"),
+            scenes: profile_for(&c.sku, &c.dialect)
+                .scenes()
                 .iter()
-                .map(|(name, code)| serde_json::json!({"id": scene_id(*code), "name": name}))
-                .collect();
-            out.insert("scenes".into(), list.into());
+                .map(|(name, code)| SceneChoice {
+                    id: scene_id(*code),
+                    name: (*name).to_string(),
+                })
+                .collect(),
         }
-        out
     }
 
     /// The light's acknowledgements are the answer to a tap.

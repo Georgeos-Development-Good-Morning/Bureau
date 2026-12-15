@@ -4,7 +4,7 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bureau_core::lights::parse_request;
-use serde_json::json;
+use serde_json::{Map, Value, json};
 
 use super::*;
 use crate::lights::Lights;
@@ -346,8 +346,14 @@ fn tap(k: &GoveeBle, c: &LightConfig, text: &str) -> Result<(), ActionError> {
     k.tap(c, &parse_request(text).unwrap())
 }
 
+fn described(k: &GoveeBle, c: &LightConfig, at: Instant) -> Map<String, Value> {
+    let mut item = Map::new();
+    k.describe(c, at).write_into(&mut item);
+    item
+}
+
 fn item(k: &GoveeBle, c: &LightConfig) -> Map<String, Value> {
-    k.describe(c, Instant::now())
+    described(k, c, Instant::now())
 }
 
 #[test]
@@ -531,23 +537,71 @@ fn what_the_board_is_told_when_nothing_is_known() {
     let k = kind(&radio, &c);
     let t0 = Instant::now();
     // before start-up has begun, and shortly after: looking
-    assert_eq!(k.describe(&c, t0)["link"], "searching");
+    assert_eq!(described(&k, &c, t0)["link"], "searching");
     k.shared.state().started_at = Some(t0);
     assert_eq!(
-        k.describe(&c, t0 + Duration::from_secs(44))["link"],
+        described(&k, &c, t0 + Duration::from_secs(44))["link"],
         "searching"
     );
     // later: nobody answered
-    let i = k.describe(&c, t0 + Duration::from_secs(46));
+    let i = described(&k, &c, t0 + Duration::from_secs(46));
     assert_eq!(i["link"], "unreachable");
-    assert!(!i.contains_key("on"));
+    assert!(i["on"].is_null());
     // a state goes stale
     assert_eq!(tap(&k, &c, "on"), Ok(()));
     let at = Instant::now();
-    assert_eq!(k.describe(&c, at)["on"], true);
-    let i = k.describe(&c, at + Duration::from_secs(101));
+    assert_eq!(described(&k, &c, at)["on"], true);
+    let i = described(&k, &c, at + Duration::from_secs(101));
     assert_eq!(i["link"], "unreachable");
-    assert!(!i.contains_key("on"));
+    assert!(i["on"].is_null());
+}
+
+/// Exactly what the board is sent, key by key: which keys there are and in what order.
+#[test]
+fn what_the_board_is_sent_about_bluetooth_lights_is_pinned() {
+    let sent = |sku: &str, act: &dyn Fn(&GoveeBle, &LightConfig)| {
+        let radio = Radio::new();
+        let c = LightConfig {
+            id: "s".into(),
+            name: "S".into(),
+            ..strip(sku)
+        };
+        let k = Arc::new(kind(&radio, &c));
+        act(&k, &c);
+        let lights = Lights::new(vec![c], vec![k]);
+        serde_json::to_string(&lights.payload()).unwrap()
+    };
+    let head = r#"{"lights":[{"id":"s","name":"S","kind":"light","on":"#;
+    let can = r#""can_on_off":true,"can_color":true,"via":"bluetooth","#;
+    assert_eq!(
+        sent("H6102", &|_, _| {}),
+        format!(r#"{head}null,{can}"link":"searching"}}]}}"#)
+    );
+    assert_eq!(
+        sent("H6102", &|k, c| tap(k, c, "on").unwrap()),
+        format!(r#"{head}true,{can}"brightness":100}}]}}"#)
+    );
+    assert_eq!(
+        sent("H6102", &|k, c| {
+            tap(k, c, "ct:2700").unwrap();
+            tap(k, c, "bri:40").unwrap();
+        }),
+        format!(r#"{head}true,{can}"brightness":40,"kelvin":2700}}]}}"#)
+    );
+    let with_scenes = sent("H6159", &|k, c| tap(k, c, "rgb:ff7a00").unwrap());
+    let list = profile_for("H6159", "").scenes();
+    assert!(!list.is_empty());
+    let list: Vec<String> = list
+        .iter()
+        .map(|(name, code)| format!(r#"{{"id":"{}","name":"{name}"}}"#, scene_id(*code)))
+        .collect();
+    assert_eq!(
+        with_scenes,
+        format!(
+            r##"{head}true,{can}"brightness":100,"color":"#FF7A00","scenes":[{}]}}]}}"##,
+            list.join(",")
+        )
+    );
 }
 
 #[test]

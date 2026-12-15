@@ -30,13 +30,14 @@ use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
 use bureau_core::board_slots;
-use bureau_core::lights::{KELVIN_MAX, KELVIN_MIN, LightConfig, Request, Tap};
+use bureau_core::lights::{LightConfig, Request, Tap};
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 use crate::govee_cloud::{Scene, SceneCloud, pick_scenes};
+use crate::light_reading::{Description, Freshness, Reading, SceneChoice};
 use crate::lights::{LightKind, Restore};
 
 pub const GOVEE_SCAN: SocketAddr =
@@ -53,6 +54,10 @@ pub const SCAN: Duration = Duration::from_secs(300);
 pub const LOST_SCAN: Duration = Duration::from_secs(15);
 /// After starting, a light that hasn't answered yet is "searching", then "unreachable".
 pub const SEARCH: Duration = Duration::from_secs(10);
+const FRESHNESS: Freshness = Freshness {
+    stale: STALE,
+    search: SEARCH,
+};
 /// How often the scene fetcher looks for work.
 pub const SCENES_CHECK: Duration = Duration::from_secs(30);
 /// A light's scene list is fetched again after this long...
@@ -594,7 +599,7 @@ impl Shared {
                         let answering = st
                             .known
                             .get(&c.id)
-                            .is_some_and(|k| now.saturating_duration_since(k.at) < STALE);
+                            .is_some_and(|k| FRESHNESS.is_fresh(k.at, now));
                         let moved_lately = st
                             .moved_at
                             .get(&c.id)
@@ -865,21 +870,6 @@ fn exclusive_address(s: &Socket) -> std::io::Result<()> {
     }
 }
 
-/// The state as the board is told it.
-fn shown(s: &Status, out: &mut Map<String, Value>) {
-    out.insert("on".into(), s.on.into());
-    out.insert("brightness".into(), s.brightness.into());
-    match s.hue {
-        Some(Hue::Kelvin(k)) => {
-            out.insert("kelvin".into(), k.clamp(KELVIN_MIN, KELVIN_MAX).into());
-        }
-        Some(Hue::Color(r, g, b)) => {
-            out.insert("color".into(), format!("#{r:02X}{g:02X}{b:02X}").into());
-        }
-        None => {}
-    }
-}
-
 impl LightKind for GoveeLan {
     fn kind(&self) -> &'static str {
         "govee"
@@ -950,37 +940,23 @@ impl LightKind for GoveeLan {
         }
     }
 
-    fn describe(&self, c: &LightConfig, now: Instant) -> Map<String, Value> {
-        let mut out = Map::new();
-        out.insert("can_color".into(), true.into());
+    fn describe(&self, c: &LightConfig, now: Instant) -> Description {
         let st = self.shared.lock();
-        match st.known.get(&c.id) {
-            Some(k) if now.saturating_duration_since(k.at) < STALE => shown(&k.status, &mut out),
-            known => {
-                // Not "unverifiable" like an Apple light: this one would answer if it could.
-                let searching = known.is_none()
-                    && st
-                        .started_at
-                        .is_none_or(|t| now.saturating_duration_since(t) < SEARCH);
-                out.insert(
-                    "link".into(),
-                    if searching {
-                        "searching"
-                    } else {
-                        "unreachable"
-                    }
-                    .into(),
-                );
-            }
+        let known = st.known.get(&c.id).map(|k| (k.status, k.at));
+        let scenes = st.scenes.get(&c.id).into_iter().flatten();
+        Description {
+            reading: Reading {
+                can_color: true,
+                ..FRESHNESS.reading(known, st.started_at, now)
+            },
+            scenes: scenes
+                .map(|s| SceneChoice {
+                    id: s.sid.clone(),
+                    name: s.shown.clone(),
+                })
+                .collect(),
+            ..Description::default()
         }
-        if let Some(scenes) = st.scenes.get(&c.id).filter(|s| !s.is_empty()) {
-            let list: Vec<Value> = scenes
-                .iter()
-                .map(|s| json!({"id": s.sid, "name": s.shown}))
-                .collect();
-            out.insert("scenes".into(), list.into());
-        }
-        out
     }
 
     fn ready(&self, c: &LightConfig) -> Result<(), ActionError> {
@@ -998,12 +974,10 @@ impl LightKind for GoveeLan {
         let st = self.shared.lock();
         let k = st.known.get(&c.id)?;
         let hue = k.status.hue?;
-        (now.saturating_duration_since(k.at) < STALE && st.ip.contains_key(&c.id)).then_some(
-            Restore {
-                on: k.status.on,
-                hue,
-            },
-        )
+        (FRESHNESS.is_fresh(k.at, now) && st.ip.contains_key(&c.id)).then_some(Restore {
+            on: k.status.on,
+            hue,
+        })
     }
 
     fn switch(&self, c: &LightConfig, on: bool) {
@@ -1099,6 +1073,113 @@ impl LightKind for GoveeLan {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exactly what the board is sent, key by key: which keys there are and in what order.
+    #[test]
+    fn what_the_board_is_sent_about_lan_lights_is_pinned() {
+        let config = |id: &str| LightConfig {
+            id: id.into(),
+            name: id.to_uppercase(),
+            kind: "govee".into(),
+            ip: "10.0.0.5".into(),
+            ..LightConfig::default()
+        };
+        let list = vec![config("a"), config("b")];
+        let groups: toml::Table =
+            "[[light_groups]]\nid = \"g\"\nname = \"G\"\nmembers = [\"a\", \"b\"]\n"
+                .parse()
+                .unwrap();
+        let layout = bureau_core::light_layout::parse(&groups, &list).unwrap();
+        let govee = Arc::new(GoveeLan::new(Ports::default()));
+        let alone = crate::lights::Lights::new(list.clone(), vec![govee.clone()]);
+        let grouped =
+            crate::lights::Lights::with_layout(list, vec![govee.clone()], Some(layout), None);
+        let t0 = Instant::now();
+        let say = |id: &str, status: Status| {
+            let known = Known { status, at: t0 };
+            govee.shared.lock().known.insert(id.into(), known);
+        };
+        let status = |on, brightness, hue| Status {
+            on,
+            brightness,
+            hue,
+        };
+        let sent = |lights: &crate::lights::Lights, after: Duration| {
+            let mut data = lights.payload_at(t0 + after);
+            serde_json::to_string(&data.remove("lights").unwrap()).unwrap()
+        };
+        let one = |after: Duration| {
+            let all = sent(&alone, after);
+            all[1..all.find(r#",{"id":"b""#).unwrap()].to_string()
+        };
+        let head = r#"{"id":"a","name":"A","kind":"light","on":"#;
+        let now = Duration::ZERO;
+
+        let searching =
+            format!(r#"{head}null,"can_on_off":true,"can_color":true,"link":"searching"}}"#);
+        let away = searching.replace("searching", "unreachable");
+        assert_eq!(one(now), searching, "before the first session");
+        govee.shared.lock().started_at = Some(t0);
+        assert_eq!(one(SEARCH - Duration::from_millis(1)), searching);
+        assert_eq!(one(SEARCH), away);
+        let group = r#"[{"id":"g","name":"G","kind":"light","on":"#;
+        assert_eq!(
+            sent(&grouped, now),
+            format!(
+                r#"{group}null,"link":"searching","can_on_off":true,"can_color":true,"group":{{"count":2,"on":0,"missing":2}}}}]"#
+            )
+        );
+
+        say("a", status(true, 0, None));
+        assert_eq!(
+            one(now),
+            format!(r#"{head}true,"can_on_off":true,"can_color":true,"brightness":0}}"#),
+            "the brightness as the light says it"
+        );
+        say("a", status(false, 40, Some(Hue::Kelvin(1500))));
+        assert_eq!(
+            one(now),
+            format!(
+                r#"{head}false,"can_on_off":true,"can_color":true,"brightness":40,"kelvin":2000}}"#
+            )
+        );
+        say("a", status(true, 80, Some(Hue::Color(255, 122, 0))));
+        say("b", status(true, 41, Some(Hue::Color(255, 122, 0))));
+        let offered = vec![Offered::new(sunrise())];
+        let sid = offered[0].sid.clone();
+        govee.shared.lock().scenes.insert("a".into(), offered);
+        let scenes = format!(r#","scenes":[{{"id":"{sid}","name":"Sunrise"}}]}}"#);
+        assert_eq!(
+            one(now),
+            format!(
+                r##"{head}true,"can_on_off":true,"can_color":true,"brightness":80,"color":"#FF7A00"{scenes}"##
+            )
+        );
+        assert_eq!(
+            sent(&grouped, now),
+            format!(
+                r##"{group}true,"brightness":61,"can_on_off":true,"can_color":true,"color":"#FF7A00","group":{{"count":2,"on":2,"missing":0}}}}]"##
+            )
+        );
+        for hue in ["a", "b"] {
+            say(hue, status(true, 0, Some(Hue::Kelvin(9500))));
+        }
+        assert_eq!(
+            sent(&grouped, now),
+            format!(
+                r#"{group}true,"brightness":1,"can_on_off":true,"can_color":true,"kelvin":9000,"group":{{"count":2,"on":2,"missing":0}}}}]"#
+            )
+        );
+        // no answer for a while: its scenes stay, its state goes
+        assert!(one(STALE - Duration::from_millis(1)).contains("brightness"));
+        assert_eq!(one(STALE), format!("{}{scenes}", &away[..away.len() - 1]));
+        assert_eq!(
+            sent(&grouped, STALE),
+            format!(
+                r#"{group}null,"link":"unreachable","can_on_off":true,"can_color":true,"group":{{"count":2,"on":0,"missing":2}}}}]"#
+            )
+        );
+    }
 
     fn msg(cmd: &str, data: Value) -> Vec<u8> {
         govee_message(cmd, data)
@@ -1415,16 +1496,11 @@ mod tests {
             .find(|c| c.id == id)?
             .clone();
         let described = govee.describe(&c, Instant::now());
-        described.get("scenes").map(|list| {
-            list.as_array()
-                .unwrap()
-                .iter()
-                .map(|s| {
-                    (
-                        s["id"].as_str().unwrap().to_string(),
-                        s["name"].as_str().unwrap().to_string(),
-                    )
-                })
+        (!described.scenes.is_empty()).then(|| {
+            described
+                .scenes
+                .into_iter()
+                .map(|s| (s.id, s.name))
                 .collect()
         })
     }
