@@ -117,6 +117,10 @@ _Avoid_: standby logic, ambient model
 How bus times and metro lines read on the board, worked out from the model and the age of its last `transit` message: which bus leaves first, the words for its minutes and for the ones after, when they are out of date (grey, with how old they are), and each metro line's name, status and alert. The Transit page, Home's tile, Standby's bus card and the alert line only paint it. Pure, in `ui_transit_view.c`.
 _Avoid_: bus logic, departures model
 
+**GitHub view**:
+How the GitHub page reads, worked out from the `github` message in the model and the time since it came: whether it shows the repositories, the older chart or why it is empty, the strip of totals, each repository's tile, the words and tones of CI, and whether the board's firmware is behind its release. It also says which repositories are failing (their default branch is), for the page and for Home's alert line alike. Pure, in `ui_github_view.c`.
+_Avoid_: repo model, GitHub logic
+
 **Action ledger**:
 The model's record of every action the board sent except taps on lights: one entry per action (kind, id, when sent), settled done or refused by the `action_result` with the same kind and id, timed out on its own, each kind's rules in one table. Pages send through it and only draw it or react to its answer; the pending seek and volume stay the model's, settled by `media`. Pure, in `ui_actions.c`.
 _Avoid_: request tracker, result slot, pending flags

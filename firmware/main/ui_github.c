@@ -4,9 +4,9 @@
 //
 // Unknown counts (-1) show "—", never 0. With nothing from GitHub the page says
 // why it may be: the computer is away, it is still waiting, or (after a while)
-// that the token in the Bureau app may need renewing.
+// that the token in the Bureau app may need renewing. The totals, tiles, CI words and which of
+// these the page shows are the GitHub view's (ui_github_view.c).
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
@@ -14,6 +14,7 @@
 #include "esp_app_desc.h"
 #endif
 #include "ui_actions.h"
+#include "ui_github_view.h"
 #include "ui_internal.h"
 
 #define GH_CELL  16
@@ -22,7 +23,6 @@
 #define DAYS_W   38   // weekday labels left of the chart
 #define MONTHS_H 22   // month labels above it
 #define TOP_H    204
-#define WAIT_MS  (20 * 1000)  // after this long online with nothing, suspect the token
 
 static lv_obj_t *s_user, *s_grid, *s_total, *s_total_text, *s_streak, *s_streak_text, *s_count[3], *s_count_sub[3],
     *s_ci_card, *s_waiting, *s_nodata, *s_offline, *s_top, *s_row, *s_ci_none;
@@ -130,21 +130,27 @@ static void anim_refresh(bool opened)
     }
 }
 
-static bool have_data(void)
+static uint32_t tone_color(uint8_t tone)
 {
-    const ui_github_t *g = &g_ui.github;
-    // An all-zero model is what "nothing received" looks like (the board clears it when the computer goes).
-    return g->n_repos > 0 || g->n_weeks > 0 || g->n_ci > 0 || g->user[0] || g->total > 0 || g->prs > 0 || g->reviews > 0 || g->issues > 0;
+    const uint32_t color[] = {
+        [UI_GH_TONE_QUIET] = TK.text3, [UI_GH_TONE_PLAIN] = TK.text2, [UI_GH_TONE_TEXT] = TK.text,
+        [UI_GH_TONE_OK] = TK.ok,       [UI_GH_TONE_WARN] = TK.warn,   [UI_GH_TONE_HOT] = TK.hot,
+    };
+    return color[tone];
+}
+
+static int page_state(void)
+{
+    return ui_github_page(&g_ui.github, g_ui.online, s_wait_from ? lv_tick_elaps(s_wait_from) : 0);
 }
 
 // Nothing to show: say which of the three reasons it most likely is.
 static void empty_refresh(void)
 {
-    bool have = have_data();
-    bool waited = g_ui.online && s_wait_from && lv_tick_elaps(s_wait_from) >= WAIT_MS;
-    ui_show(s_offline, !have && !g_ui.online);
-    ui_show(s_waiting, !have && g_ui.online && !waited);
-    ui_show(s_nodata, !have && g_ui.online && waited);
+    int page = page_state();
+    ui_show(s_offline, page == UI_GH_PAGE_OFFLINE);
+    ui_show(s_waiting, page == UI_GH_PAGE_WAITING);
+    ui_show(s_nodata, page == UI_GH_PAGE_NOTHING);
 }
 
 static void refresh_view(void);
@@ -152,12 +158,10 @@ static void refresh_view(void);
 static void refresh(void)
 {
     const ui_github_t *g = &g_ui.github;
-    bool have = have_data();
     refresh_view();
-    // The chart view is for a companion that sends no repositories.
-    have = have && g->n_repos == 0;
-    ui_show(s_top, have);
-    ui_show(s_row, have);
+    bool chart = page_state() == UI_GH_PAGE_CHART;
+    ui_show(s_top, chart);
+    ui_show(s_row, chart);
     empty_refresh();
     if (g->user[0]) lv_label_set_text_fmt(s_user, "@%s", g->user);
     else lv_label_set_text(s_user, "");
@@ -182,18 +186,16 @@ static void refresh(void)
     lv_label_set_text(s_count_sub[1], g->reviews > 0 ? "waiting on you" : "");
 
     // CI: a chip per repository. Unknown is said plainly, in grey.
-    const uint32_t ci_color[4] = {TK.text3, TK.ok, TK.hot, TK.warn};
-    const char *ci_text[4] = {"Unknown", "Passing", "Failing",
-                              "Running"};
     ui_show(s_ci_none, g->n_ci == 0);
     for (int i = 0; i < UI_GH_REPOS; i++) {
         ui_show(s_ci[i].row, i < g->n_ci);
         if (i >= g->n_ci) continue;
-        int st = g->ci[i].status;
-        if (st < 0 || st > 3) st = UI_CI_UNKNOWN;
+        int ci = g->ci[i].status;
+        bool known = ui_github_ci_tone(ci) != UI_GH_TONE_QUIET;
+        uint32_t color = tone_color(ui_github_ci_tone(ci));
         lv_label_set_text(s_ci[i].repo, g->ci[i].repo);
-        ui_chip_set(&s_ci[i].chip, ci_color[st], ci_text[st], st == UI_CI_UNKNOWN ? TK.text2 : ci_color[st]);
-        ui_chip_bg(&s_ci[i].chip, st == UI_CI_UNKNOWN ? TK.surface2 : ui_mix(ci_color[st], TK.surface, TK.dark ? 16 : 12));
+        ui_chip_set(&s_ci[i].chip, color, ui_github_ci_text(ci), known ? color : TK.text2);
+        ui_chip_bg(&s_ci[i].chip, known ? ui_mix(color, TK.surface, TK.dark ? 16 : 12) : TK.surface2);
     }
     lv_obj_invalidate(s_grid);
     anim_refresh(false);
@@ -204,7 +206,6 @@ static void refresh(void)
 // that repository (the work queue: pull requests that wait on you, CI, issues, release). Nothing
 // here is sent anywhere except a tap on a pull request, which names it by id (`action` github).
 #define STRIP_H 84
-#define STRIP_N 4
 #define TILE_H  146
 #define TILE_W  ((UI_BODY_W - 2 * UI_GAP) / 3)
 #define RP_TOP_H 220
@@ -215,7 +216,7 @@ enum { VIEW_OVERVIEW, VIEW_REPO };
 static int s_view;
 static char s_sel[UI_GH_ID_LEN];  // the repository open (by id: a new message may reorder them)
 static lv_obj_t *s_ov, *s_rp;
-static lv_obj_t *s_sum_v[STRIP_N], *s_sum_c[STRIP_N], *s_sum_of;
+static lv_obj_t *s_sum_v[UI_GH_SUM_COUNT], *s_sum_c[UI_GH_SUM_COUNT], *s_sum_of[UI_GH_SUM_COUNT];
 static struct {
     lv_obj_t *card, *name, *ci, *prs, *issues;
     lv_obj_t *dot;
@@ -233,35 +234,10 @@ static lv_obj_t *s_iss_card, *s_iss_name[4], *s_iss_val[4];
 static lv_obj_t *s_fw_card, *s_fw_head, *s_fw_name[3], *s_fw_val[3];
 static ui_chip_t s_fw_chip;
 
-static void ci_look(int st, uint32_t *color, const char **text)
-{
-    const uint32_t col[4] = {TK.text3, TK.ok, TK.hot, TK.warn};
-    static const char *const txt[4] = {"Unknown", "Passing", "Failing", "Running"};
-    if (st < 0 || st > 3) st = UI_CI_UNKNOWN;
-    *color = col[st];
-    *text = txt[st];
-}
+// Ages are as of the message: the time since it came is added.
+static int since_s(void) { return (int)((ui_model_now() - g_ui.github_tick) / 1000); }
 
-// An age sent as of the message, advanced by the time since it arrived. -1 stays unknown.
-static int age_now(int base) { return base < 0 ? -1 : base + (int)((ui_model_now() - g_ui.github_tick) / 1000); }
-
-static void age_text(char *buf, int n, int base)
-{
-    if (base < 0) snprintf(buf, n, UI_DASH);
-    else ui_duration_text(buf, n, age_now(base), true);
-}
-
-// A count the way a tile has room for it: "1,284", and "99,999+" from there on (the tiles are
-// narrow and nobody reads the digits of a number that large). Negative: "—", never 0.
-#define BIG_COUNT 99999
-static void big_text(char *buf, int n, int64_t v)
-{
-    if (v < 0) snprintf(buf, n, UI_DASH);
-    else if (v > BIG_COUNT) snprintf(buf, n, "99,999+");
-    else ui_thousands((int)v, buf, n);
-}
-
-static void count_text(char *buf, int n, int v) { big_text(buf, n, v); }
+static void age_text(char *buf, int n, int age_s) { ui_github_age_text(buf, n, age_s, since_s()); }
 
 static const ui_gh_repo_t *selected(void)
 {
@@ -270,14 +246,6 @@ static const ui_gh_repo_t *selected(void)
         if (strcmp(g_ui.github.repos[i].id, s_sel) == 0) return &g_ui.github.repos[i];
     }
     return NULL;
-}
-
-// The state the tile shows for a repository: a failing main wins, then a run in progress.
-static int tile_ci(const ui_gh_repo_t *r)
-{
-    if (r->ci_main == UI_CI_FAILURE) return UI_CI_FAILURE;
-    if (r->ci_main == UI_CI_RUNNING || r->ci_branch == UI_CI_RUNNING) return UI_CI_RUNNING;
-    return r->ci_main;
 }
 
 static void refresh_view(void);
@@ -336,68 +304,31 @@ static void on_result(void)
 
 static void tile_refresh(int i, const ui_gh_repo_t *r)
 {
+    ui_github_tile_t t;
+    ui_github_tile(r, since_s(), &t);
     lv_label_set_text(s_tile[i].name, r->name);
-    int st = tile_ci(r);
-    uint32_t col;
-    const char *word;
-    ci_look(st, &col, &word);
-    char buf[64], age[16];
-    if (st == UI_CI_UNKNOWN) snprintf(buf, sizeof(buf), "CI " UI_DASH);
-    else {
-        static const char *const w[4] = {"", "passing", "failing", "running"};
-        age_text(age, sizeof(age), r->ci_age_s);
-        if (r->ci_age_s >= 0) snprintf(buf, sizeof(buf), "CI %s · %s", w[st], age);
-        else snprintf(buf, sizeof(buf), "CI %s", w[st]);
-    }
-    ui_bg(s_tile[i].dot, col);
-    lv_label_set_text(s_tile[i].ci, buf);
-    ui_text_color(s_tile[i].ci, st == UI_CI_UNKNOWN ? TK.text3 : st == UI_CI_FAILURE ? TK.hot : TK.text2);
-    // Counts: unknown is a dash in the quiet colour, a count that needs you stands out.
-    char num[16];
-    big_text(num, sizeof(num), r->prs_need_you);
-    snprintf(buf, sizeof(buf), r->prs_need_you == 1 ? "%s PR needs you" : "%s PRs need you", num);
-    lv_label_set_text(s_tile[i].prs, buf);
-    ui_text_color(s_tile[i].prs, r->prs_need_you < 0 ? TK.text3 : r->prs_need_you > 0 ? TK.warn : TK.text2);
-    big_text(num, sizeof(num), r->issues_for_you);
-    snprintf(buf, sizeof(buf), r->issues_for_you == 1 ? "%s issue for you" : "%s issues for you", num);
-    lv_label_set_text(s_tile[i].issues, buf);
-    ui_text_color(s_tile[i].issues, r->issues_for_you < 0 ? TK.text3 : r->issues_for_you > 0 ? TK.text : TK.text2);
+    ui_bg(s_tile[i].dot, tone_color(t.dot_tone));
+    lv_label_set_text(s_tile[i].ci, t.ci);
+    ui_text_color(s_tile[i].ci, tone_color(t.ci_tone));
+    lv_label_set_text(s_tile[i].prs, t.prs);
+    ui_text_color(s_tile[i].prs, tone_color(t.prs_tone));
+    lv_label_set_text(s_tile[i].issues, t.issues);
+    ui_text_color(s_tile[i].issues, tone_color(t.issues_tone));
 }
 
 static void overview_refresh(void)
 {
     const ui_github_t *g = &g_ui.github;
-    int64_t prs = 0, issues = 0;
-    int failing = 0, known_prs = 0, known_ci = 0, known_iss = 0;
-    for (int i = 0; i < g->n_repos; i++) {
-        const ui_gh_repo_t *r = &g->repos[i];
-        if (r->prs_need_you >= 0) { prs += r->prs_need_you; known_prs++; }
-        if (r->issues_for_you >= 0) { issues += r->issues_for_you; known_iss++; }
-        if (tile_ci(r) != UI_CI_UNKNOWN) known_ci++;
-        if (tile_ci(r) == UI_CI_FAILURE) failing++;
+    for (int i = 0; i < UI_GH_SUM_COUNT; i++) {
+        ui_github_sum_t t;
+        ui_github_sum(g, i, &t);
+        ui_value_text(s_sum_v[i], t.known ? t.value : NULL, tone_color(t.tone));
+        ui_show(s_sum_of[i], t.of[0] != 0);
+        if (!t.of[0]) continue;
+        lv_label_set_text(s_sum_of[i], t.of);
+        lv_obj_align_to(s_sum_of[i], s_sum_v[i], LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -5);
     }
     char buf[24];
-    big_text(buf, sizeof(buf), prs);
-    ui_value_text(s_sum_v[0], known_prs ? buf : NULL, prs > 0 ? TK.warn : TK.text);
-    snprintf(buf, sizeof(buf), "%d", failing);
-    ui_value_text(s_sum_v[1], known_ci ? buf : NULL, failing > 0 ? TK.hot : TK.ok);
-    big_text(buf, sizeof(buf), issues);
-    ui_value_text(s_sum_v[2], known_iss ? buf : NULL, issues > 0 ? TK.text : TK.text2);
-    // CI minutes: used, and the allowance after it when it is known. Unknown: a dash, and the strip
-    // says so rather than leaving a hole.
-    big_text(buf, sizeof(buf), g->actions_used);
-    ui_value_text(s_sum_v[3], g->actions_used >= 0 ? buf : NULL, TK.text);
-    if (g->actions_used >= 0 && g->actions_used < 10000) {  // no room for "/ allowance" beside a wider number
-        char inc[24];
-        big_text(inc, sizeof(inc), g->actions_included);
-        char of[40];
-        snprintf(of, sizeof(of), "/ %s", inc);
-        lv_label_set_text(s_sum_of, of);
-        lv_obj_align_to(s_sum_of, s_sum_v[3], LV_ALIGN_OUT_RIGHT_BOTTOM, 6, -5);
-        ui_show(s_sum_of, true);
-    } else {
-        ui_show(s_sum_of, false);
-    }
     for (int i = 0; i < UI_GH_TILES; i++) {
         bool on = i < g->n_repos;
         ui_show(s_tile[i].card, on);
@@ -424,27 +355,6 @@ static void kv_row(lv_obj_t *name, lv_obj_t *val, const char *n, const char *v, 
     ui_text_color(val, color);
 }
 
-static int ver_num(const char *s, int part)
-{
-    if (*s == 'v' || *s == 'V') s++;
-    for (int k = 0; k < part; k++) {
-        while (*s && *s != '.') s++;
-        if (*s == '.') s++;
-    }
-    long n = strtol(s, NULL, 10);  /* a part that is not a number is 0; huge ones are capped */
-    return n < 0 ? 0 : n > 999999 ? 999999 : (int)n;
-}
-
-// 1 when `a` is a newer version than `b` ("v0.4.12" vs "0.4.11"), else 0.
-static int newer(const char *a, const char *b)
-{
-    for (int k = 0; k < 3; k++) {
-        int x = ver_num(a, k), y = ver_num(b, k);
-        if (x != y) return x > y;
-    }
-    return 0;
-}
-
 static const char *board_version(const ui_gh_repo_t *r)
 {
     if (r->fw_board[0]) return r->fw_board;
@@ -461,7 +371,7 @@ static void repo_refresh(const ui_gh_repo_t *r)
     // Needs you.
     if (r->prs_need_you > r->n_prs) {
         char more[16];
-        big_text(more, sizeof(more), r->prs_need_you);
+        ui_github_count_text(more, sizeof(more), r->prs_need_you);
         snprintf(buf, sizeof(buf), "NEEDS YOU · %s", more);
     } else {
         snprintf(buf, sizeof(buf), "NEEDS YOU");
@@ -478,10 +388,7 @@ static void repo_refresh(const ui_gh_repo_t *r)
         if (!on) continue;
         const ui_gh_pr_t *p = &r->prs[i];
         lv_label_set_text(s_pr[i].title, p->title[0] ? p->title : "Untitled");
-        uint32_t cc;
-        const char *ct;
-        ci_look(p->ci, &cc, &ct);
-        ui_bg(s_pr[i].dot, cc);
+        ui_bg(s_pr[i].dot, tone_color(ui_github_ci_tone(p->ci)));
         age_text(age, sizeof(age), p->age_s);
         if (p->number >= 0) snprintf(buf, sizeof(buf), "#%d · %s", p->number, age);
         else snprintf(buf, sizeof(buf), "%s", age);
@@ -492,17 +399,15 @@ static void repo_refresh(const ui_gh_repo_t *r)
         }
     }
     // CI: main and the latest other branch, each a chip.
-    uint32_t c;
-    const char *t;
-    ci_look(r->ci_main, &c, &t);
-    ui_chip_set(&s_rci_main_chip, c, t, r->ci_main == UI_CI_UNKNOWN ? TK.text3 : c);
+    uint32_t c = tone_color(ui_github_ci_tone(r->ci_main));
+    ui_chip_set(&s_rci_main_chip, c, ui_github_ci_text(r->ci_main), c);
     bool have_branch = r->branch_name[0] || r->ci_branch != UI_CI_UNKNOWN;
     ui_show(s_rci_branch, have_branch);
     ui_show(s_rci_branch_chip.obj, have_branch);
     if (have_branch) {
         lv_label_set_text(s_rci_branch, r->branch_name[0] ? r->branch_name : "other branch");
-        ci_look(r->ci_branch, &c, &t);
-        ui_chip_set(&s_rci_branch_chip, c, t, r->ci_branch == UI_CI_UNKNOWN ? TK.text3 : c);
+        c = tone_color(ui_github_ci_tone(r->ci_branch));
+        ui_chip_set(&s_rci_branch_chip, c, ui_github_ci_text(r->ci_branch), c);
     }
     age_text(age, sizeof(age), r->ci_age_s);
     snprintf(buf, sizeof(buf), "Latest run %s", r->ci_age_s < 0 ? UI_DASH : age);
@@ -516,8 +421,8 @@ static void repo_refresh(const ui_gh_repo_t *r)
     ui_show(s_min_bar, mins && g->actions_included > 0);
     if (mins) {
         char u[24], inc[24];
-        big_text(u, sizeof(u), g->actions_used);
-        big_text(inc, sizeof(inc), g->actions_included);
+        ui_github_count_text(u, sizeof(u), g->actions_used);
+        ui_github_count_text(inc, sizeof(inc), g->actions_included);
         snprintf(buf, sizeof(buf), "%s / %s", u, inc);
         lv_label_set_text(s_min_val, buf);
         if (g->actions_included > 0) {
@@ -538,7 +443,7 @@ static void repo_refresh(const ui_gh_repo_t *r)
         ui_show(s_iss_val[i], on);
         if (!on) continue;
         int v = r->triage ? tri_v[i] : open_v[i];
-        count_text(buf, sizeof(buf), v);
+        ui_github_count_text(buf, sizeof(buf), v);
         kv_row(s_iss_name[i], s_iss_val[i], r->triage ? TRI_N[i] : open_n[i], buf,
                v < 0 ? TK.text3 : (r->triage && i == 2 && v > 0) ? TK.warn : v == 0 ? TK.text2 : TK.text);
     }
@@ -549,11 +454,11 @@ static void repo_refresh(const ui_gh_repo_t *r)
         lv_label_set_text(s_fw_head, "FIRMWARE");
         kv_row(s_fw_name[0], s_fw_val[0], "On the board", board[0] ? board : UI_DASH, board[0] ? TK.text : TK.text3);
         kv_row(s_fw_name[1], s_fw_val[1], "Latest release", r->fw_latest, TK.text);
-        bool upd = board[0] && newer(r->fw_latest, board);
         ui_show(s_fw_name[2], false);
         ui_show(s_fw_val[2], false);
-        if (!board[0]) ui_chip_set(&s_fw_chip, TK.text3, "Version unknown", TK.text3);
-        else if (upd) ui_chip_set(&s_fw_chip, TK.info, "Update available", TK.text);
+        int fw = ui_github_firmware(r->fw_latest, board);
+        if (fw == UI_GH_FW_UNKNOWN) ui_chip_set(&s_fw_chip, TK.text3, "Version unknown", TK.text3);
+        else if (fw == UI_GH_FW_UPDATE) ui_chip_set(&s_fw_chip, TK.info, "Update available", TK.text);
         else ui_chip_set(&s_fw_chip, TK.ok, "Up to date", TK.text2);
     } else {
         lv_label_set_text(s_fw_head, "RELEASE");
@@ -603,9 +508,9 @@ static void views_build(lv_obj_t *body)
     // ---- overview
     s_ov = ui_box(body);
     lv_obj_set_size(s_ov, UI_BODY_W, UI_BODY_H);
-    static const char *const SUM[STRIP_N] = {"PRs that need you", "CI failing", "issues for you", "CI minutes"};
-    int sw = (UI_BODY_W - (STRIP_N - 1) * UI_GAP) / STRIP_N;
-    for (int i = 0; i < STRIP_N; i++) {
+    static const char *const SUM[UI_GH_SUM_COUNT] = {"PRs that need you", "CI failing", "issues for you", "CI minutes"};
+    int sw = (UI_BODY_W - (UI_GH_SUM_COUNT - 1) * UI_GAP) / UI_GH_SUM_COUNT;
+    for (int i = 0; i < UI_GH_SUM_COUNT; i++) {
         lv_obj_t *c = ui_card(s_ov);
         lv_obj_set_size(c, sw, STRIP_H);
         lv_obj_set_pos(c, i * (sw + UI_GAP), 0);
@@ -615,8 +520,8 @@ static void views_build(lv_obj_t *body)
         lv_obj_set_pos(s_sum_v[i], 0, 0);
         s_sum_c[i] = ui_label(c, FT.caption, TK.text2, SUM[i]);
         lv_obj_set_pos(s_sum_c[i], 0, 40);
+        s_sum_of[i] = ui_label(c, FT.label, TK.text2, "");
     }
-    s_sum_of = ui_label(lv_obj_get_parent(s_sum_v[3]), FT.label, TK.text2, "");
     for (int i = 0; i < UI_GH_TILES; i++) {
         lv_obj_t *c = ui_card(s_ov);
         s_tile[i].card = c;
@@ -826,7 +731,7 @@ static void event(int ev)
     case UI_EV_GITHUB: refresh(); break;
     case UI_EV_ONLINE: refresh(); break;
     case UI_EV_TICK:
-        if (!have_data()) empty_refresh();
+        if (page_state() < UI_GH_PAGE_CHART) empty_refresh();
         else if (s_shown && have_repos() && ++s_ticks % 30 == 0) refresh_view();  // the ages move on
         break;
     case UI_EV_SHOW:
