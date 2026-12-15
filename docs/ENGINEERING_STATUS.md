@@ -42,6 +42,19 @@ board:
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
 
+## Architecture pass 5, firmware (2026-12-15, branch refactor/pass5-firmware)
+
+Host tests, the simulator and an ESP-IDF build only; nothing here has run on the board.
+
+### 1. Pairing book
+
+- `pair_book.c` holds every rule about who may sign in (code, revocations, replacing, failed saves,
+  epoch) behind a save callback; `pair.c` keeps the lock, random numbers, TLS-ready check, NVS and
+  logging. Before, those rules were compiled out of the host tests, the tests checked a token
+  comparison the board didn't use, and `test_session.c` had a third copy: it now runs the real book.
+- The saved list's layout is unchanged, and pinned by a static assertion.
+- Owed on the board: after the update, a computer paired before still signs in; pair one, unpair it.
+
 ## Token totals in the Rust companion (2026-12-14, branch feat/token-totals)
 
 `[claude] token_stats` did nothing since the Python companion went: `claude_tracker/tokens.rs` is

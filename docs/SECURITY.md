@@ -122,8 +122,8 @@ Details: [PROTOCOL.md](../PROTOCOL.md) (`pair`, `paired`). The board keeps up to
 `change-me`, which never sign anyone in. While no computer is paired and no
 menuconfig token is set, updates over Wi-Fi are refused (flash over USB).
 
-Code: `firmware/main/pair.c` (pure state machine, host-tested in
-`firmware/tests/test_security.c`), `hub_session.c` (`on_pair`, `check_token`; host-tested in
+Code: `firmware/main/pair_book.c` (the rules, pure: the code, who may sign in, what a failed save
+leaves; host-tested in `firmware/tests/test_security.c`), `pair.c` (lock, random numbers, NVS), `hub_session.c` (`on_pair`, `check_token`; host-tested in
 `firmware/tests/test_session.c`),
 `companion-rs/crates/bureau-core/src/pairing.rs`.
 

@@ -55,6 +55,10 @@ _Avoid_: connection, server, hub
 Giving a computer a token of its own by typing the code the board shows.
 _Avoid_: registration, enrolment, linking
 
+**Pairing book**:
+The board's rules for which computers may sign in: the code on the screen, the list of paired computers, who was forgotten (denied at once, even when the flash refuses the save), who is replaced or pushed off, and the number that moves when any of it changes. Its one seam is a save callback. Pure, in `pair_book.c`; `pair.c` adds the lock, the random numbers, the clock and NVS.
+_Avoid_: credential store, pairing list, token table
+
 **Board identity**:
 The board's own TLS key and self-signed certificate, made on its first start; "New identity" replaces it, and every computer then pairs again.
 _Avoid_: board key, server certificate, CA
