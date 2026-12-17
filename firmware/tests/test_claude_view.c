@@ -118,6 +118,29 @@ static void test_windows(void)
     }
 }
 
+// Where an even pace would have the bar by now.
+static void test_even_pace(void)
+{
+    static const struct { int k, resets_in_s, since; bool stale; int even; } rows[] = {
+        {0, 9000, 0, false, 50},      // half of the 5 hours gone
+        {0, 9000, 1800, false, 60},   // ...and half an hour since the message
+        {0, 18000, 0, false, 1},      // just started
+        {0, 1, 0, false, 99},
+        {0, 60, 60, false, -1},       // it has reset by now
+        {0, 18001, 0, false, -1},     // further off than the window is long
+        {1, 302400, 0, false, 50},    // the week
+        {2, 302400, 0, false, 50},
+        {0, -1, 0, false, -1},        // no reset time
+        {0, 9000, 0, true, -1},       // an old reading
+    };
+    for (unsigned i = 0; i < sizeof(rows) / sizeof(rows[0]); i++) {
+        ui_claude_window_t w = {.known = true, .pct = 30, .resets_in_s = rows[i].resets_in_s, .eta_s = -1};
+        ui_claude_window_view_t v;
+        ui_claude_window_view(&w, rows[i].k, rows[i].stale, rows[i].since, true, 0, true, &v);
+        CHECK(v.even == rows[i].even);
+    }
+}
+
 static void test_usage(void)
 {
     ui_claude_t c;
@@ -335,6 +358,7 @@ int main(void)
     setenv("TZ", "UTC0", 1);
     tzset();
     test_windows();
+    test_even_pace();
     test_usage();
     test_tokens();
     test_rows();

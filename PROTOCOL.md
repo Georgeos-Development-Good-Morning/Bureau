@@ -165,6 +165,8 @@ Known capabilities:
 | `uptime`      | Whether watched websites are up |
 | `media.art`   | Sends album art as binary frames (the board needs no flag for it) |
 | `media.lyrics`| Sends `lyrics` messages (synced lyrics on the Music page). Opt-in on the computer: only advertised when the user turned it on |
+| `display`     | Sends `display`: whether the computer's monitor is on, so the board can go dark with it |
+| `internet`    | Sends `internet`: the computer's connection, on the System page, and takes the `internet` action. Opt-in on the computer (it contacts hosts on the internet): only advertised when the user turned it on |
 
 ### `stats`
 
@@ -214,13 +216,17 @@ Seeking and volume (optional, backward compatible; absent means "can't" / "unkno
 | `can_seek`   | bool      | The player takes a new position: the board may send `seek:<s>` (see `action`). Only sent with a track and a known `duration_s`. |
 | `can_volume` | bool      | The computer's output volume can be set: the board may send `volume:<0-100>`. Only sent together with `volume`. |
 | `volume`     | int 0–100 | The computer's output volume (system-wide, not the player's). `0` while muted. |
+| `shuffle`    | bool      | Shuffle is on. Only sent while the player lets it be changed: the board may send `shuffle:on` / `shuffle:off`. |
+| `repeat`     | string    | `off`, `all` or `one` (this track). Only sent while the player lets it be changed: the board may send `repeat:<word>`. Any other word counts as absent. |
 
 A companion sends `true` only where the OS really supports it: today `can_seek` for
 Spotify and Apple Music on macOS (AppleScript `player position`) and for Windows media
 sessions that report `IsPlaybackPositionEnabled`; `can_volume` on macOS and on
 Windows (Core Audio, default output device) when the output has a volume. The board shows
 the seek knob and the volume slider only when the matching flag is `true`; without them
-the Music page looks as it always did.
+the Music page looks as it always did. `shuffle` and `repeat` work the same way, each on its
+own: from Windows media sessions that report `IsShuffleEnabled` / `IsRepeatEnabled`, no button
+without the field.
 
 `accent` (optional, string) is a colour taken from the current track's album
 art, for tinting the Music tab, so the board never has to look at pixels:
@@ -640,6 +646,59 @@ UTF-8, cut at a character boundary.
 (they show `error` as down). A board that gets no `state`, or one it doesn't know, goes
 by `up`.
 
+### `display`
+
+```json
+{ "v": 1, "type": "display", "data": { "on": false } }
+```
+
+The computer's monitor went dark (`false`: turned off by Windows, or the computer is about to
+sleep) or came back on (`true`). Sent after `hello` and on each change; a dimmed monitor counts as
+on. A message without a boolean `on` changes nothing.
+
+With "Sleep with the computer" on in the board's settings, `false` turns the board's screen off and
+`true` lights it. A touch still wakes the board while the monitor is off. The board keeps the last
+value when the companion disconnects, so a computer that slept right after its monitor doesn't
+light the board by going away.
+
+### `mic`
+
+```json
+{ "v": 1, "type": "mic", "data": { "muted": true } }
+```
+
+Whether the computer's microphones are muted, for the shortcuts with `"shows": "mic"` (see
+`config`): `true` when every one in use is, `false` when at least one is live, `null` when it can't
+be read. Only sent while such a shortcut is configured, after `hello` and on each change, whoever
+made it. The board marks the key "Muted" or "Live", and nothing when it is `null`.
+
+### `internet`
+
+```json
+{ "v": 1, "type": "internet",
+  "data": { "online": true, "latency_ms": 12.4, "jitter_ms": 1.8, "loss_pct": 1.7,
+            "hist": [12, 13, null, 12], "since_s": 187200,
+            "last_drop": { "ago_s": 187200, "for_s": 95 },
+            "today_mb": 8420.5, "month_mb": 213400.0,
+            "speed": { "down_mbps": 486.2, "up_mbps": 52.7, "ping_ms": 9.8, "age_s": 5400 },
+            "test": "running" } }
+```
+
+The computer's connection, with the `internet` capability: every 5 s while the board's screen is
+lit. Every value may be `null` or missing: unknown, drawn as "—".
+
+| Field | Meaning |
+|---|---|
+| `online` | The last tries to connect got through |
+| `latency_ms`, `jitter_ms` | Time to open a connection, and how much it varies, over `hist` |
+| `loss_pct` | The share of `hist` that got no answer |
+| `hist` | The last samples in ms, oldest first, at most 60 (one every 5 s); `null` for one without an answer |
+| `since_s` | How long it has been as `online` says |
+| `last_drop` | When the connection last dropped and for how long; `null` when it hasn't since the companion started counting |
+| `today_mb`, `month_mb` | What the computer sent and received (10⁶ bytes), its own network included |
+| `speed` | The last speed test that finished, `age_s` ago |
+| `test` | Optional: `running`, or `failed` for a last test that did |
+
 ### `action_result`
 
 What became of an `action` the board sent. Optional: a companion that doesn't send it
@@ -655,8 +714,8 @@ leaves the board as it was (shortcuts say "Sent").
 | Field   | Type   | Notes |
 |---------|--------|-------|
 | `id`    | string | The `id` of the action, exactly as the board sent it. |
-| `kind`  | string | `shortcut`, `light`, `media`, `agent` or `github`. (`alert` is reserved and gets no result.) |
-| `ok`    | bool   | `agent`: the session's window was brought to the front. `shortcut`: the app, URL, key press or command was **started** (it did not fail to launch; nothing waits for it to finish, so the board says "Started", never "Done"). `media` / `light`: the player or light integration took the request. |
+| `kind`  | string | `shortcut`, `light`, `media`, `agent`, `github` or `internet`. (`alert` is reserved and gets no result.) |
+| `ok`    | bool   | `agent`: the session's window was brought to the front. `shortcut`: the app, URL, key press or command was **started** (it did not fail to launch; nothing waits for it to finish, so the board says "Started", never "Done"). `media` / `light`: the player or light integration took the request. `internet`: the speed test **started**; how it goes is in `internet`. |
 | `error` | string | Only with `"ok": false`, optional. A short reason, at most 40 bytes of UTF-8. |
 
 Use one of these reasons when it fits (anything else is shown as sent): `unknown id`,
@@ -705,9 +764,12 @@ id is longer (or isn't valid UTF-8) is not shown at all, and doesn't count
 towards the 6, for the reason given under `lights`. `label` is optional (the id
 is shown without one) and cut to 23 bytes.
 
+`shows` (optional): `"mic"` on a shortcut that mutes the microphone. The board draws a microphone
+on that key and marks it with the state from `mic`. Any other value is ignored.
+
 `icon` is **legacy**: the companion still sends it (from `[[shortcuts]] icon`, cut
-to 23 bytes) but the board never reads it (`hub_parse_shortcuts` keeps only `id` and
-`label`), and the example messages in `protocol/fixtures/config/` leave it out. The
+to 23 bytes) but the board never reads it (`hub_parse_shortcuts` keeps only `id`,
+`label` and `shows`), and the example messages in `protocol/fixtures/config/` leave it out. The
 board draws an icon when the `id` contains a word it knows (`code`, `terminal`,
 `lock`, `mute`, `git`, `browser`, `music`, …) and the label's initial otherwise.
 
@@ -838,14 +900,16 @@ is online), and for `pair`: `bad_code` (wrong code),
 | `kind`     | `id` examples | Meaning |
 |------------|---------------|---------|
 | `shortcut` | any shortcut id from `config` | Run that shortcut |
-| `media`    | `play_pause`, `next`, `prev`, `seek:73`, `volume:40` | Media control. `seek:<s>`: jump to that second of the track (only sent when `media` said `can_seek` and the duration is known); `volume:<n>`: set the output volume, 0–100 (only when `can_volume`). |
+| `media`    | `play_pause`, `next`, `prev`, `seek:73`, `volume:40` | Media control. `seek:<s>`: jump to that second of the track (only sent when `media` said `can_seek` and the duration is known); `volume:<n>`: set the output volume, 0–100 (only when `can_volume`); `shuffle:on` / `shuffle:off` and `repeat:off` / `repeat:all` / `repeat:one` (only when `media` had `shuffle` / `repeat`). |
 | `agent`    | `show:<session id>` | Bring that agent session's terminal window to the front, with the id from `claude` `sessions` (only sent for a session with `can_show`). Result: `ok` means the window was raised; `unknown id` for a session the companion doesn't know, `not supported`, `not found` (the terminal is gone), `permission denied` (Windows refused to raise it), `too soon` (at most one a second). The board shows "Started" or "Failed · reason", like a shortcut. |
 | `alert`    | `<alert id>:<action id>` | Reserved, never sent: see `alert` (not implemented) |
 | `github`   | `pr:r0:41` | Open that pull request in the computer's browser, with the `id` from `github` `repos[].prs[]`. The companion looks the id up in the last `github` it sent and opens that pull request's URL itself (the same way it opens a `url` shortcut); `unknown id` for one it does not know (a list that changed since), `not supported` when it can't open a page. The board shows "Opened on computer" or "Failed · reason". |
+| `internet` | `speedtest` | Start a speed test (only with the `internet` capability). Results: `ok` means it started; `too soon` within a minute of the last one or while one runs. The companion picks the server. |
 | `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `desk:rgb:FF7A00`, `desk:ct:2700`, `desk:scene:s0`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), set its colour (exactly 6 hex digits) or white (2000–9000 K; both only when `can_color`, and both turn the light on), start one of its `scenes`, run a scene button; `<id>:hide` / `<id>:show` take an entry off the board or put it back (any id in `all`, see `lights`) |
 
 The board only ever *names* something: an `id` is looked up in the companion's
-own config (or, for `media`, must be one of the three commands, or `seek:` / `volume:`
+own config (or, for `media`, must be one of the three commands, one of the
+`shuffle:` / `repeat:` words above, or `seek:` / `volume:`
 followed by 1–6 ASCII digits, which the companion checks: a seek within the current
 track's duration, a volume of at most 100, and only where the matching `can_*` flag
 holds). The companion never runs, opens or passes to a shell anything the board sends,
@@ -854,7 +918,7 @@ and ignores ids it doesn't know. A failed action is logged and reported in
 whoever asks; a repeat within that second gets `ok: false`, `error: "too soon"`.
 
 While a volume slider is dragged the board sends at most 4 `volume:` actions a second,
-and one more on release. After a seek or volume change it shows the new value as
+and one more on release. After a seek, volume, shuffle or repeat change it shows the new value as
 pending until a `media` message agrees (or 3–4 s pass).
 
 ### `diag`

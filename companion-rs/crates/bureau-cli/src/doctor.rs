@@ -388,7 +388,9 @@ mod tests {
                 "GitHub      warning: [github] is set but there is no token; save one on the Keys & tokens page of Bureau's settings, or set $BUREAU_GITHUB_TOKEN",
                 "Countdowns  not configured ([countdowns] in config.toml)",
                 "Uptime      1 website",
+                "Internet    [internet] enabled = true turns it on",
                 "Shortcuts   not supported on this OS yet",
+                "Monitor     not supported on this OS yet",
             ]
         );
     }

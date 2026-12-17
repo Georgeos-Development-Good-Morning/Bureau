@@ -26,6 +26,12 @@ pub struct Iface {
 /// Byte counters by interface id: (received, sent).
 pub type Counters = BTreeMap<u64, (u64, u64)>;
 
+/// Reads the computer's byte counters (the interfaces that count: `counted`).
+pub trait ByteCounters: Send + Sync {
+    /// None when they can't be read.
+    fn read(&self) -> Option<Counters>;
+}
+
 /// The interfaces whose traffic is the computer's traffic: up, not loopback, not a tunnel (a VPN's
 /// packets cross the real card too), not a filter layer. Physical cards when there are any, so a
 /// virtual switch or a VM adapter doesn't count the same bytes twice; otherwise the virtual ones

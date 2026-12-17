@@ -3,10 +3,11 @@
 pub(crate) mod ble;
 mod d3dkmt;
 mod disk;
+pub mod display;
 pub mod focus;
 mod gpu;
 pub mod media;
-mod net;
+pub(crate) mod net;
 pub mod pdh;
 pub mod power;
 pub mod shortcuts;

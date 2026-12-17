@@ -2,7 +2,7 @@
 //!
 //! `[board]` is read at load and a bad value there is an error (the companion can't start
 //! without its board). Every other section is read by its own reader in this module (`github`,
-//! `transit`, `updates`, `sites`, `claude`; `[[lights]]` in `crate::lights`, `[[light_groups]]` and
+//! `transit`, `updates`, `sites`, `claude`, `internet`; `[[lights]]` in `crate::lights`, `[[light_groups]]` and
 //! `[light_board]` in `crate::light_layout`, `[[shortcuts]]` in `crate::shortcuts`): plain
 //! functions, TOML in and a typed value plus notes out, no I/O and no secrets. A bad value there
 //! turns that one feature off with a note (`Config::notes`, which `bureau doctor` shows), never
@@ -17,6 +17,7 @@ use std::path::Path;
 pub mod claude;
 pub mod edit;
 pub mod github;
+pub mod internet;
 pub mod sites;
 pub mod transit;
 pub mod updates;
@@ -182,6 +183,11 @@ impl Config {
         claude::read(&self.rest, notes)
     }
 
+    /// `[internet]`; off without the section.
+    pub fn internet(&self, notes: &mut Vec<String>) -> internet::InternetSection {
+        internet::read(&self.rest, notes)
+    }
+
     /// The `[[shortcuts]]` the board is given, in file order. `crate::shortcuts::read` also has
     /// the entries left out (the settings window shows them).
     pub fn shortcuts(&self, notes: &mut Vec<String>) -> Vec<crate::shortcuts::Shortcut> {
@@ -205,6 +211,7 @@ impl Config {
         self.transit(&mut notes);
         self.sites(&mut notes);
         self.claude(&mut notes);
+        self.internet(&mut notes);
         self.shortcuts(&mut notes);
         notes
     }

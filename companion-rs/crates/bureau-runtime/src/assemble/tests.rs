@@ -462,7 +462,9 @@ fn the_assembly_reports_what_the_dry_reports_say_for_every_config() {
                     "GitHub",
                     "Countdowns",
                     "Uptime",
-                    "Shortcuts"
+                    "Internet",
+                    "Shortcuts",
+                    "Monitor"
                 ]
             );
             assert_eq!(opened.iter().filter(|r| r.is_on()).count(), count, "{name}");

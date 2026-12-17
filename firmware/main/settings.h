@@ -54,7 +54,7 @@ enum { SETS_LOOK, SETS_HOME, SETS_APPS, SETS_DISPLAY, SETS_SOUND, SETS_COMPUTER 
     X(SET_TAB_LIGHTS,     NULL,                       NULL,                                          true,  -1,               SETS_APPS) \
     X(SET_TAB_GITHUB,     NULL,                       NULL,                                          true,  -1,               SETS_APPS) \
     X(SET_TAB_AGENDA,     NULL,                       NULL,                                          true,  -1,               SETS_APPS) \
-    X(SET_SLEEP_WITH_PC,  "Sleep with the computer",  "Screen off 5 min after it goes away",         false, -1,               SETS_DISPLAY) \
+    X(SET_SLEEP_WITH_PC,  "Sleep with the computer",  "Off with its monitor, or 5 min after it goes", false, -1,               SETS_DISPLAY) \
     X(SET_NIGHT_OFF,      "Off at night",             "Screen off from " SETTINGS_NIGHT_TEXT,        false, -1,               SETS_DISPLAY) \
     X(SET_THEME_AURORA,   NULL,                       NULL,                                          false, -1,               SETS_LOOK) /* Aurora (colourful tiles); neither theme bit = Midnight */ \
     X(SET_THEME_FROST,    NULL,                       NULL,                                          false, -1,               SETS_LOOK) /* Frost (light); wins over Aurora if both are set */ \
@@ -72,7 +72,8 @@ enum { SETS_LOOK, SETS_HOME, SETS_APPS, SETS_DISPLAY, SETS_SOUND, SETS_COMPUTER 
     X(SET_CONFIRM_UPDATES, "Confirm updates here",    "Ask here before a computer installs firmware", true, -1,               SETS_COMPUTER) /* on by default */ \
     /* Bits from 32 on are saved in a second word ("set_bits2"); older firmware ignores it. */ \
     X(SET_DEBUG,          "Debug pages",              "Lets a paired computer fetch screenshots",    false, -1,               SETS_COMPUTER) /* GET /debug/screenshot and /debug/perf; off by default */ \
-    X(SET_AZERTY,         NULL,                       NULL,                                          false, -1,               SETS_DISPLAY) /* the on-screen keyboards; switched by their own key (ui_setup.c) */
+    X(SET_AZERTY,         NULL,                       NULL,                                          false, -1,               SETS_DISPLAY) /* the on-screen keyboards; switched by their own key (ui_setup.c) */ \
+    X(SET_CLAUDE_FULL,    "Full-screen alerts",       "Covers the page until you answer or dismiss it", true, SET_CLAUDE_ALERTS, SETS_APPS) /* off: a short line at the top */
 
 enum {
 #define SETTINGS_ENUM_ROW(key, name, hint, on, parent, sec) key,

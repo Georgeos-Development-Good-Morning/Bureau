@@ -48,6 +48,9 @@ static union {
         int n;
     } sites;
     ui_claude_t claude;
+    ui_internet_t internet;
+    int mic;
+    bool display_on;
     ui_action_result_t result;
 } s_in;
 
@@ -100,6 +103,15 @@ static void store_uptime(void) { ui_set_sites(s_in.sites.items, s_in.sites.n); }
 static bool parse_claude(const cJSON *d) { hub_parse_claude(d, &s_in.claude); return true; }
 static void store_claude(void) { ui_set_claude(&s_in.claude); }
 
+static bool parse_internet(const cJSON *d) { hub_parse_internet(d, &s_in.internet); return true; }
+static void store_internet(void) { ui_set_internet(&s_in.internet); }
+
+static bool parse_mic(const cJSON *d) { s_in.mic = hub_parse_mic(d); return true; }
+static void store_mic(void) { ui_set_mic(s_in.mic); }
+
+static bool parse_display(const cJSON *d) { return hub_parse_display(d, &s_in.display_on); }
+static void store_display(void) { ui_set_display(s_in.display_on); }
+
 static bool parse_action_result(const cJSON *d) { return hub_parse_action_result(d, &s_in.result); }
 static void store_action_result(void) { ui_action_result(&s_in.result); }
 
@@ -118,6 +130,9 @@ static const struct {
     {"countdowns", parse_countdowns, store_countdowns},
     {"uptime", parse_uptime, store_uptime},
     {"claude", parse_claude, store_claude},
+    {"internet", parse_internet, store_internet},
+    {"mic", parse_mic, store_mic},
+    {"display", parse_display, store_display},
     {"action_result", parse_action_result, store_action_result},
 };
 

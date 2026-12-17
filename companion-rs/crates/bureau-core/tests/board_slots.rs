@@ -112,6 +112,11 @@ const NOT_SLOTS: &[(&str, &str, &str)] = &[
     ("action_result", "/id", "the board's own action id, echoed"),
     ("action_result", "/kind", "a word: the action's kind"),
     ("claude", "/sessions/0/state", "a word: the session's state"),
+    (
+        "config",
+        "/shortcuts/0/shows",
+        "a word: what state the key shows",
+    ),
     ("countdowns", "/events/0/date", "a date, YYYY-MM-DD"),
     ("github", "/ci/0/status", "a word: CI state"),
     ("github", "/repos/0/ci/main", "a word: CI state"),
@@ -119,6 +124,8 @@ const NOT_SLOTS: &[(&str, &str, &str)] = &[
     ("github", "/repos/0/prs/0/ci", "a word: CI state"),
     ("github", "/repos/0/prs/0/review", "a word: review state"),
     ("github", "/weeks/0", "seven digits, one per day"),
+    ("internet", "/test", "a word: what the speed test is doing"),
+    ("media", "/repeat", "a word: off, all or one"),
     ("lights", "/lights/0/color", "a colour, #RRGGBB"),
     ("lights", "/lights/0/kind", "a word: light or scene"),
     (

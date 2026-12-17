@@ -80,6 +80,7 @@ void ui_claude_window_view(const ui_claude_window_t *w, int k, bool stale, int s
                            time_t now, bool h24, ui_claude_window_view_t *v)
 {
     memset(v, 0, sizeof(*v));
+    v->even = -1;
     v->known = w->known;
     v->stale = stale;
     if (!w->known) {
@@ -98,6 +99,13 @@ void ui_claude_window_view(const ui_claude_window_t *w, int k, bool stale, int s
     v->left_tone = stale ? UI_CLAUDE_TONE_TEXT3 : v->tone;
     snprintf(v->used, sizeof(v->used), "%d%% used", w->pct);
     v->used_tone = stale ? UI_CLAUDE_TONE_TEXT3 : UI_CLAUDE_TONE_TEXT;
+    // How much of the window has gone by: used less than that is under an even pace. Nothing for an
+    // old reading, nor for a reset further off than the window is long (not the window it seems).
+    int window = k == 0 ? 5 * 3600 : 7 * 24 * 3600, left_s = w->resets_in_s - since_msg;
+    if (!stale && w->resets_in_s >= 0 && left_s > 0 && left_s <= window) {
+        int even = (int)(100 * (int64_t)(window - left_s) / window);
+        v->even = even < 1 ? 1 : even > 99 ? 99 : even;
+    }
     if (w->resets_in_s >= 0) reset_text(v->when, sizeof(v->when), w->resets_in_s - since_msg, now, h24);
     // The forecast; a grey (old) reading makes no promise either way. Only the two plan windows have one.
     bool warn = false;

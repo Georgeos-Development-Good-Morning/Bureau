@@ -1,6 +1,6 @@
 # Engineering status
 
-Last updated 2026-12-15. Nothing below has been run on a physical board unless it
+Last updated 2026-12-17. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
 
@@ -41,6 +41,37 @@ board:
   dark before and after, and the time from a wake-up touch to the fresh cover.
 - The architecture pass 4 checklist (companion installer from `dev`, then firmware), with pass 2's
   three owed checks: [docs/ARCHITECTURE_PASS_4_HANDOFF.md](ARCHITECTURE_PASS_4_HANDOFF.md).
+
+## Monitor sleep, mic key, Internet view, shuffle and repeat, screens (2026-12-17, branch feat/monitor-mute-internet)
+
+Host tests, the simulator (also with ASan) and an ESP-IDF build; nothing here has run on the
+board. On Windows the monitor's state and the microphones' mute were read for real; muting, shuffle,
+repeat and a speed test were not tried. Some ideas came from Desk Hub and ClawPal; no code or
+artwork was taken from ClawPal (GPL).
+
+`idf.py size`: DIRAM 160,598 B used, 181,162 free (+528 over fix/audit-firmware-2); image
+1,917,158 B (+13,428).
+
+- **`display`:** with "Sleep with the computer" on (off by default), the board goes dark and wakes
+  with the computer's monitor, not only 5 min after the computer goes away.
+- **`mic` and `kind = "mic"`:** a key that mutes Windows' default microphones, marked Muted or Live.
+- **`internet`** (off until `[internet] enabled = true`): System's Internet view and speed test.
+- **Music:** shuffle and repeat beside the buttons, where the player allows them.
+- **"Needs you":** an agent that starts waiting fills the screen (Settings > Apps > Agents >
+  Full-screen alerts, on by default). Its buttons ignore a press in its first 0.6 s.
+- **All apps** says one thing about each app; the plan bars on Agents mark an even pace; System's
+  temperatures are larger and its captions clear the gauges.
+- Known: `hide_and_show_go_through_the_handlers_write_allowance` can fail on Windows when its 20
+  writes take over 4 s (real clock); it predates this branch.
+
+Board checks owed:
+
+1. The monitor off and on: the board follows within a few seconds; the computer asleep keeps it
+   dark; a touch still wakes it.
+2. The mic key, also after muting in Windows' own settings.
+3. Shuffle and repeat with Spotify, and with a browser (no buttons where it doesn't offer them).
+4. A speed test: the board stays connected while it runs.
+5. The full-screen alert from a dark screen: the touch that wakes it presses nothing.
 
 ## The programs as they ship (2026-12-15, branches fix/audit-review-2 and fix/ship-hardening)
 

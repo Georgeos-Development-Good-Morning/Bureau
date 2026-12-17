@@ -23,6 +23,8 @@ enum {
     CAP_COUNTDOWNS = 1 << 11,
     CAP_UPTIME     = 1 << 12,
     CAP_LYRICS     = 1 << 13,  // `media.lyrics`: synced lyrics on the Music page (opt-in on the computer)
+    CAP_DISPLAY    = 1 << 14,  // `display`: whether the computer's monitor is on
+    CAP_INTERNET   = 1 << 15,  // `internet`: the computer's connection, on the System page
 };
 
 typedef struct {
@@ -37,6 +39,9 @@ typedef struct {
     float disk_used_gb, disk_total_gb;  // the same
 } ui_stats_t;
 
+// What a player can repeat (`repeat` in PROTOCOL.md); -1 = it doesn't offer it.
+enum { UI_REPEAT_OFF, UI_REPEAT_ALL, UI_REPEAT_ONE, UI_REPEAT_COUNT };
+
 typedef struct {
     bool playing;
     const char *title, *artist;  // NULL or "" = nothing playing
@@ -46,6 +51,8 @@ typedef struct {
     bool can_seek;               // the player accepts `seek:<s>` (optional field; absent = false)
     bool can_volume;             // the computer accepts `volume:<0-100>` (absent = false)
     int volume;                  // system output volume 0-100; -1 = unknown
+    int8_t shuffle;              // 1 on, 0 off; -1 = this player doesn't offer it (no button)
+    int8_t repeat;               // UI_REPEAT_*; -1 = this player doesn't offer it (no button)
 } ui_media_t;
 
 // Synced lyrics (`lyrics` message): the line being sung and the one after it.
@@ -239,6 +246,31 @@ typedef struct {
     int ms;          // how long it took to answer
 } ui_site_t;
 
+// The computer's internet connection. See `internet` in PROTOCOL.md. Every number is -1 when unknown.
+#define UI_NET_SAMPLES 60
+enum { UI_NET_TEST_NONE, UI_NET_TEST_RUNNING, UI_NET_TEST_FAILED };
+
+typedef struct {
+    int8_t online;          // 1, 0, or -1 when unknown
+    int latency_ms;         // rounded
+    float jitter_ms;
+    float loss_pct;         // of the samples in `hist`
+    int16_t hist[UI_NET_SAMPLES];  // connect times in ms, oldest first; -1 = that one got no answer
+    int n_hist;
+    int since_s;            // how long it has been as `online` says, when sent
+    bool has_drop;          // it dropped at least once since the companion started counting
+    int drop_ago_s, drop_for_s;
+    float today_mb, month_mb;  // what the computer moved, both ways, its own network included
+    bool has_speed;         // the last speed test that finished
+    float down_mbps, up_mbps;
+    float ping_ms;
+    int speed_age_s;        // when sent
+    int test;               // UI_NET_TEST_*
+} ui_internet_t;
+
+// The computer's microphone (`mic` in PROTOCOL.md), for the keys that mute it.
+enum { UI_MIC_UNKNOWN, UI_MIC_LIVE, UI_MIC_MUTED };
+
 // AI agents (Claude Code, omp, ...): plan usage and what each session is doing. See `claude` in
 // PROTOCOL.md (the message keeps its first name).
 #define UI_CLAUDE_SESSIONS 4
@@ -289,7 +321,7 @@ typedef struct {
 } ui_claude_t;
 
 // The companion's answer to an `action` the board sent. See `action_result` in PROTOCOL.md.
-enum { UI_ACT_SHORTCUT, UI_ACT_LIGHT, UI_ACT_MEDIA, UI_ACT_AGENT, UI_ACT_GITHUB };
+enum { UI_ACT_SHORTCUT, UI_ACT_LIGHT, UI_ACT_MEDIA, UI_ACT_AGENT, UI_ACT_GITHUB, UI_ACT_INTERNET };
 #define UI_ACT_ID_LEN    48
 #define UI_ACT_ERROR_LEN 41  // 40 bytes and the final 0
 
@@ -307,4 +339,5 @@ typedef struct {
 typedef struct {
     char id[UI_ID_LEN];
     char label[UI_LABEL_LEN];
+    bool shows_mic;  // the key mutes the microphone: it is marked while that is muted (`shows`)
 } ui_shortcut_t;

@@ -820,6 +820,15 @@ void ui_sheet_close(lv_obj_t *root)
     if (root && lv_obj_has_flag(root, DIALOG_FLAG)) dialog_close(root);
 }
 
+bool ui_overlay_open(void)
+{
+    lv_obj_t *top = lv_layer_top();
+    for (uint32_t i = 0; i < lv_obj_get_child_count(top); i++) {
+        if (lv_obj_has_flag(lv_obj_get_child(top, (int32_t)i), DIALOG_FLAG)) return true;
+    }
+    return false;
+}
+
 void ui_overlays_clear(void)
 {
     if (s_toast) lv_obj_delete(s_toast);

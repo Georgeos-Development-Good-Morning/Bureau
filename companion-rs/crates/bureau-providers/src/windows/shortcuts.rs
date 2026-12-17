@@ -545,6 +545,18 @@ impl ShortcutRunner for WindowsShortcuts {
         // SAFETY: no arguments.
         unsafe { LockWorkStation() }.map_err(|_| ActionError::new("permission denied"))
     }
+
+    fn mic_muted(&self) -> Option<bool> {
+        super::volume::mic_muted()
+    }
+
+    fn toggle_mic(&self) -> Result<(), ActionError> {
+        match super::volume::toggle_mic() {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ActionError::new("not found")),
+            Err(_) => Err(ActionError::new("failed")),
+        }
+    }
 }
 
 #[cfg(test)]

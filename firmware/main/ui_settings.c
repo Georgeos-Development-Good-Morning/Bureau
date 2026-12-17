@@ -600,7 +600,10 @@ static lv_obj_t *section_build(int sec)
                                    SET_TAB_CLAUDE, SET_TAB_TRANSIT};
         for (size_t k = 0; k < sizeof(APPS) / sizeof(APPS[0]); k++) {
             row(g, APPS[k], false);
-            if (APPS[k] == SET_TAB_CLAUDE) row(g, SET_CLAUDE_ALERTS, true);
+            if (APPS[k] == SET_TAB_CLAUDE) {
+                row(g, SET_CLAUDE_ALERTS, true);
+                row(g, SET_CLAUDE_FULL, true);
+            }
         }
         row(g, SET_TRANSIT_METRO, true);
         row(g, SET_TRANSIT_BUSES, true);

@@ -160,6 +160,8 @@ lv_obj_t *ui_choice(const char *title, const char *text, const char *const *labe
 // the root, deleted on close (LV_EVENT_DELETE on it says when) and by ui_overlays_clear().
 lv_obj_t *ui_sheet(const char *title, int width, lv_obj_t **body);
 void ui_sheet_close(lv_obj_t *root);
+// A dialog, a choice or a sheet is open.
+bool ui_overlay_open(void);
 // Deletes toasts and dialogs (before a rebuild).
 void ui_overlays_clear(void);
 

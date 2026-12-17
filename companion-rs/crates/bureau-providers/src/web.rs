@@ -28,6 +28,8 @@ pub enum Service {
     Lrclib,
     /// Govee's developer API (`govee_cloud::API`), asked with a `Govee-API-Key` header.
     Govee,
+    /// Cloudflare's speed test (`internet::SPEED_API`), asked with no credential at all.
+    Speedtest,
 }
 
 /// Time as the integrations need it.

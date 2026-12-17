@@ -304,6 +304,61 @@ static void test_sleep_with_pc(void)
     CHECK(ui_screen_sleep(&s, &in).asleep);
 }
 
+static void test_follows_the_monitor(void)
+{
+    ui_screen_t s;
+    ui_screen_init(&s);
+    ui_screen_start(&s, 100 * S);
+    ui_screen_in_t in = base(100 * S);
+    in.standby_on = false;
+    CHECK(!ui_screen_sleep(&s, &in).asleep);
+    // The monitor goes off: dark at once, and it stays dark when the computer then goes to sleep.
+    in.pc_display_off = true;
+    ui_screen_decision_t d = ui_screen_sleep(&s, &in);
+    CHECK(d.asleep && d.changed && !d.wake);
+    in.online = false;
+    in.now += S;
+    CHECK(ui_screen_sleep(&s, &in).asleep);
+    // A touch still lights it for a minute.
+    in.idle_ms = 0;
+    CHECK(!ui_screen_sleep(&s, &in).asleep);
+    in.now += UI_SCREEN_WAKE_HOLD_MS;
+    in.idle_ms = UI_SCREEN_WAKE_HOLD_MS;
+    CHECK(ui_screen_sleep(&s, &in).asleep);
+    // The monitor comes on: awake, once, and counted as a touch so "Screen off" starts over.
+    in.online = true;
+    in.pc_display_off = false;
+    in.idle_off_min = 5;
+    in.idle_ms = 30 * MIN;
+    d = ui_screen_sleep(&s, &in);
+    CHECK(d.wake && !d.asleep && d.changed);
+    in.idle_ms = 250;  // what the caller's trigger leaves
+    in.now += 250;
+    d = ui_screen_sleep(&s, &in);
+    CHECK(!d.wake && !d.asleep && !d.changed);
+    // Not in the hours the screen is off, nor with the setting off.
+    in.pc_display_off = true;
+    in.idle_ms = 30 * MIN;
+    CHECK(ui_screen_sleep(&s, &in).asleep);
+    in.off_at_night = in.night = true;
+    in.pc_display_off = false;
+    d = ui_screen_sleep(&s, &in);
+    CHECK(!d.wake && d.asleep);
+    ui_screen_init(&s);
+    in = base(100 * S);
+    in.sleep_with_pc = false;
+    in.pc_display_off = true;
+    CHECK(!ui_screen_sleep(&s, &in).asleep);
+    in.pc_display_off = false;
+    CHECK(!ui_screen_sleep(&s, &in).wake);
+    // An update or the "Allow?" question stays lit.
+    in.sleep_with_pc = in.pc_display_off = in.updating = true;
+    CHECK(!ui_screen_sleep(&s, &in).asleep);
+    in.updating = false;
+    in.asking = true;
+    CHECK(!ui_screen_sleep(&s, &in).asleep);
+}
+
 #define DAY (24u * 60u * MIN)
 // Nobody touches the board and the computer stays away for over 49.7 days: LVGL's idle time and
 // the clock both come round, which used to light the screen for a minute (and five).
@@ -402,6 +457,7 @@ int main(void)
     test_wake_hold_and_idle_off();
     test_update_and_allow();
     test_sleep_with_pc();
+    test_follows_the_monitor();
     test_dark_past_the_clocks_wrap();
     test_standby();
     test_backlight_and_alerts();

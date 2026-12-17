@@ -130,6 +130,22 @@ bool ui_lights_explain(const ui_light_t *l);
 // it, starts the timer and tells the pages. Nothing happens when a second tap is ignored.
 void ui_lights_ask(int i, int verb, int on);
 
+// System's Internet view (ui_internet.c), inside that page's body: built with it, shown or not by it.
+void ui_internet_build(lv_obj_t *body);
+void ui_internet_show(bool on);
+void ui_internet_event(int ev);  // what System passes on
+
+// Asks the computer to bring agent session i's terminal to the front; false, and nothing sent,
+// when it can't (ui_claude.c, which also toasts the answer).
+bool ui_claude_show(int i);
+
+// The full-screen "needs you" (ui_needs_you.c): an agent session waits for an answer. True when it
+// is up for session i; false when something else has the screen (the caller toasts instead).
+bool ui_needs_you_open(int i);
+void ui_needs_you_close(void);
+void ui_needs_you_event(int ev);  // forwarded by ui_nav_broadcast
+void ui_needs_you_woke(void);     // the screen just lit up: the touch that did it answers nothing
+
 // Opens a page from a tile or button: lv_obj_add_event_cb(obj, ui_open_tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)tab).
 void ui_open_tab_cb(lv_event_t *e);
 
@@ -164,6 +180,9 @@ uint32_t ui_music_accent_target(void);
 // The board shows the new value at once, marked pending (g_ui.media.*_pending; ui_model.h).
 void ui_media_seek(int seconds);
 void ui_media_volume(int pct);
+// Shuffle on / off, and repeat off / all / one, the same way; nothing when the player doesn't offer it.
+void ui_media_shuffle(void);
+void ui_media_repeat(void);
 // Pages that only have something to show while the computer is connected: those that
 // need a capability from it (ui_nav.c).
 bool ui_tab_needs_pc(int tab);

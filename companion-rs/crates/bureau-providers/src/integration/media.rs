@@ -146,8 +146,8 @@ impl Integration for MediaIntegration {
     }
 }
 
-/// `media` actions: `play_pause`, `next`, `prev`, `seek:<s>`, `volume:<%>` (a grammar, nothing
-/// else is used). A seek is checked against the last `media` message; one worker; the media feed
+/// `media` actions: `play_pause`, `next`, `prev`, `shuffle:<on|off>`, `repeat:<off|all|one>`,
+/// `seek:<s>`, `volume:<%>` (a grammar, nothing else is used). A seek is checked against the last `media` message; one worker; the media feed
 /// sends at once afterwards, even after a failure.
 pub struct MediaHandler {
     provider: Arc<dyn MediaProvider>,
@@ -180,6 +180,8 @@ impl MediaHandler {
                 MediaAction::Control(c) => provider.control(c),
                 MediaAction::Seek(to) => provider.seek(to),
                 MediaAction::Volume(p) => provider.set_volume(p),
+                MediaAction::Shuffle(on) => provider.set_shuffle(on),
+                MediaAction::Repeat(r) => provider.set_repeat(r),
             })
             .await;
         self.refresh.refresh(); // the board should see the change now, not at the next heartbeat

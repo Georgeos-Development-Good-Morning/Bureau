@@ -2,6 +2,7 @@
 
 pub mod countdowns;
 pub mod dispatch;
+pub mod display;
 pub mod flash;
 pub mod focus;
 pub mod github;
@@ -12,6 +13,7 @@ pub mod gpu_counters;
 pub mod gtfs;
 pub mod handler;
 pub mod integration;
+pub mod internet;
 pub mod keys;
 pub mod lane;
 pub mod launch;
@@ -21,6 +23,7 @@ pub mod lights;
 pub mod localtime;
 pub mod lyrics;
 pub mod media;
+pub mod mic;
 pub mod net;
 pub mod shortcut;
 pub mod stats;
@@ -84,6 +87,30 @@ pub fn system_media() -> Option<std::sync::Arc<dyn MediaProvider>> {
     #[cfg(windows)]
     {
         Some(std::sync::Arc::new(windows::media::WindowsMedia::new()))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// This OS's word on whether its monitor is on (M1: Windows).
+pub fn system_display() -> Option<std::sync::Arc<dyn display::Display>> {
+    #[cfg(windows)]
+    {
+        Some(std::sync::Arc::new(windows::display::WindowsDisplay))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// This OS's network byte counters (M1: Windows).
+pub fn system_counters() -> Option<std::sync::Arc<dyn net::ByteCounters>> {
+    #[cfg(windows)]
+    {
+        Some(std::sync::Arc::new(windows::net::WindowsCounters))
     }
     #[cfg(not(windows))]
     {

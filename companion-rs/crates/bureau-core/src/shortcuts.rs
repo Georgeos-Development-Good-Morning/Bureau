@@ -19,6 +19,8 @@ pub enum ShortcutKind {
     Command,
     App,
     Lock,
+    /// Mutes the microphone, or unmutes it; the board marks the key while it is muted.
+    Mic,
     /// A kind this companion doesn't know: listed, and answered with "not supported" when tapped.
     Unknown,
 }
@@ -31,12 +33,13 @@ impl ShortcutKind {
             "command" => Self::Command,
             "app" => Self::App,
             "lock" => Self::Lock,
+            "mic" => Self::Mic,
             _ => Self::Unknown,
         }
     }
 
     /// The kinds config.toml may name.
-    const WRITTEN: &str = "url, keys, command, app or lock";
+    const WRITTEN: &str = "url, keys, command, app, lock or mic";
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -162,16 +165,21 @@ fn entry(index: usize, item: &toml::Value) -> Entry {
 
 /// PROTOCOL.md `config`: what the board's shortcut page shows (`read` left out the ids it can't
 /// take). Label and icon are cut to `board_slots::SHORTCUT_LABEL`, so the message stays small
-/// whatever `config.toml` holds.
+/// whatever `config.toml` holds. A microphone key says so (`shows`), so the board can mark it from
+/// the `mic` message.
 pub fn config_message(list: &[Shortcut]) -> Message {
     let shortcuts: Vec<Value> = list
         .iter()
         .map(|s| {
-            json!({
+            let mut item = json!({
                 "id": s.id,
                 "label": fit(&s.label, board_slots::SHORTCUT_LABEL),
                 "icon": fit(&s.icon, board_slots::SHORTCUT_LABEL),
-            })
+            });
+            if s.kind == ShortcutKind::Mic {
+                item["shows"] = "mic".into();
+            }
+            item
         })
         .collect();
     let mut data = Map::new();
@@ -267,6 +275,14 @@ kind = "teleport"
     }
 
     #[test]
+    fn only_a_microphone_key_says_what_it_shows() {
+        let text = "[[shortcuts]]\nid = \"m\"\nkind = \"mic\"\n[[shortcuts]]\nid = \"l\"\nkind = \"lock\"\n";
+        let m = config_message(&shortcuts(&parse(text).unwrap()));
+        assert_eq!(m.data["shortcuts"][0]["shows"], json!("mic"));
+        assert!(m.data["shortcuts"][1].get("shows").is_none());
+    }
+
+    #[test]
     fn config_fixtures_decode() {
         let dir = crate::manifest_dir!().join("../../../protocol/fixtures/config");
         let mut seen = 0;
@@ -292,7 +308,7 @@ kind = "teleport"
                 let keys: Vec<&String> = item.as_object().unwrap().keys().collect();
                 assert!(
                     keys.iter()
-                        .all(|k| ["id", "label", "icon"].contains(&k.as_str())),
+                        .all(|k| ["id", "label", "icon", "shows"].contains(&k.as_str())),
                     "{keys:?}"
                 );
             }
@@ -377,7 +393,7 @@ target = "SECRET"
             "shortcut 3 (ab): its id is over 23 bytes or has control characters",
             "shortcut 4: it has no id (text in quotes)",
             "shortcut 5 (nokind): it has no kind",
-            "shortcut 6 (odd): its kind is not url, keys, command, app or lock; a tap",
+            "shortcut 6 (odd): its kind is not url, keys, command, app, lock or mic; a tap",
         ]) {
             assert!(note.starts_with(says), "{note}");
         }

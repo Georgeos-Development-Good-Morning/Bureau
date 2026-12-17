@@ -12,7 +12,9 @@ pub const MAX_TEXT_FRAME: usize = 16 * 1024;
 pub const KNOWN_CAPABILITIES: &[&str] = &[
     "claude",
     "countdowns",
+    "display",
     "github",
+    "internet",
     "lights",
     "media",
     "media.art",

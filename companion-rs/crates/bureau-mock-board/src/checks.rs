@@ -41,6 +41,9 @@ pub const CHECKS: &[(&str, Check)] = &[
     ("countdowns", check_countdowns),
     ("uptime", check_uptime),
     ("claude", check_claude),
+    ("mic", check_mic),
+    ("display", check_display),
+    ("internet", check_internet),
     ("action_result", check_action_result),
 ];
 
@@ -237,6 +240,12 @@ pub fn check_media(data: &Data) -> Problems {
         && !(truthy(data.get("title")) && count(data.get("duration_s"), 1.0, None))
     {
         p.push("'can_seek' needs a track with a known 'duration_s'".into());
+    }
+    if data.contains_key("shuffle") && !is_bool(data.get("shuffle")) {
+        p.push("'shuffle' must be true or false".into());
+    }
+    if data.contains_key("repeat") && !in_set(data.get("repeat"), &["off", "all", "one"]) {
+        p.push("'repeat' must be \"off\", \"all\" or \"one\"".into());
     }
     if data.contains_key("volume") && !whole(data.get("volume"), Some(0), Some(100)) {
         p.push(format!(
@@ -573,7 +582,7 @@ fn check_all(data: &Data) -> Problems {
 
 // ---- action_result ------------------------------------------------------------------------------
 
-const ACTION_KINDS: [&str; 5] = ["shortcut", "light", "media", "agent", "github"];
+const ACTION_KINDS: [&str; 6] = ["shortcut", "light", "media", "agent", "github", "internet"];
 
 pub fn check_action_result(data: &Data) -> Problems {
     let mut p = vec![];
@@ -1186,6 +1195,84 @@ pub fn check_config(data: &Data) -> Problems {
                 p.push(format!("{at}.{key} must be a string"));
             }
         }
+        if sc.contains_key("shows") && string(sc.get("shows")) != Some("mic") {
+            p.push(format!("{at}.shows must be \"mic\""));
+        }
+    }
+    p
+}
+
+// ---- mic, display, internet ---------------------------------------------------------------------
+
+pub fn check_mic(data: &Data) -> Problems {
+    match data.get("muted") {
+        Some(Value::Null | Value::Bool(_)) => vec![],
+        _ => vec!["'muted' must be true, false or null".into()],
+    }
+}
+
+pub fn check_display(data: &Data) -> Problems {
+    if is_bool(data.get("on")) {
+        vec![]
+    } else {
+        vec!["'on' must be true or false".into()]
+    }
+}
+
+pub fn check_internet(data: &Data) -> Problems {
+    let mut p = vec![];
+    // null is "unknown"; leaving a field out says the same
+    let known = |v: Option<&Value>| v.is_some_and(|v| !v.is_null());
+    if known(data.get("online")) && !is_bool(data.get("online")) {
+        p.push("'online' must be true, false or null".into());
+    }
+    for key in ["latency_ms", "jitter_ms", "today_mb", "month_mb"] {
+        if known(data.get(key)) && !count(data.get(key), 0.0, None) {
+            p.push(format!("'{key}' must be a number, 0 or more, or null"));
+        }
+    }
+    if known(data.get("loss_pct")) && !count(data.get("loss_pct"), 0.0, Some(100.0)) {
+        p.push("'loss_pct' must be 0-100 or null".into());
+    }
+    if known(data.get("since_s")) && !whole(data.get("since_s"), Some(0), None) {
+        p.push("'since_s' must be whole seconds or null".into());
+    }
+    match list_or_empty(data, "hist") {
+        None => p.push("'hist' must be a list".into()),
+        Some(hist) => {
+            if hist.len() > 60 {
+                p.push("'hist' has more than 60 samples".into());
+            }
+            if !hist
+                .iter()
+                .all(|v| v.is_null() || whole(Some(v), Some(0), Some(9999)))
+            {
+                p.push("'hist' must be milliseconds (0-9999) or null".into());
+            }
+        }
+    }
+    let mut object = |key: &str, ok: &dyn Fn(&Data) -> bool, what: &str| {
+        if known(data.get(key)) && !data.get(key).and_then(Value::as_object).is_some_and(ok) {
+            p.push(format!("'{key}' must be {what} or null"));
+        }
+    };
+    object(
+        "last_drop",
+        &|d| whole(d.get("ago_s"), Some(0), None) && whole(d.get("for_s"), Some(0), None),
+        "{\"ago_s\", \"for_s\"} in whole seconds",
+    );
+    object(
+        "speed",
+        &|d| {
+            ["down_mbps", "up_mbps", "ping_ms"]
+                .iter()
+                .all(|k| count(d.get(*k), 0.0, None))
+                && whole(d.get("age_s"), Some(0), None)
+        },
+        "{\"down_mbps\", \"up_mbps\", \"ping_ms\", \"age_s\"}",
+    );
+    if data.contains_key("test") && !in_set(data.get("test"), &["running", "failed"]) {
+        p.push("'test' must be \"running\" or \"failed\"".into());
     }
     p
 }
@@ -1297,7 +1384,17 @@ pub fn check_action(data: &Data) -> Problems {
         |s: &str, max: usize| (1..=max).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit());
     let ok = match kind {
         "media" => {
-            ["play_pause", "next", "prev"].contains(&id)
+            [
+                "play_pause",
+                "next",
+                "prev",
+                "shuffle:on",
+                "shuffle:off",
+                "repeat:off",
+                "repeat:all",
+                "repeat:one",
+            ]
+            .contains(&id)
                 || id.strip_prefix("seek:").is_some_and(|n| digits(n, 6))
                 || id.strip_prefix("volume:").is_some_and(|n| digits(n, 6))
         }
@@ -1309,6 +1406,7 @@ pub fn check_action(data: &Data) -> Problems {
             .split_once(':')
             .is_some_and(|(light, _)| !light.is_empty() && board_can_send_id(light)),
         "shortcut" => board_can_send_id(id),
+        "internet" => id == "speedtest",
         _ => true,
     };
     if !ok {

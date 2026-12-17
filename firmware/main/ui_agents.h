@@ -50,6 +50,11 @@ bool ui_attention(int tab);
 // when all is well.
 const char *ui_attention_text(int *tab);
 
+// What an app would say if you opened it, in a few words for "All apps" ("7 to buy", "3 on",
+// "CI failing"); "" when it has nothing to say or the computer it needs is away. `to_buy`: the
+// shopping list's open items. True when the line is a problem (its dot's colour).
+bool ui_app_line(int tab, int to_buy, char *buf, int n);
+
 // Implemented by ui_nav.c on the board and in the simulator, and by the host tests: shown (its
 // switch is on, the computer announced what it needs).
 bool ui_tab_available(int tab);

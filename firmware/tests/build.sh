@@ -98,6 +98,8 @@ gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_ambient_view.c ../main/ui_ambient_
 gcc $FLAGS -I../sim/stub test_transit_view.c ../main/ui_transit_view.c -o build/test_transit_view
 # The GitHub page's totals, tiles and CI, and which repositories fail (main/ui_github_view.c).
 gcc $FLAGS -I../sim/stub test_github_view.c ../main/ui_github_view.c ../main/ui_text.c -lm -o build/test_github_view
+# System's Internet view (main/ui_internet_view.c).
+gcc $FLAGS -I../sim/stub test_internet_view.c ../main/ui_internet_view.c ../main/ui_text.c -lm -o build/test_internet_view
 # The web server's socket table: generations, deadlines, a full table (main/hub_sockets.c).
 gcc $FLAGS test_sockets.c ../main/hub_sockets.c -o build/test_sockets
 # The hub session: sign-in, pauses, pairing, takeover, stale sends (main/hub_session.c), with the
@@ -133,6 +135,7 @@ build/test_claude_view
 build/test_ambient_view
 build/test_transit_view
 build/test_github_view
+build/test_internet_view
 build/test_sockets
 build/test_session
 build/test_fixtures

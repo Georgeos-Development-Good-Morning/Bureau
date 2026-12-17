@@ -13,7 +13,8 @@
 // it the meters say "—" and why, never 0 %. A reading older than STALE_S turns grey and says
 // how old it is (UI_CLAUDE_STALE_S). Ages (in a state, since the reading, until a reset) advance between messages.
 // Under each bar the companion's pace forecast, when it has one: "Runs out ~14:32" or "Lasts
-// until reset" (the board only words it; nothing is guessed here).
+// until reset" (the board only words it; nothing is guessed here). The mark across each bar is
+// where an even pace would be by now: a bar short of it has room to spare.
 //
 // Token totals (counted by the companion from Claude Code's transcripts): a pill at the top of
 // the plan card switches it to today's and the week's totals, 7 bars and the top models. The
@@ -46,6 +47,8 @@
 #define METER_STEP (METER_H + PACE_H + 2 * METER_PAD + 2)
 #define WEEK_GAP   4    // between the session meter's caption and the WEEKLY LIMITS heading
 #define BAR_H      10
+#define EVEN_W     3    // the even-pace mark, EVEN_OVER px past the bar above and below
+#define EVEN_OVER  3
 #define SHOW_W     76   // the "Show" button on a session row
 #define CHART_H    UI_CLAUDE_CHART_H
 #define BAR_W      36
@@ -57,7 +60,7 @@
 static lv_obj_t *s_offline, *s_main, *s_count, *s_usage_footer, *s_usage_note, *s_list_title, *s_empty,
     *s_empty_hint;
 static struct {
-    lv_obj_t *box, *dot, *name, *left, *when, *used, *bar, *pace;
+    lv_obj_t *box, *dot, *name, *left, *when, *used, *bar, *pace, *even;
 } s_win[3];  // current session (5 h), weekly (all models), weekly (one model)
 static lv_obj_t *s_week_title, *s_plan_title;
 static struct {
@@ -109,6 +112,8 @@ static void window_refresh(int k, const ui_claude_window_t *w, bool stale, int s
 {
     ui_claude_window_view_t v;
     ui_claude_window_view(w, k, stale, since_msg, g_ui.claude.usage_known, time(NULL), g_ui.set.on[SET_CLOCK_24H], &v);
+    ui_show(s_win[k].even, v.even >= 0);
+    if (v.even >= 0) lv_obj_set_x(s_win[k].even, v.even * (USAGE_W - 2 * UI_PAD_CARD) / 100 - EVEN_W / 2);
     if (!v.known) {
         lv_label_set_text(s_win[k].pace, "");
         lv_bar_set_value(s_win[k].bar, 0, LV_ANIM_OFF);
@@ -288,21 +293,26 @@ static void row_refresh(int i)
     dots_run(i, s->state);
 }
 
-static void show_cb(lv_event_t *e)
+bool ui_claude_show(int i)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (!g_ui.online || i < 0 || i >= g_ui.claude.n_sessions) return;
+    if (!g_ui.online || i < 0 || i >= g_ui.claude.n_sessions) return false;
     const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-    if (!s->can_show || !s->id[0]) return;
+    if (!s->can_show || !s->id[0]) return false;
     // Only the session's id goes out; the computer finds the window and refuses an id it doesn't know.
     char id[UI_ACT_ID_LEN];
     snprintf(id, sizeof(id), "show:%s", s->id);
     snprintf(s_show_project, sizeof(s_show_project), "%s", s->project);
     ui_actions_send(UI_ACT_AGENT, id);  // forgets a "Show" still waiting on another row
-    show_texts_refresh();               // pending: "..." until the computer answers
+    return true;
 }
 
-// The companion's answer for a "Show": a toast, like a shortcut's "Started" / "Failed".
+static void show_cb(lv_event_t *e)
+{
+    if (ui_claude_show((int)(intptr_t)lv_event_get_user_data(e))) show_texts_refresh();  // "..." until the computer answers
+}
+
+// The companion's answer for a "Show": a toast, like a shortcut's "Started" / "Failed". Also for one
+// sent from the full-screen alert, with this page not built.
 static void on_result(void)
 {
     const ui_act_t *a = ui_actions_answer();
@@ -310,7 +320,6 @@ static void on_result(void)
     char msg[80];
     bool ok = a->state == ACT_DONE;
     ui_claude_show_toast(ok, s_show_project, a->reason, msg, sizeof(msg));
-    show_texts_refresh();
     ui_toast(msg, ok ? TK.ok : TK.warn);
 }
 
@@ -377,6 +386,8 @@ static void window_build(lv_obj_t *card, int k, int y)
     s_win[k].bar = ui_bar(box, TK.metric[k], TK.surface2);
     lv_obj_set_size(s_win[k].bar, LV_PCT(100), BAR_H);
     lv_obj_set_pos(s_win[k].bar, 0, METER_H - BAR_H);
+    s_win[k].even = ui_rect(box, 0, METER_H - BAR_H - EVEN_OVER, EVEN_W, BAR_H + 2 * EVEN_OVER, TK.text, 1);
+    ui_show(s_win[k].even, false);
     s_win[k].pace = ui_label(box, FT.caption, TK.text3, "");
     lv_obj_set_pos(s_win[k].pace, 0, METER_H + 3);
     ui_one_line(s_win[k].pace, w);
@@ -544,6 +555,7 @@ static void build(lv_obj_t *body)
 static void model(int ev)
 {
     if (ev == UI_EV_CLAUDE && g_ui.claude.n_sessions > 0) s_ever_sessions = true;
+    if (ev == UI_EV_RESULT) on_result();
 }
 
 static void event(int ev)
@@ -552,7 +564,7 @@ static void event(int ev)
     case UI_EV_CLAUDE:
     case UI_EV_ONLINE:
     case UI_EV_LAYOUT: refresh(); break;
-    case UI_EV_RESULT: on_result(); break;
+    case UI_EV_RESULT: show_texts_refresh(); break;
     case UI_EV_TICK:
         if (s_shown && g_ui.online) tick();
         break;

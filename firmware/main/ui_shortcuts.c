@@ -8,6 +8,9 @@
 // "Failed · reason". Older companions never answer, so the key just says "Sent".
 // With the computer away the tap sends nothing and the key says so.
 //
+// A key that mutes the microphone (`shows_mic`) says what Windows has it as, whoever changed it:
+// "Muted" with a red lip, or a quiet "Live"; nothing while that is unknown.
+//
 // What became of a tap is the action ledger's (ui_actions.h), found by the key's shortcut id;
 // the page only draws it.
 #include <ctype.h>
@@ -27,7 +30,7 @@
 #define SENT_MS    (SENDING_MS + 1600)
 
 // What a key's chip shows.
-enum { LOOK_NONE, LOOK_SENDING, LOOK_SENT, LOOK_STARTED, LOOK_FAILED, LOOK_UNSENT };
+enum { LOOK_NONE, LOOK_SENDING, LOOK_SENT, LOOK_STARTED, LOOK_FAILED, LOOK_UNSENT, LOOK_MUTED, LOOK_LIVE };
 
 typedef struct {
     lv_obj_t *key, *badge, *glyph, *label;
@@ -46,6 +49,7 @@ static lv_timer_t *s_timer;
 // Known shortcuts get a drawn icon; the rest a monogram.
 static int glyph_for(const ui_shortcut_t *sc)
 {
+    if (sc->shows_mic) return UI_GLYPH_MIC;
     static const struct {
         const char *word;
         int glyph;
@@ -68,6 +72,12 @@ static int glyph_for(const ui_shortcut_t *sc)
 
 // ---- feedback -------------------------------------------------------------------------------
 // What key i's chip shows now, from the ledger's entry for its shortcut.
+static int idle_look(int i)
+{
+    if (!g_ui.shortcuts[i].shows_mic) return LOOK_NONE;
+    return g_ui.mic == UI_MIC_MUTED ? LOOK_MUTED : g_ui.mic == UI_MIC_LIVE ? LOOK_LIVE : LOOK_NONE;
+}
+
 static int look_of(int i, const char **reason)
 {
     const ui_act_t *a = ui_actions_find(UI_ACT_SHORTCUT, g_ui.shortcuts[i].id);
@@ -75,12 +85,13 @@ static int look_of(int i, const char **reason)
     switch (a->state) {
     case ACT_PENDING: {
         uint32_t t = ui_model_now() - a->sent;
-        return t < SENDING_MS ? LOOK_SENDING : t < SENT_MS ? LOOK_SENT : LOOK_NONE;
+        return t < SENDING_MS ? LOOK_SENDING : t < SENT_MS ? LOOK_SENT : idle_look(i);
     }
-    case ACT_DONE: return LOOK_STARTED;
+    case ACT_DONE:  // the microphone's state says more than "Started"
+        return idle_look(i) != LOOK_NONE ? idle_look(i) : LOOK_STARTED;
     case ACT_REFUSED: return LOOK_FAILED;
     case ACT_UNSENT: return LOOK_UNSENT;
-    default: return LOOK_NONE;  // nothing asked, or no answer in time (the key already said "Sent")
+    default: return idle_look(i);  // nothing asked, or no answer in time (the key already said "Sent")
     }
 }
 
@@ -95,7 +106,8 @@ static void key_feedback(int i)
     // "Sent" only says the message left; "Started" is the companion's word that it launched.
     bool bad = look == LOOK_UNSENT || look == LOOK_FAILED;
     bool good = look == LOOK_SENT || look == LOOK_STARTED;
-    uint32_t c = bad ? TK.hot : good ? TK.ok : TK.accent;
+    bool muted = look == LOOK_MUTED, live = look == LOOK_LIVE;
+    uint32_t c = bad || muted ? TK.hot : good || live ? TK.ok : TK.accent;
     char text[96];
     const char *why = ui_reason_text(reason);
     if (look == LOOK_FAILED && why[0]) snprintf(text, sizeof(text), "%s · %s", "Failed", why);
@@ -103,8 +115,10 @@ static void key_feedback(int i)
                                             : look == LOOK_SENT    ? "Sent"
                                             : look == LOOK_STARTED ? "Started"
                                             : look == LOOK_FAILED  ? "Failed"
+                                            : look == LOOK_MUTED   ? "Muted"
+                                            : look == LOOK_LIVE    ? "Live"
                                                                    : "Not sent");
-    ui_chip_set(&k->chip, c, text, look == LOOK_SENDING ? TK.text : c);
+    ui_chip_set(&k->chip, c, text, look == LOOK_SENDING ? TK.text : live ? TK.text2 : c);
     ui_pulse(k->chip.dot, look == LOOK_SENDING, 300);
     // As wide as the text, but never wider than the key (a long reason ends in "...").
     int tw = (int)lv_text_get_width(text, strlen(text), FT.caption, 0) + 1;
@@ -112,7 +126,7 @@ static void key_feedback(int i)
     lv_obj_set_width(k->chip.text, tw < max_w ? tw : max_w > 40 ? max_w : 40);
     // Sent / started: the key's lip turns green for a moment; not sent or failed: red.
     lv_obj_set_style_border_color(k->key, UI_HEX(good ? TK.ok
-                                                 : bad                             ? TK.hot
+                                                 : bad || muted                    ? TK.hot
                                                  : ui_mix(k->color, TK.surface, TK.dark ? 30 : 45)),
                                   0);
 }

@@ -5,7 +5,8 @@ host = "bureau.local"   # or the board's IP address
 # tls_port = 443        # the board's HTTPS port, used once `bureau pair` has saved its certificate
 
 # Up to 16 buttons on the board's shortcuts page.
-# kind: url | app | keys | command | lock
+# kind: url | app | keys | command | lock | mic (mutes the microphone in Windows itself,
+# whatever program uses it; the key is marked while it is muted)
 [[shortcuts]]
 id = "github"
 label = "GitHub"
@@ -23,9 +24,8 @@ icon = "terminal"
 [[shortcuts]]
 id = "mute"
 label = "Mic mute"
-kind = "keys"
-target = "ctrl+shift+m"
-icon = "mic_off"
+kind = "mic"
+icon = "mic"
 
 [[shortcuts]]
 id = "lock"
@@ -144,6 +144,15 @@ icon = "lock"
 # [[sites]]
 # name = "Client A"
 # url = "https://example.com"
+
+# The Internet view of the System page (off by default): latency, lost connections, the last
+# drop, the data this computer used today and this month, and a speed test. Turning this on opens
+# a connection to 1.1.1.1 (8.8.8.8 when that fails) every 5 seconds and sends nothing over it.
+# The speed test runs only when you tap it: it moves up to 40 MB to and from
+# speed.cloudflare.com.
+#
+# [internet]
+# enabled = true
 
 # Where `bureau check-update` (board firmware) and `bureau self-update` (this program) look for
 # new versions. The default is this project's releases.

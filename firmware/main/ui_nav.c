@@ -3,6 +3,7 @@
 // and left / right swipes between the dock's apps.
 #include <string.h>
 
+#include "shopping.h"
 #include "ui_internal.h"
 #include "ui_setup.h"
 
@@ -25,7 +26,7 @@ static lv_obj_t *s_root[UI_TAB_COUNT], *s_title[UI_TAB_COUNT], *s_actions[UI_TAB
 static lv_obj_t *s_dock, *s_dock_btn[DOCK_APPS + 2], *s_dock_badge[DOCK_APPS + 2], *s_dock_icon[DOCK_APPS + 2];
 static lv_obj_t *s_dock_playing;  // a small dot under Music's button while something plays
 static int s_dock_tab[DOCK_APPS + 2];  // tab per dock button; -1 = "All apps"
-static lv_obj_t *s_sheet, *s_panel, *s_app[UI_TAB_COUNT], *s_app_badge[UI_TAB_COUNT];
+static lv_obj_t *s_sheet, *s_panel, *s_app[UI_TAB_COUNT], *s_app_badge[UI_TAB_COUNT], *s_app_line[UI_TAB_COUNT];
 static int s_tab;
 static bool s_sheet_open;
 static bool s_ready[UI_TAB_COUNT];  // built (and done building): it gets `event` calls
@@ -85,6 +86,7 @@ const char *ui_tab_name(int tab)
 int ui_nav_tab(void) { return s_tab; }
 
 static void dock_media(void);
+static void sheet_lines(void);
 
 void ui_nav_broadcast(int ev)
 {
@@ -95,6 +97,8 @@ void ui_nav_broadcast(int ev)
     ui_ambient_event(ev);
     ui_setup_event(ev);
     ui_selftest_event(ev);
+    ui_needs_you_event(ev);
+    if (s_sheet_open && ev != UI_EV_ACCENT && ev != UI_EV_ART && ev != UI_EV_DESTROY) sheet_lines();
     if (ev == UI_EV_MEDIA || ev == UI_EV_ACCENT) dock_media();
     if (ev == UI_EV_DESTROY) {
         // Every object is about to go: no page gets events until it is built again.
@@ -321,10 +325,10 @@ static void dock_media(void)
 // ---- "All apps" sheet ----------------------------------------------------------------------
 #define SHEET_Y   96
 #define APP_W     136  // widest an app gets; narrower when a row needs a sixth column
-#define APP_H     124
-#define APP_ICON  72
+#define APP_H     130
+#define APP_ICON  64
 #define APPS_X    UI_SP_XXL  // the grid's side margin
-#define APPS_Y    92         // the grid's top, under the title
+#define APPS_Y    84         // the grid's top, under the title
 // Rows that fit in the visible part of the panel.
 #define APP_ROWS  ((UI_SCREEN_H - SHEET_Y - APPS_Y - UI_SP_L + UI_SP_S) / (APP_H + UI_SP_S))
 // Every app at once still gets a column wide enough for its icon.
@@ -385,7 +389,12 @@ static void sheet_build(lv_obj_t *scr)
         lv_obj_set_width(l, lv_pct(100));
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-        lv_obj_set_pos(l, 0, APP_ICON + 16);
+        lv_obj_set_pos(l, 0, APP_ICON + 12);
+        // What it would say if you opened it ("7 to buy"), filled in while the sheet is open.
+        s_app_line[tab] = ui_label(item, FT.caption, TK.text2, "");
+        ui_one_line(s_app_line[tab], lv_pct(100));
+        lv_obj_set_style_text_align(s_app_line[tab], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(s_app_line[tab], 0, APP_ICON + 12 + lv_font_get_line_height(FT.label));
         s_app[tab] = item;
     }
 }
@@ -415,10 +424,26 @@ static void sheet_refresh(void)
     }
 }
 
+// Each app's line, from what the board knows now; blank when it has nothing to say.
+static void sheet_lines(void)
+{
+    if (!s_sheet) return;
+    int to_buy = 0;
+    for (int i = 0; i < shopping_count(); i++) to_buy += !shopping_item(i)->done;
+    for (int tab = 1; tab < UI_TAB_COUNT; tab++) {
+        if (!ui_tab_available(tab)) continue;
+        char buf[UI_TITLE_LEN];
+        bool warn = ui_app_line(tab, to_buy, buf, sizeof(buf)) && !ui_dnd_active();
+        if (strcmp(lv_label_get_text(s_app_line[tab]), buf) != 0) lv_label_set_text(s_app_line[tab], buf);
+        ui_text_color(s_app_line[tab], warn ? TK.hot : TK.text2);
+    }
+}
+
 void ui_nav_launcher(bool open)
 {
     if (!s_sheet || open == s_sheet_open) return;
     s_sheet_open = open;
+    if (open) sheet_lines();
     ui_show(s_sheet, open);
     lv_anim_delete(s_panel, ui_anim_translate_y_cb);
     lv_obj_set_style_translate_y(s_panel, 0, 0);

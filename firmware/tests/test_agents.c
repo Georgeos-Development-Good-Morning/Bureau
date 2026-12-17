@@ -369,6 +369,107 @@ static void test_attention(void)
     CHECK(ui_attention_text(&tab) == NULL);
 }
 
+// ---- "All apps" -------------------------------------------------------------------------------
+static char s_line[UI_TITLE_LEN];
+static bool line(int tab) { return ui_app_line(tab, 0, s_line, sizeof(s_line)); }
+#define LINE(tab, problem, text) do { CHECK(line(tab) == (problem)); if (strcmp(s_line, text) != 0) fprintf(stderr, "\"%s\"\n", s_line); CHECK(strcmp(s_line, text) == 0); } while (0)
+
+static void test_app_lines(void)
+{
+    reset();
+    // Nothing known yet: nothing said.
+    static const int PC[] = {UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_LIGHTS, UI_TAB_TRANSIT, UI_TAB_AGENDA,
+                             UI_TAB_GITHUB, UI_TAB_CLAUDE, UI_TAB_WEATHER, UI_TAB_SETTINGS};
+    for (unsigned i = 0; i < sizeof(PC) / sizeof(PC[0]); i++) LINE(PC[i], false, "");
+
+    // What lives on the board.
+    LINE(UI_TAB_SHOPPING, false, "Nothing to buy");
+    ui_app_line(UI_TAB_SHOPPING, 7, s_line, sizeof(s_line));
+    CHECK(strcmp(s_line, "7 to buy") == 0);
+    g_ui.weather.valid = true;
+    g_ui.weather.temp = -3.4f;
+    g_ui.weather.code = 73;
+    LINE(UI_TAB_WEATHER, false, "-3° Snow");
+    g_ui.weather.code = -1;
+    LINE(UI_TAB_WEATHER, false, "-3°");
+
+    g_ui.have_stats = true;
+    g_ui.stats.cpu_load = 23.4f;
+    LINE(UI_TAB_SYSTEM, false, "CPU 23 %");
+    g_ui.stats.cpu_load = -1;
+    LINE(UI_TAB_SYSTEM, false, "");
+    g_ui.caps = CAP_INTERNET;
+    LINE(UI_TAB_SYSTEM, false, "");  // announced, nothing sent: not "no internet"
+    g_ui.internet_tick = 1;
+    LINE(UI_TAB_SYSTEM, true, "No internet");
+
+    g_ui.media.has_track = true;
+    snprintf(g_ui.media.title, sizeof(g_ui.media.title), "Wait");
+    LINE(UI_TAB_MUSIC, false, "Paused");
+    g_ui.media.playing = true;
+    LINE(UI_TAB_MUSIC, false, "Wait");
+
+    g_ui.n_shortcuts = 1;
+    g_ui.mic = UI_MIC_MUTED;
+    LINE(UI_TAB_SHORTCUTS, false, "");
+    g_ui.shortcuts[0].shows_mic = true;
+    LINE(UI_TAB_SHORTCUTS, false, "Mic muted");
+
+    g_ui.n_lights = 3;
+    g_ui.lights[0].on = g_ui.lights[1].on = 0;
+    g_ui.lights[2].on = -1;
+    LINE(UI_TAB_LIGHTS, false, "");  // the one nobody can read might be on
+    g_ui.lights[2].scene = true;
+    LINE(UI_TAB_LIGHTS, false, "All off");
+    g_ui.lights[0].on = 1;
+    LINE(UI_TAB_LIGHTS, false, "1 on");
+
+    g_ui.transit.n_lines = 1;
+    g_ui.transit.lines[0].status = UI_LINE_UNKNOWN;
+    LINE(UI_TAB_TRANSIT, false, "");
+    g_ui.transit.lines[0].status = UI_LINE_NORMAL;
+    LINE(UI_TAB_TRANSIT, false, "Normal service");
+    g_ui.transit.lines[0].status = UI_LINE_ALERT;
+    LINE(UI_TAB_TRANSIT, true, "Disruption");
+
+    g_ui.n_countdowns = 1;
+    static const struct { int days; const char *text; } DAYS[] = {{-1, ""}, {0, "Today"}, {1, "Tomorrow"}, {12, "In 12 days"}};
+    for (int i = 0; i < 4; i++) {
+        g_ui.countdowns[0].days = DAYS[i].days;
+        LINE(UI_TAB_AGENDA, false, DAYS[i].text);
+    }
+    g_ui.n_sites = 1;
+    g_ui.sites[0].state = UI_SITE_DOWN;
+    LINE(UI_TAB_AGENDA, true, "1 down");
+
+    g_ui.github.prs = 3;
+    LINE(UI_TAB_GITHUB, false, "3 open PRs");
+    g_ui.github.n_repos = 1;
+    g_ui.github.repos[0].ci_main = UI_CI_UNKNOWN;
+    g_ui.github.repos[0].prs_need_you = -1;
+    LINE(UI_TAB_GITHUB, false, "");
+    g_ui.github.repos[0].ci_main = UI_CI_SUCCESS;
+    LINE(UI_TAB_GITHUB, false, "CI passing");
+    g_ui.github.repos[0].prs_need_you = 1;
+    LINE(UI_TAB_GITHUB, false, "1 PR for you");
+    g_ui.github.repos[0].ci_main = UI_CI_FAILURE;
+    LINE(UI_TAB_GITHUB, true, "CI failing");
+
+    g_ui.claude.n_sessions = 2;
+    g_ui.claude.sessions[0].state = g_ui.claude.sessions[1].state = UI_CLAUDE_WORKING;
+    LINE(UI_TAB_CLAUDE, false, "2 working");
+    g_ui.claude.sessions[0].state = UI_CLAUDE_INPUT;
+    g_ui.claude.sessions[1].state = UI_CLAUDE_DONE;
+    LINE(UI_TAB_CLAUDE, false, "Your turn");
+    g_ui.claude.sessions[1].state = UI_CLAUDE_QUESTION;
+    LINE(UI_TAB_CLAUDE, true, "Needs you");
+
+    // The computer is away: only what the board knows itself.
+    g_ui.online = false;
+    for (int i = 0; i < 8; i++) LINE(PC[i], false, "");
+    LINE(UI_TAB_WEATHER, false, "-3°");
+}
+
 int main(void)
 {
     test_text();
@@ -376,6 +477,7 @@ int main(void)
     test_ages_never_come_round();
     test_alert_once_per_blocked_session();
     test_attention();
+    test_app_lines();
     printf("agents and text tests passed (%d checks)\n", checks);
     return 0;
 }

@@ -378,6 +378,7 @@ uint32_t hub_parse_caps(const cJSON *arr)
         {"shortcuts", CAP_SHORTCUTS}, {"claude", CAP_CLAUDE}, {"transit", CAP_TRANSIT},
         {"github", CAP_GITHUB}, {"lights", CAP_LIGHTS},
         {"countdowns", CAP_COUNTDOWNS}, {"uptime", CAP_UPTIME}, {"media.lyrics", CAP_LYRICS},
+        {"display", CAP_DISPLAY}, {"internet", CAP_INTERNET},
     };
     uint32_t caps = 0;
     if (!cJSON_IsArray(arr)) return 0;
@@ -438,6 +439,14 @@ void hub_parse_media(const cJSON *data, ui_media_t *m, char *title, char *artist
     m->can_volume = cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(data, "can_volume"));
     const cJSON *vol = cJSON_GetObjectItemCaseSensitive(data, "volume");
     m->volume = cJSON_IsNumber(vol) && isfinite(vol->valuedouble) ? (int)(clamp_num(vol, 0, 0, 100) + 0.5) : -1;
+    const cJSON *shuffle = cJSON_GetObjectItemCaseSensitive(data, "shuffle");
+    m->shuffle = cJSON_IsBool(shuffle) ? cJSON_IsTrue(shuffle) : -1;
+    const char *repeat = str_of(data, "repeat");
+    m->repeat = !repeat                       ? -1
+                : strcmp(repeat, "off") == 0 ? UI_REPEAT_OFF
+                : strcmp(repeat, "all") == 0 ? UI_REPEAT_ALL
+                : strcmp(repeat, "one") == 0 ? UI_REPEAT_ONE
+                                             : -1;
 }
 
 void hub_parse_lyrics(const cJSON *data, ui_lyrics_t *l, char *line, char *next)
@@ -768,9 +777,60 @@ int hub_parse_shortcuts(const cJSON *data, ui_shortcut_t *items)
         const char *id = str_of(item, "id"), *label = str_of(item, "label");
         if (!id_copy(items[n].id, UI_ID_LEN, id)) continue;  // as for a light
         hub_utf8_copy(items[n].label, UI_LABEL_LEN, label ? label : id);
+        const char *shows = str_of(item, "shows");
+        items[n].shows_mic = shows && strcmp(shows, "mic") == 0;
         n++;
     }
     return n;
+}
+
+int hub_parse_mic(const cJSON *data)
+{
+    const cJSON *muted = cJSON_GetObjectItemCaseSensitive(data, "muted");
+    return !cJSON_IsBool(muted) ? UI_MIC_UNKNOWN : cJSON_IsTrue(muted) ? UI_MIC_MUTED : UI_MIC_LIVE;
+}
+
+bool hub_parse_display(const cJSON *data, bool *on)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(data, "on");
+    *on = cJSON_IsTrue(v);
+    return cJSON_IsBool(v);
+}
+
+void hub_parse_internet(const cJSON *data, ui_internet_t *n)
+{
+    memset(n, 0, sizeof(*n));
+    const cJSON *online = cJSON_GetObjectItemCaseSensitive(data, "online");
+    n->online = cJSON_IsBool(online) ? cJSON_IsTrue(online) : -1;
+    float latency = num_or(data, "latency_ms", -1, 0, 60000);
+    n->latency_ms = latency < 0 ? -1 : (int)(latency + 0.5f);
+    n->jitter_ms = num_or(data, "jitter_ms", -1, 0, 60000);
+    n->loss_pct = num_or(data, "loss_pct", -1, 0, 100);
+    n->since_s = int_or(data, "since_s", -1, 0, BIG);
+    const cJSON *hist = cJSON_GetObjectItemCaseSensitive(data, "hist"), *item;
+    if (cJSON_IsArray(hist)) {
+        cJSON_ArrayForEach(item, hist) {
+            if (n->n_hist >= UI_NET_SAMPLES) break;
+            n->hist[n->n_hist++] = (int16_t)clamp_num(item, -1, 0, 30000);  // null: no answer
+        }
+    }
+    const cJSON *drop = cJSON_GetObjectItemCaseSensitive(data, "last_drop");
+    n->drop_ago_s = int_or(drop, "ago_s", -1, 0, BIG);
+    n->drop_for_s = int_or(drop, "for_s", -1, 0, BIG);
+    n->has_drop = n->drop_ago_s >= 0;
+    n->today_mb = num_or(data, "today_mb", -1, 0, 1e12f);
+    n->month_mb = num_or(data, "month_mb", -1, 0, 1e12f);
+    const cJSON *speed = cJSON_GetObjectItemCaseSensitive(data, "speed");
+    n->down_mbps = num_or(speed, "down_mbps", -1, 0, 1e6f);
+    n->up_mbps = num_or(speed, "up_mbps", -1, 0, 1e6f);
+    n->ping_ms = num_or(speed, "ping_ms", -1, 0, 60000);
+    n->speed_age_s = int_or(speed, "age_s", -1, 0, BIG);
+    n->has_speed = n->down_mbps >= 0 || n->up_mbps >= 0;
+    const char *test = str_of(data, "test");
+    n->test = !test                           ? UI_NET_TEST_NONE
+              : strcmp(test, "running") == 0 ? UI_NET_TEST_RUNNING
+              : strcmp(test, "failed") == 0  ? UI_NET_TEST_FAILED
+                                             : UI_NET_TEST_NONE;
 }
 
 // One usage window: {"pct": 42, "resets_in_s": 7200}. Without a usable pct it stays unknown.
@@ -878,6 +938,7 @@ bool hub_parse_action_result(const cJSON *data, ui_action_result_t *r)
     else if (strcmp(kind, "media") == 0) r->kind = UI_ACT_MEDIA;
     else if (strcmp(kind, "agent") == 0) r->kind = UI_ACT_AGENT;
     else if (strcmp(kind, "github") == 0) r->kind = UI_ACT_GITHUB;
+    else if (strcmp(kind, "internet") == 0) r->kind = UI_ACT_INTERNET;
     else return false;  // a kind from a newer companion
     // An id longer than the buffer could only match by accident once cut: drop it.
     if (strlen(id) >= sizeof(r->id)) {

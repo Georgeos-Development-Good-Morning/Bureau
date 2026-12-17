@@ -6,13 +6,14 @@
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-use bureau_core::actions::{ActionError, MediaCommand};
+use bureau_core::actions::{ActionError, MediaCommand, Repeat};
 use windows::Foundation::IAsyncOperation;
 use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session,
     GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
+use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Storage::Streams::DataReader;
 use windows::core::Interface;
 
@@ -71,6 +72,34 @@ impl WindowsMedia {
                 }
                 None
             }
+        }
+    }
+}
+
+/// Windows' word for what repeats; None for one this program doesn't know.
+fn repeat_of(mode: MediaPlaybackAutoRepeatMode) -> Option<Repeat> {
+    match mode {
+        MediaPlaybackAutoRepeatMode::None => Some(Repeat::Off),
+        MediaPlaybackAutoRepeatMode::List => Some(Repeat::All),
+        MediaPlaybackAutoRepeatMode::Track => Some(Repeat::One),
+        _ => None,
+    }
+}
+
+impl WindowsMedia {
+    /// Asks the current player for a change and waits for its word.
+    fn change(
+        &self,
+        ask: impl FnOnce(&Session) -> windows::core::Result<IAsyncOperation<bool>>,
+    ) -> Result<(), ActionError> {
+        let deadline = Instant::now() + ANSWER_TIME;
+        let s = self
+            .session(deadline)
+            .ok_or(ActionError::new("no player"))?;
+        match ask(&s).and_then(|a| wait_until(&a, deadline)) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(ActionError::new("player refused")),
+            Err(e) => Err(ActionError::new(refusal(&e))),
         }
     }
 }
@@ -147,6 +176,19 @@ impl MediaProvider for WindowsMedia {
                         .and_then(|c| c.IsPlaybackPositionEnabled())
                         .unwrap_or(false),
                 ),
+                shuffle: info
+                    .Controls()
+                    .and_then(|c| c.IsShuffleEnabled())
+                    .unwrap_or(false)
+                    .then(|| info.IsShuffleActive().and_then(|v| v.Value()).ok())
+                    .flatten(),
+                repeat: info
+                    .Controls()
+                    .and_then(|c| c.IsRepeatEnabled())
+                    .unwrap_or(false)
+                    .then(|| info.AutoRepeatMode().and_then(|v| v.Value()).ok())
+                    .flatten()
+                    .and_then(repeat_of),
                 ..NowPlaying::default()
             })
         };
@@ -164,22 +206,25 @@ impl MediaProvider for WindowsMedia {
     }
 
     fn control(&self, command: MediaCommand) -> Result<(), ActionError> {
-        let deadline = Instant::now() + ANSWER_TIME;
-        let s = self
-            .session(deadline)
-            .ok_or(ActionError::new("no player"))?;
-        let taken = match command {
+        self.change(|s| match command {
             MediaCommand::PlayPause => s.TryTogglePlayPauseAsync(),
             MediaCommand::Next => s.TrySkipNextAsync(),
             MediaCommand::Prev => s.TrySkipPreviousAsync(),
-        }
-        .and_then(|a| wait_until(&a, deadline))
-        .map_err(|e| ActionError::new(refusal(&e)))?;
-        if taken {
-            Ok(())
-        } else {
-            Err(ActionError::new("player refused"))
-        }
+        })
+    }
+
+    fn set_shuffle(&self, on: bool) -> Result<(), ActionError> {
+        self.change(|s| s.TryChangeShuffleActiveAsync(on))
+    }
+
+    fn set_repeat(&self, repeat: Repeat) -> Result<(), ActionError> {
+        self.change(|s| {
+            s.TryChangeAutoRepeatModeAsync(match repeat {
+                Repeat::Off => MediaPlaybackAutoRepeatMode::None,
+                Repeat::All => MediaPlaybackAutoRepeatMode::List,
+                Repeat::One => MediaPlaybackAutoRepeatMode::Track,
+            })
+        })
     }
 
     fn seek(&self, to: u32) -> Result<(), ActionError> {

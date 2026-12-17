@@ -22,7 +22,9 @@ use bureau_providers::dispatch::Router;
 use bureau_providers::handler::CompanionHandler;
 use bureau_providers::integration::claude::ClaudeIntegration;
 use bureau_providers::integration::countdowns::CountdownsIntegration;
+use bureau_providers::integration::display::DisplayIntegration;
 use bureau_providers::integration::github::GithubIntegration;
+use bureau_providers::integration::internet::InternetIntegration;
 use bureau_providers::integration::lights::LightsIntegration;
 use bureau_providers::integration::media::MediaIntegration;
 use bureau_providers::integration::shortcuts::ShortcutsIntegration;
@@ -30,6 +32,7 @@ use bureau_providers::integration::stats::StatsIntegration;
 use bureau_providers::integration::transit::TransitIntegration;
 use bureau_providers::integration::uptime::UptimeIntegration;
 use bureau_providers::integration::{Integration, Internet, Os, Outside, Report};
+use bureau_providers::internet::Reach;
 use bureau_providers::lights::Lights;
 use bureau_providers::uptime::Probe;
 use bureau_providers::web::{Clock, SystemClock, WebGet};
@@ -81,7 +84,8 @@ impl Assembly {
                 let web: Arc<dyn WebGet> = Arc::new(crate::calendar_http::HttpCalendar::new()?);
                 Ok((web, clock()))
             })
-            .with_probe(|| Ok(Arc::new(crate::uptime_http::HttpProbe::new()?) as Arc<dyn Probe>));
+            .with_probe(|| Ok(Arc::new(crate::uptime_http::HttpProbe::new()?) as Arc<dyn Probe>))
+            .with_reach(|| Ok(Arc::new(crate::reach_tcp::TcpReach) as Arc<dyn Reach>));
         let outside = Outside {
             dir,
             secret: &secret,
@@ -109,7 +113,9 @@ impl Assembly {
             boxed(GithubIntegration::open(cfg, outside)),
             boxed(CountdownsIntegration::open(cfg, outside)),
             boxed(UptimeIntegration::open(cfg, outside)),
+            boxed(InternetIntegration::open(cfg, outside)),
             boxed(ShortcutsIntegration::open(cfg, outside)),
+            boxed(DisplayIntegration::open(cfg, outside)),
         ];
         let (reports, integrations): (Vec<Report>, Vec<_>) = opened.into_iter().unzip();
         let integrations: Vec<Box<dyn Integration>> = integrations.into_iter().flatten().collect();
@@ -200,7 +206,9 @@ pub fn reports(cfg: &Config, outside: &Outside) -> Vec<Report> {
         GithubIntegration::report(cfg, outside),
         CountdownsIntegration::report(cfg, outside),
         UptimeIntegration::report(cfg, outside),
+        InternetIntegration::report(cfg, outside),
         ShortcutsIntegration::report(cfg, outside),
+        DisplayIntegration::report(cfg, outside),
     ]
 }
 

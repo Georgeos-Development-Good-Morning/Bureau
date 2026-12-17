@@ -181,7 +181,7 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         "bureau-runtime/src/github_http.rs",
         &[("HttpExchange", 4), ("Policy::custom(", 2)],
     ),
-    // The Transit app, STM, LRCLIB, Govee and GitHub's API (`web_http.rs`): `Policy::none()`, no
+    // The Transit app, STM, LRCLIB, Govee, Cloudflare's speed test and GitHub's API (`web_http.rs`): `Policy::none()`, no
     // redirect followed (the key is in a header). Its addresses are fixed to the services' hosts
     // (`HttpWeb::permitted`).
     (

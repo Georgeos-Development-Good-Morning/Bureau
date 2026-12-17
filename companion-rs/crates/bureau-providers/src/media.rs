@@ -3,7 +3,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use bureau_core::actions::{ActionError, MediaCommand};
+use bureau_core::actions::{ActionError, MediaCommand, Repeat};
 use bureau_core::art;
 use bureau_core::board_slots;
 use bureau_core::cover::{Cover, CoverSignal};
@@ -62,6 +62,9 @@ pub struct NowPlaying {
     pub can_seek: Option<bool>,
     pub can_volume: Option<bool>,
     pub volume: Option<i64>,
+    /// Only set where the player lets it be changed (a web page or a radio doesn't).
+    pub shuffle: Option<bool>,
+    pub repeat: Option<Repeat>,
 }
 
 impl NowPlaying {
@@ -100,6 +103,12 @@ impl NowPlaying {
         if self.can_seek == Some(true) && self.duration_s.is_some_and(|d| d != 0) {
             out.insert("can_seek".into(), true.into());
         }
+        if let Some(shuffle) = self.shuffle {
+            out.insert("shuffle".into(), shuffle.into());
+        }
+        if let Some(repeat) = self.repeat {
+            out.insert("repeat".into(), repeat.as_str().into());
+        }
         out.extend(sound);
         out
     }
@@ -120,7 +129,36 @@ impl NowPlaying {
             can_seek: b("can_seek"),
             can_volume: b("can_volume"),
             volume: n("volume"),
+            shuffle: b("shuffle"),
+            repeat: match v.get("repeat").and_then(Value::as_str) {
+                Some("off") => Some(Repeat::Off),
+                Some("all") => Some(Repeat::All),
+                Some("one") => Some(Repeat::One),
+                _ => None,
+            },
         }
+    }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+
+    #[test]
+    fn shuffle_and_repeat_are_sent_only_with_a_track_whose_player_has_them() {
+        let mut np = NowPlaying {
+            playing: true,
+            title: Some("T".into()),
+            ..NowPlaying::default()
+        };
+        assert!(!np.to_payload().contains_key("shuffle"));
+        np.shuffle = Some(false);
+        np.repeat = Some(Repeat::One);
+        assert_eq!(np.to_payload()["shuffle"], false);
+        assert_eq!(np.to_payload()["repeat"], "one");
+        np.playing = false;
+        np.title = None;
+        assert!(!np.to_payload().contains_key("repeat"), "no track");
     }
 }
 
@@ -144,6 +182,12 @@ pub trait MediaProvider: Send + Sync + 'static {
     }
     /// Set the system output volume, 0-100.
     fn set_volume(&self, _percent: u32) -> Result<(), ActionError> {
+        Err(ActionError::new("not supported"))
+    }
+    fn set_shuffle(&self, _on: bool) -> Result<(), ActionError> {
+        Err(ActionError::new("not supported"))
+    }
+    fn set_repeat(&self, _repeat: Repeat) -> Result<(), ActionError> {
         Err(ActionError::new("not supported"))
     }
     /// The current track's cover as an image file (JPEG, PNG...), if the OS offers one.

@@ -62,6 +62,11 @@
 #   BUREAU_SEEK=1            the player can seek       BUREAU_VOLUME=62   the computer's volume
 #   BUREAU_ACCENT=E0603A     the track's artwork accent (RRGGBB; 0: none)
 #   BUREAU_ART=0|352         no album cover / a 352 x 352 one (default 200)
+#   BUREAU_MEDIA=name        protocol/fixtures/media/<name>.json (spotify: shuffle and repeat)
+#   BUREAU_SHUFFLE=0|1  BUREAU_REPEAT=off|all|one   the player offers them, in that state
+#   BUREAU_MICKEY=muted|live|unknown   a key that mutes the microphone, and the microphone's state
+#   BUREAU_INTERNET=name     announces `internet` and sends protocol/fixtures/internet/<name>.json
+#                            (wait: nothing sent yet). On System, tap the switch: BUREAU_SEQ=tap:X:32
 #   BUREAU_NEXT=1            with watch: a new track after 2 s (BUREAU_NEXT_ACCENT), paused at 5 s
 #   BUREAU_AGENDA=long|nodate|none   three events today and tomorrow with very long titles / two
 #                            events without their date / no events
@@ -107,7 +112,8 @@
 #                            tap:x:y, tapq:x:y (no wait), wait:s, ms:N, lit (the TV strip
 #                            turns on, image mid warm-up), focus:N (a focus session), colors:N
 #                            (light N's colour sheet), shows:RRGGBB / white:K (the first light
-#                            reports that colour / white). Prints every page's object count.
+#                            reports that colour / white), send:type:name (protocol/fixtures/<type>/<name>.json, no wait).
+#                            Prints every page's object count.
 
 # Every page x every state.
 home-all                             all      home
@@ -560,7 +566,7 @@ board-7-selftest                     all      selftest             BUREAU_CAPS=7
 board-7-selftest-touch               all      selftest             BUREAU_CAPS=7 BUREAU_BATTERY=57,charging BUREAU_PRESS=150,250
 board-7-selftest-backlight           all      selftest             BUREAU_CAPS=7 BUREAU_TAP=710,298 BUREAU_WAIT=1
 board-7-selftest-seq                 all      selftest             BUREAU_CAPS=7 BUREAU_SEQ=tap:710:298,frost,midnight,tap:40:32,wait:3
-board-7-claude                       all      home                 BUREAU_CAPS=7 BUREAU_CLAUDE=permission
+board-7-claude                       all      home                 BUREAU_CAPS=7 BUREAU_CLAUDE=permission BUREAU_OFF=34
 board-7-home                         all      home                 BUREAU_CAPS=7
 board-all-settings-display           all      settings-display     BUREAU_CAPS=all BUREAU_SCROLL=9999
 board-all-settings-about             all      settings-about       BUREAU_CAPS=all BUREAU_SCROLL=9999
@@ -568,7 +574,7 @@ board-all-selftest                   all      selftest             BUREAU_CAPS=a
 board-all-selftest-touch             all      selftest             BUREAU_CAPS=all BUREAU_BATTERY=57,charging BUREAU_PRESS=150,250
 board-all-selftest-backlight         all      selftest             BUREAU_CAPS=all BUREAU_TAP=710,298 BUREAU_WAIT=1
 board-all-selftest-seq               all      selftest             BUREAU_CAPS=all BUREAU_SEQ=tap:710:298,frost,midnight,tap:40:32,wait:3
-board-all-claude                     all      home                 BUREAU_CAPS=all BUREAU_CLAUDE=permission
+board-all-claude                     all      home                 BUREAU_CAPS=all BUREAU_CLAUDE=permission BUREAU_OFF=34
 board-all-home                       all      home                 BUREAU_CAPS=all
 board-all-sound                      all      settings-sound       BUREAU_CAPS=all BUREAU_SCROLL=9999 BUREAU_TAP=690,366
 board-all-sound-off                  all      settings-sound       BUREAU_CAPS=all BUREAU_OFF=26 BUREAU_DRAG=640,190,520,190
@@ -585,9 +591,61 @@ seq-tour                             all      home                 BUREAU_SEQ=mu
 seq-every-page                       all      home                 BUREAU_SEQ=system,music,shortcuts,lights,shopping,transit,agenda,github,claude,weather,settings,home
 seq-apps-close                       all      home                 BUREAU_SEQ=apps,close,frost,apps
 seq-offline-online                   all      music                BUREAU_SEQ=off,wait:5,on
-seq-evict-all                        all      home                 BUREAU_CLAUDE=mixed BUREAU_SEQ=system,music,shortcuts,lights,shopping,transit,agenda,github,claude,weather,settings,home,wait:720
+seq-evict-all                        all      home                 BUREAU_CLAUDE=mixed BUREAU_OFF=34 BUREAU_SEQ=system,music,shortcuts,lights,shopping,transit,agenda,github,claude,weather,settings,home,wait:720
 seq-evict-lights                     all      home                 BUREAU_SEQ=lights,home,wait:700,off,wait:3,on,lights
 seq-evict-claude                     all      home                 BUREAU_CLAUDE=mixed BUREAU_SEQ=claude,home,wait:700,off,wait:3,on,claude
 seq-evict-settings                   all      settings-display     BUREAU_SEQ=home,wait:700,settings
 seq-focus                            all      home                 BUREAU_SEQ=focus:25,wait:2
 seq-claude-theme                     all      claude               BUREAU_CLAUDE=mixed BUREAU_SEQ=aurora,off,on,midnight
+
+# Music: shuffle and repeat beside the buttons, when the player offers them.
+music-modes                          all      music                BUREAU_MEDIA=spotify BUREAU_SEEK=1 BUREAU_VOLUME=62
+music-modes-frost                    all      music                BUREAU_MEDIA=spotify BUREAU_VOLUME=62 BUREAU_THEME=frost
+music-modes-aurora                   all      music                BUREAU_MEDIA=spotify BUREAU_VOLUME=62 BUREAU_THEME=aurora
+music-modes-one                      all      music                BUREAU_SHUFFLE=0 BUREAU_REPEAT=one
+music-modes-shuffle-only             all      music                BUREAU_SHUFFLE=1
+music-modes-pending                  all      music                BUREAU_SHUFFLE=0 BUREAU_REPEAT=off BUREAU_SEQ=tapq:448:396,ms:150
+music-modes-refused                  all      music                BUREAU_SHUFFLE=0 BUREAU_REPEAT=off BUREAU_TAP=448,396 BUREAU_RESULT=media,shuffle:on,0,not%20supported
+# A key that mutes the microphone, marked by what the computer has it as.
+mic-muted                            all      shortcuts            BUREAU_MICKEY=muted
+mic-muted-frost                      all      shortcuts            BUREAU_MICKEY=muted BUREAU_THEME=frost
+mic-muted-aurora                     all      shortcuts            BUREAU_MICKEY=muted BUREAU_THEME=aurora
+mic-live                             all      shortcuts            BUREAU_MICKEY=live
+mic-unknown                          all      shortcuts            BUREAU_MICKEY=unknown
+mic-muted-then-off                   all      shortcuts            BUREAU_MICKEY=muted BUREAU_SEQ=off,wait:3
+mic-muted-apps                       all      apps                 BUREAU_MICKEY=muted
+# System's Internet view, behind the switch in the header.
+internet-pc-view                     all      system               BUREAU_INTERNET=typical
+internet-pc-view-waiting             offline  system               BUREAU_INTERNET=wait
+internet-pc-view-stale               stale    system               BUREAU_INTERNET=typical
+internet-typical                     all      system               BUREAU_INTERNET=typical BUREAU_SEQ=tap:458:32
+internet-typical-frost               all      system               BUREAU_INTERNET=typical BUREAU_SEQ=tap:458:32 BUREAU_THEME=frost
+internet-typical-aurora              all      system               BUREAU_INTERNET=typical BUREAU_SEQ=tap:458:32 BUREAU_THEME=aurora
+internet-down                        all      system               BUREAU_INTERNET=offline BUREAU_SEQ=tap:458:32
+internet-first-sample                all      system               BUREAU_INTERNET=first-sample BUREAU_SEQ=tap:458:32
+internet-unknown                     all      system               BUREAU_INTERNET=unknown BUREAU_SEQ=tap:458:32
+internet-extreme                     all      system               BUREAU_INTERNET=extreme BUREAU_SEQ=tap:458:32
+internet-waiting                     all      system               BUREAU_INTERNET=wait BUREAU_SEQ=tap:458:32
+internet-pc-away                     all      system               BUREAU_INTERNET=typical BUREAU_SEQ=tap:458:32,off,wait:3
+internet-old                         all      system               BUREAU_INTERNET=typical BUREAU_SEQ=tap:458:32,wait:40
+internet-testing                     all      system               BUREAU_INTERNET=testing BUREAU_SEQ=tap:458:32
+internet-test-failed                 all      system               BUREAU_INTERNET=test-failed BUREAU_SEQ=tap:458:32
+internet-test-asked                  all      system               BUREAU_INTERNET=typical BUREAU_SEQ=tap:458:32,tap:90:430
+internet-test-refused                all      system               BUREAU_INTERNET=typical BUREAU_SEQ=tap:458:32,tap:90:430 BUREAU_RESULT=internet,speedtest,0,too%20soon
+internet-down-apps                   all      apps                 BUREAU_INTERNET=offline
+
+# "Needs you": the full-screen alert, and what closes it (setting 34 off: the toast instead).
+needs-you-extreme                    all      home                 BUREAU_CLAUDE=extreme
+needs-you-extreme-frost              all      home                 BUREAU_CLAUDE=extreme BUREAU_THEME=frost
+needs-you-question-aurora            all      home                 BUREAU_CLAUDE=question1 BUREAU_THEME=aurora
+needs-you-toast                      all      home                 BUREAU_CLAUDE=permission BUREAU_OFF=34
+needs-you-not-now                    all      home                 BUREAU_CLAUDE=permission BUREAU_TAP=268,412
+needs-you-open-agents                all      home                 BUREAU_CLAUDE=permission BUREAU_TAP=532,412
+needs-you-show                       all      home                 BUREAU_CLAUDE=extreme BUREAU_TAP=532,412 BUREAU_RESULT=agent,show:a0c4e9f1,1
+needs-you-too-early                  all      home                 BUREAU_CLAUDE=none BUREAU_SEQ=send:claude:permission,tapq:268:412,ms:500
+needs-you-answered                   all      home                 BUREAU_CLAUDE=permission BUREAU_SEQ=send:claude:working
+needs-you-next                       all      home                 BUREAU_CLAUDE=permission BUREAU_SEQ=send:claude:extreme,wait:1
+needs-you-over-sheet                 all      apps                 BUREAU_CLAUDE=none BUREAU_SEQ=send:claude:permission,wait:1
+needs-you-theme                      all      home                 BUREAU_CLAUDE=permission BUREAU_SEQ=frost
+needs-you-standby                    all      home                 BUREAU_CLAUDE=permission BUREAU_IDLE=1 BUREAU_WAIT=400
+settings-full-screen-alerts          all      settings-apps        BUREAU_CLAUDE=working BUREAU_SCROLL=9999

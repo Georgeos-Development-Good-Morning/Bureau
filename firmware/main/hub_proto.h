@@ -147,6 +147,12 @@ int hub_parse_sites(const struct cJSON *data, ui_site_t *sites);              //
 int hub_parse_shortcuts(const struct cJSON *data, ui_shortcut_t *items);      // UI_MAX_SHORTCUTS
 // Missing usage windows stay unknown (never 0 %); sessions with an unknown state are skipped.
 void hub_parse_claude(const struct cJSON *data, ui_claude_t *c);
+// `mic`: a UI_MIC_*; unknown unless `muted` is true or false.
+int hub_parse_mic(const struct cJSON *data);
+// `display`: false (nothing to store) unless `on` is true or false.
+bool hub_parse_display(const struct cJSON *data, bool *on);
+// `internet`: what is missing or not a number is unknown (-1), never 0.
+void hub_parse_internet(const struct cJSON *data, ui_internet_t *n);
 // `action_result`: false (and *r zeroed) without a string id, a boolean ok and a known kind.
 bool hub_parse_action_result(const struct cJSON *data, ui_action_result_t *r);
 

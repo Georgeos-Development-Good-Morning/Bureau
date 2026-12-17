@@ -8,7 +8,7 @@ use windows::Win32::NetworkManagement::IpHelper::{
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 
-use crate::net::{Counters, Iface, counted, net_rate};
+use crate::net::{ByteCounters, Counters, Iface, counted, net_rate};
 use crate::{Net, Stats, TryProvider};
 
 /// The interface table now.
@@ -40,6 +40,16 @@ fn interfaces() -> Result<Vec<Iface>, String> {
     // SAFETY: `table` came from GetIfTable2 and `rows` is no longer used.
     unsafe { FreeMibTable(table.cast_const().cast()) };
     Ok(list)
+}
+
+/// The counters of the interfaces that count, read whole (a millisecond): for what is asked every
+/// few seconds at most.
+pub struct WindowsCounters;
+
+impl ByteCounters for WindowsCounters {
+    fn read(&self) -> Option<Counters> {
+        interfaces().ok().map(|list| counted(&list))
+    }
 }
 
 /// The whole interface table costs about a millisecond (every adapter, virtual ones too); one

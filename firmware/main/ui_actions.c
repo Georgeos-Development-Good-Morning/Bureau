@@ -36,6 +36,10 @@ static const struct {
     // Opening a pull request: each answer is toasted; past the companion's 10 s limit, nothing comes.
     [UI_ACT_GITHUB] = {"github", 12000, {[ACT_DONE] = KEEP_MS, [ACT_REFUSED] = KEEP_MS, [ACT_TIMED_OUT] = KEEP_MS,
                                          [ACT_UNSENT] = KEEP_MS}, REPLACE_NONE, true},
+    // A speed test: the answer says it started (or why not); how it goes is in `internet`.
+    // "Started" is kept until the next of those messages (every 5 s) can say so.
+    [UI_ACT_INTERNET] = {"internet", 12000, {[ACT_DONE] = 6000, [ACT_REFUSED] = KEEP_MS, [ACT_TIMED_OUT] = KEEP_MS,
+                                             [ACT_UNSENT] = KEEP_MS}, REPLACE_KIND, true},
     // UI_ACT_LIGHT: no row (name NULL): the tap ledger's (ui_taps.h).
 };
 #define N_KINDS (int)(sizeof(RULE) / sizeof(RULE[0]))

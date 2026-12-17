@@ -1,0 +1,24 @@
+{
+  "v": 1,
+  "type": "internet",
+  "data": {
+    "online": true,
+    "latency_ms": 1999.9,
+    "jitter_ms": 888.8,
+    "loss_pct": 98.3,
+    "hist": [null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 9999, null, 1],
+    "since_s": 99999999,
+    "last_drop": {
+      "ago_s": 99999999,
+      "for_s": 9999999
+    },
+    "today_mb": 99999999.9,
+    "month_mb": 999999999.9,
+    "speed": {
+      "down_mbps": 99999.9,
+      "up_mbps": 99999.9,
+      "ping_ms": 4999.9,
+      "age_s": 99999999
+    }
+  }
+}

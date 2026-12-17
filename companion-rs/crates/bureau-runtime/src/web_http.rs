@@ -1,9 +1,10 @@
-//! The door to the Transit app, STM, the GitHub API, LRCLIB and Govee's developer API:
+//! The door to the Transit app, STM, the GitHub API, LRCLIB, Govee's developer API and
+//! Cloudflare's speed test:
 //! `bureau_providers::web::WebGet` over reqwest.
 //!
 //! One door is made for one service (`Service`): it answers for that service's host alone, and
 //! sends only the header that service takes (`apiKey` to Transit and STM, `Authorization` to
-//! GitHub, `Govee-API-Key` to Govee, none to LRCLIB), so a key made for one service can't be sent to another by
+//! GitHub, `Govee-API-Key` to Govee, none to LRCLIB or Cloudflare), so a key made for one service can't be sent to another by
 //! a mistake in the caller.
 //!
 //! These are on the internet, so the system's proxy is honoured (only the board is reached
@@ -43,6 +44,7 @@ impl HttpWeb {
             Service::Github => &["api.github.com"],
             Service::Lrclib => &["lrclib.net"],
             Service::Govee => &["openapi.api.govee.com"],
+            Service::Speedtest => &["speed.cloudflare.com"],
         }
     }
 
@@ -51,7 +53,7 @@ impl HttpWeb {
         match service {
             Service::Transit | Service::Stm => Some("apikey"),
             Service::Github => Some("authorization"),
-            Service::Lrclib => None,
+            Service::Lrclib | Service::Speedtest => None,
             Service::Govee => Some("govee-api-key"),
         }
     }
@@ -181,7 +183,7 @@ mod tests {
         );
     }
 
-    const SERVICES: [(Service, &[&str]); 5] = [
+    const SERVICES: [(Service, &[&str]); 6] = [
         (
             Service::Transit,
             &[
@@ -215,6 +217,13 @@ mod tests {
             &[
                 "https://openapi.api.govee.com/router/api/v1/device/scenes",
                 "https://openapi.api.govee.com/router/api/v1/device/control",
+            ],
+        ),
+        (
+            Service::Speedtest,
+            &[
+                "https://speed.cloudflare.com/__down?bytes=2000000",
+                "https://speed.cloudflare.com/__up",
             ],
         ),
     ];
@@ -341,6 +350,13 @@ mod tests {
             "https://openapi.api.govee.com.evil.example/x",
             &govee_key
         ));
+
+        // The speed test takes no credential, whosever it is.
+        let speed = "https://speed.cloudflare.com/__up";
+        assert!(ask(Service::Speedtest, speed, &[]));
+        for foreign in [&token, &key, &govee_key] {
+            assert!(!ask(Service::Speedtest, speed, foreign));
+        }
 
         // Headers that carry no credential are free.
         let plain = [("Accept", "a")];

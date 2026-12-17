@@ -1,5 +1,6 @@
 //! Integrations (GLOSSARY.md): one module per kind of thing the companion does for the board —
-//! stats, media (with lyrics), lights, Claude, transit, GitHub, countdowns, uptime, shortcuts.
+//! stats, media (with lyrics), lights, Claude, transit, GitHub, countdowns, uptime, internet,
+//! shortcuts, monitor.
 //!
 //! Each has the same small interface. `open` is given the typed config (the section readers of
 //! `bureau_core::config`) and what it needs from outside (`Outside`: the config folder, secrets
@@ -30,14 +31,19 @@ use bureau_core::protocol::Message;
 use bureau_core::secrets::Token;
 
 use crate::dispatch::ActionHandler;
+use crate::display::Display;
+use crate::internet::Reach;
 use crate::media::MediaProvider;
+use crate::net::ByteCounters;
 use crate::shortcut::{ShortcutRunner, UrlOpener};
 use crate::uptime::Probe;
 use crate::web::{Clock, Service, WebGet};
 
 pub mod claude;
 pub mod countdowns;
+pub mod display;
 pub mod github;
+pub mod internet;
 pub mod lights;
 pub mod media;
 pub mod shortcuts;
@@ -74,11 +80,12 @@ pub type Plumbing = Result<(Arc<dyn WebGet>, Arc<dyn Clock>), String>;
 
 /// The internet doors an integration may ask for, made only when one is wanted (a computer with
 /// no Transit settings never builds an HTTPS client). The real ones are bureau-runtime's
-/// (`web_http`, `calendar_http`, `uptime_http`); `offline()` refuses them all.
+/// (`web_http`, `calendar_http`, `uptime_http`, `reach_tcp`); `offline()` refuses them all.
 pub struct Internet<'a> {
     web: Box<dyn Fn(Service) -> Plumbing + 'a>,
     calendars: Box<dyn Fn() -> Plumbing + 'a>,
     probe: Box<dyn Fn() -> Result<Arc<dyn Probe>, String> + 'a>,
+    reach: Box<dyn Fn() -> Result<Arc<dyn Reach>, String> + 'a>,
 }
 
 impl<'a> Internet<'a> {
@@ -88,6 +95,7 @@ impl<'a> Internet<'a> {
             web: Box::new(|_| Err("offline".into())),
             calendars: Box::new(|| Err("offline".into())),
             probe: Box::new(|| Err("offline".into())),
+            reach: Box::new(|| Err("offline".into())),
         }
     }
 
@@ -109,6 +117,12 @@ impl<'a> Internet<'a> {
         self
     }
 
+    /// What opens the Internet view's sample connections.
+    pub fn with_reach(mut self, reach: impl Fn() -> Result<Arc<dyn Reach>, String> + 'a) -> Self {
+        self.reach = Box::new(reach);
+        self
+    }
+
     pub fn web(&self, service: Service) -> Plumbing {
         (self.web)(service)
     }
@@ -120,6 +134,10 @@ impl<'a> Internet<'a> {
     pub fn probe(&self) -> Result<Arc<dyn Probe>, String> {
         (self.probe)()
     }
+
+    pub fn reach(&self) -> Result<Arc<dyn Reach>, String> {
+        (self.reach)()
+    }
 }
 
 /// This OS's providers (GLOSSARY.md), each None where the OS has none yet.
@@ -130,6 +148,10 @@ pub struct Os {
     pub urls: Option<Arc<dyn UrlOpener>>,
     /// What finds and raises an agent session's terminal window.
     pub focus: Arc<dyn Focus>,
+    /// What says whether the monitor is on.
+    pub display: Option<Arc<dyn Display>>,
+    /// What reads the network cards' byte counters.
+    pub counters: Option<Arc<dyn ByteCounters>>,
 }
 
 impl Os {
@@ -140,6 +162,8 @@ impl Os {
             shortcuts: None,
             urls: None,
             focus: Arc::new(NoFocus),
+            display: None,
+            counters: None,
         }
     }
 
@@ -150,6 +174,8 @@ impl Os {
             shortcuts: crate::system_shortcuts(),
             urls: crate::system_url_opener(),
             focus: crate::focus::system_focus(),
+            display: crate::system_display(),
+            counters: crate::system_counters(),
         }
     }
 }

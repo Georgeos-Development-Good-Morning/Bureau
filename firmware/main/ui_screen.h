@@ -23,6 +23,7 @@ typedef struct {
     bool asleep;             // the screen is dark (the next touch only wakes it)
     uint32_t offline_since;  // when the computer was last seen
     uint32_t touched_at;     // when the last touch was
+    bool pc_dark;            // the screen followed the computer's monitor off (its coming on wakes it)
     bool idle_long;          // ...and that was over UI_AGE_MAX_MS ago (the idle time may have come round)
     bool dnd;                // do not disturb is in effect now
     int8_t dnd_override;     // night schedule only: -1 none, 0 / 1 forced off / on until the night starts or ends
@@ -76,6 +77,7 @@ typedef struct {
     bool night;             // the night hours
     // Settings.
     bool sleep_with_pc;     // SET_SLEEP_WITH_PC
+    bool pc_display_off;    // the computer said its monitor is off (it can tell: CAP_DISPLAY)
     bool off_at_night;      // SET_NIGHT_OFF
     bool standby_on;        // SET_AMBIENT
     uint32_t idle_off_min;  // SETN_IDLE_OFF_MIN; 0 never
@@ -91,9 +93,11 @@ typedef struct {
     bool asleep;        // the screen should be dark
     bool changed;       // it just fell asleep or woke (asleep differs from the last call)
     bool open_standby;  // open Standby now
+    bool wake;          // the computer's monitor came on: the caller counts it as a touch (idle from now)
 } ui_screen_decision_t;
 
-// Decides and remembers whether the screen is asleep: dark with the computer gone a while,
+// Decides and remembers whether the screen is asleep: dark with the computer gone a while or its
+// monitor off (both "Sleep with the computer"; the monitor coming back on wakes it),
 // at night with "Off at night", or idle past "Screen off"; but awake for a minute after a
 // touch, during an update and while the "Allow?" question is up. Standby opens after its idle
 // minutes unless the screen is going dark anyway or something full-screen is up.

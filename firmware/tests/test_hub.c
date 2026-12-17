@@ -378,6 +378,22 @@ static void test_media(void)
     CHECK(m.volume == 0);
     cJSON_Delete(j);
 
+    // Shuffle and repeat (optional): absent or not understood means the player doesn't offer them.
+    j = parse("{\"title\":\"S\",\"shuffle\":false,\"repeat\":\"all\"}");
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.shuffle == 0 && m.repeat == UI_REPEAT_ALL);
+    cJSON_Delete(j);
+    j = parse("{\"title\":\"S\",\"shuffle\":true,\"repeat\":\"off\"}");
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.shuffle == 1 && m.repeat == UI_REPEAT_OFF);
+    cJSON_Delete(j);
+    j = parse("{\"title\":\"S\",\"shuffle\":1,\"repeat\":\"twice\"}");
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.shuffle == -1 && m.repeat == -1);
+    cJSON_Delete(j);
+    hub_parse_media(NULL, &m, title, artist);
+    CHECK(m.shuffle == -1 && m.repeat == -1);
+
     // A long title is cut between characters.
     char big[1200] = "{\"title\":\"";
     for (int i = 0; i < 300; i++) strcat(big, "é");
@@ -1061,7 +1077,9 @@ static void fuzz(void)
                                  "\"ok\"", "\"kind\"", "\"error\"", "\"media\"", "\"shortcut\"", "\"up\"",
                                  "\"down\"", "\"error\"", "false", "\"repos\"", "\"prs\"", "\"labels\"",
                                  "\"firmware\"", "\"latest\"", "\"name\"", "\"r0:41\"", "\"review\"", "\"used\"",
-                                 "\"github\"", "\"triage\"", "\"branch_name\""};
+                                 "\"github\"", "\"triage\"", "\"branch_name\"", "\"shuffle\"", "\"repeat\"", "\"all\"",
+                                 "\"online\"", "\"latency_ms\"", "\"hist\"", "\"last_drop\"", "\"speed\"", "\"today_mb\"",
+                                 "\"muted\"", "\"on\"", "\"test\"", "\"shows\"", "\"mic\""};
     char text[512];
     srand(1);
     int parsed = 0;
@@ -1114,8 +1132,17 @@ static void fuzz(void)
         CHECK(ns <= UI_MAX_SITES);
         for (int k = 0; k < ns; k++) CHECK(s[k].state >= UI_SITE_UP && s[k].state <= UI_SITE_ERROR && s[k].up == (s[k].state == UI_SITE_UP));
         CHECK(m.volume >= -1 && m.volume <= 100);
+        CHECK(m.shuffle >= -1 && m.shuffle <= 1 && m.repeat >= -1 && m.repeat < UI_REPEAT_COUNT);
+        ui_internet_t net;
+        bool lit;
+        hub_parse_internet(j, &net);
+        hub_parse_display(j, &lit);
+        hub_parse_mic(j);
+        CHECK(net.n_hist >= 0 && net.n_hist <= UI_NET_SAMPLES && net.latency_ms >= -1 && net.latency_ms <= 60000);
+        CHECK(net.loss_pct >= -1 && net.loss_pct <= 100 && net.today_mb >= -1 && net.drop_ago_s >= -1);
+        for (int k = 0; k < net.n_hist; k++) CHECK(net.hist[k] >= -1 && net.hist[k] <= 30000);
         ui_action_result_t ar;
-        if (hub_parse_action_result(j, &ar)) CHECK(ar.id[0] && ar.kind >= UI_ACT_SHORTCUT && ar.kind <= UI_ACT_GITHUB && (!ar.ok || !ar.error[0]));
+        if (hub_parse_action_result(j, &ar)) CHECK(ar.id[0] && ar.kind >= UI_ACT_SHORTCUT && ar.kind <= UI_ACT_INTERNET && (!ar.ok || !ar.error[0]));
         else CHECK(ar.id[0] == 0);
         hub_hello_t hh;
         hub_parse_hello(j, &hh);
@@ -1137,6 +1164,71 @@ static void fuzz(void)
         hub_art_t r = hub_art_check(art, len, &w, &h);
         if (r == HUB_ART_SET) CHECK(w > 0 && h > 0 && w <= HUB_ART_MAX_SIDE && h <= HUB_ART_MAX_SIDE && len == 8 + (size_t)w * h * 2);
     }
+}
+
+// The computer's monitor, microphone and connection.
+static void test_the_computer_itself(void)
+{
+    bool on;
+    cJSON *j = parse("{\"on\":true}");
+    CHECK(hub_parse_display(j, &on) && on);
+    cJSON_Delete(j);
+    j = parse("{\"on\":false}");
+    CHECK(hub_parse_display(j, &on) && !on);
+    cJSON_Delete(j);
+    j = parse("{\"on\":0}");
+    CHECK(!hub_parse_display(j, &on));  // never goes dark on a guess
+    cJSON_Delete(j);
+    CHECK(!hub_parse_display(NULL, &on));
+
+    j = parse("{\"muted\":true}");
+    CHECK(hub_parse_mic(j) == UI_MIC_MUTED);
+    cJSON_Delete(j);
+    j = parse("{\"muted\":false}");
+    CHECK(hub_parse_mic(j) == UI_MIC_LIVE);
+    cJSON_Delete(j);
+    j = parse("{\"muted\":\"yes\"}");
+    CHECK(hub_parse_mic(j) == UI_MIC_UNKNOWN && hub_parse_mic(NULL) == UI_MIC_UNKNOWN);
+    cJSON_Delete(j);
+
+    ui_shortcut_t sc[UI_MAX_SHORTCUTS];
+    j = parse("{\"shortcuts\":[{\"id\":\"a\",\"shows\":\"mic\"},{\"id\":\"b\",\"shows\":\"camera\"},{\"id\":\"c\"}]}");
+    CHECK(hub_parse_shortcuts(j, sc) == 3 && sc[0].shows_mic && !sc[1].shows_mic && !sc[2].shows_mic);
+    cJSON_Delete(j);
+    j = parse("[\"display\",\"internet\"]");
+    CHECK(hub_parse_caps(j) == (CAP_DISPLAY | CAP_INTERNET));
+    cJSON_Delete(j);
+
+    ui_internet_t n;
+    j = parse("{\"online\":true,\"latency_ms\":12.5,\"jitter_ms\":1.8,\"loss_pct\":1.7,\"hist\":[12,null,0,99999,\"x\"],"
+              "\"since_s\":60,\"last_drop\":{\"ago_s\":90,\"for_s\":5},\"today_mb\":8.5,\"month_mb\":0,"
+              "\"speed\":{\"down_mbps\":486.2,\"up_mbps\":52.7,\"ping_ms\":9.8,\"age_s\":30},\"test\":\"running\"}");
+    hub_parse_internet(j, &n);
+    CHECK(n.online == 1 && n.latency_ms == 13 && n.jitter_ms > 1.7f && n.loss_pct > 1.6f && n.since_s == 60);
+    CHECK(n.n_hist == 5 && n.hist[0] == 12 && n.hist[1] == -1 && n.hist[2] == 0 && n.hist[3] == 30000 && n.hist[4] == -1);
+    CHECK(n.has_drop && n.drop_ago_s == 90 && n.drop_for_s == 5 && n.today_mb == 8.5f && n.month_mb == 0);
+    CHECK(n.has_speed && n.down_mbps > 486 && n.up_mbps > 52 && n.ping_ms > 9 && n.speed_age_s == 30);
+    CHECK(n.test == UI_NET_TEST_RUNNING);
+    cJSON_Delete(j);
+    // Nothing known: unknown everywhere, never 0.
+    const char *none[] = {"{}", "[]", "{\"online\":null,\"hist\":{},\"last_drop\":null,\"speed\":{},\"test\":\"soon\"}",
+                          "{\"online\":1,\"latency_ms\":\"12\",\"hist\":7,\"last_drop\":[],\"speed\":5,\"test\":true}"};
+    for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); i++) {
+        j = parse(none[i]);
+        hub_parse_internet(j, &n);
+        CHECK(n.online == -1 && n.latency_ms == -1 && n.jitter_ms == -1 && n.loss_pct == -1 && n.n_hist == 0);
+        CHECK(n.since_s == -1 && !n.has_drop && n.today_mb == -1 && n.month_mb == -1 && !n.has_speed);
+        CHECK(n.speed_age_s == -1 && n.test == UI_NET_TEST_NONE);
+        cJSON_Delete(j);
+    }
+    // A longer list than the board keeps: the first 60 (the companion never sends more).
+    char text[1024] = "{\"hist\":[";
+    for (int i = 0; i < 80; i++) sprintf(text + strlen(text), "%s%d", i ? "," : "", i);
+    strcat(text, "]}");
+    j = parse(text);
+    hub_parse_internet(j, &n);
+    CHECK(n.n_hist == UI_NET_SAMPLES && n.hist[59] == 59);
+    cJSON_Delete(j);
 }
 
 static void test_sites_state(void)
@@ -1182,6 +1274,9 @@ static void test_action_result(void)
     j = parse("{\"id\":\"show:3f2a91c0\",\"kind\":\"agent\",\"ok\":false,\"error\":\"not found\"}");
     CHECK(hub_parse_action_result(j, &r) && r.kind == UI_ACT_AGENT && !r.ok && !strcmp(r.id, "show:3f2a91c0") && !strcmp(r.error, "not found"));
     CHECK(strlen("show:3f2a91c0") < UI_ACT_ID_LEN);
+    cJSON_Delete(j);
+    j = parse("{\"id\":\"speedtest\",\"kind\":\"internet\",\"ok\":false,\"error\":\"too soon\"}");
+    CHECK(hub_parse_action_result(j, &r) && r.kind == UI_ACT_INTERNET && !r.ok && !strcmp(r.error, "too soon"));
     cJSON_Delete(j);
     // Rejected: no id, empty id, ok not a boolean, unknown kind, wrong types, not an object.
     const char *bad[] = {"{\"kind\":\"shortcut\",\"ok\":true}", "{\"id\":\"\",\"kind\":\"shortcut\",\"ok\":true}",
@@ -1499,6 +1594,7 @@ int main(void)
     test_claude();
     test_claude_extras();
     test_sites_state();
+    test_the_computer_itself();
     test_action_result();
     test_hello();
     test_diag();

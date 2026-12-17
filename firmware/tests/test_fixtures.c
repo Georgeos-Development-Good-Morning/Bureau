@@ -54,6 +54,11 @@ static void check_taken_whole(const char *type, const cJSON *data)
         CHECK(g_ui.media.has_track == (cJSON_IsString(title) && title->valuestring[0]));
         if (g_ui.media.has_track) CHECK(strcmp(g_ui.media.title, title->valuestring) == 0);  // not cut
         CHECK(g_ui.media.has_accent == (cJSON_HasObjectItem(data, "accent") && g_ui.media.has_track));
+        // Shuffle and repeat: shown as the example says, and only when it says.
+        const cJSON *sh = cJSON_GetObjectItemCaseSensitive(data, "shuffle"), *rp = cJSON_GetObjectItemCaseSensitive(data, "repeat");
+        CHECK(g_ui.media.shuffle.shown == (g_ui.media.has_track && sh ? cJSON_IsTrue(sh) : -1));
+        CHECK((g_ui.media.repeat.shown >= 0) == (g_ui.media.has_track && rp));
+        if (g_ui.media.repeat.shown >= 0) CHECK(strcmp(ui_repeat_word(g_ui.media.repeat.shown), rp->valuestring) == 0);
         CHECK(s_stored[UI_PC_MEDIA] == 1);
     } else if (strcmp(type, "lyrics") == 0) {
         const cJSON *line = cJSON_GetObjectItemCaseSensitive(data, "line");
@@ -63,6 +68,10 @@ static void check_taken_whole(const char *type, const cJSON *data)
         CHECK(g_ui.lyrics.active == (line->valuestring[0] != 0) && s_stored[UI_PC_LYRICS] == 1);
     } else if (strcmp(type, "config") == 0) {
         CHECK(g_ui.n_shortcuts == len_of(data, "shortcuts", UI_MAX_SHORTCUTS) && s_stored[UI_PC_SHORTCUTS] == 1);
+        for (int i = 0; i < g_ui.n_shortcuts; i++) {
+            const cJSON *item = cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(data, "shortcuts"), i);
+            CHECK(g_ui.shortcuts[i].shows_mic == cJSON_HasObjectItem(item, "shows"));
+        }
     } else if (strcmp(type, "transit") == 0) {
         CHECK(g_ui.transit.n_lines == len_of(data, "lines", UI_TRANSIT_LINES));
         CHECK(g_ui.transit.n_deps == len_of(data, "departures", UI_TRANSIT_DEPS));
@@ -167,6 +176,31 @@ static void check_taken_whole(const char *type, const cJSON *data)
         for (int i = 0; i < g_ui.claude.n_sessions; i++) can_show += g_ui.claude.sessions[i].can_show;
         CHECK(can_show == shown);
         CHECK(s_stored[UI_PC_CLAUDE] == 1);
+    } else if (strcmp(type, "display") == 0) {
+        CHECK(g_ui.pc_display_off == !cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(data, "on")));
+        CHECK(s_stored[UI_PC_DISPLAY] == 1);
+    } else if (strcmp(type, "mic") == 0) {
+        const cJSON *muted = cJSON_GetObjectItemCaseSensitive(data, "muted");
+        CHECK(g_ui.mic == (cJSON_IsNull(muted) ? UI_MIC_UNKNOWN : cJSON_IsTrue(muted) ? UI_MIC_MUTED : UI_MIC_LIVE));
+        CHECK(s_stored[UI_PC_MIC] == 1);
+    } else if (strcmp(type, "internet") == 0) {
+        const ui_internet_t *n = &g_ui.internet;
+        CHECK(n->n_hist == len_of(data, "hist", UI_NET_SAMPLES) && g_ui.internet_tick);
+        for (int i = 0; i < n->n_hist; i++) {
+            CHECK((n->hist[i] < 0) == cJSON_IsNull(cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(data, "hist"), i)));
+        }
+        // What the example leaves null is unknown, not 0.
+        CHECK((n->online < 0) == cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(data, "online")));
+        CHECK((n->latency_ms < 0) == cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(data, "latency_ms")));
+        CHECK((n->jitter_ms < 0) == cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(data, "jitter_ms")));
+        CHECK((n->loss_pct < 0) == cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(data, "loss_pct")));
+        CHECK((n->since_s < 0) == cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(data, "since_s")));
+        CHECK((n->today_mb < 0) == cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(data, "today_mb")));
+        CHECK((n->month_mb < 0) == cJSON_IsNull(cJSON_GetObjectItemCaseSensitive(data, "month_mb")));
+        CHECK(n->has_drop == cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(data, "last_drop")));
+        CHECK(n->has_speed == cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(data, "speed")));
+        CHECK((n->test != UI_NET_TEST_NONE) == cJSON_HasObjectItem(data, "test"));
+        CHECK(s_stored[UI_PC_INTERNET] == 1);
     } else if (strcmp(type, "action_result") == 0) {
         CHECK(strcmp(g_ui.result.id, cJSON_GetObjectItemCaseSensitive(data, "id")->valuestring) == 0);
         CHECK(s_stored[UI_PC_RESULT] == 1);
@@ -298,7 +332,7 @@ static int one_fixture(const char *type, const char *path)
     // And gone again with the computer, unless it is kept on purpose.
     uint32_t cleared = ui_model_forget_pc();
     for (int k = 0; k < UI_PC_COUNT; k++) {
-        if (s_stored[k]) CHECK((cleared >> k & 1u) || k == UI_PC_SHORTCUTS || k == UI_PC_RESULT);
+        if (s_stored[k]) CHECK((cleared >> k & 1u) || k == UI_PC_SHORTCUTS || k == UI_PC_RESULT || k == UI_PC_DISPLAY);
     }
     cJSON_Delete(msg);
     return 1;
@@ -307,7 +341,7 @@ static int one_fixture(const char *type, const char *path)
 int main(void)
 {
     static const char *const TYPES[] = {"stats", "media", "lyrics", "config", "transit", "github", "lights",
-                                        "countdowns", "uptime", "claude", "action_result"};
+                                        "countdowns", "uptime", "claude", "action_result", "display", "mic", "internet"};
     int files = 0;
     DIR *root = opendir(FIXTURES);
     CHECK(root != NULL);

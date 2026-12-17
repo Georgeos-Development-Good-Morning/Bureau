@@ -28,7 +28,9 @@ int main(void)
     CHECK(s.on[SET_TAB_WEATHER] && SET_TAB_WEATHER == 30);  // on by default, appended
     CHECK(s.on[SET_CONFIRM_UPDATES] && SET_CONFIRM_UPDATES == 31);  // firmware needs a tap by default
     CHECK(!s.on[SET_DEBUG] && SET_DEBUG == 32);  // the debug pages: off by default, second word
-    CHECK(!s.on[SET_AZERTY] && SET_AZERTY == 33 && SET_COUNT == 34);  // the on-screen keyboards: QWERTY by default
+    CHECK(!s.on[SET_AZERTY] && SET_AZERTY == 33);  // the on-screen keyboards: QWERTY by default
+    CHECK(s.on[SET_CLAUDE_FULL] && SET_CLAUDE_FULL == 34 && SET_COUNT == 35);
+    CHECK(SETTINGS_INFO[SET_CLAUDE_FULL].parent == SET_CLAUDE_ALERTS);
 
     // Every switch has a row in SETTINGS_INFO, and the rows are consistent: a parent comes
     // earlier, a switch without a name is a page's (the dock lists them), sections are known.

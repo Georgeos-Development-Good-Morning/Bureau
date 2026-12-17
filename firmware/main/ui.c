@@ -38,6 +38,8 @@ static int s_accent_mix = 256;  // 0-256: how far from s_accent_from to s_accent
 
 // ---- agents (the rules are in ui_agents.c; this is what shows them) ---------------------------
 static void wake_for_alert(void);
+static bool ask_visible(void);
+static bool update_visible(void) { return s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN); }
 
 static void claude_track_permission(void)
 {
@@ -54,6 +56,7 @@ static void claude_track_permission(void)
         ui_nav_tab() == UI_TAB_CLAUDE || !ui_tab_available(UI_TAB_CLAUDE) || ui_dnd_active()) {
         return;
     }
+    if (g_ui.set.on[SET_CLAUDE_FULL] && !ask_visible() && !update_visible() && ui_needs_you_open(fresh)) return;
     char msg[96];
     ui_claude_alert_text(msg, sizeof(msg), fresh, true);
     ui_toast(msg, TK.warn);
@@ -514,6 +517,7 @@ void ui_update_ask(const char *computer, const char *version, bool older, bool g
     if (cb) s_ask_cb = *cb;
     ui_update_ask_hide();
     ui_ambient_show(false);   // the question must be seen
+    ui_needs_you_close();
     ask_build();
     oc_dialog_open(&s_ask_dlg, lv_tick_get());
     if (!s_ask_timer) s_ask_timer = lv_timer_create(ask_tick, OC_POLL_MS, NULL);
@@ -536,16 +540,18 @@ static void sleep_cb(lv_timer_t *t)
         .idle_ms = lv_display_get_inactive_time(NULL),
         .night = ui_night_now(),
         .sleep_with_pc = g_ui.set.on[SET_SLEEP_WITH_PC],
+        .pc_display_off = (g_ui.caps & CAP_DISPLAY) && g_ui.pc_display_off,
         .off_at_night = g_ui.set.on[SET_NIGHT_OFF],
         .standby_on = g_ui.set.on[SET_AMBIENT],
         .idle_off_min = g_ui.set.num[SETN_IDLE_OFF_MIN],
         .standby_min = g_ui.set.num[SETN_STANDBY_MIN],
         .held = g_ui.hold_ambient != 0,
-        .updating = s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN),
+        .updating = update_visible(),
         .asking = oc_dialog_keeps_screen_lit(&s_ask_dlg),
         .standby_shown = ui_ambient_active(),
     };
     ui_screen_decision_t d = ui_screen_sleep(&s_screen, &in);
+    if (d.wake) lv_display_trigger_activity(NULL);
     if (d.open_standby) ui_ambient_show(true);
     if (d.changed) {
         bool sleep = d.asleep;
@@ -562,6 +568,7 @@ static void sleep_cb(lv_timer_t *t)
         } else {
             render_pause(false);
             oc_dialog_woke(&s_ask_dlg, lv_tick_get());  // the touch that woke it must not answer
+            ui_needs_you_woke();
             if (!bl_dims()) ui_platform_backlight(true);
         }
     }
@@ -648,7 +655,7 @@ static void rebuild_now(void *unused)
     (void)unused;
     s_rebuild_pending = false;
     int tab = ui_nav_tab();
-    bool update_shown = s_update && !lv_obj_has_flag(s_update, LV_OBJ_FLAG_HIDDEN);
+    bool update_shown = update_visible();
     bool ask_shown = ask_visible();
 
     ui_nav_broadcast(UI_EV_DESTROY);
@@ -686,6 +693,8 @@ void ui_init(void)
     // Until a companion says what it supports, show the basics.
     g_ui.caps = CAP_STATS_CPU | CAP_STATS_RAM;
     g_ui.media.volume = g_ui.media.reported_vol = -1;
+    g_ui.media.shuffle.shown = g_ui.media.shuffle.reported = -1;
+    g_ui.media.repeat.shown = g_ui.media.repeat.reported = -1;
     ui_screen_init(&s_screen);
     dnd_restore();
     // As before: set straight, nobody told; the night hours are first noted by the next tick.
@@ -758,6 +767,24 @@ void ui_media_volume(int pct)
     char id[24];
     snprintf(id, sizeof(id), "volume:%d", pct);
     ui_actions_send(UI_ACT_MEDIA, id);
+}
+
+void ui_media_shuffle(void)
+{
+    int on = ui_model_shuffle();
+    if (on < 0) return;
+    ui_actions_send(UI_ACT_MEDIA, on ? "shuffle:on" : "shuffle:off");
+    ui_nav_broadcast(UI_EV_MEDIA);
+}
+
+void ui_media_repeat(void)
+{
+    int repeat = ui_model_repeat();
+    if (repeat < 0) return;
+    char id[24];
+    snprintf(id, sizeof(id), "repeat:%s", ui_repeat_word(repeat));
+    ui_actions_send(UI_ACT_MEDIA, id);
+    ui_nav_broadcast(UI_EV_MEDIA);
 }
 
 static int count_objs(lv_obj_t *o)
@@ -870,7 +897,10 @@ void ui_set_album_art(const uint8_t *rgb565, int w, int h)
 
 void ui_show_update(int percent)
 {
-    if (percent >= 0) ui_ambient_show(false);  // the progress must be seen
+    if (percent >= 0) {
+        ui_ambient_show(false);  // the progress must be seen
+        ui_needs_you_close();
+    }
     if (!s_update) {
         // Built on first use: a plain sheet over everything.
         s_update = ui_box(lv_layer_top());

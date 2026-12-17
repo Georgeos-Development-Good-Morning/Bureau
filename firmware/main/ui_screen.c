@@ -107,7 +107,14 @@ ui_screen_decision_t ui_screen_sleep(ui_screen_t *s, const ui_screen_in_t *in)
     ui_age_hold(in->now, &s->offline_since);
     uint32_t idle = idle_held(s, in->now, in->idle_ms);
     uint32_t idle_off = in->idle_off_min * MIN_MS;  // 0: never
-    bool sleep = (in->sleep_with_pc && ui_age_ms(in->now, s->offline_since) > (uint32_t)UI_SCREEN_SLEEP_AFTER_MS) ||
+    ui_screen_decision_t d = {0};
+    bool pc_dark = in->sleep_with_pc && in->pc_display_off;
+    // Someone is back at the computer: as if the board was touched, but not in the hours it is off.
+    d.wake = s->pc_dark && in->sleep_with_pc && !pc_dark && !(in->off_at_night && in->night);
+    s->pc_dark = pc_dark;
+    if (d.wake) idle = 0;
+    bool sleep = pc_dark ||
+                 (in->sleep_with_pc && ui_age_ms(in->now, s->offline_since) > (uint32_t)UI_SCREEN_SLEEP_AFTER_MS) ||
                  (in->off_at_night && in->night) ||
                  // Performance mode is watched without touching it: it keeps the screen on.
                  (idle_off && !in->held && idle > idle_off);
@@ -118,7 +125,6 @@ ui_screen_decision_t ui_screen_sleep(ui_screen_t *s, const ui_screen_in_t *in)
         sleep = false;
         updating = true;          // and Standby must not cover it
     }
-    ui_screen_decision_t d = {0};
     // Standby after a while without a touch, unless the screen is about to go dark anyway
     // (sleep wins) or something full-screen is up.
     d.open_standby = in->standby_on && !sleep && !s->asleep && !updating && !in->held && !in->standby_shown &&

@@ -42,6 +42,7 @@ enum {
 typedef struct {
     bool known;         // false: "—", an empty bar, "Not reported" once usage is known
     int value;          // the bar, 0-100 (0 when unknown)
+    int even;           // where an even pace would have the bar by now, 1-99: a mark on it; -1 none
     uint8_t tone;       // the bar and what is left: METRIC, STALE, WARN or HOT
     uint8_t dot;        // METRIC or STALE (TEXT3 when unknown)
     uint8_t warm;       // 0, or WARN / HOT: a warm background, the window runs low

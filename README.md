@@ -54,7 +54,8 @@ every page works the same in all three.
 
 Tap a dock icon or open **All apps** to reach a page; the back arrow returns
 Home. A dot on an app means something needs a look (a disrupted metro line, a
-site that is down, failing CI, a Claude Code session waiting for you).
+site that is down, failing CI, a Claude Code session waiting for you). Under each app
+is the one thing worth knowing ("7 to buy", "2 on", "CI failing").
 
 ### Standby
 
@@ -79,7 +80,7 @@ shopping). Turn it off or pick its hours in Settings > Screen & clock.
 The moon button right of the dock turns **do not disturb** on and off; Settings >
 Screen & clock can also turn it on during the night hours. Tapped during the night
 hours it changes that night only, even if the board restarts. While it is on,
-nothing pops up (no agent approval toast, no media errors) and the dots on
+nothing pops up (no agent alert, no media errors) and the dots on
 apps turn grey, but nothing is hidden: a session waiting for approval still shows
 on its tile and on the Agents page.
 
@@ -101,20 +102,34 @@ throughput and disk space. The gauges change colour with load. **Performance**
 switches to big numbers you can read from across the room while a game or a
 build is running.
 
+![Internet view](docs/preview-internet.png)
+
+**Internet (off by default, Windows).** With `[internet] enabled = true` a switch at the top of
+System shows the computer's connection: latency, jitter and lost connections over the last five
+minutes, whether it is online and for how long, the last drop, and the data used today and this
+month (everything the computer sent and received, your own network included).
+
+- **What it contacts:** it opens a connection to 1.1.1.1 (or 8.8.8.8 when that fails) every 5 s
+  and sends nothing over it.
+- **Run test** measures download, upload and ping against speed.cloudflare.com. It uses up to
+  40 MB, runs only when you tap it, and at most once a minute.
+- The data counters are kept in `internet-usage.json` next to `config.toml`.
+
 ### Music
 
 ![Music page](docs/preview-music.png)
 
 The page takes its colour from the album art. Play/pause, previous and next
-work everywhere media is supported; the seek bar and the volume slider appear
-only when the computer can do them. A drag shows as pending until the computer
+work everywhere media is supported; the seek bar, the volume slider, shuffle and
+repeat (off, all, this track) appear only when the player or computer can do them. A drag shows as pending until the computer
 confirms it, and springs back if it doesn't.
 
 | | Windows | macOS (companion planned, M3) |
 |---|---|---|
 | Now playing, play/pause, next, previous | any app using the system media controls | Spotify and Apple Music |
 | Seek | when the player allows it | yes |
-| Volume | not supported | yes (system output volume) |
+| Shuffle, repeat | when the player allows it (Spotify does) | not yet |
+| Volume | yes (system output volume) | yes (system output volume) |
 | Album art | yes | yes |
 | Synced lyrics (opt-in, below) | yes (uses the album when the player gives it) | yes |
 
@@ -227,7 +242,7 @@ CI run of up to six repositories. Refreshes every five minutes.
 | ![Settings, Appearance](docs/preview-settings.png) | ![Settings, Computer](docs/preview-settings-computer.png) |
 
 Appearance (theme, animations), Home (which tiles), Apps (which pages), Screen
-& clock (24-hour clock, °F, sleep with the computer, off at night, Standby),
+& clock (24-hour clock, °F, sleep with the computer and its monitor, off at night, Standby),
 Wi-Fi, Computer (paired computers, pairing, connection) and About (firmware,
 IP address, update mode, the phone page address). Changes apply at once and
 are saved on the board. Shortcuts come from the companion's `config.toml`.
@@ -250,9 +265,9 @@ hands it a fresh random token over an encrypted connection.
 
 ## AI agents (Claude Code, omp)
 
-| On Home | Agents page |
+| Full-screen alert | Agents page |
 |---|---|
-| ![Approval toast and tile on Home](docs/preview-claude-home.png) | ![Agents page](docs/preview-claude.png) |
+| ![A session that needs approval, over the whole screen](docs/preview-needs-you.png) | ![Agents page](docs/preview-claude.png) |
 
 The board's **Agents** page shows your AI coding agents: your Claude plan's usage laid out
 like Claude's own usage screen (current session, then the weekly limits for all models and for
@@ -260,8 +275,9 @@ one model when your plan has one; each with what is used, what is left and when 
 coloured like System's gauges and warming up when you run low) and up to four sessions from any connected agent,
 each marked with its tool (Claude, omp): **Needs approval**, **Has a question**,
 **Waiting for you**, **Working** or **Done**. A new permission request or question
-pops up once as a toast (Settings > Apps > Agents > Alerts turns that off) and
-puts a tile and a status line on Home, and a line on Standby. The board only
+fills the screen once, with **Show on computer** (or **Open Agents**) and **Not now**; it closes by
+itself when you answer on the computer. Settings > Apps > Agents turns **Full-screen alerts** off
+(a short toast instead) or **Alerts** off altogether. It also puts a tile and a status line on Home, and a line on Standby. The board only
 shows state: it can't approve or answer anything. The config section, capability and
 message are still called `claude`. Usage comes from Claude Code's status line, and, when you
 use Claude through T3 Code (which draws no status line), from the
@@ -274,7 +290,8 @@ usage unknown ("—"), never 0. The weekly limit for one model is not read from 
 **Pace, tokens and Show.**
 - Under each plan bar the board says where it is heading, worked out on the computer from the
   readings it has kept: "Runs out ~14:32" or "Lasts until reset" (nothing while it is too early
-  to tell).
+  to tell). The mark across the bar is where an even pace would be by now: a bar short of it has
+  room to spare.
 - A **Tokens** pill on the plan card switches it to today's and the week's token totals, seven
   bars and your top models, counted from the transcripts under `~/.claude/projects` (input,
   output and cache-write tokens; only counts and model names are kept, never any text).
@@ -487,7 +504,7 @@ pages without configuration stay hidden.
 [board]
 host = "bureau.local"   # or the board's IP address
 
-# Up to 16. kind: url | app | keys | command | lock
+# Up to 16. kind: url | app | keys | command | lock | mic
 [[shortcuts]]
 id = "vscode"
 label = "VS Code"
@@ -498,9 +515,17 @@ icon = "code"
 [[shortcuts]]
 id = "mute"
 label = "Mic mute"
+kind = "mic"            # mutes the microphone in Windows itself, whatever program uses it
+
+[[shortcuts]]
+id = "deafen"
+label = "Deafen"
 kind = "keys"
-target = "ctrl+shift+m" # key-combo shortcuts
+target = "ctrl+shift+d" # key-combo shortcuts
 ```
+
+A `mic` key mutes every microphone in use and shows **Muted** (red) or **Live**, also when you
+mute it somewhere else. Windows only.
 
 The board picks each button's icon from words in its `id` (`github`, `code`,
 `terminal`, `lock`, `mic`, `web`, `claude`, `music`, `deploy`, ...). `command`
@@ -829,8 +854,7 @@ Run the board on a battery, away from the desk. Options are compared in
   pairing and the pages have run on one board. Frame rate, touch accuracy, sleep and
   wake, heap behaviour over days and OTA rollback still need a bench test; the on-screen
   Wi-Fi set-up is verified in the simulator and host tests only.
-- **Windows:** no volume control (the companion would need the Core Audio COM
-  interfaces). Claude Code hooks are covered by CI smoke tests, not by daily use.
+- **Windows:** Claude Code hooks are covered by CI smoke tests, not by daily use.
 - **macOS and Linux:** no companion yet. The command line builds on Linux for development, with
   no computer readings, media control or shortcuts.
 - **Backlight is on/off only** on the ESP32-S3-Touch-LCD-7, so there is no dimming.

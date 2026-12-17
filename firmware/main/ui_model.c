@@ -82,6 +82,39 @@ static void volume_revert(void)
     g_ui.media.vol_pending = false;
 }
 
+// The player's word on shuffle or repeat. One asked for here stays shown until the player agrees,
+// stops offering it, or the wait is over (a message already on its way still has the old one).
+static void mode_report(ui_media_mode_t *m, int reported)
+{
+    m->reported = (int8_t)reported;
+    if (m->pending && reported >= 0 && reported != m->shown && elapsed(m->tick) <= UI_MODE_PENDING_MS) return;
+    m->pending = false;
+    m->shown = m->reported;
+}
+
+static void mode_revert(ui_media_mode_t *m)
+{
+    m->shown = m->reported;
+    m->pending = false;
+}
+
+static int mode_ask(ui_media_mode_t *m, int n)
+{
+    if (m->shown < 0) return -1;
+    m->shown = (int8_t)((m->shown + 1) % n);
+    m->pending = true;
+    m->tick = ui_model_now();
+    return m->shown;
+}
+
+int ui_model_shuffle(void) { return mode_ask(&g_ui.media.shuffle, 2); }
+int ui_model_repeat(void) { return mode_ask(&g_ui.media.repeat, UI_REPEAT_COUNT); }
+
+const char *ui_repeat_word(int repeat)
+{
+    return repeat == UI_REPEAT_ALL ? "all" : repeat == UI_REPEAT_ONE ? "one" : "off";
+}
+
 void ui_set_media(const ui_media_t *m)
 {
     bool has_track = m && m->title && *m->title;
@@ -131,6 +164,8 @@ void ui_set_media(const ui_media_t *m)
         }
     }
     g_ui.media.volume = vol;
+    mode_report(&g_ui.media.shuffle, has_track ? m->shuffle : -1);
+    mode_report(&g_ui.media.repeat, has_track ? m->repeat : -1);
     g_ui.media.playing = m && m->playing;
     g_ui.media.has_accent = has_track && m->has_accent;
     g_ui.media.accent = has_track ? m->accent : 0;
@@ -160,6 +195,8 @@ static void clear_media(void)
     g_ui.media.can_seek = g_ui.media.can_volume = false;
     g_ui.media.volume = -1;
     g_ui.media.seek_pending = g_ui.media.vol_pending = false;
+    mode_report(&g_ui.media.shuffle, -1);
+    mode_report(&g_ui.media.repeat, -1);
 }
 
 bool ui_model_seek(int *seconds)
@@ -192,6 +229,7 @@ static void hold_ages(void)
     ui_age_hold(now, &g_ui.github_tick);
     ui_age_hold(now, &g_ui.claude_tick);
     if (g_ui.transit_tick) ui_age_hold(now, &g_ui.transit_tick);
+    if (g_ui.internet_tick) ui_age_hold(now, &g_ui.internet_tick);
 }
 
 bool ui_model_tick(bool second)
@@ -213,6 +251,12 @@ bool ui_model_tick(bool second)
         volume_revert();
         reverted = true;
     }
+    ui_media_mode_t *const modes[2] = {&g_ui.media.shuffle, &g_ui.media.repeat};
+    for (int i = 0; i < 2; i++) {
+        if (!modes[i]->pending || elapsed(modes[i]->tick) <= UI_MODE_PENDING_MS) continue;
+        mode_revert(modes[i]);
+        reverted = true;
+    }
     return reverted;
 }
 
@@ -230,6 +274,12 @@ void ui_action_result(const ui_action_result_t *r)
         // as before the action ledger, whether or not the ledger still had it waiting.
         if (strncmp(r->id, "seek:", 5) == 0 && g_ui.media.seek_pending) seek_revert();
         if (strncmp(r->id, "volume:", 7) == 0 && g_ui.media.vol_pending) volume_revert();
+        // Only the last tap's: an earlier one refused leaves what was asked for since.
+        ui_media_mode_t *sh = &g_ui.media.shuffle, *rp = &g_ui.media.repeat;
+        if (sh->pending && strcmp(r->id, sh->shown ? "shuffle:on" : "shuffle:off") == 0) mode_revert(sh);
+        if (rp->pending && strncmp(r->id, "repeat:", 7) == 0 && strcmp(r->id + 7, ui_repeat_word(rp->shown)) == 0) {
+            mode_revert(rp);
+        }
     }
     ui_model_stored(UI_PC_RESULT);
 }
@@ -350,6 +400,38 @@ void ui_set_claude(const ui_claude_t *c)
     ui_model_stored(UI_PC_CLAUDE);
 }
 
+// ---- the computer itself: its connection, microphone and monitor --------------------------------
+static void clear_internet(void)
+{
+    memset(&g_ui.internet, 0, sizeof(g_ui.internet));
+    g_ui.internet_tick = 0;  // the page says "waiting" until it comes
+}
+
+void ui_set_internet(const ui_internet_t *n)
+{
+    if (n) {
+        g_ui.internet = *n;
+        g_ui.internet_tick = ui_model_now() | 1;
+    } else {
+        clear_internet();
+    }
+    ui_model_stored(UI_PC_INTERNET);
+}
+
+static void clear_mic(void) { g_ui.mic = UI_MIC_UNKNOWN; }
+
+void ui_set_mic(int state)
+{
+    g_ui.mic = (uint8_t)state;
+    ui_model_stored(UI_PC_MIC);
+}
+
+void ui_set_display(bool on)
+{
+    g_ui.pc_display_off = !on;
+    ui_model_stored(UI_PC_DISPLAY);
+}
+
 // ---- one row per kind of data the computer sends ----------------------------------------------
 // A new kind needs its row here: the event that tells the pages, and how it is cleared when
 // the computer goes away (NULL = kept on purpose).
@@ -368,6 +450,9 @@ static const struct {
     [UI_PC_LIGHTS]     = {UI_EV_LIGHTS, clear_lights},
     [UI_PC_COUNTDOWNS] = {UI_EV_AGENDA, clear_countdowns},
     [UI_PC_SITES]      = {UI_EV_AGENDA, clear_sites},
+    [UI_PC_MIC]        = {UI_EV_SHORTCUTS, clear_mic},
+    [UI_PC_INTERNET]   = {UI_EV_INTERNET, clear_internet},
+    [UI_PC_DISPLAY]    = {UI_EV_DISPLAY, NULL},
 };
 // Catches a last kind without a row; one missing in the middle would tell the pages about stats
 // (event 0), which test_model.c catches.

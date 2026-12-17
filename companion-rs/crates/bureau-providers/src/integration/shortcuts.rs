@@ -1,13 +1,15 @@
 //! The shortcuts: the `[[shortcuts]]` of config.toml, the only things the board can ask to start,
 //! sent in `config` before anything else; a tap runs the one with that id (`shortcut` actions).
 //! Available wherever the OS has a shortcut runner, whatever the list holds (Python advertised
-//! `shortcuts` whenever the runner existed).
+//! `shortcuts` whenever the runner existed). With a `mic` key in the list the board is also told
+//! whether the microphone is muted (`mic`), so that it can mark the key.
 
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use bureau_core::actions::{ActionError, ActionKind, RateLimiter};
 use bureau_core::config::Config;
+use bureau_core::feed::{FeedSpec, Refresher, spec};
 use bureau_core::protocol::Message;
 use bureau_core::shortcuts::{Shortcut, ShortcutKind, config_message};
 use bureau_core::text::printable;
@@ -16,6 +18,7 @@ use bureau_core::throttle::WarnBudget;
 use super::{Integration, Outside, Report};
 use crate::dispatch::{Acting, ActionHandler};
 use crate::lane::{ACTION_TIMEOUT, Lane};
+use crate::mic::MicFeed;
 use crate::shortcut::{ShortcutRunner, unquoted_path_with_space};
 
 const NAME: &str = "Shortcuts";
@@ -72,6 +75,17 @@ impl ShortcutsIntegration {
 }
 
 impl Integration for ShortcutsIntegration {
+    fn feeds(&self) -> Vec<(FeedSpec, Refresher)> {
+        if !self.list.iter().any(|s| s.kind == ShortcutKind::Mic) {
+            return Vec::new(); // nothing on the board would show it
+        }
+        let runner = self.runner.clone();
+        vec![(
+            spec(move || Box::new(MicFeed::new(runner.clone()))),
+            self.handler.mic.clone(),
+        )]
+    }
+
     fn capabilities(&self) -> Vec<&'static str> {
         self.runner.capabilities()
     }
@@ -95,6 +109,8 @@ pub struct ShortcutsHandler {
     lane: Lane,
     limit: Duration,
     warnings: WarnBudget,
+    /// Makes `mic` go out at once after a microphone key.
+    mic: Refresher,
 }
 
 impl ShortcutsHandler {
@@ -106,6 +122,7 @@ impl ShortcutsHandler {
             lane: Lane::default(),
             limit: ACTION_TIMEOUT,
             warnings: WarnBudget::default(),
+            mic: Refresher::new(),
         }
     }
 
@@ -139,7 +156,12 @@ impl ShortcutsHandler {
             permit
         };
         let runner = self.runner.clone();
-        permit.run(self.limit, move || runner.run(&shortcut)).await
+        let is_mic = shortcut.kind == ShortcutKind::Mic;
+        let done = permit.run(self.limit, move || runner.run(&shortcut)).await;
+        if is_mic {
+            self.mic.refresh(); // what the microphone says now, done or not
+        }
+        done
     }
 }
 
@@ -166,6 +188,7 @@ mod tests {
         ran: Mutex<Vec<String>>,
         fail: Option<ActionError>,
         slow: bool,
+        muted: std::sync::atomic::AtomicBool,
     }
     impl ShortcutRunner for Runner {
         fn vk_for_char(&self, _c: char) -> Option<u8> {
@@ -188,6 +211,14 @@ mod tests {
             Ok(())
         }
         fn lock(&self) -> Result<(), ActionError> {
+            Ok(())
+        }
+        fn mic_muted(&self) -> Option<bool> {
+            Some(self.muted.load(std::sync::atomic::Ordering::SeqCst))
+        }
+        fn toggle_mic(&self) -> Result<(), ActionError> {
+            self.muted
+                .fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
             Ok(())
         }
     }
@@ -287,6 +318,20 @@ target = "https://x.example/?key=SECRET"
         assert_eq!(config.data["shortcuts"][0]["id"], "a");
         assert!(one.feeds().is_empty());
         assert_eq!(one.handler().unwrap().kind(), ActionKind::Shortcut);
+    }
+
+    #[tokio::test]
+    async fn a_microphone_key_mutes_and_its_state_is_a_feed() {
+        let runner = Arc::new(Runner::default());
+        let text = "[[shortcuts]]\nid = \"mute\"\nkind = \"mic\"\n";
+        let i = open(text, Some(runner)).unwrap();
+        let mut feed = (i.feeds().remove(0).0)();
+        assert_eq!(feed.name(), "mic");
+        assert_eq!(feed.read().unwrap().unwrap()["muted"], false);
+        let h = i.handler().unwrap();
+        assert_eq!(act(&*h, "mute").await, Ok(()));
+        assert_eq!(feed.read().unwrap().unwrap()["muted"], true);
+        assert_eq!(caps(&i), ["shortcuts"], "mic adds no capability");
     }
 
     #[tokio::test]

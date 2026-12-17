@@ -146,9 +146,12 @@ int main(int argc,char**argv){
   if(!strcmp(st,"bare")) caps=CAP_STATS_CPU|CAP_STATS_RAM;
   if(!strcmp(st,"offline")){ online=false; caps=CAP_STATS_CPU|CAP_STATS_RAM; }
   if(getenv("BUREAU_LYRICS")) caps|=CAP_LYRICS;
+  if(getenv("BUREAU_INTERNET")) caps|=CAP_INTERNET;  // protocol/fixtures/internet/<name>.json, or "wait": announced, nothing sent yet
   ui_set_capabilities(caps);
   fx_init();
-  fx_once("config","shortcuts");
+  // BUREAU_MICKEY=muted|live|unknown: the keys of config/mic-key.json, and that `mic` message.
+  const char*mic=getenv("BUREAU_MICKEY"); const char*keys=mic?"mic-key":"shortcuts";
+  fx_once("config",keys); if(mic && online) fx_once("mic",mic);
   // BUREAU_WX="code,is_day" picks another weather icon, e.g. BUREAU_WX=95,1 for a storm.
   // BUREAU_WXDATA=none: no weather at all; current: only now / high / low (no details, no
   // forecast); extreme: 46 °C next to -39 °C, a gale, UV 12 and a downpour, every day a storm.
@@ -185,7 +188,8 @@ int main(int argc,char**argv){
   if(!strcmp(st,"busy")){ s.cpu_load=96; s.cpu_temp=88; s.ram_pct=84; s.ram_used_mb=27525; }
   if(!strcmp(st,"notemp")){ s.cpu_temp=-1; s.gpu_temp=-1; }
   if(!strcmp(st,"unknown")){ s.net_down_kbps=-1; s.net_up_kbps=-1; }
-  cJSON*med=fx("media",!strcmp(st,"extreme")?"long-titles":"playing"); cJSON*md=fx_data(med);
+  const char*mf=getenv("BUREAU_MEDIA");  // protocol/fixtures/media/<name>.json ("spotify": shuffle and repeat)
+  cJSON*med=fx("media",mf?mf:!strcmp(st,"extreme")?"long-titles":"playing"); cJSON*md=fx_data(med);
   if(!strcmp(st,"paused")) fx_set(md,"playing",cJSON_CreateFalse());
   if(!strcmp(st,"extreme")){
     s=(ui_stats_t){.cpu_load=100,.cpu_temp=105,.ram_used_mb=32768,.ram_total_mb=32768,.ram_pct=100,.gpu_load=100,.gpu_temp=105,
@@ -193,6 +197,8 @@ int main(int argc,char**argv){
   }
   if(getenv("BUREAU_ACCENT")){ unsigned long a=strtoul(getenv("BUREAU_ACCENT"),NULL,16)&0xFFFFFF; char hex[8]; snprintf(hex,sizeof hex,"#%06lX",a);
     if(a) fx_set(md,"accent",cJSON_CreateString(hex)); else cJSON_DeleteItemFromObjectCaseSensitive(md,"accent"); }
+  if(getenv("BUREAU_SHUFFLE")) fx_set(md,"shuffle",cJSON_CreateBool(atoi(getenv("BUREAU_SHUFFLE"))!=0));
+  if(getenv("BUREAU_REPEAT")) fx_set(md,"repeat",cJSON_CreateString(getenv("BUREAU_REPEAT")));
   if(getenv("BUREAU_SEEK")) fx_set(md,"can_seek",cJSON_CreateBool(atoi(getenv("BUREAU_SEEK"))!=0));
   if(getenv("BUREAU_VOLUME")){ fx_set(md,"can_volume",cJSON_CreateTrue()); fx_set(md,"volume",cJSON_CreateNumber(atoi(getenv("BUREAU_VOLUME")))); }
   if(online) fx_once("transit","disruption");
@@ -246,6 +252,8 @@ int main(int argc,char**argv){
   }
   // BUREAU_STATS names one of protocol/fixtures/stats: after the usual minute, a minute of it.
   if(online && getenv("BUREAU_STATS")) for(int i=0;i<60;i++) fx_once("stats",getenv("BUREAU_STATS"));
+  const char*inet=getenv("BUREAU_INTERNET"); if(inet && !strcmp(inet,"wait")) inet=NULL;
+  if(online && inet) fx_once("internet",inet);
   if(!strcmp(st,"stale")){ online=false; run(150); run(24000); }
   const char*cl=getenv("BUREAU_CLAUDE"); if(!cl && !strcmp(tabarg,"claude")) cl="mixed";
   if(cl) ui_set_capabilities(caps|CAP_CLAUDE);
@@ -298,10 +306,11 @@ int main(int argc,char**argv){
       if(!strcmp(tk,"frost")) ui_set_theme(2);
       if(!strcmp(tk,"off")) online=false;
       if(!strcmp(tk,"on")){ online=true; run(110);  // the 1 s tick notices, then the companion says hello
-        ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); fx_once("config","shortcuts"); fx_once("transit","disruption"); fx_once("github",gh_name());
+        ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); fx_once("config",keys); if(mic) fx_once("mic",mic); if(inet) fx_once("internet",inet); fx_once("transit","disruption"); fx_once("github",gh_name());
         fx_apply(lights); ui_set_countdowns(cd,n_cd); fx_once("uptime",up); ui_set_stats(&s); fx_apply(med); }
       if(sscanf(tk,"tap:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; }
       if(sscanf(tk,"wait:%d",&x)==1) run(x*100);
+      { char ty[16],nm[40]; if(sscanf(tk,"send:%15[^:]:%39s",ty,nm)==2){ fx_once(ty,nm); run(5); continue; } }  // that example message
       if(!strncmp(tk,"stats:",6)) for(int i=0;i<60;i++) fx_once("stats",tk+6);  // a minute of that example
       // "lit": the companion reports the TV strip on (80 %), and the image is taken 250 ms later,
       // mid warm-up. "ms:N": N ms pass. Neither waits the usual 0.6 s afterwards.
@@ -337,7 +346,7 @@ int main(int argc,char**argv){
   if(getenv("BUREAU_RESULT")){
     char kind[16]="",id[48]="",err[41]=""; int ok=1;
     if(sscanf(getenv("BUREAU_RESULT"),"%15[^,],%47[^,],%d,%40[^\n]",kind,id,&ok,err)>=3){
-      ui_action_result_t r={.kind=!strcmp(kind,"media")?UI_ACT_MEDIA:!strcmp(kind,"light")?UI_ACT_LIGHT:!strcmp(kind,"agent")?UI_ACT_AGENT:!strcmp(kind,"github")?UI_ACT_GITHUB:UI_ACT_SHORTCUT,.ok=ok!=0};
+      ui_action_result_t r={.kind=!strcmp(kind,"media")?UI_ACT_MEDIA:!strcmp(kind,"light")?UI_ACT_LIGHT:!strcmp(kind,"agent")?UI_ACT_AGENT:!strcmp(kind,"github")?UI_ACT_GITHUB:!strcmp(kind,"internet")?UI_ACT_INTERNET:UI_ACT_SHORTCUT,.ok=ok!=0};
       snprintf(r.id,sizeof r.id,"%s",id); snprintf(r.error,sizeof r.error,"%s",err);
       ui_action_result(&r); run(30); } }
   if(getenv("BUREAU_PRESS") && sscanf(getenv("BUREAU_PRESS"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(15); }
@@ -355,7 +364,7 @@ int main(int argc,char**argv){
   if(!strcmp(st,"watch")){  // stay on this tab and record 8 seconds
     char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
     if(getenv("BUREAU_NEXT")){  // a new track after 2 s, then pause after 5 s
-      run(200); ui_media_t n2={.playing=true,.title="Wait",.artist="M83",.position_s=0,.duration_s=341,.has_accent=true,.accent=0x3A9BD9};
+      run(200); ui_media_t n2={.playing=true,.title="Wait",.artist="M83",.position_s=0,.duration_s=341,.has_accent=true,.accent=0x3A9BD9,.shuffle=-1,.repeat=-1};
       if(getenv("BUREAU_NEXT_ACCENT")) n2.accent=strtoul(getenv("BUREAU_NEXT_ACCENT"),NULL,16);  // the new track's colour
       ui_set_media(&n2); run(300); n2.playing=false; n2.position_s=5; ui_set_media(&n2); run(300); return 0; }
     run(800); return 0;

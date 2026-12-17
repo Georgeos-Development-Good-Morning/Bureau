@@ -25,6 +25,12 @@ void ui_set_lyrics(const ui_lyrics_t *l);
 void ui_set_shortcuts(const ui_shortcut_t *items, int n);
 void ui_set_countdowns(const ui_countdown_t *events, int n);
 void ui_set_sites(const ui_site_t *sites, int n);
+// The computer's monitor turned on or off: "Sleep with the computer" follows it (ui_screen.h).
+void ui_set_display(bool on);
+// UI_MIC_*: the keys that mute the microphone are marked while it is muted.
+void ui_set_mic(int state);
+// NULL forgets it.
+void ui_set_internet(const ui_internet_t *n);
 // The companion's result for an action this board sent (shortcut keys, media controls).
 void ui_action_result(const ui_action_result_t *r);
 // Number of LVGL objects on the screen and the top layer (diagnostics).

@@ -137,6 +137,15 @@ static void test_messages_reach_the_model(void)
     CHECK(g_ui.claude.sessions[0].state == UI_CLAUDE_PERMISSION && g_ui.claude_tick == 5000);
     CHECK(s_stored[UI_PC_CLAUDE] == 1);
 
+    CHECK(send("internet", "{\"online\":true,\"latency_ms\":12,\"hist\":[12,null]}"));
+    CHECK(g_ui.internet.online == 1 && g_ui.internet.latency_ms == 12 && g_ui.internet.n_hist == 2);
+    CHECK(g_ui.internet_tick == (s_now | 1) && s_stored[UI_PC_INTERNET] == 1);
+    CHECK(send("mic", "{\"muted\":true}"));
+    CHECK(g_ui.mic == UI_MIC_MUTED && s_stored[UI_PC_MIC] == 1);
+    CHECK(send("display", "{\"on\":false}"));
+    CHECK(g_ui.pc_display_off && s_stored[UI_PC_DISPLAY] == 1);
+    CHECK(!send("display", "{\"on\":null}") && g_ui.pc_display_off && s_stored[UI_PC_DISPLAY] == 1);
+
     CHECK(send("action_result", "{\"kind\":\"shortcut\",\"id\":\"vscode\",\"ok\":true}"));
     CHECK(g_ui.result.kind == UI_ACT_SHORTCUT && g_ui.result.ok && strcmp(g_ui.result.id, "vscode") == 0);
     CHECK(s_stored[UI_PC_RESULT] == 1);
@@ -334,6 +343,53 @@ static void test_seek_ends_with_the_track_or_a_refusal(void)
     CHECK(ui_model_seek(&want));
     CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:120\",\"ok\":true}"));
     CHECK(g_ui.media.seek_pending && g_ui.media.pos_s == 120);
+}
+
+static void media_modes(const char *modes)
+{
+    char buf[200];
+    snprintf(buf, sizeof(buf), "{\"playing\":true,\"title\":\"Song\"%s}", modes);
+    CHECK(send("media", buf));
+}
+
+// Shuffle and repeat: shown as asked until the player agrees, refuses or the wait is over.
+static void test_shuffle_and_repeat(void)
+{
+    reset();
+    media_modes("");
+    CHECK(g_ui.media.shuffle.shown == -1 && ui_model_shuffle() == -1 && ui_model_repeat() == -1);  // not offered
+    CHECK(!g_ui.media.shuffle.pending);
+    media_modes(",\"shuffle\":false,\"repeat\":\"off\"");
+    CHECK(g_ui.media.shuffle.shown == 0 && g_ui.media.repeat.shown == UI_REPEAT_OFF);
+
+    CHECK(ui_model_shuffle() == 1 && g_ui.media.shuffle.pending);
+    media_modes(",\"shuffle\":false,\"repeat\":\"off\"");  // was already on its way
+    CHECK(g_ui.media.shuffle.shown == 1 && g_ui.media.shuffle.pending);
+    media_modes(",\"shuffle\":true,\"repeat\":\"off\"");
+    CHECK(g_ui.media.shuffle.shown == 1 && !g_ui.media.shuffle.pending);
+
+    // Off, all, one, off.
+    CHECK(ui_model_repeat() == UI_REPEAT_ALL && ui_model_repeat() == UI_REPEAT_ONE && g_ui.media.repeat.pending);
+    // The refusal of the first tap leaves the second one's wait alone; its own ends it.
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"repeat:all\",\"ok\":false}"));
+    CHECK(g_ui.media.repeat.shown == UI_REPEAT_ONE && g_ui.media.repeat.pending);
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"repeat:one\",\"ok\":false}"));
+    CHECK(g_ui.media.repeat.shown == UI_REPEAT_OFF && !g_ui.media.repeat.pending);
+
+    // Never confirmed: back to the player's word, and the pages are told once.
+    CHECK(ui_model_shuffle() == 0);
+    s_now += UI_MODE_PENDING_MS;
+    CHECK(!ui_model_tick(false) && g_ui.media.shuffle.shown == 0);
+    s_now += 1;
+    CHECK(ui_model_tick(false) && g_ui.media.shuffle.shown == 1 && !g_ui.media.shuffle.pending);
+    CHECK(!ui_model_tick(false));
+
+    // Another player that offers neither: gone, whatever was pending.
+    CHECK(ui_model_shuffle() == 0);
+    media_modes("");
+    CHECK(g_ui.media.shuffle.shown == -1 && !g_ui.media.shuffle.pending && g_ui.media.repeat.shown == -1);
+    CHECK(strcmp(ui_repeat_word(UI_REPEAT_OFF), "off") == 0 && strcmp(ui_repeat_word(UI_REPEAT_ALL), "all") == 0 &&
+          strcmp(ui_repeat_word(UI_REPEAT_ONE), "one") == 0);
 }
 
 // The player stops taking seeks (or volume changes) while one is on its way: the asked-for
@@ -750,7 +806,8 @@ static void test_each_kind_has_its_event(void)
         {UI_PC_STATS, UI_EV_STATS},   {UI_PC_MEDIA, UI_EV_MEDIA},           {UI_PC_LYRICS, UI_EV_MEDIA},
         {UI_PC_SHORTCUTS, UI_EV_SHORTCUTS}, {UI_PC_RESULT, UI_EV_RESULT},   {UI_PC_TRANSIT, UI_EV_TRANSIT},
         {UI_PC_GITHUB, UI_EV_GITHUB}, {UI_PC_CLAUDE, UI_EV_CLAUDE},         {UI_PC_LIGHTS, UI_EV_LIGHTS},
-        {UI_PC_COUNTDOWNS, UI_EV_AGENDA},   {UI_PC_SITES, UI_EV_AGENDA},
+        {UI_PC_COUNTDOWNS, UI_EV_AGENDA},   {UI_PC_SITES, UI_EV_AGENDA},    {UI_PC_MIC, UI_EV_SHORTCUTS},
+        {UI_PC_INTERNET, UI_EV_INTERNET},   {UI_PC_DISPLAY, UI_EV_DISPLAY},
     };
     CHECK(sizeof(WANT) / sizeof(WANT[0]) == UI_PC_COUNT);
     for (int i = 0; i < UI_PC_COUNT; i++) CHECK(WANT[i].kind == i && ui_pc_event(i) == WANT[i].ev);
@@ -785,18 +842,24 @@ static void test_forget_pc(void)
     CHECK(g_ui.stats_ever && g_ui.stats.cpu_load == 42 && g_ui.hist[0][UI_CHART_POINTS - 1] == last_cpu);
     CHECK(g_ui.n_shortcuts == 2 && g_ui.result.id[0] != 0);
 
+    CHECK(g_ui.mic == UI_MIC_UNKNOWN && g_ui.internet_tick == 0 && g_ui.internet.n_hist == 0);
+    CHECK(g_ui.media.shuffle.shown == -1 && g_ui.media.repeat.shown == -1);
+    // A computer that went to sleep behind its dark monitor must not light the board by leaving.
+    CHECK(g_ui.pc_display_off);
+
     // The pages are told by the caller, not here.
     CHECK(memcmp(stored_before, s_stored, sizeof(s_stored)) == 0);
     // Every kind of data a message stored is either cleared or kept on purpose. A new kind
     // that is neither fails here: add its row in ui_model.c.
-    const uint32_t kept = (1u << UI_PC_SHORTCUTS) | (1u << UI_PC_RESULT);
+    const uint32_t kept = (1u << UI_PC_SHORTCUTS) | (1u << UI_PC_RESULT) | (1u << UI_PC_DISPLAY);
     for (int k = 0; k < UI_PC_COUNT; k++) {
         CHECK(s_stored[k] > 0);  // test_messages_reach_the_model sends one of each kind
         CHECK(((cleared | kept) >> k) & 1u);
         CHECK(!((cleared & kept) >> k & 1u));
     }
     // The order the pages hear about it, with countdowns and sites sharing one event.
-    static const int ORDER[] = {UI_EV_STATS, UI_EV_MEDIA, UI_EV_TRANSIT, UI_EV_GITHUB, UI_EV_CLAUDE, UI_EV_LIGHTS, UI_EV_AGENDA};
+    static const int ORDER[] = {UI_EV_STATS, UI_EV_MEDIA, UI_EV_TRANSIT, UI_EV_GITHUB, UI_EV_CLAUDE, UI_EV_LIGHTS, UI_EV_AGENDA,
+                                UI_EV_SHORTCUTS, UI_EV_INTERNET};
     int n = 0;
     uint32_t told = 0;
     for (int k = 0; k < UI_PC_COUNT; k++) {
@@ -820,6 +883,7 @@ int main(void)
     test_seek_pending();
     test_seek_never_confirmed();
     test_seek_ends_with_the_track_or_a_refusal();
+    test_shuffle_and_repeat();
     test_pending_ends_when_the_player_can_no_longer_do_it();
     test_volume_pending();
     test_tick_advances_a_playing_track();

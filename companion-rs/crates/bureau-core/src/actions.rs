@@ -61,6 +61,8 @@ pub enum ActionKind {
     Agent,
     /// `pr:<id>`: open a pull request the last `github` message listed.
     Github,
+    /// `speedtest`: measure the internet connection's speed.
+    Internet,
 }
 
 impl ActionKind {
@@ -71,6 +73,7 @@ impl ActionKind {
             Self::Light => "light",
             Self::Agent => "agent",
             Self::Github => "github",
+            Self::Internet => "internet",
         }
     }
 }
@@ -100,6 +103,7 @@ pub fn parse_action(
         "light" => ActionKind::Light,
         "agent" => ActionKind::Agent,
         "github" => ActionKind::Github,
+        "internet" => ActionKind::Internet,
         "alert" => {
             tracing::debug!("alert action {}", crate::text::printable(&id, 32));
             return None;
@@ -135,14 +139,44 @@ pub enum MediaAction {
     Control(MediaCommand),
     Seek(u32),
     Volume(u32),
+    Shuffle(bool),
+    Repeat(Repeat),
 }
 
-/// `play_pause`, `next`, `prev`, `seek:<0-999999>`, `volume:<0-999999>`, ASCII digits only.
+/// What plays again at the end.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Repeat {
+    Off,
+    /// The list or album.
+    All,
+    /// The track.
+    One,
+}
+
+impl Repeat {
+    /// The word of `media` and of `repeat:<word>`.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::All => "all",
+            Self::One => "one",
+        }
+    }
+}
+
+/// `play_pause`, `next`, `prev`, `shuffle:on|off`, `repeat:off|all|one`, `seek:<0-999999>`,
+/// `volume:<0-999999>`, ASCII digits only. The shuffle and repeat ids name the state wanted, not a
+/// step, so one that arrives twice does no harm.
 pub fn parse_media_id(id: &str) -> Result<MediaAction, ActionError> {
     match id {
         "play_pause" => return Ok(MediaAction::Control(MediaCommand::PlayPause)),
         "next" => return Ok(MediaAction::Control(MediaCommand::Next)),
         "prev" => return Ok(MediaAction::Control(MediaCommand::Prev)),
+        "shuffle:on" => return Ok(MediaAction::Shuffle(true)),
+        "shuffle:off" => return Ok(MediaAction::Shuffle(false)),
+        "repeat:off" => return Ok(MediaAction::Repeat(Repeat::Off)),
+        "repeat:all" => return Ok(MediaAction::Repeat(Repeat::All)),
+        "repeat:one" => return Ok(MediaAction::Repeat(Repeat::One)),
         _ => {}
     }
     let unknown = ActionError::new("unknown id");
@@ -163,6 +197,10 @@ pub fn check_media(action: MediaAction, now: &Payload) -> Result<(), ActionError
     let truthy = |k: &str| now.get(k).and_then(Value::as_bool) == Some(true);
     match action {
         MediaAction::Control(_) => Ok(()),
+        // Only a player that can is in the message with its state.
+        MediaAction::Shuffle(_) if now.contains_key("shuffle") => Ok(()),
+        MediaAction::Repeat(_) if now.contains_key("repeat") => Ok(()),
+        MediaAction::Shuffle(_) | MediaAction::Repeat(_) => Err(ActionError::new("not supported")),
         MediaAction::Seek(to) => {
             let duration = now
                 .get("duration_s")
@@ -325,6 +363,11 @@ mod tests {
             Ok(MediaAction::Control(MediaCommand::Prev))
         );
         assert_eq!(parse_media_id("seek:73"), Ok(MediaAction::Seek(73)));
+        assert_eq!(parse_media_id("shuffle:on"), Ok(MediaAction::Shuffle(true)));
+        for r in [Repeat::Off, Repeat::All, Repeat::One] {
+            let id = format!("repeat:{}", r.as_str());
+            assert_eq!(parse_media_id(&id), Ok(MediaAction::Repeat(r)));
+        }
         assert_eq!(parse_media_id("volume:0"), Ok(MediaAction::Volume(0)));
         assert_eq!(
             parse_media_id("seek:999999"),
@@ -333,6 +376,10 @@ mod tests {
         for bad in [
             "",
             "stop",
+            "shuffle",
+            "shuffle:1",
+            "repeat:ALL",
+            "repeat:",
             "seek:",
             "seek:-1",
             "seek:1.5",
@@ -355,6 +402,17 @@ mod tests {
 
     #[test]
     fn a_seek_needs_a_player_that_can_and_stays_inside_the_track() {
+        let modes = [MediaAction::Shuffle(true), MediaAction::Repeat(Repeat::One)];
+        for mode in modes {
+            assert_eq!(
+                check_media(mode, &state(json!({"playing": true}))),
+                Err(ActionError::new("not supported"))
+            );
+            assert_eq!(
+                check_media(mode, &state(json!({"shuffle": false, "repeat": "off"}))),
+                Ok(())
+            );
+        }
         let ok = state(json!({"duration_s": 200, "can_seek": true}));
         assert_eq!(check_media(MediaAction::Seek(200), &ok), Ok(()));
         assert_eq!(

@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "type": "internet",
+  "data": {
+    "online": null,
+    "latency_ms": null,
+    "jitter_ms": null,
+    "loss_pct": null,
+    "hist": [],
+    "since_s": null,
+    "last_drop": null,
+    "today_mb": null,
+    "month_mb": null,
+    "speed": null
+  }
+}

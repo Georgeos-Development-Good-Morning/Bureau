@@ -1,0 +1,17 @@
+{
+  "v": 1,
+  "type": "config",
+  "data": {
+    "shortcuts": [
+      {
+        "id": "mute",
+        "label": "Mic mute",
+        "shows": "mic"
+      },
+      {
+        "id": "lock",
+        "label": "Lock"
+      }
+    ]
+  }
+}

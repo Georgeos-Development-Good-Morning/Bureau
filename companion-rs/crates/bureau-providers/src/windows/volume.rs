@@ -3,7 +3,10 @@
 //! reported, so the board hides the slider rather than showing 0.
 
 use windows::Win32::Media::Audio::Endpoints::IAudioEndpointVolume;
-use windows::Win32::Media::Audio::{IMMDeviceEnumerator, MMDeviceEnumerator, eMultimedia, eRender};
+use windows::Win32::Media::Audio::{
+    EDataFlow, ERole, IMMDeviceEnumerator, MMDeviceEnumerator, eCapture, eCommunications, eConsole,
+    eMultimedia, eRender,
+};
 use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx,
 };
@@ -39,10 +42,15 @@ fn ensure_com() {
     });
 }
 
-/// The default output's volume, asked for every time (the person may change the output). The
+/// The default output's volume.
+fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
+    default_endpoint(eRender, eMultimedia)
+}
+
+/// The volume control of a default device, asked for every time (the person may change the output). The
 /// enumerator is kept for the thread: the media poller comes here every second, and only a call
 /// that failed is a reason to make another.
-fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
+fn default_endpoint(flow: EDataFlow, role: ERole) -> windows::core::Result<IAudioEndpointVolume> {
     thread_local! {
         static DEVICES: std::cell::RefCell<Option<IMMDeviceEnumerator>> =
             const { std::cell::RefCell::new(None) };
@@ -55,7 +63,7 @@ fn endpoint() -> windows::core::Result<IAudioEndpointVolume> {
             Some(d) => d,
             None => CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?,
         };
-        let device = devices.GetDefaultAudioEndpoint(eRender, eMultimedia)?;
+        let device = devices.GetDefaultAudioEndpoint(flow, role)?;
         let volume = device.Activate::<IAudioEndpointVolume>(CLSCTX_ALL, None)?;
         DEVICES.set(Some(devices));
         Ok(volume)
@@ -87,6 +95,44 @@ pub(super) fn set(percent: u32) -> windows::core::Result<()> {
         }
     }
     Ok(())
+}
+
+/// The default microphones: the one programs record from and the one calls use (often the same).
+fn microphones() -> Vec<IAudioEndpointVolume> {
+    [eConsole, eCommunications]
+        .into_iter()
+        .filter_map(|role| default_endpoint(eCapture, role).ok())
+        .collect()
+}
+
+/// Muted only when every default microphone is, so a live one is never shown as muted; None
+/// without a microphone, or when one of them can't say.
+pub(super) fn mic_muted() -> Option<bool> {
+    let mics = microphones();
+    if mics.is_empty() {
+        return None;
+    }
+    let mut all = true;
+    for mic in &mics {
+        // SAFETY: the call only returns a value.
+        all &= unsafe { mic.GetMute() }.ok()?.as_bool();
+    }
+    Some(all)
+}
+
+/// Mutes every default microphone, or unmutes them all when all are muted. False: there is none.
+pub(super) fn toggle_mic() -> windows::core::Result<bool> {
+    let mics = microphones();
+    let mut all = !mics.is_empty();
+    for mic in &mics {
+        // SAFETY: the call only returns a value.
+        all &= unsafe { mic.GetMute() }?.as_bool();
+    }
+    for mic in &mics {
+        // SAFETY: the event context is a zero GUID (none).
+        unsafe { mic.SetMute(!all, &GUID::zeroed()) }?;
+    }
+    Ok(!mics.is_empty())
 }
 
 #[cfg(test)]
@@ -124,6 +170,18 @@ mod tests {
         for p in 0..=100u32 {
             assert_eq!(scalar_to_percent(percent_to_scalar(p), false), i64::from(p));
         }
+    }
+
+    /// Reads the real microphones; never changes them. None on a computer without one.
+    #[test]
+    #[ignore = "needs a Windows session"]
+    fn real_mic_reads_its_mute() {
+        println!(
+            "microphones: {}, muted: {:?}",
+            microphones().len(),
+            mic_muted()
+        );
+        assert_eq!(mic_muted().is_some(), !microphones().is_empty());
     }
 
     /// Reads the real default output (needs a Windows session with an output device):

@@ -244,6 +244,15 @@ static void test_two_github(void)
 }
 
 // ---- the computer away; what is never the ledger's; a full ledger -------------------------------
+static void test_speed_test(void)
+{
+    reset();
+    CHECK(ui_actions_send(UI_ACT_INTERNET, "speedtest")->state == ACT_PENDING && s_sent == 1);
+    CHECK(ui_actions_send(UI_ACT_INTERNET, "speedtest")->state == ACT_PENDING);  // one at a time
+    answer(UI_ACT_INTERNET, "speedtest", false, "too soon");
+    CHECK(state(UI_ACT_INTERNET, "speedtest") == ACT_REFUSED && strcmp(s_heard->reason, "too soon") == 0);
+}
+
 static void test_unsent_with_the_computer_away(void)
 {
     static const int AWAY[] = {UI_ACT_SHORTCUT, UI_ACT_AGENT, UI_ACT_GITHUB};
@@ -366,6 +375,7 @@ int main(void)
     test_two_media();
     test_two_agents();
     test_two_github();
+    test_speed_test();
     test_unsent_with_the_computer_away();
     test_shortcut_outcomes_kept();
     test_not_the_ledgers();

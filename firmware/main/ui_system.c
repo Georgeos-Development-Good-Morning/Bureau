@@ -10,6 +10,9 @@
 // and the header says "Calm", "Busy" or "High load". Once the computer goes
 // away the last numbers stay, greyed, with "Last seen 4 min ago": never zeros.
 //
+// With the computer's connection announced (`internet`), the header switches between Computer
+// and Internet (ui_internet.c draws that view).
+//
 // "Performance" in the header opens a dense full-screen view for gaming, built
 // when opened and deleted when closed, readable from a metre away.
 //
@@ -39,9 +42,11 @@ static lv_obj_t *s_down_icon, *s_up_icon;
 static lv_obj_t *s_disk, *s_disk_pct, *s_disk_used, *s_disk_bar, *s_disk_free;
 static lv_chart_series_t *s_net_ser[2];
 static lv_obj_t *s_pill, *s_perf_btn;
+static lv_obj_t *s_pc, *s_seg;  // everything of the Computer view; the Computer | Internet switch
+static bool s_want_net;         // the switch was last left on Internet
 // No stats yet since boot: a message instead of empty gauges (offline / connected, waiting).
 static lv_obj_t *s_row1, *s_none_offline, *s_none_waiting;
-static bool s_none, s_none_online;  // as last laid out
+static bool s_none, s_none_online, s_live;  // as last laid out
 static bool s_shown, s_dirty;
 
 // ---- performance mode (built on demand) -----------------------------------------------------
@@ -155,6 +160,10 @@ static void kind_sub(int k, const ui_stats_t *s, char *buf, int n)
         else snprintf(buf, n, "%d / %d GB", (int)(s->disk_used_gb + 0.5f), (int)(s->disk_total_gb + 0.5f));
     }
 }
+
+// The Internet view is up: chosen, or all there is to show.
+#define PC_CAPS (CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU | CAP_STATS_DISK | CAP_STATS_NET)
+static bool net_view(void) { return (g_ui.caps & CAP_INTERNET) && (s_want_net || !(g_ui.caps & PC_CAPS)); }
 
 static void temp_text(float c, char *buf, int n)
 {
@@ -273,7 +282,7 @@ static void gauge_refresh(gauge_t *g, const ui_stats_t *s, bool stale)
         float t = kind_temp(g->kind, s);
         temp_text(t, buf, sizeof(buf));
         set_text(g->chip, buf);
-        ui_text_color(g->chip, stale ? TK.text3 : ui_temp_color(t));
+        ui_text_color(g->chip, stale || t < 0 ? TK.text3 : t >= 80 ? ui_temp_color(t) : TK.text);
         ui_show(g->chip, s != NULL);
     } else {
         ui_show(g->chip, false);
@@ -334,8 +343,8 @@ static void gauge_make(gauge_t *g, lv_obj_t *row)
     lv_obj_set_pos(g->dot, 0, 6);
     g->name = ui_label(g->card, FT.heading, TK.text, "");
     lv_obj_set_pos(g->name, 18, -2);
-    g->chip = ui_label(g->card, FT.heading, TK.text2, "");
-    lv_obj_align(g->chip, LV_ALIGN_TOP_RIGHT, 0, -2);
+    g->chip = ui_label(g->card, FT.title, TK.text2, "");
+    lv_obj_align(g->chip, LV_ALIGN_TOP_RIGHT, 0, -5);
     g->arc = ui_arc(g->card, 150, 12, 135, 270, TK.metric[0], TK.surface2);
     g->value = ui_label(g->arc, FT.hero, TK.text3, UI_DASH);
     lv_obj_set_user_data(g->value, g);
@@ -364,7 +373,7 @@ static void gauge_place(gauge_t *g, int w, int h)
     lv_obj_set_style_arc_width(g->arc, a >= 200 ? 16 : 12, LV_PART_INDICATOR);
     // In the gap at the bottom of the 270 degree ring.
     ui_one_line(g->sub, iw);
-    lv_obj_set_pos(g->sub, 0, 28 + a - lv_font_get_line_height(FT.label) + (a >= 200 ? -8 : 2));
+    lv_obj_set_pos(g->sub, 0, 28 + a - lv_font_get_line_height(FT.label) + (a >= 200 ? -8 : 11));
     lv_obj_set_size(g->spark, iw, spark_h);
     lv_obj_set_pos(g->spark, 0, ih - spark_h);
     ui_one_line(g->foot, iw);
@@ -543,7 +552,25 @@ static void layout_refresh(void)
     int nw = lv_obj_get_content_width(s_net);
     lv_obj_set_size(s_net_chart, nw - 200 > 120 ? nw - 200 : 120, 76);
     lv_obj_align(s_net_chart, LV_ALIGN_BOTTOM_RIGHT, 0, 0);
-    ui_show(s_perf_btn, n > 0);
+    // The two views, and what of the header belongs to which.
+    bool inet = g_ui.caps & CAP_INTERNET, on_net = net_view();
+    ui_show(s_seg, inet && (g_ui.caps & PC_CAPS));
+    ui_segmented_set(s_seg, on_net);
+    ui_show(s_pc, !on_net);
+    ui_show(s_pill, !on_net);
+    // Beside the switch there is no room for the button with "Waiting for the computer" or "Last seen
+    // 4 min ago": nothing is live then.
+    ui_show(s_perf_btn, n > 0 && !on_net && !(inet && !g_ui.have_stats));
+    s_live = g_ui.have_stats;
+    ui_internet_show(on_net);
+}
+
+static void refresh(void);
+static void view_cb(lv_event_t *e)
+{
+    s_want_net = (intptr_t)lv_event_get_user_data(e) == 1;
+    layout_refresh();
+    refresh();
 }
 
 static void perf_refresh(void);
@@ -558,7 +585,7 @@ static void refresh(void)
     bool stale;
     const ui_stats_t *s = stats(&stale);
     // The first stats arrived, or the computer came or went before any did.
-    if ((s == NULL) != s_none || (s_none && g_ui.online != s_none_online)) layout_refresh();
+    if ((s == NULL) != s_none || stale == s_live || (s_none && g_ui.online != s_none_online)) layout_refresh();
     for (int i = 0; i < SLOTS; i++) gauge_refresh(&s_g[i], s, stale);
     net_refresh(s, stale);
     disk_refresh(s, stale);
@@ -799,18 +826,24 @@ static void build(lv_obj_t *body)
     s_dirty = true;
     s_body = body;
     s_root = lv_obj_get_parent(body);
-    lv_obj_t *row = s_row1 = ui_card_row(body, 0, ROW1_H);
+    s_pc = ui_box(body);
+    lv_obj_set_size(s_pc, UI_BODY_W, UI_BODY_H);
+    ui_internet_build(body);
+    lv_obj_t *row = s_row1 = ui_card_row(s_pc, 0, ROW1_H);
     for (int i = 0; i < SLOTS; i++) gauge_make(&s_g[i], row);
-    s_none_offline = ui_empty(body, LV_SYMBOL_CHARGE, "Computer offline",
+    s_none_offline = ui_empty(s_pc, LV_SYMBOL_CHARGE, "Computer offline",
                               "System stats come from the Bureau app on your computer.");
-    s_none_waiting = ui_empty(body, LV_SYMBOL_CHARGE, "Waiting for stats",
+    s_none_waiting = ui_empty(s_pc, LV_SYMBOL_CHARGE, "Waiting for stats",
                               "They arrive a few seconds after the Bureau app connects.");
-    s_bottom = ui_card_row(body, ROW1_H + UI_GAP, UI_BODY_H - ROW1_H - UI_GAP);
+    s_bottom = ui_card_row(s_pc, ROW1_H + UI_GAP, UI_BODY_H - ROW1_H - UI_GAP);
     s_net = net_build(s_bottom);
     s_disk = disk_build(s_bottom);
 
     // Header: the mood (or "last seen"), and the way into performance mode.
     lv_obj_t *actions = ui_nav_header_actions(UI_TAB_SYSTEM);
+    static const char *const VIEWS[] = {"Computer", "Internet"};
+    s_seg = ui_segmented(actions, VIEWS, 2, 0, view_cb);
+    lv_obj_set_width(s_seg, 224);
     s_pill = ui_pill(actions, TK.ok, "");
     s_perf_btn = ui_button(actions, "Performance", UI_BTN_SECONDARY, perf_open_cb, NULL);
     lv_obj_set_style_bg_color(s_perf_btn, UI_HEX(TK.surface), 0);
@@ -820,12 +853,18 @@ static void build(lv_obj_t *body)
 static void event(int ev)
 {
     switch (ev) {
-    case UI_EV_STATS:
-    case UI_EV_ONLINE: refresh(); break;
+    case UI_EV_STATS: refresh(); break;
+    case UI_EV_ONLINE:
+        refresh();
+        ui_internet_event(ev);
+        break;
+    case UI_EV_INTERNET:
+    case UI_EV_RESULT: ui_internet_event(ev); break;
     case UI_EV_LAYOUT:
         layout_refresh();
         if (P.root) perf_close();
         refresh();
+        ui_internet_event(ev);
         break;
     case UI_EV_TICK:
         // Only the clock in performance mode and the "last seen" minutes move by themselves.
@@ -836,18 +875,22 @@ static void event(int ev)
             pill_text(buf, sizeof(buf), &c);
             if (strcmp(lv_label_get_text(lv_obj_get_child(s_pill, 1)), buf) != 0) ui_pill_set(s_pill, c, buf);
         }
+        ui_internet_event(ev);
         break;
     case UI_EV_SHOW:
         s_shown = true;
+        ui_internet_event(ev);
         if (s_dirty) refresh();
         break;
     case UI_EV_HIDE:
         s_shown = false;
         ui_pulse(lv_obj_get_child(s_pill, 0), false, UI_DUR_PULSE);
         perf_close();
+        ui_internet_event(ev);
         break;
     case UI_EV_DESTROY:
         s_shown = false;
+        ui_internet_event(ev);
         for (int i = 0; i < SLOTS; i++) lv_anim_delete(s_g[i].value, gauge_show);
         g_ui.hold_ambient &= (uint8_t)~UI_HOLD_PERF;
         memset(&P, 0, sizeof(P));  // the objects go with the screen
@@ -859,6 +902,6 @@ static void event(int ev)
 const ui_page_t ui_page_system = {
     .name = "System", .key = "system", .glyph = UI_GLYPH_BOLT, .identity = UI_ID_SYSTEM,
     .setting = SET_TAB_SYSTEM,
-    .caps = CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU | CAP_STATS_DISK | CAP_STATS_NET, .dock_rank = 4,
+    .caps = CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU | CAP_STATS_DISK | CAP_STATS_NET | CAP_INTERNET, .dock_rank = 4,
     .build = build, .event = event,
 };
