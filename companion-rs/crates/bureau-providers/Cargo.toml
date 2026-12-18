@@ -72,5 +72,5 @@ tokio-tungstenite = { version = "0.30.0", default-features = false, features = [
 # the real API. Test code only; hyper is already in the tree through reqwest, and no TLS comes with it.
 wiremock = "0.6.5"
 # Snapshots of the outgoing `github` message.
-insta = { version = "=1.43.2", features = ["json"] }
+insta = { version = "=1.49.0", features = ["json"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
