@@ -41,7 +41,7 @@ permissions:
 jobs:
   sign:
     if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     environment: signing
     env:
       SIGNER_IMAGE: python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64

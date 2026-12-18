@@ -1,6 +1,6 @@
 # The Linux side of Bureau's checks in one image: the firmware host tests, the UI simulator and
 # its render sweep, and the Rust companion's fmt/clippy/test on Linux. Ubuntu 24.04 like CI's
-# Linux runners (Blacksmith ubuntu-2404), so renders and sanitizer reports match CI's.
+# Linux runners (GitHub's ubuntu-24.04), so renders and sanitizer reports match CI's.
 # The firmware itself is built in Espressif's image instead (scripts/docker.sh firmware).
 #
 # Built by scripts/docker.sh (docker build -f docker/dev.Dockerfile docker/), which passes the

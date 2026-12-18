@@ -5,8 +5,8 @@ name: CI
 #   gh api -X POST repos/OWNER/REPO/actions/workflows/ci.yml/dispatches -f ref=BRANCH
 # (add e.g. -f 'inputs[firmware]=false' to leave a half out).
 #
-# Minutes are counted: Linux runs on Blacksmith, Windows on GitHub's own runners (x2). So an
-# automatic run only does the half that changed (the `changes` job below):
+# Every job runs on GitHub's own runners: free while the repository is public; if it is private,
+# minutes are counted (Windows x2). So an automatic run only does the half that changed (the `changes` job below):
 # firmware/ -> the firmware jobs, companion-rs/ (the tray app in companion-rs/app/ too) -> the
 # Rust companion jobs, protocol/, PROTOCOL.md or this file -> both. A push that touches none of
 # them (docs, README) starts nothing. With both halves a run is about 22 minutes of quota before
@@ -63,7 +63,7 @@ jobs:
     # Which half an automatic run tests. Not run when started by hand: the boxes decide then.
     # When the diff can't be worked out (a new branch, a force push), both halves run.
     if: github.event_name != 'workflow_dispatch'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     outputs:
       companion_rs: ${{ steps.diff.outputs.companion_rs }}
       firmware: ${{ steps.diff.outputs.firmware }}
@@ -100,7 +100,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: blacksmith-4vcpu-ubuntu-2404
+          - os: ubuntu-24.04
             cache_workspaces: companion-rs -> target
           # Windows also checks the tray app, its own workspace (companion-rs/app, Tauri).
           - os: windows-2025
@@ -153,7 +153,7 @@ jobs:
   firmware:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -185,7 +185,7 @@ jobs:
     # with ASan/UBSan and fuzzed. No board or ESP-IDF needed.
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -208,7 +208,7 @@ jobs:
     # render changed and the change didn't bless it: `firmware/sim/sweep.sh --bless`).
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -236,7 +236,7 @@ jobs:
     # main the image goes on to firmware-sign. This job never sees the key.
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.signed || github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.firmware == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:

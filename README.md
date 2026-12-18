@@ -804,14 +804,14 @@ The header of [`firmware/sim/sim.c`](firmware/sim/sim.c) lists every option
 (`BUREAU_CLOCK`, `BUREAU_TAP`, `BUREAU_FACE`, ...). Reference renders are in
 `firmware/sim/shots/`.
 
-**CI** (`.github/workflows/ci.yml`) uses Blacksmith Linux runners and GitHub-hosted
-Windows runners. It runs for pull requests and pushes to `main`, and by hand on any branch (Actions tab > CI > Run
+**CI** (`.github/workflows/ci.yml`) uses GitHub-hosted Linux and Windows
+runners. It runs for pull requests and pushes to `main`, and by hand on any branch (Actions tab > CI > Run
 workflow, a tick box per half). An automatic run tests only the half whose files
 changed: for the Rust companion, fmt, clippy and tests on Linux and Windows (the Windows
 installer is built locally by `companion-rs/installer/build.sh`, not in CI); for the firmware, the ESP-IDF build, the host tests,
 a UI preview, the simulator under ASan/UBSan, and the signed-update profile
 (signed only on `main` when a `BUREAU_SIGNING_KEY` secret exists). A change to docs alone
-starts nothing, because a private repository's minutes are counted.
+starts nothing.
 
 ## Roadmap
 
