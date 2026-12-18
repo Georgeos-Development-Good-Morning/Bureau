@@ -35,6 +35,18 @@ Two steps are `bureau-cli` commands (`installer.rs`), tested without running any
 The uninstaller removes the program files, shortcuts, its own registry keys and the Run entry
 (only if it is ours). It leaves `%APPDATA%\bureau` and the Credential Manager entries.
 
+## Releasing
+
+1. Raise the version in `companion-rs/Cargo.toml`, `companion-rs/app/Cargo.toml` and
+   `companion-rs/app/src-tauri/tauri.conf.json` (and both `Cargo.lock` files), and merge it to `main`.
+2. Actions tab > Draft app release > Run workflow, on `main`. It builds this installer on GitHub,
+   signs it and creates the draft `v<version>` (keys: [docs/SECURITY.md](../../docs/SECURITY.md),
+   "App releases").
+3. Try the draft's installer, then press Publish. From then on `bureau-cli self-update` installs it.
+
+An installer built here with `build.sh` alone can't update itself: it has no release key compiled
+in. Set `BUREAU_RELEASE_PUBKEY` (public) for one that can.
+
 ## Manual install checklist
 
 1. Build: `companion-rs/installer/build.sh` (WSL). Compare the `.exe.sha256`.

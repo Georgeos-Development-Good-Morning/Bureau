@@ -128,6 +128,9 @@ export with `IDF_PYTHON_CHECK_CONSTRAINTS=no`, and point `lvgl/lvgl` and
 Never flash hardware, touch eFuses, publish releases or push to other branches
 without explicit approval.
 
+No trailers: commit messages carry no `Co-Authored-By` or other attribution line, and pull request
+descriptions no "Generated with" line.
+
 ## Hardware constraints (Waveshare ESP32-S3-Touch-LCD-7, docs/BOARD.md)
 
 - 800×480 RGB565 panel, single frame buffer, ~39 Hz; GT911 touch; CH422G I/O expander.

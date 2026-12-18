@@ -295,6 +295,32 @@ Repository owner setup:
    gh variable set BUREAU_SIGNING_PUBKEY_SHA256 --body <the 64-character digest>
    ```
 
+### App releases
+
+The Windows app has its own key: Ed25519, made by `release_sign keygen`, its public half compiled
+into every release build (`BUREAU_RELEASE_PUBKEY`). An installed Bureau takes an installer from
+GitHub only with a manifest signed by that key (`bureau-core/src/selfupdate.rs`).
+
+The "Draft app release" workflow (`release-app-draft.yml`, by hand, from `main` only) builds the
+installer, signs its manifest, has Bureau's own verifier check the result, and attaches the files to
+a draft release. A person publishes it. The job that holds the key has no checkout and signs in a
+container without a network; the job that builds never sees the key.
+
+Owner setup:
+
+1. `gh variable set BUREAU_RELEASE_PUBKEY --body <the 64 hex digits keygen printed>`
+2. `base64 -w0 bureau-release.key | gh secret set BUREAU_RELEASE_KEY --env signing`
+   (the `signing` Environment, which only `main` can use)
+
+**Trade-off.** With the key only on the publisher's computer, a stolen GitHub account could not make
+an installed Bureau run anything. With it in the `signing` Environment, someone who can push to
+`main` and run workflows can sign an update; people still have to confirm it in the app. The firmware
+key has the same trade-off. To keep the key off GitHub, leave the secret out and sign by hand:
+`release_sign sign <key> <tag> <installer>`.
+
+Losing the key means installed apps take no more updates: each needs a new installer run by hand.
+Back it up offline.
+
 ### Verified so far (2026-11-25, in a container, no hardware)
 
 - Both profiles build with ESP-IDF v6.1 (the signed profile not re-checked since the move from v5.5) (`idf.py build`, 0 warnings).
