@@ -10,7 +10,7 @@
 #include <stdint.h>
 
 #include "perf.h"
-#include "ui.h"
+#include "ui_types.h"
 
 struct cJSON;
 
@@ -26,11 +26,15 @@ void hub_memzero(void *p, size_t n);
 // Fixed-bound comparison of credentials up to 80 bytes.
 // An empty credential never matches.
 bool hub_token_equal(const char *got, const char *want);
+// The menuconfig token when nobody set one: empty or "change-me". It signs nobody in.
+bool hub_token_is_default(const char *token);
 
 // Copies UTF-8 text: invalid bytes become '?', control characters other than
 // '\n' become spaces, and text that doesn't fit is cut between characters.
 // Always 0-terminates when cap > 0. Returns the length written.
 size_t hub_utf8_copy(char *dst, size_t cap, const char *src);
+// The same for text that is one line (a name, a shopping item): '\n' becomes a space too.
+size_t hub_utf8_line(char *dst, size_t cap, const char *src);
 
 // False if the JSON text nests arrays/objects deeper than max_depth anywhere in its
 // `len` bytes (a 0 byte doesn't end it: it doesn't end cJSON_ParseWithLength() either).
@@ -132,12 +136,23 @@ void hub_parse_lyrics(const struct cJSON *data, ui_lyrics_t *l, char *line, char
 void hub_parse_transit(const struct cJSON *data, ui_transit_t *t);
 void hub_parse_github(const struct cJSON *data, ui_github_t *g);
 int hub_parse_lights(const struct cJSON *data, ui_light_t *lights);           // UI_MAX_LIGHTS
+// `all` of a `lights` message: fills `entries` (UI_MAX_LIGHT_ENTRIES, zeroed first) and returns how
+// many were kept: the first 16 whose id the board can send back (the others are skipped, not
+// counted; ids are 1-23 bytes). Returns -1 when `all` is missing or not an array: that companion takes no hide/show.
+// An empty `all` returns 0: a companion that does, with nothing to list (the Edit button shows).
+int hub_parse_light_entries(const struct cJSON *data, ui_light_entry_t *entries);
 int hub_parse_countdowns(const struct cJSON *data, ui_countdown_t *events);   // UI_MAX_COUNTDOWNS
 // `state` ("up" | "down" | "error") wins; without it, `up` decides between up and down.
 int hub_parse_sites(const struct cJSON *data, ui_site_t *sites);              // UI_MAX_SITES
 int hub_parse_shortcuts(const struct cJSON *data, ui_shortcut_t *items);      // UI_MAX_SHORTCUTS
 // Missing usage windows stay unknown (never 0 %); sessions with an unknown state are skipped.
 void hub_parse_claude(const struct cJSON *data, ui_claude_t *c);
+// `mic`: a UI_MIC_*; unknown unless `muted` is true or false.
+int hub_parse_mic(const struct cJSON *data);
+// `display`: false (nothing to store) unless `on` is true or false.
+bool hub_parse_display(const struct cJSON *data, bool *on);
+// `internet`: what is missing or not a number is unknown (-1), never 0.
+void hub_parse_internet(const struct cJSON *data, ui_internet_t *n);
 // `action_result`: false (and *r zeroed) without a string id, a boolean ok and a known kind.
 bool hub_parse_action_result(const struct cJSON *data, ui_action_result_t *r);
 

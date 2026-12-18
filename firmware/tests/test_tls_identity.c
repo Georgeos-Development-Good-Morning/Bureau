@@ -1,6 +1,7 @@
 // The board's TLS identity (main/tls_identity.c): the key and self-signed certificate it makes,
 // read back with mbedTLS, and the fingerprint a person compares. Writes two identities to
-// build/tls_{test,other}.{crt,key}.der for tls_handshake.py, which runs real handshakes with them.
+// build/tls_{test,other}.{crt,key}.der for the Rust TLS test (companion-rs, tls_board_identities.rs),
+// which runs real handshakes with them.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

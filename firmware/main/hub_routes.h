@@ -37,3 +37,16 @@ extern const size_t HUB_ROUTE_COUNT;
 
 // How many rows a listener registers: the max_uri_handlers its config must allow.
 size_t hub_route_slots(bool tls);
+
+// What a listener does with a socket once a request on it has passed the gate.
+typedef enum {
+    HUB_AFTER_KEEP,   // /ws: the session decides (a hello trusts it; the pre-sign-in deadline runs)
+    HUB_AFTER_TRUST,  // token routes: signed in, so the deadline goes and the long receive timeout applies
+    HUB_AFTER_CLOSE,  // nobody signed in (the shopping page): `Connection: close`, closed after the reply
+} hub_after_gate_t;
+
+hub_after_gate_t hub_route_after_gate(hub_route_kind_t kind);
+
+// The reply port 80 gives a path it doesn't serve but :443 does (a computer paired before TLS still
+// knocking there): why it is refused. NULL for any other path. `uri` may carry a query.
+const char *hub_route_plain_refusal(const char *uri);

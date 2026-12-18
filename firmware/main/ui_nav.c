@@ -3,6 +3,7 @@
 // and left / right swipes between the dock's apps.
 #include <string.h>
 
+#include "shopping.h"
 #include "ui_internal.h"
 #include "ui_setup.h"
 
@@ -25,10 +26,11 @@ static lv_obj_t *s_root[UI_TAB_COUNT], *s_title[UI_TAB_COUNT], *s_actions[UI_TAB
 static lv_obj_t *s_dock, *s_dock_btn[DOCK_APPS + 2], *s_dock_badge[DOCK_APPS + 2], *s_dock_icon[DOCK_APPS + 2];
 static lv_obj_t *s_dock_playing;  // a small dot under Music's button while something plays
 static int s_dock_tab[DOCK_APPS + 2];  // tab per dock button; -1 = "All apps"
-static lv_obj_t *s_sheet, *s_panel, *s_app[UI_TAB_COUNT], *s_app_badge[UI_TAB_COUNT];
+static lv_obj_t *s_sheet, *s_panel, *s_app[UI_TAB_COUNT], *s_app_badge[UI_TAB_COUNT], *s_app_line[UI_TAB_COUNT];
 static int s_tab;
 static bool s_sheet_open;
 static bool s_ready[UI_TAB_COUNT];  // built (and done building): it gets `event` calls
+static uint32_t s_seen[UI_TAB_COUNT];  // when each built page was last on screen (LVGL's clock)
 static lv_obj_t *s_scr;
 
 // ---- registry ---------------------------------------------------------------------------
@@ -84,6 +86,7 @@ const char *ui_tab_name(int tab)
 int ui_nav_tab(void) { return s_tab; }
 
 static void dock_media(void);
+static void sheet_lines(void);
 
 void ui_nav_broadcast(int ev)
 {
@@ -94,6 +97,8 @@ void ui_nav_broadcast(int ev)
     ui_ambient_event(ev);
     ui_setup_event(ev);
     ui_selftest_event(ev);
+    ui_needs_you_event(ev);
+    if (s_sheet_open && ev != UI_EV_ACCENT && ev != UI_EV_ART && ev != UI_EV_DESTROY) sheet_lines();
     if (ev == UI_EV_MEDIA || ev == UI_EV_ACCENT) dock_media();
     if (ev == UI_EV_DESTROY) {
         // Every object is about to go: no page gets events until it is built again.
@@ -117,7 +122,7 @@ static int dock_index(int tab)
     return -1;
 }
 
-static void show(int tab, bool animate, int from_side)
+void ui_nav_show(int tab)
 {
     if (!ui_tab_available(tab)) tab = UI_TAB_HOME;
     ui_nav_ensure(tab);
@@ -136,14 +141,7 @@ static void show(int tab, bool animate, int from_side)
     if (!was_shown && PAGES[tab]->event) PAGES[tab]->event(UI_EV_SHOW);
     // No slide: moving the whole page redraws all 800x480 pixels in software every frame, which
     // only managed a few frames in 240 ms on the board and looked choppy (2026-11-27). An instant
-    // switch looks crisp. `animate` and `from_side` are kept for callers.
-    (void)animate;
-    (void)from_side;
-}
-
-void ui_nav_show(int tab, bool animate)
-{
-    show(tab, animate, tab == UI_TAB_HOME ? -1 : 1);
+    // switch looks crisp.
 }
 
 void ui_open_tab_cb(lv_event_t *e)
@@ -151,7 +149,7 @@ void ui_open_tab_cb(lv_event_t *e)
     // A swipe that started on a tile is not a tap on it.
     lv_indev_t *in = lv_indev_active();
     if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;
-    ui_nav_show((int)(intptr_t)lv_event_get_user_data(e), true);
+    ui_nav_show((int)(intptr_t)lv_event_get_user_data(e));
 }
 
 // Left / right moves along the dock's apps (Home first). From a page that is
@@ -176,10 +174,10 @@ static void gesture_cb(lv_event_t *e)
     int i = dock_index(s_tab);
     int step = dir == LV_DIR_LEFT ? 1 : -1;
     if (i < 0) {
-        if (step < 0) show(UI_TAB_HOME, true, -1);
+        if (step < 0) ui_nav_show(UI_TAB_HOME);
     } else {
         int j = i + step;
-        if (j >= 0 && j < DOCK_APPS + 1 && s_dock_tab[j] >= 0) show(s_dock_tab[j], true, step);
+        if (j >= 0 && j < DOCK_APPS + 1 && s_dock_tab[j] >= 0) ui_nav_show(s_dock_tab[j]);
     }
     lv_indev_wait_release(in);  // the swipe must not also tap what it started on
 }
@@ -188,7 +186,8 @@ static void gesture_cb(lv_event_t *e)
 static void back_cb(lv_event_t *e)
 {
     (void)e;
-    show(UI_TAB_HOME, true, -1);
+    if (s_tab >= 0 && s_tab < UI_TAB_COUNT && PAGES[s_tab]->back && PAGES[s_tab]->back()) return;
+    ui_nav_show(UI_TAB_HOME);
 }
 
 static lv_obj_t *page_frame(lv_obj_t *scr, int tab)
@@ -233,7 +232,7 @@ static void dock_cb(lv_event_t *e)
 {
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (s_dock_tab[i] < 0) ui_nav_launcher(!s_sheet_open);
-    else ui_nav_show(s_dock_tab[i], true);
+    else ui_nav_show(s_dock_tab[i]);
 }
 
 static lv_obj_t *badge(lv_obj_t *parent, int size)
@@ -326,10 +325,10 @@ static void dock_media(void)
 // ---- "All apps" sheet ----------------------------------------------------------------------
 #define SHEET_Y   96
 #define APP_W     136  // widest an app gets; narrower when a row needs a sixth column
-#define APP_H     124
-#define APP_ICON  72
+#define APP_H     130
+#define APP_ICON  64
 #define APPS_X    UI_SP_XXL  // the grid's side margin
-#define APPS_Y    92         // the grid's top, under the title
+#define APPS_Y    84         // the grid's top, under the title
 // Rows that fit in the visible part of the panel.
 #define APP_ROWS  ((UI_SCREEN_H - SHEET_Y - APPS_Y - UI_SP_L + UI_SP_S) / (APP_H + UI_SP_S))
 // Every app at once still gets a column wide enough for its icon.
@@ -340,7 +339,7 @@ static void app_cb(lv_event_t *e)
 {
     int tab = (int)(intptr_t)lv_event_get_user_data(e);
     ui_nav_launcher(false);
-    ui_nav_show(tab, true);
+    ui_nav_show(tab);
 }
 
 static void scrim_cb(lv_event_t *e)
@@ -390,7 +389,12 @@ static void sheet_build(lv_obj_t *scr)
         lv_obj_set_width(l, lv_pct(100));
         lv_obj_set_style_text_align(l, LV_TEXT_ALIGN_CENTER, 0);
         lv_label_set_long_mode(l, LV_LABEL_LONG_DOT);
-        lv_obj_set_pos(l, 0, APP_ICON + 16);
+        lv_obj_set_pos(l, 0, APP_ICON + 12);
+        // What it would say if you opened it ("7 to buy"), filled in while the sheet is open.
+        s_app_line[tab] = ui_label(item, FT.caption, TK.text2, "");
+        ui_one_line(s_app_line[tab], lv_pct(100));
+        lv_obj_set_style_text_align(s_app_line[tab], LV_TEXT_ALIGN_CENTER, 0);
+        lv_obj_set_pos(s_app_line[tab], 0, APP_ICON + 12 + lv_font_get_line_height(FT.label));
         s_app[tab] = item;
     }
 }
@@ -420,10 +424,26 @@ static void sheet_refresh(void)
     }
 }
 
+// Each app's line, from what the board knows now; blank when it has nothing to say.
+static void sheet_lines(void)
+{
+    if (!s_sheet) return;
+    int to_buy = 0;
+    for (int i = 0; i < shopping_count(); i++) to_buy += !shopping_item(i)->done;
+    for (int tab = 1; tab < UI_TAB_COUNT; tab++) {
+        if (!ui_tab_available(tab)) continue;
+        char buf[UI_TITLE_LEN];
+        bool warn = ui_app_line(tab, to_buy, buf, sizeof(buf)) && !ui_dnd_active();
+        if (strcmp(lv_label_get_text(s_app_line[tab]), buf) != 0) lv_label_set_text(s_app_line[tab], buf);
+        ui_text_color(s_app_line[tab], warn ? TK.hot : TK.text2);
+    }
+}
+
 void ui_nav_launcher(bool open)
 {
     if (!s_sheet || open == s_sheet_open) return;
     s_sheet_open = open;
+    if (open) sheet_lines();
     ui_show(s_sheet, open);
     lv_anim_delete(s_panel, ui_anim_translate_y_cb);
     lv_obj_set_style_translate_y(s_panel, 0, 0);
@@ -469,6 +489,22 @@ void ui_nav_ensure(int tab)
     PAGES[tab]->build(body);
     if (tab == UI_TAB_HOME) dock_build(body);
     s_ready[tab] = true;
+    s_seen[tab] = lv_tick_get();
+}
+
+// Frees a page nobody opened for UI_PAGE_KEEP_MS; opening it builds it again (as the first time).
+// Home stays: every visit ends there. One page a second at most, so freeing is never felt.
+void ui_nav_evict(void)
+{
+    if (s_tab >= 0 && s_tab < UI_TAB_COUNT) s_seen[s_tab] = lv_tick_get();
+    for (int i = 0; i < UI_TAB_COUNT; i++) {
+        if (i == UI_TAB_HOME || i == s_tab || !s_ready[i] || lv_tick_elaps(s_seen[i]) < UI_PAGE_KEEP_MS) continue;
+        if (PAGES[i]->event) PAGES[i]->event(UI_EV_DESTROY);
+        s_ready[i] = false;
+        lv_obj_delete(s_root[i]);
+        s_root[i] = s_title[i] = s_actions[i] = NULL;
+        return;
+    }
 }
 
 void ui_nav_build(lv_obj_t *scr)
@@ -498,5 +534,5 @@ void ui_nav_layout(void)
     dock_refresh();
     sheet_refresh();
     ui_nav_badges();
-    if (!ui_tab_available(s_tab)) show(UI_TAB_HOME, false, 0);
+    if (!ui_tab_available(s_tab)) ui_nav_show(UI_TAB_HOME);
 }

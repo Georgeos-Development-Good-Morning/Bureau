@@ -1,0 +1,27 @@
+[
+ {
+  "frame": "424101010100010079a2",
+  "rgb": "a54dca",
+  "size": 1
+ },
+ {
+  "frame": "42410101020002002619edb87b110fd1",
+  "rgb": "182530bb1d6d132cded6237b",
+  "size": 2
+ },
+ {
+  "frame": "4241010103000300c32e833bcec8321247d2e69ae665ed20d4fe",
+  "rgb": "2ed91e3f721fcb1971174494d6493c9d5c3460be31201e69fedaa0",
+  "size": 3
+ },
+ {
+  "frame": "424101010400040057efeb9b53797cfd2791b5d2da4f34119fad05e9848ffc1c3696760fdf51721b",
+  "rgb": "eee8b9997f5c7c2999fdafe593253cd654af4dfad71427a0aeb3fee9232f8af2211f9ee491c5b10becb5563bfc1e6f93",
+  "size": 4
+ },
+ {
+  "frame": "42410101020002000000ffff00f8e007",
+  "rgb": "000000ffffffff000000ff00",
+  "size": 2
+ }
+]

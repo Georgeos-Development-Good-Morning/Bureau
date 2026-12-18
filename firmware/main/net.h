@@ -13,10 +13,10 @@
 // range are tried first, the one that worked last first, then by signal
 // strength; the menuconfig one comes last. If nothing has connected
 // CONFIG_BUREAU_WIFI_SETUP_AFTER_S seconds after start-up (or there is no
-// network at all), the UI is asked to offer the Wi-Fi setup screen.
+// network at all), the UI is asked to offer the Wi-Fi setup screen. The saved
+// networks go on being tried behind it until someone touches it.
 void net_start(void);
 bool net_connected(void);
-bool net_time_valid(void);
 #define NET_IP_LEN 16
 void net_ip_copy(char *out, size_t cap);
 const char *net_ip(void);  // UI snapshot, call only under the display lock
@@ -40,9 +40,11 @@ typedef struct {
 
 enum { NET_JOIN_OK, NET_JOIN_BAD_PASSWORD, NET_JOIN_NOT_FOUND, NET_JOIN_FAILED, NET_JOIN_NOT_SAVED };
 
-// The set-up screen is open: no automatic connection attempts meanwhile (an
-// existing connection is kept).
-void net_setup_active(bool active);
+// The set-up screen opened (`by_itself`: the board offered it), was touched, closed. While someone
+// uses it the board makes no attempts of its own (wifi_plan.h); an existing connection is kept.
+void net_setup_opened(bool by_itself);
+void net_setup_touched(void);
+void net_setup_closed(void);
 void net_scan(void);
 // Joins `ssid`. pass NULL: with the saved password (or none for an open network).
 // `authmode` is the scanned AP's WIFI_MIN_* mode from net_ap_t.
@@ -60,7 +62,10 @@ void net_advertise_tls(int port);
 // ---- provided by the UI (ui_setup.c); called with display_lock() held ----------------------
 void ui_wifi_scan_done(const net_ap_t *aps, int n);
 void ui_wifi_join_done(int result, const char *ssid);
-// Nothing connected (or nothing to connect to): open the set-up screen.
-void ui_wifi_offer_setup(void);
+// Nothing connected (or nothing to connect to): open the set-up screen. False: something else is
+// up; ask again later.
+bool ui_wifi_offer_setup(void);
+// A saved network answered after all: the offered screen, which nobody used, closes.
+void ui_wifi_offer_over(void);
 // Connected or disconnected (Settings shows it).
 void ui_wifi_changed(void);

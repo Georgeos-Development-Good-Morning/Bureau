@@ -151,6 +151,7 @@ bool weather_too_old(uint32_t now_s, uint32_t last_ok_s) { return now_s - last_o
 #include "freertos/task.h"
 #include "net.h"
 #include "sdkconfig.h"
+#include "ui.h"  // ui_set_weather(): the fetching task, not the pure parser above
 
 static const char *TAG = "weather";
 

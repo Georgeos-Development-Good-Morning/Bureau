@@ -5,57 +5,51 @@ name: CI
 #   gh api -X POST repos/OWNER/REPO/actions/workflows/ci.yml/dispatches -f ref=BRANCH
 # (add e.g. -f 'inputs[firmware]=false' to leave a half out).
 #
-# Minutes are counted: Linux and macOS run on Blacksmith (macOS is an M4, 6 vCPU, billed at
-# 20x a Linux minute), Windows on GitHub's own runners (x2). So an automatic run only does the
-# half that changed (the `changes` job below):
-# companion/ -> the companion jobs, firmware/ -> the firmware jobs, protocol/ or this file ->
-# both. A push that touches none of them (docs, README) starts nothing. With both halves a
-# run is about 22 minutes of quota: companion 8 (Linux 2, Windows 3 x2), firmware 5, the
-# signed profile 5, host tests 1, the simulator 3. macOS (Blacksmith) and the Windows
-# installer only run when started by hand with their box ticked.
+# Every job runs on GitHub's own runners: free while the repository is public; if it is private,
+# minutes are counted (Windows x2). So an automatic run only does the half that changed (the `changes` job below):
+# firmware/ -> the firmware jobs, companion-rs/ (the tray app in companion-rs/app/ too) -> the
+# Rust companion jobs, protocol/, PROTOCOL.md or this file -> both. A push that touches none of
+# them (docs, README) starts nothing. With both halves a run is about 22 minutes of quota before
+# the cargo cache is warm: companion-rs 13 (Linux 3, Windows 5 x2; the tray app adds to the
+# Windows job), firmware 5, host tests 1, the simulator 3. The signed-update profile (5 more)
+# is built only for a push to main or by hand with `signed` ticked. A hand-started run leaves
+# companion-rs out unless its box is ticked.
+# Python is installed only inside the ESP-IDF jobs and the firmware signer (ESP-IDF's own tools).
+# The Windows installer is built by `companion-rs/installer/build.sh` (WSL), not here.
 on:
   pull_request:
     paths:
-      - companion/**
+      - companion-rs/**
       - firmware/**
       - protocol/**
+      - PROTOCOL.md
       - .github/workflows/ci.yml
+      - .github/workflows/sign-firmware.yml
   push:
     branches: [main]
     paths:  # the same list as pull_request's
-      - companion/**
+      - companion-rs/**
       - firmware/**
       - protocol/**
+      - PROTOCOL.md
       - .github/workflows/ci.yml
+      - .github/workflows/sign-firmware.yml
   workflow_dispatch:
     inputs:
-      companion:
-        description: Companion tests (Linux and Windows)
+      companion_rs:
+        description: Rust companion tests (Linux and Windows) and the Pi build
         type: boolean
-        default: true
+        default: false
       firmware:
         description: Firmware build, host tests and the simulator
         type: boolean
         default: true
       signed:
-        description: Also build the signed-update firmware profile (signed on main only)
+        description: Also build the signed-update firmware profile (signed on main only; automatic runs build it only for a push to main)
         type: boolean
         default: true
-      macos:
-        description: Also test the companion on macOS (Blacksmith M4, 20x Linux minutes)
-        type: boolean
-        default: false
-      installer:
-        description: Build the Windows installer (Bureau-Setup-x.y.z.exe) as an artifact
-        type: boolean
-        default: false
-      draft_release:
-        description: Also attach the installer and its sha256 to a DRAFT release (needs the installer box)
-        type: boolean
-        default: false
 
-# The token only reads, except in installer-draft (a draft release, started by hand). No job
-# pushes or comments, and no checkout keeps its git credentials.
+# The token only reads. No job pushes or comments, and no checkout keeps its git credentials.
 permissions:
   contents: read
 
@@ -69,9 +63,9 @@ jobs:
     # Which half an automatic run tests. Not run when started by hand: the boxes decide then.
     # When the diff can't be worked out (a new branch, a force push), both halves run.
     if: github.event_name != 'workflow_dispatch'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     outputs:
-      companion: ${{ steps.diff.outputs.companion }}
+      companion_rs: ${{ steps.diff.outputs.companion_rs }}
       firmware: ${{ steps.diff.outputs.firmware }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
@@ -90,50 +84,76 @@ jobs:
             echo "no diff for $BASE...$HEAD: testing both halves"
             files=".github/workflows/ci.yml"
           fi
-          both=false; grep -qE '^(protocol/|\.github/workflows/ci\.yml$)' <<<"$files" && both=true
-          companion=$both; grep -q '^companion/' <<<"$files" && companion=true
-          firmware=$both;  grep -q '^firmware/'  <<<"$files" && firmware=true
-          echo "companion=$companion firmware=$firmware"
-          echo "companion=$companion" >> "$GITHUB_OUTPUT"
+          both=false; grep -qE '^(protocol/|PROTOCOL\.md$|\.github/workflows/ci\.yml$)' <<<"$files" && both=true
+          firmware=$both;  grep -qE '^(firmware/|\.github/workflows/sign-firmware\.yml$)'  <<<"$files" && firmware=true
+          companion_rs=$both; grep -q '^companion-rs/' <<<"$files" && companion_rs=true
+          echo "firmware=$firmware companion_rs=$companion_rs"
           echo "firmware=$firmware" >> "$GITHUB_OUTPUT"
+          echo "companion_rs=$companion_rs" >> "$GITHUB_OUTPUT"
 
-  companion:
-    name: companion (${{ matrix.os }})
+  companion-rs:
+    name: companion-rs (${{ matrix.os }})
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.companion || needs.changes.outputs.companion == 'true') }}
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.companion_rs || needs.changes.outputs.companion_rs == 'true') }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.macos
-          && '["blacksmith-4vcpu-ubuntu-2404", "windows-2025", "blacksmith-6vcpu-macos-latest"]'
-          || '["blacksmith-4vcpu-ubuntu-2404", "windows-2025"]') }}
+        include:
+          - os: ubuntu-24.04
+            cache_workspaces: companion-rs -> target
+          # Windows also checks the tray app, its own workspace (companion-rs/app, Tauri).
+          - os: windows-2025
+            cache_workspaces: |
+              companion-rs -> target
+              companion-rs/app -> target
     defaults:
       run:
-        working-directory: companion
+        working-directory: companion-rs
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10
+      # With no arguments rustup installs what rust-toolchain.toml names (1.100.0, rustfmt, clippy).
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
         with:
-          version: '0.13.12'
-          enable-cache: true
-          cache-dependency-glob: companion/uv.lock
-      # windows-media only installs anything on Windows (sys_platform markers); there it lets
-      # tests/test_smoke_windows.py reach the real media session API.
-      # --locked: a uv.lock that no longer matches pyproject.toml fails here.
-      - run: uv sync --locked --extra windows-media
-      # Includes the real per-OS smoke tests (tests/test_smoke_*.py: windows_only, macos_only,
-      # linux_only, posix_only markers, skipped on other OSes) and an end-to-end run of
-      # `bureau run` against `bureau-mock-board` as separate processes. -rsxX lists skips/xfails.
-      - run: uv run --extra windows-media pytest -q -rsxX
-      - run: uv run --extra windows-media bureau doctor
+          workspaces: ${{ matrix.cache_workspaces }}
+          # Pull requests read the cache but don't save their own (quota churn).
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The end-to-end tests start the Rust mock board (crates/bureau-mock-board). The ignored tests
+      # need a device (Bluetooth adapter, audio output, a Govee light, starting winver.exe): a
+      # runner has none, so they are run by hand (`-- --include-ignored`, AGENTS.md), not here.
+      - run: cargo test --workspace
+      # The tray app (Bureau.exe), built here with the runner's MSVC toolchain; locally it is
+      # cross-built from WSL for x86_64-pc-windows-gnu (app/win-build.sh). The toolchain file in
+      # companion-rs/ applies (rustup reads it from the working directory). One command a step:
+      # PowerShell would not stop a multi-line step at a failing command.
+      - name: Tray app - fmt
+        if: runner.os == 'Windows'
+        run: cargo fmt --all --check --manifest-path app/Cargo.toml
+      - name: Tray app - clippy
+        if: runner.os == 'Windows'
+        run: cargo clippy --locked --manifest-path app/Cargo.toml --workspace --all-targets -- -D warnings
+      - name: Tray app - tests
+        if: runner.os == 'Windows'
+        run: cargo test --locked --manifest-path app/Cargo.toml --workspace
+      - name: Raspberry Pi build (aarch64, CLI only)
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_LINKER: aarch64-linux-gnu-gcc
+          CC_aarch64_unknown_linux_gnu: aarch64-linux-gnu-gcc
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq gcc-aarch64-linux-gnu
+          rustup target add aarch64-unknown-linux-gnu
+          cargo build --release -p bureau-cli --target aarch64-unknown-linux-gnu
 
   firmware:
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -148,12 +168,13 @@ jobs:
       - name: The component manager left dependencies.lock alone
         run: git diff --exit-code firmware/dependencies.lock
       - name: The image's version follows the commit
-        # firmware/version.cmake: MAJOR.MINOR.<hours from 2026-01-01 UTC to the commit>.
+        # What firmware/version.cmake makes of this commit's time (firmware/tests/build.sh tests its sum).
         run: |
+          set -euo pipefail
           got=$(python3 -c 'import json; print(json.load(open("firmware/build/project_description.json"))["project_version"])')
-          build=$(( ($(git log -1 --format=%ct HEAD) - 1767225600) / 3600 ))
-          echo "image version $got, this commit's build number $build"
-          [[ "$got" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.$build$ ]]
+          want=$(cmake -DBUREAU_VERSION="${got%.*}" -DBUREAU_COMMIT_TIME="$(git log -1 --format=%ct HEAD)" -P firmware/version.cmake 2>&1)
+          echo "image version $got, this commit's version $want"
+          [[ "$got" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$ && "$got" == "$want" ]]
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: firmware
@@ -164,20 +185,30 @@ jobs:
     # with ASan/UBSan and fuzzed. No board or ESP-IDF needed.
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           persist-credentials: false
+      # The Rust TLS test needs cargo; with no arguments rustup installs rust-toolchain.toml's.
+      - run: rustup toolchain install
+        working-directory: companion-rs
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2.9.3
+        with:
+          workspaces: companion-rs -> target
+          save-if: ${{ github.event_name != 'pull_request' }}
       - run: firmware/tests/build.sh
+        env:
+          BUREAU_REQUIRE_CARGO: '1'
 
   ui:
-    # The UI sources in the simulator: a preview image, then every view x {all, offline,
-    # bare} under AddressSanitizer + UBSan. Fails on any sanitizer report or crash
-    # (firmware/sim/asan_sweep.sh).
+    # The UI sources in the simulator: a preview image, then every scenario of
+    # firmware/sim/scenarios.txt under AddressSanitizer + UBSan (fails on any sanitizer report or
+    # crash, asan_sweep.sh), then the same scenarios compared with renders.sha256 (fails when a
+    # render changed and the change didn't bless it: `firmware/sim/sweep.sh --bless`).
     needs: changes
     if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware || needs.changes.outputs.firmware == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
@@ -192,6 +223,7 @@ jobs:
       - run: SIM_ASAN=1 firmware/sim/build.sh
       - run: firmware/sim/build/sim preview-en.ppm
       - run: firmware/sim/asan_sweep.sh
+      - run: firmware/sim/sweep.sh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: ui-preview
@@ -199,11 +231,12 @@ jobs:
 
   firmware-signed:
     # The opt-in signed-update profile (firmware/sdkconfig.signed, docs/SECURITY.md), built
-    # unsigned so it keeps compiling on every branch and pull request. On main (a push, or by
-    # hand with `signed` ticked) the image goes on to firmware-sign. This job never sees the key.
+    # unsigned. To save minutes it runs only for a push to main that changes the firmware, or by
+    # hand with `firmware` and `signed` ticked (on any branch); pull requests don't build it. On
+    # main the image goes on to firmware-sign. This job never sees the key.
     needs: changes
-    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.signed || needs.changes.outputs.firmware == 'true') }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    if: ${{ !cancelled() && (github.event_name == 'workflow_dispatch' && inputs.firmware && inputs.signed || github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.changes.outputs.firmware == 'true') }}
+    runs-on: ubuntu-24.04
     outputs:
       tag: ${{ steps.version.outputs.tag }}
     steps:
@@ -211,10 +244,10 @@ jobs:
         with:
           persist-credentials: false
       - name: Build (signed-update profile)
-        env:
-          IDF_IMAGE: espressif/idf@sha256:2b4f966c37eaedc19542b0637a5f850b2eff9478d8e858192aa0073d92c2dc91
         run: |
           set -euo pipefail
+          IDF_IMAGE=$(cat firmware/tools/idf-image.txt)
+          [[ "$IDF_IMAGE" =~ ^espressif/idf@sha256:[0-9a-f]{64}$ ]]
           mkdir -p firmware/build
           args=(-D SDKCONFIG=build/sdkconfig -D 'SDKCONFIG_DEFAULTS=sdkconfig.defaults;sdkconfig.signed')
           docker run --rm --env IDF_TARGET=esp32s3 \
@@ -244,225 +277,17 @@ jobs:
           if-no-files-found: error
 
   firmware-sign:
-    # Signs the image built above with the BUREAU_SIGNING_KEY secret (an RSA-3072 PEM from
-    # `firmware/tools/signing.sh keygen`). Only on main and never for a pull request, so the
-    # `signing` environment that holds the key can be limited to main (docs/SECURITY.md). No
-    # checkout: the job that holds the key runs no code from the repository. Without the
-    # secret it only prints a notice.
+    # Signs the image built above, only on main and never for a pull request. Without the key it
+    # only prints a notice.
     needs: firmware-signed
     if: ${{ !cancelled() && needs.firmware-signed.result == 'success' && github.ref == 'refs/heads/main' && github.event_name != 'pull_request' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    environment: signing
+    uses: ./.github/workflows/sign-firmware.yml
     permissions:
       contents: read
-    env:
-      SIGNER_IMAGE: python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
-      HAS_KEY: ${{ secrets.BUREAU_SIGNING_KEY != '' }}
-    steps:
-      - name: Not signed
-        if: env.HAS_KEY != 'true'
-        run: |
-          echo "::notice::No BUREAU_SIGNING_KEY secret - the signed-update profile was built, not signed."
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
-        if: env.HAS_KEY == 'true'
-        with:
-          name: signed-profile-unsigned
-          path: ${{ runner.temp }}/in
-      - name: Check app description
-        if: env.HAS_KEY == 'true'
-        env:
-          EXPECTED_TAG: ${{ needs.firmware-signed.outputs.tag }}
-        run: |
-          python3 - <<'PY'
-          import os
-          import re
-          import struct
-          from pathlib import Path
-
-          # ESP image header (24 bytes), first segment header (8), esp_app_desc_t (256).
-          with (Path(os.environ["RUNNER_TEMP"]) / "in" / "bureau.bin").open("rb") as image:
-              header = image.read(288)
-          if (len(header) != 288 or header[0] != 0xe9 or header[1] == 0
-                  or struct.unpack_from("<I", header, 28)[0] < 256
-                  or struct.unpack_from("<I", header, 32)[0] != 0xabcd5432):
-              raise SystemExit("Invalid ESP app description")
-
-          version, sep, _ = header[48:80].partition(b"\0")
-          if not sep or not re.fullmatch(rb"[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", version):
-              raise SystemExit("Invalid ESP app version")
-          if header[80:112].partition(b"\0")[0] != b"bureau":
-              raise SystemExit("Unexpected ESP app project name")
-          if "v" + version.decode("ascii") != os.environ["EXPECTED_TAG"]:
-              raise SystemExit("ESP app version does not match the build tag")
-          PY
-      - name: Install signing tools without the key
-        if: env.HAS_KEY == 'true'
-        run: |
-          set -euo pipefail
-          tools="$RUNNER_TEMP/sign-tools"
-          mkdir -m 700 "$tools"
-          cat > "$tools/requirements.txt" <<'LOCK'
-          # CI signer, CPython 3.12 on Linux x86_64. Mirror this block in both checkout-free signing jobs.
-          # Install the wheels first, then the esptool sdist with --no-build-isolation.
-          setuptools==80.9.0 --hash=sha256:062d34222ad13e0cc312a4c02d73f059e86a4acbfbdea8f8f76b28c99f306922
-          wheel==0.45.1 --hash=sha256:708e7481cc80179af0e556bbf0cc00b8444c7321e2700b8d8580231d13017248
-          argcomplete==3.6.3 --hash=sha256:f5007b3a600ccac5d25bbce33089211dfd49eab4a7718da3f10e3082525a92ce
-          bitarray==3.8.0 --hash=sha256:e645b4c365d6f1f9e0799380ad6395268f3c3b898244a650aaeb8d9d27b74c35
-          bitstring==4.3.1 --hash=sha256:69d1587f0ac18dc7d93fc7e80d5f447161a33e57027e726dc18a0a8bacf1711a
-          cffi==2.0.0 --hash=sha256:3e17ed538242334bf70832644a32a7aae3d83b57567f9fd60a26257e992b79ba
-          cryptography==48.0.0 --hash=sha256:bd72e68b06bb1e96913f97dd4901119bc17f39d4586a5adf2d3e47bc2b9d58b5
-          ecdsa==0.19.1 --hash=sha256:30638e27cf77b7e15c4c4cc1973720149e1033827cfd00661ca5c8cc0cdb24c3
-          intelhex==2.3.0 --hash=sha256:87cc5225657524ec6361354be928adfd56bcf2a3dcc646c40f8f094c39c07db4
-          pycparser==2.23 --hash=sha256:e5c6e8d3fbad53479cab09ac03729e0a9faf2bee3db8208a550daf5af81a5934
-          pyserial==3.5 --hash=sha256:c4451db6ba391ca6ca299fb3ec7bae67a5c55dde170964c7a14ceefec02f2cf0
-          PyYAML==6.0.3 --hash=sha256:ba1cc08a7ccde2d2ec775841541641e4548226580ab850948cbfda66a1befcdc
-          reedsolo==1.7.0 --hash=sha256:2b6a3e402a1ee3e1eea3f932f81e6c0b7bbc615588074dca1dbbcdeb055002bd
-          six==1.17.0 --hash=sha256:4721f391ed90541fddacab5acf947aa0d3dc7d27b2e1e8eda2be8970586c3274
-          esptool==4.8.1 --hash=sha256:dc4ef26b659e1a8dcb019147c0ea6d94980b34de99fbe09121c7941c8b254531
-          LOCK
-          # esptool ships as an sdist. Bootstrap its pinned build backend from wheels first.
-          docker pull "$SIGNER_IMAGE"
-          docker run --rm --pull never --user "$(id -u):$(id -g)" \
-            --mount "type=bind,source=$tools,target=/sign-tools" "$SIGNER_IMAGE" bash -euc '
-              cd /sign-tools
-              python3 -m venv venv
-              sed "/^esptool==/d" requirements.txt > wheels.txt
-              grep "^esptool==" requirements.txt > sdist.txt
-              pip_install() {
-                venv/bin/python -m pip --isolated install --index-url https://pypi.org/simple \
-                  --disable-pip-version-check --no-cache-dir --require-hashes --no-deps "$@"
-              }
-              pip_install --only-binary=:all: -r wheels.txt
-              pip_install --no-build-isolation --no-binary=esptool -r sdist.txt
-              venv/bin/python -m pip check
-            '
-      - name: Sign and verify offline
-        if: env.HAS_KEY == 'true'
-        env:
-          SIGNING_KEY: ${{ secrets.BUREAU_SIGNING_KEY }}
-          EXPECTED_PUBKEY_SHA256: ${{ vars.BUREAU_SIGNING_PUBKEY_SHA256 }}
-        run: |
-          set -euo pipefail
-          umask 077
-          work="$(mktemp -d -p "$RUNNER_TEMP")"
-          trap 'rm -f -- "$work/key.pem" "$work/public.pem"; rmdir -- "$work"' EXIT
-          printf '%s\n' "$SIGNING_KEY" > "$work/key.pem"
-          chmod 600 "$work/key.pem"
-          unset SIGNING_KEY
-          mkdir -p "$RUNNER_TEMP/out"
-          docker run --rm --pull never --network none --cap-drop ALL \
-            --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
-            --mount "type=bind,source=$RUNNER_TEMP/sign-tools,target=/sign-tools,readonly" \
-            --mount "type=bind,source=$RUNNER_TEMP/in,target=/in,readonly" \
-            --mount "type=bind,source=$RUNNER_TEMP/out,target=/out" \
-            --mount "type=bind,source=$work,target=/work" \
-            "$SIGNER_IMAGE" bash -euc '
-              signer=/sign-tools/venv/bin/espsecure.py
-              "$signer" extract_public_key --version 2 --keyfile /work/key.pem /work/public.pem
-              /sign-tools/venv/bin/python - "$1" <<PY
-          import hashlib
-          import sys
-          from pathlib import Path
-          from cryptography.hazmat.primitives import serialization
-          from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicKey
-
-          public_key = serialization.load_pem_public_key(Path("/work/public.pem").read_bytes())
-          if not isinstance(public_key, RSAPublicKey) or public_key.key_size != 3072:
-              raise SystemExit("The firmware signing key must be RSA-3072")
-          der = public_key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
-          digest = hashlib.sha256(der).hexdigest()
-          print("Signing public key SHA-256 (SPKI DER): " + digest, flush=True)
-          if sys.argv[1] and digest != sys.argv[1].lower():
-              raise SystemExit("Signing key does not match BUREAU_SIGNING_PUBKEY_SHA256")
-          PY
-              "$signer" sign_data --version 2 --keyfile /work/key.pem --output "/out/$2" /in/bureau.bin
-              "$signer" verify_signature --version 2 --keyfile /work/public.pem "/out/$2"
-            ' bash "$EXPECTED_PUBKEY_SHA256" bureau-signed.bin
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02  # v4
-        if: env.HAS_KEY == 'true'
-        with:
-          name: firmware-signed
-          path: ${{ runner.temp }}/out/bureau-signed.bin
-          if-no-files-found: error
-
-  windows-installer:
-    # companion/release: PyInstaller, then Inno Setup. Only when ticked; never on its own.
-    # Read-only token: installer-draft attaches the result.
-    if: github.event_name == 'workflow_dispatch' && inputs.installer
-    runs-on: windows-2025
-    env:
-      INNO_SETUP_VERSION: '6.7.1'
-    outputs:
-      version: ${{ steps.version.outputs.version }}
-    defaults:
-      run:
-        working-directory: companion
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
-        with:
-          persist-credentials: false
-      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e  # v10
-        with:
-          version: '0.13.12'
-          enable-cache: true
-          cache-dependency-glob: companion/uv.lock
-      - name: Inno Setup
-        shell: pwsh
-        run: choco install innosetup --version=$env:INNO_SETUP_VERSION --no-progress -y
-      - name: Build
-        shell: pwsh
-        run: ./release/build.ps1 -RequireInstaller -InnoSetupVersion $env:INNO_SETUP_VERSION
-      - name: Smoke test the build
-        shell: pwsh
-        run: |
-          ./release/build/dist/Bureau/bureau-cli.exe --help
-          ./release/build/dist/Bureau/bureau-cli.exe doctor
-      - name: Version
-        id: version
-        shell: pwsh
-        run: |
-          $v = (Select-String -Path pyproject.toml -Pattern '^version\s*=\s*"([^"]+)"').Matches[0].Groups[1].Value
-          if ($v -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid installer version: $v" }
-          "version=$v" >> $env:GITHUB_OUTPUT
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: bureau-installer
-          if-no-files-found: error
-          path: |
-            companion/release/dist/Bureau-Setup-${{ steps.version.outputs.version }}.exe
-            companion/release/dist/Bureau-Setup-${{ steps.version.outputs.version }}.exe.sha256
-
-  installer-draft:
-    # Attaches the installer to a DRAFT release (never published here); `bureau self-update`
-    # reads it once a person publishes it. The only job here that may write, so it runs no
-    # code from the repository: no checkout, just the artifact built above.
-    needs: windows-installer
-    if: github.event_name == 'workflow_dispatch' && inputs.installer && inputs.draft_release && github.ref == 'refs/heads/main'
-    runs-on: blacksmith-4vcpu-ubuntu-2404
-    environment: release
-    permissions:
-      contents: write   # to create the draft release
-    steps:
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
-        with:
-          name: bureau-installer
-          path: dist
-      - name: Draft release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          VERSION: ${{ needs.windows-installer.outputs.version }}
-        run: |
-          set -euo pipefail
-          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
-          setup="Bureau-Setup-$VERSION.exe"
-          if [[ ! -f "dist/$setup" || ! -f "dist/$setup.sha256" ]]; then
-            echo "::error::Missing $setup or its SHA-256 sidecar."
-            exit 1
-          fi
-          # PowerShell writes CRLF. Compare the entire sidecar to the expected checksum line.
-          cd dist
-          checksum=$(sha256sum --binary "$setup")
-          printf '%s  %s\n' "${checksum%% *}" "$setup" | cmp - <(sed 's/\r$//' "$setup.sha256")
-          gh release create "v$VERSION" --draft --target "$GITHUB_SHA" --title "Bureau $VERSION" \
-            --notes "Windows installer and its sha256." "$setup" "$setup.sha256"
+    secrets: inherit   # the key, whether it is a repository or a `signing` environment secret
+    with:
+      unsigned_artifact: signed-profile-unsigned
+      tag: ${{ needs.firmware-signed.outputs.tag }}
+      signed_artifact: firmware-signed
+      signed_file: bureau-signed.bin
+      release: false

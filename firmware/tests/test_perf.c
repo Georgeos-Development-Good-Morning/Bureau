@@ -56,6 +56,11 @@ int main(void)
     perf_note_touch(&p, 5000, true, 700, 40);
     perf_snapshot(&p, 8000, &s);
     CHECK(s.touches == 2 && s.last_x == 700 && s.last_y == 40 && s.last_touch_age_s == 3);
+    // The last touch's age stops at 30 days; it doesn't start again when the clock comes round.
+    uint32_t now = 5000;
+    for (int d = 1; d <= 110; d++) perf_note_touch(&p, now += 86400u * 1000, false, 0, 0);
+    perf_snapshot(&p, now, &s);
+    CHECK(s.last_touch_age_s >= 30 * 86400 - 1);
 
     perf_clear_touch(&p);
     perf_snapshot(&p, 8000, &s);

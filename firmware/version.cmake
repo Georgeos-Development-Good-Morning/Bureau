@@ -12,6 +12,9 @@
 # a strictly newer version. For a release, choose a number that makes MAJOR.MINOR.BUILD
 # greater than every published firmware version. The override stays cached until removed (-UBUREAU_BUILD).
 #
+# -DBUREAU_COMMIT_TIME=SECONDS (git log -1 --format=%ct) is for a build that has no git checkout
+# (scripts/docker.sh), so that the sum stays in this file alone.
+#
 # As a script it prints the version: cmake -DBUREAU_VERSION=0.2 -P version.cmake
 set(BUREAU_EPOCH 1767225600)  # 2026-01-01T00:00:00Z
 
@@ -22,6 +25,12 @@ endif()
 if(DEFINED BUREAU_BUILD AND NOT BUREAU_BUILD STREQUAL "")
   set(bureau_build "${BUREAU_BUILD}")
   set(bureau_build_from "-DBUREAU_BUILD")
+elseif(DEFINED BUREAU_COMMIT_TIME)
+  if(NOT BUREAU_COMMIT_TIME MATCHES "^[0-9]+$")
+    message(FATAL_ERROR "BUREAU_COMMIT_TIME must be seconds since 1970, got \"${BUREAU_COMMIT_TIME}\"")
+  endif()
+  math(EXPR bureau_build "(${BUREAU_COMMIT_TIME} - ${BUREAU_EPOCH}) / 3600")
+  set(bureau_build_from "-DBUREAU_COMMIT_TIME")
 elseif(NOT EXISTS "${CMAKE_CURRENT_LIST_DIR}/../.git")
   # A source archive: no commit to date it by. Lower than every dated build, so a board
   # running one refuses this image unless forced.

@@ -42,11 +42,6 @@ static esp_lcd_panel_handle_t s_panel;
 static bool s_touch_down;
 static uint16_t s_tx, s_ty;
 
-i2c_master_bus_handle_t board_i2c_bus(void)
-{
-    return s_bus;
-}
-
 esp_err_t board_i2c_add(uint8_t addr, i2c_master_dev_handle_t *out)
 {
     i2c_device_config_t cfg = {

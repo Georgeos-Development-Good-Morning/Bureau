@@ -1,0 +1,158 @@
+{
+  "v": 1,
+  "type": "lights",
+  "data": {
+    "lights": [
+      {
+        "id": "l0",
+        "name": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        "kind": "light",
+        "on": true,
+        "can_on_off": true,
+        "group": {
+          "count": 8,
+          "on": 3,
+          "missing": 2
+        }
+      },
+      {
+        "id": "l1",
+        "name": "Living room ceiling and floor l",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      },
+      {
+        "id": "l2",
+        "name": "Bedroom",
+        "kind": "light",
+        "on": true,
+        "can_on_off": true
+      },
+      {
+        "id": "l3",
+        "name": "Kitchen counter under-cabinet",
+        "kind": "light",
+        "on": true,
+        "can_on_off": true,
+        "group": {
+          "count": 8,
+          "on": 3,
+          "missing": 2
+        }
+      },
+      {
+        "id": "l4",
+        "name": "Hall",
+        "kind": "light",
+        "on": true,
+        "can_on_off": true
+      },
+      {
+        "id": "l5",
+        "name": "Attic",
+        "kind": "light",
+        "on": false,
+        "can_on_off": true
+      }
+    ],
+    "all": [
+      {
+        "id": "l0",
+        "name": "WWWWWWWWWWWWWWWWWWWWWWWWWWWWWWW",
+        "hidden": false,
+        "group": true
+      },
+      {
+        "id": "l1",
+        "name": "Living room ceiling and floor l",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "l2",
+        "name": "Bedroom",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "l3",
+        "name": "Kitchen counter under-cabinet",
+        "hidden": false,
+        "group": true
+      },
+      {
+        "id": "l4",
+        "name": "Hall",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "l5",
+        "name": "Attic",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "l6",
+        "name": "Garage",
+        "hidden": true,
+        "group": true
+      },
+      {
+        "id": "l7",
+        "name": "Porch",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l8",
+        "name": "Office desk lamp",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l9",
+        "name": "Office shelf",
+        "hidden": true,
+        "group": true
+      },
+      {
+        "id": "l10",
+        "name": "Guest room",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l11",
+        "name": "Basement",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l12",
+        "name": "Stairs",
+        "hidden": true,
+        "group": true
+      },
+      {
+        "id": "l13",
+        "name": "Bathroom mirror",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l14",
+        "name": "Closet",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "l15",
+        "name": "Patio",
+        "hidden": true,
+        "group": true
+      }
+    ]
+  }
+}

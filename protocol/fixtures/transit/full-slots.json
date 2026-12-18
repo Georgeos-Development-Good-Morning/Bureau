@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "type": "transit",
+  "data": {
+    "lines": [
+      {
+        "id": "12x",
+        "status": "alert",
+        "text": "Service disruption between Berri-UQAM and Longueuil ééééééééééé xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
+      }
+    ],
+    "departures": [
+      {
+        "route": "1xxxxxx",
+        "label": "Côte-des-Neiges ééééééééééé",
+        "minutes": [
+          3,
+          12
+        ]
+      }
+    ]
+  }
+}

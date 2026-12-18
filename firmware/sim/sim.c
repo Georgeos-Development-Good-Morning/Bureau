@@ -1,83 +1,10 @@
 #define _GNU_SOURCE
 // Renders the home screen on your PC (no board needed) and writes a .ppm image.
-// Build with ./build.sh, then: ./build/sim preview.ppm [en] [state] [tab]  (the UI is English only;
-// the second argument is kept so old command lines still work)
-// state: "all" = everything on (default), "mac" = no GPU, "idle" = nothing playing,
-// "busy" = high load, "bare" = stats only, "offline" = no PC connected,
-// "tour" = visit every tab and write one frame every 40 ms (preview-000.ppm, ...),
-// "watch" = stay on the given tab and write 8 seconds of frames,
-// "stale" = stats arrive, then the PC goes away for 4 minutes ("last seen"),
-// "extreme" = 100 % everywhere, 105 °C, 9999 Mb/s, an empty disk, an 80-character title,
-// "notemp" = no temperatures reported, "paused" = the track is paused,
-// "unknown" = no network speeds, and two countdowns (the soonest among them) without days.
-// tab: home (default), system, music, shortcuts, lights, shopping, transit, agenda, github, weather, settings,
-//      the set-up screens (sim_net.c: wifi, wifi-scanning, wifi-empty, wifi-pass, wifi-pass-shown,
-//      wifi-connecting, wifi-fail, wifi-fail-notfound, wifi-fail-timeout, pair, settings-wifi, settings-pc),
-//      "apps" for Home with the "All apps" sheet open, "ambient" for Standby (a long press on the
-//      clock), or "perf" for System's performance mode.
-// BUREAU_FACE=digital|analog picks Standby's clock face. BUREAU_IDLE=1 lets Standby open by itself
-// after two idle minutes (off otherwise, so BUREAU_WAIT doesn't end on Standby).
-// BUREAU_PRESS="x,y" holds a finger there while the image is written (press feedback).
-// BUREAU_THEME=midnight|aurora|frost picks the theme (as if chosen in Settings).
-// BUREAU_CLOCK="9:41" freezes the clock at that time (today's date), for repeatable screenshots.
-// BUREAU_DAYS=3 moves the date 3 days on (e.g. to see Monday's greeting).
-// Standby shows its morning summary from 6:00 to 10:00 (e.g. BUREAU_CLOCK=7:30); BUREAU_OFF=25 turns it off.
-// BUREAU_AGE=200: 200 s pass with no message before the image (before Standby opens with "ambient":
-// its morning bus card then shows stale data).
-// BUREAU_DND=1|night: do not disturb on, or during the night hours (23:00-7:00 here).
-// BUREAU_ACCENT=E0603A gives the track an artwork accent colour (RRGGBB); BUREAU_ACCENT=0 none.
-// BUREAU_ART=0 shows no album cover. BUREAU_WAIT=400 lets 400 more seconds pass before the image.
-// BUREAU_UPDATE=42 shows the firmware update screen at 42 %. BUREAU_ASK=plain|older|github shows the "Allow?" question.
-// BUREAU_SHOP=0 starts with an empty shopping list.
-// BUREAU_LIGHTS=link: two lights whose state is unknown because the companion is still looking for
-// one and can't reach the other (`link` in PROTOCOL.md). "link3": only the first three lights (tall
-// cards); "none": no lights at all (the empty page); "onoff3": three tall cards, the third an
-// Apple switch with On / Off buttons.
-// BUREAU_LIGHTS=color: the desk lamp takes colours (orange, 0xFF7A00) and has 6 scenes (one with a
-// 23-byte name), the TV strip takes colours and shows a warm white (2700 K), no scenes; the bedroom
-// light can't change colour; plus an Apple scene button (3 tall cards). "color6": six short cards
-// ("color6link": with the two lights of "link" away),
-// four with a colour button (one whose colour is unknown). "color8": the desk lamp has 8 scenes,
-// all 23-byte names. "colorlink": "color" with the TV strip not responding and the bedroom light
-// being looked for (no colour button on either). BUREAU_BLE=1: those two are Bluetooth lights.
-// BUREAU_TAP="x,y" taps that point (after the tab is shown) before the image is written.
-// BUREAU_OFF="0,3" starts with those settings flipped (numbers are the SET_* order).
-// BUREAU_CLAUDE=none|working|permission|question|input|mixed|nousage|stale|four|tokens|extreme announces the `claude`
-// capability and sends that Claude Code state (after the tab is shown, so a new permission
-// prompt toasts unless the Claude tab is open). The "claude" tab alone means "mixed".
-// "question": a permission, a question and a reply waiting; "question1": only a question.
-//   none: nothing yet (setup hint); working: one session working; permission: one waiting for
-//   approval and one working; input: one waiting for a reply; mixed: one of each state;
-//   nousage: sessions but no plan usage; stale: usage read 25 min ago, weekly window missing;
-//   four: four sessions with long project names, usage at 87 % and 97 %.
-//   tokens: pace forecasts under the bars, the week's token totals (tap the pill at the card's top
-//   right, e.g. BUREAU_TAP="720,96", to see them) and "Show" buttons; extreme: the longest names,
-//   counts past 2^31, a window about to run out, the one-model limit.
-// BUREAU_CLAUDE_SEQ=repeat|new|away: what happens 3 s after that first message (see below).
-// BUREAU_NEXT=1 with "watch": a new track after 2 s (accent 3A9BD9, or BUREAU_NEXT_ACCENT), paused after 5 s.
-// BUREAU_SEEK=1: the player can seek (`can_seek`). BUREAU_VOLUME=62: the computer can set its
-// volume and it is at 62 (`can_volume`, `volume`).
-// BUREAU_LYRICS=line|long|gap|none: the computer sends synced lyrics (`media.lyrics`), the example
-// protocol/fixtures/lyrics/<name>.json is the line being sung. Unset: no capability, no lyrics.
-// BUREAU_DRAG="x0,y0,x1,y1": a finger presses at x0,y0, slides to x1,y1 and stays down while the
-// image is written (BUREAU_DRAG_UP=1: it lifts first, so the image shows what was sent, pending).
-// BUREAU_AFTER=5: then 5 s pass with no message from the companion (an unconfirmed seek reverts).
-// BUREAU_RESULT="kind,id,ok[,error]": after the tap, the companion answers with an action_result,
-// e.g. BUREAU_RESULT="shortcut,vscode,1" or "shortcut,deploy,0,not found" or "media,seek:120,0,timed out",
-// or for the Agents page's "Show" button "agent,show:3f2a91c0,1" / "agent,show:3f2a91c0,0,not found".
-// BUREAU_SITES=failed: one site down and one whose check failed; "checkfailed": none down, two
-// checks failed (DNS / timeout on the companion's side).
-// BUREAU_ART=352: the cover arrives at 352 x 352 (art_max), drawn 1:1 on the Music page.
-// BUREAU_CAPS=7|all: the ESP32-S3-Touch-LCD-7 (default: microSD, no clock chip) or every optional
-// cap (sim_board.c: adds backlight level, clock chip, speaker, mic and battery level, to exercise
-// the UI hidden on the real board). With a dimming backlight the image is darkened by its level.
-// BUREAU_BRIGHT="80,20": the saved brightness and night brightness; BUREAU_VOL=40: the volume.
-// BUREAU_IDLE_OFF=10: the screen turns off after 10 minutes without a touch (Settings > Screen);
-// with BUREAU_WAIT the number of areas drawn during the wait is printed ("drawn while waiting").
-// BUREAU_STANDBY=5: Standby opens after 5 idle minutes (with BUREAU_IDLE=1).
-// BUREAU_SCROLL=9999 scrolls the first list with more below that far down before the image.
-// Extra tabs: "selftest" (Settings > About > Hardware test), "settings-look|home|apps|display|
-// sound|about" (that Settings section; "sound" only with a speaker).
+// Build with ./build.sh, then: ./build/sim preview.ppm [en] [state] [view]  (the UI is English only;
+// the second argument is kept so old command lines still work).
+// The states, the views and every BUREAU_* environment variable (this file, sim_board.c and
+// sim_net.c) are listed at the top of scenarios.txt, the table of named renders that sweep.sh
+// renders and compares with renders.sha256.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -92,6 +19,7 @@
 #include "hub_messages.h"
 size_t shop_store_load(char*buf,size_t cap){ return 0; }
 void shop_store_save(const char*buf,size_t len){ printf("list saved (%d bytes)\n",(int)len); }
+bool shop_store_flush(void){ return true; }
 static bool sim_ambient_idle;
 void settings_load(settings_t*s){ settings_defaults(s);
   s->on[SET_AMBIENT]=sim_ambient_idle;
@@ -99,11 +27,14 @@ void settings_load(settings_t*s){ settings_defaults(s);
   const char*th=getenv("BUREAU_THEME");
   if(th){ s->on[SET_THEME_AURORA]=!strcmp(th,"aurora"); s->on[SET_THEME_FROST]=!strcmp(th,"frost"); }
   const char*dnd=getenv("BUREAU_DND");
-  if(dnd){ s->on[SET_DND]=!strcmp(dnd,"1")||!strcmp(dnd,"on"); s->on[SET_DND_NIGHT]=!strcmp(dnd,"night"); }
+  if(dnd){ s->on[SET_DND]=!strcmp(dnd,"1")||!strcmp(dnd,"on"); s->on[SET_DND_NIGHT]=!strncmp(dnd,"night",5);
+    if(!strcmp(dnd,"nightoff")) s->dnd_hold=((int64_t)time(NULL)+3600)*2; }  // turned off for this night, before a restart
   for(const char*p=getenv("BUREAU_OFF"); p&&*p; p=strchr(p,',')?strchr(p,',')+1:""){ int i=atoi(p); if(i>=0&&i<SET_COUNT) s->on[i]=!s->on[i]; }
   int day,night; if(getenv("BUREAU_BRIGHT")){ int n=sscanf(getenv("BUREAU_BRIGHT"),"%d,%d",&day,&night);
     if(n>=1){ s->num[SETN_BRIGHTNESS]=settings_num_clamp(SETN_BRIGHTNESS,day); }
     if(n==2) s->num[SETN_NIGHT_BRIGHTNESS]=settings_num_clamp(SETN_NIGHT_BRIGHTNESS,night); }
+  if(getenv("BUREAU_MORNING")){ int a,b; if(sscanf(getenv("BUREAU_MORNING"),"%d,%d",&a,&b)==2){
+    s->num[SETN_MORNING_START]=settings_num_clamp(SETN_MORNING_START,a); s->num[SETN_MORNING_END]=settings_num_clamp(SETN_MORNING_END,b); } }
   if(getenv("BUREAU_VOL")) s->num[SETN_VOLUME]=settings_num_clamp(SETN_VOLUME,atoi(getenv("BUREAU_VOL")));
   if(getenv("BUREAU_IDLE_OFF")) s->num[SETN_IDLE_OFF_MIN]=settings_num_clamp(SETN_IDLE_OFF_MIN,atoi(getenv("BUREAU_IDLE_OFF")));
   if(getenv("BUREAU_STANDBY")) s->num[SETN_STANDBY_MIN]=settings_num_clamp(SETN_STANDBY_MIN,atoi(getenv("BUREAU_STANDBY"))); }
@@ -113,20 +44,16 @@ bool board_power_get(int*pct,bool*charging){ const char*b=getenv("BUREAU_BATTERY
   *pct=atoi(b); *charging=strstr(b,"charging")!=NULL; return true; }
 void ui_platform_backlight(bool on){ printf("backlight %s\n", on?"on":"off"); }
 bool settings_save(const settings_t*s){ printf("settings saved (brightness %d, night %d, volume %d)\n",s->num[SETN_BRIGHTNESS],s->num[SETN_NIGHT_BRIGHTNESS],s->num[SETN_VOLUME]); return true; }
-// Settings' rail: where a section's row is (ui_settings.c: 52 px rows 2 apart, or 48 with no
-// gap when a speaker adds Sound; 8 px padding; the body starts at 64).
-#include "board_caps.h"
-int sim_rail_y(const char*sec){ static const char*const order[]={"look","home","apps","display","sound","wifi","pc","about"};
-  bool snd=board_caps()&BOARD_CAP_SPEAKER; int h=snd?48:52,gap=snd?0:2,pos=0;
-  for(int i=0;i<8;i++){ if(i==4&&!snd) continue; if(!strcmp(order[i],sec)) return 64+8+pos*(h+gap)+h/2; pos++; }
-  return -1; }
+#include "ui_internal.h"  // ui_settings_rail_y(), ui_selftest_open(), ui_focus_start()
 extern int sim_backlight_pct(void);
-// BUREAU_CLOCK: the program's own time() wins over the C library's.
+// BUREAU_DATE / BUREAU_DAYS / BUREAU_CLOCK: the program's own time() wins over the C library's.
 time_t time(time_t*t){
   struct timespec ts; clock_gettime(CLOCK_REALTIME,&ts); time_t now=ts.tv_sec;
-  const char*c=getenv("BUREAU_CLOCK"); int h,m;
+  const char*c=getenv("BUREAU_CLOCK"),*dt=getenv("BUREAU_DATE"); int h,m,y,mo,d;
+  if(dt && sscanf(dt,"%d-%d-%d",&y,&mo,&d)==3){  // that calendar day, at the real time of day
+    struct tm tm; localtime_r(&now,&tm); tm.tm_year=y-1900; tm.tm_mon=mo-1; tm.tm_mday=d; tm.tm_isdst=-1; now=mktime(&tm); }
   if(getenv("BUREAU_DAYS")) now+=(time_t)atoi(getenv("BUREAU_DAYS"))*86400;  // another day (Home's greetings)
-  if(c && sscanf(c,"%d:%d",&h,&m)==2){ struct tm tm; localtime_r(&now,&tm); tm.tm_hour=h; tm.tm_min=m; tm.tm_sec=0; now=mktime(&tm); }
+  if(c && sscanf(c,"%d:%d",&h,&m)==2){ struct tm tm; localtime_r(&now,&tm); tm.tm_hour=h; tm.tm_min=m; tm.tm_sec=0; tm.tm_isdst=-1; now=mktime(&tm); }
   if(t) *t=now;
   return now; }
 static int count_objs(lv_obj_t*o){ int n=1; for(uint32_t i=0;i<lv_obj_get_child_count(o);i++) n+=count_objs(lv_obj_get_child(o,i)); return n; }
@@ -136,12 +63,21 @@ static uint32_t tick(void){return ms;}
 static bool online=true;
 bool hub_session_online(void){return online;}
 void hub_session_send_action(const char*k,const char*i){printf("action %s %s\n",k,i);}
+void hub_session_set_screen(bool on){(void)on;}
 void hub_server_revalidate(void){printf("revalidate\n");}
 static long sim_flushes;  // areas drawn (BUREAU_IDLE_OFF: shows that nothing is drawn while dark)
 static void flush(lv_display_t*d,const lv_area_t*a,uint8_t*px){
   sim_flushes++;
   int w=lv_area_get_width(a);
+#if LV_COLOR_DEPTH == 16
+  // RGB565, as the panel takes it (build.sh --depth 16): widened to 8 bits a channel for the image.
+  const uint16_t*p16=(const uint16_t*)px;
+  for(int y=a->y1;y<=a->y2;y++) for(int x=0;x<w;x++){
+    uint16_t c=p16[(y-a->y1)*w+x]; uint32_t r=(c>>11)&31,g=(c>>5)&63,b=c&31;
+    fb[y*800+a->x1+x]=((r<<3|r>>2)<<16)|((g<<2|g>>4)<<8)|(b<<3|b>>2); }
+#else
   for(int y=a->y1;y<=a->y2;y++) memcpy(&fb[y*800+a->x1], px+(y-a->y1)*w*4, w*4);
+#endif
   lv_display_flush_ready(d);
 }
 // A scripted finger, so taps can be tested: BUREAU_TAP="x,y" taps that point before the image is written.
@@ -177,6 +113,9 @@ static cJSON*fx(const char*type,const char*name){
   static char text[64*1024]; size_t n=fread(text,1,sizeof text-1,f); fclose(f); text[n]=0;
   cJSON*msg=cJSON_Parse(text); if(!msg){ fprintf(stderr,"%s is not JSON\n",p); exit(2); }
   return msg; }
+// BUREAU_GITHUB=repos|repos-six|repos-unknown|repos-extreme|empty|typical: protocol/fixtures/github (default: typical,
+// the chart view an older companion gets). With repos, BUREAU_TAP="x,y" on a tile opens that repository.
+static const char*gh_name(void){ const char*e=getenv("BUREAU_GITHUB"); return e&&*e?e:"typical"; }
 static cJSON*fx_data(cJSON*msg){ return cJSON_GetObjectItemCaseSensitive(msg,"data"); }
 static void fx_apply(cJSON*msg){
   const cJSON*t=cJSON_GetObjectItemCaseSensitive(msg,"type");
@@ -194,7 +133,7 @@ int main(int argc,char**argv){
   lv_indev_t*in=lv_indev_create(); lv_indev_set_type(in,LV_INDEV_TYPE_POINTER); lv_indev_set_read_cb(in,touch);
   const char*tabarg = argc>4 ? argv[4] : "";
   sim_ambient_idle = getenv("BUREAU_IDLE") && atoi(getenv("BUREAU_IDLE"));
-  shopping_init();
+  shopping_init(1);
   if(!getenv("BUREAU_SHOP") || atoi(getenv("BUREAU_SHOP"))){
     static const char*const things[]={"Milk","Eggs","Sourdough bread","Coffee beans","Tomatoes","Olive oil","Dish soap","Bananas","Crème fraîche"};
     for(int i=0;i<9;i++) shopping_add(things[i]);
@@ -207,9 +146,12 @@ int main(int argc,char**argv){
   if(!strcmp(st,"bare")) caps=CAP_STATS_CPU|CAP_STATS_RAM;
   if(!strcmp(st,"offline")){ online=false; caps=CAP_STATS_CPU|CAP_STATS_RAM; }
   if(getenv("BUREAU_LYRICS")) caps|=CAP_LYRICS;
+  if(getenv("BUREAU_INTERNET")) caps|=CAP_INTERNET;  // protocol/fixtures/internet/<name>.json, or "wait": announced, nothing sent yet
   ui_set_capabilities(caps);
   fx_init();
-  fx_once("config","shortcuts");
+  // BUREAU_MICKEY=muted|live|unknown: the keys of config/mic-key.json, and that `mic` message.
+  const char*mic=getenv("BUREAU_MICKEY"); const char*keys=mic?"mic-key":"shortcuts";
+  fx_once("config",keys); if(mic && online) fx_once("mic",mic);
   // BUREAU_WX="code,is_day" picks another weather icon, e.g. BUREAU_WX=95,1 for a storm.
   // BUREAU_WXDATA=none: no weather at all; current: only now / high / low (no details, no
   // forecast); extreme: 46 °C next to -39 °C, a gale, UV 12 and a downpour, every day a storm.
@@ -246,7 +188,8 @@ int main(int argc,char**argv){
   if(!strcmp(st,"busy")){ s.cpu_load=96; s.cpu_temp=88; s.ram_pct=84; s.ram_used_mb=27525; }
   if(!strcmp(st,"notemp")){ s.cpu_temp=-1; s.gpu_temp=-1; }
   if(!strcmp(st,"unknown")){ s.net_down_kbps=-1; s.net_up_kbps=-1; }
-  cJSON*med=fx("media",!strcmp(st,"extreme")?"long-titles":"playing"); cJSON*md=fx_data(med);
+  const char*mf=getenv("BUREAU_MEDIA");  // protocol/fixtures/media/<name>.json ("spotify": shuffle and repeat)
+  cJSON*med=fx("media",mf?mf:!strcmp(st,"extreme")?"long-titles":"playing"); cJSON*md=fx_data(med);
   if(!strcmp(st,"paused")) fx_set(md,"playing",cJSON_CreateFalse());
   if(!strcmp(st,"extreme")){
     s=(ui_stats_t){.cpu_load=100,.cpu_temp=105,.ram_used_mb=32768,.ram_total_mb=32768,.ram_pct=100,.gpu_load=100,.gpu_temp=105,
@@ -254,6 +197,8 @@ int main(int argc,char**argv){
   }
   if(getenv("BUREAU_ACCENT")){ unsigned long a=strtoul(getenv("BUREAU_ACCENT"),NULL,16)&0xFFFFFF; char hex[8]; snprintf(hex,sizeof hex,"#%06lX",a);
     if(a) fx_set(md,"accent",cJSON_CreateString(hex)); else cJSON_DeleteItemFromObjectCaseSensitive(md,"accent"); }
+  if(getenv("BUREAU_SHUFFLE")) fx_set(md,"shuffle",cJSON_CreateBool(atoi(getenv("BUREAU_SHUFFLE"))!=0));
+  if(getenv("BUREAU_REPEAT")) fx_set(md,"repeat",cJSON_CreateString(getenv("BUREAU_REPEAT")));
   if(getenv("BUREAU_SEEK")) fx_set(md,"can_seek",cJSON_CreateBool(atoi(getenv("BUREAU_SEEK"))!=0));
   if(getenv("BUREAU_VOLUME")){ fx_set(md,"can_volume",cJSON_CreateTrue()); fx_set(md,"volume",cJSON_CreateNumber(atoi(getenv("BUREAU_VOLUME")))); }
   if(online) fx_once("transit","disruption");
@@ -264,7 +209,7 @@ int main(int argc,char**argv){
   // (`via`), so a light that isn't responding names Bluetooth, not LAN Control.
   if(getenv("BUREAU_BLE")){ cJSON*arr=cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights");
     for(int i=1;i<=2;i++){ cJSON*l=cJSON_GetArrayItem(arr,i); if(l) fx_set(l,"via",cJSON_CreateString("bluetooth")); } }
-  if(online){ fx_once("github","typical"); fx_apply(lights); }
+  if(online){ fx_once("github",gh_name()); fx_apply(lights); }
   // Dates line up with the days left, counted from today.
   static ui_countdown_t cd[]={{"Invoice due",0},{"Dentist",1},{"Client launch, phase 2",3},
     {"Portfolio review",12},{"Mum's birthday",43},{"Conference talk",67}};
@@ -275,10 +220,14 @@ int main(int argc,char**argv){
     strcpy(cd[2].title,"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"); cd[2].days=1; }
   for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; }
   if(!strcmp(st,"unknown")){ cd[0].days=-1; cd[2].days=-1; }
-  // BUREAU_SITES=failed: one check itself failed; checkfailed: two (protocol/fixtures/uptime).
+  // BUREAU_AGENDA=nodate: the first came without its date, the fourth with nothing but its title.
+  if(getenv("BUREAU_AGENDA") && !strcmp(getenv("BUREAU_AGENDA"),"nodate")){ cd[0].month=cd[0].day=cd[3].month=cd[3].day=0; cd[3].days=-1; }
+  // BUREAU_SITES=failed: one check itself failed; checkfailed: two; nonechecked: all (protocol/fixtures/uptime).
   const char*sites=getenv("BUREAU_SITES");
-  const char*up=sites && !strcmp(sites,"failed") ? "check-failed" : sites && !strcmp(sites,"checkfailed") ? "checks-failed" : "one-down";
-  if(online){ ui_set_countdowns(cd,6); fx_once("uptime",up); }
+  const char*up=sites && !strcmp(sites,"failed") ? "check-failed" : sites && !strcmp(sites,"checkfailed") ? "checks-failed" : sites && !strcmp(sites,"nonechecked") ? "none-checked" : "one-down";
+  // BUREAU_AGENDA=none: no countdowns, so Home's tile is about the websites.
+  int n_cd=getenv("BUREAU_AGENDA") && !strcmp(getenv("BUREAU_AGENDA"),"none") ? 0 : 6;
+  if(online){ ui_set_countdowns(cd,n_cd); fx_once("uptime",up); }
   if(online && (!getenv("BUREAU_ART") || atoi(getenv("BUREAU_ART")))){
     // A made-up cover: a sunset gradient with a sun (200 px, or 352 with BUREAU_ART=352).
     static uint16_t art[352*352];
@@ -301,6 +250,10 @@ int main(int argc,char**argv){
       fx_apply(none); cJSON_Delete(none); }
     else { fx_apply(med); if(getenv("BUREAU_LYRICS")) fx_once("lyrics",getenv("BUREAU_LYRICS")); }
   }
+  // BUREAU_STATS names one of protocol/fixtures/stats: after the usual minute, a minute of it.
+  if(online && getenv("BUREAU_STATS")) for(int i=0;i<60;i++) fx_once("stats",getenv("BUREAU_STATS"));
+  const char*inet=getenv("BUREAU_INTERNET"); if(inet && !strcmp(inet,"wait")) inet=NULL;
+  if(online && inet) fx_once("internet",inet);
   if(!strcmp(st,"stale")){ online=false; run(150); run(24000); }
   const char*cl=getenv("BUREAU_CLAUDE"); if(!cl && !strcmp(tabarg,"claude")) cl="mixed";
   if(cl) ui_set_capabilities(caps|CAP_CLAUDE);
@@ -310,11 +263,7 @@ int main(int argc,char**argv){
   if(ui_tab_by_key(tabarg)>=0){ shown_tab=ui_tab_by_key(tabarg); ui_show_tab(shown_tab); }
   if(!strcmp(tabarg,"perf")){ ui_show_tab(UI_TAB_SYSTEM); shown_tab=UI_TAB_SYSTEM; }
   if(cl && online){
-    // BUREAU_CLAUDE names one of protocol/fixtures/claude; any other word: usage and no sessions.
-    static const char*const known[]={"working","permission","question","question1","input","mixed","nousage","none","stale","four","tokens","extreme"};
-    const char*cf="usage-only";
-    for(size_t i=0;i<sizeof known/sizeof*known;i++) if(!strcmp(cl,known[i])) cf=known[i];
-    cJSON*c=fx("claude",cf);
+    cJSON*c=fx("claude",cl);  // BUREAU_CLAUDE: a file of protocol/fixtures/claude, or an error
     fx_apply(c);
     // BUREAU_CLAUDE_SEQ: 3 s later the same message again (no second toast), "new" a second
     // session that starts waiting for approval (a toast for it), "away" the computer leaves.
@@ -328,9 +277,9 @@ int main(int argc,char**argv){
   run(200);
   { int sx,sy; extern int sim_setup_tab(const char*,int*,int*);  // Wi-Fi / pairing screens (sim_net.c)
     if(sim_setup_tab(tabarg,&sx,&sy)){ run(80); if(sx>=0){ tap_x=sx; tap_y=sy; tap_down=true; run(10); tap_down=false; run(60); } } }
-  if(!strncmp(tabarg,"settings-",9) && sim_rail_y(tabarg+9)>=0 && strcmp(tabarg,"settings-wifi") && strcmp(tabarg,"settings-pc")){
-    ui_show_tab(UI_TAB_SETTINGS); run(60); tap_x=120; tap_y=sim_rail_y(tabarg+9); tap_down=true; run(10); tap_down=false; run(60); }
-  if(!strcmp(tabarg,"selftest")){ extern void ui_selftest_open(void); ui_show_tab(UI_TAB_SETTINGS); run(60); ui_selftest_open(); run(60); }
+  if(!strncmp(tabarg,"settings-",9) && ui_settings_rail_y(tabarg+9)>=0 && strcmp(tabarg,"settings-wifi") && strcmp(tabarg,"settings-pc")){
+    ui_show_tab(UI_TAB_SETTINGS); run(60); tap_x=120; tap_y=ui_settings_rail_y(tabarg+9);  /* x: inside the rail */ tap_down=true; run(10); tap_down=false; run(60); }
+  if(!strcmp(tabarg,"selftest")){ ui_show_tab(UI_TAB_SETTINGS); run(60); ui_selftest_open(); run(60); }
   if(!strcmp(tabarg,"perf")){ tap_x=800-16-60; tap_y=32; tap_down=true; run(10); tap_down=false; run(60); }
   if(!strcmp(tabarg,"apps")){ ui_show_launcher(true); run(60); }
   if(getenv("BUREAU_AGE")) run(atoi(getenv("BUREAU_AGE"))*100);  // seconds with no message before Standby opens
@@ -340,7 +289,7 @@ int main(int argc,char**argv){
            ui_tab_key(shown_tab),ui_page_obj_count(shown_tab),count_objs(lv_layer_top())-1,count_objs(scr)); }
   // BUREAU_SEQ="music,lights,off,aurora,on,home": then do these in order, 0.6 s apart: open a tab
   // (its name), "apps" / "close" (the sheet), a theme name, "off" / "on" (the computer
-  // leaves / comes back and sends everything again), "tap:x:y", "wait:s", "lit", "ms:N", "focus:N", "tapq:x:y" (a tap,
+  // leaves / comes back and sends everything again), "tap:x:y", "wait:s", "stats:name" (as BUREAU_STATS), "lit", "ms:N", "focus:N", "tapq:x:y" (a tap,
   // no wait after; see the loop), "colors:N" (light N's colour sheet, as if its colour button were tapped),
   // "shows:RRGGBB" / "white:K" (the companion reports the first light showing that colour / white).
   // Then prints every page's
@@ -357,10 +306,12 @@ int main(int argc,char**argv){
       if(!strcmp(tk,"frost")) ui_set_theme(2);
       if(!strcmp(tk,"off")) online=false;
       if(!strcmp(tk,"on")){ online=true; run(110);  // the 1 s tick notices, then the companion says hello
-        ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); fx_once("config","shortcuts"); fx_once("transit","disruption"); fx_once("github","typical");
-        fx_apply(lights); ui_set_countdowns(cd,6); fx_once("uptime",up); ui_set_stats(&s); fx_apply(med); }
+        ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); fx_once("config",keys); if(mic) fx_once("mic",mic); if(inet) fx_once("internet",inet); fx_once("transit","disruption"); fx_once("github",gh_name());
+        fx_apply(lights); ui_set_countdowns(cd,n_cd); fx_once("uptime",up); ui_set_stats(&s); fx_apply(med); }
       if(sscanf(tk,"tap:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; }
       if(sscanf(tk,"wait:%d",&x)==1) run(x*100);
+      { char ty[16],nm[40]; if(sscanf(tk,"send:%15[^:]:%39s",ty,nm)==2){ fx_once(ty,nm); run(5); continue; } }  // that example message
+      if(!strncmp(tk,"stats:",6)) for(int i=0;i<60;i++) fx_once("stats",tk+6);  // a minute of that example
       // "lit": the companion reports the TV strip on (80 %), and the image is taken 250 ms later,
       // mid warm-up. "ms:N": N ms pass. Neither waits the usual 0.6 s afterwards.
       if(!strcmp(tk,"lit")){ cJSON*l=cJSON_GetArrayItem(cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights"),1);
@@ -373,7 +324,7 @@ int main(int argc,char**argv){
         if(l0 && sscanf(tk,"white:%d",&x)==1){ fx_set(l0,"on",cJSON_CreateTrue()); cJSON_DeleteItemFromObjectCaseSensitive(l0,"color");
           fx_set(l0,"kelvin",cJSON_CreateNumber(x)); fx_apply(lights); } }
       if(sscanf(tk,"ms:%d",&x)==1){ run(x/10); continue; }
-      if(sscanf(tk,"focus:%d",&x)==1){ extern void ui_focus_start(int); ui_focus_start(x); run(5); continue; }  // a focus session of x min
+      if(sscanf(tk,"focus:%d",&x)==1){ ui_focus_start(x); run(5); continue; }  // a focus session of x min
       if(sscanf(tk,"tapq:%d:%d",&x,&y)==2){ tap_x=x; tap_y=y; tap_down=true; run(10); tap_down=false; run(1); continue; }
       run(60);
     }
@@ -395,7 +346,7 @@ int main(int argc,char**argv){
   if(getenv("BUREAU_RESULT")){
     char kind[16]="",id[48]="",err[41]=""; int ok=1;
     if(sscanf(getenv("BUREAU_RESULT"),"%15[^,],%47[^,],%d,%40[^\n]",kind,id,&ok,err)>=3){
-      ui_action_result_t r={.kind=!strcmp(kind,"media")?UI_ACT_MEDIA:!strcmp(kind,"light")?UI_ACT_LIGHT:!strcmp(kind,"agent")?UI_ACT_AGENT:UI_ACT_SHORTCUT,.ok=ok!=0};
+      ui_action_result_t r={.kind=!strcmp(kind,"media")?UI_ACT_MEDIA:!strcmp(kind,"light")?UI_ACT_LIGHT:!strcmp(kind,"agent")?UI_ACT_AGENT:!strcmp(kind,"github")?UI_ACT_GITHUB:!strcmp(kind,"internet")?UI_ACT_INTERNET:UI_ACT_SHORTCUT,.ok=ok!=0};
       snprintf(r.id,sizeof r.id,"%s",id); snprintf(r.error,sizeof r.error,"%s",err);
       ui_action_result(&r); run(30); } }
   if(getenv("BUREAU_PRESS") && sscanf(getenv("BUREAU_PRESS"),"%d,%d",&tap_x,&tap_y)==2){ tap_down=true; run(15); }
@@ -409,11 +360,11 @@ int main(int argc,char**argv){
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }
   // BUREAU_ASK=plain|older|github shows the "Allow?" question for a firmware update (BUREAU_ASK_WAIT=ms lets time pass).
   if(getenv("BUREAU_ASK")){ const char *a=getenv("BUREAU_ASK"); bool gh=!strcmp(a,"github");
-    ui_update_ask("DESKTOP-PC", gh?"1.4.0":"1.4.0", !strcmp(a,"older"), gh, NULL); run(getenv("BUREAU_ASK_WAIT")?atoi(getenv("BUREAU_ASK_WAIT")):20); }
+    ui_update_ask("DESKTOP-PC", "1.4.0", !strcmp(a,"older"), gh, NULL); run(getenv("BUREAU_ASK_WAIT")?atoi(getenv("BUREAU_ASK_WAIT")):20); }
   if(!strcmp(st,"watch")){  // stay on this tab and record 8 seconds
     char prefix[400]; snprintf(prefix,sizeof prefix,"%.*s",(int)(strlen(argv[1])-4),argv[1]); frames=prefix;
     if(getenv("BUREAU_NEXT")){  // a new track after 2 s, then pause after 5 s
-      run(200); ui_media_t n2={.playing=true,.title="Wait",.artist="M83",.position_s=0,.duration_s=341,.has_accent=true,.accent=0x3A9BD9};
+      run(200); ui_media_t n2={.playing=true,.title="Wait",.artist="M83",.position_s=0,.duration_s=341,.has_accent=true,.accent=0x3A9BD9,.shuffle=-1,.repeat=-1};
       if(getenv("BUREAU_NEXT_ACCENT")) n2.accent=strtoul(getenv("BUREAU_NEXT_ACCENT"),NULL,16);  // the new track's colour
       ui_set_media(&n2); run(300); n2.playing=false; n2.position_s=5; ui_set_media(&n2); run(300); return 0; }
     run(800); return 0;
@@ -427,5 +378,6 @@ int main(int argc,char**argv){
     }
     return 0;
   }
+  const char *lost=ui_settings_unplaced(); if(lost){ fprintf(stderr,"the switch \"%s\" has no row in its Settings section (section_build)\n",lost); return 2; }
   dump(argv[1]);
   return 0;}

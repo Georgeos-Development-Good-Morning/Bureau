@@ -33,9 +33,14 @@ void hub_session_init(const hub_session_config_t *cfg);
 // ---- for the UI: safe from any task ---------------------------------------------------------
 // True while a signed-in companion has sent something in the last 5 s.
 bool hub_session_online(void);
-// Sends an `action` to the companion (kind: "shortcut" | "media" | "light" | "agent"). Dropped if the
+// Sends an `action` to the companion (kind: "shortcut" | "media" | "light" | "agent" | "github"): only
+// ui_actions_send() and, for a light, the page holding the tap ledger's action call it. Dropped if the
 // companion has gone or changed by the time it would be sent.
 void hub_session_send_action(const char *kind, const char *id);
+// The screen went dark or came back on. The companion is told (`screen`, or `welcome` for one that
+// signs in later) and sends less while it is dark. Call it with the display lock held, as the UI
+// task runs: that is what keeps `screen` behind `welcome`.
+void hub_session_set_screen(bool on);
 
 // ---- frames in: the web server task only ----------------------------------------------------
 // Whether a frame of `len` bytes from `fd` is worth receiving at all, asked before it is
@@ -57,7 +62,8 @@ void hub_session_revalidate(void);
 // `peer` (0 = unknown): true if it signs in. A wrong one pauses that peer, as in `hello`.
 bool hub_session_token_ok(uint32_t peer, const char *token);
 // `diag`: true when one is due (a few seconds after sign-in, then once a minute); the caller
-// then collects the numbers and hands them to hub_session_send_diag().
+// then collects the numbers and hands them to hub_session_send_diag(), which takes the display
+// lock (the screen's state goes along).
 bool hub_session_signed_in(void);
 bool hub_session_diag_due(void);
 void hub_session_send_diag(const hub_diag_t *d);

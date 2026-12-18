@@ -10,7 +10,12 @@
 // running firmware's key.
 esp_err_t ota_update_handler(httpd_req_t *req);
 
-// Call once at start-up. After an update, the new firmware is only kept for
-// good once it has run 30 s with Wi-Fi and the web server up; otherwise the
-// next restart (a crash included) returns to the previous one.
+// Call first at start-up. While a new firmware is on trial, one that hangs with a processor busy
+// restarts (and so returns to the previous one) instead of sitting there.
+void ota_trial_begin(void);
+
+// Call once, before the screen starts. After an update, the new firmware is only kept for
+// good once it has run 30 s with Wi-Fi and the web server up and its screen working; otherwise
+// the next restart (a crash included) returns to the previous one. A screen hung for a minute
+// is such a restart.
 void ota_confirm_when_healthy(void);

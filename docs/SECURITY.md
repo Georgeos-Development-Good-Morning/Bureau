@@ -21,7 +21,7 @@ countdown titles, Claude Code project names). The companion's own secrets
 | Anyone on the LAN, or a web page, asking for the **debug pages** (`GET /debug/screenshot`, `/debug/perf`) | see what is on the screen (calendar titles, project names), probe the board | off by default (Settings > Computer > Debug pages, a switch someone at the desk must flip); then a paired computer's token (same constant-time check and 1 s pause as `/update`), refused when no computer is paired, `Host` must be the board's, and an `Origin` must equal `Host` (a plain browser can't send the token header cross-site anyway) |
 | Another device on the LAN, not in the browser | guess the token | 32-byte random tokens from pairing; constant-time compare; 1 s lockout after each wrong token |
 | …during pairing | guess the 6-digit code | only while the code is on screen (someone is at the desk), 2 min, single use, 5 wrong codes burn it and lock pairing for 60 s; 1 s pause after each wrong code. A guesser has ≤ 5 tries per code: 5 in 1,000,000 |
-| …sniffing traffic | read the token, the data | a computer paired over TLS: everything to and from it is encrypted, and the board's certificate is the only one it trusts (see "Encrypted connections"). A computer paired before the board had TLS still talks plaintext on port 80 until it pairs again |
+| …sniffing traffic | read the token, the data | a computer paired over TLS: everything to and from it is encrypted, and the board's certificate is the only one it trusts (see "Encrypted connections"). A computer paired before the board had TLS is refused on port 80 (`403`, no companion route is served there) until it pairs again; the Rust companion refuses its saved plaintext record itself ("pair again") |
 | …in the middle, actively | pose as the board | after pairing: no (the companion trusts only the certificate it saved). During the two-minute pairing window: the person compares the fingerprint on the board with the one `bureau pair` prints |
 | …holding a sniffed token | push firmware over Wi-Fi | with the **signed-update profile**: only images signed with your key are accepted |
 | Someone with the board in their hands | anything | **not defended**: USB flashing, flash read-out |
@@ -40,11 +40,20 @@ switch is on: leave it off when not debugging.
 
 **Not protected (known, accepted trade-offs).**
 
-- **Port 80 is still plaintext** until it is switched off (docs/WSS_PLAN.md, phase 6): the
-  shopping page always, and `/ws`, `/update` and `/debug` for companions paired before the board
-  had TLS. Such a companion's token travels in clear as before; pairing again over TLS replaces
-  it. The shopping page stays on plain HTTP by design (no password; a phone browser would warn
-  about the self-signed certificate).
+- **Port 80 is plaintext, for the shopping page only.** `/ws`, `/update*` and `/debug/*` are
+  not served there (docs/WSS_PLAN.md, phase 6, 2026-12-11): a companion paired before the board
+  had TLS gets `403` naming https and `bureau pair`, and must pair again. The shopping page stays
+  on plain HTTP by design (no password; a phone browser would warn about the self-signed
+  certificate). Anyone on the LAN can still read and edit the list.
+- **A slow sender holds a server task for at most ~5 s on port 80, ~15 s on 443** (5 s for the
+  TLS handshake, 5 s from its end to the WebSocket upgrade, a fresh 5 s from the upgrade for its
+  `hello`; back-to-back connections can keep the TLS task busy that long each time). Each listener has one task, and the
+  socket receive timeout restarts with every byte, so a peer could trickle a request (or a TLS
+  ClientHello) for hours. Every socket now has an absolute 5 s deadline until it signs in (port 80
+  and 443 from `on_open`; 443's handshake timed from the first 250 ms look that lists it), and a
+  reply to a request that didn't sign in closes its socket. A signed-in companion or upload has no
+  deadline (`hub_server.c`, `hub_sockets.c`). Many peers in turn can still keep the shopping page
+  slow; that is the LAN's to defend.
 - **Pairing trusts on first use.** A short code can't stop an active attacker who sits between
   the computer and the board during the pairing window and presents their own certificate; the
   fingerprint comparison is what catches that, so do look. A PAKE keyed by the code would close
@@ -73,10 +82,9 @@ switch is on: leave it off when not debugging.
   A request carrying a version or SHA-256 digest binds the grant to that version or digest.
   The board checks the supplied values against the upload. Switching confirmation off is done
   on the board's own screen and lets the board issue grants automatically.
-- Updates found on GitHub Releases by the companion (`[updates]` in `config.toml`) are only
-  *offered*: the board asks first, and the image is downloaded after the tap (https, GitHub's
-  hosts only, exact published size, SHA-256 when published; all in `releases.py`, shared with the
-  companion's own update). Release images are built with the signed-update
+- The companion never downloads or offers board firmware by itself: `bureau check-update` only
+  says whether GitHub Releases has a newer one, and a person installs it with
+  `bureau update <file>`. Release images are built with the signed-update
   profile and signed with the repository's `BUREAU_SIGNING_KEY` by the "Draft release" workflow,
   from `main` only (it fails rather than draft an unsigned image), so a board running that
   profile with the same key takes them, and a board on the default profile that installs one
@@ -103,7 +111,7 @@ The board makes the token; nobody types or copies a secret.
 2. On the computer: `bureau pair`. It finds the board over mDNS (`_bureau._tcp`;
    `--host` to name one), asks for the code, and stores the new token in the OS
    keychain (Windows Credential Manager, macOS Keychain, Secret Service).
-3. `bureau run` (or `bureau autostart --enable`).
+3. Start Bureau from the Start menu (its settings have "Start with Windows"), or `bureau run`.
 
 Details: [PROTOCOL.md](../PROTOCOL.md) (`pair`, `paired`). The board keeps up to
 4 computers (Settings > Computer lists them, with Unpair). The menuconfig token
@@ -111,10 +119,10 @@ Details: [PROTOCOL.md](../PROTOCOL.md) (`pair`, `paired`). The board keeps up to
 `change-me`, which never sign anyone in. While no computer is paired and no
 menuconfig token is set, updates over Wi-Fi are refused (flash over USB).
 
-Code: `firmware/main/pair.c` (pure state machine, host-tested in
-`firmware/tests/test_security.c`), `hub_session.c` (`on_pair`, `check_token`; host-tested in
+Code: `firmware/main/pair_book.c` (the rules, pure: the code, who may sign in, what a failed save
+leaves; host-tested in `firmware/tests/test_security.c`), `pair.c` (lock, random numbers, NVS), `hub_session.c` (`on_pair`, `check_token`; host-tested in
 `firmware/tests/test_session.c`),
-`companion/src/bureau/pairing.py`.
+`companion-rs/crates/bureau-core/src/pairing.rs`.
 
 ## Encrypted connections (TLS)
 
@@ -127,7 +135,7 @@ Computer and under the pairing code.
   the person says it matches the board's screen. It then pairs over `wss://` and saves the token
   with its expected pin in the OS keychain. The public certificate is stored next to `config.toml`.
   Current firmware requires TLS to issue a new token.
-- From then on the companion trusts that certificate alone (`companion/src/bureau/tls.py`):
+- From then on the companion trusts that certificate alone (`companion-rs/crates/bureau-core/src/tls.rs`):
   `CERT_REQUIRED`, TLS 1.2 or newer, strict X.509 checks, and the hostname checked against the
   fixed `bureau-board.invalid` in every board's certificate. The WebSocket, firmware updates and
   the debug pages all go over it, on port 443; the companion never falls back to port 80.
@@ -199,21 +207,66 @@ the board shows "Firmware updates: Signature checked" with this profile, and
 Keep the key out of the repository (`.gitignore` covers `*.pem`, `firmware/keys/`),
 back it up offline, and treat it like a password.
 
+### Checking an image from GitHub (not in use)
+
+A board on the default profile checks no signature, so it would install whatever a companion
+sends it. An image a person picked from their own disk (`bureau update <file>`) stays their
+choice: unsigned developer images are allowed, with a note. The companion downloads no firmware
+from GitHub. If it ever does, the image must first pass `bureau_core::firmware_signature`, which
+is kept for that. The download that used it (`updates::download_image`, which also checked the
+size, the published SHA-256 and the version) had no caller and was removed; it is in commit
+988a5e3. What was required of such an image:
+
+- the image is whole 4 KB sectors and its last sector starts with an RSA signature block
+  (magic `0xE7`, version `0x02`) whose CRC-32 is right;
+- the block's SHA-256 is that of everything before the signature sector;
+- the SHA-256 of the block's public key, as a DER SubjectPublicKeyInfo, equals the digest pinned
+  at build time;
+- the RSA-PSS signature (SHA-256, MGF1, 32-byte salt) verifies with that key (`ring`);
+- the rest of the signature sector is erased (0xFF): nothing unsigned rides along, and a second
+  signature block is refused (one key per release);
+- the image's own version is the release's: a valid signature proves who signed, not which
+  build, so an older signed image put under a newer tag is refused.
+
+An offer must also refuse a version not newer than the board's, and the release companion's build
+should then fail when `BUREAU_SIGNING_PUBKEY_SHA256` is missing.
+
+**Where the expected key comes from.** The same digest the release workflows check the signing
+key against: the repository variable `BUREAU_SIGNING_PUBKEY_SHA256`. The companion reads it at
+**build time** from the environment variable of the same name (`option_env!`, like the
+self-update key `BUREAU_RELEASE_PUBKEY`). The public key itself needs no copy in the repository:
+every signature block carries the key, and the pin decides whether it is ours. Without the
+variable no image passes, so a forgotten setting fails closed. To set it:
+
+```bash
+tools/signing.sh pubkey ~/secure/bureau-signing.pem bureau-public.pem
+digest="$(openssl pkey -pubin -in bureau-public.pem -outform DER | openssl dgst -sha256 -r | cut -d' ' -f1)"
+gh variable set BUREAU_SIGNING_PUBKEY_SHA256 --body "$digest"     # the workflows' pin
+BUREAU_SIGNING_PUBKEY_SHA256="$digest" cargo build --release ...  # every companion build that ships
+```
+
+Tests use two images signed by `espsecure` with throwaway keys whose private halves were
+discarded (`companion-rs/crates/bureau-core/tests/fixtures/firmware_signature/`).
+
 ### CI
 
-The `firmware-signed` job in `.github/workflows/ci.yml` always builds the
-profile, unsigned, so it keeps compiling on every branch and pull request. Only
+The profile is opt-in: `firmware/sdkconfig.signed` is never used by a plain `idf.py build`.
+The `firmware-signed` job in `.github/workflows/ci.yml` builds the profile, unsigned, only for a
+push to `main` that changes the firmware, or for a run started by hand with `signed` ticked (on any
+branch); pull requests don't build it (since 2026-12-11). Only
 on `main` (a push, or a run started by hand from `main` with `signed` ticked)
 does the image go on to the `firmware-sign` job, which signs it with the
 `BUREAU_SIGNING_KEY` secret (the PEM's contents), verifies it and uploads
 `bureau-signed.bin`; without the secret it only prints a notice. The "Draft
 release" workflow (`release-draft.yml`) follows the same rule and fails when
-started from any other branch. Normal CI never needs the secret.
+started from any other branch. Both sign through one reusable workflow,
+`sign-firmware.yml`, so main's CI exercises what a release uses. Normal CI never
+needs the secret.
 
 The signed-profile builders use a digest-pinned ESP-IDF image and verify the
-dependency lock and generated signing settings. The checkout-free signing jobs
-check the image's embedded project and version. They install the PyPI
-hash-locked tools in a keyless step, then sign and verify in a container with
+dependency lock and generated signing settings. The checkout-free signing job
+checks the image's embedded project and version. It installs the PyPI
+hash-locked tools in a keyless step, then signs and verifies in a container with
 networking disabled. The draft job receives only the signed release image.
 
 Repository owner setup:
@@ -221,7 +274,9 @@ Repository owner setup:
 1. Create the `signing` Environment in Settings > Environments. Restrict
    deployment branches to `main` and move `BUREAU_SIGNING_KEY` into that
    Environment's secrets. Restrict the Windows installer's `release`
-   Environment to `main` as well.
+   Environment to `main` as well. Until the key is moved and the repository secret
+   deleted, a workflow pushed to any branch can read it: the restriction covers only
+   the Environment's own secrets.
 2. From the known-good public key, independently calculate the SHA-256 of its
    DER-encoded SubjectPublicKeyInfo. Set the 64-character hex digest as the
    repository Actions variable `BUREAU_SIGNING_PUBKEY_SHA256`.
@@ -231,9 +286,14 @@ Repository owner setup:
    openssl pkey -pubin -in bureau-public.pem -outform DER | openssl dgst -sha256
    ```
 
-   Both signing jobs log the public-key digest and stop before signing if it
-   differs from the configured value. An unset variable leaves this independent
-   check disabled.
+   The signing job logs the public-key digest and stops before signing if it
+   differs from the configured value. With the variable unset, the Draft release
+   workflow refuses to sign (it fails with this command); main's CI signs with a
+   warning instead, so its builds keep going.
+
+   ```bash
+   gh variable set BUREAU_SIGNING_PUBKEY_SHA256 --body <the 64-character digest>
+   ```
 
 ### Verified so far (2026-11-25, in a container, no hardware)
 
@@ -253,6 +313,38 @@ Networks entered on the screen are kept in NVS (`wifi_store.c`, up to 5, SSID
 ≤ 32 bytes, password ≤ 64), never logged (not even the SSID), and wiped from the
 blob when forgotten. The Wi-Fi driver's own copy is kept in RAM only
 (`WIFI_STORAGE_RAM`). NVS is not encrypted (see "Physical access").
+
+## The companion's secrets
+
+The Rust companion reads every secret (board token, STM, Transit, GitHub and Govee keys) through
+one module, `bureau_core::secrets::Secrets`: its environment variable (`BUREAU_TOKEN`,
+`BUREAU_GITHUB_TOKEN`, …) beats the OS keychain, values are trimmed, and one that is empty or only
+spaces counts as not set. The settings window writes keys to the keychain and never reads one back.
+
+**The GitHub token and release checks (changed 2026-12-05).** The 2026-12-02 review
+(docs/REVIEW_2026-12-02.md, "Low — companion") noted that private-repo firmware updates got the
+GitHub token only when config.toml had a `[github]` section, while self-update read the keychain
+directly. The rule is now one rule for every release check (`bureau check-update`,
+`bureau self-update` and the tray app's update check): they always read the GitHub token,
+because the release repository is private and its releases can't be listed without it. Only the
+GitHub tab (the feed) needs `[github]`. The release client (`bureau-runtime/src/github_http.rs`)
+puts the token only in the `Authorization` header of requests to `api.github.com` and drops it on
+any redirect to another host; it is never logged, and a computer with no token saved simply
+checks without one.
+
+## Addresses the companion asks
+
+**Calendars (changed 2026-12-15).** The companion reads the calendar addresses in `[countdowns]
+urls`, wherever they are: one that the person typed may be on their own network (a Nextcloud at
+home), and may redirect inside it. A public one may not lead the companion inside: every redirect
+is judged by the addresses its name resolves to, not by how it is written, and the connection goes
+only to the addresses that were checked (`bureau-runtime/src/calendar_http.rs`, the same check as
+the website checks'). Behind a system proxy, which looks the name up again, this holds only as far
+as both get the same answer.
+
+**Lights.** A light's address in config.toml must be on the home network (private or link-local
+IPv4) or this computer; any other is refused with a note, so a light command never goes to the
+internet.
 
 ## Reporting
 

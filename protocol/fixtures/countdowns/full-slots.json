@@ -1,0 +1,13 @@
+{
+  "v": 1,
+  "type": "countdowns",
+  "data": {
+    "events": [
+      {
+        "title": "Client launch, phase two ééééééééééééééxxxxxxxxxx",
+        "days": 22,
+        "date": "2026-12-15"
+      }
+    ]
+  }
+}

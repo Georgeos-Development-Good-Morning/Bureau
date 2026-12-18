@@ -416,7 +416,7 @@ void ui_selftest_close(void)
     bool was = s_root != NULL;
     forget();
     s_test_vol = -1;
-    if (was) ui_nav_show(UI_TAB_SETTINGS, false);
+    if (was) ui_nav_show(UI_TAB_SETTINGS);
 }
 
 bool ui_selftest_is_open(void) { return s_root != NULL; }

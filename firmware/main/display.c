@@ -2,8 +2,8 @@
 // MIT License, Copyright (c) 2026 Desk Hub contributors. See THIRD_PARTY_NOTICES.md.
 //
 // LVGL glue: draw buffer, flush to the RGB panel, GT911 touch, and the LVGL task.
-// Desk Hub's screen-sleep, night mode, remote taps and perf counters were left
-// out to keep this small; add them back when needed.
+// Also here: when the screen shows a secret (no screenshot, no touch position kept)
+// and the timing behind /debug/perf. Screen sleep and brightness are ui_screen.c's.
 #include "display.h"
 
 #include "board.h"
@@ -129,6 +129,17 @@ bool display_read_rows(int y0, int rows, uint8_t *dst)
     return ok;
 }
 
+static uint32_t s_beat_s;  // one aligned word, written by the LVGL task, read by ota.c's
+
+// An LVGL timer and not the task's loop: a hang in any timer, event or drawing stops it.
+static void beat_cb(lv_timer_t *t)
+{
+    (void)t;
+    __atomic_store_n(&s_beat_s, (uint32_t)(esp_timer_get_time() / 1000000), __ATOMIC_RELAXED);
+}
+
+uint32_t display_ui_beat_s(void) { return __atomic_load_n(&s_beat_s, __ATOMIC_RELAXED); }
+
 static void lvgl_task(void *arg)
 {
     while (true) {
@@ -187,6 +198,7 @@ esp_err_t display_start(void)
     lv_indev_set_type(indev, LV_INDEV_TYPE_POINTER);
     lv_indev_set_read_cb(indev, touch_cb);
 
+    if (!lv_timer_create(beat_cb, 1000, NULL)) return ESP_ERR_NO_MEM;
     perf_init(&s_perf);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_START, NULL);
     lv_display_add_event_cb(disp, refr_cb, LV_EVENT_REFR_READY, NULL);

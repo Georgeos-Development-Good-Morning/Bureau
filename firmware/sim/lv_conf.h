@@ -1,6 +1,9 @@
 #ifndef LV_CONF_H
 #define LV_CONF_H
+/* 32 by default (renders.sha256); build.sh --depth 16 builds the panel's RGB565 instead. */
+#ifndef LV_COLOR_DEPTH
 #define LV_COLOR_DEPTH 32
+#endif
 #define LV_USE_STDLIB_MALLOC LV_STDLIB_CLIB
 #define LV_USE_STDLIB_STRING LV_STDLIB_CLIB
 #define LV_USE_STDLIB_SPRINTF LV_STDLIB_CLIB

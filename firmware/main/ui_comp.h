@@ -15,6 +15,7 @@
 #include "lvgl.h"
 #include "ui_layout.h"  // ui_grid_cell(): the balanced 1-6 grid (pure, host-tested)
 #include "ui_model.h"   // UI_CHART_POINTS
+#include "ui_text.h"    // the weather kinds and their words (pure)
 #include "ui_theme.h"
 
 // ---- primitives -----------------------------------------------------------------------------
@@ -91,7 +92,6 @@ void ui_chart_history(lv_obj_t *chart, lv_chart_series_t *ser, const uint8_t *hi
 enum {
     UI_BTN_PRIMARY,    // the one main action: accent fill
     UI_BTN_SECONDARY,  // TK.surface2 fill
-    UI_BTN_GHOST,      // no fill until pressed
 };
 // A round icon button (size >= UI_TAP). Returns the button; its label is ui_btn_label().
 lv_obj_t *ui_icon_btn(lv_obj_t *parent, const char *symbol, int size, int kind, lv_event_cb_t cb, void *user);
@@ -133,25 +133,6 @@ void ui_line_set(lv_obj_t *line, int x1, int y1, int x2, int y2);
 lv_obj_t *ui_scroller(lv_obj_t *parent);
 lv_obj_t *ui_scroll_pile(lv_obj_t *parent, int gap);
 
-// ---- requests -------------------------------------------------------------------------------
-// The life of something asked of the computer (a light toggle, a shortcut): pending until
-// the companion confirms it, then a short-lived outcome, then nothing. Each state turns into
-// rules[state].next after rules[state].ms (0: stays until set). The board never says "done"
-// for what it can't verify: such requests end as UI_REQ_SENT.
-enum { UI_REQ_NONE, UI_REQ_PENDING, UI_REQ_SENT, UI_REQ_CONFIRMED, UI_REQ_FAILED, UI_REQ_OFFLINE, UI_REQ_STATES };
-typedef struct {
-    uint16_t ms;
-    uint8_t next;
-} ui_req_rule_t;
-typedef struct {
-    uint8_t state;  // UI_REQ_*
-    uint32_t at;    // lv_tick when it entered that state
-} ui_req_t;
-void ui_req_set(ui_req_t *r, int state, uint32_t now);
-// Moves r on if its state has run out; true when it changed. Call it from a timer.
-bool ui_req_step(ui_req_t *r, const ui_req_rule_t rules[UI_REQ_STATES], uint32_t now);
-static inline bool ui_req_busy(const ui_req_t *r) { return r->state != UI_REQ_NONE; }
-
 // ---- states ---------------------------------------------------------------------------------
 // Centred icon, title and hint for "nothing here" or "waiting for...". Returns the column.
 lv_obj_t *ui_empty(lv_obj_t *parent, const char *symbol, const char *title, const char *hint);
@@ -179,6 +160,8 @@ lv_obj_t *ui_choice(const char *title, const char *text, const char *const *labe
 // the root, deleted on close (LV_EVENT_DELETE on it says when) and by ui_overlays_clear().
 lv_obj_t *ui_sheet(const char *title, int width, lv_obj_t **body);
 void ui_sheet_close(lv_obj_t *root);
+// A dialog, a choice or a sheet is open.
+bool ui_overlay_open(void);
 // Deletes toasts and dialogs (before a rebuild).
 void ui_overlays_clear(void);
 
@@ -225,10 +208,7 @@ lv_obj_t *ui_icon(lv_obj_t *parent, int glyph, int size, uint32_t color);
 void ui_icon_color(lv_obj_t *icon, uint32_t color);
 
 // ---- weather glyphs -------------------------------------------------------------------------
-enum { UI_WX_CLEAR, UI_WX_PARTLY, UI_WX_CLOUDY, UI_WX_FOG, UI_WX_DRIZZLE, UI_WX_RAIN, UI_WX_SNOW, UI_WX_STORM, UI_WX_UNKNOWN };
-int ui_wx_kind(int wmo_code);
-void ui_wx_temperature(char *buf, size_t n, float celsius);
-const char *ui_wx_text(int kind);
+// UI_WX_* kinds, ui_wx_kind, ui_wx_text, ui_wx_temperature: ui_text.h (pure).
 // Draws the icon into `box` (size x size, design size 72) from circles and pills.
 // `bg` is the colour behind it (the moon's shadow is a disc of that colour).
 void ui_wx_icon(lv_obj_t *box, int size, int kind, bool day, uint32_t bg);

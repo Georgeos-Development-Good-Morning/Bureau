@@ -1,0 +1,11 @@
+{
+  "v": 1,
+  "type": "media",
+  "data": {
+    "playing": true,
+    "title": "Long title éééééééééééééééééééééééééééééééééééééééééé",
+    "artist": "Artist éééééééééééééééééééééééééééééééééééééééééééé",
+    "position_s": 42,
+    "duration_s": 200
+  }
+}

@@ -1,0 +1,134 @@
+{
+  "v": 1,
+  "type": "github",
+  "data": {
+    "user": "octocat",
+    "total": 1284,
+    "streak": 12,
+    "counts": {
+      "prs": 3,
+      "reviews": 1,
+      "issues": 5
+    },
+    "ci": [
+      {
+        "repo": "bureau",
+        "status": "success"
+      },
+      {
+        "repo": "website",
+        "status": "failure"
+      },
+      {
+        "repo": "dotfiles",
+        "status": "success"
+      }
+    ],
+    "repos": [
+      {
+        "id": "r0",
+        "name": "bureau",
+        "ci": {
+          "main": "success",
+          "branch": "running",
+          "branch_name": "feat/github-tab",
+          "age_s": 240
+        },
+        "prs_need_you": 2,
+        "issues_for_you": 3,
+        "prs": [
+          {
+            "id": "r0:41",
+            "number": 41,
+            "title": "Add the repository page",
+            "ci": "success",
+            "review": "approved",
+            "age_s": 7200
+          },
+          {
+            "id": "r0:39",
+            "number": 39,
+            "title": "Firmware: clamp the new fields",
+            "ci": "running",
+            "review": "review",
+            "age_s": 93600
+          },
+          {
+            "id": "r0:37",
+            "number": 37,
+            "title": "Draft: minutes meter",
+            "ci": "failure",
+            "review": "draft",
+            "age_s": 259200
+          }
+        ],
+        "labels": {
+          "open": 12,
+          "assigned": 4,
+          "triage": true,
+          "needs_triage": 2,
+          "ready_for_agent": 3,
+          "ready_for_human": 1,
+          "needs_info": 0
+        },
+        "release": "v0.4.12",
+        "last_commit_age_s": 5400,
+        "firmware": {
+          "latest": "0.4.12",
+          "board": "0.4.11"
+        }
+      },
+      {
+        "id": "r1",
+        "name": "website",
+        "ci": {
+          "main": "failure",
+          "branch": "unknown",
+          "age_s": 86400
+        },
+        "prs_need_you": 0,
+        "issues_for_you": 1,
+        "prs": [],
+        "labels": {
+          "open": 5,
+          "assigned": 1,
+          "triage": false
+        },
+        "release": "v2.1.0",
+        "last_commit_age_s": 172800
+      },
+      {
+        "id": "r2",
+        "name": "dotfiles",
+        "ci": {
+          "main": "success",
+          "age_s": 900000
+        },
+        "prs_need_you": 1,
+        "issues_for_you": 0,
+        "prs": [
+          {
+            "id": "r2:7",
+            "number": 7,
+            "title": "Update the shell prompt",
+            "ci": "success",
+            "review": "changes",
+            "age_s": 600
+          }
+        ],
+        "labels": {
+          "open": 0,
+          "assigned": 0,
+          "triage": false
+        },
+        "last_commit_age_s": 2592000
+      }
+    ],
+    "minutes": {
+      "github": {
+        "used": 1240,
+        "included": 3000
+      }
+    }
+  }
+}

@@ -7,6 +7,7 @@
 
 #include <stdbool.h>
 #include <stddef.h>
+#include <time.h>
 
 struct tm;
 
@@ -29,6 +30,13 @@ bool ui_clock_format(char *buf, int n, const struct tm *tm, bool h24);
 // The same for now, in the format chosen in Settings; *hour24 gets the hour either way.
 bool ui_clock_text(char *buf, int n, int *hour24);
 
+// The weather's kind from its WMO code (UI_WX_UNKNOWN out of range), its words ("Snow"; "—"
+// when unknown), and a temperature as "12°" in the chosen unit, "—" when left out or not finite.
+enum { UI_WX_CLEAR, UI_WX_PARTLY, UI_WX_CLOUDY, UI_WX_FOG, UI_WX_DRIZZLE, UI_WX_RAIN, UI_WX_SNOW, UI_WX_STORM, UI_WX_UNKNOWN };
+int ui_wx_kind(int wmo_code);
+const char *ui_wx_text(int kind);
+void ui_wx_temperature(char *buf, size_t n, float celsius);
+
 // A whole number with thousands grouped: "1,284".
 void ui_thousands(int v, char *buf, int n);
 // A network rate: the number and its unit ("2.3", "Mb/s"). Negative / NaN reads 0 kb/s.
@@ -41,8 +49,10 @@ void ui_duration_text(char *buf, int n, int seconds, bool short_form);
 bool ui_night_hour(int hour);
 // ...and the clock is set.
 bool ui_night_now(void);
-// Standby's morning summary is due: SET_MORNING, the clock is set, between UI_MORNING_START and
-// UI_MORNING_END (settings.h), and not during the night hours (the night face wins).
+// When the night hours next start or end, on the hour; 0 before the clock is set.
+time_t ui_night_next_change(time_t now);
+// Standby's morning summary is due: SET_MORNING, the clock is set, between SETN_MORNING_START and
+// SETN_MORNING_END (settings.h), and not during the night hours (the night face wins).
 bool ui_morning_hour(int hour);
 bool ui_morning_now(void);
 

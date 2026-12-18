@@ -1,0 +1,11 @@
+---
+source: crates/bureau-core/tests/reply_snapshots.rs
+expression: "SettingsView::new(&config::parse(\"\").unwrap(), false)"
+---
+{
+  "board.host": "bureau.local",
+  "board.tls_port": 443,
+  "claude.enabled": false,
+  "github.repos": [],
+  "app.autostart": false
+}

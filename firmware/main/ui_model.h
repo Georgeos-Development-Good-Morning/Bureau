@@ -4,6 +4,7 @@
 // goes in through the same ui_set_*() the web server calls, and the test reads g_ui.
 //
 //   ui_taps.c    the tap ledger: what was asked of a light and has not come back (no LVGL either).
+//   ui_actions.c the action ledger: every other action sent and not answered yet (no LVGL either).
 //   ui_model.c   stores what the computer says (ui_set_* for its messages), keeps a seek or
 //                volume change pending until the computer agrees, and forgets the computer's
 //                data when it goes away. One row per kind of data (UI_PC_*) says which event
@@ -16,14 +17,22 @@
 #include <stdint.h>
 
 #include "settings.h"
-#include "ui.h"
+#include "ui_types.h"
 
-#define UI_TITLE_LEN 96
+#define UI_TITLE_LEN 96  // a track's title or artist; the companion's board_slots::MEDIA_TEXT is 95
 #define UI_LYRIC_LEN 160  // one lyric line (the parser keeps up to HUB_LYRIC_TEXT_LEN bytes)
 #define UI_CHART_POINTS 60  // samples kept for the System charts and Home's sparkline
 
 // Who holds Standby off (g_ui.hold_ambient): System's performance mode, set-up, the self-test.
 enum { UI_HOLD_PERF = 1, UI_HOLD_SETUP = 2, UI_HOLD_SELFTEST = 4 };
+
+// Shuffle or repeat: what is shown (what was asked for while `pending`), and what the player last
+// said. -1: the player doesn't offer it.
+typedef struct {
+    int8_t shown, reported;
+    bool pending;
+    uint32_t tick;  // when it was asked for
+} ui_media_mode_t;
 
 typedef struct {
     settings_t set;
@@ -57,6 +66,7 @@ typedef struct {
         // What the companion last said, to fall back on if a request never shows up.
         int reported_pos, reported_vol;
         uint32_t reported_tick;
+        ui_media_mode_t shuffle, repeat;  // 0 / 1, UI_REPEAT_*; -1 not offered
     } media;
     // Synced lyrics of the current track. `active`: a non-empty line has come for this track, so
     // the Music page makes room for them; it stays set through instrumental gaps.
@@ -64,7 +74,9 @@ typedef struct {
         bool active;
         char line[UI_LYRIC_LEN], next[UI_LYRIC_LEN];
     } lyrics;
-    ui_action_result_t result;  // the last `action_result` (UI_EV_RESULT)
+    // The last `action_result` (UI_EV_RESULT), as the companion sent it. Pages don't match it:
+    // they read what it settled in the action ledger (ui_actions_answer) or the tap ledger.
+    ui_action_result_t result;
 
     ui_weather_t weather;
     ui_shortcut_t shortcuts[UI_MAX_SHORTCUTS];
@@ -74,12 +86,23 @@ typedef struct {
     ui_site_t sites[UI_MAX_SITES];
     int n_sites;
     ui_github_t github;
+    uint32_t github_tick;  // tick when g_ui.github arrived: its ages advance from there
     ui_light_t lights[UI_MAX_LIGHTS];
     int n_lights;
+    ui_light_entry_t light_entries[UI_MAX_LIGHT_ENTRIES];
+    int n_light_entries;
+    bool has_light_entries;  // the last `lights` had `all`, even an empty one: show Edit
     // Taps on a light that the companion has not confirmed yet are in the tap ledger (ui_taps.h).
     ui_transit_t transit;
+    uint32_t transit_tick;  // tick when g_ui.transit arrived (never 0); 0: none since the computer connected
     ui_claude_t claude;
     uint32_t claude_tick;  // tick when g_ui.claude arrived: ages advance from there
+    ui_internet_t internet;
+    uint32_t internet_tick;  // tick when g_ui.internet arrived (never 0); 0: none since the computer connected
+    uint8_t mic;             // UI_MIC_*
+    // The computer's monitor is off. Kept while the computer is away: one that went to sleep after
+    // turning its monitor off must not light the board by disconnecting.
+    bool pc_display_off;
     struct {
         bool present;   // the board has a battery (board_power_get); false on the 7 inch
         int pct;        // 0-100
@@ -88,10 +111,7 @@ typedef struct {
     // Something full-screen is up: no Standby (nor screen-off) on idle. One UI_HOLD_* bit per
     // owner, each setting and clearing only its own (set-up can close over the self-test).
     uint8_t hold_ambient;
-    bool dnd;           // do not disturb is in effect now (ui_dnd_active(); UI_EV_DND when it flips)
-    int8_t dnd_override;  // night schedule only: -1 none, 0 / 1 forced off / on until the night starts or ends
-    bool focus_on;        // a focus session is running (ui_focus_*): do not disturb until it ends
-    uint32_t focus_end;   // tick when it ends
+    // Do not disturb and focus sessions are the screen state's (ui_screen.h), held by ui.c.
 } ui_model_t;
 
 extern ui_model_t g_ui;
@@ -110,7 +130,7 @@ enum {
     UI_EV_LIGHTS,
     UI_EV_TRANSIT,
     UI_EV_CLAUDE,     // g_ui.claude changed
-    UI_EV_RESULT,     // g_ui.result: the companion answered an action
+    UI_EV_RESULT,     // the companion answered an action (ui_actions_answer(), ui_taps_refusals())
     UI_EV_SHOPPING,
     UI_EV_LAYOUT,     // capabilities or settings changed: show / hide parts
     UI_EV_TICK,       // once a second (clock, media position)
@@ -119,8 +139,10 @@ enum {
     UI_EV_SHOW,       // this page was just opened (only sent to that page)
     UI_EV_HIDE,       // this page was just left (only sent to that page)
     UI_EV_DESTROY,    // about to delete every object: stop timers, forget pointers
-    UI_EV_DND,        // do not disturb started or ended (g_ui.dnd)
-    UI_EV_FOCUS,      // a focus session started, ended or was stopped (g_ui.focus_on)
+    UI_EV_DND,        // do not disturb started or ended (ui_dnd_active())
+    UI_EV_FOCUS,      // a focus session started, ended or was stopped (ui_focus_active())
+    UI_EV_INTERNET,   // g_ui.internet changed
+    UI_EV_DISPLAY,    // g_ui.pc_display_off changed (ui.c's screen timer acts on it)
 };
 
 // ---- what the computer sends ----------------------------------------------------------------
@@ -138,6 +160,9 @@ enum {
     UI_PC_LIGHTS,
     UI_PC_COUNTDOWNS,
     UI_PC_SITES,
+    UI_PC_MIC,         // shares UI_EV_SHORTCUTS with the keys it marks
+    UI_PC_INTERNET,
+    UI_PC_DISPLAY,     // kept: see g_ui.pc_display_off
     UI_PC_COUNT
 };
 
@@ -145,11 +170,14 @@ enum {
 int ui_pc_event(int kind);
 // The computer went away: clears what it sent, so nothing stale is shown. Returns a bit per
 // UI_PC_* it cleared; the caller tells the pages (ui_pc_event). Shortcuts and the last action
-// result are kept, and so are the last stats (have_stats goes false: "last seen 4 min ago").
+// result are kept, and so are whether its monitor is on and the last stats (have_stats goes false: "last seen 4 min ago").
 uint32_t ui_model_forget_pc(void);
 // The countdown to show as "up next": the fewest days left; one whose days are unknown
 // (days < 0) only when no other is known. NULL when there are none.
 const ui_countdown_t *ui_countdown_next(void);
+
+// How full the disk is, 0-100; -1 when its size or what is used is unknown.
+float ui_disk_pct(const ui_stats_t *s);
 
 // Music: a seek / volume change asked for on the board. Clamps the value and marks it pending;
 // false when the player can't do it (nothing changes, nothing should be sent).
@@ -157,9 +185,16 @@ const ui_countdown_t *ui_countdown_next(void);
 #define UI_VOL_PENDING_MS  3000
 bool ui_model_seek(int *seconds);
 bool ui_model_volume(int *pct);
+// Shuffle: the other way. Repeat: off, all, one, off... Returns what to ask the player for
+// (0 / 1, UI_REPEAT_*), shown at once and marked pending; -1 when it doesn't offer it.
+#define UI_MODE_PENDING_MS 3000
+int ui_model_shuffle(void);
+int ui_model_repeat(void);
+const char *ui_repeat_word(int repeat);  // "off", "all", "one", as in `repeat:<word>`
 // Once a second (`second` false when called outside the 1 s timer: no second is added). Advances
-// the position of a playing track, and drops a seek or volume change the computer never
-// confirmed. True when it dropped one (the pages need UI_EV_MEDIA).
+// the position of a playing track, and drops a seek, volume, shuffle or repeat change the computer
+// never confirmed. True when it dropped one (the pages need UI_EV_MEDIA). Keeps the messages' ages from
+// coming round with the clock (ui_age.h).
 bool ui_model_tick(bool second);
 
 // ---- the seam to whoever shows the model ---------------------------------------------------

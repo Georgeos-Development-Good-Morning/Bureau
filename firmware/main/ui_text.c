@@ -1,6 +1,7 @@
 // Words and numbers for the screen (ui_text.h). No LVGL.
 #include "ui_text.h"
 
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -20,6 +21,34 @@ void ui_degrees_text(char *buf, int n, float celsius)
 {
     if (celsius > UI_WX_NONE / 2) snprintf(buf, n, "%d°", ui_degrees(celsius));
     else snprintf(buf, n, "%s", "\xE2\x80\x94");  // UI_DASH
+}
+
+int ui_wx_kind(int code)
+{
+    if (code < 0 || code > 99) return UI_WX_UNKNOWN;
+    if (code <= 1) return UI_WX_CLEAR;
+    if (code == 2) return UI_WX_PARTLY;
+    if (code == 3) return UI_WX_CLOUDY;
+    if (code <= 48) return UI_WX_FOG;
+    if (code <= 57) return UI_WX_DRIZZLE;
+    if (code <= 67) return UI_WX_RAIN;
+    if (code <= 77) return UI_WX_SNOW;
+    if (code <= 82) return UI_WX_RAIN;  // rain showers
+    if (code <= 86) return UI_WX_SNOW;  // snow showers
+    return UI_WX_STORM;
+}
+
+void ui_wx_temperature(char *buf, size_t n, float celsius)
+{
+    if (isfinite(celsius) && celsius > UI_WX_NONE / 2) snprintf(buf, n, "%d°", ui_degrees(celsius));
+    else snprintf(buf, n, "%s", "\xE2\x80\x94");  // UI_DASH
+}
+
+const char *ui_wx_text(int kind)
+{
+    static const char *const en[8] = {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"};
+    if (kind < 0 || kind > 7) return "\xE2\x80\x94";  // UI_DASH
+    return en[kind];
 }
 
 const char *ui_weekday(int wday)
@@ -129,7 +158,24 @@ bool ui_night_now(void)
     return ui_night_hour(tm.tm_hour);
 }
 
-bool ui_morning_hour(int h) { return h >= UI_MORNING_START && h < UI_MORNING_END; }
+time_t ui_night_next_change(time_t now)
+{
+    struct tm tm;
+    localtime_r(&now, &tm);
+    if (tm.tm_year < 120) return 0;
+    bool night = ui_night_hour(tm.tm_hour);
+    for (int i = 1; i <= 24; i++) {
+        struct tm t = tm;
+        t.tm_hour += i;
+        t.tm_min = t.tm_sec = 0;
+        t.tm_isdst = -1;
+        time_t at = mktime(&t);
+        if (ui_night_hour(t.tm_hour) != night) return at;
+    }
+    return 0;  // the night starts and ends at the same hour: it never changes
+}
+
+bool ui_morning_hour(int h) { return h >= g_ui.set.num[SETN_MORNING_START] && h < g_ui.set.num[SETN_MORNING_END]; }
 
 bool ui_morning_now(void)
 {

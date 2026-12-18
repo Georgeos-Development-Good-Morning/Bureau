@@ -1,0 +1,29 @@
+{
+  "v": 1,
+  "type": "lights",
+  "data": {
+    "lights": [
+      {
+        "id": "living",
+        "name": "Living room",
+        "kind": "light",
+        "on": true,
+        "brightness": 70,
+        "can_on_off": true,
+        "group": {
+          "count": 3,
+          "on": 1,
+          "missing": 1
+        }
+      },
+      {
+        "id": "desk",
+        "name": "Desk lamp",
+        "kind": "light",
+        "on": true,
+        "brightness": 80,
+        "can_on_off": true
+      }
+    ]
+  }
+}

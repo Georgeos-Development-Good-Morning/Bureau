@@ -32,9 +32,10 @@ static bool s_first_run;
 // Wi-Fi
 static net_ap_t *s_aps;  // NET_SCAN_MAX, in the LVGL heap (PSRAM) once the first scan arrives
 static int s_n_aps;
-static bool s_scanned, s_scanning;
+static bool s_scanned;
 static char s_ssid[NET_SSID_LEN];
 static bool s_secure;
+static bool s_hidden;  // the name was typed: no scan shows this network
 static uint8_t s_authmode;
 static int s_fail;
 static lv_obj_t *s_list, *s_status, *s_ta, *s_kb, *s_eye, *s_connect;
@@ -61,7 +62,8 @@ static int s_ident = UI_ID_SETTINGS;  // the header icon's colour: whose screen 
 static void back_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_mode == MODE_WIFI && (s_screen == UI_WIFI_PASSWORD || s_screen == UI_WIFI_FAILED)) wifi_screen(UI_WIFI_LIST);
+    if (s_mode == MODE_WIFI && s_screen == UI_WIFI_PASSWORD && s_hidden) wifi_screen(UI_WIFI_HIDDEN);
+    else if (s_mode == MODE_WIFI && (s_screen == UI_WIFI_PASSWORD || s_screen == UI_WIFI_FAILED || s_screen == UI_WIFI_HIDDEN)) wifi_screen(UI_WIFI_LIST);
     else ui_setup_close();
 }
 
@@ -143,13 +145,16 @@ static lv_obj_t *bars(lv_obj_t *parent, int rssi, uint32_t on, uint32_t off)
 }
 
 // ---- Wi-Fi: list -------------------------------------------------------------------------------
+// A network's name is any 32 bytes: shown through hub_utf8_line(), joined with the bytes themselves.
 static void status_refresh(void)
 {
     if (!s_status) return;
     char ssid[NET_SSID_LEN], text[NET_SSID_LEN + 40];
     net_ssid(ssid, sizeof(ssid));
     if (net_connected() && ssid[0]) {
-        snprintf(text, sizeof(text), "Connected to %s", ssid);
+        char name[NET_SSID_LEN];
+        hub_utf8_line(name, sizeof(name), ssid);
+        snprintf(text, sizeof(text), "Connected to %s", name);
         ui_pill_set(s_status, TK.ok, text);
     } else {
         ui_pill_set(s_status, TK.text3, "Not connected");
@@ -180,6 +185,22 @@ static void row_cb(lv_event_t *e)
     wifi_screen(UI_WIFI_CONNECTING);
 }
 
+static void hidden_cb(lv_event_t *e);
+
+// The list's last row: for a network that hides its name.
+static void hidden_row(void)
+{
+    lv_obj_t *r = ui_box(s_list);
+    lv_obj_set_size(r, LV_PCT(100), ROW_H);
+    lv_obj_set_style_radius(r, UI_R_CHIP, 0);
+    lv_obj_set_style_pad_hor(r, UI_SP_M, 0);
+    lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);
+    ui_press_style(r, TK.surface, TK.press);
+    lv_obj_add_event_cb(r, hidden_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_align(ui_label(r, FT.icon, TK.accent, LV_SYMBOL_PLUS), LV_ALIGN_LEFT_MID, 0, 0);
+    lv_obj_align(ui_label(r, FT.body, TK.accent, "Hidden network"), LV_ALIGN_LEFT_MID, 40, 0);
+}
+
 static void list_fill(void)
 {
     if (!s_list) return;
@@ -197,9 +218,10 @@ static void list_fill(void)
     }
     if (s_n_aps == 0) {
         lv_obj_t *box = ui_box(s_list);
-        lv_obj_set_size(box, LV_PCT(100), 300);
+        lv_obj_set_size(box, LV_PCT(100), 260);  // the row below still fits
         ui_empty(box, LV_SYMBOL_WIFI, "No networks found",
                  "Move closer, or check it is 2.4 GHz");
+        hidden_row();
         return;
     }
     char cur[NET_SSID_LEN];
@@ -215,7 +237,9 @@ static void list_fill(void)
         ui_press_style(r, TK.surface, TK.press);
         lv_obj_add_event_cb(r, row_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         lv_obj_align(bars(r, a->rssi, here ? TK.accent : TK.text, TK.dark ? TK.surface2 : TK.line), LV_ALIGN_LEFT_MID, 0, 0);
-        lv_obj_t *name = ui_label(r, here ? FT.heading : FT.body, TK.text, a->ssid);
+        char shown[NET_SSID_LEN];
+        hub_utf8_line(shown, sizeof(shown), a->ssid);
+        lv_obj_t *name = ui_label(r, here ? FT.heading : FT.body, TK.text, shown);
         int right = (a->secure ? 28 : 0) + (here || a->saved ? 120 : 0);
         ui_one_line(name, RIGHT_W - 2 * UI_SP_S - 2 * UI_SP_M - 40 - right);
         lv_obj_align(name, LV_ALIGN_LEFT_MID, 40, 0);
@@ -227,12 +251,12 @@ static void list_fill(void)
         }
         if (a->secure) ui_icon(right_box, UI_GLYPH_LOCK, 20, TK.text2);
     }
+    hidden_row();
 }
 
 static void rescan_cb(lv_event_t *e)
 {
     (void)e;
-    s_scanning = true;
     s_scanned = false;
     list_fill();
     net_scan();
@@ -289,20 +313,33 @@ static void build_list(void)
     list_fill();
 }
 
-// ---- Wi-Fi: password -------------------------------------------------------------------------
-// Digits on the first layer: Wi-Fi passwords are full of them.
-static const char *const KB_LOWER[] = {
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n",
-    "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n",
-    "a", "s", "d", "f", "g", "h", "j", "k", "l", "\n",
-    "ABC", "z", "x", "c", "v", "b", "n", "m", ".", "-", "\n",
-    "1#", "@", " ", "_", LV_SYMBOL_OK, ""};
-static const char *const KB_UPPER[] = {
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n",
-    "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
-    "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
-    "abc", "Z", "X", "C", "V", "B", "N", "M", ".", "-", "\n",
-    "1#", "@", " ", "_", LV_SYMBOL_OK, ""};
+// ---- the keyboards ---------------------------------------------------------------------------
+// Digits on the first layer: Wi-Fi passwords are full of them. The bottom row's "AZERTY" /
+// "QWERTY" key changes the letters (SET_AZERTY, for every keyboard here); it names the layout
+// it switches to.
+#define KB_DIGITS "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n"
+#define KB_BOTTOM(layout, a, b) "1#", layout, a, " ", b, LV_SYMBOL_OK, ""
+// x, y (and w: AZERTY's bottom letter row is one shorter): after the letters; a, b: beside the space.
+#define QWERTY_LOWER(x, y, a, b) \
+    {KB_DIGITS, "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n", \
+     "a", "s", "d", "f", "g", "h", "j", "k", "l", "\n", \
+     "ABC", "z", "x", "c", "v", "b", "n", "m", x, y, "\n", KB_BOTTOM("AZERTY", a, b)}
+#define QWERTY_UPPER(x, y, a, b) \
+    {KB_DIGITS, "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n", \
+     "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n", \
+     "abc", "Z", "X", "C", "V", "B", "N", "M", x, y, "\n", KB_BOTTOM("AZERTY", a, b)}
+#define AZERTY_LOWER(w_, x, y, a, b) \
+    {KB_DIGITS, "a", "z", "e", "r", "t", "y", "u", "i", "o", "p", "\n", \
+     "q", "s", "d", "f", "g", "h", "j", "k", "l", "m", "\n", \
+     "ABC", "w", "x", "c", "v", "b", "n", w_, x, y, "\n", KB_BOTTOM("QWERTY", a, b)}
+#define AZERTY_UPPER(w_, x, y, a, b) \
+    {KB_DIGITS, "A", "Z", "E", "R", "T", "Y", "U", "I", "O", "P", "\n", \
+     "Q", "S", "D", "F", "G", "H", "J", "K", "L", "M", "\n", \
+     "abc", "W", "X", "C", "V", "B", "N", w_, x, y, "\n", KB_BOTTOM("QWERTY", a, b)}
+static const char *const KB_LOWER[] = QWERTY_LOWER(".", "-", "@", "_");
+static const char *const KB_UPPER[] = QWERTY_UPPER(".", "-", "@", "_");
+static const char *const KB_AZ_LOWER[] = AZERTY_LOWER("!", ".", "-", "@", "_");
+static const char *const KB_AZ_UPPER[] = AZERTY_UPPER("!", ".", "-", "@", "_");
 static const char *const KB_SYMBOLS[] = {
     "!", "@", "#", "$", "%", "^", "&", "*", "(", ")", LV_SYMBOL_BACKSPACE, "\n",
     "~", "`", "+", "=", "{", "}", "[", "]", "|", "\\", "\n",
@@ -318,7 +355,13 @@ static const lv_buttonmatrix_ctrl_t KB_CTRL_LETTERS[] = {
     K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
     K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
     KS(6), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
-    KS(6), K(4), K(12), K(4), KS(8)};  // widths are 4 bits: 15 at most
+    KS(6), KS(6), K(4), K(10), K(4), KS(8)};  // widths are 4 bits: 15 at most
+static const lv_buttonmatrix_ctrl_t KB_CTRL_AZERTY[] = {
+    K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), KBS,
+    K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
+    K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
+    KS(6), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
+    KS(6), KS(6), K(4), K(10), K(4), KS(8)};
 static const lv_buttonmatrix_ctrl_t KB_CTRL_SYMBOLS[] = {
     K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), KBS,
     K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4), K(4),
@@ -327,18 +370,10 @@ static const lv_buttonmatrix_ctrl_t KB_CTRL_SYMBOLS[] = {
     KS(6), K(14), KS(8)};
 
 // Shopping items: letters, then a layer of accents and punctuation (for names like "café").
-static const char *const SHOP_LOWER[] = {
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n",
-    "q", "w", "e", "r", "t", "y", "u", "i", "o", "p", "\n",
-    "a", "s", "d", "f", "g", "h", "j", "k", "l", "\n",
-    "ABC", "z", "x", "c", "v", "b", "n", "m", "'", "-", "\n",
-    "1#", "\xC3\xA9", " ", ",", LV_SYMBOL_OK, ""};
-static const char *const SHOP_UPPER[] = {
-    "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", LV_SYMBOL_BACKSPACE, "\n",
-    "Q", "W", "E", "R", "T", "Y", "U", "I", "O", "P", "\n",
-    "A", "S", "D", "F", "G", "H", "J", "K", "L", "\n",
-    "abc", "Z", "X", "C", "V", "B", "N", "M", "'", "-", "\n",
-    "1#", "\xC3\x89", " ", ",", LV_SYMBOL_OK, ""};
+static const char *const SHOP_LOWER[] = QWERTY_LOWER("'", "-", "\xC3\xA9", ",");
+static const char *const SHOP_UPPER[] = QWERTY_UPPER("'", "-", "\xC3\x89", ",");
+static const char *const SHOP_AZ_LOWER[] = AZERTY_LOWER(".", "'", "-", "\xC3\xA9", ",");
+static const char *const SHOP_AZ_UPPER[] = AZERTY_UPPER(".", "'", "-", "\xC3\x89", ",");
 static const char *const SHOP_ACCENTS[] = {
     "\xC3\xA0", "\xC3\xA2", "\xC3\xA4", "\xC3\xA7", "\xC3\xA8", "\xC3\xA9", "\xC3\xAA", "\xC3\xAB", "\xC3\xAE",
     "\xC3\xAF", LV_SYMBOL_BACKSPACE, "\n",  // à â ä ç è é ê ë î ï
@@ -348,16 +383,154 @@ static const char *const SHOP_ACCENTS[] = {
     "abc", ".", ",", ":", ";", "'", "-", "\xC3\x97", "\n",  // × for "2 × lait"
     "ABC", " ", LV_SYMBOL_OK, ""};
 
+// A map has its keys, four line breaks and the "" that ends it; LVGL reads one width per key.
+#define KB_FITS(map, ctrl) \
+    _Static_assert(sizeof(map) / sizeof((map)[0]) == sizeof(ctrl) / sizeof((ctrl)[0]) + 5, #map ": a width for every key")
+KB_FITS(KB_LOWER, KB_CTRL_LETTERS);
+KB_FITS(KB_UPPER, KB_CTRL_LETTERS);
+KB_FITS(SHOP_LOWER, KB_CTRL_LETTERS);
+KB_FITS(SHOP_UPPER, KB_CTRL_LETTERS);
+KB_FITS(KB_AZ_LOWER, KB_CTRL_AZERTY);
+KB_FITS(KB_AZ_UPPER, KB_CTRL_AZERTY);
+KB_FITS(SHOP_AZ_LOWER, KB_CTRL_AZERTY);
+KB_FITS(SHOP_AZ_UPPER, KB_CTRL_AZERTY);
+KB_FITS(KB_SYMBOLS, KB_CTRL_SYMBOLS);
+KB_FITS(SHOP_ACCENTS, KB_CTRL_SYMBOLS);
+
+static void style_keyboard(lv_obj_t *kb);
+
+// The letters as SET_AZERTY says. The layer shown stays the same.
+static void kb_letters(bool shop)
+{
+    bool az = g_ui.set.on[SET_AZERTY];
+    const lv_buttonmatrix_ctrl_t *ctrl = az ? KB_CTRL_AZERTY : KB_CTRL_LETTERS;
+    const char *const *lower = shop ? (az ? SHOP_AZ_LOWER : SHOP_LOWER) : (az ? KB_AZ_LOWER : KB_LOWER);
+    const char *const *upper = shop ? (az ? SHOP_AZ_UPPER : SHOP_UPPER) : (az ? KB_AZ_UPPER : KB_UPPER);
+    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_TEXT_LOWER, lower, ctrl);
+    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER, upper, ctrl);
+}
+
+// In place of LVGL's handler, which would type the layout key's name.
+static void kb_cb(lv_event_t *e)
+{
+    const char *key = lv_buttonmatrix_get_button_text(s_kb, lv_buttonmatrix_get_selected_button(s_kb));
+    if (key && (strcmp(key, "AZERTY") == 0 || strcmp(key, "QWERTY") == 0)) {
+        g_ui.set.on[SET_AZERTY] = key[0] == 'A';
+        ui_settings_save_soon();
+        kb_letters(s_mode == MODE_SHOP);
+        return;
+    }
+    lv_keyboard_def_event_cb(e);
+}
+
+// The keyboard under the field s_ta.
+static void kb_build(lv_obj_t *body, bool shop)
+{
+    s_kb = lv_keyboard_create(body);
+    lv_obj_set_size(s_kb, UI_BODY_W, KB_H);
+    lv_obj_align(s_kb, LV_ALIGN_TOP_LEFT, 0, KB_Y);  // the keyboard aligns itself to the bottom by default
+    lv_obj_remove_event_cb(s_kb, lv_keyboard_def_event_cb);
+    lv_obj_add_event_cb(s_kb, kb_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    kb_letters(shop);
+    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_SPECIAL, shop ? SHOP_ACCENTS : KB_SYMBOLS, KB_CTRL_SYMBOLS);
+    // Shopping: a capital to start with.
+    lv_keyboard_set_mode(s_kb, shop ? LV_KEYBOARD_MODE_TEXT_UPPER : LV_KEYBOARD_MODE_TEXT_LOWER);
+    lv_keyboard_set_textarea(s_kb, s_ta);
+    lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_GESTURE_BUBBLE);  // typing fast must not swipe pages
+    style_keyboard(s_kb);
+}
+
+// The field being typed in, at the top left.
+static void field_build(lv_obj_t *body, int w, int max, const char *placeholder, uint32_t accent, lv_event_cb_t cb)
+{
+    s_ta = lv_textarea_create(body);
+    lv_obj_set_pos(s_ta, 0, 4);
+    lv_obj_set_size(s_ta, w, UI_TAP_L);
+    lv_textarea_set_one_line(s_ta, true);
+    lv_textarea_set_max_length(s_ta, (uint32_t)max);
+    lv_textarea_set_placeholder_text(s_ta, placeholder);
+    lv_obj_set_style_text_font(s_ta, FT.heading, 0);
+    lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text), 0);
+    lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text3), LV_PART_TEXTAREA_PLACEHOLDER);
+    lv_obj_set_style_bg_color(s_ta, UI_HEX(TK.surface), 0);
+    lv_obj_set_style_bg_opa(s_ta, LV_OPA_COVER, 0);
+    lv_obj_set_style_radius(s_ta, UI_R_CHIP, 0);
+    lv_obj_set_style_border_width(s_ta, 2, 0);
+    lv_obj_set_style_border_color(s_ta, UI_HEX(accent), 0);
+    lv_obj_set_style_pad_hor(s_ta, UI_SP_L, 0);
+    lv_obj_set_style_pad_ver(s_ta, 14, 0);
+    lv_obj_set_style_shadow_width(s_ta, 0, 0);
+    lv_obj_set_style_border_color(s_ta, UI_HEX(accent), LV_PART_CURSOR);
+    lv_obj_set_style_anim_duration(s_ta, ANIM ? 500 : 0, LV_PART_CURSOR);  // no blinking without animations
+    lv_obj_add_state(s_ta, LV_STATE_FOCUSED);
+    lv_obj_remove_flag(s_ta, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
+    lv_obj_add_event_cb(s_ta, cb, LV_EVENT_ALL, NULL);
+}
+
+// ---- Wi-Fi: a hidden network's name ----------------------------------------------------------
+static void hidden_enable(void)
+{
+    if (s_connect && s_ta) ui_enable(s_connect, wifi_ssid_valid(lv_textarea_get_text(s_ta)));
+}
+
+static void hidden_next(void)
+{
+    const char *name = lv_textarea_get_text(s_ta);
+    if (!wifi_ssid_valid(name)) return;
+    strlcpy(s_ssid, name, sizeof(s_ssid));
+    s_secure = true;             // asked for; left empty, it is an open network
+    s_authmode = WIFI_MIN_OPEN;  // no scan saw it: the password decides (wifi_auth_for_join)
+    wifi_screen(UI_WIFI_PASSWORD);
+}
+
+static void hidden_next_cb(lv_event_t *e)
+{
+    (void)e;
+    hidden_next();
+}
+
+static void hidden_ta_cb(lv_event_t *e)
+{
+    lv_event_code_t code = lv_event_get_code(e);
+    if (code == LV_EVENT_VALUE_CHANGED) hidden_enable();
+    else if (code == LV_EVENT_READY) hidden_next();
+}
+
+static void build_hidden(void)
+{
+    lv_obj_t *body = frame("Hidden network", UI_GLYPH_WIFI, false);
+    int btn_w = 200;
+    field_build(body, UI_BODY_W - btn_w - UI_SP_M, WIFI_SSID_MAX, "Its exact name, capitals too", TK.accent, hidden_ta_cb);
+    s_connect = ui_button(body, "Next", UI_BTN_PRIMARY, hidden_next_cb, NULL);
+    lv_obj_set_size(s_connect, btn_w, UI_TAP_L);
+    lv_obj_set_pos(s_connect, UI_BODY_W - btn_w, 4);
+    lv_textarea_set_text(s_ta, s_ssid);  // coming back to correct it
+    hidden_enable();
+    kb_build(body, false);
+}
+
+static void hidden_cb(lv_event_t *e)
+{
+    (void)e;
+    s_hidden = true;
+    s_ssid[0] = '\0';
+    wifi_screen(UI_WIFI_HIDDEN);
+}
+
+// ---- Wi-Fi: password -------------------------------------------------------------------------
+// A hidden network may be an open one: only its owner knows, so an empty password is allowed.
+static bool pass_ok(const char *pass) { return wifi_pass_valid(pass) && (pass[0] || s_hidden); }
+
 static void connect_enable(void)
 {
-    if (s_connect && s_ta) ui_enable(s_connect, wifi_pass_valid(lv_textarea_get_text(s_ta)) && lv_textarea_get_text(s_ta)[0]);
+    if (s_connect && s_ta) ui_enable(s_connect, pass_ok(lv_textarea_get_text(s_ta)));
 }
 
 static void do_connect(void)
 {
     if (!s_ta) return;
     const char *pass = lv_textarea_get_text(s_ta);
-    if (!pass[0] || !wifi_pass_valid(pass)) return;
+    if (!pass_ok(pass)) return;
     net_join(s_ssid, pass, s_authmode);
     // Clear the visible field. LVGL may retain freed text in its heap.
     lv_textarea_set_text(s_ta, "");
@@ -411,36 +584,16 @@ static void style_keyboard(lv_obj_t *kb)
 
 static void build_password(void)
 {
-    char title[NET_SSID_LEN + 8];
-    snprintf(title, sizeof(title), "\xE2\x80\x9C%s\xE2\x80\x9D", s_ssid);
+    char title[NET_SSID_LEN + 8], name[NET_SSID_LEN];
+    hub_utf8_line(name, sizeof(name), s_ssid);
+    snprintf(title, sizeof(title), "\xE2\x80\x9C%s\xE2\x80\x9D", name);
     lv_obj_t *body = frame(title, UI_GLYPH_LOCK, false);
     s_show_pass = false;
 
     int btn_w = 200, eye = UI_TAP_L;
     int ta_w = UI_BODY_W - eye - btn_w - 2 * UI_SP_M;
-    s_ta = lv_textarea_create(body);
-    lv_obj_set_pos(s_ta, 0, 4);
-    lv_obj_set_size(s_ta, ta_w, UI_TAP_L);
-    lv_textarea_set_one_line(s_ta, true);
+    field_build(body, ta_w, WIFI_PASS_MAX, s_hidden ? "Password, if it has one" : "Password", TK.accent, ta_cb);
     lv_textarea_set_password_mode(s_ta, true);
-    lv_textarea_set_max_length(s_ta, WIFI_PASS_MAX);
-    lv_textarea_set_placeholder_text(s_ta, "Password");
-    lv_obj_set_style_text_font(s_ta, FT.heading, 0);
-    lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text), 0);
-    lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text3), LV_PART_TEXTAREA_PLACEHOLDER);
-    lv_obj_set_style_bg_color(s_ta, UI_HEX(TK.surface), 0);
-    lv_obj_set_style_bg_opa(s_ta, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_ta, UI_R_CHIP, 0);
-    lv_obj_set_style_border_width(s_ta, 2, 0);
-    lv_obj_set_style_border_color(s_ta, UI_HEX(TK.accent), 0);
-    lv_obj_set_style_pad_hor(s_ta, UI_SP_L, 0);
-    lv_obj_set_style_pad_ver(s_ta, 14, 0);
-    lv_obj_set_style_shadow_width(s_ta, 0, 0);
-    lv_obj_set_style_border_color(s_ta, UI_HEX(TK.accent), LV_PART_CURSOR);
-    lv_obj_set_style_anim_duration(s_ta, ANIM ? 500 : 0, LV_PART_CURSOR);  // no blinking without animations
-    lv_obj_add_state(s_ta, LV_STATE_FOCUSED);
-    lv_obj_remove_flag(s_ta, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    lv_obj_add_event_cb(s_ta, ta_cb, LV_EVENT_ALL, NULL);
 
     s_eye = ui_icon_btn(body, LV_SYMBOL_EYE_OPEN, eye, UI_BTN_SECONDARY, eye_cb, NULL);
     lv_obj_set_pos(s_eye, ta_w + UI_SP_M, 4);
@@ -451,16 +604,7 @@ static void build_password(void)
     lv_obj_set_pos(s_connect, UI_BODY_W - btn_w, 4);
     connect_enable();
 
-    s_kb = lv_keyboard_create(body);
-    lv_obj_set_size(s_kb, UI_BODY_W, KB_H);
-    lv_obj_align(s_kb, LV_ALIGN_TOP_LEFT, 0, KB_Y);  // the keyboard aligns itself to the bottom by default
-    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_TEXT_LOWER, KB_LOWER, KB_CTRL_LETTERS);
-    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER, KB_UPPER, KB_CTRL_LETTERS);
-    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_SPECIAL, KB_SYMBOLS, KB_CTRL_SYMBOLS);
-    lv_keyboard_set_mode(s_kb, LV_KEYBOARD_MODE_TEXT_LOWER);
-    lv_keyboard_set_textarea(s_kb, s_ta);
-    lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_GESTURE_BUBBLE);  // typing fast must not swipe pages
-    style_keyboard(s_kb);
+    kb_build(body, false);
 }
 
 // ---- shopping: type an item ---------------------------------------------------------------------
@@ -486,7 +630,7 @@ static void shop_add(void)
     while (n > 0 && a[n - 1] == ' ') a[--n] = '\0';
     if (!*a) return;
     char msg[SHOP_TEXT_LEN + 32];
-    if (shopping_add(a)) {
+    if (shopping_add(a) == SHOP_CHANGED) {
         ui_nav_broadcast(UI_EV_SHOPPING);
         snprintf(msg, sizeof(msg), "Added \xE2\x80\x9C%s\xE2\x80\x9D", a);
         ui_toast(msg, TK.id[UI_ID_SHOPPING]);
@@ -529,43 +673,13 @@ static void shop_build(void)
 
     int btn_w = 200;
     int ta_w = UI_BODY_W - btn_w - UI_SP_M;
-    s_ta = lv_textarea_create(body);
-    lv_obj_set_pos(s_ta, 0, 4);
-    lv_obj_set_size(s_ta, ta_w, UI_TAP_L);
-    lv_textarea_set_one_line(s_ta, true);
-    lv_textarea_set_max_length(s_ta, SHOP_TEXT_LEN - 1);
-    lv_textarea_set_placeholder_text(s_ta, "Milk, bread, coffee...");
-    lv_obj_set_style_text_font(s_ta, FT.heading, 0);
-    lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text), 0);
-    lv_obj_set_style_text_color(s_ta, UI_HEX(TK.text3), LV_PART_TEXTAREA_PLACEHOLDER);
-    lv_obj_set_style_bg_color(s_ta, UI_HEX(TK.surface), 0);
-    lv_obj_set_style_bg_opa(s_ta, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_ta, UI_R_CHIP, 0);
-    lv_obj_set_style_border_width(s_ta, 2, 0);
-    lv_obj_set_style_border_color(s_ta, UI_HEX(TK.id[UI_ID_SHOPPING]), 0);
-    lv_obj_set_style_pad_hor(s_ta, UI_SP_L, 0);
-    lv_obj_set_style_pad_ver(s_ta, 14, 0);
-    lv_obj_set_style_shadow_width(s_ta, 0, 0);
-    lv_obj_set_style_border_color(s_ta, UI_HEX(TK.id[UI_ID_SHOPPING]), LV_PART_CURSOR);
-    lv_obj_set_style_anim_duration(s_ta, ANIM ? 500 : 0, LV_PART_CURSOR);
-    lv_obj_add_state(s_ta, LV_STATE_FOCUSED);
-    lv_obj_remove_flag(s_ta, LV_OBJ_FLAG_SCROLL_ON_FOCUS);
-    lv_obj_add_event_cb(s_ta, shop_ta_cb, LV_EVENT_ALL, NULL);
+    field_build(body, ta_w, SHOP_TEXT_LEN - 1, "Milk, bread, coffee...", TK.id[UI_ID_SHOPPING], shop_ta_cb);
 
     s_add = ui_button(body, "Add", UI_BTN_PRIMARY, shop_add_cb, NULL);
     lv_obj_set_size(s_add, btn_w, UI_TAP_L);
     lv_obj_set_pos(s_add, UI_BODY_W - btn_w, 4);
 
-    s_kb = lv_keyboard_create(body);
-    lv_obj_set_size(s_kb, UI_BODY_W, KB_H);
-    lv_obj_align(s_kb, LV_ALIGN_TOP_LEFT, 0, KB_Y);
-    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_TEXT_LOWER, SHOP_LOWER, KB_CTRL_LETTERS);
-    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER, SHOP_UPPER, KB_CTRL_LETTERS);
-    lv_keyboard_set_map(s_kb, LV_KEYBOARD_MODE_SPECIAL, SHOP_ACCENTS, KB_CTRL_SYMBOLS);
-    lv_keyboard_set_mode(s_kb, LV_KEYBOARD_MODE_TEXT_UPPER);  // a capital to start with
-    lv_keyboard_set_textarea(s_kb, s_ta);
-    lv_obj_remove_flag(s_kb, LV_OBJ_FLAG_GESTURE_BUBBLE);
-    style_keyboard(s_kb);
+    kb_build(body, true);
     shop_enable();
 }
 
@@ -581,7 +695,7 @@ static void pair_leave(void)
 void ui_setup_shop_open(void)
 {
     if (s_mode == MODE_PAIR) pair_leave();
-    if (s_mode == MODE_WIFI) net_setup_active(false);
+    if (s_mode == MODE_WIFI) net_setup_closed();
     s_mode = MODE_SHOP;
     shop_build();
 }
@@ -600,8 +714,9 @@ static void build_connecting(void)
     lv_obj_t *col = centre_column(frame("Wi-Fi", UI_GLYPH_WIFI, true));
     lv_obj_t *sp = busy(col, 72);
     lv_obj_set_style_margin_bottom(sp, UI_SP_S, 0);
-    char text[NET_SSID_LEN + 40];
-    snprintf(text, sizeof(text), "Connecting to \xE2\x80\x9C%s\xE2\x80\x9D…", s_ssid);
+    char text[NET_SSID_LEN + 40], name[NET_SSID_LEN];
+    hub_utf8_line(name, sizeof(name), s_ssid);
+    snprintf(text, sizeof(text), "Connecting to \xE2\x80\x9C%s\xE2\x80\x9D…", name);
     lv_obj_t *t = ui_label(col, FT.title, TK.text, text);
     ui_one_line(t, 700);
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
@@ -617,7 +732,9 @@ static void other_cb(lv_event_t *e)
 static void retry_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_secure) {
+    if (s_hidden && s_fail == NET_JOIN_NOT_FOUND) {
+        wifi_screen(UI_WIFI_HIDDEN);  // most likely the name
+    } else if (s_secure) {
         wifi_screen(UI_WIFI_PASSWORD);
     } else {
         net_join(s_ssid, NULL, s_authmode);
@@ -631,13 +748,16 @@ static void build_failed(void)
     lv_obj_t *ring = ui_rect(col, 0, 0, 80, 80, ui_mix(TK.hot, TK.bg, 18), UI_R_FULL);
     lv_obj_center(ui_label(ring, FT.icon_lg, TK.hot, LV_SYMBOL_WARNING));
     lv_obj_set_style_margin_bottom(ring, UI_SP_S, 0);
-    char text[NET_SSID_LEN + 48];
-    snprintf(text, sizeof(text), "Couldn't join \xE2\x80\x9C%s\xE2\x80\x9D", s_ssid);
+    char text[NET_SSID_LEN + 48], name[NET_SSID_LEN];
+    hub_utf8_line(name, sizeof(name), s_ssid);
+    snprintf(text, sizeof(text), "Couldn't join \xE2\x80\x9C%s\xE2\x80\x9D", name);
     lv_obj_t *t = ui_label(col, FT.title, TK.text, text);
     ui_one_line(t, 700);
     lv_obj_set_style_text_align(t, LV_TEXT_ALIGN_CENTER, 0);
     const char *why = s_fail == NET_JOIN_BAD_PASSWORD
                           ? "The password was not accepted. Check it and try again."
+                      : s_fail == NET_JOIN_NOT_FOUND && s_hidden
+                          ? "No 2.4 GHz network with that name answered. Check the name: capitals count."
                       : s_fail == NET_JOIN_NOT_FOUND
                           ? "The network is out of range, or not a 2.4 GHz network."
                           : "The network didn't answer. Try again in a moment.";
@@ -657,8 +777,10 @@ static void wifi_screen(int screen)
     case UI_WIFI_PASSWORD: build_password(); break;
     case UI_WIFI_CONNECTING: build_connecting(); break;
     case UI_WIFI_FAILED: build_failed(); break;
+    case UI_WIFI_HIDDEN: build_hidden(); break;
     default:
         s_screen = UI_WIFI_LIST;
+        s_hidden = false;
         build_list();
         break;
     }
@@ -666,6 +788,13 @@ static void wifi_screen(int screen)
 
 // ---- pairing --------------------------------------------------------------------------------------
 enum { PAIR_SHOW_CODE, PAIR_SHOW_EXPIRED, PAIR_SHOW_LOCKED, PAIR_SHOW_DONE };
+
+static int pair_show(const pair_status_t *st)
+{
+    if (st->just_paired) return PAIR_SHOW_DONE;
+    if (st->locked) return PAIR_SHOW_LOCKED;
+    return st->active && s_code[0] ? PAIR_SHOW_CODE : PAIR_SHOW_EXPIRED;
+}
 
 static void new_code_cb(lv_event_t *e)
 {
@@ -699,8 +828,7 @@ static void pair_refresh(void)
     if (s_mode != MODE_PAIR || !s_root) return;
     pair_status_t st;
     pair_status(&st);
-    int show = st.just_paired ? PAIR_SHOW_DONE : st.locked ? PAIR_SHOW_LOCKED : st.active && s_code[0] ? PAIR_SHOW_CODE
-                                                                                                       : PAIR_SHOW_EXPIRED;
+    int show = pair_show(&st);
     if (show != PAIR_SHOW_CODE) hub_memzero(s_code, sizeof(s_code));
     if (show != s_pair_shown) {
         s_pair_shown = show;
@@ -729,8 +857,7 @@ static void pair_build(void)
     pair_status_t st;
     pair_status(&st);
     if (s_pair_shown < 0) {
-        s_pair_shown = st.just_paired ? PAIR_SHOW_DONE : st.locked ? PAIR_SHOW_LOCKED
-                                                       : st.active && s_code[0] ? PAIR_SHOW_CODE : PAIR_SHOW_EXPIRED;
+        s_pair_shown = pair_show(&st);
     }
     int lw = LEFT_W + 40;
 
@@ -828,20 +955,38 @@ static void pair_build(void)
 }
 
 // ---- public -------------------------------------------------------------------------------------
+// Anyone touching the Wi-Fi screens, wherever on them (keyboard keys, scrolling): the board's own
+// attempts wait for them (wifi_plan.h).
+static void touch_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_mode == MODE_WIFI) net_setup_touched();
+}
+
+static void hook_touches(void)
+{
+    static bool s_hooked;
+    if (s_hooked) return;
+    s_hooked = true;
+    for (lv_indev_t *in = lv_indev_get_next(NULL); in; in = lv_indev_get_next(in)) {
+        if (lv_indev_get_type(in) == LV_INDEV_TYPE_POINTER) lv_indev_add_event_cb(in, touch_cb, LV_EVENT_PRESSED, NULL);
+    }
+}
+
 void ui_setup_wifi_open(bool first_run)
 {
     if (s_mode == MODE_PAIR) pair_leave();
+    hook_touches();
     s_first_run = first_run;
     s_scanned = false;
-    s_scanning = true;
-    net_setup_active(true);
+    net_setup_opened(first_run);
     wifi_screen(UI_WIFI_LIST);
     net_scan();
 }
 
 void ui_setup_pair_open(void)
 {
-    if (s_mode == MODE_WIFI) net_setup_active(false);
+    if (s_mode == MODE_WIFI) net_setup_closed();
     s_mode = MODE_PAIR;
     s_pair_offered = true;  // opened once, by hand or by itself: never pushed again this boot
     if (!pair_open(s_code)) hub_memzero(s_code, sizeof(s_code));  // locked out: the screen says so
@@ -863,21 +1008,22 @@ static void delete_root(void)
 void ui_setup_close(void)
 {
     if (s_mode == MODE_PAIR) pair_leave();  // the code stops working the moment it leaves the screen
-    if (s_mode == MODE_WIFI) net_setup_active(false);
+    if (s_mode == MODE_WIFI) net_setup_closed();
     hub_memzero(s_code, sizeof(s_code));
     s_mode = MODE_NONE;
     delete_root();
 }
 
-bool ui_setup_is_open(void) { return s_root != NULL; }
-
 void ui_setup_wifi_show(int screen, const char *ssid, int fail_reason)
 {
+    if (s_mode == MODE_PAIR) pair_leave();
+    hook_touches();
     if (ssid) strlcpy(s_ssid, ssid, sizeof(s_ssid));
     s_secure = true;
     s_authmode = WIFI_MIN_WPA2;
+    s_hidden = screen == UI_WIFI_HIDDEN;
     s_fail = fail_reason;
-    if (!s_root) net_setup_active(true);
+    if (s_mode != MODE_WIFI) net_setup_opened(false);
     wifi_screen(screen);
 }
 
@@ -928,7 +1074,6 @@ void ui_wifi_scan_done(const net_ap_t *aps, int n)
     if (n) memcpy(s_aps, aps, (size_t)n * sizeof(s_aps[0]));
     s_n_aps = n;
     s_scanned = true;
-    s_scanning = false;
     if (s_mode == MODE_WIFI && s_screen == UI_WIFI_LIST) list_fill();
 }
 
@@ -938,8 +1083,9 @@ void ui_wifi_join_done(int result, const char *ssid)
     if (result == NET_JOIN_OK || result == NET_JOIN_NOT_SAVED) {
         bool first = s_first_run;
         ui_setup_close();
-        char t[NET_SSID_LEN + 32];
-        snprintf(t, sizeof(t), "Connected to %s", ssid);
+        char t[NET_SSID_LEN + 32], name[NET_SSID_LEN];
+        hub_utf8_line(name, sizeof(name), ssid);
+        snprintf(t, sizeof(t), "Connected to %s", name);
         if (result == NET_JOIN_NOT_SAVED) ui_toast("Connected, but the network could not be saved", TK.warn);
         else ui_toast(t, TK.ok);
         if (first && pair_no_credentials()) ui_setup_pair_open();
@@ -949,16 +1095,37 @@ void ui_wifi_join_done(int result, const char *ssid)
     wifi_screen(UI_WIFI_FAILED);
 }
 
-void ui_wifi_offer_setup(void)
+bool ui_wifi_offer_setup(void)
 {
-    if (s_root) return;  // something is already up (pairing, or the user is in Wi-Fi set-up)
+    if (s_mode == MODE_WIFI) return true;  // someone opened it already: no need for an offer
+    if (s_root || ui_selftest_is_open()) return false;  // pairing, typing an item, the hardware test
     ui_ambient_show(false);
     ui_setup_wifi_open(true);
+    return true;
+}
+
+void ui_wifi_offer_over(void)
+{
+    // Past the list someone has picked a network or typed something: theirs to close.
+    if (s_mode == MODE_WIFI && s_screen == UI_WIFI_LIST) ui_setup_close();
+}
+
+// On the UI task: a layout pass is too deep for the net task's stack.
+static void list_scroll_back(void *y)
+{
+    if (s_mode != MODE_WIFI || s_screen != UI_WIFI_LIST || !s_list) return;
+    lv_obj_update_layout(s_list);
+    lv_obj_scroll_to_y(s_list, (int32_t)(intptr_t)y, LV_ANIM_OFF);
 }
 
 void ui_wifi_changed(void)
 {
     status_refresh();
-    if (s_mode == MODE_WIFI && s_screen == UI_WIFI_LIST && s_scanned) list_fill();
+    if (s_mode == MODE_WIFI && s_screen == UI_WIFI_LIST && s_scanned) {
+        // The same networks, one marked differently: the list stays where it was scrolled to.
+        int32_t y = s_list ? lv_obj_get_scroll_y(s_list) : 0;
+        list_fill();
+        if (y > 0) lv_async_call(list_scroll_back, (void *)(intptr_t)y);
+    }
     ui_settings_net_changed();
 }

@@ -25,6 +25,7 @@ static void test_token(void)
     CHECK(!hub_token_equal("secreT", "secret"));
     CHECK(!hub_token_equal("secre", "secret"));
     CHECK(!hub_token_equal("secret1", "secret"));
+    CHECK(hub_token_is_default("") && hub_token_is_default("change-me") && !hub_token_is_default("change-me2"));
     CHECK(!hub_token_equal("", "secret"));
     CHECK(!hub_token_equal("", ""));      // an empty token never signs anyone in
     CHECK(!hub_token_equal("x", ""));
@@ -65,6 +66,8 @@ static void test_utf8(void)
     char b[8];
     CHECK(hub_utf8_copy(b, sizeof(b), "abc") == 3 && !strcmp(b, "abc"));
     CHECK(hub_utf8_copy(b, sizeof(b), NULL) == 0 && !strcmp(b, ""));
+    CHECK(hub_utf8_line(b, sizeof(b), "a\nb") == 3 && !strcmp(b, "a b"));  // one line, for a name
+    CHECK(hub_utf8_line(b, sizeof(b), NULL) == 0 && !strcmp(b, ""));
     // 7 bytes fit; "é" is 2 bytes, so 3 of them (6 bytes) fit, the 4th doesn't.
     CHECK(hub_utf8_copy(b, sizeof(b), "éééé") == 6 && !strcmp(b, "ééé"));
     CHECK(hub_utf8_copy(b, sizeof(b), "abcde€") == 5 && !strcmp(b, "abcde"));  // € is 3 bytes
@@ -113,6 +116,13 @@ static void test_depth(void)
     CHECK(hub_json_depth_ok(s, strlen(s), 2));
     // The length limit is honoured.
     CHECK(hub_json_depth_ok(deep, 16, 16));
+    // A close with nothing open never lets the count go below 0: `]]]][[[[...` was as deep
+    // as its opens minus four, so 20 levels passed a limit of 16.
+    char under[64];
+    memset(under, ']', 4); memset(under + 4, '[', 20); memset(under + 24, ']', 20); under[44] = 0;
+    CHECK(!hub_json_depth_ok(under, strlen(under), 16));
+    CHECK(!hub_json_depth_ok("]", 1, 16) && !hub_json_depth_ok("{}}", 3, 16) && !hub_json_depth_ok("[]][", 4, 16));
+    CHECK(hub_json_depth_ok("[][]{}", 6, 1));
 
     // A 0 byte ends nothing: cJSON is given the frame's length, takes the 0 for white space
     // and parses on. "[", 0, then 900 more levels fits in a frame sent before signing in.
@@ -368,6 +378,22 @@ static void test_media(void)
     CHECK(m.volume == 0);
     cJSON_Delete(j);
 
+    // Shuffle and repeat (optional): absent or not understood means the player doesn't offer them.
+    j = parse("{\"title\":\"S\",\"shuffle\":false,\"repeat\":\"all\"}");
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.shuffle == 0 && m.repeat == UI_REPEAT_ALL);
+    cJSON_Delete(j);
+    j = parse("{\"title\":\"S\",\"shuffle\":true,\"repeat\":\"off\"}");
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.shuffle == 1 && m.repeat == UI_REPEAT_OFF);
+    cJSON_Delete(j);
+    j = parse("{\"title\":\"S\",\"shuffle\":1,\"repeat\":\"twice\"}");
+    hub_parse_media(j, &m, title, artist);
+    CHECK(m.shuffle == -1 && m.repeat == -1);
+    cJSON_Delete(j);
+    hub_parse_media(NULL, &m, title, artist);
+    CHECK(m.shuffle == -1 && m.repeat == -1);
+
     // A long title is cut between characters.
     char big[1200] = "{\"title\":\"";
     for (int i = 0; i < 300; i++) strcat(big, "é");
@@ -441,8 +467,20 @@ static void test_stats(void)
     hub_parse_stats(j, &s);
     CHECK(s.ram_pct == 100 && s.cpu_load == -1);
     cJSON_Delete(j);
+    // The total is known, what is used isn't: unknown, never an empty disk or no memory in use.
+    j = parse("{\"ram\":{\"used_mb\":null,\"total_mb\":32768},\"gpu\":{\"vram_used_mb\":null,\"vram_total_mb\":8192},"
+              "\"disk\":{\"total_gb\":953.8}}");
+    hub_parse_stats(j, &s);
+    CHECK(s.ram_used_mb == -1 && s.ram_total_mb == 32768 && s.ram_pct == -1);
+    CHECK(s.vram_used_mb == -1 && s.vram_total_mb == 8192);
+    CHECK(s.disk_used_gb == -1 && s.disk_total_gb > 953);
+    cJSON_Delete(j);
+    j = parse("{\"ram\":{\"used_mb\":0,\"total_mb\":100},\"disk\":{\"used_gb\":-3,\"total_gb\":100}}");
+    hub_parse_stats(j, &s);
+    CHECK(s.ram_used_mb == 0 && s.ram_pct == 0 && s.disk_used_gb == 0);  // a real 0 stays 0
+    cJSON_Delete(j);
     hub_parse_stats(NULL, &s);
-    CHECK(s.ram_pct == -1 && s.gpu_load == -1);
+    CHECK(s.ram_pct == -1 && s.gpu_load == -1 && s.ram_used_mb == -1 && s.disk_used_gb == -1);
 }
 
 static void test_lists(void)
@@ -469,6 +507,50 @@ static void test_lists(void)
     CHECK(!strcmp(g.user, "octocat") && g.total == 0 && g.n_weeks == 3);
     CHECK(g.days[0] == 7 && g.level[0][4] == 4 && g.days[1] == 0 && g.days[2] == 7);
     CHECK(g.prs == 3 && g.reviews == -1 && g.n_ci == 2 && g.ci[0].status == UI_CI_SUCCESS && g.ci[1].status == UI_CI_UNKNOWN);
+    // Without `repos` and `minutes` (an older companion): no tiles, minutes unknown.
+    CHECK(g.n_repos == 0 && g.actions_used == -1 && g.actions_included == -1);
+    cJSON_Delete(j);
+
+    // `repos`: bounded, clamped, ids checked, unknown stays unknown (-1), never 0.
+    j = parse("{\"repos\":[{\"id\":\"r0\",\"name\":\"bureau\",\"ci\":{\"main\":\"failure\",\"branch\":\"running\","
+              "\"branch_name\":\"feat/a-very-long-branch-name-here\",\"age_s\":-5},\"prs_need_you\":2,\"issues_for_you\":1e30,"
+              "\"prs\":[{\"id\":\"r0:41\",\"number\":41,\"title\":\"Add the page\",\"ci\":\"success\",\"review\":\"changes\",\"age_s\":60},"
+              "{\"id\":\"bad id\",\"title\":\"x\"},{\"title\":\"no id\"},{\"id\":\"r0:1234567890123456\"},"
+              "{\"id\":\"r0:2\",\"review\":\"later\",\"ci\":3},{\"id\":\"r0:3\"},{\"id\":\"r0:4\"}],"
+              "\"labels\":{\"open\":12,\"triage\":true,\"ready_for_agent\":3,\"needs_info\":\"4\"},"
+              "\"release\":\"v0.4.12\",\"firmware\":{\"latest\":\"0.4.12\"}},"
+              "{\"id\":\"r1\",\"name\":\"private\"},{\"id\":\"bad/id\",\"name\":\"x\"},{\"name\":\"no id\"},{\"id\":\"r2\"},"
+              "{\"id\":\"averyverylongid\",\"name\":\"x\"},7,"
+              "{\"id\":\"r3\",\"name\":\"a\"},{\"id\":\"r4\",\"name\":\"b\"},{\"id\":\"r5\",\"name\":\"c\"},{\"id\":\"r6\",\"name\":\"d\"},"
+              "{\"id\":\"r7\",\"name\":\"e\"}],\"minutes\":{\"github\":{\"used\":1240,\"included\":-3}}}");
+    hub_parse_github(j, &g);
+    CHECK(g.n_repos == UI_GH_TILES);
+    const ui_gh_repo_t *r0 = &g.repos[0];
+    CHECK(!strcmp(r0->id, "r0") && !strcmp(r0->name, "bureau") && r0->ci_main == UI_CI_FAILURE && r0->ci_branch == UI_CI_RUNNING);
+    CHECK(strlen(r0->branch_name) == 23);  // cut to 23 bytes
+    CHECK(r0->ci_age_s == 0 && r0->prs_need_you == 2 && r0->issues_for_you == 1000000000);
+    CHECK(r0->n_prs == UI_GH_PRS && !strcmp(r0->prs[0].id, "r0:41") && r0->prs[0].number == 41);
+    CHECK(r0->prs[0].ci == UI_CI_SUCCESS && r0->prs[0].review == UI_REV_CHANGES && r0->prs[0].age_s == 60);
+    CHECK(!strcmp(r0->prs[1].id, "r0:2") && r0->prs[1].review == UI_REV_NONE && r0->prs[1].ci == UI_CI_UNKNOWN);
+    CHECK(r0->prs[1].number == -1 && r0->prs[1].age_s == -1 && r0->prs[1].title[0] == 0);
+    CHECK(!strcmp(r0->prs[2].id, "r0:3"));
+    CHECK(r0->triage && r0->open == 12 && r0->ready_for_agent == 3 && r0->needs_info == -1 && r0->assigned == -1);
+    CHECK(!strcmp(r0->release, "v0.4.12") && r0->has_firmware && !strcmp(r0->fw_latest, "0.4.12") && r0->fw_board[0] == 0);
+    CHECK(r0->last_commit_age_s == -1);
+    // A repository sent with only an id and a name: everything else unknown.
+    const ui_gh_repo_t *r1 = &g.repos[1];
+    CHECK(!strcmp(r1->id, "r1") && r1->ci_main == UI_CI_UNKNOWN && r1->prs_need_you == -1 && r1->issues_for_you == -1);
+    CHECK(r1->ci_age_s == -1 && r1->n_prs == 0 && !r1->triage && r1->open == -1 && !r1->has_firmware && r1->release[0] == 0);
+    CHECK(!strcmp(g.repos[2].id, "r3"));  // the ones with unusable ids were left out
+    CHECK(g.actions_used == 1240 && g.actions_included == 0);  // clamped into 0..
+    cJSON_Delete(j);
+    j = parse("{\"repos\":\"nope\",\"minutes\":{\"github\":{}}}");
+    hub_parse_github(j, &g);
+    CHECK(g.n_repos == 0 && g.actions_used == -1 && g.actions_included == -1);
+    cJSON_Delete(j);
+    j = parse("{\"repos\":[{\"id\":\"r\\u00e9\",\"name\":\"x\"},{\"id\":\"\",\"name\":\"y\"}],\"minutes\":[1]}");
+    hub_parse_github(j, &g);
+    CHECK(g.n_repos == 0);
     cJSON_Delete(j);
 
     ui_light_t l[UI_MAX_LIGHTS];
@@ -541,6 +623,83 @@ static void test_lists(void)
     CHECK(n == 5 && l[0].bluetooth && l[0].link == UI_LINK_UNREACHABLE);
     CHECK(!l[1].bluetooth && !l[2].bluetooth && !l[3].bluetooth && !l[4].bluetooth);
     cJSON_Delete(j);
+
+    // `group`: count 1-8; on and missing 0..count with on + missing <= count; anything else is no group.
+    j = parse("{\"lights\":[{\"id\":\"a\",\"on\":true,\"group\":{\"count\":3,\"on\":1,\"missing\":1},\"scenes\":[{\"id\":\"s0\"}],\"via\":\"bluetooth\"},"
+              "{\"id\":\"b\",\"group\":{\"count\":99,\"on\":50,\"missing\":-4}},{\"id\":\"c\",\"group\":{\"count\":0}},"
+              "{\"id\":\"d\",\"group\":{\"count\":2,\"on\":2,\"missing\":2}},{\"id\":\"e\",\"group\":{\"count\":2}},"
+              "{\"id\":\"f\"}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 6 && l[0].group_count == 3 && l[0].group_on == 1 && l[0].group_missing == 1);
+    CHECK(l[0].n_scenes == 0 && !l[0].bluetooth);  // never on a group
+    CHECK(l[1].group_count == UI_GROUP_MAX && l[1].group_on == 8 && l[1].group_missing == 0);
+    CHECK(l[2].group_count == 1 && l[2].group_on == 0 && l[2].group_missing == 0);  // count below 1: clamped, still a group
+    CHECK(l[3].group_count == 2 && l[3].group_on == 0 && l[3].group_missing == 2);  // missing wins
+    CHECK(l[4].group_count == 2 && l[4].group_on == 0 && l[4].group_missing == 0);  // on / missing absent: 0
+    CHECK(l[5].group_count == 0 && l[5].group_on == 0 && l[5].group_missing == 0);
+    cJSON_Delete(j);
+    j = parse("{\"lights\":[{\"id\":\"a\",\"group\":3},{\"id\":\"b\",\"group\":[2]},{\"id\":\"c\",\"group\":null},"
+              "{\"id\":\"d\",\"group\":{\"count\":\"2\"}},{\"id\":\"e\",\"group\":{\"count\":2,\"on\":\"1\"}},"
+              "{\"id\":\"f\",\"group\":{\"count\":2,\"missing\":null}},{},{\"id\":\"g\",\"group\":{\"count\":1e999}}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 6);
+    for (int i = 0; i < 6; i++) CHECK(l[i].group_count == 0 && l[i].group_on == 0 && l[i].group_missing == 0);
+    cJSON_Delete(j);
+    // A scene button is never a group's card... but a group of one is a group.
+    j = parse("{\"lights\":[{\"id\":\"a\",\"on\":null,\"link\":\"unreachable\",\"group\":{\"count\":2,\"missing\":2}}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 1 && l[0].on == -1 && l[0].link == UI_LINK_UNREACHABLE && l[0].group_missing == 2);
+    cJSON_Delete(j);
+
+    // An empty id can't be sent back as anything: the light is not shown (shortcuts and entries likewise).
+    j = parse("{\"lights\":[{\"id\":\"\",\"name\":\"Nameless\"},{\"id\":\"a\"}]}");
+    n = hub_parse_lights(j, l);
+    CHECK(n == 1 && !strcmp(l[0].id, "a"));
+    cJSON_Delete(j);
+
+    // `all`: the entries of a companion that takes hide / show.
+    ui_light_entry_t en[UI_MAX_LIGHT_ENTRIES];
+    j = parse("{\"lights\":[]}");
+    CHECK(hub_parse_light_entries(j, en) == -1);  // absent: no Edit
+    cJSON_Delete(j);
+    j = parse("{\"all\":[]}");
+    CHECK(hub_parse_light_entries(j, en) == 0);   // empty is not absent
+    cJSON_Delete(j);
+    j = parse("{\"all\":{\"id\":\"a\"}}");
+    CHECK(hub_parse_light_entries(j, en) == -1);
+    cJSON_Delete(j);
+    j = parse("{\"all\":null}");
+    CHECK(hub_parse_light_entries(j, en) == -1);
+    cJSON_Delete(j);
+    j = parse("{\"all\":[{\"id\":\"living\",\"name\":\"Living room\",\"hidden\":false,\"group\":true},"
+              "{\"id\":\"attic\",\"name\":\"A name that is much too long for the board to keep whole\",\"hidden\":true},"
+              "{\"id\":\"xxxxxxxxxxxxxxxxxxxxxxxx\",\"name\":\"id too long\"},{\"id\":\"tab\\tbed\"},{\"id\":\"bell\\u0007\"},"
+              "{\"id\":\"\"},{\"name\":\"no id\"},{\"id\":7},5,null,"
+              "{\"id\":\"noname\",\"hidden\":\"yes\",\"group\":1}]}");
+    n = hub_parse_light_entries(j, en);
+    CHECK(n == 3 && !strcmp(en[0].id, "living") && !strcmp(en[0].name, "Living room") && !en[0].hidden && en[0].group);
+    CHECK(!strcmp(en[1].id, "attic") && en[1].hidden && !en[1].group && strlen(en[1].name) == sizeof(en[1].name) - 1);
+    CHECK(!strcmp(en[2].id, "noname") && !strcmp(en[2].name, "noname") && !en[2].hidden && !en[2].group);  // only `true` counts
+    CHECK(en[3].id[0] == 0 && en[3].name[0] == 0);  // the rest is zeroed
+    cJSON_Delete(j);
+    // 23 bytes is the longest id; 24 is cut off by the copy and so refused.
+    j = parse("{\"all\":[{\"id\":\"abcdefghijklmnopqrstuvw\"},{\"id\":\"abcdefghijklmnopqrstuvwx\"}]}");
+    CHECK(hub_parse_light_entries(j, en) == 1 && strlen(en[0].id) == 23);
+    cJSON_Delete(j);
+    // 17 entries keep 16; bad ids don't count towards the 16.
+    {
+        char text[1024] = "{\"all\":[{\"id\":\"x\\ty\"},{\"id\":\"\"}";
+        for (int i = 0; i < 17; i++) {
+            char one[40];
+            snprintf(one, sizeof(one), ",{\"id\":\"l%d\",\"hidden\":true}", i);
+            strcat(text, one);
+        }
+        strcat(text, "]}");
+        j = parse(text);
+        n = hub_parse_light_entries(j, en);
+        CHECK(n == UI_MAX_LIGHT_ENTRIES && !strcmp(en[0].id, "l0") && !strcmp(en[15].id, "l15") && en[15].hidden);
+        cJSON_Delete(j);
+    }
 
     ui_countdown_t e[UI_MAX_COUNTDOWNS];
     j = parse("{\"events\":[{\"title\":\"Launch\",\"days\":22,\"date\":\"2026-12-15\"},{\"title\":\"Bad\",\"date\":\"2026-99-15\"},"
@@ -732,7 +891,8 @@ static void test_claude(void)
               "{\"state\":\"working\",\"id\":\"fifth\"}]}");
     hub_parse_claude(j, &c);
     CHECK(c.n_sessions == UI_CLAUDE_SESSIONS);
-    CHECK(c.sessions[0].state == UI_CLAUDE_INPUT && !strcmp(c.sessions[0].id, "01234567") && c.sessions[0].age_s == 0);
+    // An id too long to keep whole is dropped, not cut: the board names it back in show:<id>.
+    CHECK(c.sessions[0].state == UI_CLAUDE_INPUT && c.sessions[0].id[0] == 0 && c.sessions[0].age_s == 0);
     CHECK(strlen(c.sessions[0].project) == 31 && strlen(c.sessions[0].detail) == 23);
     CHECK(c.sessions[1].state == UI_CLAUDE_DONE && c.sessions[1].id[0] == 0 && c.sessions[1].age_s == -1);  // 1e400 is inf
     CHECK(c.sessions[2].state == UI_CLAUDE_WORKING && c.sessions[2].project[0] == 0);
@@ -826,11 +986,23 @@ static void test_claude_extras(void)
     cJSON_Delete(j);
 
     // can_show: only a real true.
-    j = parse("{\"sessions\":[{\"state\":\"working\",\"can_show\":true},{\"state\":\"done\",\"can_show\":false},"
-              "{\"state\":\"done\",\"can_show\":1},{\"state\":\"done\",\"can_show\":\"true\"},{\"state\":\"done\"}]}");
+    j = parse("{\"sessions\":[{\"id\":\"a1\",\"state\":\"working\",\"can_show\":true},{\"id\":\"a2\",\"state\":\"done\",\"can_show\":false},"
+              "{\"id\":\"a3\",\"state\":\"done\",\"can_show\":1},{\"id\":\"a4\",\"state\":\"done\",\"can_show\":\"true\"},{\"state\":\"done\"}]}");
     hub_parse_claude(j, &c);
     CHECK(c.n_sessions == UI_CLAUDE_SESSIONS && c.sessions[0].can_show && !c.sessions[1].can_show);
     CHECK(!c.sessions[2].can_show && !c.sessions[3].can_show);
+    cJSON_Delete(j);
+    // Show names the id back: with no id, or one the board could not keep whole, the row stays
+    // without Show. 8 bytes fit id[9]; 9 don't; an invalid byte would come back changed.
+    j = parse("{\"sessions\":[{\"id\":\"3f2a91c0\",\"state\":\"working\",\"can_show\":true},"
+              "{\"id\":\"3f2a91c0e\",\"state\":\"working\",\"project\":\"p\",\"can_show\":true},"
+              "{\"id\":\"ab\\u0007c\",\"state\":\"done\",\"can_show\":true},"
+              "{\"state\":\"done\",\"can_show\":true}]}");
+    hub_parse_claude(j, &c);
+    CHECK(c.n_sessions == 4 && c.sessions[0].can_show && !strcmp(c.sessions[0].id, "3f2a91c0"));
+    CHECK(!c.sessions[1].can_show && c.sessions[1].id[0] == 0 && !strcmp(c.sessions[1].project, "p"));
+    CHECK(!c.sessions[2].can_show && c.sessions[2].id[0] == 0);
+    CHECK(!c.sessions[3].can_show && c.sessions[3].id[0] == 0);
     cJSON_Delete(j);
 
     // Fuzz: well-formed shapes with odd values.
@@ -903,7 +1075,11 @@ static void fuzz(void)
                                  "\"sessions\"", "\"state\"", "\"permission\"", "\"working\"", "\"project\"",
                                  "\"detail\"", "\"age_s\"", "\"can_seek\"", "\"can_volume\"", "\"volume\"",
                                  "\"ok\"", "\"kind\"", "\"error\"", "\"media\"", "\"shortcut\"", "\"up\"",
-                                 "\"down\"", "\"error\"", "false"};
+                                 "\"down\"", "\"error\"", "false", "\"repos\"", "\"prs\"", "\"labels\"",
+                                 "\"firmware\"", "\"latest\"", "\"name\"", "\"r0:41\"", "\"review\"", "\"used\"",
+                                 "\"github\"", "\"triage\"", "\"branch_name\"", "\"shuffle\"", "\"repeat\"", "\"all\"",
+                                 "\"online\"", "\"latency_ms\"", "\"hist\"", "\"last_drop\"", "\"speed\"", "\"today_mb\"",
+                                 "\"muted\"", "\"on\"", "\"test\"", "\"shows\"", "\"mic\""};
     char text[512];
     srand(1);
     int parsed = 0;
@@ -937,6 +1113,13 @@ static void fuzz(void)
         hub_parse_stats(j, &st);
         hub_parse_transit(j, &tr);
         hub_parse_github(j, &gh);
+        CHECK(gh.n_repos >= 0 && gh.n_repos <= UI_GH_TILES && gh.actions_used >= -1 && gh.actions_included >= -1);
+        for (int k = 0; k < gh.n_repos; k++) {
+            const ui_gh_repo_t *rr = &gh.repos[k];
+            CHECK(rr->id[0] && strlen(rr->id) < UI_GH_ID_LEN && strlen(rr->name) < sizeof(rr->name));
+            CHECK(rr->n_prs >= 0 && rr->n_prs <= UI_GH_PRS && rr->prs_need_you >= -1 && rr->issues_for_you >= -1);
+            for (int q = 0; q < rr->n_prs; q++) CHECK(rr->prs[q].id[0] && strlen(rr->prs[q].id) < UI_GH_PR_ID && rr->prs[q].age_s >= -1);
+        }
         hub_parse_claude(j, &cl);
         CHECK(cl.n_sessions >= 0 && cl.n_sessions <= UI_CLAUDE_SESSIONS);
         CHECK(!cl.five_hour.known || (cl.five_hour.pct >= 0 && cl.five_hour.pct <= 100));
@@ -949,8 +1132,17 @@ static void fuzz(void)
         CHECK(ns <= UI_MAX_SITES);
         for (int k = 0; k < ns; k++) CHECK(s[k].state >= UI_SITE_UP && s[k].state <= UI_SITE_ERROR && s[k].up == (s[k].state == UI_SITE_UP));
         CHECK(m.volume >= -1 && m.volume <= 100);
+        CHECK(m.shuffle >= -1 && m.shuffle <= 1 && m.repeat >= -1 && m.repeat < UI_REPEAT_COUNT);
+        ui_internet_t net;
+        bool lit;
+        hub_parse_internet(j, &net);
+        hub_parse_display(j, &lit);
+        hub_parse_mic(j);
+        CHECK(net.n_hist >= 0 && net.n_hist <= UI_NET_SAMPLES && net.latency_ms >= -1 && net.latency_ms <= 60000);
+        CHECK(net.loss_pct >= -1 && net.loss_pct <= 100 && net.today_mb >= -1 && net.drop_ago_s >= -1);
+        for (int k = 0; k < net.n_hist; k++) CHECK(net.hist[k] >= -1 && net.hist[k] <= 30000);
         ui_action_result_t ar;
-        if (hub_parse_action_result(j, &ar)) CHECK(ar.id[0] && ar.kind >= UI_ACT_SHORTCUT && ar.kind <= UI_ACT_AGENT && (!ar.ok || !ar.error[0]));
+        if (hub_parse_action_result(j, &ar)) CHECK(ar.id[0] && ar.kind >= UI_ACT_SHORTCUT && ar.kind <= UI_ACT_INTERNET && (!ar.ok || !ar.error[0]));
         else CHECK(ar.id[0] == 0);
         hub_hello_t hh;
         hub_parse_hello(j, &hh);
@@ -972,6 +1164,71 @@ static void fuzz(void)
         hub_art_t r = hub_art_check(art, len, &w, &h);
         if (r == HUB_ART_SET) CHECK(w > 0 && h > 0 && w <= HUB_ART_MAX_SIDE && h <= HUB_ART_MAX_SIDE && len == 8 + (size_t)w * h * 2);
     }
+}
+
+// The computer's monitor, microphone and connection.
+static void test_the_computer_itself(void)
+{
+    bool on;
+    cJSON *j = parse("{\"on\":true}");
+    CHECK(hub_parse_display(j, &on) && on);
+    cJSON_Delete(j);
+    j = parse("{\"on\":false}");
+    CHECK(hub_parse_display(j, &on) && !on);
+    cJSON_Delete(j);
+    j = parse("{\"on\":0}");
+    CHECK(!hub_parse_display(j, &on));  // never goes dark on a guess
+    cJSON_Delete(j);
+    CHECK(!hub_parse_display(NULL, &on));
+
+    j = parse("{\"muted\":true}");
+    CHECK(hub_parse_mic(j) == UI_MIC_MUTED);
+    cJSON_Delete(j);
+    j = parse("{\"muted\":false}");
+    CHECK(hub_parse_mic(j) == UI_MIC_LIVE);
+    cJSON_Delete(j);
+    j = parse("{\"muted\":\"yes\"}");
+    CHECK(hub_parse_mic(j) == UI_MIC_UNKNOWN && hub_parse_mic(NULL) == UI_MIC_UNKNOWN);
+    cJSON_Delete(j);
+
+    ui_shortcut_t sc[UI_MAX_SHORTCUTS];
+    j = parse("{\"shortcuts\":[{\"id\":\"a\",\"shows\":\"mic\"},{\"id\":\"b\",\"shows\":\"camera\"},{\"id\":\"c\"}]}");
+    CHECK(hub_parse_shortcuts(j, sc) == 3 && sc[0].shows_mic && !sc[1].shows_mic && !sc[2].shows_mic);
+    cJSON_Delete(j);
+    j = parse("[\"display\",\"internet\"]");
+    CHECK(hub_parse_caps(j) == (CAP_DISPLAY | CAP_INTERNET));
+    cJSON_Delete(j);
+
+    ui_internet_t n;
+    j = parse("{\"online\":true,\"latency_ms\":12.5,\"jitter_ms\":1.8,\"loss_pct\":1.7,\"hist\":[12,null,0,99999,\"x\"],"
+              "\"since_s\":60,\"last_drop\":{\"ago_s\":90,\"for_s\":5},\"today_mb\":8.5,\"month_mb\":0,"
+              "\"speed\":{\"down_mbps\":486.2,\"up_mbps\":52.7,\"ping_ms\":9.8,\"age_s\":30},\"test\":\"running\"}");
+    hub_parse_internet(j, &n);
+    CHECK(n.online == 1 && n.latency_ms == 13 && n.jitter_ms > 1.7f && n.loss_pct > 1.6f && n.since_s == 60);
+    CHECK(n.n_hist == 5 && n.hist[0] == 12 && n.hist[1] == -1 && n.hist[2] == 0 && n.hist[3] == 30000 && n.hist[4] == -1);
+    CHECK(n.has_drop && n.drop_ago_s == 90 && n.drop_for_s == 5 && n.today_mb == 8.5f && n.month_mb == 0);
+    CHECK(n.has_speed && n.down_mbps > 486 && n.up_mbps > 52 && n.ping_ms > 9 && n.speed_age_s == 30);
+    CHECK(n.test == UI_NET_TEST_RUNNING);
+    cJSON_Delete(j);
+    // Nothing known: unknown everywhere, never 0.
+    const char *none[] = {"{}", "[]", "{\"online\":null,\"hist\":{},\"last_drop\":null,\"speed\":{},\"test\":\"soon\"}",
+                          "{\"online\":1,\"latency_ms\":\"12\",\"hist\":7,\"last_drop\":[],\"speed\":5,\"test\":true}"};
+    for (size_t i = 0; i < sizeof(none) / sizeof(none[0]); i++) {
+        j = parse(none[i]);
+        hub_parse_internet(j, &n);
+        CHECK(n.online == -1 && n.latency_ms == -1 && n.jitter_ms == -1 && n.loss_pct == -1 && n.n_hist == 0);
+        CHECK(n.since_s == -1 && !n.has_drop && n.today_mb == -1 && n.month_mb == -1 && !n.has_speed);
+        CHECK(n.speed_age_s == -1 && n.test == UI_NET_TEST_NONE);
+        cJSON_Delete(j);
+    }
+    // A longer list than the board keeps: the first 60 (the companion never sends more).
+    char text[1024] = "{\"hist\":[";
+    for (int i = 0; i < 80; i++) sprintf(text + strlen(text), "%s%d", i ? "," : "", i);
+    strcat(text, "]}");
+    j = parse(text);
+    hub_parse_internet(j, &n);
+    CHECK(n.n_hist == UI_NET_SAMPLES && n.hist[59] == 59);
+    cJSON_Delete(j);
 }
 
 static void test_sites_state(void)
@@ -1017,6 +1274,9 @@ static void test_action_result(void)
     j = parse("{\"id\":\"show:3f2a91c0\",\"kind\":\"agent\",\"ok\":false,\"error\":\"not found\"}");
     CHECK(hub_parse_action_result(j, &r) && r.kind == UI_ACT_AGENT && !r.ok && !strcmp(r.id, "show:3f2a91c0") && !strcmp(r.error, "not found"));
     CHECK(strlen("show:3f2a91c0") < UI_ACT_ID_LEN);
+    cJSON_Delete(j);
+    j = parse("{\"id\":\"speedtest\",\"kind\":\"internet\",\"ok\":false,\"error\":\"too soon\"}");
+    CHECK(hub_parse_action_result(j, &r) && r.kind == UI_ACT_INTERNET && !r.ok && !strcmp(r.error, "too soon"));
     cJSON_Delete(j);
     // Rejected: no id, empty id, ok not a boolean, unknown kind, wrong types, not an object.
     const char *bad[] = {"{\"kind\":\"shortcut\",\"ok\":true}", "{\"id\":\"\",\"kind\":\"shortcut\",\"ok\":true}",
@@ -1334,6 +1594,7 @@ int main(void)
     test_claude();
     test_claude_extras();
     test_sites_state();
+    test_the_computer_itself();
     test_action_result();
     test_hello();
     test_diag();

@@ -9,6 +9,7 @@
 #include "cJSON.h"
 #include "hub_messages.h"
 #include "hub_proto.h"
+#include "ui.h"
 #include "ui_model.h"
 #include "ui_taps.h"
 
@@ -30,6 +31,8 @@ void ui_model_stored(int kind)
 }
 void display_lock(void) { s_lock++; }
 void display_unlock(void) { s_lock--; }
+// The action ledger sends through the hub session (ui_actions.c); nothing here sends.
+void hub_session_send_action(const char *kind, const char *id) { (void)kind; (void)id; }
 
 static void reset(void)
 {
@@ -80,6 +83,19 @@ static void test_messages_reach_the_model(void)
     CHECK(strcmp(g_ui.media.artist, "Band") == 0 && g_ui.media.pos_s == 10 && g_ui.media.dur_s == 200);
     CHECK(g_ui.media.can_seek && g_ui.media.can_volume && g_ui.media.volume == 40);
     CHECK(s_stored[UI_PC_MEDIA] == 1);
+    {
+        // The parser keeps 159 bytes; the model 95, cut at a whole character, never inside one:
+        // 79 two-byte "é" then "a" would be cut after half an "é" at 95 bytes.
+        char title[200], msg[512];
+        size_t n = 0;
+        for (int i = 0; i < 79; i++) n += (size_t)snprintf(title + n, sizeof(title) - n, "\xc3\xa9");
+        snprintf(title + n, sizeof(title) - n, "a");
+        snprintf(msg, sizeof(msg), "{\"playing\":true,\"title\":\"%s\",\"artist\":\"x%s\"}", title, title);
+        CHECK(send("media", msg));
+        CHECK(strlen(g_ui.media.title) == 94 && strncmp(g_ui.media.title, title, 94) == 0);
+        CHECK(strlen(g_ui.media.artist) == 95 && g_ui.media.artist[0] == 'x');  // "x" + 47 "é"
+        CHECK(send("media", MEDIA_PLAYING));
+    }
 
     CHECK(send("lyrics", "{\"line\":\"Hello\",\"next\":\"World\"}"));
     CHECK(g_ui.lyrics.active && strcmp(g_ui.lyrics.line, "Hello") == 0 && strcmp(g_ui.lyrics.next, "World") == 0);
@@ -92,11 +108,17 @@ static void test_messages_reach_the_model(void)
     CHECK(send("transit", "{\"lines\":[{\"id\":\"1\",\"status\":\"normal\"}],"
                           "\"departures\":[{\"route\":\"51\",\"label\":\"West\",\"minutes\":[3,12]}]}"));
     CHECK(g_ui.transit.n_lines == 1 && g_ui.transit.n_deps == 1 && g_ui.transit.deps[0].minutes[0] == 3);
-    CHECK(s_stored[UI_PC_TRANSIT] == 1);
+    CHECK(s_stored[UI_PC_TRANSIT] == 1 && g_ui.transit_tick == (s_now | 1));
 
     CHECK(send("github", "{\"user\":\"octo\",\"total\":120,\"streak\":4,\"counts\":{\"prs\":2}}"));
     CHECK(strcmp(g_ui.github.user, "octo") == 0 && g_ui.github.total == 120 && g_ui.github.prs == 2);
     CHECK(s_stored[UI_PC_GITHUB] == 1);
+    CHECK(g_ui.github.n_repos == 0 && g_ui.github.actions_used == -1);
+    CHECK(send("github", "{\"repos\":[{\"id\":\"r0\",\"name\":\"bureau\",\"prs_need_you\":2}],\"minutes\":{\"github\":{\"used\":5}}}"));
+    CHECK(g_ui.github.n_repos == 1 && g_ui.github.repos[0].prs_need_you == 2 && g_ui.github.actions_used == 5);
+    CHECK(g_ui.github.actions_included == -1 && g_ui.github.repos[0].issues_for_you == -1);
+    CHECK(send("github", "{\"user\":\"octo\"}"));  // an older companion's message: no tiles any more
+    CHECK(g_ui.github.n_repos == 0);
 
     CHECK(send("lights", "{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80}]}"));
     CHECK(g_ui.n_lights == 1 && g_ui.lights[0].on == 1 && g_ui.lights[0].brightness == 80);
@@ -114,6 +136,15 @@ static void test_messages_reach_the_model(void)
     CHECK(g_ui.claude.five_hour.known && g_ui.claude.five_hour.pct == 42 && g_ui.claude.n_sessions == 1);
     CHECK(g_ui.claude.sessions[0].state == UI_CLAUDE_PERMISSION && g_ui.claude_tick == 5000);
     CHECK(s_stored[UI_PC_CLAUDE] == 1);
+
+    CHECK(send("internet", "{\"online\":true,\"latency_ms\":12,\"hist\":[12,null]}"));
+    CHECK(g_ui.internet.online == 1 && g_ui.internet.latency_ms == 12 && g_ui.internet.n_hist == 2);
+    CHECK(g_ui.internet_tick == (s_now | 1) && s_stored[UI_PC_INTERNET] == 1);
+    CHECK(send("mic", "{\"muted\":true}"));
+    CHECK(g_ui.mic == UI_MIC_MUTED && s_stored[UI_PC_MIC] == 1);
+    CHECK(send("display", "{\"on\":false}"));
+    CHECK(g_ui.pc_display_off && s_stored[UI_PC_DISPLAY] == 1);
+    CHECK(!send("display", "{\"on\":null}") && g_ui.pc_display_off && s_stored[UI_PC_DISPLAY] == 1);
 
     CHECK(send("action_result", "{\"kind\":\"shortcut\",\"id\":\"vscode\",\"ok\":true}"));
     CHECK(g_ui.result.kind == UI_ACT_SHORTCUT && g_ui.result.ok && strcmp(g_ui.result.id, "vscode") == 0);
@@ -166,6 +197,7 @@ static void test_lists_are_capped(void)
     ui_set_github(NULL);
     ui_set_transit(NULL);
     CHECK(g_ui.claude.n_sessions == 0 && g_ui.github.total == 0 && g_ui.transit.n_lines == 0);
+    CHECK(g_ui.github.n_repos == 0 && g_ui.github.actions_used == -1);  // gone with the computer: unknown, not 0
 }
 
 static void test_stats_history(void)
@@ -182,6 +214,39 @@ static void test_stats_history(void)
     CHECK(g_ui.hist[1][UI_CHART_POINTS - 1] == 100);  // over 100 % is drawn as 100
     CHECK(g_ui.hist[2][0] == 255);                    // unknown stays "none"
     CHECK(g_ui.net_hist[0][0] == 6 && g_ui.net_hist[1][UI_CHART_POINTS - 1] == -1);
+}
+
+static void test_disk_pct(void)
+{
+    ui_stats_t s = {.disk_used_gb = 250, .disk_total_gb = 1000};
+    CHECK(ui_disk_pct(&s) == 25);
+    s.disk_used_gb = 1200;
+    CHECK(ui_disk_pct(&s) == 100);
+    s.disk_used_gb = 0;
+    CHECK(ui_disk_pct(&s) == 0);
+    s.disk_used_gb = -1;  // unknown: not an empty disk
+    CHECK(ui_disk_pct(&s) == -1);
+    s = (ui_stats_t){.disk_used_gb = 5};
+    CHECK(ui_disk_pct(&s) == -1);
+}
+
+// While the screen is dark the computer sends `stats` every 2 s instead of every second. The
+// charts show the last minute, one sample a second: such a message fills both of its seconds.
+static void test_stats_every_two_seconds_still_fill_a_minute(void)
+{
+    reset();
+    memset(g_ui.hist, 255, sizeof(g_ui.hist));
+    const struct { uint32_t after; int cpu; } SENT[] = {{0, 10}, {1000, 20}, {2000, 30}, {1300, 40}, {60000, 50}};
+    for (size_t i = 0; i < sizeof(SENT) / sizeof(SENT[0]); i++) {
+        s_now += SENT[i].after;
+        ui_stats_t s = {.cpu_load = (float)SENT[i].cpu, .ram_pct = -1, .gpu_load = -1, .net_down_kbps = (float)SENT[i].cpu, .net_up_kbps = -1};
+        ui_set_stats(&s);
+    }
+    // Only the 2 s one counts twice: a late one doesn't, nor the first after the computer was away.
+    const int WANT[] = {255, 10, 20, 30, 30, 40, 50};
+    const int N = sizeof(WANT) / sizeof(WANT[0]);
+    for (int i = 0; i < N; i++) CHECK(g_ui.hist[0][UI_CHART_POINTS - N + i] == WANT[i]);
+    for (int i = 1; i < N; i++) CHECK(g_ui.net_hist[0][UI_CHART_POINTS - N + i] == WANT[i]);
 }
 
 // "Up next": the fewest days left; unknown days (< 0) only when nothing else is known.
@@ -278,6 +343,53 @@ static void test_seek_ends_with_the_track_or_a_refusal(void)
     CHECK(ui_model_seek(&want));
     CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"seek:120\",\"ok\":true}"));
     CHECK(g_ui.media.seek_pending && g_ui.media.pos_s == 120);
+}
+
+static void media_modes(const char *modes)
+{
+    char buf[200];
+    snprintf(buf, sizeof(buf), "{\"playing\":true,\"title\":\"Song\"%s}", modes);
+    CHECK(send("media", buf));
+}
+
+// Shuffle and repeat: shown as asked until the player agrees, refuses or the wait is over.
+static void test_shuffle_and_repeat(void)
+{
+    reset();
+    media_modes("");
+    CHECK(g_ui.media.shuffle.shown == -1 && ui_model_shuffle() == -1 && ui_model_repeat() == -1);  // not offered
+    CHECK(!g_ui.media.shuffle.pending);
+    media_modes(",\"shuffle\":false,\"repeat\":\"off\"");
+    CHECK(g_ui.media.shuffle.shown == 0 && g_ui.media.repeat.shown == UI_REPEAT_OFF);
+
+    CHECK(ui_model_shuffle() == 1 && g_ui.media.shuffle.pending);
+    media_modes(",\"shuffle\":false,\"repeat\":\"off\"");  // was already on its way
+    CHECK(g_ui.media.shuffle.shown == 1 && g_ui.media.shuffle.pending);
+    media_modes(",\"shuffle\":true,\"repeat\":\"off\"");
+    CHECK(g_ui.media.shuffle.shown == 1 && !g_ui.media.shuffle.pending);
+
+    // Off, all, one, off.
+    CHECK(ui_model_repeat() == UI_REPEAT_ALL && ui_model_repeat() == UI_REPEAT_ONE && g_ui.media.repeat.pending);
+    // The refusal of the first tap leaves the second one's wait alone; its own ends it.
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"repeat:all\",\"ok\":false}"));
+    CHECK(g_ui.media.repeat.shown == UI_REPEAT_ONE && g_ui.media.repeat.pending);
+    CHECK(send("action_result", "{\"kind\":\"media\",\"id\":\"repeat:one\",\"ok\":false}"));
+    CHECK(g_ui.media.repeat.shown == UI_REPEAT_OFF && !g_ui.media.repeat.pending);
+
+    // Never confirmed: back to the player's word, and the pages are told once.
+    CHECK(ui_model_shuffle() == 0);
+    s_now += UI_MODE_PENDING_MS;
+    CHECK(!ui_model_tick(false) && g_ui.media.shuffle.shown == 0);
+    s_now += 1;
+    CHECK(ui_model_tick(false) && g_ui.media.shuffle.shown == 1 && !g_ui.media.shuffle.pending);
+    CHECK(!ui_model_tick(false));
+
+    // Another player that offers neither: gone, whatever was pending.
+    CHECK(ui_model_shuffle() == 0);
+    media_modes("");
+    CHECK(g_ui.media.shuffle.shown == -1 && !g_ui.media.shuffle.pending && g_ui.media.repeat.shown == -1);
+    CHECK(strcmp(ui_repeat_word(UI_REPEAT_OFF), "off") == 0 && strcmp(ui_repeat_word(UI_REPEAT_ALL), "all") == 0 &&
+          strcmp(ui_repeat_word(UI_REPEAT_ONE), "one") == 0);
 }
 
 // The player stops taking seeks (or volume changes) while one is on its way: the asked-for
@@ -419,6 +531,17 @@ static void test_taps(void)
     s_now += TAP_FAILED_MS;
     CHECK(ui_taps_tick() == 3 && !ui_taps_busy());
 
+    // A scene reads "Sent" for a while: until then a second tap is a double tap, and runs nothing.
+    lights_msg("{\"lights\":[{\"id\":\"movie\",\"name\":\"Movie time\",\"kind\":\"scene\"}]}");
+    act = ui_taps_tap(0, TAP_RUN, -1, 0);
+    CHECK(act && strcmp(act, "movie:run") == 0 && ui_tap(0)->state == TAP_SENT && !ui_taps_pending(0));
+    s_now += 300;
+    CHECK(ui_taps_tap(0, TAP_RUN, -1, 0) == NULL);
+    s_now += TAP_SENT_MS - 300;
+    CHECK(ui_taps_tick() == 1 && ui_taps_tap(0, TAP_RUN, -1, 0) != NULL);  // again on purpose
+    s_now += TAP_SENT_MS;
+    ui_taps_tick();
+
     // A colour: pending until the light shows it (within the tolerance), refused by the companion.
     lights_msg("{\"lights\":[{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"can_color\":true,\"color\":\"#FFFFFF\"}]}");
     act = ui_taps_tap(0, TAP_RGB, -1, 0xFF7A00);
@@ -459,6 +582,212 @@ static void test_taps(void)
     CHECK(!ui_taps_busy());
 }
 
+// A group card: a tap names on or off, and is pending until the group agrees.
+static const char *GROUP_MIXED =
+    "{\"lights\":[{\"id\":\"living\",\"name\":\"Living\",\"on\":true,\"brightness\":60,\"can_on_off\":true,"
+    "\"group\":{\"count\":3,\"on\":1,\"missing\":0}}]}";
+
+static void test_group_taps(void)
+{
+    reset();
+    lights_msg(GROUP_MIXED);
+    CHECK(g_ui.lights[0].group_count == 3 && g_ui.lights[0].group_on == 1);
+    // Turn on: still mixed is not done, every member on is.
+    const char *act = ui_taps_tap(0, TAP_SET, 1, 0);
+    CHECK(act && strcmp(act, "living:on") == 0 && ui_taps_pending(0));
+    lights_msg(GROUP_MIXED);
+    CHECK(ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"can_on_off\":true,\"group\":{\"count\":3,\"on\":2,\"missing\":0}}]}");
+    CHECK(ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"can_on_off\":true,\"group\":{\"count\":3,\"on\":3,\"missing\":0}}]}");
+    CHECK(!ui_taps_pending(0) && ui_tap(0)->state == TAP_NONE);
+    // Turn off: done only when none is on.
+    CHECK(ui_taps_tap(0, TAP_SET, 0, 0) != NULL && ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"can_on_off\":true,\"group\":{\"count\":3,\"on\":1,\"missing\":0}}]}");
+    CHECK(ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":false,\"can_on_off\":true,\"group\":{\"count\":3,\"on\":0,\"missing\":0}}]}");
+    CHECK(!ui_taps_pending(0) && ui_tap(0)->state == TAP_NONE);
+    // A member that doesn't answer is not waited for: 2 of 3 answer, both on.
+    CHECK(ui_taps_tap(0, TAP_SET, 1, 0) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"can_on_off\":true,\"group\":{\"count\":3,\"on\":2,\"missing\":1}}]}");
+    CHECK(!ui_taps_pending(0));
+    // Nobody answers: it stays pending and times out as "No response".
+    CHECK(ui_taps_tap(0, TAP_SET, 0, 0) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":null,\"link\":\"unreachable\",\"can_on_off\":true,"
+               "\"group\":{\"count\":3,\"on\":0,\"missing\":3}}]}");
+    CHECK(ui_taps_pending(0));
+    s_now += TAP_PENDING_MS;
+    CHECK(ui_taps_tick() == 1 && ui_tap(0)->state == TAP_FAILED && !ui_tap(0)->refused);
+    // Brightness and colour confirm as for a light.
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"brightness\":60,\"can_color\":true,\"can_on_off\":true,"
+               "\"group\":{\"count\":2,\"on\":2,\"missing\":0}}]}");
+    CHECK(ui_taps_tap(0, TAP_BRI, -1, 30) != NULL && ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"brightness\":30,\"can_on_off\":true,"
+               "\"group\":{\"count\":2,\"on\":2,\"missing\":0}}]}");
+    CHECK(!ui_taps_pending(0));
+    CHECK(ui_taps_tap(0, TAP_RGB, -1, 0xFF7A00) != NULL && ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":true,\"color\":\"#FF7A00\",\"can_on_off\":true,"
+               "\"group\":{\"count\":2,\"on\":2,\"missing\":0}}]}");
+    CHECK(!ui_taps_pending(0));
+}
+
+// A refused request on a group fails at once with the reason ("1 of 2 failed"), whatever it asked.
+static void test_group_refusals(void)
+{
+    reset();
+    lights_msg(GROUP_MIXED);
+    ui_action_result_t res = {.kind = UI_ACT_LIGHT, .ok = false};
+    snprintf(res.error, sizeof(res.error), "%s", "1 of 3 failed");
+    CHECK(ui_taps_tap(0, TAP_SET, 1, 0) != NULL);
+    snprintf(res.id, sizeof(res.id), "%s", "living:on");
+    uint32_t refusals = ui_taps_refusals();
+    CHECK(ui_taps_refuse(&res) == 1);
+    CHECK(ui_tap(0)->state == TAP_FAILED && ui_tap(0)->refused && !strcmp(ui_tap(0)->reason, "1 of 3 failed"));
+    CHECK(ui_taps_refusals() == refusals + 1);
+    s_now += TAP_FAILED_MS;
+    ui_taps_tick();
+    CHECK(ui_taps_tap(0, TAP_BRI, -1, 30) != NULL);
+    snprintf(res.id, sizeof(res.id), "%s", "living:bri:30");
+    CHECK(ui_taps_refuse(&res) == 1 && ui_tap(0)->refused);
+    // A plain light's refused on / off still just waits (nothing says the light ignored it).
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_tap(0, TAP_SET, 0, 0) != NULL);
+    snprintf(res.id, sizeof(res.id), "%s", "desk:off");
+    CHECK(ui_taps_refuse(&res) == 0 && ui_taps_pending(0));
+    // A group that can't report (a member without state, link OK): any answer settles it as "Sent".
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":null,\"can_on_off\":true,\"group\":{\"count\":2,\"on\":0,\"missing\":0}}]}");
+    CHECK(ui_taps_tap(0, TAP_SET, 1, 0) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"living\",\"on\":null,\"can_on_off\":true,\"group\":{\"count\":2,\"on\":0,\"missing\":0}}]}");
+    CHECK(!ui_taps_pending(0) && ui_tap(0)->state == TAP_SENT);
+}
+
+// Hide / show: keyed by the entry's id; pending until a later `all` shows the asked `hidden`.
+static const char *ALL_SHOWN =
+    "{\"lights\":[{\"id\":\"desk\",\"on\":true},{\"id\":\"mom\",\"on\":false}],"
+    "\"all\":[{\"id\":\"desk\",\"name\":\"Desk\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"mom\",\"name\":\"Mom\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"dad\",\"name\":\"Dad\",\"hidden\":true,\"group\":false}]}";
+static const char *ALL_MOM_HIDDEN =
+    "{\"lights\":[{\"id\":\"desk\",\"on\":true}],"
+    "\"all\":[{\"id\":\"desk\",\"name\":\"Desk\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"mom\",\"name\":\"Mom\",\"hidden\":true,\"group\":false},"
+    "{\"id\":\"dad\",\"name\":\"Dad\",\"hidden\":true,\"group\":false}]}";
+// The same list reordered, with an entry inserted in front and mom still shown.
+static const char *ALL_REORDERED =
+    "{\"lights\":[{\"id\":\"new\",\"on\":true}],"
+    "\"all\":[{\"id\":\"new\",\"name\":\"New\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"dad\",\"name\":\"Dad\",\"hidden\":true,\"group\":false},"
+    "{\"id\":\"mom\",\"name\":\"Mom\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"desk\",\"name\":\"Desk\",\"hidden\":false,\"group\":false}]}";
+static const char *ALL_REORDERED_MOM_HIDDEN =
+    "{\"lights\":[{\"id\":\"new\",\"on\":true}],"
+    "\"all\":[{\"id\":\"new\",\"name\":\"New\",\"hidden\":false,\"group\":false},"
+    "{\"id\":\"dad\",\"name\":\"Dad\",\"hidden\":true,\"group\":false},"
+    "{\"id\":\"mom\",\"name\":\"Mom\",\"hidden\":true,\"group\":false},"
+    "{\"id\":\"desk\",\"name\":\"Desk\",\"hidden\":false,\"group\":false}]}";
+
+static void test_visibility_taps(void)
+{
+    reset();
+    lights_msg("{\"lights\":[{\"id\":\"desk\"}]}");
+    CHECK(!g_ui.has_light_entries && g_ui.n_light_entries == 0);  // no `all`: no Edit
+    CHECK(ui_taps_set_hidden("desk", true) == NULL);               // nothing to ask about
+    lights_msg(ALL_SHOWN);
+    CHECK(g_ui.has_light_entries && g_ui.n_light_entries == 3 && g_ui.light_entries[2].hidden);
+    CHECK(ui_taps_set_hidden("nobody", true) == NULL && ui_taps_set_hidden(NULL, true) == NULL);
+    CHECK(ui_taps_set_hidden("desk", false) == NULL && !ui_taps_busy());  // already as asked
+    const char *act = ui_taps_set_hidden("mom", true);
+    CHECK(act && strcmp(act, "mom:hide") == 0 && ui_vis_pending("mom") && !ui_vis_pending("desk") && ui_taps_busy());
+    CHECK(ui_taps_set_hidden("mom", true) == NULL);  // a double tap is one request
+    lights_msg(ALL_SHOWN);                           // the old list again: still waiting
+    CHECK(ui_vis_pending("mom"));
+    lights_msg(ALL_MOM_HIDDEN);
+    CHECK(!ui_vis_pending("mom") && ui_vis_tap("mom")->state == TAP_NONE && !ui_taps_busy());
+
+    // Nothing comes: "No response" after 5 s, gone after 6 more; the model still says what the companion said.
+    act = ui_taps_set_hidden("mom", false);
+    CHECK(act && strcmp(act, "mom:show") == 0);
+    s_now += TAP_PENDING_MS - 1;
+    CHECK(ui_taps_tick_visibility() == 0 && ui_vis_pending("mom"));
+    s_now += 1;
+    CHECK(ui_taps_tick_visibility() != 0 && ui_vis_tap("mom")->state == TAP_FAILED && !ui_vis_tap("mom")->refused);
+    CHECK(g_ui.light_entries[1].hidden && ui_taps_busy());
+    CHECK(ui_taps_set_hidden("mom", false) != NULL && ui_vis_pending("mom"));  // may be tried again at once
+    s_now += TAP_PENDING_MS;
+    ui_taps_tick_visibility();
+    s_now += TAP_FAILED_MS;
+    ui_taps_tick_visibility();
+    CHECK(!ui_taps_busy());
+
+    // A refusal ("board full") fails it at once, with the companion's reason, and counts for pages.
+    CHECK(ui_taps_set_hidden("mom", false) != NULL);
+    uint32_t refusals = ui_taps_refusals();
+    ui_action_result_t res = {.kind = UI_ACT_LIGHT, .ok = false};
+    snprintf(res.id, sizeof(res.id), "%s", "mom:hide");  // not what was asked: ignored
+    snprintf(res.error, sizeof(res.error), "%s", "board full");
+    ui_taps_refuse(&res);
+    CHECK(ui_vis_pending("mom") && ui_taps_refusals() == refusals);
+    snprintf(res.id, sizeof(res.id), "%s", "mum:show");  // another entry: ignored
+    ui_taps_refuse(&res);
+    CHECK(ui_vis_pending("mom") && ui_taps_refusals() == refusals);
+    snprintf(res.id, sizeof(res.id), "%s", "mom:show");
+    CHECK(ui_taps_refuse(&res) == 0);  // the returned bits are lights only
+    CHECK(ui_vis_tap("mom")->state == TAP_FAILED && ui_vis_tap("mom")->refused && !strcmp(ui_vis_reason(), "board full"));
+    CHECK(ui_taps_refusals() == refusals + 1);
+
+    // Reordered and extended while pending: the request follows the id, not the place.
+    reset();
+    lights_msg(ALL_SHOWN);
+    CHECK(ui_taps_set_hidden("mom", true) != NULL);
+    lights_msg(ALL_REORDERED);  // mom is now third, and still shown: waiting
+    CHECK(ui_vis_pending("mom") && !ui_vis_pending("dad") && !ui_vis_pending("new"));
+    lights_msg(ALL_REORDERED_MOM_HIDDEN);
+    CHECK(!ui_taps_busy());
+    // The entry gone from a later list, or `all` gone altogether, or the computer leaving: cleared.
+    reset();
+    lights_msg(ALL_SHOWN);
+    CHECK(ui_taps_set_hidden("dad", false) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"desk\"}],\"all\":[{\"id\":\"desk\",\"name\":\"Desk\"}]}");
+    CHECK(!ui_taps_busy());
+    lights_msg(ALL_SHOWN);
+    CHECK(ui_taps_set_hidden("dad", false) != NULL);
+    lights_msg("{\"lights\":[{\"id\":\"desk\"}]}");  // a `lights` without `all` while pending
+    CHECK(!ui_taps_busy() && !g_ui.has_light_entries && ui_vis_tap("dad")->state == TAP_NONE);
+    lights_msg(ALL_SHOWN);
+    CHECK(ui_taps_set_hidden("dad", false) != NULL);
+    ui_model_forget_pc();
+    CHECK(!ui_taps_busy() && !g_ui.has_light_entries && g_ui.n_light_entries == 0);
+    // An empty `all` from a companion that takes hide / show still counts as having entries.
+    lights_msg("{\"lights\":[],\"all\":[]}");
+    CHECK(g_ui.has_light_entries && g_ui.n_light_entries == 0);
+
+    // Two at once, each settling on its own; a fifth finds every slot busy.
+    reset();
+    lights_msg(ALL_SHOWN);
+    CHECK(ui_taps_set_hidden("mom", true) != NULL && ui_taps_set_hidden("dad", false) != NULL);
+    CHECK(ui_vis_pending("mom") && ui_vis_pending("dad"));
+    lights_msg(ALL_MOM_HIDDEN);  // mom agrees, dad still hidden
+    CHECK(!ui_vis_pending("mom") && ui_vis_pending("dad"));
+    reset();
+    {
+        char all[1024] = "{\"lights\":[],\"all\":[";
+        for (int i = 0; i < 5; i++) {
+            char one[64];
+            snprintf(one, sizeof(one), "%s{\"id\":\"e%d\",\"name\":\"E\",\"hidden\":false}", i ? "," : "", i);
+            strcat(all, one);
+        }
+        strcat(all, "]}");
+        lights_msg(all);
+        for (int i = 0; i < UI_VIS_SLOTS; i++) {
+            char id[16];
+            snprintf(id, sizeof(id), "e%d", i);
+            CHECK(ui_taps_set_hidden(id, true) != NULL);
+        }
+        CHECK(ui_taps_set_hidden("e4", true) == NULL);               // all four slots busy
+        CHECK(ui_taps_set_hidden("e0", false) != NULL);              // an entry that has a slot may change its mind
+    }
+}
+
 // A scene the light doesn't have is refused before the tap waiting on that light changes.
 static void test_tap_bad_scene(void)
 {
@@ -468,6 +797,20 @@ static void test_tap_bad_scene(void)
     CHECK(ui_taps_tap(0, TAP_SCENE, -1, 0) == NULL && ui_taps_tap(0, TAP_SCENE, -1, -1) == NULL);
     CHECK(ui_taps_pending(0) && ui_tap(0)->verb == TAP_BRI && ui_tap(0)->arg == 40);
     CHECK(strcmp(ui_tap(0)->sent, "desk:bri:40") == 0 && ui_tap(0)->label[0] == 0);
+}
+
+// Each kind tells the pages with its own event. A new kind needs its line here too.
+static void test_each_kind_has_its_event(void)
+{
+    static const struct { int kind, ev; } WANT[] = {
+        {UI_PC_STATS, UI_EV_STATS},   {UI_PC_MEDIA, UI_EV_MEDIA},           {UI_PC_LYRICS, UI_EV_MEDIA},
+        {UI_PC_SHORTCUTS, UI_EV_SHORTCUTS}, {UI_PC_RESULT, UI_EV_RESULT},   {UI_PC_TRANSIT, UI_EV_TRANSIT},
+        {UI_PC_GITHUB, UI_EV_GITHUB}, {UI_PC_CLAUDE, UI_EV_CLAUDE},         {UI_PC_LIGHTS, UI_EV_LIGHTS},
+        {UI_PC_COUNTDOWNS, UI_EV_AGENDA},   {UI_PC_SITES, UI_EV_AGENDA},    {UI_PC_MIC, UI_EV_SHORTCUTS},
+        {UI_PC_INTERNET, UI_EV_INTERNET},   {UI_PC_DISPLAY, UI_EV_DISPLAY},
+    };
+    CHECK(sizeof(WANT) / sizeof(WANT[0]) == UI_PC_COUNT);
+    for (int i = 0; i < UI_PC_COUNT; i++) CHECK(WANT[i].kind == i && ui_pc_event(i) == WANT[i].ev);
 }
 
 // ---- the computer goes away -------------------------------------------------------------------
@@ -490,7 +833,7 @@ static void test_forget_pc(void)
     CHECK(!g_ui.media.can_seek && !g_ui.media.can_volume && g_ui.media.volume == -1);
     CHECK(!g_ui.media.seek_pending && !g_ui.media.vol_pending);
     CHECK(!g_ui.lyrics.active && !g_ui.lyrics.line[0] && !g_ui.lyrics.next[0]);
-    CHECK(g_ui.transit.n_lines == 0 && g_ui.transit.n_deps == 0);
+    CHECK(g_ui.transit.n_lines == 0 && g_ui.transit.n_deps == 0 && g_ui.transit_tick == 0);
     CHECK(g_ui.github.user[0] == 0 && g_ui.github.total == 0);
     CHECK(g_ui.claude.n_sessions == 0 && !g_ui.claude.five_hour.known);
     CHECK(g_ui.n_lights == 0 && ui_taps_pending_mask() == 0 && !ui_taps_busy() && g_ui.n_countdowns == 0 && g_ui.n_sites == 0);
@@ -499,18 +842,24 @@ static void test_forget_pc(void)
     CHECK(g_ui.stats_ever && g_ui.stats.cpu_load == 42 && g_ui.hist[0][UI_CHART_POINTS - 1] == last_cpu);
     CHECK(g_ui.n_shortcuts == 2 && g_ui.result.id[0] != 0);
 
+    CHECK(g_ui.mic == UI_MIC_UNKNOWN && g_ui.internet_tick == 0 && g_ui.internet.n_hist == 0);
+    CHECK(g_ui.media.shuffle.shown == -1 && g_ui.media.repeat.shown == -1);
+    // A computer that went to sleep behind its dark monitor must not light the board by leaving.
+    CHECK(g_ui.pc_display_off);
+
     // The pages are told by the caller, not here.
     CHECK(memcmp(stored_before, s_stored, sizeof(s_stored)) == 0);
     // Every kind of data a message stored is either cleared or kept on purpose. A new kind
     // that is neither fails here: add its row in ui_model.c.
-    const uint32_t kept = (1u << UI_PC_SHORTCUTS) | (1u << UI_PC_RESULT);
+    const uint32_t kept = (1u << UI_PC_SHORTCUTS) | (1u << UI_PC_RESULT) | (1u << UI_PC_DISPLAY);
     for (int k = 0; k < UI_PC_COUNT; k++) {
         CHECK(s_stored[k] > 0);  // test_messages_reach_the_model sends one of each kind
         CHECK(((cleared | kept) >> k) & 1u);
         CHECK(!((cleared & kept) >> k & 1u));
     }
     // The order the pages hear about it, with countdowns and sites sharing one event.
-    static const int ORDER[] = {UI_EV_STATS, UI_EV_MEDIA, UI_EV_TRANSIT, UI_EV_GITHUB, UI_EV_CLAUDE, UI_EV_LIGHTS, UI_EV_AGENDA};
+    static const int ORDER[] = {UI_EV_STATS, UI_EV_MEDIA, UI_EV_TRANSIT, UI_EV_GITHUB, UI_EV_CLAUDE, UI_EV_LIGHTS, UI_EV_AGENDA,
+                                UI_EV_SHORTCUTS, UI_EV_INTERNET};
     int n = 0;
     uint32_t told = 0;
     for (int k = 0; k < UI_PC_COUNT; k++) {
@@ -529,9 +878,12 @@ int main(void)
     test_unknown_and_rejected_messages_change_nothing();
     test_lists_are_capped();
     test_stats_history();
+    test_stats_every_two_seconds_still_fill_a_minute();
+    test_disk_pct();
     test_seek_pending();
     test_seek_never_confirmed();
     test_seek_ends_with_the_track_or_a_refusal();
+    test_shuffle_and_repeat();
     test_pending_ends_when_the_player_can_no_longer_do_it();
     test_volume_pending();
     test_tick_advances_a_playing_track();
@@ -539,6 +891,10 @@ int main(void)
     test_taps();
     test_countdown_next();
     test_tap_bad_scene();
+    test_group_taps();
+    test_group_refusals();
+    test_visibility_taps();
+    test_each_kind_has_its_event();
     test_forget_pc();
     printf("model tests passed (%d checks)\n", checks);
     return 0;

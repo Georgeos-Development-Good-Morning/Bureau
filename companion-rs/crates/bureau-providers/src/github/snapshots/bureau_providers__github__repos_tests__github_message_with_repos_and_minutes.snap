@@ -1,0 +1,97 @@
+---
+source: crates/bureau-providers/src/github/repos_tests.rs
+expression: out
+---
+{
+  "user": "octo",
+  "total": 3,
+  "streak": 2,
+  "weeks": [
+    "12"
+  ],
+  "counts": {
+    "prs": 2,
+    "reviews": 2,
+    "issues": 2
+  },
+  "ci": [
+    {
+      "repo": "app",
+      "status": "running"
+    },
+    {
+      "repo": "private",
+      "status": "running"
+    }
+  ],
+  "repos": [
+    {
+      "id": "r0",
+      "name": "app",
+      "ci": {
+        "main": "success",
+        "branch": "running",
+        "branch_name": "feat/github-tab",
+        "age_s": 240
+      },
+      "prs_need_you": 3,
+      "issues_for_you": 3,
+      "prs": [
+        {
+          "id": "r0:41",
+          "number": 41,
+          "title": "Add the repository page",
+          "ci": "success",
+          "review": "approved",
+          "age_s": 7200
+        },
+        {
+          "id": "r0:39",
+          "number": 39,
+          "title": "Ask for my review",
+          "ci": "running",
+          "review": "review",
+          "age_s": 93600
+        },
+        {
+          "id": "r0:37",
+          "number": 37,
+          "title": "Draft: minutes meter",
+          "ci": "failure",
+          "review": "draft",
+          "age_s": 259200
+        }
+      ],
+      "labels": {
+        "open": 12,
+        "assigned": 4,
+        "triage": true,
+        "needs_triage": 2,
+        "ready_for_agent": 3,
+        "ready_for_human": 1,
+        "needs_info": 0
+      },
+      "release": "v0.4.12",
+      "last_commit_age_s": 5400,
+      "firmware": {
+        "latest": "0.4.12"
+      }
+    },
+    {
+      "id": "r1",
+      "name": "private",
+      "ci": {
+        "main": "success",
+        "branch": "running",
+        "branch_name": "feat/github-tab",
+        "age_s": 240
+      }
+    }
+  ],
+  "minutes": {
+    "github": {
+      "used": 1240,
+      "included": 3000
+    }
+  }
+}

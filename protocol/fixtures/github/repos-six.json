@@ -1,0 +1,159 @@
+{
+  "v": 1,
+  "type": "github",
+  "data": {
+    "user": "octocat",
+    "repos": [
+      {
+        "id": "r0",
+        "name": "a-repository-with-a-very-long-n",
+        "ci": {
+          "main": "success",
+          "branch": "success",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 60
+        },
+        "prs_need_you": 0,
+        "issues_for_you": 0,
+        "prs": [],
+        "labels": {
+          "open": 0,
+          "assigned": 0,
+          "triage": true,
+          "needs_triage": 0,
+          "ready_for_agent": 0,
+          "ready_for_human": 0,
+          "needs_info": 1
+        },
+        "release": "v1.0.0",
+        "last_commit_age_s": 3600
+      },
+      {
+        "id": "r1",
+        "name": "internal-platform-services",
+        "ci": {
+          "main": "failure",
+          "branch": "success",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 120
+        },
+        "prs_need_you": 7,
+        "issues_for_you": 3,
+        "prs": [],
+        "labels": {
+          "open": 40,
+          "assigned": 1,
+          "triage": false,
+          "needs_triage": 1,
+          "ready_for_agent": 2,
+          "ready_for_human": 1,
+          "needs_info": 1
+        },
+        "release": "v1.1.0",
+        "last_commit_age_s": 7200
+      },
+      {
+        "id": "r2",
+        "name": "docs",
+        "ci": {
+          "main": "running",
+          "branch": "success",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 180
+        },
+        "prs_need_you": 14,
+        "issues_for_you": 6,
+        "prs": [],
+        "labels": {
+          "open": 80,
+          "assigned": 2,
+          "triage": true,
+          "needs_triage": 2,
+          "ready_for_agent": 4,
+          "ready_for_human": 2,
+          "needs_info": 1
+        },
+        "release": "v1.2.0",
+        "last_commit_age_s": 10800
+      },
+      {
+        "id": "r3",
+        "name": "mobile-client-android",
+        "ci": {
+          "main": "unknown",
+          "branch": "success",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 240
+        },
+        "prs_need_you": 21,
+        "issues_for_you": 9,
+        "prs": [],
+        "labels": {
+          "open": 120,
+          "assigned": 3,
+          "triage": false,
+          "needs_triage": 3,
+          "ready_for_agent": 6,
+          "ready_for_human": 3,
+          "needs_info": 1
+        },
+        "release": "v1.3.0",
+        "last_commit_age_s": 14400
+      },
+      {
+        "id": "r4",
+        "name": "mobile-client-ios",
+        "ci": {
+          "main": "success",
+          "branch": "success",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 300
+        },
+        "prs_need_you": 28,
+        "issues_for_you": 12,
+        "prs": [],
+        "labels": {
+          "open": 160,
+          "assigned": 4,
+          "triage": true,
+          "needs_triage": 4,
+          "ready_for_agent": 8,
+          "ready_for_human": 4,
+          "needs_info": 1
+        },
+        "release": "v1.4.0",
+        "last_commit_age_s": 18000
+      },
+      {
+        "id": "r5",
+        "name": "experiments",
+        "ci": {
+          "main": "failure",
+          "branch": "success",
+          "branch_name": "dependabot/npm_and_yarn",
+          "age_s": 360
+        },
+        "prs_need_you": 35,
+        "issues_for_you": 15,
+        "prs": [],
+        "labels": {
+          "open": 200,
+          "assigned": 5,
+          "triage": false,
+          "needs_triage": 5,
+          "ready_for_agent": 10,
+          "ready_for_human": 5,
+          "needs_info": 1
+        },
+        "release": "v1.5.0",
+        "last_commit_age_s": 21600
+      }
+    ],
+    "minutes": {
+      "github": {
+        "used": 2999,
+        "included": 3000
+      }
+    }
+  }
+}

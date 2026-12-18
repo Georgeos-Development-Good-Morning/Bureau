@@ -60,6 +60,10 @@ typedef struct {
     // Weather glyphs.
     uint32_t sun, moon, cloud, rain;
 
+    // Switches and sliders: a switch's track when off, a slider's empty track, the knob on
+    // both, and the knob's edge (drawn on light themes only, where white meets white).
+    uint32_t toggle_off, slider_off, knob, knob_line;
+
     uint32_t scrim;  // behind sheets and dialogs, drawn at scrim_opa
     uint8_t scrim_opa;
 
@@ -111,6 +115,8 @@ extern ui_fonts_t FT;  // the type scale
 #define UI_R_TILE 24  // Home tiles
 #define UI_R_CARD 20  // cards on app pages
 #define UI_R_CHIP 14  // chips, list rows, small buttons
+#define UI_R_THUMB 16  // a small album cover (Home's music tile)
+#define UI_R_ART   28  // the large album cover (Music)
 #define UI_R_FULL LV_RADIUS_CIRCLE
 
 #define UI_PAD_TILE 18  // inside a tile
@@ -118,11 +124,11 @@ extern ui_fonts_t FT;  // the type scale
 
 #define UI_TAP    48  // smallest touch target
 #define UI_TAP_L  56  // comfortable round button
-#define UI_TAP_XL 72  // hero button (play)
 
-#define UI_ICON_S 14
+#define UI_RING_W   3  // a selection ring's width (the chosen colour swatch)
+#define UI_RING_PAD 3  // and its gap to what it circles
+
 #define UI_ICON_M 24
-#define UI_ICON_L 32
 
 // App page frame: a header bar (back button + title + actions), then the body.
 #define UI_HEADER_H 64
@@ -132,11 +138,14 @@ extern ui_fonts_t FT;  // the type scale
 #define UI_BODY_H   (UI_SCREEN_H - UI_HEADER_H - UI_MARGIN)  // 400
 
 // ---- motion (ms) ----------------------------------------------------------------------------
-#define UI_DUR_FAST  150  // press feedback
 #define UI_DUR       240  // page and sheet transitions
 #define UI_DUR_SLOW  450  // numbers counting, colour changes
 #define UI_DUR_PULSE 900  // breathing dots (one way)
 #define UI_DUR_PENDING 500  // a request waiting for its answer breathes faster (one way)
+#define UI_DUR_TOGGLE 180  // a switch's knob sliding across
+#define UI_DUR_REVEAL 700  // a chart drawing itself in (GitHub's contribution grid)
+#define UI_DUR_DOTS   420  // "working" dots: each fades in, out, then rests this long
+#define UI_DUR_DOTS_STEP 280  // and starts this long after the one before
 
 // ---- charts ---------------------------------------------------------------------------------
 #define UI_CHART_LINE_W 2  // (UI_CHART_POINTS, how many samples are kept, is the model's: ui_model.h)
@@ -144,9 +153,7 @@ extern ui_fonts_t FT;  // the type scale
 // ---- load thresholds ------------------------------------------------------------------------
 #define UI_LOAD_WARN 80
 #define UI_LOAD_HOT  92
-// Plan usage (Claude): a window nearly used up is a warning, not yet an emergency at 92.
-#define UI_USAGE_WARN 80
-#define UI_USAGE_HOT  95
+// Plan usage (Claude): UI_USAGE_WARN / UI_USAGE_HOT, in ui_claude_view.h (pure).
 
 // The em dash shown for a value that is unknown or unavailable (never "0").
 #define UI_DASH "\xE2\x80\x94"
@@ -157,7 +164,6 @@ void ui_theme_init(int theme);
 // Loads another theme's tokens into TK. The caller rebuilds the screens (ui_rebuild()).
 void ui_theme_load(int theme);
 int ui_theme_current(void);
-const char *ui_theme_name(int theme);
 
 ui_pal_t ui_pal(int identity);
 

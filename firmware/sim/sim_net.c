@@ -1,18 +1,8 @@
 // Simulator stand-ins for net.c (Wi-Fi) and the board half of pair.c, so the
 // set-up screens (ui_setup.c) and Settings' Wi-Fi / Computer sections render
-// without a radio. Scripted with environment variables:
-//
-//   BUREAU_WIFI=off            not connected (default: connected to "Maison Tremblay")
-//   BUREAU_WIFI_SCAN=none|wait no network in range | the scan never finishes ("Looking...")
-//   BUREAU_WIFI_JOIN=ok|bad|notfound|fail   how a join ends (default ok)
-//   BUREAU_WIFI_SAVED=0        no saved networks
-//   BUREAU_PAIR=code|expired|locked|done|need   pairing state (need: nothing can sign in,
-//                              so the code opens by itself once Wi-Fi is up)
-//   BUREAU_PAIRED=0            no paired computers
-//   BUREAU_FP=none             no TLS identity (default: a made-up fingerprint)
-//
-// Tabs handled by sim_setup_tab(): wifi, wifi-scanning, wifi-empty, wifi-pass, wifi-pass-shown,
-// wifi-connecting, wifi-fail, wifi-fail-notfound, wifi-fail-timeout, pair, settings-wifi, settings-pc.
+// without a radio. Scripted with environment variables (BUREAU_WIFI*, BUREAU_RSSI,
+// BUREAU_PAIR, BUREAU_PAIRED, BUREAU_FP) and the views of sim_setup_tab(), all listed at the
+// top of scenarios.txt.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,6 +12,7 @@
 #include "pair.h"
 #include "tls_identity.h"
 #include "ui.h"
+#include "ui_internal.h"
 #include "ui_setup.h"
 #include "wifi_store.h"
 
@@ -34,12 +25,16 @@ static const char *env(const char *k, const char *def)
 static bool on(void) { return strcmp(env("BUREAU_WIFI", "on"), "off") != 0; }
 
 bool net_connected(void) { return on(); }
-bool net_time_valid(void) { return true; }
 const char *net_ip(void) { return on() ? "192.168.1.42" : ""; }
-void net_ssid(char *out, int cap) { snprintf(out, (size_t)cap, "%s", on() ? "Maison Tremblay" : ""); }
+// BUREAU_WIFI_BYTES=1: the network in use has a name that isn't UTF-8 (a Latin-1 "é", a newline),
+// as an access point may send it.
+static const char *here(void) { return atoi(env("BUREAU_WIFI_BYTES", "0")) ? "Caf\xE9 du coin\n5 \xFF" : "Maison Tremblay"; }
+void net_ssid(char *out, int cap) { snprintf(out, (size_t)cap, "%s", on() ? here() : ""); }
 // BUREAU_RSSI=-72 pretends a weak signal (Home's connect tile, Settings > Wi-Fi).
 int net_rssi(void) { return on() ? atoi(env("BUREAU_RSSI", "-58")) : 0; }
-void net_setup_active(bool active) { printf("wifi setup %s\n", active ? "open" : "closed"); }
+void net_setup_opened(bool by_itself) { printf("wifi setup open%s\n", by_itself ? " (offered)" : ""); }
+void net_setup_touched(void) { printf("wifi setup touched\n"); }
+void net_setup_closed(void) { printf("wifi setup closed\n"); }
 void net_ui_ready(void) {}
 
 static const net_ap_t APS[] = {
@@ -56,7 +51,12 @@ static void scan_done(lv_timer_t *t)
 {
     (void)t;
     if (!strcmp(env("BUREAU_WIFI_SCAN", ""), "none")) ui_wifi_scan_done(NULL, 0);
-    else ui_wifi_scan_done(APS, (int)(sizeof(APS) / sizeof(APS[0])));
+    else {
+        net_ap_t aps[sizeof(APS) / sizeof(APS[0])];
+        memcpy(aps, APS, sizeof(aps));
+        snprintf(aps[0].ssid, sizeof(aps[0].ssid), "%s", here());
+        ui_wifi_scan_done(aps, (int)(sizeof(aps) / sizeof(aps[0])));
+    }
 }
 
 void net_scan(void)
@@ -95,6 +95,7 @@ int net_saved(char ssids[][NET_SSID_LEN], int max)
     if (s_n_saved < 0) s_n_saved = atoi(env("BUREAU_WIFI_SAVED", "3"));
     int n = s_n_saved < max ? s_n_saved : max;
     for (int i = 0; i < n; i++) memcpy(ssids[i], s_saved[i], NET_SSID_LEN);
+    if (n > 0) snprintf(ssids[0], NET_SSID_LEN, "%s", here());
     return n;
 }
 
@@ -154,6 +155,7 @@ bool pair_forget(const char *name)
     return true;
 }
 
+void pair_flush(void) {}
 bool pair_no_credentials(void) { return !strcmp(env("BUREAU_PAIR", ""), "need"); }
 
 // ---- tabs -----------------------------------------------------------------------------------------
@@ -180,11 +182,18 @@ int sim_setup_tab(const char *tab, int *tx, int *ty)
     if (!strncmp(tab, "wifi-pass", 9)) {
         ui_setup_wifi_show(UI_WIFI_PASSWORD, "Bell 291", 0);
         lv_obj_t *ta = find_class(lv_layer_top(), &lv_textarea_class);
-        if (ta) lv_textarea_set_text(ta, "maple-syrup-42");
+        if (ta && strcmp(tab, "wifi-pass-empty")) lv_textarea_set_text(ta, "maple-syrup-42");
         if (ta && !strcmp(tab, "wifi-pass-shown")) {
             lv_obj_t *eye = lv_obj_get_sibling(ta, 1);
             if (eye) lv_obj_send_event(eye, LV_EVENT_CLICKED, NULL);
         }
+        return 1;
+    }
+    // A hidden network: its name; its password (Next pressed); not found.
+    if (!strncmp(tab, "wifi-hidden", 11)) {
+        ui_setup_wifi_show(UI_WIFI_HIDDEN, strcmp(tab, "wifi-hidden-empty") ? "Chalet-Arriere" : "", 0);
+        lv_obj_t *ta = find_class(lv_layer_top(), &lv_textarea_class);
+        if (ta && !strncmp(tab, "wifi-hidden-pass", 16)) lv_obj_send_event(ta, LV_EVENT_READY, NULL);
         return 1;
     }
     if (!strcmp(tab, "wifi-connecting")) {
@@ -203,9 +212,8 @@ int sim_setup_tab(const char *tab, int *tx, int *ty)
     }
     if (!strcmp(tab, "settings-wifi") || !strcmp(tab, "settings-pc")) {
         ui_show_tab(UI_TAB_SETTINGS);
-        extern int sim_rail_y(const char *sec);  // sim.c: the rail row, for this board's sections
         *tx = 120;
-        *ty = sim_rail_y(tab + 9);
+        *ty = ui_settings_rail_y(tab + 9);  // the rail row, for this board's sections
         return 1;
     }
     return 0;

@@ -1,9 +1,9 @@
 // Adapted from Desk Hub (https://github.com/zacharyinserra/deskhub), MIT License,
 // Copyright (c) 2026 Desk Hub contributors. See THIRD_PARTY_NOTICES.md.
 //
-// One task ("net") drives Wi-Fi: it picks a network, connects, waits for the
-// connection to drop, and serves the set-up screen's scan / join requests in
-// between. The event handler only records what happened and wakes the task.
+// The radio. One task ("net") drives Wi-Fi: it makes the attempts wifi_plan.c chooses, waits
+// for the connection to drop, and serves the set-up screen's scan / join requests in between.
+// The event handler only records what happened and wakes the task.
 // Passwords are never logged.
 #include "net.h"
 
@@ -28,15 +28,16 @@
 #include "hub_proto.h"
 #include "mdns.h"
 #include "sdkconfig.h"
+#include "wifi_plan.h"
 #include "wifi_store.h"
 
 static const char *TAG = "net";
 
 #define CONNECT_TIMEOUT_MS 15000  // association + DHCP
-#define MAX_BACKOFF_S      30
-#define SETUP_AFTER_MS     ((int64_t)CONFIG_BUREAU_WIFI_SETUP_AFTER_S * 1000)
 
-enum { EV_GOT_IP = 1 << 0, EV_DISCONNECTED = 1 << 1, EV_REQUEST = 1 << 2 };
+// EV_REQUEST: the set-up screen wants the radio now, so it cuts an attempt short. EV_SCREEN: it
+// opened or closed, which only ends a wait between rounds.
+enum { EV_GOT_IP = 1 << 0, EV_DISCONNECTED = 1 << 1, EV_REQUEST = 1 << 2, EV_SCREEN = 1 << 3 };
 
 static volatile bool s_connected;
 static char s_ip[NET_IP_LEN];
@@ -48,13 +49,14 @@ static EventGroupHandle_t s_ev;
 static SemaphoreHandle_t s_mx;
 static wifi_list_t s_list;
 static char s_cur[NET_SSID_LEN];
-static bool s_ui_ready, s_setup_active;
+static bool s_ui_ready;
+static wifi_plan_t s_plan;
 // Scan results and the network being tried: PSRAM, allocated when the task starts
 // (internal RAM is the scarce kind). Only the net task touches them.
 static net_ap_t *s_aps;
 static wifi_seen_t *s_seen;
 static struct {
-    bool scan, join, use_saved;
+    bool scan, join;
     uint8_t authmode;
     char ssid[NET_SSID_LEN];
     char pass[WIFI_PASS_MAX + 1];
@@ -64,7 +66,7 @@ static void lock(void) { xSemaphoreTake(s_mx, portMAX_DELAY); }
 static void unlock(void) { xSemaphoreGive(s_mx); }
 
 // ---- events ----------------------------------------------------------------------------------
-// Each SNTP sync also sets the battery-backed clock, which board_init() reads at the next boot.
+// Each SNTP sync also sets the clock chip of a board that has one (board_caps.h); this one doesn't.
 static void on_time_sync(struct timeval *tv)
 {
     if (tv && board_rtc_set(tv->tv_sec)) ESP_LOGI(TAG, "RTC set from SNTP");
@@ -142,18 +144,17 @@ static void drop_connection(void)
 }
 
 // Connects to one network. `abortable`: a request from the set-up screen cuts it short.
-static int try_connect(const char *ssid, const char *pass, uint8_t authmode, bool pmf_required, bool abortable)
+static int try_connect(const wifi_try_t *t, bool abortable)
 {
     drop_connection();
     wifi_config_t cfg = {0};
-    memcpy(cfg.sta.ssid, ssid, strnlen(ssid, sizeof(cfg.sta.ssid)));
+    memcpy(cfg.sta.ssid, t->ssid, strnlen(t->ssid, sizeof(cfg.sta.ssid)));
     // A 64-character password is a raw PSK, which fills the field without a final 0.
-    memcpy(cfg.sta.password, pass, strnlen(pass, sizeof(cfg.sta.password)));
+    memcpy(cfg.sta.password, t->pass, strnlen(t->pass, sizeof(cfg.sta.password)));
     static const wifi_auth_mode_t min_auth[] = {WIFI_AUTH_OPEN, WIFI_AUTH_WEP, WIFI_AUTH_WPA2_PSK, WIFI_AUTH_WPA3_PSK};
-    if (authmode > WIFI_MIN_WPA3) authmode = WIFI_MIN_WPA2;
-    cfg.sta.threshold.authmode = min_auth[authmode];
+    cfg.sta.threshold.authmode = min_auth[t->authmode > WIFI_MIN_WPA3 ? WIFI_MIN_WPA2 : t->authmode];
     cfg.sta.pmf_cfg.capable = true;
-    cfg.sta.pmf_cfg.required = pmf_required;
+    cfg.sta.pmf_cfg.required = t->pmf_required;
     cfg.sta.sae_pwe_h2e = WPA3_SAE_PWE_BOTH;
     esp_err_t configured = esp_wifi_set_config(WIFI_IF_STA, &cfg);
     hub_memzero(&cfg, sizeof(cfg));
@@ -166,7 +167,7 @@ static int try_connect(const char *ssid, const char *pass, uint8_t authmode, boo
     if (got & EV_GOT_IP) {
         xEventGroupClearBits(s_ev, EV_GOT_IP);
         lock();
-        strlcpy(s_cur, ssid, sizeof(s_cur));
+        strlcpy(s_cur, t->ssid, sizeof(s_cur));
         unlock();
         return NET_JOIN_OK;
     }
@@ -232,68 +233,51 @@ static int scan(net_ap_t *out, int max)
     return k;
 }
 
-// ---- requests from the set-up screen ------------------------------------------------------------
-static void serve_requests(void)
+// The attempt connected: remembers what it taught, saved when the list changed. Returns
+// NET_JOIN_OK, or NET_JOIN_NOT_SAVED.
+static int keep(const wifi_try_t *t)
 {
-    net_ap_t *aps = s_aps;
-    char ssid[NET_SSID_LEN], pass[WIFI_PASS_MAX + 1];
+    wifi_ap_record_t ap;
+    bool wpa3 = esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.authmode == WIFI_AUTH_WPA3_PSK;
+    lock();
+    wifi_keep_t k = wifi_plan_connected(&s_plan, &s_list, t, wpa3);
+    bool ok = k == WIFI_KEEP_AS_IS || (k == WIFI_KEEP_SAVE && wifi_store_save(&s_list));
+    unlock();
+    return ok ? NET_JOIN_OK : NET_JOIN_NOT_SAVED;
+}
+
+// ---- requests from the set-up screen ------------------------------------------------------------
+// `t`: the task's one attempt, lent so that its stack holds a single copy of a password.
+static void serve_requests(wifi_try_t *t)
+{
     for (;;) {
-        uint8_t authmode = WIFI_MIN_OPEN;
-        bool pmf_required = false;
         // Cleared before reading, so a request made meanwhile sets it again.
         xEventGroupClearBits(s_ev, EV_REQUEST);
         lock();
-        bool do_scan = s_req.scan, do_join = s_req.join, use_saved = s_req.use_saved;
+        bool do_scan = s_req.scan, do_join = s_req.join;
         s_req.scan = s_req.join = false;
         if (do_join) {
-            memcpy(ssid, s_req.ssid, sizeof(ssid));
-            memcpy(pass, s_req.pass, sizeof(pass));
+            wifi_plan_join(&s_plan, &s_list, s_req.ssid, s_req.pass, s_req.authmode, t);
             hub_memzero(s_req.pass, sizeof(s_req.pass));
-            int i = wifi_list_find(&s_list, ssid);
-            if (use_saved && i >= 0) strlcpy(pass, s_list.net[i].pass, sizeof(pass));
-            else if (use_saved && strcmp(ssid, CONFIG_BUREAU_WIFI_SSID) == 0) {
-                strlcpy(pass, CONFIG_BUREAU_WIFI_PASSWORD, sizeof(pass));
-            }
-            authmode = wifi_auth_for_join(pass, s_req.authmode, i >= 0,
-                                          i >= 0 ? s_list.net[i].authmode : WIFI_MIN_OPEN,
-                                          i >= 0 && s_list.net[i].pmf_required,
-                                          use_saved, &pmf_required);
         }
         unlock();
         if (!do_scan && !do_join) return;
 
         if (do_scan) {
-            int n = scan(aps, NET_SCAN_MAX);
+            int n = scan(s_aps, NET_SCAN_MAX);
             if (ui_ready()) {
                 display_lock();
-                ui_wifi_scan_done(aps, n);
+                ui_wifi_scan_done(s_aps, n);
                 display_unlock();
             }
         }
         if (do_join) {
-            int r = try_connect(ssid, pass, authmode, pmf_required, false);
-            if (r == NET_JOIN_OK) {
-                wifi_ap_record_t ap;
-                if (pass[0] && esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.authmode == WIFI_AUTH_WPA3_PSK) {
-                    authmode = WIFI_MIN_WPA3;
-                    pmf_required = true;
-                }
-                lock();
-                if (wifi_list_put(&s_list, ssid, pass)) {
-                    wifi_net_t *saved = &s_list.net[wifi_list_find(&s_list, ssid)];
-                    saved->authmode = authmode;
-                    saved->pmf_required = pmf_required;
-                    wifi_list_mark_ok(&s_list, ssid);
-                    if (!wifi_store_save(&s_list)) r = NET_JOIN_NOT_SAVED;
-                } else {
-                    r = NET_JOIN_NOT_SAVED;
-                }
-                unlock();
-            }
-            hub_memzero(pass, sizeof(pass));
+            int r = try_connect(t, false);
+            if (r == NET_JOIN_OK) r = keep(t);
+            hub_memzero(t->pass, sizeof(t->pass));
             if (ui_ready()) {
                 display_lock();
-                ui_wifi_join_done(r, ssid);
+                ui_wifi_join_done(r, t->ssid);
                 ui_wifi_changed();
                 display_unlock();
             }
@@ -302,129 +286,124 @@ static void serve_requests(void)
 }
 
 // ---- the task ------------------------------------------------------------------------------------
-static void offer_setup(bool *offered)
+static uint32_t now_ms(void) { return (uint32_t)(esp_timer_get_time() / 1000); }
+
+static void offer_setup(void)
 {
-    if (*offered || !ui_ready()) return;
-    *offered = true;
-    ESP_LOGI(TAG, "no working network: offering Wi-Fi set-up");
+    if (!ui_ready()) return;
+    lock();
+    bool due = wifi_plan_offer_due(&s_plan, &s_list, now_ms());
+    unlock();
+    if (!due) return;
     display_lock();
-    ui_wifi_offer_setup();
+    bool shown = ui_wifi_offer_setup();
     display_unlock();
+    if (!shown) return;  // asked again after the next round
+    ESP_LOGI(TAG, "no working network: offering Wi-Fi set-up");
+    lock();
+    wifi_plan_offered(&s_plan);
+    unlock();
+}
+
+// A round connected. The plan is asked under the display lock, so that a touch can't come between
+// its answer and the screen closing.
+static void round_connected(void)
+{
+    if (!ui_ready()) return;
+    display_lock();
+    lock();
+    bool over = wifi_plan_setup_done(&s_plan);
+    unlock();
+    if (over) ui_wifi_offer_over();
+    ui_wifi_changed();
+    display_unlock();
+}
+
+// How long the rounds still wait for the person using the set-up screen.
+static uint32_t hold_ms(void)
+{
+    lock();
+    uint32_t ms = wifi_plan_hold_ms(&s_plan, now_ms());
+    unlock();
+    return ms;
+}
+
+static void wait_between_rounds(uint32_t ms)
+{
+    // + 1: never short of a tick.
+    xEventGroupWaitBits(s_ev, EV_REQUEST | EV_SCREEN, pdFALSE, pdFALSE, pdMS_TO_TICKS(ms) + 1);
+    xEventGroupClearBits(s_ev, EV_SCREEN);
+}
+
+// One round: every candidate once. True: connected.
+static bool try_round(wifi_try_t *t)
+{
+    int n_ap = scan(s_aps, NET_SCAN_MAX);
+    for (int i = 0; i < n_ap; i++) {
+        strlcpy(s_seen[i].ssid, s_aps[i].ssid, sizeof(s_seen[i].ssid));
+        s_seen[i].rssi = s_aps[i].rssi;
+    }
+    lock();
+    wifi_plan_round(&s_plan, &s_list, s_seen, n_ap);
+    unlock();
+    for (;;) {
+        // The set-up screen wants the radio, or someone started using it meanwhile.
+        if ((xEventGroupGetBits(s_ev) & EV_REQUEST) || hold_ms() > 0) return false;
+        lock();
+        bool more = wifi_plan_next(&s_plan, &s_list, t);
+        unlock();
+        if (!more) return false;
+        bool ok = try_connect(t, true) == NET_JOIN_OK;
+        if (ok) keep(t);
+        hub_memzero(t->pass, sizeof(t->pass));
+        if (ok) return true;
+    }
 }
 
 static void net_task(void *arg)
 {
-    net_ap_t *aps = s_aps;
-    wifi_seen_t *seen = s_seen;
-    char ssid[NET_SSID_LEN], pass[WIFI_PASS_MAX + 1];
-    bool ever = false, offered = false;
-    int backoff_s = 1;
-    int64_t start_ms = esp_timer_get_time() / 1000;
-
+    wifi_try_t t;
     for (;;) {
-        serve_requests();
+        serve_requests(&t);
 
         if (s_connected) {
             // Wait for the link to drop, or for the set-up screen.
             EventBits_t got = xEventGroupWaitBits(s_ev, EV_DISCONNECTED | EV_REQUEST, pdFALSE, pdFALSE, portMAX_DELAY);
             if (got & EV_DISCONNECTED) {
-                xEventGroupClearBits(s_ev, EV_DISCONNECTED);
+                xEventGroupClearBits(s_ev, EV_DISCONNECTED | EV_SCREEN);
                 ESP_LOGW(TAG, "wifi disconnected (reason %d)", s_reason);
                 lock();
                 s_cur[0] = 0;
+                wifi_plan_lost(&s_plan);
                 unlock();
                 post_changed();
-                backoff_s = 1;
             }
             continue;
         }
 
         lock();
-        bool paused = s_setup_active;
-        int n_saved = s_list.n;
+        bool any = wifi_plan_any(&s_plan, &s_list);
         unlock();
-        bool have_kconfig = CONFIG_BUREAU_WIFI_SSID[0] != 0;
-        if (n_saved == 0 && !have_kconfig) {
-            offer_setup(&offered);  // nothing to connect to
-            xEventGroupWaitBits(s_ev, EV_REQUEST, pdFALSE, pdFALSE, pdMS_TO_TICKS(5000));
+        if (!any) {
+            offer_setup();  // nothing to connect to
+            wait_between_rounds(5000);
             continue;
         }
-        if (paused) {
-            xEventGroupWaitBits(s_ev, EV_REQUEST, pdFALSE, pdFALSE, pdMS_TO_TICKS(2000));
+        uint32_t hold = hold_ms();
+        if (hold > 0) {
+            wait_between_rounds(hold);  // a touch meanwhile makes it longer: asked again
             continue;
         }
 
-        // One round: every candidate once.
-        int n_ap = scan(aps, NET_SCAN_MAX);
-        for (int i = 0; i < n_ap; i++) {
-            strlcpy(seen[i].ssid, aps[i].ssid, sizeof(seen[i].ssid));
-            seen[i].rssi = aps[i].rssi;
-        }
-        int order[WIFI_STORE_MAX];
-        lock();
-        int n = wifi_list_order(&s_list, seen, n_ap, order);
-        unlock();
-        bool ok = false;
-        for (int k = 0; k <= n && !ok; k++) {
-            uint8_t authmode;
-            bool pmf_required = false;
-            bool from_kconfig = k == n;
-            if (from_kconfig) {
-                if (!have_kconfig) break;
-                lock();
-                bool dup = wifi_list_find(&s_list, CONFIG_BUREAU_WIFI_SSID) >= 0;
-                unlock();
-                if (dup) break;  // already tried with the saved password
-                strlcpy(ssid, CONFIG_BUREAU_WIFI_SSID, sizeof(ssid));
-                strlcpy(pass, CONFIG_BUREAU_WIFI_PASSWORD, sizeof(pass));
-                authmode = wifi_default_auth(pass);
-            } else {
-                lock();
-                if (order[k] >= s_list.n) {  // forgotten meanwhile
-                    unlock();
-                    continue;
-                }
-                strlcpy(ssid, s_list.net[order[k]].ssid, sizeof(ssid));
-                strlcpy(pass, s_list.net[order[k]].pass, sizeof(pass));
-                authmode = s_list.net[order[k]].authmode;
-                pmf_required = s_list.net[order[k]].pmf_required;
-                unlock();
-            }
-            bool has_pass = pass[0] != 0;
-            ok = try_connect(ssid, pass, authmode, pmf_required, true) == NET_JOIN_OK;
-            hub_memzero(pass, sizeof(pass));
-            if (ok && !from_kconfig) {
-                wifi_ap_record_t ap;
-                uint8_t seen_auth = authmode;
-                bool seen_pmf = pmf_required;
-                if (has_pass && esp_wifi_sta_get_ap_info(&ap) == ESP_OK && ap.authmode == WIFI_AUTH_WPA3_PSK) {
-                    seen_auth = WIFI_MIN_WPA3;
-                    seen_pmf = true;
-                }
-                lock();
-                bool dirty = wifi_list_mark_ok(&s_list, ssid);
-                int idx = wifi_list_find(&s_list, ssid);
-                if (idx >= 0 && (seen_auth > s_list.net[idx].authmode || (seen_pmf && !s_list.net[idx].pmf_required))) {
-                    s_list.net[idx].authmode = seen_auth;
-                    s_list.net[idx].pmf_required = seen_pmf;
-                    dirty = true;
-                }
-                if (dirty) wifi_store_save(&s_list);
-                unlock();
-            }
-            if (xEventGroupGetBits(s_ev) & EV_REQUEST) break;  // the set-up screen wants the radio
-        }
-        if (ok) {
-            ever = true;
-            backoff_s = 1;
-            post_changed();
+        if (try_round(&t)) {
+            round_connected();
             continue;
         }
-        if (!ever && esp_timer_get_time() / 1000 - start_ms >= SETUP_AFTER_MS) offer_setup(&offered);
-        // Wait a growing pause (1 s, 2 s, 4 s ... 30 s), so a missing access point
-        // doesn't keep the radio busy; a request from the screen ends it early.
-        xEventGroupWaitBits(s_ev, EV_REQUEST, pdFALSE, pdFALSE, pdMS_TO_TICKS(backoff_s * 1000));
-        if (backoff_s < MAX_BACKOFF_S) backoff_s = backoff_s * 2 > MAX_BACKOFF_S ? MAX_BACKOFF_S : backoff_s * 2;
+        offer_setup();
+        lock();
+        uint32_t wait = wifi_plan_wait_ms(&s_plan);
+        unlock();
+        wait_between_rounds(wait);
     }
 }
 
@@ -454,6 +433,8 @@ void net_start(void)
     s_mx = xSemaphoreCreateMutex();
     s_ev = xEventGroupCreate();
     wifi_store_load(&s_list);
+    wifi_plan_init(&s_plan, CONFIG_BUREAU_WIFI_SSID, CONFIG_BUREAU_WIFI_PASSWORD,
+                   CONFIG_BUREAU_WIFI_SETUP_AFTER_S * 1000u, now_ms());
     ESP_LOGI(TAG, "%d saved network(s)", s_list.n);
 
     ESP_ERROR_CHECK(esp_netif_init());
@@ -488,8 +469,6 @@ void net_start(void)
 
 bool net_connected(void) { return s_connected; }
 
-bool net_time_valid(void) { return time(NULL) > 1700000000; }
-
 void net_ip_copy(char *out, size_t cap)
 {
     char ip[NET_IP_LEN];
@@ -521,12 +500,27 @@ int net_rssi(void)
 }
 
 // ---- requests (UI task) -------------------------------------------------------------------------
-void net_setup_active(bool active)
+void net_setup_opened(bool by_itself)
 {
     lock();
-    s_setup_active = active;
+    wifi_plan_setup_opened(&s_plan, by_itself, now_ms());
     unlock();
-    xEventGroupSetBits(s_ev, EV_REQUEST);
+    xEventGroupSetBits(s_ev, EV_SCREEN);
+}
+
+void net_setup_touched(void)
+{
+    lock();
+    wifi_plan_setup_touched(&s_plan, now_ms());
+    unlock();
+}
+
+void net_setup_closed(void)
+{
+    lock();
+    wifi_plan_setup_closed(&s_plan);
+    unlock();
+    xEventGroupSetBits(s_ev, EV_SCREEN);
 }
 
 void net_scan(void)
@@ -541,7 +535,6 @@ void net_join(const char *ssid, const char *pass, uint8_t authmode)
 {
     lock();
     s_req.join = true;
-    s_req.use_saved = pass == NULL;
     s_req.authmode = authmode;
     strlcpy(s_req.ssid, ssid ? ssid : "", sizeof(s_req.ssid));
     memset(s_req.pass, 0, sizeof(s_req.pass));

@@ -4,7 +4,7 @@
 //                          Title (one line at 48 px, else two at 32 px, then "...")
 //                          Artist
 //                          ━━━━━━━●━━━━━━━━━━━━  1:15            -2:48
-//                             ⏮     ⏯     ⏭
+//                           🔀  ⏮   ⏯   ⏭  🔁      (shuffle, repeat: only when the player offers them)
 //                          🔈 ━━━━━━━━━●━━━━━━━  62      (only when the computer can set it)
 //
 // The whole page is tinted with the artwork's accent colour (ui_music_accent),
@@ -25,6 +25,10 @@
 // companion can set it (`can_volume`). Sent at most 4 times a second while dragging
 // and once more on release. Without either flag the page looks as before.
 //
+// Shuffle and repeat: plain icons at either end of the row, in the accent with a dot under them
+// when on ("1" on repeat's: this track only). A tap shows the new state at once, dimmed until the
+// player reports it. A player that offers neither keeps the three wider-set buttons.
+//
 // Lyrics (opt-in on the computer, capability `media.lyrics`): once a line has come for the
 // track, the caption row goes and the track block (title at 32 px, artist) makes room for the
 // line being sung (20 px, up to two lines; one with the volume row) and the next one (18 px,
@@ -34,7 +38,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "hub_session.h"
+#include "ui_actions.h"
 #include "ui_internal.h"
 
 #define ART   UI_ART  // scaled once when it arrives (ui.c), drawn 1:1
@@ -44,6 +48,7 @@
 #define COL_W (UI_BODY_W - COL_X - 16)
 #define PLAY  88
 #define SKIP  64
+#define SKIP_MODES 56                     // ...beside shuffle and repeat: 48 + 56 + 88 + 56 + 48, 12 apart, is COL_W
 #define VOL_H  48                         // the volume row (the slider's grab area)
 #define SEEK_GRAB 20                      // grab area above and below the 8 px bar
 #define VOL_EVERY_MS 250                  // at most 4 volume messages a second while dragging
@@ -61,6 +66,12 @@ static bool s_seek_drag, s_vol_drag;    // a finger is on the bar / the volume s
 static int s_vol_sent = -1;
 static uint32_t s_vol_sent_tick;
 static lv_obj_t *s_prev, *s_play, *s_next, *s_ripple;
+// Shuffle and repeat: the button, the dot under it when on, repeat's "1".
+typedef struct {
+    lv_obj_t *btn, *dot, *one;
+} mode_btn_t;
+static mode_btn_t s_shuffle, s_repeat;
+static bool s_modes_on;                 // the layout has shuffle and repeat
 static ui_eq_t s_eq, s_mini;
 static bool s_shown, s_playing_drawn;
 static char s_track[2 * UI_TITLE_LEN];  // title + artist on screen, to notice a new track
@@ -68,7 +79,7 @@ static const char *s_play_sym;
 
 static void media_cb(lv_event_t *e)
 {
-    hub_session_send_action("media", (const char *)lv_event_get_user_data(e));
+    ui_actions_send(UI_ACT_MEDIA, (const char *)lv_event_get_user_data(e));
 }
 
 static void set_text(lv_obj_t *l, const char *s)
@@ -77,6 +88,34 @@ static void set_text(lv_obj_t *l, const char *s)
 }
 
 static uint32_t ink(void) { return TK.dark ? 0xFFFFFF : 0x000000; }
+
+static bool modes_offered(void) { return g_ui.media.shuffle.shown >= 0 || g_ui.media.repeat.shown >= 0; }
+
+static void shuffle_cb(lv_event_t *e) { (void)e; ui_media_shuffle(); }
+static void repeat_cb(lv_event_t *e) { (void)e; ui_media_repeat(); }
+
+static uint32_t page_bg(void);
+
+// One of them in its state: grey off, the accent and a dot on, between the two while pending.
+static void mode_paint(mode_btn_t *b, const ui_media_mode_t *m)
+{
+    uint32_t bg = page_bg(), c = m->shown > 0 ? ui_music_accent() : TK.text2;
+    if (m->pending) c = ui_mix(c, bg, 55);
+    ui_show(b->btn, m->shown >= 0);
+    ui_btn_colors(b->btn, bg, c, ui_mix(ink(), bg, 20));
+    ui_show(b->dot, m->shown > 0);
+    ui_bg(b->dot, c);
+    ui_enable(b->btn, g_ui.online);
+}
+
+static void modes_refresh(void)
+{
+    mode_paint(&s_shuffle, &g_ui.media.shuffle);
+    mode_paint(&s_repeat, &g_ui.media.repeat);
+    ui_show(s_repeat.one, g_ui.media.repeat.shown == UI_REPEAT_ONE);
+    ui_text_color(s_repeat.one, g_ui.media.repeat.pending ? ui_mix(ui_music_accent(), page_bg(), 55) : ui_music_accent());
+    ui_bg(s_repeat.one, page_bg());
+}
 
 // The page takes the new track's tint at once; only the small accent objects fade (a
 // full-screen redraw on every frame of the fade is too much for software rendering).
@@ -108,6 +147,7 @@ static void paint(void)
     ui_btn_colors(s_prev, skip, TK.text, skip_pr);
     ui_btn_colors(s_next, skip, TK.text, skip_pr);
     ui_btn_colors(s_play, acc, ui_ink_on(acc), ui_mix(ink(), acc, 25));
+    modes_refresh();
     lv_obj_set_style_border_color(s_ripple, UI_HEX(acc), 0);
     // The record (nothing playing): a dark disc with an accent label.
     lv_obj_t *label = lv_obj_get_child(s_disc, 2);
@@ -338,17 +378,26 @@ static void vol_cb(lv_event_t *e)
     vol_text(v);
 }
 
-// Moves the bar and the controls up when the volume row is shown under them.
+// Moves the bar and the controls up when the volume row is shown under them, and the skip buttons
+// in when shuffle and repeat sit at the ends.
 static void layout(void)
 {
     s_vol_on = g_ui.media.can_volume;
+    s_modes_on = modes_offered();
     s_ctrl_y = s_vol_on ? ART_Y + ART - VOL_H - 12 - PLAY : ART_Y + ART - PLAY;
     s_bar_y = s_ctrl_y - (s_vol_on ? 60 : 64);
     int cx = COL_X + COL_W / 2;
     lv_obj_set_y(s_progress, s_bar_y - SEEK_GRAB);
-    lv_obj_set_pos(s_prev, cx - PLAY / 2 - 32 - SKIP, s_ctrl_y + (PLAY - SKIP) / 2);
+    int skip = s_modes_on ? SKIP_MODES : SKIP, gap = s_modes_on ? 12 : 32;
+    lv_obj_set_size(s_prev, skip, skip);
+    lv_obj_set_size(s_next, skip, skip);
+    lv_obj_set_ext_click_area(s_prev, s_modes_on ? 6 : 10);
+    lv_obj_set_ext_click_area(s_next, s_modes_on ? 6 : 10);
+    lv_obj_set_pos(s_prev, cx - PLAY / 2 - gap - skip, s_ctrl_y + (PLAY - skip) / 2);
     lv_obj_set_pos(s_play, cx - PLAY / 2, s_ctrl_y);
-    lv_obj_set_pos(s_next, cx + PLAY / 2 + 32, s_ctrl_y + (PLAY - SKIP) / 2);
+    lv_obj_set_pos(s_next, cx + PLAY / 2 + gap, s_ctrl_y + (PLAY - skip) / 2);
+    lv_obj_set_pos(s_shuffle.btn, COL_X, s_ctrl_y + (PLAY - UI_TAP) / 2);
+    lv_obj_set_pos(s_repeat.btn, COL_X + COL_W - UI_TAP, s_ctrl_y + (PLAY - UI_TAP) / 2);
     lv_obj_set_pos(s_ripple, COL_X + (COL_W - PLAY) / 2, s_ctrl_y);
     ui_show(s_volrow, s_vol_on);
     if (!s_vol_on && s_vol_drag) {
@@ -411,7 +460,7 @@ static void refresh(bool animate)
     const bool lyr = track && (g_ui.caps & CAP_LYRICS) && g_ui.lyrics.active;
     bool moved = g_ui.media.can_volume != s_vol_on || lyr != s_lyr_on;
     s_lyr_on = lyr;
-    if (g_ui.media.can_volume != s_vol_on) layout();
+    if (g_ui.media.can_volume != s_vol_on || modes_offered() != s_modes_on) layout();
 
     if (new_track || moved) {
         const char *title = track ? g_ui.media.title : "Nothing playing";
@@ -455,6 +504,7 @@ static void refresh(bool animate)
     lyrics_refresh();
     progress_refresh();
     volume_refresh();
+    modes_refresh();
     if (playing != s_playing_drawn || !s_play_sym) play_state(playing, animate && s_play_sym != NULL);
     s_playing_drawn = playing;
     ui_enable(s_prev, track);
@@ -462,6 +512,18 @@ static void refresh(bool animate)
 }
 
 // ---- building -------------------------------------------------------------------------------
+static void mode_build(mode_btn_t *b, lv_obj_t *body, const char *symbol, lv_event_cb_t cb)
+{
+    b->btn = ui_icon_btn(body, symbol, UI_TAP, UI_BTN_SECONDARY, cb, NULL);
+    b->dot = ui_dot(b->btn, 5, TK.accent);
+    lv_obj_align(b->dot, LV_ALIGN_BOTTOM_MID, 0, -3);
+    b->one = ui_label(b->btn, FT.caption, TK.accent, "1");
+    lv_obj_set_style_bg_opa(b->one, LV_OPA_COVER, 0);  // cut out of the arrows it sits on
+    lv_obj_set_style_pad_hor(b->one, 2, 0);
+    lv_obj_align(b->one, LV_ALIGN_CENTER, 11, -9);
+    ui_show(b->one, false);
+}
+
 // Nothing playing: a record, from circles.
 static lv_obj_t *disc_build(lv_obj_t *body)
 {
@@ -496,7 +558,7 @@ static void build(lv_obj_t *body)
     s_frame = ui_box(body);
     lv_obj_set_pos(s_frame, ART_X, ART_Y);
     lv_obj_set_size(s_frame, ART, ART);
-    lv_obj_set_style_radius(s_frame, 28, 0);
+    lv_obj_set_style_radius(s_frame, UI_R_ART, 0);
     lv_obj_set_style_clip_corner(s_frame, true, 0);
     s_art = lv_image_create(s_frame);
     lv_obj_set_size(s_art, ART, ART);
@@ -582,8 +644,8 @@ static void build(lv_obj_t *body)
     s_play = ui_icon_btn(body, LV_SYMBOL_PLAY, PLAY, UI_BTN_PRIMARY, media_cb, "play_pause");
     lv_obj_set_style_text_font(ui_btn_label(s_play), FT.icon_lg, 0);
     s_next = ui_icon_btn(body, LV_SYMBOL_NEXT, SKIP, UI_BTN_SECONDARY, media_cb, "next");
-    lv_obj_set_ext_click_area(s_prev, 10);
-    lv_obj_set_ext_click_area(s_next, 10);
+    mode_build(&s_shuffle, body, LV_SYMBOL_SHUFFLE, shuffle_cb);
+    mode_build(&s_repeat, body, LV_SYMBOL_LOOP, repeat_cb);
     layout();
 
     paint();
@@ -591,18 +653,21 @@ static void build(lv_obj_t *body)
 }
 
 // A media control the player didn't take (seek, volume, play / pause...): say so once,
-// whether it came from here or from Home's tile, built or not.
+// whether it came from here or from Home's tile, built or not: the action ledger's answer to one
+// the board sent (its wait outlasts the companion's own 10 s limit, so "timed out" still shows).
 static void model(int ev)
 {
     if (ev != UI_EV_RESULT) return;
-    const ui_action_result_t *r = &g_ui.result;
+    const ui_act_t *a = ui_actions_answer();
     // Do not disturb: no pop-up (the controls already went back to what the player reports).
-    if (r->kind != UI_ACT_MEDIA || r->ok || ui_dnd_active()) return;
-    const char *what = strncmp(r->id, "seek:", 5) == 0     ? "Couldn't seek"
-                       : strncmp(r->id, "volume:", 7) == 0 ? "Volume not changed"
+    if (!a || a->kind != UI_ACT_MEDIA || a->state != ACT_REFUSED || ui_dnd_active()) return;
+    const char *what = strncmp(a->id, "seek:", 5) == 0     ? "Couldn't seek"
+                       : strncmp(a->id, "volume:", 7) == 0 ? "Volume not changed"
+                       : strncmp(a->id, "shuffle:", 8) == 0 ? "Shuffle not changed"
+                       : strncmp(a->id, "repeat:", 7) == 0 ? "Repeat not changed"
                                                            : "The player didn't respond";
     char msg[112];
-    const char *why = ui_reason_text(r->error);
+    const char *why = ui_reason_text(a->reason);
     if (why[0]) snprintf(msg, sizeof(msg), "%s · %s", what, why);
     else snprintf(msg, sizeof(msg), "%s", what);
     ui_toast(msg, TK.warn);
@@ -622,12 +687,10 @@ static void event(int ev)
         if (g_ui.media.playing && s_shown) progress_refresh();
         break;
     case UI_EV_ONLINE:
+    case UI_EV_RESULT:  // the toast is the model's; what was refused springs back here
         progress_refresh();
         volume_refresh();
-        break;
-    case UI_EV_RESULT:  // the toast is the model's; a refused seek / volume springs back here
-        progress_refresh();
-        volume_refresh();
+        modes_refresh();
         break;
     case UI_EV_SHOW:
     case UI_EV_HIDE:

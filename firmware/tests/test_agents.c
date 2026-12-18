@@ -7,9 +7,12 @@
 #include <string.h>
 #include <time.h>
 
+#include "ui_age.h"
 #include "ui_agents.h"
+#include "ui.h"
 #include "ui_model.h"
 #include "ui_text.h"
+#include "ui_transit_view.h"
 
 static int checks;
 #define CHECK(x) do { checks++; if (!(x)) { fprintf(stderr, "%s:%d: CHECK(%s) failed\n", __FILE__, __LINE__, #x); exit(1); } } while (0)
@@ -19,6 +22,7 @@ static uint32_t s_now = 1000;
 static bool s_avail[UI_TAB_COUNT];
 uint32_t ui_model_now(void) { return s_now; }
 void ui_model_stored(int kind) { (void)kind; }
+void hub_session_send_action(const char *kind, const char *id) { (void)kind; (void)id; }  // ui_actions.c
 bool ui_tab_available(int tab) { return tab >= 0 && tab < UI_TAB_COUNT && s_avail[tab]; }
 
 static void reset(void)
@@ -106,6 +110,19 @@ static void test_text(void)
     // Night hours (menuconfig: 23 to 7 in the host build) span midnight; mornings are 6 to 10.
     CHECK(ui_night_hour(23) && ui_night_hour(0) && ui_night_hour(6) && !ui_night_hour(7) && !ui_night_hour(22));
     CHECK(!ui_morning_hour(5) && ui_morning_hour(6) && ui_morning_hour(9) && !ui_morning_hour(10));
+    g_ui.set.num[SETN_MORNING_START] = 8;
+    g_ui.set.num[SETN_MORNING_END] = 12;
+    CHECK(!ui_morning_hour(7) && ui_morning_hour(8) && ui_morning_hour(11) && !ui_morning_hour(12));
+    settings_defaults(&g_ui.set);
+
+    // When the night next starts or ends: on the hour, across midnight; 0 before the clock is set.
+    struct { int h, m, day, to_h; } next[] = {{23, 0, 1, 7}, {23, 59, 1, 7}, {0, 5, 0, 7}, {6, 59, 0, 7}, {7, 0, 0, 23}, {14, 30, 0, 23}};
+    for (size_t i = 0; i < sizeof(next) / sizeof(next[0]); i++) {
+        struct tm a = {.tm_year = 126, .tm_mon = 11, .tm_mday = 31, .tm_hour = next[i].h, .tm_min = next[i].m, .tm_sec = 12, .tm_isdst = -1};
+        struct tm z = {.tm_year = 126, .tm_mon = 11, .tm_mday = 31 + next[i].day, .tm_hour = next[i].to_h, .tm_isdst = -1};
+        CHECK(ui_night_next_change(mktime(&a)) == mktime(&z));
+    }
+    CHECK(ui_night_next_change(1000) == 0);
 
     // Greetings by the time of day, with a little personality at a few moments of the week.
     t = at(2026, 3, 0, 3);
@@ -208,6 +225,47 @@ static void test_claude_age_and_waiting(void)
     CHECK(strcmp(ui_claude_name(0), "omp") == 0);
 }
 
+// Ages stop at 30 days: after 49.7 the 32-bit clock comes round and they used to start again at 0.
+static void test_ages_never_come_round(void)
+{
+    CHECK(ui_age_s(5999, 1000) == 4 && ui_age_s(1000, 1000) == 0 && ui_age_ms(1500, 1000) == 500);
+    CHECK(ui_age_s(4000, 0xFFFFFFFFu - 999) == 5);  // a short one over the wrap
+    CHECK(ui_age_s(0xF0000000u, 0) == (int)(UI_AGE_MAX_MS / 1000));
+    uint32_t t = 2;
+    ui_age_hold(UI_AGE_MAX_MS + 1, &t);
+    CHECK(t == 2);  // not old enough to move
+    ui_age_hold(UI_AGE_MAX_MS + 4, &t);
+    CHECK(t == 5);
+    t = 0xFFFFFFF0u;
+    ui_age_hold(UI_AGE_MAX_MS, &t);
+    CHECK(t == 1);  // never moved to 0
+    // A tick kept as `now | 1` is 1 ms ahead: just now, and not moved.
+    t = 1000 | 1;
+    CHECK(ui_age_ms(1000, t) == 0 && ui_age_s(1000, t) == 0);
+    ui_age_hold(1000, &t);
+    CHECK(t == 1001);
+
+    // Everything came once, then nothing for 110 days of the 1 s tick (an hour a step here).
+    const uint32_t HOUR = 3600u * 1000;
+    reset();
+    s_now = 5001;
+    arrives();
+    g_ui.stats_tick = g_ui.github_tick = g_ui.transit_tick = g_ui.media.reported_tick = s_now;
+    for (uint32_t h = 1; h <= 110 * 24; h++) {
+        s_now += HOUR;
+        ui_model_tick(true);
+        int want = h < 30 * 24 ? (int)(h * 3600) : (int)(UI_AGE_MAX_MS / 1000);
+        const int ages[] = {ui_claude_since_msg(), ui_transit_age_s(&g_ui, s_now), ui_age_s(s_now, g_ui.stats_tick),
+                            ui_age_s(s_now, g_ui.github_tick), ui_age_s(s_now, g_ui.media.reported_tick)};
+        for (size_t i = 0; i < sizeof(ages) / sizeof(ages[0]); i++) CHECK(ages[i] <= want && ages[i] >= want - 1);
+        CHECK(ui_claude_age(10) >= want);
+    }
+    // No transit data stays "none", however long the board runs.
+    g_ui.transit_tick = 0;
+    ui_model_tick(true);
+    CHECK(ui_transit_age_s(&g_ui, s_now) == -1);
+}
+
 static void test_alert_once_per_blocked_session(void)
 {
     reset();
@@ -267,6 +325,22 @@ static void test_attention(void)
     g_ui.n_sites = 0;
     t = ui_attention_text(&tab);
     CHECK(strcmp(t, "CI failing: bureau") == 0 && tab == UI_TAB_GITHUB);
+    // A companion that sends repositories: theirs count, all six of them (the older `ci` list
+    // stops at four), and as their tiles say it: the default branch, not any branch's last run.
+    g_ui.github.n_repos = UI_GH_TILES;
+    for (int i = 0; i < UI_GH_TILES; i++) {
+        snprintf(g_ui.github.repos[i].name, sizeof(g_ui.github.repos[i].name), "repo%d", i + 1);
+        g_ui.github.repos[i].ci_main = UI_CI_SUCCESS;
+    }
+    g_ui.github.repos[5].ci_main = UI_CI_FAILURE;
+    g_ui.github.ci[0].status = UI_CI_SUCCESS;
+    CHECK(ui_attention(UI_TAB_GITHUB));
+    t = ui_attention_text(&tab);
+    CHECK(strcmp(t, "CI failing: repo6") == 0 && tab == UI_TAB_GITHUB);
+    g_ui.github.repos[5].ci_main = UI_CI_SUCCESS;
+    g_ui.github.ci[0].status = UI_CI_FAILURE;  // a branch's run
+    CHECK(!ui_attention(UI_TAB_GITHUB) && ui_attention_text(&tab) == NULL);
+    g_ui.github.n_repos = 0;
     g_ui.transit.n_lines = 1;
     snprintf(g_ui.transit.lines[0].id, sizeof(g_ui.transit.lines[0].id), "2");
     g_ui.transit.lines[0].status = UI_LINE_ALERT;
@@ -295,12 +369,115 @@ static void test_attention(void)
     CHECK(ui_attention_text(&tab) == NULL);
 }
 
+// ---- "All apps" -------------------------------------------------------------------------------
+static char s_line[UI_TITLE_LEN];
+static bool line(int tab) { return ui_app_line(tab, 0, s_line, sizeof(s_line)); }
+#define LINE(tab, problem, text) do { CHECK(line(tab) == (problem)); if (strcmp(s_line, text) != 0) fprintf(stderr, "\"%s\"\n", s_line); CHECK(strcmp(s_line, text) == 0); } while (0)
+
+static void test_app_lines(void)
+{
+    reset();
+    // Nothing known yet: nothing said.
+    static const int PC[] = {UI_TAB_SYSTEM, UI_TAB_MUSIC, UI_TAB_SHORTCUTS, UI_TAB_LIGHTS, UI_TAB_TRANSIT, UI_TAB_AGENDA,
+                             UI_TAB_GITHUB, UI_TAB_CLAUDE, UI_TAB_WEATHER, UI_TAB_SETTINGS};
+    for (unsigned i = 0; i < sizeof(PC) / sizeof(PC[0]); i++) LINE(PC[i], false, "");
+
+    // What lives on the board.
+    LINE(UI_TAB_SHOPPING, false, "Nothing to buy");
+    ui_app_line(UI_TAB_SHOPPING, 7, s_line, sizeof(s_line));
+    CHECK(strcmp(s_line, "7 to buy") == 0);
+    g_ui.weather.valid = true;
+    g_ui.weather.temp = -3.4f;
+    g_ui.weather.code = 73;
+    LINE(UI_TAB_WEATHER, false, "-3° Snow");
+    g_ui.weather.code = -1;
+    LINE(UI_TAB_WEATHER, false, "-3°");
+
+    g_ui.have_stats = true;
+    g_ui.stats.cpu_load = 23.4f;
+    LINE(UI_TAB_SYSTEM, false, "CPU 23 %");
+    g_ui.stats.cpu_load = -1;
+    LINE(UI_TAB_SYSTEM, false, "");
+    g_ui.caps = CAP_INTERNET;
+    LINE(UI_TAB_SYSTEM, false, "");  // announced, nothing sent: not "no internet"
+    g_ui.internet_tick = 1;
+    LINE(UI_TAB_SYSTEM, true, "No internet");
+
+    g_ui.media.has_track = true;
+    snprintf(g_ui.media.title, sizeof(g_ui.media.title), "Wait");
+    LINE(UI_TAB_MUSIC, false, "Paused");
+    g_ui.media.playing = true;
+    LINE(UI_TAB_MUSIC, false, "Wait");
+
+    g_ui.n_shortcuts = 1;
+    g_ui.mic = UI_MIC_MUTED;
+    LINE(UI_TAB_SHORTCUTS, false, "");
+    g_ui.shortcuts[0].shows_mic = true;
+    LINE(UI_TAB_SHORTCUTS, false, "Mic muted");
+
+    g_ui.n_lights = 3;
+    g_ui.lights[0].on = g_ui.lights[1].on = 0;
+    g_ui.lights[2].on = -1;
+    LINE(UI_TAB_LIGHTS, false, "");  // the one nobody can read might be on
+    g_ui.lights[2].scene = true;
+    LINE(UI_TAB_LIGHTS, false, "All off");
+    g_ui.lights[0].on = 1;
+    LINE(UI_TAB_LIGHTS, false, "1 on");
+
+    g_ui.transit.n_lines = 1;
+    g_ui.transit.lines[0].status = UI_LINE_UNKNOWN;
+    LINE(UI_TAB_TRANSIT, false, "");
+    g_ui.transit.lines[0].status = UI_LINE_NORMAL;
+    LINE(UI_TAB_TRANSIT, false, "Normal service");
+    g_ui.transit.lines[0].status = UI_LINE_ALERT;
+    LINE(UI_TAB_TRANSIT, true, "Disruption");
+
+    g_ui.n_countdowns = 1;
+    static const struct { int days; const char *text; } DAYS[] = {{-1, ""}, {0, "Today"}, {1, "Tomorrow"}, {12, "In 12 days"}};
+    for (int i = 0; i < 4; i++) {
+        g_ui.countdowns[0].days = DAYS[i].days;
+        LINE(UI_TAB_AGENDA, false, DAYS[i].text);
+    }
+    g_ui.n_sites = 1;
+    g_ui.sites[0].state = UI_SITE_DOWN;
+    LINE(UI_TAB_AGENDA, true, "1 down");
+
+    g_ui.github.prs = 3;
+    LINE(UI_TAB_GITHUB, false, "3 open PRs");
+    g_ui.github.n_repos = 1;
+    g_ui.github.repos[0].ci_main = UI_CI_UNKNOWN;
+    g_ui.github.repos[0].prs_need_you = -1;
+    LINE(UI_TAB_GITHUB, false, "");
+    g_ui.github.repos[0].ci_main = UI_CI_SUCCESS;
+    LINE(UI_TAB_GITHUB, false, "CI passing");
+    g_ui.github.repos[0].prs_need_you = 1;
+    LINE(UI_TAB_GITHUB, false, "1 PR for you");
+    g_ui.github.repos[0].ci_main = UI_CI_FAILURE;
+    LINE(UI_TAB_GITHUB, true, "CI failing");
+
+    g_ui.claude.n_sessions = 2;
+    g_ui.claude.sessions[0].state = g_ui.claude.sessions[1].state = UI_CLAUDE_WORKING;
+    LINE(UI_TAB_CLAUDE, false, "2 working");
+    g_ui.claude.sessions[0].state = UI_CLAUDE_INPUT;
+    g_ui.claude.sessions[1].state = UI_CLAUDE_DONE;
+    LINE(UI_TAB_CLAUDE, false, "Your turn");
+    g_ui.claude.sessions[1].state = UI_CLAUDE_QUESTION;
+    LINE(UI_TAB_CLAUDE, true, "Needs you");
+
+    // The computer is away: only what the board knows itself.
+    g_ui.online = false;
+    for (int i = 0; i < 8; i++) LINE(PC[i], false, "");
+    LINE(UI_TAB_WEATHER, false, "-3°");
+}
+
 int main(void)
 {
     test_text();
     test_claude_age_and_waiting();
+    test_ages_never_come_round();
     test_alert_once_per_blocked_session();
     test_attention();
+    test_app_lines();
     printf("agents and text tests passed (%d checks)\n", checks);
     return 0;
 }

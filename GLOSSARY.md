@@ -30,7 +30,7 @@ One unit of the protocol with a type and data, sent in either direction.
 _Avoid_: packet, event, frame (a frame is how a message travels)
 
 **Example message**:
-A message written down as the companion would send it, kept where both halves test against it.
+A message written down as the companion would send it (`protocol/fixtures/<type>/`), or as the board would (`protocol/fixtures/board/<type>/`), kept where both halves test against it.
 _Avoid_: fixture, sample, golden file
 
 **Message table**:
@@ -55,6 +55,10 @@ _Avoid_: connection, server, hub
 Giving a computer a token of its own by typing the code the board shows.
 _Avoid_: registration, enrolment, linking
 
+**Pairing book**:
+The board's rules for which computers may sign in: the code on the screen, the list of paired computers, who was forgotten (denied at once, even when the flash refuses the save), who is replaced or pushed off, and the number that moves when any of it changes. Its one seam is a save callback. Pure, in `pair_book.c`; `pair.c` adds the lock, the random numbers, the clock and NVS.
+_Avoid_: credential store, pairing list, token table
+
 **Board identity**:
 The board's own TLS key and self-signed certificate, made on its first start; "New identity" replaces it, and every computer then pairs again.
 _Avoid_: board key, server certificate, CA
@@ -72,7 +76,7 @@ A newly signed-in companion replacing the one in place, which is told so.
 _Avoid_: preemption, kick
 
 **Release**:
-A published GitHub release of the project's repository with the one file wanted from it (the board's `bureau.bin`, or the companion's installer), read by `releases.py` for both updates. Firmware and companion releases share the repository, so each update takes the newest release that carries its own file, not GitHub's single "latest".
+A published GitHub release of the project's repository with the one file wanted from it (the board's `bureau.bin`, or the companion's installer), read by `bureau-core/src/releases.rs` for both updates. Firmware and companion releases share the repository, so each update takes the newest release that carries its own file, not GitHub's single "latest".
 _Avoid_: update, version
 
 ### On the board
@@ -94,22 +98,82 @@ Asked for on the board and not yet confirmed by the companion; shown as such, ne
 _Avoid_: optimistic, loading
 
 **Tap ledger**:
-The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Home and the Lights page only draw it.
+The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Home and the Lights page only draw it. It sits beside the action ledger, which holds every other action.
 _Avoid_: request queue, pending flags
+
+**Light view**:
+How a light reads on the board, worked out from the light in the model and its tap ledger entry: the line under its name and its tone, which control it gets (a brightness bar, a power button, On and Off, or a hint when it is away), whether it offers colours and scenes, and what a tap on it asks (a group is never toggled). The Lights page's cards, Home's light chips and the Edit sheet only paint it. Pure, in `ui_light_view.c`.
+_Avoid_: light state, light model, card logic
+
+**Claude view**:
+How the Agents page reads, worked out from the `claude` message in the model, the ages the page advanced and the time now: each meter's texts, value and tone and the forecast under it, the token chart's bars and day letters, each session row's chip, detail line and Show button, the header's count, the empty state's hint and a Show's toast. The page only paints it. Pure, in `ui_claude_view.c`.
+_Avoid_: usage logic, agents model
+
+**Ambient view**:
+What Standby says, worked out from the model, the time and what the page knows (night, morning, analog, which apps are shown): the date lines, the hands' angles, each complication's lines and tone, each morning card's texts and tones, whether the alert line names a session, and where the complications and the cards go in their row. Standby only paints it and measures text. Pure, in `ui_ambient_view.c`.
+_Avoid_: standby logic, ambient model
+
+**Transit view**:
+How bus times and metro lines read on the board, worked out from the model and the age of its last `transit` message: which bus leaves first, the words for its minutes and for the ones after, when they are out of date (grey, with how old they are), and each metro line's name, status and alert. The Transit page, Home's tile, Standby's bus card and the alert line only paint it. Pure, in `ui_transit_view.c`.
+_Avoid_: bus logic, departures model
+
+**GitHub view**:
+How the GitHub page reads, worked out from the `github` message in the model and the time since it came: whether it shows the repositories, the older chart or why it is empty, the strip of totals, each repository's tile, the words and tones of CI, and whether the board's firmware is behind its release. It also says which repositories are failing (their default branch is), for the page and for Home's alert line alike. Pure, in `ui_github_view.c`.
+_Avoid_: repo model, GitHub logic
+
+**Action ledger**:
+The model's record of every action the board sent except taps on lights: one entry per action (kind, id, when sent), settled done or refused by the `action_result` with the same kind and id, timed out on its own, each kind's rules in one table. Pages send through it and only draw it or react to its answer; the pending seek and volume stay the model's, settled by `media`. Pure, in `ui_actions.c`.
+_Avoid_: request tracker, result slot, pending flags
+
+**Screen state**:
+What the board decides about its own screen from the time, the settings and what is up: whether it is quiet (do not disturb, a focus session), asleep (dark), opening Standby, and how bright it is lit. Pure rules in `ui_screen.c`; `ui.c` holds the state and applies it.
+_Avoid_: power state, sleep manager, display mode
+
+**Scenario**:
+One named render of the simulator: a state, a view and its `BUREAU_*` settings, one line of `firmware/sim/scenarios.txt`, at a frozen day and time (`BUREAU_DATE`, `BUREAU_CLOCK`). `sweep.sh` renders them all and compares each image with its line in `renders.sha256`.
+_Avoid_: test case, shot, sweep entry
 
 ### In the companion
 
 **Feed**:
-One kind of message the companion keeps sending the board, with its own rhythm.
+One kind of message the companion keeps sending the board, with its own rhythm. An integration may own one or more; a feed is never the integration itself.
 _Avoid_: poller, loop, integration, provider
 
+**Integration**:
+The companion's module for one kind of thing it does for the board (stats, media, lights, Claude, transit, GitHub, countdowns, uptime, shortcuts): opened once from config.toml, the secrets, the internet and the OS's providers, or absent with a stated reason (not configured, or not available on this computer), it offers the board its feeds, the capabilities they announce, and, if it takes actions, the handler for its kind of action with its own throttle. The assembly is a list of integrations; the router sends each action to its handler.
+_Avoid_: plugin, service, source (the part that fetches), feed (one kind of message)
+
+**Integration report**:
+What opening an integration decided, in words a person reads: on, not configured or unavailable on this computer, with the lines saying what it does or why it is absent (each light and how it is reached, the Transit source that runs) and the warnings its settings left. Made by the integration itself before anything is built, so `bureau doctor`, the log and the tray app's `Running::integrations` all show the companion's own decision. Never a secret's value.
+_Avoid_: status (the Runtime's), diagnostics, health
+
+**Reporter**:
+A second computer (a Raspberry Pi, another PC) that signs in to the board with its own paired token and sends only its own machine stats, never taking the board from the main companion.
+_Avoid_: secondary, satellite, agent
+
+**Pinned verifier**:
+The one TLS check the companion makes: it accepts the board's saved certificate and nothing else, so a name or authority can't vouch for another board.
+_Avoid_: trust store, CA bundle, skip-verify
+
 **Board link**:
-The companion's one way of reaching the board: its address, the token and certificate it was paired with (read again before every connection), how a connection or request is made, and what a failure means.
+The companion's one way of reaching the board, built from the config folder and the board's address: it hands out a WebSocket or an HTTPS client that trusts the pinned certificate alone, reads the token and certificate again before every connection, and has one failure that says what to do about it (pair, wait, retry, fix). `bureau run`, probe, update, screenshot, perf, board-info and the tray's "paired?" all go through it; only pairing reaches the board without it.
 _Avoid_: board connection, client, board config
+
+**Runtime**:
+One running companion on this computer, as both programs start it (`bureau run` and the tray app): given the config folder, what config.toml says and a cancel signal, it takes the one-companion lock, connects, signs in, runs the feeds and reconnects, and reports what it is doing and why (signed in, busy, can't sign in because, stopped because). The programs only show what it reports.
+_Avoid_: daemon, service, main loop, run loop
+
+**Companion update**:
+The companion's own update, as `bureau self-update` and the tray both see it (`bureau-core/src/companion_update.rs`): the version a person skipped, the check (the newest Release carrying the installer, if newer than this program and not skipped), and the verdict on this computer: offer it, or can't install here (not put there by the installer; running elevated), or needs a publisher key compiled in. The programs only put its answers in words; what is trusted and how the installer is verified and started is `selfupdate.rs`. Not the board's firmware update, which the board installs after asking.
+_Avoid_: self-update policy, auto-update, upgrade
 
 **Feed runner**:
 What runs every feed the same way during a session: when to read, when to send, what to do after a failure.
 _Avoid_: scheduler, session loop
+
+**Board slot**:
+How much of one text the board keeps (a light's name, a session's project, an id it names back), in bytes of UTF-8: its buffer's size less the terminator. The companion's limits are in `board_slots.rs`, with the one rule for which ids the board can take back (at most 23 bytes, no control character) and fitting text to a slot at a whole character; a `full-slots.json` example per message type with text holds a value of exactly each limit, which both halves' tests check, and a test fails for any string in an example that is neither a slot nor listed as not one (`NOT_SLOTS`: words from a fixed set, dates, colours).
+_Avoid_: max length, cap, buffer size (the buffer has the terminator too)
 
 **Provider**:
 The part that reads something from the computer's operating system (stats, media, shortcuts), one per OS.
@@ -122,3 +186,43 @@ _Avoid_: artwork, thumbnail, image
 **Light kind**:
 A family of lights reached in the same way (Govee over the network, Govee over Bluetooth, an Apple Home shortcut).
 _Avoid_: light type, vendor, backend
+
+**Light reading**:
+What the companion knows of one light now, typed (`light_reading.rs`): its state with how fresh it is (online, searching or unreachable, one rule with each light kind's own times) and what it can be asked. A group's is worked out from its members'. Only its one writer turns it into the board's JSON.
+_Avoid_: light state, status map, describe
+
+**Reconnect**:
+What the Runtime remembers between sessions and decides when one ends (`bureau-runtime/src/reconnect.rs`): the status to show, what to log (the same news once), how long to wait, and whether to yield to another companion. No sockets or clock, so whole sequences are tests; the backoff table is `next_step` in `bureau-core`.
+_Avoid_: retry loop, backoff (the waiting part only)
+
+**Internet door**:
+The one way to one kind of internet host (releases, a service, a calendar, a watched site): it refuses what is not its own before anything is sent and sets which redirects are followed. The request itself is the shared HTTP exchange (`http_exchange.rs`: client, deadline, size cap, error words); the watched sites keep their own, as each hop is judged by address. Never the board's, which is the Board link.
+_Avoid_: HTTP client, fetcher, API wrapper
+
+**Section reader**:
+The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`, `[[shortcuts]]`, `[claude]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it.
+_Avoid_: config parser, loader, `from_table`
+
+**Note**:
+What a section reader says about a value it couldn't use: the entry left out or the feature turned off. `bureau doctor` shows notes; a note never stops the companion (only a bad `[board]` does).
+_Avoid_: warning, error, skipped
+
+**Config edit**:
+The one way to change config.toml: under the config lock, read it safely, make the change keeping the person's comments, read the whole result again with every section reader, refuse it if it no longer loads or has a note the file didn't have, then replace the file in one step.
+_Avoid_: config write, save, patch
+
+**Secret**:
+An integration's key or the GitHub token, found by the secrets module: its environment variable, else the OS keychain, trimmed, and blank means not set. Never in config.toml. The board token is a secret too, read through its credential record.
+_Avoid_: credential (the board token's record), API key store, password
+
+**Pending save**:
+When something edited on the board is due in flash: a run of edits is one write, a failed write is tried again by itself (3 s at first, at most a minute apart), an edit made during a write is still to come. The settings and the shopping list each have one, and the pairing book one for an unpaired computer whose removal the flash refused; `ui_save_all()` writes all three before a restart. Pure, in `pending_save.c`; it holds neither the data nor a lock.
+_Avoid_: dirty flag, write-behind, autosave
+
+**Wi-Fi plan**:
+The board's rules for joining a network, for the rounds it makes by itself and the joins from the set-up screen alike: which to try next and with which password, how long to wait after a round that failed, what a connection teaches (WPA3), when to offer set-up, once per start-up, and when the rounds wait for the person using that screen. Pure, in `wifi_plan.c`; `net.c` is the radio and owns the saved list's lock.
+_Avoid_: connection manager, roaming, Wi-Fi state machine
+
+**Usable light**:
+A configured light whose settings pass its kind's rules (`lights::check`: an address that parses, a device id or Bluetooth address written the one way). The board, `bureau doctor` and the settings window agree on which lights these are; whether this build can reach the kind is said on top.
+_Avoid_: valid light, claimed light, working light

@@ -2,6 +2,7 @@
 #include "display.h"
 #include "esp_heap_caps.h"
 #include "esp_log.h"
+#include "esp_random.h"
 #include "hub_server.h"
 #include "net.h"
 #include "nvs_flash.h"
@@ -14,6 +15,7 @@
 
 void app_main(void)
 {
+    ota_trial_begin();  // first: a new firmware that hangs while starting goes back by itself
     esp_err_t err = nvs_flash_init();
     if (err == ESP_ERR_NVS_NO_FREE_PAGES || err == ESP_ERR_NVS_NEW_VERSION_FOUND) {
         ESP_ERROR_CHECK(nvs_flash_erase());
@@ -28,16 +30,16 @@ void app_main(void)
     // The board's TLS key, made on the first start: after Wi-Fi, whose radio makes the RNG truly
     // random (before it, esp_fill_random() is only pseudo-random). Before the web server.
     tls_identity_init();
+    ota_confirm_when_healthy();  // before the screen: it also restarts one that never gets going
     ESP_ERROR_CHECK(display_start());
 
     display_lock();
-    shopping_init();
+    shopping_init((uint16_t)esp_random());
     ui_init();
     display_unlock();
     net_ui_ready();  // from now on Wi-Fi may open its set-up screen
 
     hub_server_start();
-    ota_confirm_when_healthy();
 #ifdef CONFIG_BUREAU_WEATHER
     weather_start();
 #endif

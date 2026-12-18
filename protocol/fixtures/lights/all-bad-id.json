@@ -1,0 +1,42 @@
+{
+  "v": 1,
+  "type": "lights",
+  "data": {
+    "lights": [
+      {
+        "id": "desk",
+        "name": "Desk lamp",
+        "kind": "light",
+        "on": true,
+        "brightness": 80,
+        "can_on_off": true
+      }
+    ],
+    "all": [
+      {
+        "id": "desk",
+        "name": "Desk lamp",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "xxxxxxxxxxxxxxxxxxxxxxxx",
+        "name": "Too long id",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "tab\tbed",
+        "name": "Control char",
+        "hidden": true,
+        "group": false
+      },
+      {
+        "id": "attic",
+        "name": "Attic",
+        "hidden": true,
+        "group": false
+      }
+    ]
+  }
+}

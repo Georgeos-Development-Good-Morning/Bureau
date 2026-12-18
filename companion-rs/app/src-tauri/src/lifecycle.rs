@@ -1,0 +1,486 @@
+//! What the tray app runs and when (stage E4): the companion, pause and resume, the first
+//! update check.
+//!
+//! The companion is the Runtime (`bureau_runtime::start`), the same one `bureau run` runs, on a
+//! Tokio runtime of its own. The Runtime decides whether another companion has the computer
+//! (`companion.lock`) and says why it stopped; this module shows that. **Pause drops that Tokio
+//! runtime**: every task of the session and the feeds ends, the pollers' threads follow,
+//! `companion.lock` is released, and the process goes back to its idle size. Resume builds a
+//! new one.
+
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use bureau_core::config::{self, Config};
+use bureau_core::status::{Live, RunState};
+use bureau_core::telemetry::Snapshot;
+use bureau_runtime::{Cancel, Running, Status, Stopped};
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::watch;
+
+/// The spec's antivirus-hygiene rule: the first self-update check waits this long after
+/// launch, away from the keychain reads at start.
+pub const FIRST_UPDATE_CHECK_AFTER: Duration = Duration::from_secs(60);
+
+/// How long a paused runtime may take to wind down before the process stops waiting for it.
+const WIND_DOWN: Duration = Duration::from_secs(3);
+
+/// What starts a companion: given where its files are, what config.toml says and the cancel
+/// signal, starts it on the current Tokio runtime. The real one is `bureau_runtime::start`.
+pub type Runner = Arc<dyn Fn(PathBuf, Config, Cancel) -> Running + Send + Sync>;
+
+pub fn real_runner() -> Runner {
+    Arc::new(|dir, cfg, cancel| bureau_runtime::start(&dir, cfg, cancel))
+}
+
+struct Inner {
+    runtime: Option<Runtime>,
+    cancel: Option<Cancel>,
+    /// The thread winding down the last paused runtime: resume waits for it, so the lock is free.
+    winding_down: Option<JoinHandle<()>>,
+}
+
+pub struct Companion {
+    dir: PathBuf,
+    runner: Runner,
+    live: Arc<Mutex<Live>>,
+    /// The companion started last, while it runs: the Status page reads its session and feeds.
+    running: Mutex<Option<Running>>,
+    /// Which start is current: a stale runner reporting its end must not overwrite a newer state.
+    generation: Arc<AtomicU64>,
+    inner: Mutex<Inner>,
+    on_change: Arc<dyn Fn(RunState) + Send + Sync>,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub const BLOCKED_TEXT: &str = "Another Bureau companion is running on this computer (the command line or the older app). Quit it, then choose Resume.";
+
+/// How the tray shows the reason the Runtime gave for ending: another companion is Blocked,
+/// anything else is Stopped with the Runtime's own words.
+fn shown(why: &Stopped) -> (RunState, String) {
+    match why {
+        Stopped::AlreadyRunning => (RunState::Blocked, BLOCKED_TEXT.to_string()),
+        why => (RunState::Stopped, why.to_string()),
+    }
+}
+
+impl Companion {
+    pub fn new(
+        dir: &Path,
+        runner: Runner,
+        on_change: impl Fn(RunState) + Send + Sync + 'static,
+    ) -> Arc<Self> {
+        let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
+        Arc::new(Self {
+            dir,
+            runner,
+            live: Arc::new(Mutex::new(Live {
+                state: RunState::Paused,
+                detail: String::new(),
+            })),
+            running: Mutex::new(None),
+            generation: Arc::new(AtomicU64::new(0)),
+            inner: Mutex::new(Inner {
+                runtime: None,
+                cancel: None,
+                winding_down: None,
+            }),
+            on_change: Arc::new(on_change),
+        })
+    }
+
+    pub fn live(&self) -> Live {
+        lock(&self.live).clone()
+    }
+
+    /// The running companion's session and feeds; empty while it isn't running.
+    pub fn snapshot(&self) -> Snapshot {
+        lock(&self.running)
+            .as_ref()
+            .map(Running::live)
+            .unwrap_or_default()
+    }
+
+    fn set(live: &Mutex<Live>, on_change: &dyn Fn(RunState), state: RunState, detail: &str) {
+        *lock(live) = Live {
+            state,
+            detail: detail.to_string(),
+        };
+        on_change(state);
+    }
+
+    /// Starts (or restarts) the companion. Never blocks for long: a paused runtime that is
+    /// still winding down is waited for first (at most `WIND_DOWN`).
+    pub fn start(self: &Arc<Self>) {
+        self.start_locked(&mut lock(&self.inner));
+    }
+
+    /// Starts it again unless it is paused. Asked under the same lock `pause` takes: asked before
+    /// it, a pause in between would be undone.
+    pub fn restart_unless_paused(self: &Arc<Self>) {
+        let mut inner = lock(&self.inner);
+        if self.live().state != RunState::Paused {
+            self.start_locked(&mut inner);
+        }
+    }
+
+    fn start_locked(self: &Arc<Self>, inner: &mut Inner) {
+        // A new generation before the old companion is stopped (as `pause` does), so its
+        // watcher, seeing it end, knows it is no longer current and doesn't say "stopped".
+        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
+        self.stop_locked(inner);
+        if let Some(thread) = inner.winding_down.take() {
+            let _ = thread.join();
+        }
+        let cfg = match config::load(&self.dir) {
+            Ok(c) => c,
+            Err(e) => {
+                Self::set(
+                    &self.live,
+                    &*self.on_change,
+                    RunState::Stopped,
+                    &e.to_string(),
+                );
+                return;
+            }
+        };
+        let runtime = match Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("bureau-companion")
+            .enable_all()
+            .build()
+        {
+            Ok(rt) => rt,
+            Err(e) => {
+                let why = format!("couldn't start the companion: {e}");
+                Self::set(&self.live, &*self.on_change, RunState::Stopped, &why);
+                return;
+            }
+        };
+        let cancel = Cancel::new();
+        let running = {
+            let _on = runtime.enter();
+            (self.runner)(self.dir.clone(), cfg, cancel.clone())
+        };
+        // Another companion holds the lock (or it can't be taken): the Runtime has already said
+        // so, and nothing was started.
+        if let Status::Stopped(why) = running.status() {
+            let (state, detail) = shown(&why);
+            Self::set(&self.live, &*self.on_change, state, &detail);
+            return;
+        }
+        Self::set(&self.live, &*self.on_change, RunState::Running, "");
+        let (live, current, on_change) = (
+            self.live.clone(),
+            self.generation.clone(),
+            self.on_change.clone(),
+        );
+        let watched = running.clone();
+        runtime.spawn(async move {
+            let why = watched.stopped().await;
+            if current.load(Ordering::SeqCst) == generation {
+                let (state, detail) = shown(&why);
+                Self::set(&live, &*on_change, state, &detail);
+            }
+        });
+        *lock(&self.running) = Some(running);
+        inner.runtime = Some(runtime);
+        inner.cancel = Some(cancel);
+    }
+
+    /// Ends the session and the feeds, and releases the lock.
+    pub fn pause(&self) {
+        let mut inner = lock(&self.inner);
+        self.generation.fetch_add(1, Ordering::SeqCst);
+        self.stop_locked(&mut inner);
+        Self::set(&self.live, &*self.on_change, RunState::Paused, "");
+    }
+
+    /// Cancels the companion and drops its runtime on a thread of its own (so the tray's thread
+    /// never waits on it).
+    fn stop_locked(&self, inner: &mut Inner) {
+        if let Some(cancel) = inner.cancel.take() {
+            cancel.cancel();
+        }
+        *lock(&self.running) = None;
+        if let Some(runtime) = inner.runtime.take() {
+            inner.winding_down = std::thread::Builder::new()
+                .name("bureau-wind-down".into())
+                .spawn(move || runtime.shutdown_timeout(WIND_DOWN))
+                .ok();
+        }
+    }
+
+    /// The process is ending: stop, without waiting (the OS releases the lock with the process).
+    pub fn stop_for_exit(&self) {
+        self.pause();
+    }
+
+    /// Stop and wait for the tasks to be gone (tests).
+    pub fn shutdown(&self) {
+        self.pause();
+        if let Some(thread) = lock(&self.inner).winding_down.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Waits `delay`, then runs `f`, unless `cancel` fires first (the app is quitting): then `f`
+/// never runs. The first update check is this.
+pub async fn after_delay<F, Fut, T>(
+    delay: Duration,
+    cancel: &mut watch::Receiver<bool>,
+    f: F,
+) -> Option<T>
+where
+    F: FnOnce() -> Fut,
+    Fut: Future<Output = T>,
+{
+    let cancelled = async {
+        loop {
+            if *cancel.borrow() || cancel.changed().await.is_err() {
+                return;
+            }
+        }
+    };
+    tokio::select! {
+        () = tokio::time::sleep(delay) => Some(f().await),
+        () = cancelled => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bureau_core::lock::{InstanceLock, LOCK_NAME};
+    use std::sync::atomic::AtomicBool;
+
+    /// True when someone holds `companion.lock`. Probing takes the lock for an instant, so the
+    /// tests probe only while nothing else may be taking it.
+    fn lock_is_held(dir: &Path) -> bool {
+        matches!(InstanceLock::acquire(&dir.join(LOCK_NAME)), Ok(None))
+    }
+
+    /// A stand-in companion under the Runtime's own lock rule: it holds `token` (so a dropped
+    /// task shows), raises `started` once it runs (it has the lock then), and never ends.
+    fn forever(token: Arc<()>, started: Arc<AtomicBool>) -> Runner {
+        Arc::new(move |dir, _cfg, cancel| {
+            let (token, started) = (token.clone(), started.clone());
+            bureau_runtime::run_under_lock(&dir, cancel, move |_, _, _, _| async move {
+                let _token = token;
+                started.store(true, Ordering::SeqCst);
+                std::future::pending::<Stopped>().await
+            })
+        })
+    }
+
+    /// A stand-in that ends at once, saying `why`.
+    fn ending(why: Stopped) -> Runner {
+        Arc::new(move |dir, _cfg, cancel| {
+            let why = why.clone();
+            bureau_runtime::run_under_lock(&dir, cancel, move |_, _, _, _| async move { why })
+        })
+    }
+
+    fn companion(dir: &Path, runner: Runner) -> (Arc<Companion>, Arc<Mutex<Vec<RunState>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let log = seen.clone();
+        (
+            Companion::new(dir, runner, move |s| log.lock().unwrap().push(s)),
+            seen,
+        )
+    }
+
+    fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+        let end = std::time::Instant::now() + Duration::from_secs(5);
+        while !ok() {
+            assert!(std::time::Instant::now() < end, "timed out: {what}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn pause_ends_the_tasks_and_releases_the_lock_and_resume_starts_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let token = Arc::new(());
+        let started = Arc::new(AtomicBool::new(false));
+        let (c, seen) = companion(dir.path(), forever(token.clone(), started.clone()));
+        assert_eq!(c.live().state, RunState::Paused, "not started until asked");
+        c.start();
+        assert_eq!(c.live().state, RunState::Running);
+        wait_until("the companion runs", || started.load(Ordering::SeqCst));
+        assert!(lock_is_held(dir.path()), "the Runtime holds the lock");
+        assert_eq!(
+            Arc::strong_count(&token),
+            3,
+            "the test, the runner and one running task"
+        );
+
+        c.pause();
+        assert_eq!(c.live().state, RunState::Paused);
+        wait_until("the task is dropped", || Arc::strong_count(&token) == 2);
+        // The task is gone, so nothing else takes the lock: probing it is safe here.
+        wait_until("the lock is free", || !lock_is_held(dir.path()));
+
+        started.store(false, Ordering::SeqCst);
+        c.start(); // waits for the wind-down, then runs again
+        assert_eq!(c.live().state, RunState::Running);
+        wait_until("running again", || started.load(Ordering::SeqCst));
+        assert!(lock_is_held(dir.path()));
+        c.shutdown();
+        assert_eq!(Arc::strong_count(&token), 2);
+        assert_eq!(
+            *seen.lock().unwrap(),
+            [
+                RunState::Running,
+                RunState::Paused,
+                RunState::Running,
+                RunState::Paused
+            ]
+        );
+    }
+
+    #[test]
+    fn a_pause_that_comes_before_a_restart_wins() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = companion(dir.path(), forever(Arc::new(()), Arc::default()));
+        c.start();
+        // A pause under way: it holds the lock, and has not said "paused" yet.
+        let mut inner = lock(&c.inner);
+        let restart = {
+            let c = c.clone();
+            std::thread::spawn(move || c.restart_unless_paused())
+        };
+        std::thread::sleep(Duration::from_millis(100)); // the restart is waiting by now
+        c.stop_locked(&mut inner);
+        Companion::set(&c.live, &*c.on_change, RunState::Paused, "");
+        drop(inner);
+        restart.join().unwrap();
+        assert_eq!(c.live().state, RunState::Paused);
+
+        c.start();
+        c.restart_unless_paused();
+        assert_eq!(c.live().state, RunState::Running);
+        c.shutdown();
+    }
+
+    #[test]
+    fn another_companions_lock_blocks_the_start_and_resume_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Arc::new(AtomicBool::new(false));
+        let (c, _) = companion(dir.path(), forever(Arc::new(()), started.clone()));
+        let other = InstanceLock::acquire(&dir.path().join(LOCK_NAME))
+            .unwrap()
+            .unwrap();
+        c.start();
+        assert_eq!(c.live().state, RunState::Blocked);
+        assert_eq!(c.live().detail, BLOCKED_TEXT);
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(
+            !started.load(Ordering::SeqCst),
+            "nothing runs beside the other companion"
+        );
+        drop(other);
+        c.start();
+        assert_eq!(c.live().state, RunState::Running);
+        wait_until("the companion ran", || started.load(Ordering::SeqCst));
+        c.shutdown();
+    }
+
+    #[test]
+    fn a_companion_that_ends_shows_its_reason_and_a_bad_config_never_starts() {
+        let dir = tempfile::tempdir().unwrap();
+        let (c, _) = companion(dir.path(), ending(Stopped::Crashed("it ended".into())));
+        c.start();
+        wait_until("stopped", || c.live().state == RunState::Stopped);
+        assert_eq!(
+            c.live().detail,
+            "the companion stopped unexpectedly: it ended",
+            "the Runtime's reason, not a pointer to the log"
+        );
+        c.shutdown();
+
+        std::fs::write(
+            dir.path().join("config.toml"),
+            "[board
+",
+        )
+        .unwrap();
+        let started = Arc::new(AtomicBool::new(false));
+        let (c, _) = companion(dir.path(), forever(Arc::new(()), started.clone()));
+        c.start();
+        assert_eq!(c.live().state, RunState::Stopped);
+        assert!(
+            c.live().detail.contains("not valid TOML"),
+            "{}",
+            c.live().detail
+        );
+        assert!(!started.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn the_status_page_reads_the_running_companion_and_nothing_once_paused() {
+        let dir = tempfile::tempdir().unwrap();
+        let started = Arc::new(AtomicBool::new(false));
+        let runner: Runner = {
+            let started = started.clone();
+            Arc::new(move |dir, _cfg, cancel| {
+                let started = started.clone();
+                bureau_runtime::run_under_lock(&dir, cancel, move |_, _, telemetry, _| async move {
+                    telemetry.session_started(1.0, Some("0.2.1"));
+                    started.store(true, Ordering::SeqCst);
+                    std::future::pending::<Stopped>().await
+                })
+            })
+        };
+        let (c, _) = companion(dir.path(), runner);
+        assert_eq!(c.snapshot(), Snapshot::default());
+        c.start();
+        wait_until("signed in", || started.load(Ordering::SeqCst));
+        assert_eq!(c.snapshot().firmware.as_deref(), Some("0.2.1"));
+        c.shutdown();
+        assert_eq!(c.snapshot(), Snapshot::default());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_first_check_waits_its_delay_and_never_runs_once_cancelled() {
+        let (tx, mut rx) = watch::channel(false);
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let task = tokio::spawn(async move {
+            after_delay(FIRST_UPDATE_CHECK_AFTER, &mut rx, || async move {
+                flag.store(true, Ordering::SeqCst);
+                7
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_secs(59)).await;
+        assert!(!ran.load(Ordering::SeqCst), "not before 60 s");
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        assert_eq!(task.await.unwrap(), Some(7));
+        assert!(ran.load(Ordering::SeqCst));
+        drop(tx);
+
+        let (tx, mut rx) = watch::channel(false);
+        let ran = Arc::new(AtomicBool::new(false));
+        let flag = ran.clone();
+        let task = tokio::spawn(async move {
+            after_delay(FIRST_UPDATE_CHECK_AFTER, &mut rx, || async move {
+                flag.store(true, Ordering::SeqCst);
+            })
+            .await
+        });
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        tx.send(true).unwrap();
+        assert_eq!(task.await.unwrap(), None);
+        tokio::time::sleep(Duration::from_secs(120)).await;
+        assert!(!ran.load(Ordering::SeqCst), "quitting cancels the check");
+    }
+}

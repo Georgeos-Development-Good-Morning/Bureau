@@ -2,8 +2,9 @@
 // pairing, which of two companions keeps the board, and that nothing queued for one session
 // reaches another. Frames go in as JSON text, the way the board gets them, and what the
 // session would send comes out of an in-memory transport: this file stands in for
-// hub_server.c at the transport seam (hub_port_*), for pair.c's board half, for display.c's
+// hub_server.c at the transport seam (hub_port_*), for pair.c (around the real pairing book), for display.c's
 // lock and for the LVGL side of the UI. Run by build.sh.
+#include <dirent.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -11,6 +12,7 @@
 #include "cJSON.h"
 #include "hub_session.h"
 #include "pair.h"
+#include "ui.h"
 #include "ui_model.h"
 
 static int checks;
@@ -99,32 +101,34 @@ static void sock_reopen(int fd)
     s_conn_gen[fd] = ++s_conn_seq;
 }
 
-// ---- pair.c's board half, in memory -----------------------------------------------------------
-static pair_sm_t s_sm;
-static pair_list_t s_list;
+// ---- pairing: the real book (pair_book.c), with its flash in memory ----------------------------
+static pair_book_t s_book;
 static int s_tokens;
-static uint32_t s_epoch;
-uint32_t pair_cred_epoch(void) { return s_epoch; }
-
+static bool s_storage_fails;  // the flash refuses the write
+static bool flash_save(const pair_list_t *l) { (void)l; return !s_storage_fails; }
+uint32_t pair_cred_epoch(void) { return pair_book_epoch(&s_book); }
+bool pair_token_ok(const char *token) { return pair_book_token_ok(&s_book, token); }
 pair_result_t pair_attempt(const char *code, const char *name, char token_out[PAIR_TOKEN_HEX + 1])
 {
-    pair_result_t r = pair_sm_try(&s_sm, code, s_now);
-    if (r == PAIR_OK) {
-        uint8_t raw[PAIR_TOKEN_BYTES];
-        memset(raw, 0x10 + ++s_tokens, sizeof(raw));
-        pair_token_hex(raw, token_out);
-        pair_list_add(&s_list, name, token_out);
-        s_epoch++;
-    }
+    uint8_t raw[PAIR_TOKEN_BYTES];
+    memset(raw, 0x11 + s_tokens, sizeof(raw));
+    pair_result_t r = pair_book_attempt(&s_book, code, name, raw, s_now, token_out);
+    if (r == PAIR_OK) s_tokens++;
     return r;
 }
-bool pair_token_ok(const char *token) { return pair_list_match(&s_list, token); }
 
 // ---- the UI, without LVGL -------------------------------------------------------------------
 static int s_lock, s_caps_sets, s_art_sets, s_art_w, s_art_h;
 static uint32_t s_caps;
 static bool s_unlocked_ui_call;
-void display_lock(void) { s_lock++; }
+static bool s_sleeps_before_lock;  // the UI task had the display lock and put the screen to sleep
+void display_lock(void)
+{
+    s_lock++;
+    if (!s_sleeps_before_lock) return;
+    s_sleeps_before_lock = false;
+    hub_session_set_screen(false);
+}
 void display_unlock(void) { s_lock--; }
 uint32_t ui_model_now(void) { return s_now; }
 void ui_model_stored(int kind) { (void)kind; if (!s_lock) s_unlocked_ui_call = true; }
@@ -153,14 +157,13 @@ static void reset_with(const hub_session_config_t *cfg)
     }
     s_revalidate = false;
     s_now = 100000;
-    memset(&s_sm, 0, sizeof(s_sm));
-    memset(&s_list, 0, sizeof(s_list));
+    pair_book_init(&s_book, NULL, flash_save);
     s_tokens = 0;
-    s_epoch = 0;
+    s_storage_fails = false;
     memset(&g_ui, 0, sizeof(g_ui));
     s_caps = 0;
     s_caps_sets = s_art_sets = 0;
-    s_unlocked_ui_call = false;
+    s_unlocked_ui_call = s_sleeps_before_lock = false;
     hub_session_init(cfg);
 }
 static void reset(void) { reset_with(&CFG); }
@@ -447,21 +450,21 @@ static void test_pairing(void)
     frame(5, pair_frame("123456"));
     CHECK(got_error(5, 0, "pair_closed") && s_closed[5]);
 
-    CHECK(pair_sm_open(&s_sm, "424242", s_now));
+    CHECK(pair_book_open(&s_book, "424242", s_now));
     // A wrong code is answered, and pauses its sender like a wrong token: the next try from
     // that address gets no answer at all.
     frame(6, pair_frame("000000"));
     CHECK(got_error(6, 0, "bad_code") && s_closed[6]);
     s_peer[7] = s_peer[6];
     frame(7, pair_frame("424242"));
-    CHECK(s_n_got[7] == 0 && s_closed[7] && s_list.n == 0);
+    CHECK(s_n_got[7] == 0 && s_closed[7] && s_book.list.n == 0);
 
     // The right code from a computer that has not guessed: a token of its own, and goodbye.
     frame(8, pair_frame("424242"));
-    CHECK(strcmp(type_of(8, 0), "paired") == 0 && s_closed[8] && s_list.n == 1);
+    CHECK(strcmp(type_of(8, 0), "paired") == 0 && s_closed[8] && s_book.list.n == 1);
     char token[PAIR_TOKEN_HEX + 1];
     snprintf(token, sizeof(token), "%s", data_str(8, 0, "token"));
-    CHECK(strlen(token) == PAIR_TOKEN_HEX && strcmp(s_list.c[0].name, "Laptop") == 0);
+    CHECK(strlen(token) == PAIR_TOKEN_HEX && strcmp(s_book.list.c[0].name, "Laptop") == 0);
     const cJSON *board = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(s_got[8][0], "data"), "board");
     CHECK(strcmp(cJSON_GetObjectItemCaseSensitive(board, "name")->valuestring, "bureau") == 0);
     // The code is used up.
@@ -473,8 +476,7 @@ static void test_pairing(void)
     CHECK(strcmp(type_of(10, 0), "welcome") == 0 && hub_session_signed_in());
 
     // The computer is forgotten (Settings > Computer > Unpair): its session is told and ended.
-    CHECK(pair_list_remove(&s_list, 0));
-    s_epoch++;
+    CHECK(pair_book_forget(&s_book, "Laptop"));
     // No async revalidation has run yet. The next frame still checks revocation.
     hub_session_send_action("media", "next");
     const char *stats = "{\"v\":1,\"type\":\"stats\",\"data\":{\"cpu\":{\"load\":50}}}";
@@ -488,16 +490,34 @@ static void test_pairing(void)
     CHECK(s_queued == 0);
 }
 
+// The flash refuses the removal: the board says so, but the computer's session ends all the same.
+static void test_forgetting_ends_the_session_even_unsaved(void)
+{
+    reset();
+    CHECK(pair_book_open(&s_book, "424242", s_now));
+    frame(5, pair_frame("424242"));
+    char token[PAIR_TOKEN_HEX + 1];
+    snprintf(token, sizeof(token), "%s", data_str(5, 0, "token"));
+    hello_as(6, token, "Laptop", false);
+    CHECK(hub_session_signed_in());
+    s_storage_fails = true;
+    CHECK(!pair_book_forget(&s_book, "Laptop"));
+    hub_session_revalidate();
+    run();
+    CHECK(got_error(6, 1, "bad_token") && s_closed[6] && !hub_session_signed_in());
+    hello_as(7, token, "Laptop", false);
+    CHECK(got_error(7, 0, "bad_token") && !hub_session_signed_in());
+}
+
 static void test_queued_send_revalidates_credentials(void)
 {
     reset();
-    CHECK(pair_sm_open(&s_sm, "424242", s_now));
+    CHECK(pair_book_open(&s_book, "424242", s_now));
     frame(5, pair_frame("424242"));
     hello_as(6, data_str(5, 0, "token"), "Laptop", false);
     CHECK(hub_session_signed_in());
     hub_session_send_action("media", "next");
-    CHECK(pair_list_remove(&s_list, 0));
-    s_epoch++;
+    CHECK(pair_book_forget(&s_book, "Laptop"));
     run();
     CHECK(s_n_got[6] == 2 && got_error(6, 1, "bad_token") && s_closed[6]);
     CHECK(!hub_session_signed_in());
@@ -506,16 +526,16 @@ static void test_queued_send_revalidates_credentials(void)
 static void test_pairing_requires_tls_and_does_not_leak_to_recycled_socket(void)
 {
     reset();
-    CHECK(pair_sm_open(&s_sm, "424242", s_now));
+    CHECK(pair_book_open(&s_book, "424242", s_now));
     s_tls[5] = false;
     frame(5, pair_frame("424242"));
     CHECK(got_error(5, 0, "tls_required") && s_closed[5]);
-    CHECK(s_sm.active && s_sm.fails == 0 && s_list.n == 0);
+    CHECK(s_book.code.active && s_book.code.fails == 0 && s_book.list.n == 0);
 
     sock_reopen(5);
     CHECK(s_tls[5]);
     frame_only(5, pair_frame("424242"));
-    CHECK(s_queued == 1 && s_queue[0].close_after && s_list.n == 1 && !s_sm.active);
+    CHECK(s_queued == 1 && s_queue[0].close_after && s_book.list.n == 1 && !s_book.code.active);
     sock_close(5);
     sock_reopen(5);
     run();
@@ -533,13 +553,13 @@ static void test_pairing_again_signs_out_the_computer_it_pushes_off(void)
 
     // Signed in with a paired token; then the same computer name pairs again, which replaces
     // its entry: the session using the old token is ended once `paired` is on its way.
-    CHECK(pair_sm_open(&s_sm, "111111", s_now));
+    CHECK(pair_book_open(&s_book, "111111", s_now));
     frame(6, pair_frame("111111"));
     char old_token[PAIR_TOKEN_HEX + 1];
     snprintf(old_token, sizeof(old_token), "%s", data_str(6, 0, "token"));
     hello_as(7, old_token, "laptop", false);
     CHECK(strcmp(type_of(7, 0), "welcome") == 0 && s_closed[5]);  // (it replaced the first one)
-    CHECK(pair_sm_open(&s_sm, "222222", s_now));
+    CHECK(pair_book_open(&s_book, "222222", s_now));
     frame(8, pair_frame("222222"));
     CHECK(strcmp(type_of(8, 0), "paired") == 0 && strcmp(data_str(8, 0, "token"), old_token) != 0);
     CHECK(got_error(7, 1, "bad_token") && s_closed[7] && !hub_session_signed_in());
@@ -593,7 +613,9 @@ static void test_diag_once_a_minute(void)
     hub_diag_t d = {.firmware = "9.9.9", .uptime_s = 42, .lv_objects = -1, .stack_free = -1};
     hub_session_send_diag(&d);
     run();
-    CHECK(s_n_got[5] == 2 && strcmp(type_of(5, 1), "diag") == 0 && strcmp(data_str(5, 1, "firmware"), "9.9.9") == 0);
+    // With it the screen's state again, in case the message about its last change was lost.
+    CHECK(s_n_got[5] == 3 && strcmp(type_of(5, 1), "screen") == 0);
+    CHECK(strcmp(type_of(5, 2), "diag") == 0 && strcmp(data_str(5, 2, "firmware"), "9.9.9") == 0);
     // Another companion gets one straight away.
     hello_as(6, "secret-token", "laptop", false);
     CHECK(hub_session_diag_due() && !hub_session_diag_due());
@@ -602,6 +624,276 @@ static void test_diag_once_a_minute(void)
     sock_close(6);
     run();
     CHECK(s_n_got[6] == 1 && !hub_session_diag_due());
+}
+
+
+// ---- the screen going dark --------------------------------------------------------------------
+static bool screen_on(const cJSON *obj)
+{
+    const cJSON *on = cJSON_GetObjectItemCaseSensitive(obj, "on");
+    CHECK(cJSON_IsBool(on));
+    return cJSON_IsTrue(on);
+}
+static const cJSON *data_of(int fd, int i) { return cJSON_GetObjectItemCaseSensitive(s_got[fd][i], "data"); }
+static bool welcome_screen_on(int fd)
+{
+    CHECK(s_n_got[fd] > 0 && strcmp(type_of(fd, 0), "welcome") == 0);
+    return screen_on(cJSON_GetObjectItemCaseSensitive(data_of(fd, 0), "screen"));
+}
+
+static void test_the_companion_is_told_when_the_screen_goes_dark(void)
+{
+    reset();
+    hello(5);
+    CHECK(welcome_screen_on(5));
+    hub_session_set_screen(false);
+    run();
+    CHECK(s_n_got[5] == 2 && strcmp(type_of(5, 1), "screen") == 0 && !screen_on(data_of(5, 1)));
+    hub_session_set_screen(false);  // no change: nothing to say
+    run();
+    CHECK(s_n_got[5] == 2);
+    hub_session_set_screen(true);
+    run();
+    CHECK(s_n_got[5] == 3 && strcmp(type_of(5, 2), "screen") == 0 && screen_on(data_of(5, 2)));
+}
+
+static void test_a_companion_signing_in_to_a_dark_board_is_told_in_welcome(void)
+{
+    reset();
+    hub_session_set_screen(false);  // nobody to tell
+    CHECK(s_queued == 0);
+    hello(5);
+    CHECK(s_n_got[5] == 1 && !welcome_screen_on(5));
+    // The computer left, and the screen came on meanwhile.
+    sock_close(5);
+    hub_session_set_screen(true);
+    CHECK(s_queued == 0);
+    hello(6);
+    CHECK(s_n_got[6] == 1 && welcome_screen_on(6));
+}
+
+// The companion must hear `welcome` first. The screen can go dark between the token being
+// accepted and `welcome` being queued (the sign-in waits for the display lock there).
+static void test_the_screen_going_dark_during_a_sign_in_is_in_its_welcome(void)
+{
+    reset();
+    s_sleeps_before_lock = true;
+    hello(5);
+    CHECK(!s_sleeps_before_lock);
+    CHECK(s_n_got[5] == 1 && !welcome_screen_on(5));
+}
+
+// ---- what the board sends, against protocol/fixtures/board/<type>/<case>.json ------------------
+// Each example is built here by the real builders (hub_session.c's envelope and its senders,
+// hub_proto.c's hub_diag_fill) from the example's own values, through the same scenario that makes
+// the board send it, and must come out equal: same fields, same types, same values. The companion's
+// tests parse the same files (bureau-core/tests/board_fixtures.rs) and the mock board checks them
+// (bureau-mock-board/tests/board_fixtures.rs), so a field changed on one side fails the others.
+#define BOARD_FIXTURES "../../protocol/fixtures/board"
+
+static cJSON *read_json(const char *path)
+{
+    static char text[16 * 1024];
+    FILE *f = fopen(path, "rb");
+    CHECK(f != NULL);
+    size_t n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    CHECK(n > 0 && n < sizeof(text) - 1);
+    text[n] = 0;
+    cJSON *v = cJSON_ParseWithLength(text, n);
+    CHECK(v != NULL);
+    return v;
+}
+
+static const char *str_in(const cJSON *obj, const char *key)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsString(v) ? v->valuestring : NULL;
+}
+
+static int int_in(const cJSON *obj, const char *key, int missing)
+{
+    const cJSON *v = cJSON_GetObjectItemCaseSensitive(obj, key);
+    return cJSON_IsNumber(v) ? v->valueint : missing;
+}
+
+// The last message that reached `fd`.
+static const cJSON *last_got(int fd)
+{
+    CHECK(s_n_got[fd] > 0);
+    return s_got[fd][s_n_got[fd] - 1];
+}
+
+// `error`: the scenario that makes the board send this code (and name `by`, for the two that do).
+static const cJSON *board_error(const char *code, const char *by)
+{
+    if (strcmp(code, "bad_token") == 0) {
+        reset();
+        hello_as(5, "guess", "x", false);
+    } else if (strcmp(code, "bad_version") == 0) {
+        reset();
+        frame(5, "{\"v\":2,\"type\":\"hello\",\"data\":{\"token\":\"secret-token\"}}");
+    } else if (strcmp(code, "hello_required") == 0) {
+        reset();
+        frame(5, "{\"v\":1,\"type\":\"stats\",\"data\":{}}");
+    } else if (strcmp(code, "replaced") == 0) {
+        CHECK(by != NULL);
+        reset();
+        hello_as(5, "secret-token", "desk", false);
+        hello_as(6, "secret-token", by, false);
+    } else if (strcmp(code, "busy") == 0) {
+        CHECK(by != NULL);
+        reset();
+        hello_as(6, "secret-token", by, false);
+        hello_as(5, "secret-token", "laptop", true);
+    } else if (strcmp(code, "tls_required") == 0) {
+        reset();
+        CHECK(pair_book_open(&s_book, "424242", s_now));
+        s_tls[5] = false;
+        frame(5, pair_frame("424242"));
+    } else if (strcmp(code, "bad_code") == 0) {
+        reset();
+        CHECK(pair_book_open(&s_book, "424242", s_now));
+        frame(5, pair_frame("000000"));
+    } else if (strcmp(code, "pair_closed") == 0) {
+        reset();
+        frame(5, pair_frame("424242"));
+    } else if (strcmp(code, "pair_locked") == 0) {
+        reset();
+        CHECK(pair_book_open(&s_book, "424242", s_now));
+        for (int fd = 6; fd < 6 + PAIR_MAX_FAILS - 1; fd++) frame(fd, pair_frame("000000"));  // each from its own address
+        frame(5, pair_frame("000000"));
+    } else if (strcmp(code, "pair_storage") == 0) {
+        reset();
+        CHECK(pair_book_open(&s_book, "424242", s_now));
+        s_storage_fails = true;
+        frame(5, pair_frame("424242"));
+    } else {
+        CHECK(!"an error code with no scenario here: add one");
+    }
+    CHECK(s_closed[5]);  // after an error the board hangs up
+    return last_got(5);
+}
+
+static const cJSON *board_built(const char *type, const cJSON *data)
+{
+    if (strcmp(type, "welcome") == 0) {
+        static hub_session_config_t cfg;
+        cfg = CFG;
+        cfg.firmware = str_in(data, "firmware");
+        CHECK(cfg.firmware != NULL);
+        reset_with(&cfg);
+        hub_session_set_screen(screen_on(cJSON_GetObjectItemCaseSensitive(data, "screen")));
+        hello(5);
+        return last_got(5);
+    }
+    if (strcmp(type, "screen") == 0) {
+        reset();
+        hub_session_set_screen(!screen_on(data));
+        hello(5);
+        hub_session_set_screen(screen_on(data));
+        run();
+        return last_got(5);
+    }
+    if (strcmp(type, "paired") == 0) {
+        static hub_session_config_t cfg;
+        cfg = CFG;
+        cfg.hostname = str_in(cJSON_GetObjectItemCaseSensitive(data, "board"), "name");
+        CHECK(cfg.hostname != NULL);
+        reset_with(&cfg);
+        CHECK(pair_book_open(&s_book, "424242", s_now));
+        frame(5, pair_frame("424242"));  // the first token here is 32 bytes of 0x11
+        return last_got(5);
+    }
+    if (strcmp(type, "error") == 0) {
+        const char *code = str_in(data, "code");
+        CHECK(code != NULL);
+        return board_error(code, str_in(data, "by"));
+    }
+    if (strcmp(type, "action") == 0) {
+        const char *kind = str_in(data, "kind"), *id = str_in(data, "id");
+        CHECK(kind && id);
+        reset();
+        hello(5);
+        hub_session_send_action(kind, id);
+        run();
+        return last_got(5);
+    }
+    if (strcmp(type, "diag") == 0) {
+        const cJSON *heap = cJSON_GetObjectItemCaseSensitive(data, "heap");
+        hub_diag_t d = {
+            .firmware = str_in(data, "firmware"),
+            .uptime_s = (uint32_t)int_in(data, "uptime_s", 0),
+            .internal_free = (uint32_t)int_in(heap, "internal_free", 0),
+            .internal_min_free = (uint32_t)int_in(heap, "internal_min_free", 0),
+            .internal_largest = (uint32_t)int_in(heap, "internal_largest", 0),
+            .psram_free = (uint32_t)int_in(heap, "psram_free", 0),
+            .psram_min_free = (uint32_t)int_in(heap, "psram_min_free", 0),
+            .lv_objects = int_in(data, "lv_objects", -1),
+            .rssi = int_in(data, "rssi", 0),
+            .stack_free = int_in(data, "httpd_stack_free", -1),
+            .reset_reason = -1,
+        };
+        const char *reason = str_in(data, "reset_reason");
+        CHECK(reason != NULL);
+        for (int r = 0; r < 64 && d.reset_reason < 0; r++) {
+            if (strcmp(hub_reset_reason_name(r), reason) == 0) d.reset_reason = r;
+        }
+        CHECK(d.reset_reason >= 0);  // a reason the board names
+        reset();
+        hello(5);
+        hub_session_send_diag(&d);
+        run();
+        return last_got(5);
+    }
+    CHECK(!"a board message type with no builder here: add it");
+    return NULL;
+}
+
+static void test_board_fixtures(void)
+{
+    static const char *const TYPES[] = {"welcome", "paired", "error", "action", "diag", "screen"};
+    enum { N_TYPES = sizeof(TYPES) / sizeof(TYPES[0]) };
+    int seen[N_TYPES] = {0}, files = 0;
+    DIR *root = opendir(BOARD_FIXTURES);
+    CHECK(root != NULL);
+    struct dirent *e;
+    while ((e = readdir(root)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        int t = -1;
+        for (int i = 0; i < N_TYPES; i++) {
+            if (strcmp(e->d_name, TYPES[i]) == 0) t = i;
+        }
+        if (t < 0) fprintf(stderr, "board fixture folder %s: a type the board does not send\n", e->d_name);
+        CHECK(t >= 0);
+        char dir[64];
+        snprintf(dir, sizeof(dir), BOARD_FIXTURES "/%s", TYPES[t]);
+        DIR *d = opendir(dir);
+        CHECK(d != NULL);
+        struct dirent *f;
+        while ((f = readdir(d)) != NULL) {
+            size_t len = strlen(f->d_name);
+            if (len < 6 || strcmp(f->d_name + len - 5, ".json") != 0) continue;
+            char path[sizeof(dir) + sizeof(f->d_name) + 1];
+            snprintf(path, sizeof(path), "%s/%s", dir, f->d_name);
+            cJSON *want = read_json(path);
+            CHECK(strcmp(str_in(want, "type") ? str_in(want, "type") : "", TYPES[t]) == 0);
+            const cJSON *got = board_built(TYPES[t], cJSON_GetObjectItemCaseSensitive(want, "data"));
+            if (!cJSON_Compare(got, want, true)) {
+                char *g = cJSON_PrintUnformatted(got);
+                fprintf(stderr, "%s: the board builds %s\n", path, g);
+                free(g);
+            }
+            CHECK(cJSON_Compare(got, want, true));
+            cJSON_Delete(want);
+            seen[t]++;
+            files++;
+        }
+        closedir(d);
+    }
+    closedir(root);
+    for (int i = 0; i < N_TYPES; i++) CHECK(seen[i] > 0);  // every message the board sends has an example
+    CHECK(files >= 15);
 }
 
 int main(void)
@@ -617,11 +909,16 @@ int main(void)
     test_frame_limits();
     test_images_and_staying_online();
     test_pairing();
+    test_forgetting_ends_the_session_even_unsaved();
     test_pairing_requires_tls_and_does_not_leak_to_recycled_socket();
     test_queued_send_revalidates_credentials();
     test_pairing_again_signs_out_the_computer_it_pushes_off();
     test_request_tokens_pause_their_own_sender();
     test_diag_once_a_minute();
+    test_the_companion_is_told_when_the_screen_goes_dark();
+    test_a_companion_signing_in_to_a_dark_board_is_told_in_welcome();
+    test_the_screen_going_dark_during_a_sign_in_is_in_its_welcome();
+    test_board_fixtures();
     reset();  // frees what the last test left queued or received
     printf("session tests passed (%d checks)\n", checks);
     return 0;

@@ -1,15 +1,6 @@
 // Simulator stand-in for the board's optional hardware (board_caps.h), scripted with
-// environment variables:
-//
-//   BUREAU_CAPS=7|all        7 (default): the ESP32-S3-Touch-LCD-7: microSD only, no clock
-//                            chip, backlight on/off. all: every optional cap (backlight level,
-//                            RTC, speaker, microphones, battery, microSD), to exercise the UI
-//                            that hides behind them
-//   BUREAU_MIC=1200          the microphone's peak level (0-32767; default 900)
-//   BUREAU_RTC=off           the clock chip doesn't answer; BUREAU_RTC=+3 runs 3 s ahead
-//   BUREAU_SD=0              no card in the slot
-//   BUREAU_WAV=out.wav       each sound played is also written there (16-bit mono WAV)
-//   BUREAU_BATTERY           read by board_power_get in sim.c (as before)
+// environment variables (BUREAU_CAPS, BUREAU_MIC, BUREAU_RTC, BUREAU_SD, BUREAU_WAV; listed at
+// the top of scenarios.txt).
 //
 // The backlight level is printed and kept: sim.c dims the image by it (sim_backlight_pct).
 #include <stdio.h>

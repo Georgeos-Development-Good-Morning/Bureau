@@ -18,8 +18,11 @@
 #include "hub_session.h"
 #include "net.h"
 #include "shopping.h"
+#include "ui_actions.h"
 #include "ui_internal.h"
+#include "ui_transit_view.h"
 #include "ui_layout.h"
+#include "ui_light_view.h"
 
 enum { T_CLOCK, T_WEATHER, T_MUSIC, T_CONNECT, T_SYSTEM, T_CLAUDE, T_AGENDA, T_TRANSIT, T_LIGHTS, T_SHOPPING, T_COUNT };
 
@@ -70,6 +73,7 @@ static ui_metric_t s_ag_num;
 // transit
 static lv_obj_t *s_tr_glyph, *s_tr_chip, *s_tr_route, *s_tr_dest, *s_tr_then;
 static ui_metric_t s_tr_min;
+static int s_tr_old;  // minutes the times shown are out of date by, 0 while they are fresh
 // lights
 #define HOME_LIGHTS 4
 static lv_obj_t *s_li_caption, *s_li_chip[HOME_LIGHTS], *s_li_name[HOME_LIGHTS];
@@ -121,7 +125,7 @@ static void focus_stop_ok(void *user)
 // Also from the moon button: during a session, do not disturb is the session's.
 static void focus_open(void)
 {
-    if (g_ui.focus_on) {
+    if (ui_focus_active()) {
         char left[40];
         ui_focus_text(left, sizeof(left), false);
         ui_dialog("Stop focusing?", left, "Stop",
@@ -283,18 +287,18 @@ static void weather_place(void)
 // ---- music ----------------------------------------------------------------------------------
 static void media_cb(lv_event_t *e)
 {
-    hub_session_send_action("media", (const char *)lv_event_get_user_data(e));
+    ui_actions_send(UI_ACT_MEDIA, (const char *)lv_event_get_user_data(e));
 }
 
 static void music_build(lv_obj_t *t, ui_pal_t p)
 {
-    s_art_ph = ui_rect(t, 0, 0, UI_THUMB, UI_THUMB, p.track, 16);
+    s_art_ph = ui_rect(t, 0, 0, UI_THUMB, UI_THUMB, p.track, UI_R_THUMB);
     s_art_ph_icon = ui_label(s_art_ph, FT.icon, p.hi, LV_SYMBOL_AUDIO);
     lv_obj_center(s_art_ph_icon);
     s_art = lv_image_create(t);
     lv_obj_set_pos(s_art, 0, 0);
     lv_obj_set_size(s_art, UI_THUMB, UI_THUMB);
-    lv_obj_set_style_radius(s_art, 16, 0);
+    lv_obj_set_style_radius(s_art, UI_R_THUMB, 0);
     lv_obj_set_style_clip_corner(s_art, true, 0);
     lv_obj_add_flag(s_art, LV_OBJ_FLAG_HIDDEN);
 
@@ -506,10 +510,7 @@ static int system_slots(int which[3], float pct[3], const char *name[3])
         which[n] = 2; pct[n] = have ? s->gpu_load : -1; name[n++] = "GPU";
     } else if (g_ui.caps & CAP_STATS_DISK) {
         which[n] = 2;
-        pct[n] = have && s->disk_total_gb > 0 ? 100.0f * s->disk_used_gb / s->disk_total_gb : -1;
-        if (have && s->disk_total_gb > 0) {
-            pct[n] = pct[n] > 100.0f ? 100.0f : pct[n] >= 0.0f ? pct[n] : 0.0f;
-        }
+        pct[n] = have ? ui_disk_pct(s) : -1;
         name[n++] = "Disk";
     }
     return n;
@@ -533,7 +534,7 @@ static void system_refresh(void)
         ui_arc_set(s_ring[i], pct[i] < 0 ? 0 : (int)(pct[i] + 0.5f));
         char buf[16];
         if (pct[i] >= 0) snprintf(buf, sizeof(buf), "%d%%", (int)(pct[i] + 0.5f) > 100 ? 100 : (int)(pct[i] + 0.5f));
-        ui_value_text(s_ring_val[i], pct[i] >= 0 ? buf : NULL, TK.fill_tiles ? c : c);
+        ui_value_text(s_ring_val[i], pct[i] >= 0 ? buf : NULL, c);
         set_text(s_ring_name[i], name[i]);
         lv_obj_set_y(s_ring_val[i], top + i * step);
         lv_obj_set_y(s_ring_name[i], top + i * step + 23);
@@ -695,9 +696,14 @@ static void agenda_refresh(void)
         ui_show(s_ag_num.value, true);
         lv_obj_set_style_text_font(s_ag_num.value, FT.hero, 0);
         ui_metric_pos(&s_ag_num, -2, 16);
-        snprintf(buf, sizeof(buf), "%d", down ? down : up);
-        ui_metric_set(&s_ag_num, buf, down ? "down" : "up");
-        ui_metric_color(&s_ag_num, down ? (TK.fill_tiles ? p.fg : TK.hot) : p.fg);
+        if (!down && !up) {  // no check worked: nobody knows, which is not "0 up"
+            ui_metric_set(&s_ag_num, NULL, NULL);
+            if (TK.fill_tiles) ui_text_color(s_ag_num.value, p.fg2);  // text3 is lost on a filled tile
+        } else {
+            snprintf(buf, sizeof(buf), "%d", down ? down : up);
+            ui_metric_set(&s_ag_num, buf, down ? "down" : "up");
+            ui_metric_color(&s_ag_num, down ? (TK.fill_tiles ? p.fg : TK.hot) : p.fg);
+        }
         // A failed check is not "down" and not "answering" either.
         char sub[48];
         if (down) snprintf(sub, sizeof(sub), "%s", g_ui.sites[first_down].name);
@@ -723,24 +729,13 @@ static lv_obj_t *bus_glyph(lv_obj_t *parent, uint32_t c, uint32_t hole)
     return g;
 }
 
-static const ui_transit_dep_t *transit_next(void)
-{
-    if (!g_ui.set.on[SET_TRANSIT_BUSES]) return NULL;
-    const ui_transit_dep_t *best = NULL;
-    for (int i = 0; i < g_ui.transit.n_deps; i++) {
-        const ui_transit_dep_t *d = &g_ui.transit.deps[i];
-        if (d->n_minutes && (!best || d->minutes[0] < best->minutes[0])) best = d;
-    }
-    return best;
-}
-
 static void transit_build(lv_obj_t *t, ui_pal_t p)
 {
     s_tr_glyph = bus_glyph(t, p.hi, p.bg);
     lv_obj_set_pos(s_tr_glyph, 0, 1);
     s_tr_chip = ui_rect(t, 32, -1, 44, 26, TK.fill_tiles ? p.fg : ui_mix(p.hi, p.bg, 20), 8);
     lv_obj_set_width(s_tr_chip, LV_SIZE_CONTENT);
-    lv_obj_set_style_pad_hor(s_tr_chip, 8, 0);
+    lv_obj_set_style_pad_hor(s_tr_chip, UI_SP_S, 0);
     s_tr_route = ui_label(s_tr_chip, FT.caption, TK.fill_tiles ? p.bg : p.hi, "");
     lv_obj_center(s_tr_route);
     ui_metric_make(&s_tr_min, t, FT.hero, FT.label, p.fg);
@@ -753,26 +748,31 @@ static void transit_build(lv_obj_t *t, ui_pal_t p)
 
 static void transit_refresh(void)
 {
-    const ui_transit_dep_t *d = transit_next();
+    const ui_transit_dep_t *d = ui_transit_next(&g_ui);
     if (!d) return;
-    char buf[48];
+    ui_transit_bus_t b;
+    int age = ui_transit_age_s(&g_ui, ui_model_now());
+    ui_transit_bus(d, age, 2, &b);
+    s_tr_old = b.stale ? age / 60 : 0;
     set_text(s_tr_route, d->route);
-    lv_obj_set_style_text_font(s_tr_min.value, d->minutes[0] < 1 ? FT.metric : FT.hero, 0);
-    if (d->minutes[0] < 1) {
-        // Arriving: a word, not "<1".
-        ui_metric_set(&s_tr_min, "Now", NULL);
-        ui_metric_pos(&s_tr_min, 0, 28);
-    } else {
-        ui_metric_pos(&s_tr_min, -2, 16);
-        snprintf(buf, sizeof(buf), "%d", d->minutes[0]);
-        ui_metric_set(&s_tr_min, buf, "min");
-    }
-    ui_metric_color(&s_tr_min, d->minutes[0] <= 1 && !TK.fill_tiles ? TK.ok : s_tile[T_TRANSIT].pal.fg);
+    lv_obj_set_style_text_font(s_tr_min.value, b.unit ? FT.hero : FT.metric, 0);  // "Now" is a word
+    ui_metric_pos(&s_tr_min, b.unit ? -2 : 0, b.unit ? 16 : 28);
+    ui_metric_set(&s_tr_min, b.min, b.unit ? "min" : NULL);
+    // Out-of-date minutes go grey and the line under them says how old they are.
+    ui_pal_t *p = &s_tile[T_TRANSIT].pal;
+    ui_metric_color(&s_tr_min, b.stale                                         ? (TK.fill_tiles ? p->fg2 : TK.text3)
+                               : b.tone == UI_BUS_TONE_NOW && !TK.fill_tiles ? TK.ok
+                                                                             : p->fg);
+    ui_text_color(s_tr_then, b.stale && !TK.fill_tiles ? TK.warn : p->fg2);
     set_text(s_tr_dest, d->label);
-    if (d->n_minutes >= 3) snprintf(buf, sizeof(buf), "%s %d, %d min", "then", d->minutes[1], d->minutes[2]);
-    else if (d->n_minutes == 2) snprintf(buf, sizeof(buf), "%s %d min", "then", d->minutes[1]);
-    else buf[0] = 0;
-    set_text(s_tr_then, buf);
+    set_text(s_tr_then, b.stale ? b.old : b.then);
+}
+
+// Nothing is sent when times grow old, so the second's tick looks.
+static void transit_tick(void)
+{
+    int age = ui_transit_age_s(&g_ui, ui_model_now());
+    if ((age >= UI_TRANSIT_STALE_S ? age / 60 : 0) != s_tr_old) transit_refresh();
 }
 
 static void transit_place(void)
@@ -786,13 +786,6 @@ static void transit_place(void)
 // ---- lights ---------------------------------------------------------------------------------
 #define LI_PAD PAD_ROW2
 
-static void light_send(const ui_light_t *l, const char *what)
-{
-    char id[48];
-    snprintf(id, sizeof(id), "%s:%s", l->id, what);
-    hub_session_send_action("light", id);
-}  // only for scenes (the tap ledger handles every light)
-
 static void lights_refresh(void);
 
 static void chip_cb(lv_event_t *e)
@@ -801,15 +794,20 @@ static void chip_cb(lv_event_t *e)
     if (i >= g_ui.n_lights) return;
     ui_light_t *l = &g_ui.lights[i];
     if (l->scene) {
-        light_send(l, "run");
+        if (ui_tap(i)->state == TAP_SENT) return;  // just sent: a double tap runs it once
+        ui_lights_ask(i, TAP_RUN, -1);  // through the ledger, so the Lights page says "Sent" too
         ui_toast(l->name, TK.id[UI_ID_LIGHTS]);
         return;
     }
-    if (ui_lights_explain(l)) return;  // being looked for / not responding: say so, send nothing
+    ui_light_tap_t tap = ui_light_tap(l);
+    if (tap.what == UI_LIGHT_TAP_EXPLAIN) {  // being looked for / not responding: say so, send nothing
+        ui_lights_explain(l);
+        return;
+    }
     // State unknown with On / Off on the Lights page (an Apple switch): a toggle here would be a
     // guess, so open the page where the choice is explicit.
-    if (l->on < 0 && l->can_on_off) {
-        ui_nav_show(UI_TAB_LIGHTS, true);
+    if (tap.what == UI_LIGHT_TAP_CHOOSE) {
+        ui_nav_show(UI_TAB_LIGHTS);
         return;
     }
     // The chip keeps showing the reported state and pulses until the companion confirms the
@@ -851,10 +849,8 @@ static void lights_place(void)
 static void lights_refresh(void)
 {
     ui_pal_t p = s_tile[T_LIGHTS].pal;
-    int on = 0;
-    for (int i = 0; i < g_ui.n_lights; i++) on += !g_ui.lights[i].scene && g_ui.lights[i].on == 1;
     char buf[48];
-    snprintf(buf, sizeof(buf), "%s · %d %s", "Lights", on, "on");
+    snprintf(buf, sizeof(buf), "%s · %d %s", "Lights", ui_lights_tally(g_ui.lights, g_ui.n_lights).on, "on");
     set_text(s_li_caption, buf);
     uint32_t ident = TK.id[UI_ID_LIGHTS];
     for (int i = 0; i < HOME_LIGHTS; i++) {
@@ -862,24 +858,26 @@ static void lights_refresh(void)
         ui_show(s_li_chip[i], shown);
         if (!shown) continue;
         const ui_light_t *l = &g_ui.lights[i];
-        bool lit = !l->scene && l->on == 1;
+        ui_light_view_t v;  // the chip paints the light view: lit, unknown (fainter), not responding
+        ui_light_view(l, ui_tap(i), g_ui.online, &v);
+        bool lit = v.lit;
         uint32_t bg, fg;
         if (TK.fill_tiles) {
             bg = lit ? 0xFFFFFF : p.btn;
             fg = lit ? 0x17162A : p.fg2;
         } else if (TK.dark) {
             bg = lit ? ui_mix(ident, TK.surface, 22) : TK.surface2;
-            fg = lit ? ident : l->on < 0 && !l->scene ? TK.text3 : TK.text2;
+            fg = lit ? ident : v.unknown ? TK.text3 : TK.text2;
         } else {
             bg = lit ? ui_mix(ident, 0xFFFFFF, 18) : TK.surface2;
-            fg = lit ? ui_mix(ident, 0x000000, 80) : l->on < 0 && !l->scene ? TK.text3 : TK.text2;
+            fg = lit ? ui_mix(ident, 0x000000, 80) : v.unknown ? TK.text3 : TK.text2;
         }
         ui_press_style(s_li_chip[i], bg, TK.fill_tiles ? ui_mix(0x000000, bg, 12) : TK.press);
         ui_text_color(s_li_name[i], fg);
         set_text(s_li_name[i], l->name);
-        ui_show(s_li_mark[i], !l->scene && l->on < 0 && l->link == UI_LINK_UNREACHABLE);
+        ui_show(s_li_mark[i], v.mark);
         // Tapped but not confirmed yet: the chip breathes (or stays dimmed without animations).
-        ui_pending(s_li_chip[i], ui_taps_pending(i));
+        ui_pending(s_li_chip[i], v.pending);
     }
 }
 
@@ -958,7 +956,7 @@ static int s_status_tab = -1;
 static void status_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_status_tab >= 0) ui_nav_show(s_status_tab, true);
+    if (s_status_tab >= 0) ui_nav_show(s_status_tab);
 }
 
 // One line left of the dock: the connection, or the one thing that needs
@@ -1036,7 +1034,7 @@ static void status_refresh(void)
 static void dnd_cb(lv_event_t *e)
 {
     (void)e;
-    if (g_ui.focus_on) focus_open();  // the session holds do not disturb: offer to end it
+    if (ui_focus_active()) focus_open();  // the session holds do not disturb: offer to end it
     else ui_dnd_toggle();
 }
 
@@ -1100,7 +1098,7 @@ static void battery_refresh(void)
 // ---- layout ---------------------------------------------------------------------------------
 static bool transit_has(void)
 {
-    return ui_tab_available(UI_TAB_TRANSIT) && transit_next() != NULL;
+    return ui_tab_available(UI_TAB_TRANSIT) && ui_transit_next(&g_ui) != NULL;
 }
 
 static void layout(void)
@@ -1201,8 +1199,9 @@ static void home_event(int ev)
     case UI_EV_ACCENT: music_paint(); break;
     case UI_EV_TICK:
         clock_refresh();
-        if (g_ui.focus_on) status_refresh();  // its minutes count down (the text only changes once a minute)
+        if (ui_focus_active()) status_refresh();  // its minutes count down (the text only changes once a minute)
         if (g_ui.media.playing) music_refresh();
+        if (s_tile[T_TRANSIT].on) transit_tick();
         if (s_tile[T_CLAUDE].on) {
             // A finished turn leaves Home after 15 minutes (ui_claude_waiting), without a message.
             if (ui_claude_waiting(true) < 0) refresh_all();

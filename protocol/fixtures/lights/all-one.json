@@ -1,0 +1,36 @@
+{
+  "v": 1,
+  "type": "lights",
+  "data": {
+    "lights": [
+      {
+        "id": "desk",
+        "name": "Desk lamp",
+        "kind": "light",
+        "on": true,
+        "can_on_off": true,
+        "brightness": 70
+      }
+    ],
+    "all": [
+      {
+        "id": "desk",
+        "name": "Desk lamp",
+        "hidden": false,
+        "group": false
+      },
+      {
+        "id": "living",
+        "name": "Living room",
+        "hidden": true,
+        "group": true
+      },
+      {
+        "id": "hall",
+        "name": "Hall",
+        "hidden": true,
+        "group": false
+      }
+    ]
+  }
+}

@@ -1,0 +1,270 @@
+{
+ "moments": [
+  {
+   "all_day": 86400.0,
+   "at": [
+    2026,
+    11,
+    30,
+    0,
+    0
+   ],
+   "commute": 21600.0,
+   "in_commute": false,
+   "in_empty": true,
+   "interval": [
+    180,
+    180,
+    21600.0,
+    null
+   ]
+  },
+  {
+   "all_day": 57600.0,
+   "at": [
+    2026,
+    11,
+    30,
+    8,
+    0
+   ],
+   "commute": 16200.0,
+   "in_commute": true,
+   "in_empty": true,
+   "interval": [
+    180,
+    180,
+    16200.0,
+    null
+   ]
+  },
+  {
+   "all_day": 3600.0,
+   "at": [
+    2026,
+    11,
+    30,
+    23,
+    0
+   ],
+   "commute": 0.0,
+   "in_commute": false,
+   "in_empty": true,
+   "interval": [
+    180,
+    180,
+    180,
+    null
+   ]
+  },
+  {
+   "all_day": 2678400.0,
+   "at": [
+    2026,
+    12,
+    1,
+    0,
+    0
+   ],
+   "commute": 496800.0,
+   "in_commute": false,
+   "in_empty": true,
+   "interval": [
+    342.62068965517244,
+    662.4,
+    496800.0,
+    null
+   ]
+  },
+  {
+   "all_day": 21600.0,
+   "at": [
+    2026,
+    12,
+    31,
+    18,
+    0
+   ],
+   "commute": 1800.0,
+   "in_commute": true,
+   "in_empty": true,
+   "interval": [
+    180,
+    180,
+    1800.0,
+    null
+   ]
+  },
+  {
+   "all_day": 1529100.0,
+   "at": [
+    2026,
+    12,
+    14,
+    7,
+    15
+   ],
+   "commute": 299700.0,
+   "in_commute": true,
+   "in_empty": true,
+   "interval": [
+    206.68965517241378,
+    399.6,
+    299700.0,
+    null
+   ]
+  },
+  {
+   "all_day": 115200.0,
+   "at": [
+    2027,
+    2,
+    27,
+    16,
+    0
+   ],
+   "commute": 0.0,
+   "in_commute": false,
+   "in_empty": true,
+   "interval": [
+    180,
+    180,
+    180,
+    null
+   ]
+  },
+  {
+   "all_day": 2482200.0,
+   "at": [
+    2028,
+    2,
+    1,
+    6,
+    30
+   ],
+   "commute": 453600.0,
+   "in_commute": true,
+   "in_empty": true,
+   "interval": [
+    312.82758620689657,
+    604.8,
+    453600.0,
+    null
+   ]
+  }
+ ],
+ "windows": [
+  {
+   "days": [
+    0,
+    1,
+    2,
+    3,
+    4
+   ],
+   "end": 570,
+   "start": 390,
+   "text": "mon-fri 06:30-09:30"
+  },
+  {
+   "days": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "end": 1140,
+   "start": 420,
+   "text": "07:00-19:00"
+  },
+  {
+   "days": [
+    5,
+    6
+   ],
+   "end": 840,
+   "start": 600,
+   "text": "sat,sun 10:00-14:00"
+  },
+  {
+   "days": [
+    0,
+    4,
+    5,
+    6
+   ],
+   "end": 540,
+   "start": 480,
+   "text": "fri-mon 08:00-09:00"
+  },
+  {
+   "days": [
+    0,
+    1,
+    2,
+    3,
+    4,
+    5,
+    6
+   ],
+   "end": 1440,
+   "start": 0,
+   "text": "00:00-24:00"
+  },
+  {
+   "days": [
+    0
+   ],
+   "end": 570,
+   "start": 420,
+   "text": " MON  7:00 - 9:30 "
+  },
+  {
+   "error": true,
+   "text": ""
+  },
+  {
+   "error": true,
+   "text": "mon-fri"
+  },
+  {
+   "error": true,
+   "text": "funday 06:00-07:00"
+  },
+  {
+   "error": true,
+   "text": "09:00-08:00"
+  },
+  {
+   "error": true,
+   "text": "mon 25:00-26:00"
+  },
+  {
+   "error": true,
+   "text": "mon-fri-sun 06:00-07:00"
+  },
+  {
+   "error": true,
+   "text": "mon, 06:00-07:00"
+  },
+  {
+   "error": true,
+   "text": "06:00-07:00 extra"
+  },
+  {
+   "error": true,
+   "text": "6:0-7:00"
+  },
+  {
+   "days": [
+    1
+   ],
+   "end": 66,
+   "start": 65,
+   "text": "tue-tue 1:05-1:06"
+  }
+ ]
+}

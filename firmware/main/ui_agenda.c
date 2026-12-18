@@ -56,7 +56,12 @@ static void events_refresh(void)
         ui_text_color(s_ev[i].mon, hi ? ui_ink_on(hi) : TK.id[UI_ID_AGENDA]);
         ui_text_color(s_ev[i].day, hi ? ui_ink_on(hi) : TK.text);
         lv_label_set_text(s_ev[i].mon, mon_short(e->month));
-        lv_label_set_text_fmt(s_ev[i].day, "%d", e->day);
+        if (e->day > 0) {
+            lv_label_set_text_fmt(s_ev[i].day, "%d", e->day);
+        } else {  // sent without a date (or with one that isn't)
+            lv_label_set_text(s_ev[i].day, UI_DASH);
+            if (!hi) ui_text_color(s_ev[i].day, TK.text3);
+        }
         lv_label_set_text(s_ev[i].title, e->title);
 
         // The weekday of the leaf's date (before the clock is set the date is 1970: say how far

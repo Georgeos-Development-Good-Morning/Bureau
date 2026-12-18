@@ -82,7 +82,10 @@ void ui_enable(lv_obj_t *obj, bool enabled)
         lv_obj_remove_state(obj, LV_STATE_DISABLED);
         lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     } else {
-        lv_obj_add_state(obj, LV_STATE_DISABLED);
+        // LVGL 9.2 resets every touch in progress when an object gets this state, not only a touch
+        // on that object: a key still held would type again (a password's sixth character, as
+        // Connect goes off). So only to drop the tap on this very object.
+        if (lv_obj_has_state(obj, LV_STATE_PRESSED)) lv_obj_add_state(obj, LV_STATE_DISABLED);
         lv_obj_remove_flag(obj, LV_OBJ_FLAG_CLICKABLE);
     }
     lv_obj_set_style_opa(obj, enabled ? LV_OPA_COVER : LV_OPA_40, 0);
@@ -378,14 +381,8 @@ void ui_btn_colors(lv_obj_t *btn, uint32_t bg, uint32_t fg, uint32_t pressed)
 
 static void btn_kind(lv_obj_t *b, int kind)
 {
-    switch (kind) {
-    case UI_BTN_PRIMARY: ui_btn_colors(b, TK.accent, TK.on_accent, TK.accent_press); break;
-    case UI_BTN_SECONDARY: ui_btn_colors(b, TK.surface2, TK.text, TK.press); break;
-    default:
-        ui_btn_colors(b, TK.surface, TK.text, TK.press);
-        lv_obj_set_style_bg_opa(b, LV_OPA_TRANSP, 0);
-        break;
-    }
+    if (kind == UI_BTN_PRIMARY) ui_btn_colors(b, TK.accent, TK.on_accent, TK.accent_press);
+    else ui_btn_colors(b, TK.surface2, TK.text, TK.press);
 }
 
 lv_obj_t *ui_icon_btn(lv_obj_t *parent, const char *symbol, int size, int kind, lv_event_cb_t cb, void *user)
@@ -422,13 +419,12 @@ lv_obj_t *ui_toggle(lv_obj_t *parent, bool on)
     lv_obj_t *sw = lv_switch_create(parent);
     lv_obj_set_size(sw, 52, 30);
     lv_obj_remove_flag(sw, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_set_style_bg_color(sw, UI_HEX(TK.surface2), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(sw, UI_HEX(TK.toggle_off), LV_PART_MAIN);
     lv_obj_set_style_bg_color(sw, UI_HEX(TK.accent), LV_PART_INDICATOR | LV_STATE_CHECKED);
-    lv_obj_set_style_bg_color(sw, UI_HEX(TK.dark ? TK.text : 0xFFFFFF), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(sw, UI_HEX(TK.knob), LV_PART_KNOB);
     lv_obj_set_style_pad_all(sw, -3, LV_PART_KNOB);
     lv_obj_set_style_shadow_width(sw, 0, LV_PART_KNOB);
-    lv_obj_set_style_anim_duration(sw, ANIM ? 180 : 0, 0);
-    if (!TK.dark) lv_obj_set_style_bg_color(sw, UI_HEX(0xCDD3DC), LV_PART_MAIN);
+    lv_obj_set_style_anim_duration(sw, ANIM ? UI_DUR_TOGGLE : 0, 0);
     ui_toggle_set(sw, on);
     return sw;
 }
@@ -446,15 +442,15 @@ lv_obj_t *ui_slider(lv_obj_t *parent, uint32_t color, int min, int max)
     lv_obj_set_height(s, 8);
     lv_obj_set_ext_click_area(s, 20);                       // easy to grab
     lv_obj_remove_flag(s, LV_OBJ_FLAG_GESTURE_BUBBLE);      // dragging it must not change page
-    lv_obj_set_style_bg_color(s, UI_HEX(TK.dark ? TK.surface2 : 0xD5DAE3), LV_PART_MAIN);
+    lv_obj_set_style_bg_color(s, UI_HEX(TK.slider_off), LV_PART_MAIN);
     lv_obj_set_style_bg_opa(s, LV_OPA_COVER, LV_PART_MAIN);
     lv_obj_set_style_bg_color(s, UI_HEX(color), LV_PART_INDICATOR);
-    lv_obj_set_style_bg_color(s, UI_HEX(TK.dark ? TK.text : 0xFFFFFF), LV_PART_KNOB);
+    lv_obj_set_style_bg_color(s, UI_HEX(TK.knob), LV_PART_KNOB);
     lv_obj_set_style_pad_all(s, 8, LV_PART_KNOB);
     lv_obj_set_style_shadow_width(s, 0, LV_PART_KNOB);
     if (!TK.dark) {
         lv_obj_set_style_border_width(s, 1, LV_PART_KNOB);
-        lv_obj_set_style_border_color(s, UI_HEX(0xC5CBD5), LV_PART_KNOB);
+        lv_obj_set_style_border_color(s, UI_HEX(TK.knob_line), LV_PART_KNOB);
     }
     return s;
 }
@@ -580,22 +576,6 @@ lv_obj_t *ui_scroll_pile(lv_obj_t *parent, int gap)
     lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_style_pad_row(p, gap, 0);
     return p;
-}
-
-// ---- requests -------------------------------------------------------------------------------
-void ui_req_set(ui_req_t *r, int state, uint32_t now)
-{
-    r->state = (uint8_t)(state >= 0 && state < UI_REQ_STATES ? state : UI_REQ_NONE);
-    r->at = now;
-}
-
-bool ui_req_step(ui_req_t *r, const ui_req_rule_t rules[UI_REQ_STATES], uint32_t now)
-{
-    if (r->state >= UI_REQ_STATES) r->state = UI_REQ_NONE;
-    const ui_req_rule_t *rule = &rules[r->state];
-    if (r->state == UI_REQ_NONE || rule->ms == 0 || now - r->at < rule->ms) return false;
-    ui_req_set(r, rule->next, now);
-    return true;
 }
 
 // ---- states ---------------------------------------------------------------------------------
@@ -840,6 +820,15 @@ void ui_sheet_close(lv_obj_t *root)
     if (root && lv_obj_has_flag(root, DIALOG_FLAG)) dialog_close(root);
 }
 
+bool ui_overlay_open(void)
+{
+    lv_obj_t *top = lv_layer_top();
+    for (uint32_t i = 0; i < lv_obj_get_child_count(top); i++) {
+        if (lv_obj_has_flag(lv_obj_get_child(top, (int32_t)i), DIALOG_FLAG)) return true;
+    }
+    return false;
+}
+
 void ui_overlays_clear(void)
 {
     if (s_toast) lv_obj_delete(s_toast);
@@ -982,34 +971,6 @@ void ui_eq_run(ui_eq_t *eq, bool on)
 }
 
 // ---- weather --------------------------------------------------------------------------------
-int ui_wx_kind(int code)
-{
-    if (code < 0 || code > 99) return UI_WX_UNKNOWN;
-    if (code <= 1) return UI_WX_CLEAR;
-    if (code == 2) return UI_WX_PARTLY;
-    if (code == 3) return UI_WX_CLOUDY;
-    if (code <= 48) return UI_WX_FOG;
-    if (code <= 57) return UI_WX_DRIZZLE;
-    if (code <= 67) return UI_WX_RAIN;
-    if (code <= 77) return UI_WX_SNOW;
-    if (code <= 82) return UI_WX_RAIN;  // rain showers
-    if (code <= 86) return UI_WX_SNOW;  // snow showers
-    return UI_WX_STORM;
-}
-
-void ui_wx_temperature(char *buf, size_t n, float celsius)
-{
-    if (isfinite(celsius) && celsius > UI_WX_NONE / 2) snprintf(buf, n, "%d°", ui_degrees(celsius));
-    else snprintf(buf, n, "%s", UI_DASH);
-}
-
-const char *ui_wx_text(int kind)
-{
-    static const char *const en[8] = {"Clear", "Partly cloudy", "Cloudy", "Fog", "Drizzle", "Rain", "Snow", "Thunderstorm"};
-    if (kind < 0 || kind > 7) return UI_DASH;
-    return en[kind];
-}
-
 // Positions and sizes are designed for a 72 px box and scaled to `size`.
 static int S_(int v, int size) { return v * size / 72; }
 #define SH(x, y, w, h, c) ui_rect(box, S_(x, size), S_(y, size), S_(w, size), S_(h, size), c, UI_R_FULL)

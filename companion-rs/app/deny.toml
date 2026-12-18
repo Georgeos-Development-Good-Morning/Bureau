@@ -1,0 +1,12 @@
+# cargo-deny, advisories only, for the tray app's own workspace (see ../deny.toml and
+# .github/workflows/audit.yml). Licenses, bans and sources are not enforced yet.
+
+[graph]
+# The tray app is Windows only (Tauri's Linux tree, GTK and WebKitGTK, is never built).
+targets = ["x86_64-pc-windows-msvc", "x86_64-pc-windows-gnu"]
+all-features = true
+
+[advisories]
+unmaintained = "workspace"
+yanked = "warn"
+ignore = []

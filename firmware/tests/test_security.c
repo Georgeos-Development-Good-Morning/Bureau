@@ -1,14 +1,14 @@
 // Host tests for the security pieces: the DNS-rebinding Host check and the
 // per-peer pause after a wrong token (hub_host_allowed and hub_auth_* in
-// main/hub_proto.c), the pairing state machine and the paired-computer list
-// (main/pair.c), and the saved Wi-Fi networks (main/wifi_store.c). Built by
+// main/hub_proto.c), the pairing book (main/pair_book.c: the code on the
+// screen, who may sign in and what a failed save leaves), and the saved Wi-Fi networks (main/wifi_store.c). Built by
 // build.sh with ASan/UBSan.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 #include "hub_proto.h"
-#include "pair.h"
+#include "pair_book.h"
 #include "wifi_store.h"
 
 static int checks;
@@ -342,56 +342,268 @@ static void test_pair_code(void)
     }
 }
 
-static void test_pair_list(void)
+// The flash behind the book: what it last kept, and whether it takes the next write.
+static pair_list_t s_flash;
+static bool s_flash_fails;
+static int s_saves;
+static bool flash_save(const pair_list_t *l)
 {
-    pair_list_t l;
-    memset(&l, 0, sizeof(l));
+    s_saves++;
+    if (s_flash_fails) return false;
+    s_flash = *l;
+    return true;
+}
+
+static void book_new(pair_book_t *b)
+{
+    memset(&s_flash, 0, sizeof(s_flash));
+    s_flash_fails = false;
+    s_saves = 0;
+    pair_book_init(b, NULL, flash_save);
+}
+
+// The board restarts: the book is what the flash kept.
+static void book_restart(pair_book_t *b)
+{
+    pair_list_t saved = s_flash;
+    pair_book_init(b, &saved, flash_save);
+}
+
+// `name` types the right code. Its token is 32 bytes of `seed`.
+static pair_result_t book_pair(pair_book_t *b, const char *name, int seed, char token[PAIR_TOKEN_HEX + 1])
+{
     uint8_t raw[PAIR_TOKEN_BYTES];
-    char tok[5][PAIR_TOKEN_HEX + 1];
-    for (int k = 0; k < 5; k++) {
-        for (int i = 0; i < PAIR_TOKEN_BYTES; i++) raw[i] = (uint8_t)(k * 31 + i * 7);
-        pair_token_hex(raw, tok[k]);
-        CHECK(strlen(tok[k]) == PAIR_TOKEN_HEX);
+    memset(raw, seed, sizeof(raw));
+    CHECK(pair_book_open(b, "424242", 1000));
+    return pair_book_attempt(b, "424242", name, raw, 1001, token);
+}
+
+static const char *book_name(const pair_book_t *b, int i)
+{
+    static char names[PAIR_MAX_COMPANIONS][PAIR_NAME_LEN];
+    return i < pair_book_names(b, names, PAIR_MAX_COMPANIONS) ? names[i] : "";
+}
+
+static int book_count(const pair_book_t *b)
+{
+    char names[PAIR_MAX_COMPANIONS][PAIR_NAME_LEN];
+    return pair_book_names(b, names, PAIR_MAX_COMPANIONS);
+}
+
+typedef char token_t[PAIR_TOKEN_HEX + 1];
+
+static void test_book_pairing(void)
+{
+    pair_book_t b;
+    token_t t[6];
+    book_new(&b);
+    CHECK(pair_book_empty(&b) && !pair_book_token_ok(&b, "") && !pair_book_token_ok(&b, NULL));
+
+    // A wrong code changes nothing; the right one hands out a token that works.
+    uint8_t raw[PAIR_TOKEN_BYTES] = {0};
+    CHECK(pair_book_attempt(&b, "424242", "laptop", raw, 900, t[0]) == PAIR_CLOSED);
+    CHECK(pair_book_open(&b, "111111", 900));
+    CHECK(pair_book_attempt(&b, "424242", "laptop", raw, 900, t[0]) == PAIR_WRONG);
+    CHECK(s_saves == 0 && pair_book_epoch(&b) == 0 && pair_book_empty(&b));
+    CHECK(book_pair(&b, "laptop", 0xA0, t[0]) == PAIR_OK);
+    CHECK(strlen(t[0]) == PAIR_TOKEN_HEX && !strncmp(t[0], "a0a0", 4) && pair_book_token_ok(&b, t[0]));
+    CHECK(pair_book_epoch(&b) == 1 && !pair_book_empty(&b) && s_saves == 1);
+    CHECK(!pair_book_token_ok(&b, "") && !pair_book_token_ok(&b, NULL));  // empty slots never match
+    token_t part;
+    memcpy(part, t[0], sizeof(part));
+    part[PAIR_TOKEN_HEX - 1] = 0;
+    CHECK(!pair_book_token_ok(&b, part));  // a prefix is not the token
+
+    // The screen says who paired, until the next code is shown.
+    pair_status_t st;
+    pair_book_status(&b, 1002, &st);
+    CHECK(st.just_paired && !strcmp(st.paired_name, "laptop") && !st.active && st.code_left_s == 0 && !st.locked);
+    CHECK(pair_book_open(&b, "424242", 2000));
+    pair_book_status(&b, 2000, &st);
+    CHECK(!st.just_paired && st.active && st.code_left_s == 120);
+    pair_book_close(&b);
+    pair_book_status(&b, 2001, &st);
+    CHECK(!st.active);
+
+    // The same name again replaces its token, in memory and in the flash.
+    CHECK(book_pair(&b, "laptop", 1, t[1]) == PAIR_OK);
+    CHECK(book_count(&b) == 1 && s_flash.n == 1 && !pair_book_token_ok(&b, t[0]) && pair_book_token_ok(&b, t[1]));
+    CHECK(pair_book_epoch(&b) == 2);
+    // So does a name too long to keep whole; one without a name is "computer".
+    const char *LONG = "a-very-long-computer-name-that-goes-on-and-on";
+    CHECK(book_pair(&b, LONG, 2, t[2]) == PAIR_OK && book_pair(&b, LONG, 3, t[3]) == PAIR_OK);
+    CHECK(book_count(&b) == 2 && strlen(book_name(&b, 1)) == PAIR_NAME_LEN - 1);
+    CHECK(!pair_book_token_ok(&b, t[2]) && pair_book_token_ok(&b, t[3]));
+    CHECK(book_pair(&b, NULL, 4, t[4]) == PAIR_OK && !strcmp(book_name(&b, 2), "computer"));
+
+    // A computer beyond the maximum: the oldest goes, also after a restart.
+    CHECK(book_pair(&b, "fourth", 5, t[5]) == PAIR_OK && book_count(&b) == PAIR_MAX_COMPANIONS);
+    CHECK(book_pair(&b, "fifth", 6, t[0]) == PAIR_OK && book_count(&b) == PAIR_MAX_COMPANIONS);
+    CHECK(!pair_book_token_ok(&b, t[1]) && pair_book_token_ok(&b, t[0]) && pair_book_token_ok(&b, t[3]));
+    CHECK(!strcmp(book_name(&b, 3), "fifth"));
+    book_restart(&b);
+    CHECK(book_count(&b) == PAIR_MAX_COMPANIONS && !pair_book_token_ok(&b, t[1]) && pair_book_token_ok(&b, t[0]));
+
+    // The flash refuses the new computer: no token, nobody pushed off, no session ended.
+    uint32_t epoch = pair_book_epoch(&b);
+    token_t none;
+    s_flash_fails = true;
+    CHECK(book_pair(&b, "sixth", 7, none) == PAIR_STORAGE);
+    for (size_t i = 0; i < sizeof(none); i++) CHECK(none[i] == 0);
+    CHECK(pair_book_epoch(&b) == epoch && book_count(&b) == PAIR_MAX_COMPANIONS);
+    CHECK(pair_book_token_ok(&b, t[3]) && pair_book_token_ok(&b, t[0]));
+    pair_book_status(&b, 1002, &st);
+    CHECK(!st.just_paired);
+    // Nor does a computer pairing again lose the token it has.
+    CHECK(book_pair(&b, "fifth", 8, none) == PAIR_STORAGE && pair_book_token_ok(&b, t[0]));
+}
+
+static void test_book_forget(void)
+{
+    pair_book_t b;
+    token_t a, c, d;
+    book_new(&b);
+    CHECK(book_pair(&b, "a", 1, a) == PAIR_OK && book_pair(&b, "c", 2, c) == PAIR_OK);
+    uint32_t epoch = pair_book_epoch(&b);
+    CHECK(!pair_book_forget(&b, "nobody") && pair_book_epoch(&b) == epoch && s_saves == 2);
+
+    // The flash refuses: the computer is denied at once all the same, and stays listed.
+    s_flash_fails = true;
+    CHECK(!pair_book_forget(&b, "a"));
+    CHECK(!pair_book_token_ok(&b, a) && pair_book_token_ok(&b, c) && pair_book_epoch(&b) == epoch + 1);
+    CHECK(book_count(&b) == 2 && !strcmp(book_name(&b, 0), "a") && s_flash.n == 2);
+    // Again, still refused: who may sign in has not changed a second time.
+    CHECK(!pair_book_forget(&b, "a") && pair_book_epoch(&b) == epoch + 1);
+    // Again, and it works: gone for good.
+    s_flash_fails = false;
+    CHECK(pair_book_forget(&b, "a") && pair_book_epoch(&b) == epoch + 1);
+    CHECK(book_count(&b) == 1 && s_flash.n == 1 && !strcmp(book_name(&b, 0), "c") && pair_book_token_ok(&b, c));
+    // Nothing of the forgotten token is left behind, in memory or in the flash.
+    for (size_t i = 0; i < sizeof(s_flash.c[1]); i++) {
+        CHECK(((const char *)&s_flash.c[1])[i] == 0 && ((const char *)&b.list.c[1])[i] == 0);
     }
-    CHECK(!pair_list_match(&l, tok[0]));
-    CHECK(!pair_list_match(&l, ""));
-    pair_list_add(&l, "laptop", tok[0]);
-    CHECK(l.n == 1 && pair_list_match(&l, tok[0]));
-    CHECK(!pair_list_match(&l, tok[1]));
-    CHECK(!pair_list_match(&l, ""));       // empty slots never match
-    CHECK(!pair_list_match(&l, NULL));
-    char partial[PAIR_TOKEN_HEX + 1];
-    memcpy(partial, tok[0], PAIR_TOKEN_HEX);
-    partial[PAIR_TOKEN_HEX - 1] = 0;
-    CHECK(!pair_list_match(&l, partial));  // a prefix is not the token
-    // The same name again replaces its token.
-    pair_list_add(&l, "laptop", tok[1]);
-    CHECK(l.n == 1 && !pair_list_match(&l, tok[0]) && pair_list_match(&l, tok[1]));
-    pair_list_add(&l, "desktop", tok[2]);
-    pair_list_add(&l, NULL, tok[3]);
-    CHECK(l.n == 3 && !strcmp(l.c[2].name, "computer"));
-    pair_list_add(&l, "work", tok[4]);
-    CHECK(l.n == 4);
-    pair_list_add(&l, "fifth", tok[0]);  // full: the oldest (laptop) goes
-    CHECK(l.n == PAIR_MAX_COMPANIONS && !pair_list_match(&l, tok[1]) && pair_list_match(&l, tok[0]));
-    CHECK(!strcmp(l.c[0].name, "desktop"));
-    CHECK(pair_list_valid(&l));
-    CHECK(pair_list_remove(&l, 0) && l.n == 3 && !pair_list_match(&l, tok[2]));
-    CHECK(!pair_list_remove(&l, 3) && !pair_list_remove(&l, -1));
-    // Long names are cut, still terminated.
-    pair_list_add(&l, "a-very-long-computer-name-that-goes-on-and-on", tok[2]);
-    CHECK(strlen(l.c[l.n - 1].name) == PAIR_NAME_LEN - 1);
-    // Corrupt lists from flash are refused.
-    pair_list_t bad = l;
+
+    // A computer pairs while a removal is still unsaved: its save is also the removal's. The
+    // forgotten one must not come back with it, now or after a restart.
+    CHECK(book_pair(&b, "a", 1, a) == PAIR_OK);
+    s_flash_fails = true;
+    CHECK(!pair_book_forget(&b, "c") && !pair_book_token_ok(&b, c));
+    CHECK(book_pair(&b, "d", 3, d) == PAIR_STORAGE);  // and a failed pairing doesn't bring it back
+    CHECK(!pair_book_token_ok(&b, c) && pair_book_token_ok(&b, a));
+    s_flash_fails = false;
+    CHECK(book_pair(&b, "d", 3, d) == PAIR_OK);
+    CHECK(book_count(&b) == 2 && !pair_book_token_ok(&b, c) && pair_book_token_ok(&b, a) && pair_book_token_ok(&b, d));
+    book_restart(&b);
+    CHECK(book_count(&b) == 2 && !pair_book_token_ok(&b, c) && pair_book_token_ok(&b, a) && pair_book_token_ok(&b, d));
+    // The forgotten computer itself pairs again under its name, its removal still unsaved.
+    s_flash_fails = true;
+    CHECK(!pair_book_forget(&b, "d"));
+    s_flash_fails = false;
+    CHECK(book_pair(&b, "d", 4, c) == PAIR_OK && book_count(&b) == 2);
+    CHECK(pair_book_token_ok(&b, c) && !pair_book_token_ok(&b, d));
+}
+
+// A removal the flash refused is undone by a restart, so it is written again without anyone
+// asking: after 2 s, then less and less often, and at once before a restart.
+static void test_book_retry(void)
+{
+    pair_book_t b;
+    token_t a, c;
+    book_new(&b);
+    CHECK(pair_book_retry(&b, 0) == -1 && pair_book_flush(&b) && s_saves == 0);  // nothing to save
+    CHECK(book_pair(&b, "a", 1, a) == PAIR_OK && book_pair(&b, "c", 2, c) == PAIR_OK);
+    CHECK(pair_book_retry(&b, 0) == -1 && s_saves == 2);
+
+    uint32_t t = UINT32_MAX - 3000;  // the clock wraps while it waits
+    s_flash_fails = true;
+    CHECK(!pair_book_forget(&b, "a") && s_saves == 3);
+    CHECK(pair_book_retry(&b, t) == 2000 && s_saves == 3);
+    CHECK(pair_book_retry(&b, t + 500) == 1500 && s_saves == 3);  // not due: not written
+    static const int WAITS[] = {4000, 8000, 16000, 32000, 60000, 60000};
+    t += 2000;
+    for (int i = 0; i < 6; i++) {
+        CHECK(pair_book_retry(&b, t) == WAITS[i] && s_saves == 4 + i);
+        t += (uint32_t)WAITS[i];
+    }
+    uint32_t epoch = pair_book_epoch(&b);
+    s_flash_fails = false;
+    CHECK(pair_book_retry(&b, t) == -1 && s_saves == 10);
+    CHECK(book_count(&b) == 1 && s_flash.n == 1 && pair_book_epoch(&b) == epoch);
+    book_restart(&b);
+    CHECK(!pair_book_token_ok(&b, a) && pair_book_token_ok(&b, c));
+
+    // The next one starts from 2 s again. A restart doesn't wait for it.
+    s_flash_fails = true;
+    CHECK(!pair_book_forget_all(&b) && pair_book_retry(&b, t) == 2000);
+    CHECK(!pair_book_flush(&b) && s_flash.n == 1);
+    s_flash_fails = false;
+    CHECK(pair_book_flush(&b) && s_flash.n == 0 && pair_book_retry(&b, t) == -1);
+    book_restart(&b);
+    CHECK(pair_book_empty(&b));
+
+    // A pairing's save is also the removal's: nothing is left to try.
+    CHECK(book_pair(&b, "a", 1, a) == PAIR_OK);
+    s_flash_fails = true;
+    CHECK(!pair_book_forget(&b, "a") && pair_book_retry(&b, t) == 2000);
+    CHECK(book_pair(&b, "c", 2, c) == PAIR_STORAGE);  // a refused pairing is not tried again
+    s_flash_fails = false;
+    CHECK(book_pair(&b, "c", 2, c) == PAIR_OK);
+    int before = s_saves;
+    CHECK(pair_book_retry(&b, t + 5000) == -1 && s_saves == before && s_flash.n == 1);
+}
+
+static void test_book_forget_all(void)
+{
+    pair_book_t b;
+    token_t a, c;
+    book_new(&b);
+    CHECK(pair_book_forget_all(&b) && pair_book_epoch(&b) == 0);  // nobody to forget
+    CHECK(book_pair(&b, "a", 1, a) == PAIR_OK && book_pair(&b, "c", 2, c) == PAIR_OK);
+    uint32_t epoch = pair_book_epoch(&b);
+    CHECK(pair_book_open(&b, "424242", 5000));
+
+    // The flash refuses: all denied at once, the code on the screen gone, and it can be retried.
+    s_flash_fails = true;
+    CHECK(!pair_book_forget_all(&b));
+    CHECK(!pair_book_token_ok(&b, a) && !pair_book_token_ok(&b, c) && pair_book_empty(&b));
+    CHECK(pair_book_epoch(&b) == epoch + 1 && book_count(&b) == 2 && s_flash.n == 2);
+    uint8_t raw[PAIR_TOKEN_BYTES] = {0};
+    token_t none;
+    CHECK(pair_book_attempt(&b, "424242", "x", raw, 5001, none) == PAIR_CLOSED);
+    s_flash_fails = false;
+    CHECK(pair_book_forget_all(&b) && pair_book_epoch(&b) == epoch + 1 && book_count(&b) == 0 && s_flash.n == 0);
+    for (size_t i = 0; i < sizeof(b.list); i++) CHECK(((const char *)&b.list)[i] == 0);
+    book_restart(&b);
+    CHECK(pair_book_empty(&b) && !pair_book_token_ok(&b, a));
+}
+
+// Lists read back from flash: a corrupt one counts as no list at all.
+static void test_book_saved_list(void)
+{
+    pair_book_t b;
+    token_t t;
+    book_new(&b);
+    for (int i = 0; i < 3; i++) {
+        char name[2] = {(char)('a' + i), 0};
+        CHECK(book_pair(&b, name, 0x3C + i, t) == PAIR_OK);
+    }
+    const pair_list_t good = s_flash;
+    CHECK(pair_list_valid(&good) && !pair_list_valid(NULL));
+    pair_list_t bad = good;
     bad.n = 9;
     CHECK(!pair_list_valid(&bad));
-    bad = l;
+    pair_book_init(&b, &bad, flash_save);
+    CHECK(pair_book_empty(&b) && book_count(&b) == 0);
+    bad = good;
+    bad.n = -1;
+    CHECK(!pair_list_valid(&bad));
+    bad = good;
     bad.c[0].token[3] = 'G';
     CHECK(!pair_list_valid(&bad));
-    bad = l;
+    bad = good;
     memset(bad.c[0].name, 'x', sizeof(bad.c[0].name));
     CHECK(!pair_list_valid(&bad));
-    bad = l;
+    bad = good;
     bad.c[1].token[PAIR_TOKEN_HEX] = 'a';
     CHECK(!pair_list_valid(&bad));
 }
@@ -449,6 +661,11 @@ static void test_wifi(void)
     CHECK(wifi_auth_for_join("1234567890123", WIFI_MIN_WPA2, true, WIFI_MIN_WPA3, true, true, &pmf) == WIFI_MIN_WPA3 && pmf);
     CHECK(wifi_auth_for_join("1234567890123", WIFI_MIN_WPA3, true, WIFI_MIN_WPA2, false, true, &pmf) == WIFI_MIN_WPA3 && pmf);
     CHECK(wifi_auth_for_join("", WIFI_MIN_OPEN, false, WIFI_MIN_OPEN, false, false, &pmf) == WIFI_MIN_OPEN && !pmf);
+
+    // A hidden network: no scan saw it, so the password alone says how strong it must be.
+    CHECK(wifi_auth_for_join("password9", WIFI_MIN_OPEN, false, WIFI_MIN_OPEN, false, false, &pmf) == WIFI_MIN_WPA2 && !pmf);
+    // No password typed: the saved one, so a secured network is never joined, or saved again, as open.
+    CHECK(wifi_join_uses_saved(NULL) && wifi_join_uses_saved("") && !wifi_join_uses_saved("password9"));
 
     CHECK(l.n == 3 && wifi_list_find(&l, "Office") == 1);
     CHECK(wifi_list_put(&l, "Home", "newpassword"));  // update, no duplicate
@@ -584,7 +801,11 @@ int main(void)
     test_session();
     test_pair_sm();
     test_pair_code();
-    test_pair_list();
+    test_book_pairing();
+    test_book_forget();
+    test_book_forget_all();
+    test_book_retry();
+    test_book_saved_list();
     test_wifi();
     test_version();
     printf("security tests: %d checks passed\n", checks);

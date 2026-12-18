@@ -1,0 +1,20 @@
+{
+  "v": 1,
+  "type": "github",
+  "data": {
+    "user": "octocat",
+    "repos": [
+      {
+        "id": "r0",
+        "name": "bureau"
+      },
+      {
+        "id": "r1",
+        "name": "private-repo"
+      }
+    ],
+    "minutes": {
+      "github": {}
+    }
+  }
+}

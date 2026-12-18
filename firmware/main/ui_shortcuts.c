@@ -3,41 +3,44 @@
 //
 // A key has a lip along its bottom edge; pressing it sinks the key onto its lip.
 // After a tap the key says "Sending…" for a moment and then "Sent". A companion that
-// sends `action_result` answers within RESULT_WAIT_MS: the key then says "Started"
-// (the app or command was launched; the board never claims it finished) or
+// sends `action_result` answers within the action ledger's wait (ui_actions.c): the key then
+// says "Started" (the app or command was launched; the board never claims it finished) or
 // "Failed · reason". Older companions never answer, so the key just says "Sent".
 // With the computer away the tap sends nothing and the key says so.
+//
+// A key that mutes the microphone (`shows_mic`) says what Windows has it as, whoever changed it:
+// "Muted" with a red lip, or a quiet "Live"; nothing while that is unknown.
+//
+// What became of a tap is the action ledger's (ui_actions.h), found by the key's shortcut id;
+// the page only draws it.
 #include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
-#include "hub_session.h"
+#include "ui_actions.h"
 #include "ui_internal.h"
 
 #define LIP       5     // the key's bottom edge, px
 
-// What the key's chip says (ui_req_t): "Sending…" (350 ms, the message is gone by then: this
-// is only for the eye), "Sent" (1.6 s), "Not sent" (offline, 2.4 s), "Started" (1.8 s),
-// "Failed · reason" (4.5 s: long enough to read).
-static const ui_req_rule_t FEEDBACK[UI_REQ_STATES] = {
-    [UI_REQ_PENDING] = {350, UI_REQ_SENT},       [UI_REQ_SENT] = {1600, UI_REQ_NONE},
-    [UI_REQ_OFFLINE] = {2400, UI_REQ_NONE},      [UI_REQ_CONFIRMED] = {1800, UI_REQ_NONE},
-    [UI_REQ_FAILED] = {4500, UI_REQ_NONE},
-};
-// How long an action_result may take: later answers are ignored (the key already said "Sent").
-static const ui_req_rule_t WAIT[UI_REQ_STATES] = {[UI_REQ_PENDING] = {5000, UI_REQ_NONE}};
+// While its action is pending the key's chip says "Sending…" for SENDING_MS (the message is
+// gone by then: this is only for the eye), then "Sent" until SENT_MS after the tap, then
+// nothing while an answer may still come. The ledger keeps "Started" 1.8 s, "Failed · reason"
+// 4.5 s (long enough to read) and "Not sent" (offline) 2.4 s.
+#define SENDING_MS 350
+#define SENT_MS    (SENDING_MS + 1600)
+
+// What a key's chip shows.
+enum { LOOK_NONE, LOOK_SENDING, LOOK_SENT, LOOK_STARTED, LOOK_FAILED, LOOK_UNSENT, LOOK_MUTED, LOOK_LIVE };
 
 typedef struct {
     lv_obj_t *key, *badge, *glyph, *label;
     ui_chip_t chip;
     int glyph_id;  // what `glyph` shows: a UI_GLYPH_* or -1 for a letter
     uint32_t color;
-    ui_req_t fb;    // what the chip says
-    ui_req_t wait;  // pending while an action_result may still come
-    char reason[UI_ACT_ERROR_LEN];  // why it failed, from the companion
-} key_t;
+    int look;      // LOOK_* the chip was last drawn with
+} shortcut_key_t;
 
-static key_t s_key[UI_MAX_SHORTCUTS];
+static shortcut_key_t s_key[UI_MAX_SHORTCUTS];
 static int s_built;  // keys built so far (a pool reused by every update)
 static int s_layout_n = -1;
 static lv_obj_t *s_body, *s_empty, *s_status;
@@ -46,6 +49,7 @@ static lv_timer_t *s_timer;
 // Known shortcuts get a drawn icon; the rest a monogram.
 static int glyph_for(const ui_shortcut_t *sc)
 {
+    if (sc->shows_mic) return UI_GLYPH_MIC;
     static const struct {
         const char *word;
         int glyph;
@@ -67,47 +71,80 @@ static int glyph_for(const ui_shortcut_t *sc)
 }
 
 // ---- feedback -------------------------------------------------------------------------------
-static void key_feedback(key_t *k)
+// What key i's chip shows now, from the ledger's entry for its shortcut.
+static int idle_look(int i)
 {
-    int fb = k->fb.state;
-    ui_show(k->chip.obj, fb != UI_REQ_NONE);
+    if (!g_ui.shortcuts[i].shows_mic) return LOOK_NONE;
+    return g_ui.mic == UI_MIC_MUTED ? LOOK_MUTED : g_ui.mic == UI_MIC_LIVE ? LOOK_LIVE : LOOK_NONE;
+}
+
+static int look_of(int i, const char **reason)
+{
+    const ui_act_t *a = ui_actions_find(UI_ACT_SHORTCUT, g_ui.shortcuts[i].id);
+    *reason = a->reason;
+    switch (a->state) {
+    case ACT_PENDING: {
+        uint32_t t = ui_model_now() - a->sent;
+        return t < SENDING_MS ? LOOK_SENDING : t < SENT_MS ? LOOK_SENT : idle_look(i);
+    }
+    case ACT_DONE:  // the microphone's state says more than "Started"
+        return idle_look(i) != LOOK_NONE ? idle_look(i) : LOOK_STARTED;
+    case ACT_REFUSED: return LOOK_FAILED;
+    case ACT_UNSENT: return LOOK_UNSENT;
+    default: return idle_look(i);  // nothing asked, or no answer in time (the key already said "Sent")
+    }
+}
+
+static void key_feedback(int i)
+{
+    shortcut_key_t *k = &s_key[i];
+    const char *reason;
+    int look = look_of(i, &reason);
+    k->look = look;
+    ui_show(k->chip.obj, look != LOOK_NONE);
     // The chip in the key's corner: a breathing dot while sending, then what became of it.
     // "Sent" only says the message left; "Started" is the companion's word that it launched.
-    bool bad = fb == UI_REQ_OFFLINE || fb == UI_REQ_FAILED;
-    bool good = fb == UI_REQ_SENT || fb == UI_REQ_CONFIRMED;
-    uint32_t c = bad ? TK.hot : good ? TK.ok : TK.accent;
+    bool bad = look == LOOK_UNSENT || look == LOOK_FAILED;
+    bool good = look == LOOK_SENT || look == LOOK_STARTED;
+    bool muted = look == LOOK_MUTED, live = look == LOOK_LIVE;
+    uint32_t c = bad || muted ? TK.hot : good || live ? TK.ok : TK.accent;
     char text[96];
-    const char *why = ui_reason_text(k->reason);
-    if (fb == UI_REQ_FAILED && why[0]) snprintf(text, sizeof(text), "%s · %s", "Failed", why);
-    else snprintf(text, sizeof(text), "%s", fb == UI_REQ_PENDING     ? "Sending…"
-                                            : fb == UI_REQ_SENT      ? "Sent"
-                                            : fb == UI_REQ_CONFIRMED ? "Started"
-                                            : fb == UI_REQ_FAILED    ? "Failed"
-                                                                     : "Not sent");
-    ui_chip_set(&k->chip, c, text, fb == UI_REQ_PENDING ? TK.text : c);
-    ui_pulse(k->chip.dot, fb == UI_REQ_PENDING, 300);
+    const char *why = ui_reason_text(reason);
+    if (look == LOOK_FAILED && why[0]) snprintf(text, sizeof(text), "%s · %s", "Failed", why);
+    else snprintf(text, sizeof(text), "%s", look == LOOK_SENDING   ? "Sending…"
+                                            : look == LOOK_SENT    ? "Sent"
+                                            : look == LOOK_STARTED ? "Started"
+                                            : look == LOOK_FAILED  ? "Failed"
+                                            : look == LOOK_MUTED   ? "Muted"
+                                            : look == LOOK_LIVE    ? "Live"
+                                                                   : "Not sent");
+    ui_chip_set(&k->chip, c, text, look == LOOK_SENDING ? TK.text : live ? TK.text2 : c);
+    ui_pulse(k->chip.dot, look == LOOK_SENDING, 300);
     // As wide as the text, but never wider than the key (a long reason ends in "...").
     int tw = (int)lv_text_get_width(text, strlen(text), FT.caption, 0) + 1;
     int max_w = (int)lv_obj_get_style_width(k->key, 0) - 24 - 2 * 10 - 8 - 6;
     lv_obj_set_width(k->chip.text, tw < max_w ? tw : max_w > 40 ? max_w : 40);
     // Sent / started: the key's lip turns green for a moment; not sent or failed: red.
     lv_obj_set_style_border_color(k->key, UI_HEX(good ? TK.ok
-                                                 : bad                             ? TK.hot
+                                                 : bad || muted                    ? TK.hot
                                                  : ui_mix(k->color, TK.surface, TK.dark ? 30 : 45)),
                                   0);
 }
 
+// Redraws the keys whose chip should change; true while the ledger still has a shortcut whose
+// chip may change by itself.
+static bool keys_feedback(void)
+{
+    for (int i = 0; i < s_built && i < g_ui.n_shortcuts; i++) {
+        const char *reason;
+        if (look_of(i, &reason) != s_key[i].look) key_feedback(i);
+    }
+    return ui_actions_busy(UI_ACT_SHORTCUT);
+}
+
 static void timer_cb(lv_timer_t *t)
 {
-    uint32_t now = lv_tick_get();
-    bool busy = false;
-    for (int i = 0; i < s_built; i++) {
-        key_t *k = &s_key[i];
-        ui_req_step(&k->wait, WAIT, now);
-        if (ui_req_step(&k->fb, FEEDBACK, now)) key_feedback(k);
-        busy |= ui_req_busy(&k->fb) || ui_req_busy(&k->wait);
-    }
-    if (!busy) lv_timer_pause(t);
+    if (!keys_feedback()) lv_timer_pause(t);
 }
 
 static void key_cb(lv_event_t *e)
@@ -116,42 +153,24 @@ static void key_cb(lv_event_t *e)
     if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;  // a swipe across the keys is not a tap
     int i = (int)(intptr_t)lv_event_get_user_data(e);
     if (i >= g_ui.n_shortcuts) return;
-    key_t *k = &s_key[i];
-    k->reason[0] = 0;
-    uint32_t now = lv_tick_get();
-    if (g_ui.online) {
-        hub_session_send_action("shortcut", g_ui.shortcuts[i].id);
-        ui_req_set(&k->fb, UI_REQ_PENDING, now);
-        ui_req_set(&k->wait, UI_REQ_PENDING, now);
-    } else {
-        ui_req_set(&k->fb, UI_REQ_OFFLINE, now);
-        ui_req_set(&k->wait, UI_REQ_NONE, now);
-    }
-    key_feedback(k);
+    ui_actions_send(UI_ACT_SHORTCUT, g_ui.shortcuts[i].id);  // with the computer away: "Not sent"
+    key_feedback(i);
     if (s_timer) lv_timer_resume(s_timer);
 }
 
 // The companion's answer for a shortcut: shown on the key that sent it, if it came in time.
 static void on_result(void)
 {
-    const ui_action_result_t *r = &g_ui.result;
-    if (r->kind != UI_ACT_SHORTCUT) return;
-    for (int i = 0; i < s_built && i < g_ui.n_shortcuts; i++) {
-        key_t *k = &s_key[i];
-        if (!ui_req_busy(&k->wait) || strcmp(g_ui.shortcuts[i].id, r->id) != 0) continue;
-        uint32_t now = lv_tick_get();
-        ui_req_set(&k->wait, UI_REQ_NONE, now);
-        ui_req_set(&k->fb, r->ok ? UI_REQ_CONFIRMED : UI_REQ_FAILED, now);
-        snprintf(k->reason, sizeof(k->reason), "%s", r->ok ? "" : r->error);
-        key_feedback(k);
-        if (s_timer) lv_timer_resume(s_timer);
-    }
+    const ui_act_t *a = ui_actions_answer();
+    if (!a || a->kind != UI_ACT_SHORTCUT) return;
+    keys_feedback();
+    if (s_timer) lv_timer_resume(s_timer);
 }
 
 // ---- keys -----------------------------------------------------------------------------------
-static key_t *key_get(int i)
+static shortcut_key_t *key_get(int i)
 {
-    key_t *k = &s_key[i];
+    shortcut_key_t *k = &s_key[i];
     if (i < s_built) return k;
     s_built = i + 1;
     memset(k, 0, sizeof(*k));
@@ -187,7 +206,7 @@ static void layout(int n)
     int area_h = rows == 1 ? (n == 1 ? 260 : UI_BODY_H - 40) : UI_BODY_H;
     int y0 = (UI_BODY_H - area_h) / 2;
     for (int i = 0; i < n; i++) {
-        key_t *k = key_get(i);
+        shortcut_key_t *k = key_get(i);
         ui_cell_t c = ui_grid_cell(n, i, UI_BODY_W, area_h, UI_GAP);
         if (n == 1) c.w = 360, c.x = (UI_BODY_W - c.w) / 2;
         int w = c.w, h = c.h;
@@ -204,7 +223,7 @@ static void layout(int n)
 static void key_show(int i)
 {
     static const int IDS[] = {UI_ID_WEATHER, UI_ID_MUSIC, UI_ID_TRANSIT, UI_ID_LIGHTS, UI_ID_AGENDA, UI_ID_SHOPPING};
-    key_t *k = &s_key[i];
+    shortcut_key_t *k = &s_key[i];
     const ui_shortcut_t *sc = &g_ui.shortcuts[i];
     uint32_t color = TK.id[IDS[i % 6]];
     k->color = color;
@@ -246,7 +265,7 @@ static void key_show(int i)
     int total = bs + 12 + lines * lh;
     lv_obj_align(k->badge, LV_ALIGN_CENTER, 0, -total / 2 + bs / 2);
     lv_obj_align(k->label, LV_ALIGN_CENTER, 0, total / 2 - lines * lh / 2);
-    key_feedback(k);
+    key_feedback(i);
 }
 
 static void status_refresh(void)
@@ -280,6 +299,8 @@ static void build(lv_obj_t *body)
     s_timer = lv_timer_create(timer_cb, 100, NULL);
     lv_timer_pause(s_timer);
     refresh();
+    // A rebuild (a theme change) draws what the ledger still holds for each key; keep it moving.
+    if (ui_actions_busy(UI_ACT_SHORTCUT)) lv_timer_resume(s_timer);
 }
 
 static void event(int ev)

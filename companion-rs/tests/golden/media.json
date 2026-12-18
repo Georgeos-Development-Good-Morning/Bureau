@@ -1,0 +1,141 @@
+[
+ {
+  "expected": {
+   "artist": "A",
+   "can_seek": true,
+   "can_volume": true,
+   "duration_s": 200,
+   "playing": true,
+   "position_s": 3,
+   "title": "S",
+   "volume": 62
+  },
+  "input": {
+   "artist": "A",
+   "can_seek": true,
+   "can_volume": true,
+   "duration_s": 200,
+   "playing": true,
+   "position_s": 3,
+   "title": "S",
+   "volume": 62
+  }
+ },
+ {
+  "expected": {
+   "playing": true,
+   "title": "S"
+  },
+  "input": {
+   "can_seek": true,
+   "playing": true,
+   "title": "S"
+  }
+ },
+ {
+  "expected": {
+   "duration_s": 100,
+   "playing": true,
+   "title": "S"
+  },
+  "input": {
+   "can_seek": false,
+   "duration_s": 100,
+   "playing": true,
+   "title": "S"
+  }
+ },
+ {
+  "expected": {
+   "can_volume": true,
+   "playing": false,
+   "volume": 100
+  },
+  "input": {
+   "can_volume": true,
+   "playing": false,
+   "volume": 130
+  }
+ },
+ {
+  "expected": {
+   "playing": false
+  },
+  "input": {
+   "playing": false,
+   "volume": 50
+  }
+ },
+ {
+  "expected": {
+   "playing": false
+  },
+  "input": {
+   "playing": false
+  }
+ },
+ {
+  "expected": {
+   "app": "Spotify",
+   "artist": "B",
+   "duration_s": 243,
+   "playing": false,
+   "position_s": 0,
+   "title": "Paused"
+  },
+  "input": {
+   "app": "Spotify",
+   "artist": "B",
+   "duration_s": 243,
+   "playing": false,
+   "position_s": 0,
+   "title": "Paused"
+  }
+ },
+ {
+  "expected": {
+   "app": "Chrome",
+   "artist": "M83",
+   "can_seek": true,
+   "duration_s": 243,
+   "playing": true,
+   "position_s": 73,
+   "title": "Midnight City"
+  },
+  "input": {
+   "album": "Hurry Up",
+   "app": "Chrome",
+   "artist": "M83",
+   "can_seek": true,
+   "duration_s": 243,
+   "playing": true,
+   "position_s": 73,
+   "title": "Midnight City"
+  }
+ },
+ {
+  "expected": {
+   "duration_s": 0,
+   "playing": true,
+   "title": "Live"
+  },
+  "input": {
+   "can_seek": true,
+   "duration_s": 0,
+   "playing": true,
+   "title": "Live"
+  }
+ },
+ {
+  "expected": {
+   "can_volume": true,
+   "playing": false,
+   "volume": 0
+  },
+  "input": {
+   "can_volume": true,
+   "playing": false,
+   "volume": 0
+  }
+ }
+]

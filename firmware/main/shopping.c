@@ -3,9 +3,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+#include "hub_proto.h"  // hub_utf8_line()
+
 static shop_item_t s_items[SHOP_MAX_ITEMS];
 static int s_count;
-static uint16_t s_next_id = 1;
+static uint16_t s_next_id;
 
 static void save(void)
 {
@@ -21,47 +23,12 @@ static void save(void)
     shop_store_save(buf, n);
 }
 
-// Length of the valid UTF-8 character at s (at most `left` bytes), or 0.
-static size_t utf8_len(const unsigned char *s, size_t left)
+// Copies `text` into an item as one line of valid UTF-8, without spaces at either end. A text
+// that is too long is cut between characters. False: nothing left.
+static bool set_text(shop_item_t *item, const char *text)
 {
-    unsigned char c = s[0];
-    if (c < 0x80) return 1;
-    size_t k;
-    unsigned char lo = 0x80, hi = 0xBF;  // allowed second byte: no overlongs, surrogates or > U+10FFFF
-    if (c >= 0xC2 && c <= 0xDF) k = 2;
-    else if (c >= 0xE0 && c <= 0xEF) k = 3, lo = c == 0xE0 ? 0xA0 : 0x80, hi = c == 0xED ? 0x9F : 0xBF;
-    else if (c >= 0xF0 && c <= 0xF4) k = 4, lo = c == 0xF0 ? 0x90 : 0x80, hi = c == 0xF4 ? 0x8F : 0xBF;
-    else return 0;
-    if (left < k || s[1] < lo || s[1] > hi) return 0;
-    for (size_t i = 2; i < k; i++) {
-        if ((s[i] & 0xC0) != 0x80) return 0;
-    }
-    return k;
-}
-
-// Copies `text` into an item: control characters become spaces, bytes that
-// aren't valid UTF-8 become '?', spaces at both ends are dropped, and a text
-// that is too long is cut between characters (never in the middle of one).
-static bool set_text(shop_item_t *item, const char *text, size_t len)
-{
-    const unsigned char *s = (const unsigned char *)text;
-    while (len && *s <= ' ') s++, len--;
-    size_t n = 0, i = 0;
-    while (i < len) {
-        size_t k = utf8_len(s + i, len - i);
-        if (n + (k ? k : 1) > SHOP_TEXT_LEN - 1) break;
-        if (k == 0) {
-            item->text[n++] = '?';
-            i++;
-        } else if (k == 1) {
-            unsigned char c = s[i++];
-            item->text[n++] = c < ' ' || c == 0x7F ? ' ' : (char)c;
-        } else {
-            memcpy(item->text + n, s + i, k);
-            n += k;
-            i += k;
-        }
-    }
+    while (*text > 0 && *text <= ' ') text++;  // > 0: a char may be signed
+    size_t n = hub_utf8_line(item->text, sizeof(item->text), text);
     while (n && item->text[n - 1] == ' ') n--;
     item->text[n] = 0;
     return n > 0;
@@ -86,26 +53,28 @@ static uint16_t next_free_id(void)
     }
 }
 
-static bool append(const char *text, size_t len, bool done)
+static shop_result_t append(const char *text, bool done)
 {
-    if (s_count >= SHOP_MAX_ITEMS) return false;
+    if (s_count >= SHOP_MAX_ITEMS) return SHOP_FULL;
     shop_item_t *item = &s_items[s_count];
-    if (!set_text(item, text, len)) return false;
+    if (!set_text(item, text)) return SHOP_EMPTY;
     item->done = done;
     item->id = next_free_id();  // before s_count++: the new slot isn't searched
     s_count++;
-    return true;
+    return SHOP_CHANGED;
 }
 
-void shopping_init(void)
+void shopping_init(uint16_t first_id)
 {
     static char buf[SHOP_STORE_MAX];
+    s_next_id = first_id ? first_id : 1;
     size_t len = shop_store_load(buf, sizeof(buf));
     s_count = 0;
     size_t start = 0;
     for (size_t i = 0; i < len; i++) {
         if (buf[i] != '\n') continue;
-        if (i > start + 1) append(buf + start + 1, i - start - 1, buf[start] == '1');
+        buf[i] = 0;
+        if (i > start) append(buf + start + 1, buf[start] == '1');
         start = i + 1;
     }
 }
@@ -120,11 +89,11 @@ const shop_item_t *shopping_item(int index)
     return index >= 0 && index < s_count ? &s_items[index] : NULL;
 }
 
-bool shopping_add(const char *text)
+shop_result_t shopping_add(const char *text)
 {
-    if (!text || !append(text, strlen(text), false)) return false;
-    save();
-    return true;
+    shop_result_t r = text ? append(text, false) : SHOP_EMPTY;
+    if (r == SHOP_CHANGED) save();
+    return r;
 }
 
 bool shopping_toggle(uint16_t id)
@@ -170,15 +139,30 @@ static bool parse_id(const char *s, uint16_t *id)
     return true;
 }
 
-bool shopping_command(char *cmd)
+static shop_result_t changed(bool yes) { return yes ? SHOP_CHANGED : SHOP_SAME; }
+
+shop_result_t shopping_command(char *cmd)
 {
-    if (!cmd) return false;
+    if (!cmd) return SHOP_SAME;
     char *arg = strchr(cmd, '\t');
     if (arg) *arg++ = 0;
     uint16_t id;
-    if (strcmp(cmd, "add") == 0) return arg && shopping_add(arg);
-    if (strcmp(cmd, "clear") == 0) return shopping_clear_done();
-    if (strcmp(cmd, "toggle") == 0) return parse_id(arg, &id) && shopping_toggle(id);
-    if (strcmp(cmd, "remove") == 0) return parse_id(arg, &id) && shopping_remove(id);
-    return false;
+    if (strcmp(cmd, "add") == 0) return shopping_add(arg);
+    if (strcmp(cmd, "clear") == 0) return changed(shopping_clear_done());
+    if (strcmp(cmd, "toggle") == 0) return changed(parse_id(arg, &id) && shopping_toggle(id));
+    if (strcmp(cmd, "remove") == 0) return changed(parse_id(arg, &id) && shopping_remove(id));
+    return SHOP_SAME;
+}
+
+#define STR2(x) #x
+#define STR(x) STR2(x)
+const char *shopping_refusal(shop_result_t r, const char **why)
+{
+    switch (r) {
+    case SHOP_FULL: *why = "the list is full (" STR(SHOP_MAX_ITEMS) " items)"; return "409 Conflict";
+    case SHOP_EMPTY: *why = "nothing to add"; return "400 Bad Request";
+    case SHOP_SAME:  // an item someone else removed meanwhile: the list says so
+    case SHOP_CHANGED: break;
+    }
+    return NULL;
 }

@@ -10,7 +10,7 @@ Order inside each step: quickest wins first.
 
 - [x] Commit the `review-2026-11-28` branch and merge it to `main` (done: the branch is already an ancestor of `main`).
 - [x] #3 CI runs (since 2026-12-01): on pull requests and pushes to `main` (or by hand, a
-  tick box per half), Linux and macOS on Blacksmith runners, Windows on GitHub's. (S)
+  tick box per half), on GitHub's runners (Linux was on Blacksmith until 2026-12-18). (S)
 
 ## 2. Prove it on the board (P1, mostly waiting time)
 

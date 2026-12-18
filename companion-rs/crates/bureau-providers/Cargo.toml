@@ -1,0 +1,76 @@
+[package]
+name = "bureau-providers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+bureau-core = { path = "../bureau-core" }
+tokio = { version = "1.54.1", features = ["sync", "rt", "time"] }
+tracing = "0.1.44"
+serde = { version = "1.0.229", default-features = false, features = ["derive", "std"] }
+serde_json = { workspace = true }
+url = { version = "2.5.9", default-features = false, features = ["std"] }
+socket2 = { version = "0.6.5", features = ["all"] }
+toml = "1.2.3"
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tz-system", "tzdb-zoneinfo", "tzdb-bundle-platform"] }
+governor = { version = "0.10.4", default-features = false, features = ["std"] }
+prost = { version = "0.14.6", default-features = false, features = ["derive", "std"] }
+
+[target."cfg(windows)".dependencies]
+windows = { version = "0.101.0", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Performance",
+    "Win32_System_Power",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Wdk_Graphics_Direct3D",
+    "Foundation",
+    "Devices_Bluetooth",
+    "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_GenericAttributeProfile",
+    "Media_Control",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+    "Win32_Security",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Console",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_System_Registry",
+    "Win32_System_Shutdown",
+    "Win32_System_WindowsProgramming",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[dev-dependencies]
+# The tests name zones (America/Toronto) on every OS, with or without a system database.
+jiff = { version = "1.1.0", default-features = false, features = ["std", "tzdb-bundle-always"] }
+tempfile = "3.27.0"
+# Captures what the sources log, to prove an address never reaches it.
+tracing-subscriber = { version = "0.3.23", default-features = false, features = ["fmt", "std"] }
+bureau-core = { path = "../bureau-core", features = ["testing"] }
+image = { version = "0.25.10", default-features = false, features = ["png"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time", "io-util"] }
+tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["handshake"] }
+# A fake GitHub on 127.0.0.1 for the GitHub feed's tests (ETag, rate limit, errors, minutes): never
+# the real API. Test code only; hyper is already in the tree through reqwest, and no TLS comes with it.
+wiremock = "0.6.5"
+# Snapshots of the outgoing `github` message.
+insta = { version = "=1.43.2", features = ["json"] }
+futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }

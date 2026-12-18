@@ -5,6 +5,8 @@
 //                 computer sends (ui_set_* for its messages). No LVGL: host-tested.
 //   ui.c          shows the model: tells the pages when it changes (ui_nav_broadcast), and the
 //                 rest of the public API. Clock tick, screen sleep, update overlay, rebuild.
+//   ui_screen.c/h the screen state: do not disturb, focus sessions, sleep, Standby opening,
+//                 backlight level. No LVGL: host-tested; ui.c applies what it decides.
 //   ui_theme.c/h  design tokens (TK colours, FT fonts, spacing, motion) and the three themes.
 //   ui_comp.c/h   shared components: tiles, cards, buttons, toggles, rows, gauges, toasts...
 //   ui_nav.c      page registry, page frame (header), dock, "All apps" sheet, transitions, swipes.
@@ -34,6 +36,7 @@
 #include "ui_comp.h"
 #include "ui_agents.h"
 #include "ui_model.h"
+#include "ui_screen.h"
 #include "ui_taps.h"
 #include "ui_text.h"
 #include "ui_theme.h"
@@ -77,6 +80,9 @@ typedef struct {
     void (*model)(int ev);
     // Optional; one more condition on top of `setting` and `caps` (Transit: a section is on).
     bool (*available)(void);
+    // Optional; the header's Back button asks the page first. True: the page went back one step
+    // inside itself (GitHub: from a repository to the overview) and Home is not opened.
+    bool (*back)(void);
 } ui_page_t;
 
 extern const ui_page_t ui_page_home, ui_page_system, ui_page_music, ui_page_shortcuts, ui_page_lights,
@@ -92,12 +98,14 @@ extern const ui_page_t ui_page_home, ui_page_system, ui_page_music, ui_page_shor
 #define UI_HOME_DOCK_H 64
 
 // ---- navigation (ui_nav.c) -----------------------------------------------------------------
+#define UI_PAGE_KEEP_MS (10 * 60 * 1000)  // a page not opened for this long is freed
+void ui_nav_evict(void);           // every second: frees one such page
 void ui_nav_build(lv_obj_t *scr);  // Home, its dock, the sheet (other pages: ui_nav_ensure)
 // Builds a page if it isn't yet (ui_nav_show does this). Safe from an event handler.
 void ui_nav_ensure(int tab);
 bool ui_nav_built(int tab);
 lv_obj_t *ui_nav_root(int tab);    // the page's full-screen root; NULL while not built
-void ui_nav_show(int tab, bool animate);
+void ui_nav_show(int tab);
 int ui_nav_tab(void);
 // Shown: its switch is on, the computer announced a capability it needs, and its own
 // condition holds. A missing capability hides a page; it never shows it empty.
@@ -122,6 +130,22 @@ bool ui_lights_explain(const ui_light_t *l);
 // it, starts the timer and tells the pages. Nothing happens when a second tap is ignored.
 void ui_lights_ask(int i, int verb, int on);
 
+// System's Internet view (ui_internet.c), inside that page's body: built with it, shown or not by it.
+void ui_internet_build(lv_obj_t *body);
+void ui_internet_show(bool on);
+void ui_internet_event(int ev);  // what System passes on
+
+// Asks the computer to bring agent session i's terminal to the front; false, and nothing sent,
+// when it can't (ui_claude.c, which also toasts the answer).
+bool ui_claude_show(int i);
+
+// The full-screen "needs you" (ui_needs_you.c): an agent session waits for an answer. True when it
+// is up for session i; false when something else has the screen (the caller toasts instead).
+bool ui_needs_you_open(int i);
+void ui_needs_you_close(void);
+void ui_needs_you_event(int ev);  // forwarded by ui_nav_broadcast
+void ui_needs_you_woke(void);     // the screen just lit up: the touch that did it answers nothing
+
 // Opens a page from a tile or button: lv_obj_add_event_cb(obj, ui_open_tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)tab).
 void ui_open_tab_cb(lv_event_t *e);
 
@@ -133,8 +157,16 @@ void ui_rebuild(void);
 void ui_settings_changed(void);
 // Gives a wake-up touch priority over overlays while the display is asleep.
 void ui_keep_wake_catcher_on_top(void);
-// Saves immediately and schedules a retry if storage fails.
-void ui_settings_save_now(void);
+// Saves SETTINGS_SAVE_DELAY_MS after the last change, as the switches do (NVS is small: a run of
+// slider releases or choices is one write). A restart calls ui_save_all() first.
+void ui_settings_save_soon(void);
+// The middle of a Settings section's row on the rail, in screen pixels (y), as the page lays
+// it out on this board ("look", "home", "apps", "display", "sound", "wifi", "pc", "about");
+// -1 for another word or a section this board doesn't show. The simulator taps it.
+int ui_settings_rail_y(const char *key);
+// The name of a switch the open section should list (its SETS_* in settings.h) and doesn't, or
+// NULL. For the simulator, which fails on it: a switch added without its row in section_build.
+const char *ui_settings_unplaced(void);
 // Theme from the saved settings.
 int ui_settings_theme(void);
 void ui_settings_set_theme(int theme);
@@ -148,6 +180,9 @@ uint32_t ui_music_accent_target(void);
 // The board shows the new value at once, marked pending (g_ui.media.*_pending; ui_model.h).
 void ui_media_seek(int seconds);
 void ui_media_volume(int pct);
+// Shuffle on / off, and repeat off / all / one, the same way; nothing when the player doesn't offer it.
+void ui_media_shuffle(void);
+void ui_media_repeat(void);
 // Pages that only have something to show while the computer is connected: those that
 // need a capability from it (ui_nav.c).
 bool ui_tab_needs_pc(int tab);
@@ -156,8 +191,8 @@ bool ui_tab_needs_pc(int tab);
 // "Do not disturb". Nothing is hidden: pages and dots still say what needs attention.
 // Settings picks Off / On / During the night hours (SET_DND, SET_DND_NIGHT); Home's moon
 // button toggles it. Under the night schedule that toggle lasts until the night starts or
-// ends (not saved); otherwise it switches between Off and On (saved).
-enum { UI_DND_OFF, UI_DND_ON, UI_DND_NIGHT };
+// ends, over a restart too (settings_t.dnd_hold); otherwise it switches between Off and On
+// (saved). The rules are in ui_screen.c (UI_DND_OFF / UI_DND_ON / UI_DND_NIGHT are there).
 int ui_dnd_mode(void);
 void ui_dnd_set_mode(int mode);
 void ui_dnd_toggle(void);
@@ -165,13 +200,11 @@ void ui_dnd_toggle(void);
 // Not kept over a restart. The minutes are clamped to 1-180.
 void ui_focus_start(int minutes);
 void ui_focus_stop(void);
+bool ui_focus_active(void);  // a session is running (it holds do not disturb on)
 int ui_focus_left_s(void);  // seconds left, -1 when no session
 // "Focus · 18 min left" (short: "Focus · 18 min"), "" when no session.
 void ui_focus_text(char *buf, int n, bool short_form);
-static inline bool ui_dnd_active(void) { return g_ui.dnd; }
-// Seconds since the last transit message (kept by ui_transit.c's model); -1 when none.
-int ui_transit_age_s(void);
-#define UI_TRANSIT_STALE_S 150
+bool ui_dnd_active(void);  // do not disturb is in effect now (UI_EV_DND when it flips)
 // ---- board hardware (board_caps.h) ---------------------------------------------------------
 // The board's optional hardware (BOARD_CAP_*): controls for what it lacks are not shown.
 bool ui_board_has(uint32_t cap);
@@ -184,8 +217,6 @@ bool ui_board_has(uint32_t cap);
 // level the settings ask for (with a fade). On boards that don't dim, 0 is off and anything
 // else is on.
 void ui_backlight_preview(int pct);
-// The brightness settings changed: fade to the new level.
-void ui_backlight_refresh(void);
 // The screen is off (sleep with the computer, off at night): the next touch only wakes it.
 bool ui_screen_asleep(void);
 

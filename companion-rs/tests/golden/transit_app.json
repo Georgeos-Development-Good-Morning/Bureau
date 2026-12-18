@@ -1,0 +1,3705 @@
+[
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [
+       3,
+       12,
+       40
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       1
+      ],
+      "route": "55"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [
+       1,
+       10,
+       38
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [],
+      "route": "55"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [
+       25
+      ],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [
+       2,
+       11,
+       39
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       0
+      ],
+      "route": "55"
+     }
+    ]
+   }
+  ],
+  "lines": [
+   {
+    "id": "1",
+    "status": "normal"
+   },
+   {
+    "id": "2",
+    "status": "alert",
+    "text": "Service disruption between Berri-UQAM & Lionel-Groulx"
+   },
+   {
+    "id": "4",
+    "status": "normal"
+   }
+  ],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000720.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800000180.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800001500.0,
+         "is_cancelled": true,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800002400.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000420.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "30",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "55",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:9",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "99",
+     "route_type": 3
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": 1799996400.0,
+         "start": 1799992800.0
+        }
+       ],
+       "title": "Was a problem"
+      }
+     ],
+     "global_stop_id": "STM:M1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "1",
+     "route_type": 1
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": null,
+         "start": 1799999940.0
+        }
+       ],
+       "title": "<b>Service disruption</b> between Berri-UQAM &amp; Lionel-Groulx"
+      }
+     ],
+     "global_stop_id": "STM:M2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 1
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:M2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000300.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 1
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:M4",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "4",
+     "route_type": 1
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": null,
+         "start": 1799999940.0
+        }
+       ],
+       "title": "<b>Service disruption</b> between Berri-UQAM &amp; Lionel-Groulx"
+      }
+     ],
+     "global_stop_id": "STM:B",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24",
+     "route_type": 3
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "Sherbrooke O",
+    "route": "24",
+    "times": [
+     1800000180.0,
+     1800000720.0,
+     1800002400.0
+    ]
+   },
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "55",
+    "times": [
+     1800000060.0
+    ]
+   }
+  ],
+  "stops": [
+   {
+    "label": "Sherbrooke O",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "",
+    "route": "",
+    "stop": "STM:2"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       3,
+       12,
+       40
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       7
+      ],
+      "route": "30"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       1,
+       10,
+       38
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       5
+      ],
+      "route": "30"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       25
+      ],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       2,
+       11,
+       39
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       6
+      ],
+      "route": "30"
+     }
+    ]
+   }
+  ],
+  "lines": [
+   {
+    "id": "1",
+    "status": "normal"
+   },
+   {
+    "id": "2",
+    "status": "alert",
+    "text": "Service disruption between Berri-UQAM & Lionel-Groulx"
+   },
+   {
+    "id": "4",
+    "status": "normal"
+   }
+  ],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000720.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800000180.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800001500.0,
+         "is_cancelled": true,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800002400.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000420.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "30",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "55",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:9",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "99",
+     "route_type": 3
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": 1799996400.0,
+         "start": 1799992800.0
+        }
+       ],
+       "title": "Was a problem"
+      }
+     ],
+     "global_stop_id": "STM:M1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "1",
+     "route_type": 1
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": null,
+         "start": 1799999940.0
+        }
+       ],
+       "title": "<b>Service disruption</b> between Berri-UQAM &amp; Lionel-Groulx"
+      }
+     ],
+     "global_stop_id": "STM:M2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 1
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:M2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000300.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 1
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:M4",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "4",
+     "route_type": 1
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": null,
+         "start": 1799999940.0
+        }
+       ],
+       "title": "<b>Service disruption</b> between Berri-UQAM &amp; Lionel-Groulx"
+      }
+     ],
+     "global_stop_id": "STM:B",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24",
+     "route_type": 3
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "24",
+    "times": [
+     1800000180.0,
+     1800000720.0,
+     1800002400.0
+    ]
+   },
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "30",
+    "times": [
+     1800000420.0
+    ]
+   }
+  ],
+  "stops": [
+   {
+    "label": "",
+    "route": "",
+    "stop": "STM:1"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       3,
+       12,
+       40
+      ],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [
+       3,
+       12,
+       40
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [
+       2,
+       5
+      ],
+      "route": "2"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       1,
+       10,
+       38
+      ],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [
+       1,
+       10,
+       38
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [
+       0,
+       3
+      ],
+      "route": "2"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       25
+      ],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [
+       25
+      ],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       2,
+       11,
+       39
+      ],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [
+       2,
+       11,
+       39
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [
+       1,
+       4
+      ],
+      "route": "2"
+     }
+    ]
+   }
+  ],
+  "lines": [
+   {
+    "id": "1",
+    "status": "normal"
+   },
+   {
+    "id": "2",
+    "status": "alert",
+    "text": "Service disruption between Berri-UQAM & Lionel-Groulx"
+   },
+   {
+    "id": "4",
+    "status": "normal"
+   }
+  ],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000720.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800000180.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800001500.0,
+         "is_cancelled": true,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800002400.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000420.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "30",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "55",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:9",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "99",
+     "route_type": 3
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": 1799996400.0,
+         "start": 1799992800.0
+        }
+       ],
+       "title": "Was a problem"
+      }
+     ],
+     "global_stop_id": "STM:M1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "1",
+     "route_type": 1
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": null,
+         "start": 1799999940.0
+        }
+       ],
+       "title": "<b>Service disruption</b> between Berri-UQAM &amp; Lionel-Groulx"
+      }
+     ],
+     "global_stop_id": "STM:M2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 1
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:M2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000300.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 1
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:M4",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "4",
+     "route_type": 1
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": null,
+         "start": 1799999940.0
+        }
+       ],
+       "title": "<b>Service disruption</b> between Berri-UQAM &amp; Lionel-Groulx"
+      }
+     ],
+     "global_stop_id": "STM:B",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24",
+     "route_type": 3
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "24",
+    "times": [
+     1800000180.0,
+     1800000720.0,
+     1800002400.0
+    ]
+   },
+   {
+    "label": "again",
+    "route": "24",
+    "times": [
+     1800000180.0,
+     1800000720.0,
+     1800002400.0
+    ]
+   },
+   {
+    "label": "Metro",
+    "route": "2",
+    "times": [
+     1800000120.0,
+     1800000300.0
+    ]
+   }
+  ],
+  "stops": [
+   {
+    "label": "",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "again",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "Metro",
+    "route": "2",
+    "stop": "STM:M2"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "O'Brien",
+      "minutes": [],
+      "route": "117"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "O'Brien",
+      "minutes": [],
+      "route": "117"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [
+   {
+    "id": "1",
+    "status": "normal"
+   },
+   {
+    "id": "2",
+    "status": "alert",
+    "text": "Service disruption between Berri-UQAM & Lionel-Groulx"
+   },
+   {
+    "id": "4",
+    "status": "normal"
+   }
+  ],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000720.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800000180.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800001500.0,
+         "is_cancelled": true,
+         "is_real_time": true
+        },
+        {
+         "departure_time": 1800002400.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000420.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "30",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "55",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:9",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "99",
+     "route_type": 3
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": 1799996400.0,
+         "start": 1799992800.0
+        }
+       ],
+       "title": "Was a problem"
+      }
+     ],
+     "global_stop_id": "STM:M1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "1",
+     "route_type": 1
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": null,
+         "start": 1799999940.0
+        }
+       ],
+       "title": "<b>Service disruption</b> between Berri-UQAM &amp; Lionel-Groulx"
+      }
+     ],
+     "global_stop_id": "STM:M2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 1
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:M2",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000300.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 1
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:M4",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000060.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "4",
+     "route_type": 1
+    },
+    {
+     "alerts": [
+      {
+       "active_periods": [
+        {
+         "end": null,
+         "start": 1799999940.0
+        }
+       ],
+       "title": "<b>Service disruption</b> between Berri-UQAM &amp; Lionel-Groulx"
+      }
+     ],
+     "global_stop_id": "STM:B",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24",
+     "route_type": 3
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "O'Brien",
+    "route": "117",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "O'Brien",
+    "route": "117",
+    "stop": "STM:7"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000300.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "0",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000360.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "1",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000420.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000480.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "3",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000540.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "4",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000600.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "5",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000660.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "6",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000720.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "7",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000780.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "8",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000840.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "9",
+     "route_type": 3
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "Sherbrooke O",
+    "route": "24",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "Sherbrooke O",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "",
+    "route": "",
+    "stop": "STM:2"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       5
+      ],
+      "route": "0"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       6
+      ],
+      "route": "1"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       7
+      ],
+      "route": "2"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       8
+      ],
+      "route": "3"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       9
+      ],
+      "route": "4"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       10
+      ],
+      "route": "5"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       3
+      ],
+      "route": "0"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       4
+      ],
+      "route": "1"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       5
+      ],
+      "route": "2"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       6
+      ],
+      "route": "3"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       7
+      ],
+      "route": "4"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       8
+      ],
+      "route": "5"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       4
+      ],
+      "route": "0"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       5
+      ],
+      "route": "1"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       6
+      ],
+      "route": "2"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       7
+      ],
+      "route": "3"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       8
+      ],
+      "route": "4"
+     },
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [
+       9
+      ],
+      "route": "5"
+     }
+    ]
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000300.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "0",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000360.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "1",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000420.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000480.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "3",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000540.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "4",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000600.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "5",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000660.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "6",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000720.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "7",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000780.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "8",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000840.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "9",
+     "route_type": 3
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "0",
+    "times": [
+     1800000300.0
+    ]
+   },
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "1",
+    "times": [
+     1800000360.0
+    ]
+   },
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "2",
+    "times": [
+     1800000420.0
+    ]
+   },
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "3",
+    "times": [
+     1800000480.0
+    ]
+   },
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "4",
+    "times": [
+     1800000540.0
+    ]
+   },
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "5",
+    "times": [
+     1800000600.0
+    ]
+   }
+  ],
+  "stops": [
+   {
+    "label": "",
+    "route": "",
+    "stop": "STM:1"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [],
+      "route": "2"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "Sherbrooke / Saint-Denis",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [],
+      "route": "2"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000300.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "0",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000360.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "1",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000420.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000480.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "3",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000540.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "4",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000600.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "5",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000660.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "6",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000720.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "7",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000780.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "8",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000840.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "9",
+     "route_type": 3
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "Sherbrooke / Saint-Denis",
+    "route": "24",
+    "times": []
+   },
+   {
+    "label": "again",
+    "route": "24",
+    "times": []
+   },
+   {
+    "label": "Metro",
+    "route": "2",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "again",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "Metro",
+    "route": "2",
+    "stop": "STM:M2"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "O'Brien",
+      "minutes": [],
+      "route": "117"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "O'Brien",
+      "minutes": [],
+      "route": "117"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000300.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "0",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000360.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "1",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000420.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "2",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000480.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "3",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000540.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "4",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000600.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "5",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000660.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "6",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000720.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "7",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000780.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "8",
+     "route_type": 3
+    },
+    {
+     "alerts": [],
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "closest_stop": {
+        "stop_name": "Sherbrooke / Saint-Denis"
+       },
+       "schedule_items": [
+        {
+         "departure_time": 1800000840.0,
+         "is_cancelled": false,
+         "is_real_time": true
+        }
+       ]
+      }
+     ],
+     "route_short_name": "9",
+     "route_type": 3
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "O'Brien",
+    "route": "117",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "O'Brien",
+    "route": "117",
+    "stop": "STM:7"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [
+       2
+      ],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [
+       0
+      ],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [
+       1
+      ],
+      "route": "24"
+     }
+    ]
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    null,
+    {
+     "global_stop_id": "STM:1"
+    },
+    "x",
+    {
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0
+        },
+        {
+         "departure_time": true
+        },
+        {
+         "departure_time": "soon"
+        },
+        {
+         "departure_time": null
+        },
+        {
+         "departure_time": -5
+        },
+        {
+         "departure_time": 1e+30
+        },
+        {
+         "departure_time": 1900000000.0
+        },
+        {
+         "departure_time": 1800000120.0
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24"
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "Sherbrooke O",
+    "route": "24",
+    "times": [
+     1800000120.0
+    ]
+   }
+  ],
+  "stops": [
+   {
+    "label": "Sherbrooke O",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "",
+    "route": "",
+    "stop": "STM:2"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "STM:1",
+      "minutes": [
+       2
+      ],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "STM:1",
+      "minutes": [
+       0
+      ],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": [
+     {
+      "label": "STM:1",
+      "minutes": [
+       1
+      ],
+      "route": "24"
+     }
+    ]
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    null,
+    {
+     "global_stop_id": "STM:1"
+    },
+    "x",
+    {
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0
+        },
+        {
+         "departure_time": true
+        },
+        {
+         "departure_time": "soon"
+        },
+        {
+         "departure_time": null
+        },
+        {
+         "departure_time": -5
+        },
+        {
+         "departure_time": 1e+30
+        },
+        {
+         "departure_time": 1900000000.0
+        },
+        {
+         "departure_time": 1800000120.0
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24"
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "STM:1",
+    "route": "24",
+    "times": [
+     1800000120.0
+    ]
+   }
+  ],
+  "stops": [
+   {
+    "label": "",
+    "route": "",
+    "stop": "STM:1"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "STM:1",
+      "minutes": [
+       2
+      ],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [
+       2
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [],
+      "route": "2"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "STM:1",
+      "minutes": [
+       0
+      ],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [
+       0
+      ],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [],
+      "route": "2"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": [
+     {
+      "label": "STM:1",
+      "minutes": [
+       1
+      ],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [
+       1
+      ],
+      "route": "24"
+     }
+    ]
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    null,
+    {
+     "global_stop_id": "STM:1"
+    },
+    "x",
+    {
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0
+        },
+        {
+         "departure_time": true
+        },
+        {
+         "departure_time": "soon"
+        },
+        {
+         "departure_time": null
+        },
+        {
+         "departure_time": -5
+        },
+        {
+         "departure_time": 1e+30
+        },
+        {
+         "departure_time": 1900000000.0
+        },
+        {
+         "departure_time": 1800000120.0
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24"
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "STM:1",
+    "route": "24",
+    "times": [
+     1800000120.0
+    ]
+   },
+   {
+    "label": "again",
+    "route": "24",
+    "times": [
+     1800000120.0
+    ]
+   },
+   {
+    "label": "Metro",
+    "route": "2",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "again",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "Metro",
+    "route": "2",
+    "stop": "STM:M2"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "O'Brien",
+      "minutes": [],
+      "route": "117"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "O'Brien",
+      "minutes": [],
+      "route": "117"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": [
+    null,
+    {
+     "global_stop_id": "STM:1"
+    },
+    "x",
+    {
+     "global_stop_id": "STM:1",
+     "merged_itineraries": [
+      {
+       "schedule_items": [
+        {
+         "departure_time": 1800000120.0
+        },
+        {
+         "departure_time": true
+        },
+        {
+         "departure_time": "soon"
+        },
+        {
+         "departure_time": null
+        },
+        {
+         "departure_time": -5
+        },
+        {
+         "departure_time": 1e+30
+        },
+        {
+         "departure_time": 1900000000.0
+        },
+        {
+         "departure_time": 1800000120.0
+        }
+       ]
+      }
+     ],
+     "route_short_name": "24"
+    }
+   ]
+  },
+  "rows": [
+   {
+    "label": "O'Brien",
+    "route": "117",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "O'Brien",
+    "route": "117",
+    "stop": "STM:7"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": []
+  },
+  "rows": [
+   {
+    "label": "Sherbrooke O",
+    "route": "24",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "Sherbrooke O",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "",
+    "route": "",
+    "stop": "STM:2"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": []
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": []
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": []
+  },
+  "rows": [],
+  "stops": [
+   {
+    "label": "",
+    "route": "",
+    "stop": "STM:1"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "STM:1",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [],
+      "route": "2"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "STM:1",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [],
+      "route": "2"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": []
+  },
+  "rows": [
+   {
+    "label": "STM:1",
+    "route": "24",
+    "times": []
+   },
+   {
+    "label": "again",
+    "route": "24",
+    "times": []
+   },
+   {
+    "label": "Metro",
+    "route": "2",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "again",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "Metro",
+    "route": "2",
+    "stop": "STM:M2"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "O'Brien",
+      "minutes": [],
+      "route": "117"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "O'Brien",
+      "minutes": [],
+      "route": "117"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": {
+   "route_departures": []
+  },
+  "rows": [
+   {
+    "label": "O'Brien",
+    "route": "117",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "O'Brien",
+    "route": "117",
+    "stop": "STM:7"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "Sherbrooke O",
+      "minutes": [],
+      "route": "24"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": null,
+  "rows": [
+   {
+    "label": "Sherbrooke O",
+    "route": "24",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "Sherbrooke O",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "",
+    "route": "",
+    "stop": "STM:2"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": []
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": []
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": null,
+  "rows": [],
+  "stops": [
+   {
+    "label": "",
+    "route": "",
+    "stop": "STM:1"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "STM:1",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [],
+      "route": "2"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "STM:1",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "again",
+      "minutes": [],
+      "route": "24"
+     },
+     {
+      "label": "Metro",
+      "minutes": [],
+      "route": "2"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": null,
+  "rows": [
+   {
+    "label": "STM:1",
+    "route": "24",
+    "times": []
+   },
+   {
+    "label": "again",
+    "route": "24",
+    "times": []
+   },
+   {
+    "label": "Metro",
+    "route": "2",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "again",
+    "route": "24",
+    "stop": "STM:1"
+   },
+   {
+    "label": "Metro",
+    "route": "2",
+    "stop": "STM:M2"
+   }
+  ]
+ },
+ {
+  "countdown": [
+   {
+    "age": 0,
+    "at": 1800000000.0,
+    "out": [
+     {
+      "label": "O'Brien",
+      "minutes": [],
+      "route": "117"
+     }
+    ]
+   },
+   {
+    "age": 90,
+    "at": 1800000090.0,
+    "out": [
+     {
+      "label": "O'Brien",
+      "minutes": [],
+      "route": "117"
+     }
+    ]
+   },
+   {
+    "age": 900,
+    "at": 1800000900.0,
+    "out": []
+   },
+   {
+    "age": 7200,
+    "at": 1800007200.0,
+    "out": []
+   },
+   {
+    "age": 700,
+    "at": 1800000030.0,
+    "out": []
+   }
+  ],
+  "lines": [],
+  "now": 1800000000.0,
+  "reply": null,
+  "rows": [
+   {
+    "label": "O'Brien",
+    "route": "117",
+    "times": []
+   }
+  ],
+  "stops": [
+   {
+    "label": "O'Brien",
+    "route": "117",
+    "stop": "STM:7"
+   }
+  ]
+ }
+]

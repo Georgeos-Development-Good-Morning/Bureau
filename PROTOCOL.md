@@ -7,13 +7,20 @@ that speaks this protocol can drive it.
 ## Transport
 
 - The board runs a WebSocket server at `wss://<hostname>.local/ws` on port 443 (default
-  hostname: `bureau`), with its own self-signed certificate; see "TLS" below. Until plaintext is
-  switched off (docs/WSS_PLAN.md, phase 6) the same endpoint also answers at
-  `ws://<hostname>.local/ws` on port 80, for companions paired before the board had TLS.
+  hostname: `bureau`), with its own self-signed certificate; see "TLS" below. Port 80 serves only
+  the phone's shopping page: `/ws`, `/update*` and `/debug/*` there get `403` with
+  `Connection: close` and a reason that names https and `bureau pair` (docs/WSS_PLAN.md, phase 6;
+  firmware before it also answered `ws://<hostname>.local/ws` on port 80).
 - It advertises the mDNS service `_bureau._tcp` on port 80, with a TXT entry `tls=443` when its
   HTTPS server is up. Boards from before TLS send no `tls` entry.
 - Messages are UTF-8 JSON text frames. Images (album art) travel as binary frames; see "Binary frames".
-- Over port 80 traffic is **not encrypted**. A companion that has the board's certificate never uses it.
+- Over port 80 traffic is **not encrypted**; no companion route is served there. A companion that
+  has the board's certificate never uses it, and one paired before TLS must pair again.
+- Every socket, on either port, has 5 s from opening (on 443: from the start of its TLS handshake,
+  again from its end, and once more from a WebSocket upgrade) to sign in, with a `hello` or a request carrying the token; until then it
+  is closed at that deadline whatever it is sending. A reply to a request that didn't sign in (the
+  shopping page, a refusal, an unknown path) carries `Connection: close` and the board closes the
+  socket after it.
 
 ### TLS
 
@@ -79,10 +86,12 @@ companion                         board
     |  <--- action ----------------  |   user tapped something
     |  ---- action_result -------->  |   what became of it (optional)
     |  <--- diag ------------------  |   board health, every 60 s
+    |  <--- screen ----------------  |   the screen went dark or came back on
 ```
 
 - The board treats the companion as **offline** after 5 s without any message.
-  The companion sends `stats` every second, which doubles as a heartbeat.
+  The companion sends `stats` every second (every 2 s while the board's screen is dark, see
+  `screen`), which doubles as a heartbeat.
 - Only one companion at a time. A new successful `hello` replaces the old connection,
   and the board tells the old one with `error` `replaced` (naming the new computer in
   `by`, when it sent `companion.computer`) before closing it.
@@ -156,6 +165,8 @@ Known capabilities:
 | `uptime`      | Whether watched websites are up |
 | `media.art`   | Sends album art as binary frames (the board needs no flag for it) |
 | `media.lyrics`| Sends `lyrics` messages (synced lyrics on the Music page). Opt-in on the computer: only advertised when the user turned it on |
+| `display`     | Sends `display`: whether the computer's monitor is on, so the board can go dark with it |
+| `internet`    | Sends `internet`: the computer's connection, on the System page, and takes the `internet` action. Opt-in on the computer (it contacts hosts on the internet): only advertised when the user turned it on |
 
 ### `stats`
 
@@ -178,6 +189,9 @@ Percentages are 0–100. Unknown values are `null`.
 The board shows an unknown value as "—", never as 0. For `net`, an `up_kbps` or
 `down_kbps` that is `null` or missing is unknown too (its chart gets a gap).
 
+The board's charts hold one sample a second. A message 1.7 to 3 s after the last one fills two
+of them, so the last minute stays a minute while a companion sends every 2 s.
+
 ### `media`
 
 ```json
@@ -188,7 +202,9 @@ The board shows an unknown value as "—", never as 0. For `net`, an `up_kbps` o
 }
 ```
 
-`app` (the player's name) is optional; the board ignores it.
+`app` (the player's name) is optional; the board ignores it. `title` and `artist` are at most 95
+bytes of UTF-8 each: the board keeps that much and cuts a longer one at a whole character. The
+companion cuts them itself before sending.
 
 `{"playing": false}` with no track fields means nothing is playing (it may still carry
 `can_volume` and `volume`, which belong to the computer, not the track).
@@ -200,12 +216,17 @@ Seeking and volume (optional, backward compatible; absent means "can't" / "unkno
 | `can_seek`   | bool      | The player takes a new position: the board may send `seek:<s>` (see `action`). Only sent with a track and a known `duration_s`. |
 | `can_volume` | bool      | The computer's output volume can be set: the board may send `volume:<0-100>`. Only sent together with `volume`. |
 | `volume`     | int 0–100 | The computer's output volume (system-wide, not the player's). `0` while muted. |
+| `shuffle`    | bool      | Shuffle is on. Only sent while the player lets it be changed: the board may send `shuffle:on` / `shuffle:off`. |
+| `repeat`     | string    | `off`, `all` or `one` (this track). Only sent while the player lets it be changed: the board may send `repeat:<word>`. Any other word counts as absent. |
 
 A companion sends `true` only where the OS really supports it: today `can_seek` for
 Spotify and Apple Music on macOS (AppleScript `player position`) and for Windows media
-sessions that report `IsPlaybackPositionEnabled`; `can_volume` on macOS when the output
-device has a volume. The board shows the seek knob and the volume slider only when the
-matching flag is `true`; without them the Music page looks as it always did.
+sessions that report `IsPlaybackPositionEnabled`; `can_volume` on macOS and on
+Windows (Core Audio, default output device) when the output has a volume. The board shows
+the seek knob and the volume slider only when the matching flag is `true`; without them
+the Music page looks as it always did. `shuffle` and `repeat` work the same way, each on its
+own: from Windows media sessions that report `IsShuffleEnabled` / `IsRepeatEnabled`, no button
+without the field.
 
 `accent` (optional, string) is a colour taken from the current track's album
 art, for tinting the Music tab, so the board never has to look at pixels:
@@ -315,7 +336,9 @@ capability keep their first name, `claude`. Sent when anything changes and at le
   - `models`: optional, up to 3 `{ "name", "tokens" }` by their total over those 7 days
     (`name` ≤ 15 bytes, e.g. `Opus 4.5`).
 - `sessions`: up to 4, most urgent first (`permission`, `question`, `input`, `working`, `done`).
-  - `id`: first 8 hex characters of the session id (opaque, for tracking only).
+  - `id`: first 8 hex characters of the session id, named back in `show:<id>`. The board keeps
+    it only whole: one longer than 8 bytes or with a control character is dropped (the session
+    is still shown, without its Show button).
   - `agent`: optional, ≤ 15 bytes: which AI tool the session belongs to (`Claude` for
     Claude Code, `omp`). Shown next to the session; older boards ignore it, older companions
     don't send it.
@@ -336,7 +359,8 @@ capability keep their first name, `claude`. Sent when anything changes and at le
     has been in front, because it no longer needs you; `permission` and `question` stay
     until answered.
 - An empty `sessions` array means no active session. Sessions are dropped after
-  they end or after 30 minutes without any event.
+  they end, or after 30 minutes without any event; one that waits for you
+  (`permission`, `question`, `input`) stays up to 8 hours.
 - The board cannot answer a permission prompt or a question; it only shows state, and can ask
   the computer to bring a session's terminal to the front (`can_show`).
 
@@ -366,7 +390,8 @@ hides its half of the tab.
 - `lines`: `id` is the metro line number (`1`, `2`, `4`, `5` in Montréal).
   `status` is `normal`, `alert` or `unknown`; `text` says what is wrong, already
   in English (French when STM has no English text). The board keeps the first 4
-  lines, `id` up to 3 bytes and `text` up to 255 bytes of UTF-8.
+  lines, `id` up to 3 bytes and `text` up to 255 bytes of UTF-8; the companion fits
+  both to those bytes before sending.
 - `departures`: at most 6. `minutes` holds up to 3 whole minutes from now,
   soonest first; an empty list means nothing is coming. The board keeps `route` up
   to 7 bytes and `label` up to 39 bytes of UTF-8.
@@ -397,6 +422,68 @@ Sent about every five minutes. Every field is optional.
 The board keeps `user` up to 39 bytes and each `repo` up to 31 bytes of UTF-8, cut at a
 character boundary.
 
+#### `repos` and `minutes` (overview and repository pages)
+
+Two more optional fields, added with the GitHub tab's overview and repository pages. A board
+without them ignores them; a board that gets no `repos` draws the page it always drew (the
+chart, `counts`, `ci`), so an older companion changes nothing.
+
+```json
+{
+  "v": 1, "type": "github",
+  "data": {
+    "user": "octocat",
+    "repos": [
+      { "id": "r0", "name": "bureau",
+        "ci": { "main": "success", "branch": "running", "branch_name": "feat/github-tab", "age_s": 240 },
+        "prs_need_you": 2, "issues_for_you": 3,
+        "prs": [ { "id": "r0:41", "number": 41, "title": "Add the repository page",
+                   "ci": "success", "review": "approved", "age_s": 7200 } ],
+        "labels": { "open": 12, "assigned": 4, "triage": true, "needs_triage": 2,
+                    "ready_for_agent": 3, "ready_for_human": 1, "needs_info": 0 },
+        "release": "v0.4.12", "last_commit_age_s": 5400,
+        "firmware": { "latest": "0.4.12", "board": "0.4.11" } },
+      { "id": "r1", "name": "website" }
+    ],
+    "minutes": { "github": { "used": 1240, "included": 3000 } }
+  }
+}
+```
+
+- `repos`: up to 6, in the order the person listed them (the tiles' order). A repository the
+  companion could not read is sent with only `id` and `name`: the board shows "—", never 0.
+  Any field below can be missing for the same reason.
+  - `id`: 1-7 ASCII letters, digits, `-` or `_` (the companion's own short name; an entry with
+    any other id is dropped). `name`: the repository's name without the owner, 31 bytes.
+  - `ci`: `main` (the default branch's latest workflow run) and `branch` (the latest run on any
+    other branch) are `success`, `failure`, `running` or `unknown`; `branch_name` 23 bytes;
+    `age_s`: how long ago the newest of the two started, seconds (0 to 10^9).
+  - `prs_need_you`: open pull requests by the user plus those that ask them for a review.
+    `issues_for_you`: open issues labelled `ready-for-human` plus those assigned to the user.
+    Counts are 0 to 10^9.
+  - `prs`: up to 3 of those pull requests, newest first. `id` is `<repo id>:<number>` (1-15
+    ASCII letters, digits, `:`, `-`, `_`; else the entry is dropped, so the companion leaves out
+    a pull request whose id would be longer); `title` 47 bytes; `ci` as above;
+    `review` is `approved`, `changes`, `review` (a review is needed), `draft` or `none`;
+    `age_s` as above. Tapping one sends `action` `github` / `pr:<id>`.
+  - `labels`: `open` (open issues), `assigned` (assigned to the user), and the triage label
+    counts `needs_triage`, `ready_for_agent`, `ready_for_human`, `needs_info`. `triage` is true
+    when the repository has any of those four labels; the board then shows the four counts,
+    otherwise `open` and `assigned`.
+  - `release`: the latest release's tag, 15 bytes. `last_commit_age_s`: the last commit on the
+    default branch. `firmware`: sent only for the repository that publishes the board's
+    firmware (`[github] firmware_repo`): `latest` is the newest release's version (15 bytes);
+    `board` (15 bytes) is optional, the board uses its own version when it is missing.
+- `minutes`: `github.used` is the month's GitHub Actions minutes so far, `github.included` the
+  plan's allowance when the person set it (0 to 10^9, both optional). Missing = unknown, shown as
+  "—". There is no `blacksmith` key: Blacksmith offers no API (see the GitHub tab spec). The
+  companion sends `minutes` only when `[github] minutes = true` (off by default): the usage
+  endpoints need a classic token, and nobody should widen a token just for this meter.
+- Ages are as of sending; the board adds the time since the message arrived.
+- With six repositories the contributions tile is left out (it takes a tile's place).
+
+The board names a pull request, never a URL: see `action` kind `github`.
+
 ### `lights`
 
 ```json
@@ -423,6 +510,13 @@ exactly: **at most 23 bytes of UTF-8, no control characters**. A light whose id
 is longer (or isn't valid UTF-8) is not shown at all, and doesn't count towards
 the 6: cut to fit, it would be shown, and every tap would name a light the
 companion doesn't have. `name` is only shown; it is cut to 31 bytes.
+
+"Control characters", for every id the board sends back (lights, groups, shortcuts), means
+C0 (U+0000–U+001F), DEL (U+007F) and C1 (U+0080–U+009F). The companion never sends an id
+with any of them. The board itself refuses an id with C0 (except a line feed) or DEL, and lets C1
+through. The companion's text limits are slots of the board's
+(`companion-rs/crates/bureau-core/src/board_slots.rs`); for every message type with text the board keeps,
+`protocol/fixtures/<type>/full-slots.json` has a value of exactly each limit.
 
 `can_on_off` (optional, lights only): the companion takes `<id>:on` and `<id>:off`
 actions as well as `<id>:toggle`. The board then shows a light whose state isn't
@@ -464,6 +558,55 @@ for lights set up by device id, once their model is known, and with a Govee API 
 scenes: the ones named in the light's `scenes` setting in config.toml, else the user's DIY
 scenes and then Govee's, up to 8.
 
+Groups (optional, older boards ignore it and show the entry as a plain light): an entry
+that stands for several lights, which the companion switches together, carries
+
+| Field   | Type   | Meaning |
+|---------|--------|---------|
+| `group` | object | `{ "count": 2, "on": 1, "missing": 0 }`: members (1–8), members on, members not answering (`on` and `missing` are 0 to `count`). |
+
+The rest of the entry is derived by the companion from the members that answer:
+
+- `on`: `true` when every reachable member is on, `false` when every reachable member is off,
+  `true` with `group.on` below `count - missing` when they differ. `null` with `link` when no
+  member answers (`"unreachable"`, unless every member is still `"searching"`); `null` without
+  `link` when a member can't report its state.
+- `brightness`: the average of the lit members that report one; absent when none does.
+- `can_on_off`: always `true` on a group. `can_color`: `true` when every member takes colours.
+- `color` / `kelvin`: only when every lit member shows the same value (within the tolerances
+  above); otherwise absent, which means unknown.
+- `scenes` and `via` are never on a group (a scene belongs to one light).
+
+An action on a group's id goes to every reachable member. `toggle` on a mixed group turns all
+members on; the board's group card never sends `toggle` but an explicit `<id>:off` (every
+reachable member is on) or `<id>:on`. `action_result` is `ok` when every member took it, else
+`ok:false` with `error` such as `"1 of 2 failed"`. The board treats an `on` request as
+settled when `group.on` equals `count - missing`, an `off` request when `group.on` is 0.
+
+Hiding (optional, only from companions that take `hide` and `show`): the top-level `all`
+lists every entry, shown or hidden, in order:
+
+```json
+"all": [ { "id": "living", "name": "Living room", "hidden": false, "group": true },
+         { "id": "attic", "name": "Attic", "hidden": true, "group": false } ]
+```
+
+Up to 16 entries `{ "id", "name", "hidden": bool, "group": bool }`; a companion sends no more,
+and a board ignores the ones past the 16th. A companion that has more than 16 keeps every entry
+that is on the board and drops the last of the others. `hidden` means "not on the board": an
+entry the user did not hide but that comes after the sixth shown is reported `hidden: true`, so
+the board's count of shown entries always matches `lights`, and hiding one of six lets the next
+one slide in. `id` follows the rule for light ids above (an entry
+whose id breaks it is skipped by the board); `name` is cut like a light's. `lights` still holds
+only the entries that are shown (at most 6). A board that gets `all` shows an Edit button; one
+that doesn't (an older companion never sends it) shows none, and an older board ignores `all`.
+The board keeps `all` in memory only. Its switches send `<id>:hide` / `<id>:show` (see
+`action`, kind `light`); the companion then records the choice in its own settings
+(`[light_board] hidden`) and sends `lights` again, with `all`. `show` while 6 entries are shown
+is refused with `action_result` `error: "board full"`. Otherwise the result is `ok`, also when nothing
+changes (hiding an entry that is already hidden); an id not in `all` is `unknown id`. A group
+entry has `kind: "light"`, like any light.
+
 ### `countdowns`
 
 ```json
@@ -474,8 +617,8 @@ scenes and then Govee's, up to 8.
 Up to 6, soonest first. `days` is whole days from today (`0` = today); past events are
 left out, so it is never negative. An event without a `days` number is shown with "—"
 (the companion always sends it). The board keeps `title` up to 63 bytes of UTF-8, cut at
-a character boundary; the companion clips titles to 60 characters, which can be more
-than 63 bytes outside ASCII.
+a character boundary; the companion fits titles to those 63 bytes itself (at a whole
+character), so what it sends is what the board shows.
 
 ### `uptime`
 
@@ -485,7 +628,8 @@ than 63 bytes outside ASCII.
                       { "name": "Staging", "up": false, "state": "error", "ms": 10004 }] } }
 ```
 
-Up to 6. `ms` is how long the check took.
+Up to 6. `ms` is how long the check took. The board keeps each `name` up to 31 bytes of
+UTF-8, cut at a character boundary.
 
 `state` (optional, string) says what the check found:
 
@@ -502,6 +646,59 @@ Up to 6. `ms` is how long the check took.
 (they show `error` as down). A board that gets no `state`, or one it doesn't know, goes
 by `up`.
 
+### `display`
+
+```json
+{ "v": 1, "type": "display", "data": { "on": false } }
+```
+
+The computer's monitor went dark (`false`: turned off by Windows, or the computer is about to
+sleep) or came back on (`true`). Sent after `hello` and on each change; a dimmed monitor counts as
+on. A message without a boolean `on` changes nothing.
+
+With "Sleep with the computer" on in the board's settings, `false` turns the board's screen off and
+`true` lights it. A touch still wakes the board while the monitor is off. The board keeps the last
+value when the companion disconnects, so a computer that slept right after its monitor doesn't
+light the board by going away.
+
+### `mic`
+
+```json
+{ "v": 1, "type": "mic", "data": { "muted": true } }
+```
+
+Whether the computer's microphones are muted, for the shortcuts with `"shows": "mic"` (see
+`config`): `true` when every one in use is, `false` when at least one is live, `null` when it can't
+be read. Only sent while such a shortcut is configured, after `hello` and on each change, whoever
+made it. The board marks the key "Muted" or "Live", and nothing when it is `null`.
+
+### `internet`
+
+```json
+{ "v": 1, "type": "internet",
+  "data": { "online": true, "latency_ms": 12.4, "jitter_ms": 1.8, "loss_pct": 1.7,
+            "hist": [12, 13, null, 12], "since_s": 187200,
+            "last_drop": { "ago_s": 187200, "for_s": 95 },
+            "today_mb": 8420.5, "month_mb": 213400.0,
+            "speed": { "down_mbps": 486.2, "up_mbps": 52.7, "ping_ms": 9.8, "age_s": 5400 },
+            "test": "running" } }
+```
+
+The computer's connection, with the `internet` capability: every 5 s while the board's screen is
+lit. Every value may be `null` or missing: unknown, drawn as "—".
+
+| Field | Meaning |
+|---|---|
+| `online` | The last tries to connect got through |
+| `latency_ms`, `jitter_ms` | Time to open a connection, and how much it varies, over `hist` |
+| `loss_pct` | The share of `hist` that got no answer |
+| `hist` | The last samples in ms, oldest first, at most 60 (one every 5 s); `null` for one without an answer |
+| `since_s` | How long it has been as `online` says |
+| `last_drop` | When the connection last dropped and for how long; `null` when it hasn't since the companion started counting |
+| `today_mb`, `month_mb` | What the computer sent and received (10⁶ bytes), its own network included |
+| `speed` | The last speed test that finished, `age_s` ago |
+| `test` | Optional: `running`, or `failed` for a last test that did |
+
 ### `action_result`
 
 What became of an `action` the board sent. Optional: a companion that doesn't send it
@@ -517,8 +714,8 @@ leaves the board as it was (shortcuts say "Sent").
 | Field   | Type   | Notes |
 |---------|--------|-------|
 | `id`    | string | The `id` of the action, exactly as the board sent it. |
-| `kind`  | string | `shortcut`, `light`, `media` or `agent`. (`alert` is reserved and gets no result.) |
-| `ok`    | bool   | `agent`: the session's window was brought to the front. `shortcut`: the app, URL, key press or command was **started** (it did not fail to launch; nothing waits for it to finish, so the board says "Started", never "Done"). `media` / `light`: the player or light integration took the request. |
+| `kind`  | string | `shortcut`, `light`, `media`, `agent`, `github` or `internet`. (`alert` is reserved and gets no result.) |
+| `ok`    | bool   | `agent`: the session's window was brought to the front. `shortcut`: the app, URL, key press or command was **started** (it did not fail to launch; nothing waits for it to finish, so the board says "Started", never "Done"). `media` / `light`: the player or light integration took the request. `internet`: the speed test **started**; how it goes is in `internet`. |
 | `error` | string | Only with `"ok": false`, optional. A short reason, at most 40 bytes of UTF-8. |
 
 Use one of these reasons when it fits (anything else is shown as sent): `unknown id`,
@@ -567,9 +764,14 @@ id is longer (or isn't valid UTF-8) is not shown at all, and doesn't count
 towards the 6, for the reason given under `lights`. `label` is optional (the id
 is shown without one) and cut to 23 bytes.
 
-`icon` is accepted but **currently ignored** by the board: it draws an icon
-when the `id` contains a word it knows (`code`, `terminal`, `lock`, `mute`,
-`git`, `browser`, `music`, …) and the label's initial otherwise.
+`shows` (optional): `"mic"` on a shortcut that mutes the microphone. The board draws a microphone
+on that key and marks it with the state from `mic`. Any other value is ignored.
+
+`icon` is **legacy**: the companion still sends it (from `[[shortcuts]] icon`, cut
+to 23 bytes) but the board never reads it (`hub_parse_shortcuts` keeps only `id`,
+`label` and `shows`), and the example messages in `protocol/fixtures/config/` leave it out. The
+board draws an icon when the `id` contains a word it knows (`code`, `terminal`,
+`lock`, `mute`, `git`, `browser`, `music`, …) and the label's initial otherwise.
 
 ### `pair`
 
@@ -589,8 +791,8 @@ computer with the board:
 The board answers `paired` or `error`, then closes the connection either way;
 the companion reconnects with a `hello` carrying the new token. Rules:
 
-- The board answers `error` with `tls_required` to a plaintext `pair` on port 80.
-  Pair on the TLS listener to receive a token.
+- Pairing happens on the TLS listener only. Port 80 has no `/ws` (the handshake gets `403`);
+  firmware from before that answered a plaintext `pair` with `error` `tls_required`.
 - A code works only while it is on the board's screen, for 2 minutes, once.
   Closing the screen ends it.
 - After 5 wrong codes the code is burned and no new one can be shown for 60 s
@@ -599,13 +801,13 @@ the companion reconnects with a `hello` carrying the new token. Rules:
 - The board keeps up to 4 paired computers; a fifth replaces the oldest. A
   computer can be unpaired on the board (Settings > Computer).
 - `bureau pair` finds the board with an mDNS query for `_bureau._tcp`, asks for
-  the code and stores the token in the OS keychain (as `bureau set-token` does).
+  the code and stores the token in the OS keychain.
 - Over TLS: when the board's mDNS record says `tls=<port>` (or, without mDNS, it answers on the
   configured `tls_port`), `bureau pair` first reads the certificate the board presents, prints its
   fingerprint and asks the person to confirm it matches the one under the code on the board's
   screen. It then sends `pair` over `wss://` trusting that certificate alone and binds the
-  saved token to the pin. If TLS is unavailable, `bureau pair` requires explicit
-  `--plaintext` for compatibility with older firmware that allows pairing on port 80.
+  saved token to the pin. If TLS is unavailable, `bureau pair` refuses: there is no plaintext
+  pairing (ADR 0003).
 
 ## Binary frames
 
@@ -638,12 +840,20 @@ What the board does with a frame that isn't a cover it can show:
 
 ## Board → companion
 
+Every message below has example files in
+[`protocol/fixtures/board/<type>/`](protocol/fixtures/README.md). The firmware's host tests build
+each one with the board's own code and must get the file back exactly; the companion parses them,
+and the mock board's checks for them find nothing wrong.
+
 ### `welcome`
 
 ```json
 { "v": 1, "type": "welcome",
-  "data": { "firmware": "0.1.0", "screen": { "w": 800, "h": 480 }, "art_max": 352 } }
+  "data": { "firmware": "0.4.8117", "screen": { "w": 800, "h": 480, "on": true }, "art_max": 352 } }
 ```
+
+`screen.on` (optional): whether the screen is lit now; see `screen`. Absent on older firmware,
+which never says: the companion then counts it as lit.
 
 `art_max` (optional): the largest album-art side this board accepts (see "Binary frames").
 
@@ -657,8 +867,8 @@ The answer to a right `pair` code:
 
 - `token`: 32 random bytes from the board's hardware RNG (`esp_fill_random`), as
   64 lower-case hex digits. The board keeps it in its flash (NVS); the companion
-  keeps it in the OS keychain. It is sent once, in the clear, like every message
-  here (see docs/SECURITY.md).
+  keeps it in the OS keychain. It is sent once, and only over TLS (`pair` on any
+  other connection gets `tls_required`; see docs/SECURITY.md).
 - `board.name`: the board's mDNS hostname.
 
 ### `error`
@@ -690,13 +900,16 @@ is online), and for `pair`: `bad_code` (wrong code),
 | `kind`     | `id` examples | Meaning |
 |------------|---------------|---------|
 | `shortcut` | any shortcut id from `config` | Run that shortcut |
-| `media`    | `play_pause`, `next`, `prev`, `seek:73`, `volume:40` | Media control. `seek:<s>`: jump to that second of the track (only sent when `media` said `can_seek` and the duration is known); `volume:<n>`: set the output volume, 0–100 (only when `can_volume`). |
+| `media`    | `play_pause`, `next`, `prev`, `seek:73`, `volume:40` | Media control. `seek:<s>`: jump to that second of the track (only sent when `media` said `can_seek` and the duration is known); `volume:<n>`: set the output volume, 0–100 (only when `can_volume`); `shuffle:on` / `shuffle:off` and `repeat:off` / `repeat:all` / `repeat:one` (only when `media` had `shuffle` / `repeat`). |
 | `agent`    | `show:<session id>` | Bring that agent session's terminal window to the front, with the id from `claude` `sessions` (only sent for a session with `can_show`). Result: `ok` means the window was raised; `unknown id` for a session the companion doesn't know, `not supported`, `not found` (the terminal is gone), `permission denied` (Windows refused to raise it), `too soon` (at most one a second). The board shows "Started" or "Failed · reason", like a shortcut. |
 | `alert`    | `<alert id>:<action id>` | Reserved, never sent: see `alert` (not implemented) |
-| `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `desk:rgb:FF7A00`, `desk:ct:2700`, `desk:scene:s0`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), set its colour (exactly 6 hex digits) or white (2000–9000 K; both only when `can_color`, and both turn the light on), start one of its `scenes`, run a scene button |
+| `github`   | `pr:r0:41` | Open that pull request in the computer's browser, with the `id` from `github` `repos[].prs[]`. The companion looks the id up in the last `github` it sent and opens that pull request's URL itself (the same way it opens a `url` shortcut); `unknown id` for one it does not know (a list that changed since), `not supported` when it can't open a page. The board shows "Opened on computer" or "Failed · reason". |
+| `internet` | `speedtest` | Start a speed test (only with the `internet` capability). Results: `ok` means it started; `too soon` within a minute of the last one or while one runs. The companion picks the server. |
+| `light`    | `desk:toggle`, `desk:on`, `desk:off`, `desk:bri:60`, `desk:rgb:FF7A00`, `desk:ct:2700`, `desk:scene:s0`, `movie:run` | Switch a light, turn it on / off (only sent when `lights` said `can_on_off`), set its brightness (1–100), set its colour (exactly 6 hex digits) or white (2000–9000 K; both only when `can_color`, and both turn the light on), start one of its `scenes`, run a scene button; `<id>:hide` / `<id>:show` take an entry off the board or put it back (any id in `all`, see `lights`) |
 
 The board only ever *names* something: an `id` is looked up in the companion's
-own config (or, for `media`, must be one of the three commands, or `seek:` / `volume:`
+own config (or, for `media`, must be one of the three commands, one of the
+`shuffle:` / `repeat:` words above, or `seek:` / `volume:`
 followed by 1–6 ASCII digits, which the companion checks: a seek within the current
 track's duration, a volume of at most 100, and only where the matching `can_*` flag
 holds). The companion never runs, opens or passes to a shell anything the board sends,
@@ -705,7 +918,7 @@ and ignores ids it doesn't know. A failed action is logged and reported in
 whoever asks; a repeat within that second gets `ok: false`, `error: "too soon"`.
 
 While a volume slider is dragged the board sends at most 4 `volume:` actions a second,
-and one more on release. After a seek or volume change it shows the new value as
+and one more on release. After a seek, volume, shuffle or repeat change it shows the new value as
 pending until a `media` message agrees (or 3–4 s pass).
 
 ### `diag`
@@ -715,7 +928,7 @@ Board health, for `bureau board-info`. Sent a few seconds after `welcome`, then 
 
 ```json
 { "v": 1, "type": "diag",
-  "data": { "firmware": "0.1.0", "uptime_s": 3600,
+  "data": { "firmware": "0.4.8117", "uptime_s": 3600,
             "heap": { "internal_free": 61234, "internal_min_free": 40112, "internal_largest": 30720,
                       "psram_free": 6815744, "psram_min_free": 6291456 },
             "httpd_stack_free": 2100, "lv_objects": 1075, "rssi": -58, "reset_reason": "poweron" } }
@@ -733,6 +946,26 @@ Board health, for `bureau board-info`. Sent a few seconds after `welcome`, then 
 The companion keeps the last one (in `board-diag.json` in its config folder) and
 otherwise ignores it; nothing in it is secret.
 
+### `screen`
+
+```json
+{ "v": 1, "type": "screen", "data": { "on": false } }
+```
+
+The board's screen went dark (`false`: asleep, at night, idle) or came back on (`true`). Sent on
+each change, never before `welcome`, whose `screen.on` gives the state at sign-in. It is repeated
+with every `diag`, in case one was lost, so the same value twice in a row is normal.
+
+While the screen is dark the companion:
+
+- holds album covers back (only the latest is kept), and sends that one on waking;
+- sends `stats` every 2 s instead of every second, still well inside the board's 5 s;
+- asks the media player at most every 2 s;
+- sends every other message as usual (an agent asking for you in `claude` may light the screen).
+
+When the screen comes back on it sends `stats`, any `media` news and the held cover at once. A
+companion may ignore `screen` and send as if the screen were always lit.
+
 ## Shopping list (HTTP)
 
 Separate from the WebSocket protocol above: the board also serves a small page
@@ -746,8 +979,20 @@ and API for its shopping list, so a phone can edit it without the companion.
 
 Commands are plain text, with a tab between the word and its argument:
 `add<TAB>text`, `toggle<TAB>id`, `remove<TAB>id`, `clear` (removes ticked items).
-An item's `id` never changes; its position can. Text is cut to 47 bytes and the
-list holds 40 items; an `add` beyond that is ignored.
+An item's `id` (1 to 65535) never changes while the board runs; its position can. Ids start
+at a random number each time the board starts, so one from before a restart almost never names another item.
+A command about an item that is gone, or an unknown one, changes nothing and gets the list.
+Text is cut to 47 bytes and the list holds 40 items. A command that is refused gets a status
+and one plain sentence instead of the list, and changes nothing:
+
+| Status | Why |
+|---|---|
+| 400 | `add` with no text |
+| 409 | `add` to a full list |
+| 413 | The body is longer than 199 bytes |
+| 429 | Too fast: after 10 commands at once, 2 a second, all phones together |
+
+Every answer of the page and its API closes the connection.
 
 These requests need **no token**. Anyone on the network can read and edit the list.
 
@@ -772,8 +1017,10 @@ spare firmware slot, checks it, replies, and restarts. A wrong token gets `401`;
 a board with no token at all gets `403`. The update routes reject browser requests
 carrying `Origin`, `Sec-Fetch-Mode` or `Sec-Fetch-Site` with `403`. A body that
 isn't firmware for this board gets `400`. A companion with
-the board's certificate sends all of this over HTTPS on port 443 (see "TLS"); over port 80
-it is not encrypted. Only one image is written at a time: another `POST /update` meanwhile
+the board's certificate sends all of this over HTTPS on port 443 (see "TLS"); port 80 answers
+`/update*` with `403` (secure connection needed). The request's token signs its socket in (no
+5 s deadline; a 12 s receive timeout), so a slow upload isn't cut. A refused upload is closed,
+never read to its end. Only one image is written at a time: another `POST /update` meanwhile
 gets `409 another update is being installed`. While the running image is pending
 rollback verification, `POST /update` returns `503 Service Unavailable` before it
 consumes a grant. Retry after the board finishes confirming the running image.
@@ -784,7 +1031,10 @@ checks from the paused address return `401` on either listener.
 Firmware built with the opt-in signed-update profile (`firmware/sdkconfig.signed`)
 also refuses, with `400`, any image not signed (RSA-3072, ESP-IDF Secure Boot V2
 signature format) with the same key as the firmware it is running. See
-docs/SECURITY.md.
+docs/SECURITY.md. Independently of the board's profile, a companion sends an image it
+downloaded from GitHub only if that image's signature block verifies against the release key
+pinned in the companion (docs/SECURITY.md, "The companion checks images from GitHub"); images a
+person picks from disk are sent as they are.
 
 An image older than the running firmware (by the `MAJOR.MINOR.BUILD` version in its app
 description) gets `400` unless the board approved a downgrade (`bureau update --force`).
@@ -834,24 +1084,27 @@ the board's Wi-Fi settings (they are only changed on the screen), so nothing els
 Two read-only pages for a paired computer, **off by default**: the "Debug pages" switch in the
 board's Settings > Computer turns them on (saved on the board like the other settings). Both
 are `GET`s with the companion token in `X-Bureau-Token`, as for `/update`.
-TLS-paired companions use HTTPS on port 443. Port 80 still serves the same debug routes
-over plaintext for legacy companions, where both the token and response are visible on the LAN.
+Served over HTTPS on port 443 only; port 80 answers them with `403`.
 Fetched with
 `bureau screenshot [out.png]` and `bureau perf [--json]`. The idea comes from Desk Hub's
 `/debug/screenshot` and `/debug/perf` (https://github.com/zacharyinserra/deskhub, MIT).
 
 | Answer | When |
 |---|---|
-| `403 switched off (Settings > Computer)` | the switch is off (checked first) |
+| `403 this needs a secure connection (https on port 443): …` | on port 80 (checked first) |
+| `403 switched off (Settings > Computer)` | the switch is off |
 | `403 not from a web page` | `Host` isn't the board's (as under "Host header"), or `Origin` doesn't match the scheme, host and effective port of the request |
 | `403 pair a computer first` | no computer is paired (the menuconfig default token doesn't count) |
 | `401 bad token` | missing or wrong token; a wrong one starts the same 1 s pause as under `/update` |
+| `403 screen is showing sensitive input` | `/debug/screenshot` while a Wi-Fi password or a pairing code is on the screen |
 
 `GET /debug/screenshot` answers `image/bmp`, chunked: 800 x 480, 16 bits per pixel RGB565
 (`BI_BITFIELDS`, masks `F800 07E0 001F`), top-down rows (negative height), 66 bytes of header
 and then the 768,000 bytes of the panel's frame buffer, 8 rows at a time, each chunk copied
 under the display lock. Nothing is copied to a second full-size buffer. A screen that is
-animating can show a seam between chunks. It shows everything on the screen.
+animating can show a seam between chunks. It shows everything on the screen,
+except that a screen with a Wi-Fi password or a pairing code is refused (one that opens
+mid-picture ends the answer early).
 
 `GET /debug/perf` answers `application/json`: the numbers of `diag` (`firmware`, `uptime_s`,
 `heap`, `reset_reason`, `httpd_stack_free`, `lv_objects`, `rssi`) plus

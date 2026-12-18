@@ -9,6 +9,7 @@
 #include <string.h>
 
 #include "board_caps.h"
+#include "hub_proto.h"
 #include "hub_server.h"
 #include "net.h"
 #include "pair.h"
@@ -19,12 +20,12 @@
 
 #ifdef ESP_PLATFORM
 #include "esp_app_desc.h"
-#include "net.h"
 #endif
 
 #define RAIL_W   232
 #define RAIL_ROW 52  // seven sections fit the rail...
 #define RAIL_ROW_TIGHT 48  // ...eight (a board with a speaker adds Sound) fit at 48, no gap
+#define RAIL_GAP 2         // between the rows of seven
 #define PANE_X   (RAIL_W + UI_GAP)
 #define PANE_W   (UI_BODY_W - PANE_X)
 #define ROW_H    UI_TAP_L  // 56: a plain row
@@ -39,6 +40,7 @@ static lv_obj_t *s_rail_row[SEC_COUNT], *s_pane, *s_page[SEC_COUNT];
 static lv_obj_t *s_switch[SET_COUNT], *s_row[SET_COUNT];
 static lv_obj_t *s_about_ip, *s_about_pc, *s_about_pc_dot;
 static lv_obj_t *s_dnd_seg;  // Off / On / At night
+static lv_obj_t *s_morning_from, *s_morning_to;  // the morning summary's hours
 static lv_obj_t *s_standby_after;  // Standby's delay row (greyed while Standby is off)
 static lv_obj_t *s_level[SETN_COUNT], *s_level_row[SETN_COUNT], *s_sound_test;
 static lv_obj_t *s_wifi_cur, *s_wifi_saved, *s_pc_list, *s_pc_state, *s_pc_dot;
@@ -57,6 +59,13 @@ static const char *sec_name(int s)
     case SEC_PC: return "Computer";
     default: return "About";
     }
+}
+
+// A short name for each section, for ui_settings_rail_y() (the simulator's settings-<key> views).
+static const char *sec_key(int s)
+{
+    static const char *const KEYS[SEC_COUNT] = {"look", "home", "apps", "display", "sound", "wifi", "pc", "about"};
+    return KEYS[s];
 }
 
 // A switch's name and the line under it come from SETTINGS_INFO (settings.h).
@@ -78,6 +87,8 @@ static void dependent_rows_enable(void)
     // Rows that only matter while the row above them is on. (The clock face doesn't wait for
     // Standby when idle: holding Home's clock opens Standby either way.)
     if (s_standby_after) ui_enable(s_standby_after, g_ui.set.on[SET_AMBIENT]);
+    if (s_morning_from) ui_enable(s_morning_from, g_ui.set.on[SET_MORNING]);
+    if (s_morning_to) ui_enable(s_morning_to, g_ui.set.on[SET_MORNING]);
     // A switch that only matters with another one is greyed while that one is off.
     for (int i = 0; i < SET_COUNT; i++) {
         int parent = SETTINGS_INFO[i].parent;
@@ -159,7 +170,7 @@ static void level_cb(lv_event_t *e)
         ui_backlight_preview(released ? -1 : g_ui.set.num[k]);
     }
     if (!released) return;
-    ui_settings_save_now();  // once, when the finger lifts
+    ui_settings_save_soon();  // when the finger lifts, coalesced with the next few changes
     if (k == SETN_VOLUME) ui_sound_play(UI_SOUND_DONE, g_ui.set.num[k]);
 }
 
@@ -214,14 +225,18 @@ static void dnd_group(lv_obj_t *p)
     lv_obj_set_style_pad_top(h, UI_SP_S, 0);
 }
 
-// ---- minute choices (screen off when idle, Standby delay) --------------------------------
+// ---- choices of a number (minutes: screen off when idle, Standby delay; hours: the morning summary) ----
 static const uint8_t IDLE_OFF_MIN[] = {0, 10, 30, 60};
 static const char *const IDLE_OFF_TXT[] = {"Never", "10 min", "30 min", "1 hour"};
 static const uint8_t STANDBY_MIN[] = {1, 2, 5, 10};
 static const char *const STANDBY_TXT[] = {"1 min", "2 min", "5 min", "10 min"};
+static const uint8_t MORNING_FROM[] = {6, 7, 8};
+static const char *const MORNING_FROM_TXT[] = {"6:00", "7:00", "8:00"};
+static const uint8_t MORNING_TO[] = {9, 10, 11, 12};
+static const char *const MORNING_TO_TXT[] = {"9:00", "10:00", "11:00", "12:00"};
 
 // The choice closest to the saved number (a newer firmware may have saved another value).
-static int minutes_index(const uint8_t *vals, int n, int v)
+static int choice_index(const uint8_t *vals, int n, int v)
 {
     int best = 0;
     for (int i = 1; i < n; i++) {
@@ -230,18 +245,20 @@ static int minutes_index(const uint8_t *vals, int n, int v)
     return best;
 }
 
-static void minutes_set(int k, const uint8_t *vals, int i)
+static void choice_set(int k, const uint8_t *vals, int i)
 {
     g_ui.set.num[k] = settings_num_clamp(k, vals[i]);
-    ui_settings_save_now();
+    ui_settings_save_soon();
 }
 
-static void idle_off_cb(lv_event_t *e) { minutes_set(SETN_IDLE_OFF_MIN, IDLE_OFF_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
-static void standby_cb(lv_event_t *e) { minutes_set(SETN_STANDBY_MIN, STANDBY_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
+static void idle_off_cb(lv_event_t *e) { choice_set(SETN_IDLE_OFF_MIN, IDLE_OFF_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
+static void standby_cb(lv_event_t *e) { choice_set(SETN_STANDBY_MIN, STANDBY_MIN, (int)(intptr_t)lv_event_get_user_data(e)); }
+static void morning_from_cb(lv_event_t *e) { choice_set(SETN_MORNING_START, MORNING_FROM, (int)(intptr_t)lv_event_get_user_data(e)); }
+static void morning_to_cb(lv_event_t *e) { choice_set(SETN_MORNING_END, MORNING_TO, (int)(intptr_t)lv_event_get_user_data(e)); }
 
-// A name (and hint) above a row of choices; the four choices are each a full-height tap target.
+// A name (and hint) above a row of choices; each choice is a full-height tap target.
 // `indent` nests it under the row before, as row() does.
-static lv_obj_t *minutes_row(lv_obj_t *card, const char *name, const char *hint, int k, const uint8_t *vals,
+static lv_obj_t *choice_row(lv_obj_t *card, const char *name, const char *hint, int k, const uint8_t *vals,
                              const char *const *txt, int n, lv_event_cb_t cb, bool indent)
 {
     lv_obj_t *box = ui_box(card);
@@ -253,7 +270,7 @@ static lv_obj_t *minutes_row(lv_obj_t *card, const char *name, const char *hint,
     lv_obj_set_style_pad_row(box, UI_SP_XS, 0);
     ui_label(box, FT.body, TK.text, name);
     if (hint) ui_label(box, FT.caption, TK.text2, hint);
-    lv_obj_t *seg = ui_segmented(box, txt, n, minutes_index(vals, n, g_ui.set.num[k]), cb);
+    lv_obj_t *seg = ui_segmented(box, txt, n, choice_index(vals, n, g_ui.set.num[k]), cb);
     lv_obj_set_style_margin_top(seg, UI_SP_XS, 0);
     return box;
 }
@@ -373,8 +390,9 @@ static void forget_cb(lv_event_t *e)
     const char *ssid = lv_event_get_user_data(e);
     if (!ssid) return;
     strlcpy(s_forget, ssid, sizeof(s_forget));
-    char t[NET_SSID_LEN + 24];
-    snprintf(t, sizeof(t), "Forget \xE2\x80\x9C%s\xE2\x80\x9D?", s_forget);
+    char t[NET_SSID_LEN + 24], shown[NET_SSID_LEN];
+    hub_utf8_line(shown, sizeof(shown), s_forget);
+    snprintf(t, sizeof(t), "Forget \xE2\x80\x9C%s\xE2\x80\x9D?", shown);
     ui_dialog(t, "Bureau won't join it again until you type its password.",
               "Forget", "Cancel", forget_ok, NULL);
 }
@@ -393,23 +411,24 @@ static lv_obj_t *button_row(lv_obj_t *parent, const char *name, const char *btn,
 static void name_free(lv_event_t *e) { lv_free(lv_event_get_user_data(e)); }
 
 // A button row for a saved network or a paired computer. The button's user data is a copy of
-// the full name, freed with the row: the title may be cut short with "...", and the list may
-// change order while the row is on screen.
-static void named_row(lv_obj_t *parent, const char *name, const char *btn, lv_event_cb_t cb)
+// the full name, freed with the row: the title (`shown`) may be cut short with "...", and the
+// list may change order while the row is on screen.
+static void named_row(lv_obj_t *parent, const char *shown, const char *name, const char *btn, lv_event_cb_t cb)
 {
     char *copy = lv_strdup(name);
-    lv_obj_t *r = button_row(parent, name, btn, cb, copy);   // no copy: the button does nothing
+    lv_obj_t *r = button_row(parent, shown, btn, cb, copy);   // no copy: the button does nothing
     if (copy) lv_obj_add_event_cb(r, name_free, LV_EVENT_DELETE, copy);
 }
 
 static void wifi_refresh(void)
 {
     if (!s_wifi_cur) return;
-    char ssid[NET_SSID_LEN];
+    char ssid[NET_SSID_LEN], shown[NET_SSID_LEN];
     net_ssid(ssid, sizeof(ssid));
     bool on = net_connected() && ssid[0];
+    hub_utf8_line(shown, sizeof(shown), ssid);
     lv_obj_t *t = ui_row_title(s_wifi_cur);
-    lv_label_set_text(t, on ? ssid : "Not connected");
+    lv_label_set_text(t, on ? shown : "Not connected");
     ui_text_color(t, on ? TK.text : TK.text3);
     const char *ip = net_ip();
     char detail[64];
@@ -426,7 +445,10 @@ static void wifi_refresh(void)
     lv_obj_clean(s_wifi_saved);
     char names[WIFI_STORE_MAX][NET_SSID_LEN];
     int n = net_saved(names, WIFI_STORE_MAX);
-    for (int i = 0; i < n; i++) named_row(s_wifi_saved, names[i], "Forget", forget_cb);
+    for (int i = 0; i < n; i++) {
+        hub_utf8_line(shown, sizeof(shown), names[i]);
+        named_row(s_wifi_saved, shown, names[i], "Forget", forget_cb);
+    }
     if (n == 0) {
         lv_obj_t *r = ui_list_row(s_wifi_saved, "None yet", NULL, NULL);
         ui_text_color(ui_row_title(r), TK.text3);
@@ -447,7 +469,7 @@ static void pair_cb(lv_event_t *e)
 static void unpair_ok(void *user)
 {
     (void)user;
-    if (!pair_forget(s_unpair)) ui_toast("Could not save the removal", TK.warn);
+    if (!pair_forget(s_unpair)) ui_toast("Unpaired, but not saved yet. The board keeps trying.", TK.warn);
     hub_server_revalidate();
     s_unpair[0] = 0;
     pc_refresh();
@@ -467,8 +489,16 @@ static void unpair_cb(lv_event_t *e)
 static void renew_ok(void *user)
 {
     (void)user;
-    if (!ui_settings_flush() || !tls_identity_renew()) {
-        ui_toast("Could not save the identity change", TK.warn);
+    const char *unsaved = ui_save_all();
+    if (unsaved) {
+        char msg[64];
+        snprintf(msg, sizeof(msg), "Could not save %s", unsaved);
+        ui_toast(msg, TK.warn);
+        pc_refresh();
+        return;
+    }
+    if (!tls_identity_renew()) {
+        ui_toast("Couldn't make a new identity. Restart the board and try again.", TK.warn);
         pc_refresh();
         return;
     }
@@ -489,7 +519,7 @@ static void pc_refresh(void)
     lv_obj_clean(s_pc_list);
     char names[PAIR_MAX_COMPANIONS][PAIR_NAME_LEN];
     int n = pair_names(names, PAIR_MAX_COMPANIONS);
-    for (int i = 0; i < n; i++) named_row(s_pc_list, names[i], "Unpair", unpair_cb);
+    for (int i = 0; i < n; i++) named_row(s_pc_list, names[i], names[i], "Unpair", unpair_cb);
     if (n == 0) {
         lv_obj_t *r = ui_list_row(s_pc_list, "None yet", NULL, NULL);
         ui_text_color(ui_row_title(r), TK.text3);
@@ -570,7 +600,10 @@ static lv_obj_t *section_build(int sec)
                                    SET_TAB_CLAUDE, SET_TAB_TRANSIT};
         for (size_t k = 0; k < sizeof(APPS) / sizeof(APPS[0]); k++) {
             row(g, APPS[k], false);
-            if (APPS[k] == SET_TAB_CLAUDE) row(g, SET_CLAUDE_ALERTS, true);
+            if (APPS[k] == SET_TAB_CLAUDE) {
+                row(g, SET_CLAUDE_ALERTS, true);
+                row(g, SET_CLAUDE_FULL, true);
+            }
         }
         row(g, SET_TRANSIT_METRO, true);
         row(g, SET_TRANSIT_BUSES, true);
@@ -593,14 +626,18 @@ static lv_obj_t *section_build(int sec)
                      CONFIG_BUREAU_NIGHT_START, CONFIG_BUREAU_NIGHT_END);
             level_row(s, SETN_NIGHT_BRIGHTNESS, "Night brightness", night);
         }
-        minutes_row(s, "Turn off when idle", "A touch or an agent alert turns it back on", SETN_IDLE_OFF_MIN,
+        choice_row(s, "Turn off when idle", "A touch or an agent alert turns it back on", SETN_IDLE_OFF_MIN,
                     IDLE_OFF_MIN, IDLE_OFF_TXT, 4, idle_off_cb, false);
         dnd_group(p);
         lv_obj_t *sb = group(p, "STANDBY");
         row(sb, SET_AMBIENT, false);
-        s_standby_after = minutes_row(sb, "Opens after", NULL, SETN_STANDBY_MIN, STANDBY_MIN, STANDBY_TXT, 4, standby_cb, true);
+        s_standby_after = choice_row(sb, "Opens after", NULL, SETN_STANDBY_MIN, STANDBY_MIN, STANDBY_TXT, 4, standby_cb, true);
         row(sb, SET_AMBIENT_ANALOG, false);
         row(sb, SET_MORNING, false);
+        static char until_night[48];
+        snprintf(until_night, sizeof(until_night), "The night clock stays until %d:00", CONFIG_BUREAU_NIGHT_END);
+        s_morning_from = choice_row(sb, "From", until_night, SETN_MORNING_START, MORNING_FROM, MORNING_FROM_TXT, 3, morning_from_cb, true);
+        s_morning_to = choice_row(sb, "Until", NULL, SETN_MORNING_END, MORNING_TO, MORNING_TO_TXT, 4, morning_to_cb, true);
         dependent_rows_enable();
         note(p, "A touch wakes the screen without pressing anything. Hold the clock on Home for Standby.");
         break;
@@ -679,7 +716,7 @@ static lv_obj_t *section_build(int sec)
         lv_obj_t *url = info_row(g2, "Shopping list", "http://" CONFIG_BUREAU_HOSTNAME ".local");
         ui_text_color(url, TK.accent);
 #endif
-        note(p, "Language and shortcuts are set in the Bureau app on your computer.");
+        note(p, "Shortcuts are set in the Bureau app on your computer.");
         about_refresh();
         break;
     }
@@ -752,6 +789,39 @@ static void rail_icon(lv_obj_t *row, int sec)
     lv_obj_center(ui_label(tile, FT.icon, fg, sym));
 }
 
+// The rail's rows: how many sections this board shows, and whether they need the tight rows.
+static int rail_shown(void)
+{
+    int shown = 0;
+    for (int s = 0; s < SEC_COUNT; s++) shown += sec_shown(s);
+    return shown;
+}
+static bool rail_tight(void) { return rail_shown() > 7; }
+
+int ui_settings_rail_y(const char *key)
+{
+    bool tight = rail_tight();
+    int h = tight ? RAIL_ROW_TIGHT : RAIL_ROW, gap = tight ? 0 : RAIL_GAP, pos = 0;
+    for (int s = 0; s < SEC_COUNT; s++) {
+        if (!sec_shown(s)) continue;
+        if (!strcmp(key, sec_key(s))) return UI_BODY_Y + UI_SP_S + pos * (h + gap) + h / 2;
+        pos++;
+    }
+    return -1;
+}
+
+const char *ui_settings_unplaced(void)
+{
+    static const int SEC[] = {[SETS_LOOK] = SEC_LOOK,   [SETS_HOME] = SEC_HOME, [SETS_APPS] = SEC_APPS,
+                              [SETS_DISPLAY] = SEC_DISPLAY, [SETS_SOUND] = SEC_SOUND, [SETS_COMPUTER] = SEC_PC};
+    for (int i = 0; i < SET_COUNT; i++) {
+        // One without a name has a control of its own (theme, do not disturb, keyboard) or its
+        // page is not in this build.
+        if (SEC[SETTINGS_INFO[i].section] == s_sec && s_page[s_sec] && !s_row[i] && name_of(i)[0]) return name_of(i);
+    }
+    return NULL;
+}
+
 static void build(lv_obj_t *body)
 {
     memset(s_switch, 0, sizeof(s_switch));
@@ -762,7 +832,7 @@ static void build(lv_obj_t *body)
     memset(s_level_row, 0, sizeof(s_level_row));
     s_sound_test = NULL;
     s_dnd_seg = NULL;
-    s_standby_after = NULL;
+    s_standby_after = s_morning_from = s_morning_to = NULL;
     s_about_ip = s_about_pc = s_about_pc_dot = NULL;
     s_wifi_cur = s_wifi_saved = s_pc_list = s_pc_state = s_pc_dot = NULL;
 
@@ -770,10 +840,8 @@ static void build(lv_obj_t *body)
     lv_obj_set_size(rail, RAIL_W, UI_BODY_H);
     lv_obj_set_style_pad_all(rail, UI_SP_S, 0);
     lv_obj_set_flex_flow(rail, LV_FLEX_FLOW_COLUMN);
-    int shown = 0;
-    for (int s = 0; s < SEC_COUNT; s++) shown += sec_shown(s);
-    bool tight = shown > 7;
-    lv_obj_set_style_pad_row(rail, tight ? 0 : 2, 0);
+    bool tight = rail_tight();
+    lv_obj_set_style_pad_row(rail, tight ? 0 : RAIL_GAP, 0);
     if (!sec_shown(s_sec)) s_sec = SEC_LOOK;
     for (int s = 0; s < SEC_COUNT; s++) {
         if (!sec_shown(s)) continue;
@@ -817,7 +885,8 @@ static void event(int ev)
         memset(s_level_row, 0, sizeof(s_level_row));
         s_sound_test = NULL;
         s_dnd_seg = NULL;
-        s_standby_after = NULL;
+        s_standby_after = s_morning_from = s_morning_to = NULL;
+        memset(s_page, 0, sizeof(s_page));
         memset(s_row, 0, sizeof(s_row));
         memset(s_switch, 0, sizeof(s_switch));
         s_about_ip = s_about_pc = s_about_pc_dot = NULL;

@@ -1,0 +1,18 @@
+{
+  "identifier": "settings",
+  "description": "The settings window: the commands of commands.rs and nothing else.",
+  "windows": ["settings"],
+  "permissions": [
+    "allow-get-status",
+    "allow-get-settings",
+    "allow-set-setting",
+    "allow-set-light-layout",
+    "allow-check-update-now",
+    "allow-set-secret",
+    "allow-get-config",
+    "allow-set-paused",
+    "allow-rescan-lights",
+    "allow-open-log-folder",
+    "allow-open-config-file"
+  ]
+}

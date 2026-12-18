@@ -22,3 +22,7 @@ and sends frames out through a small transport seam (`hub_port_*`); `hub_server.
   not in `hub_server.c`.
 - The session is single-threaded by contract: frames arrive on the web server task only.
   Only `hub_session_online()` and `hub_session_send_action()` are safe from other tasks.
+- The socket table (which listener owns each socket, its connection generation, its receive
+  deadline) is on the testable side too: `hub_sockets.c`, pure, with `tests/test_sockets.c`.
+  `hub_server.c` keeps the mutex and the real `shutdown()`, and asks the table whether a
+  generation may still be shut down (2026-12-05).
