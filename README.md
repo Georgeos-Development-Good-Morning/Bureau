@@ -811,7 +811,8 @@ changed: for the Rust companion, fmt, clippy and tests on Linux and Windows (the
 installer is built locally by `companion-rs/installer/build.sh`, not in CI); for the firmware, the ESP-IDF build, the host tests,
 a UI preview, the simulator under ASan/UBSan, and the signed-update profile
 (signed only on `main` when a `BUREAU_SIGNING_KEY` secret exists). A change to docs alone
-starts nothing.
+starts nothing. Releases are drafted by hand from `main`: "Draft release" (firmware) and "Draft app
+release" (the Windows installer); a person publishes them.
 
 ## Roadmap
 

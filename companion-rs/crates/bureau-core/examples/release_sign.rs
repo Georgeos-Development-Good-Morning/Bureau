@@ -10,6 +10,11 @@
 //!       Writes release-manifest.json and release-manifest.json.sig next to the installer;
 //!       attach both to the GitHub release together with the installer.
 //!
+//!   cargo run -p bureau-core --example release_sign -- verify <public-key-hex> <tag> <installer>
+//!       Checks the installer and the two files next to it the way an installed Bureau does.
+//!
+//! Releases are signed by `.github/workflows/release-app-draft.yml`; `sign` is the same by hand.
+//!
 //! The key file is created owner-only (mode 0600; on Windows a protected DACL with the current
 //! user alone), and `keygen` reads that back and fails, deleting the file, if it isn't so. It
 //! refuses a path inside a git work tree (one `git add .` from a commit) and, under WSL, a path on
@@ -24,8 +29,8 @@ use std::path::Path;
 
 use bureau_core::private;
 use bureau_core::release_signing::{generate_key, sign_release};
-use bureau_core::selfupdate::{MANIFEST_NAME, SIGNATURE_NAME};
-use bureau_core::tls::hex;
+use bureau_core::selfupdate::{MANIFEST_NAME, SIGNATURE_NAME, parse_key, verify_manifest};
+use bureau_core::tls::{hex, sha256_hex};
 
 /// Where a new key may be written: not in a git work tree, and not (without the flag) on a
 /// drive whose permissions can't be trusted.
@@ -65,6 +70,31 @@ fn keygen(file: &str, force_insecure_path: bool) -> Result<(), String> {
     Ok(())
 }
 
+/// The installer and the manifest beside it are release `tag`'s, signed with `public`.
+fn verify(public: &str, tag: &str, installer: &str) -> Result<(), String> {
+    let key = parse_key(public).ok_or("the public key is not 64 hex digits")?;
+    let path = Path::new(installer);
+    let read = |p: &Path| std::fs::read(p).map_err(|e| format!("can't read {}: {e}", p.display()));
+    let data = read(path)?;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let signature = String::from_utf8(read(&dir.join(SIGNATURE_NAME))?)
+        .map_err(|_| "the signature file is not text")?;
+    let m = verify_manifest(&key, &read(&dir.join(MANIFEST_NAME))?, &signature)
+        .map_err(|e| e.to_string())?;
+    let name = path.file_name().and_then(|n| n.to_str());
+    if m.tag != tag || Some(m.asset.as_str()) != name {
+        return Err(format!(
+            "the manifest is for {} {}, not {tag} {installer}",
+            m.tag, m.asset
+        ));
+    }
+    if m.size != data.len() as u64 || m.sha256 != sha256_hex(&data) {
+        return Err("the installer is not the one the manifest names".into());
+    }
+    println!("{tag} {}: signed by this key, {} bytes", m.asset, m.size);
+    Ok(())
+}
+
 fn run(args: &[String]) -> Result<(), String> {
     match args
         .iter()
@@ -95,7 +125,8 @@ fn run(args: &[String]) -> Result<(), String> {
             );
             Ok(())
         }
-        _ => Err("usage: release_sign keygen [--force-insecure-path] <key-file> | release_sign sign <key-file> <tag> <installer>".into()),
+        ["verify", public, tag, installer] => verify(public, tag, installer),
+        _ => Err("usage: release_sign keygen [--force-insecure-path] <key-file> | release_sign sign <key-file> <tag> <installer> | release_sign verify <public-key-hex> <tag> <installer>".into()),
     }
 }
 

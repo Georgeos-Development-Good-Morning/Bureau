@@ -818,7 +818,7 @@ Measured with `scripts/measure-companion.ps1` on the development PC (release win
 ## Rust companion stage C: pair, update, check-update, board-info, self-update (2026-12-03, dev)
 
 - `bureau pair`, `update`, `check-update`, `board-info` and `self-update` exist in `companion-rs`. Pairing trusts on first use as Python does; `peek::peek_certificate` is the only unverified TLS read.
-- Self-update trusts an Ed25519 key compiled in at build time (`BUREAU_RELEASE_PUBKEY`) and a signed `release-manifest.json`; Python's updater had no pinned publisher. No release key exists yet: until one is generated (`cargo run -p bureau-core --example release_sign -- keygen <file>`, kept offline) a build offers no installs. Authenticode is not used.
+- Self-update trusts an Ed25519 key compiled in at build time (`BUREAU_RELEASE_PUBKEY`) and a signed `release-manifest.json`; Python's updater had no pinned publisher. The release key was made on 2026-12-18; a build without `BUREAU_RELEASE_PUBKEY` offers no installs (releases: docs/SECURITY.md, "App releases"). Authenticode is not used.
 - The Python mock board gained an OTA endpoint (`--ota-port`); the parity tests (`cargo test -p bureau-cli -- --include-ignored`) pair and update against it.
 - `app`/`url` shortcuts start through Explorer, so they don't attach to the companion's console (an Electron program attaches to its parent's console; `ShellExecuteExW` alone left us as the parent). If Explorer can't start it, the old `ShellExecuteExW` path is the fallback and is logged once.
 - Not done, by design: background firmware offers, the RSA image signature check, `board-info --live`, `--plaintext`, `set-github-token`.

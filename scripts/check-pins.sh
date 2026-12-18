@@ -6,6 +6,7 @@
 #    and scripts/docker.sh read it.
 #  - The firmware signer's packages: the job that holds the key has no checkout, so it can't read
 #    firmware/tools/signing-requirements.txt and carries a copy (the LOCK block).
+#    The app's signer (release-app-draft.yml) needs only some of them: what it names must agree.
 #  - The signer's Python image, named by each workflow that signs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -38,7 +39,12 @@ for w in "${workflows[@]}"; do
   [[ "$image" =~ ^python@sha256:[0-9a-f]{64}$ ]] || fail "$w: the signer's image is not pinned: $image"
   images+=("$image")
   got="$(sed 's/\r$//' "$w" | sed -n "/<<'LOCK'/,/^ *LOCK\$/p" | sed '1d;$d' | packages)"
-  if [ "$got" != "$want" ]; then
+  if [ "$w" = .github/workflows/release-app-draft.yml ]; then
+    [ -n "$got" ] || fail "$w: an empty LOCK block"
+    if grep -vxFf <(echo "$want") <<<"$got"; then
+      fail "$w: a signer's package that is not firmware/tools/signing-requirements.txt's"
+    fi
+  elif [ "$got" != "$want" ]; then
     diff <(echo "$want") <(echo "$got") >&2 || true
     fail "$w: the signer's packages differ from firmware/tools/signing-requirements.txt"
   fi

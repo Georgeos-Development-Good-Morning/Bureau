@@ -1,0 +1,272 @@
+name: Draft app release
+
+# Started by hand from main: Actions tab > Draft app release > Run workflow, or
+#   gh api -X POST repos/OWNER/REPO/actions/workflows/release-app-draft.yml/dispatches -f ref=main
+#
+# Builds the Windows installer and attaches it, its checksum and its signed manifest to a DRAFT
+# release named after the companion's version (v<version>, `[workspace.package]` in
+# companion-rs/Cargo.toml: raise it first). A draft is invisible to everyone else and to the
+# companion's update check: nothing reaches a computer until you read it and press Publish. This
+# workflow never publishes. The firmware has its own releases (release-draft.yml).
+#
+# An installed Bureau takes an update only if its manifest is signed with the Ed25519 key whose
+# public half was compiled into it (selfupdate.rs). Needed here (docs/SECURITY.md, "App releases"):
+#   BUREAU_RELEASE_KEY            secret of the `signing` environment: base64 of the key file
+#                                 `release_sign keygen` wrote
+#   BUREAU_RELEASE_PUBKEY         variable: its public half, 64 hex digits
+#   BUREAU_SIGNING_PUBKEY_SHA256  variable: the firmware key's digest, compiled in as well
+#
+# Four jobs, so the key and the write token never sit next to the build: `build` compiles with a
+# read-only token, `sign` holds the key and runs no code from the repository, `verify` asks the
+# companion's own verifier, and `draft`, the only job that may write, attaches the files.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: draft-app
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      installer: ${{ steps.version.outputs.installer }}
+    env:
+      BUREAU_RELEASE_PUBKEY: ${{ vars.BUREAU_RELEASE_PUBKEY }}
+      BUREAU_SIGNING_PUBKEY_SHA256: ${{ vars.BUREAU_SIGNING_PUBKEY_SHA256 }}
+    steps:
+      - name: Started from main, with both public keys
+        env:
+          REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          if [[ "$REF" != refs/heads/main ]]; then
+            echo "::error::Releases are signed from main only (docs/SECURITY.md). Run this again with ref=main."
+            exit 1
+          fi
+          for name in BUREAU_RELEASE_PUBKEY BUREAU_SIGNING_PUBKEY_SHA256; do
+            if [[ ! "${!name}" =~ ^[0-9a-f]{64}$ ]]; then
+              echo "::error::The repository variable $name is not 64 lowercase hex digits (docs/SECURITY.md)."
+              exit 1
+            fi
+          done
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - name: Version
+        id: version
+        working-directory: companion-rs
+        run: |
+          set -euo pipefail
+          of() { sed -n '/^\[workspace.package\]/,/^\[/{s/^version *= *"\(.*\)"/\1/p}' "$1" | head -1; }
+          version=$(of Cargo.toml)
+          [[ "$version" =~ ^[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}$ ]]
+          if [[ "$(of app/Cargo.toml)" != "$version" ||
+                "$(jq -r .version app/src-tauri/tauri.conf.json)" != "$version" ]]; then
+            echo "::error::Cargo.toml, app/Cargo.toml and app/src-tauri/tauri.conf.json name different versions."
+            exit 1
+          fi
+          echo "tag=v$version" >> "$GITHUB_OUTPUT"
+          echo "installer=Bureau-Setup-$version.exe" >> "$GITHUB_OUTPUT"
+      - name: Tools
+        # No cargo cache: a release is built from the sources and the lock files alone.
+        working-directory: companion-rs
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq && sudo apt-get install -y -qq gcc-mingw-w64-x86-64 nsis
+          rustup toolchain install
+          rustup target add x86_64-pc-windows-gnu
+      - name: Build the installer
+        run: companion-rs/installer/build.sh
+      - name: The updater carries the release key
+        # bureau-cli.exe checks and installs updates; the tray app only says there is one.
+        working-directory: companion-rs/target/installer/stage
+        run: |
+          set -euo pipefail
+          grep -qaF "$BUREAU_RELEASE_PUBKEY" bureau-cli.exe
+          git -C "$GITHUB_WORKSPACE" diff --exit-code
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: app-installer
+          path: companion-rs/target/installer/${{ steps.version.outputs.installer }}
+          retention-days: 1
+          if-no-files-found: error
+
+  sign:
+    # The one job that holds the app release key. No checkout: it runs no code from the repository.
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: signing
+    env:
+      SIGNER_IMAGE: python@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+      HAS_KEY: ${{ secrets.BUREAU_RELEASE_KEY != '' }}
+    steps:
+      - name: The release key is there
+        if: env.HAS_KEY != 'true'
+        run: |
+          echo "::error::No BUREAU_RELEASE_KEY secret in the signing environment (docs/SECURITY.md). Add it, then run this again."
+          exit 1
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          name: app-installer
+          path: ${{ runner.temp }}/in
+      - name: Install signing tools without the key
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/sign-tools"
+          mkdir -m 700 "$tools"
+          cat > "$tools/requirements.txt" <<'LOCK'
+          cffi==2.0.0 --hash=sha256:3e17ed538242334bf70832644a32a7aae3d83b57567f9fd60a26257e992b79ba
+          cryptography==48.0.0 --hash=sha256:bd72e68b06bb1e96913f97dd4901119bc17f39d4586a5adf2d3e47bc2b9d58b5
+          pycparser==2.23 --hash=sha256:e5c6e8d3fbad53479cab09ac03729e0a9faf2bee3db8208a550daf5af81a5934
+          LOCK
+          docker pull "$SIGNER_IMAGE"
+          docker run --rm --pull never --user "$(id -u):$(id -g)" \
+            --mount "type=bind,source=$tools,target=/sign-tools" "$SIGNER_IMAGE" bash -euc '
+              cd /sign-tools
+              python3 -m venv venv
+              venv/bin/python -m pip --isolated install --index-url https://pypi.org/simple \
+                --disable-pip-version-check --no-cache-dir --require-hashes --no-deps \
+                --only-binary=:all: -r requirements.txt
+              venv/bin/python -m pip check
+            '
+          cat > "$tools/sign.py" <<'PY'
+          # What `release_sign sign` does (bureau-core/src/release_signing.rs), without the
+          # repository's code: release-manifest.json and its Ed25519 signature in base64.
+          import base64
+          import hashlib
+          import json
+          import os
+          import sys
+          from pathlib import Path
+
+          from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+
+          tag, asset, public = os.environ["TAG"], os.environ["INSTALLER"], os.environ["EXPECTED_PUBKEY"]
+          if asset != f"Bureau-Setup-{tag[1:]}.exe":
+              raise SystemExit("The installer is not named for the tag")
+
+          # PKCS#8 as ring writes it (ed25519_pkcs8_v2_template.der): the seed, then the public key.
+          der = base64.b64decode(sys.stdin.read().strip(), validate=True)
+          head = bytes.fromhex("3051020101300506032b657004220420")
+          middle = bytes.fromhex("812100")
+          if len(der) != 83 or der[:16] != head or der[48:51] != middle:
+              raise SystemExit("BUREAU_RELEASE_KEY is not base64 of a key file from release_sign keygen")
+          key = Ed25519PrivateKey.from_private_bytes(der[16:48])
+          derived = key.public_key().public_bytes_raw()
+          if derived != der[51:] or derived.hex() != public:
+              raise SystemExit("The release key does not match BUREAU_RELEASE_PUBKEY")
+
+          data = (Path("/in") / asset).read_bytes()
+          if not data.startswith(b"MZ"):
+              raise SystemExit("The installer is not a Windows program")
+          manifest = json.dumps(
+              {"v": 1, "tag": tag, "asset": asset, "size": len(data), "sha256": hashlib.sha256(data).hexdigest()},
+              separators=(",", ":")).encode("ascii")
+          signature = key.sign(manifest)
+          key.public_key().verify(signature, manifest)
+          (Path("/out") / "release-manifest.json").write_bytes(manifest)
+          (Path("/out") / "release-manifest.json.sig").write_bytes(base64.b64encode(signature))
+          print(manifest.decode("ascii"))
+          PY
+      - name: Sign offline
+        env:
+          RELEASE_KEY: ${{ secrets.BUREAU_RELEASE_KEY }}
+          TAG: ${{ needs.build.outputs.tag }}
+          INSTALLER: ${{ needs.build.outputs.installer }}
+          EXPECTED_PUBKEY: ${{ vars.BUREAU_RELEASE_PUBKEY }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/out"
+          # The key goes in on stdin: never a file, an argument or the container's environment.
+          printf '%s' "$RELEASE_KEY" | docker run --rm -i --pull never --network none --cap-drop ALL \
+            --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            --env TAG --env INSTALLER --env EXPECTED_PUBKEY \
+            --mount "type=bind,source=$RUNNER_TEMP/sign-tools,target=/sign-tools,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/in,target=/in,readonly" \
+            --mount "type=bind,source=$RUNNER_TEMP/out,target=/out" \
+            "$SIGNER_IMAGE" /sign-tools/venv/bin/python /sign-tools/sign.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
+        with:
+          name: app-manifest
+          path: ${{ runner.temp }}/out/
+          retention-days: 1
+          if-no-files-found: error
+
+  verify:
+    # The verifier an installed Bureau uses must accept exactly these files.
+    needs: [build, sign]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          pattern: app-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/release
+      - name: Bureau's own check accepts the release
+        working-directory: companion-rs
+        env:
+          PUBKEY: ${{ vars.BUREAU_RELEASE_PUBKEY }}
+          TAG: ${{ needs.build.outputs.tag }}
+          INSTALLER: ${{ needs.build.outputs.installer }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install
+          cargo run --locked -p bureau-core --example release_sign -- \
+            verify "$PUBKEY" "$TAG" "$RUNNER_TEMP/release/$INSTALLER"
+
+  draft:
+    needs: [build, sign, verify]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # to create the draft: this is the one job here that writes
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333  # v8
+        with:
+          pattern: app-*
+          merge-multiple: true
+      - name: Create the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.build.outputs.tag }}
+          INSTALLER: ${{ needs.build.outputs.installer }}
+        run: |
+          set -euo pipefail
+          gh api --paginate 'repos/{owner}/{repo}/releases?per_page=100' \
+            --jq '.[] | [.tag_name, (.draft | tostring), (any(.assets[]; .name | test("^bureau-setup-.*[.]exe$"; "i")) | tostring)] | @tsv' \
+            > "$RUNNER_TEMP/releases"
+          python3 - <<'PY'
+          import os
+          import re
+          from pathlib import Path
+
+          def version(tag):
+              if not re.fullmatch(r"v[0-9]{1,5}\.[0-9]{1,5}\.[0-9]{1,5}", tag):
+                  raise SystemExit(f"Invalid app tag: {tag!r}")
+              return tuple(map(int, tag[1:].split(".")))
+
+          tag = os.environ["TAG"]
+          current = version(tag)
+          for line in (Path(os.environ["RUNNER_TEMP"]) / "releases").read_text().splitlines():
+              other, draft, app = line.split("\t")
+              if other == tag:
+                  kind = "a draft" if draft == "true" else "a published release"
+                  raise SystemExit(f"{tag} is already {kind}. Delete the draft, or raise the version in companion-rs.")
+              if app == "true" and draft == "false" and current <= version(other):
+                  raise SystemExit(f"{tag} must be newer than the published app release {other}.")
+          PY
+          sha256sum "$INSTALLER" | tee "$INSTALLER.sha256"
+          gh release create "$TAG" "$INSTALLER" "$INSTALLER.sha256" \
+            release-manifest.json release-manifest.json.sig \
+            --draft --target "$GITHUB_SHA" --title "Bureau ${TAG#v} for Windows" \
+            --notes "Bureau ${TAG#v} for Windows: run $INSTALLER. To update an installed Bureau: bureau-cli self-update. Windows shows an unknown publisher, because the installer has no Authenticode signature."
