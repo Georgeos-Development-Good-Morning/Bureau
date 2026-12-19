@@ -32,6 +32,7 @@ pub mod github_http;
 mod http_exchange;
 mod reach_tcp;
 mod reconnect;
+mod redirects;
 mod runner;
 #[cfg(test)]
 mod secrets_audit;
