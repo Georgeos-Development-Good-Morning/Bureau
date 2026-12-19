@@ -81,17 +81,12 @@ pub struct LyricsConfig {
 }
 
 impl LyricsConfig {
-    /// `[media]` `lyrics = true` (only the boolean true turns it on) in config.toml; the cache is
+    /// From `[media]` (`Config::media`: only the boolean true turns lyrics on); the cache is
     /// `lyrics-cache.json` in the config folder.
-    pub fn from_table(rest: &toml::Table, dir: &Path) -> Self {
-        let on = rest
-            .get("media")
-            .and_then(|m| m.get("lyrics"))
-            .and_then(toml::Value::as_bool)
-            == Some(true);
+    pub fn from_section(section: bureau_core::config::media::MediaSection, dir: &Path) -> Self {
         Self {
-            enabled: on,
-            cache: on.then(|| dir.join("lyrics-cache.json")),
+            enabled: section.lyrics,
+            cache: section.lyrics.then(|| dir.join("lyrics-cache.json")),
         }
     }
 }
@@ -1178,7 +1173,11 @@ no stamp here
         assert!(src.calls.lock().unwrap().is_empty());
 
         let dir = Path::new("/cfg");
-        let cfg = |text: &str| LyricsConfig::from_table(&text.parse().unwrap(), dir);
+        let cfg = |text: &str| {
+            let table: toml::Table = text.parse().unwrap();
+            let section = bureau_core::config::media::read(&table, &mut Vec::new());
+            LyricsConfig::from_section(section, dir)
+        };
         assert_eq!(cfg(""), LyricsConfig::default());
         assert!(!cfg("[media]\nlyrics = \"yes\"").enabled);
         assert!(!cfg("[media]\nlyrics = false").enabled);

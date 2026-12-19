@@ -15,9 +15,11 @@
 use std::path::Path;
 
 pub mod claude;
+pub mod countdowns;
 pub mod edit;
 pub mod github;
 pub mod internet;
+pub mod media;
 pub mod sites;
 pub mod transit;
 pub mod updates;
@@ -183,6 +185,17 @@ impl Config {
         claude::read(&self.rest, notes)
     }
 
+    /// `[media]`: lyrics are off without `lyrics = true`.
+    pub fn media(&self, notes: &mut Vec<String>) -> media::MediaSection {
+        media::read(&self.rest, notes)
+    }
+
+    /// `[countdowns]` and `[[countdowns.events]]`: the calendar feeds, the dates and how far
+    /// ahead to look. What is left out goes in `notes`.
+    pub fn countdowns(&self, notes: &mut Vec<String>) -> countdowns::CountdownsSection {
+        countdowns::read(&self.rest, notes)
+    }
+
     /// `[internet]`; off without the section.
     pub fn internet(&self, notes: &mut Vec<String>) -> internet::InternetSection {
         internet::read(&self.rest, notes)
@@ -211,6 +224,8 @@ impl Config {
         self.transit(&mut notes);
         self.sites(&mut notes);
         self.claude(&mut notes);
+        self.media(&mut notes);
+        self.countdowns(&mut notes);
         self.internet(&mut notes);
         self.shortcuts(&mut notes);
         notes
@@ -377,11 +392,15 @@ repo = "you/bureau"
             parse(FULL).unwrap().notes()
         );
         let c = parse(
-            "[[lights]]\nid = \"desk\"\nkind = \"govee\"\nip = \"lamp\"\n[light_board]\norder = [\"nope\"]\n[github]\nrepos = [\"not a repo\"]\n[transit_app]\nhours = \"whenever\"\n[[sites]]\nname = \"x\"\n[claude]\nflash_on = 1\n[[shortcuts]]\nkind = \"lock\"\n",
+            "[[lights]]\nid = \"desk\"\nkind = \"govee\"\nip = \"lamp\"\n[light_board]\norder = [\"nope\"]\n[github]\nrepos = [\"not a repo\"]\n[transit_app]\nhours = \"whenever\"\n[[sites]]\nname = \"x\"\n[claude]\nflash_on = 1\n[media]\nlyrics = \"yes\"\n[countdowns]\nevents = 3\n[internet]\nenabled = \"yes\"\n[[shortcuts]]\nkind = \"lock\"\n",
         )
         .unwrap();
         let notes = c.notes();
-        assert_eq!(notes.len(), 7, "{notes:?}");
+        assert_eq!(
+            notes.len(),
+            10,
+            "every section has said something: {notes:?}"
+        );
         for (note, says) in notes.iter().zip([
             "light desk: its ip",
             "light_board.order",
@@ -389,6 +408,9 @@ repo = "you/bureau"
             "Transit app source is off",
             "[[sites]] entry 1",
             "[claude] flash_on",
+            "[media] lyrics",
+            "[countdowns] events",
+            "[internet] enabled",
             "shortcut 1: it has no id",
         ]) {
             assert!(note.contains(says), "{note}");
