@@ -292,7 +292,7 @@ where
                                 }
                             }
                             _ if m.kind == "forgot" => {
-                                tracing::info!("the board forgot what it was sent: sending it all again");
+                                tracing::debug!("the board forgot what it was sent: sending it all again");
                                 extras.forgot.send_modify(|n| *n = n.wrapping_add(1));
                             }
                             _ => extras.handler.handle(m, tx.clone()),
