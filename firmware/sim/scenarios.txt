@@ -48,6 +48,7 @@
 #                            BUREAU_SEQ=tap:745:31), color, color6, color6link, color8, colorlink,
 #                            bluetooth
 #   BUREAU_BLE=1             the TV strip and the bedroom light are Bluetooth lights (`via`)
+#   BUREAU_DISK=820          GB used of the 953.8 GB disk (86 %: amber from 85, red from 95)
 #   BUREAU_STATS=name        after the usual minute, a minute of protocol/fixtures/stats/<name>.json
 #   BUREAU_CLAUDE=name       announces `claude` and sends protocol/fixtures/claude/<name>.json
 #                            (none working permission question question1 input mixed nousage
@@ -287,6 +288,11 @@ perf-mac                             mac      perf
 perf-idle                            idle     perf
 perf-busy                            busy     perf
 perf-stale                           stale    perf
+perf-stale-ages                      stale    perf                 BUREAU_WAIT=300
+system-disk-warm                     all      system               BUREAU_DISK=820
+system-disk-hot                      all      system               BUREAU_DISK=910
+perf-disk-warm                       mac      perf                 BUREAU_DISK=820
+home-mac-disk-hot                    mac      home                 BUREAU_DISK=910
 perf-extreme                         extreme  perf
 perf-notemp                          notemp   perf
 perf-paused                          paused   perf

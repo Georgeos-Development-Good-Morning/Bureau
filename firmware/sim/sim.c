@@ -197,6 +197,7 @@ int main(int argc,char**argv){
     s=(ui_stats_t){.cpu_load=100,.cpu_temp=105,.ram_used_mb=32768,.ram_total_mb=32768,.ram_pct=100,.gpu_load=100,.gpu_temp=105,
       .vram_used_mb=24576,.vram_total_mb=24576,.net_down_kbps=9999000,.net_up_kbps=0,.disk_used_gb=0,.disk_total_gb=953.8};
   }
+  if(getenv("BUREAU_DISK")) s.disk_used_gb=(float)atof(getenv("BUREAU_DISK"));  // GB used of the 953.8 GB disk
   if(getenv("BUREAU_ACCENT")){ unsigned long a=strtoul(getenv("BUREAU_ACCENT"),NULL,16)&0xFFFFFF; char hex[8]; snprintf(hex,sizeof hex,"#%06lX",a);
     if(a) fx_set(md,"accent",cJSON_CreateString(hex)); else cJSON_DeleteItemFromObjectCaseSensitive(md,"accent"); }
   if(getenv("BUREAU_SHUFFLE")) fx_set(md,"shuffle",cJSON_CreateBool(atoi(getenv("BUREAU_SHUFFLE"))!=0));

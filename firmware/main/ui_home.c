@@ -498,30 +498,28 @@ static void system_rings_fit(int w)
     }
 }
 
-// Which metrics the tile shows: CPU, RAM, then GPU, or the disk when there is no GPU.
-static int system_slots(int which[3], float pct[3], const char *name[3])
+// Which metrics the tile shows: CPU, RAM, then GPU, or the disk when there is no GPU (ui_computer_view.c;
+// the tile keeps no numbers once the computer is gone).
+static ui_cv_t s_cv;
+static int system_slots(int which[3], int pct[3], int tone[3], const char *name[3])
 {
-    const ui_stats_t *s = &g_ui.stats;
-    int n = 0;
-    bool have = g_ui.have_stats;
-    if (g_ui.caps & CAP_STATS_CPU) { which[n] = 0; pct[n] = have ? s->cpu_load : -1; name[n++] = "CPU"; }
-    if (g_ui.caps & CAP_STATS_RAM) { which[n] = 1; pct[n] = have ? s->ram_pct : -1; name[n++] = "RAM"; }
-    if (g_ui.caps & CAP_STATS_GPU) {
-        which[n] = 2; pct[n] = have ? s->gpu_load : -1; name[n++] = "GPU";
-    } else if (g_ui.caps & CAP_STATS_DISK) {
-        which[n] = 2;
-        pct[n] = have ? ui_disk_pct(s) : -1;
-        name[n++] = "Disk";
+    static const char *const NAMES[] = {"CPU", "RAM", "GPU", "Disk"};
+    ui_computer_view(&g_ui, ui_model_now(), false, &s_cv);
+    for (int i = 0; i < s_cv.n; i++) {
+        which[i] = s_cv.m[i].kind == UI_CV_DISK ? 2 : s_cv.m[i].kind;
+        pct[i] = s_cv.m[i].pct;
+        tone[i] = s_cv.m[i].tone;
+        name[i] = NAMES[s_cv.m[i].kind];
     }
-    return n;
+    return s_cv.n;
 }
 
 static void system_refresh(void)
 {
     int which[3];
-    float pct[3];
+    int pct[3], tone[3];
     const char *name[3];
-    int n = system_slots(which, pct, name);
+    int n = system_slots(which, pct, tone, name);
     int step = 44, top = (3 * 44 - n * step) / 2;
     for (int i = 0; i < 3; i++) {
         bool on = i < n;
@@ -529,11 +527,11 @@ static void system_refresh(void)
         ui_show(s_ring_val[i], on);
         ui_show(s_ring_name[i], on);
         if (!on) continue;
-        uint32_t c = ui_load_color(pct[i], TK.metric[which[i]]);
+        uint32_t c = ui_tone_color(tone[i], TK.metric[which[i]]);
         lv_obj_set_style_arc_color(s_ring[i], UI_HEX(c), LV_PART_INDICATOR);
-        ui_arc_set(s_ring[i], pct[i] < 0 ? 0 : (int)(pct[i] + 0.5f));
+        ui_arc_set(s_ring[i], pct[i] < 0 ? 0 : pct[i]);
         char buf[16];
-        if (pct[i] >= 0) snprintf(buf, sizeof(buf), "%d%%", (int)(pct[i] + 0.5f) > 100 ? 100 : (int)(pct[i] + 0.5f));
+        if (pct[i] >= 0) snprintf(buf, sizeof(buf), "%d%%", pct[i]);
         ui_value_text(s_ring_val[i], pct[i] >= 0 ? buf : NULL, c);
         set_text(s_ring_name[i], name[i]);
         lv_obj_set_y(s_ring_val[i], top + i * step);
@@ -542,8 +540,8 @@ static void system_refresh(void)
     // Wide tile: the last minute of CPU load beside the rings.
     if (!lv_obj_has_flag(s_spark, LV_OBJ_FLAG_HIDDEN)) {
         ui_chart_history(s_spark, s_spark_ser, g_ui.hist[0]);
-        float cpu = g_ui.have_stats ? g_ui.stats.cpu_load : -1;
-        lv_chart_set_series_color(s_spark, s_spark_ser, UI_HEX(ui_load_color(cpu, TK.metric[0])));
+        const ui_cv_meter_t *cpu = s_cv.n && s_cv.m[0].kind == UI_CV_CPU ? &s_cv.m[0] : NULL;
+        lv_chart_set_series_color(s_spark, s_spark_ser, UI_HEX(ui_tone_color(cpu ? cpu->tone : UI_CV_CALM, TK.metric[0])));
         lv_chart_refresh(s_spark);
     }
 }

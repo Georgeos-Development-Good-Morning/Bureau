@@ -73,7 +73,7 @@ gcc $FLAGS -DHUB_HOST_TEST -DWEATHER_HOST_TEST test_weather.c ../main/weather.c 
     build/cJSON/cJSON.c -lm -o build/test_weather
 # What the computer's messages do to the model, sent the way the board gets them
 # (main/hub_messages.c, ui_model.c: no LVGL; sdkconfig from the sim).
-gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c ../main/hub_messages.c \
+gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_model.c ../main/ui_model.c ../main/ui_computer_view.c ../main/ui_text.c ../main/ui_taps.c ../main/ui_actions.c ../main/hub_messages.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_model
 # The action ledger: every action but a light's, from the send to its answer or timeout
 # (main/ui_actions.c, answered through ui_model.c: no LVGL; the clock and the send are the test's).
@@ -84,8 +84,11 @@ gcc $FLAGS -I../sim/stub test_actions.c ../main/ui_actions.c ../main/ui_model.c 
 gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_agents
+# How the computer reads: meters, rounding, tones, mood, "Last seen" (main/ui_computer_view.c: no LVGL).
+gcc $FLAGS -I../sim/stub test_computer_view.c ../main/ui_computer_view.c ../main/ui_text.c -lm -o build/test_computer_view
 # What a fresh waiting agent does (main/ui_alert.c: no LVGL).
 gcc $FLAGS test_alert.c ../main/ui_alert.c -o build/test_alert
+build/test_computer_view
 # When a press on a button that came up by itself counts (main/ui_press.c).
 gcc $FLAGS test_press.c ../main/ui_press.c -o build/test_press
 build/test_alert

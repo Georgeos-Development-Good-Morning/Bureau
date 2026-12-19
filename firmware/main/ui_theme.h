@@ -150,9 +150,8 @@ extern ui_fonts_t FT;  // the type scale
 // ---- charts ---------------------------------------------------------------------------------
 #define UI_CHART_LINE_W 2  // (UI_CHART_POINTS, how many samples are kept, is the model's: ui_model.h)
 
-// ---- load thresholds ------------------------------------------------------------------------
-#define UI_LOAD_WARN 80
-#define UI_LOAD_HOT  92
+// ---- load thresholds -----------------------------------------------------------------------
+// The computer's load limits are ui_computer_view.h's; ui_tone_color() colours a meter's tone.
 // Plan usage (Claude): UI_USAGE_WARN / UI_USAGE_HOT, in ui_claude_view.h (pure).
 
 // The em dash shown for a value that is unknown or unavailable (never "0").
@@ -177,8 +176,8 @@ uint32_t ui_mix_hue(uint32_t from, uint32_t to, int t);
 int ui_luma(uint32_t c);
 // Readable text colour (dark ink or white) on the given fill.
 uint32_t ui_ink_on(uint32_t fill);
-// Normal colour while calm, TK.warn from UI_LOAD_WARN, TK.hot from UI_LOAD_HOT.
-uint32_t ui_load_color(float pct, uint32_t normal);
+// A meter's tone (UI_CV_CALM, UI_CV_WARM, UI_CV_HOTTONE) as a colour: `normal` while calm, TK.warn, TK.hot.
+uint32_t ui_tone_color(int tone, uint32_t normal);
 // A colour (e.g. album artwork's) nudged until it reads on the theme's surfaces.
 uint32_t ui_readable_accent(uint32_t c);
 // A component temperature (deg C): TK.text2 while cool, TK.warn from 80, TK.hot from 90; < 0 (unknown): TK.text3.
