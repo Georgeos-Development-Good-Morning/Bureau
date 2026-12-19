@@ -35,7 +35,7 @@ use serde_json::{Map, Value, json};
 
 use crate::lenient::{self, Loose, Obj};
 use crate::localtime::Wall;
-use crate::web::{Backoff, Clock, WebError, WebGet};
+use crate::web::{Backoff, Clock, Trouble, WebError, WebGet};
 
 pub const API: &str = "https://external.transitapp.com/v4/public/";
 pub const STATE_FILE: &str = "transit-app-state.json";
@@ -484,6 +484,10 @@ pub trait TransitRead: Send + Sync {
     fn available(&self) -> bool;
     /// Blocking when a call is due. The `transit` payload, counted down from the last reading.
     fn read(&self) -> Payload;
+    /// Why the last tries failed (the reading it kept showing is older), when they did.
+    fn trouble(&self) -> Option<String> {
+        None
+    }
 }
 
 /// Sends the source's reading every minute, changed or not: the board shows how old it is
@@ -526,6 +530,10 @@ impl Feed for TransitFeed {
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(Some(self.source.read()))
     }
+
+    fn trouble(&self) -> Option<String> {
+        self.source.trouble()
+    }
 }
 
 struct Inner {
@@ -538,6 +546,7 @@ struct Inner {
     backoff: Backoff,
     /// The key was refused: no more calls until the companion restarts.
     disabled: bool,
+    trouble: Trouble,
 }
 
 /// The state file's bytes, a little more than `MAX_STATE` at most.
@@ -604,6 +613,7 @@ impl TransitApp {
                 fetched_at: 0.0,
                 backoff: Backoff::new(0.0, RETRY_FIRST_S, RETRY_CAP_S),
                 disabled: false,
+                trouble: Trouble::new("the key was refused; off until the companion restarts"),
             }),
         };
         match lock_state(app.cfg.state.as_deref()) {
@@ -950,6 +960,7 @@ impl TransitApp {
         }
         kept?;
         inner.backoff.success(self.clock.mono());
+        inner.trouble.worked("departures");
         Ok(())
     }
 }
@@ -971,6 +982,7 @@ impl TransitRead for TransitApp {
         if usable && let Err(f) = self.refresh(now) {
             let mut inner = self.inner();
             if f.rejected {
+                inner.trouble.refused();
                 if !inner.disabled {
                     inner.disabled = true;
                     tracing::warn!(
@@ -980,6 +992,10 @@ impl TransitRead for TransitApp {
                 }
             } else {
                 let delay = inner.backoff.failure(mono);
+                inner.trouble.failing(
+                    "departures",
+                    &format!("{} (next try in {} s)", f.text, delay as u64),
+                );
                 drop(inner);
                 self.warn.warn_from(
                     "the Transit service",
@@ -1024,7 +1040,15 @@ impl TransitRead for TransitApp {
                 rows.iter().map(departure_json).collect::<Vec<_>>().into(),
             );
         }
+        // The departures are counted down from a reading this old (the board adds its own wait).
+        if !payload.is_empty() && age >= 1.0 {
+            payload.insert("age_s".into(), (age as u64).into());
+        }
         payload
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.inner().trouble.text()
     }
 }
 

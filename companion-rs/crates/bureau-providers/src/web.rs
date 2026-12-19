@@ -117,6 +117,54 @@ impl Backoff {
     }
 }
 
+/// What a source tells of its failures (`Feed::trouble`): it keeps showing what it had, and says
+/// why it is not getting more. The reasons are the sources' own short texts (a status code, "the
+/// reply is not JSON"): never a key, a token or an address.
+#[derive(Debug, Clone)]
+pub struct Trouble {
+    /// What to say once the service has refused the credential (no more tries until a restart).
+    refused_text: &'static str,
+    refused: bool,
+    /// Each failing part (a request, a calendar) and why.
+    failing: std::collections::BTreeMap<String, String>,
+}
+
+impl Trouble {
+    pub fn new(refused_text: &'static str) -> Self {
+        Self {
+            refused_text,
+            refused: false,
+            failing: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The service refused the credential: nothing is asked again until the companion restarts.
+    pub fn refused(&mut self) {
+        self.refused = true;
+    }
+
+    pub fn failing(&mut self, part: &str, why: &str) {
+        self.failing.insert(part.to_owned(), why.to_owned());
+    }
+
+    pub fn worked(&mut self, part: &str) {
+        self.failing.remove(part);
+    }
+
+    /// The trouble in a sentence; None when nothing is wrong.
+    pub fn text(&self) -> Option<String> {
+        if self.refused {
+            return Some(self.refused_text.to_owned());
+        }
+        let mut parts = self.failing.values();
+        let first = parts.next()?;
+        Some(match parts.count() {
+            0 => format!("failing: {first}"),
+            more => format!("failing: {first} (and {more} more)"),
+        })
+    }
+}
+
 #[cfg(test)]
 pub mod fakes {
     //! A clock the test moves and a web the test fills, shared by the sources' tests.

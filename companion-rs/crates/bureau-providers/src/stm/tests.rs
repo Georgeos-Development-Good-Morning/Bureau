@@ -551,6 +551,27 @@ fn a_refused_key_stops_every_call_after_one() {
 }
 
 #[test]
+fn a_failing_or_refused_service_is_reported_without_the_key() {
+    let (stm, web, clock) = rig(false, vec![stop("52552", "24", "Home")]);
+    assert_eq!(stm.trouble(), None);
+    *web.trips.lock().unwrap() = Err(WebError::Status(503));
+    stm.read();
+    let why = stm.trouble().expect("reported");
+    assert!(why.contains("HTTP 503") && !why.contains("secret"), "{why}");
+    *web.trips.lock().unwrap() = Ok(feed(
+        vec![("24", vec![stu("52552", at(5.0), false)])],
+        Some(NOW as u64),
+    ));
+    clock.advance(61.0);
+    stm.read();
+    assert_eq!(stm.trouble(), None, "working again");
+    *web.trips.lock().unwrap() = Err(WebError::Status(401));
+    clock.advance(10_000.0);
+    stm.read();
+    assert!(stm.trouble().is_some_and(|t| t.contains("refused")));
+}
+
+#[test]
 fn a_server_error_is_retried_not_a_rejection() {
     let (stm, web, clock) = rig(false, vec![stop("52552", "24", "Home")]);
     *web.trips.lock().unwrap() = Err(WebError::Status(503));

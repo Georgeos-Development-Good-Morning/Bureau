@@ -835,6 +835,9 @@ const LINE_STATES: [&str; 3] = ["normal", "alert", "unknown"];
 
 pub fn check_transit(data: &Data) -> Problems {
     let mut p = vec![];
+    if data.contains_key("age_s") && !whole(data.get("age_s"), Some(0), Some(BILLION)) {
+        p.push("'age_s' must be a whole number of seconds, 0 or more".into());
+    }
     match list_or_empty(data, "lines") {
         None => p.push("'lines' must be a list".into()),
         Some(lines) => {

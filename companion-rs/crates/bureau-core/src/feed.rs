@@ -96,6 +96,13 @@ pub trait Feed: Send + 'static {
     fn pace(&self) -> Option<Duration> {
         None
     }
+    /// Why the reading just sent is not a good one, when it is not: a service that failed or
+    /// refused the key, while the feed keeps showing what it had. A short reason that carries no
+    /// key, token or address. The Status page shows it as trouble beside the feed's last good
+    /// reading; the board gets the reading as usual. Asked after every successful read.
+    fn trouble(&self) -> Option<String> {
+        None
+    }
     /// The next reading will be sent even if it equals the last (an action asked for a refresh):
     /// a feed that holds back readings of its own must forget what it held back.
     fn resend(&mut self) {}
@@ -409,7 +416,14 @@ async fn run_one<F>(
                 Ok(Ok(payload)) => {
                     failures = 0;
                     telemetry.read_now(name, payload.as_ref());
-                    on_error(name, None);
+                    match caught(|| feed.trouble()) {
+                        Some(Some(why)) => failed(&why),
+                        Some(None) => on_error(name, None),
+                        None => {
+                            failed(PANICKED);
+                            break;
+                        }
+                    }
                     if let Some(map) = payload
                         && (policy.always || last.as_ref() != Some(&map))
                     {
@@ -1071,6 +1085,65 @@ mod tests {
 
     /// What the board's `forgot` does to every feed at once: each sends its current message again,
     /// unchanged, at once, through `forgot` (not by a read of its own rhythm).
+    /// A source that fails but still has something to show: the board gets it, the Status page
+    /// shows the trouble beside the last good reading.
+    #[tokio::test(start_paused = true)]
+    async fn a_feed_in_trouble_still_sends_and_the_trouble_is_noted() {
+        struct Shaky(Arc<std::sync::atomic::AtomicBool>);
+        impl Feed for Shaky {
+            fn name(&self) -> &'static str {
+                "stats"
+            }
+            fn policy(&self) -> Policy {
+                always(1)
+            }
+            fn capabilities(&self) -> Vec<&'static str> {
+                vec![]
+            }
+            fn read(&mut self) -> Result<Option<Payload>, String> {
+                Ok(Some(map(json!({"kept": true}))))
+            }
+            fn trouble(&self) -> Option<String> {
+                self.0
+                    .load(SeqCst)
+                    .then(|| "the service refused the key".to_string())
+            }
+        }
+        let bad = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let telemetry = Arc::new(Telemetry::default());
+        let (tx, mut rx) = mpsc::channel(8);
+        let (log, on_error) = recorder();
+        let flag = bad.clone();
+        let set = FeedSet::new(vec![spec(move || Box::new(Shaky(flag.clone())))])
+            .noting_to(telemetry.clone());
+        let task = tokio::spawn(set.run(welcome(), tx, on_error));
+        assert_eq!(kind(&rx.recv().await.unwrap()), "stats", "still sent");
+        let feeds = telemetry.snapshot_now().feeds;
+        assert_eq!(
+            feeds[0].error.as_deref(),
+            Some("the service refused the key")
+        );
+        assert!(
+            feeds[0].last_ok_age_s.is_some(),
+            "the last good reading is still there"
+        );
+        assert!(
+            log.lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.contains("refused the key"))
+        );
+        bad.store(false, SeqCst);
+        assert_eq!(kind(&rx.recv().await.unwrap()), "stats");
+        assert_eq!(
+            telemetry.snapshot_now().feeds[0].error,
+            None,
+            "better again"
+        );
+        drop(rx);
+        task.await.unwrap();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn forgot_makes_every_feed_send_again_unchanged() {
         struct Quiet {

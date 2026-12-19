@@ -25,7 +25,7 @@ use jiff::{Span, Timestamp};
 use serde_json::{Value, json};
 
 use crate::uptime::redact_url;
-use crate::web::{Backoff, Clock, WebGet};
+use crate::web::{Backoff, Clock, Trouble, WebGet};
 
 /// Rows on the board.
 pub const MAX_EVENTS: usize = 6;
@@ -365,6 +365,7 @@ pub struct Countdowns {
     /// doesn't throw away the others'. Every feed starts "due", so the first read fetches
     /// straight away.
     calendars: Mutex<Vec<Calendar>>,
+    trouble: Mutex<Trouble>,
 }
 
 impl Countdowns {
@@ -385,6 +386,7 @@ impl Countdowns {
             web,
             clock,
             calendars: Mutex::new(calendars),
+            trouble: Mutex::new(Trouble::new("the calendars were refused")),
         }
     }
 
@@ -411,6 +413,15 @@ impl Countdowns {
         Ok(String::from_utf8_lossy(&body).into_owned())
     }
 
+    fn trouble(&self) -> std::sync::MutexGuard<'_, Trouble> {
+        self.trouble.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Why a calendar could not be fetched on its last try (the events it had are still shown).
+    pub fn failing(&self) -> Option<String> {
+        self.trouble().text()
+    }
+
     /// Blocking (network, every half hour per feed). The `countdowns` payload for today.
     pub fn read(&self) -> Payload {
         let zone = self.clock.zone();
@@ -429,8 +440,11 @@ impl Countdowns {
                     Ok(body) => {
                         cal.events = parse_ics(&body, today, &zone);
                         cal.backoff.success(self.clock.mono());
+                        self.trouble().worked(&format!("calendar {}", n + 1));
                     }
                     Err(why) => {
+                        // Never the address (a secret): `why` is the service's status or ours.
+                        self.trouble().failing(&format!("calendar {}", n + 1), &why);
                         // network, 404, not a calendar: keep what we had
                         let delay = cal.backoff.failure(self.clock.mono());
                         // The address is a secret; only its host goes in the log.
@@ -486,6 +500,10 @@ impl Feed for CountdownsFeed {
 
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(Some(self.source.read()))
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.source.failing()
     }
 }
 
@@ -817,6 +835,27 @@ END:VCALENDAR\r
         c.read_on(TODAY);
         assert_eq!(web.urls().last().map(String::as_str), Some(secret));
         assert_eq!(web.calls(), before + 1, "the good feed is not due");
+    }
+
+    /// A calendar that fails is said to fail (which one, not where it is: the address is a
+    /// secret), and what the feed had stays.
+    #[test]
+    fn a_failing_calendar_is_reported_without_its_address() {
+        let secret = "https://calendar.example/private-path?key=private-key";
+        let (c, web, clock) = source(&[secret], vec![]);
+        web.queue(Ok(ICS.as_bytes().to_vec()));
+        let first = c.read_on(TODAY);
+        assert_eq!(c.failing(), None);
+        clock.advance(31.0 * 60.0);
+        web.queue(Err(WebError::Status(503)));
+        assert_eq!(c.read_on(TODAY), first, "the last good copy is kept");
+        let why = c.failing().expect("reported");
+        assert!(why.contains("HTTP 503"), "{why}");
+        assert!(!why.contains("private"), "{why}");
+        clock.advance(100.0);
+        web.queue(Ok(ICS.as_bytes().to_vec()));
+        c.read_on(TODAY);
+        assert_eq!(c.failing(), None);
     }
 
     #[test]
