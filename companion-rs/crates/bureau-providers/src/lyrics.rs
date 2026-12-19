@@ -593,6 +593,16 @@ impl Lyrics {
         self.backoff.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// What the cache already knows of a track, the same shape as `lookup`'s answer, or None.
+    /// Never asks the network and never waits for a lookup that is running or for a backoff.
+    pub fn cached(&self, track: &TrackId) -> Option<Option<Vec<Line>>> {
+        if !self.enabled || track.title.is_empty() {
+            return Some(None);
+        }
+        let (known, lines) = self.store.get(&track.key());
+        known.then_some(lines)
+    }
+
     pub fn lookup(&self, track: &TrackId) -> (bool, Option<Vec<Line>>) {
         if !self.enabled || track.title.is_empty() {
             return (true, None);
@@ -757,10 +767,16 @@ impl Feed for LyricsFeed {
         }
         if let (Some(track), Some(key)) = (track, key)
             && !self.resolved
-            && self.job.is_none()
-            && self.lyrics.ready()
         {
-            self.start(track, key);
+            // What the cache knows is shown at once, whatever else the service is doing: the
+            // network lookup (one at a time, and not during a backoff) is only for what it lacks.
+            if let Some(lines) = self.lyrics.cached(&track) {
+                self.resolved = true;
+                self.lines = lines.unwrap_or_default();
+                self.job = None;
+            } else if self.job.is_none() && self.lyrics.ready() {
+                self.start(track, key);
+            }
         }
         let (mut line, mut next) = (String::new(), String::new());
         if let (false, Some(sent)) = (self.lines.is_empty(), &sent) {
@@ -1486,6 +1502,42 @@ no stamp here
             no_media.capabilities().is_empty(),
             "no media here: no lyrics either"
         );
+    }
+
+    #[test]
+    fn lyrics_already_known_show_during_a_backoff_and_during_another_lookup() {
+        let src = source();
+        let clock = FakeClock::at(1.0e9);
+        let lyrics = Arc::new(lyrics_with(&src, &clock, None));
+        *src.fail.lock().unwrap() = false;
+        assert!(lyrics.lookup(&track()).0, "Song is cached");
+        // another track fails: the service backs off
+        *src.fail.lock().unwrap() = true;
+        assert!(!lyrics.lookup(&TrackId::new("Band", "Other", "", 10)).0);
+        assert!(!lyrics.ready());
+        let calls = src.calls.lock().unwrap().len();
+
+        let sent = MediaSent::default();
+        sent.set(Some(SentMedia {
+            title: Some("Song".into()),
+            artist: Some("Band".into()),
+            album: Some("Album".into()),
+            duration_s: 120,
+            position_s: 0,
+            playing: false,
+            at: Instant::now(),
+        }));
+        let mut feed = LyricsFeed::new(lyrics.clone(), sent.clone(), true);
+        let next = feed.read().unwrap().unwrap()["next"].clone();
+        assert_eq!(next, json!("x"), "the first read, in the backoff");
+        assert_eq!(src.calls.lock().unwrap().len(), calls, "nothing was asked");
+
+        // The same while another lookup is running (the service is busy).
+        let busy = Busy(&lyrics.busy);
+        lyrics.busy.store(true, Ordering::SeqCst);
+        let mut second = LyricsFeed::new(lyrics.clone(), sent, true);
+        assert_eq!(second.read().unwrap().unwrap()["next"], json!("x"));
+        drop(busy);
     }
 
     #[test]
