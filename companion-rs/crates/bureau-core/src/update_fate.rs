@@ -83,6 +83,10 @@ pub enum Why {
     StillOnTrial,
     /// Only the old firmware was seen and no restart was ever shown.
     NoRestart,
+    /// The firmware installed has the version the board ran before, so the old image says the
+    /// same: that it runs and is not on trial proves nothing, and the trial itself was not seen
+    /// to end (or the board restarted in the middle of it, which rolls it back).
+    SameVersion,
 }
 
 impl Fate {
@@ -105,21 +109,34 @@ pub struct Following {
     limits: Limits,
     /// The board was seen away, or on the new firmware: whatever it says now is after its restart.
     restarted: bool,
-    /// The newest word of the board that says something.
+    /// The newest word of the board that says something, since it was last away.
     last: Option<Sighting>,
     spoke: bool,
+    /// The version the board ran before the install is the one installed: see `Why::SameVersion`.
+    same: bool,
+    /// The new firmware was seen on trial, and the board has not been away since.
+    trial_seen: bool,
+    /// The new firmware answered in a way that an old image of the same version would too.
+    doubtful: bool,
+    /// The board was on trial and went away: that restart rolled it back.
+    trial_lost: bool,
     fate: Fate,
 }
 
 impl Following {
-    /// An install of `expected` (the version in the image) has just been answered with `200`.
-    pub fn new(expected: &str, limits: Limits) -> Self {
+    /// An install of `expected` (the version in the image) has just been answered with `200`;
+    /// `before` is the version the board ran when it was asked (None: it was not).
+    pub fn new(expected: &str, before: Option<&str>, limits: Limits) -> Self {
         Self {
             expected: expected.to_string(),
             limits,
             restarted: false,
             last: None,
             spoke: false,
+            same: before == Some(expected),
+            trial_seen: false,
+            doubtful: false,
+            trial_lost: false,
             fate: Fate::Restarting,
         }
     }
@@ -132,6 +149,11 @@ impl Following {
         match &sighting {
             Sighting::Absent => {
                 self.restarted = true;
+                // What was seen before the board went away says nothing of why it is silent now,
+                // and a restart during the trial has put the old firmware back.
+                self.trial_lost |= self.trial_seen;
+                (self.last, self.spoke, self.trial_seen, self.doubtful) =
+                    (None, false, false, false);
                 return;
             }
             Sighting::Mute => {
@@ -148,8 +170,22 @@ impl Following {
         self.fate = if *firmware == self.expected {
             self.restarted = true; // the new firmware runs: any other after this is a return
             match trial {
+                Some(true) => {
+                    self.trial_seen = true;
+                    Fate::OnTrial
+                }
+                // The old image of the same version says this too: only a trial seen to end,
+                // with the board never away since, is the new one being kept.
+                _ if self.same && !self.trial_seen => {
+                    self.doubtful = true;
+                    // On trial before and away since: the restart rolled it back, for certain.
+                    if self.trial_lost {
+                        Fate::Unknown(Why::SameVersion)
+                    } else {
+                        Fate::Restarting
+                    }
+                }
                 Some(false) => Fate::Kept,
-                Some(true) => Fate::OnTrial,
                 None => Fate::InstalledUntold,
             }
         } else if restarted {
@@ -168,6 +204,7 @@ impl Following {
         }
         Fate::Unknown(match (&self.fate, &self.last) {
             (Fate::OnTrial, _) => Why::StillOnTrial,
+            _ if self.doubtful => Why::SameVersion,
             (_, Some(Sighting::Running { .. })) => Why::NoRestart,
             _ if self.spoke => Why::Mute,
             _ => Why::NoAnswer,
@@ -196,7 +233,12 @@ mod tests {
     /// Looks at the board as listed (seconds after the install) and says what it made of them
     /// at the last one, or at `at` when given.
     fn follow(looks: &[(u64, Sighting)], at: Option<u64>) -> Fate {
-        let mut f = Following::new(NEW, Limits::default());
+        follow_from(Some(OLD), looks, at)
+    }
+
+    /// The same, for an install over `before`, the version the board ran before it.
+    fn follow_from(before: Option<&str>, looks: &[(u64, Sighting)], at: Option<u64>) -> Fate {
+        let mut f = Following::new(NEW, before, Limits::default());
         for (t, look) in looks {
             f.see(s(*t), look.clone());
         }
@@ -329,9 +371,69 @@ mod tests {
         assert_eq!(follow(&looks, Some(240)), Fate::Unknown(Why::NoRestart));
     }
 
+    /// The same version reinstalled: the old image answers with the same version and trial false,
+    /// so that is no proof. Only the trial itself seen to end counts.
+    #[test]
+    fn a_reinstall_is_kept_only_when_the_trial_was_seen_to_end() {
+        let from = Some(NEW);
+        let seen_end = [
+            (3, Sighting::Absent),
+            (9, running(NEW, Some(true))),
+            (40, running(NEW, Some(false))),
+        ];
+        assert_eq!(follow_from(from, &seen_end, None), Fate::Kept);
+        // A board that never restarted (or crashed and went back) answers the same, not on trial.
+        let no_trial = [(3, Sighting::Absent), (9, running(NEW, Some(false)))];
+        assert_eq!(follow_from(from, &no_trial, Some(60)), Fate::Restarting);
+        assert_eq!(
+            follow_from(from, &no_trial, Some(240)),
+            Fate::Unknown(Why::SameVersion),
+            "the trial window may have been missed between two looks"
+        );
+        // On trial, then away, then not on trial: it restarted during the trial, so it went back
+        // (to the same version): not kept.
+        let crashed = [
+            (9, running(NEW, Some(true))),
+            (20, Sighting::Absent),
+            (30, running(NEW, Some(false))),
+        ];
+        assert_eq!(
+            follow_from(from, &crashed, None),
+            Fate::Unknown(Why::SameVersion)
+        );
+        // A board that doesn't say trial cannot tell it either.
+        let untold = [(3, Sighting::Absent), (9, running(NEW, None))];
+        assert_eq!(
+            follow_from(from, &untold, Some(240)),
+            Fate::Unknown(Why::SameVersion)
+        );
+        // A different version before: the old rule, a restart is proof enough.
+        assert_eq!(follow_from(Some(OLD), &no_trial, None), Fate::Kept);
+        // A board that was not asked before: the old rule too.
+        assert_eq!(follow_from(None, &no_trial, None), Fate::Kept);
+        assert!(!Fate::Unknown(Why::SameVersion).is_success());
+    }
+
+    /// After the board was away, what was seen before it doesn't say why it is silent for good.
+    #[test]
+    fn silence_after_a_restart_is_no_answer_whatever_was_seen_before() {
+        let end = Some(240);
+        let old = [(1, running(OLD, Some(false))), (4, Sighting::Absent)];
+        assert_eq!(follow(&old, end), Fate::Unknown(Why::NoAnswer));
+        let mute = [(1, Sighting::Mute), (4, Sighting::Absent)];
+        assert_eq!(follow(&mute, end), Fate::Unknown(Why::NoAnswer));
+        // On trial and then gone (a look that failed is the same): still the trial's, as nothing
+        // says it ended.
+        let trial = [(9, running(NEW, Some(true))), (20, Sighting::Absent)];
+        assert_eq!(follow(&trial, end), Fate::Unknown(Why::StillOnTrial));
+        // Seen again after being away: that sighting gives the reason, as before.
+        let again = [(1, Sighting::Absent), (9, Sighting::Mute)];
+        assert_eq!(follow(&again, end), Fate::Unknown(Why::Mute));
+    }
+
     #[test]
     fn what_is_decided_stays_decided() {
-        let mut f = Following::new(NEW, Limits::default());
+        let mut f = Following::new(NEW, Some(OLD), Limits::default());
         f.see(s(9), running(NEW, Some(false)));
         f.see(s(130), running(OLD, Some(false)));
         assert_eq!(f.fate(s(131)), Fate::Kept);

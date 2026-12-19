@@ -52,31 +52,86 @@ struct Inner {
 type OnChange = Box<dyn Fn(RunState, &Standing) + Send + Sync>;
 
 struct Face {
-    live: Mutex<Live>,
-    standing: Mutex<Standing>,
+    /// The gate, how it is doing and which change this is, kept together so that a change that
+    /// is judged is also the change that is written.
+    shown: Mutex<Shown>,
     on_change: OnChange,
+}
+
+struct Shown {
+    live: Live,
+    standing: Standing,
+    /// Counts the changes: what `on_change` was last told is checked against it.
+    version: u64,
 }
 
 impl Face {
     fn set(&self, state: RunState, detail: &str) {
-        let standing = Standing::of_gate(state, detail);
-        *lock(&self.live) = Live {
-            state,
-            detail: detail.to_string(),
-        };
-        *lock(&self.standing) = standing.clone();
-        (self.on_change)(state, &standing);
+        self.change(|shown| {
+            shown.live = Live {
+                state,
+                detail: detail.to_string(),
+            };
+            shown.standing = Standing::of_gate(state, detail);
+            true
+        });
+    }
+
+    /// The same, only if the companion started as `generation` is still the current one: a
+    /// stale one reporting its end, or its news, never overwrites a newer state. Judged while
+    /// the change is written, so a `pause` cannot come between the two.
+    fn set_for(&self, current: &AtomicU64, generation: u64, state: RunState, detail: &str) {
+        self.change(|shown| {
+            if current.load(Ordering::SeqCst) != generation {
+                return false;
+            }
+            shown.live = Live {
+                state,
+                detail: detail.to_string(),
+            };
+            shown.standing = Standing::of_gate(state, detail);
+            true
+        });
     }
 
     /// The Runtime said something new while it runs.
-    fn follow(&self, status: &bureau_runtime::Status) {
+    fn follow(&self, status: &bureau_runtime::Status, current: &AtomicU64, generation: u64) {
         let standing = bureau_runtime::standing::of(status);
-        let state = lock(&self.live).state;
-        if state != RunState::Running || *lock(&self.standing) == standing {
-            return;
+        self.change(|shown| {
+            if current.load(Ordering::SeqCst) != generation
+                || shown.live.state != RunState::Running
+                || shown.standing == standing
+            {
+                return false;
+            }
+            shown.standing = standing;
+            true
+        });
+    }
+
+    /// Makes a change under the lock (`edit` says whether it made one), then tells `on_change`
+    /// outside it (it draws the tray, which must not be done holding this). Two changes may
+    /// tell in the other order, so what is told is checked afterwards against the newest.
+    fn change(&self, edit: impl FnOnce(&mut Shown) -> bool) {
+        {
+            let mut shown = lock(&self.shown);
+            if !edit(&mut shown) {
+                return;
+            }
+            shown.version += 1;
         }
-        *lock(&self.standing) = standing.clone();
-        (self.on_change)(state, &standing);
+        let mut told = 0;
+        loop {
+            let (version, state, standing) = {
+                let shown = lock(&self.shown);
+                (shown.version, shown.live.state, shown.standing.clone())
+            };
+            if version == told {
+                return;
+            }
+            (self.on_change)(state, &standing);
+            told = version;
+        }
     }
 }
 
@@ -117,11 +172,14 @@ impl Companion {
             dir,
             runner,
             face: Arc::new(Face {
-                live: Mutex::new(Live {
-                    state: RunState::Paused,
-                    detail: String::new(),
+                shown: Mutex::new(Shown {
+                    live: Live {
+                        state: RunState::Paused,
+                        detail: String::new(),
+                    },
+                    standing: Standing::paused(),
+                    version: 0,
                 }),
-                standing: Mutex::new(Standing::paused()),
                 on_change: Box::new(on_change),
             }),
             running: Mutex::new(None),
@@ -135,12 +193,12 @@ impl Companion {
     }
 
     pub fn live(&self) -> Live {
-        lock(&self.face.live).clone()
+        lock(&self.face.shown).live.clone()
     }
 
     /// How it is doing, in words (the Status page and the tray's tooltip).
     pub fn standing(&self) -> Standing {
-        lock(&self.face.standing).clone()
+        lock(&self.face.shown).standing.clone()
     }
 
     /// The board host the running companion reaches, when one runs.
@@ -228,16 +286,14 @@ impl Companion {
                 if matches!(status, Status::Stopped(_)) {
                     break;
                 }
-                face.follow(&status);
+                face.follow(&status, &current, generation);
                 if updates.changed().await.is_err() {
                     break;
                 }
             }
             let why = watched.stopped().await;
-            if current.load(Ordering::SeqCst) == generation {
-                let (state, detail) = shown(&why);
-                face.set(state, &detail);
-            }
+            let (state, detail) = shown(&why);
+            face.set_for(&current, generation, state, &detail);
         });
         *lock(&self.running) = Some(running);
         inner.runtime = Some(runtime);
@@ -515,6 +571,67 @@ mod tests {
             "{told:?}"
         );
         c.shutdown();
+    }
+
+    fn face(on_change: impl Fn(RunState, &Standing) + Send + Sync + 'static) -> Arc<Face> {
+        Arc::new(Face {
+            shown: Mutex::new(Shown {
+                live: Live {
+                    state: RunState::Paused,
+                    detail: String::new(),
+                },
+                standing: Standing::paused(),
+                version: 0,
+            }),
+            on_change: Box::new(on_change),
+        })
+    }
+
+    /// News of a companion that is no longer the current one changes nothing.
+    #[test]
+    fn a_stale_companions_news_is_not_written() {
+        let face = face(|_, _| {});
+        let current = AtomicU64::new(2);
+        face.set(RunState::Running, "");
+        let news = Status::SignedIn { firmware: None };
+        face.follow(&news, &current, 1);
+        assert_ne!(lock(&face.shown).standing.label, "Connected", "an older start");
+        face.set_for(&current, 1, RunState::Stopped, "gone");
+        assert_eq!(lock(&face.shown).live.state, RunState::Running, "its end too");
+        face.follow(&news, &current, 2);
+        assert_eq!(lock(&face.shown).standing.label, "Connected");
+    }
+
+    /// A pause that comes while news is being told is what the tray ends up showing: the news
+    /// told late is followed by the newer state, never the other way round.
+    #[test]
+    fn a_pause_during_the_telling_of_news_is_what_is_shown_in_the_end() {
+        let (entered_tx, entered) = std::sync::mpsc::channel::<()>();
+        let (go, go_rx) = std::sync::mpsc::channel::<()>();
+        let go_rx = Mutex::new(go_rx);
+        let told = Arc::new(Mutex::new(Vec::<String>::new()));
+        let log = told.clone();
+        let face = face(move |_, standing| {
+            log.lock().unwrap().push(standing.label.clone());
+            if standing.label == "Connected" {
+                entered_tx.send(()).unwrap();
+                go_rx.lock().unwrap().recv().unwrap(); // held here: the telling is slow
+            }
+        });
+        let current = Arc::new(AtomicU64::new(1));
+        face.set(RunState::Running, "");
+        let (f, c) = (face.clone(), current.clone());
+        let news = std::thread::spawn(move || {
+            f.follow(&Status::SignedIn { firmware: None }, &c, 1);
+        });
+        entered.recv().unwrap(); // the news is being told
+        current.fetch_add(1, Ordering::SeqCst); // pause()
+        face.set(RunState::Paused, "");
+        go.send(()).unwrap();
+        news.join().unwrap();
+        let told = told.lock().unwrap().clone();
+        assert_eq!(told.last().map(String::as_str), Some("Paused"), "{told:?}");
+        assert_eq!(lock(&face.shown).standing.label, "Paused");
     }
 
     #[test]

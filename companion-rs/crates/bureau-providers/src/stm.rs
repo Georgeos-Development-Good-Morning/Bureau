@@ -417,6 +417,49 @@ impl TransitRead for StmTransit {
 
     fn read(&self) -> Payload {
         let (now, mono) = (self.clock.now(), self.clock.mono());
+        if self.available() {
+            if self.cfg.metro {
+                let ready = {
+                    let i = self.inner();
+                    !i.disabled && i.status_backoff.ready(mono)
+                };
+                if ready {
+                    match self.fetch_status() {
+                        Ok(lines) => {
+                            let mut i = self.inner();
+                            i.lines = lines;
+                            i.lines_at = Some(now);
+                            i.status_backoff.success(mono);
+                            i.trouble.worked("status");
+                        }
+                        Err(f) => self.failed("service status", f, false, mono),
+                    }
+                }
+            }
+            if self.wants_buses() {
+                let ready = {
+                    let i = self.inner();
+                    !i.disabled && i.trips_backoff.ready(mono)
+                };
+                if ready {
+                    match self.fetch_departures(now) {
+                        Ok(rows) => {
+                            let mut i = self.inner();
+                            i.departures = rows;
+                            i.departures_at = Some(now);
+                            i.trips_backoff.success(mono);
+                            i.trouble.worked("departures");
+                        }
+                        Err(f) => self.failed("departures", f, true, mono),
+                    }
+                }
+            }
+        }
+        self.remembered()
+    }
+
+    fn remembered(&self) -> Payload {
+        let now = self.clock.now();
         let mut payload = Payload::new();
         if !self.available() {
             return payload;
@@ -424,22 +467,6 @@ impl TransitRead for StmTransit {
         // How old the oldest part is: what the board is told as `age_s`.
         let mut age = 0.0_f64;
         if self.cfg.metro {
-            let ready = {
-                let i = self.inner();
-                !i.disabled && i.status_backoff.ready(mono)
-            };
-            if ready {
-                match self.fetch_status() {
-                    Ok(lines) => {
-                        let mut i = self.inner();
-                        i.lines = lines;
-                        i.lines_at = Some(now);
-                        i.status_backoff.success(mono);
-                        i.trouble.worked("status");
-                    }
-                    Err(f) => self.failed("service status", f, false, mono),
-                }
-            }
             let i = self.inner();
             if let Some(at) = i.lines_at
                 && !i.lines.is_empty()
@@ -453,22 +480,6 @@ impl TransitRead for StmTransit {
             }
         }
         if self.wants_buses() {
-            let ready = {
-                let i = self.inner();
-                !i.disabled && i.trips_backoff.ready(mono)
-            };
-            if ready {
-                match self.fetch_departures(now) {
-                    Ok(rows) => {
-                        let mut i = self.inner();
-                        i.departures = rows;
-                        i.departures_at = Some(now);
-                        i.trips_backoff.success(mono);
-                        i.trouble.worked("departures");
-                    }
-                    Err(f) => self.failed("departures", f, true, mono),
-                }
-            }
             let i = self.inner();
             if let Some(at) = i.departures_at
                 && now - at <= DEPARTURES_STALE_S

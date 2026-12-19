@@ -486,17 +486,17 @@ mod tests {
     fn a_board_that_changes_its_story_every_message_costs_few_writes_and_the_last_is_kept() {
         let dir = tempfile::tempdir().unwrap();
         let path = diag_path(dir.path());
-        let writer = DiagWriter::new(dir.path()).with_gap(Duration::from_millis(300));
+        // A gap far longer than the loop below, so a slow machine can't end it half way; the
+        // last report is then waited for, not raced.
+        let writer = DiagWriter::new(dir.path()).with_gap(Duration::from_secs(2));
         let mut clean = sample();
-        let mut seen = std::collections::HashSet::new();
         for n in 0..200 {
             clean.insert("firmware".into(), json!(format!("0.3.{n}")));
             writer.record(&clean);
-            seen.insert(std::fs::read_to_string(&path).unwrap());
         }
-        assert_eq!(seen.len(), 1, "one write, then the gap");
         let last = || read(&path).unwrap().get("firmware").cloned();
-        for _ in 0..100 {
+        assert_eq!(last(), Some(json!("0.3.0")), "one write, then the gap");
+        for _ in 0..500 {
             if last() == Some(json!("0.3.199")) {
                 return;
             }

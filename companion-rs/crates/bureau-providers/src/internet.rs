@@ -405,6 +405,7 @@ impl Feed for InternetFeed {
         Policy {
             always: true, // the board ages it
             steady: true,
+            internet: true,
             ..Policy::new(PERIOD)
         }
     }
