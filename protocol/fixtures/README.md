@@ -3,7 +3,7 @@
 One file per example: `protocol/fixtures/<type>/<case>.json`, a whole message as the
 companion sends it (`{"v": 1, "type": "<type>", "data": {...}}`, see `PROTOCOL.md`). The folder
 name is the message type. What the board sends is in `board/<type>/<case>.json` the same way
-(`welcome`, `screen`, `paired`, `error`, `action`, `diag`).
+(`welcome`, `screen`, `paired`, `error`, `action`, `diag`, `forgot`).
 
 These read the files, so both halves of the project agree on each message's shape:
 

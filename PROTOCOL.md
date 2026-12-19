@@ -87,11 +87,13 @@ companion                         board
     |  ---- action_result -------->  |   what became of it (optional)
     |  <--- diag ------------------  |   board health, every 60 s
     |  <--- screen ----------------  |   the screen went dark or came back on
+    |  <--- forgot ----------------  |   the board went "offline" and dropped what it was told
 ```
 
 - The board treats the companion as **offline** after 5 s without any message.
   The companion sends `stats` every second (every 2 s while the board's screen is dark, see
-  `screen`), which doubles as a heartbeat.
+  `screen`), which doubles as a heartbeat. Offline, the board drops what the computer told it;
+  if the same connection then carries on, it says so with `forgot` (see there).
 - Only one companion at a time. A new successful `hello` replaces the old connection,
   and the board tells the old one with `error` `replaced` (naming the new computer in
   `by`, when it sent `companion.computer`) before closing it.
@@ -392,6 +394,9 @@ hides its half of the tab.
   in English (French when STM has no English text). The board keeps the first 4
   lines, `id` up to 3 bytes and `text` up to 255 bytes of UTF-8; the companion fits
   both to those bytes before sending.
+- `age_s` (optional, whole seconds, 0 or more): how old this reading was when it was sent (the
+  companion counts departures down between two calls to the service). The board adds the time since
+  the message came, and from 150 s shows the reading as old, not "Live". Missing means 0.
 - `departures`: at most 6. `minutes` holds up to 3 whole minutes from now,
   soonest first; an empty list means nothing is coming. The board keeps `route` up
   to 7 bytes and `label` up to 39 bytes of UTF-8.
@@ -849,8 +854,13 @@ and the mock board's checks for them find nothing wrong.
 
 ```json
 { "v": 1, "type": "welcome",
-  "data": { "firmware": "0.4.8117", "screen": { "w": 800, "h": 480, "on": true }, "art_max": 352 } }
+  "data": { "firmware": "0.4.8117", "screen": { "w": 800, "h": 480, "on": true }, "art_max": 352,
+            "trial": false } }
 ```
+
+`trial` (optional): `true` while the firmware that runs was just installed and is not kept yet, so
+any restart brings the old one back; `false` once it is kept. Absent: the board is older and
+doesn't say (which is not `false`). See "What became of an update".
 
 `screen.on` (optional): whether the screen is lit now; see `screen`. Absent on older firmware,
 which never says: the companion then counts it as lit.
@@ -879,7 +889,9 @@ The answer to a right `pair` code:
 
 `code` is always present. `by` (optional, string, ≤ 31 bytes) comes only with `replaced`
 and `busy`: the other companion's `companion.computer`, when it sent one (see "Connection
-lifecycle"); the companion reads it to say which computer has the board. `message`
+lifecycle"); the companion reads it to say which computer has the board. `busy` also has the
+board's `firmware` and `trial`, as in `welcome` (both optional: older boards leave them out), so
+that a companion following an update needn't take the board from the one in place. `message`
 (optional, string) may carry a human-readable detail; the firmware never sends it, so a
 receiver must not count on `message`.
 
@@ -965,6 +977,23 @@ While the screen is dark the companion:
 
 When the screen comes back on it sends `stats`, any `media` news and the held cover at once. A
 companion may ignore `screen` and send as if the screen were always lit.
+
+### `forgot`
+
+```json
+{ "v": 1, "type": "forgot", "data": {} }
+```
+
+After 5 s without a message the board takes the computer for offline and drops what it was told
+(stats, media, cover, lyrics, lights, agents, transit, GitHub, countdowns, websites, mic,
+internet). When a message then arrives in the same session (a Wi-Fi stall, say), the board sends
+`forgot`, once for each time it dropped anything. It is never sent before `welcome`, nor for what was
+dropped in an earlier session: a new session starts from nothing on both sides.
+
+The companion then sends everything again as after `welcome`: each feed's current message, changed
+or not, and the cover. It doesn't ask its internet sources again for that. Nothing it sends for it
+is news: the board raises no second alert for an agent that was already waiting in this session.
+Companions that predate `forgot` ignore it.
 
 ## Shopping list (HTTP)
 
@@ -1078,6 +1107,24 @@ companion") and that request waits, up to 60 s, for the tap; it is refused with 
 `refused on the board` or `nobody answered on the board`. That wait holds the board's web server
 for its duration, which is why current companions ask first. There is no remote way to change
 the board's Wi-Fi settings (they are only changed on the screen), so nothing else needs this.
+
+### What became of an update
+
+After `200` the board restarts into the new image **on trial**. It is kept once it has run for 30 s,
+on Wi-Fi, with its web server up and its screen working; `trial` in `welcome` and `busy` then turns
+`false`. Until then any restart (a crash, a power cut) brings the old firmware back. A screen that
+hangs is restarted by the board itself, from 120 s after start-up. **Without Wi-Fi nothing is rolled
+back: the new firmware stays on trial, out of reach, until something restarts the board.**
+
+So a companion that follows an update asks (`hello` with `yield`, then closes) until it has one of:
+
+| The board says | The update |
+|---|---|
+| The new version, `trial: false` | Kept |
+| The new version, `trial: true` | Not decided yet: ask again |
+| Another version, after the restart | Gone back |
+| The new version, no `trial` | Installed; this firmware doesn't say whether it is kept |
+| `busy` without `firmware`, or nothing until the companion gives up | Unknown, never success |
 
 ## Debug pages (HTTP)
 
