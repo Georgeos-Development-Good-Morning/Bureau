@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use super::{Tracker, USAGE_ALERT_GAP_S};
+use super::{ALERT_FRESH_S, Tracker, USAGE_ALERT_GAP_S};
 use crate::claude::Window;
 
 /// How a window's pace is read: its length, how far back the recent rate looks, how much
@@ -116,9 +116,12 @@ impl Tracker {
         }
     }
 
-    /// True once when the current session (5-hour window) reached `usage_alert_pct`.
-    pub fn take_usage_alert(&mut self) -> bool {
-        std::mem::take(&mut self.usage_alert)
+    /// True once when the current session (5-hour window) reached `usage_alert_pct` in a reading
+    /// no older than `ALERT_FRESH_S` (a reading replayed after a long gap is not news).
+    pub fn take_usage_alert(&mut self, now: f64) -> bool {
+        self.usage_alert
+            .take()
+            .is_some_and(|ts| now - ts <= ALERT_FRESH_S)
     }
 
     /// Did the 5-hour window reach the line? Once per window (by its reset time), whatever
@@ -145,7 +148,7 @@ impl Tracker {
         }
         self.usage_alerted_for = Some(new.resets_at);
         self.usage_alert_ts = Some(ts);
-        self.usage_alert = true;
+        self.usage_alert = Some(ts);
     }
 }
 
@@ -304,14 +307,35 @@ mod tests {
             ..Event::default()
         };
         t.apply(&reading(T0, 80.0, T0 + 3600.0));
-        assert!(!t.take_usage_alert());
+        assert!(!t.take_usage_alert(T0));
         t.apply(&reading(T0 + 1.0, 91.0, T0 + 3600.0));
-        assert!(t.take_usage_alert());
-        assert!(!t.take_usage_alert(), "once");
+        assert!(t.take_usage_alert(T0 + 1.0));
+        assert!(!t.take_usage_alert(T0 + 1.0), "once");
         t.apply(&reading(T0 + 2.0, 95.0, T0 + 3601.0));
-        assert!(!t.take_usage_alert(), "same window");
+        assert!(!t.take_usage_alert(T0 + 2.0), "same window");
         t.apply(&reading(T0 + 20000.0, 92.0, T0 + 20000.0 + 3600.0));
-        assert!(t.take_usage_alert(), "a new window");
+        assert!(t.take_usage_alert(T0 + 20000.0), "a new window");
+    }
+
+    /// Readings are applied up to 8 hours old now: one from a long gap is not news.
+    #[test]
+    fn a_usage_line_crossed_long_ago_does_not_flash() {
+        let mut cfg = config(Path::new("."));
+        cfg.usage_alert_pct = 90;
+        let mut t = Tracker::new(cfg, Arc::new(NoFocus));
+        t.apply(&Event {
+            ts: T0,
+            event: STATUS_EVENT.into(),
+            rate_limits: Some(vec![(
+                "five_hour".into(),
+                Window {
+                    pct: 95.0,
+                    resets_at: T0 + 3600.0,
+                },
+            )]),
+            ..Event::default()
+        });
+        assert!(!t.take_usage_alert(T0 + 40.0 * 60.0));
     }
 
     #[test]
@@ -332,14 +356,17 @@ mod tests {
             ..Event::default()
         };
         t.apply(&reading(T0, T0 + 3600.0));
-        assert!(t.take_usage_alert());
+        assert!(t.take_usage_alert(T0));
         // a different reset time each second: A, B, A, B...
         for i in 1..20 {
             let reset = T0 + if i % 2 == 1 { 9000.0 } else { 3600.0 };
             t.apply(&reading(T0 + f64::from(i), reset));
-            assert!(!t.take_usage_alert(), "second {i}");
+            assert!(!t.take_usage_alert(T0 + f64::from(i)), "second {i}");
         }
         t.apply(&reading(T0 + 21.0, T0 + 9000.0));
-        assert!(t.take_usage_alert(), "after the gap it may come again");
+        assert!(
+            t.take_usage_alert(T0 + 21.0),
+            "after the gap it may come again"
+        );
     }
 }

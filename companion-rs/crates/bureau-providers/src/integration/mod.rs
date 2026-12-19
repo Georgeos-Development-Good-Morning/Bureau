@@ -24,6 +24,7 @@
 
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use bureau_core::claude_tracker::{Focus, NoFocus};
 use bureau_core::feed::{FeedSpec, Refresher};
@@ -73,6 +74,19 @@ pub trait Integration: Send + Sync {
     fn config(&self) -> Option<Message> {
         None
     }
+
+    /// What it keeps doing for the companion's whole life, whether or not a board is signed in
+    /// (the agent events are read, so a question asked while the board was away is known when it
+    /// is back). Called once, when the Runtime starts.
+    fn upkeep(&self) -> Option<Upkeep> {
+        None
+    }
+}
+
+/// A job the Runtime runs on a blocking thread every `every` until it stops.
+pub struct Upkeep {
+    pub every: Duration,
+    pub work: Arc<dyn Fn() + Send + Sync>,
 }
 
 /// A web door for one service and the clock its source runs on, or why there is none.

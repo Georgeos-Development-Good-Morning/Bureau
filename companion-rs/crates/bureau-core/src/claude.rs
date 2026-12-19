@@ -29,8 +29,10 @@ use crate::text::printable;
 pub const SPOOL_VERSION: u64 = 1;
 /// The companion ignores bigger files...
 pub const MAX_FILE_BYTES: usize = 4096;
-/// ...and older ones (seconds).
-pub const MAX_AGE_S: f64 = 30.0 * 60.0;
+/// ...and older ones (seconds): the one age after which an event is no longer read, pruned by the
+/// hooks, drained, and left out of `bureau doctor`. What a session that old still shows is the
+/// tracker's to say (`claude_tracker::expire`: waiting for you 8 hours, anything else 30 minutes).
+pub const MAX_AGE_S: f64 = 8.0 * 3600.0;
 /// A hook's stdin can carry a whole tool output; bigger is drained and dropped.
 pub const MAX_STDIN_BYTES: usize = 8 << 20;
 /// Hooks also clear stale files now and then (the companion may not be running).
@@ -938,12 +940,15 @@ mod tests {
             "nothing is old yet"
         );
         assert_eq!(
-            prune(dir.path(), now + 3600.0, MAX_AGE_S, true),
+            prune(dir.path(), now + MAX_AGE_S + 60.0, MAX_AGE_S, true),
             1,
             "temp only"
         );
         assert!(old.exists() && !tmp.exists());
-        assert_eq!(prune(dir.path(), now + 3600.0, MAX_AGE_S, false), 1);
+        assert_eq!(
+            prune(dir.path(), now + MAX_AGE_S + 60.0, MAX_AGE_S, false),
+            1
+        );
         assert!(!old.exists() && keep.exists());
     }
 

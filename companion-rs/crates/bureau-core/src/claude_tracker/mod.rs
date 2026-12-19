@@ -15,8 +15,13 @@
 //! A session that has only started (no prompt yet) isn't shown. Sessions with no event for 30
 //! minutes are dropped (a session waiting for you, 8 hours, or once its process is known to have
 //! ended: a crash says no `SessionEnd`). Spool files are distrusted: bigger
-//! than 4 KB, malformed, from the future or older than 30 minutes, they are ignored, and every
-//! file is deleted once read. The sessions are also kept in `claude-state.json` (the Python
+//! than 4 KB, malformed, from the future or older than 8 hours (`claude::MAX_AGE_S`: the events
+//! are applied in order up to that age and the rule above decides what is left), they are
+//! ignored, and every file is deleted once read.
+//!
+//! The spool is read (`Tracker::poll`) for the companion's whole life, by the Runtime, signed in
+//! or not, so what happened while the board was away is known when it is back; the feed only
+//! reports (`Tracker::report`). The sessions are also kept in `claude-state.json` (the Python
 //! companion's file, in its format) so a restart doesn't forget a session that is waiting.
 //!
 //! Unlike Python this keeps at most `MAX_TRACKED` sessions (a flood of made-up session ids from
@@ -47,11 +52,18 @@ pub const MAX_PER_TICK: usize = 200;
 /// Beyond this, the oldest are deleted unread.
 pub const MAX_SPOOL_FILES: usize = 2000;
 pub const DONE_TTL_S: f64 = 10.0 * 60.0;
-/// A session waiting for you stays this long without an event.
-pub const IDLE_MAX_AGE_S: f64 = 8.0 * 3600.0;
+/// A session waiting for you stays this long without an event. It is also how old an event may be
+/// and still be applied (`claude::MAX_AGE_S`, the one age rule): the events are applied in order
+/// and `expire` then decides per state, so a question asked early in a long gap is still there and
+/// a permission answered inside it is not.
+pub const IDLE_MAX_AGE_S: f64 = crate::claude::MAX_AGE_S;
+/// Anything else (working, done, ...) that falls silent this long has ended without saying so.
+pub const SILENT_MAX_AGE_S: f64 = 30.0 * 60.0;
 /// A light alert for a wait older than this (replayed) is skipped.
 pub const ALERT_FRESH_S: f64 = 60.0;
 pub const RESEND_S: f64 = 60.0;
+/// How often the Runtime has the spool read.
+pub const POLL_EVERY: Duration = Duration::from_secs(1);
 /// Clock skew allowed for an event's timestamp.
 pub const FUTURE_SLACK_S: f64 = 300.0;
 pub const PRUNE_EVERY_S: f64 = 60.0;
@@ -202,11 +214,14 @@ pub struct Tracker {
     tokens: Option<tokens::TokenStats>,
     started: bool,
     last_sig: Option<String>,
+    /// The signature of what the state file has.
+    saved_sig: Option<String>,
     last_sent: f64,
     last_prune: f64,
     /// (session, state, when) that started needing you.
     alerts: Vec<(String, State, f64)>,
-    usage_alert: bool,
+    /// The reading time of an alert not yet taken.
+    usage_alert: Option<f64>,
     usage_alerted_for: Option<f64>,
     /// When (reading time) the last usage alert was raised; not kept between restarts.
     usage_alert_ts: Option<f64>,
@@ -227,10 +242,11 @@ impl Tracker {
             t3_reading: None,
             started: false,
             last_sig: None,
+            saved_sig: None,
             last_sent: 0.0,
             last_prune: f64::NEG_INFINITY,
             alerts: Vec::new(),
-            usage_alert: false,
+            usage_alert: None,
             usage_alerted_for: None,
             usage_alert_ts: None,
             hist: HashMap::new(),
@@ -376,9 +392,10 @@ impl Tracker {
         json!([usage, rows, data.get("tokens")]).to_string()
     }
 
-    /// Blocking (local files). The payload to send now, or None when nothing changed and the
-    /// last one went out less than a minute ago.
-    pub fn update(&mut self, now: f64) -> Option<Payload> {
+    /// Blocking (local files). Reads what happened since the last call: the spool, T3 Code's
+    /// logs, the token totals; lets the sessions that have ended go; keeps the state file. Called
+    /// by the Runtime every `POLL_EVERY` for the companion's whole life, whoever is signed in.
+    pub fn poll(&mut self, now: f64) {
         if !self.started
             && let Err(e) = self.start()
         {
@@ -391,6 +408,16 @@ impl Tracker {
         }
         self.expire(now);
         self.check_focus();
+        let sig = Self::signature(&self.payload(now));
+        if self.saved_sig.as_deref() != Some(sig.as_str()) {
+            self.saved_sig = Some(sig);
+            self.save_state(); // something changed: a restart picks up from here
+        }
+    }
+
+    /// The payload to send now, or None when nothing changed and the last one went out less than
+    /// a minute ago. Reads nothing: what `poll` has learned.
+    pub fn report(&mut self, now: f64) -> Option<Payload> {
         let data = self.payload(now);
         let sig = Self::signature(&data);
         if self.last_sig.as_deref() == Some(sig.as_str()) && now - self.last_sent < RESEND_S {
@@ -398,8 +425,13 @@ impl Tracker {
         }
         self.last_sig = Some(sig);
         self.last_sent = now;
-        self.save_state(); // something changed: a restart picks up from here
         Some(data)
+    }
+
+    /// `poll`, then `report` (what a test, or a caller with no one else polling, wants).
+    pub fn update(&mut self, now: f64) -> Option<Payload> {
+        self.poll(now);
+        self.report(now)
     }
 
     /// A reading of the plan's windows (status line or T3 Code), taken as the current usage.
@@ -479,7 +511,7 @@ impl Tracker {
         out.push((
             "last event",
             peek.last_event.map_or(
-                "none in the last 30 min, and no session waiting for you".to_string(),
+                "none in the last 8 hours, and no session waiting for you".to_string(),
                 |t| format!("{} s ago", (now - t).max(0.0) as i64),
             ),
         ));
@@ -541,6 +573,11 @@ impl Claude {
         self.tracker.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Reads what happened since the last call (`Tracker::poll`), at the time it is.
+    pub fn poll(&self) {
+        self.lock().poll(crate::claude::now_seconds());
+    }
+
     /// Makes the spool folder now, so the hooks write from the first moment.
     pub fn start(&self) {
         if let Err(e) = self.lock().start() {
@@ -577,8 +614,8 @@ impl Claude {
 /// Hands each round's alerts on: `(session, state)` pairs and whether the usage line was reached.
 pub type AlertSink = Arc<dyn Fn(&[(String, State)], bool) + Send + Sync>;
 
-/// Agent sessions and usage. Local files only, so every second; the tracker returns nothing
-/// when there is nothing new. Each round also hands its alerts on.
+/// Agent sessions and usage. Every second; the tracker returns nothing when there is nothing new.
+/// It reads nothing itself: `Claude::poll` (the Runtime's upkeep) does. Each round also hands its alerts on.
 pub struct ClaudeFeed {
     claude: Arc<Claude>,
     alert: Option<AlertSink>,
@@ -615,14 +652,14 @@ impl Feed for ClaudeFeed {
     }
 
     fn read(&mut self) -> Result<Option<Payload>, String> {
-        Ok(self.claude.lock().update(crate::claude::now_seconds()))
+        Ok(self.claude.lock().report(crate::claude::now_seconds()))
     }
 
     fn after(&mut self) -> Vec<crate::feed::Outgoing> {
         let (alerts, usage) = {
             let mut t = self.claude.lock();
             let now = crate::claude::now_seconds();
-            (t.take_alerts(now), t.take_usage_alert())
+            (t.take_alerts(now), t.take_usage_alert(now))
         };
         if let Some(sink) = &self.alert {
             let alerts: Vec<(String, State)> = alerts;
@@ -714,6 +751,67 @@ mod tests {
         let again = t.update(T0 + 3.0).unwrap();
         assert_eq!(again["sessions"][0]["state"], "permission");
         assert!(t.take_alerts(T0 + 3.0).is_empty(), "no second alert");
+    }
+
+    /// The companion was away from the board for 40 minutes (nobody signed in to read the spool
+    /// meanwhile): one permission was answered inside the gap, a question was not.
+    #[test]
+    fn a_long_gap_shows_what_still_waits_and_not_what_was_answered() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = tracker(dir.path());
+        let gap = 40.0 * 60.0;
+        emit_for(
+            dir.path(),
+            "PermissionRequest",
+            "aaaaaaa1",
+            T0,
+            json!({"tool_name": "Bash"}),
+        );
+        emit_for(dir.path(), "PostToolUse", "aaaaaaa1", T0 + 300.0, json!({}));
+        emit_for(
+            dir.path(),
+            "PermissionRequest",
+            "bbbbbbb2",
+            T0 + 60.0,
+            json!({"tool_name": "AskUserQuestion"}),
+        );
+        t.poll(T0 + gap);
+        let data = t.report(T0 + gap).unwrap();
+        let rows = data["sessions"].as_array().unwrap();
+        assert_eq!(
+            rows.len(),
+            1,
+            "the answered one has been quiet for 35 minutes"
+        );
+        assert_eq!(rows[0]["id"], "bbbbbbb2");
+        assert_eq!(rows[0]["state"], "question");
+        assert!(
+            t.take_alerts(T0 + gap).is_empty(),
+            "an old wait is not a flash"
+        );
+    }
+
+    /// The feed's `report` reads nothing: someone else (`poll`, the Runtime's) does.
+    #[test]
+    fn report_reads_nothing_and_poll_reads_for_whoever_asks() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = tracker(dir.path());
+        t.poll(T0);
+        emit(dir.path(), "UserPromptSubmit", T0 + 1.0, json!({}));
+        let first = t.report(T0 + 2.0).unwrap();
+        assert_eq!(first["sessions"], json!([]), "not read yet");
+        assert!(
+            fs::read_dir(dir.path())
+                .unwrap()
+                .flatten()
+                .any(|e| e.file_name().to_string_lossy().ends_with(".json")),
+            "still in the spool"
+        );
+        t.poll(T0 + 3.0);
+        assert_eq!(
+            t.report(T0 + 3.0).unwrap()["sessions"][0]["state"],
+            "working"
+        );
     }
 
     #[test]
@@ -908,7 +1006,7 @@ mod tests {
             let seen = seen.clone();
             Arc::new(move |a, u| seen.lock().unwrap().push((a.to_vec(), u)))
         };
-        let mut feed = ClaudeFeed::new(claude, Some(sink));
+        let mut feed = ClaudeFeed::new(claude.clone(), Some(sink));
         assert_eq!(feed.name(), "claude");
         assert_eq!(feed.capabilities(), ["claude"]);
         assert!(feed.policy().always);
@@ -921,6 +1019,7 @@ mod tests {
             now,
             json!({"tool_name": "Bash"}),
         );
+        claude.poll(); // the Runtime's upkeep; the feed only reports
         let data = feed.read().unwrap().unwrap();
         assert_eq!(data["sessions"][0]["state"], "permission");
         feed.after();
