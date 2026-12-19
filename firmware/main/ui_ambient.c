@@ -591,7 +591,7 @@ static void build(void)
     A.wx_drawn = -1;
     A.date2 = A.sec = NULL;
 
-    A.root = ui_box(lv_layer_top());
+    A.root = ui_layer_box(UI_LAYER_STANDBY);
     lv_obj_set_size(A.root, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_set_style_bg_color(A.root, UI_HEX(A.pal.bg), 0);
     lv_obj_set_style_bg_opa(A.root, LV_OPA_COVER, 0);
@@ -644,8 +644,12 @@ static void close_cb(lv_event_t *e)
 void ui_ambient_show(bool on)
 {
     if (on == (A.root != NULL)) return;
-    if (on) build();
-    else destroy();
+    if (on) {
+        ui_layer_going_up(UI_LAYER_STANDBY);
+        build();
+    } else {
+        destroy();
+    }
 }
 
 void ui_ambient_event(int ev)

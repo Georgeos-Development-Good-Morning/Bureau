@@ -34,6 +34,7 @@
 #include "settings.h"
 #include "ui.h"
 #include "ui_comp.h"
+#include "ui_layers.h"
 #include "ui_agents.h"
 #include "ui_model.h"
 #include "ui_screen.h"
@@ -155,8 +156,20 @@ void ui_open_tab_cb(lv_event_t *e);
 void ui_rebuild(void);
 // Saves g_ui.set and applies it (visibility, animations).
 void ui_settings_changed(void);
-// Gives a wake-up touch priority over overlays while the display is asleep.
-void ui_keep_wake_catcher_on_top(void);
+// ---- the top layer (ui_overlays.c; the rules are ui_layers.h) ---------------------------------
+// A new root on lv_layer_top() in its place among the others, or a root already made (a toast, the
+// catcher, the update sheet) handed over. Whatever comes or is shown later, the roots stay in the
+// order of their layers; ui_layer_restack() after hiding or showing one.
+lv_obj_t *ui_layer_box(int layer);
+void ui_layer_adopt(lv_obj_t *obj, int layer);
+void ui_layer_restack(void);
+// What is up now (a root that is not hidden, and System's performance mode).
+ui_layers_t ui_layers_now(void);
+bool ui_layer_is_open(int layer);
+bool ui_layer_may_open(int layer, ui_open_t how);
+// A layer is about to come up: closes what it closes (ui_layers_closes).
+void ui_layer_going_up(int layer);
+void ui_layer_perf(bool on);
 // Saves SETTINGS_SAVE_DELAY_MS after the last change, as the switches do (NVS is small: a run of
 // slider releases or choices is one write). A restart calls ui_save_all() first.
 void ui_settings_save_soon(void);

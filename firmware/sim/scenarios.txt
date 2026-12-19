@@ -77,6 +77,8 @@
 #                            action_result (e.g. shortcut,deploy,0,not%20found); only an answer to
 #                            an action the tap sent shows anything (the action ledger)
 #   BUREAU_UPDATE=42         the firmware update screen at 42 %
+#   BUREAU_UPDATE_BEFORE=1   an update began and failed earlier (the sheet was built, then hidden), before the
+#                            view opens: the next BUREAU_UPDATE must still show over it
 #   BUREAU_ASK=plain|older|github      the "Allow?" question (BUREAU_ASK_WAIT=ms lets time pass)
 #
 # ---- what is on the board ---------------------------------------------------------------------
@@ -504,6 +506,11 @@ update-42                            all      home                 BUREAU_UPDATE
 ask-plain                            all      home                 BUREAU_ASK=plain
 ask-older                            all      home                 BUREAU_ASK=older
 ask-github                           all      home                 BUREAU_ASK=github
+update-over-pair-after-failed-update     all      pair                 BUREAU_UPDATE_BEFORE=1 BUREAU_UPDATE=60
+update-over-wifi-after-failed-update     all      wifi                 BUREAU_UPDATE_BEFORE=1 BUREAU_UPDATE=60
+ask-over-update                      all      home                 BUREAU_UPDATE=42 BUREAU_ASK=plain
+ask-over-pair                        all      pair                 BUREAU_ASK=plain
+update-over-ambient                  all      ambient              BUREAU_UPDATE=42
 press-home                           all      home                 BUREAU_PRESS=400,300
 settings-scrolled                    all      settings             BUREAU_SCROLL=9999
 

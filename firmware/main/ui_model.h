@@ -23,9 +23,6 @@
 #define UI_LYRIC_LEN 160  // one lyric line (the parser keeps up to HUB_LYRIC_TEXT_LEN bytes)
 #define UI_CHART_POINTS 60  // samples kept for the System charts and Home's sparkline
 
-// Who holds Standby off (g_ui.hold_ambient): System's performance mode, set-up, the self-test.
-enum { UI_HOLD_PERF = 1, UI_HOLD_SETUP = 2, UI_HOLD_SELFTEST = 4 };
-
 // Shuffle or repeat: what is shown (what was asked for while `pending`), and what the player last
 // said. -1: the player doesn't offer it.
 typedef struct {
@@ -108,9 +105,6 @@ typedef struct {
         int pct;        // 0-100
         bool charging;
     } power;
-    // Something full-screen is up: no Standby (nor screen-off) on idle. One UI_HOLD_* bit per
-    // owner, each setting and clearing only its own (set-up can close over the self-test).
-    uint8_t hold_ambient;
     // Do not disturb and focus sessions are the screen state's (ui_screen.h), held by ui.c.
 } ui_model_t;
 

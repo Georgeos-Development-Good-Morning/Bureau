@@ -105,9 +105,9 @@ static lv_obj_t *button(const char *text, int kind, lv_event_cb_t cb, int x)
 bool ui_needs_you_open(int i)
 {
     if (s_full) return true;  // it says how many more wait
-    if (g_ui.hold_ambient || ui_overlay_open() || i < 0 || i >= g_ui.claude.n_sessions) return false;
+    if (i < 0 || i >= g_ui.claude.n_sessions || !ui_layer_may_open(UI_LAYER_NEEDS_YOU, UI_OPEN_OFFER)) return false;
     take(i);
-    s_full = ui_box(lv_layer_top());
+    s_full = ui_layer_box(UI_LAYER_NEEDS_YOU);
     lv_obj_set_size(s_full, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_set_style_bg_color(s_full, UI_HEX(ui_mix(TK.warn, TK.bg, TK.dark ? 10 : 12)), 0);
     lv_obj_set_style_bg_opa(s_full, LV_OPA_COVER, 0);
@@ -128,7 +128,6 @@ bool ui_needs_you_open(int i)
     button("Not now", UI_BTN_SECONDARY, not_now_cb, -(BTN_W + UI_SP_L) / 2);
     s_show = button("", UI_BTN_PRIMARY, show_cb, (BTN_W + UI_SP_L) / 2);
     refresh(i);
-    ui_keep_wake_catcher_on_top();
     return true;
 }
 
@@ -147,7 +146,9 @@ void ui_needs_you_event(int ev)
         return;
     }
     if (ev != UI_EV_CLAUDE && ev != UI_EV_ONLINE && ev != UI_EV_LAYOUT && ev != UI_EV_DND && ev != UI_EV_TICK) return;
-    if (!g_ui.online || !ui_tab_available(UI_TAB_CLAUDE) || ui_dnd_active() || ui_ambient_active() || g_ui.hold_ambient) {
+    // Whatever now has the screen closes it (ui_layers.c); it also goes when it may not be up any more.
+    if (!g_ui.online || !ui_tab_available(UI_TAB_CLAUDE) || ui_dnd_active() ||
+        !ui_layers_may_open((ui_layers_t)(ui_layers_now() & ~UI_LAYER_BIT(UI_LAYER_NEEDS_YOU)), UI_LAYER_NEEDS_YOU, UI_OPEN_OFFER)) {
         ui_needs_you_close();
         return;
     }

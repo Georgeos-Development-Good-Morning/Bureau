@@ -276,6 +276,8 @@ int main(int argc,char**argv){
       if(!strcmp(seq,"away")) online=false; else fx_apply(c); }
     cJSON_Delete(c);
   }
+  // BUREAU_UPDATE_BEFORE=1: an update that began and failed before this (its sheet was built, then hidden).
+  if(getenv("BUREAU_UPDATE_BEFORE")){ ui_show_update(10); run(5); ui_show_update(-1); run(5); }
   run(200);
   { int sx,sy; extern int sim_setup_tab(const char*,int*,int*);  // Wi-Fi / pairing screens (sim_net.c)
     if(sim_setup_tab(tabarg,&sx,&sy)){ run(80); if(sx>=0){ tap_x=sx; tap_y=sy; tap_down=true; run(10); tap_down=false; run(60); } } }

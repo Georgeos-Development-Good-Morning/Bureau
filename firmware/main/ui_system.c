@@ -763,7 +763,7 @@ static void perf_open_cb(lv_event_t *e)
     lv_obj_set_style_bg_color(r, UI_HEX(TK.bg), 0);
     lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
     lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath takes a tap
-    g_ui.hold_ambient |= UI_HOLD_PERF;
+    ui_layer_perf(true);
 
     // Top bar: name and mood on the left, the time and a close button on the right.
     lv_obj_t *ic = ui_icon(r, UI_GLYPH_BOLT, 26, TK.id[UI_ID_SYSTEM]);
@@ -815,7 +815,7 @@ static void perf_close(void)
     if (!P.root) return;
     lv_obj_delete(P.root);
     memset(&P, 0, sizeof(P));
-    g_ui.hold_ambient &= (uint8_t)~UI_HOLD_PERF;
+    ui_layer_perf(false);
 }
 
 // ---- page -----------------------------------------------------------------------------------
@@ -892,7 +892,7 @@ static void event(int ev)
         s_shown = false;
         ui_internet_event(ev);
         for (int i = 0; i < SLOTS; i++) lv_anim_delete(s_g[i].value, gauge_show);
-        g_ui.hold_ambient &= (uint8_t)~UI_HOLD_PERF;
+        ui_layer_perf(false);
         memset(&P, 0, sizeof(P));  // the objects go with the screen
         break;
     default: break;

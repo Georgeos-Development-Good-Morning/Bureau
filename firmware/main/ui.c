@@ -56,7 +56,7 @@ static void claude_track_permission(void)
         ui_nav_tab() == UI_TAB_CLAUDE || !ui_tab_available(UI_TAB_CLAUDE) || ui_dnd_active()) {
         return;
     }
-    if (g_ui.set.on[SET_CLAUDE_FULL] && !ask_visible() && !update_visible() && ui_needs_you_open(fresh)) return;
+    if (g_ui.set.on[SET_CLAUDE_FULL] && ui_needs_you_open(fresh)) return;
     char msg[96];
     ui_claude_alert_text(msg, sizeof(msg), fresh, true);
     ui_toast(msg, TK.warn);
@@ -458,7 +458,7 @@ void ui_update_ask_hide(void)
 
 static void ask_build(void)
 {
-    s_ask = ui_box(lv_layer_top());
+    s_ask = ui_layer_box(UI_LAYER_ASK);
     lv_obj_set_size(s_ask, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_set_style_bg_color(s_ask, UI_HEX(TK.bg), 0);
     lv_obj_set_style_bg_opa(s_ask, LV_OPA_COVER, 0);
@@ -516,8 +516,7 @@ void ui_update_ask(const char *computer, const char *version, bool older, bool g
     memset(&s_ask_cb, 0, sizeof(s_ask_cb));
     if (cb) s_ask_cb = *cb;
     ui_update_ask_hide();
-    ui_ambient_show(false);   // the question must be seen
-    ui_needs_you_close();
+    ui_layer_going_up(UI_LAYER_ASK);  // the question must be seen
     ask_build();
     oc_dialog_open(&s_ask_dlg, lv_tick_get());
     if (!s_ask_timer) s_ask_timer = lv_timer_create(ask_tick, OC_POLL_MS, NULL);
@@ -545,7 +544,7 @@ static void sleep_cb(lv_timer_t *t)
         .standby_on = g_ui.set.on[SET_AMBIENT],
         .idle_off_min = g_ui.set.num[SETN_IDLE_OFF_MIN],
         .standby_min = g_ui.set.num[SETN_STANDBY_MIN],
-        .held = g_ui.hold_ambient != 0,
+        .held = ui_layers_holds_standby(ui_layers_now()),
         .updating = update_visible(),
         .asking = oc_dialog_keeps_screen_lit(&s_ask_dlg),
         .standby_shown = ui_ambient_active(),
@@ -558,8 +557,8 @@ static void sleep_cb(lv_timer_t *t)
         hub_session_set_screen(!sleep);  // on wake before the redraw: the cover is on its way sooner
         // An invisible sheet over everything while the screen is off, so the touch
         // that wakes it doesn't also press whatever is underneath.
-        if (sleep) ui_keep_wake_catcher_on_top();
         ui_show(s_wake_catcher, sleep);
+        ui_layer_restack();
         if (sleep) {
             ui_nav_launcher(false);
             ui_ambient_show(false);  // the screen wakes up where it was, not on Standby
@@ -576,11 +575,6 @@ static void sleep_cb(lv_timer_t *t)
 }
 
 bool ui_screen_asleep(void) { return s_screen.asleep; }
-
-void ui_keep_wake_catcher_on_top(void)
-{
-    if (s_screen.asleep && s_wake_catcher) lv_obj_move_foreground(s_wake_catcher);
-}
 
 // ---- battery --------------------------------------------------------------------------------
 // Boards without one (the ESP32-S3-Touch-LCD-7) never report anything, and nothing is shown.
@@ -710,7 +704,7 @@ void ui_init(void)
 
     lv_timer_create(tick_cb, 1000, NULL);
 
-    s_wake_catcher = ui_box(lv_layer_top());
+    s_wake_catcher = ui_layer_box(UI_LAYER_WAKE);
     lv_obj_set_size(s_wake_catcher, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(s_wake_catcher, wake_pressed, LV_EVENT_PRESSED, NULL);
@@ -898,13 +892,10 @@ void ui_set_album_art(const uint8_t *rgb565, int w, int h)
 
 void ui_show_update(int percent)
 {
-    if (percent >= 0) {
-        ui_ambient_show(false);  // the progress must be seen
-        ui_needs_you_close();
-    }
+    if (percent >= 0) ui_layer_going_up(UI_LAYER_UPDATE);  // the progress must be seen
     if (!s_update) {
         // Built on first use: a plain sheet over everything.
-        s_update = ui_box(lv_layer_top());
+        s_update = ui_layer_box(UI_LAYER_UPDATE);
         lv_obj_set_size(s_update, UI_SCREEN_W, UI_SCREEN_H);
         lv_obj_set_style_bg_color(s_update, UI_HEX(TK.bg), 0);
         lv_obj_set_style_bg_opa(s_update, LV_OPA_COVER, 0);
@@ -919,6 +910,7 @@ void ui_show_update(int percent)
         lv_obj_align(hint, LV_ALIGN_CENTER, 0, 64);
     }
     ui_show(s_update, percent >= 0);
+    ui_layer_restack();  // over whatever was opened since it was last up
     if (percent < 0) return;
     if (percent > 100) percent = 100;
     lv_label_set_text_fmt(s_update_text, "%s  %d %%", "Updating", percent);

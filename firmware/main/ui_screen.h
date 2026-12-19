@@ -83,7 +83,7 @@ typedef struct {
     uint32_t idle_off_min;  // SETN_IDLE_OFF_MIN; 0 never
     uint32_t standby_min;   // SETN_STANDBY_MIN
     // What is up.
-    bool held;              // something full-screen holds Standby and idle-off away (g_ui.hold_ambient)
+    bool held;              // something full-screen holds Standby and idle-off away (ui_layers_holds_standby)
     bool updating;          // the firmware update screen is shown
     bool asking;            // the "Allow?" question keeps the screen lit (oc_dialog_keeps_screen_lit)
     bool standby_shown;     // Standby is open

@@ -164,6 +164,8 @@ void ui_sheet_close(lv_obj_t *root);
 bool ui_overlay_open(void);
 // Deletes toasts and dialogs (before a rebuild).
 void ui_overlays_clear(void);
+// Deletes the dialogs, choices and sheets, as when Standby takes the screen.
+void ui_dialogs_close(void);
 
 // ---- motion ---------------------------------------------------------------------------------
 // Background opacity breathing (status dots). Stops and restores full opacity when off.
