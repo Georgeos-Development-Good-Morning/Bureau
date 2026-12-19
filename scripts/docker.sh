@@ -129,7 +129,7 @@ idf_out() {
 
 # Copies the simulator's outputs back: the sweep's images and logs, and renders*.sha256 (changed
 # only by --bless).
-SIM_OUT='rsync -a --delete firmware/sim/build/sweep/ /src/firmware/sim/build/sweep/
+SIM_OUT='mkdir -p /src/firmware/sim/build/sweep; rsync -a --delete firmware/sim/build/sweep/ /src/firmware/sim/build/sweep/
          for s in firmware/sim/renders*.sha256; do cmp -s "$s" "/src/$s" || cp "$s" "/src/$s"; done'
 
 # --- Commands ---------------------------------------------------------------------------------
