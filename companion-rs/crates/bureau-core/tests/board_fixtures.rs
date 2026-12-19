@@ -1,7 +1,7 @@
 //! What the board sends, as the companion reads it.
 //!
 //! `protocol/fixtures/board/<type>/<case>.json` holds one message per file as the board sends it
-//! (`welcome`, `screen`, `paired`, `error`, `action`, `diag`). The firmware's host tests build each one with
+//! (`welcome`, `screen`, `paired`, `error`, `action`, `diag`, `forgot`). The firmware's host tests build each one with
 //! the board's own builders and must get the file back exactly (`firmware/tests/test_session.c`,
 //! `test_board_fixtures`); the mock board's checks find nothing wrong with any of them
 //! (`bureau-mock-board/tests/board_fixtures.rs`). Here each goes through the parser the companion
@@ -55,11 +55,12 @@ fn text<'a>(m: &'a Message, key: &str) -> &'a str {
 fn every_message_the_board_sends_has_examples() {
     let kinds: std::collections::BTreeSet<String> =
         examples().into_iter().map(|(k, ..)| k).collect();
-    let want: std::collections::BTreeSet<String> =
-        ["action", "diag", "error", "paired", "screen", "welcome"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+    let want: std::collections::BTreeSet<String> = [
+        "action", "diag", "error", "forgot", "paired", "screen", "welcome",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect();
     assert_eq!(kinds, want);
 }
 
@@ -118,6 +119,14 @@ fn every_board_example_is_read_whole() {
             "diag" => {
                 // Every field the board sends is one the companion keeps, in range.
                 assert_eq!(clean_diag(&m.data), m.data, "{at}");
+            "forgot" => {
+                // Nothing in it, and nothing the session reads as an answer to `hello`.
+                assert!(m.data.is_empty(), "{at}");
+                assert!(
+                    matches!(classify_reply(&m, &[]), Reply::Unexpected(_)),
+                    "{at}"
+                );
+            }
             }
             other => panic!("{at}: a type the board does not send: {other}"),
         }

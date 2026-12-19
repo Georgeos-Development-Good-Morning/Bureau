@@ -86,7 +86,7 @@ where
 }
 
 /// What the companion does with the messages the board sends after `welcome` (everything
-/// except the `busy`/`replaced` errors, which end the session, and `screen`, which is for the
+/// except the `busy`/`replaced` errors, which end the session, and `screen` and `forgot`, which are for the
 /// feeds): `diag`, `action`.
 /// `handle` must not block: do the work on another task and put any answer into `out`.
 pub trait BoardHandler: Send + Sync + 'static {
@@ -115,6 +115,8 @@ pub struct Extras {
     /// Whether the board's screen is lit, as this session last heard (`welcome`, `screen`). The
     /// feeds follow it.
     screen: watch::Sender<bool>,
+    /// Counts the board's `forgot` messages; the feeds send everything again for each.
+    forgot: watch::Sender<u32>,
 }
 
 /// What `Extras::on_welcome` holds.
@@ -130,6 +132,7 @@ impl Extras {
             telemetry: Arc::default(),
             on_welcome: None,
             screen: watch::Sender::new(true),
+            forgot: watch::Sender::new(0),
         }
     }
 
@@ -177,7 +180,8 @@ where
 {
     let feeds = feeds
         .noting_to(extras.telemetry.clone())
-        .watching(extras.screen.clone());
+        .watching(extras.screen.clone())
+        .forgetting(extras.forgot.clone());
     run_with(ws, hello, token, extras, move |welcome, tx| {
         tokio::spawn(feeds.run(welcome, tx, log_troubles()))
     })
@@ -286,6 +290,10 @@ where
                                     tracing::debug!("the board's screen is {}", if on { "on" } else { "dark" });
                                     extras.screen.send_replace(on);
                                 }
+                            }
+                            _ if m.kind == "forgot" => {
+                                tracing::info!("the board forgot what it was sent: sending it all again");
+                                extras.forgot.send_modify(|n| *n = n.wrapping_add(1));
                             }
                             _ => extras.handler.handle(m, tx.clone()),
                         },
@@ -566,6 +574,61 @@ mod tests {
         board.abort();
         assert_eq!(result.end, End::Closed);
         assert_eq!(ended.load(Ordering::SeqCst), 1, "end() ran once");
+    }
+
+    /// The board's `forgot` (and nothing else of the kind): every feed sends its message again,
+    /// unchanged, and the handler never hears of it.
+    #[tokio::test(start_paused = true)]
+    async fn forgot_makes_the_feeds_send_again_and_is_not_the_handlers() {
+        use crate::feed::{Feed, FeedSet, Payload, Policy, spec};
+        struct Same;
+        impl Feed for Same {
+            fn name(&self) -> &'static str {
+                "same"
+            }
+            fn policy(&self) -> Policy {
+                Policy::new(Duration::from_secs(1000)) // never of itself, and not `always`
+            }
+            fn capabilities(&self) -> Vec<&'static str> {
+                Vec::new()
+            }
+            fn read(&mut self) -> Result<Option<Payload>, String> {
+                Ok(json!({"n": 1}).as_object().cloned())
+            }
+        }
+        struct Nothing;
+        impl BoardHandler for Nothing {
+            fn handle(&self, m: Message, _out: mpsc::Sender<Outgoing>) {
+                panic!("{} is the session's own", m.kind);
+            }
+        }
+        let (client, mut server) = pair(64 * 1024).await;
+        let board = tokio::spawn(async move {
+            let frame = |kind: &str| Ws::text(Message::new(kind, Default::default()).encode());
+            let _hello = server.next().await;
+            server.send(frame("welcome")).await.unwrap();
+            let mut said = vec![];
+            for _ in 0..3 {
+                let Some(Ok(Ws::Text(t))) = server.next().await else {
+                    panic!("a message")
+                };
+                said.push(Message::decode(&t).unwrap().kind);
+                server.send(frame("forgot")).await.unwrap();
+            }
+            let _ = server.close(None).await;
+            said
+        });
+        let feeds = FeedSet::new(vec![spec(|| Box::new(Same))]);
+        let result = run(
+            client,
+            hello_msg(),
+            "tok-en-value",
+            feeds,
+            Extras::new(None, Arc::new(Nothing)),
+        )
+        .await;
+        assert_eq!(result.end, End::Closed);
+        assert_eq!(board.await.unwrap(), ["same", "same", "same"]);
     }
 
     /// What each feed is told of the screen: `welcome`'s word, then each `screen`.

@@ -394,6 +394,10 @@ impl Feed for MediaFeed {
     fn resend(&mut self) {
         self.sent = None;
     }
+    fn forgot(&mut self) {
+        self.resend();
+        self.cover.forget(); // the board dropped the cover too: it comes again with the reading
+    }
     fn end(&mut self) {
         // No session: the player is not asked, the cover and the player's thread are let go.
         locked(&self.reads.now).pause();
@@ -733,6 +737,33 @@ mod tests {
         // a pause
         fake.now.lock().unwrap().playing = false;
         assert_eq!(f.read().unwrap().unwrap()["playing"], json!(false));
+    }
+
+    #[test]
+    fn a_board_that_forgot_gets_the_reading_and_the_cover_again_but_an_action_only_the_reading() {
+        let (mut f, _) = feed(playing("Song"), Some(png()));
+        f.begin(&Welcome {
+            firmware: None,
+            art_max: Some(352),
+            screen_on: true,
+        });
+        let covers = |f: &mut MediaFeed| {
+            f.read().unwrap();
+            f.after()
+                .into_iter()
+                .filter(|o| matches!(o, Outgoing::Binary(_)))
+                .count()
+        };
+        assert_eq!(covers(&mut f), 1);
+        assert_eq!(covers(&mut f), 0);
+        f.resend(); // an action's refresh: the reading, not the cover
+        assert_eq!(covers(&mut f), 0);
+        f.forgot();
+        assert!(
+            f.read().unwrap().is_some(),
+            "the reading is sent whatever the board shows"
+        );
+        assert_eq!(f.after().len(), 1, "and the cover");
     }
 
     #[test]

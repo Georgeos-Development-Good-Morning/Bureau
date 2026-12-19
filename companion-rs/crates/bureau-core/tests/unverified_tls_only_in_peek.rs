@@ -237,6 +237,13 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
         "bureau-mock-board/tests/board_fixtures.rs",
         &[("connect_async", 1), ("ws://", 1)],
     ),
+    // The test of a board that forgets (`bureau-providers`, never shipped): the companion's session
+    // over a plain `ws://` socket to an in-process mock board on loopback (a port the test just
+    // bound), carrying the mock's token `dev`; no TLS context, nothing to pin.
+    (
+        "bureau-providers/tests/board_forgot.rs",
+        &[("connect_async", 1), ("ws://", 1)],
+    ),
     // The secrets audit (task D9), test only, not shipped, loopback only: the program's own
     // `HttpExchange` (the services' door, rerouted to a loopback server at the last step), and a websocket client over an in-memory stream to a fake board.
     (

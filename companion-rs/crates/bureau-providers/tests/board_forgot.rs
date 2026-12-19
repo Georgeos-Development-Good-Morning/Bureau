@@ -1,0 +1,182 @@
+//! The board stalls and forgets (PROTOCOL.md `forgot`): in one session, over the mock board
+//! (`bureau-mock-board`), after a 6 s gap every feed's data is on the board again, the cover
+//! too, and the internet source was not asked again for it.
+
+use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use bureau_core::cover::CoverSignal;
+use bureau_core::feed::{FeedSet, spec};
+use bureau_core::protocol::{Hello, hello};
+use bureau_core::session::{self, Extras, IgnoreBoard};
+use bureau_mock_board::{Board, Options, serve};
+use bureau_providers::display::{Display, DisplayFeed};
+use bureau_providers::media::{MediaFeed, MediaProvider, MediaState, NowPlaying};
+use bureau_providers::uptime::{Outcome, Probe, Site, State, Uptime, UptimeFeed};
+use bureau_providers::{Cpu, Stats, StatsFeed, StatsProvider, StatsSource};
+use tokio::net::TcpListener;
+
+struct Player(Vec<u8>);
+impl MediaProvider for Player {
+    fn capabilities(&self) -> Vec<&'static str> {
+        vec!["media"]
+    }
+    fn now_playing(&self) -> NowPlaying {
+        NowPlaying {
+            playing: true,
+            title: Some("Song".into()),
+            artist: Some("Band".into()),
+            ..NowPlaying::default()
+        }
+    }
+    fn control(
+        &self,
+        _c: bureau_core::actions::MediaCommand,
+    ) -> Result<(), bureau_core::actions::ActionError> {
+        Ok(())
+    }
+    fn artwork(&self) -> Option<Vec<u8>> {
+        Some(self.0.clone())
+    }
+}
+
+struct Cpu1;
+impl StatsProvider for Cpu1 {
+    fn capabilities(&self) -> Vec<&'static str> {
+        vec!["stats.cpu"]
+    }
+    fn read(&mut self) -> Stats {
+        Stats {
+            cpu: Some(Cpu {
+                load: Some(1.0),
+                temp: None,
+            }),
+            ..Stats::default()
+        }
+    }
+}
+
+struct On;
+impl Display for On {
+    fn on(&self) -> Option<bool> {
+        Some(true)
+    }
+}
+
+/// Counts the rounds of checks (each is a call to the internet).
+struct Rounds(Arc<AtomicU32>);
+impl Probe for Rounds {
+    fn probe_all(&self, urls: &[String], _timeout: Duration) -> Vec<Outcome> {
+        self.0.fetch_add(1, SeqCst);
+        urls.iter()
+            .map(|_| Outcome {
+                state: State::Up,
+                ms: 12,
+            })
+            .collect()
+    }
+}
+
+async fn until(what: &str, mut done: impl FnMut() -> bool) {
+    for _ in 0..1500 {
+        if done() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    panic!("timed out waiting for {what}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_six_second_gap_in_one_session_and_everything_is_on_the_board_again() {
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(80, 80, image::Rgb([29, 185, 84]))
+        .write_to(&mut png, image::ImageFormat::Png)
+        .unwrap();
+    let player: Arc<dyn MediaProvider> = Arc::new(Player(png.into_inner()));
+    let rounds = Arc::new(AtomicU32::new(0));
+    let uptime = Arc::new(Uptime::new(
+        vec![Site {
+            name: "Site".into(),
+            url: "https://site.example".into(),
+        }],
+        Arc::new(Rounds(rounds.clone())),
+    ));
+    let feeds = FeedSet::new(vec![
+        spec(|| {
+            Box::new(StatsFeed::new(vec![StatsSource {
+                name: "t",
+                provider: Box::new(Cpu1),
+            }]))
+        }),
+        spec(move || {
+            Box::new(MediaFeed::new(
+                player.clone(),
+                CoverSignal::new(),
+                MediaState::default(),
+            ))
+        }),
+        spec(|| Box::new(DisplayFeed::new(Arc::new(On)))),
+        spec(move || Box::new(UptimeFeed::new(uptime.clone()))),
+    ]);
+    let caps = feeds.capabilities();
+
+    let board = Board::new(Options {
+        quiet: true,
+        ..Options::default()
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(serve(board.clone(), listener, None));
+    let (ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+        .await
+        .unwrap();
+    let hello = hello(&Hello {
+        token: "dev",
+        version: "0",
+        os: "test",
+        computer: "PC",
+        capabilities: &caps,
+        yield_: false,
+    });
+    let companion = tokio::spawn(session::run(
+        ws,
+        hello,
+        "dev",
+        feeds,
+        Extras::new(None, Arc::new(IgnoreBoard)),
+    ));
+
+    let kinds = ["stats", "media", "display", "uptime"];
+    let has_all = |board: &Board| {
+        let shown = board.shown();
+        kinds.iter().all(|k| shown.contains_key(*k)) && board.cover_shown()
+    };
+    until("the first data", || has_all(&board)).await;
+    let rounds_before = rounds.load(SeqCst);
+    assert_eq!(rounds_before, 1);
+    assert_eq!(board.forgots(), 0);
+    let seen_before = Arc::new(Mutex::new(0usize));
+    *seen_before.lock().unwrap() = board.state().received.len();
+
+    // The board's Wi-Fi hangs for 6 s: past its 5 s it drops what it was told. The messages the
+    // companion sends meanwhile wait; the first to be read after is answered with `forgot`.
+    board.stall(Duration::from_secs(6));
+    until("the board dropping its data", || {
+        board.shown().is_empty() && !board.cover_shown()
+    })
+    .await;
+    until("the board saying forgot and having it all again", || {
+        board.forgots() == 1 && has_all(&board)
+    })
+    .await;
+    assert!(!companion.is_finished(), "the same session carried on");
+    assert_eq!(
+        rounds.load(SeqCst),
+        rounds_before,
+        "the sites were not asked again for it"
+    );
+    assert!(board.problems().is_empty(), "{:?}", board.problems());
+    companion.abort();
+}

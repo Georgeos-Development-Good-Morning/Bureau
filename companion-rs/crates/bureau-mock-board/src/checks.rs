@@ -57,6 +57,7 @@ pub const BOARD_CHECKS: &[(&str, Check)] = &[
     ("action", check_action),
     ("diag", check_diag),
     ("screen", check_screen),
+    ("forgot", check_forgot),
 ];
 
 /// The check for a message the board sends.
@@ -1288,7 +1289,7 @@ fn unknown_fields(data: &Data, known: &[&str]) -> Problems {
 }
 
 pub fn check_welcome(data: &Data) -> Problems {
-    let mut p = unknown_fields(data, &["firmware", "screen", "art_max"]);
+    let mut p = unknown_fields(data, &["firmware", "screen", "art_max", "trial"]);
     if !string(data.get("firmware")).is_some_and(|s| !s.is_empty()) {
         p.push("'firmware' must be the board's version".into());
     }
@@ -1307,7 +1308,15 @@ pub fn check_welcome(data: &Data) -> Problems {
     if data.contains_key("art_max") && !whole(data.get("art_max"), Some(1), Some(65535)) {
         p.push("'art_max' must be the largest cover side, in pixels".into());
     }
+    if data.contains_key("trial") && !is_bool(data.get("trial")) {
+        p.push("'trial' must be true or false".into());
+    }
     p
+}
+
+/// `forgot` carries nothing (PROTOCOL.md).
+pub fn check_forgot(data: &Data) -> Problems {
+    unknown_fields(data, &[])
 }
 
 pub fn check_screen(data: &Data) -> Problems {
@@ -1351,7 +1360,7 @@ pub const ERROR_CODES: [&str; 10] = [
 ];
 
 pub fn check_error(data: &Data) -> Problems {
-    let mut p = unknown_fields(data, &["code", "by", "message"]);
+    let mut p = unknown_fields(data, &["code", "by", "message", "firmware", "trial"]);
     let code = string(data.get("code")).unwrap_or_default();
     if !ERROR_CODES.contains(&code) {
         p.push(format!("'code' unknown: {}", repr(data.get("code"))));
@@ -1366,6 +1375,19 @@ pub fn check_error(data: &Data) -> Problems {
     }
     if data.contains_key("message") && string(data.get("message")).is_none() {
         p.push("'message' must be a string".into());
+    }
+    // What `welcome` says of the firmware, with `busy`: for a companion following an update.
+    for field in ["firmware", "trial"] {
+        if data.contains_key(field) && code != "busy" {
+            p.push(format!("'{field}' comes only with busy"));
+        }
+    }
+    if data.contains_key("firmware") && !string(data.get("firmware")).is_some_and(|s| !s.is_empty())
+    {
+        p.push("'firmware' must be the board's version".into());
+    }
+    if data.contains_key("trial") && !is_bool(data.get("trial")) {
+        p.push("'trial' must be true or false".into());
     }
     p
 }

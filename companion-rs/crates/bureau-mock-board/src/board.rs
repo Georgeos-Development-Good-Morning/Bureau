@@ -5,7 +5,7 @@
 //! Written to behave like the Python mock board it replaced (deleted in M4 step 7), since that is
 //! what the Rust end-to-end tests were written against; PROTOCOL.md is the contract.
 
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -33,6 +33,10 @@ pub fn sample_diag() -> Value {
                     "psram_free": 6815744, "psram_min_free": 6291456},
            "httpd_stack_free": 2100, "lv_objects": 1075, "rssi": -58, "reset_reason": "poweron"})
 }
+
+/// PROTOCOL.md, "Connection lifecycle": the board takes the computer for offline after this long
+/// without any message, and drops what it was told.
+pub const OFFLINE_AFTER: Duration = Duration::from_secs(5);
 
 /// How many lines and problems are kept for a test to read (a long run must not grow forever).
 const KEEP: usize = 2000;
@@ -110,6 +114,8 @@ enum Control {
     Replaced { by: String },
     /// The screen went dark or lit up.
     Screen(bool),
+    /// The board stops reading for this long (a Wi-Fi stall): what the companion sends waits.
+    Stall(Duration),
 }
 
 struct Current {
@@ -134,6 +140,13 @@ pub struct State {
     pub lines: VecDeque<String>,
     pub results: VecDeque<Value>,
     pub received: VecDeque<(String, Value)>,
+    /// What the board shows: the latest message of each type. Dropped when the board takes the
+    /// computer for offline (`OFFLINE_AFTER`), which `forgot` then tells about.
+    pub shown: BTreeMap<String, Value>,
+    /// A cover frame is shown (dropped with `shown`).
+    pub cover_shown: bool,
+    /// How many times it said `forgot`.
+    pub forgots: u32,
     pub ota: OtaState,
 }
 
@@ -236,6 +249,9 @@ impl Board {
             lines: VecDeque::new(),
             results: VecDeque::new(),
             received: VecDeque::new(),
+            shown: BTreeMap::new(),
+            cover_shown: false,
+            forgots: 0,
             ota: OtaState::default(),
         };
         Arc::new(Self {
@@ -260,6 +276,32 @@ impl Board {
         }
         drop(st);
         self.log(&format!("-> screen {}", if on { "on" } else { "off" }));
+    }
+
+    /// The board stops reading for `how_long` (a Wi-Fi stall) in the signed-in session, if any.
+    /// Past `OFFLINE_AFTER` it takes the computer for offline and drops what it was told; when
+    /// the stall ends and a message comes, it says `forgot` first. The test's way of making the
+    /// gap that the real board has when its Wi-Fi hangs.
+    pub fn stall(&self, how_long: Duration) {
+        if let Some(cur) = &self.state().current {
+            let _ = cur.tx.send(Control::Stall(how_long));
+        }
+    }
+
+    /// What the board shows now: the latest message of each type it was sent since it last
+    /// dropped everything.
+    pub fn shown(&self) -> BTreeMap<String, Value> {
+        self.state().shown.clone()
+    }
+
+    /// Whether a cover is shown.
+    pub fn cover_shown(&self) -> bool {
+        self.state().cover_shown
+    }
+
+    /// How many times the board has said `forgot`.
+    pub fn forgots(&self) -> u32 {
+        self.state().forgots
     }
 
     /// Prints a line (unless quiet) and keeps it for a test to read.
@@ -544,8 +586,12 @@ where
         }
     };
     if let Some(waiting_for) = busy_with {
-        let extra = (!waiting_for.is_empty()).then_some(("by", waiting_for.as_str()));
-        let _ = ws.send(error_frame("busy", extra)).await;
+        let mut busy = json!({"code": "busy", "firmware": board.state().firmware.clone(),
+                              "trial": false});
+        if !waiting_for.is_empty() {
+            busy["by"] = Value::from(waiting_for.as_str());
+        }
+        let _ = ws.send(Frame::text(encode("error", busy))).await;
         board.log(&format!(
             "busy: {} waits for {}",
             or_q(&computer),
@@ -576,7 +622,7 @@ where
     let mut welcome = {
         let st = board.state();
         json!({"firmware": st.firmware.clone(),
-               "screen": {"w": 800, "h": 480, "on": st.screen_on}})
+               "screen": {"w": 800, "h": 480, "on": st.screen_on}, "trial": false})
     };
     if let Some(m) = board.opts.art_max {
         welcome["art_max"] = Value::from(m);
@@ -596,32 +642,65 @@ where
     let tap = (board.opts.tap_every > 0.0).then(|| Duration::from_secs_f64(board.opts.tap_every));
     let mut ticker = tokio::time::interval(tap.unwrap_or(Duration::from_secs(3600)));
     ticker.tick().await; // the first tick is immediate
+    let mut quiet_since = tokio::time::Instant::now();
+    // Took the computer for offline and dropped what it was told: the next message is answered
+    // with `forgot`.
+    let mut offline = false;
+    let mut stalled_until: Option<tokio::time::Instant> = None;
     loop {
         tokio::select! {
             ctl = rx.recv() => {
-                if let Some(Control::Screen(on)) = ctl {
-                    let frame = Frame::text(encode("screen", json!({ "on": on })));
-                    if ws.send(frame).await.is_err() { break; }
-                    continue;
-                }
-                if let Some(Control::Replaced { by }) = ctl {
-                    let extra = (!by.is_empty()).then_some(("by", by.as_str()));
-                    let _ = ws.send(error_frame("replaced", extra)).await;
-                    let _ = ws.close(None).await;
+                match ctl {
+                    Some(Control::Screen(on)) => {
+                        let frame = Frame::text(encode("screen", json!({ "on": on })));
+                        if ws.send(frame).await.is_err() { break; }
+                        continue;
+                    }
+                    Some(Control::Stall(how_long)) => {
+                        stalled_until = Some(tokio::time::Instant::now() + how_long);
+                        board.log(&format!("-> stalled for {} s", how_long.as_secs_f64()));
+                        continue;
+                    }
+                    Some(Control::Replaced { by }) => {
+                        let extra = (!by.is_empty()).then_some(("by", by.as_str()));
+                        let _ = ws.send(error_frame("replaced", extra)).await;
+                        let _ = ws.close(None).await;
+                    }
+                    None => {}
                 }
                 break;
+            }
+            () = tokio::time::sleep_until(quiet_since + OFFLINE_AFTER), if !offline => {
+                offline = true;
+                {
+                    let mut st = board.state();
+                    st.shown.clear();
+                    st.cover_shown = false;
+                }
+                board.log("computer offline: nothing for 5 s, dropped what it was told");
+            }
+            () = tokio::time::sleep_until(stalled_until.unwrap_or(quiet_since)), if stalled_until.is_some() => {
+                stalled_until = None;
             }
             _ = ticker.tick(), if tap.is_some() => {
                 board.log("-> fake tap: media play_pause");
                 let tap = encode("action", json!({"kind": "media", "id": "play_pause"}));
                 if ws.send(Frame::text(tap)).await.is_err() { break; }
             }
-            frame = next_frame(&board, &mut ws) => {
+            frame = next_frame(&board, &mut ws), if stalled_until.is_none() => {
                 let Some(frame) = frame else { break };
                 if board.state().current.as_ref().map(|c| c.id) != Some(my_id) {
                     break; // replaced: the board no longer listens to it
                 }
                 board.state().last_rx = Instant::now();
+                quiet_since = tokio::time::Instant::now();
+                if std::mem::take(&mut offline) {
+                    // Once for each time it dropped anything, before it reads the message.
+                    board.state().forgots += 1;
+                    board.log("-> forgot");
+                    let said = Frame::text(encode("forgot", json!({})));
+                    if ws.send(said).await.is_err() { break; }
+                }
                 if !handle_frame(&board, frame) { break; }
             }
         }
@@ -662,6 +741,7 @@ fn handle_frame(board: &Board, frame: Frame) -> bool {
             let head: String = b.iter().take(8).map(|x| format!("{x:02x}")).collect();
             board.log(&format!("binary  {size} bytes, starts {head}"));
             board.art(&b);
+            board.state().cover_shown = true;
             return true;
         }
         Frame::Text(t) => t,
@@ -684,6 +764,7 @@ fn handle_frame(board: &Board, frame: Frame) -> bool {
         (kind.clone(), as_value.clone()),
     );
     board.log(&format!("{kind:7} {}", text::dumps(&as_value)));
+    board.state().shown.insert(kind.clone(), as_value.clone());
     // an unknown type is ignored, as the board does
     if let Some(check) = checks::check_for(&kind) {
         board.violations(&kind, check(&data));

@@ -610,6 +610,10 @@ impl Feed for ClaudeFeed {
         self.claude.lock().resend();
     }
 
+    fn resend(&mut self) {
+        self.claude.lock().resend();
+    }
+
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(self.claude.lock().update(crate::claude::now_seconds()))
     }
@@ -689,6 +693,27 @@ mod tests {
         assert!(t.update(T0 + 62.0).is_some(), "a minute since the last one");
         t.resend();
         assert!(t.update(T0 + 63.0).is_some(), "a new connection");
+    }
+
+    /// `forgot`: the sessions go again, and nothing is news: no alert comes of it.
+    #[test]
+    fn a_resend_sends_the_sessions_again_without_a_second_alert() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut t = tracker(dir.path());
+        emit(
+            dir.path(),
+            "PermissionRequest",
+            T0,
+            json!({"tool_name": "Bash"}),
+        );
+        let first = t.update(T0 + 1.0).unwrap();
+        assert_eq!(first["sessions"][0]["state"], "permission");
+        assert_eq!(t.take_alerts(T0 + 1.0).len(), 1, "the board is told once");
+        assert!(t.update(T0 + 2.0).is_none());
+        t.resend();
+        let again = t.update(T0 + 3.0).unwrap();
+        assert_eq!(again["sessions"][0]["state"], "permission");
+        assert!(t.take_alerts(T0 + 3.0).is_empty(), "no second alert");
     }
 
     #[test]
