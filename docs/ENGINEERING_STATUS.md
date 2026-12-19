@@ -4,6 +4,17 @@ Last updated 2026-12-17. Nothing below has been run on a physical board unless i
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
 
+## Wi-Fi receive code in flash (2026-12-11, merged into main 2026-12-18, board check owed)
+
+`CONFIG_ESP_WIFI_RX_IRAM_OPT=n` in `sdkconfig.defaults` moves the Wi-Fi driver's receive path
+from IRAM to flash. ESP-IDF 6.1.1 build on 2026-12-11, against dev of that day: DIRAM 159,350 B
+used / 182,410 free → **148,990 / 192,770 (−10,360 B)**; Flash Code 1,278,972 → 1,288,984
+(+10,012); total image 1,892,798 → 1,892,290. Not rebuilt since the merge. Not run on the board.
+Receiving now runs from flash through the cache, which the RGB panel's PSRAM traffic also uses, so
+measure on the board with and without it: `bureau update` time for the same image, the time a
+248 KB cover takes, and drops in `board-diag.json` over an hour at the usual signal
+(-65…-70 dBm). Keep it only if none is noticeably worse; to undo, remove the line.
+
 ## Baseline (2026-12-12)
 
 `idf.py size`, ESP-IDF 6.1.1, `dev` with every fix branch merged: DIRAM 159,638 B used /

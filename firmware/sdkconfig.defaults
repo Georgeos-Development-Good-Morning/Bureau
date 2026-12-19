@@ -84,3 +84,6 @@ CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y
 CONFIG_LV_USE_TINY_TTF=y
 # QR code on the Shopping page (opens the phone page). Code only; its canvas lives in PSRAM.
 CONFIG_LV_USE_QRCODE=y
+
+# Wi-Fi receive code in flash, not IRAM: frees internal RAM (DIRAM). Measure throughput before keeping.
+CONFIG_ESP_WIFI_RX_IRAM_OPT=n

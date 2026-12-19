@@ -139,7 +139,8 @@ descriptions no "Generated with" line.
   `BOARD_CAP_SD`. Keep UI for the other caps hidden behind them (`BUREAU_CAPS=all` in the sim).
 - `idf.py size` always shows the 16 KB IRAM row at 100%: overflow IRAM code spills into
   DIRAM. The real internal-RAM budget is DIRAM (160,598 B used / 181,162 B free static, ESP-IDF 6.1.1, 2026-12-17). Avoid new `IRAM_ATTR`
-  code; it costs DIRAM. (`CONFIG_ESP_WIFI_RX_IRAM_OPT=n` would free ~10 KB, unmeasured on hardware.)
+  code; it costs DIRAM. (Measured before
+  `CONFIG_ESP_WIFI_RX_IRAM_OPT=n` was merged, which frees ~10 KB; unmeasured on hardware.)
 - LVGL heap lives in PSRAM (`lv_mem_psram.c`).
 - Software rendering only: no blur, no per-frame full-screen redraws, avoid transform-scale
   animations, keep gradients small and static, prefer reusing objects to rebuilding.
