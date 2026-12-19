@@ -685,7 +685,7 @@ void ui_init(void)
     for (int i = 0; i < UI_CHART_POINTS; i++) g_ui.net_hist[0][i] = g_ui.net_hist[1][i] = -1;
     // Until a companion says what it supports, show the basics.
     g_ui.caps = CAP_STATS_CPU | CAP_STATS_RAM;
-    g_ui.media.volume = g_ui.media.reported_vol = -1;
+    g_ui.media.volume = g_ui.media.vol.shown = g_ui.media.vol.reported = -1;
     g_ui.media.shuffle.shown = g_ui.media.shuffle.reported = -1;
     g_ui.media.repeat.shown = g_ui.media.repeat.reported = -1;
     ui_screen_init(&s_screen);

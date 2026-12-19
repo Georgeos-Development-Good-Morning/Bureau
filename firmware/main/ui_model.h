@@ -17,19 +17,12 @@
 #include <stdint.h>
 
 #include "settings.h"
+#include "ui_pending.h"
 #include "ui_types.h"
 
 #define UI_TITLE_LEN 96  // a track's title or artist; the companion's board_slots::MEDIA_TEXT is 95
 #define UI_LYRIC_LEN 160  // one lyric line (the parser keeps up to HUB_LYRIC_TEXT_LEN bytes)
 #define UI_CHART_POINTS 60  // samples kept for the System charts and Home's sparkline
-
-// Shuffle or repeat: what is shown (what was asked for while `pending`), and what the player last
-// said. -1: the player doesn't offer it.
-typedef struct {
-    int8_t shown, reported;
-    bool pending;
-    uint32_t tick;  // when it was asked for
-} ui_media_mode_t;
 
 typedef struct {
     settings_t set;
@@ -54,16 +47,15 @@ typedef struct {
         uint32_t accent;
         bool can_seek, can_volume;
         int volume;           // 0-100, -1 = unknown
-        // A seek / volume change asked for here and not yet seen in a `media` message: the
-        // board shows what was asked for (marked pending) until the companion agrees or
-        // UI_SEEK_PENDING_MS / UI_VOL_PENDING_MS pass, then takes the companion's word.
-        bool seek_pending, vol_pending;
-        int vol_target;
-        uint32_t seek_tick, vol_tick;
-        // What the companion last said, to fall back on if a request never shows up.
-        int reported_pos, reported_vol;
+        // A seek / volume / shuffle / repeat change asked for here and not yet seen in a `media`
+        // message: the board shows what was asked for (marked pending, ui_pending.h) until the
+        // companion agrees or UI_*_PENDING_MS pass, then takes the companion's word. `seek` holds
+        // the position asked for (pos_s moves on with the track); `volume` follows `vol.shown`; shuffle /
+        // repeat are 0 / 1, UI_REPEAT_*, -1 not offered.
+        ui_pending_t seek, vol, shuffle, repeat;
+        // The position the companion last said and when, to fall back on if a seek never shows up.
+        int reported_pos;
         uint32_t reported_tick;
-        ui_media_mode_t shuffle, repeat;  // 0 / 1, UI_REPEAT_*; -1 not offered
     } media;
     // Synced lyrics of the current track. `active`: a non-empty line has come for this track, so
     // the Music page makes room for them; it stays set through instrumental gaps.

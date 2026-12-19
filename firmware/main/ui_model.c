@@ -59,45 +59,20 @@ void ui_set_stats(const ui_stats_t *s)
 static void clear_stats(void) { g_ui.have_stats = false; }  // the last numbers stay: "last seen"
 
 // ---- media ------------------------------------------------------------------------------------
-// A seek or volume change asked for here that isn't coming (never confirmed, refused, or the
-// player can't do it any more): show what the player last reported again. The position has
-// moved on by the time since if it is playing.
+// A seek asked for here that isn't coming (never confirmed, refused, or the player can't do it
+// any more; ui_pending.h has ended the ask): show what the player last reported again. The
+// position has moved on by the time since if it is playing.
 static void seek_revert(void)
 {
     int pos = g_ui.media.reported_pos;
     if (g_ui.media.playing) pos += ui_age_s(ui_model_now(), g_ui.media.reported_tick);
     g_ui.media.pos_s = pos > g_ui.media.dur_s ? g_ui.media.dur_s : pos;
-    g_ui.media.seek_pending = false;
 }
 
-static void volume_revert(void)
-{
-    g_ui.media.volume = g_ui.media.reported_vol;
-    g_ui.media.vol_pending = false;
-}
-
-// The player's word on shuffle or repeat. One asked for here stays shown until the player agrees,
-// stops offering it, or the wait is over (a message already on its way still has the old one).
-static void mode_report(ui_media_mode_t *m, int reported)
-{
-    m->reported = (int8_t)reported;
-    if (m->pending && reported >= 0 && reported != m->shown && elapsed(m->tick) <= UI_MODE_PENDING_MS) return;
-    m->pending = false;
-    m->shown = m->reported;
-}
-
-static void mode_revert(ui_media_mode_t *m)
-{
-    m->shown = m->reported;
-    m->pending = false;
-}
-
-static int mode_ask(ui_media_mode_t *m, int n)
+static int mode_ask(ui_pending_t *m, int n)
 {
     if (m->shown < 0) return -1;
-    m->shown = (int8_t)((m->shown + 1) % n);
-    m->pending = true;
-    m->tick = ui_model_now();
+    ui_pending_ask(m, (m->shown + 1) % n, ui_model_now());
     return m->shown;
 }
 
@@ -125,19 +100,13 @@ void ui_set_media(const ui_media_t *m)
     }
     g_ui.media.reported_pos = pos;
     g_ui.media.reported_tick = ui_model_now();
-    g_ui.media.reported_vol = m && m->can_volume ? m->volume : -1;
     bool can_seek = has_track && m->can_seek;
     // A seek asked for here: keep showing it until the player reports a position near it
     // (a message already on its way still has the old one), or until it's clearly not coming
     // (another track, a player that no longer seeks, or the wait is over).
-    if (g_ui.media.seek_pending) {
-        int diff = pos - g_ui.media.pos_s;
-        if (!same_track || !can_seek || (diff >= -3 && diff <= 3) ||
-            elapsed(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
-            g_ui.media.seek_pending = false;
-        } else {
-            pos = g_ui.media.pos_s;
-        }
+    if (ui_pending_report(&g_ui.media.seek, pos, g_ui.media.pos_s, same_track && can_seek, 3, UI_SEEK_PENDING_MS,
+                          ui_model_now())) {
+        pos = g_ui.media.pos_s;
     }
     g_ui.media.has_track = has_track;
     memcpy(g_ui.media.title, title, sizeof(title));
@@ -148,18 +117,14 @@ void ui_set_media(const ui_media_t *m)
     g_ui.media.can_seek = can_seek;
     g_ui.media.can_volume = m && m->can_volume;
     int vol = m && m->can_volume ? m->volume : -1;
-    if (g_ui.media.vol_pending) {
-        int diff = vol - g_ui.media.vol_target;
-        if (!g_ui.media.can_volume || (vol >= 0 && diff >= -1 && diff <= 1) ||
-            elapsed(g_ui.media.vol_tick) > UI_VOL_PENDING_MS) {
-            g_ui.media.vol_pending = false;
-        } else {
-            vol = g_ui.media.vol_target;
-        }
+    ui_pending_report(&g_ui.media.vol, vol, g_ui.media.vol.asked, g_ui.media.can_volume, 1, UI_VOL_PENDING_MS,
+                      ui_model_now());
+    g_ui.media.volume = g_ui.media.vol.shown;
+    for (int i = 0; i < 2; i++) {  // shuffle, repeat: the player's word or nothing; no word, not offered
+        int said = has_track ? (i ? m->repeat : m->shuffle) : -1;
+        ui_pending_report(i ? &g_ui.media.repeat : &g_ui.media.shuffle, said, i ? g_ui.media.repeat.asked : g_ui.media.shuffle.asked,
+                          said >= 0, 0, UI_MODE_PENDING_MS, ui_model_now());
     }
-    g_ui.media.volume = vol;
-    mode_report(&g_ui.media.shuffle, has_track ? m->shuffle : -1);
-    mode_report(&g_ui.media.repeat, has_track ? m->repeat : -1);
     g_ui.media.playing = m && m->playing;
     g_ui.media.has_accent = has_track && m->has_accent;
     g_ui.media.accent = has_track ? m->accent : 0;
@@ -188,9 +153,10 @@ static void clear_media(void)
     g_ui.media.has_accent = false;
     g_ui.media.can_seek = g_ui.media.can_volume = false;
     g_ui.media.volume = -1;
-    g_ui.media.seek_pending = g_ui.media.vol_pending = false;
-    mode_report(&g_ui.media.shuffle, -1);
-    mode_report(&g_ui.media.repeat, -1);
+    g_ui.media.seek.pending = g_ui.media.vol.pending = false;
+    g_ui.media.vol.shown = g_ui.media.vol.reported = -1;
+    ui_pending_clear(&g_ui.media.shuffle);
+    ui_pending_clear(&g_ui.media.repeat);
 }
 
 bool ui_model_seek(int *seconds)
@@ -199,8 +165,7 @@ bool ui_model_seek(int *seconds)
     if (*seconds < 0) *seconds = 0;
     if (*seconds > g_ui.media.dur_s) *seconds = g_ui.media.dur_s;
     g_ui.media.pos_s = *seconds;
-    g_ui.media.seek_pending = true;
-    g_ui.media.seek_tick = ui_model_now();
+    ui_pending_ask(&g_ui.media.seek, *seconds, ui_model_now());
     return true;
 }
 
@@ -208,9 +173,8 @@ bool ui_model_volume(int *pct)
 {
     if (!g_ui.media.can_volume) return false;
     *pct = *pct < 0 ? 0 : *pct > 100 ? 100 : *pct;
-    g_ui.media.volume = g_ui.media.vol_target = *pct;
-    g_ui.media.vol_pending = true;
-    g_ui.media.vol_tick = ui_model_now();
+    ui_pending_ask(&g_ui.media.vol, *pct, ui_model_now());
+    g_ui.media.volume = *pct;
     return true;
 }
 
@@ -236,21 +200,18 @@ bool ui_model_tick(bool second)
     }
     // A seek or volume change the computer never confirmed (a paused player that ignored
     // it sends nothing new): back to what it last reported.
+    const uint32_t now = ui_model_now();
     bool reverted = false;
-    if (g_ui.media.seek_pending && elapsed(g_ui.media.seek_tick) > UI_SEEK_PENDING_MS) {
+    if (ui_pending_expired(&g_ui.media.seek, now, UI_SEEK_PENDING_MS)) {
         seek_revert();
         reverted = true;
     }
-    if (g_ui.media.vol_pending && elapsed(g_ui.media.vol_tick) > UI_VOL_PENDING_MS) {
-        volume_revert();
+    if (ui_pending_expired(&g_ui.media.vol, now, UI_VOL_PENDING_MS)) {
+        g_ui.media.volume = g_ui.media.vol.shown;
         reverted = true;
     }
-    ui_media_mode_t *const modes[2] = {&g_ui.media.shuffle, &g_ui.media.repeat};
-    for (int i = 0; i < 2; i++) {
-        if (!modes[i]->pending || elapsed(modes[i]->tick) <= UI_MODE_PENDING_MS) continue;
-        mode_revert(modes[i]);
-        reverted = true;
-    }
+    reverted |= ui_pending_expired(&g_ui.media.shuffle, now, UI_MODE_PENDING_MS);
+    reverted |= ui_pending_expired(&g_ui.media.repeat, now, UI_MODE_PENDING_MS);
     return reverted;
 }
 
@@ -266,13 +227,19 @@ void ui_action_result(const ui_action_result_t *r)
         // for the next `media` message isn't enough: a paused player sends none. A seek or
         // volume shown pending is the model's (settled by `media`), so the refusal ends it here,
         // as before the action ledger, whether or not the ledger still had it waiting.
-        if (strncmp(r->id, "seek:", 5) == 0 && g_ui.media.seek_pending) seek_revert();
-        if (strncmp(r->id, "volume:", 7) == 0 && g_ui.media.vol_pending) volume_revert();
-        // Only the last tap's: an earlier one refused leaves what was asked for since.
-        ui_media_mode_t *sh = &g_ui.media.shuffle, *rp = &g_ui.media.repeat;
-        if (sh->pending && strcmp(r->id, sh->shown ? "shuffle:on" : "shuffle:off") == 0) mode_revert(sh);
-        if (rp->pending && strncmp(r->id, "repeat:", 7) == 0 && strcmp(r->id + 7, ui_repeat_word(rp->shown)) == 0) {
-            mode_revert(rp);
+        // Each is refused by the value in its id: an older ask refused after a newer one leaves
+        // the newer one (and what was asked for since) as it is.
+        int v;
+        if (sscanf(r->id, "seek:%d", &v) == 1 && ui_pending_refused(&g_ui.media.seek, v)) seek_revert();
+        if (sscanf(r->id, "volume:%d", &v) == 1 && ui_pending_refused(&g_ui.media.vol, v)) {
+            g_ui.media.volume = g_ui.media.vol.shown;
+        }
+        if (strcmp(r->id, "shuffle:on") == 0) ui_pending_refused(&g_ui.media.shuffle, 1);
+        if (strcmp(r->id, "shuffle:off") == 0) ui_pending_refused(&g_ui.media.shuffle, 0);
+        if (strncmp(r->id, "repeat:", 7) == 0) {
+            for (int k = 0; k < UI_REPEAT_COUNT; k++) {
+                if (strcmp(r->id + 7, ui_repeat_word(k)) == 0) ui_pending_refused(&g_ui.media.repeat, k);
+            }
         }
     }
     ui_model_stored(UI_PC_RESULT);
