@@ -192,7 +192,7 @@ checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
 
 [[package]]
 name = "bureau-app"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bureau-core",
  "bureau-providers",
@@ -209,7 +209,7 @@ dependencies = [
 
 [[package]]
 name = "bureau-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "base64 0.23.1",
  "futures-util",
@@ -239,7 +239,7 @@ dependencies = [
 
 [[package]]
 name = "bureau-providers"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bureau-core",
  "governor",
@@ -257,7 +257,7 @@ dependencies = [
 
 [[package]]
 name = "bureau-runtime"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "bureau-core",
  "bureau-providers",
