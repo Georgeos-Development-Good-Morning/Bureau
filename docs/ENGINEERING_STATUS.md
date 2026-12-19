@@ -73,6 +73,22 @@ in the section above. Host tests only: nothing here has met the board.
   a time, a reading older than a tap is dropped, off then colour or brightness lights the light, a
   flash puts back a tap made just before it, and what was only asked is never reported as heard.
   Packet rate is as before (one `turn` before a colour when the light is not known on).
+- **`forgot` costs the internet nothing, in one place** (`Policy::internet`, `Feed::remembered`): the
+  runner answers it for a feed that asks the internet by sending the last message again, aged from
+  the source's memory (transit and STM departures counted down, countdowns for today), never by a
+  read. The uptime feed's own 50 s hold is gone. `board_forgot.rs` counts STM and GitHub requests
+  across three forgots: none.
+- **A reinstall of the version already running** (`update_fate`, `Following::new(expected, before)`):
+  `bureau update` looks at the board once before asking, and for the same version only a trial seen
+  to end (on trial, then not, the board never away between) is Kept; otherwise Unknown with its
+  own sentence. Not excluded: a restart faster than two looks that leaves no `Absent` in between
+  (the `hello` carries no uptime). After an `Absent`, what was seen before no longer gives the
+  reason: silence for good is "didn't come back".
+- **The tray's face** (`lifecycle.rs`) is written and judged under one lock and what the tray is told
+  ends with the newest state, so a pause cannot be followed by "Connected".
+- **Tests no longer race the clock:** the follow-an-update tests set the board's first state at the
+  install, and the diag-writer test uses a 2 s gap and waits for the last report. (Paused tokio time
+  was not used: these tests run over real sockets, where the clock would jump past real IO.)
 - **Redirects** (`bureau-runtime/src/redirects.rs`): the calendar and uptime doors share one rule.
   Only change: the uptime door now keeps the given host's addresses on later hops (it asked again
   before), which is the calendar's rule; nothing is loosened.
@@ -83,9 +99,9 @@ in the section above. Host tests only: nothing here has met the board.
 
 Checks: `cargo fmt`, `clippy -D warnings` and `cargo test --workspace` in WSL (see the final run
 below), clippy for the whole workspace and the tray app for `x86_64-pc-windows-gnu`, the tray app's
-Windows test exes run from Windows. Known flakes, unchanged by this work: a `board_info` test with a
-300 ms gap and the `bureau-cli` firmware follow test with a 1.2 s window can fail under heavy load.
-Owed: `scripts/docker.sh companion` (Docker was not used), the tray window test on a desktop, and
+Windows test exes run from Windows (app-unit 46, replies 5, web_page 6, pause_real 1), and
+`scripts/docker.sh companion` (fmt, clippy, 1432 tests, none failed). Owed: the tray window test on
+a desktop, and
 the real-board checks for `forgot`, the trial/kept report and the Govee commands.
 
 ## Wi-Fi receive code in flash (2026-12-11, merged into main 2026-12-18, board check owed)
