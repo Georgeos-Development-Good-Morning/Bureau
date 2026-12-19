@@ -47,12 +47,14 @@ bool settings_save(const settings_t*s){ printf("settings saved (brightness %d, n
 #include "ui_internal.h"  // ui_settings_rail_y(), ui_selftest_open(), ui_focus_start()
 extern int sim_backlight_pct(void);
 // BUREAU_DATE / BUREAU_DAYS / BUREAU_CLOCK: the program's own time() wins over the C library's.
+static int sim_day_shift;  // BUREAU_SEQ `nextday`: midnight passes while the page is open
 time_t time(time_t*t){
   struct timespec ts; clock_gettime(CLOCK_REALTIME,&ts); time_t now=ts.tv_sec;
   const char*c=getenv("BUREAU_CLOCK"),*dt=getenv("BUREAU_DATE"); int h,m,y,mo,d;
   if(dt && sscanf(dt,"%d-%d-%d",&y,&mo,&d)==3){  // that calendar day, at the real time of day
     struct tm tm; localtime_r(&now,&tm); tm.tm_year=y-1900; tm.tm_mon=mo-1; tm.tm_mday=d; tm.tm_isdst=-1; now=mktime(&tm); }
   if(getenv("BUREAU_DAYS")) now+=(time_t)atoi(getenv("BUREAU_DAYS"))*86400;  // another day (Home's greetings)
+  now+=(time_t)sim_day_shift*86400;
   if(c && sscanf(c,"%d:%d",&h,&m)==2){ struct tm tm; localtime_r(&now,&tm); tm.tm_hour=h; tm.tm_min=m; tm.tm_sec=0; tm.tm_isdst=-1; now=mktime(&tm); }
   if(t) *t=now;
   return now; }
@@ -229,8 +231,8 @@ int main(int argc,char**argv){
     strcpy(cd[0].title,"Quarterly business review with the whole regional team"); cd[0].days=0;
     strcpy(cd[1].title,"Rendez-vous chez l'ostéopathe et la kinésithérapeute"); cd[1].days=0;
     strcpy(cd[2].title,"WWWWWWWWWWWWWWWWWWWWWWWWWWWWWW"); cd[2].days=1; }
-  for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; }
-  if(!strcmp(st,"unknown")){ cd[0].days=-1; cd[2].days=-1; }
+  for(int i=0;i<6;i++){ time_t t=time(NULL)+cd[i].days*86400; struct tm tm; localtime_r(&t,&tm); cd[i].month=tm.tm_mon+1; cd[i].day=tm.tm_mday; cd[i].year=tm.tm_year+1900; }
+  if(!strcmp(st,"unknown")){ cd[0].days=-1; cd[2].days=-1; cd[0].year=cd[2].year=0; }
   // BUREAU_AGENDA=nodate: the first came without its date, the fourth with nothing but its title.
   if(getenv("BUREAU_AGENDA") && !strcmp(getenv("BUREAU_AGENDA"),"nodate")){ cd[0].month=cd[0].day=cd[3].month=cd[3].day=0; cd[3].days=-1; }
   // BUREAU_SITES=failed: one check itself failed; checkfailed: two; nonechecked: all (protocol/fixtures/uptime).
@@ -318,6 +320,7 @@ int main(int argc,char**argv){
       if(!strcmp(tk,"aurora")) ui_set_theme(1);
       if(!strcmp(tk,"frost")) ui_set_theme(2);
       if(!strcmp(tk,"off")) online=false;
+      if(!strcmp(tk,"nextday")){ sim_day_shift++; run(110); }  // the clock passes midnight; the 1 s tick notices
       if(!strcmp(tk,"on")){ online=true; run(110);  // the 1 s tick notices, then the companion says hello
         ui_set_capabilities(caps|(cl?CAP_CLAUDE:0)); fx_once("config",keys); if(mic) fx_once("mic",mic); if(inet) fx_once("internet",inet); fx_once("transit","disruption"); fx_once("github",gh_name());
         fx_apply(lights); ui_set_countdowns(cd,n_cd); fx_once("uptime",up); ui_set_stats(&s); fx_apply(med); }

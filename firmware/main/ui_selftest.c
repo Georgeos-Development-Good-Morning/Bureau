@@ -305,7 +305,6 @@ static void build(void)
 {
     s_root = ui_layer_box(UI_LAYER_SETUP);
     lv_obj_set_size(s_root, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
     lv_obj_set_style_bg_color(s_root, UI_HEX(TK.bg), 0);
     lv_obj_set_style_bg_opa(s_root, LV_OPA_COVER, 0);
 

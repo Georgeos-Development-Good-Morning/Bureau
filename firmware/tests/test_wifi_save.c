@@ -53,6 +53,13 @@ int main(void)
     CHECK(wifi_save_flush(&s, &l, 6100 + (uint32_t)due2, write_list) && s_writes == 4);
     CHECK(s_flash.n == 1 && strcmp(s_flash.net[0].ssid, "Office") == 0 && wifi_save_due_ms(&s, 99999) == -1);
 
+    // A wait is cut at the next write that is due, never lengthened, and never when none is pending.
+    CHECK(wifi_save_wait_ms(&s, 0, UINT32_MAX) == UINT32_MAX && wifi_save_wait_ms(&s, 0, 5000) == 5000);
+    wifi_save_edited(&s, 200000);
+    CHECK(wifi_save_wait_ms(&s, 200000, UINT32_MAX) == 1000 && wifi_save_wait_ms(&s, 200000, 5000) == 1000);
+    CHECK(wifi_save_wait_ms(&s, 200000, 400) == 400 && wifi_save_wait_ms(&s, 202000, 5000) == 0);
+    CHECK(wifi_save_flush(&s, &l, 200000, write_list));
+
     // A flash that keeps refusing is tried once a minute at most, and never given up.
     s_fail = 1000;
     wifi_save_edited(&s, 100000);

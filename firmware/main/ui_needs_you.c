@@ -102,7 +102,6 @@ bool ui_needs_you_open(int i)
     lv_obj_set_size(s_full, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_set_style_bg_color(s_full, UI_HEX(ui_mix(TK.warn, TK.bg, TK.dark ? 10 : 12)), 0);
     lv_obj_set_style_bg_opa(s_full, LV_OPA_COVER, 0);
-    lv_obj_add_flag(s_full, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath takes a tap
 
     lv_obj_t *col = ui_vbox(s_full, UI_SP_S);
     lv_obj_set_width(col, NAME_W);

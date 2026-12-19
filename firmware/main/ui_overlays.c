@@ -30,6 +30,8 @@ void ui_layer_adopt(lv_obj_t *obj, int layer)
         if (s_roots[i].obj) continue;
         s_roots[i].obj = obj;
         s_roots[i].layer = (uint8_t)layer;
+        // Nothing underneath can be pressed: a layer takes every touch, except a toast.
+        if (ui_layers_takes_touches(layer)) lv_obj_add_flag(obj, LV_OBJ_FLAG_CLICKABLE);
         lv_obj_add_event_cb(obj, gone_cb, LV_EVENT_DELETE, NULL);
         break;
     }
@@ -47,22 +49,23 @@ void ui_layer_restack(void)
 {
     lv_obj_t *top = lv_layer_top();
     lv_obj_t *order[MAX_ROOTS];
-    uint8_t layer[MAX_ROOTS];
+    uint8_t rank[MAX_ROOTS];
     int n = 0;
     bool sorted = true;
     for (uint32_t i = 0; i < lv_obj_get_child_count(top) && n < MAX_ROOTS; i++) {  // bottom to top
         lv_obj_t *c = lv_obj_get_child(top, (int32_t)i);
         for (int k = 0; k < MAX_ROOTS; k++) {
             if (s_roots[k].obj != c) continue;
-            if (n && layer[n - 1] > s_roots[k].layer) sorted = false;
+            int r = ui_layers_rank(s_roots[k].layer);
+            if (n && rank[n - 1] > r) sorted = false;
             order[n] = c;
-            layer[n++] = s_roots[k].layer;
+            rank[n++] = (uint8_t)r;
         }
     }
     if (sorted) return;
     for (int l = 0; l < UI_LAYER_COUNT; l++) {  // each layer keeps the order its roots had
         for (int i = 0; i < n; i++) {
-            if (layer[i] == l) lv_obj_move_foreground(order[i]);
+            if (rank[i] == l) lv_obj_move_foreground(order[i]);
         }
     }
 }

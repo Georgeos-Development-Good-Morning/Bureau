@@ -38,16 +38,26 @@ host tests, the simulator and an ESP-IDF 6.1.1 build; nothing run on the board.
 
 Checks, 2026-12-18 (Docker, Ubuntu 24.04): `scripts/docker.sh host-tests` green (new: summary 23,
 weather_view 89, pending 21, wifi_save 38, computer_view 34, alert 16, press 13, layers 62 checks);
-`scripts/docker.sh sim` 506 renders, every change looked at and blessed with its commit (the lights
+`scripts/docker.sh sim` 506 renders (509 after the review fixes), every change looked at and blessed with its commit (the lights
 header after H, 21 renders); `scripts/docker.sh ui` (ASan/UBSan sweep) 506 renders, 0 failed, 0 changed; `scripts/docker.sh
 firmware` builds without warnings: image 0.2.8452, **DIRAM 151,390 B used / 190,370 free** (2026-12-17: 160,598 /
 181,162, before `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`, which alone freed 10,360 B when measured on 2026-12-11), Flash Code 1,313,608 (+24,624), total image
 1,921,650 B (+29,360) in the 7 MB slot. These are host-measured builds, not board readings.
 
+Review fixes (2026-12-19, on the merge of both halves): the net task is woken (`EV_SAVE`) when a
+write of the Wi-Fi list fails outside it, and a wait it was woken from goes on to its end (a
+backoff is not cut short; `wifi_save_wait_ms` is the pure part); the board's date turning (or its
+clock becoming set) makes `ui.c` ask weather and agenda once (`date_check`), with `midnight-*`
+scenarios (`BUREAU_SEQ=nextday`); the layer rules for Standby's blocked row, rank and touches are
+now asked by the firmware (every root of a layer but the toast is made clickable in
+`ui_layer_adopt`; the sweep did not change). Re-run 2026-12-19: host-tests green (wifi_save 42
+checks), `ui` 509 renders 0 failed, 0 changed, firmware build clean: image 0.2.8453, DIRAM
+151,390 B used / 190,370 free (unchanged), Flash Code 1,313,784, total image 1,921,826 B.
+
 Board checks owed: a `bureau update` and the trial it reports; `forgot` after a Wi-Fi blip with the
 companion still connected; the Wi-Fi list write retry (make the flash refuse a write: a full
 NVS, then forget a network and watch `board-diag.json`); Home's lights caption with an Apple Home
-light; the Weather page just after midnight; a Wi-Fi forget and join on the real set-up screen
+light; the Weather page and the agenda at midnight with them open; a failed Wi-Fi write while connected is retried within a minute; a Wi-Fi forget and join on the real set-up screen
 (`net.c`'s locks changed: a join and a forget now write through `save_list_locked`).
 
 ## Architecture pass 6, companion half (2026-12-19, branch `refactor/pass6`)

@@ -37,7 +37,9 @@ static const char *TAG = "net";
 
 // EV_REQUEST: the set-up screen wants the radio now, so it cuts an attempt short. EV_SCREEN: it
 // opened or closed, which only ends a wait between rounds.
-enum { EV_GOT_IP = 1 << 0, EV_DISCONNECTED = 1 << 1, EV_REQUEST = 1 << 2, EV_SCREEN = 1 << 3 };
+// EV_SAVE: a write of the saved list failed outside this task (net_forget, net_flush), so the retry
+// is due sooner than the wait this task is in; it only wakes the waits, never cuts an attempt.
+enum { EV_GOT_IP = 1 << 0, EV_DISCONNECTED = 1 << 1, EV_REQUEST = 1 << 2, EV_SCREEN = 1 << 3, EV_SAVE = 1 << 4 };
 
 static volatile bool s_connected;
 static char s_ip[NET_IP_LEN];
@@ -90,9 +92,9 @@ static void retry_save(void)
 static uint32_t wait_capped(uint32_t ms)
 {
     lock();
-    int32_t due = wifi_save_due_ms(&s_save, now_ms());
+    uint32_t r = wifi_save_wait_ms(&s_save, now_ms(), ms);
     unlock();
-    return due >= 0 && (uint32_t)due < ms ? (uint32_t)due : ms;
+    return r;
 }
 
 // ---- events ----------------------------------------------------------------------------------
@@ -356,10 +358,21 @@ static uint32_t hold_ms(void)
     return ms;
 }
 
+// Waits `ms` for the set-up screen (EV_REQUEST, EV_SCREEN). A retry of the list's write falling due,
+// or a failed write elsewhere (EV_SAVE), wakes it only to retry: the wait goes on to its end.
 static void wait_between_rounds(uint32_t ms)
 {
-    // + 1: never short of a tick.
-    xEventGroupWaitBits(s_ev, EV_REQUEST | EV_SCREEN, pdFALSE, pdFALSE, pdMS_TO_TICKS(wait_capped(ms)) + 1);
+    const uint32_t end = now_ms() + ms;
+    for (;;) {
+        xEventGroupClearBits(s_ev, EV_SAVE);
+        retry_save();
+        int32_t left = (int32_t)(end - now_ms());
+        if (left <= 0) break;
+        // + 1: never short of a tick.
+        EventBits_t got = xEventGroupWaitBits(s_ev, EV_REQUEST | EV_SCREEN | EV_SAVE, pdFALSE, pdFALSE,
+                                              pdMS_TO_TICKS(wait_capped((uint32_t)left)) + 1);
+        if (got & (EV_REQUEST | EV_SCREEN)) break;
+    }
     xEventGroupClearBits(s_ev, EV_SCREEN);
 }
 
@@ -393,13 +406,14 @@ static void net_task(void *arg)
     wifi_try_t t;
     for (;;) {
         serve_requests(&t);
+        xEventGroupClearBits(s_ev, EV_SAVE);
         retry_save();
 
         if (s_connected) {
             // Wait for the link to drop, or for the set-up screen; or for a failed write of the
             // list to be due again.
             uint32_t retry_in = wait_capped(UINT32_MAX);
-            EventBits_t got = xEventGroupWaitBits(s_ev, EV_DISCONNECTED | EV_REQUEST, pdFALSE, pdFALSE,
+            EventBits_t got = xEventGroupWaitBits(s_ev, EV_DISCONNECTED | EV_REQUEST | EV_SAVE, pdFALSE, pdFALSE,
                                                   retry_in == UINT32_MAX ? portMAX_DELAY : pdMS_TO_TICKS(retry_in) + 1);
             if (got & EV_DISCONNECTED) {
                 xEventGroupClearBits(s_ev, EV_DISCONNECTED | EV_SCREEN);
@@ -593,6 +607,7 @@ bool net_forget(const char *ssid)
     // restart in between brings the network back (the caller says the change was not saved).
     bool ok = wifi_list_forget(&s_list, ssid) && save_list_locked();
     unlock();
+    if (!ok) xEventGroupSetBits(s_ev, EV_SAVE);  // the retry is due soon: wake the net task
     return ok;
 }
 
@@ -601,6 +616,7 @@ bool net_flush(void)
     lock();
     bool ok = wifi_save_flush(&s_save, &s_list, now_ms(), wifi_store_save);
     unlock();
+    if (!ok) xEventGroupSetBits(s_ev, EV_SAVE);
     return ok;
 }
 

@@ -27,6 +27,7 @@
 #include "shopping.h"
 #include "ui_actions.h"
 #include "ui_internal.h"
+#include "ui_weather_view.h"
 
 ui_art_t g_art;
 
@@ -462,7 +463,6 @@ static void ask_build(void)
     lv_obj_set_size(s_ask, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_set_style_bg_color(s_ask, UI_HEX(TK.bg), 0);
     lv_obj_set_style_bg_opa(s_ask, LV_OPA_COVER, 0);
-    lv_obj_add_flag(s_ask, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
 
     lv_obj_t *col = ui_vbox(s_ask, UI_SP_M);
     lv_obj_set_width(col, 560);
@@ -551,7 +551,7 @@ static void sleep_cb(lv_timer_t *t)
     };
     ui_screen_decision_t d = ui_screen_sleep(&s_screen, &in);
     if (d.wake) lv_display_trigger_activity(NULL);
-    if (d.open_standby) ui_ambient_show(true);
+    if (d.open_standby && ui_layer_may_open(UI_LAYER_STANDBY, UI_OPEN_OFFER)) ui_ambient_show(true);
     if (d.changed) {
         bool sleep = d.asleep;
         hub_session_set_screen(!sleep);  // on wake before the redraw: the cover is on its way sooner
@@ -609,6 +609,20 @@ static void forget_pc_data(uint32_t session)
     accent_retarget(true);
 }
 
+// The board's date turned (or its clock just became set): what is worked out from the date is
+// asked again, once. Weather (today's entry, "Now") and the agenda (a countdown's days) are the
+// two things that read it; their pages, Home's tiles and Standby follow these events.
+static void date_check(void)
+{
+    static int s_ymd;
+    int ymd = ui_wx_clock_now().ymd;  // 0 while the clock is not set
+    if (ymd == s_ymd) return;
+    s_ymd = ymd;
+    if (ymd == 0) return;
+    ui_nav_broadcast(UI_EV_WEATHER);
+    ui_nav_broadcast(UI_EV_AGENDA);
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     uint32_t session = hub_session_number();  // before the clock is read: see hub_session_dropped
@@ -628,6 +642,7 @@ static void tick_cb(lv_timer_t *t)
     power_poll();
     if (ui_screen_focus_due(&s_screen, lv_tick_get())) focus_finish(true);
     dnd_check();
+    date_check();
     ui_nav_broadcast(UI_EV_TICK);
     if (t) ui_nav_evict();  // from the timer only: no page's own event is running
 }
@@ -706,7 +721,7 @@ void ui_init(void)
 
     s_wake_catcher = ui_layer_box(UI_LAYER_WAKE);
     lv_obj_set_size(s_wake_catcher, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(s_wake_catcher, wake_pressed, LV_EVENT_PRESSED, NULL);
     ui_screen_start(&s_screen, lv_tick_get());
     lv_timer_create(sleep_cb, 250, NULL);
@@ -899,7 +914,6 @@ void ui_show_update(int percent)
         lv_obj_set_size(s_update, UI_SCREEN_W, UI_SCREEN_H);
         lv_obj_set_style_bg_color(s_update, UI_HEX(TK.bg), 0);
         lv_obj_set_style_bg_opa(s_update, LV_OPA_COVER, 0);
-        lv_obj_add_flag(s_update, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
         s_update_text = ui_label(s_update, FT.title, TK.text, "");
         lv_obj_align(s_update_text, LV_ALIGN_CENTER, 0, -28);
         s_update_bar = ui_bar(s_update, TK.accent, TK.surface2);
