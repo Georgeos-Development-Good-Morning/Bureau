@@ -299,6 +299,7 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
 #define WDT_IDLE_CORES (WDT_CPU0 | WDT_CPU1)  // as sdkconfig has it
 
 static bool s_trial;  // since start-up: a state that can't be read later doesn't end the trial
+static volatile bool s_kept;  // the image was confirmed: the trial is over
 static bool s_trial_wdt;
 
 static void trial_watchdog(bool on)
@@ -343,6 +344,7 @@ static void confirm_task(void *arg)
         }
         esp_err_t err = esp_ota_mark_app_valid_cancel_rollback();
         if (err == ESP_OK) {
+            s_kept = true;
             ESP_LOGI(TAG, "firmware confirmed");
             break;
         }
@@ -358,4 +360,9 @@ void ota_confirm_when_healthy(void)
     if (xTaskCreate(confirm_task, "ota_confirm", 3072, NULL, 2, NULL) != pdPASS) {
         ESP_LOGE(TAG, "couldn't start firmware confirmation task");
     }
+}
+
+bool ota_firmware_on_trial(void)
+{
+    return s_trial && !s_kept;
 }

@@ -35,12 +35,12 @@ const char *ui_claude_name(int i);
 // tool name of a permission prompt.
 void ui_claude_alert_text(char *buf, int n, int i, bool detail);
 
-// Call once for every `claude` message (after it is stored). Returns the first session that is
+// Call once for every `claude` message (after it is stored). `session` is hub_session_number():
+// who was blocked is forgotten only when it changes (a gap in one session, where the board dropped
+// the agents, does not make an agent that was already waiting new). Returns the first session that is
 // blocked now and was not in the previous message, or -1: the chime, the pop-up and the
 // wake-up come once when a session starts waiting, not with every message.
-int ui_agents_observe(void);
-// The computer went away: every session that asks again afterwards is new.
-void ui_agents_forget(void);
+int ui_agents_observe(uint32_t session);
 
 // Something in an app the user should see from anywhere: a watched website down (Agenda), a
 // failing CI run (GitHub), a metro disruption (Transit), an agent blocked. Shown as a dot on

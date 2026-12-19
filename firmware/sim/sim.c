@@ -62,6 +62,8 @@ static uint32_t ms;
 static uint32_t tick(void){return ms;}
 static bool online=true;
 bool hub_session_online(void){return online;}
+uint32_t hub_session_number(void){return 1;}
+void hub_session_dropped(uint32_t s){(void)s;}
 void hub_session_send_action(const char*k,const char*i){printf("action %s %s\n",k,i);}
 void hub_session_set_screen(bool on){(void)on;}
 void hub_server_revalidate(void){printf("revalidate\n");}

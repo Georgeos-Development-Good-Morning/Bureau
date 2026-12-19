@@ -25,6 +25,8 @@ void ui_model_stored(int kind) { (void)kind; }
 void hub_session_send_action(const char *kind, const char *id) { (void)kind; (void)id; }  // ui_actions.c
 bool ui_tab_available(int tab) { return tab >= 0 && tab < UI_TAB_COUNT && s_avail[tab]; }
 
+static uint32_t s_session = 1;  // hub_session_number(): the one that is signed in
+
 static void reset(void)
 {
     memset(&g_ui, 0, sizeof(g_ui));
@@ -269,31 +271,48 @@ static void test_ages_never_come_round(void)
 static void test_alert_once_per_blocked_session(void)
 {
     reset();
-    CHECK(ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == -1);
     session(0, "a", "api", UI_CLAUDE_WORKING, 1);
     session(1, "b", "web", UI_CLAUDE_WORKING, 1);
-    CHECK(ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == -1);
     // A session starts waiting: once.
     g_ui.claude.sessions[1].state = UI_CLAUDE_PERMISSION;
-    CHECK(ui_agents_observe() == 1);
-    CHECK(ui_agents_observe() == -1);  // the same message again: no second alert
+    CHECK(ui_agents_observe(s_session) == 1);
+    CHECK(ui_agents_observe(s_session) == -1);  // the same message again: no second alert
     // A second one joins while the first is still waiting: only the new one is fresh.
     g_ui.claude.sessions[0].state = UI_CLAUDE_QUESTION;
-    CHECK(ui_agents_observe() == 0);
-    CHECK(ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == 0);
+    CHECK(ui_agents_observe(s_session) == -1);
     // It is answered, then asks again: fresh again.
     g_ui.claude.sessions[1].state = UI_CLAUDE_WORKING;
-    CHECK(ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == -1);
     g_ui.claude.sessions[1].state = UI_CLAUDE_PERMISSION;
-    CHECK(ui_agents_observe() == 1);
+    CHECK(ui_agents_observe(s_session) == 1);
     // The computer leaves (nothing blocked), comes back with the same one: alerts again.
     g_ui.claude.n_sessions = 0;
-    CHECK(ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == -1);
     session(0, "b", "web", UI_CLAUDE_PERMISSION, 1);
-    CHECK(ui_agents_observe() == 0);
+    CHECK(ui_agents_observe(s_session) == 0);
     // Sessions without an id are tracked by project.
     session(0, "", "solo", UI_CLAUDE_PERMISSION, 1);
-    CHECK(ui_agents_observe() == 0 && ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == 0 && ui_agents_observe(s_session) == -1);
+}
+
+// The board dropped the agents after 5 s of quiet and the same session carries on: an agent that was
+// already waiting is not news. A new session starts from nothing.
+static void test_a_gap_in_one_session_raises_no_second_alert(void)
+{
+    reset();
+    session(0, "a", "api", UI_CLAUDE_PERMISSION, 1);
+    CHECK(ui_agents_observe(s_session) == 0);
+    memset(&g_ui.claude, 0, sizeof(g_ui.claude));  // what ui_model_forget_pc does; no message in between
+    session(0, "a", "api", UI_CLAUDE_PERMISSION, 1);
+    CHECK(ui_agents_observe(s_session) == -1);
+    session(1, "b", "web", UI_CLAUDE_QUESTION, 1);
+    CHECK(ui_agents_observe(s_session) == 1);  // a different one is news
+    s_session++;  // the computer signed in again
+    CHECK(ui_agents_observe(s_session) == 0);
+    CHECK(ui_agents_observe(s_session) == -1);
 }
 
 static void test_attention(void)
@@ -476,6 +495,7 @@ int main(void)
     test_claude_age_and_waiting();
     test_ages_never_come_round();
     test_alert_once_per_blocked_session();
+    test_a_gap_in_one_session_raises_no_second_alert();
     test_attention();
     test_app_lines();
     printf("agents and text tests passed (%d checks)\n", checks);

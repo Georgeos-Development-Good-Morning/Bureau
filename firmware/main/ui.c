@@ -44,7 +44,7 @@ static bool update_visible(void) { return s_update && !lv_obj_has_flag(s_update,
 static void claude_track_permission(void)
 {
     // The first session blocked now that was not in the last message (ui_agents.c).
-    int fresh = ui_agents_observe();
+    int fresh = ui_agents_observe(hub_session_number());
     // The chime rings wherever the board is (Standby, the Claude page): it is the one thing a
     // sound is for. ui_sound_event stays quiet under do not disturb or with sounds off.
     if (fresh >= 0 && s_built && ui_tab_available(UI_TAB_CLAUDE)) ui_sound_event(UI_SOUND_ATTENTION);
@@ -599,11 +599,11 @@ static void power_poll(void)
 }
 
 // ---- clock tick -----------------------------------------------------------------------------
-static void forget_pc_data(void)
+static void forget_pc_data(uint32_t session)
 {
     // The PC went away: don't keep showing stale numbers.
     uint32_t cleared = ui_model_forget_pc();
-    ui_agents_forget();
+    hub_session_dropped(session);  // the companion is told if this session carries on (`forgot`)
     ui_set_album_art(NULL, 0, 0);
     uint32_t told = 0;  // countdowns and sites share an event: once is enough
     for (int k = 0; k < UI_PC_COUNT; k++) {
@@ -617,12 +617,13 @@ static void forget_pc_data(void)
 
 static void tick_cb(lv_timer_t *t)
 {
+    uint32_t session = hub_session_number();  // before the clock is read: see hub_session_dropped
     bool online = hub_session_online();
     if (online != g_ui.online) {
         bool was = g_ui.online;
         g_ui.online = online;
         if (online) g_ui.ever_online = true;
-        if (was && !online) forget_pc_data();
+        if (was && !online) forget_pc_data(session);
         ui_nav_broadcast(UI_EV_ONLINE);
         ui_nav_layout();
     }

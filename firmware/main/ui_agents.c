@@ -48,11 +48,14 @@ void ui_claude_alert_text(char *buf, int n, int i, bool detail)
 // Sessions that were blocked in the last message.
 static char s_blocked[UI_CLAUDE_SESSIONS][32];
 static int s_n_blocked;
+static uint32_t s_session;  // the session they were noted in
 
 static const char *session_key(const ui_claude_session_t *s) { return s->id[0] ? s->id : s->project; }
 
-int ui_agents_observe(void)
+int ui_agents_observe(uint32_t session)
 {
+    if (session != s_session) s_n_blocked = 0;  // a new computer session: everything it says is new
+    s_session = session;
     char now[UI_CLAUDE_SESSIONS][32] = {{0}};  // rows past n are copied too
     int n = 0, fresh = -1;
     for (int i = 0; i < g_ui.claude.n_sessions; i++) {
@@ -68,8 +71,6 @@ int ui_agents_observe(void)
     s_n_blocked = n;
     return fresh;
 }
-
-void ui_agents_forget(void) { s_n_blocked = 0; }
 
 // A site that answered badly. A failed check (UI_SITE_ERROR) is not news worth a dot.
 static int site_down(void)
