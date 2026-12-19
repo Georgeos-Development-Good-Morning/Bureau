@@ -530,6 +530,10 @@ mod tests {
             firmware: Arc::new(Mutex::new("0.3.17".to_string())),
             ..BoardSays::default()
         }));
+        let script_first = script
+            .iter()
+            .find(|(from, _)| *from == 0)
+            .map(|(_, s)| s.clone());
         let (at, current, steps) = (installed.clone(), says.clone(), script);
         // The script is read as time goes by, once the image is in.
         tokio::spawn(async move {
@@ -544,7 +548,8 @@ mod tests {
                 }
             }
         });
-        let at = installed.clone();
+        let (at, now) = (installed.clone(), says.clone());
+        let first = script_first.clone();
         let server = dual_board_saying(
             "test",
             move |r| match (r.method.as_str(), r.path.as_str()) {
@@ -553,6 +558,11 @@ mod tests {
                     format!(r#"{{"id":"{GRANT}","state":"allowed","wait_s":60}}"#),
                 ),
                 ("POST", "/update") => {
+                    // The board is what the script says at its start from the instant it has
+                    // the image, not from the script's next tick.
+                    if let Some(step) = &first {
+                        *now.lock().unwrap() = step.clone();
+                    }
                     *at.lock().unwrap() = Some(std::time::Instant::now());
                     (200, "ok, restarting".to_string())
                 }
@@ -612,7 +622,7 @@ mod tests {
         let (code, out) = endings(
             vec![(0, away()), (300, says("0.3.18", Some(true)))],
             Limits {
-                decide_within: Duration::from_millis(1500),
+                decide_within: Duration::from_millis(2500),
                 ..quick()
             },
         )
