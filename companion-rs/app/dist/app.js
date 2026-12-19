@@ -21,17 +21,8 @@ const PAGES = {
   updates: { title: "Updates", lead: "This app's version and updates.", build: buildUpdates },
 };
 
-const FEED_LABELS = {
-  stats: "This PC",
-  media: "Music",
-  lights: "Lights",
-  claude: "Claude",
-  transit: "Transit",
-  github: "GitHub",
-  uptime: "Websites",
-  countdowns: "Countdowns",
-  lyrics: "Lyrics",
-};
+// How bad each standing is, as the dot's colour; the words and what to do come with it.
+const DOT = { good: "ok", working: "run", attention: "run", bad: "bad", idle: "" };
 
 const state = {
   page: "status",
@@ -194,25 +185,17 @@ function drawErrors() {
 
 // ---- the sidebar --------------------------------------------------------------------------
 
+/** The companion's standing as the companion says it: label, sentence, what to do. */
 function connection() {
   const s = state.status;
   if (!s) return { label: DASH, kind: "", lead: "" };
-  switch (s.state) {
-    case "running":
-      if (s.connected_for_s !== null) {
-        return { label: "Connected", kind: "ok", lead: "Connected to your board. This page updates every couple of seconds." };
-      }
-      if (!s.paired) {
-        return { label: "Not paired", kind: "run", lead: "This computer isn't paired with a board yet. Use Start menu > Bureau > Pair with the board, or run bureau-cli pair." };
-      }
-      return { label: "Connecting…", kind: "run", lead: "Looking for your board." };
-    case "paused":
-      return { label: "Paused", kind: "", lead: "Paused. Nothing is sent until you resume. The board keeps its own clock, weather and list." };
-    case "blocked":
-      return { label: "Blocked", kind: "run", lead: s.detail || "Another companion is running." };
-    default:
-      return { label: "Stopped", kind: "bad", lead: s.detail || "The companion stopped." };
-  }
+  const st = s.standing;
+  return { label: st.label, kind: DOT[st.severity] ?? "", lead: st.todo ? st.sentence + " " + st.todo : st.sentence };
+}
+
+/** A command of the command line program, spelled as this computer has it. */
+function cli(rest) {
+  return (state.status ? state.status.command : "the command line program") + " " + rest;
 }
 
 function updateSidebar() {
@@ -265,7 +248,7 @@ function feedRow(f) {
   if (f.error) right = "Trouble: " + f.error;
   else if (when === null) right = "Waiting for the first reading";
   else right = f.detail ? f.detail + " · " + when : "Updated " + when;
-  const row = h("div", "row", h("span", "", h("span", "dot " + kind), FEED_LABELS[f.name] || f.name), h("span", "right", right));
+  const row = h("div", "row", h("span", "", h("span", "dot " + kind), f.label), h("span", "right", right));
   row.lastChild.title = right;
   return row;
 }
@@ -299,7 +282,7 @@ function buildStatus() {
         "card stat",
         h("div", "k", "Sending to the board"),
         h("div", "v", feeds === 0 ? DASH : feeds + (feeds === 1 ? " feed" : " feeds")),
-        h("div", "small", feeds === 0 ? "nothing while not connected" : s.feeds.map((f) => FEED_LABELS[f.name] || f.name).join(", "))
+        h("div", "small", feeds === 0 ? "nothing while not connected" : s.feeds.map((f) => f.label).join(", "))
       )
     )
   );
@@ -950,7 +933,7 @@ function buildClaude() {
   return h(
     "div",
     "",
-    h("div", "card", h("div", "row", h("span", "", "Show Claude Code sessions", h("div", "small", "Needs Bureau's hooks in Claude Code: run bureau-cli claude-setup --write once.")), toggle("claude.enabled", "Claude Code on the board", line)), line),
+    h("div", "card", h("div", "row", h("span", "", "Show Claude Code sessions", h("div", "small", "Needs Bureau's hooks in Claude Code: run " + cli("claude-setup --write") + " once.")), toggle("claude.enabled", "Claude Code on the board", line)), line),
     h("div", "footer-row", h("span", "small", "Which lights flash and the usage alert are in config.toml."), h("span", "actions", editConfigButton(line)))
   );
 }
@@ -1020,7 +1003,7 @@ function buildUpdates() {
       "div",
       "card",
       h("div", "row", h("span", "", "Updates", result), check),
-      h("div", "small", "To install one, run bureau-cli self-update in a terminal. It checks the publisher's signature and asks first. (bureau-cli.exe is in %LOCALAPPDATA%\\Programs\\Bureau.)"),
+      h("div", "small", "To install one, run " + cli("self-update") + " in a terminal. It checks the publisher's signature and asks first. (bureau-cli.exe is in %LOCALAPPDATA%\\Programs\\Bureau.)"),
       line
     ),
     h("div", "card", h("div", "row", h("span", "", "Start with Windows", h("div", "small", "Starts this app in the tray when you sign in.")), toggle("app.autostart", "Start with Windows", autoLine)), autoLine)

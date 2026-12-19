@@ -6,6 +6,13 @@ expression: "status(input(dir.path(), RunState::Running, Snapshot::default()))"
   "version": "0.3.0",
   "state": "running",
   "detail": "",
+  "standing": {
+    "label": "Starting",
+    "severity": "working",
+    "sentence": "Starting up.",
+    "todo": null
+  },
+  "command": "bureau",
   "paired": true,
   "board_host": "bureau.local",
   "board_firmware": null,

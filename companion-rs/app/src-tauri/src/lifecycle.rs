@@ -16,6 +16,7 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use bureau_core::config::{self, Config};
+use bureau_core::standing::Standing;
 use bureau_core::status::{Live, RunState};
 use bureau_core::telemetry::Snapshot;
 use bureau_runtime::{Cancel, Running, Status, Stopped};
@@ -44,16 +45,50 @@ struct Inner {
     winding_down: Option<JoinHandle<()>>,
 }
 
+/// What the companion shows of itself: its gate (running, paused, blocked, stopped) and how it
+/// is doing (`Standing`, which follows the Runtime's `Status` while it runs). Whoever changes
+/// either tells `on_change`, so the tray's menu and tooltip are drawn from the same thing the
+/// window reads.
+type OnChange = Box<dyn Fn(RunState, &Standing) + Send + Sync>;
+
+struct Face {
+    live: Mutex<Live>,
+    standing: Mutex<Standing>,
+    on_change: OnChange,
+}
+
+impl Face {
+    fn set(&self, state: RunState, detail: &str) {
+        let standing = Standing::of_gate(state, detail);
+        *lock(&self.live) = Live {
+            state,
+            detail: detail.to_string(),
+        };
+        *lock(&self.standing) = standing.clone();
+        (self.on_change)(state, &standing);
+    }
+
+    /// The Runtime said something new while it runs.
+    fn follow(&self, status: &bureau_runtime::Status) {
+        let standing = bureau_runtime::standing::of(status);
+        let state = lock(&self.live).state;
+        if state != RunState::Running || *lock(&self.standing) == standing {
+            return;
+        }
+        *lock(&self.standing) = standing.clone();
+        (self.on_change)(state, &standing);
+    }
+}
+
 pub struct Companion {
     dir: PathBuf,
     runner: Runner,
-    live: Arc<Mutex<Live>>,
+    face: Arc<Face>,
     /// The companion started last, while it runs: the Status page reads its session and feeds.
     running: Mutex<Option<Running>>,
     /// Which start is current: a stale runner reporting its end must not overwrite a newer state.
     generation: Arc<AtomicU64>,
     inner: Mutex<Inner>,
-    on_change: Arc<dyn Fn(RunState) + Send + Sync>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -75,16 +110,20 @@ impl Companion {
     pub fn new(
         dir: &Path,
         runner: Runner,
-        on_change: impl Fn(RunState) + Send + Sync + 'static,
+        on_change: impl Fn(RunState, &Standing) + Send + Sync + 'static,
     ) -> Arc<Self> {
         let dir = std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf());
         Arc::new(Self {
             dir,
             runner,
-            live: Arc::new(Mutex::new(Live {
-                state: RunState::Paused,
-                detail: String::new(),
-            })),
+            face: Arc::new(Face {
+                live: Mutex::new(Live {
+                    state: RunState::Paused,
+                    detail: String::new(),
+                }),
+                standing: Mutex::new(Standing::paused()),
+                on_change: Box::new(on_change),
+            }),
             running: Mutex::new(None),
             generation: Arc::new(AtomicU64::new(0)),
             inner: Mutex::new(Inner {
@@ -92,12 +131,24 @@ impl Companion {
                 cancel: None,
                 winding_down: None,
             }),
-            on_change: Arc::new(on_change),
         })
     }
 
     pub fn live(&self) -> Live {
-        lock(&self.live).clone()
+        lock(&self.face.live).clone()
+    }
+
+    /// How it is doing, in words (the Status page and the tray's tooltip).
+    pub fn standing(&self) -> Standing {
+        lock(&self.face.standing).clone()
+    }
+
+    /// The board host the running companion reaches, when one runs.
+    pub fn board_host(&self) -> Option<String> {
+        lock(&self.running)
+            .as_ref()
+            .map(|r| r.board_host().to_string())
+            .filter(|h| !h.is_empty())
     }
 
     /// The running companion's session and feeds; empty while it isn't running.
@@ -106,14 +157,6 @@ impl Companion {
             .as_ref()
             .map(Running::live)
             .unwrap_or_default()
-    }
-
-    fn set(live: &Mutex<Live>, on_change: &dyn Fn(RunState), state: RunState, detail: &str) {
-        *lock(live) = Live {
-            state,
-            detail: detail.to_string(),
-        };
-        on_change(state);
     }
 
     /// Starts (or restarts) the companion. Never blocks for long: a paused runtime that is
@@ -142,12 +185,7 @@ impl Companion {
         let cfg = match config::load(&self.dir) {
             Ok(c) => c,
             Err(e) => {
-                Self::set(
-                    &self.live,
-                    &*self.on_change,
-                    RunState::Stopped,
-                    &e.to_string(),
-                );
+                self.face.set(RunState::Stopped, &e.to_string());
                 return;
             }
         };
@@ -160,7 +198,7 @@ impl Companion {
             Ok(rt) => rt,
             Err(e) => {
                 let why = format!("couldn't start the companion: {e}");
-                Self::set(&self.live, &*self.on_change, RunState::Stopped, &why);
+                self.face.set(RunState::Stopped, &why);
                 return;
             }
         };
@@ -173,21 +211,32 @@ impl Companion {
         // so, and nothing was started.
         if let Status::Stopped(why) = running.status() {
             let (state, detail) = shown(&why);
-            Self::set(&self.live, &*self.on_change, state, &detail);
+            self.face.set(state, &detail);
             return;
         }
-        Self::set(&self.live, &*self.on_change, RunState::Running, "");
-        let (live, current, on_change) = (
-            self.live.clone(),
-            self.generation.clone(),
-            self.on_change.clone(),
-        );
+        self.face.set(RunState::Running, "");
+        let (face, current) = (self.face.clone(), self.generation.clone());
         let watched = running.clone();
         runtime.spawn(async move {
+            // Follows the Runtime as it says what it is doing, so the tray never guesses.
+            let mut updates = watched.updates();
+            loop {
+                let status = updates.borrow_and_update().clone();
+                if current.load(Ordering::SeqCst) != generation {
+                    return;
+                }
+                if matches!(status, Status::Stopped(_)) {
+                    break;
+                }
+                face.follow(&status);
+                if updates.changed().await.is_err() {
+                    break;
+                }
+            }
             let why = watched.stopped().await;
             if current.load(Ordering::SeqCst) == generation {
                 let (state, detail) = shown(&why);
-                Self::set(&live, &*on_change, state, &detail);
+                face.set(state, &detail);
             }
         });
         *lock(&self.running) = Some(running);
@@ -200,7 +249,7 @@ impl Companion {
         let mut inner = lock(&self.inner);
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.stop_locked(&mut inner);
-        Self::set(&self.live, &*self.on_change, RunState::Paused, "");
+        self.face.set(RunState::Paused, "");
     }
 
     /// Cancels the companion and drops its runtime on a thread of its own (so the tray's thread
@@ -293,7 +342,7 @@ mod tests {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
         (
-            Companion::new(dir, runner, move |s| log.lock().unwrap().push(s)),
+            Companion::new(dir, runner, move |s, _| log.lock().unwrap().push(s)),
             seen,
         )
     }
@@ -360,7 +409,7 @@ mod tests {
         };
         std::thread::sleep(Duration::from_millis(100)); // the restart is waiting by now
         c.stop_locked(&mut inner);
-        Companion::set(&c.live, &*c.on_change, RunState::Paused, "");
+        c.face.set(RunState::Paused, "");
         drop(inner);
         restart.join().unwrap();
         assert_eq!(c.live().state, RunState::Paused);
@@ -423,6 +472,49 @@ mod tests {
             c.live().detail
         );
         assert!(!started.load(Ordering::SeqCst));
+    }
+
+    /// The tray and the window say what the Runtime says: no guess from other facts.
+    #[test]
+    fn the_standing_follows_what_the_runtime_says() {
+        use bureau_core::link::LinkError;
+        use bureau_core::standing::Severity;
+        let dir = tempfile::tempdir().unwrap();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Status>();
+        let rx = Arc::new(Mutex::new(Some(rx)));
+        let runner: Runner = {
+            let rx = rx.clone();
+            Arc::new(move |dir, _cfg, cancel| {
+                let mut rx = rx.lock().unwrap().take().unwrap();
+                bureau_runtime::run_under_lock(&dir, cancel, move |_, report, _, _| async move {
+                    while let Some(status) = rx.recv().await {
+                        report.set(status);
+                    }
+                    std::future::pending::<Stopped>().await
+                })
+            })
+        };
+        let told = Arc::new(Mutex::new(Vec::new()));
+        let log = told.clone();
+        let c = Companion::new(dir.path(), runner, move |_, s| {
+            log.lock().unwrap().push(s.label.clone())
+        });
+        c.start();
+        tx.send(Status::CantSignIn(LinkError::NotPaired)).unwrap();
+        wait_until("not paired", || c.standing().label == "Not paired");
+        assert_eq!(c.standing().severity, Severity::Attention);
+        assert!(c.standing().todo.is_some(), "what to do comes with it");
+        tx.send(Status::SignedIn { firmware: None }).unwrap();
+        wait_until("connected", || c.standing().label == "Connected");
+        c.pause();
+        assert_eq!(c.standing().label, "Paused", "a pause is the gate's, not the Runtime's");
+        drop(tx);
+        let told = told.lock().unwrap().clone();
+        assert!(
+            told.contains(&"Not paired".to_string()) && told.contains(&"Connected".to_string()),
+            "{told:?}"
+        );
+        c.shutdown();
     }
 
     #[test]

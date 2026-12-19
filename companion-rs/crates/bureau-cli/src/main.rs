@@ -437,7 +437,7 @@ async fn update_command(
         computer: &computer,
         version: env!("CARGO_PKG_VERSION"),
         poll: firmware::UpdateParams::POLL,
-        verify_within: firmware::UpdateParams::VERIFY_WITHIN,
+        limits: bureau_core::update_fate::Limits::default(),
         verify_every: firmware::UpdateParams::VERIFY_EVERY,
     };
     let cancel = std::sync::atomic::AtomicBool::new(false);
@@ -557,6 +557,9 @@ mod tests {
             "`bureau-cli ",
             "run bureau-cli ",
             "run: bureau ",
+            // How the texts say them: through `command::run` (Rust), `cli` (the window).
+            "command::run(\"",
+            "cli(\"",
         ];
         runs.iter()
             .flat_map(|run| text.split(run).skip(1))

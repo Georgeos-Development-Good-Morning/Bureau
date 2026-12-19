@@ -12,7 +12,7 @@ pub mod pdh;
 pub mod power;
 pub mod shortcuts;
 pub mod sysinfo;
-mod volume;
+pub(crate) mod volume;
 
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};

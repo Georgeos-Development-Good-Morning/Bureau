@@ -256,7 +256,8 @@ impl Board {
                 "firmware version differs from the approved version",
             );
         }
-        if !st.ota.allow_downgrade && version_key(&theirs) < version_key(&st.firmware) {
+        let running = st.view(&self.opts.ota).firmware;
+        if !st.ota.allow_downgrade && version_key(&theirs) < version_key(&running) {
             return Self::no(
                 &mut st,
                 400,
@@ -272,9 +273,9 @@ impl Board {
             );
         }
         st.ota.installed.push((theirs.clone(), digest));
-        if !self.opts.ota.rollback {
-            st.firmware = theirs;
-        }
+        // What the board runs from here on, and for how long, is `State::view`'s.
+        st.firmware = running;
+        st.restarted_with(theirs);
         st.ota.state = "unknown";
         Reply::text(200, "updated; the board is restarting\n")
     }
@@ -297,7 +298,7 @@ impl Board {
         }
         match path {
             "/debug/screenshot" => screenshot(),
-            "/debug/perf" => Reply::json(&perf(&self.state().firmware)),
+            "/debug/perf" => Reply::json(&perf(&self.view().firmware)),
             _ => Reply::text(404, "not found\n"),
         }
     }
@@ -517,6 +518,9 @@ pub async fn serve_conn<S>(board: Shared, mut stream: S)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    if !board.view().up {
+        return; // restarting or gone: the connection is dropped, nothing answers
+    }
     let Ok(Some(head)) = tokio::time::timeout(SETUP_TIMEOUT, read_head(&mut stream)).await else {
         return;
     };

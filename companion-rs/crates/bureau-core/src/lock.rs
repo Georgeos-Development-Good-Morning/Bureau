@@ -7,8 +7,14 @@ use std::time::{Duration, Instant};
 
 pub const LOCK_NAME: &str = "companion.lock";
 
-pub const ALREADY_RUNNING: &str = "another Bureau companion is already running on this computer \
-    (`bureau run` or the tray icon). Stop it first; two companions on one board keep replacing each other.";
+/// What a second companion is told.
+pub fn already_running() -> String {
+    format!(
+        "another Bureau companion is already running on this computer \
+         (`{}` or the tray icon). Stop it first; two companions on one board keep replacing each other.",
+        crate::command::run("run")
+    )
+}
 
 pub struct InstanceLock {
     _file: File, // the OS releases the lock when this closes

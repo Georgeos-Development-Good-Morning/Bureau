@@ -25,7 +25,7 @@ use jiff::{Span, Timestamp};
 use serde_json::{Value, json};
 
 use crate::uptime::redact_url;
-use crate::web::{Backoff, Clock, WebGet};
+use crate::web::{Backoff, Clock, Trouble, WebGet};
 
 /// Rows on the board.
 pub const MAX_EVENTS: usize = 6;
@@ -41,110 +41,12 @@ pub const FETCH_TIMEOUT: Duration = Duration::from_secs(20);
 pub const PERIOD: Duration = Duration::from_secs(600);
 /// Each request has its own 20 s limit; this is for several feeds in a row.
 const FEED_TIMEOUT: Duration = Duration::from_secs(90);
-/// How far ahead to look, unless config.toml says.
-pub const DEFAULT_DAYS: i64 = 90;
+pub use bureau_core::config::countdowns::DEFAULT_DAYS;
 
 // ---- config --------------------------------------------------------------------------------------
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CountdownConfig {
-    pub urls: Vec<String>,
-    /// (title, date) from the config.
-    pub events: Vec<(String, Date)>,
-    /// How far ahead to look.
-    pub days: i64,
-}
-
-impl Default for CountdownConfig {
-    fn default() -> Self {
-        Self {
-            urls: Vec::new(),
-            events: Vec::new(),
-            days: DEFAULT_DAYS,
-        }
-    }
-}
-
-/// A date as config.toml gives it: a TOML date (or date-time, of which the date counts), or text
-/// `2026-12-15`.
-fn config_date(value: &toml::Value) -> Option<Date> {
-    match value {
-        toml::Value::Datetime(dt) => {
-            let d = dt.date?;
-            Date::new(
-                i16::try_from(d.year).ok()?,
-                i8::try_from(d.month).ok()?,
-                i8::try_from(d.day).ok()?,
-            )
-            .ok()
-        }
-        toml::Value::String(s) => {
-            let s = s.trim();
-            if s.len() == 8 && s.bytes().all(|b| b.is_ascii_digit()) {
-                ymd(s)
-            } else {
-                s.parse::<Date>().ok().filter(|_| s.len() == 10)
-            }
-        }
-        _ => None,
-    }
-}
-
-/// The text of a TOML value (strings as they are), as Python's `str()` would show it.
-fn text(value: &toml::Value) -> String {
-    value
-        .as_str()
-        .map_or_else(|| value.to_string(), str::to_owned)
-}
-
-impl CountdownConfig {
-    /// `[countdowns]` (`urls`, `days`) and `[[countdowns.events]]` (`title`, `date`). Anything
-    /// wrong with an entry is noted and the entry is left out.
-    pub fn from_table(rest: &toml::Table, notes: &mut Vec<String>) -> Self {
-        let Some(section) = rest.get("countdowns").and_then(toml::Value::as_table) else {
-            return Self::default();
-        };
-        let urls = match section.get("urls") {
-            None => Vec::new(),
-            Some(toml::Value::Array(list)) => list.iter().map(text).collect(),
-            Some(_) => {
-                notes.push("[countdowns] urls must be a list of addresses".into());
-                Vec::new()
-            }
-        };
-        let mut events = Vec::new();
-        for entry in section
-            .get("events")
-            .and_then(toml::Value::as_array)
-            .map(Vec::as_slice)
-            .unwrap_or_default()
-        {
-            let title = entry.get("title").map_or_else(|| "?".to_string(), text);
-            match entry.get("date").and_then(config_date) {
-                // the board needs a title to show
-                Some(date) => {
-                    events.push((if title.is_empty() { "?".into() } else { title }, date))
-                }
-                None => notes.push(format!("countdown {title:?} needs a date like 2026-12-15")),
-            }
-        }
-        let days = match section.get("days") {
-            None => DEFAULT_DAYS,
-            Some(toml::Value::Integer(n)) => *n,
-            Some(toml::Value::Float(f)) if f.is_finite() => f.trunc() as i64,
-            Some(toml::Value::String(s)) if s.trim().parse::<i64>().is_ok() => {
-                s.trim().parse().unwrap_or(DEFAULT_DAYS)
-            }
-            Some(_) => {
-                notes.push(format!(
-                    "[countdowns] days must be a number; using {DEFAULT_DAYS}"
-                ));
-                DEFAULT_DAYS
-            }
-        };
-        Self { urls, events, days }
-    }
-}
+/// What `[countdowns]` says (`Config::countdowns`).
+pub use bureau_core::config::countdowns::CountdownsSection as CountdownConfig;
 
 // ---- ICS -----------------------------------------------------------------------------------------
 
@@ -365,6 +267,7 @@ pub struct Countdowns {
     /// doesn't throw away the others'. Every feed starts "due", so the first read fetches
     /// straight away.
     calendars: Mutex<Vec<Calendar>>,
+    trouble: Mutex<Trouble>,
 }
 
 impl Countdowns {
@@ -385,6 +288,7 @@ impl Countdowns {
             web,
             clock,
             calendars: Mutex::new(calendars),
+            trouble: Mutex::new(Trouble::new("the calendars were refused")),
         }
     }
 
@@ -411,6 +315,15 @@ impl Countdowns {
         Ok(String::from_utf8_lossy(&body).into_owned())
     }
 
+    fn trouble(&self) -> std::sync::MutexGuard<'_, Trouble> {
+        self.trouble.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Why a calendar could not be fetched on its last try (the events it had are still shown).
+    pub fn failing(&self) -> Option<String> {
+        self.trouble().text()
+    }
+
     /// Blocking (network, every half hour per feed). The `countdowns` payload for today.
     pub fn read(&self) -> Payload {
         let zone = self.clock.zone();
@@ -429,8 +342,11 @@ impl Countdowns {
                     Ok(body) => {
                         cal.events = parse_ics(&body, today, &zone);
                         cal.backoff.success(self.clock.mono());
+                        self.trouble().worked(&format!("calendar {}", n + 1));
                     }
                     Err(why) => {
+                        // Never the address (a secret): `why` is the service's status or ours.
+                        self.trouble().failing(&format!("calendar {}", n + 1), &why);
                         // network, 404, not a calendar: keep what we had
                         let delay = cal.backoff.failure(self.clock.mono());
                         // The address is a secret; only its host goes in the log.
@@ -486,6 +402,10 @@ impl Feed for CountdownsFeed {
 
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(Some(self.source.read()))
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.source.failing()
     }
 }
 
@@ -819,6 +739,27 @@ END:VCALENDAR\r
         assert_eq!(web.calls(), before + 1, "the good feed is not due");
     }
 
+    /// A calendar that fails is said to fail (which one, not where it is: the address is a
+    /// secret), and what the feed had stays.
+    #[test]
+    fn a_failing_calendar_is_reported_without_its_address() {
+        let secret = "https://calendar.example/private-path?key=private-key";
+        let (c, web, clock) = source(&[secret], vec![]);
+        web.queue(Ok(ICS.as_bytes().to_vec()));
+        let first = c.read_on(TODAY);
+        assert_eq!(c.failing(), None);
+        clock.advance(31.0 * 60.0);
+        web.queue(Err(WebError::Status(503)));
+        assert_eq!(c.read_on(TODAY), first, "the last good copy is kept");
+        let why = c.failing().expect("reported");
+        assert!(why.contains("HTTP 503"), "{why}");
+        assert!(!why.contains("private"), "{why}");
+        clock.advance(100.0);
+        web.queue(Ok(ICS.as_bytes().to_vec()));
+        c.read_on(TODAY);
+        assert_eq!(c.failing(), None);
+    }
+
     #[test]
     fn webcal_is_https_and_nothing_of_ours_is_sent() {
         let (c, web, _) = source(
@@ -953,7 +894,9 @@ END:VCALENDAR\r
 
     fn config(text: &str) -> (CountdownConfig, Vec<String>) {
         let mut notes = Vec::new();
-        let c = CountdownConfig::from_table(&text.parse().unwrap(), &mut notes);
+        let c = bureau_core::config::parse(text)
+            .unwrap()
+            .countdowns(&mut notes);
         (c, notes)
     }
 

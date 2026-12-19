@@ -229,12 +229,19 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // and trusts nothing: there is nothing to pin. (TLS is covered by the end-to-end tests.)
     (
         "bureau-mock-board/tests/session.rs",
-        &[("connect_async", 1), ("ws://", 2)],
+        &[("connect_async", 2), ("ws://", 3)],
     ),
     // The same for what the mock board sends, against the board's example messages: plain
     // `ws://` to an in-process mock board on loopback, no TLS context.
     (
         "bureau-mock-board/tests/board_fixtures.rs",
+        &[("connect_async", 1), ("ws://", 1)],
+    ),
+    // The test of a board that forgets (`bureau-providers`, never shipped): the companion's session
+    // over a plain `ws://` socket to an in-process mock board on loopback (a port the test just
+    // bound), carrying the mock's token `dev`; no TLS context, nothing to pin.
+    (
+        "bureau-providers/tests/board_forgot.rs",
         &[("connect_async", 1), ("ws://", 1)],
     ),
     // The secrets audit (task D9), test only, not shipped, loopback only: the program's own

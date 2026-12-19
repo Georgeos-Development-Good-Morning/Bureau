@@ -31,7 +31,7 @@ use bureau_providers::integration::shortcuts::ShortcutsIntegration;
 use bureau_providers::integration::stats::StatsIntegration;
 use bureau_providers::integration::transit::TransitIntegration;
 use bureau_providers::integration::uptime::UptimeIntegration;
-use bureau_providers::integration::{Integration, Internet, Os, Outside, Report};
+use bureau_providers::integration::{Integration, Internet, Os, Outside, Report, Upkeep};
 use bureau_providers::internet::Reach;
 use bureau_providers::lights::Lights;
 use bureau_providers::uptime::Probe;
@@ -160,6 +160,14 @@ impl Assembly {
 
     pub fn set_stats(&mut self, stats: Option<StatsFeed>) {
         self.stats = stats;
+    }
+
+    /// What the integrations keep doing for the companion's whole life.
+    pub fn upkeep(&self) -> Vec<Upkeep> {
+        self.integrations
+            .iter()
+            .filter_map(|i| i.upkeep())
+            .collect()
     }
 
     /// Feeds and handler for one session.

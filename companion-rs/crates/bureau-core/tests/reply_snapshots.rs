@@ -5,6 +5,7 @@
 use bureau_core::config;
 use bureau_core::config_view::ConfigView;
 use bureau_core::settings::SettingsView;
+use bureau_core::standing::{Severity, Standing};
 use bureau_core::status::{RunState, StatusInput, UpdateView, UsageView, status};
 use bureau_core::telemetry::{FeedSnapshot, LightRecord, Snapshot};
 
@@ -15,6 +16,12 @@ fn input<'a>(dir: &'a std::path::Path, state: RunState, live: Snapshot) -> Statu
         version: "0.3.0",
         state,
         detail: "",
+        standing: match state {
+            RunState::Running if live.connected_for_s.is_some() => {
+                Standing::new("Connected", Severity::Good, "Connected to your board.")
+            }
+            _ => Standing::of_gate(state, ""),
+        },
         paired: true,
         board_host: "bureau.local",
         dir,

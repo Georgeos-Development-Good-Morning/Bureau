@@ -549,6 +549,48 @@ fn a_refused_key_ends_the_calls_with_one_line() {
     assert_eq!(r.web.calls(), 1, "no retry storm after a 401");
 }
 
+/// The reading carries its failure: the departures it had stay (counted down, with their age),
+/// and what went wrong is said without the key.
+#[test]
+fn a_failing_service_is_reported_beside_the_reading_it_keeps() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    assert_eq!(r.app.trouble(), None, "nothing tried yet");
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 0))));
+    let fresh = r.app.read();
+    assert!(fresh.get("departures").is_some());
+    assert_eq!(r.app.trouble(), None);
+    assert!(
+        fresh.get("age_s").is_none(),
+        "a reading just taken has no age"
+    );
+    r.clock.advance_wall(130.0);
+    let counted = r.app.read();
+    assert_eq!(counted["age_s"], 130, "counted down from 130 s ago");
+    r.clock.advance_wall(1800.0);
+    r.web.always(Err(WebError::Status(500)));
+    r.app.read();
+    let why = r.app.trouble().expect("the failure is reported");
+    assert!(why.starts_with("failing: HTTP 500"), "{why}");
+    assert!(!why.contains("test-key"), "never the key: {why}");
+    r.clock.advance(300.0);
+    r.web.always(Ok(reply(ts(2026, 11, 30, 7, 35))));
+    r.clock.advance_wall(10.0);
+    r.app.read();
+    assert_eq!(r.app.trouble(), None, "working again");
+}
+
+#[test]
+fn a_refused_key_is_reported_until_the_companion_restarts() {
+    let r = rig(ts(2026, 11, 30, 7, 0));
+    r.web.always(Err(WebError::Status(401)));
+    r.app.read();
+    let why = r.app.trouble().expect("refused");
+    assert!(why.contains("refused"), "{why}");
+    r.clock.advance(100_000.0);
+    r.app.read();
+    assert!(r.app.trouble().is_some_and(|t| t.contains("refused")));
+}
+
 #[test]
 fn a_403_is_a_refusal_too_and_a_500_is_not() {
     let r = rig(ts(2026, 11, 30, 7, 0));

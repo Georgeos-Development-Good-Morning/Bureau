@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use bureau_core::actions::{ActionError, ActionKind, MediaAction, check_media, parse_media_id};
 use bureau_core::config::Config;
+use bureau_core::config::media::MediaSection;
 use bureau_core::cover::CoverSignal;
 use bureau_core::feed::{FeedSpec, Refresher, spec};
 use bureau_core::throttle::WarnBudget;
@@ -40,27 +41,36 @@ pub struct MediaIntegration {
 impl MediaIntegration {
     /// On wherever the OS has a media provider, with whether synced lyrics follow it.
     pub fn report(cfg: &Config, outside: &Outside) -> Report {
+        let mut notes = Vec::new();
+        let section = cfg.media(&mut notes);
+        Self::report_of(section, notes, outside)
+    }
+
+    /// What `[media]` (read once) and this OS make of it.
+    fn report_of(section: MediaSection, notes: Vec<String>, outside: &Outside) -> Report {
         let Some(provider) = &outside.os.media else {
-            return Report::unavailable(NAME, "not supported on this OS yet");
+            return Report::unavailable(NAME, "not supported on this OS yet").with_warnings(notes);
         };
-        let line = match (wants_lyrics(cfg, outside), follows(provider.as_ref())) {
+        let line = match (section.lyrics, follows(provider.as_ref())) {
             (true, true) => "synced lyrics from LRCLIB",
             (true, false) => "no lyrics: this OS's player doesn't say what is playing",
             (false, _) => "no lyrics ([media] lyrics = true in config.toml turns them on)",
         };
-        Report::on(NAME, vec![line.into()])
+        Report::on(NAME, vec![line.into()]).with_warnings(notes)
     }
 
     /// Absent on an OS with no media provider. `signal` is the covers' signal strength (the
     /// board's `diag` sets it).
     pub fn open(cfg: &Config, outside: &Outside, signal: CoverSignal) -> (Report, Option<Self>) {
-        let mut report = Self::report(cfg, outside);
+        let mut notes = Vec::new();
+        let section = cfg.media(&mut notes);
+        let mut report = Self::report_of(section, notes, outside);
         report.log_warnings();
         let Some(provider) = outside.os.media.clone().filter(|_| report.is_on()) else {
             return (report, None);
         };
-        let wanted = wants_lyrics(cfg, outside) && follows(provider.as_ref());
-        let lyrics = wanted.then(|| lyrics(cfg, outside)).flatten();
+        let wanted = section.lyrics && follows(provider.as_ref());
+        let lyrics = wanted.then(|| lyrics(section, outside)).flatten();
         if wanted && lyrics.is_none() {
             report.lines =
                 vec!["no lyrics: LRCLIB can't be reached from here (see the log)".into()];
@@ -84,10 +94,6 @@ impl MediaIntegration {
     }
 }
 
-fn wants_lyrics(cfg: &Config, outside: &Outside) -> bool {
-    LyricsConfig::from_table(&cfg.rest, outside.dir).enabled
-}
-
 /// Lyrics follow what the media feed has sent; without `media` there is nothing to follow.
 fn follows(provider: &dyn MediaProvider) -> bool {
     provider.capabilities().contains(&"media")
@@ -95,8 +101,8 @@ fn follows(provider: &dyn MediaProvider) -> bool {
 
 /// Synced lyrics: `[media] lyrics = true`. None when it is off (no HTTPS client is built then,
 /// and LRCLIB is never asked). The cache is `lyrics-cache.json` in the config folder.
-fn lyrics(cfg: &Config, outside: &Outside) -> Option<Arc<Lyrics>> {
-    let config = LyricsConfig::from_table(&cfg.rest, outside.dir);
+fn lyrics(section: MediaSection, outside: &Outside) -> Option<Arc<Lyrics>> {
+    let config = LyricsConfig::from_section(section, outside.dir);
     if !config.enabled {
         return None;
     }
@@ -292,6 +298,16 @@ mod tests {
             lines(LYRICS, mute),
             ["no lyrics: this OS's player doesn't say what is playing"]
         );
+    }
+
+    #[test]
+    fn a_media_section_that_is_wrong_is_in_the_report() {
+        let outside =
+            super::super::testing::outside(Path::new("."), &every_key, Internet::offline());
+        let report =
+            MediaIntegration::report(&parse("[media]\nlyrics = \"yes\"\n").unwrap(), &outside);
+        assert_eq!(report.warnings.len(), 1, "{:?}", report.warnings);
+        assert!(report.warnings[0].contains("[media] lyrics"));
     }
 
     #[test]

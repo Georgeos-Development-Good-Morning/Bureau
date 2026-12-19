@@ -11,14 +11,14 @@ use std::time::Duration;
 
 use bureau_core::actions::{ActionError, ActionKind};
 use bureau_core::claude::is_session_id;
-use bureau_core::claude_tracker::{AlertSink, Claude, ClaudeConfig, ClaudeFeed};
+use bureau_core::claude_tracker::{AlertSink, Claude, ClaudeConfig, ClaudeFeed, POLL_EVERY};
 use bureau_core::config::Config;
 use bureau_core::feed::{FeedSpec, Refresher, spec};
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use governor::{DefaultDirectRateLimiter, Quota};
 
-use super::{Integration, Outside, Report};
+use super::{Integration, Outside, Report, Upkeep};
 use crate::dispatch::{Acting, ActionHandler};
 use crate::flash::FlashLights;
 use crate::lane::{ACTION_TIMEOUT, Lane};
@@ -108,6 +108,15 @@ impl Integration for ClaudeIntegration {
     fn handler(&self) -> Option<Arc<dyn ActionHandler>> {
         Some(self.handler.clone())
     }
+
+    /// The spool is read for the companion's whole life: the feed only reports.
+    fn upkeep(&self) -> Option<Upkeep> {
+        let claude = self.claude.clone();
+        Some(Upkeep {
+            every: POLL_EVERY,
+            work: Arc::new(move || claude.poll()),
+        })
+    }
 }
 
 /// `agent` actions, `show:<8 hex>`: brings that session's terminal window to the front. Only the
@@ -173,6 +182,33 @@ mod tests {
     fn open(dir: &std::path::Path, text: &str) -> Option<ClaudeIntegration> {
         let cfg = parse(text).unwrap();
         ClaudeIntegration::open(&cfg, &outside(dir, &no_key, Internet::offline()), None).1
+    }
+
+    /// Nobody is signed in and no feed runs: the upkeep alone reads the spool.
+    #[test]
+    fn the_upkeep_reads_the_spool_with_no_feed_running() {
+        let dir = tempfile::tempdir().unwrap();
+        let claude = open(dir.path(), "[claude]\nenabled = true\n").unwrap();
+        let spool = dir.path().join("claude-spool");
+        let hook = serde_json::json!({
+            "session_id": "1e98f4c7", "cwd": "/work/app",
+            "hook_event_name": "UserPromptSubmit"
+        });
+        let ev = bureau_core::claude::hook_event(&hook, bureau_core::claude::now_seconds(), None)
+            .unwrap();
+        bureau_core::claude::write_event(&ev, &spool).unwrap();
+        let upkeep = claude
+            .upkeep()
+            .expect("the agent events are read all along");
+        assert_eq!(upkeep.every, POLL_EVERY);
+        (upkeep.work)();
+        let now = bureau_core::claude::now_seconds();
+        let data = claude.claude.lock().report(now).unwrap();
+        assert_eq!(data["sessions"][0]["state"], "working");
+        assert!(
+            std::fs::read_dir(&spool).unwrap().next().is_none(),
+            "consumed once"
+        );
     }
 
     #[test]

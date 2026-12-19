@@ -5,8 +5,9 @@
 //!    its screen and answers with an id.
 //! 2. `GET /update/status` (about once a second) until the answer is allow, deny or nobody.
 //! 3. `POST /update` with the image and that id (`X-Bureau-Grant`): the board writes it to its
-//!    spare slot and restarts into it. If the new firmware can't get back onto Wi-Fi the board
-//!    returns to the old one at its next restart (the bootloader's rollback; nothing here).
+//!    spare slot and restarts into it, on trial: until it has run for 30 s on Wi-Fi it is not
+//!    kept, and any restart brings the old one back. What became of it is `update_fate`'s to say
+//!    (this module only looks, `look_at_board`).
 //!
 //! A board from before the question answers 404 to step 1: the image is then sent as before.
 //! Nothing is ever queued: if the board can't be reached this says so.
@@ -21,7 +22,9 @@ use serde_json::Value;
 
 use crate::boardhttp::BoardHttp;
 use crate::link::{BoardLink, LinkError, Who};
+use crate::protocol::Welcome;
 use crate::text::{printable, scrub};
+use crate::update_fate::Sighting;
 
 pub const ESP_IMAGE_MAGIC: u8 = 0xE9;
 /// Each of the board's two firmware slots (partitions.csv); a bigger image can't be installed.
@@ -400,6 +403,50 @@ pub async fn post_image(
     }
 }
 
+/// One sign-in that takes the board from no one: `Err` when it could not be made (the text says
+/// why), else what the board answered.
+async fn hello_once_to(
+    link: &BoardLink,
+    who: &Who<'_>,
+) -> Result<Result<Welcome, LinkError>, String> {
+    // The credentials are read again for each attempt, as for every connection.
+    let (mut ws, creds) = link.connect().await.map_err(|e| e.to_string())?;
+    let said = BoardLink::hello_once(&mut ws, &creds, who).await;
+    let _ = futures_util::SinkExt::close(&mut ws).await;
+    Ok(said)
+}
+
+/// One look at the board after an install, for `update_fate`: a `hello` that takes the board from
+/// no one (`yield`), ending within `within`. `welcome` and `busy` both say which firmware runs and
+/// whether it is on trial (`busy` of an older firmware says nothing of it: `Mute`); a connection
+/// that can't be made, or breaks, is `Absent`. This changes nothing on the board.
+pub async fn look_at_board(
+    link: &BoardLink,
+    version: &str,
+    computer: &str,
+    within: Duration,
+) -> Sighting {
+    let who = Who {
+        version,
+        os: std::env::consts::OS,
+        computer,
+    };
+    let looked = tokio::time::timeout(within, hello_once_to(link, &who)).await;
+    let running = |firmware: Option<String>, trial| match firmware {
+        Some(firmware) if !firmware.is_empty() => Sighting::Running { firmware, trial },
+        _ => Sighting::Mute,
+    };
+    match looked {
+        Ok(Ok(Ok(w))) => running(w.firmware, w.trial),
+        Ok(Ok(Err(LinkError::Busy {
+            firmware, trial, ..
+        }))) => running(firmware, trial),
+        // The board is up and turned the token away: it says nothing of its firmware.
+        Ok(Ok(Err(LinkError::Refused(_)))) => Sighting::Mute,
+        Ok(Ok(Err(_)) | Err(_)) | Err(_) => Sighting::Absent,
+    }
+}
+
 /// After an install: does the board come back, and on which firmware? Signs in with `hello`
 /// over the pinned connection until it is welcomed or `within` is up. `Ok(None)`: it came back
 /// but told no version. This changes nothing on the board; it is only a read of `welcome`.
@@ -419,11 +466,7 @@ pub async fn board_firmware(
     let mut last: String;
     loop {
         let attempt = async {
-            // The credentials are read again for each attempt, as for every connection.
-            let (mut ws, creds) = link.connect().await.map_err(|e| e.to_string())?;
-            let said = BoardLink::hello_once(&mut ws, &creds, &who).await;
-            let _ = futures_util::SinkExt::close(&mut ws).await;
-            match said {
+            match hello_once_to(link, &who).await? {
                 Ok(w) => Ok(w.firmware),
                 // Another companion has it: the token works and the board is up, but this
                 // says nothing about the firmware.

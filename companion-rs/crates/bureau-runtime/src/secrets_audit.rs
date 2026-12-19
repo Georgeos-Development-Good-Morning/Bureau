@@ -660,6 +660,7 @@ fn no_secret_appears_in_the_logs_or_on_the_board() {
                     version: "0.3.0",
                     state: bureau_core::status::RunState::Running,
                     detail: "",
+                    standing: crate::standing::of(&crate::Status::Starting),
                     paired: true,
                     board_host: "127.0.0.1",
                     dir: &dir,

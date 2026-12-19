@@ -32,6 +32,7 @@ use bureau_core::lights::{LightConfig, Request, Tap};
 
 use crate::govee::{Hue, Status};
 use crate::light_reading::{Description, Freshness, Reading, SceneChoice};
+use crate::light_state::{Cmd, plan};
 use crate::lights::LightKind;
 
 /// The characteristic frames are written to, and the one the light answers on.
@@ -934,47 +935,43 @@ impl LightKind for GoveeBle {
             hue: None,
             at: Instant::now(),
         });
-        let mut frames: Vec<Frame> = Vec::new();
-        let mut switches = false;
-        if let Some(wanted) = req.scene.as_deref() {
-            let Some((_, code)) = p.scenes().iter().find(|(_, x)| scene_id(*x) == wanted) else {
-                return Err(ActionError::new("unknown id"));
-            };
-            k.hue = None;
-            k.mode = Some(SCENE_MODE);
-            frames.push(scene_frame(*code));
-        } else {
-            match req.tap.ok_or_else(failed)? {
-                tap @ (Tap::Toggle | Tap::On | Tap::Off) => {
-                    k.on = if tap == Tap::Toggle {
-                        !k.on
-                    } else {
-                        tap == Tap::On
-                    };
-                    switches = true;
-                    frames.push(power_frame(k.on));
-                }
-                Tap::Bri(v) => {
-                    k.brightness = v;
-                    frames.push(brightness_frame(v, p));
-                }
-                Tap::Rgb(r, g, b) => {
-                    k.hue = Some(Hue::Color(r, g, b));
-                    k.mode = Some(p.dialect);
-                    frames.push(color_frame((r, g, b), p));
-                }
-                Tap::Kelvin(v) => {
-                    k.hue = Some(Hue::Kelvin(v));
-                    k.mode = Some(p.dialect);
-                    frames.push(white_frame(v, p));
-                }
-                Tap::Run => return Err(failed()),
+        let scene_code = match req.scene.as_deref() {
+            Some(wanted) => {
+                let Some((_, code)) = p.scenes().iter().find(|(_, x)| scene_id(*x) == wanted)
+                else {
+                    return Err(ActionError::new("unknown id"));
+                };
+                Some(*code)
             }
-        }
-        if !switches && !k.on {
-            // brightness, colours and scenes light it up
-            frames.insert(0, power_frame(true));
-            k.on = true;
+            None => None,
+        };
+        // The rules of what a tap sends (and wakes) are the LAN kind's too (`light_state`).
+        let tap = if scene_code.is_some() {
+            None
+        } else {
+            Some(req.tap.ok_or_else(failed)?)
+        };
+        let Some(plan) = plan(Some(k.status()), tap) else {
+            return Err(failed());
+        };
+        let mut frames: Vec<Frame> = plan
+            .cmds
+            .iter()
+            .map(|cmd| match cmd {
+                Cmd::Power(on) => power_frame(*on),
+                Cmd::Brightness(v) => brightness_frame(*v, p),
+                Cmd::Colour(Hue::Color(r, g, b)) => color_frame((*r, *g, *b), p),
+                Cmd::Colour(Hue::Kelvin(v)) => white_frame(*v, p),
+            })
+            .collect();
+        (k.on, k.brightness, k.hue) = (plan.becomes.on, plan.becomes.brightness, plan.becomes.hue);
+        match (scene_code, tap) {
+            (Some(code), _) => {
+                k.mode = Some(SCENE_MODE);
+                frames.push(scene_frame(code));
+            }
+            (None, Some(Tap::Rgb(..) | Tap::Kelvin(_))) => k.mode = Some(p.dialect),
+            _ => {}
         }
         let Some(replies) = sh.link.exchange(
             addr,

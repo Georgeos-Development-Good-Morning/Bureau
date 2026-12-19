@@ -40,7 +40,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
 use crate::lenient::{self, Loose, Obj};
-use crate::web::{Clock, Method, WebError, WebGet, WebReply, WebRequest};
+use crate::web::{Clock, Method, Trouble, WebError, WebGet, WebReply, WebRequest};
 
 pub mod repos;
 
@@ -376,8 +376,8 @@ struct Cached {
     etag: Option<String>,
 }
 
-#[derive(Default)]
 struct Inner {
+    trouble: Trouble,
     cache: HashMap<String, Cached>,
     /// The token was refused: no more calls until the companion restarts.
     disabled: bool,
@@ -459,7 +459,14 @@ impl Github {
             minutes_meter: config.minutes,
             web,
             clock,
-            inner: Mutex::default(),
+            inner: Mutex::new(Inner {
+                trouble: Trouble::new("the token was refused; off until the companion restarts"),
+                cache: HashMap::new(),
+                disabled: false,
+                held_until: 0.0,
+                pr_urls: HashMap::new(),
+                minutes: None,
+            }),
             warn: WarnBudget::default(),
         }
     }
@@ -590,6 +597,7 @@ impl Github {
         }
         match self.fetch(local401, key, path, body, parse) {
             Ok((value, etag)) => {
+                self.inner().trouble.worked(key);
                 self.inner().cache.insert(
                     key.to_owned(),
                     Cached {
@@ -603,6 +611,7 @@ impl Github {
             Err(Fail::Skipped) => {}
             Err(Fail::Rejected) => {
                 let mut inner = self.inner();
+                inner.trouble.refused();
                 if !inner.disabled {
                     inner.disabled = true;
                     tracing::warn!(
@@ -610,23 +619,39 @@ impl Github {
                     );
                 }
             }
-            Err(Fail::Limited(wait)) => self.warn.warn_from(
-                "GitHub",
-                format_args!(
-                    "GitHub rate limit reached on {what}; not asking again for {}s",
-                    wait as u64
-                ),
-            ),
-            Err(Fail::Other(why)) => self.warn.warn_from(
-                "GitHub",
-                format_args!("GitHub {what} failed: {}", printable(&why, 200)),
-            ),
+            Err(Fail::Limited(wait)) => {
+                self.inner().trouble.failing(
+                    key,
+                    &format!("rate limited (next try in {} s)", wait as u64),
+                );
+                self.warn.warn_from(
+                    "GitHub",
+                    format_args!(
+                        "GitHub rate limit reached on {what}; not asking again for {}s",
+                        wait as u64
+                    ),
+                );
+            }
+            Err(Fail::Other(why)) => {
+                self.inner()
+                    .trouble
+                    .failing(key, &format!("{what}: {}", printable(&why, 80)));
+                self.warn.warn_from(
+                    "GitHub",
+                    format_args!("GitHub {what} failed: {}", printable(&why, 200)),
+                );
+            }
         }
         self.inner()
             .cache
             .get(key)
             .filter(|c| now - c.at <= STALE_S)
             .map(|c| c.value.clone())
+    }
+
+    /// Why the last tries failed (what is shown is the last good value), when they did.
+    pub fn trouble(&self) -> Option<String> {
+        self.inner().trouble.text()
     }
 
     /// Blocking (network). The `github` payload; a part that fails is left out (once its last
@@ -858,6 +883,10 @@ impl Feed for GithubFeed {
 
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(Some(self.source.read()))
+    }
+
+    fn trouble(&self) -> Option<String> {
+        self.source.trouble()
     }
 }
 

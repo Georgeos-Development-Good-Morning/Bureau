@@ -10,6 +10,7 @@
 
 use std::path::PathBuf;
 
+use bureau_mock_board::board::Ending;
 use bureau_mock_board::{Board, Options, OtaOptions, board, identity, serve};
 use clap::Parser;
 use tokio::net::TcpListener;
@@ -72,9 +73,16 @@ struct Args {
     /// Firmware from before the question (404 to /update/request)
     #[arg(long)]
     ota_legacy: bool,
-    /// The new firmware can't join Wi-Fi: the board comes back on the old one
-    #[arg(long)]
-    ota_rollback: bool,
+    /// What becomes of an installed image: kept after the trial, a crash that goes back to the old
+    /// firmware, a board that never returns, or one without Wi-Fi that stays on trial
+    #[arg(long, default_value = "kept", value_parser = ["kept", "crashes", "vanishes", "no-wifi"])]
+    ota_ending: String,
+    /// Seconds the board is away after an install (and after a crash)
+    #[arg(long, default_value_t = 0.0)]
+    ota_away: f64,
+    /// Seconds the new firmware is on trial before it is kept (or crashes)
+    #[arg(long, default_value_t = 0.0)]
+    ota_trial: f64,
 }
 
 #[tokio::main]
@@ -99,7 +107,14 @@ async fn main() {
             answer_after: args.ota_answer_after,
             confirm: !args.no_ota_confirm,
             legacy: args.ota_legacy,
-            rollback: args.ota_rollback,
+            ending: match args.ota_ending.as_str() {
+                "crashes" => Ending::Crashes,
+                "vanishes" => Ending::Vanishes,
+                "no-wifi" => Ending::NoWifi,
+                _ => Ending::Kept,
+            },
+            away_s: args.ota_away,
+            trial_s: args.ota_trial,
             ..OtaOptions::default()
         },
     });

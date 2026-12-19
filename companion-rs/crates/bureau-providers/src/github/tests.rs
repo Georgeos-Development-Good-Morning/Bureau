@@ -429,6 +429,29 @@ fn a_401_stops_the_feed_after_one_request_and_it_stays_stopped() {
 }
 
 #[test]
+fn a_refused_token_and_a_failing_service_are_reported_beside_what_is_kept() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
+    let gh = source(&web, &clock, &[]);
+    let first = gh.read();
+    assert_eq!(gh.trouble(), None);
+    web.answer(|_| status(500, &[]));
+    clock.advance(300.0);
+    assert_eq!(gh.read(), first, "the held values still show");
+    let why = gh.trouble().expect("the failure is reported");
+    assert!(why.starts_with("failing: "), "{why}");
+    assert!(!why.contains("ghp_") && !why.contains("Bearer"), "{why}");
+    web.answer(github_says);
+    clock.advance(300.0);
+    gh.read();
+    assert_eq!(gh.trouble(), None, "it worked again");
+
+    let (web, clock) = (Fake::new(|_| status(401, &[])), FakeClock::at(0.0));
+    let gh = source(&web, &clock, &["me/app"]);
+    gh.read();
+    assert!(gh.trouble().is_some_and(|t| t.contains("refused")));
+}
+
+#[test]
 fn a_401_in_the_middle_stops_the_rest_but_keeps_what_was_read() {
     let (web, clock) = (Fake::new(github_says), FakeClock::at(0.0));
     let gh = source(&web, &clock, &[]);
