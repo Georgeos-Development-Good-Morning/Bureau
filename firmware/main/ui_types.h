@@ -124,6 +124,7 @@ typedef struct {
     int n_lines;
     ui_transit_dep_t deps[UI_TRANSIT_DEPS];
     int n_deps;
+    int age_s;        // how old the reading was when it was sent (`age_s`; 0 when it didn't say)
 } ui_transit_t;
 
 // GitHub: contribution chart, open work, CI. See `github` in PROTOCOL.md.

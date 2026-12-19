@@ -102,6 +102,23 @@ static void test_stale(void)
     CHECK(ui_transit_age_s(&m, 1001 + 149999) == 149 && ui_transit_age_s(&m, 1001 + 150000) == 150);
     m.transit_tick = 0xFFFFFF01u;
     CHECK(ui_transit_age_s(&m, 0xFFFFFF01u + 150000u) == 150);
+    // The reading's own age (`age_s`) counts too: 100 s old when sent, 50 s on the board.
+    m.transit_tick = 1001;
+    m.transit.age_s = 100;
+    CHECK(ui_transit_age_s(&m, 1001) == 100 && ui_transit_age_s(&m, 1001 + 50000) == 150);
+    CHECK(ui_transit_age_s(&m, 1001 + 49999) == 149);
+    m.transit.age_s = 1000000000;  // never past what an int holds, however long it waits
+    CHECK(ui_transit_age_s(&m, 1001 + 3600000) == 1000000000);
+    m.transit_tick = 0;  // none came: still none, whatever the last said
+    CHECK(ui_transit_age_s(&m, 5000) == -1);
+    // 149 s old when sent is already stale for the buses, with no time on the board.
+    d = (ui_transit_dep_t){.minutes = {3}, .n_minutes = 1};
+    m.transit_tick = 1001;
+    m.transit.age_s = 149;
+    ui_transit_bus(&d, ui_transit_age_s(&m, 1001), 1, &b);
+    CHECK(!b.stale);
+    ui_transit_bus(&d, ui_transit_age_s(&m, 2001), 1, &b);
+    CHECK(b.stale && strcmp(b.old, "2 min old") == 0);
 }
 
 static void test_metro(void)

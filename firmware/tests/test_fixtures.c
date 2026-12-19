@@ -75,6 +75,9 @@ static void check_taken_whole(const char *type, const cJSON *data)
     } else if (strcmp(type, "transit") == 0) {
         CHECK(g_ui.transit.n_lines == len_of(data, "lines", UI_TRANSIT_LINES));
         CHECK(g_ui.transit.n_deps == len_of(data, "departures", UI_TRANSIT_DEPS));
+        // `age_s` is read when the example has one, and is 0 when it has not.
+        const cJSON *age = cJSON_GetObjectItemCaseSensitive(data, "age_s");
+        CHECK(g_ui.transit.age_s == (cJSON_IsNumber(age) ? age->valueint : 0));
         // Each status read as the example says, `unknown` included (PROTOCOL.md documents it).
         static const char *const LINE[] = {"unknown", "normal", "alert"};
         for (int i = 0; i < g_ui.transit.n_lines; i++) {

@@ -460,6 +460,7 @@ void hub_parse_lyrics(const cJSON *data, ui_lyrics_t *l, char *line, char *next)
 void hub_parse_transit(const cJSON *data, ui_transit_t *t)
 {
     memset(t, 0, sizeof(*t));
+    t->age_s = int_or(data, "age_s", 0, 0, BIG);
     const cJSON *item;
     cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "lines")) {
         if (t->n_lines >= UI_TRANSIT_LINES) break;

@@ -499,6 +499,19 @@ static void test_lists(void)
     hub_parse_transit(j, &t);
     CHECK(t.n_lines == 0 && t.n_deps == 0);
     cJSON_Delete(j);
+    // age_s: optional, a whole number of seconds, 0 or more; missing or not a number is 0.
+    CHECK(t.age_s == 0);
+    const char *ages[][2] = {{"\"age_s\":3600", "3600"}, {"\"age_s\":-5", "0"}, {"\"age_s\":\"x\"", "0"},
+                             {"\"age_s\":1e30", "1000000000"}, {"\"age_s\":12.9", "12"}, {"\"x\":1", "0"}};
+    for (size_t i = 0; i < sizeof(ages) / sizeof(ages[0]); i++) {
+        char text[64];
+        snprintf(text, sizeof(text), "{%s}", ages[i][0]);
+        j = parse(text);
+        t.age_s = 77;
+        hub_parse_transit(j, &t);
+        CHECK(t.age_s == atoi(ages[i][1]));
+        cJSON_Delete(j);
+    }
 
     static ui_github_t g;
     j = parse("{\"user\":\"octocat\",\"total\":-4,\"weeks\":[\"0123400\",\"9\",\"44444444444\",3],"

@@ -16,8 +16,9 @@
 // (seconds since the last `transit`) they go grey and say how old they are.
 #define UI_TRANSIT_STALE_S 150
 
-// Seconds since the last `transit` message, `now` being the model's clock; -1 when none has
-// come since the computer connected.
+// How old the buses are: the reading's own age when it was sent (`age_s`) plus the seconds since the
+// last `transit` message, `now` being the model's clock; -1 when none has come since the computer
+// connected. Every judgement of age (the page, Home, Standby) asks this.
 int ui_transit_age_s(const ui_model_t *m, uint32_t now);
 
 // ---- buses -----------------------------------------------------------------------------------
