@@ -334,7 +334,6 @@ impl Countdowns {
 
     pub fn read_on(&self, today: Date) -> Payload {
         let zone = self.clock.zone();
-        let mut events: Vec<(String, Date)> = Vec::new();
         let mut calendars = self.calendars.lock().unwrap_or_else(|e| e.into_inner());
         for (n, cal) in calendars.iter_mut().enumerate() {
             if cal.backoff.ready(self.clock.mono()) {
@@ -358,6 +357,23 @@ impl Countdowns {
                     }
                 }
             }
+        }
+        drop(calendars);
+        self.remembered_on(today)
+    }
+
+    /// The `countdowns` payload for today from the calendars as last read: no call.
+    pub fn remembered(&self) -> Payload {
+        let zone = self.clock.zone();
+        let now = Timestamp::from_second(self.clock.now().floor() as i64)
+            .unwrap_or(Timestamp::UNIX_EPOCH);
+        self.remembered_on(zone.to_datetime(now).date())
+    }
+
+    fn remembered_on(&self, today: Date) -> Payload {
+        let mut events: Vec<(String, Date)> = Vec::new();
+        let calendars = self.calendars.lock().unwrap_or_else(|e| e.into_inner());
+        for cal in calendars.iter() {
             events.extend(cal.events.iter().cloned());
         }
         drop(calendars);
@@ -392,6 +408,7 @@ impl Feed for CountdownsFeed {
             timeout: FEED_TIMEOUT,
             always: true,
             backoff: true,
+            internet: true,
             ..Policy::new(PERIOD)
         }
     }
@@ -402,6 +419,10 @@ impl Feed for CountdownsFeed {
 
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(Some(self.source.read()))
+    }
+
+    fn remembered(&mut self, _last: &Payload) -> Payload {
+        self.source.remembered()
     }
 
     fn trouble(&self) -> Option<String> {

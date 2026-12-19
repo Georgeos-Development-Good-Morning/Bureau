@@ -484,6 +484,9 @@ pub trait TransitRead: Send + Sync {
     fn available(&self) -> bool;
     /// Blocking when a call is due. The `transit` payload, counted down from the last reading.
     fn read(&self) -> Payload;
+    /// The same payload from what the source holds now, counted down: no call, due or not. What
+    /// the board is sent again when it forgot (PROTOCOL.md `forgot`).
+    fn remembered(&self) -> Payload;
     /// Why the last tries failed (the reading it kept showing is older), when they did.
     fn trouble(&self) -> Option<String> {
         None
@@ -515,6 +518,7 @@ impl Feed for TransitFeed {
             timeout: FEED_TIMEOUT,
             always: true,
             backoff: true,
+            internet: true,
             ..Policy::new(Duration::from_secs(60))
         }
     }
@@ -529,6 +533,10 @@ impl Feed for TransitFeed {
 
     fn read(&mut self) -> Result<Option<Payload>, String> {
         Ok(Some(self.source.read()))
+    }
+
+    fn remembered(&mut self, _last: &Payload) -> Payload {
+        self.source.remembered()
     }
 
     fn trouble(&self) -> Option<String> {
@@ -1006,6 +1014,10 @@ impl TransitRead for TransitApp {
                 );
             }
         }
+        self.remembered()
+    }
+
+    fn remembered(&self) -> Payload {
         let inner = self.inner();
         // After the refresh, which stamps its reading with a later time than `now` above.
         let now = self.clock.now();

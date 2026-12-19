@@ -869,6 +869,7 @@ impl Feed for GithubFeed {
             timeout: FEED_TIMEOUT,
             always: true,
             backoff: true,
+            internet: true,
             ..Policy::new(PERIOD)
         }
     }

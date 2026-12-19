@@ -16,8 +16,8 @@
 //! The deciding is pure and tested here. Asking the sites is the `Probe` (`bureau-runtime`'s
 //! `uptime_http.rs`), which tells what went wrong as a `Failure`.
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::Arc;
+use std::time::Duration;
 
 use bureau_core::board_slots;
 use bureau_core::feed::{Feed, Payload, Policy};
@@ -115,31 +115,12 @@ pub fn row(site: &Site, outcome: Outcome) -> Value {
 pub struct Uptime {
     sites: Vec<Site>,
     probe: Arc<dyn Probe>,
-    /// The last check and when it ended: a read this soon after it gets the same (the board
-    /// forgot and asked for everything again; every other read is a round of its own).
-    held: Mutex<Option<(Instant, Payload)>>,
-    hold: Duration,
 }
-
-/// A reading is reused for this long. Under the feed's period, so a regular round always checks.
-const HOLD: Duration = Duration::from_secs(50);
 
 impl Uptime {
     pub fn new(mut sites: Vec<Site>, probe: Arc<dyn Probe>) -> Self {
         sites.truncate(MAX_SITES);
-        Self {
-            sites,
-            probe,
-            held: Mutex::new(None),
-            hold: HOLD,
-        }
-    }
-
-    /// Reuses a reading for `hold` instead of the usual time.
-    #[cfg(test)]
-    fn holding(mut self, hold: Duration) -> Self {
-        self.hold = hold;
-        self
+        Self { sites, probe }
     }
 
     /// Whether there is anything to check: else the board gets no `uptime`.
@@ -149,18 +130,6 @@ impl Uptime {
 
     /// Blocking (network). Checks every site at the same time.
     pub fn read(&self) -> Payload {
-        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((at, payload)) = held.as_ref()
-            && at.elapsed() < self.hold
-        {
-            return payload.clone();
-        }
-        let payload = self.check();
-        *held = Some((Instant::now(), payload.clone()));
-        payload
-    }
-
-    fn check(&self) -> Payload {
         let urls: Vec<String> = self.sites.iter().map(|s| s.url.clone()).collect();
         let outcomes = self.probe.probe_all(&urls, TIMEOUT);
         let rows: Vec<Value> = self
@@ -234,6 +203,7 @@ impl Feed for UptimeFeed {
             timeout: FEED_TIMEOUT,
             always: true,
             backoff: true,
+            internet: true,
             ..Policy::new(PERIOD)
         }
     }
@@ -359,40 +329,6 @@ mod tests {
             json!("é".repeat(15)),
             "cut between characters"
         );
-    }
-
-    /// The board forgot and the feed reads again at once: the sites are not asked again for it.
-    #[test]
-    fn a_second_read_soon_after_the_first_is_not_another_round_of_checks() {
-        use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
-        struct Counting(AtomicU32);
-        impl Probe for Arc<Counting> {
-            fn probe_all(&self, urls: &[String], _timeout: Duration) -> Vec<Outcome> {
-                self.0.fetch_add(1, SeqCst);
-                urls.iter()
-                    .map(|_| Outcome {
-                        state: State::Up,
-                        ms: 5,
-                    })
-                    .collect()
-            }
-        }
-        let rounds = Arc::new(Counting(AtomicU32::new(0)));
-        let up = Uptime::new(
-            vec![site("a", "https://a.example")],
-            Arc::new(rounds.clone()),
-        );
-        let first = up.read();
-        assert_eq!(up.read(), first);
-        assert_eq!(rounds.0.load(SeqCst), 1, "one round of checks");
-        let later = Uptime::new(
-            vec![site("a", "https://a.example")],
-            Arc::new(rounds.clone()),
-        )
-        .holding(Duration::ZERO);
-        later.read();
-        later.read();
-        assert_eq!(rounds.0.load(SeqCst), 3, "past its time a read checks");
     }
 
     #[test]

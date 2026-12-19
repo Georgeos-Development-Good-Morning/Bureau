@@ -180,3 +180,141 @@ async fn a_six_second_gap_in_one_session_and_everything_is_on_the_board_again() 
     assert!(board.problems().is_empty(), "{:?}", board.problems());
     companion.abort();
 }
+
+/// Counts every request and answers: the STM trip updates (one bus, due in 5 minutes), and a
+/// failure for everything else (GitHub down: its parts are asked again whenever they may be).
+struct CountingWeb {
+    stm: AtomicU32,
+    github: AtomicU32,
+}
+
+impl bureau_providers::web::WebGet for CountingWeb {
+    fn get(
+        &self,
+        url: &str,
+        _headers: &[(&str, &str)],
+        _max_bytes: usize,
+        _timeout: Duration,
+    ) -> Result<Vec<u8>, bureau_providers::web::WebError> {
+        use bureau_providers::gtfs::*;
+        use prost::Message;
+        if url.contains("github") {
+            self.github.fetch_add(1, SeqCst);
+            return Err(bureau_providers::web::WebError::Status(500));
+        }
+        self.stm.fetch_add(1, SeqCst);
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let event = Some(StopTimeEvent {
+            time: Some(now as i64 + 300),
+        });
+        Ok(FeedMessage {
+            header: Some(FeedHeader {
+                timestamp: Some(now),
+            }),
+            entity: vec![FeedEntity {
+                id: Some("1".into()),
+                trip_update: Some(TripUpdate {
+                    trip: Some(TripDescriptor {
+                        route_id: Some("24".into()),
+                    }),
+                    stop_time_update: vec![StopTimeUpdate {
+                        arrival: None,
+                        departure: event,
+                        stop_id: Some("52552".into()),
+                    }],
+                }),
+            }],
+        }
+        .encode_to_vec())
+    }
+}
+
+/// Every time the board forgets, the feeds that read the internet answer from memory: the STM
+/// trip updates and GitHub are not requested again, however many times it happens.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_board_forgetting_again_and_again_costs_the_internet_nothing() {
+    use bureau_core::config::transit::AppStop;
+    use bureau_core::feed::Outgoing;
+    use bureau_core::protocol::Welcome;
+    use bureau_core::secrets::Token;
+    use bureau_providers::github::{Github, GithubConfig, GithubFeed};
+    use bureau_providers::stm::{StmConfig, StmTransit};
+    use bureau_providers::transit::TransitFeed;
+    use bureau_providers::web::SystemClock;
+
+    let web = Arc::new(CountingWeb {
+        stm: AtomicU32::new(0),
+        github: AtomicU32::new(0),
+    });
+    let clock = Arc::new(SystemClock::new());
+    let stm = Arc::new(StmTransit::new(
+        StmConfig {
+            api_key: Token::new("key"),
+            metro: false,
+            stops: vec![AppStop::new("52552", "24", "Home")],
+        },
+        web.clone(),
+        clock.clone(),
+    ));
+    let github = Arc::new(Github::new(
+        GithubConfig {
+            token: Token::new("token"),
+            repos: vec!["o/r".into()],
+            ..GithubConfig::default()
+        },
+        web.clone(),
+        clock,
+    ));
+    let (forgot, _) = tokio::sync::watch::channel(0u32);
+    let set = FeedSet::new(vec![
+        spec(move || Box::new(TransitFeed::new(stm.clone()))),
+        spec(move || Box::new(GithubFeed::new(github.clone()))),
+    ])
+    .forgetting(forgot.clone());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let task = tokio::spawn(set.run(
+        Welcome {
+            firmware: None,
+            art_max: None,
+            screen_on: true,
+            trial: None,
+        },
+        tx,
+        |_, _| {},
+    ));
+    let mut kinds = Vec::new();
+    for _ in 0..2 {
+        let Outgoing::Json(m) = rx.recv().await.unwrap() else {
+            panic!("a message")
+        };
+        kinds.push(m.kind);
+    }
+    kinds.sort();
+    assert_eq!(kinds, ["github", "transit"]);
+    let (stm_before, github_before) = (web.stm.load(SeqCst), web.github.load(SeqCst));
+    assert!(stm_before >= 1 && github_before >= 1, "they did ask once");
+
+    for _ in 0..3 {
+        forgot.send_modify(|n| *n += 1);
+        let mut again = Vec::new();
+        for _ in 0..2 {
+            let Outgoing::Json(m) = rx.recv().await.unwrap() else {
+                panic!("a message")
+            };
+            again.push(m.kind);
+        }
+        again.sort();
+        assert_eq!(again, ["github", "transit"], "both said again");
+    }
+    assert_eq!(web.stm.load(SeqCst), stm_before, "no trip updates again");
+    assert_eq!(
+        web.github.load(SeqCst),
+        github_before,
+        "no GitHub request again"
+    );
+    drop(rx);
+    let _ = task.await;
+}
