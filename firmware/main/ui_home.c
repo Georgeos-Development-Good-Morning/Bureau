@@ -788,10 +788,16 @@ static void transit_place(void)
 
 static void lights_refresh(void);
 
+// The chip acts on the light it showed when the finger went down, whatever the list does before it lifts.
+static void chip_down_cb(lv_event_t *e)
+{
+    ui_taps_hold((int)(intptr_t)lv_event_get_user_data(e));
+}
+
 static void chip_cb(lv_event_t *e)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (i >= g_ui.n_lights) return;
+    int i = ui_taps_held((int)(intptr_t)lv_event_get_user_data(e));
+    if (i < 0 || i >= g_ui.n_lights) return;
     ui_light_t *l = &g_ui.lights[i];
     if (l->scene) {
         if (ui_tap(i)->state == TAP_SENT) return;  // just sent: a double tap runs it once
@@ -824,6 +830,7 @@ static void lights_build(lv_obj_t *t, ui_pal_t p)
         lv_obj_t *c = ui_box(t);
         lv_obj_set_style_radius(c, UI_R_CHIP, 0);
         lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(c, chip_down_cb, LV_EVENT_PRESSED, (void *)(intptr_t)i);
         lv_obj_add_event_cb(c, chip_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_li_chip[i] = c;
         s_li_name[i] = ui_label(c, FT.label, p.fg, "");

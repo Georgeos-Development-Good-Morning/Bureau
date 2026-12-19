@@ -582,6 +582,61 @@ static void test_taps(void)
     CHECK(!ui_taps_busy());
 }
 
+// An entry belongs to its light by id: a reordered or shortened list keeps it, and a press holds the
+// light it began on.
+static void test_taps_follow_the_light(void)
+{
+    reset();
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_tap(1, TAP_TOGGLE, 1, 0) != NULL);  // the strip
+    // The same lights the other way round, nothing else changed: still the strip's, at its new place.
+    lights_msg("{\"lights\":[{\"id\":\"strip\",\"name\":\"Strip\",\"on\":false},"
+               "{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80}]}");
+    CHECK(ui_taps_pending(0) && !ui_taps_pending(1) && ui_taps_pending_mask() == 1 && ui_tap(0)->state == TAP_PENDING);
+    CHECK(ui_taps_want(0) == 1 && ui_tap(1)->state == TAP_NONE);
+    // A second toggle is still a double tap, wherever the light is.
+    CHECK(ui_taps_tap(0, TAP_TOGGLE, 1, 0) == NULL);
+    // The light answers: settled at its new place, the other one untouched.
+    lights_msg("{\"lights\":[{\"id\":\"strip\",\"name\":\"Strip\",\"on\":true},"
+               "{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80}]}");
+    CHECK(ui_taps_pending_mask() == 0 && !ui_taps_busy());
+
+    // A light in front pushes it down; a refusal and the timeout find it there.
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_tap(0, TAP_RGB, -1, 0x00FF00) != NULL);  // the desk
+    lights_msg("{\"lights\":[{\"id\":\"new\",\"on\":true},{\"id\":\"strip\",\"on\":false},"
+               "{\"id\":\"desk\",\"name\":\"Desk\",\"on\":true,\"brightness\":80}]}");
+    CHECK(ui_tap(2)->state == TAP_PENDING && ui_tap(0)->state == TAP_NONE);
+    ui_action_result_t res = {.kind = UI_ACT_LIGHT, .ok = false};
+    snprintf(res.id, sizeof(res.id), "desk:rgb:00FF00");
+    snprintf(res.error, sizeof(res.error), "refused");
+    CHECK(ui_taps_refuse(&res) == 4 && ui_tap(2)->state == TAP_FAILED && ui_tap(2)->refused);
+    s_now += TAP_FAILED_MS;
+    CHECK(ui_taps_tick() == 4 && !ui_taps_busy());
+
+    // Dropped only when its light is gone.
+    CHECK(ui_taps_tap(2, TAP_TOGGLE, 0, 0) != NULL);
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_pending(0));
+    lights_msg("{\"lights\":[{\"id\":\"strip\",\"on\":false}]}");
+    CHECK(ui_taps_pending_mask() == 0 && !ui_taps_busy());
+
+    // A finger goes down on light 1 (the strip), the list is reordered, the finger lifts: it is still the strip.
+    lights_msg(DESK_ON);
+    CHECK(ui_taps_held(0) == 0);  // nothing held: the place the caller knew
+    ui_taps_hold(1);
+    lights_msg("{\"lights\":[{\"id\":\"strip\",\"on\":false},{\"id\":\"desk\",\"on\":true}]}");
+    CHECK(ui_taps_held(1) == 0);
+    // ...or shortened so that it is gone: nobody takes its place.
+    ui_taps_hold(0);
+    lights_msg("{\"lights\":[{\"id\":\"desk\",\"on\":true}]}");
+    CHECK(ui_taps_held(0) == -1);
+    ui_taps_hold(7);  // no such place: nothing held
+    CHECK(ui_taps_held(0) == 0);
+    ui_model_forget_pc();
+    CHECK(ui_taps_held(3) == 3);
+}
+
 // A group card: a tap names on or off, and is pending until the group agrees.
 static const char *GROUP_MIXED =
     "{\"lights\":[{\"id\":\"living\",\"name\":\"Living\",\"on\":true,\"brightness\":60,\"can_on_off\":true,"
@@ -889,6 +944,7 @@ int main(void)
     test_tick_advances_a_playing_track();
     test_lyrics_follow_the_track();
     test_taps();
+    test_taps_follow_the_light();
     test_countdown_next();
     test_tap_bad_scene();
     test_group_taps();
