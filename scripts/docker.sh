@@ -78,7 +78,8 @@ dev_image() {
 # .gitignore names, so the volume's build dirs survive), runs there, then copies its outputs back.
 # One volume per checkout, so worktrees don't share one.
 WORK_VOLUME="bureau-work-$(printf '%s' "$HOST_ROOT" | sha256sum | cut -c1-12)"
-SYNC_IN='rsync -a --delete --exclude=/.git/ --filter=":- .gitignore" /src/ /work/'
+# (app/dist is tracked: companion-rs/app/.gitignore takes it back from the top dist/ rule, which rsync can't read.)
+SYNC_IN='rsync -a --delete --exclude=/.git/ --include=/companion-rs/app/dist/ --filter=":- .gitignore" /src/ /work/'
 
 # Runs a bash script in the dev image, in /work after the copy in; /src is the repository.
 dev() {
