@@ -315,6 +315,18 @@ static void test_a_gap_in_one_session_raises_no_second_alert(void)
     CHECK(ui_agents_observe(s_session) == -1);
 }
 
+// One definition of who a session is: its id, else its project.
+static void test_session_key(void)
+{
+    reset();
+    session(0, "ab12cd34", "api", UI_CLAUDE_WORKING, 1);
+    session(1, "", "web", UI_CLAUDE_WORKING, 1);
+    CHECK(strcmp(ui_claude_key(&g_ui.claude.sessions[0]), "ab12cd34") == 0);
+    CHECK(strcmp(ui_claude_key(&g_ui.claude.sessions[1]), "web") == 0);
+    // The widest key fits where the keys are kept.
+    CHECK(sizeof(g_ui.claude.sessions[0].project) <= UI_CLAUDE_KEY_LEN && sizeof(g_ui.claude.sessions[0].id) <= UI_CLAUDE_KEY_LEN);
+}
+
 static void test_attention(void)
 {
     reset();
@@ -495,6 +507,7 @@ int main(void)
     test_claude_age_and_waiting();
     test_ages_never_come_round();
     test_alert_once_per_blocked_session();
+    test_session_key();
     test_a_gap_in_one_session_raises_no_second_alert();
     test_attention();
     test_app_lines();

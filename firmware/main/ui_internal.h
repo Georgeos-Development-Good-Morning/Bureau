@@ -34,6 +34,7 @@
 #include "settings.h"
 #include "ui.h"
 #include "ui_comp.h"
+#include "ui_alert.h"
 #include "ui_layers.h"
 #include "ui_agents.h"
 #include "ui_model.h"

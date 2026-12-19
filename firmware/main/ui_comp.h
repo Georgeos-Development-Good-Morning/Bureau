@@ -17,6 +17,7 @@
 #include "ui_model.h"   // UI_CHART_POINTS
 #include "ui_text.h"    // the weather kinds and their words (pure)
 #include "ui_theme.h"
+#include "ui_press.h"
 
 // ---- primitives -----------------------------------------------------------------------------
 lv_obj_t *ui_box(lv_obj_t *parent);                 // transparent, no padding, no scrolling, not clickable
@@ -166,6 +167,13 @@ bool ui_overlay_open(void);
 void ui_overlays_clear(void);
 // Deletes the dialogs, choices and sheets, as when Standby takes the screen.
 void ui_dialogs_close(void);
+
+// A button of something that came up unasked (ui_press.h): it takes presses only from `grace_ms`
+// after `*press` was armed, not while the screen is dark, and not once the finger slid off it. Its
+// click handler asks ui_press_click(press, ui_screen_asleep()). `press` must outlive the button.
+void ui_press_guard(lv_obj_t *btn, ui_press_t *press, uint32_t grace_ms);
+// Whether the finger of the event in hand lifted over `obj`.
+bool ui_release_inside(lv_obj_t *obj);
 
 // ---- motion ---------------------------------------------------------------------------------
 // Background opacity breathing (status dots). Stops and restores full opacity when off.

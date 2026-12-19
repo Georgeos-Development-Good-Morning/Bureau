@@ -45,18 +45,23 @@ static void claude_track_permission(void)
 {
     // The first session blocked now that was not in the last message (ui_agents.c).
     int fresh = ui_agents_observe(hub_session_number());
-    // The chime rings wherever the board is (Standby, the Claude page): it is the one thing a
-    // sound is for. ui_sound_event stays quiet under do not disturb or with sounds off.
-    if (fresh >= 0 && s_built && ui_tab_available(UI_TAB_CLAUDE)) ui_sound_event(UI_SOUND_ATTENTION);
-    // A dark screen lights up for it (the "Alerts" setting), so the question can be seen.
-    if (fresh >= 0 && s_built && g_ui.set.on[SET_CLAUDE_ALERTS] && ui_tab_available(UI_TAB_CLAUDE)) wake_for_alert();
-    // The pop-up: the "Alerts" setting. Standby shows its own line; the Claude page already
-    // shows it; do not disturb means no pop-up (the dot, Home's tile and the page still say it).
-    if (fresh < 0 || !s_built || !g_ui.set.on[SET_CLAUDE_ALERTS] || ui_ambient_active() ||
-        ui_nav_tab() == UI_TAB_CLAUDE || !ui_tab_available(UI_TAB_CLAUDE) || ui_dnd_active()) {
-        return;
-    }
-    if (g_ui.set.on[SET_CLAUDE_FULL] && ui_needs_you_open(fresh)) return;
+    // What a fresh waiting agent does is ui_alert.c's: a chime wherever the board is (it stays quiet
+    // under do not disturb or with sounds off), a dark screen lit for it, then the pop-up.
+    ui_alert_in_t in = {
+        .fresh = fresh >= 0,
+        .built = s_built,
+        .page = ui_tab_available(UI_TAB_CLAUDE),
+        .alerts = g_ui.set.on[SET_CLAUDE_ALERTS],
+        .full_screen = g_ui.set.on[SET_CLAUDE_FULL],
+        .standby = ui_ambient_active(),
+        .on_page = ui_nav_tab() == UI_TAB_CLAUDE,
+        .dnd = ui_dnd_active(),
+    };
+    ui_alert_t act = ui_alert_decide(&in);
+    if (act.chime) ui_sound_event(UI_SOUND_ATTENTION);
+    if (act.wake) wake_for_alert();
+    if (act.popup == UI_POPUP_NONE) return;
+    if (act.popup == UI_POPUP_FULL && ui_needs_you_open(fresh)) return;  // else the screen is taken: a toast
     char msg[96];
     ui_claude_alert_text(msg, sizeof(msg), fresh, true);
     ui_toast(msg, TK.warn);
@@ -407,16 +412,9 @@ static void ask_press_cb(lv_event_t *e)
     switch (lv_event_get_code(e)) {
     case LV_EVENT_PRESSED: oc_dialog_press(&s_ask_dlg, lv_tick_get(), s_screen.asleep); break;
     case LV_EVENT_RELEASED: {
-        lv_indev_t *in = lv_indev_active();
-        if (in && s_ask_allow) {
-            lv_point_t pt;
-            lv_area_t coords;
-            lv_indev_get_point(in, &pt);
-            lv_obj_get_coords(s_ask_allow, &coords);
-            if (pt.x < coords.x1 || pt.x > coords.x2 || pt.y < coords.y1 || pt.y > coords.y2) {
-                oc_dialog_cancel_press(&s_ask_dlg);
-                break;
-            }
+        if (s_ask_allow && !ui_release_inside(s_ask_allow)) {
+            oc_dialog_cancel_press(&s_ask_dlg);
+            break;
         }
         oc_dialog_release(&s_ask_dlg);
         break;

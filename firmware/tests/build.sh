@@ -46,7 +46,7 @@ gcc $FLAGS -I../sim/stub -DHUB_HOST_TEST test_hub.c ../main/hub_proto.c ../main/
 gcc $FLAGS -I../sim/stub test_routes.c ../main/hub_routes.c -o build/test_routes
 gcc $FLAGS -Istub_noshop test_routes.c ../main/hub_routes.c -o build/test_routes_noshop
 # Who may install firmware, and when (main/ota_consent.c: the board's "Allow?" logic).
-gcc $FLAGS -DHUB_HOST_TEST test_ota_consent.c ../main/ota_consent.c ../main/hub_proto.c build/cJSON/cJSON.c -lm \
+gcc $FLAGS -DHUB_HOST_TEST test_ota_consent.c ../main/ota_consent.c ../main/ui_press.c ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_ota_consent
 # What POST /update decides: may the upload start, the grant's path, the image's checks (main/ota_check.c).
 gcc $FLAGS -DHUB_HOST_TEST test_ota_check.c ../main/ota_check.c ../main/hub_proto.c build/cJSON/cJSON.c -lm \
@@ -84,8 +84,14 @@ gcc $FLAGS -I../sim/stub test_actions.c ../main/ui_actions.c ../main/ui_model.c 
 gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_agents
+# What a fresh waiting agent does (main/ui_alert.c: no LVGL).
+gcc $FLAGS test_alert.c ../main/ui_alert.c -o build/test_alert
+# When a press on a button that came up by itself counts (main/ui_press.c).
+gcc $FLAGS test_press.c ../main/ui_press.c -o build/test_press
+build/test_alert
 # The top layer: its order, who closes whom, what may come by itself (main/ui_layers.c: no LVGL).
 gcc $FLAGS test_layers.c ../main/ui_layers.c -o build/test_layers
+build/test_press
 # When the board is quiet, asleep or lit (main/ui_screen.c: no LVGL, the time is the test's).
 gcc $FLAGS test_screen.c ../main/ui_screen.c -o build/test_screen
 build/test_layers

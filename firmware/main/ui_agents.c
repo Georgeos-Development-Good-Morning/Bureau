@@ -46,22 +46,25 @@ void ui_claude_alert_text(char *buf, int n, int i, bool detail)
 }
 
 // Sessions that were blocked in the last message.
-static char s_blocked[UI_CLAUDE_SESSIONS][32];
+static char s_blocked[UI_CLAUDE_SESSIONS][UI_CLAUDE_KEY_LEN];
 static int s_n_blocked;
 static uint32_t s_session;  // the session they were noted in
 
-static const char *session_key(const ui_claude_session_t *s) { return s->id[0] ? s->id : s->project; }
+const char *ui_claude_key(const ui_claude_session_t *s)
+{
+    return s->id[0] ? s->id : s->project;
+}
 
 int ui_agents_observe(uint32_t session)
 {
     if (session != s_session) s_n_blocked = 0;  // a new computer session: everything it says is new
     s_session = session;
-    char now[UI_CLAUDE_SESSIONS][32] = {{0}};  // rows past n are copied too
+    char now[UI_CLAUDE_SESSIONS][UI_CLAUDE_KEY_LEN] = {{0}};  // rows past n are copied too
     int n = 0, fresh = -1;
     for (int i = 0; i < g_ui.claude.n_sessions; i++) {
         const ui_claude_session_t *s = &g_ui.claude.sessions[i];
         if (!ui_claude_blocked(s->state)) continue;
-        snprintf(now[n], sizeof(now[n]), "%s", session_key(s));
+        snprintf(now[n], sizeof(now[n]), "%s", ui_claude_key(s));
         bool seen = false;
         for (int k = 0; k < s_n_blocked; k++) seen |= strcmp(s_blocked[k], now[n]) == 0;
         if (!seen && fresh < 0) fresh = i;

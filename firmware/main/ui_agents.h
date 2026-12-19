@@ -35,6 +35,11 @@ const char *ui_claude_name(int i);
 // tool name of a permission prompt.
 void ui_claude_alert_text(char *buf, int n, int i, bool detail);
 
+// Who a session is: its id, else its project. Every part that remembers a session (who was blocked
+// before, the one "Needs you" shows) uses this and no other. At most UI_CLAUDE_KEY_LEN bytes with the NUL.
+#define UI_CLAUDE_KEY_LEN 32
+const char *ui_claude_key(const ui_claude_session_t *s);
+
 // Call once for every `claude` message (after it is stored). `session` is hub_session_number():
 // who was blocked is forgotten only when it changes (a gap in one session, where the board dropped
 // the agents, does not make an agent that was already waiting new). Returns the first session that is

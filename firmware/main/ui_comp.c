@@ -843,6 +843,52 @@ void ui_overlays_clear(void)
     ui_dialogs_close();
 }
 
+typedef struct {
+    ui_press_t *press;
+    uint32_t grace_ms;
+} guard_t;
+
+bool ui_release_inside(lv_obj_t *obj)
+{
+    lv_indev_t *in = lv_indev_active();
+    if (!in) return true;
+    lv_point_t pt;
+    lv_area_t a;
+    lv_indev_get_point(in, &pt);
+    lv_obj_get_coords(obj, &a);
+    return pt.x >= a.x1 && pt.x <= a.x2 && pt.y >= a.y1 && pt.y <= a.y2;
+}
+
+static void guard_cb(lv_event_t *e)
+{
+    guard_t *g = lv_event_get_user_data(e);
+    switch (lv_event_get_code(e)) {
+    case LV_EVENT_PRESSED: ui_press_down(g->press, lv_tick_get(), g->grace_ms, ui_screen_asleep()); break;
+    case LV_EVENT_RELEASED:
+        if (ui_release_inside(lv_event_get_target(e))) ui_press_up(g->press);
+        else ui_press_cancel(g->press);
+        break;
+    case LV_EVENT_PRESS_LOST:
+    case LV_EVENT_SCROLL_BEGIN:
+    case LV_EVENT_DEFOCUSED: ui_press_cancel(g->press); break;
+    case LV_EVENT_DELETE:
+        ui_press_cancel(g->press);
+        lv_free(g);
+        break;
+    default: break;
+    }
+}
+
+void ui_press_guard(lv_obj_t *btn, ui_press_t *press, uint32_t grace_ms)
+{
+    guard_t *g = lv_malloc(sizeof(*g));
+    if (!g) return;
+    g->press = press;
+    g->grace_ms = grace_ms;
+    lv_obj_remove_flag(btn, LV_OBJ_FLAG_PRESS_LOCK);  // else a click still comes after sliding off
+    lv_obj_add_event_cb(btn, guard_cb, LV_EVENT_ALL, g);
+}
+
 // ---- motion ---------------------------------------------------------------------------------
 void ui_anim_x_cb(void *obj, int32_t v) { lv_obj_set_x(obj, v); }
 void ui_anim_y_cb(void *obj, int32_t v) { lv_obj_set_y(obj, v); }
