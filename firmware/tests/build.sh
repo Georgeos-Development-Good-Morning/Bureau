@@ -55,7 +55,10 @@ gcc $FLAGS -DHUB_HOST_TEST test_ota_check.c ../main/ota_check.c ../main/hub_prot
 gcc $FLAGS -DHUB_HOST_TEST -DWIFI_STORE_HOST_TEST test_security.c ../main/pair_book.c ../main/pending_save.c ../main/wifi_store.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_security
 # Which Wi-Fi network to try next, and when set-up is offered (main/wifi_plan.c).
-gcc $FLAGS -DWIFI_STORE_HOST_TEST test_wifi_plan.c ../main/wifi_plan.c ../main/wifi_store.c -o build/test_wifi_plan
+gcc $FLAGS -DWIFI_STORE_HOST_TEST test_wifi_plan.c ../main/wifi_plan.c ../main/wifi_store.c ../main/pending_save.c -o build/test_wifi_plan
+# The saved Wi-Fi list as a Pending save: written at once, a failed write retried by itself (main/wifi_store.c).
+gcc $FLAGS -DWIFI_STORE_HOST_TEST test_wifi_save.c ../main/wifi_store.c ../main/pending_save.c -o build/test_wifi_save
+build/test_wifi_save
 gcc $FLAGS test_perf.c ../main/perf.c -o build/test_perf
 gcc $FLAGS -DHUB_HOST_TEST test_shopping_cmd.c ../main/shopping.c ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_shopping_cmd

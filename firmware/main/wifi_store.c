@@ -203,6 +203,18 @@ int wifi_list_order(const wifi_list_t *l, const wifi_seen_t *seen, int n_seen, i
     return n;
 }
 
+void wifi_save_edited(wifi_save_t *s, uint32_t now_ms) { pending_save_edited(&s->p, now_ms); }
+
+int32_t wifi_save_due_ms(const wifi_save_t *s, uint32_t now_ms) { return pending_save_due_ms(&s->p, now_ms); }
+
+bool wifi_save_flush(wifi_save_t *s, const wifi_list_t *l, uint32_t now_ms, wifi_write_fn write)
+{
+    if (!pending_save_begin(&s->p)) return true;
+    bool ok = write(l);
+    pending_save_done(&s->p, now_ms, ok);
+    return ok;
+}
+
 #ifndef WIFI_STORE_HOST_TEST
 // ---- NVS --------------------------------------------------------------------------------------
 #include "esp_log.h"

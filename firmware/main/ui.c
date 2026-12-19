@@ -20,6 +20,7 @@
 #include "board_caps.h"
 #include "board_power.h"
 #include "hub_session.h"
+#include "net.h"
 #include "ota_consent.h"
 #include "pair.h"
 #include "pending_save.h"
@@ -135,8 +136,9 @@ const char *ui_save_all(void)
 {
     bool settings = settings_flush();
     bool list = shop_store_flush();
+    bool wifi = net_flush();
     pair_flush();
-    return !settings ? "the board's settings" : !list ? "the shopping list" : NULL;
+    return !settings ? "the board's settings" : !list ? "the shopping list" : !wifi ? "the saved Wi-Fi networks" : NULL;
 }
 
 void ui_settings_changed(void)
