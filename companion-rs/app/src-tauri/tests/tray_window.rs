@@ -222,13 +222,15 @@ fn a_second_launch_for_the_same_config_folder_leaves_quietly() {
     wait_for("the settings window opens", Duration::from_secs(20), || {
         find_titled(pid, "Bureau").is_some()
     });
-    // Closing it destroys it and leaves the tray running.
+    // Closing it destroys it and leaves the tray running. The window exists before its web view
+    // does, and a close sent in between waits until WebView2 has started: 6.5 to 8.6 s the first
+    // time on ten fresh CI runners (2026-12-18), more with the other tests' apps starting too.
     let settings = find_titled(pid, "Bureau").unwrap();
     // SAFETY: plain post.
     unsafe { PostMessageW(Some(settings), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
     wait_for(
         "the settings window closes",
-        Duration::from_secs(10),
+        Duration::from_secs(60),
         || find_titled(pid, "Bureau").is_none(),
     );
     assert!(
