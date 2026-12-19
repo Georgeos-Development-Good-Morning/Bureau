@@ -59,6 +59,23 @@ pub struct Options {
     pub ota: OtaOptions,
 }
 
+/// What becomes of an installed image. The board restarts into it on trial, `away_s` later it is
+/// back with `trial: true`, and then:
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Ending {
+    /// after `trial_s` the firmware is kept (`trial: false`).
+    #[default]
+    Kept,
+    /// after `trial_s` the board crashes and restarts (`away_s` again) onto the old firmware.
+    Crashes,
+    /// the board never comes back (the web server never starts, or the screen hangs and the
+    /// board is out of reach).
+    Vanishes,
+    /// there is no Wi-Fi: it stays on trial, out of reach of the owner's Wi-Fi, but a companion that
+    /// can reach it sees `trial: true` for as long as it asks.
+    NoWifi,
+}
+
 /// What a person does on the board's "Allow?" question is scripted, not timed, so tests don't sleep.
 #[derive(Clone, Debug)]
 pub struct OtaOptions {
@@ -70,8 +87,12 @@ pub struct OtaOptions {
     pub confirm: bool,
     /// Firmware from before the question: `/update/request` answers 404.
     pub legacy: bool,
-    /// A new firmware that can't get onto Wi-Fi: the board comes back on the old one.
-    pub rollback: bool,
+    /// What becomes of an installed image (PROTOCOL.md, "What became of an update").
+    pub ending: Ending,
+    /// How long the board is away after an install (and after a crash): connections are dropped.
+    pub away_s: f64,
+    /// How long the new firmware is on trial before it is kept (or crashes).
+    pub trial_s: f64,
     /// Answer 429 to a request made right after a refusal.
     pub cooldown: bool,
     pub slot_bytes: usize,
@@ -85,7 +106,9 @@ impl Default for OtaOptions {
             answer_after: 0,
             confirm: true,
             legacy: false,
-            rollback: false,
+            ending: Ending::Kept,
+            away_s: 0.0,
+            trial_s: 0.0,
             cooldown: false,
             slot_bytes: 7 * 1024 * 1024, // partitions.csv: two 7 MB slots
             wait_s: 60,
@@ -116,6 +139,8 @@ enum Control {
     Screen(bool),
     /// The board stops reading for this long (a Wi-Fi stall): what the companion sends waits.
     Stall(Duration),
+    /// The board restarts (an install): the connection is dropped.
+    Restart,
 }
 
 struct Current {
@@ -124,9 +149,27 @@ struct Current {
     tx: mpsc::UnboundedSender<Control>,
 }
 
+/// An image that was installed: when, and its version.
+#[derive(Clone, Debug)]
+pub struct Install {
+    pub at: Instant,
+    pub new: String,
+}
+
+/// What the board is, now: reachable, which firmware, on trial or kept.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct View {
+    pub up: bool,
+    pub firmware: String,
+    pub trial: bool,
+}
+
 pub struct State {
     pub token: String,
+    /// The firmware before the last install (what the board runs when it has none).
     pub firmware: String,
+    /// The last install; `State::view` is what it makes of the board by now.
+    pub install: Option<Install>,
     pub pair_code: Option<String>,
     pair_fails: u32,
     current: Option<Current>,
@@ -148,6 +191,47 @@ pub struct State {
     /// How many times it said `forgot`.
     pub forgots: u32,
     pub ota: OtaState,
+}
+
+impl State {
+    /// The board's firmware, its trial and whether it can be reached, from the last install and
+    /// how long ago it was (PROTOCOL.md, "What became of an update").
+    pub fn view(&self, ota: &OtaOptions) -> View {
+        let view = |up, firmware: &str, trial| View {
+            up,
+            firmware: firmware.to_string(),
+            trial,
+        };
+        let Some(install) = &self.install else {
+            return view(true, &self.firmware, false);
+        };
+        let (away, trial) = (
+            Duration::from_secs_f64(ota.away_s),
+            Duration::from_secs_f64(ota.trial_s),
+        );
+        let t = install.at.elapsed();
+        if t < away || ota.ending == Ending::Vanishes {
+            return view(false, &install.new, true);
+        }
+        match ota.ending {
+            Ending::Kept => view(true, &install.new, t < away + trial),
+            Ending::NoWifi | Ending::Vanishes => view(true, &install.new, true),
+            Ending::Crashes if t < away + trial => view(true, &install.new, true),
+            Ending::Crashes if t < away + trial + away => view(false, &self.firmware, false),
+            Ending::Crashes => view(true, &self.firmware, false),
+        }
+    }
+
+    /// An image was installed: the board restarts, and the companion in place is let go.
+    pub fn restarted_with(&mut self, new: String) {
+        self.install = Some(Install {
+            at: Instant::now(),
+            new,
+        });
+        if let Some(cur) = &self.current {
+            let _ = cur.tx.send(Control::Restart);
+        }
+    }
 }
 
 pub struct Board {
@@ -238,6 +322,7 @@ impl Board {
         let state = State {
             token: opts.token.clone(),
             firmware: opts.firmware.clone(),
+            install: None,
             pair_code: opts.pair_code.clone(),
             pair_fails: 0,
             current: None,
@@ -302,6 +387,11 @@ impl Board {
     /// How many times the board has said `forgot`.
     pub fn forgots(&self) -> u32 {
         self.state().forgots
+    }
+
+    /// What the board is now.
+    pub fn view(&self) -> View {
+        self.state().view(&self.opts.ota)
     }
 
     /// Prints a line (unless quiet) and keeps it for a test to read.
@@ -506,6 +596,9 @@ pub async fn session<S>(board: Shared, mut ws: WebSocketStream<S>)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
+    if !board.view().up {
+        return; // restarting or gone: nothing answers
+    }
     // The first frame: empty ones are ignored.
     let first = loop {
         match next_frame(&board, &mut ws).await {
@@ -586,8 +679,8 @@ where
         }
     };
     if let Some(waiting_for) = busy_with {
-        let mut busy = json!({"code": "busy", "firmware": board.state().firmware.clone(),
-                              "trial": false});
+        let seen = board.view();
+        let mut busy = json!({"code": "busy", "firmware": seen.firmware, "trial": seen.trial});
         if !waiting_for.is_empty() {
             busy["by"] = Value::from(waiting_for.as_str());
         }
@@ -620,9 +713,10 @@ where
     };
     board.log(&format!("capabilities: {}", caps.join(", ")));
     let mut welcome = {
+        let seen = board.view();
         let st = board.state();
-        json!({"firmware": st.firmware.clone(),
-               "screen": {"w": 800, "h": 480, "on": st.screen_on}, "trial": false})
+        json!({"firmware": seen.firmware,
+               "screen": {"w": 800, "h": 480, "on": st.screen_on}, "trial": seen.trial})
     };
     if let Some(m) = board.opts.art_max {
         welcome["art_max"] = Value::from(m);
@@ -643,6 +737,8 @@ where
     let mut ticker = tokio::time::interval(tap.unwrap_or(Duration::from_secs(3600)));
     ticker.tick().await; // the first tick is immediate
     let mut quiet_since = tokio::time::Instant::now();
+    // A board that is away (restarting, or gone) has no sessions.
+    let mut watch = tokio::time::interval(Duration::from_millis(25));
     // Took the computer for offline and dropped what it was told: the next message is answered
     // with `forgot`.
     let mut offline = false;
@@ -655,6 +751,10 @@ where
                         let frame = Frame::text(encode("screen", json!({ "on": on })));
                         if ws.send(frame).await.is_err() { break; }
                         continue;
+                    }
+                    Some(Control::Restart) => {
+                        board.log("the board restarted");
+                        break;
                     }
                     Some(Control::Stall(how_long)) => {
                         stalled_until = Some(tokio::time::Instant::now() + how_long);
@@ -669,6 +769,12 @@ where
                     None => {}
                 }
                 break;
+            }
+            _ = watch.tick() => {
+                if !board.view().up {
+                    board.log("the board is away: the connection is gone");
+                    break;
+                }
             }
             () = tokio::time::sleep_until(quiet_since + OFFLINE_AFTER), if !offline => {
                 offline = true;

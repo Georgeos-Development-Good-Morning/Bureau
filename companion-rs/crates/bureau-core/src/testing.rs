@@ -290,16 +290,49 @@ pub async fn dual_board<F>(
 where
     F: Fn(HttpRequest) -> (u16, String) + Send + Sync + 'static,
 {
+    let says = Arc::new(std::sync::Mutex::new(BoardSays {
+        firmware,
+        ..BoardSays::default()
+    }));
+    dual_board_saying(identity, http, says).await
+}
+
+/// What a fake board says at the moment of a `hello` (a test changes it as time goes by, to play
+/// out an update): which firmware, on trial or not, or `busy`, or nothing (away).
+#[derive(Clone, Default)]
+pub struct BoardSays {
+    pub firmware: Arc<std::sync::Mutex<String>>,
+    /// The `trial` word of `welcome` and `busy`; `None` leaves it out (an older firmware).
+    pub trial: Option<bool>,
+    /// Answer `busy` instead of `welcome`, naming the firmware only when `names_firmware`.
+    pub busy: bool,
+    pub names_firmware: bool,
+    /// The board is restarting or gone: the connection is dropped.
+    pub away: bool,
+}
+
+/// `dual_board`, saying what `says` holds at each `hello`.
+pub async fn dual_board_saying<F>(
+    identity: &str,
+    http: F,
+    says: Arc<std::sync::Mutex<BoardSays>>,
+) -> TlsServer
+where
+    F: Fn(HttpRequest) -> (u16, String) + Send + Sync + 'static,
+{
     use futures_util::{SinkExt, StreamExt};
     use tokio::io::AsyncWriteExt;
     use tokio_tungstenite::tungstenite::Message as Ws;
     let http = Arc::new(http);
     tls_server(identity, move |mut conn| {
-        let (http, firmware) = (http.clone(), firmware.clone());
+        let (http, says) = (http.clone(), says.clone());
         async move {
             let Some((request, raw)) = read_http(&mut conn).await else {
                 return;
             };
+            if says.lock().unwrap().away {
+                return;
+            }
             if request.path == "/ws" {
                 let Ok(mut ws) = tokio_tungstenite::accept_async(Replay {
                     pre: raw,
@@ -313,9 +346,22 @@ where
                 let Some(Ok(Ws::Text(_))) = ws.next().await else {
                     return;
                 };
-                let fw = firmware.lock().unwrap().clone();
-                let reply = format!(r#"{{"v":1,"type":"welcome","data":{{"firmware":"{fw}"}}}}"#);
-                let _ = ws.send(Ws::text(reply)).await;
+                let said = says.lock().unwrap().clone();
+                let fw = said.firmware.lock().unwrap().clone();
+                let mut data = serde_json::Map::new();
+                if !said.busy || said.names_firmware {
+                    data.insert("firmware".into(), fw.into());
+                }
+                if let Some(trial) = said.trial {
+                    data.insert("trial".into(), trial.into());
+                }
+                let reply = if said.busy {
+                    data.insert("code".into(), "busy".into());
+                    serde_json::json!({"v": 1, "type": "error", "data": data})
+                } else {
+                    serde_json::json!({"v": 1, "type": "welcome", "data": data})
+                };
+                let _ = ws.send(Ws::text(reply.to_string())).await;
                 let _ = ws.close(None).await;
                 return;
             }

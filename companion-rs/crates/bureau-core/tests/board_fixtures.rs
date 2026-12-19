@@ -75,6 +75,7 @@ fn every_board_example_is_read_whole() {
                     firmware: Some(text(&m, "firmware").to_string()),
                     art_max: m.data["art_max"].as_u64().map(|n| n as u32),
                     screen_on: m.data["screen"]["on"].as_bool().unwrap(),
+                    trial: Some(m.data["trial"].as_bool().expect("the board sends trial")),
                 };
                 assert!(want.art_max.is_some(), "{at}: the board sends art_max");
                 assert_eq!(classify_reply(&m, &[]), Reply::Welcome(want), "{at}");
@@ -88,6 +89,8 @@ fn every_board_example_is_read_whole() {
                     Some(by) => Reply::Busy {
                         code,
                         by: by.as_str().unwrap().to_string(),
+                        firmware: m.data.get("firmware").map(|f| f.as_str().unwrap().into()),
+                        trial: m.data.get("trial").map(|t| t.as_bool().unwrap()),
                     },
                     None => Reply::Refused { code },
                 };
@@ -116,9 +119,6 @@ fn every_board_example_is_read_whole() {
                     parse_media_id(&req.id).unwrap_or_else(|e| panic!("{at}: {e:?}"));
                 }
             }
-            "diag" => {
-                // Every field the board sends is one the companion keeps, in range.
-                assert_eq!(clean_diag(&m.data), m.data, "{at}");
             "forgot" => {
                 // Nothing in it, and nothing the session reads as an answer to `hello`.
                 assert!(m.data.is_empty(), "{at}");
@@ -127,6 +127,9 @@ fn every_board_example_is_read_whole() {
                     "{at}"
                 );
             }
+            "diag" => {
+                // Every field the board sends is one the companion keeps, in range.
+                assert_eq!(clean_diag(&m.data), m.data, "{at}");
             }
             other => panic!("{at}: a type the board does not send: {other}"),
         }

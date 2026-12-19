@@ -576,6 +576,7 @@ mod tests {
             firmware: None,
             art_max: Some(352),
             screen_on: true,
+            trial: None,
         });
         let payload = f.read().unwrap().unwrap();
         assert_eq!(payload["title"], json!("Song"));
@@ -598,6 +599,7 @@ mod tests {
             firmware: None,
             art_max: Some(352),
             screen_on: false,
+            trial: None,
         };
         let full = |out: Vec<Outgoing>| match &out[..] {
             [Outgoing::Binary(b)] => b.len() == 8 + 352 * 352 * 2,
@@ -645,6 +647,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         });
         let payload = f.read().unwrap().unwrap();
         assert_eq!(Value::Object(payload), json!({"playing": false}));
@@ -722,6 +725,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         });
         assert!(f.read().unwrap().is_some(), "the first reading");
         // a second later the player says 11: the board counted that itself
@@ -746,6 +750,7 @@ mod tests {
             firmware: None,
             art_max: Some(352),
             screen_on: true,
+            trial: None,
         });
         let covers = |f: &mut MediaFeed| {
             f.read().unwrap();
@@ -785,6 +790,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         };
         f.begin(&welcome);
         assert!(f.read().unwrap().is_some());
@@ -922,6 +928,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         });
         assert_eq!(shared.get(), None, "nothing sent yet");
         assert!(f.read().unwrap().is_some());
@@ -955,6 +962,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         });
         assert_eq!(shared.get(), None);
         f.end();

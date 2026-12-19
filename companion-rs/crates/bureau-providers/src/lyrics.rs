@@ -1331,6 +1331,7 @@ no stamp here
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         });
         // the cached answer is used at once
         r.read_until(("now", ""));

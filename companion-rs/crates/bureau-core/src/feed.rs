@@ -632,6 +632,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         }
     }
 
@@ -1068,7 +1069,6 @@ mod tests {
         task.await.unwrap();
     }
 
-    #[tokio::test(start_paused = true)]
     /// What the board's `forgot` does to every feed at once: each sends its current message again,
     /// unchanged, at once, through `forgot` (not by a read of its own rhythm).
     #[tokio::test(start_paused = true)]
@@ -1137,6 +1137,7 @@ mod tests {
         task.await.unwrap();
     }
 
+    #[tokio::test(start_paused = true)]
     async fn binary_frames_follow_their_message() {
         let (tx, mut rx) = mpsc::channel(8);
         let (_, on_error) = recorder();

@@ -229,7 +229,7 @@ const ALLOWED: &[(&str, &[(&str, usize)])] = &[
     // and trusts nothing: there is nothing to pin. (TLS is covered by the end-to-end tests.)
     (
         "bureau-mock-board/tests/session.rs",
-        &[("connect_async", 1), ("ws://", 2)],
+        &[("connect_async", 2), ("ws://", 3)],
     ),
     // The same for what the mock board sends, against the board's example messages: plain
     // `ws://` to an in-process mock board on loopback, no TLS context.

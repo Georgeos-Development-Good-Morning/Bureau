@@ -284,7 +284,7 @@ where
                     Some(Ok(Ws::Close(_))) => break End::Closed,
                     Some(Ok(Ws::Text(text))) => match Message::decode(&text) {
                         Ok(m) => match classify_reply(&m, &[token]) {
-                            Reply::Busy { code, by } => break End::Busy(describe_busy(&code, &by)),
+                            Reply::Busy { code, by, .. } => break End::Busy(describe_busy(&code, &by)),
                             _ if m.kind == "screen" => {
                                 if let Some(on) = screen_change(&m) {
                                     tracing::debug!("the board's screen is {}", if on { "on" } else { "dark" });

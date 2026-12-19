@@ -160,6 +160,9 @@ pub struct Welcome {
     pub art_max: Option<u32>,
     /// The board's screen is lit. True for a board that doesn't say (older firmware).
     pub screen_on: bool,
+    /// The firmware that runs was just installed and is not kept yet (any restart brings the old
+    /// one back); `None`: the board is older and doesn't say, which is not `Some(false)`.
+    pub trial: Option<bool>,
 }
 
 /// The board's answer to `hello`, or an `error` it sends later in a session.
@@ -170,6 +173,10 @@ pub enum Reply {
     Busy {
         code: String,
         by: String,
+        /// `busy` also says which firmware runs and whether it is on trial (older boards leave
+        /// them out), so a companion following an update need not take the board for it.
+        firmware: Option<String>,
+        trial: Option<bool>,
     },
     /// Any other `error`: `bad_token`, `bad_version`, `hello_required`, ...
     Refused {
@@ -209,6 +216,7 @@ pub fn classify_reply(m: &Message, secrets: &[&str]) -> Reply {
                 .and_then(|s| s.get("on"))
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
+            trial: m.data.get("trial").and_then(Value::as_bool),
         }),
         "error" => {
             let code = text("code", 40).unwrap_or_default();
@@ -216,6 +224,8 @@ pub fn classify_reply(m: &Message, secrets: &[&str]) -> Reply {
                 Reply::Busy {
                     code,
                     by: text("by", 31).unwrap_or_default(),
+                    firmware: text("firmware", 32),
+                    trial: m.data.get("trial").and_then(Value::as_bool),
                 }
             } else {
                 Reply::Refused { code }
@@ -358,6 +368,7 @@ mod tests {
                 firmware: Some("0.2.8110".into()),
                 art_max: Some(352),
                 screen_on: true, // a board that doesn't say (before `welcome.screen.on`)
+                trial: None,     // nor before `trial`
             })
         );
         let busy =
@@ -367,7 +378,22 @@ mod tests {
             classify_reply(&busy, &[]),
             Reply::Busy {
                 code: "busy".into(),
-                by: "GEORGE-PC".into()
+                by: "GEORGE-PC".into(),
+                firmware: None,
+                trial: None,
+            }
+        );
+        let busy = Message::decode(
+            r#"{"v":1,"type":"error","data":{"code":"busy","firmware":"0.4.8117","trial":true}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            classify_reply(&busy, &[]),
+            Reply::Busy {
+                code: "busy".into(),
+                by: String::new(),
+                firmware: Some("0.4.8117".into()),
+                trial: Some(true),
             }
         );
         let bad = Message::decode(r#"{"v":1,"type":"error","data":{"code":"bad_token"}}"#).unwrap();

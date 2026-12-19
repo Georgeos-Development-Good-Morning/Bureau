@@ -688,6 +688,7 @@ pub(crate) mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         };
         // a first session: no baseline round (the sources prime themselves when opened)
         feed.begin(&welcome);

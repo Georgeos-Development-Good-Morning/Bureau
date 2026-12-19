@@ -933,6 +933,7 @@ mod tests {
             firmware: None,
             art_max: None,
             screen_on: true,
+            trial: None,
         });
         assert!(
             feed.read().unwrap().is_some(),
