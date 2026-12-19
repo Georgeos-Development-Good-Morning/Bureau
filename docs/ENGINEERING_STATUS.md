@@ -1,8 +1,56 @@
 # Engineering status
 
-Last updated 2026-12-17. Nothing below has been run on a physical board unless it
+Last updated 2026-12-18. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
+
+## Architecture pass 6, firmware half (2026-12-18, branch refactor/pass6-firmware, not merged)
+
+Ten commits (A and B share one) and this entry, on top of the contract commit 9b5fc5e (`PROTOCOL.md`, `protocol/fixtures/`). Verified by
+host tests, the simulator and an ESP-IDF 6.1.1 build; nothing run on the board.
+
+- **Protocol, board side.** `welcome` always carries `trial`, and the `busy` refusal (after the
+  token check) `firmware` and `trial` (`ota_firmware_on_trial()`); `forgot` goes out after the board
+  dropped the computer's data inside one session (`hub_session_dropped`); `transit` takes `age_s`.
+  The "blocked agents seen before" list is now cleared by a new session number, not by the drop.
+- **Top layer** (`ui_layers.c`, `ui_overlays.c`): one rule table and one registry replace
+  `hold_ambient` and the foreground hacks. Stricter than before: Standby opening closes dialogs; the
+  set-up auto-pair and Wi-Fi offers no longer open over update progress or the "Allow?" question.
+- **Alert policy and press rule** (`ui_alert.c`, `ui_press.c`): one rule for chime / wake / pop-up;
+  one grace-and-release rule shared by the dialogs and the "Needs you" buttons (a finger that slides
+  off no longer fires).
+- **Tap ledger by light id**: a list that changes under a finger moves the tap with its light.
+- **Computer view** (`ui_computer_view.c`): Home, System and Performance paint one reading; the disk
+  warms at 85 % and goes hot at 95 % on every page; Performance's "Last seen" pill now ages.
+- **Summary** (`ui_summary.c`): lights on, websites down and the agents tile asked once. A light
+  that cannot say (Apple Home) is no longer in "N of M on"; Home's caption is "Lights" (or "Lights ·
+  N not responding") when none can say, never "0 on".
+- **Weather view** (`ui_weather_view.c`): today's entry is found by date (new fields `date` on the
+  forecast, its hours and days; `uv`, `rain_mm`, sunrise and sunset per day), so after midnight the
+  new day shows, or "—"; the hourly strip starts at the latest entry not after now. Countdown days
+  come from the event's date (new `year`) when the clock is set, else the sent `days`.
+- **Pending values** (`ui_pending.c`): seek, volume, shuffle, repeat; a refusal ends only the ask
+  it names (before, an older refusal dropped a newer ask).
+- **Saved Wi-Fi list is the fourth Pending save** (`wifi_save_*` in `wifi_store.c`, glue in
+  `net.c`): written at once, a failed write retried by the net task, `ui_save_all()` writes it and
+  names it. `net_forget()` now forgets in memory first and returns false if the flash refused (the
+  write still retries).
+
+Checks, 2026-12-18 (Docker, Ubuntu 24.04): `scripts/docker.sh host-tests` green (new: summary 23,
+weather_view 89, pending 21, wifi_save 38, computer_view 34, alert 16, press 13, layers 62 checks);
+`scripts/docker.sh sim` 506 renders, every change looked at and blessed with its commit (the lights
+header after H, 21 renders); `scripts/docker.sh ui` (ASan/UBSan sweep) 506 renders, 0 failed, 0 changed; `scripts/docker.sh
+firmware` builds without warnings: image 0.2.8452, **DIRAM 151,390 B used / 190,370 free** (the
+base before this pass, with `CONFIG_ESP_WIFI_RX_IRAM_OPT=n`: 148,990 / 192,770, so +2,400 B; AGENTS.md's
+older 160,598 / 181,162 predates that option), Flash Code 1,313,608 (+24,624), total image
+1,921,650 B (+29,360) in the 7 MB slot. These are host-measured builds, not board readings.
+
+Board checks owed: a `bureau update` and the trial it reports; `forgot` after a Wi-Fi blip with the
+companion still connected; the Wi-Fi list write retry (make the flash refuse a write: a full
+NVS, then forget a network and watch `board-diag.json`); Home's lights caption with an Apple Home
+light; the Weather page just after midnight; a Wi-Fi forget and join on the real set-up screen
+(`net.c`'s locks changed: a join and a forget now write through `save_list_locked`).
+
 
 ## Wi-Fi receive code in flash (2026-12-11, merged into main 2026-12-18, board check owed)
 

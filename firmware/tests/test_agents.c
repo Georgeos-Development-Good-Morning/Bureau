@@ -25,6 +25,8 @@ void ui_model_stored(int kind) { (void)kind; }
 void hub_session_send_action(const char *kind, const char *id) { (void)kind; (void)id; }  // ui_actions.c
 bool ui_tab_available(int tab) { return tab >= 0 && tab < UI_TAB_COUNT && s_avail[tab]; }
 
+static uint32_t s_session = 1;  // hub_session_number(): the one that is signed in
+
 static void reset(void)
 {
     memset(&g_ui, 0, sizeof(g_ui));
@@ -269,31 +271,60 @@ static void test_ages_never_come_round(void)
 static void test_alert_once_per_blocked_session(void)
 {
     reset();
-    CHECK(ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == -1);
     session(0, "a", "api", UI_CLAUDE_WORKING, 1);
     session(1, "b", "web", UI_CLAUDE_WORKING, 1);
-    CHECK(ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == -1);
     // A session starts waiting: once.
     g_ui.claude.sessions[1].state = UI_CLAUDE_PERMISSION;
-    CHECK(ui_agents_observe() == 1);
-    CHECK(ui_agents_observe() == -1);  // the same message again: no second alert
+    CHECK(ui_agents_observe(s_session) == 1);
+    CHECK(ui_agents_observe(s_session) == -1);  // the same message again: no second alert
     // A second one joins while the first is still waiting: only the new one is fresh.
     g_ui.claude.sessions[0].state = UI_CLAUDE_QUESTION;
-    CHECK(ui_agents_observe() == 0);
-    CHECK(ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == 0);
+    CHECK(ui_agents_observe(s_session) == -1);
     // It is answered, then asks again: fresh again.
     g_ui.claude.sessions[1].state = UI_CLAUDE_WORKING;
-    CHECK(ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == -1);
     g_ui.claude.sessions[1].state = UI_CLAUDE_PERMISSION;
-    CHECK(ui_agents_observe() == 1);
+    CHECK(ui_agents_observe(s_session) == 1);
     // The computer leaves (nothing blocked), comes back with the same one: alerts again.
     g_ui.claude.n_sessions = 0;
-    CHECK(ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == -1);
     session(0, "b", "web", UI_CLAUDE_PERMISSION, 1);
-    CHECK(ui_agents_observe() == 0);
+    CHECK(ui_agents_observe(s_session) == 0);
     // Sessions without an id are tracked by project.
     session(0, "", "solo", UI_CLAUDE_PERMISSION, 1);
-    CHECK(ui_agents_observe() == 0 && ui_agents_observe() == -1);
+    CHECK(ui_agents_observe(s_session) == 0 && ui_agents_observe(s_session) == -1);
+}
+
+// The board dropped the agents after 5 s of quiet and the same session carries on: an agent that was
+// already waiting is not news. A new session starts from nothing.
+static void test_a_gap_in_one_session_raises_no_second_alert(void)
+{
+    reset();
+    session(0, "a", "api", UI_CLAUDE_PERMISSION, 1);
+    CHECK(ui_agents_observe(s_session) == 0);
+    memset(&g_ui.claude, 0, sizeof(g_ui.claude));  // what ui_model_forget_pc does; no message in between
+    session(0, "a", "api", UI_CLAUDE_PERMISSION, 1);
+    CHECK(ui_agents_observe(s_session) == -1);
+    session(1, "b", "web", UI_CLAUDE_QUESTION, 1);
+    CHECK(ui_agents_observe(s_session) == 1);  // a different one is news
+    s_session++;  // the computer signed in again
+    CHECK(ui_agents_observe(s_session) == 0);
+    CHECK(ui_agents_observe(s_session) == -1);
+}
+
+// One definition of who a session is: its id, else its project.
+static void test_session_key(void)
+{
+    reset();
+    session(0, "ab12cd34", "api", UI_CLAUDE_WORKING, 1);
+    session(1, "", "web", UI_CLAUDE_WORKING, 1);
+    CHECK(strcmp(ui_claude_key(&g_ui.claude.sessions[0]), "ab12cd34") == 0);
+    CHECK(strcmp(ui_claude_key(&g_ui.claude.sessions[1]), "web") == 0);
+    // The widest key fits where the keys are kept.
+    CHECK(sizeof(g_ui.claude.sessions[0].project) <= UI_CLAUDE_KEY_LEN && sizeof(g_ui.claude.sessions[0].id) <= UI_CLAUDE_KEY_LEN);
 }
 
 static void test_attention(void)
@@ -373,6 +404,55 @@ static void test_attention(void)
 static char s_line[UI_TITLE_LEN];
 static bool line(int tab) { return ui_app_line(tab, 0, s_line, sizeof(s_line)); }
 #define LINE(tab, problem, text) do { CHECK(line(tab) == (problem)); if (strcmp(s_line, text) != 0) fprintf(stderr, "\"%s\"\n", s_line); CHECK(strcmp(s_line, text) == 0); } while (0)
+
+// ---- countdowns: days from the date when the clock is set -------------------------------------
+static void test_countdown_days(void)
+{
+    ui_countdown_t e = {.days = 3, .year = 2026, .month = 12, .day = 2};  // sent 3 days at 29 Nov
+    struct tm now = at(2026, 9, 0, 0);
+    now.tm_mon = 10;
+    now.tm_mday = 29;
+    CHECK(ui_countdown_days(&e, &now) == 3);
+    now.tm_mday = 30;  // midnight passed, no message since: two days left, not the sent three
+    CHECK(ui_countdown_days(&e, &now) == 2);
+    now.tm_mon = 11;
+    now.tm_mday = 1;
+    CHECK(ui_countdown_days(&e, &now) == 1);
+    now.tm_mday = 2;
+    CHECK(ui_countdown_days(&e, &now) == 0);
+    now.tm_mday = 3;  // over: unknown, not -1 days and not the stale 3
+    CHECK(ui_countdown_days(&e, &now) == -1);
+    // Across a year end and a leap day.
+    e = (ui_countdown_t){.days = 40, .year = 2027, .month = 1, .day = 11};
+    now.tm_year = 2026 - 1900; now.tm_mon = 11; now.tm_mday = 1;
+    CHECK(ui_countdown_days(&e, &now) == 41);
+    e = (ui_countdown_t){.days = 0, .year = 2028, .month = 3, .day = 1};
+    now.tm_year = 2028 - 1900; now.tm_mon = 1; now.tm_mday = 28;
+    CHECK(ui_countdown_days(&e, &now) == 2);
+    // No clock, no year, no date: the days that were sent.
+    e = (ui_countdown_t){.days = 5, .year = 2026, .month = 12, .day = 2};
+    CHECK(ui_countdown_days(&e, NULL) == 5);
+    struct tm unset;
+    memset(&unset, 0, sizeof(unset));
+    CHECK(ui_countdown_days(&e, &unset) == 5);
+    e.year = 0;
+    now = at(2026, 9, 0, 0);
+    CHECK(ui_countdown_days(&e, &now) == 5);
+    e.year = 2026; e.month = 0;
+    CHECK(ui_countdown_days(&e, &now) == 5);
+    e.days = -1; e.month = 12;
+    now.tm_mon = 10; now.tm_mday = 29;
+    CHECK(ui_countdown_days(&e, &now) == 3);  // the date alone is enough
+    char b[24];
+    ui_countdown_words(-1, b, sizeof(b));
+    CHECK(strcmp(b, "\xE2\x80\x94") == 0);
+    ui_countdown_words(0, b, sizeof(b));
+    CHECK(strcmp(b, "Today") == 0);
+    ui_countdown_words(1, b, sizeof(b));
+    CHECK(strcmp(b, "Tomorrow") == 0);
+    ui_countdown_words(12, b, sizeof(b));
+    CHECK(strcmp(b, "In 12 days") == 0);
+}
 
 static void test_app_lines(void)
 {
@@ -473,9 +553,12 @@ static void test_app_lines(void)
 int main(void)
 {
     test_text();
+    test_countdown_days();
     test_claude_age_and_waiting();
     test_ages_never_come_round();
     test_alert_once_per_blocked_session();
+    test_session_key();
+    test_a_gap_in_one_session_raises_no_second_alert();
     test_attention();
     test_app_lines();
     printf("agents and text tests passed (%d checks)\n", checks);

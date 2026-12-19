@@ -55,6 +55,13 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   `UI_TAB_*`, a line in `PAGES[]` (`ui_nav.c`), and the three build source lists.
 - A new switch in Settings: one row in `SETTINGS_LIST` (`settings.h`, append only: saved bits are
   positional) and its place in `section_build` (`ui_settings.c`); a test pins older positions.
+- Something drawn over the pages (a dialog, a progress screen, a question): a layer in `ui_layers.c`
+  (which may open over which, which it closes), its root through `ui_overlays.c`; never
+  `lv_obj_move_foreground` by hand. A number or text that two places show (lights on, websites down,
+  the computer's meters, today's weather, a countdown's days): its view (`ui_summary.c`,
+  `ui_computer_view.c`, `ui_weather_view.c`, `ui_countdown_days` in `ui_text.c`), asked by every
+  place; a value asked for on the board and awaiting the computer (Music's seek, volume): `ui_pending.c`.
+  Each is pure with a host test; the sim's scenarios show it.
 - A rule about who is signed in: `hub_session.c` with a test in `tests/test_session.c`, never
   `hub_server.c`; who may sign in: `pair_book.c`, not `pair.c`. A new kind of light: a
   `LightKind` in `bureau-providers/src/lights.rs`, which answers with a typed `Description`

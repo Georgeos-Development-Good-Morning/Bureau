@@ -48,6 +48,7 @@
 #                            BUREAU_SEQ=tap:745:31), color, color6, color6link, color8, colorlink,
 #                            bluetooth
 #   BUREAU_BLE=1             the TV strip and the bedroom light are Bluetooth lights (`via`)
+#   BUREAU_DISK=820          GB used of the 953.8 GB disk (86 %: amber from 85, red from 95)
 #   BUREAU_STATS=name        after the usual minute, a minute of protocol/fixtures/stats/<name>.json
 #   BUREAU_CLAUDE=name       announces `claude` and sends protocol/fixtures/claude/<name>.json
 #                            (none working permission question question1 input mixed nousage
@@ -71,12 +72,15 @@
 #   BUREAU_AGENDA=long|nodate|none   three events today and tomorrow with very long titles / two
 #                            events without their date / no events
 #   BUREAU_WX=code,is_day    another weather icon (95,1: a storm)
-#   BUREAU_WXDATA=none|current|extreme   no weather / only now, high and low / 46 °C next to
-#                            -39 °C, a gale, UV 12, a downpour, every day a storm
+#   BUREAU_WXDATA=none|current|extreme|yesterday   no weather / only now, high and low / 46 °C next to
+#                            -39 °C, a gale, UV 12, a downpour, every day a storm / a forecast fetched
+#                            yesterday: today is its second day (its range, "Today" on the week strip)
 #   BUREAU_RESULT=kind,id,ok[,error]   after the tap, the companion answers with an
 #                            action_result (e.g. shortcut,deploy,0,not%20found); only an answer to
 #                            an action the tap sent shows anything (the action ledger)
 #   BUREAU_UPDATE=42         the firmware update screen at 42 %
+#   BUREAU_UPDATE_BEFORE=1   an update began and failed earlier (the sheet was built, then hidden), before the
+#                            view opens: the next BUREAU_UPDATE must still show over it
 #   BUREAU_ASK=plain|older|github      the "Allow?" question (BUREAU_ASK_WAIT=ms lets time pass)
 #
 # ---- what is on the board ---------------------------------------------------------------------
@@ -285,6 +289,11 @@ perf-mac                             mac      perf
 perf-idle                            idle     perf
 perf-busy                            busy     perf
 perf-stale                           stale    perf
+perf-stale-ages                      stale    perf                 BUREAU_WAIT=300
+system-disk-warm                     all      system               BUREAU_DISK=820
+system-disk-hot                      all      system               BUREAU_DISK=910
+perf-disk-warm                       mac      perf                 BUREAU_DISK=820
+home-mac-disk-hot                    mac      home                 BUREAU_DISK=910
 perf-extreme                         extreme  perf
 perf-notemp                          notemp   perf
 perf-paused                          paused   perf
@@ -504,6 +513,11 @@ update-42                            all      home                 BUREAU_UPDATE
 ask-plain                            all      home                 BUREAU_ASK=plain
 ask-older                            all      home                 BUREAU_ASK=older
 ask-github                           all      home                 BUREAU_ASK=github
+update-over-pair-after-failed-update     all      pair                 BUREAU_UPDATE_BEFORE=1 BUREAU_UPDATE=60
+update-over-wifi-after-failed-update     all      wifi                 BUREAU_UPDATE_BEFORE=1 BUREAU_UPDATE=60
+ask-over-update                      all      home                 BUREAU_UPDATE=42 BUREAU_ASK=plain
+ask-over-pair                        all      pair                 BUREAU_ASK=plain
+update-over-ambient                  all      ambient              BUREAU_UPDATE=42
 press-home                           all      home                 BUREAU_PRESS=400,300
 settings-scrolled                    all      settings             BUREAU_SCROLL=9999
 
@@ -649,3 +663,6 @@ needs-you-over-sheet                 all      apps                 BUREAU_CLAUDE
 needs-you-theme                      all      home                 BUREAU_CLAUDE=permission BUREAU_SEQ=frost
 needs-you-standby                    all      home                 BUREAU_CLAUDE=permission BUREAU_IDLE=1 BUREAU_WAIT=400
 settings-full-screen-alerts          all      settings-apps        BUREAU_CLAUDE=working BUREAU_SCROLL=9999
+weather-yesterday-weather            all      weather              BUREAU_WXDATA=yesterday
+weather-yesterday-home               all      home                 BUREAU_WXDATA=yesterday
+weather-yesterday-ambient            all      ambient              BUREAU_WXDATA=yesterday

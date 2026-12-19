@@ -3,7 +3,8 @@
 // closed by its buttons or by itself once nothing waits any more.
 //
 // It comes unasked, so a finger already on its way to the page underneath must not press its
-// buttons: a press counts only from GRACE_MS after it appeared, changed session or the screen woke.
+// buttons: a press counts as an "Allow?" press does (ui_press.h): only from GRACE_MS after it
+// appeared, changed session or the screen woke, and not once the finger slid off the button.
 // "Show on computer" only names the session; the computer brings its terminal to the front.
 #include <stdio.h>
 #include <string.h>
@@ -17,17 +18,14 @@
 #define BTN_W    248
 
 static lv_obj_t *s_full, *s_name, *s_what, *s_detail, *s_more, *s_show;
-static char s_key[sizeof(((ui_claude_session_t *)0)->project)];  // the session shown: its id, else its project
-static uint32_t s_since;  // when its buttons started to count down the grace
-static bool s_armed;      // the press under way began after it
-
-static const char *key_of(const ui_claude_session_t *s) { return s->id[0] ? s->id : s->project; }
+static char s_key[UI_CLAUDE_KEY_LEN];  // the session shown (ui_claude_key)
+static ui_press_t s_press;
 
 static int shown_session(void)
 {
     for (int i = 0; i < g_ui.claude.n_sessions; i++) {
         const ui_claude_session_t *s = &g_ui.claude.sessions[i];
-        if (ui_claude_blocked(s->state) && strcmp(key_of(s), s_key) == 0) return i;
+        if (ui_claude_blocked(s->state) && strcmp(ui_claude_key(s), s_key) == 0) return i;
     }
     return -1;
 }
@@ -39,22 +37,16 @@ void ui_needs_you_close(void)
     s_full = NULL;
 }
 
-static void pressed_cb(lv_event_t *e)
-{
-    (void)e;
-    s_armed = !ui_screen_asleep() && lv_tick_elaps(s_since) >= GRACE_MS;
-}
-
 static void not_now_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_full && s_armed) ui_needs_you_close();
+    if (s_full && ui_press_click(&s_press, ui_screen_asleep())) ui_needs_you_close();
 }
 
 static void show_cb(lv_event_t *e)
 {
     (void)e;
-    if (!s_full || !s_armed) return;
+    if (!s_full || !ui_press_click(&s_press, ui_screen_asleep())) return;
     int i = shown_session();
     ui_needs_you_close();
     if (i < 0 || !ui_claude_show(i)) ui_nav_show(UI_TAB_CLAUDE);
@@ -80,9 +72,8 @@ static void refresh(int i)
 
 static void take(int i)
 {
-    snprintf(s_key, sizeof(s_key), "%s", key_of(&g_ui.claude.sessions[i]));
-    s_since = lv_tick_get();
-    s_armed = false;
+    snprintf(s_key, sizeof(s_key), "%s", ui_claude_key(&g_ui.claude.sessions[i]));
+    ui_press_arm(&s_press, lv_tick_get());
 }
 
 static lv_obj_t *line(lv_obj_t *col, const lv_font_t *font, uint32_t color)
@@ -98,16 +89,16 @@ static lv_obj_t *button(const char *text, int kind, lv_event_cb_t cb, int x)
     lv_obj_t *b = ui_button(s_full, text, kind, cb, NULL);
     lv_obj_set_size(b, BTN_W, BTN_H);
     lv_obj_align(b, LV_ALIGN_BOTTOM_MID, x, -36);
-    lv_obj_add_event_cb(b, pressed_cb, LV_EVENT_PRESSED, NULL);
+    ui_press_guard(b, &s_press, GRACE_MS);
     return b;
 }
 
 bool ui_needs_you_open(int i)
 {
     if (s_full) return true;  // it says how many more wait
-    if (g_ui.hold_ambient || ui_overlay_open() || i < 0 || i >= g_ui.claude.n_sessions) return false;
+    if (i < 0 || i >= g_ui.claude.n_sessions || !ui_layer_may_open(UI_LAYER_NEEDS_YOU, UI_OPEN_OFFER)) return false;
     take(i);
-    s_full = ui_box(lv_layer_top());
+    s_full = ui_layer_box(UI_LAYER_NEEDS_YOU);
     lv_obj_set_size(s_full, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_set_style_bg_color(s_full, UI_HEX(ui_mix(TK.warn, TK.bg, TK.dark ? 10 : 12)), 0);
     lv_obj_set_style_bg_opa(s_full, LV_OPA_COVER, 0);
@@ -128,14 +119,12 @@ bool ui_needs_you_open(int i)
     button("Not now", UI_BTN_SECONDARY, not_now_cb, -(BTN_W + UI_SP_L) / 2);
     s_show = button("", UI_BTN_PRIMARY, show_cb, (BTN_W + UI_SP_L) / 2);
     refresh(i);
-    ui_keep_wake_catcher_on_top();
     return true;
 }
 
 void ui_needs_you_woke(void)
 {
-    s_since = lv_tick_get();
-    s_armed = false;
+    ui_press_arm(&s_press, lv_tick_get());
 }
 
 void ui_needs_you_event(int ev)
@@ -147,7 +136,9 @@ void ui_needs_you_event(int ev)
         return;
     }
     if (ev != UI_EV_CLAUDE && ev != UI_EV_ONLINE && ev != UI_EV_LAYOUT && ev != UI_EV_DND && ev != UI_EV_TICK) return;
-    if (!g_ui.online || !ui_tab_available(UI_TAB_CLAUDE) || ui_dnd_active() || ui_ambient_active() || g_ui.hold_ambient) {
+    // Whatever now has the screen closes it (ui_layers.c); it also goes when it may not be up any more.
+    if (!ui_alert_full_may_stay(g_ui.online, ui_tab_available(UI_TAB_CLAUDE), ui_dnd_active()) ||
+        !ui_layers_may_open((ui_layers_t)(ui_layers_now() & ~UI_LAYER_BIT(UI_LAYER_NEEDS_YOU)), UI_LAYER_NEEDS_YOU, UI_OPEN_OFFER)) {
         ui_needs_you_close();
         return;
     }

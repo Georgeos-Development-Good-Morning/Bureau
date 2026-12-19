@@ -23,6 +23,8 @@
 #include "ui_transit_view.h"
 #include "ui_layout.h"
 #include "ui_light_view.h"
+#include "ui_summary.h"
+#include "ui_weather_view.h"
 
 enum { T_CLOCK, T_WEATHER, T_MUSIC, T_CONNECT, T_SYSTEM, T_CLAUDE, T_AGENDA, T_TRANSIT, T_LIGHTS, T_SHOPPING, T_COUNT };
 
@@ -252,8 +254,10 @@ static void weather_refresh(void)
 {
     if (!g_ui.weather.valid) return;
     const ui_weather_t *w = &g_ui.weather;
-    bool known = w->code >= 0;  // the forecast may leave the conditions out
-    int kind = known ? ui_wx_kind(w->code) : -1;
+    ui_wx_view_t wv;
+    ui_weather_view_now(&g_ui, &wv);
+    bool known = wv.cond_known;  // the forecast may leave the conditions out
+    int kind = known ? wv.kind : -1;
     int key = known ? kind * 2 + w->is_day : 99;  // 99: no icon
     if (s_wx_drawn != key) {
         s_wx_drawn = key;
@@ -265,16 +269,11 @@ static void weather_refresh(void)
     }
     uint32_t stale = TK.fill_tiles ? s_tile[T_WEATHER].pal.fg2 : TK.text3;
     char buf[64];
-    snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
-    set_text(s_wx_temp, buf);
-    char high[16], low[16];
-    ui_wx_temperature(high, sizeof(high), w->high);
-    ui_wx_temperature(low, sizeof(low), w->low);
-    snprintf(buf, sizeof(buf), "High %s   Low %s", high, low);
+    set_text(s_wx_temp, wv.temp);
+    snprintf(buf, sizeof(buf), "High %s   Low %s", wv.high, wv.low);
     set_text(s_wx_hi, buf);
-    bool range = w->high > UI_WX_NONE / 2 || w->low > UI_WX_NONE / 2;
-    ui_text_color(s_wx_hi, range ? s_tile[T_WEATHER].pal.fg2 : stale);
-    set_text(s_wx_text, known ? ui_wx_text(kind) : UI_DASH);
+    ui_text_color(s_wx_hi, wv.range_known ? s_tile[T_WEATHER].pal.fg2 : stale);
+    set_text(s_wx_text, wv.cond);
     ui_text_color(s_wx_text, known ? s_tile[T_WEATHER].pal.fg : stale);
 }
 
@@ -498,30 +497,28 @@ static void system_rings_fit(int w)
     }
 }
 
-// Which metrics the tile shows: CPU, RAM, then GPU, or the disk when there is no GPU.
-static int system_slots(int which[3], float pct[3], const char *name[3])
+// Which metrics the tile shows: CPU, RAM, then GPU, or the disk when there is no GPU (ui_computer_view.c;
+// the tile keeps no numbers once the computer is gone).
+static ui_cv_t s_cv;
+static int system_slots(int which[3], int pct[3], int tone[3], const char *name[3])
 {
-    const ui_stats_t *s = &g_ui.stats;
-    int n = 0;
-    bool have = g_ui.have_stats;
-    if (g_ui.caps & CAP_STATS_CPU) { which[n] = 0; pct[n] = have ? s->cpu_load : -1; name[n++] = "CPU"; }
-    if (g_ui.caps & CAP_STATS_RAM) { which[n] = 1; pct[n] = have ? s->ram_pct : -1; name[n++] = "RAM"; }
-    if (g_ui.caps & CAP_STATS_GPU) {
-        which[n] = 2; pct[n] = have ? s->gpu_load : -1; name[n++] = "GPU";
-    } else if (g_ui.caps & CAP_STATS_DISK) {
-        which[n] = 2;
-        pct[n] = have ? ui_disk_pct(s) : -1;
-        name[n++] = "Disk";
+    static const char *const NAMES[] = {"CPU", "RAM", "GPU", "Disk"};
+    ui_computer_view(&g_ui, ui_model_now(), false, &s_cv);
+    for (int i = 0; i < s_cv.n; i++) {
+        which[i] = s_cv.m[i].kind == UI_CV_DISK ? 2 : s_cv.m[i].kind;
+        pct[i] = s_cv.m[i].pct;
+        tone[i] = s_cv.m[i].tone;
+        name[i] = NAMES[s_cv.m[i].kind];
     }
-    return n;
+    return s_cv.n;
 }
 
 static void system_refresh(void)
 {
     int which[3];
-    float pct[3];
+    int pct[3], tone[3];
     const char *name[3];
-    int n = system_slots(which, pct, name);
+    int n = system_slots(which, pct, tone, name);
     int step = 44, top = (3 * 44 - n * step) / 2;
     for (int i = 0; i < 3; i++) {
         bool on = i < n;
@@ -529,11 +526,11 @@ static void system_refresh(void)
         ui_show(s_ring_val[i], on);
         ui_show(s_ring_name[i], on);
         if (!on) continue;
-        uint32_t c = ui_load_color(pct[i], TK.metric[which[i]]);
+        uint32_t c = ui_tone_color(tone[i], TK.metric[which[i]]);
         lv_obj_set_style_arc_color(s_ring[i], UI_HEX(c), LV_PART_INDICATOR);
-        ui_arc_set(s_ring[i], pct[i] < 0 ? 0 : (int)(pct[i] + 0.5f));
+        ui_arc_set(s_ring[i], pct[i] < 0 ? 0 : pct[i]);
         char buf[16];
-        if (pct[i] >= 0) snprintf(buf, sizeof(buf), "%d%%", (int)(pct[i] + 0.5f) > 100 ? 100 : (int)(pct[i] + 0.5f));
+        if (pct[i] >= 0) snprintf(buf, sizeof(buf), "%d%%", pct[i]);
         ui_value_text(s_ring_val[i], pct[i] >= 0 ? buf : NULL, c);
         set_text(s_ring_name[i], name[i]);
         lv_obj_set_y(s_ring_val[i], top + i * step);
@@ -542,8 +539,8 @@ static void system_refresh(void)
     // Wide tile: the last minute of CPU load beside the rings.
     if (!lv_obj_has_flag(s_spark, LV_OBJ_FLAG_HIDDEN)) {
         ui_chart_history(s_spark, s_spark_ser, g_ui.hist[0]);
-        float cpu = g_ui.have_stats ? g_ui.stats.cpu_load : -1;
-        lv_chart_set_series_color(s_spark, s_spark_ser, UI_HEX(ui_load_color(cpu, TK.metric[0])));
+        const ui_cv_meter_t *cpu = s_cv.n && s_cv.m[0].kind == UI_CV_CPU ? &s_cv.m[0] : NULL;
+        lv_chart_set_series_color(s_spark, s_spark_ser, UI_HEX(ui_tone_color(cpu ? cpu->tone : UI_CV_CALM, TK.metric[0])));
         lv_chart_refresh(s_spark);
     }
 }
@@ -642,16 +639,12 @@ static void agenda_refresh(void)
 {
     ui_pal_t p = s_tile[T_AGENDA].pal;
     int w = content_w(T_AGENDA);
-    int down = 0, first_down = -1, up = 0, failed = 0;
-    for (int i = 0; i < g_ui.n_sites; i++) {
-        if (g_ui.sites[i].state == UI_SITE_DOWN && down++ == 0) first_down = i;
-        up += g_ui.sites[i].state == UI_SITE_UP;
-        failed += g_ui.sites[i].state == UI_SITE_ERROR;
-    }
+    const ui_sites_t sites = ui_summary_sites(&g_ui);
+    const int down = sites.down, first_down = sites.first_down, up = sites.up, failed = sites.failed;
     char buf[64];
     if (g_ui.n_countdowns > 0) {
         const ui_countdown_t *e = ui_countdown_next();
-        int days = e->days;
+        int days = ui_countdown_left(e);
         set_text(s_ag_title, e->title);
         if (days == 0) {
             // Today: the word is the hero, in the largest size that fits.
@@ -788,10 +781,16 @@ static void transit_place(void)
 
 static void lights_refresh(void);
 
+// The chip acts on the light it showed when the finger went down, whatever the list does before it lifts.
+static void chip_down_cb(lv_event_t *e)
+{
+    ui_taps_hold((int)(intptr_t)lv_event_get_user_data(e));
+}
+
 static void chip_cb(lv_event_t *e)
 {
-    int i = (int)(intptr_t)lv_event_get_user_data(e);
-    if (i >= g_ui.n_lights) return;
+    int i = ui_taps_held((int)(intptr_t)lv_event_get_user_data(e));
+    if (i < 0 || i >= g_ui.n_lights) return;
     ui_light_t *l = &g_ui.lights[i];
     if (l->scene) {
         if (ui_tap(i)->state == TAP_SENT) return;  // just sent: a double tap runs it once
@@ -824,6 +823,7 @@ static void lights_build(lv_obj_t *t, ui_pal_t p)
         lv_obj_t *c = ui_box(t);
         lv_obj_set_style_radius(c, UI_R_CHIP, 0);
         lv_obj_add_flag(c, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(c, chip_down_cb, LV_EVENT_PRESSED, (void *)(intptr_t)i);
         lv_obj_add_event_cb(c, chip_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
         s_li_chip[i] = c;
         s_li_name[i] = ui_label(c, FT.label, p.fg, "");
@@ -850,7 +850,7 @@ static void lights_refresh(void)
 {
     ui_pal_t p = s_tile[T_LIGHTS].pal;
     char buf[48];
-    snprintf(buf, sizeof(buf), "%s · %d %s", "Lights", ui_lights_tally(g_ui.lights, g_ui.n_lights).on, "on");
+    ui_summary_lights_caption(&g_ui, buf, sizeof(buf));
     set_text(s_li_caption, buf);
     uint32_t ident = TK.id[UI_ID_LIGHTS];
     for (int i = 0; i < HOME_LIGHTS; i++) {
@@ -1111,7 +1111,7 @@ static void layout(void)
     want[T_CONNECT] = !online;
     want[T_SYSTEM] = online && g_ui.set.on[SET_HOME_LOAD] &&
                      (g_ui.caps & (CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU));
-    want[T_CLAUDE] = online && ui_tab_available(UI_TAB_CLAUDE) && ui_claude_waiting(true) >= 0;
+    want[T_CLAUDE] = ui_summary_agents_tile() >= 0;
     want[T_AGENDA] = ui_tab_available(UI_TAB_AGENDA) && (g_ui.n_countdowns > 0 || g_ui.n_sites > 0);
     want[T_TRANSIT] = transit_has();
     want[T_LIGHTS] = ui_tab_available(UI_TAB_LIGHTS) && g_ui.n_lights > 0;
@@ -1225,7 +1225,7 @@ static void home_event(int ev)
         break;
     case UI_EV_CLAUDE: {
         // The tile comes and goes with a waiting session; otherwise only its texts change.
-        bool want = g_ui.online && ui_tab_available(UI_TAB_CLAUDE) && ui_claude_waiting(true) >= 0;
+        bool want = ui_summary_agents_tile() >= 0;
         if (want != s_tile[T_CLAUDE].on) refresh_all();
         else {
             claude_refresh();

@@ -17,22 +17,12 @@
 #include <stdint.h>
 
 #include "settings.h"
+#include "ui_pending.h"
 #include "ui_types.h"
 
 #define UI_TITLE_LEN 96  // a track's title or artist; the companion's board_slots::MEDIA_TEXT is 95
 #define UI_LYRIC_LEN 160  // one lyric line (the parser keeps up to HUB_LYRIC_TEXT_LEN bytes)
 #define UI_CHART_POINTS 60  // samples kept for the System charts and Home's sparkline
-
-// Who holds Standby off (g_ui.hold_ambient): System's performance mode, set-up, the self-test.
-enum { UI_HOLD_PERF = 1, UI_HOLD_SETUP = 2, UI_HOLD_SELFTEST = 4 };
-
-// Shuffle or repeat: what is shown (what was asked for while `pending`), and what the player last
-// said. -1: the player doesn't offer it.
-typedef struct {
-    int8_t shown, reported;
-    bool pending;
-    uint32_t tick;  // when it was asked for
-} ui_media_mode_t;
 
 typedef struct {
     settings_t set;
@@ -57,16 +47,15 @@ typedef struct {
         uint32_t accent;
         bool can_seek, can_volume;
         int volume;           // 0-100, -1 = unknown
-        // A seek / volume change asked for here and not yet seen in a `media` message: the
-        // board shows what was asked for (marked pending) until the companion agrees or
-        // UI_SEEK_PENDING_MS / UI_VOL_PENDING_MS pass, then takes the companion's word.
-        bool seek_pending, vol_pending;
-        int vol_target;
-        uint32_t seek_tick, vol_tick;
-        // What the companion last said, to fall back on if a request never shows up.
-        int reported_pos, reported_vol;
+        // A seek / volume / shuffle / repeat change asked for here and not yet seen in a `media`
+        // message: the board shows what was asked for (marked pending, ui_pending.h) until the
+        // companion agrees or UI_*_PENDING_MS pass, then takes the companion's word. `seek` holds
+        // the position asked for (pos_s moves on with the track); `volume` follows `vol.shown`; shuffle /
+        // repeat are 0 / 1, UI_REPEAT_*, -1 not offered.
+        ui_pending_t seek, vol, shuffle, repeat;
+        // The position the companion last said and when, to fall back on if a seek never shows up.
+        int reported_pos;
         uint32_t reported_tick;
-        ui_media_mode_t shuffle, repeat;  // 0 / 1, UI_REPEAT_*; -1 not offered
     } media;
     // Synced lyrics of the current track. `active`: a non-empty line has come for this track, so
     // the Music page makes room for them; it stays set through instrumental gaps.
@@ -108,9 +97,6 @@ typedef struct {
         int pct;        // 0-100
         bool charging;
     } power;
-    // Something full-screen is up: no Standby (nor screen-off) on idle. One UI_HOLD_* bit per
-    // owner, each setting and clearing only its own (set-up can close over the self-test).
-    uint8_t hold_ambient;
     // Do not disturb and focus sessions are the screen state's (ui_screen.h), held by ui.c.
 } ui_model_t;
 
@@ -176,7 +162,7 @@ uint32_t ui_model_forget_pc(void);
 // (days < 0) only when no other is known. NULL when there are none.
 const ui_countdown_t *ui_countdown_next(void);
 
-// How full the disk is, 0-100; -1 when its size or what is used is unknown.
+// How full the disk is, 0-100; -1 when its size or what is used is unknown (ui_computer_view.c).
 float ui_disk_pct(const ui_stats_t *s);
 
 // Music: a seek / volume change asked for on the board. Clamps the value and marks it pending;

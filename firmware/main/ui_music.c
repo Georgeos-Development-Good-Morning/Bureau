@@ -97,7 +97,7 @@ static void repeat_cb(lv_event_t *e) { (void)e; ui_media_repeat(); }
 static uint32_t page_bg(void);
 
 // One of them in its state: grey off, the accent and a dot on, between the two while pending.
-static void mode_paint(mode_btn_t *b, const ui_media_mode_t *m)
+static void mode_paint(mode_btn_t *b, const ui_pending_t *m)
 {
     uint32_t bg = page_bg(), c = m->shown > 0 ? ui_music_accent() : TK.text2;
     if (m->pending) c = ui_mix(c, bg, 55);
@@ -140,9 +140,9 @@ static void paint(void)
     ui_eq_color(&s_mini, acc);
     lv_obj_set_style_bg_color(s_bar, UI_HEX(ui_mix(ink(), bg, 14)), LV_PART_MAIN);
     // A seek still on its way: the bar's fill dimmed until the player confirms it.
-    lv_obj_set_style_bg_color(s_bar, UI_HEX(g_ui.media.seek_pending ? ui_mix(acc, bg, 55) : acc), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s_bar, UI_HEX(g_ui.media.seek.pending ? ui_mix(acc, bg, 55) : acc), LV_PART_INDICATOR);
     lv_obj_set_style_bg_color(s_vol, UI_HEX(ui_mix(ink(), bg, 14)), LV_PART_MAIN);
-    lv_obj_set_style_bg_color(s_vol, UI_HEX(g_ui.media.vol_pending ? ui_mix(acc, bg, 55) : acc), LV_PART_INDICATOR);
+    lv_obj_set_style_bg_color(s_vol, UI_HEX(g_ui.media.vol.pending ? ui_mix(acc, bg, 55) : acc), LV_PART_INDICATOR);
     uint32_t skip = ui_mix(ink(), bg, 9), skip_pr = ui_mix(ink(), bg, 20);
     ui_btn_colors(s_prev, skip, TK.text, skip_pr);
     ui_btn_colors(s_next, skip, TK.text, skip_pr);
@@ -273,7 +273,7 @@ static void times_show(int pos, int dur, bool dragging)
     // Dragging: the time it would jump to, bigger and in the accent. Pending: dimmed.
     lv_obj_set_style_text_font(s_elapsed, dragging ? FT.heading : FT.caption, 0);
     ui_text_color(s_elapsed, dragging                   ? ui_music_accent()
-                             : g_ui.media.seek_pending ? TK.text3
+                             : g_ui.media.seek.pending ? TK.text3
                                                        : TK.text2);
 }
 
@@ -295,7 +295,7 @@ static void progress_refresh(void)
     if (pos > dur) pos = dur;
     times_show(pos, dur, false);
     lv_slider_set_value(s_bar, (int)(1000LL * pos / dur), LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(s_bar, UI_HEX(g_ui.media.seek_pending ? ui_mix(ui_music_accent(), page_bg(), 55)
+    lv_obj_set_style_bg_color(s_bar, UI_HEX(g_ui.media.seek.pending ? ui_mix(ui_music_accent(), page_bg(), 55)
                                                                     : ui_music_accent()),
                               LV_PART_INDICATOR);
 }
@@ -328,7 +328,7 @@ static void vol_text(int v)
         char buf[12];
         snprintf(buf, sizeof(buf), "%d", v);
         set_text(s_vol_text, buf);
-        ui_text_color(s_vol_text, s_vol_drag ? ui_music_accent() : g_ui.media.vol_pending ? TK.text3 : TK.text2);
+        ui_text_color(s_vol_text, s_vol_drag ? ui_music_accent() : g_ui.media.vol.pending ? TK.text3 : TK.text2);
     }
     set_text(s_vol_icon, v == 0 ? LV_SYMBOL_MUTE : v > 0 && v < 50 ? LV_SYMBOL_VOLUME_MID : LV_SYMBOL_VOLUME_MAX);
 }
@@ -342,7 +342,7 @@ static void volume_refresh(void)
     knob_show(s_vol, can);
     if (s_vol_drag) return;
     lv_slider_set_value(s_vol, g_ui.media.volume > 0 ? g_ui.media.volume : 0, LV_ANIM_OFF);
-    lv_obj_set_style_bg_color(s_vol, UI_HEX(g_ui.media.vol_pending ? ui_mix(ui_music_accent(), page_bg(), 55)
+    lv_obj_set_style_bg_color(s_vol, UI_HEX(g_ui.media.vol.pending ? ui_mix(ui_music_accent(), page_bg(), 55)
                                                                    : ui_music_accent()),
                               LV_PART_INDICATOR);
     vol_text(g_ui.media.volume);

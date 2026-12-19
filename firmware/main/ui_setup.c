@@ -72,10 +72,10 @@ static lv_obj_t *frame(const char *title, int glyph, bool closes)
 {
     display_set_sensitive(s_mode == MODE_PAIR || (s_mode == MODE_WIFI && s_screen == UI_WIFI_PASSWORD));
     if (!s_root) {
-        s_root = ui_box(lv_layer_top());
+        ui_layer_going_up(UI_LAYER_SETUP);
+        s_root = ui_layer_box(UI_LAYER_SETUP);
         lv_obj_set_size(s_root, UI_SCREEN_W, UI_SCREEN_H);
         lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
-        g_ui.hold_ambient |= UI_HOLD_SETUP;
     }
     lv_obj_clean(s_root);
     s_list = s_status = s_ta = s_kb = s_eye = s_connect = s_add = NULL;
@@ -1002,7 +1002,6 @@ static void delete_root(void)
     display_set_sensitive(false);
     s_list = s_status = s_ta = s_kb = s_eye = s_connect = s_add = NULL;
     s_code_row = s_pair_bar = s_pair_left = s_pair_title = s_pair_text = s_pair_dot = s_pair_btn = NULL;
-    g_ui.hold_ambient &= (uint8_t)~UI_HOLD_SETUP;
 }
 
 void ui_setup_close(void)
@@ -1033,8 +1032,7 @@ void ui_setup_event(int ev)
     case UI_EV_TICK:
         if (s_mode == MODE_PAIR) pair_refresh();
         // A board nobody can sign in to: show the pairing code once Wi-Fi works.
-        if (!s_pair_offered && !s_root && net_connected() && pair_no_credentials() && !ui_ambient_active() &&
-            !ui_selftest_is_open()) {
+        if (!s_pair_offered && net_connected() && pair_no_credentials() && ui_layer_may_open(UI_LAYER_SETUP, UI_OPEN_OFFER)) {
             ui_setup_pair_open();
         }
         break;
@@ -1053,13 +1051,11 @@ void ui_setup_rebuilt(void)
     int m = s_reopen;
     s_reopen = MODE_NONE;
     if (m == MODE_WIFI) {
-        g_ui.hold_ambient |= UI_HOLD_SETUP;
         wifi_screen(s_screen == UI_WIFI_PASSWORD ? UI_WIFI_LIST : s_screen);
     } else if (m == MODE_PAIR) {
         s_pair_shown = -1;
         pair_build();
     } else if (m == MODE_SHOP) {
-        g_ui.hold_ambient |= UI_HOLD_SETUP;
         shop_build();  // what was typed is lost with a theme change; rare while typing
     }
 }
@@ -1098,8 +1094,7 @@ void ui_wifi_join_done(int result, const char *ssid)
 bool ui_wifi_offer_setup(void)
 {
     if (s_mode == MODE_WIFI) return true;  // someone opened it already: no need for an offer
-    if (s_root || ui_selftest_is_open()) return false;  // pairing, typing an item, the hardware test
-    ui_ambient_show(false);
+    if (!ui_layer_may_open(UI_LAYER_SETUP, UI_OPEN_URGENT)) return false;  // set-up or the test is up, or an update
     ui_setup_wifi_open(true);
     return true;
 }

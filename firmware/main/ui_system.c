@@ -6,7 +6,7 @@
 // Without a GPU (Macs) the disk takes the third gauge. Cards whose capability
 // is missing leave and the others take the room; with nothing for the bottom
 // row the gauges grow to the full height. Colours follow the load: a gauge
-// turns amber from UI_LOAD_WARN and red from UI_LOAD_HOT, its card warms up,
+// turns amber from UI_CV_WARN and red from UI_CV_HOT (the disk: UI_CV_DISK_*), its card warms up,
 // and the header says "Calm", "Busy" or "High load". Once the computer goes
 // away the last numbers stay, greyed, with "Last seen 4 min ago": never zeros.
 //
@@ -25,7 +25,7 @@
 #include "ui_age.h"
 #include "ui_internal.h"
 
-enum { K_NONE = -1, K_CPU, K_RAM, K_GPU, K_DISK };
+enum { K_NONE = UI_CV_NONE, K_CPU = UI_CV_CPU, K_RAM = UI_CV_RAM, K_GPU = UI_CV_GPU, K_DISK = UI_CV_DISK };
 #define SLOTS 3
 
 typedef struct {
@@ -77,12 +77,25 @@ static const char *kind_name(int k)
 
 static uint32_t kind_color(int k) { return TK.metric[k == K_DISK ? 2 : k < 0 ? 0 : k]; }
 
+// What the computer reads like (ui_computer_view.c), worked out again whenever the page refreshes:
+// the pages only paint it. K_* are its kinds.
+static ui_cv_t CV;
+static void cv_update(void) { ui_computer_view(&g_ui, lv_tick_get(), true, &CV); }
+
+static const ui_cv_meter_t *meter_of(int kind)
+{
+    static const ui_cv_meter_t none = {.kind = UI_CV_NONE, .pct = -1};
+    if (kind == K_DISK) return CV.disk.kind == UI_CV_NONE ? &none : &CV.disk;
+    for (int i = 0; i < CV.n; i++) {
+        if (CV.m[i].kind == kind) return &CV.m[i];
+    }
+    return &none;
+}
+
 // The kind of metric in each slot: CPU, RAM, then the GPU or (without one) the disk.
 static void slot_kinds(int kinds[SLOTS])
 {
-    kinds[0] = (g_ui.caps & CAP_STATS_CPU) ? K_CPU : K_NONE;
-    kinds[1] = (g_ui.caps & CAP_STATS_RAM) ? K_RAM : K_NONE;
-    kinds[2] = (g_ui.caps & CAP_STATS_GPU) ? K_GPU : (g_ui.caps & CAP_STATS_DISK) ? K_DISK : K_NONE;
+    for (int i = 0; i < SLOTS; i++) kinds[i] = i < CV.n ? CV.m[i].kind : K_NONE;
 }
 
 // Stats to draw: live, or the last ones greyed once the computer is gone. NULL = never had any.
@@ -92,73 +105,16 @@ static const ui_stats_t *stats(bool *stale)
     return g_ui.have_stats || g_ui.stats_ever ? &g_ui.stats : NULL;
 }
 
-static float disk_pct(const ui_stats_t *s) { return s ? ui_disk_pct(s) : -1; }
-
-// "541 GB free", "" when it can't be told.
-static void disk_free_text(const ui_stats_t *s, char *buf, int n)
-{
-    buf[0] = 0;
-    if (disk_pct(s) < 0) return;
-    float free_gb = s->disk_total_gb - s->disk_used_gb;
-    snprintf(buf, n, "%d GB free", (int)(free_gb < 0 ? 0 : free_gb + 0.5f));
-}
-
-static float kind_pct(int k, const ui_stats_t *s)
-{
-    if (!s) return -1;
-    switch (k) {
-    case K_CPU: return s->cpu_load;
-    case K_RAM: return s->ram_pct;
-    case K_GPU: return s->gpu_load;
-    case K_DISK: return disk_pct(s);
-    default: return -1;
-    }
-}
-
 static float kind_temp(int k, const ui_stats_t *s)
 {
     if (!s) return -1;
     return k == K_CPU ? s->cpu_temp : k == K_GPU ? s->gpu_temp : -1;
 }
 
-static int clamp_pct(float p) { return p < 0 ? -1 : p > 100 ? 100 : (int)(p + 0.5f); }
-
-// The last minute's average of a load history ("avg 31 %"), -1 without samples.
-static int hist_avg(const uint8_t *h)
+// What goes under a gauge's number: "avg 31 %", "14.2 / 32 GB", "541 / 1,863 GB".
+static void kind_sub(int k, char *buf, int n)
 {
-    int sum = 0, n = 0;
-    for (int i = 0; i < UI_CHART_POINTS; i++) {
-        if (h[i] != 255) {
-            sum += h[i];
-            n++;
-        }
-    }
-    return n ? (sum + n / 2) / n : -1;
-}
-
-// "14.2 / 32 GB", "avg 31 %"... what goes under a gauge's number. A dash for the part that is
-// unknown ("— / 32 GB").
-static void memory_text(int used_mb, int total_mb, char *buf, int n)
-{
-    if (used_mb < 0) snprintf(buf, n, "%s / %d GB", UI_DASH, (total_mb + 512) / 1024);
-    else snprintf(buf, n, "%.1f / %d GB", used_mb / 1024.0f, (total_mb + 512) / 1024);
-}
-
-static void kind_sub(int k, const ui_stats_t *s, char *buf, int n)
-{
-    buf[0] = 0;
-    if (!s) return;
-    if (k == K_CPU) {
-        int avg = hist_avg(g_ui.hist[0]);
-        if (avg >= 0) snprintf(buf, n, "avg %d %%", avg);
-    } else if (k == K_RAM && s->ram_total_mb > 0) {
-        memory_text(s->ram_used_mb, s->ram_total_mb, buf, n);
-    } else if (k == K_GPU && s->vram_total_mb > 0) {
-        memory_text(s->vram_used_mb, s->vram_total_mb, buf, n);
-    } else if (k == K_DISK && s->disk_total_gb > 0) {
-        if (s->disk_used_gb < 0) snprintf(buf, n, "%s / %d GB", UI_DASH, (int)(s->disk_total_gb + 0.5f));
-        else snprintf(buf, n, "%d / %d GB", (int)(s->disk_used_gb + 0.5f), (int)(s->disk_total_gb + 0.5f));
-    }
+    snprintf(buf, n, "%s", meter_of(k)->sub);
 }
 
 // The Internet view is up: chosen, or all there is to show.
@@ -171,38 +127,15 @@ static void temp_text(float c, char *buf, int n)
     else snprintf(buf, n, "%d%s", ui_degrees(c), ui_temp_unit());
 }
 
-// The load colour of the busiest metric decides the page's mood.
-static int mood(const ui_stats_t *s)
-{
-    float top = -1;
-    if (s && (g_ui.caps & CAP_STATS_CPU)) top = s->cpu_load;
-    if (s && (g_ui.caps & CAP_STATS_GPU) && s->gpu_load > top) top = s->gpu_load;
-    if (s && (g_ui.caps & CAP_STATS_RAM) && s->ram_pct >= UI_LOAD_HOT && s->ram_pct > top) top = s->ram_pct;
-    bool hot_part = s && (s->cpu_temp >= 90 || s->gpu_temp >= 90);
-    if (top >= UI_LOAD_HOT || hot_part) return 2;
-    return top >= UI_LOAD_WARN ? 1 : 0;
-}
+// A meter's tone as a colour: the kind's own while calm, amber, red.
+static uint32_t tone_color(int tone, uint32_t normal) { return ui_tone_color(tone, normal); }
 
-// Header pill: the mood, "Last seen 4 min ago" or "Waiting for the computer".
+// Header pill: the mood, "Last seen 4 min ago" or "Waiting for the computer" (ui_computer_view.c).
 static void pill_text(char *buf, int n, uint32_t *color)
 {
-    bool stale;
-    const ui_stats_t *s = stats(&stale);
-    if (!s) {
-        snprintf(buf, n, "%s", "Waiting for the computer");
-        *color = TK.warn;
-    } else if (stale) {
-        int min = ui_age_s(lv_tick_get(), g_ui.stats_tick) / 60;
-        if (min < 1) snprintf(buf, n, "%s", "Last seen just now");
-        else if (min < 60) snprintf(buf, n, "Last seen %d min ago", min);
-        else snprintf(buf, n, "Last seen %d h ago", min / 60);
-        *color = TK.stale;
-    } else {
-        static const char *const EN[3] = {"Calm", "Busy", "High load"};
-        int m = mood(s);
-        snprintf(buf, n, "%s", EN[m]);
-        *color = m == 2 ? TK.hot : m == 1 ? TK.warn : TK.ok;
-    }
+    snprintf(buf, n, "%s", CV.pill);
+    *color = CV.state == UI_CV_WAITING ? TK.warn : CV.state == UI_CV_STALE ? TK.stale
+             : CV.mood == 2 ? TK.hot : CV.mood == 1 ? TK.warn : TK.ok;
 }
 
 static void set_text(lv_obj_t *l, const char *s)
@@ -265,15 +198,16 @@ static void gauge_show(void *obj, int32_t v)
 static void gauge_refresh(gauge_t *g, const ui_stats_t *s, bool stale)
 {
     if (g->kind == K_NONE) return;
-    int pct = clamp_pct(kind_pct(g->kind, s));
+    const ui_cv_meter_t *mt = meter_of(g->kind);
+    int pct = mt->pct;
     uint32_t base = kind_color(g->kind);
-    uint32_t c = stale ? TK.stale : ui_load_color(pct, base);
+    uint32_t c = stale ? TK.stale : tone_color(mt->tone, base);
     char buf[40];
 
     // Card warms up under load.
     uint32_t card = TK.surface;
-    if (!stale && g->kind != K_DISK && pct >= UI_LOAD_HOT) card = ui_mix(TK.hot, TK.surface, TK.dark ? 10 : 7);
-    else if (!stale && g->kind != K_DISK && pct >= UI_LOAD_WARN) card = ui_mix(TK.warn, TK.surface, TK.dark ? 7 : 6);
+    if (!stale && mt->tone == UI_CV_HOTTONE) card = ui_mix(TK.hot, TK.surface, TK.dark ? 10 : 7);
+    else if (!stale && mt->tone == UI_CV_WARM) card = ui_mix(TK.warn, TK.surface, TK.dark ? 7 : 6);
     ui_bg(g->card, card);
     ui_bg(g->dot, stale ? TK.stale : base);
 
@@ -297,7 +231,7 @@ static void gauge_refresh(gauge_t *g, const ui_stats_t *s, bool stale)
         ui_arc_set(g->arc, 0);
         gauge_value_place(g);
     } else {
-        ui_text_color(g->value, stale ? TK.text3 : pct >= UI_LOAD_WARN && g->kind != K_DISK ? c : TK.text);
+        ui_text_color(g->value, stale ? TK.text3 : mt->tone != UI_CV_CALM ? c : TK.text);
         ui_text_color(g->unit, stale ? TK.text3 : TK.text2);
         int from = g->shown < 0 ? 0 : g->shown;
         if (from == pct || !ANIM || !s_shown) {
@@ -313,7 +247,7 @@ static void gauge_refresh(gauge_t *g, const ui_stats_t *s, bool stale)
             lv_anim_start(&a);
         }
     }
-    kind_sub(g->kind, s, buf, sizeof(buf));
+    kind_sub(g->kind, buf, sizeof(buf));
     set_text(g->sub, buf);
     ui_text_color(g->sub, stale ? TK.text3 : TK.text2);
 
@@ -326,8 +260,7 @@ static void gauge_refresh(gauge_t *g, const ui_stats_t *s, bool stale)
         lv_chart_set_series_color(g->spark, g->ser, UI_HEX(stale ? TK.stale : c));
         lv_chart_refresh(g->spark);
     } else {
-        disk_free_text(s, buf, sizeof(buf));
-        set_text(g->foot, buf);
+        set_text(g->foot, CV.disk_free);
         ui_text_color(g->foot, stale ? TK.text3 : TK.text);
     }
 }
@@ -438,35 +371,24 @@ static void net_refresh(const ui_stats_t *s, bool stale)
     lv_chart_refresh(s_net_chart);
 }
 
-static void disk_refresh(const ui_stats_t *s, bool stale)
+static void disk_refresh(bool stale)
 {
-    const char *gb = "GB";
     char buf[40];
-    float pct = disk_pct(s);
-    if (pct < 0) {
-        if (s && s->disk_total_gb > 0) {  // only the used part is unknown
-            char total[16];
-            ui_thousands((int)(s->disk_total_gb + 0.5f), total, sizeof(total));
-            snprintf(buf, sizeof(buf), "%s / %s %s", UI_DASH, total, gb);
-        }
-        ui_value_text(s_disk_used, s && s->disk_total_gb > 0 ? buf : NULL, stale ? TK.text3 : TK.text);
+    int pct = CV.disk.pct;
+    if (pct < 0) {  // only the used part is unknown, or all of it
+        ui_value_text(s_disk_used, CV.disk_used[0] ? CV.disk_used : NULL, stale ? TK.text3 : TK.text);
         set_text(s_disk_pct, "");
         set_text(s_disk_free, "");
         lv_bar_set_value(s_disk_bar, 0, LV_ANIM_OFF);
         return;
     }
-    snprintf(buf, sizeof(buf), "%d %%", clamp_pct(pct));
+    snprintf(buf, sizeof(buf), "%d %%", pct);
     set_text(s_disk_pct, buf);
-    char used[16], total[16];
-    ui_thousands((int)(s->disk_used_gb + 0.5f), used, sizeof(used));
-    ui_thousands((int)(s->disk_total_gb + 0.5f), total, sizeof(total));
-    snprintf(buf, sizeof(buf), "%s / %s %s", used, total, gb);
-    ui_value_text(s_disk_used, buf, stale ? TK.text3 : TK.text);
-    disk_free_text(s, buf, sizeof(buf));
-    set_text(s_disk_free, buf);
-    uint32_t c = stale ? TK.stale : pct >= 95 ? TK.hot : pct >= 85 ? TK.warn : TK.id[UI_ID_SYSTEM];
+    ui_value_text(s_disk_used, CV.disk_used, stale ? TK.text3 : TK.text);
+    set_text(s_disk_free, CV.disk_free);
+    uint32_t c = stale ? TK.stale : tone_color(CV.disk.tone, TK.id[UI_ID_SYSTEM]);
     lv_obj_set_style_bg_color(s_disk_bar, UI_HEX(c), LV_PART_INDICATOR);
-    lv_bar_set_value(s_disk_bar, clamp_pct(pct), LV_ANIM_OFF);
+    lv_bar_set_value(s_disk_bar, pct, LV_ANIM_OFF);
 }
 
 static lv_obj_t *net_build(lv_obj_t *row)
@@ -517,6 +439,7 @@ static lv_obj_t *disk_build(lv_obj_t *row)
 
 static void layout_refresh(void)
 {
+    cv_update();
     int kinds[SLOTS];
     slot_kinds(kinds);
     int n = 0;
@@ -582,13 +505,14 @@ static void refresh(void)
         return;
     }
     s_dirty = false;
+    cv_update();
     bool stale;
     const ui_stats_t *s = stats(&stale);
     // The first stats arrived, or the computer came or went before any did.
     if ((s == NULL) != s_none || stale == s_live || (s_none && g_ui.online != s_none_online)) layout_refresh();
     for (int i = 0; i < SLOTS; i++) gauge_refresh(&s_g[i], s, stale);
     net_refresh(s, stale);
-    disk_refresh(s, stale);
+    disk_refresh(stale);
     char buf[48];
     uint32_t c;
     pill_text(buf, sizeof(buf), &c);
@@ -658,9 +582,9 @@ static void perf_col_make(perf_col_t *c, lv_obj_t *parent, int kind, int x, int 
 
 static void perf_col_refresh(perf_col_t *c, const ui_stats_t *s, bool stale)
 {
-    int pct = clamp_pct(kind_pct(c->kind, s));
-    uint32_t col = stale ? TK.stale : ui_load_color(pct, kind_color(c->kind));
-    if (c->kind == K_DISK) col = stale ? TK.stale : kind_color(c->kind);
+    const ui_cv_meter_t *mt = meter_of(c->kind);
+    int pct = mt->pct;
+    uint32_t col = stale ? TK.stale : tone_color(mt->tone, kind_color(c->kind));
     char buf[40];
     if (pct < 0) {
         ui_value_text(c->value, NULL, TK.text);
@@ -668,7 +592,7 @@ static void perf_col_refresh(perf_col_t *c, const ui_stats_t *s, bool stale)
         lv_bar_set_value(c->bar, 0, LV_ANIM_OFF);
     } else {
         lv_label_set_text_fmt(c->value, "%d", pct);
-        ui_text_color(c->value, stale ? TK.text3 : pct >= UI_LOAD_WARN && c->kind != K_DISK ? col : TK.text);
+        ui_text_color(c->value, stale ? TK.text3 : mt->tone != UI_CV_CALM ? col : TK.text);
         ui_show(c->unit, true);
         lv_obj_align_to(c->unit, c->value, LV_ALIGN_OUT_RIGHT_BOTTOM, 4, -(FT.display->base_line - FT.metric->base_line));
         lv_bar_set_value(c->bar, pct, LV_ANIM_OFF);
@@ -681,11 +605,10 @@ static void perf_col_refresh(perf_col_t *c, const ui_stats_t *s, bool stale)
         set_text(c->temp, buf);
         ui_text_color(c->temp, stale ? TK.text3 : t >= 80 ? ui_temp_color(t) : TK.text);
     }
-    kind_sub(c->kind, s, buf, sizeof(buf));
+    kind_sub(c->kind, buf, sizeof(buf));
     set_text(c->sub, buf);
     if (c->extra) {
-        disk_free_text(s, buf, sizeof(buf));
-        set_text(c->extra, buf);
+        set_text(c->extra, CV.disk_free);
         ui_text_color(c->extra, stale ? TK.text3 : TK.text);
     }
     if (c->spark) {
@@ -698,6 +621,7 @@ static void perf_col_refresh(perf_col_t *c, const ui_stats_t *s, bool stale)
 static void perf_refresh(void)
 {
     if (!P.root) return;
+    cv_update();
     bool stale;
     const ui_stats_t *s = stats(&stale);
     for (int i = 0; i < SLOTS; i++) {
@@ -722,7 +646,7 @@ static void perf_refresh(void)
             ui_value_text(P.cell_val[k], buf, stale ? TK.text3 : TK.text);
         }
         if (P.cell[2]) {
-            int p = clamp_pct(disk_pct(s));
+            int p = CV.disk.pct;
             if (p >= 0) snprintf(buf, sizeof(buf), "%d %%", p);
             ui_value_text(P.cell_val[2], p >= 0 ? buf : NULL, stale ? TK.text3 : TK.text);
         }
@@ -756,6 +680,7 @@ static void perf_open_cb(lv_event_t *e)
 {
     (void)e;
     if (P.root) return;
+    cv_update();
     memset(&P, 0, sizeof(P));
     lv_obj_t *r = ui_box(s_root);
     P.root = r;
@@ -763,7 +688,7 @@ static void perf_open_cb(lv_event_t *e)
     lv_obj_set_style_bg_color(r, UI_HEX(TK.bg), 0);
     lv_obj_set_style_bg_opa(r, LV_OPA_COVER, 0);
     lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath takes a tap
-    g_ui.hold_ambient |= UI_HOLD_PERF;
+    ui_layer_perf(true);
 
     // Top bar: name and mood on the left, the time and a close button on the right.
     lv_obj_t *ic = ui_icon(r, UI_GLYPH_BOLT, 26, TK.id[UI_ID_SYSTEM]);
@@ -815,7 +740,7 @@ static void perf_close(void)
     if (!P.root) return;
     lv_obj_delete(P.root);
     memset(&P, 0, sizeof(P));
-    g_ui.hold_ambient &= (uint8_t)~UI_HOLD_PERF;
+    ui_layer_perf(false);
 }
 
 // ---- page -----------------------------------------------------------------------------------
@@ -869,11 +794,14 @@ static void event(int ev)
     case UI_EV_TICK:
         // Only the clock in performance mode and the "last seen" minutes move by themselves.
         perf_clock();
-        if (s_shown && !g_ui.have_stats && g_ui.stats_ever) {
+        if (!g_ui.have_stats && g_ui.stats_ever && (s_shown || P.root)) {
+            cv_update();
             char buf[48];
             uint32_t c;
             pill_text(buf, sizeof(buf), &c);
-            if (strcmp(lv_label_get_text(lv_obj_get_child(s_pill, 1)), buf) != 0) ui_pill_set(s_pill, c, buf);
+            // The page's pill and Performance's both age by themselves.
+            if (s_shown && strcmp(lv_label_get_text(lv_obj_get_child(s_pill, 1)), buf) != 0) ui_pill_set(s_pill, c, buf);
+            if (P.root && strcmp(lv_label_get_text(lv_obj_get_child(P.pill, 1)), buf) != 0) ui_pill_set(P.pill, c, buf);
         }
         ui_internet_event(ev);
         break;
@@ -892,7 +820,7 @@ static void event(int ev)
         s_shown = false;
         ui_internet_event(ev);
         for (int i = 0; i < SLOTS; i++) lv_anim_delete(s_g[i].value, gauge_show);
-        g_ui.hold_ambient &= (uint8_t)~UI_HOLD_PERF;
+        ui_layer_perf(false);
         memset(&P, 0, sizeof(P));  // the objects go with the screen
         break;
     default: break;

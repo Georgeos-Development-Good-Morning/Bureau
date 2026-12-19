@@ -460,6 +460,7 @@ void hub_parse_lyrics(const cJSON *data, ui_lyrics_t *l, char *line, char *next)
 void hub_parse_transit(const cJSON *data, ui_transit_t *t)
 {
     memset(t, 0, sizeof(*t));
+    t->age_s = int_or(data, "age_s", 0, 0, BIG);
     const cJSON *item;
     cJSON_ArrayForEach(item, cJSON_GetObjectItemCaseSensitive(data, "lines")) {
         if (t->n_lines >= UI_TRANSIT_LINES) break;
@@ -731,10 +732,12 @@ int hub_parse_countdowns(const cJSON *data, ui_countdown_t *events)
         ui_countdown_t *e = &events[n++];
         hub_utf8_copy(e->title, sizeof(e->title), title);
         e->days = int_or(item, "days", -1, -100000, 100000);   // missing: unknown (-1)
-        // "2026-12-15": only the month and day are shown.
+        // "2026-12-15": the month and day are shown; the year lets the board count the days itself.
         if (date && strlen(date) >= 10 && date[4] == '-' && date[7] == '-') {
             int month = two_digits(date + 5), day = two_digits(date + 8);
             if (month >= 1 && month <= 12 && day >= 1 && day <= 31) {
+                int hi = two_digits(date), lo = two_digits(date + 2);
+                e->year = hi >= 20 && lo >= 0 ? hi * 100 + lo : 0;
                 e->month = month;
                 e->day = day;
             }

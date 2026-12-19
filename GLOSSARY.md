@@ -94,12 +94,32 @@ The board's list of pages, where each page states when it is shown and where it 
 _Avoid_: tab list, router, navigation table
 
 **Pending**:
-Asked for on the board and not yet confirmed by the companion; shown as such, never as done.
+Asked for on the board and not yet confirmed by the companion; shown as such, never as done. The Music page's seek, volume, shuffle and repeat share one small rule (`ui_pending.c`): what was asked stays shown until the player reports a value near it, stops offering the control, or the wait is over; a refusal names the ask it answers by the value in its id, so an older ask refused late leaves a newer one alone.
 _Avoid_: optimistic, loading
 
+**Trial**:
+Firmware that is running but not kept yet: a new image the board booted and has not marked valid, so a restart before it does goes back to the old one (rollback). `welcome` and the `busy` refusal say so in `trial`, with the version in `firmware`, so the companion knows an update is still on probation. Ends when the image is marked valid (`ota_firmware_on_trial()`).
+_Avoid_: pending update, unconfirmed build, beta
+
 **Tap ledger**:
-The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Home and the Lights page only draw it. It sits beside the action ledger, which holds every other action.
+The model's record of the taps on lights the companion has not answered yet: settled when a `lights` message shows what was asked, refused by an `action_result`, timed out on its own. Entries are keyed by the light's id, not by its place in the list, so a list that changes under a finger (a light hidden, one added) moves the tap with its light; a card or chip acts on the id it showed when the finger went down (`ui_taps_hold`). Home and the Lights page only draw it. It sits beside the action ledger, which holds every other action.
 _Avoid_: request queue, pending flags
+
+**Computer view**:
+How the computer reads on the board, worked out from the `stats` message in the model and the time since it came: each meter's rounded percentage, tone (calm, warm from 80 %, hot from 92 %; the disk warms at 85 and 95), sub-line and mood, the disk apart from the others, the pill ("Last seen 9 min ago") and whether the numbers are live, stale or not there yet. Home's ring tile, the System page and Performance only paint it, so the same load reads the same everywhere. Pure, in `ui_computer_view.c`.
+_Avoid_: stats logic, load model
+
+**Weather view**:
+What the forecast says about today, worked out from the forecast, the board's clock and the units: today's entry (found by date, so after midnight it is the new day, and "—" when the forecast has none, never yesterday's), the hour that is "Now" (the latest entry not after the current hour), the next sun event, and every text (units, unknown conditions as "—"). Home's tile, Standby, the Weather page and "All apps" only paint it. Without a clock the first entry is today. Pure, in `ui_weather_view.c`.
+_Avoid_: forecast logic, weather model
+
+**Summary**:
+What an app says about itself in more than one place (Home's tile, "All apps", the status line, a page header): how many lights are on (only of those that can say; never "0 on" when none can), how many websites are down, whether Home has an agents tile. Answered once, in `ui_summary.c`, so the numbers cannot disagree.
+_Avoid_: counter, badge logic
+
+**Top layer**:
+The order of everything drawn over the pages (Standby, dialogs, set-up, "Needs you", the update progress, the "Allow?" question, toasts, the wake-up catcher), kept in one rule table (`ui_layers.c`: which may open over which, which closes which) and one registry that keeps their LVGL roots in that order (`ui_overlays.c`). A layer opens, is offered or refused, and stacks by the table, not by who opened last.
+_Avoid_: z-order, popup stack, overlay manager
 
 **Light view**:
 How a light reads on the board, worked out from the light in the model and its tap ledger entry: the line under its name and its tone, which control it gets (a brightness bar, a power button, On and Off, or a hint when it is away), whether it offers colours and scenes, and what a tap on it asks (a group is never toggled). The Lights page's cards, Home's light chips and the Edit sheet only paint it. Pure, in `ui_light_view.c`.
@@ -216,7 +236,7 @@ An integration's key or the GitHub token, found by the secrets module: its envir
 _Avoid_: credential (the board token's record), API key store, password
 
 **Pending save**:
-When something edited on the board is due in flash: a run of edits is one write, a failed write is tried again by itself (3 s at first, at most a minute apart), an edit made during a write is still to come. The settings and the shopping list each have one, and the pairing book one for an unpaired computer whose removal the flash refused; `ui_save_all()` writes all three before a restart. Pure, in `pending_save.c`; it holds neither the data nor a lock.
+When something edited on the board is due in flash: a run of edits is one write, a failed write is tried again by itself (3 s at first, at most a minute apart), an edit made during a write is still to come. The settings, the shopping list and the saved Wi-Fi networks each have one (the Wi-Fi list is written at once, and the net task retries a failure), and the pairing book one for an unpaired computer whose removal the flash refused; `ui_save_all()` writes all four before a restart and names the one that did not work. Pure, in `pending_save.c`; it holds neither the data nor a lock.
 _Avoid_: dirty flag, write-behind, autosave
 
 **Wi-Fi plan**:

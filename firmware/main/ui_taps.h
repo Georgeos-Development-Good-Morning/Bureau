@@ -8,8 +8,13 @@
 // the pending look on top of it. The pages only call this and draw; none of them keeps the
 // state, so a tap made on Home reads the same on the Lights page.
 //
+// An entry belongs to a light by its id, never by its place in g_ui.lights: it survives a reordered or
+// shortened list and is dropped only when its light is gone (the places in the calls below, and the bits
+// returned, are the light's place now). A card or chip acts on the light it showed when the finger went
+// down (ui_taps_hold), not on whoever has that place when the finger lifts.
+//
 // Hiding and showing (Edit on the Lights page) is a second, smaller ledger keyed by the entry's
-// index in g_ui.light_entries: ui_set_light_entries() settles it, the same refusals and timeout.
+// id: ui_set_light_entries() settles it, the same refusals and timeout.
 //
 // Wiring: ui_set_lights() settles, ui_action_result() refuses, ui_model_forget_pc() clears;
 // whoever owns a timer calls ui_taps_tick() a few times a second while ui_taps_busy().
@@ -74,6 +79,11 @@ uint8_t ui_taps_refuse(const ui_action_result_t *res);
 uint32_t ui_taps_refusals(void);
 // Time: pending entries time out, outcomes expire. Returns a bit per light that changed.
 uint8_t ui_taps_tick(void);
+// The finger went down on what shows light i (g_ui.lights[i], as the screen shows it now): holds that
+// light by its id. ui_taps_held() is where it is when the finger lifts: `fallback` when nothing was
+// held, -1 when the light is gone from the list since.
+void ui_taps_hold(int i);
+int ui_taps_held(int fallback);
 // The computer went away: nothing is pending any more.
 void ui_taps_clear(void);
 

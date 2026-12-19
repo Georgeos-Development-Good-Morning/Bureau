@@ -108,6 +108,11 @@ void hub_server_recv_deadline(int fd, int64_t deadline_us)
 }
 
 // ---- the session's transport seam (hub_session.h) -------------------------------------------
+bool hub_port_firmware_on_trial(void)
+{
+    return ota_firmware_on_trial();
+}
+
 uint32_t hub_port_now_ms(void)
 {
     return (uint32_t)(esp_timer_get_time() / 1000);

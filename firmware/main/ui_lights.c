@@ -284,9 +284,16 @@ bool ui_lights_explain(const ui_light_t *l)
     return true;
 }
 
+// A card, its buttons and a scene act on the light they showed when the finger went down: the list can
+// be reordered or shortened (a `lights` message) before it lifts, and the place then has another light.
+static void down_cb(lv_event_t *e)
+{
+    ui_taps_hold(*(int *)lv_event_get_user_data(e));
+}
+
 static void toggle_cb(lv_event_t *e)
 {
-    int i = ((card_t *)lv_event_get_user_data(e))->light;
+    int i = ui_taps_held(((card_t *)lv_event_get_user_data(e))->light);
     if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
     const ui_light_t *l = &g_ui.lights[i];
     ui_light_tap_t tap = ui_light_tap(l);
@@ -305,7 +312,7 @@ static void slider_text_set(card_t *c, int v, bool lit)
 static void slider_cb(lv_event_t *e)
 {
     card_t *c = lv_event_get_user_data(e);
-    int i = c->light;
+    int i = lv_event_get_code(e) == LV_EVENT_RELEASED ? ui_taps_held(c->light) : c->light;
     if (i < 0 || i >= g_ui.n_lights) return;
     int v = (int)lv_slider_get_value(c->slider);
     if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
@@ -323,7 +330,7 @@ static void slider_cb(lv_event_t *e)
 static void set_cb(lv_event_t *e)
 {
     card_t *c = lv_event_get_user_data(e);
-    int i = c->light;
+    int i = ui_taps_held(c->light);
     if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
     int on = lv_event_get_current_target(e) == c->set[1];
     request(i, TAP_SET, on, 0);
@@ -331,7 +338,7 @@ static void set_cb(lv_event_t *e)
 
 static void scene_cb(lv_event_t *e)
 {
-    int i = ((scene_t *)lv_event_get_user_data(e))->light;
+    int i = ui_taps_held(((scene_t *)lv_event_get_user_data(e))->light);
     if (was_swipe() || i < 0 || i >= g_ui.n_lights) return;
     request(i, TAP_RUN, -1, 0);
 }
@@ -494,7 +501,7 @@ static void sheet_open(int i)
 static void look_cb(lv_event_t *e)
 {
     card_t *c = lv_event_get_user_data(e);
-    int i = c->light;
+    int i = ui_taps_held(c->light);
     if (was_swipe() || i < 0 || i >= g_ui.n_lights || !look_ok(&g_ui.lights[i])) return;
     sheet_open(i);
 }
@@ -670,6 +677,7 @@ static lv_obj_t *fill_slider(lv_obj_t *parent, card_t *c)
     lv_obj_t *s = ui_fill_slider(parent, CTRL_H);
     lv_obj_add_event_cb(s, slider_cb, LV_EVENT_VALUE_CHANGED, c);
     lv_obj_add_event_cb(s, slider_cb, LV_EVENT_RELEASED, c);
+    lv_obj_add_event_cb(s, down_cb, LV_EVENT_PRESSED, &c->light);
     return s;
 }
 
@@ -692,6 +700,7 @@ static card_t *card_get(int k)
     c->card = ui_card(s_body);
     lv_obj_set_style_pad_all(c->card, CARD_PAD, 0);
     lv_obj_add_flag(c->card, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(c->card, down_cb, LV_EVENT_PRESSED, &c->light);
     lv_obj_add_event_cb(c->card, toggle_cb, LV_EVENT_CLICKED, c);
     // Glow rings behind the big bulb (tall cards, light on).
     c->halo2 = ui_rect(c->card, 0, 0, 10, 10, TK.surface, UI_R_FULL);
@@ -704,6 +713,7 @@ static card_t *card_get(int k)
     lv_obj_set_height(c->power, CTRL_H);
     lv_obj_set_style_radius(c->power, UI_R_CHIP, 0);
     lv_obj_add_flag(c->power, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(c->power, down_cb, LV_EVENT_PRESSED, &c->light);
     lv_obj_add_event_cb(c->power, toggle_cb, LV_EVENT_CLICKED, c);
     lv_obj_t *row = ui_hbox(c->power, UI_SP_S);
     lv_obj_center(row);
@@ -714,6 +724,7 @@ static card_t *card_get(int k)
         lv_obj_set_height(c->set[k], CTRL_H);
         lv_obj_set_style_radius(c->set[k], UI_R_CHIP, 0);
         lv_obj_add_flag(c->set[k], LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_add_event_cb(c->set[k], down_cb, LV_EVENT_PRESSED, &c->light);
         lv_obj_add_event_cb(c->set[k], set_cb, LV_EVENT_CLICKED, c);
         lv_obj_center(ui_label(c->set[k], FT.heading, TK.text, k ? "On" : "Off"));
         ui_show(c->set[k], false);
@@ -723,6 +734,7 @@ static card_t *card_get(int k)
     lv_obj_set_size(c->look, CTRL_H, CTRL_H);
     lv_obj_set_style_radius(c->look, UI_R_FULL, 0);
     lv_obj_add_flag(c->look, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(c->look, down_cb, LV_EVENT_PRESSED, &c->light);
     lv_obj_add_event_cb(c->look, look_cb, LV_EVENT_CLICKED, c);
     c->look_dot = ui_dot(c->look, 28, TK.surface);
     lv_obj_set_style_border_width(c->look_dot, 2, 0);
@@ -753,6 +765,7 @@ static scene_t *scene_get(int k)
     lv_obj_set_style_radius(s->btn, UI_R_FULL, 0);
     lv_obj_set_style_pad_hor(s->btn, UI_SP_L, 0);
     lv_obj_add_flag(s->btn, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(s->btn, down_cb, LV_EVENT_PRESSED, &s->light);
     lv_obj_add_event_cb(s->btn, scene_cb, LV_EVENT_CLICKED, s);
     lv_obj_set_flex_flow(s->btn, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(s->btn, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);

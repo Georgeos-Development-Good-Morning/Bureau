@@ -203,3 +203,38 @@ const char *ui_reason_text(const char *error)
     // The standard reasons in PROTOCOL.md ("action_result") are already readable English.
     return error ? error : "";
 }
+
+// Days since 1970-01-01 of a civil date (proleptic Gregorian, Howard Hinnant's algorithm).
+static long days_from_civil(int y, int m, int d)
+{
+    y -= m <= 2;
+    long era = (y >= 0 ? y : y - 399) / 400;
+    long yoe = y - era * 400;
+    long doy = (153L * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    long doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;
+}
+
+int ui_countdown_days(const ui_countdown_t *e, const struct tm *now)
+{
+    if (!now || now->tm_year < 120 || e->year < 2000 || e->month < 1 || e->month > 12 || e->day < 1 || e->day > 31)
+        return e->days;
+    long d = days_from_civil(e->year, e->month, e->day) - days_from_civil(now->tm_year + 1900, now->tm_mon + 1, now->tm_mday);
+    return d < 0 || d > 100000 ? -1 : (int)d;
+}
+
+int ui_countdown_left(const ui_countdown_t *e)
+{
+    time_t t = time(NULL);
+    struct tm tm;
+    localtime_r(&t, &tm);
+    return ui_countdown_days(e, &tm);
+}
+
+void ui_countdown_words(int days, char *buf, int n)
+{
+    if (days < 0) snprintf(buf, n, "%s", "\xE2\x80\x94");  // UI_DASH
+    else if (days == 0) snprintf(buf, n, "%s", "Today");
+    else if (days == 1) snprintf(buf, n, "%s", "Tomorrow");
+    else snprintf(buf, n, "In %d days", days);
+}
