@@ -81,7 +81,12 @@ pub async fn find(get: &Web, repo: &str, token: &str, board_version: Option<&str
 }
 
 /// How an available version gets onto the board.
-const INSTALL_HINT: &str = "not installed: download bureau.bin from the release, then run `bureau update <bureau.bin>` (the board asks you first)";
+fn install_hint() -> String {
+    format!(
+        "not installed: download bureau.bin from the release, then run `{} <bureau.bin>` (the board asks you first)",
+        crate::command::run("update")
+    )
+}
 
 /// What `bureau check-update` prints, and its exit code (1 only when the check failed).
 pub fn report(
@@ -99,7 +104,7 @@ pub fn report(
     lines.push(out.message.clone());
     if out.kind == Kind::Available {
         // Never `bureau update` with a made-up path: the person downloads the file themselves.
-        lines.push(INSTALL_HINT.into());
+        lines.push(install_hint());
     }
     (lines, i32::from(out.kind == Kind::Failed))
 }
@@ -192,7 +197,7 @@ mod tests {
                 "releases from o/r",
                 "board runs 0.3.17 (its last report to the companion)",
                 "v0.3.18 is available (the board runs 0.3.17)",
-                INSTALL_HINT,
+                install_hint().as_str(),
             ]
         );
         assert_eq!(code, 0);

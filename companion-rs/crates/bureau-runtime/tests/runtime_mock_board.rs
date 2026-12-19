@@ -262,7 +262,7 @@ async fn a_lock_held_by_another_companion_is_already_running_and_nothing_starts(
     assert_eq!(stopped(&running).await, Stopped::AlreadyRunning);
     assert_eq!(
         Stopped::AlreadyRunning.to_string(),
-        bureau_core::lock::ALREADY_RUNNING
+        bureau_core::lock::already_running()
     );
     mock.drain(Duration::from_millis(500));
     assert!(

@@ -60,7 +60,7 @@ fn pause_ends_the_real_companions_threads_and_resume_brings_them_back() {
     // SAFETY: the only test in this binary; nothing else reads or writes the environment now.
     unsafe { std::env::set_var("BUREAU_TOKEN", "test-token") };
     let dir = tempfile::tempdir().unwrap();
-    let companion = Companion::new(dir.path(), real_runner(), |_| {});
+    let companion = Companion::new(dir.path(), real_runner(), |_, _| {});
     let lock_free = || {
         InstanceLock::acquire(&dir.path().join(LOCK_NAME))
             .unwrap()

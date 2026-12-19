@@ -6,6 +6,13 @@ expression: "status(input(dir.path(), RunState::Paused, live))"
   "version": "0.3.0",
   "state": "paused",
   "detail": "",
+  "standing": {
+    "label": "Paused",
+    "severity": "idle",
+    "sentence": "Paused. Nothing is sent until you resume. The board keeps its own clock, weather and list.",
+    "todo": null
+  },
+  "command": "bureau",
   "paired": true,
   "board_host": "bureau.local",
   "board_firmware": null,

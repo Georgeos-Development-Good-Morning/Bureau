@@ -8,6 +8,7 @@ pub mod board_slots;
 pub mod boardhttp;
 pub mod claude;
 pub mod claude_tracker;
+pub mod command;
 pub mod companion_update;
 pub mod config;
 pub mod config_view;
@@ -39,6 +40,7 @@ pub mod selfupdate;
 pub mod session;
 pub mod settings;
 pub mod shortcuts;
+pub mod standing;
 pub mod status;
 pub mod telemetry;
 #[cfg(any(test, feature = "testing"))]

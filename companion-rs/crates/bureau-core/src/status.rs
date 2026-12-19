@@ -11,6 +11,7 @@ use std::path::Path;
 use serde::Serialize;
 
 use crate::board_info;
+use crate::standing::{Standing, feed_label};
 use crate::telemetry::Snapshot;
 use crate::text::printable;
 
@@ -57,6 +58,8 @@ impl UpdateView {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct FeedView {
     pub name: String,
+    /// What the Status page calls it.
+    pub label: String,
     /// Seconds since it last read something; None until it has.
     pub last_ok_age_s: Option<u64>,
     /// Why it is in trouble now, if it is.
@@ -89,6 +92,10 @@ pub struct StatusView {
     pub state: RunState,
     /// Why it is blocked or stopped; empty otherwise.
     pub detail: String,
+    /// How it is doing, in words: the label, the sentence and what to do about it.
+    pub standing: Standing,
+    /// The command line program as a text must call it (`bureau-cli` when installed).
+    pub command: String,
     /// A board token and its certificate are saved (not what they are).
     pub paired: bool,
     pub board_host: String,
@@ -109,6 +116,7 @@ pub struct StatusInput<'a> {
     pub version: &'a str,
     pub state: RunState,
     pub detail: &'a str,
+    pub standing: Standing,
     pub paired: bool,
     pub board_host: &'a str,
     pub dir: &'a Path,
@@ -152,6 +160,8 @@ pub fn status(i: StatusInput<'_>) -> StatusView {
         version: printable(i.version, 32),
         state: i.state,
         detail: printable(i.detail, 200),
+        standing: i.standing,
+        command: crate::command::name().to_string(),
         paired: i.paired,
         board_host: printable(i.board_host, 253),
         board_firmware: firmware,
@@ -162,6 +172,7 @@ pub fn status(i: StatusInput<'_>) -> StatusView {
             .feeds
             .into_iter()
             .map(|f| FeedView {
+                label: feed_label(&f.name),
                 name: f.name,
                 last_ok_age_s: f.last_ok_age_s,
                 error: f.error,
@@ -241,6 +252,7 @@ mod tests {
             version: "0.3.0",
             state: RunState::Running,
             detail: "",
+            standing: Standing::starting(),
             paired: true,
             board_host: "192.168.1.27",
             dir,

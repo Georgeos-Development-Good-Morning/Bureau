@@ -237,7 +237,10 @@ pub struct BoardCredential {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CredentialError {
-    #[error("the saved board credential is malformed; run `bureau pair` again")]
+    #[error(
+        "the saved board credential is malformed; run `{}` again",
+        crate::command::run("pair")
+    )]
     Malformed,
 }
 

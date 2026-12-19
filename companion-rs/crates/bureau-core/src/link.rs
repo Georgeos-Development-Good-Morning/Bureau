@@ -22,6 +22,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use rustls::pki_types::CertificateDer;
 
 use crate::boardhttp::BoardHttp;
+use crate::command;
 use crate::config::BoardConfig;
 use crate::credentials::{self, Credentials, LoadError};
 use crate::keyring::CredentialStore;
@@ -39,7 +40,7 @@ pub type BoardSocket = WebSocketStream<TlsStream<TcpStream>>;
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LinkError {
     /// No board token is saved (or `$BUREAU_TOKEN` is empty).
-    #[error("no board token: pair this computer with `bureau pair`")]
+    #[error("no board token: pair this computer with `{}`", command::run("pair"))]
     NotPaired,
     /// What was saved can't be used: paired without encryption, the certificate missing or not
     /// the one the token's record names, or a token with characters no board accepts.

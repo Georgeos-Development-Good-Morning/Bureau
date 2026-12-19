@@ -557,6 +557,9 @@ mod tests {
             "`bureau-cli ",
             "run bureau-cli ",
             "run: bureau ",
+            // How the texts say them: through `command::run` (Rust), `cli` (the window).
+            "command::run(\"",
+            "cli(\"",
         ];
         runs.iter()
             .flat_map(|run| text.split(run).skip(1))

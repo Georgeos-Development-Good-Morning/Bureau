@@ -23,6 +23,7 @@ use bureau_core::light_layout::LayoutEdit;
 use bureau_core::link::BoardLink;
 use bureau_core::secrets::Secrets;
 use bureau_core::settings::{self, Place, Redacted, SettingError, SettingsView};
+use bureau_core::standing::Standing;
 use bureau_core::status::{
     self, DONE, Done, Live, Reply, StatusInput, StatusView, UpdateView, UsageView,
 };
@@ -37,6 +38,15 @@ use crate::update_check;
 /// without a companion, a registry or a window (`controls.rs` is the real one).
 pub trait Controls: Send + Sync {
     fn live(&self) -> Live;
+    /// How the companion is doing, in words (the Runtime's, once it is running).
+    fn standing(&self) -> Standing {
+        let live = self.live();
+        Standing::of_gate(live.state, &live.detail)
+    }
+    /// The board host the running companion reaches (None: not running; config.toml's is shown).
+    fn board_host(&self) -> Option<String> {
+        None
+    }
     /// The running companion's session and feeds, for the Status page (none: empty).
     fn snapshot(&self) -> Snapshot {
         Snapshot::default()
@@ -186,9 +196,12 @@ impl<S: CredentialStore> Ctx<S> {
 
     pub fn status(&self) -> StatusView {
         let live = self.controls.live();
-        let host = config::load(&self.dir)
-            .map(|c| c.board.host)
-            .unwrap_or_default();
+        // The running companion's own host: config.toml may have changed since it started.
+        let host = self.controls.board_host().unwrap_or_else(|| {
+            config::load(&self.dir)
+                .map(|c| c.board.host)
+                .unwrap_or_default()
+        });
         let update = self
             .update
             .lock()
@@ -198,6 +211,7 @@ impl<S: CredentialStore> Ctx<S> {
             version: self.version,
             state: live.state,
             detail: &live.detail,
+            standing: self.controls.standing(),
             paired: self.paired_cached(),
             board_host: &host,
             dir: &self.dir,
