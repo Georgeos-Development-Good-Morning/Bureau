@@ -713,9 +713,13 @@ Run as `bureau <command>` (`bureau-cli.exe` when installed, `cargo run -p bureau
 bureau update firmware/build/bureau.bin
 ```
 
-The screen shows progress and the board restarts. The new image is only
-confirmed after it gets back on Wi-Fi and runs for 30 seconds with its screen working; otherwise the
-board returns to the previous one at its next restart. Updates need a paired
+The screen shows progress and the board restarts into the new image **on trial**. It is kept
+once it has run for 30 seconds on Wi-Fi with its screen working; until then any restart (a crash,
+a power cut) brings the old firmware back, and a hung screen is restarted by the board itself
+(after 120 s). **Without Wi-Fi nothing rolls back by itself:** the new firmware stays on trial
+until something restarts the board. `bureau update` follows the board afterwards and says which it
+is: kept (exit 0), on trial, gone back, or unknown (exit 1; if the board never came back,
+unplug it and plug it in again to go back to the old firmware). Updates need a paired
 computer or a menuconfig token.
 
 **The board asks first.** `bureau update` shows "Install new firmware? ... Allow / Deny" on the

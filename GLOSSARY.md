@@ -143,6 +143,26 @@ _Avoid_: poller, loop, integration, provider
 The companion's module for one kind of thing it does for the board (stats, media, lights, Claude, transit, GitHub, countdowns, uptime, shortcuts): opened once from config.toml, the secrets, the internet and the OS's providers, or absent with a stated reason (not configured, or not available on this computer), it offers the board its feeds, the capabilities they announce, and, if it takes actions, the handler for its kind of action with its own throttle. The assembly is a list of integrations; the router sends each action to its handler.
 _Avoid_: plugin, service, source (the part that fetches), feed (one kind of message)
 
+**Upkeep**:
+What an integration does for the whole life of the companion, with or without a board: a job it offers (`Integration::upkeep`) that the runner runs on its own interval across sessions. Claude's reading of its agents' event files is one, so events are read, and aged by one rule, while the board is away.
+_Avoid_: background task, poller
+
+**Standing**:
+How the companion is doing, said once for every program: a label, a severity, one sentence and what to do (`bureau-core/src/standing.rs`, made from the Runtime's Status). The tray's dot and tooltip, the window's header and `bureau status` follow it, and every command it names comes from `command.rs`, which knows whether this is the installed program or a built one.
+_Avoid_: state, health, status (the Runtime's)
+
+**Update fate**:
+What became of a firmware update, decided in one place from what the board says after it (`bureau-core/src/update_fate.rs`): kept, on trial, gone back, installed (this firmware doesn't say), or unknown. Only kept and installed are a success; a board that never comes back is unknown, never success.
+_Avoid_: update result, rollback check
+
+**Known light state**:
+What the companion believes of one light (`bureau-providers/src/light_state.rs`), shared by the Govee LAN and Bluetooth kinds: what was asked, what was heard, which is newer, what a tap sends (a colour, white, brightness or scene wakes a light that is not known on) and what a flash puts back. What was only asked is never reported to the board as confirmed.
+_Avoid_: light status, cache
+
+**Microphones**:
+The default microphones as an OS lists them (`bureau-providers/src/mic.rs`), with the rules over them: muted only when every one is, a key press mutes all unless all are muted, a failure puts back what was changed. The OS is only the adapter that reads and sets each one.
+_Avoid_: audio, mute provider
+
 **Integration report**:
 What opening an integration decided, in words a person reads: on, not configured or unavailable on this computer, with the lines saying what it does or why it is absent (each light and how it is reached, the Transit source that runs) and the warnings its settings left. Made by the integration itself before anything is built, so `bureau doctor`, the log and the tray app's `Running::integrations` all show the companion's own decision. Never a secret's value.
 _Avoid_: status (the Runtime's), diagnostics, health
@@ -196,11 +216,11 @@ What the Runtime remembers between sessions and decides when one ends (`bureau-r
 _Avoid_: retry loop, backoff (the waiting part only)
 
 **Internet door**:
-The one way to one kind of internet host (releases, a service, a calendar, a watched site): it refuses what is not its own before anything is sent and sets which redirects are followed. The request itself is the shared HTTP exchange (`http_exchange.rs`: client, deadline, size cap, error words); the watched sites keep their own, as each hop is judged by address. Never the board's, which is the Board link.
+The one way to one kind of internet host (releases, a service, a calendar, a watched site): it refuses what is not its own before anything is sent and sets which redirects are followed. The request itself is the shared HTTP exchange (`http_exchange.rs`: client, deadline, size cap, error words); the watched sites keep their own, as each hop is judged by address. The calendar and the watched sites follow one redirect rule (`redirects.rs`): the address the person gave keeps the addresses it had, a public one never leads to a host with an internal address, at most five hops. Never the board's, which is the Board link.
 _Avoid_: HTTP client, fetcher, API wrapper
 
 **Section reader**:
-The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`, `[[shortcuts]]`, `[claude]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it.
+The one function that reads a part of config.toml (`[github]`, `[transit_app]` and `[transit]`, `[updates]`, `[[sites]]`, `[[lights]]`, `[[shortcuts]]`, `[claude]`, `[media]`, `[countdowns]`, `[internet]`) into the typed value the companion uses, with notes on what it left out. The assembly, the providers, the settings window and `bureau doctor` all read a section through it, so none of them can mean something else by it.
 _Avoid_: config parser, loader, `from_table`
 
 **Note**:

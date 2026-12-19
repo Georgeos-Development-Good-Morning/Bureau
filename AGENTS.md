@@ -48,7 +48,8 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   their refreshers, capabilities beyond them, the handler of its `ActionKind` with its own
   throttle on a `lane::Lane`); one line in the list of `Assembly::with` and one in `reports`
   (`bureau-runtime/src/assemble.rs`, in `hello`'s order); `bureau doctor` prints the report, so
-  it needs no lines of its own there (Media and Claude add live readings after theirs). A test per integration: config → report. Its handler
+  it needs no lines of its own there (Media and Claude add live readings after theirs). What it must
+  do with no board and no feed running (Claude reads its agents' events) is its `upkeep()`. A test per integration: config → report. Its handler
   looks the board's id up in the companion's own config or state and refuses any other; a kind
   with no handler is "not supported" by the router.
 - A new page: its `ui_<page>.c` with a descriptor (switch, capabilities, dock rank), a
@@ -63,7 +64,9 @@ Where a change goes (words as in `GLOSSARY.md`; decisions in `docs/adr/`):
   `http_exchange::HttpExchange`, with its row in `bureau-core/tests/unverified_tls_only_in_peek.rs`.
 - Reaching the board (Rust): through the Board link (`bureau-core/src/link.rs`), which re-reads
   the token and certificate and names the failure; a new reason the companion stops or can't sign
-  in: a `Status`/`Stopped` of `bureau-runtime`, shown by the programs, never printed by it.
+  in: a `Status`/`Stopped` of `bureau-runtime`, shown by the programs, never printed by it; how it
+  is doing in words is `Standing` (`bureau-core/src/standing.rs`), and a command a text names comes
+  from `bureau-core/src/command.rs`, never written out.
 
 ## Build and test
 

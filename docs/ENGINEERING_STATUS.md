@@ -4,6 +4,44 @@ Last updated 2026-12-17. Nothing below has been run on a physical board unless i
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
 
+## Architecture pass 6, companion half (2026-12-19, branch `refactor/pass6-companion`, not merged)
+
+Ten commits on top of the contract commit 9b5fc5e (`forgot`, `trial`, `age_s`); the firmware half is
+in its own branch. Host tests only: nothing here has met the board.
+
+- **`forgot`** (`Feed::forgot`, `Signals`): every feed sends its current message again; the cover
+  is sent again; internet sources are not asked again. End to end in `board_forgot.rs`.
+- **Update fate** (`bureau-core/src/update_fate.rs`): kept, on trial, gone back, installed, unknown,
+  decided in one place; `bureau update` follows the board and exits 0 only for kept or installed.
+  Mock board: `--ota-ending kept|crashes|vanishes|no-wifi`, `--ota-away`, `--ota-trial` (replace
+  `--ota-rollback`). The README and docs no longer say the board rolls back by itself in 30 s:
+  it stays on trial until a restart, and without Wi-Fi nothing restarts it.
+- **Agent events** are read for the companion's whole life (`Integration::upkeep`), by one age rule
+  (`claude::MAX_AGE_S`, 8 h; a silent session expires after 30 min).
+- **Standing** (`bureau-core/src/standing.rs`, `command.rs`): the tray, the window and the texts follow
+  one description of how the companion is doing and name one set of commands.
+- **Source failure** (`Feed::trouble`) is reported beside the reading it keeps; transit and STM send
+  `age_s`.
+- **`[media]`, `[countdowns]`** have section readers; their notes reach `bureau doctor`, read once.
+- **Known light state** (`light_state.rs`) is shared by the Govee LAN and Bluetooth kinds: one tap at
+  a time, a reading older than a tap is dropped, off then colour or brightness lights the light, a
+  flash puts back a tap made just before it, and what was only asked is never reported as heard.
+  Packet rate is as before (one `turn` before a colour when the light is not known on).
+- **Redirects** (`bureau-runtime/src/redirects.rs`): the calendar and uptime doors share one rule.
+  Only change: the uptime door now keeps the given host's addresses on later hops (it asked again
+  before), which is the calendar's rule; nothing is loosened.
+- **Lyrics** already in the cache show during a backoff or while another lookup runs (`Lyrics::cached`);
+  the network lookup is still one at a time.
+- **Microphone** has its own module and door (`mic.rs`, `Microphones`), off `ShortcutRunner`; the
+  Windows adapter only lists, reads and sets.
+
+Checks: `cargo fmt`, `clippy -D warnings` and `cargo test --workspace` in WSL (see the final run
+below), clippy for the whole workspace and the tray app for `x86_64-pc-windows-gnu`, the tray app's
+Windows test exes run from Windows. Known flakes, unchanged by this work: a `board_info` test with a
+300 ms gap and the `bureau-cli` firmware follow test with a 1.2 s window can fail under heavy load.
+Owed: `scripts/docker.sh companion` (Docker was not used), the tray window test on a desktop, and
+the real-board checks for `forgot`, the trial/kept report and the Govee commands.
+
 ## Wi-Fi receive code in flash (2026-12-11, merged into main 2026-12-18, board check owed)
 
 `CONFIG_ESP_WIFI_RX_IRAM_OPT=n` in `sdkconfig.defaults` moves the Wi-Fi driver's receive path

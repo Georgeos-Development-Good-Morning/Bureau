@@ -365,7 +365,9 @@ urls`, wherever they are: one that the person typed may be on their own network 
 home), and may redirect inside it. A public one may not lead the companion inside: every redirect
 is judged by the addresses its name resolves to, not by how it is written, and the connection goes
 only to the addresses that were checked (`bureau-runtime/src/calendar_http.rs`, the same check as
-the website checks'). Behind a system proxy, which looks the name up again, this holds only as far
+the website checks', which follow one rule, `bureau-runtime/src/redirects.rs`: the person's own host
+keeps the addresses it had on every later hop, so a name that changes its answer between two hops
+cannot lead the connection elsewhere). Behind a system proxy, which looks the name up again, this holds only as far
 as both get the same answer.
 
 **Lights.** A light's address in config.toml must be on the home network (private or link-local
