@@ -75,7 +75,6 @@ static lv_obj_t *frame(const char *title, int glyph, bool closes)
         ui_layer_going_up(UI_LAYER_SETUP);
         s_root = ui_layer_box(UI_LAYER_SETUP);
         lv_obj_set_size(s_root, UI_SCREEN_W, UI_SCREEN_H);
-        lv_obj_add_flag(s_root, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
     }
     lv_obj_clean(s_root);
     s_list = s_status = s_ta = s_kb = s_eye = s_connect = s_add = NULL;

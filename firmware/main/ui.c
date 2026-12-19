@@ -463,7 +463,6 @@ static void ask_build(void)
     lv_obj_set_size(s_ask, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_set_style_bg_color(s_ask, UI_HEX(TK.bg), 0);
     lv_obj_set_style_bg_opa(s_ask, LV_OPA_COVER, 0);
-    lv_obj_add_flag(s_ask, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
 
     lv_obj_t *col = ui_vbox(s_ask, UI_SP_M);
     lv_obj_set_width(col, 560);
@@ -552,7 +551,7 @@ static void sleep_cb(lv_timer_t *t)
     };
     ui_screen_decision_t d = ui_screen_sleep(&s_screen, &in);
     if (d.wake) lv_display_trigger_activity(NULL);
-    if (d.open_standby) ui_ambient_show(true);
+    if (d.open_standby && ui_layer_may_open(UI_LAYER_STANDBY, UI_OPEN_OFFER)) ui_ambient_show(true);
     if (d.changed) {
         bool sleep = d.asleep;
         hub_session_set_screen(!sleep);  // on wake before the redraw: the cover is on its way sooner
@@ -722,7 +721,7 @@ void ui_init(void)
 
     s_wake_catcher = ui_layer_box(UI_LAYER_WAKE);
     lv_obj_set_size(s_wake_catcher, UI_SCREEN_W, UI_SCREEN_H);
-    lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_CLICKABLE | LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_PRESS_LOCK);
+    lv_obj_add_flag(s_wake_catcher, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_PRESS_LOCK);
     lv_obj_add_event_cb(s_wake_catcher, wake_pressed, LV_EVENT_PRESSED, NULL);
     ui_screen_start(&s_screen, lv_tick_get());
     lv_timer_create(sleep_cb, 250, NULL);
@@ -915,7 +914,6 @@ void ui_show_update(int percent)
         lv_obj_set_size(s_update, UI_SCREEN_W, UI_SCREEN_H);
         lv_obj_set_style_bg_color(s_update, UI_HEX(TK.bg), 0);
         lv_obj_set_style_bg_opa(s_update, LV_OPA_COVER, 0);
-        lv_obj_add_flag(s_update, LV_OBJ_FLAG_CLICKABLE);  // nothing underneath can be pressed
         s_update_text = ui_label(s_update, FT.title, TK.text, "");
         lv_obj_align(s_update_text, LV_ALIGN_CENTER, 0, -28);
         s_update_bar = ui_bar(s_update, TK.accent, TK.surface2);

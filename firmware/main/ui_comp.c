@@ -664,7 +664,7 @@ static lv_obj_t *dialog_new_root(void *ctx)
     lv_obj_set_size(root, UI_SCREEN_W, UI_SCREEN_H);
     lv_obj_set_style_bg_color(root, UI_HEX(TK.scrim), 0);
     lv_obj_set_style_bg_opa(root, TK.scrim_opa, 0);
-    lv_obj_add_flag(root, LV_OBJ_FLAG_CLICKABLE | DIALOG_FLAG);  // nothing underneath can be pressed
+    lv_obj_add_flag(root, DIALOG_FLAG);  // (a layer: it takes every touch)
     lv_obj_set_user_data(root, ctx);
     lv_obj_add_event_cb(root, dialog_deleted, LV_EVENT_DELETE, NULL);
     return root;
