@@ -149,8 +149,6 @@ fn taps_become_the_packets_govee_expects() {
     for (action, cmd, data) in [
         ("desk:on", "turn", json!({"value": 1})),
         ("desk:off", "turn", json!({"value": 0})),
-        ("desk:bri:40", "brightness", json!({"value": 40})),
-        ("desk:bri:0", "brightness", json!({"value": 1})),
     ] {
         assert_eq!(l.handle(action, &|| true), Ok(()), "{action}");
         assert_eq!(
@@ -159,16 +157,28 @@ fn taps_become_the_packets_govee_expects() {
             "{action}"
         );
     }
-    // The light's state is unknown (never heard from), so it is taken as off: a colour first
-    // switches it on, then sets the colour.
+    // It was just switched off, so a brightness lights it up first; then it is on.
+    assert_eq!(l.handle("desk:bri:40", &|| true), Ok(()));
+    assert_eq!(
+        fake.next(),
+        json!({"msg": {"cmd": "turn", "data": {"value": 1}}})
+    );
+    assert_eq!(
+        fake.next(),
+        json!({"msg": {"cmd": "brightness", "data": {"value": 40}}})
+    );
+    assert_eq!(l.handle("desk:bri:0", &|| true), Ok(()));
+    assert_eq!(
+        fake.next(),
+        json!({"msg": {"cmd": "brightness", "data": {"value": 1}}})
+    );
+    // It is on now, so a colour needs no "turn".
     assert_eq!(l.handle("desk:rgb:FF7A00", &|| true), Ok(()));
-    assert_eq!(fake.next()["msg"]["cmd"], "turn");
     assert_eq!(
         fake.next(),
         json!({"msg": {"cmd": "colorwc", "data": {"color": {"r": 255, "g": 122, "b": 0}, "colorTemInKelvin": 0}}})
     );
     assert_eq!(l.handle("desk:ct:2700", &|| true), Ok(()));
-    assert_eq!(fake.next()["msg"]["cmd"], "turn");
     assert_eq!(
         fake.next(),
         json!({"msg": {"cmd": "colorwc", "data": {"color": {"r": 0, "g": 0, "b": 0}, "colorTemInKelvin": 2700}}})

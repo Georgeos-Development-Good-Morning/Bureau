@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 
 use bureau_core::actions::ActionError;
 use bureau_core::board_slots;
-use bureau_core::lights::{LightConfig, Request, Tap};
+use bureau_core::lights::{LightConfig, Request};
 use bureau_core::text::printable;
 use bureau_core::throttle::WarnBudget;
 use serde_json::{Value, json};
@@ -38,6 +38,7 @@ use socket2::{Domain, Protocol, SockAddr, Socket, Type};
 
 use crate::govee_cloud::{Scene, SceneCloud, pick_scenes};
 use crate::light_reading::{Description, Freshness, Reading, SceneChoice};
+use crate::light_state::{Cmd, Light, Turns, UNHEARD, plan};
 use crate::lights::{LightKind, Restore};
 
 pub const GOVEE_SCAN: SocketAddr =
@@ -299,13 +300,6 @@ fn send_scan_from(
     }
 }
 
-/// A light as last heard from.
-#[derive(Debug, Clone, Copy)]
-struct Known {
-    status: Status,
-    at: Instant,
-}
-
 // A scene's name is sent no longer than the board keeps (`board_slots::SCENE_NAME`): a frame of 6
 // lights with 8 scenes each must stay under the 16 KB the board takes.
 
@@ -339,7 +333,11 @@ struct State {
     scenes_due: HashMap<String, Instant>,
     /// The scene fetcher runs once per process.
     fetching: bool,
-    known: HashMap<String, Known>,
+    /// What was heard of each light and what was asked since (`light_state`).
+    known: HashMap<String, Light<Status>>,
+    /// How many asks each light had had when its last `devStatus` went out: the reading that
+    /// answers it is older than any tap asked since.
+    requested: HashMap<String, u64>,
     /// When a light's address last changed (by a scan answer).
     moved_at: HashMap<String, Instant>,
     last_scan: Option<Instant>,
@@ -384,6 +382,8 @@ struct Shared {
     no_adapter_said: AtomicBool,
     /// Govee's cloud, for scenes: None without an API key.
     cloud: Option<Arc<dyn SceneCloud>>,
+    /// One tap at a time per light.
+    turns: Turns,
 }
 
 struct StopOnDrop(Arc<Shared>);
@@ -422,6 +422,7 @@ impl GoveeLan {
             warnings: WarnBudget::default(),
             no_adapter_said: AtomicBool::new(false),
             cloud,
+            turns: Turns::default(),
         });
         Self {
             _stop: StopOnDrop(shared.clone()),
@@ -474,6 +475,15 @@ impl Shared {
         st.listening = true;
         st.started_at = Some(Instant::now());
         Some(!std::mem::replace(&mut st.polling, true))
+    }
+
+    /// Notes what was just asked of a light (it is not an answer: `Light::asked`).
+    fn asked(&self, id: &str, change: impl FnOnce(&mut Status)) {
+        let mut st = self.lock();
+        let light = st.known.entry(id.to_owned()).or_default();
+        let mut status = light.believed(Instant::now()).unwrap_or(UNHEARD);
+        change(&mut status);
+        light.asked(status, Instant::now());
     }
 
     fn ip_of(&self, id: &str) -> Option<IpAddr> {
@@ -558,6 +568,17 @@ impl Shared {
         }
     }
 
+    /// Asks a light for its state, noting how many taps had been asked: its answer is older than
+    /// any tap asked after this.
+    fn ask_status(&self, light: &LightConfig) -> bool {
+        {
+            let mut st = self.lock();
+            let asks = st.known.get(&light.id).map_or(0, Light::asks);
+            st.requested.insert(light.id.clone(), asks);
+        }
+        self.send(light, "devStatus", json!({}))
+    }
+
     fn send(&self, light: &LightConfig, cmd: &str, data: Value) -> bool {
         let Some(ip) = self.ip_of(&light.id) else {
             return false;
@@ -602,7 +623,8 @@ impl Shared {
                         let answering = st
                             .known
                             .get(&c.id)
-                            .is_some_and(|k| FRESHNESS.is_fresh(k.at, now));
+                            .and_then(Light::reported)
+                            .is_some_and(|(_, at)| FRESHNESS.is_fresh(at, now));
                         let moved_lately = st
                             .moved_at
                             .get(&c.id)
@@ -619,7 +641,7 @@ impl Shared {
             for c in moved {
                 self.warnings
                     .warn(format_args!("light {} is at {ip}", printable(&c.id, 32)));
-                self.send(&c, "devStatus", json!({})); // its state now, not at the next poll
+                self.ask_status(&c); // its state now, not at the next poll
             }
             return;
         }
@@ -634,7 +656,16 @@ impl Shared {
             .map(|c| c.id.clone())
             .collect();
         for id in ids {
-            st.known.insert(id, Known { status, at: now });
+            let asked_before = st
+                .requested
+                .get(&id)
+                .copied()
+                .unwrap_or_else(|| st.known.get(&id).map_or(0, Light::asks));
+            // A reading older than a tap is dropped (`Light::heard`).
+            st.known
+                .entry(id)
+                .or_default()
+                .heard(status, asked_before, now);
         }
     }
 
@@ -651,7 +682,8 @@ impl Shared {
                 || st
                     .known
                     .get(&c.id)
-                    .is_none_or(|k| now.saturating_duration_since(k.at) > STALE)
+                    .and_then(Light::reported)
+                    .is_none_or(|(_, at)| now.saturating_duration_since(at) > STALE)
         });
         let wait = if lost { LOST_SCAN } else { SCAN };
         st.last_scan
@@ -731,7 +763,7 @@ impl Shared {
             self.scan_if_due(Instant::now());
             let lights = self.lock().lights.clone();
             for c in &lights {
-                self.send(c, "devStatus", json!({}));
+                self.ask_status(c);
             }
             // In slices, so a stopped one ends soon.
             let end = Instant::now() + self.ports.poll;
@@ -945,7 +977,8 @@ impl LightKind for GoveeLan {
 
     fn describe(&self, c: &LightConfig, now: Instant) -> Description {
         let st = self.shared.lock();
-        let known = st.known.get(&c.id).map(|k| (k.status, k.at));
+        // What was heard, never what was only asked: a UDP command is not an answer.
+        let known = st.known.get(&c.id).and_then(Light::reported);
         let scenes = st.scenes.get(&c.id).into_iter().flatten();
         Description {
             reading: Reading {
@@ -975,99 +1008,98 @@ impl LightKind for GoveeLan {
 
     fn colour_state(&self, c: &LightConfig, now: Instant) -> Option<Restore> {
         let st = self.shared.lock();
-        let k = st.known.get(&c.id)?;
-        let hue = k.status.hue?;
-        (FRESHNESS.is_fresh(k.at, now) && st.ip.contains_key(&c.id)).then_some(Restore {
-            on: k.status.on,
-            hue,
+        if !st.ip.contains_key(&c.id) {
+            return None;
+        }
+        // A tap just before the flash counts: it is what the light is to be put back to.
+        let status = st
+            .known
+            .get(&c.id)?
+            .restorable(now, |at| FRESHNESS.is_fresh(at, now))?;
+        Some(Restore {
+            on: status.on,
+            hue: status.hue?,
         })
     }
 
     fn switch(&self, c: &LightConfig, on: bool) {
         self.shared.send(c, "turn", json!({"value": u8::from(on)}));
+        self.shared.asked(&c.id, |s| s.on = on);
     }
 
     fn show(&self, c: &LightConfig, hue: Hue) {
         self.shared.send(c, "colorwc", colorwc_data(hue));
+        self.shared.asked(&c.id, |s| s.hue = Some(hue));
     }
 
     fn tap(&self, c: &LightConfig, req: &Request) -> Result<(), ActionError> {
         let failed = ActionError::new("failed");
         let sh = &self.shared;
-        let Some(tap) = req.tap else {
-            let Some(wanted) = req.scene.as_deref() else {
-                return Err(failed); // a `hide` or `show`: `Lights` takes those, none gets here
-            };
-            // `scene:<id>`: the id is only looked up in this light's list, never acted on.
-            let (scene, sku) = {
-                let st = sh.lock();
-                (
-                    st.scenes
-                        .get(&c.id)
-                        .and_then(|l| l.iter().find(|s| s.sid == wanted))
-                        .map(|s| s.scene.clone()),
-                    st.sku.get(&c.id).cloned().unwrap_or_default(),
-                )
-            };
-            let (Some(cloud), Some(scene)) = (sh.cloud.as_ref(), scene) else {
-                sh.warnings.warn(format_args!(
-                    "light {} has no scene {}",
-                    printable(&c.id, 32),
-                    printable(wanted, 32)
-                ));
-                // A list the board showed before a refresh, or no Govee key: say which.
-                return Err(ActionError::new(if sh.cloud.is_some() {
-                    "unknown id"
-                } else {
-                    "not configured"
-                }));
-            };
-            // The light reports no scene: its next status says the rest.
-            return cloud.run_scene(&sku, &c.device, &scene);
+        // One tap at a time per light, from what it is believed to be to what is sent: two taps
+        // that both started from "off" would both send "on".
+        let turn = sh.turns.of(&c.id);
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
+        let scene = match (req.tap, req.scene.as_deref()) {
+            (Some(_), _) => None,
+            (None, Some(wanted)) => {
+                // `scene:<id>`: the id is only looked up in this light's list, never acted on.
+                let (scene, sku) = {
+                    let st = sh.lock();
+                    (
+                        st.scenes
+                            .get(&c.id)
+                            .and_then(|l| l.iter().find(|s| s.sid == wanted))
+                            .map(|s| s.scene.clone()),
+                        st.sku.get(&c.id).cloned().unwrap_or_default(),
+                    )
+                };
+                let (Some(cloud), Some(scene)) = (sh.cloud.as_ref(), scene) else {
+                    sh.warnings.warn(format_args!(
+                        "light {} has no scene {}",
+                        printable(&c.id, 32),
+                        printable(wanted, 32)
+                    ));
+                    // A list the board showed before a refresh, or no Govee key: say which.
+                    return Err(ActionError::new(if sh.cloud.is_some() {
+                        "unknown id"
+                    } else {
+                        "not configured"
+                    }));
+                };
+                Some((cloud, scene, sku))
+            }
+            // a `hide` or `show`: `Lights` takes those, none gets here
+            (None, None) => return Err(failed),
         };
-        let mut st = sh.lock().known.get(&c.id).map_or(
-            Status {
-                on: false,
-                brightness: 100,
-                hue: None,
-            },
-            |k| k.status,
-        );
-        match tap {
-            Tap::Toggle | Tap::On | Tap::Off => {
-                st.on = if tap == Tap::Toggle {
-                    !st.on
-                } else {
-                    tap == Tap::On
-                };
-                if !sh.send(c, "turn", json!({"value": u8::from(st.on)})) {
-                    return Err(failed);
-                }
-            }
-            Tap::Bri(v) => {
-                if !sh.send(c, "brightness", json!({"value": v})) {
-                    return Err(failed);
-                }
-            }
-            Tap::Rgb(..) | Tap::Kelvin(_) => {
-                let hue = match tap {
-                    Tap::Rgb(r, g, b) => Hue::Color(r, g, b),
-                    Tap::Kelvin(k) => Hue::Kelvin(k),
-                    _ => unreachable!(),
-                };
-                // A colour sent to a light that is off isn't seen: switch it on first.
-                if !st.on && !sh.send(c, "turn", json!({"value": 1})) {
-                    return Err(failed);
-                }
-                if !sh.send(c, "colorwc", colorwc_data(hue)) {
-                    return Err(failed);
-                }
-            }
-            Tap::Run => {
-                sh.warnings
-                    .warn(format_args!("light {} can't do run", printable(&c.id, 32)));
+        let believed = sh
+            .lock()
+            .known
+            .get(&c.id)
+            .and_then(|l| l.believed(Instant::now()));
+        let Some(plan) = plan(believed, req.tap) else {
+            sh.warnings
+                .warn(format_args!("light {} can't do run", printable(&c.id, 32)));
+            return Err(failed);
+        };
+        for cmd in &plan.cmds {
+            let sent = match cmd {
+                Cmd::Power(on) => sh.send(c, "turn", json!({"value": u8::from(*on)})),
+                Cmd::Brightness(v) => sh.send(c, "brightness", json!({"value": v})),
+                Cmd::Colour(hue) => sh.send(c, "colorwc", colorwc_data(*hue)),
+            };
+            if !sent {
                 return Err(failed);
             }
+        }
+        // Said to nobody: the light has not answered. The board is told what it says next.
+        sh.lock()
+            .known
+            .entry(c.id.clone())
+            .or_default()
+            .asked(plan.becomes, Instant::now());
+        if let Some((cloud, scene, sku)) = scene {
+            // The light reports no scene: its next status says the rest.
+            return cloud.run_scene(&sku, &c.device, &scene);
         }
         Ok(())
     }
@@ -1099,7 +1131,7 @@ mod tests {
             crate::lights::Lights::with_layout(list, vec![govee.clone()], Some(layout), None);
         let t0 = Instant::now();
         let say = |id: &str, status: Status| {
-            let known = Known { status, at: t0 };
+            let known = Light::heard_at(status, t0);
             govee.shared.lock().known.insert(id.into(), known);
         };
         let status = |on, brightness, hue| Status {
@@ -1357,6 +1389,7 @@ mod tests {
             warnings: WarnBudget::default(),
             no_adapter_said: AtomicBool::new(false),
             cloud: None,
+            turns: Turns::default(),
         };
         assert_eq!(shared.begin_start(), None, "no lights, nothing to start");
         shared.lock().lights = vec![LightConfig {

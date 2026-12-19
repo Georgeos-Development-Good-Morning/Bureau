@@ -480,14 +480,14 @@ mod tests {
         use bureau_core::link::LinkError;
         use bureau_core::standing::Severity;
         let dir = tempfile::tempdir().unwrap();
-        let (tx, rx) = std::sync::mpsc::channel::<Status>();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Status>();
         let rx = Arc::new(Mutex::new(Some(rx)));
         let runner: Runner = {
             let rx = rx.clone();
             Arc::new(move |dir, _cfg, cancel| {
-                let rx = rx.lock().unwrap().take().unwrap();
+                let mut rx = rx.lock().unwrap().take().unwrap();
                 bureau_runtime::run_under_lock(&dir, cancel, move |_, report, _, _| async move {
-                    while let Ok(status) = rx.recv() {
+                    while let Some(status) = rx.recv().await {
                         report.set(status);
                     }
                     std::future::pending::<Stopped>().await
