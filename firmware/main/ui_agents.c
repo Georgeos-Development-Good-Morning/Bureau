@@ -7,6 +7,7 @@
 #include "ui.h"  // UI_TAB_*
 #include "ui_age.h"
 #include "ui_github_view.h"
+#include "ui_summary.h"
 #include "ui_text.h"
 #include "ui_transit_view.h"
 
@@ -76,13 +77,7 @@ int ui_agents_observe(uint32_t session)
 }
 
 // A site that answered badly. A failed check (UI_SITE_ERROR) is not news worth a dot.
-static int site_down(void)
-{
-    for (int i = 0; i < g_ui.n_sites; i++) {
-        if (g_ui.sites[i].state == UI_SITE_DOWN) return i;
-    }
-    return -1;
-}
+static int site_down(void) { return ui_summary_sites(&g_ui).first_down; }
 
 bool ui_attention(int tab)
 {
@@ -126,25 +121,9 @@ const char *ui_attention_text(int *tab)
 }
 
 // ---- "All apps": one line per app -------------------------------------------------------------
-static int lights_line(char *buf, int n)
-{
-    int on = 0, off = 0, unknown = 0;
-    for (int i = 0; i < g_ui.n_lights; i++) {
-        const ui_light_t *l = &g_ui.lights[i];
-        if (l->scene) continue;
-        if (l->on < 0) unknown++;
-        else if (l->on) on++;
-        else off++;
-    }
-    if (on) return snprintf(buf, n, "%d on", on);
-    if (off && !unknown) return snprintf(buf, n, "All off");  // one that can't be read might be on
-    return 0;
-}
-
 static int agenda_line(char *buf, int n)
 {
-    int down = 0;
-    for (int i = 0; i < g_ui.n_sites; i++) down += g_ui.sites[i].state == UI_SITE_DOWN;
+    int down = ui_summary_sites(&g_ui).down;
     if (down) return snprintf(buf, n, "%d down", down);
     const ui_countdown_t *c = ui_countdown_next();
     if (!c || c->days < 0) return 0;
@@ -220,7 +199,7 @@ bool ui_app_line(int tab, int to_buy, char *buf, int n)
             if (g_ui.shortcuts[i].shows_mic && g_ui.mic == UI_MIC_MUTED) snprintf(buf, n, "Mic muted");
         }
         break;
-    case UI_TAB_LIGHTS: lights_line(buf, n); break;
+    case UI_TAB_LIGHTS: ui_summary_lights_line(&g_ui, buf, n); break;
     case UI_TAB_AGENDA: agenda_line(buf, n); break;
     case UI_TAB_GITHUB: github_line(buf, n); break;
     case UI_TAB_TRANSIT: transit_line(buf, n); break;

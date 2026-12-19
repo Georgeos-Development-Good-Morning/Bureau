@@ -81,9 +81,13 @@ gcc $FLAGS -I../sim/stub test_actions.c ../main/ui_actions.c ../main/ui_model.c 
     build/cJSON/cJSON.c -lm -o build/test_actions
 # The words and numbers on the screen and the agents' attention rules (main/ui_text.c, ui_agents.c:
 # no LVGL; the model's clock is the test's).
-gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c \
+gcc $FLAGS -I../sim/stub test_agents.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_summary.c ../main/ui_light_view.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c \
     ../main/hub_proto.c build/cJSON/cJSON.c -lm \
     -o build/test_agents
+# The one summary per app: lights, websites, the agents tile (main/ui_summary.c: no LVGL).
+gcc $FLAGS -I../sim/stub test_summary.c ../main/ui_summary.c ../main/ui_light_view.c ../main/ui_text.c ../main/ui_agents.c ../main/ui_transit_view.c ../main/ui_github_view.c ../main/ui_model.c ../main/ui_taps.c ../main/ui_actions.c \
+    ../main/hub_proto.c build/cJSON/cJSON.c -lm -o build/test_summary
+build/test_summary
 # How the computer reads: meters, rounding, tones, mood, "Last seen" (main/ui_computer_view.c: no LVGL).
 gcc $FLAGS -I../sim/stub test_computer_view.c ../main/ui_computer_view.c ../main/ui_text.c -lm -o build/test_computer_view
 # What a fresh waiting agent does (main/ui_alert.c: no LVGL).

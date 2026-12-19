@@ -155,9 +155,8 @@ ui_lights_tally_t ui_lights_tally(const ui_light_t *ls, int n)
         }
         t.lights++;
         t.on += l->on == 1;
-        bool away = l->on < 0 && l->link != UI_LINK_OK;
-        t.known += !away;
-        t.lost += away && l->link == UI_LINK_UNREACHABLE;
+        t.known += l->on >= 0;  // a light that can't say (away, or a switch that never does) is not counted
+        t.lost += l->on < 0 && l->link == UI_LINK_UNREACHABLE;
     }
     return t;
 }

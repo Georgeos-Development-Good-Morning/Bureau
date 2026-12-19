@@ -23,6 +23,7 @@
 #include "ui_transit_view.h"
 #include "ui_layout.h"
 #include "ui_light_view.h"
+#include "ui_summary.h"
 
 enum { T_CLOCK, T_WEATHER, T_MUSIC, T_CONNECT, T_SYSTEM, T_CLAUDE, T_AGENDA, T_TRANSIT, T_LIGHTS, T_SHOPPING, T_COUNT };
 
@@ -640,12 +641,8 @@ static void agenda_refresh(void)
 {
     ui_pal_t p = s_tile[T_AGENDA].pal;
     int w = content_w(T_AGENDA);
-    int down = 0, first_down = -1, up = 0, failed = 0;
-    for (int i = 0; i < g_ui.n_sites; i++) {
-        if (g_ui.sites[i].state == UI_SITE_DOWN && down++ == 0) first_down = i;
-        up += g_ui.sites[i].state == UI_SITE_UP;
-        failed += g_ui.sites[i].state == UI_SITE_ERROR;
-    }
+    const ui_sites_t sites = ui_summary_sites(&g_ui);
+    const int down = sites.down, first_down = sites.first_down, up = sites.up, failed = sites.failed;
     char buf[64];
     if (g_ui.n_countdowns > 0) {
         const ui_countdown_t *e = ui_countdown_next();
@@ -855,7 +852,7 @@ static void lights_refresh(void)
 {
     ui_pal_t p = s_tile[T_LIGHTS].pal;
     char buf[48];
-    snprintf(buf, sizeof(buf), "%s · %d %s", "Lights", ui_lights_tally(g_ui.lights, g_ui.n_lights).on, "on");
+    ui_summary_lights_caption(&g_ui, buf, sizeof(buf));
     set_text(s_li_caption, buf);
     uint32_t ident = TK.id[UI_ID_LIGHTS];
     for (int i = 0; i < HOME_LIGHTS; i++) {
@@ -1116,7 +1113,7 @@ static void layout(void)
     want[T_CONNECT] = !online;
     want[T_SYSTEM] = online && g_ui.set.on[SET_HOME_LOAD] &&
                      (g_ui.caps & (CAP_STATS_CPU | CAP_STATS_RAM | CAP_STATS_GPU));
-    want[T_CLAUDE] = online && ui_tab_available(UI_TAB_CLAUDE) && ui_claude_waiting(true) >= 0;
+    want[T_CLAUDE] = ui_summary_agents_tile() >= 0;
     want[T_AGENDA] = ui_tab_available(UI_TAB_AGENDA) && (g_ui.n_countdowns > 0 || g_ui.n_sites > 0);
     want[T_TRANSIT] = transit_has();
     want[T_LIGHTS] = ui_tab_available(UI_TAB_LIGHTS) && g_ui.n_lights > 0;
@@ -1230,7 +1227,7 @@ static void home_event(int ev)
         break;
     case UI_EV_CLAUDE: {
         // The tile comes and goes with a waiting session; otherwise only its texts change.
-        bool want = g_ui.online && ui_tab_available(UI_TAB_CLAUDE) && ui_claude_waiting(true) >= 0;
+        bool want = ui_summary_agents_tile() >= 0;
         if (want != s_tile[T_CLAUDE].on) refresh_all();
         else {
             claude_refresh();

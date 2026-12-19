@@ -11,6 +11,7 @@
 #include <time.h>
 
 #include "ui_internal.h"
+#include "ui_summary.h"
 
 #define EV_H   54
 #define SITE_H 54
@@ -92,7 +93,8 @@ static void events_refresh(void)
 
 static void sites_refresh(void)
 {
-    int down = 0, failed = 0;
+    const ui_sites_t sum = ui_summary_sites(&g_ui);
+    const int down = sum.down, failed = sum.failed;
     for (int i = 0; i < UI_MAX_SITES; i++) {
         ui_show(s_site[i].row, i < g_ui.n_sites);
         if (i >= g_ui.n_sites) {
@@ -102,8 +104,6 @@ static void sites_refresh(void)
         const ui_site_t *site = &g_ui.sites[i];
         bool up = site->state == UI_SITE_UP, is_down = site->state == UI_SITE_DOWN;
         bool unknown = site->state == UI_SITE_ERROR, slow = up && site->ms >= SLOW_MS;
-        down += is_down;
-        failed += unknown;
         lv_label_set_text(s_site[i].name, site->name);
         ui_bg(s_site[i].dot, up ? (slow ? TK.warn : TK.ok) : is_down ? TK.hot : TK.warn);
         // Down: the row goes red and says it in a pill; the dot pulses while the page is open.
