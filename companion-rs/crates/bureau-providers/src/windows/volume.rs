@@ -12,6 +12,8 @@ use windows::Win32::System::Com::{
 };
 use windows::core::GUID;
 
+use crate::mic::{Mic, Microphones};
+
 /// Master volume scalar (0.0-1.0) to a whole percent; muted reads as 0, as PROTOCOL.md says.
 /// NaN counts as 0.
 pub(super) fn scalar_to_percent(scalar: f32, muted: bool) -> i64 {
@@ -105,34 +107,30 @@ fn microphones() -> Vec<IAudioEndpointVolume> {
         .collect()
 }
 
-/// Muted only when every default microphone is, so a live one is never shown as muted; None
-/// without a microphone, or when one of them can't say.
-pub(super) fn mic_muted() -> Option<bool> {
-    let mics = microphones();
-    if mics.is_empty() {
-        return None;
-    }
-    let mut all = true;
-    for mic in &mics {
+/// Windows' default microphones for the rules of `mic.rs`: it only reads and sets each.
+pub struct WindowsMics;
+
+struct Endpoint(IAudioEndpointVolume);
+
+impl Mic for Endpoint {
+    fn muted(&self) -> Option<bool> {
         // SAFETY: the call only returns a value.
-        all &= unsafe { mic.GetMute() }.ok()?.as_bool();
+        unsafe { self.0.GetMute() }.ok().map(|m| m.as_bool())
     }
-    Some(all)
+
+    fn set_muted(&self, muted: bool) -> bool {
+        // SAFETY: the event context is a zero GUID (none).
+        unsafe { self.0.SetMute(muted, &GUID::zeroed()) }.is_ok()
+    }
 }
 
-/// Mutes every default microphone, or unmutes them all when all are muted. False: there is none.
-pub(super) fn toggle_mic() -> windows::core::Result<bool> {
-    let mics = microphones();
-    let mut all = !mics.is_empty();
-    for mic in &mics {
-        // SAFETY: the call only returns a value.
-        all &= unsafe { mic.GetMute() }?.as_bool();
+impl Microphones for WindowsMics {
+    fn defaults(&self) -> Vec<Box<dyn Mic>> {
+        microphones()
+            .into_iter()
+            .map(|e| Box::new(Endpoint(e)) as Box<dyn Mic>)
+            .collect()
     }
-    for mic in &mics {
-        // SAFETY: the event context is a zero GUID (none).
-        unsafe { mic.SetMute(!all, &GUID::zeroed()) }?;
-    }
-    Ok(!mics.is_empty())
 }
 
 #[cfg(test)]
@@ -176,12 +174,9 @@ mod tests {
     #[test]
     #[ignore = "needs a Windows session"]
     fn real_mic_reads_its_mute() {
-        println!(
-            "microphones: {}, muted: {:?}",
-            microphones().len(),
-            mic_muted()
-        );
-        assert_eq!(mic_muted().is_some(), !microphones().is_empty());
+        let muted = crate::mic::muted(&WindowsMics);
+        println!("microphones: {}, muted: {muted:?}", microphones().len());
+        assert_eq!(muted.is_some(), !microphones().is_empty());
     }
 
     /// Reads the real default output (needs a Windows session with an output device):

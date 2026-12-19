@@ -18,13 +18,15 @@ use bureau_core::throttle::WarnBudget;
 use super::{Integration, Outside, Report};
 use crate::dispatch::{Acting, ActionHandler};
 use crate::lane::{ACTION_TIMEOUT, Lane};
-use crate::mic::MicFeed;
+use crate::mic::{self, MicFeed, Microphones};
 use crate::shortcut::{ShortcutRunner, unquoted_path_with_space};
 
 const NAME: &str = "Shortcuts";
 
 pub struct ShortcutsIntegration {
     runner: Arc<dyn ShortcutRunner>,
+    /// The microphones, where this OS has them: the microphone key and its feed need them.
+    mics: Option<Arc<dyn Microphones>>,
     list: Vec<Shortcut>,
     handler: Arc<ShortcutsHandler>,
 }
@@ -65,9 +67,14 @@ impl ShortcutsIntegration {
             return (report, None);
         };
         let list = cfg.shortcuts(&mut Vec::new()); // the report has the notes
+        let mut handler = ShortcutsHandler::new(list.clone(), runner.clone());
+        if let Some(mics) = outside.os.mics.clone() {
+            handler = handler.with_mics(mics);
+        }
         let integration = Self {
-            handler: Arc::new(ShortcutsHandler::new(list.clone(), runner.clone())),
+            handler: Arc::new(handler),
             runner,
+            mics: outside.os.mics.clone(),
             list,
         };
         (report, Some(integration))
@@ -76,12 +83,14 @@ impl ShortcutsIntegration {
 
 impl Integration for ShortcutsIntegration {
     fn feeds(&self) -> Vec<(FeedSpec, Refresher)> {
+        let Some(mics) = self.mics.clone() else {
+            return Vec::new();
+        };
         if !self.list.iter().any(|s| s.kind == ShortcutKind::Mic) {
             return Vec::new(); // nothing on the board would show it
         }
-        let runner = self.runner.clone();
         vec![(
-            spec(move || Box::new(MicFeed::new(runner.clone()))),
+            spec(move || Box::new(MicFeed::new(mics.clone()))),
             self.handler.mic.clone(),
         )]
     }
@@ -111,6 +120,8 @@ pub struct ShortcutsHandler {
     warnings: WarnBudget,
     /// Makes `mic` go out at once after a microphone key.
     mic: Refresher,
+    /// What a microphone key mutes; none: the key is "not supported".
+    mics: Option<Arc<dyn Microphones>>,
 }
 
 impl ShortcutsHandler {
@@ -123,7 +134,13 @@ impl ShortcutsHandler {
             limit: ACTION_TIMEOUT,
             warnings: WarnBudget::default(),
             mic: Refresher::new(),
+            mics: None,
         }
+    }
+
+    pub fn with_mics(mut self, mics: Arc<dyn Microphones>) -> Self {
+        self.mics = Some(mics);
+        self
     }
 
     pub fn with_timeout(mut self, limit: Duration) -> Self {
@@ -157,7 +174,14 @@ impl ShortcutsHandler {
         };
         let runner = self.runner.clone();
         let is_mic = shortcut.kind == ShortcutKind::Mic;
-        let done = permit.run(self.limit, move || runner.run(&shortcut)).await;
+        let mics = self.mics.clone();
+        let done = permit
+            .run(self.limit, move || match (shortcut.kind, mics) {
+                (ShortcutKind::Mic, Some(mics)) => mic::toggle(&*mics),
+                (ShortcutKind::Mic, None) => Err(ActionError::new("not supported")),
+                _ => runner.run(&shortcut),
+            })
+            .await;
         if is_mic {
             self.mic.refresh(); // what the microphone says now, done or not
         }
@@ -180,6 +204,7 @@ mod tests {
     use super::super::testing::{act, caps, every_key};
     use super::super::{Internet, Os};
     use super::*;
+    use crate::mic::tests_support::Fake;
     use bureau_core::config::parse;
     use std::path::Path;
 
@@ -188,7 +213,6 @@ mod tests {
         ran: Mutex<Vec<String>>,
         fail: Option<ActionError>,
         slow: bool,
-        muted: std::sync::atomic::AtomicBool,
     }
     impl ShortcutRunner for Runner {
         fn vk_for_char(&self, _c: char) -> Option<u8> {
@@ -213,14 +237,6 @@ mod tests {
         fn lock(&self) -> Result<(), ActionError> {
             Ok(())
         }
-        fn mic_muted(&self) -> Option<bool> {
-            Some(self.muted.load(std::sync::atomic::Ordering::SeqCst))
-        }
-        fn toggle_mic(&self) -> Result<(), ActionError> {
-            self.muted
-                .fetch_xor(true, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        }
     }
 
     fn app(id: &str, target: &str) -> Shortcut {
@@ -239,6 +255,14 @@ mod tests {
     }
 
     fn open(text: &str, runner: Option<Arc<dyn ShortcutRunner>>) -> Option<ShortcutsIntegration> {
+        open_with(text, runner, None)
+    }
+
+    fn open_with(
+        text: &str,
+        runner: Option<Arc<dyn ShortcutRunner>>,
+        mics: Option<Arc<dyn Microphones>>,
+    ) -> Option<ShortcutsIntegration> {
         let cfg = parse(text).unwrap();
         let outside = Outside {
             dir: Path::new("."),
@@ -246,6 +270,7 @@ mod tests {
             internet: Internet::offline(),
             os: Os {
                 shortcuts: runner,
+                mics,
                 ..Os::none()
             },
         };
@@ -322,16 +347,28 @@ target = "https://x.example/?key=SECRET"
 
     #[tokio::test]
     async fn a_microphone_key_mutes_and_its_state_is_a_feed() {
-        let runner = Arc::new(Runner::default());
+        let mics = Arc::new(Fake::of(&[Some(false)]));
         let text = "[[shortcuts]]\nid = \"mute\"\nkind = \"mic\"\n";
-        let i = open(text, Some(runner)).unwrap();
+        let i = open_with(text, Some(Arc::new(Runner::default())), Some(mics.clone())).unwrap();
         let mut feed = (i.feeds().remove(0).0)();
         assert_eq!(feed.name(), "mic");
         assert_eq!(feed.read().unwrap().unwrap()["muted"], false);
         let h = i.handler().unwrap();
         assert_eq!(act(&*h, "mute").await, Ok(()));
         assert_eq!(feed.read().unwrap().unwrap()["muted"], true);
+        assert_eq!(mics.state(), [Some(true)]);
         assert_eq!(caps(&i), ["shortcuts"], "mic adds no capability");
+    }
+
+    #[tokio::test]
+    async fn without_microphones_the_key_is_not_supported_and_there_is_no_feed() {
+        let text = "[[shortcuts]]\nid = \"mute\"\nkind = \"mic\"\n";
+        let i = open(text, Some(Arc::new(Runner::default()))).unwrap();
+        assert!(i.feeds().is_empty());
+        assert_eq!(
+            act(&*i.handler().unwrap(), "mute").await,
+            Err(ActionError::new("not supported"))
+        );
     }
 
     #[tokio::test]

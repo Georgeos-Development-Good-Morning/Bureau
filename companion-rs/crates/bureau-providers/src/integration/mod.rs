@@ -35,6 +35,7 @@ use crate::dispatch::ActionHandler;
 use crate::display::Display;
 use crate::internet::Reach;
 use crate::media::MediaProvider;
+use crate::mic::Microphones;
 use crate::net::ByteCounters;
 use crate::shortcut::{ShortcutRunner, UrlOpener};
 use crate::uptime::Probe;
@@ -166,6 +167,8 @@ pub struct Os {
     pub display: Option<Arc<dyn Display>>,
     /// What reads the network cards' byte counters.
     pub counters: Option<Arc<dyn ByteCounters>>,
+    /// What reads and sets the default microphones.
+    pub mics: Option<Arc<dyn Microphones>>,
 }
 
 impl Os {
@@ -178,6 +181,7 @@ impl Os {
             focus: Arc::new(NoFocus),
             display: None,
             counters: None,
+            mics: None,
         }
     }
 
@@ -190,6 +194,7 @@ impl Os {
             focus: crate::focus::system_focus(),
             display: crate::system_display(),
             counters: crate::system_counters(),
+            mics: crate::system_mics(),
         }
     }
 }

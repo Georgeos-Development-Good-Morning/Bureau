@@ -107,6 +107,18 @@ pub fn system_display() -> Option<std::sync::Arc<dyn display::Display>> {
     }
 }
 
+/// This OS's default microphones (M1: Windows).
+pub fn system_mics() -> Option<std::sync::Arc<dyn mic::Microphones>> {
+    #[cfg(windows)]
+    {
+        Some(std::sync::Arc::new(windows::volume::WindowsMics))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
 /// This OS's network byte counters (M1: Windows).
 pub fn system_counters() -> Option<std::sync::Arc<dyn net::ByteCounters>> {
     #[cfg(windows)]
