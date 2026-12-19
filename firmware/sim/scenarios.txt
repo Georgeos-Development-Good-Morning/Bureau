@@ -72,8 +72,9 @@
 #   BUREAU_AGENDA=long|nodate|none   three events today and tomorrow with very long titles / two
 #                            events without their date / no events
 #   BUREAU_WX=code,is_day    another weather icon (95,1: a storm)
-#   BUREAU_WXDATA=none|current|extreme   no weather / only now, high and low / 46 °C next to
-#                            -39 °C, a gale, UV 12, a downpour, every day a storm
+#   BUREAU_WXDATA=none|current|extreme|yesterday   no weather / only now, high and low / 46 °C next to
+#                            -39 °C, a gale, UV 12, a downpour, every day a storm / a forecast fetched
+#                            yesterday: today is its second day (its range, "Today" on the week strip)
 #   BUREAU_RESULT=kind,id,ok[,error]   after the tap, the companion answers with an
 #                            action_result (e.g. shortcut,deploy,0,not%20found); only an answer to
 #                            an action the tap sent shows anything (the action ledger)
@@ -662,3 +663,6 @@ needs-you-over-sheet                 all      apps                 BUREAU_CLAUDE
 needs-you-theme                      all      home                 BUREAU_CLAUDE=permission BUREAU_SEQ=frost
 needs-you-standby                    all      home                 BUREAU_CLAUDE=permission BUREAU_IDLE=1 BUREAU_WAIT=400
 settings-full-screen-alerts          all      settings-apps        BUREAU_CLAUDE=working BUREAU_SCROLL=9999
+weather-yesterday-weather            all      weather              BUREAU_WXDATA=yesterday
+weather-yesterday-home               all      home                 BUREAU_WXDATA=yesterday
+weather-yesterday-ambient            all      ambient              BUREAU_WXDATA=yesterday

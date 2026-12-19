@@ -45,7 +45,7 @@ static void events_refresh(void)
         ui_show(s_ev[i].row, i < g_ui.n_countdowns);
         if (i >= g_ui.n_countdowns) continue;
         const ui_countdown_t *e = &g_ui.countdowns[i];
-        int days = e->days;  // < 0: unknown
+        int days = ui_countdown_left(e);  // < 0: unknown
         bool today = days == 0, tomorrow = days == 1;
         // Today: red; tomorrow: amber; this week: normal; later: quieter.
         uint32_t hi = today ? TK.hot : tomorrow ? TK.warn : 0;

@@ -10,6 +10,7 @@
 #include "ui.h"
 #include "ui_age.h"
 #include "ui_taps.h"
+#include "ui_text.h"
 
 ui_model_t g_ui;
 
@@ -301,9 +302,14 @@ static void clear_countdowns(void) { g_ui.n_countdowns = 0; }
 const ui_countdown_t *ui_countdown_next(void)
 {
     const ui_countdown_t *best = NULL;
+    int best_days = -1;
     for (int i = 0; i < g_ui.n_countdowns; i++) {
         const ui_countdown_t *e = &g_ui.countdowns[i];
-        if (!best || (e->days >= 0 && (best->days < 0 || e->days < best->days))) best = e;
+        int days = ui_countdown_left(e);
+        if (!best || (days >= 0 && (best_days < 0 || days < best_days))) {
+            best = e;
+            best_days = days;
+        }
     }
     return best;
 }

@@ -721,6 +721,7 @@ static void test_lists(void)
     CHECK(n == 4 && e[0].month == 12 && e[0].day == 15 && e[0].days == 22);
     CHECK(e[1].days == -1 && e[2].days == -1);  // no `days`: unknown, never 0 ("today")
     CHECK(e[1].month == 0 && e[1].day == 0 && e[2].month == 0 && e[3].month == 0);
+    CHECK(e[0].year == 2026 && e[1].year == 0 && e[2].year == 0 && e[3].year == 0);
     cJSON_Delete(j);
 
     ui_site_t s[UI_MAX_SITES];

@@ -405,6 +405,55 @@ static char s_line[UI_TITLE_LEN];
 static bool line(int tab) { return ui_app_line(tab, 0, s_line, sizeof(s_line)); }
 #define LINE(tab, problem, text) do { CHECK(line(tab) == (problem)); if (strcmp(s_line, text) != 0) fprintf(stderr, "\"%s\"\n", s_line); CHECK(strcmp(s_line, text) == 0); } while (0)
 
+// ---- countdowns: days from the date when the clock is set -------------------------------------
+static void test_countdown_days(void)
+{
+    ui_countdown_t e = {.days = 3, .year = 2026, .month = 12, .day = 2};  // sent 3 days at 29 Nov
+    struct tm now = at(2026, 9, 0, 0);
+    now.tm_mon = 10;
+    now.tm_mday = 29;
+    CHECK(ui_countdown_days(&e, &now) == 3);
+    now.tm_mday = 30;  // midnight passed, no message since: two days left, not the sent three
+    CHECK(ui_countdown_days(&e, &now) == 2);
+    now.tm_mon = 11;
+    now.tm_mday = 1;
+    CHECK(ui_countdown_days(&e, &now) == 1);
+    now.tm_mday = 2;
+    CHECK(ui_countdown_days(&e, &now) == 0);
+    now.tm_mday = 3;  // over: unknown, not -1 days and not the stale 3
+    CHECK(ui_countdown_days(&e, &now) == -1);
+    // Across a year end and a leap day.
+    e = (ui_countdown_t){.days = 40, .year = 2027, .month = 1, .day = 11};
+    now.tm_year = 2026 - 1900; now.tm_mon = 11; now.tm_mday = 1;
+    CHECK(ui_countdown_days(&e, &now) == 41);
+    e = (ui_countdown_t){.days = 0, .year = 2028, .month = 3, .day = 1};
+    now.tm_year = 2028 - 1900; now.tm_mon = 1; now.tm_mday = 28;
+    CHECK(ui_countdown_days(&e, &now) == 2);
+    // No clock, no year, no date: the days that were sent.
+    e = (ui_countdown_t){.days = 5, .year = 2026, .month = 12, .day = 2};
+    CHECK(ui_countdown_days(&e, NULL) == 5);
+    struct tm unset;
+    memset(&unset, 0, sizeof(unset));
+    CHECK(ui_countdown_days(&e, &unset) == 5);
+    e.year = 0;
+    now = at(2026, 9, 0, 0);
+    CHECK(ui_countdown_days(&e, &now) == 5);
+    e.year = 2026; e.month = 0;
+    CHECK(ui_countdown_days(&e, &now) == 5);
+    e.days = -1; e.month = 12;
+    now.tm_mon = 10; now.tm_mday = 29;
+    CHECK(ui_countdown_days(&e, &now) == 3);  // the date alone is enough
+    char b[24];
+    ui_countdown_words(-1, b, sizeof(b));
+    CHECK(strcmp(b, "\xE2\x80\x94") == 0);
+    ui_countdown_words(0, b, sizeof(b));
+    CHECK(strcmp(b, "Today") == 0);
+    ui_countdown_words(1, b, sizeof(b));
+    CHECK(strcmp(b, "Tomorrow") == 0);
+    ui_countdown_words(12, b, sizeof(b));
+    CHECK(strcmp(b, "In 12 days") == 0);
+}
+
 static void test_app_lines(void)
 {
     reset();
@@ -504,6 +553,7 @@ static void test_app_lines(void)
 int main(void)
 {
     test_text();
+    test_countdown_days();
     test_claude_age_and_waiting();
     test_ages_never_come_round();
     test_alert_once_per_blocked_session();

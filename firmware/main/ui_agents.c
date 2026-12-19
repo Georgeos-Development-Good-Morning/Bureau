@@ -10,6 +10,7 @@
 #include "ui_summary.h"
 #include "ui_text.h"
 #include "ui_transit_view.h"
+#include "ui_weather_view.h"
 
 int ui_claude_since_msg(void) { return ui_age_s(ui_model_now(), g_ui.claude_tick); }
 
@@ -126,9 +127,10 @@ static int agenda_line(char *buf, int n)
     int down = ui_summary_sites(&g_ui).down;
     if (down) return snprintf(buf, n, "%d down", down);
     const ui_countdown_t *c = ui_countdown_next();
-    if (!c || c->days < 0) return 0;
-    if (c->days < 2) return snprintf(buf, n, c->days ? "Tomorrow" : "Today");
-    return snprintf(buf, n, "In %d days", c->days);
+    const int days = c ? ui_countdown_left(c) : -1;
+    if (days < 0) return 0;
+    ui_countdown_words(days, buf, n);
+    return (int)strlen(buf);
 }
 
 static int github_line(char *buf, int n)
@@ -175,11 +177,10 @@ bool ui_app_line(int tab, int to_buy, char *buf, int n)
     }
     if (tab == UI_TAB_WEATHER) {
         if (!g_ui.weather.valid) return false;
-        char t[16];
-        int kind = ui_wx_kind(g_ui.weather.code);
-        ui_degrees_text(t, sizeof(t), g_ui.weather.temp);
-        if (kind == UI_WX_UNKNOWN) snprintf(buf, n, "%s", t);
-        else snprintf(buf, n, "%s %s", t, ui_wx_text(kind));
+        ui_wx_view_t wv;
+        ui_weather_view_now(&g_ui, &wv);
+        if (!wv.cond_known) snprintf(buf, n, "%s", wv.temp);
+        else snprintf(buf, n, "%s %s", wv.temp, wv.cond);
         return false;
     }
     if (!g_ui.online) return false;

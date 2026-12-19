@@ -66,6 +66,7 @@ typedef struct {
 #define UI_WX_DAYS  7           // from today
 
 typedef struct {
+    int date;         // local date as yyyymmdd; 0 = unknown
     int8_t hour;      // local hour 0-23
     int8_t rain_pct;  // chance of precipitation 0-100, -1 = unknown
     bool is_day;
@@ -74,10 +75,14 @@ typedef struct {
 } ui_weather_hour_t;
 
 typedef struct {
+    int date;         // local date as yyyymmdd; 0 = unknown
     int8_t wday;      // 0 = Sunday ... 6; -1 = unknown
     int8_t rain_pct;  // the day's highest chance of precipitation, -1 = unknown
     int code;
     float high, low;
+    float uv;         // the day's maximum UV index, < 0 = unknown
+    float rain_mm;    // the day's total precipitation, < 0 = unknown
+    int sunrise, sunset;  // local minutes after midnight, -1 = unknown
 } ui_weather_day_t;
 
 typedef struct {
@@ -96,6 +101,7 @@ typedef struct {
     // Local times in minutes after midnight, -1 = unknown.
     int sunrise, sunset, sunrise_next;  // today's, and tomorrow's sunrise
     int updated;                        // when the reading was taken
+    int date;                           // the local date of today's entry (the first day), yyyymmdd; 0 = unknown
     int n_hours, n_days;
     ui_weather_hour_t hours[UI_WX_HOURS];
     ui_weather_day_t days[UI_WX_DAYS];
@@ -236,6 +242,7 @@ typedef struct {
     char title[64];
     int days;        // 0 = today; < 0 = unknown (the computer sent none)
     int month, day;  // 1-12, 1-31
+    int year;        // from `date`; 0 = none (after month and day: positional initialisers keep their meaning)
 } ui_countdown_t;
 
 enum { UI_SITE_UP, UI_SITE_DOWN, UI_SITE_ERROR };  // error: the check itself failed (DNS, timeout)

@@ -56,6 +56,8 @@ time_t time(time_t*t){
   if(c && sscanf(c,"%d:%d",&h,&m)==2){ struct tm tm; localtime_r(&now,&tm); tm.tm_hour=h; tm.tm_min=m; tm.tm_sec=0; tm.tm_isdst=-1; now=mktime(&tm); }
   if(t) *t=now;
   return now; }
+// The local date as yyyymmdd, `days` after tm (the simulated forecast is dated like the real one).
+static int ymd_plus(const struct tm*tm,int days){ struct tm t=*tm; t.tm_mday+=days; t.tm_isdst=-1; mktime(&t); return (t.tm_year+1900)*10000+(t.tm_mon+1)*100+t.tm_mday; }
 static int count_objs(lv_obj_t*o){ int n=1; for(uint32_t i=0;i<lv_obj_get_child_count(o);i++) n+=count_objs(lv_obj_get_child(o,i)); return n; }
 static uint32_t fb[800*480];
 static uint32_t ms;
@@ -163,18 +165,24 @@ int main(int argc,char**argv){
     .feels=-9.6,.humidity=86,.wind_kmh=23,.wind_dir=300,.uv=1.2,.rain_mm=4.6,.rain_pct=80,
     .sunrise=7*60+10,.sunset=16*60+13,.sunrise_next=7*60+11,.n_hours=UI_WX_HOURS,.n_days=UI_WX_DAYS};
   { time_t now=time(NULL); struct tm tm; localtime_r(&now,&tm);
+    wx.date=ymd_plus(&tm,0);
     int mins=tm.tm_hour*60+tm.tm_min; wx.updated=mins>=5?mins-5:0;
     static const int hc[UI_WX_HOURS]={73,73,71,3,2,1,0,61}, hr[UI_WX_HOURS]={80,70,40,10,0,0,5,55};
     for(int i=0;i<UI_WX_HOURS;i++){ int h=(tm.tm_hour+3*i)%24;
-      wx.hours[i]=(ui_weather_hour_t){.hour=h,.rain_pct=hr[i],.is_day=h>=7&&h<16,.code=hc[i],.temp=-3.4f+(i<4?i:7-i)*1.6f}; }
+      wx.hours[i]=(ui_weather_hour_t){.date=ymd_plus(&tm,(tm.tm_hour+3*i)/24),.hour=h,.rain_pct=hr[i],.is_day=h>=7&&h<16,.code=hc[i],.temp=-3.4f+(i<4?i:7-i)*1.6f}; }
     static const int dc[UI_WX_DAYS]={73,3,2,61,95,0,45}, dr[UI_WX_DAYS]={80,5,0,65,90,0,20};
     static const float dh[UI_WX_DAYS]={1.2f,-2,0.5f,4,6.5f,-1,2}, dl[UI_WX_DAYS]={-6.8f,-9,-7.5f,-1,2,-8,-4};
-    for(int i=0;i<UI_WX_DAYS;i++) wx.days[i]=(ui_weather_day_t){.wday=(tm.tm_wday+i)%7,.rain_pct=dr[i],.code=dc[i],.high=dh[i],.low=dl[i]};
+    for(int i=0;i<UI_WX_DAYS;i++) wx.days[i]=(ui_weather_day_t){.date=ymd_plus(&tm,i),.uv=-1,.rain_mm=-1,.sunrise=-1,.sunset=-1,.wday=(tm.tm_wday+i)%7,.rain_pct=dr[i],.code=dc[i],.high=dh[i],.low=dl[i]};
     if(!strcmp(wxd,"extreme")){
       wx.temp=46.4f; wx.high=48.9f; wx.low=-38.6f; wx.code=95; wx.is_day=true; wx.feels=52.3f; wx.humidity=100;
       wx.wind_kmh=128; wx.wind_dir=45; wx.uv=12.4f; wx.rain_mm=85.3f; wx.rain_pct=100;
       for(int i=0;i<UI_WX_HOURS;i++){ wx.hours[i].temp=i%2?-38.6f:46.4f; wx.hours[i].code=95; wx.hours[i].rain_pct=100; }
       for(int i=0;i<UI_WX_DAYS;i++){ wx.days[i].high=48.9f; wx.days[i].low=-38.6f; wx.days[i].code=95; wx.days[i].rain_pct=100; }
+    }
+    if(!strcmp(wxd,"yesterday")){  // fetched yesterday: the clock is past midnight, so today is the second day
+      wx.date=ymd_plus(&tm,-1);
+      for(int i=0;i<UI_WX_HOURS;i++) wx.hours[i].date=ymd_plus(&tm,(tm.tm_hour+3*i)/24-1);
+      for(int i=0;i<UI_WX_DAYS;i++){ wx.days[i].date=ymd_plus(&tm,i-1); wx.days[i].wday=(tm.tm_wday+i+6)%7; }
     }
     if(!strcmp(wxd,"current")){
       wx.code=-1; wx.high=wx.low=UI_WX_NONE;  // what weather_parse() makes of an answer with only the temperature

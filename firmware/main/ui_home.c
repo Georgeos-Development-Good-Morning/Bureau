@@ -24,6 +24,7 @@
 #include "ui_layout.h"
 #include "ui_light_view.h"
 #include "ui_summary.h"
+#include "ui_weather_view.h"
 
 enum { T_CLOCK, T_WEATHER, T_MUSIC, T_CONNECT, T_SYSTEM, T_CLAUDE, T_AGENDA, T_TRANSIT, T_LIGHTS, T_SHOPPING, T_COUNT };
 
@@ -253,8 +254,10 @@ static void weather_refresh(void)
 {
     if (!g_ui.weather.valid) return;
     const ui_weather_t *w = &g_ui.weather;
-    bool known = w->code >= 0;  // the forecast may leave the conditions out
-    int kind = known ? ui_wx_kind(w->code) : -1;
+    ui_wx_view_t wv;
+    ui_weather_view_now(&g_ui, &wv);
+    bool known = wv.cond_known;  // the forecast may leave the conditions out
+    int kind = known ? wv.kind : -1;
     int key = known ? kind * 2 + w->is_day : 99;  // 99: no icon
     if (s_wx_drawn != key) {
         s_wx_drawn = key;
@@ -266,16 +269,11 @@ static void weather_refresh(void)
     }
     uint32_t stale = TK.fill_tiles ? s_tile[T_WEATHER].pal.fg2 : TK.text3;
     char buf[64];
-    snprintf(buf, sizeof(buf), "%d°", ui_degrees(w->temp));
-    set_text(s_wx_temp, buf);
-    char high[16], low[16];
-    ui_wx_temperature(high, sizeof(high), w->high);
-    ui_wx_temperature(low, sizeof(low), w->low);
-    snprintf(buf, sizeof(buf), "High %s   Low %s", high, low);
+    set_text(s_wx_temp, wv.temp);
+    snprintf(buf, sizeof(buf), "High %s   Low %s", wv.high, wv.low);
     set_text(s_wx_hi, buf);
-    bool range = w->high > UI_WX_NONE / 2 || w->low > UI_WX_NONE / 2;
-    ui_text_color(s_wx_hi, range ? s_tile[T_WEATHER].pal.fg2 : stale);
-    set_text(s_wx_text, known ? ui_wx_text(kind) : UI_DASH);
+    ui_text_color(s_wx_hi, wv.range_known ? s_tile[T_WEATHER].pal.fg2 : stale);
+    set_text(s_wx_text, wv.cond);
     ui_text_color(s_wx_text, known ? s_tile[T_WEATHER].pal.fg : stale);
 }
 
@@ -646,7 +644,7 @@ static void agenda_refresh(void)
     char buf[64];
     if (g_ui.n_countdowns > 0) {
         const ui_countdown_t *e = ui_countdown_next();
-        int days = e->days;
+        int days = ui_countdown_left(e);
         set_text(s_ag_title, e->title);
         if (days == 0) {
             // Today: the word is the hero, in the largest size that fits.
