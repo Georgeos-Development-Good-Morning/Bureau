@@ -84,6 +84,9 @@ typedef struct {
 void wifi_save_edited(wifi_save_t *s, uint32_t now_ms);
 // ms until a write is due: 0 now, -1 nothing to write.
 int32_t wifi_save_due_ms(const wifi_save_t *s, uint32_t now_ms);
+// A wait of `ms` (UINT32_MAX: no limit) cut short at the next write that is due, so a waiting task
+// wakes in time to retry it.
+uint32_t wifi_save_wait_ms(const wifi_save_t *s, uint32_t now_ms, uint32_t ms);
 // Writes the list if a write is pending (due or not: before a restart, right after a change).
 // True when there was nothing to write or the write worked; false: it is still pending.
 bool wifi_save_flush(wifi_save_t *s, const wifi_list_t *l, uint32_t now_ms, wifi_write_fn write);
