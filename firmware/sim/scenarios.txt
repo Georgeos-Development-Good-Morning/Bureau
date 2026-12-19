@@ -110,6 +110,8 @@
 #   BUREAU_PRESS=x,y         holds a finger there while the image is written
 #   BUREAU_DRAG=x0,y0,x1,y1  presses, slides and stays down (BUREAU_DRAG_UP=1: lifts first)
 #   BUREAU_SCROLL=9999       scrolls the first list with more below that far down
+#   BUREAU_SEQ=...,nextday   the clock passes midnight with the page open (the date turns: weather and
+#                            countdowns are worked out again)
 #   BUREAU_SEQ=a,b,...       then, 0.6 s apart: a page key, apps / close (the sheet), a theme
 #                            name, off / on (the computer leaves / comes back and sends everything
 #                            again), stats:name (a minute of protocol/fixtures/stats/<name>.json),
@@ -666,3 +668,6 @@ settings-full-screen-alerts          all      settings-apps        BUREAU_CLAUDE
 weather-yesterday-weather            all      weather              BUREAU_WXDATA=yesterday
 weather-yesterday-home               all      home                 BUREAU_WXDATA=yesterday
 weather-yesterday-ambient            all      ambient              BUREAU_WXDATA=yesterday
+midnight-weather                     all      weather              BUREAU_CLOCK=23:59 BUREAU_SEQ=nextday
+midnight-home                        all      home                 BUREAU_CLOCK=23:59 BUREAU_SEQ=nextday
+midnight-agenda                      all      agenda               BUREAU_CLOCK=23:59 BUREAU_SEQ=nextday

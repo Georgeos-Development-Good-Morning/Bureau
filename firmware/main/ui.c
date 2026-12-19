@@ -27,6 +27,7 @@
 #include "shopping.h"
 #include "ui_actions.h"
 #include "ui_internal.h"
+#include "ui_weather_view.h"
 
 ui_art_t g_art;
 
@@ -609,6 +610,20 @@ static void forget_pc_data(uint32_t session)
     accent_retarget(true);
 }
 
+// The board's date turned (or its clock just became set): what is worked out from the date is
+// asked again, once. Weather (today's entry, "Now") and the agenda (a countdown's days) are the
+// two things that read it; their pages, Home's tiles and Standby follow these events.
+static void date_check(void)
+{
+    static int s_ymd;
+    int ymd = ui_wx_clock_now().ymd;  // 0 while the clock is not set
+    if (ymd == s_ymd) return;
+    s_ymd = ymd;
+    if (ymd == 0) return;
+    ui_nav_broadcast(UI_EV_WEATHER);
+    ui_nav_broadcast(UI_EV_AGENDA);
+}
+
 static void tick_cb(lv_timer_t *t)
 {
     uint32_t session = hub_session_number();  // before the clock is read: see hub_session_dropped
@@ -628,6 +643,7 @@ static void tick_cb(lv_timer_t *t)
     power_poll();
     if (ui_screen_focus_due(&s_screen, lv_tick_get())) focus_finish(true);
     dnd_check();
+    date_check();
     ui_nav_broadcast(UI_EV_TICK);
     if (t) ui_nav_evict();  // from the timer only: no page's own event is running
 }
