@@ -85,6 +85,9 @@ Var Existing
 ; registry, and trust keys that aren't the person's.
 Function RefuseElevated
   System::Call 'shell32::IsUserAnAdmin()i.r9'
+  !ifdef TEST_AS_ADMIN ; installer/test/run.ps1 only: CI's user is an administrator
+    StrCpy $9 0
+  !endif
   ${If} $9 != 0
     SetErrorLevel 5
     MessageBox MB_OK|MB_ICONSTOP "Run this setup as yourself, not as administrator. Bureau installs for one person and needs no administrator rights." /SD IDOK
@@ -122,6 +125,9 @@ FunctionEnd
 
 Function un.onInit
   System::Call 'shell32::IsUserAnAdmin()i.r9'
+  !ifdef TEST_AS_ADMIN ; installer/test/run.ps1 only: CI's user is an administrator
+    StrCpy $9 0
+  !endif
   ${If} $9 != 0
     SetErrorLevel 5
     MessageBox MB_OK|MB_ICONSTOP "Run the uninstaller as yourself, not as administrator." /SD IDOK

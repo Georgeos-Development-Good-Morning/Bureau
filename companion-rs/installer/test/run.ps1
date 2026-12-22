@@ -30,11 +30,12 @@ rustc --edition 2024 -o "$work\updater.exe" installer/test/updater.rs
 Check ($LASTEXITCODE -eq 0) 'the stand-in compiles'
 Copy-Item target\debug\bureau.exe "$stage\bureau-cli.exe"
 Copy-Item "$work\updater.exe" "$stage\Bureau.exe"
-& $makensis -V2 "-DVERSION=0.0.1" "-DSTAGE=$stage" "-DOUTDIR=$work" installer\bureau.nsi
+& $makensis -V2 "-DTEST_AS_ADMIN" "-DVERSION=0.0.1" "-DSTAGE=$stage" "-DOUTDIR=$work" installer\bureau.nsi
 Check ($LASTEXITCODE -eq 0) 'the setup builds'
 $setup = Join-Path $work 'Bureau-Setup-0.0.1.exe'
 
-Check ((Run $setup @('/S', "/DIR=`"$dir`"")) -eq 0) 'a first install'
+$code = Run $setup @('/S', "/DIR=`"$dir`"")
+Check ($code -eq 0) "a first install (exit $code)"
 Check (Same "$dir\bureau-cli.exe" "$stage\bureau-cli.exe") 'bureau-cli.exe is installed'
 
 # The update a person starts with `bureau-cli self-update`: the old program waits for the setup.
@@ -51,11 +52,13 @@ Set-Content $settings '{"model": "kept"}'
 & "$dir\bureau-cli.exe" claude-setup --write | Out-Host
 Check ((Get-Content -Raw $settings) -match 'claude-hook') 'the hooks are in settings.json'
 
-Check ((Run $setup @('/S', "/DIR=`"$dir`"")) -eq 0) 'an install over it'
+$code = Run $setup @('/S', "/DIR=`"$dir`"")
+Check ($code -eq 0) "an install over it (exit $code)"
 Check (-not (Get-ChildItem "$dir\*.old")) 'no copy moved aside is left'
 
 # _?= keeps the uninstaller in its folder, so it can be waited for (it can't delete itself then).
-Check ((Run "$dir\uninstall.exe" @('/S', "_?=$dir")) -eq 0) 'uninstalled'
+$code = Run "$dir\uninstall.exe" @('/S', "_?=$dir")
+Check ($code -eq 0) "uninstalled (exit $code)"
 Check (-not (Test-Path "$dir\bureau-cli.exe") -and -not (Test-Path "$dir\Bureau.exe")) 'the programs are gone'
 $left = Get-Content -Raw $settings
 Check ($left -notmatch 'bureau' -and $left -match 'kept') 'settings.json is as it was before Bureau'
