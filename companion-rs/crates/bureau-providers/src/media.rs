@@ -7,7 +7,7 @@ use bureau_core::actions::{ActionError, MediaCommand, Repeat};
 use bureau_core::art;
 use bureau_core::board_slots;
 use bureau_core::cover::{Cover, CoverSignal};
-use bureau_core::feed::{Feed, Outgoing, Payload, Policy};
+use bureau_core::feed::{Feed, Outgoing, Payload, Policy, Refresher};
 use bureau_core::poller::Poller;
 use bureau_core::protocol::Welcome;
 use bureau_core::text::printable;
@@ -295,6 +295,11 @@ pub struct MediaFeed {
     read_now: Option<SentMedia>,
     /// The last reading was not sent because the board already shows it.
     held_back: bool,
+    /// The lyrics feed's: the board drops its lyrics with the track, so after a `forgot` they
+    /// are said again once `media` has gone.
+    lyrics: Option<Refresher>,
+    /// The board forgot and its `media` has not gone out again yet.
+    forgotten: bool,
 }
 
 /// Whether `payload` says nothing the board doesn't already show, given `sent` at `sent_at`:
@@ -350,7 +355,16 @@ impl MediaFeed {
             shared: MediaSent::default(),
             read_now: None,
             held_back: false,
+            lyrics: None,
+            forgotten: false,
         }
+    }
+
+    /// Has the lyrics feed send again once `media` has followed the board's `forgot`: both feeds
+    /// answer it at the same time, and lyrics that come before their track are dropped.
+    pub fn with_lyrics(mut self, refresh: Refresher) -> Self {
+        self.lyrics = Some(refresh);
+        self
     }
 
     /// Publishes what the board was given to `shared` (the lyrics feed's view of the track).
@@ -396,6 +410,7 @@ impl Feed for MediaFeed {
     }
     fn forgot(&mut self) {
         self.resend();
+        self.forgotten = true;
         self.cover.forget(); // the board dropped the cover too: it comes again with the reading
     }
     fn end(&mut self) {
@@ -410,6 +425,7 @@ impl Feed for MediaFeed {
     fn begin(&mut self, welcome: &Welcome) {
         self.frame = None;
         self.sent = None; // a board that just connected has nothing
+        self.forgotten = false;
         self.read_now = None;
         self.shared.set(None);
         self.cover.begin(welcome.art_max);
@@ -496,6 +512,11 @@ impl Feed for MediaFeed {
     fn sent(&mut self) {
         if let Some(read) = self.read_now.take() {
             self.shared.set(Some(read));
+        }
+        if std::mem::take(&mut self.forgotten)
+            && let Some(lyrics) = &self.lyrics
+        {
+            lyrics.refresh();
         }
     }
 }

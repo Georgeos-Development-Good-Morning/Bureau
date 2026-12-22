@@ -127,12 +127,16 @@ impl Integration for MediaIntegration {
             self.state.clone(),
         );
         let (sent, reads) = (self.sent.clone(), self.reads.clone());
+        // The media feed makes the lyrics go again after the board forgot.
+        let lyrics_refresh = Refresher::new();
+        let after_media = lyrics_refresh.clone();
         let mut feeds = vec![(
             spec(move || {
                 Box::new(
                     MediaFeed::new(provider.clone(), signal.clone(), state.clone())
                         .reading_through(reads.clone())
-                        .with_sent(sent.clone()),
+                        .with_sent(sent.clone())
+                        .with_lyrics(after_media.clone()),
                 )
             }),
             self.refresh.clone(),
@@ -141,7 +145,7 @@ impl Integration for MediaIntegration {
             let (lyrics, sent) = (lyrics.clone(), self.sent.clone());
             feeds.push((
                 spec(move || Box::new(LyricsFeed::new(lyrics.clone(), sent.clone(), true))),
-                Refresher::new(),
+                lyrics_refresh,
             ));
         }
         feeds

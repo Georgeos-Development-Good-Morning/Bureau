@@ -290,6 +290,43 @@ fn read_uses_both_feeds_and_caches_the_status() {
     assert_eq!(seen[1].max_bytes, MAX_TRIPS);
 }
 
+/// The board greys the buses by `age_s` (from 150 s): the metro status, asked for every five
+/// minutes, must not make buses read this minute look old.
+#[test]
+fn the_age_is_the_buses_not_the_metro_status_between_its_calls() {
+    let (stm, web, clock) = rig(true, vec![stop("52552", "24", "Home")]);
+    for minute in 0..12 {
+        let now = clock.now();
+        *web.trips.lock().unwrap() = Ok(feed(vec![("24", vec![])], Some(now as u64)));
+        let p = stm.read();
+        assert!(p.contains_key("lines") && p.contains_key("departures"));
+        assert_eq!(p.get("age_s"), None, "minute {minute}: read just now");
+        clock.advance(60.0);
+    }
+    // The buses' service fails: their age counts, whatever the metro's is.
+    *web.trips.lock().unwrap() = Err(WebError::Failed("down".into()));
+    assert_eq!(stm.read()["age_s"], 60);
+    clock.advance(60.0);
+    assert_eq!(stm.read()["age_s"], 120);
+}
+
+#[test]
+fn the_metro_alone_is_old_only_once_its_status_is_late() {
+    let (stm, web, clock) = rig(true, vec![]);
+    for _ in 0..11 {
+        assert_eq!(stm.read().get("age_s"), None);
+        clock.advance(60.0);
+    }
+    *web.status.lock().unwrap() = Err(WebError::Failed("down".into()));
+    // Read last at 600 s (now 660): it is late from 361 s on.
+    for (step, age) in [(0.0, None), (240.0, None), (60.0, None), (60.0, Some(420))] {
+        clock.advance(step);
+        let p = stm.read();
+        assert!(p.contains_key("lines"), "the last good copy");
+        assert_eq!(p.get("age_s").and_then(Value::as_i64), age);
+    }
+}
+
 #[test]
 fn the_status_is_kept_through_a_blip_and_backs_off() {
     let (stm, web, clock) = rig(true, vec![]);

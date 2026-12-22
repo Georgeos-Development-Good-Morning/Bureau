@@ -847,11 +847,35 @@ impl Github {
 /// source outlives this feed and a session (cache, ETags, limits).
 pub struct GithubFeed {
     source: Arc<Github>,
+    /// When (on the source's clock) the ages in the last message were true.
+    aged_at: f64,
 }
 
 impl GithubFeed {
     pub fn new(source: Arc<Github>) -> Self {
-        Self { source }
+        Self {
+            source,
+            aged_at: 0.0,
+        }
+    }
+}
+
+/// Every age in a `github` message, `by` seconds later. The keys are the ones `repos::entry`
+/// writes, wherever they are in it.
+fn grow_ages(value: &mut Value, by: u64) {
+    match value {
+        Value::Object(map) => {
+            for (key, v) in map.iter_mut() {
+                match v.as_u64() {
+                    Some(age) if key == "age_s" || key == "last_commit_age_s" => {
+                        *v = age.saturating_add(by).min(repos::COUNT_MAX).into();
+                    }
+                    _ => grow_ages(v, by),
+                }
+            }
+        }
+        Value::Array(list) => list.iter_mut().for_each(|v| grow_ages(v, by)),
+        _ => {}
     }
 }
 
@@ -883,7 +907,19 @@ impl Feed for GithubFeed {
     }
 
     fn read(&mut self) -> Result<Option<Payload>, String> {
-        Ok(Some(self.source.read()))
+        let payload = self.source.read();
+        self.aged_at = self.source.clock.mono();
+        Ok(Some(payload))
+    }
+
+    /// The last message with its ages grown by the time since: the board counts on from the
+    /// moment a message comes.
+    fn remembered(&mut self, last: &Payload) -> Payload {
+        let by = (self.source.clock.mono() - self.aged_at).max(0.0).floor();
+        self.aged_at += by; // what is returned is the next `last`
+        let mut now = last.clone();
+        now.values_mut().for_each(|v| grow_ages(v, by as u64));
+        now
     }
 
     fn trouble(&self) -> Option<String> {

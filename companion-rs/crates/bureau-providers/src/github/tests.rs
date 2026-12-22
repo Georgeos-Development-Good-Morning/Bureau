@@ -340,6 +340,33 @@ fn the_feed_keeps_pythons_period_and_policy() {
     assert!(p.always && p.backoff && !p.steady);
 }
 
+/// After the board forgot, the last message goes again without a request: its ages have grown by
+/// the time since it was read, however often that happens.
+#[test]
+fn a_remembered_message_has_aged() {
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(1_000.0));
+    let mut feed = GithubFeed::new(Arc::new(source(&web, &clock, &["me/app"])));
+    feed.read().unwrap();
+    let asked = web.count();
+    let message = |ci: u64, pr: u64, commit: u64| {
+        let v = json!({
+            "total": 3,
+            "repos": [
+                {"id": "r0", "name": "app", "ci": {"main": "success", "age_s": ci},
+                 "prs": [{"id": "r0:7", "number": 7, "age_s": pr}], "last_commit_age_s": commit},
+                {"id": "r1", "name": "bare"},
+            ],
+        });
+        v.as_object().unwrap().clone()
+    };
+    clock.advance(90.5);
+    let once = feed.remembered(&message(240, 7200, 999_999_950));
+    assert_eq!(once, message(330, 7290, 1_000_000_000), "capped");
+    clock.advance(30.5);
+    assert_eq!(feed.remembered(&once), message(361, 7321, 1_000_000_000));
+    assert_eq!(web.count(), asked, "nothing was asked");
+}
+
 // ---- ETags -------------------------------------------------------------------------------------
 
 #[test]

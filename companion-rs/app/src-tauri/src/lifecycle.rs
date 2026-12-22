@@ -563,7 +563,11 @@ mod tests {
         tx.send(Status::SignedIn { firmware: None }).unwrap();
         wait_until("connected", || c.standing().label == "Connected");
         c.pause();
-        assert_eq!(c.standing().label, "Paused", "a pause is the gate's, not the Runtime's");
+        assert_eq!(
+            c.standing().label,
+            "Paused",
+            "a pause is the gate's, not the Runtime's"
+        );
         drop(tx);
         let told = told.lock().unwrap().clone();
         assert!(
@@ -595,9 +599,17 @@ mod tests {
         face.set(RunState::Running, "");
         let news = Status::SignedIn { firmware: None };
         face.follow(&news, &current, 1);
-        assert_ne!(lock(&face.shown).standing.label, "Connected", "an older start");
+        assert_ne!(
+            lock(&face.shown).standing.label,
+            "Connected",
+            "an older start"
+        );
         face.set_for(&current, 1, RunState::Stopped, "gone");
-        assert_eq!(lock(&face.shown).live.state, RunState::Running, "its end too");
+        assert_eq!(
+            lock(&face.shown).live.state,
+            RunState::Running,
+            "its end too"
+        );
         face.follow(&news, &current, 2);
         assert_eq!(lock(&face.shown).standing.label, "Connected");
     }

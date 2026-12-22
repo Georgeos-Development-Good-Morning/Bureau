@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bureau_core::cover::CoverSignal;
-use bureau_core::feed::{FeedSet, spec};
+use bureau_core::feed::{FeedSet, Refresher, spec};
 use bureau_core::protocol::{Hello, hello};
 use bureau_core::session::{self, Extras, IgnoreBoard};
 use bureau_mock_board::{Board, Options, serve};
@@ -179,6 +179,124 @@ async fn a_six_second_gap_in_one_session_and_everything_is_on_the_board_again() 
     );
     assert!(board.problems().is_empty(), "{:?}", board.problems());
     companion.abort();
+}
+
+/// A player that takes a moment to say what it plays (paused, so the line never changes).
+struct SlowPlayer;
+impl MediaProvider for SlowPlayer {
+    fn capabilities(&self) -> Vec<&'static str> {
+        vec!["media"]
+    }
+    fn now_playing(&self) -> NowPlaying {
+        std::thread::sleep(Duration::from_millis(300));
+        NowPlaying {
+            playing: false,
+            title: Some("Song".into()),
+            artist: Some("Band".into()),
+            position_s: Some(2),
+            duration_s: Some(120),
+            ..NowPlaying::default()
+        }
+    }
+    fn control(
+        &self,
+        _c: bureau_core::actions::MediaCommand,
+    ) -> Result<(), bureau_core::actions::ActionError> {
+        Ok(())
+    }
+}
+
+/// LRCLIB, which has one line for every track.
+struct OneLine;
+impl bureau_providers::web::WebGet for OneLine {
+    fn get(
+        &self,
+        _url: &str,
+        _headers: &[(&str, &str)],
+        _max_bytes: usize,
+        _timeout: Duration,
+    ) -> Result<Vec<u8>, bureau_providers::web::WebError> {
+        Ok(br#"[{"duration": 120, "syncedLyrics": "[00:01.00]la la"}]"#.to_vec())
+    }
+}
+
+/// The board drops its lyrics when a `media` message names a track it doesn't have, as every one
+/// does after it forgot. So they go again after that `media`, even when the line is the same and
+/// the lyrics feed answered the `forgot` first.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_lyrics_come_again_after_their_track() {
+    use bureau_core::feed::Outgoing;
+    use bureau_core::protocol::Welcome;
+    use bureau_providers::lyrics::{Lrclib, Lyrics, LyricsConfig, LyricsFeed};
+    use bureau_providers::media::MediaSent;
+    use bureau_providers::web::SystemClock;
+
+    let lyrics = Arc::new(Lyrics::new(
+        &LyricsConfig {
+            enabled: true,
+            cache: None,
+        },
+        Box::new(Lrclib::new(Arc::new(OneLine))),
+        Arc::new(SystemClock::new()),
+    ));
+    let sent = MediaSent::default();
+    let refresh = Refresher::new();
+    let (to_media, after_media) = (sent.clone(), refresh.clone());
+    let player: Arc<dyn MediaProvider> = Arc::new(SlowPlayer);
+    let (forgot, _) = tokio::sync::watch::channel(0u32);
+    let set = FeedSet::with_refreshers(vec![
+        (
+            spec(move || {
+                Box::new(
+                    MediaFeed::new(player.clone(), CoverSignal::new(), MediaState::default())
+                        .with_sent(to_media.clone())
+                        .with_lyrics(after_media.clone()),
+                )
+            }),
+            Refresher::new(),
+        ),
+        (
+            spec(move || Box::new(LyricsFeed::new(lyrics.clone(), sent.clone(), true))),
+            refresh,
+        ),
+    ])
+    .forgetting(forgot.clone());
+    let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+    let task = tokio::spawn(set.run(
+        Welcome {
+            firmware: None,
+            art_max: None,
+            screen_on: true,
+            trial: None,
+        },
+        tx,
+        |_, _| {},
+    ));
+    // What the board shows, by its own rule: a `media` for a track it doesn't have drops the line.
+    let mut track = false;
+    let mut line = String::new();
+    for round in 0..4 {
+        if round > 0 {
+            (track, line) = (false, String::new());
+            forgot.send_modify(|n| *n += 1);
+        }
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while !(track && line == "la la") {
+                let Outgoing::Json(m) = rx.recv().await.unwrap() else {
+                    continue;
+                };
+                match m.kind.as_str() {
+                    "media" if !track => (track, line) = (true, String::new()),
+                    "lyrics" => line = m.data["line"].as_str().unwrap().to_owned(),
+                    _ => {}
+                }
+            }
+        })
+        .await
+        .unwrap_or_else(|_| panic!("round {round}: no lyrics after their track"));
+    }
+    drop(rx);
+    let _ = task.await;
 }
 
 /// Counts every request and answers: the STM trip updates (one bus, due in 5 minutes), and a

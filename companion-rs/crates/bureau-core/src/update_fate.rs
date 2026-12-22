@@ -87,6 +87,8 @@ pub enum Why {
     /// same: that it runs and is not on trial proves nothing, and the trial itself was not seen
     /// to end (or the board restarted in the middle of it, which rolls it back).
     SameVersion,
+    /// The same, but the look at the board before the install failed: it may have run this version.
+    NotSeenBefore,
 }
 
 impl Fate {
@@ -112,8 +114,11 @@ pub struct Following {
     /// The newest word of the board that says something, since it was last away.
     last: Option<Sighting>,
     spoke: bool,
-    /// The version the board ran before the install is the one installed: see `Why::SameVersion`.
+    /// The version the board ran before the install is the one installed, or may be (nobody could
+    /// say, and no other version has been seen since): see `Why::SameVersion`, `Why::NotSeenBefore`.
     same: bool,
+    /// The board said before the install which version it ran.
+    before_known: bool,
     /// The new firmware was seen on trial, and the board has not been away since.
     trial_seen: bool,
     /// The new firmware answered in a way that an old image of the same version would too.
@@ -125,7 +130,8 @@ pub struct Following {
 
 impl Following {
     /// An install of `expected` (the version in the image) has just been answered with `200`;
-    /// `before` is the version the board ran when it was asked (None: it was not).
+    /// `before` is the version the board ran when it was asked (None: it could not be asked, or
+    /// did not say; it may then have run this very version).
     pub fn new(expected: &str, before: Option<&str>, limits: Limits) -> Self {
         Self {
             expected: expected.to_string(),
@@ -133,7 +139,8 @@ impl Following {
             restarted: false,
             last: None,
             spoke: false,
-            same: before == Some(expected),
+            same: before.is_none_or(|b| b == expected),
+            before_known: before.is_some(),
             trial_seen: false,
             doubtful: false,
             trial_lost: false,
@@ -180,7 +187,7 @@ impl Following {
                     self.doubtful = true;
                     // On trial before and away since: the restart rolled it back, for certain.
                     if self.trial_lost {
-                        Fate::Unknown(Why::SameVersion)
+                        Fate::Unknown(self.why_doubtful())
                     } else {
                         Fate::Restarting
                     }
@@ -191,9 +198,18 @@ impl Following {
         } else if restarted {
             Fate::GoneBack(firmware.clone())
         } else {
+            self.same = false; // the version it ran before the install, and it is another one
             Fate::Restarting // the old firmware, before it restarted
         };
         self.last = Some(sighting);
+    }
+
+    fn why_doubtful(&self) -> Why {
+        if self.before_known {
+            Why::SameVersion
+        } else {
+            Why::NotSeenBefore
+        }
     }
 
     /// What is made of everything seen, `after` the install. Past `DECIDE_WITHIN` what is not
@@ -204,7 +220,7 @@ impl Following {
         }
         Fate::Unknown(match (&self.fate, &self.last) {
             (Fate::OnTrial, _) => Why::StillOnTrial,
-            _ if self.doubtful => Why::SameVersion,
+            _ if self.doubtful => self.why_doubtful(),
             (_, Some(Sighting::Running { .. })) => Why::NoRestart,
             _ if self.spoke => Why::Mute,
             _ => Why::NoAnswer,
@@ -409,9 +425,42 @@ mod tests {
         );
         // A different version before: the old rule, a restart is proof enough.
         assert_eq!(follow_from(Some(OLD), &no_trial, None), Fate::Kept);
-        // A board that was not asked before: the old rule too.
-        assert_eq!(follow_from(None, &no_trial, None), Fate::Kept);
         assert!(!Fate::Unknown(Why::SameVersion).is_success());
+    }
+
+    /// The look before the install failed: the board may have run this very version, so what is no
+    /// proof for a reinstall is none here either.
+    #[test]
+    fn a_board_not_seen_before_the_install_is_kept_only_on_the_same_proof() {
+        let no_trial = [(3, Sighting::Absent), (9, running(NEW, Some(false)))];
+        assert_eq!(follow_from(None, &no_trial, Some(60)), Fate::Restarting);
+        let fate = follow_from(None, &no_trial, Some(240));
+        assert_eq!(fate, Fate::Unknown(Why::NotSeenBefore));
+        assert!(!fate.is_success());
+        // The trial seen to end is proof.
+        let seen_end = [
+            (3, Sighting::Absent),
+            (9, running(NEW, Some(true))),
+            (40, running(NEW, Some(false))),
+        ];
+        assert_eq!(follow_from(None, &seen_end, None), Fate::Kept);
+        // On trial, away, then not on trial: rolled back to the same version.
+        let crashed = [
+            (9, running(NEW, Some(true))),
+            (20, Sighting::Absent),
+            (30, running(NEW, Some(false))),
+        ];
+        assert_eq!(
+            follow_from(None, &crashed, None),
+            Fate::Unknown(Why::NotSeenBefore)
+        );
+        // The old firmware seen before the restart answers what the first look could not.
+        let old_seen = [
+            (1, running(OLD, Some(false))),
+            (3, Sighting::Absent),
+            (9, running(NEW, Some(false))),
+        ];
+        assert_eq!(follow_from(None, &old_seen, None), Fate::Kept);
     }
 
     /// After the board was away, what was seen before it doesn't say why it is silent for good.

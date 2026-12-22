@@ -41,6 +41,9 @@ pub const TRIPS_URL: &str = "https://api.stm.info/pub/od/gtfs-rt/ic/v2/tripUpdat
 
 /// Metro status changes rarely.
 const STATUS_PERIOD_S: f64 = 300.0;
+/// A metro status older than this missed its turn (the feed reads once a minute): only then does
+/// its age count.
+const STATUS_LATE_S: f64 = STATUS_PERIOD_S + 60.0;
 /// Keep showing the last good metro status this long.
 const LINES_STALE_S: f64 = 30.0 * 60.0;
 /// Bus predictions go stale fast.
@@ -464,7 +467,9 @@ impl TransitRead for StmTransit {
         if !self.available() {
             return payload;
         }
-        // How old the oldest part is: what the board is told as `age_s`.
+        // What the board is told as `age_s`. The buses' own age whenever there are any: the board
+        // greys them by it, and the metro status is asked for five times less often, so its age
+        // would call buses read a moment ago old. With the metro alone, its age once it is late.
         let mut age = 0.0_f64;
         if self.cfg.metro {
             let i = self.inner();
@@ -476,7 +481,9 @@ impl TransitRead for StmTransit {
                     "lines".into(),
                     i.lines.iter().map(status_json).collect::<Vec<_>>().into(),
                 );
-                age = age.max(now - at);
+                if now - at > STATUS_LATE_S {
+                    age = now - at;
+                }
             }
         }
         if self.wants_buses() {
@@ -503,9 +510,7 @@ impl TransitRead for StmTransit {
                     })
                     .collect();
                 payload.insert("departures".into(), rows.into());
-                if now - at >= 1.0 {
-                    age = age.max(now - at);
-                }
+                age = now - at;
             }
         }
         if !payload.is_empty() && age >= 1.0 {

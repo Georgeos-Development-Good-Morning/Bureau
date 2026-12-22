@@ -122,6 +122,9 @@ fn describe(fate: &Fate, expected: &str, waited: Duration) -> String {
                 Why::SameVersion => format!(
                     "the board already ran {expected}, so a board that did not take this image looks the same, and the trial that tells them apart was not seen to end. Check the screen; to be sure, restart the board and look at it. {go_back}"
                 ),
+                Why::NotSeenBefore => format!(
+                    "the board couldn't be asked which firmware it ran before. If that was {expected} too, a board that went back to it looks the same, and the trial that tells them apart was not seen to end. Check the screen; to be sure, restart the board and look at it. {go_back}"
+                ),
                 Why::NoRestart => {
                     "the board still runs the old firmware and was not seen restarting. Check its screen."
                         .to_string()
