@@ -109,7 +109,8 @@
 #   BUREAU_TAP=x,y           taps there after the view is shown
 #   BUREAU_PRESS=x,y         holds a finger there while the image is written
 #   BUREAU_DRAG=x0,y0,x1,y1  presses, slides and stays down (BUREAU_DRAG_UP=1: lifts first)
-#   BUREAU_DRAG_GONE=N       light N leaves the list before the finger lifts
+#   BUREAU_DRAG_GONE=N       light N leaves the list before the finger lifts; session, pr, repo,
+#                            shortcut: the first of those does; apps: most of the dock's apps do
 #   BUREAU_SCROLL=9999       scrolls the first list with more below that far down
 #   BUREAU_SEQ=...,nextday   the clock passes midnight with the page open (the date turns: weather and
 #                            countdowns are worked out again)
@@ -175,6 +176,7 @@ shortcuts-extreme                    extreme  shortcuts
 shortcuts-notemp                     notemp   shortcuts
 shortcuts-paused                     paused   shortcuts
 shortcuts-unknown                    unknown  shortcuts
+shortcuts-key-gone                   all      shortcuts            BUREAU_DRAG=140,160,140,161 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=shortcut
 lights-all                           all      lights
 lights-offline                       offline  lights
 lights-bare                          bare     lights
@@ -446,6 +448,7 @@ claude-seq-repeat                    all      home                 BUREAU_CLAUDE
 claude-seq-new                       all      home                 BUREAU_CLAUDE=permission BUREAU_CLAUDE_SEQ=new
 claude-seq-away                      all      home                 BUREAU_CLAUDE=permission BUREAU_CLAUDE_SEQ=away
 claude-show-ok                       all      claude               BUREAU_CLAUDE=tokens BUREAU_RESULT=agent,show:3f2a91c0,1
+claude-show-gone                     all      claude               BUREAU_CLAUDE=extreme BUREAU_DRAG=565,135,565,136 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=session
 
 # Sites (uptime) and countdowns.
 sites-failed-home                    all      home                 BUREAU_SITES=failed
@@ -477,6 +480,8 @@ github-ci-unknown                    all      github               BUREAU_GITHUB
 github-counts-unknown                all      github               BUREAU_GITHUB=counts-unknown
 # The latest release's tag is a word: whether the board is up to date isn't known.
 github-release-no-version            all      github               BUREAU_GITHUB=release-no-version BUREAU_TAP=100,230
+github-tile-gone                     all      github               BUREAU_GITHUB=repos BUREAU_DRAG=100,230,100,231 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=repo
+github-pr-gone                       all      github               BUREAU_GITHUB=repos BUREAU_TAP=100,230 BUREAU_DRAG=150,128,150,129 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=pr
 github-repos-home                    all      home                 BUREAU_GITHUB=repos
 
 # Weather.
@@ -523,6 +528,7 @@ ask-over-update                      all      home                 BUREAU_UPDATE
 ask-over-pair                        all      pair                 BUREAU_ASK=plain
 update-over-ambient                  all      ambient              BUREAU_UPDATE=42
 press-home                           all      home                 BUREAU_PRESS=400,300
+press-dock-gone                      all      home                 BUREAU_DRAG=338,432,338,433 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=apps
 settings-scrolled                    all      settings             BUREAU_SCROLL=9999
 
 # Standby: faces, morning summary, stale bus data, long titles, turned off, night.

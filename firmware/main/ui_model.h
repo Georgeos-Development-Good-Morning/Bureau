@@ -158,6 +158,8 @@ int ui_pc_event(int kind);
 // UI_PC_* it cleared; the caller tells the pages (ui_pc_event). Shortcuts and the last action
 // result are kept, and so are whether its monitor is on and the last stats (have_stats goes false: "last seen 4 min ago").
 uint32_t ui_model_forget_pc(void);
+// Forgets the last numbers and the charts too: at the start, and for another computer than the last.
+void ui_model_forget_stats(void);
 // The countdown to show as "up next": the fewest days left; one whose days are unknown
 // (days < 0) only when no other is known. NULL when there are none.
 const ui_countdown_t *ui_countdown_next(void);

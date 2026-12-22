@@ -1112,6 +1112,14 @@ static void list_scroll_back(void *y)
     lv_obj_scroll_to_y(s_list, (int32_t)(intptr_t)y, LV_ANIM_OFF);
 }
 
+// The same for Settings' rows, which lay themselves out as they change.
+static void settings_changed(void *arg)
+{
+    (void)arg;
+    ui_settings_net_changed();
+}
+
+// Called on the net task too (net.c), whose stack is small.
 void ui_wifi_changed(void)
 {
     status_refresh();
@@ -1121,5 +1129,6 @@ void ui_wifi_changed(void)
         list_fill();
         if (y > 0) lv_async_call(list_scroll_back, (void *)(intptr_t)y);
     }
-    ui_settings_net_changed();
+    lv_async_call_cancel(settings_changed, NULL);  // several changes at once: one repaint
+    lv_async_call(settings_changed, NULL);
 }

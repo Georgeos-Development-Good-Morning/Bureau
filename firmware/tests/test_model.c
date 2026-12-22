@@ -249,6 +249,36 @@ static void test_stats_every_two_seconds_still_fill_a_minute(void)
     for (int i = 1; i < N; i++) CHECK(g_ui.net_hist[0][UI_CHART_POINTS - N + i] == WANT[i]);
 }
 
+// The computer was gone long enough to be forgotten: the seconds without it are a hole in the charts,
+// never the samples from before it joined to the new ones. Another computer starts with empty ones.
+static void test_stats_after_an_absence(void)
+{
+    reset();
+    ui_model_forget_stats();
+    ui_stats_t s = {.cpu_load = 10, .ram_pct = -1, .gpu_load = -1, .net_down_kbps = 10, .net_up_kbps = -1};
+    ui_set_stats(&s);
+    ui_model_forget_pc();
+    s_now += 8000;
+    s.cpu_load = s.net_down_kbps = 20;
+    ui_set_stats(&s);
+    const uint8_t *cpu = g_ui.hist[0] + UI_CHART_POINTS;
+    const float *down = g_ui.net_hist[0] + UI_CHART_POINTS;
+    CHECK(cpu[-1] == 20 && cpu[-9] == 10 && down[-1] == 20 && down[-9] == 10);
+    for (int i = 2; i <= 8; i++) CHECK(cpu[-i] == 255 && down[-i] == -1);
+
+    ui_model_forget_pc();
+    s_now += 3600 * 1000;
+    ui_set_stats(&s);
+    CHECK(cpu[-1] == 20);
+    for (int i = 2; i <= UI_CHART_POINTS; i++) CHECK(cpu[-i] == 255 && down[-i] == -1);
+
+    ui_model_forget_stats();
+    CHECK(!g_ui.have_stats && !g_ui.stats_ever && cpu[-1] == 255 && down[-1] == -1);
+    s_now += 3600 * 1000;
+    ui_set_stats(&s);
+    CHECK(cpu[-1] == 20 && cpu[-2] == 255);
+}
+
 // "Up next": the fewest days left; unknown days (< 0) only when nothing else is known.
 static void test_countdown_next(void)
 {
@@ -954,6 +984,7 @@ int main(void)
     test_unknown_and_rejected_messages_change_nothing();
     test_lists_are_capped();
     test_stats_history();
+    test_stats_after_an_absence();
     test_stats_every_two_seconds_still_fill_a_minute();
     test_disk_pct();
     test_seek_pending();

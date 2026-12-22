@@ -28,6 +28,7 @@
 #include "esp_system.h"
 #include "esp_task_wdt.h"
 #include "esp_timer.h"
+#include "esp_tls_errors.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "hub_proto.h"
@@ -158,6 +159,9 @@ esp_err_t ota_update_handler(httpd_req_t *req)
     return r;
 }
 
+// The socket's receive wait passed with nothing: over HTTPS httpd hands on esp-tls's own code for it.
+static bool nothing_came(int got) { return got == HTTPD_SOCK_ERR_TIMEOUT || got == ESP_TLS_ERR_SSL_WANT_READ; }
+
 // The image, chunk by chunk, into `slot`; then the slot to start from, and a restart.
 static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, const oc_grant_t *grant)
 {
@@ -191,7 +195,7 @@ static esp_err_t write_image(httpd_req_t *req, const esp_partition_t *slot, cons
             err = ESP_ERR_TIMEOUT;
             break;
         }
-        if (got == HTTPD_SOCK_ERR_TIMEOUT) {
+        if (nothing_came(got)) {
             if (++timeouts < MAX_TIMEOUTS) continue;  // slow network: keep waiting a while
             why = "upload stalled";
             err = ESP_ERR_TIMEOUT;

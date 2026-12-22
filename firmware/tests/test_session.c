@@ -126,6 +126,7 @@ pair_result_t pair_attempt(const char *code, const char *name, char token_out[PA
 static int s_lock, s_caps_sets, s_art_sets, s_art_w, s_art_h;
 static uint32_t s_caps;
 static bool s_unlocked_ui_call;
+static int s_other_computer;
 static bool s_sleeps_before_lock;  // the UI task had the display lock and put the screen to sleep
 void display_lock(void)
 {
@@ -138,6 +139,7 @@ void display_unlock(void) { s_lock--; }
 uint32_t ui_model_now(void) { return s_now; }
 void ui_model_stored(int kind) { (void)kind; if (!s_lock) s_unlocked_ui_call = true; }
 void ui_set_capabilities(uint32_t caps) { s_caps = caps; s_caps_sets++; if (!s_lock) s_unlocked_ui_call = true; }
+void ui_other_computer(void) { s_other_computer++; if (!s_lock) s_unlocked_ui_call = true; }
 void ui_set_album_art(const uint8_t *rgb565, int w, int h)
 {
     (void)rgb565;
@@ -742,6 +744,26 @@ static void test_request_tokens_pause_their_own_sender(void)
     CHECK(s_n_got[5] == 0 && s_closed[5]);
 }
 
+// What the screen shows is the last computer's: it goes when another signs in, also when the last one
+// left only a moment ago (the board has not noticed yet), and stays for the same one coming back.
+static void test_another_computers_data_goes(void)
+{
+    reset();
+    s_other_computer = 0;
+    hello_as(5, "secret-token", "desk", false);
+    CHECK(s_other_computer == 0);  // the first since the start: nothing is shown
+    sock_close(5);
+    sock_reopen(5);
+    hello_as(5, "secret-token", "desk", false);
+    CHECK(s_other_computer == 0);
+    hello_as(6, "secret-token", "laptop", false);
+    CHECK(s_other_computer == 1);
+    sock_close(6);
+    sock_reopen(5);
+    hello_as(5, "secret-token", "desk", false);
+    CHECK(s_other_computer == 2 && !s_unlocked_ui_call);
+}
+
 // ---- diag -------------------------------------------------------------------------------------
 static void test_diag_once_a_minute(void)
 {
@@ -768,6 +790,10 @@ static void test_diag_once_a_minute(void)
     sock_close(6);
     run();
     CHECK(s_n_got[6] == 1 && !hub_session_diag_due());
+    // Back at once, on the same socket number: a new session, so its first one is due straight away.
+    sock_reopen(6);
+    hello_as(6, "secret-token", "laptop", false);
+    CHECK(hub_session_diag_due() && !hub_session_diag_due());
 }
 
 
@@ -1076,6 +1102,7 @@ int main(void)
     test_queued_send_revalidates_credentials();
     test_pairing_again_signs_out_the_computer_it_pushes_off();
     test_request_tokens_pause_their_own_sender();
+    test_another_computers_data_goes();
     test_diag_once_a_minute();
     test_the_companion_is_told_when_the_screen_goes_dark();
     test_a_companion_signing_in_to_a_dark_board_is_told_in_welcome();

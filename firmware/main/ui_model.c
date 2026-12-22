@@ -44,8 +44,13 @@ static void chart_second(const ui_stats_t *s)
 void ui_set_stats(const ui_stats_t *s)
 {
     // Every second, or every 2 s while the screen is dark (PROTOCOL.md `screen`): then it stands
-    // for both seconds. A longer gap is a computer that was away, not a slower one.
+    // for both seconds. A longer gap is a computer that was away, not a slower one: once it was gone
+    // long enough to be forgotten, the seconds without it are left empty.
     uint32_t gap = elapsed(g_ui.stats_tick);
+    if (!g_ui.have_stats && g_ui.stats_ever) {
+        static const ui_stats_t none = {.cpu_load = -1, .ram_pct = -1, .gpu_load = -1, .net_down_kbps = -1, .net_up_kbps = -1};
+        for (uint32_t s = 1; s <= UI_CHART_POINTS && s * 1000 + 500 <= gap; s++) chart_second(&none);
+    }
     bool two = g_ui.have_stats && gap >= 1700 && gap <= 3000;
     g_ui.stats = *s;
     g_ui.have_stats = true;
@@ -54,6 +59,13 @@ void ui_set_stats(const ui_stats_t *s)
     if (two) chart_second(s);
     chart_second(s);
     ui_model_stored(UI_PC_STATS);
+}
+
+void ui_model_forget_stats(void)
+{
+    g_ui.have_stats = g_ui.stats_ever = false;
+    memset(g_ui.hist, 255, sizeof(g_ui.hist));
+    for (int i = 0; i < UI_CHART_POINTS; i++) g_ui.net_hist[0][i] = g_ui.net_hist[1][i] = -1;
 }
 
 static void clear_stats(void) { g_ui.have_stats = false; }  // the last numbers stay: "last seen"

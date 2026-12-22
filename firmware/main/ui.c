@@ -593,11 +593,9 @@ static void power_poll(void)
 }
 
 // ---- clock tick -----------------------------------------------------------------------------
-static void forget_pc_data(uint32_t session)
+static void forget_pc_data(void)
 {
-    // The PC went away: don't keep showing stale numbers.
     uint32_t cleared = ui_model_forget_pc();
-    hub_session_dropped(session);  // the companion is told if this session carries on (`forgot`)
     ui_set_album_art(NULL, 0, 0);
     uint32_t told = 0;  // countdowns and sites share an event: once is enough
     for (int k = 0; k < UI_PC_COUNT; k++) {
@@ -631,7 +629,10 @@ static void tick_cb(lv_timer_t *t)
         bool was = g_ui.online;
         g_ui.online = online;
         if (online) g_ui.ever_online = true;
-        if (was && !online) forget_pc_data(session);
+        if (was && !online) {  // the PC went away: don't keep showing stale numbers
+            forget_pc_data();
+            hub_session_dropped(session);  // the companion is told if this session carries on (`forgot`)
+        }
         ui_nav_broadcast(UI_EV_ONLINE);
         ui_nav_layout();
     }
@@ -698,8 +699,7 @@ void ui_rebuild(void)
 void ui_init(void)
 {
     settings_load(&g_ui.set);
-    memset(g_ui.hist, 255, sizeof(g_ui.hist));
-    for (int i = 0; i < UI_CHART_POINTS; i++) g_ui.net_hist[0][i] = g_ui.net_hist[1][i] = -1;
+    ui_model_forget_stats();
     // Until a companion says what it supports, show the basics.
     g_ui.caps = CAP_STATS_CPU | CAP_STATS_RAM;
     g_ui.media.volume = g_ui.media.vol.shown = g_ui.media.vol.reported = -1;
@@ -727,6 +727,12 @@ void ui_init(void)
     lv_timer_create(sleep_cb, 250, NULL);
     bl_apply(false);  // the saved brightness from the start
     ui_sound_init();
+}
+
+void ui_other_computer(void)
+{
+    ui_model_forget_stats();
+    forget_pc_data();
 }
 
 void ui_set_capabilities(uint32_t caps)

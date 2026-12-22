@@ -371,8 +371,18 @@ int main(int argc,char**argv){
       tap_x=x0; tap_y=y0; tap_down=true; run(5);
       for(int k=1;k<=12;k++){ tap_x=x0+(x1-x0)*k/12; tap_y=y0+(y1-y0)*k/12; run(3); }
       run(10);
-      // BUREAU_DRAG_GONE=N: light N leaves the list while the finger is still down.
-      if(getenv("BUREAU_DRAG_GONE")){ cJSON_DeleteItemFromArray(cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights"),atoi(getenv("BUREAU_DRAG_GONE"))); fx_apply(lights); run(10); }
+      // BUREAU_DRAG_GONE=N: light N leaves the list while the finger is still down; "session", "pr",
+      // "repo", "shortcut": the first of those does; "apps": the computer offers its numbers and lights only.
+      if(getenv("BUREAU_DRAG_GONE")){ const char*g=getenv("BUREAU_DRAG_GONE");
+        if(*g>='0'&&*g<='9'){ cJSON_DeleteItemFromArray(cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights"),atoi(g)); fx_apply(lights); }
+        if(!strcmp(g,"session")){ static ui_claude_t c; c=g_ui.claude; c.n_sessions--; memmove(c.sessions,c.sessions+1,(size_t)c.n_sessions*sizeof c.sessions[0]); ui_set_claude(&c); }
+        if(!strcmp(g,"pr")||!strcmp(g,"repo")){ static ui_github_t gh; gh=g_ui.github;
+          if(*g=='p') for(int i=0;i<gh.n_repos;i++){ ui_gh_repo_t*r=&gh.repos[i]; if(r->n_prs){ r->n_prs--; memmove(r->prs,r->prs+1,(size_t)r->n_prs*sizeof r->prs[0]); } }
+          else { gh.n_repos--; memmove(gh.repos,gh.repos+1,(size_t)gh.n_repos*sizeof gh.repos[0]); }
+          ui_set_github(&gh); }
+        if(!strcmp(g,"shortcut")){ static ui_shortcut_t sc[UI_MAX_SHORTCUTS]; int n=g_ui.n_shortcuts-1; memcpy(sc,g_ui.shortcuts+1,(size_t)n*sizeof sc[0]); ui_set_shortcuts(sc,n); }
+        if(!strcmp(g,"apps")) ui_set_capabilities(CAP_STATS_CPU|CAP_STATS_RAM|CAP_LIGHTS);
+        run(10); }
       if(getenv("BUREAU_DRAG_UP") && atoi(getenv("BUREAU_DRAG_UP"))){ tap_down=false; run(30); } } }
   if(getenv("BUREAU_AFTER")) run(atoi(getenv("BUREAU_AFTER"))*100);  // seconds after the drag, no new messages
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }

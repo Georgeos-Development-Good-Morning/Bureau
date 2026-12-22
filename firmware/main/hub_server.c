@@ -180,10 +180,11 @@ static void send_work(void *arg)
             .len = job->len,
             .final = true,
         };
-        httpd_ws_send_frame_async(job->hd, job->fd, &f);
+        // A frame that failed may be half out: whatever followed it would be read as its rest.
+        bool sent = httpd_ws_send_frame_async(job->hd, job->fd, &f) == ESP_OK;
         // Shutdown wakes the listener without queueing another operation on
         // an IDF session slot that may be recycled before the close runs.
-        if (job->close_after) shutdown_owned(job->fd, job->hd, job->conn_gen);
+        if (!sent || job->close_after) shutdown_owned(job->fd, job->hd, job->conn_gen);
     }
     hub_memzero(job->data, job->len + 1);
     free(job);

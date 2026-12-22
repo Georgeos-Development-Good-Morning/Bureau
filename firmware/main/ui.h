@@ -18,6 +18,8 @@ void ui_init(void);
 // lock.
 const char *ui_save_all(void);
 void ui_set_capabilities(uint32_t caps);
+// Another computer signed in than the one whose data is shown: all of that goes, its charts too.
+void ui_other_computer(void);
 void ui_set_stats(const ui_stats_t *s);
 void ui_set_media(const ui_media_t *m);
 // Lyrics of the track `ui_set_media` last named; a different track (or none) drops them.

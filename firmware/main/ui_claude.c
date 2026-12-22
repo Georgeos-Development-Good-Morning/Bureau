@@ -306,9 +306,25 @@ bool ui_claude_show(int i)
     return true;
 }
 
+// "Show" acts on the session its row had when the finger went down: a `claude` message can reorder
+// the rows before it lifts.
+static char s_show_held[sizeof(((ui_claude_session_t *)0)->id)];
+
+static void show_down_cb(lv_event_t *e)
+{
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    s_show_held[0] = 0;
+    if (i < g_ui.claude.n_sessions) snprintf(s_show_held, sizeof(s_show_held), "%s", g_ui.claude.sessions[i].id);
+}
+
 static void show_cb(lv_event_t *e)
 {
-    if (ui_claude_show((int)(intptr_t)lv_event_get_user_data(e))) show_texts_refresh();  // "..." until the computer answers
+    (void)e;
+    for (int i = 0; s_show_held[0] && i < g_ui.claude.n_sessions; i++) {
+        if (strcmp(g_ui.claude.sessions[i].id, s_show_held) != 0) continue;
+        if (ui_claude_show(i)) show_texts_refresh();  // "..." until the computer answers
+        return;
+    }
 }
 
 // The companion's answer for a "Show": a toast, like a shortcut's "Started" / "Failed". Also for one
@@ -416,6 +432,7 @@ static void row_build(lv_obj_t *card, int i)
 
     // "Show": bring this session's terminal to the front (placed by row_refresh, left of the chip).
     s_row[i].show = ui_button(row, "Show", UI_BTN_SECONDARY, show_cb, (void *)(intptr_t)i);
+    lv_obj_add_event_cb(s_row[i].show, show_down_cb, LV_EVENT_PRESSED, (void *)(intptr_t)i);
     lv_obj_set_width(s_row[i].show, SHOW_W);
     lv_obj_set_style_pad_hor(s_row[i].show, 0, 0);
     s_row[i].show_text = ui_btn_label(s_row[i].show);

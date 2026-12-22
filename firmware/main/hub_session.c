@@ -35,6 +35,9 @@ static _Atomic int s_client = -1;   // the signed-in companion's socket; set by 
 static _Atomic uint32_t s_session;  // goes up each time s_client changes (same task)
 static _Atomic uint32_t s_dropped;  // the session whose data the board dropped, not yet told (0: none)
 static char s_client_computer[HUB_COMPUTER_LEN];  // its `hello`'s computer name; web server task only
+// The last one's name, kept when it goes: what the screen shows is its (web server task only).
+static char s_last_computer[HUB_COMPUTER_LEN];
+static bool s_had_computer;
 // What it signed in with, so forgetting a paired computer can end its session (web server task
 // only): the menuconfig token, or a paired token (kept to look it up again; never logged).
 static bool s_client_kconfig;
@@ -48,7 +51,7 @@ static uint32_t s_welcomed;
 static hub_auth_t s_auth;            // who is paused after a wrong token; web server task only
 
 #define DIAG_EVERY_MS (60 * 1000)
-static int s_diag_fd = -1;
+static uint32_t s_diag_session;  // the session that had the last one (0: none yet)
 static uint32_t s_diag_ms;
 
 void hub_session_init(const hub_session_config_t *cfg)
@@ -64,7 +67,9 @@ void hub_session_init(const hub_session_config_t *cfg)
     s_screen_on = true;
     s_welcomed = 0;
     memset(&s_auth, 0, sizeof(s_auth));
-    s_diag_fd = -1;
+    s_diag_session = 0;
+    s_last_computer[0] = 0;
+    s_had_computer = false;
     s_diag_ms = 0;
 }
 
@@ -318,7 +323,13 @@ static void on_hello(int fd, int v, const cJSON *data)
     LOGI("companion connected (%s)", os[0] ? os : "?");
 
     uint32_t caps = hub_parse_caps(cJSON_GetObjectItemCaseSensitive(data, "capabilities"));
+    // Another computer than the last: what that one sent isn't this one's, and what this one doesn't
+    // offer would stay on the screen. The same one, back after a moment, keeps it until it says more.
+    bool other = s_had_computer && strcmp(s_last_computer, hello.computer) != 0;
+    memcpy(s_last_computer, hello.computer, sizeof(s_last_computer));
+    s_had_computer = true;
     display_lock();
+    if (other) ui_other_computer();
     ui_set_capabilities(caps);
     // `welcome` is built and queued under the same lock: see s_welcomed.
     cJSON *wdata;
@@ -433,11 +444,10 @@ bool hub_session_signed_in(void) { return s_client >= 0; }
 
 bool hub_session_diag_due(void)
 {
-    int fd = s_client;
-    if (fd < 0) return false;
+    if (s_client < 0) return false;
     uint32_t now = hub_port_now_ms();
-    if (fd == s_diag_fd && (uint32_t)(now - s_diag_ms) < DIAG_EVERY_MS) return false;
-    s_diag_fd = fd;
+    if (s_session == s_diag_session && (uint32_t)(now - s_diag_ms) < DIAG_EVERY_MS) return false;
+    s_diag_session = s_session;
     s_diag_ms = now;
     return true;
 }
