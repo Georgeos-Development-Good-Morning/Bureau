@@ -35,12 +35,19 @@ pub fn tooltip(standing: &Standing) -> String {
     standing.tooltip()
 }
 
-/// Called from whichever thread changed the companion's state or standing.
+/// Called from whichever thread changed the companion's state or standing, and never waits for the
+/// main thread: `set_text` and `set_tooltip` do when called elsewhere, the caller may hold the
+/// companion's lock, and Quit takes that lock on the main thread (the two waited for each other).
+/// So the drawing is only handed over; the main thread draws in the order it was handed.
 pub fn show_state(state: RunState, standing: &Standing) {
-    if let Some(ui) = UI.get() {
-        let _ = ui.pause.set_text(menu_text(state));
-        let _ = ui.tray.set_tooltip(Some(tooltip(standing)));
-    }
+    let Some(ui) = UI.get() else { return };
+    let (text, tip) = (menu_text(state), tooltip(standing));
+    let _ = ui.tray.app_handle().run_on_main_thread(move || {
+        if let Some(ui) = UI.get() {
+            let _ = ui.pause.set_text(text);
+            let _ = ui.tray.set_tooltip(Some(tip));
+        }
+    });
 }
 
 /// The only addresses the settings window may be at: the app's own page. (Windows serves the

@@ -48,7 +48,8 @@ struct Inner {
 /// What the companion shows of itself: its gate (running, paused, blocked, stopped) and how it
 /// is doing (`Standing`, which follows the Runtime's `Status` while it runs). Whoever changes
 /// either tells `on_change`, so the tray's menu and tooltip are drawn from the same thing the
-/// window reads.
+/// window reads. It must not wait for the main thread: a start tells it while holding `inner`,
+/// which Quit takes on the main thread.
 type OnChange = Box<dyn Fn(RunState, &Standing) + Send + Sync>;
 
 struct Face {
