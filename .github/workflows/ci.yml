@@ -140,6 +140,11 @@ jobs:
       - name: Tray app - tests
         if: runner.os == 'Windows'
         run: cargo test --locked --manifest-path app/Cargo.toml --workspace
+      # Install, an update started by the installed bureau-cli.exe itself, uninstall: the real script
+      # with this build's bureau-cli.exe and a stand-in for the app.
+      - name: Installer - install, update, uninstall
+        if: runner.os == 'Windows'
+        run: installer/test/run.ps1
       - name: Raspberry Pi build (aarch64, CLI only)
         if: runner.os == 'Linux'
         env:
