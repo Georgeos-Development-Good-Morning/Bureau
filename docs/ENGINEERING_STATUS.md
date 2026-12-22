@@ -17,7 +17,8 @@ nothing here has met the board or a person's own Windows.
   the setup, so an installed 0.4.x can update itself to the first release that has it. CI's Windows job installs, updates from the
   installed program and uninstalls with the real setup (`installer/test/run.ps1`).
 - **Uninstalling takes Bureau out of Claude Code's and omp's settings**, whose hooks would otherwise call a
-  program that is gone on every prompt.
+  program that is gone on every prompt. `claude-setup` and `omp-setup` no longer read `config.toml`, so a
+  damaged one can't stop it, and the uninstaller says so when either refuses.
 - **A folder picked by hand on the folder page** is held to the rules `/DIR=` was.
 - **Quit could hang the tray app**: a status change waited for the main thread while the main thread
   waited for the companion to end. The drawing is handed over now, never waited for.
@@ -25,11 +26,12 @@ nothing here has met the board or a person's own Windows.
 **Board**
 
 - **Taps act on what was under the finger as it went down**: Agents' Show, GitHub tiles and pull requests,
-  shortcuts, the dock (the lights did already). Scenarios `*-gone`, `press-dock-gone`.
+  shortcuts, the dock, the shopping list, Home's status line (the lights did already). Scenarios
+  `*-gone`, `press-status-changed`.
 - **An update over HTTPS** gave up at the first 12 s pause: esp-tls reports a receive that timed out as
   `ESP_TLS_ERR_SSL_WANT_READ`, not httpd's timeout code. Board check owed: an upload at a weak signal.
 - **Another computer signing in** clears what the last one sent, also when the board never saw that one
-  go. **A session's first `diag`** is due at once also on the last session's socket number.
+  go, and its pages wait anew. **A session's first `diag`** is due at once also on the last session's socket number.
 - **A frame that fails half-way** closes its socket. **Settings** repaints on the UI task, not on
   the net task's 4 KB stack, when the Wi-Fi changes.
 - **The charts** leave the seconds without a computer empty instead of joining what is either side.
@@ -42,9 +44,10 @@ nothing here has met the board or a person's own Windows.
 - **Media position** moves on from when the player said it (browsers say it only on play, pause, seek).
 - **The microphone key** no longer says "muted" when one of the two default microphones would not open.
 - **GitHub**: one failed hourly read no longer hides the Actions minutes for an hour (the last number stays
-  6 hours, within its month); saving repositories in the window keeps those it never showed.
+  6 hours, within its month, and a new month is asked about at once); saving repositories in the window keeps those it never showed.
 - **A replaced companion** whose send fails reads what the board said first, and waits its turn.
-- **A panic's text** is only in the log, not in the window.
+- **A panic's text** is in neither the window nor the log, which says only that it happened (the tray app's
+  log also says where).
 - The mock board checks every text's length that PROTOCOL.md gives; CI tests every push to `main`
   and builds with `--locked`.
 
