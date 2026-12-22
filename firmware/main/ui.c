@@ -733,6 +733,10 @@ void ui_other_computer(void)
 {
     ui_model_forget_stats();
     forget_pc_data();
+    if (!g_ui.online) return;  // tick_cb says so when it comes
+    // To the pages it is a computer that just came: waits start again, dots go with their data.
+    ui_nav_broadcast(UI_EV_ONLINE);
+    ui_nav_layout();
 }
 
 void ui_set_capabilities(uint32_t caps)

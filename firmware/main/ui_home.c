@@ -952,11 +952,18 @@ static void shopping_refresh(void)
 
 // ---- status under the board -----------------------------------------------------------------
 static int s_status_tab = -1;
+static int s_status_held;  // what a tap opens: what the line said as the finger went down
+
+static void status_down_cb(lv_event_t *e)
+{
+    (void)e;
+    s_status_held = s_status_tab;
+}
 
 static void status_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_status_tab >= 0) ui_nav_show(s_status_tab);
+    if (s_status_held >= 0) ui_nav_show(s_status_held);
 }
 
 // One line left of the dock: the connection, or the one thing that needs
@@ -969,6 +976,7 @@ static void status_build(lv_obj_t *page)
     lv_obj_set_pos(s_status, UI_MARGIN - 6, cy - UI_TAP / 2);
     lv_obj_set_size(s_status, 216, UI_TAP);
     lv_obj_set_style_radius(s_status, UI_R_FULL, 0);
+    lv_obj_add_event_cb(s_status, status_down_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_status, status_cb, LV_EVENT_CLICKED, NULL);
     s_status_dot = ui_dot(s_status, 10, TK.ok);
     lv_obj_align(s_status_dot, LV_ALIGN_LEFT_MID, 12, 0);

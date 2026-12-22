@@ -372,7 +372,8 @@ int main(int argc,char**argv){
       for(int k=1;k<=12;k++){ tap_x=x0+(x1-x0)*k/12; tap_y=y0+(y1-y0)*k/12; run(3); }
       run(10);
       // BUREAU_DRAG_GONE=N: light N leaves the list while the finger is still down; "session", "pr",
-      // "repo", "shortcut": the first of those does; "apps": the computer offers its numbers and lights only.
+      // "repo", "shortcut": the first of those does; "apps": the computer offers its numbers and lights only;
+      // "item": the first of the shopping list; "site": the websites are up again.
       if(getenv("BUREAU_DRAG_GONE")){ const char*g=getenv("BUREAU_DRAG_GONE");
         if(*g>='0'&&*g<='9'){ cJSON_DeleteItemFromArray(cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights"),atoi(g)); fx_apply(lights); }
         if(!strcmp(g,"session")){ static ui_claude_t c; c=g_ui.claude; c.n_sessions--; memmove(c.sessions,c.sessions+1,(size_t)c.n_sessions*sizeof c.sessions[0]); ui_set_claude(&c); }
@@ -381,9 +382,12 @@ int main(int argc,char**argv){
           else { gh.n_repos--; memmove(gh.repos,gh.repos+1,(size_t)gh.n_repos*sizeof gh.repos[0]); }
           ui_set_github(&gh); }
         if(!strcmp(g,"shortcut")){ static ui_shortcut_t sc[UI_MAX_SHORTCUTS]; int n=g_ui.n_shortcuts-1; memcpy(sc,g_ui.shortcuts+1,(size_t)n*sizeof sc[0]); ui_set_shortcuts(sc,n); }
+        if(!strcmp(g,"item")){ shopping_remove(shopping_item(0)->id); ui_nav_broadcast(UI_EV_SHOPPING); }
+        if(!strcmp(g,"site")){ static ui_site_t up[UI_MAX_SITES]; int n=g_ui.n_sites; memcpy(up,g_ui.sites,sizeof up); for(int i=0;i<n;i++) { up[i].up=true; up[i].state=UI_SITE_UP; } ui_set_sites(up,n); }
         if(!strcmp(g,"apps")) ui_set_capabilities(CAP_STATS_CPU|CAP_STATS_RAM|CAP_LIGHTS);
         run(10); }
       if(getenv("BUREAU_DRAG_UP") && atoi(getenv("BUREAU_DRAG_UP"))){ tap_down=false; run(30); } } }
+  if(getenv("BUREAU_OTHER")){ if(!strcmp(getenv("BUREAU_OTHER"),"late")) run(6000); ui_other_computer(); run(30); }
   if(getenv("BUREAU_AFTER")) run(atoi(getenv("BUREAU_AFTER"))*100);  // seconds after the drag, no new messages
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }
   // BUREAU_ASK=plain|older|github shows the "Allow?" question for a firmware update (BUREAU_ASK_WAIT=ms lets time pass).

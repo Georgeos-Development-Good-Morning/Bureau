@@ -111,6 +111,8 @@
 #   BUREAU_DRAG=x0,y0,x1,y1  presses, slides and stays down (BUREAU_DRAG_UP=1: lifts first)
 #   BUREAU_DRAG_GONE=N       light N leaves the list before the finger lifts; session, pr, repo,
 #                            shortcut: the first of those does; apps: most of the dock's apps do
+#                            item: the shopping list's first; site: the websites are up again
+#   BUREAU_OTHER=1|late      another computer signs in at once (late: after a minute)
 #   BUREAU_SCROLL=9999       scrolls the first list with more below that far down
 #   BUREAU_SEQ=...,nextday   the clock passes midnight with the page open (the date turns: weather and
 #                            countdowns are worked out again)
@@ -482,6 +484,7 @@ github-counts-unknown                all      github               BUREAU_GITHUB
 github-release-no-version            all      github               BUREAU_GITHUB=release-no-version BUREAU_TAP=100,230
 github-tile-gone                     all      github               BUREAU_GITHUB=repos BUREAU_DRAG=100,230,100,231 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=repo
 github-pr-gone                       all      github               BUREAU_GITHUB=repos BUREAU_TAP=100,230 BUREAU_DRAG=150,128,150,129 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=pr
+github-other-computer                all      github               BUREAU_GITHUB=repos BUREAU_OTHER=late
 github-repos-home                    all      home                 BUREAU_GITHUB=repos
 
 # Weather.
@@ -515,6 +518,7 @@ music-drag-revert                    all      music                BUREAU_SEEK=1
 shortcuts-ok                         all      shortcuts            BUREAU_RESULT=shortcut,vscode,1
 shortcuts-refused                    all      shortcuts            BUREAU_RESULT=shortcut,deploy,0,not%20found
 shopping-empty                       all      shopping             BUREAU_SHOP=0
+shopping-row-gone                    all      shopping             BUREAU_DRAG=200,190,200,191 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=item
 shopping-empty-home                  all      home                 BUREAU_SHOP=0
 
 # Updates, the "Allow?" question, press feedback, scrolling.
@@ -529,6 +533,7 @@ ask-over-pair                        all      pair                 BUREAU_ASK=pl
 update-over-ambient                  all      ambient              BUREAU_UPDATE=42
 press-home                           all      home                 BUREAU_PRESS=400,300
 press-dock-gone                      all      home                 BUREAU_DRAG=338,432,338,433 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=apps
+press-status-changed                 all      home                 BUREAU_DRAG=80,432,80,433 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=site
 settings-scrolled                    all      settings             BUREAU_SCROLL=9999
 
 # Standby: faces, morning summary, stale bus data, long titles, turned off, night.

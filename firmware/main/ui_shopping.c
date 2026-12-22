@@ -50,6 +50,12 @@ static void refresh_async(void *unused)
     refresh();
 }
 
+// A tap ticks the item the row showed when the finger went down: rows go by place in the list, and
+// the phone page can take an earlier item off it before the finger lifts.
+static uint16_t s_held;
+
+static void row_down_cb(lv_event_t *e) { s_held = ((row_t *)lv_event_get_user_data(e))->id; }
+
 // Tapping an item ticks or unticks it. It moves pile right after this event.
 static void row_cb(lv_event_t *e)
 {
@@ -57,8 +63,8 @@ static void row_cb(lv_event_t *e)
     if (in && lv_indev_get_gesture_dir(in) != LV_DIR_NONE) return;
     row_t *r = lv_event_get_user_data(e);
     bool ticking = lv_obj_get_parent(r->row) == s_buy;
-    if (!shopping_toggle(r->id)) return;
-    if (ticking) {
+    if (!shopping_toggle(s_held)) return;
+    if (ticking && r->id == s_held) {
         s_tapped_tick = true;
         if (ANIM) {
             // The tick lands here first: a filled ring with its check, the text struck through.
@@ -117,6 +123,7 @@ static row_t *row_get(int k)
     lv_obj_set_style_radius(r->row, UI_R_CHIP, 0);
     lv_obj_set_style_pad_hor(r->row, ROW_PAD, 0);
     lv_obj_add_flag(r->row, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_add_event_cb(r->row, row_down_cb, LV_EVENT_PRESSED, r);
     lv_obj_add_event_cb(r->row, row_cb, LV_EVENT_CLICKED, r);
     r->circle = ui_dot(r->row, CIRCLE, TK.id[UI_ID_SHOPPING]);
     lv_obj_set_style_border_width(r->circle, 2, 0);
