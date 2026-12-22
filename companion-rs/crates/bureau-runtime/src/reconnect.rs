@@ -26,7 +26,7 @@ pub(crate) enum Ended {
         /// None: the board never said `welcome`.
         signed_in_for: Option<Duration>,
     },
-    /// The session's task panicked (its text is in the log only).
+    /// The session's task panicked (the log says where, in the tray app).
     Crashed,
 }
 

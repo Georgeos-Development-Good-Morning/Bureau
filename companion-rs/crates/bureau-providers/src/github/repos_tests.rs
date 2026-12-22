@@ -579,6 +579,28 @@ fn minutes_are_asked_once_an_hour_and_a_refusal_only_leaves_them_out() {
     clock.advance(3700.0);
     assert_eq!(read(&gh)["minutes"], first);
 
+    // A new month is asked about at once, and a refusal then waits its hour like any other.
+    let (web, clock) = (Fake::new(github_says), FakeClock::at(NOW));
+    let gh = source(&web, &clock, &["me/app"]);
+    let asked = || {
+        web.asked()
+            .iter()
+            .filter(|a| a.url.contains("billing/usage"))
+            .count()
+    };
+    read(&gh);
+    clock.advance(1800.0);
+    read(&gh);
+    assert_eq!(asked(), 1);
+    let new_year = 1_798_761_600.0; // 2027-01-01T00:00:00Z
+    clock.advance_wall(new_year - clock.now());
+    assert!(
+        read(&gh).get("minutes").is_some(),
+        "not hidden until the hour is over"
+    );
+    read(&gh);
+    assert_eq!(asked(), 2);
+
     // A token that may not read billing: no meter, and everything else is still there.
     let (web, clock) = (
         Fake::new(|a| {

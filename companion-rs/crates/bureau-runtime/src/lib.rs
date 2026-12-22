@@ -258,9 +258,9 @@ where
     let work = body(dir, report.clone(), telemetry.clone(), cancel);
     tokio::spawn(async move {
         // Its own task, so a panic in the loop is a reason to report, not a silent end.
-        // A panic's text is logged, not shown: it was never vetted for what it may carry.
-        let why = tokio::spawn(work).await.unwrap_or_else(|e| {
-            tracing::error!("the companion crashed: {e}");
+        // Never the panic's text (`JoinError` prints it): it was not vetted for what it may carry.
+        let why = tokio::spawn(work).await.unwrap_or_else(|_| {
+            tracing::error!("the companion crashed");
             Stopped::Crashed("the companion crashed; see the log".into())
         });
         // Held for as long as the companion runs, and let go before the end is reported: who

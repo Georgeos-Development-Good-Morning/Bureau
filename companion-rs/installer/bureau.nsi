@@ -294,8 +294,14 @@ Section "Uninstall"
     DetailPrint "Taking Bureau out of Claude Code's and omp's settings"
     nsExec::ExecToLog '"$PLUGINSDIR\helper.exe" claude-setup --remove --write'
     Pop $0
+    ${If} $0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Bureau could not take its hooks out of Claude Code's settings (.claude\settings.json in your user folder). Take out the lines that name bureau-cli.exe by hand." /SD IDOK
+    ${EndIf}
     nsExec::ExecToLog '"$PLUGINSDIR\helper.exe" omp-setup --remove --write'
     Pop $0
+    ${If} $0 != 0
+      MessageBox MB_OK|MB_ICONEXCLAMATION "Bureau could not take its extension out of omp. Delete it by hand from omp's extensions folder." /SD IDOK
+    ${EndIf}
   ${EndIf}
 
   Delete "$INSTDIR\Bureau.exe"

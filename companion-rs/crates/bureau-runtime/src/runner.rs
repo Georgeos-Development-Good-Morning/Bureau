@@ -201,9 +201,9 @@ async fn run_loop(
                     signed_in_for: result.signed_in_for,
                     end: result.end,
                 },
-                // A panic's text is logged, not shown: it was never vetted for what it may carry.
-                Ok(Err(e)) => {
-                    tracing::error!("the session crashed: {e}");
+                // Never the panic's text (`JoinError` prints it): it was not vetted for what it may carry.
+                Ok(Err(_)) => {
+                    tracing::error!("the session crashed");
                     Ended::Crashed
                 }
                 Err(e) => Ended::NoSession(e),

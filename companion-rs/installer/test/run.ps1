@@ -56,6 +56,11 @@ $code = Run $setup @('/S', "/DIR=`"$dir`"")
 Check ($code -eq 0) "an install over it (exit $code)"
 Check (-not (Get-ChildItem "$dir\*.old")) 'no copy moved aside is left'
 
+# A config.toml that can't be read must not keep the hooks in.
+$env:BUREAU_CONFIG_DIR = Join-Path $work 'config'
+New-Item -ItemType Directory -Force $env:BUREAU_CONFIG_DIR | Out-Null
+Set-Content (Join-Path $env:BUREAU_CONFIG_DIR 'config.toml') '[board'
+
 # _?= keeps the uninstaller in its folder, so it can be waited for (it can't delete itself then).
 $code = Run "$dir\uninstall.exe" @('/S', "_?=$dir")
 Check ($code -eq 0) "uninstalled (exit $code)"

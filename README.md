@@ -414,8 +414,9 @@ Build the per-user installer (no admin; needs WSL with Rust, NSIS and the Window
 companion-rs/installer/build.sh        # in WSL: target/installer/Bureau-Setup-<version>.exe and its .sha256
 ```
 
-The installer adds a Start-menu entry and an optional login item; uninstalling removes them and
-leaves `%APPDATA%\bureau` (your config and pairing) alone.
+The installer adds a Start-menu entry and an optional login item; uninstalling removes them,
+takes Bureau's hooks out of Claude Code's and omp's settings, and leaves your config and pairing in
+`%APPDATA%\bureau`. After installing again, `bureau-cli claude-setup --write` puts the hooks back.
 
 For development, build and run the command line from `companion-rs/` (on Windows use WSL for
 `cargo`: antivirus tends to block build-script programs):

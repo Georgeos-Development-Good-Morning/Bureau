@@ -120,7 +120,13 @@ fn start_date(tzid: Option<&str>, value: &str, zone: &TimeZone) -> Option<Date> 
 /// The next date of a yearly event that began on `start`, from `today` on; None when its `rule`
 /// (an RRULE in upper case) has ended: past its `UNTIL`, or its `COUNT` used up. One on 29 February
 /// falls on 1 March in a common year.
-fn next_yearly(start: Date, today: Date, rule: &str, zone: &TimeZone) -> Option<Date> {
+fn next_yearly(
+    start: Date,
+    all_day: bool,
+    today: Date,
+    rule: &str,
+    zone: &TimeZone,
+) -> Option<Date> {
     let part = |name: &str| {
         rule.split(';')
             .filter_map(|p| p.split_once('='))
@@ -129,7 +135,12 @@ fn next_yearly(start: Date, today: Date, rule: &str, zone: &TimeZone) -> Option<
     };
     let number = |name: &str| part(name)?.parse::<i32>().ok().filter(|n| *n > 0);
     let every = number("INTERVAL").unwrap_or(1);
-    let until = part("UNTIL").and_then(|v| start_date(None, v, zone));
+    // Some feeds give an all-day event an UNTIL in UTC, meaning the day it names: midnight there is
+    // the day before here, west of it.
+    let until = part("UNTIL").and_then(|v| {
+        let v = if all_day { v.get(..8)? } else { v };
+        start_date(None, v, zone)
+    });
     let nth = |n: i32| {
         let years = n.checked_mul(every)?;
         let year = i16::try_from(i32::from(start.year()).checked_add(years)?).ok()?;
@@ -157,6 +168,8 @@ fn is_calendar(body: &str) -> bool {
 struct Event {
     title: Option<String>,
     start: Option<Date>,
+    /// Its start is a date without a time.
+    all_day: bool,
     rrule: String,
     status: String,
     /// How deep in a part of the event (an alarm, `BEGIN:VALARM`): its lines are not the event's.
@@ -178,6 +191,7 @@ impl IcsReader<'_> {
             self.current = Some(Event {
                 title: None,
                 start: None,
+                all_day: false,
                 rrule: String::new(),
                 status: String::new(),
                 inner: 0,
@@ -189,7 +203,7 @@ impl IcsReader<'_> {
             {
                 if ev.rrule.contains("FREQ=YEARLY")
                     && start < today
-                    && let Some(next) = next_yearly(start, today, &ev.rrule, zone)
+                    && let Some(next) = next_yearly(start, ev.all_day, today, &ev.rrule, zone)
                 {
                     start = next;
                 }
@@ -218,7 +232,10 @@ impl IcsReader<'_> {
                 .map(|(_, v)| v);
             match name.as_str() {
                 "SUMMARY" => ev.title = Some(unescape(value)),
-                "DTSTART" => ev.start = start_date(tzid, value, zone),
+                "DTSTART" => {
+                    ev.start = start_date(tzid, value, zone);
+                    ev.all_day = !value.contains('T');
+                }
                 "RRULE" => ev.rrule = value.to_uppercase(),
                 "STATUS" => ev.status = value.trim().to_uppercase(),
                 _ => {}
@@ -565,6 +582,23 @@ END:VCALENDAR\r
             text.replace("Dentist", "Second")
         );
         assert_eq!(parse(&open, TODAY).len(), 2);
+    }
+
+    #[test]
+    fn an_all_day_events_utc_until_is_the_day_it_names() {
+        let new_york = TimeZone::get("America/New_York").unwrap();
+        let on = |start: &str| {
+            let text = format!(
+                "BEGIN:VEVENT\nSUMMARY:x\nDTSTART{start}\nRRULE:FREQ=YEARLY;UNTIL=20270105T000000Z\nEND:VEVENT\n"
+            );
+            parse_ics(&text, d(2026, 11, 23), &new_york).pop()
+        };
+        assert_eq!(
+            on(";VALUE=DATE:20200105"),
+            Some(("x".into(), d(2027, 1, 5)))
+        );
+        // At 10:00 that day it is over: UNTIL was 19:00 the evening before.
+        assert_eq!(on(":20200105T100000"), None);
     }
 
     #[test]

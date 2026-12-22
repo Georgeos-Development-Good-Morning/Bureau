@@ -154,8 +154,8 @@ companion() {
   dev 'cd companion-rs
        cargo fmt --all --check
        cargo fmt --all --check --manifest-path app/Cargo.toml
-       cargo clippy --workspace --all-targets -- -D warnings
-       cargo test --workspace'
+       cargo clippy --locked --workspace --all-targets -- -D warnings
+       cargo test --locked --workspace'
 }
 
 firmware() {

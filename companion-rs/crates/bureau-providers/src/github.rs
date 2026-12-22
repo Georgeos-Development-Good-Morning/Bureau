@@ -396,8 +396,9 @@ struct Inner {
     /// The last message's pull requests: board id -> (configured repository, number). The URL is
     /// built from these when asked, never taken from GitHub.
     pr_urls: HashMap<String, (String, u64)>,
-    /// The month's Actions minutes: when last asked (`Clock::mono`), and the last answer.
-    minutes_asked: Option<f64>,
+    /// The month's Actions minutes: when last asked (`Clock::mono`) and in which month, and the last
+    /// answer.
+    minutes_asked: Option<(f64, (i16, i8))>,
     minutes: Option<Minutes>,
 }
 
@@ -780,16 +781,16 @@ impl Github {
     }
 
     /// The `minutes.github` object: the month's Actions minutes used (and the allowance when the
-    /// person set it). Asked about once an hour, whatever the answer; None when never read, or not
+    /// person set it). Asked about once an hour and as a month begins, whatever the answer; None when never read, or not
     /// for hours. A number of last month's is never this month's.
     fn minutes(&self) -> Option<Value> {
         let now = self.clock.mono();
         let month = repos::year_month(self.clock.now());
         let asked = self.inner().minutes_asked;
-        if asked.is_none_or(|at| now - at >= MINUTES_PERIOD_S) {
+        if asked.is_none_or(|(at, of)| of != month || now - at >= MINUTES_PERIOD_S) {
             let fresh = self.read_minutes();
             let mut inner = self.inner();
-            inner.minutes_asked = Some(now);
+            inner.minutes_asked = Some((now, month));
             if let Some(used) = fresh {
                 inner.minutes = Some(Minutes {
                     at: now,
