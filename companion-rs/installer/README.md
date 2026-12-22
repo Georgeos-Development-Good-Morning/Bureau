@@ -16,8 +16,11 @@ absolute path with no `..` in it, and outside your user folder it is refused in 
 accepted and ignored.
 
 A program file that is in use (Claude Code's hooks run `bureau-cli.exe` on every prompt and tool
-call) is tried again for about 10 seconds (`replace_file.nsh`). If it stays locked the setup stops
-with exit code 6, says which file, and after `/UPDATE=1` starts the installed Bureau again.
+call, and `bureau-cli self-update` waits in it for the setup to end) is moved aside to
+`<name>.<n>.old`, which Windows allows for a running program, and the new one written in its place
+(`replace_file.nsh`); the next setup or the uninstaller deletes the moved ones. A file that can't be
+moved either is tried again for about 10 seconds. If it stays locked the setup stops with exit code
+6, says which file, and after `/UPDATE=1` starts the installed Bureau again.
 `bureau-cli.exe` is replaced first, so stopping there leaves the old version whole.
 
 Exit codes: 0 done, 3 a running Bureau did not close, 4 the install folder was refused (not a local
@@ -32,7 +35,9 @@ Two steps are `bureau-cli` commands (`installer.rs`), tested without running any
 | `bureau-cli stop-app --exe P` | `WM_CLOSE` to the `BureauCompanionTray` window **owned by the program at P** (title alone is never enough); waits for the process to end. The class is only checked when `--class` is given. Exit 3 if it won't close. |
 | `bureau-cli shortcut --lnk L --target T` | Writes a `.lnk` carrying the AppUserModelID `dev.bureau.companion`. |
 
-The uninstaller removes the program files, shortcuts, its own registry keys and the Run entry
+The uninstaller takes Bureau's hooks and status line out of Claude Code's settings, and its extension
+out of omp (`claude-setup --remove`, `omp-setup --remove`; both would call a program that is gone), and removes
+the program files, shortcuts, its own registry keys and the Run entry
 (only if it is ours). It leaves `%APPDATA%\bureau` and the Credential Manager entries.
 
 ## Releasing
@@ -55,4 +60,8 @@ in. Set `BUREAU_RELEASE_PUBKEY` (public) for one that can.
 3. Start Bureau from the Start menu: tray icon, `bureau-cli doctor`, the board connects with no
    re-pairing, and a Claude Code prompt still reaches the board.
 4. Run the installer again with `/S /UPDATE=1` (a self-update): the app closes and starts again.
-5. Uninstall from Apps & features: files and Run entry go, `%APPDATA%\bureau` stays.
+5. Uninstall from Apps & features: files, Run entry and Claude Code's hooks go, `%APPDATA%\bureau`
+   stays.
+
+`installer/test/run.ps1` does 2, 4 and 5 on CI's Windows runner, with the real setup and a
+stand-in `Bureau.exe`; there it also updates from the installed `bureau-cli.exe`.
