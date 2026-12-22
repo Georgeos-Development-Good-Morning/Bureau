@@ -109,6 +109,7 @@
 #   BUREAU_TAP=x,y           taps there after the view is shown
 #   BUREAU_PRESS=x,y         holds a finger there while the image is written
 #   BUREAU_DRAG=x0,y0,x1,y1  presses, slides and stays down (BUREAU_DRAG_UP=1: lifts first)
+#   BUREAU_DRAG_GONE=N       light N leaves the list before the finger lifts
 #   BUREAU_SCROLL=9999       scrolls the first list with more below that far down
 #   BUREAU_SEQ=...,nextday   the clock passes midnight with the page open (the date turns: weather and
 #                            countdowns are worked out again)
@@ -421,6 +422,7 @@ lights-edit-sheet                    all      lights               BUREAU_LIGHTS
 lights-edit-full                     all      lights               BUREAU_LIGHTS=all-six-shown BUREAU_SEQ=tap:745:31 BUREAU_RESULT=light,hall:show,0,board%20full
 lights-lit                           all      lights               BUREAU_SEQ=lit
 lights-onoff3-tap                    all      lights               BUREAU_LIGHTS=onoff3 BUREAU_SEQ=tap:600:324
+lights-drag-light-gone               all      lights               BUREAU_DRAG=60,174,130,174 BUREAU_DRAG_UP=1 BUREAU_DRAG_GONE=0
 
 # Agents (Claude Code): every example message, toasts, what happens next.
 claude-msg-none                      all      claude               BUREAU_CLAUDE=none

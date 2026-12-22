@@ -309,11 +309,18 @@ static void slider_text_set(card_t *c, int v, bool lit)
     ui_fill_slider_text(c->slider, v, c->ctrl_w, p.fill_fg, p.text2);
 }
 
+static void refresh(void);
+
 static void slider_cb(lv_event_t *e)
 {
     card_t *c = lv_event_get_user_data(e);
     int i = lv_event_get_code(e) == LV_EVENT_RELEASED ? ui_taps_held(c->light) : c->light;
-    if (i < 0 || i >= g_ui.n_lights) return;
+    if (i < 0 || i >= g_ui.n_lights) {
+        // Its light left the list during the drag: the card has another light's name by now, so the
+        // level dragged goes and that light's own is painted.
+        if (lv_event_get_code(e) == LV_EVENT_RELEASED) refresh();
+        return;
+    }
     int v = (int)lv_slider_get_value(c->slider);
     if (lv_event_get_code(e) == LV_EVENT_VALUE_CHANGED) {
         // Dragging previews the level as if lit.

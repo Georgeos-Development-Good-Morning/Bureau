@@ -611,13 +611,14 @@ bool net_forget(const char *ssid)
     return ok;
 }
 
-bool net_flush(void)
+void net_flush(void)
 {
     lock();
     bool ok = wifi_save_flush(&s_save, &s_list, now_ms(), wifi_store_save);
     unlock();
-    if (!ok) xEventGroupSetBits(s_ev, EV_SAVE);
-    return ok;
+    if (ok) return;
+    ESP_LOGW(TAG, "the saved Wi-Fi networks could not be written before the restart");
+    xEventGroupSetBits(s_ev, EV_SAVE);  // no restart after all (another save failed): keep trying
 }
 
 void net_ui_ready(void)

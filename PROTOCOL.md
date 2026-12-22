@@ -396,7 +396,9 @@ hides its half of the tab.
   both to those bytes before sending.
 - `age_s` (optional, whole seconds, 0 or more): how old this reading was when it was sent (the
   companion counts departures down between two calls to the service). The board adds the time since
-  the message came, and from 150 s shows the reading as old, not "Live". Missing means 0.
+  the message came, and from 150 s shows the reading as old, not "Live". With `departures` in the
+  message it is their age; metro status alone counts only once it is late (STM's is read every five
+  minutes). Missing means 0.
 - `departures`: at most 6. `minutes` holds up to 3 whole minutes from now,
   soonest first; an empty list means nothing is coming. The board keeps `route` up
   to 7 bytes and `label` up to 39 bytes of UTF-8.

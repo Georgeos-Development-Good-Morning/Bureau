@@ -137,9 +137,9 @@ const char *ui_save_all(void)
 {
     bool settings = settings_flush();
     bool list = shop_store_flush();
-    bool wifi = net_flush();
+    net_flush();
     pair_flush();
-    return !settings ? "the board's settings" : !list ? "the shopping list" : !wifi ? "the saved Wi-Fi networks" : NULL;
+    return !settings ? "the board's settings" : !list ? "the shopping list" : NULL;
 }
 
 void ui_settings_changed(void)

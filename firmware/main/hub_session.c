@@ -71,16 +71,18 @@ void hub_session_init(const hub_session_config_t *cfg)
 // ---- sending -----------------------------------------------------------------
 // Every send is queued through the transport: sockets are written by the web server task.
 
-static void queue_send(int fd, cJSON *msg, bool close_after, bool companion, uint32_t session)
+// False: the frame could not be queued (no memory, a full queue) and is lost.
+static bool queue_send(int fd, cJSON *msg, bool close_after, bool companion, uint32_t session)
 {
     char *json = cJSON_PrintUnformatted(msg);
     cJSON *token = cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(msg, "data"), "token");
     if (cJSON_IsString(token)) hub_memzero(token->valuestring, strlen(token->valuestring));
     cJSON_Delete(msg);
     size_t len = json ? strlen(json) : 0;
-    if (fd >= 0) hub_port_send(fd, json, len, close_after, companion, session);
+    bool queued = fd >= 0 && hub_port_send(fd, json, len, close_after, companion, session);
     hub_memzero(json, len);
     free(json);
+    return queued;
 }
 
 // An answer to the socket a message just came from, signed in or not (`error`, `paired`).
@@ -91,9 +93,9 @@ static void send_to(int fd, cJSON *msg, bool close_after)
 
 // To the signed-in companion: `fd` and `session` are s_client and s_session as the caller
 // read them. Dropped if the companion has gone or changed by the time it would be sent.
-static void send_to_companion(int fd, uint32_t session, cJSON *msg)
+static bool send_to_companion(int fd, uint32_t session, cJSON *msg)
 {
-    queue_send(fd, msg, false, true, session);
+    return queue_send(fd, msg, false, true, session);
 }
 
 bool hub_session_send_ok(int fd, uint64_t conn_gen, bool companion, uint32_t session)
@@ -176,7 +178,9 @@ void hub_session_dropped(uint32_t session)
     if (s_client >= 0 && session == s_session && session == s_welcomed) s_dropped = session;
 }
 
-// The first message of the session the board dropped its data in: `forgot`, once.
+// The first message of the session the board dropped its data in: `forgot`, once. One that could
+// not be queued goes with the next message: nothing else would tell the companion, whose feeds
+// that send only changes would stay empty here.
 static void send_forgot_if_dropped(void)
 {
     uint32_t session = s_session;
@@ -185,7 +189,8 @@ static void send_forgot_if_dropped(void)
     if (dropped != session || s_client < 0) return;
     cJSON *data;
     cJSON *msg = envelope("forgot", &data);
-    send_to_companion(s_client, session, msg);
+    uint32_t none = 0;  // (a drop noted meanwhile is kept)
+    if (!send_to_companion(s_client, session, msg)) atomic_compare_exchange_strong(&s_dropped, &none, dropped);
 }
 
 void hub_session_set_screen(bool on)

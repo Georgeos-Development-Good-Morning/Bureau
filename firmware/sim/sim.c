@@ -371,6 +371,8 @@ int main(int argc,char**argv){
       tap_x=x0; tap_y=y0; tap_down=true; run(5);
       for(int k=1;k<=12;k++){ tap_x=x0+(x1-x0)*k/12; tap_y=y0+(y1-y0)*k/12; run(3); }
       run(10);
+      // BUREAU_DRAG_GONE=N: light N leaves the list while the finger is still down.
+      if(getenv("BUREAU_DRAG_GONE")){ cJSON_DeleteItemFromArray(cJSON_GetObjectItemCaseSensitive(fx_data(lights),"lights"),atoi(getenv("BUREAU_DRAG_GONE"))); fx_apply(lights); run(10); }
       if(getenv("BUREAU_DRAG_UP") && atoi(getenv("BUREAU_DRAG_UP"))){ tap_down=false; run(30); } } }
   if(getenv("BUREAU_AFTER")) run(atoi(getenv("BUREAU_AFTER"))*100);  // seconds after the drag, no new messages
   if(getenv("BUREAU_UPDATE")){ ui_show_update(atoi(getenv("BUREAU_UPDATE"))); run(20); }

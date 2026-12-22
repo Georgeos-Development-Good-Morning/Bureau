@@ -50,10 +50,13 @@ bool hub_port_is_tls(int fd) { return s_tls[fd]; }
 uint64_t hub_port_conn_gen(int fd) { return s_conn_gen[fd]; }
 uint32_t hub_port_now_ms(void) { return s_now; }
 uint32_t hub_port_peer(int fd) { return fd >= 0 && fd < MAX_FD ? s_peer[fd] : 0; }
-void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
+static int s_queue_full;  // this many frames can't be queued
+bool hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
 {
+    if (s_queue_full && s_queue_full--) return false;
     CHECK(fd >= 0 && fd < MAX_FD && s_queued < MAX_Q && json && strlen(json) == len);
     s_queue[s_queued++] = (out_t){fd, strdup(json), close_after, companion, session, s_conn_gen[fd]};
+    return true;
 }
 void hub_port_close(int fd) { s_closing[fd] = true; }
 void hub_port_trust(int fd) { s_trusted[fd]++; }
@@ -404,6 +407,31 @@ static void test_forgot_after_a_drop_in_the_same_session(void)
     frame(5, STATS);
     CHECK(hub_session_online() && forgots(5) == 2);
     CHECK(forgots(5) == 2);
+}
+
+// A `forgot` that can't be queued is not lost: it goes with the next message that can, once.
+static void test_forgot_waits_for_room_in_the_queue(void)
+{
+    reset();
+    hello(5);
+    s_now += 6000;
+    hub_session_dropped(hub_session_number());
+    s_queue_full = 2;
+    frame(5, STATS);
+    frame(5, STATS);
+    CHECK(s_queue_full == 0 && forgots(5) == 0);
+    frame(5, STATS);
+    CHECK(forgots(5) == 1);
+    frame(5, STATS);
+    CHECK(forgots(5) == 1);
+    // A new sign-in says everything again: what was still owed goes with the old session.
+    s_now += 6000;
+    hub_session_dropped(hub_session_number());
+    s_queue_full = 1;
+    frame(5, STATS);
+    hello(5);
+    frame(5, STATS);
+    CHECK(s_queue_full == 0 && forgots(5) == 1);
 }
 
 static void test_forgot_is_for_the_session_that_dropped_only(void)
@@ -1037,6 +1065,7 @@ int main(void)
     test_hello_again_on_the_same_socket();
     test_trial_is_told_in_welcome_and_busy();
     test_forgot_after_a_drop_in_the_same_session();
+    test_forgot_waits_for_room_in_the_queue();
     test_forgot_is_for_the_session_that_dropped_only();
     test_queued_sends_go_only_to_their_session();
     test_frame_limits();

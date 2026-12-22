@@ -1,8 +1,32 @@
 # Engineering status
 
-Last updated 2026-12-19. Nothing below has been run on a physical board unless it
+Last updated 2026-12-22. Nothing below has been run on a physical board unless it
 says so; "verified" means host tests, the LVGL simulator or an ESP-IDF build. Entries are
 newest first; the branches they name are merged and deleted.
+
+## Architecture pass 6, fixes from the review of its pull request (2026-12-22)
+
+Bugs the pass itself brought in, on top of both halves below. Host tests, the simulator and the
+builds only; nothing here has met the board.
+
+- **STM buses no longer look old between two metro readings.** `age_s` was the older of the two
+  parts, and the metro status is read every 5 minutes: buses read that minute turned grey for about
+  half of the time. It is the buses' age now; the metro alone counts once its status is late.
+- **`forgot` is not lost when it can't be queued** (`hub_port_send` says so): it goes with the next
+  message.
+- **Lyrics come again after a `forgot`.** They answered it before `media` did, and the board drops
+  lyrics that come before their track; the media feed now asks for them once `media` has gone.
+- **GitHub's ages grow** in the message sent again after a `forgot` (`GithubFeed::remembered`).
+- **`bureau update`**: when the look before the install fails, the board may have run the same
+  version, so only a trial seen to end, or the old version seen before the restart, counts as kept
+  (`Why::NotSeenBefore`).
+- **A Wi-Fi list the flash refuses no longer refuses an update** or "Make new identity":
+  `net_flush()` only logs, as `pair_flush()` does. (Replaces what the section below says of
+  `ui_save_all()` naming it.)
+- **Lights:** a level dragged while its light leaves the list no longer stays on the card of the
+  light that took its place. Scenario `lights-drag-light-gone`.
+
+Board checks owed: with the two halves' below.
 
 ## Architecture pass 6, firmware half (2026-12-18, branch refactor/pass6)
 

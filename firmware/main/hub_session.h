@@ -87,8 +87,8 @@ uint32_t hub_port_peer(int fd);   // the peer's address, only ever compared; 0 =
 // Queues one text frame for `fd`, to be written by the web server task, which first asks
 // hub_session_send_ok(fd, conn_gen, companion, session). `close_after`: hang up once it is written.
 // `json` is NULL when there was no memory to print it: nothing to write, but a socket meant
-// to close still closes.
-void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session);
+// to close still closes. False: the frame could not be queued and is lost.
+bool hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session);
 void hub_port_close(int fd);      // hang up without an answer
 void hub_port_trust(int fd);      // signed in: big frames may take longer over weak Wi-Fi
 // Have hub_session_revalidate() run on the web server task, after the frame in hand.

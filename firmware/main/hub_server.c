@@ -189,11 +189,11 @@ static void send_work(void *arg)
     free(job);
 }
 
-void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
+bool hub_port_send(int fd, const char *json, size_t len, bool close_after, bool companion, uint32_t session)
 {
-    if (fd < 0) return;
+    if (fd < 0) return false;
     hub_socket_t sock = socket_owner(fd);
-    if (!sock.conn_gen) return;
+    if (!sock.conn_gen) return false;
     bool queued = false;
     send_job_t *job = json ? malloc(sizeof(send_job_t) + len + 1) : NULL;
     if (job) {
@@ -213,6 +213,7 @@ void hub_port_send(int fd, const char *json, size_t len, bool close_after, bool 
     }
     // Out of memory: the message is lost, but a socket meant to close still closes.
     if (!queued && close_after) shutdown_owned(fd, sock.owner, sock.conn_gen);
+    return queued;
 }
 
 void hub_port_close(int fd)
